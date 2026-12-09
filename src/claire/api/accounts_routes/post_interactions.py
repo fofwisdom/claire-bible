@@ -76,7 +76,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             published_at = obj.published_at if rendition is None else rendition.created_at
             updated_at = obj.updated_at if rendition is None else rendition.updated_at
             title, summary, content_html = published_object_text(conn, obj, template=PRIMARY_RENDITION_TEMPLATE if rendition is None else rendition.template, share_url=url, settings_lang=getattr(ctx.settings, "ui_lang", None))
-            return {"object_iri": object_iri, "url": url, "type": "Article", "author": _author(author), "name": title, "summary": summary, "sensitive": False, "content_html": content_html, "language": None, "attachments": [], "context": None, "in_reply_to": None, "quote": None, "published_at": published_at, "updated_at": updated_at}
+            return {"object_iri": object_iri, "url": url, "type": "Article", "author": _author(author), "name": title, "summary": summary, "sensitive": False, "content_html": content_html, "language": None, "attachments": [], "context": None, "in_reply_to": None, "quote": None, "quote_authorized": None, "published_at": published_at, "updated_at": updated_at}
         note = notes_store.get_note(client, number)
         if note is None or note.deleted_at is not None:
             return None

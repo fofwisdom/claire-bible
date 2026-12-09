@@ -11,7 +11,7 @@ import { backfill, type BackfillStrategy } from "@fedify/backfill";
 import type { Context, DocumentLoader } from "@fedify/fedify";
 import { Object as ASObject } from "@fedify/fedify/vocab";
 import type { ContextTask, InternalApi, TimelineActor, TimelineObject } from "./internal_api.ts";
-import { authorProfile, isPost, isPublic, normalObject } from "./timeline.ts";
+import { authorProfile, captureFetchedDocuments, isPost, isPublic, normalObject } from "./timeline.ts";
 import { logError, logWarn } from "./log.ts";
 
 // The number of thread fetch tasks that one poll takes. A task can make many requests.
@@ -65,25 +65,36 @@ async function resolveAuthor(authorId: URL, authors: Map<string, TimelineActor>,
   return author;
 }
 
+function createBoundedLoader(options: ThreadFetchOptions, maxRequests: number, counter: { requests: number }): DocumentLoader {
+  return async (url, init) => {
+    const iri = new URL(url);
+    if (counter.requests >= maxRequests || (options.deadline !== undefined && Date.now() > options.deadline)) throw new Error("the limit of the thread fetch");
+    if ((iri.protocol !== "https:" && iri.protocol !== "http:") || await options.isBlocked(iri.hostname)) throw new Error("a request that is not permitted");
+    counter.requests += 1;
+    return await options.documentLoader(url, init);
+  };
+}
+
 // Walks from start posts with @fedify/backfill and gives the public posts that it found (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.11 B4 and F).
 // Each start post is read from its origin; the walk reads the FEP-7888 `context` collection of each one and its reply tree, and merges the two (Section 5.11 F: Mastodon gives a `context` that is not a useful collection and a complete reply tree).
 // includeStarts: the start posts are in the result too (the opinions of an own object start from the replies that this server knows, and a second read refreshes them).
 // readIris: posts that are read and put in the result without a walk (the quote posts of an own object: their replies are not opinions of the object, Section 5.11 B4).
 export async function walkPosts(startIris: string[], options: ThreadFetchOptions, includeStarts: boolean, readIris: string[] = []): Promise<WalkResult | "object_not_found"> {
+  const capture = captureFetchedDocuments(options.documentLoader);
   const maxRequests = requestLimit(options.maxItems);
-  let requests = 0;
+  const counter = { requests: 0 };
   const gone: string[] = [];
   // The objects that came from a document on the origin of their own ID. The key is the ID.
   const direct = new Map<string, ASObject>();
   // Never throws: a request that is not permitted or that fails gives null.
   const load = async (iri: URL): Promise<ASObject | null> => {
-    if (requests >= maxRequests || (options.deadline !== undefined && Date.now() > options.deadline)) return null;
+    if (counter.requests >= maxRequests || (options.deadline !== undefined && Date.now() > options.deadline)) return null;
     if (iri.protocol !== "https:" && iri.protocol !== "http:") return null;
     try {
       // A document of this server comes through the loopback of the sidecar (RD30), as a document of another server.
       if (await options.isBlocked(iri.hostname)) return null;
-      requests += 1;
-      const remote = await options.documentLoader(iri.href);
+      counter.requests += 1;
+      const remote = await capture.documentLoader(iri.href);
       const object = await ASObject.fromJsonLd(remote.document, { documentLoader: options.documentLoader, contextLoader: options.contextLoader });
       if (object.id !== null && object.id.origin === new URL(remote.documentUrl).origin) direct.set(object.id.href, object);
       // backfill gets its own instance: when it resolves a link that cannot be read (for example the reply target on this server), Fedify keeps an empty value on that instance, and the normal form would lose `inReplyTo`.
@@ -114,13 +125,14 @@ export async function walkPosts(startIris: string[], options: ThreadFetchOptions
   for (const seed of seeds) {
     for (const strategy of ["context-auto", "reply-tree"] as BackfillStrategy[]) {
       const left = options.maxItems - found.size;
-      if (left < 1 || requests >= maxRequests) break;
-      for await (const item of backfill({ documentLoader: load }, seed, { strategies: [strategy], maxItems: left, maxDepth: options.maxDepth, maxRequests: maxRequests - requests })) {
+      if (left < 1 || counter.requests >= maxRequests) break;
+      for await (const item of backfill({ documentLoader: load }, seed, { strategies: [strategy], maxItems: left, maxDepth: options.maxDepth, maxRequests: maxRequests - counter.requests })) {
         if (item.id !== undefined && !(seed.id !== null && item.id.href === seed.id.href && !includeStarts)) found.set(item.id.href, item.id);
       }
     }
   }
 
+  const boundedLoader = createBoundedLoader(options, maxRequests, counter);
   const authors = new Map<string, TimelineActor>();
   const objects: TimelineObject[] = [];
   for (const id of found.values()) {
@@ -131,7 +143,7 @@ export async function walkPosts(startIris: string[], options: ThreadFetchOptions
     // The server of the object makes the statement about the author: an author on another origin is not accepted.
     if (authorId === null || authorId.origin !== id.origin) continue;
     const author = await resolveAuthor(authorId, authors, (target) => Promise.resolve(direct.get(target.href) ?? null).then((cached) => cached ?? load(target)));
-    const normal = await normalObject(post, author, { contextLoader: options.contextLoader });
+    const normal = await normalObject(post, author, { documentLoader: boundedLoader, contextLoader: options.contextLoader, isBlocked: options.isBlocked, rawObject: capture.rawObjectFor(post) });
     if (typeof normal !== "string") objects.push(normal);
   }
   return { objects, gone: gone.filter((iri) => startIris.includes(iri) || readIris.includes(iri)) };
@@ -139,17 +151,19 @@ export async function walkPosts(startIris: string[], options: ThreadFetchOptions
 
 // Walks the `inReplyTo` parent chain from `startIri`, up to `Math.min(16, options.maxDepth)` levels, for public posts only.
 export async function walkAncestors(startIri: string, options: ThreadFetchOptions): Promise<TimelineObject[]> {
+  const capture = captureFetchedDocuments(options.documentLoader);
   const maxLevels = Math.min(MAX_ANCESTOR_DEPTH, options.maxDepth);
   if (maxLevels <= 0) return [];
   const maxRequests = requestLimit(options.maxItems);
-  let requests = 0;
+  const counter = { requests: 0 };
+  const boundedLoader = createBoundedLoader(options, maxRequests, counter);
   const load = async (iri: URL): Promise<ASObject | null> => {
-    if (requests >= maxRequests || (options.deadline !== undefined && Date.now() > options.deadline)) return null;
+    if (counter.requests >= maxRequests || (options.deadline !== undefined && Date.now() > options.deadline)) return null;
     if (iri.protocol !== "https:" && iri.protocol !== "http:") return null;
     try {
       if (await options.isBlocked(iri.hostname)) return null;
-      requests += 1;
-      const remote = await options.documentLoader(iri.href);
+      counter.requests += 1;
+      const remote = await capture.documentLoader(iri.href);
       const object = await ASObject.fromJsonLd(remote.document, { documentLoader: options.documentLoader, contextLoader: options.contextLoader });
       if (object.id === null || object.id.href !== iri.href || object.id.origin !== new URL(remote.documentUrl).origin) return null;
       return object;
@@ -170,7 +184,7 @@ export async function walkAncestors(startIri: string, options: ThreadFetchOption
     const authorId = post.attributionId;
     if (authorId === null || authorId.origin !== post.id.origin || await options.isBlocked(authorId.hostname)) break;
     const author = await resolveAuthor(authorId, authors, load);
-    const normal = await normalObject(post, author, { contextLoader: options.contextLoader });
+    const normal = await normalObject(post, author, { documentLoader: boundedLoader, contextLoader: options.contextLoader, isBlocked: options.isBlocked, rawObject: capture.rawObjectFor(post) });
     if (typeof normal === "string") break;
     ancestors.push(normal);
     current = normal.in_reply_to;

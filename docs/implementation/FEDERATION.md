@@ -2133,3 +2133,64 @@ Rules:
 | `tests/test_federation_lookup.py` | The call of the sidecar against the fixtures, answers that are not usable, `address_host`, the route in a real app with a replaced sidecar (actor and follow state, post item, refusals, rate limit, no sidecar) |
 | `tests/test_post_interactions.py` | The intents route through the shared client of the sidecar |
 | `e2e/fediverse_lookup.spec.js` | Playwright: Ctrl+K, the lookup row, the profile view with the follow, a post in the reader, the address parameter of an intent |
+
+
+## 31. Moderation Reports and Per-Account Blocks (Unit FNU2b, Contract 1.32, 2026-12-09)
+
+Design: [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](../design/FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) unit `FNU2b` (`FN7b`, Contract `1.32`, `claire.db` v77, `client.db` v16).
+
+### 31.1 Inbound `Flag` Report Queue
+
+- `InboxEventRequest` adds sealed `object_iris` (`string[]`, max 32) and `report_content` (`string | null`, max 4096).
+- `POST /internal/federation/v1/inbox-events` handles `Flag`: domains with `reject_reports=1` still fail closed with `rejected` (`reports_rejected`); otherwise Claire stores an `open` row in `federation_reports` (`src/claire/store/federation_reports.py`) and answers `accepted`.
+- Server administrators review and close reports through `GET /api/admin/federation/reports` (`status`, `domain`, `cursor`), `POST /api/admin/federation/reports/{report_id}/resolve`, and `POST /api/admin/federation/reports/{report_id}/dismiss` (`src/claire/api/accounts_routes/federation_moderation.py`), with same-origin, recent authentication, and `admin_audit` records.
+
+### 31.2 Outbound `Flag` Submission
+
+- Signed-in owners submit outbound reports via `POST /api/federation/reports` (`{"target", "object_iris", "content"}`), which validates non-local non-suspended targets and adds a `flag` task to `federation_client_outbox` (`payload_json`).
+- `GET /internal/federation/v1/client-tasks` emits `flag` tasks with `actor_public_id: "server"` (`SERVER_ACTOR_ID`) so local reporter account identity stays private on outbound delivery.
+
+### 31.3 Per-Account `Block` and `Undo(Block)`
+
+- `client.db` v16 adds `federation_account_blocks` (`src/claire/store/federation_blocks.py`), cleaned in both `client_db.purge_account` and `server_purge.purge_server`.
+- Signed-in owners manage blocks via `GET /api/account/federation/blocks`, `POST /api/account/federation/blocks` (`{"target"}`, rejecting `self_block` and `blocked_domain`), and `DELETE /api/account/federation/blocks/{block_id}`.
+- Active accounts queue `block` (`following_id` = block ID) and `unblock` tasks on `/internal/federation/v1/client-tasks`. When `block` ack returns `ResolvedActor`, Claire stores `actor_iri` and removes any matching follow or follower row (`undo_follow`, `reject_follow`).
+- Active per-account blocks refuse `POST /api/federation/lookup` with `403 blocked_actor` and filter blocked actors out of `/timeline-events`, inbound `Follow` acceptance, `/fill-objects`, and `/quote-events`.
+
+
+## 32. Profile Media, Fields, Indexable, and Note Image Uploads (Unit FNU2c-1, Contract 1.33, 2026-12-09)
+
+Design: [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](../design/FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) unit `FNU2c-1` (`FN7a`, Contract `1.33`, `claire.db` v78, `client.db` v17).
+
+### 32.1 Profile Media, Fields, and `indexable` (`claire.db` v78)
+
+- `accounts` adds `avatar_media_key`, `header_media_key`, `profile_fields_json` (max 4 `{name, value}` `PropertyValue` items), and `indexable` (`DEFAULT 1`), plus `federation_profile_media` (`src/claire/store/federation_profile_media.py`).
+- `GET` / `PATCH /api/account/profile`, `POST` / `DELETE /api/account/profile/avatar`, and `POST` / `DELETE /api/account/profile/header` (`src/claire/api/accounts_routes/federation_profile.py`) manage profile metadata and queue `update_actor` for active actors.
+- `ActorRecord` adds `icon`, `image`, `fields`, and `indexable` (`src/claire/api/federation_routes.py`), and `AccountStore.purge` removes stored profile image files.
+
+### 32.2 Image Pipeline, BlurHash, and Note Attachments (`client.db` v17)
+
+- `src/claire/federation/media_images.py` validates uploaded `PNG`, `JPEG`, `WEBP`, and `GIF` files with `Pillow` (caps decompression bombs via `MAX_IMAGE_PIXELS`, transposes and strips EXIF metadata, caps avatar at 2 MiB / 400x400, header at 2 MiB / 1500x500, and note images at 16 MiB) and encodes a pure-Python `toot:blurhash`.
+- `client.db` v17 adds `federation_media_uploads` (`src/claire/store/federation_media_uploads.py`) and `federation_notes.attachments_json`, cleaned on account purge (`purge_account_of_claire_db`) and note deletion (`DELETE /api/federation/notes/{note_id}`).
+- Signed-in owners upload via `POST /api/federation/media` (synchronous `ready` status for images), inspect/edit via `GET`/`PATCH /api/federation/media/{media_id}`, and attach up to 4 images via `media_ids` / `media_alts` on `POST` / `PATCH /api/federation/notes`.
+- Public `GET` / `HEAD /media/federation/{media_id}` serves active actor avatars/headers and attachments of non-deleted notes publicly while restricting unattached draft uploads to the owning session.
+- `NoteRecord` emits `attachments` (`url`, `media_type`, `name`, `width`, `height`, `blurhash`, `focal_point`); timeline items keep integer `attachments` count and add `media` (proxied cleanly via `/media/remote/...` for remote items); `POST /api/federation/lookup` returns `actor.icon`, `actor.image`, `actor.fields`, `actor.indexable`, and `post.media`.
+
+
+## 33. Asynchronous Video and Audio Media Pipeline (Unit FNU2c-2, Contract 1.34, 2026-12-09)
+
+Design: [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](../design/FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) unit `FNU2c-2` (`FN7a`, Contract `1.34`).
+
+### 33.1 Isolated Media Daemon Client (`src/claire/federation/media_daemon.py`)
+
+- Video (`MP4`, `WEBM`, `MOV`, `M4V`, max 99 MiB, 1 per `Note`) and audio (`MP3`, `OGG`, `WAV`, `FLAC`, `OPUS`, `AAC`, `M4A`, `3GP`, max 40 MiB, 1 per `Note`) processing is delegated to the standalone LGPL FFmpeg daemon (`sidecar/media/`).
+- Requests (`POST /jobs`, `GET /jobs/{job_id}`, `DELETE /jobs/{job_id}`) are signed with `federation_internal.sign_request` (`CLAIRE_MEDIA_KEY_FILE`, defaulting to `fedify_service.key`) over shared staging (`CLAIRE_MEDIA_STAGING_DIR`, prepared by `claire migrate`). When `CLAIRE_MEDIA_DAEMON_URL` is unset or unreachable, uploads fail closed with `503 media_processor_unavailable`.
+- `BodyLimitMiddleware` permits up to 104 MiB on `POST /api/federation/media` only while keeping strict body limits on all other endpoints.
+
+### 33.2 Async Upload, Poster Serving, and Contract 1.34 Shapes
+
+- `POST /api/federation/media` returns `201` (`status: "ready"`) synchronously for images and `202` (`status: "queued"`) for video and audio uploads (`{media: {id, kind, status, url, poster_url, media_type, byte_size, width, height, duration, blurhash, alt_text, focal_point, error}}`).
+- Polling `GET /api/federation/media/{media_id}` reconciles daemon progress, copies final media and video poster JPEG outputs into `MediaStore`, computes a BlurHash from the JPEG poster frame (`blurhash_from_bytes`), cleans up daemon state and transient staging files, and transitions rows to `ready` or `failed`.
+- Public `GET` and `HEAD /media/federation/{media_id}/poster` serve active video poster JPEG images using the same draft/owner access rules as `/media/federation/{media_id}`.
+- `POST` and `PATCH /api/federation/notes` enforce mutual exclusion (`<= 4` images OR `1` video OR `1` audio; `400 mixed_media_kinds`, `400 too_many_attachments`, `400 media_not_ready`), and `DELETE /api/federation/notes/{note_id}` cleans up both `store_key` and `poster_key` objects.
+- Contract `1.34` extends `NoteAttachment` (`src/claire/api/federation_note_routes.py`) and `TimelineAttachment` (`src/claire/api/federation_routes.py`) with `kind`, `poster_url`, and `duration`. Timeline items and `POST /api/federation/lookup` proxy both remote media URLs and `poster_url` through `/media/remote/...`.

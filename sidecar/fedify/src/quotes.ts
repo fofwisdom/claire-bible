@@ -9,7 +9,7 @@
 // - Each activity has a stable ID, so that a second handoff of the same task makes the same activity: {note}#quote-request, {actor}#quote-accepts/{n}, {actor}#quote-rejects/{n}, {actor}#quote-revokes/{n}.
 
 import type { Context, DocumentLoader } from "@fedify/fedify";
-import { Accept, type Activity, type Actor, Delete, InteractionPolicy, InteractionRule, type Note, PUBLIC_COLLECTION, QuoteAuthorization, QuoteRequest, Reject } from "@fedify/fedify/vocab";
+import { Accept, type Activity, type Actor, type Article, Delete, InteractionPolicy, InteractionRule, type Note, Page, PUBLIC_COLLECTION, type Question, QuoteAuthorization, QuoteRequest, Reject } from "@fedify/fedify/vocab";
 import type { InteractionTask, QuoteAuthorizationRecord, QuoteEvent, QuotePolicy } from "./internal_api.ts";
 
 // The fragment of the ID of the QuoteRequest of an own note.
@@ -83,4 +83,33 @@ export async function quoteEventOf(activity: Activity, origin: string, base: Eve
   // An object of another type, or with another ID, is not an authorization: Claire refuses the Accept.
   const valid = result instanceof QuoteAuthorization && result.id?.href === resultId.href;
   return event("Accept", null, { iri: resultId.href, interacting_object: valid ? result.interactingObjectId?.href ?? null : null, interaction_target: valid ? result.interactionTargetId?.href ?? null : null, attributed_to: valid ? result.attributionId?.href ?? null : null });
+}
+
+const rejectFetch: DocumentLoader = (url) => Promise.reject(new Error(`no fetch of ${url}`));
+
+// Verify an inbound remote QuoteAuthorization for a quoting post against the quoted object IRI.
+// Dereferences the authorization from its own origin and confirms that the origin, attribution, interactingObject, and interactionTarget match.
+export async function verifyQuoteAuthorization(post: Note | Article | Page | Question, quotedIri: string, options: { documentLoader?: DocumentLoader; contextLoader?: DocumentLoader; isBlocked?: (host: string) => Promise<boolean> } = {}): Promise<boolean> {
+  if (post instanceof Page || post.id === null) return false;
+  const authId = post.quoteAuthorizationId;
+  if (authId === null || (authId.protocol !== "https:" && authId.protocol !== "http:")) return false;
+  let quotedUrl: URL;
+  try {
+    quotedUrl = new URL(quotedIri);
+  } catch {
+    return false;
+  }
+  if (authId.origin !== quotedUrl.origin) return false;
+  if (options.isBlocked && await options.isBlocked(authId.hostname)) return false;
+  let auth: QuoteAuthorization | null = null;
+  try {
+    auth = await post.getQuoteAuthorization({ documentLoader: options.documentLoader ?? rejectFetch, contextLoader: options.contextLoader, suppressError: true });
+  } catch {
+    return false;
+  }
+  if (!(auth instanceof QuoteAuthorization) || auth.id === null || auth.id.href !== authId.href) return false;
+  if (auth.interactingObjectId?.href !== post.id.href) return false;
+  if (auth.interactionTargetId?.href !== quotedUrl.href) return false;
+  if (auth.attributionId === null || auth.attributionId.origin !== quotedUrl.origin) return false;
+  return true;
 }

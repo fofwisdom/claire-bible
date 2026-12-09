@@ -4,7 +4,7 @@ import type { Context, FederationBuilder } from "@fedify/fedify";
 import { Article, LanguageString, Note, Object as ASObject, PUBLIC_COLLECTION, QuoteAuthorization, Tombstone } from "@fedify/fedify/vocab";
 import { instant, PUBLIC_ID } from "./actors.ts";
 import type { InternalApi, ObjectRecord } from "./internal_api.ts";
-import { buildNote, knownMentions } from "./notes.ts";
+import { buildNote, knownMentions, withNoteAttachmentMetadata } from "./notes.ts";
 import { objectCollections } from "./object_collections.ts";
 import { buildQuoteAuthorization, quoteInteractionPolicy } from "./quotes.ts";
 import { renditionFields, withRenditionFields } from "./renditions.ts";
@@ -43,7 +43,7 @@ export function registerObjects(builder: FederationBuilder<void>, deps: ObjectBu
       if (note.state === "gone") {
         return new Tombstone({ id: ctx.getObjectUri(ASObject, { id: values.id }), formerType: Note, deleted: instant(note.gone_at) });
       }
-      return buildNote(ctx, note.record, knownMentions(note.record));
+      return await withNoteAttachmentMetadata(buildNote(ctx, note.record, knownMentions(note.record)), note.record.attachments, { contextLoader: ctx.contextLoader });
     }
     if (result.state === "gone") {
       return new Tombstone({ id: ctx.getObjectUri(ASObject, { id: values.id }), formerType: Article, deleted: instant(result.gone_at) });

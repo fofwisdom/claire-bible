@@ -95,6 +95,45 @@ async function installApi(page, opts) {
       if (replay[1] === '38') return json(route, { error: 'journal_entry_not_replayable', states: ['failed', 'received'] }, 409);
       return json(route, { entry: journalEntry(Number(replay[1]), 'processed', { attempts: 2 }) });
     }
+    if (path === '/api/admin/federation/reports' && method === 'GET') {
+      const status = url.searchParams.get('status') || 'open';
+      const domain = (url.searchParams.get('domain') || '').toLowerCase();
+      const cursor = url.searchParams.get('cursor');
+      const baseReports = state.reports || [
+        { id: 'r1', status: 'open', reporter_actor_iri: 'https://b.example/users/mod', reporter_host: 'b.example', target_actor_iri: 'https://spam.example/users/bad', target_actor_handle: '@bad@spam.example', object_iris: ['https://spam.example/notes/1'], content: 'Spam link <script>window.__pwned=1</script>', created_at: 1700000500, resolved_at: null, resolution_note: '' },
+        { id: 'r2', status: 'open', reporter_actor_iri: 'https://c.example/users/mod', reporter_host: 'c.example', target_actor_iri: 'https://spam.example/users/other', target_actor_handle: '@other@spam.example', object_iris: [], content: 'Harassment', created_at: 1700000400, resolved_at: null, resolution_note: '' },
+        { id: 'r3', status: 'resolved', reporter_actor_iri: 'https://b.example/users/mod', reporter_host: 'b.example', target_actor_iri: 'https://old.example/users/u1', target_actor_handle: '@u1@old.example', object_iris: [], content: 'Old issue', created_at: 1700000100, resolved_at: 1700000200, resolution_note: 'Handled' },
+      ];
+      state.reports = baseReports;
+      const byDomain = domain ? baseReports.filter((r) => r.reporter_host.toLowerCase().includes(domain) || r.target_actor_iri.toLowerCase().includes(domain)) : baseReports;
+      const counts = {
+        all: byDomain.length,
+        open: byDomain.filter((r) => r.status === 'open').length,
+        resolved: byDomain.filter((r) => r.status === 'resolved').length,
+        dismissed: byDomain.filter((r) => r.status === 'dismissed').length,
+      };
+      const filtered = status === 'all' ? byDomain : byDomain.filter((r) => r.status === status);
+      if (options.reportPages && !cursor && status === 'open' && !domain) {
+        return json(route, { reports: filtered.slice(0, 1), counts, status, next_cursor: 'page-2' });
+      }
+      if (options.reportPages && cursor === 'page-2') {
+        return json(route, { reports: filtered.slice(1), counts, status, next_cursor: null });
+      }
+      return json(route, { reports: filtered, counts, status, next_cursor: null });
+    }
+    const reportAct = /^\/api\/admin\/federation\/reports\/([^/]+)\/(resolve|dismiss)$/.exec(path);
+    if (reportAct && method === 'POST') {
+      const id = decodeURIComponent(reportAct[1]);
+      const act = reportAct[2];
+      const reqBody = req.postData() ? JSON.parse(req.postData()) : {};
+      const item = (state.reports || []).find((r) => r.id === id);
+      if (!item) return json(route, { error: 'report_not_found' }, 404);
+      if (item.status !== 'open') return json(route, { error: 'report_already_closed' }, 409);
+      item.status = act === 'resolve' ? 'resolved' : 'dismissed';
+      item.resolved_at = 1700000900;
+      item.resolution_note = String(reqBody.note || '');
+      return json(route, { report: item });
+    }
     if (path === '/api/admin/auto-contribution' && method === 'GET') return json(route, { ok: true, state: state.autoState, settings: { auto_match_threshold: 0.5, auto_run_documents: 50 } });
     if (path === '/api/admin/auto-contribution' && method === 'PUT') {
       state.autoState = JSON.parse(req.postData()).state;
@@ -113,25 +152,26 @@ function panel(page, id) {
   return page.locator('#admin-federation-tabs [role="tabpanel"][data-tabpanel="' + id + '"]');
 }
 
-test('/admin/federation: the three tabs, one panel at a time, and no tab of domain blocks', async ({ page }) => {
+test('/admin/federation: the four tabs, one panel at a time, and no tab of domain blocks', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 900 });
   const errors = watchErrors(page);
   await authenticateOwner(page, 'fedadmin1');
   await installApi(page);
   await page.goto('/admin/federation', { waitUntil: 'domcontentloaded' });
   const tabs = page.locator('#admin-federation-tabs [role="tab"]');
-  await expect(tabs).toHaveCount(3);
-  await expect(tabs).toHaveText([/스위치 · 준비 상태/, /알려진 서버/, /수신 저널/]);
+  await expect(tabs).toHaveCount(4);
+  await expect(tabs).toHaveText([/스위치 · 준비 상태/, /알려진 서버/, /수신 저널/, /신고/]);
   await expect(page.locator('#admin-federation-tabs [role="tab"][data-tab="blocks"]')).toHaveCount(0);
   await expect(page.locator('#admin-federation-domain-blocks')).toHaveCount(0);
   await expect(panel(page, 'sw')).toBeVisible();
   await expect(panel(page, 'known')).toBeHidden();
   await expect(panel(page, 'journal')).toBeHidden();
-  for (const id of ['known', 'journal', 'sw']) {
+  await expect(panel(page, 'reports')).toBeHidden();
+  for (const id of ['known', 'journal', 'reports', 'sw']) {
     await tab(page, id).click();
     await expect(tab(page, id)).toHaveAttribute('aria-selected', 'true');
     await expect(panel(page, id)).toBeVisible();
-    for (const other of ['sw', 'known', 'journal'].filter((x) => x !== id)) await expect(panel(page, other)).toBeHidden();
+    for (const other of ['sw', 'known', 'journal', 'reports'].filter((x) => x !== id)) await expect(panel(page, other)).toBeHidden();
   }
   await tab(page, 'known').click();
   await expect(page.locator('#admin-servers-list [data-server-pick="b.example"]')).toBeVisible();
@@ -426,6 +466,57 @@ test('/admin/federation: readiness checks GF1-GF20 in three groups with levels, 
 
   await expect(page.locator('#admin-federation-heartbeat [data-sidecar-loop="knowledge_reads"]')).toContainText('없음');
   await expect(page.locator('#admin-federation-heartbeat [data-sidecar-loop="knowledge_exchange"]')).toContainText('ECONNREFUSED');
+  await expectNoRawKeys(page);
+  expect(errors).toEqual([]);
+});
+
+test('/admin/federation: the Flag reports queue lists open reports, resolves/dismisses with note, filters, and links to Known Servers', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 900 });
+  const errors = watchErrors(page);
+  await authenticateOwner(page, 'fedadmin6');
+  const { calls } = await installApi(page, { reportPages: true });
+  await page.goto('/admin/federation', { waitUntil: 'domcontentloaded' });
+  await tab(page, 'reports').click();
+
+  const host = page.locator('#admin-federation-reports-host');
+  const rows = host.locator('tbody tr');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.nth(0)).toContainText('@bad@spam.example');
+  await expect(rows.nth(0)).toContainText('<script>window.__pwned=1</script>');
+  expect(await page.evaluate(() => window.__pwned)).toBeUndefined();
+
+  // Pagination: load more reports
+  await host.locator('[data-reports-more]').click();
+  await expect(rows).toHaveCount(2);
+  expect(calls.some((c) => c.path === '/api/admin/federation/reports?status=open&cursor=page-2')).toBe(true);
+
+  // Resolve first report with a note
+  await rows.nth(0).locator('[data-report-act="resolve"][data-report-id="r1"]').click();
+  const dlg = page.locator('#admin-report-decide-dialog');
+  await expect(dlg).toHaveAttribute('open', '');
+  await dlg.locator('#admin-report-note').fill('Verified spam');
+  await dlg.locator('.claire-btn.pri').click();
+  await expect(dlg).toHaveCount(0);
+  expect(calls.find((c) => c.method === 'POST' && c.path === '/api/admin/federation/reports/r1/resolve')?.body).toEqual({ note: 'Verified spam' });
+  await expect(rows).toHaveCount(1);
+
+  // Dismiss second report
+  await rows.nth(0).locator('[data-report-act="dismiss"][data-report-id="r2"]').click();
+  await page.locator('#admin-report-decide-dialog .claire-btn.pri').click();
+  expect(calls.find((c) => c.method === 'POST' && c.path === '/api/admin/federation/reports/r2/dismiss')?.body).toEqual({});
+  await expect(rows).toHaveCount(1);
+  await expect(rows.nth(0)).toContainText('신고가 없습니다.');
+
+  // Switch to resolved filter and jump to Known Servers via domain rule button
+  await host.locator('input[name="fed-report-status"][value="resolved"]').locator('..').click();
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText('Verified spam');
+  await rows.nth(0).locator('[data-report-domain-rule="b.example"]').click();
+  await expect(tab(page, 'known')).toHaveAttribute('aria-selected', 'true');
+  await expect(panel(page, 'known')).toBeVisible();
+  await expect(page.locator('#admin-servers-q')).toHaveValue('b.example');
+  await expect(page.locator('#admin-server-overview')).toContainText('b.example');
+
   await expectNoRawKeys(page);
   expect(errors).toEqual([]);
 });

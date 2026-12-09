@@ -67,7 +67,7 @@ BACKUP_ARCHIVE_SUFFIX = ".tar.gz"
 BACKUP_ID_RE = re.compile(r"^cb-[0-9]{8}(?:-[0-9]{6}|T[0-9]{6}Z)?$")
 # The log directory (docs/design/TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.8). LOG_SUBDIRS is the same list as claire.core.log_paths.LOG_SUBDIRS: this file cannot import claire.
 LOG_DIR_KEY = "CB_LOG_DIR"
-LOG_SUBDIRS = ("claire", "fedify", "edge")
+LOG_SUBDIRS = ("claire", "fedify", "edge", "media")
 LOG_DIR_MODE = 0o750
 PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -945,14 +945,14 @@ def _align_host_ownership(runtime: Runtime, paths: Sequence[Path]) -> None:
 
 
 def _prepare_federation_mounts(runtime: Runtime) -> None:
-    """Make the host directories that the `fedify` container mounts.
+    """Make the host directories that the `fedify` and `media` containers mount.
 
     Compose does not make these paths (`create_host_path: false`), because Docker makes a missing path as root. The service key file is not made here: `claire migrate` makes it.
     """
 
     data = resolve_storage(runtime).data
     created: list[Path] = []
-    for name, mode in (("run", 0o770), ("fedify", 0o700)):
+    for name, mode in (("run", 0o770), ("fedify", 0o700), ("media_staging", 0o770)):
         path = data / name
         if path.is_symlink() or (path.exists() and not path.is_dir()):
             raise ManuscriptError(f"Federation mount source must be a directory: {path}")
@@ -2376,9 +2376,10 @@ def _build_backup_staging(
                     Path("auth/auth.db"),
                     Path("auth/auth.db-wal"),
                     Path("auth/auth.db-shm"),
-                    # Fedify sidecar runtime tree and legacy Rauthy cold archive trees.
+                    # Fedify sidecar runtime tree, media staging tree, and legacy Rauthy cold archive trees.
                     Path("run"),
                     Path("fedify"),
+                    Path("media_staging"),
                     Path("rauthy"),
                     Path("auth/fedify_service.key"),
                 }

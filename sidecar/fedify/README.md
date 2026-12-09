@@ -8,7 +8,7 @@ The sidecar is the ActivityPub protocol adapter of Claire Bible. Claire is canon
 | :--- | :--- |
 | `src/internal_api.ts` | Signed client for the internal federation API of Claire, with sealed response shapes |
 | `src/sidecar.ts` | Sidecar HTTP entrypoint, `Sidecar` lifecycle, signed `GET /internal/webfinger` and `GET /internal/lookup`, task pollers, server rules, and self-checks |
-| `src/actors.ts`, `src/objects.ts`, `src/collections.ts`, `src/inbox.ts`, `src/federation.ts` | Fedify 2.4.6 `FederationBuilder` modules: WebFinger FEP-3b86 + `mapAlias`, NodeInfo 2.1 counts, `Article`/`Note`/`Tombstone`/`QuoteAuthorization`, `followers` (`?base-url=` FEP-8fcf sync), `following`, `outbox`, `featured`, `tags`, `replies`/`likes`/`shares` `setOrderedCollectionDispatcher`, typed inbox listeners, and explicit runtime/retry/`kvPrefixes` options |
+| `src/actors.ts`, `src/objects.ts`, `src/collections.ts`, `src/inbox.ts`, `src/federation.ts` | Fedify 2.4.6 `FederationBuilder` modules: WebFinger FEP-3b86 + `mapAlias`, NodeInfo 2.1 counts, `Person` media/fields/`indexable`, `Article`/`Note` (`Image`/`Video`/`Audio` + `toot:blurhash`/`toot:focalPoint`)/`Tombstone`/`QuoteAuthorization`, `followers` (`?base-url=` FEP-8fcf sync), `following`, `outbox`, `featured`, `tags`, `replies`/`likes`/`shares` `setOrderedCollectionDispatcher`, typed inbox listeners, and explicit runtime/retry/`kvPrefixes` options |
 | `src/lookup.ts` | Fediverse lookup for Claire with `ctx.lookupObject`: the profile of an actor, or the normal form of a public post |
 | `src/queues.ts` | Role-split SQLite message queues (`fedify_msg_inbox`, `fedify_msg_outbox`, `fedify_msg_fanout`, `fedify_msg_task`), `ParallelMessageQueue(4)`, and one-time legacy `fedify_message` migration |
 | `src/claire_contexts.ts` | Single registration module for local Claire JSON-LD v1–v3 documents in Fedify `preloadedContexts` |
@@ -44,7 +44,7 @@ The sidecar reads the outbox tasks of Claire each 5 seconds, gives each task to 
 
 ## Rules and Reports for Other Servers
 
-Contract 1.30 of the internal API (building on Contract 1.29, [`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](../../docs/design/FEDERATED_SERVER_MANAGEMENT_DESIGN.md) Sections 6.2, 6.4, 7, 9, and 14.3, and [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](../../docs/design/FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) Section 3).
+Contract 1.34 of the internal API (building on Contracts 1.29–1.33, [`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](../../docs/design/FEDERATED_SERVER_MANAGEMENT_DESIGN.md) Sections 6.2, 6.4, 7, 9, and 14.3, and [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](../../docs/design/FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md)).
 
 | Internal route | Use in the sidecar |
 | :--- | :--- |

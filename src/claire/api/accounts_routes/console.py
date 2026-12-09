@@ -1105,6 +1105,19 @@ def _account_profile_body(
         + federation_hint_html
         + console_result(attrs={"data-settings-result": True})
     )
+    indexable_toggle_html = (
+        '<div data-profile-indexable>'
+        + console_toggle_row(
+            t("console.settings.account.indexable"),
+            "pref-profile-indexable",
+            desc_html=escape(t("console.settings.account.indexable_hint")),
+            checked=bool(getattr(account, "indexable", True)),
+            attrs={"data-settings-toggle": "indexable", "aria-label": t("console.settings.account.indexable")},
+        )
+        + console_notice(escape(t("console.settings.account.indexable_notice")), tone="info")
+        + console_result(attrs={"data-settings-result": True})
+        + "</div>"
+    )
     # Schema v37: the sources of the documents of the personal knowledge base for other readers. Both modes: in single mode other readers can read the knowledge base of the admin too.
     source_toggle_html = (
         '<div data-source-public>'
@@ -1177,10 +1190,52 @@ def _account_profile_body(
         + console_actions(f'<button type="submit" class="pref-btn pref-btn-accent">{escape(t("common.action.save"))}</button>')
         + console_result(attrs={"data-settings-result": True})
     )
+    profile_media_body = (
+        '<div class="console-profile-media-grid">'
+        '<div class="console-profile-media-block">'
+        f'<strong>{escape(t("console.settings.account.avatar_title"))}</strong>'
+        f'<p class="hint">{escape(t("console.settings.account.avatar_hint"))}</p>'
+        '<img class="console-avatar-preview" data-profile-avatar-img alt="" hidden/>'
+        + console_field(
+            t("console.settings.account.avatar_file_label"),
+            '<input id="pref-profile-avatar-file" type="file" class="pref-input" accept="image/png,image/jpeg,image/webp,image/gif" data-profile-avatar-file/>',
+            for_id="pref-profile-avatar-file",
+        )
+        + console_actions(
+            f'<button type="button" class="pref-btn pref-btn-accent" data-profile-avatar-upload>{escape(t("console.settings.account.avatar_upload"))}</button>'
+            f'<button type="button" class="pref-btn pref-btn-danger" data-profile-avatar-remove hidden>{escape(t("console.settings.account.avatar_remove"))}</button>'
+        )
+        + "</div>"
+        '<div class="console-profile-media-block">'
+        f'<strong>{escape(t("console.settings.account.header_title"))}</strong>'
+        f'<p class="hint">{escape(t("console.settings.account.header_hint"))}</p>'
+        '<img class="console-header-preview" data-profile-header-img alt="" hidden/>'
+        + console_field(
+            t("console.settings.account.header_file_label"),
+            '<input id="pref-profile-header-file" type="file" class="pref-input" accept="image/png,image/jpeg,image/webp,image/gif" data-profile-header-file/>',
+            for_id="pref-profile-header-file",
+        )
+        + console_actions(
+            f'<button type="button" class="pref-btn pref-btn-accent" data-profile-header-upload>{escape(t("console.settings.account.header_upload"))}</button>'
+            f'<button type="button" class="pref-btn pref-btn-danger" data-profile-header-remove hidden>{escape(t("console.settings.account.header_remove"))}</button>'
+        )
+        + "</div>"
+        "</div>"
+        + console_result(attrs={"data-settings-result": True})
+    )
+    profile_fields_body = (
+        f'<p class="hint">{escape(t("console.settings.account.fields_hint"))}</p>'
+        '<div class="console-profile-fields-list" data-profile-fields-list></div>'
+        + console_actions(
+            f'<button type="button" class="pref-btn" data-profile-field-add>{escape(t("console.settings.account.fields_add"))}</button>'
+            f'<button type="submit" class="pref-btn pref-btn-accent">{escape(t("common.action.save"))}</button>'
+        )
+        + console_result(attrs={"data-settings-result": True})
+    )
     body = (
         console_card(
             escape(t("console.settings.account.info_title")),
-            info_html + profile_toggle_html + source_toggle_html,
+            info_html + profile_toggle_html + indexable_toggle_html + source_toggle_html,
             id="settings-account-info",
             icon="id",
             aria_label=t("console.settings.account.info_title"),
@@ -1202,6 +1257,24 @@ def _account_profile_body(
             icon="edit",
             aria_label=t("console.settings.account.summary"),
             attrs={"data-settings-form": "summary"},
+        )
+        + console_card(
+            escape(t("console.settings.account.media_title")),
+            profile_media_body,
+            id="settings-profile-media",
+            icon="image",
+            split=False,
+            aria_label=t("console.settings.account.media_title"),
+            attrs={"data-profile-media": True},
+        )
+        + console_form_card(
+            escape(t("console.settings.account.fields_title")),
+            profile_fields_body,
+            id="settings-profile-fields",
+            icon="link",
+            split=False,
+            aria_label=t("console.settings.account.fields_title"),
+            attrs={"data-settings-form": "profile-fields"},
         )
         + _settings_languages_html(account)
         + _settings_time_zone_html(account)

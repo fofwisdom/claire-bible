@@ -329,3 +329,15 @@ Basis: units KF1 and KF2 (2026-11-17); the routes of the known servers since uni
 | `GET` | `/api/kb/similar` (`read`; KF2) | `?knowledge_type=real\|fictional` (necessary), `?label=`, `?seed=` (at most 20). 200 `{"matched": <bool>, "knowledge_bases": [{"remote", "server", "number", "label", "description", "knowledge_type", "url", "score"}]}`, at most 12 items: the shared knowledge bases of this server and of other servers near the subject. Without text: the ones of the type, this server first, `matched` false, `score` null | 400 `knowledge_type_required`, `invalid_knowledge_type`, `invalid_request` |
 | `POST` | `/api/admin/federation/journal/{id}/replay` | Body `{}`. 200 `{"entry": {...}}` with the new state, and `admin_audit` `federation.journal_replay` | 400 `invalid_request`; 401; 403; 404 `journal_entry_not_found`; 409 `journal_entry_not_replayable` (with `states`: `failed`, `received`) |
 
+
+
+### Federation Profile and Media Endpoints (`FNU2c-1` / `FNU2c-2`)
+
+| Method | Path | Access | Summary |
+|---|---|---|---|
+| `GET`/`HEAD` | `/api/account/profile` | `owner` | Fetch profile metadata (`display_name`, `summary`, `profile_public`, `indexable`, `avatar`, `header`, `fields`). |
+| `PATCH` | `/api/account/profile` | `owner` | Update profile text, `profile_public`, `indexable`, and up to 4 `fields` (`PropertyValue`); queues `update_actor` for active actors. |
+| `POST`/`DELETE` | `/api/account/profile/avatar`, `/api/account/profile/header` | `owner` | Upload (PNG/JPEG/WEBP/GIF, max 2 MiB, 400x400 / 1500x500) or clear profile images via `MediaStore`. |
+| `POST` | `/api/federation/media` | `owner` | Upload note image (sync `201`, <= 16 MiB) or video/audio (async `202` via media daemon, <= 99 MiB / <= 40 MiB; `503 media_processor_unavailable`). |
+| `GET`/`HEAD`/`PATCH` | `/api/federation/media/{media_id}` | `owner` | Poll upload state (`queued`/`processing`/`ready`/`failed`) and update `alt_text` or `focal_point`. |
+| `GET`/`HEAD` | `/media/federation/{media_id}`, `/media/federation/{media_id}/poster` | `public` | Serve public actor media and published note media/posters (`404` for non-owners while unattached draft or deleted). |

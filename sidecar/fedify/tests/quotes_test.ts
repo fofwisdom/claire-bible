@@ -2,12 +2,13 @@
 // All servers are in this process. The remote server answers WebFinger, actor documents, and an authorization document to a GET, and captures each POST (a delivery to a local test inbox).
 
 import assert from "node:assert/strict";
-import { MemoryKvStore, signRequest } from "@fedify/fedify";
+import { getDocumentLoader, MemoryKvStore, signRequest } from "@fedify/fedify";
 import { generateCryptoKeyPair } from "@fedify/fedify";
-import { Accept, type Activity, CryptographicKey, Endpoints, Note, Person, QuoteAuthorization, QuoteRequest, Reject } from "@fedify/fedify/vocab";
+import { Accept, type Activity, CryptographicKey, Endpoints, Note, Person, PUBLIC_COLLECTION, QuoteAuthorization, QuoteRequest, Reject } from "@fedify/fedify/vocab";
 import { InternalApi } from "../src/internal_api.ts";
+import { verifyQuoteAuthorization } from "../src/quotes.ts";
 import { Sidecar } from "../src/sidecar.ts";
-import { quotedObject } from "../src/timeline.ts";
+import { normalObject, quotedObject } from "../src/timeline.ts";
 import { fakeClaire, fixture, KEY } from "./fixtures.ts";
 
 const ORIGIN = "https://claire.example.com";
@@ -293,4 +294,82 @@ Deno.test("the quote of an inbound post is `quote` first, then the other keys", 
   assert.equal(quotedObject(new Note(base)), null);
   // An address that is not HTTP is not a quoted object.
   assert.equal(quotedObject(new Note({ ...base, quote: new URL("javascript:alert(1)") })), null);
+});
+
+Deno.test("verifyQuoteAuthorization and normalObject verify remote QuoteAuthorization documents", async () => {
+  const quoteTarget = "https://quoted.example/notes/100";
+  const quoteTargetAuthor = "https://quoted.example/users/alice";
+  const quotingNoteId = "https://remote.example/notes/200";
+  const validAuthId = "https://quoted.example/quote-authorizations/10";
+  const documents = new Map<string, unknown>();
+  const fetched: string[] = [];
+  const standard = getDocumentLoader();
+  const documentLoader = async (url: string) => {
+    fetched.push(url);
+    if (documents.has(url)) return { contextUrl: null, documentUrl: url, document: documents.get(url) };
+    return await standard(url);
+  };
+  const validAuth = new QuoteAuthorization({
+    id: new URL(validAuthId),
+    attribution: new URL(quoteTargetAuthor),
+    interactingObject: new URL(quotingNoteId),
+    interactionTarget: new URL(quoteTarget),
+  });
+  documents.set(validAuthId, await validAuth.toJsonLd());
+
+  const baseNote = (extra: Record<string, unknown> = {}) =>
+    new Note({
+      id: new URL(quotingNoteId),
+      attribution: new URL(CAROL),
+      content: "<p>quoting</p>",
+      to: PUBLIC_COLLECTION,
+      quote: new URL(quoteTarget),
+      ...extra,
+    });
+
+  // 1. Valid remote QuoteAuthorization verifies as true.
+  const validPost = baseNote({ quoteAuthorization: new URL(validAuthId) });
+  assert.equal(await verifyQuoteAuthorization(validPost, quoteTarget, { documentLoader }), true);
+  const author = { iri: CAROL, name: "Carol", handle: "@carol@remote.example" };
+  const normalValid = await normalObject(validPost, author, { documentLoader });
+  assert.ok(typeof normalValid !== "string");
+  assert.equal(normalValid.quote, quoteTarget);
+  assert.equal(normalValid.quote_authorized, true);
+
+  // 2. Post without a quote gets quote_authorized: null.
+  const plainPost = new Note({ id: new URL(quotingNoteId), attribution: new URL(CAROL), content: "<p>plain</p>", to: PUBLIC_COLLECTION });
+  const normalPlain = await normalObject(plainPost, author, { documentLoader });
+  assert.ok(typeof normalPlain !== "string");
+  assert.equal(normalPlain.quote_authorized, null);
+
+  // 3. Quoting post without quoteAuthorization gets quote_authorized: false.
+  assert.equal(await verifyQuoteAuthorization(baseNote(), quoteTarget, { documentLoader }), false);
+
+  // 4. Cross-origin authorization (hosted on attacker origin instead of quoted origin) is rejected without fetching.
+  fetched.length = 0;
+  const evilAuthId = "https://evil.example/quote-authorizations/1";
+  documents.set(evilAuthId, await new QuoteAuthorization({ id: new URL(evilAuthId), attribution: new URL("https://evil.example/users/mallory"), interactingObject: new URL(quotingNoteId), interactionTarget: new URL(quoteTarget) }).toJsonLd());
+  assert.equal(await verifyQuoteAuthorization(baseNote({ quoteAuthorization: new URL(evilAuthId) }), quoteTarget, { documentLoader }), false);
+  assert.deepEqual(fetched, []);
+
+  // 5. Embedded QuoteAuthorization with foreign @id in inbound JSON-LD must dereference from its own origin and fail if mismatched.
+  const forgedEmbedded = new QuoteAuthorization({ id: new URL("https://quoted.example/quote-authorizations/forged"), attribution: new URL(quoteTargetAuthor), interactingObject: new URL(quotingNoteId), interactionTarget: new URL(quoteTarget) });
+  const forgedNote = await Note.fromJsonLd(await baseNote({ quoteAuthorization: forgedEmbedded }).toJsonLd());
+  documents.set("https://quoted.example/quote-authorizations/forged", await new QuoteAuthorization({ id: new URL("https://quoted.example/quote-authorizations/forged"), attribution: new URL(quoteTargetAuthor), interactingObject: new URL("https://remote.example/notes/other"), interactionTarget: new URL(quoteTarget) }).toJsonLd());
+  assert.equal(await verifyQuoteAuthorization(forgedNote, quoteTarget, { documentLoader }), false);
+
+  // 6. Mismatched interactionTarget on quoted origin fails.
+  const wrongTargetId = "https://quoted.example/quote-authorizations/wrong-target";
+  documents.set(wrongTargetId, await new QuoteAuthorization({ id: new URL(wrongTargetId), attribution: new URL(quoteTargetAuthor), interactingObject: new URL(quotingNoteId), interactionTarget: new URL("https://quoted.example/notes/999") }).toJsonLd());
+  assert.equal(await verifyQuoteAuthorization(baseNote({ quoteAuthorization: new URL(wrongTargetId) }), quoteTarget, { documentLoader }), false);
+
+  // 7. Blocked domain authorization is rejected without fetching.
+  fetched.length = 0;
+  assert.equal(await verifyQuoteAuthorization(baseNote({ quoteAuthorization: new URL(validAuthId) }), quoteTarget, { documentLoader, isBlocked: (host) => Promise.resolve(host === "quoted.example") }), false);
+  assert.deepEqual(fetched, []);
+
+  // 8. Missing/revoked (404/410) QuoteAuthorization returns false.
+  const goneAuthId = "https://quoted.example/quote-authorizations/gone";
+  const failLoader = () => Promise.reject(new Error("410 Gone"));
+  assert.equal(await verifyQuoteAuthorization(baseNote({ quoteAuthorization: new URL(goneAuthId) }), quoteTarget, { documentLoader: failLoader }), false);
 });

@@ -27,6 +27,7 @@
     "decision": "ignored",
     "reason": "no_item",
     "items": 0,
-    "notices": []
+    "notices": [],
+    "forward_actor_public_ids": []
   }
 }

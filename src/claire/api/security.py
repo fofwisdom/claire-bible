@@ -732,6 +732,32 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("POST", "/api/admin/federation/servers/{domain}/delivery-restart"): _system("admin", "none"),
     ("POST", "/api/admin/federation/servers/{domain}/read"): _system("admin", "none"),
     ("POST", "/api/admin/federation/servers/{domain}/purge"): _system("admin", "none"),
+    # Profile media, fields, indexable, and note image uploads (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md FNU2c-1).
+    ("GET", "/api/account/profile"): _any("owner", "none"),
+    ("HEAD", "/api/account/profile"): _any("owner", "none"),
+    ("PATCH", "/api/account/profile"): _any("owner", "none"),
+    ("POST", "/api/account/profile/avatar"): _any("owner", "none"),
+    ("DELETE", "/api/account/profile/avatar"): _any("owner", "none"),
+    ("POST", "/api/account/profile/header"): _any("owner", "none"),
+    ("DELETE", "/api/account/profile/header"): _any("owner", "none"),
+    ("POST", "/api/federation/media"): _any("owner", "none"),
+    ("GET", "/api/federation/media/{media_id}"): _any("owner", "none"),
+    ("HEAD", "/api/federation/media/{media_id}"): _any("owner", "none"),
+    ("PATCH", "/api/federation/media/{media_id}"): _any("owner", "none"),
+    ("GET", "/media/federation/{media_id}"): _system("public", "none"),
+    ("HEAD", "/media/federation/{media_id}"): _system("public", "none"),
+    ("GET", "/media/federation/{media_id}/poster"): _system("public", "none"),
+    ("HEAD", "/media/federation/{media_id}/poster"): _system("public", "none"),
+    # Moderation reports and per-account blocks (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md FNU2b).
+    ("GET", "/api/admin/federation/reports"): _system("admin", "none"),
+    ("HEAD", "/api/admin/federation/reports"): _system("admin", "none"),
+    ("POST", "/api/admin/federation/reports/{report_id}/resolve"): _system("admin", "none"),
+    ("POST", "/api/admin/federation/reports/{report_id}/dismiss"): _system("admin", "none"),
+    ("GET", "/api/account/federation/blocks"): _any("owner", "none"),
+    ("HEAD", "/api/account/federation/blocks"): _any("owner", "none"),
+    ("POST", "/api/account/federation/blocks"): _any("owner", "none"),
+    ("DELETE", "/api/account/federation/blocks/{block_id}"): _any("owner", "none"),
+    ("POST", "/api/federation/reports"): _any("owner", "none"),
     # KNOWLEDGE_FEDERATION_DESIGN.md Section 13 (unit KF1): the inbox journal of the federation of shared knowledge, for the admin.
     ("GET", "/api/admin/federation/journal"): _system("admin", "none"),
     ("HEAD", "/api/admin/federation/journal"): _system("admin", "none"),
@@ -1981,14 +2007,29 @@ class CORSPolicyMiddleware:
 
 
 class BodyLimitMiddleware:
+    _MEDIA_UPLOAD_MAX_BYTES = 104 * 1024 * 1024
+    _PROFILE_MEDIA_MAX_BYTES = 4 * 1024 * 1024
+
     def __init__(self, app: ASGIApp, max_bytes: int = MAX_REQUEST_BODY) -> None:
         self.app = app
         self.max_bytes = max_bytes
+
+    def _effective_max_bytes(self, scope: Scope) -> int:
+        if scope.get("method") != "POST":
+            return self.max_bytes
+        parsed = scope.get(PARSED_PREFIX_STATE_KEY)
+        path = parsed.normalized_path if parsed is not None else str(scope.get("path", ""))
+        if path == "/api/federation/media":
+            return max(self.max_bytes, self._MEDIA_UPLOAD_MAX_BYTES)
+        if path in ("/api/account/profile/avatar", "/api/account/profile/header"):
+            return max(self.max_bytes, self._PROFILE_MEDIA_MAX_BYTES)
+        return self.max_bytes
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        max_bytes = self._effective_max_bytes(scope)
         lengths = _raw_headers(scope, b"content-length")
         transfer_encodings = _raw_headers(scope, b"transfer-encoding")
         length = 0
@@ -2008,7 +2049,7 @@ class BodyLimitMiddleware:
                     PlainTextResponse("Bad Request", status_code=400), scope, receive, send
                 )
                 return
-            if length > self.max_bytes:
+            if length > max_bytes:
                 await _send_response(
                     PlainTextResponse("Request Entity Too Large", status_code=413),
                     scope,
@@ -2051,7 +2092,7 @@ class BodyLimitMiddleware:
             message = await receive()
             if message["type"] == "http.request":
                 consumed += len(message.get("body", b""))
-                if consumed > self.max_bytes:
+                if consumed > max_bytes:
                     raise RequestBodyTooLarge()
             return message
 

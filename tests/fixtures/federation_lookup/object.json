@@ -27,7 +27,8 @@
       "attachments": [],
       "context": null,
       "in_reply_to": null,
-      "quote": null
+      "quote": null,
+      "quote_authorized": null
     }
   }
 }

@@ -25,6 +25,7 @@
           "context": null,
           "in_reply_to": "https://claire.example.com/ap/objects/816412345678901234",
           "quote": null,
+          "quote_authorized": null,
           "role": "opinion"
         },
         {
@@ -47,6 +48,7 @@
           "context": null,
           "in_reply_to": "https://remote.example/users/carol/notes/9",
           "quote": null,
+          "quote_authorized": null,
           "role": "opinion"
         },
         {
@@ -69,6 +71,7 @@
           "context": null,
           "in_reply_to": "https://other.example/x",
           "quote": null,
+          "quote_authorized": null,
           "role": "opinion"
         },
         {
@@ -91,6 +94,7 @@
           "context": null,
           "in_reply_to": null,
           "quote": "https://claire.example.com/ap/objects/816412345678901234",
+          "quote_authorized": true,
           "role": "opinion"
         }
       ],

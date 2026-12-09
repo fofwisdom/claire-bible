@@ -11,21 +11,29 @@
 // - Time limits: LOOKUP_SECONDS for the lookup with the read of the author, and LOOKUP_COUNT_SECONDS for the collections inside that limit.
 
 import type { Context, DocumentLoader } from "@fedify/fedify";
-import { type Actor, type Collection, isActor, Link, type Object as ASObject } from "@fedify/fedify/vocab";
+import { type Actor, type Collection, isActor, Link, type Object as ASObject, PropertyValue } from "@fedify/fedify/vocab";
 import type { TimelineEvent, TimelineObject } from "./internal_api.ts";
 import { actorAddressHost } from "./notes.ts";
-import { actorProfile, actorType, authorProfile, isPost, isPublic, normalObject, type Post } from "./timeline.ts";
+import { actorProfile, actorType, authorProfile, captureFetchedDocuments, isPost, isPublic, noFetch, normalObject, type Post } from "./timeline.ts";
 
 // The largest number of characters of a target.
 export const LOOKUP_TARGET_MAX = 2048;
 export const LOOKUP_SECONDS = 10;
 export const LOOKUP_COUNT_SECONDS = 4;
 export const LOOKUP_SUMMARY_MAX = 16384;
+const LOOKUP_FIELDS_MAX = 4;
+const LOOKUP_FIELD_NAME_MAX = 512;
+const LOOKUP_FIELD_VALUE_MAX = 4096;
 const URL_MAX = 2048;
 
 export type LookupReason = "not_found" | "blocked_domain" | "server_unavailable" | "not_public" | "unsupported_type" | "too_large";
 
-// The profile of an actor for Claire. `summary_html` is the HTML of the other server as it is: Claire sanitizes it when it renders it.
+export interface LookupField {
+  name: string;
+  value_html: string;
+}
+
+// The profile of an actor for Claire. `summary_html` and field `value_html` come from the other server as HTML: Claire sanitizes them before rendering.
 export interface LookupActor {
   iri: string;
   type: NonNullable<TimelineEvent["actor_type"]>;
@@ -33,7 +41,11 @@ export interface LookupActor {
   handle: string | null;
   url: string | null;
   summary_html: string | null;
+  icon: string | null;
+  image: string | null;
+  fields: LookupField[];
   locked: boolean;
+  indexable: boolean;
   followers: number | null;
   following: number | null;
   posts: number | null;
@@ -80,10 +92,39 @@ function none(reason: LookupReason): LookupResult {
 }
 
 // The first `url` of an actor as an address, or null. Claire makes a link from it, so only an `http:` or `https:` address of URL_MAX characters at most is given.
+function safeHttpUrl(url: URL | Link | null): string | null {
+  const value = url instanceof Link ? url.href : url;
+  return value === null || (value.protocol !== "https:" && value.protocol !== "http:") || value.href.length > URL_MAX ? null : value.href;
+}
+
 function profileUrl(actor: Actor): string | null {
-  const value = actor.url;
-  const url = value instanceof Link ? value.href : value;
-  return url === null || (url.protocol !== "https:" && url.protocol !== "http:") || url.href.length > URL_MAX ? null : url.href;
+  return safeHttpUrl(actor.url);
+}
+
+async function actorMediaUrl(embedded: () => Promise<ASObject | null>, directId: URL | null): Promise<string | null> {
+  try {
+    const media = await embedded();
+    if (media !== null) {
+      const fromMedia = safeHttpUrl(media.url);
+      if (fromMedia !== null) return fromMedia;
+    }
+  } catch {
+    // Embedded object read only: fall back to the direct URL reference when present.
+  }
+  return safeHttpUrl(directId);
+}
+
+async function actorFields(actor: Actor, contextLoader: DocumentLoader): Promise<LookupField[]> {
+  const fields: LookupField[] = [];
+  for await (const attachment of actor.getAttachments({ documentLoader: noFetch, contextLoader, suppressError: true })) {
+    if (fields.length >= LOOKUP_FIELDS_MAX) break;
+    if (!(attachment instanceof PropertyValue)) continue;
+    const name = attachment.name?.toString().trim().slice(0, LOOKUP_FIELD_NAME_MAX) ?? "";
+    const valueHtml = attachment.value?.toString().slice(0, LOOKUP_FIELD_VALUE_MAX) ?? "";
+    if (!name && !valueHtml) continue;
+    fields.push({ name, value_html: valueHtml });
+  }
+  return fields;
 }
 
 // The `totalItems` of the followers, the following, and the outbox collection of an actor, in that sequence. A collection must be on the origin of the actor (thus not on a blocked domain: the host of the actor is checked before). Null: the actor names no such collection, the read failed or was not complete at the time limit, or the collection gives no number.
@@ -127,6 +168,7 @@ export async function fediverseLookup(deps: LookupDeps, target: string): Promise
   const timer = setTimeout(() => limit.abort(), LOOKUP_SECONDS * 1000);
   try {
     const signed = withSignal(deps.documentLoader, limit.signal);
+    const capture = captureFetchedDocuments(signed);
     // The self link of a WebFinger answer can be on another host than the handle: the loader refuses a document on a blocked domain before the request.
     let refused = false;
     const documentLoader: DocumentLoader = async (url, options) => {
@@ -134,7 +176,7 @@ export async function fediverseLookup(deps: LookupDeps, target: string): Promise
         refused = true;
         throw new Error(`no fetch of ${url}`);
       }
-      return await signed(url, options);
+      return await capture.documentLoader(url, options);
     };
     const load = { documentLoader, contextLoader: deps.contextLoader };
     let found: ASObject | null = null;
@@ -153,8 +195,14 @@ export async function fediverseLookup(deps: LookupDeps, target: string): Promise
       const type = actorType(found);
       const profile = actorProfile(found);
       if (type === null || profile === null) return none("unsupported_type");
-      const [followers, following, posts] = await collectionTotals(found, id.origin, deps, limit.signal);
-      const actor: LookupActor = { iri: profile.iri, type, name: profile.name, handle: profile.handle, url: profileUrl(found), summary_html: found.summary?.toString().slice(0, LOOKUP_SUMMARY_MAX) ?? null, locked: found.manuallyApprovesFollowers ?? false, followers, following, posts };
+      const mediaLoad = { documentLoader: noFetch, contextLoader: deps.contextLoader, suppressError: true as const };
+      const [[followers, following, posts], icon, image, fields] = await Promise.all([
+        collectionTotals(found, id.origin, deps, limit.signal),
+        actorMediaUrl(() => found.getIcon(mediaLoad), found.iconId),
+        actorMediaUrl(() => found.getImage(mediaLoad), found.imageId),
+        actorFields(found, deps.contextLoader),
+      ]);
+      const actor: LookupActor = { iri: profile.iri, type, name: profile.name, handle: profile.handle, url: profileUrl(found), summary_html: found.summary?.toString().slice(0, LOOKUP_SUMMARY_MAX) ?? null, icon, image, fields, locked: found.manuallyApprovesFollowers ?? false, indexable: found.indexable ?? false, followers, following, posts };
       return { result: "actor", reason: null, actor, object: null };
     }
     if (!isPost(found)) return none("unsupported_type");
@@ -163,7 +211,7 @@ export async function fediverseLookup(deps: LookupDeps, target: string): Promise
     // The server of the object makes the statement about the author: a post without an author, or with an author on another origin, is not accepted.
     if (authorId === null || authorId.origin !== id.origin) return none("unsupported_type");
     if (await deps.isBlocked(authorId.hostname)) return none("blocked_domain");
-    const normal = await normalObject(found, authorProfile(await readAuthor(found, load), authorId), { contextLoader: deps.contextLoader });
+    const normal = await normalObject(found, authorProfile(await readAuthor(found, load), authorId), { documentLoader, contextLoader: deps.contextLoader, isBlocked: deps.isBlocked, rawObject: capture.rawObjectFor(found) });
     if (normal === "too_large") return none("too_large");
     if (normal === "no_id") return none("not_found");
     return { result: "object", reason: null, actor: null, object: normal };

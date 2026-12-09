@@ -44,7 +44,9 @@
     threadTimer: null,
     threadPolls: 0,
     threadOpenFrames: {},
-    threadRequestSeq: 0
+    threadRequestSeq: 0,
+    blocks: null,
+    blocksLoaded: false
   };
 
   function apiBaseUrl(path) {
@@ -175,6 +177,119 @@
     if (window.ClaireApp && typeof window.ClaireApp.authScope === "string") return window.ClaireApp.authScope;
     if (document.body && document.body.dataset && document.body.dataset.authScope) return document.body.dataset.authScope;
     return typeof window.AUTH_SCOPE === "string" ? window.AUTH_SCOPE : "";
+  }
+
+  function isSignedInViewer() {
+    return Boolean((state.viewer && state.viewer.account === true) || (state.mode === "workspace" && currentAuthScope() === "owner"));
+  }
+
+  function findUserBlock(actorIri, handle) {
+    return (state.blocks || []).find(function (b) {
+      return (actorIri && (b.actor_iri === actorIri || b.request === actorIri)) || (handle && b.request === handle);
+    }) || null;
+  }
+
+  function loadUserBlocks() {
+    if (!isSignedInViewer() || state.blocksLoaded) return Promise.resolve();
+    state.blocksLoaded = true;
+    return fetch("/api/account/federation/blocks?limit=80", { credentials: "same-origin", headers: { Accept: "application/json" } })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (data && Array.isArray(data.items)) {
+          state.blocks = data.items;
+          if (state.threadData) renderThreadBody(state.threadData, true);
+        } else if (state.blocks === null) {
+          state.blocks = [];
+        }
+      })
+      .catch(function () {
+        if (state.blocks === null) state.blocks = [];
+      });
+  }
+
+  function notifyUserMod(message, tone) {
+    if (window.ClaireUi && typeof window.ClaireUi.toast === "function") {
+      window.ClaireUi.toast(message, tone || "ok");
+      return;
+    }
+    var slot = document.querySelector("#home-ap-thread .uh-th-status-slot");
+    if (slot) slot.innerHTML = '<div class="uh-th-note" role="status">' + esc(message) + "</div>";
+  }
+
+  function openUserReportDialog(targetIri, objectIri, label) {
+    if (!isSignedInViewer() || !targetIri) return;
+    var dlg = document.getElementById("uh-report-dialog");
+    if (!dlg) {
+      dlg = document.createElement("dialog");
+      dlg.id = "uh-report-dialog";
+      dlg.className = "uh-dialog";
+      dlg.setAttribute("closedby", "any");
+      dlg.setAttribute("aria-labelledby", "uh-report-dialog-title");
+      dlg.innerHTML =
+        '<form id="uh-report-form" class="uh-dialog-form">'
+        + '<div class="uh-dialog-head">'
+        + '<h2 id="uh-report-dialog-title">' + esc(tr("synd.report.title")) + "</h2>"
+        + '<button type="button" data-uh-report-close class="uh-btn sm" aria-label="' + esc(tr("common.action.cancel")) + '">' + icon("close") + "</button>"
+        + "</div>"
+        + '<p id="uh-report-target-label" class="uh-th-origin"></p>'
+        + '<p class="uh-th-origin">' + esc(tr("synd.report.note")) + "</p>"
+        + '<label class="uh-dialog-label" for="uh-report-content">' + esc(tr("synd.report.content_label")) + "</label>"
+        + '<textarea id="uh-report-content" class="uh-dialog-textarea" rows="4" maxlength="1000" placeholder="' + esc(tr("synd.report.content_placeholder")) + '"></textarea>'
+        + '<p id="uh-report-msg" class="uh-th-origin" role="status"></p>'
+        + '<div class="uh-dialog-foot">'
+        + '<button type="button" data-uh-report-close class="uh-btn sm">' + esc(tr("common.action.cancel")) + "</button>"
+        + '<button type="submit" id="uh-report-submit" class="uh-btn sm pri">' + esc(tr("synd.report.submit")) + "</button>"
+        + "</div>"
+        + "</form>";
+      document.body.appendChild(dlg);
+      dlg.addEventListener("click", function (ev) {
+        if (ev.target.closest("[data-uh-report-close]")) dlg.close("cancel");
+      });
+      dlg.querySelector("#uh-report-form").addEventListener("submit", function (ev) {
+        ev.preventDefault();
+        var target = dlg.dataset.activeReportTarget || "";
+        var obj = dlg.dataset.activeReportObject || "";
+        var contentEl = document.getElementById("uh-report-content");
+        var msgEl = document.getElementById("uh-report-msg");
+        var submitBtn = document.getElementById("uh-report-submit");
+        var content = contentEl ? contentEl.value.trim() : "";
+        if (!target) return;
+        if (submitBtn) submitBtn.disabled = true;
+        if (msgEl) msgEl.textContent = tr("synd.report.sending");
+        fetch("/api/federation/reports", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify({ target: target, object_iris: obj ? [obj] : [], content: content || null })
+        }).then(function (r) {
+          return r.json().catch(function () { return {}; }).then(function (body) { return { ok: r.ok, status: r.status, body: body || {} }; });
+        }).then(function (res) {
+          if (submitBtn) submitBtn.disabled = false;
+          if (!res.ok) {
+            var code = res.body && res.body.error;
+            if (msgEl) msgEl.textContent = ["own_domain", "blocked_domain", "invalid_target", "invalid_content"].indexOf(code) >= 0 ? tr("synd.report.error." + code) : tr("synd.error.request", { error: String(code || ("HTTP " + res.status)) });
+            return;
+          }
+          dlg.close("confirm");
+          notifyUserMod(tr("synd.report.sent"), "ok");
+        }).catch(function () {
+          if (submitBtn) submitBtn.disabled = false;
+          if (msgEl) msgEl.textContent = tr("synd.error.request", { error: "network_error" });
+        });
+      });
+    }
+    dlg.dataset.activeReportTarget = targetIri;
+    dlg.dataset.activeReportObject = objectIri || "";
+    var targetLabelEl = document.getElementById("uh-report-target-label");
+    var contentEl = document.getElementById("uh-report-content");
+    var msgEl = document.getElementById("uh-report-msg");
+    var submitBtn = document.getElementById("uh-report-submit");
+    if (targetLabelEl) targetLabelEl.textContent = tr("synd.report.target_label", { target: label || targetIri });
+    if (contentEl) contentEl.value = "";
+    if (msgEl) msgEl.textContent = "";
+    if (submitBtn) submitBtn.disabled = false;
+    dlg.showModal();
+    if (contentEl) contentEl.focus();
   }
 
   function renderProfileCard() {
@@ -691,10 +806,20 @@
     var modBtn = o.moderationUrl && entry.hideable
       ? '<button type="button" class="uh-th-mod" data-uh-th-hide="' + esc(entry.iri || "") + '" data-uh-th-hidden="' + (entry.hidden ? "1" : "0") + '">' + esc(tr(entry.hidden ? "home.thread.unhide" : "home.thread.hide")) + "</button>"
       : "";
+    var remoteModBtns = "";
+    if (isSignedInViewer() && !entry.local && author.iri) {
+      var block = findUserBlock(author.iri, author.handle);
+      var blockBtn = block
+        ? '<button type="button" class="uh-th-mod" data-uh-unblock-actor="' + esc(block.id) + '" data-uh-block-iri="' + esc(author.iri) + '" data-uh-block-label="' + esc(authorLabel) + '">' + esc(tr("synd.client.action.unblock_actor")) + "</button>"
+        : '<button type="button" class="uh-th-mod" data-uh-block-actor="' + esc(author.iri) + '" data-uh-block-handle="' + esc(author.handle || "") + '" data-uh-block-label="' + esc(authorLabel) + '">' + esc(tr("synd.client.action.block_actor")) + "</button>";
+      var reportBtn = '<button type="button" class="uh-th-mod" data-uh-report-target="' + esc(author.iri) + '" data-uh-report-object="' + esc(entry.iri || entry.url || "") + '" data-uh-report-label="' + esc(authorLabel) + '">' + esc(tr("synd.client.action.report")) + "</button>";
+      remoteModBtns = blockBtn + reportBtn;
+    }
+    var rightFoot = modBtn + remoteModBtns;
     var iframeHtml = isFrameOpen
       ? '<iframe class="uh-th-frame" sandbox="" referrerpolicy="no-referrer" title="' + esc(tr("home.thread.frame_title", { author: authorLabel })) + '" src="' + esc(frameUrl) + '"></iframe>'
       : "";
-    var footItems = frameBtn || modBtn ? '<div class="uh-post-foot"><span>' + frameBtn + '</span><span>' + modBtn + "</span></div>" : "";
+    var footItems = frameBtn || rightFoot ? '<div class="uh-post-foot"><span>' + frameBtn + '</span><span class="uh-th-mod-group">' + rightFoot + "</span></div>" : "";
 
     return (
       '<div class="uh-th-node' + (o.line ? " has-line" : "") + '">'
@@ -971,6 +1096,7 @@
       var titleEl = document.getElementById("uh-thread-title");
       if (titleEl) titleEl.focus();
     }
+    loadUserBlocks();
     loadThread(id, false, reqSeq);
   }
 
@@ -1041,6 +1167,69 @@
           .catch(function () {
             modBtn.disabled = false;
           });
+        return;
+      }
+
+      var blockBtn = e.target.closest("[data-uh-block-actor]");
+      if (blockBtn) {
+        var bIri = blockBtn.getAttribute("data-uh-block-actor");
+        var bHandle = blockBtn.getAttribute("data-uh-block-handle") || "";
+        var bLabel = blockBtn.getAttribute("data-uh-block-label") || bHandle || bIri;
+        blockBtn.disabled = true;
+        fetch("/api/account/federation/blocks", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify({ target: bIri || bHandle })
+        }).then(function (r) {
+          return r.json().catch(function () { return {}; }).then(function (body) { return { ok: r.ok, status: r.status, body: body || {} }; });
+        }).then(function (res) {
+          if (!res.ok) {
+            blockBtn.disabled = false;
+            var code = res.body && res.body.error;
+            notifyUserMod(["self_block", "blocked_domain", "invalid_target"].indexOf(code) >= 0 ? tr("synd.client.block_error." + code) : tr("synd.error.request", { error: String(code || ("HTTP " + res.status)) }), "danger");
+            return;
+          }
+          if (res.body && res.body.block) {
+            state.blocks = (state.blocks || []).filter(function (b) { return String(b.id) !== String(res.body.block.id); }).concat([res.body.block]);
+          }
+          notifyUserMod(tr("synd.client.block_done", { target: bLabel }), "ok");
+          if (state.threadData) renderThreadBody(state.threadData, true);
+        }).catch(function () {
+          blockBtn.disabled = false;
+        });
+        return;
+      }
+
+      var unblockBtn = e.target.closest("[data-uh-unblock-actor]");
+      if (unblockBtn) {
+        var uId = unblockBtn.getAttribute("data-uh-unblock-actor");
+        var uIri = unblockBtn.getAttribute("data-uh-block-iri") || "";
+        var uLabel = unblockBtn.getAttribute("data-uh-block-label") || uIri || uId;
+        unblockBtn.disabled = true;
+        fetch("/api/account/federation/blocks/" + encodeURIComponent(uId), {
+          method: "DELETE",
+          credentials: "same-origin",
+          headers: { Accept: "application/json" }
+        }).then(function (r) {
+          return r.json().catch(function () { return {}; }).then(function (body) { return { ok: r.ok, status: r.status, body: body || {} }; });
+        }).then(function (res) {
+          if (!res.ok && !(res.body && res.body.error === "block_not_found")) {
+            unblockBtn.disabled = false;
+            return;
+          }
+          state.blocks = (state.blocks || []).filter(function (b) { return String(b.id) !== String(uId); });
+          notifyUserMod(tr("synd.client.unblock_done", { target: uLabel }), "ok");
+          if (state.threadData) renderThreadBody(state.threadData, true);
+        }).catch(function () {
+          unblockBtn.disabled = false;
+        });
+        return;
+      }
+
+      var reportBtn = e.target.closest("button[data-uh-report-target]");
+      if (reportBtn) {
+        openUserReportDialog(reportBtn.getAttribute("data-uh-report-target"), reportBtn.getAttribute("data-uh-report-object") || "", reportBtn.getAttribute("data-uh-report-label") || "");
         return;
       }
 

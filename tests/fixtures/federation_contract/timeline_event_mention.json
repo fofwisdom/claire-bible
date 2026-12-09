@@ -33,7 +33,8 @@
         "attachments": [],
         "context": null,
         "in_reply_to": "https://claire.example.com/ap/objects/816412345678901234",
-        "quote": null
+        "quote": null,
+        "quote_authorized": null
       },
       "parents": [],
       "actor_type": "Person",
@@ -49,6 +50,9 @@
     "decision": "accepted",
     "reason": null,
     "items": 1,
-    "notices": []
+    "notices": [],
+    "forward_actor_public_ids": [
+      "116412345678901234"
+    ]
   }
 }

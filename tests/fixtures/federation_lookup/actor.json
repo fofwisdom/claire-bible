@@ -17,7 +17,11 @@
       "locked": false,
       "followers": 12,
       "following": 3,
-      "posts": 40
+      "posts": 40,
+      "icon": null,
+      "image": null,
+      "fields": [],
+      "indexable": true
     },
     "object": null
   }

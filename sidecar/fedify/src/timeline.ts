@@ -10,8 +10,9 @@
 // - The quoted object of a post is read from the object document only (unit FP4-9Q): `quote` first, then the other keys (RT9).
 
 import type { DocumentLoader } from "@fedify/fedify";
-import { type Actor, Article, Document, getTypeId, isActor, LanguageString, Link, Mention, Note, type Object as ASObject, Page, PUBLIC_COLLECTION, Question } from "@fedify/fedify/vocab";
-import type { TimelineActor, TimelineEvent, TimelineObject } from "./internal_api.ts";
+import { type Actor, Article, Audio, Document, getTypeId, isActor, LanguageString, Link, Mention, Note, type Object as ASObject, Page, PUBLIC_COLLECTION, Question, Video } from "@fedify/fedify/vocab";
+import type { MediaKind, TimelineActor, TimelineEvent, TimelineObject } from "./internal_api.ts";
+import { verifyQuoteAuthorization } from "./quotes.ts";
 
 export const CONTENT_MAX_BYTES = 64 * 1024;
 export const MAX_ATTACHMENTS = 8;
@@ -20,9 +21,52 @@ export const MAX_MENTIONED = 16;
 
 export type Post = Note | Article | Page | Question;
 
+export interface RawDocumentCapture {
+  documentLoader: DocumentLoader;
+  rawObjectFor: (post: Post) => Record<string, unknown> | null;
+}
+
+// Wraps a DocumentLoader to keep raw JSON-LD objects so Fedify property resolution does not strip unknown fields like toot:blurhash.
+export function captureFetchedDocuments(loader: DocumentLoader): RawDocumentCapture {
+  const docs = new Map<string, Record<string, unknown>>();
+  const indexEntry = (value: unknown) => {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return;
+    const entry = value as Record<string, unknown>;
+    if (typeof entry.id === "string" && (entry.attachment !== undefined || entry["as:attachment"] !== undefined)) {
+      docs.set(entry.id, entry);
+    }
+    if (typeof entry.object === "object" && entry.object !== null && !Array.isArray(entry.object)) {
+      indexEntry(entry.object);
+    }
+  };
+  const documentLoader: DocumentLoader = async (url, options) => {
+    const result = await loader(url, options);
+    const doc = result.document;
+    if (typeof doc === "object" && doc !== null && !Array.isArray(doc)) {
+      const record = doc as Record<string, unknown>;
+      docs.set(url, record);
+      docs.set(result.documentUrl, record);
+      if (typeof record.id === "string") docs.set(record.id, record);
+      for (const listKey of ["orderedItems", "items"] as const) {
+        const list = record[listKey];
+        if (Array.isArray(list)) for (const item of list) indexEntry(item);
+      }
+      indexEntry(record);
+    }
+    return result;
+  };
+  return {
+    documentLoader,
+    rawObjectFor: (post) => (post.id === null ? null : docs.get(post.id.href) ?? null),
+  };
+}
+
 export interface LoadOptions {
   documentLoader?: DocumentLoader;
   contextLoader?: DocumentLoader;
+  isBlocked?: (host: string) => Promise<boolean>;
+  // Raw JSON-LD object document from an embedded Create or Update activity so unknown extension fields remain readable.
+  rawObject?: Record<string, unknown> | null;
 }
 
 // The post types of Section 6.1. Page is the post type of FEP-1b12 forums. A Question is stored as text without votes.
@@ -80,11 +124,103 @@ export async function localMentions(post: Post, origin: string, options: LoadOpt
   return [...found].slice(0, MAX_MENTIONED);
 }
 
-// The object that a post quotes, or null (unit FP4-9Q, RT9). FEP-044f `quote` is first; `quoteUrl` is the fallback, and Fedify reads the keys `quoteUrl`, `_misskey_quote`, and `quoteUri` as that property. A Page has no quote property. Nothing is fetched, and the authorization of the quote is not checked: Claire shows a link only.
+// The object that a post quotes, or null (unit FP4-9Q, RT9). FEP-044f `quote` is first; `quoteUrl` is the fallback, and Fedify reads the keys `quoteUrl`, `_misskey_quote`, and `quoteUri` as that property. A Page has no quote property.
 export function quotedObject(post: Post): string | null {
   if (post instanceof Page) return null;
   const quoted = post.quoteId ?? post.quoteUrl;
   return quoted === null || (quoted.protocol !== "https:" && quoted.protocol !== "http:") ? null : quoted.href.slice(0, 2048);
+}
+
+const BLURHASH_MAX = 128;
+
+function safeUrlStrings(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap(safeUrlStrings);
+  if (typeof value === "object" && value !== null) {
+    const record = value as Record<string, unknown>;
+    return [...safeUrlStrings(record.href), ...safeUrlStrings(record.url), ...safeUrlStrings(record["@id"]), ...safeUrlStrings(record.id)];
+  }
+  return [];
+}
+
+function rawString(value: unknown): string | null {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed ? trimmed.slice(0, BLURHASH_MAX) : null;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = rawString(item);
+      if (found !== null) return found;
+    }
+    return null;
+  }
+  if (typeof value === "object" && value !== null) {
+    return rawString((value as Record<string, unknown>)["@value"]);
+  }
+  return null;
+}
+
+// Reads toot:blurhash from raw attachment items because Fedify Document objects omit unknown extension properties.
+async function attachmentBlurhashes(post: Post, options: LoadOptions): Promise<Map<string, string>> {
+  let doc: Record<string, unknown> | null = options.rawObject ?? null;
+  if (doc === null) {
+    try {
+      const loaded = await post.toJsonLd({ contextLoader: options.contextLoader });
+      console.error("DEBUG loaded:", JSON.stringify(loaded));
+      if (typeof loaded === "object" && loaded !== null && !Array.isArray(loaded)) doc = loaded as Record<string, unknown>;
+    } catch {
+      return new Map();
+    }
+  }
+  if (doc === null) return new Map();
+  const raw = doc.attachment ?? doc["as:attachment"];
+  const items = Array.isArray(raw) ? raw : raw !== undefined ? [raw] : [];
+  const hashes = new Map<string, string>();
+  for (const item of items) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
+    const record = item as Record<string, unknown>;
+    const hash = rawString(record.blurhash) ?? rawString(record["toot:blurhash"]) ?? rawString(record["http://joinmastodon.org/ns#blurhash"]);
+    if (hash === null) continue;
+    for (const url of safeUrlStrings(record.url ?? record["as:url"])) {
+      if (!hashes.has(url)) hashes.set(url, hash);
+    }
+  }
+  return hashes;
+}
+
+function safeHttpHref(value: URL | Link | null): string | null {
+  const url = value instanceof Link ? value.href : value;
+  return url === null || (url.protocol !== "https:" && url.protocol !== "http:") || url.href.length > 2048 ? null : url.href;
+}
+
+function attachmentKind(attachment: Document): MediaKind {
+  if (attachment instanceof Video) return "video";
+  if (attachment instanceof Audio) return "audio";
+  const mediaType = attachment.mediaType?.toLowerCase() ?? "";
+  if (mediaType.startsWith("video/")) return "video";
+  if (mediaType.startsWith("audio/")) return "audio";
+  return "image";
+}
+
+function attachmentDuration(attachment: Document): number | null {
+  if (!(attachment instanceof Video || attachment instanceof Audio) || attachment.duration === null) return null;
+  try {
+    const seconds = attachment.duration.total({ unit: "second" });
+    return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
+  } catch {
+    return null;
+  }
+}
+
+async function attachmentPosterUrl(attachment: Document, contextLoader?: DocumentLoader): Promise<string | null> {
+  const load = { documentLoader: noFetch, contextLoader, suppressError: true as const };
+  const icon = await attachment.getIcon(load);
+  const fromIcon = safeHttpHref(icon?.url ?? attachment.iconId ?? null);
+  if (fromIcon !== null) return fromIcon;
+  const preview = await attachment.getPreview(load);
+  if (preview instanceof Document) return safeHttpHref(preview.url ?? preview.id);
+  return safeHttpHref(preview?.id ?? attachment.previewId ?? null);
 }
 
 // The normal form of a post with the given author, or the reason why it has none.
@@ -92,6 +228,7 @@ export async function normalObject(post: Post, author: TimelineActor, options: L
   if (post.id === null) return "no_id";
   const content = post.content?.toString() ?? "";
   if (new TextEncoder().encode(content).byteLength > CONTENT_MAX_BYTES) return "too_large";
+  const blurhashes = await attachmentBlurhashes(post, options);
   const attachments: TimelineObject["attachments"] = [];
   // The loader refuses each request: only an attachment that is in the document is read.
   for await (const attachment of post.getAttachments({ documentLoader: noFetch, contextLoader: options.contextLoader, suppressError: true })) {
@@ -99,8 +236,13 @@ export async function normalObject(post: Post, author: TimelineActor, options: L
     if (!(attachment instanceof Document)) continue;
     const url = href(attachment.url);
     if (url === null) continue;
-    attachments.push({ url, media_type: attachment.mediaType?.slice(0, 128) ?? null, name: plain(attachment.name, 4096), width: attachment.width, height: attachment.height, blurhash: null });
+    const kind = attachmentKind(attachment);
+    const posterUrl = await attachmentPosterUrl(attachment, options.contextLoader);
+    const duration = attachmentDuration(attachment);
+    attachments.push({ kind, url, media_type: attachment.mediaType?.slice(0, 128) ?? null, name: plain(attachment.name, 4096), width: attachment.width, height: attachment.height, blurhash: blurhashes.get(url) ?? null, poster_url: posterUrl, duration });
   }
+  const quote = quotedObject(post);
+  const quoteAuthorized = quote === null ? null : await verifyQuoteAuthorization(post, quote, options);
   const typeId = getTypeId(post);
   return {
     object_iri: post.id.href,
@@ -117,6 +259,7 @@ export async function normalObject(post: Post, author: TimelineActor, options: L
     attachments,
     context: post.contextIds[0]?.href ?? null,
     in_reply_to: post.replyTargetId?.href ?? null,
-    quote: quotedObject(post),
+    quote,
+    quote_authorized: quoteAuthorized,
   };
 }

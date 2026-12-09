@@ -17,8 +17,8 @@ from .timefmt import UtcFormatter
 
 __all__ = ["LOG_SUBDIRS", "DATED_LOG_RE", "claire_log_dir", "daily_log_handler", "dated_log_date", "dated_log_files", "is_daily_log_handler", "roll_daily_file"]
 
-# The subdirectories of the log directory and their writers: Python services, Fedify sidecar, and edge (nginx).
-LOG_SUBDIRS: tuple[str, ...] = ("claire", "fedify", "edge")
+# The subdirectories of the log directory and their writers: Python services, Fedify sidecar, edge (nginx), and media daemon.
+LOG_SUBDIRS: tuple[str, ...] = ("claire", "fedify", "edge", "media")
 
 # A file of an earlier UTC day: ``api.log.2026-11-30``, also ``error.log.2026-11-30.gz``.
 DATED_LOG_RE = re.compile(r"^(?P<base>.+)\.(?P<date>\d{4}-\d{2}-\d{2})(?:\.gz)?$")

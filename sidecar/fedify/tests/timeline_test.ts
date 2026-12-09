@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { generateCryptoKeyPair, MemoryKvStore, signRequest } from "@fedify/fedify";
-import { type Activity, Announce, Create, CryptographicKey, Delete, Document, Endpoints, LanguageString, Like, Mention, Note, Page, Person, PUBLIC_COLLECTION, Undo, Update } from "@fedify/fedify/vocab";
+import { type Activity, Announce, Audio, Create, CryptographicKey, Delete, Document, Endpoints, Image, LanguageString, Like, Mention, Note, Page, Person, PUBLIC_COLLECTION, QuoteAuthorization, Undo, Update, Video } from "@fedify/fedify/vocab";
 import { InternalApi } from "../src/internal_api.ts";
 import { Sidecar } from "../src/sidecar.ts";
 import { CONTENT_MAX_BYTES, MAX_ATTACHMENTS } from "../src/timeline.ts";
@@ -122,7 +122,7 @@ Deno.test("a Delete of an object and an Undo(Announce) are timeline events witho
   try {
     await post(new Delete({ id: new URL("https://remote.example/activities/204"), actor: new URL(DAN), object: new URL("https://remote.example/notes/4") }));
     assert.deepEqual(fake.timelineEvents, [fixture("timeline_event_delete").request.body]);
-    fake.timelineDecision = { decision: "accepted", reason: null, items: 1, notices: [] };
+    fake.timelineDecision = { decision: "accepted", reason: null, items: 1, notices: [], forward_actor_public_ids: [] };
     const announce = new Announce({ id: new URL("https://remote.example/activities/202"), actor: new URL(DAN), object: new URL("https://forum.example/post/42") });
     await post(new Undo({ id: new URL("https://remote.example/activities/205"), actor: new URL(DAN), object: announce }));
     const undo = fake.timelineEvents[1];
@@ -150,7 +150,7 @@ Deno.test("an actor that no account follows gets no fetch: the activity stays an
 Deno.test("a reply brings its parent chain, nearest first, within the depth of Claire, and the chain stops at a parent that is not public", async () => {
   const { fake, post, add, restore } = setup();
   try {
-    fake.timelineDecision = { decision: "accepted", reason: null, items: 1, notices: [] };
+    fake.timelineDecision = { decision: "accepted", reason: null, items: 1, notices: [], forward_actor_public_ids: [] };
     fake.followed.add(BOB);
     await add(note("https://forum.example/c/3", ERIN, { replyTarget: new URL("https://forum.example/c/2") }));
     await add(note("https://forum.example/c/2", ERIN, { replyTarget: new URL("https://forum.example/c/1") }));
@@ -197,7 +197,7 @@ Deno.test("an object of another author, a body above the limit, and an announced
 Deno.test("an Update has the changed object and asks no interest, and only the first attachments within the limit are kept", async () => {
   const { fake, post, restore } = setup();
   try {
-    fake.timelineDecision = { decision: "ignored", reason: "no_item", items: 0, notices: [] };
+    fake.timelineDecision = { decision: "ignored", reason: "no_item", items: 0, notices: [], forward_actor_public_ids: [] };
     const attachments = Array.from({ length: MAX_ATTACHMENTS + 2 }, (_, i) => new Document({ url: new URL(`https://remote.example/media/${i}.png`), mediaType: "image/png" }));
     await post(new Update({ id: new URL("https://remote.example/activities/240"), actor: new URL(BOB), object: note("https://remote.example/notes/40", BOB, { content: "<p>changed</p>", attachments }) }));
     const [event] = fake.timelineEvents;
@@ -299,6 +299,130 @@ Deno.test("a Like and an Announce of an object of this server and their Undo are
     assert.deepEqual(fake.timelineEvents, []);
     // The object of this server is not fetched.
     assert.ok(!fetched.some((url) => url.startsWith(ORIGIN)));
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("a Create with a quote populates quote_authorized using remote QuoteAuthorization when followed and skips fetch when unfollowed", async () => {
+  const { fake, post, add, objects, fetched, restore } = setup();
+  try {
+    fake.timelineDecision = { decision: "accepted", reason: null, items: 1, notices: [], forward_actor_public_ids: [] };
+    const authId = "https://forum.example/quote-authorizations/1";
+    const quotedId = "https://forum.example/post/42";
+    const quotingId = "https://remote.example/notes/quote-1";
+    objects.set(authId, await new QuoteAuthorization({
+      id: new URL(authId),
+      attribution: new URL(ERIN),
+      interactingObject: new URL(quotingId),
+      interactionTarget: new URL(quotedId),
+    }).toJsonLd());
+    const quoting = note(quotingId, DAN, { quote: new URL(quotedId), quoteAuthorization: new URL(authId) });
+    await post(new Create({ id: new URL("https://remote.example/activities/quote-1"), actor: new URL(DAN), object: quoting, to: PUBLIC_COLLECTION }));
+    assert.equal((fake.timelineEvents[0].object as { quote: string; quote_authorized: boolean | null }).quote_authorized, true);
+    assert.ok(fetched.includes(authId));
+
+    // Unfollowed actor mentioning Alice does not fetch remote QuoteAuthorization (gets quote_authorized: false).
+    fetched.length = 0;
+    const unfollowedAuthId = "https://forum.example/quote-authorizations/2";
+    const mentionQuotingId = "https://remote.example/notes/quote-2";
+    objects.set(unfollowedAuthId, await new QuoteAuthorization({
+      id: new URL(unfollowedAuthId),
+      attribution: new URL(ERIN),
+      interactingObject: new URL(mentionQuotingId),
+      interactionTarget: new URL(quotedId),
+    }).toJsonLd());
+    const mentionQuoting = note(mentionQuotingId, BOB, { quote: new URL(quotedId), quoteAuthorization: new URL(unfollowedAuthId), tags: [new Mention({ href: new URL(ALICE_ACTOR), name: "@alice@claire.example.com" })] });
+    await post(new Create({ id: new URL("https://remote.example/activities/quote-2"), actor: new URL(BOB), object: mentionQuoting, to: PUBLIC_COLLECTION }));
+    assert.equal((fake.timelineEvents[1].object as { quote_authorized: boolean | null }).quote_authorized, false);
+    assert.ok(!fetched.includes(unfollowedAuthId));
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("inbound Create and Announce extract toot:blurhash on attachments into TimelineObject", async () => {
+  const { fake, sidecar, objects, restore } = setup();
+  try {
+    fake.timelineDecision = { decision: "accepted", reason: null, items: 1, notices: [], forward_actor_public_ids: [] };
+    const createdObj = await note("https://remote.example/notes/blur-1", DAN, {
+      attachments: [new Document({ url: new URL("https://remote.example/media/blur1.png"), mediaType: "image/png", width: 640, height: 480 })],
+    }).toJsonLd() as Record<string, unknown>;
+    (createdObj.attachment as Record<string, unknown>).blurhash = "L6PZfSi_.AyE_3t7t7R**0o#DgR4";
+    const createActivity = await new Create({ id: new URL("https://remote.example/activities/blur-1"), actor: new URL(DAN), to: PUBLIC_COLLECTION }).toJsonLd() as Record<string, unknown>;
+    createActivity["@context"] = [
+      ...(Array.isArray(createActivity["@context"]) ? createActivity["@context"] : [createActivity["@context"]]),
+      { blurhash: "toot:blurhash" },
+    ];
+    createActivity.object = createdObj;
+    const createBody = new TextEncoder().encode(JSON.stringify(createActivity));
+    const createReq = await signRequest(new Request(`${ORIGIN}/ap/inbox`, { method: "POST", headers: { "content-type": AS2 }, body: createBody }), remoteKeys.privateKey, new URL(`${DAN}#main-key`));
+    assert.equal((await sidecar.handle(createReq)).status, 202);
+    const createdEvent = fake.timelineEvents[0].object as { attachments: { blurhash: string | null }[] };
+    assert.equal(createdEvent.attachments[0].blurhash, "L6PZfSi_.AyE_3t7t7R**0o#DgR4");
+
+    const announcedId = "https://forum.example/post/blur-2";
+    const announcedDoc = await new Note({
+      id: new URL(announcedId),
+      attribution: new URL(ERIN),
+      content: "<p>Boosted photo</p>",
+      to: PUBLIC_COLLECTION,
+      attachments: [new Document({ url: new URL("https://forum.example/media/blur2.webp"), mediaType: "image/webp" })],
+    }).toJsonLd() as Record<string, unknown>;
+    (announcedDoc.attachment as Record<string, unknown>)["toot:blurhash"] = "LKO2?U%2Tw=w]~RBVZRi};RPxuwH";
+    objects.set(announcedId, announcedDoc);
+    const announceBody = new TextEncoder().encode(JSON.stringify(await new Announce({ id: new URL("https://remote.example/activities/blur-2"), actor: new URL(DAN), object: new URL(announcedId), to: PUBLIC_COLLECTION }).toJsonLd()));
+    const announceReq = await signRequest(new Request(`${ORIGIN}/ap/inbox`, { method: "POST", headers: { "content-type": AS2 }, body: announceBody }), remoteKeys.privateKey, new URL(`${DAN}#main-key`));
+    assert.equal((await sidecar.handle(announceReq)).status, 202);
+    const announcedEvent = fake.timelineEvents[1].object as { attachments: { blurhash: string | null }[] };
+    assert.equal(announcedEvent.attachments[0].blurhash, "LKO2?U%2Tw=w]~RBVZRi};RPxuwH");
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("inbound Video and Audio extract kind, duration, poster_url, and toot:blurhash into TimelineObject", async () => {
+  const { fake, sidecar, restore } = setup();
+  try {
+    fake.timelineDecision = { decision: "accepted", reason: null, items: 1, notices: [], forward_actor_public_ids: [] };
+    const mediaNote = await note("https://remote.example/notes/video-1", DAN, {
+      attachments: [
+        new Video({
+          url: new URL("https://remote.example/media/clip.mp4"),
+          mediaType: "video/mp4",
+          name: "clip",
+          width: 1280,
+          height: 720,
+          duration: Temporal.Duration.from("PT1M30S"),
+          icon: new Image({ url: new URL("https://remote.example/media/clip-poster.jpg"), mediaType: "image/jpeg" }),
+        }),
+        new Audio({
+          url: new URL("https://remote.example/media/voice.mp3"),
+          mediaType: "audio/mpeg",
+          duration: Temporal.Duration.from({ milliseconds: 5250 }),
+        }),
+        new Document({
+          url: new URL("https://remote.example/media/doc-video.webm"),
+          mediaType: "video/webm",
+        }),
+      ],
+    }).toJsonLd() as Record<string, unknown>;
+    ((mediaNote.attachment as Record<string, unknown>[])[0]).blurhash = "L6PZfSi_.AyE_3t7t7R**0o#DgR4";
+    const createActivity = await new Create({ id: new URL("https://remote.example/activities/video-1"), actor: new URL(DAN), to: PUBLIC_COLLECTION }).toJsonLd() as Record<string, unknown>;
+    createActivity["@context"] = [
+      ...(Array.isArray(createActivity["@context"]) ? createActivity["@context"] : [createActivity["@context"]]),
+      { blurhash: "toot:blurhash" },
+    ];
+    createActivity.object = mediaNote;
+    const body = new TextEncoder().encode(JSON.stringify(createActivity));
+    const req = await signRequest(new Request(`${ORIGIN}/ap/inbox`, { method: "POST", headers: { "content-type": AS2 }, body }), remoteKeys.privateKey, new URL(`${DAN}#main-key`));
+    assert.equal((await sidecar.handle(req)).status, 202);
+    const parsedAttachments = (fake.timelineEvents[0].object as { attachments: { kind: string; poster_url: string | null; duration: number | null; blurhash: string | null }[] }).attachments;
+    assert.deepEqual(parsedAttachments.map((a) => ({ kind: a.kind, poster_url: a.poster_url, duration: a.duration, blurhash: a.blurhash })), [
+      { kind: "video", poster_url: "https://remote.example/media/clip-poster.jpg", duration: 90, blurhash: "L6PZfSi_.AyE_3t7t7R**0o#DgR4" },
+      { kind: "audio", poster_url: null, duration: 5.25, blurhash: null },
+      { kind: "video", poster_url: null, duration: null, blurhash: null },
+    ]);
   } finally {
     restore();
   }

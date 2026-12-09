@@ -29,7 +29,7 @@ export function assembleFederationBuilder(deps: FederationAssemblyDeps): Federat
   return builder;
 }
 
-export type FederationRuntimeOptions = Pick<FederationOptions<void>, "userAgent" | "documentLoaderTimeout" | "signatureTimeWindow" | "firstKnock" | "maxHttpSignatures" | "publicKeyTtl" | "httpMessageSignaturesSpecTtl" | "outboxRetryPolicy" | "inboxRetryPolicy" | "taskRetryPolicy" | "trailingSlashInsensitive" | "permanentFailureStatusCodes" | "kvPrefixes">;
+export type FederationRuntimeOptions = Pick<FederationOptions<void>, "userAgent" | "documentLoaderTimeout" | "signatureTimeWindow" | "firstKnock" | "inboxChallengePolicy" | "maxHttpSignatures" | "publicKeyTtl" | "httpMessageSignaturesSpecTtl" | "outboxRetryPolicy" | "inboxRetryPolicy" | "taskRetryPolicy" | "trailingSlashInsensitive" | "permanentFailureStatusCodes" | "kvPrefixes">;
 
 export function federationRuntimeOptions(origin: string, softwareVersion: string): FederationRuntimeOptions {
   const retryPolicy = createExponentialBackoffPolicy({
@@ -42,6 +42,11 @@ export function federationRuntimeOptions(origin: string, softwareVersion: string
     documentLoaderTimeout: { seconds: 15 },
     signatureTimeWindow: { hours: 1 },
     firstKnock: "rfc9421",
+    inboxChallengePolicy: {
+      enabled: true,
+      components: ["@method", "@target-uri", "@authority", "content-digest"],
+      requestNonce: false,
+    },
     maxHttpSignatures: 10,
     publicKeyTtl: { days: 30 },
     httpMessageSignaturesSpecTtl: { days: 90 },

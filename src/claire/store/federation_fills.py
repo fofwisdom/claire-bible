@@ -113,8 +113,8 @@ def _copy(conn: sqlite3.Connection, *, account_id: int, actor_iri: str, followed
         if followed is not None and isinstance(in_reply_to_iri, str) and not _reply_kept(conn, account_id, actor_iri, in_reply_to_iri, followed):
             continue
         made = conn.execute(
-            "INSERT OR IGNORE INTO federation_timeline_items (account_id, object_iri, url, object_type, author_iri, author_json, name, summary, sensitive, content_html, language, attachments_json, context_iri, in_reply_to_iri, quote_of_iri, published_at, updated_at, in_timeline, mention, received_at, unread, filled) "
-            "SELECT ?, object_iri, url, object_type, author_iri, author_json, name, summary, sensitive, content_html, language, attachments_json, context_iri, in_reply_to_iri, quote_of_iri, published_at, updated_at, 0, 0, ?, 0, 1 FROM federation_timeline_items WHERE account_id=? AND object_iri=?",
+            "INSERT OR IGNORE INTO federation_timeline_items (account_id, object_iri, url, object_type, author_iri, author_json, name, summary, sensitive, content_html, language, attachments_json, context_iri, in_reply_to_iri, quote_of_iri, quote_authorized, published_at, updated_at, in_timeline, mention, received_at, unread, filled) "
+            "SELECT ?, object_iri, url, object_type, author_iri, author_json, name, summary, sensitive, content_html, language, attachments_json, context_iri, in_reply_to_iri, quote_of_iri, quote_authorized, published_at, updated_at, 0, 0, ?, 0, 1 FROM federation_timeline_items WHERE account_id=? AND object_iri=?",
             (account_id, now, int(source[0]), str(object_iri)),
         ).rowcount
         copied += int(bool(made))

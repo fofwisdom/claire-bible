@@ -212,6 +212,8 @@ def _client_account_federation(client: sqlite3.Connection, match: HostMatch, res
             # Rows that the table of Section 9 names without a key of ``DELETED_KEYS``: they go, and the numbers do not show them.
             _delete_rowids(client, "federation_fills", _rowids(client, "federation_fills", ("actor_iri",), match), apply=True)
             _delete_rowids(client, "federation_auto_replies", _rowids(client, "federation_auto_replies", ("sender_iri",), match), apply=True)
+            if _has_table(client, "federation_account_blocks"):
+                _delete_rowids(client, "federation_account_blocks", _rowids(client, "federation_account_blocks", ("actor_iri", "request"), match), apply=True)
     return size
 
 
@@ -379,6 +381,8 @@ def _purge(conn: sqlite3.Connection, client: sqlite3.Connection, domain: str, *,
     if apply:
         # Rows that the table of Section 9 names without a key of ``DELETED_KEYS``, and tables that keep data of the server: they go, and the numbers do not show them.
         _delete_rowids(conn, "federation_body_readers", _rowids(conn, "federation_body_readers", ("server_actor_iri",), match), apply=True)
+        if _has_table(conn, "federation_reports"):
+            _delete_rowids(conn, "federation_reports", _domain_rowids(conn, "federation_reports", "reporter_host", domain), apply=True)
         deleted["server"] = 1 if known_servers.remove_server(conn, domain) else 0
     else:
         deleted["server"] = 1 if known_servers.get_server(conn, domain) is not None else 0

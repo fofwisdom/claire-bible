@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { MemoryKvStore } from "@fedify/fedify";
 import { Endpoints, Person } from "@fedify/fedify/vocab";
-import { InternalApi } from "../src/internal_api.ts";
+import { InternalApi, SERVER_ACTOR_ID } from "../src/internal_api.ts";
 import { Sidecar } from "../src/sidecar.ts";
 import { fakeClaire, fixture, KEY } from "./fixtures.ts";
 
@@ -54,8 +54,8 @@ function setup() {
   return { fake, sidecar, deliveries, setTasks, setAck, restore: () => (globalThis.fetch = realFetch) };
 }
 
-function task(id: number, kind: string, target: string, followingId: string | null) {
-  return { id, kind, actor_public_id: ALICE, target, following_id: followingId, created_at: 1800000360.0, lease_until: 1800000700.0 };
+function task(id: number, kind: string, target: string, followingId: string | null, extra: { actor_public_id?: string; object_iris?: string[]; content?: string | null } = {}) {
+  return { id, kind, actor_public_id: extra.actor_public_id ?? ALICE, target, following_id: followingId, object_iris: extra.object_iris ?? [], content: extra.content ?? null, created_at: 1800000360.0, lease_until: 1800000700.0 };
 }
 
 Deno.test("a follow task resolves the handle, sends Follow with the follow ID, and gives the actor to Claire; a removed follower gets Reject", async () => {
@@ -123,6 +123,81 @@ Deno.test("the following collection shows the total only", async () => {
     const collection = await response.json();
     assert.equal(collection.totalItems, 1);
     assert.ok(!JSON.stringify(collection).includes("remote.example"));
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("block and unblock client tasks send Block with ResolvedActor ack and Undo(Block) with matching ID", async () => {
+  const { fake, sidecar, deliveries, setTasks, setAck, restore } = setup();
+  try {
+    setTasks([
+      task(10, "block", "@mallory@remote.example", "42"),
+      task(11, "unblock", "https://remote.example/users/mallory", "42"),
+    ]);
+    setAck(10);
+    setAck(11);
+    assert.equal(await sidecar.processClientTasks(), 2);
+    assert.equal(fake.clientAcks[0].result, "handed_off");
+    assert.deepEqual(fake.clientAcks[0].actor, {
+      iri: "https://remote.example/users/mallory",
+      type: "Person",
+      inbox: "https://remote.example/users/mallory/inbox",
+      shared_inbox: "https://remote.example/inbox",
+      name: "Mallory",
+    });
+    assert.deepEqual(fake.clientAcks[1], { id: 11, result: "handed_off", error_code: null, actor: null });
+
+    assert.equal(deliveries.length, 2);
+    const block = deliveries[0].body;
+    assert.equal(block.type, "Block");
+    assert.equal(block.id, `${ALICE_URL}#blocks/42`);
+    assert.equal(block.actor, ALICE_URL);
+    assert.equal(block.to, "https://remote.example/users/mallory");
+    assert.equal(block.object, "https://remote.example/users/mallory");
+    assert.ok(!JSON.stringify(block).includes("Public"));
+
+    const unblock = deliveries[1].body;
+    assert.equal(unblock.type, "Undo");
+    assert.equal(unblock.id, `${ALICE_URL}#blocks/42/undo`);
+    assert.equal(unblock.to, "https://remote.example/users/mallory");
+    assert.deepEqual((unblock.object as Record<string, unknown>).id, `${ALICE_URL}#blocks/42`);
+    assert.deepEqual((unblock.object as Record<string, unknown>).type, "Block");
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("flag client task sends Flag from server actor with object_iris and content, and rejects blocked domains", async () => {
+  const { fake, sidecar, deliveries, setTasks, setAck, restore } = setup();
+  try {
+    const serverActorUrl = `${ORIGIN}/ap/actors/${SERVER_ACTOR_ID}`;
+    setTasks([
+      task(12, "flag", "https://remote.example/users/mallory", null, {
+        actor_public_id: SERVER_ACTOR_ID,
+        object_iris: ["https://remote.example/users/mallory", "https://remote.example/notes/99"],
+        content: "Spam link",
+      }),
+      task(13, "flag", "https://blocked.example/users/eve", null, {
+        actor_public_id: SERVER_ACTOR_ID,
+        object_iris: ["https://blocked.example/users/eve"],
+        content: "Abuse",
+      }),
+    ]);
+    setAck(12);
+    setAck(13, "rejected");
+    assert.equal(await sidecar.processClientTasks(), 2);
+    assert.deepEqual(fake.clientAcks[0], { id: 12, result: "handed_off", error_code: null, actor: null });
+    assert.deepEqual(fake.clientAcks[1], { id: 13, result: "rejected", error_code: "blocked_domain", actor: null });
+
+    assert.equal(deliveries.length, 1);
+    const flag = deliveries[0].body;
+    assert.equal(flag.type, "Flag");
+    assert.equal(flag.id, `${serverActorUrl}#flags/12`);
+    assert.equal(flag.actor, serverActorUrl);
+    assert.equal(flag.to, "https://remote.example/users/mallory");
+    assert.deepEqual(flag.object, ["https://remote.example/users/mallory", "https://remote.example/notes/99"]);
+    assert.equal(flag.content, "Spam link");
   } finally {
     restore();
   }

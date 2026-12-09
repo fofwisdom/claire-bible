@@ -204,3 +204,109 @@ def test_compose_model_of_the_core_devnet_wires_the_access_proxy(tmp_path):
     mounts = {volume["target"]: volume for volume in access["volumes"]}
     assert mounts["/devnet/access_proxy.py"]["source"] == str(net.ops / "access_proxy.py")
     assert mounts["/devnet/access_proxy.py"]["read_only"] is True
+
+
+MEDIA_SIDECAR_DIR = REPO_ROOT / "sidecar" / "media"
+PERMITTED_MEDIA_LICENSES = re.compile(r"^(LGPL-2\.1-or-later|BSD-2-Clause|Zlib|PSF-2\.0)$")
+
+
+def _service_block(name: str, service: str) -> str:
+    """Return the lines of one named service in a Compose file, without preceding comments."""
+    lines: list[str] = []
+    found = False
+    for line in (REPO_ROOT / name).read_text(encoding="utf-8").splitlines():
+        if re.fullmatch(rf"  {re.escape(service)}:\s*", line):
+            found = True
+            continue
+        if found and re.match(r"  [^\s#]", line) or (found and re.match(r"^[^\s#]", line)):
+            break
+        if found:
+            lines.append(line)
+    assert lines, f"{name} must define the service {service}"
+    return "\n".join(lines)
+
+
+@pytest.mark.parametrize("name", ["docker-compose.yml", "docker-compose.dev.yml"])
+def test_media_service_text_has_only_permitted_mounts_and_no_env_file(name):
+    block = _service_block(name, "media")
+    sources = re.findall(r'source:\s*"?([^"\n]+)"?', block)
+    assert [source.rsplit("}", 1)[-1] for source in sources] == ["/media_staging", "/auth/fedify_service.key", "/media"]
+    assert sources[2].startswith("${CB_LOG_DIR:?")
+    assert block.count("create_host_path: false") == 3
+    assert "read_only: true" in block
+    for forbidden in ("claire.db", "/app/data", "/app/vault", "env_file", "ports:", ".gemini", ".codex", "/host-bin"):
+        assert forbidden not in block
+
+
+def test_media_dockerfile_uses_lgpl_ffmpeg_and_openh264_without_gpl():
+    dockerfile = (MEDIA_SIDECAR_DIR / "Dockerfile").read_text(encoding="utf-8")
+    instructions = "\n".join(line for line in dockerfile.splitlines() if not line.lstrip().startswith("#"))
+    for required in ("--enable-lgpl", "--disable-gpl", "--disable-nonfree", "--disable-network", "--disable-autodetect", "--enable-libopenh264", "THIRD_PARTY_LICENSES.md", "/app/licenses"):
+        assert required in instructions
+    for forbidden in ("--enable-gpl", "--enable-nonfree", "libx264", "x264", "apt-get install -y --no-install-recommends ffmpeg"):
+        assert forbidden not in instructions
+
+
+def test_media_license_table_permits_only_lgpl_and_permissive_components():
+    listed: dict[str, str] = {}
+    for line in (MEDIA_SIDECAR_DIR / "THIRD_PARTY_LICENSES.md").read_text(encoding="utf-8").splitlines():
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if line.startswith("| `") and len(cells) >= 3:
+            listed[cells[0].strip("`")] = cells[2]
+    assert set(listed) == {"FFmpeg", "OpenH264", "zlib", "Python"}
+    assert all(PERMITTED_MEDIA_LICENSES.fullmatch(lic) for lic in listed.values())
+
+
+@pytest.mark.skipif(DOCKER is None, reason="docker is not installed")
+@pytest.mark.parametrize(("dev", "data_dir"), [(False, "data"), (True, ".dev/data")])
+def test_compose_model_hardens_media_daemon_and_isolates_network(dev, data_dir):
+    model = _compose_model(dev=dev)
+    assert "media" in model["services"] and "profiles" not in model["services"]["media"]
+    media = model["services"]["media"]
+    api = model["services"]["api"]
+    data = REPO_ROOT / data_dir
+    log = REPO_ROOT / (".dev/var/log" if dev else "var/log")
+
+    mounts = {volume["target"]: volume for volume in media["volumes"]}
+    assert {target: volume["source"] for target, volume in mounts.items()} == {
+        "/staging": str(data / "media_staging"),
+        "/data/auth/fedify_service.key": str(data / "auth" / "fedify_service.key"),
+        "/logs": str(log / "media"),
+    }
+    assert all(volume["type"] == "bind" and volume["bind"]["create_host_path"] is False for volume in mounts.values())
+    assert mounts["/data/auth/fedify_service.key"]["read_only"] is True
+
+    assert media["user"] == "1000:1000"
+    assert "env_file" not in media
+    assert not media.get("ports")
+    assert media["read_only"] is True
+    assert set(media["tmpfs"]) == {"/tmp", "/var/tmp"}
+    assert media["cap_drop"] == ["ALL"]
+    assert "no-new-privileges:true" in media["security_opt"]
+    assert media["mem_limit"] and media["cpus"] and media["pids_limit"]
+    assert set(media["networks"]) == {"media_internal"}
+    assert model["networks"]["media_internal"]["internal"] is True
+    assert media["environment"]["CLAIRE_MEDIA_KEY_FILE"] == "/data/auth/fedify_service.key"
+    assert media["environment"]["CLAIRE_MEDIA_LOG_FILE"] == "/logs/media.log"
+    assert media["depends_on"]["api"]["condition"] == "service_healthy"
+    assert api["environment"]["CLAIRE_MEDIA_DAEMON_URL"] == "http://media:8792"
+    assert api["environment"]["CLAIRE_MEDIA_STAGING_DIR"] == "/app/data/media_staging"
+    assert api["environment"]["CLAIRE_MEDIA_KEY_FILE"] == "/app/data/auth/fedify_service.key"
+
+
+@pytest.mark.skipif(DOCKER is None, reason="docker is not installed")
+def test_compose_model_of_devnet_keeps_media_on_internal_default_network_only(tmp_path):
+    from ops import devnet
+
+    net = devnet.Devnet(REPO_ROOT)
+    net.run_dir = tmp_path / "devnet"
+    env = net._server_env("a")
+    net.run_dir.mkdir()
+    (net.run_dir / "a.env").write_text("CLAIRE_FQDN=a.claire.test\n", encoding="utf-8")
+    result = subprocess.run([DOCKER, "compose", "-f", str(REPO_ROOT / "docker-compose.yml"), "-f", str(net.ops / "compose.server.yml"), "--profile", "bot", "config", "--format", "json"], cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr[-4000:]
+    model = json.loads(result.stdout)
+    media = model["services"]["media"]
+    assert set(media["networks"]) == {"default"}
+    assert model["networks"]["default"]["internal"] is True
+    assert not media.get("ports")

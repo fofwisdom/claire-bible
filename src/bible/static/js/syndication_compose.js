@@ -23,11 +23,12 @@
   let mentionField = null;
 
   const AVAILABLE = cfg.authScope === "owner";
-  const KNOWN_ERRORS = ["not_actor", "empty_content", "content_too_long", "summary_too_long", "too_many_mentions", "too_many_tags", "invalid_language", "invalid_mention", "blocked_domain", "item_not_found", "note_not_found", "invalid_quote_policy"];
+  const MAX_MEDIA = 4;
+  const KNOWN_ERRORS = ["not_actor", "empty_content", "content_too_long", "summary_too_long", "too_many_mentions", "too_many_tags", "invalid_language", "invalid_mention", "blocked_domain", "item_not_found", "note_not_found", "invalid_quote_policy", "unsupported_media_type", "invalid_image", "invalid_media_file", "file_too_large", "invalid_alt_text", "too_many_attachments", "mixed_media_kinds", "media_not_ready", "media_not_found", "media_processor_unavailable", "transcode_failed", "media_processing_timeout", "media_processing_failed"];
   const QUOTE_ERRORS = ["quote_not_found", "invalid_state", "object_not_found", "quote_always_permitted"];
   const QUOTE_STATES = ["pending", "approved", "refused", "revoked"];
   // mode: "new", "reply", "quote", or "edit". item: the item of a reply, of a quote, or of an edit.
-  const S = { mode: "new", item: null, busy: false, opener: null, confirmDeleteId: null };
+  const S = { mode: "new", item: null, busy: false, uploading: false, media: [], pollTimer: null, pollGen: 0, opener: null, confirmDeleteId: null };
   // The quote requests of remote actors: requests wait for the owner, authorizations are approved.
   const Q = { requests: [], authorizations: [], pending: 0, busy: false, confirmRevokeId: null };
   let hooks = { findItem: () => null, applyItem: () => {}, renderClient: () => {}, refresh: () => {}, removed: () => {}, ticker: () => {}, selectItem: () => {} };
@@ -163,7 +164,55 @@
 
   // --- Inline Compose Panel -------------------------------------------------
 
+  function stopMediaPolling() {
+    S.pollGen += 1;
+    if (S.pollTimer) {
+      clearTimeout(S.pollTimer);
+      S.pollTimer = null;
+    }
+  }
+
+  function mediaKindOf(m) {
+    if (m && (m.kind === "video" || m.kind === "audio" || m.kind === "image")) return m.kind;
+    const mt = String((m && m.media_type) || "").toLowerCase();
+    if (mt.startsWith("video/")) return "video";
+    if (mt.startsWith("audio/")) return "audio";
+    return "image";
+  }
+
+  function fileKindOf(file) {
+    const mt = String((file && file.type) || "").toLowerCase();
+    if (mt.startsWith("video/")) return "video";
+    if (mt.startsWith("audio/")) return "audio";
+    const name = String((file && file.name) || "").toLowerCase();
+    if (/\.(mp4|webm|mov|m4v)$/.test(name)) return "video";
+    if (/\.(mp3|ogg|wav|flac|opus|aac|m4a|3gp)$/.test(name)) return "audio";
+    return "image";
+  }
+
+  function mediaSlotsRemaining() {
+    if (S.media.some((m) => { const k = mediaKindOf(m); return k === "video" || k === "audio"; })) return 0;
+    return Math.max(0, MAX_MEDIA - S.media.length);
+  }
+
+  function hasPendingMedia() {
+    return S.media.some((m) => m.status === "queued" || m.status === "processing");
+  }
+
+  function hasFailedMedia() {
+    return S.media.some((m) => m.status === "failed");
+  }
+
+  function fmtMediaDuration(seconds) {
+    if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) return "";
+    const total = Math.round(seconds);
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    return `${m}:${String(s).padStart(2, "0")}`;
+  }
+
   function closePanel(restoreFocus) {
+    stopMediaPolling();
     const panel = $("panel-note-compose");
     if (!panel || panel.hidden) return;
     panel.hidden = true;
@@ -213,8 +262,28 @@
     // The quote policy of the note (design Section 5.4 rule 6): the default of a note is "public".
     const policy = $("note-compose-quote-policy");
     if (policy) policy.value = note && note.quote_policy ? note.quote_policy : "public";
+    const sens = $("note-compose-sensitive");
+    if (sens) sens.checked = Boolean(note && note.sensitive);
+    stopMediaPolling();
+    S.media = mode === "edit" && note && Array.isArray(note.media)
+      ? note.media.slice(0, MAX_MEDIA).map((m) => ({
+          id: String(m.id || ""),
+          kind: mediaKindOf(m),
+          status: "ready",
+          url: m.url || "",
+          poster_url: m.poster_url || "",
+          media_type: m.media_type || "",
+          width: m.width || null,
+          height: m.height || null,
+          duration: typeof m.duration === "number" ? m.duration : null,
+          blurhash: m.blurhash || null,
+          alt_text: String(m.alt_text || m.name || "")
+        })).filter((m) => m.id)
+      : [];
+    S.uploading = false;
+    renderComposeMedia();
     $("note-compose-msg").textContent = "";
-    $("btn-note-compose").disabled = false;
+    syncComposeSubmitState();
     updateCount();
     panel.hidden = false;
     const readerPane = $("client-reader-pane");
@@ -225,29 +294,229 @@
     return true;
   }
 
+  function syncComposeSubmitState() {
+    const submitBtn = $("btn-note-compose");
+    if (submitBtn) submitBtn.disabled = S.busy || S.uploading || hasPendingMedia() || hasFailedMedia();
+  }
+
+  function mediaErrorMessage(code) {
+    if (code && KNOWN_ERRORS.includes(code)) return tr(`synd.compose.error.${code}`, { limit: "" });
+    return tr("synd.compose.error.media_processing_failed");
+  }
+
+  function renderComposeMedia() {
+    const list = $("note-compose-media-list");
+    const addBtn = $("btn-note-compose-media");
+    if (addBtn) addBtn.disabled = S.uploading || mediaSlotsRemaining() <= 0;
+    syncComposeSubmitState();
+    if (!list) return;
+    if (!S.media.length) { list.replaceChildren(); return; }
+    list.innerHTML = S.media.map((m) => {
+      const kind = mediaKindOf(m);
+      const previewUrl = kind === "video" ? m.poster_url : m.url;
+      const safeUrl = /^(\/|https?:\/\/)/i.test(String(previewUrl || "")) ? previewUrl : "";
+      const thumb = kind === "image"
+        ? (safeUrl ? `<img class="synd-compose-media-thumb" src="${esc(safeUrl)}" alt=""/>` : `<div class="synd-compose-media-thumb-icon">${ic("image")}</div>`)
+        : kind === "video"
+          ? (safeUrl ? `<img class="synd-compose-media-thumb" src="${esc(safeUrl)}" alt=""/>` : `<div class="synd-compose-media-thumb-icon">${ic("film")}</div>`)
+          : `<div class="synd-compose-media-thumb-icon">${ic("mic")}</div>`;
+      const dur = fmtMediaDuration(m.duration);
+      const meta = [m.width && m.height ? `${m.width}×${m.height}` : "", dur, m.media_type || ""].filter(Boolean).join(" · ");
+      const statusText = m.status === "queued" || m.status === "processing"
+        ? `<small class="synd-compose-media-status">${esc(tr("synd.compose.media_processing"))}</small>`
+        : m.status === "failed"
+          ? `<small class="synd-compose-media-status">${esc(mediaErrorMessage(m.error))}</small>`
+          : "";
+      return `<div class="cl-compose-media-item" data-compose-media-item="${esc(m.id)}" data-media-status="${esc(m.status || "ready")}">
+        ${thumb}
+        <label><span>${esc(tr("synd.compose.media_alt_label"))}${meta ? ` <small class="synd-note">(${esc(meta)})</small>` : ""}</span><input type="text" class="tt-search" maxlength="1500" data-compose-media-alt="${esc(m.id)}" value="${esc(m.alt_text || "")}" placeholder="${esc(tr("synd.compose.media_alt_placeholder"))}"/>${statusText}</label>
+        <button type="button" class="tt-btn synd-mini" data-compose-media-remove="${esc(m.id)}" aria-label="${esc(tr("synd.compose.media_remove"))}">${ic("close")}</button>
+      </div>`;
+    }).join("");
+  }
+
+  function scheduleMediaPolling() {
+    if (S.pollTimer || !hasPendingMedia()) return;
+    const gen = S.pollGen;
+    S.pollTimer = setTimeout(async () => {
+      S.pollTimer = null;
+      const panel = $("panel-note-compose");
+      if (S.pollGen !== gen || !panel || panel.hidden) return;
+      const pending = S.media.filter((m) => m.status === "queued" || m.status === "processing");
+      for (const item of pending) {
+        if (S.pollGen !== gen) return;
+        const result = await api("GET", `/api/federation/media/${encodeURIComponent(item.id)}`);
+        if (S.pollGen !== gen) return;
+        if (result.ok && result.data && result.data.media) {
+          const idx = S.media.findIndex((m) => String(m.id) === String(item.id));
+          if (idx >= 0) {
+            const alt = S.media[idx].alt_text;
+            S.media[idx] = Object.assign({}, S.media[idx], result.data.media, { alt_text: alt });
+            if (S.media[idx].status === "failed") {
+              const msg = $("note-compose-msg");
+              if (msg) msg.textContent = mediaErrorMessage(S.media[idx].error);
+            }
+          }
+        }
+      }
+      renderComposeMedia();
+      if (hasPendingMedia()) scheduleMediaPolling();
+    }, 900);
+  }
+
+  async function uploadComposeFiles(files) {
+    const msg = $("note-compose-msg");
+    const picked = Array.from(files || []);
+    if (!picked.length) return;
+    if (mediaSlotsRemaining() <= 0) {
+      if (msg) msg.textContent = tr("synd.compose.error.too_many_attachments");
+      return;
+    }
+    const existingHasImage = S.media.some((m) => mediaKindOf(m) === "image");
+    const firstKind = fileKindOf(picked[0]);
+    if (existingHasImage && firstKind !== "image") {
+      if (msg) msg.textContent = tr("synd.compose.error.mixed_media_kinds");
+      return;
+    }
+    let batch;
+    if (firstKind === "video" || firstKind === "audio") {
+      if (S.media.length > 0) {
+        if (msg) msg.textContent = tr("synd.compose.error.mixed_media_kinds");
+        return;
+      }
+      if (picked.length > 1) {
+        if (msg) msg.textContent = tr("synd.compose.error.too_many_attachments");
+        return;
+      }
+      batch = picked.slice(0, 1);
+    } else {
+      if (picked.some((f) => fileKindOf(f) !== "image")) {
+        if (msg) msg.textContent = tr("synd.compose.error.mixed_media_kinds");
+        return;
+      }
+      batch = picked.slice(0, mediaSlotsRemaining());
+    }
+    S.uploading = true;
+    renderComposeMedia();
+    if (msg) msg.textContent = tr("synd.compose.media_uploading");
+    for (const file of batch) {
+      if (mediaSlotsRemaining() <= 0) break;
+      const fd = new FormData();
+      fd.append("file", file);
+      const resp = await fetch("/api/federation/media", { method: "POST", credentials: "same-origin", headers: { Accept: "application/json" }, body: fd }).catch(() => null);
+      if (!resp) {
+        if (msg) msg.textContent = tr("synd.error.request", { error: "network_error" });
+        continue;
+      }
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data || !data.media) {
+        if (msg) msg.textContent = errorText({ ok: false, status: resp.status, data });
+        continue;
+      }
+      S.media.push(Object.assign({ alt_text: "", status: "ready" }, data.media));
+      if (msg) msg.textContent = data.media.status === "queued" || data.media.status === "processing" ? tr("synd.compose.media_processing") : "";
+    }
+    S.uploading = false;
+    renderComposeMedia();
+    if (hasPendingMedia()) scheduleMediaPolling();
+  }
+
+  function ensureComposeMediaControls() {
+    const form = $("form-note-compose");
+    const msg = $("note-compose-msg");
+    if (!form || !msg || $("note-compose-media-section")) return;
+    const mediaSection = document.createElement("div");
+    mediaSection.id = "note-compose-media-section";
+    mediaSection.className = "cl-compose-media";
+    mediaSection.innerHTML = `<div class="synd-compose-media-bar">
+        <button type="button" id="btn-note-compose-media" class="tt-btn synd-mini">${ic("image")} ${esc(tr("synd.compose.media_add"))}</button>
+        <span class="synd-note">${esc(tr("synd.compose.media_hint"))}</span>
+        <input id="note-compose-media-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime,video/x-m4v,.m4v,audio/mpeg,audio/ogg,audio/wav,audio/x-wav,audio/flac,audio/opus,audio/aac,audio/mp4,audio/3gpp,.mp3,.m4a" multiple hidden/>
+      </div>
+      <div id="note-compose-media-list" class="cl-compose-media"></div>
+      <label class="synd-layer-check-row" for="note-compose-sensitive"><input id="note-compose-sensitive" type="checkbox"/> <span>${esc(tr("synd.compose.sensitive_label"))}</span></label>`;
+    form.insertBefore(mediaSection, msg);
+    const fileInput = $("note-compose-media-file");
+    const addBtn = $("btn-note-compose-media");
+    if (addBtn && fileInput) {
+      addBtn.addEventListener("click", () => { if (!S.uploading && mediaSlotsRemaining() > 0) fileInput.click(); });
+      fileInput.addEventListener("change", () => {
+        const picked = fileInput.files;
+        if (picked && picked.length) uploadComposeFiles(picked).then(() => { fileInput.value = ""; });
+      });
+    }
+    const list = $("note-compose-media-list");
+    if (list) {
+      list.addEventListener("input", (ev) => {
+        const altInput = ev.target.closest("[data-compose-media-alt]");
+        if (!altInput) return;
+        const id = altInput.getAttribute("data-compose-media-alt");
+        const entry = S.media.find((m) => String(m.id) === String(id));
+        if (entry) entry.alt_text = altInput.value;
+      });
+      list.addEventListener("click", (ev) => {
+        const rm = ev.target.closest("[data-compose-media-remove]");
+        if (!rm) return;
+        const id = rm.getAttribute("data-compose-media-remove");
+        S.media = S.media.filter((m) => String(m.id) !== String(id));
+        if (!hasPendingMedia()) stopMediaPolling();
+        renderComposeMedia();
+      });
+    }
+  }
+
   async function submit() {
-    if (S.busy) return;
+    if (S.busy || S.uploading) return;
+    if (hasPendingMedia()) {
+      const msgEl = $("note-compose-msg");
+      if (msgEl) msgEl.textContent = tr("synd.compose.error.media_not_ready");
+      return;
+    }
+    if (hasFailedMedia()) {
+      const msgEl = $("note-compose-msg");
+      if (msgEl) msgEl.textContent = tr("synd.compose.error.media_processing_failed");
+      return;
+    }
     if (mentionField && !mentionField.commit()) return;
     const content = composedContent();
     const summary = $("note-compose-summary").value.trim();
     const language = $("note-compose-language").value.trim();
     const policy = $("note-compose-quote-policy") ? $("note-compose-quote-policy").value : "";
+    const sensitive = $("note-compose-sensitive") ? Boolean($("note-compose-sensitive").checked) : false;
     const msg = $("note-compose-msg");
     const button = $("btn-note-compose");
     S.busy = true;
     button.disabled = true;
     msg.textContent = tr("synd.compose.sending");
+    const mediaIds = S.media.map((m) => m.id);
+    const mediaAlts = {};
+    let hasAlt = false;
+    S.media.forEach((m) => {
+      const alt = String(m.alt_text || "").trim();
+      if (alt) { mediaAlts[m.id] = alt; hasAlt = true; }
+    });
     let result;
     if (S.mode === "edit" && S.item && S.item.note) {
+      const note = S.item.note;
       const body = { content, summary: summary || null };
       if (language) body.language = language;
       if (policy) body.quote_policy = policy;
+      if (sensitive || note.sensitive) body.sensitive = sensitive;
+      if (mediaIds.length || (Array.isArray(note.media) && note.media.length)) {
+        body.media_ids = mediaIds;
+        if (hasAlt) body.media_alts = mediaAlts;
+      }
       result = await api("PATCH", `/api/federation/notes/${encodeURIComponent(S.item.note.id)}`, body);
     } else {
       const body = { content };
       if (summary) body.summary = summary;
       if (language) body.language = language;
       if (policy) body.quote_policy = policy;
+      if (sensitive) body.sensitive = true;
+      if (mediaIds.length) {
+        body.media_ids = mediaIds;
+        if (hasAlt) body.media_alts = mediaAlts;
+      }
       if (S.mode === "reply" && S.item) body.in_reply_to = String(S.item.id);
       // A quote: the server sends the request to the author of the quoted post, and the quote waits for the approval.
       if (S.mode === "quote" && S.item) body.quote_of = String(S.item.id);
@@ -309,6 +578,7 @@
 
   function init(given) {
     hooks = Object.assign(hooks, given || {});
+    ensureComposeMediaControls();
     const mentionHost = $("note-compose-mentions");
     if (MF && mentionHost && AVAILABLE && !mentionField) mentionField = MF.create({ host: mentionHost, t: tr, onChange: () => { updateCount(); $("note-compose-msg").textContent = ""; } });
     const button = $("btn-note-new");

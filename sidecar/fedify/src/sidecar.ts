@@ -27,7 +27,7 @@
 // - A client task (contract 1.3, unit FP4-3) becomes Follow, Undo(Follow), or Reject(Follow). A Follow has the ID {actor}#follows/{following_id}; an Accept or a Reject of it is matched by that ID, and its object is never fetched (RT1). A follow of an actor on a blocked domain is not sent.
 
 import { type Context, type Federation, type FederationQueueOptions, generateCryptoKeyPair, type HttpMessageSignaturesSpec, type InboxContext, type InboxRequestReport, importJwk, type KvStore, type MessageQueue, signRequest, verifyRequest, verifyRequestDetailed } from "@fedify/fedify";
-import { Accept, Activity, type Actor, Announce, Application, Create, CryptographicKey, Delete, Follow, getTypeId, isActor, LanguageString, Mention, Note, PUBLIC_COLLECTION, type Recipient, Reject, Tombstone, Undo, Update } from "@fedify/fedify/vocab";
+import { Accept, Activity, Add, type Actor, Announce, Application, Block, Create, CryptographicKey, Delete, Flag, Follow, getTypeId, isActor, LanguageString, Mention, Note, PUBLIC_COLLECTION, type Recipient, Reject, Remove, Tombstone, Undo, Update } from "@fedify/fedify/vocab";
 import { getUserAgent, preloadedContexts } from "@fedify/vocab-runtime";
 import "./claire_contexts.ts";
 import { type ActorRecord, type ClientTask, type HeartbeatLoops, type InboxDecision, type InboxEvent, InternalApiError, type KnowledgeActivityResult, type KnowledgeSelfCheck, type ProbeAnswer, type PublicSelfCheck, SERVER_ACTOR_ID, type ServerConfig, type InternalApi, type ObjectRecord, type OutboxTask, type ResolvedActor, type Traffic, type TimelineEvent, type TimelineNotice, type TimelineObject, verifyInternalRequest } from "./internal_api.ts";
@@ -42,7 +42,7 @@ import { classifyAnswer, deliveryFailureClass, federationMeterProvider, noAnswer
 import { pinnedFetch } from "./pinned_fetch.ts";
 import { KeyAddressNotice } from "./key_address.ts";
 import { ACCOUNT_SIGNER_PREFIX, KB_ACTOR_PATH, KNOWLEDGE_COLLECTION_PATHS, type KnowledgeDeliveryCounters, type KnowledgeDeliveryDeps, knowledgeDocumentOf, KNOWLEDGE_OUTBOX_BATCH, KNOWLEDGE_READ_BATCH, type KnowledgeReadCounters, processKnowledgeOutbox, processKnowledgeReads, processRemoteReads, publicAddressCheck, SERVER_SIGNER } from "./knowledge.ts";
-import { actorProfile, actorType, isPost, isPublic, type LoadOptions, localMentions, noFetch, normalObject, type Post } from "./timeline.ts";
+import { actorProfile, actorType, captureFetchedDocuments, isPost, isPublic, type LoadOptions, localMentions, noFetch, normalObject, type Post } from "./timeline.ts";
 // Outbound interactions (contract 1.6, unit FP4-9).
 import { Object as ASObject } from "@fedify/fedify/vocab";
 import { actorAddressHost, handOffInteraction, SERVER_UNAVAILABLE } from "./notes.ts";
@@ -219,6 +219,26 @@ function withCanonicalScheme(requestUrl: string, canonicalOrigin: string): strin
   return url.href;
 }
 
+const MAX_INBOUND_RAW_CACHE = 512;
+
+function extractEmbeddedBlurhashObject(body: Uint8Array): { key: string; rawObject: Record<string, unknown> } | null {
+  const text = new TextDecoder().decode(body);
+  if (!text.includes("blurhash")) return null;
+  try {
+    const parsed = JSON.parse(text);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
+    const activity = parsed as Record<string, unknown>;
+    const activityId = typeof activity.id === "string" ? activity.id : null;
+    const obj = activity.object;
+    if (activityId === null || typeof obj !== "object" || obj === null || Array.isArray(obj)) return null;
+    const rawObject = obj as Record<string, unknown>;
+    const objectId = typeof rawObject.id === "string" ? rawObject.id : null;
+    return objectId === null ? null : { key: `${activityId}\0${objectId}`, rawObject };
+  } catch {
+    return null;
+  }
+}
+
 export class Sidecar {
   readonly #api: InternalApi;
   readonly #kv: KvStore;
@@ -229,6 +249,7 @@ export class Sidecar {
   #federation: { origin: string; handleHost: string; allowPrivate: boolean; version: string; value: Federation<void> } | null = null;
   #queueAbort: AbortController | null = null;
   readonly #inboxBodies = new WeakMap<Request, Uint8Array>();
+  readonly #inboundObjects = new Map<string, { rawObject: Record<string, unknown>; token: symbol }>();
   readonly #keys = new Map<string, { pairs: CryptoKeyPair[]; expires: number }>();
   // The rules for other servers (contract 1.29), with the entity tag of the config that they came with.
   #rules: { etag: string; suspended: Set<string>; unavailable: Set<string>; purged: PurgedHost[] } | null = null;
@@ -400,6 +421,7 @@ export class Sidecar {
     if (sourceIndex !== null) return await this.#signedDocument(clean, config, (signer) => this.#api.sourceIndex(sourceIndex[1], signer));
     const kbActor = inbox ? null : KB_ACTOR_PATH.exec(path);
     if (kbActor !== null) return await this.#knowledgeBaseActor(clean, config, kbActor);
+    let inboundEntry: { key: string; token: symbol } | null = null;
     if (inbox && body !== null) {
       const activity = knowledgeDocumentOf(body);
       if (activity !== null) return await this.#knowledgeInbox(clean, config, path, activity, blocked, body);
@@ -410,7 +432,22 @@ export class Sidecar {
         return text(401, "Failed to verify the request signature.");
       }
       this.#inboxBodies.set(clean, body);
+      const embedded = blocked ? null : extractEmbeddedBlurhashObject(body);
+      if (embedded !== null) {
+        if (this.#inboundObjects.size >= MAX_INBOUND_RAW_CACHE) {
+          const oldest = this.#inboundObjects.keys().next().value;
+          if (oldest !== undefined) this.#inboundObjects.delete(oldest);
+        }
+        const token = Symbol();
+        this.#inboundObjects.set(embedded.key, { rawObject: embedded.rawObject, token });
+        inboundEntry = { key: embedded.key, token };
+      }
     }
+    const clearInbound = () => {
+      if (inboundEntry !== null && this.#inboundObjects.get(inboundEntry.key)?.token === inboundEntry.token) {
+        this.#inboundObjects.delete(inboundEntry.key);
+      }
+    };
     let response: Response;
     try {
       response = await (await this.#federationFor(config)).fetch(clean, {
@@ -425,10 +462,12 @@ export class Sidecar {
         },
       });
     } catch (error) {
+      clearInbound();
       // For example: Claire stopped after the config was read. The sender tries again.
       logError(`request failed: ${(error as Error).name}: ${(error as Error).message}`);
       return text(503, "Service Unavailable", { "retry-after": "5" });
     }
+    if (!response.ok || blocked) clearInbound();
     // The 403 comes after the signature check of Fedify: a request without a valid signature gets 401 and learns nothing about the blocks (design Section 5.3).
     if (blocked && response.ok) {
       await response.body?.cancel();
@@ -1232,9 +1271,10 @@ export class Sidecar {
     };
     const sender = { identifier: task.actor_public_id };
     const actorUri = ctx.getActorUri(task.actor_public_id);
-    // A server that gets no delivery (design Section 7.3, decision A8): the actor is not looked up, and the account sees the reason. The block of a domain comes first for a follow, as below.
+    // A server that gets no delivery (design Section 7.3, decision A8) or a blocked domain is rejected before any lookup.
     const targetHost = actorAddressHost(task.target);
-    if (targetHost !== null && await this.isUnavailable(targetHost)) return await reject(task.kind === "follow" && await this.isBlocked(targetHost) ? "blocked_domain" : SERVER_UNAVAILABLE);
+    if (targetHost !== null && await this.isBlocked(targetHost)) return await reject("blocked_domain");
+    if (targetHost !== null && await this.isUnavailable(targetHost)) return await reject(SERVER_UNAVAILABLE);
     // The remote actor: a handle goes through WebFinger, an IRI is fetched. The fetch is signed with the key of the actor (servers with authorized fetch).
     let remote: unknown = null;
     try {
@@ -1243,27 +1283,55 @@ export class Sidecar {
       remote = null;
     }
     if (!isActor(remote) || remote.id === null || remote.inboxId === null) return await reject("actor_not_found");
-    if (task.kind === "follow") {
-      if (task.following_id === null) return await reject("no_following_id");
-      const hosts = [remote.id, remote.inboxId, remote.endpoints?.sharedInbox ?? null].filter((url) => url !== null).map((url) => url.hostname);
-      for (const host of hosts) if (await this.isBlocked(host)) return await reject("blocked_domain");
-      if (await this.#inboxUnavailable(remote)) return await reject(SERVER_UNAVAILABLE);
+    const hosts = [remote.id, remote.inboxId, remote.endpoints?.sharedInbox ?? null].filter((url) => url !== null).map((url) => url.hostname);
+    for (const host of hosts) if (await this.isBlocked(host)) return await reject("blocked_domain");
+    if (await this.#inboxUnavailable(remote)) return await reject(SERVER_UNAVAILABLE);
+    const resolveActor = (): ResolvedActor | null => {
       const typeId = getTypeId(remote);
       const type = typeId.hash.slice(1) || typeId.href.split("#").pop() || "";
-      if (!["Person", "Group", "Service", "Application", "Organization"].includes(type)) return await reject("unsupported_actor_type");
+      if (!["Person", "Group", "Service", "Application", "Organization"].includes(type)) return null;
+      const name = remote.name?.toString() ?? null;
+      return { iri: remote.id!.href, type: type as ResolvedActor["type"], inbox: remote.inboxId!.href, shared_inbox: remote.endpoints?.sharedInbox?.href ?? null, name: name === null ? null : name.slice(0, 512) };
+    };
+    if (task.kind === "follow") {
+      if (task.following_id === null) return await reject("no_following_id");
+      const resolved = resolveActor();
+      if (resolved === null) return await reject("unsupported_actor_type");
       const follow = new Follow({ id: new URL(`#follows/${task.following_id}`, actorUri), actor: actorUri, object: remote.id });
       await ctx.sendActivity(sender, remote, follow);
-      const name = remote.name?.toString() ?? null;
-      const resolved: ResolvedActor = { iri: remote.id.href, type: type as ResolvedActor["type"], inbox: remote.inboxId.href, shared_inbox: remote.endpoints?.sharedInbox?.href ?? null, name: name === null ? null : name.slice(0, 512) };
       await this.#api.ackClientTask(task.id, "handed_off", null, resolved);
       return "handed_off";
     }
-    if (await this.#inboxUnavailable(remote)) return await reject(SERVER_UNAVAILABLE);
+    if (task.kind === "block") {
+      const resolved = resolveActor();
+      if (resolved === null) return await reject("unsupported_actor_type");
+      const blockId = new URL(task.following_id === null ? `#client-tasks/${task.id}/block` : `#blocks/${task.following_id}`, actorUri);
+      await ctx.sendActivity(sender, remote, new Block({ id: blockId, actor: actorUri, to: remote.id, object: remote.id }));
+      await this.#api.ackClientTask(task.id, "handed_off", null, resolved);
+      return "handed_off";
+    }
     let activity: Activity;
     if (task.kind === "undo_follow") {
       // The ID of the Follow is the one that the follow task sent. A follow without a number (none today) gets an ID from the task.
       const followId = new URL(task.following_id === null ? `#client-tasks/${task.id}/follow` : `#follows/${task.following_id}`, actorUri);
       activity = new Undo({ id: new URL(`${followId.hash}/undo`, actorUri), actor: actorUri, object: new Follow({ id: followId, actor: actorUri, object: remote.id }) });
+    } else if (task.kind === "unblock") {
+      const blockId = new URL(task.following_id === null ? `#client-tasks/${task.id}/block` : `#blocks/${task.following_id}`, actorUri);
+      activity = new Undo({ id: new URL(`${blockId.hash}/undo`, actorUri), actor: actorUri, to: remote.id, object: new Block({ id: blockId, actor: actorUri, object: remote.id }) });
+    } else if (task.kind === "flag") {
+      const objectUrls: URL[] = [];
+      const seen = new Set<string>();
+      for (const raw of task.object_iris) {
+        if (!URL.canParse(raw)) continue;
+        const parsed = new URL(raw);
+        if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || seen.has(parsed.href)) continue;
+        seen.add(parsed.href);
+        objectUrls.push(parsed);
+      }
+      if (objectUrls.length === 0) objectUrls.push(remote.id);
+      const flagId = new URL(task.following_id === null ? `#flags/${task.id}` : `#flags/${task.following_id}`, actorUri);
+      const trimmed = task.content?.trim() ?? "";
+      activity = new Flag({ id: flagId, actor: actorUri, to: remote.id, objects: objectUrls, ...(trimmed !== "" ? { content: trimmed.slice(0, 4096) } : {}) });
     } else {
       // reject_follow: the owner removed the follower. The Follow of the remote actor is described by its actor and object.
       activity = new Reject({ id: new URL(`#rejects/client-tasks/${task.id}`, actorUri), actor: actorUri, object: new Follow({ actor: remote.id, object: actorUri }) });
@@ -1345,7 +1413,7 @@ export class Sidecar {
       }
       return;
     }
-    const timeline = await this.#timelineEvent(ctx, activity, actor, objectType, objectIri, { event_id: activity.id.href, recipient_public_id: recipient, actor: remote, verified_by: verifiedBy });
+    const timeline = await this.#timelineEvent(ctx, activity, actor, objectType, objectIri, { event_id: activity.id.href, recipient_public_id: recipient, actor: remote, verified_by: verifiedBy }, document);
     if (timeline === "dropped") return;
     if (timeline !== null) {
       const result = await this.#api.timelineEvent(timeline);
@@ -1355,9 +1423,15 @@ export class Sidecar {
         decide(result.decision, result.reason);
       }
       for (const notice of result.notices) await this.#sendNotice(ctx, actor, timeline.object_iri, notice);
+      if (activity instanceof Create && result.forward_actor_public_ids.length > 0) {
+        await this.#forwardReply(ctx, timeline, result.forward_actor_public_ids);
+      }
       return;
     }
-    const event: InboxEvent = { event_id: activity.id.href, type, object_type: objectType, recipient_public_id: recipient, actor: remote, object_iri: objectIri, verified_by: verifiedBy };
+    const targetIri = activity instanceof Add || activity instanceof Remove ? activity.targetId?.href ?? null : null;
+    const objectIris = activity instanceof Flag ? activity.objectIds.map((id) => id.href).slice(0, 32) : [];
+    const reportContent = activity instanceof Flag ? (activity.content?.toString().trim().slice(0, 4096) || null) : null;
+    const event: InboxEvent = { event_id: activity.id.href, type, object_type: objectType, recipient_public_id: recipient, actor: remote, object_iri: objectIri, target_iri: targetIri, object_iris: objectIris, report_content: reportContent, verified_by: verifiedBy };
     const decision: InboxDecision = await this.#api.inboxEvent(event);
     this.counters[decision.decision] += 1;
     if (decision.decision !== "accepted") {
@@ -1405,9 +1479,28 @@ export class Sidecar {
     await ctx.sendActivity({ identifier: notice.actor_public_id }, sender, new Create({ id: new URL(`${noteId.hash}/create`, actorUri), actor: actorUri, to: sender.id, object: note, published }));
   }
 
+  // Forward a verified reply Create to local target actors' followers when the activity carries a signature or proof (FN7c).
+  async #forwardReply(ctx: InboxContext<void>, timeline: TimelineEvent, forwardActorPublicIds: string[]): Promise<void> {
+    const origin = (await this.config()).canonical_origin;
+    const senderOrigin = new URL(timeline.actor.iri).origin;
+    const excludeBaseUris = senderOrigin !== origin ? [new URL(timeline.actor.iri)] : [];
+    const seen = new Set<string>();
+    for (const forwarderId of forwardActorPublicIds) {
+      if (!PUBLIC_ID.test(forwarderId) || seen.has(forwarderId)) continue;
+      seen.add(forwarderId);
+      if ((await ctx.getActorKeyPairs(forwarderId)).length === 0) continue;
+      await ctx.forwardActivity({ identifier: forwarderId }, "followers", {
+        skipIfUnsigned: true,
+        preferSharedInbox: true,
+        excludeBaseUris,
+        orderingKey: timeline.object_iri,
+      });
+    }
+  }
+
   // The timeline event of an activity (unit FP4-4), null when the activity is not for the timelines (then it goes to Claire as an inbox event), or "dropped" when the object cannot have a normal form.
   // Create, Update, and Announce of a post; Delete of an object that is not the actor; Undo(Announce).
-  async #timelineEvent(ctx: InboxContext<void>, activity: Activity, actor: Actor, undoneType: string | null, objectIri: string | null, base: Pick<TimelineEvent, "event_id" | "recipient_public_id" | "actor" | "verified_by">): Promise<TimelineEvent | "dropped" | null> {
+  async #timelineEvent(ctx: InboxContext<void>, activity: Activity, actor: Actor, undoneType: string | null, objectIri: string | null, base: Pick<TimelineEvent, "event_id" | "recipient_public_id" | "actor" | "verified_by">, activityDocument?: Record<string, unknown>): Promise<TimelineEvent | "dropped" | null> {
     if (objectIri === null || objectIri === base.actor.iri) return null;
     const origin = (await this.config()).canonical_origin;
     // An Announce of an object of this server and its Undo are reactions (unit FP4-8): they stay inbox events, and Claire counts them.
@@ -1431,7 +1524,8 @@ export class Sidecar {
     const followed = interest === null || interest.followed;
     // An actor that no account follows gets no fetch. Its Create can still be for an account (a mention or a reply to an own object, Section 6.6 rule 1): only the object in the activity is read.
     if (!followed && type !== "Create") return null;
-    const load: LoadOptions & { suppressError: true } = { documentLoader: followed ? ctx.documentLoader : noFetch, contextLoader: ctx.contextLoader, suppressError: true };
+    const capture = followed ? captureFetchedDocuments(ctx.documentLoader) : null;
+    const load: LoadOptions & { suppressError: true } = { documentLoader: capture ? capture.documentLoader : noFetch, contextLoader: ctx.contextLoader, isBlocked: (host) => this.isBlocked(host), suppressError: true };
     const object = await activity.getObject(load);
     if (!isPost(object) || object.id === null) return null;
     const mentioned = type === "Create" ? await localMentions(object, origin, load) : [];
@@ -1458,9 +1552,14 @@ export class Sidecar {
       // Only the author makes or changes an object.
       return drop("the object has another author");
     }
-    const normal = await normalObject(object, author, load);
+    const rawKey = `${base.event_id}\0${object.id.href}`;
+    const cachedRaw = this.#inboundObjects.get(rawKey)?.rawObject ?? null;
+    this.#inboundObjects.delete(rawKey);
+    const rawDocObject = type === "Create" || type === "Update" ? activityDocument?.object : undefined;
+    const rawObject = cachedRaw ?? (typeof rawDocObject === "object" && rawDocObject !== null && !Array.isArray(rawDocObject) ? rawDocObject as Record<string, unknown> : null) ?? capture?.rawObjectFor(object) ?? null;
+    const normal = await normalObject(object, author, { ...load, rawObject });
     if (typeof normal === "string") return drop(normal);
-    const parents = interest !== null && interest.followed && interest.context_fetch === "on" ? await this.#parents(object, interest.context_depth, load) : [];
+    const parents = interest !== null && interest.followed && interest.context_fetch === "on" ? await this.#parents(object, interest.context_depth, load, capture) : [];
     return { event_id: base.event_id, type, recipient_public_id: base.recipient_public_id, actor: base.actor, announced_by: type === "Announce" ? selfProfile : null, object_iri: normal.object_iri, public: true, object: normal, parents, actor_type: remoteType, mentioned, in_reply_to: inReplyTo, verified_by: base.verified_by };
   }
 
@@ -1472,7 +1571,7 @@ export class Sidecar {
   }
 
   // The reply chain of a post, nearest parent first, `depth` levels at most (design Section 6.5 rule 2). The chain stops at a parent that is not a public post, has no author, is on a blocked domain, or cannot be fetched. A parent on this server comes through the loopback (RD30), and Claire checks it against its own data.
-  async #parents(post: Post, depth: number, load: LoadOptions & { suppressError: true }): Promise<TimelineObject[]> {
+  async #parents(post: Post, depth: number, load: LoadOptions & { suppressError: true }, capture: ReturnType<typeof captureFetchedDocuments> | null): Promise<TimelineObject[]> {
     const parents: TimelineObject[] = [];
     let current = post;
     while (parents.length < depth) {
@@ -1480,7 +1579,7 @@ export class Sidecar {
       if (target === null || await this.isBlocked(target.hostname)) break;
       const parent = await current.getReplyTarget(load);
       if (!isPost(parent) || parent.id?.href !== target.href || parent.attributionId === null || !isPublic(parent) || await this.isBlocked(parent.attributionId.hostname)) break;
-      const normal = await normalObject(parent, await this.#authorProfile(parent, load), load);
+      const normal = await normalObject(parent, await this.#authorProfile(parent, load), { ...load, rawObject: capture?.rawObjectFor(parent) ?? null });
       if (typeof normal === "string") break;
       parents.push(normal);
       current = parent;

@@ -57,7 +57,7 @@ def _timeline(env, event: dict) -> dict:
 
 def _inbox(env, type_: str, actor: str, object_iri: str, *, object_type: str | None = None, n: list[int] = [0]) -> dict:
     n[0] += 1
-    response = env.sidecar.call("POST", "/inbox-events", {"event_id": f"{actor}#reactions/{n[0]}", "type": type_, "object_type": object_type, "recipient_public_id": None, "actor": _actor(actor), "object_iri": object_iri, "verified_by": "http-signature"})
+    response = env.sidecar.call("POST", "/inbox-events", {"event_id": f"{actor}#reactions/{n[0]}", "type": type_, "object_type": object_type, "recipient_public_id": None, "actor": _actor(actor), "object_iri": object_iri, "target_iri": None, "object_iris": [], "report_content": None, "verified_by": "http-signature"})
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -78,7 +78,7 @@ def test_e2e_mentions_and_replies_of_actors_that_are_not_followed(env):
     c = env.client
     # Completion criterion: a public reply of an actor that is not followed to a published document makes one item with mention = 1.
     reply = f"{ZED}/notes/1"
-    assert _timeline(env, _event("Create", ZED, _object(reply, ZED, in_reply_to=OBJECT))) == {"decision": "accepted", "reason": None, "items": 1, "notices": []}
+    assert _timeline(env, _event("Create", ZED, _object(reply, ZED, in_reply_to=OBJECT))) == {"decision": "accepted", "reason": None, "items": 1, "notices": [], "forward_actor_public_ids": [str(ALPHA_PUBLIC_ID)]}
     assert _mentions(env) == [(env.alpha, reply, 1, 1)]
     # The owner of the document gets a notification with the entry address of the client view (PWA_NOTIFICATION_DESIGN.md kind ap_mention).
     told = "SELECT account_id, kind, count, target_path FROM notifications ORDER BY id"
@@ -131,9 +131,9 @@ def test_e2e_mention_rate_limit_for_each_domain_and_account(env):
     for n in (1, 2):
         assert _timeline(env, _event("Create", ZED, _object(f"{ZED}/notes/{n}", ZED), mentioned=[ALPHA_ACTOR]))["items"] == 1
     # The third mention of the same domain in one hour is ignored, also from another actor of the domain.
-    assert _timeline(env, _event("Create", YURI, _object(f"{YURI}/notes/1", YURI), mentioned=[ALPHA_ACTOR])) == {"decision": "ignored", "reason": "rate_limited", "items": 0, "notices": []}
+    assert _timeline(env, _event("Create", YURI, _object(f"{YURI}/notes/1", YURI), mentioned=[ALPHA_ACTOR])) == {"decision": "ignored", "reason": "rate_limited", "items": 0, "notices": [], "forward_actor_public_ids": []}
     # The limit is for each account and each domain.
-    assert _timeline(env, _event("Create", YURI, _object(f"{YURI}/notes/2", YURI), mentioned=[ALPHA_ACTOR, BETA_ACTOR])) == {"decision": "accepted", "reason": None, "items": 1, "notices": []}
+    assert _timeline(env, _event("Create", YURI, _object(f"{YURI}/notes/2", YURI), mentioned=[ALPHA_ACTOR, BETA_ACTOR])) == {"decision": "accepted", "reason": None, "items": 1, "notices": [], "forward_actor_public_ids": []}
     assert _timeline(env, _event("Create", WALT, _object(f"{WALT}/notes/1", WALT), mentioned=[ALPHA_ACTOR]))["items"] == 1
     # A followed actor has no limit.
     for n in (1, 2, 3):
@@ -194,7 +194,7 @@ def test_e2e_automatic_notice_for_a_non_public_message(env):
     korean = f"<p>{catalog.t('federation.auto_reply.text', locale='ko')}</p>"
     assert english != korean
     # The first non-public message of a sender gets one notice from the account, in the locale of the account. No item and no content is stored.
-    assert private(ZED, 1) == {"decision": "ignored", "reason": "not_public", "items": 0, "notices": [{"actor_public_id": str(ALPHA_PUBLIC_ID), "content": english, "language": "en"}]}
+    assert private(ZED, 1) == {"decision": "ignored", "reason": "not_public", "items": 0, "notices": [{"actor_public_id": str(ALPHA_PUBLIC_ID), "content": english, "language": "en"}], "forward_actor_public_ids": []}
     assert _client_rows(env.settings, "SELECT COUNT(*) FROM federation_timeline_items") == [(0,)]
     # The account gets a notification for the message that got a notice (PWA_NOTIFICATION_DESIGN.md kind ap_private_message).
     told = "SELECT account_id, kind, count FROM notifications ORDER BY id"
@@ -222,7 +222,7 @@ def test_e2e_automatic_notice_for_a_non_public_message(env):
     assert private(bot, 3, mentioned=[])["notices"] == []
     assert _timeline(env, _event("Update", bot, None, object_iri=f"{bot}/notes/private-4", public=False, mentioned=[ALPHA_ACTOR]))["notices"] == []
     env.client.request("PUT", "/api/admin/federation/servers/bots.example/moderation", session=env.admin, json={"severity": "suspend", "reject_media": False, "reject_reports": False, "obfuscate": False, "note": "", "public_comment": ""})
-    assert private(bot, 5) == {"decision": "rejected", "reason": "blocked_domain", "items": 0, "notices": []}
+    assert private(bot, 5) == {"decision": "rejected", "reason": "blocked_domain", "items": 0, "notices": [], "forward_actor_public_ids": []}
 
     # The client shows the number of the messages only.
     assert env.client.request("GET", TIMELINE, session=env.alpha_session).json()["counts"]["private_messages"] == 5

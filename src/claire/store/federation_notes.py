@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from ..core import ids
@@ -47,7 +47,7 @@ __all__ = [
 INTERACTION_KINDS: tuple[str, ...] = ("note", "update_note", "delete_note", "like", "undo_like", "announce", "undo_announce", "quote_request", "quote_authorize", "quote_reject", "quote_revoke")
 # The HMAC label of a note number. The label of a published document is ``federation_objects``: two numbers of the same millisecond differ, except for one case in 65536, and ``taken`` finds that case.
 _NUMBER_LABEL = "federation_notes"
-_NOTE_COLUMNS = "public_id, account_id, in_reply_to_iri, audience_iri, content_text, content_html, mentions_json, summary, sensitive, language, tags_json, edited_at, published_at, updated_at, deleted_at, quote_of_iri, quote_author_iri, quote_state, quote_authorization_iri, quote_policy"
+_NOTE_COLUMNS = "public_id, account_id, in_reply_to_iri, audience_iri, content_text, content_html, mentions_json, summary, sensitive, language, tags_json, edited_at, published_at, updated_at, deleted_at, quote_of_iri, quote_author_iri, quote_state, quote_authorization_iri, quote_policy, attachments_json"
 ItemFlag = Literal["favourited", "boosted"]
 
 
@@ -76,6 +76,7 @@ class Note:
     quote_state: str | None = None
     quote_authorization_iri: str | None = None
     quote_policy: str = "public"
+    attachments: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _note(row: sqlite3.Row | tuple) -> Note:
@@ -84,6 +85,7 @@ def _note(row: sqlite3.Row | tuple) -> Note:
         public_id=int(v[0]), account_id=int(v[1]), in_reply_to_iri=v[2], audience_iri=v[3], content_text=str(v[4]), content_html=str(v[5]), mentions=json.loads(v[6]), summary=v[7], sensitive=bool(v[8]), language=v[9],
         tags=json.loads(v[10]), edited_at=None if v[11] is None else float(v[11]), published_at=float(v[12]), updated_at=float(v[13]), deleted_at=None if v[14] is None else float(v[14]),
         quote_of_iri=v[15], quote_author_iri=v[16], quote_state=v[17], quote_authorization_iri=v[18], quote_policy=str(v[19]),
+        attachments=json.loads(v[20]) if len(v) > 20 and v[20] else [],
     )
 
 
@@ -98,16 +100,17 @@ def get_note(conn: sqlite3.Connection, public_id: int) -> Note | None:
     return None if row is None else _note(row)
 
 
-def add_note(conn: sqlite3.Connection, *, account_id: int, salt: bytes, taken: Callable[[int], bool], in_reply_to_iri: str | None, audience_iri: str | None, content_text: str, content_html: str, mentions: list[dict[str, Any]], summary: str | None, sensitive: bool, language: str | None, tags: list[str], now: float, quote_of_iri: str | None = None, quote_author_iri: str | None = None, quote_policy: str = "public") -> Note:
+def add_note(conn: sqlite3.Connection, *, account_id: int, salt: bytes, taken: Callable[[int], bool], in_reply_to_iri: str | None, audience_iri: str | None, content_text: str, content_html: str, mentions: list[dict[str, Any]], summary: str | None, sensitive: bool, language: str | None, tags: list[str], now: float, quote_of_iri: str | None = None, quote_author_iri: str | None = None, quote_policy: str = "public", attachments: list[dict[str, Any]] | None = None) -> Note:
     """Store a new note and return it. A note with ``quote_of_iri`` starts with the quote state ``pending`` (Section 5.4 rule 5). ``taken(number)`` is true when a published document or a tombstone of ``claire.db`` has the number (RT7); then the next number of the same millisecond is tried."""
     unix_ms = int(now * 1000)
+    encoded_attachments = json.dumps(attachments or [], ensure_ascii=False)
     for seq in range(ids.MAX_INSERT_ATTEMPTS):
         number = ids.timestamp_id(_NUMBER_LABEL, salt=salt, unix_ms=unix_ms, seq=seq)
         if taken(number) or conn.execute("SELECT 1 FROM federation_notes WHERE public_id=?", (number,)).fetchone() is not None:
             continue
         conn.execute(
-            "INSERT INTO federation_notes (public_id, account_id, in_reply_to_iri, audience_iri, content_text, content_html, mentions_json, summary, sensitive, language, tags_json, published_at, updated_at, quote_of_iri, quote_author_iri, quote_state, quote_policy) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (number, account_id, in_reply_to_iri, audience_iri, content_text, content_html, json.dumps(mentions, ensure_ascii=False), summary, 1 if sensitive else 0, language, json.dumps(tags, ensure_ascii=False), now, now, quote_of_iri, quote_author_iri, None if quote_of_iri is None else "pending", quote_policy),
+            "INSERT INTO federation_notes (public_id, account_id, in_reply_to_iri, audience_iri, content_text, content_html, mentions_json, summary, sensitive, language, tags_json, published_at, updated_at, quote_of_iri, quote_author_iri, quote_state, quote_policy, attachments_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (number, account_id, in_reply_to_iri, audience_iri, content_text, content_html, json.dumps(mentions, ensure_ascii=False), summary, 1 if sensitive else 0, language, json.dumps(tags, ensure_ascii=False), now, now, quote_of_iri, quote_author_iri, None if quote_of_iri is None else "pending", quote_policy, encoded_attachments),
         )
         made = get_note(conn, number)
         assert made is not None
@@ -115,12 +118,18 @@ def add_note(conn: sqlite3.Connection, *, account_id: int, salt: bytes, taken: C
     raise ids.TimestampIdExhausted(f"federation_notes.public_id: {ids.MAX_INSERT_ATTEMPTS} collisions at unix_ms={unix_ms}")
 
 
-def update_note(conn: sqlite3.Connection, public_id: int, *, content_text: str, content_html: str, mentions: list[dict[str, Any]], summary: str | None, sensitive: bool, language: str | None, tags: list[str], now: float) -> Note | None:
+def update_note(conn: sqlite3.Connection, public_id: int, *, content_text: str, content_html: str, mentions: list[dict[str, Any]], summary: str | None, sensitive: bool, language: str | None, tags: list[str], now: float, attachments: list[dict[str, Any]] | None = None) -> Note | None:
     """Change the composition fields of a note that is not deleted (Section 5.4 rule 12) and set ``edited_at``. Return the note, or ``None``."""
-    changed = conn.execute(
-        "UPDATE federation_notes SET content_text=?, content_html=?, mentions_json=?, summary=?, sensitive=?, language=?, tags_json=?, edited_at=?, updated_at=? WHERE public_id=? AND deleted_at IS NULL",
-        (content_text, content_html, json.dumps(mentions, ensure_ascii=False), summary, 1 if sensitive else 0, language, json.dumps(tags, ensure_ascii=False), now, now, public_id),
-    ).rowcount
+    if attachments is None:
+        changed = conn.execute(
+            "UPDATE federation_notes SET content_text=?, content_html=?, mentions_json=?, summary=?, sensitive=?, language=?, tags_json=?, edited_at=?, updated_at=? WHERE public_id=? AND deleted_at IS NULL",
+            (content_text, content_html, json.dumps(mentions, ensure_ascii=False), summary, 1 if sensitive else 0, language, json.dumps(tags, ensure_ascii=False), now, now, public_id),
+        ).rowcount
+    else:
+        changed = conn.execute(
+            "UPDATE federation_notes SET content_text=?, content_html=?, mentions_json=?, summary=?, sensitive=?, language=?, tags_json=?, attachments_json=?, edited_at=?, updated_at=? WHERE public_id=? AND deleted_at IS NULL",
+            (content_text, content_html, json.dumps(mentions, ensure_ascii=False), summary, 1 if sensitive else 0, language, json.dumps(tags, ensure_ascii=False), json.dumps(attachments, ensure_ascii=False), now, now, public_id),
+        ).rowcount
     return get_note(conn, public_id) if changed else None
 
 
@@ -131,7 +140,7 @@ def set_note_mentions(conn: sqlite3.Connection, public_id: int, *, mentions: lis
 
 def mark_note_deleted(conn: sqlite3.Connection, public_id: int, *, now: float) -> bool:
     """Delete a note (Section 5.4 rule 7): the row stays as the tombstone, without the text, the HTML, the content warning, and the tags. The reply target, the audience, and the mentions stay: the ``delete_note`` task sends ``Delete`` to them."""
-    return conn.execute("UPDATE federation_notes SET content_text='', content_html='', summary=NULL, sensitive=0, tags_json='[]', deleted_at=?, updated_at=? WHERE public_id=? AND deleted_at IS NULL", (now, now, public_id)).rowcount == 1
+    return conn.execute("UPDATE federation_notes SET content_text='', content_html='', summary=NULL, sensitive=0, tags_json='[]', attachments_json='[]', deleted_at=?, updated_at=? WHERE public_id=? AND deleted_at IS NULL", (now, now, public_id)).rowcount == 1
 
 
 def delete_note(conn: sqlite3.Connection, note: Note, *, actor_iri: str, object_iri: str, now: float) -> int:
@@ -174,7 +183,7 @@ def note_timeline_item(note: Note, *, object_iri: str, author: dict[str, Any], c
     """The normal form of an own note for ``federation_client.upsert_timeline_item`` and ``update_timeline_items``. The render route sanitizes ``content_html`` like the HTML of a remote server (Section 8)."""
     return {
         "object_iri": object_iri, "url": object_iri, "type": "Note", "author": author, "name": None, "summary": note.summary, "sensitive": note.sensitive, "content_html": note.content_html, "language": note.language,
-        "attachments": [], "context": context_iri, "in_reply_to": note.in_reply_to_iri, "quote": note.quote_of_iri, "published_at": note.published_at, "updated_at": note.edited_at,
+        "attachments": note.attachments, "context": context_iri, "in_reply_to": note.in_reply_to_iri, "quote": note.quote_of_iri, "quote_authorized": None if note.quote_of_iri is None else (note.quote_state == "approved"), "published_at": note.published_at, "updated_at": note.edited_at,
     }
 
 

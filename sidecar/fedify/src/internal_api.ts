@@ -6,7 +6,7 @@
 //
 // Each response is checked against a sealed shape: an absent field, an extra field, or a wrong type is an error.
 
-export const CONTRACT_VERSION = "1.30";
+export const CONTRACT_VERSION = "1.34";
 export const INTERNAL_PREFIX = "/internal/federation/v1";
 export const TIMESTAMP_HEADER = "x-claire-timestamp";
 export const SIGNATURE_HEADER = "x-claire-signature";
@@ -34,6 +34,19 @@ export interface ServerConfig {
   allow_private_addresses: boolean;
 }
 
+export interface ActorMedia {
+  url: string;
+  media_type: string;
+  width: number | null;
+  height: number | null;
+  blurhash: string | null;
+}
+
+export interface ActorField {
+  name: string;
+  value: string;
+}
+
 export interface ActorRecord {
   public_id: string;
   username: string;
@@ -42,7 +55,11 @@ export interface ActorRecord {
   updated_at: number;
   profile_url: string;
   discoverable: boolean;
+  indexable: boolean;
   summary: string | null;
+  icon: ActorMedia | null;
+  image: ActorMedia | null;
+  fields: ActorField[];
 }
 
 export interface ActorKey {
@@ -211,6 +228,8 @@ export interface HeartbeatReply {
 
 // One inbound activity that Fedify verified (design Section 6.3).
 // type is the type of the activity. object_iri is the ID of its object. For an Undo, object_type is the type of the activity that is undone and object_iri is the object of that activity.
+// target_iri is the target collection ID for Add and Remove activities, or null otherwise.
+// object_iris and report_content hold Flag report targets and comment (contract 1.32), and are [] / null for other activities.
 // recipient_public_id is the actor of the inbox that got the activity, or null for the shared inbox.
 export interface InboxEvent {
   event_id: string;
@@ -219,6 +238,9 @@ export interface InboxEvent {
   recipient_public_id: string | null;
   actor: { iri: string; inbox: string; shared_inbox: string | null };
   object_iri: string | null;
+  target_iri: string | null;
+  object_iris: string[];
+  report_content: string | null;
   verified_by: "http-signature" | "ld-signature" | "object-integrity-proof";
 }
 
@@ -311,14 +333,19 @@ export interface OutboxTask {
   lease_until: number;
 }
 
-// One task of the client outbox (contract 1.3, unit FP4-3). follow: target is the handle or IRI that the owner gave, following_id is the number of the follow.
+// One task of the client outbox (contract 1.3, unit FP4-3; extended in contract 1.32 for block, unblock, and flag).
+// follow: target is the handle or IRI that the owner gave, following_id is the number of the follow.
 // undo_follow: target is the actor IRI. reject_follow: target is the actor IRI of a removed follower.
+// block / unblock: target is the actor handle or IRI, following_id is the block record ID.
+// flag: actor_public_id is SERVER_ACTOR_ID ("server") for minimal disclosure, target is the remote actor, object_iris are reported IRIs, content is the report comment.
 export interface ClientTask {
   id: number;
-  kind: "follow" | "undo_follow" | "reject_follow";
+  kind: "follow" | "undo_follow" | "reject_follow" | "block" | "unblock" | "flag";
   actor_public_id: string;
   target: string;
   following_id: string | null;
+  object_iris: string[];
+  content: string | null;
   created_at: number;
   lease_until: number;
 }
@@ -339,6 +366,20 @@ export interface TimelineActor {
   handle: string | null;
 }
 
+export type MediaKind = "image" | "video" | "audio";
+
+export interface TimelineAttachment {
+  kind: MediaKind | null;
+  url: string;
+  media_type: string | null;
+  name: string | null;
+  width: number | null;
+  height: number | null;
+  blurhash: string | null;
+  poster_url: string | null;
+  duration: number | null;
+}
+
 // The normal form of one remote object (FEDERATION_REMOTE_READING_DESIGN.md Section 6.3, unit FP4-4). The times are Unix seconds. content_html is the raw HTML of the remote server.
 export interface TimelineObject {
   object_iri: string;
@@ -352,11 +393,13 @@ export interface TimelineObject {
   language: string | null;
   published_at: number | null;
   updated_at: number | null;
-  attachments: { url: string; media_type: string | null; name: string | null; width: number | null; height: number | null; blurhash: string | null }[];
+  attachments: TimelineAttachment[];
   context: string | null;
   in_reply_to: string | null;
   // Contract 1.7 (unit FP4-9Q): the object that this object quotes (FEP-044f quote, else quoteUrl with its other keys), or null.
   quote: string | null;
+  // Contract 1.31 (FNU2a): true when remote QuoteAuthorization verifies, false when unverified or missing, null when quote is null.
+  quote_authorized: boolean | null;
 }
 
 // One inbound activity for the timelines of the accounts (unit FP4-4). Undo is an Undo(Announce): object_iri is the object of the Announce.
@@ -386,11 +429,13 @@ export interface TimelineNotice {
 }
 
 // items is the number of items that the event made, changed, or deleted. notices are the automatic notices to send now.
+// forward_actor_public_ids lists the local actors whose followers should receive a forwarded reply Create (contract 1.31).
 export interface TimelineDecision {
   decision: "accepted" | "rejected" | "ignored";
   reason: "invalid_actor" | "blocked_domain" | "invalid_object" | "too_large" | "not_public" | "not_followed" | "no_item" | "rate_limited" | null;
   items: number;
   notices: TimelineNotice[];
+  forward_actor_public_ids: string[];
 }
 
 // followed: an account that is an actor follows the remote actor. The sidecar fetches the object of an Announce and the parents of a reply only then.
@@ -485,6 +530,19 @@ export type QuotePolicy = "public" | "followers" | "manual" | "nobody";
 // The result of an object read: the record, the time of removal of a deleted object (410), or null (404).
 export type ObjectResult = { state: "found"; record: ObjectRecord } | { state: "gone"; gone_at: number } | null;
 
+export interface NoteAttachment {
+  kind: MediaKind;
+  url: string;
+  media_type: string;
+  name: string | null;
+  width: number | null;
+  height: number | null;
+  blurhash: string | null;
+  focal_point: [number, number] | null;
+  poster_url: string | null;
+  duration: number | null;
+}
+
 // The canonical form of one own note (contract 1.6, unit FP4-9). content is HTML that Claire made from plain text and sanitized.
 // A mention has the handle of the text (or null for the author of the parent of a reply without a handle) and the actor IRI (or null until the sidecar resolves the handle).
 export interface NoteRecord {
@@ -499,6 +557,7 @@ export interface NoteRecord {
   audience: string | null;
   mentions: { handle: string | null; iri: string | null }[];
   tags: { name: string; href: string }[];
+  attachments: NoteAttachment[];
   published_at: number;
   updated_at: number;
   edited_at: number | null;
@@ -774,6 +833,11 @@ const stringMap: Check = (v, p) => {
 const jsonObject: Check = (v, p) => {
   if (typeof v !== "object" || v === null || Array.isArray(v)) fail(p, "an object");
 };
+const focalPoint: Check = (v, p) => {
+  if (!Array.isArray(v) || v.length !== 2) fail(p, "a pair of numbers");
+  num(v[0], `${p}[0]`);
+  num(v[1], `${p}[1]`);
+};
 const sealed = (fields: Record<string, Check>): Check => (v, p) => {
   if (typeof v !== "object" || v === null || Array.isArray(v)) fail(p, "an object");
   const object = v as Record<string, unknown>;
@@ -800,7 +864,8 @@ const configShape = sealed({
   server_rules_etag: str,
   allow_private_addresses: bool,
 });
-const actorShape = sealed({ public_id: str, username: str, display_name: str, activated_at: nullable(num), updated_at: num, profile_url: str, discoverable: bool, summary: nullable(str) });
+const actorMediaShape = sealed({ url: str, media_type: str, width: nullable(int), height: nullable(int), blurhash: nullable(str) });
+const actorShape = sealed({ public_id: str, username: str, display_name: str, activated_at: nullable(num), updated_at: num, profile_url: str, discoverable: bool, indexable: bool, summary: nullable(str), icon: nullable(actorMediaShape), image: nullable(actorMediaShape), fields: list(sealed({ name: str, value: str })) });
 const keysShape = sealed({ public_id: str, keys: list(sealed({ alg: oneOf("rsa2048", "ed25519"), public_jwk: stringMap, private_jwk: stringMap })) });
 const decisionShape = sealed({
   decision: oneOf("accepted", "rejected", "ignored"),
@@ -825,7 +890,7 @@ const actorFeaturedTagsShape = sealed({ public_id: str, total: int, items: list(
 const goneShape = sealed({ error: oneOf("gone"), gone_at: num });
 const actorOutboxShape = sealed({ public_id: str, total: int, items: list(sealed({ id: str, published_at: num, updated_at: num })), next_max_id: nullable(str) });
 const clientTasksShape = sealed({
-  tasks: list(sealed({ id: int, kind: oneOf("follow", "undo_follow", "reject_follow"), actor_public_id: str, target: str, following_id: nullable(str), created_at: num, lease_until: num })),
+  tasks: list(sealed({ id: int, kind: oneOf("follow", "undo_follow", "reject_follow", "block", "unblock", "flag"), actor_public_id: str, target: str, following_id: nullable(str), object_iris: list(str), content: nullable(str), created_at: num, lease_until: num })),
 });
 const noteShape = sealed({
   public_id: str,
@@ -839,6 +904,7 @@ const noteShape = sealed({
   audience: nullable(str),
   mentions: list(sealed({ handle: nullable(str), iri: nullable(str) })),
   tags: list(sealed({ name: str, href: str })),
+  attachments: list(sealed({ kind: oneOf("image", "video", "audio"), url: str, media_type: str, name: nullable(str), width: nullable(int), height: nullable(int), blurhash: nullable(str), focal_point: nullable(focalPoint), poster_url: nullable(str), duration: nullable(num) })),
   published_at: num,
   updated_at: num,
   edited_at: nullable(num),
@@ -874,6 +940,7 @@ const timelineDecisionShape = sealed({
   reason: nullable(oneOf("invalid_actor", "blocked_domain", "invalid_object", "too_large", "not_public", "not_followed", "no_item", "rate_limited")),
   items: int,
   notices: list(sealed({ actor_public_id: str, content: str, language: oneOf("en", "ko") })),
+  forward_actor_public_ids: list(str),
 });
 const timelineInterestShape = sealed({ followed: bool, context_fetch: oneOf("on", "off"), context_depth: int });
 const contextTasksShape = sealed({ tasks: list(sealed({ id: int, actor_public_id: str, object_iri: str, max_items: int, max_depth: int, created_at: num, lease_until: num })) });

@@ -20,7 +20,6 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from typing import Any, Literal
-from urllib.parse import urlsplit
 
 from pydantic import Field, ValidationError
 from starlette.concurrency import run_in_threadpool
@@ -31,11 +30,12 @@ from starlette.routing import BaseRoute, Route
 from ..federation import moderation
 from ..store import db as dbm
 from ..store import federation as federation_store
+from ..store import federation_blocks as blocks_store
 from ..store import federation_client as client_store
 from ..store import federation_notes as notes_store
 from ..store import federation_quotes as quotes_store
 from ..notifications import events as notification_events
-from .federation_routes import _MAX_IRI_LENGTH, _NO_STORE, MENTION_RATE_WINDOW_SECONDS, InboxActor, _error, _json, _local_object_public_id, _not_found, _peer_host, _remote_host, _Sealed, inbound_peer_refusal
+from .federation_routes import _MAX_IRI_LENGTH, _NO_STORE, MENTION_RATE_WINDOW_SECONDS, InboxActor, _error, _json, _local_object_public_id, _not_found, _peer_host, _remote_host, _same_origin, _Sealed, inbound_peer_refusal
 
 __all__ = ["QUOTE_REQUEST_FRAGMENT", "QuoteAuthorizationRecord", "QuoteEventRequest", "QuoteEventResponse", "quote_internal_routes", "quoted_object"]
 
@@ -104,14 +104,6 @@ def quoted_object(conn: Any, client: Any, public_id: int, *, actor_ids: list[int
     return note.account_id, note.quote_policy
 
 
-def _same_origin(first: str, second: str) -> bool:
-    try:
-        a, b = urlsplit(first), urlsplit(second)
-    except ValueError:
-        return False
-    return bool(a.netloc) and (a.scheme.lower(), a.netloc.lower()) == (b.scheme.lower(), b.netloc.lower())
-
-
 def quote_internal_routes(settings: Any, *, now: Callable[[], float], origin: Callable[[], str], open_store: Callable[[], Any], open_client: Callable[[], Any], actor_account_ids: Callable[[Any], list[int]]) -> list[BaseRoute]:
     """The routes of this module. The callables are the helpers of ``federation_internal_routes``. ``actor_account_ids`` gives all actors (FEDERATION_GO_LIVE_DESIGN.md decision GD8)."""
 
@@ -132,6 +124,8 @@ def quote_internal_routes(settings: Any, *, now: Callable[[], float], origin: Ca
             return answer("rejected", "invalid_object")
         if event.recipient_public_id is not None and event.recipient_public_id != str(store.get(account_id).public_id):
             return answer("rejected", "recipient_mismatch")
+        if blocks_store.is_actor_blocked(client, account_id, event.actor.iri):
+            return answer("rejected", "quote_refused")
         new_request = quotes_store.find_authorization(client, public_id, event.instrument_iri) is None
         if new_request:
             # RS9: the requests of one remote domain for one account have the limit of the mentions (``mention_rate_per_hour``).

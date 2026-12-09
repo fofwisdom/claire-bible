@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { MemoryKvStore } from "@fedify/fedify";
-import { LanguageString, Note, type Object as ASObject, OrderedCollection, Person, PUBLIC_COLLECTION } from "@fedify/fedify/vocab";
+import { Image, LanguageString, Note, type Object as ASObject, OrderedCollection, Person, PropertyValue, PUBLIC_COLLECTION } from "@fedify/fedify/vocab";
 import { InternalApi, SIGNATURE_HEADER, signRequest, TIMESTAMP_HEADER } from "../src/internal_api.ts";
 import { Sidecar } from "../src/sidecar.ts";
 import { CONTENT_MAX_BYTES } from "../src/timeline.ts";
@@ -30,7 +30,7 @@ function none(reason: string) {
 }
 
 function dan(values: Record<string, unknown> = {}): Person {
-  return new Person({ id: new URL(DAN), preferredUsername: "dan", name: "Dan", inbox: new URL(`${DAN}/inbox`), url: new URL("https://remote.example/@dan"), summary: '<p>Notes about <a href="https://remote.example/tags/maps">#maps</a></p>', followers: new URL(`${DAN}/followers`), following: new URL(`${DAN}/following`), outbox: new URL(`${DAN}/outbox`), ...values });
+  return new Person({ id: new URL(DAN), preferredUsername: "dan", name: "Dan", inbox: new URL(`${DAN}/inbox`), url: new URL("https://remote.example/@dan"), summary: '<p>Notes about <a href="https://remote.example/tags/maps">#maps</a></p>', indexable: true, followers: new URL(`${DAN}/followers`), following: new URL(`${DAN}/following`), outbox: new URL(`${DAN}/outbox`), ...values });
 }
 
 function note(values: Record<string, unknown> = {}): Note {
@@ -222,6 +222,38 @@ Deno.test("a collection that fails gives a null count, and the answer is still t
     documents.delete(DAN);
     const post = await call(path(NOTE));
     assert.deepEqual(post.json.object.author, { iri: DAN, name: null, handle: null });
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("lookup actor extracts icon, image, PropertyValue fields, and indexable", async () => {
+  const { add, documents, call, restore } = await setup();
+  try {
+    await add(dan({
+      icon: new Image({ url: new URL("https://remote.example/media/avatar.png"), mediaType: "image/png" }),
+      attachments: [
+        new PropertyValue({ name: "Website", value: '<a href="https://remote.example">remote.example</a>' }),
+        new PropertyValue({ name: "City", value: "Seoul" }),
+        new PropertyValue({ name: "Role", value: "Writer" }),
+        new PropertyValue({ name: "Lang", value: "Korean" }),
+        new PropertyValue({ name: "Ignored", value: "Fifth" }),
+      ],
+      indexable: undefined,
+    }));
+    const rawDan = documents.get(DAN) as Record<string, unknown>;
+    rawDan.image = "https://remote.example/media/header.jpg";
+    const answer = await call(path(DAN));
+    assert.equal(answer.status, 200);
+    assert.equal(answer.json.actor.icon, "https://remote.example/media/avatar.png");
+    assert.equal(answer.json.actor.image, "https://remote.example/media/header.jpg");
+    assert.equal(answer.json.actor.indexable, false);
+    assert.deepEqual(answer.json.actor.fields, [
+      { name: "Website", value_html: '<a href="https://remote.example">remote.example</a>' },
+      { name: "City", value_html: "Seoul" },
+      { name: "Role", value_html: "Writer" },
+      { name: "Lang", value_html: "Korean" },
+    ]);
   } finally {
     restore();
   }

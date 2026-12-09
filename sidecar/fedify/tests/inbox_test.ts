@@ -2,8 +2,8 @@
 // All servers are in this process. The remote server is a key pair, an actor document in the document loader, and a capture of outbound requests.
 
 import assert from "node:assert/strict";
-import { generateCryptoKeyPair, getDocumentLoader, MemoryKvStore, signRequest, verifyRequest } from "@fedify/fedify";
-import { type Activity, Announce, CryptographicKey, Delete, Endpoints, Follow, Person, Undo } from "@fedify/fedify/vocab";
+import { generateCryptoKeyPair, getDocumentLoader, MemoryKvStore, signObject, signRequest, verifyRequest } from "@fedify/fedify";
+import { type Activity, Add, Announce, Block, Create, CryptographicKey, Delete, Endpoints, Flag, Follow, Multikey, Note, Person, PUBLIC_COLLECTION, Remove, Undo } from "@fedify/fedify/vocab";
 import { InternalApi } from "../src/internal_api.ts";
 import { Sidecar } from "../src/sidecar.ts";
 import { fakeClaire, fixture, KEY } from "./fixtures.ts";
@@ -15,6 +15,7 @@ const AS2 = "application/activity+json";
 const ACCEPTED = { decision: "accepted", reply: "accept", reason: null };
 
 const remoteKeys = await generateCryptoKeyPair("RSASSA-PKCS1-v1_5");
+const remoteEdKeys = await generateCryptoKeyPair("Ed25519");
 
 interface Delivery {
   url: string;
@@ -30,6 +31,7 @@ async function remoteActor(iri: string): Promise<unknown> {
     inbox: new URL(`${iri}/inbox`),
     endpoints: new Endpoints({ sharedInbox: new URL(`${host}/inbox`) }),
     publicKey: new CryptographicKey({ id: new URL(`${iri}#main-key`), owner: new URL(iri), publicKey: remoteKeys.publicKey }),
+    assertionMethod: new Multikey({ id: new URL(`${iri}#ed25519-key`), controller: new URL(iri), publicKey: remoteEdKeys.publicKey }),
   });
   return await actor.toJsonLd();
 }
@@ -353,6 +355,122 @@ Deno.test("an RFC 9421 signed Follow passes when TLS terminates at a proxy forwa
     assert.deepEqual(fake.events, [fixture("inbox_event_follow").request.body]);
     assert.equal(deliveries.length, 1);
     assert.equal(deliveries[0].body.type, "Accept");
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("inboxChallengePolicy emits RFC 9421 Accept-Signature on 401 signature failures", async () => {
+  const { post, restore } = await setup();
+  try {
+    const unsigned = await post(`/ap/actors/${ALICE}/inbox`, fixtureFollow(), { sign: false });
+    assert.equal(unsigned.status, 401);
+    const challenge = unsigned.headers.get("accept-signature") ?? "";
+    assert.match(challenge, /"@method"/);
+    assert.match(challenge, /"@target-uri"/);
+    assert.match(challenge, /"@authority"/);
+    assert.match(challenge, /"content-digest"/);
+    assert.equal(unsigned.headers.get("cache-control"), "no-store");
+    assert.equal(unsigned.headers.get("vary"), "Accept, Signature");
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("Add and Remove inbox activities forward target_iri and object_iri to Claire", async () => {
+  const { fake, post, restore } = await setup();
+  try {
+    fake.decision = { decision: "accepted", reply: null, reason: null };
+    const bob = new URL("https://remote.example/users/bob");
+    const featured = new URL("https://remote.example/users/bob/featured");
+    const noteId = new URL("https://remote.example/notes/10");
+    assert.equal((await post(`/ap/actors/${ALICE}/inbox`, new Add({ id: new URL("https://remote.example/activities/add-1"), actor: bob, object: noteId, target: featured }))).status, 202);
+    assert.equal((await post("/ap/inbox", new Remove({ id: new URL("https://remote.example/activities/remove-1"), actor: bob, object: noteId, target: featured }))).status, 202);
+    assert.deepEqual(fake.events.map((e) => ({ type: e.type, object_iri: e.object_iri, target_iri: e.target_iri, recipient_public_id: e.recipient_public_id })), [
+      { type: "Add", object_iri: noteId.href, target_iri: featured.href, recipient_public_id: ALICE },
+      { type: "Remove", object_iri: noteId.href, target_iri: featured.href, recipient_public_id: null },
+    ]);
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("reply Create forwarding sends proof-signed activities via forwardActivity and skips unsigned ones", async () => {
+  const { fake, post, deliveries, restore } = await setup();
+  try {
+    const bob = new URL("https://remote.example/users/bob");
+    fake.followed.add(bob.href);
+    // Alice has one follower on the sender's origin (excluded by excludeBaseUris) and one on other.example (forwarded).
+    fake.overrides.set(`GET /internal/federation/v1/actors/${ALICE}/followers?limit=80`, {
+      status: 200,
+      response: {
+        public_id: ALICE,
+        total: 2,
+        items: [
+          { id: "1", actor_iri: "https://remote.example/users/u1", inbox_iri: "https://remote.example/users/u1/inbox", shared_inbox_iri: "https://remote.example/inbox" },
+          { id: "2", actor_iri: "https://other.example/users/carol", inbox_iri: "https://other.example/users/carol/inbox", shared_inbox_iri: "https://other.example/inbox" },
+        ],
+        next_max_id: null,
+      },
+    });
+    fake.timelineDecision = { decision: "accepted", reason: null, items: 1, notices: [], forward_actor_public_ids: [ALICE] };
+
+    // Proof-signed reply Create is forwarded with its original proof to other.example only.
+    const reply = new Note({
+      id: new URL("https://remote.example/notes/reply-1"),
+      attribution: bob,
+      content: "<p>A proof-signed reply</p>",
+      replyTarget: new URL(`${ORIGIN}/ap/objects/816412345678901234`),
+      to: PUBLIC_COLLECTION,
+    });
+    const signedCreate = await signObject(
+      new Create({ id: new URL("https://remote.example/activities/reply-1"), actor: bob, object: reply, to: PUBLIC_COLLECTION }),
+      remoteEdKeys.privateKey,
+      new URL("https://remote.example/users/bob#ed25519-key"),
+    );
+    assert.equal((await post(`/ap/actors/${ALICE}/inbox`, signedCreate)).status, 202);
+    assert.equal(deliveries.length, 1);
+    assert.equal(deliveries[0].url, "https://other.example/inbox");
+    assert.equal(deliveries[0].body.id, "https://remote.example/activities/reply-1");
+    assert.ok("proof" in deliveries[0].body);
+
+    // HTTP-signed-only reply Create (no OIP/LDS proof) is skipped cleanly by skipIfUnsigned: true.
+    deliveries.length = 0;
+    const unsignedReply = new Note({
+      id: new URL("https://remote.example/notes/reply-2"),
+      attribution: bob,
+      content: "<p>An unsigned reply</p>",
+      replyTarget: new URL(`${ORIGIN}/ap/objects/816412345678901234`),
+      to: PUBLIC_COLLECTION,
+    });
+    assert.equal((await post(`/ap/actors/${ALICE}/inbox`, new Create({ id: new URL("https://remote.example/activities/reply-2"), actor: bob, object: unsignedReply, to: PUBLIC_COLLECTION }))).status, 202);
+    assert.equal(deliveries.length, 0);
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("inbound Flag and Block / Undo(Block) forward object_iris, report_content, and object_iri to Claire", async () => {
+  const { fake, post, restore } = await setup();
+  try {
+    fake.decision = { decision: "accepted", reply: null, reason: null };
+    const bob = new URL("https://remote.example/users/bob");
+    const reportedPost = new URL(`${ORIGIN}/ap/objects/816412345678901234`);
+    const flag = new Flag({
+      id: new URL("https://remote.example/activities/flag-1"),
+      actor: bob,
+      objects: [new URL(ALICE_URL), reportedPost],
+      content: "Harassment report",
+    });
+    assert.equal((await post("/ap/inbox", flag)).status, 202);
+    assert.equal((await post(`/ap/actors/${ALICE}/inbox`, new Block({ id: new URL("https://remote.example/activities/block-1"), actor: bob, object: new URL(ALICE_URL) }))).status, 202);
+    assert.equal((await post(`/ap/actors/${ALICE}/inbox`, new Undo({ id: new URL("https://remote.example/activities/unblock-1"), actor: bob, object: new Block({ id: new URL("https://remote.example/activities/block-1"), actor: bob, object: new URL(ALICE_URL) }) }))).status, 202);
+
+    assert.deepEqual(fake.events.map((e) => ({ type: e.type, object_type: e.object_type, object_iri: e.object_iri, object_iris: e.object_iris, report_content: e.report_content })), [
+      { type: "Flag", object_type: null, object_iri: ALICE_URL, object_iris: [ALICE_URL, reportedPost.href], report_content: "Harassment report" },
+      { type: "Block", object_type: null, object_iri: ALICE_URL, object_iris: [], report_content: null },
+      { type: "Undo", object_type: "Block", object_iri: ALICE_URL, object_iris: [], report_content: null },
+    ]);
   } finally {
     restore();
   }

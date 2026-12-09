@@ -128,7 +128,35 @@ def settings_federation_body(ctx: AccountsContext, *, account: accounts_store.Ac
         aria_label=t("console.federation.followers.title"),
         attrs={"data-federation-followers": True},
     )
-    return status_card + followers_card, {"federation_status": status}
+    blocks_form = (
+        '<form class="console-form-row" data-blocks-form style="margin-bottom:12px">'
+        + console_field(
+            t("console.federation.blocks.target_label"),
+            '<input id="settings-federation-block-target" name="target" type="text" class="pref-input" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="@user@example.com" required/>',
+            for_id="settings-federation-block-target",
+        )
+        + f'<button type="submit" class="pref-btn pref-btn-accent" data-blocks-submit>{escape(t("console.federation.blocks.add_btn"))}</button>'
+        + "</form>"
+    )
+    blocks_table = (
+        '<div class="pref-table-wrap"><table class="pref-table">'
+        f"<thead><tr><th>{escape(t('console.federation.blocks.col_actor'))}</th><th>{escape(t('console.federation.blocks.col_time'))}</th><th></th></tr></thead>"
+        f'<tbody data-blocks-tbody><tr><td colspan="3" style="color:var(--muted);text-align:center;">{escape(t("console.federation.blocks.loading"))}</td></tr></tbody>'
+        "</table></div>"
+    )
+    blocks_card = console_card(
+        escape(t("console.federation.blocks.title")),
+        blocks_form
+        + blocks_table
+        + console_actions(f'<button type="button" class="pref-btn" data-blocks-more hidden>{escape(t("console.common.more"))}</button>')
+        + console_result(attrs={"data-settings-result": True}),
+        id="settings-federation-blocks",
+        icon="block",
+        hint_html=escape(t("console.federation.blocks.hint")),
+        aria_label=t("console.federation.blocks.title"),
+        attrs={"data-federation-blocks": True},
+    )
+    return status_card + followers_card + blocks_card, {"federation_status": status}
 
 
 # --- /admin/federation ----------------------------------------------------------
@@ -176,9 +204,9 @@ def _reading_settings_html(values: dict[str, Any]) -> str:
 
 
 def admin_federation_body(ctx: AccountsContext) -> str:
-    """Return the body of ``/admin/federation``: the three tabs "Switches and state", "Known servers", and "Inbox journal" (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 11).
+    """Return the body of ``/admin/federation``: the four tabs "Switches and state", "Known servers", "Inbox journal", and "Reports" (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 11, FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md unit FNU2b).
 
-    The body has the state cards and the hosts of the two tabs that ``console_admin.js`` fills. Federation has no switch (FEDERATION_GO_LIVE_DESIGN.md decision GD4). The body does not do the readiness checks: ``console_admin.js`` gets them from ``GET /api/admin/federation``, because check GF7 sends a network request.
+    The body has the state cards and the hosts of the tabs that ``console_admin.js`` fills. Federation has no switch (FEDERATION_GO_LIVE_DESIGN.md decision GD4). The body does not do the readiness checks: ``console_admin.js`` gets them from ``GET /api/admin/federation``, because check GF7 sends a network request.
     """
     conn = open_db(ctx)
     try:
@@ -256,6 +284,7 @@ def admin_federation_body(ctx: AccountsContext) -> str:
             {"id": "sw", "label": t("console.admin.federation.tab_switches"), "icon": "globe", "html": sw_panel},
             {"id": "known", "label": t("console.admin.federation.tab_known"), "icon": "server", "html": console_host("admin-federation-known-host")},
             {"id": "journal", "label": t("console.admin.federation.tab_journal"), "icon": "list", "html": console_host("admin-federation-journal-host")},
+            {"id": "reports", "label": t("console.admin.federation.tab_reports"), "icon": "flag", "html": console_host("admin-federation-reports-host")},
         ],
         id="admin-federation-tabs",
         aria_label="Federation",

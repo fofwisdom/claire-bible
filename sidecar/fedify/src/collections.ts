@@ -4,7 +4,7 @@ import type { FederationBuilder, RequestContext } from "@fedify/fedify";
 import { Create, Hashtag, Object as ASObject, PUBLIC_COLLECTION, type Recipient } from "@fedify/fedify/vocab";
 import { instant, PUBLIC_ID } from "./actors.ts";
 import type { ActorFeaturedPage, ActorFeaturedTagsPage, ActorOutboxPage, InternalApi, StructuredObjectCollection } from "./internal_api.ts";
-import { buildNote, knownMentions } from "./notes.ts";
+import { buildNote, knownMentions, withNoteAttachmentMetadata } from "./notes.ts";
 import { buildArticle } from "./objects.ts";
 
 export const OUTBOX_PAGE_SIZE = 20;
@@ -114,7 +114,7 @@ export function registerCollections(builder: FederationBuilder<void>, deps: Coll
           if (res?.state === "found") items.push(buildArticle(ctx, res.record));
         } else {
           const res = await deps.api.note(entry.id);
-          if (res?.state === "found") items.push(buildNote(ctx, res.record, knownMentions(res.record)));
+          if (res?.state === "found") items.push(await withNoteAttachmentMetadata(buildNote(ctx, res.record, knownMentions(res.record)), res.record.attachments, { contextLoader: ctx.contextLoader }));
         }
       }
       return { items };

@@ -48,8 +48,10 @@
     selectedId: null,
     detail: null,
     openWarnings: new Set(),
+    openMedia: new Set(),
     threadFetchId: null,
     following: null,
+    blocks: null,
     // The followed actor whose posts the list shows (stream "actor"), with the posts of the fill after the follow (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.13 rule 6).
     actorView: null,
     // The Fediverse lookup that runs now (FEDERATION.md Section 30): the target, or null.
@@ -307,6 +309,7 @@
         ${boosted}
         <div class="synd-post-meta"><span class="synd-post-author">${esc(authorName(author))}</span><span class="synd-post-handle">${esc(author.handle || "")}</span><span class="synd-post-time">${esc(timeAgo(item.published_at || item.received_at))}</span>${itemBadges(item)}</div>
         ${body}
+        ${mediaThumbsHtml(item)}
         <div class="synd-post-actions">
           <button type="button" class="tt-icon-btn ${item.starred ? "starred" : ""}" data-item-star="${esc(item.id)}" title="${esc(tr(item.starred ? "synd.client.action.unstar" : "synd.client.action.star"))}" aria-label="${esc(tr(item.starred ? "synd.client.action.unstar" : "synd.client.action.star"))}" aria-pressed="${item.starred ? "true" : "false"}">${item.starred ? "★" : "☆"}</button>
           <button type="button" class="tt-btn synd-mini" data-item-read="${esc(item.id)}">${esc(tr(item.unread ? "synd.client.action.mark_read" : "synd.client.action.mark_unread"))}</button>
@@ -314,11 +317,182 @@
             ? `<button type="button" class="tt-btn synd-mini" data-item-doc="${esc(item.id)}">${ic("book")} ${esc(tr("synd.client.action.open_document"))}</button>`
             : `<button type="button" class="tt-btn synd-mini" data-item-ingest="${esc(item.id)}">${ic("book")} ${esc(tr("synd.client.action.ingest"))}</button>`}
           ${Compose ? Compose.actionsHtml(item, true) : ""}
+          ${remotePostActionsHtml(item, true)}
         </div>
       </article>`;
     }).join("");
     const more = C.nextMaxId ? `<div class="synd-more"><button type="button" class="tt-btn" id="client-load-more" ${C.loading ? "disabled" : ""}>${esc(tr("synd.client.load_more"))}</button></div>` : "";
     el.innerHTML = actorBar + rows + more;
+  }
+
+  // --- Media attachments and BlurHash rendering (FN7a / FNU2c-1) -----------
+
+  const BH_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz#$%*+,-.:;=?@[]^_{|}~";
+  const blurhashCache = new Map();
+
+  function safeMediaUrl(value) {
+    return /^(\/|https?:\/\/)/i.test(String(value || "")) ? String(value) : "";
+  }
+
+  function decode83(str) {
+    let val = 0;
+    for (let i = 0; i < str.length; i += 1) {
+      const idx = BH_CHARS.indexOf(str[i]);
+      if (idx < 0) return -1;
+      val = val * 83 + idx;
+    }
+    return val;
+  }
+
+  function srgbToLinear(val) {
+    const v = val / 255;
+    return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  }
+
+  function linearToSrgb(val) {
+    const v = Math.max(0, Math.min(1, val));
+    return v <= 0.0031308 ? Math.round(v * 12.92 * 255 + 0.5) : Math.round((1.055 * Math.pow(v, 1 / 2.4) - 0.055) * 255 + 0.5);
+  }
+
+  function signPow(val, exp) {
+    return (val < 0 ? -1 : 1) * Math.pow(Math.abs(val), exp);
+  }
+
+  function blurhashDataUrl(hash) {
+    if (!hash || typeof hash !== "string" || hash.length < 6) return "";
+    if (blurhashCache.has(hash)) return blurhashCache.get(hash);
+    const sizeFlag = decode83(hash[0]);
+    if (sizeFlag < 0) return "";
+    const numY = Math.floor(sizeFlag / 9) + 1;
+    const numX = (sizeFlag % 9) + 1;
+    if (hash.length !== 4 + 2 * numX * numY) return "";
+    const quantMax = decode83(hash[1]);
+    const maxVal = (quantMax + 1) / 166;
+    const colors = [];
+    const dc = decode83(hash.slice(2, 6));
+    if (dc < 0) return "";
+    colors.push([srgbToLinear(dc >> 16), srgbToLinear((dc >> 8) & 255), srgbToLinear(dc & 255)]);
+    for (let i = 1; i < numX * numY; i += 1) {
+      const v = decode83(hash.slice(4 + i * 2, 6 + i * 2));
+      if (v < 0) return "";
+      colors.push([signPow((Math.floor(v / 361) - 9) / 9, 2) * maxVal, signPow((Math.floor(v / 19) % 19 - 9) / 9, 2) * maxVal, signPow((v % 19 - 9) / 9, 2) * maxVal]);
+    }
+    const canvas = document.createElement("canvas");
+    const w = 32;
+    const h = 32;
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext && canvas.getContext("2d");
+    if (!ctx) return "";
+    const img = ctx.createImageData(w, h);
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        let r = 0; let g = 0; let b = 0;
+        for (let j = 0; j < numY; j += 1) {
+          const cy = Math.cos((Math.PI * y * j) / h);
+          for (let i = 0; i < numX; i += 1) {
+            const basis = Math.cos((Math.PI * x * i) / w) * cy;
+            const c = colors[i + j * numX];
+            r += c[0] * basis; g += c[1] * basis; b += c[2] * basis;
+          }
+        }
+        const off = 4 * (x + y * w);
+        img.data[off] = linearToSrgb(r);
+        img.data[off + 1] = linearToSrgb(g);
+        img.data[off + 2] = linearToSrgb(b);
+        img.data[off + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    const url = canvas.toDataURL();
+    blurhashCache.set(hash, url);
+    return url;
+  }
+
+  function inferMediaKind(m) {
+    if (m && (m.kind === "video" || m.kind === "audio" || m.kind === "image")) return m.kind;
+    const mt = String((m && m.media_type) || "").toLowerCase();
+    if (mt.startsWith("video/")) return "video";
+    if (mt.startsWith("audio/")) return "audio";
+    return "image";
+  }
+
+  function fmtDuration(seconds) {
+    if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) return "";
+    const total = Math.round(seconds);
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${m}:${String(s).padStart(2, "0")}`;
+  }
+
+  function mediaThumbsHtml(item) {
+    const list = Array.isArray(item && item.media) ? item.media : [];
+    if (!list.length) return "";
+    const hidden = Boolean(item.sensitive);
+    const tiles = list.slice(0, 4).map((m) => {
+      const kind = inferMediaKind(m);
+      const bh = m && m.blurhash ? blurhashDataUrl(m.blurhash) : "";
+      const style = bh ? ` style="background-image:url('${esc(bh)}');background-size:cover"` : "";
+      const alt = String((m && (m.alt_text || m.name)) || "");
+      if (kind === "video") {
+        const poster = safeMediaUrl(m && m.poster_url);
+        return poster
+          ? `<span class="synd-media-thumb-wrap${hidden ? " is-hidden" : ""}"${style}><img class="synd-media-thumb" src="${esc(poster)}" alt="${esc(alt)}" loading="lazy" referrerpolicy="no-referrer"/></span>`
+          : `<span class="cl-media-img is-thumb"${style}>${ic("film")}</span>`;
+      }
+      if (kind === "audio") {
+        return `<span class="cl-media-img is-thumb"${style}>${ic("mic")}</span>`;
+      }
+      const url = safeMediaUrl(m && m.url);
+      return url
+        ? `<span class="synd-media-thumb-wrap${hidden ? " is-hidden" : ""}"${style}><img class="synd-media-thumb" src="${esc(url)}" alt="${esc(alt)}" loading="lazy" referrerpolicy="no-referrer"/></span>`
+        : `<span class="cl-media-img is-thumb"${style}>${ic("image")}</span>`;
+    }).join("");
+    return `<div class="synd-media-thumbs">${tiles}</div>`;
+  }
+
+  function mediaGalleryHtml(entry) {
+    const list = Array.isArray(entry && entry.media) ? entry.media : [];
+    if (!list.length) return "";
+    const items = list.slice(0, 4);
+    const sensitive = Boolean(entry.sensitive);
+    const opened = !sensitive || C.openMedia.has(String(entry.id));
+    const tiles = items.map((m) => {
+      const kind = inferMediaKind(m);
+      const url = safeMediaUrl(m && m.url);
+      const poster = safeMediaUrl(m && m.poster_url);
+      const bh = m && m.blurhash ? blurhashDataUrl(m.blurhash) : "";
+      const alt = String((m && (m.alt_text || m.name)) || "");
+      const dur = fmtDuration(m && m.duration);
+      const durBadge = dur ? `<span class="synd-media-duration">${esc(dur)}</span>` : "";
+      const style = bh && kind !== "audio" ? ` style="background-image:url('${esc(bh)}');background-size:cover"` : "";
+      const dim = m && m.width && m.height ? ` width="${esc(m.width)}" height="${esc(m.height)}"` : "";
+      let bodyHtml;
+      if (kind === "video") {
+        bodyHtml = url
+          ? `<video class="synd-media-video" controls playsinline preload="metadata" src="${esc(url)}"${poster ? ` poster="${esc(poster)}"` : ""}${dim} aria-label="${esc(alt)}"></video>`
+          : `<div class="cl-media-img">${ic("film")}<span>${esc(tr("synd.media.video_unavailable"))}</span></div>`;
+      } else if (kind === "audio") {
+        bodyHtml = url
+          ? `<div class="synd-media-audio-card">${ic("mic")}<audio class="synd-media-audio" controls preload="metadata" src="${esc(url)}" aria-label="${esc(alt)}"></audio></div>`
+          : `<div class="cl-media-img">${ic("mic")}<span>${esc(tr("synd.media.audio_unavailable"))}</span></div>`;
+      } else {
+        bodyHtml = url
+          ? `<img class="synd-media-img" src="${esc(url)}" alt="${esc(alt)}" loading="lazy" referrerpolicy="no-referrer"${dim}/>`
+          : `<div class="cl-media-img">${ic("image")}<span>${esc(tr("synd.media.unavailable"))}</span></div>`;
+      }
+      const altCaption = durBadge || alt
+        ? `<figcaption class="synd-media-alt-badge"${alt ? ` title="${esc(alt)}"` : ""}>${durBadge}${alt ? `<span class="synd-media-alt-tag">ALT</span> ${esc(alt)}` : ""}</figcaption>`
+        : "";
+      return `<figure class="cl-media-tile" data-media-kind="${esc(kind)}"${style}>${bodyHtml}${altCaption}</figure>`;
+    }).join("");
+    const toggle = sensitive
+      ? (!opened
+          ? `<button type="button" class="cl-media-cover" data-reveal-media="${esc(entry.id)}">${esc(tr("synd.media.sensitive_cover"))}</button>`
+          : `<button type="button" class="cl-media-hide" data-hide-media="${esc(entry.id)}">${esc(tr("synd.media.sensitive_hide"))}</button>`)
+      : "";
+    return `<div class="cl-media count-${items.length}${opened ? "" : " is-hidden"}" data-media-gallery="${esc(entry.id)}">${tiles}${toggle}</div>`;
   }
 
   // --- Reader and thread ---------------------------------------------------
@@ -338,16 +512,20 @@
       : `${leadMentionsHtml(entry, true)}<div class="synd-cw"><span>${ic("warning")} ${esc(warningText(entry) || tr("synd.client.sensitive"))}</span><button type="button" class="tt-btn" data-open-warning="${esc(entry.id)}">${esc(tr("synd.client.action.show_content"))}</button></div>`;
     const link = entry.url || entry.object_iri;
     const linkChips = window.ClaireSyndicationLinks ? window.ClaireSyndicationLinks.renderLinkChipsHtml(entry) : "";
+    const composeActions = Compose ? Compose.actionsHtml(entry, false) : "";
+    const modActions = remotePostActionsHtml(entry, false);
+    const entryActionsHtml = composeActions || modActions ? `<div class="synd-entry-actions">${composeActions}${modActions}</div>` : "";
     return `<section class="synd-entry ${main ? "is-main" : ""}" data-entry-id="${esc(entry.id)}">
       <header class="synd-entry-head">
         <div><b>${esc(authorName(author))}</b> <span class="synd-post-handle">${esc(author.handle || "")}</span>${entry.announced_by ? ` <span class="synd-post-boost">${ic("repeat")} ${esc(tr("synd.client.boosted_by", { name: authorName(entry.announced_by) }))}</span>` : ""}</div>
         <div class="synd-entry-tools"><span class="synd-post-time">${esc(timeAgo(entry.published_at || entry.received_at))}</span><a class="tt-ext-link" href="${esc(link)}" target="_blank" rel="noopener noreferrer nofollow">${esc(tr("synd.client.action.open_original"))} ↗</a></div>
       </header>
       ${entry.name ? `<h3 class="synd-entry-title">${esc(entry.name)}</h3>` : ""}
-      ${Compose ? `<div class="synd-entry-actions">${Compose.actionsHtml(entry, false)}</div>${Compose.quoteHtml(entry)}` : ""}
+      ${entryActionsHtml}${Compose ? Compose.quoteHtml(entry) : ""}
       ${linkChips}
       ${warned && open ? `<div class="synd-cw is-open">${ic("warning")} ${esc(warningText(entry) || tr("synd.client.sensitive"))}</div>` : ""}
       ${body}
+      ${mediaGalleryHtml(entry)}
     </section>`;
   }
 
@@ -474,28 +652,73 @@
   // --- Fediverse lookup (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md unit FNU1a, FEDERATION.md Section 30) ---
   // A handle or an address from the command palette or from the address of the page. An actor opens as a profile above the posts of that actor that this server has; a post opens in the reader as each other item. The server gives plain text only.
 
-  const LOOKUP_ERRORS = ["invalid_target", "blocked_domain", "not_found", "not_public", "unsupported_type", "too_large", "limited_domain", "not_actor", "server_unavailable", "rate_limited", "lookup_unavailable"];
+  const LOOKUP_ERRORS = ["invalid_target", "blocked_domain", "blocked_actor", "not_found", "not_public", "unsupported_type", "too_large", "limited_domain", "not_actor", "server_unavailable", "rate_limited", "lookup_unavailable"];
+
+  function findBlock(actorIri, handle) {
+    return (C.blocks || []).find((b) => (actorIri && (b.actor_iri === actorIri || b.request === actorIri)) || (handle && b.request === handle)) || null;
+  }
+
+  function isRemoteAuthor(author, note) {
+    if (note || !author || !author.iri) return false;
+    return !C.actor || !C.actor.actor_id || author.iri !== C.actor.actor_id;
+  }
+
+  function remotePostActionsHtml(entry, mini) {
+    const author = entry && entry.author;
+    if (!IS_OWNER || !isRemoteAuthor(author, entry && entry.note)) return "";
+    const label = authorName(author);
+    const block = findBlock(author.iri, author.handle);
+    const blockLabel = tr(block ? "synd.client.action.unblock_actor" : "synd.client.action.block_actor");
+    const blockBtn = block
+      ? `<button type="button" class="${mini ? "tt-icon-btn" : "tt-btn"} synd-act is-on" data-actor-unblock="${esc(block.id)}" data-block-actor="${esc(author.iri)}" data-block-label="${esc(label)}" title="${esc(blockLabel)}" aria-label="${esc(blockLabel)}" aria-pressed="true">${ic("block")}${mini ? "" : ` ${esc(blockLabel)}`}</button>`
+      : `<button type="button" class="${mini ? "tt-icon-btn" : "tt-btn"} synd-act" data-actor-block="${esc(author.iri)}" data-block-handle="${esc(author.handle || "")}" data-block-label="${esc(label)}" title="${esc(blockLabel)}" aria-label="${esc(blockLabel)}" aria-pressed="false">${ic("block")}${mini ? "" : ` ${esc(blockLabel)}`}</button>`;
+    const reportLabel = tr("synd.client.action.report");
+    const objectIri = entry.object_iri || entry.url || "";
+    const reportBtn = `<button type="button" class="${mini ? "tt-icon-btn" : "tt-btn"} synd-act" data-report-target="${esc(author.iri)}" data-report-object="${esc(objectIri)}" data-report-label="${esc(label)}" title="${esc(reportLabel)}" aria-label="${esc(reportLabel)}">${ic("flag")}${mini ? "" : ` ${esc(reportLabel)}`}</button>`;
+    return blockBtn + reportBtn;
+  }
 
   function profileHtml(profile) {
     const actor = profile.actor || {};
     const name = actor.name || actor.handle || actor.iri;
     const counts = [["posts", actor.posts], ["following", actor.following], ["followers", actor.followers]].filter((pair) => pair[1] !== null && pair[1] !== undefined).map((pair) => `<span>${esc(tr(`synd.profile.count.${pair[0]}`, { count: pair[1] }))}</span>`).join("");
     const state = profile.following ? profile.following.state : "";
+    const block = !profile.self && actor.iri ? findBlock(actor.iri, actor.handle) : null;
     let action = "";
     if (profile.self) action = `<span class="synd-actor-bar-note">${esc(tr("synd.profile.self"))}</span>`;
     else if (state === "accepted") action = `<button type="button" class="tt-btn synd-mini" data-profile-unfollow="${esc(profile.following.id)}">${esc(tr("synd.client.unfollow"))}</button>`;
     else if (state === "pending") action = `<span class="tt-link-dot unlinked">${esc(tr("synd.profile.requested"))}</span><button type="button" class="tt-btn synd-mini" data-profile-unfollow="${esc(profile.following.id)}">${esc(tr("synd.profile.cancel_request"))}</button>`;
     else action = `<button type="button" class="tt-btn tt-btn-pri synd-mini" data-profile-follow="1">${esc(tr("synd.client.follow_button"))}</button>`;
+    const modActions = !profile.self && actor.iri
+      ? (block
+          ? `<button type="button" class="tt-btn synd-mini" data-profile-unblock="${esc(block.id)}" data-block-actor="${esc(actor.iri)}" data-block-label="${esc(name)}">${ic("block")} ${esc(tr("synd.client.action.unblock_actor"))}</button>`
+          : `<button type="button" class="tt-btn synd-mini" data-profile-block="${esc(actor.iri)}" data-block-handle="${esc(actor.handle || "")}" data-block-label="${esc(name)}">${ic("block")} ${esc(tr("synd.client.action.block_actor"))}</button>`)
+        + `<button type="button" class="tt-btn synd-mini" data-report-target="${esc(actor.iri)}" data-report-label="${esc(name)}">${ic("flag")} ${esc(tr("synd.client.action.report"))}</button>`
+      : "";
     const original = /^https?:\/\//i.test(actor.url || actor.iri || "") ? `<a class="tt-ext-link" href="${esc(actor.url || actor.iri)}" target="_blank" rel="noopener noreferrer nofollow">${esc(tr("synd.profile.open_original"))} ↗</a>` : "";
+    const bannerUrl = safeMediaUrl(actor.image);
+    const avatarUrl = safeMediaUrl(actor.icon);
+    const fields = Array.isArray(actor.fields) ? actor.fields.slice(0, 4) : [];
+    const fieldsHtml = fields.length
+      ? `<dl class="synd-profile-fields">${fields.map((f) => {
+          const fUrl = safeMediaUrl(f && f.url);
+          const valHtml = fUrl && /^https?:\/\//i.test(fUrl)
+            ? `<a class="tt-ext-link" href="${esc(fUrl)}" target="_blank" rel="noopener noreferrer nofollow">${esc(f.value || fUrl)} ↗</a>`
+            : esc((f && f.value) || "");
+          return `<dt>${esc((f && f.name) || "")}</dt><dd>${valHtml}</dd>`;
+        }).join("")}</dl>`
+      : "";
     return `<div class="synd-actor-bar synd-profile" id="client-profile" data-profile-iri="${esc(actor.iri)}">
       <div class="synd-actor-bar-info">
-        <div class="synd-profile-head"><b class="synd-actor-bar-name">${actor.type === "Group" ? ic("users") : ic("user")} ${esc(name)}</b><span class="synd-post-handle">${esc(actor.handle || "")}</span>${actor.type && actor.type !== "Person" ? `<span class="tt-link-dot unlinked">${esc(tr(`synd.profile.type.${String(actor.type).toLowerCase()}`))}</span>` : ""}${actor.locked ? `<span class="tt-link-dot unlinked">${esc(tr("synd.profile.locked"))}</span>` : ""}</div>
+        ${bannerUrl ? `<div class="synd-profile-banner"><img src="${esc(bannerUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer"/></div>` : ""}
+        <div class="synd-profile-head">${avatarUrl ? `<img class="synd-profile-avatar" src="${esc(avatarUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer"/>` : ""}<b class="synd-actor-bar-name">${avatarUrl ? "" : `${actor.type === "Group" ? ic("users") : ic("user")} `}${esc(name)}</b><span class="synd-post-handle">${esc(actor.handle || "")}</span>${actor.type && actor.type !== "Person" ? `<span class="tt-link-dot unlinked">${esc(tr(`synd.profile.type.${String(actor.type).toLowerCase()}`))}</span>` : ""}${actor.locked ? `<span class="tt-link-dot unlinked">${esc(tr("synd.profile.locked"))}</span>` : ""}${actor.indexable === false ? `<span class="tt-link-dot unlinked" data-profile-noindex>${esc(tr("synd.profile.not_indexed"))}</span>` : ""}${block ? `<span class="tt-link-dot unlinked" data-profile-blocked-badge>${esc(tr("synd.profile.blocked_badge"))}</span>` : ""}</div>
         ${actor.summary ? `<p class="synd-profile-summary">${esc(actor.summary)}</p>` : ""}
+        ${fieldsHtml}
         ${counts ? `<div class="synd-profile-counts">${counts}</div>` : ""}
         <span class="synd-actor-bar-note">${esc(tr("synd.profile.note"))}</span>
         <div class="synd-note" id="client-profile-msg" role="status">${esc(profile.msg || "")}</div>
       </div>
-      <div class="synd-profile-actions">${action}${original}<button type="button" class="tt-btn synd-mini" data-actor-home="home">${esc(tr("synd.client.back_to_home"))}</button></div>
+      <div class="synd-profile-actions">${action}${modActions}${original}<button type="button" class="tt-btn synd-mini" data-actor-home="home">${esc(tr("synd.client.back_to_home"))}</button></div>
     </div>`;
   }
 
@@ -563,13 +786,120 @@
     if (row) profile.following = { id: String(row.id), state: row.state };
   }
 
+  async function blockActor(actorIri, handle, label) {
+    if (!actorIri && !handle) return;
+    const result = await api("POST", "/api/account/federation/blocks", { target: actorIri || handle });
+    const targetName = label || handle || actorIri;
+    if (!result.ok) {
+      const code = result.data && result.data.error;
+      const msg = ["self_block", "blocked_domain", "invalid_target"].includes(code) ? tr(`synd.client.block_error.${code}`) : tr("synd.error.request", { error: errorText(result) });
+      bridge.ticker(msg);
+      if (C.actorView && C.actorView.profile && C.actorView.iri === actorIri) C.actorView.profile.msg = msg;
+      renderClient();
+      return;
+    }
+    const blk = result.data && result.data.block;
+    if (blk) {
+      C.blocks = (C.blocks || []).filter((b) => String(b.id) !== String(blk.id)).concat([blk]);
+    }
+    const msg = tr("synd.client.block_done", { target: targetName });
+    bridge.ticker(msg);
+    if (C.actorView && C.actorView.profile && C.actorView.iri === actorIri) C.actorView.profile.msg = msg;
+    renderClient();
+  }
+
+  async function unblockActor(blockId, actorIri, label) {
+    if (!blockId) return;
+    const result = await api("DELETE", `/api/account/federation/blocks/${encodeURIComponent(blockId)}`);
+    const targetName = label || actorIri || blockId;
+    if (!result.ok && !(result.data && result.data.error === "block_not_found")) {
+      const msg = tr("synd.error.request", { error: errorText(result) });
+      bridge.ticker(msg);
+      if (C.actorView && C.actorView.profile && C.actorView.iri === actorIri) C.actorView.profile.msg = msg;
+      renderClient();
+      return;
+    }
+    C.blocks = (C.blocks || []).filter((b) => String(b.id) !== String(blockId));
+    const msg = tr("synd.client.unblock_done", { target: targetName });
+    bridge.ticker(msg);
+    if (C.actorView && C.actorView.profile && C.actorView.iri === actorIri) C.actorView.profile.msg = msg;
+    renderClient();
+  }
+
+  function openReportDialog(targetIri, objectIri, label) {
+    if (!IS_OWNER || !targetIri) return;
+    let dlg = $("modal-federation-report");
+    if (!dlg) {
+      dlg = document.createElement("dialog");
+      dlg.id = "modal-federation-report";
+      dlg.className = "synd-dialog";
+      dlg.setAttribute("closedby", "any");
+      dlg.setAttribute("aria-labelledby", "modal-federation-report-title");
+      dlg.innerHTML = `<form id="form-federation-report" class="synd-dialog-form">
+        <div class="synd-dialog-head">
+          <h2 id="modal-federation-report-title">${esc(tr("synd.report.title"))}</h2>
+          <button type="button" data-report-close class="tt-btn" aria-label="${esc(tr("common.action.cancel"))}">${ic("close")}</button>
+        </div>
+        <p id="report-dialog-target" class="synd-note"></p>
+        <p class="synd-note">${esc(tr("synd.report.note"))}</p>
+        <div>
+          <label for="report-dialog-content">${esc(tr("synd.report.content_label"))}</label>
+          <textarea id="report-dialog-content" class="synd-compose-text" rows="4" maxlength="1000" placeholder="${esc(tr("synd.report.content_placeholder"))}"></textarea>
+        </div>
+        <div id="report-dialog-msg" class="synd-note" role="status"></div>
+        <div class="synd-dialog-foot">
+          <button type="button" data-report-close class="tt-btn">${esc(tr("common.action.cancel"))}</button>
+          <button type="submit" id="btn-report-submit" class="tt-btn tt-btn-pri">${esc(tr("synd.report.submit"))}</button>
+        </div>
+      </form>`;
+      document.body.appendChild(dlg);
+      dlg.addEventListener("click", (ev) => {
+        if (ev.target.closest("[data-report-close]")) dlg.close("cancel");
+      });
+      dlg.querySelector("#form-federation-report").addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const target = dlg.dataset.activeReportTarget || "";
+        const obj = dlg.dataset.activeReportObject || "";
+        const content = $("report-dialog-content").value.trim();
+        const msgEl = $("report-dialog-msg");
+        const submitBtn = $("btn-report-submit");
+        if (!target) return;
+        submitBtn.disabled = true;
+        msgEl.textContent = tr("synd.report.sending");
+        const res = await api("POST", "/api/federation/reports", { target, object_iris: obj ? [obj] : [], content: content || null });
+        submitBtn.disabled = false;
+        if (!res.ok) {
+          const code = res.data && res.data.error;
+          msgEl.textContent = ["own_domain", "blocked_domain", "invalid_target", "invalid_content"].includes(code) ? tr(`synd.report.error.${code}`) : tr("synd.error.request", { error: errorText(res) });
+          return;
+        }
+        dlg.close("confirm");
+        bridge.ticker(tr("synd.report.sent"));
+      });
+    }
+    dlg.dataset.activeReportTarget = targetIri;
+    dlg.dataset.activeReportObject = objectIri || "";
+    $("report-dialog-target").textContent = tr("synd.report.target_label", { target: label || targetIri });
+    $("report-dialog-content").value = "";
+    $("report-dialog-msg").textContent = "";
+    $("btn-report-submit").disabled = false;
+    dlg.showModal();
+    $("report-dialog-content").focus();
+  }
+
   // --- Follows -------------------------------------------------------------
 
   async function loadFollowing() {
     if (!IS_OWNER) return;
-    const [following, status] = await Promise.all([api("GET", "/api/federation/following?limit=80"), api("GET", "/api/federation/status")]);
+    const [following, status, blocks] = await Promise.all([
+      api("GET", "/api/federation/following?limit=80"),
+      api("GET", "/api/federation/status"),
+      api("GET", "/api/account/federation/blocks?limit=80").catch(() => ({ ok: false }))
+    ]);
     C.following = following.ok ? following.data : { items: [], total: 0 };
     C.actor = status.ok ? status.data : null;
+    if (blocks.ok && blocks.data && Array.isArray(blocks.data.items)) C.blocks = blocks.data.items;
+    else if (C.blocks === null) C.blocks = [];
     syncProfileFollow();
     renderClient();
   }
@@ -683,6 +1013,23 @@
     if (pick("data-profile-follow")) { followProfile(); return; }
     const profileUnfollow = pick("data-profile-unfollow");
     if (profileUnfollow) { unfollowProfile(profileUnfollow); return; }
+    const profileBlockEl = e.target.closest("[data-profile-block], [data-actor-block]");
+    if (profileBlockEl) {
+      const iri = profileBlockEl.getAttribute("data-profile-block") || profileBlockEl.getAttribute("data-actor-block");
+      blockActor(iri, profileBlockEl.getAttribute("data-block-handle") || "", profileBlockEl.getAttribute("data-block-label") || "");
+      return;
+    }
+    const profileUnblockEl = e.target.closest("[data-profile-unblock], [data-actor-unblock]");
+    if (profileUnblockEl) {
+      const blockId = profileUnblockEl.getAttribute("data-profile-unblock") || profileUnblockEl.getAttribute("data-actor-unblock");
+      unblockActor(blockId, profileUnblockEl.getAttribute("data-block-actor") || "", profileUnblockEl.getAttribute("data-block-label") || "");
+      return;
+    }
+    const reportEl = e.target.closest("button[data-report-target]");
+    if (reportEl) {
+      openReportDialog(reportEl.getAttribute("data-report-target"), reportEl.getAttribute("data-report-object") || "", reportEl.getAttribute("data-report-label") || "");
+      return;
+    }
     const star = pick("data-item-star");
     if (star) { const item = findItem(star); if (item) patchItem(star, { starred: !item.starred }); return; }
     const read = pick("data-item-read");
@@ -695,6 +1042,10 @@
     if (publish) { openDocument(publish, true); return; }
     const warning = pick("data-open-warning");
     if (warning) { C.openWarnings.add(String(warning)); renderReader(); return; }
+    const revealMedia = pick("data-reveal-media");
+    if (revealMedia) { C.openMedia.add(String(revealMedia)); renderReader(); return; }
+    const hideMedia = pick("data-hide-media");
+    if (hideMedia) { C.openMedia.delete(String(hideMedia)); renderReader(); return; }
     const viewId = pick("data-follow-view");
     if (viewId) {
       const f = ((C.following && C.following.items) || []).find((x) => String(x.id) === viewId);

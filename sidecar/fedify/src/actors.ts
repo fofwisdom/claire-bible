@@ -1,23 +1,64 @@
 // Actor dispatcher, handle/profile alias mapping, FEP-3b86 WebFinger links, and NodeInfo 2.1 (FN6).
 
 import type { Context, FederationBuilder } from "@fedify/fedify";
-import { Application, Endpoints, Person, Tombstone } from "@fedify/fedify/vocab";
-import { type ActorRecord, type InternalApi, SERVER_ACTOR_ID, type ServerConfig } from "./internal_api.ts";
+import { Application, Endpoints, Image, Person, PropertyValue, Tombstone } from "@fedify/fedify/vocab";
+import { type ActorMedia, type ActorRecord, type InternalApi, SERVER_ACTOR_ID, type ServerConfig } from "./internal_api.ts";
 
 export const SERVER_ACTOR_USERNAME = "claire";
 export const PUBLIC_ID = /^[1-9][0-9]{0,18}$/;
+const MAX_PROFILE_FIELDS = 4;
+const FIELD_URL_RE = /https?:\/\/[^\s<>"']+/g;
 
 export function instant(seconds: number): Temporal.Instant {
   return Temporal.Instant.fromEpochMilliseconds(Math.round(seconds * 1000));
 }
 
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch] ?? ch));
+}
+
 export function escapeSummaryHtml(text: string): string {
-  return text.replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch] ?? ch)).replace(/\n/g, "<br/>");
+  return escapeHtml(text).replace(/\n/g, "<br/>");
+}
+
+function actorMediaImage(media: ActorMedia): Image {
+  return new Image({ url: new URL(media.url), mediaType: media.media_type, width: media.width, height: media.height });
+}
+
+// Formats a profile field value as HTML and adds safe links for http and https URLs.
+export function formatFieldValueHtml(value: string): string {
+  let out = "";
+  let cursor = 0;
+  for (const match of value.matchAll(FIELD_URL_RE)) {
+    const index = match.index ?? 0;
+    let raw = match[0];
+    let trailing = "";
+    while (raw.length > 0 && /[.,;:!?)]$/.test(raw)) {
+      if (raw.endsWith(")") && (raw.match(/\(/g)?.length ?? 0) >= (raw.match(/\)/g)?.length ?? 0)) break;
+      trailing = raw.slice(-1) + trailing;
+      raw = raw.slice(0, -1);
+    }
+    out += escapeHtml(value.slice(cursor, index));
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        out += `<a href="${escapeHtml(parsed.href)}" rel="nofollow noopener noreferrer me" translate="no">${escapeHtml(raw)}</a>${escapeHtml(trailing)}`;
+        cursor = index + match[0].length;
+        continue;
+      }
+    } catch {
+      // An invalid URL stays as plain text.
+    }
+    out += escapeHtml(match[0]);
+    cursor = index + match[0].length;
+  }
+  return out + escapeHtml(value.slice(cursor));
 }
 
 export async function buildPerson(ctx: Context<void>, record: ActorRecord): Promise<Person> {
   const identifier = record.public_id;
   const keys = await ctx.getActorKeyPairs(identifier);
+  const attachments = record.fields.slice(0, MAX_PROFILE_FIELDS).map((field) => new PropertyValue({ name: field.name, value: formatFieldValueHtml(field.value) }));
   return new Person({
     id: ctx.getActorUri(identifier),
     preferredUsername: record.username,
@@ -34,8 +75,12 @@ export async function buildPerson(ctx: Context<void>, record: ActorRecord): Prom
     assertionMethods: keys.map((k) => k.multikey),
     published: record.activated_at === null ? null : instant(record.activated_at),
     discoverable: record.discoverable,
+    indexable: record.indexable,
     manuallyApprovesFollowers: false,
     ...(record.summary ? { summary: `<p>${escapeSummaryHtml(record.summary)}</p>` } : {}),
+    ...(record.icon === null ? {} : { icon: actorMediaImage(record.icon) }),
+    ...(record.image === null ? {} : { image: actorMediaImage(record.image) }),
+    ...(attachments.length > 0 ? { attachments } : {}),
   });
 }
 

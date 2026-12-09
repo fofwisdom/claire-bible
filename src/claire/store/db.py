@@ -29,7 +29,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 76
+SCHEMA_VERSION = 78
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -1348,6 +1348,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v74_global_real_and_theme_bridges(conn)
     _migrate_v75_retire_legacy_hosts(conn)
     _migrate_v76_federated_servers(conn)
+    _migrate_v77_federation_reports(conn)
+    _migrate_v78_profile_media(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -2934,6 +2936,60 @@ def _migrate_v76_federated_servers(conn: sqlite3.Connection) -> None:
             raise
 
     conn.execute("CREATE TABLE IF NOT EXISTS federation_server_purges (domain TEXT PRIMARY KEY, purged_at REAL NOT NULL)")
+
+
+def _migrate_v77_federation_reports(conn: sqlite3.Connection) -> None:
+    """v77 (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md FNU2b): store inbound Flag moderation reports in claire.db. Idempotent."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS federation_reports (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            reporter_actor_iri TEXT NOT NULL,
+            reporter_host TEXT NOT NULL,
+            target_actor_iri TEXT NOT NULL,
+            object_iris_json TEXT NOT NULL,
+            content TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL CHECK (status IN ('open', 'resolved', 'dismissed')),
+            created_at REAL NOT NULL,
+            resolved_at REAL,
+            resolved_by INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+            resolution_note TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_reports_status_id ON federation_reports(status, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_reports_reporter_host ON federation_reports(reporter_host, id)")
+
+
+def _migrate_v78_profile_media(conn: sqlite3.Connection) -> None:
+    """v78 (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md FNU2c-1): add actor avatar/header/fields/indexable columns and federation_profile_media table. Idempotent."""
+    cols = _column_names(conn, "accounts")
+    if "avatar_media_key" not in cols:
+        conn.execute("ALTER TABLE accounts ADD COLUMN avatar_media_key TEXT")
+    if "header_media_key" not in cols:
+        conn.execute("ALTER TABLE accounts ADD COLUMN header_media_key TEXT")
+    if "profile_fields_json" not in cols:
+        conn.execute("ALTER TABLE accounts ADD COLUMN profile_fields_json TEXT NOT NULL DEFAULT '[]'")
+    if "indexable" not in cols:
+        conn.execute("ALTER TABLE accounts ADD COLUMN indexable INTEGER NOT NULL DEFAULT 1")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS federation_profile_media (
+            media_id TEXT PRIMARY KEY,
+            account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            slot TEXT NOT NULL CHECK (slot IN ('avatar', 'header')),
+            store_key TEXT NOT NULL,
+            media_type TEXT NOT NULL,
+            byte_size INTEGER NOT NULL,
+            width INTEGER NOT NULL,
+            height INTEGER NOT NULL,
+            blurhash TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            UNIQUE (account_id, slot)
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_profile_media_account ON federation_profile_media(account_id)")
 
 
 def _migrate_v73_direct_kb_reference_layers(conn: sqlite3.Connection) -> None:

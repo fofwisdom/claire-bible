@@ -203,7 +203,7 @@
     global.location.assign('/syndication?stage=collect&lookup=' + encodeURIComponent(target));
   }
 
-  const LOOKUP_ERRORS = ['invalid_target', 'blocked_domain', 'not_found', 'not_public', 'unsupported_type', 'too_large', 'limited_domain', 'not_actor', 'server_unavailable', 'rate_limited', 'lookup_unavailable'];
+  const LOOKUP_ERRORS = ['invalid_target', 'blocked_domain', 'blocked_actor', 'not_found', 'not_public', 'unsupported_type', 'too_large', 'limited_domain', 'not_actor', 'server_unavailable', 'rate_limited', 'lookup_unavailable'];
 
   function lookupRows(query){
     const target = lookupTarget(query);

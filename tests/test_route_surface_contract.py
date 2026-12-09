@@ -37,7 +37,8 @@ ANY = {"/providers", "/providers/test", "/providers/check", "/limits", "/ingest-
        # Notifications and Web Push of the account (PWA_NOTIFICATION_DESIGN.md PN5)
        "/api/me/notifications", "/api/me/notifications/read", "/api/me/push", "/api/me/push/subscriptions", "/api/me/push/kinds/{kind}", "/api/me/push/test",
        "/api/me/ingest-queue", "/api/me/ingest-queue/{inbox_id}/retry", "/api/me/ingest-queue/{inbox_id}/cancel", "/api/me/ingest-queue/jobs/{job_id}/cancel", "/api/me/ingest-queue/renditions/{job_id}/retry", "/api/me/ingest-queue/renditions/{job_id}/cancel",
-       "/api/federation/status", "/api/federation/followers", "/api/federation/following", "/api/federation/following/{following_id}", "/api/federation/publish", "/api/federation/publish-preview", "/api/federation/withdraw",
+       "/api/federation/status", "/api/federation/followers", "/api/federation/following", "/api/federation/following/{following_id}", "/api/federation/publish", "/api/federation/publish-preview", "/api/federation/withdraw", "/api/account/federation/blocks", "/api/account/federation/blocks/{block_id}", "/api/federation/reports",
+       "/api/account/profile", "/api/account/profile/avatar", "/api/account/profile/header", "/api/federation/media", "/api/federation/media/{media_id}",
        # Federation client (FP4-5)
        "/api/federation/timeline", "/api/federation/timeline/{item_id}", "/api/federation/timeline/{item_id}/ingest", "/api/federation/timeline/{item_id}/context", "/render/remote/{item_id}", "/media/remote/{url_hash}", "/api/federation/objects",
        # Outbound interactions (FP4-9)
@@ -65,7 +66,7 @@ SYSTEM = {
     "/icon", "/font", "/fonts/NotoSansKR-Regular.woff2", "/fonts/NotoSansKR-Bold.woff2",
     "/fonts/NotoSerifKR-Regular.woff2", "/fonts/NotoSerifKR-Bold.woff2", "/fonts/D2Coding.woff2",
     "/fonts/D2CodingBold.woff2", "/p", "/silvercord/{token}", "/silvercord/{token}/graph", "/silvercord/{token}/workspace", "/silvercord/{token}/renditions/{template}", "/silvercord/{token}/renditions/remote/{key}", "/silvercord/{token}/opinions", "/silvercord/{token}/renditions/{template}/opinions", "/silvercord/{token}/opinions/{key}", "/silvercord/{token}/renditions/{template}/opinions/{key}", "/silvercord/{token}/renditions/remote/{key}/opinions", "/silvercord/{token}/renditions/remote/{rkey}/opinions/{key}", "/entity/{token}", "/p/presentation", "/image", "/images/{filename:path}",
-    "/p/images/{filename:path}", "/static/locales/{path:path}", "/static/{path:path}", "/reference", "/openapi/v1.json", "/openapi/account.json", "/openapi/admin.json", "/openapi.yaml",
+    "/p/images/{filename:path}", "/media/federation/{media_id}", "/media/federation/{media_id}/poster", "/static/locales/{path:path}", "/static/{path:path}", "/reference", "/openapi/v1.json", "/openapi/account.json", "/openapi/admin.json", "/openapi.yaml",
     *(spec.path for spec in V1_ROUTE_SPECS),
     "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp",
     "/.well-known/oauth-authorization-server", "/oauth/register", "/oauth/authorize", "/oauth/token", "/oauth/revoke",
@@ -80,6 +81,7 @@ SYSTEM = {
     "/api/admin/server-tier", "/api/admin/federation", "/api/admin/federation/reading", "/admin/federation", "/admin/kb",
     # The known servers and their moderation rules (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 10, unit FS7)
     "/api/admin/federation/servers", "/api/admin/federation/servers/{domain}", "/api/admin/federation/servers/{domain}/moderation", "/api/admin/federation/servers/{domain}/delivery-restart", "/api/admin/federation/servers/{domain}/read", "/api/admin/federation/servers/{domain}/purge",
+    "/api/admin/federation/reports", "/api/admin/federation/reports/{report_id}/resolve", "/api/admin/federation/reports/{report_id}/dismiss",
     # Knowledge federation (KNOWLEDGE_FEDERATION_DESIGN.md Section 13, unit KF1)
     "/api/admin/federation/journal", "/api/admin/federation/journal/{entry_id}", "/api/admin/federation/journal/{entry_id}/replay",
     "/auth/oidc/{id}/start", "/auth/oidc/{id}/callback", "/auth/oidc/{id}/backchannel-logout", "/auth/oidc/signup", "/api/auth/reauth/oidc/{id}/start", "/admin/idp", "/api/admin/idp", "/api/admin/idp/{id}/secret", "/api/admin/idp/{id}/check",
@@ -148,6 +150,9 @@ ADMIN_KEYS = {
     *((m, "/api/admin/federation/servers/{domain}") for m in ("GET", "HEAD")),
     *((m, "/api/admin/federation/servers/{domain}/moderation") for m in ("PUT", "DELETE")),
     *(("POST", "/api/admin/federation/servers/{domain}/" + action) for action in ("delivery-restart", "read", "purge")),
+    *((m, "/api/admin/federation/reports") for m in ("GET", "HEAD")),
+    ("POST", "/api/admin/federation/reports/{report_id}/resolve"),
+    ("POST", "/api/admin/federation/reports/{report_id}/dismiss"),
     *((m, p) for p in ("/api/admin/federation/journal", "/api/admin/federation/journal/{entry_id}") for m in ("GET", "HEAD")),
     ("POST", "/api/admin/federation/journal/{entry_id}/replay"),
     *((m, "/admin/federation") for m in ("GET", "HEAD")),

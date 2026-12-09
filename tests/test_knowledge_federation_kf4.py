@@ -233,7 +233,7 @@ def test_delete_of_a_remote_actor_keeps_its_contributions_with_the_credit_delete
     grant = b.db(lambda conn: grants.give(conn, kb_number=int(kb["number"]), iri=grants.grant_iri(kb_actor), actor_iri=ALICE, domain="a.example", account_id=2, now=b.now)[0])
     assert b.db(lambda conn: grants.valid(conn, grant["grant_iri"], kb_number=int(kb["number"]), actor_iri=ALICE, now=b.now + 1))
     # The sidecar hands the ``Delete`` of the actor to Claire through the inbox event route of the account federation.
-    event = {"event_id": f"{ALICE}#delete", "type": "Delete", "object_type": None, "recipient_public_id": None, "actor": {"iri": ALICE, "inbox": f"{ALICE}/inbox", "shared_inbox": None}, "object_iri": ALICE, "verified_by": "http-signature"}
+    event = {"event_id": f"{ALICE}#delete", "type": "Delete", "object_type": None, "recipient_public_id": None, "actor": {"iri": ALICE, "inbox": f"{ALICE}/inbox", "shared_inbox": None}, "object_iri": ALICE, "target_iri": None, "object_iris": [], "report_content": None, "verified_by": "http-signature"}
     answer = b.internal("POST", "/inbox-events", event)
     assert answer.status_code == 200 and answer.json()["decision"] == "accepted", answer.text
     # The approved contribution stays, without the credit; the pending one is gone with its hidden copy; the grant ended.

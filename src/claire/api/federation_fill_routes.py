@@ -14,6 +14,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import BaseRoute, Route
 
+from ..store import federation_blocks as blocks_store
 from ..store import federation_client as client_store
 from ..store import federation_fills as fills_store
 from .federation_routes import TimelineObject, _error, _json, _Sealed
@@ -80,7 +81,7 @@ def fill_internal_routes(*, origin: Callable[[], str], now: Callable[[], float],
             if fill is None or fill.status != "pending":
                 return _error(404, "not_found")
             canonical = origin()
-            permitted = [obj.model_dump(mode="json") for obj in body.objects if object_refusal(conn, canonical, obj) is None]
+            permitted = [obj.model_dump(mode="json") for obj in body.objects if object_refusal(conn, canonical, obj) is None and not blocks_store.is_actor_blocked(client, fill.account_id, obj.author.iri)]
             followed = set(client_store.accepted_following_iris(client, fill.account_id))
             retention = int(client_store.get_reading_settings(conn)["retention_days"])
             stored = fills_store.store_objects(client, fill, permitted, followed=followed, retention_days=retention, now=now())

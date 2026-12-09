@@ -259,6 +259,8 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/sitemap.xml",
         # Activity Intents of the home server of a visitor (FEP-3b86)
         "/api/federation/intents",
+        "/media/federation/{media_id}",
+        "/media/federation/{media_id}/poster",
         "/favicon.ico",
         "/favicon.svg",
         "/apple-touch-icon.png",
@@ -541,6 +543,17 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         ("POST", "/api/federation/posts/states"),
         ("POST", "/api/federation/posts/item"),
         ("POST", "/api/federation/lookup"),
+        # Moderation blocks and outbound reports (FNU2b)
+        *((m, "/api/account/federation/blocks") for m in ("GET", "HEAD", "POST")),
+        ("DELETE", "/api/account/federation/blocks/{block_id}"),
+        ("POST", "/api/federation/reports"),
+        # Profile media & note image uploads (FNU2c-1)
+        *((m, "/api/account/profile") for m in ("GET", "HEAD")),
+        ("PATCH", "/api/account/profile"),
+        *((m, "/api/account/profile/avatar") for m in ("POST", "DELETE")),
+        *((m, "/api/account/profile/header") for m in ("POST", "DELETE")),
+        ("POST", "/api/federation/media"),
+        *((m, "/api/federation/media/{media_id}") for m in ("GET", "HEAD", "PATCH")),
         # Quotes (FP4-9Q)
         *((m, "/api/federation/quotes") for m in ("GET", "HEAD")),
         ("PATCH", "/api/federation/quotes/{quote_id}"),
@@ -619,6 +632,9 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         *((m, "/api/admin/federation/servers/{domain}") for m in ("GET", "HEAD")),
         *((m, "/api/admin/federation/servers/{domain}/moderation") for m in ("PUT", "DELETE")),
         *(("POST", "/api/admin/federation/servers/{domain}/" + action) for action in ("delivery-restart", "read", "purge")),
+        *((m, "/api/admin/federation/reports") for m in ("GET", "HEAD")),
+        ("POST", "/api/admin/federation/reports/{report_id}/resolve"),
+        ("POST", "/api/admin/federation/reports/{report_id}/dismiss"),
         # Knowledge federation (unit KF1): the inbox journal.
         *((m, p) for p in ("/api/admin/federation/journal", "/api/admin/federation/journal/{entry_id}") for m in ("GET", "HEAD")),
         ("POST", "/api/admin/federation/journal/{entry_id}/replay"),

@@ -132,7 +132,7 @@ def test_a_version_75_database_keeps_its_rows_and_the_hosts_of_its_data_become_k
     conn = dbm.connect(path)
     try:
         dbm.init_db(conn)
-        assert dbm.require_current_schema(conn) == dbm.SCHEMA_VERSION == 76
+        assert dbm.require_current_schema(conn) == dbm.SCHEMA_VERSION >= 76
         tables = _tables(conn)
         assert {"federation_known_servers", "federation_domain_moderation", "federation_server_purges"} <= tables
         assert not {"kf_known_servers", "federation_domain_blocks"} & tables

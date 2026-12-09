@@ -1,15 +1,15 @@
 // Fill of recent posts after a follow (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.13, phase E10a, contract 1.24).
 //
-// - Claire makes one fill when a follow of an account becomes accepted. The sidecar reads the first page of the `featured` collection of the followed actor (the pinned posts, as Mastodon does), then the first page of its `outbox` (as FediFetcher does), and gives the posts to Claire.
+// - Claire makes one fill when a follow of an account becomes accepted. The sidecar traverses the `featured` collection of the followed actor (the pinned posts, as Mastodon does), then its `outbox` (as FediFetcher does), up to `2 * maxItems` candidate posts, and gives the public posts to Claire.
 // - The key of the account signs each read: the account follows the actor, and a server in authorized fetch mode needs a signature (rule 4).
-// - The limits of one fill: one page of each collection, 60 requests, and 30 seconds (rule 7). No request goes to a blocked domain; the document loader of Fedify refuses a private address. A request to this server goes through the loopback of the sidecar (RD30).
-// - A post must be on the origin of the actor, as its collections are (rule 5). An `Announce` in the outbox is skipped (rule 3). Only a public post of the actor goes to Claire; Claire decides the rest (the retention, the replies, 20 posts).
+// - The limits of one fill: 60 requests and 30 seconds (rule 7). No request goes to a blocked domain; the document loader of Fedify refuses a private address. A request to this server goes through the loopback of the sidecar (RD30).
+// - A post and its actor collections must stay on the origin of the actor (rule 5). An `Announce` in the outbox is skipped (rule 3). Only a public post of the actor goes to Claire; Claire decides the rest (the retention, the replies, 20 posts).
 
 import type { Context, DocumentLoader } from "@fedify/fedify";
-import { type Collection, Create, isActor, Object as ASObject } from "@fedify/fedify/vocab";
+import { Create, isActor, Object as ASObject, traverseCollection } from "@fedify/fedify/vocab";
 import { objectBatches } from "./context.ts";
 import type { FillTask, InternalApi, TimelineObject } from "./internal_api.ts";
-import { actorProfile, isPost, isPublic, normalObject, type Post } from "./timeline.ts";
+import { actorProfile, captureFetchedDocuments, isPost, isPublic, normalObject, type Post } from "./timeline.ts";
 import { logError, logWarn } from "./log.ts";
 
 export const FILL_TASK_BATCH = 2;
@@ -19,14 +19,16 @@ const MAX_REQUESTS = 60;
 export interface FillReadOptions {
   documentLoader: DocumentLoader;
   contextLoader: DocumentLoader;
+  traverseCollection?: Context<void>["traverseCollection"];
   origin: string;
   isBlocked: (host: string) => Promise<boolean>;
   maxItems: number;
   deadline: number;
 }
 
-// The public posts of the first pages of the `featured` collection and the `outbox` of an actor, in the normal form. An actor that is not available gives no post.
+// Traverse the `featured` collection and the `outbox` of an actor via ctx.traverseCollection, returning public posts in normal form.
 export async function readActorPosts(actorIri: string, options: FillReadOptions): Promise<TimelineObject[]> {
+  const capture = captureFetchedDocuments(options.documentLoader);
   let requests = 0;
   const loader: DocumentLoader = async (url, init) => {
     const iri = new URL(url);
@@ -34,10 +36,15 @@ export async function readActorPosts(actorIri: string, options: FillReadOptions)
     // A document of this server comes through the loopback of the sidecar (RD30): an account of this server is filled as an account of another server.
     if ((iri.protocol !== "https:" && iri.protocol !== "http:") || await options.isBlocked(iri.hostname)) throw new Error("a request that is not permitted");
     requests += 1;
-    return await options.documentLoader(url, init);
+    return await capture.documentLoader(url, init);
   };
-  const load = { documentLoader: loader, contextLoader: options.contextLoader, suppressError: true as const };
   const home = new URL(actorIri).origin;
+  const collectionLoader: DocumentLoader = async (url, init) => {
+    if (new URL(url).origin !== home) throw new Error("a request that is not permitted");
+    return await loader(url, init);
+  };
+  const collectionLoad = { documentLoader: collectionLoader, contextLoader: options.contextLoader, suppressError: true as const };
+  const traverse = options.traverseCollection ?? traverseCollection;
   let actor: unknown;
   try {
     const remote = await loader(actorIri);
@@ -51,31 +58,32 @@ export async function readActorPosts(actorIri: string, options: FillReadOptions)
   const take = (object: unknown) => {
     if (isPost(object) && object.id !== null && object.id.origin === home && !posts.has(object.id.href)) posts.set(object.id.href, object);
   };
-  // A collection without pages has its items; else the first page has them.
-  const firstPage = async (collection: Collection | null): Promise<Collection | null> => collection === null ? null : collection.firstId === null ? collection : await collection.getFirst(load);
   const limit = 2 * options.maxItems;
-  if (actor.featuredId?.origin === home) {
-    const page = await firstPage(await actor.getFeatured(load));
-    if (page !== null) {
-      for await (const item of page.getItems(load)) {
+  const stopped = () => posts.size >= limit || requests >= MAX_REQUESTS || Date.now() > options.deadline;
+  if (actor.featuredId?.origin === home && !stopped()) {
+    const featured = await actor.getFeatured(collectionLoad);
+    if (featured !== null && (featured.id === null || featured.id.origin === home)) {
+      for await (const item of traverse(featured, collectionLoad)) {
         take(item);
-        if (posts.size >= limit) break;
+        if (stopped()) break;
       }
     }
   }
-  if (actor.outboxId?.origin === home && posts.size < limit) {
-    const page = await firstPage(await actor.getOutbox(load));
-    if (page !== null) {
-      for await (const item of page.getItems(load)) {
-        if (item instanceof Create && item.actorId?.href === actorIri) take(await item.getObject(load));
-        if (posts.size >= limit) break;
+  if (actor.outboxId?.origin === home && !stopped()) {
+    const outbox = await actor.getOutbox(collectionLoad);
+    if (outbox !== null && (outbox.id === null || outbox.id.origin === home)) {
+      for await (const item of traverse(outbox, collectionLoad)) {
+        if (item instanceof Create && item.actorId?.href === actorIri && (item.objectId === null || item.objectId.origin === home)) {
+          take(await item.getObject(collectionLoad));
+        }
+        if (stopped()) break;
       }
     }
   }
   const objects: TimelineObject[] = [];
   for (const post of posts.values()) {
     if (!isPublic(post) || post.attributionId?.href !== actorIri) continue;
-    const normal = await normalObject(post, author, { contextLoader: options.contextLoader });
+    const normal = await normalObject(post, author, { documentLoader: loader, contextLoader: options.contextLoader, isBlocked: options.isBlocked, rawObject: capture.rawObjectFor(post) });
     if (typeof normal !== "string") objects.push(normal);
   }
   return objects;
@@ -109,7 +117,7 @@ async function runFill(deps: FillTaskDeps, task: FillTask): Promise<"handed_off"
     return "rejected";
   }
   const documentLoader = await deps.ctx.getDocumentLoader({ identifier: task.actor_public_id });
-  const objects = await readActorPosts(task.actor_iri, { documentLoader, contextLoader: deps.ctx.contextLoader, origin: deps.origin, isBlocked: deps.isBlocked, maxItems: task.max_items, deadline: Date.now() + FILL_SECONDS * 1000 });
+  const objects = await readActorPosts(task.actor_iri, { documentLoader, contextLoader: deps.ctx.contextLoader, traverseCollection: deps.ctx.traverseCollection.bind(deps.ctx), origin: deps.origin, isBlocked: deps.isBlocked, maxItems: task.max_items, deadline: Date.now() + FILL_SECONDS * 1000 });
   const batches = objectBatches(objects);
   if (batches.length === 0) batches.push([]);
   for (const [index, batch] of batches.entries()) {

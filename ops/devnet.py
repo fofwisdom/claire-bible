@@ -122,7 +122,7 @@ class Devnet:
         os.chmod(self.run_dir, 0o700)
         self._write_gateway_conf("normal")
         print("devnet: build the images (tag devnet)")
-        _run(self._server(servers[0]) + ["build", "api", "fedify", "edge"], env=self._server_env(servers[0]))
+        _run(self._server(servers[0]) + ["build", "api", "fedify", "media", "edge"], env=self._server_env(servers[0]))
         _run(["docker", "build", "-q", "-t", TOOLBOX_IMAGE, "--build-arg", f"CLAIRE_IMAGE=claire-bible:{IMAGE_TAG}", "-f", str(self.ops / "toolbox.Dockerfile"), str(self.ops)], capture=True)
         print("devnet: start the core project (certificates, DNS, gateway, access proxy)")
         _run(self._core() + ["up", "-d", "--build", "--wait"], env=self._base_env())
@@ -136,8 +136,8 @@ class Devnet:
     def _up_server(self, server: str, *, bot: bool) -> None:
         folder = self.run_dir / server
         # The log directory and its subdirectories (docs/design/TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.8): the Compose mounts do not make a missing path.
-        log_dirs = [folder / "log" / name for name in ("claire", "fedify", "edge", "rauthy")]
-        for path in (folder / "data" / "run", folder / "data" / "fedify", folder / "plugins", *log_dirs):
+        log_dirs = [folder / "log" / name for name in ("claire", "fedify", "edge", "media", "rauthy")]
+        for path in (folder / "data" / "run", folder / "data" / "fedify", folder / "data" / "media_staging", folder / "plugins", *log_dirs):
             path.mkdir(parents=True, exist_ok=True)
         # A new owner token at each start (Section 6.6).
         values = {

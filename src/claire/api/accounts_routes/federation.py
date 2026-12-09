@@ -570,6 +570,45 @@ def routes(ctx: AccountsContext) -> list[Route]:
         token = usercontent.create_remote_token(account_id, item_id, secret_service=getattr(ctx.settings, "secret_service", None))
         return f"{_usercontent_origin() or ''}{REMOTE_RENDER_PATH}/{item_id}?t={token}"
 
+    def _media_views(item_account_id: int, attachments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not attachments:
+            return []
+        local_prefix = f"{ctx.config.public_origin.rstrip('/')}/media/federation/"
+        remote_atts: list[dict[str, Any]] = []
+        for att in attachments:
+            if not isinstance(att, dict):
+                continue
+            raw_url = att.get("url")
+            if isinstance(raw_url, str) and raw_url and not raw_url.startswith(local_prefix):
+                remote_atts.append(att)
+            raw_poster = att.get("poster_url")
+            if isinstance(raw_poster, str) and raw_poster and not raw_poster.startswith(local_prefix):
+                remote_atts.append({"url": raw_poster, "media_type": "image/jpeg"})
+        media_url = usercontent.remote_media_urls(ctx.db_file, account_id=item_account_id, content_html="", attachments=remote_atts, media_base=_usercontent_origin() or "", secret_service=getattr(ctx.settings, "secret_service", None)) if remote_atts else (lambda _u: None)
+        out: list[dict[str, Any]] = []
+        for att in attachments:
+            if not isinstance(att, dict):
+                continue
+            raw_url = att.get("url")
+            if not isinstance(raw_url, str) or not raw_url:
+                continue
+            raw_poster = att.get("poster_url")
+            poster_url = None if not isinstance(raw_poster, str) or not raw_poster else (raw_poster if raw_poster.startswith(local_prefix) else media_url(raw_poster))
+            media_type = str(att.get("media_type") or "")
+            kind = att.get("kind") or ("video" if media_type.startswith("video/") else "audio" if media_type.startswith("audio/") else "image")
+            out.append({
+                "kind": kind,
+                "url": raw_url if raw_url.startswith(local_prefix) else media_url(raw_url),
+                "poster_url": poster_url,
+                "duration": att.get("duration"),
+                "media_type": att.get("media_type"),
+                "name": att.get("name"),
+                "width": att.get("width"),
+                "height": att.get("height"),
+                "blurhash": att.get("blurhash"),
+            })
+        return out
+
     def _item_view(item: Any, *, detail: bool = False, extras: dict[int, dict[str, Any]] | None = None) -> dict[str, Any]:
         # Section 8 rule 4: an item with a content warning shows the summary first. Its text is not in the list. The summary of an ``Article`` is its abstract, not a warning (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV4).
         warned = item.sensitive or (bool(item.summary) and item.object_type != "Article")
@@ -587,6 +626,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             **({"text": "", "lead_mentions": usercontent.remote_item_list_fields(item.content_html)["lead_mentions"]} if warned else usercontent.remote_item_list_fields(item.content_html)),
             "language": item.language,
             "attachments": len(item.attachments),
+            "media": _media_views(item.account_id, item.attachments),
             "in_reply_to": item.in_reply_to_iri,
             "in_timeline": item.in_timeline,
             "published_at": item.published_at,
@@ -596,6 +636,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             "starred": item.starred,
             "mention": item.mention,
             "filled": item.filled,
+            "quote_authorized": item.quote_authorized,
             "linked": None if item.linked_doc_id is None else {"kb_id": item.linked_kb_id, "document_id": item.linked_doc_id},
         }
         if detail:

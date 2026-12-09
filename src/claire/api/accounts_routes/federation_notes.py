@@ -14,7 +14,9 @@ The owner gives plain text. ``federation_notes.render_note`` makes the HTML and 
 from __future__ import annotations
 
 import asyncio
+import json
 import time
+import unicodedata
 from typing import Any
 
 from starlette.requests import Request
@@ -26,10 +28,12 @@ from ...core import ids
 from ...store import accounts as accounts_store
 from ...store import federation as federation_store
 from ...store import federation_client as client_store
+from ...store import federation_media_uploads as uploads_store
 from ...store import federation_notes as notes_store
 from ...store import federation_opinions as opinions_store
 from ...store import federation_quotes as quotes_store
 from ...store import permalinks
+from ...store.media import MediaStoreError, get_media_store
 from ..principal import request_principal
 from ..security import read_json_body
 from .common import AccountsContext, json_error, not_found, open_client_db, open_db
@@ -43,7 +47,7 @@ _SUGGESTIONS_DEFAULT = 8
 _SUGGESTIONS_MAX = 20
 _SUGGESTION_QUERY_MAX = 256
 _NO_STORE = {"Cache-Control": "no-store"}
-_NOTE_FIELDS = {"content", "in_reply_to", "in_reply_to_object", "summary", "sensitive", "language", "quote_of", "quote_policy"}
+_NOTE_FIELDS = {"content", "in_reply_to", "in_reply_to_object", "summary", "sensitive", "language", "quote_of", "quote_policy", "media_ids", "media_alts"}
 # The fields that only a new note can have.
 _CREATE_ONLY_FIELDS = {"in_reply_to", "in_reply_to_object", "quote_of"}
 # Route name: the item column, the task kind, and the task kind of the Undo (Section 5.4 rule 4).
@@ -63,10 +67,27 @@ def _digits(raw: str, length: int = 18) -> int | None:
 def note_view(note: notes_store.Note, *, origin: str, reactions: dict[str, int] | None = None, quotes: int = 0) -> dict[str, Any]:
     """The view of an own note. ``quote_policy`` is the quote policy of the note, ``quotes`` is the number of approved quotes of it, and ``quote`` is the object that the note quotes with the state of the quote (``pending``, ``approved``, ``refused``, ``revoked``), or ``None`` (unit FP4-9Q)."""
     counters = reactions or {"like": 0, "announce": 0}
+    media = [
+        {
+            "id": a.get("id"),
+            "kind": a.get("kind") or "image",
+            "url": a.get("url"),
+            "poster_url": a.get("poster_url"),
+            "duration": a.get("duration"),
+            "media_type": a.get("media_type"),
+            "width": a.get("width"),
+            "height": a.get("height"),
+            "blurhash": a.get("blurhash"),
+            "alt_text": a.get("name") or "",
+            "focal_point": a.get("focal_point"),
+        }
+        for a in (note.attachments or [])[:4]
+        if isinstance(a, dict)
+    ]
     return {
         "quote_policy": note.quote_policy, "quotes": quotes, "quote": None if note.quote_of_iri is None else {"iri": note.quote_of_iri, "state": note.quote_state},
         "id": str(note.public_id), "url": f"{origin}/ap/objects/{note.public_id}", "in_reply_to": note.in_reply_to_iri, "content": note.content_text, "summary": note.summary, "sensitive": note.sensitive, "language": note.language,
-        "tags": note.tags, "mentions": [m.get("handle") or m.get("iri") for m in note.mentions], "published_at": note.published_at, "updated_at": note.updated_at, "edited_at": note.edited_at, "likes": counters["like"], "announces": counters["announce"],
+        "tags": note.tags, "mentions": [m.get("handle") or m.get("iri") for m in note.mentions], "media": media, "published_at": note.published_at, "updated_at": note.updated_at, "edited_at": note.edited_at, "likes": counters["like"], "announces": counters["announce"],
     }
 
 
@@ -214,6 +235,50 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return not_found()
         return JSONResponse(result[1], status_code=result[0], headers=_NO_STORE)
 
+    def _media_params(body: dict[str, Any]) -> tuple[list[str] | None, dict[str, str]]:
+        media_ids: list[str] | None = None
+        if "media_ids" in body:
+            raw_ids = body["media_ids"]
+            if raw_ids is None:
+                media_ids = []
+            elif not isinstance(raw_ids, list) or not all(isinstance(x, str) and x.strip() for x in raw_ids):
+                raise _Refused(400, "invalid_request", fields=["media_ids"])
+            elif len(raw_ids) > 4:
+                raise _Refused(400, "too_many_attachments", limit=4)
+            else:
+                media_ids = [x.strip() for x in raw_ids]
+        media_alts: dict[str, str] = {}
+        if "media_alts" in body and body["media_alts"] is not None:
+            raw_alts = body["media_alts"]
+            if not isinstance(raw_alts, dict):
+                raise _Refused(400, "invalid_request", fields=["media_alts"])
+            for k, v in raw_alts.items():
+                if not isinstance(k, str) or not isinstance(v, str):
+                    raise _Refused(400, "invalid_alt_text")
+                cleaned = v.strip()
+                if len(cleaned) > 1500 or any(unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp"} for ch in cleaned):
+                    raise _Refused(400, "invalid_alt_text")
+                media_alts[k] = cleaned
+        return media_ids, media_alts
+
+    def _serialize_attached(uploads: list[uploads_store.MediaUpload]) -> list[dict[str, Any]]:
+        return [
+            {
+                "id": u.public_id,
+                "kind": u.kind,
+                "url": f"{origin}/media/federation/{u.public_id}",
+                "poster_url": f"{origin}/media/federation/{u.public_id}/poster" if u.poster_key else None,
+                "duration": u.duration_seconds,
+                "media_type": u.media_type,
+                "name": u.alt_text or None,
+                "width": u.width,
+                "height": u.height,
+                "blurhash": u.blurhash,
+                "focal_point": [u.focal_x, u.focal_y] if u.focal_x is not None and u.focal_y is not None else None,
+            }
+            for u in uploads
+        ]
+
     async def notes_post(request: Request) -> Response:
         # Same-origin rule for a cookie request: ``AuthenticationMiddleware``.
         account_id = _owner_account_id(request)
@@ -222,6 +287,10 @@ def routes(ctx: AccountsContext) -> list[Route]:
         body = await read_json_body(request)
         if "content" not in body or set(body) - _NOTE_FIELDS:
             return json_error(400, "invalid_request", fields=sorted(_NOTE_FIELDS))
+        try:
+            media_ids, media_alts = _media_params(body)
+        except _Refused as refused:
+            return JSONResponse(refused.body, status_code=refused.status, headers=_NO_STORE)
         parent_id = None
         if body.get("in_reply_to") is not None:
             parent_id = _digits(body["in_reply_to"]) if isinstance(body["in_reply_to"], str) else None
@@ -281,6 +350,18 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     content_text=fields["content"], content_html=rendered.html, mentions=mentions, summary=fields["summary"], sensitive=fields["sensitive"], language=fields["language"], tags=list(rendered.tags), now=when,
                     quote_of_iri=None if quoted is None else quoted.object_iri, quote_author_iri=None if quoted is None else quoted.author_iri, quote_policy=fields["quote_policy"],
                 )
+                if media_ids:
+                    try:
+                        attached_uploads = uploads_store.attach_uploads_to_note(client, account_id=account_id, note_public_id=note.public_id, public_ids=media_ids, alt_overrides=media_alts, now=when)
+                    except LookupError:
+                        raise _Refused(404, "media_not_found") from None
+                    except ValueError as exc:
+                        raise _Refused(400, str(exc)) from None
+                    attachments = _serialize_attached(attached_uploads)
+                    client.execute("UPDATE federation_notes SET attachments_json=? WHERE public_id=?", (json.dumps(attachments, ensure_ascii=False), note.public_id))
+                    refreshed = notes_store.get_note(client, note.public_id)
+                    assert refreshed is not None
+                    note = refreshed
                 # The address token of the note (the permalink registry of claire.db): the ``url`` of the note comes from it.
                 main_db_file = permalinks.database_file(conn)
                 if main_db_file is not None:
@@ -318,6 +399,10 @@ def routes(ctx: AccountsContext) -> list[Route]:
         body = await read_json_body(request)
         if not body or set(body) - (_NOTE_FIELDS - _CREATE_ONLY_FIELDS):
             return json_error(400, "invalid_request", fields=sorted(_NOTE_FIELDS - _CREATE_ONLY_FIELDS))
+        try:
+            media_ids, media_alts = _media_params(body)
+        except _Refused as refused:
+            return JSONResponse(refused.body, status_code=refused.status, headers=_NO_STORE)
 
         def _execute() -> tuple[int, dict[str, Any]] | None:
             conn = open_db(ctx)
@@ -330,6 +415,16 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 note = _own_note(client, account_id, request.path_params["note_id"])
                 fields = _fields(body, conn=conn, account=account, current=note)
                 when = time.time()
+                next_attachments: list[dict[str, Any]] | None = None
+                if media_ids is not None:
+                    client.execute("UPDATE federation_media_uploads SET note_public_id=NULL WHERE account_id=? AND note_public_id=?", (account_id, note.public_id))
+                    try:
+                        attached_uploads = uploads_store.attach_uploads_to_note(client, account_id=account_id, note_public_id=note.public_id, public_ids=media_ids, alt_overrides=media_alts, now=when)
+                    except LookupError:
+                        raise _Refused(404, "media_not_found") from None
+                    except ValueError as exc:
+                        raise _Refused(400, str(exc)) from None
+                    next_attachments = _serialize_attached(attached_uploads)
                 # Section 5.4 rule 6: a change of the quote policy is not an edit of the note. ``edited_at`` stays, and the followers get Update(Note) with the new policy.
                 policy_changed = quotes_store.set_note_quote_policy(client, note.public_id, fields["quote_policy"], now=when)
                 if set(body) == {"quote_policy"}:
@@ -344,7 +439,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 parent_iri = None if note.in_reply_to_iri is None else client_store.timeline_item_author(client, account_id, note.in_reply_to_iri)
                 parent_author = None if parent_iri is None else (parent_iri, next((m.get("handle") for m in note.mentions if m.get("iri") == parent_iri), None))
                 rendered, mentions = _compose(conn, client, account, text=fields["content"], parent_author=parent_author, old_mentions=note.mentions, quote_url=note.quote_of_iri)
-                changed = notes_store.update_note(client, note.public_id, content_text=fields["content"], content_html=rendered.html, mentions=mentions, summary=fields["summary"], sensitive=fields["sensitive"], language=fields["language"], tags=list(rendered.tags), now=when)
+                changed = notes_store.update_note(client, note.public_id, content_text=fields["content"], content_html=rendered.html, mentions=mentions, summary=fields["summary"], sensitive=fields["sensitive"], language=fields["language"], tags=list(rendered.tags), now=when, attachments=next_attachments)
                 assert changed is not None
                 object_iri = f"{origin}/ap/objects/{note.public_id}"
                 client_store.update_timeline_items(client, item=notes_store.note_timeline_item(changed, object_iri=object_iri, author=_author_profile(account), context_iri=None), now=when)
@@ -378,13 +473,32 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 object_iri = f"{origin}/ap/objects/{note.public_id}"
                 notes_store.delete_note(client, note, actor_iri=f"{origin}/ap/actors/{account.public_id}", object_iri=object_iri, now=time.time())
                 opinions_store.delete_for_object(client, object_iri)
+                upload_keys: list[str] = []
+                for store_k, poster_k in client.execute("SELECT store_key, poster_key FROM federation_media_uploads WHERE account_id=? AND note_public_id=?", (account_id, note.public_id)).fetchall():
+                    if store_k:
+                        upload_keys.append(str(store_k))
+                    if poster_k:
+                        upload_keys.append(str(poster_k))
+                client.execute("DELETE FROM federation_media_uploads WHERE account_id=? AND note_public_id=?", (account_id, note.public_id))
                 client.commit()
-                return 200, {"deleted": True, "id": str(note.public_id)}
+                return 200, {"deleted": True, "id": str(note.public_id), "_cleanup_keys": upload_keys}
             finally:
                 client.close()
                 conn.close()
 
-        return await _run(_execute)
+        res = await _run(_execute)
+        if res.status_code == 200:
+            payload = json.loads(bytes(res.body))
+            cleanup_keys = payload.pop("_cleanup_keys", [])
+            if cleanup_keys:
+                store = get_media_store(ctx.settings)
+                for key in cleanup_keys:
+                    try:
+                        await store.delete(key)
+                    except MediaStoreError:
+                        pass
+            return JSONResponse(payload, status_code=200, headers=_NO_STORE)
+        return res
 
     def _interaction(name: str, value: bool) -> Any:
         flag, kind, undo_kind = _INTERACTIONS[name]

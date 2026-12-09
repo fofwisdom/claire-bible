@@ -337,3 +337,116 @@ Deno.test("the object path sets Article nameMap, summaryMap, and contentMap when
     restore();
   }
 });
+
+Deno.test("note attachments emit Image metadata with blurhash and focalPoint on object and featured endpoints", async () => {
+  const { fake, sidecar, deliveries, setTasks, setAck, setNote, setFollowers, get, restore } = setup();
+  try {
+    setFollowers([]);
+    const attachments = Array.from({ length: 5 }, (_, i) => ({
+      kind: "image",
+      url: `${ORIGIN}/media/federation/m${i + 1}`,
+      media_type: "image/webp",
+      name: `alt ${i + 1}`,
+      width: 800 + i,
+      height: 600 + i,
+      blurhash: i === 0 ? "L6PZfSi_.AyE_3t7t7R**0o#DgR4" : null,
+      focal_point: i === 0 ? [0.25, -0.5] : null,
+      poster_url: null,
+      duration: null,
+    }));
+    setNote({ sensitive: true, attachments, mentions: [{ handle: "@carol@remote.example", iri: CAROL }] });
+    setTasks([task(41, "note", { recipients: [CAROL] })]);
+    setAck(41);
+    assert.equal(await sidecar.processInteractionTasks(), 1);
+    const deliveredNote = deliveries[0].body.object as Record<string, unknown>;
+    assert.equal(deliveredNote.sensitive, true);
+    const deliveredAttachments = deliveredNote.attachment as Record<string, unknown>[];
+    assert.equal(deliveredAttachments.length, 4);
+    assert.deepEqual(deliveredAttachments[0], { type: "Image", url: `${ORIGIN}/media/federation/m1`, mediaType: "image/webp", name: "alt 1", width: 800, height: 600 });
+
+    const served = await (await get(NOTE_URL)).json();
+    assert.equal(served.sensitive, true);
+    assert.equal(served.attachment.length, 4);
+    assert.deepEqual(served.attachment[0], {
+      type: "Image",
+      url: `${ORIGIN}/media/federation/m1`,
+      mediaType: "image/webp",
+      name: "alt 1",
+      width: 800,
+      height: 600,
+      blurhash: "L6PZfSi_.AyE_3t7t7R**0o#DgR4",
+      focalPoint: [0.25, -0.5],
+    });
+
+    fake.overrides.set(`GET ${PREFIX}/actors/${ALICE}/featured`, {
+      status: 200,
+      response: { public_id: ALICE, total: 1, items: [{ kind: "note", id: NOTE }] },
+    });
+    const featured = await (await get(`${ALICE_URL}/featured`)).json();
+    assert.equal(featured.orderedItems[0].attachment[0].blurhash, "L6PZfSi_.AyE_3t7t7R**0o#DgR4");
+    assert.deepEqual(featured.orderedItems[0].attachment[0].focalPoint, [0.25, -0.5]);
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("note attachments serialize Video with poster icon and Audio with ISO duration", async () => {
+  const { sidecar, deliveries, setTasks, setAck, setNote, setFollowers, get, restore } = setup();
+  try {
+    setFollowers([]);
+    setNote({
+      attachments: [{
+        kind: "video",
+        url: `${ORIGIN}/media/federation/v1`,
+        media_type: "video/mp4",
+        name: "demo video",
+        width: 1280,
+        height: 720,
+        blurhash: "L6PZfSi_.AyE_3t7t7R**0o#DgR4",
+        focal_point: null,
+        poster_url: `${ORIGIN}/media/federation/v1/poster`,
+        duration: 12.5,
+      }],
+      mentions: [{ handle: "@carol@remote.example", iri: CAROL }],
+    });
+    setTasks([task(42, "note", { recipients: [CAROL] })]);
+    setAck(42);
+    assert.equal(await sidecar.processInteractionTasks(), 1);
+    const firstAttachment = (obj: Record<string, unknown>) => (Array.isArray(obj.attachment) ? obj.attachment[0] : obj.attachment) as Record<string, unknown>;
+    const deliveredVideo = firstAttachment(deliveries[0].body.object as Record<string, unknown>);
+    assert.equal(deliveredVideo.type, "Video");
+    assert.equal(deliveredVideo.duration, "PT12.5S");
+    assert.deepEqual(deliveredVideo.icon, { type: "Image", mediaType: "image/jpeg", url: `${ORIGIN}/media/federation/v1/poster` });
+
+    const servedVideo = firstAttachment(await (await get(NOTE_URL)).json());
+    assert.equal(servedVideo.type, "Video");
+    assert.equal(servedVideo.duration, "PT12.5S");
+    assert.equal(servedVideo.blurhash, "L6PZfSi_.AyE_3t7t7R**0o#DgR4");
+
+    deliveries.length = 0;
+    setNote({
+      attachments: [{
+        kind: "audio",
+        url: `${ORIGIN}/media/federation/a1`,
+        media_type: "audio/mpeg",
+        name: "voice clip",
+        width: null,
+        height: null,
+        blurhash: null,
+        focal_point: null,
+        poster_url: null,
+        duration: 4.5,
+      }],
+      mentions: [{ handle: "@carol@remote.example", iri: CAROL }],
+    });
+    setTasks([task(43, "note", { recipients: [CAROL] })]);
+    setAck(43);
+    assert.equal(await sidecar.processInteractionTasks(), 1);
+    const deliveredAudio = firstAttachment(deliveries[0].body.object as Record<string, unknown>);
+    assert.equal(deliveredAudio.type, "Audio");
+    assert.equal(deliveredAudio.duration, "PT4.5S");
+    assert.equal(deliveredAudio.mediaType, "audio/mpeg");
+  } finally {
+    restore();
+  }
+});

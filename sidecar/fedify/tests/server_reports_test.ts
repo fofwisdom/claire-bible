@@ -77,7 +77,7 @@ function setup(options: { queue?: MessageQueue; kv?: KvStore } = {}) {
 }
 
 function task(id: number, kind: string, target: string, followingId: string | null) {
-  return { id, kind, actor_public_id: ALICE, target, following_id: followingId, created_at: 1800000360.0, lease_until: 1800000700.0 };
+  return { id, kind, actor_public_id: ALICE, target, following_id: followingId, object_iris: [], content: null, created_at: 1800000360.0, lease_until: 1800000700.0 };
 }
 
 async function waitFor(condition: () => boolean, what: string): Promise<void> {

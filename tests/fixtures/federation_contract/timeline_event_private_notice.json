@@ -35,6 +35,7 @@
         "content": "<p>This is an automatic notice. This account cannot receive non-public messages. Please send a public mention.</p>",
         "language": "en"
       }
-    ]
+    ],
+    "forward_actor_public_ids": []
   }
 }

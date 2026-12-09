@@ -1,5 +1,5 @@
 /* Claire user console controller for the /account sections profile, security, federation, and providers. Design P3-a.
- * Calls only existing APIs: /api/me, /api/me/password, /api/auth/reauth, /api/me/identities*, /api/me/provider-keys*, /api/federation/status, /api/federation/followers.
+ * Calls only existing APIs: /api/me, /api/me/password, /api/auth/reauth, /api/me/identities*, /api/me/provider-keys*, /api/federation/status, /api/federation/followers, /api/account/federation/blocks, /api/account/profile*.
  * Server text goes into the DOM only through textContent. No inline handlers. No /admin/* calls.
  */
 (function () {
@@ -28,6 +28,14 @@
     key_not_found: tr("console.js.account.keys.empty"),
     key_unreadable: tr("console.js.account.error.key_unreadable"),
     follower_not_found: tr("console.js.account.error.follower_not_found"),
+    invalid_target: tr("console.js.account.blocks.error.invalid_target"),
+    self_block: tr("console.js.account.blocks.error.self_block"),
+    blocked_domain: tr("console.js.account.blocks.error.blocked_domain"),
+    unsupported_media_type: tr("console.js.account.profile.error.unsupported_media_type"),
+    invalid_image: tr("console.js.account.profile.error.invalid_image"),
+    file_too_large: tr("console.js.account.profile.error.file_too_large"),
+    invalid_fields: tr("console.js.account.profile.error.invalid_fields"),
+    too_many_fields: tr("console.js.account.profile.error.too_many_fields"),
     cannot_unlink_last_credential: tr("console.js.account.error.cannot_unlink_last_credential"),
     unauthorized: tr("console.js.common.error.unauthorized")
   };
@@ -318,7 +326,127 @@
     return row;
   }
 
+  function blockRow(item) {
+    var row = document.createElement("tr");
+    row.setAttribute("data-block", String(item.id));
+    var tdActor = document.createElement("td");
+    if (item.display_name) {
+      var strong = document.createElement("strong");
+      strong.textContent = String(item.display_name);
+      tdActor.appendChild(strong);
+      tdActor.appendChild(document.createTextNode(" "));
+    }
+    var code = document.createElement("code");
+    code.className = "pref-mono";
+    code.textContent = String(item.actor_iri || item.request || "");
+    tdActor.appendChild(code);
+    var tdTime = document.createElement("td");
+    tdTime.append(timeNode(item.created_at));
+    var tdBtn = document.createElement("td");
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "pref-btn";
+    btn.textContent = tr("console.js.account.blocks.unblock");
+    btn.setAttribute("data-block-remove", String(item.id));
+    tdBtn.appendChild(btn);
+    [tdActor, tdTime, tdBtn].forEach(function (td) { row.appendChild(td); });
+    return row;
+  }
+
+  function bindBlockedActors() {
+    var box = document.querySelector("[data-federation-blocks]");
+    if (!box) return;
+    var tbody = box.querySelector("[data-blocks-tbody]");
+    var more = box.querySelector("[data-blocks-more]");
+    var form = box.querySelector("[data-blocks-form]");
+    var targetInput = form ? form.querySelector("input[name='target']") : null;
+    var submitBtn = form ? form.querySelector("[data-blocks-submit]") : null;
+    var nextMaxId = null;
+
+    function showEmptyRow() {
+      var row = document.createElement("tr");
+      row.setAttribute("data-blocks-empty", "");
+      var td = document.createElement("td");
+      td.colSpan = 3;
+      td.style.color = "var(--muted)";
+      td.style.textAlign = "center";
+      td.textContent = tr("console.js.account.blocks.empty");
+      row.appendChild(td);
+      tbody.appendChild(row);
+    }
+
+    function loadPage(maxId) {
+      var url = "/api/account/federation/blocks?limit=40" + (maxId ? "&max_id=" + encodeURIComponent(maxId) : "");
+      return request("GET", url).then(function (r) {
+        if (!r.ok || !r.body || !Array.isArray(r.body.items)) {
+          show(box, tr("console.js.account.blocks.load_failed") + " " + errorText(r.status, r.body), true);
+          return;
+        }
+        if (!maxId) {
+          while (tbody.firstChild) tbody.removeChild(tbody.firstChild);
+          if (!r.body.items.length) showEmptyRow();
+        }
+        r.body.items.forEach(function (item) { tbody.appendChild(blockRow(item)); });
+        nextMaxId = typeof r.body.next_max_id === "string" ? r.body.next_max_id : null;
+        if (more) more.hidden = !nextMaxId;
+      });
+    }
+
+    loadPage(null).catch(function () {
+      show(box, tr("console.js.common.network_error"), true);
+    });
+    if (more) {
+      more.addEventListener("click", function () {
+        if (!nextMaxId) return;
+        more.disabled = true;
+        loadPage(nextMaxId).catch(function () {
+          show(box, tr("console.js.common.network_error"), true);
+        }).then(function () {
+          more.disabled = false;
+        });
+      });
+    }
+    if (form && targetInput) {
+      form.addEventListener("submit", function (ev) {
+        ev.preventDefault();
+        var target = targetInput.value.trim();
+        if (!target) return;
+        if (submitBtn) submitBtn.disabled = true;
+        request("POST", "/api/account/federation/blocks", { target: target }).then(function (r) {
+          if (r.ok && r.body) {
+            targetInput.value = "";
+            show(box, tr(r.body.created ? "console.js.account.blocks.added" : "console.js.account.blocks.already"), false);
+            return loadPage(null);
+          }
+          show(box, errorText(r.status, r.body), true);
+        }).catch(function () {
+          show(box, tr("console.js.common.network_error"), true);
+        }).then(function () {
+          if (submitBtn) submitBtn.disabled = false;
+        });
+      });
+    }
+    box.addEventListener("click", function (ev) {
+      var btn = ev.target.closest("[data-block-remove]");
+      if (!btn) return;
+      var blockId = btn.getAttribute("data-block-remove") || "";
+      btn.disabled = true;
+      request("DELETE", "/api/account/federation/blocks/" + encodeURIComponent(blockId)).then(function (r) {
+        if (r.ok || (r.body && r.body.error === "block_not_found")) {
+          show(box, r.ok ? tr("console.js.account.blocks.removed") : errorText(r.status, r.body), !r.ok);
+          return loadPage(null);
+        }
+        show(box, errorText(r.status, r.body), true);
+        btn.disabled = false;
+      }).catch(function () {
+        show(box, tr("console.js.common.network_error"), true);
+        btn.disabled = false;
+      });
+    });
+  }
+
   function bindFederation() {
+    bindBlockedActors();
     var box = document.querySelector("[data-federation-followers]");
     if (!box) return;
     var tbody = box.querySelector("[data-followers-tbody]");
@@ -512,6 +640,29 @@
         if (r.ok && r.body) {
           var dd = document.querySelector("[data-account-field='summary']");
           if (dd) dd.textContent = r.body.summary ? String(r.body.summary) : tr("console.settings.account.summary_unset");
+        }
+      });
+    },
+    "profile-fields": function (form) {
+      var list = form.querySelector("[data-profile-fields-list]");
+      var rows = list ? Array.prototype.slice.call(list.querySelectorAll("[data-profile-field-row]")) : [];
+      var fields = [];
+      for (var i = 0; i < rows.length; i += 1) {
+        var nameEl = rows[i].querySelector("input[name='field_name']");
+        var valEl = rows[i].querySelector("input[name='field_value']");
+        var name = nameEl ? nameEl.value.trim() : "";
+        var value = valEl ? valEl.value.trim() : "";
+        if (!name && !value) continue;
+        if (!name || !value) {
+          show(form, tr("console.js.account.profile.error.invalid_fields"), true);
+          return Promise.resolve();
+        }
+        fields.push({ name: name, value: value });
+      }
+      return request("PATCH", "/api/account/profile", { fields: fields }).then(function (r) {
+        show(form, r.ok ? tr("console.js.common.saved") : errorText(r.status, r.body), !r.ok);
+        if (r.ok && r.body && Array.isArray(r.body.fields) && list) {
+          renderProfileFieldsList(list, r.body.fields);
         }
       });
     },
@@ -776,6 +927,29 @@
       });
     }
 
+    var indexableToggle = document.querySelector("input[data-settings-toggle='indexable']");
+    if (indexableToggle) {
+      indexableToggle.addEventListener("change", function () {
+        var section = indexableToggle.closest("[data-profile-indexable]") || indexableToggle.parentElement;
+        var checked = indexableToggle.checked;
+        indexableToggle.disabled = true;
+        request("PATCH", "/api/account/profile", { indexable: checked }).then(function (r) {
+          if (r.ok && r.body) {
+            indexableToggle.checked = Boolean(r.body.indexable);
+            show(section, tr("console.js.common.saved"), false);
+          } else {
+            indexableToggle.checked = !checked;
+            show(section, errorText(r.status, r.body), true);
+          }
+        }).catch(function () {
+          indexableToggle.checked = !checked;
+          show(section, tr("console.js.common.network_error"), true);
+        }).then(function () {
+          indexableToggle.disabled = false;
+        });
+      });
+    }
+
     // The option "Delete my activity records" (shared knowledge base design Section 13.2) is a field of the purge action of the admin (PATCH /api/admin/accounts, "delete_activity_records"; console_admin.js). An account has no request that deletes itself, thus this page has no control for the option.
   }
 
@@ -804,6 +978,177 @@
     });
   }
 
+  var MAX_PROFILE_FIELDS = 4;
+
+  function makeProfileFieldRow(entry) {
+    var row = document.createElement("div");
+    row.className = "console-profile-field-row";
+    row.setAttribute("data-profile-field-row", "");
+
+    var nameLabel = document.createElement("label");
+    nameLabel.className = "console-field";
+    nameLabel.textContent = tr("console.js.account.profile.field_name");
+    var nameInput = document.createElement("input");
+    nameInput.type = "text";
+    nameInput.name = "field_name";
+    nameInput.className = "pref-input";
+    nameInput.maxLength = 128;
+    nameInput.value = entry && entry.name ? String(entry.name) : "";
+    nameInput.placeholder = tr("console.js.account.profile.field_name_placeholder");
+    nameLabel.appendChild(nameInput);
+
+    var valLabel = document.createElement("label");
+    valLabel.className = "console-field";
+    valLabel.textContent = tr("console.js.account.profile.field_value");
+    var valInput = document.createElement("input");
+    valInput.type = "text";
+    valInput.name = "field_value";
+    valInput.className = "pref-input";
+    valInput.maxLength = 512;
+    valInput.value = entry && entry.value ? String(entry.value) : "";
+    valInput.placeholder = tr("console.js.account.profile.field_value_placeholder");
+    valLabel.appendChild(valInput);
+
+    var rmBtn = document.createElement("button");
+    rmBtn.type = "button";
+    rmBtn.className = "pref-btn";
+    rmBtn.setAttribute("data-profile-field-remove", "");
+    rmBtn.textContent = tr("console.js.account.profile.field_remove");
+
+    row.appendChild(nameLabel);
+    row.appendChild(valLabel);
+    row.appendChild(rmBtn);
+    return row;
+  }
+
+  function syncProfileFieldAddBtn(form) {
+    if (!form) return;
+    var addBtn = form.querySelector("[data-profile-field-add]");
+    var count = form.querySelectorAll("[data-profile-field-row]").length;
+    if (addBtn) addBtn.disabled = count >= MAX_PROFILE_FIELDS;
+  }
+
+  function renderProfileFieldsList(list, fields) {
+    if (!list) return;
+    while (list.firstChild) list.removeChild(list.firstChild);
+    var items = Array.isArray(fields) ? fields.slice(0, MAX_PROFILE_FIELDS) : [];
+    if (!items.length) items = [{ name: "", value: "" }];
+    items.forEach(function (entry) { list.appendChild(makeProfileFieldRow(entry)); });
+    syncProfileFieldAddBtn(list.closest("form"));
+  }
+
+  function syncProfileMediaPreview(card, kind, media) {
+    if (!card) return;
+    var img = card.querySelector("[data-profile-" + kind + "-img]");
+    var rm = card.querySelector("[data-profile-" + kind + "-remove]");
+    var url = media && typeof media.url === "string" && /^(\/|https?:\/\/)/i.test(media.url) ? media.url : "";
+    if (img) {
+      if (url) {
+        img.src = url;
+        img.hidden = false;
+      } else {
+        img.removeAttribute("src");
+        img.hidden = true;
+      }
+    }
+    if (rm) rm.hidden = !url;
+  }
+
+  function bindProfileMediaAndFields() {
+    var mediaCard = document.querySelector("[data-profile-media]");
+    var fieldsForm = document.querySelector("form[data-settings-form='profile-fields']");
+    var fieldsList = fieldsForm ? fieldsForm.querySelector("[data-profile-fields-list]") : null;
+    if (fieldsList) renderProfileFieldsList(fieldsList, []);
+
+    if (fieldsForm && fieldsList) {
+      var addBtn = fieldsForm.querySelector("[data-profile-field-add]");
+      if (addBtn) {
+        addBtn.addEventListener("click", function () {
+          if (fieldsList.querySelectorAll("[data-profile-field-row]").length >= MAX_PROFILE_FIELDS) return;
+          fieldsList.appendChild(makeProfileFieldRow({ name: "", value: "" }));
+          syncProfileFieldAddBtn(fieldsForm);
+        });
+      }
+      fieldsList.addEventListener("click", function (ev) {
+        var rm = ev.target.closest("[data-profile-field-remove]");
+        if (!rm) return;
+        var row = rm.closest("[data-profile-field-row]");
+        if (row) row.remove();
+        if (!fieldsList.querySelectorAll("[data-profile-field-row]").length) {
+          fieldsList.appendChild(makeProfileFieldRow({ name: "", value: "" }));
+        }
+        syncProfileFieldAddBtn(fieldsForm);
+      });
+    }
+
+    if (mediaCard) {
+      ["avatar", "header"].forEach(function (kind) {
+        var fileInput = mediaCard.querySelector("[data-profile-" + kind + "-file]");
+        var upBtn = mediaCard.querySelector("[data-profile-" + kind + "-upload]");
+        var rmBtn = mediaCard.querySelector("[data-profile-" + kind + "-remove]");
+        if (upBtn && fileInput) {
+          upBtn.addEventListener("click", function () {
+            var file = fileInput.files && fileInput.files[0];
+            if (!file) {
+              show(mediaCard, tr("console.js.account.profile.choose_file"), true);
+              return;
+            }
+            upBtn.disabled = true;
+            var fd = new FormData();
+            fd.append("file", file);
+            fetch("/api/account/profile/" + kind, { method: "POST", credentials: "same-origin", headers: { Accept: "application/json" }, body: fd })
+              .then(function (res) {
+                return res.json().catch(function () { return null; }).then(function (body) { return { ok: res.ok, status: res.status, body: body }; });
+              })
+              .then(function (r) {
+                if (r.ok && r.body) {
+                  fileInput.value = "";
+                  syncProfileMediaPreview(mediaCard, kind, r.body[kind]);
+                  show(mediaCard, tr("console.js.common.saved"), false);
+                } else {
+                  show(mediaCard, errorText(r.status, r.body), true);
+                }
+              })
+              .catch(function () {
+                show(mediaCard, tr("console.js.common.network_error"), true);
+              })
+              .then(function () {
+                upBtn.disabled = false;
+              });
+          });
+        }
+        if (rmBtn) {
+          rmBtn.addEventListener("click", function () {
+            rmBtn.disabled = true;
+            request("DELETE", "/api/account/profile/" + kind).then(function (r) {
+              if (r.ok && r.body) {
+                syncProfileMediaPreview(mediaCard, kind, r.body[kind]);
+                show(mediaCard, tr("console.js.common.saved"), false);
+              } else {
+                show(mediaCard, errorText(r.status, r.body), true);
+              }
+            }).catch(function () {
+              show(mediaCard, tr("console.js.common.network_error"), true);
+            }).then(function () {
+              rmBtn.disabled = false;
+            });
+          });
+        }
+      });
+    }
+
+    if (mediaCard || fieldsForm || document.querySelector("input[data-settings-toggle='indexable']")) {
+      request("GET", "/api/account/profile").then(function (r) {
+        if (!r.ok || !r.body) return;
+        syncProfileMediaPreview(mediaCard, "avatar", r.body.avatar);
+        syncProfileMediaPreview(mediaCard, "header", r.body.header);
+        if (fieldsList) renderProfileFieldsList(fieldsList, r.body.fields);
+        var idxToggle = document.querySelector("input[data-settings-toggle='indexable']");
+        if (idxToggle && typeof r.body.indexable === "boolean") idxToggle.checked = r.body.indexable;
+      }).catch(function () {});
+    }
+  }
+
   function init() {
     var bootstrap = parseBootstrap();
     if (!bootstrap || bootstrap.area !== "account") return;
@@ -813,7 +1158,8 @@
     bindForms();
     if (section === "profile") {
       bindToggles();
-        bindEntityLanguageSelect();
+      bindEntityLanguageSelect();
+      bindProfileMediaAndFields();
     } else if (section === "security") {
       bindIdentities(extra);
     } else if (section === "federation") {

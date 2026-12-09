@@ -64,6 +64,7 @@ Deno.test("a handle resolves to an actor document with the canonical origin", as
   assert.equal(doc.manuallyApprovesFollowers, false);
   assert.equal(doc.published, "2027-01-15T08:01:40.5Z");
   assert.equal(doc.discoverable, true);
+  assert.equal(doc.indexable, true);
   const publicKey = doc.publicKey as Record<string, unknown>;
   assert.equal(publicKey.owner, ALICE_URL);
   assert.match(String(publicKey.publicKeyPem), /^-----BEGIN PUBLIC KEY-----/);
@@ -679,4 +680,37 @@ Deno.test("GET /internal/webfinger requires HMAC signature and resolves via ctx.
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+Deno.test("actor icon, image, PropertyValue fields, and indexable are serialized on Person", async () => {
+  const { fake, get } = setup();
+  const baseActor = fixture("actor").response as Record<string, unknown>;
+  fake.overrides.set(`GET /internal/federation/v1/actors/${ALICE}`, {
+    status: 200,
+    response: {
+      ...baseActor,
+      indexable: false,
+      icon: { url: `${ORIGIN}/media/federation/av1`, media_type: "image/png", width: 400, height: 400, blurhash: "L5H2EC=PM+yV0g-mq.wG9c010J}I" },
+      image: { url: `${ORIGIN}/media/federation/hd1`, media_type: "image/webp", width: 1500, height: 500, blurhash: null },
+      fields: [
+        { name: "Site", value: "https://claire.example/docs" },
+        { name: "Bio", value: "A <tag> note" },
+        { name: "Third", value: "Value 3" },
+        { name: "Fourth", value: "Value 4" },
+        { name: "Fifth", value: "Should drop" },
+      ],
+    },
+  });
+  const actor = await get(`/ap/actors/${ALICE}`, AS2);
+  assert.equal(actor.status, 200);
+  const doc = actor.json!;
+  assert.equal(doc.indexable, false);
+  assert.deepEqual(doc.icon, { type: "Image", url: `${ORIGIN}/media/federation/av1`, mediaType: "image/png", width: 400, height: 400 });
+  assert.deepEqual(doc.image, { type: "Image", url: `${ORIGIN}/media/federation/hd1`, mediaType: "image/webp", width: 1500, height: 500 });
+  assert.deepEqual(doc.attachment, [
+    { type: "PropertyValue", name: "Site", value: '<a href="https://claire.example/docs" rel="nofollow noopener noreferrer me" translate="no">https://claire.example/docs</a>' },
+    { type: "PropertyValue", name: "Bio", value: "A &lt;tag&gt; note" },
+    { type: "PropertyValue", name: "Third", value: "Value 3" },
+    { type: "PropertyValue", name: "Fourth", value: "Value 4" },
+  ]);
 });

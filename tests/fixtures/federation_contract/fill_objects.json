@@ -24,7 +24,8 @@
           "attachments": [],
           "context": null,
           "in_reply_to": null,
-          "quote": null
+          "quote": null,
+          "quote_authorized": null
         },
         {
           "object_iri": "https://remote.example/users/dan/statuses/2",
@@ -45,7 +46,8 @@
           "attachments": [],
           "context": null,
           "in_reply_to": "https://remote.example/users/dan/statuses/1",
-          "quote": null
+          "quote": null,
+          "quote_authorized": null
         },
         {
           "object_iri": "https://remote.example/users/dan/statuses/3",
@@ -66,7 +68,8 @@
           "attachments": [],
           "context": null,
           "in_reply_to": "https://other.example/users/zoe/statuses/9",
-          "quote": null
+          "quote": null,
+          "quote_authorized": null
         },
         {
           "object_iri": "https://other.example/users/zoe/statuses/9",
@@ -87,7 +90,8 @@
           "attachments": [],
           "context": null,
           "in_reply_to": null,
-          "quote": null
+          "quote": null,
+          "quote_authorized": null
         }
       ],
       "done": true

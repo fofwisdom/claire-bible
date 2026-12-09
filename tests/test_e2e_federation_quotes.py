@@ -157,6 +157,10 @@ def test_e2e_inbound_quote_of_a_remote_actor_shows_a_link(env):
     assert env.sidecar.call("POST", "/timeline-events", _event("Create", CAROL, _object(quoting, CAROL, quote=PARENT))).json()["items"] == 1
     assert _quote_state(env, _item_id(env, quoting)) == {"iri": PARENT, "item_id": _item_id(env, PARENT), "state": None}
     assert _quote_state(env, _item_id(env, PARENT)) is None
+    assert env.client.request("GET", f"{TIMELINE}/{_item_id(env, quoting)}", session=env.alpha_session).json()["item"]["quote_authorized"] is None
+    quoting_auth = f"{CAROL}/notes/10"
+    assert env.sidecar.call("POST", "/timeline-events", _event("Create", CAROL, _object(quoting_auth, CAROL, quote=PARENT, quote_authorized=True))).json()["items"] == 1
+    assert env.client.request("GET", f"{TIMELINE}/{_item_id(env, quoting_auth)}", session=env.alpha_session).json()["item"]["quote_authorized"] is True
 
 
 def test_e2e_quote_requests_for_own_objects_follow_the_quote_policy(env):
@@ -206,7 +210,7 @@ def test_e2e_quote_requests_for_own_objects_follow_the_quote_policy(env):
 
     # ``followers``: a follower gets the approval, another actor gets a Reject.
     policy("followers")
-    follow = {"event_id": f"{CAROL}#follows/1", "type": "Follow", "object_type": None, "recipient_public_id": None, "actor": _actor(CAROL), "object_iri": ALPHA_ACTOR, "verified_by": "http-signature"}
+    follow = {"event_id": f"{CAROL}#follows/1", "type": "Follow", "object_type": None, "recipient_public_id": None, "actor": _actor(CAROL), "object_iri": ALPHA_ACTOR, "target_iri": None, "object_iris": [], "report_content": None, "verified_by": "http-signature"}
     assert sc.call("POST", "/inbox-events", follow).json()["decision"] == "accepted"
     assert ask(CAROL, 3)["state"] == "approved"
     assert ask(YURI, 3)["state"] == "refused"

@@ -84,3 +84,24 @@ services:
   edge:
     profiles: ["production-only"]
     ports: !reset []
+
+  # Development entry of the media daemon. No host ports; isolated on media_internal.
+  media:
+    pull_policy: build
+    volumes: !override
+      - type: bind
+        source: "${CB_DATA_DIR:-./.dev/data}/media_staging"
+        target: /staging
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${CB_DATA_DIR:-./.dev/data}/auth/fedify_service.key"
+        target: /data/auth/fedify_service.key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${CB_LOG_DIR:?CB_LOG_DIR is required}/media"
+        target: /logs
+        bind:
+          create_host_path: false

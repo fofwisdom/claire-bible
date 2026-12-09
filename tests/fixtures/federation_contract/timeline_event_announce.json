@@ -37,7 +37,8 @@
         "attachments": [],
         "context": null,
         "in_reply_to": null,
-        "quote": null
+        "quote": null,
+        "quote_authorized": null
       },
       "parents": [],
       "actor_type": "Person",
@@ -51,6 +52,7 @@
     "decision": "accepted",
     "reason": null,
     "items": 1,
-    "notices": []
+    "notices": [],
+    "forward_actor_public_ids": []
   }
 }

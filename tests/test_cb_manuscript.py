@@ -334,8 +334,9 @@ def test_update_moves_the_old_log_files_and_two_runs_give_the_same_result(tmp_pa
         "claire/telegram.log": "new telegram line\n",
         "edge": "<dir>",
         "fedify": "<dir>",
+        "media": "<dir>",
     }
-    for name in ("edge", "fedify"):
+    for name in ("edge", "fedify", "media"):
         assert stat.S_IMODE((tmp_path / "var" / "log" / name).stat().st_mode) == 0o750
 
     # When the target has none of the names, data/logs is empty after the move and goes away.

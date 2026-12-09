@@ -276,12 +276,31 @@ The following rules remain unchanged across all phases:
 - **Decisions of the agent (not owner decisions)**: a request goes out only on Enter, not for each key; only a signed-in account can look up; the severity `limit` hides a post of an author that the account does not follow, and the profile stays visible; the numbers of a profile are the `totalItems` of the three collections; an answer stays in memory for 300 seconds, and one account gets 30 lookups in 60 seconds; the page parameters `object`, `uri`, and `inReplyTo` of the Activity Intent templates that `FNU1` published open the lookup view (before this unit no page code read them).
 - **Verification**: `deno task check`, `deno task test`, `.venv/bin/pytest tests/test_federation_lookup.py tests/test_post_interactions.py tests/test_federation_routes.py tests/test_route_surface_contract.py tests/test_api_security.py`, and `e2e/fediverse_lookup.spec.js`.
 
-### `FNU2`: Phase 2 — Social, Moderation, and Tooling Expansion (Contract Bump `1.31`)
-- **SQLite schemas**:
-  - `claire.db`: account `avatar`/`header`/profile fields (`PropertyValue`), inbound `Flag` moderation report queue table, and outbound `Flag` tracking.
-  - `client.db`: per-account `Block` table (`federation_account_blocks`), `Question` poll options/votes/tally fields, and outbound/inbound media attachment metadata (`blurhash`, `sensitive`, `focalPoint`).
+### `FNU2`: Phase 2 — Social, Moderation, and Tooling Expansion (Waves 1–4)
+
+Phase 2 executes sequentially in four owner-locked units (`FNU2a` through `FNU2c-2`), followed by `FNU2d` (`Question` polls, `FN7d`) and `@fedify/testing` / `@fedify/debugger` tooling:
+
+- **`FNU2a` (Wave 1 — Contract `1.31`, `client.db` v15, Thread, Quote, and Collection Integrity)**:
+  - `InboxContext.forwardActivity`: `TimelineEventResponse` / `TimelineDecision` adds `forward_actor_public_ids` (`string[]`) for reply `Create` activities targeting local objects so followers receive thread replies and ghost replies are prevented (`FN7c`).
+  - Remote `QuoteAuthorization` verification: `TimelineObject` adds `quote_authorized` (`boolean | null`), persisted in `federation_timeline_items.quote_authorized` (`client.db` v15); the sidecar verifies remote `QuoteAuthorization` proofs (signature/origin and matching `interactingObject` and `interactionTarget`).
+  - Inbound `Add` / `Remove` (`featured`): `InboxEvent` adds `target_iri` (`string | null`); the sidecar registers `.on(Add, ...)` and `.on(Remove, ...)` and Claire validates `object_iri` and same-origin `target_iri` in `/inbox-events`.
+  - `ctx.traverseCollection`: `sidecar/fedify/src/fills.ts` (`readActorPosts`) moves from a manual `next` loop to `ctx.traverseCollection(...)` while keeping `MAX_REQUESTS`, `FILL_SECONDS`, same-origin, and `isBlocked` guards.
+  - `inboxChallengePolicy`: configured in `sidecar/fedify/src/federation.ts` alongside the retained RFC 9421 POST `content-digest` guard (`FN2` Guard 2).
+
+- **`FNU2b` (Wave 2 — Contract `1.32`, `claire.db` v77, `client.db` v16, Moderation: `Flag` and `Block`, Backend Implemented 2026-12-09)**:
+  - `Flag` (`FN7b`): inbound `Flag` (`object_iris`, `report_content`) creates rows in `federation_reports` (`claire.db` v77, `src/claire/store/federation_reports.py`) while honoring `reject_reports` (`reports_rejected`), served via `/api/admin/federation/reports*` (`resolve`/`dismiss` with `admin_audit`); outbound `POST /api/federation/reports` enqueues anonymized (`SERVER_ACTOR_ID` = `"server"`) `flag` tasks on `/internal/federation/v1/client-tasks`.
+  - Per-account `Block` and `Undo(Block)` (`FN7b`, resolving deferred item `D1`): `federation_account_blocks` in `client.db` v16 (`src/claire/store/federation_blocks.py`, cleaned in `purge_account` and `server_purge`), `/api/account/federation/blocks*` (`GET`/`POST`/`DELETE`) queuing `block`/`unblock` client tasks (`block` ack resolves `actor_iri` and removes follow/follower relationships), and block enforcement across `POST /api/federation/lookup` (`403 blocked_actor`), `/timeline-events`, `/inbox-events` (`Follow`), `/fill-objects`, and `/quote-events`.
+
+- **`FNU2c-1` (Wave 3 — Contract `1.33`, `claire.db` v78, `client.db` v17, Profile and Still Image Media, Backend Implemented 2026-12-09)**:
+  - Actor profile (`FN7a`): `claire.db` v78 adds `avatar_media_key`, `header_media_key`, `profile_fields_json` (max 4 `PropertyValue` items), `indexable`, and `federation_profile_media` (`src/claire/store/federation_profile_media.py`); `/api/account/profile*` (`src/claire/api/accounts_routes/federation_profile.py`) surfaces `GET`/`PATCH` and avatar/header upload/delete queuing `update_actor`; `ActorRecord` emits `icon`, `image`, `fields`, `indexable` (`Person.icon`/`image`/`PropertyValue`/`indexable`).
+  - Still images (`FN7a`): `Pillow` (`src/claire/federation/media_images.py`) + pure-Python BlurHash (`toot:blurhash` inbound and outbound), Mastodon 4.3+ image limits (`PNG`/`JPEG`/`WEBP`/`GIF`, max 16 MiB and 4 per `Note`, avatar/header max 2 MiB capped at 400x400 / 1500x500, EXIF stripped, decompression-bomb cap `MAX_IMAGE_PIXELS`), `client.db` v17 `federation_media_uploads` + `federation_notes.attachments_json`, `POST`/`GET`/`PATCH /api/federation/media`, public `GET /media/federation/{media_id}`, `NoteRecord.attachments`, `Note` `sensitive` + `media_ids`, and `FNU1a` lookup actor `icon`/`image`/`fields`/`indexable` + attachment `media`.
+
+- **`FNU2c-2` (Wave 4 — Contract `1.34`, Video and Audio Media)**:
+  - Standalone FFmpeg LGPL Docker daemon (`sidecar/media/`, internal `default` network only, zero internet egress, read-only rootfs, HMAC-SHA256 authenticated `GET /healthz`, `POST /jobs`, `GET /jobs/{job_id}`, `DELETE /jobs/{job_id}` over shared `CLAIRE_MEDIA_STAGING_DIR`), async `POST` (`202`) / `GET /api/federation/media/{media_id}` pipeline (`503 media_processor_unavailable` when unconfigured or unreachable), and public `GET`/`HEAD /media/federation/{media_id}/poster`.
+  - Mastodon 4.3+ video (`MP4`/`WEBM`/`MOV`/`M4V` -> H.264/AAC MP4 `faststart`, max 99 MiB, 1 per `Note`, `104 MiB` upload cap in `BodyLimitMiddleware`) and audio (`MP3`/`OGG`/`WAV`/`FLAC`/`OPUS`/`AAC`/`M4A`/`3GP`, max 40 MiB, 1 per `Note`), mutual exclusion (`mixed_media_kinds`, `too_many_attachments`, `media_not_ready`), video poster JPEG BlurHash (`toot:blurhash`), and Contract `1.34` `kind`, `poster_url`, and `duration` on `NoteAttachment` and `TimelineAttachment`.
+
 - **Console UI & User Home UI (must obey `AGENTS.md` Console UI rules)**:
-  - `/account/profile`: avatar (`icon`), header (`image`), custom profile links/fields (`PropertyValue`), and indexing notice.
+  - `/account/profile`: avatar (`icon`), header (`image`), custom profile links/fields (`PropertyValue`, max 4), and indexing notice.
   - `/account/federation`: per-account block list (`Block`/`Undo(Block)`).
   - `/admin/federation`: inbound `Flag` moderation report queue (honoring `reject_reports`).
   - User Home / `/syndication`: media composer & renderer, `Question` poll composer & voting UI, outbound `Flag` report action.

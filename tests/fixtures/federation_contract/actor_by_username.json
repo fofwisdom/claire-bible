@@ -12,6 +12,10 @@
     "updated_at": 1800000200.25,
     "profile_url": "https://claire.example.com/@alice/",
     "discoverable": true,
-    "summary": null
+    "summary": null,
+    "icon": null,
+    "image": null,
+    "fields": [],
+    "indexable": true
   }
 }

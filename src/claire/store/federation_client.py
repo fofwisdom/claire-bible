@@ -288,21 +288,21 @@ def retention_run(conn: sqlite3.Connection, *, server_days: int, now: float, app
 # --- Client outbox (Section 5.2) -------------------------------------------
 
 
-def add_client_task(conn: sqlite3.Connection, *, account_id: int, kind: str, target_iri: str | None, ref_id: int | None, now: float) -> int:
-    """Add one ``pending`` task to the client outbox of ``client.db`` and return its ID. ``ref_id`` is the row that the task is for (for example the follow). The caller commits, in the same transaction as the row."""
+def add_client_task(conn: sqlite3.Connection, *, account_id: int, kind: str, target_iri: str | None, ref_id: int | None, now: float, payload_json: str | None = None) -> int:
+    """Add one ``pending`` task to the client outbox of ``client.db`` and return its ID. ``ref_id`` is the row that the task is for (for example the follow or block). The caller commits, in the same transaction as the row."""
     from .client_db import CLIENT_OUTBOX_KINDS
 
     if kind not in CLIENT_OUTBOX_KINDS:
         raise ValueError(f"unknown client task kind: {kind!r}")
-    cur = conn.execute("INSERT INTO federation_client_outbox (account_id, kind, target_iri, ref_id, status, created_at) VALUES (?, ?, ?, ?, 'pending', ?)", (account_id, kind, target_iri, ref_id, now))
+    cur = conn.execute("INSERT INTO federation_client_outbox (account_id, kind, target_iri, ref_id, status, created_at, payload_json) VALUES (?, ?, ?, ?, 'pending', ?, ?)", (account_id, kind, target_iri, ref_id, now, payload_json))
     return int(cur.lastrowid)
 
 
 # --- Client outbox: lease and acknowledgement (FP4-3) ----------------------
 
-# The kinds that the internal API contract 1.3 gives to the sidecar. Other kinds wait as pending until a later unit adds them.
-CONTRACT_CLIENT_KINDS: tuple[str, ...] = ("follow", "undo_follow", "reject_follow")
-_CLIENT_TASK_COLUMNS = "id, account_id, kind, target_iri, ref_id, status, lease_until, error_code, created_at, handed_off_at"
+# The kinds that the internal API contract 1.32 gives to the sidecar on ``/client-tasks``.
+CONTRACT_CLIENT_KINDS: tuple[str, ...] = ("follow", "undo_follow", "reject_follow", "block", "unblock", "flag")
+_CLIENT_TASK_COLUMNS = "id, account_id, kind, target_iri, ref_id, status, lease_until, error_code, created_at, handed_off_at, payload_json"
 
 
 @dataclass(frozen=True, slots=True)
@@ -317,11 +317,12 @@ class ClientTask:
     error_code: str | None
     created_at: float
     handed_off_at: float | None
+    payload_json: str | None = None
 
 
 def _client_task(row: sqlite3.Row | tuple) -> ClientTask:
     v = tuple(row)
-    return ClientTask(int(v[0]), int(v[1]), str(v[2]), v[3], None if v[4] is None else int(v[4]), str(v[5]), None if v[6] is None else float(v[6]), v[7], float(v[8]), None if v[9] is None else float(v[9]))
+    return ClientTask(int(v[0]), int(v[1]), str(v[2]), v[3], None if v[4] is None else int(v[4]), str(v[5]), None if v[6] is None else float(v[6]), v[7], float(v[8]), None if v[9] is None else float(v[9]), None if len(v) < 11 or v[10] is None else str(v[10]))
 
 
 def get_client_task(conn: sqlite3.Connection, task_id: int) -> ClientTask | None:
@@ -452,8 +453,9 @@ def _item_values(item: dict[str, Any]) -> dict[str, Any]:
         "attachments_json": json.dumps(item.get("attachments") or [], ensure_ascii=False, sort_keys=True),
         "context_iri": item.get("context"),
         "in_reply_to_iri": item.get("in_reply_to"),
-        # The object that this object quotes (FEP-044f, unit FP4-9Q), or None.
+        # The object that this object quotes (FEP-044f, unit FP4-9Q), or None, and whether its remote authorization verified (FNU2a).
         "quote_of_iri": item.get("quote"),
+        "quote_authorized": None if item.get("quote_authorized") is None else (1 if item.get("quote_authorized") else 0),
         "published_at": item.get("published_at"),
         "updated_at": item.get("updated_at"),
     }
@@ -557,7 +559,7 @@ def count_private_messages(conn: sqlite3.Connection, account_id: int) -> int:
 
 # --- Timeline of the owner (Sections 5.3 and 8, unit FP4-5) ----------------
 
-_TIMELINE_COLUMNS = "id, account_id, object_iri, url, object_type, author_iri, author_json, announced_by_iri, announced_by_json, name, summary, sensitive, content_html, language, attachments_json, context_iri, in_reply_to_iri, in_timeline, published_at, updated_at, received_at, unread, starred, linked_kb_id, linked_doc_id, mention, quote_of_iri, filled"
+_TIMELINE_COLUMNS = "id, account_id, object_iri, url, object_type, author_iri, author_json, announced_by_iri, announced_by_json, name, summary, sensitive, content_html, language, attachments_json, context_iri, in_reply_to_iri, in_timeline, published_at, updated_at, received_at, unread, starred, linked_kb_id, linked_doc_id, mention, quote_of_iri, filled, quote_authorized"
 TimelineFilter = Literal["unread", "starred", "mention"]
 # The thread view shows this number of items at most. The thread fetch of FP4-6 has its own limit (``context_max_items``).
 TIMELINE_THREAD_MAX = 200
@@ -594,6 +596,8 @@ class TimelineItem:
     quote_of_iri: str | None = None
     # A post of the fill after a follow (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.13 rule 6, client.db version 13).
     filled: bool = False
+    # Verification result of the remote QuoteAuthorization (FNU2a, client.db version 15).
+    quote_authorized: bool | None = None
 
 
 def _timeline_item(row: sqlite3.Row | tuple) -> TimelineItem:
@@ -601,7 +605,7 @@ def _timeline_item(row: sqlite3.Row | tuple) -> TimelineItem:
     return TimelineItem(
         id=int(v[0]), account_id=int(v[1]), object_iri=str(v[2]), url=v[3], object_type=str(v[4]), author_iri=str(v[5]), author=json.loads(v[6]), announced_by_iri=v[7], announced_by=None if v[8] is None else json.loads(v[8]),
         name=v[9], summary=v[10], sensitive=bool(v[11]), content_html=str(v[12]), language=v[13], attachments=json.loads(v[14]), context_iri=v[15], in_reply_to_iri=v[16], in_timeline=bool(v[17]),
-        published_at=v[18], updated_at=v[19], received_at=float(v[20]), unread=bool(v[21]), starred=bool(v[22]), linked_kb_id=v[23], linked_doc_id=v[24], mention=bool(v[25]), quote_of_iri=v[26], filled=bool(v[27]),
+        published_at=v[18], updated_at=v[19], received_at=float(v[20]), unread=bool(v[21]), starred=bool(v[22]), linked_kb_id=v[23], linked_doc_id=v[24], mention=bool(v[25]), quote_of_iri=v[26], filled=bool(v[27]), quote_authorized=None if v[28] is None else bool(v[28]),
     )
 
 

@@ -80,7 +80,7 @@ def test_e2e_follow_accept_unfollow_and_domain_block(env):
     assert sc.call("GET", f"/actors/{ALPHA_PUBLIC_ID}/following").json() == {"public_id": str(ALPHA_PUBLIC_ID), "total": 0}
 
     # The remote server accepts the Follow with its ID: the follow is accepted and counted.
-    event = {"event_id": f"{CAROL}#accepts/1", "type": "Accept", "object_type": None, "recipient_public_id": str(ALPHA_PUBLIC_ID), "actor": {"iri": CAROL, "inbox": f"{CAROL}/inbox", "shared_inbox": "https://remote.example/inbox"}, "object_iri": f"{ALPHA_URL}#follows/{following_id}", "verified_by": "http-signature"}
+    event = {"event_id": f"{CAROL}#accepts/1", "type": "Accept", "object_type": None, "recipient_public_id": str(ALPHA_PUBLIC_ID), "actor": {"iri": CAROL, "inbox": f"{CAROL}/inbox", "shared_inbox": "https://remote.example/inbox"}, "object_iri": f"{ALPHA_URL}#follows/{following_id}", "target_iri": None, "object_iris": [], "report_content": None, "verified_by": "http-signature"}
     assert sc.call("POST", "/inbox-events", event).json() == {"decision": "accepted", "reply": None, "reason": None}
     assert c.request("GET", FOLLOWING, session=env.alpha_session).json()["items"][0]["state"] == "accepted"
     assert sc.call("GET", f"/actors/{ALPHA_PUBLIC_ID}/following").json()["total"] == 1

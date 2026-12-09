@@ -14,7 +14,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 from collections.abc import Callable
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from pydantic import Field, ValidationError
 from starlette.concurrency import run_in_threadpool
@@ -31,7 +31,7 @@ from ..store import federation_quotes as quotes_store
 from ..store import permalinks
 from .federation_routes import _MAX_IRI_LENGTH, _NO_STORE, OUTBOX_LEASE_SECONDS, OUTBOX_TASKS_DEFAULT, OUTBOX_TASKS_MAX, SERVER_UNAVAILABLE, OutboxAckResponse, _error, _json, _not_found, _remote_host, _Sealed, _unavailable
 
-__all__ = ["InteractionAckRequest", "InteractionTasksResponse", "NoteRecord", "note_internal_routes", "note_record", "rendered_note_html"]
+__all__ = ["InteractionAckRequest", "InteractionTasksResponse", "NoteAttachment", "NoteRecord", "note_internal_routes", "note_record", "rendered_note_html"]
 
 _log = logging.getLogger("claire.federation.notes")
 
@@ -47,6 +47,21 @@ class NoteTag(_Sealed):
     # ``#tag`` and its address. The address is the one in the HTML.
     name: str
     href: str
+
+
+class NoteAttachment(_Sealed):
+    """One media attachment on an own NoteRecord (contract 1.34)."""
+
+    url: str = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
+    kind: Literal["image", "video", "audio"] = "image"
+    media_type: str = Field(min_length=1, max_length=128)
+    name: str | None = Field(max_length=1500)
+    width: int | None = Field(ge=0)
+    height: int | None = Field(ge=0)
+    blurhash: str | None = Field(max_length=256)
+    focal_point: list[float] | None = Field(default=None, min_length=2, max_length=2)
+    poster_url: str | None = Field(default=None, max_length=_MAX_IRI_LENGTH)
+    duration: float | None = Field(default=None, ge=0.0)
 
 
 class NoteRecord(_Sealed):
@@ -77,6 +92,7 @@ class NoteRecord(_Sealed):
     shares: int = Field(ge=0)
     # Contract 1.17. The permalink of the note (``{origin}/silvercord/{token}``): the sidecar makes ``url`` from it. ``None``: the sidecar uses the object ID.
     url: str | None
+    attachments: list[NoteAttachment] = Field(default_factory=list, max_length=4)
 
 
 class InteractionQuote(_Sealed):
@@ -124,12 +140,28 @@ class InteractionAckRequest(_Sealed):
 
 
 def note_record(note: notes_store.Note, *, actor_public_id: str, origin: str, url: str | None, likes: int, shares: int) -> NoteRecord:
+    attachments = [
+        NoteAttachment(
+            url=str(a["url"]),
+            kind=cast(Literal["image", "video", "audio"], a.get("kind")) if a.get("kind") in ("image", "video", "audio") else "image",
+            media_type=str(a["media_type"]),
+            name=a.get("name"),
+            width=a.get("width"),
+            height=a.get("height"),
+            blurhash=a.get("blurhash"),
+            focal_point=a.get("focal_point"),
+            poster_url=a.get("poster_url"),
+            duration=a.get("duration"),
+        )
+        for a in (note.attachments or [])[:4]
+        if isinstance(a, dict) and a.get("url") and a.get("media_type")
+    ]
     return NoteRecord(
         public_id=str(note.public_id), actor_public_id=actor_public_id, type="Note", content=note.content_html, summary=note.summary, sensitive=note.sensitive, language=note.language, in_reply_to=note.in_reply_to_iri, audience=note.audience_iri,
         mentions=[NoteMention(handle=m.get("handle"), iri=m.get("iri")) for m in note.mentions], tags=[NoteTag(name=f"#{tag}", href=note_text.hashtag_href(origin, tag)) for tag in note.tags],
         published_at=note.published_at, updated_at=note.updated_at, edited_at=note.edited_at,
         quote_policy=note.quote_policy, quote=note.quote_of_iri if note.quote_state in ("pending", "approved") else None, quote_authorization=note.quote_authorization_iri if note.quote_state == "approved" else None,
-        url=url, likes=likes, shares=shares,
+        url=url, attachments=attachments, likes=likes, shares=shares,
     )
 
 

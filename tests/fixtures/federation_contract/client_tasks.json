@@ -13,7 +13,9 @@
         "target": "@carol@remote.example",
         "following_id": "1",
         "created_at": 1800000360.0,
-        "lease_until": 1800000700.0
+        "lease_until": 1800000700.0,
+        "object_iris": [],
+        "content": null
       },
       {
         "id": 2,
@@ -22,7 +24,9 @@
         "target": "https://remote.example/users/erin",
         "following_id": null,
         "created_at": 1800000361.0,
-        "lease_until": 1800000700.0
+        "lease_until": 1800000700.0,
+        "object_iris": [],
+        "content": null
       }
     ]
   }

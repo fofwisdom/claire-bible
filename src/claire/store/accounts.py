@@ -78,7 +78,8 @@ _ACCOUNT_COLUMNS = (
     "id, public_id, username, role, status, display_name, profile_public, "
     "created_at, activated_at, delete_after, updated_at, preferred_languages, "
     "COALESCE(preferred_languages, (SELECT value FROM server_settings WHERE key='default_languages')), "
-    "entity_language, personal_source_public, summary, time_zone, time_zone_seen"
+    "entity_language, personal_source_public, summary, time_zone, time_zone_seen, "
+    "avatar_media_key, header_media_key, profile_fields_json, indexable"
 )
 
 # 자격증명이 통하는 계정 상태. 그 밖의 상태(suspended 등)는 자격증명을 거부한다(§8.2).
@@ -121,6 +122,10 @@ class Account:
     # v61: the IANA name that the person selected (None: automatic) and the IANA name that a browser of the account reported last (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.7).
     time_zone: str | None = None
     time_zone_seen: str | None = None
+    avatar_media_key: str | None = None
+    header_media_key: str | None = None
+    profile_fields: tuple[dict[str, str], ...] = ()
+    indexable: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -241,10 +246,27 @@ def _normalize_lookup(username: str) -> str | None:
     return username.lower() if username.isascii() else None
 
 
+def _parse_profile_fields(raw: Any) -> tuple[dict[str, str], ...]:
+    if not isinstance(raw, str) or not raw:
+        return ()
+    try:
+        loaded = json.loads(raw)
+    except json.JSONDecodeError:
+        return ()
+    if not isinstance(loaded, list):
+        return ()
+    out: list[dict[str, str]] = []
+    for item in loaded[:4]:
+        if isinstance(item, dict) and isinstance(item.get("name"), str) and isinstance(item.get("value"), str):
+            out.append({"name": item["name"], "value": item["value"]})
+    return tuple(out)
+
+
 def _row_to_account(row: sqlite3.Row | tuple) -> Account:
     (
         account_id, public_id, username, role, status, display_name, profile_public,
         created_at, activated_at, delete_after, updated_at, own_languages, applied_languages, entity_language, personal_source_public, summary, time_zone, time_zone_seen,
+        avatar_media_key, header_media_key, profile_fields_json, indexable,
     ) = tuple(row)
     own = parse_stored(None if own_languages is None else str(own_languages))
     applied = parse_stored(None if applied_languages is None else str(applied_languages)) or ()
@@ -268,6 +290,10 @@ def _row_to_account(row: sqlite3.Row | tuple) -> Account:
         summary="" if summary is None else str(summary),
         time_zone=None if time_zone is None else str(time_zone),
         time_zone_seen=None if time_zone_seen is None else str(time_zone_seen),
+        avatar_media_key=None if avatar_media_key is None else str(avatar_media_key),
+        header_media_key=None if header_media_key is None else str(header_media_key),
+        profile_fields=_parse_profile_fields(profile_fields_json),
+        indexable=True if indexable is None else bool(indexable),
     )
 
 
@@ -381,6 +407,19 @@ def _gc_account_disk_artifacts(conn: sqlite3.Connection, account_id: int, data_d
         pass
     try:
         conn.execute("DELETE FROM alias_correction_verdicts WHERE account_id=?", (account_id,))
+    except sqlite3.OperationalError:
+        pass
+
+    try:
+        rows = conn.execute("SELECT store_key FROM federation_profile_media WHERE account_id=?", (account_id,)).fetchall()
+        if ddir is not None and ddir.exists():
+            for (store_key,) in rows:
+                target = (ddir / "media" / str(store_key)).resolve()
+                media_root = (ddir / "media").resolve()
+                if target.is_relative_to(media_root) and target.is_file():
+                    target.unlink(missing_ok=True)
+        conn.execute("DELETE FROM federation_profile_media WHERE account_id=?", (account_id,))
+        conn.execute("UPDATE accounts SET avatar_media_key=NULL, header_media_key=NULL, profile_fields_json='[]' WHERE id=?", (account_id,))
     except sqlite3.OperationalError:
         pass
 
@@ -665,6 +704,41 @@ class AccountStore:
             from . import federation as federation_store
 
             federation_store.add_outbox_task(self.conn, account_id=account_id, kind="update_actor", object_public_id=None, now=when)
+        self.conn.commit()
+        return self.get(account_id)
+
+    def _queue_actor_update_if_active(self, account_id: int, *, now: float) -> None:
+        row = self.conn.execute("SELECT status, username FROM accounts WHERE id=?", (account_id,)).fetchone()
+        if row is not None and row["status"] == "active" and row["username"]:
+            from . import federation as federation_store
+
+            federation_store.add_outbox_task(self.conn, account_id=account_id, kind="update_actor", object_public_id=None, now=now)
+
+    def update_profile_fields(self, account_id: int, fields: list[dict[str, str]], *, now: float | None = None) -> Account:
+        """Persist PropertyValue profile fields (max 4) and enqueue update_actor when changed for an active actor."""
+        when = time.time() if now is None else now
+        encoded = json.dumps(fields, ensure_ascii=False)
+        before = self.conn.execute("SELECT profile_fields_json FROM accounts WHERE id=?", (account_id,)).fetchone()
+        if before is None:
+            raise AccountNotFound(account_id)
+        self.conn.execute("UPDATE accounts SET profile_fields_json=?, updated_at=? WHERE id=?", (encoded, when, account_id))
+        if str(before[0] or "[]") != encoded:
+            self._queue_actor_update_if_active(account_id, now=when)
+        self.conn.commit()
+        return self.get(account_id)
+
+    def update_indexable(self, account_id: int, value: bool, *, now: float | None = None) -> Account:
+        """Persist Person.indexable flag and enqueue update_actor when changed for an active actor."""
+        if not isinstance(value, bool):
+            raise ValueError("invalid_indexable")
+        when = time.time() if now is None else now
+        flag = 1 if value else 0
+        before = self.conn.execute("SELECT indexable FROM accounts WHERE id=?", (account_id,)).fetchone()
+        if before is None:
+            raise AccountNotFound(account_id)
+        self.conn.execute("UPDATE accounts SET indexable=?, updated_at=? WHERE id=?", (flag, when, account_id))
+        if int(before[0]) != flag:
+            self._queue_actor_update_if_active(account_id, now=when)
         self.conn.commit()
         return self.get(account_id)
 

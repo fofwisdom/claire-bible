@@ -26,7 +26,7 @@ FIXTURES = ["opinion_tasks", "opinion_objects"]
 def post(iri: str, *, in_reply_to: str | None = None, quote: str | None = None, text: str = "A reply", published: float = NOW - 100.0, role: str | None = None) -> dict[str, Any]:
     """A post in the normal form of the timeline (FEDERATION_REMOTE_READING_DESIGN.md Section 6.3)."""
     author = iri.rsplit("/notes/", 1)[0]
-    data: dict[str, Any] = {"object_iri": iri, "url": iri, "type": "Note", "author": {"iri": author, "name": author.rsplit("/", 1)[1].title(), "handle": f"@{author.rsplit('/', 1)[1]}@{author.split('/')[2]}"}, "name": None, "summary": None, "sensitive": False, "content_html": f"<p>{text} <a href=\"https://example.org/x\">link</a></p><script>x</script>", "language": "en", "published_at": published, "updated_at": None, "attachments": [], "context": None, "in_reply_to": in_reply_to, "quote": quote}
+    data: dict[str, Any] = {"object_iri": iri, "url": iri, "type": "Note", "author": {"iri": author, "name": author.rsplit("/", 1)[1].title(), "handle": f"@{author.rsplit('/', 1)[1]}@{author.split('/')[2]}"}, "name": None, "summary": None, "sensitive": False, "content_html": f"<p>{text} <a href=\"https://example.org/x\">link</a></p><script>x</script>", "language": "en", "published_at": published, "updated_at": None, "attachments": [], "context": None, "in_reply_to": in_reply_to, "quote": quote, "quote_authorized": None}
     if role is not None:
         data["role"] = role
     return data
@@ -270,7 +270,7 @@ def test_rendition_replies_and_self_or_hidden_reactions(internal):  # noqa: F811
         },
     }
     res = internal.call(reply_event)
-    assert res.status_code == 200 and res.json() == {"decision": "accepted", "reason": None, "items": 1, "notices": []}
+    assert res.status_code == 200 and res.json() == {"decision": "accepted", "reason": None, "items": 1, "notices": [], "forward_actor_public_ids": ["116412345678901234"]}
     client = _client(internal)
     try:
         assert [(r[0], r[1], r[2]) for r in client.execute("SELECT in_timeline, mention, in_reply_to_iri FROM federation_timeline_items WHERE account_id=? AND object_iri=?", (internal.alice, reply_iri))] == [(1, 1, rendition_iri)]
@@ -292,7 +292,7 @@ def test_rendition_replies_and_self_or_hidden_reactions(internal):  # noqa: F811
         client.close()
 
     def _inbox_like(actor_iri: str, target_iri: str, kind: str = "Like"):
-        return internal.call({"method": "POST", "path": "/internal/federation/v1/inbox-events", "body": {"event_id": f"{actor_iri}#act/{kind}/{target_iri[-4:]}", "type": kind, "object_type": None, "recipient_public_id": None, "actor": {"iri": actor_iri, "inbox": f"{actor_iri}/inbox", "shared_inbox": None}, "object_iri": target_iri, "verified_by": "http-signature"}})
+        return internal.call({"method": "POST", "path": "/internal/federation/v1/inbox-events", "body": {"event_id": f"{actor_iri}#act/{kind}/{target_iri[-4:]}", "type": kind, "object_type": None, "recipient_public_id": None, "actor": {"iri": actor_iri, "inbox": f"{actor_iri}/inbox", "shared_inbox": None}, "object_iri": target_iri, "target_iri": None, "object_iris": [], "report_content": None, "verified_by": "http-signature"}})
 
     # The author can like an own object and an own note, as each other actor.
     assert _inbox_like(ALICE_IRI, OBJECT).json() == {"decision": "accepted", "reply": None, "reason": None}
@@ -532,18 +532,21 @@ def test_version_14_rebuilds_federation_opinions_idempotently_and_keeps_timeline
         finally:
             conn.close()
 
-    for _ in range(2):
-        conn = client_db.connect_client_db(path)
-        try:
-            assert client_db.stored_client_version(conn) == 14 == client_db.CLIENT_SCHEMA_VERSION
-            opinions_sql = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='federation_opinions'").fetchone()[0]
-            assert "'ancestor'" in opinions_sql
-            assert conn.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_federation_opinions_parent'").fetchone() is not None
-            assert conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='federation_timeline_items'").fetchone()[0] == timeline_sql_before
-            assert conn.execute("SELECT COUNT(*) FROM federation_timeline_items").fetchone()[0] == 1
-            assert [(o.opinion_iri, o.kind) for o in opinions_store.opinions_of(conn, OBJECT)] == [(CAROL, "reply"), (DAN_QUOTE, "quote")]
-        finally:
-            conn.close()
+    with monkeypatch.context() as m:
+        m.setattr(client_db, "CLIENT_SCHEMA_VERSION", 14)
+        m.setattr(client_db, "_migrate_v15", lambda conn: None)
+        for _ in range(2):
+            conn = client_db.connect_client_db(path)
+            try:
+                assert client_db.stored_client_version(conn) == 14 == client_db.CLIENT_SCHEMA_VERSION
+                opinions_sql = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='federation_opinions'").fetchone()[0]
+                assert "'ancestor'" in opinions_sql
+                assert conn.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_federation_opinions_parent'").fetchone() is not None
+                assert conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='federation_timeline_items'").fetchone()[0] == timeline_sql_before
+                assert conn.execute("SELECT COUNT(*) FROM federation_timeline_items").fetchone()[0] == 1
+                assert [(o.opinion_iri, o.kind) for o in opinions_store.opinions_of(conn, OBJECT)] == [(CAROL, "reply"), (DAN_QUOTE, "quote")]
+            finally:
+                conn.close()
 
     conn = client_db.connect_client_db(path)
     try:
@@ -796,6 +799,7 @@ def test_delivered_reply_and_quote_immediately_store_update_and_clear_on_unpubli
                     "context": None,
                     "in_reply_to": in_reply_to,
                     "quote": quote,
+                    "quote_authorized": None,
                     "published_at": published_at,
                     "updated_at": updated_at,
                 },
@@ -811,7 +815,7 @@ def test_delivered_reply_and_quote_immediately_store_update_and_clear_on_unpubli
     assert internal.call(_tl("Create", "https://remote.example/users/stranger", direct_reply, in_reply_to=note_iri, content="<p>First</p>", published_at=NOW + 1)).json()["decision"] == "accepted"
     # Nested reply from unfollowed actor (no @mention, does not follow) to direct_reply also enters federation_opinions immediately.
     nested_res = internal.call(_tl("Create", "https://remote.example/users/stranger2", nested_reply, in_reply_to=direct_reply, content="<p>Nested</p>", published_at=NOW + 2)).json()
-    assert nested_res == {"decision": "accepted", "reason": None, "items": 1, "notices": []}
+    assert nested_res == {"decision": "accepted", "reason": None, "items": 1, "notices": [], "forward_actor_public_ids": ["116412345678901234"]}
     # Quote from unfollowed actor also enters federation_opinions immediately.
     assert internal.call(_tl("Create", "https://remote.example/users/stranger2", direct_quote, quote=OBJECT, content="<p>Quoting</p>", published_at=NOW + 3)).json()["decision"] == "accepted"
 

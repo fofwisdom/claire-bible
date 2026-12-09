@@ -65,6 +65,7 @@
     block: c55 + '<path d="m4.1 4.1 7.8 7.8"/>',
     circle: c55,
     alert: c55 + '<path d="M8 5v3.5M8 11h.01"/>',
+    flag: '<path d="M3.5 2.5v11M3.5 3h8l-1.5 2.75L11.5 8.5h-8"/>',
     info: c55 + '<path d="M8 7.5V11M8 5h.01"/>',
     dot: '<circle cx="8" cy="8" r="3"/>',
     pin: '<path d="M8 14V9.5M5 9.5h6L10 6V3H6v3z"/>',

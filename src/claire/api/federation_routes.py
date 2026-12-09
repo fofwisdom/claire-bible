@@ -51,8 +51,11 @@ from ..federation import notes as notes_text
 from ..federation import opinions as opinions_mod
 from ..store import client_db
 from ..store import federation as federation_store
+from ..store import federation_blocks as blocks_store
 from ..store import federation_client as client_store
 from ..store import federation_fills as fills_store
+from ..store import federation_profile_media as profile_media_store
+from ..store import federation_reports as reports_store
 from ..store import federation_notes as notes_store
 from ..store import federation_opinions as opinions_store
 from ..store import federation_quotes as quotes_store
@@ -109,7 +112,7 @@ __all__ = [
 ]
 
 # ``major.minor``. Claire refuses a sidecar that has a different major version.
-CONTRACT_VERSION = "1.30"
+CONTRACT_VERSION = "1.34"
 SOFTWARE_NAME = "claire-bible"
 HEARTBEAT_FILE = Path("run") / "federation_heartbeat.json"
 SERVER_ACTOR_ID = "server"
@@ -381,6 +384,23 @@ class HeartbeatResponse(_Sealed):
     contract_version: str
 
 
+class ActorMedia(_Sealed):
+    """Profile avatar or header image record for Fedify Person emission (contract 1.33)."""
+
+    url: str = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
+    media_type: str = Field(min_length=1, max_length=128)
+    width: int | None = Field(ge=0)
+    height: int | None = Field(ge=0)
+    blurhash: str | None = Field(max_length=256)
+
+
+class ActorProfileField(_Sealed):
+    """One PropertyValue metadata entry on a local ActorRecord (contract 1.33)."""
+
+    name: str = Field(min_length=1, max_length=128)
+    value: str = Field(max_length=512)
+
+
 class ActorRecord(_Sealed):
     public_id: str
     username: str
@@ -390,6 +410,10 @@ class ActorRecord(_Sealed):
     profile_url: str
     discoverable: bool
     summary: str | None = None
+    icon: ActorMedia | None = None
+    image: ActorMedia | None = None
+    fields: list[ActorProfileField] = Field(default_factory=list, max_length=4)
+    indexable: bool = True
 
 
 class ActorKey(_Sealed):
@@ -421,6 +445,9 @@ class InboxEventRequest(_Sealed):
     recipient_public_id: str | None = Field(pattern=r"^[1-9][0-9]{0,18}$")
     actor: InboxActor
     object_iri: str | None = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
+    target_iri: str | None = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
+    object_iris: list[Annotated[str, Field(min_length=1, max_length=_MAX_IRI_LENGTH)]] = Field(max_length=32)
+    report_content: str | None = Field(max_length=4096)
     verified_by: Literal["http-signature", "ld-signature", "object-integrity-proof"]
 
 
@@ -557,16 +584,18 @@ class OutboxAckResponse(_Sealed):
 
 
 class ClientTaskItem(_Sealed):
-    """One task of the client outbox (contract 1.3, FEDERATION_REMOTE_READING_DESIGN.md Section 5.2, unit FP4-3).
+    """One task of the client outbox (contract 1.32, FEDERATION_REMOTE_READING_DESIGN.md Section 5.2, unit FP4-3 / FNU2b).
 
-    ``follow``: ``target`` is the handle or IRI that the owner gave; the sidecar resolves it and sends ``Follow`` with the ID ``{actor}#follows/{following_id}``. ``undo_follow``: ``target`` is the actor IRI; the sidecar sends ``Undo`` of that ``Follow``. ``reject_follow``: ``target`` is the actor IRI of a removed follower; the sidecar sends ``Reject(Follow)``.
+    ``follow``: ``target`` is the handle or IRI that the owner gave; the sidecar resolves it and sends ``Follow`` with the ID ``{actor}#follows/{following_id}``. ``undo_follow``: ``target`` is the actor IRI; the sidecar sends ``Undo`` of that ``Follow``. ``reject_follow``: ``target`` is the actor IRI of a removed follower; the sidecar sends ``Reject(Follow)``. ``block``/``unblock``: ``following_id`` carries the block ID for ``#blocks/{following_id}``. ``flag``: ``actor_public_id`` is ``server`` for minimal disclosure, ``object_iris`` carries reported IRIs, and ``content`` carries the optional note.
     """
 
     id: int
-    kind: Literal["follow", "undo_follow", "reject_follow"]
+    kind: Literal["follow", "undo_follow", "reject_follow", "block", "unblock", "flag"]
     actor_public_id: str
     target: str
     following_id: str | None
+    object_iris: list[Annotated[str, Field(min_length=1, max_length=_MAX_IRI_LENGTH)]] = Field(max_length=32)
+    content: str | None = Field(max_length=4096)
     created_at: float
     lease_until: float
 
@@ -606,11 +635,14 @@ class TimelineActor(_Sealed):
 
 class TimelineAttachment(_Sealed):
     url: str = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
+    kind: Literal["image", "video", "audio"] | None = None
     media_type: str | None = Field(max_length=128)
     name: str | None = Field(max_length=4096)
     width: int | None = Field(ge=0)
     height: int | None = Field(ge=0)
     blurhash: str | None = Field(max_length=256)
+    poster_url: str | None = Field(default=None, max_length=_MAX_IRI_LENGTH)
+    duration: float | None = Field(default=None, ge=0.0)
 
 
 class TimelineObject(_Sealed):
@@ -631,8 +663,10 @@ class TimelineObject(_Sealed):
     attachments: list[TimelineAttachment] = Field(max_length=64)
     context: str | None = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
     in_reply_to: str | None = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
-    # Contract 1.7 (unit FP4-9Q): the object that this object quotes (FEP-044f ``quote``, else ``quoteUrl`` with its other keys), or ``None``. Claire shows a link to it and does not verify the authorization of the quote.
+    # Contract 1.7 (unit FP4-9Q): the object that this object quotes (FEP-044f ``quote``, else ``quoteUrl`` with its other keys), or ``None``.
     quote: str | None = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
+    # Contract 1.31 (unit FNU2a): remote ``QuoteAuthorization`` verification outcome when ``quote`` is set, else ``None``.
+    quote_authorized: bool | None
 
 
 class TimelineEventRequest(_Sealed):
@@ -675,6 +709,8 @@ class TimelineEventResponse(_Sealed):
     items: int
     # The automatic notices that the sidecar sends now. Empty for all events except a non-public ``Create`` that mentions or addresses an account.
     notices: list[TimelineNotice]
+    # Contract 1.31 (unit FNU2a): local actor public IDs that should forward a reply ``Create`` to followers via ``InboxContext.forwardActivity``.
+    forward_actor_public_ids: list[Annotated[str, Field(pattern=r"^[1-9][0-9]{0,18}$")]]
 
 
 class TimelineInterestResponse(_Sealed):
@@ -790,6 +826,15 @@ class ContextObjectsResponse(_Sealed):
     stored: int
     # The number of objects that Claire did not take: above ``context_max_items``, not permitted (Section 6.2), or without a link to the thread.
     refused: int
+
+
+def _same_origin(first: str, second: str) -> bool:
+    """Return True when both IRIs parse to a non-empty, equal scheme and authority."""
+    try:
+        a, b = urlsplit(first), urlsplit(second)
+    except ValueError:
+        return False
+    return bool(a.netloc) and (a.scheme.lower(), a.netloc.lower()) == (b.scheme.lower(), b.netloc.lower())
 
 
 def _remote_host(iri: str, origin: str) -> str | None:
@@ -1151,16 +1196,27 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
     def _is_actor(account: accounts_store.Account | None) -> bool:
         return account is not None and account.status == "active" and bool(account.username)
 
-    def _record(account: accounts_store.Account) -> ActorRecord:
+    def _actor_media(origin: str, item: profile_media_store.ProfileMedia | None) -> ActorMedia | None:
+        if item is None:
+            return None
+        return ActorMedia(url=f"{origin}/media/federation/{item.media_id}", media_type=item.media_type, width=item.width, height=item.height, blurhash=item.blurhash)
+
+    def _record(account: accounts_store.Account, media_map: dict[profile_media_store.ProfileSlot, profile_media_store.ProfileMedia] | None = None) -> ActorRecord:
+        origin = _runtime().public_origin
+        resolved = media_map or {}
         return ActorRecord(
             public_id=str(account.public_id),
             username=str(account.username),
             display_name=account.display_name,
             activated_at=account.activated_at,
             updated_at=account.updated_at,
-            profile_url=f"{_runtime().public_origin}/@{account.username}/",
+            profile_url=f"{origin}/@{account.username}/",
             discoverable=bool(account.profile_public),
             summary=account.summary or None,
+            icon=_actor_media(origin, resolved.get("avatar")),
+            image=_actor_media(origin, resolved.get("header")),
+            fields=[ActorProfileField(name=f["name"], value=f["value"]) for f in account.profile_fields[:4]],
+            indexable=bool(account.indexable),
         )
 
     def _own_host() -> str | None:
@@ -1248,9 +1304,10 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         store = _open_store()
         try:
             account = _find_actor(store, username=request.path_params["username"])
+            media_map = None if account is None else profile_media_store.list_account_profile_media(store.conn, account.id)
         finally:
             store.conn.close()
-        return _not_found() if account is None else _json(_record(account))
+        return _not_found() if account is None else _json(_record(account, media_map))
 
     def actor(request: Request) -> Response:
         store = _open_store()
@@ -1261,9 +1318,10 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             if tombstone is not None and tombstone.kind == "actor":
                 return JSONResponse({"error": "gone", "gone_at": tombstone.gone_at}, status_code=410, headers=_NO_STORE)
             account = _find_actor(store, public_id=request.path_params["public_id"])
+            media_map = None if account is None else profile_media_store.list_account_profile_media(store.conn, account.id)
         finally:
             store.conn.close()
-        return _not_found() if account is None else _json(_record(account))
+        return _not_found() if account is None else _json(_record(account, media_map))
 
     def keys(request: Request) -> Response:
         raw_id = request.path_params["public_id"]
@@ -1307,12 +1365,22 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         reaction = _reaction_kind(event)
         if reaction is not None and _local_object_public_id(origin, event.object_iri) is not None:
             return _reaction(store, origin, event, *reaction)
+        if event.type in ("Add", "Remove"):
+            if event.object_iri is None:
+                return InboxEventResponse(decision="ignored", reply=None, reason="no_object")
+            if event.target_iri and _same_origin(event.target_iri, event.actor.iri):
+                object_host = _remote_host(event.object_iri, origin)
+                if object_host is not None and federation_store.blocking_domain(conn, object_host) is not None:
+                    return rejected("blocked_domain")
+                return InboxEventResponse(decision="accepted", reply=None, reason=None)
+            return InboxEventResponse(decision="ignored", reply=None, reason="unsupported_type")
         kind = _event_kind(event)
         if kind is None:
-            # Claire has no reception of reports. A ``Flag`` of a domain with the option "reject reports" is refused, so that it enters no report queue when one exists (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.4).
-            actor_host = _peer_host(conn, event.actor.iri, origin)
-            if event.type == "Flag" and actor_host is not None and federation_store.rejects_reports(conn, actor_host):
-                return rejected("reports_rejected")
+            if event.type == "Flag":
+                actor_host = _peer_host(conn, event.actor.iri, origin)
+                if actor_host is not None and federation_store.rejects_reports(conn, actor_host):
+                    return rejected("reports_rejected")
+                return _flag_event(store, origin, event, actor_host or "")
             return InboxEventResponse(decision="ignored", reply=None, reason="unsupported_type")
         if kind == "delete_actor":
             federation_store.remove_followers_of_actor(conn, event.actor.iri)
@@ -1338,6 +1406,13 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             account = _find_actor(store, public_id=target)
             if account is None:
                 return rejected("not_an_actor")
+            if client_db.client_db_path(settings.db_file).exists():
+                client = client_db.connect_client_existing(client_db.client_db_path(settings.db_file), readonly=True)
+                try:
+                    if blocks_store.is_actor_blocked(client, account.id, event.actor.iri):
+                        return InboxEventResponse(decision="ignored", reply=None, reason="not_an_actor")
+                finally:
+                    client.close()
             # The follower key is (account_id, actor_iri). A repeated ``Follow`` keeps the row and gives the same decision.
             _follower, new_follower = federation_store.upsert_follower(conn, account_id=account.id, actor_iri=event.actor.iri, inbox_iri=event.actor.inbox, shared_inbox_iri=event.actor.shared_inbox, salt=store.id_salt(), now=now())
             if new_follower:
@@ -1348,6 +1423,41 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         if account is None:
             return rejected("not_an_actor")
         federation_store.remove_follower(conn, account.id, event.actor.iri)
+        return InboxEventResponse(decision="accepted", reply=None, reason=None)
+
+    def _flag_event(store: accounts_store.AccountStore, origin: str, event: InboxEventRequest, actor_host: str) -> InboxEventResponse:
+        """Persist an inbound ActivityPub ``Flag`` moderation report in ``claire.db``."""
+        conn = store.conn
+        raw_iris = list(dict.fromkeys([*(event.object_iris or []), *([event.object_iri] if event.object_iri else [])]))[:32]
+        if not raw_iris:
+            return InboxEventResponse(decision="ignored", reply=None, reason="no_object")
+        for iri in raw_iris:
+            host = _remote_host(iri, origin)
+            if host is not None and federation_store.blocking_domain(conn, host) is not None:
+                return InboxEventResponse(decision="rejected", reply=None, reason="blocked_domain")
+        target_actor_iri: str | None = None
+        for iri in raw_iris:
+            if _local_actor_public_id(origin, iri) is not None:
+                target_actor_iri = iri
+                break
+            obj_pid = _local_object_public_id(origin, iri)
+            if obj_pid is None:
+                continue
+            owning = federation_store.owning_object(conn, obj_pid)
+            owner_id = owning[0].account_id if owning is not None else _note_owner(obj_pid)
+            if owner_id is not None:
+                try:
+                    target_actor_iri = f"{origin}/ap/actors/{store.get(owner_id).public_id}"
+                    break
+                except accounts_store.AccountNotFound:
+                    pass
+        if target_actor_iri is None:
+            local_iri = next((iri for iri in raw_iris if iri.startswith(f"{origin}/")), None)
+            if local_iri is None:
+                return InboxEventResponse(decision="ignored", reply=None, reason="no_object")
+            target_actor_iri = f"{origin}/ap/actors/{event.recipient_public_id}" if event.recipient_public_id else local_iri
+        cleaned_content = "".join(ch if ch == "\n" or ord(ch) >= 32 else " " for ch in (event.report_content or "")).strip()[:4096]
+        reports_store.create_report(conn, reporter_actor_iri=event.actor.iri, reporter_host=actor_host, target_actor_iri=target_actor_iri, object_iris=raw_iris, content=cleaned_content, now=now())
         return InboxEventResponse(decision="accepted", reply=None, reason=None)
 
     def _follow_response(store: accounts_store.AccountStore, origin: str, event: InboxEventRequest) -> InboxEventResponse:
@@ -1499,7 +1609,8 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         seen_targets: set[str] = set()
         if obj.in_reply_to:
             direct_id = _local_object_public_id(origin, obj.in_reply_to)
-            if direct_id is not None and opinions_mod.own_post(store.conn, client, direct_id) is not None:
+            direct_own = None if direct_id is None else opinions_mod.own_post(store.conn, client, direct_id)
+            if direct_own is not None and not blocks_store.is_actor_blocked(client, direct_own[1], obj.author.iri):
                 reply_targets.append(obj.in_reply_to)
                 seen_targets.add(obj.in_reply_to)
             for (root_iri,) in client.execute("SELECT DISTINCT object_iri FROM federation_opinions WHERE opinion_iri=? AND kind='reply'", (obj.in_reply_to,)).fetchall():
@@ -1507,7 +1618,8 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                 if candidate in seen_targets:
                     continue
                 root_id = _local_object_public_id(origin, candidate)
-                if root_id is not None and opinions_mod.own_post(store.conn, client, root_id) is not None:
+                root_own = None if root_id is None else opinions_mod.own_post(store.conn, client, root_id)
+                if root_own is not None and not blocks_store.is_actor_blocked(client, root_own[1], obj.author.iri):
                     reply_targets.append(candidate)
                     seen_targets.add(candidate)
         added = 0
@@ -1515,7 +1627,8 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             added += opinions_store.store_objects(client, target_iri, [item], quoting=set(), delivered={obj.object_iri}, now=delivered_at)
         if obj.quote:
             quote_id = _local_object_public_id(origin, obj.quote)
-            if quote_id is not None and opinions_mod.own_post(store.conn, client, quote_id) is not None:
+            quote_own = None if quote_id is None else opinions_mod.own_post(store.conn, client, quote_id)
+            if quote_own is not None and not blocks_store.is_actor_blocked(client, quote_own[1], obj.author.iri):
                 added += opinions_store.store_objects(client, obj.quote, [item], quoting={obj.object_iri}, delivered={obj.object_iri}, now=delivered_at)
         return added
 
@@ -1535,7 +1648,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         for iri in dict.fromkeys(event.mentioned):
             public_id = _local_actor_public_id(origin, iri)
             account = None if public_id is None else store.find_by_public_id(int(public_id))
-            if account is None or account.id not in actor_ids:
+            if account is None or account.id not in actor_ids or blocks_store.is_actor_blocked(client, account.id, event.actor.iri):
                 continue
             if client_store.record_private_message(client, account_id=account.id, sender_iri=event.actor.iri, now=now(), window_seconds=window):
                 locale = resolve_bot_locale(owner_locale=account.locale, language_code=None, settings_lang=getattr(settings, "ui_lang", None))
@@ -1548,11 +1661,54 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             notification_events.ap_private_message(settings.db_file, account_ids=told, actor_iri=event.actor.iri)
         return notices
 
+    def _timeline_reply_forwards(store: accounts_store.AccountStore, client: Any, origin: str, event: TimelineEventRequest, obj: TimelineObject, actor_ids: list[int]) -> list[str]:
+        """Return active local actor public IDs that should forward this public reply ``Create`` to followers (FN7c)."""
+        if event.type != "Create" or not obj.in_reply_to:
+            return []
+
+        def _public_local_owner(object_iri: str) -> int | None:
+            public_id = _local_object_public_id(origin, object_iri)
+            if public_id is None:
+                return None
+            owning = federation_store.owning_object(store.conn, public_id)
+            if owning is not None:
+                obj_row, _rend = owning
+                theme = store.conn.execute("SELECT is_public FROM knowledge_bases WHERE id=?", (obj_row.kb_id,)).fetchone()
+                doc = dbm.get_document_row(store.conn, obj_row.document_id, kb_id=obj_row.kb_id)
+                return int(obj_row.account_id) if theme is not None and theme["is_public"] and doc is not None and not doc["hidden"] else None
+            return _note_owner(public_id)
+
+        targets: set[int] = set()
+        direct_owner = _public_local_owner(obj.in_reply_to)
+        if direct_owner is not None:
+            targets.add(direct_owner)
+        for (root_iri,) in client.execute("SELECT DISTINCT object_iri FROM federation_opinions WHERE opinion_iri=? AND kind='reply'", (obj.in_reply_to,)).fetchall():
+            root_owner = _public_local_owner(str(root_iri))
+            if root_owner is not None:
+                targets.add(root_owner)
+        active = set(actor_ids)
+        forwards: list[str] = []
+        for account_id in sorted(targets & active):
+            if moderation.limit_hides(store.conn, client, account_id=account_id, author_iri=obj.author.iri):
+                continue
+            if blocks_store.is_actor_blocked(client, account_id, obj.author.iri) or blocks_store.is_actor_blocked(client, account_id, event.actor.iri):
+                continue
+            try:
+                public_id = str(store.get(account_id).public_id)
+            except accounts_store.AccountNotFound:
+                continue
+            if event.recipient_public_id is not None and public_id != event.recipient_public_id:
+                continue
+            if f"{origin}/ap/actors/{public_id}" == event.actor.iri:
+                continue
+            forwards.append(public_id)
+        return forwards
+
     def _decide_timeline(store: accounts_store.AccountStore, client: Any, origin: str, event: TimelineEventRequest) -> TimelineEventResponse:
         """Apply one timeline event to ``client.db`` and return the decision (Sections 6.1 to 6.5). The caller commits ``client``."""
 
-        def answer(decision: Any, reason: Any, items: int = 0, notices: list[TimelineNotice] | None = None) -> TimelineEventResponse:
-            return TimelineEventResponse(decision=decision, reason=reason, items=items, notices=notices or [])
+        def answer(decision: Any, reason: Any, items: int = 0, notices: list[TimelineNotice] | None = None, forwards: list[str] | None = None) -> TimelineEventResponse:
+            return TimelineEventResponse(decision=decision, reason=reason, items=items, notices=notices or [], forward_actor_public_ids=forwards or [])
 
         conn = store.conn
         refusal = inbound_peer_refusal(conn, settings.db_file, origin, event.actor, now=now())
@@ -1598,9 +1754,12 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         # Section 6.6 rule 1: a public ``Create`` that mentions an account, or that is a reply to an object of an account, is an item for that account, also when the author is not followed.
         mentioned = _mentioned_accounts(store, origin, event, obj, actor_ids) if event.type == "Create" else set()
         # The severity ``limit`` (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.3): a post of an author on a limited domain makes no item and no notification for an account that does not follow the author. This applies to a mention, to a reply, and to a boost by a followed account.
-        accounts = [account_id for account_id in sorted(followers | mentioned) if not moderation.limit_hides(conn, client, account_id=account_id, author_iri=obj.author.iri)]
+        blocked_accounts = blocks_store.blocked_account_ids(client, [actor_iri, obj.author.iri], actor_ids)
+        accounts = [account_id for account_id in sorted((followers | mentioned) - blocked_accounts) if not moderation.limit_hides(conn, client, account_id=account_id, author_iri=obj.author.iri)]
         if not accounts:
-            return answer("accepted", None, delivered_opinions) if delivered_opinions else answer("ignored", "not_followed")
+            if delivered_opinions:
+                return answer("accepted", None, delivered_opinions, forwards=_timeline_reply_forwards(store, client, origin, event, obj, actor_ids))
+            return answer("ignored", "not_followed")
         rate = int(client_store.get_reading_settings(conn)["mention_rate_per_hour"])
         author_host = _peer_host(conn, obj.author.iri, origin)
         announced_by = None
@@ -1637,16 +1796,18 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             if new_item and mention:
                 new_mentions.append(account_id)
             for parent in parents:
-                # The chain of this account stops at the first parent that the severity ``limit`` hides from it, as at a parent that cannot be an item.
-                if moderation.limit_hides(conn, client, account_id=account_id, author_iri=parent.author.iri):
+                # The chain of this account stops at the first parent that the severity ``limit`` or a personal block hides from it.
+                if moderation.limit_hides(conn, client, account_id=account_id, author_iri=parent.author.iri) or blocks_store.is_actor_blocked(client, account_id, parent.author.iri):
                     break
                 client_store.upsert_timeline_item(client, account_id=account_id, item=parent.model_dump(mode="json"), announced_by=None, in_timeline=False, now=now())
         if new_mentions:
             # The label is the handle of the author when the object gives it: an actor of this server (RD30) has a number in its address, not a name.
             notification_events.ap_mention(settings.db_file, account_ids=new_mentions, actor_iri=obj.author.iri, actor_label=(obj.author.handle or "").lstrip("@") or None)
         if limited == len(accounts):
-            return answer("accepted", None, delivered_opinions) if delivered_opinions else answer("ignored", "rate_limited")
-        return answer("accepted", None, made or delivered_opinions)
+            if delivered_opinions:
+                return answer("accepted", None, delivered_opinions, forwards=_timeline_reply_forwards(store, client, origin, event, obj, actor_ids))
+            return answer("ignored", "rate_limited")
+        return answer("accepted", None, made or delivered_opinions, forwards=_timeline_reply_forwards(store, client, origin, event, obj, actor_ids))
 
     async def timeline_event(request: Request) -> Response:
         try:
@@ -1803,17 +1964,41 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                         client_store.ack_client_task(client, task.id, result="rejected", error_code="following_removed", now=now())
                         continue
                     target = following.actor_iri or following.request
+                elif task.kind == "block":
+                    block = blocks_store.get_block(client, task.account_id, task.ref_id) if task.ref_id is not None else None
+                    if block is None:
+                        client_store.ack_client_task(client, task.id, result="rejected", error_code="block_removed", now=now())
+                        continue
+                    target = block.actor_iri or block.request
                 if not target:
                     client_store.ack_client_task(client, task.id, result="rejected", error_code="no_target", now=now())
                     continue
                 # Claire makes the final check of the availability (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 7.3 item 3, decision A8): a task for a server that gets no delivery is not given, and the account sees the reason. A suspended domain keeps its own reason: the acknowledgement of the sidecar gives it.
                 target_host = _actor_address_host(target)
+                if target_host is not None and task.kind in ("block", "unblock", "flag") and federation_store.blocking_domain(store.conn, target_host) is not None:
+                    client_store.ack_client_task(client, task.id, result="rejected", error_code="blocked_domain", now=now())
+                    continue
                 if target_host is not None and _unavailable(store.conn, target_host) and federation_store.blocking_domain(store.conn, target_host) is None:
                     client_store.ack_client_task(client, task.id, result="rejected", error_code=SERVER_UNAVAILABLE, now=now())
                     if task.kind == "follow" and task.ref_id is not None:
                         client_store.set_following_state(client, task.ref_id, "rejected", now=now())
                     continue
-                items.append(ClientTaskItem(id=task.id, kind=task.kind, actor_public_id=public_ids[task.account_id], target=target, following_id=None if task.ref_id is None else str(task.ref_id), created_at=task.created_at, lease_until=float(task.lease_until or 0.0)))
+                object_iris: list[str] = []
+                content: str | None = None
+                if task.kind == "flag" and task.payload_json:
+                    try:
+                        parsed = json.loads(task.payload_json)
+                    except json.JSONDecodeError:
+                        parsed = None
+                    if isinstance(parsed, dict):
+                        raw_list = parsed.get("object_iris")
+                        if isinstance(raw_list, list):
+                            object_iris = [str(x) for x in raw_list if isinstance(x, str) and x][:32]
+                        raw_content = parsed.get("content")
+                        if isinstance(raw_content, str):
+                            content = raw_content[:4096]
+                actor_public_id = SERVER_ACTOR_ID if task.kind == "flag" else public_ids[task.account_id]
+                items.append(ClientTaskItem(id=task.id, kind=task.kind, actor_public_id=actor_public_id, target=target, following_id=None if task.ref_id is None else str(task.ref_id), object_iris=object_iris, content=content, created_at=task.created_at, lease_until=float(task.lease_until or 0.0)))
             client.commit()
         finally:
             client.close()
@@ -1842,6 +2027,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             finally:
                 conn.close()
             followed_host: str | None = None
+            block_actor_iri: str | None = None
             client = _client()
             try:
                 task = client_store.get_client_task(client, int(raw_id))
@@ -1860,18 +2046,34 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                         result, code = "rejected", "blocked_domain" if blocked else SERVER_UNAVAILABLE if unavailable else "no_actor"
                     if result == "rejected":
                         client_store.set_following_state(client, task.ref_id, "rejected", now=now())
+                elif task.kind == "block" and task.status == "pending" and task.ref_id is not None and result == "handed_off" and body.actor is not None and not blocked and not unavailable:
+                    a = body.actor
+                    blocks_store.resolve_block(client, task.ref_id, actor_iri=a.iri, display_name=a.name)
+                    blocks_store.cleanup_blocked_following(client, account_id=task.account_id, actor_iri=a.iri, now=now(), enqueue_undo=True)
+                    block_actor_iri = a.iri
                 task = client_store.ack_client_task(client, task.id, result=result, error_code=code, now=now())
                 client.commit()
             finally:
                 client.close()
-            if followed_host is not None and followed_host != _own_host():
-                # A follow of an account makes the server of the followed actor a known server (source ``local_follow``, design Section 6.1). The write is after the commit of ``client.db``, in its own short transaction.
+            removed_follower = False
+            if (followed_host is not None and followed_host != _own_host()) or (block_actor_iri is not None and task is not None):
                 writer = dbm.connect_existing(settings.db_file)
                 try:
-                    known_servers.note_contact(writer, followed_host, source="local_follow", now=now(), verified=True, inbound=False)
+                    if followed_host is not None and followed_host != _own_host():
+                        # A follow of an account makes the server of the followed actor a known server (source ``local_follow``, design Section 6.1). The write is after the commit of ``client.db``, in its own short transaction.
+                        known_servers.note_contact(writer, followed_host, source="local_follow", now=now(), verified=True, inbound=False)
+                    if block_actor_iri is not None and task is not None:
+                        removed_follower = federation_store.remove_follower(writer, task.account_id, block_actor_iri)
                     writer.commit()
                 finally:
                     writer.close()
+            if removed_follower and block_actor_iri is not None and task is not None:
+                client = _client()
+                try:
+                    client_store.add_client_task(client, account_id=task.account_id, kind="reject_follow", target_iri=block_actor_iri, ref_id=None, now=now())
+                    client.commit()
+                finally:
+                    client.close()
             return task
 
         task = await run_in_threadpool(_apply)

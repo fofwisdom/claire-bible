@@ -58,6 +58,12 @@ services:
       CLAIRE_INJECT_PORT: "${CB_API_PORT:?CB_API_PORT is required}"
       CLAIRE_EDGE_LISTENER: "1"
       CLAIRE_FEDIFY_URL: "http://fedify:8790"
+      CLAIRE_MEDIA_DAEMON_URL: "http://media:8792"
+      CLAIRE_MEDIA_STAGING_DIR: "/app/data/media_staging"
+      CLAIRE_MEDIA_KEY_FILE: "/app/data/auth/fedify_service.key"
+    networks:
+      - default
+      - media_internal
     command: ["claire", "serve-api"]
     healthcheck:
       test: ["CMD", "claire", "liveness"]
@@ -186,3 +192,57 @@ services:
         bind:
           create_host_path: false
     stop_grace_period: 20s
+
+  # Media processing daemon (sidecar/media/, FNU2c-2): isolated internal network, no env_file, read-only rootfs, LGPL FFmpeg + OpenH264 only.
+  media:
+    image: "${CB_MEDIA_IMAGE:-claire-bible-media}:${CB_IMAGE_TAG:-local}"
+    build:
+      context: sidecar/media
+    restart: unless-stopped
+    user: "${CB_UID:-1000}:${CB_GID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: "1g"
+    cpus: 2.0
+    pids_limit: 64
+    environment:
+      TZ: "UTC"
+      CLAIRE_MEDIA_HOST: "0.0.0.0"
+      CLAIRE_MEDIA_PORT: "8792"
+      CLAIRE_MEDIA_STAGING_DIR: "/staging"
+      CLAIRE_MEDIA_KEY_FILE: "/data/auth/fedify_service.key"
+      CLAIRE_MEDIA_LOG_FILE: "/logs/media.log"
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - media_internal
+    volumes:
+      - type: bind
+        source: "${CB_DATA_DIR:-./data}/media_staging"
+        target: /staging
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${CB_DATA_DIR:-./data}/auth/fedify_service.key"
+        target: /data/auth/fedify_service.key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${CB_LOG_DIR:?CB_LOG_DIR is required}/media"
+        target: /logs
+        bind:
+          create_host_path: false
+    stop_grace_period: 20s
+
+networks:
+  default: {}
+  media_internal:
+    internal: true

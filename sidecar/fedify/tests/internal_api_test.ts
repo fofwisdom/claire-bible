@@ -1,7 +1,7 @@
 // Internal API client against the shared contract fixtures (module interface between the sidecar and Claire).
 
 import assert from "node:assert/strict";
-import { type DeliveryGone, type DeliveryResult, type OpinionObject, type ServerContact, type TimelineObject, ContractError, type InboxEvent, InternalApi, InternalApiError, type QuoteEvent, signRequest, type TimelineEvent } from "../src/internal_api.ts";
+import { type DeliveryGone, type DeliveryResult, type OpinionObject, type ServerContact, type TimelineObject, CONTRACT_VERSION, ContractError, type InboxEvent, InternalApi, InternalApiError, type QuoteEvent, signRequest, type TimelineEvent } from "../src/internal_api.ts";
 import { fakeClaire, fixture, FIXTURE_DIR, fixtureNames, KEY, NOW } from "./fixtures.ts";
 
 function client(fake = fakeClaire(), now = NOW) {
@@ -15,7 +15,7 @@ Deno.test("the signature agrees with the vector that the Python code made", asyn
 });
 
 Deno.test("each fixture has a test in this file", () => {
-  assert.deepEqual(fixtureNames(), ["actor", "actor_by_username", "actor_by_username_not_found", "actor_featured", "actor_featured_tags", "actor_gone", "actor_keys", "actor_keys_not_found", "actor_not_found", "actor_outbox", "actor_outbox_not_found", "client_task_ack", "client_tasks", "config", "context_objects", "context_tasks", "delivery_gone", "delivery_results", "fill_objects", "fill_tasks", "followers", "followers_next", "followers_not_found", "following", "heartbeat", "heartbeat_version_mismatch", "inbox_event_accept_follow", "inbox_event_blocked_domain", "inbox_event_delete_actor", "inbox_event_follow", "inbox_event_ignored", "inbox_event_like", "inbox_event_no_object", "inbox_event_not_an_actor", "inbox_event_reports_rejected", "inbox_event_undo_follow", "inbox_event_undo_like", "inbox_event_update_actor", "interaction_task_ack", "interaction_tasks", "note", "note_gone", "object", "object_body", "object_body_unsigned", "object_collection_likes", "object_collection_not_found", "object_collection_plus_ones", "object_collection_renditions", "object_collection_replies", "object_collection_replies_page", "object_gone", "object_not_found", "object_rendition", "opinion_objects", "opinion_tasks", "outbox_task_ack", "outbox_task_ack_not_found", "outbox_task_ack_rejected", "outbox_tasks", "quote_authorization", "quote_authorization_gone", "quote_event_accept", "quote_event_nobody", "quote_event_request", "quote_note", "quote_tasks", "server_actor_keys", "server_contacts", "server_rules", "source_index", "source_index_unsigned", "timeline_event_announce", "timeline_event_create", "timeline_event_delete", "timeline_event_mention", "timeline_event_not_public", "timeline_event_private_notice", "timeline_interest"]);
+  assert.deepEqual(fixtureNames(), ["actor", "actor_by_username", "actor_by_username_not_found", "actor_featured", "actor_featured_tags", "actor_gone", "actor_keys", "actor_keys_not_found", "actor_not_found", "actor_outbox", "actor_outbox_not_found", "client_task_ack", "client_tasks", "config", "context_objects", "context_tasks", "delivery_gone", "delivery_results", "fill_objects", "fill_tasks", "followers", "followers_next", "followers_not_found", "following", "heartbeat", "heartbeat_version_mismatch", "inbox_event_accept_follow", "inbox_event_blocked_domain", "inbox_event_delete_actor", "inbox_event_flag", "inbox_event_follow", "inbox_event_ignored", "inbox_event_like", "inbox_event_no_object", "inbox_event_not_an_actor", "inbox_event_reports_rejected", "inbox_event_undo_follow", "inbox_event_undo_like", "inbox_event_update_actor", "interaction_task_ack", "interaction_tasks", "note", "note_gone", "object", "object_body", "object_body_unsigned", "object_collection_likes", "object_collection_not_found", "object_collection_plus_ones", "object_collection_renditions", "object_collection_replies", "object_collection_replies_page", "object_gone", "object_not_found", "object_rendition", "opinion_objects", "opinion_tasks", "outbox_task_ack", "outbox_task_ack_not_found", "outbox_task_ack_rejected", "outbox_tasks", "quote_authorization", "quote_authorization_gone", "quote_event_accept", "quote_event_nobody", "quote_event_request", "quote_note", "quote_tasks", "server_actor_keys", "server_contacts", "server_rules", "source_index", "source_index_unsigned", "timeline_event_announce", "timeline_event_create", "timeline_event_delete", "timeline_event_mention", "timeline_event_not_public", "timeline_event_private_notice", "timeline_interest"]);
 });
 
 Deno.test("config, actor, and key calls agree with the fixtures", async () => {
@@ -267,6 +267,24 @@ Deno.test("quote tasks, the quoting note, authorizations, and quote events agree
 
 Deno.test("a server error is an error, not an absent actor", async () => {
   const { api, fake } = client();
+  assert.equal(CONTRACT_VERSION, "1.34");
+  const badActor = { ...fixture("actor").response, fields: [{ name: "Site", value: 123 }] };
+  fake.overrides.set(`GET ${fixture("actor").request.path}`, { status: 200, response: badActor });
+  await assert.rejects(api.actor("116412345678901234"), ContractError);
+  fake.overrides.delete(`GET ${fixture("actor").request.path}`);
+  const badNote = { ...fixture("note").response, attachments: [{ kind: "image", url: "https://claire.example.com/media/1.png", media_type: "image/png", name: null, width: 100, height: 100, blurhash: null, focal_point: [0.5], poster_url: null, duration: null }] };
+  fake.overrides.set(`GET ${fixture("note").request.path}`, { status: 200, response: badNote });
+  await assert.rejects(api.note("816412345678901240"), ContractError);
+  const badKindNote = { ...fixture("note").response, attachments: [{ kind: "bad", url: "https://claire.example.com/media/1.png", media_type: "image/png", name: null, width: 100, height: 100, blurhash: null, focal_point: null, poster_url: null, duration: null }] };
+  fake.overrides.set(`GET ${fixture("note").request.path}`, { status: 200, response: badKindNote });
+  await assert.rejects(api.note("816412345678901240"), ContractError);
+  fake.overrides.delete(`GET ${fixture("note").request.path}`);
+  fake.timelineDecision = { decision: "accepted", reason: null, items: 1, notices: [] };
+  await assert.rejects(api.timelineEvent(fixture("timeline_event_create").request.body as TimelineEvent), ContractError);
+  fake.timelineDecision = null;
+  fake.overrides.set(`GET ${fixture("client_tasks").request.path}`, { status: 200, response: { tasks: [{ id: 1, kind: "block", actor_public_id: "116412345678901234", target: "https://remote.example/users/carol", following_id: "1", created_at: 1800000360.0, lease_until: 1800000700.0 }] } });
+  await assert.rejects(api.clientTasks(10), ContractError);
+  fake.overrides.delete(`GET ${fixture("client_tasks").request.path}`);
   fake.failStatus = 500;
   await assert.rejects(api.actor("116412345678901234"), (error: InternalApiError) => error.status === 500);
 });

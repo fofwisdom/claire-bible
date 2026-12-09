@@ -170,7 +170,7 @@ def test_lookup_of_an_actor_and_its_follow_state(tmp_path: Path, monkeypatch: py
         assert found.json() == {
             "kind": "actor",
             # The summary is plain text: the page gets no HTML of another server.
-            "actor": {"iri": "https://remote.example/users/dan", "type": "Person", "name": "Dan", "handle": "@dan@remote.example", "url": "https://remote.example/@dan", "summary": "Notes about #maps", "locked": False, "followers": 12, "following": 3, "posts": 40},
+            "actor": {"iri": "https://remote.example/users/dan", "type": "Person", "name": "Dan", "handle": "@dan@remote.example", "url": "https://remote.example/@dan", "summary": "Notes about #maps", "locked": False, "followers": 12, "following": 3, "posts": 40, "icon": None, "image": None, "fields": [], "indexable": True},
             "self": False,
             "following": None,
         }
@@ -222,7 +222,7 @@ def test_lookup_of_a_post_makes_an_item_outside_the_home_stream(tmp_path: Path, 
         found = tc.post("/api/federation/lookup", headers=headers, json={"target": address})
         assert found.status_code == 200
         body = found.json()
-        assert body == {"kind": "post", "item_id": body["item_id"], "created": True, "object_iri": address, "url": "https://remote.example/@dan/1", "type": "Note", "author": {"iri": "https://remote.example/users/dan", "name": "Dan", "handle": "@dan@remote.example"}, "name": None, "summary": None, "sensitive": False, "text": "A post of Dan"}
+        assert body == {"kind": "post", "item_id": body["item_id"], "created": True, "object_iri": address, "url": "https://remote.example/@dan/1", "type": "Note", "author": {"iri": "https://remote.example/users/dan", "name": "Dan", "handle": "@dan@remote.example"}, "name": None, "summary": None, "sensitive": False, "text": "A post of Dan", "media": []}
         again = tc.post("/api/federation/lookup", headers=headers, json={"target": address}).json()
         assert (again["item_id"], again["created"]) == (body["item_id"], False)
         assert len(sidecar.calls) == 1

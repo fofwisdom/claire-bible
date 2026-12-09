@@ -17,7 +17,7 @@ import threading
 import time
 import urllib.parse
 from collections import deque
-from typing import Any, Literal
+from typing import Any, Literal, Sequence
 
 from pydantic import Field, ValidationError
 from starlette.requests import Request
@@ -27,6 +27,7 @@ from starlette.routing import Route
 from ...federation import moderation
 from ...store import accounts as accounts_store
 from ...store import federation as federation_store
+from ...store import federation_blocks as blocks_store
 from ...store import federation_client as client_store
 from ...store import federation_notes as notes_store
 from .. import federation_internal
@@ -60,6 +61,13 @@ _NONE_STATUS: dict[str, int] = {"not_found": 404, "not_public": 404, "unsupporte
 LookupReason = Literal["not_found", "blocked_domain", "server_unavailable", "not_public", "unsupported_type", "too_large"]
 
 
+class LookupActorField(federation_routes._Sealed):
+    """One PropertyValue field of a looked-up actor."""
+
+    name: str = Field(max_length=256)
+    value_html: str = Field(max_length=4096)
+
+
 class LookupActor(federation_routes._Sealed):
     """The profile of an actor that the sidecar read. ``handle`` is ``@preferredUsername@host of the actor ID``, without a WebFinger check. ``summary_html`` is the raw HTML of the remote server. The three counts are the ``totalItems`` of the collections, or ``None`` when a collection gave no total."""
 
@@ -73,6 +81,10 @@ class LookupActor(federation_routes._Sealed):
     followers: int | None = Field(ge=0)
     following: int | None = Field(ge=0)
     posts: int | None = Field(ge=0)
+    icon: str | None = Field(min_length=1, max_length=2048)
+    image: str | None = Field(min_length=1, max_length=2048)
+    fields: list[LookupActorField] = Field(max_length=4)
+    indexable: bool
 
 
 class LookupAnswer(federation_routes._Sealed):
@@ -145,7 +157,21 @@ def routes(ctx: AccountsContext) -> list[Route]:
     origin = ctx.config.public_origin.rstrip("/")
     memory = _Memory()
 
-    def _actor_view(actor: LookupActor) -> dict[str, Any]:
+    def _proxy_urls(account_id: int, items: Sequence[tuple[str, str | None]]) -> dict[str, str | None]:
+        local_prefix = f"{origin}/media/federation/"
+        remote_atts = [{"url": u, "media_type": mt} for u, mt in items if u and not u.startswith(local_prefix)]
+        roles = ctx.config.host_roles
+        media_base = "" if roles is None else (roles.origin("usercontent") or "")
+        fn = usercontent.remote_media_urls(ctx.db_file, account_id=account_id, content_html="", attachments=remote_atts, media_base=media_base, secret_service=getattr(ctx.settings, "secret_service", None)) if remote_atts else (lambda _u: None)
+        return {u: (u if u.startswith(local_prefix) else fn(u)) for u, _mt in items if u}
+
+    def _actor_view(account_id: int, actor: LookupActor) -> dict[str, Any]:
+        media_items = [(u, "image/*") for u in (actor.icon, actor.image) if u]
+        proxied = _proxy_urls(account_id, media_items) if media_items else {}
+        fields_out: list[dict[str, Any]] = []
+        for entry in actor.fields[:4]:
+            links = usercontent.extract_external_links(entry.value_html or "")
+            fields_out.append({"name": entry.name[:128], "value": usercontent.remote_item_text(entry.value_html or "", 512), "url": links[0]["url"] if links else None})
         return {
             "iri": actor.iri,
             "type": actor.type,
@@ -158,13 +184,17 @@ def routes(ctx: AccountsContext) -> list[Route]:
             "followers": actor.followers,
             "following": actor.following,
             "posts": actor.posts,
+            "icon": None if not actor.icon else proxied.get(actor.icon),
+            "image": None if not actor.image else proxied.get(actor.image),
+            "fields": fields_out,
+            "indexable": bool(actor.indexable),
         }
 
     def _actor_answer(client: Any, account: accounts_store.Account, target: str, actor: LookupActor) -> tuple[int, dict[str, Any]]:
         following = client_store.following_of_actor(client, account.id, actor.iri, requests=tuple(dict.fromkeys(text for text in (target, actor.iri, actor.handle) if text)))
         return 200, {
             "kind": "actor",
-            "actor": _actor_view(actor),
+            "actor": _actor_view(account.id, actor),
             "self": actor.iri == f"{origin}/ap/actors/{account.public_id}",
             "following": None if following is None else {"id": str(following.id), "state": following.state},
         }
@@ -190,6 +220,27 @@ def routes(ctx: AccountsContext) -> list[Route]:
             row = client.execute(query, (account.id, obj.object_iri)).fetchone()
             client.commit()
         warned = obj.sensitive or (bool(obj.summary) and obj.type != "Article")
+        att_items: list[tuple[str, str | None]] = []
+        for att in obj.attachments:
+            if att.url:
+                att_items.append((att.url, att.media_type))
+            if att.poster_url:
+                att_items.append((att.poster_url, "image/jpeg"))
+        proxied_media = _proxy_urls(account.id, att_items) if att_items else {}
+        media_list = [
+            {
+                "kind": att.kind,
+                "url": proxied_media.get(att.url),
+                "poster_url": None if not att.poster_url else proxied_media.get(att.poster_url),
+                "duration": att.duration,
+                "media_type": att.media_type,
+                "name": att.name,
+                "width": att.width,
+                "height": att.height,
+                "blurhash": att.blurhash,
+            }
+            for att in obj.attachments
+        ]
         return 200, {
             "kind": "post",
             "item_id": str(row[0]),
@@ -203,6 +254,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             "sensitive": obj.sensitive,
             # A post with a content warning gives no text (FEDERATION_REMOTE_READING_DESIGN.md Section 8 rule 4).
             "text": "" if warned else usercontent.remote_item_text(obj.content_html, POST_TEXT_LIMIT),
+            "media": media_list,
         }
 
     async def lookup_post(request: Request) -> Response:
@@ -232,6 +284,12 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     return 409, {"error": "not_actor"}
                 if federation_store.blocking_domain(conn, host) is not None:
                     return 400, {"error": "blocked_domain"}
+                client = open_client_db(ctx)
+                try:
+                    if blocks_store.is_target_blocked(client, account_id, target):
+                        return 403, {"error": "blocked_actor"}
+                finally:
+                    client.close()
                 key = (account_id, target)
                 now = time.time()
                 answer = memory.answer(key, now)
@@ -258,6 +316,13 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     return 400, {"error": "blocked_domain"}
                 client = open_client_db(ctx)
                 try:
+                    if answer.actor is not None:
+                        resolved_actor_iri = answer.actor.iri
+                    else:
+                        assert answer.object is not None
+                        resolved_actor_iri = answer.object.author.iri
+                    if blocks_store.is_actor_blocked(client, account_id, resolved_actor_iri):
+                        return 403, {"error": "blocked_actor"}
                     if answer.actor is not None:
                         return _actor_answer(client, account, target, answer.actor)
                     assert answer.object is not None

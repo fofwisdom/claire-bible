@@ -22,6 +22,7 @@ dependencies = [
     "cryptography>=50.0",
     "nh3>=0.3.8",
     "publicsuffixlist>=1.0",
+    "Pillow>=11.0",
 ]
 
 [project.optional-dependencies]

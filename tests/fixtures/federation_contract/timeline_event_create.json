@@ -33,16 +33,20 @@
         "attachments": [
           {
             "url": "https://remote.example/media/1.png",
+            "kind": "image",
             "media_type": "image/png",
             "name": "alt text",
             "width": 800,
             "height": 600,
-            "blurhash": null
+            "blurhash": null,
+            "poster_url": null,
+            "duration": null
           }
         ],
         "context": "https://remote.example/contexts/1",
         "in_reply_to": null,
-        "quote": null
+        "quote": null,
+        "quote_authorized": null
       },
       "parents": [],
       "actor_type": "Person",
@@ -56,6 +60,7 @@
     "decision": "accepted",
     "reason": null,
     "items": 1,
-    "notices": []
+    "notices": [],
+    "forward_actor_public_ids": []
   }
 }

@@ -211,11 +211,14 @@ Deno.test("a fill reads the first page of the featured collection and of the out
       new Announce({ id: new URL("https://remote.example/activities/62"), actor: new URL(DAN), object: new URL("https://other.example/notes/9") }),
       new Create({ id: new URL("https://remote.example/activities/63"), actor: new URL(DAN), object: new Note({ id: new URL("https://remote.example/notes/63"), attribution: new URL(DAN), content: "<p>followers only</p>", to: new URL(`${DAN}/followers`) }) }),
     ] }));
+    await add(new OrderedCollectionPage({ id: new URL(`${outbox}?page=2`), partOf: new URL(outbox), items: [
+      new Create({ id: new URL("https://remote.example/activities/64"), actor: new URL(DAN), object: note("https://remote.example/notes/64", DAN) }),
+    ] }));
     const ctx = await sidecar.createContext();
-    const options = { documentLoader: await ctx.getDocumentLoader({ identifier: "116412345678901234" }), contextLoader: ctx.contextLoader, origin: ORIGIN, isBlocked: () => Promise.resolve(false), maxItems: 20, deadline: Date.now() + 30000 };
+    const options = { documentLoader: await ctx.getDocumentLoader({ identifier: "116412345678901234" }), contextLoader: ctx.contextLoader, traverseCollection: ctx.traverseCollection.bind(ctx), origin: ORIGIN, isBlocked: () => Promise.resolve(false), maxItems: 20, deadline: Date.now() + 30000 };
     const objects = await readActorPosts(DAN, options);
-    assert.deepEqual(objects.map((o) => o.object_iri), ["https://remote.example/notes/60", "https://remote.example/notes/61"]);
-    assert.ok(!fetched.includes("https://other.example/notes/9") && !fetched.includes(`${outbox}?page=2`), fetched.join("\n"));
+    assert.deepEqual(objects.map((o) => o.object_iri), ["https://remote.example/notes/60", "https://remote.example/notes/61", "https://remote.example/notes/64"]);
+    assert.ok(!fetched.includes("https://other.example/notes/9") && fetched.includes(`${outbox}?page=2`), fetched.join("\n"));
 
     // The task: the lease of Claire, the read with the key of the account, and one call with the posts and done.
     fake.overrides.set(`GET ${PREFIX}/fill-tasks?limit=2`, { status: 200, response: { tasks: [{ id: 3, actor_public_id: "116412345678901234", actor_iri: DAN, max_items: 20, lease_until: fake.now + 120 }] } });
@@ -231,7 +234,7 @@ Deno.test("a fill reads the first page of the featured collection and of the out
     } finally {
       api.fillObjects = original;
     }
-    assert.deepEqual(sent, [{ taskId: 3, iris: ["https://remote.example/notes/60", "https://remote.example/notes/61"], done: true }]);
+    assert.deepEqual(sent, [{ taskId: 3, iris: ["https://remote.example/notes/60", "https://remote.example/notes/61", "https://remote.example/notes/64"], done: true }]);
   } finally {
     restore();
   }

@@ -112,7 +112,7 @@ def test_copied_fill_filters_replies_and_expired_items(internal):  # noqa: F811
     finally:
         client.close()
     internal.now = float(NOW + 2100.0)
-    resp = internal.call({"method": "POST", "path": "/internal/federation/v1/inbox-events", "body": {"event_id": f"{DAN}#accept/99", "type": "Accept", "object_type": "Follow", "recipient_public_id": "216412345678901234", "actor": {"iri": DAN, "inbox": f"{DAN}/inbox", "shared_inbox": None}, "object_iri": f"https://claire.example.com/ap/actors/216412345678901234#follows/99", "verified_by": "http-signature"}})
+    resp = internal.call({"method": "POST", "path": "/internal/federation/v1/inbox-events", "body": {"event_id": f"{DAN}#accept/99", "type": "Accept", "object_type": "Follow", "recipient_public_id": "216412345678901234", "actor": {"iri": DAN, "inbox": f"{DAN}/inbox", "shared_inbox": None}, "object_iri": f"https://claire.example.com/ap/actors/216412345678901234#follows/99", "target_iri": None, "object_iris": [], "report_content": None, "verified_by": "http-signature"}})
     assert resp.status_code == 200 and resp.json() == {"decision": "accepted", "reply": None, "reason": None}
     client = _client(internal)
     try:

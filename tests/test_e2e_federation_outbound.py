@@ -102,7 +102,7 @@ def test_e2e_reply_edit_and_delete_of_a_note(env):
     assert thread[0]["note"] is None and thread[0]["favourited"] is False
 
     # A remote actor likes the note and answers it: the counter and a mention item (Section 6.6).
-    like = {"event_id": f"{STRANGER}#likes/1", "type": "Like", "object_type": None, "recipient_public_id": None, "actor": _actor(STRANGER), "object_iri": object_iri, "verified_by": "http-signature"}
+    like = {"event_id": f"{STRANGER}#likes/1", "type": "Like", "object_type": None, "recipient_public_id": None, "actor": _actor(STRANGER), "object_iri": object_iri, "target_iri": None, "object_iris": [], "report_content": None, "verified_by": "http-signature"}
     assert sc.call("POST", "/inbox-events", like).json()["decision"] == "accepted"
     answer = f"{STRANGER}/notes/5"
     assert sc.call("POST", "/timeline-events", _event("Create", STRANGER, _object(answer, STRANGER, in_reply_to=object_iri))).json()["items"] == 1

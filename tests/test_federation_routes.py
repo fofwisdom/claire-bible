@@ -35,7 +35,7 @@ NOW = 1_800_000_400
 ALICE_PUBLIC_ID = 116412345678901234
 ALICE_IRI = f"https://claire.example.com/ap/actors/{ALICE_PUBLIC_ID}"
 BOB_IRI = "https://remote.example/users/bob"
-INBOX_EVENT_FIXTURES = ["inbox_event_follow", "inbox_event_accept_follow", "inbox_event_undo_follow", "inbox_event_delete_actor", "inbox_event_update_actor", "inbox_event_blocked_domain", "inbox_event_not_an_actor", "inbox_event_ignored", "inbox_event_like", "inbox_event_undo_like", "inbox_event_no_object", "inbox_event_reports_rejected"]
+INBOX_EVENT_FIXTURES = ["inbox_event_follow", "inbox_event_accept_follow", "inbox_event_undo_follow", "inbox_event_delete_actor", "inbox_event_update_actor", "inbox_event_blocked_domain", "inbox_event_not_an_actor", "inbox_event_ignored", "inbox_event_flag", "inbox_event_like", "inbox_event_undo_like", "inbox_event_no_object", "inbox_event_reports_rejected"]
 FP2_FIXTURES = ["followers", "followers_next", "followers_not_found", "server_rules", *INBOX_EVENT_FIXTURES]
 FP4_FIXTURES = ["client_tasks", "client_task_ack", "following", "timeline_interest", "timeline_event_create", "timeline_event_announce", "timeline_event_not_public", "timeline_event_delete", "timeline_event_mention", "timeline_event_private_notice"]
 # Contract 1.5 (unit FP4-6): the thread fetch. The test of these fixtures stores its own rows.
@@ -255,7 +255,7 @@ def _store_fixture_keys(internal: _Internal, account_id: int, name: str) -> None
 
 @pytest.mark.parametrize("name", ["config", "actor_by_username", "actor_by_username_not_found", "actor", "actor_not_found", "actor_keys_not_found", "heartbeat_version_mismatch", *FP2_FIXTURES, *FP3_FIXTURES, *FP4_FIXTURES])
 def test_endpoint_agrees_with_fixture(internal, name):
-    assert federation_routes.CONTRACT_VERSION == "1.30"
+    assert federation_routes.CONTRACT_VERSION == "1.34"
     internal.assert_fixture(name)
 
 
@@ -480,7 +480,7 @@ def test_no_identity_field_in_any_response(internal):
     for canary in (CANARY_ISS, CANARY_SUB, CANARY_PROVIDER, "idp-canary"):
         assert canary not in blob
     record = internal.get(f"/actors/{ALICE_PUBLIC_ID}").json()
-    assert set(record) == {"public_id", "username", "display_name", "activated_at", "updated_at", "profile_url", "discoverable", "summary"}
+    assert set(record) == {"public_id", "username", "display_name", "activated_at", "updated_at", "profile_url", "discoverable", "summary", "icon", "image", "fields", "indexable"}
     # The internal account ID and the server role are not in the record.
     assert internal.alice not in record.values() and "member" not in record.values()
 
@@ -553,7 +553,7 @@ def test_event_from_a_blocked_domain_is_rejected(internal):
         {"type_": "Like"},
         {"type_": "Announce"},
         {"type_": "Create", "object_type": "Note", "object_iri": "https://remote.example/notes/1"},
-        {"type_": "Flag"},
+        {"type_": "Offer"},
         {"type_": "Accept", "object_type": "Follow"},
         {"type_": "Undo", "object_type": "Like"},
         {"type_": "Undo", "object_type": None},
@@ -801,7 +801,7 @@ def test_a_verified_inbound_activity_makes_a_known_server_and_ends_unavailable(i
     assert server is not None and (server.source, server.verified_at, server.last_contact_at) == ("remote_activity", float(NOW), float(NOW))
     # An activity that Claire ignores is a contact too.
     internal.now = float(NOW + 600)
-    assert _post_event(internal, _event("Flag", actor={"iri": "https://forum.example/users/erin", "inbox": "https://forum.example/inbox", "shared_inbox": None})).json()["reason"] == "unsupported_type"
+    assert _post_event(internal, _event("Offer", actor={"iri": "https://forum.example/users/erin", "inbox": "https://forum.example/inbox", "shared_inbox": None})).json()["reason"] == "unsupported_type"
     forum = _known(internal, "forum.example")
     assert forum is not None and forum.source == "remote_activity"
     # An inbound activity ends the state ``unavailable`` (Section 7.1 item 4).
@@ -836,9 +836,9 @@ def test_a_flag_of_a_domain_that_rejects_reports_is_rejected(internal):
     flag = fixture("inbox_event_reports_rejected")["request"]["body"]
     sub = {"iri": "https://sub.noreports.example/users/m", "inbox": "https://sub.noreports.example/inbox", "shared_inbox": None}
     assert _post_event(internal, {**flag, "actor": sub}).json() == {"decision": "rejected", "reply": None, "reason": "reports_rejected"}
-    # Another type of the same domain and a Flag of another domain are not reports that the option refuses.
+    # Another type of the same domain stays ignored; a Flag of another domain is accepted into the report queue.
     assert _post_event(internal, {**flag, "type": "Move"}).json()["reason"] == "unsupported_type"
-    assert _post_event(internal, {**flag, "actor": {"iri": BOB_IRI, "inbox": f"{BOB_IRI}/inbox", "shared_inbox": None}}).json()["reason"] == "unsupported_type"
+    assert _post_event(internal, {**flag, "actor": {"iri": BOB_IRI, "inbox": f"{BOB_IRI}/inbox", "shared_inbox": None}}).json() == {"decision": "accepted", "reply": None, "reason": None}
     # A rule with ``suspend`` refuses the Flag as each other activity.
     _db(internal, lambda conn: federation_store.set_moderation_rule(conn, "noreports.example", severity="suspend", reject_media=False, reject_reports=True, obfuscate=False, note="", public_comment="", by=1, now=float(NOW)))
     assert _post_event(internal, flag).json()["reason"] == "blocked_domain"
@@ -1410,7 +1410,7 @@ def test_e2e_follow_events_through_the_internal_socket(tmp_path):
 
             def event(type_: str, user: str, **changes) -> dict:
                 actor = f"{remote}/users/{user}"
-                return {"event_id": f"{remote}/activities/{secrets.token_hex(4)}", "type": type_, "object_type": None, "recipient_public_id": str(ALICE_PUBLIC_ID), "actor": {"iri": actor, "inbox": f"{actor}/inbox", "shared_inbox": None}, "object_iri": alice_iri, "verified_by": "http-signature", **changes}
+                return {"event_id": f"{remote}/activities/{secrets.token_hex(4)}", "type": type_, "object_type": None, "recipient_public_id": str(ALICE_PUBLIC_ID), "actor": {"iri": actor, "inbox": f"{actor}/inbox", "shared_inbox": None}, "object_iri": alice_iri, "target_iri": None, "object_iris": [], "report_content": None, "verified_by": "http-signature", **changes}
 
             assert call("POST", "/inbox-events", event("Follow", "bob")).json() == {"decision": "accepted", "reply": "accept", "reason": None}
             assert call("POST", "/inbox-events", event("Follow", "bob")).json()["reply"] == "accept"
@@ -1505,3 +1505,75 @@ def test_private_address_switch_is_for_development_only(environment, allow_priva
     """Contract 1.8: the sidecar reads documents at private addresses only in the development environment with CLAIRE_ALLOW_PRIVATE_NETWORKS on."""
     settings = SimpleNamespace(environment=environment, allow_private_networks=allow_private_networks)
     assert federation_routes.allow_private_addresses(settings) is expected
+
+
+def test_contract_131_add_remove_inbox_events_and_reply_forwards(internal):
+    """Contract 1.31 (FNU2a): Add/Remove target_iri validation and forward_actor_public_ids for reply Creates."""
+    featured = f"{BOB_IRI}/collections/featured"
+    note = "https://remote.example/notes/901"
+    for kind in ("Add", "Remove"):
+        assert _post_event(internal, _event(kind, object_iri=note, target_iri=featured)).json() == {"decision": "accepted", "reply": None, "reason": None}
+        assert _post_event(internal, _event(kind, object_iri=None, target_iri=featured)).json() == {"decision": "ignored", "reply": None, "reason": "no_object"}
+        assert _post_event(internal, _event(kind, object_iri=note, target_iri=None)).json() == {"decision": "ignored", "reply": None, "reason": "unsupported_type"}
+        assert _post_event(internal, _event(kind, object_iri=note, target_iri="https://other.example/collections/featured")).json() == {"decision": "ignored", "reply": None, "reason": "unsupported_type"}
+        assert _post_event(internal, _event(kind, object_iri="https://blocked.example/notes/1", target_iri=featured)).json() == {"decision": "rejected", "reply": None, "reason": "blocked_domain"}
+
+    # Limit domain hides reply forwarding for unfollowed authors; self-reply (RD30) and recipient mismatch do not forward.
+    mention_req = fixture("timeline_event_mention")["request"]
+    _limit(internal, "remote.example")
+    limited = internal.call(mention_req).json()
+    assert limited["forward_actor_public_ids"] == []
+    _db(internal, lambda conn: federation_store.remove_moderation_rule(conn, "remote.example"))
+
+    mismatch = json.loads(json.dumps(mention_req))
+    mismatch["body"]["event_id"] = "https://remote.example/activities/261"
+    mismatch["body"]["recipient_public_id"] = "216412345678901234"
+    assert internal.call(mismatch).json()["forward_actor_public_ids"] == []
+
+
+def test_client_db_v15_persists_and_copies_quote_authorized(tmp_path: Path, monkeypatch) -> None:
+    """Contract 1.31 (client.db v15): quote_authorized migrates cleanly, stores on timeline items, and copies on fill copy."""
+    from claire.store import client_db
+    from claire.store import federation_client as client_store
+    from claire.store import federation_fills as fills_store
+
+    path = tmp_path / "client.db"
+    with monkeypatch.context() as m:
+        m.setattr(client_db, "CLIENT_SCHEMA_VERSION", 14)
+        m.setattr(client_db, "_migrate_v15", lambda conn: None)
+        m.setattr(client_db, "_migrate_v16", lambda conn: None)
+        m.setattr(client_db, "_migrate_v17", lambda conn: None)
+        conn = client_db.connect_client_db(path)
+        conn.execute("INSERT INTO federation_timeline_items (account_id, object_iri, object_type, author_iri, author_json, content_html, received_at) VALUES (1, 'https://remote.example/n/1', 'Note', 'https://remote.example/users/dan', '{}', '<p>old</p>', 1.0)")
+        conn.commit()
+        conn.close()
+
+    for _ in range(2):
+        conn = client_db.connect_client_db(path)
+        try:
+            assert client_db.stored_client_version(conn) == client_db.CLIENT_SCHEMA_VERSION >= 15
+            assert "quote_authorized" in {r[1] for r in conn.execute("PRAGMA table_info(federation_timeline_items)")}
+        finally:
+            conn.close()
+
+    conn = client_db.connect_client_db(path)
+    try:
+        old_item = client_store.get_timeline_item(conn, 1, 1)
+        assert old_item is not None and old_item.quote_authorized is None
+        post = {"object_iri": "https://remote.example/users/dan/statuses/55", "url": None, "type": "Note", "author": {"iri": "https://remote.example/users/dan", "name": "Dan", "handle": "@dan@remote.example"}, "name": None, "summary": None, "sensitive": False, "content_html": "<p>Quoted</p>", "language": "en", "attachments": [], "context": None, "in_reply_to": None, "quote": "https://other.example/n/1", "quote_authorized": True, "published_at": float(NOW), "updated_at": None}
+        assert client_store.upsert_timeline_item(conn, account_id=1, item=post, announced_by=None, in_timeline=True, now=float(NOW)) is True
+        stored = [i for i in client_store.list_timeline(conn, 1, limit=10) if i.object_iri == post["object_iri"]][0]
+        assert stored.quote_authorized is True
+        assert client_store.update_timeline_items(conn, item={**post, "quote_authorized": False}, now=float(NOW + 1)) == 1
+        updated = client_store.get_timeline_item(conn, 1, stored.id)
+        assert updated is not None and updated.quote_authorized is False
+        fill = fills_store.request_fill(conn, 1, "https://remote.example/users/dan", now=float(NOW))
+        assert fill is not None
+        conn.execute("UPDATE federation_timeline_items SET filled=1 WHERE id=?", (stored.id,))
+        fills_store.finish(conn, fill.id, now=float(NOW + 5))
+        copied = fills_store.request_fill(conn, 2, "https://remote.example/users/dan", now=float(NOW + 10))
+        assert copied is not None and copied.status == "copied"
+        copied_item = [i for i in client_store.list_author_items(conn, 2, "https://remote.example/users/dan", limit=10)][0]
+        assert copied_item.quote_authorized is False
+    finally:
+        conn.close()

@@ -10,7 +10,7 @@ x-devnet-claire: &devnet-claire
   # The Claire services resolve the names below claire.test with the DNS of the network and reach the gateway on claire-devnet-edge; claire-devnet-out is their route to the internet.
   dns:
     - "${CB_DEVNET_EDGE_PREFIX:?CB_DEVNET_EDGE_PREFIX is required}.3"
-  networks:
+  networks: !override
     default: {}
     edge: {}
     out: {}
@@ -55,6 +55,14 @@ services:
       default: {}
       edge: {}
     mem_limit: 256m
+
+  # The media daemon runs on the internal default network only with zero egress and zero host ports.
+  media:
+    networks: !override
+      default: {}
+    mem_limit: 512m
+    cpus: 2.0
+    pids_limit: 64
 
   # The gateway of the network is the external reverse proxy: the edge service has no host port.
   edge:

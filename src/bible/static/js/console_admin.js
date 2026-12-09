@@ -1390,6 +1390,21 @@
     drawList();
     drawDetail();
     loadList(false);
+
+    return {
+      selectDomain: function (domain) {
+        var d = String(domain || "").trim().toLowerCase();
+        if (!d) return;
+        st.filter = "all";
+        st.q = d;
+        st.selected = d;
+        if (searchEl) searchEl.value = d;
+        var addEl = host.querySelector("#admin-servers-add-domain");
+        if (addEl) addEl.value = d;
+        drawFilters();
+        loadList(false);
+      }
+    };
   }
 
   function initStorageSection() {
@@ -1957,8 +1972,9 @@
 
     // The tab "Known servers" (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 11). initKnownServers has the code of the tab.
     var knownHost = document.getElementById("admin-federation-known-host");
+    var knownApi = null;
     if (knownHost && window.ClaireUi && window.ClaireConsoleUI) {
-      initKnownServers(knownHost, { fedTime: fedTime, fedCodeLabel: fedCodeLabel, fedCodeText: fedCodeText });
+      knownApi = initKnownServers(knownHost, { fedTime: fedTime, fedCodeLabel: fedCodeLabel, fedCodeText: fedCodeText });
     }
 
     var journalHost = document.getElementById("admin-federation-journal-host");
@@ -2047,6 +2063,237 @@
       };
       loadJournal(false);
     }
+
+    var reportsHost = document.getElementById("admin-federation-reports-host");
+    if (reportsHost && window.ClaireUi && window.ClaireConsoleUI) {
+      initFederationReports(reportsHost, { fedTime: fedTime, fedCodeText: fedCodeText }, knownApi);
+    }
+  }
+
+  // Inbound Flag moderation queue on /admin/federation (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md unit FNU2b).
+  function initFederationReports(host, fmt, knownApi) {
+    var ui = window.ClaireUi;
+    var cui = window.ClaireConsoleUI;
+    var esc = cui.esc;
+    var R = "console.js.admin.federation.reports.";
+    var REPORT_STATES = ["open", "resolved", "dismissed", "all"];
+    var STATE_TONE = { open: "warn", resolved: "ok", dismissed: "neutral" };
+    var st = { status: "open", domain: "", rows: [], counts: { all: 0, open: 0, resolved: 0, dismissed: 0 }, next: null, error: null, seq: 0, timer: 0 };
+
+    var reportFailText = function (res) {
+      var code = String((res && res.error) || "");
+      if (/^[a-z0-9_]+$/.test(code)) {
+        var key = "console.js.admin.federation.code." + code;
+        var text = tr(key);
+        if (text !== key) return text;
+      }
+      return ui.errorText(res);
+    };
+
+    var safeHref = function (val) {
+      return /^https?:\/\//i.test(String(val || "")) ? String(val) : "";
+    };
+
+    var targetHtml = function (r) {
+      var lines = [];
+      if (r.target_actor_handle) lines.push("<strong>" + esc(r.target_actor_handle) + "</strong>");
+      if (r.target_actor_iri) {
+        var href = safeHref(r.target_actor_iri);
+        lines.push(href ? '<a class="tt-ext-link" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer nofollow"><code class="pref-mono">' + esc(r.target_actor_iri) + "</code></a>" : '<code class="pref-mono">' + esc(r.target_actor_iri) + "</code>");
+      }
+      var iris = Array.isArray(r.object_iris) ? r.object_iris : [];
+      if (iris.length) {
+        lines.push(iris.map(function (iri) {
+          var href = safeHref(iri);
+          return href ? '<div><a class="tt-ext-link" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer nofollow"><code class="pref-mono">' + esc(iri) + "</code></a></div>" : '<div><code class="pref-mono">' + esc(iri) + "</code></div>";
+        }).join(""));
+      }
+      return lines.length ? '<div style="overflow-wrap:anywhere">' + lines.join("<br/>") + "</div>" : "—";
+    };
+
+    var reporterHtml = function (r) {
+      var parts = ['<div style="overflow-wrap:anywhere"><code class="pref-mono">' + esc(r.reporter_actor_iri || "") + "</code></div>"];
+      if (r.reporter_host) {
+        parts.push('<div style="margin-top:4px">' + cui.btn(tr(R + "domain_rule", { domain: r.reporter_host }), { sm: true, attrs: { "data-report-domain-rule": r.reporter_host } }) + "</div>");
+      }
+      return parts.join("");
+    };
+
+    var contentHtml = function (r) {
+      var parts = [];
+      parts.push('<div style="overflow-wrap:anywhere">' + (r.content ? esc(r.content) : "—") + "</div>");
+      if (r.resolution_note) {
+        parts.push('<div class="hint" style="overflow-wrap:anywhere">' + esc(tr(R + "resolution_note", { note: r.resolution_note })) + "</div>");
+      }
+      return parts.join("");
+    };
+
+    var statusHtml = function (r) {
+      var pill = cui.pill(tr(R + "state." + r.status), STATE_TONE[r.status] || "neutral", "", { "data-report-state": r.status });
+      var when = r.resolved_at ? '<div class="hint">' + esc(fmt.fedTime(r.resolved_at)) + "</div>" : "";
+      return pill + when;
+    };
+
+    var actionsHtml = function (r) {
+      if (r.status !== "open") return "—";
+      return '<div class="console-actions">' +
+        cui.btn(tr(R + "resolve"), { variant: "accent", sm: true, attrs: { "data-report-act": "resolve", "data-report-id": r.id } }) +
+        cui.btn(tr(R + "dismiss"), { sm: true, attrs: { "data-report-act": "dismiss", "data-report-id": r.id } }) +
+        "</div>";
+    };
+
+    host.innerHTML = cui.card({
+      id: "admin-federation-reports",
+      title: tr(R + "title"),
+      icon: "flag",
+      hint: tr(R + "hint"),
+      bodyHtml: '<div class="console-form-row" style="margin-bottom:10px">' +
+        cui.field({ id: "admin-reports-domain-q", label: tr(R + "domain_label"), controlHtml: '<input id="admin-reports-domain-q" type="search" class="pref-input" placeholder="' + esc(tr(R + "domain_placeholder")) + '" maxlength="253" autocomplete="off" spellcheck="false"/>' }) +
+        cui.btn(tr(R + "domain_clear"), { attrs: { id: "admin-reports-domain-clear", hidden: true } }) +
+        '</div><div id="admin-reports-chips" style="margin-bottom:10px"></div><div id="admin-reports-table-wrap"></div>'
+    });
+
+    var domainEl = host.querySelector("#admin-reports-domain-q");
+    var clearBtn = host.querySelector("#admin-reports-domain-clear");
+    var chipsEl = host.querySelector("#admin-reports-chips");
+    var bodyEl = host.querySelector("#admin-reports-table-wrap");
+
+    var draw = function () {
+      if (clearBtn) clearBtn.hidden = !st.domain;
+      chipsEl.innerHTML = ui.renderChips({
+        name: "fed-report-status",
+        label: tr(R + "filter_label"),
+        value: st.status,
+        options: REPORT_STATES.map(function (s) {
+          var n = st.counts && st.counts[s] != null ? " (" + st.counts[s] + ")" : "";
+          return { value: s, label: tr(R + "state." + s) + n };
+        })
+      });
+      var html = "";
+      if (st.error) html += cui.notice(esc(reportFailText(st.error)), "danger", "", { "data-reports-error": "" });
+      html += ui.renderTable({
+        caption: tr(R + "title"),
+        emptyText: tr(R + "empty"),
+        columns: [
+          { label: tr(R + "col_target"), render: targetHtml },
+          { label: tr(R + "col_reporter"), render: reporterHtml },
+          { label: tr(R + "col_content"), render: contentHtml },
+          { label: tr(R + "col_state"), render: statusHtml },
+          { label: tr(R + "col_time"), render: function (r) { return esc(fmt.fedTime(r.created_at)); } },
+          { label: "", actions: true, render: actionsHtml }
+        ],
+        rows: st.rows
+      });
+      if (st.next != null) {
+        html += cui.actions(cui.btn(tr(R + "more"), { attrs: { "data-reports-more": "" } }));
+      }
+      bodyEl.innerHTML = html;
+      ui.hydrateIcons(host);
+    };
+
+    var loadReports = function (more) {
+      var seq = ++st.seq;
+      var query = ["status=" + encodeURIComponent(st.status)];
+      if (st.domain) query.push("domain=" + encodeURIComponent(st.domain));
+      if (more && st.next != null) query.push("cursor=" + encodeURIComponent(st.next));
+      return ui.request("/api/admin/federation/reports?" + query.join("&")).then(function (r) {
+        if (seq !== st.seq) return;
+        st.error = r.ok ? null : r;
+        if (r.ok && r.data) {
+          var list = Array.isArray(r.data.reports) ? r.data.reports : [];
+          st.rows = more ? st.rows.concat(list) : list;
+          st.counts = r.data.counts || st.counts;
+          st.next = r.data.next_cursor != null ? r.data.next_cursor : null;
+        } else if (!more) {
+          st.rows = [];
+          st.next = null;
+        }
+        draw();
+      });
+    };
+
+    var decideReport = function (reportId, action) {
+      var titleKey = action === "resolve" ? "dialog_resolve_title" : "dialog_dismiss_title";
+      var bodyHtml = '<p class="hint">' + esc(tr(R + "dialog_intro")) + "</p>" +
+        cui.field({ id: "admin-report-note", label: tr(R + "note_label"), controlHtml: '<textarea id="admin-report-note" class="console-textarea" maxlength="500" rows="3"></textarea>' });
+      ui.openDialog({
+        title: tr(R + titleKey),
+        icon: action === "resolve" ? "check-circle" : "close",
+        bodyHtml: bodyHtml,
+        submitLabel: tr(R + action),
+        onOpen: function (dlg) { dlg.id = "admin-report-decide-dialog"; },
+        onSubmit: function (_dlg, body, submitBtn) {
+          var noteEl = body.querySelector("#admin-report-note");
+          var note = noteEl ? noteEl.value.trim() : "";
+          if (submitBtn) submitBtn.disabled = true;
+          return ui.request("/api/admin/federation/reports/" + encodeURIComponent(reportId) + "/" + action, { method: "POST", body: note ? { note: note } : {} }).then(function (res) {
+            if (!res.ok) {
+              if (submitBtn) submitBtn.disabled = false;
+              ui.toast(reportFailText(res), "danger");
+              if (res.data && res.data.error === "report_already_closed") {
+                loadReports(false);
+                return true;
+              }
+              return false;
+            }
+            ui.toast(tr(R + action + "_done"), "ok");
+            loadReports(false);
+            return true;
+          });
+        }
+      });
+    };
+
+    host.addEventListener("change", function (ev) {
+      if (ev.target && ev.target.name === "fed-report-status") {
+        st.status = ev.target.value;
+        loadReports(false);
+      }
+    });
+
+    if (domainEl) {
+      domainEl.addEventListener("input", function () {
+        clearTimeout(st.timer);
+        st.timer = setTimeout(function () {
+          st.domain = domainEl.value.trim().toLowerCase();
+          loadReports(false);
+        }, 250);
+      });
+    }
+
+    if (clearBtn && domainEl) {
+      clearBtn.addEventListener("click", function () {
+        domainEl.value = "";
+        st.domain = "";
+        loadReports(false);
+      });
+    }
+
+    host.addEventListener("click", function (ev) {
+      var more = ev.target.closest("[data-reports-more]");
+      if (more) {
+        more.disabled = true;
+        loadReports(true);
+        return;
+      }
+      var ruleBtn = ev.target.closest("[data-report-domain-rule]");
+      if (ruleBtn) {
+        var domain = ruleBtn.getAttribute("data-report-domain-rule") || "";
+        var knownTab = document.querySelector('#admin-federation-tabs [role="tab"][data-tab="known"]');
+        if (knownTab) knownTab.click();
+        if (knownApi && typeof knownApi.selectDomain === "function") knownApi.selectDomain(domain);
+        return;
+      }
+      var actBtn = ev.target.closest("[data-report-act]");
+      if (actBtn) {
+        var reportId = actBtn.getAttribute("data-report-id") || "";
+        var action = actBtn.getAttribute("data-report-act") || "";
+        if (reportId && (action === "resolve" || action === "dismiss")) decideReport(reportId, action);
+      }
+    });
+
+    draw();
+    loadReports(false);
   }
 
   // The embedding model of each shared knowledge base, with the mark "re-embed required" (GET /kb as the admin gives "embed_provider", "embed_model", and "reembed_required").

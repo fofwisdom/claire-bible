@@ -421,3 +421,13 @@ body[data-active-area] dialog.console-step-up .console-actions { display: flex; 
 .console-theme-entities-preview { flex-basis: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .console-theme-principles { margin: 0; padding-left: 1.25rem; display: flex; flex-direction: column; gap: 0.5rem; font-size: 0.8125rem; line-height: 1.55; }
 .console-theme-principles strong { display: block; font-size: 0.8125rem; color: var(--fg); margin-bottom: 0.125rem; }
+.console-profile-media-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr)); gap: 1rem; min-width: 0; }
+.console-profile-media-block { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
+.console-avatar-preview { width: 5rem; height: 5rem; object-fit: cover; border-radius: 0.5rem; border: 1px solid var(--border); background: var(--panel-bg); }
+.console-header-preview { width: 100%; max-width: 22rem; aspect-ratio: 3 / 1; object-fit: cover; border-radius: 0.5rem; border: 1px solid var(--border); background: var(--panel-bg); }
+.console-avatar-preview[hidden], .console-header-preview[hidden] { display: none; }
+.console-profile-fields-list { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
+.console-profile-field-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) auto; gap: 0.5rem; align-items: end; min-width: 0; }
+@container cmain (max-width: 35rem) {
+  .console-profile-field-row { grid-template-columns: minmax(0, 1fr); }
+}

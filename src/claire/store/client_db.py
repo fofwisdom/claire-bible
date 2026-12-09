@@ -47,7 +47,7 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 CLIENT_DB_FILENAME = "client.db"
-CLIENT_SCHEMA_VERSION = 14
+CLIENT_SCHEMA_VERSION = 17
 CLIENT_SCHEMA_LINEAGE = "claire-client"
 # FEDERATION_REMOTE_READING_DESIGN.md Section 5.2: the kinds of the client outbox. The publish kinds (create, update, delete, update_actor, delete_actor) stay in the publish outbox of claire.db.
 CLIENT_OUTBOX_KINDS: tuple[str, ...] = (
@@ -55,6 +55,7 @@ CLIENT_OUTBOX_KINDS: tuple[str, ...] = (
     "note", "update_note", "auto_reply", "delete_note",
     "like", "undo_like", "announce", "undo_announce",
     "quote_request", "quote_authorize", "quote_reject", "quote_revoke",
+    "block", "unblock", "flag",
 )
 # FEDERATION_REMOTE_READING_DESIGN.md Section 5.4 rules 5 and 6: the states of a quote and the quote policies of an own object.
 QUOTE_STATES: tuple[str, ...] = ("pending", "approved", "refused", "revoked")
@@ -124,6 +125,9 @@ def init_client_db(conn: sqlite3.Connection) -> None:
     _migrate_v12(conn)
     _migrate_v13(conn)
     _migrate_v14(conn)
+    _migrate_v15(conn)
+    _migrate_v16(conn)
+    _migrate_v17(conn)
     conn.execute("INSERT INTO client_meta (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(CLIENT_SCHEMA_VERSION),))
     conn.execute("INSERT INTO client_meta (key, value) VALUES ('schema_lineage', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (CLIENT_SCHEMA_LINEAGE,))
     conn.commit()
@@ -242,7 +246,8 @@ def _migrate_v1(conn: sqlite3.Connection) -> None:
             lease_until REAL,
             error_code TEXT,
             created_at REAL NOT NULL,
-            handed_off_at REAL
+            handed_off_at REAL,
+            payload_json TEXT
         )
         """
     )
@@ -404,6 +409,98 @@ def _migrate_v6(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_quote_authorizations_account ON federation_quote_authorizations(account_id, state, id)")
 
 
+def _migrate_v15(conn: sqlite3.Connection) -> None:
+    """v15 (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md FNU2a): add ``quote_authorized`` to ``federation_timeline_items``. Idempotent."""
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='federation_timeline_items'").fetchone() is None:
+        return
+    cols = {str(row[1]) for row in conn.execute("PRAGMA table_info(federation_timeline_items)")}
+    if "quote_authorized" not in cols:
+        conn.execute("ALTER TABLE federation_timeline_items ADD COLUMN quote_authorized INTEGER CHECK (quote_authorized IS NULL OR quote_authorized IN (0, 1))")
+
+
+def _migrate_v16(conn: sqlite3.Connection) -> None:
+    """v16 (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md FNU2b): add ``federation_account_blocks`` and extend ``federation_client_outbox`` with ``block``, ``unblock``, ``flag``, and ``payload_json``. Idempotent."""
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='federation_client_outbox'").fetchone()
+    if row is not None:
+        outbox_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(federation_client_outbox)")}
+        if "'flag'" not in str(row[0]) or "payload_json" not in outbox_cols:
+            kinds = ", ".join(f"'{k}'" for k in CLIENT_OUTBOX_KINDS)
+            payload_select = "payload_json" if "payload_json" in outbox_cols else "NULL"
+            conn.execute("DROP TABLE IF EXISTS federation_client_outbox_v16_new")
+            conn.execute(
+                f"""
+                CREATE TABLE federation_client_outbox_v16_new (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    account_id INTEGER NOT NULL,
+                    kind TEXT NOT NULL CHECK (kind IN ({kinds})),
+                    target_iri TEXT,
+                    ref_id INTEGER,
+                    status TEXT NOT NULL CHECK (status IN ('pending', 'handed_off', 'rejected')),
+                    lease_until REAL,
+                    error_code TEXT,
+                    created_at REAL NOT NULL,
+                    handed_off_at REAL,
+                    payload_json TEXT
+                )
+                """
+            )
+            base_cols = "id, account_id, kind, target_iri, ref_id, status, lease_until, error_code, created_at, handed_off_at"
+            conn.execute(f"INSERT INTO federation_client_outbox_v16_new ({base_cols}, payload_json) SELECT {base_cols}, {payload_select} FROM federation_client_outbox")
+            conn.execute("DROP TABLE federation_client_outbox")
+            conn.execute("ALTER TABLE federation_client_outbox_v16_new RENAME TO federation_client_outbox")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_client_outbox_ready ON federation_client_outbox(status, id)")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS federation_account_blocks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            account_id INTEGER NOT NULL,
+            request TEXT NOT NULL,
+            actor_iri TEXT,
+            display_name TEXT,
+            created_at REAL NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_federation_account_blocks_actor ON federation_account_blocks(account_id, actor_iri) WHERE actor_iri IS NOT NULL")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_account_blocks_request ON federation_account_blocks(account_id, request)")
+
+
+def _migrate_v17(conn: sqlite3.Connection) -> None:
+    """v17 (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md FNU2c-1): add federation_media_uploads and federation_notes.attachments_json. Idempotent."""
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='federation_notes'").fetchone() is not None:
+        note_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(federation_notes)")}
+        if "attachments_json" not in note_cols:
+            conn.execute("ALTER TABLE federation_notes ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS federation_media_uploads (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            public_id TEXT NOT NULL UNIQUE,
+            account_id INTEGER NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('image', 'video', 'audio')),
+            status TEXT NOT NULL CHECK (status IN ('queued', 'processing', 'ready', 'failed')),
+            store_key TEXT,
+            poster_key TEXT,
+            media_type TEXT,
+            byte_size INTEGER,
+            width INTEGER,
+            height INTEGER,
+            duration_seconds REAL,
+            blurhash TEXT,
+            alt_text TEXT NOT NULL DEFAULT '',
+            focal_x REAL,
+            focal_y REAL,
+            note_public_id INTEGER,
+            error_code TEXT,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_media_uploads_account ON federation_media_uploads(account_id, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_media_uploads_note ON federation_media_uploads(note_public_id)")
+
+
 def _migrate_v14(conn: sqlite3.Connection) -> None:
     """v14 (USER_HOME_THREADS_DESIGN.md Section 3.1): add ``ancestor`` to ``federation_opinions.kind``. Idempotent."""
     row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='federation_opinions'").fetchone()
@@ -545,11 +642,13 @@ def purge_account(conn: sqlite3.Connection, account_id: int) -> None:
     conn.execute("DELETE FROM feed_items WHERE account_id=?", (account_id,))
     conn.execute("DELETE FROM feed_subscriptions WHERE account_id=?", (account_id,))
     conn.execute("DELETE FROM federation_following WHERE account_id=?", (account_id,))
+    conn.execute("DELETE FROM federation_account_blocks WHERE account_id=?", (account_id,))
     conn.execute("DELETE FROM federation_timeline_items WHERE account_id=?", (account_id,))
     conn.execute("DELETE FROM federation_client_outbox WHERE account_id=?", (account_id,))
     conn.execute("DELETE FROM federation_object_reactions WHERE account_id=?", (account_id,))
     conn.execute("DELETE FROM federation_auto_replies WHERE account_id=?", (account_id,))
     conn.execute("DELETE FROM federation_notes WHERE account_id=?", (account_id,))
+    conn.execute("DELETE FROM federation_media_uploads WHERE account_id=?", (account_id,))
     conn.execute("DELETE FROM federation_quote_authorizations WHERE account_id=?", (account_id,))
     conn.execute("DELETE FROM federation_fills WHERE account_id=?", (account_id,))
     conn.execute("DELETE FROM push_queue WHERE notification_id IN (SELECT id FROM notifications WHERE account_id=?) OR subscription_id IN (SELECT id FROM push_subscriptions WHERE account_id=?)", (account_id, account_id))
@@ -564,12 +663,23 @@ def purge_account_of_claire_db(claire_conn: sqlite3.Connection, account_id: int)
     if main is None or not client_db_path(main).exists():
         return False
     conn = connect_client_db(client_db_path(main))
+    store_keys: list[str] = []
     try:
         # Each note of the account gets a tombstone in claire.db, as each published document does (unit FP4-9): the object path gives 410 after the purge. The caller commits claire.db.
         for public_id, deleted_at in conn.execute("SELECT public_id, deleted_at FROM federation_notes WHERE account_id=?", (account_id,)).fetchall():
             claire_conn.execute("INSERT INTO federation_tombstones (public_id, kind, gone_at) VALUES (?, 'object', ?) ON CONFLICT(public_id) DO NOTHING", (int(public_id), float(deleted_at) if deleted_at is not None else time.time()))
+        for sk, pk in conn.execute("SELECT store_key, poster_key FROM federation_media_uploads WHERE account_id=?", (account_id,)).fetchall():
+            if sk:
+                store_keys.append(str(sk))
+            if pk:
+                store_keys.append(str(pk))
         purge_account(conn, account_id)
         conn.commit()
     finally:
         conn.close()
+    media_root = (main.parent / "media").resolve()
+    for key in store_keys:
+        target = (media_root / key.lstrip("/")).resolve()
+        if target.is_relative_to(media_root) and target.is_file():
+            target.unlink(missing_ok=True)
     return True

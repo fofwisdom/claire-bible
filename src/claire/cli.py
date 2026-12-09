@@ -5269,6 +5269,7 @@ def cmd_migrate(_args) -> int:
     try:
         ensure_service_key(service_key_path(s.data_dir))
         ensure_service_key(bot_service_key_path(s.data_dir))
+        (s.data_dir / "media_staging").mkdir(parents=True, exist_ok=True)
     except (OSError, ServiceKeyError) as e:
         print(f"migrate: internal service key error: {e}", file=sys.stderr)
         return 1

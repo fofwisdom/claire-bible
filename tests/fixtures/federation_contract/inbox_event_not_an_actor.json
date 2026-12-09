@@ -13,7 +13,10 @@
         "shared_inbox": "https://remote.example/inbox"
       },
       "object_iri": "https://claire.example.com/ap/actors/316412345678901234",
-      "verified_by": "http-signature"
+      "target_iri": null,
+      "verified_by": "http-signature",
+      "object_iris": [],
+      "report_content": null
     }
   },
   "status": 200,

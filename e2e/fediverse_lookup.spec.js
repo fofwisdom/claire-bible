@@ -1,7 +1,7 @@
 // Fediverse lookup of the command palette (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md unit FNU1a, FEDERATION.md Section 30) and the call of the palette with Ctrl+K.
 // This file answers the federation routes itself, so that the test needs no sidecar and no remote server. The answers have the shapes of the handlers (`federation_lookup.py`); tests/test_federation_lookup.py covers the real route.
 const { test, expect } = require('@playwright/test');
-const { authenticateOwner, watchErrors, expectNoRawKeys } = require('./support/console_pages');
+const { authenticateOwner, authenticateWithCookie, watchErrors, expectNoRawKeys } = require('./support/console_pages');
 
 const NOW = Math.floor(Date.now() / 1000);
 const DAN = { iri: 'https://remote.example/users/dan', name: 'Dan <script>window.__pwned = 1</script>', handle: '@dan@remote.example' };
@@ -20,6 +20,7 @@ async function answerFederation(page, calls) {
     const target = route.request().postDataJSON().target;
     calls.lookup.push(target);
     if (target === '@dan@remote.example' || target === DAN.iri) return route.fulfill(json(ACTOR_ANSWER));
+    if (target === '@blocked@remote.example') return route.fulfill(json({ error: 'blocked_actor' }, 403));
     if (target === POST.url) return route.fulfill(json(POST_ANSWER));
     return route.fulfill(json({ error: 'not_found' }, 404));
   });
@@ -138,5 +139,138 @@ test.describe('Fediverse lookup of the command palette (FNU1a)', () => {
     expect(calls.lookup.filter(target => target === POST.url).length).toBeGreaterThan(0);
     // With service workers blocked, the test runner puts its own script into each frame. In the sandbox frame of the reader that script fails; it is not a script of the page or of the post.
     expect(errors.filter(text => !text.includes('sandboxed'))).toEqual([]);
+  });
+
+  test('blocked_actor lookup refusal shows clearly in palette and /syndication, and profile supports Block/Unblock and Report', async ({ page }) => {
+    const errors = watchErrors(page);
+    const calls = { lookup: [], follow: [], block: [], unblock: [], report: [] };
+    const blocks = [];
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await answerFederation(page, calls);
+    await page.route('**/api/account/federation/blocks**', route => {
+      const req = route.request();
+      const url = new URL(req.url());
+      if (req.method() === 'GET') return route.fulfill(json({ total: blocks.length, items: blocks, next_max_id: null }));
+      if (req.method() === 'POST') {
+        const body = req.postDataJSON();
+        calls.block.push(body);
+        const item = { id: '12', request: body.target, actor_iri: DAN.iri, display_name: 'Dan', created_at: NOW };
+        blocks.push(item);
+        return route.fulfill(json({ block: item, created: true }, 202));
+      }
+      if (req.method() === 'DELETE') {
+        const id = url.pathname.split('/').pop();
+        calls.unblock.push(id);
+        const idx = blocks.findIndex(b => b.id === id);
+        if (idx >= 0) blocks.splice(idx, 1);
+        return route.fulfill(json({ removed: true }));
+      }
+      return route.fallback();
+    });
+    await page.route('**/api/federation/reports', route => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      const body = route.request().postDataJSON();
+      calls.report.push(body);
+      return route.fulfill(json({ report: { id: 'rep-1', target: body.target, object_iris: body.object_iris || [], status: 'queued' } }, 202));
+    });
+    await authenticateOwner(page, 'fedlookup1');
+
+    // Palette lookup of a blocked actor shows blocked_actor error message.
+    await page.keyboard.press('Control+k');
+    await page.locator('#cmdpalette-input').fill('@blocked@remote.example');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#cmdpalette-opt-0')).toContainText('내가 차단한 액터입니다.');
+    await expectNoRawKeys(page, '#cmdpalette');
+    await page.keyboard.press('Escape');
+
+    // Direct lookup via URL on /syndication shows blocked_actor notice cleanly.
+    await page.goto('/syndication?stage=collect&lookup=' + encodeURIComponent('@blocked@remote.example'), { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('#client-notice')).toBeVisible();
+    await expect(page.locator('#client-notice')).toContainText('내가 차단한 액터입니다.');
+
+    // Open Dan's lookup profile, block then unblock Dan, and submit a Flag report.
+    await page.keyboard.press('Control+k');
+    await page.locator('#cmdpalette-input').fill('@dan@remote.example');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#cmdpalette-opt-0 .cmd-palette-label')).toHaveText(DAN.name);
+    await page.keyboard.press('Enter');
+    const profile = page.locator('#client-profile');
+    await expect(profile).toBeVisible();
+
+    await profile.locator('[data-profile-block]').click();
+    await expect.poll(() => calls.block).toEqual([{ target: DAN.iri }]);
+    await expect(profile.locator('[data-profile-blocked-badge]')).toBeVisible();
+    await expect(profile.locator('[data-profile-unblock="12"]')).toBeVisible();
+
+    await profile.locator('[data-profile-unblock="12"]').click();
+    await expect.poll(() => calls.unblock).toEqual(['12']);
+    await expect(profile.locator('[data-profile-block]')).toBeVisible();
+
+    await profile.locator('[data-report-target]').click();
+    const dlg = page.locator('#modal-federation-report');
+    await expect(dlg).toHaveAttribute('open', '');
+    await dlg.locator('#report-dialog-content').fill('Abusive profile');
+    await dlg.locator('#btn-report-submit').click();
+    await expect(dlg).not.toHaveAttribute('open', '');
+    expect(calls.report).toEqual([{ target: DAN.iri, object_iris: [], content: 'Abusive profile' }]);
+
+    await expectNoRawKeys(page, '#panel-client');
+    expect(errors).toEqual([]);
+  });
+
+  test('lookup profile renders icon avatar, image banner, PropertyValue fields safely, and indexable=false badge', async ({ page }) => {
+    const errors = watchErrors(page);
+    const eve = { iri: 'https://remote.example/users/eve', name: 'Eve', handle: '@eve@remote.example' };
+    const tinyPngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+    await page.route('https://remote.example/media/**', route => route.fulfill({ status: 200, contentType: 'image/png', body: tinyPngBytes }));
+    const eveAnswer = {
+      kind: 'actor',
+      actor: {
+        iri: eve.iri,
+        type: 'Person',
+        name: eve.name,
+        handle: eve.handle,
+        url: 'https://remote.example/@eve',
+        summary: 'Archivist',
+        icon: 'https://remote.example/media/avatar.png',
+        image: 'https://remote.example/media/banner.png',
+        fields: [
+          { name: 'Website', value: 'eve.example', url: 'https://eve.example/home' },
+          { name: 'Matrix', value: '@eve:matrix.org', url: null },
+          { name: 'Evil <img src=x onerror="window.__pwned=1">', value: 'Click <script>window.__pwned=1</script>', url: 'javascript:alert(1)' },
+        ],
+        indexable: false,
+        locked: false,
+        followers: 10,
+        following: 2,
+        posts: 3,
+      },
+      self: false,
+      following: null,
+    };
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await page.route('**/api/federation/lookup', route => route.fulfill(json(eveAnswer)));
+    await page.route('**/api/federation/timeline?**', route => route.fulfill(json({ items: [], next_max_id: null, counts: COUNTS })));
+    await page.route('**/api/federation/follows', route => route.fulfill(json({ items: [] })));
+    await page.route('**/api/account/federation/blocks**', route => route.fulfill(json({ total: 0, items: [], next_max_id: null })));
+    await page.route('**/api/federation/quotes**', route => route.fulfill(json({ requests: [], authorizations: [], pending: 0 })));
+    await authenticateWithCookie(page, 'e2e-owner-token-0123456789abcdef', '/');
+    await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
+
+    await page.goto('/syndication?stage=collect&lookup=' + encodeURIComponent('@eve@remote.example'), { waitUntil: 'domcontentloaded' });
+    const profile = page.locator('#client-profile');
+    await expect(profile).toBeVisible();
+    await expect(profile.locator('.synd-profile-banner img')).toHaveAttribute('src', 'https://remote.example/media/banner.png');
+    await expect(profile.locator('.synd-profile-avatar')).toHaveAttribute('src', 'https://remote.example/media/avatar.png');
+    await expect(profile.locator('[data-profile-noindex]')).toBeVisible();
+    const fieldsDl = profile.locator('.synd-profile-fields');
+    await expect(fieldsDl).toBeVisible();
+    await expect(fieldsDl.locator('a.tt-ext-link')).toHaveCount(1);
+    await expect(fieldsDl.locator('a.tt-ext-link')).toHaveAttribute('href', 'https://eve.example/home');
+    await expect(fieldsDl).toContainText('@eve:matrix.org');
+    await expect(fieldsDl).toContainText('Evil <img src=x onerror="window.__pwned=1">');
+    expect(await page.evaluate(() => window.__pwned || 0)).toBe(0);
+    await expectNoRawKeys(page, '#panel-client');
+    expect(errors).toEqual([]);
   });
 });
