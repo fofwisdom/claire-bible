@@ -1599,6 +1599,25 @@ async def test_docs_security_headers_and_csp(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_csp_form_action_adds_the_source_of_the_handler(tmp_path):
+    """A handler adds one form-action source to the CSP of its own answer (the OAuth consent page with a loopback redirect target). Other answers keep the base directive."""
+
+    async def _consent(request: Request) -> JSONResponse:
+        request.scope.setdefault("state", {})[security.FORM_ACTION_SOURCE_STATE_KEY] = "http://localhost:54321"
+        return JSONResponse({"ok": True})
+
+    inner = Starlette(routes=[Route("/reference", _consent, methods=["GET"]), Route("/health", _endpoint, methods=["GET"])])
+    app = security.wrap_web_app(inner, _settings(tmp_path))
+
+    consent_csp = (await _call(app, "/reference")).header("content-security-policy")
+    assert "form-action 'self' https: http://localhost:54321; " in consent_csp
+
+    other_csp = (await _call(app, "/health")).header("content-security-policy")
+    assert "form-action 'self' https:; " in other_csp
+
+
+
+@pytest.mark.asyncio
 async def test_share_endpoint_allows_anonymous_and_readonly_in_public_mode(tmp_path):
     """공개 모드(anonymous_readonly=True)에서 누구나 POST /share 호출 가능."""
     app = security.wrap_web_app(

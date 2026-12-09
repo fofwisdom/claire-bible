@@ -421,6 +421,47 @@ async def _resolve_oauth_client(
     )
 
 
+def _permit_consent_form_redirect(request: Request, redirect_uri: str) -> None:
+    """Let the consent form of this answer go to an ``http`` loopback redirect_uri (CSP ``form-action``, see ``oauth_cimd.loopback_form_action_source``)."""
+    source = oauth_cimd.loopback_form_action_source(redirect_uri)
+    if source is not None:
+        request.scope.setdefault("state", {})[security.FORM_ACTION_SOURCE_STATE_KEY] = source
+
+
+def _redirect_origin_for_log(redirect_uri: str) -> str:
+    """Return scheme, host, and port of a redirect_uri for a log line, without path and query."""
+    try:
+        parsed = urlsplit(redirect_uri)
+    except ValueError:
+        return "-"
+    return f"{parsed.scheme}://{parsed.netloc}"[:200] if parsed.scheme and parsed.netloc else "-"
+
+
+def _log_oauth_refusal(request: Request, response: Response, params: Any) -> None:
+    """Write the OAuth error code and description of a refused request to the log. The access log has the status only, so a support bundle could not show the cause."""
+    if response.status_code < 400 or not isinstance(response, JSONResponse):
+        return
+    try:
+        payload = json.loads(bytes(response.body).decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return
+    if not isinstance(payload, dict) or not payload.get("error"):
+        return
+    # The device flow gives these two answers to each poll before the user decides (RFC 8628 Section 3.5).
+    if payload["error"] in ("authorization_pending", "slow_down"):
+        return
+    log.info(
+        "oauth refusal method=%s path=%s status=%d error=%s description=%r client_id=%r redirect_origin=%s",
+        request.method,
+        request.url.path,
+        response.status_code,
+        payload["error"],
+        str(payload.get("error_description") or "")[:200],
+        str(params.get("client_id") or "")[:200],
+        _redirect_origin_for_log(str(params.get("redirect_uri") or "")),
+    )
+
+
 def _verify_client_secret(resolved: _ResolvedClient, req_secret: str | None) -> bool:
     """Verify confidential DCR client secret or ensure public/CIMD clients present no secret."""
     if resolved.client_secret_hash is not None:
@@ -823,6 +864,13 @@ async def handle_register(request: Request) -> Response:
 
 async def handle_authorize(request: Request) -> Response:
     """GET / HEAD / POST /oauth/authorize (OAuth 2.1 with S256 PKCE, CIMD, RFC 8707, and RFC 9207)."""
+    response = await _handle_authorize(request)
+    if response.status_code >= 400:
+        _log_oauth_refusal(request, response, request.query_params if request.method in ("GET", "HEAD") else await request.form())
+    return response
+
+
+async def _handle_authorize(request: Request) -> Response:
     config: WebRuntimeConfig = request.app.state.runtime_config
     no_store_headers = {"Referrer-Policy": "same-origin", "Cache-Control": "no-store"}
     allow_http = bool(getattr(request.app.state, "allow_http_cimd_for_tests", False))
@@ -902,6 +950,7 @@ async def handle_authorize(request: Request) -> Response:
                 return resp
 
             account_label = authed_acc.username or authed_acc.display_name or f"account:{authed_acc.id}"
+            _permit_consent_form_redirect(request, redirect_uri)
             html = _render_authorize_page(
                 client_name=client_name,
                 client_id=client_id,
@@ -1051,6 +1100,14 @@ async def handle_authorize(request: Request) -> Response:
 
 async def handle_token(request: Request) -> Response:
     """POST /oauth/token (OAuth 2.1 authorization_code, refresh_token, and RFC 8628 device_code)."""
+    response = await _handle_token(request)
+    if response.status_code >= 400:
+        params, _resources = await _parse_request_params(request)
+        _log_oauth_refusal(request, response, params)
+    return response
+
+
+async def _handle_token(request: Request) -> Response:
     config: WebRuntimeConfig = request.app.state.runtime_config
     origin = config.public_origin.rstrip("/")
     no_store = {"Cache-Control": "no-store", "Pragma": "no-cache"}

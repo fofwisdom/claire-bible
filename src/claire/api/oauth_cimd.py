@@ -38,6 +38,7 @@ CIMD_RATE_LIMIT_MAX_FETCHES = 20
 
 FORBIDDEN_SYMMETRIC_AUTH_METHODS = frozenset({"client_secret_basic", "client_secret_post", "client_secret_jwt"})
 DANGEROUS_REDIRECT_SCHEMES = frozenset({"javascript", "data", "vbscript", "file", "blob", "about", "filesystem"})
+LOOPBACK_REDIRECT_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 FORBIDDEN_CIMD_HOSTS = frozenset({"localhost", "localhost.localdomain"})
 FORBIDDEN_CIMD_SUFFIXES = (".localhost", ".local", ".internal")
 
@@ -189,12 +190,15 @@ def _is_safe_redirect_uri(uri: str) -> bool:
     if scheme == "https":
         return True
     if scheme == "http":
-        return host in ("127.0.0.1", "::1", "localhost")
+        return host in LOOPBACK_REDIRECT_HOSTS
     return False
 
 
 def _redirect_uri_matches(registered_uri: str, requested_uri: str) -> bool:
-    """Check exact redirect_uri match or RFC 8252 Section 7.3 dynamic loopback IP port match."""
+    """Check exact redirect_uri match or a loopback match with a free port (RFC 8252 Section 7.3).
+
+    The port rule also applies to the host name ``localhost``: native clients (Claude Code, Claude Desktop) register ``http://localhost/callback`` and listen on a free port. The registered host and the requested host must be the same loopback host.
+    """
     if not _is_safe_redirect_uri(requested_uri):
         return False
     if registered_uri == requested_uri:
@@ -210,11 +214,28 @@ def _redirect_uri_matches(registered_uri: str, requested_uri: str) -> bool:
         return False
     reg_host = (reg.hostname or "").lower()
     req_host = (req.hostname or "").lower()
-    if reg_host != req_host or reg_host not in ("127.0.0.1", "::1"):
+    if reg_host != req_host or reg_host not in LOOPBACK_REDIRECT_HOSTS:
         return False
     if reg.path != req.path or reg.query != req.query:
         return False
     return (reg_port is not None or req_port is not None) and (1 <= (req_port or 80) <= 65535)
+
+
+def loopback_form_action_source(redirect_uri: str) -> str | None:
+    """Return the CSP ``form-action`` source that lets the consent form go to an ``http`` loopback redirect_uri, or None for other URIs.
+
+    A browser applies ``form-action`` to each redirect after a form submission. The base policy permits ``'self'`` and ``https:``, so an ``http`` loopback target needs its own source. CSP has no host source for an IPv6 literal, so ``::1`` gets the scheme source ``http:``.
+    """
+    if not _is_safe_redirect_uri(redirect_uri):
+        return None
+    parsed = urlsplit(redirect_uri)
+    if parsed.scheme.lower() != "http":
+        return None
+    host = (parsed.hostname or "").lower()
+    if host == "::1":
+        return "http:"
+    port_part = f":{parsed.port}" if parsed.port is not None else ""
+    return f"http://{host}{port_part}"
 
 
 def verify_cimd_redirect_uri(metadata: CimdClientMetadata, redirect_uri: str) -> bool:

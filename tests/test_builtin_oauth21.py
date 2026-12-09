@@ -754,6 +754,45 @@ def test_cimd_end_to_end_with_loopback_port_and_grant_revocation(oauth_env: dict
     assert rev_resp.json() == {}
 
 
+def test_claude_code_cimd_localhost_free_port_gives_a_token_and_a_refusal_is_logged(oauth_env: dict[str, Any], caplog: pytest.LogCaptureFixture) -> None:
+    """Claude Code and Claude Desktop register loopback redirect URIs without a port and send ``http://localhost:<free port>/callback``."""
+    client: TestClient = oauth_env["client"]
+    cimd_id = "https://claude.ai/oauth/claude-code-client-metadata"
+    redirect_uri = "http://localhost:54321/callback"
+
+    async def _fetcher(url: str):
+        body = {"client_id": url, "client_name": "Claude Code", "client_uri": "https://claude.ai", "redirect_uris": ["http://localhost/callback", "http://127.0.0.1/callback"], "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"], "token_endpoint_auth_method": "none"}
+        return 200, {"content-type": "application/json"}, json.dumps(body).encode("utf-8")
+
+    oauth_env["app"].state.cimd_fetcher = _fetcher
+    verifier, challenge = _pkce_pair()
+    params = {"response_type": "code", "client_id": cimd_id, "redirect_uri": redirect_uri, "code_challenge": challenge, "code_challenge_method": "S256", "scope": "readonly write", "resource": f"{PUBLIC_ORIGIN}/mcp"}
+
+    consent = client.get("/oauth/authorize", params=params, headers=oauth_env["cookie_hdr"])
+    assert consent.status_code == 200
+    assert "Claude Code" in consent.text
+
+    approved = client.post("/oauth/authorize", data={"action": "approve", **params}, headers=oauth_env["same_origin"], follow_redirects=False)
+    assert approved.status_code == 302
+    location = urlsplit(approved.headers["location"])
+    assert f"{location.scheme}://{location.netloc}{location.path}" == redirect_uri
+    code = parse_qs(location.query)["code"][0]
+
+    tok = client.post("/oauth/token", data={"grant_type": "authorization_code", "code": code, "client_id": cimd_id, "redirect_uri": redirect_uri, "code_verifier": verifier, "resource": f"{PUBLIC_ORIGIN}/mcp"})
+    assert tok.status_code == 200
+    assert tok.json()["access_token"]
+
+    # A refused request leaves the OAuth error in the log, without the code challenge or the state.
+    with caplog.at_level("INFO", logger="claire.api.oauth"):
+        refused = client.get("/oauth/authorize", params={**params, "redirect_uri": "http://localhost:54321/other", "state": "secret-state"}, headers=oauth_env["cookie_hdr"])
+    assert refused.status_code == 400
+    lines = [rec.getMessage() for rec in caplog.records if rec.name == "claire.api.oauth" and rec.getMessage().startswith("oauth refusal")]
+    assert len(lines) == 1
+    assert "path=/oauth/authorize status=400 error=invalid_request description='redirect_uri mismatch'" in lines[0]
+    assert f"client_id='{cimd_id}' redirect_origin=http://localhost:54321" in lines[0]
+    assert "secret-state" not in lines[0] and challenge not in lines[0]
+
+
 def test_rfc8628_device_flow_end_to_end(oauth_env: dict[str, Any]) -> None:
     client: TestClient = oauth_env["client"]
     reg = client.post("/oauth/register", json={"client_name": "Headless CLI", "redirect_uris": ["http://127.0.0.1:8080/cb"]})

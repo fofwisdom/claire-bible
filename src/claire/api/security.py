@@ -98,6 +98,9 @@ log = logging.getLogger("claire.api.access")
 MAX_REQUEST_BODY = 1024 * 1024
 _AUTH_SCOPE_KEY = "claire_auth_scope"
 _REQUEST_ID_KEY = "claire_request_id"
+# A handler puts one more CSP ``form-action`` source here for its own answer (the OAuth consent page: the ``http`` loopback redirect target of a native client).
+FORM_ACTION_SOURCE_STATE_KEY = "claire_form_action_source"
+_FORM_ACTION_DIRECTIVE = b"form-action 'self' https:"
 _ORIGIN_KIND_KEY = "claire_origin_kind"
 # 쿠키 채널에서 동일 origin(``Origin``이 공개 origin)을 요구하는 메서드. 쿠키는 브라우저가 자동으로 싣기 때문이다.
 _STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
@@ -146,7 +149,7 @@ def _build_content_security_policy(
         "worker-src 'self' blob:; "
         "object-src 'none'; "
         "base-uri 'none'; "
-        "form-action 'self' https:; "
+        f"{_FORM_ACTION_DIRECTIVE.decode('ascii')}; "
         f"{frame_src_part}"
         "frame-ancestors 'none'"
     )
@@ -2667,6 +2670,9 @@ class SafeAccessLogMiddleware:
                 csp_val = self._default_csp_header_value if (300 <= status < 400 and state.get(NAMESPACE_STATE_KEY) is None) else self._csp_for(state)
                 if is_presentation_route:
                     csp_val = csp_val.replace(b"frame-ancestors 'none'", b"frame-ancestors 'self'")
+                form_action_source = state.get(FORM_ACTION_SOURCE_STATE_KEY)
+                if form_action_source:
+                    csp_val = csp_val.replace(_FORM_ACTION_DIRECTIVE, _FORM_ACTION_DIRECTIVE + b" " + str(form_action_source).encode("ascii"))
                 add_header(
                     b"content-security-policy",
                     csp_val,

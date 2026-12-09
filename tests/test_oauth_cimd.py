@@ -236,3 +236,55 @@ async def test_cimd_caching_negative_cache_and_rate_limit() -> None:
     with pytest.raises(oauth_cimd.CimdError) as rate_exc:
         await oauth_cimd.fetch_cimd_metadata("https://app999.example/meta.json", client_ip="198.51.100.5", fetcher=_ok_fetcher)
     assert rate_exc.value.status_code == 429
+
+
+# The redirect_uris of https://claude.ai/oauth/claude-code-client-metadata (Claude Code and Claude Desktop). The client listens on a free port of the same host.
+_CLAUDE_CODE_REDIRECT_URIS = ("http://localhost/callback", "http://127.0.0.1/callback")
+
+
+@pytest.mark.parametrize(
+    ("requested", "expected"),
+    [
+        ("http://localhost:54321/callback", True),
+        ("http://127.0.0.1:54321/callback", True),
+        ("http://localhost/callback", True),
+        ("http://localhost:54321/other", False),
+        ("http://localhost:54321/callback?x=1", False),
+        ("https://localhost:54321/callback", False),
+        ("http://localhost.evil.example:54321/callback", False),
+        ("http://[::1]:54321/callback", False),
+    ],
+)
+def test_loopback_redirect_uri_with_a_free_port_matches_the_registered_host(requested: str, expected: bool) -> None:
+    meta = oauth_cimd.CimdClientMetadata(client_id="https://claude.ai/oauth/claude-code-client-metadata", client_name="Claude Code", redirect_uris=_CLAUDE_CODE_REDIRECT_URIS, token_endpoint_auth_method="none", origin="https://claude.ai")
+    assert oauth_cimd.verify_cimd_redirect_uri(meta, requested) is expected
+
+
+def test_loopback_host_of_the_request_must_be_the_registered_host() -> None:
+    assert oauth_cimd._redirect_uri_matches("http://localhost/callback", "http://127.0.0.1:54321/callback") is False
+    assert oauth_cimd._redirect_uri_matches("http://127.0.0.1/callback", "http://localhost:54321/callback") is False
+
+
+@pytest.mark.parametrize(
+    ("redirect_uri", "expected"),
+    [
+        ("http://localhost:54321/callback", "http://localhost:54321"),
+        ("http://127.0.0.1:54321/callback", "http://127.0.0.1:54321"),
+        ("http://localhost/callback", "http://localhost"),
+        ("http://[::1]:54321/callback", "http:"),
+        ("https://claude.ai/api/mcp/auth_callback", None),
+        ("http://evil.example/callback", None),
+        ("javascript:alert(1)", None),
+    ],
+)
+def test_loopback_form_action_source(redirect_uri: str, expected: str | None) -> None:
+    assert oauth_cimd.loopback_form_action_source(redirect_uri) == expected
+
+
+def test_claude_connector_metadata_document_is_valid() -> None:
+    """The document of https://claude.ai/oauth/mcp-oauth-client-metadata (Claude connectors): an https callback and one more grant type that this server does not offer."""
+    client_id = "https://claude.ai/oauth/mcp-oauth-client-metadata"
+    body = {"client_id": client_id, "client_name": "Claude", "client_uri": "https://claude.ai", "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"], "grant_types": ["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:jwt-bearer"], "response_types": ["code"], "token_endpoint_auth_method": "none"}
+    meta = oauth_cimd._validate_cimd_response(client_id, 200, {"content-type": "application/json"}, json.dumps(body).encode("utf-8"))
+    assert oauth_cimd.verify_cimd_redirect_uri(meta, "https://claude.ai/api/mcp/auth_callback") is True
+    assert oauth_cimd.loopback_form_action_source("https://claude.ai/api/mcp/auth_callback") is None
