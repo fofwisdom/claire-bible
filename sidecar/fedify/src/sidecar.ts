@@ -26,11 +26,14 @@
 // - Federation of shared knowledge (KNOWLEDGE_FEDERATION_DESIGN.md, units KF1 and KF2, knowledge.ts): an inbound activity whose @context has the Claire context goes to Claire as a knowledge activity, with its JSON as it came; it is not an inbox event and not a timeline event. Such an activity does not go through the inbox listener of Fedify: Fedify reads an activity into its own vocabulary, which has no Grant and no Revoke, and it does not keep the JSON of each type as it came. The sidecar verifies the HTTP signature of the request and gives Claire the body and the actor of the key; Claire keeps the activity in its inbox journal and makes each other check. The collections /ap/kb and /ap/themes answer a signed GET: the sidecar verifies the signature, and Claire decides and gives the document. A job reads the known servers and their /kb collections with the key of the server actor.
 // - A client task (contract 1.3, unit FP4-3) becomes Follow, Undo(Follow), or Reject(Follow). A Follow has the ID {actor}#follows/{following_id}; an Accept or a Reject of it is matched by that ID, and its object is never fetched (RT1). A follow of an actor on a blocked domain is not sent.
 
-import { type Context, type Federation, type FederationQueueOptions, generateCryptoKeyPair, type HttpMessageSignaturesSpec, type InboxContext, type InboxRequestReport, importJwk, type KvStore, type MessageQueue, signRequest, verifyRequest, verifyRequestDetailed } from "@fedify/fedify";
+import { type Context, type Federation, type FederationOptions, type FederationQueueOptions, generateCryptoKeyPair, type HttpMessageSignaturesSpec, type InboxContext, type InboxRequestReport, importJwk, type KvStore, type MessageQueue, signRequest, verifyRequest, verifyRequestDetailed } from "@fedify/fedify";
+import { createFederationDebugger } from "@fedify/debugger";
+import { FedifySpanExporter } from "@fedify/fedify/otel";
+import { AlwaysOnSampler, BasicTracerProvider, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { Accept, Activity, Add, type Actor, Announce, Application, Block, Create, CryptographicKey, Delete, Flag, Follow, getTypeId, isActor, LanguageString, Mention, Note, PUBLIC_COLLECTION, type Recipient, Reject, Remove, Tombstone, Undo, Update } from "@fedify/fedify/vocab";
 import { getUserAgent, preloadedContexts } from "@fedify/vocab-runtime";
 import "./claire_contexts.ts";
-import { type ActorRecord, type ClientTask, type HeartbeatLoops, type InboxDecision, type InboxEvent, InternalApiError, type KnowledgeActivityResult, type KnowledgeSelfCheck, type ProbeAnswer, type PublicSelfCheck, SERVER_ACTOR_ID, type ServerConfig, type InternalApi, type ObjectRecord, type OutboxTask, type ResolvedActor, type Traffic, type TimelineEvent, type TimelineNotice, type TimelineObject, verifyInternalRequest } from "./internal_api.ts";
+import { type ClientTask, type HeartbeatLoops, type InboxDecision, type InboxEvent, InternalApiError, type KnowledgeActivityResult, type KnowledgeSelfCheck, type ProbeAnswer, type PublicSelfCheck, SERVER_ACTOR_ID, type ServerConfig, type InternalApi, type OutboxTask, type ResolvedActor, type Traffic, type TimelineEvent, type TimelineNotice, type TimelineObject, verifyInternalRequest } from "./internal_api.ts";
 import { buildPerson, instant, PUBLIC_ID, SERVER_ACTOR_USERNAME } from "./actors.ts";
 import { buildArticle } from "./objects.ts";
 import { OUTBOX_PAGE_SIZE } from "./collections.ts";
@@ -92,11 +95,25 @@ const KNOWLEDGE_ENVELOPE_BYTES = 8192;
 export const GONE_BACKLOG_MAX = 500;
 const REMOVED_REQUEST_HEADERS = ["cookie", "authorization", "forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port"];
 
+const DEBUG_PATH_PREFIX = "/__debug__";
+
+// Checks CLAIRE_FEDIFY_DEBUG=1 safely so restricted production --allow-env flags never throw NotCapable.
+export function isFedifyDebugEnabled(override?: boolean): boolean {
+  if (override !== undefined) return override;
+  try {
+    if (Deno.permissions.querySync({ name: "env", variable: "CLAIRE_FEDIFY_DEBUG" }).state !== "granted") return false;
+    return Deno.env.get("CLAIRE_FEDIFY_DEBUG") === "1";
+  } catch {
+    return false;
+  }
+}
+
 export interface SidecarOptions {
   api: InternalApi;
   kv: KvStore;
   queue?: MessageQueue | FederationQueueOptions;
   serviceKey?: Uint8Array<ArrayBuffer> | null;
+  debug?: boolean;
   // Unix time in seconds.
   now?: () => number;
 }
@@ -244,9 +261,11 @@ export class Sidecar {
   readonly #kv: KvStore;
   readonly #queue: MessageQueue | FederationQueueOptions | undefined;
   readonly #serviceKey: Uint8Array<ArrayBuffer> | null;
+  readonly #debug: boolean;
   readonly #now: () => number;
   #config: { value: ServerConfig; expires: number } | null = null;
   #federation: { origin: string; handleHost: string; allowPrivate: boolean; version: string; value: Federation<void> } | null = null;
+  #tracerProvider: BasicTracerProvider | null = null;
   #queueAbort: AbortController | null = null;
   readonly #inboxBodies = new WeakMap<Request, Uint8Array>();
   readonly #inboundObjects = new Map<string, { rawObject: Record<string, unknown>; token: symbol }>();
@@ -282,12 +301,15 @@ export class Sidecar {
     this.#kv = options.kv;
     this.#queue = options.queue;
     this.#serviceKey = options.serviceKey ?? null;
+    this.#debug = isFedifyDebugEnabled(options.debug);
     this.#now = options.now ?? (() => Date.now() / 1000);
   }
 
   close(): void {
     this.#queueAbort?.abort();
     this.#queueAbort = null;
+    void this.#tracerProvider?.shutdown();
+    this.#tracerProvider = null;
   }
 
   async config(): Promise<ServerConfig> {
@@ -382,9 +404,10 @@ export class Sidecar {
     if (path === SELF_CHECK_PATH) return await this.#handleSelfCheck(request);
     if (path === "/internal/webfinger") return await this.#handleInternalWebFinger(request);
     if (path === "/internal/lookup") return await this.#handleInternalLookup(request);
-    if (!FEDERATION_PATHS.test(path)) return notFound();
-    const inbox = INBOX_PATHS.test(path);
-    if (inbox ? request.method !== "POST" : request.method !== "GET" && request.method !== "HEAD") {
+    const isDebugRequest = this.#debug && (path === DEBUG_PATH_PREFIX || path.startsWith(`${DEBUG_PATH_PREFIX}/`));
+    if (!isDebugRequest && !FEDERATION_PATHS.test(path)) return notFound();
+    const inbox = !isDebugRequest && INBOX_PATHS.test(path);
+    if (!isDebugRequest && (inbox ? request.method !== "POST" : request.method !== "GET" && request.method !== "HEAD")) {
       return text(405, "Method Not Allowed", { allow: inbox ? "POST" : "GET, HEAD" });
     }
     let config: ServerConfig;
@@ -411,6 +434,14 @@ export class Sidecar {
       }
     }
     const clean = new Request(withCanonicalScheme(request.url, config.canonical_origin), { method: request.method, headers, body: inbox ? body : request.body, redirect: "manual" });
+    if (isDebugRequest) {
+      try {
+        return await (await this.#federationFor(config)).fetch(clean, { contextData: undefined, onNotFound: notFound });
+      } catch (error) {
+        logError(`debug request failed: ${(error as Error).name}: ${(error as Error).message}`);
+        return text(503, "Service Unavailable", { "retry-after": "5" });
+      }
+    }
     const collection = KNOWLEDGE_COLLECTION_PATHS.get(path);
     if (collection !== undefined) return await this.#knowledgeCollection(clean, config, collection);
     const objectCollection = inbox ? null : OBJECT_COLLECTION_PATH.exec(path);
@@ -582,18 +613,18 @@ export class Sidecar {
       const pair = await this.#getSelfCheckKey();
       const actorUri = new URL(`${entry.origin}${SELF_CHECK_PATH}`);
       const keyId = new URL(`${entry.origin}${SELF_CHECK_PATH}#main-key`);
-      const contextLoader = async (url: string) => {
+      const contextLoader = (url: string) => {
         if (url in preloadedContexts) {
-          return { contextUrl: null, documentUrl: url, document: (preloadedContexts as Record<string, unknown>)[url] };
+          return Promise.resolve({ contextUrl: null, documentUrl: url, document: (preloadedContexts as Record<string, unknown>)[url] });
         }
-        throw new Error(`unexpected context fetch: ${url}`);
+        return Promise.reject(new Error(`unexpected context fetch: ${url}`));
       };
       const actorDocument = await new Application({ id: actorUri, preferredUsername: "self-check", publicKey: new CryptographicKey({ id: keyId, owner: actorUri, publicKey: pair.publicKey }) }).toJsonLd({ contextLoader });
       const keyDocument = await new CryptographicKey({ id: keyId, owner: actorUri, publicKey: pair.publicKey }).toJsonLd({ contextLoader });
-      const documentLoader = async (url: string) => {
-        if (url === keyId.href) return { contextUrl: null, documentUrl: url, document: keyDocument };
-        if (url === actorUri.href) return { contextUrl: null, documentUrl: url, document: actorDocument };
-        throw new Error(`unexpected document fetch: ${url}`);
+      const documentLoader = (url: string) => {
+        if (url === keyId.href) return Promise.resolve({ contextUrl: null, documentUrl: url, document: keyDocument });
+        if (url === actorUri.href) return Promise.resolve({ contextUrl: null, documentUrl: url, document: actorDocument });
+        return Promise.reject(new Error(`unexpected document fetch: ${url}`));
       };
       const key = await verifyRequest(clean, { documentLoader, contextLoader, currentTime: instant(now) });
       if (key !== null && key.id?.href === keyId.href && key.ownerId?.href === actorUri.href) {
@@ -1332,6 +1363,17 @@ export class Sidecar {
       const flagId = new URL(task.following_id === null ? `#flags/${task.id}` : `#flags/${task.following_id}`, actorUri);
       const trimmed = task.content?.trim() ?? "";
       activity = new Flag({ id: flagId, actor: actorUri, to: remote.id, objects: objectUrls, ...(trimmed !== "" ? { content: trimmed.slice(0, 4096) } : {}) });
+    } else if (task.kind === "vote") {
+      const rawPoll = task.object_iris[0] ?? "";
+      const pollUrl = URL.canParse(rawPoll) ? new URL(rawPoll) : null;
+      const optionName = task.content?.trim().slice(0, 512) ?? "";
+      if (pollUrl === null || (pollUrl.protocol !== "https:" && pollUrl.protocol !== "http:") || !optionName) {
+        return await reject("invalid_vote");
+      }
+      if (await this.isBlocked(pollUrl.hostname)) return await reject("blocked_domain");
+      const published = instant(this.#now());
+      const voteNote = new Note({ id: new URL(`#votes/${task.id}`, actorUri), attribution: actorUri, to: remote.id, name: optionName, replyTarget: pollUrl, published });
+      activity = new Create({ id: new URL(`#votes/${task.id}/create`, actorUri), actor: actorUri, to: remote.id, object: voteNote, published });
     } else {
       // reject_follow: the owner removed the follower. The Follow of the remote actor is described by its actor and object.
       activity = new Reject({ id: new URL(`#rejects/client-tasks/${task.id}`, actorUri), actor: actorUri, object: new Follow({ actor: remote.id, object: actorUri }) });
@@ -1413,25 +1455,39 @@ export class Sidecar {
       }
       return;
     }
-    const timeline = await this.#timelineEvent(ctx, activity, actor, objectType, objectIri, { event_id: activity.id.href, recipient_public_id: recipient, actor: remote, verified_by: verifiedBy }, document);
-    if (timeline === "dropped") return;
-    if (timeline !== null) {
-      const result = await this.#api.timelineEvent(timeline);
-      this.counters[result.decision] += 1;
-      if (result.decision !== "accepted") {
-        logWarn(`inbox activity ${type} ${result.decision}: ${result.reason}`);
-        decide(result.decision, result.reason);
+    let targetIri = activity instanceof Add || activity instanceof Remove ? activity.targetId?.href ?? null : null;
+    let voteOption: string | null = null;
+    const pollVote = activity instanceof Create ? await this.#pollVoteInfo(ctx, activity, actor) : null;
+    if (pollVote !== null) {
+      if (pollVote.blockedHost !== null) {
+        this.counters.blocked += 1;
+        decide("blocked", "blocked_object_domain");
+        return;
       }
-      for (const notice of result.notices) await this.#sendNotice(ctx, actor, timeline.object_iri, notice);
-      if (activity instanceof Create && result.forward_actor_public_ids.length > 0) {
-        await this.#forwardReply(ctx, timeline, result.forward_actor_public_ids);
+      objectType = "Note";
+      objectIri = pollVote.voteIri;
+      targetIri = pollVote.pollIri;
+      voteOption = pollVote.voteOption;
+    } else {
+      const timeline = await this.#timelineEvent(ctx, activity, actor, objectType, objectIri, { event_id: activity.id.href, recipient_public_id: recipient, actor: remote, verified_by: verifiedBy }, document);
+      if (timeline === "dropped") return;
+      if (timeline !== null) {
+        const result = await this.#api.timelineEvent(timeline);
+        this.counters[result.decision] += 1;
+        if (result.decision !== "accepted") {
+          logWarn(`inbox activity ${type} ${result.decision}: ${result.reason}`);
+          decide(result.decision, result.reason);
+        }
+        for (const notice of result.notices) await this.#sendNotice(ctx, actor, timeline.object_iri, notice);
+        if (activity instanceof Create && result.forward_actor_public_ids.length > 0) {
+          await this.#forwardReply(ctx, timeline, result.forward_actor_public_ids);
+        }
+        return;
       }
-      return;
     }
-    const targetIri = activity instanceof Add || activity instanceof Remove ? activity.targetId?.href ?? null : null;
     const objectIris = activity instanceof Flag ? activity.objectIds.map((id) => id.href).slice(0, 32) : [];
     const reportContent = activity instanceof Flag ? (activity.content?.toString().trim().slice(0, 4096) || null) : null;
-    const event: InboxEvent = { event_id: activity.id.href, type, object_type: objectType, recipient_public_id: recipient, actor: remote, object_iri: objectIri, target_iri: targetIri, object_iris: objectIris, report_content: reportContent, verified_by: verifiedBy };
+    const event: InboxEvent = { event_id: activity.id.href, type, object_type: objectType, recipient_public_id: recipient, actor: remote, object_iri: objectIri, target_iri: targetIri, object_iris: objectIris, report_content: reportContent, vote_option: voteOption, verified_by: verifiedBy };
     const decision: InboxDecision = await this.#api.inboxEvent(event);
     this.counters[decision.decision] += 1;
     if (decision.decision !== "accepted") {
@@ -1457,6 +1513,20 @@ export class Sidecar {
     if (decision.decision === "rejected" && decision.reason === "recipient_mismatch" && (await ctx.getActorKeyPairs(followed.identifier)).length > 0) {
       await ctx.sendActivity(sender, actor, new Reject({ id: await replyId("rejects"), actor: ctx.getActorUri(followed.identifier), object: follow }));
     }
+  }
+
+  // Detects inbound Create(Note) poll votes targeting a local Question so they route to /inbox-events cleanly.
+  async #pollVoteInfo(ctx: InboxContext<void>, activity: Create, actor: Actor): Promise<{ voteOption: string; pollIri: string; voteIri: string | null; blockedHost: string | null } | null> {
+    const origin = (await this.config()).canonical_origin;
+    const obj = await activity.getObject({ documentLoader: noFetch, contextLoader: ctx.contextLoader, suppressError: true });
+    if (!(obj instanceof Note) || obj.attributionId?.href !== actor.id?.href) return null;
+    const replyTarget = obj.replyTargetId;
+    if (replyTarget === null || !replyTarget.href.startsWith(`${origin}/`)) return null;
+    const optionName = obj.name?.toString().trim() ?? "";
+    const contentText = obj.content?.toString().trim() ?? "";
+    if (!optionName || contentText !== "") return null;
+    const blockedHost = obj.id !== null && await this.isBlocked(obj.id.hostname) ? obj.id.hostname : null;
+    return { voteOption: optionName.slice(0, 512), pollIri: replyTarget.href, voteIri: obj.id?.href ?? null, blockedHost };
   }
 
   // Sends one automatic notice for a non-public message (design Section 6.2 rule 4, unit FP4-8): a Note of the account to the sender only, with inReplyTo = the object and a Mention of the sender. The Note is not public and not in the outbox collection.
@@ -1686,6 +1756,14 @@ export class Sidecar {
       onError: (_ctx, error) => logError(`inbox listener failed: ${error.name}: ${error.message}`),
       onPermanentFailure: (gone) => this.#deliveryGone(gone),
     });
-    return await builder.build({ ...federationRuntimeOptions(origin, softwareVersion), kv: this.#kv, queue: this.#queue, origin: { webOrigin: origin, handleHost }, allowPrivateAddress, meterProvider, onOutboxError: outboxError, circuitBreaker, manuallyStartQueue: true });
+    if (!this.#debug) {
+      return await builder.build({ ...federationRuntimeOptions(origin, softwareVersion), kv: this.#kv, queue: this.#queue, origin: { webOrigin: origin, handleHost }, allowPrivateAddress, meterProvider, onOutboxError: outboxError, circuitBreaker, manuallyStartQueue: true });
+    }
+    void this.#tracerProvider?.shutdown();
+    const debugExporter = new FedifySpanExporter(this.#kv);
+    const provider = new BasicTracerProvider({ sampler: new AlwaysOnSampler(), spanProcessors: [new SimpleSpanProcessor(debugExporter)] });
+    this.#tracerProvider = provider;
+    const built = await builder.build({ ...federationRuntimeOptions(origin, softwareVersion), kv: this.#kv, queue: this.#queue, origin: { webOrigin: origin, handleHost }, allowPrivateAddress, meterProvider, tracerProvider: provider as FederationOptions<void>["tracerProvider"], onOutboxError: outboxError, circuitBreaker, manuallyStartQueue: true });
+    return createFederationDebugger(built, { exporter: debugExporter, kv: this.#kv, path: DEBUG_PATH_PREFIX });
   }
 }

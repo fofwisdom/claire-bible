@@ -98,7 +98,7 @@ function throughEdge(path: string, headers: Headers, body: Uint8Array<ArrayBuffe
   return new Request(`http://${HOST}${path}`, { method: "POST", headers: proxied, body });
 }
 
-async function setup() {
+function setup() {
   const fake = fakeClaire();
   // The inbox of Fedify compares the Date header with the clock of the process, so this test uses that clock.
   fake.now = Math.floor(Date.now() / 1000);

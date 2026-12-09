@@ -30,6 +30,7 @@ from ...store import federation as federation_store
 from ...store import federation_blocks as blocks_store
 from ...store import federation_client as client_store
 from ...store import federation_notes as notes_store
+from ...store import federation_polls as polls_store
 from .. import federation_internal
 from .. import federation_routes
 from .. import usercontent
@@ -241,6 +242,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
             }
             for att in obj.attachments
         ]
+        own_actor_iri = f"{origin}/ap/actors/{account.public_id}"
+        own_votes = polls_store.own_votes_map(client, account.id, [obj.object_iri], own_actor_iri).get(obj.object_iri, []) if obj.poll is not None else []
+        poll_view = None if obj.poll is None else polls_store.normalize_poll_view(obj.poll.model_dump(mode="json"), own_votes=own_votes)
         return 200, {
             "kind": "post",
             "item_id": str(row[0]),
@@ -255,6 +259,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             # A post with a content warning gives no text (FEDERATION_REMOTE_READING_DESIGN.md Section 8 rule 4).
             "text": "" if warned else usercontent.remote_item_text(obj.content_html, POST_TEXT_LIMIT),
             "media": media_list,
+            "poll": poll_view,
         }
 
     async def lookup_post(request: Request) -> Response:

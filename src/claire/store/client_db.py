@@ -47,7 +47,7 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 CLIENT_DB_FILENAME = "client.db"
-CLIENT_SCHEMA_VERSION = 17
+CLIENT_SCHEMA_VERSION = 18
 CLIENT_SCHEMA_LINEAGE = "claire-client"
 # FEDERATION_REMOTE_READING_DESIGN.md Section 5.2: the kinds of the client outbox. The publish kinds (create, update, delete, update_actor, delete_actor) stay in the publish outbox of claire.db.
 CLIENT_OUTBOX_KINDS: tuple[str, ...] = (
@@ -55,7 +55,7 @@ CLIENT_OUTBOX_KINDS: tuple[str, ...] = (
     "note", "update_note", "auto_reply", "delete_note",
     "like", "undo_like", "announce", "undo_announce",
     "quote_request", "quote_authorize", "quote_reject", "quote_revoke",
-    "block", "unblock", "flag",
+    "block", "unblock", "flag", "vote",
 )
 # FEDERATION_REMOTE_READING_DESIGN.md Section 5.4 rules 5 and 6: the states of a quote and the quote policies of an own object.
 QUOTE_STATES: tuple[str, ...] = ("pending", "approved", "refused", "revoked")
@@ -128,6 +128,7 @@ def init_client_db(conn: sqlite3.Connection) -> None:
     _migrate_v15(conn)
     _migrate_v16(conn)
     _migrate_v17(conn)
+    _migrate_v18(conn)
     conn.execute("INSERT INTO client_meta (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(CLIENT_SCHEMA_VERSION),))
     conn.execute("INSERT INTO client_meta (key, value) VALUES ('schema_lineage', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (CLIENT_SCHEMA_LINEAGE,))
     conn.commit()
@@ -501,6 +502,58 @@ def _migrate_v17(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_media_uploads_note ON federation_media_uploads(note_public_id)")
 
 
+def _migrate_v18(conn: sqlite3.Connection) -> None:
+    """v18 (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md FNU2d): add poll_json columns, federation_poll_votes table, and vote outbox kind. Idempotent."""
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='federation_client_outbox'").fetchone()
+    if row is not None and "'vote'" not in str(row[0]):
+        kinds = ", ".join(f"'{k}'" for k in CLIENT_OUTBOX_KINDS)
+        conn.execute("DROP TABLE IF EXISTS federation_client_outbox_v18_new")
+        conn.execute(
+            f"""
+            CREATE TABLE federation_client_outbox_v18_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                account_id INTEGER NOT NULL,
+                kind TEXT NOT NULL CHECK (kind IN ({kinds})),
+                target_iri TEXT,
+                ref_id INTEGER,
+                status TEXT NOT NULL CHECK (status IN ('pending', 'handed_off', 'rejected')),
+                lease_until REAL,
+                error_code TEXT,
+                created_at REAL NOT NULL,
+                handed_off_at REAL,
+                payload_json TEXT
+            )
+            """
+        )
+        cols = "id, account_id, kind, target_iri, ref_id, status, lease_until, error_code, created_at, handed_off_at, payload_json"
+        conn.execute(f"INSERT INTO federation_client_outbox_v18_new ({cols}) SELECT {cols} FROM federation_client_outbox")
+        conn.execute("DROP TABLE federation_client_outbox")
+        conn.execute("ALTER TABLE federation_client_outbox_v18_new RENAME TO federation_client_outbox")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_client_outbox_ready ON federation_client_outbox(status, id)")
+    for table in ("federation_timeline_items", "federation_notes"):
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is not None:
+            t_cols = {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})")}
+            if "poll_json" not in t_cols:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN poll_json TEXT")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS federation_poll_votes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            account_id INTEGER NOT NULL,
+            note_public_id INTEGER,
+            object_iri TEXT NOT NULL,
+            voter_iri TEXT NOT NULL,
+            option_index INTEGER NOT NULL CHECK (option_index >= 0),
+            activity_iri TEXT,
+            created_at REAL NOT NULL,
+            UNIQUE (account_id, object_iri, voter_iri, option_index)
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_poll_votes_note ON federation_poll_votes(note_public_id, option_index)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_poll_votes_voter ON federation_poll_votes(account_id, object_iri, voter_iri)")
+
+
 def _migrate_v14(conn: sqlite3.Connection) -> None:
     """v14 (USER_HOME_THREADS_DESIGN.md Section 3.1): add ``ancestor`` to ``federation_opinions.kind``. Idempotent."""
     row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='federation_opinions'").fetchone()
@@ -649,6 +702,7 @@ def purge_account(conn: sqlite3.Connection, account_id: int) -> None:
     conn.execute("DELETE FROM federation_auto_replies WHERE account_id=?", (account_id,))
     conn.execute("DELETE FROM federation_notes WHERE account_id=?", (account_id,))
     conn.execute("DELETE FROM federation_media_uploads WHERE account_id=?", (account_id,))
+    conn.execute("DELETE FROM federation_poll_votes WHERE account_id=?", (account_id,))
     conn.execute("DELETE FROM federation_quote_authorizations WHERE account_id=?", (account_id,))
     conn.execute("DELETE FROM federation_fills WHERE account_id=?", (account_id,))
     conn.execute("DELETE FROM push_queue WHERE notification_id IN (SELECT id FROM notifications WHERE account_id=?) OR subscription_id IN (SELECT id FROM push_subscriptions WHERE account_id=?)", (account_id, account_id))

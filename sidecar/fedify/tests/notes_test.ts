@@ -450,3 +450,64 @@ Deno.test("note attachments serialize Video with poster icon and Audio with ISO 
     restore();
   }
 });
+
+Deno.test("note with poll emits ActivityPub Question with oneOf/anyOf options, votersCount, and endTime/closed", async () => {
+  const { fake, sidecar, deliveries, setTasks, setAck, setNote, setFollowers, get, restore } = setup();
+  try {
+    setFollowers([]);
+    setNote({
+      poll: {
+        multiple: false,
+        options: [{ title: "Red", votes_count: 3 }, { title: "Blue", votes_count: 5 }],
+        voters_count: 8,
+        closed_at: 1800086770.0,
+        closed: false,
+      },
+      mentions: [{ handle: "@carol@remote.example", iri: CAROL }],
+    });
+    setTasks([task(44, "note", { recipients: [CAROL] })]);
+    setAck(44);
+    assert.equal(await sidecar.processInteractionTasks(), 1);
+    const deliveredQuestion = deliveries[0].body.object as Record<string, unknown>;
+    assert.equal(deliveredQuestion.type, "Question");
+    assert.equal(deliveredQuestion.votersCount, 8);
+    assert.equal(deliveredQuestion.endTime, "2027-01-16T08:06:10Z");
+    assert.ok(!("closed" in deliveredQuestion));
+    assert.deepEqual(deliveredQuestion.oneOf, [
+      { type: "Note", name: "Red", replies: { type: "Collection", totalItems: 3 }, to: PUBLIC },
+      { type: "Note", name: "Blue", replies: { type: "Collection", totalItems: 5 }, to: PUBLIC },
+    ]);
+
+    const servedQuestion = await (await get(NOTE_URL)).json();
+    assert.equal(servedQuestion.type, "Question");
+    assert.equal(servedQuestion.oneOf.length, 2);
+
+    fake.overrides.set(`GET ${PREFIX}/actors/${ALICE}/featured`, {
+      status: 200,
+      response: { public_id: ALICE, total: 1, items: [{ kind: "note", id: NOTE }] },
+    });
+    const featured = await (await get(`${ALICE_URL}/featured`)).json();
+    assert.equal(featured.orderedItems[0].type, "Question");
+
+    deliveries.length = 0;
+    setNote({
+      poll: {
+        multiple: true,
+        options: [{ title: "Alpha", votes_count: 2 }, { title: "Beta", votes_count: 4 }],
+        voters_count: 5,
+        closed_at: 1800086770.0,
+        closed: true,
+      },
+      mentions: [{ handle: "@carol@remote.example", iri: CAROL }],
+    });
+    setTasks([task(45, "update_note", { recipients: [CAROL] })]);
+    setAck(45);
+    assert.equal(await sidecar.processInteractionTasks(), 1);
+    const updatedQuestion = deliveries[0].body.object as Record<string, unknown>;
+    assert.equal(updatedQuestion.type, "Question");
+    assert.equal(updatedQuestion.closed, "2027-01-16T08:06:10Z");
+    assert.equal((updatedQuestion.anyOf as unknown[]).length, 2);
+  } finally {
+    restore();
+  }
+});

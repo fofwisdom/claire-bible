@@ -27,9 +27,10 @@ from ..core import ids
 from ..store import federation as federation_store
 from ..store import federation_client as client_store
 from ..store import federation_notes as notes_store
+from ..store import federation_polls as polls_store
 from ..store import federation_quotes as quotes_store
 from ..store import permalinks
-from .federation_routes import _MAX_IRI_LENGTH, _NO_STORE, OUTBOX_LEASE_SECONDS, OUTBOX_TASKS_DEFAULT, OUTBOX_TASKS_MAX, SERVER_UNAVAILABLE, OutboxAckResponse, _error, _json, _not_found, _remote_host, _Sealed, _unavailable
+from .federation_routes import _MAX_IRI_LENGTH, _NO_STORE, OUTBOX_LEASE_SECONDS, OUTBOX_TASKS_DEFAULT, OUTBOX_TASKS_MAX, SERVER_UNAVAILABLE, OutboxAckResponse, PollData, _error, _json, _not_found, _remote_host, _Sealed, _unavailable
 
 __all__ = ["InteractionAckRequest", "InteractionTasksResponse", "NoteAttachment", "NoteRecord", "note_internal_routes", "note_record", "rendered_note_html"]
 
@@ -93,6 +94,7 @@ class NoteRecord(_Sealed):
     # Contract 1.17. The permalink of the note (``{origin}/silvercord/{token}``): the sidecar makes ``url`` from it. ``None``: the sidecar uses the object ID.
     url: str | None
     attachments: list[NoteAttachment] = Field(default_factory=list, max_length=4)
+    poll: PollData | None = None
 
 
 class InteractionQuote(_Sealed):
@@ -139,7 +141,7 @@ class InteractionAckRequest(_Sealed):
     mentions: list[ResolvedMention] = Field(max_length=note_text.NOTE_MAX_MENTIONS)
 
 
-def note_record(note: notes_store.Note, *, actor_public_id: str, origin: str, url: str | None, likes: int, shares: int) -> NoteRecord:
+def note_record(note: notes_store.Note, *, actor_public_id: str, origin: str, url: str | None, likes: int, shares: int, poll_override: dict[str, Any] | None = None) -> NoteRecord:
     attachments = [
         NoteAttachment(
             url=str(a["url"]),
@@ -156,12 +158,14 @@ def note_record(note: notes_store.Note, *, actor_public_id: str, origin: str, ur
         for a in (note.attachments or [])[:4]
         if isinstance(a, dict) and a.get("url") and a.get("media_type")
     ]
+    poll_source = poll_override if poll_override is not None else note.poll
+    poll = None if poll_source is None else PollData.model_validate(poll_source)
     return NoteRecord(
         public_id=str(note.public_id), actor_public_id=actor_public_id, type="Note", content=note.content_html, summary=note.summary, sensitive=note.sensitive, language=note.language, in_reply_to=note.in_reply_to_iri, audience=note.audience_iri,
         mentions=[NoteMention(handle=m.get("handle"), iri=m.get("iri")) for m in note.mentions], tags=[NoteTag(name=f"#{tag}", href=note_text.hashtag_href(origin, tag)) for tag in note.tags],
         published_at=note.published_at, updated_at=note.updated_at, edited_at=note.edited_at,
         quote_policy=note.quote_policy, quote=note.quote_of_iri if note.quote_state in ("pending", "approved") else None, quote_authorization=note.quote_authorization_iri if note.quote_state == "approved" else None,
-        url=url, attachments=attachments, likes=likes, shares=shares,
+        url=url, attachments=attachments, poll=poll, likes=likes, shares=shares,
     )
 
 
@@ -191,6 +195,7 @@ def note_internal_routes(settings: Any, *, now: Callable[[], float], origin: Cal
         try:
             found = notes_store.get_note(client, public_id)
             reactions = client_store.count_object_reactions(client, [public_id])[public_id]
+            live_poll = None if found is None or found.deleted_at is not None else polls_store.compute_own_poll_tally(client, found, now=now())
         finally:
             client.close()
         if found is None:
@@ -203,7 +208,7 @@ def note_internal_routes(settings: Any, *, now: Callable[[], float], origin: Cal
         if actor_public_id is None:
             return _not_found()
         token = permalinks.ensure_note_token(settings.db_file, found.public_id, found.account_id)
-        return _json(note_record(found, actor_public_id=actor_public_id, origin=origin(), url=None if token is None else permalinks.permalink_url(origin(), token), likes=reactions["like"], shares=reactions["announce"]))
+        return _json(note_record(found, actor_public_id=actor_public_id, origin=origin(), url=None if token is None else permalinks.permalink_url(origin(), token), likes=reactions["like"], shares=reactions["announce"], poll_override=live_poll))
 
     def _blocked(conn: Any, iri: str) -> bool:
         # RD30: an address of this server is a peer as an address of another server; this server is never a blocked domain.

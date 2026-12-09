@@ -25,6 +25,7 @@
     "likes": 0,
     "shares": 0,
     "url": "https://claire.example.com/silvercord/qntetkn234567abc",
-    "attachments": []
+    "attachments": [],
+    "poll": null
   }
 }

@@ -2,9 +2,11 @@
 // All servers are in this process, as in the other test files: the test task has no network permission. The remote servers are a table of documents that the fetch of this file gives; another address gives 404.
 
 import assert from "node:assert/strict";
-import { MemoryKvStore } from "@fedify/fedify";
-import { Image, LanguageString, Note, type Object as ASObject, OrderedCollection, Person, PropertyValue, PUBLIC_COLLECTION } from "@fedify/fedify/vocab";
+import { getDocumentLoader, MemoryKvStore } from "@fedify/fedify";
+import { createFederation } from "@fedify/testing";
+import { Collection, Image, LanguageString, lookupObject, Note, type Object as ASObject, OrderedCollection, Person, PropertyValue, PUBLIC_COLLECTION, Question } from "@fedify/fedify/vocab";
 import { InternalApi, SIGNATURE_HEADER, signRequest, TIMESTAMP_HEADER } from "../src/internal_api.ts";
+import { fediverseLookup } from "../src/lookup.ts";
 import { Sidecar } from "../src/sidecar.ts";
 import { CONTENT_MAX_BYTES } from "../src/timeline.ts";
 import { fakeClaire, type Fixture, FIXTURE_DIR, KEY } from "./fixtures.ts";
@@ -257,4 +259,51 @@ Deno.test("lookup actor extracts icon, image, PropertyValue fields, and indexabl
   } finally {
     restore();
   }
+});
+
+Deno.test("fediverseLookup with @fedify/testing resolves Question polls and refuses portable ap:// IRIs", async () => {
+  const pollIri = `${DAN}/statuses/poll-1`;
+  const docs = new Map<string, unknown>([
+    [DAN, await dan().toJsonLd()],
+    [pollIri, await new Question({
+      id: new URL(pollIri),
+      attribution: new URL(DAN),
+      content: "<p>Choose a format</p>",
+      to: PUBLIC_COLLECTION,
+      exclusiveOptions: [
+        new Note({ name: "Markdown", to: PUBLIC_COLLECTION, replies: new Collection({ totalItems: 9 }) }),
+        new Note({ name: "HTML", to: PUBLIC_COLLECTION, replies: new Collection({ totalItems: 3 }) }),
+      ],
+      voters: 12,
+      endTime: Temporal.Instant.fromEpochMilliseconds(2_000_000_000_000),
+    }).toJsonLd()],
+  ]);
+  const documentLoader = (url: string) => {
+    const doc = docs.get(url);
+    if (doc === undefined) return Promise.reject(new Error(`not found: ${url}`));
+    return Promise.resolve({ contextUrl: null, documentUrl: url, document: doc });
+  };
+  const contextLoader = getDocumentLoader();
+  const mockFed = createFederation<void>({ origin: "https://claire.example.com", documentLoader, contextLoader });
+  const mockCtx = mockFed.createContext(new URL("https://claire.example.com"), undefined);
+  const ctx = {
+    lookupObject: (target: string | URL, options?: { documentLoader?: typeof documentLoader; contextLoader?: typeof contextLoader }) =>
+      typeof target === "string" && target.startsWith("ap://")
+        ? mockCtx.lookupObject(target, options)
+        : lookupObject(target, { documentLoader: options?.documentLoader ?? documentLoader, contextLoader: options?.contextLoader ?? contextLoader }),
+  };
+  const res = await fediverseLookup({ ctx, documentLoader, contextLoader, isBlocked: () => Promise.resolve(false), isUnavailable: () => Promise.resolve(false) }, pollIri);
+  assert.equal(res.result, "object");
+  assert.equal(res.object?.type, "Question");
+  assert.deepEqual(res.object?.poll, {
+    multiple: false,
+    options: [{ title: "Markdown", votes_count: 9 }, { title: "HTML", votes_count: 3 }],
+    voters_count: 12,
+    closed_at: 2_000_000_000,
+    closed: false,
+  });
+
+  // Portable FEP-ef61 ap:// IDs cannot pass protocol checks in fediverseLookup.
+  const apRes = await fediverseLookup({ ctx: mockCtx, documentLoader, contextLoader, isBlocked: () => Promise.resolve(false), isUnavailable: () => Promise.resolve(false) }, "ap://did:web:remote.example/notes/1");
+  assert.deepEqual(apRes, { result: "none", reason: "not_found", actor: null, object: null });
 });

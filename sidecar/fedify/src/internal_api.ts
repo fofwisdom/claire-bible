@@ -6,7 +6,7 @@
 //
 // Each response is checked against a sealed shape: an absent field, an extra field, or a wrong type is an error.
 
-export const CONTRACT_VERSION = "1.34";
+export const CONTRACT_VERSION = "1.35";
 export const INTERNAL_PREFIX = "/internal/federation/v1";
 export const TIMESTAMP_HEADER = "x-claire-timestamp";
 export const SIGNATURE_HEADER = "x-claire-signature";
@@ -241,6 +241,7 @@ export interface InboxEvent {
   target_iri: string | null;
   object_iris: string[];
   report_content: string | null;
+  vote_option: string | null;
   verified_by: "http-signature" | "ld-signature" | "object-integrity-proof";
 }
 
@@ -340,7 +341,7 @@ export interface OutboxTask {
 // flag: actor_public_id is SERVER_ACTOR_ID ("server") for minimal disclosure, target is the remote actor, object_iris are reported IRIs, content is the report comment.
 export interface ClientTask {
   id: number;
-  kind: "follow" | "undo_follow" | "reject_follow" | "block" | "unblock" | "flag";
+  kind: "follow" | "undo_follow" | "reject_follow" | "block" | "unblock" | "flag" | "vote";
   actor_public_id: string;
   target: string;
   following_id: string | null;
@@ -380,6 +381,19 @@ export interface TimelineAttachment {
   duration: number | null;
 }
 
+export interface PollOption {
+  title: string;
+  votes_count: number;
+}
+
+export interface PollData {
+  multiple: boolean;
+  options: PollOption[];
+  voters_count: number | null;
+  closed_at: number | null;
+  closed: boolean;
+}
+
 // The normal form of one remote object (FEDERATION_REMOTE_READING_DESIGN.md Section 6.3, unit FP4-4). The times are Unix seconds. content_html is the raw HTML of the remote server.
 export interface TimelineObject {
   object_iri: string;
@@ -394,6 +408,7 @@ export interface TimelineObject {
   published_at: number | null;
   updated_at: number | null;
   attachments: TimelineAttachment[];
+  poll: PollData | null;
   context: string | null;
   in_reply_to: string | null;
   // Contract 1.7 (unit FP4-9Q): the object that this object quotes (FEP-044f quote, else quoteUrl with its other keys), or null.
@@ -570,6 +585,8 @@ export interface NoteRecord {
   shares: number;
   // Contract 1.17. The permalink of the note ({origin}/silvercord/{token}), or null: then url is the object ID.
   url: string | null;
+  // Contract 1.35 (FNU2d): poll definition and counts when this note is an ActivityPub Question poll.
+  poll: PollData | null;
 }
 
 // The result of a note read: the record, the time of removal of a deleted note (410), or null (404).
@@ -890,7 +907,14 @@ const actorFeaturedTagsShape = sealed({ public_id: str, total: int, items: list(
 const goneShape = sealed({ error: oneOf("gone"), gone_at: num });
 const actorOutboxShape = sealed({ public_id: str, total: int, items: list(sealed({ id: str, published_at: num, updated_at: num })), next_max_id: nullable(str) });
 const clientTasksShape = sealed({
-  tasks: list(sealed({ id: int, kind: oneOf("follow", "undo_follow", "reject_follow", "block", "unblock", "flag"), actor_public_id: str, target: str, following_id: nullable(str), object_iris: list(str), content: nullable(str), created_at: num, lease_until: num })),
+  tasks: list(sealed({ id: int, kind: oneOf("follow", "undo_follow", "reject_follow", "block", "unblock", "flag", "vote"), actor_public_id: str, target: str, following_id: nullable(str), object_iris: list(str), content: nullable(str), created_at: num, lease_until: num })),
+});
+const pollShape = sealed({
+  multiple: bool,
+  options: list(sealed({ title: str, votes_count: int })),
+  voters_count: nullable(int),
+  closed_at: nullable(num),
+  closed: bool,
 });
 const noteShape = sealed({
   public_id: str,
@@ -914,6 +938,7 @@ const noteShape = sealed({
   likes: int,
   shares: int,
   url: nullable(str),
+  poll: nullable(pollShape),
 });
 const interactionTasksShape = sealed({
   tasks: list(sealed({

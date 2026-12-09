@@ -18,16 +18,6 @@ const ACCEPTED = { decision: "accepted", reply: "accept", reason: null };
 
 const remoteKeys = await generateCryptoKeyPair("RSASSA-PKCS1-v1_5");
 
-// A POST of an activity of alice to an inbox, as Fedify sends it: a Request with a body and a signature header.
-function post(inbox: string, form: "rfc9421" | "draft-cavage", id = `${ALICE_URL}#accepts/00112233445566778899aabbccddeeff`): Request {
-  const headers: Record<string, string> = { "content-type": AS2 };
-  if (form === "rfc9421") {
-    headers["signature-input"] = `sig1=("@method" "@target-uri" "content-digest");keyid="${ALICE_URL}#main-key";created=1800000000`;
-    headers.signature = "sig1=:AAAA:";
-  } else headers.signature = `keyId="${ALICE_URL}#main-key",algorithm="rsa-sha256",headers="(request-target) host date digest",signature="AAAA"`;
-  return new Request(inbox, { method: "POST", headers, body: JSON.stringify({ id, type: "Accept", actor: ALICE_URL, object: { id: "https://remote.example/activities/1", type: "Follow" } }) });
-}
-
 Deno.test("the journal records successful deliveries, knowledge deliveries, and circuit breaker drops with own-origin filtering", () => {
   let now = 1_800_000_000;
   const diagnostics = new FederationDiagnostics(() => now);

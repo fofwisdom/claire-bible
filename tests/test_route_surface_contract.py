@@ -42,7 +42,7 @@ ANY = {"/providers", "/providers/test", "/providers/check", "/limits", "/ingest-
        # Federation client (FP4-5)
        "/api/federation/timeline", "/api/federation/timeline/{item_id}", "/api/federation/timeline/{item_id}/ingest", "/api/federation/timeline/{item_id}/context", "/render/remote/{item_id}", "/media/remote/{url_hash}", "/api/federation/objects",
        # Outbound interactions (FP4-9)
-       "/api/federation/notes", "/api/federation/notes/{note_id}", "/api/federation/mention-suggestions", "/api/renditions/plus-one", "/api/federation/opinions/hide", "/api/federation/opinions/item", "/api/federation/objects/{object_id}/opinions", "/api/federation/timeline/{item_id}/favourite", "/api/federation/timeline/{item_id}/boost",
+       "/api/federation/notes", "/api/federation/notes/{note_id}", "/api/federation/mention-suggestions", "/api/renditions/plus-one", "/api/federation/opinions/hide", "/api/federation/opinions/item", "/api/federation/objects/{object_id}/opinions", "/api/federation/timeline/{item_id}/favourite", "/api/federation/timeline/{item_id}/boost", "/api/federation/timeline/{item_id}/vote",
        # Interactions with a post by its address (User Home design Section 5)
        "/api/federation/posts/states", "/api/federation/posts/item", "/api/federation/intents",
        # Fediverse lookup

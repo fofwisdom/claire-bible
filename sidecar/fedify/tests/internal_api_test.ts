@@ -267,7 +267,7 @@ Deno.test("quote tasks, the quoting note, authorizations, and quote events agree
 
 Deno.test("a server error is an error, not an absent actor", async () => {
   const { api, fake } = client();
-  assert.equal(CONTRACT_VERSION, "1.34");
+  assert.equal(CONTRACT_VERSION, "1.35");
   const badActor = { ...fixture("actor").response, fields: [{ name: "Site", value: 123 }] };
   fake.overrides.set(`GET ${fixture("actor").request.path}`, { status: 200, response: badActor });
   await assert.rejects(api.actor("116412345678901234"), ContractError);
@@ -278,6 +278,14 @@ Deno.test("a server error is an error, not an absent actor", async () => {
   const badKindNote = { ...fixture("note").response, attachments: [{ kind: "bad", url: "https://claire.example.com/media/1.png", media_type: "image/png", name: null, width: 100, height: 100, blurhash: null, focal_point: null, poster_url: null, duration: null }] };
   fake.overrides.set(`GET ${fixture("note").request.path}`, { status: 200, response: badKindNote });
   await assert.rejects(api.note("816412345678901240"), ContractError);
+  const badPollNote = { ...fixture("note").response, poll: { multiple: false, options: [{ title: "A", votes_count: -1 }], voters_count: 0, closed_at: null, closed: false } };
+  fake.overrides.set(`GET ${fixture("note").request.path}`, { status: 200, response: badPollNote });
+  await assert.rejects(api.note("816412345678901240"), ContractError);
+  fake.overrides.delete(`GET ${fixture("note").request.path}`);
+  fake.overrides.set(`GET ${fixture("client_tasks").request.path}`, { status: 200, response: { tasks: [{ id: 9, kind: "vote", actor_public_id: "116412345678901234", target: "https://remote.example/users/carol", following_id: null, object_iris: ["https://remote.example/notes/poll-1"], content: "Red", created_at: 1800000360.0, lease_until: 1800000700.0 }] } });
+  const voteTasks = await api.clientTasks(10);
+  assert.equal(voteTasks[0].kind, "vote");
+  fake.overrides.delete(`GET ${fixture("client_tasks").request.path}`);
   fake.overrides.delete(`GET ${fixture("note").request.path}`);
   fake.timelineDecision = { decision: "accepted", reason: null, items: 1, notices: [] };
   await assert.rejects(api.timelineEvent(fixture("timeline_event_create").request.body as TimelineEvent), ContractError);

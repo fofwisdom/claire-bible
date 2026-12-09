@@ -28,12 +28,12 @@ Deno.test("followers returns totalItems only anonymously and filters by signed ?
   }).toJsonLd();
 
   const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
+  globalThis.fetch = ((input: RequestInfo | URL) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     if (url.startsWith(remoteActorUrl)) {
-      return new Response(JSON.stringify(remoteDoc), { status: 200, headers: { "content-type": AS2 } });
+      return Promise.resolve(new Response(JSON.stringify(remoteDoc), { status: 200, headers: { "content-type": AS2 } }));
     }
-    return new Response("Not Found", { status: 404 });
+    return Promise.resolve(new Response("Not Found", { status: 404 }));
   }) as typeof fetch;
 
   fake.overrides.set(`GET /internal/federation/v1/actors/${ALICE}/followers?limit=1`, {

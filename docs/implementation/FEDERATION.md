@@ -2194,3 +2194,38 @@ Design: [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](../design/FEDIFY_NAT
 - Public `GET` and `HEAD /media/federation/{media_id}/poster` serve active video poster JPEG images using the same draft/owner access rules as `/media/federation/{media_id}`.
 - `POST` and `PATCH /api/federation/notes` enforce mutual exclusion (`<= 4` images OR `1` video OR `1` audio; `400 mixed_media_kinds`, `400 too_many_attachments`, `400 media_not_ready`), and `DELETE /api/federation/notes/{note_id}` cleans up both `store_key` and `poster_key` objects.
 - Contract `1.34` extends `NoteAttachment` (`src/claire/api/federation_note_routes.py`) and `TimelineAttachment` (`src/claire/api/federation_routes.py`) with `kind`, `poster_url`, and `duration`. Timeline items and `POST /api/federation/lookup` proxy both remote media URLs and `poster_url` through `/media/remote/...`.
+
+
+## 34. ActivityPub `Question` Polls and Voting (Unit FNU2d, Contract 1.35, 2026-12-09)
+
+Design: [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](../design/FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) unit `FNU2d` (`FN7d`, Contract `1.35`, `client.db` v18).
+
+### 34.1 Outbound Poll Notes and Inbound Vote Ingestion
+
+- `client.db` v18 adds `poll_json` to `federation_timeline_items` and `federation_notes`, adds `federation_poll_votes` (`src/claire/store/federation_polls.py`, cleaned in `client_db.purge_account` and note deletion), and extends `federation_client_outbox` with `"vote"`.
+- `POST /api/federation/notes` accepts optional immutable `poll` (`options`: 2..4 distinct 1..50 char strings, `expires_in`: 300..2592000s default 86400, `multiple`: bool), rejecting simultaneous `media_ids` (`400 poll_with_media`). `PATCH /api/federation/notes/{note_id}` keeps `poll` immutable (`400 invalid_request`).
+- `NoteRecord` and `TimelineObject` include `poll` (`PollData`: `multiple`, `options: [{title, votes_count}]`, `voters_count`, `closed_at`, `closed`).
+- `POST /internal/federation/v1/inbox-events` adds `vote_option` (`string | null`) for inbound `Create(Note)` votes targeting a local `Question` (`target_iri`), honoring peer refusals, domain blocks, per-account actor blocks, expiry, and single/multi deduplication, then scheduling coalesced/throttled `update_note` outbox tasks (`VOTE_UPDATE_COOLDOWN_SECONDS`).
+
+### 34.2 Timeline and Lookup Poll Voting
+
+- Signed-in active actors vote on open polls via `POST /api/federation/timeline/{item_id}/vote` (`{"choices": int[]}`), returning `200 {"poll": {..., "own_votes": int[]}}` and refusing `409 not_actor`, `404 item_not_found`, `404 not_a_poll`, `400 blocked_domain`, `403 blocked_actor`, `400 poll_closed`, `400 already_voted`, and `400 invalid_choices`.
+- Outbound votes enqueue `"vote"` tasks on `GET /internal/federation/v1/client-tasks` (`target` = poll author IRI, `object_iris` = `[poll_object_iri]`, `content` = chosen option title) and tally same-server polls directly without double-counting.
+- Timeline responses, note views, and `POST /api/federation/lookup` (`kind: "post"`) expose `poll` including authenticated `own_votes`.
+
+
+## 35. Fedify Tooling, Dev Debugger, and Linting (Unit FNU2e, 2026-12-09)
+
+Design: [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](../design/FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) unit `FNU2e`.
+
+### 35.1 Development-Only Debugger and OTel Traces
+
+- `sidecar/fedify/src/sidecar.ts` reads `CLAIRE_FEDIFY_DEBUG` only after checking `Deno.permissions.querySync` so production containers keep their strict `--allow-env` allowlist without throwing `NotCapable`.
+- By default (`CLAIRE_FEDIFY_DEBUG` unset or disabled), `/__debug__` returns `404` and no trace exporter runs.
+- When `CLAIRE_FEDIFY_DEBUG=1` in development, the sidecar configures `@opentelemetry/sdk-trace-base` (`BasicTracerProvider`) + `@fedify/fedify/otel` (`FedifySpanExporter`) and wraps the `Federation` handler with `@fedify/debugger` (`createFederationDebugger`) at `/__debug__`.
+
+### 35.2 Linting, `@fedify/testing`, and `@fedify/cli` Workflows
+
+- `sidecar/fedify/deno.json` runs `deno check --frozen src/main.ts tests/ e2e/ && deno lint` in `deno task check` and locks `@fedify/testing`, `@fedify/debugger`, and `@opentelemetry/sdk-trace-base` within `PERMITTED_LICENSES` (`sidecar/fedify/THIRD_PARTY_LICENSES.md`).
+- `@fedify/lint` is excluded from production `deno.lock` because its transitive `eslint` -> `argparse` dependency uses `Python-2.0`; `sidecar/fedify/README.md` documents how to run it as a manual non-locked audit alongside `@fedify/cli` dev commands (`fedify lookup`, `fedify tunnel`, `fedify webfinger`, `fedify nodeinfo`).
+- `sidecar/fedify/tests/lookup_test.ts` and `sidecar/fedify/tests/sidecar_test.ts` cover mock `@fedify/testing` federation contexts (`Question` poll lookup and `ap://` refusal) and `/__debug__` default-off vs enabled behavior.

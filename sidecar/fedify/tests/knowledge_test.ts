@@ -801,20 +801,20 @@ Deno.test("deliverKnowledgeTask performs doubleKnock fallback and caches the acc
   const seenSpecs: string[] = [];
   const deps: KnowledgeDeliveryDeps = {
     api: new InternalApi({ key: KEY, transport: fake.transport, now: () => fake.now }),
-    documentLoader: async (url) => ({ contextUrl: null, documentUrl: url, document: { id: url, type: "Application", inbox: `${REMOTE}/inbox` } }),
+    documentLoader: (url) => Promise.resolve({ contextUrl: null, documentUrl: url, document: { id: url, type: "Application", inbox: `${REMOTE}/inbox` } }),
     origin: ORIGIN,
-    isBlocked: async () => false,
-    isUnavailable: async () => false,
-    signingKey: async () => ({ privateKey: remoteKeys.privateKey, keyId: new URL(`${ORIGIN}/ap/actors/server#main-key`) }),
+    isBlocked: () => Promise.resolve(false),
+    isUnavailable: () => Promise.resolve(false),
+    signingKey: () => Promise.resolve({ privateKey: remoteKeys.privateKey, keyId: new URL(`${ORIGIN}/ap/actors/server#main-key`) }),
     sign: async (request, privateKey, keyId, spec) => {
       seenSpecs.push(spec ?? "default");
       return await signRequest(request, privateKey, keyId, { spec });
     },
     kv,
-    checkAddress: async () => {},
-    fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+    checkAddress: () => Promise.resolve(),
+    fetch: ((input: RequestInfo | URL, init?: RequestInit) => {
       const req = input instanceof Request ? input : new Request(input, init);
-      return req.headers.has("signature-input") ? new Response(null, { status: 401 }) : new Response(null, { status: 202 });
+      return Promise.resolve(req.headers.has("signature-input") ? new Response(null, { status: 401 }) : new Response(null, { status: 202 }));
     }) as typeof fetch,
   };
   const task = { id: 99, kind: "update_knowledge_base", signer: "server", recipient: REMOTE_SERVER, activity: { id: `${ORIGIN}/ap/kb#1`, type: "Update" } };

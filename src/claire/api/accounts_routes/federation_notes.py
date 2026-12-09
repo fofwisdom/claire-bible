@@ -27,10 +27,12 @@ from ...federation import notes as note_text
 from ...core import ids
 from ...store import accounts as accounts_store
 from ...store import federation as federation_store
+from ...store import federation_blocks as blocks_store
 from ...store import federation_client as client_store
 from ...store import federation_media_uploads as uploads_store
 from ...store import federation_notes as notes_store
 from ...store import federation_opinions as opinions_store
+from ...store import federation_polls as polls_store
 from ...store import federation_quotes as quotes_store
 from ...store import permalinks
 from ...store.media import MediaStoreError, get_media_store
@@ -47,9 +49,9 @@ _SUGGESTIONS_DEFAULT = 8
 _SUGGESTIONS_MAX = 20
 _SUGGESTION_QUERY_MAX = 256
 _NO_STORE = {"Cache-Control": "no-store"}
-_NOTE_FIELDS = {"content", "in_reply_to", "in_reply_to_object", "summary", "sensitive", "language", "quote_of", "quote_policy", "media_ids", "media_alts"}
+_NOTE_FIELDS = {"content", "in_reply_to", "in_reply_to_object", "summary", "sensitive", "language", "quote_of", "quote_policy", "media_ids", "media_alts", "poll"}
 # The fields that only a new note can have.
-_CREATE_ONLY_FIELDS = {"in_reply_to", "in_reply_to_object", "quote_of"}
+_CREATE_ONLY_FIELDS = {"in_reply_to", "in_reply_to_object", "quote_of", "poll"}
 # Route name: the item column, the task kind, and the task kind of the Undo (Section 5.4 rule 4).
 _INTERACTIONS = {"favourite": ("favourited", "like", "undo_like"), "boost": ("boosted", "announce", "undo_announce")}
 
@@ -64,7 +66,7 @@ def _digits(raw: str, length: int = 18) -> int | None:
     return int(raw) if raw.isascii() and raw.isdigit() and raw[0] != "0" and len(raw) <= length else None
 
 
-def note_view(note: notes_store.Note, *, origin: str, reactions: dict[str, int] | None = None, quotes: int = 0) -> dict[str, Any]:
+def note_view(note: notes_store.Note, *, origin: str, reactions: dict[str, int] | None = None, quotes: int = 0, poll_override: dict[str, Any] | None = None, own_votes: list[int] | None = None) -> dict[str, Any]:
     """The view of an own note. ``quote_policy`` is the quote policy of the note, ``quotes`` is the number of approved quotes of it, and ``quote`` is the object that the note quotes with the state of the quote (``pending``, ``approved``, ``refused``, ``revoked``), or ``None`` (unit FP4-9Q)."""
     counters = reactions or {"like": 0, "announce": 0}
     media = [
@@ -84,10 +86,11 @@ def note_view(note: notes_store.Note, *, origin: str, reactions: dict[str, int] 
         for a in (note.attachments or [])[:4]
         if isinstance(a, dict)
     ]
+    poll = polls_store.normalize_poll_view(poll_override if poll_override is not None else note.poll, own_votes=own_votes)
     return {
         "quote_policy": note.quote_policy, "quotes": quotes, "quote": None if note.quote_of_iri is None else {"iri": note.quote_of_iri, "state": note.quote_state},
         "id": str(note.public_id), "url": f"{origin}/ap/objects/{note.public_id}", "in_reply_to": note.in_reply_to_iri, "content": note.content_text, "summary": note.summary, "sensitive": note.sensitive, "language": note.language,
-        "tags": note.tags, "mentions": [m.get("handle") or m.get("iri") for m in note.mentions], "media": media, "published_at": note.published_at, "updated_at": note.updated_at, "edited_at": note.edited_at, "likes": counters["like"], "announces": counters["announce"],
+        "tags": note.tags, "mentions": [m.get("handle") or m.get("iri") for m in note.mentions], "media": media, "poll": poll, "published_at": note.published_at, "updated_at": note.updated_at, "edited_at": note.edited_at, "likes": counters["like"], "announces": counters["announce"],
     }
 
 
@@ -125,7 +128,12 @@ def item_extras(client: Any, account_id: int, item_ids: list[int], *, origin: st
         return {"iri": quoted[item_id], "item_id": targets.get(quoted[item_id]), "state": own[item_id].quote_state if item_id in own else None}
 
     return {
-        item_id: {"favourited": flag["favourited"], "boosted": flag["boosted"], "quote": _quote(item_id), "note": None if item_id not in own else note_view(own[item_id], origin=origin, reactions=reactions[own[item_id].public_id], quotes=quotes[own[item_id].public_id])}
+        item_id: {
+            "favourited": flag["favourited"],
+            "boosted": flag["boosted"],
+            "quote": _quote(item_id),
+            "note": None if item_id not in own else note_view(own[item_id], origin=origin, reactions=reactions[own[item_id].public_id], quotes=quotes[own[item_id].public_id], poll_override=polls_store.compute_own_poll_tally(client, own[item_id])),
+        }
         for item_id, flag in flags.items()
     }
 
@@ -338,6 +346,14 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     parent_author = (f"{origin}/ap/actors/{owner_account.public_id}", f"@{owner_account.username}@{ctx.config.handle_host}")
                 rendered, mentions = _compose(conn, client, account, text=fields["content"], parent_author=parent_author, old_mentions=[], quote_url=None if quoted is None else quoted.object_iri)
                 when = time.time()
+                validated_poll: dict[str, Any] | None = None
+                if body.get("poll") is not None:
+                    if media_ids:
+                        raise _Refused(400, "poll_with_media")
+                    try:
+                        validated_poll = polls_store.validate_outbound_poll(body["poll"], now=when)
+                    except polls_store.PollValidationError as exc:
+                        raise _Refused(400, exc.code) from None
 
                 def _taken(number: int) -> bool:
                     # RT7: the number space of the published documents, rendition objects, and their tombstones (claire.db).
@@ -348,7 +364,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     # A reply to a thread of a group also goes to the group (FEP-1b12, Section 5.4 rule 1).
                     audience_iri=None if parent is None else notes_store.group_audience(client, account_id, parent.announced_by_iri),
                     content_text=fields["content"], content_html=rendered.html, mentions=mentions, summary=fields["summary"], sensitive=fields["sensitive"], language=fields["language"], tags=list(rendered.tags), now=when,
-                    quote_of_iri=None if quoted is None else quoted.object_iri, quote_author_iri=None if quoted is None else quoted.author_iri, quote_policy=fields["quote_policy"],
+                    quote_of_iri=None if quoted is None else quoted.object_iri, quote_author_iri=None if quoted is None else quoted.author_iri, quote_policy=fields["quote_policy"], poll=validated_poll,
                 )
                 if media_ids:
                     try:
@@ -473,6 +489,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 object_iri = f"{origin}/ap/objects/{note.public_id}"
                 notes_store.delete_note(client, note, actor_iri=f"{origin}/ap/actors/{account.public_id}", object_iri=object_iri, now=time.time())
                 opinions_store.delete_for_object(client, object_iri)
+                client.execute("DELETE FROM federation_poll_votes WHERE note_public_id=?", (note.public_id,))
                 upload_keys: list[str] = []
                 for store_k, poster_k in client.execute("SELECT store_key, poster_key FROM federation_media_uploads WHERE account_id=? AND note_public_id=?", (account_id, note.public_id)).fetchall():
                     if store_k:
@@ -591,6 +608,76 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         return await _run(_execute)
 
+    async def timeline_vote_post(request: Request) -> Response:
+        account_id = _owner_account_id(request)
+        if account_id is None:
+            return not_found()
+        item_id = _digits(request.path_params["item_id"])
+        if item_id is None:
+            return json_error(404, "item_not_found")
+        body = await read_json_body(request)
+        if not isinstance(body, dict) or set(body) != {"choices"}:
+            return json_error(400, "invalid_choices", fields=["choices"])
+
+        def _execute() -> tuple[int, dict[str, Any]] | None:
+            conn = open_db(ctx)
+            client = open_client_db(ctx)
+            try:
+                found = _actor(conn, account_id)
+                if found is None:
+                    return None
+                _store, account = found
+                item = client_store.get_timeline_item(client, account_id, item_id)
+                if item is None:
+                    raise _Refused(404, "item_not_found")
+                if item.poll is None:
+                    raise _Refused(404, "not_a_poll")
+                if _blocked(conn, federation_store.iri_host(item.object_iri)) or _blocked(conn, federation_store.iri_host(item.author_iri)):
+                    raise _Refused(400, "blocked_domain")
+                if blocks_store.is_actor_blocked(client, account_id, item.author_iri):
+                    raise _Refused(403, "blocked_actor")
+                same_server_note: notes_store.Note | None = None
+                prefix = f"{origin}/ap/objects/"
+                if item.object_iri.startswith(prefix):
+                    num = item.object_iri[len(prefix) :]
+                    if num.isascii() and num.isdigit():
+                        candidate = notes_store.get_note(client, int(num))
+                        if candidate is not None and candidate.deleted_at is None:
+                            same_server_note = candidate
+                when = time.time()
+                own_actor_iri = f"{origin}/ap/actors/{account.public_id}"
+                try:
+                    poll_view, chosen_titles = polls_store.validate_and_record_local_vote(
+                        client,
+                        account_id=account_id,
+                        own_actor_iri=own_actor_iri,
+                        item_id=item_id,
+                        choices=body.get("choices"),
+                        same_server_note=same_server_note,
+                        now=when,
+                    )
+                except LookupError:
+                    raise _Refused(404, "item_not_found") from None
+                except polls_store.PollValidationError as exc:
+                    raise _Refused(404 if exc.code == "not_a_poll" else 400, exc.code) from None
+                for title in chosen_titles:
+                    client_store.add_client_task(
+                        client,
+                        account_id=account_id,
+                        kind="vote",
+                        target_iri=item.author_iri,
+                        ref_id=item_id,
+                        now=when,
+                        payload_json=json.dumps({"object_iris": [item.object_iri], "content": title}, ensure_ascii=False),
+                    )
+                client.commit()
+                return 200, {"poll": poll_view}
+            finally:
+                client.close()
+                conn.close()
+
+        return await _run(_execute)
+
     return [
         Route(FEDERATION_MENTION_SUGGESTIONS_API_PATH, mention_suggestions, methods=["GET"]),
         Route(FEDERATION_NOTES_API_PATH, notes_post, methods=["POST"]),
@@ -600,4 +687,5 @@ def routes(ctx: AccountsContext) -> list[Route]:
         Route(FEDERATION_TIMELINE_API_PATH + "/{item_id}/favourite", _interaction("favourite", False), methods=["DELETE"]),
         Route(FEDERATION_TIMELINE_API_PATH + "/{item_id}/boost", _interaction("boost", True), methods=["POST"]),
         Route(FEDERATION_TIMELINE_API_PATH + "/{item_id}/boost", _interaction("boost", False), methods=["DELETE"]),
+        Route(FEDERATION_TIMELINE_API_PATH + "/{item_id}/vote", timeline_vote_post, methods=["POST"]),
     ]

@@ -36,7 +36,7 @@ async function remoteActor(iri: string): Promise<unknown> {
   return await actor.toJsonLd();
 }
 
-async function setup() {
+function setup() {
   const fake = fakeClaire();
   const api = new InternalApi({ key: KEY, transport: fake.transport, now: () => fake.now });
   const standard = getDocumentLoader();

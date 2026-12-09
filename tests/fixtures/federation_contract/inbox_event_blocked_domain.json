@@ -16,7 +16,8 @@
       "target_iri": null,
       "verified_by": "http-signature",
       "object_iris": [],
-      "report_content": null
+      "report_content": null,
+      "vote_option": null
     }
   },
   "status": 200,

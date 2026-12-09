@@ -1,14 +1,17 @@
 {
   "nodeModulesDir": "none",
   "imports": {
+    "@fedify/debugger": "jsr:@fedify/debugger@~2.4.6",
     "@fedify/fedify": "jsr:@fedify/fedify@~2.4.6",
     "@fedify/backfill": "jsr:@fedify/backfill@~2.4.6",
     "@fedify/sqlite": "jsr:@fedify/sqlite@~2.4.6",
+    "@fedify/testing": "jsr:@fedify/testing@~2.4.6",
     "@fedify/vocab-runtime": "jsr:@fedify/vocab-runtime@~2.4.6",
-    "@logtape/logtape": "jsr:@logtape/logtape@~2.4.3"
+    "@logtape/logtape": "jsr:@logtape/logtape@~2.4.3",
+    "@opentelemetry/sdk-trace-base": "npm:@opentelemetry/sdk-trace-base@2.12.0"
   },
   "tasks": {
-    "test": "deno test --frozen --allow-read=.,../../tests/fixtures --allow-write=.test_tmp tests/",
-    "check": "deno check --frozen src/main.ts tests/ e2e/"
+    "test": "deno test --frozen --allow-read=.,../../tests/fixtures --allow-write=.test_tmp --allow-env=CLAIRE_FEDIFY_DEBUG,OTEL_TRACES_SAMPLER,OTEL_TRACES_SAMPLER_ARG,OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT,OTEL_ATTRIBUTE_COUNT_LIMIT,OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT,OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT,OTEL_SPAN_LINK_COUNT_LIMIT,OTEL_SPAN_EVENT_COUNT_LIMIT,OTEL_SPAN_ATTRIBUTE_PER_EVENT_COUNT_LIMIT,OTEL_SPAN_ATTRIBUTE_PER_LINK_COUNT_LIMIT,OTEL_RESOURCE_ATTRIBUTES,OTEL_SERVICE_NAME,OTEL_SDK_DISABLED tests/",
+    "check": "deno check --frozen src/main.ts tests/ e2e/ && deno lint"
   }
 }

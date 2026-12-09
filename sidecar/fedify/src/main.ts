@@ -20,10 +20,9 @@ import { OPINION_TASK_BATCH } from "./opinions.ts";
 import { FILL_TASK_BATCH } from "./fills.ts";
 import { loopbackFetch } from "./loopback.ts";
 import { CONTRACT_VERSION, InternalApi } from "./internal_api.ts";
-import { KNOWLEDGE_OUTBOX_BATCH, KNOWLEDGE_READ_BATCH } from "./knowledge.ts";
 import { resolvePublicHost } from "./probes.ts";
 import { createSidecarQueues } from "./queues.ts";
-import { OUTBOX_TASK_BATCH, Sidecar } from "./sidecar.ts";
+import { isFedifyDebugEnabled, OUTBOX_TASK_BATCH, Sidecar } from "./sidecar.ts";
 import { configureLogTape, logError, logInfo, logWarn, openLogFileFromEnvironment } from "./log.ts";
 
 export const SIDECAR_VERSION = "0.1.0";
@@ -66,7 +65,7 @@ if (import.meta.main) {
   const realFetch = globalThis.fetch;
   const api = new InternalApi({ key, transport: (request) => realFetch(request, { client }) });
   const sidecarQueues = createSidecarQueues(db);
-  const sidecar = new Sidecar({ api, kv: new SqliteKvStore(db), queue: sidecarQueues.queues, serviceKey: key });
+  const sidecar = new Sidecar({ api, kv: new SqliteKvStore(db), queue: sidecarQueues.queues, serviceKey: key, debug: isFedifyDebugEnabled() });
   // RD30 (FEDERATION_REMOTE_READING_DESIGN.md Section 6.7): a request of Fedify to the origin of this server goes to the request handler of this process, not to the network.
   globalThis.fetch = loopbackFetch(realFetch, async () => (await sidecar.config()).canonical_origin, (request) => sidecar.handle(request), async () => (await sidecar.config()).handle_host);
 

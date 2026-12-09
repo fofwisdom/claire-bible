@@ -38,7 +38,8 @@
         "context": null,
         "in_reply_to": null,
         "quote": null,
-        "quote_authorized": null
+        "quote_authorized": null,
+        "poll": null
       },
       "parents": [],
       "actor_type": "Person",

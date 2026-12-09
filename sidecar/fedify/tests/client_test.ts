@@ -202,3 +202,48 @@ Deno.test("flag client task sends Flag from server actor with object_iris and co
     restore();
   }
 });
+
+Deno.test("vote client task sends Create(Note) with name and inReplyTo to poll author, and rejects invalid or blocked votes", async () => {
+  const { fake, sidecar, deliveries, setTasks, setAck, restore } = setup();
+  try {
+    setTasks([
+      task(14, "vote", "https://remote.example/users/carol", null, {
+        object_iris: ["https://remote.example/notes/poll-1"],
+        content: "Red",
+      }),
+      task(15, "vote", "https://remote.example/users/carol", null, {
+        object_iris: ["https://blocked.example/notes/poll-2"],
+        content: "Red",
+      }),
+      task(16, "vote", "https://remote.example/users/carol", null, {
+        object_iris: [],
+        content: "",
+      }),
+    ]);
+    setAck(14);
+    setAck(15, "rejected");
+    setAck(16, "rejected");
+    assert.equal(await sidecar.processClientTasks(), 3);
+    assert.deepEqual(fake.clientAcks, [
+      { id: 14, result: "handed_off", error_code: null, actor: null },
+      { id: 15, result: "rejected", error_code: "blocked_domain", actor: null },
+      { id: 16, result: "rejected", error_code: "invalid_vote", actor: null },
+    ]);
+
+    assert.equal(deliveries.length, 1);
+    const voteCreate = deliveries[0].body;
+    assert.equal(voteCreate.type, "Create");
+    assert.equal(voteCreate.id, `${ALICE_URL}#votes/14/create`);
+    assert.equal(voteCreate.actor, ALICE_URL);
+    assert.equal(voteCreate.to, "https://remote.example/users/carol");
+    const voteNote = voteCreate.object as Record<string, unknown>;
+    assert.equal(voteNote.id, `${ALICE_URL}#votes/14`);
+    assert.equal(voteNote.type, "Note");
+    assert.equal(voteNote.attributedTo, ALICE_URL);
+    assert.equal(voteNote.name, "Red");
+    assert.equal(voteNote.inReplyTo, "https://remote.example/notes/poll-1");
+    assert.equal(voteNote.to, "https://remote.example/users/carol");
+  } finally {
+    restore();
+  }
+});

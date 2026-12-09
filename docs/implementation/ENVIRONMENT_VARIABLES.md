@@ -102,6 +102,7 @@ Retired `CB_RAUTHY*` variables (`CB_RAUTHY_IMAGE`, `CB_RAUTHY_TAG`, `CB_RAUTHY_S
 | `CLAIRE_FEDIFY_LOG_FILE` | `/logs/fedify.log` (Compose) | Path in the container | The log file of the sidecar (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.8). Compose mounts `<CB_LOG_DIR>/fedify` at `/logs`. Not set: the sidecar writes one `WARNING` line and writes no log file. |
 | `CLAIRE_FEDIFY_HOST` | `0.0.0.0` | IP 주소 | 사이드카 HTTP 리스너 주소(컨테이너 내부). |
 | `CLAIRE_FEDIFY_PORT` | `8790` | 정수 | 사이드카 HTTP 리스너 포트(컨테이너 내부). 개발 환경의 호스트 포트는 `CB_FEDIFY_PORT`(`8791`)이고, 운영 환경에서는 호스트 포트를 열지 않고 `edge`가 `fedify:8790`으로 연결한다. |
+| `CLAIRE_FEDIFY_DEBUG` | `""` (off) | `"1"` or unset | Enables development-only `@fedify/debugger` (`/__debug__`) and `@fedify/fedify/otel` (`FedifySpanExporter` + `BasicTracerProvider`) on the Fedify sidecar. Off by default and omitted from production `Dockerfile` `--allow-env` (checked via `Deno.permissions.querySync`). |
 
 **`CLAIRE_FEDIFY_URL` (`api` 서비스).** 위 표와 반대 방향의 변수다. Claire가 사이드카에 조회를 요청하는 주소이며 `docker-compose.yml`이 `api` 서비스에 `http://fedify:8790`으로 넣는다. 서비스 키로 서명한 `GET /internal/webfinger`(방문자 홈 서버의 Activity Intents)와 `GET /internal/lookup`(연합우주 조회)에 쓴다(`federation_internal.sidecar_endpoint`). 값이나 서비스 키 파일이 없으면 연합우주 조회는 503 `lookup_unavailable`로 답하고, 다른 경로로 대신 읽지 않는다.
 

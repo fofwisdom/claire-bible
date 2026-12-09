@@ -425,14 +425,28 @@ button.cl-avatar { border: 0; cursor: pointer; padding: 0; }
 .cl-media-cover { position: absolute; inset: 0; z-index: 1; border: 0; background: rgba(0, 0, 0, 0.35); color: #ffffff; font-size: 12.5px; font-weight: 700; cursor: pointer; }
 .cl-media-hide { position: absolute; top: 6px; right: 6px; border: 0; border-radius: 4px; padding: 2px 6px; font-size: 11px; background: rgba(0, 0, 0, 0.6); color: #ffffff; cursor: pointer; }
 .cl-alt-text { font-size: 12px; padding: 6px 8px; border-radius: 6px; background: var(--panel-bg); border: 1px solid var(--border); }
-.cl-poll { display: flex; flex-direction: column; gap: 5px; }
+.synd-poll-wrap { padding: 10px 12px; border-top: 1px solid var(--border); }
+.cl-poll { display: flex; flex-direction: column; gap: 6px; }
 .cl-poll-opt { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 999px; font-size: 12.5px; cursor: pointer; }
+.cl-poll-opt:hover { border-color: var(--accent); background: var(--hover); }
 .cl-poll-opt input { accent-color: var(--accent); margin: 0; }
-.cl-poll-result { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 10px; border-radius: 6px; font-size: 12.5px; overflow: hidden; }
+.cl-poll-result { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 12.5px; overflow: hidden; }
+.cl-poll-result.mine { border-color: var(--accent); }
 .cl-poll-bar { position: absolute; inset: 0 auto 0 0; background: var(--chip-bg); z-index: 0; }
 .cl-poll-result.mine .cl-poll-bar { background: var(--active); }
 .cl-poll-label, .cl-poll-result b { position: relative; z-index: 1; }
-.cl-poll-foot { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--muted); }
+.cl-poll-label { display: inline-flex; align-items: center; gap: 5px; overflow-wrap: anywhere; }
+.cl-poll-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 11.5px; color: var(--muted); }
+.cl-poll-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.synd-compose-poll { display: flex; flex-direction: column; gap: 8px; }
+.synd-compose-poll-box { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-bg); }
+.synd-compose-poll-box[hidden] { display: none; }
+.synd-compose-poll-options { display: flex; flex-direction: column; gap: 6px; }
+.synd-compose-poll-row { display: flex; align-items: center; gap: 6px; }
+.synd-compose-poll-row input { flex: 1 1 auto; min-width: 0; }
+.synd-compose-poll-settings { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.synd-compose-poll-expiry { display: inline-flex !important; align-items: center; gap: 6px; margin: 0 !important; font-weight: 600 !important; }
+.synd-compose-poll-expiry select { width: auto !important; min-width: 140px; height: 30px !important; }
 .cl-quote { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-bg); cursor: pointer; font-size: 12.5px; }
 .cl-quote:hover { border-color: var(--accent); }
 .cl-quote.is-void { cursor: default; color: var(--muted); font-style: italic; }

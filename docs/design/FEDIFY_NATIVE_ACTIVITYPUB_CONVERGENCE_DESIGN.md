@@ -88,7 +88,7 @@ Separate the sidecar into two explicit lanes:
   - Add `doubleKnock` to Lane B Knowledge Federation outbox delivery (`sidecar/fedify/src/sidecar.ts` / `knowledge.ts`).
   - Split `sidecar/fedify/src/sidecar.ts` using `createFederationBuilder()` into focused modules (`actors.ts`, `collections.ts`, `inbox.ts`, `objects.ts`).
   - Set explicit `userAgent`, `documentLoaderTimeout`, `signatureTimeWindow`, `outboxRetryPolicy`, `inboxRetryPolicy`, and all 8 `kvPrefixes`.
-  - Add `@fedify/lint` checks to `deno task check`.
+  - Add `deno lint` checks to `deno task check` (with `@fedify/lint` kept as a manual non-locked audit so `eslint`/`argparse` `Python-2.0` does not enter `deno.lock`).
 
 ### `FN7`: Phase 2 — Fedify-Native Social, Moderation, and Tooling Expansion (Owner Decision 3)
 
@@ -235,10 +235,10 @@ The following rules remain unchanged across all phases:
 | Fedify 2.4.6 Package / Tool | Status Before Design | Current Location | Target Phase |
 | :--- | :--- | :--- | :--- |
 | `@fedify/vocab-runtime` formal `deno.json` import | Partial (unaliased specifier) | `sidecar/fedify/deno.json` + 8 files | `P0` |
-| `@fedify/lint` | Unwired | `sidecar/fedify/deno.json` | `P1` |
-| `@fedify/testing` | Unwired | `sidecar/fedify/tests/` | `P2` |
-| `@fedify/debugger` (`/__debug__`, dev only) | Unwired | — | `P2` |
-| `@fedify/cli` | Unwired | — | `P2` (dev docs) |
+| `@fedify/lint` | Unwired | `sidecar/fedify/deno.json` (manual audit only) | `Opt-A` (`Python-2.0` excluded; `deno lint` wired in `FNU2e`) |
+| `@fedify/testing` | Implemented (`FNU2e`) | `sidecar/fedify/tests/` | `P2` |
+| `@fedify/debugger` (`/__debug__`, dev only) | Implemented (`FNU2e`) | `sidecar/fedify/src/sidecar.ts` (`CLAIRE_FEDIFY_DEBUG=1`) | `P2` |
+| `@fedify/cli` | Documented (`FNU2e`) | `sidecar/fedify/README.md` | `P2` |
 | `@fedify/relay`, non-SQLite drivers, framework adapters | Unwired | — | `Exclude` |
 
 ---
@@ -276,11 +276,11 @@ The following rules remain unchanged across all phases:
 - **Decisions of the agent (not owner decisions)**: a request goes out only on Enter, not for each key; only a signed-in account can look up; the severity `limit` hides a post of an author that the account does not follow, and the profile stays visible; the numbers of a profile are the `totalItems` of the three collections; an answer stays in memory for 300 seconds, and one account gets 30 lookups in 60 seconds; the page parameters `object`, `uri`, and `inReplyTo` of the Activity Intent templates that `FNU1` published open the lookup view (before this unit no page code read them).
 - **Verification**: `deno task check`, `deno task test`, `.venv/bin/pytest tests/test_federation_lookup.py tests/test_post_interactions.py tests/test_federation_routes.py tests/test_route_surface_contract.py tests/test_api_security.py`, and `e2e/fediverse_lookup.spec.js`.
 
-### `FNU2`: Phase 2 — Social, Moderation, and Tooling Expansion (Waves 1–4)
+### `FNU2`: Phase 2 — Social, Moderation, and Tooling Expansion (Waves 1–6, Implemented 2026-12-09)
 
-Phase 2 executes sequentially in four owner-locked units (`FNU2a` through `FNU2c-2`), followed by `FNU2d` (`Question` polls, `FN7d`) and `@fedify/testing` / `@fedify/debugger` tooling:
+Phase 2 executed sequentially in six owner-locked units (`FNU2a` through `FNU2e`):
 
-- **`FNU2a` (Wave 1 — Contract `1.31`, `client.db` v15, Thread, Quote, and Collection Integrity)**:
+- **`FNU2a` (Wave 1 — Contract `1.31`, `client.db` v15, Thread, Quote, and Collection Integrity, Implemented 2026-12-09)**:
   - `InboxContext.forwardActivity`: `TimelineEventResponse` / `TimelineDecision` adds `forward_actor_public_ids` (`string[]`) for reply `Create` activities targeting local objects so followers receive thread replies and ghost replies are prevented (`FN7c`).
   - Remote `QuoteAuthorization` verification: `TimelineObject` adds `quote_authorized` (`boolean | null`), persisted in `federation_timeline_items.quote_authorized` (`client.db` v15); the sidecar verifies remote `QuoteAuthorization` proofs (signature/origin and matching `interactingObject` and `interactionTarget`).
   - Inbound `Add` / `Remove` (`featured`): `InboxEvent` adds `target_iri` (`string | null`); the sidecar registers `.on(Add, ...)` and `.on(Remove, ...)` and Claire validates `object_iri` and same-origin `target_iri` in `/inbox-events`.
@@ -295,9 +295,18 @@ Phase 2 executes sequentially in four owner-locked units (`FNU2a` through `FNU2c
   - Actor profile (`FN7a`): `claire.db` v78 adds `avatar_media_key`, `header_media_key`, `profile_fields_json` (max 4 `PropertyValue` items), `indexable`, and `federation_profile_media` (`src/claire/store/federation_profile_media.py`); `/api/account/profile*` (`src/claire/api/accounts_routes/federation_profile.py`) surfaces `GET`/`PATCH` and avatar/header upload/delete queuing `update_actor`; `ActorRecord` emits `icon`, `image`, `fields`, `indexable` (`Person.icon`/`image`/`PropertyValue`/`indexable`).
   - Still images (`FN7a`): `Pillow` (`src/claire/federation/media_images.py`) + `pillow-heif` + pure-Python BlurHash (`toot:blurhash` inbound and outbound), Mastodon 4.3+ image limits (`PNG`/`JPEG`/`WEBP`/`GIF` plus `AVIF` and `HEIC`/`HEIF` inputs converted to universal `JPEG`/`PNG` outputs — and animated `AVIF` or oversize `PNG` converted to `WEBP` — max 16 MiB and 4 per `Note`, avatar/header max 2 MiB capped at 400x400 / 1500x500, EXIF transposed and stripped, decompression-bomb cap `MAX_IMAGE_PIXELS`), `client.db` v17 `federation_media_uploads` + `federation_notes.attachments_json`, `POST`/`GET`/`PATCH /api/federation/media`, public `GET /media/federation/{media_id}`, `NoteRecord.attachments`, `Note` `sensitive` + `media_ids`, and `FNU1a` lookup actor `icon`/`image`/`fields`/`indexable` + attachment `media`.
 
-- **`FNU2c-2` (Wave 4 — Contract `1.34`, Video and Audio Media)**:
+- **`FNU2c-2` (Wave 4 — Contract `1.34`, Video and Audio Media, Implemented 2026-12-09)**:
   - Standalone FFmpeg LGPL Docker daemon (`sidecar/media/`, internal `default` network only, zero internet egress, read-only rootfs, HMAC-SHA256 authenticated `GET /healthz`, `POST /jobs`, `GET /jobs/{job_id}`, `DELETE /jobs/{job_id}` over shared `CLAIRE_MEDIA_STAGING_DIR`), async `POST` (`202`) / `GET /api/federation/media/{media_id}` pipeline (`503 media_processor_unavailable` when unconfigured or unreachable), and public `GET`/`HEAD /media/federation/{media_id}/poster`.
   - Mastodon 4.3+ video (`MP4`/`WEBM`/`MOV`/`M4V` -> H.264/AAC MP4 `faststart`, max 99 MiB, 1 per `Note`, `104 MiB` upload cap in `BodyLimitMiddleware`) and audio (`MP3`/`OGG`/`WAV`/`FLAC`/`OPUS`/`AAC`/`M4A`/`3GP`, max 40 MiB, 1 per `Note`), mutual exclusion (`mixed_media_kinds`, `too_many_attachments`, `media_not_ready`), video poster JPEG BlurHash (`toot:blurhash`), and Contract `1.34` `kind`, `poster_url`, and `duration` on `NoteAttachment` and `TimelineAttachment`.
+
+- **`FNU2d` (Wave 5 — Contract `1.35`, `client.db` v18, `Question` Polls, Backend Implemented 2026-12-09)**:
+  - `client.db` v18 (`src/claire/store/federation_polls.py`): adds `poll_json` columns to `federation_timeline_items` and `federation_notes`, `federation_poll_votes` table (cleaned in `client_db.purge_account` and note deletion), and `"vote"` kind on `federation_client_outbox`.
+  - Contract `1.35` (`NoteRecord.poll`, `TimelineObject.poll`, `InboxEventRequest.vote_option`, `ClientTaskItem.kind = "vote"`): outbound `Note` with `poll` emits `@fedify/vocab` `Question` (`oneOf`/`anyOf`, `voters`, `endTime`/`closed`), inbound `Create(Note)` votes targeting local `Question` records deduplicate single/multi votes and trigger coalesced/throttled `update_note` broadcasts, and outbound votes enqueue `"vote"` tasks (or tally directly on same-server polls) while returning `own_votes` across timeline, note, and `FNU1a` lookup payloads.
+
+- **`FNU2e` (Wave 6 — Official Fedify 2.4.6 Tooling and Dev Observability, Implemented 2026-12-09)**:
+  - Dependencies and licenses (`sidecar/fedify/deno.json`, `deno.lock`, `THIRD_PARTY_LICENSES.md`): added `@fedify/testing@~2.4.6`, `@fedify/debugger@~2.4.6`, and `@opentelemetry/sdk-trace-base@2.12.0` (`Apache-2.0`); all 12 JSR and 33 npm packages match `PERMITTED_LICENSES` in `tests/test_federation_compose.py`. Following owner Option A decision, excluded `@fedify/lint` from `deno.lock` (`eslint` transitive `argparse@2.0.1` `Python-2.0` license) and wired built-in `deno lint` into `deno task check`, keeping `@fedify/lint` documented as an optional manual non-locked audit.
+  - Dev-only debugger and OTel traces (`sidecar/fedify/src/sidecar.ts`, `src/main.ts`): reads `CLAIRE_FEDIFY_DEBUG` safely via `Deno.permissions.querySync` so production `Dockerfile` `--allow-env` stays unchanged; when `CLAIRE_FEDIFY_DEBUG=1`, attaches `@fedify/fedify/otel` (`FedifySpanExporter` + `BasicTracerProvider`) and serves `@fedify/debugger` at `/__debug__` (default OFF returning `404`).
+  - Testing and CLI docs (`sidecar/fedify/tests/`, `README.md`): adopted `@fedify/testing` (`createFederation`, `createContext`) in `lookup_test.ts` (for remote `Question` poll parsing and `ap://` refusal), tested `/__debug__` off-by-default and enabled states in `sidecar_test.ts`, and documented `@fedify/cli` dev commands (`fedify lookup`, `fedify tunnel`, `fedify webfinger`, `fedify nodeinfo`).
 
 - **Console UI & User Home UI (must obey `AGENTS.md` Console UI rules)**:
   - `/account/profile`: avatar (`icon`), header (`image`), custom profile links/fields (`PropertyValue`, max 4), and indexing notice.

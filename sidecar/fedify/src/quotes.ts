@@ -42,8 +42,8 @@ export function buildQuoteAuthorization(ctx: Context<void>, record: QuoteAuthori
   });
 }
 
-// The QuoteRequest of an own note for the author of the quoted object. `instrument` is the quoting Note.
-export function buildQuoteRequest(noteId: URL, actor: URL, quoted: URL, author: URL, note: Note): QuoteRequest {
+// The QuoteRequest of an own note for the author of the quoted object. `instrument` is the quoting Note or Question.
+export function buildQuoteRequest(noteId: URL, actor: URL, quoted: URL, author: URL, note: Note | Question): QuoteRequest {
   return new QuoteRequest({ id: new URL(QUOTE_REQUEST_FRAGMENT, noteId), actor, object: quoted, instrument: note, to: author });
 }
 

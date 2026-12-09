@@ -211,7 +211,7 @@ def test_every_setting_is_documented() -> None:
 
 
 def test_every_documented_variable_exists() -> None:
-    sources = [*ROOT.glob("src/**/*.py"), *ROOT.glob("ops/**/*.py")]
+    sources = [*ROOT.glob("src/**/*.py"), *ROOT.glob("ops/**/*.py"), *ROOT.glob("sidecar/**/*.py"), *ROOT.glob("sidecar/**/*.ts")]
     sources += [ROOT / p for p in _INFRA_SOURCES if (ROOT / p).is_file()]
     corpus = "\n".join(p.read_text(encoding="utf-8", errors="ignore") for p in sources)
     aliases = set(_settings_defaults())

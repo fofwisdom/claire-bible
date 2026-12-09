@@ -25,7 +25,8 @@
           "context": "https://remote.example/contexts/40",
           "in_reply_to": "https://remote.example/notes/40",
           "quote": null,
-          "quote_authorized": null
+          "quote_authorized": null,
+          "poll": null
         }
       ]
     }

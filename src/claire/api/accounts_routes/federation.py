@@ -54,6 +54,7 @@ from ...store import db as dbm
 from ...store import federation as federation_store
 from ...store import federation_client as federation_client_store
 from ...store import federation_opinions as federation_opinions_store
+from ...store import federation_polls as polls_store
 from ...store import federation_quotes as federation_quotes_store
 from ...store import plus_ones as plus_ones_store
 from ...store import feeds as feeds_store
@@ -609,7 +610,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             })
         return out
 
-    def _item_view(item: Any, *, detail: bool = False, extras: dict[int, dict[str, Any]] | None = None) -> dict[str, Any]:
+    def _item_view(item: Any, *, detail: bool = False, extras: dict[int, dict[str, Any]] | None = None, own_votes_map: dict[str, list[int]] | None = None) -> dict[str, Any]:
         # Section 8 rule 4: an item with a content warning shows the summary first. Its text is not in the list. The summary of an ``Article`` is its abstract, not a warning (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV4).
         warned = item.sensitive or (bool(item.summary) and item.object_type != "Article")
         view = {
@@ -627,6 +628,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             "language": item.language,
             "attachments": len(item.attachments),
             "media": _media_views(item.account_id, item.attachments),
+            "poll": polls_store.normalize_poll_view(getattr(item, "poll", None), own_votes=(own_votes_map or {}).get(item.object_iri)),
             "in_reply_to": item.in_reply_to_iri,
             "in_timeline": item.in_timeline,
             "published_at": item.published_at,
@@ -648,6 +650,20 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
     def _extras(client: Any, account_id: int, items: list[Any]) -> dict[int, dict[str, Any]]:
         return federation_notes.item_extras(client, account_id, [item.id for item in items], origin=ctx.config.public_origin)
+
+    def _own_votes(client: Any, account_id: int, items: list[Any]) -> dict[str, list[int]]:
+        poll_iris = [item.object_iri for item in items if getattr(item, "poll", None) is not None]
+        if not poll_iris:
+            return {}
+        conn = open_db(ctx)
+        try:
+            public_id = accounts_store.AccountStore(conn).get(account_id).public_id
+        except accounts_store.AccountNotFound:
+            return {}
+        finally:
+            conn.close()
+        actor_iri = f"{ctx.config.public_origin.rstrip('/')}/ap/actors/{public_id}"
+        return polls_store.own_votes_map(client, account_id, poll_iris, actor_iri)
 
     def _item_id(request: Request) -> int | None:
         raw = request.path_params["item_id"]
@@ -682,10 +698,11 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 rows = federation_client_store.list_author_items(client, account_id, author, limit=limit) if author is not None else federation_client_store.list_timeline(client, account_id, limit=limit, max_id=None if raw_max is None else int(raw_max), filters=filters)
                 counts = federation_client_store.count_timeline(client, account_id)
                 extras = _extras(client, account_id, rows)
+                votes_map = _own_votes(client, account_id, rows)
             finally:
                 client.close()
             # The cursor is the ID of the last item (RD18): a later request with ``max_id`` gives the older items.
-            return {"items": [_item_view(item, extras=extras) for item in rows], "next_max_id": str(rows[-1].id) if len(rows) == limit and author is None else None, "counts": {**counts, "published": published}}
+            return {"items": [_item_view(item, extras=extras, own_votes_map=votes_map) for item in rows], "next_max_id": str(rows[-1].id) if len(rows) == limit and author is None else None, "counts": {**counts, "published": published}}
 
         data = await asyncio.to_thread(_fetch)
         return not_found() if data is None else JSONResponse(data, headers=_NO_STORE)
@@ -705,10 +722,12 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 if item is None:
                     return False
                 thread = federation_client_store.timeline_thread(client, account_id, item_id)
-                extras = _extras(client, account_id, [item, *thread])
+                all_items = [item, *thread]
+                extras = _extras(client, account_id, all_items)
+                votes_map = _own_votes(client, account_id, all_items)
             finally:
                 client.close()
-            return {"item": _item_view(item, detail=True, extras=extras), "thread": [_item_view(entry, detail=True, extras=extras) for entry in thread]}
+            return {"item": _item_view(item, detail=True, extras=extras, own_votes_map=votes_map), "thread": [_item_view(entry, detail=True, extras=extras, own_votes_map=votes_map) for entry in thread]}
 
         data = await asyncio.to_thread(_fetch)
         if data is None:
@@ -737,9 +756,10 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 client.commit()
                 counts = federation_client_store.count_timeline(client, account_id)
                 extras = {} if item is None else _extras(client, account_id, [item])
+                votes_map = {} if item is None else _own_votes(client, account_id, [item])
             finally:
                 client.close()
-            return False if item is None else {"item": _item_view(item, extras=extras), "counts": counts}
+            return False if item is None else {"item": _item_view(item, extras=extras, own_votes_map=votes_map), "counts": counts}
 
         data = await asyncio.to_thread(_execute)
         if data is None:

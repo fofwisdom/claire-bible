@@ -808,6 +808,8 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("DELETE", "/api/federation/timeline/{item_id}/favourite"): _any("owner", "none"),
     ("POST", "/api/federation/timeline/{item_id}/boost"): _any("owner", "none"),
     ("DELETE", "/api/federation/timeline/{item_id}/boost"): _any("owner", "none"),
+    # Poll voting (FNU2d)
+    ("POST", "/api/federation/timeline/{item_id}/vote"): _any("owner", "none"),
     # Quotes (FEP-044f, FEDERATION_REMOTE_READING_DESIGN.md Sections 5.4 rule 6 and 6.6 rule 5, unit FP4-9Q): the quote requests for own objects, and the quote policy of a published document.
     ("GET", "/api/federation/quotes"): _any("owner", "none"),
     ("HEAD", "/api/federation/quotes"): _any("owner", "none"),

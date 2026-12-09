@@ -287,7 +287,7 @@ Deno.test("a self-check tells a changed path, a changed Host, and an answer that
 });
 
 Deno.test("each answer has the marker header, and it shows no server data", async () => {
-  const { sidecar, fake } = setup();
+  const { sidecar } = setup();
   // A path of Claire, an unknown federation path, and an actor path: each answer has the marker.
   for (const [path, status] of [["/", 404], ["/ap/unknown", 404], ["/ap/actors/server", 200]] as const) {
     const response = await sidecar.handle(new Request(`${LISTEN}${path}`, { headers: { accept: AS2 } }));
@@ -659,15 +659,15 @@ Deno.test("GET /internal/webfinger requires HMAC signature and resolves via ctx.
   assert.equal(unsigned.status, 401);
 
   const realFetch = globalThis.fetch;
-  globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+  globalThis.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     const req = input instanceof Request ? input : new Request(input, init);
     if (req.url === "https://remote.example/.well-known/webfinger?resource=acct%3Aalice%40remote.example") {
-      return Response.json(
+      return Promise.resolve(Response.json(
         { subject: "acct:alice@remote.example", links: [{ rel: "https://w3id.org/fep/3b86/Follow", template: "https://remote.example/authorize_interaction?uri={uri}" }] },
         { headers: { "content-type": "application/jrd+json" } },
-      );
+      ));
     }
-    return new Response("Not Found", { status: 404 });
+    return Promise.resolve(new Response("Not Found", { status: 404 }));
   };
   try {
     const ts = String(fake.now);
@@ -713,4 +713,26 @@ Deno.test("actor icon, image, PropertyValue fields, and indexable are serialized
     { type: "PropertyValue", name: "Third", value: "Value 3" },
     { type: "PropertyValue", name: "Fourth", value: "Value 4" },
   ]);
+});
+
+Deno.test("Fedify debugger dashboard /__debug__ is disabled by default and enabled only by CLAIRE_FEDIFY_DEBUG=1", async () => {
+  const { sidecar } = setup();
+  const disabledRes = await sidecar.handle(new Request(`${LISTEN}/__debug__`));
+  assert.equal(disabledRes.status, 404);
+  sidecar.close();
+
+  const prev = Deno.env.get("CLAIRE_FEDIFY_DEBUG");
+  Deno.env.set("CLAIRE_FEDIFY_DEBUG", "1");
+  const dbgSetup = setup();
+  try {
+    const enabledRes = await dbgSetup.sidecar.handle(new Request(`${LISTEN}/__debug__`));
+    assert.equal(enabledRes.status, 200);
+    assert.match(enabledRes.headers.get("content-type") ?? "", /text\/html/i);
+    const html = await enabledRes.text();
+    assert.match(html, /Fedify/i);
+  } finally {
+    dbgSetup.sidecar.close();
+    if (prev === undefined) Deno.env.delete("CLAIRE_FEDIFY_DEBUG");
+    else Deno.env.set("CLAIRE_FEDIFY_DEBUG", prev);
+  }
 });

@@ -8,7 +8,7 @@ The sidecar is the ActivityPub protocol adapter of Claire Bible. Claire is canon
 | :--- | :--- |
 | `src/internal_api.ts` | Signed client for the internal federation API of Claire, with sealed response shapes |
 | `src/sidecar.ts` | Sidecar HTTP entrypoint, `Sidecar` lifecycle, signed `GET /internal/webfinger` and `GET /internal/lookup`, task pollers, server rules, and self-checks |
-| `src/actors.ts`, `src/objects.ts`, `src/collections.ts`, `src/inbox.ts`, `src/federation.ts` | Fedify 2.4.6 `FederationBuilder` modules: WebFinger FEP-3b86 + `mapAlias`, NodeInfo 2.1 counts, `Person` media/fields/`indexable`, `Article`/`Note` (`Image`/`Video`/`Audio` + `toot:blurhash`/`toot:focalPoint`)/`Tombstone`/`QuoteAuthorization`, `followers` (`?base-url=` FEP-8fcf sync), `following`, `outbox`, `featured`, `tags`, `replies`/`likes`/`shares` `setOrderedCollectionDispatcher`, typed inbox listeners, and explicit runtime/retry/`kvPrefixes` options |
+| `src/actors.ts`, `src/objects.ts`, `src/collections.ts`, `src/inbox.ts`, `src/federation.ts` | Fedify 2.4.6 `FederationBuilder` modules: WebFinger FEP-3b86 + `mapAlias`, NodeInfo 2.1 counts, `Person` media/fields/`indexable`, `Article`/`Note`/`Question` polls (`Image`/`Video`/`Audio` + `toot:blurhash`/`toot:focalPoint`)/`Tombstone`/`QuoteAuthorization`, `followers` (`?base-url=` FEP-8fcf sync), `following`, `outbox`, `featured`, `tags`, `replies`/`likes`/`shares` `setOrderedCollectionDispatcher`, typed inbox listeners, and explicit runtime/retry/`kvPrefixes` options |
 | `src/lookup.ts` | Fediverse lookup for Claire with `ctx.lookupObject`: the profile of an actor, or the normal form of a public post |
 | `src/queues.ts` | Role-split SQLite message queues (`fedify_msg_inbox`, `fedify_msg_outbox`, `fedify_msg_fanout`, `fedify_msg_task`), `ParallelMessageQueue(4)`, and one-time legacy `fedify_message` migration |
 | `src/claire_contexts.ts` | Single registration module for local Claire JSON-LD v1–v3 documents in Fedify `preloadedContexts` |
@@ -18,7 +18,7 @@ The sidecar is the ActivityPub protocol adapter of Claire Bible. Claire is canon
 | `src/purge.ts` | Exports `HOST_KV_PREFIXES` (4 host-scoped keys for server purge) and `ALL_KV_PREFIXES` (all 8 Fedify 2.4.6 KV prefixes) |
 | `src/main.ts` | Entry point: log, database, Unix socket client, heartbeat, the loops (tasks, reads, reports about other servers), the last report at `SIGTERM` or `SIGINT`, HTTP listener |
 | `src/log.ts` | Log lines (`logInfo`, `logWarn`, `logError`), the daily log file of `CLAIRE_FEDIFY_LOG_FILE`, and the LogTape sink. The source uses no `console` |
-| `tests/` | Tests against the contract fixtures in `tests/fixtures/federation_contract/` of the repository |
+| `tests/` | Tests against the contract fixtures in `tests/fixtures/federation_contract/` of the repository, plus mock federation/context checks using `@fedify/testing` |
 
 ## Commands
 
@@ -32,7 +32,19 @@ deno task test
 deno task check
 ```
 
+`deno task check` runs `deno check --frozen src/main.ts tests/ e2e/` and `deno lint`. The `@fedify/lint` plugin stays outside `deno.json` and `deno.lock` because its `eslint` dependency tree pulls `argparse@2.0.1` (`Python-2.0`), which is outside the permitted license set (`MIT`, `Apache-2.0`, `ISC`, `BSD`, `0BSD`). You can run a manual `@fedify/lint` check out-of-band during development (audited with zero `@fedify/lint/*` violations across `src/`).
+
 The Python test `tests/test_fedify_sidecar.py` runs the same tests and starts the sidecar with a real Claire process.
+
+## Dev Observability and CLI Workflows
+
+- **Fedify Debugger Dashboard (`CLAIRE_FEDIFY_DEBUG=1`)**: Disabled by default in production (`404` on `/__debug__`; read via `Deno.permissions.querySync` so production `--allow-env` restrictions do not fail). When `CLAIRE_FEDIFY_DEBUG=1` is set in development (for example with `--allow-env` covering `CLAIRE_FEDIFY_DEBUG` and OpenTelemetry `OTEL_*` variables), the sidecar enables `@fedify/fedify/otel` (`FedifySpanExporter` + `BasicTracerProvider`) and wraps the federation with `@fedify/debugger` at `/__debug__`.
+- **Testing Utilities (`@fedify/testing`)**: Unit tests in `tests/lookup_test.ts` use `createFederation` and `createContext` from `@fedify/testing` alongside `@fedify/vocab` helpers to isolate remote lookups and `Question` poll parsing.
+- **Official `@fedify/cli` Workflows**: During local development, use the standalone Fedify CLI to inspect local/remote endpoints and expose localhost inboxes over HTTPS without bundling CLI dependencies into the production container:
+  - `fedify lookup https://localhost:8790/ap/actors/116412345678901234` (inspect serialized `Person`, `Note`, or `Question`)
+  - `fedify webfinger acct:alice@claire.example.com` (check JRD links and aliases)
+  - `fedify nodeinfo https://claire.example.com` (check NodeInfo 2.1 counts)
+  - `fedify tunnel 8790` (expose a local dev instance for remote federation testing)
 
 ## Public Paths
 
@@ -44,7 +56,7 @@ The sidecar reads the outbox tasks of Claire each 5 seconds, gives each task to 
 
 ## Rules and Reports for Other Servers
 
-Contract 1.34 of the internal API (building on Contracts 1.29–1.33, [`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](../../docs/design/FEDERATED_SERVER_MANAGEMENT_DESIGN.md) Sections 6.2, 6.4, 7, 9, and 14.3, and [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](../../docs/design/FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md)).
+Contract 1.35 of the internal API (building on Contracts 1.29–1.34, [`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](../../docs/design/FEDERATED_SERVER_MANAGEMENT_DESIGN.md) Sections 6.2, 6.4, 7, 9, and 14.3, and [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](../../docs/design/FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md)).
 
 | Internal route | Use in the sidecar |
 | :--- | :--- |
@@ -58,4 +70,4 @@ A report that Claire did not get keeps its sums for the next report. The circuit
 
 ## Dependencies
 
-A dependency must have the MIT, Apache-2.0, BSD, or ISC license. `@fedify/vocab-runtime` (`~2.4.6`) is pinned in `deno.json` alongside `@fedify/fedify`. Do not set `allowPrivateAddress` outside the dev-mode gate in `src/sidecar.ts`: a test fails if `allowPrivateAddress: true` appears or any other file sets it.
+A dependency must have the MIT, Apache-2.0, BSD, or ISC license. `@fedify/vocab-runtime` (`~2.4.6`), `@fedify/testing` (`~2.4.6`), `@fedify/debugger` (`~2.4.6`), and `@opentelemetry/sdk-trace-base` (`2.12.0`) are pinned in `deno.json` alongside `@fedify/fedify`. Do not set `allowPrivateAddress` outside the dev-mode gate in `src/sidecar.ts`: a test fails if `allowPrivateAddress: true` appears or any other file sets it.

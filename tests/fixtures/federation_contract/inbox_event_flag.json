@@ -18,7 +18,8 @@
         "https://claire.example.com/ap/objects/1"
       ],
       "report_content": "Spam advertisement",
-      "verified_by": "http-signature"
+      "verified_by": "http-signature",
+      "vote_option": null
     }
   },
   "status": 200,

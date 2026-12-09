@@ -9,7 +9,7 @@
 // - The same records feed the sums of the reports about other servers (contract 1.29, server_reports.ts).
 
 import { classifyError, TRAFFIC_WINDOW_SECONDS } from "./probes.ts";
-import type { DeliveryError, DeliveryRecord, Diagnostics, InboundDecisionRecord, InboundRejection, InboundRejectionCount, InboxKind, KnowledgeOutboxTask, SignatureForm } from "./internal_api.ts";
+import type { DeliveryError, DeliveryRecord, Diagnostics, InboundDecisionRecord, InboundRejection, InboundRejectionCount, KnowledgeOutboxTask, SignatureForm } from "./internal_api.ts";
 import { logInfo, logWarn } from "./log.ts";
 import { ServerReports } from "./server_reports.ts";
 

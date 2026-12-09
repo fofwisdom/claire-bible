@@ -11,7 +11,7 @@
 // - Quotes (contract 1.7, unit FP4-9Q, quotes.ts): a Note has canQuote from its quote policy, `quote` (with `quoteUrl`) while its quote waits or is approved, and `quoteAuthorization` for an approved quote. A quote_request task sends QuoteRequest to the author of the quoted object and then Create of the note. The tasks quote_authorize, quote_reject, and quote_revoke answer the request of a remote actor.
 
 import type { Context, DocumentLoader } from "@fedify/fedify";
-import { type Activity, type Actor, Announce, Audio, Create, Delete, Hashtag, Image, isActor, LanguageString, Like, Mention, Note, PUBLIC_COLLECTION, type Recipient, Tombstone, Undo, Update, Video } from "@fedify/fedify/vocab";
+import { type Activity, type Actor, Announce, Audio, Collection, Create, Delete, Hashtag, Image, isActor, LanguageString, Like, Mention, Note, PUBLIC_COLLECTION, Question, type Recipient, Tombstone, Undo, Update, Video } from "@fedify/fedify/vocab";
 import type { InteractionTask, InternalApi, NoteAttachment, NoteRecord, ResolvedMention } from "./internal_api.ts";
 import { buildQuoteAnswer, buildQuoteRequest, quoteInteractionPolicy } from "./quotes.ts";
 import { objectCollections } from "./object_collections.ts";
@@ -83,13 +83,12 @@ function attachmentObject(attachment: NoteAttachment): Image | Video | Audio {
   return new Image({ url, mediaType: attachment.media_type, name: attachment.name, width: attachment.width, height: attachment.height });
 }
 
-// The Note of an own note. The same form is in the delivery and at the object path.
-export function buildNote(ctx: Context<void>, record: NoteRecord, mentions: NoteMention[]): Note {
+// The Note or Question of an own note. The same form is in the delivery and at the object path.
+export function buildNote(ctx: Context<void>, record: NoteRecord, mentions: NoteMention[]): Note | Question {
   const id = noteUri(ctx, record);
   const ccs = [ctx.getFollowersUri(record.actor_public_id), ...mentions.map((m) => new URL(m.iri))];
   if (record.audience !== null) ccs.push(new URL(record.audience));
-  const attachments = record.attachments.slice(0, MAX_NOTE_ATTACHMENTS).map(attachmentObject);
-  return new Note({
+  const common = {
     id,
     // replies, likes, and shares (phase E6).
     ...objectCollections(id, record),
@@ -100,7 +99,6 @@ export function buildNote(ctx: Context<void>, record: NoteRecord, mentions: Note
     replyTarget: record.in_reply_to === null ? null : new URL(record.in_reply_to),
     audience: record.audience === null ? null : new URL(record.audience),
     tags: [...mentions.map((m) => new Mention({ href: new URL(m.iri), name: m.handle ?? m.iri })), ...record.tags.map((t) => new Hashtag({ href: new URL(t.href), name: t.name }))],
-    ...(attachments.length > 0 ? { attachments } : {}),
     // The permalink of the note (contract 1.17). Without it, the object ID.
     url: record.url === null ? id : new URL(record.url),
     published: instant(record.published_at),
@@ -113,11 +111,29 @@ export function buildNote(ctx: Context<void>, record: NoteRecord, mentions: Note
     quote: record.quote === null ? null : new URL(record.quote),
     quoteUrl: record.quote === null ? null : new URL(record.quote),
     quoteAuthorization: record.quote_authorization === null ? null : new URL(record.quote_authorization),
+  };
+  if (record.poll !== null) {
+    const optionNotes = record.poll.options.map((opt) => new Note({ name: opt.title, to: PUBLIC_COLLECTION, replies: new Collection({ totalItems: opt.votes_count }) }));
+    const endTime = record.poll.closed_at === null ? null : instant(record.poll.closed_at);
+    const closed = record.poll.closed ? (endTime ?? instant(record.updated_at)) : null;
+    return new Question({
+      ...common,
+      ...(record.poll.multiple ? { inclusiveOptions: optionNotes } : { exclusiveOptions: optionNotes }),
+      voters: record.poll.voters_count,
+      endTime,
+      closed,
+    });
+  }
+  const attachments = record.attachments.slice(0, MAX_NOTE_ATTACHMENTS).map(attachmentObject);
+  return new Note({
+    ...common,
+    ...(attachments.length > 0 ? { attachments } : {}),
   });
 }
 
 // Adds toot:blurhash and toot:focalPoint properties to a dispatched Note when attachments carry them.
-export async function withNoteAttachmentMetadata(note: Note, attachments: NoteAttachment[], loaders: { contextLoader: DocumentLoader }): Promise<Note> {
+export async function withNoteAttachmentMetadata(note: Note | Question, attachments: NoteAttachment[], loaders: { contextLoader: DocumentLoader }): Promise<Note | Question> {
+  if (!(note instanceof Note)) return note;
   const limited = attachments.slice(0, MAX_NOTE_ATTACHMENTS);
   if (limited.length === 0 || limited.every((a) => a.blurhash === null && a.focal_point === null)) return note;
   const compact = await note.toJsonLd({ format: "compact", contextLoader: loaders.contextLoader }) as Record<string, unknown>;

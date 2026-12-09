@@ -24,11 +24,11 @@
 
   const AVAILABLE = cfg.authScope === "owner";
   const MAX_MEDIA = 4;
-  const KNOWN_ERRORS = ["not_actor", "empty_content", "content_too_long", "summary_too_long", "too_many_mentions", "too_many_tags", "invalid_language", "invalid_mention", "blocked_domain", "item_not_found", "note_not_found", "invalid_quote_policy", "unsupported_media_type", "invalid_image", "invalid_media_file", "file_too_large", "invalid_alt_text", "too_many_attachments", "mixed_media_kinds", "media_not_ready", "media_not_found", "media_processor_unavailable", "transcode_failed", "media_processing_timeout", "media_processing_failed"];
+  const KNOWN_ERRORS = ["not_actor", "empty_content", "content_too_long", "summary_too_long", "too_many_mentions", "too_many_tags", "invalid_language", "invalid_mention", "blocked_domain", "item_not_found", "note_not_found", "invalid_quote_policy", "unsupported_media_type", "invalid_image", "invalid_media_file", "file_too_large", "invalid_alt_text", "too_many_attachments", "mixed_media_kinds", "media_not_ready", "media_not_found", "media_processor_unavailable", "transcode_failed", "media_processing_timeout", "media_processing_failed", "poll_with_media", "invalid_poll", "invalid_poll_options", "invalid_poll_expiry"];
   const QUOTE_ERRORS = ["quote_not_found", "invalid_state", "object_not_found", "quote_always_permitted"];
   const QUOTE_STATES = ["pending", "approved", "refused", "revoked"];
   // mode: "new", "reply", "quote", or "edit". item: the item of a reply, of a quote, or of an edit.
-  const S = { mode: "new", item: null, busy: false, uploading: false, media: [], pollTimer: null, pollGen: 0, opener: null, confirmDeleteId: null };
+  const S = { mode: "new", item: null, busy: false, uploading: false, media: [], pollTimer: null, pollGen: 0, pollActive: false, pollOptions: ["", ""], pollExpiry: 86400, pollMultiple: false, opener: null, confirmDeleteId: null };
   // The quote requests of remote actors: requests wait for the owner, authorizations are approved.
   const Q = { requests: [], authorizations: [], pending: 0, busy: false, confirmRevokeId: null };
   let hooks = { findItem: () => null, applyItem: () => {}, renderClient: () => {}, refresh: () => {}, removed: () => {}, ticker: () => {}, selectItem: () => {} };
@@ -281,7 +281,9 @@
         })).filter((m) => m.id)
       : [];
     S.uploading = false;
+    resetComposePoll();
     renderComposeMedia();
+    renderComposePoll();
     $("note-compose-msg").textContent = "";
     syncComposeSubmitState();
     updateCount();
@@ -304,10 +306,53 @@
     return tr("synd.compose.error.media_processing_failed");
   }
 
+  function resetComposePoll() {
+    S.pollActive = false;
+    S.pollOptions = ["", ""];
+    S.pollExpiry = 86400;
+    S.pollMultiple = false;
+  }
+
+  function renderComposePoll() {
+    const section = $("note-compose-poll-section");
+    const toggleBtn = $("btn-note-compose-poll");
+    const box = $("note-compose-poll-box");
+    const list = $("note-compose-poll-options");
+    const addOptBtn = $("btn-note-compose-poll-add");
+    const expiryEl = $("note-compose-poll-expiry");
+    const multEl = $("note-compose-poll-multiple");
+    const addMediaBtn = $("btn-note-compose-media");
+    if (addMediaBtn) addMediaBtn.disabled = S.uploading || S.pollActive || mediaSlotsRemaining() <= 0;
+    if (!section) return;
+    const isEdit = S.mode === "edit";
+    section.hidden = isEdit;
+    if (toggleBtn) {
+      toggleBtn.disabled = isEdit || S.uploading || S.media.length > 0;
+      toggleBtn.setAttribute("aria-pressed", S.pollActive ? "true" : "false");
+      toggleBtn.textContent = tr(S.pollActive ? "synd.compose.poll_remove" : "synd.compose.poll_add");
+    }
+    if (box) box.hidden = isEdit || !S.pollActive;
+    if (!isEdit && S.pollActive && list) {
+      list.innerHTML = S.pollOptions.map((opt, idx) => {
+        const rm = S.pollOptions.length > 2
+          ? `<button type="button" class="tt-btn synd-mini" data-compose-poll-remove="${idx}" aria-label="${esc(tr("synd.compose.poll_option_remove"))}">${ic("close")}</button>`
+          : "";
+        return `<div class="synd-compose-poll-row"><input type="text" class="tt-search" maxlength="50" data-compose-poll-option="${idx}" value="${esc(opt)}" placeholder="${esc(tr("synd.compose.poll_option_placeholder", { n: idx + 1 }))}"/>${rm}</div>`;
+      }).join("");
+    } else if (list && !S.pollActive) {
+      list.replaceChildren();
+    }
+    if (addOptBtn) addOptBtn.disabled = S.pollOptions.length >= 4;
+    if (expiryEl) expiryEl.value = String(S.pollExpiry);
+    if (multEl) multEl.checked = Boolean(S.pollMultiple);
+  }
+
   function renderComposeMedia() {
     const list = $("note-compose-media-list");
     const addBtn = $("btn-note-compose-media");
-    if (addBtn) addBtn.disabled = S.uploading || mediaSlotsRemaining() <= 0;
+    if (addBtn) addBtn.disabled = S.uploading || S.pollActive || mediaSlotsRemaining() <= 0;
+    const pollToggle = $("btn-note-compose-poll");
+    if (pollToggle) pollToggle.disabled = S.mode === "edit" || S.uploading || S.media.length > 0;
     syncComposeSubmitState();
     if (!list) return;
     if (!S.media.length) { list.replaceChildren(); return; }
@@ -366,6 +411,10 @@
 
   async function uploadComposeFiles(files) {
     const msg = $("note-compose-msg");
+    if (S.pollActive) {
+      if (msg) msg.textContent = tr("synd.compose.error.poll_with_media");
+      return;
+    }
     const picked = Array.from(files || []);
     if (!picked.length) return;
     if (mediaSlotsRemaining() <= 0) {
@@ -436,10 +485,69 @@
       <div id="note-compose-media-list" class="cl-compose-media"></div>
       <label class="synd-layer-check-row" for="note-compose-sensitive"><input id="note-compose-sensitive" type="checkbox"/> <span>${esc(tr("synd.compose.sensitive_label"))}</span></label>`;
     form.insertBefore(mediaSection, msg);
+    const pollSection = document.createElement("div");
+    pollSection.id = "note-compose-poll-section";
+    pollSection.className = "synd-compose-poll";
+    pollSection.innerHTML = `<div class="synd-compose-media-bar">
+        <button type="button" id="btn-note-compose-poll" class="tt-btn synd-mini" aria-pressed="false">${esc(tr("synd.compose.poll_add"))}</button>
+      </div>
+      <div id="note-compose-poll-box" class="synd-compose-poll-box" hidden>
+        <div id="note-compose-poll-options" class="synd-compose-poll-options"></div>
+        <div class="synd-compose-poll-settings">
+          <button type="button" id="btn-note-compose-poll-add" class="tt-btn synd-mini">${ic("plus")} ${esc(tr("synd.compose.poll_option_add"))}</button>
+          <label class="synd-compose-poll-expiry" for="note-compose-poll-expiry"><span>${esc(tr("synd.compose.poll_expiry_label"))}</span><select id="note-compose-poll-expiry" class="tt-search"><option value="300">${esc(tr("synd.compose.poll_expiry.300"))}</option><option value="1800">${esc(tr("synd.compose.poll_expiry.1800"))}</option><option value="3600">${esc(tr("synd.compose.poll_expiry.3600"))}</option><option value="21600">${esc(tr("synd.compose.poll_expiry.21600"))}</option><option value="86400">${esc(tr("synd.compose.poll_expiry.86400"))}</option><option value="259200">${esc(tr("synd.compose.poll_expiry.259200"))}</option><option value="604800">${esc(tr("synd.compose.poll_expiry.604800"))}</option></select></label>
+          <label class="synd-layer-check-row" for="note-compose-poll-multiple"><input id="note-compose-poll-multiple" type="checkbox"/> <span>${esc(tr("synd.compose.poll_multiple_label"))}</span></label>
+        </div>
+      </div>`;
+    form.insertBefore(pollSection, msg);
+    const pollToggle = $("btn-note-compose-poll");
+    if (pollToggle) {
+      pollToggle.addEventListener("click", () => {
+        if (S.mode === "edit" || S.uploading) return;
+        if (S.media.length > 0) {
+          msg.textContent = tr("synd.compose.error.poll_with_media");
+          return;
+        }
+        S.pollActive = !S.pollActive;
+        if (S.pollActive && (!S.pollOptions.length || S.pollOptions.length < 2)) S.pollOptions = ["", ""];
+        msg.textContent = "";
+        renderComposePoll();
+      });
+    }
+    const pollAddOpt = $("btn-note-compose-poll-add");
+    if (pollAddOpt) {
+      pollAddOpt.addEventListener("click", () => {
+        if (S.pollOptions.length >= 4) return;
+        S.pollOptions.push("");
+        renderComposePoll();
+      });
+    }
+    const pollOpts = $("note-compose-poll-options");
+    if (pollOpts) {
+      pollOpts.addEventListener("input", (ev) => {
+        const optEl = ev.target.closest("[data-compose-poll-option]");
+        if (!optEl) return;
+        const idx = Number(optEl.getAttribute("data-compose-poll-option"));
+        if (Number.isInteger(idx) && idx >= 0 && idx < S.pollOptions.length) S.pollOptions[idx] = optEl.value;
+      });
+      pollOpts.addEventListener("click", (ev) => {
+        const rm = ev.target.closest("[data-compose-poll-remove]");
+        if (!rm || S.pollOptions.length <= 2) return;
+        const idx = Number(rm.getAttribute("data-compose-poll-remove"));
+        if (Number.isInteger(idx) && idx >= 0 && idx < S.pollOptions.length) {
+          S.pollOptions.splice(idx, 1);
+          renderComposePoll();
+        }
+      });
+    }
+    const pollExpiryEl = $("note-compose-poll-expiry");
+    if (pollExpiryEl) pollExpiryEl.addEventListener("change", () => { S.pollExpiry = Number(pollExpiryEl.value) || 86400; });
+    const pollMultEl = $("note-compose-poll-multiple");
+    if (pollMultEl) pollMultEl.addEventListener("change", () => { S.pollMultiple = Boolean(pollMultEl.checked); });
     const fileInput = $("note-compose-media-file");
     const addBtn = $("btn-note-compose-media");
     if (addBtn && fileInput) {
-      addBtn.addEventListener("click", () => { if (!S.uploading && mediaSlotsRemaining() > 0) fileInput.click(); });
+      addBtn.addEventListener("click", () => { if (!S.uploading && !S.pollActive && mediaSlotsRemaining() > 0) fileInput.click(); });
       fileInput.addEventListener("change", () => {
         const picked = fileInput.files;
         if (picked && picked.length) uploadComposeFiles(picked).then(() => { fileInput.value = ""; });
@@ -516,6 +624,22 @@
       if (mediaIds.length) {
         body.media_ids = mediaIds;
         if (hasAlt) body.media_alts = mediaAlts;
+      }
+      if (S.pollActive) {
+        if (mediaIds.length) {
+          S.busy = false;
+          button.disabled = false;
+          msg.textContent = tr("synd.compose.error.poll_with_media");
+          return;
+        }
+        const pollOpts = S.pollOptions.map((o) => String(o || "").trim()).filter(Boolean);
+        if (pollOpts.length < 2 || pollOpts.length > 4 || pollOpts.some((o) => o.length > 50) || new Set(pollOpts).size !== pollOpts.length) {
+          S.busy = false;
+          button.disabled = false;
+          msg.textContent = tr("synd.compose.error.invalid_poll_options");
+          return;
+        }
+        body.poll = { options: pollOpts, expires_in: Number(S.pollExpiry) || 86400, multiple: Boolean(S.pollMultiple) };
       }
       if (S.mode === "reply" && S.item) body.in_reply_to = String(S.item.id);
       // A quote: the server sends the request to the author of the quoted post, and the quote waits for the approval.

@@ -18,7 +18,8 @@
       "object_iris": [
         "https://claire.example.com/ap/objects/816412345678901234"
       ],
-      "report_content": null
+      "report_content": null,
+      "vote_option": null
     }
   },
   "status": 200,

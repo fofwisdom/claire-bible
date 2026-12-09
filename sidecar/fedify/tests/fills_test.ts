@@ -18,12 +18,12 @@ function setup() {
   const fetched: string[] = [];
   const standard = getDocumentLoader();
   const realFetch = globalThis.fetch;
-  globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+  globalThis.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input, init);
     const url = request.url;
     fetched.push(url);
-    if (documents.has(url)) return new Response(JSON.stringify(documents.get(url)), { headers: { "content-type": "application/activity+json" } });
-    return new Response("Not Found", { status: 404 });
+    if (documents.has(url)) return Promise.resolve(new Response(JSON.stringify(documents.get(url)), { headers: { "content-type": "application/activity+json" } }));
+    return Promise.resolve(new Response("Not Found", { status: 404 }));
   };
   const documentLoader = async (url: string, init?: { signal?: AbortSignal }) => {
     fetched.push(url);

@@ -25,7 +25,8 @@
           "context": null,
           "in_reply_to": null,
           "quote": null,
-          "quote_authorized": null
+          "quote_authorized": null,
+          "poll": null
         },
         {
           "object_iri": "https://remote.example/users/dan/statuses/2",
@@ -47,7 +48,8 @@
           "context": null,
           "in_reply_to": "https://remote.example/users/dan/statuses/1",
           "quote": null,
-          "quote_authorized": null
+          "quote_authorized": null,
+          "poll": null
         },
         {
           "object_iri": "https://remote.example/users/dan/statuses/3",
@@ -69,7 +71,8 @@
           "context": null,
           "in_reply_to": "https://other.example/users/zoe/statuses/9",
           "quote": null,
-          "quote_authorized": null
+          "quote_authorized": null,
+          "poll": null
         },
         {
           "object_iri": "https://other.example/users/zoe/statuses/9",
@@ -91,7 +94,8 @@
           "context": null,
           "in_reply_to": null,
           "quote": null,
-          "quote_authorized": null
+          "quote_authorized": null,
+          "poll": null
         }
       ],
       "done": true

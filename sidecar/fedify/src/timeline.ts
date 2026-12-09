@@ -11,7 +11,7 @@
 
 import type { DocumentLoader } from "@fedify/fedify";
 import { type Actor, Article, Audio, Document, getTypeId, isActor, LanguageString, Link, Mention, Note, type Object as ASObject, Page, PUBLIC_COLLECTION, Question, Video } from "@fedify/fedify/vocab";
-import type { MediaKind, TimelineActor, TimelineEvent, TimelineObject } from "./internal_api.ts";
+import type { MediaKind, PollData, PollOption, TimelineActor, TimelineEvent, TimelineObject } from "./internal_api.ts";
 import { verifyQuoteAuthorization } from "./quotes.ts";
 
 export const CONTENT_MAX_BYTES = 64 * 1024;
@@ -67,6 +67,8 @@ export interface LoadOptions {
   isBlocked?: (host: string) => Promise<boolean>;
   // Raw JSON-LD object document from an embedded Create or Update activity so unknown extension fields remain readable.
   rawObject?: Record<string, unknown> | null;
+  // Current Unix time in seconds for deterministic poll closure checks.
+  nowSeconds?: number;
 }
 
 // The post types of Section 6.1. Page is the post type of FEP-1b12 forums. A Question is stored as text without votes.
@@ -167,7 +169,6 @@ async function attachmentBlurhashes(post: Post, options: LoadOptions): Promise<M
   if (doc === null) {
     try {
       const loaded = await post.toJsonLd({ contextLoader: options.contextLoader });
-      console.error("DEBUG loaded:", JSON.stringify(loaded));
       if (typeof loaded === "object" && loaded !== null && !Array.isArray(loaded)) doc = loaded as Record<string, unknown>;
     } catch {
       return new Map();
@@ -223,6 +224,39 @@ async function attachmentPosterUrl(attachment: Document, contextLoader?: Documen
   return safeHttpHref(preview?.id ?? attachment.previewId ?? null);
 }
 
+const MAX_POLL_OPTIONS = 32;
+const POLL_OPTION_MAX = 512;
+
+async function extractPoll(post: Post, options: LoadOptions): Promise<PollData | null> {
+  if (!(post instanceof Question)) return null;
+  const load = { documentLoader: noFetch, contextLoader: options.contextLoader, suppressError: true as const };
+  const readOptions = async (stream: AsyncIterable<ASObject>): Promise<PollOption[]> => {
+    const items: PollOption[] = [];
+    for await (const option of stream) {
+      if (items.length >= MAX_POLL_OPTIONS) break;
+      const title = plain(option.name, POLL_OPTION_MAX)?.trim() ?? "";
+      if (!title) continue;
+      let votesCount = 0;
+      const replies = await option.getReplies(load);
+      if (replies !== null && replies.totalItems !== null && Number.isSafeInteger(replies.totalItems) && replies.totalItems >= 0) {
+        votesCount = replies.totalItems;
+      }
+      items.push({ title, votes_count: votesCount });
+    }
+    return items;
+  };
+  const exclusive = await readOptions(post.getExclusiveOptions(load));
+  const multiple = exclusive.length === 0;
+  const pollOptions = multiple ? await readOptions(post.getInclusiveOptions(load)) : exclusive;
+  if (pollOptions.length === 0) return null;
+  const votersCount = post.voters !== null && Number.isSafeInteger(post.voters) && post.voters >= 0 ? post.voters : null;
+  const closedInstant = post.closed instanceof Temporal.Instant ? post.closed : null;
+  const closedAt = seconds(closedInstant ?? post.endTime ?? null);
+  const nowSec = options.nowSeconds ?? Date.now() / 1000;
+  const closed = post.closed === true || closedInstant !== null || (closedAt !== null && closedAt <= nowSec);
+  return { multiple, options: pollOptions, voters_count: votersCount, closed_at: closedAt, closed };
+}
+
 // The normal form of a post with the given author, or the reason why it has none.
 export async function normalObject(post: Post, author: TimelineActor, options: LoadOptions): Promise<TimelineObject | "no_id" | "too_large"> {
   if (post.id === null) return "no_id";
@@ -241,6 +275,7 @@ export async function normalObject(post: Post, author: TimelineActor, options: L
     const duration = attachmentDuration(attachment);
     attachments.push({ kind, url, media_type: attachment.mediaType?.slice(0, 128) ?? null, name: plain(attachment.name, 4096), width: attachment.width, height: attachment.height, blurhash: blurhashes.get(url) ?? null, poster_url: posterUrl, duration });
   }
+  const poll = await extractPoll(post, options);
   const quote = quotedObject(post);
   const quoteAuthorized = quote === null ? null : await verifyQuoteAuthorization(post, quote, options);
   const typeId = getTypeId(post);
@@ -257,6 +292,7 @@ export async function normalObject(post: Post, author: TimelineActor, options: L
     published_at: seconds(post.published),
     updated_at: seconds(post.updated),
     attachments,
+    poll,
     context: post.contextIds[0]?.href ?? null,
     in_reply_to: post.replyTargetId?.href ?? null,
     quote,

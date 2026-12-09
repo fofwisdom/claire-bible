@@ -49,6 +49,10 @@
     detail: null,
     openWarnings: new Set(),
     openMedia: new Set(),
+    pollResultsOpen: new Set(),
+    pollBusy: new Set(),
+    pollErrors: new Map(),
+    pollDraftChoices: new Map(),
     threadFetchId: null,
     following: null,
     blocks: null,
@@ -264,6 +268,7 @@
     if (item.in_reply_to) badges.push(`<span class="tt-link-dot unlinked">↩ ${esc(tr("synd.client.badge.reply"))}</span>`);
     if (item.filled) badges.push(`<span class="tt-link-dot unlinked synd-badge-filled">${esc(tr("synd.client.badge.filled"))}</span>`);
     if (item.linked) badges.push(`<span class="tt-link-dot linked">${ic("book")} ${esc(tr("synd.client.badge.ingested"))}</span>`);
+    if (item.poll) badges.push(`<span class="tt-link-dot unlinked" data-poll-badge>${ic("chart")} ${esc(tr("synd.poll.badge"))}</span>`);
     if (item.attachments) badges.push(`<span class="tt-link-dot unlinked">${ic("paperclip")} ${esc(item.attachments)}</span>`);
     return badges.join("");
   }
@@ -495,6 +500,100 @@
     return `<div class="cl-media count-${items.length}${opened ? "" : " is-hidden"}" data-media-gallery="${esc(entry.id)}">${tiles}${toggle}</div>`;
   }
 
+  // --- Polls (Question, FNU2d) ------------------------------------------------
+
+  const POLL_ERRORS = ["not_actor", "item_not_found", "not_a_poll", "blocked_domain", "blocked_actor", "poll_closed", "already_voted", "invalid_choices"];
+
+  function fmtPollRemaining(closedAt, isClosed) {
+    if (isClosed) return tr("synd.poll.closed");
+    if (typeof closedAt !== "number" || !Number.isFinite(closedAt)) return tr("synd.poll.open");
+    const diff = Math.round(closedAt - Date.now() / 1000);
+    if (diff <= 0) return tr("synd.poll.closed");
+    if (diff >= 86400) return tr("synd.poll.left_days", { count: Math.max(1, Math.round(diff / 86400)) });
+    if (diff >= 3600) return tr("synd.poll.left_hours", { count: Math.max(1, Math.round(diff / 3600)) });
+    return tr("synd.poll.left_minutes", { count: Math.max(1, Math.round(diff / 60)) });
+  }
+
+  function pollHtml(entry) {
+    const poll = entry && entry.poll;
+    if (!poll || !Array.isArray(poll.options) || !poll.options.length) return "";
+    const id = String(entry.id);
+    const ownVotes = Array.isArray(poll.own_votes) ? poll.own_votes : [];
+    const hasVoted = ownVotes.length > 0;
+    const closed = Boolean(poll.closed) || (typeof poll.closed_at === "number" && poll.closed_at <= Date.now() / 1000);
+    const showResults = closed || hasVoted || !IS_OWNER || C.pollResultsOpen.has(id);
+    const busy = C.pollBusy.has(id);
+    const errMsg = C.pollErrors.get(id) || "";
+    const sumVotes = poll.options.reduce((acc, opt) => acc + Math.max(0, Number(opt && opt.votes_count) || 0), 0);
+    const denom = typeof poll.voters_count === "number" && poll.voters_count > 0 ? poll.voters_count : sumVotes;
+    let body;
+    if (showResults) {
+      body = poll.options.map((opt, idx) => {
+        const votes = Math.max(0, Number(opt && opt.votes_count) || 0);
+        const pct = denom > 0 ? Math.min(100, Math.round((votes / denom) * 100)) : 0;
+        const mine = ownVotes.includes(idx);
+        return `<div class="cl-poll-result${mine ? " mine" : ""}" data-poll-option-idx="${idx}"><div class="cl-poll-bar" style="width:${pct}%"></div><span class="cl-poll-label">${mine ? `${ic("check")} ` : ""}${esc((opt && opt.title) || "")}</span><b>${esc(pct)}% (${esc(votes)})</b></div>`;
+      }).join("");
+    } else {
+      const inputType = poll.multiple ? "checkbox" : "radio";
+      const draft = C.pollDraftChoices.get(id);
+      body = poll.options.map((opt, idx) => `<label class="cl-poll-opt"><input type="${inputType}" name="poll-choice-${esc(id)}" data-poll-choice="${esc(id)}" value="${idx}"${draft && draft.has(idx) ? " checked" : ""}${busy ? " disabled" : ""}/><span>${esc((opt && opt.title) || "")}</span></label>`).join("");
+    }
+    const actions = !showResults
+      ? `<div class="cl-poll-actions"><button type="button" class="tt-btn tt-btn-pri synd-mini" data-poll-vote="${esc(id)}" ${busy ? "disabled" : ""}>${esc(tr(busy ? "synd.poll.voting" : "synd.poll.vote"))}</button><button type="button" class="tt-btn synd-mini" data-poll-results="${esc(id)}">${esc(tr("synd.poll.show_results"))}</button></div>`
+      : (IS_OWNER && !closed && !hasVoted
+          ? `<div class="cl-poll-actions"><button type="button" class="tt-btn synd-mini" data-poll-back="${esc(id)}">${esc(tr("synd.poll.back_to_vote"))}</button></div>`
+          : "");
+    const countLabel = typeof poll.voters_count === "number" ? tr("synd.poll.voters", { count: poll.voters_count }) : tr("synd.poll.votes", { count: sumVotes });
+    const statusLabel = fmtPollRemaining(poll.closed_at, closed);
+    return `<div class="synd-poll-wrap"><div class="cl-poll" data-poll="${esc(id)}">${body}${actions}<div class="cl-poll-foot"><span>${esc(countLabel)}</span><span>·</span><span>${esc(statusLabel)}</span></div>${errMsg ? `<div class="synd-note" data-poll-msg="${esc(id)}" role="status">${esc(errMsg)}</div>` : ""}</div></div>`;
+  }
+
+  function applyPollUpdate(itemId, poll) {
+    const key = String(itemId);
+    C.items = C.items.map((x) => (String(x.id) === key ? Object.assign({}, x, { poll }) : x));
+    if (C.detail) {
+      if (C.detail.item && String(C.detail.item.id) === key) C.detail.item = Object.assign({}, C.detail.item, { poll });
+      if (Array.isArray(C.detail.thread)) C.detail.thread = C.detail.thread.map((x) => (String(x.id) === key ? Object.assign({}, x, { poll }) : x));
+    }
+  }
+
+  async function submitVote(itemId) {
+    const id = String(itemId);
+    const reader = $("client-reader");
+    if (!IS_OWNER || !reader || C.pollBusy.has(id)) return;
+    const domChoices = Array.from(reader.querySelectorAll("input[data-poll-choice]:checked"))
+      .filter((el) => el.getAttribute("data-poll-choice") === id)
+      .map((el) => Number(el.value))
+      .filter((n) => Number.isInteger(n) && n >= 0);
+    const draftSet = C.pollDraftChoices.get(id);
+    const choices = domChoices.length
+      ? domChoices
+      : (draftSet ? Array.from(draftSet).filter((n) => Number.isInteger(n) && n >= 0).sort((a, b) => a - b) : []);
+    if (!choices.length) {
+      C.pollErrors.set(id, tr("synd.poll.error.invalid_choices"));
+      renderReader();
+      return;
+    }
+    C.pollBusy.add(id);
+    C.pollErrors.delete(id);
+    renderReader();
+    const result = await api("POST", `/api/federation/timeline/${encodeURIComponent(id)}/vote`, { choices });
+    C.pollBusy.delete(id);
+    if (!result.ok || !result.data || !result.data.poll) {
+      const code = result.data && result.data.error;
+      const msg = POLL_ERRORS.includes(code) ? tr(`synd.poll.error.${code}`) : errorText(result);
+      C.pollErrors.set(id, msg);
+      renderReader();
+      return;
+    }
+    C.pollDraftChoices.delete(id);
+    C.pollResultsOpen.delete(id);
+    applyPollUpdate(id, result.data.poll);
+    renderClient();
+    renderReader();
+  }
+
   // --- Reader and thread ---------------------------------------------------
 
   function frameHtml(entry) {
@@ -525,6 +624,7 @@
       ${linkChips}
       ${warned && open ? `<div class="synd-cw is-open">${ic("warning")} ${esc(warningText(entry) || tr("synd.client.sensitive"))}</div>` : ""}
       ${body}
+      ${open ? pollHtml(entry) : ""}
       ${mediaGalleryHtml(entry)}
     </section>`;
   }
@@ -559,6 +659,10 @@
   }
 
   async function selectItem(id) {
+    if (String(C.selectedId) !== String(id)) {
+      C.pollDraftChoices.clear();
+      C.pollErrors.clear();
+    }
     C.selectedId = id;
     C.detail = null;
     C.threadFetchId = null;
@@ -1009,7 +1113,7 @@
     const pick = (name) => { const el = e.target.closest(`[${name}]`); return el ? el.getAttribute(name) : null; };
     if (Compose && Compose.handleClick(e)) return;
     const stream = pick("data-client-stream") || pick("data-actor-home");
-    if (stream) { if (Feeds) Feeds.deactivate(); C.stream = stream; C.lookupTarget = null; C.lookupError = ""; C.selectedId = null; C.detail = null; loadTimeline(true); return; }
+    if (stream) { if (Feeds) Feeds.deactivate(); C.stream = stream; C.lookupTarget = null; C.lookupError = ""; C.selectedId = null; C.detail = null; C.pollDraftChoices.clear(); loadTimeline(true); return; }
     if (pick("data-profile-follow")) { followProfile(); return; }
     const profileUnfollow = pick("data-profile-unfollow");
     if (profileUnfollow) { unfollowProfile(profileUnfollow); return; }
@@ -1046,6 +1150,12 @@
     if (revealMedia) { C.openMedia.add(String(revealMedia)); renderReader(); return; }
     const hideMedia = pick("data-hide-media");
     if (hideMedia) { C.openMedia.delete(String(hideMedia)); renderReader(); return; }
+    const pollVote = pick("data-poll-vote");
+    if (pollVote) { submitVote(pollVote); return; }
+    const pollResults = pick("data-poll-results");
+    if (pollResults) { C.pollResultsOpen.add(String(pollResults)); renderReader(); return; }
+    const pollBack = pick("data-poll-back");
+    if (pollBack) { C.pollResultsOpen.delete(String(pollBack)); renderReader(); return; }
     const viewId = pick("data-follow-view");
     if (viewId) {
       const f = ((C.following && C.following.items) || []).find((x) => String(x.id) === viewId);
@@ -1058,6 +1168,26 @@
     if (e.target.closest("a, button, input")) return;
     const row = pick("data-item-id");
     if (row) selectItem(row);
+  });
+
+  $("panel-client").addEventListener("change", (e) => {
+    const input = e.target.closest("input[data-poll-choice]");
+    if (!input) return;
+    const id = String(input.getAttribute("data-poll-choice") || "");
+    const idx = Number(input.value);
+    if (!id || !Number.isInteger(idx) || idx < 0) return;
+    let set = C.pollDraftChoices.get(id);
+    if (!set) {
+      set = new Set();
+      C.pollDraftChoices.set(id, set);
+    }
+    if (input.type === "radio") {
+      set.clear();
+      if (input.checked) set.add(idx);
+    } else {
+      if (input.checked) set.add(idx);
+      else set.delete(idx);
+    }
   });
 
   $("client-list").addEventListener("keydown", (e) => {

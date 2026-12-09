@@ -341,3 +341,4 @@ Basis: units KF1 and KF2 (2026-11-17); the routes of the known servers since uni
 | `POST` | `/api/federation/media` | `owner` | Upload note image (sync `201`, <= 16 MiB) or video/audio (async `202` via media daemon, <= 99 MiB / <= 40 MiB; `503 media_processor_unavailable`). |
 | `GET`/`HEAD`/`PATCH` | `/api/federation/media/{media_id}` | `owner` | Poll upload state (`queued`/`processing`/`ready`/`failed`) and update `alt_text` or `focal_point`. |
 | `GET`/`HEAD` | `/media/federation/{media_id}`, `/media/federation/{media_id}/poster` | `public` | Serve public actor media and published note media/posters (`404` for non-owners while unattached draft or deleted). |
+| `POST` | `/api/federation/timeline/{item_id}/vote` | `owner` | Vote on an open Question poll (`{"choices": int[]}`) and enqueue outbound `"vote"` ActivityPub delivery; returns `200 {"poll": {..., "own_votes": int[]}}`. |

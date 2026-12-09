@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { generateCryptoKeyPair, MemoryKvStore, signRequest } from "@fedify/fedify";
-import { type Activity, Announce, Audio, Create, CryptographicKey, Delete, Document, Endpoints, Image, LanguageString, Like, Mention, Note, Page, Person, PUBLIC_COLLECTION, QuoteAuthorization, Undo, Update, Video } from "@fedify/fedify/vocab";
+import { type Activity, Announce, Audio, Collection, Create, CryptographicKey, Delete, Document, Endpoints, Image, LanguageString, Like, Mention, Note, Page, Person, PUBLIC_COLLECTION, Question, QuoteAuthorization, Undo, Update, Video } from "@fedify/fedify/vocab";
 import { InternalApi } from "../src/internal_api.ts";
 import { Sidecar } from "../src/sidecar.ts";
 import { CONTENT_MAX_BYTES, MAX_ATTACHMENTS } from "../src/timeline.ts";
@@ -305,7 +305,7 @@ Deno.test("a Like and an Announce of an object of this server and their Undo are
 });
 
 Deno.test("a Create with a quote populates quote_authorized using remote QuoteAuthorization when followed and skips fetch when unfollowed", async () => {
-  const { fake, post, add, objects, fetched, restore } = setup();
+  const { fake, post, objects, fetched, restore } = setup();
   try {
     fake.timelineDecision = { decision: "accepted", reason: null, items: 1, notices: [], forward_actor_public_ids: [] };
     const authId = "https://forum.example/quote-authorizations/1";
@@ -423,6 +423,109 @@ Deno.test("inbound Video and Audio extract kind, duration, poster_url, and toot:
       { kind: "audio", poster_url: null, duration: 5.25, blurhash: null },
       { kind: "video", poster_url: null, duration: null, blurhash: null },
     ]);
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("inbound Question poll extracts oneOf/anyOf options, voters_count, closed_at, and closed", async () => {
+  const { fake, post, restore } = setup();
+  try {
+    fake.timelineDecision = { decision: "accepted", reason: null, items: 1, notices: [], forward_actor_public_ids: [] };
+    const exclusivePoll = new Question({
+      id: new URL("https://remote.example/notes/poll-1"),
+      attribution: new URL(DAN),
+      content: "<p>Pick a color</p>",
+      to: PUBLIC_COLLECTION,
+      cc: new URL(`${DAN}/followers`),
+      exclusiveOptions: [
+        new Note({ name: "Red", to: PUBLIC_COLLECTION, replies: new Collection({ totalItems: 4 }) }),
+        new Note({ name: "Blue", to: PUBLIC_COLLECTION, replies: new Collection({ totalItems: 7 }) }),
+      ],
+      voters: 11,
+      endTime: Temporal.Instant.fromEpochMilliseconds(2_000_000_000_000),
+    });
+    await post(new Create({ id: new URL("https://remote.example/activities/poll-1"), actor: new URL(DAN), object: exclusivePoll, to: PUBLIC_COLLECTION }));
+    const first = fake.timelineEvents[0].object as { type: string; poll: unknown };
+    assert.equal(first.type, "Question");
+    assert.deepEqual(first.poll, {
+      multiple: false,
+      options: [{ title: "Red", votes_count: 4 }, { title: "Blue", votes_count: 7 }],
+      voters_count: 11,
+      closed_at: 2_000_000_000,
+      closed: false,
+    });
+
+    const inclusiveClosedPoll = new Question({
+      id: new URL("https://remote.example/notes/poll-2"),
+      attribution: new URL(DAN),
+      content: "<p>Closed poll</p>",
+      to: PUBLIC_COLLECTION,
+      inclusiveOptions: [
+        new Note({ name: "A", replies: new Collection({ totalItems: 2 }) }),
+        new Note({ name: "B", replies: new Collection({ totalItems: 3 }) }),
+      ],
+      closed: Temporal.Instant.fromEpochMilliseconds(1_800_000_390_000),
+    });
+    await post(new Create({ id: new URL("https://remote.example/activities/poll-2"), actor: new URL(DAN), object: inclusiveClosedPoll, to: PUBLIC_COLLECTION }));
+    const second = fake.timelineEvents[1].object as { poll: unknown };
+    assert.deepEqual(second.poll, {
+      multiple: true,
+      options: [{ title: "A", votes_count: 2 }, { title: "B", votes_count: 3 }],
+      voters_count: null,
+      closed_at: 1_800_000_390,
+      closed: true,
+    });
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("inbound Create(Note) poll votes target local Question and route to /inbox-events cleanly", async () => {
+  const { fake, post, deliveries, restore } = setup();
+  try {
+    fake.decision = { decision: "accepted", reply: null, reason: null };
+    const localPoll = `${ORIGIN}/ap/objects/816412345678901240`;
+    const localActor = `${ORIGIN}/ap/actors/116412345678901234`;
+    const voteNote = new Note({
+      id: new URL("https://remote.example/votes/bob-1"),
+      attribution: new URL(BOB),
+      name: "Red",
+      content: "",
+      replyTarget: new URL(localPoll),
+      to: new URL(localActor),
+    });
+    assert.equal(await post(new Create({ id: new URL("https://remote.example/activities/vote-1"), actor: new URL(BOB), object: voteNote, to: new URL(localActor) })), 202);
+    assert.deepEqual(fake.timelineEvents, []);
+    assert.deepEqual(deliveries, []);
+    assert.equal(fake.events.length, 1);
+    assert.deepEqual(fake.events[0], {
+      event_id: "https://remote.example/activities/vote-1",
+      type: "Create",
+      object_type: "Note",
+      recipient_public_id: null,
+      actor: { iri: BOB, inbox: `${BOB}/inbox`, shared_inbox: "https://remote.example/inbox" },
+      object_iri: "https://remote.example/votes/bob-1",
+      target_iri: localPoll,
+      object_iris: [],
+      report_content: null,
+      vote_option: "Red",
+      verified_by: "http-signature",
+    });
+
+    // Public vote Note also routes as an inbox poll vote rather than a timeline reply.
+    const publicVote = new Note({
+      id: new URL("https://remote.example/votes/bob-2"),
+      attribution: new URL(BOB),
+      name: "Blue",
+      content: "   ",
+      replyTarget: new URL(localPoll),
+      to: PUBLIC_COLLECTION,
+    });
+    assert.equal(await post(new Create({ id: new URL("https://remote.example/activities/vote-2"), actor: new URL(BOB), object: publicVote, to: PUBLIC_COLLECTION })), 202);
+    assert.deepEqual(fake.timelineEvents, []);
+    assert.equal(fake.events.length, 2);
+    assert.equal(fake.events[1].vote_option, "Blue");
   } finally {
     restore();
   }

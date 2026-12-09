@@ -58,6 +58,7 @@ from ..store import federation_profile_media as profile_media_store
 from ..store import federation_reports as reports_store
 from ..store import federation_notes as notes_store
 from ..store import federation_opinions as opinions_store
+from ..store import federation_polls as polls_store
 from ..store import federation_quotes as quotes_store
 from ..store.secrets import get_secret_service
 from ..i18n import catalog as i18n_catalog
@@ -96,6 +97,8 @@ __all__ = [
     "InboxEventResponse",
     "KnowledgeSelfCheck",
     "LoopState",
+    "PollData",
+    "PollOption",
     "REPORT_ITEMS_MAX",
     "SERVER_UNAVAILABLE",
     "ServerContactsRequest",
@@ -112,7 +115,7 @@ __all__ = [
 ]
 
 # ``major.minor``. Claire refuses a sidecar that has a different major version.
-CONTRACT_VERSION = "1.34"
+CONTRACT_VERSION = "1.35"
 SOFTWARE_NAME = "claire-bible"
 HEARTBEAT_FILE = Path("run") / "federation_heartbeat.json"
 SERVER_ACTOR_ID = "server"
@@ -448,6 +451,7 @@ class InboxEventRequest(_Sealed):
     target_iri: str | None = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
     object_iris: list[Annotated[str, Field(min_length=1, max_length=_MAX_IRI_LENGTH)]] = Field(max_length=32)
     report_content: str | None = Field(max_length=4096)
+    vote_option: str | None = Field(default=None, max_length=512)
     verified_by: Literal["http-signature", "ld-signature", "object-integrity-proof"]
 
 
@@ -584,13 +588,13 @@ class OutboxAckResponse(_Sealed):
 
 
 class ClientTaskItem(_Sealed):
-    """One task of the client outbox (contract 1.32, FEDERATION_REMOTE_READING_DESIGN.md Section 5.2, unit FP4-3 / FNU2b).
+    """One task of the client outbox (contract 1.35, FEDERATION_REMOTE_READING_DESIGN.md Section 5.2, unit FP4-3 / FNU2b / FNU2d).
 
-    ``follow``: ``target`` is the handle or IRI that the owner gave; the sidecar resolves it and sends ``Follow`` with the ID ``{actor}#follows/{following_id}``. ``undo_follow``: ``target`` is the actor IRI; the sidecar sends ``Undo`` of that ``Follow``. ``reject_follow``: ``target`` is the actor IRI of a removed follower; the sidecar sends ``Reject(Follow)``. ``block``/``unblock``: ``following_id`` carries the block ID for ``#blocks/{following_id}``. ``flag``: ``actor_public_id`` is ``server`` for minimal disclosure, ``object_iris`` carries reported IRIs, and ``content`` carries the optional note.
+    ``follow``: ``target`` is the handle or IRI that the owner gave; the sidecar resolves it and sends ``Follow`` with the ID ``{actor}#follows/{following_id}``. ``undo_follow``: ``target`` is the actor IRI; the sidecar sends ``Undo`` of that ``Follow``. ``reject_follow``: ``target`` is the actor IRI of a removed follower; the sidecar sends ``Reject(Follow)``. ``block``/``unblock``: ``following_id`` carries the block ID for ``#blocks/{following_id}``. ``flag``: ``actor_public_id`` is ``server`` for minimal disclosure, ``object_iris`` carries reported IRIs, and ``content`` carries the optional note. ``vote``: ``actor_public_id`` is the voter, ``target`` is the poll author IRI, ``object_iris`` carries ``[poll_object_iri]``, and ``content`` is the option title.
     """
 
     id: int
-    kind: Literal["follow", "undo_follow", "reject_follow", "block", "unblock", "flag"]
+    kind: Literal["follow", "undo_follow", "reject_follow", "block", "unblock", "flag", "vote"]
     actor_public_id: str
     target: str
     following_id: str | None
@@ -633,6 +637,19 @@ class TimelineActor(_Sealed):
     handle: str | None = Field(max_length=512)
 
 
+class PollOption(_Sealed):
+    title: str = Field(min_length=1, max_length=512)
+    votes_count: int = Field(ge=0)
+
+
+class PollData(_Sealed):
+    multiple: bool
+    options: list[PollOption] = Field(min_length=1, max_length=32)
+    voters_count: int | None = Field(default=None, ge=0)
+    closed_at: float | None = None
+    closed: bool = False
+
+
 class TimelineAttachment(_Sealed):
     url: str = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
     kind: Literal["image", "video", "audio"] | None = None
@@ -667,6 +684,8 @@ class TimelineObject(_Sealed):
     quote: str | None = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
     # Contract 1.31 (unit FNU2a): remote ``QuoteAuthorization`` verification outcome when ``quote`` is set, else ``None``.
     quote_authorized: bool | None
+    # Contract 1.35 (unit FNU2d): Question poll data, or ``None`` for non-poll objects.
+    poll: PollData | None = None
 
 
 class TimelineEventRequest(_Sealed):
@@ -1365,6 +1384,8 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         reaction = _reaction_kind(event)
         if reaction is not None and _local_object_public_id(origin, event.object_iri) is not None:
             return _reaction(store, origin, event, *reaction)
+        if event.type == "Create" and event.vote_option is not None:
+            return _vote_event(store, origin, event)
         if event.type in ("Add", "Remove"):
             if event.object_iri is None:
                 return InboxEventResponse(decision="ignored", reply=None, reason="no_object")
@@ -1423,6 +1444,27 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         if account is None:
             return rejected("not_an_actor")
         federation_store.remove_follower(conn, account.id, event.actor.iri)
+        return InboxEventResponse(decision="accepted", reply=None, reason=None)
+
+    def _vote_event(store: accounts_store.AccountStore, origin: str, event: InboxEventRequest) -> InboxEventResponse:
+        """Record an inbound poll vote on a local Question note and trigger a coalesced update broadcast."""
+        target_iri = event.target_iri or event.object_iri
+        public_id = _local_object_public_id(origin, target_iri)
+        if public_id is None or target_iri is None or event.vote_option is None or not client_db.client_db_path(settings.db_file).exists():
+            return InboxEventResponse(decision="ignored", reply=None, reason="no_object")
+        client = client_db.connect_client_existing(client_db.client_db_path(settings.db_file))
+        try:
+            note = notes_store.get_note(client, public_id)
+            if note is None or note.deleted_at is not None or note.poll is None or note.account_id not in _actor_account_ids(store):
+                return InboxEventResponse(decision="ignored", reply=None, reason="no_object")
+            if blocks_store.is_actor_blocked(client, note.account_id, event.actor.iri):
+                return InboxEventResponse(decision="ignored", reply=None, reason="not_an_actor")
+            outcome = polls_store.record_inbound_poll_vote(client, note=note, object_iri=target_iri, voter_iri=event.actor.iri, option_title=event.vote_option, activity_iri=event.object_iri, now=now())
+            if outcome in ("closed", "invalid_option"):
+                return InboxEventResponse(decision="ignored", reply=None, reason="no_object")
+            client.commit()
+        finally:
+            client.close()
         return InboxEventResponse(decision="accepted", reply=None, reason=None)
 
     def _flag_event(store: accounts_store.AccountStore, origin: str, event: InboxEventRequest, actor_host: str) -> InboxEventResponse:
@@ -1975,7 +2017,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                     continue
                 # Claire makes the final check of the availability (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 7.3 item 3, decision A8): a task for a server that gets no delivery is not given, and the account sees the reason. A suspended domain keeps its own reason: the acknowledgement of the sidecar gives it.
                 target_host = _actor_address_host(target)
-                if target_host is not None and task.kind in ("block", "unblock", "flag") and federation_store.blocking_domain(store.conn, target_host) is not None:
+                if target_host is not None and task.kind in ("block", "unblock", "flag", "vote") and federation_store.blocking_domain(store.conn, target_host) is not None:
                     client_store.ack_client_task(client, task.id, result="rejected", error_code="blocked_domain", now=now())
                     continue
                 if target_host is not None and _unavailable(store.conn, target_host) and federation_store.blocking_domain(store.conn, target_host) is None:
@@ -1985,7 +2027,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                     continue
                 object_iris: list[str] = []
                 content: str | None = None
-                if task.kind == "flag" and task.payload_json:
+                if task.kind in ("flag", "vote") and task.payload_json:
                     try:
                         parsed = json.loads(task.payload_json)
                     except json.JSONDecodeError:
