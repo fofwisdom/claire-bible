@@ -1494,7 +1494,7 @@ def get_embed_provider(settings, *, provider_error: Exception | None = None) -> 
 
     ctx = context_of(settings)
     if ctx is None or ctx.is_admin:
-        return get_provider(settings, feature="embed")
+        return get_provider(settings, feature="embed") if _accepts_kwarg(get_provider, "feature") else get_provider(settings)
 
     if ctx.source == "byok":
         err = member_policy_unavailable(ctx, "llm")

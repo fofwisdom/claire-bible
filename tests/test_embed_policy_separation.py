@@ -703,3 +703,29 @@ def test_describe_account_providers_dev_mock_matches_embed_provider_and_keeps_c2
     assert v_prob["embed_source"] == "key_problem"
     assert v_prob["embed_available"] is False
 
+
+def test_get_embed_provider_and_admin_service_tolerate_one_arg_get_provider_monkeypatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import claire.extract.provider as provider_mod
+    import claire.ingest.service as service_mod
+
+    world = _make_world(tmp_path / "one_arg_patch", gemini_key="", environment="development", provider="mock")
+    sentinel = MockProvider()
+    calls: list[object] = []
+
+    def _one_arg_get_provider(s):
+        calls.append(s)
+        return sentinel
+
+    monkeypatch.setattr(provider_mod, "get_provider", _one_arg_get_provider)
+    monkeypatch.setattr(service_mod, "get_provider", _one_arg_get_provider)
+
+    admin_s = settings_for_context(world.settings, admin_context(world.settings))
+    assert get_embed_provider(admin_s) is sentinel
+    assert len(calls) == 1
+
+    calls.clear()
+    svc = IngestService(world.settings, kb_id=0, account_id=1)
+    assert svc.provider is sentinel
+    assert svc.embed_provider is sentinel
+    assert len(calls) == 1
+

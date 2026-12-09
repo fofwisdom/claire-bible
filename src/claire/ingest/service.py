@@ -439,8 +439,8 @@ class IngestService:
         self.provider = provider if provider is not None else self._build_provider()
         if embed_provider is not None:
             self.embed_provider = embed_provider
-        elif provider is not None and provider_context.is_admin:
-            self.embed_provider = provider
+        elif self.provider_context.is_admin:
+            self.embed_provider = self.provider
         else:
             self.embed_provider = self._build_embed_provider()
 
