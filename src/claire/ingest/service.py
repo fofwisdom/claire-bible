@@ -30,7 +30,7 @@ from ..accounts.provider_policy import (
 from ..collaboration import worldview as worldview_mod
 from ..core.config import Settings
 from ..ontology.base import Document
-from ..extract.provider import UnavailableProvider, _accepts_kwarg, get_provider
+from ..extract.provider import ServerEmbedOnlyProvider, UnavailableProvider, _accepts_kwarg, get_embed_provider, get_provider
 from ..core.secret_scrub import scrub_exception, scrub_text
 from ..store import auth_db as _auth_db
 from ..retrieval.query import SearchMode
@@ -243,7 +243,7 @@ def attach_member_hooks(provider: Any, ctx: ProviderContext | None, auth_db_path
     """멤버 컨텍스트면 API 프로바이더(``usage_hooks`` 속성이 있는 것)에 원장 훅을 붙인다. 관리자는 None 그대로."""
     if provider is None or ctx is None or ctx.is_admin or ctx.account_id is None:
         return provider
-    if hasattr(provider, "usage_hooks") and not isinstance(provider, UnavailableProvider):
+    if hasattr(provider, "usage_hooks") and not isinstance(provider, (UnavailableProvider, ServerEmbedOnlyProvider)):
         provider.usage_hooks = server_tier.usage_hooks_for(ctx, auth_db_path=auth_db_path)
     return provider
 
@@ -411,6 +411,7 @@ class IngestService:
         account_id: int | None = None,
         provider_context: ProviderContext | None = None,
         provider_error: ProviderPolicyError | None = None,
+        embed_provider: Any | None = None,
     ):
         """테마 하나의 적재 서비스.
 
@@ -436,6 +437,12 @@ class IngestService:
         else:
             self.s = settings_for_context(settings, provider_context)
         self.provider = provider if provider is not None else self._build_provider()
+        if embed_provider is not None:
+            self.embed_provider = embed_provider
+        elif provider is not None and provider_context.is_admin:
+            self.embed_provider = provider
+        else:
+            self.embed_provider = self._build_embed_provider()
 
     # --- 계정 컨텍스트 (P4, 설계 §10.2–§10.3) ---------------------------------------------
 
@@ -454,6 +461,14 @@ class IngestService:
             return UnavailableProvider(scrub_exception(self.provider_error), error=self.provider_error)
         prov = get_provider(self.s)
         attach_member_hooks(prov, self.provider_context, self.auth_db_path)
+        return prov
+
+    def _build_embed_provider(self) -> Any:
+        """Build embedding provider via get_embed_provider and attach member usage hooks only for BYOK accounts."""
+        prov = get_embed_provider(self.s, provider_error=self.provider_error)
+        ctx = getattr(self, "provider_context", None)
+        if self.provider_error is None and ctx is not None and not ctx.is_admin and ctx.source == "byok":
+            attach_member_hooks(prov, ctx, self.auth_db_path)
         return prov
 
     @contextmanager
@@ -2347,6 +2362,7 @@ class IngestService:
                 mode=mode,
                 include_hidden=include_hidden,
                 kb_id=self.kb_id,
+                embed_provider=getattr(self, "embed_provider", None),
             )
         finally:
             conn.close()
@@ -2703,6 +2719,7 @@ class IngestServicePool:
         self._services: dict[int, tuple[tuple, IngestService]] = {}
         # 컨텍스트 캐시 키 -> 멤버 프로바이더(같은 계정·자격의 테마들이 함께 쓴다)
         self._member_providers: dict[tuple, Any] = {}
+        self._member_embed_providers: dict[tuple, Any] = {}
         if base_service is not None:
             base_ctx = getattr(base_service, "provider_context", None)
             # 컨텍스트를 모르는(레거시·대역) 기본 서비스는 관리자 컨텍스트일 때만 재사용한다.
@@ -2740,6 +2757,7 @@ class IngestServicePool:
                 self.base_settings = self.base_settings.model_copy(update=updates)
             self._services.clear()
             self._member_providers.clear()
+            self._member_embed_providers.clear()
             self._shared_provider = None
             self.base_service = None
             self._config_sig = sig
@@ -2786,13 +2804,17 @@ class IngestServicePool:
                 return cached[1]
             if ctx.is_admin:
                 provider = self.shared_provider
+                embed_provider = self.shared_provider
             elif error is not None:
                 provider = None  # 서비스가 정책 오류를 내는 자리표시자를 만든다
+                embed_provider = None
             else:
                 provider = self._member_providers.get(key)
+                embed_provider = self._member_embed_providers.get(key)
             svc = IngestService(
                 theme_settings,
                 provider=provider,
+                embed_provider=embed_provider,
                 kb_id=theme.id,
                 account_id=owner_id,
                 provider_context=ctx,
@@ -2800,6 +2822,7 @@ class IngestServicePool:
             )
             if error is None and not ctx.is_admin:
                 self._member_providers[key] = svc.provider
+                self._member_embed_providers[key] = svc.embed_provider
             self._services[theme.id] = (key, svc)
             return svc
 
@@ -2818,6 +2841,7 @@ class IngestServicePool:
                 self.base_settings = base_settings
             self._services.clear()
             self._member_providers.clear()
+            self._member_embed_providers.clear()
             self._shared_provider = None
             self.base_service = None
             self._config_sig = _runtime_config_signature(getattr(self.base_settings, "data_dir", None))

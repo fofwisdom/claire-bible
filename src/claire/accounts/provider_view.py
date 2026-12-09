@@ -211,12 +211,30 @@ def describe_account_providers(
 
     features = {name: (has_api and ctx.feature_allowed(name)) for name in ("expand", "presentation", "synthesize")}
     limits = _limits(source, tier, server_admin)
+    server_embed_key_set = bool(str(getattr(settings, "server_gemini_api_key", "") or "").strip())
+    if source == "blocked":
+        embed_source = "blocked"
+        embed_available = False
+    elif source == "key_problem":
+        embed_source = "key_problem"
+        embed_available = False
+    elif source == "byok":
+        embed_source = "byok"
+        embed_available = True
+    elif server_embed_key_set:
+        embed_source = "server"
+        embed_available = True
+    else:
+        embed_source = "unavailable"
+        embed_available = False
     return {
         "source": source,
         "role": role,
         "key": key,
         "slots": slots,
         "embed_model": (kb_embed_model or "").strip() or str(getattr(msettings, "gemini_embed_model", "") or ""),
+        "embed_source": embed_source,
+        "embed_available": embed_available,
         "stt": media("stt"),
         "vlm": media("vlm"),
         "features": features,

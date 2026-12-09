@@ -90,6 +90,7 @@ _KEY_REJECTED_CODES = (401, 403)
 _KEY_REJECTED_MARKERS = ("api key not valid", "api_key_invalid", "permission_denied", "unauthenticated", "api key expired", "invalid api key")
 
 GEMINI_EMBED_DEFAULT_DIM = 3072
+GEMINI_EMBED_MIN_INTERVAL = 0.2
 GEMINI_EMBED_V1_CHAR_BUDGET = 8000
 GEMINI_EMBED_V2_CHAR_BUDGET = 24000
 RETIRED_GEMINI_EMBED_MODELS = frozenset({"gemini-embedding-2-preview", "embedding-2-preview", "text-embedding-004", "embedding-001", "embedding-gecko-001", "gemini-embedding-exp", "gemini-embedding-exp-03-07"})
@@ -345,6 +346,8 @@ class GeminiProvider:
         self.effort = getattr(settings, "gemini_effort", "medium")
         self.embed_model = settings.gemini_embed_model
         self.min_interval = settings.gemini_min_interval
+        cfg_embed_interval = getattr(settings, "gemini_embed_min_interval", None)
+        self.embed_min_interval = float(cfg_embed_interval) if cfg_embed_interval is not None else min(float(self.min_interval), GEMINI_EMBED_MIN_INTERVAL)
         self.max_retries = settings.gemini_max_retries
 
     def _api_model(self) -> str:
@@ -391,11 +394,20 @@ class GeminiProvider:
             raise ValueError(f"Unsupported effort '{eff}' for Gemini model '{self.model}': the Gemini interactions API has no thinking budget. Supported options: {', '.join(supported)}")
         raise ValueError(f"Unsupported effort '{eff}' for Gemini model '{self.model}'. Supported options: {', '.join(supported)}")
 
-    def _throttle(self) -> None:
-        """호출 간 최소 간격 보장(RPM 보호). 자격(credential_key)별 락으로 같은 키의 호출만 직렬화한다."""
-        state = _call_state(getattr(self, "credential_key", "admin"))
+    def _embed_min_interval(self) -> float:
+        explicit = getattr(self, "embed_min_interval", None)
+        if explicit is not None:
+            return max(0.0, float(explicit))
+        return max(0.0, min(float(getattr(self, "min_interval", 0.0)), GEMINI_EMBED_MIN_INTERVAL))
+
+    def _throttle(self, *, bucket: str | None = None, min_interval: float | None = None) -> None:
+        """호출 간 최소 간격 보장(RPM 보호). 자격(credential_key)·버킷별 락으로 같은 키의 같은 버킷 호출만 직렬화한다."""
+        base_key = getattr(self, "credential_key", "admin") or "admin"
+        state_key = f"{base_key}:{bucket}" if bucket else base_key
+        interval = self.min_interval if min_interval is None else min_interval
+        state = _call_state(state_key)
         with state.lock:
-            wait = self.min_interval - (_time.monotonic() - state.last[0])
+            wait = interval - (_time.monotonic() - state.last[0])
             if wait > 1.0:
                 emit_progress(f"RPM 보호 대기 {wait:.0f}s (호출 간격 조절)")
             if wait > 0:
@@ -410,7 +422,7 @@ class GeminiProvider:
         key = getattr(self, "_api_key", "") or ""
         return (key,) if key else ()
 
-    def _call(self, fn):
+    def _call(self, fn, *, bucket: str | None = None, min_interval: float | None = None):
         """throttle + 429/5xx 지수 백오프 재시도로 Gemini 호출을 감싼다.
 
         ``usage_hooks``가 있으면 시도마다 ``before_call()``(예산 없으면 ``ProviderBudgetExceeded``), 성공 뒤 ``after_call(입력, 출력)``.
@@ -425,7 +437,10 @@ class GeminiProvider:
         for attempt in range(self.max_retries + 1):
             if hooks is not None:
                 hooks.before_call()
-            self._throttle()
+            if bucket is None and min_interval is None:
+                self._throttle()
+            else:
+                self._throttle(bucket=bucket, min_interval=min_interval)
             try:
                 resp = fn()
             except ProviderPolicyError:
@@ -537,13 +552,21 @@ class GeminiProvider:
     def _prepare_batch_contents(self, items: list[str], *, task_type: str | None = None, titles: list[str | None] | None = None, model: str | None = None, output_dimensionality: int | None = None) -> tuple[str, str, int, list[Any], Any]:
         from google.genai import types
 
+        raw_model = str(model or getattr(self, "embed_model", "") or "").strip()
+        if raw_model.startswith("models/"):
+            raw_model = raw_model[len("models/"):]
+        batch_prompt_fmt = classify_gemini_embed_model(raw_model)
+        item_titles = [titles[idx] if titles is not None and idx < len(titles) else None for idx in range(len(items))]
+        unique_titles = {t.strip() if isinstance(t, str) and t.strip() else None for t in item_titles}
+        shared_v1_title = next(iter(unique_titles)) if len(unique_titles) == 1 else None
+
         contents: list[Any] = []
-        target_model = ""
-        prompt_fmt = "v2_prompt"
+        target_model = raw_model
+        prompt_fmt = batch_prompt_fmt
         dim = GEMINI_EMBED_DEFAULT_DIM
         config = None
         for idx, item in enumerate(items):
-            item_title = titles[idx] if titles is not None and idx < len(titles) else None
+            item_title = shared_v1_title if batch_prompt_fmt == "v1_param" else item_titles[idx]
             target_model, prompt_fmt, dim, payload_text, config = self._prepare_embed_payload(item, task_type=task_type, title=item_title, model=model, output_dimensionality=output_dimensionality)
             contents.append(types.Content(parts=[types.Part.from_text(text=payload_text)]))
         return target_model, prompt_fmt, dim, contents, config
@@ -551,7 +574,7 @@ class GeminiProvider:
     def embed(self, text: str, *, task_type: str | None = None, title: str | None = None, model: str | None = None, output_dimensionality: int | None = None) -> list[float]:
         """Generate one text embedding with active Gemini model version routing and dimension normalization."""
         target_model, prompt_fmt, dim, payload_text, config = self._prepare_embed_payload(text, task_type=task_type, title=title, model=model, output_dimensionality=output_dimensionality)
-        resp = self._call(lambda: self.client.models.embed_content(model=target_model, contents=payload_text, config=config))
+        resp = self._call(lambda: self.client.models.embed_content(model=target_model, contents=payload_text, config=config), bucket="embed", min_interval=self._embed_min_interval())
         return self._finalize_embed_vector(resp.embeddings[0].values, prompt_fmt=prompt_fmt, dim=dim)
 
     def embed_many(self, items: list[str], *, task_type: str | None = None, titles: list[str | None] | None = None, model: str | None = None, output_dimensionality: int | None = None) -> list[list[float]]:
@@ -559,7 +582,7 @@ class GeminiProvider:
         if not items:
             return []
         target_model, prompt_fmt, dim, contents, config = self._prepare_batch_contents(items, task_type=task_type, titles=titles, model=model, output_dimensionality=output_dimensionality)
-        resp = self._call(lambda: self.client.models.embed_content(model=target_model, contents=contents, config=config))
+        resp = self._call(lambda: self.client.models.embed_content(model=target_model, contents=contents, config=config), bucket="embed", min_interval=self._embed_min_interval())
         return [self._finalize_embed_vector(emb.values, prompt_fmt=prompt_fmt, dim=dim) for emb in resp.embeddings]
 
     def embed_batch_job(self, items: list[str], *, task_type: str | None = None, titles: list[str | None] | None = None, model: str | None = None, output_dimensionality: int | None = None, poll_interval_s: float = 2.0, timeout_s: float = 600.0) -> list[list[float]]:
@@ -570,7 +593,8 @@ class GeminiProvider:
 
         target_model, prompt_fmt, dim, contents, config = self._prepare_batch_contents(items, task_type=task_type, titles=titles, model=model, output_dimensionality=output_dimensionality)
         src = types.EmbeddingsBatchJobSource(inlined_requests=types.EmbedContentBatch(contents=contents, config=config))
-        job = self._call(lambda: self.client.batches.create_embeddings(model=target_model, src=src))
+        embed_interval = self._embed_min_interval()
+        job = self._call(lambda: self.client.batches.create_embeddings(model=target_model, src=src), bucket="embed", min_interval=embed_interval)
         deadline = _time.monotonic() + float(timeout_s)
         while True:
             raw_state = getattr(job, "state", None)
@@ -582,7 +606,7 @@ class GeminiProvider:
             if _time.monotonic() >= deadline:
                 raise TimeoutError(f"Timed out waiting for Gemini embedding batch job {getattr(job, 'name', '<unknown>')}")
             _time.sleep(max(0.0, float(poll_interval_s)))
-            job = self._call(lambda: self.client.batches.get(name=job.name))
+            job = self._call(lambda: self.client.batches.get(name=job.name), bucket="embed", min_interval=embed_interval)
         dest = getattr(job, "dest", None)
         responses = list(getattr(dest, "inlined_embed_content_responses", None) or [])
         out: list[list[float]] = []

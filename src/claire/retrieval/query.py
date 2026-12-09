@@ -76,6 +76,7 @@ def search(
     kb_id: int | None = None,
     as_of: str | None = None,
     include_inferred: bool = True,
+    embed_provider: Any = None,
 ) -> SearchResult:
     if mode not in {"hybrid", "fts"}:
         raise ValueError(f"unsupported search mode: {mode}")
@@ -111,25 +112,26 @@ def search(
             fts_limit = next_limit
             fts_ids = dbm.fts_search(conn, query, limit=fts_limit, kb_id=kb_id)
 
-    # 2) 벡터 후보 (provider 가 임베딩 가능하고 active space가 EOS 퇴역이 아닐 때만)
+    # 2) 벡터 후보 (embed_provider 가 임베딩 가능하고 active space가 EOS 퇴역이 아닐 때만)
     vec_ranked: list[tuple[str, float]] = []
     if mode == "hybrid":
-        if vstore is None or provider is None:
+        eff_embed_provider = embed_provider if embed_provider is not None else provider
+        if vstore is None or eff_embed_provider is None:
             raise ValueError("hybrid search requires a provider and vector store")
         eff_kb_id = kb_id if kb_id is not None else getattr(vstore, "kb_id", None)
         if not is_kb_active_space_eos(conn, eff_kb_id):
             try:
                 # The query uses the model of the active space of the knowledge base, not the model of the provider (EMD1 rule 3).
-                base_pin = resolve_embed_identity(provider)
+                base_pin = resolve_embed_identity(eff_embed_provider)
                 kb_pin = kb_embed_pin(conn, eff_kb_id, base_pin)
                 embed_kwargs: dict[str, Any] = {"task_type": "RETRIEVAL_QUERY"}
                 if kb_pin.model and kb_pin.model != base_pin.model:
                     embed_kwargs["model"] = kb_pin.model
                 try:
-                    qvec = provider.embed(query, **embed_kwargs)
+                    qvec = eff_embed_provider.embed(query, **embed_kwargs)
                     qmodel = kb_pin.model or None
                 except TypeError:
-                    qvec = provider.embed(query)
+                    qvec = eff_embed_provider.embed(query)
                     qmodel = base_pin.model or None
                 # When the query model is not the pinned model of the knowledge base, the search has no vector candidates and uses FTS only (§10.4).
                 vec_ranked = vstore.search(qvec, limit=20, kb_id=eff_kb_id, query_model=qmodel) or []
@@ -160,6 +162,7 @@ def search(
         mode == "hybrid"
         and summarize
         and res.hits
+        and provider is not None
         and hasattr(provider, "summarize_search")
     ):
         context = _build_context(

@@ -408,7 +408,7 @@ def byok_context(
 def tier_context(account_id: int, *, settings: "Settings", tier: ServerTier) -> ProviderContext:
     """The context of an account without a key: the server tier with the server key, or ``source="none"`` when the tier gives no API."""
     tier_provider = str(tier.provider or "none").strip().lower()
-    server_key = str(getattr(settings, "gemini_api_key", "") or "")
+    server_key = str(getattr(settings, "server_gemini_api_key", "") or getattr(settings, "gemini_api_key", "") or "")
     usable = (
         tier_provider in TIER_PROVIDERS
         and tier_provider != "none"

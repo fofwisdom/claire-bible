@@ -707,6 +707,92 @@ class MockProvider:
 
 
 
+class ServerEmbedOnlyProvider:
+    """Server-key embedding facade that exposes ONLY embedding operations and fails closed on all LLM methods."""
+
+    __slots__ = ("_inner", "_factory", "_lock", "_name", "_embed_model", "_reason")
+
+    def __init__(self, inner: Any = None, *, factory: Any = None, name: str | None = None, embed_model: str | None = None, reason: str = "no LLM provider is configured for this account") -> None:
+        if inner is None and factory is None:
+            raise ValueError("ServerEmbedOnlyProvider requires either inner or factory")
+        self._inner = inner
+        self._factory = factory
+        self._lock = threading.Lock()
+        self._name = str(name or (getattr(inner, "name", "") if inner is not None else "") or "gemini")
+        default_model = "mock-embed-64d" if self._name == "mock" else ""
+        resolved_model = str(embed_model or (getattr(inner, "embed_model", "") if inner is not None else "") or default_model)
+        if not resolved_model and self._name == "gemini":
+            from ..core.config import EMBED_MODEL
+
+            resolved_model = EMBED_MODEL
+        self._embed_model = resolved_model
+        self._reason = reason
+
+    def _get_inner(self) -> Any:
+        inner = self._inner
+        if inner is not None:
+            return inner
+        with self._lock:
+            if self._inner is None:
+                self._inner = self._factory()
+            return self._inner
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    @property
+    def embed_model(self) -> str:
+        return self._embed_model
+
+    def has_embed_capability(self) -> bool:
+        if self._inner is not None:
+            if hasattr(self._inner, "has_embed_capability"):
+                return bool(self._inner.has_embed_capability())
+            return getattr(self._inner, "name", "") != "unavailable"
+        return self._name != "unavailable"
+
+    def embed(self, text: str, *, task_type: str | None = None, title: str | None = None, model: str | None = None, output_dimensionality: int | None = None) -> list[float]:
+        inner = self._get_inner()
+        call_kwargs: dict[str, Any] = {}
+        if _accepts_kwarg(inner.embed, "task_type"):
+            call_kwargs["task_type"] = task_type
+        if _accepts_kwarg(inner.embed, "title"):
+            call_kwargs["title"] = title
+        if model is not None and _accepts_kwarg(inner.embed, "model"):
+            call_kwargs["model"] = model
+        if output_dimensionality is not None and _accepts_kwarg(inner.embed, "output_dimensionality"):
+            call_kwargs["output_dimensionality"] = output_dimensionality
+        return inner.embed(text, **call_kwargs)
+
+    def embed_many(self, items: list[str], *, task_type: str | None = None, titles: list[str | None] | None = None, model: str | None = None, output_dimensionality: int | None = None) -> list[list[float]]:
+        inner = self._get_inner()
+        if hasattr(inner, "embed_many"):
+            return inner.embed_many(items, task_type=task_type, titles=titles, model=model, output_dimensionality=output_dimensionality)
+        out: list[list[float]] = []
+        for idx, item in enumerate(items):
+            item_title = titles[idx] if titles is not None and idx < len(titles) else None
+            out.append(self.embed(item, task_type=task_type, title=item_title, model=model, output_dimensionality=output_dimensionality))
+        return out
+
+    def embed_batch_job(self, items: list[str], *, task_type: str | None = None, titles: list[str | None] | None = None, model: str | None = None, output_dimensionality: int | None = None, poll_interval_s: float = 2.0, timeout_s: float = 600.0) -> list[list[float]]:
+        inner = self._get_inner()
+        if hasattr(inner, "embed_batch_job"):
+            return inner.embed_batch_job(items, task_type=task_type, titles=titles, model=model, output_dimensionality=output_dimensionality, poll_interval_s=poll_interval_s, timeout_s=timeout_s)
+        return self.embed_many(items, task_type=task_type, titles=titles, model=model, output_dimensionality=output_dimensionality)
+
+    def __getattr__(self, attr: str):
+        if attr.startswith("__"):
+            raise AttributeError(attr)
+
+        def _fail(*_args, **_kwargs):
+            from ..accounts.provider_policy import ProviderNotConfigured
+
+            raise ProviderNotConfigured(f"{attr}: {self._reason}", remedy="/me에서 API 키를 등록하거나 관리자에게 서버 등급을 요청한다. 원문 저장과 검색은 계속 동작한다.")
+
+        return _fail
+
+
 class UnavailableProvider:
     """운영 환경에서 설정한 프로바이더를 쓸 수 없을 때의 자리표시자.
 
@@ -887,10 +973,13 @@ def _clone_settings_for_slot(settings: Any, *, slot: str, target_provider: str, 
     from ..accounts.provider_policy import context_of
 
     ctx = context_of(settings)
+    server_key = str(getattr(settings, "server_gemini_api_key", "") or "")
     if hasattr(settings, "model_copy"):
         cloned = settings.model_copy(update=updates)
         if ctx is not None:
             setattr(cloned, "provider_context", ctx)
+        if server_key:
+            setattr(cloned, "server_gemini_api_key", server_key)
         return cloned
     from types import SimpleNamespace
 
@@ -900,6 +989,8 @@ def _clone_settings_for_slot(settings: Any, *, slot: str, target_provider: str, 
         data["effective_provider"] = target_provider or getattr(settings, "effective_provider", "mock")
     if ctx is not None:
         data["provider_context"] = ctx
+    if server_key:
+        data["server_gemini_api_key"] = server_key
     return SimpleNamespace(**data)
 
 
@@ -1356,6 +1447,84 @@ def _build_direct_provider(settings) -> Provider:
 
         return GeminiProvider(settings)
     return MockProvider()
+
+
+def _clone_settings_for_server_embed(settings: Any, server_key: str) -> Any:
+    """Create a server-scoped settings copy for server-key embedding without member provider_context."""
+    from ..core.config import EMBED_MODEL
+
+    updates: dict[str, Any] = {"provider": "gemini", "gemini_api_key": server_key, "feature_routing": {}}
+    if hasattr(settings, "model_copy"):
+        cloned = settings.model_copy(update=updates)
+        cloned.provider_context = None
+        cloned.server_gemini_api_key = server_key
+        return cloned
+    from types import SimpleNamespace
+
+    data = dict(vars(settings))
+    data.update(updates)
+    data["provider_context"] = None
+    data["server_gemini_api_key"] = server_key
+    data.setdefault("gemini_model", "")
+    data.setdefault("gemini_effort", "medium")
+    data.setdefault("gemini_embed_model", EMBED_MODEL)
+    data.setdefault("gemini_min_interval", 4.0)
+    data.setdefault("gemini_max_retries", 5)
+    return SimpleNamespace(**data)
+
+
+def _build_server_embed_gemini(settings: Any, server_key: str) -> Provider:
+    from .gemini_provider import GeminiProvider  # lazy import
+
+    server_settings = _clone_settings_for_server_embed(settings, server_key)
+    prov = GeminiProvider(server_settings)
+    prov.credential_key = "server_embed"
+    prov.usage_hooks = None
+    return prov
+
+
+def get_embed_provider(settings, *, provider_error: Exception | None = None) -> Provider:
+    """Return an embedding provider following embedding-policy separation and strict C2 no-fallback."""
+    from ..accounts.provider_policy import ProviderNotAllowed, ProviderNotConfigured, context_of, require_provider_allowed
+    from ..core.config import EMBED_MODEL
+    from ..core.secret_scrub import register_secret, scrub_exception
+
+    if provider_error is not None:
+        return UnavailableProvider(scrub_exception(provider_error), error=provider_error)
+
+    ctx = context_of(settings)
+    if ctx is None or ctx.is_admin:
+        return get_provider(settings, feature="embed")
+
+    if ctx.source == "byok":
+        err = member_policy_unavailable(ctx, "llm")
+        if err is not None:
+            return UnavailableProvider(str(err), error=err)
+        require_provider_allowed(ctx, ctx.provider)
+        if str(ctx.provider or "").strip().lower() == "gemini":
+            from .gemini_provider import GeminiProvider  # lazy import
+
+            return GeminiProvider(settings)
+        return _build_direct_provider(settings)
+
+    if str(getattr(ctx, "credential_key", "") or "").strip().lower() == "blocked":
+        blocked_err = ProviderNotAllowed("embed: account is not allowed to use embedding providers", remedy="계정이 다시 활성화된 뒤에 작업한다.")
+        return UnavailableProvider(str(blocked_err), error=blocked_err)
+
+    server_key = str(getattr(settings, "server_gemini_api_key", "") or "").strip()
+    if server_key:
+        register_secret(server_key)
+        embed_model = str(getattr(settings, "gemini_embed_model", "") or EMBED_MODEL)
+        return ServerEmbedOnlyProvider(factory=lambda: _build_server_embed_gemini(settings, server_key), name="gemini", embed_model=embed_model)
+
+    eff = str(getattr(settings, "effective_provider", "") or "").strip().lower()
+    raw = str(getattr(settings, "provider", "") or "").strip().lower()
+    is_prod = bool(getattr(settings, "is_production", False))
+    if eff == "mock" or raw == "mock" or not is_prod:
+        return ServerEmbedOnlyProvider(MockProvider())
+
+    not_cfg = ProviderNotConfigured("embed: no server Gemini API key is configured for embedding", remedy="관리자에게 서버 Gemini API 키 설정을 요청하거나 /me에서 개인 API 키를 등록한다.")
+    return UnavailableProvider(str(not_cfg), error=not_cfg)
 
 
 def get_provider(settings, *, feature: str | None = None) -> Provider:
