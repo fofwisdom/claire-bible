@@ -327,7 +327,7 @@ def test_e2e_runner_requires_claire_e2e_runner_and_supports_docker_states(tmp_pa
         f"-v {tmp_path}:/src",
         "-w /src",
         "-e CLAIRE_E2E_PORT=8766",
-        "claire-toolbox:dev timeout -k 10 1200 bash /src/scripts/e2e.sh __worker /src/data/e2e-runs/",
+        "claire-toolbox:dev timeout -k 10 1800 bash /src/scripts/e2e.sh __worker /src/data/e2e-runs/",
     ):
         assert fragment in run_line
 

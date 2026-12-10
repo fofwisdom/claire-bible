@@ -13,7 +13,7 @@ RUNS_DIR="$REPO_ROOT/data/e2e-runs"
 ACTIVE_FILE="$RUNS_DIR/active-$PORT"
 KEEP_RUNS=10
 # Time limit of the full run and of one Playwright process, in seconds.
-RUN_TIMEOUT="${CLAIRE_E2E_RUN_TIMEOUT:-1200}"
+RUN_TIMEOUT="${CLAIRE_E2E_RUN_TIMEOUT:-1800}"
 SPEC_TIMEOUT="${CLAIRE_E2E_SPEC_TIMEOUT:-600}"
 
 usage() {
