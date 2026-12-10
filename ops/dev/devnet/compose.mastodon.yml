@@ -1,0 +1,76 @@
+# Development network only: a real Mastodon server m.claire.test for black-box tests of federation with Claire (./cb-manuscript dev devnet up --mastodon).
+# The project is claire-devnet-m. ./cb-manuscript dev devnet up gives each variable; no variable has a default value.
+#   CB_DEVNET_RUN_DIR      The run folder (.dev/devnet): m.env (the configuration of Mastodon, mode 0600) and tls/ca/ca.crt (the private authority).
+#   CB_DEVNET_EDGE_PREFIX  The address prefix of the network claire-devnet-edge (the DNS is .3).
+# Mastodon runs as mastodon.social does: AUTHORIZED_FETCH is on, so each read of a document of Mastodon needs a valid signature of Claire. The configuration follows docs.joinmastodon.org only.
+name: claire-devnet-m
+
+x-mastodon: &mastodon
+  image: ghcr.io/mastodon/mastodon:v5.0.1
+  env_file: "${CB_DEVNET_RUN_DIR:?CB_DEVNET_RUN_DIR is required}/m.env"
+  environment:
+    TZ: "UTC"
+  # The names below claire.test go to the gateway; the gateway is at a private address, which m.env allows (ALLOWED_PRIVATE_ADDRESSES).
+  dns:
+    - "${CB_DEVNET_EDGE_PREFIX:?CB_DEVNET_EDGE_PREFIX is required}.3"
+  volumes:
+    - type: bind
+      source: "${CB_DEVNET_RUN_DIR:?CB_DEVNET_RUN_DIR is required}/tls/ca/ca.crt"
+      target: /devnet/ca.crt
+      read_only: true
+      bind:
+        create_host_path: false
+  mem_limit: 1g
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      TZ: "UTC"
+      POSTGRES_USER: mastodon
+      POSTGRES_PASSWORD: mastodon
+      POSTGRES_DB: mastodon
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "mastodon"]
+      interval: 2s
+      retries: 30
+    mem_limit: 256m
+
+  redis:
+    image: redis:8-alpine
+    environment:
+      TZ: "UTC"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+    mem_limit: 128m
+
+  web:
+    <<: *mastodon
+    command: ["bundle", "exec", "puma", "-C", "config/puma.rb"]
+    depends_on:
+      db: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    networks:
+      default: {}
+      edge:
+        aliases: ["m-web"]
+
+  sidekiq:
+    <<: *mastodon
+    command: ["bundle", "exec", "sidekiq"]
+    depends_on:
+      db: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    networks:
+      default: {}
+      edge: {}
+
+networks:
+  # The database and Redis. No route out.
+  default:
+    internal: true
+  edge:
+    name: claire-devnet-edge
+    external: true

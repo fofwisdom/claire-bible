@@ -235,7 +235,8 @@ def test_devnet_up_fault_logs_and_cli_dispatch(tmp_path: Path, monkeypatch: pyte
         calls.append((list(command), env))
         if "compose.core.yml" in " ".join(command) and "up" in command:
             assert (tmp_path / ".dev" / "devnet" / "gateway.conf").read_text(encoding="utf-8") == faults.render_gateway_conf("normal")
-        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+        stdout = "TOKEN=devnet-token\n" if "runner" in command else ""
+        return subprocess.CompletedProcess(command, 0, stdout=stdout, stderr="")
 
     monkeypatch.setattr(devnet, "_run", fake_run)
 
@@ -271,8 +272,19 @@ def test_devnet_up_fault_logs_and_cli_dispatch(tmp_path: Path, monkeypatch: pyte
     monkeypatch.setattr(devnet.shutil, "which", lambda name: "/usr/bin/docker")
     monkeypatch.setattr(net, "_bootstrap", lambda server: None)
     monkeypatch.setattr(net, "info", lambda: 0)
-    assert net.up(["a"], bot=False) == 0
+    assert net.up(["a"], bot=False, mastodon=False) == 0
     assert any("compose.core.yml" in " ".join(cmd) and "up" in cmd for cmd, _env in calls)
+    assert not any("compose.mastodon.yml" in " ".join(cmd) for cmd, _env in calls)
+
+    # up --mastodon: the Mastodon project starts, and its secrets and the token of its test user are in files of mode 0600.
+    assert net.up(["a"], bot=False, mastodon=True) == 0
+    mastodon_calls = [cmd for cmd, _env in calls if "compose.mastodon.yml" in " ".join(cmd)]
+    assert any(cmd[-4:] == ["up", "-d", "--wait", "web"] or cmd[-5:] == ["up", "-d", "--wait", "web", "sidekiq"] for cmd in mastodon_calls)
+    assert any("db:prepare" in cmd for cmd in mastodon_calls)
+    assert json.loads(net.mastodon_state.read_text(encoding="utf-8")) == {"origin": "https://m.claire.test", "username": "tester", "token": "devnet-token"}
+    for secret_file in (net.mastodon_state, net.run_dir / "m.env"):
+        assert secret_file.stat().st_mode & 0o777 == 0o600
+    assert "AUTHORIZED_FETCH=true" in (net.run_dir / "m.env").read_text(encoding="utf-8")
 
     net.run_dir.mkdir(parents=True, exist_ok=True)
     net.state.write_text("{}", encoding="utf-8")
@@ -904,3 +916,48 @@ def test_de5_kf6_fault_profiles_and_recovery(admins: dict[str, Session], world: 
         finally:
             _apply_gateway_fault("normal")
             wait_for(f"readiness recovery after gateway fault {profile}", all_recovered)
+
+
+def _mastodon_state() -> dict[str, Any] | None:
+    path = os.environ.get("CB_DEVNET_MASTODON")
+    return json.loads(Path(path).read_text(encoding="utf-8")) if path else None
+
+
+@_devnet_only
+def test_mastodon_follow_is_accepted_and_the_silvercord_link_of_a_note_is_found(admins: dict[str, Session]) -> None:
+    """A real Mastodon server with AUTHORIZED_FETCH (as mastodon.social) follows the admin of server a: the follow becomes 'following', never stays 'requested'. A Mastodon search of the Silvercord link of a new note finds the note.
+
+    Before the fix of 2026-12-11 both failed as on the production server: the key owner of a portable actor was its ap+ef61 IRI, so Mastodon refused each signature of Claire (401 on the signed read of the key of the follower, 401 on the Accept), and the Silvercord link gave HTML to the Accept header of Mastodon (``text/html;q=0.1``)."""
+    mastodon = _mastodon_state()
+    if mastodon is None:
+        pytest.skip("no Mastodon server: ./cb-manuscript dev devnet up --servers a --mastodon")
+    a = admins["a"]
+    m = httpx.Client(timeout=60, headers={"Authorization": f"Bearer {mastodon['token']}"})
+    origin = mastodon["origin"]
+    handle = f"{a.username}@{a.origin.removeprefix('https://')}"
+    found = m.get(f"{origin}/api/v2/search", params={"q": handle, "resolve": "true", "type": "accounts"})
+    assert found.status_code == 200, found.text
+    accounts = found.json()["accounts"]
+    assert accounts and accounts[0]["uri"] == actor_of(a), accounts
+    account_id = accounts[0]["id"]
+
+    # Follow again on each run: Mastodon sends a new Follow, and Claire must verify it and send an Accept that Mastodon verifies.
+    m.post(f"{origin}/api/v1/accounts/{account_id}/unfollow")
+    assert m.post(f"{origin}/api/v1/accounts/{account_id}/follow").status_code == 200
+
+    def relationship() -> dict | None:
+        rel = m.get(f"{origin}/api/v1/accounts/relationships", params={"id[]": account_id}).json()[0]
+        return rel if rel["following"] else None
+
+    rel = wait_for(f"the follow of {handle} from Mastodon is accepted", relationship, timeout=90)
+    assert rel["requested"] is False
+
+    made = a.ok("POST", "/api/federation/notes", {"content": f"A note for the Mastodon search {secrets.token_hex(4)}."})
+    note = made.get("note", made)
+    item = a.client.get(f"{a.origin}/ap/objects/{note['id']}", headers={"Accept": "application/activity+json"})
+    assert item.status_code == 200, item.text
+    silvercord = item.json()["url"]
+    assert "/silvercord/" in silvercord
+    searched = m.get(f"{origin}/api/v2/search", params={"q": silvercord, "resolve": "true", "type": "statuses"})
+    assert searched.status_code == 200, searched.text
+    assert [s["uri"] for s in searched.json()["statuses"]] == [item.json()["id"]]

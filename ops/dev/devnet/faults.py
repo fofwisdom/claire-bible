@@ -125,6 +125,8 @@ def render_gateway_conf(profile: str = "normal") -> str:
         "    default \"\";",
         "    ~^(?:[a-z0-9-]+\\.)*a\\.claire\\.test$ a-edge:8080;",
         "    ~^(?:[a-z0-9-]+\\.)*b\\.claire\\.test$ b-edge:8080;",
+        "    # The Mastodon server of ./cb-manuscript dev devnet up --mastodon (ops/dev/devnet/compose.mastodon.yml).",
+        "    ~^m\\.claire\\.test$ m-web:3000;",
         "}",
         "",
         "server {",

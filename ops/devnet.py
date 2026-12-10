@@ -2,7 +2,9 @@
 
 The network has a core project (``claire-devnet``: the private certificate authority, the DNS of the names below ``claire.test``, and the TLS gateway) and one project for each server (``claire-devnet-a``, ``claire-devnet-b``: the services of ``docker-compose.yml`` with the overlay ``ops/dev/devnet/compose.server.yml``). The run folder ``.dev/devnet`` has the certificates, the env file and the data folder of each server, and the state file with the admin credentials (mode 0600). No secret is in the repository; each new network has new secrets.
 
-Commands: ``up [--servers a|a,b] [--bot]``, ``check``, ``test [pytest arguments]``, ``fault <profile>``, ``logs <server> [service]``, ``info``, ``down``. Only the standard library: the host needs Python 3 and Docker with Compose.
+With ``up --mastodon`` the network also has a real Mastodon server ``m.claire.test`` (``ops/dev/devnet/compose.mastodon.yml``, project ``claire-devnet-m``) with one user and an API token in ``.dev/devnet/mastodon.json`` (mode 0600), for black-box tests of federation with Mastodon.
+
+Commands: ``up [--servers a|a,b] [--bot] [--mastodon]``, ``check``, ``test [pytest arguments]``, ``fault <profile>``, ``logs <server> [service]``, ``info``, ``down``. Only the standard library: the host needs Python 3 and Docker with Compose.
 """
 
 from __future__ import annotations
@@ -29,6 +31,9 @@ TOOLBOX_IMAGE = "claire-devnet-toolbox:devnet"
 API_PORT = "8766"
 # The loopback port on the host for the HTTP CONNECT proxy (access service).
 ACCESS_PORT = "18443"
+# The Mastodon server of the network (up --mastodon) and its test user.
+MASTODON_HOST = "m.claire.test"
+MASTODON_USER = "tester"
 
 
 class DevnetError(RuntimeError):
@@ -60,6 +65,7 @@ class Devnet:
         self.run_dir = root / ".dev" / "devnet"
         self.state = self.run_dir / "state.json"
         self.ca = self.run_dir / "tls" / "ca" / "ca.crt"
+        self.mastodon_state = self.run_dir / "mastodon.json"
 
     # Environment of the compose files.
 
@@ -91,6 +97,9 @@ class Devnet:
     def _core(self) -> list[str]:
         return ["docker", "compose", "-f", str(self.ops / "compose.core.yml")]
 
+    def _mastodon(self) -> list[str]:
+        return ["docker", "compose", "-f", str(self.ops / "compose.mastodon.yml")]
+
     def _server(self, server: str) -> list[str]:
         return ["docker", "compose", "-f", str(self.root / "docker-compose.yml"), "-f", str(self.ops / "compose.server.yml")]
 
@@ -114,7 +123,7 @@ class Devnet:
 
     # Commands.
 
-    def up(self, servers: list[str], *, bot: bool) -> int:
+    def up(self, servers: list[str], *, bot: bool, mastodon: bool) -> int:
         if shutil.which("docker") is None:
             raise DevnetError("docker is not installed")
         (self.run_dir / "tls").mkdir(parents=True, exist_ok=True)
@@ -130,8 +139,56 @@ class Devnet:
             self._up_server(server, bot=bot)
         for server in servers:
             self._bootstrap(server)
+        if mastodon:
+            self._up_mastodon()
         self.info()
         return 0
+
+    def _up_mastodon(self) -> None:
+        """Start the Mastodon server and make its test user and API token one time. The secrets of Mastodon stay in m.env for the life of the run folder, because the database is encrypted with them."""
+        env_file = self.run_dir / "m.env"
+        if not env_file.exists():
+            values = {
+                "LOCAL_DOMAIN": MASTODON_HOST,
+                "RAILS_ENV": "production",
+                "NODE_ENV": "production",
+                "DB_HOST": "db", "DB_PORT": "5432", "DB_USER": "mastodon", "DB_PASS": "mastodon", "DB_NAME": "mastodon",
+                "REDIS_HOST": "redis", "REDIS_PORT": "6379",
+                "SECRET_KEY_BASE": secrets.token_hex(64),
+                "OTP_SECRET": secrets.token_hex(64),
+                "ACTIVE_RECORD_ENCRYPTION_DETERMINISTIC_KEY": secrets.token_urlsafe(32),
+                "ACTIVE_RECORD_ENCRYPTION_KEY_DERIVATION_SALT": secrets.token_urlsafe(32),
+                "ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY": secrets.token_urlsafe(32),
+                # The gateway and the Claire servers are on the private network claire-devnet-edge.
+                "ALLOWED_PRIVATE_ADDRESSES": f"{EDGE_PREFIX}.0/24",
+                "TRUSTED_PROXY_IP": f"{EDGE_PREFIX}.2",
+                # As mastodon.social: each read of a document of Mastodon needs a signature.
+                "AUTHORIZED_FETCH": "true",
+                "SSL_CERT_FILE": "/devnet/ca.crt",
+                "RAILS_LOG_LEVEL": "info",
+            }
+            fd = os.open(env_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write("".join(f"{key}={value}\n" for key, value in values.items()))
+        env = self._base_env()
+        print(f"devnet: Mastodon {MASTODON_HOST}: database")
+        _run(self._mastodon() + ["up", "-d", "--wait", "db", "redis"], env=env, capture=True)
+        _run(self._mastodon() + ["run", "--rm", "web", "bundle", "exec", "rails", "db:prepare"], env=env, capture=True)
+        print(f"devnet: Mastodon {MASTODON_HOST}: start")
+        _run(self._mastodon() + ["up", "-d", "--wait", "web", "sidekiq"], env=env, capture=True)
+        if self.mastodon_state.exists():
+            return
+        exec_web = self._mastodon() + ["exec", "-T", "web"]
+        _run(exec_web + ["bin/tootctl", "accounts", "create", MASTODON_USER, "--email", f"{MASTODON_USER}@{MASTODON_HOST}", "--confirmed", "--role", "Owner"], env=env, capture=True)
+        _run(exec_web + ["bin/tootctl", "accounts", "approve", MASTODON_USER], env=env, capture=True, check=False)
+        script = f'u = User.find_by!(email: "{MASTODON_USER}@{MASTODON_HOST}"); app = Doorkeeper::Application.create!(name: "devnet", redirect_uri: "urn:ietf:wg:oauth:2.0:oob", scopes: "read write follow"); t = Doorkeeper::AccessToken.create!(application: app, resource_owner_id: u.id, scopes: "read write follow"); puts "TOKEN=#{{t.token}}"'
+        made = _run(exec_web + ["bin/rails", "runner", script], env=env, capture=True)
+        token = next((line.split("=", 1)[1].strip() for line in made.stdout.splitlines() if line.startswith("TOKEN=")), None)
+        if not token:
+            raise DevnetError("Mastodon gave no API token")
+        fd = os.open(self.mastodon_state, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump({"origin": f"https://{MASTODON_HOST}", "username": MASTODON_USER, "token": token}, handle)
 
     def _up_server(self, server: str, *, bot: bool) -> None:
         folder = self.run_dir / server
@@ -180,6 +237,8 @@ class Devnet:
             run += ["-v", f"{self.run_dir}:/devnet"]
         else:
             run += ["-v", f"{self.state}:/devnet/state.json:ro", "-v", f"{self.root}:/src:ro"]
+            if self.mastodon_state.exists():
+                run += ["-e", "CB_DEVNET_MASTODON=/devnet/mastodon.json", "-v", f"{self.mastodon_state}:/devnet/mastodon.json:ro"]
         if fault_ctl_dir is not None:
             run += ["-e", "CB_DEVNET_FAULT_CTL=/devnet-ctl", "-v", f"{fault_ctl_dir}:/devnet-ctl"]
         if workdir:
@@ -268,6 +327,8 @@ class Devnet:
         print(f"  servers running : {', '.join(running) or 'none'}")
         for server in running:
             print(f"  server {server}        : https://{server}.claire.test/ (through the gateway on the network claire-devnet-edge)")
+        if self.mastodon_state.exists():
+            print(f"  mastodon        : https://{MASTODON_HOST}/ (user {MASTODON_USER}; API token in {self.mastodon_state})")
         print(f"  authority       : {self.ca}")
         print(f"  state file      : {self.state} (admin credentials, mode 0600)")
         print(f"  access proxy    : 127.0.0.1:{ACCESS_PORT} (HTTP CONNECT for claire.test and *.claire.test on port 443)")
@@ -279,6 +340,7 @@ class Devnet:
         for server in SERVERS:
             env = self._server_env(server)
             _run(self._server(server) + ["--profile", "bot", "down", "-v", "--remove-orphans"], env=env, check=False)
+        _run(self._mastodon() + ["down", "-v", "--remove-orphans"], env=self._base_env(), check=False)
         _run(self._core() + ["down", "-v", "--remove-orphans"], env=self._base_env(), check=False)
         if self.run_dir.exists():
             shutil.rmtree(self.run_dir)
@@ -293,6 +355,7 @@ def main(root: Path, argv: list[str]) -> int:
     up = sub.add_parser("up", help="Start the network and the servers, and do the first setup of each server")
     up.add_argument("--servers", required=True, help="a or a,b")
     up.add_argument("--bot", action="store_true", help="Start the Telegram bot runner too")
+    up.add_argument("--mastodon", action="store_true", help=f"Start a real Mastodon server {MASTODON_HOST} too (black-box federation tests)")
     sub.add_parser("check", help="Readiness report of each server (claire server check --federation)")
     test = sub.add_parser("test", help="Run the tests with the marker devnet in the toolbox")
     test.add_argument("pytest_args", nargs=argparse.REMAINDER)
@@ -310,7 +373,7 @@ def main(root: Path, argv: list[str]) -> int:
             servers = [s for s in args.servers.split(",") if s]
             if not servers or any(s not in SERVERS for s in servers) or servers[0] != "a":
                 parser.error("--servers must be a or a,b")
-            return devnet.up(servers, bot=args.bot)
+            return devnet.up(servers, bot=args.bot, mastodon=args.mastodon)
         if args.action == "check":
             return devnet.check()
         if args.action == "test":

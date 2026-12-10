@@ -59,7 +59,9 @@ flowchart LR
 ./cb-manuscript dev devnet down                  # remove the containers, the networks, the volumes, and .dev/devnet
 ```
 
-Options of `up`: `--servers a` or `--servers a,b` (necessary; the first server is a), `--bot` (starts the Telegram bot runner).
+Options of `up`: `--servers a` or `--servers a,b` (necessary; the first server is a), `--bot` (starts the Telegram bot runner), `--mastodon` (starts a real Mastodon server, see below).
+
+**Mastodon server (`up --mastodon`, 2026-12-11).** Project `claire-devnet-m` (`ops/dev/devnet/compose.mastodon.yml`): `ghcr.io/mastodon/mastodon:v5.0.1` (`web` with the alias `m-web` on `claire-devnet-edge`, and `sidekiq`), `postgres:16-alpine`, and `redis:8-alpine` on an internal network. The gateway sends `m.claire.test` to `m-web:3000`. `.dev/devnet/m.env` (mode 0600, made one time for the life of the run folder) has the secrets, `AUTHORIZED_FETCH=true` (as mastodon.social: each read of a Mastodon document needs a valid signature of Claire), `ALLOWED_PRIVATE_ADDRESSES` (the edge network), and `SSL_CERT_FILE` (the private authority). `up` runs `rails db:prepare`, makes the user `tester` and an API token, and writes `.dev/devnet/mastodon.json` (mode 0600); `devnet test` gives it to the toolbox as `CB_DEVNET_MASTODON`. The test `test_mastodon_follow_is_accepted_and_the_silvercord_link_of_a_note_is_found` follows the admin of server a from Mastodon (the follow must become `following` in 90 s) and searches the Silvercord link of a new note; without the Mastodon server it is skipped. The configuration uses docs.joinmastodon.org only; no Mastodon source is read. `down` removes the project.
 
 Gateway fault profiles (`ops/dev/devnet/faults.py`, unit KF6 / phase DE5):
 
