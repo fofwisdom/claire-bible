@@ -4269,6 +4269,303 @@ def _upsert_dotenv_values(path: Path, updates: Mapping[str, str]) -> None:
     _atomic_write(path, "".join(updated_lines), mode=0o600)
 
 
+# Build cache cleanup (`clean`). The default builder keeps one BuildKit cache for all builds of the Docker host, and `docker builder prune` has no project filter.
+# Thus `clean` selects records one by one: a record of this project that a newer record of the same step replaced, and that no build used after the replacement.
+BUILD_CACHE_EXEC_PREFIX = "mount / from exec /bin/sh -c "
+BUILD_CACHE_PULLED_PREFIX = "pulled from "
+BUILD_CACHE_FILE_KEYWORDS = frozenset({"COPY", "ADD", "WORKDIR"})
+_BUILD_CACHE_LABEL_RE = re.compile(r"^\[[^\]]*\]\s*")
+_DOCKER_TIME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?:\.(\d+))? ([+-]\d{4})")
+_DOCKER_SIZE_RE = re.compile(r"^([\d.]+)\s*([kKMGT]?B)$")
+_DOCKER_SIZE_UNITS = {"B": 1, "kB": 1000, "KB": 1000, "MB": 1000**2, "GB": 1000**3, "TB": 1000**4}
+
+
+@dataclass(frozen=True)
+class DockerfileSteps:
+    """The build steps of the project's Dockerfiles in the form of BuildKit record descriptions."""
+
+    steps: frozenset[str]
+    images: frozenset[str]
+
+
+@dataclass(frozen=True)
+class BuildCacheRecord:
+    id: str
+    parents: tuple[str, ...]
+    description: str
+    cache_type: str
+    in_use: bool
+    created_at: datetime
+    last_used_at: datetime | None
+    size: int
+
+
+def _normalize_space(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _image_reference(ref: str) -> str:
+    """Return the reference as BuildKit writes it in `pulled from <reference>@<digest>`."""
+
+    name = ref.split("@", 1)[0]
+    first = name.split("/", 1)[0]
+    if "/" not in name:
+        name = f"docker.io/library/{name}"
+    elif "." not in first and ":" not in first and first != "localhost":
+        name = f"docker.io/{name}"
+    if ":" not in name.rsplit("/", 1)[-1]:
+        name = f"{name}:latest"
+    return name
+
+
+def _build_cache_step_key(description: str) -> str:
+    """Return the step text of a record description without the stage label `[stage n/m]`."""
+
+    text = _normalize_space(_BUILD_CACHE_LABEL_RE.sub("", description, count=1))
+    keyword, _, rest = text.partition(" ")
+    if keyword.upper() in BUILD_CACHE_FILE_KEYWORDS:
+        return f"{keyword.upper()} {rest}".strip()
+    return text
+
+
+def parse_dockerfile_steps(texts: Iterable[str]) -> DockerfileSteps:
+    steps: set[str] = set()
+    images: set[str] = set()
+    for text in texts:
+        logical: list[str] = []
+        current = ""
+        for raw in text.splitlines():
+            line = raw.strip()
+            if line.startswith("#") or (not line and not current):
+                continue
+            if line.endswith("\\"):
+                current += line[:-1] + " "
+                continue
+            logical.append(current + line)
+            current = ""
+        if current:
+            logical.append(current)
+        stage_names: set[str] = set()
+        for line in logical:
+            word, _, rest = line.partition(" ")
+            keyword = word.upper()
+            if keyword == "FROM":
+                tokens = [token for token in rest.split() if not token.startswith("--")]
+                if not tokens:
+                    continue
+                ref = tokens[0]
+                if "$" not in ref and ref.lower() not in stage_names and ref != "scratch":
+                    images.add(_image_reference(ref))
+                if len(tokens) >= 3 and tokens[1].upper() == "AS":
+                    stage_names.add(tokens[2].lower())
+            elif keyword == "RUN":
+                # Only the shell form gives the description `mount / from exec /bin/sh -c <command>`.
+                if not rest.lstrip().startswith(("[", "--")) and "<<" not in rest:
+                    steps.add(_normalize_space(BUILD_CACHE_EXEC_PREFIX + rest))
+            elif keyword in BUILD_CACHE_FILE_KEYWORDS:
+                steps.add(_normalize_space(f"{keyword} {rest}"))
+    return DockerfileSteps(steps=frozenset(steps), images=frozenset(images))
+
+
+def _parse_docker_time(text: str) -> datetime | None:
+    match = _DOCKER_TIME_RE.match(text.strip())
+    if not match:
+        return None
+    fraction = (match.group(2) or "0")[:6].ljust(6, "0")
+    return datetime.strptime(f"{match.group(1)}.{fraction} {match.group(3)}", "%Y-%m-%d %H:%M:%S.%f %z")
+
+
+def _parse_docker_size(text: str) -> int:
+    match = _DOCKER_SIZE_RE.match(text.strip())
+    if not match:
+        return 0
+    return int(float(match.group(1)) * _DOCKER_SIZE_UNITS[match.group(2)])
+
+
+def _format_bytes(size: int) -> str:
+    for unit, factor in (("GB", 1000**3), ("MB", 1000**2), ("kB", 1000)):
+        if size >= factor:
+            return f"{size / factor:.2f} {unit}"
+    return f"{size} B"
+
+
+def parse_build_cache_records(payload: str) -> list[BuildCacheRecord]:
+    """Parse the output of `docker system df -v --format '{{json .BuildCache}}'`. Raise ValueError when the output is not a list of records."""
+
+    data = json.loads(payload or "null")
+    if data is None:
+        return []
+    if not isinstance(data, list):
+        raise ValueError("build cache output is not a list")
+    records: list[BuildCacheRecord] = []
+    for item in data:
+        if not isinstance(item, dict) or not item.get("ID"):
+            raise ValueError("build cache record has no ID")
+        created_at = _parse_docker_time(str(item.get("CreatedAt", "")))
+        if created_at is None:
+            raise ValueError(f"build cache record {item['ID']} has no creation time")
+        parent_text = str(item.get("Parent") or "")
+        records.append(
+            BuildCacheRecord(
+                id=str(item["ID"]),
+                parents=tuple(sorted(part.strip() for part in parent_text.split(",") if part.strip())),
+                description=str(item.get("Description") or ""),
+                cache_type=str(item.get("CacheType") or ""),
+                in_use=str(item.get("InUse", "")).lower() == "true",
+                created_at=created_at,
+                last_used_at=_parse_docker_time(str(item.get("LastUsedAt") or "")),
+                size=_parse_docker_size(str(item.get("Size") or "")),
+            )
+        )
+    return records
+
+
+def superseded_build_cache_records(records: Sequence[BuildCacheRecord], steps: DockerfileSteps) -> list[BuildCacheRecord]:
+    """Return the records to remove, leaves first.
+
+    A record belongs to the project when each record of its chain is a step or a FROM image of the project's Dockerfiles. A record without a description is a base image layer and does not decide.
+    A record is superseded when a newer record of the same step on the same parent exists and no build used the record or its descendants after the newer record was made. BuildKit does not always update the last use of a parent on a cache hit, thus the last use is the latest time in the subtree.
+    The result contains the superseded records and their descendants. A record stays when one of its children stays, because BuildKit does not remove a parent that has a child.
+    """
+
+    by_id = {record.id: record for record in records}
+    children: dict[str, list[str]] = {}
+    for record in records:
+        for parent in record.parents:
+            children.setdefault(parent, []).append(record.id)
+
+    project_memo: dict[str, bool] = {}
+
+    def is_project(record_id: str) -> bool:
+        if record_id in project_memo:
+            return project_memo[record_id]
+        record = by_id.get(record_id)
+        if record is None:
+            result = False
+        else:
+            description = record.description
+            if not description:
+                own = True
+            elif description.startswith(BUILD_CACHE_PULLED_PREFIX):
+                own = _image_reference(description[len(BUILD_CACHE_PULLED_PREFIX) :].strip()) in steps.images
+            else:
+                own = _build_cache_step_key(description) in steps.steps
+            result = own and all(is_project(parent) for parent in record.parents)
+        project_memo[record_id] = result
+        return result
+
+    use_memo: dict[str, datetime] = {}
+
+    def latest_use(record_id: str) -> datetime:
+        if record_id not in use_memo:
+            record = by_id[record_id]
+            times = [record.created_at] + ([record.last_used_at] if record.last_used_at else [])
+            times.extend(latest_use(child) for child in children.get(record_id, ()))
+            use_memo[record_id] = max(times)
+        return use_memo[record_id]
+
+    groups: dict[tuple[tuple[str, ...], str], list[BuildCacheRecord]] = {}
+    for record in records:
+        if record.cache_type != "regular" or not record.description or record.description.startswith(BUILD_CACHE_PULLED_PREFIX):
+            continue
+        if is_project(record.id):
+            groups.setdefault((record.parents, _build_cache_step_key(record.description)), []).append(record)
+
+    superseded: set[str] = set()
+    for versions in groups.values():
+        versions.sort(key=lambda record: record.created_at)
+        for older, newer in zip(versions, versions[1:]):
+            if latest_use(older.id) <= newer.created_at:
+                superseded.add(older.id)
+
+    candidates: set[str] = set()
+    stack = list(superseded)
+    while stack:
+        record_id = stack.pop()
+        if record_id not in candidates:
+            candidates.add(record_id)
+            stack.extend(children.get(record_id, ()))
+
+    removable_memo: dict[str, bool] = {}
+
+    def removable(record_id: str) -> bool:
+        if record_id not in removable_memo:
+            record = by_id[record_id]
+            removable_memo[record_id] = (
+                record_id in candidates
+                and record.cache_type == "regular"
+                and not record.in_use
+                and is_project(record_id)
+                and all(removable(child) for child in children.get(record_id, ()))
+            )
+        return removable_memo[record_id]
+
+    ordered: list[BuildCacheRecord] = []
+    visited: set[str] = set()
+
+    def visit(record_id: str) -> None:
+        if record_id in visited:
+            return
+        visited.add(record_id)
+        for child in children.get(record_id, ()):
+            visit(child)
+        if removable(record_id):
+            ordered.append(by_id[record_id])
+
+    for record_id in sorted(superseded, key=lambda item: by_id[item].created_at):
+        visit(record_id)
+    return ordered
+
+
+def _project_dockerfile_texts(root: Path) -> list[str]:
+    listing = run_command(("git", "ls-files", "-z", "--", "*Dockerfile"), cwd=root, capture=True, check=False)
+    if listing.returncode:
+        return []
+    texts: list[str] = []
+    for name in _captured_stdout(listing).split("\0"):
+        if name and (root / name).is_file():
+            texts.append((root / name).read_text(encoding="utf-8", errors="replace"))
+    return texts
+
+
+def _read_build_cache_records(root: Path) -> list[BuildCacheRecord] | None:
+    listing = run_command(("docker", "system", "df", "-v", "--format", "{{json .BuildCache}}"), cwd=root, capture=True, check=False)
+    if listing.returncode:
+        return None
+    try:
+        return parse_build_cache_records(_captured_stdout(listing).strip())
+    except ValueError:
+        return None
+
+
+def _clean_build_cache(root: Path, *, dry_run: bool) -> None:
+    texts = _project_dockerfile_texts(root)
+    if not texts:
+        print("Build cache: not pruned. `git ls-files` found no Dockerfile of this project.")
+        return
+    records = _read_build_cache_records(root)
+    if records is None:
+        print("Build cache: not pruned. Docker did not give a readable list of build cache records.")
+        return
+    targets = superseded_build_cache_records(records, parse_dockerfile_steps(texts))
+    if not targets:
+        print("Build cache: no superseded records of this project.")
+        return
+    total = _format_bytes(sum(record.size for record in targets))
+    if dry_run:
+        print(f"  [dry-run] would remove {len(targets)} superseded build cache records of this project ({total})")
+        return
+    print(f"Removing {len(targets)} superseded build cache records of this project ({total}), one Docker call for each record...")
+    for record in targets:
+        run_command(("docker", "builder", "prune", "-f", "--filter", f"id={record.id}"), cwd=root, capture=True, check=False)
+    after = _read_build_cache_records(root)
+    if after is None:
+        print("Build cache: Docker did not give the list after the prune. The number of removed records is not known.")
+        return
+    remaining = {record.id for record in after} & {record.id for record in targets}
+    print(f"Build cache: removed {len(targets) - len(remaining)} of {len(targets)} records.")
+
+
 def command_clean(
     runtime: Runtime,
     *,
@@ -4332,7 +4629,6 @@ def command_clean(
 
     # 3. Clean dangling or unused images of this Compose project only.
     # Compose puts the project label on each image that it builds. A dangling image that a rebuild left keeps the label. Images of other projects and pulled base images do not have this label.
-    # The BuildKit cache of the default builder is shared by all projects of the Docker host and has no project filter. Thus this command does not prune it.
     project_filter = ("--filter", f"label=com.docker.compose.project={runtime.project}")
     if all_images:
         prune_argv = ("docker", "image", "prune", "-a", "-f", *project_filter)
@@ -4344,6 +4640,9 @@ def command_clean(
         run_command(prune_argv, cwd=runtime.layout.root, check=False)
     else:
         print(f"  [dry-run] would run {' '.join(prune_argv)}")
+
+    # 4. Remove the superseded build cache records of this project. The cache of each current build step stays.
+    _clean_build_cache(runtime.layout.root, dry_run=dry_run)
 
     print("cb-manuscript clean: cleanup completed successfully.")
     return 0
@@ -4707,23 +5006,28 @@ def build_parser() -> argparse.ArgumentParser:
     # 9. clean
     clean = subparsers.add_parser(
         "clean",
-        help="Remove stopped containers, legacy containers, and unused images of this project",
+        help="Remove stopped containers, legacy containers, unused images, and superseded build cache of this project",
         description=(
-            "Remove stopped and legacy containers and unused images of this Compose project to reclaim disk space.\n"
+            "Remove stopped and legacy containers, unused images, and superseded build cache records of this Compose project to reclaim disk space.\n"
             "The command does not touch containers, images, or caches of other projects on the Docker host.\n\n"
             "Actions:\n"
             "  - Stop and remove legacy containers (claire_bot, claire_api, etc.)\n"
             "  - Remove stopped/exited Compose containers of this project\n"
-            "  - Prune dangling images of this project (or all unused images of this project with --all)\n\n"
+            "  - Prune dangling images of this project (or all unused images of this project with --all)\n"
+            "  - Remove superseded build cache records of this project\n\n"
             "The selector for images is the label com.docker.compose.project=<project>. Compose puts this label on the images that it builds.\n"
-            "The command does not prune pulled base images or the BuildKit cache. The default builder shares this cache with all projects of the Docker host."
+            "Pulled base images stay.\n\n"
+            "The default builder keeps one build cache for all projects of the Docker host. Thus the command removes a build cache record only when:\n"
+            "  - each step of its chain is a step or a FROM image of a Dockerfile of this repository (`git ls-files`), and\n"
+            "  - a newer record of the same step replaced it, and no build used it after the replacement.\n"
+            "The latest record of each step stays, thus the next build uses the cache as before."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Examples:\n"
-            "  ./cb-manuscript clean                # Remove legacy containers, stopped containers & dangling images\n"
+            "  ./cb-manuscript clean                # Remove legacy and stopped containers, dangling images, superseded build cache\n"
             "  ./cb-manuscript clean --dry-run      # Preview cleanup actions without deleting\n"
-            "  ./cb-manuscript clean --all          # Prune all unused images of this project\n"
+            "  ./cb-manuscript clean --all          # Also prune all unused images of this project\n"
             "  ./cb-manuscript clean --legacy-only  # Clean only legacy named containers\n"
             "  ./cb-manuscript dev clean            # Clean development containers and images"
         ),

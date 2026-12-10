@@ -99,7 +99,14 @@ All logs of the server are in one directory outside the data directory ([`TIME_A
 - Legacy containers of exact names (`LEGACY_CONTAINERS`) and stopped containers of the project (`docker compose rm -f`).
 - `clean`: `docker image prune -f --filter label=com.docker.compose.project=<project>` (dangling images of the project). `clean --all`: the same command with `-a` (all unused images of the project). Compose puts this label on each image that it builds. A dangling image from a rebuild keeps the label.
 - Pulled base images (for example `python`, `nginx`, `denoland/deno`) have no project label and stay.
-- The command does not prune the BuildKit cache. The default builder shares this cache with all projects of the host, and `docker builder prune` has no project filter. The `--builder` option was removed.
+- Superseded build cache records of the project (`_clean_build_cache`). Each `update` builds new versions of the changed steps (`COPY src/`, `uv pip install`, `uv sync` after a lock change, and the steps after them). The old versions stay in the BuildKit cache, and the disk becomes full. The default builder shares one cache with all projects of the host, and `docker builder prune` has no project filter. Thus the command selects records one by one (`superseded_build_cache_records`):
+  - The list comes from `docker system df -v --format '{{json .BuildCache}}'`: ID, parent, description, creation time, last use, in use, size.
+  - A record belongs to the project when each record of its chain is a step (`RUN`, `COPY`, `ADD`, `WORKDIR`) or a `FROM` image of a Dockerfile of the repository (`git ls-files -- '*Dockerfile'`, `parse_dockerfile_steps`). The description of a step is `[stage n/m] COPY …` or `mount / from exec /bin/sh -c …`; the command removes the stage label before the comparison. A record without a description is a base image layer and does not decide.
+  - A record is superseded when a newer record of the same step on the same parent exists, and no build used the record or one of its descendants after the newer record was made. BuildKit does not always update the last use of a parent on a cache hit, thus the last use is the latest time in the subtree.
+  - The targets are the superseded records and their descendants. A record that is in use, that is not a project record, or that has a child that stays, stays. The latest record of each step stays, thus the next build uses the cache as before.
+  - `docker builder prune` accepts one `id` filter for each call and does not remove a parent that has a child, or a record that backs an image. Thus the command makes one call for each record, children before parents, and then reads the list again to count the removed records. `--dry-run` prints the number and size of the targets.
+  - Measurement on the production server (2026-12-10, before the first run): 175 records (8.64 GB), 115 targets (4.66 GB); one record of each of the 30 steps stays, also the ffmpeg build steps of `sidecar/media`, which the last update did not use.
+- `update` does not run this cleanup. The operator runs `clean`.
 
 ### 개인 지식베이스 공개 설정 및 롤백
 

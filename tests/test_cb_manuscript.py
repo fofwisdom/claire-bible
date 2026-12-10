@@ -1730,7 +1730,7 @@ def test_clean_all_prunes_only_project_images(tmp_path):
 
     commands = _commands(run)
     prunes = [cmd for cmd in commands if "prune" in cmd]
-    # The only prune is the image prune with the project label. The shared BuildKit cache and images of other projects stay.
+    # The image prune has the project label. The layout has no Dockerfile, thus no build cache record is a target.
     assert prunes == [["docker", "image", "prune", "-a", "-f", "--filter", "label=com.docker.compose.project=claire-bible"]]
 
 
@@ -1753,6 +1753,87 @@ def test_clean_rejects_removed_builder_option(tmp_path):
 
     assert code != 0
     assert not any("prune" in cmd for cmd in _commands(run))
+
+
+def _build_cache_item(record_id, parent, description, created, last_used, size="10MB", in_use="false"):
+    return {
+        "ID": record_id,
+        "Parent": parent,
+        "Description": description,
+        "CacheType": "regular",
+        "InUse": in_use,
+        "CreatedAt": f"2026-12-{created} +0000 UTC",
+        "LastUsedAt": f"2026-12-{last_used} +0000 UTC",
+        "Size": size,
+    }
+
+
+def _build_cache_host(tmp_path, before, after, *, df_returncode=0):
+    """Write a Dockerfile in the layout and return a fake subprocess.run for git and the build cache commands."""
+
+    (tmp_path / "Dockerfile").write_text("FROM python:3.15.2-slim\nWORKDIR /app\nCOPY src/ ./src/\nRUN make \\\n    && make install\n", encoding="utf-8")
+    listings = [before, after]
+
+    def side_effect(argv, **_kwargs):
+        cmd = list(argv)
+        if cmd[:2] == ["git", "ls-files"]:
+            return _completed(cmd, stdout="Dockerfile\0")
+        if cmd[:3] == ["docker", "system", "df"]:
+            return _completed(cmd, returncode=df_returncode, stdout=json.dumps(listings.pop(0)) if listings else "[]")
+        return _completed(cmd)
+
+    return side_effect
+
+
+_BUILD_CACHE_BEFORE = [
+    _build_cache_item("base", "", "", "01 00:00:00", "01 00:00:00"),
+    _build_cache_item("wd", "base", "[ 2/4] WORKDIR /app", "01 00:00:01", "01 00:00:01"),
+    _build_cache_item("src1", "wd", "[ 3/4] COPY src/ ./src/", "01 01:00:00", "01 01:00:05", "40MB"),
+    _build_cache_item("make1", "src1", "mount / from exec /bin/sh -c make     && make install", "01 01:00:01", "01 01:00:05", "41MB"),
+    _build_cache_item("src2", "wd", "[api 3/4] COPY src/ ./src/", "02 01:00:00", "02 01:00:05", "42MB"),
+    _build_cache_item("make2", "src2", "mount / from exec /bin/sh -c make     && make install", "02 01:00:01", "02 01:00:05", "43MB"),
+]
+
+
+def test_clean_removes_superseded_build_cache_records_leaves_first(tmp_path, capsys):
+    _write_layout(tmp_path, dev=False)
+    after = [item for item in _BUILD_CACHE_BEFORE if item["ID"] not in {"src1", "make1"}]
+
+    with patch.object(cb.subprocess, "run", side_effect=_build_cache_host(tmp_path, _BUILD_CACHE_BEFORE, after)) as run:
+        code = cb.main(["clean"], root=tmp_path)
+        assert code == 0
+
+    builder = [cmd for cmd in _commands(run) if cmd[:3] == ["docker", "builder", "prune"]]
+    # One call for each record, the child before its parent. The latest version of each step stays.
+    assert builder == [
+        ["docker", "builder", "prune", "-f", "--filter", "id=make1"],
+        ["docker", "builder", "prune", "-f", "--filter", "id=src1"],
+    ]
+    out = capsys.readouterr().out
+    assert "Removing 2 superseded build cache records of this project (81.00 MB)" in out
+    assert "Build cache: removed 2 of 2 records." in out
+
+
+def test_clean_dry_run_lists_build_cache_targets_without_prune(tmp_path, capsys):
+    _write_layout(tmp_path, dev=False)
+
+    with patch.object(cb.subprocess, "run", side_effect=_build_cache_host(tmp_path, _BUILD_CACHE_BEFORE, _BUILD_CACHE_BEFORE)) as run:
+        code = cb.main(["clean", "--dry-run"], root=tmp_path)
+        assert code == 0
+
+    assert not any("prune" in cmd for cmd in _commands(run))
+    assert "[dry-run] would remove 2 superseded build cache records of this project (81.00 MB)" in capsys.readouterr().out
+
+
+def test_clean_keeps_build_cache_when_docker_gives_no_list(tmp_path, capsys):
+    _write_layout(tmp_path, dev=False)
+
+    with patch.object(cb.subprocess, "run", side_effect=_build_cache_host(tmp_path, _BUILD_CACHE_BEFORE, _BUILD_CACHE_BEFORE, df_returncode=1)) as run:
+        code = cb.main(["clean"], root=tmp_path)
+        assert code == 0
+
+    assert not any(cmd[:3] == ["docker", "builder", "prune"] for cmd in _commands(run))
+    assert "Build cache: not pruned. Docker did not give a readable list" in capsys.readouterr().out
 
 
 def test_clean_legacy_only_skips_compose_and_images(tmp_path):
