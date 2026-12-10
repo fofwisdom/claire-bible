@@ -2676,6 +2676,7 @@ test.describe('document context panel (HW-3)', () => {
     let doc2Mode = 'full';
     let doc2Provider = 'gemini';
     let doc2Model = 'gemini-test-1';
+    let doc2Client = null;
     await page.route(url => url.pathname.endsWith('/document'), async (route) => {
       const id = new URL(route.request().url()).searchParams.get('id');
       const response = await route.fetch();
@@ -2684,6 +2685,7 @@ test.describe('document context panel (HW-3)', () => {
         // The provider and the model of the latest extraction.
         json.extraction_provider = doc2Provider;
         json.extraction_model = doc2Model;
+        json.extraction_client = doc2Client;
         json.has_transcript = true;
         if (doc2Mode === 'full') {
           json.orig_chars = 1200;
@@ -2727,14 +2729,26 @@ test.describe('document context panel (HW-3)', () => {
     await page.locator('#doclist .docitem').filter({ hasText: '테스트 문서 2' }).click();
     await expect(page.locator('#reader .docmeta .model-badge')).toHaveCount(0);
     await expect(page.locator('#ctx-src-model')).toHaveCount(0);
+    await expect(page.locator('#ctx-src-client')).toHaveCount(0);
 
-    // Agent-client extraction with a recorded model renders the model name without 'agent_client'
+    // An agent client that sent no model name: the badge and the Source tab show the name of the client
+    doc2Client = 'Codex';
+    await page.locator('#doclist .docitem').filter({ hasText: '테스트 문서 1' }).click();
+    await page.locator('#doclist .docitem').filter({ hasText: '테스트 문서 2' }).click();
+    const clientBadge = page.locator('#reader .docmeta .model-badge[data-model-badge="client"]');
+    await expect(clientBadge).toHaveText('Codex');
+    await expect(clientBadge).toHaveAttribute('title', /클라이언트/);
+    await expect(page.locator('#ctx-src-model')).toHaveCount(0);
+    await expect(page.locator('#ctx-src-client')).toHaveText('Codex');
+
+    // Agent-client extraction with a recorded model renders the model name without 'agent_client'; the Source tab keeps the name of the client
     doc2Provider = 'agent_client';
     doc2Model = 'gemini-3.8-flash';
     await page.locator('#doclist .docitem').filter({ hasText: '테스트 문서 1' }).click();
     await page.locator('#doclist .docitem').filter({ hasText: '테스트 문서 2' }).click();
-    await expect(page.locator('#reader .docmeta .model-badge')).toHaveText('gemini-3.8-flash');
+    await expect(page.locator('#reader .docmeta .model-badge[data-model-badge="model"]')).toHaveText('gemini-3.8-flash');
     await expect(page.locator('#ctx-src-model')).toHaveText('gemini-3.8-flash');
+    await expect(page.locator('#ctx-src-client')).toHaveText('Codex');
 
     // Check partial source badge with character counts on reload of doc-2
     doc2Mode = 'partial';

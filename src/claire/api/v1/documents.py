@@ -420,6 +420,7 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
                 raw_file_name=rep.get("raw_file_name"),
                 extraction_provider=rep.get("extraction_provider"),
                 extraction_model=rep.get("extraction_model"),
+                extraction_client=rep.get("extraction_client"),
                 raw_truncated=bool(rep.get("raw_truncated", False)),
                 meta=dict(rep.get("meta") or {}),
                 worldview_hint=rep.get("worldview_hint"),

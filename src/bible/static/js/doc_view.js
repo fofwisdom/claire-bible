@@ -244,7 +244,9 @@
     var hasRawText = Boolean(trunc.rawChars > 0 || dc.has_raw_file || (dc.raw_text && String(dc.raw_text).length > 0));
     var exModel = String(dc.extraction_model || "").trim();
     var exProvider = String(dc.extraction_provider || "").trim();
-    var exModelLabel = exModel || (exProvider && exProvider !== "agent_client" ? exProvider : "");
+    // An agent client that sent no model name: the badge shows the name of the client.
+    var exClient = exProvider === "agent_client" && !exModel ? String(dc.extraction_client || "").trim() : "";
+    var exModelLabel = exModel || (exProvider === "agent_client" ? exClient : exProvider);
 
     var hasAnyFlags = trunc.isTrunc || trunc.isStt || isCc || isParserFallback || hasPresentation || isEncodingFlaw || isScanned || isVlm || hasRawText || Boolean(exModelLabel) || totalChars > 0;
     if ((showOrigin && !hasUrl && !hasRawLink && !trunc.isStt && !hasPresentation) && !hasAnyFlags) return "";
@@ -332,7 +334,7 @@
       tags.push('<span class="prov det source-badge" data-source-badge="full">' + esc(translate(o, "reader.source_kept")) + "</span>");
     }
     if (exModelLabel) {
-      tags.push('<span class="prov det model-badge" data-model-badge title="' + esc(translate(o, "reader.model_tip")) + '">' + esc(exModelLabel) + "</span>");
+      tags.push('<span class="prov det model-badge" data-model-badge="' + (exClient ? "client" : "model") + '" title="' + esc(translate(o, exClient ? "reader.client_tip" : "reader.model_tip")) + '">' + esc(exModelLabel) + "</span>");
     }
 
     if (tags.length) {

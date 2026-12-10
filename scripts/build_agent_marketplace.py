@@ -416,9 +416,14 @@ def _codex_skill_notes(extractor_ref: str) -> str:
         f"In this skill, \"invoke `{extractor_ref}`\" has this meaning:\n\n"
         f"1. If a custom agent with the name `{extractor_ref}` is available in this session, spawn that agent.\n"
         f"2. If not, read `{CODEX_EXTRACTOR_REFERENCE}` in the folder of this skill, spawn one subagent (the built-in `default` agent), and give it the full text of that file as its instructions.\n\n"
-        "In the two cases, the handoff prompt holds only `document_id`, `kb=\"personal\"`, the re-extraction or rendition instruction of the subcommand, and your exact active LLM model ID when you know it from the runtime or session context. Never guess or fabricate a model name. "
+        "In the two cases, the handoff prompt holds only `document_id`, `kb=\"personal\"`, the re-extraction or rendition instruction of the subcommand, and the model name (see below). "
         "Do not set a model for the subagent: it inherits the model of the parent session. Wait for the subagent, then report its summary. "
-        "If you cannot spawn a subagent, stop and tell the user. The top-level agent never calls `extract_read`."
+        "If you cannot spawn a subagent, stop and tell the user. The top-level agent never calls `extract_read`.\n\n"
+        "Model name in the handoff prompt (the subagent copies it to `payload.model`):\n\n"
+        "1. Give the name of your active model as your runtime or session context states it. If the context states the exact model ID, give that ID.\n"
+        "2. If the context states only a less exact name (a display name or a model family), give that name as the context states it. A less exact name is better than no name.\n"
+        "3. Do not take a model name from memory, do not guess a version, and do not copy a model name from these instructions.\n"
+        "4. If the context states no model name, give none. Claire then shows the name of the agent client for the document. Do not report this as an error."
     )
 
 

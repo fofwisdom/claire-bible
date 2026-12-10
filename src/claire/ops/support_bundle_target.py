@@ -19,6 +19,7 @@ from ..core.timefmt import utc_text
 from ..core import ids
 from ..store import db as dbm
 from ..store import permalinks
+from ..store import queries
 from ..store.telemetry import query_mcp_trail
 
 MAX_EXTRACTIONS = 50
@@ -157,13 +158,13 @@ def resolve_note_link(settings: Any, conn: sqlite3.Connection, raw: str) -> Trac
     return target if target is not None and target.kind == "note" else None
 
 
-def _badge_label(provider: str | None, model: str | None) -> str | None:
-    """The text of the model badge of the item view (``reader.js``): the model, else the provider unless the provider is ``agent_client``."""
+def _badge_label(provider: str | None, model: str | None, client: str | None) -> str | None:
+    """The text of the model badge of the item view (``reader.js``): the model, else the provider. For the provider ``agent_client`` without a model, the name of the agent client."""
     if model:
         return model
-    if provider and provider != "agent_client":
-        return provider
-    return None
+    if provider == "agent_client":
+        return client
+    return provider or None
 
 
 def _extraction_rows(conn: sqlite3.Connection, *, kb_id: int, document_id: str) -> list[dict[str, Any]]:
@@ -248,7 +249,7 @@ def _document_findings(document: dict[str, Any], extractions: list[dict[str, Any
     if latest is None:
         findings.append(_finding("NO_EXTRACTION", "The document has no stored extraction."))
     elif latest.get("provider") == "agent_client" and not latest.get("model_recorded"):
-        findings.append(_finding("EXTRACTION_MODEL_MISSING", "The latest extraction came from an agent client without a model name; the item view shows no model badge."))
+        findings.append(_finding("EXTRACTION_MODEL_MISSING", "The latest extraction came from an agent client without a model name; the item view shows the name of the agent client in the model badge, or no badge when the server has no name for the client."))
     commits = [c for c in calls if c.get("tool") == "extract_submit" and c["detail"].get("dry_run") is False]
     if any(c["detail"].get("model_field") in ("absent", "empty") for c in commits):
         findings.append(_finding("SUBMIT_WITHOUT_MODEL", "An extract_submit commit had no payload.model."))
@@ -290,11 +291,12 @@ def document_trail(settings: Any, conn: sqlite3.Connection, *, kb_id: int, docum
         "hidden": bool(row[7]),
     }
     provider, model = dbm.latest_extraction_model(conn, str(row[0]), kb_id=int(kb_id))
+    client = queries.latest_extraction_client(conn, str(row[0]), kb_id=int(kb_id)) if provider == "agent_client" else None
     extractions = _extraction_rows(conn, kb_id=int(kb_id), document_id=str(row[0]))
     calls = _mcp_calls(settings, kb_id=int(kb_id), document_id=str(row[0]))
     return {
         "document": document,
-        "item_view": {"extraction_provider": provider, "extraction_model": model, "model_badge": _badge_label(provider, model)},
+        "item_view": {"extraction_provider": provider, "extraction_model": model, "extraction_client": client, "model_badge": _badge_label(provider, model, client)},
         "client_extraction": provenance,
         "extractions": extractions,
         "mcp_calls": calls,

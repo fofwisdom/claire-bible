@@ -922,6 +922,7 @@
       can_add_renditions: Boolean(doc.can_add_renditions || raw.can_add_renditions),
       extraction_model: doc.extraction_model || raw.extraction_model || "",
       extraction_provider: doc.extraction_provider || raw.extraction_provider || "",
+      extraction_client: doc.extraction_client || raw.extraction_client || "",
       raw_chars: doc.raw_chars != null ? doc.raw_chars : raw.raw_chars,
       orig_chars: doc.orig_chars != null ? doc.orig_chars : raw.orig_chars,
       raw_truncated: Boolean(doc.raw_truncated || raw.raw_truncated),
@@ -1944,6 +1945,7 @@
       doc.can_add_renditions = Boolean(d.can_add_renditions);
       doc.extraction_model = d.extraction_model || null;
       doc.extraction_provider = d.extraction_provider || null;
+      doc.extraction_client = d.extraction_client || null;
       doc.raw_chars = d.raw_chars;
       doc.orig_chars = d.orig_chars;
       doc.raw_truncated = Boolean(d.raw_truncated);

@@ -293,6 +293,7 @@ class DocumentDetailResponse(SealedModel):
     raw_file_name: str | None = None
     extraction_provider: str | None = None
     extraction_model: str | None = None
+    extraction_client: str | None = None
     raw_truncated: bool = False
     meta: dict[str, Any] = Field(default_factory=dict)
     worldview_hint: Literal["real", "fictional", "mixed"] | None = None

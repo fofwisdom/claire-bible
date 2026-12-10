@@ -5918,8 +5918,10 @@ function renderDocSourceTab(dc, ns){
   h += '<section aria-labelledby="ctx-model-heading"><div id="ctx-model-heading" class="ctx-sec-head"><span>' + esc(tr('context.doc.model_outputs')) + '</span></div>';
   h += '<dl class="ctx-kv">';
   const exModel = String(dc.extraction_model || '').trim(), exProvider = String(dc.extraction_provider || '').trim();
+  const exClient = exProvider === 'agent_client' ? String(dc.extraction_client || '').trim() : '';
   const exParts = exProvider === 'agent_client' ? (exModel ? [exModel] : []) : [exProvider, exModel].filter(Boolean);
   if(exParts.length) h += '<dt>' + esc(tr('context.doc.field_model')) + '</dt><dd id="ctx-src-model">' + esc(exParts.join(' · ')) + '</dd>';
+  if(exClient) h += '<dt>' + esc(tr('context.doc.field_client')) + '</dt><dd id="ctx-src-client">' + esc(exClient) + '</dd>';
   h += '<dt>' + esc(tr('context.doc.summary_status')) + '</dt><dd>' + esc(Boolean(dc.summary) ? tr('context.doc.present') : tr('context.doc.absent')) + '</dd>';
   h += '<dt>' + esc(tr('context.doc.detail_status')) + '</dt><dd>' + esc(Boolean(dc.detail || dc.detail_html) ? tr('context.doc.present') : tr('context.doc.absent')) + '</dd>';
   h += '<dt>' + esc(tr('context.doc.entity_count')) + '</dt><dd>' + esc(String(ns.length)) + '</dd>';

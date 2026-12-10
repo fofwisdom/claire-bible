@@ -62,7 +62,7 @@ Each Claire server has a different address, so the plugin cannot hold the `clair
 
 1. **Install = marketplace plugin only.** The user adds the marketplace `fofwisdom/claire-agents` and installs `Claire Bible`. No archive download and no manual file copy is part of the usual path.
 2. **Connection = one server entry in the Codex settings.** `/account/mcp` shows the MCP address (`#pref-mcp-chatgpt-url`) and the steps. When the `claire` tools are absent, the skill gives the same steps in the chat (`Connection Check`). The skill must not download archives, install files, or edit `~/.codex` by hand, and it runs the two `codex mcp` commands only when the user tells it to.
-3. **Extraction = a subagent that the skill starts.** The skill reads `references/extractor.md` and gives the full text to one subagent (built-in `default` agent), with only `document_id`, `kb`, the instruction of the subcommand, and the model ID. If a custom agent `claire-extractor` is available (optional hardening), the skill uses that agent. The top-level agent never calls `extract_read`.
+3. **Extraction = a subagent that the skill starts.** The skill reads `references/extractor.md` and gives the full text to one subagent (built-in `default` agent), with only `document_id`, `kb`, the instruction of the subcommand, and the model name (Section 3.3). If a custom agent `claire-extractor` is available (optional hardening), the skill uses that agent. The top-level agent never calls `extract_read`.
 4. **Layer 1 on Codex is an instruction-level separation.** The subagent has a separate context, but Codex gives no tool limit for each agent and the subagent inherits the parent sandbox. The optional custom agent file removes the shell tool. Layers 2 to 4 (nonce fence, OAuth scope, server validation) do not change.
 
 The build gate `_check_bundle_conformance` enforces: the reference file is equal to `developer_instructions`, `sandbox_mode` is absent, `features` is exactly `shell_tool = false`, and the skill holds the connection steps.
@@ -82,6 +82,25 @@ Design:
 - The plugin identifier `claire` and the skill name `claire` (`$claire`) do not change. The observed picker label was `Claire: Claire` (plugin identifier, then skill name) **[unverified]**: the skill part becomes `Claire Bible`; a change of the first part needs a new plugin identifier, which makes a different plugin for users who installed `claire`.
 - `brandColor` is not set: the icon has a transparent background and the documentation does not say where the color is drawn.
 - The build gate checks the two manifest paths, the presence of all icon files, the PNG signature of binary assets, and that `agents/openai.yaml` is equal to the generated text.
+
+### 3.3 Model Name of an Extraction
+
+Observation (2026-12-10): a Codex ingest gave a complete extraction, but the agent sent no `payload.model` because it could not confirm the exact model ID. The model picker of the app showed the model to the user at that time.
+
+Facts from the Codex documentation (read 2026-12-10) **[external]**:
+
+- No page says that the agent gets the name of its model in its context.
+- Each command hook gets the field `model` on standard input ("Codex-specific extension. Active model slug"). The standard output of a `SessionStart` or `SubagentStart` hook becomes developer context.
+- `model` in `~/.codex/config.toml` is the default model, not the model of the active session.
+- The transcript file holds session data, but the documentation says that its format is not a stable interface.
+- `/status` and the model picker show the model to the user, not to the agent.
+
+Design:
+
+- The skill tells the top-level agent to give the model name as far as its context states it: the exact model ID first, then a less exact name (a display name or a model family) as the context states it, and no name when the context states none. The agent must not take a name from memory, guess a version, or copy a model name from the instructions. The subagent copies the given name to `payload.model`.
+- The skill and the plugin do not read `config.toml` or the transcript file for the model.
+- When an agent client sends no model, the server shows the name of the agent client for the document (`docs/implementation/EXTRACTION.md` Section 9). This applies to all agent clients.
+- **[proposal]** A plugin hook (`SessionStart`, `SubagentStart`) can write the `model` field of its input to the context, which gives the exact model slug to the agent. The plugin has no hook now: a hook is a command that runs on the computer of the user and needs the approval of the user, and its behaviour is not observed with a live Codex.
 
 ---
 

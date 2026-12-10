@@ -272,7 +272,10 @@ def _is_opaque_oauth_client_id(value: str | None) -> bool:
 
 
 def resolve_oauth_client_name(conn: sqlite3.Connection, oauth_client_id: str | None) -> str | None:
-    """Resolve the human-readable OAuth client name from ``oauth_clients``, ``authorized_mcp_clients``, or fall back to ``oauth_client_id``."""
+    """Resolve the human-readable OAuth client name from ``oauth_clients``, ``oauth_tokens``, ``authorized_mcp_clients``, or fall back to ``oauth_client_id``.
+
+    ``oauth_clients`` holds dynamically registered clients only. A client with a client ID metadata document (for example Claude Code) has its name only on its tokens.
+    """
     cid = str(oauth_client_id or "").strip()
     if not cid:
         return None
@@ -282,6 +285,17 @@ def resolve_oauth_client_name(conn: sqlite3.Connection, oauth_client_id: str | N
         client = None
     if client:
         name = str(client.get("client_name") or "").strip()
+        if name:
+            return name
+    try:
+        token_row = conn.execute(
+            "SELECT client_name FROM oauth_tokens WHERE client_id = ? AND COALESCE(client_name, '') != '' ORDER BY created_at DESC LIMIT 1",
+            (cid,),
+        ).fetchone()
+    except sqlite3.Error:
+        token_row = None
+    if token_row is not None:
+        name = str(token_row["client_name"] or "").strip()
         if name:
             return name
     try:
@@ -296,6 +310,18 @@ def resolve_oauth_client_name(conn: sqlite3.Connection, oauth_client_id: str | N
         if name:
             return name
     return cid
+
+
+def agent_client_name(conn: sqlite3.Connection, oauth_client_id: str | None) -> str | None:
+    """The name that an agent client gave at its OAuth registration (for example ``Codex`` or ``Claude Code``). None when the server has no name for the client.
+
+    The item view shows this name when an extraction has no model name.
+    """
+    cid = str(oauth_client_id or "").strip()
+    name = resolve_oauth_client_name(conn, cid)
+    if not name or name == cid or _is_opaque_oauth_client_id(name):
+        return None
+    return name
 
 
 def resolve_oauth_client_id(conn: sqlite3.Connection, *, account_id: int | None, credential_id: str | None, credential_kind: str | None) -> str | None:
@@ -1827,6 +1853,7 @@ def submit_client_extraction(
             read_conn, account_id=account_id, credential_id=credential_id, credential_kind=credential_kind
         )
         resolved_oauth_client_name = resolve_oauth_client_name(read_conn, resolved_oauth_client)
+        recorded_client_name = agent_client_name(read_conn, resolved_oauth_client)
         validated, cleaned_summary, detail_html, clean_claims, referenced_kb_entities, errors = _validate_and_normalize_payload(
             read_conn,
             kb_id=int(kb_id),
@@ -1881,7 +1908,7 @@ def submit_client_extraction(
         slid_lease = _slide_staged_claim_lease(None, db_path=db_path, kb_id=int(kb_id), account_id=None, document_id=doc_id, claim_token=claim_token, current_lease=current_lease, now=now)
         warnings: list[dict[str, str]] = []
         if cleaned_model is None:
-            warnings.append({"field": "model", "code": "model_missing", "message": "model was omitted; set payload.model to the active processing LLM model name (for example 'gemini-3.8-flash' or 'claude-sonnet-4-6') when known."})
+            warnings.append({"field": "model", "code": "model_missing", "message": "model was omitted; set payload.model to the active processing LLM model name (for example 'gemini-3.8-flash' or 'claude-sonnet-4-6') when known. Without a model, the document shows the name of the agent client."})
         dry_res: dict[str, Any] = {
             "ok": True,
             "dry_run": True,
@@ -1970,6 +1997,7 @@ def submit_client_extraction(
             "extraction_origin": "agent_client",
             "client_id": claimed_by,
             "oauth_client_id": resolved_oauth_client,
+            "client_name": recorded_client_name,
             "model": cleaned_model,
             "schema_version": validated.schema_version,
             "prompt_version": PROMPT_VERSION,
@@ -2255,6 +2283,7 @@ def submit_client_extraction(
             "extraction_origin": "agent_client",
             "client_id": claimed_by,
             "oauth_client_id": resolved_oauth_client,
+            "client_name": recorded_client_name,
             "model": cleaned_model,
             "schema_version": validated.schema_version,
             "prompt_version": PROMPT_VERSION,
@@ -2347,6 +2376,7 @@ def submit_client_extraction(
         "extraction_origin": "agent_client",
         "client_id": claimed_by,
         "oauth_client_id": resolved_oauth_client,
+        "client_name": recorded_client_name,
         "model": cleaned_model,
         "schema_version": validated.schema_version,
         "expected_content_hash": expected_content_hash,

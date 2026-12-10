@@ -219,7 +219,7 @@ Stage classes (`resolutionStageBadge()`): `exact_match`, `alias_match`, `acronym
 - Left part: links to the source. "Open the source" when `url` is a web URL; "open the raw file" (`/document/raw?id=`) when `has_raw_file` is true and the user can ingest or `can_access_raw` is true; "open the transcript" for an STT document; the presentation PDF link.
 - Right part (`.docmeta-tags`): tags of the ingestion, all with the classes `prov det`: parser fallback, PDF encoding flaw, scanned PDF, bundle (CC×PDF or STT×PDF), STT, CC, image transcription, the source badge, and the model badge.
 - Source badge: `data-source-badge="full"` when raw text is stored; `data-source-badge="partial"` with the two character counts when `raw_truncated` is true. The reason of the cut is the hover text and `data-trunc` (`references`, `appendix`, `appendix-references`, `stt`, `limit`).
-- Model badge (`.model-badge`): `extraction_model` (or `extraction_provider`) of `GET /document`, to the right of the source badge.
+- Model badge (`.model-badge`): `extraction_model` of `GET /document`, to the right of the source badge. Without a model, the badge shows `extraction_client` (the name of the agent client, `data-model-badge="client"`) for an agent client extraction and `extraction_provider` for a server provider. An agent client extraction without a model and without a client name shows no badge. The Source tab of the context panel shows the client name in the row `#ctx-src-client` for each agent client extraction.
 - The meta line has no author and no publication date. The Source tab of the context panel shows them (Section 5).
 
 The share page keeps its own truncation tag, because it has no source badge.

@@ -775,6 +775,56 @@ def test_client_extraction_model_recording_validation_and_legacy_oauth_client_id
         check_conn.close()
 
 
+def test_an_extraction_without_a_model_keeps_the_name_of_the_agent_client(tmp_path: Path) -> None:
+    from claire.store import queries
+
+    world = _setup_world(tmp_path)
+    cimd_client = "https://client.example/oauth/client-metadata"
+    conn = dbm.connect_existing(world.settings.db_file)
+    try:
+        # A dynamically registered client has its name in oauth_clients. A client with a metadata document has its name only on its tokens.
+        registered = dbm.register_oauth_client(conn, "Codex", ["http://127.0.0.1/callback"])
+        dbm.create_oauth_token(conn, cimd_client, "readonly write", client_name="Claude Code", account_id=world.alice.id)
+        conn.commit()
+        claims: dict[str, tuple[str, dict[str, Any]]] = {}
+        for key, text in (("registered", "OpenAI developed ReasoningEngine."), ("document", "OpenAI built ReasoningEngine for structured outputs."), ("unnamed", "OpenAI sells ReasoningEngine."), ("named_model", "OpenAI tests ReasoningEngine.")):
+            staged = ce.stage_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, url_or_text=text, title=f"Client {key}", settings=world.settings)
+            claims[key] = (staged["document_id"], ce.claim_staged_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=staged["document_id"], client_id="claire_mcp_xHAtun76dzIxa-ZI"))
+        legacy = ce.stage_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, url_or_text="Legacy client text.", title="Client legacy", settings=world.settings)["document_id"]
+        dbm.log_extraction(conn, document_id=legacy, provider="agent_client", model="", prompt_version="agent-extract-v1", raw_response=json.dumps({"summary": "Legacy", "oauth_client_id": cimd_client}), kb_id=world.alice_kb.id)
+        server_made = ce.stage_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, url_or_text="Server provider text.", title="Server made", settings=world.settings)["document_id"]
+        dbm.log_extraction(conn, document_id=server_made, provider="gemini", model="gemini-test-1", prompt_version="v1", raw_response=json.dumps({"summary": "Server", "client_name": "Not a client"}), kb_id=world.alice_kb.id)
+    finally:
+        conn.close()
+
+    def commit(key: str, oauth_client_id: str | None, model: str | None = None) -> dict[str, Any]:
+        doc_id, claim = claims[key]
+        return ce.submit_client_extraction(world.settings.db_file, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, claim_token=claim["claim_token"], expected_content_hash=claim["content_hash"], payload=_valid_payload(model=model) if model else _valid_payload(), kb_settings=world.settings, root_settings=world.settings, oauth_client_id=oauth_client_id)
+
+    assert (commit("registered", registered["client_id"])["client_name"], commit("document", cimd_client)["client_name"]) == ("Codex", "Claude Code")
+    assert commit("unnamed", "claire_mcp_without_name")["client_name"] is None
+    assert commit("named_model", registered["client_id"], "gpt-test-1")["client_name"] == "Codex"
+
+    check_conn = dbm.connect_existing(world.settings.db_file, readonly=True)
+    try:
+        def view(doc_id: str) -> tuple[Any, Any, Any]:
+            detail = need(queries.document_detail(check_conn, doc_id, kb_id=world.alice_kb.id))
+            return detail["extraction_provider"], detail["extraction_model"], detail["extraction_client"]
+
+        assert view(claims["registered"][0]) == ("agent_client", None, "Codex")
+        assert view(claims["document"][0]) == ("agent_client", None, "Claude Code")
+        assert view(claims["unnamed"][0]) == ("agent_client", None, None)
+        assert view(claims["named_model"][0]) == ("agent_client", "gpt-test-1", "Codex")
+        # An extraction from before the record of the name gets the name from its OAuth client. A server provider has no agent client.
+        assert view(legacy) == ("agent_client", None, "Claude Code")
+        assert view(server_made) == ("gemini", "gemini-test-1", None)
+        stored = json.loads(check_conn.execute("SELECT raw_response FROM extractions WHERE document_id=? ORDER BY id DESC LIMIT 1", (claims["registered"][0],)).fetchone()[0])
+        assert stored["client_name"] == "Codex"
+        assert json.loads(dbm.get_document_row(check_conn, claims["registered"][0], kb_id=world.alice_kb.id)["meta"])["client_extraction"]["client_name"] == "Codex"
+    finally:
+        check_conn.close()
+
+
 def test_staged_source_canonical_render_detail_prompt_and_math_passthrough(tmp_path: Path) -> None:
     world = _setup_world(tmp_path)
     conn = dbm.connect_existing(world.settings.db_file)

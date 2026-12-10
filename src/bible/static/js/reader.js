@@ -663,10 +663,12 @@ function docMetaHtml(dc){
     tags.push('<span class="prov det source-badge" data-source-badge="full">'+esc(rtr('context.doc.source_kept'))+'</span>');
   }
   const exModel = String(dc.extraction_model || '').trim(), exProvider = String(dc.extraction_provider || '').trim();
-  const exModelLabel = exModel || (exProvider && exProvider !== 'agent_client' ? exProvider : '');
+  // An agent client that sent no model name: the badge shows the name of the client.
+  const exClient = exProvider === 'agent_client' && !exModel ? String(dc.extraction_client || '').trim() : '';
+  const exModelLabel = exModel || (exProvider === 'agent_client' ? exClient : exProvider);
   if(exModelLabel){
-    const modelTip = hasI18nT ? ClaireI18n.t('context.doc.model_tip') : '';
-    tags.push('<span class="prov det model-badge" data-model-badge title="'+esc(modelTip)+'">'+esc(exModelLabel)+'</span>');
+    const modelTip = hasI18nT ? ClaireI18n.t(exClient ? 'context.doc.client_tip' : 'context.doc.model_tip') : '';
+    tags.push('<span class="prov det model-badge" data-model-badge="'+(exClient ? 'client' : 'model')+'" title="'+esc(modelTip)+'">'+esc(exModelLabel)+'</span>');
   }
   if(tags.length) h+='<span class="docmeta-tags">'+tags.join(' ')+'</span>';
   else if(!showOrigin) return '';
