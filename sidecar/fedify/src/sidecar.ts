@@ -26,16 +26,16 @@
 // - Federation of shared knowledge (KNOWLEDGE_FEDERATION_DESIGN.md, units KF1 and KF2, knowledge.ts): an inbound activity whose @context has the Claire context goes to Claire as a knowledge activity, with its JSON as it came; it is not an inbox event and not a timeline event. Such an activity does not go through the inbox listener of Fedify: Fedify reads an activity into its own vocabulary, which has no Grant and no Revoke, and it does not keep the JSON of each type as it came. The sidecar verifies the HTTP signature of the request and gives Claire the body and the actor of the key; Claire keeps the activity in its inbox journal and makes each other check. The collections /ap/kb and /ap/themes answer a signed GET: the sidecar verifies the signature, and Claire decides and gives the document. A job reads the known servers and their /kb collections with the key of the server actor.
 // - A client task (contract 1.3, unit FP4-3) becomes Follow, Undo(Follow), or Reject(Follow). A Follow has the ID {actor}#follows/{following_id}; an Accept or a Reject of it is matched by that ID, and its object is never fetched (RT1). A follow of an actor on a blocked domain is not sent.
 
-import { type Context, type Federation, type FederationOptions, type FederationQueueOptions, generateCryptoKeyPair, type HttpMessageSignaturesSpec, type InboxContext, type InboxRequestReport, importJwk, type KvStore, type MessageQueue, signRequest, verifyRequest, verifyRequestDetailed } from "@fedify/fedify";
+import { type Context, type DocumentLoader, type Federation, type FederationOptions, type FederationQueueOptions, generateCryptoKeyPair, type HttpMessageSignaturesSpec, type InboxContext, type InboxRequestReport, importJwk, type KvStore, type MessageQueue, signRequest, verifyRequest, verifyRequestDetailed } from "@fedify/fedify";
 import { createFederationDebugger } from "@fedify/debugger";
 import { FedifySpanExporter } from "@fedify/fedify/otel";
 import { AlwaysOnSampler, BasicTracerProvider, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
-import { Accept, Activity, Add, type Actor, Announce, Application, Block, Create, CryptographicKey, Delete, Flag, Follow, getTypeId, isActor, LanguageString, Mention, Note, PUBLIC_COLLECTION, type Recipient, Reject, Remove, Tombstone, Undo, Update } from "@fedify/fedify/vocab";
+import { Accept, Activity, Add, type Actor, Announce, Application, Article, Block, Create, CryptographicKey, Delete, Flag, Follow, getTypeId, isActor, LanguageString, Mention, Move, Note, PUBLIC_COLLECTION, type Recipient, Reject, Remove, Tombstone, Undo, Update } from "@fedify/fedify/vocab";
 import { getUserAgent, preloadedContexts } from "@fedify/vocab-runtime";
 import "./claire_contexts.ts";
 import { type ClientTask, type HeartbeatLoops, type InboxDecision, type InboxEvent, InternalApiError, type KnowledgeActivityResult, type KnowledgeSelfCheck, type ProbeAnswer, type PublicSelfCheck, SERVER_ACTOR_ID, type ServerConfig, type InternalApi, type OutboxTask, type ResolvedActor, type Traffic, type TimelineEvent, type TimelineNotice, type TimelineObject, verifyInternalRequest } from "./internal_api.ts";
 import { buildPerson, instant, PUBLIC_ID, SERVER_ACTOR_USERNAME } from "./actors.ts";
-import { buildArticle } from "./objects.ts";
+import { articleUri, buildArticle } from "./objects.ts";
 import { OUTBOX_PAGE_SIZE } from "./collections.ts";
 import { assembleFederationBuilder, federationRuntimeOptions } from "./federation.ts";
 import { CONTEXT_TASK_BATCH, processContextTasks } from "./context.ts";
@@ -48,9 +48,11 @@ import { ACCOUNT_SIGNER_PREFIX, KB_ACTOR_PATH, KNOWLEDGE_COLLECTION_PATHS, type 
 import { actorProfile, actorType, captureFetchedDocuments, isPost, isPublic, type LoadOptions, localMentions, noFetch, normalObject, type Post } from "./timeline.ts";
 // Outbound interactions (contract 1.6, unit FP4-9).
 import { Object as ASObject } from "@fedify/fedify/vocab";
-import { actorAddressHost, handOffInteraction, SERVER_UNAVAILABLE } from "./notes.ts";
+import { actorAddressHost, buildNote, handOffInteraction, knownMentions, SERVER_UNAVAILABLE, withNoteAttachmentMetadata } from "./notes.ts";
+import { compatibleActorId, compatibleActorSubId, compatibleObjectId, type DidKeyMaterial, didKeyMaterialFromPair, haveSameAuthority, httpHostOf, isSupportedApUrl, parseGatewayPath, portableDidOf, samePortableOrHttpId, signIfPortable, signJsonLdMap, signWithExtensionJsonLd } from "./portable.ts";
 // Quotes (contract 1.7, unit FP4-9Q).
 import { quoteEventOf } from "./quotes.ts";
+import { renditionFields, withRenditionFields } from "./renditions.ts";
 import { type LaneBObjectCollectionName, OBJECT_COLLECTION_PATH, RENDITION_BODY_PATH, SOURCE_INDEX_PATH } from "./object_collections.ts";
 import { OPINION_TASK_BATCH, processOpinionTasks } from "./opinions.ts";
 import { FILL_TASK_BATCH, processFillTasks } from "./fills.ts";
@@ -80,9 +82,9 @@ export const ACTIVITY_ACCEPT = 'application/activity+json, application/ld+json; 
 // The two signature forms of a delivery of Fedify (the "double knock").
 export const SIGNATURE_FORMS = { draft_cavage: "draft-cavage-http-signatures-12", rfc9421: "rfc9421" } as const;
 
-const FEDERATION_PATHS = /^\/(?:\.well-known\/(?:webfinger|nodeinfo)|nodeinfo\/2\.1|ap\/.+)$/;
-// The inbox of a knowledge base actor (/ap/kb/{number}/inbox) gets only activities of the knowledge federation. The actor document, its collections, and its documents are the paths of KB_ACTOR_PATH (unit KF3).
-const INBOX_PATHS = /^\/ap\/(?:inbox|actors\/[^/]+\/inbox|kb\/[1-9][0-9]{0,18}\/inbox)$/;
+const FEDERATION_PATHS = /^\/(?:\.well-known\/(?:webfinger|nodeinfo|apgateway\/.+)|nodeinfo\/2\.1|ap\/.+)$/;
+// The inbox of a knowledge base actor (/ap/kb/{number}/inbox) gets only activities of the knowledge federation. Personal portable actors may receive inbox deliveries under /.well-known/apgateway/{did}.../inbox.
+const INBOX_PATHS = /^\/(?:ap\/(?:inbox|actors\/[^/]+\/inbox|kb\/[1-9][0-9]{0,18}\/inbox)|\.well-known\/apgateway\/[^/]+\/(?:.+\/)?inbox)$/;
 const OBJECT_PATH = /^\/ap\/objects\/([1-9][0-9]{0,18})$/;
 const IPV4 = /^[0-9]{1,3}(?:\.[0-9]{1,3}){3}$/;
 // The largest page of the internal followers endpoint.
@@ -269,7 +271,7 @@ export class Sidecar {
   #queueAbort: AbortController | null = null;
   readonly #inboxBodies = new WeakMap<Request, Uint8Array>();
   readonly #inboundObjects = new Map<string, { rawObject: Record<string, unknown>; token: symbol }>();
-  readonly #keys = new Map<string, { pairs: CryptoKeyPair[]; expires: number }>();
+  readonly #keys = new Map<string, { pairs: CryptoKeyPair[]; didKey: DidKeyMaterial | null; expires: number }>();
   // The rules for other servers (contract 1.29), with the entity tag of the config that they came with.
   #rules: { etag: string; suspended: Set<string>; unavailable: Set<string>; purged: PurgedHost[] } | null = null;
   // The time of the last purge of each host that this process handled.
@@ -433,7 +435,23 @@ export class Sidecar {
         return text(503, "Service Unavailable", { "retry-after": "5" });
       }
     }
-    const clean = new Request(withCanonicalScheme(request.url, config.canonical_origin), { method: request.method, headers, body: inbox ? body : request.body, redirect: "manual" });
+    let fetchUrl = withCanonicalScheme(request.url, config.canonical_origin);
+    const gatewayInbox = inbox ? parseGatewayPath(path) : null;
+    if (gatewayInbox !== null && !gatewayInbox.path.startsWith("/ap/actors/") && gatewayInbox.path.endsWith("/inbox")) {
+      const actorPath = gatewayInbox.path.slice(0, -"/inbox".length) || "/";
+      try {
+        const resolved = await this.#api.portable(gatewayInbox.did, actorPath);
+        if (resolved?.state === "found" && resolved.kind === "actor") {
+          const rewritten = new URL(fetchUrl);
+          rewritten.pathname = `/.well-known/apgateway/${encodeURIComponent(gatewayInbox.did)}/ap/actors/${resolved.public_id}/inbox`;
+          fetchUrl = rewritten.href;
+        }
+      } catch (error) {
+        logError(`internal federation API is not available: ${(error as Error).name}: ${(error as Error).message}`);
+        return text(503, "Service Unavailable", { "retry-after": "5" });
+      }
+    }
+    const clean = new Request(fetchUrl, { method: request.method, headers, body: inbox ? body : request.body, redirect: "manual" });
     if (isDebugRequest) {
       try {
         return await (await this.#federationFor(config)).fetch(clean, { contextData: undefined, onNotFound: notFound });
@@ -444,9 +462,11 @@ export class Sidecar {
     }
     const collection = KNOWLEDGE_COLLECTION_PATHS.get(path);
     if (collection !== undefined) return await this.#knowledgeCollection(clean, config, collection);
-    const objectCollection = inbox ? null : OBJECT_COLLECTION_PATH.exec(path);
-    if (objectCollection !== null) return await this.#objectCollection(clean, objectCollection[1], objectCollection[2] as LaneBObjectCollectionName);
-    const renditionBody = inbox ? null : RENDITION_BODY_PATH.exec(path);
+    const gateway = inbox ? null : parseGatewayPath(path);
+    const subPath = gateway !== null ? gateway.path : path;
+    const objectCollection = inbox ? null : OBJECT_COLLECTION_PATH.exec(subPath);
+    if (objectCollection !== null) return await this.#objectCollection(clean, config, objectCollection[1], objectCollection[2] as LaneBObjectCollectionName, gateway?.did ?? null);
+    const renditionBody = inbox ? null : RENDITION_BODY_PATH.exec(subPath);
     if (renditionBody !== null) return await this.#renditionBody(clean, config, renditionBody[1]);
     const sourceIndex = inbox ? null : SOURCE_INDEX_PATH.exec(path);
     if (sourceIndex !== null) return await this.#signedDocument(clean, config, (signer) => this.#api.sourceIndex(sourceIndex[1], signer));
@@ -486,12 +506,26 @@ export class Sidecar {
         onNotFound: notFound,
         // A request for an object ID that does not accept ActivityPub (a browser) goes to the permalink of the object, with 303: the object ID did not move, the server only selects a representation (PERMALINK_UNIFICATION_DESIGN.md U11).
         onNotAcceptable: async () => {
-          const objectPath = OBJECT_PATH.exec(path);
-          const permalink = objectPath === null ? null : await this.#permalinkOf(objectPath[1]);
+          const gateway = parseGatewayPath(path);
+          const innerPath = gateway !== null ? gateway.path : path;
+          const objectPath = OBJECT_PATH.exec(innerPath);
+          let publicId: string | null = objectPath === null ? null : objectPath[1];
+          if (publicId === null && gateway !== null) {
+            const resolved = await this.#api.portable(gateway.did, gateway.path);
+            if (resolved?.state === "found" && resolved.kind !== "actor") publicId = resolved.public_id;
+          }
+          const permalink = publicId === null ? null : await this.#permalinkOf(publicId);
           if (permalink !== null) return new Response(null, { status: 303, headers: { location: permalink, vary: "Accept", "cache-control": "no-store" } });
           return text(406, "Not Acceptable", { vary: "Accept" });
         },
       });
+      const gateway = !inbox ? parseGatewayPath(path) : null;
+      if (gateway !== null && response.status === 404) {
+        response = await this.#customPortableGateway(clean, config, gateway, response);
+      }
+      if (gateway !== null && response.status === 200 && clean.method === "GET") {
+        response = await this.#signGatewayCollection(gateway, response);
+      }
     } catch (error) {
       clearInbound();
       // For example: Claire stopped after the config was read. The sender tries again.
@@ -505,6 +539,114 @@ export class Sidecar {
       return text(403, "Forbidden");
     }
     return response;
+  }
+
+  async #customPortableGateway(request: Request, config: ServerConfig, gateway: { did: string; path: string }, notFoundResponse: Response): Promise<Response> {
+    const actorSuffixes = ["/outbox", "/followers", "/following", "/featured", "/tags"] as const;
+    const objectSuffixes = ["/replies", "/likes", "/shares"] as const;
+    for (const suffix of actorSuffixes) {
+      if (!gateway.path.startsWith("/ap/actors/") && gateway.path.endsWith(suffix)) {
+        const basePath = gateway.path.slice(0, -suffix.length) || "/";
+        const resolved = await this.#api.portable(gateway.did, basePath);
+        if (resolved === null || resolved.state !== "found" || resolved.kind !== "actor") return notFoundResponse;
+        const mapped = new URL(request.url);
+        mapped.pathname = `/.well-known/apgateway/${encodeURIComponent(gateway.did)}/ap/actors/${resolved.public_id}${suffix}`;
+        return await (await this.#federationFor(config)).fetch(new Request(mapped.href, request), { contextData: undefined, onNotFound: notFound, onNotAcceptable: () => text(406, "Not Acceptable", { vary: "Accept" }) });
+      }
+    }
+    for (const suffix of objectSuffixes) {
+      if (!gateway.path.startsWith("/ap/objects/") && gateway.path.endsWith(suffix)) {
+        const basePath = gateway.path.slice(0, -suffix.length) || "/";
+        const resolved = await this.#api.portable(gateway.did, basePath);
+        if (resolved === null || resolved.state !== "found" || resolved.kind === "actor") return notFoundResponse;
+        const mapped = new URL(request.url);
+        mapped.pathname = `/.well-known/apgateway/${encodeURIComponent(gateway.did)}/ap/objects/${resolved.public_id}${suffix}`;
+        return await (await this.#federationFor(config)).fetch(new Request(mapped.href, request), { contextData: undefined, onNotFound: notFound, onNotAcceptable: () => text(406, "Not Acceptable", { vary: "Accept" }) });
+      }
+    }
+    const resolved = await this.#api.portable(gateway.did, gateway.path);
+    if (resolved === null) return notFoundResponse;
+    const accept = request.headers.get("accept")?.toLowerCase() ?? "*/*";
+    const acceptsAp = accept.includes("application/activity+json") || accept.includes("application/ld+json") || accept.includes("application/json") || accept.includes("*/*");
+    if (!acceptsAp) {
+      const permalink = resolved.state === "found" && resolved.kind !== "actor" ? await this.#permalinkOf(resolved.public_id) : null;
+      if (permalink !== null) return new Response(null, { status: 303, headers: { location: permalink, vary: "Accept", "cache-control": "no-store" } });
+      return text(406, "Not Acceptable", { vary: "Accept" });
+    }
+    const fed = await this.#federationFor(config);
+    const ctx = fed.createContext(new URL(config.canonical_origin), undefined);
+    let docObject: ASObject | null = null;
+    if (resolved.state === "gone") {
+      docObject = new Tombstone({ id: new URL(request.url), deleted: instant(resolved.gone_at) });
+    } else if (resolved.kind === "actor") {
+      const actor = await this.#api.actor(resolved.public_id);
+      if (actor === null) return notFoundResponse;
+      docObject = await buildPerson(ctx, actor, await this.#didKey(resolved.actor_public_id));
+    } else if (resolved.kind === "note") {
+      const [note, actor, didKey] = await Promise.all([this.#api.note(resolved.public_id), this.#api.actor(resolved.actor_public_id), this.#didKey(resolved.actor_public_id)]);
+      if (note === null || note.state !== "found") return notFoundResponse;
+      const built = await withNoteAttachmentMetadata(buildNote(ctx, note.record, knownMentions(note.record), actor), note.record.attachments, { contextLoader: ctx.contextLoader });
+      docObject = built instanceof Note ? await signWithExtensionJsonLd(built, Note, didKey, ctx.contextLoader) : await signIfPortable(built, didKey, ctx.contextLoader);
+    } else {
+      const [obj, actor, didKey] = await Promise.all([this.#api.object(resolved.public_id), this.#api.actor(resolved.actor_public_id), this.#didKey(resolved.actor_public_id)]);
+      if (obj === null || obj.state !== "found") return notFoundResponse;
+      const id = articleUri(ctx, obj.record, actor);
+      const renditionUrl = (publicId: string) => compatibleObjectId(obj.record.portable_did, null, publicId, actor?.gateways ?? [], () => ctx.getObjectUri(ASObject, { id: publicId }));
+      const built = await withRenditionFields(buildArticle(ctx, obj.record, actor), renditionFields(id, obj.record, renditionUrl), { contextLoader: ctx.contextLoader });
+      docObject = await signWithExtensionJsonLd(built, Article, didKey, ctx.contextLoader);
+    }
+    const jsonLd = await docObject.toJsonLd({ format: "compact", contextLoader: ctx.contextLoader });
+    return new Response(request.method === "HEAD" ? null : JSON.stringify(jsonLd), {
+      status: resolved.state === "gone" ? 410 : 200,
+      headers: { "content-type": "application/activity+json; charset=utf-8", vary: "Accept" },
+    });
+  }
+
+  async #signGatewayCollection(gateway: { did: string; path: string }, response: Response): Promise<Response> {
+    const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+    if (!contentType.includes("json")) return response;
+    const parsed = await response.clone().json().catch(() => null);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return response;
+    const doc = parsed as Record<string, unknown>;
+    if ("proof" in doc && doc.proof !== undefined) return response;
+    const rawTypes = Array.isArray(doc.type) ? doc.type : [doc.type];
+    const collectionTypes = new Set(["OrderedCollection", "OrderedCollectionPage", "Collection", "CollectionPage"]);
+    if (!rawTypes.some((entry) => typeof entry === "string" && collectionTypes.has(entry))) return response;
+    const actorPublicId = await this.#actorPublicIdForGatewayCollection(gateway, doc);
+    if (actorPublicId === null) return response;
+    const didKey = await this.#didKey(actorPublicId);
+    if (didKey === null || didKey.did !== gateway.did) return response;
+    const signed = await signJsonLdMap(doc, didKey);
+    const headers = new Headers(response.headers);
+    headers.delete("content-length");
+    return new Response(JSON.stringify(signed), { status: response.status, headers });
+  }
+
+  async #actorPublicIdForGatewayCollection(gateway: { did: string; path: string }, doc: Record<string, unknown>): Promise<string | null> {
+    for (const entry of Array.isArray(doc.attributedTo) ? doc.attributedTo : [doc.attributedTo]) {
+      const ref = typeof entry === "string" ? entry : entry !== null && typeof entry === "object" && typeof (entry as Record<string, unknown>).id === "string" ? (entry as Record<string, unknown>).id as string : null;
+      if (ref === null) continue;
+      try {
+        const inner = parseGatewayPath(new URL(ref).pathname)?.path ?? new URL(ref).pathname;
+        const match = /^\/ap\/actors\/([^/?#]+)$/.exec(inner);
+        if (match !== null) return decodeURIComponent(match[1]);
+      } catch {
+        // Ignore invalid attributedTo URL.
+      }
+    }
+    for (const candidate of [gateway.path, typeof doc.id === "string" ? (() => { try { const p = new URL(doc.id).pathname; return parseGatewayPath(p)?.path ?? p; } catch { return null; } })() : null]) {
+      if (candidate === null) continue;
+      const actorMatch = /^\/ap\/actors\/([^/?#]+)(?:\/|$)/.exec(candidate);
+      if (actorMatch !== null) return decodeURIComponent(actorMatch[1]);
+    }
+    for (const suffix of ["/replies", "/likes", "/shares", "/renditions", "/plus-ones"]) {
+      if (gateway.path.endsWith(suffix)) {
+        const basePath = gateway.path.slice(0, -suffix.length) || "/";
+        const resolved = await this.#api.portable(gateway.did, basePath);
+        if (resolved?.state === "found") return resolved.actor_public_id;
+      }
+    }
+    return null;
   }
 
   async #recordInboxReportRejection(ctx: { request: Request }, report: InboxRequestReport): Promise<void> {
@@ -933,9 +1075,11 @@ export class Sidecar {
       const ctx = (await this.#federationFor(config)).createContext(new URL(config.canonical_origin), undefined);
       const result = await verifyRequestDetailed(request, { documentLoader: ctx.documentLoader, contextLoader: ctx.contextLoader, currentTime: instant(this.#now()) });
       const key = result.verified ? result.key : null;
-      const signer = key !== null && key.id !== null && key.ownerId !== null && key.id.origin === key.ownerId.origin ? key.ownerId : null;
-      if (signer !== null) this.#traffic.inboundVerified(signer.hostname, new URL(config.canonical_origin).hostname);
-      else if (signed) {
+      const signer = key !== null && key.id !== null && key.ownerId !== null && haveSameAuthority(key.id, key.ownerId) ? key.ownerId : null;
+      if (signer !== null) {
+        const signerHost = httpHostOf(signer);
+        if (signerHost !== null) this.#traffic.inboundVerified(signerHost, new URL(config.canonical_origin).hostname);
+      } else if (signed) {
         this.#traffic.inboundRejected();
         record(result.verified ? "key_owner_mismatch" : fedifyReason(result.reason, result.reason.type === "invalidSignature" ? await signatureHint(request.headers, inbound.body, this.#now()) : null));
       } else if (inbound.inbox !== null) record("no_signature");
@@ -1001,13 +1145,31 @@ export class Sidecar {
   }
 
   // A Lane B collection of an own published object (renditions or plus-ones). Claire gives the document; replies, likes, and shares go through Fedify setOrderedCollectionDispatcher.
-  async #objectCollection(request: Request, publicId: string, name: LaneBObjectCollectionName): Promise<Response> {
+  async #objectCollection(request: Request, config: ServerConfig, publicId: string, name: LaneBObjectCollectionName, gatewayDid: string | null = null): Promise<Response> {
     const params = new URL(request.url).searchParams;
     for (const key of params.keys()) if (key !== "page" && key !== "cursor") return notFound();
     try {
       const document = await this.#api.objectCollection(publicId, name, { page: params.get("page") ?? undefined, cursor: params.get("cursor") ?? undefined });
       if (document === null) return notFound();
-      return new Response(request.method === "HEAD" ? null : JSON.stringify(document), { status: 200, headers: { "content-type": "application/activity+json", "cache-control": "public, max-age=60" } });
+      let payload = document;
+      if (gatewayDid !== null) {
+        const classicPrefix = `${config.canonical_origin}/ap/objects/`;
+        const gatewayBase = compatibleObjectId(gatewayDid, null, publicId, [config.canonical_origin], () => new URL(`${classicPrefix}${publicId}`)).href;
+        payload = {
+          ...document,
+          id: `${gatewayBase}/${name}`,
+          ...(Array.isArray(document.orderedItems)
+            ? {
+              orderedItems: document.orderedItems.map((item) => {
+                if (typeof item !== "string" || !item.startsWith(classicPrefix)) return item;
+                const itemId = item.slice(classicPrefix.length);
+                return /^[1-9][0-9]{0,18}$/.test(itemId) ? compatibleObjectId(gatewayDid, null, itemId, [config.canonical_origin], () => new URL(item)).href : item;
+              }),
+            }
+            : {}),
+        };
+      }
+      return new Response(request.method === "HEAD" ? null : JSON.stringify(payload), { status: 200, headers: { "content-type": "application/activity+json", "cache-control": "public, max-age=60" } });
     } catch (error) {
       if (error instanceof InternalApiError && error.status === 400) return notFound();
       logError(`internal federation API is not available: ${(error as Error).name}: ${(error as Error).message}`);
@@ -1078,7 +1240,10 @@ export class Sidecar {
           const identifier = signer.slice(ACCOUNT_SIGNER_PREFIX.length);
           if (!PUBLIC_ID.test(identifier)) return null;
           const pairs = await this.#keyPairs(identifier);
-          return pairs.length === 0 ? null : { privateKey: pairs[0].privateKey, keyId: new URL("#main-key", ctx.getActorUri(identifier)) };
+          if (pairs.length === 0) return null;
+          const actorKeys = await ctx.getActorKeyPairs(identifier);
+          const keyId = actorKeys[0]?.keyId ?? new URL("#main-key", ctx.getActorUri(identifier));
+          return { privateKey: pairs[0].privateKey, keyId };
         }
         if (!PUBLIC_ID.test(signer)) return null;
         const pairs = await this.#kbKeyPairs(signer);
@@ -1148,7 +1313,10 @@ export class Sidecar {
 
   // True when the inbox or the shared inbox of a recipient is on a host that gets no delivery.
   async #inboxUnavailable(recipient: Pick<Recipient, "inboxId" | "endpoints">): Promise<boolean> {
-    for (const url of [recipient.inboxId, recipient.endpoints?.sharedInbox ?? null]) if (url !== null && await this.isUnavailable(url.hostname)) return true;
+    for (const url of [recipient.inboxId, recipient.endpoints?.sharedInbox ?? null]) {
+      const host = url !== null ? httpHostOf(url) : null;
+      if (host !== null && await this.isUnavailable(host)) return true;
+    }
     return false;
   }
 
@@ -1173,7 +1341,7 @@ export class Sidecar {
   async deliveryRecipients(identifier: string): Promise<Recipient[]> {
     const recipients: Recipient[] = [];
     for (const recipient of await this.followerRecipients(identifier)) {
-      const hosts = [recipient.id, recipient.inboxId, recipient.endpoints?.sharedInbox ?? null].filter((url) => url !== null).map((url) => url.hostname);
+      const hosts = [recipient.id, recipient.inboxId, recipient.endpoints?.sharedInbox ?? null].filter((url): url is URL => url !== null).map((url) => httpHostOf(url)).filter((host): host is string => host !== null);
       let blocked = false;
       for (const host of hosts) blocked ||= await this.isBlocked(host);
       if (!blocked && !(await this.#inboxUnavailable(recipient))) recipients.push(recipient);
@@ -1209,41 +1377,61 @@ export class Sidecar {
       await this.#api.ackOutboxTask(task.id, "rejected", code);
       return "rejected";
     };
-    const actor = ctx.getActorUri(task.actor_public_id);
-    const audience = { actor, to: PUBLIC_COLLECTION, cc: ctx.getFollowersUri(task.actor_public_id) };
-    if (task.kind === "update_actor" || task.kind === "delete_actor") {
+    const actorRecord = await this.#api.actor(task.actor_public_id);
+    const didKey = await this.#didKey(task.actor_public_id);
+    const actor = actorRecord ? compatibleActorId(actorRecord, () => ctx.getActorUri(task.actor_public_id)) : ctx.getActorUri(task.actor_public_id);
+    const followers = actorRecord ? compatibleActorSubId(actorRecord, "/followers", () => ctx.getFollowersUri(task.actor_public_id)) : ctx.getFollowersUri(task.actor_public_id);
+    const audience = { actor, to: PUBLIC_COLLECTION, cc: followers };
+    if (task.kind === "update_actor" || task.kind === "delete_actor" || task.kind === "move") {
       let activity: Activity;
       if (task.kind === "update_actor") {
-        const record = await this.#api.actor(task.actor_public_id);
         // The account is not an actor now (it is not active, or it is purged). Such an account sends nothing (design Section 8.1).
-        if (record === null) return await reject("not_an_actor");
+        if (actorRecord === null) return await reject("not_an_actor");
         // The ID has the time of the change, the same rule as for the Update of an object.
-        activity = new Update({ id: new URL(`#updates/${Math.round(record.updated_at * 1000)}`, actor), object: await buildPerson(ctx, record), ...audience });
+        const person = await buildPerson(ctx, actorRecord, didKey);
+        activity = await signIfPortable(new Update({ id: new URL(`#updates/${Math.round(actorRecord.updated_at * 1000)}`, actor), object: person, ...audience }), didKey, ctx.contextLoader);
+      } else if (task.kind === "move") {
+        if (actorRecord === null) return await reject("not_an_actor");
+        if (actorRecord.moved_to === null) return await reject("no_object");
+        let target: URL;
+        try {
+          target = new URL(actorRecord.moved_to);
+        } catch {
+          return await reject("no_object");
+        }
+        if (!isSupportedApUrl(target) || samePortableOrHttpId(target, actor)) return await reject("no_object");
+        const targetHost = httpHostOf(target);
+        if (targetHost !== null && await this.isBlocked(targetHost)) return await reject("blocked_domain");
+        activity = await signIfPortable(new Move({ id: new URL(`#moves/${Math.round(actorRecord.updated_at * 1000)}`, actor), object: actor, target, ...audience }), didKey, ctx.contextLoader);
       } else {
         // Claire gives the keys of a purged actor only for this task. Without a key no remote server has a key to verify with, and nothing can be sent.
-        if ((await ctx.getActorKeyPairs(task.actor_public_id)).length === 0) return await reject("no_actor_key");
-        activity = new Delete({ id: new URL("#delete", actor), object: actor, ...audience });
+        const keyForPurge = actorRecord === null ? null : didKey;
+        if ((await ctx.getActorKeyPairs(task.actor_public_id)).length === 0 && keyForPurge === null) return await reject("no_actor_key");
+        activity = await signIfPortable(new Delete({ id: new URL("#delete", actor), object: actor, ...audience }), keyForPurge, ctx.contextLoader);
       }
       await ctx.sendActivity({ identifier: task.actor_public_id }, "followers", activity, { preferSharedInbox: true, syncCollection: true, orderingKey: actor.href });
       // After this acknowledgement of a delete_actor task, Claire deletes the followers and the keys of the actor.
       await this.#api.ackOutboxTask(task.id, "handed_off");
-      this.#keys.delete(task.actor_public_id);
+      if (task.kind === "delete_actor") this.#keys.delete(task.actor_public_id);
       return "handed_off";
     }
     if (task.object_public_id === null) return await reject("no_object");
-    const objectUri = ctx.getObjectUri(ASObject, { id: task.object_public_id });
+    let objectUri = compatibleObjectId(actorRecord?.portable_did ?? null, null, task.object_public_id, actorRecord?.gateways ?? [], () => ctx.getObjectUri(ASObject, { id: task.object_public_id! }));
     let activity: Activity;
     if (task.kind === "delete") {
-      activity = new Delete({ id: new URL("#delete", objectUri), object: new Tombstone({ id: objectUri }), ...audience });
+      const tombstone = await signIfPortable(new Tombstone({ id: objectUri, formerType: Article }), didKey, ctx.contextLoader);
+      activity = await signIfPortable(new Delete({ id: new URL("#delete", objectUri), object: tombstone, ...audience }), didKey, ctx.contextLoader);
     } else {
       const result = await this.#api.object(task.object_public_id);
       if (result === null) return await reject("object_not_found");
       if (result.state === "gone") return await reject("object_gone");
       const record = result.record;
       if (record.actor_public_id !== task.actor_public_id) return await reject("actor_mismatch");
-      const article = buildArticle(ctx, record);
+      objectUri = articleUri(ctx, record, actorRecord);
+      const article = await signIfPortable(buildArticle(ctx, record, actorRecord, didKey !== null), didKey, ctx.contextLoader);
       // The ID of an Update has the time of the change: each change is one activity, and a second handoff of the same change is the same activity.
-      activity = task.kind === "create" ? new Create({ id: new URL("#create", objectUri), object: article, published: instant(record.published_at), ...audience }) : new Update({ id: new URL(`#updates/${Math.round(record.updated_at * 1000)}`, objectUri), object: article, published: instant(record.updated_at), ...audience });
+      const raw = task.kind === "create" ? new Create({ id: new URL("#create", objectUri), object: article, published: instant(record.published_at), ...audience }) : new Update({ id: new URL(`#updates/${Math.round(record.updated_at * 1000)}`, objectUri), object: article, published: instant(record.updated_at), ...audience });
+      activity = await signIfPortable(raw, didKey, ctx.contextLoader);
     }
     // The ordering key keeps the Create, the Update, and the Delete of one object in sequence for each remote server.
     await ctx.sendActivity({ identifier: task.actor_public_id }, "followers", activity, { preferSharedInbox: true, syncCollection: true, orderingKey: objectUri.href });
@@ -1278,7 +1466,7 @@ export class Sidecar {
     const tasks = await this.#api.interactionTasks(limit);
     if (tasks.length === 0) return 0;
     const ctx = (await this.#federationFor(config)).createContext(new URL(config.canonical_origin), undefined);
-    const deps = { api: this.#api, isBlocked: (host: string) => this.isBlocked(host), isUnavailable: (host: string) => this.isUnavailable(host), deliveryRecipients: (identifier: string) => this.deliveryRecipients(identifier) };
+    const deps = { api: this.#api, didKey: (identifier: string) => this.#didKey(identifier), isBlocked: (host: string) => this.isBlocked(host), isUnavailable: (host: string) => this.isUnavailable(host), deliveryRecipients: (identifier: string) => this.deliveryRecipients(identifier) };
     for (const task of tasks) {
       try {
         this.outboxCounters[await handOffInteraction(deps, ctx, task)] += 1;
@@ -1301,7 +1489,9 @@ export class Sidecar {
       return "rejected";
     };
     const sender = { identifier: task.actor_public_id };
-    const actorUri = ctx.getActorUri(task.actor_public_id);
+    const actorRecord = await this.#api.actor(task.actor_public_id);
+    const didKey = actorRecord?.portable_did ? await this.#didKey(task.actor_public_id) : null;
+    const actorUri = actorRecord ? compatibleActorId(actorRecord, () => ctx.getActorUri(task.actor_public_id)) : ctx.getActorUri(task.actor_public_id);
     // A server that gets no delivery (design Section 7.3, decision A8) or a blocked domain is rejected before any lookup.
     const targetHost = actorAddressHost(task.target);
     if (targetHost !== null && await this.isBlocked(targetHost)) return await reject("blocked_domain");
@@ -1314,7 +1504,7 @@ export class Sidecar {
       remote = null;
     }
     if (!isActor(remote) || remote.id === null || remote.inboxId === null) return await reject("actor_not_found");
-    const hosts = [remote.id, remote.inboxId, remote.endpoints?.sharedInbox ?? null].filter((url) => url !== null).map((url) => url.hostname);
+    const hosts = [remote.id, remote.inboxId, remote.endpoints?.sharedInbox ?? null].filter((url): url is URL => url !== null).map((url) => httpHostOf(url)).filter((host): host is string => host !== null);
     for (const host of hosts) if (await this.isBlocked(host)) return await reject("blocked_domain");
     if (await this.#inboxUnavailable(remote)) return await reject(SERVER_UNAVAILABLE);
     const resolveActor = (): ResolvedActor | null => {
@@ -1328,7 +1518,7 @@ export class Sidecar {
       if (task.following_id === null) return await reject("no_following_id");
       const resolved = resolveActor();
       if (resolved === null) return await reject("unsupported_actor_type");
-      const follow = new Follow({ id: new URL(`#follows/${task.following_id}`, actorUri), actor: actorUri, object: remote.id });
+      const follow = await signIfPortable(new Follow({ id: new URL(`#follows/${task.following_id}`, actorUri), actor: actorUri, object: remote.id }), didKey, ctx.contextLoader);
       await ctx.sendActivity(sender, remote, follow);
       await this.#api.ackClientTask(task.id, "handed_off", null, resolved);
       return "handed_off";
@@ -1337,7 +1527,8 @@ export class Sidecar {
       const resolved = resolveActor();
       if (resolved === null) return await reject("unsupported_actor_type");
       const blockId = new URL(task.following_id === null ? `#client-tasks/${task.id}/block` : `#blocks/${task.following_id}`, actorUri);
-      await ctx.sendActivity(sender, remote, new Block({ id: blockId, actor: actorUri, to: remote.id, object: remote.id }));
+      const block = await signIfPortable(new Block({ id: blockId, actor: actorUri, to: remote.id, object: remote.id }), didKey, ctx.contextLoader);
+      await ctx.sendActivity(sender, remote, block);
       await this.#api.ackClientTask(task.id, "handed_off", null, resolved);
       return "handed_off";
     }
@@ -1345,38 +1536,41 @@ export class Sidecar {
     if (task.kind === "undo_follow") {
       // The ID of the Follow is the one that the follow task sent. A follow without a number (none today) gets an ID from the task.
       const followId = new URL(task.following_id === null ? `#client-tasks/${task.id}/follow` : `#follows/${task.following_id}`, actorUri);
-      activity = new Undo({ id: new URL(`${followId.hash}/undo`, actorUri), actor: actorUri, object: new Follow({ id: followId, actor: actorUri, object: remote.id }) });
+      const follow = await signIfPortable(new Follow({ id: followId, actor: actorUri, object: remote.id }), didKey, ctx.contextLoader);
+      activity = await signIfPortable(new Undo({ id: new URL(`${followId.hash}/undo`, actorUri), actor: actorUri, object: follow }), didKey, ctx.contextLoader);
     } else if (task.kind === "unblock") {
       const blockId = new URL(task.following_id === null ? `#client-tasks/${task.id}/block` : `#blocks/${task.following_id}`, actorUri);
-      activity = new Undo({ id: new URL(`${blockId.hash}/undo`, actorUri), actor: actorUri, to: remote.id, object: new Block({ id: blockId, actor: actorUri, object: remote.id }) });
+      const block = await signIfPortable(new Block({ id: blockId, actor: actorUri, object: remote.id }), didKey, ctx.contextLoader);
+      activity = await signIfPortable(new Undo({ id: new URL(`${blockId.hash}/undo`, actorUri), actor: actorUri, to: remote.id, object: block }), didKey, ctx.contextLoader);
     } else if (task.kind === "flag") {
       const objectUrls: URL[] = [];
       const seen = new Set<string>();
       for (const raw of task.object_iris) {
         if (!URL.canParse(raw)) continue;
         const parsed = new URL(raw);
-        if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || seen.has(parsed.href)) continue;
+        if (!isSupportedApUrl(parsed) || seen.has(parsed.href)) continue;
         seen.add(parsed.href);
         objectUrls.push(parsed);
       }
       if (objectUrls.length === 0) objectUrls.push(remote.id);
       const flagId = new URL(task.following_id === null ? `#flags/${task.id}` : `#flags/${task.following_id}`, actorUri);
       const trimmed = task.content?.trim() ?? "";
-      activity = new Flag({ id: flagId, actor: actorUri, to: remote.id, objects: objectUrls, ...(trimmed !== "" ? { content: trimmed.slice(0, 4096) } : {}) });
+      activity = await signIfPortable(new Flag({ id: flagId, actor: actorUri, to: remote.id, objects: objectUrls, ...(trimmed !== "" ? { content: trimmed.slice(0, 4096) } : {}) }), didKey, ctx.contextLoader);
     } else if (task.kind === "vote") {
       const rawPoll = task.object_iris[0] ?? "";
       const pollUrl = URL.canParse(rawPoll) ? new URL(rawPoll) : null;
       const optionName = task.content?.trim().slice(0, 512) ?? "";
-      if (pollUrl === null || (pollUrl.protocol !== "https:" && pollUrl.protocol !== "http:") || !optionName) {
+      if (pollUrl === null || !isSupportedApUrl(pollUrl) || !optionName) {
         return await reject("invalid_vote");
       }
-      if (await this.isBlocked(pollUrl.hostname)) return await reject("blocked_domain");
+      const pollHost = httpHostOf(pollUrl);
+      if (pollHost !== null && await this.isBlocked(pollHost)) return await reject("blocked_domain");
       const published = instant(this.#now());
-      const voteNote = new Note({ id: new URL(`#votes/${task.id}`, actorUri), attribution: actorUri, to: remote.id, name: optionName, replyTarget: pollUrl, published });
-      activity = new Create({ id: new URL(`#votes/${task.id}/create`, actorUri), actor: actorUri, to: remote.id, object: voteNote, published });
+      const voteNote = await signIfPortable(new Note({ id: new URL(`#votes/${task.id}`, actorUri), attribution: actorUri, to: remote.id, name: optionName, replyTarget: pollUrl, published }), didKey, ctx.contextLoader);
+      activity = await signIfPortable(new Create({ id: new URL(`#votes/${task.id}/create`, actorUri), actor: actorUri, to: remote.id, object: voteNote, published }), didKey, ctx.contextLoader);
     } else {
       // reject_follow: the owner removed the follower. The Follow of the remote actor is described by its actor and object.
-      activity = new Reject({ id: new URL(`#rejects/client-tasks/${task.id}`, actorUri), actor: actorUri, object: new Follow({ actor: remote.id, object: actorUri }) });
+      activity = await signIfPortable(new Reject({ id: new URL(`#rejects/client-tasks/${task.id}`, actorUri), actor: actorUri, object: new Follow({ actor: remote.id, object: actorUri }) }), didKey, ctx.contextLoader);
     }
     await ctx.sendActivity(sender, remote, activity);
     await this.#api.ackClientTask(task.id, "handed_off");
@@ -1404,12 +1598,21 @@ export class Sidecar {
     return await processFillTasks({ api: this.#api, ctx, origin: config.canonical_origin, isBlocked: (host) => this.isBlocked(host), counters: this.outboxCounters }, limit);
   }
 
+  async #ownsObjectIri(url: URL, origin: string): Promise<boolean> {
+    if (url.href.startsWith(`${origin}/`)) return true;
+    const did = portableDidOf(url);
+    if (did === null) return false;
+    const path = parseGatewayPath(url.pathname)?.path ?? (url.pathname || "/");
+    return (await this.#api.portable(did, path)) !== null;
+  }
+
   // One verified inbound activity: makes the event, gets the decision of Claire, and sends the reply (design Section 6.3).
   // An error from the internal API or from the fetch of the remote actor goes to Fedify, and the inbox queue tries again.
   async #onActivity(ctx: InboxContext<void>, activity: Activity): Promise<void> {
     const type = getTypeId(activity).hash.slice(1) || getTypeId(activity).href;
     // The diagnostic record of each result that is not `accepted` (contract 1.26).
-    const decide = (decision: InboundDecisionRecord["decision"], reason: string | null) => this.#recordDecision({ host: activity.actorId?.hostname ?? null, inbox: ctx.recipient === null ? "shared" : "personal", type, decision, reason, recipient: ctx.recipient !== null && PUBLIC_ID.test(ctx.recipient) ? ctx.recipient : null }, activity.objectId?.href ?? null);
+    const actorHostOf = activity.actorId !== null ? httpHostOf(activity.actorId) : null;
+    const decide = (decision: InboundDecisionRecord["decision"], reason: string | null) => this.#recordDecision({ host: actorHostOf, inbox: ctx.recipient === null ? "shared" : "personal", type, decision, reason, recipient: ctx.recipient !== null && PUBLIC_ID.test(ctx.recipient) ? ctx.recipient : null }, activity.objectId?.href ?? null);
     const drop = (why: string) => {
       this.counters.dropped += 1;
       logWarn(`inbox activity ${type} dropped: ${why}`);
@@ -1417,35 +1620,44 @@ export class Sidecar {
     };
     if (activity.id === null || activity.actorId === null) return drop("no activity ID or no actor");
     // Fedify verified the activity before this listener.
-    this.#traffic.inboundVerified(activity.actorId.hostname, new URL((await this.config()).canonical_origin).hostname);
-    if (await this.isBlocked(activity.actorId.hostname)) {
+    const config = await this.config();
+    if (actorHostOf !== null) {
+      this.#traffic.inboundVerified(actorHostOf, new URL(config.canonical_origin).hostname);
+      if (await this.isBlocked(actorHostOf)) {
+        this.counters.blocked += 1;
+        decide("blocked", "blocked_domain");
+        return;
+      }
+    }
+
+    const actor = await activity.getActor({ ...ctx, suppressError: true });
+    if (actor === null || actor.id === null || !samePortableOrHttpId(actor.id, activity.actorId) || actor.inboxId === null) return drop("the actor document has no inbox");
+    const gwHost = actor.gateway ? httpHostOf(actor.gateway) : null;
+    if (gwHost !== null && await this.isBlocked(gwHost)) {
       this.counters.blocked += 1;
       decide("blocked", "blocked_domain");
       return;
     }
-
+    const document = await activity.toJsonLd({ contextLoader: ctx.contextLoader }) as Record<string, unknown>;
     let objectType: string | null = null;
     let objectIri = activity.objectId?.href ?? null;
     if (activity instanceof Undo) {
-      // The object of an Undo is the activity that is undone. Claire needs its type and its object.
-      const undone = await activity.getObject({ ...ctx, suppressError: true });
+      // Check the embedded activity first because Fedify dereferences portable fragment IDs to the fragmentless actor document.
+      const embedded = await parseEmbeddedActivityObject(document, ctx.contextLoader);
+      const undone = embedded instanceof Activity ? embedded : await activity.getObject({ ...ctx, suppressError: true });
       if (undone instanceof Activity) {
         const undoneType = getTypeId(undone);
         objectType = undoneType.hash.slice(1) || undoneType.href;
         objectIri = undone.objectId?.href ?? null;
       }
     }
-
-    const actor = await activity.getActor({ ...ctx, suppressError: true });
-    if (actor === null || actor.id === null || actor.id.href !== activity.actorId.href || actor.inboxId === null) return drop("the actor document has no inbox");
-    const document = await activity.toJsonLd({ contextLoader: ctx.contextLoader }) as Record<string, unknown>;
     const recipient = ctx.recipient !== null && PUBLIC_ID.test(ctx.recipient) ? ctx.recipient : null;
     const remote = { iri: actor.id.href, inbox: actor.inboxId.href, shared_inbox: actor.endpoints?.sharedInbox?.href ?? null };
     this.diagnostics.noteSharedInbox(remote.shared_inbox);
     // Fedify verified the activity with one of the mechanisms that the activity has. The value names the strongest one that is present.
     const verifiedBy = "proof" in document ? "object-integrity-proof" : "signature" in document ? "ld-signature" : "http-signature";
     // Quotes (unit FP4-9Q): a QuoteRequest for an object of this server, and the answer to the quote request of an own note. Claire applies the quote policy and checks the authorization.
-    const quote = await quoteEventOf(activity, (await this.config()).canonical_origin, { event_id: activity.id.href, recipient_public_id: recipient, actor: remote, verified_by: verifiedBy }, { documentLoader: ctx.documentLoader, contextLoader: ctx.contextLoader });
+    const quote = await quoteEventOf(activity, config.canonical_origin, { event_id: activity.id.href, recipient_public_id: recipient, actor: remote, verified_by: verifiedBy }, { documentLoader: ctx.documentLoader, contextLoader: ctx.contextLoader, ownsTarget: (url) => this.#ownsObjectIri(url, config.canonical_origin) });
     if (quote !== null) {
       const result = await this.#api.quoteEvent(quote);
       this.counters[result.decision] += 1;
@@ -1457,32 +1669,60 @@ export class Sidecar {
     }
     let targetIri = activity instanceof Add || activity instanceof Remove ? activity.targetId?.href ?? null : null;
     let voteOption: string | null = null;
-    const pollVote = activity instanceof Create ? await this.#pollVoteInfo(ctx, activity, actor) : null;
-    if (pollVote !== null) {
-      if (pollVote.blockedHost !== null) {
+    if (activity instanceof Move) {
+      if (activity.objectId === null || activity.targetId === null) return drop("move missing object or target");
+      if (!samePortableOrHttpId(activity.objectId, actor.id)) return drop("move object does not match actor");
+      if (!isSupportedApUrl(activity.targetId) || samePortableOrHttpId(activity.targetId, actor.id)) return drop("invalid move target");
+      const targetHost = httpHostOf(activity.targetId);
+      if (targetHost !== null && await this.isBlocked(targetHost)) {
         this.counters.blocked += 1;
-        decide("blocked", "blocked_object_domain");
+        decide("blocked", "blocked_domain");
         return;
       }
-      objectType = "Note";
-      objectIri = pollVote.voteIri;
-      targetIri = pollVote.pollIri;
-      voteOption = pollVote.voteOption;
-    } else {
-      const timeline = await this.#timelineEvent(ctx, activity, actor, objectType, objectIri, { event_id: activity.id.href, recipient_public_id: recipient, actor: remote, verified_by: verifiedBy }, document);
-      if (timeline === "dropped") return;
-      if (timeline !== null) {
-        const result = await this.#api.timelineEvent(timeline);
-        this.counters[result.decision] += 1;
-        if (result.decision !== "accepted") {
-          logWarn(`inbox activity ${type} ${result.decision}: ${result.reason}`);
-          decide(result.decision, result.reason);
-        }
-        for (const notice of result.notices) await this.#sendNotice(ctx, actor, timeline.object_iri, notice);
-        if (activity instanceof Create && result.forward_actor_public_ids.length > 0) {
-          await this.#forwardReply(ctx, timeline, result.forward_actor_public_ids);
-        }
+      const targetActor = await activity.getTarget({ ...ctx, suppressError: true });
+      if (targetActor === null || !isActor(targetActor) || targetActor.id === null || !samePortableOrHttpId(targetActor.id, activity.targetId) || targetActor.inboxId === null) {
+        return drop("move target is not a valid actor");
+      }
+      const targetGwHost = targetActor.gateway ? httpHostOf(targetActor.gateway) : null;
+      if (targetGwHost !== null && await this.isBlocked(targetGwHost)) {
+        this.counters.blocked += 1;
+        decide("blocked", "blocked_domain");
         return;
+      }
+      if (!targetActor.aliasIds.some((alias) => samePortableOrHttpId(alias, activity.objectId!))) {
+        return drop("move target alsoKnownAs does not include object");
+      }
+      objectType = null;
+      objectIri = actor.id.href;
+      targetIri = targetActor.id.href;
+    } else {
+      const pollVote = activity instanceof Create ? await this.#pollVoteInfo(ctx, activity, actor) : null;
+      if (pollVote !== null) {
+        if (pollVote.blockedHost !== null) {
+          this.counters.blocked += 1;
+          decide("blocked", "blocked_object_domain");
+          return;
+        }
+        objectType = "Note";
+        objectIri = pollVote.voteIri;
+        targetIri = pollVote.pollIri;
+        voteOption = pollVote.voteOption;
+      } else {
+        const timeline = await this.#timelineEvent(ctx, activity, actor, objectType, objectIri, { event_id: activity.id.href, recipient_public_id: recipient, actor: remote, verified_by: verifiedBy }, document);
+        if (timeline === "dropped") return;
+        if (timeline !== null) {
+          const result = await this.#api.timelineEvent(timeline);
+          this.counters[result.decision] += 1;
+          if (result.decision !== "accepted") {
+            logWarn(`inbox activity ${type} ${result.decision}: ${result.reason}`);
+            decide(result.decision, result.reason);
+          }
+          for (const notice of result.notices) await this.#sendNotice(ctx, actor, timeline.object_iri, notice);
+          if (activity instanceof Create && result.forward_actor_public_ids.length > 0) {
+            await this.#forwardReply(ctx, timeline, result.forward_actor_public_ids);
+          }
+          return;
+        }
       }
     }
     const objectIris = activity instanceof Flag ? activity.objectIds.map((id) => id.href).slice(0, 32) : [];
@@ -1496,22 +1736,40 @@ export class Sidecar {
     }
     if (!(activity instanceof Follow)) return;
 
-    const followed = ctx.parseUri(activity.objectId);
-    if (followed?.type !== "actor" || !PUBLIC_ID.test(followed.identifier)) return;
-    const sender = { identifier: followed.identifier };
-    // The reply has the Follow with IDs only. The activity that came in can have the full actor document in it.
-    const follow = new Follow({ id: activity.id, actor: activity.actorId, object: activity.objectId });
+    let followedId: string | null = null;
+    const parsedFollowed = ctx.parseUri(activity.objectId, { portable: true });
+    if (parsedFollowed?.type === "actor" && PUBLIC_ID.test(parsedFollowed.identifier)) {
+      followedId = parsedFollowed.identifier;
+    } else if (activity.objectId !== null) {
+      const gateway = parseGatewayPath(activity.objectId.pathname);
+      if (gateway !== null) {
+        const resolved = await this.#api.portable(gateway.did, gateway.path);
+        if (resolved?.state === "found" && resolved.kind === "actor" && PUBLIC_ID.test(resolved.public_id)) {
+          followedId = resolved.public_id;
+        }
+      }
+    }
+    if (followedId === null) return;
+    const sender = { identifier: followedId };
+    const actorRecord = await this.#api.actor(followedId);
+    const didKey = actorRecord?.portable_did ? await this.#didKey(followedId) : null;
+    const localActorUri = actorRecord ? compatibleActorId(actorRecord, () => ctx.getActorUri(followedId!)) : ctx.getActorUri(followedId);
+    // Reference portable Follow activities by IRI only because an embedded map with a portable ID without its remote proof fails compound verification.
+    const followPortable = activity.id !== null && (portableDidOf(activity.id) !== null || (activity.actorId !== null && portableDidOf(activity.actorId) !== null));
+    const followObject = followPortable ? activity.id! : new Follow({ id: activity.id, actor: activity.actorId, object: activity.objectId });
     const replyId = async (kind: string) => {
       const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(event.event_id)));
-      return new URL(`#${kind}/${[...digest.slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("")}`, ctx.getActorUri(followed.identifier));
+      return new URL(`#${kind}/${[...digest.slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("")}`, localActorUri);
     };
     if (decision.decision === "accepted" && decision.reply === "accept") {
-      await ctx.sendActivity(sender, actor, new Accept({ id: await replyId("accepts"), actor: ctx.getActorUri(followed.identifier), object: follow }));
+      const accept = await signIfPortable(new Accept({ id: await replyId("accepts"), actor: localActorUri, object: followObject }), didKey, ctx.contextLoader);
+      await ctx.sendActivity(sender, actor, accept);
       return;
     }
     // A Reject needs the key of the actor that was followed. An account that is not an actor has no key, so it sends no reply. A blocked domain and an address that is not permitted get no delivery.
-    if (decision.decision === "rejected" && decision.reason === "recipient_mismatch" && (await ctx.getActorKeyPairs(followed.identifier)).length > 0) {
-      await ctx.sendActivity(sender, actor, new Reject({ id: await replyId("rejects"), actor: ctx.getActorUri(followed.identifier), object: follow }));
+    if (decision.decision === "rejected" && decision.reason === "recipient_mismatch" && ((await ctx.getActorKeyPairs(followedId)).length > 0 || didKey !== null)) {
+      const reject = await signIfPortable(new Reject({ id: await replyId("rejects"), actor: localActorUri, object: followObject }), didKey, ctx.contextLoader);
+      await ctx.sendActivity(sender, actor, reject);
     }
   }
 
@@ -1519,25 +1777,28 @@ export class Sidecar {
   async #pollVoteInfo(ctx: InboxContext<void>, activity: Create, actor: Actor): Promise<{ voteOption: string; pollIri: string; voteIri: string | null; blockedHost: string | null } | null> {
     const origin = (await this.config()).canonical_origin;
     const obj = await activity.getObject({ documentLoader: noFetch, contextLoader: ctx.contextLoader, suppressError: true });
-    if (!(obj instanceof Note) || obj.attributionId?.href !== actor.id?.href) return null;
+    if (!(obj instanceof Note) || obj.attributionId === null || actor.id === null || !samePortableOrHttpId(obj.attributionId, actor.id)) return null;
     const replyTarget = obj.replyTargetId;
-    if (replyTarget === null || !replyTarget.href.startsWith(`${origin}/`)) return null;
+    if (replyTarget === null || !(await this.#ownsObjectIri(replyTarget, origin))) return null;
     const optionName = obj.name?.toString().trim() ?? "";
     const contentText = obj.content?.toString().trim() ?? "";
     if (!optionName || contentText !== "") return null;
-    const blockedHost = obj.id !== null && await this.isBlocked(obj.id.hostname) ? obj.id.hostname : null;
+    const objHost = obj.id !== null ? httpHostOf(obj.id) : null;
+    const blockedHost = objHost !== null && await this.isBlocked(objHost) ? objHost : null;
     return { voteOption: optionName.slice(0, 512), pollIri: replyTarget.href, voteIri: obj.id?.href ?? null, blockedHost };
   }
 
   // Sends one automatic notice for a non-public message (design Section 6.2 rule 4, unit FP4-8): a Note of the account to the sender only, with inReplyTo = the object and a Mention of the sender. The Note is not public and not in the outbox collection.
   // The ID has a digest of the object ID: a second run of the same inbox activity makes the same Note. Claire finds a reply to a notice by the fragment #auto-replies/ and sends no notice for it.
   async #sendNotice(ctx: Context<void>, sender: Actor, objectIri: string, notice: TimelineNotice): Promise<void> {
-    if (sender.id === null || !PUBLIC_ID.test(notice.actor_public_id) || (await ctx.getActorKeyPairs(notice.actor_public_id)).length === 0) return;
-    const actorUri = ctx.getActorUri(notice.actor_public_id);
+    if (sender.id === null || !PUBLIC_ID.test(notice.actor_public_id)) return;
+    const [pairs, didKey, actorRecord] = await Promise.all([ctx.getActorKeyPairs(notice.actor_public_id), this.#didKey(notice.actor_public_id), this.#api.actor(notice.actor_public_id)]);
+    if (pairs.length === 0 && didKey === null) return;
+    const actorUri = actorRecord ? compatibleActorId(actorRecord, () => ctx.getActorUri(notice.actor_public_id)) : ctx.getActorUri(notice.actor_public_id);
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(objectIri)));
     const noteId = new URL(`#auto-replies/${[...digest.slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("")}`, actorUri);
     const published = instant(this.#now());
-    const note = new Note({
+    const note = await signIfPortable(new Note({
       id: noteId,
       attribution: actorUri,
       to: sender.id,
@@ -1545,15 +1806,16 @@ export class Sidecar {
       contents: [notice.content, new LanguageString(notice.content, notice.language)],
       tags: [new Mention({ href: sender.id, name: actorProfile(sender)?.handle ?? sender.id.href })],
       published,
-    });
-    await ctx.sendActivity({ identifier: notice.actor_public_id }, sender, new Create({ id: new URL(`${noteId.hash}/create`, actorUri), actor: actorUri, to: sender.id, object: note, published }));
+    }), didKey, ctx.contextLoader);
+    const create = await signIfPortable(new Create({ id: new URL(`${noteId.hash}/create`, actorUri), actor: actorUri, to: sender.id, object: note, published }), didKey, ctx.contextLoader);
+    await ctx.sendActivity({ identifier: notice.actor_public_id }, sender, create);
   }
 
   // Forward a verified reply Create to local target actors' followers when the activity carries a signature or proof (FN7c).
   async #forwardReply(ctx: InboxContext<void>, timeline: TimelineEvent, forwardActorPublicIds: string[]): Promise<void> {
     const origin = (await this.config()).canonical_origin;
-    const senderOrigin = new URL(timeline.actor.iri).origin;
-    const excludeBaseUris = senderOrigin !== origin ? [new URL(timeline.actor.iri)] : [];
+    const senderUrl = new URL(timeline.actor.iri);
+    const excludeBaseUris = !haveSameAuthority(senderUrl, new URL(origin)) ? [senderUrl] : [];
     const seen = new Set<string>();
     for (const forwarderId of forwardActorPublicIds) {
       if (!PUBLIC_ID.test(forwarderId) || seen.has(forwarderId)) continue;
@@ -1574,7 +1836,8 @@ export class Sidecar {
     if (objectIri === null || objectIri === base.actor.iri) return null;
     const origin = (await this.config()).canonical_origin;
     // An Announce of an object of this server and its Undo are reactions (unit FP4-8): they stay inbox events, and Claire counts them.
-    const ownObject = objectIri.startsWith(`${origin}/`);
+    const parsedObjectIri = URL.canParse(objectIri) ? new URL(objectIri) : null;
+    const ownObject = parsedObjectIri !== null && await this.#ownsObjectIri(parsedObjectIri, origin);
     const remoteType = actorType(actor);
     const without = (type: TimelineEvent["type"], isPublicObject: boolean | null): TimelineEvent => ({ event_id: base.event_id, type, recipient_public_id: base.recipient_public_id, actor: base.actor, announced_by: null, object_iri: objectIri, public: isPublicObject, object: null, parents: [], actor_type: remoteType, mentioned: [], in_reply_to: null, verified_by: base.verified_by });
     if (activity instanceof Undo) return undoneType === "Announce" && !ownObject ? without("Undo", null) : null;
@@ -1582,7 +1845,8 @@ export class Sidecar {
     const type = activity instanceof Create ? "Create" : activity instanceof Update ? "Update" : activity instanceof Announce ? "Announce" : null;
     if (type === null || (type === "Announce" && ownObject)) return null;
     // The diagnostic record of a drop (contract 1.26).
-    const decide = (decision: "dropped" | "blocked", reason: string) => this.#recordDecision({ host: new URL(base.actor.iri).hostname, inbox: ctx.recipient === null ? "shared" : "personal", type, decision, reason, recipient: base.recipient_public_id }, objectIri);
+    const actorUrl = new URL(base.actor.iri);
+    const decide = (decision: "dropped" | "blocked", reason: string) => this.#recordDecision({ host: httpHostOf(actorUrl), inbox: ctx.recipient === null ? "shared" : "personal", type, decision, reason, recipient: base.recipient_public_id }, objectIri);
     const drop = (why: string): "dropped" => {
       this.counters.dropped += 1;
       logWarn(`inbox activity ${type} dropped: ${why}`);
@@ -1595,13 +1859,19 @@ export class Sidecar {
     // An actor that no account follows gets no fetch. Its Create can still be for an account (a mention or a reply to an own object, Section 6.6 rule 1): only the object in the activity is read.
     if (!followed && type !== "Create") return null;
     const capture = followed ? captureFetchedDocuments(ctx.documentLoader) : null;
-    const load: LoadOptions & { suppressError: true } = { documentLoader: capture ? capture.documentLoader : noFetch, contextLoader: ctx.contextLoader, isBlocked: (host) => this.isBlocked(host), suppressError: true };
-    const object = await activity.getObject(load);
+    const load: LoadOptions & { suppressError: true } = { documentLoader: capture ? capture.documentLoader : noFetch, contextLoader: ctx.contextLoader, verifyPortableObject: ctx.verifyPortableObject?.bind(ctx), isBlocked: (host) => this.isBlocked(host), suppressError: true };
+    let object = await activity.getObject(load);
+    // An embedded portable object in a verified Create cannot be dereferenced via noFetch when the author is unfollowed; parse it directly because inbox verification already checked its proof.
+    if (object === null && !followed && type === "Create") {
+      object = await parseEmbeddedActivityObject(activityDocument, ctx.contextLoader);
+    }
     if (!isPost(object) || object.id === null) return null;
     const mentioned = type === "Create" ? await localMentions(object, origin, load) : [];
     const inReplyTo = object.replyTargetId?.href ?? null;
-    if (!followed && mentioned.length === 0 && !(inReplyTo !== null && inReplyTo.startsWith(`${origin}/`))) return null;
-    if (await this.isBlocked(object.id.hostname)) {
+    const replyToOwn = object.replyTargetId !== null && await this.#ownsObjectIri(object.replyTargetId, origin);
+    if (!followed && mentioned.length === 0 && !replyToOwn) return null;
+    const objectHost = httpHostOf(object.id);
+    if (objectHost !== null && await this.isBlocked(objectHost)) {
       this.counters.blocked += 1;
       decide("blocked", "blocked_object_domain");
       return "dropped";
@@ -1612,13 +1882,14 @@ export class Sidecar {
     let author = selfProfile;
     if (type === "Announce") {
       if (object.attributionId === null) return drop("the announced object has no author");
-      if (await this.isBlocked(object.attributionId.hostname)) {
+      const attrHost = httpHostOf(object.attributionId);
+      if (attrHost !== null && await this.isBlocked(attrHost)) {
         this.counters.blocked += 1;
         decide("blocked", "blocked_author_domain");
         return "dropped";
       }
       author = await this.#authorProfile(object, load);
-    } else if (object.attributionId?.href !== base.actor.iri) {
+    } else if (object.attributionId === null || !samePortableOrHttpId(object.attributionId, actorUrl)) {
       // Only the author makes or changes an object.
       return drop("the object has another author");
     }
@@ -1636,7 +1907,7 @@ export class Sidecar {
   // The profile of the author of an object. When the actor document is not available, the profile has the ID only.
   async #authorProfile(object: Post, load: LoadOptions & { suppressError: true }): Promise<{ iri: string; name: string | null; handle: string | null }> {
     const fetched = await object.getAttribution(load);
-    const profile = fetched !== null && fetched.id?.href === object.attributionId?.href ? actorProfile(fetched) : null;
+    const profile = fetched !== null && fetched.id !== null && object.attributionId !== null && samePortableOrHttpId(fetched.id, object.attributionId) ? actorProfile(fetched) : null;
     return profile ?? { iri: object.attributionId!.href, name: null, handle: null };
   }
 
@@ -1646,9 +1917,12 @@ export class Sidecar {
     let current = post;
     while (parents.length < depth) {
       const target = current.replyTargetId;
-      if (target === null || await this.isBlocked(target.hostname)) break;
+      const targetHost = target !== null ? httpHostOf(target) : null;
+      if (target === null || (targetHost !== null && await this.isBlocked(targetHost))) break;
       const parent = await current.getReplyTarget(load);
-      if (!isPost(parent) || parent.id?.href !== target.href || parent.attributionId === null || !isPublic(parent) || await this.isBlocked(parent.attributionId.hostname)) break;
+      if (!isPost(parent) || parent.id === null || !samePortableOrHttpId(parent.id, target) || parent.attributionId === null || !isPublic(parent)) break;
+      const attrHost = httpHostOf(parent.attributionId);
+      if (attrHost !== null && await this.isBlocked(attrHost)) break;
       const normal = await normalObject(parent, await this.#authorProfile(parent, load), { ...load, rawObject: capture?.rawObjectFor(parent) ?? null });
       if (typeof normal === "string") break;
       parents.push(normal);
@@ -1680,22 +1954,38 @@ export class Sidecar {
     return this.#federation.value;
   }
 
-  async #keyPairs(identifier: string): Promise<CryptoKeyPair[]> {
+  async #loadActorKeys(identifier: string): Promise<{ pairs: CryptoKeyPair[]; didKey: DidKeyMaterial | null }> {
     const now = this.#now();
     const cached = this.#keys.get(identifier);
-    if (cached !== undefined && cached.expires > now) return cached.pairs;
+    if (cached !== undefined && cached.expires > now) return { pairs: cached.pairs, didKey: cached.didKey };
     this.#keys.delete(identifier);
     const keys = await this.#api.actorKeys(identifier);
-    if (keys === null) return [];
+    if (keys === null) return { pairs: [], didKey: null };
     const pairs: CryptoKeyPair[] = [];
     // The RSA key is first: Fedify uses the first key for HTTP Signatures.
-    for (const alg of ["rsa2048", "ed25519"]) {
+    for (const alg of ["rsa2048", "ed25519"] as const) {
       const key = keys.keys.find((k) => k.alg === alg);
       if (key === undefined) continue;
       pairs.push({ privateKey: await importJwk(key.private_jwk as JsonWebKey, "private"), publicKey: await importJwk(key.public_jwk as JsonWebKey, "public") });
     }
-    this.#keys.set(identifier, { pairs, expires: now + KEY_CACHE_SECONDS });
-    return pairs;
+    let didKey: DidKeyMaterial | null = null;
+    const portableKey = keys.keys.find((k) => k.alg === "portable_ed25519");
+    if (portableKey !== undefined) {
+      const privateKey = await importJwk(portableKey.private_jwk as JsonWebKey, "private");
+      const publicKey = await importJwk(portableKey.public_jwk as JsonWebKey, "public");
+      didKey = await didKeyMaterialFromPair(privateKey, publicKey);
+    }
+    this.#keys.set(identifier, { pairs, didKey, expires: now + KEY_CACHE_SECONDS });
+    return { pairs, didKey };
+  }
+
+  async #keyPairs(identifier: string): Promise<CryptoKeyPair[]> {
+    return (await this.#loadActorKeys(identifier)).pairs;
+  }
+
+  async #didKey(identifier: string): Promise<DidKeyMaterial | null> {
+    if (identifier === SERVER_ACTOR_ID || !PUBLIC_ID.test(identifier)) return null;
+    return (await this.#loadActorKeys(identifier)).didKey;
   }
 
   // The key pairs of a knowledge base actor of this server (unit KF3), the RSA pair first. The cache is the cache of the account keys; the entry has the prefix `kb/`, which no actor identifier has.
@@ -1713,7 +2003,7 @@ export class Sidecar {
       if (key === undefined) continue;
       pairs.push({ privateKey: await importJwk(key.private_jwk as JsonWebKey, "private"), publicKey: await importJwk(key.public_jwk as JsonWebKey, "public") });
     }
-    this.#keys.set(entry, { pairs, expires: now + KEY_CACHE_SECONDS });
+    this.#keys.set(entry, { pairs, didKey: null, expires: now + KEY_CACHE_SECONDS });
     return pairs;
   }
 
@@ -1750,6 +2040,7 @@ export class Sidecar {
       handleHost,
       config: () => this.config(),
       keyPairs: (identifier) => this.#keyPairs(identifier),
+      didKey: (identifier) => this.#didKey(identifier),
       deliveryRecipients: (identifier) => this.deliveryRecipients(identifier),
       onActivity: (ctx, activity) => this.#onActivity(ctx, activity),
       onRequestFinished: (ctx, report) => this.#recordInboxReportRejection(ctx, report),
@@ -1766,4 +2057,13 @@ export class Sidecar {
     const built = await builder.build({ ...federationRuntimeOptions(origin, softwareVersion), kv: this.#kv, queue: this.#queue, origin: { webOrigin: origin, handleHost }, allowPrivateAddress, meterProvider, tracerProvider: provider as FederationOptions<void>["tracerProvider"], onOutboxError: outboxError, circuitBreaker, manuallyStartQueue: true });
     return createFederationDebugger(built, { exporter: debugExporter, kv: this.#kv, path: DEBUG_PATH_PREFIX });
   }
+}
+
+// Parses an embedded JSON-LD object map from an already-verified activity document, inheriting root @context when absent.
+async function parseEmbeddedActivityObject(document: Record<string, unknown> | undefined, contextLoader: DocumentLoader): Promise<ASObject | null> {
+  const raw = document?.object;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const map = raw as Record<string, unknown>;
+  const withContext = "@context" in map ? map : { "@context": document?.["@context"] ?? "https://www.w3.org/ns/activitystreams", ...map };
+  return await ASObject.fromJsonLd(withContext, { contextLoader }).catch(() => null);
 }

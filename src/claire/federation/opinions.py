@@ -17,6 +17,7 @@ from ..store import federation_notes as notes_store
 from ..store import federation_opinions as opinions_store
 from ..store import federation_quotes as quotes_store
 from . import moderation
+from . import portable
 from .lead_mentions import split_lead_mentions
 
 __all__ = ["ACTIVE_SECONDS", "REFRESH_MAX_OBJECTS", "REFRESH_RETRY_SECONDS", "active_objects", "daily_refresh", "opinions_view", "own_post", "purge_gone_objects", "text_segments"]
@@ -116,14 +117,17 @@ def _local_replies(client: sqlite3.Connection, conn: sqlite3.Connection, parents
             if int(account_id) not in actor_ids:
                 continue
             note = notes_store.get_note(client, int(public_id))
-            row = conn.execute("SELECT public_id, username, display_name FROM accounts WHERE id=?", (int(account_id),)).fetchone()
+            row = conn.execute("SELECT public_id, username, display_name, portable_did, portable_actor_path FROM accounts WHERE id=?", (int(account_id),)).fetchone()
             if note is None or row is None:
                 continue
-            actor = f"{origin}/ap/actors/{row[0]}"
+            author_did = None if row[3] is None else str(row[3])
+            actor_path = str(row[4]) if row[4] else portable.default_portable_actor_path(int(row[0]))
+            actor = portable.compatible_uri(origin, author_did, actor_path) if author_did else f"{origin}/ap/actors/{row[0]}"
+            iri = portable.object_portable_iri(origin, int(public_id), portable_did=author_did, portable_path=note.portable_path)
             out.append({
-                "iri": f"{origin}/ap/objects/{public_id}", "parent": str(parent), "kind": "reply", "local": True, "origin_kind": "local", "hideable": False,
+                "iri": iri, "parent": str(parent), "kind": "reply", "local": True, "origin_kind": "local", "hideable": False,
                 "author": {"iri": actor, "name": row[2] or row[1], "handle": f"@{row[1]}@{host}"},
-                "url": f"{origin}/ap/objects/{public_id}", "summary": note.summary, "sensitive": bool(note.sensitive), "language": note.language,
+                "url": iri, "summary": note.summary, "sensitive": bool(note.sensitive), "language": note.language,
                 "published": note.published_at, **_body(note.content_html),
             })
     return out
@@ -202,12 +206,11 @@ def opinions_view(conn: sqlite3.Connection, client: sqlite3.Connection, *, objec
 
 def purge_gone_objects(conn: sqlite3.Connection, client: sqlite3.Connection, *, origin: str) -> int:
     """Delete the opinions and the fetch of each object that is gone (Section 5.11 C4): an own object without its row (a retract, a gone rendition, a purge), and an object of another server that is not a cached rendition now (rule C2). A withdrawn object (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7) has its row and keeps its opinions. Return the number of deleted opinions. The caller commits ``client``."""
-    prefix = f"{origin.rstrip('/')}/ap/objects/"
     removed = 0
     for object_iri in opinions_store.object_iris(client):
-        if object_iri.startswith(prefix):
-            number = object_iri[len(prefix):]
-            gone = not (number.isascii() and number.isdigit()) or own_post(conn, client, int(number)) is None
+        local_pid = portable.local_object_public_id(conn, origin, object_iri, client_conn=client)
+        if local_pid is not None:
+            gone = own_post(conn, client, local_pid) is None
         else:
             gone = conn.execute("SELECT 1 FROM remote_renditions WHERE iri=?", (object_iri,)).fetchone() is None
         if gone:
@@ -219,15 +222,16 @@ def active_objects(conn: sqlite3.Connection, client: sqlite3.Connection, *, orig
     """The own objects (published or withdrawn) that got a delivered reply, a like, or a quote request in the last 7 days (Section 5.11 E), the newest activity first, ``REFRESH_MAX_OBJECTS`` at most: (the object address, the time of its publication)."""
     since = now - ACTIVE_SECONDS
     prefix = f"{origin.rstrip('/')}/ap/objects/"
+    gw_prefix = f"{origin.rstrip('/')}{portable.AP_GATEWAY_PREFIX}"
     last: dict[int, float] = {}
 
     def seen(number: int, at: float) -> None:
         last[number] = max(at, last.get(number, at))
 
-    for iri, at in client.execute("SELECT in_reply_to_iri, MAX(received_at) FROM federation_timeline_items WHERE substr(in_reply_to_iri, 1, ?)=? AND received_at>=? GROUP BY in_reply_to_iri", (len(prefix), prefix, since)).fetchall():
-        number = str(iri)[len(prefix):]
-        if str(iri).startswith(prefix) and number.isascii() and number.isdigit():
-            seen(int(number), float(at))
+    for iri, at in client.execute("SELECT in_reply_to_iri, MAX(received_at) FROM federation_timeline_items WHERE (substr(in_reply_to_iri, 1, ?)=? OR substr(in_reply_to_iri, 1, ?)=?) AND received_at>=? GROUP BY in_reply_to_iri", (len(prefix), prefix, len(gw_prefix), gw_prefix, since)).fetchall():
+        local_pid = portable.local_object_public_id(conn, origin, str(iri), client_conn=client)
+        if local_pid is not None:
+            seen(local_pid, float(at))
     for number, at in client.execute("SELECT object_public_id, MAX(received_at) FROM federation_object_reactions WHERE kind='like' AND received_at>=? GROUP BY object_public_id", (since,)).fetchall():
         seen(int(number), float(at))
     for number, at in client.execute("SELECT object_public_id, MAX(created_at) FROM federation_quote_authorizations WHERE created_at>=? GROUP BY object_public_id", (since,)).fetchall():
@@ -237,7 +241,12 @@ def active_objects(conn: sqlite3.Connection, client: sqlite3.Connection, *, orig
         post = own_post(conn, client, number)
         if post is None:
             continue
-        out.append((f"{prefix}{number}", post[2]))
+        author_row = conn.execute("SELECT portable_did FROM accounts WHERE id=?", (post[1],)).fetchone()
+        author_did = None if author_row is None or author_row[0] is None else str(author_row[0])
+        obj = federation_store.get_object(conn, number)
+        note_obj = None if obj is not None else notes_store.get_note(client, number)
+        portable_path = obj.portable_path if obj is not None else (None if note_obj is None else note_obj.portable_path)
+        out.append((portable.object_portable_iri(origin, number, portable_did=author_did, portable_path=portable_path), post[2]))
         if len(out) >= REFRESH_MAX_OBJECTS:
             break
     return out

@@ -1,6 +1,8 @@
 // Assembles the FederationBuilder from actor, object, collection, and inbox modules plus explicit Fedify 2.4.6 runtime options (FN6).
 
-import { createExponentialBackoffPolicy, createFederationBuilder, type FederationBuilder, type FederationOptions } from "@fedify/fedify";
+import { actorDehydrator, type ActivityTransformer, autoIdAssigner, createExponentialBackoffPolicy, createFederationBuilder, type FederationBuilder, type FederationOptions } from "@fedify/fedify";
+import { encodeMultibase } from "@fedify/vocab-runtime";
+import { getRetainedSignedRepresentation } from "@fedify/vocab-runtime/internal/signed-representation";
 import { type ActorBuilderDeps, registerActors } from "./actors.ts";
 import { type CollectionBuilderDeps, registerCollections } from "./collections.ts";
 import { type InboxBuilderDeps, registerInbox } from "./inbox.ts";
@@ -26,10 +28,29 @@ export function assembleFederationBuilder(deps: FederationAssemblyDeps): Federat
   registerObjects(builder, deps);
   registerCollections(builder, deps);
   registerInbox(builder, deps);
+  builder.setHashlinkMediaDispatcher(async (ctx, media) => {
+    const canonicalDigest = new TextDecoder().decode(encodeMultibase("base58btc", media.multihash));
+    const method = ctx.request.method === "HEAD" ? "HEAD" : "GET";
+    const upstream = await deps.api.hashlinkMedia(canonicalDigest, method, ctx.request.headers.get("range"));
+    if (upstream === null) return null;
+    const headers = new Headers();
+    for (const name of ["content-type", "content-length", "content-range", "accept-ranges"]) {
+      const value = upstream.headers.get(name);
+      if (value !== null) headers.set(name, value);
+    }
+    headers.set("cache-control", "public, max-age=31536000, immutable");
+    headers.set("x-content-type-options", "nosniff");
+    return new Response(method === "HEAD" ? null : upstream.body, { status: upstream.status, headers });
+  });
   return builder;
 }
 
-export type FederationRuntimeOptions = Pick<FederationOptions<void>, "userAgent" | "documentLoaderTimeout" | "signatureTimeWindow" | "firstKnock" | "inboxChallengePolicy" | "maxHttpSignatures" | "publicKeyTtl" | "httpMessageSignaturesSpecTtl" | "outboxRetryPolicy" | "inboxRetryPolicy" | "taskRetryPolicy" | "trailingSlashInsensitive" | "permanentFailureStatusCodes" | "kvPrefixes">;
+export type FederationRuntimeOptions = Pick<FederationOptions<void>, "userAgent" | "documentLoaderTimeout" | "signatureTimeWindow" | "firstKnock" | "inboxChallengePolicy" | "portableInboxForwarding" | "activityTransformers" | "maxHttpSignatures" | "publicKeyTtl" | "httpMessageSignaturesSpecTtl" | "outboxRetryPolicy" | "inboxRetryPolicy" | "taskRetryPolicy" | "trailingSlashInsensitive" | "permanentFailureStatusCodes" | "kvPrefixes">;
+
+// Preserve pre-signed portable activities instead of cloning them inside actorDehydrator, keeping their captured JSON-LD representation intact.
+const preserveSignedActorDehydrator: ActivityTransformer<void> = (activity, ctx) => (
+  getRetainedSignedRepresentation(activity) !== undefined ? activity : actorDehydrator(activity, ctx)
+);
 
 export function federationRuntimeOptions(origin: string, softwareVersion: string): FederationRuntimeOptions {
   const retryPolicy = createExponentialBackoffPolicy({
@@ -47,6 +68,12 @@ export function federationRuntimeOptions(origin: string, softwareVersion: string
       components: ["@method", "@target-uri", "@authority", "content-digest"],
       requestNonce: false,
     },
+    portableInboxForwarding: {
+      maxTargets: 5,
+      ttl: { days: 30 },
+      deadline: { seconds: 10 },
+    },
+    activityTransformers: [autoIdAssigner, preserveSignedActorDehydrator],
     maxHttpSignatures: 10,
     publicKeyTtl: { days: 30 },
     httpMessageSignaturesSpecTtl: { days: 90 },

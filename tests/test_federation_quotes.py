@@ -15,7 +15,7 @@ from claire.store import db as dbm
 from claire.store import federation as federation_store
 from claire.store import federation_notes as notes_store
 from claire.store import federation_quotes as quotes_store
-from tests.test_federation_routes import FP49Q_FIXTURES, _isolate, fixture, internal  # noqa: F401  (pytest fixtures)
+from tests.test_federation_routes import FP49Q_FIXTURES, _isolate, _store_fixture_keys, fixture, internal  # noqa: F401  (pytest fixtures)
 from tests.typing_helpers import need
 
 ORIGIN = "https://claire.example.com"
@@ -29,6 +29,7 @@ CLOSED_NOTE_ID = 816412345678901243
 
 def _seed(internal) -> None:  # noqa: F811
     """The rows of the contract 1.7 fixtures. Notes of ``alice``: one that remote actors can quote (policy ``public``), one that quotes a note of ``carol`` (the quote waits), and one that nobody can quote. Two requests of ``bob`` for the first note: one approved and one revoked. Three tasks."""
+    _store_fixture_keys(internal, internal.alice, "actor_keys")
     # The address token of the note of the fixture (contract 1.17: ``url`` of the note record).
     main = dbm.connect_existing(internal.settings.db_file)
     try:

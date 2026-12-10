@@ -34,6 +34,7 @@ from ...ontology.registry import classify_entity_type
 from ...store import accounts as accounts_store
 from ...store import federation as federation_store
 from ...store import kb_collab
+from .. import portable
 from . import collections, remote_kbs, vocabulary
 
 __all__ = [
@@ -277,22 +278,20 @@ def account_actor_iri(conn: sqlite3.Connection, account_id: int, origin: str) ->
         return None
     if account.status != "active" or not account.username:
         return None
-    return f"{origin}/ap/actors/{ids.format_public_id(account.public_id)}"
+    account = portable.ensure_account_portable_identity(conn, account, origin=origin)
+    return portable.account_portable_actor_iri(account, origin)
 
 
 def local_account_of_actor(conn: sqlite3.Connection, iri: str, origin: str) -> int | None:
-    """The account of this server whose federation actor has the IRI (``{origin}/ap/actors/{public ID}``), or None when the IRI is not such an actor now."""
-    prefix = f"{origin}/ap/actors/"
-    if not iri.startswith(prefix):
-        return None
-    try:
-        public_id = ids.parse_public_id(iri[len(prefix):])
-    except ValueError:
+    """The account of this server whose federation actor has the classic or portable IRI ``iri``, or None when the IRI is not such an actor now."""
+    public_id = portable.local_actor_public_id(conn, origin, iri)
+    if public_id is None:
         return None
     account = accounts_store.AccountStore(conn).find_by_public_id(public_id)
-    if account is None or account_actor_iri(conn, account.id, origin) != iri:
+    if account is None or account.status != "active" or not account.username:
         return None
-    return int(account.id)
+    aliases = portable.actor_iri_aliases(origin, int(account.public_id), portable_did=account.portable_did, portable_actor_path=account.portable_actor_path, gateways=account.portable_gateways)
+    return int(account.id) if iri in aliases else None
 
 
 def _credit(conn: sqlite3.Connection, contribution: dict[str, Any], origin: str) -> str | None:

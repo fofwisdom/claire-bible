@@ -11,15 +11,17 @@
 // - Quotes (contract 1.7, unit FP4-9Q, quotes.ts): a Note has canQuote from its quote policy, `quote` (with `quoteUrl`) while its quote waits or is approved, and `quoteAuthorization` for an approved quote. A quote_request task sends QuoteRequest to the author of the quoted object and then Create of the note. The tasks quote_authorize, quote_reject, and quote_revoke answer the request of a remote actor.
 
 import type { Context, DocumentLoader } from "@fedify/fedify";
-import { type Activity, type Actor, Announce, Audio, Collection, Create, Delete, Hashtag, Image, isActor, LanguageString, Like, Mention, Note, PUBLIC_COLLECTION, Question, type Recipient, Tombstone, Undo, Update, Video } from "@fedify/fedify/vocab";
+import { type Activity, type Actor, Announce, Audio, Collection, Create, Delete, Hashtag, Image, isActor, LanguageString, Like, Mention, Note, Object as ASObject, PUBLIC_COLLECTION, Question, type Recipient, Tombstone, Undo, Update, Video } from "@fedify/fedify/vocab";
 import type { InteractionTask, InternalApi, NoteAttachment, NoteRecord, ResolvedMention } from "./internal_api.ts";
-import { buildQuoteAnswer, buildQuoteRequest, quoteInteractionPolicy } from "./quotes.ts";
+import { type ActorIdentity, buildQuoteAnswer, buildQuoteRequest, quoteInteractionPolicy } from "./quotes.ts";
 import { objectCollections } from "./object_collections.ts";
+import { compatibleActorId, compatibleActorSubId, compatibleHashlinkUrl, compatibleObjectId, type DidKeyMaterial, httpHostOf, signIfPortable } from "./portable.ts";
 import { logWarn } from "./log.ts";
 
 // The parts of the Sidecar that this module uses.
 export interface InteractionDeps {
   api: InternalApi;
+  didKey(identifier: string): Promise<DidKeyMaterial | null>;
   // True when a blocked domain applies to the host.
   isBlocked(host: string): Promise<boolean>;
   // True when the host is in the list of the servers that get no delivery: an exact host.
@@ -52,9 +54,9 @@ function instant(seconds: number): Temporal.Instant {
   return Temporal.Instant.fromEpochMilliseconds(Math.round(seconds * 1000));
 }
 
-// The ID of an own note: the object path of the published documents (RT7).
-export function noteUri(ctx: Context<void>, record: Pick<NoteRecord, "public_id" | "actor_public_id">): URL {
-  return new URL(`/ap/objects/${record.public_id}`, ctx.getActorUri(record.actor_public_id));
+// The ID of an own note: Compatible Identifier on the actor gateway, else classic object path (RT7).
+export function noteUri(ctx: Context<void>, record: Pick<NoteRecord, "public_id" | "actor_public_id" | "portable_did" | "portable_path">, actor: ActorIdentity | null = null): URL {
+  return compatibleObjectId(record.portable_did ?? actor?.portable_did ?? null, record.portable_path, record.public_id, actor?.gateways ?? [], () => ctx.getObjectUri(ASObject, { id: record.public_id }));
 }
 
 // The mentions of a record that have an actor IRI. The object path uses them: it makes no network request.
@@ -63,36 +65,45 @@ export function knownMentions(record: NoteRecord): NoteMention[] {
 }
 
 export const MAX_NOTE_ATTACHMENTS = 4;
-const TOOT_ATTACHMENT_CONTEXT = { blurhash: "toot:blurhash", focalPoint: { "@id": "toot:focalPoint", "@container": "@list" } };
+const TOOT_ATTACHMENT_CONTEXT = { blurhash: "toot:blurhash", focalPoint: "toot:focalPoint" };
 
 function mediaDuration(seconds: number | null): Temporal.Duration | null {
   if (seconds === null || !Number.isFinite(seconds) || seconds <= 0) return null;
   return Temporal.Duration.from({ milliseconds: Math.round(seconds * 1000) });
 }
 
-function attachmentObject(attachment: NoteAttachment): Image | Video | Audio {
-  const url = new URL(attachment.url);
+function attachmentObject(attachment: NoteAttachment, portableDid: string | null, gateways: readonly string[]): Image | Video | Audio {
+  const hashlinkUrl = compatibleHashlinkUrl(portableDid, attachment.digest_multibase, gateways);
+  const url = hashlinkUrl ?? new URL(attachment.url);
+  const digest = hashlinkUrl !== null && attachment.digest_multibase !== null ? { digestMultibase: attachment.digest_multibase } : {};
   const duration = mediaDuration(attachment.duration);
-  const icon = attachment.poster_url === null ? null : new Image({ url: new URL(attachment.poster_url), mediaType: "image/jpeg" });
+  const posterHashlink = attachment.poster_url === null ? null : compatibleHashlinkUrl(portableDid, attachment.poster_digest_multibase, gateways);
+  const icon = attachment.poster_url === null ? null : new Image({
+    url: posterHashlink ?? new URL(attachment.poster_url),
+    mediaType: "image/jpeg",
+    ...(posterHashlink !== null && attachment.poster_digest_multibase !== null ? { digestMultibase: attachment.poster_digest_multibase } : {}),
+  });
   if (attachment.kind === "video") {
-    return new Video({ url, mediaType: attachment.media_type, name: attachment.name, width: attachment.width, height: attachment.height, duration, icon });
+    return new Video({ url, mediaType: attachment.media_type, name: attachment.name, width: attachment.width, height: attachment.height, duration, icon, ...digest });
   }
   if (attachment.kind === "audio") {
-    return new Audio({ url, mediaType: attachment.media_type, name: attachment.name, duration, icon });
+    return new Audio({ url, mediaType: attachment.media_type, name: attachment.name, duration, icon, ...digest });
   }
-  return new Image({ url, mediaType: attachment.media_type, name: attachment.name, width: attachment.width, height: attachment.height });
+  return new Image({ url, mediaType: attachment.media_type, name: attachment.name, width: attachment.width, height: attachment.height, ...digest });
 }
 
 // The Note or Question of an own note. The same form is in the delivery and at the object path.
-export function buildNote(ctx: Context<void>, record: NoteRecord, mentions: NoteMention[]): Note | Question {
-  const id = noteUri(ctx, record);
-  const ccs = [ctx.getFollowersUri(record.actor_public_id), ...mentions.map((m) => new URL(m.iri))];
+export function buildNote(ctx: Context<void>, record: NoteRecord, mentions: NoteMention[], actor: ActorIdentity | null = null, referenceCollections = false): Note | Question {
+  const id = noteUri(ctx, record, actor);
+  const attribution = actor ? compatibleActorId(actor, () => ctx.getActorUri(record.actor_public_id)) : ctx.getActorUri(record.actor_public_id);
+  const followers = actor ? compatibleActorSubId(actor, "/followers", () => ctx.getFollowersUri(record.actor_public_id)) : ctx.getFollowersUri(record.actor_public_id);
+  const ccs = [followers, ...mentions.map((m) => new URL(m.iri))];
   if (record.audience !== null) ccs.push(new URL(record.audience));
   const common = {
     id,
     // replies, likes, and shares (phase E6).
-    ...objectCollections(id, record),
-    attribution: ctx.getActorUri(record.actor_public_id),
+    ...objectCollections(id, record, referenceCollections),
+    attribution,
     contents: record.language === null ? [record.content] : [record.content, new LanguageString(record.content, record.language)],
     summary: record.summary,
     sensitive: record.sensitive,
@@ -107,7 +118,7 @@ export function buildNote(ctx: Context<void>, record: NoteRecord, mentions: Note
     to: PUBLIC_COLLECTION,
     ccs,
     // Quotes (unit FP4-9Q). Fedify writes `quote` (FEP-044f), and `quoteUrl` with the keys of other servers (RT9).
-    interactionPolicy: quoteInteractionPolicy(ctx, record.actor_public_id, record.quote_policy),
+    interactionPolicy: quoteInteractionPolicy(ctx, record.actor_public_id, record.quote_policy, actor),
     quote: record.quote === null ? null : new URL(record.quote),
     quoteUrl: record.quote === null ? null : new URL(record.quote),
     quoteAuthorization: record.quote_authorization === null ? null : new URL(record.quote_authorization),
@@ -124,7 +135,9 @@ export function buildNote(ctx: Context<void>, record: NoteRecord, mentions: Note
       closed,
     });
   }
-  const attachments = record.attachments.slice(0, MAX_NOTE_ATTACHMENTS).map(attachmentObject);
+  const portableDid = record.portable_did ?? actor?.portable_did ?? null;
+  const gateways = actor?.gateways ?? [];
+  const attachments = record.attachments.slice(0, MAX_NOTE_ATTACHMENTS).map((attachment) => attachmentObject(attachment, portableDid, gateways));
   return new Note({
     ...common,
     ...(attachments.length > 0 ? { attachments } : {}),
@@ -160,8 +173,10 @@ export async function handOffInteraction(deps: InteractionDeps, ctx: Context<voi
     return "rejected";
   };
   const sender = { identifier: task.actor_public_id };
-  const actorUri = ctx.getActorUri(task.actor_public_id);
-  const followersUri = ctx.getFollowersUri(task.actor_public_id);
+  const actorRecord = await deps.api.actor(task.actor_public_id);
+  const didKey = actorRecord?.portable_did ? await deps.didKey(task.actor_public_id) : null;
+  const actorUri = actorRecord ? compatibleActorId(actorRecord, () => ctx.getActorUri(task.actor_public_id)) : ctx.getActorUri(task.actor_public_id);
+  const followersUri = actorRecord ? compatibleActorSubId(actorRecord, "/followers", () => ctx.getFollowersUri(task.actor_public_id)) : ctx.getFollowersUri(task.actor_public_id);
   const documentLoader = await ctx.getDocumentLoader(sender);
   // A remote actor that can get a delivery. SERVER_UNAVAILABLE: the server of the actor or of its inbox gets no delivery (the actor is not looked up when the host of the address tells that). null: the address does not give an actor with an inbox, or a blocked domain applies to it.
   const find = async (target: string): Promise<Actor | typeof SERVER_UNAVAILABLE | null> => {
@@ -175,9 +190,12 @@ export async function handOffInteraction(deps: InteractionDeps, ctx: Context<voi
       found = null;
     }
     if (!isActor(found) || found.id === null || found.inboxId === null) return null;
-    const hosts = [found.id, found.inboxId, found.endpoints?.sharedInbox ?? null].filter((url) => url !== null).map((url) => url.hostname);
+    const hosts = [found.id, found.inboxId, found.endpoints?.sharedInbox ?? null].filter((url): url is URL => url !== null).map((url) => httpHostOf(url)).filter((host): host is string => host !== null);
     for (const host of hosts) if (await deps.isBlocked(host)) return null;
-    for (const url of [found.inboxId, found.endpoints?.sharedInbox ?? null]) if (url !== null && await deps.isUnavailable(url.hostname)) return SERVER_UNAVAILABLE;
+    for (const url of [found.inboxId, found.endpoints?.sharedInbox ?? null]) {
+      const host = url !== null ? httpHostOf(url) : null;
+      if (host !== null && await deps.isUnavailable(host)) return SERVER_UNAVAILABLE;
+    }
     return found;
   };
   // The same, for a recipient that is not the target of the task: an actor on an unavailable server is no recipient.
@@ -212,7 +230,7 @@ export async function handOffInteraction(deps: InteractionDeps, ctx: Context<voi
     const quoting = await find(task.recipients[0]);
     if (quoting === SERVER_UNAVAILABLE) return await reject(SERVER_UNAVAILABLE);
     if (quoting === null) return await reject("actor_not_found");
-    const answer = buildQuoteAnswer(ctx, task, quoting);
+    const answer = await buildQuoteAnswer(ctx, task, quoting, actorRecord, didKey);
     if (typeof answer === "string") return await reject(answer);
     await send([quoting], answer, task.object_iri ?? actorUri.href);
     await deps.api.ackInteractionTask(task.id, "handed_off");
@@ -246,23 +264,27 @@ export async function handOffInteraction(deps: InteractionDeps, ctx: Context<voi
         direct.push(actor);
         mentions.push({ handle: mention.handle, iri: actor.id!.href });
         if (mention.iri === null && mention.handle !== null) resolved.push({ handle: mention.handle, iri: actor.id!.href });
-      } else if (mention.iri !== null && !(await deps.isBlocked(new URL(mention.iri).hostname))) {
-        // The actor document is not available now. The tag stays: Claire knows the actor.
-        mentions.push({ handle: mention.handle, iri: mention.iri });
+      } else if (mention.iri !== null) {
+        const mentionHost = actorAddressHost(mention.iri);
+        if (mentionHost === null || !(await deps.isBlocked(mentionHost))) {
+          // The actor document is not available now. The tag stays: Claire knows the actor.
+          mentions.push({ handle: mention.handle, iri: mention.iri });
+        }
       }
     }
     // A reply to a thread of a group also goes to the group (FEP-1b12).
     const group = record.audience === null ? null : await lookup(record.audience);
     if (group !== null) direct.push(group);
-    const note = buildNote(ctx, record, mentions);
-    const objectUri = noteUri(ctx, record);
+    const note = await signIfPortable(buildNote(ctx, record, mentions, actorRecord, didKey !== null), didKey, ctx.contextLoader);
+    const objectUri = noteUri(ctx, record, actorRecord);
     const addressing = { actor: actorUri, to: PUBLIC_COLLECTION, ccs: note.ccIds };
     // The ID of an Update has the time of the change: each edit is one activity.
     if (task.kind === "quote_request" && task.object_iri !== null && task.recipients.length > 0 && record.quote !== null) {
       // Section 5.4 rule 5: QuoteRequest to the author of the quoted object, then Create of the note with the quote. An author that is not available gets no request: the quote stays pending, and the note has the link.
       const author = await lookup(task.recipients[0]);
       if (author !== null) {
-        await send([author], buildQuoteRequest(objectUri, actorUri, new URL(task.object_iri), author.id!, note), objectUri.href);
+        const request = await signIfPortable(buildQuoteRequest(objectUri, actorUri, new URL(task.object_iri), author.id!, note), didKey, ctx.contextLoader);
+        await send([author], request, objectUri.href);
         direct.push(author);
       }
     }
@@ -271,15 +293,17 @@ export async function handOffInteraction(deps: InteractionDeps, ctx: Context<voi
       if (mentions.some((m) => m.iri === iri)) continue;
       if (actor !== null) direct.push(actor);
     }
-    const activity = task.kind !== "update_note" ? new Create({ id: new URL("#create", objectUri), object: note, published: instant(record.published_at), ...addressing }) : new Update({ id: new URL(`#updates/${Math.round(record.updated_at * 1000)}`, objectUri), object: note, published: instant(record.updated_at), ...addressing });
+    const rawActivity = task.kind !== "update_note" ? new Create({ id: new URL("#create", objectUri), object: note, published: instant(record.published_at), ...addressing }) : new Update({ id: new URL(`#updates/${Math.round(record.updated_at * 1000)}`, objectUri), object: note, published: instant(record.updated_at), ...addressing });
+    const activity = await signIfPortable(rawActivity, didKey, ctx.contextLoader);
     await sendToFollowersAndDirect(direct, activity, objectUri.href);
     await deps.api.ackInteractionTask(task.id, "handed_off", null, resolved);
     return "handed_off";
   }
 
   if (task.kind === "delete_note") {
-    const objectUri = noteUri(ctx, { public_id: task.ref_id, actor_public_id: task.actor_public_id });
-    const activity = new Delete({ id: new URL("#delete", objectUri), actor: actorUri, object: new Tombstone({ id: objectUri }), to: PUBLIC_COLLECTION, cc: followersUri });
+    const objectUri = noteUri(ctx, { public_id: task.ref_id, actor_public_id: task.actor_public_id, portable_did: actorRecord?.portable_did ?? null, portable_path: null }, actorRecord);
+    const tombstone = await signIfPortable(new Tombstone({ id: objectUri, formerType: Note }), didKey, ctx.contextLoader);
+    const activity = await signIfPortable(new Delete({ id: new URL("#delete", objectUri), actor: actorUri, object: tombstone, to: PUBLIC_COLLECTION, cc: followersUri }), didKey, ctx.contextLoader);
     const direct: Actor[] = [];
     for (const iri of task.recipients) {
       const actor = await lookup(iri);
@@ -293,15 +317,16 @@ export async function handOffInteraction(deps: InteractionDeps, ctx: Context<voi
   // like, undo_like, announce, undo_announce: the object is a remote object, and its author gets the activity.
   if (task.object_iri === null || task.recipients.length === 0) return await reject("no_object");
   const object = new URL(task.object_iri);
-  if (await deps.isBlocked(object.hostname)) return await reject("blocked_domain");
+  const objectHost = httpHostOf(object);
+  if (objectHost !== null && await deps.isBlocked(objectHost)) return await reject("blocked_domain");
   const found = await find(task.recipients[0]);
   if (task.kind === "like" || task.kind === "undo_like") {
     // The author is the one recipient of a like: no delivery is possible (decision A8).
     if (found === SERVER_UNAVAILABLE) return await reject(SERVER_UNAVAILABLE);
     const author = found;
     if (author === null) return await reject("actor_not_found");
-    const like = new Like({ id: new URL(`#likes/${task.ref_id}`, actorUri), actor: actorUri, object, to: author.id });
-    const activity = task.kind === "like" ? like : new Undo({ id: new URL(`#likes/${task.ref_id}/undo`, actorUri), actor: actorUri, object: like, to: author.id });
+    const like = await signIfPortable(new Like({ id: new URL(`#likes/${task.ref_id}`, actorUri), actor: actorUri, object, to: author.id }), didKey, ctx.contextLoader);
+    const activity = task.kind === "like" ? like : await signIfPortable(new Undo({ id: new URL(`#likes/${task.ref_id}/undo`, actorUri), actor: actorUri, object: like, to: author.id }), didKey, ctx.contextLoader);
     await send([author], activity, object.href);
   } else {
     // A boost is for the followers of the account. The author on an unavailable server gets no delivery, and the followers get the boost: the address of the author stays in `cc`.
@@ -309,8 +334,8 @@ export async function handOffInteraction(deps: InteractionDeps, ctx: Context<voi
     if (found === null) return await reject("actor_not_found");
     const authorId = author !== null ? author.id! : URL.canParse(task.recipients[0]) ? new URL(task.recipients[0]) : null;
     const ccs = authorId === null ? [followersUri] : [followersUri, authorId];
-    const announce = new Announce({ id: new URL(`#announces/${task.ref_id}`, actorUri), actor: actorUri, object, to: PUBLIC_COLLECTION, ccs });
-    const activity = task.kind === "announce" ? announce : new Undo({ id: new URL(`#announces/${task.ref_id}/undo`, actorUri), actor: actorUri, object: announce, to: PUBLIC_COLLECTION, ccs });
+    const announce = await signIfPortable(new Announce({ id: new URL(`#announces/${task.ref_id}`, actorUri), actor: actorUri, object, to: PUBLIC_COLLECTION, ccs }), didKey, ctx.contextLoader);
+    const activity = task.kind === "announce" ? announce : await signIfPortable(new Undo({ id: new URL(`#announces/${task.ref_id}/undo`, actorUri), actor: actorUri, object: announce, to: PUBLIC_COLLECTION, ccs }), didKey, ctx.contextLoader);
     await sendToFollowersAndDirect(author === null ? [] : [author], activity, object.href);
   }
   await deps.api.ackInteractionTask(task.id, "handed_off");

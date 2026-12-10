@@ -10,9 +10,9 @@
         "https://www.w3.org/ns/activitystreams",
         "https://w3id.org/claire-bible/ns/v2"
       ],
-      "id": "https://claire.example.com/ap/objects/816412345678901260/body",
+      "id": "https://claire.example.com/.well-known/apgateway/did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV/ap/objects/816412345678901260/body",
       "type": "claire:RenditionBody",
-      "claire:rendition": "https://claire.example.com/ap/objects/816412345678901260",
+      "claire:rendition": "https://claire.example.com/.well-known/apgateway/did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV/ap/objects/816412345678901260",
       "mediaType": "text/html",
       "content": "<h2>핵심</h2><ul><li>Hello.</li></ul>",
       "source": {

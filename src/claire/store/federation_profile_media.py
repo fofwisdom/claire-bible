@@ -12,6 +12,7 @@ from . import federation as federation_store
 __all__ = [
     "ProfileMedia",
     "clear_profile_media",
+    "find_public_profile_media_by_digest",
     "get_profile_media",
     "get_profile_media_by_id",
     "list_account_profile_media",
@@ -19,7 +20,7 @@ __all__ = [
 ]
 
 ProfileSlot = Literal["avatar", "header"]
-_COLUMNS = "media_id, account_id, slot, store_key, media_type, byte_size, width, height, blurhash, created_at"
+_COLUMNS = "media_id, account_id, slot, store_key, media_type, byte_size, width, height, blurhash, created_at, digest_multibase"
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +35,7 @@ class ProfileMedia:
     height: int
     blurhash: str
     created_at: float
+    digest_multibase: str | None = None
 
 
 def _row_to_media(row: sqlite3.Row | tuple) -> ProfileMedia:
@@ -49,6 +51,7 @@ def _row_to_media(row: sqlite3.Row | tuple) -> ProfileMedia:
         height=int(v[7]),
         blurhash=str(v[8]),
         created_at=float(v[9]),
+        digest_multibase=None if len(v) < 11 or v[10] is None else str(v[10]),
     )
 
 
@@ -64,6 +67,16 @@ def get_profile_media_by_id(conn: sqlite3.Connection, media_id: str) -> ProfileM
     return None if row is None else _row_to_media(row)
 
 
+def find_public_profile_media_by_digest(conn: sqlite3.Connection, digest_multibase: str) -> ProfileMedia | None:
+    """Return active actor profile media matching a SHA-256 multibase digest, or None."""
+    prefixed = ", ".join(f"m.{col.strip()}" for col in _COLUMNS.split(","))
+    row = conn.execute(
+        f"SELECT {prefixed} FROM federation_profile_media m JOIN accounts a ON a.id = m.account_id WHERE m.digest_multibase=? AND a.status='active' AND a.username IS NOT NULL LIMIT 1",
+        (digest_multibase,),
+    ).fetchone()
+    return None if row is None else _row_to_media(row)
+
+
 def list_account_profile_media(conn: sqlite3.Connection, account_id: int) -> dict[ProfileSlot, ProfileMedia]:
     """Return existing avatar and header records keyed by slot for an account."""
     rows = conn.execute(f"SELECT {_COLUMNS} FROM federation_profile_media WHERE account_id=?", (account_id,)).fetchall()
@@ -74,15 +87,15 @@ def list_account_profile_media(conn: sqlite3.Connection, account_id: int) -> dic
     return out
 
 
-def set_profile_media(conn: sqlite3.Connection, *, account_id: int, slot: ProfileSlot, media_id: str | None = None, store_key: str, media_type: str, byte_size: int, width: int, height: int, blurhash: str, now: float) -> tuple[ProfileMedia, str | None]:
+def set_profile_media(conn: sqlite3.Connection, *, account_id: int, slot: ProfileSlot, media_id: str | None = None, store_key: str, media_type: str, byte_size: int, width: int, height: int, blurhash: str, digest_multibase: str | None = None, now: float) -> tuple[ProfileMedia, str | None]:
     """Save profile media metadata for avatar or header and queue update_actor if active. Return (record, previous_store_key). Caller commits."""
     existing = get_profile_media(conn, account_id, slot)
     old_key = existing.store_key if existing is not None else None
     new_id = media_id or f"pm_{secrets.token_urlsafe(12)}"
     conn.execute("DELETE FROM federation_profile_media WHERE account_id=? AND slot=?", (account_id, slot))
     conn.execute(
-        "INSERT INTO federation_profile_media (media_id, account_id, slot, store_key, media_type, byte_size, width, height, blurhash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (new_id, account_id, slot, store_key, media_type, byte_size, width, height, blurhash, now),
+        "INSERT INTO federation_profile_media (media_id, account_id, slot, store_key, media_type, byte_size, width, height, blurhash, created_at, digest_multibase) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (new_id, account_id, slot, store_key, media_type, byte_size, width, height, blurhash, now, digest_multibase),
     )
     col = "avatar_media_key" if slot == "avatar" else "header_media_key"
     conn.execute(f"UPDATE accounts SET {col}=?, updated_at=? WHERE id=?", (store_key, now, account_id))

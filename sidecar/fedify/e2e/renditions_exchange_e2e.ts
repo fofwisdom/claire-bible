@@ -60,7 +60,7 @@ Deno.test(`renditions between two Claire servers: ${Deno.env.get("E2E_PHASE")}`,
       assert.deepEqual(b.knowledgeDeliveryCounters.reads_failed, 0);
       // Each read of B to A was signed; an unsigned read of the same body gets 404 from A.
       assert.ok(traffic.some((line) => line.startsWith("GET a.claire.test/ap/sources/")));
-      const body = traffic.find((line) => line.startsWith("GET a.claire.test/ap/objects/") && line.endsWith("/body"))!;
+      const body = traffic.find((line) => line.startsWith("GET a.claire.test/") && line.includes("/ap/objects/") && line.endsWith("/body"))!;
       const unsigned = await a.handle(new Request(`https://${body.slice(4)}`, { headers: { accept: AS2 } }));
       assert.equal(unsigned.status, 404);
     } else if (phase === "plus") {
@@ -77,14 +77,14 @@ Deno.test(`renditions between two Claire servers: ${Deno.env.get("E2E_PHASE")}`,
       const tasks = await drain(() => a.processOpinionTasks());
       assert.equal(tasks, 1, traffic.join("\n"));
       assert.equal(a.outboxCounters.handed_off, 1, traffic.join("\n"));
-      assert.ok(traffic.some((line) => line.startsWith("GET b.claire.test/ap/objects/") && line.endsWith("/replies")), traffic.join("\n"));
+      assert.ok(traffic.some((line) => line.startsWith("GET b.claire.test/") && line.includes("/ap/objects/") && line.endsWith("/replies")), traffic.join("\n"));
       // RD30: A reads its own object as an object of another server (in production through its loopback); the walk then reads the replies collection of the object too.
-      assert.ok(traffic.some((line) => line.startsWith("GET a.claire.test/ap/objects/") && line.endsWith("/replies")), traffic.join("\n"));
+      assert.ok(traffic.some((line) => line.startsWith("GET a.claire.test/") && line.includes("/ap/objects/") && line.endsWith("/replies")), traffic.join("\n"));
     } else if (phase === "fill") {
       // alice of A follows carol of B: A reads the first page of the outbox of carol with the key of alice (phase E10a).
       const tasks = await drain(() => a.processFillTasks());
       assert.equal(tasks, 1, traffic.join("\n"));
-      assert.ok(traffic.some((line) => line.startsWith("GET b.claire.test/ap/actors/") && line.includes("outbox")), traffic.join("\n"));
+      assert.ok(traffic.some((line) => line.startsWith("GET b.claire.test/") && line.includes("/ap/actors/") && line.includes("outbox")), traffic.join("\n"));
       assert.ok(traffic.every((line) => !line.startsWith("GET a.claire.test/")), traffic.join("\n"));
     } else if (phase === "unplus") {
       // B purged carol: the knowledge outbox of B sends the Undo of her +1, signed by the server actor of B (Section 5.12 rule 14); A removes the mark.

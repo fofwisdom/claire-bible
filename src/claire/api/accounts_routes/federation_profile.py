@@ -15,6 +15,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from ...federation import portable
 from ...federation.media_daemon import (
     MediaDaemonUnavailable,
     MediaJobError,
@@ -274,6 +275,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return json_error(status, exc.code)
 
         media_id = f"pm_{secrets.token_urlsafe(12)}"
+        digest_multibase = portable.sha256_multibase(processed.body)
         store_key = f"federation/profile/{account_id}/{media_id}{processed.extension}"
         media_store = get_media_store(ctx.settings)
         try:
@@ -295,6 +297,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     width=processed.width,
                     height=processed.height,
                     blurhash=processed.blurhash,
+                    digest_multibase=digest_multibase,
                     now=time.time(),
                 )
                 conn.commit()
@@ -409,6 +412,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         if out_path.parent != job_dir or not out_path.is_file():
             return row
         out_bytes = await asyncio.to_thread(out_path.read_bytes)
+        digest_multibase = portable.sha256_multibase(out_bytes)
         out_mime = str(job.get("media_type") or ("video/mp4" if row.kind == "video" else "audio/mpeg"))
         out_ext = Path(out_name).suffix.lower() or (".mp4" if row.kind == "video" else ".mp3")
         store_key = f"federation/uploads/{row.account_id}/{row.public_id}{out_ext}"
@@ -420,6 +424,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         poster_key: str | None = None
         poster_bh: str | None = None
+        poster_digest: str | None = None
         poster_name = job.get("poster_name")
         if isinstance(poster_name, str) and poster_name and "/" not in poster_name and "\\" not in poster_name and ".." not in poster_name:
             poster_path = (job_dir / poster_name).resolve()
@@ -430,6 +435,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 try:
                     await media_store.put(candidate_poster_key, poster_bytes, "image/jpeg")
                     poster_key = candidate_poster_key
+                    poster_digest = portable.sha256_multibase(poster_bytes)
                 except MediaStoreError:
                     poster_key = None
 
@@ -454,6 +460,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     height=height,
                     duration_seconds=duration,
                     blurhash=poster_bh,
+                    digest_multibase=digest_multibase,
+                    poster_digest_multibase=poster_digest,
                     now=time.time(),
                 )
                 client.commit()
@@ -505,6 +513,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 return json_error(status, exc.code)
 
             public_id = f"fm_{secrets.token_urlsafe(12)}"
+            digest_multibase = portable.sha256_multibase(processed.body)
             store_key = f"federation/uploads/{account_id}/{public_id}{processed.extension}"
             media_store = get_media_store(ctx.settings)
             try:
@@ -527,6 +536,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                         blurhash=processed.blurhash,
                         alt_text=alt_text,
                         focal_point=focal,
+                        digest_multibase=digest_multibase,
                         now=time.time(),
                     )
                     client.commit()

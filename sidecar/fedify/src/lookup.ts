@@ -15,6 +15,7 @@ import { type Actor, type Collection, isActor, Link, type Object as ASObject, Pr
 import type { TimelineEvent, TimelineObject } from "./internal_api.ts";
 import { actorAddressHost } from "./notes.ts";
 import { actorProfile, actorType, authorProfile, captureFetchedDocuments, isPost, isPublic, noFetch, normalObject, type Post } from "./timeline.ts";
+import { haveSameAuthority, httpHostOf, isSupportedApUrl, parseApUrl, portableDidOf } from "./portable.ts";
 
 // The largest number of characters of a target.
 export const LOOKUP_TARGET_MAX = 2048;
@@ -58,7 +59,7 @@ export type LookupResult =
   | { result: "none"; reason: LookupReason; actor: null; object: null };
 
 export interface LookupDeps {
-  ctx: Pick<Context<void>, "lookupObject">;
+  ctx: Pick<Context<void>, "lookupObject"> & Partial<Pick<Context<void>, "verifyPortableObject">>;
   // Signed loader of Fedify with the key of the account. It refuses a private network address.
   documentLoader: DocumentLoader;
   contextLoader: DocumentLoader;
@@ -68,17 +69,18 @@ export interface LookupDeps {
   isUnavailable: (host: string) => Promise<boolean>;
 }
 
-// The target of a lookup without the spaces around it, or null for a text that is not a handle (`@name@host`, `name@host`, `acct:name@host`) and not an address. An `http:` address is a target only when the canonical origin of this server is `http:` (a development server).
+// The target of a lookup without the spaces around it, or null for a text that is not a handle (`@name@host`, `name@host`, `acct:name@host`) and not a supported IRI (https:, http:, ap:, ap+ef61:). An `http:` address is a target only when the canonical origin of this server is `http:` (a development server).
 export function lookupTarget(raw: string, origin: string): string | null {
   const target = raw.trim();
-  if (target.length < 1 || target.length > LOOKUP_TARGET_MAX || actorAddressHost(target) === null) return null;
-  let protocol: string;
-  try {
-    protocol = new URL(target).protocol;
-  } catch {
-    // `@name@host` and `name@host` are not URLs. actorAddressHost accepted them as handles.
-    return target;
+  if (target.length < 1 || target.length > LOOKUP_TARGET_MAX) return null;
+  const url = parseApUrl(target);
+  if (url === null) {
+    // `@name@host` and `name@host` are not URLs. actorAddressHost checks whether they are valid handles.
+    return actorAddressHost(target) === null ? null : target;
   }
+  const protocol = url.protocol;
+  if (protocol === "ap:" || protocol === "ap+ef61:") return portableDidOf(url) === null ? null : target;
+  if (actorAddressHost(target) === null) return null;
   return protocol === "acct:" || protocol === "https:" || (protocol === "http:" && new URL(origin).protocol === "http:") ? target : null;
 }
 
@@ -127,13 +129,13 @@ async function actorFields(actor: Actor, contextLoader: DocumentLoader): Promise
   return fields;
 }
 
-// The `totalItems` of the followers, the following, and the outbox collection of an actor, in that sequence. A collection must be on the origin of the actor (thus not on a blocked domain: the host of the actor is checked before). Null: the actor names no such collection, the read failed or was not complete at the time limit, or the collection gives no number.
-async function collectionTotals(actor: Actor, home: string, deps: LookupDeps, signal: AbortSignal): Promise<[number | null, number | null, number | null]> {
+// The `totalItems` of the followers, the following, and the outbox collection of an actor, in that sequence. A collection must share the actor's authority (origin or DID). Null: the actor names no such collection, the read failed or was not complete at the time limit, or the collection gives no number.
+async function collectionTotals(actor: Actor, homeUrl: URL, deps: LookupDeps, signal: AbortSignal): Promise<[number | null, number | null, number | null]> {
   const limit = new AbortController();
   const timer = setTimeout(() => limit.abort(), LOOKUP_COUNT_SECONDS * 1000);
   const load = { documentLoader: withSignal(deps.documentLoader, AbortSignal.any([signal, limit.signal])), contextLoader: deps.contextLoader, suppressError: true as const };
   const total = async (id: URL | null, read: () => Promise<Collection | null>): Promise<number | null> => {
-    if (id === null || id.origin !== home) return null;
+    if (id === null || !haveSameAuthority(id, homeUrl)) return null;
     try {
       const count = (await read())?.totalItems ?? null;
       return count !== null && Number.isSafeInteger(count) && count >= 0 ? count : null;
@@ -160,10 +162,12 @@ async function readAuthor(post: Post, load: { documentLoader: DocumentLoader; co
 // Looks up a handle or an address (a result of `lookupTarget`) and gives the answer for Claire. An error of `isBlocked` or `isUnavailable` (the internal API is not available) goes to the caller; an error of the lookup is the answer `not_found`.
 export async function fediverseLookup(deps: LookupDeps, target: string): Promise<LookupResult> {
   const targetHost = actorAddressHost(target);
-  if (targetHost === null) return none("not_found");
+  const parsedTarget = parseApUrl(target);
+  const portableTarget = parsedTarget !== null && (parsedTarget.protocol === "ap:" || parsedTarget.protocol === "ap+ef61:") && portableDidOf(parsedTarget) !== null ? parsedTarget : null;
+  if (targetHost === null && portableTarget === null) return none("not_found");
   // A blocked domain comes first: its objects are never shown, with or without deliveries to the server.
-  if (await deps.isBlocked(targetHost)) return none("blocked_domain");
-  if (await deps.isUnavailable(targetHost)) return none("server_unavailable");
+  if (targetHost !== null && await deps.isBlocked(targetHost)) return none("blocked_domain");
+  if (targetHost !== null && await deps.isUnavailable(targetHost)) return none("server_unavailable");
   const limit = new AbortController();
   const timer = setTimeout(() => limit.abort(), LOOKUP_SECONDS * 1000);
   try {
@@ -172,13 +176,14 @@ export async function fediverseLookup(deps: LookupDeps, target: string): Promise
     // The self link of a WebFinger answer can be on another host than the handle: the loader refuses a document on a blocked domain before the request.
     let refused = false;
     const documentLoader: DocumentLoader = async (url, options) => {
-      if (await deps.isBlocked(new URL(url).hostname)) {
+      const host = httpHostOf(new URL(url));
+      if (host !== null && await deps.isBlocked(host)) {
         refused = true;
         throw new Error(`no fetch of ${url}`);
       }
       return await capture.documentLoader(url, options);
     };
-    const load = { documentLoader, contextLoader: deps.contextLoader };
+    const load = { documentLoader, contextLoader: deps.contextLoader, ...(deps.ctx.verifyPortableObject ? { verifyPortableObject: deps.ctx.verifyPortableObject } : {}) };
     let found: ASObject | null = null;
     try {
       found = await deps.ctx.lookupObject(target, { ...load, signal: limit.signal });
@@ -188,16 +193,19 @@ export async function fediverseLookup(deps: LookupDeps, target: string): Promise
     if (found === null) return none(refused ? "blocked_domain" : "not_found");
     if (found.id === null) return none("not_found");
     const id = found.id;
-    if (id.protocol !== "https:" && id.protocol !== "http:") return none("unsupported_type");
-    // A redirect inside the loader can lead to another host.
-    if (await deps.isBlocked(id.hostname)) return none("blocked_domain");
+    if (!isSupportedApUrl(id)) return none("unsupported_type");
+    // A redirect or gateway dereference can lead to another host.
+    const idHost = httpHostOf(id);
+    if (idHost !== null && await deps.isBlocked(idHost)) return none("blocked_domain");
     if (isActor(found)) {
+      const gwHost = found.gateway ? httpHostOf(found.gateway) : null;
+      if (gwHost !== null && await deps.isBlocked(gwHost)) return none("blocked_domain");
       const type = actorType(found);
       const profile = actorProfile(found);
       if (type === null || profile === null) return none("unsupported_type");
       const mediaLoad = { documentLoader: noFetch, contextLoader: deps.contextLoader, suppressError: true as const };
       const [[followers, following, posts], icon, image, fields] = await Promise.all([
-        collectionTotals(found, id.origin, deps, limit.signal),
+        collectionTotals(found, id, deps, limit.signal),
         actorMediaUrl(() => found.getIcon(mediaLoad), found.iconId),
         actorMediaUrl(() => found.getImage(mediaLoad), found.imageId),
         actorFields(found, deps.contextLoader),
@@ -208,10 +216,11 @@ export async function fediverseLookup(deps: LookupDeps, target: string): Promise
     if (!isPost(found)) return none("unsupported_type");
     if (!isPublic(found)) return none("not_public");
     const authorId = found.attributionId;
-    // The server of the object makes the statement about the author: a post without an author, or with an author on another origin, is not accepted.
-    if (authorId === null || authorId.origin !== id.origin) return none("unsupported_type");
-    if (await deps.isBlocked(authorId.hostname)) return none("blocked_domain");
-    const normal = await normalObject(found, authorProfile(await readAuthor(found, load), authorId), { documentLoader, contextLoader: deps.contextLoader, isBlocked: deps.isBlocked, rawObject: capture.rawObjectFor(found) });
+    // The object's authority (origin or DID) must match its author's authority.
+    if (authorId === null || !haveSameAuthority(authorId, id)) return none("unsupported_type");
+    const authorHost = httpHostOf(authorId);
+    if (authorHost !== null && await deps.isBlocked(authorHost)) return none("blocked_domain");
+    const normal = await normalObject(found, authorProfile(await readAuthor(found, load), authorId), { documentLoader, contextLoader: deps.contextLoader, verifyPortableObject: deps.ctx.verifyPortableObject, isBlocked: deps.isBlocked, rawObject: capture.rawObjectFor(found) });
     if (normal === "too_large") return none("too_large");
     if (normal === "no_id") return none("not_found");
     return { result: "object", reason: null, actor: null, object: normal };

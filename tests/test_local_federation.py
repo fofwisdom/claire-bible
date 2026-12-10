@@ -59,9 +59,10 @@ def test_e2e_two_accounts_of_one_server_follow_reply_like_boost_and_quote(tmp_pa
         conn.commit()
     finally:
         conn.close()
-    alice_actor, erin_actor = f"{a.origin}/ap/actors/116412345678901234", f"{a.origin}/ap/actors/136412345678901234"
     a.start()
     try:
+        from claire.federation import portable
+
         def call(account: int, method: str, path: str, body: dict | None = None) -> httpx.Response:
             headers = {"Host": a.host, "Cookie": f"claire_session={sessions[account]}"}
             if method != "GET":
@@ -78,18 +79,24 @@ def test_e2e_two_accounts_of_one_server_follow_reply_like_boost_and_quote(tmp_pa
         # 1. Erin follows Alice by her handle: Follow and Accept go through the loopback.
         assert call(erin, "POST", "/api/federation/following", {"target": "@alice@a.claire.test"}).status_code == 202
         traffic = _run_tasks(a)
-        assert any(line.startswith("POST a.claire.test/ap/actors/116412345678901234/inbox") or line == "POST a.claire.test/ap/inbox" for line in traffic), traffic
-        assert rows("SELECT actor_iri, state FROM federation_following WHERE account_id=?", (erin,)) == [(alice_actor, "accepted")]
+        assert any((line.startswith("POST a.claire.test/.well-known/apgateway/") and line.endswith("/ap/actors/116412345678901234/inbox")) or line == "POST a.claire.test/ap/inbox" for line in traffic), traffic
         conn = a.db()
         try:
+            acct_store = accounts_store.AccountStore(conn)
+            alice_acct = acct_store.get(alice)
+            erin_acct = acct_store.get(erin)
+            alice_actor = portable.account_portable_actor_iri(alice_acct, a.origin)
+            erin_actor = portable.account_portable_actor_iri(erin_acct, a.origin)
             assert [r[0] for r in conn.execute("SELECT actor_iri FROM federation_followers WHERE account_id=?", (alice,))] == [erin_actor]
         finally:
             conn.close()
+        assert rows("SELECT actor_iri, state FROM federation_following WHERE account_id=?", (erin,)) == [(alice_actor, "accepted")], traffic
 
         # 2. Alice writes a note: it reaches the home stream of Erin.
         note = call(alice, "POST", "/api/federation/notes", {"content": "Hello from Alice"})
         assert note.status_code == 201
-        note_iri = note.json()["note"]["url"]
+        note_id = int(note.json()["note"]["id"])
+        note_iri = portable.object_portable_iri(a.origin, note_id, portable_did=alice_acct.portable_did)
         _run_tasks(a)
         assert rows("SELECT in_timeline, mention FROM federation_timeline_items WHERE account_id=? AND object_iri=?", (erin, note_iri)) == [(1, 0)]
         item = str(rows("SELECT id FROM federation_timeline_items WHERE account_id=? AND object_iri=?", (erin, note_iri))[0][0])
@@ -97,23 +104,24 @@ def test_e2e_two_accounts_of_one_server_follow_reply_like_boost_and_quote(tmp_pa
         # 3. Erin replies, likes, and boosts: Alice gets the reply as a mention with a notification, and the counts of her note.
         reply = call(erin, "POST", "/api/federation/notes", {"content": "@alice@a.claire.test Hello, Alice", "in_reply_to": item})
         assert reply.status_code == 201
+        reply_iri = portable.object_portable_iri(a.origin, int(reply.json()["note"]["id"]), portable_did=erin_acct.portable_did)
         assert call(erin, "POST", f"/api/federation/timeline/{item}/favourite").json()["favourited"] is True
         assert call(erin, "POST", f"/api/federation/timeline/{item}/boost").json()["boosted"] is True
         _run_tasks(a)
-        assert rows("SELECT in_timeline, mention FROM federation_timeline_items WHERE account_id=? AND object_iri=?", (alice, reply.json()["note"]["url"])) == [(1, 1)]
+        assert rows("SELECT in_timeline, mention FROM federation_timeline_items WHERE account_id=? AND object_iri=?", (alice, reply_iri)) == [(1, 1)]
         # The new follower and the reply notify Alice, as from another server.
         assert [r[0] for r in rows("SELECT kind FROM notifications WHERE account_id=? ORDER BY id", (alice,))] == ["ap_follower", "ap_mention"]
-        note_id = int(note.json()["note"]["id"])
         assert sorted(rows("SELECT kind, actor_iri FROM federation_object_reactions WHERE object_public_id=?", (note_id,))) == [("announce", erin_actor), ("like", erin_actor)]
 
         # 4. From the 의견 tab of the document of Alice: Erin replies to the document (in_reply_to_object) and likes the post (the favourite of the item of the object). The reply does not mention Alice (no handle in the text; owner decision 2026-12-02), but it goes to her inbox as the author of the parent, so its delivery gives her the item and the notification (decision O22); the Like gives the count.
-        document_iri = f"{a.origin}/ap/objects/{document.public_id}"
+        document_iri = portable.object_portable_iri(a.origin, document.public_id, portable_did=alice_acct.portable_did, portable_path=document.portable_path)
         on_paper = call(erin, "POST", "/api/federation/notes", {"content": "On the paper", "in_reply_to_object": document_iri})
         assert on_paper.status_code == 201 and on_paper.json()["note"]["mentions"] == []
+        on_paper_iri = portable.object_portable_iri(a.origin, int(on_paper.json()["note"]["id"]), portable_did=erin_acct.portable_did)
         post_item = call(erin, "POST", "/api/federation/opinions/item", {"object": document_iri, "opinion": document_iri}).json()
         assert call(erin, "POST", f"/api/federation/timeline/{post_item['item_id']}/favourite").json()["favourited"] is True
         _run_tasks(a)
-        assert rows("SELECT in_timeline, mention FROM federation_timeline_items WHERE account_id=? AND object_iri=?", (alice, on_paper.json()["note"]["url"])) == [(1, 1)]
+        assert rows("SELECT in_timeline, mention FROM federation_timeline_items WHERE account_id=? AND object_iri=?", (alice, on_paper_iri)) == [(1, 1)]
         assert rows("SELECT kind, count FROM notifications WHERE account_id=? ORDER BY id", (alice,)) == [("ap_follower", 1), ("ap_mention", 2)]
         assert rows("SELECT kind, actor_iri FROM federation_object_reactions WHERE object_public_id=?", (document.public_id,)) == [("like", erin_actor)]
 
@@ -121,8 +129,8 @@ def test_e2e_two_accounts_of_one_server_follow_reply_like_boost_and_quote(tmp_pa
         page = httpx.get(f"http://127.0.0.1:{a.port}/silvercord/{permalinks_token}/opinions", headers={"Host": a.host}, timeout=10).json()
         assert page["refresh"]["status"] == "running", page
         _run_tasks(a)
-        assert rows("SELECT opinion_iri, author_iri FROM federation_opinions WHERE object_iri=?", (document_iri,)) == [(on_paper.json()["note"]["url"], erin_actor)]
-        assert call(alice, "POST", "/api/federation/opinions/hide", {"object": document_iri, "opinion": on_paper.json()["note"]["url"], "hidden": True}).json() == {"hidden": True}
+        assert rows("SELECT opinion_iri, author_iri FROM federation_opinions WHERE object_iri=?", (document_iri,)) == [(on_paper_iri, erin_actor)]
+        assert call(alice, "POST", "/api/federation/opinions/hide", {"object": document_iri, "opinion": on_paper_iri, "hidden": True}).json() == {"hidden": True}
         assert httpx.get(f"http://127.0.0.1:{a.port}/silvercord/{permalinks_token}/opinions", headers={"Host": a.host}, timeout=10).json()["opinions"] == []
 
         # 5. Erin quotes the note: the quote request reaches Alice, and her automatic approval comes back.
@@ -132,19 +140,20 @@ def test_e2e_two_accounts_of_one_server_follow_reply_like_boost_and_quote(tmp_pa
         assert rows("SELECT quote_state FROM federation_notes WHERE public_id=?", (int(quote.json()["note"]["id"]),)) == [("approved",)]
 
         # 6. Alice likes, boosts, and quotes her own note: an own post has each interaction, through the same path (the loopback to her own inbox).
-        own_item = str(rows("SELECT id FROM federation_timeline_items WHERE account_id=? AND object_iri=?", (alice, note_iri))[0][0])
+        own_note_iri = note.json()["note"]["url"]
+        own_item = str(rows("SELECT id FROM federation_timeline_items WHERE account_id=? AND object_iri=?", (alice, own_note_iri))[0][0])
         assert call(alice, "POST", f"/api/federation/timeline/{own_item}/favourite").json() == {"item_id": own_item, "favourited": True, "boosted": False}
         assert call(alice, "POST", f"/api/federation/timeline/{own_item}/boost").json() == {"item_id": own_item, "favourited": True, "boosted": True}
         own_quote = call(alice, "POST", "/api/federation/notes", {"content": "More on this", "quote_of": own_item})
         assert own_quote.status_code == 201
         _run_tasks(a)
-        assert sorted(rows("SELECT kind, actor_iri FROM federation_object_reactions WHERE object_public_id=?", (note_id,))) == [("announce", alice_actor), ("announce", erin_actor), ("like", alice_actor), ("like", erin_actor)]
+        assert sorted(rows("SELECT kind, actor_iri FROM federation_object_reactions WHERE object_public_id=?", (note_id,))) == sorted([("announce", alice_actor), ("announce", erin_actor), ("like", alice_actor), ("like", erin_actor)])
         assert rows("SELECT quote_state FROM federation_notes WHERE public_id=?", (int(own_quote.json()["note"]["id"]),)) == [("approved",)]
         # The own note stays one item of the home stream of Alice, and the undo removes the reaction.
-        assert rows("SELECT COUNT(*) FROM federation_timeline_items WHERE account_id=? AND object_iri=?", (alice, note_iri)) == [(1,)]
+        assert rows("SELECT COUNT(*) FROM federation_timeline_items WHERE account_id=? AND object_iri=?", (alice, own_note_iri)) == [(1,)]
         assert call(alice, "DELETE", f"/api/federation/timeline/{own_item}/favourite").json()["favourited"] is False
         _run_tasks(a)
-        assert sorted(rows("SELECT kind, actor_iri FROM federation_object_reactions WHERE object_public_id=?", (note_id,))) == [("announce", alice_actor), ("announce", erin_actor), ("like", erin_actor)]
+        assert sorted(rows("SELECT kind, actor_iri FROM federation_object_reactions WHERE object_public_id=?", (note_id,))) == sorted([("announce", alice_actor), ("announce", erin_actor), ("like", erin_actor)])
     except BaseException:
         print("A:", a.stop()[-4000:])
         raise

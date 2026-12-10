@@ -23,7 +23,9 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute, Route
 
 from ..federation import notes as note_text
+from ..federation import portable
 from ..core import ids
+from ..store import accounts as accounts_store
 from ..store import federation as federation_store
 from ..store import federation_client as client_store
 from ..store import federation_notes as notes_store
@@ -51,7 +53,7 @@ class NoteTag(_Sealed):
 
 
 class NoteAttachment(_Sealed):
-    """One media attachment on an own NoteRecord (contract 1.34)."""
+    """One media attachment on an own NoteRecord (contract 1.37)."""
 
     url: str = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
     kind: Literal["image", "video", "audio"] = "image"
@@ -63,6 +65,8 @@ class NoteAttachment(_Sealed):
     focal_point: list[float] | None = Field(default=None, min_length=2, max_length=2)
     poster_url: str | None = Field(default=None, max_length=_MAX_IRI_LENGTH)
     duration: float | None = Field(default=None, ge=0.0)
+    digest_multibase: str | None = Field(default=None, max_length=128)
+    poster_digest_multibase: str | None = Field(default=None, max_length=128)
 
 
 class NoteRecord(_Sealed):
@@ -95,6 +99,8 @@ class NoteRecord(_Sealed):
     url: str | None
     attachments: list[NoteAttachment] = Field(default_factory=list, max_length=4)
     poll: PollData | None = None
+    portable_did: str | None = None
+    portable_path: str | None = None
 
 
 class InteractionQuote(_Sealed):
@@ -141,7 +147,7 @@ class InteractionAckRequest(_Sealed):
     mentions: list[ResolvedMention] = Field(max_length=note_text.NOTE_MAX_MENTIONS)
 
 
-def note_record(note: notes_store.Note, *, actor_public_id: str, origin: str, url: str | None, likes: int, shares: int, poll_override: dict[str, Any] | None = None) -> NoteRecord:
+def note_record(note: notes_store.Note, *, actor_public_id: str, origin: str, url: str | None, likes: int, shares: int, poll_override: dict[str, Any] | None = None, portable_did: str | None = None, portable_path: str | None = None) -> NoteRecord:
     attachments = [
         NoteAttachment(
             url=str(a["url"]),
@@ -154,6 +160,8 @@ def note_record(note: notes_store.Note, *, actor_public_id: str, origin: str, ur
             focal_point=a.get("focal_point"),
             poster_url=a.get("poster_url"),
             duration=a.get("duration"),
+            digest_multibase=a.get("digest_multibase"),
+            poster_digest_multibase=a.get("poster_digest_multibase"),
         )
         for a in (note.attachments or [])[:4]
         if isinstance(a, dict) and a.get("url") and a.get("media_type")
@@ -165,7 +173,7 @@ def note_record(note: notes_store.Note, *, actor_public_id: str, origin: str, ur
         mentions=[NoteMention(handle=m.get("handle"), iri=m.get("iri")) for m in note.mentions], tags=[NoteTag(name=f"#{tag}", href=note_text.hashtag_href(origin, tag)) for tag in note.tags],
         published_at=note.published_at, updated_at=note.updated_at, edited_at=note.edited_at,
         quote_policy=note.quote_policy, quote=note.quote_of_iri if note.quote_state in ("pending", "approved") else None, quote_authorization=note.quote_authorization_iri if note.quote_state == "approved" else None,
-        url=url, attachments=attachments, poll=poll, likes=likes, shares=shares,
+        url=url, attachments=attachments, poll=poll, likes=likes, shares=shares, portable_did=portable_did, portable_path=portable_path,
     )
 
 
@@ -175,7 +183,7 @@ def rendered_note_html(note: notes_store.Note, *, origin: str) -> str:
     return note_text.render_note(note.content_text, origin=origin, mention_iris=known, quote_url=note.quote_of_iri).html
 
 
-def note_internal_routes(settings: Any, *, now: Callable[[], float], origin: Callable[[], str], open_store: Callable[[], Any], open_client: Callable[[], Any], actor_account_ids: Callable[[Any], list[int]]) -> list[BaseRoute]:
+def note_internal_routes(settings: Any, *, now: Callable[[], float], origin: Callable[[], str], open_store: Callable[[], Any], open_client: Callable[[], Any], actor_account_ids: Callable[[Any], list[int]], ensure_portable_identity: Callable[[Any], Any] | None = None) -> list[BaseRoute]:
     """The routes of this module. The callables are the helpers of ``federation_internal_routes``: the canonical origin, a read connection of ``claire.db`` as an ``AccountStore``, a connection of ``client.db``, and the accounts that are actors now (FEDERATION_GO_LIVE_DESIGN.md decisions GD5 and GD7)."""
 
     def _actors() -> dict[int, str]:
@@ -185,6 +193,16 @@ def note_internal_routes(settings: Any, *, now: Callable[[], float], origin: Cal
             return {account_id: str(store.get(account_id).public_id) for account_id in actor_account_ids(store)}
         finally:
             store.conn.close()
+
+    def _actor_account(account_id: int) -> Any:
+        store = open_store()
+        try:
+            if account_id not in set(actor_account_ids(store)):
+                return None
+            account = store.get(account_id)
+        finally:
+            store.conn.close()
+        return account if ensure_portable_identity is None else ensure_portable_identity(account)
 
     def note(request: Request) -> Response:
         try:
@@ -203,16 +221,19 @@ def note_internal_routes(settings: Any, *, now: Callable[[], float], origin: Cal
         # A deleted note is gone in all states of the account, the same as a deleted object.
         if found.deleted_at is not None:
             return JSONResponse({"error": "gone", "gone_at": found.deleted_at}, status_code=410, headers=_NO_STORE)
-        actor_public_id = _actors().get(found.account_id)
+        actor_account = _actor_account(found.account_id)
         # Decision GD7: own notes follow Mastodon and Fedify defaults and stay public for each actor regardless of ``profile_public``.
-        if actor_public_id is None:
+        if actor_account is None:
             return _not_found()
+        actor_public_id = str(actor_account.public_id)
+        portable_did = actor_account.portable_did
+        portable_path = (found.portable_path or portable.default_portable_object_path(found.public_id)) if portable_did else None
         token = permalinks.ensure_note_token(settings.db_file, found.public_id, found.account_id)
-        return _json(note_record(found, actor_public_id=actor_public_id, origin=origin(), url=None if token is None else permalinks.permalink_url(origin(), token), likes=reactions["like"], shares=reactions["announce"], poll_override=live_poll))
+        return _json(note_record(found, actor_public_id=actor_public_id, origin=origin(), url=None if token is None else permalinks.permalink_url(origin(), token), likes=reactions["like"], shares=reactions["announce"], poll_override=live_poll, portable_did=portable_did, portable_path=portable_path))
 
     def _blocked(conn: Any, iri: str) -> bool:
         # RD30: an address of this server is a peer as an address of another server; this server is never a blocked domain.
-        if iri.startswith(f"{origin()}/"):
+        if iri.startswith(f"{origin()}/") or portable.local_actor_public_id(conn, origin(), iri) is not None:
             return False
         host = _remote_host(iri, origin())
         return host is None or federation_store.blocking_domain(conn, host) is not None
@@ -230,15 +251,18 @@ def note_internal_routes(settings: Any, *, now: Callable[[], float], origin: Cal
         if parent is None:
             return None
         author = client_store.timeline_item_author(client, note.account_id, parent)
-        prefix = f"{origin()}/ap/objects/"
-        number = parent[len(prefix):] if parent.startswith(prefix) else ""
-        if author is None and number.isascii() and number.isdigit():
-            owning = federation_store.owning_object(conn, int(number))
-            parent_note = None if owning is not None else notes_store.get_note(client, int(number))
+        number = portable.local_object_public_id(conn, origin(), parent, client_conn=client)
+        acct_store = accounts_store.AccountStore(conn)
+        if author is None and number is not None:
+            owning = federation_store.owning_object(conn, number)
+            parent_note = None if owning is not None else notes_store.get_note(client, number)
             owner = owning[0].account_id if owning is not None else None if parent_note is None or parent_note.deleted_at is not None else parent_note.account_id
-            public_id = None if owner is None else actors.get(int(owner))
-            author = None if public_id is None else f"{origin()}/ap/actors/{public_id}"
-        if author is None or author == f"{origin()}/ap/actors/{actors.get(note.account_id)}" or _blocked(conn, author):
+            if owner is not None and int(owner) in actors:
+                owner_acct = acct_store.get(int(owner))
+                author = portable.account_portable_actor_iri(owner_acct, origin())
+        own_acct = acct_store.get(note.account_id) if note.account_id in actors else None
+        own_aliases = set() if own_acct is None else portable.actor_iri_aliases(origin(), own_acct.public_id, portable_did=own_acct.portable_did, portable_actor_path=own_acct.portable_actor_path, gateways=own_acct.portable_gateways)
+        if author is None or author in own_aliases or _blocked(conn, author):
             return None
         return author
 
@@ -349,7 +373,7 @@ def note_internal_routes(settings: Any, *, now: Callable[[], float], origin: Cal
             try:
                 # Claire makes the final check of the domain blocks: a resolved actor on a blocked domain is not stored.
                 resolved = {m.handle.lower(): m.iri for m in body.mentions if not _blocked(store.conn, m.iri)}
-                public_ids = {account_id: str(store.get(account_id).public_id) for account_id in actor_account_ids(store)}
+                public_ids = {account_id: store.get(account_id) for account_id in actor_account_ids(store)}
             finally:
                 store.conn.close()
             client = open_client()
@@ -366,9 +390,15 @@ def note_internal_routes(settings: Any, *, now: Callable[[], float], origin: Cal
                                 # The HTML gets the links of the resolved mentions, in the note and in its item of the timeline.
                                 html = rendered_note_html(dataclasses.replace(found, mentions=mentions), origin=canonical)
                                 notes_store.set_note_mentions(client, found.public_id, mentions=mentions, content_html=html)
-                                public_id = public_ids.get(found.account_id)
-                                if public_id is not None:
-                                    client.execute("UPDATE federation_timeline_items SET content_html=? WHERE account_id=? AND object_iri=? AND author_iri=?", (html, found.account_id, f"{canonical}/ap/objects/{found.public_id}", f"{canonical}/ap/actors/{public_id}"))
+                                author_acct = public_ids.get(found.account_id)
+                                if author_acct is not None:
+                                    author_iris = list(portable.actor_iri_aliases(canonical, author_acct.public_id, portable_did=author_acct.portable_did, portable_actor_path=author_acct.portable_actor_path, gateways=author_acct.portable_gateways))
+                                    object_iris = [f"{canonical}/ap/objects/{found.public_id}"]
+                                    if author_acct.portable_did:
+                                        object_iris.append(portable.object_portable_iri(canonical, found.public_id, portable_did=author_acct.portable_did, portable_path=found.portable_path))
+                                    obj_marks = ",".join("?" for _ in object_iris)
+                                    auth_marks = ",".join("?" for _ in author_iris)
+                                    client.execute(f"UPDATE federation_timeline_items SET content_html=? WHERE account_id=? AND object_iri IN ({obj_marks}) AND author_iri IN ({auth_marks})", (html, found.account_id, *object_iris, *author_iris))
                     if body.result == "rejected" and task.kind in ("like", "announce") and task.ref_id is not None:
                         # The remote server did not get the activity: the item shows no favourite or boost.
                         notes_store.set_item_flag(client, task.account_id, task.ref_id, "favourited" if task.kind == "like" else "boosted", False)

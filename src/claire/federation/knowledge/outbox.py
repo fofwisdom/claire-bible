@@ -366,18 +366,31 @@ def _sync_rendition_deletes(conn: sqlite3.Connection, *, origin: str, now: float
     from . import offers
 
     for public_id, template, account_id, readers in federation_store.gone_body_readers(conn):
-        row = conn.execute("SELECT public_id, status, username FROM accounts WHERE id=?", (account_id,)).fetchone()
+        row = conn.execute("SELECT public_id, status, username, portable_did, portable_actor_path FROM accounts WHERE id=?", (account_id,)).fetchone()
         recipients = [reader for reader in readers if access.remote_server_domain(reader, origin) is not None]
         if row is not None and row[0] is not None and recipients:
-            acct_public_id, status, username = int(row[0]), str(row[1]), row[2]
+            acct_public_id, status, username, portable_did, portable_actor_path = int(row[0]), str(row[1]), row[2], row[3], row[4]
             signer: str | None = None
             if status == "active" and username:
                 signer = offers.account_signer(acct_public_id)
             elif status == "purged":
                 signer = SERVER_SIGNER
             if signer is not None:
-                actor = f"{origin}/ap/actors/{ids.format_public_id(acct_public_id)}"
-                rendition = f"{origin}/ap/objects/{ids.format_public_id(public_id)}"
+                from .. import portable
+
+                if status == "active" and username:
+                    from ...store import accounts as accounts_store
+
+                    acct = portable.ensure_account_portable_identity(conn, accounts_store.AccountStore(conn).get(int(account_id)), origin=origin)
+                    portable_did = acct.portable_did
+                    portable_actor_path = acct.portable_actor_path
+                if portable_did:
+                    actor_path = str(portable_actor_path) if portable_actor_path else portable.default_portable_actor_path(acct_public_id)
+                    actor = portable.compatible_uri(origin, str(portable_did), actor_path)
+                else:
+                    actor = f"{origin}/ap/actors/{ids.format_public_id(acct_public_id)}"
+                obj_row = federation_store.get_object(conn, public_id)
+                rendition = portable.object_portable_iri(origin, public_id, portable_did=None if portable_did is None else str(portable_did), portable_path=None if obj_row is None else obj_row.portable_path)
                 activity = vocabulary.build_delete_rendition(activity_id=f"{rendition}#delete", account_actor=actor, rendition=rendition, template=template, readers=recipients)
                 enqueue(conn, activity, signer=signer, recipients=recipients, origin=origin, now=now)
         federation_store.forget_body_readers(conn, public_id)

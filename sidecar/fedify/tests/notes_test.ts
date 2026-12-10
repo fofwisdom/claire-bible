@@ -10,11 +10,13 @@ import { fakeClaire, fixture, KEY } from "./fixtures.ts";
 
 const ORIGIN = "https://claire.example.com";
 const ALICE = "116412345678901234";
-const ALICE_URL = `${ORIGIN}/ap/actors/${ALICE}`;
+const ALICE_DID = "did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV";
+const ALICE_URL = `${ORIGIN}/.well-known/apgateway/${ALICE_DID}/ap/actors/${ALICE}`;
 const NOTE = "816412345678901240";
-const NOTE_URL = `${ORIGIN}/ap/objects/${NOTE}`;
+const NOTE_URL = `${ORIGIN}/.well-known/apgateway/${ALICE_DID}/ap/objects/${NOTE}`;
 const GONE = "816412345678901241";
 const GONE_URL = `${ORIGIN}/ap/objects/${GONE}`;
+const GONE_COMPAT_URL = `${ORIGIN}/.well-known/apgateway/${ALICE_DID}/ap/objects/${GONE}`;
 const CAROL = "https://remote.example/users/carol";
 const DAN = "https://other.example/users/dan";
 const PARENT = `${CAROL}/notes/1`;
@@ -24,6 +26,7 @@ const PUBLIC = "https://www.w3.org/ns/activitystreams#Public";
 
 interface Delivery {
   url: string;
+  request: Request;
   body: Record<string, unknown>;
 }
 
@@ -52,7 +55,7 @@ function setup() {
       return new Response(JSON.stringify(jrd), { headers: { "content-type": "application/jrd+json" } });
     }
     if (request.method === "GET") return new Response(JSON.stringify(await remoteActor(request.url.split("#")[0])), { headers: { "content-type": AS2 } });
-    deliveries.push({ url: request.url, body: JSON.parse(await request.text()) });
+    deliveries.push({ url: request.url, request: request.clone(), body: JSON.parse(await request.text()) });
     return new Response(null, { status: 202 });
   };
   // The followers of the fixtures as one page: u3 and u1 have the shared inbox of remote.example, u2 has a personal inbox only.
@@ -117,8 +120,9 @@ Deno.test("a reply arrives at the test inbox with inReplyTo and a Mention; the o
     // Delete of the deleted note: a Tombstone, to the followers and to the actor that Claire gives.
     assert.deepEqual(urls("Delete"), ["https://remote.example/inbox", "https://remote.example/users/u2/inbox"]);
     const del = deliveries.find((d) => d.body.type === "Delete")!.body;
-    assert.equal(del.id, `${GONE_URL}#delete`);
-    assert.deepEqual(del.object, { id: GONE_URL, type: "Tombstone" });
+    assert.equal(del.id, `${GONE_COMPAT_URL}#delete`);
+    const delObject = del.object as Record<string, unknown>;
+    assert.deepEqual({ id: delObject.id, type: delObject.type, formerType: delObject.formerType }, { id: GONE_COMPAT_URL, type: "Tombstone", formerType: "as:Note" });
     assert.ok(!fake.calls.includes(`GET ${PREFIX}/notes/${GONE}`));
 
     // Like: to the author only, with the number of the task in the ID.
@@ -353,6 +357,8 @@ Deno.test("note attachments emit Image metadata with blurhash and focalPoint on 
       focal_point: i === 0 ? [0.25, -0.5] : null,
       poster_url: null,
       duration: null,
+      digest_multibase: null,
+      poster_digest_multibase: null,
     }));
     setNote({ sensitive: true, attachments, mentions: [{ handle: "@carol@remote.example", iri: CAROL }] });
     setTasks([task(41, "note", { recipients: [CAROL] })]);
@@ -406,6 +412,8 @@ Deno.test("note attachments serialize Video with poster icon and Audio with ISO 
         focal_point: null,
         poster_url: `${ORIGIN}/media/federation/v1/poster`,
         duration: 12.5,
+        digest_multibase: null,
+        poster_digest_multibase: null,
       }],
       mentions: [{ handle: "@carol@remote.example", iri: CAROL }],
     });
@@ -436,6 +444,8 @@ Deno.test("note attachments serialize Video with poster icon and Audio with ISO 
         focal_point: null,
         poster_url: null,
         duration: 4.5,
+        digest_multibase: null,
+        poster_digest_multibase: null,
       }],
       mentions: [{ handle: "@carol@remote.example", iri: CAROL }],
     });
@@ -507,6 +517,38 @@ Deno.test("note with poll emits ActivityPub Question with oneOf/anyOf options, v
     assert.equal(updatedQuestion.type, "Question");
     assert.equal(updatedQuestion.closed, "2027-01-16T08:06:10Z");
     assert.equal((updatedQuestion.anyOf as unknown[]).length, 2);
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("outbound Create(Note) for a portable actor verifies cleanly at a remote shared inbox without compound proof failure", async () => {
+  const { sidecar, deliveries, setTasks, setAck, setNote, setFollowers, get, restore } = setup();
+  try {
+    setFollowers((fixture("followers").response.items as unknown[]).slice(0, 1));
+    setNote({ in_reply_to: null, mentions: [{ handle: "@carol@remote.example", iri: CAROL }] });
+    setTasks([task(46, "note")]);
+    setAck(46);
+    assert.equal(await sidecar.processInteractionTasks(), 1);
+    assert.ok(deliveries.length >= 1);
+
+    const receiverFake = fakeClaire();
+    receiverFake.config.canonical_origin = "https://remote.example";
+    receiverFake.followed.add(ALICE_URL);
+    receiverFake.decision = { decision: "accepted", reply: null, reason: null };
+    receiverFake.timelineDecision = { decision: "accepted", reason: null, notices: [], forward_actor_public_ids: [] };
+    const receiver = new Sidecar({ api: new InternalApi({ key: KEY, transport: receiverFake.transport, now: () => receiverFake.now }), kv: new MemoryKvStore(), now: () => receiverFake.now });
+    const aliceJson = await (await get(ALICE_URL)).json();
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input, init);
+      if (req.method === "GET" && req.url.startsWith(ALICE_URL.split("#")[0])) return new Response(JSON.stringify(aliceJson), { headers: { "content-type": AS2 } });
+      return await realFetch(req);
+    };
+    const inboxReq = new Request("https://remote.example/ap/inbox", { method: "POST", headers: deliveries[0].request.headers, body: JSON.stringify(deliveries[0].body) });
+    const inboxRes = await receiver.handle(inboxReq);
+    assert.equal(inboxRes.status, 202, `expected 202 at receiver shared inbox, got ${inboxRes.status}: ${await inboxRes.text()}`);
+    assert.equal(receiver.counters.accepted, 1);
   } finally {
     restore();
   }

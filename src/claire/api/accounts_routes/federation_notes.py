@@ -24,6 +24,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from ...federation import notes as note_text
+from ...federation import portable
 from ...core import ids
 from ...store import accounts as accounts_store
 from ...store import federation as federation_store
@@ -155,9 +156,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
     def _local_owner(conn: Any, client: Any, object_iri: str | None) -> int | None:
         """The account of this server that owns the object of a reply target: a published document object or a rendition object (its document), or a note that is not deleted. ``None`` for an object of another server."""
-        prefix = f"{origin}/ap/objects/"
-        number = object_iri[len(prefix):] if object_iri is not None and object_iri.startswith(prefix) else ""
-        if not (number.isascii() and number.isdigit()):
+        number = portable.local_object_public_id(conn, origin, object_iri, client_conn=client)
+        if number is None:
             return None
         owning = federation_store.owning_object(conn, int(number))
         if owning is not None:
@@ -283,6 +283,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 "height": u.height,
                 "blurhash": u.blurhash,
                 "focal_point": [u.focal_x, u.focal_y] if u.focal_x is not None and u.focal_y is not None else None,
+                "digest_multibase": u.digest_multibase,
+                "poster_digest_multibase": u.poster_digest_multibase,
             }
             for u in uploads
         ]
@@ -306,7 +308,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 return json_error(404, "item_not_found")
         # A reply to a published object of this server (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.11 D9, phase E7d): the address of a document object or a rendition object. It is not an item of the timeline.
         own_parent = body.get("in_reply_to_object")
-        if own_parent is not None and (parent_id is not None or not isinstance(own_parent, str) or not own_parent.startswith(f"{origin}/ap/objects/") or not (own_parent[len(f"{origin}/ap/objects/"):].isascii() and own_parent[len(f"{origin}/ap/objects/"):].isdigit())):
+        if own_parent is not None and (parent_id is not None or not isinstance(own_parent, str) or not own_parent.strip()):
             return json_error(404, "object_not_found")
         quoted_id = None
         if body.get("quote_of") is not None:
@@ -343,7 +345,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 owner_id = None if own_parent is None else _local_owner(conn, client, own_parent)
                 if owner_id is not None:
                     owner_account = store.get(owner_id)
-                    parent_author = (f"{origin}/ap/actors/{owner_account.public_id}", f"@{owner_account.username}@{ctx.config.handle_host}")
+                    parent_author = (portable.account_portable_actor_iri(owner_account, origin), f"@{owner_account.username}@{ctx.config.handle_host}")
                 rendered, mentions = _compose(conn, client, account, text=fields["content"], parent_author=parent_author, old_mentions=[], quote_url=None if quoted is None else quoted.object_iri)
                 when = time.time()
                 validated_poll: dict[str, Any] | None = None
@@ -489,6 +491,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 object_iri = f"{origin}/ap/objects/{note.public_id}"
                 notes_store.delete_note(client, note, actor_iri=f"{origin}/ap/actors/{account.public_id}", object_iri=object_iri, now=time.time())
                 opinions_store.delete_for_object(client, object_iri)
+                if account.portable_did:
+                    opinions_store.delete_for_object(client, portable.object_portable_iri(origin, note.public_id, portable_did=account.portable_did, portable_path=note.portable_path))
                 client.execute("DELETE FROM federation_poll_votes WHERE note_public_id=?", (note.public_id,))
                 upload_keys: list[str] = []
                 for store_k, poster_k in client.execute("SELECT store_key, poster_key FROM federation_media_uploads WHERE account_id=? AND note_public_id=?", (account_id, note.public_id)).fetchall():

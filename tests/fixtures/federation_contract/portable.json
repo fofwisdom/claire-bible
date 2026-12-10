@@ -1,0 +1,12 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/internal/federation/v1/portable?did=did%3Akey%3Az6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV&path=%2Fap%2Factors%2F116412345678901234"
+  },
+  "status": 200,
+  "response": {
+    "kind": "actor",
+    "public_id": "116412345678901234",
+    "actor_public_id": "116412345678901234"
+  }
+}

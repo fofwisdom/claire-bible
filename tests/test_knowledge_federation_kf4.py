@@ -13,7 +13,9 @@ import pytest
 
 from claire.collaboration import contributions
 from claire.core import ids
+from claire.federation import portable
 from claire.federation.knowledge import grants, handlers, journal, offers, remote_kbs, vocabulary
+from claire.store import accounts as accounts_store
 from claire.store import db as dbm
 from claire.store.secrets import reset_secret_service
 from tests.knowledge_federation_servers import KfWorld
@@ -209,7 +211,8 @@ def test_an_account_that_is_not_a_federation_actor_or_has_private_content_sends_
     # Decision GD8: an active actor sends offers regardless of ``profile_public``.
     b.db(lambda conn: conn.execute("UPDATE accounts SET profile_public=0 WHERE id=3"))
     sent = b.db(_send)
-    assert (sent["state"], sent["capability_iri"]) == ("pending", None) and sent["offer_iri"].startswith(f"{b.origin}/ap/actors/")
+    ben_actor = b.db(lambda conn: portable.account_portable_actor_iri(accounts_store.AccountStore(conn).get(3), b.origin))
+    assert (sent["state"], sent["capability_iri"]) == ("pending", None) and sent["offer_iri"].startswith(f"{ben_actor}#offers/")
     b.db(lambda conn: conn.execute("UPDATE accounts SET profile_public=1 WHERE id=3"))
     # The same document again, and the pending limit of the sender (shared knowledge base design Section 9.2 rule 5).
     assert b.db(_send)["reason_code"] == "contribution_duplicate"

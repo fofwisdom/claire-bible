@@ -152,7 +152,10 @@ def test_kf3_curation_across_servers_then_a_revision_and_a_removal_at_the_origin
     (copy,) = a.client.get(f"{a_base}/contributions", headers=a.headers("ann")).json()["contributions"]
     assert (copy["number"], copy["origin"], copy["state"], copy["approved"], copy["contributor"]) == (curations[0]["contribution"], "curation", "visible", True, None)
     # The credit is the actor of ben on B (a federation actor); the root of the document is on B.
-    ben_actor = f"{b.origin}/ap/actors/{ids.format_public_id((1 << 57) + BEN)}"
+    from claire.federation import portable
+    from claire.store import accounts as accounts_store
+
+    ben_actor = b.db(lambda conn: portable.account_portable_actor_iri(accounts_store.AccountStore(conn).get(BEN), b.origin))
     assert copy["remote"] == {"document": document_iri, "knowledge_base": kb_actor, "credit": ben_actor}
     row = a.db(lambda conn: dict(conn.execute("SELECT contributor_account_id, curator_account_id, source_kb_id, root_document_id, remote_root_iri FROM kb_contributions WHERE public_id=?", (int(copy["number"]),)).fetchone()))
     assert row == {"contributor_account_id": None, "curator_account_id": 2, "source_kb_id": None, "root_document_id": None, "remote_root_iri": document_iri}

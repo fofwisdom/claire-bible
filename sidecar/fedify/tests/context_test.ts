@@ -425,3 +425,53 @@ Deno.test("runOpinionTask emits role opinion for walkPosts and non-duplicate rol
     restore();
   }
 });
+
+Deno.test("walkPosts verifies and traverses signed portable gateway Notes and /replies collections via backfill", async () => {
+  const providerFake = fakeClaire();
+  const providerSidecar = new Sidecar({ api: new InternalApi({ key: KEY, transport: providerFake.transport, now: () => providerFake.now }), kv: new MemoryKvStore(), now: () => providerFake.now });
+  const seedId = "816412345678901240";
+  const replyId = "816412345678901241";
+  const did = "did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV";
+  const seedUrl = `${ORIGIN}/.well-known/apgateway/${did}/ap/objects/${seedId}`;
+  const replyUrl = `${ORIGIN}/.well-known/apgateway/${did}/ap/objects/${replyId}`;
+  const noteRecord = fixture("note").response as Record<string, unknown>;
+  providerFake.overrides.set(`GET ${PREFIX}/objects/${seedId}/collections/replies`, {
+    status: 200,
+    response: { items: [replyUrl], total: 1, prev_cursor: null, next_cursor: null },
+  });
+  providerFake.overrides.set(`GET ${PREFIX}/notes/${replyId}`, {
+    status: 200,
+    response: { ...noteRecord, public_id: replyId, content: "<p>Portable reply</p>", in_reply_to: seedUrl, portable_path: `/ap/objects/${replyId}`, url: `${ORIGIN}/silvercord/${replyId}` },
+  });
+
+  const consumerFake = fakeClaire();
+  consumerFake.config = { canonical_origin: "https://consumer.example" };
+  const consumerSidecar = new Sidecar({ api: new InternalApi({ key: KEY, transport: consumerFake.transport, now: () => consumerFake.now }), kv: new MemoryKvStore(), now: () => consumerFake.now });
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const req = new Request(input, init);
+    if (new URL(req.url).origin === ORIGIN) return await providerSidecar.handle(req);
+    return new Response("Not Found", { status: 404 });
+  };
+  try {
+    const repliesDoc = await (await providerSidecar.handle(new Request(`${seedUrl}/replies`, { headers: { accept: AS2 } }))).json() as Record<string, unknown>;
+    assert.equal((repliesDoc.proof as Record<string, unknown>)?.cryptosuite, "eddsa-jcs-2022");
+    const pageDoc = await (await providerSidecar.handle(new Request(`${seedUrl}/replies?cursor=0`, { headers: { accept: AS2 } }))).json() as Record<string, unknown>;
+    assert.equal((pageDoc.proof as Record<string, unknown>)?.cryptosuite, "eddsa-jcs-2022");
+
+    const ctx = await consumerSidecar.createContext();
+    const posts = await walkPosts([seedUrl], {
+      documentLoader: await ctx.getDocumentLoader({ identifier: "server" }),
+      contextLoader: ctx.contextLoader,
+      verifyPortableObject: ctx.verifyPortableObject?.bind(ctx),
+      origin: "https://consumer.example",
+      isBlocked: () => Promise.resolve(false),
+      maxItems: 100,
+      maxDepth: 5,
+    }, true);
+    assert.notEqual(posts, "object_not_found");
+    assert.deepEqual((posts as { objects: TimelineObject[] }).objects.map((p) => p.object_iri), [seedUrl, replyUrl]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

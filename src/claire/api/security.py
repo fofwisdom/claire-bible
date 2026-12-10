@@ -761,6 +761,13 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("POST", "/api/account/federation/blocks"): _any("owner", "none"),
     ("DELETE", "/api/account/federation/blocks/{block_id}"): _any("owner", "none"),
     ("POST", "/api/federation/reports"): _any("owner", "none"),
+    # Portable identity export, import, gateway/alias management, and Move migration (FNU3c).
+    ("GET", "/api/account/federation/portable"): _any("owner", "none"),
+    ("HEAD", "/api/account/federation/portable"): _any("owner", "none"),
+    ("PATCH", "/api/account/federation/portable"): _any("owner", "none"),
+    ("POST", "/api/account/federation/portable/export"): _any("owner", "none"),
+    ("POST", "/api/account/federation/portable/import"): _any("owner", "none"),
+    ("POST", "/api/account/federation/portable/move"): _any("owner", "none"),
     # KNOWLEDGE_FEDERATION_DESIGN.md Section 13 (unit KF1): the inbox journal of the federation of shared knowledge, for the admin.
     ("GET", "/api/admin/federation/journal"): _system("admin", "none"),
     ("HEAD", "/api/admin/federation/journal"): _system("admin", "none"),

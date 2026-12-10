@@ -1,17 +1,19 @@
 // Standard ActivityPub collection dispatchers: followers (with signed ?base-url= FEP-8fcf sync), following, outbox, featured, featuredTags, and object replies/likes/shares (FN5/FN6).
 
 import type { FederationBuilder, RequestContext } from "@fedify/fedify";
-import { Create, Hashtag, Object as ASObject, PUBLIC_COLLECTION, type Recipient } from "@fedify/fedify/vocab";
+import { Create, Hashtag, Note, Object as ASObject, PUBLIC_COLLECTION, type Recipient } from "@fedify/fedify/vocab";
 import { instant, PUBLIC_ID } from "./actors.ts";
-import type { ActorFeaturedPage, ActorFeaturedTagsPage, ActorOutboxPage, InternalApi, StructuredObjectCollection } from "./internal_api.ts";
+import type { ActorRecord, ActorFeaturedPage, ActorFeaturedTagsPage, ActorOutboxPage, InternalApi, StructuredObjectCollection } from "./internal_api.ts";
 import { buildNote, knownMentions, withNoteAttachmentMetadata } from "./notes.ts";
 import { buildArticle } from "./objects.ts";
+import { compatibleActorId, compatibleActorSubId, compatibleObjectId, type DidKeyMaterial, haveSameAuthority, signIfPortable, signWithExtensionJsonLd } from "./portable.ts";
 
 export const OUTBOX_PAGE_SIZE = 20;
 
 export interface CollectionBuilderDeps {
   api: InternalApi;
   deliveryRecipients: (identifier: string) => Promise<Recipient[]>;
+  didKey: (identifier: string) => Promise<DidKeyMaterial | null>;
 }
 
 export function registerCollections(builder: FederationBuilder<void>, deps: CollectionBuilderDeps): void {
@@ -43,20 +45,29 @@ export function registerCollections(builder: FederationBuilder<void>, deps: Coll
   const repliesFirst = (ctx: RequestContext<void>, objectId: string) =>
     cachedByRequest(repliesMetaCache, ctx, objectId, () => deps.api.structuredObjectCollection(objectId, "replies"));
 
+  const objectOwnerId = async (id: string): Promise<string | null> => {
+    if (!PUBLIC_ID.test(id)) return null;
+    const note = await deps.api.note(id);
+    if (note?.state === "found") return note.record.portable_did === null ? null : note.record.actor_public_id;
+    const obj = await deps.api.object(id);
+    if (obj?.state === "found") return obj.record.portable_did === null ? null : obj.record.actor_public_id;
+    return null;
+  };
+
   // Followers dispatcher: anonymous public reads see totalItems only (empty items); signed ?base-url= requests receive matching-origin followers for FEP-8fcf sync; internal deliveries receive all permitted recipients.
   builder
     .setFollowersDispatcher("/ap/actors/{identifier}/followers", async (ctx, identifier, _cursor, filter) => {
       if (!PUBLIC_ID.test(identifier)) return null;
       if (!("request" in ctx)) {
         const recipients = await deps.deliveryRecipients(identifier);
-        return { items: filter ? recipients.filter((recipient) => recipient.id?.origin === filter.origin) : recipients };
+        return { items: filter ? recipients.filter((recipient) => recipient.id !== null && haveSameAuthority(recipient.id, filter)) : recipients };
       }
       if ((await deps.api.actor(identifier)) === null) return null;
       if (filter === undefined) return { items: [] };
       const signer = await (ctx as RequestContext<void>).getSignedKeyOwner();
-      if (signer === null || signer.id === null || signer.id.origin !== filter.origin) return { items: [] };
+      if (signer === null || signer.id === null || !haveSameAuthority(signer.id, filter)) return { items: [] };
       const recipients = await deps.deliveryRecipients(identifier);
-      return { items: recipients.filter((recipient) => recipient.id?.origin === filter.origin) };
+      return { items: recipients.filter((recipient) => recipient.id !== null && haveSameAuthority(recipient.id, filter)) };
     })
     .setCounter(async (_ctx, identifier, filter) => {
       if (!PUBLIC_ID.test(identifier) || filter !== undefined) return null;
@@ -80,11 +91,16 @@ export function registerCollections(builder: FederationBuilder<void>, deps: Coll
       if (!PUBLIC_ID.test(identifier) || (cursor !== null && cursor !== "" && !PUBLIC_ID.test(cursor))) return null;
       const page = await deps.api.actorOutbox(identifier, { limit: OUTBOX_PAGE_SIZE, maxId: cursor || undefined });
       if (page === null) return null;
-      const audience = { actor: ctx.getActorUri(identifier), to: PUBLIC_COLLECTION, cc: ctx.getFollowersUri(identifier) };
-      const items = page.items.map((item) => {
-        const objectUri = ctx.getObjectUri(ASObject, { id: item.id });
-        return new Create({ id: new URL("#create", objectUri), object: objectUri, published: instant(item.published_at), ...audience });
-      });
+      const actorRecord: ActorRecord | null = await deps.api.actor(identifier);
+      const didKey = actorRecord?.portable_did ? await deps.didKey(identifier) : null;
+      const actorUri = actorRecord ? compatibleActorId(actorRecord, () => ctx.getActorUri(identifier)) : ctx.getActorUri(identifier);
+      const followersUri = actorRecord ? compatibleActorSubId(actorRecord, "/followers", () => ctx.getFollowersUri(identifier)) : ctx.getFollowersUri(identifier);
+      const audience = { actor: actorUri, to: PUBLIC_COLLECTION, cc: followersUri };
+      const items = await Promise.all(page.items.map(async (item) => {
+        const objectUri = compatibleObjectId(actorRecord?.portable_did ?? null, null, item.id, actorRecord?.gateways ?? [], () => ctx.getObjectUri(ASObject, { id: item.id }));
+        const activity = new Create({ id: new URL("#create", objectUri), object: objectUri, published: instant(item.published_at), ...audience });
+        return await signIfPortable(activity, didKey, ctx.contextLoader);
+      }));
       return { items, nextCursor: page.next_max_id };
     })
     .setFirstCursor(async (ctx, identifier) => (PUBLIC_ID.test(identifier) && (await outboxFirst(ctx, identifier)) !== null ? "" : null))
@@ -107,14 +123,19 @@ export function registerCollections(builder: FederationBuilder<void>, deps: Coll
       if (!PUBLIC_ID.test(identifier)) return null;
       const featured = await featuredFor(ctx, identifier);
       if (featured === null) return null;
+      const actor = await deps.api.actor(identifier);
+      const didKey = actor?.portable_did ? await deps.didKey(identifier) : null;
       const items: (ReturnType<typeof buildArticle> | ReturnType<typeof buildNote>)[] = [];
       for (const entry of featured.items) {
         if (entry.kind === "object") {
           const res = await deps.api.object(entry.id);
-          if (res?.state === "found") items.push(buildArticle(ctx, res.record));
+          if (res?.state === "found") items.push(await signIfPortable(buildArticle(ctx, res.record, actor), didKey, ctx.contextLoader));
         } else {
           const res = await deps.api.note(entry.id);
-          if (res?.state === "found") items.push(await withNoteAttachmentMetadata(buildNote(ctx, res.record, knownMentions(res.record)), res.record.attachments, { contextLoader: ctx.contextLoader }));
+          if (res?.state === "found") {
+            const built = await withNoteAttachmentMetadata(buildNote(ctx, res.record, knownMentions(res.record), actor), res.record.attachments, { contextLoader: ctx.contextLoader });
+            items.push(built instanceof Note ? await signWithExtensionJsonLd(built, Note, didKey, ctx.contextLoader) : await signIfPortable(built, didKey, ctx.contextLoader));
+          }
         }
       }
       return { items };
@@ -144,7 +165,8 @@ export function registerCollections(builder: FederationBuilder<void>, deps: Coll
       const page = await deps.api.structuredObjectCollection(values.id, "replies", cursor);
       if (page === null) return null;
       return {
-        items: page.items.map((item) => new ASObject({ id: new URL(item) })),
+        // Reference items by IRI so portable collections do not embed unsigned stub objects under FEP-ef61.
+        items: page.items.map((item) => new URL(item) as unknown as ASObject),
         prevCursor: page.prev_cursor,
         nextCursor: page.next_cursor,
       };
@@ -153,7 +175,8 @@ export function registerCollections(builder: FederationBuilder<void>, deps: Coll
     .setCounter(async (ctx, values) => {
       if (!PUBLIC_ID.test(values.id)) return null;
       return (await repliesFirst(ctx, values.id))?.total ?? null;
-    });
+    })
+    .mapPortableOwner((_ctx, values) => objectOwnerId(values.id));
 
   for (const name of ["likes", "shares"] as const) {
     builder
@@ -165,6 +188,7 @@ export function registerCollections(builder: FederationBuilder<void>, deps: Coll
       .setCounter(async (_ctx, values) => {
         if (!PUBLIC_ID.test(values.id)) return null;
         return (await deps.api.structuredObjectCollection(values.id, name))?.total ?? null;
-      });
+      })
+      .mapPortableOwner((_ctx, values) => objectOwnerId(values.id));
   }
 }

@@ -6,7 +6,7 @@
 //
 // Each response is checked against a sealed shape: an absent field, an extra field, or a wrong type is an error.
 
-export const CONTRACT_VERSION = "1.35";
+export const CONTRACT_VERSION = "1.38";
 export const INTERNAL_PREFIX = "/internal/federation/v1";
 export const TIMESTAMP_HEADER = "x-claire-timestamp";
 export const SIGNATURE_HEADER = "x-claire-signature";
@@ -40,6 +40,7 @@ export interface ActorMedia {
   width: number | null;
   height: number | null;
   blurhash: string | null;
+  digest_multibase: string | null;
 }
 
 export interface ActorField {
@@ -60,10 +61,16 @@ export interface ActorRecord {
   icon: ActorMedia | null;
   image: ActorMedia | null;
   fields: ActorField[];
+  // Contract 1.36 (FNU3a): FEP-ef61 portable DID identity, preserved origin path, gateways, aliases, and migration target.
+  portable_did: string | null;
+  portable_actor_path: string | null;
+  gateways: string[];
+  aliases: string[];
+  moved_to: string | null;
 }
 
 export interface ActorKey {
-  alg: "rsa2048" | "ed25519";
+  alg: "rsa2048" | "ed25519" | "portable_ed25519";
   public_jwk: Record<string, string>;
   private_jwk: Record<string, string>;
 }
@@ -228,7 +235,7 @@ export interface HeartbeatReply {
 
 // One inbound activity that Fedify verified (design Section 6.3).
 // type is the type of the activity. object_iri is the ID of its object. For an Undo, object_type is the type of the activity that is undone and object_iri is the object of that activity.
-// target_iri is the target collection ID for Add and Remove activities, or null otherwise.
+// target_iri is the target collection ID for Add/Remove, poll IRI for votes, or target actor IRI for Move (null otherwise).
 // object_iris and report_content hold Flag report targets and comment (contract 1.32), and are [] / null for other activities.
 // recipient_public_id is the actor of the inbox that got the activity, or null for the shared inbox.
 export interface InboxEvent {
@@ -327,7 +334,7 @@ export const REPORT_ITEMS = 200;
 // One outbound task with a lease (design Section 9.3). actor_public_id is the actor that sends the activity.
 export interface OutboxTask {
   id: number;
-  kind: "create" | "update" | "delete" | "update_actor" | "delete_actor";
+  kind: "create" | "update" | "delete" | "update_actor" | "delete_actor" | "move";
   actor_public_id: string;
   object_public_id: string | null;
   created_at: number;
@@ -537,6 +544,9 @@ export interface ObjectRecord {
   plus_ones: number;
   plus_one_servers: number;
   plus_one_score: number;
+  // Contract 1.36 (FNU3a): FEP-ef61 portable DID identity and path.
+  portable_did: string | null;
+  portable_path: string | null;
 }
 
 // The quote policy of an own object (FEDERATION_REMOTE_READING_DESIGN.md Section 5.4 rule 6).
@@ -556,6 +566,8 @@ export interface NoteAttachment {
   focal_point: [number, number] | null;
   poster_url: string | null;
   duration: number | null;
+  digest_multibase: string | null;
+  poster_digest_multibase: string | null;
 }
 
 // The canonical form of one own note (contract 1.6, unit FP4-9). content is HTML that Claire made from plain text and sanitized.
@@ -587,10 +599,16 @@ export interface NoteRecord {
   url: string | null;
   // Contract 1.35 (FNU2d): poll definition and counts when this note is an ActivityPub Question poll.
   poll: PollData | null;
+  // Contract 1.36 (FNU3a): FEP-ef61 portable DID identity and path.
+  portable_did: string | null;
+  portable_path: string | null;
 }
 
 // The result of a note read: the record, the time of removal of a deleted note (410), or null (404).
 export type NoteResult = { state: "found"; record: NoteRecord } | { state: "gone"; gone_at: number } | null;
+
+// The result of resolving a portable DID and path at /.well-known/apgateway/{did}{path} (contract 1.36).
+export type PortableResult = { state: "found"; kind: "actor" | "note" | "object"; public_id: string; actor_public_id: string } | { state: "gone"; gone_at: number } | null;
 
 // One task of the outbound interactions (contract 1.6, unit FP4-9).
 // note, update_note: ref_id is the number of the note; for a reply, recipients has the author of the parent, who gets the activity also without a mention (owner decision 2026-12-02), else recipients is empty. delete_note: ref_id is the number of the deleted note, recipients are the actors that got the note in addition to the followers.
@@ -881,9 +899,9 @@ const configShape = sealed({
   server_rules_etag: str,
   allow_private_addresses: bool,
 });
-const actorMediaShape = sealed({ url: str, media_type: str, width: nullable(int), height: nullable(int), blurhash: nullable(str) });
-const actorShape = sealed({ public_id: str, username: str, display_name: str, activated_at: nullable(num), updated_at: num, profile_url: str, discoverable: bool, indexable: bool, summary: nullable(str), icon: nullable(actorMediaShape), image: nullable(actorMediaShape), fields: list(sealed({ name: str, value: str })) });
-const keysShape = sealed({ public_id: str, keys: list(sealed({ alg: oneOf("rsa2048", "ed25519"), public_jwk: stringMap, private_jwk: stringMap })) });
+const actorMediaShape = sealed({ url: str, media_type: str, width: nullable(int), height: nullable(int), blurhash: nullable(str), digest_multibase: nullable(str) });
+const actorShape = sealed({ public_id: str, username: str, display_name: str, activated_at: nullable(num), updated_at: num, profile_url: str, discoverable: bool, indexable: bool, summary: nullable(str), icon: nullable(actorMediaShape), image: nullable(actorMediaShape), fields: list(sealed({ name: str, value: str })), portable_did: nullable(str), portable_actor_path: nullable(str), gateways: list(str), aliases: list(str), moved_to: nullable(str) });
+const keysShape = sealed({ public_id: str, keys: list(sealed({ alg: oneOf("rsa2048", "ed25519", "portable_ed25519"), public_jwk: stringMap, private_jwk: stringMap })) });
 const decisionShape = sealed({
   decision: oneOf("accepted", "rejected", "ignored"),
   reply: nullable(oneOf("accept")),
@@ -895,11 +913,12 @@ const serverContactsShape = sealed({ stored: int, skipped: int });
 const deliveryResultsShape = sealed({ recorded: int, unavailable: list(str) });
 const deliveryGoneShape = sealed({ removed_followers: int });
 const outboxTasksShape = sealed({
-  tasks: list(sealed({ id: int, kind: oneOf("create", "update", "delete", "update_actor", "delete_actor"), actor_public_id: str, object_public_id: nullable(str), created_at: num, lease_until: num })),
+  tasks: list(sealed({ id: int, kind: oneOf("create", "update", "delete", "update_actor", "delete_actor", "move"), actor_public_id: str, object_public_id: nullable(str), created_at: num, lease_until: num })),
 });
 const ackShape = sealed({ id: int, status: oneOf("pending", "handed_off", "rejected") });
 const quotePolicy = oneOf("public", "followers", "manual", "nobody");
-const objectShape = sealed({ public_id: str, actor_public_id: str, type: oneOf("Article"), name: str, summary: nullable(str), content: str, name_language: nullable(str), content_language: nullable(str), url: nullable(str), published_at: num, updated_at: num, likes: int, shares: int, rendition_of: nullable(str), template: nullable(oneOf("standard", "concise", "academic")), template_version: nullable(str), body_hash: nullable(str), source_key: nullable(str), source_id_version: nullable(int), plus_ones: int, plus_one_servers: int, plus_one_score: int });
+const objectShape = sealed({ public_id: str, actor_public_id: str, type: oneOf("Article"), name: str, summary: nullable(str), content: str, name_language: nullable(str), content_language: nullable(str), url: nullable(str), published_at: num, updated_at: num, likes: int, shares: int, rendition_of: nullable(str), template: nullable(oneOf("standard", "concise", "academic")), template_version: nullable(str), body_hash: nullable(str), source_key: nullable(str), source_id_version: nullable(int), plus_ones: int, plus_one_servers: int, plus_one_score: int, portable_did: nullable(str), portable_path: nullable(str) });
+const portableFoundShape = sealed({ kind: oneOf("actor", "note", "object"), public_id: str, actor_public_id: str });
 const objectCollectionShape = sealed({ document: jsonObject });
 const structuredObjectCollectionShape = sealed({ items: list(str), total: int, prev_cursor: nullable(str), next_cursor: nullable(str) });
 const actorFeaturedShape = sealed({ public_id: str, total: int, items: list(sealed({ kind: oneOf("object", "note"), id: str })) });
@@ -928,7 +947,7 @@ const noteShape = sealed({
   audience: nullable(str),
   mentions: list(sealed({ handle: nullable(str), iri: nullable(str) })),
   tags: list(sealed({ name: str, href: str })),
-  attachments: list(sealed({ kind: oneOf("image", "video", "audio"), url: str, media_type: str, name: nullable(str), width: nullable(int), height: nullable(int), blurhash: nullable(str), focal_point: nullable(focalPoint), poster_url: nullable(str), duration: nullable(num) })),
+  attachments: list(sealed({ kind: oneOf("image", "video", "audio"), url: str, media_type: str, name: nullable(str), width: nullable(int), height: nullable(int), blurhash: nullable(str), focal_point: nullable(focalPoint), poster_url: nullable(str), duration: nullable(num), digest_multibase: nullable(str), poster_digest_multibase: nullable(str) })),
   published_at: num,
   updated_at: num,
   edited_at: nullable(num),
@@ -939,6 +958,8 @@ const noteShape = sealed({
   shares: int,
   url: nullable(str),
   poll: nullable(pollShape),
+  portable_did: nullable(str),
+  portable_path: nullable(str),
 });
 const interactionTasksShape = sealed({
   tasks: list(sealed({
@@ -1035,6 +1056,32 @@ export class InternalApi {
     return parsed;
   }
 
+  // Streams immutable hashlink media bytes (or HEAD headers) for a canonical SHA-256 multibase digest, returning null on 404.
+  async hashlinkMedia(digest: string, method: "GET" | "HEAD" = "GET", range: string | null = null): Promise<Response | null> {
+    const target = `${INTERNAL_PREFIX}/hashlink/${encodeURIComponent(digest)}`;
+    const bytes = new Uint8Array(0);
+    const timestamp = String(Math.floor(this.#now()));
+    const headers = new Headers({ [TIMESTAMP_HEADER]: timestamp, [SIGNATURE_HEADER]: await signRequest(this.#key, method, target, timestamp, bytes) });
+    if (range !== null && range !== "") headers.set("range", range);
+    const response = await this.#transport(new Request(`${BASE_URL}${target}`, { method, headers }));
+    if (response.status === 404) {
+      await response.body?.cancel();
+      return null;
+    }
+    if (response.status === 200 || response.status === 206) return response;
+    const text = await response.text().catch(() => "");
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new InternalApiError(response.status, "invalid_json");
+    }
+    const code = typeof parsed === "object" && parsed !== null && typeof (parsed as { error?: unknown }).error === "string" ? (parsed as { error: string }).error : "error";
+    const error = new InternalApiError(response.status, code);
+    error.detail = parsed;
+    throw error;
+  }
+
   async config(): Promise<ServerConfig> {
     const value = await this.#call("GET", "/config");
     if (value === null) throw new InternalApiError(404, "not_found");
@@ -1061,6 +1108,21 @@ export class InternalApi {
   async actor(publicId: string): Promise<ActorRecord | null> {
     const result = await this.actorResult(publicId);
     return result?.state === "found" ? result.record : null;
+  }
+
+  // Resolves a portable DID and path (contract 1.36) to the owning actor, note, or object, or its gone timestamp (410), or null (404).
+  async portable(did: string, path: string): Promise<PortableResult> {
+    let value: unknown | null;
+    try {
+      value = await this.#call("GET", `/portable?${new URLSearchParams({ did, path })}`);
+    } catch (error) {
+      if (!(error instanceof InternalApiError) || error.status !== 410) throw error;
+      goneShape(error.detail, "gone");
+      return { state: "gone", gone_at: (error.detail as { gone_at: number }).gone_at };
+    }
+    if (value === null) return null;
+    portableFoundShape(value, "portable");
+    return { state: "found", ...(value as { kind: "actor" | "note" | "object"; public_id: string; actor_public_id: string }) };
   }
 
   async actorResult(publicId: string): Promise<ActorResult> {

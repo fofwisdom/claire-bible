@@ -3,14 +3,16 @@
 
 import assert from "node:assert/strict";
 import { generateCryptoKeyPair, getDocumentLoader, MemoryKvStore, signObject, signRequest, verifyRequest } from "@fedify/fedify";
-import { type Activity, Add, Announce, Block, Create, CryptographicKey, Delete, Endpoints, Flag, Follow, Multikey, Note, Person, PUBLIC_COLLECTION, Remove, Undo } from "@fedify/fedify/vocab";
+import { type Activity, Add, Announce, Block, Create, CryptographicKey, Delete, Endpoints, Flag, Follow, Like, Move, Multikey, Note, Person, PUBLIC_COLLECTION, Remove, Undo } from "@fedify/fedify/vocab";
 import { InternalApi } from "../src/internal_api.ts";
+import { didKeyMaterialFromPair } from "../src/portable.ts";
 import { Sidecar } from "../src/sidecar.ts";
 import { fakeClaire, fixture, KEY } from "./fixtures.ts";
 
 const ORIGIN = "https://claire.example.com";
 const ALICE = "116412345678901234";
-const ALICE_URL = `${ORIGIN}/ap/actors/${ALICE}`;
+const ALICE_DID = "did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV";
+const ALICE_URL = `${ORIGIN}/.well-known/apgateway/${ALICE_DID}/ap/actors/${ALICE}`;
 const AS2 = "application/activity+json";
 const ACCEPTED = { decision: "accepted", reply: "accept", reason: null };
 
@@ -98,7 +100,7 @@ Deno.test("a signed Follow gives an Accept that is signed with the key of the fo
     assert.equal(object.type, "Follow");
     assert.equal(object.id, "https://remote.example/activities/123");
     assert.equal(object.actor, "https://remote.example/users/bob");
-    assert.equal(object.object, ALICE_URL);
+    assert.equal(object.object, `${ORIGIN}/ap/actors/${ALICE}`);
 
     // The remote server verifies the delivery with the public key in the actor document of the sidecar.
     const remoteLoader = async (url: string) => {
@@ -200,7 +202,7 @@ Deno.test("Undo(Follow) and Delete of the actor go to Claire with the fields of 
   const { fake, post, deliveries, restore } = await setup();
   try {
     const bob = new URL("https://remote.example/users/bob");
-    const undo = new Undo({ id: new URL("https://remote.example/activities/124"), actor: bob, object: new Follow({ id: new URL("https://remote.example/activities/123"), actor: bob, object: new URL(ALICE_URL) }) });
+    const undo = new Undo({ id: new URL("https://remote.example/activities/124"), actor: bob, object: new Follow({ id: new URL("https://remote.example/activities/123"), actor: bob, object: new URL(`${ORIGIN}/ap/actors/${ALICE}`) }) });
     await post(`/ap/actors/${ALICE}/inbox`, undo);
     assert.deepEqual(fake.events[0], fixture("inbox_event_undo_follow").request.body);
 
@@ -471,6 +473,165 @@ Deno.test("inbound Flag and Block / Undo(Block) forward object_iris, report_cont
       { type: "Block", object_type: null, object_iri: ALICE_URL, object_iris: [], report_content: null },
       { type: "Undo", object_type: "Block", object_iri: ALICE_URL, object_iris: [], report_content: null },
     ]);
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("a signed portable Follow receives an Accept that references the Follow IRI cleanly without failing compound proofs", async () => {
+  const { fake, sidecar, deliveries, restore } = await setup();
+  try {
+    fake.decision = ACCEPTED;
+    const erinDid = await didKeyMaterialFromPair(remoteEdKeys.privateKey, remoteEdKeys.publicKey);
+    const erinOrigin = "https://other.example";
+    const erinActor = `${erinOrigin}/.well-known/apgateway/${erinDid.did}/ap/actors/erin`;
+    const followId = new URL(`${erinActor}#follows/99`);
+    const signedErin = await signObject(
+      new Person({
+        id: new URL(erinActor),
+        preferredUsername: "erin",
+        inbox: new URL(`${erinActor}/inbox`),
+        endpoints: new Endpoints({ sharedInbox: new URL(`${erinOrigin}/inbox`) }),
+        publicKey: new CryptographicKey({ id: new URL(`${erinActor}#main-key`), owner: new URL(erinActor), publicKey: remoteKeys.publicKey }),
+        assertionMethod: new Multikey({ id: erinDid.verificationMethod, controller: new URL(erinActor), publicKey: erinDid.publicKey }),
+      }),
+      erinDid.privateKey,
+      erinDid.verificationMethod,
+    );
+    const erinJson = await signedErin.toJsonLd();
+    const setupFetch = globalThis.fetch;
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (request.method === "GET" && request.url.startsWith(erinActor)) return new Response(JSON.stringify(erinJson), { headers: { "content-type": AS2 } });
+      return await setupFetch(request);
+    };
+    const signedFollow = await signObject(new Follow({ id: followId, actor: new URL(erinActor), object: new URL(ALICE_URL) }), erinDid.privateKey, erinDid.verificationMethod);
+    const followReq = await signRequest(new Request(`${ORIGIN}/ap/actors/${ALICE}/inbox`, { method: "POST", headers: { "content-type": AS2 }, body: JSON.stringify(await signedFollow.toJsonLd()) }), remoteKeys.privateKey, new URL(`${erinActor}#main-key`));
+    const res = await sidecar.handle(followReq);
+    assert.ok(res.status === 202 || res.status === 200, `status ${res.status}: ${await res.text()}`);
+    assert.equal(fake.events.length, 1);
+    assert.equal(deliveries.length, 1);
+    assert.equal(deliveries[0].body.type, "Accept");
+    assert.equal(deliveries[0].body.object, followId.href);
+    assert.ok("proof" in deliveries[0].body);
+
+    const receiverFake = fakeClaire();
+    receiverFake.config.canonical_origin = erinOrigin;
+    receiverFake.decision = ACCEPTED;
+    const receiverSidecar = new Sidecar({ api: new InternalApi({ key: KEY, transport: receiverFake.transport, now: () => receiverFake.now }), kv: new MemoryKvStore(), now: () => receiverFake.now });
+    const aliceActorJson = await (await sidecar.handle(new Request(ALICE_URL, { headers: { accept: AS2 } }))).json();
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (request.method === "GET" && request.url.startsWith(ALICE_URL.split("#")[0])) return new Response(JSON.stringify(aliceActorJson), { headers: { "content-type": AS2 } });
+      return await setupFetch(request);
+    };
+    const acceptDeliveryReq = new Request(`${erinOrigin}/ap/inbox`, { method: "POST", headers: deliveries[0].request.headers, body: JSON.stringify(deliveries[0].body) });
+    const acceptRes = await receiverSidecar.handle(acceptDeliveryReq);
+    assert.equal(acceptRes.status, 202, `expected 202 on receiver inbox, got ${acceptRes.status}: ${await acceptRes.text()}`);
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("inbound portable Undo(Like) with fragment ID preserves object_type Like and object_iri without actor resolution conflict", async () => {
+  const { fake, sidecar, restore } = await setup();
+  try {
+    fake.decision = { decision: "accepted", reply: null, reason: null };
+    const erinDid = await didKeyMaterialFromPair(remoteEdKeys.privateKey, remoteEdKeys.publicKey);
+    const erinOrigin = "https://other.example";
+    const erinActor = `${erinOrigin}/.well-known/apgateway/${erinDid.did}/ap/actors/erin`;
+    const localNote = `${ORIGIN}/.well-known/apgateway/${ALICE_DID}/ap/objects/816412345678901234`;
+    const signedErin = await signObject(
+      new Person({
+        id: new URL(erinActor),
+        preferredUsername: "erin",
+        inbox: new URL(`${erinActor}/inbox`),
+        endpoints: new Endpoints({ sharedInbox: new URL(`${erinOrigin}/inbox`) }),
+        publicKey: new CryptographicKey({ id: new URL(`${erinActor}#main-key`), owner: new URL(erinActor), publicKey: remoteKeys.publicKey }),
+        assertionMethod: new Multikey({ id: erinDid.verificationMethod, controller: new URL(erinActor), publicKey: erinDid.publicKey }),
+      }),
+      erinDid.privateKey,
+      erinDid.verificationMethod,
+    );
+    const erinJson = await signedErin.toJsonLd();
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input, init);
+      if (req.method === "GET" && req.url.startsWith(erinActor)) return new Response(JSON.stringify(erinJson), { headers: { "content-type": AS2 } });
+      return await realFetch(req);
+    };
+    const like = await signObject(new Like({ id: new URL(`${erinActor}#likes/11`), actor: new URL(erinActor), object: new URL(localNote) }), erinDid.privateKey, erinDid.verificationMethod);
+    const undo = await signObject(new Undo({ id: new URL(`${erinActor}#likes/11/undo`), actor: new URL(erinActor), object: like }), erinDid.privateKey, erinDid.verificationMethod);
+    const req = await signRequest(new Request(`${ORIGIN}/ap/actors/${ALICE}/inbox`, { method: "POST", headers: { "content-type": AS2 }, body: JSON.stringify(await undo.toJsonLd()) }), remoteKeys.privateKey, new URL(`${erinActor}#main-key`));
+    const res = await sidecar.handle(req);
+    assert.equal(res.status, 202, await res.text());
+    assert.equal(fake.events.length, 1);
+    assert.equal(fake.events[0].type, "Undo");
+    assert.equal(fake.events[0].object_type, "Like");
+    assert.equal(fake.events[0].object_iri, localNote);
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("inbound Move verifies target actor alsoKnownAs and rejects missing alias, mismatched object, self-move, or blocked target", async () => {
+  const { fake, sidecar, restore } = setup();
+  try {
+    fake.decision = { decision: "accepted", reply: null, reason: null };
+    const oldDid = await didKeyMaterialFromPair(remoteEdKeys.privateKey, remoteEdKeys.publicKey);
+    const oldActor = `https://remote.example/.well-known/apgateway/${oldDid.did}/ap/actors/old-erin`;
+    const newActorKeys = await generateCryptoKeyPair("Ed25519");
+    const newDid = await didKeyMaterialFromPair(newActorKeys.privateKey, newActorKeys.publicKey);
+    const newActor = `https://other.example/.well-known/apgateway/${newDid.did}/ap/actors/new-erin`;
+    const noAliasTarget = "https://other.example/users/no-alias";
+
+    const buildRemotePerson = async (id: string, keyPair: CryptoKeyPair, didMat: Awaited<ReturnType<typeof didKeyMaterialFromPair>> | null, aliases: string[] = []) => {
+      const person = new Person({
+        id: new URL(id),
+        preferredUsername: "erin",
+        inbox: new URL(`${id}/inbox`),
+        publicKey: new CryptographicKey({ id: new URL(`${id}#main-key`), owner: new URL(id), publicKey: remoteKeys.publicKey }),
+        assertionMethods: didMat ? [new Multikey({ id: didMat.verificationMethod, controller: new URL(didMat.did), publicKey: keyPair.publicKey })] : [],
+        aliases: aliases.map((a) => new URL(a)),
+      });
+      const signed = didMat ? await signObject(person, didMat.privateKey, didMat.verificationMethod) : person;
+      return await signed.toJsonLd();
+    };
+
+    const oldJson = await buildRemotePerson(oldActor, remoteEdKeys, oldDid);
+    const newJson = await buildRemotePerson(newActor, newActorKeys, newDid, [oldActor]);
+    const noAliasJson = await buildRemotePerson(noAliasTarget, newActorKeys, null, []);
+
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input, init);
+      if (req.method === "GET" && req.url.startsWith(oldActor)) return new Response(JSON.stringify(oldJson), { headers: { "content-type": AS2 } });
+      if (req.method === "GET" && req.url.startsWith(newActor)) return new Response(JSON.stringify(newJson), { headers: { "content-type": AS2 } });
+      if (req.method === "GET" && req.url.startsWith(noAliasTarget)) return new Response(JSON.stringify(noAliasJson), { headers: { "content-type": AS2 } });
+      return await realFetch(req);
+    };
+
+    const sendMove = async (idSuffix: string, objectUrl: string, targetUrl: string) => {
+      const move = await signObject(new Move({ id: new URL(`${oldActor}#moves/${idSuffix}`), actor: new URL(oldActor), object: new URL(objectUrl), target: new URL(targetUrl) }), oldDid.privateKey, oldDid.verificationMethod);
+      const req = await signRequest(new Request(`${ORIGIN}/ap/actors/${ALICE}/inbox`, { method: "POST", headers: { "content-type": AS2 }, body: JSON.stringify(await move.toJsonLd()) }), remoteKeys.privateKey, new URL(`${oldActor}#main-key`));
+      const res = await sidecar.handle(req);
+      assert.equal(res.status, 202, await res.text());
+    };
+
+    // Valid portable Move whose target alsoKnownAs includes oldActor forwards object_iri=oldActor and target_iri=newActor.
+    await sendMove("ok", oldActor, newActor);
+    assert.equal(fake.events.length, 1);
+    assert.equal(fake.events[0].type, "Move");
+    assert.equal(fake.events[0].object_type, null);
+    assert.equal(fake.events[0].object_iri, oldActor);
+    assert.equal(fake.events[0].target_iri, newActor);
+
+    // Missing alsoKnownAs, mismatched object, self-move, and blocked target domain are dropped without inbox events.
+    await sendMove("no-alias", oldActor, noAliasTarget);
+    await sendMove("mismatch", "https://remote.example/users/someone-else", newActor);
+    await sendMove("self", oldActor, oldActor);
+    await sendMove("blocked", oldActor, "https://blocked.example/users/new-erin");
+    assert.equal(fake.events.length, 1);
   } finally {
     restore();
   }

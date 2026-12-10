@@ -13,12 +13,14 @@ import { fakeClaire, fixture, KEY } from "./fixtures.ts";
 
 const ORIGIN = "https://claire.example.com";
 const ALICE = "116412345678901234";
-const ALICE_URL = `${ORIGIN}/ap/actors/${ALICE}`;
+const ALICE_DID = "did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV";
+const ALICE_URL = `${ORIGIN}/.well-known/apgateway/${ALICE_DID}/ap/actors/${ALICE}`;
 const QUOTED = "816412345678901240";
-const QUOTED_URL = `${ORIGIN}/ap/objects/${QUOTED}`;
+const QUOTED_URL = `${ORIGIN}/.well-known/apgateway/${ALICE_DID}/ap/objects/${QUOTED}`;
 const QUOTING = "816412345678901242";
-const QUOTING_URL = `${ORIGIN}/ap/objects/${QUOTING}`;
+const QUOTING_URL = `${ORIGIN}/.well-known/apgateway/${ALICE_DID}/ap/objects/${QUOTING}`;
 const CLOSED_URL = `${ORIGIN}/ap/objects/816412345678901243`;
+const AUTH_URL = (id: string) => `${ORIGIN}/.well-known/apgateway/${ALICE_DID}/ap/quote-authorizations/${id}`;
 const BOB = "https://remote.example/users/bob";
 const CAROL = "https://remote.example/users/carol";
 const PARENT = `${CAROL}/notes/1`;
@@ -83,7 +85,7 @@ function setup() {
 }
 
 function carolAuthorization(changes: Record<string, unknown> = {}): QuoteAuthorization {
-  return new QuoteAuthorization({ id: new URL(AUTHORIZATION), attribution: new URL(CAROL), interactingObject: new URL(QUOTING_URL), interactionTarget: new URL(PARENT), ...changes });
+  return new QuoteAuthorization({ id: new URL(AUTHORIZATION), attribution: new URL(CAROL), interactingObject: new URL(`${ORIGIN}/ap/objects/${QUOTING}`), interactionTarget: new URL(PARENT), ...changes });
 }
 
 Deno.test("a quote_request task sends QuoteRequest to the author and then Create with the quote; the answer tasks become Accept with a QuoteAuthorization and Delete", async () => {
@@ -117,12 +119,15 @@ Deno.test("a quote_request task sends QuoteRequest to the author and then Create
     assert.equal(accept.url, "https://remote.example/inbox");
     assert.deepEqual([accept.body.id, accept.body.actor, accept.body.to], [`${ALICE_URL}#quote-accepts/1`, ALICE_URL, BOB]);
     const answered = accept.body.object as Record<string, unknown>;
-    assert.deepEqual([answered.id, answered.type, answered.actor, answered.object, answered.instrument], [`${BOB}#quote-requests/9`, "QuoteRequest", BOB, QUOTED_URL, "https://remote.example/notes/9"]);
-    assert.deepEqual(accept.body.result, { id: `${ORIGIN}/ap/quote-authorizations/1`, type: "QuoteAuthorization", attributedTo: ALICE_URL, interactingObject: "https://remote.example/notes/9", interactionTarget: QUOTED_URL });
+    assert.deepEqual([answered.id, answered.type, answered.actor, answered.object, answered.instrument], [`${BOB}#quote-requests/9`, "QuoteRequest", BOB, `${ORIGIN}/ap/objects/${QUOTED}`, "https://remote.example/notes/9"]);
+    const acceptResult = { ...(accept.body.result as Record<string, unknown>) };
+    delete acceptResult["@context"];
+    delete acceptResult.proof;
+    assert.deepEqual(acceptResult, { id: AUTH_URL("1"), type: "QuoteAuthorization", attributedTo: ALICE_URL, interactingObject: "https://remote.example/notes/9", interactionTarget: `${ORIGIN}/ap/objects/${QUOTED}` });
 
     // The revoke: Delete of the authorization.
     const revoke = of("Delete")[0];
-    assert.deepEqual([revoke.body.id, revoke.body.actor, revoke.body.object, revoke.body.to], [`${ALICE_URL}#quote-revokes/2`, ALICE_URL, `${ORIGIN}/ap/quote-authorizations/2`, BOB]);
+    assert.deepEqual([revoke.body.id, revoke.body.actor, revoke.body.object, revoke.body.to], [`${ALICE_URL}#quote-revokes/2`, ALICE_URL, AUTH_URL("2"), BOB]);
   } finally {
     restore();
   }
@@ -158,8 +163,8 @@ Deno.test("a request for a `nobody` object goes to Claire as the event of the fi
 Deno.test("a QuoteRequest to the inbox of an actor has the recipient, and a QuoteRequest for an object of another server stays an inbox event", async () => {
   const { fake, post, restore } = setup();
   try {
-    const body = fixture("quote_event_request").request.body as { event_id: string; instrument_iri: string };
-    assert.equal(await post(`/ap/actors/${ALICE}/inbox`, new QuoteRequest({ id: new URL(body.event_id), actor: new URL(BOB), object: new URL(QUOTED_URL), instrument: new URL(body.instrument_iri) })), 202);
+    const body = fixture("quote_event_request").request.body as { event_id: string; object_iri: string; instrument_iri: string };
+    assert.equal(await post(`/ap/actors/${ALICE}/inbox`, new QuoteRequest({ id: new URL(body.event_id), actor: new URL(BOB), object: new URL(body.object_iri), instrument: new URL(body.instrument_iri) })), 202);
     assert.deepEqual([...fake.quoteEvents], [body]);
     fake.decision = { decision: "ignored", reply: null, reason: "unsupported_type" };
     await post("/ap/inbox", new QuoteRequest({ id: new URL(`${BOB}#quote-requests/12`), actor: new URL(BOB), object: new URL(PARENT), instrument: new URL("https://remote.example/notes/12") }));
@@ -229,11 +234,14 @@ Deno.test("an authorization that is not available now gives no success answer: t
 Deno.test("the path of an authorization gives the QuoteAuthorization without the quoting object, and a revoked authorization gives 410", async () => {
   const { get, restore } = setup();
   try {
-    const response = await get(`${ORIGIN}/ap/quote-authorizations/1`);
+    const authId = `${ORIGIN}/ap/quote-authorizations/1`;
+    const response = await get(authId);
     assert.equal(response.status, 200);
     const document = await response.json();
+    assert.ok("proof" in document);
     delete document["@context"];
-    assert.deepEqual(document, { id: `${ORIGIN}/ap/quote-authorizations/1`, type: "QuoteAuthorization", attributedTo: ALICE_URL, interactingObject: "https://remote.example/notes/9", interactionTarget: QUOTED_URL });
+    delete document.proof;
+    assert.deepEqual(document, { id: AUTH_URL("1"), type: "QuoteAuthorization", attributedTo: ALICE_URL, interactingObject: "https://remote.example/notes/9", interactionTarget: QUOTED_URL });
 
     // Completion criterion: a revoked authorization gives 410.
     const gone = await get(`${ORIGIN}/ap/quote-authorizations/2`);
@@ -372,4 +380,17 @@ Deno.test("verifyQuoteAuthorization and normalObject verify remote QuoteAuthoriz
   const goneAuthId = "https://quoted.example/quote-authorizations/gone";
   const failLoader = () => Promise.reject(new Error("410 Gone"));
   assert.equal(await verifyQuoteAuthorization(baseNote({ quoteAuthorization: new URL(goneAuthId) }), quoteTarget, { documentLoader: failLoader }), false);
+
+  // 9. Portable FEP-ef61 Compatible Identifier QuoteAuthorization succeeds across gateways for the same DID and rejects mismatched DIDs.
+  const quotedDid = "did:key:z6MkwEEwhPxygPNQk8TcFmMDo7yPSKWy5roL7FUScXNozXok";
+  const evilDid = "did:key:z6Mkj8f6tTqtMCy7tLhQerfNGCZv1jRSWHcuEpLm2crtBeYP";
+  const portableTarget = `https://gw1.example/.well-known/apgateway/${quotedDid}/ap/objects/42`;
+  const portableAuthor = `https://gw1.example/.well-known/apgateway/${quotedDid}/ap/actors/7`;
+  const crossGatewayAuthId = `https://gw2.example/.well-known/apgateway/${quotedDid}/ap/quote-authorizations/5`;
+  documents.set(crossGatewayAuthId, await new QuoteAuthorization({ id: new URL(crossGatewayAuthId), attribution: new URL(portableAuthor), interactingObject: new URL(quotingNoteId), interactionTarget: new URL(portableTarget) }).toJsonLd());
+  assert.equal(await verifyQuoteAuthorization(baseNote({ quoteAuthorization: new URL(crossGatewayAuthId) }), portableTarget, { documentLoader }), true);
+
+  const mismatchedDidAuthId = `https://gw2.example/.well-known/apgateway/${evilDid}/ap/quote-authorizations/6`;
+  documents.set(mismatchedDidAuthId, await new QuoteAuthorization({ id: new URL(mismatchedDidAuthId), attribution: new URL(`https://gw2.example/.well-known/apgateway/${evilDid}/ap/actors/9`), interactingObject: new URL(quotingNoteId), interactionTarget: new URL(portableTarget) }).toJsonLd());
+  assert.equal(await verifyQuoteAuthorization(baseNote({ quoteAuthorization: new URL(mismatchedDidAuthId) }), portableTarget, { documentLoader }), false);
 });

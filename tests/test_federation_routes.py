@@ -253,9 +253,12 @@ def _store_fixture_keys(internal: _Internal, account_id: int, name: str) -> None
 # --- Each endpoint agrees with its fixture (module interface) ---
 
 
-@pytest.mark.parametrize("name", ["config", "actor_by_username", "actor_by_username_not_found", "actor", "actor_not_found", "actor_keys_not_found", "heartbeat_version_mismatch", *FP2_FIXTURES, *FP3_FIXTURES, *FP4_FIXTURES])
+@pytest.mark.parametrize("name", ["config", "actor_by_username", "actor_by_username_not_found", "actor", "actor_not_found", "actor_keys_not_found", "portable", "heartbeat_version_mismatch", *FP2_FIXTURES, *FP3_FIXTURES, *FP4_FIXTURES])
 def test_endpoint_agrees_with_fixture(internal, name):
-    assert federation_routes.CONTRACT_VERSION == "1.35"
+    assert federation_routes.CONTRACT_VERSION == "1.38"
+    if name in ("actor", "actor_by_username", "object", "portable"):
+        _store_fixture_keys(internal, internal.alice, "actor_keys")
+        internal.get(f"/actors/{ALICE_PUBLIC_ID}")
     internal.assert_fixture(name)
 
 
@@ -329,14 +332,14 @@ def test_actor_featured_and_tags_agree_with_fixtures(internal):
 
 
 def test_fixture_files_all_have_a_test(internal):
-    covered = {"config", "heartbeat", "heartbeat_version_mismatch", "actor_by_username", "actor_by_username_not_found", "actor", "actor_not_found", "actor_featured", "actor_featured_tags", "actor_keys", "actor_keys_not_found", "server_actor_keys", *FP2_FIXTURES, *FP3_FIXTURES, *FP4_FIXTURES, *FP46_FIXTURES, *FP49_FIXTURES, *FP49Q_FIXTURES, *E6_FIXTURES, *E4B_FIXTURES, *E5A_FIXTURES, *E9A_FIXTURES, *E7A_FIXTURES, *E10A_FIXTURES, *FS_FIXTURES}
+    covered = {"config", "heartbeat", "heartbeat_version_mismatch", "actor_by_username", "actor_by_username_not_found", "actor", "actor_not_found", "actor_featured", "actor_featured_tags", "actor_keys", "actor_keys_not_found", "server_actor_keys", "portable", *FP2_FIXTURES, *FP3_FIXTURES, *FP4_FIXTURES, *FP46_FIXTURES, *FP49_FIXTURES, *FP49Q_FIXTURES, *E6_FIXTURES, *E4B_FIXTURES, *E5A_FIXTURES, *E9A_FIXTURES, *E7A_FIXTURES, *E10A_FIXTURES, *FS_FIXTURES}
     assert {p.stem for p in FIXTURES.glob("*.json")} == covered
     for path in FIXTURES.glob("*.json"):
         assert set(json.loads(path.read_text())) == {"request", "status", "response"}
 
 
 def test_response_models_are_sealed():
-    models = {"config": federation_routes.ConfigResponse, "actor": federation_routes.ActorRecord, "actor_featured": federation_routes.ActorFeaturedResponse, "actor_featured_tags": federation_routes.ActorFeaturedTagsResponse, "heartbeat": federation_routes.HeartbeatResponse, "actor_keys": federation_routes.ActorKeysResponse, "followers": federation_routes.FollowersResponse, "server_rules": federation_routes.ServerRulesResponse, "server_contacts": federation_routes.ServerContactsResponse, "delivery_results": federation_routes.DeliveryResultsResponse, "delivery_gone": federation_routes.DeliveryGoneResponse, "inbox_event_follow": federation_routes.InboxEventResponse, "outbox_tasks": federation_routes.OutboxTasksResponse, "outbox_task_ack": federation_routes.OutboxAckResponse, "object": federation_routes.ObjectRecord, "actor_outbox": federation_routes.ActorOutboxResponse, "timeline_event_create": federation_routes.TimelineEventResponse, "timeline_interest": federation_routes.TimelineInterestResponse}
+    models = {"config": federation_routes.ConfigResponse, "actor": federation_routes.ActorRecord, "actor_featured": federation_routes.ActorFeaturedResponse, "actor_featured_tags": federation_routes.ActorFeaturedTagsResponse, "heartbeat": federation_routes.HeartbeatResponse, "actor_keys": federation_routes.ActorKeysResponse, "portable": federation_routes.PortableResolveResponse, "followers": federation_routes.FollowersResponse, "server_rules": federation_routes.ServerRulesResponse, "server_contacts": federation_routes.ServerContactsResponse, "delivery_results": federation_routes.DeliveryResultsResponse, "delivery_gone": federation_routes.DeliveryGoneResponse, "inbox_event_follow": federation_routes.InboxEventResponse, "outbox_tasks": federation_routes.OutboxTasksResponse, "outbox_task_ack": federation_routes.OutboxAckResponse, "object": federation_routes.ObjectRecord, "actor_outbox": federation_routes.ActorOutboxResponse, "timeline_event_create": federation_routes.TimelineEventResponse, "timeline_interest": federation_routes.TimelineInterestResponse}
     for name, model in models.items():
         body = fixture(name)["response"]
         model.model_validate(body)
@@ -454,18 +457,19 @@ def test_username_lookup_ignores_case_and_server_is_not_an_actor_record(internal
 def test_keys_are_generated_one_time_and_decrypt_for_the_actor_only(internal):
     first = internal.get(f"/actors/{ALICE_PUBLIC_ID}/keys")
     assert first.status_code == 200
-    assert [k["alg"] for k in first.json()["keys"]] == ["rsa2048", "ed25519"]
+    assert [k["alg"] for k in first.json()["keys"]] == ["rsa2048", "ed25519", "portable_ed25519"]
     assert internal.get(f"/actors/{ALICE_PUBLIC_ID}/keys").json() == first.json()
 
     server = internal.get("/actors/server/keys").json()
     assert server["public_id"] == "server"
+    assert [k["alg"] for k in server["keys"]] == ["rsa2048", "ed25519"]
     assert server["keys"] != first.json()["keys"]
     auth = auth_db.connect_auth_db(auth_db.auth_db_path(internal.settings.data_dir))
     try:
         owners = [tuple(r) for r in auth.execute("SELECT account_id, alg FROM actor_keys ORDER BY account_id, alg")]
     finally:
         auth.close()
-    assert owners == [(0, "ed25519"), (0, "rsa2048"), (internal.alice, "ed25519"), (internal.alice, "rsa2048")]
+    assert owners == [(0, "ed25519"), (0, "rsa2048"), (internal.alice, "ed25519"), (internal.alice, "portable_ed25519"), (internal.alice, "rsa2048")]
 
 
 # --- No auth.db identity field in a response (design Section 8.2 item 1) ---
@@ -480,7 +484,7 @@ def test_no_identity_field_in_any_response(internal):
     for canary in (CANARY_ISS, CANARY_SUB, CANARY_PROVIDER, "idp-canary"):
         assert canary not in blob
     record = internal.get(f"/actors/{ALICE_PUBLIC_ID}").json()
-    assert set(record) == {"public_id", "username", "display_name", "activated_at", "updated_at", "profile_url", "discoverable", "summary", "icon", "image", "fields", "indexable"}
+    assert set(record) == {"public_id", "username", "display_name", "activated_at", "updated_at", "profile_url", "discoverable", "summary", "icon", "image", "fields", "indexable", "portable_did", "portable_actor_path", "gateways", "aliases", "moved_to"}
     # The internal account ID and the server role are not in the record.
     assert internal.alice not in record.values() and "member" not in record.values()
 
@@ -837,7 +841,7 @@ def test_a_flag_of_a_domain_that_rejects_reports_is_rejected(internal):
     sub = {"iri": "https://sub.noreports.example/users/m", "inbox": "https://sub.noreports.example/inbox", "shared_inbox": None}
     assert _post_event(internal, {**flag, "actor": sub}).json() == {"decision": "rejected", "reply": None, "reason": "reports_rejected"}
     # Another type of the same domain stays ignored; a Flag of another domain is accepted into the report queue.
-    assert _post_event(internal, {**flag, "type": "Move"}).json()["reason"] == "unsupported_type"
+    assert _post_event(internal, {**flag, "type": "Offer"}).json()["reason"] == "unsupported_type"
     assert _post_event(internal, {**flag, "actor": {"iri": BOB_IRI, "inbox": f"{BOB_IRI}/inbox", "shared_inbox": None}}).json() == {"decision": "accepted", "reply": None, "reason": None}
     # A rule with ``suspend`` refuses the Flag as each other activity.
     _db(internal, lambda conn: federation_store.set_moderation_rule(conn, "noreports.example", severity="suspend", reject_media=False, reject_reports=True, obfuscate=False, note="", public_comment="", by=1, now=float(NOW)))
@@ -1012,7 +1016,7 @@ def test_account_with_a_private_profile_is_an_actor_with_discoverable_false(inte
     assert by_name.json() == {**by_name.json(), "public_id": public_id, "username": "private_bob", "profile_url": "https://claire.example.com/@private_bob/", "discoverable": False}
     assert internal.get(f"/actors/{public_id}").json() == by_name.json()
     keys = internal.get(f"/actors/{public_id}/keys")
-    assert keys.status_code == 200 and sorted(key["alg"] for key in keys.json()["keys"]) == ["ed25519", "rsa2048"]
+    assert keys.status_code == 200 and sorted(key["alg"] for key in keys.json()["keys"]) == ["ed25519", "portable_ed25519", "rsa2048"]
     assert internal.get(f"/actors/{public_id}/followers").json()["total"] == 0
     assert internal.get(f"/actors/{public_id}/following").status_code == 200
     # A remote actor can follow the account.
@@ -1055,7 +1059,7 @@ def test_object_content_is_sanitized_and_a_document_without_compiled_html_is_ren
     assert (second["name"], second["url"]) == ("Second", None)
     # RD21: the object has the summary (here the title, because the document has no extraction) and the share link, never the body. The second document has no share, so it has no link.
     assert second["content"] == "<p>Second</p>" and "body" not in second["content"]
-    assert set(second) == {"public_id", "actor_public_id", "type", "name", "summary", "content", "name_language", "content_language", "url", "published_at", "updated_at", "likes", "shares", "rendition_of", "template", "template_version", "body_hash", "source_key", "source_id_version", "plus_ones", "plus_one_servers", "plus_one_score"}
+    assert set(second) == {"public_id", "actor_public_id", "type", "name", "summary", "content", "name_language", "content_language", "url", "published_at", "updated_at", "likes", "shares", "rendition_of", "template", "template_version", "body_hash", "source_key", "source_id_version", "plus_ones", "plus_one_servers", "plus_one_score", "portable_did", "portable_path"}
 
 
 def test_object_name_is_the_title_of_the_rendition_body_and_summary_is_the_escaped_abstract(internal):

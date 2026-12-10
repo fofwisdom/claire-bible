@@ -23,6 +23,7 @@ from .console_ui import (
     console_field,
     console_host,
     console_kv,
+    console_notice,
     console_result,
     console_table,
     console_tabs,
@@ -156,7 +157,148 @@ def settings_federation_body(ctx: AccountsContext, *, account: accounts_store.Ac
         aria_label=t("console.federation.blocks.title"),
         attrs={"data-federation-blocks": True},
     )
-    return status_card + followers_card + blocks_card, {"federation_status": status}
+    portable_kv = console_kv(
+        [
+            {
+                "label": t("console.federation.portable.did_label"),
+                "value_html": (
+                    '<span class="console-portable-kv-val">'
+                    '<code data-portable-field="portable_did">-</code>'
+                    f'<button type="button" class="pref-btn" data-portable-copy="portable_did" hidden>{escape(t("console.federation.portable.copy"))}</button>'
+                    "</span>"
+                ),
+            },
+            {
+                "label": t("console.federation.portable.compatible_id_label"),
+                "value_html": (
+                    '<span class="console-portable-kv-val">'
+                    '<code data-portable-field="compatible_id">-</code>'
+                    f'<button type="button" class="pref-btn" data-portable-copy="compatible_id" hidden>{escape(t("console.federation.portable.copy"))}</button>'
+                    "</span>"
+                ),
+            },
+            {"label": t("console.federation.portable.actor_path_label"), "value": "-", "attrs": {"data-portable-field": "actor_path"}},
+            {"label": t("console.federation.portable.moved_to_label"), "value": "-", "attrs": {"data-portable-field": "moved_to"}},
+        ]
+    )
+    meta_section = (
+        '<form class="console-portable-section" data-portable-meta-form>'
+        f"<h3>{escape(t('console.federation.portable.meta_title'))}</h3>"
+        + console_field(
+            t("console.federation.portable.gateways_label"),
+            '<textarea id="pref-portable-gateways" name="gateways" class="pref-input" rows="2" autocomplete="off" spellcheck="false" placeholder="https://backup.example"></textarea>',
+            for_id="pref-portable-gateways",
+            hint_html=escape(t("console.federation.portable.gateways_hint")),
+        )
+        + console_field(
+            t("console.federation.portable.aliases_label"),
+            '<textarea id="pref-portable-aliases" name="aliases" class="pref-input" rows="2" autocomplete="off" spellcheck="false" placeholder="https://old.example/users/alice"></textarea>',
+            for_id="pref-portable-aliases",
+            hint_html=escape(t("console.federation.portable.aliases_hint")),
+        )
+        + console_actions(f'<button type="submit" class="pref-btn pref-btn-accent" data-portable-meta-save>{escape(t("console.federation.portable.meta_save"))}</button>')
+        + "</form>"
+    )
+    export_section = (
+        '<form class="console-portable-section" data-portable-export-form>'
+        f"<h3>{escape(t('console.federation.portable.export_title'))}</h3>"
+        f'<p class="hint">{escape(t("console.federation.portable.export_hint"))}</p>'
+        + console_field(
+            t("console.federation.portable.export_passphrase_label"),
+            '<input id="pref-portable-export-pass" name="passphrase" type="password" class="pref-input" minlength="12" autocomplete="new-password" required/>',
+            for_id="pref-portable-export-pass",
+        )
+        + console_actions(f'<button type="submit" class="pref-btn pref-btn-accent" data-portable-export-btn>{escape(t("console.federation.portable.export_btn"))}</button>')
+        + "</form>"
+    )
+    import_section = (
+        '<form class="console-portable-section" data-portable-import-form>'
+        f"<h3>{escape(t('console.federation.portable.import_title'))}</h3>"
+        f'<p class="hint">{escape(t("console.federation.portable.import_hint"))}</p>'
+        + console_field(
+            t("console.federation.portable.import_mode_label"),
+            '<select id="pref-portable-import-mode" name="mode" class="pref-input" data-portable-import-mode>'
+            f'<option value="bundle">{escape(t("console.federation.portable.import_mode_bundle"))}</option>'
+            f'<option value="raw">{escape(t("console.federation.portable.import_mode_raw"))}</option>'
+            "</select>",
+            for_id="pref-portable-import-mode",
+        )
+        + '<div class="console-portable-group" data-portable-import-group="bundle">'
+        + console_field(
+            t("console.federation.portable.import_file_label"),
+            '<input id="pref-portable-import-file" name="bundle_file" type="file" class="pref-input" accept="application/json,.json" data-portable-import-file/>',
+            for_id="pref-portable-import-file",
+        )
+        + console_field(
+            t("console.federation.portable.import_bundle_label"),
+            '<textarea id="pref-portable-import-bundle" name="bundle_json" class="pref-input" rows="3" autocomplete="off" spellcheck="false" data-portable-import-bundle placeholder=\'{"format":"claire-portable-v1",...}\'></textarea>',
+            for_id="pref-portable-import-bundle",
+        )
+        + console_field(
+            t("console.federation.portable.import_passphrase_label"),
+            '<input id="pref-portable-import-pass" name="passphrase" type="password" class="pref-input" autocomplete="current-password" data-portable-import-pass/>',
+            for_id="pref-portable-import-pass",
+        )
+        + "</div>"
+        + '<div class="console-portable-group" data-portable-import-group="raw" hidden>'
+        + console_field(
+            t("console.federation.portable.raw_did_label"),
+            '<input id="pref-portable-raw-did" name="portable_did" type="text" class="pref-input" autocomplete="off" spellcheck="false" placeholder="did:key:z6Mk..."/>',
+            for_id="pref-portable-raw-did",
+        )
+        + console_field(
+            t("console.federation.portable.raw_key_label"),
+            '<textarea id="pref-portable-raw-key" name="private_key" class="pref-input" rows="2" autocomplete="off" spellcheck="false" placeholder=\'{"kty":"OKP","crv":"Ed25519",...}\'></textarea>',
+            for_id="pref-portable-raw-key",
+        )
+        + console_field(
+            t("console.federation.portable.raw_path_label"),
+            '<input id="pref-portable-raw-path" name="actor_path" type="text" class="pref-input" autocomplete="off" spellcheck="false" placeholder="/users/alice"/>',
+            for_id="pref-portable-raw-path",
+        )
+        + console_field(
+            t("console.federation.portable.raw_gateways_label"),
+            '<input id="pref-portable-raw-gateways" name="previous_gateways" type="text" class="pref-input" autocomplete="off" spellcheck="false" placeholder="https://old-gateway.example"/>',
+            for_id="pref-portable-raw-gateways",
+        )
+        + console_field(
+            t("console.federation.portable.raw_prev_actor_label"),
+            '<input id="pref-portable-raw-prev-actor" name="previous_actor_iri" type="url" class="pref-input" autocomplete="off" spellcheck="false" placeholder="https://old.example/users/alice"/>',
+            for_id="pref-portable-raw-prev-actor",
+        )
+        + "</div>"
+        + console_actions(f'<button type="submit" class="pref-btn pref-btn-accent" data-portable-import-btn>{escape(t("console.federation.portable.import_btn"))}</button>')
+        + "</form>"
+    )
+    move_section = (
+        '<form class="console-portable-section" data-portable-move-form>'
+        f"<h3>{escape(t('console.federation.portable.move_title'))}</h3>"
+        + console_notice(escape(t("console.federation.portable.move_warning")), tone="warn")
+        + console_field(
+            t("console.federation.portable.move_target_label"),
+            '<input id="pref-portable-move-target" name="target_actor_iri" type="url" class="pref-input" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="https://new-server.example/ap/actors/42" required/>',
+            for_id="pref-portable-move-target",
+        )
+        + console_actions(
+            f'<button type="button" class="pref-btn pref-btn-danger" data-portable-move-arm>{escape(t("console.federation.portable.move_btn"))}</button>'
+            + '<span class="console-actions" data-portable-move-confirm-wrap hidden>'
+            + f'<button type="submit" class="pref-btn pref-btn-danger" data-portable-move-submit>{escape(t("console.federation.portable.move_confirm"))}</button>'
+            + f'<button type="button" class="pref-btn" data-portable-move-cancel>{escape(t("common.action.cancel"))}</button>'
+            + "</span>"
+        )
+        + "</form>"
+    )
+    portable_card = console_card(
+        escape(t("console.federation.portable.title")),
+        portable_kv + meta_section + export_section + import_section + move_section + console_result(attrs={"data-settings-result": True}),
+        id="settings-federation-portable",
+        icon="key",
+        split=False,
+        hint_html=escape(t("console.federation.portable.hint")),
+        aria_label=t("console.federation.portable.title"),
+        attrs={"data-federation-portable": True},
+    )
+    return status_card + followers_card + blocks_card + portable_card, {"federation_status": status}
 
 
 # --- /admin/federation ----------------------------------------------------------

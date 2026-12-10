@@ -18,8 +18,10 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ..core import ids
+from ..store import accounts as accounts_store
 from ..store import federation as federation_store
 from ..store import plus_ones
+from . import portable
 from .knowledge import offers, outbox, vocabulary
 
 __all__ = ["ACCOUNT_HOURLY_LIMIT", "MarkRefused", "ensure_schema", "give_local", "give_remote", "has_remote_mark", "purge_account", "remote_mark_state", "remote_marks_since", "take_back_local", "take_back_remote"]
@@ -58,8 +60,13 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE account_plus_ones ADD COLUMN undone_at REAL")
 
 
-def _actor(origin: str, account_public_id: int) -> str:
-    return f"{origin}/ap/actors/{ids.format_public_id(int(account_public_id))}"
+def _actor(conn: sqlite3.Connection, account_public_id: int, origin: str, *, ensure_portable: bool = False) -> str:
+    account = accounts_store.AccountStore(conn).find_by_public_id(int(account_public_id))
+    if account is None:
+        return f"{origin}/ap/actors/{ids.format_public_id(int(account_public_id))}"
+    if ensure_portable:
+        account = portable.ensure_account_portable_identity(conn, account, origin=origin)
+    return portable.account_portable_actor_iri(account, origin)
 
 
 def _check_rate(conn: sqlite3.Connection, account_id: int, actor: str, *, now: float) -> None:
@@ -74,7 +81,7 @@ def give_local(conn: sqlite3.Connection, *, account_id: int, account_public_id: 
     """The +1 of an account for a rendition object of this server. True when this call made the mark. The caller commits."""
     if account_id == author_account_id:
         raise MarkRefused("own_rendition")
-    actor = _actor(origin, account_public_id)
+    actor = _actor(conn, account_public_id, origin, ensure_portable=True)
     if plus_ones.has_mark(conn, object_public_id, actor_iri=actor):
         return False
     _check_rate(conn, account_id, actor, now=now)
@@ -86,7 +93,7 @@ def give_local(conn: sqlite3.Connection, *, account_id: int, account_public_id: 
 
 
 def take_back_local(conn: sqlite3.Connection, *, account_public_id: int, object_public_id: int, origin: str) -> bool:
-    return plus_ones.remove(conn, object_public_id, actor_iri=_actor(origin, account_public_id))
+    return plus_ones.remove(conn, object_public_id, actor_iri=_actor(conn, account_public_id, origin))
 
 
 def has_remote_mark(conn: sqlite3.Connection, account_id: int, rendition_iri: str) -> float | None:
@@ -117,7 +124,7 @@ def give_remote(conn: sqlite3.Connection, *, account_id: int, account_public_id:
         return False
     if federation_store.blocking_domain(conn, rendition.domain) is not None:
         raise MarkRefused("blocked_domain")
-    actor = _actor(origin, account_public_id)
+    actor = _actor(conn, account_public_id, origin, ensure_portable=True)
     _check_rate(conn, account_id, actor, now=now)
     # A new mark after a take back is a new activity: its address has the time.
     activity_iri = f"{actor}#plus-ones/{hashlib.sha256(rendition.iri.encode('utf-8')).hexdigest()[:16]}/{int(now * 1000)}"
@@ -138,7 +145,7 @@ def take_back_remote(conn: sqlite3.Connection, *, account_id: int, account_publi
     if row is None:
         return False
     author, activity_iri, created_at = str(row[0]), str(row[1]), float(row[2])
-    actor = _actor(origin, account_public_id)
+    actor = _actor(conn, account_public_id, origin, ensure_portable=True)
     mark = vocabulary.build_plus_one(activity_id=activity_iri, account_actor=actor, rendition=rendition_iri, author=author, published=created_at)
     conn.execute("UPDATE account_plus_ones SET undone_at=? WHERE account_id=? AND rendition_iri=?", (now, account_id, rendition_iri))
     if federation_store.blocking_domain(conn, federation_store.iri_host(author) or "") is None:
@@ -163,7 +170,7 @@ def purge_account(conn: sqlite3.Connection, *, account_id: int, account_public_i
     remote = conn.execute("DELETE FROM account_plus_ones WHERE account_id=?", (account_id,)).rowcount
     # The marks of the account for renditions of this server need no activity.
     if origin is not None:
-        local = conn.execute("DELETE FROM rendition_plus_ones WHERE actor_iri=?", (_actor(origin, account_public_id),)).rowcount
+        local = conn.execute("DELETE FROM rendition_plus_ones WHERE actor_iri=?", (_actor(conn, account_public_id, origin),)).rowcount
     else:
         pid = ids.format_public_id(int(account_public_id))
         local = conn.execute(

@@ -6,6 +6,7 @@ import sqlite3
 from dataclasses import dataclass
 
 from . import federation as federation_store
+from ..federation import portable
 
 __all__ = [
     "AccountBlock",
@@ -52,6 +53,10 @@ def canonical_block_target(target: str) -> tuple[str, str | None]:
     text = (target or "").strip()
     if not text or any(ord(ch) < 32 for ch in text):
         raise ValueError("target must be a handle or an actor IRI without control characters")
+    parts = portable.parse_portable_uri(text)
+    if parts is not None:
+        canonical = portable.canonical_ap_uri(parts.did, parts.path)
+        return canonical, canonical
     host = federation_store.address_host(text)
     if host is None:
         raise ValueError("target must have a valid host")
@@ -127,7 +132,10 @@ def is_actor_blocked(conn: sqlite3.Connection, account_id: int, actor_iri: str) 
     """Return True if ``account_id`` has a block matching ``actor_iri``."""
     if not actor_iri:
         return False
-    row = conn.execute("SELECT 1 FROM federation_account_blocks WHERE account_id=? AND (actor_iri=? OR request=?) LIMIT 1", (account_id, actor_iri, actor_iri)).fetchone()
+    canonical = portable.canonical_actor_block_iri(actor_iri)
+    candidates = tuple(dict.fromkeys([actor_iri, canonical]))
+    marks = ",".join("?" for _ in candidates)
+    row = conn.execute(f"SELECT 1 FROM federation_account_blocks WHERE account_id=? AND (actor_iri IN ({marks}) OR request IN ({marks})) LIMIT 1", (account_id, *candidates, *candidates)).fetchone()
     return row is not None
 
 
@@ -144,7 +152,7 @@ def is_target_blocked(conn: sqlite3.Connection, account_id: int, target: str) ->
 
 def blocked_account_ids(conn: sqlite3.Connection, actor_iris: tuple[str, ...] | list[str], account_ids: list[int]) -> set[int]:
     """Return account IDs from ``account_ids`` that block at least one actor IRI in ``actor_iris``."""
-    cleaned = [iri for iri in actor_iris if iri]
+    cleaned = list(dict.fromkeys(candidate for iri in actor_iris if iri for candidate in (iri, portable.canonical_actor_block_iri(iri))))
     if not cleaned or not account_ids:
         return set()
     acc_marks = ",".join("?" for _ in account_ids)

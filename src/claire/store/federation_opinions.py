@@ -244,7 +244,9 @@ def count_visible_opinions(conn: sqlite3.Connection, object_public_ids: Sequence
         return not hidden[author]
 
     if origin is not None:
-        prefix = f"{origin.rstrip('/')}/ap/objects/"
+        base = origin.rstrip("/")
+        prefix = f"{base}/ap/objects/"
+        gw_prefix = f"{base}/.well-known/apgateway/"
         by_iri = {f"{prefix}{public_id}": public_id for public_id in counts}
         iri_list = list(by_iri)
         for start in range(0, len(iri_list), 500):
@@ -253,6 +255,12 @@ def count_visible_opinions(conn: sqlite3.Connection, object_public_ids: Sequence
             for object_iri, author_iri, number in conn.execute(f"SELECT object_iri, author_iri, COUNT(*) FROM federation_opinions WHERE hidden_at IS NULL AND kind!='ancestor' AND object_iri IN ({marks}) GROUP BY object_iri, author_iri", part):
                 if _shown(author_iri):
                     counts[by_iri[str(object_iri)]] += int(number)
+        for object_iri, author_iri, number in conn.execute("SELECT object_iri, author_iri, COUNT(*) FROM federation_opinions WHERE hidden_at IS NULL AND kind!='ancestor' AND substr(object_iri, 1, ?)=? AND object_iri LIKE '%/ap/objects/%' GROUP BY object_iri, author_iri", (len(gw_prefix), gw_prefix)):
+            tail = str(object_iri).rsplit("/ap/objects/", 1)[-1]
+            if tail.isascii() and tail.isdigit():
+                public_id = int(tail)
+                if public_id in counts and _shown(author_iri):
+                    counts[public_id] += int(number)
         return counts
     for object_iri, author_iri, number in conn.execute("SELECT object_iri, author_iri, COUNT(*) FROM federation_opinions WHERE hidden_at IS NULL AND kind!='ancestor' AND object_iri LIKE '%/ap/objects/%' GROUP BY object_iri, author_iri"):
         tail = str(object_iri).rsplit("/ap/objects/", 1)[-1]

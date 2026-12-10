@@ -428,6 +428,11 @@ body[data-active-area] dialog.console-step-up .console-actions { display: flex; 
 .console-avatar-preview[hidden], .console-header-preview[hidden] { display: none; }
 .console-profile-fields-list { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
 .console-profile-field-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) auto; gap: 0.5rem; align-items: end; min-width: 0; }
+.console-portable-section { display: flex; flex-direction: column; gap: 0.625rem; padding-top: 0.875rem; margin-top: 0.875rem; border-top: 1px solid var(--border); min-width: 0; }
+.console-portable-section h3 { margin: 0; font-size: 0.84375rem; font-weight: 700; color: var(--fg); }
+.console-portable-kv-val { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem; min-width: 0; }
+.console-portable-kv-val code { font-family: 'D2Coding', monospace; font-size: 0.75rem; overflow-wrap: anywhere; }
+.console-portable-group[hidden], [data-portable-move-confirm-wrap][hidden], [data-portable-copy][hidden] { display: none; }
 @container cmain (max-width: 35rem) {
   .console-profile-field-row { grid-template-columns: minmax(0, 1fr); }
 }

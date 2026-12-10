@@ -9,11 +9,13 @@ import { fakeClaire, fixture, KEY } from "./fixtures.ts";
 
 const ORIGIN = "https://claire.example.com";
 const ALICE = "116412345678901234";
-const ALICE_URL = `${ORIGIN}/ap/actors/${ALICE}`;
+const ALICE_DID = "did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV";
+const ALICE_URL = `${ORIGIN}/.well-known/apgateway/${ALICE_DID}/ap/actors/${ALICE}`;
 const OBJECT = "816412345678901234";
-const OBJECT_URL = `${ORIGIN}/ap/objects/${OBJECT}`;
+const OBJECT_URL = `${ORIGIN}/.well-known/apgateway/${ALICE_DID}/ap/objects/${OBJECT}`;
 const GONE = "816412345678901239";
 const GONE_URL = `${ORIGIN}/ap/objects/${GONE}`;
+const GONE_COMPAT_URL = `${ORIGIN}/.well-known/apgateway/${ALICE_DID}/ap/objects/${GONE}`;
 const PREFIX = "/internal/federation/v1";
 const AS2 = "application/activity+json";
 const PUBLIC = "https://www.w3.org/ns/activitystreams#Public";
@@ -70,7 +72,11 @@ Deno.test("a create task and a delete task become signed activities for the inbo
     assert.equal(create.to, PUBLIC);
     assert.equal(create.cc, `${ALICE_URL}/followers`);
     const record = fixture("object").response;
-    assert.deepEqual(create.object, {
+    const createObject = { ...(create.object as Record<string, unknown>) };
+    assert.ok("proof" in createObject);
+    delete createObject["@context"];
+    delete createObject.proof;
+    assert.deepEqual(createObject, {
       id: OBJECT_URL,
       type: "Article",
       attributedTo: ALICE_URL,
@@ -85,8 +91,8 @@ Deno.test("a create task and a delete task become signed activities for the inbo
       interactionPolicy: { canQuote: { automaticApproval: "as:Public" } },
       // The collections of the object (contract 1.30).
       replies: `${OBJECT_URL}/replies`,
-      likes: { id: `${OBJECT_URL}/likes`, type: "OrderedCollection", totalItems: 0 },
-      shares: { id: `${OBJECT_URL}/shares`, type: "OrderedCollection", totalItems: 0 },
+      likes: `${OBJECT_URL}/likes`,
+      shares: `${OBJECT_URL}/shares`,
     });
     assert.ok(!("attachment" in (create.object as object)));
     assert.ok(!("nameMap" in (create.object as object)) && !("summaryMap" in (create.object as object)) && !("contentMap" in (create.object as object)));
@@ -98,9 +104,10 @@ Deno.test("a create task and a delete task become signed activities for the inbo
 
     const deletes = sorted().filter((d) => d.body.type === "Delete");
     assert.equal(deletes.length, 2);
-    assert.equal(deletes[0].body.id, `${GONE_URL}#delete`);
+    assert.equal(deletes[0].body.id, `${GONE_COMPAT_URL}#delete`);
     assert.equal(deletes[0].body.actor, ALICE_URL);
-    assert.deepEqual(deletes[0].body.object, { id: GONE_URL, type: "Tombstone" });
+    const delObj = deletes[0].body.object as Record<string, unknown>;
+    assert.deepEqual({ id: delObj.id, type: delObj.type, formerType: delObj.formerType }, { id: GONE_COMPAT_URL, type: "Tombstone", formerType: "as:Article" });
     // A Delete needs no read of the object.
     assert.ok(!fake.calls.includes(`GET ${PREFIX}/objects/${GONE}`));
 
@@ -130,8 +137,8 @@ Deno.test("a second handoff of the same task makes the same activity and the sam
     await sidecar.processOutboxTasks();
     assert.deepEqual(fake.acks, ["1 handed_off null", "1 handed_off null"]);
     assert.equal(deliveries.length, 2);
-    // The signatures have the time of the handoff. All other fields are equal.
-    const unsigned = (body: Record<string, unknown>) => ({ ...body, proof: null, signature: null });
+    // The signatures and proofs have the time of the handoff. All other fields are equal.
+    const unsigned = (body: Record<string, unknown>) => ({ ...body, proof: null, signature: null, object: typeof body.object === "object" && body.object !== null ? { ...(body.object as Record<string, unknown>), proof: null } : body.object });
     assert.deepEqual(unsigned(deliveries[0].body), unsigned(deliveries[1].body));
     assert.equal(deliveries[0].body.id, `${OBJECT_URL}#create`);
     assert.equal((deliveries[0].body.object as Record<string, unknown>).id, OBJECT_URL);
@@ -246,7 +253,7 @@ Deno.test("the object path gives the Article, 410 with a Tombstone for a deleted
   try {
     const response = await get(OBJECT_URL);
     assert.equal(response.status, 200);
-    assert.match(response.headers.get("content-type") ?? "", /^application\/activity\+json/);
+    assert.match(response.headers.get("content-type") ?? "", /^application\/(?:activity|ld)\+json/);
     const article = await response.json();
     const record = fixture("object").response;
     assert.deepEqual([article.id, article.type, article.attributedTo, article.name, article.content, article.url], [OBJECT_URL, "Article", ALICE_URL, record.name, record.content, record.url]);
@@ -285,7 +292,7 @@ Deno.test("an own object has replies, likes, and shares served via Fedify Ordere
 
     const repliesRootResp = await get(`${OBJECT_URL}/replies`);
     assert.equal(repliesRootResp.status, 200);
-    assert.equal(repliesRootResp.headers.get("content-type"), AS2);
+    assert.match(repliesRootResp.headers.get("content-type") ?? "", /^application\/(?:activity|ld)\+json/);
     const repliesRoot = await repliesRootResp.json();
     assert.deepEqual([repliesRoot.type, repliesRoot.totalItems, repliesRoot.first], ["OrderedCollection", 3, `${OBJECT_URL}/replies?cursor=0`]);
 
@@ -293,7 +300,7 @@ Deno.test("an own object has replies, likes, and shares served via Fedify Ordere
     assert.equal(firstResp.status, 200);
     const first = await firstResp.json();
     assert.equal(first.partOf, `${OBJECT_URL}/replies`);
-    assert.deepEqual(first.orderedItems.map((i: { id: string }) => i.id), [
+    assert.deepEqual(first.orderedItems, [
       "https://claire.example.com/ap/objects/816412345678901250",
       "https://claire.example.com/ap/objects/816412345678901251",
       "https://remote.example/users/carol/notes/9",
@@ -303,7 +310,7 @@ Deno.test("an own object has replies, likes, and shares served via Fedify Ordere
     const secondResp = await get(`${OBJECT_URL}/replies?cursor=1`);
     assert.equal(secondResp.status, 200);
     const second = await secondResp.json();
-    assert.deepEqual(second.orderedItems.map((i: { id: string }) => i.id), ["https://claire.example.com/ap/objects/816412345678901251", "https://remote.example/users/carol/notes/9"]);
+    assert.deepEqual(second.orderedItems, ["https://claire.example.com/ap/objects/816412345678901251", "https://remote.example/users/carol/notes/9"]);
     assert.equal(second.prev, `${OBJECT_URL}/replies?cursor=0`);
     assert.equal(second.next, undefined);
 
@@ -337,7 +344,8 @@ Deno.test("the outbox collection has one Create for each public object, in pages
     assert.equal(root.orderedItems, undefined);
     const first = await (await get(root.first)).json();
     assert.equal(first.type, "OrderedCollectionPage");
-    assert.deepEqual(first.orderedItems.map((i: Record<string, unknown>) => ({ ...i, "@context": undefined })), [{ "@context": undefined, id: `${ORIGIN}/ap/objects/816412345678901235#create`, type: "Create", actor: ALICE_URL, object: `${ORIGIN}/ap/objects/816412345678901235`, published: "2027-01-15T08:05:40Z", to: "as:Public", cc: `${ALICE_URL}/followers` }]);
+    const item1Url = `${ORIGIN}/.well-known/apgateway/${ALICE_DID}/ap/objects/816412345678901235`;
+    assert.deepEqual(first.orderedItems.map((i: Record<string, unknown>) => ({ ...i, "@context": undefined, proof: undefined })), [{ "@context": undefined, proof: undefined, id: `${item1Url}#create`, type: "Create", actor: ALICE_URL, object: item1Url, published: "2027-01-15T08:05:40Z", to: PUBLIC, cc: `${ALICE_URL}/followers` }]);
     const second = await (await get(first.next)).json();
     assert.deepEqual(second.orderedItems.map((i: { object: string }) => i.object), [OBJECT_URL]);
     assert.equal(second.next, undefined);
@@ -440,7 +448,7 @@ Deno.test("outbox pagination keeps https links when requests arrive over http be
     const pageResp = await sidecar.handle(new Request(`http://claire.example.com/ap/actors/${ALICE}/outbox?cursor=`, { headers: { accept: AS2 } }));
     assert.equal(pageResp.status, 200);
     const page = await pageResp.json();
-    assert.equal(page.partOf, `${ALICE_URL}/outbox`);
+    assert.equal(page.partOf, `${ORIGIN}/ap/actors/${ALICE}/outbox`);
   } finally {
     restore();
   }
@@ -521,8 +529,8 @@ Deno.test("contract 1.27 object and config fixtures validate against the sealed 
   try {
     const api = new InternalApi({ key: KEY, transport: fake.transport, now: () => fake.now });
     const config = await api.config();
-    assert.equal(CONTRACT_VERSION, "1.35");
-    assert.equal(config.contract_version, "1.35");
+    assert.equal(CONTRACT_VERSION, "1.38");
+    assert.equal(config.contract_version, "1.38");
 
     const obj = await api.object(OBJECT);
     assert.deepEqual(obj, { state: "found", record: fixture("object").response });
@@ -541,6 +549,40 @@ Deno.test("contract 1.27 object and config fixtures validate against the sealed 
       fake.overrides.set(`GET ${PREFIX}/objects/${OBJECT}`, { status: 200, response: bad });
       await assert.rejects(api.object(OBJECT), ContractError);
     }
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("move outbox task delivers DID-signed Move activity to followers and rejects missing or blocked target", async () => {
+  const { fake, sidecar, deliveries, setTasks, setAck, setFollowers, restore } = setup();
+  try {
+    setFollowers([{ id: "f1", actor_iri: "https://remote.example/users/u1", inbox_iri: "https://remote.example/users/u1/inbox", shared_inbox_iri: "https://remote.example/inbox" }]);
+    const actorUrl = `${ORIGIN}/.well-known/apgateway/${ALICE_DID}/ap/actors/${ALICE}`;
+    const targetUrl = "https://target.example/users/alice";
+    const actorBase = fixture("actor").response as Record<string, unknown>;
+    fake.overrides.set(`GET ${PREFIX}/actors/${ALICE}`, { status: 200, response: { ...actorBase, moved_to: targetUrl, updated_at: 1800000399.0 } });
+    setTasks([task(81, "move", null)]);
+    setAck(81, "handed_off");
+    assert.equal(await sidecar.processOutboxTasks(), 1);
+    assert.equal(deliveries.length, 1);
+    assert.equal(deliveries[0].body.type, "Move");
+    assert.equal(deliveries[0].body.actor, actorUrl);
+    assert.equal(deliveries[0].body.object, actorUrl);
+    assert.equal(deliveries[0].body.target, targetUrl);
+    assert.ok("proof" in deliveries[0].body);
+
+    fake.overrides.set(`GET ${PREFIX}/actors/${ALICE}`, { status: 200, response: { ...actorBase, moved_to: null } });
+    setTasks([task(82, "move", null)]);
+    setAck(82, "rejected");
+    assert.equal(await sidecar.processOutboxTasks(), 1);
+    assert.ok(fake.acks.includes("82 rejected no_object"));
+
+    fake.overrides.set(`GET ${PREFIX}/actors/${ALICE}`, { status: 200, response: { ...actorBase, moved_to: "https://blocked.example/users/alice" } });
+    setTasks([task(83, "move", null)]);
+    setAck(83, "rejected");
+    assert.equal(await sidecar.processOutboxTasks(), 1);
+    assert.ok(fake.acks.includes("83 rejected blocked_domain"));
   } finally {
     restore();
   }

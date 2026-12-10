@@ -20,6 +20,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from ...federation import opinions as opinions_mod
+from ...federation import portable
 from ...store import federation_opinions as opinions_store
 from ..principal import request_principal
 from ..security import read_json_body
@@ -43,16 +44,13 @@ def routes(ctx: AccountsContext) -> list[Route]:
         object_iri, opinion_iri, hidden = (body.get("object"), body.get("opinion"), body.get("hidden")) if isinstance(body, dict) else (None, None, None)
         if not isinstance(object_iri, str) or not isinstance(opinion_iri, str) or not isinstance(hidden, bool) or len(object_iri) > _MAX_IRI or len(opinion_iri) > _MAX_IRI or set(body) - {"object", "opinion", "hidden"}:
             return json_error(400, "invalid_request")
-        prefix = f"{origin.rstrip('/')}/ap/objects/"
-        number = object_iri[len(prefix):] if object_iri.startswith(prefix) else ""
-        if not (number.isascii() and number.isdigit()):
-            return json_error(404, "opinion_not_found")
 
         def _execute() -> tuple[int, dict[str, Any]]:
             conn = open_db(ctx)
             client = open_client_db(ctx)
             try:
-                post = opinions_mod.own_post(conn, client, int(number))
+                number = portable.local_object_public_id(conn, origin, object_iri, client_conn=client)
+                post = None if number is None else opinions_mod.own_post(conn, client, int(number))
                 if post is None or (post[1] != principal.account_id and principal.server_role != "admin"):
                     return 404, {"error": "opinion_not_found"}
                 if not opinions_store.hide(client, object_iri, opinion_iri, hidden_by=principal.account_id, hidden=hidden, now=time.time()):

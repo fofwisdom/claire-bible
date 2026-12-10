@@ -158,12 +158,15 @@ def test_e2e_sidecar_resolves_a_handle_through_a_real_claire(tmp_path):
                 assert time.monotonic() < deadline, "the sidecar did not start in time"
                 time.sleep(0.2)
 
-        # A handle resolves to an actor document with the canonical origin of Claire, not the address of the sidecar.
-        actor_url = f"{origin}/ap/actors/{ALICE_PUBLIC_ID}"
+        # A handle resolves to an actor document with the canonical Compatible Identifier of Claire, not the address of the sidecar.
+        from claire.federation import portable
+
         finger = httpx.get(finger_url, params={"resource": f"acct:alice@127.0.0.1:{claire_port}"}, headers={"Accept": "application/jrd+json"}, timeout=10)
         assert finger.status_code == 200, finger.text
         links = {link["rel"]: link["href"] for link in finger.json()["links"] if "href" in link}
-        assert links["self"] == actor_url
+        actor_url = links["self"]
+        actor_parts = portable.parse_portable_uri(actor_url)
+        assert actor_parts is not None and actor_parts.did.startswith("did:key:z6Mk") and actor_parts.path == f"/ap/actors/{ALICE_PUBLIC_ID}" and actor_parts.gateway_origin == origin
         assert links["http://webfinger.net/rel/profile-page"] == f"{origin}/@alice/"
 
         actor = httpx.get(f"{base}/ap/actors/{ALICE_PUBLIC_ID}", headers={"Accept": "application/activity+json"}, timeout=10)
@@ -174,6 +177,8 @@ def test_e2e_sidecar_resolves_a_handle_through_a_real_claire(tmp_path):
         assert doc["inbox"] == f"{actor_url}/inbox"
         assert doc["publicKey"]["publicKeyPem"].startswith("-----BEGIN PUBLIC KEY-----")
         assert str(sidecar_port) not in actor.text + finger.text
+        gw_actor = httpx.get(f"{base}/.well-known/apgateway/{actor_parts.did}/ap/actors/{ALICE_PUBLIC_ID}", headers={"Accept": "application/activity+json"}, timeout=10)
+        assert gw_actor.status_code == 200 and gw_actor.json()["id"] == actor_url
 
         # The key of the actor document is the key that Claire keeps.
         import sqlite3
@@ -183,7 +188,7 @@ def test_e2e_sidecar_resolves_a_handle_through_a_real_claire(tmp_path):
             owners = [tuple(r) for r in auth.execute("SELECT account_id, alg FROM actor_keys ORDER BY account_id, alg")]
         finally:
             auth.close()
-        assert (2, "ed25519") in owners and (2, "rsa2048") in owners
+        assert (2, "ed25519") in owners and (2, "rsa2048") in owners and (2, "portable_ed25519") in owners
 
         # Outbox poller of the process (unit FP3-3): the sidecar takes a ready task and acknowledges it. The actor has no follower at this time, so no delivery starts.
         conn = dbm.connect_existing(data_dir / "claire.db")
@@ -217,7 +222,7 @@ def test_e2e_sidecar_resolves_a_handle_through_a_real_claire(tmp_path):
         assert rels.get("https://w3id.org/fep/3b86/Follow", "").startswith(f"http://127.0.0.1:{claire_port}/syndication?")
         assert rels.get("http://ostatus.org/schema/1.0/subscribe", "").startswith(f"http://127.0.0.1:{claire_port}/syndication?")
         alias_finger = httpx.get(finger_url, params={"resource": f"http://127.0.0.1:{claire_port}/@alice"}, timeout=10)
-        assert alias_finger.status_code == 200 and f"acct:alice@127.0.0.1:{claire_port}" in alias_finger.json().get("aliases", [])
+        assert alias_finger.status_code == 200 and alias_finger.json().get("subject") == f"acct:alice@127.0.0.1:{claire_port}" and actor_url in alias_finger.json().get("aliases", [])
         featured_resp = httpx.get(f"{base}/ap/actors/{ALICE_PUBLIC_ID}/featured", headers={"Accept": "application/activity+json"}, timeout=10)
         assert featured_resp.status_code == 200 and featured_resp.json()["type"] == "OrderedCollection"
         tags_resp = httpx.get(f"{base}/ap/actors/{ALICE_PUBLIC_ID}/tags", headers={"Accept": "application/activity+json"}, timeout=10)
@@ -238,6 +243,9 @@ def test_e2e_sidecar_resolves_a_handle_through_a_real_claire(tmp_path):
         bob_url = f"{base}/ap/actors/216412345678901234"
         bob_finger = httpx.get(finger_url, params={"resource": f"acct:private_bob@127.0.0.1:{claire_port}"}, timeout=10)
         assert bob_finger.status_code == 200 and "/ap/actors/216412345678901234" in bob_finger.text
+        bob_links = {link["rel"]: link["href"] for link in bob_finger.json()["links"] if "href" in link}
+        bob_parts = portable.parse_portable_uri(bob_links["self"])
+        assert bob_parts is not None and bob_parts.path == "/ap/actors/216412345678901234"
         bob_doc = httpx.get(bob_url, headers={"Accept": "application/activity+json"}, timeout=10)
         assert bob_doc.status_code == 200 and (bob_doc.json()["type"], bob_doc.json()["preferredUsername"], bob_doc.json()["discoverable"]) == ("Person", "private_bob", False)
         for collection in ("followers", "outbox"):
@@ -259,7 +267,7 @@ def test_e2e_sidecar_resolves_a_handle_through_a_real_claire(tmp_path):
             conn.close()
         followers = httpx.get(f"{base}/ap/actors/{ALICE_PUBLIC_ID}/followers", headers={"Accept": "application/activity+json"}, timeout=10)
         assert followers.status_code == 200, followers.text
-        assert (followers.json()["id"], followers.json()["totalItems"]) == (f"{actor_url}/followers", 2)
+        assert followers.json()["id"] in (f"{actor_url}/followers", f"{origin}/ap/actors/{ALICE_PUBLIC_ID}/followers") and followers.json()["totalItems"] == 2
         assert "remote.example" not in followers.text
         assert httpx.get(f"{base}/ap/actors/999999999999999999/followers", headers={"Accept": "application/activity+json"}, timeout=10).status_code == 404
 

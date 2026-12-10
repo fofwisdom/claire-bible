@@ -37,12 +37,14 @@ Deno.test("a remote-style client resolves a handle and reads the actor document"
   // Step 2: the actor document at the self link.
   const actor = await sidecar.handle(new Request(self.href, { headers: { accept: AS2 } }));
   assert.equal(actor.status, 200);
-  assert.match(actor.headers.get("content-type") ?? "", /application\/activity\+json/);
+  assert.match(actor.headers.get("content-type") ?? "", /application\/(?:activity|ld)\+json/);
   const doc = await actor.json();
   assert.equal(doc.id, self.href);
   assert.equal(doc.preferredUsername, "alice");
   assert.ok(String(doc.inbox).startsWith(`${ORIGIN}/`));
 });
+
+const ALICE_DID = "did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV";
 
 for (const identifier of ["server", "116412345678901234"]) {
   Deno.test(`a remote server verifies a fetch that is signed with the key of actor ${identifier}`, async () => {
@@ -50,7 +52,9 @@ for (const identifier of ["server", "116412345678901234"]) {
     const ctx = await sidecar.createContext();
     const [rsa] = await ctx.getActorKeyPairs(identifier);
     assert.ok(rsa, "the actor has an RSA key pair");
-    assert.equal(rsa.keyId.href, `${ORIGIN}/ap/actors/${identifier}#main-key`);
+    const expectedActorPath = identifier === "server" ? `/ap/actors/${identifier}` : `/.well-known/apgateway/${ALICE_DID}/ap/actors/${identifier}`;
+    const expectedOwnerHref = `${ORIGIN}${expectedActorPath}`;
+    assert.equal(rsa.keyId.href, `${ORIGIN}${expectedActorPath}#main-key`);
 
     // The sidecar signs a request to a remote server. The private key came from Claire through the internal API.
     const currentTime = Temporal.Instant.fromEpochMilliseconds(fake.now * 1000);
@@ -59,8 +63,8 @@ for (const identifier of ["server", "116412345678901234"]) {
     // The remote server knows only the request. It gets the public key from the actor document that the sidecar serves.
     const key = await verifyRequest(signed, { documentLoader: remoteLoader, contextLoader: remoteLoader, currentTime });
     assert.ok(key, "the signature is valid");
-    assert.equal(key.ownerId?.href, `${ORIGIN}/ap/actors/${identifier}`);
-    assert.ok(fetched.some((url) => url.startsWith(`${ORIGIN}/ap/actors/${identifier}`)), "the key came from the sidecar");
+    assert.equal(key.ownerId?.href, expectedOwnerHref);
+    assert.ok(fetched.some((url) => url.startsWith(`${ORIGIN}${expectedActorPath}`)), "the key came from the sidecar");
 
     // A changed request does not verify.
     const changed = new Request("https://remote.example/users/carol", { headers: signed.headers });

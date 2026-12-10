@@ -6,7 +6,7 @@ import { Create, Note, type Object as ASObject, OrderedCollection, OrderedCollec
 import { readActorPosts } from "../src/fills.ts";
 import { InternalApi } from "../src/internal_api.ts";
 import { Sidecar } from "../src/sidecar.ts";
-import { fakeClaire, KEY } from "./fixtures.ts";
+import { fakeClaire, fixture, KEY } from "./fixtures.ts";
 
 const DAN = "https://remote.example/users/dan";
 
@@ -150,5 +150,53 @@ Deno.test("readActorPosts enforces same-origin guard, isBlocked guard, MAX_REQUE
     assert.ok(fetched.length <= 60, `fetched ${fetched.length} URLs`);
   } finally {
     restore();
+  }
+});
+
+Deno.test("readActorPosts reads portable outbox Create items with #create fragment IDs cleanly", async () => {
+  const providerFake = fakeClaire();
+  const origin = "https://claire.example.com";
+  const prefix = "/internal/federation/v1";
+  const did = "did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV";
+  const actorId = "116412345678901234";
+  const actorUrl = `${origin}/.well-known/apgateway/${did}/ap/actors/${actorId}`;
+  const noteId = "816412345678901240";
+  const noteUrl = `${origin}/.well-known/apgateway/${did}/ap/objects/${noteId}`;
+  // Return empty featured so the test verifies outbox traversal alone produces the portable Note.
+  providerFake.overrides.set(`GET ${prefix}/actors/${actorId}/featured`, { status: 200, response: { public_id: actorId, total: 0, items: [] } });
+  providerFake.overrides.set(`GET ${prefix}/actors/${actorId}/outbox?limit=20`, { status: 200, response: { public_id: actorId, total: 1, items: [{ id: noteId, published_at: 1800000370.0, updated_at: 1800000370.0 }], next_max_id: null } });
+  const providerSidecar = new Sidecar({ api: new InternalApi({ key: KEY, transport: providerFake.transport, now: () => providerFake.now }), kv: new MemoryKvStore(), now: () => providerFake.now });
+
+  const consumerFake = fakeClaire();
+  consumerFake.config = { canonical_origin: "https://consumer.example" };
+  const consumerSidecar = new Sidecar({ api: new InternalApi({ key: KEY, transport: consumerFake.transport, now: () => consumerFake.now }), kv: new MemoryKvStore(), now: () => consumerFake.now });
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const req = new Request(input, init);
+    if (new URL(req.url).origin === origin) return await providerSidecar.handle(req);
+    return new Response("Not Found", { status: 404 });
+  };
+  try {
+    const ctx = await consumerSidecar.createContext();
+    const documentLoader = async (url: string) => {
+      const resp = await providerSidecar.handle(new Request(url, { headers: { accept: "application/activity+json" } }));
+      if (!resp.ok) throw new Error(`HTTP ${resp.status} for ${url}`);
+      return { contextUrl: null, documentUrl: resp.url || url, document: await resp.json() };
+    };
+    const posts = await readActorPosts(actorUrl, {
+      documentLoader,
+      contextLoader: ctx.contextLoader,
+      traverseCollection: ctx.traverseCollection.bind(ctx),
+      verifyPortableObject: ctx.verifyPortableObject?.bind(ctx),
+      origin: "https://consumer.example",
+      isBlocked: () => Promise.resolve(false),
+      maxItems: 20,
+      deadline: Date.now() + 30_000,
+    });
+    assert.deepEqual(posts.map((p) => p.object_iri), [noteUrl]);
+    assert.equal(posts[0].type, "Note");
+    assert.equal((fixture("note").response as Record<string, unknown>).public_id, noteId);
+  } finally {
+    globalThis.fetch = realFetch;
   }
 });

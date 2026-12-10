@@ -85,6 +85,7 @@ from ..store import kb_collab
 from ..store import themes as themes_store
 from ..store import federation as federation_store
 from ..federation import known_servers
+from ..federation import portable
 from ..federation.knowledge import remote_kbs
 from ..federation.knowledge import grants as kf_grants
 from ..federation.knowledge import offers as kf_offers
@@ -2491,10 +2492,14 @@ def create_app(
             try:
                 if canonical is None:
                     return JSONResponse({"error": "public_origin_missing"}, status_code=409)
+                from ..federation import portable
+
                 domain = kf_access.remote_server_domain(actor, canonical)
                 parts = urlsplit(actor)
-                # The target is an account actor of another Claire server (``/ap/actors/{public ID}``), not its server actor.
-                if domain is None or parts.query or parts.fragment or not parts.path.startswith("/ap/actors/") or parts.path == kf_access.SERVER_ACTOR_PATH or len(actor) > 2048:
+                portable_parts = portable.parse_portable_uri(actor)
+                actor_path = portable_parts.path if portable_parts is not None and portable_parts.gateway_origin is not None else parts.path
+                # The target is an account actor of another Claire server (classic or Compatible Identifier ``/ap/actors/{public ID}``), not its server actor.
+                if domain is None or parts.query or parts.fragment or not actor_path.startswith("/ap/actors/") or actor_path == kf_access.SERVER_ACTOR_PATH or len(actor) > 2048:
                     return JSONResponse({"error": "actor_invalid"}, status_code=400)
                 if federation_store.blocking_domain(conn, domain) is not None:
                     return JSONResponse({"error": "blocked_domain"}, status_code=409)
@@ -7714,18 +7719,20 @@ def create_app(
 
         def _marks() -> tuple[dict[str, dict[str, Any] | None], bool]:
             # The +1 of each rendition of the document that has an object (a published document), and if the reader is a federation actor.
-            from .accounts_routes import rendition_marks
+            from ..federation import portable
+            from ..store import accounts as accounts_store
             from ..store import plus_ones
+            from .accounts_routes import rendition_marks
 
             conn = dbm.connect_existing(s.db_file, readonly=True)
             try:
-                actor_row = None if viewer_account is None else conn.execute("SELECT public_id FROM accounts WHERE id=? AND status='active' AND username IS NOT NULL", (viewer_account,)).fetchone()
-                viewer_actor = None if actor_row is None else f"{page_origin}/ap/actors/{actor_row[0]}"
+                viewer_acct = None if viewer_account is None else accounts_store.AccountStore(conn).find_by_public_id(int(conn.execute("SELECT public_id FROM accounts WHERE id=? AND status='active' AND username IS NOT NULL", (viewer_account,)).fetchone()[0])) if conn.execute("SELECT 1 FROM accounts WHERE id=? AND status='active' AND username IS NOT NULL", (viewer_account,)).fetchone() is not None else None
+                viewer_aliases = set() if viewer_acct is None else portable.actor_iri_aliases(page_origin, int(viewer_acct.public_id), portable_did=viewer_acct.portable_did, portable_actor_path=viewer_acct.portable_actor_path, gateways=viewer_acct.portable_gateways)
                 marks: dict[str, dict[str, Any] | None] = {}
                 for r in renditions:
                     target = rendition_marks.local_rendition_object(conn, kb_id=kb.id, document_id=found.target, template=r.template, include_withdrawn=False)
-                    marks[r.template] = None if target is None else {"score": plus_ones.counts(conn, target[0])["score"], "mine": viewer_actor is not None and plus_ones.has_mark(conn, target[0], actor_iri=viewer_actor), "own": viewer_account == target[1]}
-                return marks, viewer_actor is not None
+                    marks[r.template] = None if target is None else {"score": plus_ones.counts(conn, target[0])["score"], "mine": any(plus_ones.has_mark(conn, target[0], actor_iri=alias) for alias in viewer_aliases), "own": viewer_account == target[1]}
+                return marks, viewer_acct is not None
             finally:
                 conn.close()
 
@@ -7970,10 +7977,10 @@ def create_app(
                         return 404, None
                     if note.deleted_at is not None:
                         return 410, None
-                    author_row = conn.execute("SELECT status, username FROM accounts WHERE id=?", (int(note.account_id),)).fetchone()
+                    author_row = conn.execute("SELECT status, username, portable_did FROM accounts WHERE id=?", (int(note.account_id),)).fetchone()
                     if author_row is None or str(author_row[0]) != "active" or not author_row[1]:
                         return 404, None
-                    object_iri = f"{origin}/ap/objects/{note.public_id}"
+                    object_iri = portable.object_portable_iri(origin, note.public_id, portable_did=None if author_row[2] is None else str(author_row[2]), portable_path=note.portable_path)
                     if opinions_store.request_fetch(client, object_iri, own=True, object_published=float(note.published_at), now=time.time()) is not None:
                         client.commit()
                     actor_ids = {int(row[0]) for row in conn.execute("SELECT id FROM accounts WHERE status='active' AND username IS NOT NULL")}
@@ -8023,7 +8030,9 @@ def create_app(
                     published = rendition_object.created_at
                 else:
                     return {"published": False, "object": None, "opinions": [], "counts": None, "refresh": None}
-                object_iri = f"{origin}/ap/objects/{public_id}"
+                author_row = conn.execute("SELECT portable_did FROM accounts WHERE id=?", (int(author_account_id),)).fetchone()
+                author_did = None if author_row is None or author_row[0] is None else str(author_row[0])
+                object_iri = portable.object_portable_iri(origin, public_id, portable_did=author_did, portable_path=None if obj is None else obj.portable_path)
                 if opinions_store.request_fetch(client, object_iri, own=True, object_published=published, now=time.time()) is not None:
                     client.commit()
                 actor_ids = {int(row[0]) for row in conn.execute("SELECT id FROM accounts WHERE status='active' AND username IS NOT NULL")}

@@ -155,10 +155,10 @@ def test_cb_manuscript_edge_is_always_enabled_in_production_and_disabled_in_deve
 
 def test_edge_files_have_the_rules_of_the_reverse_proxy():
     routes = (ROOT / "ops" / "edge" / "claire" / "routes.conf").read_text(encoding="utf-8")
-    # The four rules of FEDERATION.md Section 10, and no rule for the prefix /.well-known/.
-    for rule in ("location = /.well-known/webfinger {", "location = /.well-known/nodeinfo {", "location ^~ /nodeinfo/ {", "location ^~ /ap/ {", "location / {"):
+    # The five rules of FEDERATION.md Section 10, and no catch-all rule for /.well-known/.
+    for rule in ("location = /.well-known/webfinger {", "location = /.well-known/nodeinfo {", "location ^~ /nodeinfo/ {", "location ^~ /ap/ {", "location ^~ /.well-known/apgateway/ {", "location / {"):
         assert rule in routes
-    assert "location ^~ /.well-known/" not in routes and "location /.well-known/ " not in routes
+    assert "location ^~ /.well-known/ {" not in routes and "location /.well-known/ " not in routes
     federation = (ROOT / "ops" / "edge" / "claire" / "federation_location.conf").read_text(encoding="utf-8")
     api = (ROOT / "ops" / "edge" / "claire" / "api_location.conf").read_text(encoding="utf-8")
     for text in (federation, api):

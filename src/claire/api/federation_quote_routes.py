@@ -28,6 +28,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute, Route
 
 from ..federation import moderation
+from ..federation import portable
 from ..store import db as dbm
 from ..store import federation as federation_store
 from ..store import federation_blocks as blocks_store
@@ -112,7 +113,7 @@ def quote_internal_routes(settings: Any, *, now: Callable[[], float], origin: Ca
 
     def _request(store: Any, client: Any, canonical: str, event: QuoteEventRequest) -> QuoteEventResponse:
         """A ``QuoteRequest`` for an own object (Section 6.6 rule 5): apply the quote policy of the object."""
-        public_id = _local_object_public_id(canonical, event.object_iri)
+        public_id = _local_object_public_id(canonical, event.object_iri, conn=store.conn, client_conn=client)
         target = None if public_id is None else quoted_object(store.conn, client, public_id, actor_ids=actor_account_ids(store))
         if public_id is None or target is None:
             return answer("ignored", "no_object")
@@ -142,27 +143,35 @@ def quote_internal_routes(settings: Any, *, now: Callable[[], float], origin: Ca
             notification_events.ap_quote_request(settings.db_file, account_id=account_id, actor_iri=event.actor.iri)
         return answer("accepted", None, row.state) if row.state in ("approved", "pending") else answer("rejected", "quote_refused", row.state)
 
-    def _answer(client: Any, canonical: str, event: QuoteEventRequest) -> QuoteEventResponse:
+    def _answer(store: Any, client: Any, canonical: str, event: QuoteEventRequest) -> QuoteEventResponse:
         """``Accept`` or ``Reject`` of the quote request of an own note (Section 5.4 rule 5)."""
         note_iri, _, fragment = event.object_iri.partition("#")
-        public_id = _local_object_public_id(canonical, note_iri) if f"#{fragment}" == QUOTE_REQUEST_FRAGMENT else None
+        public_id = _local_object_public_id(canonical, note_iri, conn=store.conn, client_conn=client) if f"#{fragment}" == QUOTE_REQUEST_FRAGMENT else None
         if public_id is None:
             return answer("ignored", "unsupported_type")
         note = notes_store.get_note(client, public_id)
         if note is None or note.deleted_at is not None or note.quote_of_iri is None:
             return answer("ignored", "no_quote")
-        if note.quote_author_iri != event.actor.iri:
+        same_author = note.quote_author_iri == event.actor.iri
+        if not same_author and note.quote_author_iri is not None:
+            expected_pid = portable.local_actor_public_id(store.conn, canonical, note.quote_author_iri)
+            actual_pid = portable.local_actor_public_id(store.conn, canonical, event.actor.iri)
+            same_author = (expected_pid is not None and expected_pid == actual_pid) or (portable.canonical_actor_block_iri(note.quote_author_iri) == portable.canonical_actor_block_iri(event.actor.iri))
+        if not same_author:
             return answer("rejected", "not_the_author")
         authorization = None
         if event.type == "Accept":
             body = event.authorization
             # The authorization is on the origin of the author, names the quoting note and the quoted object, and has no other owner.
             # RD30: the authorization of an author of this server is on this server (the actor passed the peer check of _decide).
-            local_author = body is not None and body.iri.startswith(f"{canonical}/") and event.actor.iri.startswith(f"{canonical}/ap/actors/")
-            if body is None or (_remote_host(body.iri, canonical) is None and not local_author) or not _same_origin(body.iri, event.actor.iri) or body.interacting_object != note_iri or body.interaction_target != note.quote_of_iri or body.attributed_to not in (None, event.actor.iri):
+            local_author = body is not None and body.iri.startswith(f"{canonical}/") and portable.local_actor_public_id(store.conn, canonical, event.actor.iri) is not None
+            same_note = body is not None and (body.interacting_object == note_iri or (_local_object_public_id(canonical, body.interacting_object, conn=store.conn, client_conn=client) == public_id))
+            same_target = body is not None and (body.interaction_target == note.quote_of_iri or (portable.local_object_public_id(store.conn, canonical, body.interaction_target, client_conn=client) == portable.local_object_public_id(store.conn, canonical, note.quote_of_iri, client_conn=client) and portable.local_object_public_id(store.conn, canonical, note.quote_of_iri, client_conn=client) is not None))
+            same_attr = body is not None and (body.attributed_to in (None, event.actor.iri) or (note.quote_author_iri is not None and body.attributed_to == note.quote_author_iri) or (body.attributed_to is not None and portable.local_actor_public_id(store.conn, canonical, body.attributed_to) is not None and portable.local_actor_public_id(store.conn, canonical, body.attributed_to) == portable.local_actor_public_id(store.conn, canonical, event.actor.iri)))
+            if body is None or (_remote_host(body.iri, canonical) is None and not local_author) or not _same_origin(body.iri, event.actor.iri) or not same_note or not same_target or not same_attr:
                 return answer("rejected", "invalid_authorization")
             authorization = body.iri
-        result = quotes_store.apply_quote_answer(client, public_id, author_iri=event.actor.iri, approved=event.type == "Accept", authorization_iri=authorization, now=now())
+        result = quotes_store.apply_quote_answer(client, public_id, author_iri=note.quote_author_iri or event.actor.iri, approved=event.type == "Accept", authorization_iri=authorization, now=now())
         state = "approved" if event.type == "Accept" else "refused"
         if result == "changed":
             notification_events.ap_quote_answered(settings.db_file, account_id=note.account_id, actor_iri=event.actor.iri, approved=event.type == "Accept")
@@ -173,7 +182,7 @@ def quote_internal_routes(settings: Any, *, now: Callable[[], float], origin: Ca
         refusal = inbound_peer_refusal(store.conn, settings.db_file, canonical, event.actor, now=now())
         if refusal is not None:
             return answer("rejected", refusal)
-        return _request(store, client, canonical, event) if event.type == "QuoteRequest" else _answer(client, canonical, event)
+        return _request(store, client, canonical, event) if event.type == "QuoteRequest" else _answer(store, client, canonical, event)
 
     async def quote_event(request: Request) -> Response:
         try:

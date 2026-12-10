@@ -296,11 +296,9 @@ def delete_rendition(ctx: journal.HandlerContext, entry: journal.JournalEntry, a
 
 def _own_rendition(ctx: journal.HandlerContext, iri: str) -> int:
     """The number of an own rendition object that is public now (a document object is its 대표 정리본). Refusal ``not_a_rendition`` for each other address, and for a withdrawn object: it offers no rendition (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7)."""
-    prefix = f"{ctx.origin}/ap/objects/"
-    try:
-        public_id = ids.parse_public_id(iri[len(prefix):]) if iri.startswith(prefix) else None
-    except ValueError:
-        public_id = None
+    from .. import portable
+
+    public_id = portable.local_object_public_id(ctx.conn, ctx.origin, iri)
     owning = None if public_id is None else federation_store.owning_object(ctx.conn, public_id)
     if owning is None or owning[0].withdrawn_at is not None:
         raise journal.HandlerRefusal("not_a_rendition")
@@ -326,12 +324,10 @@ def plus_one(ctx: journal.HandlerContext, entry: journal.JournalEntry, activity:
 
 def undo_plus_one(ctx: journal.HandlerContext, entry: journal.JournalEntry, activity: dict[str, Any]) -> None:
     """The account takes its +1 back (Section 5.12 rule 4). The row of this actor goes away; an ``Undo`` without a row changes nothing."""
-    prefix = f"{ctx.origin}/ap/objects/"
+    from .. import portable
+
     iri = str(activity["object"]["object"])
-    try:
-        public_id = ids.parse_public_id(iri[len(prefix):]) if iri.startswith(prefix) else None
-    except ValueError:
-        public_id = None
+    public_id = portable.local_object_public_id(ctx.conn, ctx.origin, iri)
     if public_id is None:
         raise journal.HandlerRefusal("not_a_rendition")
     plus_ones.remove(ctx.conn, public_id, actor_iri=entry.actor)

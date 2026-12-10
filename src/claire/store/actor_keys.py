@@ -24,23 +24,34 @@ if TYPE_CHECKING:
 
 __all__ = [
     "ACTOR_KEY_ALGS",
+    "ALL_ACTOR_KEY_ALGS",
+    "PORTABLE_KEY_ALG",
     "SERVER_ACTOR_ACCOUNT_ID",
     "ActorKeyPair",
+    "decode_base58btc",
     "delete_actor_keys",
     "delete_kb_actor_keys",
+    "encode_base58btc",
     "ensure_actor_keys",
     "ensure_kb_actor_keys",
+    "ensure_portable_key",
     "generate_key_pair",
+    "import_portable_key",
     "kb_actor_key_numbers",
     "load_kb_actor_keys",
     "load_kb_public_jwks",
     "load_actor_keys",
     "load_public_jwks",
+    "portable_did_from_public_jwk",
     "public_key_pem",
 ]
 
 SERVER_ACTOR_ACCOUNT_ID: Final[int] = 0
 ACTOR_KEY_ALGS: Final[tuple[str, ...]] = ("rsa2048", "ed25519")
+PORTABLE_KEY_ALG: Final[str] = "portable_ed25519"
+ALL_ACTOR_KEY_ALGS: Final[tuple[str, ...]] = ("rsa2048", "ed25519", "portable_ed25519")
+_B58_ALPHABET: Final[str] = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+_B58_INDEX: Final[dict[str, int]] = {ch: idx for idx, ch in enumerate(_B58_ALPHABET)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +70,62 @@ def _b64u_int(value: int) -> str:
     return _b64u(value.to_bytes((value.bit_length() + 7) // 8, "big"))
 
 
+def _b64u_decode(value: str) -> bytes:
+    return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+
+
+def encode_base58btc(raw: bytes) -> str:
+    """Encode raw bytes in canonical base58-btc format."""
+    leading = 0
+    for byte in raw:
+        if byte == 0:
+            leading += 1
+        else:
+            break
+    num = int.from_bytes(raw, "big")
+    chars: list[str] = []
+    while num > 0:
+        num, rem = divmod(num, 58)
+        chars.append(_B58_ALPHABET[rem])
+    return ("1" * leading) + "".join(reversed(chars))
+
+
+def decode_base58btc(text: str) -> bytes:
+    """Decode a canonical base58-btc string to raw bytes."""
+    if not text:
+        return b""
+    leading = 0
+    for ch in text:
+        if ch == "1":
+            leading += 1
+        else:
+            break
+    num = 0
+    for ch in text:
+        digit = _B58_INDEX.get(ch)
+        if digit is None:
+            raise ValueError("invalid base58btc character")
+        num = num * 58 + digit
+    body = b"" if num == 0 else num.to_bytes((num.bit_length() + 7) // 8, "big")
+    raw = (b"\x00" * leading) + body
+    if encode_base58btc(raw) != text:
+        raise ValueError("non-canonical base58btc encoding")
+    return raw
+
+
+def portable_did_from_public_jwk(public_jwk: dict[str, str]) -> str:
+    """Derive the ``did:key:z6Mk...`` identifier from an Ed25519 public JWK."""
+    if public_jwk.get("kty") != "OKP" or public_jwk.get("crv") != "Ed25519":
+        raise ValueError("portable DID requires an Ed25519 OKP public JWK")
+    raw_x = public_jwk.get("x")
+    if not isinstance(raw_x, str) or not raw_x:
+        raise ValueError("Ed25519 public JWK requires 'x'")
+    pub_bytes = _b64u_decode(raw_x)
+    if len(pub_bytes) != 32:
+        raise ValueError("Ed25519 public key must be 32 bytes")
+    return f"did:key:z{encode_base58btc(b'\xed\x01' + pub_bytes)}"
+
+
 def generate_key_pair(alg: str) -> tuple[dict[str, str], dict[str, str]]:
     """Generate one key pair. Return ``(public JWK, private JWK)``."""
     if alg == "rsa2048":
@@ -66,7 +133,7 @@ def generate_key_pair(alg: str) -> tuple[dict[str, str], dict[str, str]]:
         public = {"kty": "RSA", "alg": "RS256", "n": _b64u_int(numbers.public_numbers.n), "e": _b64u_int(numbers.public_numbers.e)}
         private = {**public, "d": _b64u_int(numbers.d), "p": _b64u_int(numbers.p), "q": _b64u_int(numbers.q), "dp": _b64u_int(numbers.dmp1), "dq": _b64u_int(numbers.dmq1), "qi": _b64u_int(numbers.iqmp)}
         return public, private
-    if alg == "ed25519":
+    if alg in ("ed25519", PORTABLE_KEY_ALG):
         key = ed25519.Ed25519PrivateKey.generate()
         public_raw = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
         private_raw = key.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption())
@@ -122,6 +189,65 @@ def ensure_actor_keys(conn: sqlite3.Connection, account_id: int, secret_service:
     return _ensure(conn, _check_account_id(account_id), secret_service, now=now)
 
 
+def ensure_portable_key(conn: sqlite3.Connection, account_id: int, secret_service: SecretService, *, now: float | None = None) -> tuple[str, bool]:
+    """Ensure a personal account has a ``portable_ed25519`` DID keypair and return ``(did, created)``."""
+    if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id < 1:
+        raise ValueError("portable key requires a personal account_id >= 1")
+    existing = conn.execute("SELECT public_jwk FROM actor_keys WHERE account_id=? AND alg=?", (account_id, PORTABLE_KEY_ALG)).fetchone()
+    if existing is not None:
+        return portable_did_from_public_jwk(json.loads(str(existing[0]))), False
+    public, private = generate_key_pair(PORTABLE_KEY_ALG)
+    sealed = secret_service.encrypt(json.dumps(private, separators=(",", ":")), _aad(account_id, PORTABLE_KEY_ALG))
+    created_at = time.time() if now is None else float(now)
+    with conn:
+        inserted = conn.execute(
+            "INSERT OR IGNORE INTO actor_keys(account_id, alg, public_jwk, private_ciphertext, private_nonce, key_version, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (account_id, PORTABLE_KEY_ALG, json.dumps(public, separators=(",", ":")), sealed.ciphertext, sealed.nonce, sealed.key_version, created_at),
+        ).rowcount
+    row = conn.execute("SELECT public_jwk FROM actor_keys WHERE account_id=? AND alg=?", (account_id, PORTABLE_KEY_ALG)).fetchone()
+    assert row is not None
+    return portable_did_from_public_jwk(json.loads(str(row[0]))), inserted > 0
+
+
+def import_portable_key(conn: sqlite3.Connection, account_id: int, private_jwk: dict[str, Any], secret_service: SecretService, *, now: float | None = None) -> str:
+    """Validate and store an imported ``portable_ed25519`` keypair for a personal account and return its ``did:key``."""
+    if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id < 1:
+        raise ValueError("portable key import requires a personal account_id >= 1")
+    if private_jwk.get("kty") != "OKP" or private_jwk.get("crv") != "Ed25519":
+        raise ValueError("imported portable key must be an Ed25519 OKP JWK")
+    raw_d = private_jwk.get("d")
+    if not isinstance(raw_d, str) or not raw_d:
+        raise ValueError("imported portable key requires 'd'")
+    priv_bytes = _b64u_decode(raw_d)
+    if len(priv_bytes) != 32:
+        raise ValueError("Ed25519 private key must be 32 bytes")
+    priv_obj = ed25519.Ed25519PrivateKey.from_private_bytes(priv_bytes)
+    pub_bytes = priv_obj.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    expected_x = _b64u(pub_bytes)
+    given_x = private_jwk.get("x")
+    if given_x is not None and given_x != expected_x:
+        raise ValueError("imported portable JWK public/private mismatch")
+    public = {"kty": "OKP", "crv": "Ed25519", "alg": "Ed25519", "x": expected_x}
+    private = {**public, "d": _b64u(priv_bytes)}
+    sealed = secret_service.encrypt(json.dumps(private, separators=(",", ":")), _aad(account_id, PORTABLE_KEY_ALG))
+    created_at = time.time() if now is None else float(now)
+    with conn:
+        conn.execute(
+            """
+            INSERT INTO actor_keys(account_id, alg, public_jwk, private_ciphertext, private_nonce, key_version, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(account_id, alg) DO UPDATE SET
+                public_jwk=excluded.public_jwk,
+                private_ciphertext=excluded.private_ciphertext,
+                private_nonce=excluded.private_nonce,
+                key_version=excluded.key_version,
+                created_at=excluded.created_at
+            """,
+            (account_id, PORTABLE_KEY_ALG, json.dumps(public, separators=(",", ":")), sealed.ciphertext, sealed.nonce, sealed.key_version, created_at),
+        )
+    return portable_did_from_public_jwk(public)
+
+
 def _ensure(conn: sqlite3.Connection, account_id: int, secret_service: SecretService, *, now: float | None) -> bool:
     existing = {str(r[0]) for r in conn.execute("SELECT alg FROM actor_keys WHERE account_id=?", (account_id,))}
     missing = [alg for alg in ACTOR_KEY_ALGS if alg not in existing]
@@ -173,7 +299,7 @@ def _load(conn: sqlite3.Connection, account_id: int, secret_service: SecretServi
         (account_id,),
     ).fetchall()
     pairs: list[ActorKeyPair] = []
-    for alg, public_jwk, ciphertext, nonce, key_version, created_at in sorted(rows, key=lambda r: ACTOR_KEY_ALGS.index(str(r[0]))):
+    for alg, public_jwk, ciphertext, nonce, key_version, created_at in sorted(rows, key=lambda r: ALL_ACTOR_KEY_ALGS.index(str(r[0]))):
         plaintext = secret_service.decrypt(bytes(ciphertext), bytes(nonce), _aad(account_id, str(alg)), int(key_version))
         pairs.append(ActorKeyPair(alg=str(alg), public_jwk=json.loads(public_jwk), private_jwk=json.loads(plaintext), created_at=float(created_at)))
     return pairs

@@ -43,6 +43,22 @@
           "x": "GdIZFOZ7MT9n07TVpXSKBTnv6tiJOnVT8hPFpnopdsA",
           "d": "PljvP5G6hiIghW-CqadpnvXTibcAbvpdmdngZN51bGM"
         }
+      },
+      {
+        "alg": "portable_ed25519",
+        "public_jwk": {
+          "kty": "OKP",
+          "crv": "Ed25519",
+          "alg": "Ed25519",
+          "x": "TirOR2oAZ_IrG2RQIrg5K3bhLSNWphX72IPNV_iCdiI"
+        },
+        "private_jwk": {
+          "kty": "OKP",
+          "crv": "Ed25519",
+          "alg": "Ed25519",
+          "x": "TirOR2oAZ_IrG2RQIrg5K3bhLSNWphX72IPNV_iCdiI",
+          "d": "522W0P6SOTYWEtgnVhd2OW_j5HGLGBTuJzY2OXJMFJ4"
+        }
       }
     ]
   }

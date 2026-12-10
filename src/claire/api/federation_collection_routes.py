@@ -22,8 +22,9 @@ import nh3
 
 from ..core import ids
 from ..extract.rendition_templates import PRIMARY_RENDITION_TEMPLATE
-from ..federation import object_collections
+from ..federation import object_collections, portable
 from ..federation.knowledge import access as knowledge_access
+from ..store import accounts as accounts_store
 from ..store import db as dbm
 from ..store import document_renditions as renditions_store
 from ..store import plus_ones as plus_ones_store
@@ -58,30 +59,88 @@ class StructuredObjectCollectionResponse(_Sealed):
     next_cursor: str | None
 
 
-def known_replies(conn: Any, client: Any, *, origin: str, public_id: int, author_account_id: int, actor_ids: list[int]) -> tuple[list[str], list[str]]:
+def _object_target_iris(conn: Any, client: Any, *, origin: str, public_id: int, author_account_id: int) -> list[str]:
+    classic_iri = f"{origin}/ap/objects/{public_id}"
+    try:
+        author = accounts_store.AccountStore(conn).get(int(author_account_id))
+        author_did = author.portable_did
+    except accounts_store.AccountNotFound:
+        author_did = None
+    if not author_did:
+        return [classic_iri]
+    obj = federation_store.get_object(conn, public_id)
+    portable_path = obj.portable_path if obj is not None else None
+    if obj is None:
+        note = notes_store.get_note(client, public_id)
+        portable_path = None if note is None else note.portable_path
+    portable_iri = portable.object_portable_iri(origin, public_id, portable_did=author_did, portable_path=portable_path)
+    return list(dict.fromkeys([classic_iri, portable_iri]))
+
+
+def known_replies(
+    conn: Any,
+    client: Any,
+    *,
+    origin: str,
+    public_id: int,
+    author_account_id: int,
+    actor_ids: list[int],
+) -> tuple[list[str], list[str]]:
     """The public replies to the own object ``public_id`` that this server knows: (replies of the author of the object, replies of other actors).
 
     A note of this server is a reply while it is not deleted and its account is an actor now. A received post is a reply while its host is a permitted remote address that is not blocked.
     """
-    object_iri = f"{origin}/ap/objects/{public_id}"
+    target_iris = _object_target_iris(conn, client, origin=origin, public_id=public_id, author_account_id=author_account_id)
     own: list[str] = []
     others: list[str] = []
     # An opinion that the owner or the admin hid is not listed (Section 5.11 D5), also a reply of this server (RD30: it is an opinion as a post of another server).
-    hidden = {str(row[0]) for row in client.execute("SELECT opinion_iri FROM federation_opinions WHERE object_iri=? AND hidden_at IS NOT NULL", (object_iri,))}
-    for note_id, account_id in notes_store.reply_notes(client, object_iri):
-        if account_id in actor_ids and f"{origin}/ap/objects/{note_id}" not in hidden:
-            (own if account_id == author_account_id else others).append(f"{origin}/ap/objects/{note_id}")
+    placeholders = ",".join("?" for _ in target_iris)
+    hidden = {str(row[0]) for row in client.execute(f"SELECT opinion_iri FROM federation_opinions WHERE object_iri IN ({placeholders}) AND hidden_at IS NOT NULL", tuple(target_iris))}
+    owner_dids: dict[int, str | None] = {}
+    seen_notes: set[int] = set()
+    for target_iri in target_iris:
+        for note_id, account_id in notes_store.reply_notes(client, target_iri):
+            if note_id in seen_notes or account_id not in actor_ids:
+                continue
+            seen_notes.add(note_id)
+            if account_id not in owner_dids:
+                try:
+                    owner = accounts_store.AccountStore(conn).get(int(account_id))
+                    owner_dids[account_id] = owner.portable_did
+                except accounts_store.AccountNotFound:
+                    owner_dids[account_id] = None
+            note_obj = notes_store.get_note(client, note_id)
+            note_iri = portable.object_portable_iri(origin, note_id, portable_did=owner_dids[account_id], portable_path=None if note_obj is None else note_obj.portable_path)
+            if f"{origin}/ap/objects/{note_id}" in hidden or note_iri in hidden:
+                continue
+            (own if account_id == author_account_id else others).append(note_iri)
     # The posts of other servers: delivered (the timeline) and fetched (the opinions, phase E7a).
-    fetched = [str(row[0]) for row in client.execute("SELECT opinion_iri FROM federation_opinions WHERE object_iri=? AND parent_iri=? AND kind='reply' AND hidden_at IS NULL ORDER BY COALESCE(published, fetched_at)", (object_iri, object_iri))]
-    for iri in dict.fromkeys([*client_store.received_reply_iris(client, object_iri), *fetched]):
+    remote_candidates: list[str] = []
+    for target_iri in target_iris:
+        fetched = [str(row[0]) for row in client.execute("SELECT opinion_iri FROM federation_opinions WHERE object_iri=? AND parent_iri=? AND kind='reply' AND hidden_at IS NULL ORDER BY COALESCE(published, fetched_at)", (target_iri, target_iri))]
+        remote_candidates.extend(client_store.received_reply_iris(client, target_iri))
+        remote_candidates.extend(fetched)
+    for iri in dict.fromkeys(remote_candidates):
         host = _remote_host(iri, origin)
         if host is not None and iri not in hidden and federation_store.blocking_domain(conn, host) is None:
             others.append(iri)
     return own, others
 
 
-def collection_internal_routes(*, origin: Callable[[], str], open_store: Callable[[], Any], open_client: Callable[[], Any], actor_account_ids: Callable[[Any], list[int]], open_writer: Callable[[], Any]) -> list[BaseRoute]:
+def collection_internal_routes(
+    *,
+    origin: Callable[[], str],
+    open_store: Callable[[], Any],
+    open_client: Callable[[], Any],
+    actor_account_ids: Callable[[Any], list[int]],
+    open_writer: Callable[[], Any],
+    ensure_portable_identity: Callable[[accounts_store.Account], accounts_store.Account] | None = None,
+) -> list[BaseRoute]:
     """The routes of this module. The callables are the helpers of ``federation_internal_routes``; ``open_writer`` gives a connection that can write (the readers of a body)."""
+
+    def _owner_account(store: accounts_store.AccountStore, account_id: int) -> accounts_store.Account:
+        account = store.get(int(account_id))
+        return ensure_portable_identity(account) if ensure_portable_identity is not None else account
 
     def object_collection(request: Request) -> Response:
         name = request.path_params["name"]
@@ -115,10 +174,12 @@ def collection_internal_routes(*, origin: Callable[[], str], open_store: Callabl
                 obj = federation_store.get_object(store.conn, public_id)
                 if obj is None:
                     return _not_found()
-                base = f"{origin()}/ap/objects/"
+                canonical = origin()
+                owner = _owner_account(store, obj.account_id)
+                doc_iri = portable.object_portable_iri(canonical, public_id, portable_did=owner.portable_did, portable_path=obj.portable_path)
                 # A withdrawn object (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7) offers no rendition: its collection, which its record names, has no item.
-                items = [] if obj.withdrawn_at is not None else [f"{base}{public_id}"] + [f"{base}{r.public_id}" for r in federation_store.rendition_objects_of(store.conn, public_id)]
-                return _json(ObjectCollectionResponse(document=object_collections.renditions_collection(iri, items)))
+                items = [] if obj.withdrawn_at is not None else [doc_iri] + [portable.object_portable_iri(canonical, r.public_id, portable_did=owner.portable_did) for r in federation_store.rendition_objects_of(store.conn, public_id)]
+                return _json(ObjectCollectionResponse(document=object_collections.renditions_collection(f"{doc_iri}/renditions", items)))
             if name != "replies":
                 counts = client_store.count_object_reactions(client, [public_id])[public_id]
                 return _json(StructuredObjectCollectionResponse(items=[], total=counts["like" if name == "likes" else "announce"], prev_cursor=None, next_cursor=None))
@@ -162,6 +223,9 @@ def collection_internal_routes(*, origin: Callable[[], str], open_store: Callabl
             if owning is None or owning[0].withdrawn_at is not None:
                 return _not_found()
             obj, rendition_object = owning
+            owner = _owner_account(store, obj.account_id)
+            rendition_path = obj.portable_path if rendition_object is None else None
+            object_iri = portable.object_portable_iri(canonical, public_id, portable_did=owner.portable_did, portable_path=rendition_path)
             template = PRIMARY_RENDITION_TEMPLATE if rendition_object is None else rendition_object.template
             rendition = renditions_store.get_rendition(store.conn, obj.document_id, obj.kb_id, template)
             document = dbm.get_document_row(store.conn, obj.document_id, kb_id=obj.kb_id)
@@ -180,8 +244,7 @@ def collection_internal_routes(*, origin: Callable[[], str], open_store: Callabl
             writer.commit()
         finally:
             writer.close()
-        iri = f"{canonical}/ap/objects/{public_id}"
-        body = object_collections.rendition_body_document(f"{iri}/body", iri, html=nh3.clean(compiled), source=source, body_hash=hashlib.sha256(source.encode("utf-8")).hexdigest())
+        body = object_collections.rendition_body_document(f"{object_iri}/body", object_iri, html=nh3.clean(compiled), source=source, body_hash=hashlib.sha256(source.encode("utf-8")).hexdigest())
         return _json(ObjectCollectionResponse(document=body))
 
     def source_index(request: Request) -> Response:
@@ -201,15 +264,21 @@ def collection_internal_routes(*, origin: Callable[[], str], open_store: Callabl
                 return _not_found()
             actor_ids = actor_account_ids(store)
             rows = store.conn.execute(
-                "SELECT o.public_id FROM federation_objects o JOIN documents d ON d.id = o.document_id AND d.kb_id = o.kb_id WHERE d.source_key=? AND o.withdrawn_at IS NULL ORDER BY o.published_at DESC LIMIT ?",
+                "SELECT o.public_id, o.account_id, o.portable_path FROM federation_objects o JOIN documents d ON d.id = o.document_id AND d.kb_id = o.kb_id WHERE d.source_key=? AND o.withdrawn_at IS NULL ORDER BY o.published_at DESC LIMIT ?",
                 (key, SOURCE_INDEX_DOCUMENTS_MAX),
             ).fetchall()
             items: list[str] = []
-            for (public_id,) in rows:
-                if quoted_object(store.conn, client, int(public_id), actor_ids=actor_ids) is None:
+            owners: dict[int, accounts_store.Account] = {}
+            for public_id, account_id, portable_path in rows:
+                pid = int(public_id)
+                if quoted_object(store.conn, client, pid, actor_ids=actor_ids) is None:
                     continue
-                items.append(f"{canonical}/ap/objects/{public_id}")
-                items += [f"{canonical}/ap/objects/{r.public_id}" for r in federation_store.rendition_objects_of(store.conn, int(public_id))]
+                aid = int(account_id)
+                if aid not in owners:
+                    owners[aid] = _owner_account(store, aid)
+                owner = owners[aid]
+                items.append(portable.object_portable_iri(canonical, pid, portable_did=owner.portable_did, portable_path=None if portable_path is None else str(portable_path)))
+                items += [portable.object_portable_iri(canonical, r.public_id, portable_did=owner.portable_did) for r in federation_store.rendition_objects_of(store.conn, pid)]
         finally:
             client.close()
             store.conn.close()

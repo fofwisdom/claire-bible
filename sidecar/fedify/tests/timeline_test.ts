@@ -2,9 +2,10 @@
 // All servers are in this process. The remote servers are a key pair, actor documents, and a table of object documents that the fetch of this file gives.
 
 import assert from "node:assert/strict";
-import { generateCryptoKeyPair, MemoryKvStore, signRequest } from "@fedify/fedify";
-import { type Activity, Announce, Audio, Collection, Create, CryptographicKey, Delete, Document, Endpoints, Image, LanguageString, Like, Mention, Note, Page, Person, PUBLIC_COLLECTION, Question, QuoteAuthorization, Undo, Update, Video } from "@fedify/fedify/vocab";
+import { generateCryptoKeyPair, MemoryKvStore, signObject, signRequest } from "@fedify/fedify";
+import { type Activity, Announce, Audio, Collection, Create, CryptographicKey, Delete, Document, Endpoints, Image, LanguageString, Like, Mention, Multikey, Note, Page, Person, PUBLIC_COLLECTION, Question, QuoteAuthorization, Undo, Update, Video } from "@fedify/fedify/vocab";
 import { InternalApi } from "../src/internal_api.ts";
+import { didKeyMaterialFromPair, signIfPortable } from "../src/portable.ts";
 import { Sidecar } from "../src/sidecar.ts";
 import { CONTENT_MAX_BYTES, MAX_ATTACHMENTS } from "../src/timeline.ts";
 import { fakeClaire, fixture, KEY } from "./fixtures.ts";
@@ -214,6 +215,7 @@ Deno.test("an Update has the changed object and asks no interest, and only the f
 // --- Inbound interactions with an account (contract 1.4, unit FP4-8) ---
 
 const ALICE_ACTOR = `${ORIGIN}/ap/actors/116412345678901234`;
+const ALICE_COMPAT = `${ORIGIN}/.well-known/apgateway/did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV/ap/actors/116412345678901234`;
 const ALICE_OBJECT = `${ORIGIN}/ap/objects/816412345678901234`;
 
 Deno.test("a public reply with a mention from an actor that no account follows is the timeline event of the contract fixture, without a fetch of an object", async () => {
@@ -245,12 +247,12 @@ Deno.test("a non-public message to an account goes to Claire without content, an
     const notice = delivery.body.object as Record<string, unknown>;
     const text = (fixture("timeline_event_private_notice").response.notices as { content: string }[])[0].content;
     assert.equal(delivery.body.type, "Create");
-    assert.equal(delivery.body.actor, ALICE_ACTOR);
+    assert.equal(delivery.body.actor, ALICE_COMPAT);
     assert.equal(delivery.body.to, BOB);
     assert.equal(delivery.body.cc, undefined);
     assert.equal(notice.type, "Note");
-    assert.match(String(notice.id), new RegExp(`^${ALICE_ACTOR}#auto-replies/[0-9a-f]{32}$`));
-    assert.equal(notice.attributedTo, ALICE_ACTOR);
+    assert.match(String(notice.id), new RegExp(`^${ALICE_COMPAT}#auto-replies/[0-9a-f]{32}$`));
+    assert.equal(notice.attributedTo, ALICE_COMPAT);
     assert.equal(notice.inReplyTo, "https://remote.example/notes/61");
     assert.equal(notice.to, BOB);
     assert.equal(notice.cc, undefined);
@@ -261,7 +263,7 @@ Deno.test("a non-public message to an account goes to Claire without content, an
     assert.ok(!JSON.stringify(delivery.body).includes("Public"));
     // The ID has a digest of the object ID: a second run of the same activity makes the same Note.
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("https://remote.example/notes/61")));
-    assert.equal(notice.id, `${ALICE_ACTOR}#auto-replies/${[...digest.slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("")}`);
+    assert.equal(notice.id, `${ALICE_COMPAT}#auto-replies/${[...digest.slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("")}`);
   } finally {
     restore();
   }
@@ -526,6 +528,76 @@ Deno.test("inbound Create(Note) poll votes target local Question and route to /i
     assert.deepEqual(fake.timelineEvents, []);
     assert.equal(fake.events.length, 2);
     assert.equal(fake.events[1].vote_option, "Blue");
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("an unfollowed portable Create(Note) reply mentioning a local portable actor routes to timelineEvents without fetching the Note", async () => {
+  const { fake, sidecar, objects, fetched, restore } = setup();
+  try {
+    fake.timelineDecision = { decision: "accepted", reason: null, items: 1, notices: [], forward_actor_public_ids: [] };
+    const edKeys = await generateCryptoKeyPair("Ed25519");
+    const didKey = await didKeyMaterialFromPair(edKeys.privateKey, edKeys.publicKey);
+    const erinActor = `https://remote.example/.well-known/apgateway/${didKey.did}/ap/actors/erin`;
+    const erinPerson = await signObject(
+      new Person({
+        id: new URL(erinActor),
+        preferredUsername: "erin",
+        inbox: new URL(`${erinActor}/inbox`),
+        endpoints: new Endpoints({ sharedInbox: new URL("https://remote.example/inbox") }),
+        publicKey: new CryptographicKey({ id: new URL(`${erinActor}#main-key`), owner: new URL(erinActor), publicKey: remoteKeys.publicKey }),
+        assertionMethod: new Multikey({ id: didKey.verificationMethod, controller: new URL(erinActor), publicKey: didKey.publicKey }),
+      }),
+      didKey.privateKey,
+      didKey.verificationMethod,
+    );
+    objects.set(erinActor, await erinPerson.toJsonLd());
+
+    const aliceActor = `${ORIGIN}/.well-known/apgateway/did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV/ap/actors/116412345678901234`;
+    const localParent = `${ORIGIN}/.well-known/apgateway/did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV/ap/objects/816412345678901234`;
+    const replyUrl = `https://remote.example/.well-known/apgateway/${didKey.did}/ap/objects/999`;
+    const loader = (await sidecar.createContext()).contextLoader;
+    const replyNote = await signIfPortable(
+      new Note({
+        id: new URL(replyUrl),
+        attribution: new URL(erinActor),
+        content: "<p>@alice hello</p>",
+        replyTarget: new URL(localParent),
+        to: PUBLIC_COLLECTION,
+        ccs: [new URL(`${erinActor}/followers`), new URL(aliceActor)],
+        tags: [new Mention({ href: new URL(aliceActor), name: "@alice@claire.example.com" })],
+        published: PUBLISHED,
+      }),
+      didKey,
+      loader,
+    );
+    const create = await signIfPortable(
+      new Create({
+        id: new URL(`${replyUrl}#create`),
+        actor: new URL(erinActor),
+        object: replyNote,
+        to: PUBLIC_COLLECTION,
+        ccs: [new URL(`${erinActor}/followers`), new URL(aliceActor)],
+        published: PUBLISHED,
+      }),
+      didKey,
+      loader,
+    );
+    const req = await signRequest(
+      new Request(`${ORIGIN}/ap/actors/116412345678901234/inbox`, { method: "POST", headers: { "content-type": AS2 }, body: JSON.stringify(await create.toJsonLd({ format: "compact", contextLoader: loader })) }),
+      remoteKeys.privateKey,
+      new URL(`${erinActor}#main-key`),
+    );
+    const res = await sidecar.handle(req);
+    assert.equal(res.status, 202, `${await res.text()} calls=${JSON.stringify(fake.calls)}`);
+    assert.ok(!fetched.includes(replyUrl));
+    assert.equal(fake.events.length, 0);
+    assert.equal(fake.timelineEvents.length, 1);
+    assert.equal(fake.timelineEvents[0].object_iri, replyUrl);
+    assert.equal(fake.timelineEvents[0].in_reply_to, localParent);
+    assert.deepEqual(fake.timelineEvents[0].mentioned, [aliceActor]);
+    assert.equal(fake.timelineEvents[0].verified_by, "object-integrity-proof");
   } finally {
     restore();
   }

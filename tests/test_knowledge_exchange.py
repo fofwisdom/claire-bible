@@ -25,7 +25,7 @@ import pytest
 
 from claire.api.federation_internal import federation_socket_path, service_key_path
 from claire.core import ids
-from claire.federation import known_servers
+from claire.federation import known_servers, portable
 from claire.federation.knowledge import remote_kbs
 from claire.ontology.base import normalize_name
 from claire.store import accounts as accounts_store
@@ -118,11 +118,18 @@ def _caller(server: _Server, account_id: int):
     return call
 
 
+def _actor_iri(server: _Server, account_id: int) -> str:
+    conn = server.db()
+    try:
+        return portable.account_portable_actor_iri(accounts_store.AccountStore(conn).get(account_id), server.origin)
+    finally:
+        conn.close()
+
+
 def test_e2e_a_contribution_across_two_real_servers_with_approval_and_a_grant(tmp_path: Path) -> None:
     a, b = _Server(tmp_path, "a"), _Server(tmp_path, "b")
     a_ids = _setup(a, "admin_a", {"ben": BEN_PUBLIC, "ann": 116412345678901237})
     b_ids = _setup(b, "admin_b", {"ann": 216412345678901237})
-    ben_actor = f"{a.origin}/ap/actors/{BEN_PUBLIC}"
     # A personal knowledge base of ben with documents and their extractions (the input of a contribution).
     _personal_documents(a, a_ids["ben"], {"doc-cities": "Cities of Korea", "doc-towns": "Towns of Korea", "doc-villages": "Villages of Korea"})
     conn = a.db()
@@ -149,6 +156,7 @@ def test_e2e_a_contribution_across_two_real_servers_with_approval_and_a_grant(tm
         # 2. KF4: ben contributes to the theme; the account actor of ben sends Offer, and the server actor of A follows Cities.
         sent = ben("POST", "/submissions", {"documents": ["doc-cities"], "theme": theme_number})
         assert sent.status_code == 201, sent.text
+        ben_actor = _actor_iri(a, a_ids["ben"])
         submission = sent.json()["submission"]["number"]
         traffic = _run(a, b, "a:outbox,b:outbox")
         assert any(line.startswith(f"POST b.claire.test/ap/kb/{cities['number']}/inbox") for line in traffic), traffic
@@ -251,7 +259,6 @@ def test_e2e_a_curation_across_two_real_servers_then_a_revision_and_a_removal_at
     a, b = _Server(tmp_path, "a"), _Server(tmp_path, "b")
     a_ids = _setup(a, "admin_a", {"ann": 116412345678901237})
     b_ids = _setup(b, "admin_b", {"ann": 216412345678901237, "ben": 216412345678901236})
-    ben_actor = f"{b.origin}/ap/actors/216412345678901236"
     _personal_documents(b, b_ids["ben"], {"doc-cities": "Cities of Korea"})
     conn = a.db()
     try:
@@ -291,6 +298,7 @@ def test_e2e_a_curation_across_two_real_servers_then_a_revision_and_a_removal_at
         _run(a, b, "a:remote")
         assert [(c["document"], c["state"], c["error"]) for c in ann_a("GET", f"{a_base}/remote-sources").json()["curations"]] == [(document_iri, "done", None)]
         (copy,) = ann_a("GET", f"{a_base}/contributions").json()["contributions"]
+        ben_actor = _actor_iri(b, b_ids["ben"])
         assert (copy["origin"], copy["state"], copy["remote"]) == ("curation", "visible", {"document": document_iri, "knowledge_base": kb_actor, "credit": ben_actor}), copy
         assert {"Korea", "Seoul", "Busan"} <= {name for (name,) in _rows(a, "SELECT name FROM entities WHERE kb_id=?", places["id"])}
 
@@ -364,7 +372,6 @@ def test_e2e_an_automatic_contribution_across_two_real_servers(tmp_path: Path) -
     a, b = _Server(tmp_path, "a"), _Server(tmp_path, "b")
     a_ids = _setup(a, "admin_a", {"ben": BEN_PUBLIC, "ann": 116412345678901237})
     b_ids = _setup(b, "admin_b", {"ann": 216412345678901237})
-    ben_actor = f"{a.origin}/ap/actors/{BEN_PUBLIC}"
     _keyed_documents(a, a_ids["ben"], {"seoul": ["Korea", "Seoul", "Busan"], "daegu": ["Korea", "Daegu", "Incheon"], "space": ["Mars", "Jupiter", "Saturn"]})
     conn = a.db()
     try:
@@ -404,6 +411,7 @@ def test_e2e_an_automatic_contribution_across_two_real_servers(tmp_path: Path) -
 
         # 3. The judgement run of A puts Cities in the theme and runs the rules: the account actor of ben sends one Offer with claire:automatic for each matching document.
         assert admin_a("POST", "/api/admin/themes/judge").status_code == 200
+        ben_actor = _actor_iri(a, a_ids["ben"])
         _run(a, b, "a:outbox,b:outbox")
         pending = ann_b("GET", f"/kb/{cities['number']}/contributions?state=pending").json()["contributions"]
         assert sorted((c["title"], c["origin"], c["remote"]["credit"]) for c in pending) == [("daegu", "auto", ben_actor), ("seoul", "auto", ben_actor)], pending

@@ -14,7 +14,8 @@ import { fakeClaire, KEY } from "./fixtures.ts";
 const ORIGIN = "https://claire.example.com";
 const HOST = "claire.example.com";
 const ALICE = "116412345678901234";
-const ALICE_URL = `${ORIGIN}/ap/actors/${ALICE}`;
+const ALICE_DID = "did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV";
+const ALICE_URL = `${ORIGIN}/.well-known/apgateway/${ALICE_DID}/ap/actors/${ALICE}`;
 const REMOTE = "https://mastodon.example";
 // The same server as the DNS of the network of claire.bible gives it: a private address.
 const PRIVATE_REMOTE = "https://192.168.153.23";

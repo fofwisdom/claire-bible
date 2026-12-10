@@ -547,6 +547,12 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         # Moderation blocks and outbound reports (FNU2b)
         *((m, "/api/account/federation/blocks") for m in ("GET", "HEAD", "POST")),
         ("DELETE", "/api/account/federation/blocks/{block_id}"),
+        ("GET", "/api/account/federation/portable"),
+        ("HEAD", "/api/account/federation/portable"),
+        ("PATCH", "/api/account/federation/portable"),
+        ("POST", "/api/account/federation/portable/export"),
+        ("POST", "/api/account/federation/portable/import"),
+        ("POST", "/api/account/federation/portable/move"),
         ("POST", "/api/federation/reports"),
         # Profile media & note image uploads (FNU2c-1)
         *((m, "/api/account/profile") for m in ("GET", "HEAD")),

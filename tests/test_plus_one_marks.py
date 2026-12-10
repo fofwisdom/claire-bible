@@ -14,7 +14,7 @@ from typing import Any, cast
 from starlette.testclient import TestClient
 
 from claire.api.server import create_app
-from claire.federation import plus_one_marks
+from claire.federation import plus_one_marks, portable
 from claire.federation.knowledge import vocabulary
 from claire.ingest.source_key import source_key
 from claire.store import accounts as accounts_store
@@ -95,8 +95,8 @@ def test_e2e_an_account_gives_a_plus_one_to_a_rendition_of_this_server_and_takes
     # An account gives at most 60 marks in one hour.
     conn = dbm.connect_existing(env["db_file"])
     try:
-        bob_public = conn.execute("SELECT public_id FROM accounts WHERE id=?", (env["bob_id"],)).fetchone()[0]
-        actor = f"{s.public_url.rstrip('/')}/ap/actors/{bob_public}"
+        bob_acct = portable.ensure_account_portable_identity(conn, accounts_store.AccountStore(conn).get(env["bob_id"]), origin=s.public_url.rstrip("/"))
+        actor = portable.account_portable_actor_iri(bob_acct, s.public_url.rstrip("/"))
         conn.executemany("INSERT INTO rendition_plus_ones (object_public_id, actor_iri, actor_host, activity_iri, created_at) VALUES (?, ?, 'x', ?, ?)", [(n, actor, f"{actor}#p/{n}", time.time()) for n in range(1, plus_one_marks.ACCOUNT_HOURLY_LIMIT + 1)])
         conn.commit()
     finally:

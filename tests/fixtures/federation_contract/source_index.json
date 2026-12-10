@@ -14,8 +14,8 @@
       "type": "OrderedCollection",
       "totalItems": 2,
       "orderedItems": [
-        "https://claire.example.com/ap/objects/816412345678901234",
-        "https://claire.example.com/ap/objects/816412345678901260"
+        "https://claire.example.com/.well-known/apgateway/did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV/ap/objects/816412345678901234",
+        "https://claire.example.com/.well-known/apgateway/did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV/ap/objects/816412345678901260"
       ]
     }
   }

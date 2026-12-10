@@ -23,7 +23,8 @@ Deno.test("a remote server follows and unfollows an actor of a real Claire", asy
   const api = new InternalApi({ key, transport: (request) => realFetch(request, { client }) });
   const sidecar = new Sidecar({ api, kv: new MemoryKvStore() });
   const origin = (await sidecar.config()).canonical_origin;
-  const actorUrl = `${origin}/ap/actors/${actorId}`;
+  const actorRecord = await api.actor(actorId);
+  const actorUrl = actorRecord?.portable_did ? `${origin}/.well-known/apgateway/${actorRecord.portable_did}/ap/actors/${actorId}` : `${origin}/ap/actors/${actorId}`;
 
   const remoteKeys = await generateCryptoKeyPair("RSASSA-PKCS1-v1_5");
   const remoteActor = async (iri: string) =>

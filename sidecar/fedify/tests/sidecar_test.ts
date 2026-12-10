@@ -9,7 +9,9 @@ import { fakeClaire, fixture, KEY } from "./fixtures.ts";
 
 const ORIGIN = "https://claire.example.com";
 const ALICE = "116412345678901234";
-const ALICE_URL = `${ORIGIN}/ap/actors/${ALICE}`;
+const ALICE_DID = "did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV";
+const ALICE_URL = `${ORIGIN}/.well-known/apgateway/${ALICE_DID}/ap/actors/${ALICE}`;
+const ALICE_PORTABLE_ID = `ap+ef61://${ALICE_DID}/ap/actors/${ALICE}`;
 const SERVER_URL = `${ORIGIN}/ap/actors/server`;
 const AS2 = "application/activity+json";
 const JRD = "application/jrd+json";
@@ -66,10 +68,10 @@ Deno.test("a handle resolves to an actor document with the canonical origin", as
   assert.equal(doc.discoverable, true);
   assert.equal(doc.indexable, true);
   const publicKey = doc.publicKey as Record<string, unknown>;
-  assert.equal(publicKey.owner, ALICE_URL);
+  assert.equal(publicKey.owner, ALICE_PORTABLE_ID);
   assert.match(String(publicKey.publicKeyPem), /^-----BEGIN PUBLIC KEY-----/);
   const assertion = ([doc.assertionMethod].flat() as Record<string, unknown>[]);
-  assert.ok(assertion.some((m) => m.controller === ALICE_URL && String(m.publicKeyMultibase).startsWith("z6Mk")), "Ed25519 multikey");
+  assert.ok(assertion.some((m) => m.controller === ALICE_PORTABLE_ID && String(m.publicKeyMultibase).startsWith("z6Mk")), "Ed25519 multikey");
   assert.equal(doc.followers, `${ALICE_URL}/followers`);
   assert.equal(doc.outbox, `${ALICE_URL}/outbox`);
   // The following collection (contract 1.3, unit FP4-3) shows its total only.
@@ -159,7 +161,9 @@ Deno.test("credentials are ignored and no cookie is set", async () => {
   const plain = await get(`/ap/actors/${ALICE}`, AS2);
   const withCredentials = await get(`/ap/actors/${ALICE}`, AS2, { cookie: "claire_session=secret-session", authorization: "Bearer secret-token" });
   assert.equal(withCredentials.status, 200);
-  assert.equal(withCredentials.text, plain.text);
+  const { proof: _plainProof, ...plainWithoutProof } = plain.json!;
+  const { proof: _credProof, ...credWithoutProof } = withCredentials.json!;
+  assert.deepEqual(credWithoutProof, plainWithoutProof);
   assert.equal(withCredentials.headers.get("set-cookie"), null);
 });
 
@@ -513,13 +517,14 @@ Deno.test("webfinger resolves handles case-insensitively and preserves stored pr
 
   const mixed = await get(webfinger("AlIcE@claire.example.com"), JRD);
   assert.equal(mixed.status, 200);
-  assert.equal(mixed.json?.subject, "acct:AlIcE@claire.example.com");
+  assert.equal(mixed.json?.subject, "acct:Alice@claire.example.com");
   assert.equal(link(mixed.json, "self")?.href, ALICE_URL);
   assert.equal(link(mixed.json, "http://webfinger.net/rel/profile-page")?.href, `${ORIGIN}/@Alice/`);
 
   const byActor = await get(`/.well-known/webfinger?resource=${encodeURIComponent(ALICE_URL)}`, JRD);
   assert.equal(byActor.status, 200);
-  assert.ok(((byActor.json?.aliases ?? []) as string[]).includes("acct:Alice@claire.example.com"));
+  assert.equal(byActor.json?.subject, "acct:Alice@claire.example.com");
+  assert.ok(((byActor.json?.aliases ?? []) as string[]).includes(ALICE_URL));
 
   const serverMixed = await get(webfinger("CLAIRE@claire.example.com"), JRD);
   assert.equal(serverMixed.status, 200);
@@ -595,13 +600,13 @@ Deno.test("split-domain config uses handle_host for WebFinger and canonical_orig
 
   const fingerOnWeb = await get(webfinger("alice@example.com"), JRD);
   assert.equal(fingerOnWeb.status, 200);
-  assert.equal(fingerOnWeb.json?.subject, "acct:alice@example.com");
+  assert.equal(fingerOnWeb.json?.subject, "acct:alice@claire.example.com");
   assert.equal(link(fingerOnWeb.json, "self")?.href, ALICE_URL);
   assert.equal(link(fingerOnWeb.json, "http://webfinger.net/rel/profile-page")?.href, `${ORIGIN}/@alice/`);
 
   const fingerOnHandle = await get(webfinger("alice@example.com"), JRD, { host: "example.com" }, "https://example.com");
   assert.equal(fingerOnHandle.status, 200);
-  assert.equal(fingerOnHandle.json?.subject, "acct:alice@example.com");
+  assert.equal(fingerOnHandle.json?.subject, "acct:alice@claire.example.com");
   assert.equal(link(fingerOnHandle.json, "self")?.href, ALICE_URL);
   assert.equal(link(fingerOnHandle.json, "http://webfinger.net/rel/profile-page")?.href, `${ORIGIN}/@alice/`);
 
@@ -645,8 +650,8 @@ Deno.test("WebFinger includes FEP-3b86 + OStatus links, mapAlias resolves /@{use
   }
   const alias = await get(`/.well-known/webfinger?resource=${encodeURIComponent(`${ORIGIN}/@alice`)}`, JRD);
   assert.equal(alias.status, 200);
-  assert.equal(alias.json?.subject, `${ORIGIN}/@alice`);
-  assert.ok((alias.json?.aliases as string[] | undefined)?.includes("acct:alice@claire.example.com"));
+  assert.equal(alias.json?.subject, "acct:alice@claire.example.com");
+  assert.ok((alias.json?.aliases as string[] | undefined)?.includes(`${ORIGIN}/@alice`));
   assert.equal(link(alias.json, "self")?.href, ALICE_URL);
   const info = (await get("/nodeinfo/2.1", "application/json")).json as { usage: { users: { total: number }; localPosts: number; localComments: number } };
   assert.deepEqual(info.usage, { users: { total: 3 }, localPosts: 2, localComments: 0 });
@@ -690,8 +695,8 @@ Deno.test("actor icon, image, PropertyValue fields, and indexable are serialized
     response: {
       ...baseActor,
       indexable: false,
-      icon: { url: `${ORIGIN}/media/federation/av1`, media_type: "image/png", width: 400, height: 400, blurhash: "L5H2EC=PM+yV0g-mq.wG9c010J}I" },
-      image: { url: `${ORIGIN}/media/federation/hd1`, media_type: "image/webp", width: 1500, height: 500, blurhash: null },
+      icon: { url: `${ORIGIN}/media/federation/av1`, media_type: "image/png", width: 400, height: 400, blurhash: "L5H2EC=PM+yV0g-mq.wG9c010J}I", digest_multibase: null },
+      image: { url: `${ORIGIN}/media/federation/hd1`, media_type: "image/webp", width: 1500, height: 500, blurhash: null, digest_multibase: null },
       fields: [
         { name: "Site", value: "https://claire.example/docs" },
         { name: "Bio", value: "A <tag> note" },

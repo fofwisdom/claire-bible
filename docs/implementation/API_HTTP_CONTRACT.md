@@ -342,3 +342,13 @@ Basis: units KF1 and KF2 (2026-11-17); the routes of the known servers since uni
 | `GET`/`HEAD`/`PATCH` | `/api/federation/media/{media_id}` | `owner` | Poll upload state (`queued`/`processing`/`ready`/`failed`) and update `alt_text` or `focal_point`. |
 | `GET`/`HEAD` | `/media/federation/{media_id}`, `/media/federation/{media_id}/poster` | `public` | Serve public actor media and published note media/posters (`404` for non-owners while unattached draft or deleted). |
 | `POST` | `/api/federation/timeline/{item_id}/vote` | `owner` | Vote on an open Question poll (`{"choices": int[]}`) and enqueue outbound `"vote"` ActivityPub delivery; returns `200 {"poll": {..., "own_votes": int[]}}`. |
+
+### Portable Identity and Server Migration Endpoints (`FNU3c`)
+
+| Method | Path | Access | Summary |
+|---|---|---|---|
+| `GET`/`HEAD` | `/api/account/federation/portable` | `owner` | Return `portable_did`, `compatible_id`, `actor_path`, `gateways`, `aliases`, and `moved_to` (`400 not_actor` for inactive/username-less accounts). |
+| `PATCH` | `/api/account/federation/portable` | `owner` | Update secondary `gateways` (`https://` non-blocked origins keeping current origin first) and `aliases` (`alsoKnownAs`), queueing `update_actor`. |
+| `POST` | `/api/account/federation/portable/export` | `owner` (step-up) | Export passphrase-encrypted (`PBKDF2-HMAC-SHA256` 600k + `AES-256-GCM`) `"claire-portable-v1"` JSON bundle (`portable_ed25519` key, profile, graph, notes). |
+| `POST` | `/api/account/federation/portable/import` | `owner` (step-up) | Import encrypted `"claire-portable-v1"` bundle or raw Fedify Collective Ed25519 key (`JWK` / multibase), rejecting duplicate DIDs (`409 did_already_registered`). |
+| `POST` | `/api/account/federation/portable/move` | `owner` (step-up) | Validate non-self non-blocked `target_actor_iri`, persist `moved_to`, and queue outbound `"move"` and `"update_actor"` tasks (`409 already_moved` on conflicting second move). |

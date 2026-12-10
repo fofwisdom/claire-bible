@@ -194,7 +194,7 @@ The following rules remain unchanged across all phases:
 | `setInboxListeners.onRequestFinished((ctx, report))` | Workaround (`AsyncLocalStorage` + regex) | `sidecar/fedify/src/sidecar.ts` | `P0` (`FN4`) |
 | `InboxContext.forwardActivity(...)` | Unwired | — | `P2` (`FN7c`) |
 | `ctx.routeActivity(...)` | Unwired | — | `P3` |
-| `setOutboxListeners`, `setMediaUploader`, `setHashlinkMediaDispatcher` | Unwired | — | `P3` |
+| `setOutboxListeners`, `setMediaUploader`, `setHashlinkMediaDispatcher` | `setHashlinkMediaDispatcher` wired in `FNU3b` (Wave 8) | `sidecar/fedify/src/federation.ts` | `P3` (`setOutboxListeners`, `setMediaUploader`) |
 
 #### Group E — Discovery (WebFinger and NodeInfo)
 
@@ -315,8 +315,37 @@ Phase 2 executed sequentially in six owner-locked units (`FNU2a` through `FNU2e`
   - User Home / `/syndication`: media composer & renderer, `Question` poll composer & voting UI, outbound `Flag` report action.
 - **Verification**: `tests/test_console_ui_contract.py`, `e2e/console_ui_consistency.spec.js`, `@fedify/testing` sidecar suites, and E2E tests covering media attachments, polls, `Block`/`Flag`, and reply forwarding.
 
-### `FNU3`: Phase 3 — Deferred Surface Activation
-- Enable `setOutboxListeners` + `setMediaUploader`, FEP-ef61 gateways, or `Move` migration only upon explicit owner activation, without redesigning Lane A or Lane B.
+### `FNU3`: Phase 3 — FEP-ef61 / FEP-fe34 Portable Identity, Gateways, and Account Migration (`Waves 7–9`)
+
+Owner-locked architectural decisions (2026-12-10):
+- **Path strategy (1a)**: New Claire accounts use `/ap/actors/{public_id}` and `/ap/objects/{public_id}` as their default `portable_actor_path` / `portable_path`; accounts and objects imported from external Fedify Collective servers preserve their original relative paths under `/.well-known/apgateway/{did}{path}`.
+- **Cutover scope (2a)**: Personal user actors and personal Lane A notes/objects switch from classic HTTP-only publishing to FEP-ef61 / FEP-fe34 Compatible Identifiers (`https://{gateway}/.well-known/apgateway/{did}{path}`) signed with per-account `did:key` Ed25519 Object Integrity Proofs. `SERVER_ACTOR_ID` (`/ap/actors/server`) and Lane B shared Knowledge Base actors / Knowledge Federation (`/ap/kb/...`, `knowledge.ts`, `renditions.ts`) remain on classic HTTP paths.
+
+Phase 3 executes sequentially in three waves (`FNU3a`–`FNU3c`):
+
+- **`FNU3a` (Wave 7 — Contract `1.36`, `auth.db` v11, `claire.db` v79, `client.db` v19, Compatible Identifier Core Cutover)**:
+  - `auth.db` v11 (`src/claire/store/auth_db.py`, `actor_keys.py`): rebuild `actor_keys` with `CHECK (alg IN ('rsa2048', 'ed25519', 'portable_ed25519'))`; generate `did:key:z6Mk...` (multicodec `0xed 0x01` + 32-byte Ed25519 public key in base58btc) for personal accounts (`account_id >= 1`) via `portable_did_from_public_jwk`, `ensure_portable_key`, and `import_portable_key` while keeping `SERVER_ACTOR_ACCOUNT_ID` and negative KB actors on `('rsa2048', 'ed25519')`.
+  - `claire.db` v79 (`src/claire/store/db.py`, `accounts.py`): add `portable_did` (unique partial index `WHERE portable_did IS NOT NULL`), `portable_actor_path`, `portable_gateways_json`, `aliases_json`, and `moved_to_iri` on `accounts`, plus `portable_path` on `federation_objects`. Auto-ensure `portable_ed25519` and `accounts.portable_did` on active personal accounts.
+  - `client.db` v19 (`src/claire/store/client_db.py`, `federation_notes.py`): add `portable_path` on `federation_notes`.
+  - Contract `1.36` (`src/claire/api/federation_routes.py`, `federation_note_routes.py`): extend `ActorKey.alg` with `"portable_ed25519"`, extend `ActorRecord` (`portable_did`, `portable_actor_path`, `gateways`, `aliases`, `moved_to`), extend `NoteRecord` / `ObjectRecord` (`portable_did`, `portable_path`), and add `GET /internal/federation/v1/portable?did=...&path=...` for Compatible Identifier path lookup (including imported custom paths).
+  - Canonical `ap://` and gateway guards (`src/claire/federation/portable.py`, `store/federation.py`, `store/federation_blocks.py`, `ops/edge/claire/routes.conf`): normalize Compatible Identifiers and `ap://` / `ap+ef61://` URIs cleanly across local ownership, `iri_host` gateway domain moderation, canonical `ap://` per-account `Block`, and Edge routing (`location ^~ /.well-known/apgateway/`).
+  - Sidecar (`sidecar/fedify/src/`): split `portable_ed25519` DID OIP signing (`signObject`) from gateway HTTP Signature keys (`rsa2048`/`ed25519`), wire `.mapPortableActorId` / `.mapPortableOwner`, enable `portableInboxForwarding` (`maxTargets: 5`, `ttl: 30d`, `deadline: 10s`), and support `ap://` / `ap+ef61://` / Compatible Identifiers in `lookup.ts` (`verifyPortableObject`, `haveSameFe34Origin`).
+
+- **`FNU3b` (Wave 8 — Contract `1.37`, `claire.db` v80, `client.db` v20, Hashlink Media `hl:...`)**:
+  - Canonical SHA-256 multibase digests (`zQm...`, multihash prefix `0x12 0x20` + base58-btc): computed in `src/claire/federation/portable.py` (`sha256_multibase`) on profile avatar/header upload, note image upload, and async video/audio + poster completion.
+  - `claire.db` v80 (`src/claire/store/db.py`, `federation_profile_media.py`): add nullable `digest_multibase` and partial index on `federation_profile_media`.
+  - `client.db` v20 (`src/claire/store/client_db.py`, `federation_media_uploads.py`): add nullable `digest_multibase` and `poster_digest_multibase` with partial indexes on `federation_media_uploads`.
+  - Contract `1.37` (`src/claire/api/federation_routes.py`, `federation_note_routes.py`): extend `ActorMedia` (`digest_multibase`) and `NoteAttachment` (`digest_multibase`, `poster_digest_multibase`), and add `GET`/`HEAD /internal/federation/v1/hashlink/{digest}` streaming public active-actor profile media and attached non-deleted note media/posters (`200`/`206` with `Range` support, `404` for drafts, deleted notes, inactive accounts, or invalid digests).
+  - Sidecar (`sidecar/fedify/src/`): wire `builder.setHashlinkMediaDispatcher` on `/.well-known/apgateway/hl:{digestMultibase}` proxying to `/internal/federation/v1/hashlink/{digest}`, and emit `https://{gateway}/.well-known/apgateway/hl:{digest}` URLs on portable actor `icon`/`image` (`actors.ts`) and portable `Note`/`Question` attachments and posters (`notes.ts`).
+- **`FNU3c` (Wave 9 — Contract `1.38`, `claire.db` v81, Portable Identity Export/Import, Fedify Collective Import, `Move` Migration, and `/account/federation` UI)**:
+  - Encrypted portable identity export/import (`src/claire/federation/portable_migration.py`, `src/claire/api/accounts_routes/federation_migration.py`): PBKDF2-HMAC-SHA256 (`600,000` iterations) + AES-256-GCM passphrase-protected `"claire-portable-v1"` JSON archive (`portable_did`, `actor_path`, `gateways`, `aliases`, `encrypted_key`, profile, followers, following, notes with attachments/polls), plus raw external Fedify Collective Ed25519 import (JWK or multibase) preserving `actor_path`, `gateways`, and `aliases` with duplicate DID refusal (`409 did_already_registered`) and step-up authentication.
+  - `claire.db` v81 (`src/claire/store/db.py`, `federation.py`): expand `federation_outbox.kind` with `'move'`; Contract `1.38` extends `OutboxTaskItem.kind` (`"move"` sending DID-signed `Move` using `ActorRecord.moved_to`) and handles inbound `.on(Move, ...)` after `alsoKnownAs` verification (`federation_followers` and `federation_following` migration).
+  - `/account/federation` Console UI (`AGENTS.md` Console UI rules): surface DID identity badge, Compatible ID copy, gateway & `alsoKnownAs` management, passphrase export/import + Fedify Collective import, and `Move` (`movedTo`) flow with Playwright E2E coverage.
+
+- **Explicit Owner Review Items (for `FNU3b` / `FNU3c`)**:
+  - Gateway hashlink streaming endpoint (`FNU3b`) serves locally stored public actor media and attached non-deleted note media/posters (`Range`/`206`/`HEAD`) without caching remote media on the gateway host.
+  - Multi-gateway `portable_gateways_json` list management supports manual origin synchronization (`PATCH /api/account/federation/portable`) while preserving the host server at `gateways[0]`.
+  - Outbound `Move` (`POST /api/account/federation/portable/move`) queues `move` and `update_actor` while keeping read access and blocking conflicting re-moves (`409 already_moved`).
 
 ---
 

@@ -9,9 +9,10 @@
 // - A mention of an actor of this server is read from the object document only (unit FP4-8): a Mention tag, or the actor in `to` or `cc`. No tag is fetched.
 // - The quoted object of a post is read from the object document only (unit FP4-9Q): `quote` first, then the other keys (RT9).
 
-import type { DocumentLoader } from "@fedify/fedify";
+import type { Context, DocumentLoader } from "@fedify/fedify";
 import { type Actor, Article, Audio, Document, getTypeId, isActor, LanguageString, Link, Mention, Note, type Object as ASObject, Page, PUBLIC_COLLECTION, Question, Video } from "@fedify/fedify/vocab";
 import type { MediaKind, PollData, PollOption, TimelineActor, TimelineEvent, TimelineObject } from "./internal_api.ts";
+import { httpHostOf, isSupportedApUrl, parseGatewayPath, samePortableOrHttpId } from "./portable.ts";
 import { verifyQuoteAuthorization } from "./quotes.ts";
 
 export const CONTENT_MAX_BYTES = 64 * 1024;
@@ -23,7 +24,7 @@ export type Post = Note | Article | Page | Question;
 
 export interface RawDocumentCapture {
   documentLoader: DocumentLoader;
-  rawObjectFor: (post: Post) => Record<string, unknown> | null;
+  rawObjectFor: (object: { id: URL | null }) => Record<string, unknown> | null;
 }
 
 // Wraps a DocumentLoader to keep raw JSON-LD objects so Fedify property resolution does not strip unknown fields like toot:blurhash.
@@ -64,6 +65,7 @@ export function captureFetchedDocuments(loader: DocumentLoader): RawDocumentCapt
 export interface LoadOptions {
   documentLoader?: DocumentLoader;
   contextLoader?: DocumentLoader;
+  verifyPortableObject?: Context<void>["verifyPortableObject"];
   isBlocked?: (host: string) => Promise<boolean>;
   // Raw JSON-LD object document from an embedded Create or Update activity so unknown extension fields remain readable.
   rawObject?: Record<string, unknown> | null;
@@ -96,12 +98,13 @@ function seconds(value: Temporal.Instant | null): number | null {
 export function actorProfile(actor: Actor): TimelineActor | null {
   if (actor.id === null) return null;
   const username = actor.preferredUsername?.toString() ?? null;
-  return { iri: actor.id.href, name: plain(actor.name, 512), handle: username === null ? null : `@${username}@${actor.id.hostname}`.slice(0, 512) };
+  const host = httpHostOf(actor.id) ?? (actor.gateway ? httpHostOf(actor.gateway) : null);
+  return { iri: actor.id.href, name: plain(actor.name, 512), handle: username === null || host === null ? null : `@${username}@${host}`.slice(0, 512) };
 }
 
 // The profile of the author of a post from the actor document that a read gave. When the document is not available, or is not the document of the author, the profile has the ID only.
 export function authorProfile(read: unknown, authorId: URL): TimelineActor {
-  return (isActor(read) && read.id?.href === authorId.href ? actorProfile(read) : null) ?? { iri: authorId.href, name: null, handle: null };
+  return (isActor(read) && read.id !== null && samePortableOrHttpId(read.id, authorId) ? actorProfile(read) : null) ?? { iri: authorId.href, name: null, handle: null };
 }
 
 // A loader that refuses each request: only data that is in the document is read.
@@ -114,15 +117,26 @@ export function actorType(actor: Actor): TimelineEvent["actor_type"] {
   return (["Person", "Group", "Service", "Application", "Organization"] as const).find((known) => known === name) ?? null;
 }
 
-// The actors of this server (`{origin}/ap/actors/{id}`) that a post mentions with a Mention tag or addresses in `to` or `cc`, MAX_MENTIONED at most.
+// The actors of this server (`{origin}/ap/actors/{id}` or Compatible Identifiers on this gateway) that a post mentions with a Mention tag or addresses in `to` or `cc`, MAX_MENTIONED at most.
 export async function localMentions(post: Post, origin: string, options: LoadOptions): Promise<string[]> {
   const prefix = `${origin}/ap/actors/`;
-  const isActor = (iri: string) => iri.startsWith(prefix) && /^[1-9][0-9]{0,18}$/.test(iri.slice(prefix.length));
+  const isActorIri = (iri: string) => {
+    if (iri.startsWith(prefix) && /^[1-9][0-9]{0,18}$/.test(iri.slice(prefix.length))) return true;
+    if (!iri.startsWith(`${origin}/`)) return false;
+    try {
+      const gateway = parseGatewayPath(new URL(iri).pathname);
+      if (gateway === null || gateway.path.startsWith("/ap/objects/")) return false;
+      if (gateway.path.startsWith("/ap/actors/")) return /^\/ap\/actors\/[1-9][0-9]{0,18}$/.test(gateway.path);
+      return !/\/(?:followers|following|outbox|inbox|featured|tags|replies|likes|shares)$/.test(gateway.path);
+    } catch {
+      return false;
+    }
+  };
   const found = new Set<string>();
   for await (const tag of post.getTags({ documentLoader: noFetch, contextLoader: options.contextLoader, suppressError: true })) {
-    if (tag instanceof Mention && tag.href !== null && isActor(tag.href.href)) found.add(tag.href.href);
+    if (tag instanceof Mention && tag.href !== null && isActorIri(tag.href.href)) found.add(tag.href.href);
   }
-  for (const id of [...post.toIds, ...post.ccIds]) if (isActor(id.href)) found.add(id.href);
+  for (const id of [...post.toIds, ...post.ccIds]) if (isActorIri(id.href)) found.add(id.href);
   return [...found].slice(0, MAX_MENTIONED);
 }
 
@@ -130,7 +144,7 @@ export async function localMentions(post: Post, origin: string, options: LoadOpt
 export function quotedObject(post: Post): string | null {
   if (post instanceof Page) return null;
   const quoted = post.quoteId ?? post.quoteUrl;
-  return quoted === null || (quoted.protocol !== "https:" && quoted.protocol !== "http:") ? null : quoted.href.slice(0, 2048);
+  return quoted === null || !isSupportedApUrl(quoted) ? null : quoted.href.slice(0, 2048);
 }
 
 const BLURHASH_MAX = 128;

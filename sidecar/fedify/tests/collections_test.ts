@@ -9,7 +9,8 @@ import { fakeClaire, fixture, KEY } from "./fixtures.ts";
 
 const ORIGIN = "https://claire.example.com";
 const ALICE = "116412345678901234";
-const ALICE_URL = `${ORIGIN}/ap/actors/${ALICE}`;
+const ALICE_DID = "did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV";
+const ALICE_URL = `${ORIGIN}/.well-known/apgateway/${ALICE_DID}/ap/actors/${ALICE}`;
 const AS2 = "application/activity+json";
 
 Deno.test("followers returns totalItems only anonymously and filters by signed ?base-url= origin", async () => {
@@ -125,17 +126,14 @@ Deno.test("actor Person references and serves /featured and /tags collections", 
   const featured = await featuredResp.json();
   assert.equal(featured.totalItems, 1);
   assert.equal(featured.orderedItems.length, 1);
-  assert.equal(featured.orderedItems[0].id, `${ORIGIN}/ap/objects/816412345678901234`);
+  assert.equal(featured.orderedItems[0].id, `${ORIGIN}/.well-known/apgateway/${ALICE_DID}/ap/objects/816412345678901234`);
 
   const tagsResp = await sidecar.handle(new Request(`${ALICE_URL}/tags`, { headers: { accept: AS2 } }));
   assert.equal(tagsResp.status, 200);
   const tags = await tagsResp.json();
   assert.equal(tags.totalItems, 1);
-  assert.deepEqual(tags.orderedItems, [
-    {
-      href: "https://claire.example.com/tags/philosophy",
-      name: "#philosophy",
-      type: "Hashtag",
-    },
-  ].map((item) => ({ "@context": ["https://www.w3.org/ns/activitystreams", { Hashtag: "as:Hashtag" }], type: item.type, href: item.href, name: item.name })));
+  assert.deepEqual(
+    (tags.orderedItems as Record<string, unknown>[]).map(({ type, href, name }) => ({ type, href, name })),
+    [{ type: "Hashtag", href: "https://claire.example.com/tags/philosophy", name: "#philosophy" }],
+  );
 });

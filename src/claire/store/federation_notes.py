@@ -47,7 +47,7 @@ __all__ = [
 INTERACTION_KINDS: tuple[str, ...] = ("note", "update_note", "delete_note", "like", "undo_like", "announce", "undo_announce", "quote_request", "quote_authorize", "quote_reject", "quote_revoke")
 # The HMAC label of a note number. The label of a published document is ``federation_objects``: two numbers of the same millisecond differ, except for one case in 65536, and ``taken`` finds that case.
 _NUMBER_LABEL = "federation_notes"
-_NOTE_COLUMNS = "public_id, account_id, in_reply_to_iri, audience_iri, content_text, content_html, mentions_json, summary, sensitive, language, tags_json, edited_at, published_at, updated_at, deleted_at, quote_of_iri, quote_author_iri, quote_state, quote_authorization_iri, quote_policy, attachments_json, poll_json"
+_NOTE_COLUMNS = "public_id, account_id, in_reply_to_iri, audience_iri, content_text, content_html, mentions_json, summary, sensitive, language, tags_json, edited_at, published_at, updated_at, deleted_at, quote_of_iri, quote_author_iri, quote_state, quote_authorization_iri, quote_policy, attachments_json, poll_json, portable_path"
 ItemFlag = Literal["favourited", "boosted"]
 
 
@@ -78,6 +78,7 @@ class Note:
     quote_policy: str = "public"
     attachments: list[dict[str, Any]] = field(default_factory=list)
     poll: dict[str, Any] | None = None
+    portable_path: str | None = None
 
 
 def _note(row: sqlite3.Row | tuple) -> Note:
@@ -88,6 +89,7 @@ def _note(row: sqlite3.Row | tuple) -> Note:
         quote_of_iri=v[15], quote_author_iri=v[16], quote_state=v[17], quote_authorization_iri=v[18], quote_policy=str(v[19]),
         attachments=json.loads(v[20]) if len(v) > 20 and v[20] else [],
         poll=json.loads(v[21]) if len(v) > 21 and v[21] else None,
+        portable_path=None if len(v) < 23 or v[22] is None else str(v[22]),
     )
 
 
@@ -102,7 +104,7 @@ def get_note(conn: sqlite3.Connection, public_id: int) -> Note | None:
     return None if row is None else _note(row)
 
 
-def add_note(conn: sqlite3.Connection, *, account_id: int, salt: bytes, taken: Callable[[int], bool], in_reply_to_iri: str | None, audience_iri: str | None, content_text: str, content_html: str, mentions: list[dict[str, Any]], summary: str | None, sensitive: bool, language: str | None, tags: list[str], now: float, quote_of_iri: str | None = None, quote_author_iri: str | None = None, quote_policy: str = "public", attachments: list[dict[str, Any]] | None = None, poll: dict[str, Any] | None = None) -> Note:
+def add_note(conn: sqlite3.Connection, *, account_id: int, salt: bytes, taken: Callable[[int], bool], in_reply_to_iri: str | None, audience_iri: str | None, content_text: str, content_html: str, mentions: list[dict[str, Any]], summary: str | None, sensitive: bool, language: str | None, tags: list[str], now: float, quote_of_iri: str | None = None, quote_author_iri: str | None = None, quote_policy: str = "public", attachments: list[dict[str, Any]] | None = None, poll: dict[str, Any] | None = None, portable_path: str | None = None) -> Note:
     """Store a new note and return it. A note with ``quote_of_iri`` starts with the quote state ``pending`` (Section 5.4 rule 5). ``taken(number)`` is true when a published document or a tombstone of ``claire.db`` has the number (RT7); then the next number of the same millisecond is tried."""
     unix_ms = int(now * 1000)
     encoded_attachments = json.dumps(attachments or [], ensure_ascii=False)
@@ -112,8 +114,8 @@ def add_note(conn: sqlite3.Connection, *, account_id: int, salt: bytes, taken: C
         if taken(number) or conn.execute("SELECT 1 FROM federation_notes WHERE public_id=?", (number,)).fetchone() is not None:
             continue
         conn.execute(
-            "INSERT INTO federation_notes (public_id, account_id, in_reply_to_iri, audience_iri, content_text, content_html, mentions_json, summary, sensitive, language, tags_json, published_at, updated_at, quote_of_iri, quote_author_iri, quote_state, quote_policy, attachments_json, poll_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (number, account_id, in_reply_to_iri, audience_iri, content_text, content_html, json.dumps(mentions, ensure_ascii=False), summary, 1 if sensitive else 0, language, json.dumps(tags, ensure_ascii=False), now, now, quote_of_iri, quote_author_iri, None if quote_of_iri is None else "pending", quote_policy, encoded_attachments, encoded_poll),
+            "INSERT INTO federation_notes (public_id, account_id, in_reply_to_iri, audience_iri, content_text, content_html, mentions_json, summary, sensitive, language, tags_json, published_at, updated_at, quote_of_iri, quote_author_iri, quote_state, quote_policy, attachments_json, poll_json, portable_path) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (number, account_id, in_reply_to_iri, audience_iri, content_text, content_html, json.dumps(mentions, ensure_ascii=False), summary, 1 if sensitive else 0, language, json.dumps(tags, ensure_ascii=False), now, now, quote_of_iri, quote_author_iri, None if quote_of_iri is None else "pending", quote_policy, encoded_attachments, encoded_poll, portable_path),
         )
         made = get_note(conn, number)
         assert made is not None

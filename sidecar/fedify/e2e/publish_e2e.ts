@@ -25,10 +25,12 @@ Deno.test("a published document of a real Claire arrives at a test inbox with a 
   const api = new InternalApi({ key, transport: (request) => realFetch(request, { client }) });
   const sidecar = new Sidecar({ api, kv: new MemoryKvStore() });
   const origin = (await sidecar.config()).canonical_origin;
-  const actorUrl = `${origin}/ap/actors/${actorId}`;
-  const objectUrl = `${origin}/ap/objects/${objectId}`;
-  const goneUrl = `${origin}/ap/objects/${goneId}`;
-  const withdrawnUrl = `${origin}/ap/objects/${withdrawnId}`;
+  const actorRecord = await api.actor(actorId);
+  const apPrefix = actorRecord?.portable_did ? `${origin}/.well-known/apgateway/${actorRecord.portable_did}/ap` : `${origin}/ap`;
+  const actorUrl = `${apPrefix}/actors/${actorId}`;
+  const objectUrl = `${apPrefix}/objects/${objectId}`;
+  const goneUrl = `${apPrefix}/objects/${goneId}`;
+  const withdrawnUrl = `${apPrefix}/objects/${withdrawnId}`;
   // The text of a withdrawn object: federation.withdrawn.name in the locale of the account (Korean here) and WITHDRAWN_MASK_HTML of Claire.
   const withdrawnName = "발행을 취소했습니다";
   const mask = "<p>▒▒▒▒▒▒▒▒▒▒▒▒ ▒▒▒▒▒▒▒ ▒▒▒▒▒▒▒▒▒▒<br>▒▒▒▒▒ ▒▒▒▒▒▒▒▒ ▒▒▒▒▒▒</p>";
@@ -53,7 +55,7 @@ Deno.test("a published document of a real Claire arrives at a test inbox with a 
     const [create, del, , withdraw] = deliveries;
     assert.equal(create.body.id, `${objectUrl}#create`);
     assert.equal(create.body.actor, actorUrl);
-    assert.equal(create.body.to, "https://www.w3.org/ns/activitystreams#Public");
+    assert.ok(create.body.to === "as:Public" || create.body.to === "https://www.w3.org/ns/activitystreams#Public", String(create.body.to));
     assert.equal(create.body.cc, `${actorUrl}/followers`);
     const article = create.body.object as Record<string, string>;
     assert.deepEqual([article.id, article.type, article.attributedTo, article.name], [objectUrl, "Article", actorUrl, "First Post"]);
@@ -61,7 +63,8 @@ Deno.test("a published document of a real Claire arrives at a test inbox with a 
     // The url is the permalink of the document (PERMALINK_UNIFICATION_DESIGN.md U11).
     assert.ok(article.url.startsWith(`${origin}/silvercord/`), article.url);
     assert.ok(article.content.startsWith("<p>First Post</p>") && article.content.includes(`href="${article.url}"`) && !article.content.includes("world") && !article.content.includes("<script"), article.content);
-    assert.deepEqual(del.body.object, { id: goneUrl, type: "Tombstone" });
+    const delObject = del.body.object as Record<string, unknown>;
+    assert.deepEqual({ id: delObject.id, type: delObject.type }, { id: goneUrl, type: "Tombstone" });
     assert.equal(del.body.id, `${goneUrl}#delete`);
     // A withdraw is an edit (PV7): an Update of the same Article with the title of a withdrawn publication, the mask in place of its text, and the same permalink. No Delete goes out for it.
     const masked = withdraw.body.object as Record<string, string>;
@@ -112,7 +115,7 @@ Deno.test("a published document of a real Claire arrives at a test inbox with a 
     assert.ok(String(rendition.url).endsWith("/renditions/concise"));
     // The body needs the signature of the server actor of another Claire server.
     assert.equal((await get(`${renditions.orderedItems[1]}/body`)).status, 404);
-    const gone = await get(goneUrl);
+    const gone = await get(`${origin}/ap/objects/${goneId}`);
     assert.equal(gone.status, 410);
     assert.deepEqual([(await gone.json()).type], ["Tombstone"]);
     // The withdrawn object exists at its ID with the mask and its collections; it offers no body and no rendition.

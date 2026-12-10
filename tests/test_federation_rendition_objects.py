@@ -11,7 +11,7 @@ from claire.ingest.source_key import source_key
 from claire.store import db as dbm
 from claire.store import document_renditions as renditions_store
 from claire.store import federation as federation_store
-from tests.test_federation_routes import ALICE_THEME_ID, OBJECT_ID, _isolate, fixture, internal  # noqa: F401  (pytest fixtures)
+from tests.test_federation_routes import ALICE_THEME_ID, OBJECT_ID, _isolate, _store_fixture_keys, fixture, internal  # noqa: F401  (pytest fixtures)
 from tests.typing_helpers import need
 
 RENDITION_ID = 816412345678901260
@@ -20,6 +20,7 @@ FIXTURES = ["object_rendition", "object_collection_renditions", "object_body", "
 
 def _seed(internal) -> None:  # noqa: F811
     """The rendition rows of the published document of the fixture, its source key, and the object of its rendition ``concise`` with a fixed number."""
+    _store_fixture_keys(internal, internal.alice, "actor_keys")
     conn = dbm.connect_existing(internal.settings.db_file)
     try:
         conn.execute("UPDATE documents SET url='https://arxiv.org/abs/2101.00001', source_key=?, source_id_version=1 WHERE id='doc-published'", (source_key("https://arxiv.org/abs/2101.00001"),))
@@ -106,8 +107,10 @@ def test_rendition_objects_follow_the_renditions_of_a_published_document(interna
 
 def test_the_readers_of_a_body_get_one_delete_when_the_rendition_is_gone(internal):  # noqa: F811
     """The exact delete list (Section 5.4 rule 4, phase E5a): a body read records the server actor; when the rendition object is gone, the knowledge outbox has one ``Delete`` that the account actor signs, for that server actor only. The rows go away after the task."""
+    from claire.federation import portable
     from claire.federation.knowledge import outbox as kf_outbox
     from claire.federation.knowledge import vocabulary
+    from claire.store import accounts as accounts_store
 
     _seed(internal)
     reader = "https://remote.example/ap/actors/server"
@@ -118,13 +121,15 @@ def test_the_readers_of_a_body_get_one_delete_when_the_rendition_is_gone(interna
         assert renditions_store.delete_additional(conn, "doc-published", ALICE_THEME_ID, "concise") is True
         kf_outbox.sync(conn, origin="https://claire.example.com", now=1800000900.0)
         conn.commit()
+        alice_acct = accounts_store.AccountStore(conn).get(internal.alice)
+        expected_rendition = portable.object_portable_iri("https://claire.example.com", RENDITION_ID, portable_did=alice_acct.portable_did)
         tasks = conn.execute("SELECT t.activity_iri, t.kind, t.signer, t.recipient, a.payload FROM kf_outbox t JOIN kf_outbox_activities a ON a.activity_iri = t.activity_iri WHERE t.kind='delete_rendition'").fetchall()
         assert len(tasks) == 1
         activity_iri, kind, signer, recipient, payload = tasks[0]
         activity = json.loads(payload)
         assert (kind, recipient, signer.startswith("account:")) == ("delete_rendition", reader, True)
         assert vocabulary.validate_activity(activity) == "delete_rendition"
-        assert activity["object"] == {"id": f"https://claire.example.com/ap/objects/{RENDITION_ID}", "type": "Tombstone", "formerType": "Article", "claire:template": "concise"}
+        assert activity["object"] == {"id": expected_rendition, "type": "Tombstone", "formerType": "Article", "claire:template": "concise"}
         assert conn.execute("SELECT COUNT(*) FROM federation_body_readers").fetchone()[0] == 0
     finally:
         conn.close()
@@ -147,6 +152,7 @@ def test_a_like_and_an_announce_of_a_rendition_object_are_counted_with_its_own_n
 
 
 def test_account_purge_creates_rendition_tombstones_deletes_plus_ones_and_sends_server_signed_deletes(internal):  # noqa: F811
+    from claire.federation import portable
     from claire.federation.knowledge import outbox as kf_outbox
     from claire.federation.knowledge import vocabulary
     from claire.store import accounts as accounts_store
@@ -161,7 +167,8 @@ def test_account_purge_creates_rendition_tombstones_deletes_plus_ones_and_sends_
         plus_ones.add(conn, OBJECT_ID, actor_iri="https://remote.example/ap/actors/1", actor_host="remote.example", activity_iri="https://remote.example/a/1", now=1800000400.0)
         plus_ones.add(conn, RENDITION_ID, actor_iri="https://remote.example/ap/actors/1", actor_host="remote.example", activity_iri="https://remote.example/a/2", now=1800000400.0)
         conn.commit()
-        alice_public = int(conn.execute("SELECT public_id FROM accounts WHERE id=?", (internal.alice,)).fetchone()[0])
+        alice_acct = accounts_store.AccountStore(conn).get(internal.alice)
+        expected_actor = portable.account_portable_actor_iri(alice_acct, "https://claire.example.com")
         accounts_store.AccountStore(conn).purge(internal.alice, data_dir=internal.settings.data_dir, now=1800000800.0)
         assert federation_store.get_tombstone(conn, OBJECT_ID) is not None
         assert federation_store.get_tombstone(conn, RENDITION_ID) is not None
@@ -174,7 +181,7 @@ def test_account_purge_creates_rendition_tombstones_deletes_plus_ones_and_sends_
         for kind, signer, recipient, payload in tasks:
             activity = json.loads(payload)
             assert (kind, signer, recipient) == ("delete_rendition", kf_outbox.SERVER_SIGNER, reader)
-            assert activity["actor"] == f"https://claire.example.com/ap/actors/{alice_public}"
+            assert activity["actor"] == expected_actor
             assert vocabulary.validate_activity(activity) == "delete_rendition"
     finally:
         conn.close()

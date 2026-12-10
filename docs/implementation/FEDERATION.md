@@ -2229,3 +2229,44 @@ Design: [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](../design/FEDIFY_NAT
 - `sidecar/fedify/deno.json` runs `deno check --frozen src/main.ts tests/ e2e/ && deno lint` in `deno task check` and locks `@fedify/testing`, `@fedify/debugger`, and `@opentelemetry/sdk-trace-base` within `PERMITTED_LICENSES` (`sidecar/fedify/THIRD_PARTY_LICENSES.md`).
 - `@fedify/lint` is excluded from production `deno.lock` because its transitive `eslint` -> `argparse` dependency uses `Python-2.0`; `sidecar/fedify/README.md` documents how to run it as a manual non-locked audit alongside `@fedify/cli` dev commands (`fedify lookup`, `fedify tunnel`, `fedify webfinger`, `fedify nodeinfo`).
 - `sidecar/fedify/tests/lookup_test.ts` and `sidecar/fedify/tests/sidecar_test.ts` cover mock `@fedify/testing` federation contexts (`Question` poll lookup and `ap://` refusal) and `/__debug__` default-off vs enabled behavior.
+
+
+## 36. FEP-ef61 and FEP-fe34 Portable Identity Core (Unit FNU3a, Contract 1.36, 2026-12-09)
+
+Design: [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](../design/FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) unit `FNU3a` (Wave 7, Contract `1.36`, `auth.db` v11, `claire.db` v79, `client.db` v19).
+
+### 36.1 Portable Keys and Schema Storage
+
+- `auth.db` v11 (`src/claire/store/auth_db.py`, `src/claire/store/actor_keys.py`) expands the `actor_keys` `alg` check constraint to `('rsa2048', 'ed25519', 'portable_ed25519')`.
+- `actor_keys.ensure_portable_key` and `actor_keys.import_portable_key` create or store encrypted Ed25519 keys for personal accounts (`account_id >= 1`) and derive `did:key:z6Mk...` identifiers (`actor_keys.portable_did_from_public_jwk` using multicodec `0xed 0x01` + base58btc). `SERVER_ACTOR_ID` (`account_id = 0`) and Lane B shared KB actors (`kb_actor_keys`) never use portable keys.
+- `claire.db` v79 adds `portable_did`, `portable_actor_path`, `portable_gateways_json`, `aliases_json`, and `moved_to_iri` to `accounts` (`src/claire/store/accounts.py`) plus `portable_path` to `federation_objects` (`src/claire/store/federation.py`). `client.db` v19 adds `portable_path` to `federation_notes` (`src/claire/store/federation_notes.py`).
+- Default paths for new Claire accounts and objects are `/ap/actors/{public_id}` and `/ap/objects/{public_id}`, while imported external accounts and objects preserve their original relative paths.
+
+### 36.2 Contract 1.36, URI Normalization, and Edge Routing
+
+- `src/claire/api/federation_routes.py` updates `CONTRACT_VERSION` to `"1.36"` and adds `portable_did`, `portable_actor_path`, `gateways`, `aliases`, and `moved_to` to `ActorRecord`, `"portable_ed25519"` to `ActorKey.alg`, `portable_did` and `portable_path` to `ObjectRecord`, and `portable_did` and `portable_path` to `NoteRecord` (`src/claire/api/federation_note_routes.py`). Whenever `portable_did` is set on a local `ActorRecord`, `gateways` includes the normalized server origin so Fedify `verifyPortableObjectProof` resolves the actor gateway.
+- `GET /internal/federation/v1/portable?did=<did>&path=<path>` (`PortableResolveResponse`) resolves a local DID and relative path to `200 {"kind": "actor" | "note" | "object", "public_id", "actor_public_id"}`, `410 {"error": "gone", "gone_at"}` for tombstoned actors or deleted notes/objects, or `404 {"error": "not_found"}`.
+- `src/claire/federation/portable.py` centralizes `ap://`, `ap+ef61://`, and `https://{gateway}/.well-known/apgateway/{did}{path}` parsing, Compatible Identifier construction, and DB-backed local actor/object resolution across internal routes, reply/mention/opinion matching, and note composition.
+- `src/claire/store/federation_blocks.py` normalizes `ap://`, `ap+ef61://`, and gateway-wrapped portable actor IRIs to canonical `ap://{did}{path}` across block insertion and lookups, while `federation_store.iri_host` keeps DNS domain blocks scoped to gateway HTTP(S) origins.
+- `ops/edge/claire/routes.conf` adds `location ^~ /.well-known/apgateway/` routing Compatible Identifier traffic to `claire/federation_location.conf` while keeping `SERVER_ACTOR_ID` and shared KB federation on `/ap/...`.
+
+
+## 37. Hashlink Media Gateway (Unit FNU3b, Contract 1.37, 2026-12-10)
+
+Design: [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](../design/FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) unit `FNU3b` (Wave 8, Contract `1.37`, `claire.db` v80, `client.db` v20).
+
+- `src/claire/store/actor_keys.py` exports `encode_base58btc` and `decode_base58btc`, and `src/claire/federation/portable.py` adds `sha256_multibase` and `is_valid_sha256_multibase` producing canonical `zQm...` strings (`'z'` + base58-btc of `0x12 0x20` + SHA-256) matching Fedify `computeDigestMultibase` and `parseDigestMultibase`.
+- `claire.db` v80 (`src/claire/store/db.py`, `src/claire/store/federation_profile_media.py`) adds `digest_multibase` and a partial index on `federation_profile_media`, populated on avatar and header upload in `src/claire/api/accounts_routes/federation_profile.py`.
+- `client.db` v20 (`src/claire/store/client_db.py`, `src/claire/store/federation_media_uploads.py`) adds `digest_multibase` and `poster_digest_multibase` with partial indexes on `federation_media_uploads`, populated on note image upload and async video/audio + poster completion, and serialized into `federation_notes.attachments_json` (`src/claire/api/accounts_routes/federation_notes.py`).
+- Contract `1.37` (`src/claire/api/federation_routes.py`, `src/claire/api/federation_note_routes.py`) bumps `CONTRACT_VERSION` to `"1.37"`, adds `digest_multibase` to `ActorMedia`, adds `digest_multibase` and `poster_digest_multibase` to `NoteAttachment`, and serves `GET`/`HEAD /internal/federation/v1/hashlink/{digest}` from Claire's configured media store (supporting `Range` / `206` while refusing unattached drafts, deleted notes, inactive accounts, and malformed digests with `404`).
+- `sidecar/fedify/src/` registers `setHashlinkMediaDispatcher` on `/.well-known/apgateway/hl:{digest}` (normalizing valid multibase digests to canonical base58-btc `zQm...` before calling `/internal/federation/v1/hashlink/{digest}`) and emits `https://{gateway}/.well-known/apgateway/hl:{digest}` URLs for portable actor `icon`/`image` (`actors.ts`) and portable `Note`/`Question` attachments and posters (`notes.ts`).
+
+
+## 38. Portable Identity Export, Import, and `Move` Migration (Unit FNU3c, Contract 1.38, 2026-12-10)
+
+Design: [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](../design/FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) unit `FNU3c` (Wave 9, Contract `1.38`, `claire.db` v81).
+
+- `claire.db` v81 (`src/claire/store/db.py`, `src/claire/store/federation.py`) rebuilds `federation_outbox` idempotently to allow `kind='move'` in its `CHECK` constraint and adds `migrate_follower_actor` (`src/claire/store/federation_client.py` adds `migrate_following_actor`).
+- `src/claire/api/federation_routes.py` bumps `CONTRACT_VERSION` to `"1.38"`, extends `OutboxTaskItem.kind` with `"move"`, and handles verified inbound `Move` inbox events (`object_iri` old actor -> `target_iri` new actor) by migrating `federation_followers` and replacing accepted follows of the old actor with pending follows to the new actor (respecting per-account blocks and blocked domains).
+- `src/claire/federation/portable_migration.py` and `src/claire/api/accounts_routes/federation_migration.py` expose `/api/account/federation/portable`, `/export` (PBKDF2-HMAC-SHA256 `600,000` iterations + AES-256-GCM `"claire-portable-v1"` JSON bundle, step-up authenticated), `/import` (encrypted Claire bundle or raw Fedify Collective Ed25519 key in JWK or multibase, step-up authenticated, `409 did_already_registered` duplicate check), and `/move` (`moved_to_iri` + `"move"` and `"update_actor"` tasks, step-up authenticated).
+- `sidecar/fedify/src/` sends DID-signed `Move` activities for `"move"` outbox tasks (`ActorRecord.moved_to`) and verifies `alsoKnownAs` on inbound `Move` activities before forwarding to `/internal/federation/v1/inbox-events`.

@@ -3,6 +3,7 @@
 import type { Context, FederationBuilder } from "@fedify/fedify";
 import { Application, Endpoints, Image, Person, PropertyValue, Tombstone } from "@fedify/fedify/vocab";
 import { type ActorMedia, type ActorRecord, type InternalApi, SERVER_ACTOR_ID, type ServerConfig } from "./internal_api.ts";
+import { actorPortablePath, compatibleActorId, compatibleActorSubId, compatibleHashlinkUrl, type DidKeyMaterial, parseGatewayPath, portableIdUrl, signIfPortable } from "./portable.ts";
 
 export const SERVER_ACTOR_USERNAME = "claire";
 export const PUBLIC_ID = /^[1-9][0-9]{0,18}$/;
@@ -21,8 +22,15 @@ export function escapeSummaryHtml(text: string): string {
   return escapeHtml(text).replace(/\n/g, "<br/>");
 }
 
-function actorMediaImage(media: ActorMedia): Image {
-  return new Image({ url: new URL(media.url), mediaType: media.media_type, width: media.width, height: media.height });
+function actorMediaImage(media: ActorMedia, record: ActorRecord): Image {
+  const hashlinkUrl = compatibleHashlinkUrl(record.portable_did, media.digest_multibase, record.gateways);
+  return new Image({
+    url: hashlinkUrl ?? new URL(media.url),
+    mediaType: media.media_type,
+    width: media.width,
+    height: media.height,
+    ...(hashlinkUrl !== null && media.digest_multibase !== null ? { digestMultibase: media.digest_multibase } : {}),
+  });
 }
 
 // Formats a profile field value as HTML and adds safe links for http and https URLs.
@@ -55,33 +63,39 @@ export function formatFieldValueHtml(value: string): string {
   return out + escapeHtml(value.slice(cursor));
 }
 
-export async function buildPerson(ctx: Context<void>, record: ActorRecord): Promise<Person> {
+export async function buildPerson(ctx: Context<void>, record: ActorRecord, didKey: DidKeyMaterial | null = null): Promise<Person> {
   const identifier = record.public_id;
   const keys = await ctx.getActorKeyPairs(identifier);
   const attachments = record.fields.slice(0, MAX_PROFILE_FIELDS).map((field) => new PropertyValue({ name: field.name, value: formatFieldValueHtml(field.value) }));
-  return new Person({
-    id: ctx.getActorUri(identifier),
+  const gateways = record.gateways.map((gateway) => new URL(gateway));
+  const aliases = record.aliases.map((alias) => new URL(alias));
+  const person = new Person({
+    id: compatibleActorId(record, () => ctx.getActorUri(identifier)),
     preferredUsername: record.username,
     name: record.display_name,
     url: new URL(record.profile_url),
-    inbox: ctx.getInboxUri(identifier),
-    outbox: ctx.getOutboxUri(identifier),
-    followers: ctx.getFollowersUri(identifier),
-    following: ctx.getFollowingUri(identifier),
-    featured: ctx.getFeaturedUri(identifier),
-    featuredTags: ctx.getFeaturedTagsUri(identifier),
+    inbox: compatibleActorSubId(record, "/inbox", () => ctx.getInboxUri(identifier)),
+    outbox: compatibleActorSubId(record, "/outbox", () => ctx.getOutboxUri(identifier)),
+    followers: compatibleActorSubId(record, "/followers", () => ctx.getFollowersUri(identifier)),
+    following: compatibleActorSubId(record, "/following", () => ctx.getFollowingUri(identifier)),
+    featured: compatibleActorSubId(record, "/featured", () => ctx.getFeaturedUri(identifier)),
+    featuredTags: compatibleActorSubId(record, "/tags", () => ctx.getFeaturedTagsUri(identifier)),
     endpoints: new Endpoints({ sharedInbox: ctx.getInboxUri() }),
     publicKey: keys[0]?.cryptographicKey,
     assertionMethods: keys.map((k) => k.multikey),
+    ...(gateways.length > 0 ? { gateways } : {}),
+    ...(aliases.length > 0 ? { aliases } : {}),
+    ...(record.moved_to !== null ? { successor: new URL(record.moved_to) } : {}),
     published: record.activated_at === null ? null : instant(record.activated_at),
     discoverable: record.discoverable,
     indexable: record.indexable,
     manuallyApprovesFollowers: false,
     ...(record.summary ? { summary: `<p>${escapeSummaryHtml(record.summary)}</p>` } : {}),
-    ...(record.icon === null ? {} : { icon: actorMediaImage(record.icon) }),
-    ...(record.image === null ? {} : { image: actorMediaImage(record.image) }),
+    ...(record.icon === null ? {} : { icon: actorMediaImage(record.icon, record) }),
+    ...(record.image === null ? {} : { image: actorMediaImage(record.image, record) }),
     ...(attachments.length > 0 ? { attachments } : {}),
   });
+  return record.portable_did === null ? person : await signIfPortable(person, didKey, ctx.contextLoader);
 }
 
 export interface ActorBuilderDeps {
@@ -90,6 +104,7 @@ export interface ActorBuilderDeps {
   handleHost: string;
   config: () => Promise<ServerConfig>;
   keyPairs: (identifier: string) => Promise<CryptoKeyPair[]>;
+  didKey: (identifier: string) => Promise<DidKeyMaterial | null>;
 }
 
 const ALIAS_PROFILE_PATH = /^\/@([^/]+)\/?$/;
@@ -120,18 +135,33 @@ export function registerActors(builder: FederationBuilder<void>, deps: ActorBuil
       const result = await deps.api.actorResult(identifier);
       if (result === null) return null;
       if (result.state === "gone") {
-        return new Tombstone({ id: ctx.getActorUri(identifier), formerType: Person, deleted: instant(result.gone_at) });
+        const didKey = ctx.portableRequest ? await deps.didKey(identifier) : null;
+        const tombstoneId = ctx.portableRequest ? ctx.portableRequest.id : ctx.getActorUri(identifier);
+        return await signIfPortable(new Tombstone({ id: tombstoneId, formerType: Person, deleted: instant(result.gone_at) }), didKey, ctx.contextLoader);
       }
-      return await buildPerson(ctx, result.record);
+      return await buildPerson(ctx, result.record, await deps.didKey(identifier));
+    })
+    .mapPortableActorId(async (_ctx, identifier) => {
+      if (identifier === SERVER_ACTOR_ID || !PUBLIC_ID.test(identifier)) return null;
+      const actor = await deps.api.actor(identifier);
+      if (actor === null || actor.portable_did === null) return null;
+      return portableIdUrl(actor.portable_did, actorPortablePath(actor.public_id, actor.portable_actor_path));
     })
     .mapHandle(async (_ctx, username) => {
       if (username.toLowerCase() === SERVER_ACTOR_USERNAME) return SERVER_ACTOR_ID;
       return (await deps.api.actorByUsername(username))?.public_id ?? null;
     })
-    .mapAlias((_ctx, resource) => {
+    .mapAlias(async (_ctx, resource) => {
       if (resource.protocol !== "http:" && resource.protocol !== "https:") return null;
       const host = resource.hostname.toLowerCase();
       if (host !== canonicalHostname && host !== handleHostname) return null;
+      const gateway = parseGatewayPath(resource.pathname);
+      if (gateway !== null) {
+        const actorMatch = /^\/ap\/actors\/([1-9][0-9]{0,18})$/.exec(gateway.path);
+        if (actorMatch !== null) return { identifier: actorMatch[1] };
+        const resolved = await deps.api.portable(gateway.did, gateway.path);
+        return resolved?.state === "found" && resolved.kind === "actor" ? { identifier: resolved.public_id } : null;
+      }
       const match = ALIAS_PROFILE_PATH.exec(resource.pathname);
       if (match === null) return null;
       try {

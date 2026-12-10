@@ -79,8 +79,11 @@ _ACCOUNT_COLUMNS = (
     "created_at, activated_at, delete_after, updated_at, preferred_languages, "
     "COALESCE(preferred_languages, (SELECT value FROM server_settings WHERE key='default_languages')), "
     "entity_language, personal_source_public, summary, time_zone, time_zone_seen, "
-    "avatar_media_key, header_media_key, profile_fields_json, indexable"
+    "avatar_media_key, header_media_key, profile_fields_json, indexable, "
+    "portable_did, portable_actor_path, portable_gateways_json, aliases_json, moved_to_iri"
 )
+
+_PORTABLE_UNSET = object()
 
 # 자격증명이 통하는 계정 상태. 그 밖의 상태(suspended 등)는 자격증명을 거부한다(§8.2).
 CREDENTIAL_ACCEPTING_STATUSES: frozenset[str] = frozenset({"setup_required", "active"})
@@ -126,6 +129,11 @@ class Account:
     header_media_key: str | None = None
     profile_fields: tuple[dict[str, str], ...] = ()
     indexable: bool = True
+    portable_did: str | None = None
+    portable_actor_path: str | None = None
+    portable_gateways: tuple[str, ...] = ()
+    aliases: tuple[str, ...] = ()
+    moved_to_iri: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,11 +270,29 @@ def _parse_profile_fields(raw: Any) -> tuple[dict[str, str], ...]:
     return tuple(out)
 
 
+def _parse_string_tuple(raw: Any) -> tuple[str, ...]:
+    """Parse a JSON array of strings into a deduplicated tuple."""
+    if not isinstance(raw, str) or not raw:
+        return ()
+    try:
+        loaded = json.loads(raw)
+    except json.JSONDecodeError:
+        return ()
+    if not isinstance(loaded, list):
+        return ()
+    out: list[str] = []
+    for item in loaded:
+        if isinstance(item, str) and item and item not in out:
+            out.append(item)
+    return tuple(out)
+
+
 def _row_to_account(row: sqlite3.Row | tuple) -> Account:
     (
         account_id, public_id, username, role, status, display_name, profile_public,
         created_at, activated_at, delete_after, updated_at, own_languages, applied_languages, entity_language, personal_source_public, summary, time_zone, time_zone_seen,
         avatar_media_key, header_media_key, profile_fields_json, indexable,
+        portable_did, portable_actor_path, portable_gateways_json, aliases_json, moved_to_iri,
     ) = tuple(row)
     own = parse_stored(None if own_languages is None else str(own_languages))
     applied = parse_stored(None if applied_languages is None else str(applied_languages)) or ()
@@ -294,6 +320,11 @@ def _row_to_account(row: sqlite3.Row | tuple) -> Account:
         header_media_key=None if header_media_key is None else str(header_media_key),
         profile_fields=_parse_profile_fields(profile_fields_json),
         indexable=True if indexable is None else bool(indexable),
+        portable_did=None if portable_did is None else str(portable_did),
+        portable_actor_path=None if portable_actor_path is None else str(portable_actor_path),
+        portable_gateways=_parse_string_tuple(portable_gateways_json),
+        aliases=_parse_string_tuple(aliases_json),
+        moved_to_iri=None if moved_to_iri is None else str(moved_to_iri),
     )
 
 
@@ -469,6 +500,58 @@ class AccountStore:
             f"SELECT {_ACCOUNT_COLUMNS} FROM accounts WHERE public_id=?", (public_id,)
         ).fetchone()
         return None if row is None else _row_to_account(row)
+
+    def find_by_portable_did(self, portable_did: str) -> Account | None:
+        """Look up an account by its FEP-ef61 ``portable_did``."""
+        row = self.conn.execute(
+            f"SELECT {_ACCOUNT_COLUMNS} FROM accounts WHERE portable_did=?", (portable_did,)
+        ).fetchone()
+        return None if row is None else _row_to_account(row)
+
+    def set_portable_identity(
+        self,
+        account_id: int,
+        *,
+        portable_did: str | None | object = _PORTABLE_UNSET,
+        portable_actor_path: str | None | object = _PORTABLE_UNSET,
+        gateways: tuple[str, ...] | list[str] | object = _PORTABLE_UNSET,
+        aliases: tuple[str, ...] | list[str] | object = _PORTABLE_UNSET,
+        moved_to_iri: str | None | object = _PORTABLE_UNSET,
+        touch_updated_at: bool = False,
+        now: float | None = None,
+    ) -> Account:
+        """Set FEP-ef61/FEP-fe34 portable identity fields on an account."""
+        assignments: list[str] = []
+        params: list[Any] = []
+        if portable_did is not _PORTABLE_UNSET:
+            assignments.append("portable_did=?")
+            params.append(None if portable_did is None else str(portable_did))
+        if portable_actor_path is not _PORTABLE_UNSET:
+            assignments.append("portable_actor_path=?")
+            params.append(None if portable_actor_path is None else str(portable_actor_path))
+        if gateways is not _PORTABLE_UNSET:
+            cleaned_gateways = [str(item).strip() for item in gateways if isinstance(item, str) and item.strip()] if isinstance(gateways, (list, tuple)) else []
+            assignments.append("portable_gateways_json=?")
+            params.append(json.dumps(list(dict.fromkeys(cleaned_gateways))) if cleaned_gateways else None)
+        if aliases is not _PORTABLE_UNSET:
+            cleaned_aliases = [str(item).strip() for item in aliases if isinstance(item, str) and item.strip()] if isinstance(aliases, (list, tuple)) else []
+            assignments.append("aliases_json=?")
+            params.append(json.dumps(list(dict.fromkeys(cleaned_aliases))) if cleaned_aliases else None)
+        if moved_to_iri is not _PORTABLE_UNSET:
+            assignments.append("moved_to_iri=?")
+            params.append(None if moved_to_iri is None else str(moved_to_iri))
+        if not assignments:
+            return self.get(account_id)
+        if touch_updated_at:
+            assignments.append("updated_at=?")
+            params.append(time.time() if now is None else now)
+        params.append(account_id)
+        cur = self.conn.execute(f"UPDATE accounts SET {', '.join(assignments)} WHERE id=?", tuple(params))
+        if cur.rowcount != 1:
+            self.conn.rollback()
+            raise AccountNotFound(account_id)
+        self.conn.commit()
+        return self.get(account_id)
 
     def usernames_by_ids(self, account_ids: list[int] | set[int] | tuple[int, ...]) -> dict[int, str | None]:
         """Batch-resolve ``account_id -> username`` for existing accounts without raising on missing IDs."""

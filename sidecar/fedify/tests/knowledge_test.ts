@@ -271,22 +271,36 @@ Deno.test("the body of a rendition goes to a request that a server actor signed,
     assert.equal((await signed("GET", "/ap/objects/816412345678901260/body?x=1", { actor: "https://remote.example/ap/actors/server" })).status, 404);
 
     // The rendition object at its ID: the Article with the claire: fields and the context of version 2.
+    const renditionUrl = `${ORIGIN}/.well-known/apgateway/did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV/ap/objects/816412345678901260`;
+    const primaryUrl = `${ORIGIN}/.well-known/apgateway/did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV/ap/objects/816412345678901234`;
     const rendition = await sidecar.handle(new Request(`${ORIGIN}/ap/objects/816412345678901260`, { headers: { accept: AS2 } }));
     assert.equal(rendition.status, 200);
     const article = await rendition.json();
     const record = fixture("object_rendition").response as Record<string, unknown>;
     assert.ok((article["@context"] as unknown[]).includes("https://w3id.org/claire-bible/ns/v2"));
-    assert.deepEqual([article.type, article.url, article["claire:renditionOf"], article["claire:template"], article["claire:templateVersion"], article["claire:body"], article["claire:bodyHash"], article["claire:sourceKey"], article["claire:sourceIdVersion"]], ["Article", record.url, `${ORIGIN}/ap/objects/816412345678901234`, "concise", "concise-v1", `${ORIGIN}/ap/objects/816412345678901260/body`, record.body_hash, record.source_key, 1]);
+    assert.deepEqual([article.type, article.url, article["claire:renditionOf"], article["claire:template"], article["claire:templateVersion"], article["claire:body"], article["claire:bodyHash"], article["claire:sourceKey"], article["claire:sourceIdVersion"]], ["Article", record.url, primaryUrl, "concise", "concise-v1", `${renditionUrl}/body`, record.body_hash, record.source_key, 1]);
     assert.ok(!("claire:renditions" in article));
     // The +1 counts (phase E9a): a collection without items, and its path gives the document of Claire.
-    assert.deepEqual(article["claire:plusOnes"], { id: `${ORIGIN}/ap/objects/816412345678901260/plus-ones`, type: "Collection", totalItems: 0, "claire:servers": 0, "claire:score": 0 });
+    assert.deepEqual(article["claire:plusOnes"], { id: `${renditionUrl}/plus-ones`, type: "Collection", totalItems: 0, "claire:servers": 0, "claire:score": 0 });
     const marks = await sidecar.handle(new Request(`${ORIGIN}/ap/objects/816412345678901260/plus-ones`, { headers: { accept: AS2 } }));
     assert.deepEqual(await marks.json(), (fixture("object_collection_plus_ones").response as { document: unknown }).document);
     // The document object has the collection of its renditions; a document without a rendition row has no template and no source key.
     const primary = await (await sidecar.handle(new Request(`${ORIGIN}/ap/objects/816412345678901234`, { headers: { accept: AS2 } }))).json();
-    assert.deepEqual([primary["claire:renditions"], primary["claire:body"], "claire:template" in primary, "claire:sourceKey" in primary], [`${ORIGIN}/ap/objects/816412345678901234/renditions`, `${ORIGIN}/ap/objects/816412345678901234/body`, false, false]);
+    assert.deepEqual([primary["claire:renditions"], primary["claire:body"], "claire:template" in primary, "claire:sourceKey" in primary], [`${primaryUrl}/renditions`, `${primaryUrl}/body`, false, false]);
     const collection = await sidecar.handle(new Request(`${ORIGIN}/ap/objects/816412345678901234/renditions`, { headers: { accept: AS2 } }));
     assert.deepEqual(await collection.json(), (fixture("object_collection_renditions").response as { document: unknown }).document);
+    // Compatible Identifier gateway paths also serve renditions, plus-ones, and signed rendition bodies.
+    const gatewayCollection = await sidecar.handle(new Request(`${primaryUrl}/renditions`, { headers: { accept: AS2 } }));
+    assert.equal(gatewayCollection.status, 200);
+    const gatewayCollectionDoc = await gatewayCollection.json();
+    assert.equal(gatewayCollectionDoc.id, `${primaryUrl}/renditions`);
+    assert.deepEqual(gatewayCollectionDoc.orderedItems, [primaryUrl, renditionUrl]);
+    const gatewayMarks = await sidecar.handle(new Request(`${renditionUrl}/plus-ones`, { headers: { accept: AS2 } }));
+    assert.equal(gatewayMarks.status, 200);
+    assert.equal((await gatewayMarks.json()).id, `${renditionUrl}/plus-ones`);
+    assert.equal((await sidecar.handle(new Request(`${renditionUrl}/body`, { headers: { accept: AS2 } }))).status, 404);
+    const gatewayBodyPath = new URL(`${renditionUrl}/body`).pathname;
+    assert.equal((await signed("GET", gatewayBodyPath, { actor: "https://remote.example/ap/actors/server" })).status, 200);
     // The source index (phase E5a): the same rule as the body.
     const index = await signed("GET", "/ap/sources/c29fa68b67e1bf5c1e79f6a5129d9df583f0a5179b256ef98d1eb7e18be3f2e3", { actor: "https://remote.example/ap/actors/server" });
     assert.deepEqual(await index.json(), (fixture("source_index").response as { document: unknown }).document);
@@ -564,7 +578,7 @@ Deno.test("an Offer of an account goes to the inbox of the knowledge base actor 
       return { contextUrl: null, documentUrl: url, document: await answer.json() };
     };
     const key = await verifyRequest(posts[0], { documentLoader: remoteLoader, contextLoader: remoteLoader, currentTime: Temporal.Instant.fromEpochMilliseconds(fake.now * 1000) });
-    assert.equal(key?.ownerId?.href, account);
+    assert.equal(key?.ownerId?.href, `${ORIGIN}/.well-known/apgateway/did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV/ap/actors/${ALICE}`);
   } finally {
     restore();
   }

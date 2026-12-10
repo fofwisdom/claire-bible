@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -195,6 +196,26 @@ def remove_following(conn: sqlite3.Connection, account_id: int, following_id: in
     if found is not None:
         conn.execute("DELETE FROM federation_following WHERE id=?", (following_id,))
     return found
+
+
+def migrate_following_actor(conn: sqlite3.Connection, *, old_actor_iri: str, new_actor_iri: str, actor_account_ids: list[int], is_blocked: Callable[[int, str], bool] | None = None, now: float) -> int:
+    """Replace accepted follows of old_actor_iri with fresh pending follows of new_actor_iri on an accepted Move. Caller commits."""
+    if not actor_account_ids or old_actor_iri == new_actor_iri:
+        return 0
+    marks = ",".join("?" for _ in actor_account_ids)
+    rows = conn.execute(f"SELECT id, account_id FROM federation_following WHERE actor_iri=? AND state='accepted' AND account_id IN ({marks})", (old_actor_iri, *actor_account_ids)).fetchall()
+    migrated = 0
+    for following_id, account_id in rows:
+        aid = int(account_id)
+        conn.execute("DELETE FROM federation_following WHERE id=?", (int(following_id),))
+        if is_blocked is not None and is_blocked(aid, new_actor_iri):
+            continue
+        if following_of_actor(conn, aid, new_actor_iri) is None:
+            new_follow, made = add_following(conn, account_id=aid, request=new_actor_iri, now=now)
+            if made:
+                add_client_task(conn, account_id=aid, kind="follow", target_iri=new_actor_iri, ref_id=new_follow.id, now=now)
+        migrated += 1
+    return migrated
 
 
 # --- Reading settings of the server (Section 10) -------------------------

@@ -22,9 +22,11 @@ Deno.test("a theme change to private sends Delete, and a new display name sends 
   const api = new InternalApi({ key, transport: (request) => realFetch(request, { client }) });
   const sidecar = new Sidecar({ api, kv: new MemoryKvStore() });
   const origin = (await sidecar.config()).canonical_origin;
-  const actorUrl = `${origin}/ap/actors/${actorId}`;
-  const objectUrl = `${origin}/ap/objects/${objectId}`;
-  const withdrawnUrl = `${origin}/ap/objects/${withdrawnId}`;
+  const actorRecord = await api.actor(actorId);
+  const apPrefix = actorRecord?.portable_did ? `${origin}/.well-known/apgateway/${actorRecord.portable_did}/ap` : `${origin}/ap`;
+  const actorUrl = `${apPrefix}/actors/${actorId}`;
+  const objectUrl = `${apPrefix}/objects/${objectId}`;
+  const withdrawnUrl = `${apPrefix}/objects/${withdrawnId}`;
 
   const deliveries: { url: string; request: Request; body: Record<string, unknown> }[] = [];
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -40,8 +42,10 @@ Deno.test("a theme change to private sends Delete, and a new display name sends 
     assert.deepEqual(sidecar.outboxCounters, { handed_off: 3, rejected: 0, failed: 0 });
     assert.deepEqual(deliveries.map((d) => `${d.body.type} ${d.url}`), ["Delete https://remote.example/inbox", "Delete https://remote.example/inbox", "Update https://remote.example/inbox"]);
     const [del, delWithdrawn, update] = deliveries.map((d) => d.body);
-    assert.deepEqual([del.id, del.actor, del.object], [`${objectUrl}#delete`, actorUrl, { id: objectUrl, type: "Tombstone" }]);
-    assert.deepEqual([delWithdrawn.id, delWithdrawn.actor, delWithdrawn.object], [`${withdrawnUrl}#delete`, actorUrl, { id: withdrawnUrl, type: "Tombstone" }]);
+    const delObject = del.object as Record<string, unknown>;
+    const delWithdrawnObject = delWithdrawn.object as Record<string, unknown>;
+    assert.deepEqual([del.id, del.actor, { id: delObject.id, type: delObject.type }], [`${objectUrl}#delete`, actorUrl, { id: objectUrl, type: "Tombstone" }]);
+    assert.deepEqual([delWithdrawn.id, delWithdrawn.actor, { id: delWithdrawnObject.id, type: delWithdrawnObject.type }], [`${withdrawnUrl}#delete`, actorUrl, { id: withdrawnUrl, type: "Tombstone" }]);
     const person = update.object as Record<string, unknown>;
     assert.deepEqual([update.actor, person.id, person.type, person.name], [actorUrl, actorUrl, "Person", Deno.env.get("E2E_NAME")]);
 
@@ -55,8 +59,8 @@ Deno.test("a theme change to private sends Delete, and a new display name sends 
     }
 
     // The two objects are gone, and the outbox collection is empty.
-    assert.equal((await get(objectUrl)).status, 410);
-    assert.equal((await get(withdrawnUrl)).status, 410);
+    assert.equal((await get(`${origin}/ap/objects/${objectId}`)).status, 410);
+    assert.equal((await get(`${origin}/ap/objects/${withdrawnId}`)).status, 410);
     assert.equal((await (await get(`${actorUrl}/outbox`)).json()).totalItems, 0);
     assert.equal((await (await get(actorUrl)).json()).name, Deno.env.get("E2E_NAME"));
   } finally {

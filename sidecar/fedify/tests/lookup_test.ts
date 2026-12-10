@@ -6,13 +6,13 @@ import { getDocumentLoader, MemoryKvStore } from "@fedify/fedify";
 import { createFederation } from "@fedify/testing";
 import { Collection, Image, LanguageString, lookupObject, Note, type Object as ASObject, OrderedCollection, Person, PropertyValue, PUBLIC_COLLECTION, Question } from "@fedify/fedify/vocab";
 import { InternalApi, SIGNATURE_HEADER, signRequest, TIMESTAMP_HEADER } from "../src/internal_api.ts";
-import { fediverseLookup } from "../src/lookup.ts";
+import { fediverseLookup, lookupTarget } from "../src/lookup.ts";
 import { Sidecar } from "../src/sidecar.ts";
 import { CONTENT_MAX_BYTES } from "../src/timeline.ts";
 import { fakeClaire, type Fixture, FIXTURE_DIR, KEY } from "./fixtures.ts";
 
 const ALICE = "116412345678901234";
-const ALICE_KEY = `https://claire.example.com/ap/actors/${ALICE}#main-key`;
+const ALICE_KEY = `https://claire.example.com/.well-known/apgateway/did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV/ap/actors/${ALICE}#main-key`;
 const AS2 = "application/activity+json";
 // The reverse proxy of Claire sends requests to this address.
 const LISTEN = "http://127.0.0.1:8790";
@@ -303,7 +303,8 @@ Deno.test("fediverseLookup with @fedify/testing resolves Question polls and refu
     closed: false,
   });
 
-  // Portable FEP-ef61 ap:// IDs cannot pass protocol checks in fediverseLookup.
+  // Portable FEP-ef61 ap:// IRIs pass lookupTarget when they carry a DID authority; unknown objects return not_found.
+  assert.equal(lookupTarget("ap://did:web:remote.example/notes/1", "https://claire.example"), "ap://did:web:remote.example/notes/1");
   const apRes = await fediverseLookup({ ctx: mockCtx, documentLoader, contextLoader, isBlocked: () => Promise.resolve(false), isUnavailable: () => Promise.resolve(false) }, "ap://did:web:remote.example/notes/1");
   assert.deepEqual(apRes, { result: "none", reason: "not_found", actor: null, object: null });
 });

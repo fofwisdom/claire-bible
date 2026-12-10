@@ -17,7 +17,7 @@ import pytest
 
 from claire.collaboration import reputation
 from claire.core import ids
-from claire.federation import known_servers
+from claire.federation import known_servers, portable
 from claire.federation.knowledge import handlers, journal, vocabulary
 from claire.store import accounts as accounts_store
 from claire.store import themes as themes_store
@@ -50,7 +50,7 @@ def servers(tmp_path: Path):
 
 
 def actor_of(world: KfWorld, account_id: int) -> str:
-    return f"{world.origin}/ap/actors/{ids.format_public_id((1 << 57) + account_id)}"
+    return world.db(lambda conn: portable.account_portable_actor_iri(portable.ensure_account_portable_identity(conn, accounts_store.AccountStore(conn).get(account_id), origin=world.origin), world.origin))
 
 
 def signer_iri(world: KfWorld, signer: str) -> str:
@@ -58,7 +58,8 @@ def signer_iri(world: KfWorld, signer: str) -> str:
     if signer == "server":
         return server_actor(world.origin)
     if signer.startswith("account:"):
-        return f"{world.origin}/ap/actors/{signer.removeprefix('account:')}"
+        public_id = int(signer.removeprefix("account:"))
+        return world.db(lambda conn: portable.account_portable_actor_iri(accounts_store.AccountStore(conn).find_by_public_id(public_id), world.origin))
     return f"{world.origin}/ap/kb/{signer}"
 
 

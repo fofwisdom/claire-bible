@@ -47,7 +47,7 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 CLIENT_DB_FILENAME = "client.db"
-CLIENT_SCHEMA_VERSION = 18
+CLIENT_SCHEMA_VERSION = 20
 CLIENT_SCHEMA_LINEAGE = "claire-client"
 # FEDERATION_REMOTE_READING_DESIGN.md Section 5.2: the kinds of the client outbox. The publish kinds (create, update, delete, update_actor, delete_actor) stay in the publish outbox of claire.db.
 CLIENT_OUTBOX_KINDS: tuple[str, ...] = (
@@ -129,6 +129,8 @@ def init_client_db(conn: sqlite3.Connection) -> None:
     _migrate_v16(conn)
     _migrate_v17(conn)
     _migrate_v18(conn)
+    _migrate_v19(conn)
+    _migrate_v20(conn)
     conn.execute("INSERT INTO client_meta (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(CLIENT_SCHEMA_VERSION),))
     conn.execute("INSERT INTO client_meta (key, value) VALUES ('schema_lineage', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (CLIENT_SCHEMA_LINEAGE,))
     conn.commit()
@@ -552,6 +554,27 @@ def _migrate_v18(conn: sqlite3.Connection) -> None:
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_poll_votes_note ON federation_poll_votes(note_public_id, option_index)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_poll_votes_voter ON federation_poll_votes(account_id, object_iri, voter_iri)")
+
+
+def _migrate_v19(conn: sqlite3.Connection) -> None:
+    """v19 (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md FNU3a): add portable_path to federation_notes. Idempotent."""
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='federation_notes'").fetchone() is not None:
+        note_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(federation_notes)")}
+        if "portable_path" not in note_cols:
+            conn.execute("ALTER TABLE federation_notes ADD COLUMN portable_path TEXT")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_notes_portable_path ON federation_notes(account_id, portable_path) WHERE portable_path IS NOT NULL")
+
+
+def _migrate_v20(conn: sqlite3.Connection) -> None:
+    """v20 (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md FNU3b): add digest_multibase and poster_digest_multibase to federation_media_uploads. Idempotent."""
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='federation_media_uploads'").fetchone() is not None:
+        cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(federation_media_uploads)")}
+        if "digest_multibase" not in cols:
+            conn.execute("ALTER TABLE federation_media_uploads ADD COLUMN digest_multibase TEXT")
+        if "poster_digest_multibase" not in cols:
+            conn.execute("ALTER TABLE federation_media_uploads ADD COLUMN poster_digest_multibase TEXT")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_media_uploads_digest ON federation_media_uploads(digest_multibase) WHERE digest_multibase IS NOT NULL")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_media_uploads_poster_digest ON federation_media_uploads(poster_digest_multibase) WHERE poster_digest_multibase IS NOT NULL")
 
 
 def _migrate_v14(conn: sqlite3.Connection) -> None:

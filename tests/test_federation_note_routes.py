@@ -14,7 +14,7 @@ from claire.api import federation_note_routes
 from claire.store import client_db
 from claire.store import db as dbm
 from claire.store import federation as federation_store
-from tests.test_federation_routes import FP49_FIXTURES, NOW, _isolate, fixture, internal  # noqa: F401  (pytest fixtures)
+from tests.test_federation_routes import FP49_FIXTURES, NOW, _isolate, _store_fixture_keys, fixture, internal  # noqa: F401  (pytest fixtures)
 
 NOTE_ID = 816412345678901240
 GONE_NOTE_ID = 816412345678901241
@@ -25,6 +25,7 @@ ORIGIN = "https://claire.example.com"
 
 def _seed(internal) -> None:  # noqa: F811
     """The rows of the contract 1.6 fixtures: one reply of ``alice`` with a content warning, a hashtag, a known mention, and a mention that is not resolved; one deleted note; one item of ``carol``; and four tasks."""
+    _store_fixture_keys(internal, internal.alice, "actor_keys")
     # The address token of the note of the fixture (contract 1.17: ``url`` of the note record).
     main = dbm.connect_existing(internal.settings.db_file)
     try:

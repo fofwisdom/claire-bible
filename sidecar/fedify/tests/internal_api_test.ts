@@ -15,7 +15,16 @@ Deno.test("the signature agrees with the vector that the Python code made", asyn
 });
 
 Deno.test("each fixture has a test in this file", () => {
-  assert.deepEqual(fixtureNames(), ["actor", "actor_by_username", "actor_by_username_not_found", "actor_featured", "actor_featured_tags", "actor_gone", "actor_keys", "actor_keys_not_found", "actor_not_found", "actor_outbox", "actor_outbox_not_found", "client_task_ack", "client_tasks", "config", "context_objects", "context_tasks", "delivery_gone", "delivery_results", "fill_objects", "fill_tasks", "followers", "followers_next", "followers_not_found", "following", "heartbeat", "heartbeat_version_mismatch", "inbox_event_accept_follow", "inbox_event_blocked_domain", "inbox_event_delete_actor", "inbox_event_flag", "inbox_event_follow", "inbox_event_ignored", "inbox_event_like", "inbox_event_no_object", "inbox_event_not_an_actor", "inbox_event_reports_rejected", "inbox_event_undo_follow", "inbox_event_undo_like", "inbox_event_update_actor", "interaction_task_ack", "interaction_tasks", "note", "note_gone", "object", "object_body", "object_body_unsigned", "object_collection_likes", "object_collection_not_found", "object_collection_plus_ones", "object_collection_renditions", "object_collection_replies", "object_collection_replies_page", "object_gone", "object_not_found", "object_rendition", "opinion_objects", "opinion_tasks", "outbox_task_ack", "outbox_task_ack_not_found", "outbox_task_ack_rejected", "outbox_tasks", "quote_authorization", "quote_authorization_gone", "quote_event_accept", "quote_event_nobody", "quote_event_request", "quote_note", "quote_tasks", "server_actor_keys", "server_contacts", "server_rules", "source_index", "source_index_unsigned", "timeline_event_announce", "timeline_event_create", "timeline_event_delete", "timeline_event_mention", "timeline_event_not_public", "timeline_event_private_notice", "timeline_interest"]);
+  assert.deepEqual(fixtureNames(), ["actor", "actor_by_username", "actor_by_username_not_found", "actor_featured", "actor_featured_tags", "actor_gone", "actor_keys", "actor_keys_not_found", "actor_not_found", "actor_outbox", "actor_outbox_not_found", "client_task_ack", "client_tasks", "config", "context_objects", "context_tasks", "delivery_gone", "delivery_results", "fill_objects", "fill_tasks", "followers", "followers_next", "followers_not_found", "following", "heartbeat", "heartbeat_version_mismatch", "inbox_event_accept_follow", "inbox_event_blocked_domain", "inbox_event_delete_actor", "inbox_event_flag", "inbox_event_follow", "inbox_event_ignored", "inbox_event_like", "inbox_event_no_object", "inbox_event_not_an_actor", "inbox_event_reports_rejected", "inbox_event_undo_follow", "inbox_event_undo_like", "inbox_event_update_actor", "interaction_task_ack", "interaction_tasks", "note", "note_gone", "object", "object_body", "object_body_unsigned", "object_collection_likes", "object_collection_not_found", "object_collection_plus_ones", "object_collection_renditions", "object_collection_replies", "object_collection_replies_page", "object_gone", "object_not_found", "object_rendition", "opinion_objects", "opinion_tasks", "outbox_task_ack", "outbox_task_ack_not_found", "outbox_task_ack_rejected", "outbox_tasks", "portable", "quote_authorization", "quote_authorization_gone", "quote_event_accept", "quote_event_nobody", "quote_event_request", "quote_note", "quote_tasks", "server_actor_keys", "server_contacts", "server_rules", "source_index", "source_index_unsigned", "timeline_event_announce", "timeline_event_create", "timeline_event_delete", "timeline_event_mention", "timeline_event_not_public", "timeline_event_private_notice", "timeline_interest"]);
+});
+
+Deno.test("portable lookup agrees with the fixture and handles 410 gone and 404", async () => {
+  const { api, fake } = client();
+  const portFix = fixture("portable");
+  assert.deepEqual(await api.portable("did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV", "/ap/actors/116412345678901234"), { state: "found", ...(portFix.response as { kind: "actor" | "note" | "object"; public_id: string; actor_public_id: string }) });
+  fake.overrides.set("GET /internal/federation/v1/portable?did=did%3Akey%3Az6MkGone&path=%2Fnotes%2F1", { status: 410, response: { error: "gone", gone_at: 1800000100 } });
+  assert.deepEqual(await api.portable("did:key:z6MkGone", "/notes/1"), { state: "gone", gone_at: 1800000100 });
+  assert.equal(await api.portable("did:key:z6MkMissing", "/notes/2"), null);
 });
 
 Deno.test("config, actor, and key calls agree with the fixtures", async () => {
@@ -160,6 +169,10 @@ Deno.test("outbox tasks, acknowledgements, objects, and the outbox collection ag
   assert.equal(await api.actorOutbox("316412345678901234"), null);
   assert.equal(fake.calls[0], `GET ${fixture("outbox_tasks").request.path}`);
 
+  fake.overrides.set(`GET ${fixture("outbox_tasks").request.path}`, { status: 200, response: { tasks: [{ id: 19, kind: "move", actor_public_id: "116412345678901234", object_public_id: null, created_at: 1800000360.0, lease_until: 1800000700.0 }] } });
+  const moveTasks = await api.outboxTasks(10);
+  assert.equal(moveTasks[0].kind, "move");
+  fake.overrides.delete(`GET ${fixture("outbox_tasks").request.path}`);
   fake.failStatus = 500;
   await assert.rejects(api.object("816412345678901234"), (error: InternalApiError) => error.status === 500);
   await assert.rejects(api.outboxTasks(), (error: InternalApiError) => error.status === 500);
@@ -267,15 +280,15 @@ Deno.test("quote tasks, the quoting note, authorizations, and quote events agree
 
 Deno.test("a server error is an error, not an absent actor", async () => {
   const { api, fake } = client();
-  assert.equal(CONTRACT_VERSION, "1.35");
+  assert.equal(CONTRACT_VERSION, "1.38");
   const badActor = { ...fixture("actor").response, fields: [{ name: "Site", value: 123 }] };
   fake.overrides.set(`GET ${fixture("actor").request.path}`, { status: 200, response: badActor });
   await assert.rejects(api.actor("116412345678901234"), ContractError);
   fake.overrides.delete(`GET ${fixture("actor").request.path}`);
-  const badNote = { ...fixture("note").response, attachments: [{ kind: "image", url: "https://claire.example.com/media/1.png", media_type: "image/png", name: null, width: 100, height: 100, blurhash: null, focal_point: [0.5], poster_url: null, duration: null }] };
+  const badNote = { ...fixture("note").response, attachments: [{ kind: "image", url: "https://claire.example.com/media/1.png", media_type: "image/png", name: null, width: 100, height: 100, blurhash: null, focal_point: [0.5], poster_url: null, duration: null, digest_multibase: null, poster_digest_multibase: null }] };
   fake.overrides.set(`GET ${fixture("note").request.path}`, { status: 200, response: badNote });
   await assert.rejects(api.note("816412345678901240"), ContractError);
-  const badKindNote = { ...fixture("note").response, attachments: [{ kind: "bad", url: "https://claire.example.com/media/1.png", media_type: "image/png", name: null, width: 100, height: 100, blurhash: null, focal_point: null, poster_url: null, duration: null }] };
+  const badKindNote = { ...fixture("note").response, attachments: [{ kind: "bad", url: "https://claire.example.com/media/1.png", media_type: "image/png", name: null, width: 100, height: 100, blurhash: null, focal_point: null, poster_url: null, duration: null, digest_multibase: null, poster_digest_multibase: null }] };
   fake.overrides.set(`GET ${fixture("note").request.path}`, { status: 200, response: badKindNote });
   await assert.rejects(api.note("816412345678901240"), ContractError);
   const badPollNote = { ...fixture("note").response, poll: { multiple: false, options: [{ title: "A", votes_count: -1 }], voters_count: 0, closed_at: null, closed: false } };
@@ -293,6 +306,46 @@ Deno.test("a server error is an error, not an absent actor", async () => {
   fake.overrides.set(`GET ${fixture("client_tasks").request.path}`, { status: 200, response: { tasks: [{ id: 1, kind: "block", actor_public_id: "116412345678901234", target: "https://remote.example/users/carol", following_id: "1", created_at: 1800000360.0, lease_until: 1800000700.0 }] } });
   await assert.rejects(api.clientTasks(10), ContractError);
   fake.overrides.delete(`GET ${fixture("client_tasks").request.path}`);
+  fake.overrides.set(`GET ${fixture("outbox_tasks").request.path}`, { status: 200, response: { tasks: [{ id: 19, kind: "move", actor_public_id: "116412345678901234", object_public_id: null, created_at: 1800000360.0, lease_until: 1800000700.0 }] } });
+  const moveTasks = await api.outboxTasks(10);
+  assert.equal(moveTasks[0].kind, "move");
+  fake.overrides.delete(`GET ${fixture("outbox_tasks").request.path}`);
   fake.failStatus = 500;
   await assert.rejects(api.actor("116412345678901234"), (error: InternalApiError) => error.status === 500);
+});
+
+Deno.test("hashlinkMedia signs GET/HEAD/Range requests and handles 200, 206, 404, and 500", async () => {
+  const digest = "zQmRN6wdp1S2A5EtjW9A3M1vKSBuQQGcgvuhoMUoEz4iiT5";
+  const body = new TextEncoder().encode("hello");
+  const seen: { method: string; path: string; range: string | null }[] = [];
+  const api = new InternalApi({
+    key: KEY,
+    now: () => NOW,
+    transport: (request) => {
+      const url = new URL(request.url);
+      seen.push({ method: request.method, path: url.pathname, range: request.headers.get("range") });
+      if (url.pathname.endsWith("/missing")) return Promise.resolve(Response.json({ error: "not_found" }, { status: 404 }));
+      if (url.pathname.endsWith("/boom")) return Promise.resolve(Response.json({ error: "backend_failed" }, { status: 500 }));
+      if (request.headers.get("range") === "bytes=0-1") {
+        return Promise.resolve(new Response(body.subarray(0, 2), { status: 206, headers: { "content-type": "image/png", "content-length": "2", "content-range": "bytes 0-1/5" } }));
+      }
+      return Promise.resolve(new Response(request.method === "HEAD" ? null : body, { status: 200, headers: { "content-type": "image/png", "content-length": "5" } }));
+    },
+  });
+  const ok = await api.hashlinkMedia(digest, "GET");
+  assert.ok(ok !== null);
+  assert.deepEqual(new Uint8Array(await ok.arrayBuffer()), body);
+  const partial = await api.hashlinkMedia(digest, "GET", "bytes=0-1");
+  assert.equal(partial?.status, 206);
+  assert.deepEqual(new Uint8Array(await partial!.arrayBuffer()), body.subarray(0, 2));
+  const head = await api.hashlinkMedia(digest, "HEAD");
+  assert.equal(head?.status, 200);
+  await head?.body?.cancel();
+  assert.equal(await api.hashlinkMedia("missing", "GET"), null);
+  await assert.rejects(api.hashlinkMedia("boom", "GET"), (error: InternalApiError) => error.status === 500 && error.code === "backend_failed");
+  assert.deepEqual(seen.slice(0, 3), [
+    { method: "GET", path: `/internal/federation/v1/hashlink/${digest}`, range: null },
+    { method: "GET", path: `/internal/federation/v1/hashlink/${digest}`, range: "bytes=0-1" },
+    { method: "HEAD", path: `/internal/federation/v1/hashlink/${digest}`, range: null },
+  ]);
 });

@@ -44,9 +44,10 @@ from .secrets import SecretDecryptionError, SecretError, SecretService, get_secr
 # v8 (IdP completion XA1): adds ``account_identities.created_account`` and IdP session/secret/grant tables.
 # v9 (Rauthy cutover email storage): adds ``account_emails`` table for canonical account email addresses.
 # v10 (Rauthy JIT admin gate): adds ``rauthy_admin_gates`` table for temporary Rauthy admin console access.
+# v11 (FNU3a FEP-ef61 portable identity): rebuilds ``actor_keys`` to permit ``portable_ed25519``.
 log = logging.getLogger("claire.store.auth_db")
 
-AUTH_DB_SCHEMA_VERSION = 10
+AUTH_DB_SCHEMA_VERSION = 11
 AUTH_DB_RELATIVE_PATH = Path("auth") / "auth.db"
 
 # §8.5 scrypt 매개변수. n=2^15, r=8이면 128·n·r = 32MiB이므로 hashlib 기본 maxmem(32MiB)으로는
@@ -148,6 +149,7 @@ def init_auth_db(conn: sqlite3.Connection) -> None:
         _migrate_v8_identity_created_account(conn)
         _migrate_v9_account_emails(conn)
         _migrate_v10_rauthy_admin_gates(conn)
+        _migrate_v11_portable_actor_keys(conn)
         conn.execute(
             "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)",
             (str(AUTH_DB_SCHEMA_VERSION),),
@@ -248,6 +250,32 @@ def _migrate_v10_rauthy_admin_gates(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_rauthy_admin_gates_account ON rauthy_admin_gates(account_id, revoked_at, expires_at)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_rauthy_admin_gates_handoff ON rauthy_admin_gates(handoff_hash)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_rauthy_admin_gates_gate ON rauthy_admin_gates(gate_hash)")
+
+
+def _migrate_v11_portable_actor_keys(conn: sqlite3.Connection) -> None:
+    """Rebuild ``actor_keys`` with ``portable_ed25519`` in the ``alg`` check constraint (version 11). The step is idempotent."""
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='actor_keys'").fetchone()
+    if row is None or "'portable_ed25519'" in str(row[0]):
+        return
+    conn.execute("DROP TABLE IF EXISTS actor_keys_v11_new")
+    conn.execute(
+        """
+        CREATE TABLE actor_keys_v11_new (
+            account_id INTEGER NOT NULL,
+            alg TEXT NOT NULL CHECK (alg IN ('rsa2048', 'ed25519', 'portable_ed25519')),
+            public_jwk TEXT NOT NULL,
+            private_ciphertext BLOB NOT NULL,
+            private_nonce BLOB NOT NULL,
+            key_version INTEGER NOT NULL,
+            created_at REAL NOT NULL,
+            PRIMARY KEY (account_id, alg)
+        )
+        """
+    )
+    cols = "account_id, alg, public_jwk, private_ciphertext, private_nonce, key_version, created_at"
+    conn.execute(f"INSERT INTO actor_keys_v11_new ({cols}) SELECT {cols} FROM actor_keys")
+    conn.execute("DROP TABLE actor_keys")
+    conn.execute("ALTER TABLE actor_keys_v11_new RENAME TO actor_keys")
 
 
 # --- 로컬 비밀번호 ----------------------------------------------------------------
@@ -652,7 +680,7 @@ CREATE TABLE IF NOT EXISTS account_backup_policies (
 );
 CREATE TABLE IF NOT EXISTS actor_keys (
     account_id INTEGER NOT NULL,
-    alg TEXT NOT NULL CHECK (alg IN ('rsa2048', 'ed25519')),
+    alg TEXT NOT NULL CHECK (alg IN ('rsa2048', 'ed25519', 'portable_ed25519')),
     public_jwk TEXT NOT NULL,
     private_ciphertext BLOB NOT NULL,
     private_nonce BLOB NOT NULL,

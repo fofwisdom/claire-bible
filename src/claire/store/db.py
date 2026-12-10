@@ -29,7 +29,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 78
+SCHEMA_VERSION = 81
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -1350,6 +1350,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v76_federated_servers(conn)
     _migrate_v77_federation_reports(conn)
     _migrate_v78_profile_media(conn)
+    _migrate_v79_portable_identity(conn)
+    _migrate_v80_hashlink_media(conn)
+    _migrate_v81_outbox_move(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -2992,6 +2995,66 @@ def _migrate_v78_profile_media(conn: sqlite3.Connection) -> None:
         """
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_profile_media_account ON federation_profile_media(account_id)")
+
+
+def _migrate_v79_portable_identity(conn: sqlite3.Connection) -> None:
+    """v79 (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md FNU3a): add portable DID/path/gateway/alias/moved_to columns. Idempotent."""
+    if _table_exists(conn, "accounts"):
+        cols = _column_names(conn, "accounts")
+        if "portable_did" not in cols:
+            conn.execute("ALTER TABLE accounts ADD COLUMN portable_did TEXT")
+        if "portable_actor_path" not in cols:
+            conn.execute("ALTER TABLE accounts ADD COLUMN portable_actor_path TEXT")
+        if "portable_gateways_json" not in cols:
+            conn.execute("ALTER TABLE accounts ADD COLUMN portable_gateways_json TEXT NOT NULL DEFAULT '[]'")
+        if "aliases_json" not in cols:
+            conn.execute("ALTER TABLE accounts ADD COLUMN aliases_json TEXT NOT NULL DEFAULT '[]'")
+        if "moved_to_iri" not in cols:
+            conn.execute("ALTER TABLE accounts ADD COLUMN moved_to_iri TEXT")
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_portable_did ON accounts(portable_did) WHERE portable_did IS NOT NULL")
+    if _table_exists(conn, "federation_objects"):
+        obj_cols = _column_names(conn, "federation_objects")
+        if "portable_path" not in obj_cols:
+            conn.execute("ALTER TABLE federation_objects ADD COLUMN portable_path TEXT")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_objects_portable_path ON federation_objects(account_id, portable_path) WHERE portable_path IS NOT NULL")
+
+
+def _migrate_v80_hashlink_media(conn: sqlite3.Connection) -> None:
+    """v80 (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md FNU3b): add digest_multibase to federation_profile_media. Idempotent."""
+    if not _table_exists(conn, "federation_profile_media"):
+        return
+    cols = _column_names(conn, "federation_profile_media")
+    if "digest_multibase" not in cols:
+        conn.execute("ALTER TABLE federation_profile_media ADD COLUMN digest_multibase TEXT")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_profile_media_digest ON federation_profile_media(digest_multibase) WHERE digest_multibase IS NOT NULL")
+
+
+def _migrate_v81_outbox_move(conn: sqlite3.Connection) -> None:
+    """v81 (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md FNU3c): allow move kind in federation_outbox. Idempotent."""
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='federation_outbox'").fetchone()
+    if row is None or "'move'" in str(row[0]):
+        return
+    conn.execute("DROP TABLE IF EXISTS federation_outbox_v81_new")
+    conn.execute(
+        """
+        CREATE TABLE federation_outbox_v81_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            account_id INTEGER NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('create', 'update', 'delete', 'update_actor', 'delete_actor', 'move')),
+            object_public_id INTEGER,
+            status TEXT NOT NULL CHECK (status IN ('pending', 'handed_off', 'rejected')),
+            lease_until REAL,
+            error_code TEXT,
+            created_at REAL NOT NULL,
+            handed_off_at REAL
+        )
+        """
+    )
+    cols = "id, account_id, kind, object_public_id, status, lease_until, error_code, created_at, handed_off_at"
+    conn.execute(f"INSERT INTO federation_outbox_v81_new ({cols}) SELECT {cols} FROM federation_outbox")
+    conn.execute("DROP TABLE federation_outbox")
+    conn.execute("ALTER TABLE federation_outbox_v81_new RENAME TO federation_outbox")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_outbox_ready ON federation_outbox(status, id)")
 
 
 def _migrate_v73_direct_kb_reference_layers(conn: sqlite3.Connection) -> None:

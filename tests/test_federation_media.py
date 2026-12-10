@@ -17,7 +17,7 @@ from starlette.testclient import TestClient
 from claire.api import federation_routes, server
 from claire.api.accounts_routes import federation_lookup
 from claire.api.federation_internal import INTERNAL_PREFIX, SIGNATURE_HEADER, TIMESTAMP_HEADER, create_internal_federation_app, ensure_service_key, load_service_key, service_key_path, sign_request
-from claire.federation import media_daemon, media_images
+from claire.federation import media_daemon, media_images, portable
 from claire.store import accounts as accounts_store
 from claire.store import client_db
 from claire.store import db as dbm
@@ -619,3 +619,79 @@ def test_avif_and_heic_uploads_across_note_and_profile_routes(env: Any) -> None:
     assert fetched.status_code == 200 and fetched.headers["content-type"] == "image/jpeg"
     fetched_note_img = raw.get(heic_media["url"].replace(PUBLIC_URL, ""))
     assert fetched_note_img.status_code == 200 and fetched_note_img.headers["content-type"] == "image/jpeg"
+
+
+def test_e2e_hashlink_media_digests_and_streaming(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Profile avatar, note image, and async video/poster emit SHA-256 multibase digests and stream via /hashlink/{digest} when public."""
+    c, sc, raw = env.client, env.sidecar, env.raw
+    headers = {"Cookie": f"claire_session={env.alpha_session}", "Origin": PUBLIC_URL}
+
+    # 1. Avatar upload populates ActorMedia.digest_multibase and streams via GET/HEAD/Range.
+    av_res = raw.post(f"{PROFILE_PATH}/avatar", headers=headers, files={"file": ("avatar.png", _make_image_bytes("PNG", (64, 64), (12, 80, 160)), "image/png")})
+    assert av_res.status_code == 200
+    actor_doc = sc.call("GET", f"/actors/{ALPHA_PUBLIC_ID}").json()
+    av_digest = actor_doc["icon"]["digest_multibase"]
+    assert av_digest and portable.is_valid_sha256_multibase(av_digest)
+    av_get = sc.call("GET", f"/hashlink/{av_digest}")
+    assert av_get.status_code == 200 and av_get.headers["content-type"] == "image/png"
+    assert portable.sha256_multibase(av_get.content) == av_digest
+    av_head = sc.call("HEAD", f"/hashlink/{av_digest}")
+    assert av_head.status_code == 200 and av_head.headers["content-length"] == str(len(av_get.content)) and av_head.content == b""
+
+    target_range = f"{INTERNAL_PREFIX}/hashlink/{av_digest}"
+    ts = str(int(time.time()))
+    sig = sign_request(sc.key, "GET", target_range, ts, b"")
+    ranged = sc.client.request("GET", target_range, headers={TIMESTAMP_HEADER: ts, SIGNATURE_HEADER: sig, "Range": "bytes=0-15"})
+    assert ranged.status_code == 206 and ranged.headers["content-range"] == f"bytes 0-15/{len(av_get.content)}" and ranged.content == av_get.content[:16]
+    bad_range = sc.client.request("GET", target_range, headers={TIMESTAMP_HEADER: ts, SIGNATURE_HEADER: sig, "Range": "bytes=999999-1000000"})
+    assert bad_range.status_code == 416
+
+    # 2. Unattached note image stays private (404 on /hashlink/{digest}); attaching exposes it; deleting hides it again.
+    up_img = raw.post(MEDIA_PATH, headers=headers, files={"file": ("photo.png", _make_image_bytes("PNG", (80, 60), (200, 40, 20)), "image/png")})
+    assert up_img.status_code == 201
+    img_id = up_img.json()["media"]["id"]
+    img_bytes = raw.get(up_img.json()["media"]["url"].replace(PUBLIC_URL, ""), headers={"Cookie": f"claire_session={env.alpha_session}"}).content
+    img_digest = portable.sha256_multibase(img_bytes)
+    assert sc.call("GET", f"/hashlink/{img_digest}").status_code == 404
+
+    created = c.request("POST", NOTES_PATH, session=env.alpha_session, json={"content": "With hashlink image", "media_ids": [img_id]})
+    assert created.status_code == 201
+    note_id = created.json()["note"]["id"]
+    note_rec = sc.call("GET", f"/notes/{note_id}").json()
+    assert note_rec["attachments"][0]["digest_multibase"] == img_digest
+    assert note_rec["attachments"][0]["poster_digest_multibase"] is None
+    img_hl = sc.call("GET", f"/hashlink/{img_digest}")
+    assert img_hl.status_code == 200 and img_hl.headers["content-type"] == "image/png" and img_hl.content == img_bytes
+
+    assert c.request("DELETE", f"{NOTES_PATH}/{note_id}", session=env.alpha_session).status_code == 200
+    assert sc.call("GET", f"/hashlink/{img_digest}").status_code == 404
+
+    # 3. Video + poster completion populates both digest_multibase and poster_digest_multibase and serves both when attached.
+    staging = env.settings.data_dir / "media_staging"
+    key_path = service_key_path(env.settings.data_dir)
+    ensure_service_key(key_path)
+    monkeypatch.setenv("CLAIRE_MEDIA_DAEMON_URL", "http://media.local:8792")
+    monkeypatch.setenv("CLAIRE_MEDIA_KEY_FILE", str(key_path))
+    monkeypatch.setenv("CLAIRE_MEDIA_STAGING_DIR", str(staging))
+    video_bytes = b"ftypmp42-hashlink-video"
+    poster_jpeg = _make_image_bytes("JPEG", (120, 80), (15, 130, 90))
+    monkeypatch.setattr("claire.api.accounts_routes.federation_profile.submit_job", lambda cfg, *, job_id, kind, raw_bytes, input_name: (cfg.staging_dir / job_id).mkdir(parents=True, exist_ok=True) or (cfg.staging_dir / job_id / "out.mp4").write_bytes(video_bytes) and (cfg.staging_dir / job_id / "poster.jpg").write_bytes(poster_jpeg) and {"job_id": job_id, "status": "queued"})
+    monkeypatch.setattr("claire.api.accounts_routes.federation_profile.get_job", lambda _cfg, job_id: {"job_id": job_id, "status": "ready", "output_name": "out.mp4", "poster_name": "poster.jpg", "media_type": "video/mp4", "byte_size": len(video_bytes), "width": 120, "height": 80, "duration": 3.0, "error": None})
+    monkeypatch.setattr("claire.api.accounts_routes.federation_profile.delete_job", lambda _cfg, _jid: None)
+
+    up_vid = raw.post(MEDIA_PATH, headers=headers, files={"file": ("clip.mp4", b"raw-video", "video/mp4")})
+    assert up_vid.status_code == 202
+    vid_id = up_vid.json()["media"]["id"]
+    assert c.request("GET", f"{MEDIA_PATH}/{vid_id}", session=env.alpha_session).json()["media"]["status"] == "ready"
+    vid_note = c.request("POST", NOTES_PATH, session=env.alpha_session, json={"content": "Video hashlink", "media_ids": [vid_id]})
+    assert vid_note.status_code == 201
+    vid_rec = sc.call("GET", f"/notes/{vid_note.json()['note']['id']}").json()
+    vid_digest = portable.sha256_multibase(video_bytes)
+    poster_digest = portable.sha256_multibase(poster_jpeg)
+    assert vid_rec["attachments"][0]["digest_multibase"] == vid_digest
+    assert vid_rec["attachments"][0]["poster_digest_multibase"] == poster_digest
+    assert sc.call("GET", f"/hashlink/{vid_digest}").content == video_bytes
+    poster_hl = sc.call("GET", f"/hashlink/{poster_digest}")
+    assert poster_hl.status_code == 200 and poster_hl.headers["content-type"] == "image/jpeg" and poster_hl.content == poster_jpeg
+    assert sc.call("GET", "/hashlink/not-a-valid-digest").status_code == 404
+    assert sc.call("GET", f"/hashlink/{portable.sha256_multibase(b'missing')}").status_code == 404

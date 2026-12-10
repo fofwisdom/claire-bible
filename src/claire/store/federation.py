@@ -199,6 +199,21 @@ def update_follower_inboxes(conn: sqlite3.Connection, actor_iri: str, *, inbox_i
     )
 
 
+def migrate_follower_actor(conn: sqlite3.Connection, *, old_actor_iri: str, new_actor_iri: str, now: float) -> int:
+    """Move follower rows from old_actor_iri to new_actor_iri on an accepted Move. Caller commits."""
+    if old_actor_iri == new_actor_iri:
+        return 0
+    migrated = 0
+    for (account_id,) in conn.execute(f"SELECT account_id FROM {_FOLLOWERS_TABLE} WHERE actor_iri=?", (old_actor_iri,)).fetchall():
+        aid = int(account_id)
+        if get_follower(conn, aid, new_actor_iri) is not None:
+            conn.execute(f"DELETE FROM {_FOLLOWERS_TABLE} WHERE account_id=? AND actor_iri=?", (aid, old_actor_iri))
+        else:
+            conn.execute(f"UPDATE {_FOLLOWERS_TABLE} SET actor_iri=?, updated_at=? WHERE account_id=? AND actor_iri=?", (new_actor_iri, now, aid, old_actor_iri))
+        migrated += 1
+    return migrated
+
+
 def count_followers(conn: sqlite3.Connection, account_id: int) -> int:
     return int(conn.execute(f"SELECT COUNT(*) FROM {_FOLLOWERS_TABLE} WHERE account_id=?", (account_id,)).fetchone()[0])
 
@@ -480,11 +495,11 @@ def server_rules_etag(conn: sqlite3.Connection) -> str:
 
 # --- Published objects and the outbox (version 18) ---------------------------
 
-OutboxKind = Literal["create", "update", "delete", "update_actor", "delete_actor"]
+OutboxKind = Literal["create", "update", "delete", "update_actor", "delete_actor", "move"]
 OutboxStatus = Literal["pending", "handed_off", "rejected"]
 
 _OBJECTS_TABLE = "federation_objects"
-_OBJECT_COLUMNS = "public_id, account_id, kb_id, document_id, published_by_account_id, published_at, updated_at, withdrawn_at"
+_OBJECT_COLUMNS = "public_id, account_id, kb_id, document_id, published_by_account_id, published_at, updated_at, withdrawn_at, portable_path"
 # A published document is always quotable (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.7, ``claire.db`` version 49): the policy is not data.
 DOCUMENT_QUOTE_POLICY = "public"
 _TASK_COLUMNS = "id, account_id, kind, object_public_id, status, lease_until, error_code, created_at, handed_off_at"
@@ -501,6 +516,7 @@ class FederationObject:
     updated_at: float
     # The time of the withdraw (``claire.db`` version 67), or ``None`` for an object that is published now. A withdrawn object exists (its ID, its opinions, its reactions), but it is not published: no list has it and its body is not offered.
     withdrawn_at: float | None
+    portable_path: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -532,8 +548,8 @@ class OutboxTask:
 
 
 def _object(row: sqlite3.Row | tuple) -> FederationObject:
-    public_id, account_id, kb_id, document_id, published_by, published_at, updated_at, withdrawn_at = tuple(row)
-    return FederationObject(int(public_id), int(account_id), int(kb_id), str(document_id), int(published_by), float(published_at), float(updated_at), None if withdrawn_at is None else float(withdrawn_at))
+    v = tuple(row)
+    return FederationObject(int(v[0]), int(v[1]), int(v[2]), str(v[3]), int(v[4]), float(v[5]), float(v[6]), None if v[7] is None else float(v[7]), None if len(v) < 9 or v[8] is None else str(v[8]))
 
 
 def _task(row: sqlite3.Row | tuple) -> OutboxTask:
@@ -909,7 +925,7 @@ def lease_outbox_tasks(conn: sqlite3.Connection, *, account_ids: list[int], acto
         conditions.append(f"account_id IN ({','.join('?' for _ in account_ids)})")
         values.extend(account_ids)
     if actor_account_ids:
-        conditions.append(f"(kind IN ('update_actor', 'delete') AND account_id IN ({','.join('?' for _ in actor_account_ids)}))")
+        conditions.append(f"(kind IN ('update_actor', 'delete', 'move') AND account_id IN ({','.join('?' for _ in actor_account_ids)}))")
         values.extend(actor_account_ids)
     if include_delete_actor:
         conditions.append("kind='delete_actor'")

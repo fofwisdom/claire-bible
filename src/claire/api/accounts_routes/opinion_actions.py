@@ -16,6 +16,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from ...federation import portable
 from ...core.timefmt import parse_instant
 from ...extract.rendition_templates import PRIMARY_RENDITION_TEMPLATE
 from ...store import accounts as accounts_store
@@ -50,13 +51,11 @@ def item_states(client: Any, account_id: int, iris: list[str]) -> dict[str, dict
 
 def routes(ctx: AccountsContext) -> list[Route]:
     origin = ctx.config.public_origin.rstrip("/")
-    prefix = f"{origin}/ap/objects/"
 
-    def _number(object_iri: Any) -> int | None:
-        if not isinstance(object_iri, str) or len(object_iri) > _MAX_IRI or not object_iri.startswith(prefix):
+    def _number(conn: Any, client: Any, object_iri: Any) -> int | None:
+        if not isinstance(object_iri, str) or len(object_iri) > _MAX_IRI:
             return None
-        number = object_iri[len(prefix):]
-        return int(number) if number.isascii() and number.isdigit() else None
+        return portable.local_object_public_id(conn, origin, object_iri, client_conn=client)
 
     def _actor(conn: Any, account_id: int) -> accounts_store.Account | None:
         try:
@@ -85,7 +84,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         author = _actor(conn, note.account_id)
         return None if author is None else (note, author)
 
-    def _note_in_thread(client: Any, note: notes_store.Note, note_iri: str, *, visible_targets: set[str], hidden_targets: set[str]) -> bool:
+    def _note_in_thread(conn: Any, client: Any, note: notes_store.Note, note_iri: str, *, visible_targets: set[str], hidden_targets: set[str]) -> bool:
         """Return true when ``note`` reaches ``visible_targets`` within 16 parent hops without cycles or hidden opinions."""
         seen = {note_iri}
         parent_iri = note.in_reply_to_iri
@@ -97,7 +96,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             if parent_iri in seen:
                 return False
             seen.add(parent_iri)
-            parent_num = _number(parent_iri)
+            parent_num = _number(conn, client, parent_iri)
             if parent_num is None:
                 return False
             parent_note = notes_store.get_note(client, parent_num)
@@ -129,7 +128,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
     def _local_item(conn: Any, client: Any, *, object_iri: str, target: tuple[federation_store.FederationObject, federation_store.RenditionObject | None, accounts_store.Account] | None, note_target: tuple[notes_store.Note, accounts_store.Account] | None, iri: str, visible_opinions: set[str], hidden_targets: set[str]) -> dict[str, Any] | None:
         """Build a timeline item only for the public target object (document, rendition, or note) or a non-deleted local note in its visible thread."""
-        number = _number(iri)
+        number = _number(conn, client, iri)
         if number is None:
             return None
         if iri == object_iri:
@@ -153,10 +152,10 @@ def routes(ctx: AccountsContext) -> list[Route]:
             if note is None or note.deleted_at is not None:
                 return None
             author = _actor(conn, note.account_id)
-            if author is None or not _note_in_thread(client, note, iri, visible_targets={object_iri, *visible_opinions}, hidden_targets=hidden_targets):
+            if author is None or not _note_in_thread(conn, client, note, iri, visible_targets={object_iri, *visible_opinions}, hidden_targets=hidden_targets):
                 return None
             item = notes_store.note_timeline_item(note, object_iri=iri, author={}, context_iri=None)
-        item["author"] = {"iri": f"{origin}/ap/actors/{author.public_id}", "name": author.display_name or None, "handle": f"@{author.username}@{ctx.config.handle_host}"}
+        item["author"] = {"iri": portable.account_portable_actor_iri(author, origin), "name": author.display_name or None, "handle": f"@{author.username}@{ctx.config.handle_host}"}
         return item
 
     def _item_payload(row: Any) -> dict[str, Any]:
@@ -171,7 +170,6 @@ def routes(ctx: AccountsContext) -> list[Route]:
         if not isinstance(body, dict) or set(body) != {"object", "opinion"} or not isinstance(body.get("object"), str) or len(body["object"]) > _MAX_IRI or not isinstance(body.get("opinion"), str) or len(body["opinion"]) > _MAX_IRI:
             return json_error(400, "invalid_request")
         object_iri, opinion_iri = str(body["object"]), str(body["opinion"])
-        number = _number(object_iri)
 
         def _execute() -> tuple[int, dict[str, Any]]:
             conn = open_db(ctx)
@@ -179,6 +177,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             try:
                 if _actor(conn, account_id) is None:
                     return 409, {"error": "not_actor"}
+                number = _number(conn, client, object_iri)
                 now = time.time()
                 target = None if number is None else _public_document_object(conn, number)
                 note_target = None if (number is None or target is not None) else _public_note_object(conn, client, number)
@@ -247,17 +246,19 @@ def routes(ctx: AccountsContext) -> list[Route]:
             conn = open_db(ctx)
             try:
                 obj = federation_store.get_object(conn, int(raw))
+                author = None if obj is None else accounts_store.AccountStore(conn).get(obj.account_id)
             finally:
                 conn.close()
             if obj is None or obj.account_id != account_id:
                 return 404, {"error": "object_not_found"}
             from ...federation import opinions as opinions_mod
 
+            target_iri = portable.object_portable_iri(origin, obj.public_id, portable_did=None if author is None else author.portable_did, portable_path=obj.portable_path)
             client = open_client_db(ctx)
             try:
-                opinions_store.request_fetch(client, f"{prefix}{obj.public_id}", own=True, object_published=obj.published_at, now=time.time())
+                opinions_store.request_fetch(client, target_iri, own=True, object_published=obj.published_at, now=time.time())
                 client.commit()
-                fetch = opinions_store.get_fetch(client, f"{prefix}{obj.public_id}")
+                fetch = opinions_store.get_fetch(client, target_iri)
             finally:
                 client.close()
             if fetch is None:

@@ -49,17 +49,20 @@ from ..federation import media_proxy
 from ..federation import moderation
 from ..federation import notes as notes_text
 from ..federation import opinions as opinions_mod
+from ..federation import portable
 from ..store import client_db
 from ..store import federation as federation_store
 from ..store import federation_blocks as blocks_store
 from ..store import federation_client as client_store
 from ..store import federation_fills as fills_store
+from ..store import federation_media_uploads as uploads_store
 from ..store import federation_profile_media as profile_media_store
 from ..store import federation_reports as reports_store
 from ..store import federation_notes as notes_store
 from ..store import federation_opinions as opinions_store
 from ..store import federation_polls as polls_store
 from ..store import federation_quotes as quotes_store
+from ..store.media import MediaStoreError, RangeParseError, get_media_store
 from ..store.secrets import get_secret_service
 from ..i18n import catalog as i18n_catalog
 from ..i18n.resolver import resolve_bot_locale
@@ -115,7 +118,7 @@ __all__ = [
 ]
 
 # ``major.minor``. Claire refuses a sidecar that has a different major version.
-CONTRACT_VERSION = "1.35"
+CONTRACT_VERSION = "1.38"
 SOFTWARE_NAME = "claire-bible"
 HEARTBEAT_FILE = Path("run") / "federation_heartbeat.json"
 SERVER_ACTOR_ID = "server"
@@ -388,13 +391,14 @@ class HeartbeatResponse(_Sealed):
 
 
 class ActorMedia(_Sealed):
-    """Profile avatar or header image record for Fedify Person emission (contract 1.33)."""
+    """Profile avatar or header image record for Fedify Person emission (contract 1.37)."""
 
     url: str = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
     media_type: str = Field(min_length=1, max_length=128)
     width: int | None = Field(ge=0)
     height: int | None = Field(ge=0)
     blurhash: str | None = Field(max_length=256)
+    digest_multibase: str | None = Field(default=None, max_length=128)
 
 
 class ActorProfileField(_Sealed):
@@ -417,10 +421,15 @@ class ActorRecord(_Sealed):
     image: ActorMedia | None = None
     fields: list[ActorProfileField] = Field(default_factory=list, max_length=4)
     indexable: bool = True
+    portable_did: str | None = None
+    portable_actor_path: str | None = None
+    gateways: list[str] = Field(default_factory=list)
+    aliases: list[str] = Field(default_factory=list)
+    moved_to: str | None = None
 
 
 class ActorKey(_Sealed):
-    alg: Literal["rsa2048", "ed25519"]
+    alg: Literal["rsa2048", "ed25519", "portable_ed25519"]
     public_jwk: dict[str, str]
     private_jwk: dict[str, str]
 
@@ -563,7 +572,7 @@ class DeliveryGoneResponse(_Sealed):
 
 class OutboxTaskItem(_Sealed):
     id: int
-    kind: Literal["create", "update", "delete", "update_actor", "delete_actor"]
+    kind: Literal["create", "update", "delete", "update_actor", "delete_actor", "move"]
     # The actor that sends the activity.
     actor_public_id: str
     object_public_id: str | None
@@ -773,6 +782,16 @@ class ObjectRecord(_Sealed):
     plus_ones: int = Field(ge=0)
     plus_one_servers: int = Field(ge=0)
     plus_one_score: int = Field(ge=0)
+    portable_did: str | None = None
+    portable_path: str | None = None
+
+
+class PortableResolveResponse(_Sealed):
+    """Resolution of a FEP-ef61 ``(did, path)`` pair for the sidecar."""
+
+    kind: Literal["actor", "note", "object"]
+    public_id: str
+    actor_public_id: str
 
 
 class OutboxItem(_Sealed):
@@ -904,14 +923,19 @@ def _own_actor_address(conn: Any, iri: str, origin: str) -> str | None:
     base = origin.rstrip("/")
     if iri == f"{base}/ap/inbox":
         return _SHARED_INBOX
-    prefix = f"{base}/ap/actors/"
-    if not iri.startswith(prefix):
-        return None
-    number, _sep, tail = iri[len(prefix):].partition("/")
-    if tail not in ("", "inbox") or not (number.isascii() and number.isdigit()):
+    number = portable.local_actor_public_id(conn, origin, iri, allow_inbox=True)
+    if number is None:
         return None
     row = conn.execute("SELECT 1 FROM accounts WHERE public_id=? AND status='active' AND username IS NOT NULL", (int(number),)).fetchone()
-    return None if row is None else f"{prefix}{number}"
+    if row is None:
+        return None
+    if iri.startswith(f"{base}/ap/actors/"):
+        return f"{base}/ap/actors/{number}"
+    parts = portable.parse_portable_uri(iri)
+    if parts is not None:
+        actor_path = parts.path[:-6] if parts.path.endswith("/inbox") else parts.path
+        return portable.compatible_uri(parts.gateway_origin or base, parts.did, actor_path)
+    return None
 
 
 def _peer_host(conn: Any, iri: str, origin: str, *, actor_iri: str | None = None) -> str | None:
@@ -964,15 +988,9 @@ def inbound_peer_refusal(conn: Any, db_file: Any, origin: str, actor: InboxActor
     return "blocked_domain" if blocked else None
 
 
-def _local_object_public_id(origin: str, iri: str | None) -> int | None:
-    """Return the public ID in an object ID of this server (``{origin}/ap/objects/{public_id}``), or ``None``."""
-    prefix = f"{origin}/ap/objects/"
-    if iri is None or not iri.startswith(prefix):
-        return None
-    try:
-        return ids.parse_public_id(iri[len(prefix) :])
-    except ValueError:
-        return None
+def _local_object_public_id(origin: str, iri: str | None, *, conn: Any = None, client_conn: Any = None) -> int | None:
+    """Return the public ID in a classic or portable object ID of this server, or ``None``."""
+    return portable.local_object_public_id(conn, origin, iri, client_conn=client_conn)
 
 
 def object_too_large(obj: "TimelineObject") -> bool:
@@ -981,21 +999,42 @@ def object_too_large(obj: "TimelineObject") -> bool:
 
 def own_object_author(conn: Any, origin: str, iri: str, *, note_owner: Callable[[int | None], int | None]) -> str | None:
     """The actor of the account of an object of this server (a published document object, a rendition object, or a note that is not deleted), or ``None``. ``note_owner`` gives the account of an own note that is not deleted."""
-    public_id = _local_object_public_id(origin, iri)
+    public_id = _local_object_public_id(origin, iri, conn=conn)
     if public_id is None:
         return None
     owning = federation_store.owning_object(conn, public_id)
     account_id = int(owning[0].account_id) if owning is not None else note_owner(public_id)
     if account_id is None:
         return None
-    row = conn.execute("SELECT public_id FROM accounts WHERE id=? AND status='active' AND username IS NOT NULL", (account_id,)).fetchone()
-    return None if row is None else f"{origin}/ap/actors/{ids.format_public_id(int(row[0]))}"
+    row = conn.execute("SELECT public_id, portable_did, portable_actor_path FROM accounts WHERE id=? AND status='active' AND username IS NOT NULL", (account_id,)).fetchone()
+    if row is None:
+        return None
+    parts = portable.parse_portable_uri(iri)
+    if parts is not None and parts.did != row[1]:
+        return None
+    if row[1]:
+        actor_path = str(row[2]) if row[2] else portable.default_portable_actor_path(int(row[0]))
+        return portable.compatible_uri(origin, str(row[1]), actor_path)
+    return f"{origin}/ap/actors/{ids.format_public_id(int(row[0]))}"
 
 
 def object_refusal(conn: Any, origin: str, obj: "TimelineObject", *, note_owner: Callable[[int | None], int | None]) -> Literal["invalid_object", "blocked_domain", "too_large"] | None:
     """The reason why an object cannot be an item, or ``None``. The domain block applies to the author and to the host of the object IRI (Section 6.2 rule 3). Since RD30 an object of this server can be an item, as an object of another server, when it exists here and its author is the author that the object names: no other server can give an object of this server."""
     if obj.object_iri.startswith(f"{origin}/"):
-        return "invalid_object" if own_object_author(conn, origin, obj.object_iri, note_owner=note_owner) != obj.author.iri else ("too_large" if object_too_large(obj) else None)
+        expected = own_object_author(conn, origin, obj.object_iri, note_owner=note_owner)
+        if expected is None:
+            return "invalid_object"
+        if obj.author.iri != expected:
+            parts = portable.parse_portable_uri(expected)
+            if parts is None:
+                return "invalid_object"
+            pid = _local_actor_public_id(origin, expected, conn=conn)
+            if pid is None:
+                return "invalid_object"
+            aliases = portable.actor_iri_aliases(origin, int(pid), portable_did=parts.did, portable_actor_path=parts.path)
+            if obj.author.iri not in aliases:
+                return "invalid_object"
+        return "too_large" if object_too_large(obj) else None
     hosts = [_remote_host(obj.object_iri, origin), _remote_host(obj.author.iri, origin)]
     if any(host is None for host in hosts):
         return "invalid_object"
@@ -1019,28 +1058,21 @@ def _actor_address_host(target: str) -> str | None:
     return federation_store.iri_host(target if handle is None else f"https://{handle.group(1)}")
 
 
-def _local_follow(origin: str, iri: str | None) -> tuple[str, int] | None:
+def _local_follow(origin: str, iri: str | None, *, conn: Any = None) -> tuple[str, int] | None:
     """Return the actor public ID and the follow number of a follow ID of this server (``{origin}/ap/actors/{public_id}#follows/{n}``), or ``None``. An ``Accept`` or a ``Reject`` refers to the follow by this ID (RT1)."""
     if iri is None or "#follows/" not in iri:
         return None
     actor_part, _, number = iri.partition("#follows/")
-    public_id = _local_actor_public_id(origin, actor_part)
+    public_id = _local_actor_public_id(origin, actor_part, conn=conn)
     if public_id is None or not (number.isascii() and number.isdigit() and number[0] != "0" and len(number) <= 18):
         return None
     return public_id, int(number)
 
 
-def _local_actor_public_id(origin: str, iri: str | None) -> str | None:
-    """Return the public ID in an actor ID of this server (``{origin}/ap/actors/{public_id}``), or ``None``."""
-    prefix = f"{origin}/ap/actors/"
-    if iri is None or not iri.startswith(prefix):
-        return None
-    raw = iri[len(prefix) :]
-    try:
-        ids.parse_public_id(raw)
-    except ValueError:
-        return None
-    return raw
+def _local_actor_public_id(origin: str, iri: str | None, *, conn: Any = None) -> str | None:
+    """Return the public ID in a classic or portable actor ID of this server, or ``None``."""
+    pid = portable.local_actor_public_id(conn, origin, iri)
+    return None if pid is None else ids.format_public_id(pid)
 
 
 def software_version() -> str:
@@ -1218,10 +1250,22 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
     def _actor_media(origin: str, item: profile_media_store.ProfileMedia | None) -> ActorMedia | None:
         if item is None:
             return None
-        return ActorMedia(url=f"{origin}/media/federation/{item.media_id}", media_type=item.media_type, width=item.width, height=item.height, blurhash=item.blurhash)
+        return ActorMedia(url=f"{origin}/media/federation/{item.media_id}", media_type=item.media_type, width=item.width, height=item.height, blurhash=item.blurhash, digest_multibase=item.digest_multibase)
+
+    def _ensure_portable_identity(account: accounts_store.Account) -> accounts_store.Account:
+        wconn = dbm.connect_existing(settings.db_file, readonly=True)
+        try:
+            return portable.ensure_account_portable_identity(wconn, account, data_dir=data_dir, origin=_runtime().public_origin, now=now())
+        finally:
+            wconn.close()
 
     def _record(account: accounts_store.Account, media_map: dict[profile_media_store.ProfileSlot, profile_media_store.ProfileMedia] | None = None) -> ActorRecord:
+        account = _ensure_portable_identity(account)
         origin = _runtime().public_origin
+        norm_origin = origin.rstrip("/")
+        gateways = [gw.rstrip("/") for gw in account.portable_gateways if isinstance(gw, str) and gw.strip()]
+        if account.portable_did and norm_origin and norm_origin not in gateways:
+            gateways = [norm_origin, *gateways]
         resolved = media_map or {}
         return ActorRecord(
             public_id=str(account.public_id),
@@ -1236,6 +1280,11 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             image=_actor_media(origin, resolved.get("header")),
             fields=[ActorProfileField(name=f["name"], value=f["value"]) for f in account.profile_fields[:4]],
             indexable=bool(account.indexable),
+            portable_did=account.portable_did,
+            portable_actor_path=(account.portable_actor_path or portable.default_portable_actor_path(account.public_id)) if account.portable_did else None,
+            gateways=gateways,
+            aliases=list(account.aliases),
+            moved_to=account.moved_to_iri,
         )
 
     def _own_host() -> str | None:
@@ -1345,6 +1394,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
     def keys(request: Request) -> Response:
         raw_id = request.path_params["public_id"]
         store = _open_store()
+        account = None
         try:
             departing = None
             if raw_id == SERVER_ACTOR_ID:
@@ -1363,6 +1413,20 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         try:
             if departing is None:
                 actor_keys.ensure_actor_keys(auth, key_owner, secret_service, now=now())
+                if key_owner >= 1:
+                    did, _created = actor_keys.ensure_portable_key(auth, key_owner, secret_service, now=now())
+                    if account is not None and (account.portable_did is None or account.portable_actor_path is None or (bool(_runtime().public_origin) and not account.portable_gateways)):
+                        norm_origin = _runtime().public_origin.rstrip("/")
+                        wstore = accounts_store.AccountStore(dbm.connect_existing(settings.db_file))
+                        try:
+                            wstore.set_portable_identity(
+                                account.id,
+                                portable_did=account.portable_did or did,
+                                portable_actor_path=account.portable_actor_path or portable.default_portable_actor_path(account.public_id),
+                                gateways=list(account.portable_gateways) if account.portable_gateways else ([norm_origin] if norm_origin else []),
+                            )
+                        finally:
+                            wstore.conn.close()
             pairs = actor_keys.load_actor_keys(auth, key_owner, secret_service)
         finally:
             auth.close()
@@ -1381,8 +1445,10 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             return rejected(refusal)
         if event.type in ("Accept", "Reject"):
             return _follow_response(store, origin, event)
+        if event.type == "Move":
+            return _move_event(store, origin, event)
         reaction = _reaction_kind(event)
-        if reaction is not None and _local_object_public_id(origin, event.object_iri) is not None:
+        if reaction is not None and _local_object_public_id(origin, event.object_iri, conn=store.conn) is not None:
             return _reaction(store, origin, event, *reaction)
         if event.type == "Create" and event.vote_option is not None:
             return _vote_event(store, origin, event)
@@ -1418,7 +1484,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             federation_store.update_follower_inboxes(conn, event.actor.iri, inbox_iri=event.actor.inbox, shared_inbox_iri=event.actor.shared_inbox, now=now())
             return InboxEventResponse(decision="accepted", reply=None, reason=None)
 
-        target = _local_actor_public_id(origin, event.object_iri)
+        target = _local_actor_public_id(origin, event.object_iri, conn=store.conn)
         if target is None:
             return rejected("not_an_actor")
         if event.recipient_public_id is not None and event.recipient_public_id != target:
@@ -1446,10 +1512,46 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         federation_store.remove_follower(conn, account.id, event.actor.iri)
         return InboxEventResponse(decision="accepted", reply=None, reason=None)
 
+    def _move_event(store: accounts_store.AccountStore, origin: str, event: InboxEventRequest) -> InboxEventResponse:
+        """Apply a verified inbound ActivityPub Move to local followers and followings."""
+        if event.object_iri is None or event.target_iri is None:
+            return InboxEventResponse(decision="ignored", reply=None, reason="no_object")
+        conn = store.conn
+        if portable.local_actor_public_id(conn, origin, event.target_iri) is None:
+            target_host = _remote_host(event.target_iri, origin)
+            if target_host is None:
+                return InboxEventResponse(decision="rejected", reply=None, reason="invalid_actor")
+            if federation_store.blocking_domain(conn, target_host) is not None:
+                return InboxEventResponse(decision="rejected", reply=None, reason="blocked_domain")
+        when = now()
+        federation_store.migrate_follower_actor(conn, old_actor_iri=event.object_iri, new_actor_iri=event.target_iri, now=when)
+        if client_db.client_db_path(settings.db_file).is_file():
+            actor_ids = _actor_account_ids(store)
+            client = client_db.connect_client_existing(client_db.client_db_path(settings.db_file))
+            try:
+                client_store.migrate_following_actor(
+                    client,
+                    old_actor_iri=event.object_iri,
+                    new_actor_iri=event.target_iri,
+                    actor_account_ids=actor_ids,
+                    is_blocked=lambda aid, iri: blocks_store.is_actor_blocked(client, aid, iri),
+                    now=when,
+                )
+                client.commit()
+            finally:
+                client.close()
+        return InboxEventResponse(decision="accepted", reply=None, reason=None)
+
     def _vote_event(store: accounts_store.AccountStore, origin: str, event: InboxEventRequest) -> InboxEventResponse:
         """Record an inbound poll vote on a local Question note and trigger a coalesced update broadcast."""
         target_iri = event.target_iri or event.object_iri
-        public_id = _local_object_public_id(origin, target_iri)
+        public_id = _local_object_public_id(origin, target_iri, conn=store.conn)
+        if public_id is None and target_iri is not None and client_db.client_db_path(settings.db_file).exists():
+            vote_client = _client()
+            try:
+                public_id = _local_object_public_id(origin, target_iri, conn=store.conn, client_conn=vote_client)
+            finally:
+                vote_client.close()
         if public_id is None or target_iri is None or event.vote_option is None or not client_db.client_db_path(settings.db_file).exists():
             return InboxEventResponse(decision="ignored", reply=None, reason="no_object")
         client = client_db.connect_client_existing(client_db.client_db_path(settings.db_file))
@@ -1479,17 +1581,25 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                 return InboxEventResponse(decision="rejected", reply=None, reason="blocked_domain")
         target_actor_iri: str | None = None
         for iri in raw_iris:
-            if _local_actor_public_id(origin, iri) is not None:
-                target_actor_iri = iri
+            actor_pid = _local_actor_public_id(origin, iri, conn=conn)
+            if actor_pid is not None:
+                found_actor = store.find_by_public_id(int(actor_pid))
+                target_actor_iri = iri if found_actor is None else portable.account_portable_actor_iri(found_actor, origin)
                 break
-            obj_pid = _local_object_public_id(origin, iri)
+            obj_pid = _local_object_public_id(origin, iri, conn=conn)
+            if obj_pid is None and client_db.client_db_path(settings.db_file).exists():
+                flag_client = _client()
+                try:
+                    obj_pid = _local_object_public_id(origin, iri, conn=conn, client_conn=flag_client)
+                finally:
+                    flag_client.close()
             if obj_pid is None:
                 continue
             owning = federation_store.owning_object(conn, obj_pid)
             owner_id = owning[0].account_id if owning is not None else _note_owner(obj_pid)
             if owner_id is not None:
                 try:
-                    target_actor_iri = f"{origin}/ap/actors/{store.get(owner_id).public_id}"
+                    target_actor_iri = portable.account_portable_actor_iri(store.get(owner_id), origin)
                     break
                 except accounts_store.AccountNotFound:
                     pass
@@ -1505,7 +1615,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
     def _follow_response(store: accounts_store.AccountStore, origin: str, event: InboxEventRequest) -> InboxEventResponse:
         """``Accept`` or ``Reject`` of a follow of this server (FP4-3). The follow is found by the ID in ``object_iri`` (RT1: the sidecar does not fetch the object). An answer to another activity is ignored."""
         ignored = InboxEventResponse(decision="ignored", reply=None, reason="unsupported_type")
-        local = _local_follow(origin, event.object_iri)
+        local = _local_follow(origin, event.object_iri, conn=store.conn)
         if local is None:
             return ignored
         public_id, following_id = local
@@ -1534,7 +1644,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
 
         A rendition object (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.6 rule 2) is not a post, but a reaction to it is stored as for each object, with its own number: its document object gives the account and the access rules."""
         missing = InboxEventResponse(decision="ignored", reply=None, reason="no_object")
-        public_id = _local_object_public_id(origin, event.object_iri)
+        public_id = _local_object_public_id(origin, event.object_iri, conn=store.conn)
         owning = None if public_id is None else federation_store.owning_object(store.conn, public_id)
         obj = None if owning is None else owning[0]
         if obj is None and public_id is not None:
@@ -1617,7 +1727,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
 
     def _own_object(store: accounts_store.AccountStore, origin: str, account_id: int, iri: str) -> bool:
         """True when ``iri`` is a published object of the account (``{origin}/ap/objects/{public_id}``)."""
-        public_id = _local_object_public_id(origin, iri)
+        public_id = _local_object_public_id(origin, iri, conn=store.conn)
         if public_id is None:
             return False
         owning = federation_store.owning_object(store.conn, public_id)
@@ -1630,11 +1740,11 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         """The accounts that are actors and that the object mentions, addresses, or answers (a reply to a published object of the account)."""
         found: set[int] = set()
         for iri in event.mentioned:
-            public_id = _local_actor_public_id(origin, iri)
+            public_id = _local_actor_public_id(origin, iri, conn=store.conn)
             account = None if public_id is None else store.find_by_public_id(int(public_id))
             if account is not None:
                 found.add(account.id)
-        parent_id = _local_object_public_id(origin, obj.in_reply_to)
+        parent_id = _local_object_public_id(origin, obj.in_reply_to, conn=store.conn)
         owning = None if parent_id is None else federation_store.owning_object(store.conn, parent_id)
         if owning is not None:
             found.add(owning[0].account_id)
@@ -1650,7 +1760,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         reply_targets: list[str] = []
         seen_targets: set[str] = set()
         if obj.in_reply_to:
-            direct_id = _local_object_public_id(origin, obj.in_reply_to)
+            direct_id = _local_object_public_id(origin, obj.in_reply_to, conn=store.conn, client_conn=client)
             direct_own = None if direct_id is None else opinions_mod.own_post(store.conn, client, direct_id)
             if direct_own is not None and not blocks_store.is_actor_blocked(client, direct_own[1], obj.author.iri):
                 reply_targets.append(obj.in_reply_to)
@@ -1659,7 +1769,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                 candidate = str(root_iri)
                 if candidate in seen_targets:
                     continue
-                root_id = _local_object_public_id(origin, candidate)
+                root_id = _local_object_public_id(origin, candidate, conn=store.conn, client_conn=client)
                 root_own = None if root_id is None else opinions_mod.own_post(store.conn, client, root_id)
                 if root_own is not None and not blocks_store.is_actor_blocked(client, root_own[1], obj.author.iri):
                     reply_targets.append(candidate)
@@ -1668,7 +1778,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         for target_iri in reply_targets:
             added += opinions_store.store_objects(client, target_iri, [item], quoting=set(), delivered={obj.object_iri}, now=delivered_at)
         if obj.quote:
-            quote_id = _local_object_public_id(origin, obj.quote)
+            quote_id = _local_object_public_id(origin, obj.quote, conn=store.conn, client_conn=client)
             quote_own = None if quote_id is None else opinions_mod.own_post(store.conn, client, quote_id)
             if quote_own is not None and not blocks_store.is_actor_blocked(client, quote_own[1], obj.author.iri):
                 added += opinions_store.store_objects(client, obj.quote, [item], quoting={obj.object_iri}, delivered={obj.object_iri}, now=delivered_at)
@@ -1681,14 +1791,14 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         """
         if not event.mentioned or event.actor_type not in ("Person", "Group", "Organization"):
             return []
-        if event.in_reply_to is not None and event.in_reply_to.startswith(f"{origin}/ap/actors/") and AUTO_REPLY_FRAGMENT in event.in_reply_to:
+        if event.in_reply_to is not None and AUTO_REPLY_FRAGMENT in event.in_reply_to and _local_actor_public_id(origin, event.in_reply_to.partition("#")[0], conn=store.conn) is not None:
             return []
         window = float(client_store.get_reading_settings(store.conn)["auto_reply_hours"]) * 3600.0
         actor_ids = set(_actor_account_ids(store))
         notices: list[TimelineNotice] = []
         told: list[int] = []
         for iri in dict.fromkeys(event.mentioned):
-            public_id = _local_actor_public_id(origin, iri)
+            public_id = _local_actor_public_id(origin, iri, conn=store.conn)
             account = None if public_id is None else store.find_by_public_id(int(public_id))
             if account is None or account.id not in actor_ids or blocks_store.is_actor_blocked(client, account.id, event.actor.iri):
                 continue
@@ -1709,7 +1819,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             return []
 
         def _public_local_owner(object_iri: str) -> int | None:
-            public_id = _local_object_public_id(origin, object_iri)
+            public_id = _local_object_public_id(origin, object_iri, conn=store.conn, client_conn=client)
             if public_id is None:
                 return None
             owning = federation_store.owning_object(store.conn, public_id)
@@ -1736,12 +1846,13 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             if blocks_store.is_actor_blocked(client, account_id, obj.author.iri) or blocks_store.is_actor_blocked(client, account_id, event.actor.iri):
                 continue
             try:
-                public_id = str(store.get(account_id).public_id)
+                forward_account = store.get(account_id)
+                public_id = str(forward_account.public_id)
             except accounts_store.AccountNotFound:
                 continue
             if event.recipient_public_id is not None and public_id != event.recipient_public_id:
                 continue
-            if f"{origin}/ap/actors/{public_id}" == event.actor.iri:
+            if event.actor.iri in portable.actor_iri_aliases(origin, forward_account.public_id, portable_did=forward_account.portable_did, portable_actor_path=forward_account.portable_actor_path, gateways=forward_account.portable_gateways):
                 continue
             forwards.append(public_id)
         return forwards
@@ -1831,8 +1942,9 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             if obj.in_reply_to is not None and not mention:
                 # Timeline rule (Section 6.5 rule 3): the parent author is the author, the account itself, or a followed actor.
                 parent_author = parents[0].author.iri if parents else client_store.timeline_item_author(client, account_id, obj.in_reply_to)
-                own_actor = f"{origin}/ap/actors/{store.get(account_id).public_id}"
-                in_timeline = _own_object(store, origin, account_id, obj.in_reply_to) or (parent_author is not None and (parent_author in (obj.author.iri, own_actor) or client_store.is_following(client, account_id, parent_author)))
+                own_account = store.get(account_id)
+                own_aliases = portable.actor_iri_aliases(origin, own_account.public_id, portable_did=own_account.portable_did, portable_actor_path=own_account.portable_actor_path, gateways=own_account.portable_gateways)
+                in_timeline = _own_object(store, origin, account_id, obj.in_reply_to) or (parent_author is not None and (parent_author == obj.author.iri or parent_author in own_aliases or client_store.is_following(client, account_id, parent_author)))
             new_item = client_store.upsert_timeline_item(client, account_id=account_id, item=item, announced_by=announced_by, in_timeline=in_timeline, now=now(), mention=mention)
             made += new_item
             if new_item and mention:
@@ -2242,6 +2354,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             name, summary, html = published_object_text(conn, obj, template=template, share_url=share_url, settings_lang=settings_lang)
             name_language, content_language = _published_object_languages(conn, obj, document=document, body=body, summary=summary, settings_lang=settings_lang)
             withdrawn = obj.withdrawn_at is not None
+            account = _ensure_portable_identity(account)
             client = _client()
             try:
                 reactions = client_store.count_object_reactions(client, [public_id])[public_id]
@@ -2273,6 +2386,8 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                 plus_ones=marks["total"],
                 plus_one_servers=marks["servers"],
                 plus_one_score=marks["score"],
+                portable_did=account.portable_did,
+                portable_path=(obj.portable_path if rendition_object is None else None) or (portable.default_portable_object_path(public_id) if account.portable_did else None),
             )
         finally:
             store.conn.close()
@@ -2466,9 +2581,121 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         _log.info("delivery gone (%s, status %s): %d follower(s) removed", body.reason, body.status, removed)
         return _json(DeliveryGoneResponse(removed_followers=removed))
 
+    def portable_resolve(request: Request) -> Response:
+        did = (request.query_params.get("did") or "").strip()
+        path = (request.query_params.get("path") or "").strip()
+        if not did or not path:
+            return _not_found()
+        store = _open_store()
+        client_path = client_db.client_db_path(settings.db_file)
+        client = client_db.connect_client_existing(client_path, readonly=True) if client_path.exists() else None
+        try:
+            resolved = portable.resolve_portable_resource(store.conn, client_conn=client, did=did, path=path)
+            if resolved is None:
+                return _not_found()
+            if resolved[0] == "gone":
+                return JSONResponse({"error": "gone", "gone_at": resolved[1]}, status_code=410, headers=_NO_STORE)
+            assert len(resolved) == 3
+            kind, resource_pid, actor_pid = resolved[0], int(resolved[1]), int(resolved[2])
+            if kind == "object":
+                owning = federation_store.owning_object(store.conn, resource_pid)
+                if owning is None:
+                    return _not_found()
+                obj_row, rend_row = owning
+                theme = store.conn.execute("SELECT is_public FROM knowledge_bases WHERE id=?", (obj_row.kb_id,)).fetchone()
+                document = dbm.get_document_row(store.conn, obj_row.document_id, kb_id=obj_row.kb_id)
+                if theme is None or not theme["is_public"] or document is None or document["hidden"]:
+                    return _not_found()
+                if rend_row is not None and renditions_store.get_rendition(store.conn, obj_row.document_id, obj_row.kb_id, rend_row.template) is None:
+                    return _not_found()
+        finally:
+            if client is not None:
+                client.close()
+            store.conn.close()
+        return _json(PortableResolveResponse(kind=cast(Literal["actor", "note", "object"], kind), public_id=ids.format_public_id(resource_pid), actor_public_id=ids.format_public_id(actor_pid)))
+
+    def _locate_hashlink(digest: str) -> tuple[str, str] | None:
+        store = _open_store()
+        try:
+            pm = profile_media_store.find_public_profile_media_by_digest(store.conn, digest)
+            if pm is not None:
+                return pm.store_key, pm.media_type
+            actor_ids = set(_actor_account_ids(store))
+        finally:
+            store.conn.close()
+        client_path = client_db.client_db_path(settings.db_file)
+        if not actor_ids or not client_path.is_file():
+            return None
+        client = client_db.connect_client_existing(client_path, readonly=True)
+        try:
+            up = uploads_store.find_public_upload_by_digest(client, digest, active_account_ids=actor_ids)
+            if up is not None and up.store_key and up.media_type:
+                return up.store_key, up.media_type
+            poster_up = uploads_store.find_public_upload_by_poster_digest(client, digest, active_account_ids=actor_ids)
+            if poster_up is not None and poster_up.poster_key:
+                return poster_up.poster_key, "image/jpeg"
+        finally:
+            client.close()
+        return None
+
+    async def hashlink_media(request: Request) -> Response:
+        digest = (request.path_params["digest"] or "").strip()
+        if not portable.is_valid_sha256_multibase(digest):
+            return _not_found()
+        located = await run_in_threadpool(_locate_hashlink, digest)
+        if located is None:
+            return _not_found()
+        store_key, media_type = located
+        range_header = request.headers.get("range")
+        media_store = get_media_store(settings)
+        try:
+            if request.method == "HEAD" and not range_header:
+                head = await media_store.head(store_key)
+                if head is None:
+                    return _not_found()
+                return Response(
+                    content=b"",
+                    media_type=media_type,
+                    headers={
+                        "Content-Length": str(head.content_length),
+                        "Accept-Ranges": "bytes",
+                        "Cache-Control": "public, max-age=31536000, immutable",
+                        "X-Content-Type-Options": "nosniff",
+                    },
+                )
+            obj = await media_store.get(store_key, range_header=range_header)
+        except RangeParseError:
+            return Response(status_code=416, headers=_NO_STORE)
+        except MediaStoreError:
+            return _error(503, "media_store_unavailable")
+        if obj is None:
+            return _not_found()
+        headers = {
+            "Content-Length": str(obj.content_length),
+            "Accept-Ranges": "bytes",
+            "Cache-Control": "public, max-age=31536000, immutable",
+            "X-Content-Type-Options": "nosniff",
+        }
+        if obj.content_range:
+            headers["Content-Range"] = obj.content_range
+        return Response(content=b"" if request.method == "HEAD" else obj.body, status_code=obj.status_code, media_type=media_type, headers=headers)
+
+    def _own_object_public_id(iri: str | None) -> int | None:
+        conn = dbm.connect_existing(settings.db_file, readonly=True)
+        client_path = client_db.client_db_path(settings.db_file)
+        client = client_db.connect_client_existing(client_path, readonly=True) if client_path.exists() else None
+        try:
+            return _local_object_public_id(_runtime().public_origin, iri, conn=conn, client_conn=client)
+        finally:
+            if client is not None:
+                client.close()
+            conn.close()
+
     return [
         Route("/config", config, methods=["GET"]),
         Route("/heartbeat", heartbeat, methods=["POST"]),
+        Route("/portable", portable_resolve, methods=["GET"]),
+        Route("/hashlink/{digest}", hashlink_media, methods=["GET", "HEAD"]),
         Route("/actors/by-username/{username}", actor_by_username, methods=["GET"]),
         Route("/actors/{public_id}", actor, methods=["GET"]),
         Route("/actors/{public_id}/keys", keys, methods=["GET"]),
@@ -2492,9 +2719,9 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         Route("/outbox-tasks/{task_id}/ack", outbox_task_ack, methods=["POST"]),
         Route("/objects/{object_public_id}", published_object, methods=["GET"]),
         # Outbound interactions (contract 1.6, unit FP4-9): own notes and the tasks of notes, favourites, and boosts.
-        *note_internal_routes(settings, now=now, origin=lambda: _runtime().public_origin, open_store=_open_store, open_client=_client, actor_account_ids=_actor_account_ids),
-        *collection_internal_routes(origin=lambda: _runtime().public_origin, open_store=_open_store, open_client=_client, actor_account_ids=_actor_account_ids, open_writer=lambda: dbm.connect_existing(settings.db_file)),
-        *opinion_internal_routes(origin=lambda: _runtime().public_origin, now=now, open_conn=lambda: dbm.connect_existing(settings.db_file), open_client=lambda: client_db.connect_client_existing(client_db.client_db_path(settings.db_file)), object_refusal=_object_refusal, own_object_public_id=lambda iri: _local_object_public_id(_runtime().public_origin, iri)),
+        *note_internal_routes(settings, now=now, origin=lambda: _runtime().public_origin, open_store=_open_store, open_client=_client, actor_account_ids=_actor_account_ids, ensure_portable_identity=_ensure_portable_identity),
+        *collection_internal_routes(origin=lambda: _runtime().public_origin, open_store=_open_store, open_client=_client, actor_account_ids=_actor_account_ids, open_writer=lambda: dbm.connect_existing(settings.db_file), ensure_portable_identity=_ensure_portable_identity),
+        *opinion_internal_routes(origin=lambda: _runtime().public_origin, now=now, open_conn=lambda: dbm.connect_existing(settings.db_file), open_client=lambda: client_db.connect_client_existing(client_db.client_db_path(settings.db_file)), object_refusal=_object_refusal, own_object_public_id=_own_object_public_id),
         # Fills of recent posts after a follow (contract 1.24, DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.13).
         *fill_internal_routes(origin=lambda: _runtime().public_origin, now=now, open_conn=lambda: dbm.connect_existing(settings.db_file), open_client=lambda: client_db.connect_client_existing(client_db.client_db_path(settings.db_file)), object_refusal=_object_refusal, actor_public_ids=lambda conn: {int(row[0]): str(row[1]) for row in conn.execute("SELECT id, public_id FROM accounts WHERE status='active' AND username IS NOT NULL")}),
         # Quotes (contract 1.7, unit FP4-9Q): the events of the quote protocol and the record of an authorization.

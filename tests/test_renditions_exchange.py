@@ -27,7 +27,7 @@ import httpx
 import pytest
 
 from claire.api.federation_internal import federation_socket_path, service_key_path
-from claire.federation import opinion_scheduler, plus_one_marks, remote_renditions
+from claire.federation import opinion_scheduler, plus_one_marks, portable, remote_renditions
 from claire.federation import known_servers
 from claire.ingest.source_key import source_key
 from claire.store import accounts as accounts_store
@@ -160,14 +160,22 @@ def test_e2e_two_claire_servers_exchange_renditions_plus_ones_and_deletes(tmp_pa
 
         # 1. B reads the renditions of A.
         _phase(a, b, "read")
+        conn = a.db()
+        try:
+            alice_acct = accounts_store.AccountStore(conn).get(ids["alice"])
+            doc_obj = need(federation_store.get_object(conn, ids["document"]))
+        finally:
+            conn.close()
+        doc_iri = portable.object_portable_iri(a.origin, ids["document"], portable_did=alice_acct.portable_did, portable_path=doc_obj.portable_path)
+        concise_iri = portable.object_portable_iri(a.origin, ids["concise"], portable_did=alice_acct.portable_did)
         conn = b.db()
         try:
             shown = remote_renditions.renditions_of(conn, KEY, now=time.time())
         finally:
             conn.close()
         assert [(r.iri, r.template, r.account_handle, r.rendition_of) for r in shown] == [
-            (f"{a.origin}/ap/objects/{ids['document']}", "standard", "@alice@a.claire.test", None),
-            (f"{a.origin}/ap/objects/{ids['concise']}", "concise", "@alice@a.claire.test", f"{a.origin}/ap/objects/{ids['document']}"),
+            (doc_iri, "standard", "@alice@a.claire.test", None),
+            (concise_iri, "concise", "@alice@a.claire.test", doc_iri),
         ]
         assert "간결 본문" in shown[1].body_html and shown[1].body_source.startswith("= 간결")
         conn = a.db()
@@ -182,8 +190,10 @@ def test_e2e_two_claire_servers_exchange_renditions_plus_ones_and_deletes(tmp_pa
         try:
             assert plus_one_marks.give_remote(conn, account_id=ids["carol"], account_public_id=216412345678901234, rendition=shown[1], origin=b.origin, now=time.time()) is True
             conn.commit()
+            carol_acct = accounts_store.AccountStore(conn).get(ids["carol"])
         finally:
             conn.close()
+        carol_iri = portable.account_portable_actor_iri(carol_acct, b.origin)
         _phase(a, b, "plus", E2E_RENDITION=str(ids["concise"]))
         conn = a.db()
         try:
@@ -192,28 +202,31 @@ def test_e2e_two_claire_servers_exchange_renditions_plus_ones_and_deletes(tmp_pa
         finally:
             conn.close()
         assert journal == [("plus_one", "processed", None)]
-        assert marks == [(ids["concise"], f"{b.origin}/ap/actors/216412345678901234", "b.claire.test")]
+        assert marks == [(ids["concise"], carol_iri, "b.claire.test")]
 
         # 3. The opinions of the document of A from B.
-        object_iri = f"{a.origin}/ap/objects/{ids['document']}"
+        object_iri = doc_iri
         carol_note, dan_note = 916412345678901001, 916412345678901002
+        carol_note_iri = portable.object_portable_iri(b.origin, carol_note, portable_did=carol_acct.portable_did)
         conn = b.db()
         try:
             dan = _account(conn, "dan", 316412345678901234)
+            portable.ensure_account_portable_identity(conn, accounts_store.AccountStore(conn).get(dan), origin=b.origin)
             conn.commit()
         finally:
             conn.close()
         client = client_db.connect_client_existing(client_db.client_db_path(b.data_dir / "claire.db"))
         try:
-            for public_id, account_id, parent, text in ((carol_note, ids["carol"], object_iri, "Carol on the paper"), (dan_note, dan, f"{b.origin}/ap/objects/{carol_note}", "Dan answers Carol")):
-                client.execute("INSERT INTO federation_notes (public_id, account_id, in_reply_to_iri, content_text, content_html, published_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)", (public_id, account_id, parent, text, f"<p>{text}</p>", time.time() - 120, time.time() - 120))
+            base_at = time.time()
+            for public_id, account_id, parent, text, at in ((carol_note, ids["carol"], object_iri, "Carol on the paper", base_at - 120), (dan_note, dan, carol_note_iri, "Dan answers Carol", base_at - 90)):
+                client.execute("INSERT INTO federation_notes (public_id, account_id, in_reply_to_iri, content_text, content_html, published_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)", (public_id, account_id, parent, text, f"<p>{text}</p>", at, at))
             client.commit()
         finally:
             client.close()
         client = client_db.connect_client_existing(client_db.client_db_path(a.data_dir / "claire.db"))
         try:
             # The delivery of the reply of carol to alice (the timeline of alice has it); a page of the document asks for a fetch.
-            client.execute("INSERT INTO federation_timeline_items (account_id, object_iri, object_type, author_iri, author_json, content_html, in_reply_to_iri, received_at) VALUES (?, ?, 'Note', ?, '{}', '<p>Carol on the paper</p>', ?, ?)", (ids["alice"], f"{b.origin}/ap/objects/{carol_note}", f"{b.origin}/ap/actors/216412345678901234", object_iri, time.time()))
+            client.execute("INSERT INTO federation_timeline_items (account_id, object_iri, object_type, author_iri, author_json, content_html, in_reply_to_iri, received_at) VALUES (?, ?, 'Note', ?, '{}', '<p>Carol on the paper</p>', ?, ?)", (ids["alice"], carol_note_iri, carol_iri, object_iri, time.time()))
             client.commit()
         finally:
             client.close()
@@ -225,18 +238,25 @@ def test_e2e_two_claire_servers_exchange_renditions_plus_ones_and_deletes(tmp_pa
         page = httpx.get(f"http://127.0.0.1:{a.port}/silvercord/{token}/opinions", headers={"Host": a.host}, timeout=10).json()
         assert page["refresh"]["status"] == "running", page
         _phase(a, b, "opinions")
+        conn = b.db()
+        try:
+            dan_acct = accounts_store.AccountStore(conn).get(dan)
+        finally:
+            conn.close()
+        dan_note_iri = portable.object_portable_iri(b.origin, dan_note, portable_did=dan_acct.portable_did)
         page = httpx.get(f"http://127.0.0.1:{a.port}/silvercord/{token}/opinions", headers={"Host": a.host}, timeout=10).json()
         assert page["refresh"]["status"] == "finished" and page["refresh"]["result_count"] == 2, page
         assert [(o["iri"], o["parent"], o["author"]["handle"], o["text"]) for o in page["opinions"]] == [
-            (f"{b.origin}/ap/objects/{carol_note}", object_iri, "@carol@b.claire.test", [[{"text": "Carol on the paper"}]]),
-            (f"{b.origin}/ap/objects/{dan_note}", f"{b.origin}/ap/objects/{carol_note}", "@dan@b.claire.test", [[{"text": "Dan answers Carol"}]]),
+            (carol_note_iri, object_iri, "@carol@b.claire.test", [[{"text": "Carol on the paper"}]]),
+            (dan_note_iri, carol_note_iri, "@dan@b.claire.test", [[{"text": "Dan answers Carol"}]]),
         ]
 
         # 3b. dan replies again (A does not get it). The daily run of A, 20 minutes later (after the 15 minutes of rule B2), asks for a fetch of the object with a reply in the last 7 days; the sidecar of A gets the new reply.
         dan_again = 916412345678901003
+        dan_again_iri = portable.object_portable_iri(b.origin, dan_again, portable_did=dan_acct.portable_did)
         client = client_db.connect_client_existing(client_db.client_db_path(b.data_dir / "claire.db"))
         try:
-            client.execute("INSERT INTO federation_notes (public_id, account_id, in_reply_to_iri, content_text, content_html, published_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)", (dan_again, dan, f"{b.origin}/ap/objects/{carol_note}", "Dan again", "<p>Dan again</p>", time.time() - 60, time.time() - 60))
+            client.execute("INSERT INTO federation_notes (public_id, account_id, in_reply_to_iri, content_text, content_html, published_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)", (dan_again, dan, carol_note_iri, "Dan again", "<p>Dan again</p>", time.time() - 60, time.time() - 60))
             client.commit()
         finally:
             client.close()
@@ -244,11 +264,11 @@ def test_e2e_two_claire_servers_exchange_renditions_plus_ones_and_deletes(tmp_pa
         assert opinion_scheduler.run_once(settings_a, now=time.time() + 1200) == {"removed": 0, "refreshed": 1}
         _phase(a, b, "opinions")
         page = httpx.get(f"http://127.0.0.1:{a.port}/silvercord/{token}/opinions", headers={"Host": a.host}, timeout=10).json()
-        assert [o["iri"] for o in page["opinions"]][-1] == f"{b.origin}/ap/objects/{dan_again}", page
+        assert [o["iri"] for o in page["opinions"]][-1] == dan_again_iri, page
 
         # 3c. alice of A follows carol of B, and carol has a post that is not a reply. The Accept of the follow asked for a fill (here the test asks for it).
-        carol_iri = f"{b.origin}/ap/actors/216412345678901234"
         carol_post = 916412345678901004
+        carol_post_iri = portable.object_portable_iri(b.origin, carol_post, portable_did=carol_acct.portable_did)
         client = client_db.connect_client_existing(client_db.client_db_path(b.data_dir / "claire.db"))
         try:
             client.execute("INSERT INTO federation_notes (public_id, account_id, in_reply_to_iri, content_text, content_html, published_at, updated_at) VALUES (?, ?, NULL, ?, ?, ?, ?)", (carol_post, ids["carol"], "Carol posts", "<p>Carol posts</p>", time.time() - 30, time.time() - 30))
@@ -269,7 +289,7 @@ def test_e2e_two_claire_servers_exchange_renditions_plus_ones_and_deletes(tmp_pa
             status = client.execute("SELECT status, stored FROM federation_fills WHERE account_id=? AND actor_iri=?", (ids["alice"], carol_iri)).fetchone()
         finally:
             client.close()
-        assert filled == [(f"{b.origin}/ap/objects/{carol_post}", 0, 1)], filled
+        assert filled == [(carol_post_iri, 0, 1)], filled
         assert tuple(status) == ("finished", 1)
 
         # 3d. B purges carol, who gave the +1 of phase 2: the Undo goes to A.

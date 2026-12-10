@@ -41,7 +41,7 @@ async function runOpinionTask(deps: OpinionTaskDeps, task: OpinionTask): Promise
   }
   const documentLoader = await deps.ctx.getDocumentLoader({ identifier: SERVER_ACTOR_ID });
   const deadline = Date.now() + TASK_SECONDS * 1000;
-  const options = { documentLoader, contextLoader: deps.ctx.contextLoader, origin: deps.origin, isBlocked: deps.isBlocked, maxItems: task.max_items, maxDepth: task.max_depth, deadline };
+  const options = { documentLoader, contextLoader: deps.ctx.contextLoader, verifyPortableObject: deps.ctx.verifyPortableObject?.bind(deps.ctx), origin: deps.origin, isBlocked: deps.isBlocked, maxItems: task.max_items, maxDepth: task.max_depth, deadline };
   const result = task.own ? await walkPosts(task.start, options, true, task.quotes) : await walkPosts([task.object_iri], options, false);
   const objects: OpinionObject[] = [];
   const seen = new Set<string>();

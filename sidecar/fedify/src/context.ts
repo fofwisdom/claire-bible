@@ -12,6 +12,7 @@ import type { Context, DocumentLoader } from "@fedify/fedify";
 import { Object as ASObject } from "@fedify/fedify/vocab";
 import type { ContextTask, InternalApi, TimelineActor, TimelineObject } from "./internal_api.ts";
 import { authorProfile, captureFetchedDocuments, isPost, isPublic, normalObject } from "./timeline.ts";
+import { haveSameAuthority, httpHostOf, isSupportedApUrl, portableDidOf } from "./portable.ts";
 import { logError, logWarn } from "./log.ts";
 
 // The number of thread fetch tasks that one poll takes. A task can make many requests.
@@ -31,6 +32,7 @@ export interface ThreadFetchOptions {
   // Signed loader of Fedify. It refuses a private network address.
   documentLoader: DocumentLoader;
   contextLoader: DocumentLoader;
+  verifyPortableObject?: Context<void>["verifyPortableObject"];
   // The canonical origin of this server.
   origin: string;
   isBlocked: (host: string) => Promise<boolean>;
@@ -69,7 +71,8 @@ function createBoundedLoader(options: ThreadFetchOptions, maxRequests: number, c
   return async (url, init) => {
     const iri = new URL(url);
     if (counter.requests >= maxRequests || (options.deadline !== undefined && Date.now() > options.deadline)) throw new Error("the limit of the thread fetch");
-    if ((iri.protocol !== "https:" && iri.protocol !== "http:") || await options.isBlocked(iri.hostname)) throw new Error("a request that is not permitted");
+    const host = httpHostOf(iri);
+    if (!isSupportedApUrl(iri) || (host !== null && await options.isBlocked(host))) throw new Error("a request that is not permitted");
     counter.requests += 1;
     return await options.documentLoader(url, init);
   };
@@ -89,16 +92,22 @@ export async function walkPosts(startIris: string[], options: ThreadFetchOptions
   // Never throws: a request that is not permitted or that fails gives null.
   const load = async (iri: URL): Promise<ASObject | null> => {
     if (counter.requests >= maxRequests || (options.deadline !== undefined && Date.now() > options.deadline)) return null;
-    if (iri.protocol !== "https:" && iri.protocol !== "http:") return null;
+    if (!isSupportedApUrl(iri)) return null;
     try {
       // A document of this server comes through the loopback of the sidecar (RD30), as a document of another server.
-      if (await options.isBlocked(iri.hostname)) return null;
+      const host = httpHostOf(iri);
+      if (host !== null && await options.isBlocked(host)) return null;
       counter.requests += 1;
       const remote = await capture.documentLoader(iri.href);
-      const object = await ASObject.fromJsonLd(remote.document, { documentLoader: options.documentLoader, contextLoader: options.contextLoader });
-      if (object.id !== null && object.id.origin === new URL(remote.documentUrl).origin) direct.set(object.id.href, object);
+      const fromJsonLdOptions = options.verifyPortableObject ? { documentLoader: options.documentLoader, contextLoader: options.contextLoader, verifyPortableObject: options.verifyPortableObject } : { documentLoader: options.documentLoader, contextLoader: options.contextLoader };
+      const object = await ASObject.fromJsonLd(remote.document, fromJsonLdOptions);
+      if (options.verifyPortableObject && object.id !== null && portableDidOf(object.id) !== null) {
+        const verified = await options.verifyPortableObject(remote.document, { documentLoader: options.documentLoader, contextLoader: options.contextLoader, documentUrl: new URL(remote.documentUrl) });
+        if (!verified.verified) return null;
+      }
+      if (object.id !== null && haveSameAuthority(object.id, new URL(remote.documentUrl))) direct.set(object.id.href, object);
       // backfill gets its own instance: when it resolves a link that cannot be read (for example the reply target on this server), Fedify keeps an empty value on that instance, and the normal form would lose `inReplyTo`.
-      return await ASObject.fromJsonLd(remote.document, { documentLoader: options.documentLoader, contextLoader: options.contextLoader });
+      return await ASObject.fromJsonLd(remote.document, fromJsonLdOptions);
     } catch (error) {
       const status = (error as { response?: unknown } | null)?.response instanceof Response ? ((error as { response: Response }).response.status) : null;
       if (status === 404 || status === 410) gone.push(iri.href);
@@ -140,10 +149,10 @@ export async function walkPosts(startIris: string[], options: ThreadFetchOptions
     const post = direct.get(id.href);
     if (!isPost(post) || !isPublic(post)) continue;
     const authorId = post.attributionId;
-    // The server of the object makes the statement about the author: an author on another origin is not accepted.
-    if (authorId === null || authorId.origin !== id.origin) continue;
+    // The object and its author must share the same authority (origin or DID).
+    if (authorId === null || !haveSameAuthority(authorId, id)) continue;
     const author = await resolveAuthor(authorId, authors, (target) => Promise.resolve(direct.get(target.href) ?? null).then((cached) => cached ?? load(target)));
-    const normal = await normalObject(post, author, { documentLoader: boundedLoader, contextLoader: options.contextLoader, isBlocked: options.isBlocked, rawObject: capture.rawObjectFor(post) });
+    const normal = await normalObject(post, author, { documentLoader: boundedLoader, contextLoader: options.contextLoader, verifyPortableObject: options.verifyPortableObject, isBlocked: options.isBlocked, rawObject: capture.rawObjectFor(post) });
     if (typeof normal !== "string") objects.push(normal);
   }
   return { objects, gone: gone.filter((iri) => startIris.includes(iri) || readIris.includes(iri)) };
@@ -159,13 +168,19 @@ export async function walkAncestors(startIri: string, options: ThreadFetchOption
   const boundedLoader = createBoundedLoader(options, maxRequests, counter);
   const load = async (iri: URL): Promise<ASObject | null> => {
     if (counter.requests >= maxRequests || (options.deadline !== undefined && Date.now() > options.deadline)) return null;
-    if (iri.protocol !== "https:" && iri.protocol !== "http:") return null;
+    if (!isSupportedApUrl(iri)) return null;
     try {
-      if (await options.isBlocked(iri.hostname)) return null;
+      const host = httpHostOf(iri);
+      if (host !== null && await options.isBlocked(host)) return null;
       counter.requests += 1;
       const remote = await capture.documentLoader(iri.href);
-      const object = await ASObject.fromJsonLd(remote.document, { documentLoader: options.documentLoader, contextLoader: options.contextLoader });
-      if (object.id === null || object.id.href !== iri.href || object.id.origin !== new URL(remote.documentUrl).origin) return null;
+      const fromJsonLdOptions = options.verifyPortableObject ? { documentLoader: options.documentLoader, contextLoader: options.contextLoader, verifyPortableObject: options.verifyPortableObject } : { documentLoader: options.documentLoader, contextLoader: options.contextLoader };
+      const object = await ASObject.fromJsonLd(remote.document, fromJsonLdOptions);
+      if (options.verifyPortableObject && object.id !== null && portableDidOf(object.id) !== null) {
+        const verified = await options.verifyPortableObject(remote.document, { documentLoader: options.documentLoader, contextLoader: options.contextLoader, documentUrl: new URL(remote.documentUrl) });
+        if (!verified.verified) return null;
+      }
+      if (object.id === null || object.id.href !== iri.href || !haveSameAuthority(object.id, new URL(remote.documentUrl))) return null;
       return object;
     } catch {
       return null;
@@ -182,9 +197,10 @@ export async function walkAncestors(startIri: string, options: ThreadFetchOption
     const post = await load(iri);
     if (!isPost(post) || post.id === null || !isPublic(post)) break;
     const authorId = post.attributionId;
-    if (authorId === null || authorId.origin !== post.id.origin || await options.isBlocked(authorId.hostname)) break;
+    const authorHost = authorId !== null ? httpHostOf(authorId) : null;
+    if (authorId === null || !haveSameAuthority(authorId, post.id) || (authorHost !== null && await options.isBlocked(authorHost))) break;
     const author = await resolveAuthor(authorId, authors, load);
-    const normal = await normalObject(post, author, { documentLoader: boundedLoader, contextLoader: options.contextLoader, isBlocked: options.isBlocked, rawObject: capture.rawObjectFor(post) });
+    const normal = await normalObject(post, author, { documentLoader: boundedLoader, contextLoader: options.contextLoader, verifyPortableObject: options.verifyPortableObject, isBlocked: options.isBlocked, rawObject: capture.rawObjectFor(post) });
     if (typeof normal === "string") break;
     ancestors.push(normal);
     current = normal.in_reply_to;
@@ -251,7 +267,7 @@ async function runTask(deps: ContextTaskDeps, task: ContextTask): Promise<"hande
   if ((await deps.ctx.getActorKeyPairs(task.actor_public_id)).length === 0) return await reject("no_actor_key");
   const documentLoader = await deps.ctx.getDocumentLoader(sender);
   const deadline = Date.now() + TASK_SECONDS * 1000;
-  const objects = await fetchThread(task.object_iri, { documentLoader, contextLoader: deps.ctx.contextLoader, origin: deps.origin, isBlocked: deps.isBlocked, maxItems: task.max_items, maxDepth: task.max_depth, deadline });
+  const objects = await fetchThread(task.object_iri, { documentLoader, contextLoader: deps.ctx.contextLoader, verifyPortableObject: deps.ctx.verifyPortableObject?.bind(deps.ctx), origin: deps.origin, isBlocked: deps.isBlocked, maxItems: task.max_items, maxDepth: task.max_depth, deadline });
   if (objects === "object_not_found") return await reject("object_not_found");
   for (const batch of objectBatches(objects)) {
     const answer = await deps.api.contextObjects(task.id, batch);

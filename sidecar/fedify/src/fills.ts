@@ -6,10 +6,11 @@
 // - A post and its actor collections must stay on the origin of the actor (rule 5). An `Announce` in the outbox is skipped (rule 3). Only a public post of the actor goes to Claire; Claire decides the rest (the retention, the replies, 20 posts).
 
 import type { Context, DocumentLoader } from "@fedify/fedify";
-import { Create, isActor, Object as ASObject, traverseCollection } from "@fedify/fedify/vocab";
+import { type Collection, CollectionPage, Create, isActor, Object as ASObject, type OrderedCollection, OrderedCollectionPage, traverseCollection } from "@fedify/fedify/vocab";
 import { objectBatches } from "./context.ts";
 import type { FillTask, InternalApi, TimelineObject } from "./internal_api.ts";
 import { actorProfile, captureFetchedDocuments, isPost, isPublic, normalObject, type Post } from "./timeline.ts";
+import { haveSameAuthority, httpHostOf, isSupportedApUrl, portableDidOf, samePortableOrHttpId } from "./portable.ts";
 import { logError, logWarn } from "./log.ts";
 
 export const FILL_TASK_BATCH = 2;
@@ -20,10 +21,112 @@ export interface FillReadOptions {
   documentLoader: DocumentLoader;
   contextLoader: DocumentLoader;
   traverseCollection?: Context<void>["traverseCollection"];
+  verifyPortableObject?: Context<void>["verifyPortableObject"];
   origin: string;
   isBlocked: (host: string) => Promise<boolean>;
   maxItems: number;
   deadline: number;
+}
+
+// Traverses a portable outbox whose embedded Create items use fragment IDs (such as #create) that Fedify getItems() refuses to trust inline and cannot HTTP-dereference.
+async function* traversePortableOutbox(
+  collection: Collection | OrderedCollection,
+  pageLoader: DocumentLoader,
+  contextLoader: DocumentLoader,
+  capture: ReturnType<typeof captureFetchedDocuments>,
+  verifyPortableObject: FillReadOptions["verifyPortableObject"],
+  homeUrl: URL,
+  isStopped: () => boolean,
+): AsyncIterable<ASObject> {
+  const fromJsonLdOpts = { documentLoader: pageLoader, contextLoader, ...(verifyPortableObject ? { verifyPortableObject } : {}) };
+  const verifyAndLoadUrl = async (target: URL): Promise<ASObject | null> => {
+    if (!haveSameAuthority(target, homeUrl)) return null;
+    try {
+      const remote = await pageLoader(target.href);
+      if (verifyPortableObject && portableDidOf(target) !== null) {
+        const verified = await verifyPortableObject(remote.document, { documentLoader: pageLoader, contextLoader, documentUrl: new URL(remote.documentUrl) });
+        if (!verified.verified) return null;
+      }
+      return await ASObject.fromJsonLd(remote.document, fromJsonLdOpts);
+    } catch {
+      return null;
+    }
+  };
+  const parseEntry = async (entry: unknown, parentDoc: unknown): Promise<ASObject | null> => {
+    if (typeof entry === "string") {
+      try {
+        return await verifyAndLoadUrl(new URL(entry));
+      } catch {
+        return null;
+      }
+    }
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return null;
+    const raw = entry as Record<string, unknown>;
+    const parentContext = parentDoc !== null && typeof parentDoc === "object" && !Array.isArray(parentDoc) ? (parentDoc as Record<string, unknown>)["@context"] : undefined;
+    const doc = "@context" in raw || parentContext === undefined ? raw : { ...raw, "@context": parentContext };
+    const idRef = typeof raw.id === "string" ? raw.id : typeof raw["@id"] === "string" ? raw["@id"] : null;
+    if (verifyPortableObject) {
+      if (idRef === null) return null;
+      try {
+        const idUrl = new URL(idRef);
+        if (portableDidOf(idUrl) !== null) {
+          const verified = await verifyPortableObject(doc, { documentLoader: pageLoader, contextLoader, documentUrl: idUrl });
+          if (!verified.verified) return idUrl.hash === "" ? await verifyAndLoadUrl(idUrl) : null;
+        }
+      } catch {
+        return null;
+      }
+    }
+    try {
+      return await ASObject.fromJsonLd(doc, fromJsonLdOpts);
+    } catch {
+      return null;
+    }
+  };
+  const pageItemsOf = (doc: unknown): unknown[] => {
+    if (doc === null || typeof doc !== "object" || Array.isArray(doc)) return [];
+    const rec = doc as Record<string, unknown>;
+    const raw = rec.orderedItems ?? rec.items;
+    return Array.isArray(raw) ? raw : raw !== undefined ? [raw] : [];
+  };
+  if (collection.firstId === null) {
+    const rawCollection = capture.rawObjectFor(collection);
+    for (const entry of pageItemsOf(rawCollection)) {
+      if (isStopped()) break;
+      const parsed = await parseEntry(entry, rawCollection);
+      if (parsed !== null) yield parsed;
+    }
+    return;
+  }
+  const seenPages = new Set<string>();
+  let nextUrl: URL | null = collection.firstId;
+  while (nextUrl !== null && !isStopped()) {
+    if (!haveSameAuthority(nextUrl, homeUrl) || seenPages.has(nextUrl.href)) break;
+    seenPages.add(nextUrl.href);
+    let remote: { document: unknown; documentUrl: string };
+    try {
+      remote = await pageLoader(nextUrl.href);
+    } catch {
+      break;
+    }
+    if (verifyPortableObject) {
+      const verified = await verifyPortableObject(remote.document, { documentLoader: pageLoader, contextLoader, documentUrl: new URL(remote.documentUrl) });
+      if (!verified.verified) break;
+    }
+    let page: ASObject;
+    try {
+      page = await ASObject.fromJsonLd(remote.document, fromJsonLdOpts);
+    } catch {
+      break;
+    }
+    if (!(page instanceof CollectionPage || page instanceof OrderedCollectionPage)) break;
+    for (const entry of pageItemsOf(remote.document)) {
+      if (isStopped()) break;
+      const parsed = await parseEntry(entry, remote.document);
+      if (parsed !== null) yield parsed;
+    }
+    nextUrl = page.nextId;
+  }
 }
 
 // Traverse the `featured` collection and the `outbox` of an actor via ctx.traverseCollection, returning public posts in normal form.
@@ -34,46 +137,52 @@ export async function readActorPosts(actorIri: string, options: FillReadOptions)
     const iri = new URL(url);
     if (requests >= MAX_REQUESTS || Date.now() > options.deadline) throw new Error("the limit of the fill");
     // A document of this server comes through the loopback of the sidecar (RD30): an account of this server is filled as an account of another server.
-    if ((iri.protocol !== "https:" && iri.protocol !== "http:") || await options.isBlocked(iri.hostname)) throw new Error("a request that is not permitted");
+    const host = httpHostOf(iri);
+    if (!isSupportedApUrl(iri) || (host !== null && await options.isBlocked(host))) throw new Error("a request that is not permitted");
     requests += 1;
     return await capture.documentLoader(url, init);
   };
-  const home = new URL(actorIri).origin;
+  const homeUrl = new URL(actorIri);
   const collectionLoader: DocumentLoader = async (url, init) => {
-    if (new URL(url).origin !== home) throw new Error("a request that is not permitted");
+    if (!haveSameAuthority(new URL(url), homeUrl)) throw new Error("a request that is not permitted");
     return await loader(url, init);
   };
-  const collectionLoad = { documentLoader: collectionLoader, contextLoader: options.contextLoader, suppressError: true as const };
+  const collectionLoad = { documentLoader: collectionLoader, contextLoader: options.contextLoader, ...(options.verifyPortableObject ? { verifyPortableObject: options.verifyPortableObject } : {}), suppressError: true as const };
   const traverse = options.traverseCollection ?? traverseCollection;
   let actor: unknown;
   try {
     const remote = await loader(actorIri);
-    actor = await ASObject.fromJsonLd(remote.document, { documentLoader: loader, contextLoader: options.contextLoader });
+    if (options.verifyPortableObject && portableDidOf(homeUrl) !== null) {
+      const verified = await options.verifyPortableObject(remote.document, { documentLoader: loader, contextLoader: options.contextLoader, documentUrl: new URL(remote.documentUrl) });
+      if (!verified.verified) return [];
+    }
+    actor = await ASObject.fromJsonLd(remote.document, options.verifyPortableObject ? { documentLoader: loader, contextLoader: options.contextLoader, verifyPortableObject: options.verifyPortableObject } : { documentLoader: loader, contextLoader: options.contextLoader });
   } catch {
     return [];
   }
-  if (!isActor(actor) || actor.id?.href !== actorIri) return [];
+  if (!isActor(actor) || actor.id === null || !samePortableOrHttpId(actor.id, homeUrl)) return [];
   const author = actorProfile(actor) ?? { iri: actorIri, name: null, handle: null };
   const posts = new Map<string, Post>();
   const take = (object: unknown) => {
-    if (isPost(object) && object.id !== null && object.id.origin === home && !posts.has(object.id.href)) posts.set(object.id.href, object);
+    if (isPost(object) && object.id !== null && haveSameAuthority(object.id, homeUrl) && !posts.has(object.id.href)) posts.set(object.id.href, object);
   };
   const limit = 2 * options.maxItems;
   const stopped = () => posts.size >= limit || requests >= MAX_REQUESTS || Date.now() > options.deadline;
-  if (actor.featuredId?.origin === home && !stopped()) {
+  if (actor.featuredId !== null && haveSameAuthority(actor.featuredId, homeUrl) && !stopped()) {
     const featured = await actor.getFeatured(collectionLoad);
-    if (featured !== null && (featured.id === null || featured.id.origin === home)) {
+    if (featured !== null && (featured.id === null || haveSameAuthority(featured.id, homeUrl))) {
       for await (const item of traverse(featured, collectionLoad)) {
         take(item);
         if (stopped()) break;
       }
     }
   }
-  if (actor.outboxId?.origin === home && !stopped()) {
+  if (actor.outboxId !== null && haveSameAuthority(actor.outboxId, homeUrl) && !stopped()) {
     const outbox = await actor.getOutbox(collectionLoad);
-    if (outbox !== null && (outbox.id === null || outbox.id.origin === home)) {
-      for await (const item of traverse(outbox, collectionLoad)) {
-        if (item instanceof Create && item.actorId?.href === actorIri && (item.objectId === null || item.objectId.origin === home)) {
+    if (outbox !== null && (outbox.id === null || haveSameAuthority(outbox.id, homeUrl))) {
+      const outboxItems = portableDidOf(homeUrl) !== null || portableDidOf(actor.outboxId) !== null ? traversePortableOutbox(outbox, collectionLoader, options.contextLoader, capture, options.verifyPortableObject, homeUrl, stopped) : traverse(outbox, collectionLoad);
+      for await (const item of outboxItems) {
+        if (item instanceof Create && item.actorId !== null && samePortableOrHttpId(item.actorId, homeUrl) && (item.objectId === null || haveSameAuthority(item.objectId, homeUrl))) {
           take(await item.getObject(collectionLoad));
         }
         if (stopped()) break;
@@ -82,8 +191,8 @@ export async function readActorPosts(actorIri: string, options: FillReadOptions)
   }
   const objects: TimelineObject[] = [];
   for (const post of posts.values()) {
-    if (!isPublic(post) || post.attributionId?.href !== actorIri) continue;
-    const normal = await normalObject(post, author, { documentLoader: loader, contextLoader: options.contextLoader, isBlocked: options.isBlocked, rawObject: capture.rawObjectFor(post) });
+    if (!isPublic(post) || post.attributionId === null || !samePortableOrHttpId(post.attributionId, homeUrl)) continue;
+    const normal = await normalObject(post, author, { documentLoader: loader, contextLoader: options.contextLoader, verifyPortableObject: options.verifyPortableObject, isBlocked: options.isBlocked, rawObject: capture.rawObjectFor(post) });
     if (typeof normal !== "string") objects.push(normal);
   }
   return objects;
@@ -117,7 +226,7 @@ async function runFill(deps: FillTaskDeps, task: FillTask): Promise<"handed_off"
     return "rejected";
   }
   const documentLoader = await deps.ctx.getDocumentLoader({ identifier: task.actor_public_id });
-  const objects = await readActorPosts(task.actor_iri, { documentLoader, contextLoader: deps.ctx.contextLoader, traverseCollection: deps.ctx.traverseCollection.bind(deps.ctx), origin: deps.origin, isBlocked: deps.isBlocked, maxItems: task.max_items, deadline: Date.now() + FILL_SECONDS * 1000 });
+  const objects = await readActorPosts(task.actor_iri, { documentLoader, contextLoader: deps.ctx.contextLoader, traverseCollection: deps.ctx.traverseCollection.bind(deps.ctx), verifyPortableObject: deps.ctx.verifyPortableObject?.bind(deps.ctx), origin: deps.origin, isBlocked: deps.isBlocked, maxItems: task.max_items, deadline: Date.now() + FILL_SECONDS * 1000 });
   const batches = objectBatches(objects);
   if (batches.length === 0) batches.push([]);
   for (const [index, batch] of batches.entries()) {

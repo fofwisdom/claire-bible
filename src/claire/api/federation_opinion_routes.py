@@ -16,6 +16,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import BaseRoute, Route
 
+from ..federation import portable
 from ..store import federation_client as client_store
 from ..store import federation_notes as notes_store
 from ..store import federation_opinions as opinions_store
@@ -65,9 +66,10 @@ class OpinionObjectsResponse(_Sealed):
 
 def _remote_unique(iris: list[str], canonical: str, skip: set[str]) -> list[str]:
     """The addresses of ``iris`` in their order, each one time, without the addresses of ``skip``: posts of other servers, and since RD30 posts of this server (the sidecar reads them through its loopback, so that they become opinions as the posts of another server)."""
+    base = canonical.rstrip("/")
     out: list[str] = []
     for iri in iris:
-        if iri in skip or iri in out or (_remote_host(iri, canonical) is None and not iri.startswith(f"{canonical}/ap/objects/")):
+        if iri in skip or iri in out or (_remote_host(iri, canonical) is None and not iri.startswith((f"{base}/ap/objects/", f"{base}{portable.AP_GATEWAY_PREFIX}"))):
             continue
         out.append(iri)
     return out

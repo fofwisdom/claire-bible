@@ -40,6 +40,8 @@
     "shares": 0,
     "url": "https://claire.example.com/silvercord/ntetkn2345678abc",
     "attachments": [],
-    "poll": null
+    "poll": null,
+    "portable_did": "did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV",
+    "portable_path": "/ap/objects/816412345678901240"
   }
 }

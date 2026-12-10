@@ -10,7 +10,8 @@ import { fakeClaire, fixture, KEY } from "./fixtures.ts";
 
 const ORIGIN = "https://claire.example.com";
 const ALICE = "116412345678901234";
-const ALICE_URL = `${ORIGIN}/ap/actors/${ALICE}`;
+const ALICE_DID = "did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV";
+const ALICE_URL = `${ORIGIN}/.well-known/apgateway/${ALICE_DID}/ap/actors/${ALICE}`;
 const PREFIX = "/internal/federation/v1";
 const AS2 = "application/activity+json";
 
@@ -97,6 +98,7 @@ Deno.test("an undo task sends Undo of the same Follow ID", async () => {
     assert.equal(undo.type, "Undo");
     assert.equal(undo.id, `${ALICE_URL}#follows/3/undo`);
     assert.equal((undo.object as Record<string, unknown>).id, `${ALICE_URL}#follows/3`);
+    assert.ok("proof" in (undo.object as Record<string, unknown>));
   } finally {
     restore();
   }
@@ -163,6 +165,7 @@ Deno.test("block and unblock client tasks send Block with ResolvedActor ack and 
     assert.equal(unblock.to, "https://remote.example/users/mallory");
     assert.deepEqual((unblock.object as Record<string, unknown>).id, `${ALICE_URL}#blocks/42`);
     assert.deepEqual((unblock.object as Record<string, unknown>).type, "Block");
+    assert.ok("proof" in (unblock.object as Record<string, unknown>));
   } finally {
     restore();
   }

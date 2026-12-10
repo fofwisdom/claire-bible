@@ -16,6 +16,13 @@
     "icon": null,
     "image": null,
     "fields": [],
-    "indexable": true
+    "indexable": true,
+    "portable_did": "did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV",
+    "portable_actor_path": "/ap/actors/116412345678901234",
+    "gateways": [
+      "https://claire.example.com"
+    ],
+    "aliases": [],
+    "moved_to": null
   }
 }

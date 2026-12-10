@@ -16,6 +16,8 @@ __all__ = [
     "create_queued_av_upload",
     "create_ready_image_upload",
     "fail_av_upload",
+    "find_public_upload_by_digest",
+    "find_public_upload_by_poster_digest",
     "get_upload_by_id",
     "get_upload_by_public_id",
     "set_upload_processing",
@@ -24,7 +26,7 @@ __all__ = [
 
 MediaKind = Literal["image", "video", "audio"]
 MediaStatus = Literal["queued", "processing", "ready", "failed"]
-_COLUMNS = "id, public_id, account_id, kind, status, store_key, poster_key, media_type, byte_size, width, height, duration_seconds, blurhash, alt_text, focal_x, focal_y, note_public_id, error_code, created_at, updated_at"
+_COLUMNS = "id, public_id, account_id, kind, status, store_key, poster_key, media_type, byte_size, width, height, duration_seconds, blurhash, alt_text, focal_x, focal_y, note_public_id, error_code, created_at, updated_at, digest_multibase, poster_digest_multibase"
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +51,8 @@ class MediaUpload:
     error_code: str | None
     created_at: float
     updated_at: float
+    digest_multibase: str | None = None
+    poster_digest_multibase: str | None = None
 
 
 def _row_to_upload(row: sqlite3.Row | tuple) -> MediaUpload:
@@ -74,17 +78,19 @@ def _row_to_upload(row: sqlite3.Row | tuple) -> MediaUpload:
         error_code=None if v[17] is None else str(v[17]),
         created_at=float(v[18]),
         updated_at=float(v[19]),
+        digest_multibase=None if len(v) < 21 or v[20] is None else str(v[20]),
+        poster_digest_multibase=None if len(v) < 22 or v[21] is None else str(v[21]),
     )
 
 
-def create_ready_image_upload(conn: sqlite3.Connection, *, account_id: int, public_id: str | None = None, store_key: str, media_type: str, byte_size: int, width: int, height: int, blurhash: str, alt_text: str, focal_point: tuple[float, float] | None, now: float) -> MediaUpload:
+def create_ready_image_upload(conn: sqlite3.Connection, *, account_id: int, public_id: str | None = None, store_key: str, media_type: str, byte_size: int, width: int, height: int, blurhash: str, alt_text: str, focal_point: tuple[float, float] | None, digest_multibase: str | None = None, now: float) -> MediaUpload:
     """Insert a processed ready image upload row in client.db and return it. Caller commits."""
     pid = public_id or f"fm_{secrets.token_urlsafe(12)}"
     fx = None if focal_point is None else float(focal_point[0])
     fy = None if focal_point is None else float(focal_point[1])
     cur = conn.execute(
-        "INSERT INTO federation_media_uploads (public_id, account_id, kind, status, store_key, poster_key, media_type, byte_size, width, height, duration_seconds, blurhash, alt_text, focal_x, focal_y, note_public_id, error_code, created_at, updated_at) VALUES (?, ?, 'image', 'ready', ?, NULL, ?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL, NULL, ?, ?)",
-        (pid, account_id, store_key, media_type, byte_size, width, height, blurhash, alt_text, fx, fy, now, now),
+        "INSERT INTO federation_media_uploads (public_id, account_id, kind, status, store_key, poster_key, media_type, byte_size, width, height, duration_seconds, blurhash, alt_text, focal_x, focal_y, note_public_id, error_code, created_at, updated_at, digest_multibase, poster_digest_multibase) VALUES (?, ?, 'image', 'ready', ?, NULL, ?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, NULL)",
+        (pid, account_id, store_key, media_type, byte_size, width, height, blurhash, alt_text, fx, fy, now, now, digest_multibase),
     )
     assert cur.lastrowid is not None
     found = get_upload_by_id(conn, int(cur.lastrowid))
@@ -113,11 +119,11 @@ def set_upload_processing(conn: sqlite3.Connection, public_id: str, *, now: floa
     return get_upload_by_public_id(conn, public_id)
 
 
-def complete_av_upload(conn: sqlite3.Connection, public_id: str, *, store_key: str, poster_key: str | None, media_type: str, byte_size: int, width: int | None, height: int | None, duration_seconds: float | None, blurhash: str | None, now: float) -> MediaUpload | None:
+def complete_av_upload(conn: sqlite3.Connection, public_id: str, *, store_key: str, poster_key: str | None, media_type: str, byte_size: int, width: int | None, height: int | None, duration_seconds: float | None, blurhash: str | None, digest_multibase: str | None = None, poster_digest_multibase: str | None = None, now: float) -> MediaUpload | None:
     """Mark a queued or processing upload row ready with final output metadata. Caller commits."""
     conn.execute(
-        "UPDATE federation_media_uploads SET status='ready', store_key=?, poster_key=?, media_type=?, byte_size=?, width=?, height=?, duration_seconds=?, blurhash=?, error_code=NULL, updated_at=? WHERE public_id=? AND status IN ('queued', 'processing')",
-        (store_key, poster_key, media_type, byte_size, width, height, duration_seconds, blurhash, now, public_id),
+        "UPDATE federation_media_uploads SET status='ready', store_key=?, poster_key=?, media_type=?, byte_size=?, width=?, height=?, duration_seconds=?, blurhash=?, digest_multibase=?, poster_digest_multibase=?, error_code=NULL, updated_at=? WHERE public_id=? AND status IN ('queued', 'processing')",
+        (store_key, poster_key, media_type, byte_size, width, height, duration_seconds, blurhash, digest_multibase, poster_digest_multibase, now, public_id),
     )
     return get_upload_by_public_id(conn, public_id)
 
@@ -138,6 +144,34 @@ def get_upload_by_public_id(conn: sqlite3.Connection, public_id: str) -> MediaUp
     """Return an upload row by opaque public_id, or None."""
     row = conn.execute(f"SELECT {_COLUMNS} FROM federation_media_uploads WHERE public_id=?", (public_id,)).fetchone()
     return None if row is None else _row_to_upload(row)
+
+
+def find_public_upload_by_digest(conn: sqlite3.Connection, digest_multibase: str, *, active_account_ids: set[int] | None = None) -> MediaUpload | None:
+    """Return a ready upload attached to a non-deleted note matching a SHA-256 multibase digest, or None."""
+    prefixed = ", ".join(f"u.{col.strip()}" for col in _COLUMNS.split(","))
+    rows = conn.execute(
+        f"SELECT {prefixed} FROM federation_media_uploads u JOIN federation_notes n ON n.public_id = u.note_public_id WHERE u.digest_multibase=? AND u.status='ready' AND u.store_key IS NOT NULL AND u.media_type IS NOT NULL AND u.note_public_id IS NOT NULL AND n.deleted_at IS NULL",
+        (digest_multibase,),
+    ).fetchall()
+    for row in rows:
+        item = _row_to_upload(row)
+        if active_account_ids is None or item.account_id in active_account_ids:
+            return item
+    return None
+
+
+def find_public_upload_by_poster_digest(conn: sqlite3.Connection, digest_multibase: str, *, active_account_ids: set[int] | None = None) -> MediaUpload | None:
+    """Return a ready upload attached to a non-deleted note whose poster matches a SHA-256 multibase digest, or None."""
+    prefixed = ", ".join(f"u.{col.strip()}" for col in _COLUMNS.split(","))
+    rows = conn.execute(
+        f"SELECT {prefixed} FROM federation_media_uploads u JOIN federation_notes n ON n.public_id = u.note_public_id WHERE u.poster_digest_multibase=? AND u.status='ready' AND u.poster_key IS NOT NULL AND u.note_public_id IS NOT NULL AND n.deleted_at IS NULL",
+        (digest_multibase,),
+    ).fetchall()
+    for row in rows:
+        item = _row_to_upload(row)
+        if active_account_ids is None or item.account_id in active_account_ids:
+            return item
+    return None
 
 
 def update_upload_metadata(conn: sqlite3.Connection, *, account_id: int, public_id: str, alt_text: str | None = None, update_focal: bool = False, focal_point: tuple[float, float] | None = None, now: float) -> MediaUpload | None:
