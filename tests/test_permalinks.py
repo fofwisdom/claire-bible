@@ -5,10 +5,12 @@ Unit tests: the migration (I/O) and the lifecycle of the registry. End-to-end te
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 import time
 from pathlib import Path
 
+import pytest
 from starlette.testclient import TestClient
 
 from claire.api.server import create_app
@@ -271,7 +273,7 @@ def test_e2e_link_access_of_an_entity_gives_its_graph_to_a_caller_outside_the_kn
     assert call("POST", "/@alice/entities/ent-missing/share", member=True).status_code == 404
 
 
-def test_e2e_a_note_has_a_silvercord_address_with_an_item_view(tmp_path: Path) -> None:
+def test_e2e_a_note_has_a_silvercord_address_with_an_item_view(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     from claire.store import client_db
 
     s, env = _setup_network_env(tmp_path)
@@ -304,6 +306,16 @@ def test_e2e_a_note_has_a_silvercord_address_with_an_item_view(tmp_path: Path) -
     # An ActivityPub client goes to the object ID. A deleted note is gone. A note is not at the entity path.
     activity = client.get(f"/silvercord/{token}", headers={"Accept": "application/activity+json"})
     assert activity.status_code == 303 and activity.headers["location"] == "/ap/objects/900001"
+    # A Mastodon search sends text/html at a low quality value: the quality values select ActivityPub. A browser gets the page.
+    mastodon_accept = 'application/activity+json, application/ld+json; profile="https://www.w3.org/ns/activitystreams", text/html;q=0.1'
+    with caplog.at_level(logging.INFO, logger="claire.api.access"):
+        searched = client.get(f"/silvercord/{token}", headers={"Accept": mastodon_accept, "User-Agent": "http.rb/5.3.1 (Mastodon/5.0.1; +https://mastodon.example/)"})
+    assert searched.status_code == 303 and searched.headers["location"] == "/ap/objects/900001"
+    # The access log tells that a fediverse server asked for ActivityPub, and which server.
+    assert any(f"path=/silvercord/{token} status=303" in r.getMessage() and r.getMessage().endswith("accept=activitypub-first agent_server=mastodon.example") for r in caplog.records)
+    browser_accept = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+    assert client.get(f"/silvercord/{token}", headers={"Accept": browser_accept}).status_code == 200
+    assert client.get(f"/silvercord/{token}", headers={"Accept": "application/activity+json, text/html"}).status_code == 200
     assert client.get(f"/silvercord/{gone_token}").status_code == 410
     assert client.get(f"/entity/{token}").status_code == 404
     # The timeline gives the same address for the note.

@@ -2707,13 +2707,38 @@ class SafeAccessLogMiddleware:
         finally:
             elapsed_ms = (time.perf_counter() - started) * 1000
             log.info(
-                "request id=%s method=%s path=%s status=%d duration_ms=%.1f",
+                "request id=%s method=%s path=%s status=%d duration_ms=%.1f%s",
                 request_id,
                 scope.get("method", "-"),
                 _safe_log_path(scope.get("path", "")),
                 status,
                 elapsed_ms,
+                _activitypub_log_suffix(scope),
             )
+
+
+_AGENT_SERVER_RE = re.compile(r"\+https?://([A-Za-z0-9.-]{1,253}(?::[0-9]{1,5})?)")
+
+
+def _activitypub_log_suffix(scope: Scope) -> str:
+    """The access log fields of a request that asks for an ActivityPub media type: ``accept=activitypub`` (``-ap-first`` when the quality values select ActivityPub over HTML) and ``agent_server`` from the ``+https://{host}`` part of the User-Agent of a fediverse server. A browser request gives no fields."""
+    accept = ""
+    agent = ""
+    for name, value in scope.get("headers") or []:
+        if name == b"accept":
+            accept = value.decode("latin-1")
+        elif name == b"user-agent":
+            agent = value.decode("latin-1")
+    lowered = accept.lower()
+    if "application/activity+json" not in lowered and "application/ld+json" not in lowered:
+        return ""
+    from .activitypub_accept import prefers_activitypub
+
+    out = " accept=activitypub-first" if prefers_activitypub(accept) else " accept=activitypub-after-html"
+    found = _AGENT_SERVER_RE.search(agent)
+    if found is not None:
+        out += f" agent_server={found.group(1).lower()}"
+    return out
 
 
 class _PublicDirectoryNamespaceResolver(NamespaceResolverMiddleware):

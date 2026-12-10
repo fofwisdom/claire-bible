@@ -62,6 +62,7 @@ from ..collaboration import worldview
 from ..notifications import events as notification_events
 from ..accounts import kb_access
 from ..store import permalinks
+from .activitypub_accept import prefers_activitypub
 from ..store import document_renditions as renditions_store
 from ..federation import remote_renditions
 from ..federation.notes import normalize_handle as note_handle
@@ -7351,8 +7352,7 @@ def create_app(
         return response
 
     def _wants_activitypub_only(request: Request) -> bool:
-        accept = request.headers.get("accept", "").lower()
-        return ("application/activity+json" in accept or "application/ld+json" in accept) and "text/html" not in accept
+        return prefers_activitypub(request.headers.get("accept", ""))
 
     def _note_item_page(found: permalinks.Permalink) -> Response:
         """The item view of a note (PERMALINK_UNIFICATION_DESIGN.md Section 6): the author, the time, and the text. A note is public."""

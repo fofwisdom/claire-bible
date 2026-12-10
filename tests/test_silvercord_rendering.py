@@ -606,6 +606,9 @@ def test_silvercord_rendition_sub_paths_and_the_section_data(tmp_path: Path) -> 
     test_client.cookies.clear()
     pub_ap_doc = test_client.get(f"/silvercord/{token}", headers={"Accept": "application/activity+json"})
     assert (pub_ap_doc.status_code, pub_ap_doc.headers["location"], pub_ap_doc.headers["vary"]) == (303, f"/ap/objects/{doc_obj.public_id}", "Accept")
+    # The Accept header of a Mastodon search has text/html at q=0.1: the document still goes to its object ID.
+    searched_doc = test_client.get(f"/silvercord/{token}", headers={"Accept": 'application/activity+json, application/ld+json; profile="https://www.w3.org/ns/activitystreams", text/html;q=0.1'})
+    assert (searched_doc.status_code, searched_doc.headers["location"]) == (303, f"/ap/objects/{doc_obj.public_id}")
     pub_ap_concise = test_client.get(f"/silvercord/{token}/renditions/concise", headers={"Accept": "application/activity+json"})
     assert (pub_ap_concise.status_code, pub_ap_concise.headers["location"], pub_ap_concise.headers["vary"]) == (303, f"/ap/objects/{rend_obj.public_id}", "Accept")
     pub_page = anon("GET", f"/silvercord/{token}")
