@@ -1111,6 +1111,9 @@ class ExtractionSubmitResponse(SealedModel):
     entities_linked: int | None = None
     relations_added: int | None = None
     proposals_logged: int | None = None
+    permalink_url: str | None = None
+    renditions: list[str] | None = None
+    missing_renditions: list[str] | None = None
     lease_expires_at: float | None = None
     warnings: list[str] = Field(default_factory=list)
     errors: list[dict[str, Any]] = Field(default_factory=list)

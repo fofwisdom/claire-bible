@@ -1807,6 +1807,27 @@ def _precompute_entity_embeddings(
     return vectors, eff_embed_model, eff_embed_provider
 
 
+def _committed_document_address(db_path: Path | str, root_settings: Any, document_id: str, kb_id: int) -> str | None:
+    """The Silvercord address of a committed document, for the report of the agent client to the user. None when the settings give no valid public address of the server or the address token cannot be made."""
+    from ..collaboration.contributions import canonical_origin
+    from ..store import permalinks
+
+    origin = canonical_origin(root_settings) if root_settings is not None else None
+    if origin is None:
+        return None
+    token = permalinks.ensure_document_token(db_path, document_id, kb_id)
+    return None if token is None else permalinks.permalink_url(origin, token)
+
+
+def _committed_rendition_templates(db_path: Path | str, document_id: str, kb_id: int) -> list[str]:
+    """The templates of the renditions that a committed document has, in the template order."""
+    conn = dbm.connect_existing(db_path)
+    try:
+        return [r.template for r in renditions_store.list_renditions(conn, document_id, kb_id)]
+    finally:
+        conn.close()
+
+
 def submit_client_extraction(
     db_path: Path | str,
     *,
@@ -2366,11 +2387,16 @@ def submit_client_extraction(
 
     notification_events.agent_extraction_done(db_path, kb_id=int(kb_id), document_id=doc_id, agent=notification_agent)
 
+    present_renditions = _committed_rendition_templates(db_path, doc_id, int(kb_id))
+
     return {
         "ok": True,
         "dry_run": False,
         "committed": True,
         "document_id": doc_id,
+        "permalink_url": _committed_document_address(db_path, root_settings, doc_id, int(kb_id)),
+        "renditions": present_renditions,
+        "missing_renditions": [t for t in ADDITIONAL_RENDITION_TEMPLATES if t not in present_renditions],
         "kb_id": int(kb_id),
         "extraction_status": "extracted",
         "extraction_origin": "agent_client",

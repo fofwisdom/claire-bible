@@ -50,7 +50,7 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
     repo_a = out_a / "repo"
     marketplace = json.loads((repo_a / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
     assert marketplace["name"] == "claire-agents"
-    assert marketplace["metadata"]["version"] == "0.0.19"
+    assert marketplace["metadata"]["version"] == "0.0.20"
     assert [p["name"] for p in marketplace["plugins"]] == ["claire"]
     assert marketplace["plugins"][0]["source"] == "./plugins/claude/claire"
 
@@ -62,7 +62,7 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
     claude_dir = repo_a / "plugins" / "claude" / "claire"
     claude_plugin = json.loads((claude_dir / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
     assert claude_plugin["name"] == "claire"
-    assert claude_plugin["version"] == "0.0.19"
+    assert claude_plugin["version"] == "0.0.20"
     assert claude_plugin["repository"] == "https://github.com/fofwisdom/claire-agents"
     assert sorted(p.name for p in (claude_dir / "skills").iterdir()) == ["extract-runner", "ingest", "query", "regenerate"]
 
@@ -78,6 +78,7 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
     assert "bridge_targets" in claude_extractor
     assert "valid_at" in claude_extractor and "valid_from" in claude_extractor
     assert "force=True" in claude_extractor
+    assert "`permalink_url` and `missing_renditions` (copy both exactly from the commit result)" in claude_extractor
 
     claude_ingest = (claude_dir / "skills" / "ingest" / "SKILL.md").read_text(encoding="utf-8")
     assert "extract_stage(" in claude_ingest
@@ -91,6 +92,9 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
     assert "`extract_claim` cannot select `renditions`" in claude_ingest
     assert "/claire:regenerate" in claude_ingest
     assert "/claire:extract" not in claude_ingest
+    assert "## After the Extraction: Report and Rendition Question" in claude_ingest
+    assert "give `permalink_url` of the commit result as the Silvercord link" in claude_ingest
+    assert "Offer only the templates of `missing_renditions`." in claude_ingest
 
     claude_regenerate = (claude_dir / "skills" / "regenerate" / "SKILL.md").read_text(encoding="utf-8")
     assert "extract_stage(" in claude_regenerate
@@ -99,6 +103,8 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
     assert "model=<active_model_id>" in claude_regenerate
     assert "renditions=" in claude_regenerate
     assert "renditions stale" in claude_regenerate
+    assert "give `permalink_url` of the commit result as the Silvercord link" in claude_regenerate
+    assert "Rendition Question" not in claude_regenerate
     regenerate_fm = builder._frontmatter(claude_regenerate)
     assert regenerate_fm["argument-hint"] == '"<document_id | title | topic>"'
     assert regenerate_fm["allowed-tools"] == "[mcp__claire__extract_stage, mcp__claire__kb_list, mcp__claire__doc_list, Skill(claire:extract-runner)]"
@@ -109,6 +115,7 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
     assert "claire:extractor" in claude_runner
     assert "extract_queue(" in claude_runner
     assert "payload.model" in claude_runner
+    assert "`permalink_url` and `missing_renditions` copied exactly from the commit result" in claude_runner
     assert len(claude_runner.splitlines()) <= 20
 
     claude_query = (claude_dir / "skills" / "query" / "SKILL.md").read_text(encoding="utf-8")
@@ -162,7 +169,7 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
     ag_plugin = json.loads((ag_dir / "plugin.json").read_text(encoding="utf-8"))
     assert ag_plugin["name"] == "claire"
     assert ag_plugin["displayName"] == "Claire Bible"
-    assert ag_plugin["version"] == "0.0.19"
+    assert ag_plugin["version"] == "0.0.20"
     assert ag_plugin["logo"] == "assets/logo.svg"
     assert (ag_dir / "assets" / "logo.svg").is_file()
     assert not (ag_dir / "mcp_config.json.tmpl").exists()
@@ -221,6 +228,7 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
     assert "gemini-3.8-flash" in ag_extractor
     ag_skill = (ag_dir / "skills" / "claire" / "SKILL.md").read_text(encoding="utf-8")
     assert builder._frontmatter(ag_skill)["name"] == "claire"
+    assert "## After the Extraction: Report and Rendition Question" in ag_skill and ag_skill.count("give `permalink_url` of the commit result as the Silvercord link") == 2
     assert "claire ingest" in ag_skill
     assert "claire regenerate" in ag_skill
     assert "claire query" in ag_skill
@@ -240,7 +248,7 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
     codex_dir = repo_a / "plugins" / "codex" / "claire"
     codex_plugin = json.loads((codex_dir / ".codex-plugin" / "plugin.json").read_text(encoding="utf-8"))
     assert codex_plugin["name"] == "claire"
-    assert codex_plugin["version"] == "0.0.19"
+    assert codex_plugin["version"] == "0.0.20"
     assert codex_plugin["skills"] == "./skills/"
     assert "mcpServers" not in codex_plugin
     assert sorted(p.name for p in (codex_dir / "skills").iterdir()) == ["claire"]
@@ -259,6 +267,7 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
     assert "agents/claire-extractor.md" not in codex_skill
     assert "If the context states only a less exact name (a display name or a model family), give that name as the context states it." in codex_skill
     assert "Claire then shows the name of the agent client for the document." in codex_skill
+    assert "## After the Extraction: Report and Rendition Question" in codex_skill and codex_skill.count("give `permalink_url` of the commit result as the Silvercord link") == 2
     codex_extractor_reference = (codex_dir / "skills" / "claire" / "references" / "extractor.md").read_text(encoding="utf-8")
     assert codex_extractor_reference.startswith("# Claire Extractor Subagent (`claire-extractor`)")
     assert sorted(p.relative_to(codex_dir / "skills").as_posix() for p in (codex_dir / "skills").rglob("*") if p.is_file()) == ["claire/SKILL.md", "claire/agents/openai.yaml", "claire/assets/icon-large.png", "claire/assets/icon-small.svg", "claire/references/extractor.md"]
@@ -317,7 +326,7 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
             assert "Allow using this MCP tool?" in guide_text
             assert "Yes, and always allow" in guide_text
             assert "Add MCP Server (+)" not in guide_text
-            assert "claire-antigravity-v0.0.19.zip" in guide_text
+            assert "claire-antigravity-v0.0.20.zip" in guide_text
             assert "claire ingest" in guide_text
             assert "claire regenerate" in guide_text
             assert "claire query" in guide_text
@@ -329,7 +338,7 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
         else:
             assert "codex plugin marketplace add fofwisdom/claire-agents" in guide_text
             assert "**Add server**" in guide_text and "**Streamable HTTP**" in guide_text and "**Authenticate**" in guide_text
-            assert "claire-codex-v0.0.19.tar.gz" in guide_text
+            assert "claire-codex-v0.0.20.tar.gz" in guide_text
             assert "~/.agents/skills ~/.codex/agents" not in guide_text
             assert "sandbox_mode" not in guide_text
             assert 'codex mcp add claire --url "https://' in guide_text
@@ -356,7 +365,7 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
     assert "docs/claude.en.md" in top_readme
     assert "docs/chatgpt.ko.md" in top_readme
     assert "docs/chatgpt.en.md" in top_readme
-    assert "claire-codex-v0.0.19.tar.gz" in top_readme
+    assert "claire-codex-v0.0.20.tar.gz" in top_readme
     assert "codex plugin marketplace add fofwisdom/claire-agents" in top_readme
     assert "**Settings -> MCP servers -> Add server**" in top_readme
     assert "ChatGPT (Codex) quick setup prompt" not in top_readme
@@ -371,8 +380,8 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
     notes_b = (out_b / "release_notes.md").read_bytes()
     assert notes_a == notes_b
     notes_text = notes_a.decode("utf-8")
-    assert "claire-antigravity-v0.0.19.zip" in notes_text
-    assert "claire-codex-v0.0.19.zip" in notes_text
+    assert "claire-antigravity-v0.0.20.zip" in notes_text
+    assert "claire-codex-v0.0.20.zip" in notes_text
     assert "ChatGPT (Codex) 빠른 설정 문구" not in notes_text
     assert "Customizations -> Installed -> MCP Servers" in notes_text
     assert "**`Authenticate`** next to **`claire`**" in notes_text
@@ -390,7 +399,7 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
 
     manifest = json.loads((repo_a / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["repo"] == "fofwisdom/claire-agents"
-    assert manifest["version"] == "0.0.19"
+    assert manifest["version"] == "0.0.20"
     assert [p["id"] for p in manifest["plugins"]] == ["claire-antigravity", "claire-claude", "claire-codex"]
     assert all(p["plugin_name"] == "claire" for p in manifest["plugins"])
     manifest_ag = next(p for p in manifest["plugins"] if p["id"] == "claire-antigravity")
@@ -401,14 +410,14 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
     assert any(f["path"] == "assets/logo.svg" for f in manifest_ag["files"])
     assert any(f["path"] == "skills/claire/SKILL.md" for f in manifest_ag["files"])
 
-    with tarfile.open(out_a / "releases" / "claire-antigravity-v0.0.19.tar.gz", "r:gz") as tf:
+    with tarfile.open(out_a / "releases" / "claire-antigravity-v0.0.20.tar.gz", "r:gz") as tf:
         assert "claire/plugin.json" in tf.getnames()
         assert "claire/assets/logo.svg" in tf.getnames()
         assert "claire/README.md" in tf.getnames()
         assert "claire/skills/claire/SKILL.md" in tf.getnames()
         assert "claire/skills/claire-extract/SKILL.md" not in tf.getnames()
         assert "claire/mcp_config.json.tmpl" not in tf.getnames()
-    with zipfile.ZipFile(out_a / "releases" / "claire-claude-v0.0.19.zip", "r") as zf:
+    with zipfile.ZipFile(out_a / "releases" / "claire-claude-v0.0.20.zip", "r") as zf:
         assert "claire/.claude-plugin/plugin.json" in zf.namelist()
         assert "claire/skills/ingest/SKILL.md" in zf.namelist()
         assert "claire/skills/regenerate/SKILL.md" in zf.namelist()
@@ -417,7 +426,7 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
         assert "claire/skills/extract/SKILL.md" not in zf.namelist()
         assert "claire/agents/extractor.md" in zf.namelist()
         assert "claire/hooks/hooks.json" in zf.namelist()
-    with zipfile.ZipFile(out_a / "releases" / "claire-codex-v0.0.19.zip", "r") as zf:
+    with zipfile.ZipFile(out_a / "releases" / "claire-codex-v0.0.20.zip", "r") as zf:
         assert "claire/.codex-plugin/plugin.json" in zf.namelist()
         assert "claire/skills/claire/SKILL.md" in zf.namelist()
         assert "claire/skills/claire/references/extractor.md" in zf.namelist()
@@ -427,7 +436,7 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
         assert "claire/agents/claire-extractor.toml" in zf.namelist()
         assert "claire/rules/AGENTS.md" in zf.namelist()
         assert "claire/README.md" in zf.namelist()
-    with tarfile.open(out_a / "releases" / "claire-codex-v0.0.19.tar.gz", "r:gz") as tf:
+    with tarfile.open(out_a / "releases" / "claire-codex-v0.0.20.tar.gz", "r:gz") as tf:
         assert "claire/.codex-plugin/plugin.json" in tf.getnames()
         assert "claire/skills/claire/SKILL.md" in tf.getnames()
         assert "claire/agents/claire-extractor.toml" in tf.getnames()
@@ -626,12 +635,12 @@ def test_adapter_contract_suggested_prompts_and_retired_skill_gates(tmp_path: Pa
 
     bad_rev_src = _copy_source_tree(tmp_path / "bad_rev")
     bad_market_toml = bad_rev_src / "marketplace.toml"
-    bad_market_toml.write_text(bad_market_toml.read_text(encoding="utf-8").replace('version = "0.0.19"', 'version = "0.6.0"'), encoding="utf-8")
+    bad_market_toml.write_text(bad_market_toml.read_text(encoding="utf-8").replace('version = "0.0.20"', 'version = "0.6.0"'), encoding="utf-8")
     with pytest.raises(builder.BuildValidationError, match=r"revision format 0\.0\.<n>"):
         builder.build_marketplace(bad_rev_src, mcp_tools_file=MCP_TOOLS_FILE)
 
     mismatch_rev_src = _copy_source_tree(tmp_path / "mismatch_rev")
     mismatch_client_toml = mismatch_rev_src / "clients" / "codex" / "client.toml"
-    mismatch_client_toml.write_text(mismatch_client_toml.read_text(encoding="utf-8").replace('version = "0.0.19"', 'version = "0.0.99"'), encoding="utf-8")
+    mismatch_client_toml.write_text(mismatch_client_toml.read_text(encoding="utf-8").replace('version = "0.0.20"', 'version = "0.0.99"'), encoding="utf-8")
     with pytest.raises(builder.BuildValidationError, match=r"must match marketplace\.toml version"):
         builder.build_marketplace(mismatch_rev_src, mcp_tools_file=MCP_TOOLS_FILE)

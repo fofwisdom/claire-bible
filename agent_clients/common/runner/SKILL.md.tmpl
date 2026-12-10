@@ -11,4 +11,4 @@ allowed-tools: {{EXTRACTOR_TOOLS}}
 Extract the staged Claire Bible source for `$ARGUMENTS` using `{{EXTRACTOR_REF}}` (`{{EXTRACTOR_AGENT}}` holds the full extraction, security fence, AsciiDoc, and ontology rules).
 
 Pass BOTH `document_id` from `$ARGUMENTS` (or pick the next item via `extract_queue(status="pending", limit=50)` if empty) AND any active LLM model name supplied in `$ARGUMENTS` (telling `{{EXTRACTOR_REF}}` to set `payload.model` to that exact plain model name verbatim, or omit `payload.model` if none was provided), along with `kb="personal"`.
-Return only a concise summary (`document_id`, `committed`, `extraction_status`, entity and relation counts, and remaining pending `extract_queue` count) without quoting raw source text.
+Return only a concise summary (`document_id`, `committed`, `extraction_status`, `permalink_url` and `missing_renditions` copied exactly from the commit result, entity and relation counts, and remaining pending `extract_queue` count) without quoting raw source text.

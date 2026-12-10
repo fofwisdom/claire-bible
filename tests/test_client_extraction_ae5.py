@@ -1165,6 +1165,7 @@ def test_additional_renditions_go_with_the_staged_task_and_its_submit(tmp_path: 
     assert unsafe["ok"] is False and unsafe["errors"][0]["field"] == "renditions.academic"
     done = submit({**_valid_payload(), "renditions": bodies})
     assert done["ok"] is True and done["committed"] is True
+    assert (done["renditions"], done["missing_renditions"]) == (["standard", "concise", "academic"], [])
     post_conn = dbm.connect_existing(world.settings.db_file, readonly=True)
     try:
         listed = renditions_store.list_renditions(post_conn, doc_id, world.alice_kb.id)
@@ -1258,3 +1259,32 @@ def test_an_agent_commit_by_entity_id_keeps_the_alias_rules_of_the_resolver(tmp_
         assert [(c["entity_id"], c["alias"], c["alias_present"], c["case_class"], c["other_ids"]) for c in cases] == [("ent_broadcom", "VMware", False, "name_collision", ["ent_vmware"])]
     finally:
         check.close()
+
+
+def test_a_commit_gives_the_silvercord_address_and_the_missing_renditions(tmp_path: Path) -> None:
+    from claire.store import permalinks
+
+    world = _setup_world(tmp_path)
+    conn = dbm.connect_existing(world.settings.db_file)
+    try:
+        claims: dict[str, tuple[str, dict[str, Any]]] = {}
+        for key, text in (("with_address", "OpenAI developed ReasoningEngine."), ("no_address", "OpenAI sells ReasoningEngine.")):
+            staged = ce.stage_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, url_or_text=text, title=f"Address {key}", settings=world.settings)
+            claims[key] = (staged["document_id"], ce.claim_staged_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=staged["document_id"], client_id="antigravity"))
+    finally:
+        conn.close()
+
+    def commit(key: str, root_settings: Any) -> dict[str, Any]:
+        doc_id, claim = claims[key]
+        return ce.submit_client_extraction(world.settings.db_file, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, claim_token=claim["claim_token"], expected_content_hash=claim["content_hash"], payload=_valid_payload(), kb_settings=world.settings, root_settings=root_settings)
+
+    done = commit("with_address", world.settings)
+    check_conn = dbm.connect_existing(world.settings.db_file, readonly=True)
+    try:
+        token = need(permalinks.token_of(check_conn, "document", claims["with_address"][0]))
+    finally:
+        check_conn.close()
+    assert done["permalink_url"] == f"{ORIGIN}/silvercord/{token}"
+    assert (done["renditions"], done["missing_renditions"]) == (["standard"], ["concise", "academic"])
+    # Without the settings of the server, there is no public address: the result gives no guessed address.
+    assert commit("no_address", None)["permalink_url"] is None
