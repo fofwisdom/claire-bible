@@ -14,6 +14,8 @@
 .doc-ctl-btn{height:26px;padding:0 8px;border-radius:5px;border:1px solid var(--border);background:var(--sec-bg);color:var(--sec-fg);font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:4px;white-space:nowrap}
 .doc-ctl-btn:hover{background:var(--hover)}
 .doc-ctl-btn[aria-pressed="true"]{background:var(--active);border-color:var(--accent);color:var(--accent)}
+.doc-ctl-btn:disabled,.doc-ctl-btn[aria-disabled="true"],.doc-regen-btn:disabled,.doc-regen-btn[aria-disabled="true"]{opacity:.45;cursor:not-allowed}
+.doc-ctl-btn:disabled:hover,.doc-ctl-btn[aria-disabled="true"]:hover,.doc-regen-btn:disabled:hover,.doc-regen-btn[aria-disabled="true"]:hover{background:var(--sec-bg);filter:none}
 
 /* --- Zone 1: Header & Context Strip --- */
 .doc-header{display:flex;flex-direction:column;gap:6px;padding-bottom:10px;border-bottom:1px solid var(--border);margin-bottom:12px}

@@ -206,6 +206,7 @@
             <span class="synd-step-chip" data-onestop-step="contrib" data-i18n="synd.onestop.step_contrib">③ Contribute to KB</span>
           </div>
         </form>
+        <p id="synd-onestop-disabled-note" class="synd-onestop-disabled-note" role="note" hidden data-i18n="synd.onestop.disabled_no_api">${t:synd.onestop.disabled_no_api}</p>
         <div id="synd-onestop-status" class="synd-onestop-status" role="status" aria-live="polite" hidden></div>
       </section>
       <div class="synd-kb-columns">
@@ -397,6 +398,7 @@
       themeMode: '__THEME_MODE__',
       activeThemeId: __ACTIVE_THEME_ID__,
       authScope: '__AUTH_SCOPE__',
+      apiProviderAvailable: __API_PROVIDER_AVAILABLE__,
       themes: __THEMES_JSON__
     };
   </script>

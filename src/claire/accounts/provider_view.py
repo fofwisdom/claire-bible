@@ -245,6 +245,30 @@ def describe_account_providers(
     }
 
 
+def account_has_api_provider(
+    settings: Any,
+    *,
+    account_id: int | None,
+    db_path: Path | str | None = None,
+    auth_db_path: Path | str | None = None,
+) -> bool:
+    """Return True when the caller account has an API provider for web ingest and regeneration."""
+    from ..ingest.extraction_mode import available_extraction_modes
+
+    if account_id is None:
+        return "provider" in available_extraction_modes(settings)
+    db_file = Path(db_path) if db_path is not None else Path(settings.db_file)
+    try:
+        view = describe_account_providers(settings, account_id=int(account_id), db_path=db_file, auth_db_path=auth_db_path)
+    except LookupError:
+        return "provider" in available_extraction_modes(settings) if not db_file.is_file() else False
+    except Exception:
+        if not db_file.is_file():
+            return "provider" in available_extraction_modes(settings)
+        return False
+    return "provider" in (view.get("extraction_modes") or ())
+
+
 def _slot_origin(source: str, slot: str, prefs: dict[str, Any]) -> str:
     """Where the model of a slot comes from: ``key_slot`` (a model of the key for this feature), ``key_model`` (the model of the key), ``server_default`` (the server providers), ``tier`` (the server tier)."""
     if source in ("byok", "key_problem"):

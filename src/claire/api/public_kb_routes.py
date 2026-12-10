@@ -76,6 +76,11 @@ def public_appbar_html(request: Request, ctx: AccountsContext, *, active: str = 
     caller = _caller_context(request, ctx)
     is_auth = bool(caller["is_authenticated"])
     can_write = is_auth and caller["scope"] in {"owner", "write"}
+    ingest_disabled = False
+    if can_write:
+        from ..accounts.provider_view import account_has_api_provider
+
+        ingest_disabled = not account_has_api_provider(ctx.settings, account_id=caller["account_id"], db_path=ctx.settings.db_file)
     end_extra_html = "" if is_auth else f'<a href="/login" class="bar-icon-btn">{escape(t("directory.login"))}</a>'
     kb_picker_items = selectable_kb_nav_items(ctx, account_id=caller["account_id"], home_href=caller["home_href"]) if is_auth else []
     kb_picker_selected = caller["home_href"]
@@ -101,6 +106,7 @@ def public_appbar_html(request: Request, ctx: AccountsContext, *, active: str = 
         end_id="public-bar-end",
         end_extra_html=end_extra_html,
         ingest_enabled=can_write,
+        ingest_disabled=ingest_disabled,
         synd_href="/syndication" if can_write else "",
         synd_hidden=not can_write,
         moderation_href="/moderation" if can_write else "",

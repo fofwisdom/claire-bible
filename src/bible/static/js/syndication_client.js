@@ -11,6 +11,8 @@
 
   // Line icon as inline SVG (static/js/icons.js).
   const ic = (name) => (window.ClaireIcons ? window.ClaireIcons.svg(name) : "");
+  const hasApiProvider = () => (bridge && typeof bridge.isApiProviderAvailable === "function") ? bridge.isApiProviderAvailable() : (!(window.ClaireIngestDialogs && typeof window.ClaireIngestDialogs.isApiProviderAvailable === "function") || window.ClaireIngestDialogs.isApiProviderAvailable());
+  const ingestDisabledAttr = () => (hasApiProvider() ? "" : ` disabled aria-disabled="true" data-api-disabled="1" title="${esc(tr("nav.ingest_disabled_no_api"))}"`);
 
   const bridge = window.ClaireSyndication;
   // Feed view (syndication_feeds.js, FP4-F3). While Feeds.active, the list pane and the reader pane show feed items.
@@ -320,7 +322,7 @@
           <button type="button" class="tt-btn synd-mini" data-item-read="${esc(item.id)}">${esc(tr(item.unread ? "synd.client.action.mark_read" : "synd.client.action.mark_unread"))}</button>
           ${item.linked
             ? `<button type="button" class="tt-btn synd-mini" data-item-doc="${esc(item.id)}">${ic("book")} ${esc(tr("synd.client.action.open_document"))}</button>`
-            : `<button type="button" class="tt-btn synd-mini" data-item-ingest="${esc(item.id)}">${ic("book")} ${esc(tr("synd.client.action.ingest"))}</button>`}
+            : `<button type="button" class="tt-btn synd-mini" data-item-ingest="${esc(item.id)}"${ingestDisabledAttr()}>${ic("book")} ${esc(tr("synd.client.action.ingest"))}</button>`}
           ${Compose ? Compose.actionsHtml(item, true) : ""}
           ${remotePostActionsHtml(item, true)}
         </div>
@@ -643,10 +645,10 @@
     const primaryLink = itemLinks.length ? itemLinks[0].url : "";
     const actions = `<div class="synd-reader-actions">
       <button type="button" class="tt-btn" data-item-star="${esc(item.id)}" aria-pressed="${item.starred ? "true" : "false"}">${item.starred ? "★" : "☆"} ${esc(tr(item.starred ? "synd.client.action.unstar" : "synd.client.action.star"))}</button>
-      ${primaryLink ? `<button type="button" class="tt-btn" data-send-url-stage2="${esc(primaryLink)}">${ic("plus")} ${esc(tr("synd.link.ingest_btn"))}</button>` : ""}
+      ${primaryLink ? `<button type="button" class="tt-btn" data-send-url-stage2="${esc(primaryLink)}"${ingestDisabledAttr()}>${ic("plus")} ${esc(tr("synd.link.ingest_btn"))}</button>` : ""}
       ${item.linked
         ? `<button type="button" class="tt-btn" data-item-doc="${esc(item.id)}">${ic("book")} ${esc(tr("synd.client.action.open_document"))}</button><button type="button" class="tt-btn tt-btn-pri" data-item-publish="${esc(item.id)}">${ic("megaphone")} ${esc(tr("synd.client.action.publish"))}</button>`
-        : `<button type="button" class="tt-btn tt-btn-pri" data-item-ingest="${esc(item.id)}">${ic("book")} ${esc(tr("synd.client.action.ingest"))}</button>`}
+        : `<button type="button" class="tt-btn tt-btn-pri" data-item-ingest="${esc(item.id)}"${ingestDisabledAttr()}>${ic("book")} ${esc(tr("synd.client.action.ingest"))}</button>`}
     </div>`;
     const thread = detail.thread.length > 1
       ? `<h2 class="synd-thread-title">${esc(tr("synd.client.thread_title", { count: detail.thread.length }))}</h2>${detail.thread.map((entry) => entryHtml(entry, String(entry.id) === String(item.id))).join("")}`
@@ -1046,6 +1048,7 @@
   // --- Ingest of one item (Section 4.4) ------------------------------------
 
   function openIngestDialog(id) {
+    if (!hasApiProvider()) return;
     const item = findItem(id);
     const dialog = $("modal-item-ingest");
     if (!item || !dialog) return;
@@ -1062,6 +1065,7 @@
   }
 
   async function submitIngest() {
+    if (!hasApiProvider()) return;
     const id = C.ingestItemId;
     const msg = $("item-ingest-msg");
     const button = $("btn-item-ingest");
@@ -1266,7 +1270,8 @@
             { icon: "3", label: tr("synd.palette.stage_mediate"), keywords: "mediate review bridge worldview", run: () => setStage("mediate") }
           );
         }
-        commands.push({ icon: "+", label: tr("nav.palette.cmd_ingest"), run: () => { setStage("ingest"); if (bridge.openIngestModal) bridge.openIngestModal(); } });
+        const apiAvail = hasApiProvider();
+        commands.push({ icon: "+", label: tr("nav.palette.cmd_ingest"), meta: apiAvail ? "" : tr("nav.ingest_disabled_short"), title: apiAvail ? "" : tr("nav.ingest_disabled_no_api"), disabled: !apiAvail, run: () => { setStage("ingest"); if (bridge.openIngestModal) bridge.openIngestModal(); } });
         return commands;
       },
       getCachedDocuments: (query) => {
@@ -1306,6 +1311,7 @@
   }
   if (Feeds) Feeds.init({ setStage, renderStageBar, renderClient, stage: () => C.stage, selectTimelineItem: (id) => { renderClient(); selectItem(id); } });
   if (Mediation) Mediation.init({ onLoaded: (data) => { if (bridge.syncRoutableKbs && data && Array.isArray(data.routable_kbs)) bridge.syncRoutableKbs(data.routable_kbs); renderStageBar(); } });
+  document.addEventListener("claire:api-provider-change", () => { if (C.loaded) { renderList(); renderReader(); } });
   bridge.onRender = renderStageBar;
   bridge.requestStage = (stage, opts) => setStage(stage, opts);
   bridge.onPublished = () => loadPublished().then(renderStageBar);

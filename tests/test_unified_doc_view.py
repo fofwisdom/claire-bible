@@ -245,6 +245,29 @@ assert.ok(rendHtml.includes('id="synd-rendition-add-btn"'));
 assert.ok(rendHtml.includes('data-add-rendition="concise"'));
 assert.ok(rendHtml.includes('기본 · standard-v3 · Alice'));
 
+// Disabled states when no API provider is configured (button remains visible and disabled)
+const rendDisabledHtml = DocView.renderRenditionSectionHtml({
+  t,
+  idPrefix: 'synd-',
+  renditions: [{ template: 'standard', version: 'standard-v3', is_primary: true, updated_at: 1700000000 }],
+  missingRenditions: ['concise'],
+  hasAddHandler: true,
+  canAdd: true,
+  addDisabled: true,
+  addDisabledReason: 'API provider required',
+  bodyHtml: '<p>Body</p>',
+});
+assert.ok(rendDisabledHtml.includes('id="synd-rendition-add-btn"'));
+assert.ok(rendDisabledHtml.includes(' disabled aria-disabled="true" data-api-disabled="1"'));
+
+const regenDisabledAbstract = DocView.renderAbstractHtml({ id: 'doc-1', detail_html: '<p>x</p>' }, { t, canRegen: true, regenDisabled: true, regenDisabledReason: 'API provider required' });
+assert.ok(regenDisabledAbstract.includes('class="sec doc-regen-btn"'));
+assert.ok(regenDisabledAbstract.includes(' disabled aria-disabled="true" data-api-disabled="1"'));
+
+const regenDisabledBody = DocView.renderBodyHtml({ id: 'doc-1', summary: 'only summary' }, { t, canRegen: true, regenDisabled: true, regenDisabledReason: 'API provider required' });
+assert.ok(regenDisabledBody.includes('class="sec doc-regen-btn"'));
+assert.ok(regenDisabledBody.includes(' disabled aria-disabled="true" data-api-disabled="1"'));
+
 console.log(JSON.stringify({ ok: true, exports: Object.keys(DocView).length }));
 """
     out = _run_node(node_script)

@@ -5,6 +5,11 @@
   var currentEffortSpec = null;
   var currentExtractionModes = null;
   var currentTargetKbNumber = "";
+  var apiProviderAvailable = (function () {
+    var cfg = window.__CLAIRE_CONFIG;
+    if (cfg && typeof cfg.apiProviderAvailable === "boolean") return cfg.apiProviderAvailable;
+    return true;
+  })();
   var EXTRACTION_MODES = ["provider", "client"];
   var EXTRACTION_LABELS = { provider: "Ingest now with the API", client: "Wait for the agent client" };
   var EFFORT_LABELS = { none: "None", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Very high", max: "Maximum" };
@@ -130,8 +135,60 @@
     for (var i = 0; i < sets.length; i++) sets[i].disabled = client;
   }
 
+  function syncAddButtonState() {
+    var addBtn = byId("addbtn");
+    if (addBtn) {
+      if (apiProviderAvailable && addBtn.getAttribute("data-api-disabled") === "1" && !Array.isArray(currentExtractionModes) && !(window.__CLAIRE_CONFIG && typeof window.__CLAIRE_CONFIG.apiProviderAvailable === "boolean")) {
+        apiProviderAvailable = false;
+      }
+      if (!apiProviderAvailable) {
+        var reason = translate("nav.ingest_disabled_no_api", null, "No API provider is configured for your account.");
+        addBtn.disabled = true;
+        addBtn.setAttribute("aria-disabled", "true");
+        addBtn.setAttribute("data-api-disabled", "1");
+        addBtn.setAttribute("data-i18n-title", "nav.ingest_disabled_no_api");
+        addBtn.title = reason;
+        addBtn.setAttribute("aria-description", reason);
+        if (window.ClaireAppBar && typeof window.ClaireAppBar.closePopovers === "function") {
+          window.ClaireAppBar.closePopovers();
+        }
+      } else {
+        addBtn.disabled = false;
+        addBtn.removeAttribute("aria-disabled");
+        addBtn.removeAttribute("data-api-disabled");
+        addBtn.setAttribute("data-i18n-title", "nav.ingest_menu");
+        addBtn.title = translate("nav.ingest_menu", null, "Ingestion actions");
+        addBtn.removeAttribute("aria-description");
+      }
+    }
+    var popMenu = byId("pop-ingest-menu");
+    if (popMenu) {
+      var opts = popMenu.querySelectorAll("[data-ingest-cmd]");
+      for (var i = 0; i < opts.length; i++) {
+        opts[i].disabled = !apiProviderAvailable;
+        if (!apiProviderAvailable) opts[i].setAttribute("aria-disabled", "true");
+        else opts[i].removeAttribute("aria-disabled");
+      }
+    }
+  }
+
+  function setApiProviderAvailable(available) {
+    var next = Boolean(available);
+    var changed = (next !== apiProviderAvailable);
+    apiProviderAvailable = next;
+    syncAddButtonState();
+    if (changed) {
+      try {
+        document.dispatchEvent(new CustomEvent("claire:api-provider-change", { detail: { available: apiProviderAvailable } }));
+      } catch (_) {}
+    }
+  }
+
   function renderExtractionGrids(modes, keepSelection) {
-    if (modes !== undefined) currentExtractionModes = Array.isArray(modes) ? modes.slice() : null;
+    if (modes !== undefined) {
+      currentExtractionModes = Array.isArray(modes) ? modes.slice() : null;
+      if (Array.isArray(modes)) setApiProviderAvailable(modes.indexOf("provider") >= 0);
+    }
     var grids = document.querySelectorAll(".ingest-choice-grid.extraction");
     for (var i = 0; i < grids.length; i++) {
       renderExtractionGrid(grids[i], currentExtractionModes, keepSelection);
@@ -209,6 +266,7 @@
   }
 
   function openIngestDialog(opts) {
+    if (!apiProviderAvailable) return;
     var dlg = byId("modal-ingest");
     if (!dlg) return;
     opts = opts || {};
@@ -246,6 +304,7 @@
   }
 
   function openReingestDialog(opts) {
+    if (!apiProviderAvailable) return;
     var dlg = byId("modal-reingest");
     if (!dlg) return;
     opts = opts || {};
@@ -268,6 +327,7 @@
   }
 
   function openRegenDialog(opts) {
+    if (!apiProviderAvailable) return;
     var dlg = byId("modal-regen");
     if (!dlg) return;
     opts = opts || {};
@@ -323,6 +383,7 @@
       }
       var cmdBtn = ev.target && ev.target.closest("[data-ingest-cmd]");
       if (cmdBtn) {
+        if (!apiProviderAvailable || cmdBtn.disabled || cmdBtn.getAttribute("aria-disabled") === "true") return;
         var cmd = cmdBtn.getAttribute("data-ingest-cmd");
         if (window.ClaireAppBar) window.ClaireAppBar.closePopovers();
         if (!handlers) return;
@@ -613,9 +674,12 @@
   }
 
   function installStandaloneFallback() {
+    syncAddButtonState();
     if (handlers !== null) return;
-    if (!byId("addbtn") || !byId("modal-ingest")) return;
+    var addBtn = byId("addbtn");
+    if (!addBtn || !byId("modal-ingest")) return;
     window.ClaireIngestDialogs.init(createStandaloneHandlers());
+    if (!addBtn.hidden) refreshStandaloneStats();
   }
 
   if (document.readyState === "loading") {
@@ -631,10 +695,16 @@
         bound = true;
         bindEvents();
       }
+      syncAddButtonState();
       if (handlers.effortSpec !== undefined) {
         renderEffortGrids(handlers.effortSpec);
       }
     },
+    isApiProviderAvailable: function () {
+      return apiProviderAvailable;
+    },
+    setApiProviderAvailable: setApiProviderAvailable,
+    syncAddButtonState: syncAddButtonState,
     setEffortSpec: function (spec) {
       renderEffortGrids(spec);
     },

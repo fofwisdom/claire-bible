@@ -12,7 +12,7 @@ from starlette.testclient import TestClient
 
 from claire.accounts import server_tier
 from claire.accounts.provider_policy import ServerTier
-from claire.accounts.provider_view import describe_account_providers, describe_server_providers
+from claire.accounts.provider_view import account_has_api_provider, describe_account_providers, describe_server_providers
 from claire.api import server
 from claire.core import secret_scrub
 from claire.core.config import Settings
@@ -174,3 +174,30 @@ def test_providers_patch_saves_each_part_and_refuses_what_does_not_apply(tmp_pat
         refused = client.patch("/providers", headers=owner, json={"active_provider": "mock"})
         assert (refused.status_code, refused.json()) == (400, {"error": "mock_not_allowed_in_production"})
     assert (repo_providers.read_bytes() if repo_providers.is_file() else None) == before
+
+
+def test_account_has_api_provider_distinguishes_admin_tier_and_byok(tmp_path: Path) -> None:
+    world = _world(tmp_path)
+    # Member with server_tier="none" and no BYOK key -> False.
+    assert account_has_api_provider(world.settings, account_id=2) is False
+    # Production admin with gemini and no key (even with feature_routing override) -> False.
+    prod_no_key = world.settings.model_copy(
+        update={
+            "environment": "production",
+            "provider": "gemini",
+            "gemini_api_key": "",
+            "feature_routing": {"extract_graph": {"provider": "gemini", "model": "gemini-3.8-flash-low"}},
+        }
+    )
+    assert account_has_api_provider(prod_no_key, account_id=1) is False
+    # Development admin with mock -> True; production admin with key -> True.
+    assert account_has_api_provider(world.settings.model_copy(update={"provider": "mock"}), account_id=1) is True
+    assert account_has_api_provider(prod_no_key.model_copy(update={"gemini_api_key": "AIzaServerKey1234567890abcdef"}), account_id=1) is True
+    # Member with server_tier="gemini" and server key -> True; without server key -> False.
+    _save_tier(world, ServerTier(provider="gemini", model="gemini-3.8-flash-low", max_effort="low", features=frozenset()))
+    assert account_has_api_provider(prod_no_key, account_id=2) is False
+    assert account_has_api_provider(prod_no_key.model_copy(update={"gemini_api_key": "AIzaServerKey1234567890abcdef", "server_gemini_api_key": "AIzaServerKey1234567890abcdef"}), account_id=2) is True
+    # Member with active BYOK key -> True even when server_tier="none" and server has no key.
+    _save_tier(world, ServerTier())
+    _put_key(world, status="active", model="gemini-4-argon-high")
+    assert account_has_api_provider(prod_no_key, account_id=2) is True

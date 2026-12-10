@@ -213,6 +213,30 @@ def render_graph_html(settings: Any = None, *, include_private: bool = True, the
         plain_style_attr = 'style="display:none"'
         plain_label = ""
 
+    viewer_account_id: int | None = None
+    viewer_is_anonymous = False
+    if request is not None:
+        try:
+            from claire.api.principal import request_principal
+
+            principal = request_principal(request)
+            viewer_is_anonymous = getattr(principal, "scope", "anonymous") == "anonymous"
+            if principal.account_id is not None:
+                viewer_account_id = int(principal.account_id)
+            elif not viewer_is_anonymous:
+                viewer_account_id = account_id
+        except Exception:
+            viewer_account_id = account_id
+    else:
+        viewer_account_id = account_id
+
+    if viewer_is_anonymous:
+        api_provider_available = True
+    else:
+        from claire.accounts.provider_view import account_has_api_provider
+
+        api_provider_available = account_has_api_provider(s, account_id=viewer_account_id, db_path=getattr(s, "db_file", None))
+
     return with_root_time_zone(_bible_pages.render_graph_page(
         _graph_html_for(get_locale()),
         base_url=base_url,
@@ -229,6 +253,7 @@ def render_graph_html(settings: Any = None, *, include_private: bool = True, the
         api_base=api_base,
         root_base=root_base,
         storage_key=storage_key,
+        api_provider_available=api_provider_available,
     ))
 
 
@@ -323,6 +348,23 @@ def _render_syndication_bundle(bundle_html: str, settings: Any = None, *, includ
     storage_key = _html.escape(raw_storage_key, quote=True)
     home_url = _html.escape(f"/@{account_username}/", quote=True) if (is_network_mode and account_username) else None
 
+    viewer_account_id: int | None = caller_account_id
+    if request is not None:
+        try:
+            from claire.api.principal import request_principal
+
+            req_principal = request_principal(request)
+            if req_principal.account_id is not None:
+                viewer_account_id = int(req_principal.account_id)
+        except Exception:
+            pass
+    if auth_scope in ("owner", "write"):
+        from claire.accounts.provider_view import account_has_api_provider
+
+        api_provider_available = account_has_api_provider(s, account_id=viewer_account_id, db_path=getattr(s, "db_file", None))
+    else:
+        api_provider_available = False
+
     return with_root_time_zone(_bible_pages.render_syndication_page(
         bundle_html,
         base_url=base_url,
@@ -336,6 +378,7 @@ def _render_syndication_bundle(bundle_html: str, settings: Any = None, *, includ
         catalog_json=browser_catalog_json(),
         home_url=home_url,
         is_admin_viewer=is_admin_viewer,
+        api_provider_available=api_provider_available,
     ))
 
 

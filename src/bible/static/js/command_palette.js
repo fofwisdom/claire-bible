@@ -42,14 +42,33 @@
     if(dialogEl && dialogEl.open) dialogEl.close();
   }
 
-  function setActive(index){
-    const rows = listEl ? listEl.querySelectorAll('.cmd-palette-row') : [];
+  function setActive(index, step){
+    const rows = listEl ? Array.from(listEl.querySelectorAll('.cmd-palette-row')) : [];
     if(!rows.length){
       activeIndex = -1;
       if(inputEl) inputEl.removeAttribute('aria-activedescendant');
       return;
     }
-    const clamped = ((index % rows.length) + rows.length) % rows.length;
+    const len = rows.length;
+    let clamped = ((index % len) + len) % len;
+    if(rows[clamped] && (rows[clamped].disabled || rows[clamped].getAttribute('aria-disabled') === 'true')){
+      const dir = step < 0 ? -1 : 1;
+      let found = -1;
+      for(let k = 1; k < len; k++){
+        const candidate = ((clamped + dir * k) % len + len) % len;
+        if(!rows[candidate].disabled && rows[candidate].getAttribute('aria-disabled') !== 'true'){
+          found = candidate;
+          break;
+        }
+      }
+      if(found < 0){
+        activeIndex = -1;
+        if(inputEl) inputEl.removeAttribute('aria-activedescendant');
+        rows.forEach(row => { row.classList.remove('is-active'); row.setAttribute('aria-selected', 'false'); });
+        return;
+      }
+      clamped = found;
+    }
     activeIndex = clamped;
     rows.forEach((row, i) => {
       const sel = i === clamped;
@@ -69,7 +88,7 @@
 
   function runItem(index){
     const item = items[index];
-    if(!item || typeof item.run !== 'function') return;
+    if(!item || item.disabled || typeof item.run !== 'function') return;
     // A row with keepOpen changes the list (the Fediverse lookup): the palette stays open.
     if(!item.keepOpen) close();
     item.run();
@@ -87,7 +106,10 @@
       group.rows.forEach(row => {
         const id = 'cmdpalette-opt-' + rowIdx;
         items.push(row);
-        html += '<button type="button" id="' + id + '" class="cmd-palette-row" role="option" aria-selected="false" data-cmd-idx="' + rowIdx + '">';
+        const disAttr = row.disabled ? ' disabled aria-disabled="true"' : '';
+        const disCls = row.disabled ? ' is-disabled' : '';
+        const titleAttr = row.title ? (' title="' + esc(row.title) + '"') : '';
+        html += '<button type="button" id="' + id + '" class="cmd-palette-row' + disCls + '" role="option" aria-selected="false"' + disAttr + titleAttr + ' data-cmd-idx="' + rowIdx + '">';
         // `iconName` is a line icon of static/js/icons.js. `icon` is a short text mark.
         const lineIcon = (row.iconName && window.ClaireIcons) ? window.ClaireIcons.svg(row.iconName) : '';
         if(lineIcon) html += '<span class="cmd-palette-icon" aria-hidden="true">' + lineIcon + '</span>';
@@ -103,7 +125,7 @@
       html = '<div class="cmd-palette-empty">' + esc(tr('nav.palette.empty')) + '</div>';
     }
     listEl.innerHTML = html;
-    setActive(items.length ? 0 : -1);
+    setActive(items.length ? 0 : -1, 1);
   }
 
   function filterCommands(query){
@@ -118,6 +140,8 @@
       iconName: cmd.iconName || '',
       label: cmd.label,
       meta: cmd.meta || '',
+      title: cmd.title || '',
+      disabled: Boolean(cmd.disabled),
       run: cmd.run
     }));
   }
@@ -297,10 +321,10 @@
     inputEl.addEventListener('keydown', e => {
       if(e.key === 'ArrowDown'){
         e.preventDefault();
-        setActive(activeIndex + 1);
+        setActive(activeIndex + 1, 1);
       } else if(e.key === 'ArrowUp'){
         e.preventDefault();
-        setActive(activeIndex - 1);
+        setActive(activeIndex - 1, -1);
       } else if(e.key === 'Enter' && activeIndex >= 0){
         e.preventDefault();
         runItem(activeIndex);

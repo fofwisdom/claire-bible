@@ -772,14 +772,65 @@ let readerRailCtrl = null;
 let readerSttCtrl = null;
 let readerEntityMarksCtrl = null;
 
+function hasApiProviderForReader(){
+  return typeof hasApiProvider === 'function' ? hasApiProvider() : (!(window.ClaireIngestDialogs && typeof window.ClaireIngestDialogs.isApiProviderAvailable === 'function') || window.ClaireIngestDialogs.isApiProviderAvailable());
+}
+
 function bindReaderRegenButtons(root, docId){
   if(!root || typeof root.querySelectorAll !== 'function' || !docId) return;
   root.querySelectorAll('.doc-regen-btn[data-regen-kind]').forEach(btn => {
     btn.addEventListener('click', () => {
+      if(!hasApiProviderForReader() || btn.disabled) return;
       const kind = btn.getAttribute('data-regen-kind');
       if(kind && typeof openRegen === 'function') openRegen(docId, kind);
     });
   });
+}
+
+function syncReaderApiControls(){
+  const body = document.getElementById('rbody');
+  if(!body) return;
+  const avail = hasApiProviderForReader();
+  const addBtn = body.querySelector('#ws-rendition-add-btn');
+  if(addBtn){
+    const addReason = rtr('reader.rendition.add_disabled_no_api');
+    addBtn.disabled = !avail;
+    if(!avail){
+      addBtn.setAttribute('aria-disabled', 'true');
+      addBtn.setAttribute('data-api-disabled', '1');
+      addBtn.title = addReason;
+      addBtn.setAttribute('aria-description', addReason);
+    } else {
+      addBtn.removeAttribute('aria-disabled');
+      addBtn.removeAttribute('data-api-disabled');
+      addBtn.removeAttribute('title');
+      addBtn.removeAttribute('aria-description');
+    }
+  }
+  const addOpts = body.querySelectorAll('#ws-rendition-popover [data-add-rendition]');
+  addOpts.forEach(opt => {
+    opt.disabled = !avail;
+    if(!avail) opt.setAttribute('aria-disabled', 'true');
+    else opt.removeAttribute('aria-disabled');
+  });
+  const regenReason = rtr('nav.ingest_disabled_no_api');
+  body.querySelectorAll('.doc-regen-btn').forEach(btn => {
+    btn.disabled = !avail;
+    if(!avail){
+      btn.setAttribute('aria-disabled', 'true');
+      btn.setAttribute('data-api-disabled', '1');
+      btn.title = regenReason;
+      btn.setAttribute('aria-description', regenReason);
+    } else {
+      btn.removeAttribute('aria-disabled');
+      btn.removeAttribute('data-api-disabled');
+      btn.removeAttribute('title');
+      btn.removeAttribute('aria-description');
+    }
+  });
+}
+if(typeof document !== 'undefined' && typeof document.addEventListener === 'function'){
+  document.addEventListener('claire:api-provider-change', syncReaderApiControls);
 }
 
 function getWorkspaceRenditionView(dc){
@@ -800,7 +851,7 @@ function getWorkspaceRenditionView(dc){
 }
 
 async function addWorkspaceRendition(dc, template, addCtx){
-  if(!dc || !dc.id || !template) return;
+  if(!dc || !dc.id || !template || !hasApiProviderForReader()) return;
   const allowRend = (typeof canCurate === 'function') ? canCurate() : (typeof canWrite === 'function' && canWrite());
   if(!allowRend) return;
   const kbRef = (typeof isSharedWorkspace === 'function' && isSharedWorkspace() && typeof currentKbNumber === 'function' && currentKbNumber()) ? currentKbNumber() : 'personal';
@@ -897,7 +948,8 @@ function renderReader(dc){
     const canRegen = (typeof canMaintain === 'function') ? canMaintain() : (typeof canIngest === 'function' && canIngest());
     const canWriteRend = (typeof canCurate === 'function') ? canCurate() : (typeof canWrite === 'function' && canWrite());
     const { renditions, activeEntry, viewDoc } = getWorkspaceRenditionView(dc);
-    const bodyOpts = { t: rtr, canRegen: canRegen };
+    const apiAvail = hasApiProviderForReader();
+    const bodyOpts = { t: rtr, canRegen: canRegen, regenDisabled: !apiAvail, regenDisabledReason: rtr('nav.ingest_disabled_no_api') };
     // UDV1: provenance metadata & origin links
     h+=docMetaHtml(dc);
     // UDV2: unconfirmed Heatmap Matrix banner
@@ -927,6 +979,8 @@ function renderReader(dc){
         activeTemplate: activeEntry ? activeEntry.template : '',
         missingRenditions: missingRenditions,
         canAdd: canWriteRend && Boolean(dc.can_add_renditions) && missingRenditions.length > 0,
+        addDisabled: !apiAvail,
+        addDisabledReason: rtr('reader.rendition.add_disabled_no_api'),
         hasAddHandler: true,
         syncUrlQuery: false,
         bodyHtml: bodyHtml
@@ -949,6 +1003,8 @@ function renderReader(dc){
         activeTemplate: activeEntry ? activeEntry.template : '',
         missingRenditions: missingRenditions,
         canAdd: canWriteRend && Boolean(dc.can_add_renditions) && missingRenditions.length > 0,
+        addDisabled: !apiAvail,
+        addDisabledReason: rtr('reader.rendition.add_disabled_no_api'),
         hasAddHandler: true,
         syncUrlQuery: false,
         onSelectLocal: (entry, ctx) => {
@@ -987,11 +1043,12 @@ function renderReader(dc){
     }
     h+=extraSourcesHtml(dc);
     const canFallbackRegen = (typeof canMaintain === 'function') ? canMaintain() : (typeof canIngest === 'function' && canIngest());
+    const fallbackDisAttr = hasApiProviderForReader() ? '' : (' disabled aria-disabled="true" data-api-disabled="1" title="'+esc(rtr('nav.ingest_disabled_no_api'))+'"');
     if(dc.summary){
       h+='<div class=rsection>' + rtr("reader.section.summary") + '</div><div class="doc-content">'+renderPlainText(dc.summary)+'</div>';
     }else if(dc.detail_html){
       h+='<div class=rsection>' + rtr("reader.section.summary") + '</div><div class="doc-content stt-trunc-banner" style="margin-top:.5em"><span data-icon="warning"></span> '+rtr('reader.banner.no_summary', { command: '<code>./cb-manuscript app regenerate '+esc(dc.id||'')+' --summary --apply</code>' })+
-        (canFallbackRegen ? '<div style="margin-top:6px"><button type="button" class="sec" style="font-size:12px;padding:3px 8px;cursor:pointer" onclick="openRegen('+jsArg(dc.id)+', \'summary\')"><span data-icon="repeat"></span> ' + rtr("reader.regen_summary") + '</button></div>' : '')+'</div>';
+        (canFallbackRegen ? '<div style="margin-top:6px"><button type="button" class="sec doc-regen-btn" style="font-size:12px;padding:3px 8px;cursor:pointer"'+fallbackDisAttr+' onclick="openRegen('+jsArg(dc.id)+', \'summary\')"><span data-icon="repeat"></span> ' + rtr("reader.regen_summary") + '</button></div>' : '')+'</div>';
     }
     if(dc.detail_html){
       const purifier=window.DOMPurify;
@@ -999,11 +1056,11 @@ function renderReader(dc){
       h+='<div class="doc-content">'+cleanHtml+'</div>';
     }else if(dc.summary){
       h+='<div class="doc-content stt-trunc-banner" style="margin-top:.5em"><span data-icon="warning"></span> '+rtr('reader.banner.no_detail', { command: '<code>./cb-manuscript app regenerate '+esc(dc.id||'')+' --detail --apply</code>' })+
-        (canFallbackRegen ? '<div style="margin-top:6px"><button type="button" class="sec" style="font-size:12px;padding:3px 8px;cursor:pointer" onclick="openRegen('+jsArg(dc.id)+', \'detail\')"><span data-icon="repeat"></span> ' + rtr("reader.regen_detail") + '</button></div>' : '')+'</div>';
+        (canFallbackRegen ? '<div style="margin-top:6px"><button type="button" class="sec doc-regen-btn" style="font-size:12px;padding:3px 8px;cursor:pointer"'+fallbackDisAttr+' onclick="openRegen('+jsArg(dc.id)+', \'detail\')"><span data-icon="repeat"></span> ' + rtr("reader.regen_detail") + '</button></div>' : '')+'</div>';
     }
     if(!dc.summary && !dc.detail_html){
       h+='<div class=rsection>' + rtr("reader.section.summary_detail") + '</div><div class="doc-content stt-trunc-banner" style="margin-top:.5em"><span data-icon="warning"></span> '+rtr('reader.banner.no_both', { command: '<code>./cb-manuscript app regenerate '+esc(dc.id||'')+' --all --apply</code>' })+
-        (canFallbackRegen ? '<div style="margin-top:6px"><button type="button" class="sec" style="font-size:12px;padding:3px 8px;cursor:pointer" onclick="openRegen('+jsArg(dc.id)+', \'all\')"><span data-icon="repeat"></span> ' + rtr("reader.regen_all") + '</button></div>' : '')+'</div>';
+        (canFallbackRegen ? '<div style="margin-top:6px"><button type="button" class="sec doc-regen-btn" style="font-size:12px;padding:3px 8px;cursor:pointer"'+fallbackDisAttr+' onclick="openRegen('+jsArg(dc.id)+', \'all\')"><span data-icon="repeat"></span> ' + rtr("reader.regen_all") + '</button></div>' : '')+'</div>';
     }
     body.innerHTML=h; body.scrollTop=0; body.scrollLeft=0;
     applyMathRendering(body);

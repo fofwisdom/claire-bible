@@ -189,7 +189,7 @@ if(docView && typeof docView.extraSourcesHtml === 'function'){
 
 const bodyHtml = docView && typeof docView.renderBodyHtml === 'function' ? docView.renderBodyHtml(dc, { t: rtr }) : '';
 if(scRend && docView && typeof docView.renderRenditionSectionHtml === 'function'){
-  h += docView.renderRenditionSectionHtml({ t: rtr, idPrefix: 'sc-', renditions: scRend.renditions, activeTemplate: scRend.rendition, sameSourceRenditions: scRend.same_source_renditions, remoteRenditions: scRend.remote_renditions, missingRenditions: scRend.missing_renditions, addUrl: scRend.add_rendition_url, canAdd: Boolean(scRend.add_rendition_url), renditionAccount: scRend.rendition_account || '', plusOne: scRend.plus_one, showPlusSlot: true, bodyHtml: bodyHtml });
+  h += docView.renderRenditionSectionHtml({ t: rtr, idPrefix: 'sc-', renditions: scRend.renditions, activeTemplate: scRend.rendition, sameSourceRenditions: scRend.same_source_renditions, remoteRenditions: scRend.remote_renditions, missingRenditions: scRend.missing_renditions, addUrl: scRend.add_rendition_url, canAdd: Boolean(scRend.add_rendition_url), addDisabled: Boolean(scRend.add_rendition_disabled), addDisabledReason: rtr('reader.rendition.add_disabled_no_api'), renditionAccount: scRend.rendition_account || '', plusOne: scRend.plus_one, showPlusSlot: true, bodyHtml: bodyHtml });
 } else {
   h += '<div id="sc-rendition-body" class="doc-rendition-body">' + bodyHtml + '</div>';
 }
@@ -241,6 +241,8 @@ if(scRend && docView && typeof docView.bindRenditionBar === 'function'){
     missingRenditions: scRend.missing_renditions,
     addUrl: scRend.add_rendition_url,
     canAdd: Boolean(scRend.add_rendition_url),
+    addDisabled: Boolean(scRend.add_rendition_disabled),
+    addDisabledReason: rtr('reader.rendition.add_disabled_no_api'),
     renditionAccount: scRend.rendition_account || '',
     plusOne: scRend.plus_one,
     opinionsUrl: scRend.opinions_url,

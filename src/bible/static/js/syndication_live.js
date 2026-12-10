@@ -327,10 +327,90 @@
     return out;
   }
 
+  function isApiProviderAvailable() {
+    return !(window.ClaireIngestDialogs && typeof window.ClaireIngestDialogs.isApiProviderAvailable === "function") || window.ClaireIngestDialogs.isApiProviderAvailable();
+  }
+
+  function syncApiDependentControls() {
+    const avail = isApiProviderAvailable();
+    const onestopReason = tr("synd.onestop.disabled_no_api");
+    const ingestReason = tr("nav.ingest_disabled_no_api");
+    const rendReason = tr("reader.rendition.add_disabled_no_api");
+    const bar = document.getElementById("synd-onestop-bar");
+    if (bar) {
+      bar.classList.toggle("is-api-disabled", !avail);
+      if (!avail) bar.setAttribute("data-api-disabled", "1");
+      else bar.removeAttribute("data-api-disabled");
+    }
+    const note = document.getElementById("synd-onestop-disabled-note");
+    if (note) note.hidden = avail;
+    ["synd-onestop-url", "synd-onestop-target", "synd-onestop-submit"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.disabled = !avail;
+      if (!avail) {
+        el.setAttribute("aria-disabled", "true");
+        el.setAttribute("title", onestopReason);
+        el.setAttribute("aria-describedby", "synd-onestop-disabled-note");
+      } else {
+        el.removeAttribute("aria-disabled");
+        el.removeAttribute("title");
+        el.removeAttribute("aria-describedby");
+      }
+    });
+    const linkBtn = document.getElementById("btn-link-reader-ingest");
+    if (linkBtn) {
+      linkBtn.disabled = !avail;
+      if (!avail) {
+        linkBtn.setAttribute("aria-disabled", "true");
+        linkBtn.setAttribute("data-api-disabled", "1");
+        linkBtn.setAttribute("title", ingestReason);
+      } else {
+        linkBtn.removeAttribute("aria-disabled");
+        linkBtn.removeAttribute("data-api-disabled");
+        linkBtn.removeAttribute("title");
+      }
+    }
+    document.querySelectorAll("[data-send-url-stage2]").forEach((btn) => {
+      btn.disabled = !avail;
+      if (!avail) {
+        btn.setAttribute("aria-disabled", "true");
+        btn.setAttribute("data-api-disabled", "1");
+        btn.setAttribute("title", ingestReason);
+      } else {
+        btn.removeAttribute("aria-disabled");
+        btn.removeAttribute("data-api-disabled");
+        btn.removeAttribute("title");
+      }
+    });
+    const syndRendBtn = document.getElementById("synd-rendition-add-btn");
+    if (syndRendBtn) {
+      syndRendBtn.disabled = !avail;
+      if (!avail) {
+        syndRendBtn.setAttribute("aria-disabled", "true");
+        syndRendBtn.setAttribute("data-api-disabled", "1");
+        syndRendBtn.setAttribute("title", rendReason);
+        syndRendBtn.setAttribute("aria-description", rendReason);
+      } else {
+        syndRendBtn.removeAttribute("aria-disabled");
+        syndRendBtn.removeAttribute("data-api-disabled");
+        syndRendBtn.removeAttribute("title");
+        syndRendBtn.removeAttribute("aria-description");
+      }
+    }
+    document.querySelectorAll("#synd-rendition-add [data-add-rendition]").forEach((opt) => {
+      opt.disabled = !avail;
+      if (!avail) opt.setAttribute("aria-disabled", "true");
+      else opt.removeAttribute("aria-disabled");
+    });
+  }
+
   function renderLinkChipsHtml(item) {
     const links = extractSafeLinks(item);
     if (!links.length) return "";
-    const chips = links.slice(0, 8).map((lk) => `<span class="synd-link-chip-group"><button type="button" class="synd-link-chip" data-preview-url="${esc(lk.url)}" data-preview-label="${esc(lk.label)}" title="${esc(tr("synd.link.preview_btn"))}: ${esc(lk.url)}">${ic("link")} ${esc(lk.label)}</button><button type="button" class="tt-btn synd-mini" data-send-url-stage2="${esc(lk.url)}">${esc(tr("synd.link.ingest_btn"))}</button></span>`).join("");
+    const avail = isApiProviderAvailable();
+    const disAttr = avail ? "" : ` disabled aria-disabled="true" data-api-disabled="1" title="${esc(tr("nav.ingest_disabled_no_api"))}"`;
+    const chips = links.slice(0, 8).map((lk) => `<span class="synd-link-chip-group"><button type="button" class="synd-link-chip" data-preview-url="${esc(lk.url)}" data-preview-label="${esc(lk.label)}" title="${esc(tr("synd.link.preview_btn"))}: ${esc(lk.url)}">${ic("link")} ${esc(lk.label)}</button><button type="button" class="tt-btn synd-mini" data-send-url-stage2="${esc(lk.url)}"${disAttr}>${esc(tr("synd.link.ingest_btn"))}</button></span>`).join("");
     return `<div class="synd-link-chips"><span class="synd-link-chips-label">${esc(tr("synd.link.links_label"))}:</span>${chips}</div>`;
   }
 
@@ -346,7 +426,20 @@
     if (titleEl) titleEl.textContent = label || tr("synd.link.reader_title");
     if (urlEl) urlEl.textContent = url;
     if (origEl) origEl.setAttribute("href", url);
-    if (ingestBtn) ingestBtn.setAttribute("data-send-url-stage2", url);
+    if (ingestBtn) {
+      ingestBtn.setAttribute("data-send-url-stage2", url);
+      const avail = isApiProviderAvailable();
+      ingestBtn.disabled = !avail;
+      if (!avail) {
+        ingestBtn.setAttribute("aria-disabled", "true");
+        ingestBtn.setAttribute("data-api-disabled", "1");
+        ingestBtn.setAttribute("title", tr("nav.ingest_disabled_no_api"));
+      } else {
+        ingestBtn.removeAttribute("aria-disabled");
+        ingestBtn.removeAttribute("data-api-disabled");
+        ingestBtn.removeAttribute("title");
+      }
+    }
     bodyEl.replaceChildren();
     const loadingP = document.createElement("p");
     loadingP.className = "synd-note";
@@ -396,7 +489,7 @@
   }
 
   function sendUrlToStage2(url) {
-    if (!url) return;
+    if (!url || !isApiProviderAvailable()) return;
     const dlg = document.getElementById("modal-link-reader");
     if (dlg && dlg.open) dlg.close();
     if (typeof bridge.requestStage === "function") bridge.requestStage("ingest");
@@ -990,8 +1083,9 @@
     const kbRef = theme.isPersonal ? "personal" : themeRefOf(state.themeId);
     const addUrl = apiUrlFor("v1.documentRenditions", { kb: kbRef, doc_id: doc.id });
     const canAdd = Boolean(fullDoc.can_add_renditions) && cfg.authScope === "owner" && missingRenditions.length > 0;
+    const addDisabled = !isApiProviderAvailable();
     const renditionAndBodyHtml = docView
-      ? docView.renderRenditionSectionHtml({ t: tr, idPrefix: "synd-", renditions, activeTemplate: activeTpl, missingRenditions, canAdd, addUrl, hasAddHandler: true, bodyHtml })
+      ? docView.renderRenditionSectionHtml({ t: tr, idPrefix: "synd-", renditions, activeTemplate: activeTpl, missingRenditions, canAdd, addDisabled, addDisabledReason: tr("reader.rendition.add_disabled_no_api"), addUrl, hasAddHandler: true, bodyHtml })
       : bodyHtml;
 
     const entities = doc.entities || [];
@@ -1108,6 +1202,8 @@
         activeTemplate: activeTpl,
         missingRenditions: missingRenditions,
         canAdd: Boolean(fullDoc.can_add_renditions) && cfg.authScope === "owner" && missingRenditions.length > 0,
+        addDisabled: !isApiProviderAvailable(),
+        addDisabledReason: tr("reader.rendition.add_disabled_no_api"),
         addUrl: addUrl,
         hasAddHandler: true,
         syncUrlQuery: false,
@@ -2161,6 +2257,7 @@
     if (onestopForm) {
       onestopForm.addEventListener("submit", async (ev) => {
         ev.preventDefault();
+        if (!isApiProviderAvailable()) return;
         const urlEl = document.getElementById("synd-onestop-url");
         const targetEl = document.getElementById("synd-onestop-target");
         const submitBtn = document.getElementById("synd-onestop-submit");
@@ -2225,7 +2322,7 @@
           setOneStopStepState({ fetch: "warn", extract: "", contrib: "" });
           showOneStopStatus(tr("synd.kb.ingest.failed", { error: err && err.message ? err.message : String(err) }), "warn");
         } finally {
-          if (submitBtn) submitBtn.disabled = false;
+          if (submitBtn) submitBtn.disabled = !isApiProviderAvailable();
         }
       });
     }
@@ -2346,6 +2443,7 @@
     if (d && Array.isArray(d.extraction_modes) && window.ClaireIngestDialogs && typeof window.ClaireIngestDialogs.setExtractionModes === "function") {
           window.ClaireIngestDialogs.setExtractionModes(d.extraction_modes);
         }
+        syncApiDependentControls();
         if (d && d.ingest_effort) {
           latestSyndEffortSpec = d.ingest_effort;
           if (window.ClaireIngestDialogs && typeof window.ClaireIngestDialogs.setEffortSpec === "function") {
@@ -2357,7 +2455,7 @@
 
     function openIngestModal() {
       closeOpenPopovers();
-      if (!window.ClaireIngestDialogs) return;
+      if (!window.ClaireIngestDialogs || !isApiProviderAvailable()) return;
       // Ingest writes only to the personal knowledge base of the account: the form has no knowledge base selector.
       window.ClaireIngestDialogs.openIngestDialog({ effortSpec: latestSyndEffortSpec });
       refreshSyndEffortSpec(true);
@@ -2432,7 +2530,7 @@
 
     function openReingestModal() {
       closeOpenPopovers();
-      if (!window.ClaireIngestDialogs) return;
+      if (!window.ClaireIngestDialogs || !isApiProviderAvailable()) return;
       const curDoc = (curTheme().documents || []).find((x) => x.id === state.selectedDocId);
       window.ClaireIngestDialogs.openReingestDialog({
         effortSpec: latestSyndEffortSpec,
@@ -2481,7 +2579,7 @@
 
     function openRegenModal() {
       closeOpenPopovers();
-      if (!window.ClaireIngestDialogs) return;
+      if (!window.ClaireIngestDialogs || !isApiProviderAvailable()) return;
       const curDoc = (curTheme().documents || []).find((x) => x.id === state.selectedDocId);
       window.ClaireIngestDialogs.openRegenDialog({
         effortSpec: latestSyndEffortSpec,
@@ -2565,8 +2663,11 @@
         openRegen: openRegenModal,
         submitRegen: submitRegenModal
       });
+      syncApiDependentControls();
       refreshSyndEffortSpec(true);
     }
+    document.addEventListener("claire:api-provider-change", syncApiDependentControls);
+    bridge.isApiProviderAvailable = isApiProviderAvailable;
     bridge.openIngestModal = openIngestModal;
 
     document.addEventListener("keydown", (e) => {

@@ -695,6 +695,11 @@ def describe_ingest_effort_options(settings: Any, *, ctx: ProviderContext | None
     prov, model, default_effort = _resolve_slot_spec(settings, "extract_graph")
     if eff_ctx is not None and not eff_ctx.is_admin and getattr(eff_ctx, "provider", "") in ("none", ""):
         prov = "none"
+    if prov == "gemini" and not str(getattr(settings, "gemini_api_key", "") or "").strip():
+        if getattr(settings, "is_production", False) or (eff_ctx is not None and not eff_ctx.is_admin):
+            prov = "unavailable"
+        else:
+            prov = "mock"
     tier_cap = str(eff_ctx.tier.max_effort or "").strip().lower() if (eff_ctx is not None and not eff_ctx.is_admin and eff_ctx.source == "tier") else None
 
     if prov in ("", "none", "unavailable", "mock"):

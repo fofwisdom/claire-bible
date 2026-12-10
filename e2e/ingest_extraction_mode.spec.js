@@ -88,9 +88,16 @@ test('with an API the dialog shows the API first and checked, then the agent cli
   expect(errors).toEqual([]);
 });
 
-test('without an API the dialog has only the agent client queue and tells how to register a key', async ({ page }) => {
+test('without an API ingest buttons, syndication one-stop bar, rendition add, and palette command stay visible but disabled', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 900 });
   const errors = watchErrors(page);
+  const ingestPosts = [];
+  page.on('request', (req) => {
+    const pathname = new URL(req.url()).pathname;
+    if (req.method() === 'POST' && (pathname.endsWith('/ingest') || pathname.endsWith('/ingest-stream') || pathname.endsWith('/renditions'))) {
+      ingestPosts.push(pathname);
+    }
+  });
   // An account without an API: GET stats gives only the queue (provider_policy: a member without a key and without a server tier).
   await page.route((u) => u.pathname.endsWith('/stats'), async (route) => {
     const response = await route.fetch();
@@ -100,15 +107,55 @@ test('without an API the dialog has only the agent client queue and tells how to
   });
   await authenticateOwner(page, 'ingestmode2');
 
-  const modal = await openIngestDialog(page);
-  await expect.poll(() => extractionValues(modal)).toEqual(['client']);
-  await expect(modal.locator('#ingextraction-client')).toBeChecked();
-  await expect(modal.locator('#ingextraction-provider')).toHaveCount(0);
-  await expect(modal.locator('#ingest-extraction-hint')).toBeVisible();
-  await expect(modal.locator('#ingest-extraction-hint')).toContainText('등록된 API가 없어 에이전트 클라이언트를 기다립니다.');
-  for (const fieldset of await modal.locator('fieldset[data-api-only]').all()) await expect(fieldset).toHaveAttribute('disabled', '');
-  await expect(modal.locator('#ingeffort-default')).toBeDisabled();
+  // Seed one document first via the API mock? No — authenticateOwner starts on '/', let's check workspace first.
+  const addBtn = page.locator('#addbtn');
+  await expect(addBtn).toBeVisible();
+  await expect(addBtn).toBeDisabled();
+  await expect(addBtn).toHaveAttribute('aria-disabled', 'true');
+  await addBtn.click({ force: true });
+  await expect(page.locator('#pop-ingest-menu')).toBeHidden();
+  await expect(page.locator('#modal-ingest')).toBeHidden();
+
+  // Command palette shows the ingest command visible and disabled.
+  await page.locator('#palettetrigger').click();
+  await expect(page.locator('#cmdpalette')).toBeVisible();
+  const ingestCmd = page.locator('#cmdpalette .cmd-palette-row', { hasText: '자료 수집' });
+  await expect(ingestCmd).toBeVisible();
+  await expect(ingestCmd).toBeDisabled();
+  await expect(ingestCmd).toHaveAttribute('aria-disabled', 'true');
+  await expect(ingestCmd).toContainText('API 프로바이더 필요');
+  await ingestCmd.click({ force: true });
+  await expect(page.locator('#modal-ingest')).toBeHidden();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#cmdpalette')).toBeHidden();
   await expectNoRawKeys(page);
 
+  // Syndication: + 적재 button and one-stop bar remain visible and disabled.
+  await page.goto('/syndication', { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('#addbtn')).toBeVisible();
+  await expect(page.locator('#addbtn')).toBeDisabled();
+  await expect(page.locator('#synd-onestop-bar')).toBeVisible();
+  await expect(page.locator('#synd-onestop-url')).toBeVisible();
+  await expect(page.locator('#synd-onestop-url')).toBeDisabled();
+  await expect(page.locator('#synd-onestop-target')).toBeVisible();
+  await expect(page.locator('#synd-onestop-target')).toBeDisabled();
+  await expect(page.locator('#synd-onestop-submit')).toBeVisible();
+  await expect(page.locator('#synd-onestop-submit')).toBeDisabled();
+  await expect(page.locator('#synd-onestop-disabled-note')).toBeVisible();
+  await page.locator('#synd-onestop-submit').click({ force: true });
+  await expectNoRawKeys(page);
+
+  // Console and public pages: + 적재 remains visible and disabled once /stats syncs.
+  await page.goto('/settings/reader', { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('#addbtn')).toBeVisible();
+  await expect(page.locator('#addbtn')).toBeDisabled();
+  await expectNoRawKeys(page);
+
+  await page.goto('/themes', { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('#addbtn')).toBeVisible();
+  await expect(page.locator('#addbtn')).toBeDisabled();
+  await expectNoRawKeys(page);
+
+  expect(ingestPosts).toEqual([]);
   expect(errors).toEqual([]);
 });

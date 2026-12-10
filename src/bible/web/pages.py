@@ -129,6 +129,7 @@ def _build_standalone_graph_html() -> str:
     sourceBaseUrl: '__SOURCE_BASE_URL__',
     githubRepository: '__GITHUB_REPOSITORY__',
     themeMode: '__THEME_MODE__',
+    apiProviderAvailable: __API_PROVIDER_AVAILABLE__,
     themes: __THEMES_JSON__
   };
   window.__CLAIRE_THEMES__ = window.__CLAIRE_CONFIG.themes;"""
@@ -344,7 +345,7 @@ def render_shared_page(bundle_html: str, *, doc: dict[str, Any], ga_id: str = ""
     )
 
 
-def render_graph_page(bundle_html: str, *, base_url: str, repo: str, ga_tag: str, catalog_json: str, theme_mode: str, themes_json_safe: str, picker_style_attr: str, picker_title_attr: str, select_style_attr: str, plain_style_attr: str, plain_label: str, api_base: str, root_base: str, storage_key: str) -> str:
+def render_graph_page(bundle_html: str, *, base_url: str, repo: str, ga_tag: str, catalog_json: str, theme_mode: str, themes_json_safe: str, picker_style_attr: str, picker_title_attr: str, select_style_attr: str, plain_style_attr: str, plain_label: str, api_base: str, root_base: str, storage_key: str, api_provider_available: bool = True) -> str:
     """Fill slots in a localized graph workspace bundle from plain DTO values."""
     res = (
         bundle_html.replace("__SOURCE_BASE_URL__", base_url)
@@ -352,6 +353,7 @@ def render_graph_page(bundle_html: str, *, base_url: str, repo: str, ga_tag: str
         .replace("<!-- __GA_TAG__ -->", ga_tag)
         .replace("<!-- __I18N_CATALOG__ -->", f'<script id="claire-i18n-catalog" type="application/json">{catalog_json}</script>')
         .replace("__THEME_MODE__", theme_mode)
+        .replace("__API_PROVIDER_AVAILABLE__", "true" if api_provider_available else "false")
         .replace("__THEMES_JSON__", themes_json_safe)
         .replace("__THEME_PICKER_STYLE_ATTR__", picker_style_attr)
         .replace("__THEME_PICKER_TITLE_ATTR__", picker_title_attr)
@@ -372,7 +374,7 @@ def render_graph_page(bundle_html: str, *, base_url: str, repo: str, ga_tag: str
     return res
 
 
-def render_syndication_page(bundle_html: str, *, base_url: str, repo: str, ga_tag: str, theme_mode: str, active_kb_id: str, safe_scope: str, themes_json_safe: str, storage_key: str, catalog_json: str, home_url: str | None = None, is_admin_viewer: bool = False) -> str:
+def render_syndication_page(bundle_html: str, *, base_url: str, repo: str, ga_tag: str, theme_mode: str, active_kb_id: str, safe_scope: str, themes_json_safe: str, storage_key: str, catalog_json: str, home_url: str | None = None, is_admin_viewer: bool = False, api_provider_available: bool = True) -> str:
     """Fill slots in a localized syndication bundle from plain DTO values."""
     rendered = (
         bundle_html.replace("__SOURCE_BASE_URL__", base_url)
@@ -381,6 +383,7 @@ def render_syndication_page(bundle_html: str, *, base_url: str, repo: str, ga_ta
         .replace("__THEME_MODE__", theme_mode)
         .replace("__ACTIVE_THEME_ID__", active_kb_id)
         .replace("__AUTH_SCOPE__", safe_scope)
+        .replace("__API_PROVIDER_AVAILABLE__", "true" if api_provider_available else "false")
         .replace("__THEMES_JSON__", themes_json_safe)
         .replace("__CLAIRE_STORAGE_KEY__", storage_key)
         .replace("<!-- __I18N_CATALOG__ -->", f'<script id="claire-i18n-catalog" type="application/json">{catalog_json}</script>')

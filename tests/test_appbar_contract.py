@@ -31,6 +31,7 @@ class _AppbarInspector(HTMLParser):
         self.header_count = 0
         self.inputs_in_header = 0
         self.ids: list[str] = []
+        self.addbtn_attrs: dict[str, str] | None = None
         self.brand_attrs: dict[str, str] | None = None
         self.pub_nav_hrefs: list[str] = []
         self.center_tab_ids: list[str] = []
@@ -71,6 +72,8 @@ class _AppbarInspector(HTMLParser):
         el_id = attr_map.get("id", "")
         if el_id:
             self.ids.append(el_id)
+        if el_id == "addbtn":
+            self.addbtn_attrs = attr_map
         if t == "input":
             self.inputs_in_header += 1
         if t == "a" and "brand" in classes:
@@ -105,7 +108,7 @@ def _isolate_env(monkeypatch: pytest.MonkeyPatch):
     reset_secret_service()
 
 
-def _setup_app(tmp_path: Path, *, mode: str = "network") -> SimpleNamespace:
+def _setup_app(tmp_path: Path, *, mode: str = "network", environment: str = "development", provider: str = "mock", gemini_api_key: str = "", fqdn: str = PUBLIC_URL) -> SimpleNamespace:
     data_dir = tmp_path / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
     db_file = data_dir / "claire.db"
@@ -125,12 +128,13 @@ def _setup_app(tmp_path: Path, *, mode: str = "network") -> SimpleNamespace:
     settings = Settings(
         _env_file=None,
         CLAIRE_DB_PATH=str(db_file),
-        CLAIRE_PROVIDER="mock",
-        CLAIRE_ENVIRONMENT="development",
-        CLAIRE_FQDN=PUBLIC_URL,
+        CLAIRE_PROVIDER=provider,
+        CLAIRE_ENVIRONMENT=environment,
+        GEMINI_API_KEY=gemini_api_key,
+        CLAIRE_FQDN=fqdn,
     )
-    app = server.create_app(settings, SimpleNamespace(provider=SimpleNamespace(name="mock")))
-    return SimpleNamespace(client=TestClient(app, base_url=PUBLIC_URL), owner_token=owner_token)
+    app = server.create_app(settings, SimpleNamespace(provider=SimpleNamespace(name=provider)))
+    return SimpleNamespace(client=TestClient(app, base_url=fqdn), owner_token=owner_token, db_file=db_file, data_dir=data_dir)
 
 
 def test_appbar_html_structural_parity_across_surfaces(tmp_path: Path) -> None:
@@ -237,3 +241,55 @@ def test_appbar_css_isolation_no_leaks() -> None:
                 assert "shared-page" in line, f"{css_path.name}:{lineno} defines unscoped .brand rule: {line}"
             if re.search(r"(?<![A-Za-z0-9_-])\.appbar(?![A-Za-z0-9_-])", line):
                 assert css_path.name == "console_ui.css" and ".console-shell > .appbar" in line, f"{css_path.name}:{lineno} overrides .appbar: {line}"
+
+
+def test_ingest_controls_disabled_when_account_lacks_api_provider(tmp_path: Path) -> None:
+    """When the signed-in account has no usable API provider, #addbtn stays visible and disabled and page bundles set apiProviderAvailable: false."""
+    from claire.store import auth_db, provider_keys
+
+    # Production server with no server API key -> admin without BYOK key gets disabled #addbtn and apiProviderAvailable: false.
+    prod_env = _setup_app(tmp_path / "prod_no_key", mode="network", environment="production", provider="gemini", gemini_api_key="", fqdn="https://claire.example")
+    admin_headers = {"Cookie": f"__Host-claire_session={prod_env.owner_token}", "Accept": "text/html"}
+    for path in ("/account/profile", "/settings/reader", "/moderation/kb", "/", "/themes", "/directory", "/about"):
+        prod_env.client.cookies.clear()
+        resp = prod_env.client.get(path, headers=admin_headers)
+        assert resp.status_code == 200, (path, resp.status_code)
+        insp = _inspect_appbar(resp.text)
+        assert insp.addbtn_attrs is not None, path
+        assert "hidden" not in insp.addbtn_attrs, path
+        assert "disabled" in insp.addbtn_attrs, (path, insp.addbtn_attrs)
+        assert insp.addbtn_attrs.get("aria-disabled") == "true", (path, insp.addbtn_attrs)
+    for bundle_path in ("/@curator_ada/", "/syndication"):
+        prod_env.client.cookies.clear()
+        resp = prod_env.client.get(bundle_path, headers=admin_headers)
+        assert resp.status_code == 200, bundle_path
+        assert "apiProviderAvailable: false" in resp.text, bundle_path
+
+    # Member without BYOK key on server with server_tier="none" -> disabled; registering a BYOK key enables controls.
+    conn = dbm.connect(prod_env.db_file)
+    try:
+        store = accounts_store.AccountStore(conn)
+        member = store.create_member(username="member_eve", display_name="Member Eve")
+        member_token = accounts_store.create_account_session(conn, account_id=member.id, scope="owner")
+        conn.commit()
+    finally:
+        conn.close()
+    member_headers = {"Cookie": f"__Host-claire_session={member_token}", "Accept": "text/html"}
+    m_settings = prod_env.client.get("/settings/reader", headers=member_headers)
+    assert m_settings.status_code == 200
+    m_insp = _inspect_appbar(m_settings.text)
+    assert m_insp.addbtn_attrs is not None and "disabled" in m_insp.addbtn_attrs
+    m_synd = prod_env.client.get("/syndication", headers=member_headers)
+    assert m_synd.status_code == 200 and "apiProviderAvailable: false" in m_synd.text
+
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(prod_env.data_dir))
+    try:
+        provider_keys.put_key(auth_conn, account_id=member.id, provider="gemini", api_key="AIzaMemberKey1234567890abcdef", status="active")
+    finally:
+        auth_conn.close()
+    m_settings_byok = prod_env.client.get("/settings/reader", headers=member_headers)
+    assert m_settings_byok.status_code == 200
+    m_insp_byok = _inspect_appbar(m_settings_byok.text)
+    assert m_insp_byok.addbtn_attrs is not None and "disabled" not in m_insp_byok.addbtn_attrs
+    m_synd_byok = prod_env.client.get("/syndication", headers=member_headers)
+    assert m_synd_byok.status_code == 200 and "apiProviderAvailable: true" in m_synd_byok.text

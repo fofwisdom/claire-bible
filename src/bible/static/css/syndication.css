@@ -818,6 +818,12 @@ dialog:modal { overscroll-behavior: contain; }
 .synd-onestop-status[hidden] { display: none; }
 .synd-onestop-status[data-tone="warn"] { border-color: rgba(210, 153, 34, 0.55); background: rgba(210, 153, 34, 0.12); }
 .synd-onestop-status[data-tone="ok"] { border-color: rgba(26, 127, 55, 0.45); background: rgba(26, 127, 55, 0.1); }
+.synd-onestop-bar.is-api-disabled .synd-onestop-form { opacity: 0.6; }
+.synd-onestop-bar.is-api-disabled .synd-onestop-url:disabled,
+.synd-onestop-bar.is-api-disabled .synd-onestop-target:disabled,
+.synd-onestop-bar.is-api-disabled .synd-onestop-submit:disabled { cursor: not-allowed; }
+.synd-onestop-disabled-note { margin: 0; font-size: 12px; color: var(--muted); }
+.synd-onestop-disabled-note[hidden] { display: none; }
 .synd-drop-kb { border: 1px dashed transparent; transition: border-color 0.12s ease, background 0.12s ease; }
 .synd-drop-kb.is-dragover { border-color: var(--accent); background: var(--active); color: var(--accent); }
 .synd-layer-row { display: flex; align-items: center; gap: 4px; padding: 3px 6px; border-radius: 4px; font-size: 12px; }

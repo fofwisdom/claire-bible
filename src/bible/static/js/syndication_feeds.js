@@ -11,6 +11,8 @@
   "use strict";
 
   const ic = (name) => (window.ClaireIcons ? window.ClaireIcons.svg(name) : "");
+  const hasApiProvider = () => (bridge && typeof bridge.isApiProviderAvailable === "function") ? bridge.isApiProviderAvailable() : (!(window.ClaireIngestDialogs && typeof window.ClaireIngestDialogs.isApiProviderAvailable === "function") || window.ClaireIngestDialogs.isApiProviderAvailable());
+  const ingestDisabledAttr = () => (hasApiProvider() ? "" : ` disabled aria-disabled="true" data-api-disabled="1" title="${esc(tr("nav.ingest_disabled_no_api"))}"`);
   const bridge = window.ClaireSyndication;
   const cfg = window.__CLAIRE_CONFIG || {};
   const I18n = window.ClaireI18n;
@@ -188,7 +190,7 @@
   function documentButtons(item, cls, primary) {
     if (item.linked) return `<button type="button" class="${cls}" data-feed-doc="${esc(item.id)}">${ic("book")} ${esc(tr("synd.client.action.open_document"))}</button>`;
     if (!item.url) return "";
-    return `<button type="button" class="${cls} ${primary ? "tt-btn-pri" : ""}" data-feed-ingest="${esc(item.id)}">${ic("book")} ${esc(tr("synd.client.action.ingest"))}</button>`;
+    return `<button type="button" class="${cls} ${primary ? "tt-btn-pri" : ""}" data-feed-ingest="${esc(item.id)}"${ingestDisabledAttr()}>${ic("book")} ${esc(tr("synd.client.action.ingest"))}</button>`;
   }
 
   function renderList() {
@@ -237,7 +239,7 @@
     const linkChips = window.ClaireSyndicationLinks ? window.ClaireSyndicationLinks.renderLinkChipsHtml(item) : "";
     const actions = `<div class="synd-reader-actions">${starButton(item, "tt-btn")}
       <button type="button" class="tt-btn" data-feed-read="${esc(item.id)}">${esc(tr(item.unread ? "synd.client.action.mark_read" : "synd.client.action.mark_unread"))}</button>
-      ${primaryLink ? `<button type="button" class="tt-btn" data-send-url-stage2="${esc(primaryLink)}">${ic("plus")} ${esc(tr("synd.link.ingest_btn"))}</button>` : ""}
+      ${primaryLink ? `<button type="button" class="tt-btn" data-send-url-stage2="${esc(primaryLink)}"${ingestDisabledAttr()}>${ic("plus")} ${esc(tr("synd.link.ingest_btn"))}</button>` : ""}
       ${item.url ? `<button type="button" class="tt-btn" data-feed-share="${esc(item.id)}">${ic("link")} ${esc(tr("synd.feeds.share_link"))}</button>` : ""}
       ${documentButtons(item, "tt-btn", true)}
       ${item.linked ? `<button type="button" class="tt-btn tt-btn-pri" data-feed-publish="${esc(item.id)}">${ic("megaphone")} ${esc(tr("synd.client.action.publish"))}</button>` : ""}
@@ -422,6 +424,7 @@
   // The dialog is the dialog of the timeline items (FP4-5). While F.ingestItemId is set, the submit goes to the feed route.
 
   function openIngestDialog(id) {
+    if (!hasApiProvider()) return;
     const item = findItem(id);
     const dialog = $("modal-item-ingest");
     if (!item || !dialog) return;
@@ -440,6 +443,7 @@
   }
 
   async function submitIngest() {
+    if (!hasApiProvider()) return;
     const id = F.ingestItemId;
     const msg = $("item-ingest-msg");
     const button = $("btn-item-ingest");
@@ -591,6 +595,7 @@
     }
   });
 
+  document.addEventListener("claire:api-provider-change", () => { if (F.active && F.loaded) render(); });
   // The poller of the server adds items each hour. The counts load again when the tab becomes visible.
   document.addEventListener("visibilitychange", () => { if (!document.hidden && IS_OWNER && F.feeds !== null) loadFeeds(); });
 })();

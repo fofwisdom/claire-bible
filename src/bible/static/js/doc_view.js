@@ -441,8 +441,11 @@
     if (dc.detail_html) {
       var regenBtn = "";
       if (o.canRegen) {
-        var regenOnclick = o.regenOnclick ? ' onclick="' + esc(o.regenOnclick) + '"' : "";
-        regenBtn = '<div class="doc-abstract-actions"><button type="button" class="sec doc-regen-btn" data-regen-kind="summary"' + regenOnclick + ">" + iconHtml("repeat") + " " + esc(translate(o, "reader.regen_summary")) + "</button></div>";
+        var regenDisabled = Boolean(o.regenDisabled);
+        var regenReason = String(o.regenDisabledReason || translate(o, "nav.ingest_disabled_no_api") || "");
+        var regenDisAttr = regenDisabled ? ' disabled aria-disabled="true" data-api-disabled="1" title="' + esc(regenReason) + '" aria-description="' + esc(regenReason) + '"' : "";
+        var regenOnclick = (!regenDisabled && o.regenOnclick) ? ' onclick="' + esc(o.regenOnclick) + '"' : "";
+        regenBtn = '<div class="doc-abstract-actions"><button type="button" class="sec doc-regen-btn" data-regen-kind="summary"' + regenDisAttr + regenOnclick + ">" + iconHtml("repeat") + " " + esc(translate(o, "reader.regen_summary")) + "</button></div>";
       }
       return '<section class="doc-abstract-card" aria-label="' + esc(summaryLabel) + '">' +
         '<div class="doc-sec-head"><div class="doc-sec-label doc-rail-sec rsection">' + esc(summaryLabel) + "</div></div>" +
@@ -561,10 +564,13 @@
       x += '<span id="' + esc(p) + 'plus-one-slot" class="doc-plus-slot sc-plus-slot">' + plusOneHtml(cfg, sel.plus) + "</span>";
     }
     if (canAdd) {
-      x += '<button type="button" class="doc-ctl-btn doc-rendition-add-btn sc-btn" id="' + esc(addBtnId) + '" popovertarget="' + esc(addPopId) + '">' + iconHtml("plus") + " " + esc(translate(cfg, "reader.rendition.add")) + "</button>";
+      var addDisabled = Boolean(cfg.addDisabled);
+      var addReason = String(cfg.addDisabledReason || translate(cfg, "reader.rendition.add_disabled_no_api") || "");
+      var addDisAttr = addDisabled ? ' disabled aria-disabled="true" data-api-disabled="1" title="' + esc(addReason) + '" aria-description="' + esc(addReason) + '"' : "";
+      x += '<button type="button" class="doc-ctl-btn doc-rendition-add-btn sc-btn" id="' + esc(addBtnId) + '" popovertarget="' + esc(addPopId) + '"' + addDisAttr + ">" + iconHtml("plus") + " " + esc(translate(cfg, "reader.rendition.add")) + "</button>";
       x += '<div id="' + esc(addPopId) + '" class="doc-rendition-add sc-rendition-add" popover><p class="doc-rendition-cost sc-rendition-cost">' + esc(translate(cfg, "reader.rendition.add_cost")) + '</p><div class="doc-rendition-add-list sc-rendition-add-list">';
       missing.forEach(function (tpl) {
-        x += '<button type="button" class="sc-btn" data-add-rendition="' + esc(tpl) + '"><span class="ro-title">' + esc(renditionLabel(tpl, cfg)) + '</span> <span class="ro-meta">' + esc(translate(cfg, "rendition.template." + tpl + ".desc")) + "</span></button>";
+        x += '<button type="button" class="sc-btn" data-add-rendition="' + esc(tpl) + '"' + (addDisabled ? ' disabled aria-disabled="true"' : "") + '><span class="ro-title">' + esc(renditionLabel(tpl, cfg)) + '</span> <span class="ro-meta">' + esc(translate(cfg, "rendition.template." + tpl + ".desc")) + "</span></button>";
       });
       x += "</div></div>";
     }
@@ -615,6 +621,7 @@
     var infoEl = qById(cfg.infoId || (p + "rendition-info"));
     var statusEl = qById(cfg.statusId || (p + "rendition-status"));
     var plusSlot = qById(p + "plus-one-slot");
+    var addBtn = qById(cfg.addBtnId || (p + "rendition-add-btn"));
     var addPopoverEl = qById(cfg.addPopoverId || (p + "rendition-add"));
 
     var renditions = Array.isArray(cfg.renditions) ? cfg.renditions : [];
@@ -798,6 +805,7 @@
 
     addButtons.forEach(function (btn) {
       btn.addEventListener("click", async function () {
+        if (cfg.addDisabled || btn.disabled || (addBtn && addBtn.disabled)) return;
         var template = btn.getAttribute("data-add-rendition");
         if (!template) return;
         setAddButtonsDisabled(true);
@@ -855,12 +863,15 @@
     if (dc.detail_html) {
       return '<div class="doc-content">' + sanitizeHtml(dc.detail_html, o) + "</div>";
     }
-    var regenOnclick = o.regenOnclick ? ' onclick="' + esc(o.regenOnclick) + '"' : "";
+    var regenDisabled = Boolean(o.regenDisabled);
+    var regenReason = String(o.regenDisabledReason || translate(o, "nav.ingest_disabled_no_api") || "");
+    var regenDisAttr = regenDisabled ? ' disabled aria-disabled="true" data-api-disabled="1" title="' + esc(regenReason) + '" aria-description="' + esc(regenReason) + '"' : "";
+    var regenOnclick = (!regenDisabled && o.regenOnclick) ? ' onclick="' + esc(o.regenOnclick) + '"' : "";
     if (dc.summary) {
-      var detailBtn = o.canRegen ? '<div class="doc-abstract-actions"><button type="button" class="sec doc-regen-btn" data-regen-kind="detail"' + regenOnclick + ">" + iconHtml("repeat") + " " + esc(translate(o, "reader.regen_detail")) + "</button></div>" : "";
+      var detailBtn = o.canRegen ? '<div class="doc-abstract-actions"><button type="button" class="sec doc-regen-btn" data-regen-kind="detail"' + regenDisAttr + regenOnclick + ">" + iconHtml("repeat") + " " + esc(translate(o, "reader.regen_detail")) + "</button></div>" : "";
       return '<div class="doc-content stt-trunc-banner" style="margin-top:.5em">' + iconHtml("warning") + " " + translate(o, "reader.banner.no_detail", { command: "<code>./cb-manuscript app regenerate " + esc(dc.id || "") + " --detail --apply</code>" }) + detailBtn + "</div>";
     }
-    var allBtn = o.canRegen ? '<div class="doc-abstract-actions"><button type="button" class="sec doc-regen-btn" data-regen-kind="all"' + regenOnclick + ">" + iconHtml("repeat") + " " + esc(translate(o, "reader.regen_all")) + "</button></div>" : "";
+    var allBtn = o.canRegen ? '<div class="doc-abstract-actions"><button type="button" class="sec doc-regen-btn" data-regen-kind="all"' + regenDisAttr + regenOnclick + ">" + iconHtml("repeat") + " " + esc(translate(o, "reader.regen_all")) + "</button></div>" : "";
     return '<div class="doc-content stt-trunc-banner" style="margin-top:.5em">' + iconHtml("warning") + " " + translate(o, "reader.banner.no_both", { command: "<code>./cb-manuscript app regenerate " + esc(dc.id || "") + " --all --apply</code>" }) + allBtn + "</div>";
   }
 

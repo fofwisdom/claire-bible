@@ -1849,6 +1849,9 @@ def _render_console_section(
         **built_extra,
         **(extra_bootstrap or {}),
     }
+    from ...accounts.provider_view import account_has_api_provider
+
+    has_api = account_has_api_provider(ctx.settings, account_id=principal.account_id, db_path=ctx.settings.db_file)
     is_moderation_area = spec.area == "moderation"
     brand_icon = "shield" if is_moderation_area else "settings"
     brand_title_key = "nav.topbar.moderation" if is_moderation_area else "nav.topbar.console"
@@ -1866,6 +1869,7 @@ def _render_console_section(
         workspace_href=graph_href,
         end_id="console-bar-end",
         ingest_enabled=True,
+        ingest_disabled=not has_api,
         synd_href=syndication_href,
         moderation_href="/moderation",
         moderation_current=is_moderation_area,

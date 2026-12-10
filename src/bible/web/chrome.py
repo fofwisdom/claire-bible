@@ -120,6 +120,7 @@ def render_appbar_html(
     center_extra_html: str = "",
     end_id: str = "appbar-end",
     ingest_enabled: bool = False,
+    ingest_disabled: bool = False,
     ingest_hidden: bool = False,
     ingest_btn_class: str = "",
     end_extra_html: str = "",
@@ -146,23 +147,26 @@ def render_appbar_html(
     if ingest_enabled:
         btn_cls = f" {ingest_btn_class.strip()}" if ingest_btn_class.strip() else ""
         hid_attr = " hidden" if ingest_hidden else ""
+        dis_attr = ' disabled aria-disabled="true" data-api-disabled="1" aria-description="${t:nav.ingest_disabled_no_api}"' if ingest_disabled else ""
+        title_key = "nav.ingest_disabled_no_api" if ingest_disabled else "nav.ingest_menu"
+        opt_dis_attr = ' disabled aria-disabled="true"' if ingest_disabled else ""
         ingest_html = (
-            f'<button type="button" id="addbtn" class="pri bar-ingest-btn{btn_cls}" commandfor="pop-ingest-menu" command="toggle-popover" aria-haspopup="menu" aria-expanded="false" data-i18n-title="nav.ingest_menu" title="${{t:nav.ingest_menu}}"{hid_attr}>'
+            f'<button type="button" id="addbtn" class="pri bar-ingest-btn{btn_cls}" commandfor="pop-ingest-menu" command="toggle-popover" aria-haspopup="menu" aria-expanded="false" data-i18n-title="{title_key}" title="${{t:{title_key}}}"{hid_attr}{dis_attr}>'
             '<svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>'
             ' <span class="btn-label" data-i18n="nav.ingest">${t:nav.ingest}</span>'
             ' <span class="ingest-caret" aria-hidden="true">▾</span>'
             "</button>"
             '<div id="pop-ingest-menu" popover="auto" class="app-popover app-popover-end">'
             '<div focusgroup="menu nomemory" aria-labelledby="addbtn">'
-            '<button type="button" id="ingest-opt-new" data-ingest-cmd="ingest">'
+            f'<button type="button" id="ingest-opt-new" data-ingest-cmd="ingest"{opt_dis_attr}>'
             '<span class="btn-icon" data-icon="plus"></span>'
             '<span class="app-menu-text"><span class="app-menu-label" data-i18n="nav.ingest_new">${t:nav.ingest_new}</span><small class="app-menu-desc" data-i18n="nav.ingest_new_desc">${t:nav.ingest_new_desc}</small></span>'
             "</button>"
-            '<button type="button" id="ingest-opt-reingest" data-ingest-cmd="reingest">'
+            f'<button type="button" id="ingest-opt-reingest" data-ingest-cmd="reingest"{opt_dis_attr}>'
             '<span class="btn-icon" data-icon="restore"></span>'
             '<span class="app-menu-text"><span class="app-menu-label" data-i18n="nav.ingest_reingest">${t:nav.ingest_reingest}</span><small class="app-menu-desc" data-i18n="nav.ingest_reingest_desc">${t:nav.ingest_reingest_desc}</small></span>'
             "</button>"
-            '<button type="button" id="ingest-opt-regen" data-ingest-cmd="regen">'
+            f'<button type="button" id="ingest-opt-regen" data-ingest-cmd="regen"{opt_dis_attr}>'
             '<span class="btn-icon" data-icon="repeat"></span>'
             '<span class="app-menu-text"><span class="app-menu-label" data-i18n="nav.ingest_regen">${t:nav.ingest_regen}</span><small class="app-menu-desc" data-i18n="nav.ingest_regen_desc">${t:nav.ingest_regen_desc}</small></span>'
             "</button>"

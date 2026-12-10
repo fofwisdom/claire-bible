@@ -729,6 +729,10 @@ function canDirectIngest(){
 function canOneStopSharedIngest(){
   return isSharedWorkspace() && !KB_ARCHIVED && canIngest() && KB_CAPS.has('contribute_direct');
 }
+function hasApiProvider(){
+  return !(window.ClaireIngestDialogs && typeof window.ClaireIngestDialogs.isApiProviderAvailable === 'function') || window.ClaireIngestDialogs.isApiProviderAvailable();
+}
+window.hasApiProvider = hasApiProvider;
 window.isThemeWorkspace = isThemeWorkspace;
 window.isSharedWorkspace = isSharedWorkspace;
 window.canReview = canReview;
@@ -2595,6 +2599,7 @@ async function refreshIngestEffortSpec(){
 
 function openIngest(){
   if(!canIngest()) return;
+  if(!hasApiProvider()) return;
   const isSharedOneStop = canOneStopSharedIngest();
   if(!canDirectIngest() && !isSharedOneStop) return;
   if(activeIngest && activeIngest.running){
@@ -2615,6 +2620,7 @@ function openIngest(){
 }
 async function runIngest(){
   if(!canIngest()) return;
+  if(!hasApiProvider()) return;
   const isSharedOneStop = canOneStopSharedIngest();
   if(!canDirectIngest() && !isSharedOneStop) return;
   if(activeIngest && activeIngest.running){
@@ -2842,7 +2848,7 @@ function renderIngestResult(d){
 
 // --- 자료 재적재 (Reingest) 및 소각 (Purge) ---
 function openReingest(){
-  if(!canDirectIngest()) return;
+  if(!canDirectIngest() || !hasApiProvider()) return;
   if(activeIngest && activeIngest.running){
     renderIngestStatus();
     return;
@@ -2862,7 +2868,7 @@ function openReingest(){
 }
 
 async function runReingest(){
-  if(!canDirectIngest()) return;
+  if(!canDirectIngest() || !hasApiProvider()) return;
   if(activeIngest && activeIngest.running){
     alert(tr("ws.reingest.busy"));
     renderIngestStatus();
@@ -2997,7 +3003,7 @@ async function runReingest(){
 
 // --- 문서 컴포넌트 재생성 (Regenerate) ---
 function openRegen(docIdOverride, compOverride){
-  if(!canMaintain()) return;
+  if(!canMaintain() || !hasApiProvider()) return;
   if(activeIngest && activeIngest.running){
     renderIngestStatus();
     return;
@@ -3019,7 +3025,7 @@ function openRegen(docIdOverride, compOverride){
 }
 
 async function runRegen(isDryRun){
-  if(!canMaintain()) return;
+  if(!canMaintain() || !hasApiProvider()) return;
   if(!isDryRun && activeIngest && activeIngest.running){
     alert(tr("ws.regen.busy"));
     renderIngestStatus();
@@ -6283,6 +6289,7 @@ function setAccessScope(scope, reason){
   document.body.classList.toggle('ro', READONLY);
   const addBtn = document.getElementById('addbtn');
   if(addBtn) addBtn.hidden = !(canDirectIngest() || canOneStopSharedIngest());
+  if(window.ClaireIngestDialogs && typeof window.ClaireIngestDialogs.syncAddButtonState === 'function') window.ClaireIngestDialogs.syncAddButtonState();
   const reingOpt = document.getElementById('ingest-opt-reingest');
   const regenOpt = document.getElementById('ingest-opt-regen');
   if(reingOpt) reingOpt.hidden = !canDirectIngest();
@@ -6353,7 +6360,13 @@ function setAccessScope(scope, reason){
   if(typeof renderReader === 'function' && curReaderDocData && (activeDoc === curReaderDocData.id || (typeof curReaderDoc !== 'undefined' && curReaderDoc === curReaderDocData.id))){
     renderReader(curReaderDocData);
   }
-  if(!isThemeWorkspace() && (canDirectIngest() || canMaintain())) refreshIngestEffortSpec();
+  if(!isThemeWorkspace() && (canDirectIngest() || canMaintain() || canOneStopSharedIngest())){
+    if(canOneStopSharedIngest()){
+      fetch(rootUrl('stats'), { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(d => { if(d) applyEffortSpecFromStats(d); }).catch(() => {});
+    } else {
+      refreshIngestEffortSpec();
+    }
+  }
 }
 function expireWriteAccess(){
   IS_ADMIN = false;
@@ -8143,7 +8156,18 @@ if(window.ClaireCommandPalette){
         {id: 'dark', icon: '›', iconName: 'moon', label: tr('nav.palette.cmd_theme_dark'), keywords: 'dark theme', run: () => { if(curTheme() !== 'dark') toggleTheme(); }}
       ];
       if(canDirectIngest() || canOneStopSharedIngest()){
-        cmds.splice(2, 0, {id: 'ingest', icon: '+', iconName: 'plus', label: tr('nav.palette.cmd_ingest'), keywords: 'ingest add url text', run: () => openIngest()});
+        const apiAvail = hasApiProvider();
+        cmds.splice(2, 0, {
+          id: 'ingest',
+          icon: '+',
+          iconName: 'plus',
+          label: tr('nav.palette.cmd_ingest'),
+          meta: apiAvail ? '' : tr('nav.ingest_disabled_short'),
+          title: apiAvail ? '' : tr('nav.ingest_disabled_no_api'),
+          disabled: !apiAvail,
+          keywords: 'ingest add url text',
+          run: () => openIngest()
+        });
       }
       if(canRemove()){
         cmds.push({id: 'purge', icon: '!', iconName: isSharedWorkspace() ? 'trash' : 'flame', label: tr(isSharedWorkspace() ? 'ws.kb.remove_contrib' : 'ws.purge.title'), keywords: 'purge delete remove contribution 소각 삭제 제거', run: () => openPurge()});

@@ -7794,6 +7794,12 @@ def create_app(
         active_rendition = selected if selected is not None else next((r for r in renditions if r.primary), None)
         if active_rendition is not None:
             doc_for_page["rendition_version"] = f"{active_rendition.template}/{active_rendition.template_version}" if active_rendition.template_version else active_rendition.template
+        can_add_silvercord_rendition = bool(is_member and kb.is_personal and kb.number is not None and viewer_principal is not None and viewer_principal.scope == "owner" and viewer_principal.account_id == kb.account_id)
+        add_rendition_disabled = False
+        if can_add_silvercord_rendition and viewer_principal is not None:
+            from ..accounts.provider_view import account_has_api_provider
+
+            add_rendition_disabled = not account_has_api_provider(s, account_id=viewer_principal.account_id, db_path=s.db_file)
         doc_for_page["silvercord"] = {
             "token": found.token,
             "kb_label": (kb.label if (is_member or readable_kb) else ""),
@@ -7812,7 +7818,8 @@ def create_app(
             "plus_one": {"url": "/api/renditions/plus-one" if viewer_is_actor else None, "sign_in": None if viewer_principal is not None else "/login?next=" + quote(permalinks.permalink_path(found.token) + (f"/renditions/{rendition}" if rendition else ""), safe="")},
             "rendition": selected.template if selected is not None else (PRIMARY_RENDITION_TEMPLATE if any(r.primary for r in renditions) else None),
             # The page route is public and has no validated credential: the session of the owner of a personal knowledge base shows the control, and the route of API v1 decides the request.
-            "add_rendition_url": (f"/api/v1/kbs/{ids.format_public_id(kb.number)}/documents/{found.target}/renditions" if (is_member and kb.is_personal and kb.number is not None and viewer_principal is not None and viewer_principal.scope == "owner" and viewer_principal.account_id == kb.account_id) else None),
+            "add_rendition_url": (f"/api/v1/kbs/{ids.format_public_id(kb.number)}/documents/{found.target}/renditions" if can_add_silvercord_rendition else None),
+            "add_rendition_disabled": add_rendition_disabled,
             "missing_renditions": [t for t in ADDITIONAL_RENDITION_TEMPLATES if t not in {r.template for r in renditions}] if renditions else [],
             "rendition_account": owner_name or (f"@{owner_username}" if owner_username else ""),
             # Template order, then the newest first for the same template (Section 5.10 rule 10).
