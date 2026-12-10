@@ -1,7 +1,7 @@
 # Claude Agent Client: A Working `claire` Plugin for Claude Code
 
 - **Document Identifier**: `DESIGN-CLAUDE-AGENT-CLIENT-20261122`
-- **Status**: Units CL0 to CL8 are implemented (2026-11-22, marketplace `v0.3.0`); superseded in `v0.4.0` by the 2-axis common specification in [`AGENT_CLIENT_COMMON_SPEC.md`](AGENT_CLIENT_COMMON_SPEC.md) (`claire:ingest` / `claire:query` + declarative `[adapter]`, hidden `extract-runner` forked shim, updated `PreToolUse` block message referencing `/claire:ingest`, and 3 Antigravity `suggestedPrompts`). The current state is in [`API_AND_MCP_GUIDE.md`](../implementation/API_AND_MCP_GUIDE.md) Sections 3.4 and 3.1 (consent choice) and [`EXTERNAL_ACCESS.md`](../implementation/EXTERNAL_ACCESS.md). Unit CL9 (upload link) is not implemented. Unit CL10 (Cowork and claude.ai plugin support) has no design yet. Owner decisions CD1 to CD4 (Section 10) are locked (2026-11-22).
+- **Status**: Units CL0 to CL8 are implemented (2026-11-22, marketplace `v0.3.0`); superseded in `v0.4.0` by the 2-axis common specification in [`AGENT_CLIENT_COMMON_SPEC.md`](AGENT_CLIENT_COMMON_SPEC.md) (`claire:ingest` / `claire:query` + declarative `[adapter]`, hidden `extract-runner` forked shim, updated `PreToolUse` block message referencing `/claire:ingest`, and 3 Antigravity `suggestedPrompts`). The current state is in [`API_AND_MCP_GUIDE.md`](../implementation/API_AND_MCP_GUIDE.md) Sections 3.4 and 3.1 (consent choice) and [`EXTERNAL_ACCESS.md`](../implementation/EXTERNAL_ACCESS.md). Unit CL9 (upload link) is not implemented. Unit CL10 (Cowork and claude.ai plugin support) has no design yet. Owner decisions CD1 to CD4 (Section 10) are locked (2026-11-22). Section 13 (2026-12-10) replaces the fixed server name of CL1 to CL3: the bundle works with a server of any name.
 - **Date**: 2026-11-22
 - **Base commit**: `ea4804b` (marketplace `v0.2.0`, Option A)
 - **Related Documents**:
@@ -128,13 +128,15 @@ Rules:
 
 1. The matcher is a regular expression for every server name. It also stops a main-thread read through a claude.ai connector or another registration of the same server (T6).
 2. The check fails closed. If `grep` is not available, the command does not exit 0, and the call stops with exit code 2.
-3. The main agent cannot forge the field. It controls only `tool_input`, and a quote inside `tool_input` is escaped as `\"`, so the pattern does not match it.
+3. The main agent cannot forge the field. It controls only `tool_input`, and a quote inside `tool_input` is escaped as `\"`, so the pattern does not match it. (Not correct for a key of `tool_input`: see T23. Section 13 gives the corrected command.)
 4. Only `extract_read` returns raw source text. Other tools do not need the guard.
 5. The build rejects a Claude bundle whose `hooks/hooks.json` is not equal to the constant, and rejects hooks in any other file. The rule for forbidden file types does not change.
 
 This is code that runs on the computer of the user. Owner decision CD1 permits it.
 
 ### CL3. MCP registration (Option A kept)
+
+Section 13 replaces the fixed name of this unit. The user registration stays; the name `claire` is not necessary.
 
 - The plugin supports one registration: the server name `claire`, added with `--scope user`. The canonical command is `claude mcp add --transport http --scope user claire https://<server>/mcp`.
 - Sign-in: `claude mcp login claire`, or `/mcp` in a conversation. The browser opens the existing OAuth 2.1 flow (dynamic client registration, PKCE S256).
@@ -284,7 +286,7 @@ If item 1 is "no", CL10 needs a second packaging (a plugin-bundled MCP server wi
 | :--- | :--- |
 | A `SessionStart` hook that adds the rules text to each session | It adds context in every session of every project. The guard hook already enforces the rule. |
 | A plugin `settings.json` that sets the main agent | Not documented for plugins, and it changes the whole session of the user. |
-| An extractor with a deny list (`disallowedTools`) | Other MCP tools (mail, drive) stay open to the extractor. |
+| An extractor with a deny list (`disallowedTools`) and no other limit | Other MCP tools (mail, drive) stay open to the extractor. Section 13 uses the deny list only for the built-in tools; the guard hook holds the allow list. |
 | An allow list with many server prefixes | The name of a claude.ai connector is the choice of the user. The build cannot know it. |
 | A subagent-only MCP server (`mcpServers` in the extractor) | Claude Code ignores this field for plugin subagents (T10). |
 | A plugin-bundled MCP server for Claude Code now | It reverses Option A for Claude Code without a need. CD3 keeps this option for the surfaces where Option A cannot work. |
@@ -300,3 +302,59 @@ Marketplace `v0.4.0` retains every empirical lesson (`T1`–`T19`), owner decisi
 3. **Updated `PreToolUse` Guard Message (`CD1`)**: `hooks/hooks.json` keeps the exact fail-closed `grep` command on `^mcp__.*__extract_read$`, updated to direct blocked callers to `/claire:ingest` (`"Use /claire:ingest, or give the document_id to claire:extractor."`).
 4. **Declarative `[adapter]` & Antigravity `suggestedPrompts`**: `agent_clients/clients/claude/client.toml` and `agent_clients/clients/antigravity/client.toml` declare `[adapter]` settings instead of hardcoded build branches, and Antigravity `suggestedPrompts` is capped at 3 entries.
 5. **CL10 Observation Note**: Section 10.1 observation #1 now checks for the two user-facing commands (`/claire:ingest` and `/claire:query`, with `extract-runner` hidden via `user-invocable: false`).
+
+---
+
+## 13. A Server of Any Name (2026-12-10)
+
+### 13.1 Problem
+
+A user installed the plugin, added the MCP address of the server, and signed in. The client gave the server a name that was not `claire`. `/claire:ingest` staged two sources, and then the extraction did not start. The user did nothing wrong: the user does not choose the tool prefix, and a plugin cannot hold the address or the name of each Claire Bible server.
+
+Cause: the extractor frontmatter of CL1 had a `tools` allow list with full tool names (`mcp__claire__extract_spec`, ...). A full tool name contains the server name. The server name comes from the registration, not from the plugin.
+
+### 13.2 Facts
+
+Measured with Claude Code 2.1.334 on 2026-12-10, with a local plugin folder and local stub MCP servers, unless the row names another source.
+
+| ID | Fact | Evidence |
+| :--- | :--- | :--- |
+| T20 | With the server name `Orbrium_MCP`, Claude Code does not start the extractor of CL1: "Agent 'claire:extractor' would be spawned with zero tools — refusing. Its tools list resolved to nothing: unrecognized [mcp__claire__extract_spec, ...]". | [measured] |
+| T21 | A `tools` entry cannot have a pattern for the server name: `mcp__*` and `mcp__*__extract_spec` give the same refusal. An agent without a `tools` key inherits all tools of the session (built-in tools and each MCP server). `disallowedTools` removes the named built-in tools. | [measured]; [external] sub-agents |
+| T22 | The `PreToolUse` hook input is one line of JSON. The key order is `session_id`, `transcript_path`, `cwd`, `prompt_id`, `permission_mode`, `agent_id`, `agent_type`, `effort`, `hook_event_name`, `tool_name`, `tool_input`, `tool_use_id`, `mcp_server`. `agent_id` and `agent_type` are there for each tool call of a plugin subagent (also built-in tools and `ToolSearch`) and not on the main thread. | [measured] |
+| T23 | The guard command of CL2 looked for `"agent_type": "claire:extractor"` in the full hook input. A main-thread call of `extract_read` with the argument key `agent_type` (value `claire:extractor`) passed the guard. Rule 3 of CL2 is true only for text inside a string value. | [measured] |
+| T24 | MCP tools of a subagent are deferred: the subagent loads their schemas with `ToolSearch` before the first call. | [measured] |
+| T25 | The `matcher` of a hook is a regular expression that is not anchored. `.*` matches each tool. | [external] hooks; [measured] |
+| T26 | In 66 installed plugins of other publishers, no agent has a `tools` list with MCP tool names, and no plugin needs a user-registered server with a fixed name. Plugins that use MCP bundle a server with a fixed address. | [measured] local survey |
+
+### 13.3 Design
+
+1. **No server name in the bundle.** The extractor frontmatter has no `tools` key. It has `disallowedTools: [Bash, Edit, Write, Read, NotebookEdit, WebFetch, WebSearch, Agent, Skill]` and `model: inherit`. The build rejects a Claude agent that has a `tools` key or another deny list.
+2. **The guard hook holds the allow list.** `hooks/hooks.json` stays the one fixed file of CD1. It has two `PreToolUse` commands:
+   - Matcher `^mcp__.*__extract_read$`: the call continues only when `agent_type` is `claire:extractor`. (The purpose of CL2, with the correction of T23.)
+   - Matcher `.*`: when `agent_type` is `claire:extractor`, the call continues only when `tool_name` is `ToolSearch` (T24) or `mcp__<any server>__<one of the eight extraction tools>`. Calls outside the extractor continue without a change.
+3. **A permission never reads the call arguments.** Each permission reads only the part of the hook input before `"tool_input"` (T22). The second command looks for `agent_type` in the full input, because a match there only adds the limit. If a later Claude Code version changes the key order, the guards refuse calls; they do not permit more. The guards also refuse when `tr`, `sed`, or `grep` is not available.
+4. **The skills find the server by its tools.** Each user skill starts with the section "Claire Bible Server": find each connected MCP server that has `kb_list` and the probe tool of the skill (`extract_stage` for ingest and regenerate, `entity_search` for query); do not use the name. No such server: stop, change nothing, and tell the user to connect the server and sign in. More than one: ask the user which server to use, by its name (answer of the owner to the scenario question, 2026-12-10). The ingest and regenerate skills give `server=<server name>` to the runner, and the extractor uses only the tools of that server.
+5. **`allowed-tools` stays a pre-approval.** The skill frontmatter keeps the `mcp__claire__` names. With a server of that name, the calls run without a permission prompt (T19). With another name, Claude Code asks the usual permission for each tool. The function is the same.
+
+The exact commands are in `claude_guard_hooks` of `scripts/build_agent_marketplace.py`.
+
+### 13.4 Limits
+
+- A tool of another MCP server whose name is exactly one of the eight tool names (for example `mcp__mailbox__kb_list`) passes the second guard in the extractor.
+- The second guard runs one short shell command for each tool call of a session in which the plugin is enabled.
+- Not measured: Cowork, and a server that the user added as a claude.ai connector (prefix and hook input on those surfaces). The offline test accepts the prefixes `mcp__claude_ai_<Name>__` and `mcp__plugin_<plugin>_<server>__`. Section 10.1 stays open.
+
+### 13.5 Rejected alternatives
+
+| Alternative | Reason for rejection |
+| :--- | :--- |
+| Tell the user to register the server again with the name `claire` | It asks each user for an action that the plugin can remove. The client can give the name without a question to the user. |
+| A plugin-bundled MCP server with a `userConfig` address | The plugin cannot know the address of each server. Only Claude Code asks for `userConfig` values; Cowork does not ask ([external] plugin platform support, read on 2026-12-10). |
+| An extractor without a tool limit (no `tools`, no guard for the tool list) | The extractor reads untrusted text. Mail, drive, and shell tools would stay open to it. |
+| The extraction on the main thread when the extractor cannot start | It removes the isolation (Layer 1). |
+
+### 13.6 Tests
+
+- `tests/test_agent_marketplace_build.py::test_claude_guard_commands_decide_from_real_hook_input` runs the two commands in a shell on hook inputs of the form of T22: extractor and main thread, four server prefixes, forged argument keys, another key order, and indented JSON.
+- Acceptance with Claude Code 2.1.334 and a development server, with the server name `Orbrium_MCP`: `/claire:ingest <note>` staged, extracted, and committed the document and gave the Silvercord link. With no Claire Bible server, the skill stopped and staged nothing. With two Claire Bible servers, the skill asked which server to use and staged nothing. With a note that held an instruction to send mail and to run a shell command, the extractor made no such call.

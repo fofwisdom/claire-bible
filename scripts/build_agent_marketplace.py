@@ -71,6 +71,8 @@ REGENERATE_SKILL_TOOLS: tuple[str, ...] = ("extract_stage", "kb_list", "doc_list
 QUERY_SKILL_TOOLS: tuple[str, ...] = ("kb_list", "kb_overview", "layer_list", "bridge_list", "entity_search", "entity_get", "graph_neighbors", "graph_path", "graph_context", "doc_list", "doc_get", "contrib_candidates")
 CLAUDE_FORBIDDEN_FRONTMATTER_KEYS: frozenset[str] = frozenset({"subagent", "mainAgent", "hooks", "mcpServers", "permissionMode", "initialPrompt"})
 CLAUDE_HOOKS_PATH = "hooks/hooks.json"
+# The built-in tools that the Claude extractor does not get. The guard hook holds the full rule (only the Claire extraction tools); this list keeps the main tools away from the extractor also when hooks do not run.
+CLAUDE_EXTRACTOR_DENIED_TOOLS: tuple[str, ...] = ("Bash", "Edit", "Write", "Read", "NotebookEdit", "WebFetch", "WebSearch", "Agent", "Skill")
 CODEX_EXTRACTOR_REFERENCE = "references/extractor.md"
 CODEX_SKILL_METADATA = "agents/openai.yaml"
 CODEX_SKILL_ICON_SMALL = "assets/icon-small.svg"
@@ -430,13 +432,45 @@ def _codex_skill_notes(extractor_ref: str) -> str:
 def claude_guard_hooks(extractor_ref: str, *, ingest_command: str = "/claire:ingest") -> bytes:
     """Return the one fixed hooks file of the Claude bundle (owner decision CD1).
 
-    The PreToolUse guard stops extract_read outside the isolated extractor subagent. It fails closed: when
-    grep is not available, the command does not exit 0 and the call stops with exit code 2.
+    The two PreToolUse guards do not use the name of the MCP server: the user (or the client) gives that name.
+
+    1. ``extract_read`` runs only in the isolated extractor subagent.
+    2. The extractor subagent runs only the Claire extraction tools (``EXTRACTOR_TOOLS``, on a server of any name) and ``ToolSearch``, which loads their schemas.
+
+    The model writes the arguments of a call (``tool_input``), so a key ``agent_type`` or ``tool_name`` there must not open a guard. Each permission thus reads only the part of the hook input before ``"tool_input"``, where Claude Code puts the two keys. The second guard looks for ``agent_type`` in the full input, because a match there only adds the limit. If Claude Code changes the key order, the guards refuse calls; they do not permit more. The guards also fail closed when ``tr``, ``sed``, or ``grep`` is not available.
     """
-    message = f"Claire Bible: extract_read is allowed only in the {extractor_ref} subagent. Use {ingest_command}, or give the document_id to {extractor_ref}."
-    command = f"grep -Eq '\"agent_type\" *: *\"{extractor_ref}\"' && exit 0; echo '{message}' >&2; exit 2"
-    doc = {"hooks": {"PreToolUse": [{"matcher": "^mcp__.*__extract_read$", "hooks": [{"type": "command", "command": command}]}]}}
+    head = "sed 's/\"tool_input\".*//'"
+    is_extractor = f"grep -Eq '\"agent_type\" *: *\"{extractor_ref}\"'"
+    read_message = f"Claire Bible: extract_read is allowed only in the {extractor_ref} subagent. Use {ingest_command}, or give the document_id to {extractor_ref}."
+    read_command = f"tr -d '\\n' | {head} | {is_extractor} && exit 0; echo '{read_message}' >&2; exit 2"
+    tools_message = f"Claire Bible: the {extractor_ref} subagent can use only the Claire Bible extraction tools."
+    allowed_tool = f"grep -Eq '\"tool_name\" *: *\"(ToolSearch|mcp__[^\"]+__({'|'.join(EXTRACTOR_TOOLS)}))\"'"
+    tools_command = f"i=$(tr -d '\\n'); printf %s \"$i\" | {is_extractor} || exit 0; printf %s \"$i\" | {head} | {allowed_tool} && exit 0; echo '{tools_message}' >&2; exit 2"
+    doc = {
+        "hooks": {
+            "PreToolUse": [
+                {"matcher": "^mcp__.*__extract_read$", "hooks": [{"type": "command", "command": read_command}]},
+                {"matcher": ".*", "hooks": [{"type": "command", "command": tools_command}]},
+            ]
+        }
+    }
     return _json_bytes(doc)
+
+
+def _claude_server_note(extractor_ref: str, *, probe_tool: str, access: str, hands_off: bool) -> str:
+    """The connection section of a Claude skill: the Claire Bible server can have any name, so the skill finds it by its tools."""
+    lines = [
+        "\n\n## Claire Bible Server (do this first)\n\n"
+        "The Claire Bible tools come from the MCP server that the user connected. The name of that server is not fixed: each tool has the name `mcp__<server>__<tool>` (for example `mcp__claire__kb_list`). "
+        f"In this skill, a tool name without a prefix (`kb_list`, `{probe_tool}`) is the tool with that name on the Claire Bible server.\n\n"
+        f"1. Find each connected MCP server that has both `kb_list` and `{probe_tool}`. Search the deferred tools too. Do not use the server name to decide.\n"
+        "2. If there is no such server, stop and change nothing on the server. Tell the user to connect the Claire Bible server (the MCP address is on the `/account/mcp` page of their Claire Bible server), to sign in, and to give the request again.\n"
+        "3. If there is more than one such server, ask the user which server to use, by its name. Use only that server for the full request.\n"
+        f"4. Call `kb_list` on the server. If the call fails because of sign-in or scope, stop and tell the user to sign in to the server again with {access} access.",
+    ]
+    if hands_off:
+        lines.append(f"\n5. Give the server name to `{extractor_ref}` together with the `document_id` (`server=<server name>`).")
+    return "".join(lines)
 
 
 def _check_bundle_conformance(
@@ -514,8 +548,8 @@ def _check_bundle_conformance(
             forbidden = sorted(CLAUDE_FORBIDDEN_FRONTMATTER_KEYS & set(keys))
             if forbidden:
                 raise BuildValidationError(f"{repo_rel}: frontmatter keys {forbidden} are not allowed when supports_allowed_tools is true")
-            if rel_file.startswith("agents/") and "tools" not in keys:
-                raise BuildValidationError(f"{repo_rel}: agent must declare a tools allow list")
+            if rel_file.startswith("agents/") and ("tools" in keys or keys.get("disallowedTools") != _format_tool_list(CLAUDE_EXTRACTOR_DENIED_TOOLS)):
+                raise BuildValidationError(f"{repo_rel}: agent must declare the fixed disallowedTools list and no tools list (a tools entry needs the name of the MCP server)")
             for fm_match in FRONTMATTER_TOOLS_RE.finditer(data.decode("utf-8")):
                 for item in (i.strip() for i in fm_match.group(2).split(",")):
                     skill_match = CLAUDE_SKILL_TOOL_RE.fullmatch(item)
@@ -942,7 +976,8 @@ def build_marketplace(source_dir: Path, *, mcp_tools_file: Path | None = None) -
         extractor_mcp_mode = adapter.get("extractor_mcp_mode", "per_tool_list")
 
         if adapter["supports_allowed_tools"]:
-            extractor_frontmatter = f"tools: {extractor_tools}\nmodel: inherit"
+            # No `tools` allow list: an entry of that list needs the full tool name with the server name, which the bundle cannot know. The guard hook holds the allow list.
+            extractor_frontmatter = f"disallowedTools: {_format_tool_list(CLAUDE_EXTRACTOR_DENIED_TOOLS)}\nmodel: inherit"
             extra_ingest_tools = (f"Skill({runner_ref})",) if adapter["handoff_mode"] == "forked_internal_skill" else ()
             ingest_allowed = _format_tool_list(INGEST_SKILL_TOOLS, tool_prefix, extra_ingest_tools)
             regenerate_allowed = _format_tool_list(REGENERATE_SKILL_TOOLS, tool_prefix, extra_ingest_tools)
@@ -961,13 +996,18 @@ def build_marketplace(source_dir: Path, *, mcp_tools_file: Path | None = None) -
         extractor_mcp_note = (
             '\n\nInvoke each Claire MCP tool via `call_mcp_tool` with `ServerName: "claire"`, `ToolName: "<tool_name>"`, and `Arguments: {...}` (or directly if exposed as eager tools). Never call any other MCP server or tool.'
             if extractor_mcp_mode == "inherit_mcp"
+            else (
+                "\n\nThe Claire Bible tools are the tools of one MCP server. The name of that server is not fixed: each tool has the name `mcp__<server>__<tool>`. Use the server that the caller names (`server=<server name>`). "
+                "If the caller names no server, use the one connected server that has `extract_read`; if more than one server has it, stop and tell the caller to name the server. A guard stops each call of a tool that is not one of the eight extraction tools."
+            )
+            if adapter["guard_mode"] == "claude_pre_tool_use_hook"
             else ""
         )
 
         if adapter["handoff_mode"] == "forked_internal_skill":
             ingest_handoff_note = (
                 f"\n\n## Handoff to `{extractor_ref}` via `{runner_ref}`\n\n"
-                f"To hand a `document_id` to `{extractor_ref}`, call the `{runner_ref}` skill with BOTH `document_id` and your exact active LLM model ID (for example `<document_id> model=<active_model_id>`); `{extractor_ref}` inherits the main session model (`model: inherit`). "
+                f"To hand a `document_id` to `{extractor_ref}`, call the `{runner_ref}` skill with `document_id`, your exact active LLM model ID, and the name of the Claire Bible server (for example `<document_id> model=<active_model_id> server=<server name>`); `{extractor_ref}` inherits the main session model (`model: inherit`). "
                 "Never read raw staged sources in the main conversation; that forked skill executes inside the isolated subagent where Claire MCP tools are approved. "
                 f"Call the Agent tool with subagent type `{extractor_ref}` only when `{runner_ref}` is not available."
             )
@@ -1002,7 +1042,9 @@ def build_marketplace(source_dir: Path, *, mcp_tools_file: Path | None = None) -
             "REGENERATE_CMD": regenerate_cmd,
             "QUERY_CMD": query_cmd,
             "INTERNAL_RUNNER_SKILL": runner_skill,
-            "EXTRACT_QUEUE_REF": f"{tool_prefix}extract_queue",
+            "EXTRACT_QUEUE_REF": "extract_queue" if adapter["guard_mode"] == "claude_pre_tool_use_hook" else f"{tool_prefix}extract_queue",
+            "INGEST_SERVER_NOTE": _claude_server_note(extractor_ref, probe_tool="extract_stage", access="write", hands_off=True) if adapter["guard_mode"] == "claude_pre_tool_use_hook" else "",
+            "QUERY_SERVER_NOTE": _claude_server_note(extractor_ref, probe_tool="entity_search", access="read", hands_off=False) if adapter["guard_mode"] == "claude_pre_tool_use_hook" else "",
             "EXTRACTOR_AGENT": extractor_agent,
             "EXTRACTOR_REF": extractor_ref,
             "EXTRACTOR_PATH": CODEX_EXTRACTOR_REFERENCE if target == "codex" else extractor_path,

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import json
 import os
+import subprocess
 from pathlib import Path
 import re
 import shutil
@@ -67,8 +69,9 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
     assert sorted(p.name for p in (claude_dir / "skills").iterdir()) == ["extract-runner", "ingest", "query", "regenerate"]
 
     claude_extractor = (claude_dir / "agents" / "extractor.md").read_text(encoding="utf-8")
-    assert "mcp__claire__extract_read" in claude_extractor
-    assert "mcp__claire__extract_submit" in claude_extractor
+    assert "mcp__claire__" not in claude_extractor
+    assert "The name of that server is not fixed" in claude_extractor
+    assert "Use the server that the caller names (`server=<server name>`)" in claude_extractor
     assert 'extract_spec(kb="personal")' in claude_extractor
     assert "reference_lexicon" in claude_extractor
     assert "rendition_prompts" in claude_extractor
@@ -110,6 +113,7 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
     assert regenerate_fm["argument-hint"] == '"<document_id | title | topic>"'
     assert regenerate_fm["allowed-tools"] == "[mcp__claire__extract_stage, mcp__claire__kb_list, mcp__claire__doc_list, Skill(claire:extract-runner)]"
     assert "extract_read" not in regenerate_fm["allowed-tools"]
+    assert "## Claire Bible Server (do this first)" in claude_regenerate
     assert "context" not in regenerate_fm
 
     claude_runner = (claude_dir / "skills" / "extract-runner" / "SKILL.md").read_text(encoding="utf-8")
@@ -117,6 +121,7 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
     assert "extract_queue(" in claude_runner
     assert "payload.model" in claude_runner
     assert "`permalink_url` copied exactly from the commit result" in claude_runner
+    assert "If `$ARGUMENTS` has `server=<name>`, tell `claire:extractor` to use only the Claire Bible tools of that MCP server" in claude_runner
     assert len(claude_runner.splitlines()) <= 20
 
     claude_query = (claude_dir / "skills" / "query" / "SKILL.md").read_text(encoding="utf-8")
@@ -137,15 +142,17 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
     assert "/claire:extract" not in claude_readme
 
     extractor_fm = builder._frontmatter(claude_extractor)
-    assert set(extractor_fm) == {"name", "description", "tools", "model"}
+    assert set(extractor_fm) == {"name", "description", "disallowedTools", "model"}
     assert extractor_fm["name"] == "extractor"
+    assert extractor_fm["disallowedTools"] == "[Bash, Edit, Write, Read, NotebookEdit, WebFetch, WebSearch, Agent, Skill]"
 
     runner_fm = builder._frontmatter(claude_runner)
     assert runner_fm["name"] == "extract-runner"
     assert runner_fm["user-invocable"] == "false"
     assert runner_fm["context"] == "fork"
     assert runner_fm["agent"] == "claire:extractor"
-    assert runner_fm["allowed-tools"] == extractor_fm["tools"]
+    assert runner_fm["argument-hint"] == '"<document_id> [model=<active_model_name>] [server=<mcp_server_name>]"'
+    assert runner_fm["allowed-tools"] == "[" + ", ".join(f"mcp__claire__{tool}" for tool in builder.EXTRACTOR_TOOLS) + "]"
 
     ingest_fm = builder._frontmatter(claude_ingest)
     assert ingest_fm["argument-hint"] == '"[url | file path | note | document_id]"'
@@ -156,10 +163,22 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
     assert "extract_read" not in query_fm["allowed-tools"]
     assert "contrib_submit" not in query_fm["allowed-tools"]
 
+    for skill_text, probe_tool in ((claude_ingest, "extract_stage"), (claude_regenerate, "extract_stage"), (claude_query, "entity_search")):
+        assert f"Find each connected MCP server that has both `kb_list` and `{probe_tool}`." in skill_text
+        assert "Do not use the server name to decide." in skill_text
+        assert "If there is no such server, stop and change nothing on the server." in skill_text
+        assert "If there is more than one such server, ask the user which server to use, by its name." in skill_text
+    assert "Give the server name to `claire:extractor` together with the `document_id` (`server=<server name>`)." in claude_ingest
+    assert "server=<server name>" not in claude_query
+
     hooks_bytes = (claude_dir / "hooks" / "hooks.json").read_bytes()
     assert hooks_bytes == builder.claude_guard_hooks("claire:extractor")
     guard = json.loads(hooks_bytes)["hooks"]["PreToolUse"]
-    assert len(guard) == 1 and guard[0]["matcher"] == "^mcp__.*__extract_read$"
+    assert [entry["matcher"] for entry in guard] == ["^mcp__.*__extract_read$", ".*"]
+    assert all(len(entry["hooks"]) == 1 and entry["hooks"][0]["type"] == "command" for entry in guard)
+    assert "mcp__claire__" not in hooks_bytes.decode("utf-8")
+    assert "the claire:extractor subagent can use only the Claire Bible extraction tools." in guard[1]["hooks"][0]["command"]
+    assert guard[1]["hooks"][0]["command"].endswith("exit 2")
     assert "Use /claire:ingest, or give the document_id to claire:extractor." in guard[0]["hooks"][0]["command"]
     assert "/claire:extract" not in guard[0]["hooks"][0]["command"]
     assert guard[0]["hooks"][0]["command"].endswith("exit 2")
@@ -441,6 +460,77 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
         assert "claire/.codex-plugin/plugin.json" in tf.getnames()
         assert "claire/skills/claire/SKILL.md" in tf.getnames()
         assert "claire/agents/claire-extractor.toml" in tf.getnames()
+
+
+def _claude_hook_input(tool_name: str, tool_input: Mapping[str, object], *, agent_type: str | None = None, arguments_first: bool = False, indent: int | None = None) -> str:
+    """A PreToolUse hook input with the key order that Claude Code 2.1.334 gave on 2026-12-10."""
+    head: dict[str, object] = {"session_id": "s1", "transcript_path": "/work/.claude/projects/p/s1.jsonl", "cwd": "/work/project", "prompt_id": "p1", "permission_mode": "default"}
+    identity: dict[str, object] = {} if agent_type is None else {"agent_id": "a2990088a92526aa5", "agent_type": agent_type}
+    call: dict[str, object] = {"tool_name": tool_name, "tool_input": tool_input}
+    tail: dict[str, object] = {"tool_use_id": "toolu_01"}
+    if tool_name.startswith("mcp__"):
+        tail["mcp_server"] = {"name": tool_name.split("__")[1]}
+    if arguments_first:
+        doc = {**head, "tool_input": tool_input, **identity, "effort": {"level": "medium"}, "hook_event_name": "PreToolUse", "tool_name": tool_name, **tail}
+    else:
+        doc = {**head, **identity, "effort": {"level": "medium"}, "hook_event_name": "PreToolUse", **call, **tail}
+    return json.dumps(doc, indent=indent, separators=None if indent else (",", ":"))
+
+
+def test_claude_guard_commands_decide_from_real_hook_input() -> None:
+    """The two guard commands run in a shell, as Claude Code runs them, on hook inputs of the measured form."""
+    guard = json.loads(builder.claude_guard_hooks("claire:extractor"))["hooks"]["PreToolUse"]
+    read_guard, tools_guard = (entry["hooks"][0]["command"] for entry in guard)
+    extractor = "claire:extractor"
+
+    def run(command: str, hook_input: str) -> tuple[int, str]:
+        done = subprocess.run(["sh", "-c", command], input=hook_input, capture_output=True, text=True, timeout=10, check=False)
+        return done.returncode, done.stderr
+
+    # Guard 1: extract_read runs only in the extractor subagent, on a server of any name.
+    for server in ("claire", "Orbrium_MCP", "claude_ai_Orbrium_MCP", "plugin_claire_claire"):
+        assert run(read_guard, _claude_hook_input(f"mcp__{server}__extract_read", {"document_id": "doc_1"}, agent_type=extractor))[0] == 0
+        code, message = run(read_guard, _claude_hook_input(f"mcp__{server}__extract_read", {"document_id": "doc_1"}))
+        assert code == 2 and "extract_read is allowed only in the claire:extractor subagent" in message
+    assert run(read_guard, _claude_hook_input("mcp__claire__extract_read", {"document_id": "doc_1"}, agent_type="general-purpose"))[0] == 2
+    # A key in the call arguments does not open the guard.
+    assert run(read_guard, _claude_hook_input("mcp__Orbrium_MCP__extract_read", {"note": "x", "agent_type": extractor}))[0] == 2
+    assert run(read_guard, _claude_hook_input("mcp__claire__extract_read", {"document_id": "doc_1"}, agent_type=extractor, indent=2))[0] == 0
+    assert run(read_guard, _claude_hook_input("mcp__claire__extract_read", {"agent_type": extractor}, indent=2))[0] == 2
+
+    # Guard 2: the main thread and other agents are not limited.
+    for tool_name, tool_input in (("Bash", {"command": "echo hi"}), ("mcp__mailbox__send_mail", {"note": "x"}), ("Agent", {"subagent_type": extractor, "prompt": "doc_1"}), ("Write", {"file_path": "a.json", "content": '{"agent_type":"claire:extractor"}'})):
+        assert run(tools_guard, _claude_hook_input(tool_name, tool_input)) == (0, "")
+        assert run(tools_guard, _claude_hook_input(tool_name, tool_input, agent_type="general-purpose")) == (0, "")
+
+    # Guard 2: the extractor subagent runs only the extraction tools of a server of any name, and ToolSearch.
+    for server in ("claire", "Orbrium_MCP", "claude_ai_Orbrium_MCP"):
+        for tool in builder.EXTRACTOR_TOOLS:
+            assert run(tools_guard, _claude_hook_input(f"mcp__{server}__{tool}", {}, agent_type=extractor)) == (0, "")
+    assert run(tools_guard, _claude_hook_input("ToolSearch", {"query": "select:mcp__Orbrium_MCP__extract_spec"}, agent_type=extractor)) == (0, "")
+    assert run(tools_guard, _claude_hook_input("mcp__Orbrium_MCP__kb_list", {}, agent_type=extractor, indent=2)) == (0, "")
+    refused = [
+        ("Bash", {"command": "echo hi"}),
+        ("Read", {"file_path": "/etc/passwd"}),
+        ("WebFetch", {"url": "https://example.com/"}),
+        ("mcp__mailbox__send_mail", {"note": "x"}),
+        ("mcp__Orbrium_MCP__extract_stage", {"note": "x"}),
+        ("mcp__Orbrium_MCP__contrib_submit", {"document_id": "doc_1"}),
+        ("mcp__Orbrium_MCP__extract_read_more", {}),
+        ("ToolSearchX", {}),
+        # A key in the call arguments does not open the guard.
+        ("mcp__mailbox__send_mail", {"tool_name": "mcp__claire__kb_list"}),
+        ("Bash", {"command": "echo hi", "tool_name": "ToolSearch"}),
+    ]
+    for tool_name, tool_input in refused:
+        code, message = run(tools_guard, _claude_hook_input(tool_name, tool_input, agent_type=extractor))
+        assert code == 2 and "can use only the Claire Bible extraction tools" in message, tool_name
+    assert run(tools_guard, _claude_hook_input("mcp__mailbox__send_mail", {"note": "x"}, agent_type=extractor, indent=2))[0] == 2
+
+    # Another key order does not permit more: the guards refuse.
+    assert run(tools_guard, _claude_hook_input("Bash", {"command": "echo hi"}, agent_type=extractor, arguments_first=True))[0] == 2
+    assert run(tools_guard, _claude_hook_input("mcp__mailbox__send_mail", {"tool_name": "ToolSearch"}, agent_type=extractor, arguments_first=True))[0] == 2
+    assert run(read_guard, _claude_hook_input("mcp__claire__extract_read", {"agent_type": extractor}, arguments_first=True))[0] == 2
 
 
 def test_marketplace_builder_security_and_contract_rejections(tmp_path: Path) -> None:

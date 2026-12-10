@@ -91,7 +91,7 @@ Examples (URL ingest, file ingest, pending queue drain, regenerate from stored t
 
 ### Safety Controls
 
-- Only the **isolated extraction agent** (`claire:extractor`) reads a staged source. It has only Claire Bible MCP tools and cannot use files, a shell, or a browser.
+- Only the **isolated extraction agent** (`claire:extractor`) reads a staged source. It can use only the Claire Bible extraction tools and cannot use files, a shell, or a browser. The guard hook (`hooks/hooks.json`) stops each other tool call of this agent.
 - `/claire:ingest` and `/claire:regenerate` invoke the hidden forked subagent runner automatically, so users only learn `/claire:ingest`, `/claire:regenerate`, and `/claire:query`.
 - If Claude on the main thread tries to read a raw staged source directly, the `PreToolUse` guard hook (`hooks/hooks.json`) stops the call and directs you to `/claire:ingest`:
   `"Claire Bible: extract_read is allowed only in the claire:extractor subagent. Use /claire:ingest, or give the document_id to claire:extractor."`
@@ -111,7 +111,8 @@ Examples (URL ingest, file ingest, pending queue drain, regenerate from stored t
 
 | Symptom | Solution |
 | :--- | :--- |
-| `/claire:query` or another command answers that it *cannot find the tools* | Do Step 2 again. The server must be registered with the name **`claire`**. A server that you add as a Claude **connector** has a different name, and the plugin cannot use it. |
+| `/claire:query` or another command answers that *the Claire Bible server is not connected* | Do Step 2 again and sign in. The server name does not have to be `claire`. The plugin finds the Claire Bible server by its tools, not by its name. |
+| A command asks *which server to use* | More than one Claire Bible server is connected. Answer with the name of the server. The request then uses only that server. |
 | It works in one folder but not in a different folder | The server is registered for that folder only. Run the Step 2 prompt (it has `--scope user`) again. |
 | Claude answers that the *claude command is not found* | Ask Claude *"Tell me how to install the Claude Code command-line tool"*, install it, and do Step 2 again. |
 | Step 1 of the prompt (`claude plugin install ... --marketplace`) answers *unknown option* | The Claude Code version is older than 2.1.292. Update the Claude app or Claude Code and do Step 2 again. If you installed the plugin with the mouse in Step 1, this step is not necessary. |
