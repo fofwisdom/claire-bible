@@ -346,7 +346,7 @@ def _reading_settings_html(values: dict[str, Any]) -> str:
 
 
 def admin_federation_body(ctx: AccountsContext) -> str:
-    """Return the body of ``/admin/federation``: the four tabs "Switches and state", "Known servers", "Inbox journal", and "Reports" (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 11, FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md unit FNU2b).
+    """Return the body of ``/admin/federation``: the five tabs "Switches and state", "Known servers", "Inbox journal", "Reports", and "Private networks" (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 11, FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md unit FNU2b, PRIVATE_NETWORK_FEDERATION_DESIGN.md Section 9.1).
 
     The body has the state cards and the hosts of the tabs that ``console_admin.js`` fills. Federation has no switch (FEDERATION_GO_LIVE_DESIGN.md decision GD4). The body does not do the readiness checks: ``console_admin.js`` gets them from ``GET /api/admin/federation``, because check GF7 sends a network request.
     """
@@ -427,6 +427,7 @@ def admin_federation_body(ctx: AccountsContext) -> str:
             {"id": "known", "label": t("console.admin.federation.tab_known"), "icon": "server", "html": console_host("admin-federation-known-host")},
             {"id": "journal", "label": t("console.admin.federation.tab_journal"), "icon": "list", "html": console_host("admin-federation-journal-host")},
             {"id": "reports", "label": t("console.admin.federation.tab_reports"), "icon": "flag", "html": console_host("admin-federation-reports-host")},
+            {"id": "private", "label": t("console.admin.federation.tab_private"), "icon": "lock", "html": console_host("admin-federation-private-host")},
         ],
         id="admin-federation-tabs",
         aria_label="Federation",

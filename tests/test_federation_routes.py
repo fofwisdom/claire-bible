@@ -58,6 +58,8 @@ E7A_FIXTURES = ["opinion_tasks", "opinion_objects"]
 E10A_FIXTURES = ["fill_tasks", "fill_objects"]
 # Contract 1.29 (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 14.3): the reports of the sidecar about other servers. ``test_server_reports_agree_with_fixtures`` stores the state before the calls.
 FS_FIXTURES = ["server_contacts", "delivery_results", "delivery_gone"]
+# Contract 1.39 (PRIVATE_NETWORK_FEDERATION_DESIGN.md Section 5.2): sidecar blocked-subdomain reports.
+PRIVATE_FIXTURES = ["private_blocked"]
 OBJECT_ID = 816412345678901234
 SECOND_OBJECT_ID = 816412345678901235
 GONE_OBJECT_ID = 816412345678901239
@@ -255,7 +257,7 @@ def _store_fixture_keys(internal: _Internal, account_id: int, name: str) -> None
 
 @pytest.mark.parametrize("name", ["config", "actor_by_username", "actor_by_username_not_found", "actor", "actor_not_found", "actor_keys_not_found", "portable", "heartbeat_version_mismatch", *FP2_FIXTURES, *FP3_FIXTURES, *FP4_FIXTURES])
 def test_endpoint_agrees_with_fixture(internal, name):
-    assert federation_routes.CONTRACT_VERSION == "1.38"
+    assert federation_routes.CONTRACT_VERSION == "1.39"
     if name in ("actor", "actor_by_username", "object", "portable"):
         _store_fixture_keys(internal, internal.alice, "actor_keys")
         internal.get(f"/actors/{ALICE_PUBLIC_ID}")
@@ -332,14 +334,14 @@ def test_actor_featured_and_tags_agree_with_fixtures(internal):
 
 
 def test_fixture_files_all_have_a_test(internal):
-    covered = {"config", "heartbeat", "heartbeat_version_mismatch", "actor_by_username", "actor_by_username_not_found", "actor", "actor_not_found", "actor_featured", "actor_featured_tags", "actor_keys", "actor_keys_not_found", "server_actor_keys", "portable", *FP2_FIXTURES, *FP3_FIXTURES, *FP4_FIXTURES, *FP46_FIXTURES, *FP49_FIXTURES, *FP49Q_FIXTURES, *E6_FIXTURES, *E4B_FIXTURES, *E5A_FIXTURES, *E9A_FIXTURES, *E7A_FIXTURES, *E10A_FIXTURES, *FS_FIXTURES}
+    covered = {"config", "heartbeat", "heartbeat_version_mismatch", "actor_by_username", "actor_by_username_not_found", "actor", "actor_not_found", "actor_featured", "actor_featured_tags", "actor_keys", "actor_keys_not_found", "server_actor_keys", "portable", *FP2_FIXTURES, *FP3_FIXTURES, *FP4_FIXTURES, *FP46_FIXTURES, *FP49_FIXTURES, *FP49Q_FIXTURES, *E6_FIXTURES, *E4B_FIXTURES, *E5A_FIXTURES, *E9A_FIXTURES, *E7A_FIXTURES, *E10A_FIXTURES, *FS_FIXTURES, *PRIVATE_FIXTURES}
     assert {p.stem for p in FIXTURES.glob("*.json")} == covered
     for path in FIXTURES.glob("*.json"):
         assert set(json.loads(path.read_text())) == {"request", "status", "response"}
 
 
 def test_response_models_are_sealed():
-    models = {"config": federation_routes.ConfigResponse, "actor": federation_routes.ActorRecord, "actor_featured": federation_routes.ActorFeaturedResponse, "actor_featured_tags": federation_routes.ActorFeaturedTagsResponse, "heartbeat": federation_routes.HeartbeatResponse, "actor_keys": federation_routes.ActorKeysResponse, "portable": federation_routes.PortableResolveResponse, "followers": federation_routes.FollowersResponse, "server_rules": federation_routes.ServerRulesResponse, "server_contacts": federation_routes.ServerContactsResponse, "delivery_results": federation_routes.DeliveryResultsResponse, "delivery_gone": federation_routes.DeliveryGoneResponse, "inbox_event_follow": federation_routes.InboxEventResponse, "outbox_tasks": federation_routes.OutboxTasksResponse, "outbox_task_ack": federation_routes.OutboxAckResponse, "object": federation_routes.ObjectRecord, "actor_outbox": federation_routes.ActorOutboxResponse, "timeline_event_create": federation_routes.TimelineEventResponse, "timeline_interest": federation_routes.TimelineInterestResponse}
+    models = {"config": federation_routes.ConfigResponse, "actor": federation_routes.ActorRecord, "actor_featured": federation_routes.ActorFeaturedResponse, "actor_featured_tags": federation_routes.ActorFeaturedTagsResponse, "heartbeat": federation_routes.HeartbeatResponse, "actor_keys": federation_routes.ActorKeysResponse, "portable": federation_routes.PortableResolveResponse, "followers": federation_routes.FollowersResponse, "server_rules": federation_routes.ServerRulesResponse, "private_blocked": federation_routes.PrivateBlockedResponse, "server_contacts": federation_routes.ServerContactsResponse, "delivery_results": federation_routes.DeliveryResultsResponse, "delivery_gone": federation_routes.DeliveryGoneResponse, "inbox_event_follow": federation_routes.InboxEventResponse, "outbox_tasks": federation_routes.OutboxTasksResponse, "outbox_task_ack": federation_routes.OutboxAckResponse, "object": federation_routes.ObjectRecord, "actor_outbox": federation_routes.ActorOutboxResponse, "timeline_event_create": federation_routes.TimelineEventResponse, "timeline_interest": federation_routes.TimelineInterestResponse}
     for name, model in models.items():
         body = fixture(name)["response"]
         model.model_validate(body)
@@ -715,10 +717,21 @@ def test_server_rules_have_the_entity_tag_of_config_and_the_old_route_is_gone(in
         assert tag != previous
         previous = tag
     rules = internal.get("/server-rules").json()
-    assert rules == {"suspended": ["blocked.example", "worse.example"], "unavailable": ["dead.example"], "reject_media": [], "purged": [{"host": "purged-too.example", "at": float(NOW)}, {"host": "purged.example", "at": 1800000300.0}]}
+    assert rules == {"suspended": ["blocked.example", "worse.example"], "unavailable": ["dead.example"], "reject_media": [], "purged": [{"host": "purged-too.example", "at": float(NOW)}, {"host": "purged.example", "at": 1800000300.0}], "private_allowlist": []}
     # A rule that only rejects reports changes no list: the entity tag stays.
     _db(internal, lambda conn: federation_store.set_moderation_rule(conn, "noreports.example", severity="none", reject_media=False, reject_reports=True, obfuscate=True, note="x", public_comment="", by=1, now=float(NOW)))
     assert internal.get("/config").json()["server_rules_etag"] == previous
+
+
+def test_private_blocked_agrees_with_fixture(internal):
+    """Contract 1.39 (PRIVATE_NETWORK_FEDERATION_DESIGN.md Section 5.2): sidecar reports blocked subdomains matching an include_subdomains=false parent."""
+    from claire.federation import private_network
+
+    _db(internal, lambda conn: private_network.add_private_allowlist_entries(conn, [("ap.internal.example", False, "")], by=1, now=float(NOW)))
+    internal.assert_fixture("private_blocked")
+    events = private_network.read_private_blocked(internal.settings.data_dir, now=float(NOW))
+    assert len(events) == 1
+    assert (events[0]["host"], events[0]["parent_host"], events[0]["source"], events[0]["context"], events[0]["count"]) == ("media.ap.internal.example", "ap.internal.example", "sidecar", "fetch", 3)
 
 
 def test_server_reports_agree_with_fixtures(internal):

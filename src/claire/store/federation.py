@@ -472,18 +472,22 @@ def recent_server_purges(conn: sqlite3.Connection, *, now: float) -> list[tuple[
 
 
 def server_rules(conn: sqlite3.Connection) -> dict[str, list]:
-    """Return the answer of the internal route ``GET /server-rules`` (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 14.3). Each list is in the order of the domain.
+    """Return the answer of the internal route ``GET /server-rules`` (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 14.3, PRIVATE_NETWORK_FEDERATION_DESIGN.md Section 5.1). Each list is in the order of the domain.
 
     - ``suspended``: the domains of the rules with ``suspend``. ``reject_media``: the domains of the other rules with the option "reject media files". The reader applies a domain of these two lists to its subdomains too.
     - ``unavailable``: the hosts of the known servers that get no delivery (exact hosts).
     - ``purged``: the records of ``federation_server_purges`` as ``{"host", "at"}`` (exact hosts). The function has no clock: the list has each record that ``record_server_purge`` did not delete.
+    - ``private_allowlist``: admin-configured private network FQDN entries as ``{"host", "include_subdomains"}`` sorted by host ascending.
     """
+    from ..federation import private_network
+
     rules = list_moderation_rules(conn)
     return {
         "suspended": [rule.domain for rule in rules if rule.severity == "suspend"],
         "unavailable": [str(row[0]) for row in conn.execute(f"SELECT domain FROM {_KNOWN_SERVERS_TABLE} WHERE delivery_unavailable_at IS NOT NULL ORDER BY domain").fetchall()],
         "reject_media": [rule.domain for rule in rules if rule.reject_media and rule.severity != "suspend"],
         "purged": [{"host": str(domain), "at": float(at)} for domain, at in conn.execute(f"SELECT domain, purged_at FROM {_PURGES_TABLE} ORDER BY domain").fetchall()],
+        "private_allowlist": private_network.server_rules_private_allowlist(conn),
     }
 
 

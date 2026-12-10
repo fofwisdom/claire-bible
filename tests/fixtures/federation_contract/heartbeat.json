@@ -175,6 +175,6 @@
   },
   "status": 200,
   "response": {
-    "contract_version": "1.38"
+    "contract_version": "1.39"
   }
 }

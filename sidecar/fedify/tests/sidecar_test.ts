@@ -313,8 +313,8 @@ Deno.test("a method that is not GET or HEAD gets 405 on each federation path tha
   assert.equal(head.status, 200);
 });
 
-Deno.test("the source permits private network addresses only through the development switch of the config (FS1)", () => {
-  // The option of Fedify is in one place only, and its value is the config field of Claire (contract 1.8), never a constant. Claire gives true only in the development environment with CLAIRE_ALLOW_PRIVATE_NETWORKS on.
+Deno.test("the source permits private network addresses only through the config dev switch or SSRF-guarded allowlist (FS1)", () => {
+  // The option of Fedify is in one place only, never a constant, and main.ts installs ssrfGuardFetch before loopbackFetch with ssrfGuardInstalled: true (PRIVATE_NETWORK_FEDERATION_DESIGN.md Section 7.5).
   const option = "allow" + "PrivateAddress";
   const found: string[] = [];
   for (const entry of Deno.readDirSync(new URL("../src/", import.meta.url))) {
@@ -324,8 +324,14 @@ Deno.test("the source permits private network addresses only through the develop
   }
   assert.deepEqual(found, ["sidecar.ts"]);
   const sidecar = Deno.readTextFileSync(new URL("../src/sidecar.ts", import.meta.url));
-  assert.ok(sidecar.includes(`await this.#build(config.canonical_origin, config.handle_host, config.allow_private_addresses, config.software.version)`));
+  assert.ok(sidecar.includes("const allowPrivate = config.allow_private_addresses || (this.#ssrfGuardInstalled && rules.privateAllowlist.length > 0);"));
+  assert.ok(sidecar.includes("await this.#build(config.canonical_origin, config.handle_host, allowPrivate, config.software.version)"));
   assert.ok(sidecar.includes(`builder.build({ ...federationRuntimeOptions(origin, softwareVersion), kv: this.#kv, queue: this.#queue, origin: { webOrigin: origin, handleHost }, ${option}, meterProvider, onOutboxError: outboxError, circuitBreaker, manuallyStartQueue: true })`));
+  const main = Deno.readTextFileSync(new URL("../src/main.ts", import.meta.url));
+  assert.ok(main.includes("ssrfGuardInstalled: true"));
+  assert.ok(main.includes("const guardedFetch = ssrfGuardFetch(realFetch,"));
+  assert.ok(main.includes("globalThis.fetch = loopbackFetch(guardedFetch,"));
+  assert.ok(main.indexOf("ssrfGuardFetch(realFetch") < main.indexOf("loopbackFetch(guardedFetch"));
 });
 
 Deno.test("knowledgeSelfCheck passes through sidecar, sends the two signature forms of a delivery, and rejects nonce replay", async () => {

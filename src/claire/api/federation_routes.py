@@ -50,6 +50,7 @@ from ..federation import moderation
 from ..federation import notes as notes_text
 from ..federation import opinions as opinions_mod
 from ..federation import portable
+from ..federation import private_network
 from ..store import client_db
 from ..store import federation as federation_store
 from ..store import federation_blocks as blocks_store
@@ -102,6 +103,11 @@ __all__ = [
     "LoopState",
     "PollData",
     "PollOption",
+    "PRIVATE_BLOCKED_REPORT_MAX",
+    "PrivateAllowlistRule",
+    "PrivateBlockedItem",
+    "PrivateBlockedRequest",
+    "PrivateBlockedResponse",
     "REPORT_ITEMS_MAX",
     "SERVER_UNAVAILABLE",
     "ServerContactsRequest",
@@ -118,7 +124,7 @@ __all__ = [
 ]
 
 # ``major.minor``. Claire refuses a sidecar that has a different major version.
-CONTRACT_VERSION = "1.38"
+CONTRACT_VERSION = "1.39"
 SOFTWARE_NAME = "claire-bible"
 HEARTBEAT_FILE = Path("run") / "federation_heartbeat.json"
 SERVER_ACTOR_ID = "server"
@@ -140,6 +146,8 @@ CONTEXT_TASKS_DEFAULT = 2
 CONTEXT_OBJECTS_MAX = 1000
 # The largest number of items in one report of the sidecar about other servers (contract 1.29: ``server-contacts``, ``delivery-results``).
 REPORT_ITEMS_MAX = 200
+# The largest number of items in one blocked-subdomain report from the sidecar (contract 1.39).
+PRIVATE_BLOCKED_REPORT_MAX = 50
 # The largest number of actors in one ``delivery-gone`` report.
 GONE_ACTORS_MAX = 10000
 # The error code of a task for a server that gets no delivery (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 7.3 item 3, decision A8).
@@ -495,8 +503,15 @@ class PurgedServer(_Sealed):
     at: float
 
 
+class PrivateAllowlistRule(_Sealed):
+    """One private-network FQDN allowlist rule in ``server-rules`` (contract 1.39)."""
+
+    host: str
+    include_subdomains: bool
+
+
 class ServerRulesResponse(_Sealed):
-    """The rules for other servers (contract 1.29, FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 14.3): the answer of ``federation_store.server_rules``. Each list is lowercase ASCII, in the order of the domain. Its entity tag is ``server_rules_etag`` of ``config``; the answer has none."""
+    """The rules for other servers (contract 1.29, extended in contract 1.39): the answer of ``federation_store.server_rules``. Each list is lowercase ASCII, in the order of the domain. Its entity tag is ``server_rules_etag`` of ``config``; the answer has none."""
 
     # The domains of the rules with ``suspend``. A rule of a domain also applies to its subdomains.
     suspended: list[str]
@@ -506,11 +521,32 @@ class ServerRulesResponse(_Sealed):
     reject_media: list[str]
     # The hosts that the admin purged, with the time of the purge (exact hosts).
     purged: list[PurgedServer]
+    # Admin-configured private network FQDN allowlist entries (contract 1.39).
+    private_allowlist: list[PrivateAllowlistRule]
 
 
 _ReportHost = Annotated[str, Field(min_length=1, max_length=255)]
 # A time of a report, Unix seconds. The limits stop a value that is not a time (the year 2100 is the upper limit).
 _ReportTime = Annotated[float, Field(ge=0, le=4102444800.0)]
+
+
+class PrivateBlockedItem(_Sealed):
+    """One deduplicated blocked-subdomain event reported by the sidecar (contract 1.39)."""
+
+    host: _ReportHost
+    parent_host: _ReportHost
+    context: Literal["fetch", "delivery", "webfinger", "key_fetch"]
+    count: int = Field(ge=1, le=100000)
+    last_at: _ReportTime
+
+
+class PrivateBlockedRequest(_Sealed):
+    events: Annotated[list[PrivateBlockedItem], Field(min_length=1, max_length=PRIVATE_BLOCKED_REPORT_MAX)]
+
+
+class PrivateBlockedResponse(_Sealed):
+    stored: int
+    skipped: int
 
 
 class ServerContactItem(_Sealed):
@@ -2483,8 +2519,40 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             rules = federation_store.server_rules(store.conn)
         finally:
             store.conn.close()
-        # The entity tag of this answer is ``server_rules_etag`` of ``config``: it changes when one of the four lists changes.
-        return _json(ServerRulesResponse(suspended=rules["suspended"], unavailable=rules["unavailable"], reject_media=rules["reject_media"], purged=[PurgedServer(host=item["host"], at=item["at"]) for item in rules["purged"]]))
+        # The entity tag of this answer is ``server_rules_etag`` of ``config``: it changes when one of the lists changes.
+        return _json(ServerRulesResponse(suspended=rules["suspended"], unavailable=rules["unavailable"], reject_media=rules["reject_media"], purged=[PurgedServer(host=item["host"], at=item["at"]) for item in rules["purged"]], private_allowlist=[PrivateAllowlistRule(host=item["host"], include_subdomains=item["include_subdomains"]) for item in rules["private_allowlist"]]))
+
+    async def private_blocked(request: Request) -> Response:
+        try:
+            body = PrivateBlockedRequest.model_validate_json(await request.body())
+        except ValidationError:
+            return _error(400, "invalid_request")
+
+        def _apply() -> PrivateBlockedResponse:
+            runtime = _runtime()
+            own_hosts = (federation_store.iri_host(runtime.public_origin), runtime.handle_host)
+            conn = dbm.connect_existing(settings.db_file, readonly=True)
+            try:
+                allowlist = private_network.get_private_allowlist(conn)
+            finally:
+                conn.close()
+            when = now()
+            valid: list[tuple[str, str, private_network.BlockedSource, private_network.BlockedContext, int, float]] = []
+            for item in body.events:
+                try:
+                    host = private_network.normalize_private_allowlist_host(item.host)
+                except private_network.PrivateHostError:
+                    continue
+                if private_network.is_own_host(host, own_hosts=own_hosts):
+                    continue
+                parent = private_network.find_blocked_parent(host, allowlist)
+                if parent is None:
+                    continue
+                valid.append((host, parent.host, "sidecar", item.context, item.count, min(item.last_at, when)))
+            stored = private_network.record_private_blocked_batch(data_dir, valid, now=when) if valid else 0
+            return PrivateBlockedResponse(stored=stored, skipped=len(body.events) - stored)
+
+        return _json(await run_in_threadpool(_apply))
 
     def _report_host(raw: str) -> str | None:
         """The stored form of the host of one item of a report, or ``None`` for a host that is not a valid name and for the host of this server. Such an item is not applied; the other items of the report are."""
@@ -2709,6 +2777,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         Route("/timeline-events", timeline_event, methods=["POST"]),
         Route("/timeline-interest", timeline_interest, methods=["GET"]),
         Route("/server-rules", server_rules, methods=["GET"]),
+        Route("/private-blocked", private_blocked, methods=["POST"]),
         Route("/server-contacts", server_contacts, methods=["POST"]),
         Route("/delivery-results", delivery_results, methods=["POST"]),
         Route("/delivery-gone", delivery_gone, methods=["POST"]),

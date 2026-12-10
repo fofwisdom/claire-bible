@@ -426,7 +426,7 @@ test('known servers: the English text of the tab, the chips, and the severities'
   const errors = watchPage(page);
   await openTab(page);
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-  await expect(page.locator('#admin-federation-tabs [role="tab"]')).toHaveText([/Switches & Readiness/, /Known Servers/, /Inbox Journal/, /Reports/]);
+  await expect(page.locator('#admin-federation-tabs [role="tab"]')).toHaveText([/Switches & Readiness/, /Known Servers/, /Inbox Journal/, /Reports/, /Private networks/]);
   await expect(page.locator('#admin-servers-toolbar h2')).toContainText('Known servers');
   await expect(page.locator('#admin-servers-filters label[data-server-filter] span')).toHaveText([/^All \d+$/, /^Claire servers \d+$/, /^Failing \d+$/, /^Unavailable \d+$/, /^Limit \d+$/, /^Suspend \d+$/, /^Not verified \d+$/]);
   await pick(page, 'loud.example');

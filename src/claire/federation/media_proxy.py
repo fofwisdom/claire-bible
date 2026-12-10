@@ -23,6 +23,7 @@ import httpx
 from starlette.responses import PlainTextResponse, Response
 
 from ..feeds.fetch import FeedFetcher, Resolver
+from . import private_network
 from ..store import client_db
 from ..store import db as dbm
 from ..store import federation_client as client_store
@@ -95,12 +96,16 @@ class MediaFetchResult:
 
 
 class MediaFetcher:
-    """HTTP client for remote media. The address check is that of the feed fetcher (``FeedFetcher.check_address``)."""
+    """HTTP client for remote media. Each request and redirect hop checks the private network policy."""
 
-    def __init__(self, *, image_max_bytes: int, av_max_bytes: int, user_agent: str, allow_private: bool = False, allowlist: Sequence[str] = (), timeout: float = TIMEOUT_SECONDS, resolver: Resolver | None = None, transport: httpx.BaseTransport | None = None) -> None:
+    def __init__(self, *, image_max_bytes: int, av_max_bytes: int, user_agent: str, allow_private: bool = False, allowlist: Sequence[str] = (), private_allowlist: Sequence[private_network.PrivateAllowlistEntry] = (), on_blocked_subdomain: Callable[[str, str], None] | None = None, timeout: float = TIMEOUT_SECONDS, resolver: Resolver | None = None, transport: httpx.BaseTransport | None = None) -> None:
         self.image_max_bytes = image_max_bytes
         self.av_max_bytes = av_max_bytes
         self.user_agent = user_agent
+        self.allow_private = allow_private
+        self.env_allowlist = [item.strip() for item in allowlist if item and item.strip()]
+        self.private_allowlist = tuple(private_allowlist)
+        self.on_blocked_subdomain = on_blocked_subdomain
         self.timeout = timeout
         self.transport = transport
         self._addresses = FeedFetcher(allow_private=allow_private, allowlist=allowlist, resolver=resolver)
@@ -114,7 +119,7 @@ class MediaFetcher:
         try:
             # Each hop has a new client: no cookie of an earlier answer goes to a later request.
             for _hop in range(MAX_REDIRECTS + 1):
-                blocked = self._addresses.check_address(current)
+                blocked = private_network.check_media_address(current, admin_allowlist=self.private_allowlist, env_allow_private=self.allow_private, env_allowlist=self.env_allowlist, resolver=self._addresses.resolver, on_blocked_subdomain=self.on_blocked_subdomain)
                 if blocked is not None:
                     return MediaFetchResult(state="failed", error=blocked)
                 with httpx.Client(follow_redirects=False, timeout=self.timeout, transport=self.transport) as client, client.stream("GET", current, headers=headers) as response:
@@ -211,11 +216,17 @@ class MediaProxy:
         conn = dbm.connect_existing(Path(self.settings.db_file), readonly=True)
         try:
             reading = client_store.get_reading_settings(conn)
+            private_allowlist = private_network.get_private_allowlist(conn)
         finally:
             conn.close()
         if self.fetcher_factory is not None:
             return self.fetcher_factory(reading)
-        return MediaFetcher(image_max_bytes=int(reading["media_image_max_bytes"]), av_max_bytes=int(reading["media_av_max_bytes"]), user_agent=_user_agent(self.settings), allow_private=bool(getattr(self.settings, "allow_private_networks", False)), allowlist=_allowlist(self.settings))
+        data_dir = Path(getattr(self.settings, "data_dir", None) or Path(self.settings.db_file).parent)
+
+        def _on_blocked(host: str, parent_host: str) -> None:
+            private_network.record_private_blocked(data_dir, host=host, parent_host=parent_host, source="media_proxy", context="media_proxy", now=self.now())
+
+        return MediaFetcher(image_max_bytes=int(reading["media_image_max_bytes"]), av_max_bytes=int(reading["media_av_max_bytes"]), user_agent=_user_agent(self.settings), allow_private=bool(getattr(self.settings, "allow_private_networks", False)), allowlist=_allowlist(self.settings), private_allowlist=private_allowlist, on_blocked_subdomain=_on_blocked)
 
     def _entry(self, hash_value: str) -> media_records.MediaEntry | None:
         path = self._client_path()

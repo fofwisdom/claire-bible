@@ -81,6 +81,8 @@ SYSTEM = {
     "/api/admin/server-tier", "/api/admin/federation", "/api/admin/federation/reading", "/admin/federation", "/admin/kb",
     # The known servers and their moderation rules (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 10, unit FS7)
     "/api/admin/federation/servers", "/api/admin/federation/servers/{domain}", "/api/admin/federation/servers/{domain}/moderation", "/api/admin/federation/servers/{domain}/delivery-restart", "/api/admin/federation/servers/{domain}/read", "/api/admin/federation/servers/{domain}/purge",
+    # Private network federation allowlist (PRIVATE_NETWORK_FEDERATION_DESIGN.md Section 6.1)
+    "/api/admin/federation/private-allowlist", "/api/admin/federation/private-allowlist/discover", "/api/admin/federation/private-allowlist/blocked", "/api/admin/federation/private-allowlist/blocked/{host}", "/api/admin/federation/private-allowlist/{host}",
     "/api/admin/federation/reports", "/api/admin/federation/reports/{report_id}/resolve", "/api/admin/federation/reports/{report_id}/dismiss",
     # Knowledge federation (KNOWLEDGE_FEDERATION_DESIGN.md Section 13, unit KF1)
     "/api/admin/federation/journal", "/api/admin/federation/journal/{entry_id}", "/api/admin/federation/journal/{entry_id}/replay",
@@ -150,6 +152,11 @@ ADMIN_KEYS = {
     *((m, "/api/admin/federation/servers/{domain}") for m in ("GET", "HEAD")),
     *((m, "/api/admin/federation/servers/{domain}/moderation") for m in ("PUT", "DELETE")),
     *(("POST", "/api/admin/federation/servers/{domain}/" + action) for action in ("delivery-restart", "read", "purge")),
+    *((m, "/api/admin/federation/private-allowlist") for m in ("GET", "HEAD", "POST")),
+    ("POST", "/api/admin/federation/private-allowlist/discover"),
+    ("DELETE", "/api/admin/federation/private-allowlist/blocked"),
+    ("DELETE", "/api/admin/federation/private-allowlist/blocked/{host}"),
+    *((m, "/api/admin/federation/private-allowlist/{host}") for m in ("PATCH", "DELETE")),
     *((m, "/api/admin/federation/reports") for m in ("GET", "HEAD")),
     ("POST", "/api/admin/federation/reports/{report_id}/resolve"),
     ("POST", "/api/admin/federation/reports/{report_id}/dismiss"),

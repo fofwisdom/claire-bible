@@ -33,7 +33,7 @@ async function remoteActor(iri: string): Promise<unknown> {
 }
 
 function rules(changes: Record<string, unknown> = {}) {
-  return { status: 200, response: { suspended: ["blocked.example"], unavailable: [], reject_media: [], purged: [], ...changes } };
+  return { status: 200, response: { suspended: ["blocked.example"], unavailable: [], reject_media: [], purged: [], private_allowlist: [], ...changes } };
 }
 
 function setup(options: { queue?: MessageQueue; kv?: KvStore } = {}) {

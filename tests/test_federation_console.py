@@ -397,9 +397,10 @@ def test_admin_section_shows_the_switch_and_three_tabs_and_is_hidden_from_a_memb
     assert "data-federation-switch" not in body and "data-federation-state" not in body
     assert 'id="admin-federation-readiness-tbody"' in body
     assert 'id="admin-federation-heartbeat"' in body
-    # FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 11: three tabs. The tab "Domain blocks" is gone; console_admin.js fills the host of the known servers.
-    assert [tab for tab in ("sw", "known", "blocks", "journal") if f'data-tab="{tab}"' in body] == ["sw", "known", "journal"]
-    assert 'id="admin-federation-known-host"' in body and 'id="admin-federation-journal-host"' in body
+    # FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 11, FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md unit FNU2b, and PRIVATE_NETWORK_FEDERATION_DESIGN.md Section 9.1: five tabs. The tab "Domain blocks" is gone; console_admin.js fills the hosts.
+    assert [tab for tab in ("sw", "known", "blocks", "journal", "reports", "private") if f'data-tab="{tab}"' in body] == ["sw", "known", "journal", "reports", "private"]
+    assert 'id="admin-federation-known-host"' in body and 'id="admin-federation-journal-host"' in body and 'id="admin-federation-reports-host"' in body and 'id="admin-federation-private-host"' in body
+    assert 'data-tab="private"' in body and 'data-icon="lock"' in body
     assert "data-domain-block" not in body and "admin-federation-domain-block" not in body
     # The server does not put the note of a rule into the page.
     assert "wave" not in body

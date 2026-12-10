@@ -48,8 +48,8 @@ function parsed(text: string): unknown {
   }
 }
 
-// The routes of the reports about other servers (contract 1.29).
-const SERVER_REPORT_PATHS = ["/server-contacts", "/delivery-results", "/delivery-gone"];
+// The routes of the reports about other servers (contract 1.29, extended in contract 1.39).
+const SERVER_REPORT_PATHS = ["/server-contacts", "/delivery-results", "/delivery-gone", "/private-blocked"];
 
 export interface FakeClaire {
   transport: Transport;

@@ -612,7 +612,7 @@ def test_an_obfuscated_domain_keeps_the_first_character_of_each_label_and_the_la
 
 def test_the_server_rules_have_the_suspended_the_unavailable_the_media_rules_and_the_purges(conn) -> None:
     empty = fed.server_rules(conn)
-    assert empty == {"suspended": [], "unavailable": [], "reject_media": [], "purged": []}
+    assert empty == {"suspended": [], "unavailable": [], "reject_media": [], "purged": [], "private_allowlist": []}
     tag = fed.server_rules_etag(conn)
     assert tag.startswith('"') and tag.endswith('"') and tag == fed.server_rules_etag(conn)
 
@@ -623,7 +623,7 @@ def test_the_server_rules_have_the_suspended_the_unavailable_the_media_rules_and
     _make_unavailable(conn, domain="gone.example")
     fed.record_server_purge(conn, "purged.example", now=T0)
     fed.record_server_purge(conn, "old.example", now=T0 - 3 * 3600)
-    assert fed.server_rules(conn) == {"suspended": ["b.example.org", "z.example"], "unavailable": ["gone.example"], "reject_media": ["media.example"], "purged": [{"host": "old.example", "at": T0 - 3 * 3600}, {"host": "purged.example", "at": T0}]}
+    assert fed.server_rules(conn) == {"suspended": ["b.example.org", "z.example"], "unavailable": ["gone.example"], "reject_media": ["media.example"], "purged": [{"host": "old.example", "at": T0 - 3 * 3600}, {"host": "purged.example", "at": T0}], "private_allowlist": []}
     changed = fed.server_rules_etag(conn)
     assert changed != tag
     known_servers.restart_delivery(conn, "gone.example", by="admin:1", now=T0 + 10 * DAY)

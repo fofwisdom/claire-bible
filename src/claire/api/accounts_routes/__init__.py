@@ -42,6 +42,7 @@ from . import federation_migration
 from . import opinion_moderation
 from . import rendition_marks
 from . import federation_servers
+from . import federation_private_allowlist
 from . import federation_moderation
 from . import federation_profile
 from . import knowledge_federation
@@ -94,6 +95,7 @@ def build_account_routes(
         *federation_lookup.routes(ctx),
         *knowledge_federation.routes(ctx),
         *federation_servers.routes(ctx),
+        *federation_private_allowlist.routes(ctx),
         *federation_moderation.routes(ctx),
         *federation_profile.routes(ctx),
         *federation_migration.routes(ctx),

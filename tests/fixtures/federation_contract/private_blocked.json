@@ -1,0 +1,22 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/internal/federation/v1/private-blocked",
+    "body": {
+      "events": [
+        {
+          "host": "media.ap.internal.example",
+          "parent_host": "ap.internal.example",
+          "context": "fetch",
+          "count": 3,
+          "last_at": 1800000100.0
+        }
+      ]
+    }
+  },
+  "status": 200,
+  "response": {
+    "stored": 1,
+    "skipped": 0
+  }
+}

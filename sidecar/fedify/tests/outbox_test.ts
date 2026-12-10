@@ -529,8 +529,8 @@ Deno.test("contract 1.27 object and config fixtures validate against the sealed 
   try {
     const api = new InternalApi({ key: KEY, transport: fake.transport, now: () => fake.now });
     const config = await api.config();
-    assert.equal(CONTRACT_VERSION, "1.38");
-    assert.equal(config.contract_version, "1.38");
+    assert.equal(CONTRACT_VERSION, "1.39");
+    assert.equal(config.contract_version, "1.39");
 
     const obj = await api.object(OBJECT);
     assert.deepEqual(obj, { state: "found", record: fixture("object").response });

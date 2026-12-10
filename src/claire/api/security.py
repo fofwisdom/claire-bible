@@ -735,6 +735,15 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("POST", "/api/admin/federation/servers/{domain}/delivery-restart"): _system("admin", "none"),
     ("POST", "/api/admin/federation/servers/{domain}/read"): _system("admin", "none"),
     ("POST", "/api/admin/federation/servers/{domain}/purge"): _system("admin", "none"),
+    # PRIVATE_NETWORK_FEDERATION_DESIGN.md Section 6.1: admin-managed private network FQDN allowlist.
+    ("GET", "/api/admin/federation/private-allowlist"): _system("admin", "none"),
+    ("HEAD", "/api/admin/federation/private-allowlist"): _system("admin", "none"),
+    ("POST", "/api/admin/federation/private-allowlist"): _system("admin", "none"),
+    ("POST", "/api/admin/federation/private-allowlist/discover"): _system("admin", "none"),
+    ("DELETE", "/api/admin/federation/private-allowlist/blocked"): _system("admin", "none"),
+    ("DELETE", "/api/admin/federation/private-allowlist/blocked/{host}"): _system("admin", "none"),
+    ("PATCH", "/api/admin/federation/private-allowlist/{host}"): _system("admin", "none"),
+    ("DELETE", "/api/admin/federation/private-allowlist/{host}"): _system("admin", "none"),
     # Profile media, fields, indexable, and note image uploads (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md FNU2c-1).
     ("GET", "/api/account/profile"): _any("owner", "none"),
     ("HEAD", "/api/account/profile"): _any("owner", "none"),

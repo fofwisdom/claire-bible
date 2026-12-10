@@ -12,11 +12,11 @@
 // - No other server can stop the work of this module (KS2): each request has a timeout, and each delivery and each read has a time limit. A task that is over its time limit ends with a result that Claire can give again later, and the loop takes the next task.
 
 import type { DocumentLoader, HttpMessageSignaturesSpec, KvStore } from "@fedify/fedify";
-import { validatePublicUrl } from "@fedify/vocab-runtime";
 import { CLAIRE_CONTEXT_DOCUMENT, CLAIRE_CONTEXT_IRI, CLAIRE_CONTEXT_V2_IRI, CLAIRE_CONTEXT_V3_DOCUMENT, CLAIRE_CONTEXT_V3_IRI } from "./claire_contexts.ts";
 import { PrivateAddressError } from "./pinned_fetch.ts";
+import { type DnsResolver, type PrivateNetworkPolicy, validatePolicyUrl } from "./private_network.ts";
 import { HOST_KV_PREFIXES } from "./purge.ts";
-import type { InternalApi, KbRead, KnowledgeOutboxTask, RemoteRead, ServerReadResult } from "./internal_api.ts";
+import type { InternalApi, KbRead, KnowledgeOutboxTask, PrivateBlockedContext, RemoteRead, ServerReadResult } from "./internal_api.ts";
 import { logWarn } from "./log.ts";
 
 export { CLAIRE_CONTEXT_DOCUMENT, CLAIRE_CONTEXT_IRI, CLAIRE_CONTEXT_V2_IRI, CLAIRE_CONTEXT_V3_DOCUMENT, CLAIRE_CONTEXT_V3_IRI };
@@ -70,9 +70,19 @@ function failedStatus(error: unknown): number | null {
   return response instanceof Response ? response.status : null;
 }
 
-// The check of an address before a request that does not use the document loader (the POST of a delivery): an address that is not public is refused, as the document loader refuses it. allowPrivate is the development switch of Claire (contract 1.8).
-export function publicAddressCheck(allowPrivate: boolean): (url: URL) => Promise<void> {
-  return allowPrivate ? () => Promise.resolve() : (url: URL) => validatePublicUrl(url.href);
+// Checks an outbound delivery URL against the private network policy (PRIVATE_NETWORK_FEDERATION_DESIGN.md Section 7.3).
+export function privateNetworkAddressCheck(
+  policyProvider: () => Promise<PrivateNetworkPolicy> | PrivateNetworkPolicy,
+  options: {
+    resolve?: DnsResolver;
+    canResolve?: () => boolean;
+    onBlockedSubdomain?: (host: string, parentHost: string, context: PrivateBlockedContext) => void;
+  } = {},
+): (url: URL) => Promise<void> {
+  return async (url: URL): Promise<void> => {
+    const policy = await policyProvider();
+    await validatePolicyUrl(url, policy, { resolve: options.resolve, canResolve: options.canResolve, context: "delivery", onBlockedSubdomain: options.onBlockedSubdomain });
+  };
 }
 
 // True when the JSON of an activity is in the wire contract of the knowledge federation: its @context array has the Claire context IRI.
@@ -290,7 +300,7 @@ export interface KnowledgeDeliveryDeps extends KnowledgeReadDeps {
   sign: (request: Request, privateKey: CryptoKey, keyId: URL, spec?: HttpMessageSignaturesSpec) => Promise<Request>;
   // Optional KV store for remembering each remote origin's accepted HTTP signature spec (doubleKnock).
   kv?: KvStore;
-  // Throws for an address that is not public (publicAddressCheck). The POST of a delivery does not use the document loader, so it needs this check.
+  // Throws for an address that violates the private network policy (privateNetworkAddressCheck). The POST of a delivery does not use the document loader, so it needs this check.
   checkAddress: (url: URL) => Promise<void>;
   // The request function of the delivery. The sidecar gives pinnedFetch (pinned_fetch.ts), which connects only to an address that it checked, unless the development switch allow_private_addresses is on; without a value the global fetch is used. A PrivateAddressError of it ends the delivery as rejected (inbox_private_address).
   fetch?: typeof fetch;

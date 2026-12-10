@@ -134,6 +134,9 @@ async function installApi(page, opts) {
       item.resolution_note = String(reqBody.note || '');
       return json(route, { report: item });
     }
+    if (path === '/api/admin/federation/private-allowlist' && method === 'GET') {
+      return json(route, { entries: [], blocked_events: [], max_entries: 100, dev_allow_all_private: false, sidecar_available: true });
+    }
     if (path === '/api/admin/auto-contribution' && method === 'GET') return json(route, { ok: true, state: state.autoState, settings: { auto_match_threshold: 0.5, auto_run_documents: 50 } });
     if (path === '/api/admin/auto-contribution' && method === 'PUT') {
       state.autoState = JSON.parse(req.postData()).state;
@@ -152,26 +155,27 @@ function panel(page, id) {
   return page.locator('#admin-federation-tabs [role="tabpanel"][data-tabpanel="' + id + '"]');
 }
 
-test('/admin/federation: the four tabs, one panel at a time, and no tab of domain blocks', async ({ page }) => {
+test('/admin/federation: the five tabs, one panel at a time, and no tab of domain blocks', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 900 });
   const errors = watchErrors(page);
   await authenticateOwner(page, 'fedadmin1');
   await installApi(page);
   await page.goto('/admin/federation', { waitUntil: 'domcontentloaded' });
   const tabs = page.locator('#admin-federation-tabs [role="tab"]');
-  await expect(tabs).toHaveCount(4);
-  await expect(tabs).toHaveText([/스위치 · 준비 상태/, /알려진 서버/, /수신 저널/, /신고/]);
+  await expect(tabs).toHaveCount(5);
+  await expect(tabs).toHaveText([/스위치 · 준비 상태/, /알려진 서버/, /수신 저널/, /신고/, /사설망 허용 목록/]);
   await expect(page.locator('#admin-federation-tabs [role="tab"][data-tab="blocks"]')).toHaveCount(0);
   await expect(page.locator('#admin-federation-domain-blocks')).toHaveCount(0);
   await expect(panel(page, 'sw')).toBeVisible();
   await expect(panel(page, 'known')).toBeHidden();
   await expect(panel(page, 'journal')).toBeHidden();
   await expect(panel(page, 'reports')).toBeHidden();
-  for (const id of ['known', 'journal', 'reports', 'sw']) {
+  await expect(panel(page, 'private')).toBeHidden();
+  for (const id of ['known', 'journal', 'reports', 'private', 'sw']) {
     await tab(page, id).click();
     await expect(tab(page, id)).toHaveAttribute('aria-selected', 'true');
     await expect(panel(page, id)).toBeVisible();
-    for (const other of ['sw', 'known', 'journal', 'reports'].filter((x) => x !== id)) await expect(panel(page, other)).toBeHidden();
+    for (const other of ['sw', 'known', 'journal', 'reports', 'private'].filter((x) => x !== id)) await expect(panel(page, other)).toBeHidden();
   }
   await tab(page, 'known').click();
   await expect(page.locator('#admin-servers-list [data-server-pick="b.example"]')).toBeVisible();

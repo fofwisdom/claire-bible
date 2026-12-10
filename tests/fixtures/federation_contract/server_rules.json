@@ -19,6 +19,7 @@
         "host": "purged.example",
         "at": 1800000300.0
       }
-    ]
+    ],
+    "private_allowlist": []
   }
 }

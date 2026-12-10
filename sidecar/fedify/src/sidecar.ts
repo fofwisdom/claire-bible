@@ -43,8 +43,10 @@ import { CONTEXT_TASK_BATCH, processContextTasks } from "./context.ts";
 import { classifyAnswer, deliveryFailureClass, federationMeterProvider, noAnswer, probeAnswer, SELF_CHECK_HEADER, SIDECAR_HEADER, TrafficCounters } from "./probes.ts";
 // Federation of shared knowledge (units KF1 to KF3).
 import { pinnedFetch } from "./pinned_fetch.ts";
-import { KeyAddressNotice } from "./key_address.ts";
-import { ACCOUNT_SIGNER_PREFIX, KB_ACTOR_PATH, KNOWLEDGE_COLLECTION_PATHS, type KnowledgeDeliveryCounters, type KnowledgeDeliveryDeps, knowledgeDocumentOf, KNOWLEDGE_OUTBOX_BATCH, KNOWLEDGE_READ_BATCH, type KnowledgeReadCounters, processKnowledgeOutbox, processKnowledgeReads, processRemoteReads, publicAddressCheck, SERVER_SIGNER } from "./knowledge.ts";
+import { createKeyAddressCheck, KeyAddressNotice } from "./key_address.ts";
+import { ACCOUNT_SIGNER_PREFIX, KB_ACTOR_PATH, KNOWLEDGE_COLLECTION_PATHS, type KnowledgeDeliveryCounters, type KnowledgeDeliveryDeps, knowledgeDocumentOf, KNOWLEDGE_OUTBOX_BATCH, KNOWLEDGE_READ_BATCH, type KnowledgeReadCounters, privateNetworkAddressCheck, processKnowledgeOutbox, processKnowledgeReads, processRemoteReads, SERVER_SIGNER } from "./knowledge.ts";
+import { discoverHosts, parseDiscoverTarget } from "./discover.ts";
+import { type DnsResolver, PRIVATE_BLOCKED_FLUSH_MS, PrivateBlockedCollector, type PrivateNetworkPolicy } from "./private_network.ts";
 import { actorProfile, actorType, captureFetchedDocuments, isPost, isPublic, type LoadOptions, localMentions, noFetch, normalObject, type Post } from "./timeline.ts";
 // Outbound interactions (contract 1.6, unit FP4-9).
 import { Object as ASObject } from "@fedify/fedify/vocab";
@@ -62,8 +64,8 @@ import { logError, logInfo, logWarn } from "./log.ts";
 // Diagnostic records of the federation traffic (contract 1.26).
 import { FederationDiagnostics, type FedifyFailure, fedifyReason, keyFetchReason, keyIdHost, signatureForm, signatureHint } from "./diagnostics.ts";
 import type { InboundDecisionRecord, InboxKind } from "./internal_api.ts";
-// Reports about other servers and the purge of a server (contract 1.29).
-import { ContractError, type DeliveryGone, type PurgedHost, REPORT_ITEMS } from "./internal_api.ts";
+// Reports about other servers and the purge of a server (contract 1.29, extended in contract 1.39).
+import { ContractError, type DeliveryGone, PRIVATE_BLOCKED_REPORT_MAX, type PrivateAllowlistRule, type PrivateBlockedContext, type PurgedHost, REPORT_ITEMS } from "./internal_api.ts";
 import { purgeHosts } from "./purge.ts";
 
 // The USERNAME of the server actor. Claire reserves this word, so no account can have it.
@@ -116,6 +118,12 @@ export interface SidecarOptions {
   queue?: MessageQueue | FederationQueueOptions;
   serviceKey?: Uint8Array<ArrayBuffer> | null;
   debug?: boolean;
+  // Set true by main.ts after ssrfGuardFetch wraps realFetch on globalThis.fetch (Section 7.2).
+  ssrfGuardInstalled?: boolean;
+  // Outbound fetch used by Related Host Discovery (realFetch in main.ts, bypassing persistent-only ssrfGuardFetch).
+  discoveryFetch?: typeof fetch;
+  discoveryResolve?: DnsResolver;
+  discoveryScheme?: "https" | "http";
   // Unix time in seconds.
   now?: () => number;
 }
@@ -264,6 +272,10 @@ export class Sidecar {
   readonly #queue: MessageQueue | FederationQueueOptions | undefined;
   readonly #serviceKey: Uint8Array<ArrayBuffer> | null;
   readonly #debug: boolean;
+  readonly #ssrfGuardInstalled: boolean;
+  readonly #discoveryFetch: typeof fetch | undefined;
+  readonly #discoveryResolve: DnsResolver | undefined;
+  readonly #discoveryScheme: "https" | "http" | undefined;
   readonly #now: () => number;
   #config: { value: ServerConfig; expires: number } | null = null;
   #federation: { origin: string; handleHost: string; allowPrivate: boolean; version: string; value: Federation<void> } | null = null;
@@ -272,8 +284,10 @@ export class Sidecar {
   readonly #inboxBodies = new WeakMap<Request, Uint8Array>();
   readonly #inboundObjects = new Map<string, { rawObject: Record<string, unknown>; token: symbol }>();
   readonly #keys = new Map<string, { pairs: CryptoKeyPair[]; didKey: DidKeyMaterial | null; expires: number }>();
-  // The rules for other servers (contract 1.29), with the entity tag of the config that they came with.
-  #rules: { etag: string; suspended: Set<string>; unavailable: Set<string>; purged: PurgedHost[] } | null = null;
+  // The rules for other servers (contract 1.29, extended in contract 1.39), with the entity tag of the config that they came with.
+  #rules: { etag: string; suspended: Set<string>; unavailable: Set<string>; purged: PurgedHost[]; privateAllowlist: PrivateAllowlistRule[] } | null = null;
+  readonly #privateBlocked = new PrivateBlockedCollector();
+  #privateBlockedFlushTimer: ReturnType<typeof setTimeout> | null = null;
   // The time of the last purge of each host that this process handled.
   readonly #purged = new Map<string, number>();
   // The inboxes that Fedify gave up and that Claire did not get: the next report gives them again.
@@ -289,7 +303,12 @@ export class Sidecar {
   #selfCheckKey: Promise<CryptoKeyPair> | null = null;
   readonly #probes = new Map<string, ProbeEntry>();
   // The warning for a signed inbox request whose key host the address check refuses (key_address.ts).
-  readonly #keyAddressNotice = new KeyAddressNotice(() => this.#now());
+  readonly #keyAddressNotice = new KeyAddressNotice(
+    () => this.#now(),
+    createKeyAddressCheck(() => this.privateNetworkPolicy(), {
+      onBlockedSubdomain: (host, parentHost, context) => this.recordBlockedSubdomain(host, parentHost, context),
+    }),
+  );
   readonly #traffic = new TrafficCounters(() => this.#now());
   // The delivery journal and the inbound records of the heartbeat (contract 1.26).
   readonly diagnostics = new FederationDiagnostics(() => this.#now());
@@ -304,14 +323,47 @@ export class Sidecar {
     this.#queue = options.queue;
     this.#serviceKey = options.serviceKey ?? null;
     this.#debug = isFedifyDebugEnabled(options.debug);
+    this.#ssrfGuardInstalled = options.ssrfGuardInstalled ?? false;
+    this.#discoveryFetch = options.discoveryFetch;
+    this.#discoveryResolve = options.discoveryResolve;
+    this.#discoveryScheme = options.discoveryScheme;
     this.#now = options.now ?? (() => Date.now() / 1000);
+  }
+
+  get allowPrivateEnabled(): boolean {
+    return this.#federation?.allowPrivate ?? false;
   }
 
   close(): void {
     this.#queueAbort?.abort();
     this.#queueAbort = null;
+    if (this.#privateBlockedFlushTimer !== null) {
+      clearTimeout(this.#privateBlockedFlushTimer);
+      this.#privateBlockedFlushTimer = null;
+    }
     void this.#tracerProvider?.shutdown();
     this.#tracerProvider = null;
+  }
+
+  // Returns the current private network policy for ssrfGuardFetch, pinnedFetch, and key address checks.
+  async privateNetworkPolicy(): Promise<PrivateNetworkPolicy> {
+    const config = await this.config();
+    if (config.allow_private_addresses) return { allowAllPrivate: true, allowlist: [] };
+    const rules = await this.#serverRules();
+    return { allowAllPrivate: false, allowlist: rules.privateAllowlist };
+  }
+
+  // Buffers a blocked-subdomain event and schedules a debounced flush to Claire (Section 7.4).
+  recordBlockedSubdomain(host: string, parentHost: string, context: PrivateBlockedContext): void {
+    this.#privateBlocked.record(host, parentHost, context, this.#now());
+    if (this.#privateBlockedFlushTimer === null) {
+      this.#privateBlockedFlushTimer = setTimeout(() => {
+        this.#privateBlockedFlushTimer = null;
+        void this.#reportPrivateBlocked().catch((error) => {
+          logError(`private-blocked debounced flush failed: ${(error as Error).name}: ${(error as Error).message}`);
+        });
+      }, PRIVATE_BLOCKED_FLUSH_MS);
+    }
   }
 
   async config(): Promise<ServerConfig> {
@@ -401,11 +453,52 @@ export class Sidecar {
     }
   }
 
+  // Bounded Related Host Discovery for Claire (PRIVATE_NETWORK_FEDERATION_DESIGN.md Section 5.3).
+  async #handleInternalDiscoverHosts(request: Request): Promise<Response> {
+    if (request.method !== "GET") return text(405, "Method Not Allowed", { allow: "GET" });
+    if (this.#serviceKey === null || !(await verifyInternalRequest(request, this.#serviceKey, this.#now()))) {
+      return text(401, "Unauthorized");
+    }
+    let config: ServerConfig;
+    try {
+      config = await this.config();
+    } catch (error) {
+      logError(`internal federation API is not available: ${(error as Error).name}: ${(error as Error).message}`);
+      return text(503, "Service Unavailable", { "retry-after": "5" });
+    }
+    const rawTarget = new URL(request.url).searchParams.get("target") ?? "";
+    const parsed = parseDiscoverTarget(rawTarget, { canonicalOrigin: config.canonical_origin, handleHost: config.handle_host });
+    if (!parsed.ok) {
+      return new Response(JSON.stringify({ error: parsed.error }), { status: 400, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+    }
+    let rules: { privateAllowlist: PrivateAllowlistRule[] };
+    try {
+      rules = await this.#serverRules();
+    } catch (error) {
+      logError(`internal federation API is not available: ${(error as Error).name}: ${(error as Error).message}`);
+      return text(503, "Service Unavailable", { "retry-after": "5" });
+    }
+    const result = await discoverHosts(parsed.value, {
+      allowlist: rules.privateAllowlist,
+      fetch: this.#discoveryFetch,
+      resolve: this.#discoveryResolve,
+      scheme: this.#discoveryScheme,
+      nowMs: () => this.#now() * 1000,
+      signRequest: async (req: Request): Promise<Request | null> => {
+        const pairs = await this.#keyPairs(SERVER_ACTOR_ID);
+        if (pairs.length === 0) return null;
+        return await signRequest(req, pairs[0].privateKey, new URL("#main-key", this.serverActorUrl(config)), { currentTime: instant(this.#now()) });
+      },
+    });
+    return new Response(JSON.stringify(result), { status: 200, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+  }
+
   async #respond(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
     if (path === SELF_CHECK_PATH) return await this.#handleSelfCheck(request);
     if (path === "/internal/webfinger") return await this.#handleInternalWebFinger(request);
     if (path === "/internal/lookup") return await this.#handleInternalLookup(request);
+    if (path === "/internal/discover-hosts") return await this.#handleInternalDiscoverHosts(request);
     const isDebugRequest = this.#debug && (path === DEBUG_PATH_PREFIX || path.startsWith(`${DEBUG_PATH_PREFIX}/`));
     if (!isDebugRequest && !FEDERATION_PATHS.test(path)) return notFound();
     const inbox = !isDebugRequest && INBOX_PATHS.test(path);
@@ -971,7 +1064,7 @@ export class Sidecar {
   async #serverReports(): Promise<void> {
     const errors: unknown[] = [];
     // The purge is first: the sums of a purged host must not go to Claire after its purge.
-    for (const part of [() => this.#purgeServers(), () => this.#reportDeliveryResults(), () => this.#reportContacts(), () => this.#reportGone()]) {
+    for (const part of [() => this.#purgeServers(), () => this.#reportDeliveryResults(), () => this.#reportContacts(), () => this.#reportPrivateBlocked(), () => this.#reportGone()]) {
       try {
         await part();
       } catch (error) {
@@ -1017,6 +1110,29 @@ export class Sidecar {
           logError(`server-contacts report refused (${(error as Error).message}): ${batch.length} sums are not sent again`);
           this.diagnostics.reports.restoreContacts(contacts.slice(start + REPORT_ITEMS));
         } else this.diagnostics.reports.restoreContacts(contacts.slice(start));
+        throw error;
+      }
+    }
+  }
+
+  // Sends buffered blocked-subdomain events to Claire (contract 1.39, Section 7.4).
+  async #reportPrivateBlocked(): Promise<void> {
+    if (this.#privateBlockedFlushTimer !== null) {
+      clearTimeout(this.#privateBlockedFlushTimer);
+      this.#privateBlockedFlushTimer = null;
+    }
+    const events = this.#privateBlocked.take();
+    for (let start = 0; start < events.length; start += PRIVATE_BLOCKED_REPORT_MAX) {
+      const batch = events.slice(start, start + PRIVATE_BLOCKED_REPORT_MAX);
+      try {
+        await this.#api.privateBlocked(batch);
+      } catch (error) {
+        if (this.#reportIsFinal(error)) {
+          logError(`private-blocked report refused (${(error as Error).message}): ${batch.length} events are not sent again`);
+          this.#privateBlocked.restore(events.slice(start + PRIVATE_BLOCKED_REPORT_MAX));
+        } else {
+          this.#privateBlocked.restore(events.slice(start));
+        }
         throw error;
       }
     }
@@ -1251,9 +1367,9 @@ export class Sidecar {
       },
       sign: (request: Request, privateKey: CryptoKey, keyId: URL, spec?: HttpMessageSignaturesSpec) => signRequest(request, privateKey, keyId, { currentTime: instant(this.#now()), ...(spec === undefined ? {} : { spec }) }),
       kv: this.#kv,
-      checkAddress: publicAddressCheck(config.allow_private_addresses),
+      checkAddress: privateNetworkAddressCheck(() => this.privateNetworkPolicy(), { onBlockedSubdomain: (host, parentHost, context) => this.recordBlockedSubdomain(host, parentHost, context) }),
       // The POST of a delivery connects only to the address that it checked (DNS rebinding, KNOWLEDGE_FEDERATION.md Section 14.5). The development switch permits private addresses: then the global fetch is used.
-      fetch: config.allow_private_addresses ? undefined : pinnedFetch(),
+      fetch: config.allow_private_addresses ? undefined : pinnedFetch(undefined, () => this.privateNetworkPolicy(), (host, parentHost, context) => this.recordBlockedSubdomain(host, parentHost, context)),
       onDelivery: (outcome, task) => {
         if (outcome.result === "delivered") this.#traffic.deliverySucceeded();
         else if (outcome.error === "delivery_timeout") this.#traffic.deliveryFailed("timeout");
@@ -1287,11 +1403,11 @@ export class Sidecar {
   }
 
   // The rules for other servers. The lists come from Claire and stay in memory until the entity tag in the config changes.
-  async #serverRules(): Promise<{ etag: string; suspended: Set<string>; unavailable: Set<string>; purged: PurgedHost[] }> {
+  async #serverRules(): Promise<{ etag: string; suspended: Set<string>; unavailable: Set<string>; purged: PurgedHost[]; privateAllowlist: PrivateAllowlistRule[] }> {
     const config = await this.config();
     if (this.#rules === null || this.#rules.etag !== config.server_rules_etag) {
       const rules = await this.#api.serverRules();
-      this.#rules = { etag: config.server_rules_etag, suspended: new Set(rules.suspended), unavailable: new Set(rules.unavailable), purged: rules.purged };
+      this.#rules = { etag: config.server_rules_etag, suspended: new Set(rules.suspended), unavailable: new Set(rules.unavailable), purged: rules.purged, privateAllowlist: rules.private_allowlist };
     }
     return this.#rules;
   }
@@ -1938,11 +2054,13 @@ export class Sidecar {
   }
 
   async #federationFor(config: ServerConfig): Promise<Federation<void>> {
-    if (this.#federation === null || this.#federation.origin !== config.canonical_origin || this.#federation.handleHost !== config.handle_host || this.#federation.allowPrivate !== config.allow_private_addresses || this.#federation.version !== config.software.version) {
+    const rules = await this.#serverRules();
+    const allowPrivate = config.allow_private_addresses || (this.#ssrfGuardInstalled && rules.privateAllowlist.length > 0);
+    if (this.#federation === null || this.#federation.origin !== config.canonical_origin || this.#federation.handleHost !== config.handle_host || this.#federation.allowPrivate !== allowPrivate || this.#federation.version !== config.software.version) {
       this.#queueAbort?.abort();
       this.#queueAbort = null;
-      const value = await this.#build(config.canonical_origin, config.handle_host, config.allow_private_addresses, config.software.version);
-      this.#federation = { origin: config.canonical_origin, handleHost: config.handle_host, allowPrivate: config.allow_private_addresses, version: config.software.version, value };
+      const value = await this.#build(config.canonical_origin, config.handle_host, allowPrivate, config.software.version);
+      this.#federation = { origin: config.canonical_origin, handleHost: config.handle_host, allowPrivate, version: config.software.version, value };
       if (this.#queue !== undefined) {
         const controller = new AbortController();
         this.#queueAbort = controller;

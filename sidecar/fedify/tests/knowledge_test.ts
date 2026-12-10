@@ -203,7 +203,7 @@ Deno.test("an activity of a blocked domain and a failure of Claire give no knowl
     assert.equal(fake.knowledgePosts.length, before);
     assert.deepEqual(sidecar.knowledgeCounters, { processed: 0, failed: 0, refused: 0, duplicate: 0, rejected: 0 });
     // A blocked domain: 403 after the signature check, and no call for the activity.
-    fake.overrides.set("GET /internal/federation/v1/server-rules", { status: 200, response: { suspended: ["b.example"], unavailable: [], reject_media: [], purged: [] } });
+    fake.overrides.set("GET /internal/federation/v1/server-rules", { status: 200, response: { suspended: ["b.example"], unavailable: [], reject_media: [], purged: [], private_allowlist: [] } });
     fake.config = { server_rules_etag: "blocked" };
     fake.now += 10;
     const calls = fake.knowledgePosts.length;

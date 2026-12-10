@@ -6,7 +6,7 @@
 //
 // Each response is checked against a sealed shape: an absent field, an extra field, or a wrong type is an error.
 
-export const CONTRACT_VERSION = "1.38";
+export const CONTRACT_VERSION = "1.39";
 export const INTERNAL_PREFIX = "/internal/federation/v1";
 export const TIMESTAMP_HEADER = "x-claire-timestamp";
 export const SIGNATURE_HEADER = "x-claire-signature";
@@ -275,7 +275,30 @@ export interface FollowersPage {
   next_max_id: string | null;
 }
 
-// The rules for other servers (contract 1.29, FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 14.3). Each domain is lowercase ASCII.
+export interface PrivateAllowlistRule {
+  host: string;
+  include_subdomains: boolean;
+}
+
+export type PrivateBlockedContext = "fetch" | "delivery" | "webfinger" | "key_fetch";
+
+export interface PrivateBlockedItem {
+  host: string;
+  parent_host: string;
+  context: PrivateBlockedContext;
+  count: number;
+  last_at: number;
+}
+
+export interface PrivateBlockedResult {
+  stored: number;
+  skipped: number;
+}
+
+// The largest number of blocked-subdomain items in one report (contract 1.39).
+export const PRIVATE_BLOCKED_REPORT_MAX = 50;
+
+// The rules for other servers (contract 1.29, extended in contract 1.39 with private_allowlist). Each domain is lowercase ASCII.
 // suspended and reject_media: a rule of a domain also applies to its subdomains. unavailable and purged: exact hosts.
 export interface ServerRules {
   suspended: string[];
@@ -283,6 +306,8 @@ export interface ServerRules {
   reject_media: string[];
   // The hosts that an administrator purged, with the time of the purge.
   purged: PurgedHost[];
+  // The FQDNs permitted to resolve to RFC 1918, CGNAT, or IPv6 ULA addresses.
+  private_allowlist: PrivateAllowlistRule[];
 }
 
 export interface PurgedHost {
@@ -908,7 +933,14 @@ const decisionShape = sealed({
   reason: nullable(oneOf("invalid_actor", "blocked_domain", "not_an_actor", "recipient_mismatch", "unsupported_type", "no_object", "reports_rejected")),
 });
 const followersShape = sealed({ public_id: str, total: int, items: list(sealed({ id: str, actor_iri: str, inbox_iri: str, shared_inbox_iri: nullable(str) })), next_max_id: nullable(str) });
-const serverRulesShape = sealed({ suspended: list(str), unavailable: list(str), reject_media: list(str), purged: list(sealed({ host: str, at: num })) });
+const serverRulesShape = sealed({
+  suspended: list(str),
+  unavailable: list(str),
+  reject_media: list(str),
+  purged: list(sealed({ host: str, at: num })),
+  private_allowlist: list(sealed({ host: str, include_subdomains: bool })),
+});
+const privateBlockedShape = sealed({ stored: int, skipped: int });
 const serverContactsShape = sealed({ stored: int, skipped: int });
 const deliveryResultsShape = sealed({ recorded: int, unavailable: list(str) });
 const deliveryGoneShape = sealed({ removed_followers: int });
@@ -1186,6 +1218,14 @@ export class InternalApi {
     if (value === null) throw new InternalApiError(404, "not_found");
     serverRulesShape(value, "server_rules");
     return value as ServerRules;
+  }
+
+  // Gives deduplicated blocked-subdomain events to Claire (contract 1.39): 1 to PRIVATE_BLOCKED_REPORT_MAX items.
+  async privateBlocked(events: PrivateBlockedItem[]): Promise<PrivateBlockedResult> {
+    const value = await this.#call("POST", "/private-blocked", { events });
+    if (value === null) throw new InternalApiError(404, "not_found");
+    privateBlockedShape(value, "private_blocked");
+    return value as PrivateBlockedResult;
   }
 
   // Gives the sums of the refused inbound requests (design Section 6.2): 1 to REPORT_ITEMS items.

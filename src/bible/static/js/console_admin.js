@@ -2068,6 +2068,11 @@
     if (reportsHost && window.ClaireUi && window.ClaireConsoleUI) {
       initFederationReports(reportsHost, { fedTime: fedTime, fedCodeText: fedCodeText }, knownApi);
     }
+
+    var privateHost = document.getElementById("admin-federation-private-host");
+    if (privateHost && window.ClaireUi && window.ClaireConsoleUI) {
+      initPrivateAllowlist(privateHost, { fedTime: fedTime, fedCodeText: fedCodeText });
+    }
   }
 
   // Inbound Flag moderation queue on /admin/federation (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md unit FNU2b).
@@ -2294,6 +2299,506 @@
 
     draw();
     loadReports(false);
+  }
+
+  // Private network FQDN allowlist, blocked-subdomain notices, and bounded Related Host Discovery on /admin/federation (PRIVATE_NETWORK_FEDERATION_DESIGN.md Section 9).
+  function initPrivateAllowlist(host, fmt) {
+    var ui = window.ClaireUi;
+    var cui = window.ClaireConsoleUI;
+    var esc = cui.esc;
+    var P = "console.js.admin.federation.private.";
+    var API = "/api/admin/federation/private-allowlist";
+    var STEP_TONE = { ok: "ok", skipped: "neutral", not_found: "warn", blocked: "danger", error: "danger" };
+    var IP_CLASS_TONE = { private: "accent", public: "ok", prohibited: "danger", unresolved: "warn" };
+    var st = {
+      entries: [],
+      blockedEvents: [],
+      maxEntries: 100,
+      devAllowAllPrivate: false,
+      sidecarAvailable: true,
+      loadError: null,
+      discovery: null,
+      discoveryBusy: false
+    };
+
+    var privateFailText = function (res) {
+      var code = String((res && res.error) || "");
+      if (/^[a-z0-9_]+$/.test(code)) {
+        var keys = [P + "error." + code, "console.js.admin.federation.code." + code];
+        for (var i = 0; i < keys.length; i += 1) {
+          var text = tr(keys[i]);
+          if (text !== keys[i]) return text;
+        }
+      }
+      return ui.errorText(res);
+    };
+
+    var setBanner = function (el, text, state) {
+      if (!el) return;
+      el.textContent = text || "";
+      if (state) el.setAttribute("data-state", state);
+      else el.removeAttribute("data-state");
+    };
+
+    var matchesEntries = function (hostname, entries) {
+      for (var i = 0; i < entries.length; i += 1) {
+        var e = entries[i];
+        if (hostname === e.host) return true;
+        if (e.include_subdomains && hostname.length > e.host.length + 1 && hostname.slice(hostname.length - e.host.length - 1) === "." + e.host) return true;
+      }
+      return false;
+    };
+
+    var syncDiscoveryCandidates = function () {
+      if (!st.discovery || !Array.isArray(st.discovery.candidates)) return;
+      st.discovery.candidates = st.discovery.candidates.map(function (c) {
+        var next = Object.assign({}, c);
+        if (c.reason === "own_host") return next;
+        var allowed = matchesEntries(c.host, st.entries);
+        next.already_allowed = allowed;
+        if (allowed) {
+          next.selectable = false;
+          next.reason = "already_allowed";
+        } else if (c.ip_class === "prohibited") {
+          next.selectable = false;
+          next.reason = "prohibited_ip";
+        } else if (c.ip_class === "public") {
+          next.selectable = false;
+          next.reason = "public_host";
+        } else if (c.ip_class === "unresolved") {
+          next.selectable = true;
+          next.reason = "dns_unresolved";
+        } else {
+          next.selectable = true;
+          next.reason = null;
+        }
+        return next;
+      });
+    };
+
+    // Mount Card 2 (Allowed Private FQDNs) and Card 3 (Related Host Discovery) directly as top-level sibling cards inside host.
+    host.innerHTML = cui.card({
+      id: "admin-fed-private-list-card",
+      title: tr(P + "title"),
+      icon: "lock",
+      hint: tr(P + "hint"),
+      split: false,
+      bodyHtml: '<div id="admin-fed-private-notices"></div>' +
+        '<form id="admin-fed-private-add-form">' +
+        '<div class="console-form-row">' +
+        cui.field({ id: "admin-fed-private-host", label: tr(P + "field.host"), controlHtml: '<input id="admin-fed-private-host" name="host" type="text" class="pref-input" maxlength="253" autocomplete="off" spellcheck="false" placeholder="' + esc(tr(P + "field.host_placeholder")) + '" required/>' }) +
+        cui.field({ id: "admin-fed-private-note", label: tr(P + "field.note"), controlHtml: '<input id="admin-fed-private-note" name="note" type="text" class="pref-input" maxlength="200" autocomplete="off" placeholder="' + esc(tr(P + "field.note_placeholder")) + '"/>' }) +
+        cui.btn(tr(P + "add_btn"), { type: "submit", variant: "accent", id: "admin-fed-private-add-btn" }) +
+        "</div>" +
+        cui.toggleRow({ id: "admin-fed-private-subdomains", label: tr(P + "subdomains_label"), desc: tr(P + "subdomains_hint"), checked: false, attrs: { name: "include_subdomains" } }) +
+        "</form>" +
+        cui.table({
+          headers: [tr(P + "col.host"), tr(P + "col.subdomains"), tr(P + "col.note"), tr(P + "col.updated"), tr(P + "col.actions")],
+          tbodyId: "admin-fed-private-tbody",
+          bodyHtml: "",
+          ariaLabel: tr(P + "title")
+        }) +
+        cui.result("admin-fed-private-result")
+    }) + cui.card({
+      id: "admin-fed-private-discover-card",
+      title: tr(P + "discover.title"),
+      icon: "search",
+      hint: tr(P + "discover.hint"),
+      split: false,
+      bodyHtml: '<div id="admin-fed-private-discover-unavail"></div>' +
+        '<form id="admin-fed-private-discover-form" class="console-form-row">' +
+        cui.field({ id: "admin-fed-private-discover-target", label: tr(P + "discover.target_label"), controlHtml: '<input id="admin-fed-private-discover-target" name="target" type="text" class="pref-input" maxlength="512" autocomplete="off" spellcheck="false" placeholder="' + esc(tr(P + "discover.target_placeholder")) + '" required/>' }) +
+        cui.btn(tr(P + "discover.run_btn"), { type: "submit", variant: "accent", id: "admin-fed-private-discover-btn" }) +
+        "</form>" +
+        '<div id="admin-fed-private-discover-output"></div>' +
+        cui.result("admin-fed-private-discover-result")
+    });
+
+    ui.hydrateIcons(host);
+    ui.enhanceSwitches(host);
+
+    var noticesEl = host.querySelector("#admin-fed-private-notices");
+    var addForm = host.querySelector("#admin-fed-private-add-form");
+    var hostInput = host.querySelector("#admin-fed-private-host");
+    var noteInput = host.querySelector("#admin-fed-private-note");
+    var subInput = host.querySelector("#admin-fed-private-subdomains");
+    var addBtn = host.querySelector("#admin-fed-private-add-btn");
+    var tbodyEl = host.querySelector("#admin-fed-private-tbody");
+    var listResult = host.querySelector("#admin-fed-private-result");
+    var discoverUnavail = host.querySelector("#admin-fed-private-discover-unavail");
+    var discoverForm = host.querySelector("#admin-fed-private-discover-form");
+    var discoverTarget = host.querySelector("#admin-fed-private-discover-target");
+    var discoverBtn = host.querySelector("#admin-fed-private-discover-btn");
+    var discoverOutput = host.querySelector("#admin-fed-private-discover-output");
+    var discoverResult = host.querySelector("#admin-fed-private-discover-result");
+
+    var renderBlockedCard = function () {
+      var existing = document.getElementById("admin-fed-private-blocked-card");
+      if (!st.blockedEvents.length) {
+        if (existing) existing.remove();
+        return;
+      }
+      var rowsHtml = st.blockedEvents.map(function (ev) {
+        var ctxKey = P + "blocked.context." + ev.context;
+        var ctxLabel = tr(ctxKey);
+        if (ctxLabel === ctxKey) ctxLabel = String(ev.context || "");
+        return '<tr data-private-blocked-row="' + esc(ev.host) + '">' +
+          '<td data-label="' + esc(tr(P + "blocked.col_host")) + '"><code class="pref-mono">' + esc(ev.host) + "</code></td>" +
+          '<td data-label="' + esc(tr(P + "blocked.col_parent")) + '"><code class="pref-mono">' + esc(ev.parent_host) + "</code></td>" +
+          '<td data-label="' + esc(tr(P + "blocked.col_context")) + '">' + cui.pill(ctxLabel, "neutral") + "</td>" +
+          '<td data-label="' + esc(tr(P + "blocked.col_count")) + '">' + esc(ev.count) + "</td>" +
+          '<td data-label="' + esc(tr(P + "blocked.col_last_seen")) + '">' + esc(fmt.fedTime(ev.last_seen_at)) + "</td>" +
+          '<td data-label="' + esc(tr(P + "col.actions")) + '"><div class="console-actions">' +
+          cui.btn(tr(P + "blocked.add_btn"), { variant: "accent", sm: true, attrs: { "data-private-blocked-add": ev.host } }) +
+          cui.btn(tr(P + "blocked.dismiss_btn"), { sm: true, attrs: { "data-private-blocked-dismiss": ev.host } }) +
+          "</div></td></tr>";
+      }).join("");
+      var cardHtml = cui.card({
+        id: "admin-fed-private-blocked-card",
+        title: tr(P + "blocked.title"),
+        icon: "warning",
+        split: false,
+        actionsHtml: cui.btn(tr(P + "blocked.clear_all"), { sm: true, attrs: { "data-private-blocked-clear-all": "" } }),
+        bodyHtml: cui.notice(esc(tr(P + "blocked.notice")), "warn") +
+          cui.table({
+            headers: [tr(P + "blocked.col_host"), tr(P + "blocked.col_parent"), tr(P + "blocked.col_context"), tr(P + "blocked.col_count"), tr(P + "blocked.col_last_seen"), tr(P + "col.actions")],
+            bodyHtml: rowsHtml,
+            ariaLabel: tr(P + "blocked.title")
+          })
+      });
+      var tpl = document.createElement("template");
+      tpl.innerHTML = cardHtml;
+      var nextCard = tpl.content.firstElementChild;
+      if (existing) existing.replaceWith(nextCard);
+      else host.insertBefore(nextCard, host.firstChild);
+      ui.hydrateIcons(nextCard);
+    };
+
+    var renderList = function () {
+      var notices = cui.notice(esc(tr(P + "policy_notice")), "info");
+      if (st.devAllowAllPrivate) notices += cui.notice(esc(tr(P + "dev_bypass_notice")), "warn", "", { "data-private-dev-bypass": "" });
+      if (st.loadError) notices += cui.notice(esc(privateFailText(st.loadError)), "danger", "", { "data-private-load-error": "" });
+      noticesEl.innerHTML = notices;
+
+      if (!st.entries.length) {
+        tbodyEl.innerHTML = '<tr><td colspan="5" style="color:var(--muted);text-align:center;" data-private-empty>' + esc(tr(P + "empty")) + "</td></tr>";
+      } else {
+        tbodyEl.innerHTML = st.entries.map(function (entry) {
+          var checked = entry.include_subdomains ? " checked" : "";
+          var switchAria = tr(P + "subdomains_toggle_aria", { host: entry.host });
+          return '<tr data-private-entry-row="' + esc(entry.host) + '">' +
+            '<td data-label="' + esc(tr(P + "col.host")) + '"><code class="pref-mono">' + esc(entry.host) + "</code></td>" +
+            '<td data-label="' + esc(tr(P + "col.subdomains")) + '"><input type="checkbox" switch data-private-toggle-subdomains="' + esc(entry.host) + '"' + checked + ' aria-label="' + esc(switchAria) + '"/></td>' +
+            '<td data-label="' + esc(tr(P + "col.note")) + '"><span style="overflow-wrap:anywhere">' + (entry.note ? esc(entry.note) : "—") + "</span></td>" +
+            '<td data-label="' + esc(tr(P + "col.updated")) + '">' + esc(fmt.fedTime(entry.updated_at || entry.created_at)) + "</td>" +
+            '<td data-label="' + esc(tr(P + "col.actions")) + '">' + cui.btn(tr(P + "remove_btn"), { variant: "danger", sm: true, attrs: { "data-private-remove": entry.host } }) + "</td></tr>";
+        }).join("");
+        ui.enhanceSwitches(tbodyEl);
+      }
+    };
+
+    var renderDiscovery = function () {
+      if (!st.sidecarAvailable) {
+        discoverUnavail.innerHTML = cui.notice(esc(tr(P + "discover.sidecar_unavailable")), "warn", "", { "data-private-sidecar-unavailable": "" });
+      } else {
+        discoverUnavail.replaceChildren();
+      }
+      if (discoverBtn) discoverBtn.disabled = !st.sidecarAvailable || st.discoveryBusy;
+      if (!st.discovery) {
+        discoverOutput.replaceChildren();
+        return;
+      }
+      var data = st.discovery;
+      var html = "";
+      if (data.software && data.software.name) {
+        var swName = data.software.version ? data.software.name + " " + data.software.version : data.software.name;
+        html += '<p class="hint" data-private-discover-software>' + esc(tr(P + "discover.software", { name: swName })) + "</p>";
+      }
+      var steps = Array.isArray(data.steps) ? data.steps : [];
+      if (steps.length) {
+        html += '<div class="console-actions" data-private-discover-steps>' + steps.map(function (s) {
+          var stepKey = P + "discover.step." + s.step;
+          var stepLabel = tr(stepKey);
+          if (stepLabel === stepKey) stepLabel = String(s.step || "");
+          var stKey = P + "discover.step_status." + s.status;
+          var stLabel = tr(stKey);
+          if (stLabel === stKey) stLabel = String(s.status || "");
+          return cui.pill(stepLabel + ": " + stLabel, STEP_TONE[s.status] || "neutral", "", { "data-private-discover-step": s.step, "data-private-discover-step-status": s.status });
+        }).join("") + "</div>";
+      }
+      var candidates = Array.isArray(data.candidates) ? data.candidates : [];
+      var rowsHtml = "";
+      if (!candidates.length) {
+        rowsHtml = '<tr><td colspan="5" style="color:var(--muted);text-align:center;" data-private-discover-empty>' + esc(tr(P + "discover.empty")) + "</td></tr>";
+      } else {
+        rowsHtml = candidates.map(function (c) {
+          var selectable = Boolean(c.selectable);
+          var checked = selectable && c.ip_class === "private" ? " checked" : "";
+          var disabled = selectable ? "" : " disabled";
+          var sourcesHtml = (Array.isArray(c.sources) ? c.sources : []).map(function (src) {
+            return '<code class="pref-mono">' + esc(src) + "</code>";
+          }).join(", ") || "—";
+          var clsKey = P + "discover.ip_class." + c.ip_class;
+          var clsLabel = tr(clsKey);
+          if (clsLabel === clsKey) clsLabel = String(c.ip_class || "");
+          var reasonKey = P + "discover.reason." + (c.reason || "ready");
+          var reasonLabel = tr(reasonKey);
+          if (reasonLabel === reasonKey) reasonLabel = String(c.reason || "");
+          return '<tr data-private-discover-row="' + esc(c.host) + '">' +
+            '<td data-label="' + esc(tr(P + "discover.col_select")) + '"><input type="checkbox" data-private-discover-check="' + esc(c.host) + '"' + checked + disabled + ' aria-label="' + esc(tr(P + "discover.select_aria", { host: c.host })) + '"/></td>' +
+            '<td data-label="' + esc(tr(P + "discover.col_host")) + '"><code class="pref-mono">' + esc(c.host) + "</code></td>" +
+            '<td data-label="' + esc(tr(P + "discover.col_sources")) + '">' + sourcesHtml + "</td>" +
+            '<td data-label="' + esc(tr(P + "discover.col_ip_class")) + '">' + cui.pill(clsLabel, IP_CLASS_TONE[c.ip_class] || "neutral", "", { "data-private-ip-class": c.ip_class }) + "</td>" +
+            '<td data-label="' + esc(tr(P + "discover.col_status")) + '">' + esc(reasonLabel) + "</td></tr>";
+        }).join("");
+      }
+      html += cui.table({
+        headers: [tr(P + "discover.col_select"), tr(P + "discover.col_host"), tr(P + "discover.col_sources"), tr(P + "discover.col_ip_class"), tr(P + "discover.col_status")],
+        bodyHtml: rowsHtml,
+        ariaLabel: tr(P + "discover.title")
+      });
+      if (candidates.length) {
+        var anySelectable = candidates.some(function (c) { return Boolean(c.selectable); });
+        html += cui.actions(cui.btn(tr(P + "discover.confirm_btn"), { variant: "accent", id: "admin-fed-private-discover-confirm", disabled: !anySelectable, attrs: { "data-private-discover-confirm": "" } }));
+      }
+      discoverOutput.innerHTML = html;
+      ui.hydrateIcons(discoverOutput);
+    };
+
+    var renderAll = function () {
+      renderBlockedCard();
+      renderList();
+      renderDiscovery();
+    };
+
+    var applyAllowlistPayload = function (data) {
+      if (!data || typeof data !== "object") return;
+      if (Array.isArray(data.entries)) st.entries = data.entries;
+      if (Array.isArray(data.blocked_events)) st.blockedEvents = data.blocked_events;
+      if (data.max_entries != null) st.maxEntries = Number(data.max_entries);
+      if (typeof data.dev_allow_all_private === "boolean") st.devAllowAllPrivate = data.dev_allow_all_private;
+      if (typeof data.sidecar_available === "boolean") st.sidecarAvailable = data.sidecar_available;
+      syncDiscoveryCandidates();
+      renderAll();
+    };
+
+    var loadAllowlist = function () {
+      return ui.request(API).then(function (res) {
+        st.loadError = res.ok ? null : res;
+        if (res.ok && res.data) {
+          applyAllowlistPayload(res.data);
+        } else {
+          renderAll();
+        }
+      });
+    };
+
+    var addMessage = function (data) {
+      var added = data && Array.isArray(data.added) ? data.added : [];
+      var existing = data && Array.isArray(data.existing) ? data.existing : [];
+      if (added.length) return tr(P + "added", { count: added.length, hosts: added.join(", ") });
+      if (existing.length) return tr(P + "already_exists", { hosts: existing.join(", ") });
+      return tr(P + "saved");
+    };
+
+    if (addForm) {
+      addForm.addEventListener("submit", function (ev) {
+        ev.preventDefault();
+        var hostVal = hostInput ? String(hostInput.value || "").trim() : "";
+        var noteVal = noteInput ? String(noteInput.value || "").trim() : "";
+        var includeSub = Boolean(subInput && subInput.checked);
+        if (!hostVal) return;
+        if (addBtn) addBtn.disabled = true;
+        ui.request(API, { method: "POST", body: { entries: [{ host: hostVal, include_subdomains: includeSub, note: noteVal }] } }).then(function (res) {
+          if (addBtn) addBtn.disabled = false;
+          if (!res.ok) {
+            var errMsg = privateFailText(res);
+            setBanner(listResult, errMsg, "error");
+            ui.toast(errMsg, "danger");
+            return;
+          }
+          if (hostInput) hostInput.value = "";
+          if (noteInput) noteInput.value = "";
+          if (subInput) subInput.checked = false;
+          applyAllowlistPayload(res.data);
+          var okMsg = addMessage(res.data);
+          setBanner(listResult, okMsg, "ok");
+          ui.toast(okMsg, "ok");
+        });
+      });
+    }
+
+    if (discoverForm) {
+      discoverForm.addEventListener("submit", function (ev) {
+        ev.preventDefault();
+        var target = discoverTarget ? String(discoverTarget.value || "").trim() : "";
+        if (!target || !st.sidecarAvailable || st.discoveryBusy) return;
+        st.discoveryBusy = true;
+        if (discoverBtn) discoverBtn.disabled = true;
+        setBanner(discoverResult, tr(P + "discover.running"), "busy");
+        ui.request(API + "/discover", { method: "POST", body: { target: target } }).then(function (res) {
+          st.discoveryBusy = false;
+          if (discoverBtn) discoverBtn.disabled = !st.sidecarAvailable;
+          if (!res.ok || !res.data) {
+            var errMsg = privateFailText(res);
+            setBanner(discoverResult, errMsg, "error");
+            ui.toast(errMsg, "danger");
+            return;
+          }
+          st.discovery = res.data;
+          syncDiscoveryCandidates();
+          setBanner(discoverResult, "", "");
+          renderDiscovery();
+        });
+      });
+    }
+
+    host.addEventListener("change", function (ev) {
+      var toggle = ev.target && ev.target.closest ? ev.target.closest("[data-private-toggle-subdomains]") : null;
+      if (!toggle) return;
+      var hostName = toggle.getAttribute("data-private-toggle-subdomains") || "";
+      if (!hostName) return;
+      var nextVal = Boolean(toggle.checked);
+      toggle.disabled = true;
+      ui.request(API + "/" + encodeURIComponent(hostName), { method: "PATCH", body: { include_subdomains: nextVal } }).then(function (res) {
+        if (!res.ok) {
+          toggle.checked = !nextVal;
+          toggle.disabled = false;
+          var errMsg = privateFailText(res);
+          setBanner(listResult, errMsg, "error");
+          ui.toast(errMsg, "danger");
+          return;
+        }
+        applyAllowlistPayload(res.data);
+        var okMsg = tr(P + "updated", { host: hostName });
+        setBanner(listResult, okMsg, "ok");
+        ui.toast(okMsg, "ok");
+      });
+    });
+
+    host.addEventListener("click", function (ev) {
+      var removeBtn = ev.target && ev.target.closest ? ev.target.closest("[data-private-remove]") : null;
+      if (removeBtn) {
+        var rmHost = removeBtn.getAttribute("data-private-remove") || "";
+        if (!rmHost) return;
+        ui.openDialog({
+          title: tr(P + "remove_confirm_title"),
+          icon: "trash",
+          danger: true,
+          bodyHtml: "<p>" + esc(tr(P + "remove_confirm_text", { host: rmHost })) + "</p>",
+          submitLabel: tr(P + "remove_btn"),
+          onOpen: function (dlg) { dlg.id = "admin-fed-private-remove-dialog"; },
+          onSubmit: function (_dlg, _body, submitBtn) {
+            if (submitBtn) submitBtn.disabled = true;
+            return ui.request(API + "/" + encodeURIComponent(rmHost), { method: "DELETE" }).then(function (res) {
+              if (!res.ok) {
+                if (submitBtn) submitBtn.disabled = false;
+                var errMsg = privateFailText(res);
+                setBanner(listResult, errMsg, "error");
+                ui.toast(errMsg, "danger");
+                return false;
+              }
+              applyAllowlistPayload(res.data);
+              var okMsg = tr(P + "removed", { host: rmHost });
+              setBanner(listResult, okMsg, "ok");
+              ui.toast(okMsg, "ok");
+              return true;
+            });
+          }
+        });
+        return;
+      }
+
+      var blockedAdd = ev.target && ev.target.closest ? ev.target.closest("[data-private-blocked-add]") : null;
+      if (blockedAdd) {
+        var addHost = blockedAdd.getAttribute("data-private-blocked-add") || "";
+        if (!addHost) return;
+        blockedAdd.disabled = true;
+        ui.request(API, { method: "POST", body: { entries: [{ host: addHost, include_subdomains: false, note: "" }] } }).then(function (res) {
+          if (!res.ok) {
+            blockedAdd.disabled = false;
+            var errMsg = privateFailText(res);
+            setBanner(listResult, errMsg, "error");
+            ui.toast(errMsg, "danger");
+            return;
+          }
+          applyAllowlistPayload(res.data);
+          var okMsg = addMessage(res.data);
+          setBanner(listResult, okMsg, "ok");
+          ui.toast(okMsg, "ok");
+        });
+        return;
+      }
+
+      var blockedDismiss = ev.target && ev.target.closest ? ev.target.closest("[data-private-blocked-dismiss]") : null;
+      if (blockedDismiss) {
+        var dismissHost = blockedDismiss.getAttribute("data-private-blocked-dismiss") || "";
+        if (!dismissHost) return;
+        blockedDismiss.disabled = true;
+        ui.request(API + "/blocked/" + encodeURIComponent(dismissHost), { method: "DELETE" }).then(function (res) {
+          if (!res.ok) {
+            blockedDismiss.disabled = false;
+            var errMsg = privateFailText(res);
+            setBanner(listResult, errMsg, "error");
+            ui.toast(errMsg, "danger");
+            return;
+          }
+          applyAllowlistPayload(res.data);
+          var okMsg = tr(P + "blocked.dismissed", { host: dismissHost });
+          setBanner(listResult, okMsg, "ok");
+          ui.toast(okMsg, "ok");
+        });
+        return;
+      }
+
+      var blockedClearAll = ev.target && ev.target.closest ? ev.target.closest("[data-private-blocked-clear-all]") : null;
+      if (blockedClearAll) {
+        blockedClearAll.disabled = true;
+        ui.request(API + "/blocked", { method: "DELETE" }).then(function (res) {
+          if (!res.ok) {
+            blockedClearAll.disabled = false;
+            var errMsg = privateFailText(res);
+            setBanner(listResult, errMsg, "error");
+            ui.toast(errMsg, "danger");
+            return;
+          }
+          var cleared = res.data && res.data.cleared != null ? Number(res.data.cleared) : 0;
+          applyAllowlistPayload(res.data);
+          var okMsg = tr(P + "blocked.cleared_all", { count: cleared });
+          setBanner(listResult, okMsg, "ok");
+          ui.toast(okMsg, "ok");
+        });
+        return;
+      }
+
+      var confirmBtn = ev.target && ev.target.closest ? ev.target.closest("[data-private-discover-confirm]") : null;
+      if (confirmBtn) {
+        var checkedBoxes = Array.prototype.slice.call(discoverOutput.querySelectorAll('input[data-private-discover-check]:checked:not(:disabled)'));
+        var selectedHosts = checkedBoxes.map(function (box) { return box.getAttribute("data-private-discover-check") || ""; }).filter(Boolean);
+        if (!selectedHosts.length) {
+          setBanner(discoverResult, tr(P + "discover.no_selection"), "error");
+          return;
+        }
+        confirmBtn.disabled = true;
+        var batch = selectedHosts.map(function (h) { return { host: h, include_subdomains: false, note: "" }; });
+        ui.request(API, { method: "POST", body: { entries: batch } }).then(function (res) {
+          if (!res.ok) {
+            confirmBtn.disabled = false;
+            var errMsg = privateFailText(res);
+            setBanner(discoverResult, errMsg, "error");
+            ui.toast(errMsg, "danger");
+            return;
+          }
+          applyAllowlistPayload(res.data);
+          var okMsg = addMessage(res.data);
+          setBanner(discoverResult, okMsg, "ok");
+          ui.toast(okMsg, "ok");
+        });
+      }
+    });
+
+    renderAll();
+    loadAllowlist();
   }
 
   // The embedding model of each shared knowledge base, with the mark "re-embed required" (GET /kb as the admin gives "embed_provider", "embed_model", and "reembed_required").

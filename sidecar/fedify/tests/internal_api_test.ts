@@ -1,7 +1,7 @@
 // Internal API client against the shared contract fixtures (module interface between the sidecar and Claire).
 
 import assert from "node:assert/strict";
-import { type DeliveryGone, type DeliveryResult, type OpinionObject, type ServerContact, type TimelineObject, CONTRACT_VERSION, ContractError, type InboxEvent, InternalApi, InternalApiError, type QuoteEvent, signRequest, type TimelineEvent } from "../src/internal_api.ts";
+import { type DeliveryGone, type DeliveryResult, type OpinionObject, type PrivateBlockedItem, type ServerContact, type TimelineObject, CONTRACT_VERSION, ContractError, type InboxEvent, InternalApi, InternalApiError, type QuoteEvent, signRequest, type TimelineEvent } from "../src/internal_api.ts";
 import { fakeClaire, fixture, FIXTURE_DIR, fixtureNames, KEY, NOW } from "./fixtures.ts";
 
 function client(fake = fakeClaire(), now = NOW) {
@@ -15,7 +15,7 @@ Deno.test("the signature agrees with the vector that the Python code made", asyn
 });
 
 Deno.test("each fixture has a test in this file", () => {
-  assert.deepEqual(fixtureNames(), ["actor", "actor_by_username", "actor_by_username_not_found", "actor_featured", "actor_featured_tags", "actor_gone", "actor_keys", "actor_keys_not_found", "actor_not_found", "actor_outbox", "actor_outbox_not_found", "client_task_ack", "client_tasks", "config", "context_objects", "context_tasks", "delivery_gone", "delivery_results", "fill_objects", "fill_tasks", "followers", "followers_next", "followers_not_found", "following", "heartbeat", "heartbeat_version_mismatch", "inbox_event_accept_follow", "inbox_event_blocked_domain", "inbox_event_delete_actor", "inbox_event_flag", "inbox_event_follow", "inbox_event_ignored", "inbox_event_like", "inbox_event_no_object", "inbox_event_not_an_actor", "inbox_event_reports_rejected", "inbox_event_undo_follow", "inbox_event_undo_like", "inbox_event_update_actor", "interaction_task_ack", "interaction_tasks", "note", "note_gone", "object", "object_body", "object_body_unsigned", "object_collection_likes", "object_collection_not_found", "object_collection_plus_ones", "object_collection_renditions", "object_collection_replies", "object_collection_replies_page", "object_gone", "object_not_found", "object_rendition", "opinion_objects", "opinion_tasks", "outbox_task_ack", "outbox_task_ack_not_found", "outbox_task_ack_rejected", "outbox_tasks", "portable", "quote_authorization", "quote_authorization_gone", "quote_event_accept", "quote_event_nobody", "quote_event_request", "quote_note", "quote_tasks", "server_actor_keys", "server_contacts", "server_rules", "source_index", "source_index_unsigned", "timeline_event_announce", "timeline_event_create", "timeline_event_delete", "timeline_event_mention", "timeline_event_not_public", "timeline_event_private_notice", "timeline_interest"]);
+  assert.deepEqual(fixtureNames(), ["actor", "actor_by_username", "actor_by_username_not_found", "actor_featured", "actor_featured_tags", "actor_gone", "actor_keys", "actor_keys_not_found", "actor_not_found", "actor_outbox", "actor_outbox_not_found", "client_task_ack", "client_tasks", "config", "context_objects", "context_tasks", "delivery_gone", "delivery_results", "fill_objects", "fill_tasks", "followers", "followers_next", "followers_not_found", "following", "heartbeat", "heartbeat_version_mismatch", "inbox_event_accept_follow", "inbox_event_blocked_domain", "inbox_event_delete_actor", "inbox_event_flag", "inbox_event_follow", "inbox_event_ignored", "inbox_event_like", "inbox_event_no_object", "inbox_event_not_an_actor", "inbox_event_reports_rejected", "inbox_event_undo_follow", "inbox_event_undo_like", "inbox_event_update_actor", "interaction_task_ack", "interaction_tasks", "note", "note_gone", "object", "object_body", "object_body_unsigned", "object_collection_likes", "object_collection_not_found", "object_collection_plus_ones", "object_collection_renditions", "object_collection_replies", "object_collection_replies_page", "object_gone", "object_not_found", "object_rendition", "opinion_objects", "opinion_tasks", "outbox_task_ack", "outbox_task_ack_not_found", "outbox_task_ack_rejected", "outbox_tasks", "portable", "private_blocked", "quote_authorization", "quote_authorization_gone", "quote_event_accept", "quote_event_nobody", "quote_event_request", "quote_note", "quote_tasks", "server_actor_keys", "server_contacts", "server_rules", "source_index", "source_index_unsigned", "timeline_event_announce", "timeline_event_create", "timeline_event_delete", "timeline_event_mention", "timeline_event_not_public", "timeline_event_private_notice", "timeline_interest"]);
 });
 
 Deno.test("portable lookup agrees with the fixture and handles 410 gone and 404", async () => {
@@ -95,7 +95,9 @@ Deno.test("the reports about other servers agree with the fixtures (contract 1.2
   assert.deepEqual(await api.deliveryResults((results.request.body as { results: DeliveryResult[] }).results), results.response);
   const gone = fixture("delivery_gone");
   assert.equal(await api.deliveryGone(gone.request.body as unknown as DeliveryGone), (gone.response as { removed_followers: number }).removed_followers);
-  assert.deepEqual(fake.calls, ["server_contacts", "delivery_results", "delivery_gone"].map((n) => `POST ${fixture(n).request.path}`));
+  const privateBlocked = fixture("private_blocked");
+  assert.deepEqual(await api.privateBlocked((privateBlocked.request.body as { events: PrivateBlockedItem[] }).events), privateBlocked.response);
+  assert.deepEqual(fake.calls, ["server_contacts", "delivery_results", "delivery_gone", "private_blocked"].map((n) => `POST ${fixture(n).request.path}`));
 });
 
 Deno.test("each inbox event gets the decision of its fixture", async () => {
@@ -280,7 +282,7 @@ Deno.test("quote tasks, the quoting note, authorizations, and quote events agree
 
 Deno.test("a server error is an error, not an absent actor", async () => {
   const { api, fake } = client();
-  assert.equal(CONTRACT_VERSION, "1.38");
+  assert.equal(CONTRACT_VERSION, "1.39");
   const badActor = { ...fixture("actor").response, fields: [{ name: "Site", value: 123 }] };
   fake.overrides.set(`GET ${fixture("actor").request.path}`, { status: 200, response: badActor });
   await assert.rejects(api.actor("116412345678901234"), ContractError);

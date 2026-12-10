@@ -180,7 +180,7 @@ Deno.test("the rules for other servers stay in memory until the entity tag in th
     assert.equal(blockCalls(), 1);
 
     fake.config = { server_rules_etag: '"changed"' };
-    fake.overrides.set("GET /internal/federation/v1/server-rules", { status: 200, response: { suspended: ["remote.example", "192.0.2.7"], unavailable: ["down.example"], reject_media: ["media.example"], purged: [] } });
+    fake.overrides.set("GET /internal/federation/v1/server-rules", { status: 200, response: { suspended: ["remote.example", "192.0.2.7"], unavailable: ["down.example"], reject_media: ["media.example"], purged: [], private_allowlist: [] } });
     fake.now += 600;
     assert.equal(await sidecar.isBlocked("remote.example"), true);
     assert.equal(await sidecar.isBlocked("blocked.example"), false);

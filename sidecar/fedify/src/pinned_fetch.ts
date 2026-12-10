@@ -1,12 +1,11 @@
-// The POST of a delivery of the knowledge federation with a pinned address (KNOWLEDGE_FEDERATION.md Section 14.5).
+// The POST of a delivery of the knowledge federation with a pinned address (KNOWLEDGE_FEDERATION.md Section 14.5, PRIVATE_NETWORK_FEDERATION_DESIGN.md Section 7.3).
 //
-// The check of an address (validatePublicUrl of Fedify) resolves the name, and fetch resolves it again when it connects: between the two lookups a DNS answer can change (DNS rebinding), and the POST can go to a private address. Fedify 2.4.5 pins the connection on Node.js and Bun only; it has no pinner for Deno, and fetch of Deno has no option for the address of the connection (Deno.createHttpClient can send to a fixed TCP address, but without TLS).
-// This module does the request itself: it resolves the name one time, refuses the request when one address is not public, connects to the first address (Deno.connect), starts TLS with the name of the URL (Deno.startTls: the server name of TLS and the check of the certificate use the name, not the address), and sends one HTTP/1.1 request with "Connection: close". It reads only the status line: the delivery needs only the status, and the body of the answer is not read.
-// No new dependency: Deno and the address checks of @fedify/vocab-runtime (isValidPublicIPv4Address, isValidPublicIPv6Address) only.
+// This module resolves the host once, evaluates every resolved IP through private_network.ts (permitting RFC 1918, CGNAT, and IPv6 ULA only for allowlisted FQDNs while always blocking loopback and IMDS), connects to the first address (Deno.connect), starts TLS with the URL hostname (Deno.startTls), and sends one HTTP/1.1 request with "Connection: close".
 
 import { lookup as dnsLookup } from "node:dns/promises";
 import { isIP } from "node:net";
-import { isValidPublicIPv4Address, isValidPublicIPv6Address } from "@fedify/vocab-runtime";
+import type { PrivateBlockedContext } from "./internal_api.ts";
+import { evaluateHostAddresses, normalizeAllowlistHost, type PrivateNetworkPolicy } from "./private_network.ts";
 
 // A connection: Deno.Conn and Deno.TlsConn have these functions.
 export interface ByteConn {
@@ -24,7 +23,7 @@ export interface PinnedTransport {
   startTls(conn: ByteConn, hostname: string): Promise<ByteConn>;
 }
 
-// An address of the request is not public: the delivery is refused (inbox_private_address), as the check before it.
+// An address of the request is not permitted: the delivery is refused (inbox_private_address), as the check before it.
 export class PrivateAddressError extends Error {
   constructor(message: string) {
     super(message);
@@ -42,24 +41,31 @@ export const denoTransport: PinnedTransport = {
   startTls: (conn, hostname) => Deno.startTls(conn as Deno.TcpConn, { hostname }),
 };
 
-function isPublic(address: string, family: number): boolean {
-  return family === 4 ? isValidPublicIPv4Address(address) : family === 6 ? isValidPublicIPv6Address(address) : false;
-}
+const EMPTY_POLICY: PrivateNetworkPolicy = { allowAllPrivate: false, allowlist: [] };
 
-// The addresses of the host of a URL, each one public. Throws PrivateAddressError when one address is not public or when the lookup gives no address; another error of the lookup goes to the caller.
-export async function publicAddresses(transport: PinnedTransport, hostname: string): Promise<string[]> {
+// Resolves `hostname` and checks every IP against the 3-way classifier and private allowlist. Throws PrivateAddressError on strictly_prohibited, unallowed permitted_private, or empty DNS results.
+export async function allowedAddresses(
+  transport: PinnedTransport,
+  hostname: string,
+  policy: PrivateNetworkPolicy = EMPTY_POLICY,
+  onBlockedSubdomain?: (host: string, parentHost: string, context: PrivateBlockedContext) => void,
+): Promise<string[]> {
   const literal = hostname.startsWith("[") && hostname.endsWith("]") ? hostname.slice(1, -1) : hostname;
-  const literalFamily = isIP(literal);
-  const found = literalFamily !== 0 ? [{ address: literal, family: literalFamily }] : await transport.lookup(literal);
-  const addresses: string[] = [];
-  for (const entry of found) {
-    const family = isIP(entry.address);
-    if (family === 0) continue;
-    if (!isPublic(entry.address, family)) throw new PrivateAddressError(`the address ${entry.address} of ${literal} is not public`);
-    addresses.push(entry.address);
+  if (policy.allowAllPrivate) {
+    const literalFamily = isIP(literal);
+    const found = literalFamily !== 0 ? [{ address: literal, family: literalFamily }] : await transport.lookup(literal);
+    const addresses = found.filter((entry) => isIP(entry.address) !== 0).map((entry) => entry.address);
+    if (addresses.length === 0) throw new PrivateAddressError(`${literal} has no address`);
+    return addresses;
   }
-  if (addresses.length === 0) throw new PrivateAddressError(`${literal} has no address`);
-  return addresses;
+  const verdict = await evaluateHostAddresses(literal, policy.allowlist, { resolve: (host) => transport.lookup(host) });
+  if (verdict.ok) return verdict.addresses;
+  if (verdict.reason === "blocked_private_host" && verdict.blockedParent !== null) {
+    const normalized = normalizeAllowlistHost(literal);
+    if (normalized !== null) onBlockedSubdomain?.(normalized, verdict.blockedParent.host, "delivery");
+  }
+  if (verdict.reason === "dns_failure") throw new PrivateAddressError(`${literal} has no address`);
+  throw new PrivateAddressError(`the address ${verdict.address ?? "unknown"} of ${literal} is not permitted`);
 }
 
 async function writeAll(conn: ByteConn, data: Uint8Array): Promise<void> {
@@ -89,8 +95,12 @@ async function readStatus(conn: ByteConn): Promise<number> {
   throw new TypeError("the head of the answer is too large");
 }
 
-// A fetch for the POST of a delivery that connects only to an address that it checked. The result is a Response with the status of the answer and no body. Throws PrivateAddressError for an address that is not public; each other failure is an error of the request (the caller tries again later). The signal closes the connection.
-export function pinnedFetch(transport: PinnedTransport = denoTransport): typeof fetch {
+// A fetch for the POST of a delivery that connects only to an address that it checked. The result is a Response with the status of the answer and no body. Throws PrivateAddressError for a disallowed address; each other failure is an error of the request (the caller tries again later). The signal closes the connection.
+export function pinnedFetch(
+  transport: PinnedTransport = denoTransport,
+  policyProvider?: () => Promise<PrivateNetworkPolicy> | PrivateNetworkPolicy,
+  onBlockedSubdomain?: (host: string, parentHost: string, context: PrivateBlockedContext) => void,
+): typeof fetch {
   return (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const request = new Request(input, init);
     if (!transport.canResolve()) return await globalThis.fetch(request, init);
@@ -98,7 +108,8 @@ export function pinnedFetch(transport: PinnedTransport = denoTransport): typeof 
     signal?.throwIfAborted();
     const url = new URL(request.url);
     if (url.protocol !== "https:" && url.protocol !== "http:") throw new TypeError(`the scheme ${url.protocol} is not supported`);
-    const addresses = await publicAddresses(transport, url.hostname);
+    const policy = policyProvider !== undefined ? await policyProvider() : EMPTY_POLICY;
+    const addresses = await allowedAddresses(transport, url.hostname, policy, onBlockedSubdomain);
     const body = new Uint8Array(await request.arrayBuffer());
     const port = url.port !== "" ? Number(url.port) : url.protocol === "https:" ? 443 : 80;
     let conn: ByteConn | null = null;

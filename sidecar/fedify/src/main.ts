@@ -19,6 +19,7 @@ import { CONTEXT_TASK_BATCH } from "./context.ts";
 import { OPINION_TASK_BATCH } from "./opinions.ts";
 import { FILL_TASK_BATCH } from "./fills.ts";
 import { loopbackFetch } from "./loopback.ts";
+import { ssrfGuardFetch } from "./private_network.ts";
 import { CONTRACT_VERSION, InternalApi } from "./internal_api.ts";
 import { resolvePublicHost } from "./probes.ts";
 import { createSidecarQueues } from "./queues.ts";
@@ -65,9 +66,14 @@ if (import.meta.main) {
   const realFetch = globalThis.fetch;
   const api = new InternalApi({ key, transport: (request) => realFetch(request, { client }) });
   const sidecarQueues = createSidecarQueues(db);
-  const sidecar = new Sidecar({ api, kv: new SqliteKvStore(db), queue: sidecarQueues.queues, serviceKey: key, debug: isFedifyDebugEnabled() });
+  const sidecar = new Sidecar({ api, kv: new SqliteKvStore(db), queue: sidecarQueues.queues, serviceKey: key, debug: isFedifyDebugEnabled(), ssrfGuardInstalled: true, discoveryFetch: realFetch });
+  // Private network SSRF guard (PRIVATE_NETWORK_FEDERATION_DESIGN.md Section 7.1): wraps realFetch below loopbackFetch so every outbound request and redirect hop enforces the 3-way IP classifier and FQDN allowlist.
+  const guardedFetch = ssrfGuardFetch(realFetch, {
+    policy: () => sidecar.privateNetworkPolicy(),
+    onBlockedSubdomain: (host, parentHost, context) => sidecar.recordBlockedSubdomain(host, parentHost, context),
+  });
   // RD30 (FEDERATION_REMOTE_READING_DESIGN.md Section 6.7): a request of Fedify to the origin of this server goes to the request handler of this process, not to the network.
-  globalThis.fetch = loopbackFetch(realFetch, async () => (await sidecar.config()).canonical_origin, (request) => sidecar.handle(request), async () => (await sidecar.config()).handle_host);
+  globalThis.fetch = loopbackFetch(guardedFetch, async () => (await sidecar.config()).canonical_origin, (request) => sidecar.handle(request), async () => (await sidecar.config()).handle_host);
 
   const beat = async () => {
     try {
