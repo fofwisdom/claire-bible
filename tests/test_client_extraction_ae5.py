@@ -1165,7 +1165,6 @@ def test_additional_renditions_go_with_the_staged_task_and_its_submit(tmp_path: 
     assert unsafe["ok"] is False and unsafe["errors"][0]["field"] == "renditions.academic"
     done = submit({**_valid_payload(), "renditions": bodies})
     assert done["ok"] is True and done["committed"] is True
-    assert (done["renditions"], done["missing_renditions"]) == (["standard", "concise", "academic"], [])
     post_conn = dbm.connect_existing(world.settings.db_file, readonly=True)
     try:
         listed = renditions_store.list_renditions(post_conn, doc_id, world.alice_kb.id)
@@ -1261,7 +1260,7 @@ def test_an_agent_commit_by_entity_id_keeps_the_alias_rules_of_the_resolver(tmp_
         check.close()
 
 
-def test_a_commit_gives_the_silvercord_address_and_the_missing_renditions(tmp_path: Path) -> None:
+def test_a_commit_gives_the_silvercord_address(tmp_path: Path) -> None:
     from claire.store import permalinks
 
     world = _setup_world(tmp_path)
@@ -1285,6 +1284,5 @@ def test_a_commit_gives_the_silvercord_address_and_the_missing_renditions(tmp_pa
     finally:
         check_conn.close()
     assert done["permalink_url"] == f"{ORIGIN}/silvercord/{token}"
-    assert (done["renditions"], done["missing_renditions"]) == (["standard"], ["concise", "academic"])
     # Without the settings of the server, there is no public address: the result gives no guessed address.
     assert commit("no_address", None)["permalink_url"] is None

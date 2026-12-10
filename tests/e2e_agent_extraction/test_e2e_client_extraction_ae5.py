@@ -193,12 +193,11 @@ def test_e2e_mcp_oauth_client_extraction_full_lifecycle_and_guards(claire_factor
     assert committed["oauth_client_id"] == oauth_client_id
     assert committed["model"] == "gemini-3.8-flash"
     assert committed["entities_created"] == 2 and committed["relations_added"] == 1
-    # The commit gives the Silvercord address of the document and the additional renditions that the document does not have: the agent client gives the address to the user and asks for the renditions.
+    # The commit gives the Silvercord address of the document: the agent client gives the address to the user.
     silvercord_origin, silvercord_token = committed["permalink_url"].rsplit("/silvercord/", 1)
     assert silvercord_origin.startswith("http") and permalinks.plausible_token(silvercord_token)
     with sqlite3.connect(env.settings.db_file) as address_conn:
         assert permalinks.token_of(address_conn, "document", doc_id) == silvercord_token
-    assert (committed["renditions"], committed["missing_renditions"]) == (["standard"], ["concise", "academic"])
 
     # 8. Post-commit queryability via kb="personal" and telemetry client_id attribution.
     _, search_post = mcp_call(env.client, ro_tok, "entity_search", {"query": "ClaireArchitecture", "kb": "personal"})

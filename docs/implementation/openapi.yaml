@@ -8278,22 +8278,6 @@ components:
             - type: "null"
           default: null
           title: "Permalink Url"
-        renditions:
-          anyOf:
-            - items:
-                type: string
-              type: array
-            - type: "null"
-          default: null
-          title: Renditions
-        missing_renditions:
-          anyOf:
-            - items:
-                type: string
-              type: array
-            - type: "null"
-          default: null
-          title: "Missing Renditions"
         lease_expires_at:
           anyOf:
             - type: number

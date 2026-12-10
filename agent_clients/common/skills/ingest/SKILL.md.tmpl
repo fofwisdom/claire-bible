@@ -52,10 +52,6 @@ Use this skill whenever the user wants to save, ingest, upload, archive, extract
 3. If `count == 0`, give a clear welcoming message telling the user that no pending items are waiting and to paste a URL, local file path, or text note to start.
 4. Otherwise invoke `{{EXTRACTOR_REF}}` inheriting the main agent's active model and pass the pending `document_id` items from `sources` together with the main agent's exact active processing LLM model name, then report the extraction result together with the remaining pending count.
 
-## After the Extraction: Report and Rendition Question
+## After the Extraction: Report
 
-1. **Report with the Silvercord link**: When `{{EXTRACTOR_REF}}` returns a committed extraction, report the title, `document_id`, and the entity and relation counts, and give `permalink_url` of the commit result as the Silvercord link (`실버코드`) of the document. Give the address exactly as the server returned it. If `permalink_url` is absent or null, give no link and do not build an address yourself.
-2. **Ask about more renditions**: After the report of one document, ask one time if the user wants one more rendition: concise (`간결`), academic (`학술`), or both. Offer only the templates of `missing_renditions`. Say in the question that a rendition after the extraction runs the extraction of the document again from the stored text.
-   - Do not ask when `missing_renditions` is empty, when the user selected renditions in this request, when the run came from an answer to this question, or when the request extracted more than one document (a queue drain: give the link of each document only).
-   - When the user selects a template, call `extract_stage(document_id="<id>", force=True, renditions=[...])` with the selected templates and hand `document_id` to `{{EXTRACTOR_REF}}` (Flow D). The answer of the user is the authorization of this re-extraction. Then give the report of step 1 again, without a new question.
-   - When the user wants none, do nothing more.{{INGEST_HANDOFF_NOTE}}
+When `{{EXTRACTOR_REF}}` returns a committed extraction, report the title, `document_id`, and the entity and relation counts, and give `permalink_url` of the commit result as the Silvercord link (`실버코드`) of the document. Give the address exactly as the server returned it. If `permalink_url` is absent or null, give no link and do not build an address yourself. For a request that extracted more than one document, give the link of each document.{{INGEST_HANDOFF_NOTE}}

@@ -78,7 +78,7 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
     assert "bridge_targets" in claude_extractor
     assert "valid_at" in claude_extractor and "valid_from" in claude_extractor
     assert "force=True" in claude_extractor
-    assert "`permalink_url` and `missing_renditions` (copy both exactly from the commit result)" in claude_extractor
+    assert "`permalink_url` (copy it exactly from the commit result)" in claude_extractor
 
     claude_ingest = (claude_dir / "skills" / "ingest" / "SKILL.md").read_text(encoding="utf-8")
     assert "extract_stage(" in claude_ingest
@@ -92,9 +92,10 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
     assert "`extract_claim` cannot select `renditions`" in claude_ingest
     assert "/claire:regenerate" in claude_ingest
     assert "/claire:extract" not in claude_ingest
-    assert "## After the Extraction: Report and Rendition Question" in claude_ingest
+    assert "## After the Extraction: Report\n" in claude_ingest
     assert "give `permalink_url` of the commit result as the Silvercord link" in claude_ingest
-    assert "Offer only the templates of `missing_renditions`." in claude_ingest
+    # The skill does not ask for more renditions after an ingest: the user names them in the request.
+    assert "Rendition Question" not in claude_ingest and "missing_renditions" not in claude_ingest
 
     claude_regenerate = (claude_dir / "skills" / "regenerate" / "SKILL.md").read_text(encoding="utf-8")
     assert "extract_stage(" in claude_regenerate
@@ -115,7 +116,7 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
     assert "claire:extractor" in claude_runner
     assert "extract_queue(" in claude_runner
     assert "payload.model" in claude_runner
-    assert "`permalink_url` and `missing_renditions` copied exactly from the commit result" in claude_runner
+    assert "`permalink_url` copied exactly from the commit result" in claude_runner
     assert len(claude_runner.splitlines()) <= 20
 
     claude_query = (claude_dir / "skills" / "query" / "SKILL.md").read_text(encoding="utf-8")
@@ -228,7 +229,7 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
     assert "gemini-3.8-flash" in ag_extractor
     ag_skill = (ag_dir / "skills" / "claire" / "SKILL.md").read_text(encoding="utf-8")
     assert builder._frontmatter(ag_skill)["name"] == "claire"
-    assert "## After the Extraction: Report and Rendition Question" in ag_skill and ag_skill.count("give `permalink_url` of the commit result as the Silvercord link") == 2
+    assert "## After the Extraction: Report\n" in ag_skill and ag_skill.count("give `permalink_url` of the commit result as the Silvercord link") == 2
     assert "claire ingest" in ag_skill
     assert "claire regenerate" in ag_skill
     assert "claire query" in ag_skill
@@ -267,7 +268,7 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
     assert "agents/claire-extractor.md" not in codex_skill
     assert "If the context states only a less exact name (a display name or a model family), give that name as the context states it." in codex_skill
     assert "Claire then shows the name of the agent client for the document." in codex_skill
-    assert "## After the Extraction: Report and Rendition Question" in codex_skill and codex_skill.count("give `permalink_url` of the commit result as the Silvercord link") == 2
+    assert "## After the Extraction: Report\n" in codex_skill and codex_skill.count("give `permalink_url` of the commit result as the Silvercord link") == 2
     codex_extractor_reference = (codex_dir / "skills" / "claire" / "references" / "extractor.md").read_text(encoding="utf-8")
     assert codex_extractor_reference.startswith("# Claire Extractor Subagent (`claire-extractor`)")
     assert sorted(p.relative_to(codex_dir / "skills").as_posix() for p in (codex_dir / "skills").rglob("*") if p.is_file()) == ["claire/SKILL.md", "claire/agents/openai.yaml", "claire/assets/icon-large.png", "claire/assets/icon-small.svg", "claire/references/extractor.md"]
