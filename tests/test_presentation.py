@@ -376,7 +376,7 @@ def test_compose_presentation_prompt_adoc():
         detail="= Title\nSee image::https://example.com/arch.png[System Architecture]\n",
         images=[{"url": "https://example.com/arch.png", "caption": "System Architecture"}],
     )
-    assert "시각 자료(이미지) 목록" in prompt_with_images
+    assert "시각 자료 (이미지) 목록" in prompt_with_images
     assert "image::https://example.com/arch.png[System Architecture]" in prompt_with_images
 
 

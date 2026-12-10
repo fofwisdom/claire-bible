@@ -31,7 +31,8 @@ def _validate_worldview(worldview: str) -> Worldview:
 # v10: worldview-parameterized extraction, judge, and research prompts (Phase 1 worldview isolation).
 # v11: optional inert <reference_layer_lexicon> block for read-only cross-layer Mention/identity grounding.
 # v12: per-document worldview_hint ('real' | 'fictional' | 'mixed') classification during extraction.
-PROMPT_VERSION = "extract-v12"
+# v13: 초록(summary)에는 괄호 표현을 쓰지 않고, observations와 key_claims의 설명 괄호는 앞말과 한 칸 띄어 쓴다 (owner, 2026-12-10).
+PROMPT_VERSION = "extract-v13"
 # 프레젠테이션 저작 프롬프트 버전
 PRESENTATION_PROMPT_VERSION = "pres-v2"
 
@@ -41,6 +42,13 @@ _MERGED_DOC_CHAR_BUDGET = _SINGLE_DOC_CHAR_BUDGET * 2
 # render_detail 재시도 하한선(docs/implementation/EXPANSION.md §3.3b) — 이보다 짧으면 두 출처를
 # 담기엔 명백히 부족하다고 보고 목표 분량을 올려 재시도.
 _MERGED_DETAIL_MIN_CHARS = 1000
+
+# 괄호 표기 (owner, 2026-12-10): 초록을 뺀 모든 프롬프트가 같은 규칙을 쓴다. 초록에는 괄호 표현을 쓰지 않는다.
+PARENTHESES_RULE_KO = "괄호 표기: 앞말을 설명하는 소괄호는 문장·제목·목록 어디서나 앞말과 한 칸 띄어 쓴다 (예: '고주파 제어 (high-frequency control)', '512 스텝 (10.24초)'). 닫는 괄호 뒤의 조사는 붙여 쓴다 (예: '오도미터 (odometer)는'). 수식·코드·마크업 문법의 괄호와 원문 고유 표기 (예: 'f(x)', 'Poly(A)')는 바꾸지 않는다."
+PARENTHESES_RULE_EN = "In Korean text, put one space before an opening parenthesis that explains the preceding word (e.g. '고주파 제어 (high-frequency control)', '512 스텝 (10.24초)'), and attach a particle directly to the closing parenthesis (e.g. '오도미터 (odometer)는'). Leave the parentheses of formulas, code, markup syntax, and source-specific notations (e.g. 'f(x)', 'Poly(A)') as they are."
+PARENTHESES_RULE_SHORT_KO = "설명 괄호는 앞말과 한 칸 띄어 쓴다"
+PARENTHESES_RULE_SHORT_EN = "one space before an explanatory parenthesis"
+ABSTRACT_NO_PARENTHESES_EN = "Do NOT use parenthetical expressions '( )' in the summary. Do not put an original-language term, an abbreviation, an example, or a number in parentheses; write it as a part of the sentence or leave it out."
 
 _SYS = """You extract a knowledge-graph fragment from a single source document for a
 personal knowledge base about AI/software tools and research.
@@ -55,6 +63,8 @@ Rules:
   * NO Preface/Prologue: NEVER write an introductory preface (서문/머리말), teaser, or outline of what the document will discuss. Do NOT merely summarize the opening paragraphs, motivation, or background.
   * NO Meta-phrasing: NEVER use introductory meta-phrases such as '이 글은/본 문서는 ~를 다룬다', '~에 대해 소개한다', '~의 배경을 살펴본다', or '~를 설명한다'. Write direct, substantive factual statements of what was built, how it works, and what was achieved.
   * Plain text ONLY: Do NOT use any AsciiDoc or Markdown markup syntax (e.g. NEVER use headers like '= Title' or '== Section', block markers like '[NOTE]', tables '|===', links 'link:...', lists, bold/italic, or quote formatting).
+  * NO parentheses: {abstract_no_parentheses}
+- PARENTHESES (every `observations` item and `key_claims`; not `summary`, and not an entity `name` or `aliases`): {parentheses_rule}
 - entities: the key things this document is ABOUT (tools, repos, models, people, orgs, concepts...).
   * Cross-lingual & Canonical Aliases: For proper nouns (characters, persons, organizations, tools, concepts) in translated or localized documents (e.g., Korean text of a foreign or multilingual work), populate `aliases` with the standard English/original name, transliteration variants, and canonical full/short names when known from the text or domain context (e.g., extracting `name="마커스"` with `aliases=["Marcus"]`, `name="울리히"` with `aliases=["Ulrich"]`, `name="이니그마"` with `aliases=["Enigma"]`, `name="메디슨 포켓"` with `aliases=["Medicine Pocket"]`, `name="라플라스"` with `aliases=["Laplace", "Laplace Scientific Computing Center", "라플라스 연구 센터"]`).
 - TABLES & DATA MATRICES: When the document contains tables, benchmarks, or comparison matrices,
@@ -90,6 +100,8 @@ Rules:
   * NO Preface/Prologue: NEVER write an introductory preface (서문/머리말), teaser, or outline of what the document will discuss. Do NOT merely summarize the opening paragraphs, motivation, or background.
   * NO Meta-phrasing: NEVER use introductory meta-phrases such as '이 글은/본 문서는 ~를 다룬다', '~에 대해 소개한다', '~의 배경을 살펴본다', or '~를 설명한다'. Write direct, substantive statements of what occurs, how the setting works, and what is established in the work.
   * Plain text ONLY: Do NOT use any AsciiDoc or Markdown markup syntax (e.g. NEVER use headers like '= Title' or '== Section', block markers like '[NOTE]', tables '|===', links 'link:...', lists, bold/italic, or quote formatting).
+  * NO parentheses: {abstract_no_parentheses}
+- PARENTHESES (every `observations` item and `key_claims`; not `summary`, and not an entity `name` or `aliases`): {parentheses_rule}
 - entities: the key things this document is ABOUT (characters, people, factions, organizations, locations, items, artifacts, events, works, concepts...). Do NOT force narrative, game, or literary entities into software or tool types when a person, organization, work, or concept type fits better.
   * Cross-lingual & Canonical Aliases: For proper nouns (characters, persons, organizations, factions, artifacts, concepts) in translated or localized documents (e.g., Korean text of a foreign or multilingual work), populate `aliases` with the standard English/original name, transliteration variants, and canonical full/short names when known from the text or fictional canon (e.g., extracting `name="마커스"` with `aliases=["Marcus"]`, `name="울리히"` with `aliases=["Ulrich"]`, `name="이니그마"` with `aliases=["Enigma"]`, `name="메디슨 포켓"` with `aliases=["Medicine Pocket"]`, `name="라플라스"` with `aliases=["Laplace", "Laplace Scientific Computing Center", "라플라스 연구 센터"]`).
 - FICTIONAL CANON GROUNDING: Extract ONLY statements, traits, and relationships grounded directly in the source document or the fictional work's canon. NEVER backfill biographies, historical facts, or attributes from external real-world memory (for example, if a fictional character shares a name with or is modeled on a real historical figure, extract only what the fictional context states).
@@ -540,7 +552,7 @@ def extract_system_prompt(ontology_block: str, *, worldview: Worldview = "real",
     """구조화 추출을 위한 시스템 프롬프트 반환."""
     wv = _validate_worldview(worldview)
     template = _SYS_FICTIONAL if wv == "fictional" else _SYS
-    return template.format(ontology=ontology_block, reference_lexicon_block=_reference_lexicon_block(reference_lexicon))
+    return template.format(ontology=ontology_block, reference_lexicon_block=_reference_lexicon_block(reference_lexicon), abstract_no_parentheses=ABSTRACT_NO_PARENTHESES_EN, parentheses_rule=PARENTHESES_RULE_EN)
 
 
 def doc_to_prompt(doc: Document, *, full_content: bool = False) -> str:
@@ -589,7 +601,7 @@ def extract_fallback_prompt(sys: str, body: str) -> str:
         '"entities":[{"name":str,"type":str,"aliases":[str],'
         '"observations":[str],"proposed_type":str|null}],'
         '"relations":[{"source":str,"target":str,"type":str,"proposed_type":str|null}]}'
-        + "\n(Note: 'summary' must be 1-3 factual plain text sentences in Korean written style providing an executive summary across the entire document without writing an introductory preface, teaser, or markup)\n"
+        + "\n(Note: 'summary' must be 1-3 factual plain text sentences in Korean written style providing an executive summary across the entire document without writing an introductory preface, teaser, markup, or parentheses)\n"
         + "\n\nDOCUMENT:\n"
         + body
     )
@@ -601,7 +613,8 @@ def summarize_document_prompt(doc: Document) -> str:
     return (
         "Summarize the entire document below into a cohesive 3 to 5 sentence executive summary in Korean (한국어) written style (문어체: ~한다/~이다, no conversational honorifics). "
         "Keep proper nouns, product names, and technical terms in their original form without transliteration. "
-        "Output ONLY pure plain text without Markdown, AsciiDoc, prefaces, or bullet lists.\n\n"
+        "Output ONLY pure plain text without Markdown, AsciiDoc, prefaces, or bullet lists. "
+        f"{ABSTRACT_NO_PARENTHESES_EN}\n\n"
         f"{body}\n\nSUMMARY:"
     )
 
@@ -624,6 +637,7 @@ def summarize_search_prompt(query: str, context: str, *, worldview: Worldview = 
         "do not use conversational honorifics like ~합니다/~해요), but keep proper nouns, "
         "product/tool names, and technical terms in their original form (do not transliterate). "
         "Write in pure plain text without any AsciiDoc or Markdown markup syntax. "
+        f"{PARENTHESES_RULE_EN} "
         "Be concise.\n\n"
         f"QUERY: {query}\n\nCONTEXT:\n{context}\n\nANSWER:"
     )
@@ -673,9 +687,9 @@ def images_block_adoc(images: list[dict]) -> str:
         "원칙: **내용 이해에 꼭 필요한 그림만** 넣는다. 구조도·아키텍처 다이어그램, 데이터 차트/그래프, "
         "알고리즘·플로우 도식, 핵심 스크린샷 같은 **설명적 그림**만 허용한다. 관련 내용 바로 옆에 "
         'AsciiDoc `image::url[alt 설명, title="캡션"]` 형태로 넣되 url 은 목록 값을 한 글자도 바꾸지 말고 그대로, '
-        "alt 와 title 캡션은 한국어(문어체 서술)로 달아라.\n"
+        "alt 와 title 캡션은 한국어 (문어체 서술)로 달아라.\n"
         "다음은 절대 넣지 마라: 대표/히어로/썸네일/소셜카드 이미지, 장식·분위기 사진, 인물·프로필 사진, "
-        "로고·아이콘, 테이블(표) 내부에 삽입되어 있던 부속 아이콘/미디어, 본문 이해와 무관하거나 그저 '예쁜' 이미지. **애매하면 넣지 마라.** 필요한 설명적 그림이 하나도 없으면 넣지 않는다.\n"
+        "로고·아이콘, 테이블 (표) 내부에 삽입되어 있던 부속 아이콘/미디어, 본문 이해와 무관하거나 그저 '예쁜' 이미지. **애매하면 넣지 마라.** 필요한 설명적 그림이 하나도 없으면 넣지 않는다.\n"
         f"{listing}\n"
     )
 
@@ -737,13 +751,13 @@ def compose_presentation_prompt_adoc(
 
     Presenti.ai 가이드라인을 반영:
     1. One Slide, One Message & 결론형 제목 작성 (단순 요약 불릿 열거 금지)
-    2. 헤드라인 + 시각 자료(이미지/다이어그램/표/콜아웃) + 근거 & 하이라이트 레이아웃
-    3. 3초 내 인지를 위한 AsciiDoc 하이라이트(#키워드#) 적극 적용
-    4. 본문 시각 자료(이미지) 활용
+    2. 헤드라인 + 시각 자료 (이미지/다이어그램/표/콜아웃) + 근거 & 하이라이트 레이아웃
+    3. 3초 내 인지를 위한 AsciiDoc 하이라이트 (#키워드#) 적극 적용
+    4. 본문 시각 자료 (이미지) 활용
     5. 16:9 와이드스크린 표준 비율 규격
     """
     focus_section = (
-        f"\n[★ 최우선 중점 발표 초점(Focus)]\n"
+        f"\n[★ 최우선 중점 발표 초점 (Focus)]\n"
         f"- 이번 발표에서는 다음 주제 및 관점을 가장 비중 있게 다루어라: **{focus.strip()}**\n"
         f"- 해당 주제에 대해 원문의 기술적 세부사항과 작동 원리를 심도 있게 풀어내라.\n\n"
         if focus and focus.strip()
@@ -778,7 +792,7 @@ def compose_presentation_prompt_adoc(
             extracted_images.append({"src": src, "alt": alt})
 
     if extracted_images:
-        img_lines = ["\n[★ 본문에 포함된 시각 자료(이미지) 목록 - 장표에 적극 배치 필수]"]
+        img_lines = ["\n[★ 본문에 포함된 시각 자료 (이미지) 목록 - 장표에 적극 배치 필수]"]
         img_lines.append("원문에 아래 시각 자료들이 포함되어 있다. 설명글만 나열하지 말고, 핵심 아키텍처/비교/설명 장표에 `image::{경로}[{설명}, 600, align=\"center\"]` 문법으로 적절히 배치하라:")
         for idx, item in enumerate(extracted_images[:6], 1):
             img_lines.append(f"- 이미지 {idx}: `image::{item['src']}[{item['alt']}]`")
@@ -787,13 +801,13 @@ def compose_presentation_prompt_adoc(
     else:
         images_section = (
             "\n[★ 시각 자료 및 이미지 활용 안내]\n"
-            "- 원문에 아키텍처 다이어그램, 도식, 캡처 등 이미지 링크(`image::...[]`)가 있다면 반드시 슬라이드에 포함하라.\n"
-            "- 이미지가 없는 경우 단순 텍스트 나열을 피하고 비교 표(`|===`), 인용구(`[quote]`), 핵심 콜아웃(`[NOTE]`, `[TIP]`, `[IMPORTANT]`)을 적극 배치하여 시각적 설득력을 극대화하라.\n\n"
+            "- 원문에 아키텍처 다이어그램, 도식, 캡처 등 이미지 링크 (`image::...[]`)가 있다면 반드시 슬라이드에 포함하라.\n"
+            "- 이미지가 없는 경우 단순 텍스트 나열을 피하고 비교 표 (`|===`), 인용구 (`[quote]`), 핵심 콜아웃 (`[NOTE]`, `[TIP]`, `[IMPORTANT]`)을 적극 배치하여 시각적 설득력을 극대화하라.\n\n"
         )
 
     return (
-        "당신은 세계 최고의 기술 컨퍼런스(QCon, Strange Loop, AWS re:Invent)의 수석 테크니컬 스피커이자 프레젠테이션 디자이너다.\n"
-        "제공된 기술 문서(AsciiDoc)의 핵심 통찰을 바탕으로, 청중을 사로잡을 **Asciidoctor reveal.js 전용 프레젠테이션 슬라이드 덱**을 직접 집필하라.\n\n"
+        "당신은 세계 최고의 기술 컨퍼런스 (QCon, Strange Loop, AWS re:Invent)의 수석 테크니컬 스피커이자 프레젠테이션 디자이너다.\n"
+        "제공된 기술 문서 (AsciiDoc)의 핵심 통찰을 바탕으로, 청중을 사로잡을 **Asciidoctor reveal.js 전용 프레젠테이션 슬라이드 덱**을 직접 집필하라.\n\n"
         f"[원문 정보]\n"
         f"- 문서 제목: {title}\n"
         f"- 초록: {summary or '(없음)'}\n"
@@ -802,7 +816,7 @@ def compose_presentation_prompt_adoc(
         "[★ 프레젠테이션 저작 핵심 원칙 (Presenti.ai 가이드라인 반영)]\n\n"
         "1. [한 장에 한 메시지 (One Slide, One Message) & 결론형 제목 작성]\n"
         "   - 단순 요약 불릿들을 기계적으로 열거하는 조악한 나열식 슬라이드는 절대 금지한다.\n"
-        "   - 모든 슬라이드의 제목(`== `, `=== `)은 단순한 명사/토픽('매출 현황', '아키텍처')이 아니라 청중이 즉시 결론을 파악할 수 있는 **'완결된 결론형 문장(Key Takeaway Headline)'**으로 작성하라!\n"
+        "   - 모든 슬라이드의 제목 (`== `, `=== `)은 단순한 명사/토픽 ('매출 현황', '아키텍처')이 아니라 청중이 즉시 결론을 파악할 수 있는 **'완결된 결론형 문장 (Key Takeaway Headline)'**으로 작성하라!\n"
         "     * ❌ `== 마이크로서비스 아키텍처`\n"
         "     * ⭕ `== 마이크로서비스 도입으로 배포 주기 단축과 장애 격리를 달성한다`\n"
         "     * ❌ `== 벤치마크 결과`\n"
@@ -812,26 +826,26 @@ def compose_presentation_prompt_adoc(
         "   - 단어 몇 개나 앙상한 불릿 3~4개만 달랑 던져놓아 퀴즈 객관식 보기처럼 보이는 조악한 장표는 절대 금지한다.\n"
         "   - 각 장표는 다음 3단 구조로 입체감과 전문성을 갖추어 설계하라:\n"
         "     * **상단 헤드라인**: 결론형 완결 문장으로 핵심 메시지 제시\n"
-        "     * **중앙 시각/구조체 (Focus)**: 본문 이미지(`image::...[]`), 비교 표(`|===`), 인용구(`[quote]`), 콜아웃 카드(`[NOTE]`, `[IMPORTANT]`, `[TIP]`), 코드 블록(`[source,...]`) 중 하나 이상을 중심으로 배치\n"
+        "     * **중앙 시각/구조체 (Focus)**: 본문 이미지 (`image::...[]`), 비교 표 (`|===`), 인용구 (`[quote]`), 콜아웃 카드 (`[NOTE]`, `[IMPORTANT]`, `[TIP]`), 코드 블록 (`[source,...]`) 중 하나 이상을 중심으로 배치\n"
         "     * **하단 분석 및 근거**: 중앙 요소를 뒷받침하는 2~3개의 구체적인 분석 포인트 (`* *키워드/지표명*: 구체적인 작동 원리와 파급 효과 (#핵심어 강조#)` 형식으로 문맥과 인과를 담아 서술)\n"
-        "   - 발표 덱 전체에 걸쳐 최소 2개 이상의 비교/정리 표(`|===`)와 최소 2개 이상의 콜아웃 카드(`[NOTE]`, `[IMPORTANT]` 등)를 필수 배치하라.\n"
-        "   - 표(`|===`)나 데이터가 들어가는 경우, 표 하단에 반드시 **핵심 해석 한 줄**(`*핵심 해석*: [수치 → 아키텍처 의미 → 다음 조치]`)을 첨부하라.\n\n"
-        "3. [3초 내 인지를 위한 하이라이트(#키워드#) 및 강조 원칙]\n"
+        "   - 발표 덱 전체에 걸쳐 최소 2개 이상의 비교/정리 표 (`|===`)와 최소 2개 이상의 콜아웃 카드 (`[NOTE]`, `[IMPORTANT]` 등)를 필수 배치하라.\n"
+        "   - 표 (`|===`)나 데이터가 들어가는 경우, 표 하단에 반드시 **핵심 해석 한 줄** (`*핵심 해석*: [수치 → 아키텍처 의미 → 다음 조치]`)을 첨부하라.\n\n"
+        "3. [3초 내 인지를 위한 하이라이트 (#키워드#) 및 강조 원칙]\n"
         "   - 청중이 슬라이드를 보자마자 3초 안에 핵심을 파악할 수 있도록, 핵심 수치와 핵심 용어는 AsciiDoc 하이라이트 문법인 `#형광펜 키워드#` 및 `*굵게*`를 적극 활용하라.\n"
         "     * 예시: \"새로운 아키텍처 도입으로 처리량이 #3.5배 증가#하고 지연시간이 대폭 감소했다.\"\n"
         "     * 예시: \"핵심 병목 원인은 CPU 연산이 아니라 #디스크 I/O 락 경합#에 있었다.\"\n"
         "   - 중요한 비교 대상이나 지표 수치는 반드시 `#하이라이트#`로 강조하라.\n\n"
         "4. [2D 그리드 내러티브 구조 설계]\n"
         f"   - 총 슬라이드 분량은 대략 {min_slides} ~ {max_slides}장 내외로 구성하라.\n"
-        "   - 대주제/아젠다 전환은 수평 슬라이드(`== `)를 사용하라:\n"
+        "   - 대주제/아젠다 전환은 수평 슬라이드 (`== `)를 사용하라:\n"
         "     * 슬라이드 1: 타이틀 (문서 제목 및 핵심 부제)\n"
-        "     * 슬라이드 2: 아젠다 및 발표의 핵심 문제의식(Motivation)\n"
+        "     * 슬라이드 2: 아젠다 및 발표의 핵심 문제의식 (Motivation)\n"
         "     * 중간 섹션: 핵심 기술 아키텍처 및 상세 메커니즘\n"
         "     * 후반 섹션: 성능 지표, 비교 분석, 한계점 및 고려사항\n"
-        "     * 마지막 섹션: 핵심 테이크어웨이(Takeaways) 및 Q&A\n"
-        "   - 동일 대주제 내에서의 세부 기술 분석, 아키텍처 다이어그램, 코드 해설, 비교 표는 수직 슬라이드(`=== `)로 배치하라. (제목 없는 임의 절단자 `<<<` 사용 금지)\n\n"
-        "5. [★ 필수 요구사항: 모든 슬라이드에 발표자 노트([.notes]) 작성]\n"
-        "   - reveal.js의 발표자 모드(단축키 'S')에서 발표자가 직접 읽고 설명할 수 있는 **구체적인 구어체 발표 대본**을 모든 슬라이드 하단에 반드시 작성하라.\n"
+        "     * 마지막 섹션: 핵심 테이크어웨이 (Takeaways) 및 Q&A\n"
+        "   - 동일 대주제 내에서의 세부 기술 분석, 아키텍처 다이어그램, 코드 해설, 비교 표는 수직 슬라이드 (`=== `)로 배치하라. (제목 없는 임의 절단자 `<<<` 사용 금지)\n\n"
+        "5. [★ 필수 요구사항: 모든 슬라이드에 발표자 노트 ([.notes]) 작성]\n"
+        "   - reveal.js의 발표자 모드 (단축키 'S')에서 발표자가 직접 읽고 설명할 수 있는 **구체적인 구어체 발표 대본**을 모든 슬라이드 하단에 반드시 작성하라.\n"
         "   - 슬라이드 본문에는 핵심 키워드와 시각 자료만 간결히 표기하고, 원문의 깊이 있는 맥락, 수치, 인과관계, 비유적 설명은 반드시 `[.notes]` 블록 안에 2~4문장의 생생한 발표 스크립트로 서술하라.\n"
         "   - 발표자 노트 문법 예시:\n"
         "     [.notes]\n"
@@ -841,7 +855,8 @@ def compose_presentation_prompt_adoc(
         "     * (전환 멘트): 그렇다면 다음 단계에서 시스템은 어떻게 동작할까요?\n"
         "     --\n\n"
         "6. [엄격한 AsciiDoc 표준 및 16:9 와이드스크린 reveal.js 속성 준수]\n"
-        "   - 마크다운 문법(`---`, `**`, `#`, `>`)은 일체 사용하지 마라.\n"
+        "   - 마크다운 문법 (`---`, `**`, `#`, `>`)은 일체 사용하지 마라.\n"
+        f"   - {PARENTHESES_RULE_KO}\n"
         "   - 반드시 문서 시작부에 다음 16:9 reveal.js 헤더 속성을 포함하라:\n"
         f"     = {title}\n"
         f"     {author_line}"
@@ -861,7 +876,7 @@ def compose_presentation_prompt_adoc(
         "     :revealjs_maxScale: 2.0\n"
         "     :source-highlighter: highlight.js\n"
         "     :icons: font\n\n"
-        "[원문 본문(AsciiDoc)]:\n"
+        "[원문 본문 (AsciiDoc)]:\n"
         f"{detail}\n\n"
         "위 원문을 바탕으로 발표용 순수 AsciiDoc 슬라이드 덱을 작성하라. 다른 인사말이나 설명 없이 오직 '= 제목'으로 시작하는 AsciiDoc 코드만을 출력하라:"
     )
@@ -907,7 +922,7 @@ def classify_watch_prompt(body: str) -> str:
         "- watch=false: 뉴스 기사·블로그 글·논문·릴리스 노트·일회성 설명/문서 등 한 번 "
         "적재하면 거의 안 바뀌는 것.\n"
         "watch=true 면 적절한 재확인 주기를 interval_days(정수 일; 매일=1, 매주=7 등)로. "
-        "reason 은 한국어 한 문장(문어체: ~임/~함/~다).\n\n"
+        f"reason 은 한국어 한 문장 (문어체: ~임/~함/~다; {PARENTHESES_RULE_SHORT_KO}).\n\n"
         f"문서:\n{body}"
     )
 
@@ -916,8 +931,8 @@ def research_prompt(query: str, context: str, *, worldview: Worldview = "real") 
     """맥락 고정 웹 조사 프롬프트 (다의어 오염 방지, 문어체)."""
     wv = _validate_worldview(worldview)
     fictional_rule = (
-        "5. [허구 세계관 엄격 격리] 이 지식베이스는 허구/서사(fictional) 세계관이다. "
-        "반드시 해당 작품의 공식 설정·문서·로어(documented lore)로 확인되는 내용만 작성하라. "
+        "5. [허구 세계관 엄격 격리] 이 지식베이스는 허구/서사 (fictional) 세계관이다. "
+        "반드시 해당 작품의 공식 설정·문서·로어 (documented lore)로 확인되는 내용만 작성하라. "
         "실세계 동명이인, 실존 역사 인물·사건·기관·전기 정보는 절대 가져오지 말며, "
         "실세계 정보만 검색되면 INSUFFICIENT 라고 선언하라.\n"
         if wv == "fictional"
@@ -928,15 +943,16 @@ def research_prompt(query: str, context: str, *, worldview: Worldview = "real") 
         "읽다가 [조사 대상]에 대해 더 알고 싶어한다.\n\n"
         "규칙:\n"
         "1. [조사 대상]은 반드시 [맥락] 안에서의 의미로만 해석하라. 동명의 다른 "
-        "대상(다의어)을 다루게 되면 잘못된 지식이 그래프를 오염시킨다. 먼저 맥락 내 "
+        "대상 (다의어)을 다루게 되면 잘못된 지식이 그래프를 오염시킨다. 먼저 맥락 내 "
         "해석을 한 문장으로 명시하고 시작하라.\n"
         "2. 웹 검색으로 사실을 확인하며 조사하라. 맥락과 일치하는 신뢰할 만한 자료를 "
         "찾지 못하면, 지어내지 말고 첫 줄에 INSUFFICIENT 라고만 적고 이유를 한 줄 "
         "덧붙여라.\n"
-        "3. 보고서는 한국어 평문 산문(일관된 문어체: ~한다/~이다, 여러 단락, 빈 줄 구분)으로 "
-        "작성하라 — 마크다운 소제목(#)·불릿(-)·표 금지. 대화형 경어체(~합니다) 금지. "
-        "고유명사·제품/도구/모델명·기술 용어는 원문 형태 유지(음차 금지).\n"
-        "4. 핵심 정의 → 맥락과의 관계 → 구체적 사실(수치·날짜·버전 등) 순으로, "
+        "3. 보고서는 한국어 평문 산문 (일관된 문어체: ~한다/~이다, 여러 단락, 빈 줄 구분)으로 "
+        "작성하라 — 마크다운 소제목 (#)·불릿 (-)·표 금지. 대화형 경어체 (~합니다) 금지. "
+        "고유명사·제품/도구/모델명·기술 용어는 원문 형태 유지 (음차 금지). "
+        f"{PARENTHESES_RULE_KO}\n"
+        "4. 핵심 정의 → 맥락과의 관계 → 구체적 사실 (수치·날짜·버전 등) 순으로, "
         "지식그래프에 추출할 가치가 있는 내용 위주로 써라.\n"
         f"{fictional_rule}\n"
         f"[맥락]\n{context[:8000]}\n\n[조사 대상]\n{query}\n\n[보고서]"
@@ -976,8 +992,8 @@ def judge_gate_prompt(query: str, context: str, report: str, *, worldview: World
         "'[보고서]=같은 회사의 제품 문서 / 홈페이지 / 저장소'(맥락의 원본이 아니라 "
         "형제 문서)\n"
         f"{worldview_rule}"
-        "- interpretation: 보고서가 [조사 대상]을 어떤 의미로 해석했는지 한 문장(한국어 문어체: ~임/~함/~다).\n"
-        "- reason: 채점 근거 한두 문장(한국어 문어체: ~임/~함/~다).\n\n"
+        f"- interpretation: 보고서가 [조사 대상]을 어떤 의미로 해석했는지 한 문장 (한국어 문어체: ~임/~함/~다; {PARENTHESES_RULE_SHORT_KO}).\n"
+        f"- reason: 채점 근거 한두 문장 (한국어 문어체: ~임/~함/~다; {PARENTHESES_RULE_SHORT_KO}).\n\n"
         f"[맥락]\n{context[:6000]}\n\n[조사 대상]\n{query}\n\n[보고서]\n{report[:8000]}"
     )
 
@@ -1095,7 +1111,7 @@ def judge_relationship_prompt(rc: RelationCandidate, *, worldview: Worldview = "
         '  "has_relation": true,\n'
         '  "relation_type": "uses",\n'
         '  "direction": "forward",\n'
-        '  "reason": "Clear 1-sentence factual justification in Korean written style (~한다/~이다)",\n'
+        f'  "reason": "Clear 1-sentence factual justification in Korean written style (~한다/~이다; {PARENTHESES_RULE_SHORT_EN})",\n'
         '  "confidence": 0.95\n'
         "}\n\n"
         f"{ctx_block}"
@@ -1124,7 +1140,7 @@ def classify_paper_prompt(title: str, text_head: str, author_hint: str | None = 
         "반드시 아래 JSON 형식으로만 응답하라:\n"
         "{\n"
         '  "is_paper": true,\n'
-        '  "reason": "간결한 판정 근거 (1문장)",\n'
+        f'  "reason": "간결한 판정 근거 (1문장; {PARENTHESES_RULE_SHORT_KO})",\n'
         '  "author": "추출된 실제 저자명(예: 이보미 선임연구위원) 또는 null",\n'
         '  "title": "추출된 실제 논문/보고서 제목 또는 null"\n'
         "}\n\n"

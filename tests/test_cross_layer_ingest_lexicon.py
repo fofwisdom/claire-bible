@@ -162,7 +162,7 @@ def test_reference_lexicon_caps_ranking_hidden_pending_and_firewall(tmp_path: Pa
 
 
 def test_extract_v11_prompts_and_sealed_bridge_target_schemas() -> None:
-    assert PROMPT_VERSION == "extract-v12"
+    assert PROMPT_VERSION == "extract-v13"
 
     real_empty = extract_system_prompt("{ontology}", worldview="real")
     fic_empty = extract_system_prompt("{ontology}", worldview="fictional")
@@ -180,7 +180,7 @@ def test_extract_v11_prompts_and_sealed_bridge_target_schemas() -> None:
         assert "SKIP disjoint TBox homonyms" in prompt_text
 
     bundle_plain = build_extraction_prompt_bundle(ontology_prompt_block(), template="standard", worldview="real")
-    assert bundle_plain["prompt_version"] == "extract-v12"
+    assert bundle_plain["prompt_version"] == "extract-v13"
     assert "<reference_layer_lexicon>" not in bundle_plain["extract_system_prompt"]
 
     bundle_lex = build_extraction_prompt_bundle(ontology_prompt_block(), template="standard", worldview="real", reference_lexicon=lex)

@@ -25,8 +25,8 @@ CASES = [(None, False, 1), (IMAGES, False, 1), (None, True, 2), (IMAGES, True, 2
 
 def test_the_set_has_the_three_owner_templates_with_versions() -> None:
     assert RENDITION_TEMPLATE_IDS == ("standard", "concise", "academic")
-    assert [rendition_template(template_id).version for template_id in RENDITION_TEMPLATE_IDS] == ["standard-v3", "concise-v4", "academic-v3"]
-    assert {"abbreviations", "no_summary"} <= FIXED_RULES
+    assert [rendition_template(template_id).version for template_id in RENDITION_TEMPLATE_IDS] == ["standard-v4", "concise-v5", "academic-v4"]
+    assert {"abbreviations", "no_summary", "parentheses"} <= FIXED_RULES
     for template_id in RENDITION_TEMPLATE_IDS:
         template = rendition_template(template_id)
         assert template.id == template_id
@@ -94,3 +94,18 @@ def test_concise_template_rules_v4() -> None:
     assert "원문 테이블 미사용:" not in built
     assert "간결 정리본에서 `[quote]` 블록은 핵심과 일치할 때 한 곳 이내로만 쓴다." in built
     assert "[간결 정리본의 그림 규칙] 아래 후보 중 핵심과 일치할 때 그림을 최대 두 개까지만 넣는다." in built
+
+
+@pytest.mark.parametrize("template_id", RENDITION_TEMPLATE_IDS)
+def test_each_template_has_the_shared_parentheses_rule_and_follows_it(template_id: str) -> None:
+    import re
+
+    from claire.extract.prompts import PARENTHESES_RULE_KO
+
+    template = rendition_template(template_id)
+    assert template.rules()[-1] == ("parentheses", PARENTHESES_RULE_KO)
+    built = template.build_instructions(images=IMAGES, merged=True, scale=2, focus="초점")
+    assert "'정식 명칭 (이하 약어)'" in built
+    # The rule texts follow their own rule: no explanatory parenthesis touches a Korean word. A parenthesis inside a syntax sample (backticks) is not an explanation.
+    without_samples = re.sub(r"`[^`\n]*`", "`…`", built)
+    assert re.findall(r"[가-힣]\(", without_samples) == []

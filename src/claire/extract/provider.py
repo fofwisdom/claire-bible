@@ -92,7 +92,7 @@ class ExtractionResult(BaseModel):
             "1-3 factual sentences in Korean written style (문어체: ~한다/~이다) providing an executive summary "
             "of the entire document (core problem, specific technical solution/mechanism, and outcomes/conclusions) "
             "in pure plain text (평문, no AsciiDoc or Markdown markup). Do NOT write an introductory preface, foreword, "
-            "or background-only outline."
+            "or background-only outline. Do NOT use parenthetical expressions."
         ),
     )
     worldview_hint: Literal["real", "fictional", "mixed"] | None = Field(

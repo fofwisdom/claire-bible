@@ -143,7 +143,7 @@ def tempfile_dir():
 
 
 def test_extract_v10_worldview_prompts_and_fail_closed():
-    assert PROMPT_VERSION == "extract-v12"
+    assert PROMPT_VERSION == "extract-v13"
     schema = ExtractionResult.extraction_json_schema()
     assert "worldview_hint" in schema["required"]
     assert "worldview_hint" in schema["properties"]

@@ -175,7 +175,7 @@ def test_prompt_rules_contain_table_preservation_rules():
     img_block_md = images_block(imgs)
     img_block_adoc = images_block_adoc(imgs)
     assert "테이블(표) 내부에 삽입되어 있던 부속 아이콘/미디어" in img_block_md
-    assert "테이블(표) 내부에 삽입되어 있던 부속 아이콘/미디어" in img_block_adoc
+    assert "테이블 (표) 내부에 삽입되어 있던 부속 아이콘/미디어" in img_block_adoc
 
 
 def test_extract_html_table_with_media_removal():
