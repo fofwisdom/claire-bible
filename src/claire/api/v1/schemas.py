@@ -353,7 +353,7 @@ class IngestRequest(InputModel):
     payload: str = Field(min_length=1)
     extraction_mode: Literal["provider", "client"]
     renditions: list[RenditionTemplateId] = Field(max_length=2, description="The additional renditions (정리본) besides the primary rendition 기본, which each ingest makes: `concise` (간결), `academic` (학술). Required; an empty list selects none.")
-    full_content: bool = False
+    full_content: bool = True
     effort: str | None = None
     expand_max: int | None = None
     format: str | None = None
@@ -383,7 +383,7 @@ class IngestResponse(SealedModel):
     linked_entity_names: list[str] = Field(default_factory=list)
     candidates: list[str] = Field(default_factory=list)
     focus: str | None = None
-    full_content: bool = False
+    full_content: bool = True
     effort: str | None = None
     has_transcript: bool | None = None
     is_stt: bool = False

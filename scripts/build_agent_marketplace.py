@@ -72,7 +72,7 @@ QUERY_SKILL_TOOLS: tuple[str, ...] = ("kb_list", "kb_overview", "layer_list", "b
 CLAUDE_FORBIDDEN_FRONTMATTER_KEYS: frozenset[str] = frozenset({"subagent", "mainAgent", "hooks", "mcpServers", "permissionMode", "initialPrompt"})
 CLAUDE_HOOKS_PATH = "hooks/hooks.json"
 # The built-in tools that the Claude extractor does not get. The guard hook holds the full rule (only the Claire extraction tools); this list keeps the main tools away from the extractor also when hooks do not run.
-CLAUDE_EXTRACTOR_DENIED_TOOLS: tuple[str, ...] = ("Bash", "Edit", "Write", "Read", "NotebookEdit", "WebFetch", "WebSearch", "Agent", "Skill")
+CLAUDE_EXTRACTOR_DENIED_TOOLS: tuple[str, ...] = ("Bash", "Edit", "Write", "Read", "Glob", "Grep", "NotebookEdit", "WebFetch", "WebSearch", "Agent", "Skill")
 CODEX_EXTRACTOR_REFERENCE = "references/extractor.md"
 CODEX_SKILL_METADATA = "agents/openai.yaml"
 CODEX_SKILL_ICON_SMALL = "assets/icon-small.svg"
@@ -442,10 +442,10 @@ def claude_guard_hooks(extractor_ref: str, *, ingest_command: str = "/claire:ing
     head = "sed 's/\"tool_input\".*//'"
     is_extractor = f"grep -Eq '\"agent_type\" *: *\"{extractor_ref}\"'"
     read_message = f"Claire Bible: extract_read is allowed only in the {extractor_ref} subagent. Use {ingest_command}, or give the document_id to {extractor_ref}."
-    read_command = f"tr -d '\\n' | {head} | {is_extractor} && exit 0; echo '{read_message}' >&2; exit 2"
+    read_command = f"i=$(tr -d '\\n') && printf '%s\\n' \"$i\" | {head} | {is_extractor} && exit 0; echo '{read_message}' >&2; exit 2"
     tools_message = f"Claire Bible: the {extractor_ref} subagent can use only the Claire Bible extraction tools."
     allowed_tool = f"grep -Eq '\"tool_name\" *: *\"(ToolSearch|mcp__[^\"]+__({'|'.join(EXTRACTOR_TOOLS)}))\"'"
-    tools_command = f"i=$(tr -d '\\n'); printf %s \"$i\" | {is_extractor} || exit 0; printf %s \"$i\" | {head} | {allowed_tool} && exit 0; echo '{tools_message}' >&2; exit 2"
+    tools_command = f"m='{tools_message}'; i=$(tr -d '\\n') && {{ printf '%s\\n' \"$i\" | {is_extractor}; case $? in 0) printf '%s\\n' \"$i\" | {head} | {allowed_tool} && exit 0 ;; 1) exit 0 ;; esac; }}; echo \"$m\" >&2; exit 2"
     doc = {
         "hooks": {
             "PreToolUse": [
@@ -729,7 +729,7 @@ def _render_top_readme(market: dict[str, str], clients: list[dict[str, Any]]) ->
         "",
         "## Architecture: Standalone `claire` Server + `claire` Plugin",
         "",
-        "- Register your remote Claire Bible `/mcp` endpoint once as a standalone `claire` OAuth 2.1 MCP server so Antigravity exposes `claire/<tool>`, Claude exposes `mcp__claire__<tool>`, and Codex reads `mcp_servers.claire` without double prefixes.",
+        "- Register your remote Claire Bible `/mcp` endpoint once as a standalone OAuth 2.1 MCP server so Antigravity exposes `claire/<tool>` and Codex reads `mcp_servers.claire` without double prefixes. Claude discovers the Claire Bible server by its tools and works with any server name (the setup prompt uses `claire` for permission pre-approval).",
         "- Install the **`claire`** plugin for your client to expose the unified `claire` + subcommand workflow (`claire ingest` / `claire regenerate` / `claire query` on Antigravity; `$claire ingest` / `$claire regenerate` / `$claire query` on Codex; `/claire:ingest` / `/claire:regenerate` / `/claire:query` on Claude) plus isolated extraction (`claire-extractor` / `claire:extractor`). Upgrading the plugin never overwrites your global server URL.",
         "",
         "## Supported Agents",
@@ -805,7 +805,7 @@ def render_release_notes(market: dict[str, str], clients: list[dict[str, Any]]) 
         "## Included Unified Subcommand UX (`ingest` / `regenerate` / `query`)",
         "",
         "- **Antigravity**: Unified `claire` skill (`claire ingest`, `claire regenerate`, `claire query`), 3 starter suggested prompts, and the isolated `claire-extractor` subagent.",
-        "- **Claude**: 3 subcommand skills (`/claire:ingest`, `/claire:regenerate`, `/claire:query`), hidden forked runner (`extract-runner`), isolated `claire:extractor` subagent, and `PreToolUse` `extract_read` guard hook.",
+        "- **Claude**: 3 subcommand skills (`/claire:ingest`, `/claire:regenerate`, `/claire:query`), hidden forked runner (`extract-runner`), isolated `claire:extractor` subagent (`disallowedTools` for built-in tools), server discovery by tools (works with an MCP server of any name), and two fail-closed `PreToolUse` guard hooks (`extract_read` isolation + extractor tool allow list).",
         "- **ChatGPT (Codex + Web/Desktop)**: Unified `claire` skill (`$claire ingest`, `$claire regenerate`, `$claire query`), extractor subagent started from the skill (`skills/claire/references/extractor.md`), optional `agents/claire-extractor.toml` without the shell tool, `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json`, and read-only (`readonly`) custom connector guide for ChatGPT web/desktop.",
         "",
         "## Which file do I need? / 어떤 파일을 내려받으면 되나요?",
@@ -1042,7 +1042,6 @@ def build_marketplace(source_dir: Path, *, mcp_tools_file: Path | None = None) -
             "REGENERATE_CMD": regenerate_cmd,
             "QUERY_CMD": query_cmd,
             "INTERNAL_RUNNER_SKILL": runner_skill,
-            "EXTRACT_QUEUE_REF": "extract_queue" if adapter["guard_mode"] == "claude_pre_tool_use_hook" else f"{tool_prefix}extract_queue",
             "INGEST_SERVER_NOTE": _claude_server_note(extractor_ref, probe_tool="extract_stage", access="write", hands_off=True) if adapter["guard_mode"] == "claude_pre_tool_use_hook" else "",
             "QUERY_SERVER_NOTE": _claude_server_note(extractor_ref, probe_tool="entity_search", access="read", hands_off=False) if adapter["guard_mode"] == "claude_pre_tool_use_hook" else "",
             "EXTRACTOR_AGENT": extractor_agent,

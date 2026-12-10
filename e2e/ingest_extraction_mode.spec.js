@@ -12,6 +12,14 @@ async function openIngestDialog(page) {
   return modal;
 }
 
+async function openReingestDialog(page) {
+  await page.locator('#addbtn').click();
+  await page.locator('#pop-ingest-menu [data-ingest-cmd="reingest"]').click();
+  const modal = page.locator('#modal-reingest');
+  await expect(modal).toBeVisible();
+  return modal;
+}
+
 function extractionValues(modal) {
   return modal.locator('#ingest-extraction-grid input[name="ingest-extraction"]').evaluateAll((els) => els.map((el) => el.value));
 }
@@ -20,8 +28,11 @@ test('with an API the dialog shows the API first and checked, then the agent cli
   await page.setViewportSize({ width: 1360, height: 900 });
   const errors = watchErrors(page);
   const bodies = [];
+  const reingestBodies = [];
   page.on('request', (req) => {
-    if (req.method() === 'POST' && new URL(req.url()).pathname.endsWith('/ingest-stream')) bodies.push(JSON.parse(req.postData() || '{}'));
+    const pathname = new URL(req.url()).pathname;
+    if (req.method() === 'POST' && pathname.endsWith('/ingest-stream')) bodies.push(JSON.parse(req.postData() || '{}'));
+    if (req.method() === 'POST' && pathname.endsWith('/reingest-stream')) reingestBodies.push(JSON.parse(req.postData() || '{}'));
   });
   await authenticateOwner(page, 'ingestmode1');
 
@@ -32,15 +43,17 @@ test('with an API the dialog shows the API first and checked, then the agent cli
   await expect(modal.locator('label[for="ingextraction-provider"]')).toHaveText('API로 바로 적재');
   await expect(modal.locator('label[for="ingextraction-client"]')).toHaveText('에이전트 클라이언트 대기');
   await expect(modal.locator('#ingest-extraction-hint')).toBeHidden();
+  await expect(modal.locator('#ingamount-standard')).toHaveCount(0);
+  await expect(modal.locator('#ingamount-full')).toHaveCount(0);
   const apiOnly = modal.locator('fieldset[data-api-only]');
-  await expect(apiOnly).toHaveCount(2);
+  await expect(apiOnly).toHaveCount(1);
   await expectNoRawKeys(page);
 
-  // The queue of the agent client: the amount and the effort do not apply. The server keeps the source in the queue.
+  // The queue of the agent client: effort does not apply. The server keeps the source in the queue.
   await modal.locator('label[for="ingextraction-client"]').click();
   // Playwright's toBeDisabled ignores a fieldset: the fieldset has the attribute, and its inputs are disabled.
   for (const fieldset of await apiOnly.all()) await expect(fieldset).toHaveAttribute('disabled', '');
-  await expect(modal.locator('#ingamount-full')).toBeDisabled();
+  await expect(modal.locator('#ingeffort-default')).toBeDisabled();
   await modal.locator('#ingin').fill('Title: Queue note\nBody: a note that waits for the agent client of the owner.');
   await modal.locator('#btn-submit-ingest').click();
   const staged = page.locator('#panel #ingest-staged');
@@ -48,20 +61,29 @@ test('with an API the dialog shows the API first and checked, then the agent cli
   await expect(staged).toContainText('에이전트 클라이언트 대기 중');
   await expect(page.locator('#panel')).toContainText('원문 전체가 잡 큐에서 기다립니다.');
   expect(bodies).toHaveLength(1);
-  expect(bodies[0]).toMatchObject({ extraction_mode: 'client', full_content: false, renditions: [] });
+  expect(bodies[0]).toMatchObject({ extraction_mode: 'client', full_content: true, renditions: [] });
   expect(bodies[0].effort).toBeUndefined();
 
   // A new dialog checks the API again (the default), and the API extracts at once.
   modal = await openIngestDialog(page);
   await expect(modal.locator('#ingextraction-provider')).toBeChecked();
   for (const fieldset of await apiOnly.all()) await expect(fieldset).not.toHaveAttribute('disabled', /.*/);
-  await expect(modal.locator('#ingamount-full')).toBeEnabled();
+  await expect(modal.locator('#ingeffort-default')).toBeEnabled();
   await modal.locator('#ingin').fill('Title: API note\nBody: a note that the API of the server extracts at once.');
   await modal.locator('#btn-submit-ingest').click();
   await expect(page.locator('#panel h2')).toContainText('적재 완료');
   await expect(page.locator('#panel #ingest-staged')).toHaveCount(0);
   expect(bodies).toHaveLength(2);
-  expect(bodies[1].extraction_mode).toBe('provider');
+  expect(bodies[1]).toMatchObject({ extraction_mode: 'provider', full_content: true, renditions: [] });
+
+  // The reingest dialog also omits the amount selector and submits full_content: true.
+  const reingestModal = await openReingestDialog(page);
+  await expect(reingestModal.locator('#reingamount-standard')).toHaveCount(0);
+  await expect(reingestModal.locator('#reingamount-full')).toHaveCount(0);
+  await reingestModal.locator('#reingtarget').fill('Title: API note\nBody: a note that the API of the server extracts at once.');
+  await reingestModal.locator('#btn-submit-reingest').click();
+  await expect.poll(() => reingestBodies.length).toBe(1);
+  expect(reingestBodies[0]).toMatchObject({ full_content: true });
 
   expect(errors).toEqual([]);
 });
@@ -85,7 +107,7 @@ test('without an API the dialog has only the agent client queue and tells how to
   await expect(modal.locator('#ingest-extraction-hint')).toBeVisible();
   await expect(modal.locator('#ingest-extraction-hint')).toContainText('등록된 API가 없어 에이전트 클라이언트를 기다립니다.');
   for (const fieldset of await modal.locator('fieldset[data-api-only]').all()) await expect(fieldset).toHaveAttribute('disabled', '');
-  await expect(modal.locator('#ingamount-full')).toBeDisabled();
+  await expect(modal.locator('#ingeffort-default')).toBeDisabled();
   await expectNoRawKeys(page);
 
   expect(errors).toEqual([]);

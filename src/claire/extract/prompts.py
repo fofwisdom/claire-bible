@@ -32,7 +32,8 @@ def _validate_worldview(worldview: str) -> Worldview:
 # v11: optional inert <reference_layer_lexicon> block for read-only cross-layer Mention/identity grounding.
 # v12: per-document worldview_hint ('real' | 'fictional' | 'mixed') classification during extraction.
 # v13: 초록(summary)에는 괄호 표현을 쓰지 않고, observations와 key_claims의 설명 괄호는 앞말과 한 칸 띄어 쓴다 (owner, 2026-12-10).
-PROMPT_VERSION = "extract-v13"
+# v14: exclude bibliography/reference lists, acknowledgements/funding notices, author biographies, boilerplate, and raw timestamp/log dumps from extraction and document summary prompts.
+PROMPT_VERSION = "extract-v14"
 # 프레젠테이션 저작 프롬프트 버전
 PRESENTATION_PROMPT_VERSION = "pres-v2"
 
@@ -75,6 +76,7 @@ Rules:
   forum that merely HOSTS or links to this content (e.g. GeekNews, Hacker News, Reddit,
   a Discourse forum, PyTorch Korea, a personal blog). Include such a site ONLY if the
   document is genuinely ABOUT that platform itself.
+- NON-BODY & REFERENCE LIST EXCLUSION: Do NOT extract entities, observations, key claims, or relations solely from bibliography/reference lists, acknowledgements/funding notices, author biographies, comment threads, related-article sidebars, navigation/copyright/disclaimer boilerplate, or raw timestamp/log dumps. Extract cited works or authors ONLY when they are substantively discussed in the main body.
 - For each entity pick the single best `type` from the list. If truly none fits,
   leave type as your best guess AND set `proposed_type` to a snake_case suggestion.
 - relations: typed edges between entities you listed (reference them by exact `name`).
@@ -113,6 +115,7 @@ Rules:
   forum that merely HOSTS or links to this content (e.g. Fandom, Namuwiki, Reddit,
   a Discourse forum, a personal blog). Include such a site ONLY if the
   document is genuinely ABOUT that platform itself.
+- NON-BODY & REFERENCE LIST EXCLUSION: Do NOT extract entities, observations, key claims, or relations solely from bibliography/reference lists, acknowledgements/funding notices, author biographies, comment threads, related-article sidebars, navigation/copyright/disclaimer boilerplate, or raw timestamp/log dumps. Extract cited works or authors ONLY when they are substantively discussed in the main body.
 - For each entity pick the single best `type` from the list. If truly none fits,
   leave type as your best guess AND set `proposed_type` to a snake_case suggestion.
 - relations: typed edges between entities you listed (reference them by exact `name`).
@@ -612,6 +615,7 @@ def summarize_document_prompt(doc: Document) -> str:
     body = doc_to_prompt(doc)
     return (
         "Summarize the entire document below into a cohesive 3 to 5 sentence executive summary in Korean (한국어) written style (문어체: ~한다/~이다, no conversational honorifics). "
+        "Summarize ONLY the main substantive content and ignore bibliography/reference lists, acknowledgements/funding notices, author biographies, boilerplate, and raw appendix dumps. "
         "Keep proper nouns, product names, and technical terms in their original form without transliteration. "
         "Output ONLY pure plain text without Markdown, AsciiDoc, prefaces, or bullet lists. "
         f"{ABSTRACT_NO_PARENTHESES_EN}\n\n"

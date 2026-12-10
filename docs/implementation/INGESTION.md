@@ -258,7 +258,7 @@ These keys go to `IngestReport` (CLI and Telegram summary), to the Telegram comp
 | presentation PDF in a bundle | `pdf_max_extract_chars`, no appendix or references cut | `slice_pdf_text` |
 | free text (`fetch_text`) | no cut | — |
 
-With `full_content=True`, the budget is 0 (no cut) in `fetch_web`, `fetch_file`, `fetch_video`, and the presentation extract. [code] The values above are the defaults. `data/ingest_limits.json` holds the current values and has priority over environment variables ([`ENVIRONMENT_VARIABLES.md`](ENVIRONMENT_VARIABLES.md)). [code]
+With `full_content=True` (the default for ingestion), the budget is 0 (no cut) in `fetch_web`, `fetch_file`, `fetch_video`, and the presentation extract; the table above applies when `full_content=False` is explicitly requested (such as `--standard` in the CLI or `full_content: false` in the HTTP API). [code] The values above are the defaults. `data/ingest_limits.json` holds the current values and has priority over environment variables ([`ENVIRONMENT_VARIABLES.md`](ENVIRONMENT_VARIABLES.md)). [code]
 
 ### 7.2 Prompt budget (extraction time)
 
@@ -269,15 +269,17 @@ With `full_content=True`, the budget is 0 (no cut) in `fetch_web`, `fetch_file`,
 3. `pdf` or `odt`: `pdf_max_extract_chars`;
 4. else `extract_char_budget` (20,000).
 
-When `meta.content_components` has two or more parts, `_slice_component_content` first gives each part a reserve of `limit // max(3, number of parts)`, gives the rest to the longer parts, and keeps the original order. Else `slice_text` cuts the whole text. [code]
+When `meta.content_components` has two or more parts, `_slice_component_content` first gives each part a reserve of `limit // max(3, number of parts)`, gives the rest to the longer parts, and keeps the original order. Else `slice_text` cuts the whole text. [code] `GeminiProvider.compose_presentation` also builds the prompt body through `doc_to_prompt` so the prompt Safety Cap applies. [code]
 
-### 7.3 Full content and effort at first ingestion
+### 7.3 Full-content default and prompt-based text-type filtering
 
-- CLI: `claire ingest --full` (aliases `--full-content`, `--no-truncate`) and `--effort/-e {none,minimal,low,medium,high,max}`. [code]
-- Telegram: `parse_regenerate_flags` reads `--full`, `--full-content`, `--refetch-full`, `--no-truncate`, `-R` and `--effort/--reasoning/-e <level>` in new messages, `/ingest`, and file captions, and passes them to `IngestService.ingest` or `ingest_composite`. [code]
-- HTTP API: `POST /ingest` and the stream route read `full_content` (or `no_truncate`) and `effort` from the JSON body. [code]
-- `pipeline.ingest` passes `full_content` to the fetch function and sets `meta.full_content=True` and `meta.applied_effort`. [code]
-- The detail prompt tells the model not to write sections whose text the cut removed (rule 13 of the detail prompt in `prompts.py`). [code]
+- Default `full_content=True`: `IngestReport`, `pipeline.ingest`, `extract_resolve_store`, `_extract_resolve_store_impl`, `ensure_document_detail`, `IngestService.ingest`, `IngestService.ingest_composite`, `IngestService.refresh_document`, `retry_inbox`, `recover_failed`, HTTP `/ingest*` and `/reingest*`, API v1 `IngestRequest`/`IngestResponse`, CLI `ingest`/`reingest`, and new Telegram ingests all default `full_content` to `True`. [code]
+- Explicit opt-out (`full_content=False`):
+  - CLI: `claire ingest` and `claire reingest` default `full_content` to `True` (`--full`/`--full-content`/`--no-truncate` kept for backward compatibility) and support `--standard` (`--truncate`) to opt out to the stored budgets in §7.1, alongside `--effort/-e {none,minimal,low,medium,high,xhigh,max}`. [code]
+  - HTTP API: `POST /ingest`, `POST /ingest-stream`, `POST /reingest`, `POST /reingest-stream`, and `/api/v1/kbs/personal/ingest` (`IngestRequest`) default `full_content` to `True` when omitted and forward an explicit `full_content: false` (or `no_truncate: false`) unconditionally so service defaults never override it. `POST /regenerate` and `POST /regenerate-stream` default `refetch_full` to `True` when `refetch` is true unless `refetch_full` is explicitly supplied in the body; `IngestService.regenerate_components` retains explicit `(refetch, refetch_full)` parameter semantics. [code]
+  - Telegram: `_execute_ingest`, `on_document`, and `on_ingest` pass `full_content=True` for new ingests, while `parse_regenerate_flags` keeps `--refetch` and `--refetch-full` (`--full`, `--no-truncate`, `-R`) distinct for document regeneration. [code]
+- `pipeline.ingest` passes `full_content` to the fetch function and sets `meta.full_content=True` (when `full_content` is true) and `meta.applied_effort`. [code]
+- Prompt-based text-type filtering: because full-content ingestion preserves appendices, reference lists, and surrounding page text up to the Safety Cap, extraction prompts (`_SYS`, `_SYS_FICTIONAL`, `summarize_document_prompt` in `src/claire/extract/prompts.py`) and rendition templates (`non_body` and `appendix` slots with `no_raw_appendix` in `src/claire/extract/rendition_templates.py`) filter out non-body noise (bibliography/reference lists, acknowledgements/funding notices, author biographies, comment/navigation/boilerplate blocks, raw timestamp/log dumps, and raw appendix dumps) while retaining substantive findings. The detail prompt also tells the model not to write sections whose text a cut removed (rule 13 of the detail prompt in `prompts.py`). [code]
 
 ### 7.4 Effort selection
 

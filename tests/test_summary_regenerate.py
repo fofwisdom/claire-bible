@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import sqlite3
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -206,7 +207,7 @@ def test_summary_prompt_plain_text_definition():
     )
     from claire.extract.provider import ExtractionResult
 
-    assert PROMPT_VERSION == "extract-v13"
+    assert PROMPT_VERSION == "extract-v14"
 
     sys = extract_system_prompt("{ontology}")
     assert "plain text" in sys.lower() or "평문" in sys
@@ -699,5 +700,58 @@ def test_backfill_summaries_normalizes_plain_text_raw_response(tmp_path):
     assert raw_data["summary"] == plain_summary
     assert dbm.latest_extraction_summary(conn, doc_id) == plain_summary
     conn.close()
+
+
+def test_extract_and_summarize_prompts_exclude_non_body_and_boilerplate():
+    from claire.extract.prompts import extract_system_prompt, summarize_document_prompt
+
+    for worldview in ("real", "fictional"):
+        sys_prompt = extract_system_prompt("{ontology}", worldview=worldview)
+        assert "NON-BODY & REFERENCE LIST EXCLUSION" in sys_prompt
+        assert "bibliography/reference lists" in sys_prompt
+        assert "substantively discussed in the main body" in sys_prompt
+
+    doc = Document(id="doc_non_body", title="Paper Title", url="https://example.org/paper", source_type="pdf", raw_text="Main body.\n\nReferences\n[1] Doe 2020", content_hash="h_nb")
+    sum_prompt = summarize_document_prompt(doc)
+    assert "Summarize ONLY the main substantive content" in sum_prompt
+    assert "ignore bibliography/reference lists, acknowledgements/funding notices, author biographies, boilerplate, and raw appendix dumps" in sum_prompt
+
+
+def test_gemini_compose_presentation_enforces_doc_to_prompt_safety_cap(monkeypatch: pytest.MonkeyPatch):
+    from claire.core.config import get_settings
+    from claire.extract.gemini_provider import GeminiProvider
+
+    monkeypatch.setenv("CLAIRE_EXTRACT_CHAR_BUDGET", "500")
+    monkeypatch.setenv("CLAIRE_PDF_MAX_EXTRACT_CHARS", "1000")
+    monkeypatch.setenv("CLAIRE_SLICING_STRATEGY", "strict")
+    get_settings.cache_clear()
+    try:
+        gp = object.__new__(GeminiProvider)
+        gp.model = "gemini-3.8-flash"
+        gp.effort = "low"
+        gp.max_retries = 0
+        gp.min_interval = 0.0
+        gp.settings = get_settings()
+        gp.client = MagicMock()
+        captured_inputs: list[str] = []
+
+        def _fake_create(**kwargs):
+            captured_inputs.append(kwargs["input"])
+            return SimpleNamespace(output_text="= Presentation\n\n== Slide\n* Point")
+
+        gp.client.interactions.create.side_effect = _fake_create
+        setattr(gp, "_call", lambda fn, *, bucket=None, min_interval=None: fn())
+
+        # Even with full_content=True, doc_to_prompt enforces Safety Cap = max(100000, pdf_max_extract_chars * 2).
+        oversized = "X" * 120000
+        doc = Document(id="doc_cap", title="Oversized", url="https://example.org/big", source_type="web", raw_text=oversized, meta={"full_content": True})
+        out = gp.compose_presentation(doc)
+        assert out.startswith("= Presentation")
+        assert len(captured_inputs) == 1
+        assert oversized not in captured_inputs[0]
+        assert ("X" * 100000) in captured_inputs[0]
+        assert ("X" * 100001) not in captured_inputs[0]
+    finally:
+        get_settings.cache_clear()
 
 

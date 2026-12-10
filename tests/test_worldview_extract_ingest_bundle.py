@@ -143,7 +143,7 @@ def tempfile_dir():
 
 
 def test_extract_v10_worldview_prompts_and_fail_closed():
-    assert PROMPT_VERSION == "extract-v13"
+    assert PROMPT_VERSION == "extract-v14"
     schema = ExtractionResult.extraction_json_schema()
     assert "worldview_hint" in schema["required"]
     assert "worldview_hint" in schema["properties"]
@@ -155,6 +155,8 @@ def test_extract_v10_worldview_prompts_and_fail_closed():
     assert "AI/software tools and research" not in fic_sys
     assert "fictional or narrative knowledge base" in fic_sys
     assert "FICTIONAL CANON GROUNDING" in fic_sys
+    assert "NON-BODY & REFERENCE LIST EXCLUSION" in real_sys
+    assert "NON-BODY & REFERENCE LIST EXCLUSION" in fic_sys
 
     rc = RelationCandidate(entity_a_name="갑", entity_a_type="Person", entity_a_observations=["주인공"], entity_b_name="을", entity_b_type="Person", entity_b_observations=["조력자"], context="가상 연대기")
     real_rel_prompt = judge_relationship_prompt(rc, worldview="real")

@@ -32,7 +32,7 @@ def test_cli_reingest_parser_options():
     assert args.apply is False
     assert args.dry_run is False
     assert args.untombstone is False
-    assert args.full_content is False
+    assert args.full_content is True
 
     # --apply, --untombstone, --full-content, --effort
     args2 = parser.parse_args([
@@ -51,6 +51,12 @@ def test_cli_reingest_parser_options():
     assert args2.effort == "high"
     assert args2.yes is True
     assert args2.json is True
+
+    # Opt-out via --standard / --truncate
+    args3 = parser.parse_args(["reingest", "doc_123", "--standard"])
+    assert args3.full_content is False
+    args4 = parser.parse_args(["reingest", "doc_123", "--truncate"])
+    assert args4.full_content is False
 
 
 def test_cli_reingest_dry_run_and_apply(tmp_path: Path, monkeypatch, capsys):
@@ -238,3 +244,40 @@ def test_api_document_purge_and_reingest_routes(tmp_path: Path, monkeypatch):
         assert res_reing.status_code == 200
         data_reing = res_reing.json()
         assert data_reing.get("document_id") is not None
+
+
+def test_cli_reingest_default_full_and_standard_opt_out(tmp_path: Path, monkeypatch):
+    """CLI reingest defaults to full_content=True (refetch_full=True) and honors --standard (refetch=True, refetch_full=False)."""
+    db_file = tmp_path / "claire.db"
+    vault_dir = tmp_path / "vault"
+    data_dir = tmp_path / "data"
+    vault_dir.mkdir(parents=True)
+    data_dir.mkdir(parents=True)
+
+    monkeypatch.setenv("CLAIRE_DB_PATH", str(db_file))
+    monkeypatch.setenv("CLAIRE_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("CLAIRE_VAULT_DIR", str(vault_dir))
+    from claire.core.config import get_settings
+    get_settings.cache_clear()
+
+    conn = dbm.connect(db_file)
+    dbm.init_db(conn)
+    doc = Document(id="doc_reing_opt", url="https://example.com/opt", canonical_url="https://example.com/opt", title="Opt Doc", raw_text="Text", content_hash="h_opt", source_type="web")
+    dbm.insert_document(conn, doc)
+    conn.close()
+
+    parser = cli.build_parser()
+    calls: list[dict] = []
+
+    def fake_regen(self, **kwargs):
+        calls.append(kwargs)
+        return {"count": 1, "targets": [{"document_id": "doc_reing_opt", "title": "Opt Doc", "refetched": True, "refetched_full": kwargs.get("refetch_full")}]}
+
+    with patch("claire.ingest.service.IngestService.regenerate_components", new=fake_regen):
+        assert cli.cmd_reingest(parser.parse_args(["reingest", "doc_reing_opt", "--apply", "--yes"])) == 0
+        assert cli.cmd_reingest(parser.parse_args(["reingest", "doc_reing_opt", "--apply", "--yes", "--standard"])) == 0
+
+    assert calls[0]["refetch"] is False
+    assert calls[0]["refetch_full"] is True
+    assert calls[1]["refetch"] is True
+    assert calls[1]["refetch_full"] is False

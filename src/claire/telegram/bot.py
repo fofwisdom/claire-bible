@@ -1284,7 +1284,7 @@ def build_app(settings: Settings | None = None, *, profile: Any | None = None) -
         payload: str | None = None,
         doc_work=None,
         has_effort: str | None = None,
-        has_refetch_full: bool = False,
+        has_refetch_full: bool = True,
         extraction_mode: str | None = None,
         renditions: list[str] | None = None,
         kind_label: str = "",
@@ -1323,7 +1323,7 @@ def build_app(settings: Settings | None = None, *, profile: Any | None = None) -
                     user_id=uid,
                     chat_id=cid,
                     effort=has_effort,
-                    full_content=has_refetch_full,
+                    full_content=True,
                     extraction_mode=extraction_mode,
                 )
             rd_items: list[dict[str, str]] = []
@@ -1865,7 +1865,7 @@ def build_app(settings: Settings | None = None, *, profile: Any | None = None) -
                         user_id=uid,
                         chat_id=cid,
                         effort=has_effort,
-                        full_content=has_refetch_full,
+                        full_content=True,
                         extraction_mode=flag_mode,
                     )
                 return target_svc.ingest(
@@ -1877,7 +1877,7 @@ def build_app(settings: Settings | None = None, *, profile: Any | None = None) -
                     file_ref=kept,
                     file_name=name,
                     effort=has_effort,
-                    full_content=has_refetch_full,
+                    full_content=True,
                     extraction_mode=flag_mode,
                 )
             pending_ingest[token] = {
@@ -1915,7 +1915,7 @@ def build_app(settings: Settings | None = None, *, profile: Any | None = None) -
                     user_id=uid,
                     chat_id=cid,
                     effort=has_effort,
-                    full_content=has_refetch_full,
+                    full_content=True,
                     extraction_mode=flag_mode,
                 )
             return target_svc.ingest(
@@ -1927,7 +1927,7 @@ def build_app(settings: Settings | None = None, *, profile: Any | None = None) -
                 file_ref=kept,
                 file_name=name,
                 effort=has_effort,
-                full_content=has_refetch_full,
+                full_content=True,
                 extraction_mode=flag_mode,
             )
         await _execute_ingest(
@@ -2074,7 +2074,7 @@ def build_app(settings: Settings | None = None, *, profile: Any | None = None) -
                 payload=item.get("payload"),
                 doc_work=item.get("doc_work"),
                 has_effort=item.get("has_effort"),
-                has_refetch_full=item.get("has_refetch_full", False),
+                has_refetch_full=item.get("has_refetch_full", True),
                 extraction_mode=item.get("extraction_mode"),
                 renditions=item.get("renditions"),
                 kind_label=item.get("kind_label", ""),

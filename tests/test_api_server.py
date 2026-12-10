@@ -949,3 +949,67 @@ def test_stats_ingest_effort_visibility_and_http_400_no_fallback(
         assert ok_resp.json()["document_id"] == "doc-1"
         assert service.last_effort == "high"
 
+
+def test_http_ingest_reingest_and_regenerate_full_content_defaults_and_opt_out(tmp_path: Path) -> None:
+    """HTTP /ingest*, /reingest*, and /regenerate* default full_content/refetch_full to True while honoring explicit false."""
+    from dataclasses import dataclass as _dc
+    from claire.ingest.pipeline import IngestReport
+
+    @_dc
+    class CaptureSettings(StubSettings):
+        pass
+
+    class CaptureService(StubService):
+        def __init__(self) -> None:
+            super().__init__()
+            self.ingest_calls: list[dict[str, Any]] = []
+            self.regen_calls: list[dict[str, Any]] = []
+
+        def ingest(self, payload: str, **kwargs: Any) -> IngestReport:
+            self.ingest_calls.append({"payload": payload, **kwargs})
+            return IngestReport(document_id="doc-cap", title=payload, full_content=bool(kwargs.get("full_content", True)))
+
+        def regenerate_components(self, **kwargs: Any) -> dict[str, Any]:
+            self.regen_calls.append(kwargs)
+            return {"ok": True, "count": 0, "targets": []}
+
+    settings = CaptureSettings(db_file=tmp_path / "claire.db", data_dir=tmp_path)
+    _seed_headers(settings)
+    svc = CaptureService()
+    app = server.create_app(settings, svc)
+
+    with TestClient(app, base_url=settings.public_url) as c:
+        for route, body in (
+            ("/ingest", {"payload": "p1", "extraction_mode": "provider", "renditions": []}),
+            ("/ingest", {"payload": "p2", "extraction_mode": "provider", "renditions": [], "full_content": False}),
+            ("/ingest", {"payload": "p3", "extraction_mode": "provider", "renditions": [], "no_truncate": False}),
+            ("/ingest-stream", {"payload": "p4", "extraction_mode": "provider", "renditions": []}),
+            ("/ingest-stream", {"payload": "p5", "extraction_mode": "provider", "renditions": [], "full_content": False}),
+            ("/reingest", {"target": "https://example.com/new1"}),
+            ("/reingest", {"target": "https://example.com/new2", "full_content": False}),
+            ("/reingest-stream", {"target": "https://example.com/new3"}),
+            ("/reingest-stream", {"target": "https://example.com/new4", "full_content": False}),
+        ):
+            r = c.post(route, json=body, headers=OWNER_HEADERS)
+            assert r.status_code == 200, f"{route} {body}: {r.text}"
+
+        assert [call["full_content"] for call in svc.ingest_calls] == [True, False, False, True, False, True, False, True, False]
+
+        for route, body in (
+            ("/regenerate", {"target": "doc_1", "refetch": True, "renditions": ["standard"]}),
+            ("/regenerate", {"target": "doc_1", "refetch": True, "refetch_full": False, "renditions": ["standard"]}),
+            ("/regenerate", {"target": "doc_1", "renditions": ["standard"]}),
+            ("/regenerate-stream", {"target": "doc_1", "refetch": True, "renditions": ["standard"]}),
+            ("/regenerate-stream", {"target": "doc_1", "refetch": True, "refetch_full": False, "renditions": ["standard"]}),
+        ):
+            r = c.post(route, json=body, headers=OWNER_HEADERS)
+            assert r.status_code == 200, f"{route} {body}: {r.text}"
+
+        assert [(call["refetch"], call["refetch_full"]) for call in svc.regen_calls] == [
+            (True, True),
+            (True, False),
+            (False, False),
+            (True, True),
+            (True, False),
+        ]
+

@@ -449,3 +449,63 @@ def test_legacy_alias_routes_emit_deprecation_and_successor_headers(tmp_path: Pa
 
     _assert_deprecated(client.post("/support/bundle", headers=admin_hdrs, json={}), "/api/v1/support/bundles")
 
+
+def test_v1_ingest_request_defaults_full_content_true_and_honors_false(tmp_path: Path) -> None:
+    from claire.api.v1.schemas import IngestRequest, IngestResponse
+    from claire.ingest.pipeline import IngestReport
+
+    req_default = IngestRequest(payload="hello", extraction_mode="provider", renditions=[])
+    assert req_default.full_content is True
+    assert IngestResponse().full_content is True
+
+    req_false = IngestRequest(payload="hello", extraction_mode="provider", renditions=[], full_content=False)
+    assert req_false.full_content is False
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    plugins_dir = tmp_path / "plugins"
+    plugins_dir.mkdir(parents=True, exist_ok=True)
+    settings = Settings(
+        _env_file=None,
+        CLAIRE_ENVIRONMENT="development",
+        CLAIRE_FQDN="http://127.0.0.1:8765",
+        CLAIRE_DB_PATH=str(data_dir / "claire.db"),
+        CLAIRE_PLUGINS_DIR=str(plugins_dir),
+        CLAIRE_CORS_ALLOWED_ORIGINS="",
+        CLAIRE_PROVIDER="mock",
+    )
+    ingest_calls: list[dict[str, Any]] = []
+
+    class FakePersonalSvc:
+        provider = SimpleNamespace(name="mock", embed_model="mock-embed")
+
+        def resolve_extraction_mode(self, mode: str | None) -> str:
+            return mode or "provider"
+
+        def ingest(self, payload: str, **kwargs: Any) -> IngestReport:
+            ingest_calls.append({"payload": payload, **kwargs})
+            return IngestReport(document_id="doc_v1_1", title="V1", full_content=bool(kwargs.get("full_content", True)))
+
+    app = server.create_app(settings, FakePersonalSvc())
+    conn = dbm.connect_existing(settings.db_file)
+    try:
+        accounts_store.AccountStore(conn).complete_setup(1, username="adminuser", display_name="Admin")
+    finally:
+        conn.close()
+    session_tok = issue_session_token(settings, account_id=1, scope="owner")
+    headers = {"Cookie": f"claire_session={session_tok}", "Origin": "http://127.0.0.1:8765"}
+
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
+        r_def = client.post("/api/v1/kbs/personal/ingest", json={"payload": "p1", "extraction_mode": "provider", "renditions": []}, headers=headers)
+        assert r_def.status_code == 200
+        assert r_def.json()["full_content"] is True
+
+        r_false = client.post("/api/v1/kbs/personal/ingest", json={"payload": "p2", "extraction_mode": "provider", "renditions": [], "full_content": False}, headers=headers)
+        assert r_false.status_code == 200
+        assert r_false.json()["full_content"] is False
+
+        r_stream = client.post("/api/v1/kbs/personal/ingest/stream", json={"payload": "p3", "extraction_mode": "provider", "renditions": [], "full_content": False}, headers=headers)
+        assert r_stream.status_code == 200
+
+    assert [c["full_content"] for c in ingest_calls] == [True, False, False]
+

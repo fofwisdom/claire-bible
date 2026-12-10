@@ -572,7 +572,7 @@ class IngestService:
         prefetched: Document | None = None,
         format: str | None = None,
         effort: str | None = None,
-        full_content: bool = False,
+        full_content: bool = True,
         extraction_mode: str | None = None,
         requested_renditions: list[str] | None = None,
     ) -> IngestReport:
@@ -660,7 +660,7 @@ class IngestService:
         user_id: int | None = None,
         chat_id: int | None = None,
         effort: str | None = None,
-        full_content: bool = False,
+        full_content: bool = True,
         inbox_id: int | None = None,
         format: str | None = None,
         extraction_mode: str | None = None,
@@ -937,7 +937,10 @@ class IngestService:
                         except TypeError:
                             doc = default_fetch(payload)
                 else:
-                    doc = default_fetch(payload)
+                    try:
+                        doc = default_fetch(payload, full_content=True)
+                    except TypeError:
+                        doc = default_fetch(payload)
             except Exception as e:  # noqa: BLE001
                 return {"status": "error", "document_id": document_id, "error": error_text(e)}
 
@@ -2032,6 +2035,7 @@ class IngestService:
                                             settings=self.s,
                                             before_store=None if reset_graph else _rollback_old_graph,
                                             graph_only=do_graph_only,
+                                            **({"full_content": bool(refetch_full)} if do_refetch else {}),
                                         )
                                     except Exception as exc:  # noqa: BLE001
                                         ok, err = False, error_text(exc)
@@ -2464,7 +2468,7 @@ class IngestService:
                 curl = cdata.get("url")
                 cname = row["file_name"] or cdata.get("attachment_name") or "attachment"
                 ceffort = cdata.get("effort")
-                cfull = bool(cdata.get("full_content"))
+                cfull = bool(cdata.get("full_content", True))
                 if curl and Path(row["file_ref"]).exists():
                     rep = self.ingest_composite(
                         Path(row["file_ref"]),
@@ -2596,7 +2600,7 @@ class IngestService:
                         curl = cdata.get("url")
                         cname = row["file_name"] or cdata.get("attachment_name") or "attachment"
                         ceffort = cdata.get("effort")
-                        cfull = bool(cdata.get("full_content"))
+                        cfull = bool(cdata.get("full_content", True))
                         if curl and Path(row["file_ref"]).exists():
                             step_cb("복합 원문 재수집 및 파이프라인 재실행 중...")
                             rep = self.ingest_composite(

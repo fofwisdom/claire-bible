@@ -9366,7 +9366,7 @@ components:
           title: Renditions
           type: array
         full_content:
-          default: false
+          default: true
           title: "Full Content"
           type: boolean
         effort:
@@ -9498,7 +9498,7 @@ components:
           default: null
           title: Focus
         full_content:
-          default: false
+          default: true
           title: "Full Content"
           type: boolean
         effort:

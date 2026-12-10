@@ -2629,15 +2629,12 @@ async function runIngest(){
   const renditions=(window.ClaireIngestDialogs && typeof window.ClaireIngestDialogs.selectedRenditions === 'function') ? window.ClaireIngestDialogs.selectedRenditions() : [];
   if(window.ClaireIngestDialogs) window.ClaireIngestDialogs.closeDialog('modal-ingest');
   const toClient=extractionMode==='client';
-  const amountChoice=document.querySelector('input[name="ingest-amount"]:checked');
   const effortChoice=document.querySelector('input[name="ingest-effort"]:checked');
-  // The queue of the agent client keeps the full source and calls no LLM: amount and effort do not apply.
-  const fullContent=!toClient && !!amountChoice && amountChoice.value==='full';
+  // The queue of the agent client keeps the full source and calls no LLM: effort does not apply.
   const effort=(!toClient && effortChoice) ? effortChoice.value : '';
   let labelText = tr("ws.common.starting");
   const optionLabels=[];
   if(toClient) optionLabels.push(tr("ws.ingest.opt_client"));
-  if(fullContent) optionLabels.push(tr("ws.ingest.opt_full"));
   if(effort) optionLabels.push(tr('ws.ingest.opt_effort', { effort: effort }));
   if(renditions.length) optionLabels.push(tr('ws.ingest.opt_renditions', { list: renditions.map(function(t){ return tr('rendition.template.'+t+'.label'); }).join(', ') }));
   if(optionLabels.length){
@@ -2678,11 +2675,11 @@ async function runIngest(){
     closeDrawer(false, false);
   }
   try{
-    const bodyObj = {payload:payload, full_content:fullContent, extraction_mode:extractionMode, renditions:renditions};
+    const bodyObj = {payload:payload, full_content:true, extraction_mode:extractionMode, renditions:renditions};
     if(effort) bodyObj.effort=effort;
     if(isSharedOneStop){
       const targetKbNumber = currentKbNumber();
-      const v1Body = { payload: payload, full_content: fullContent, extraction_mode: extractionMode || 'provider', renditions: Array.isArray(renditions) ? renditions : [], target_kb_number: targetKbNumber };
+      const v1Body = { payload: payload, full_content: true, extraction_mode: extractionMode || 'provider', renditions: Array.isArray(renditions) ? renditions : [], target_kb_number: targetKbNumber };
       if(effort) v1Body.effort = effort;
       const r = await fetch(rootUrl('api/v1/kbs/personal/ingest'), { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' }, body: JSON.stringify(v1Body) });
       if(r.status===401){
@@ -2801,7 +2798,6 @@ function renderIngestResult(d){
   let h='<h2>'+(d.duplicate?'<span data-icon="merge"></span> ' + tr("ws.ingest.duplicate"):(d.updated?'<span data-icon="restore"></span> ' + tr("ws.ingest.updated"):'<span data-icon="check-circle"></span> ' + tr("ws.ingest.done")))+'</h2>';
   h+='<p class=al><b>'+esc(d.title||d.document_id||tr("home.recent.untitled"))+'</b>'+(d.partial?' <small><span data-icon="warning"></span> ' + tr("ws.ingest.partial") + '</small>':'')+'</p>';
   const appliedOptions=[];
-  if(d.full_content) appliedOptions.push(tr("ws.ingest.opt_full"));
   if(d.effort) appliedOptions.push(esc(tr('ws.ingest.opt_effort', { effort: d.effort })));
   if(appliedOptions.length) h+='<p class=al><b>' + tr("ws.ingest.applied") + '</b> '+appliedOptions.join(' · ')+'</p>';
   if(!d.duplicate) h+='<p class=al>'+tr('ws.ingest.counts', { created: d.entities_created||0, linked: d.entities_linked||0, relations: d.relations_added||0 })+'</p>';
@@ -2876,15 +2872,12 @@ async function runReingest(){
   const target=((ta||{}).value||'').trim();
   if(!target){ alert(tr("ws.reingest.need_target")); return; }
   if(window.ClaireIngestDialogs) window.ClaireIngestDialogs.closeDialog('modal-reingest');
-  const amountChoice=document.querySelector('input[name="reingest-amount"]:checked');
   const effortChoice=document.querySelector('input[name="reingest-effort"]:checked');
   const untombstoneChk=document.getElementById('reinguntombstone');
   const untombstone=!!(untombstoneChk && untombstoneChk.checked);
-  const fullContent=!!amountChoice && amountChoice.value==='full';
   const effort=effortChoice ? effortChoice.value : '';
   let labelText = tr("ws.reingest.starting");
   const optionLabels=[];
-  if(fullContent) optionLabels.push(tr("ws.reingest.opt_full"));
   if(effort) optionLabels.push(tr('ws.ingest.opt_effort', { effort: effort }));
   if(untombstone) optionLabels.push(tr("ws.reingest.opt_untombstone"));
   if(optionLabels.length){
@@ -2925,7 +2918,7 @@ async function runReingest(){
     closeDrawer(false, false);
   }
   try{
-    const bodyObj = {target:target, full_content:fullContent, untombstone:untombstone};
+    const bodyObj = {target:target, full_content:true, untombstone:untombstone};
     if(effort) bodyObj.effort=effort;
     const r=await fetch(apiUrl('reingest-stream'),{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify(bodyObj)});

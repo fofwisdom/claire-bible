@@ -386,6 +386,7 @@ async def test_telegram_on_document_routes_to_composite(tmp_path: Path):
         call_args = mock_composite.call_args
         assert call_args[0][1] == "ai_infra.pdf"  # file_name
         assert call_args[0][2] == "https://youtube.com/watch?v=infra999"  # url
+        assert call_args[1]["full_content"] is True
         assert "focus" not in call_args[1]  # CT28
 
 

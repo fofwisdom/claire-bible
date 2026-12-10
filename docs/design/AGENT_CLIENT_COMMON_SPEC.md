@@ -2,9 +2,9 @@
 
 - **Document Identifier**: `SPEC-AGENT-CLIENT-COMMON-20261122`
 - **Status**: Active Specification (`fofwisdom/claire-agents` `v0.0.20`) -> Implemented behavior in [`API_AND_MCP_GUIDE.md`](../implementation/API_AND_MCP_GUIDE.md) Section 3.4, [`EXTERNAL_ACCESS.md`](../implementation/EXTERNAL_ACCESS.md), [`EXTRACTION.md`](../implementation/EXTRACTION.md) Section 9, [`GLOSSARY.md`](../implementation/GLOSSARY.md), and [`INGESTION.md`](../implementation/INGESTION.md)
-- **Date**: 2026-11-22 (updated 2026-11-25 for `v0.0.14` unified `claire` + subcommand UX, ChatGPT/Codex target, and revision-only `0.0.<n>` versioning; updated 2026-12-07 for `v0.0.16` 19-tool MCP alignment; updated 2026-12-09 for `v0.0.17` Codex plugin-only install, see [`CHATGPT_AGENT_CLIENT_DESIGN.md`](CHATGPT_AGENT_CLIENT_DESIGN.md) Section 3.1; `v0.0.18` Codex display name and brand icons, Section 3.2; `v0.0.19` Codex model name rule, Section 3.3; `v0.0.20` Silvercord link in the report after an ingest)
+- **Date**: 2026-11-22 (updated 2026-11-25 for `v0.0.14` unified `claire` + subcommand UX, ChatGPT/Codex target, and revision-only `0.0.<n>` versioning; updated 2026-12-07 for `v0.0.16` 19-tool MCP alignment; updated 2026-12-09 for `v0.0.17` Codex plugin-only install, see [`CHATGPT_AGENT_CLIENT_DESIGN.md`](CHATGPT_AGENT_CLIENT_DESIGN.md) Section 3.1; `v0.0.18` Codex display name and brand icons, Section 3.2; `v0.0.19` Codex model name rule, Section 3.3; `v0.0.20` Silvercord link in the report after an ingest, and Claude working with an MCP server of any name, [`CLAUDE_AGENT_CLIENT_DESIGN.md`](CLAUDE_AGENT_CLIENT_DESIGN.md) Section 13)
 - **Related Documents**:
-  - [`CLAUDE_AGENT_CLIENT_DESIGN.md`](CLAUDE_AGENT_CLIENT_DESIGN.md) (empirical lessons `T1`–`T19` and owner decisions `CD1`–`CD4`)
+  - [`CLAUDE_AGENT_CLIENT_DESIGN.md`](CLAUDE_AGENT_CLIENT_DESIGN.md) (empirical lessons `T1`–`T26` and owner decisions `CD1`–`CD4`)
   - [`CHATGPT_AGENT_CLIENT_DESIGN.md`](CHATGPT_AGENT_CLIENT_DESIGN.md) (Codex + ChatGPT web/desktop two-surface design, `v0.0.14`)
   - [`AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md`](AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md) (`AED1`–`AED11`, `AED3-rev`, 4-layer defense in Section 5.4)
   - [`MCP_SUPPORT.md`](MCP_SUPPORT.md) (19-tool `<domain>_<action>` server `"claire"`, Option A global registration)

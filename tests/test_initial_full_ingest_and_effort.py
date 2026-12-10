@@ -22,20 +22,10 @@ from claire.telegram.bot import parse_message_focus, parse_regenerate_flags
 
 
 def test_cli_ingest_argument_parser():
-    """CLI ingest 서브커맨드가 --full, --full-content, --no-truncate, --effort 플래그를 정확히 파싱하는지 검증."""
-    from claire.cli import cmd_ingest
+    """CLI ingest 서브커맨드가 기본 full_content=True 및 --full/--standard/--effort 플래그를 정확히 파싱하는지 검증."""
+    from claire import cli
 
-    parser = argparse.ArgumentParser()
-    sub = parser.add_subparsers()
-    pi = sub.add_parser("ingest")
-    pi.add_argument("payload")
-    pi.add_argument("--full", "--full-content", "--no-truncate", action="store_true", dest="full_content")
-    pi.add_argument("--effort", "-e", choices=["none", "minimal", "low", "medium", "high", "max"], default=None)
-    pi.add_argument("--expand", action="store_true")
-    pi.add_argument("--no-expand", action="store_true")
-    pi.add_argument("--format", choices=["md", "adoc"], default=None)
-    pi.add_argument("-f", "--focus", default=None)
-    pi.set_defaults(func=cmd_ingest)
+    parser = cli.build_parser()
 
     # 1. --full 및 --effort high
     args = parser.parse_args(["ingest", "https://example.com/law", "--full", "--effort", "high"])
@@ -48,10 +38,16 @@ def test_cli_ingest_argument_parser():
     assert args2.full_content is True
     assert args2.effort == "low"
 
-    # 3. 기본값 (미지정 시 False, None)
+    # 3. 기본값 (미지정 시 True, None)
     args3 = parser.parse_args(["ingest", "sample.txt"])
-    assert args3.full_content is False
+    assert args3.full_content is True
     assert args3.effort is None
+
+    # 4. 명시적 옵트아웃 (--standard, --truncate)
+    args4 = parser.parse_args(["ingest", "sample.txt", "--standard"])
+    assert args4.full_content is False
+    args5 = parser.parse_args(["ingest", "sample.txt", "--truncate"])
+    assert args5.full_content is False
 
 
 def test_telegram_flags_and_focus_parsing():
@@ -196,3 +192,107 @@ def test_ingest_service_passes_full_content_and_effort(tmp_path: Path):
         assert kwargs["effort"] == "high"
         assert report.full_content is True
         assert report.effort == "high"
+
+
+def test_pipeline_ingest_defaults_full_content_true_and_honors_false(tmp_path: Path):
+    """pipeline.ingest() defaults full_content=True and preserves explicit full_content=False opt-out."""
+    conn = dbm.connect(str(tmp_path / "claire.db"))
+    dbm.init_db(conn)
+    vstore = make_vector_store(conn, "auto")
+    provider = MockProvider()
+    data_dir = tmp_path / "data"
+    seen_full_flags: list[bool] = []
+
+    def mock_fetch(url: str, *, full_content: bool = False) -> Document:
+        seen_full_flags.append(full_content)
+        return Document(
+            url=url,
+            canonical_url=url,
+            title=f"Doc {url}",
+            raw_text=f"Body for {url} with enough text to extract cleanly.",
+            source_type="web",
+        )
+
+    rep_default = ingest("https://example.com/default-full", conn=conn, provider=provider, vstore=vstore, data_dir=data_dir, fetch_fn=mock_fetch)
+    assert rep_default.error is None
+    assert rep_default.full_content is True
+    assert seen_full_flags[-1] is True
+    saved_default = dbm.get_document(conn, rep_default.document_id)
+    assert saved_default is not None
+    assert saved_default.meta.get("full_content") is True
+
+    rep_standard = ingest("https://example.com/explicit-standard", conn=conn, provider=provider, vstore=vstore, data_dir=data_dir, fetch_fn=mock_fetch, full_content=False)
+    assert rep_standard.error is None
+    assert rep_standard.full_content is False
+    assert seen_full_flags[-1] is False
+    saved_standard = dbm.get_document(conn, rep_standard.document_id)
+    assert saved_standard is not None
+    assert saved_standard.meta.get("full_content") is not True
+    conn.close()
+
+
+def test_ingest_service_defaults_full_content_true_and_honors_false(tmp_path: Path):
+    """IngestService.ingest() and refresh_document() default full_content=True while honoring explicit False."""
+    settings = Settings(db_path=str(tmp_path / "claire.db"), provider="mock")
+    svc = IngestService(settings)
+
+    with patch("claire.ingest.service.ingest") as mock_pipeline_ingest:
+        mock_pipeline_ingest.return_value = IngestReport(document_id="doc_1", title="Test")
+        rep_def = svc.ingest("https://example.com/default", source="cli")
+        assert mock_pipeline_ingest.call_args[1]["full_content"] is True
+        assert rep_def.full_content is True
+
+        svc.ingest("https://example.com/std", source="cli", full_content=False)
+        assert mock_pipeline_ingest.call_args[1]["full_content"] is False
+
+    conn = dbm.connect(settings.db_file)
+    dbm.init_db(conn)
+    doc = Document(id="doc_ref_1", url="https://example.com/refresh", canonical_url="https://example.com/refresh", title="Ref", raw_text="Old body", content_hash="h_old", source_type="web")
+    dbm.insert_document(conn, doc)
+    conn.close()
+
+    fetch_calls: list[bool | None] = []
+
+    def fake_refresh_fetch(payload: str, *, full_content: bool = False) -> Document:
+        fetch_calls.append(full_content)
+        return Document(url=payload, canonical_url=payload, title="Ref", raw_text="Updated body", content_hash="h_new", source_type="web")
+
+    with patch("claire.ingest.service.default_fetch", side_effect=fake_refresh_fetch):
+        res = svc.refresh_document("doc_ref_1", "https://example.com/refresh", extraction_mode="provider")
+    assert res["status"] == "done"
+    assert fetch_calls == [True]
+
+
+@pytest.mark.asyncio
+async def test_telegram_new_ingest_defaults_full_content_true(tmp_path: Path):
+    """New Telegram /ingest and text message ingests pass full_content=True by default without breaking parse_regenerate_flags."""
+    from unittest.mock import AsyncMock
+    from claire.telegram.bot import build_app
+
+    settings = Settings(telegram_bot_token="12345:fake_token", db_path=str(tmp_path / "claire.db"), provider="mock")
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    app = build_app(settings)
+
+    ingest_cmd = None
+    for handler in app.handlers[0]:
+        if hasattr(handler, "commands") and "ingest" in handler.commands:
+            ingest_cmd = handler.callback
+            break
+    assert ingest_cmd is not None
+
+    status_msg = AsyncMock()
+    msg = AsyncMock()
+    msg.reply_text = AsyncMock(return_value=status_msg)
+    msg.set_reaction = AsyncMock()
+    update = MagicMock()
+    update.effective_user = MagicMock(id=100)
+    update.effective_chat = MagicMock(id=200)
+    update.message = msg
+    update.update_id = 42
+    ctx = MagicMock()
+    ctx.args = ["https://example.com/tg-default"]
+
+    with patch("claire.ingest.service.IngestService.ingest", return_value=IngestReport(document_id="doc_tg1", title="TG", summary="ok")) as mock_svc_ingest:
+        await ingest_cmd(update, ctx)
+    assert mock_svc_ingest.called
+    assert mock_svc_ingest.call_args[1]["full_content"] is True

@@ -2367,7 +2367,6 @@
       const payloadEl = document.getElementById("ingin");
       const submitBtn = document.getElementById("btn-submit-ingest");
       const payload = payloadEl ? payloadEl.value.trim() : "";
-      const amountChoice = document.querySelector('input[name="ingest-amount"]:checked');
       const effortChoice = document.querySelector('input[name="ingest-effort"]:checked');
       const extractionMode = window.ClaireIngestDialogs && typeof window.ClaireIngestDialogs.selectedExtractionMode === "function" ? window.ClaireIngestDialogs.selectedExtractionMode("ingest-extraction") : "";
       const toClient = extractionMode === "client";
@@ -2375,9 +2374,9 @@
       if (submitBtn) submitBtn.disabled = true;
       ticker(tr("synd.kb.ingest.sending"));
       try {
-        // The queue of the agent client keeps the full source and calls no LLM: amount and effort do not apply.
+        // The queue of the agent client keeps the full source and calls no LLM: effort does not apply.
         const renditions = window.ClaireIngestDialogs && typeof window.ClaireIngestDialogs.selectedRenditions === "function" ? window.ClaireIngestDialogs.selectedRenditions() : [];
-        const bodyObj = { payload, full_content: !toClient && !!(amountChoice && amountChoice.value === "full"), extraction_mode: extractionMode, renditions, async_renditions: true };
+        const bodyObj = { payload, full_content: true, extraction_mode: extractionMode, renditions, async_renditions: true };
         if (!toClient && effortChoice && effortChoice.value) bodyObj.effort = effortChoice.value;
         const resp = await fetch(apiUrlFor("ingest.create"), {
           method: "POST",
@@ -2448,13 +2447,12 @@
       const untombEl = document.getElementById("reinguntombstone");
       const submitBtn = document.getElementById("btn-submit-reingest");
       const target = targetEl ? targetEl.value.trim() : "";
-      const amountChoice = document.querySelector('input[name="reingest-amount"]:checked');
       const effortChoice = document.querySelector('input[name="reingest-effort"]:checked');
       if (!target) return;
       if (submitBtn) submitBtn.disabled = true;
       ticker(tr("ws.reingest.starting"));
       try {
-        const bodyObj = { target, full_content: !!(amountChoice && amountChoice.value === "full"), untombstone: !!(untombEl && untombEl.checked) };
+        const bodyObj = { target, full_content: true, untombstone: !!(untombEl && untombEl.checked) };
         if (effortChoice && effortChoice.value) bodyObj.effort = effortChoice.value;
         const resp = await fetch(apiUrlFor("kb.reingest", null, null, state.themeId), {
           method: "POST",

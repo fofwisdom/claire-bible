@@ -4140,16 +4140,15 @@ def create_app(
         extraction_mode = await _request_extraction_mode(request, body)
         renditions = _request_renditions(body)
         async_renditions = bool(body.get("async_renditions", False))
-        full_content = bool(body.get("full_content") or body.get("no_truncate") or False)
+        full_content = bool(body["full_content"]) if "full_content" in body else (bool(body["no_truncate"]) if "no_truncate" in body else True)
         effort = _validate_request_effort(theme_svc, theme_settings, str(body.get("effort") or "").strip() or None)
 
         ingest_kwargs: dict[str, Any] = {
             "source": "api",
             "expand_max": expand_max,
             "extraction_mode": extraction_mode,
+            "full_content": full_content,
         }
-        if full_content:
-            ingest_kwargs["full_content"] = True
         if effort is not None:
             ingest_kwargs["effort"] = effort
         if format_arg is not None:
@@ -4348,7 +4347,7 @@ def create_app(
         expand_max = body.get("expand_max")
         format_arg = str(body.get("format") or "").strip() or None
 
-        full_content = bool(body.get("full_content") or body.get("no_truncate") or False)
+        full_content = bool(body["full_content"]) if "full_content" in body else (bool(body["no_truncate"]) if "no_truncate" in body else True)
         effort = _validate_request_effort(theme_svc, theme_settings, str(body.get("effort") or "").strip() or None)
         untombstone = bool(body.get("untombstone", False))
 
@@ -4399,9 +4398,8 @@ def create_app(
                     "source": "api-reingest",
                     "expand_max": expand_max,
                     "extraction_mode": "provider",
+                    "full_content": full_content,
                 }
-                if full_content:
-                    ingest_kwargs["full_content"] = True
                 if effort is not None:
                     ingest_kwargs["effort"] = effort
                 if format_arg is not None:
@@ -4463,7 +4461,7 @@ def create_app(
         dry_run = bool(body.get("dry_run", False))
         force = not dry_run
         refetch = bool(body.get("refetch", False))
-        refetch_full = bool(body.get("refetch_full", False))
+        refetch_full = bool(body["refetch_full"]) if "refetch_full" in body else refetch
         effort = _validate_request_effort(theme_svc, theme_settings, str(body.get("effort") or "").strip() or None)
         format_arg = str(body.get("format") or "").strip() or None
         renditions = _regenerate_renditions(body, body_regenerated=bool(detail or graph or all_comp or refetch or refetch_full), full_extraction=bool(graph or all_comp or refetch or refetch_full), refetch=bool(refetch or refetch_full))
@@ -6687,7 +6685,7 @@ def create_app(
 
         extraction_mode = await _request_extraction_mode(request, body)
         renditions = _request_renditions(body)
-        full_content = bool(body.get("full_content") or body.get("no_truncate") or False)
+        full_content = bool(body["full_content"]) if "full_content" in body else (bool(body["no_truncate"]) if "no_truncate" in body else True)
         effort = _validate_request_effort(theme_svc, theme_settings, str(body.get("effort") or "").strip() or None)
 
         _reserve_expensive_job()
@@ -6719,9 +6717,8 @@ def create_app(
                     "source": "web",
                     "expand_max": expand_max,
                     "extraction_mode": extraction_mode,
+                    "full_content": full_content,
                 }
-                if full_content:
-                    ingest_kwargs["full_content"] = True
                 if effort is not None:
                     ingest_kwargs["effort"] = effort
                 if format_arg is not None:
@@ -6823,7 +6820,7 @@ def create_app(
         expand_max = body.get("expand_max")
         format_arg = str(body.get("format") or "").strip() or None
 
-        full_content = bool(body.get("full_content") or body.get("no_truncate") or False)
+        full_content = bool(body["full_content"]) if "full_content" in body else (bool(body["no_truncate"]) if "no_truncate" in body else True)
         effort = _validate_request_effort(theme_svc, theme_settings, str(body.get("effort") or "").strip() or None)
         untombstone = bool(body.get("untombstone", False))
 
@@ -6899,9 +6896,8 @@ def create_app(
                         "source": "api-reingest",
                         "expand_max": expand_max,
                         "extraction_mode": "provider",
+                        "full_content": full_content,
                     }
-                    if full_content:
-                        ingest_kwargs["full_content"] = True
                     if effort is not None:
                         ingest_kwargs["effort"] = effort
                     if format_arg is not None:
@@ -7001,7 +6997,7 @@ def create_app(
         dry_run = bool(body.get("dry_run", False))
         force = not dry_run
         refetch = bool(body.get("refetch", False))
-        refetch_full = bool(body.get("refetch_full", False))
+        refetch_full = bool(body["refetch_full"]) if "refetch_full" in body else refetch
         effort = _validate_request_effort(theme_svc, theme_settings, str(body.get("effort") or "").strip() or None)
         format_arg = str(body.get("format") or "").strip() or None
         renditions = _regenerate_renditions(body, body_regenerated=bool(detail or graph or all_comp or refetch or refetch_full), full_extraction=bool(graph or all_comp or refetch or refetch_full), refetch=bool(refetch or refetch_full))

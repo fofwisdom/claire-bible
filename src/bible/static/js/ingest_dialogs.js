@@ -120,7 +120,7 @@
     syncApiOnly(grid);
   }
 
-  // The queue of the agent client makes the amount and the effort of the same form inactive: the server keeps the full source and calls no LLM.
+  // The queue of the agent client makes the effort of the same form inactive: the server keeps the full source and calls no LLM.
   function syncApiOnly(grid) {
     var form = grid && grid.closest ? grid.closest("form") : null;
     if (!form) return;
@@ -472,10 +472,9 @@
         if (!payload) return Promise.resolve();
         var extractionMode = selectedExtractionMode("ingest-extraction");
         var toClient = extractionMode === "client";
-        var amountChoice = document.querySelector('input[name="ingest-amount"]:checked');
         var effortChoice = document.querySelector('input[name="ingest-effort"]:checked');
         var renditions = selectedRenditions();
-        var bodyObj = { payload: payload, full_content: !toClient && !!(amountChoice && amountChoice.value === "full"), extraction_mode: extractionMode, renditions: renditions, async_renditions: true };
+        var bodyObj = { payload: payload, full_content: true, extraction_mode: extractionMode, renditions: renditions, async_renditions: true };
         if (!toClient && effortChoice && effortChoice.value) bodyObj.effort = effortChoice.value;
         if (submitBtn) submitBtn.disabled = true;
         showMsg("ingest-modal-msg", translate("synd.kb.ingest.sending", null, "Ingesting..."), false);
@@ -517,9 +516,8 @@
         var submitBtn = byId("btn-submit-reingest");
         var target = targetEl ? targetEl.value.trim() : "";
         if (!target) return Promise.resolve();
-        var amountChoice = document.querySelector('input[name="reingest-amount"]:checked');
         var effortChoice = document.querySelector('input[name="reingest-effort"]:checked');
-        var bodyObj = { target: target, full_content: !!(amountChoice && amountChoice.value === "full"), untombstone: !!(untombEl && untombEl.checked) };
+        var bodyObj = { target: target, full_content: true, untombstone: !!(untombEl && untombEl.checked) };
         if (effortChoice && effortChoice.value) bodyObj.effort = effortChoice.value;
         if (submitBtn) submitBtn.disabled = true;
         showMsg("reingest-modal-msg", translate("ws.reingest.starting", null, "Re-ingesting..."), false);

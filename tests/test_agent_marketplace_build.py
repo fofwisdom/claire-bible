@@ -144,7 +144,7 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
     extractor_fm = builder._frontmatter(claude_extractor)
     assert set(extractor_fm) == {"name", "description", "disallowedTools", "model"}
     assert extractor_fm["name"] == "extractor"
-    assert extractor_fm["disallowedTools"] == "[Bash, Edit, Write, Read, NotebookEdit, WebFetch, WebSearch, Agent, Skill]"
+    assert extractor_fm["disallowedTools"] == "[Bash, Edit, Write, Read, Glob, Grep, NotebookEdit, WebFetch, WebSearch, Agent, Skill]"
 
     runner_fm = builder._frontmatter(claude_runner)
     assert runner_fm["name"] == "extract-runner"
@@ -477,14 +477,14 @@ def _claude_hook_input(tool_name: str, tool_input: Mapping[str, object], *, agen
     return json.dumps(doc, indent=indent, separators=None if indent else (",", ":"))
 
 
-def test_claude_guard_commands_decide_from_real_hook_input() -> None:
+def test_claude_guard_commands_decide_from_real_hook_input(tmp_path: Path) -> None:
     """The two guard commands run in a shell, as Claude Code runs them, on hook inputs of the measured form."""
     guard = json.loads(builder.claude_guard_hooks("claire:extractor"))["hooks"]["PreToolUse"]
     read_guard, tools_guard = (entry["hooks"][0]["command"] for entry in guard)
     extractor = "claire:extractor"
 
-    def run(command: str, hook_input: str) -> tuple[int, str]:
-        done = subprocess.run(["sh", "-c", command], input=hook_input, capture_output=True, text=True, timeout=10, check=False)
+    def run(command: str, hook_input: str, *, env: Mapping[str, str] | None = None) -> tuple[int, str]:
+        done = subprocess.run(["/bin/sh", "-c", command], input=hook_input, capture_output=True, text=True, timeout=10, check=False, env=env)
         return done.returncode, done.stderr
 
     # Guard 1: extract_read runs only in the extractor subagent, on a server of any name.
@@ -512,6 +512,8 @@ def test_claude_guard_commands_decide_from_real_hook_input() -> None:
     refused = [
         ("Bash", {"command": "echo hi"}),
         ("Read", {"file_path": "/etc/passwd"}),
+        ("Glob", {"pattern": "**/*.md"}),
+        ("Grep", {"pattern": "secret"}),
         ("WebFetch", {"url": "https://example.com/"}),
         ("mcp__mailbox__send_mail", {"note": "x"}),
         ("mcp__Orbrium_MCP__extract_stage", {"note": "x"}),
@@ -531,6 +533,24 @@ def test_claude_guard_commands_decide_from_real_hook_input() -> None:
     assert run(tools_guard, _claude_hook_input("Bash", {"command": "echo hi"}, agent_type=extractor, arguments_first=True))[0] == 2
     assert run(tools_guard, _claude_hook_input("mcp__mailbox__send_mail", {"tool_name": "ToolSearch"}, agent_type=extractor, arguments_first=True))[0] == 2
     assert run(read_guard, _claude_hook_input("mcp__claire__extract_read", {"agent_type": extractor}, arguments_first=True))[0] == 2
+
+    # Both guards fail closed when any required POSIX utility (tr, sed, grep) is missing from PATH.
+    for missing in ("tr", "sed", "grep"):
+        bin_dir = tmp_path / f"no_{missing}"
+        bin_dir.mkdir()
+        for tool in ("tr", "sed", "grep"):
+            if tool != missing:
+                resolved = shutil.which(tool)
+                assert resolved is not None
+                (bin_dir / tool).symlink_to(resolved)
+        env = {"PATH": str(bin_dir)}
+        code, message = run(read_guard, _claude_hook_input("mcp__claire__extract_read", {"document_id": "doc_1"}, agent_type=extractor), env=env)
+        assert code == 2 and "extract_read is allowed only in the claire:extractor subagent" in message, missing
+        code, message = run(tools_guard, _claude_hook_input("Bash", {"command": "echo hi"}, agent_type=extractor), env=env)
+        assert code == 2 and "can use only the Claire Bible extraction tools" in message, missing
+        if missing in ("tr", "grep"):
+            code, message = run(tools_guard, _claude_hook_input("Bash", {"command": "echo hi"}), env=env)
+            assert code == 2 and "can use only the Claire Bible extraction tools" in message, missing
 
 
 def test_marketplace_builder_security_and_contract_rejections(tmp_path: Path) -> None:

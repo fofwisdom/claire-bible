@@ -10,10 +10,12 @@ import pytest
 from claire.extract.rendition_templates import (
     ADDITIONAL_RENDITION_TEMPLATES,
     CORE_RULES,
-    PRIMARY_RENDITION_TEMPLATE,
     DEFAULT_FIRST_SECTION,
     FIXED_RULES,
+    PRIMARY_RENDITION_TEMPLATE,
     RENDITION_TEMPLATE_IDS,
+    SLOT_ORDER,
+    TRAITS,
     RenditionTemplate,
     UnknownRenditionTemplate,
     rendition_template,
@@ -25,8 +27,12 @@ CASES = [(None, False, 1), (IMAGES, False, 1), (None, True, 2), (IMAGES, True, 2
 
 def test_the_set_has_the_three_owner_templates_with_versions() -> None:
     assert RENDITION_TEMPLATE_IDS == ("standard", "concise", "academic")
-    assert [rendition_template(template_id).version for template_id in RENDITION_TEMPLATE_IDS] == ["standard-v4", "concise-v5", "academic-v4"]
-    assert {"abbreviations", "no_summary", "parentheses"} <= FIXED_RULES
+    assert [rendition_template(template_id).version for template_id in RENDITION_TEMPLATE_IDS] == ["standard-v5", "concise-v6", "academic-v5"]
+    assert {"abbreviations", "non_body", "no_summary", "parentheses"} <= FIXED_RULES
+    assert "appendix" not in FIXED_RULES
+    assert SLOT_ORDER.index("non_body") < SLOT_ORDER.index("truncation")
+    assert SLOT_ORDER.index("appendix") < SLOT_ORDER.index("truncation")
+    assert SLOT_ORDER[-1] == "parentheses"
     for template_id in RENDITION_TEMPLATE_IDS:
         template = rendition_template(template_id)
         assert template.id == template_id
@@ -109,3 +115,27 @@ def test_each_template_has_the_shared_parentheses_rule_and_follows_it(template_i
     # The rule texts follow their own rule: no explanatory parenthesis touches a Korean word. A parenthesis inside a syntax sample (backticks) is not an explanation.
     without_samples = re.sub(r"`[^`\n]*`", "`…`", built)
     assert re.findall(r"[가-힣]\(", without_samples) == []
+
+
+def test_non_body_and_appendix_rules_across_templates() -> None:
+    for template_id in RENDITION_TEMPLATE_IDS:
+        built = rendition_template(template_id).build_instructions(images=None, merged=False, scale=1)
+        assert CORE_RULES["non_body"] in built
+        for marker in ("참고문헌 목록", "감사의 글·펀딩 고지", "저자 약력", "면책 조항", "원시 로그 나열"):
+            assert marker in built
+
+    standard_built = rendition_template("standard").build_instructions(images=None, merged=False, scale=1)
+    concise_built = rendition_template("concise").build_instructions(images=None, merged=False, scale=1)
+    academic_built = rendition_template("academic").build_instructions(images=None, merged=False, scale=1)
+
+    assert TRAITS["no_raw_appendix"] in standard_built
+    assert TRAITS["no_raw_appendix"] in concise_built
+    assert CORE_RULES["appendix"] not in standard_built
+    assert CORE_RULES["appendix"] not in concise_built
+    assert CORE_RULES["appendix"] in academic_built
+    assert TRAITS["no_raw_appendix"] not in academic_built
+
+    with pytest.raises(ValueError):
+        RenditionTemplate(id="x", version="x-v1", intro=lambda merged, scale: "", replace={"non_body": "other"})
+    with pytest.raises(ValueError):
+        RenditionTemplate(id="x", version="x-v1", intro=lambda merged, scale: "", omit=frozenset({"non_body"}))

@@ -171,7 +171,7 @@ class IngestReport:
     linked_entity_names: list[str] = field(default_factory=list)
     candidates: list[str] = field(default_factory=list)  # 링크 확장 후보 URL
     focus: str | None = None
-    full_content: bool = False
+    full_content: bool = True
     effort: str | None = None
     has_transcript: bool | None = None
     is_stt: bool = False
@@ -450,7 +450,7 @@ def ingest(
     format: str | None = None,
     focus: str | None = None,
     effort: str | None = None,
-    full_content: bool = False,
+    full_content: bool = True,
     kb_id: int | None = None,
     theme_label: str | None = None,
     settings: Any = None,
@@ -1491,7 +1491,7 @@ def extract_resolve_store(
     format: str | None = None,
     focus: str | None = None,
     effort: str | None = None,
-    full_content: bool = False,
+    full_content: bool = True,
     on_progress: Callable[[str, str], None] | None = None,
     kb_id: int | None = None,
     settings: Any = None,
@@ -1539,7 +1539,7 @@ def _extract_resolve_store_impl(
     format: str | None = None,
     focus: str | None = None,
     effort: str | None = None,
-    full_content: bool = False,
+    full_content: bool = True,
     on_progress: Callable[[str, str], None] | None = None,
     kb_id: int | None = None,
     settings: Any = None,
@@ -1581,8 +1581,7 @@ def _extract_resolve_store_impl(
     if full_content:
         doc.meta["full_content"] = True
     report.effort = eff
-    if full_content:
-        report.full_content = True
+    report.full_content = full_content
     if doc.meta:
         if "pdf_parser_requested" in doc.meta:
             report.pdf_parser_requested = doc.meta.get("pdf_parser_requested")
@@ -2528,7 +2527,7 @@ def ensure_document_detail(
     format: str | None = None,
     focus: str | None = None,
     effort: str | None = None,
-    full_content: bool = False,
+    full_content: bool = True,
     out_error: list[str] | None = None,
     kb_id: int | None = None,
     settings: Any = None,

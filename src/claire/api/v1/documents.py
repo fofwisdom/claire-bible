@@ -820,9 +820,8 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
             "source": "api",
             "expand_max": req.expand_max,
             "extraction_mode": req.extraction_mode,
+            "full_content": req.full_content,
         }
-        if req.full_content:
-            ingest_kwargs["full_content"] = True
         if effort is not None:
             ingest_kwargs["effort"] = effort
         if req.format is not None and req.format.strip():
@@ -891,9 +890,8 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
                     "source": "api",
                     "expand_max": req.expand_max,
                     "extraction_mode": req.extraction_mode,
+                    "full_content": req.full_content,
                 }
-                if req.full_content:
-                    ingest_kwargs["full_content"] = True
                 if effort is not None:
                     ingest_kwargs["effort"] = effort
                 if req.format is not None and req.format.strip():

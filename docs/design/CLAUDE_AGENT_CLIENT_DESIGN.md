@@ -329,7 +329,7 @@ Measured with Claude Code 2.1.334 on 2026-12-10, with a local plugin folder and 
 
 ### 13.3 Design
 
-1. **No server name in the bundle.** The extractor frontmatter has no `tools` key. It has `disallowedTools: [Bash, Edit, Write, Read, NotebookEdit, WebFetch, WebSearch, Agent, Skill]` and `model: inherit`. The build rejects a Claude agent that has a `tools` key or another deny list.
+1. **No server name in the bundle.** The extractor frontmatter has no `tools` key. It has `disallowedTools: [Bash, Edit, Write, Read, Glob, Grep, NotebookEdit, WebFetch, WebSearch, Agent, Skill]` and `model: inherit`. The build rejects a Claude agent that has a `tools` key or another deny list.
 2. **The guard hook holds the allow list.** `hooks/hooks.json` stays the one fixed file of CD1. It has two `PreToolUse` commands:
    - Matcher `^mcp__.*__extract_read$`: the call continues only when `agent_type` is `claire:extractor`. (The purpose of CL2, with the correction of T23.)
    - Matcher `.*`: when `agent_type` is `claire:extractor`, the call continues only when `tool_name` is `ToolSearch` (T24) or `mcp__<any server>__<one of the eight extraction tools>`. Calls outside the extractor continue without a change.
@@ -343,6 +343,7 @@ The exact commands are in `claude_guard_hooks` of `scripts/build_agent_marketpla
 
 - A tool of another MCP server whose name is exactly one of the eight tool names (for example `mcp__mailbox__kb_list`) passes the second guard in the extractor.
 - The second guard runs one short shell command for each tool call of a session in which the plugin is enabled.
+- A main-thread call whose raw `tool_input` JSON contains an object key `"agent_type": "claire:extractor"` is refused by the second guard (fail-closed trade-off; string values have escaped quotes and are unaffected).
 - Not measured: Cowork, and a server that the user added as a claude.ai connector (prefix and hook input on those surfaces). The offline test accepts the prefixes `mcp__claude_ai_<Name>__` and `mcp__plugin_<plugin>_<server>__`. Section 10.1 stays open.
 
 ### 13.5 Rejected alternatives

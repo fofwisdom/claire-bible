@@ -39,13 +39,6 @@
         </ul>
       </div>
     </fieldset>
-    <fieldset class="ingest-options" data-api-only>
-      <legend class="ingest-label" data-i18n="ws.ingest.amount">${t:ws.ingest.amount}</legend>
-      <div class="ingest-choice-grid">
-        <div class="ingest-choice"><input id="ingamount-standard" type="radio" name="ingest-amount" value="standard" checked/><label for="ingamount-standard" data-i18n-title="ws.ingest.amount_standard_title" title="${t:ws.ingest.amount_standard_title}" data-i18n="ws.ingest.amount_standard">${t:ws.ingest.amount_standard}</label></div>
-        <div class="ingest-choice"><input id="ingamount-full" type="radio" name="ingest-amount" value="full"/><label for="ingamount-full" data-i18n-title="ws.ingest.amount_full_title" title="${t:ws.ingest.amount_full_title}" data-i18n="ws.ingest.amount_full">${t:ws.ingest.amount_full}</label></div>
-      </div>
-    </fieldset>
     <fieldset class="ingest-options" aria-describedby="ingest-effort-hint" data-api-only>
       <legend class="ingest-label"><span data-i18n="ws.ingest.effort">${t:ws.ingest.effort}</span> <span id="ingest-effort-hint" class="ingest-help" data-i18n="ws.ingest.effort_hint">${t:ws.ingest.effort_hint}</span></legend>
       <div id="ingest-effort-grid" class="ingest-choice-grid effort" data-effort-prefix="ingeffort" data-effort-name="ingest-effort" data-effort-hint-id="ingest-effort-hint">
@@ -73,13 +66,6 @@
       <textarea id="reingtarget" rows="3" required autofocus placeholder="https://example.com/article"></textarea>
       <small id="reingest-selected-doc" class="claire-dialog-sub" hidden></small>
     </div>
-    <fieldset class="ingest-options">
-      <legend class="ingest-label" data-i18n="ws.ingest.amount">${t:ws.ingest.amount}</legend>
-      <div class="ingest-choice-grid">
-        <div class="ingest-choice"><input id="reingamount-standard" type="radio" name="reingest-amount" value="standard" checked/><label for="reingamount-standard" data-i18n-title="ws.ingest.amount_standard_title" title="${t:ws.ingest.amount_standard_title}" data-i18n="ws.ingest.amount_standard">${t:ws.ingest.amount_standard}</label></div>
-        <div class="ingest-choice"><input id="reingamount-full" type="radio" name="reingest-amount" value="full"/><label for="reingamount-full" data-i18n-title="ws.ingest.amount_full_title" title="${t:ws.ingest.amount_full_title}" data-i18n="ws.ingest.amount_full">${t:ws.ingest.amount_full}</label></div>
-      </div>
-    </fieldset>
     <fieldset class="ingest-options" aria-describedby="reingest-effort-hint">
       <legend class="ingest-label"><span data-i18n="ws.ingest.effort">${t:ws.ingest.effort}</span> <span id="reingest-effort-hint" class="ingest-help" data-i18n="ws.ingest.effort_hint">${t:ws.ingest.effort_hint}</span></legend>
       <div id="reingest-effort-grid" class="ingest-choice-grid effort" data-effort-prefix="reingeffort" data-effort-name="reingest-effort" data-effort-hint-id="reingest-effort-hint">

@@ -2499,7 +2499,7 @@ def cmd_ingest(args) -> int:
     vstore = None if client_staging else make_vector_store(conn, "brute", kb_id=target_kb_id)
     print("(mode=client-staging)" if client_staging else f"(provider={provider.name})")
     effort = getattr(args, "effort", None)
-    full_content = getattr(args, "full_content", False)
+    full_content = getattr(args, "full_content", True)
     report = ingest(
         args.payload, conn=conn, provider=provider, vstore=vstore,
         data_dir=s.data_dir, source="cli",
@@ -2595,7 +2595,7 @@ def cmd_reingest(args) -> int:
     untombstone = getattr(args, "untombstone", False)
     apply = getattr(args, "apply", False)
     dry_run = getattr(args, "dry_run", False)
-    full_content = getattr(args, "full_content", False)
+    full_content = getattr(args, "full_content", True)
     effort = getattr(args, "effort", None)
     fmt = getattr(args, "format", None)
     is_json = getattr(args, "json", False)
@@ -2656,7 +2656,7 @@ def cmd_reingest(args) -> int:
                 print("      Planned: refetch the source → extract entities and relations again → embed vectors → update the detail and the summary")
             print("=" * 60)
             print("[note] To ingest again, add the option --apply:")
-            extra = " --full-content" if full_content else ""
+            extra = " --standard" if not full_content else ""
             if effort:
                 extra += f" --effort {effort}"
             if untombstone:
@@ -6743,8 +6743,10 @@ def build_parser() -> argparse.ArgumentParser:
         description="Ingest a single document payload from a URL, raw text, or local file, and extract knowledge graph.",
     )
     pi.add_argument("payload", help="URL, plain text, or local file path to ingest")
-    pi.add_argument("--full", "--full-content", "--no-truncate", action="store_true", dest="full_content",
-                    help="ingest full content without character limit (lossless ingestion)")
+    pi.add_argument("--full", "--full-content", "--no-truncate", action="store_true", dest="full_content", default=True,
+                    help="ingest full content without character limit (lossless ingestion, default)")
+    pi.add_argument("--standard", "--truncate", action="store_false", dest="full_content",
+                    help="truncate content to configured character limits instead of full-content ingestion")
     pi.add_argument("--effort", "-e", choices=["none", "minimal", "low", "medium", "high", "xhigh", "max"], default=None,
                     help="LLM reasoning effort level (validated against active provider capabilities)")
     pi.add_argument("--expand", action="store_true",
@@ -6768,8 +6770,10 @@ def build_parser() -> argparse.ArgumentParser:
     pri.add_argument("-t", "--theme", default=None, help="target theme ID, sequence number, or label")
     pri.add_argument("--doc-id", default=None, help="specific document ID to re-ingest")
     pri.add_argument("--url", default=None, help="specific URL to re-ingest")
-    pri.add_argument("--full", "--full-content", "--no-truncate", action="store_true", dest="full_content",
-                     help="re-ingest full content without character limit (lossless ingestion)")
+    pri.add_argument("--full", "--full-content", "--no-truncate", action="store_true", dest="full_content", default=True,
+                     help="re-ingest full content without character limit (lossless ingestion, default)")
+    pri.add_argument("--standard", "--truncate", action="store_false", dest="full_content",
+                     help="truncate content to configured character limits instead of full-content ingestion")
     pri.add_argument("--effort", "-e", choices=["none", "minimal", "low", "medium", "high", "xhigh", "max"], default=None,
                      help="LLM reasoning effort level (validated against active provider capabilities)")
     pri.add_argument("--format", choices=["adoc"], default=None,
