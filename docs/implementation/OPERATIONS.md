@@ -99,7 +99,7 @@ All logs of the server are in one directory outside the data directory ([`TIME_A
 - Legacy containers of exact names (`LEGACY_CONTAINERS`) and stopped containers of the project (`docker compose rm -f`).
 - `clean`: `docker image prune -f --filter label=com.docker.compose.project=<project>` (dangling images of the project). `clean --all`: the same command with `-a` (all unused images of the project). Compose puts this label on each image that it builds. A dangling image from a rebuild keeps the label.
 - Pulled base images (for example `python`, `nginx`, `denoland/deno`) have no project label and stay.
-- The command does not prune the BuildKit cache. The default builder shares this cache with all projects of the host, and `docker builder prune` has no project filter. The `--builder` option was removed.
+- `clean --builder` and `clean --all` also prune the BuildKit cache (`docker builder prune -f`). Each `update` adds cache records, so without this step the disk becomes full. The default builder shares one cache with all builds of the host, and `docker builder prune` has no project filter. Thus `_other_project_resources` first lists each container and image of the host that does not have the label of the project. When the list is not empty, or when Docker cannot list a resource kind, the command does not prune the cache. It prints the list and the manual command `docker builder prune -f`.
 
 ### 개인 지식베이스 공개 설정 및 롤백
 

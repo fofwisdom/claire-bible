@@ -1721,38 +1721,108 @@ def test_clean_dry_run_does_not_mutate(tmp_path):
         assert "prune" not in cmd
 
 
-def test_clean_all_prunes_only_project_images(tmp_path):
-    _write_layout(tmp_path, dev=False)
+def _docker_host(containers: list[tuple[str, str]], images: list[tuple[str, str]]):
+    """Return a fake subprocess.run for a Docker host with these (name, project) containers and (tag, project) images."""
+    import json as _json
 
-    with patch.object(cb.subprocess, "run", side_effect=_fake_success) as run:
+    def side_effect(argv, **_kwargs):
+        cmd = list(argv)
+        if cmd[:3] == ["docker", "ps", "-a"] and "--format" in cmd:
+            return _completed(cmd, stdout="".join(f"{name}\t{project}\n" for name, project in containers))
+        if cmd[:3] == ["docker", "image", "ls"]:
+            return _completed(cmd, stdout="".join(f"sha256:{index:064x}\n" for index in range(len(images))))
+        if cmd[:3] == ["docker", "image", "inspect"]:
+            records = [
+                {"Id": f"sha256:{index:064x}", "RepoTags": [tag], "Config": {"Labels": {"com.docker.compose.project": project} if project else None}}
+                for index, (tag, project) in enumerate(images)
+            ]
+            return _completed(cmd, stdout=_json.dumps(records))
+        return _completed(cmd)
+
+    return side_effect
+
+
+def test_clean_all_prunes_project_images_and_build_cache_on_exclusive_host(tmp_path):
+    _write_layout(tmp_path, dev=False)
+    host = _docker_host(
+        containers=[("claire-bible-api-1", "claire-bible"), ("claire-bible-api-run-adda0ff44208", "claire-bible")],
+        images=[("claire-bible:local", "claire-bible"), ("claire-bible-edge:local", "claire-bible")],
+    )
+
+    with patch.object(cb.subprocess, "run", side_effect=host) as run:
         code = cb.main(["clean", "--all"], root=tmp_path)
         assert code == 0
 
-    commands = _commands(run)
-    prunes = [cmd for cmd in commands if "prune" in cmd]
-    # The only prune is the image prune with the project label. The shared BuildKit cache and images of other projects stay.
+    prunes = [cmd for cmd in _commands(run) if "prune" in cmd]
+    assert prunes == [
+        ["docker", "image", "prune", "-a", "-f", "--filter", "label=com.docker.compose.project=claire-bible"],
+        ["docker", "builder", "prune", "-f"],
+    ]
+
+
+def test_clean_builder_option_prunes_build_cache_on_exclusive_host(tmp_path):
+    _write_layout(tmp_path, dev=False)
+
+    with patch.object(cb.subprocess, "run", side_effect=_docker_host([], [])) as run:
+        code = cb.main(["clean", "--builder"], root=tmp_path)
+        assert code == 0
+
+    prunes = [cmd for cmd in _commands(run) if "prune" in cmd]
+    assert prunes == [
+        ["docker", "image", "prune", "-f", "--filter", "label=com.docker.compose.project=claire-bible"],
+        ["docker", "builder", "prune", "-f"],
+    ]
+
+
+def test_clean_keeps_shared_build_cache_when_other_projects_exist(tmp_path, capsys):
+    _write_layout(tmp_path, dev=False)
+    host = _docker_host(
+        containers=[("claire-bible-api-1", "claire-bible"), ("quirky_robinson", "")],
+        images=[("claire-bible:local", "claire-bible"), ("claire-bible:dev", "claire-bible-dev"), ("pygma/core:v1-prod", "")],
+    )
+
+    with patch.object(cb.subprocess, "run", side_effect=host) as run:
+        code = cb.main(["clean", "--all"], root=tmp_path)
+        assert code == 0
+
+    prunes = [cmd for cmd in _commands(run) if "prune" in cmd]
     assert prunes == [["docker", "image", "prune", "-a", "-f", "--filter", "label=com.docker.compose.project=claire-bible"]]
+    out = capsys.readouterr().out
+    assert "Docker build cache: not pruned" in out
+    assert "container quirky_robinson (project: none)" in out
+    assert "image claire-bible:dev (project: claire-bible-dev)" in out
+    assert "image pygma/core:v1-prod (project: none)" in out
+
+
+def test_clean_keeps_build_cache_when_docker_listing_fails(tmp_path):
+    _write_layout(tmp_path, dev=False)
+
+    def side_effect(argv, **_kwargs):
+        cmd = list(argv)
+        if cmd[:3] == ["docker", "image", "ls"]:
+            return _completed(cmd, returncode=1)
+        return _completed(cmd)
+
+    with patch.object(cb.subprocess, "run", side_effect=side_effect) as run:
+        code = cb.main(["clean", "--builder"], root=tmp_path)
+        assert code == 0
+
+    assert ["docker", "builder", "prune", "-f"] not in _commands(run)
 
 
 def test_dev_clean_uses_dev_project_label(tmp_path):
     _write_layout(tmp_path, dev=True)
+    host = _docker_host(containers=[], images=[("claire-bible:dev", "claire-bible-dev")])
 
-    with patch.object(cb.subprocess, "run", side_effect=_fake_success) as run:
+    with patch.object(cb.subprocess, "run", side_effect=host) as run:
         code = cb.main(["dev", "clean", "--all"], root=tmp_path)
         assert code == 0
 
     prunes = [cmd for cmd in _commands(run) if "prune" in cmd]
-    assert prunes == [["docker", "image", "prune", "-a", "-f", "--filter", "label=com.docker.compose.project=claire-bible-dev"]]
-
-
-def test_clean_rejects_removed_builder_option(tmp_path):
-    _write_layout(tmp_path, dev=False)
-
-    with patch.object(cb.subprocess, "run", side_effect=_fake_success) as run:
-        code = cb.main(["clean", "--builder"], root=tmp_path)
-
-    assert code != 0
-    assert not any("prune" in cmd for cmd in _commands(run))
+    assert prunes == [
+        ["docker", "image", "prune", "-a", "-f", "--filter", "label=com.docker.compose.project=claire-bible-dev"],
+        ["docker", "builder", "prune", "-f"],
+    ]
 
 
 def test_clean_legacy_only_skips_compose_and_images(tmp_path):

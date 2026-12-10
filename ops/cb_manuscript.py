@@ -4269,11 +4269,74 @@ def _upsert_dotenv_values(path: Path, updates: Mapping[str, str]) -> None:
     _atomic_write(path, "".join(updated_lines), mode=0o600)
 
 
+COMPOSE_PROJECT_LABEL = "com.docker.compose.project"
+
+
+def _other_project_resources(runtime: Runtime) -> list[str]:
+    """Return the containers and images of the Docker host that are not part of the current project.
+
+    An empty list means that the Docker host has only this project. When Docker cannot list a resource kind, the result has a line for it, thus the caller does not prune shared data.
+    """
+    others: list[str] = []
+    ps_res = run_command(
+        ("docker", "ps", "-a", "--format", '{{.Names}}\t{{.Label "' + COMPOSE_PROJECT_LABEL + '"}}'),
+        cwd=runtime.layout.root,
+        capture=True,
+        check=False,
+    )
+    if ps_res.returncode:
+        others.append("containers: docker ps failed")
+    else:
+        for line in _captured_stdout(ps_res).splitlines():
+            if not line.strip():
+                continue
+            name, _, project = line.partition("\t")
+            if project.strip() != runtime.project:
+                others.append(f"container {name.strip()} (project: {project.strip() or 'none'})")
+
+    ids_res = run_command(
+        ("docker", "image", "ls", "-q", "--no-trunc"),
+        cwd=runtime.layout.root,
+        capture=True,
+        check=False,
+    )
+    if ids_res.returncode:
+        others.append("images: docker image ls failed")
+        return others
+    image_ids = sorted(set(_captured_stdout(ids_res).split()))
+    if not image_ids:
+        return others
+    inspect_res = run_command(
+        ("docker", "image", "inspect", *image_ids),
+        cwd=runtime.layout.root,
+        capture=True,
+        check=False,
+    )
+    try:
+        records = json.loads(_captured_stdout(inspect_res)) if not inspect_res.returncode else None
+    except json.JSONDecodeError:
+        records = None
+    if not isinstance(records, list):
+        others.append("images: docker image inspect failed")
+        return others
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        config = record.get("Config") or {}
+        labels = config.get("Labels") or {}
+        project = str(labels.get(COMPOSE_PROJECT_LABEL, "")).strip()
+        if project != runtime.project:
+            tags = ", ".join(record.get("RepoTags") or []) or str(record.get("Id", ""))[:19]
+            others.append(f"image {tags} (project: {project or 'none'})")
+    return others
+
+
 def command_clean(
     runtime: Runtime,
     *,
     dry_run: bool = False,
     all_images: bool = False,
+    builder: bool = False,
     legacy_only: bool = False,
 ) -> int:
     print("cb-manuscript clean: scanning for unused Docker resources...")
@@ -4332,8 +4395,7 @@ def command_clean(
 
     # 3. Clean dangling or unused images of this Compose project only.
     # Compose puts the project label on each image that it builds. A dangling image that a rebuild left keeps the label. Images of other projects and pulled base images do not have this label.
-    # The BuildKit cache of the default builder is shared by all projects of the Docker host and has no project filter. Thus this command does not prune it.
-    project_filter = ("--filter", f"label=com.docker.compose.project={runtime.project}")
+    project_filter = ("--filter", f"label={COMPOSE_PROJECT_LABEL}={runtime.project}")
     if all_images:
         prune_argv = ("docker", "image", "prune", "-a", "-f", *project_filter)
         print(f"Pruning all unused Docker images of project {runtime.project} (--all)...")
@@ -4344,6 +4406,29 @@ def command_clean(
         run_command(prune_argv, cwd=runtime.layout.root, check=False)
     else:
         print(f"  [dry-run] would run {' '.join(prune_argv)}")
+
+    # 4. Clean the BuildKit cache.
+    # Each update adds cache records, thus this step keeps the disk from becoming full.
+    # The default builder shares one cache with all builds of the Docker host, and `docker builder prune` has no project filter.
+    # Thus the command prunes the cache only when the Docker host has no containers and no images of other projects.
+    if builder or all_images:
+        others = _other_project_resources(runtime)
+        if others:
+            print("Docker build cache: not pruned. The build cache is shared by all projects of this Docker host, and these resources are not part of project " f"{runtime.project}:")
+            for line in others[:20]:
+                print(f"  - {line}")
+            if len(others) > 20:
+                print(f"  - ... and {len(others) - 20} more")
+            print("  To prune the shared build cache for all projects, run `docker builder prune -f` manually.")
+        elif not dry_run:
+            print(f"Pruning Docker build cache (the Docker host has only project {runtime.project})...")
+            run_command(
+                ("docker", "builder", "prune", "-f"),
+                cwd=runtime.layout.root,
+                check=False,
+            )
+        else:
+            print("  [dry-run] would run docker builder prune -f")
 
     print("cb-manuscript clean: cleanup completed successfully.")
     return 0
@@ -4707,23 +4792,26 @@ def build_parser() -> argparse.ArgumentParser:
     # 9. clean
     clean = subparsers.add_parser(
         "clean",
-        help="Remove stopped containers, legacy containers, and unused images of this project",
+        help="Remove stopped containers, legacy containers, unused images, and build cache of this project",
         description=(
-            "Remove stopped and legacy containers and unused images of this Compose project to reclaim disk space.\n"
+            "Remove stopped and legacy containers, unused images, and the build cache of this Compose project to reclaim disk space.\n"
             "The command does not touch containers, images, or caches of other projects on the Docker host.\n\n"
             "Actions:\n"
             "  - Stop and remove legacy containers (claire_bot, claire_api, etc.)\n"
             "  - Remove stopped/exited Compose containers of this project\n"
-            "  - Prune dangling images of this project (or all unused images of this project with --all)\n\n"
+            "  - Prune dangling images of this project (or all unused images of this project with --all)\n"
+            "  - Prune the Docker build cache (with --builder or --all)\n\n"
             "The selector for images is the label com.docker.compose.project=<project>. Compose puts this label on the images that it builds.\n"
-            "The command does not prune pulled base images or the BuildKit cache. The default builder shares this cache with all projects of the Docker host."
+            "The default builder shares one build cache with all projects of the Docker host. Thus the command prunes the build cache only when\n"
+            "the Docker host has no containers and no images of other projects. Otherwise it lists these resources and does not prune the cache."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Examples:\n"
             "  ./cb-manuscript clean                # Remove legacy containers, stopped containers & dangling images\n"
             "  ./cb-manuscript clean --dry-run      # Preview cleanup actions without deleting\n"
-            "  ./cb-manuscript clean --all          # Prune all unused images of this project\n"
+            "  ./cb-manuscript clean --all          # Prune all unused images and the build cache of this project\n"
+            "  ./cb-manuscript clean --builder      # Also prune the Docker build cache\n"
             "  ./cb-manuscript clean --legacy-only  # Clean only legacy named containers\n"
             "  ./cb-manuscript dev clean            # Clean development containers and images"
         ),
@@ -4738,7 +4826,14 @@ def build_parser() -> argparse.ArgumentParser:
         "-a",
         dest="all_images",
         action="store_true",
-        help="Prune all unused images of this project, not only dangling ones",
+        help="Prune all unused images of this project, not only dangling ones, and the build cache",
+    )
+    clean.add_argument(
+        "--builder",
+        "--build-cache",
+        dest="builder",
+        action="store_true",
+        help="Prune the Docker build cache when the Docker host has only this project",
     )
     clean.add_argument(
         "--legacy-only",
@@ -5081,6 +5176,7 @@ def main(argv: Sequence[str] | None = None, *, root: Path | None = None) -> int:
                     runtime,
                     dry_run=parsed.dry_run,
                     all_images=parsed.all_images,
+                    builder=parsed.builder,
                     legacy_only=parsed.legacy_only,
                 )
         if parsed.command == "env":
