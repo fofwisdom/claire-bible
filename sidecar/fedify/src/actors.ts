@@ -69,8 +69,12 @@ export async function buildPerson(ctx: Context<void>, record: ActorRecord, didKe
   const attachments = record.fields.slice(0, MAX_PROFILE_FIELDS).map((field) => new PropertyValue({ name: field.name, value: formatFieldValueHtml(field.value) }));
   const gateways = record.gateways.map((gateway) => new URL(gateway));
   const aliases = record.aliases.map((alias) => new URL(alias));
+  const id = compatibleActorId(record, () => ctx.getActorUri(identifier));
+  // The key owner and the controller are the actor ID of this document. Fedify gives the canonical ap+ef61 IRI for a portable actor, but a server without FEP-ef61 (Mastodon) accepts a key only when its owner is the URI of the actor document.
+  const publicKey = keys[0]?.cryptographicKey.clone({ owner: id });
+  const assertionMethods = keys.map((k) => k.multikey.clone({ controller: id }));
   const person = new Person({
-    id: compatibleActorId(record, () => ctx.getActorUri(identifier)),
+    id,
     preferredUsername: record.username,
     name: record.display_name,
     url: new URL(record.profile_url),
@@ -81,8 +85,8 @@ export async function buildPerson(ctx: Context<void>, record: ActorRecord, didKe
     featured: compatibleActorSubId(record, "/featured", () => ctx.getFeaturedUri(identifier)),
     featuredTags: compatibleActorSubId(record, "/tags", () => ctx.getFeaturedTagsUri(identifier)),
     endpoints: new Endpoints({ sharedInbox: ctx.getInboxUri() }),
-    publicKey: keys[0]?.cryptographicKey,
-    assertionMethods: keys.map((k) => k.multikey),
+    publicKey,
+    assertionMethods,
     ...(gateways.length > 0 ? { gateways } : {}),
     ...(aliases.length > 0 ? { aliases } : {}),
     ...(record.moved_to !== null ? { successor: new URL(record.moved_to) } : {}),

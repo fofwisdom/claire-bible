@@ -171,8 +171,8 @@ Rules of the sidecar (`sidecar/fedify/src/sidecar.ts`):
 | `url` | `{origin}/@{accounts.username}/` |
 | `inbox` | `{origin}/ap/actors/{public_id}/inbox` |
 | `endpoints.sharedInbox` | `{origin}/ap/inbox` |
-| `publicKey` | RSA 2048 public key. The key ID is `{actor ID}#main-key`. |
-| `assertionMethod` | Multikey entries for the keys of the actor, with the Ed25519 key |
+| `publicKey` | RSA 2048 public key. The key ID is `{actor ID}#main-key`. `owner` is the actor ID of the document: for a portable actor the Compatible Identifier, not the `ap+ef61` IRI that `getActorKeyPairs` of Fedify gives (`buildPerson` in `sidecar/fedify/src/actors.ts`). Mastodon accepts a key only when its owner is the URI of the actor document; with the `ap+ef61` owner it refused each signature of a portable actor (401 "Public key not found" on deliveries and on signed reads, so a follow stayed "requested"; measured with Mastodon 5.0.1, 2026-12-11) |
+| `assertionMethod` | Multikey entries for the keys of the actor, with the Ed25519 key. `controller` is the actor ID of the document, as `owner` |
 | `published` | `accounts.activated_at`. The sidecar sets no value when the account has no activation time. |
 | `discoverable` | `bool(accounts.profile_public)` (`true` when `profile_public` is 1, `false` when 0; Mastodon default, decision GD7, contract 1.15) |
 | `manuallyApprovesFollowers` | `false` |

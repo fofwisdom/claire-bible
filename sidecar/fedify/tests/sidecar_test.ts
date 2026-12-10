@@ -68,10 +68,14 @@ Deno.test("a handle resolves to an actor document with the canonical origin", as
   assert.equal(doc.discoverable, true);
   assert.equal(doc.indexable, true);
   const publicKey = doc.publicKey as Record<string, unknown>;
-  assert.equal(publicKey.owner, ALICE_PORTABLE_ID);
+  // Mastodon accepts a key only when its owner is the URI of the actor document (docs.joinmastodon.org/spec/security, keyId note), so the owner and the controller are the Compatible Identifier, not the ap+ef61 IRI.
+  assert.equal(publicKey.id, `${ALICE_URL}#main-key`);
+  assert.equal(publicKey.owner, ALICE_URL);
   assert.match(String(publicKey.publicKeyPem), /^-----BEGIN PUBLIC KEY-----/);
   const assertion = ([doc.assertionMethod].flat() as Record<string, unknown>[]);
-  assert.ok(assertion.some((m) => m.controller === ALICE_PORTABLE_ID && String(m.publicKeyMultibase).startsWith("z6Mk")), "Ed25519 multikey");
+  assert.ok(assertion.length > 0 && assertion.every((m) => m.controller === ALICE_URL), "each assertion method has the actor ID as controller");
+  assert.ok(assertion.some((m) => String(m.publicKeyMultibase).startsWith("z6Mk")), "Ed25519 multikey");
+  assert.ok(!JSON.stringify(doc).replace(JSON.stringify(doc.proof ?? null), "").includes(ALICE_PORTABLE_ID), "no ap+ef61 IRI outside the proof");
   assert.equal(doc.followers, `${ALICE_URL}/followers`);
   assert.equal(doc.outbox, `${ALICE_URL}/outbox`);
   // The following collection (contract 1.3, unit FP4-3) shows its total only.
