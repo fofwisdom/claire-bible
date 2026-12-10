@@ -72,6 +72,13 @@ QUERY_SKILL_TOOLS: tuple[str, ...] = ("kb_list", "kb_overview", "layer_list", "b
 CLAUDE_FORBIDDEN_FRONTMATTER_KEYS: frozenset[str] = frozenset({"subagent", "mainAgent", "hooks", "mcpServers", "permissionMode", "initialPrompt"})
 CLAUDE_HOOKS_PATH = "hooks/hooks.json"
 CODEX_EXTRACTOR_REFERENCE = "references/extractor.md"
+CODEX_SKILL_METADATA = "agents/openai.yaml"
+CODEX_SKILL_ICON_SMALL = "assets/icon-small.svg"
+CODEX_SKILL_ICON_LARGE = "assets/icon-large.png"
+CODEX_PLUGIN_COMPOSER_ICON = "assets/icon.png"
+CODEX_PLUGIN_LOGO = "assets/logo.png"
+BINARY_ASSET_SUFFIXES: frozenset[str] = frozenset({".png"})
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 CLAUDE_SKILL_TOOL_RE = re.compile(r"^Skill\(([a-z0-9][a-z0-9-]*:[a-z0-9][a-z0-9-]*)\)$")
 
 SECRET_OR_FORBIDDEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -375,6 +382,16 @@ def _render_codex_extractor_toml(extractor_agent: str, extractor_md: str) -> byt
     return _normalize_text(toml_text)
 
 
+def _render_codex_skill_metadata(display_name: str) -> bytes:
+    """Render `agents/openai.yaml` of the Codex skill: the name and the icons that the app shows for the skill."""
+    return _normalize_text(
+        "interface:\n"
+        f"  display_name: {json.dumps(display_name, ensure_ascii=False)}\n"
+        f"  icon_small: {json.dumps('./' + CODEX_SKILL_ICON_SMALL)}\n"
+        f"  icon_large: {json.dumps('./' + CODEX_SKILL_ICON_LARGE)}\n"
+    )
+
+
 def _codex_skill_notes(extractor_ref: str) -> str:
     """Return the Codex sections of the router skill: the connection check and the extractor handoff.
 
@@ -454,8 +471,9 @@ def _check_bundle_conformance(
     codex_extractor_reference = f"skills/{plugin_name}/{CODEX_EXTRACTOR_REFERENCE}" if ".codex-plugin/plugin.json" in bundle_files else None
     skill_files = sorted(p for p in bundle_files if p.startswith("skills/"))
     actual_skills: set[str] = set()
+    codex_skill_extras = {f"skills/{plugin_name}/{rel}" for rel in (CODEX_EXTRACTOR_REFERENCE, CODEX_SKILL_METADATA, CODEX_SKILL_ICON_SMALL, CODEX_SKILL_ICON_LARGE)} if codex_extractor_reference else set()
     for rel_skill in skill_files:
-        if rel_skill == codex_extractor_reference:
+        if rel_skill in codex_skill_extras:
             continue
         parts = Path(rel_skill).parts
         if len(parts) != 3 or parts[2] != "SKILL.md":
@@ -553,6 +571,16 @@ def _check_bundle_conformance(
             raise BuildValidationError(f"{plugin_rel_root}: missing skills/{plugin_name}/{CODEX_EXTRACTOR_REFERENCE}")
         if bundle_files[codex_extractor_reference].decode("utf-8").strip() != developer_instructions:
             raise BuildValidationError(f"{plugin_rel_root}/{codex_extractor_reference}: must be equal to the developer_instructions of {codex_agent_rel}")
+        interface = codex_manifest.get("interface")
+        if not isinstance(interface, dict) or not str(interface.get("displayName") or "").strip():
+            raise BuildValidationError(f"{plugin_rel_root}/.codex-plugin/plugin.json: interface.displayName must not be empty")
+        if interface.get("composerIcon") != f"./{CODEX_PLUGIN_COMPOSER_ICON}" or interface.get("logo") != f"./{CODEX_PLUGIN_LOGO}":
+            raise BuildValidationError(f"{plugin_rel_root}/.codex-plugin/plugin.json: interface.composerIcon and interface.logo must be './{CODEX_PLUGIN_COMPOSER_ICON}' and './{CODEX_PLUGIN_LOGO}'")
+        for required_asset in (CODEX_PLUGIN_COMPOSER_ICON, CODEX_PLUGIN_LOGO, *sorted(codex_skill_extras)):
+            if required_asset not in bundle_files:
+                raise BuildValidationError(f"{plugin_rel_root}: missing {required_asset}")
+        if bundle_files[f"skills/{plugin_name}/{CODEX_SKILL_METADATA}"] != _render_codex_skill_metadata(interface["displayName"]):
+            raise BuildValidationError(f"{plugin_rel_root}/skills/{plugin_name}/{CODEX_SKILL_METADATA}: must be equal to the generated skill metadata")
         skill_text = bundle_files[f"skills/{plugin_name}/SKILL.md"].decode("utf-8")
         for required in ("## Connection Check", CODEX_EXTRACTOR_REFERENCE, "**MCP servers**", "**Add server**", "**Authenticate**"):
             if required not in skill_text:
@@ -1064,6 +1092,8 @@ def build_marketplace(source_dir: Path, *, mcp_tools_file: Path | None = None) -
                 "skills": "./skills/",
                 "interface": {
                     "displayName": client["display_name"] or client["name"],
+                    "composerIcon": f"./{CODEX_PLUGIN_COMPOSER_ICON}",
+                    "logo": f"./{CODEX_PLUGIN_LOGO}",
                 },
             }
             plugin_bundle_files[".codex-plugin/plugin.json"] = _json_bytes(codex_manifest)
@@ -1072,6 +1102,7 @@ def build_marketplace(source_dir: Path, *, mcp_tools_file: Path | None = None) -
                 plugin_bundle_files[extractor_path].decode("utf-8"),
             )
             plugin_bundle_files[f"skills/{plugin_name}/{CODEX_EXTRACTOR_REFERENCE}"] = _normalize_text(_strip_frontmatter(plugin_bundle_files[extractor_path].decode("utf-8")).strip() + "\n")
+            plugin_bundle_files[f"skills/{plugin_name}/{CODEX_SKILL_METADATA}"] = _render_codex_skill_metadata(client["display_name"] or client["name"])
             codex_marketplace_plugins.append({
                 "name": plugin_name,
                 "source": {"source": "local", "path": f"./{plugin_rel_root}"},
@@ -1087,6 +1118,9 @@ def build_marketplace(source_dir: Path, *, mcp_tools_file: Path | None = None) -
                 if not ov_path.is_file():
                     continue
                 rel_ov = ov_path.relative_to(overrides_dir).as_posix()
+                if ov_path.suffix.lower() in BINARY_ASSET_SUFFIXES:
+                    plugin_bundle_files[rel_ov] = ov_path.read_bytes()
+                    continue
                 raw_text = ov_path.read_text(encoding="utf-8")
                 if rel_ov.endswith(".tmpl"):
                     rel_out = rel_ov[:-5]
@@ -1108,8 +1142,11 @@ def build_marketplace(source_dir: Path, *, mcp_tools_file: Path | None = None) -
         file_entries: list[dict[str, Any]] = []
         for rel_file, data in sorted(plugin_bundle_files.items()):
             repo_rel = f"{plugin_rel_root}/{rel_file}"
-            text = data.decode("utf-8")
-            _check_rendered_content(repo_rel, text)
+            if Path(rel_file).suffix.lower() in BINARY_ASSET_SUFFIXES:
+                if not data.startswith(PNG_SIGNATURE):
+                    raise BuildValidationError(f"{repo_rel}: not a PNG file")
+            else:
+                _check_rendered_content(repo_rel, data.decode("utf-8"))
             repo_files[repo_rel] = data
             file_entries.append({
                 "path": rel_file,

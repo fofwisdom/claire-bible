@@ -39,7 +39,8 @@ ChatGPT web and desktop chat sessions run in a single conversation context witho
 
 Built deterministically by `scripts/build_agent_marketplace.py` from `agent_clients/clients/codex/client.toml` (`[adapter]`) and shared `agent_clients/common/` templates:
 
-- `.codex-plugin/plugin.json`: Standard Codex plugin manifest (`name = "claire"`, `skills = "./skills/"`, zero embedded `mcpServers` per Option A).
+- `.codex-plugin/plugin.json`: Standard Codex plugin manifest (`name = "claire"`, `skills = "./skills/"`, zero embedded `mcpServers` per Option A, `interface.displayName`, `interface.composerIcon`, `interface.logo`; Section 3.2).
+- `assets/icon.png`, `assets/logo.png`, `skills/claire/agents/openai.yaml`, `skills/claire/assets/icon-small.svg`, `skills/claire/assets/icon-large.png`: Display name and brand icons (Section 3.2).
 - `.agents/plugins/marketplace.json`: Repository-level Codex marketplace index referencing `./plugins/codex/claire`.
 - `skills/claire/SKILL.md`: Unified router skill (`name: claire`) supporting `$claire ingest`, `$claire regenerate`, and `$claire query`. It holds the Codex sections `Connection Check` and `Handoff to claire-extractor` (Section 3.1).
 - `skills/claire/references/extractor.md`: The extraction instructions (the body of the shared extractor template). The skill gives this text to the subagent that it starts.
@@ -65,6 +66,22 @@ Each Claire server has a different address, so the plugin cannot hold the `clair
 4. **Layer 1 on Codex is an instruction-level separation.** The subagent has a separate context, but Codex gives no tool limit for each agent and the subagent inherits the parent sandbox. The optional custom agent file removes the shell tool. Layers 2 to 4 (nonce fence, OAuth scope, server validation) do not change.
 
 The build gate `_check_bundle_conformance` enforces: the reference file is equal to `developer_instructions`, `sandbox_mode` is absent, `features` is exactly `shell_tool = false`, and the skill holds the connection steps.
+
+### 3.2 Display Name and Brand Icons
+
+Facts from the plugin and skill documentation (`developers.openai.com/plugins/build/plugins`, `learn.chatgpt.com/docs/build-skills`, read 2026-12-10) **[external]**:
+
+- The manifest `name` is the plugin identifier and the component namespace. `interface.displayName` is the user-facing plugin name. `interface.composerIcon` and `interface.logo` are paths that start with `./` from the plugin root, with the files under `./assets/`. The documentation gives no pixel size and shows `.png` files only.
+- A skill folder can hold `agents/openai.yaml`. Its `interface.display_name` is the user-facing name of the skill, and `interface.icon_small` and `interface.icon_large` are its icons (the example uses `./assets/small-logo.svg` and `./assets/large-logo.png`).
+- The documentation does not say how the app builds the label of a plugin skill in the skill picker.
+
+Design:
+
+- The plugin shows the Claire Bible brand icon: `assets/icon.png` (96 px, `composerIcon`) and `assets/logo.png` (256 px, `logo`), copies of the web icons in `src/bible/static/icons/`.
+- The skill shows the name `Claire Bible` and the same brand icon: the builder writes `skills/claire/agents/openai.yaml` from `display_name` of `client.toml`, and the skill holds `assets/icon-small.svg` and `assets/icon-large.png`.
+- The plugin identifier `claire` and the skill name `claire` (`$claire`) do not change. The observed picker label was `Claire: Claire` (plugin identifier, then skill name) **[unverified]**: the skill part becomes `Claire Bible`; a change of the first part needs a new plugin identifier, which makes a different plugin for users who installed `claire`.
+- `brandColor` is not set: the icon has a transparent background and the documentation does not say where the color is drawn.
+- The build gate checks the two manifest paths, the presence of all icon files, the PNG signature of binary assets, and that `agents/openai.yaml` is equal to the generated text.
 
 ---
 

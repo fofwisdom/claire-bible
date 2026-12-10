@@ -1,8 +1,8 @@
-# Agent Client Common Specification (`claire` Plugin, `v0.0.17`)
+# Agent Client Common Specification (`claire` Plugin, `v0.0.18`)
 
 - **Document Identifier**: `SPEC-AGENT-CLIENT-COMMON-20261122`
-- **Status**: Active Specification (`fofwisdom/claire-agents` `v0.0.17`) -> Implemented behavior in [`API_AND_MCP_GUIDE.md`](../implementation/API_AND_MCP_GUIDE.md) Section 3.4, [`EXTERNAL_ACCESS.md`](../implementation/EXTERNAL_ACCESS.md), [`EXTRACTION.md`](../implementation/EXTRACTION.md) Section 9, [`GLOSSARY.md`](../implementation/GLOSSARY.md), and [`INGESTION.md`](../implementation/INGESTION.md)
-- **Date**: 2026-11-22 (updated 2026-11-25 for `v0.0.14` unified `claire` + subcommand UX, ChatGPT/Codex target, and revision-only `0.0.<n>` versioning; updated 2026-12-07 for `v0.0.16` 19-tool MCP alignment; updated 2026-12-09 for `v0.0.17` Codex plugin-only install, see [`CHATGPT_AGENT_CLIENT_DESIGN.md`](CHATGPT_AGENT_CLIENT_DESIGN.md) Section 3.1)
+- **Status**: Active Specification (`fofwisdom/claire-agents` `v0.0.18`) -> Implemented behavior in [`API_AND_MCP_GUIDE.md`](../implementation/API_AND_MCP_GUIDE.md) Section 3.4, [`EXTERNAL_ACCESS.md`](../implementation/EXTERNAL_ACCESS.md), [`EXTRACTION.md`](../implementation/EXTRACTION.md) Section 9, [`GLOSSARY.md`](../implementation/GLOSSARY.md), and [`INGESTION.md`](../implementation/INGESTION.md)
+- **Date**: 2026-11-22 (updated 2026-11-25 for `v0.0.14` unified `claire` + subcommand UX, ChatGPT/Codex target, and revision-only `0.0.<n>` versioning; updated 2026-12-07 for `v0.0.16` 19-tool MCP alignment; updated 2026-12-09 for `v0.0.17` Codex plugin-only install, see [`CHATGPT_AGENT_CLIENT_DESIGN.md`](CHATGPT_AGENT_CLIENT_DESIGN.md) Section 3.1; `v0.0.18` Codex display name and brand icons, Section 3.2)
 - **Related Documents**:
   - [`CLAUDE_AGENT_CLIENT_DESIGN.md`](CLAUDE_AGENT_CLIENT_DESIGN.md) (empirical lessons `T1`–`T19` and owner decisions `CD1`–`CD4`)
   - [`CHATGPT_AGENT_CLIENT_DESIGN.md`](CHATGPT_AGENT_CLIENT_DESIGN.md) (Codex + ChatGPT web/desktop two-surface design, `v0.0.14`)
