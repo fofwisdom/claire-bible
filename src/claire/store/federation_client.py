@@ -678,6 +678,19 @@ def get_timeline_item(conn: sqlite3.Connection, account_id: int, item_id: int) -
     return None if row is None else _timeline_item(row)
 
 
+def items_by_object_iris(conn: sqlite3.Connection, account_id: int, object_iris: list[str]) -> dict[str, TimelineItem]:
+    """The stored items of the account for the object addresses, by address. An address without an item is not in the result."""
+    wanted = sorted({iri for iri in object_iris if iri})
+    found: dict[str, TimelineItem] = {}
+    for start in range(0, len(wanted), 500):
+        part = wanted[start:start + 500]
+        rows = conn.execute(f"SELECT {_TIMELINE_COLUMNS} FROM federation_timeline_items WHERE account_id=? AND object_iri IN ({','.join('?' for _ in part)})", (account_id, *part)).fetchall()
+        for row in rows:
+            item = _timeline_item(row)
+            found[item.object_iri] = item
+    return found
+
+
 def set_timeline_flags(conn: sqlite3.Connection, account_id: int, item_id: int, *, unread: bool | None = None, starred: bool | None = None) -> TimelineItem | None:
     """Set ``unread`` and ``starred`` of an item of the account. ``None`` keeps a value. Return the item, or ``None`` when the account has no such item. The caller commits."""
     if unread is not None:

@@ -133,7 +133,7 @@ test.describe('Fediverse lookup of the command palette (FNU1a)', () => {
     await expect(page.locator('#cmdpalette-opt-0 .cmd-palette-label')).toContainText('A post about a map');
     await page.keyboard.press('Enter');
     await expect(page.locator('#cmdpalette')).not.toHaveAttribute('open', '');
-    await expect(page.locator('#client-reader .synd-reader')).toBeVisible();
+    await expect(page.locator('#client-reader .synd-thread')).toBeVisible();
     // The list stays as it was: the profile of the actor with the posts of that actor.
     await expect(page.locator('#client-profile')).toBeVisible();
     expect(calls.lookup.filter(target => target === POST.url).length).toBeGreaterThan(0);

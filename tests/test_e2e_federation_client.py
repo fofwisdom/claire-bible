@@ -135,6 +135,35 @@ def test_e2e_timeline_list_thread_and_flags(env):
     assert env.client.request("GET", TIMELINE).status_code in (401, 404)
 
 
+def test_e2e_a_reply_row_names_its_parent_and_the_thread_has_body_paragraphs(env):
+    """The row of a reply gives its parent for the reply line (``reply_to``), and the thread view gives the paragraphs of each body (``segments``) with ``http``/``https`` links only."""
+    for event in (
+        _event("Create", CAROL, _object(f"{CAROL}/notes/4", CAROL, in_reply_to=f"{CAROL}/notes/1", content_html='<p>first <a href="https://remote.example/x">link</a> <a href="javascript:alert(1)">bad</a></p><p>second<br>line</p>')),
+        _event("Create", CAROL, _object(f"{CAROL}/notes/5", CAROL, in_reply_to=f"{CAROL}/notes/2", content_html="<p>about the end</p>")),
+    ):
+        assert env.sidecar.call("POST", "/timeline-events", event).json()["decision"] == "accepted"
+    items = {item["object_iri"]: item for item in _get(env, TIMELINE).json()["items"]}
+    reply, warned_reply = items[f"{CAROL}/notes/4"], items[f"{CAROL}/notes/5"]
+    assert reply["reply_to"] == {"iri": f"{CAROL}/notes/1", "author": items[f"{CAROL}/notes/1"]["author"], "text": "Hello worlda linkbad", "summary": None}
+    # A warned parent gives its warning, never its text.
+    assert warned_reply["reply_to"] == {"iri": f"{CAROL}/notes/2", "author": items[f"{CAROL}/notes/2"]["author"], "text": "", "summary": "spoiler"}
+    assert "reply_to" not in items[f"{CAROL}/notes/1"] and "segments" not in reply
+
+    detail = _get(env, f"{TIMELINE}/{reply['id']}").json()
+    assert detail["item"]["segments"] == [[{"text": "first "}, {"text": "link", "href": "https://remote.example/x"}, {"text": " bad"}], [{"text": "second"}, {"text": "\n"}, {"text": "line"}]]
+    assert detail["item"]["reply_to"]["author"] == items[f"{CAROL}/notes/1"]["author"]
+    assert all("segments" in entry for entry in detail["thread"])
+    # The parent of a reply that the account does not have: no author.
+    reply_id = _client_rows(env.settings, "SELECT id FROM federation_timeline_items WHERE account_id=? AND object_iri=?", (env.alpha, f"{CAROL}/notes/3"))[0][0]
+    client = client_db.connect_client_existing(client_db.client_db_path(env.settings.db_file))
+    try:
+        client.execute("DELETE FROM federation_timeline_items WHERE account_id=? AND object_iri=?", (env.alpha, f"{STRANGER}/notes/9"))
+        client.commit()
+    finally:
+        client.close()
+    assert _get(env, f"{TIMELINE}/{reply_id}").json()["item"]["reply_to"] == {"iri": f"{STRANGER}/notes/9", "author": None, "text": "", "summary": None}
+
+
 def test_e2e_the_posts_of_one_actor_include_the_posts_of_the_fill(env):
     """``?author=`` (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.13 rule 6, phase E10b): the posts of one actor, also the filled posts outside the home stream, newest first by ``published``."""
     from claire.store import federation_fills as fills_store

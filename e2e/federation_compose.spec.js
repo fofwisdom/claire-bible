@@ -67,34 +67,35 @@ test.describe('compose controls of the federation client (FP4-9)', () => {
     const posts = page.locator('.synd-post');
     await expect(posts).toHaveCount(2);
 
-    // Each post has reply, favourite, and boost. An own note has edit and delete too, with its counters.
+    // Each post has the interaction bar of the User Home: reply, boost, like, quote, and bookmark. An own note shows its counters in the bar and has edit and delete in its menu.
     const remote = posts.nth(1);
-    await expect(remote.locator('[data-note-reply], [data-item-favourite], [data-item-boost]')).toHaveCount(3);
+    await expect(remote.locator('.api-bar [data-api-action]')).toHaveCount(5);
     await expect(remote.locator('[data-note-edit], [data-note-delete]')).toHaveCount(0);
     const mine = posts.nth(0);
-    await expect(mine.locator('[data-note-reply], [data-note-edit], [data-note-delete]')).toHaveCount(3);
-    await expect(mine.locator('[data-item-favourite], [data-item-boost]')).toHaveCount(2);
-    await expect(mine.locator('.synd-note-counters')).toHaveText('좋아요 2 · 부스트 1 · 인용 0 · 수정됨');
+    await expect(mine.locator('[data-api-action="favourite"] [data-api-count]')).toHaveText('2');
+    await expect(mine.locator('[data-api-action="boost"] [data-api-count]')).toHaveText('1');
+    await expect(mine.locator('[data-api-action="quote"] [data-api-count]')).toHaveText('0');
+    await expect(mine.locator('.synd-post-meta')).toContainText('수정됨');
     // Without a quote request, the tree has no folder of quote requests.
     await expect(page.locator('#client-quotes-folder')).toBeHidden();
     // The text of a note shows as characters: no element comes from it.
     await expect(mine.locator('.synd-post-text')).toContainText('<img src=x onerror=');
     await expect(page.locator('#client-list img')).toHaveCount(0);
     // Each control is a line icon with a name for assistive technology.
-    await expect(remote.locator('[data-item-favourite] svg')).toHaveCount(1);
-    await expect(remote.locator('[data-item-favourite]')).toHaveAttribute('aria-label', '좋아요');
+    await expect(remote.locator('[data-api-action="favourite"] svg')).toHaveCount(1);
+    await expect(remote.locator('[data-api-action="favourite"]')).toHaveAttribute('aria-label', '좋아요');
 
-    // Favourite and boost: the request, then the pressed state. A second click is the undo.
-    await remote.locator('[data-item-favourite]').click();
-    await expect(remote.locator('[data-item-favourite]')).toHaveAttribute('aria-pressed', 'true');
-    await remote.locator('[data-item-boost]').click();
-    await expect(remote.locator('[data-item-boost]')).toHaveAttribute('aria-pressed', 'true');
-    await remote.locator('[data-item-favourite]').click();
-    await expect(remote.locator('[data-item-favourite]')).toHaveAttribute('aria-pressed', 'false');
+    // Like and boost: the request, then the pressed state. A second click is the undo.
+    await remote.locator('[data-api-action="favourite"]').click();
+    await expect(remote.locator('[data-api-action="favourite"]')).toHaveAttribute('aria-pressed', 'true');
+    await remote.locator('[data-api-action="boost"]').click();
+    await expect(remote.locator('[data-api-action="boost"]')).toHaveAttribute('aria-pressed', 'true');
+    await remote.locator('[data-api-action="favourite"]').click();
+    await expect(remote.locator('[data-api-action="favourite"]')).toHaveAttribute('aria-pressed', 'false');
     expect(sent.map(s => `${s.method} ${s.path}`)).toEqual(['POST /timeline/7/favourite', 'POST /timeline/7/boost', 'DELETE /timeline/7/favourite']);
 
-    // Reply: the inline compose panel starts with the author as a mention chip above the text (zero modal dialogs). An error of the route shows in the panel.
-    await remote.locator('[data-note-reply]').click();
+    // Reply: the inline compose panel of the page starts with the author as a mention chip above the text (zero modal dialogs). An error of the route shows in the panel.
+    await remote.locator('[data-api-action="reply"]').click();
     const panel = page.locator('#panel-note-compose');
     await expect(panel).toBeVisible();
     await expect(page.locator('dialog[open]')).toHaveCount(0);
@@ -124,9 +125,9 @@ test.describe('compose controls of the federation client (FP4-9)', () => {
     await page.locator('#btn-note-compose').click();
     expect(sent.at(-1)).toEqual({ method: 'POST', path: '/notes', body: { content: 'Hello', quote_policy: 'public' } });
 
-    // Edit: the inline compose panel has the plain text of the note. The reader has the same controls with their text.
+    // Edit: the inline compose panel has the plain text of the note. The selected post of the thread has edit and delete with their text.
     await posts.nth(0).locator('.synd-post-text').click();
-    const entry = page.locator('#client-reader .synd-entry-actions');
+    const entry = page.locator('#client-reader .synd-th-focus .synd-th-ingest');
     await expect(entry.locator('[data-note-edit]')).toContainText('수정');
     await entry.locator('[data-note-edit]').click();
     await expect(page.locator('#panel-note-compose-title')).toHaveText('노트 수정');
@@ -136,10 +137,11 @@ test.describe('compose controls of the federation client (FP4-9)', () => {
     await page.locator('#btn-note-compose').click();
     expect(sent.at(-1)).toEqual({ method: 'PATCH', path: '/notes/900', body: { content: 'My note, changed', summary: null, language: 'en', quote_policy: 'public' } });
 
-    // Delete: inline two-step confirmation sends DELETE without browser confirm(), and the item goes from the list.
-    await posts.nth(0).locator('[data-note-delete]').click();
-    await expect(posts.nth(0).locator('[data-note-delete-confirm]')).toBeVisible();
-    await posts.nth(0).locator('[data-note-delete-confirm]').click();
+    // Delete from the menu of the row: a two-step confirmation in the menu sends DELETE without browser confirm(), and the item goes from the list.
+    await posts.nth(0).locator('[data-post-menu]').click();
+    await page.locator('#client-post-menu [data-post-delete-arm]').click();
+    await expect(page.locator('#client-post-menu [data-note-delete-confirm]')).toBeVisible();
+    await page.locator('#client-post-menu [data-note-delete-confirm]').click();
     await expect(posts).toHaveCount(1);
     expect(sent.at(-1).method + ' ' + sent.at(-1).path).toBe('DELETE /notes/900');
     expect(browserDialogs).toEqual([]);
@@ -206,18 +208,19 @@ test.describe('compose controls of the federation client (FP4-9)', () => {
     const posts = page.locator('.synd-post');
     await expect(posts).toHaveCount(3);
 
-    // A post of a remote actor has the control "Quote" (a line icon with a name). An own note has the control too, and shows the number of its quotes.
+    // A post of a remote actor has the control "Quote" in its bar (a line icon with a name). An own note has the control too, and shows the number of its quotes.
     const remote = posts.nth(2);
-    await expect(remote.locator('[data-note-quote] svg')).toHaveCount(1);
-    await expect(remote.locator('[data-note-quote]')).toHaveAttribute('aria-label', '인용');
-    await expect(posts.nth(0).locator('[data-note-quote]')).toHaveCount(1);
-    await expect(posts.nth(0).locator('.synd-note-counters')).toHaveText('좋아요 0 · 부스트 0 · 인용 3');
+    await expect(remote.locator('[data-api-action="quote"] svg')).toHaveCount(1);
+    await expect(remote.locator('[data-api-action="quote"]')).toHaveAttribute('aria-label', '인용');
+    await expect(posts.nth(0).locator('[data-api-action="quote"]')).toHaveCount(1);
+    await expect(posts.nth(0).locator('[data-api-action="quote"] [data-api-count]')).toHaveText('3');
+    await expect(posts.nth(0).locator('[data-api-action="favourite"] [data-api-count]')).toHaveText('0');
     // A post that quotes has the badge.
     await expect(posts.nth(1).locator('.synd-post-meta')).toContainText('인용');
     await expect(posts.nth(2).locator('.synd-post-meta')).not.toContainText('인용');
 
     // Quote: the inline compose panel names the author, has no handle in the text, and sends the item and the quote policy.
-    await remote.locator('[data-note-quote]').click();
+    await remote.locator('[data-api-action="quote"]').click();
     const panel = page.locator('#panel-note-compose');
     await expect(panel).toBeVisible();
     await expect(page.locator('dialog[open]')).toHaveCount(0);

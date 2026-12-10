@@ -28,6 +28,7 @@
 <link rel="stylesheet" href="/static/css/syndication.css"/>
 <link rel="stylesheet" href="/static/css/doc_view.css"/>
 <link rel="stylesheet" href="/static/css/mention_field.css"/>
+<link rel="stylesheet" href="/static/css/ap_interactions.css"/>
 </head>
 <body data-auth-scope="__AUTH_SCOPE__" data-app-tab="kb" data-stage="ingest" data-layout="three-panel" data-list-style="list">
 
@@ -95,7 +96,7 @@
   </div>
 
   <main class="tt-app-main">
-    <!-- Federation client view (stage 1, FP4-5): streams and follows, timeline list, and reader with the thread. The body of a post renders in a sandbox iframe on the usercontent origin. -->
+    <!-- Federation client view (stage 1, FP4-5): streams and follows, timeline list, and the thread view of the User Home. The thread shows the body as plain text paragraphs; the formatted body renders in a sandbox iframe on the usercontent origin on request. -->
     <div id="panel-client" class="tt-workspace" data-app-panel="client" hidden>
       <aside id="client-tree" class="synd-column tt-tree" data-i18n-aria-label="synd.client.tree_label">
         <details class="tt-folder" open id="client-streams-folder">
@@ -416,6 +417,7 @@
   <script src="/static/js/syndication_live.js"></script>
   <script src="/static/js/mention_field.js"></script>
   <script src="/static/js/syndication_compose.js"></script>
+  <script src="/static/js/ap_interactions.js"></script>
   <script src="/static/js/syndication_feeds.js"></script>
   <script src="/static/js/syndication_mediation.js"></script>
   <script src="/static/js/syndication_client.js"></script>

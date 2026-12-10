@@ -51,36 +51,15 @@
     return tr("synd.error.request", { error: String(code || `HTTP ${result.status}`) });
   }
 
-  // --- Controls of one item --------------------------------------------------
-
-  function toggleButton(attr, item, on, icon, labelOn, labelOff, mini) {
-    const label = tr(on ? labelOn : labelOff);
-    return `<button type="button" class="${mini ? "tt-icon-btn" : "tt-btn"} synd-act ${on ? "is-on" : ""}" ${attr}="${esc(item.id)}" title="${esc(label)}" aria-label="${esc(label)}" aria-pressed="${on ? "true" : "false"}">${ic(icon)}${mini ? "" : ` ${esc(label)}`}</button>`;
-  }
-
-  function plainButton(attr, item, icon, key, mini) {
-    const label = tr(key);
-    return `<button type="button" class="${mini ? "tt-icon-btn" : "tt-btn"} synd-act" ${attr}="${esc(item.id)}" title="${esc(label)}" aria-label="${esc(label)}">${ic(icon)}${mini ? "" : ` ${esc(label)}`}</button>`;
-  }
-
-  // The controls of an item of the timeline. mini: icons only (the list); if not, icons with their text (the reader).
-  function actionsHtml(item, mini) {
-    if (!AVAILABLE || !item) return "";
-    const parts = [plainButton("data-note-reply", item, "comment", "synd.compose.action.reply", mini)];
-    // Each post has quote, favourite, and boost, also an own note. An own note has edit and delete too, and shows its counters.
-    parts.push(plainButton("data-note-quote", item, "quote", "synd.compose.action.quote", mini));
-    parts.push(toggleButton("data-item-favourite", item, Boolean(item.favourited), "heart", "synd.compose.action.unfavourite", "synd.compose.action.favourite", mini));
-    parts.push(toggleButton("data-item-boost", item, Boolean(item.boosted), "repeat", "synd.compose.action.unboost", "synd.compose.action.boost", mini));
-    if (item.note) {
-      parts.push(plainButton("data-note-edit", item, "edit", "synd.compose.action.edit", mini));
-      if (S.confirmDeleteId === String(item.id)) {
-        parts.push(`<span class="synd-inline-confirm"><span class="synd-note">${esc(tr("synd.compose.delete_confirm"))}</span><button type="button" class="tt-btn synd-mini tt-btn-pri" data-note-delete-confirm="${esc(item.id)}">${esc(tr("common.action.confirm"))}</button><button type="button" class="tt-btn synd-mini" data-note-delete-cancel="${esc(item.id)}">${esc(tr("common.action.cancel"))}</button></span>`);
-      } else {
-        parts.push(plainButton("data-note-delete", item, "trash", "synd.compose.action.delete", mini));
-      }
-      parts.push(`<span class="synd-note synd-note-counters">${esc(tr("synd.compose.counters", { likes: item.note.likes || 0, boosts: item.note.announces || 0 }))} · ${esc(tr("synd.quote.count", { count: item.note.quotes || 0 }))}${item.note.edited_at ? ` · ${esc(tr("synd.compose.edited"))}` : ""}</span>`);
+  // --- Controls of one own note ---------------------------------------------
+  // The reply, the quote, the like, the boost, and the bookmark are in the interaction bar (ap_interactions.js). An own note has edit and delete too; the delete asks again in place.
+  function ownControlsHtml(item) {
+    if (!AVAILABLE || !item || !item.note) return "";
+    const button = (attr, icon, key, extra) => `<button type="button" class="synd-th-mod${extra || ""}" ${attr}="${esc(item.id)}">${ic(icon)} ${esc(tr(key))}</button>`;
+    if (S.confirmDeleteId === String(item.id)) {
+      return `<span class="synd-inline-confirm" role="group"><span class="synd-note">${esc(tr("synd.compose.delete_confirm"))}</span><button type="button" class="tt-btn synd-mini tt-btn-pri" data-note-delete-confirm="${esc(item.id)}">${esc(tr("common.action.confirm"))}</button><button type="button" class="tt-btn synd-mini" data-note-delete-cancel="${esc(item.id)}">${esc(tr("common.action.cancel"))}</button></span>`;
     }
-    return parts.join("");
+    return button("data-note-edit", "edit", "synd.compose.action.edit") + button("data-note-delete", "trash", "synd.compose.action.delete", " is-danger");
   }
 
   // --- Quote of a post (unit FP4-9Q) -----------------------------------------
@@ -663,22 +642,10 @@
     hooks.removed(item.id);
   }
 
-  async function toggle(item, name, flag) {
-    if (!item) return;
-    const result = await api(item[flag] ? "DELETE" : "POST", `/api/federation/timeline/${encodeURIComponent(item.id)}/${name}`);
-    if (!result.ok) { hooks.ticker(errorText(result)); return; }
-    hooks.applyItem({ id: item.id, favourited: result.data.favourited, boosted: result.data.boosted });
-    hooks.renderClient();
-  }
-
   // A click in the client panel. Returns true when the click was a control of this file.
   function handleClick(e) {
     if (!AVAILABLE) return false;
     const pick = (name) => { const el = e.target.closest(`[${name}]`); return el ? el.getAttribute(name) : null; };
-    const reply = pick("data-note-reply");
-    if (reply) { open({ mode: "reply", item: hooks.findItem(reply), opener: e.target.closest("button") }); return true; }
-    const quote = pick("data-note-quote");
-    if (quote) { open({ mode: "quote", item: hooks.findItem(quote), opener: e.target.closest("button") }); return true; }
     const quoted = pick("data-quote-open");
     if (quoted) { hooks.selectItem(quoted); return true; }
     const decide = e.target.closest("[data-quote-decide]");
@@ -693,10 +660,6 @@
     const delConfirm = pick("data-note-delete-confirm");
     if (delConfirm) { removeNote(hooks.findItem(delConfirm)); return true; }
     if (pick("data-note-delete-cancel")) { S.confirmDeleteId = null; hooks.renderClient(); return true; }
-    const favourite = pick("data-item-favourite");
-    if (favourite) { toggle(hooks.findItem(favourite), "favourite", "favourited"); return true; }
-    const boost = pick("data-item-boost");
-    if (boost) { toggle(hooks.findItem(boost), "boost", "boosted"); return true; }
     return false;
   }
 
@@ -728,5 +691,5 @@
     loadQuotes();
   }
 
-  window.ClaireSyndicationCompose = { available: AVAILABLE, init, actionsHtml, handleClick, open, quoteHtml, loadQuotes };
+  window.ClaireSyndicationCompose = { available: AVAILABLE, init, ownControlsHtml, handleClick, open, quoteHtml, loadQuotes };
 })();

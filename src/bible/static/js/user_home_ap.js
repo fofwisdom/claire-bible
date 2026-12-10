@@ -46,7 +46,11 @@
     threadOpenFrames: {},
     threadRequestSeq: 0,
     blocks: null,
-    blocksLoaded: false
+    blocksLoaded: false,
+    // The author edits or deletes the own note of the open thread (the plain text comes in actions.note of the thread).
+    noteEditing: false,
+    noteDeleteArmed: false,
+    noteBusy: false
   };
 
   function apiBaseUrl(path) {
@@ -850,8 +854,39 @@
     }).join("");
   }
 
-  function threadFocusHtml(post) {
+  // The own note of the open thread, for its author: { id, content, summary, language }, or null.
+  function ownThreadNote(data, post) {
+    var note = data && data.actions && data.actions.note;
+    return note && post && String(note.id) === String(post.id) ? note : null;
+  }
+
+  function ownNoteControlsHtml(note) {
+    if (!note) return "";
+    if (state.noteDeleteArmed) {
+      return '<span class="uh-th-own" role="group"><span class="uh-th-own-msg">' + esc(tr("synd.compose.delete_confirm")) + "</span>"
+        + '<button type="button" class="uh-btn sm danger" data-uh-note-delete-confirm' + (state.noteBusy ? " disabled" : "") + ">" + esc(tr("common.action.confirm")) + "</button>"
+        + '<button type="button" class="uh-btn sm" data-uh-note-delete-cancel>' + esc(tr("common.action.cancel")) + "</button></span>";
+    }
+    return '<span class="uh-th-own"><button type="button" class="uh-th-mod" data-uh-note-edit aria-expanded="' + (state.noteEditing ? "true" : "false") + '">' + icon("edit") + esc(tr("synd.compose.action.edit")) + "</button>"
+      + '<button type="button" class="uh-th-mod danger" data-uh-note-delete>' + icon("trash") + esc(tr("synd.compose.action.delete")) + "</button></span>";
+  }
+
+  // The edit form of the own note: the mention field, the text, and the content warning. The language and the quote policy stay as they are.
+  function ownNoteEditHtml(note) {
+    if (!note || !state.noteEditing) return "";
+    return '<form class="uh-inline-panel-body uh-th-edit" id="uh-th-edit-form" aria-labelledby="uh-th-edit-title">'
+      + '<div class="uh-inline-panel-head"><h3 id="uh-th-edit-title">' + esc(tr("synd.compose.title.edit")) + "</h3></div>"
+      + '<div class="ingest-field"><label class="ingest-label" for="uh-th-edit-cw">' + esc(tr("home.note_dlg.cw_label")) + '</label><input id="uh-th-edit-cw" type="text" maxlength="500" autocomplete="off"/></div>'
+      + '<div id="uh-th-edit-mentions" class="ingest-field"></div>'
+      + '<div class="ingest-field"><label class="ingest-label" for="uh-th-edit-text">' + esc(tr("home.note_dlg.content_label")) + '</label><textarea id="uh-th-edit-text" rows="5" required></textarea></div>'
+      + '<p id="uh-th-edit-msg" class="claire-dialog-msg" role="status" aria-live="polite"></p>'
+      + '<div class="uh-inline-panel-foot"><button type="button" class="uh-btn" data-uh-note-edit-cancel>' + esc(tr("common.action.cancel")) + '</button><button type="submit" class="uh-btn pri" id="uh-th-edit-submit">' + esc(tr("synd.compose.submit_edit")) + "</button></div>"
+      + "</form>";
+  }
+
+  function threadFocusHtml(post, data) {
     var actor = state.actor || {};
+    var ownNote = ownThreadNote(data, post);
     var isArticle = post.kind === "Article";
     var kindChip = isArticle
       ? '<span class="uh-chip kb">' + icon("book") + esc(tr("home.timeline.kind_article")) + "</span>"
@@ -880,9 +915,104 @@
       + interactionsHtml(post, actor)
       + '<span class="uh-chip">' + esc(tr("home.timeline.quote_policy", { policy: post.quote_policy || "public" })) + "</span>"
       + postLinksHtml(post)
+      + ownNoteControlsHtml(ownNote)
       + "</div>"
+      + ownNoteEditHtml(ownNote)
       + "</div>"
     );
+  }
+
+  // The mention field of the edit form, and the values of the note.
+  var editMentionField = null;
+  function fillOwnNoteEdit(note) {
+    var textEl = document.getElementById("uh-th-edit-text");
+    if (!textEl || !note) return;
+    var MF = window.ClaireMentionField;
+    var host = document.getElementById("uh-th-edit-mentions");
+    var split = MF ? MF.splitText(note.content || "") : null;
+    editMentionField = MF && host ? MF.create({ host: host, t: tr }) : null;
+    if (editMentionField) editMentionField.set(split ? split.handles : []);
+    textEl.value = editMentionField && split ? split.text : (note.content || "");
+    var cwEl = document.getElementById("uh-th-edit-cw");
+    if (cwEl) cwEl.value = note.summary || "";
+    textEl.focus();
+    textEl.setSelectionRange(textEl.value.length, textEl.value.length);
+  }
+
+  function rerenderThreadFocus() {
+    var host = document.getElementById("home-ap-thread");
+    var focusEl = host && host.querySelector(".uh-th-focus-slot");
+    if (!focusEl || !state.threadData || !state.threadData.post) return;
+    focusEl.innerHTML = threadFocusHtml(state.threadData.post, state.threadData);
+    if (window.ClaireApInteractions) window.ClaireApInteractions.refresh(focusEl);
+  }
+
+  function noteErrorText(body) {
+    var code = body && body.error;
+    if (code === "content_too_long" || code === "summary_too_long") return tr("synd.compose.error." + code, { limit: body.limit || "" });
+    return tr("home.note_dlg.error");
+  }
+
+  function submitOwnNoteEdit() {
+    var note = ownThreadNote(state.threadData, state.threadData && state.threadData.post);
+    var textEl = document.getElementById("uh-th-edit-text");
+    if (!note || !textEl || state.noteBusy) return;
+    if (editMentionField && !editMentionField.commit()) return;
+    var MF = window.ClaireMentionField;
+    var cwEl = document.getElementById("uh-th-edit-cw");
+    var msgEl = document.getElementById("uh-th-edit-msg");
+    var submitBtn = document.getElementById("uh-th-edit-submit");
+    var payload = { content: editMentionField && MF ? MF.composeContent(editMentionField.handles(), textEl.value) : textEl.value, summary: cwEl && cwEl.value.trim() ? cwEl.value.trim() : null };
+    state.noteBusy = true;
+    if (submitBtn) submitBtn.disabled = true;
+    if (msgEl) msgEl.textContent = "";
+    var postId = state.threadPostId;
+    fetch("/api/federation/notes/" + encodeURIComponent(note.id), {
+      method: "PATCH",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(payload)
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (body) { return { ok: r.ok, body: body || {} }; });
+    }).then(function (res) {
+      state.noteBusy = false;
+      if (submitBtn) submitBtn.disabled = false;
+      if (!res.ok) { if (msgEl) msgEl.textContent = noteErrorText(res.body); return; }
+      state.noteEditing = false;
+      editMentionField = null;
+      notifyUserMod(tr("synd.compose.edited_done"), "ok");
+      if (state.threadPostId === postId) loadThread(postId, false);
+      fetchTimeline(false);
+    }).catch(function () {
+      state.noteBusy = false;
+      if (submitBtn) submitBtn.disabled = false;
+      if (msgEl) msgEl.textContent = tr("home.note_dlg.error");
+    });
+  }
+
+  function deleteOwnNote() {
+    var note = ownThreadNote(state.threadData, state.threadData && state.threadData.post);
+    if (!note || state.noteBusy) return;
+    state.noteBusy = true;
+    rerenderThreadFocus();
+    fetch("/api/federation/notes/" + encodeURIComponent(note.id), {
+      method: "DELETE",
+      credentials: "same-origin",
+      headers: { Accept: "application/json" }
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (body) { return { ok: r.ok, body: body || {} }; });
+    }).then(function (res) {
+      state.noteBusy = false;
+      if (!res.ok) { state.noteDeleteArmed = false; rerenderThreadFocus(); notifyUserMod(tr("synd.error.request", { error: String((res.body && res.body.error) || "") }), "danger"); return; }
+      state.items = state.items.filter(function (item) { return String(item.id) !== String(note.id); });
+      closeThread({ history: "replace", restoreFocus: false });
+      notifyUserMod(tr("synd.compose.deleted"), "ok");
+      fetchTimeline(false);
+    }).catch(function () {
+      state.noteBusy = false;
+      state.noteDeleteArmed = false;
+      rerenderThreadFocus();
+    });
   }
 
   function threadRepliesCount(data, replies) {
@@ -983,14 +1113,25 @@
       if (statusSlot.innerHTML !== nextStatusHtml) statusSlot.innerHTML = nextStatusHtml;
     }
 
+    // A fetch of the thread can find parents: they show also during the poll. When the reader is not at the top, the selected post keeps its place on the screen.
     var ancEl = host.querySelector(".uh-th-ancestors");
-    if (ancEl && !isPoll) {
-      ancEl.innerHTML = threadAncestorsHtml(ancestors);
+    var focusEl = host.querySelector(".uh-th-focus-slot");
+    if (ancEl) {
+      var nextAncHtml = threadAncestorsHtml(ancestors);
+      if (!isPoll || ancEl.getAttribute("data-uh-rendered") !== nextAncHtml) {
+        var scroller = isPoll && focusEl ? scrollerOf(focusEl) : null;
+        var anchorTop = scroller && scroller.scrollTop > 0 ? focusEl.getBoundingClientRect().top : null;
+        ancEl.innerHTML = nextAncHtml;
+        ancEl.setAttribute("data-uh-rendered", nextAncHtml);
+        if (anchorTop !== null) scroller.scrollTop += focusEl.getBoundingClientRect().top - anchorTop;
+      }
     }
 
-    var focusEl = host.querySelector(".uh-th-focus-slot");
     if (focusEl && !isPoll) {
-      focusEl.innerHTML = threadFocusHtml(post);
+      state.noteEditing = false;
+      state.noteDeleteArmed = false;
+      editMentionField = null;
+      focusEl.innerHTML = threadFocusHtml(post, data);
       if (window.ClaireApInteractions) window.ClaireApInteractions.refresh(focusEl);
       loadInteractionStates([post]);
     }
@@ -1020,6 +1161,26 @@
         if (focusedAttr && focusedIri) focusMatchingThreadControl(repliesEl, focusedAttr, focusedIri);
       }
     }
+  }
+
+  // The element that scrolls the thread: a pane of the workspace, or the page.
+  function scrollerOf(el) {
+    for (var node = el && el.parentElement; node && node !== document.body; node = node.parentElement) {
+      var overflow = window.getComputedStyle(node).overflowY;
+      if ((overflow === "auto" || overflow === "scroll") && node.scrollHeight > node.clientHeight) return node;
+    }
+    return document.scrollingElement || document.documentElement;
+  }
+
+  // Scroll only the nearest scroll container, and only as much as necessary to show the element. The outer panes of the workspace do not move.
+  function revealNearest(el) {
+    var box = scrollerOf(el);
+    var page = box === document.scrollingElement || box === document.documentElement;
+    var top = page ? 0 : box.getBoundingClientRect().top;
+    var bottom = page ? window.innerHeight : box.getBoundingClientRect().bottom;
+    var rect = el.getBoundingClientRect();
+    if (rect.top < top) box.scrollTop -= top - rect.top;
+    else if (rect.bottom > bottom) box.scrollTop += Math.min(rect.bottom - bottom, rect.top - top);
   }
 
   function scheduleThreadPoll(postId, refresh) {
@@ -1077,6 +1238,8 @@
       state.threadOpenFrames = {};
       state.threadPolls = 0;
       state.threadData = null;
+      state.noteEditing = false;
+      state.noteDeleteArmed = false;
     }
     state.threadPostId = id;
     state.threadOriginPostId = o.originId ? String(o.originId) : (state.threadOriginPostId || id);
@@ -1129,6 +1292,34 @@
     }
   }
 
+  // j and k: the next or the previous post of the timeline opens in the thread view (as in stage 1 of /syndication). The history gets no new entry, and a key has no animation.
+  function moveInTimeline(step, e) {
+    var target = e && e.target;
+    if (target && (target.isContentEditable || (target.matches && target.matches("input, textarea, select")))) return false;
+    if (document.querySelector("dialog[open]") || state.noteEditing || !state.actor) return false;
+    if (window.ClaireApInteractions && typeof window.ClaireApInteractions.hasOpenPanel === "function" && window.ClaireApInteractions.hasOpenPanel()) return false;
+    var scope = document.querySelector(".home-b-scope");
+    var feed = document.getElementById("home-ap-timeline");
+    if (!feed || feed.hidden || (scope && scope.getAttribute("data-user-home") === "0") || !feed.getClientRects().length && state.threadPostId === null) return false;
+    if (scope && !scope.getClientRects().length) return false;
+    var rows = Array.prototype.slice.call(feed.querySelectorAll(".uh-post.is-clickable[data-uh-post-id]"));
+    if (!rows.length) return false;
+    var current = state.threadPostId !== null ? state.threadPostId : (document.activeElement && rows.indexOf(document.activeElement) >= 0 ? document.activeElement.getAttribute("data-uh-post-id") : null);
+    var index = -1;
+    rows.forEach(function (row, i) { if (row.getAttribute("data-uh-post-id") === String(current)) index = i; });
+    var next = rows[index < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, index + step))];
+    var id = next.getAttribute("data-uh-post-id");
+    if (id !== state.threadPostId) openThread(id, { history: "replace", focusTitle: false, originId: id });
+    if (next.getClientRects().length) {
+      next.focus({ preventScroll: true });
+      revealNearest(next);
+    } else {
+      var title = document.getElementById("uh-thread-title");
+      if (title) title.focus();
+    }
+    return true;
+  }
+
   function bindGlobalEvents() {
     if (document.body.dataset.uhEventsBound === "1") return;
     document.body.dataset.uhEventsBound = "1";
@@ -1167,6 +1358,42 @@
           .catch(function () {
             modBtn.disabled = false;
           });
+        return;
+      }
+
+      if (e.target.closest("[data-uh-note-edit]")) {
+        state.noteEditing = !state.noteEditing;
+        state.noteDeleteArmed = false;
+        rerenderThreadFocus();
+        if (state.noteEditing) fillOwnNoteEdit(ownThreadNote(state.threadData, state.threadData && state.threadData.post));
+        else { var editBtn = document.querySelector("#home-ap-thread [data-uh-note-edit]"); if (editBtn) editBtn.focus(); }
+        return;
+      }
+      if (e.target.closest("[data-uh-note-edit-cancel]")) {
+        state.noteEditing = false;
+        editMentionField = null;
+        rerenderThreadFocus();
+        var editAgain = document.querySelector("#home-ap-thread [data-uh-note-edit]");
+        if (editAgain) editAgain.focus();
+        return;
+      }
+      if (e.target.closest("[data-uh-note-delete]")) {
+        state.noteDeleteArmed = true;
+        state.noteEditing = false;
+        rerenderThreadFocus();
+        var confirmBtn = document.querySelector("#home-ap-thread [data-uh-note-delete-confirm]");
+        if (confirmBtn) confirmBtn.focus();
+        return;
+      }
+      if (e.target.closest("[data-uh-note-delete-cancel]")) {
+        state.noteDeleteArmed = false;
+        rerenderThreadFocus();
+        var delBtn = document.querySelector("#home-ap-thread [data-uh-note-delete]");
+        if (delBtn) delBtn.focus();
+        return;
+      }
+      if (e.target.closest("[data-uh-note-delete-confirm]")) {
+        deleteOwnNote();
         return;
       }
 
@@ -1374,8 +1601,21 @@
         openThread(pid, { history: "push", focusTitle: true, originId: pid });
         return;
       }
+      if ((e.key === "j" || e.key === "k") && !e.ctrlKey && !e.metaKey && !e.altKey && !e.defaultPrevented) {
+        if (moveInTimeline(e.key === "j" ? 1 : -1, e)) e.preventDefault();
+        return;
+      }
       if (e.key === "Escape") {
         if (window.ClaireApInteractions && typeof window.ClaireApInteractions.hasOpenPanel === "function" && window.ClaireApInteractions.hasOpenPanel()) return;
+        if (state.noteEditing && !document.querySelector("dialog[open]")) {
+          e.preventDefault();
+          state.noteEditing = false;
+          editMentionField = null;
+          rerenderThreadFocus();
+          var editBack = document.querySelector("#home-ap-thread [data-uh-note-edit]");
+          if (editBack) editBack.focus();
+          return;
+        }
         if (closeInlinePanel("uh-inline-note-panel", true) || closeInlinePanel("uh-inline-follow-panel", true)) {
           e.preventDefault();
           return;
@@ -1414,6 +1654,12 @@
 
     document.addEventListener("input", function (e) {
       if (e.target && e.target.id === "uh-remote-domain") syncFollowDialog();
+    });
+
+    document.addEventListener("submit", function (e) {
+      if (!e.target || e.target.id !== "uh-th-edit-form") return;
+      e.preventDefault();
+      submitOwnNoteEdit();
     });
 
     var noteForm = document.getElementById("uh-note-form");

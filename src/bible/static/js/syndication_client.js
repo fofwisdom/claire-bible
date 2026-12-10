@@ -2,7 +2,8 @@
  *
  * Rules of this file:
  * - The client and the knowledge base are two views of this page. The stage bar selects the view: stage 1 is the client, stages 2 and 3 are the knowledge base (syndication_live.js).
- * - The timeline list has plain text only. The body of a post is a sandbox iframe from the render URL that the server gives (the usercontent origin). This file never puts remote HTML into the page.
+ * - The timeline list has plain text only. The thread view shows the body as plain text paragraphs with http and https links (``segments`` of the server). The formatted body is a sandbox iframe from the render URL that the server gives (the usercontent origin), and it opens only on request ("Show the text"). This file never puts remote HTML into the page.
+ * - A row and the thread view use the card and thread anatomy of the User Home (user_home_ap.js) and the interaction bar of ap_interactions.js (prototype docs/design/prototypes/syndication_stream_thread_prototype.html).
  * - Each text of this view is a catalog key (ClaireI18n). Each value from the server goes through esc().
  * - Live update is periodic polling while the tab is visible, and once when the tab becomes visible again (RD18).
  */
@@ -20,6 +21,8 @@
   const Mediation = window.ClaireSyndicationMediation;
   // Compose controls (syndication_compose.js, FP4-9): reply, new note, edit, delete, favourite, and boost.
   const Compose = window.ClaireSyndicationCompose;
+  // Interaction bar (ap_interactions.js): reply, boost, like, quote, and bookmark, the same control as the User Home.
+  const API = window.ClaireApInteractions;
   const cfg = window.__CLAIRE_CONFIG || {};
   const I18n = window.ClaireI18n;
   if (!bridge || !I18n) return;
@@ -33,7 +36,7 @@
     { key: "home", icon: ic("home"), label: "synd.client.stream.home", filter: "" },
     { key: "unread", icon: ic("dot"), label: "synd.client.stream.unread", filter: "unread=1" },
     { key: "mentions", icon: "＠", label: "synd.client.stream.mentions", filter: "mention=1" },
-    { key: "starred", icon: "★", label: "synd.client.stream.starred", filter: "starred=1" }
+    { key: "starred", icon: ic("bookmark"), label: "synd.client.stream.starred", filter: "starred=1" }
   ];
   const POLL_MS = 30000;
   const PAGE = 40;
@@ -56,6 +59,13 @@
     pollErrors: new Map(),
     pollDraftChoices: new Map(),
     threadFetchId: null,
+    // The bodies whose sandbox frame is open in the thread view (item IDs), and the open state of the other branches of the thread.
+    openFrames: new Set(),
+    othersOpen: false,
+    // The item whose thread view has its first scroll position already.
+    placedId: null,
+    // On a narrow screen the thread replaces the list: the scroll position of the list when the thread opened.
+    listScroll: null,
     following: null,
     blocks: null,
     // The followed actor whose posts the list shows (stream "actor"), with the posts of the fill after the follow (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.13 rule 6).
@@ -122,8 +132,12 @@
     if (!(options && options.keepUrl)) {
       const url = new URL(window.location.href);
       url.searchParams.set("stage", stage);
+      if (!client) url.searchParams.delete("item");
       window.history.replaceState(null, "", url);
     }
+    // The footer shows the keys of the view until a message replaces them.
+    const ticker = $("activity-ticker");
+    if (ticker && [tr("synd.kb.keys_hint"), tr("synd.client.keys_hint"), ""].includes(ticker.textContent.trim())) ticker.textContent = tr(client ? "synd.client.keys_hint" : "synd.kb.keys_hint");
     if (stage === "ingest" && wantPublished) {
       if (typeof bridge.selectPublishedStream === "function") bridge.selectPublishedStream();
       else bridge.setPublishFilter("published");
@@ -267,11 +281,11 @@
     const badges = [];
     if (item.mention) badges.push(`<span class="tt-link-dot cl-inbox">${esc(tr("synd.client.badge.mention"))}</span>`);
     if (item.quote) badges.push(`<span class="tt-link-dot unlinked">${ic("quote")} ${esc(tr("synd.quote.badge"))}</span>`);
-    if (item.in_reply_to) badges.push(`<span class="tt-link-dot unlinked">↩ ${esc(tr("synd.client.badge.reply"))}</span>`);
     if (item.filled) badges.push(`<span class="tt-link-dot unlinked synd-badge-filled">${esc(tr("synd.client.badge.filled"))}</span>`);
     if (item.linked) badges.push(`<span class="tt-link-dot linked">${ic("book")} ${esc(tr("synd.client.badge.ingested"))}</span>`);
     if (item.poll) badges.push(`<span class="tt-link-dot unlinked" data-poll-badge>${ic("chart")} ${esc(tr("synd.poll.badge"))}</span>`);
     if (item.attachments) badges.push(`<span class="tt-link-dot unlinked">${ic("paperclip")} ${esc(item.attachments)}</span>`);
+    if (item.note && item.note.edited_at) badges.push(`<span class="tt-link-dot unlinked">${esc(tr("home.timeline.edited"))}</span>`);
     return badges.join("");
   }
 
@@ -284,6 +298,96 @@
   function leadMentionsHtml(item, links) {
     const MF = window.ClaireMentionField;
     return MF && Array.isArray(item.lead_mentions) && item.lead_mentions.length ? MF.rowHtml(item.lead_mentions.map((mention) => ({ label: mention && mention.label, href: links ? mention && mention.href : null })), tr) : "";
+  }
+
+  function isOwnActor(iri) {
+    return Boolean(iri && C.actor && C.actor.actor_id && iri === C.actor.actor_id);
+  }
+
+  // The reply line of a row (User Home UHT-1): "Reply to @handle" and two lines of the parent, or "Continued" for an own note that continues an own note.
+  function replyLineHtml(item) {
+    if (!item.in_reply_to) return "";
+    const parent = item.reply_to;
+    if (!parent || !parent.author) return `<div class="synd-reply-line"><span>↩ ${esc(tr("home.timeline.reply_plain"))}</span></div>`;
+    if (item.note && isOwnActor(parent.author.iri)) return `<div class="synd-reply-line"><span>↳ ${esc(tr("home.timeline.continues"))}</span></div>`;
+    const excerpt = parent.summary != null ? tr("home.timeline.cw_prefix", { summary: parent.summary }) : parent.text;
+    return `<div class="synd-reply-line"><span>↩ ${esc(tr("home.timeline.reply_to", { handle: parent.author.handle || authorName(parent.author) }))}</span>${excerpt ? `<p class="synd-reply-parent">${esc(excerpt)}</p>` : ""}</div>`;
+  }
+
+  // The interaction bar of a post: the counters of an own note; a post of another account has no counters.
+  function barHtml(item) {
+    if (!API || !IS_OWNER || !item || !item.object_iri) return "";
+    const note = item.note;
+    return API.barHtml({ object_iri: item.object_iri, likes: note ? note.likes || 0 : undefined, announces: note ? note.announces || 0 : undefined, quotes: note ? note.quotes || 0 : undefined, author: authorName(item.author), author_handle: (item.author && item.author.handle) || "" });
+  }
+
+  // The states of the bars come from the items: no request is necessary (ap_interactions.js seed).
+  function syncBars() {
+    if (!API) return;
+    const states = {};
+    const add = (it) => { if (it && it.object_iri) states[it.object_iri] = { item_id: String(it.id), favourited: Boolean(it.favourited), boosted: Boolean(it.boosted), starred: Boolean(it.starred) }; };
+    C.items.forEach(add);
+    if (C.detail) { add(C.detail.item); C.detail.thread.forEach(add); }
+    API.seed(states, C.actor ? { actor: Boolean(C.actor.is_actor) } : null);
+  }
+
+  function ingestButtonHtml(item, primary) {
+    if (item.linked) return `<button type="button" class="tt-btn ${primary ? "" : "synd-mini"}" data-item-doc="${esc(item.id)}">${ic("book")} ${esc(tr("synd.client.action.open_document"))}</button>`;
+    const label = tr("synd.client.action.ingest");
+    const title = hasApiProvider() ? ` title="${esc(label)}"` : "";
+    return primary
+      ? `<button type="button" class="tt-btn tt-btn-pri" data-item-ingest="${esc(item.id)}"${ingestDisabledAttr()}>${ic("book")} ${esc(label)}</button>`
+      : `<button type="button" class="tt-btn synd-mini" data-item-ingest="${esc(item.id)}" aria-label="${esc(label)}"${title}${ingestDisabledAttr()}>${ic("book")} ${esc(tr("synd.client.action.ingest_short"))}</button>`;
+  }
+
+  function moreButtonHtml(item, place) {
+    const label = tr("synd.client.action.more");
+    return `<button type="button" class="api-btn synd-more-btn" data-post-menu="${esc(item.id)}" data-post-menu-place="${esc(place)}" aria-haspopup="menu" aria-expanded="false" title="${esc(label)}" aria-label="${esc(label)}">${ic("more")}</button>`;
+  }
+
+  // One row of the timeline (User Home card anatomy). The dot at the start is the unread state; a click on it changes the state.
+  function rowHtml(item) {
+    const author = item.author || {};
+    const selected = String(C.selectedId) === String(item.id);
+    const readLabel = tr(item.unread ? "synd.client.action.mark_read" : "synd.client.action.mark_unread");
+    const boosted = item.announced_by ? `<div class="synd-post-boost">${ic("repeat")} ${esc(tr("synd.client.boosted_by", { name: authorName(item.announced_by) }))}</div>` : "";
+    const body = warningText(item)
+      ? `${leadMentionsHtml(item)}<div class="synd-post-text synd-post-cw">${ic("warning")} ${esc(warningText(item))}</div>`
+      : `${item.name ? `<div class="synd-post-title">${esc(item.name)}</div>` : ""}${leadMentionsHtml(item)}<div class="synd-post-text">${esc(item.text)}</div>`;
+    return `<article class="synd-post ${item.unread ? "is-unread" : ""} ${selected ? "is-selected" : ""}" data-item-id="${esc(item.id)}" tabindex="0"${selected ? ' aria-current="true"' : ""}>
+        <button type="button" class="synd-unread-dot" data-item-read="${esc(item.id)}" title="${esc(readLabel)}" aria-label="${esc(readLabel)}"><span aria-hidden="true"></span></button>
+        ${boosted}
+        <div class="synd-post-meta"><span class="synd-post-author">${esc(authorName(author))}</span><span class="synd-post-handle">${esc(author.handle || "")}</span><span class="synd-post-time">${esc(timeAgo(item.published_at || item.received_at))}</span>${itemBadges(item)}</div>
+        ${replyLineHtml(item)}
+        ${body}
+        ${mediaThumbsHtml(item)}
+        <div class="synd-post-foot">${barHtml(item)}<span class="synd-spacer"></span>${ingestButtonHtml(item, false)}${moreButtonHtml(item, "row")}</div>
+      </article>`;
+  }
+
+  // A render replaces the HTML of a pane. The focus goes back to the same control, and the first visible row keeps its place on the screen (a poll puts new posts above it).
+  function focusKeyIn(root) {
+    const active = document.activeElement;
+    if (!active || active === document.body || !root.contains(active)) return null;
+    if (active.id) return `#${CSS.escape(active.id)}`;
+    const bar = active.closest(".api-bar");
+    if (bar && active.hasAttribute("data-api-action")) return `.api-bar[data-api-object="${CSS.escape(bar.getAttribute("data-api-object"))}"] [data-api-action="${CSS.escape(active.getAttribute("data-api-action"))}"]`;
+    const attr = Array.from(active.attributes).find((a) => a.name.startsWith("data-") && a.value);
+    return attr ? `${active.tagName.toLowerCase()}[${attr.name}="${CSS.escape(attr.value)}"]` : null;
+  }
+
+  function refocus(root, key) {
+    if (!key || (document.activeElement && document.activeElement !== document.body && document.activeElement.isConnected)) return;
+    const el = root.querySelector(key);
+    if (el) el.focus({ preventScroll: true });
+  }
+
+  function listScroller() {
+    return narrow() ? $("panel-client") : $("client-list");
+  }
+
+  function readerScroller() {
+    return narrow() ? $("panel-client") : $("client-reader-pane");
   }
 
   function renderList() {
@@ -306,30 +410,24 @@
       el.innerHTML = `${actorBar}<div class="synd-empty">${esc(tr(C.stream === "home" ? "synd.client.empty_home" : C.stream === "actor" ? (C.actorView && C.actorView.profile ? "synd.profile.empty" : "synd.client.empty_actor") : "synd.client.empty"))}</div>`;
       return;
     }
-    const rows = C.items.map((item) => {
-      const author = item.author || {};
-      const boosted = item.announced_by ? `<div class="synd-post-boost">${ic("repeat")} ${esc(tr("synd.client.boosted_by", { name: authorName(item.announced_by) }))}</div>` : "";
-      const body = warningText(item)
-        ? `${leadMentionsHtml(item)}<div class="synd-post-text synd-post-cw">${ic("warning")} ${esc(warningText(item))}</div>`
-        : `${item.name ? `<div class="synd-post-title">${esc(item.name)}</div>` : ""}${leadMentionsHtml(item)}<div class="synd-post-text">${esc(item.text)}</div>`;
-      return `<article class="synd-post ${item.unread ? "is-unread" : ""} ${String(C.selectedId) === String(item.id) ? "is-selected" : ""}" data-item-id="${esc(item.id)}" tabindex="0">
-        ${boosted}
-        <div class="synd-post-meta"><span class="synd-post-author">${esc(authorName(author))}</span><span class="synd-post-handle">${esc(author.handle || "")}</span><span class="synd-post-time">${esc(timeAgo(item.published_at || item.received_at))}</span>${itemBadges(item)}</div>
-        ${body}
-        ${mediaThumbsHtml(item)}
-        <div class="synd-post-actions">
-          <button type="button" class="tt-icon-btn ${item.starred ? "starred" : ""}" data-item-star="${esc(item.id)}" title="${esc(tr(item.starred ? "synd.client.action.unstar" : "synd.client.action.star"))}" aria-label="${esc(tr(item.starred ? "synd.client.action.unstar" : "synd.client.action.star"))}" aria-pressed="${item.starred ? "true" : "false"}">${item.starred ? "★" : "☆"}</button>
-          <button type="button" class="tt-btn synd-mini" data-item-read="${esc(item.id)}">${esc(tr(item.unread ? "synd.client.action.mark_read" : "synd.client.action.mark_unread"))}</button>
-          ${item.linked
-            ? `<button type="button" class="tt-btn synd-mini" data-item-doc="${esc(item.id)}">${ic("book")} ${esc(tr("synd.client.action.open_document"))}</button>`
-            : `<button type="button" class="tt-btn synd-mini" data-item-ingest="${esc(item.id)}"${ingestDisabledAttr()}>${ic("book")} ${esc(tr("synd.client.action.ingest"))}</button>`}
-          ${Compose ? Compose.actionsHtml(item, true) : ""}
-          ${remotePostActionsHtml(item, true)}
-        </div>
-      </article>`;
-    }).join("");
+    const rows = C.items.map(rowHtml).join("");
     const more = C.nextMaxId ? `<div class="synd-more"><button type="button" class="tt-btn" id="client-load-more" ${C.loading ? "disabled" : ""}>${esc(tr("synd.client.load_more"))}</button></div>` : "";
+    const focusKey = focusKeyIn(el);
+    const scroller = listScroller();
+    const listVisible = !(narrow() && C.selectedId !== null);
+    let anchor = null;
+    if (listVisible && scroller && scroller.scrollTop > 0) {
+      const top = scroller.getBoundingClientRect().top;
+      const first = [...el.querySelectorAll(".synd-post[data-item-id]")].find((row) => row.getBoundingClientRect().bottom > top);
+      if (first) anchor = { id: first.getAttribute("data-item-id"), top: first.getBoundingClientRect().top };
+    }
     el.innerHTML = actorBar + rows + more;
+    if (anchor) {
+      const again = el.querySelector(`.synd-post[data-item-id="${CSS.escape(anchor.id)}"]`);
+      if (again) scroller.scrollTop += again.getBoundingClientRect().top - anchor.top;
+    }
+    refocus(el, focusKey);
+    syncBars();
   }
 
   // --- Media attachments and BlurHash rendering (FN7a / FNU2c-1) -----------
@@ -597,67 +695,201 @@
   }
 
   // --- Reader and thread ---------------------------------------------------
+  // The reader is the thread view of the User Home (USER_HOME_THREADS_DESIGN.md UHT-2): the chain of parents above as compact entries, the selected post in the middle, its replies below as a tree, and the other posts of the conversation in a closed group.
 
   function frameHtml(entry) {
     // The frame has no script permission and an opaque origin. The server sends the same policy in the Content-Security-Policy header of the page.
     return `<iframe class="synd-frame" sandbox="allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" loading="lazy" title="${esc(tr("synd.client.frame_title", { name: authorName(entry.author) }))}" src="${esc(entry.render_url)}"></iframe>`;
   }
 
-  function entryHtml(entry, main) {
-    const author = entry.author || {};
+  // The body paragraphs of the server (``segments``): text, line breaks, and http or https links.
+  function segmentsHtml(entry) {
+    const paragraphs = Array.isArray(entry.segments) ? entry.segments : null;
+    if (!paragraphs) return entry.text ? `<div class="synd-th-body"><p>${esc(entry.text)}</p></div>` : "";
+    const lang = entry.language && /^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$/.test(String(entry.language)) ? ` lang="${esc(entry.language)}"` : "";
+    const html = paragraphs.map((para) => `<p>${(Array.isArray(para) ? para : []).map((seg) => {
+      const text = String((seg && seg.text) || "");
+      const href = seg && seg.href && /^https?:\/\//i.test(String(seg.href)) ? String(seg.href) : "";
+      if (href) return `<a href="${esc(href)}" target="_blank" rel="nofollow noopener noreferrer">${esc(text)}</a>`;
+      return text === "\n" ? "<br>" : esc(text);
+    }).join("")}</p>`).join("");
+    return html ? `<div class="synd-th-body"${lang}>${html}</div>` : "";
+  }
+
+  // A post with a content warning shows its body (also the formatted body) only after a click.
+  function warningOpen(entry) {
+    return !(entry.sensitive || Boolean(warningText(entry))) || C.openWarnings.has(String(entry.id));
+  }
+
+  // The content of an entry: the mention row, the content warning or the body, the poll, the media, and the quote.
+  function entryContentHtml(entry) {
     const warned = entry.sensitive || Boolean(warningText(entry));
-    const open = !warned || C.openWarnings.has(String(entry.id));
-    // Section 8 rule 4: an item with a content warning shows the summary first. The body loads after a click. The mention row stays above the closed warning (owner decision 2026-12-02); the open frame shows the row itself.
-    const body = open
-      ? frameHtml(entry)
-      : `${leadMentionsHtml(entry, true)}<div class="synd-cw"><span>${ic("warning")} ${esc(warningText(entry) || tr("synd.client.sensitive"))}</span><button type="button" class="tt-btn" data-open-warning="${esc(entry.id)}">${esc(tr("synd.client.action.show_content"))}</button></div>`;
-    const link = entry.url || entry.object_iri;
-    const linkChips = window.ClaireSyndicationLinks ? window.ClaireSyndicationLinks.renderLinkChipsHtml(entry) : "";
-    const composeActions = Compose ? Compose.actionsHtml(entry, false) : "";
-    const modActions = remotePostActionsHtml(entry, false);
-    const entryActionsHtml = composeActions || modActions ? `<div class="synd-entry-actions">${composeActions}${modActions}</div>` : "";
-    return `<section class="synd-entry ${main ? "is-main" : ""}" data-entry-id="${esc(entry.id)}">
-      <header class="synd-entry-head">
-        <div><b>${esc(authorName(author))}</b> <span class="synd-post-handle">${esc(author.handle || "")}</span>${entry.announced_by ? ` <span class="synd-post-boost">${ic("repeat")} ${esc(tr("synd.client.boosted_by", { name: authorName(entry.announced_by) }))}</span>` : ""}</div>
-        <div class="synd-entry-tools"><span class="synd-post-time">${esc(timeAgo(entry.published_at || entry.received_at))}</span><a class="tt-ext-link" href="${esc(link)}" target="_blank" rel="noopener noreferrer nofollow">${esc(tr("synd.client.action.open_original"))} ↗</a></div>
-      </header>
-      ${entry.name ? `<h3 class="synd-entry-title">${esc(entry.name)}</h3>` : ""}
-      ${entryActionsHtml}${Compose ? Compose.quoteHtml(entry) : ""}
-      ${linkChips}
-      ${warned && open ? `<div class="synd-cw is-open">${ic("warning")} ${esc(warningText(entry) || tr("synd.client.sensitive"))}</div>` : ""}
-      ${body}
-      ${open ? pollHtml(entry) : ""}
-      ${mediaGalleryHtml(entry)}
-    </section>`;
+    const open = warningOpen(entry);
+    // Section 8 rule 4: an item with a content warning shows the summary first. The body shows after a click. The mention row stays above the closed warning (owner decision 2026-12-02).
+    const warning = !warned ? "" : open
+      ? `<div class="synd-cw is-open">${ic("warning")} ${esc(warningText(entry) || tr("synd.client.sensitive"))}</div>`
+      : `<div class="synd-cw"><span>${ic("warning")} ${esc(warningText(entry) || tr("synd.client.sensitive"))}</span><button type="button" class="tt-btn synd-mini" data-open-warning="${esc(entry.id)}">${esc(tr("synd.client.action.show_content"))}</button></div>`;
+    return `${entry.name ? `<h3 class="synd-entry-title">${esc(entry.name)}</h3>` : ""}${leadMentionsHtml(entry, true)}${warning}${open ? segmentsHtml(entry) + pollHtml(entry) : ""}${mediaGalleryHtml(entry)}${Compose ? Compose.quoteHtml(entry) : ""}`;
+  }
+
+  function originLabel(entry) {
+    if (entry.note) return "";
+    const author = entry.author || {};
+    const host = String(author.iri || "").replace(/^https?:\/\//i, "").replace(/[/?#].*$/, "");
+    return host && host === window.location.host ? tr("home.thread.origin_claire") : tr("home.thread.origin_remote");
+  }
+
+  function frameButtonHtml(entry) {
+    if (entry.note || !entry.render_url || !warningOpen(entry)) return "";
+    const on = C.openFrames.has(String(entry.id));
+    return `<button type="button" class="tt-btn synd-mini" data-thread-frame="${esc(entry.id)}" aria-expanded="${on ? "true" : "false"}">${ic("eye")} ${esc(tr(on ? "home.thread.hide_body" : "home.thread.show_body"))}</button>`;
+  }
+
+  function initials(actor) {
+    return Array.from(String(authorName(actor) || "?").replace(/^[@\s]+/, "")).slice(0, 2).join("");
+  }
+
+  // A compact entry of the thread: a parent (line: the connector to the next entry), a reply (depth), or a post of another branch. A click on it puts it in the middle.
+  function threadNodeHtml(entry, opts) {
+    const o = opts || {};
+    const author = entry.author || {};
+    const origin = originLabel(entry);
+    const frame = C.openFrames.has(String(entry.id)) && entry.render_url && warningOpen(entry) ? frameHtml(entry) : "";
+    return `<article class="synd-th-node${o.line ? " has-line" : ""}" data-thread-entry="${esc(entry.id)}" tabindex="0" style="--depth:${Math.min(3, Math.max(0, o.depth || 0))}" aria-label="${esc(tr("synd.client.thread.open_entry", { name: authorName(author) }))}">
+        <span class="synd-ava sm" aria-hidden="true">${esc(initials(author))}</span>
+        <div class="synd-th-main">
+          <div class="synd-post-meta"><span class="synd-post-author">${esc(authorName(author))}</span><span class="synd-post-handle">${esc(author.handle || "")}</span><span class="synd-post-time">${esc(timeAgo(entry.published_at || entry.received_at))}</span>${origin ? `<span class="synd-th-origin">${esc(origin)}</span>` : ""}${itemBadges(entry)}</div>
+          ${entryContentHtml(entry)}
+          ${frame}
+          <div class="synd-post-foot">${barHtml(entry)}${frameButtonHtml(entry)}<span class="synd-spacer"></span>${moreButtonHtml(entry, "thread")}</div>
+        </div>
+      </article>`;
+  }
+
+  // The selected post: all controls show, also the ingest, the links of the body, and the moderation of the author.
+  function threadFocusHtml(entry) {
+    const author = entry.author || {};
+    const origin = originLabel(entry);
+    const links = window.ClaireSyndicationLinks ? window.ClaireSyndicationLinks.renderLinkChipsHtml(entry, { withOwnUrl: false }) : "";
+    const frame = C.openFrames.has(String(entry.id)) && entry.render_url && warningOpen(entry) ? frameHtml(entry) : "";
+    const when = typeof (entry.published_at || entry.received_at) === "number" && window.ClaireTime ? window.ClaireTime.html(entry.published_at || entry.received_at, "dateTime") : "";
+    const ingest = entry.linked
+      ? `${ingestButtonHtml(entry, true)}<button type="button" class="tt-btn tt-btn-pri" data-item-publish="${esc(entry.id)}">${ic("megaphone")} ${esc(tr("synd.client.action.publish"))}</button>`
+      : ingestButtonHtml(entry, true);
+    const mod = entry.note && Compose && Compose.ownControlsHtml
+      ? Compose.ownControlsHtml(entry)
+      : remoteModControls(entry).map((c) => `<button type="button" class="synd-th-mod" ${c.attrs}>${ic(c.icon)} ${esc(c.label)}</button>`).join("");
+    return `<article class="synd-th-focus" data-thread-focus="${esc(entry.id)}" aria-labelledby="client-thread-focus-name">
+        ${entry.announced_by ? `<div class="synd-post-boost">${ic("repeat")} ${esc(tr("synd.client.boosted_by", { name: authorName(entry.announced_by) }))}</div>` : ""}
+        <div class="synd-th-focus-head"><span class="synd-ava" aria-hidden="true">${esc(initials(author))}</span><span class="synd-th-who"><b id="client-thread-focus-name">${esc(authorName(author))}</b><span>${esc(author.handle || "")}${origin ? ` · ${esc(origin)}` : ""}</span></span><span class="synd-spacer"></span>${itemBadges(entry)}${entry.language ? `<span class="tt-link-dot unlinked">${esc(entry.language)}</span>` : ""}</div>
+        ${entryContentHtml(entry)}
+        ${links}
+        ${frame}
+        ${when ? `<div class="synd-th-when">${when} · ${esc(tr("home.thread.posted"))}</div>` : ""}
+        <div class="synd-post-foot">${barHtml(entry)}${frameButtonHtml(entry)}</div>
+        <div class="synd-th-ingest">${ingest}<span class="synd-spacer"></span>${mod}</div>
+      </article>`;
+  }
+
+  // The parts of the thread from the stored items: the chain of parents (oldest first), the replies of the selected post (a tree, oldest first), and the other posts of the conversation.
+  function threadParts(detail) {
+    const focus = detail.item;
+    const all = detail.thread.length ? detail.thread.map((entry) => (String(entry.id) === String(focus.id) ? Object.assign({}, entry, focus) : entry)) : [focus];
+    const byIri = new Map(all.map((entry) => [entry.object_iri, entry]));
+    const seen = new Set([focus.object_iri]);
+    const ancestors = [];
+    let parent = focus.in_reply_to;
+    while (parent && byIri.has(parent) && !seen.has(parent)) {
+      const entry = byIri.get(parent);
+      ancestors.unshift(entry);
+      seen.add(parent);
+      parent = entry.in_reply_to;
+    }
+    const children = new Map();
+    all.forEach((entry) => {
+      if (!entry.in_reply_to) return;
+      if (!children.has(entry.in_reply_to)) children.set(entry.in_reply_to, []);
+      children.get(entry.in_reply_to).push(entry);
+    });
+    const replies = [];
+    const walk = (iri, depth) => (children.get(iri) || []).forEach((entry) => {
+      if (seen.has(entry.object_iri)) return;
+      seen.add(entry.object_iri);
+      replies.push([entry, depth]);
+      walk(entry.object_iri, depth + 1);
+    });
+    walk(focus.object_iri, 0);
+    return { ancestors, replies, others: all.filter((entry) => !seen.has(entry.object_iri)), missing: Boolean(parent && !seen.has(parent)), size: all.length };
+  }
+
+  function threadFetchHtml(id) {
+    return String(C.threadFetchId) === String(id) ? `<span class="synd-th-spin" aria-hidden="true"></span>${esc(tr("synd.client.thread_fetching"))}` : "";
+  }
+
+  function setThreadOpen(open) {
+    const panel = $("panel-client");
+    if (!panel) return;
+    // The feed view uses the same panes and keeps its own layout.
+    if (Feeds && Feeds.active) delete panel.dataset.threadOpen;
+    else panel.dataset.threadOpen = open ? "1" : "0";
   }
 
   function renderReader() {
     const el = $("client-reader");
     if (!el) return;
-    if (Feeds && Feeds.active) return;
+    syncItemUrl();
+    if (Feeds && Feeds.active) { setThreadOpen(false); return; }
+    setThreadOpen(Boolean(C.selectedId));
     const detail = C.detail;
     if (!detail || String(detail.item.id) !== String(C.selectedId)) {
-      el.innerHTML = `<div class="synd-empty">${esc(tr(C.selectedId ? "synd.client.loading" : "synd.client.select_prompt"))}</div>`;
+      el.innerHTML = C.selectedId
+        ? `<div class="synd-empty">${esc(tr("synd.client.loading"))}</div>`
+        : `<div class="synd-empty">${esc(tr("synd.client.select_prompt"))}<span class="synd-empty-keys">${esc(tr("synd.client.keys_hint"))}</span></div>`;
       return;
     }
     const item = detail.item;
-    const itemLinks = window.ClaireSyndicationLinks ? window.ClaireSyndicationLinks.extractSafeLinks(item) : [];
-    const primaryLink = itemLinks.length ? itemLinks[0].url : "";
-    const actions = `<div class="synd-reader-actions">
-      <button type="button" class="tt-btn" data-item-star="${esc(item.id)}" aria-pressed="${item.starred ? "true" : "false"}">${item.starred ? "★" : "☆"} ${esc(tr(item.starred ? "synd.client.action.unstar" : "synd.client.action.star"))}</button>
-      ${primaryLink ? `<button type="button" class="tt-btn" data-send-url-stage2="${esc(primaryLink)}"${ingestDisabledAttr()}>${ic("plus")} ${esc(tr("synd.link.ingest_btn"))}</button>` : ""}
-      ${item.linked
-        ? `<button type="button" class="tt-btn" data-item-doc="${esc(item.id)}">${ic("book")} ${esc(tr("synd.client.action.open_document"))}</button><button type="button" class="tt-btn tt-btn-pri" data-item-publish="${esc(item.id)}">${ic("megaphone")} ${esc(tr("synd.client.action.publish"))}</button>`
-        : `<button type="button" class="tt-btn tt-btn-pri" data-item-ingest="${esc(item.id)}"${ingestDisabledAttr()}>${ic("book")} ${esc(tr("synd.client.action.ingest"))}</button>`}
-    </div>`;
-    const thread = detail.thread.length > 1
-      ? `<h2 class="synd-thread-title">${esc(tr("synd.client.thread_title", { count: detail.thread.length }))}</h2>${detail.thread.map((entry) => entryHtml(entry, String(entry.id) === String(item.id))).join("")}`
-      : entryHtml(item, true);
-    // Thread fetch (FP4-6): a note while the server fetches the thread. fetchThread() shows and hides it.
-    const fetchNote = `<div class="synd-thread-fetch" id="client-thread-fetch" role="status" ${String(C.threadFetchId) === String(item.id) ? "" : "hidden"}>${esc(tr("synd.client.thread_fetching"))}</div>`;
-    el.innerHTML = `<div class="synd-reader">${actions}${fetchNote}${thread}</div>`;
-    const main = el.querySelector(".synd-entry.is-main");
-    if (main && detail.thread.length > 1) main.scrollIntoView({ block: "nearest" });
+    const parts = threadParts(detail);
+    const pane = readerScroller();
+    const focusKey = focusKeyIn(el);
+    const before = el.querySelector(".synd-th-focus");
+    const anchor = pane && before && C.placedId === String(item.id) && pane.scrollTop > 0 ? before.getBoundingClientRect().top : null;
+    const othersEl = el.querySelector("details.synd-th-others");
+    if (othersEl) C.othersOpen = othersEl.open;
+    const link = item.url || item.object_iri;
+    const original = /^https?:\/\//i.test(String(link || "")) ? `<a class="tt-btn synd-mini" href="${esc(link)}" target="_blank" rel="noopener noreferrer nofollow">${esc(tr(item.note ? "home.thread.open_permalink" : "synd.client.action.open_original"))} ${ic("external")}</a>` : "";
+    const head = `<div class="synd-th-head">
+        <button type="button" class="tt-btn synd-mini" data-thread-close="1">← ${esc(tr("home.thread.back"))}</button>
+        <h2 class="synd-th-title" id="client-thread-title" tabindex="-1">${esc(tr("home.thread.title"))}</h2>
+        <span class="synd-th-count">${esc(tr("synd.client.thread.count", { count: parts.size }))}</span>
+        <span class="synd-th-fetch" id="client-thread-fetch" role="status">${threadFetchHtml(item.id)}</span>
+        <span class="synd-spacer"></span>${original}
+      </div>`;
+    const missing = parts.missing
+      ? `<div class="synd-th-missing has-line"><span class="synd-ava sm is-empty" aria-hidden="true"></span><span>${esc(tr(String(C.threadFetchId) === String(item.id) ? "synd.client.thread.parent_loading" : "home.timeline.parent_unavailable"))}</span></div>`
+      : "";
+    const replies = parts.replies.length
+      ? parts.replies.map(([entry, depth]) => threadNodeHtml(entry, { depth })).join("")
+      : `<p class="synd-th-none">${esc(tr("home.thread.empty"))}</p>`;
+    const others = parts.others.length
+      ? `<details class="synd-th-others"${C.othersOpen ? " open" : ""}><summary>${ic("chev")} ${esc(tr("synd.client.thread.others", { count: parts.others.length }))}</summary>${parts.others.map((entry) => threadNodeHtml(entry)).join("")}</details>`
+      : "";
+    el.innerHTML = `<section class="synd-thread" aria-labelledby="client-thread-title">${head}<div class="synd-th-body-wrap">${missing}${parts.ancestors.map((entry) => threadNodeHtml(entry, { line: true })).join("")}${threadFocusHtml(item)}<div class="synd-th-sec-head"><b>${esc(tr("home.thread.replies", { count: parts.replies.length }))}</b><span>${esc(tr("home.thread.public_only"))}</span></div>${replies}${others}</div></section>`;
+    syncBars();
+    refocus(el, focusKey);
+    const focus = el.querySelector(".synd-th-focus");
+    if (!pane || !focus) return;
+    if (C.placedId !== String(item.id)) {
+      // First view of this thread: start at the top when the parents are short; if not, show the selected post with a part of the last parent above it.
+      C.placedId = String(item.id);
+      const headHeight = (el.querySelector(".synd-th-head") || { offsetHeight: 0 }).offsetHeight;
+      const top = focus.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop - headHeight;
+      const composeTop = $("panel-note-compose") && !$("panel-note-compose").hidden ? $("panel-note-compose").offsetHeight : 0;
+      const start = el.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop - composeTop;
+      pane.scrollTop = top - start < pane.clientHeight * 0.45 ? Math.max(0, start) : Math.max(0, top - 72);
+    } else if (anchor !== null) {
+      // The same thread again (a fetch found more posts, or a state changed): the selected post keeps its place on the screen.
+      pane.scrollTop += focus.getBoundingClientRect().top - anchor;
+    }
   }
 
   async function selectItem(id) {
@@ -665,9 +897,12 @@
       C.pollDraftChoices.clear();
       C.pollErrors.clear();
     }
+    if (String(C.selectedId) !== String(id)) { C.placedId = null; C.othersOpen = false; }
+    if (C.selectedId === null && narrow()) C.listScroll = $("panel-client").scrollTop;
     C.selectedId = id;
     C.detail = null;
     C.threadFetchId = null;
+    closePostMenu(false);
     renderList();
     renderReader();
     const result = await api("GET", `/api/federation/timeline/${encodeURIComponent(id)}`);
@@ -678,8 +913,11 @@
     }
     C.detail = result.data;
     renderReader();
-    // On a narrow screen the reader is below the list.
-    if (window.matchMedia("(max-width: 720px)").matches) $("client-reader-pane").scrollIntoView({ block: "start" });
+    // On a narrow screen the thread is in place of the list: the focus goes to its title.
+    if (narrow() && (!document.activeElement || !$("client-reader").contains(document.activeElement))) {
+      const title = $("client-thread-title");
+      if (title) title.focus({ preventScroll: true });
+    }
     const listed = C.items.find((item) => String(item.id) === String(id));
     if (listed && listed.unread) patchItem(id, { unread: false });
     fetchThread(id);
@@ -693,7 +931,9 @@
   function showThreadFetch(id) {
     C.threadFetchId = id;
     const note = $("client-thread-fetch");
-    if (note) note.hidden = id === null;
+    if (note && C.selectedId !== null) note.innerHTML = threadFetchHtml(C.selectedId);
+    const missing = document.querySelector("#client-reader .synd-th-missing > span:last-child");
+    if (missing) missing.textContent = tr(id !== null ? "synd.client.thread.parent_loading" : "home.timeline.parent_unavailable");
   }
 
   async function fetchThread(id) {
@@ -713,14 +953,49 @@
     }
   }
 
-  async function reloadThread(id) {
+  async function reloadThread(id, always) {
     const result = await api("GET", `/api/federation/timeline/${encodeURIComponent(id)}`);
     if (!result.ok || String(C.selectedId) !== String(id) || !C.detail) return;
     const ids = (thread) => thread.map((entry) => String(entry.id)).join(",");
-    // The frames load again when the reader is made again: only a thread with other items replaces the view.
-    if (ids(result.data.thread) === ids(C.detail.thread)) return;
+    // An open frame loads again when the reader is made again: only a thread with other items replaces the view.
+    if (!always && ids(result.data.thread) === ids(C.detail.thread)) return;
     C.detail = result.data;
     renderReader();
+  }
+
+  function narrow() {
+    return window.matchMedia("(max-width: 720px)").matches;
+  }
+
+  // The address has the open item (?item=), thus a reload or a shared link opens the same thread. The history gets no new entry.
+  function syncItemUrl() {
+    if (C.stage !== "collect") return;
+    const url = new URL(window.location.href);
+    const want = C.selectedId !== null && !(Feeds && Feeds.active) ? String(C.selectedId) : null;
+    if (url.searchParams.get("item") === want) return;
+    if (want === null) url.searchParams.delete("item"); else url.searchParams.set("item", want);
+    window.history.replaceState(window.history.state, "", url);
+  }
+
+  // "← Timeline" and Escape: the thread closes, and the focus goes back to the row of the post.
+  function closeThread() {
+    const id = C.selectedId;
+    if (id === null) return;
+    const focusInReader = document.activeElement && $("client-reader").contains(document.activeElement);
+    closePostMenu(false);
+    if (API) API.closePanel(false);
+    C.selectedId = null;
+    C.detail = null;
+    C.placedId = null;
+    C.othersOpen = false;
+    C.threadFetchId = null;
+    renderList();
+    renderReader();
+    if (narrow() && C.listScroll !== null) { $("panel-client").scrollTop = C.listScroll; C.listScroll = null; }
+    if (focusInReader || narrow()) {
+      const row = document.querySelector(`#client-list .synd-post[data-item-id="${CSS.escape(String(id))}"]`);
+      if (row) { row.focus({ preventScroll: true }); row.scrollIntoView({ block: "nearest" }); }
+    }
   }
 
   async function patchItem(id, change) {
@@ -769,19 +1044,138 @@
     return !C.actor || !C.actor.actor_id || author.iri !== C.actor.actor_id;
   }
 
-  function remotePostActionsHtml(entry, mini) {
+  // The block and the report of the author of a remote post: { attrs, icon, label } for the menu and for the selected post.
+  function remoteModControls(entry) {
     const author = entry && entry.author;
-    if (!IS_OWNER || !isRemoteAuthor(author, entry && entry.note)) return "";
+    if (!IS_OWNER || !isRemoteAuthor(author, entry && entry.note)) return [];
     const label = authorName(author);
     const block = findBlock(author.iri, author.handle);
-    const blockLabel = tr(block ? "synd.client.action.unblock_actor" : "synd.client.action.block_actor");
-    const blockBtn = block
-      ? `<button type="button" class="${mini ? "tt-icon-btn" : "tt-btn"} synd-act is-on" data-actor-unblock="${esc(block.id)}" data-block-actor="${esc(author.iri)}" data-block-label="${esc(label)}" title="${esc(blockLabel)}" aria-label="${esc(blockLabel)}" aria-pressed="true">${ic("block")}${mini ? "" : ` ${esc(blockLabel)}`}</button>`
-      : `<button type="button" class="${mini ? "tt-icon-btn" : "tt-btn"} synd-act" data-actor-block="${esc(author.iri)}" data-block-handle="${esc(author.handle || "")}" data-block-label="${esc(label)}" title="${esc(blockLabel)}" aria-label="${esc(blockLabel)}" aria-pressed="false">${ic("block")}${mini ? "" : ` ${esc(blockLabel)}`}</button>`;
-    const reportLabel = tr("synd.client.action.report");
-    const objectIri = entry.object_iri || entry.url || "";
-    const reportBtn = `<button type="button" class="${mini ? "tt-icon-btn" : "tt-btn"} synd-act" data-report-target="${esc(author.iri)}" data-report-object="${esc(objectIri)}" data-report-label="${esc(label)}" title="${esc(reportLabel)}" aria-label="${esc(reportLabel)}">${ic("flag")}${mini ? "" : ` ${esc(reportLabel)}`}</button>`;
-    return blockBtn + reportBtn;
+    const controls = [block
+      ? { attrs: `data-actor-unblock="${esc(block.id)}" data-block-actor="${esc(author.iri)}" data-block-label="${esc(label)}"`, icon: "block", label: tr("synd.client.action.unblock_actor") }
+      : { attrs: `data-actor-block="${esc(author.iri)}" data-block-handle="${esc(author.handle || "")}" data-block-label="${esc(label)}"`, icon: "block", label: tr("synd.client.action.block_actor") }];
+    controls.push({ attrs: `data-report-target="${esc(author.iri)}" data-report-object="${esc(entry.object_iri || entry.url || "")}" data-report-label="${esc(label)}"`, icon: "flag", label: tr("synd.client.action.report") });
+    return controls;
+  }
+
+  // --- Menu of a post (⋯) --------------------------------------------------
+  // One popover for all posts. It opens below its button, and the arrow keys move in it. A delete asks again in the menu.
+  let postMenu = null;
+  let postMenuTrigger = null;
+  let postMenuArmed = null;
+
+  function postMenuEl() {
+    if (postMenu) return postMenu;
+    postMenu = document.createElement("div");
+    postMenu.id = "client-post-menu";
+    postMenu.className = "synd-post-menu";
+    postMenu.setAttribute("role", "menu");
+    postMenu.setAttribute("popover", "manual");
+    postMenu.setAttribute("aria-label", tr("synd.client.action.more"));
+    $("panel-client").appendChild(postMenu);
+    postMenu.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closePostMenu(true); return; }
+      if (e.key === "Tab") { closePostMenu(false); return; }
+      if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+      e.preventDefault();
+      const items = [...postMenu.querySelectorAll("[role=menuitem]")];
+      if (!items.length) return;
+      const at = items.indexOf(document.activeElement);
+      const step = e.key === "ArrowDown" ? 1 : items.length - 1;
+      const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : at < 0 ? (e.key === "ArrowDown" ? 0 : items.length - 1) : (at + step) % items.length;
+      items[next].focus();
+    });
+    document.addEventListener("pointerdown", (e) => {
+      if (!postMenu.matches(":popover-open")) return;
+      if (postMenu.contains(e.target) || (postMenuTrigger && postMenuTrigger.contains(e.target))) return;
+      closePostMenu(false);
+    });
+    window.addEventListener("resize", () => closePostMenu(false));
+    return postMenu;
+  }
+
+  function menuItemHtml(attrs, icon, label, danger) {
+    return `<button type="button" role="menuitem" class="synd-menu-item${danger ? " is-danger" : ""}" ${attrs}>${ic(icon)}<span>${esc(label)}</span></button>`;
+  }
+
+  function postMenuHtml(item, place) {
+    const parts = [];
+    const link = item.url || item.object_iri;
+    if (/^https?:\/\//i.test(String(link || ""))) {
+      parts.push(`<a role="menuitem" class="synd-menu-item" href="${esc(link)}" target="_blank" rel="noopener noreferrer nofollow">${ic("external")}<span>${esc(tr(item.note ? "home.thread.open_permalink" : "synd.client.action.open_original"))}</span></a>`);
+      parts.push(menuItemHtml(`data-post-copy="${esc(link)}"`, "copy", tr("home.timeline.copy_link")));
+    }
+    parts.push(menuItemHtml(`data-item-read="${esc(item.id)}"`, "dot", tr(item.unread ? "synd.client.action.mark_read" : "synd.client.action.mark_unread")));
+    if (place === "thread") parts.push(item.linked
+      ? menuItemHtml(`data-item-doc="${esc(item.id)}"`, "book", tr("synd.client.action.open_document"))
+      : menuItemHtml(`data-item-ingest="${esc(item.id)}"${ingestDisabledAttr()}`, "book", tr("synd.client.action.ingest")));
+    const own = item.note && Compose && Compose.available;
+    const mod = own ? [] : remoteModControls(item);
+    if (own || mod.length) parts.push('<hr class="synd-menu-sep">');
+    if (own) {
+      parts.push(menuItemHtml(`data-note-edit="${esc(item.id)}"`, "edit", tr("synd.compose.action.edit")));
+      parts.push(postMenuArmed === String(item.id)
+        ? `<div class="synd-menu-confirm" role="group"><span>${esc(tr("synd.compose.delete_confirm"))}</span><button type="button" role="menuitem" class="synd-menu-item is-danger" data-note-delete-confirm="${esc(item.id)}">${esc(tr("common.action.confirm"))}</button><button type="button" role="menuitem" class="synd-menu-item" data-post-menu-close="1">${esc(tr("common.action.cancel"))}</button></div>`
+        : menuItemHtml(`data-post-delete-arm="${esc(item.id)}"`, "trash", tr("synd.compose.action.delete"), true));
+    }
+    mod.forEach((c) => parts.push(`<button type="button" role="menuitem" class="synd-menu-item${c.icon === "flag" ? " is-danger" : ""}" ${c.attrs}>${ic(c.icon)}<span>${esc(c.label)}</span></button>`));
+    return parts.join("");
+  }
+
+  function placePostMenu() {
+    if (!postMenu || !postMenuTrigger) return;
+    const box = postMenuTrigger.getBoundingClientRect();
+    const menu = postMenu.getBoundingClientRect();
+    const below = box.bottom + 4 + menu.height <= window.innerHeight - 4;
+    postMenu.style.left = `${Math.max(4, Math.min(box.right - menu.width, window.innerWidth - menu.width - 4))}px`;
+    postMenu.style.top = `${below ? box.bottom + 4 : Math.max(4, box.top - 4 - menu.height)}px`;
+    postMenu.dataset.side = below ? "bottom" : "top";
+  }
+
+  function openPostMenu(trigger) {
+    const id = trigger.getAttribute("data-post-menu");
+    const item = findItem(id);
+    if (!item) return;
+    const menu = postMenuEl();
+    if (menu.matches(":popover-open") && postMenuTrigger === trigger) { closePostMenu(true); return; }
+    closePostMenu(false);
+    postMenuArmed = null;
+    postMenuTrigger = trigger;
+    menu.dataset.itemId = String(item.id);
+    menu.dataset.place = trigger.getAttribute("data-post-menu-place") || "row";
+    menu.innerHTML = postMenuHtml(item, menu.dataset.place);
+    menu.showPopover();
+    placePostMenu();
+    trigger.setAttribute("aria-expanded", "true");
+    const first = menu.querySelector("[role=menuitem]");
+    if (first) first.focus({ preventScroll: true });
+  }
+
+  function rerenderPostMenu(focusSelector) {
+    if (!postMenu || !postMenu.matches(":popover-open")) return;
+    const item = findItem(postMenu.dataset.itemId);
+    if (!item) { closePostMenu(false); return; }
+    postMenu.innerHTML = postMenuHtml(item, postMenu.dataset.place);
+    placePostMenu();
+    const target = postMenu.querySelector(focusSelector) || postMenu.querySelector("[role=menuitem]");
+    if (target) target.focus({ preventScroll: true });
+  }
+
+  function closePostMenu(restoreFocus) {
+    postMenuArmed = null;
+    if (!postMenu || !postMenu.matches(":popover-open")) { postMenuTrigger = null; return; }
+    postMenu.hidePopover();
+    const trigger = postMenuTrigger;
+    postMenuTrigger = null;
+    if (trigger) {
+      trigger.setAttribute("aria-expanded", "false");
+      if (restoreFocus && trigger.isConnected) trigger.focus({ preventScroll: true });
+    }
+  }
+
+  function copyLink(link) {
+    const done = () => bridge.ticker(tr("home.timeline.link_copied"));
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(link).then(done, () => bridge.ticker(link));
+    else bridge.ticker(link);
   }
 
   function profileHtml(profile) {
@@ -1115,7 +1509,29 @@
 
   $("panel-client").addEventListener("click", (e) => {
     const pick = (name) => { const el = e.target.closest(`[${name}]`); return el ? el.getAttribute(name) : null; };
+    // A command of the menu of a post closes the menu; the handlers below do the command.
+    const menuItem = e.target.closest("#client-post-menu [role=menuitem]");
+    if (menuItem) {
+      if (menuItem.disabled) return;
+      const arm = menuItem.getAttribute("data-post-delete-arm");
+      if (arm) { postMenuArmed = String(arm); rerenderPostMenu("[data-note-delete-confirm]"); return; }
+      closePostMenu(true);
+      if (menuItem.hasAttribute("data-post-menu-close")) return;
+      const copy = menuItem.getAttribute("data-post-copy");
+      if (copy) { copyLink(copy); return; }
+      if (menuItem.tagName === "A") return;
+    }
+    if (API && API.handleClick(e)) return;
     if (Compose && Compose.handleClick(e)) return;
+    const menuTrigger = e.target.closest("[data-post-menu]");
+    if (menuTrigger) { openPostMenu(menuTrigger); return; }
+    if (pick("data-thread-close")) { closeThread(); return; }
+    const frame = pick("data-thread-frame");
+    if (frame) {
+      if (C.openFrames.has(String(frame))) C.openFrames.delete(String(frame)); else C.openFrames.add(String(frame));
+      renderReader();
+      return;
+    }
     const stream = pick("data-client-stream") || pick("data-actor-home");
     if (stream) { if (Feeds) Feeds.deactivate(); C.stream = stream; C.lookupTarget = null; C.lookupError = ""; C.selectedId = null; C.detail = null; C.pollDraftChoices.clear(); loadTimeline(true); return; }
     if (pick("data-profile-follow")) { followProfile(); return; }
@@ -1138,8 +1554,6 @@
       openReportDialog(reportEl.getAttribute("data-report-target"), reportEl.getAttribute("data-report-object") || "", reportEl.getAttribute("data-report-label") || "");
       return;
     }
-    const star = pick("data-item-star");
-    if (star) { const item = findItem(star); if (item) patchItem(star, { starred: !item.starred }); return; }
     const read = pick("data-item-read");
     if (read) { const item = findItem(read); if (item) patchItem(read, { unread: !item.unread }); return; }
     const ingest = pick("data-item-ingest");
@@ -1169,7 +1583,10 @@
     const unfollowId = pick("data-unfollow");
     if (unfollowId) { unfollow(unfollowId); return; }
     if (e.target.closest("#client-load-more")) { loadTimeline(false); return; }
-    if (e.target.closest("a, button, input")) return;
+    if (e.target.closest("a, button, input, label, summary, iframe, video, audio")) return;
+    // A click on a post of the thread puts it in the middle, unless the click selected text.
+    const entry = pick("data-thread-entry");
+    if (entry) { if (!String(window.getSelection ? window.getSelection() : "")) selectItem(entry); return; }
     const row = pick("data-item-id");
     if (row) selectItem(row);
   });
@@ -1202,6 +1619,14 @@
     selectItem(row.getAttribute("data-item-id"));
   });
 
+  $("client-reader").addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const node = e.target.closest("[data-thread-entry]");
+    if (!node || e.target !== node) return;
+    e.preventDefault();
+    selectItem(node.getAttribute("data-thread-entry"));
+  });
+
   $("client-follow-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const target = $("client-follow-target").value.trim();
@@ -1211,17 +1636,35 @@
   $("form-item-ingest").addEventListener("submit", (e) => { e.preventDefault(); submitIngest(); });
   $("btn-client-refresh").addEventListener("click", () => { loadTimeline(true); loadFollowing(); });
 
-  // Keys of the client view: j and k move in the list, s is the star.
+  // Keys of the client view: j and k move in the list and open the thread, Escape closes the thread, s is the bookmark, u changes the unread state. A key has no animation.
   document.addEventListener("keydown", (e) => {
-    if (C.stage !== "collect" || (Feeds && Feeds.active) || e.ctrlKey || e.metaKey || e.altKey) return;
-    if (e.target.matches("input, textarea, select") || document.querySelector("dialog[open]")) return;
-    if (!C.items.length) return;
-    const index = C.items.findIndex((item) => String(item.id) === String(C.selectedId));
+    if (C.stage !== "collect" || (Feeds && Feeds.active) || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+    if (e.target.matches("input, textarea, select") || e.target.isContentEditable || document.querySelector("dialog[open]")) return;
+    if (postMenu && postMenu.matches(":popover-open")) return;
+    if (e.key === "Escape") {
+      if (C.selectedId === null || ($("panel-note-compose") && !$("panel-note-compose").hidden) || (API && API.hasOpenPanel())) return;
+      e.preventDefault();
+      closeThread();
+      return;
+    }
+    const current = C.selectedId !== null ? findItem(C.selectedId) : null;
     if (e.key === "j" || e.key === "k") {
+      if (!C.items.length) return;
+      e.preventDefault();
+      const index = C.items.findIndex((item) => String(item.id) === String(C.selectedId));
       const next = C.items[e.key === "j" ? Math.min(C.items.length - 1, index + 1) : Math.max(0, index - 1)];
-      if (next) selectItem(next.id);
-    } else if (e.key === "s" && index >= 0) {
-      patchItem(C.items[index].id, { starred: !C.items[index].starred });
+      if (!next) return;
+      if (String(next.id) !== String(C.selectedId)) selectItem(next.id);
+      if (!narrow()) {
+        const row = document.querySelector(`#client-list .synd-post[data-item-id="${CSS.escape(String(next.id))}"]`);
+        if (row) { row.focus({ preventScroll: true }); row.scrollIntoView({ block: "nearest" }); }
+      }
+    } else if (e.key === "s" && current) {
+      e.preventDefault();
+      patchItem(current.id, { starred: !current.starred });
+    } else if (e.key === "u" && current) {
+      e.preventDefault();
+      patchItem(current.id, { unread: !current.unread });
     }
   });
 
@@ -1298,14 +1741,47 @@
       ticker: bridge.ticker,
       // The quoted post of a post, when the account has it as an item.
       selectItem: (id) => selectItem(id),
-      // A new note or an edit: the list and the open thread read again.
-      refresh: () => { loadTimeline(true); if (C.selectedId) selectItem(C.selectedId); },
+      // A new note or an edit: the list and the open thread read again. The thread keeps its place.
+      refresh: () => { loadTimeline(true); if (C.selectedId !== null) reloadThread(C.selectedId, true); },
       // A deleted own note: its item is gone.
       removed: (id) => {
-        const wasOpen = String(C.selectedId) === String(id);
-        if (wasOpen) { C.selectedId = null; C.detail = null; }
+        if (String(C.selectedId) === String(id)) closeThread();
         loadTimeline(true);
-        if (!wasOpen && C.selectedId) selectItem(C.selectedId);
+        if (C.selectedId !== null) reloadThread(C.selectedId, true);
+      }
+    });
+  }
+  if (API) {
+    // A reply or a quote from the interaction bar opens the compose panel of this page (mentions, media, poll, content warning).
+    API.configure({
+      compose: (target) => {
+        const item = Compose && Compose.available ? findItem(target.item_id) : null;
+        return item ? Compose.open({ mode: target.mode, item, opener: document.activeElement }) : false;
+      }
+    });
+    // The bar changed a state on the server: the items get it, thus the next render shows the same state and counters.
+    document.addEventListener("claire:post-interaction", (e) => {
+      const detail = e.detail || {};
+      if (!detail.object) return;
+      if (detail.action === "reply" || detail.action === "quote") {
+        pollTimeline();
+        if (C.selectedId !== null) reloadThread(C.selectedId, true);
+        return;
+      }
+      const state = detail.state || {};
+      const copies = C.items.concat(C.detail ? [C.detail.item].concat(C.detail.thread) : []).filter((x) => x.object_iri === detail.object);
+      if (!copies.length) return;
+      const wasStarred = Boolean(copies[0].starred);
+      copies.forEach((x) => {
+        if (x.note && detail.action === "favourite" && Boolean(x.favourited) !== Boolean(state.favourited)) x.note = Object.assign({}, x.note, { likes: Math.max(0, (x.note.likes || 0) + (state.favourited ? 1 : -1)) });
+        if (x.note && detail.action === "boost" && Boolean(x.boosted) !== Boolean(state.boosted)) x.note = Object.assign({}, x.note, { announces: Math.max(0, (x.note.announces || 0) + (state.boosted ? 1 : -1)) });
+        x.favourited = Boolean(state.favourited);
+        x.boosted = Boolean(state.boosted);
+        x.starred = Boolean(state.starred);
+      });
+      if (detail.action === "bookmark" && C.counts && wasStarred !== Boolean(state.starred)) {
+        C.counts = Object.assign({}, C.counts, { starred: Math.max(0, (C.counts.starred || 0) + (state.starred ? 1 : -1)) });
+        renderStreams();
       }
     });
   }
@@ -1335,5 +1811,8 @@
     // The counts of the stage bar. The lists load when their stage opens.
     pollTimeline();
     loadPublished().then(renderStageBar);
+    // An item in the address (?item=) opens its thread.
+    const itemParam = pageParams.get("item");
+    if (!lookupParam && C.stage === "collect" && itemParam && /^\d+$/.test(itemParam)) selectItem(itemParam);
   }
 })();

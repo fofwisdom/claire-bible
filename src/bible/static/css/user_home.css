@@ -1309,3 +1309,45 @@ dialog.uh-dialog {
   padding-top: 0.5rem;
   border-top: 1px solid var(--border);
 }
+
+/* Edit and delete of an own note in the thread view (the author only). */
+.uh-th-own {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  margin-inline-start: auto;
+}
+
+.uh-th-own .uh-th-mod {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.uh-th-own-msg {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.uh-th-mod.danger,
+.uh-btn.danger {
+  color: var(--danger);
+}
+
+.uh-btn.danger {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+}
+
+.uh-th-edit {
+  margin-top: 0.5rem;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card-bg);
+}
+
+.uh-th-edit h3 {
+  margin: 0;
+  font-size: 0.875rem;
+}

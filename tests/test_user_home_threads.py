@@ -685,6 +685,11 @@ def test_user_home_thread_dfs_ancestors_moderation_refresh_actions_and_frame(tmp
             assert mod_data["moderation"] == {"url": "/api/federation/opinions/hide"}
             assert mod_data["counts"]["replies"] == 7
             assert mod_data["actions"]["post"] is (not is_owner)
+            # Only the author gets the plain text of the own note, for the edit in the thread view.
+            if is_owner:
+                assert mod_data["actions"]["note"] == {"id": str(focus_note.public_id), "content": focus_note.content_text, "summary": focus_note.summary, "language": focus_note.language}
+            else:
+                assert "note" not in mod_data["actions"]
             mod_iris = [(r["iri"], r["depth"], r["hidden"]) for r in mod_data["replies"]]
             assert (r_hidden["object_iri"], 0, True) in mod_iris
             rh_idx = mod_iris.index((r_hidden["object_iri"], 0, True))

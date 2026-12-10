@@ -95,6 +95,8 @@ def test_browser_loads_the_image_of_a_remote_post_through_the_proxy(live, browse
     page.on("request", lambda request: requests.append(request.url))
     page.goto(f"{live.base}/syndication?stage=collect")
     page.locator(".synd-post .synd-post-text").first.click()
+    # The thread view shows the body as text; the formatted body opens in the sandbox frame on request.
+    page.locator(".synd-th-focus [data-thread-frame]").click()
     frame_el = page.locator("iframe.synd-frame")
     frame_el.wait_for()
     assert (frame_el.get_attribute("src") or "").startswith(f"{live.usercontent_origin}/render/remote/")

@@ -156,8 +156,9 @@ test.describe('mention field and mention row', () => {
     await panel.locator('[data-close-compose]').first().click();
     await expect(panel).toBeHidden();
 
-    // Edit: the mentions of the first paragraph are chips again, and the text field has the text only.
-    await posts.nth(0).locator('[data-note-edit]').click();
+    // Edit from the menu of the row: the mentions of the first paragraph are chips again, and the text field has the text only.
+    await posts.nth(0).locator('[data-post-menu]').click();
+    await page.locator('#client-post-menu [data-note-edit]').click();
     await expect(field.locator('.mention-chip-label')).toHaveText(['@carol@remote.example']);
     await expect(page.locator('#note-compose-text')).toHaveValue('My note');
     await page.locator('#note-compose-text').fill('My note, changed');
@@ -166,7 +167,8 @@ test.describe('mention field and mention row', () => {
 
     // Edit of a note in the usual reply form of Mastodon: the leading handle is a chip, the rest of the line is the text, and a save writes the form of the project.
     await expect(panel).toBeHidden();
-    await posts.nth(3).locator('[data-note-edit]').click();
+    await posts.nth(3).locator('[data-post-menu]').click();
+    await page.locator('#client-post-menu [data-note-edit]').click();
     await expect(field.locator('.mention-chip-label')).toHaveText(['@carol@remote.example']);
     await expect(page.locator('#note-compose-text')).toHaveValue('thanks a lot');
     await page.locator('#btn-note-compose').click();
@@ -174,7 +176,7 @@ test.describe('mention field and mention row', () => {
 
     // A reply starts with the author chip. When the user removes it, the content has no handle: the server adds no mention (owner decision 2026-12-02).
     await expect(panel).toBeHidden();
-    await posts.nth(1).locator('[data-note-reply]').click();
+    await posts.nth(1).locator('[data-api-action="reply"]').click();
     await expect(field.locator('.mention-chip-label')).toHaveText(['@carol@remote.example']);
     await field.getByRole('button', { name: '@carol@remote.example 빼기' }).click();
     await expect(field.locator('.mention-chip')).toHaveCount(0);

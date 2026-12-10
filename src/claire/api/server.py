@@ -84,6 +84,7 @@ from ..store import client_db
 from ..store import kb_collab
 from ..store import themes as themes_store
 from ..store import federation as federation_store
+from ..store import federation_notes as notes_store
 from ..federation import known_servers
 from ..federation import portable
 from ..federation.knowledge import remote_kbs
@@ -5177,7 +5178,7 @@ def create_app(
                         *(a["iri"] for a in thread["ancestors"] if a.get("state") == "available"),
                     ]
                     states = opinion_actions.item_states(client_conn, viewer.account_id, iris)
-                    thread["actions"] = {
+                    actions: dict[str, Any] = {
                         "item_url": opinion_actions.OPINION_ITEM_PATH,
                         "notes_url": "/api/federation/notes",
                         "post": viewer.account_id != account.id,
@@ -5185,6 +5186,12 @@ def create_app(
                         "liked": bool(states.get(object_iri, {}).get("favourited")),
                         "states": {iri: value for iri, value in states.items() if iri != object_iri},
                     }
+                    # The author edits an own note in the thread view: the plain text of the note is for the author only.
+                    if viewer.account_id == account.id and thread["post"].get("kind") == "Note":
+                        own = notes_store.get_note(client_conn, post_id)
+                        if own is not None and own.deleted_at is None:
+                            actions["note"] = {"id": str(own.public_id), "content": own.content_text, "summary": own.summary, "language": own.language}
+                    thread["actions"] = actions
                 return thread
             finally:
                 if client_conn is not None:

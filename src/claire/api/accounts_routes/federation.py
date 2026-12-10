@@ -21,8 +21,8 @@ The account of each task is the account of the caller, and the theme must be of 
 
 Federation client routes, for the owner of the account, in both server modes (FEDERATION_REMOTE_READING_DESIGN.md Sections 5.3 and 8, unit FP4-5).
 
-- ``GET /api/federation/timeline``: one cursor page of the timeline of the caller, with the counts of the stage bar. The list has plain text only, no remote HTML.
-- ``GET /api/federation/timeline/{item_id}``: one item with its thread and the render URL of each body.
+- ``GET /api/federation/timeline``: one cursor page of the timeline of the caller, with the counts of the stage bar. The list has plain text only, no remote HTML. A reply has ``reply_to``: the author and the first plain text of its parent when the caller has an item of the parent.
+- ``GET /api/federation/timeline/{item_id}``: one item with its thread, the render URL of each body, and the body paragraphs (``segments``) of each entry for the thread view.
 - ``PATCH /api/federation/timeline/{item_id}``: ``unread`` and ``starred``.
 - ``POST /api/federation/timeline/{item_id}/context``: ask for a fetch of the thread of an item from the remote server (Section 6.5 rule 4, unit FP4-6).
 - ``GET /api/federation/objects``: one cursor page of the published documents of the caller (stage 3 of the stage bar).
@@ -48,6 +48,8 @@ from ...core import ids
 from ...accounts import federation_readiness
 from ...extract.rendition_templates import PRIMARY_RENDITION_TEMPLATE
 from ...federation import moderation as federation_moderation
+from ...federation.lead_mentions import split_lead_mentions
+from ...federation.opinions import text_segments
 from ...store import accounts as accounts_store
 from ...store import auth_db
 from ...store import db as dbm
@@ -610,7 +612,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             })
         return out
 
-    def _item_view(item: Any, *, detail: bool = False, extras: dict[int, dict[str, Any]] | None = None, own_votes_map: dict[str, list[int]] | None = None) -> dict[str, Any]:
+    def _item_view(item: Any, *, detail: bool = False, extras: dict[int, dict[str, Any]] | None = None, own_votes_map: dict[str, list[int]] | None = None, parents: dict[str, Any] | None = None) -> dict[str, Any]:
         # Section 8 rule 4: an item with a content warning shows the summary first. Its text is not in the list. The summary of an ``Article`` is its abstract, not a warning (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV4).
         warned = item.sensitive or (bool(item.summary) and item.object_type != "Article")
         view = {
@@ -644,9 +646,24 @@ def routes(ctx: AccountsContext) -> list[Route]:
         if detail:
             view["render_url"] = _render_url(item.account_id, item.id)
             view["links"] = usercontent.extract_external_links(item.content_html or "")
+            # The paragraphs of the body for the thread view, after the lead mentions: plain text segments and ``http``/``https`` links only (the shape of the User Home thread, ``opinions.text_segments``). A warned item has them too: the reader shows them after a click.
+            view["segments"] = text_segments(split_lead_mentions(item.content_html or "")[1])
+        if parents is not None and item.in_reply_to_iri:
+            view["reply_to"] = _reply_to_view(item.in_reply_to_iri, parents.get(item.in_reply_to_iri))
         # Outbound interactions (unit FP4-9): ``favourited``, ``boosted``, and ``note`` (the own note of the item, or ``None``).
         view.update((extras or {}).get(item.id, {}))
         return view
+
+    def _reply_to_view(iri: str, parent: Any) -> dict[str, Any]:
+        """The parent of a reply for the reply line of a row: ``iri``, ``author`` (``None`` when the account has no item of the parent), ``text`` (the first 200 characters of the plain text; empty for a warned parent), and ``summary`` (the content warning of a warned parent)."""
+        if parent is None:
+            return {"iri": iri, "author": None, "text": "", "summary": None}
+        warned = parent.sensitive or (bool(parent.summary) and parent.object_type != "Article")
+        text = "" if warned else usercontent.remote_item_list_fields(parent.content_html, 200)["text"]
+        return {"iri": iri, "author": parent.author, "text": text, "summary": (parent.summary or "") if warned else None}
+
+    def _parents(client: Any, account_id: int, items: list[Any]) -> dict[str, Any]:
+        return federation_client_store.items_by_object_iris(client, account_id, [item.in_reply_to_iri for item in items if item.in_reply_to_iri])
 
     def _extras(client: Any, account_id: int, items: list[Any]) -> dict[int, dict[str, Any]]:
         return federation_notes.item_extras(client, account_id, [item.id for item in items], origin=ctx.config.public_origin)
@@ -699,10 +716,11 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 counts = federation_client_store.count_timeline(client, account_id)
                 extras = _extras(client, account_id, rows)
                 votes_map = _own_votes(client, account_id, rows)
+                parents = _parents(client, account_id, rows)
             finally:
                 client.close()
             # The cursor is the ID of the last item (RD18): a later request with ``max_id`` gives the older items.
-            return {"items": [_item_view(item, extras=extras, own_votes_map=votes_map) for item in rows], "next_max_id": str(rows[-1].id) if len(rows) == limit and author is None else None, "counts": {**counts, "published": published}}
+            return {"items": [_item_view(item, extras=extras, own_votes_map=votes_map, parents=parents) for item in rows], "next_max_id": str(rows[-1].id) if len(rows) == limit and author is None else None, "counts": {**counts, "published": published}}
 
         data = await asyncio.to_thread(_fetch)
         return not_found() if data is None else JSONResponse(data, headers=_NO_STORE)
@@ -725,9 +743,10 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 all_items = [item, *thread]
                 extras = _extras(client, account_id, all_items)
                 votes_map = _own_votes(client, account_id, all_items)
+                parents = _parents(client, account_id, [item])
             finally:
                 client.close()
-            return {"item": _item_view(item, detail=True, extras=extras, own_votes_map=votes_map), "thread": [_item_view(entry, detail=True, extras=extras, own_votes_map=votes_map) for entry in thread]}
+            return {"item": _item_view(item, detail=True, extras=extras, own_votes_map=votes_map, parents=parents), "thread": [_item_view(entry, detail=True, extras=extras, own_votes_map=votes_map) for entry in thread]}
 
         data = await asyncio.to_thread(_fetch)
         if data is None:

@@ -310,7 +310,8 @@
     return typeof url === "string" && /^https?:\/\//i.test(url.trim());
   }
 
-  function extractSafeLinks(item) {
+  // options.withOwnUrl false: only the links of the body. A post of the stream has its own address in its menu; a feed item needs it here.
+  function extractSafeLinks(item, options) {
     const out = [];
     const seen = new Set();
     const push = (url, label) => {
@@ -323,7 +324,7 @@
     if (item && Array.isArray(item.links)) {
       item.links.forEach((lk) => { if (lk && lk.url) push(lk.url, lk.label || lk.url); });
     }
-    if (item && item.url) push(item.url, item.title || item.name || item.url);
+    if (item && item.url && !(options && options.withOwnUrl === false)) push(item.url, item.title || item.name || item.url);
     return out;
   }
 
@@ -405,8 +406,8 @@
     });
   }
 
-  function renderLinkChipsHtml(item) {
-    const links = extractSafeLinks(item);
+  function renderLinkChipsHtml(item, options) {
+    const links = extractSafeLinks(item, options);
     if (!links.length) return "";
     const avail = isApiProviderAvailable();
     const disAttr = avail ? "" : ` disabled aria-disabled="true" data-api-disabled="1" title="${esc(tr("nav.ingest_disabled_no_api"))}"`;

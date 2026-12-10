@@ -430,4 +430,85 @@ test.describe('User Home timeline replies and thread panel', () => {
     ]);
     expect(errors).toEqual([]);
   });
+
+  test('j and k move in the timeline and open the thread, a poll shows parents that the fetch found, and the author edits and deletes an own note', async ({ page }) => {
+    const errors = watchErrors(page);
+    await page.setViewportSize({ width: 1400, height: 900 });
+    const noteCalls = [];
+    const calls501 = { n: 0 };
+    const OWN_NOTE = { id: '503', content: '@carol@mastodon.social\n\n(2/2) 이어서 쓰는 노트입니다.', summary: null, language: 'ko' };
+    await setupBaseRoutes(page, (route, postId) => {
+      if (postId === '501') {
+        calls501.n += 1;
+        // The first answer has no parent yet: the fetch of the thread runs. The next answer has the parent.
+        if (calls501.n === 1) return route.fulfill(json(buildThreadPayload('501', { ancestors: [], refresh: { id: 'fetch-anc', status: 'running', retry: 0.2, result_count: 0 } })));
+        return route.fulfill(json(buildThreadPayload('501')));
+      }
+      if (postId === '503') return route.fulfill(json(buildThreadPayload('503', { actions: { item_url: '/api/federation/opinions/item', notes_url: '/api/federation/notes', post: false, author_handle: null, liked: false, states: {}, note: OWN_NOTE } })));
+      const payload = buildThreadPayload(postId);
+      return payload ? route.fulfill(json(payload)) : route.fulfill(json({ error: 'not_found' }, 404));
+    });
+    await page.route('**/api/federation/notes/*', route => {
+      noteCalls.push({ method: route.request().method(), path: new URL(route.request().url()).pathname, body: route.request().postDataJSON() });
+      return route.fulfill(json(route.request().method() === 'DELETE' ? { deleted: true, id: '503' } : { note: { id: '503' } }));
+    });
+    await authenticateOwner(page, 'homethrd06');
+
+    const posts = page.locator('#home-ap-timeline .uh-post');
+    await expect(posts).toHaveCount(4);
+    // j opens the first post in the thread view; the row keeps the focus and the address changes without a new history entry.
+    const historyLength = await page.evaluate(() => window.history.length);
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+    await page.keyboard.press('j');
+    await expect(posts.nth(0)).toHaveAttribute('aria-current', 'true');
+    await expect(posts.nth(0)).toBeFocused();
+    await expect.poll(() => new URL(page.url()).searchParams.get('post')).toBe('501');
+    expect(await page.evaluate(() => window.history.length)).toBe(historyLength);
+    // The poll of the running fetch shows the parent that the fetch found.
+    await expect(page.locator('#home-ap-thread .uh-th-ancestors .uh-th-node.has-line')).toHaveCount(1);
+    await expect(page.locator('#home-ap-thread .uh-th-ancestors')).toContainText('벡터 DB 없이');
+    await page.keyboard.press('j');
+    await expect(posts.nth(1)).toHaveAttribute('aria-current', 'true');
+    await page.keyboard.press('k');
+    await expect(posts.nth(0)).toHaveAttribute('aria-current', 'true');
+    await page.keyboard.press('j');
+    await page.keyboard.press('j');
+    await expect(posts.nth(2)).toHaveAttribute('aria-current', 'true');
+
+    // The author edits the own note in the thread: the mention is a chip, the text is plain, and the change goes to the note route.
+    const focus = page.locator('#home-ap-thread .uh-th-focus');
+    await focus.locator('[data-uh-note-edit]').click();
+    const form = page.locator('#uh-th-edit-form');
+    await expect(form).toBeVisible();
+    await expect(form.locator('#uh-th-edit-mentions .mention-chip-label')).toHaveText(['@carol@mastodon.social']);
+    await expect(form.locator('#uh-th-edit-text')).toHaveValue('(2/2) 이어서 쓰는 노트입니다.');
+    await expect(form.locator('#uh-th-edit-text')).toBeFocused();
+    await form.locator('#uh-th-edit-text').fill('Changed text');
+    await form.locator('#uh-th-edit-submit').click();
+    await expect.poll(() => noteCalls.length).toBe(1);
+    expect(noteCalls[0]).toEqual({ method: 'PATCH', path: '/api/federation/notes/503', body: { content: '@carol@mastodon.social\n\nChanged text', summary: null } });
+    await expect(form).toHaveCount(0);
+
+    // Escape closes an open edit before it closes the thread.
+    await focus.locator('[data-uh-note-edit]').click();
+    await expect(page.locator('#uh-th-edit-form')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#uh-th-edit-form')).toHaveCount(0);
+    await expect(page.locator('.home-b-scope')).toHaveAttribute('data-thread-open', '1');
+
+    // The delete asks again in place; then the note goes, and the thread closes.
+    await focus.locator('[data-uh-note-delete]').click();
+    await expect(focus).toContainText('이 노트를 삭제할까요?');
+    await expect(focus.locator('[data-uh-note-delete-confirm]')).toBeFocused();
+    await focus.locator('[data-uh-note-delete-confirm]').click();
+    await expect.poll(() => noteCalls.map(c => c.method + ' ' + c.path)).toEqual(['PATCH /api/federation/notes/503', 'DELETE /api/federation/notes/503']);
+    await expect(page.locator('.home-b-scope')).toHaveAttribute('data-thread-open', '0');
+    await expect.poll(() => new URL(page.url()).searchParams.get('post')).toBe(null);
+
+    // An article has no edit and no delete in the thread.
+    await posts.nth(1).locator('.uh-article-title').click();
+    await expect(page.locator('#home-ap-thread .uh-th-focus')).toBeVisible();
+    await expect(page.locator('#home-ap-thread [data-uh-note-edit], #home-ap-thread [data-uh-note-delete]')).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
 });

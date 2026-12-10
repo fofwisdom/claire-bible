@@ -181,23 +181,25 @@ test('/syndication: remote posts in timeline and reader support Block/Unblock an
 
   const listPost = page.locator('#client-list .synd-post').first();
   await expect(listPost).toBeVisible();
-  await listPost.click();
+  await listPost.locator('.synd-post-meta').click();
 
-  const readerEntry = page.locator('#client-reader .synd-entry.is-main');
+  const readerEntry = page.locator('#client-reader .synd-th-focus');
   await expect(readerEntry).toBeVisible();
 
-  // Block from reader
+  // Block from the selected post of the thread
   await readerEntry.locator('[data-actor-block]').click();
   await expect.poll(() => calls.block).toEqual([{ target: CAROL.iri }]);
   await expect(readerEntry.locator('[data-actor-unblock="21"]')).toBeVisible();
-  await expect(listPost.locator('[data-actor-unblock="21"]')).toBeVisible();
 
-  // Unblock from timeline list
-  await listPost.locator('[data-actor-unblock="21"]').click();
+  // Unblock from the menu of the row
+  await listPost.locator('[data-post-menu]').click();
+  await expect(page.locator('#client-post-menu [data-actor-unblock="21"]')).toHaveText('차단 해제');
+  await page.locator('#client-post-menu [data-actor-unblock="21"]').click();
   await expect.poll(() => calls.unblock).toEqual(['21']);
+  await expect(page.locator('#client-post-menu')).toBeHidden();
   await expect(readerEntry.locator('[data-actor-block]')).toBeVisible();
 
-  // Report error then success from reader
+  // Report error then success from the selected post
   await readerEntry.locator('[data-report-target]').click();
   const dlg = page.locator('#modal-federation-report');
   await expect(dlg).toHaveAttribute('open', '');

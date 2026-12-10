@@ -82,8 +82,12 @@ test.describe('federation client view (FP4-5)', () => {
     await expect(posts.nth(0)).toContainText('Rust 님이 부스트');
     await expect(page.locator('.synd-follow-row')).toContainText('Carol');
 
-    // The body is a frame without the permission for scripts. The script of the body does not run.
-    await posts.nth(2).click();
+    // The thread view shows the body as text paragraphs. The formatted body is a frame without the permission for scripts, and it opens on request. The script of the body does not run.
+    await posts.nth(2).locator('.synd-post-text').click();
+    await expect(page.locator('#client-reader .synd-th-focus .synd-th-body')).toContainText('<img src=x onerror=');
+    await expect(page.locator('#client-reader .synd-th-focus .synd-th-body img')).toHaveCount(0);
+    await expect(page.locator('#client-reader iframe')).toHaveCount(0);
+    await page.locator('#client-reader .synd-th-focus [data-thread-frame]').click();
     const frameEl = page.locator('iframe.synd-frame');
     await expect(frameEl).toHaveAttribute('sandbox', 'allow-popups allow-popups-to-escape-sandbox');
     await expect(page.frameLocator('iframe.synd-frame').locator('#body')).toHaveText('Body of the post');
@@ -92,26 +96,25 @@ test.describe('federation client view (FP4-5)', () => {
     await expect.poll(() => patches.some(p => p.id === '7' && p.change.unread === false)).toBe(true);
     await expect(page.locator('#stage-collect-counts')).toHaveText('안 읽음 2 · 멘션 0');
 
-    // A post with a content warning shows the summary first. The frame loads after a click.
-    await posts.nth(1).click();
+    // A post with a content warning shows the summary first. The body and the frame button show after a click.
+    await posts.nth(1).locator('.synd-post-text').click();
     await expect(page.locator('#client-reader [data-open-warning]')).toBeVisible();
-    await expect(page.locator('#client-reader iframe')).toHaveCount(0);
+    await expect(page.locator('#client-reader [data-thread-frame]')).toHaveCount(0);
     await page.locator('#client-reader [data-open-warning]').click();
-    await expect(page.locator('#client-reader iframe')).toHaveCount(1);
+    await expect(page.locator('#client-reader .synd-th-focus [data-thread-frame]')).toBeVisible();
 
-    // Thread fetch (FP4-6): opening a post asks for its thread. While the task waits, the reader shows a note; then the thread loads again with the fetched post.
+    // Thread fetch (FP4-6): opening a post asks for its thread. While the task waits, the head of the thread shows a note; then the thread loads again with the fetched post as a reply.
     expect(threadFetch.requests[0]).toBe('POST /api/federation/timeline/7/context');
-    await expect(page.locator('#client-thread-fetch')).toBeVisible();
     await expect(page.locator('#client-thread-fetch')).toHaveText('이 글타래의 게시물을 더 가져오는 중…');
-    await expect(page.locator('.synd-thread-title')).toHaveText('글타래 · 게시물 2개');
-    await expect(page.locator('#client-thread-fetch')).toBeHidden();
-    await expect(page.locator('#client-reader .synd-entry')).toHaveCount(2);
+    await expect(page.locator('.synd-th-count')).toHaveText('게시물 2개');
+    await expect(page.locator('#client-thread-fetch')).toHaveText('');
+    await expect(page.locator('#client-reader .synd-th-node')).toHaveCount(1);
     expect(threadFetch.calls).toBe(2);
 
-    // The star is a change of the item.
-    await posts.nth(0).locator('[data-item-star]').click();
+    // The bookmark of the bar is the star of the item.
+    await posts.nth(0).locator('[data-api-action="bookmark"]').click();
     await expect.poll(() => patches.some(p => p.id === '9' && p.change.starred === true)).toBe(true);
-    await expect(posts.nth(0).locator('[data-item-star]')).toHaveAttribute('aria-pressed', 'true');
+    await expect(posts.nth(0).locator('[data-api-action="bookmark"]')).toHaveAttribute('aria-pressed', 'true');
 
     // The ingest dialog of one item has the themes of the owner.
     await page.locator('#client-reader [data-item-ingest]').click();
