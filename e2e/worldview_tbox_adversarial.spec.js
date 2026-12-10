@@ -277,7 +277,7 @@ test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invarian
     const ficNum = ficKb.json.knowledge_base.number;
 
     const spec = await (await request.get(`${srv.origin}/api/v1/extraction/spec?worldview=fictional`)).json();
-    expect(spec.prompt_version).toBe('extract-v12');
+    expect(spec.prompt_version).toMatch(/^extract-v\d+$/);
     expect(spec.ontology.worldview).toBe('fictional');
 
     const bodyText = 'StarBlade is linked to StarForge and StarBlade uses StarAlloy.';

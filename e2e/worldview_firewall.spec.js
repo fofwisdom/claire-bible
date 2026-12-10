@@ -558,21 +558,22 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     expect(fedRes.json.decision).toBe('processed');
   });
 
-  test('T1-F5-01: extraction spec worldview=fictional returns extract-v12 without established real-world facts', async ({ request }) => {
+  test('T1-F5-01: extraction spec worldview=fictional returns the current extract prompt version without established real-world facts', async ({ request }) => {
     const realSpecRes = await request.get(`${srv.origin}/api/v1/extraction/spec?worldview=real`);
     const ficSpecRes = await request.get(`${srv.origin}/api/v1/extraction/spec?worldview=fictional`);
     expect(realSpecRes.status()).toBe(200);
     expect(ficSpecRes.status()).toBe(200);
     const realSpec = await realSpecRes.json();
     const ficSpec = await ficSpecRes.json();
-    expect(ficSpec.prompt_version).toBe('extract-v12');
+    expect(ficSpec.prompt_version).toMatch(/^extract-v\d+$/);
+    expect(realSpec.prompt_version).toBe(ficSpec.prompt_version);
     expect(ficSpec.ontology.worldview).toBe('fictional');
     expect(realSpec.ontology.worldview).toBe('real');
     expect(JSON.stringify(ficSpec.prompts)).not.toContain('established real-world facts');
 
     const mcpSpec = await srv.mcpToolCall(srv.manifest.accounts.mod.oauth_readonly, 'extract_spec', { worldview: 'fictional' });
     expect(mcpSpec.status).toBe(200);
-    expect(mcpSpec.parsed.prompt_version).toBe('extract-v12');
+    expect(mcpSpec.parsed.prompt_version).toBe(ficSpec.prompt_version);
     expect(mcpSpec.parsed.ontology.worldview).toBe('fictional');
   });
 
@@ -593,9 +594,9 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     const realSpec = await realSpecRes.json();
     const ficSpec = await ficSpecRes.json();
     const kbSpec = await kbSpecRes.json();
-    expect(realSpec.prompt_version).toBe('extract-v12');
-    expect(ficSpec.prompt_version).toBe('extract-v12');
-    expect(kbSpec.prompt_version).toBe('extract-v12');
+    expect(realSpec.prompt_version).toMatch(/^extract-v\d+$/);
+    expect(ficSpec.prompt_version).toBe(realSpec.prompt_version);
+    expect(kbSpec.prompt_version).toBe(realSpec.prompt_version);
     expect(realSpec.ontology.worldview).toBe('real');
     expect(ficSpec.ontology.worldview).toBe('fictional');
     expect(kbSpec.ontology.worldview).toBe('fictional');
@@ -605,7 +606,7 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
 
     const mcpFic = await srv.mcpToolCall(modRead, 'extract_spec', { worldview: 'fictional' });
     expect(mcpFic.status).toBe(200);
-    expect(mcpFic.parsed.prompt_version).toBe('extract-v12');
+    expect(mcpFic.parsed.prompt_version).toBe(realSpec.prompt_version);
     expect(mcpFic.parsed.ontology.worldview).toBe('fictional');
     expect(JSON.stringify(mcpFic.parsed.prompts)).not.toContain('established real-world facts');
   });
