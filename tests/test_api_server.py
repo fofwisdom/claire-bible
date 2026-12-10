@@ -886,6 +886,7 @@ def test_stats_ingest_effort_visibility_and_http_400_no_fallback(
     class EffortStubSettings(StubSettings):
         provider: str = "gemini"
         gemini_model: str = "gemini-3-pro-preview"
+        gemini_api_key: str = "test-key"
         gemini_effort: str = "low"
         feature_routing: dict = None  # type: ignore[assignment]
 
@@ -965,7 +966,7 @@ def test_http_ingest_reingest_and_regenerate_full_content_defaults_and_opt_out(t
             self.ingest_calls: list[dict[str, Any]] = []
             self.regen_calls: list[dict[str, Any]] = []
 
-        def ingest(self, payload: str, **kwargs: Any) -> IngestReport:
+        def ingest(self, payload: str, **kwargs: Any) -> Any:
             self.ingest_calls.append({"payload": payload, **kwargs})
             return IngestReport(document_id="doc-cap", title=payload, full_content=bool(kwargs.get("full_content", True)))
 
@@ -973,7 +974,7 @@ def test_http_ingest_reingest_and_regenerate_full_content_defaults_and_opt_out(t
             self.regen_calls.append(kwargs)
             return {"ok": True, "count": 0, "targets": []}
 
-    settings = CaptureSettings(db_file=tmp_path / "claire.db", data_dir=tmp_path)
+    settings: Any = CaptureSettings(db_file=tmp_path / "claire.db", data_dir=tmp_path)
     _seed_headers(settings)
     svc = CaptureService()
     app = server.create_app(settings, svc)

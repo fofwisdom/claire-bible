@@ -215,6 +215,7 @@ def test_pipeline_ingest_defaults_full_content_true_and_honors_false(tmp_path: P
 
     rep_default = ingest("https://example.com/default-full", conn=conn, provider=provider, vstore=vstore, data_dir=data_dir, fetch_fn=mock_fetch)
     assert rep_default.error is None
+    assert rep_default.document_id is not None
     assert rep_default.full_content is True
     assert seen_full_flags[-1] is True
     saved_default = dbm.get_document(conn, rep_default.document_id)

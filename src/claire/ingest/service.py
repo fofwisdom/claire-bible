@@ -2035,7 +2035,7 @@ class IngestService:
                                             settings=self.s,
                                             before_store=None if reset_graph else _rollback_old_graph,
                                             graph_only=do_graph_only,
-                                            **({"full_content": bool(refetch_full)} if do_refetch else {}),
+                                            full_content=bool(refetch_full) if do_refetch else True,
                                         )
                                     except Exception as exc:  # noqa: BLE001
                                         ok, err = False, error_text(exc)

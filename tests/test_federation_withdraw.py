@@ -10,6 +10,7 @@ import pytest
 from claire.api import federation_routes
 from claire.api.federation_internal import INTERNAL_PREFIX
 from claire.federation import opinions as opinions_mod
+from claire.federation import portable
 from claire.store import accounts as accounts_store
 from claire.store import client_db
 from claire.store import db as dbm
@@ -128,7 +129,14 @@ def test_the_record_of_a_withdrawn_object_is_a_mask_in_the_locale_of_the_account
 def test_a_withdrawn_object_is_in_no_list_and_keeps_its_collections_and_its_reactions(internal):  # noqa: F811
     _seed(internal)
     source_path = fixture("source_index")["request"]["path"].removeprefix(INTERNAL_PREFIX)
-    assert f"{ORIGIN}/ap/objects/{OBJECT_ID}" in internal.get(source_path).json()["document"]["orderedItems"]
+    items = internal.get(source_path).json()["document"]["orderedItems"]
+    # The account has a portable identity (FNU3a): the lists give the address of the object through the gateway.
+    conn = dbm.connect_existing(internal.settings.db_file, readonly=True)
+    try:
+        portable_did = need(need(accounts_store.AccountStore(conn).get(internal.alice)).portable_did)
+    finally:
+        conn.close()
+    assert portable.object_portable_iri(ORIGIN, OBJECT_ID, portable_did=portable_did) in items
     _withdraw(internal)
 
     # Published lists: the outbox collection, the source index, the body route, and the collection of the renditions.

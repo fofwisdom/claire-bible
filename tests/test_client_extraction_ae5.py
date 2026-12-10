@@ -7,6 +7,7 @@ import re
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from starlette.testclient import TestClient
@@ -820,7 +821,7 @@ def test_an_extraction_without_a_model_keeps_the_name_of_the_agent_client(tmp_pa
         assert view(server_made) == ("gemini", "gemini-test-1", None)
         stored = json.loads(check_conn.execute("SELECT raw_response FROM extractions WHERE document_id=? ORDER BY id DESC LIMIT 1", (claims["registered"][0],)).fetchone()[0])
         assert stored["client_name"] == "Codex"
-        assert json.loads(dbm.get_document_row(check_conn, claims["registered"][0], kb_id=world.alice_kb.id)["meta"])["client_extraction"]["client_name"] == "Codex"
+        assert json.loads(need(dbm.get_document_row(check_conn, claims["registered"][0], kb_id=world.alice_kb.id))["meta"])["client_extraction"]["client_name"] == "Codex"
     finally:
         check_conn.close()
 

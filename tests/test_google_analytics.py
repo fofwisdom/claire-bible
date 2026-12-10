@@ -65,13 +65,14 @@ def test_render_ga_tag_helper():
     assert "page_location: window.location.origin + '/p/doc-42'" in tag_doc
 
 
-def test_render_graph_html_with_and_without_ga():
+def test_render_graph_html_with_and_without_ga(tmp_path: Path):
     """메인 UI HTML 렌더링 시 GA 태그 주입 여부 검증."""
     # GA 미설정 시
     s_no_ga = SimpleNamespace(
         effective_github_repository="fofwisdom/claire-bible",
         effective_source_base_url="https://github.com/fofwisdom/claire-bible",
         ga_measurement_id="",
+        db_file=tmp_path / "claire.db",
     )
     html_no_ga = render_graph_html(s_no_ga)
     assert "<!-- __GA_TAG__ -->" not in html_no_ga
@@ -82,6 +83,7 @@ def test_render_graph_html_with_and_without_ga():
         effective_github_repository="fofwisdom/claire-bible",
         effective_source_base_url="https://github.com/fofwisdom/claire-bible",
         ga_measurement_id="G-TRACK99",
+        db_file=tmp_path / "claire.db",
     )
     html_ga = render_graph_html(s_ga)
     assert "<!-- __GA_TAG__ -->" not in html_ga
@@ -89,12 +91,13 @@ def test_render_graph_html_with_and_without_ga():
     assert "G-TRACK99" in html_ga
 
 
-def test_render_graph_html_theme_ga_no_fallback_to_global_settings():
+def test_render_graph_html_theme_ga_no_fallback_to_global_settings(tmp_path: Path):
     """테마 컨텍스트 존재 시 전역 CLAIRE_GA_MEASUREMENT_ID로 2순위 폴백하지 않음을 검증."""
     s_global_ga = SimpleNamespace(
         effective_github_repository="fofwisdom/claire-bible",
         effective_source_base_url="https://github.com/fofwisdom/claire-bible",
         ga_measurement_id="G-GLOBAL99",
+        db_file=tmp_path / "claire.db",
     )
     theme_with_own_ga = SimpleNamespace(
         id=1,

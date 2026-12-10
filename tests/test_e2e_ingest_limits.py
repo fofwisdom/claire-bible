@@ -89,14 +89,14 @@ def test_e2e_ingest_limits_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyP
     saved = json.loads(limits_path.read_text(encoding="utf-8"))
     assert saved["limits"]["raw_char_budget"] == 4000
 
-    # Step 4: Ingest another 10,000 character file under the new 4,000 budget
+    # Step 4: Ingest another 10,000 character file under the new 4,000 budget. The budget applies only when the request sets full_content to false (the default is the full content).
     sample_file2 = tmp_path / "doc2.txt"
     sample_file2.write_text("B" * 10000, encoding="utf-8")
 
     ingest_resp2 = client.post(
         "/ingest",
         headers=headers,
-        json={"payload": str(sample_file2), "extraction_mode": "provider", "renditions": []},
+        json={"payload": str(sample_file2), "extraction_mode": "provider", "renditions": [], "full_content": False},
     )
     assert ingest_resp2.status_code == 200
     doc_id2 = ingest_resp2.json()["document_id"]

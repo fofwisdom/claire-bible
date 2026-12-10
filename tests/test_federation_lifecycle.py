@@ -230,7 +230,8 @@ def test_purge_of_an_actor_gives_410_and_a_delete_actor_task_until_the_acknowled
     internal = _Internal(env.settings)
     assert internal.call("GET", f"/actors/{ALPHA_PUBLIC_ID}").status_code == 200
     keys_before = internal.call("GET", f"/actors/{ALPHA_PUBLIC_ID}/keys").json()
-    assert _key_count(env.settings, env.alpha) == 2
+    # RSA, Ed25519, and the portable Ed25519 key that the first read of the actor makes (FNU3a).
+    assert _key_count(env.settings, env.alpha) == 3
     conn = _connect(env.settings)
     try:
         store = accounts_store.AccountStore(conn)
