@@ -278,7 +278,7 @@ def _heartbeat_findings(settings: Any, *, now: float) -> list[dict[str, str]]:
     from .support_bundle_federation import key_address_finding, sidecar_findings
 
     heartbeat = read_heartbeat(Path(settings.data_dir))
-    findings = sidecar_findings(heartbeat, now=now)[1]
+    findings = sidecar_findings(heartbeat, now=now, name_hosts=True)[1]
     # The server bundle is for the operator: the finding names each refused key host (contract 1.26).
     key_address = key_address_finding(heartbeat)
     return findings if key_address is None else [*findings, key_address]

@@ -37,6 +37,7 @@ PUSH_P256DH = "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPj
 PUSH_AUTH = "BTBZMqHH6r4Tts7J_aSIgg"
 ACTOR_NAME = "dana@other.example"
 FOW_ACTOR = "http://127.0.0.1:8765/ap/actors/716412345678901234"
+FOW_GATEWAY_ACTOR = "http://127.0.0.1:8765/.well-known/apgateway/did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV/ap/actors/716412345678901234"
 OTHER_ACTOR = "http://127.0.0.1:8765/ap/actors/816412345678901234"
 
 
@@ -450,14 +451,15 @@ def test_account_and_server_bundles_include_safe_federation_diagnostics(tmp_path
                 "traffic": {
                     "window_seconds": 86400,
                     "inbound_verified": {"count": 2, "hosts": 1, "last_at": now - 20},
-                    "inbound_rejected": {"count": 34, "last_at": now - 18},
+                    "inbound_rejected": {"count": 38, "last_at": now - 18},
                     "deliveries": {"succeeded": 1, "failed": {"dns": 0, "tls": 0, "timeout": 0, "http_4xx": 0, "http_5xx": 2, "other": 0}, "last_success_at": now - 25},
                 },
                 # Contract 1.26: the Accept of fow to its follower got 401 in the two signature forms; the follower host is at a private address for the key check; the other account has its own delivery and decision.
                 "diagnostics": {
                     "window_seconds": 86400,
                     "deliveries": [
-                        _journal(now - 30, "secret-remote.example", "Accept", f"{FOW_ACTOR}#accepts/00112233445566778899aabbccddeeff", FOW_ACTOR, "draft-cavage", 401, 2),
+                        # The actor of fow is a FEP-ef61 Compatible Identifier: the gateway prefix does not hide the journal of the account.
+                        _journal(now - 30, "secret-remote.example", "Accept", f"{FOW_GATEWAY_ACTOR}#accepts/00112233445566778899aabbccddeeff", FOW_GATEWAY_ACTOR, "draft-cavage", 401, 2),
                         _journal(now - 31, "secret-remote.example", "Accept", f"{FOW_ACTOR}#accepts/00112233445566778899aabbccddeeff", FOW_ACTOR, "rfc9421", 401, 1),
                         _journal(now - 40, "secret-other.example", "Create", f"{OTHER_ACTOR.replace('actors/816412345678901234', 'objects/217660457792953794')}#create", OTHER_ACTOR, "rfc9421", 202, 1),
                     ],
@@ -466,6 +468,8 @@ def test_account_and_server_bundles_include_safe_federation_diagnostics(tmp_path
                         {"host": "secret-remote.example", "reason": "key_address_refused", "type": "Follow", "count": 5, "last_at": now - 50},
                         {"host": "stranger.example", "reason": "invalid_signature", "type": "Create", "count": 2, "last_at": now - 60},
                         {"host": "secret-other.example", "reason": "key_address_refused", "type": "Like", "count": 1, "last_at": now - 70},
+                        # Deletes of remote accounts that deleted themselves: their key is gone (410). Normal traffic, not in the finding count.
+                        {"host": "gone.example", "reason": "key_fetch_failed:410", "type": "Delete", "count": 30, "last_at": now - 80},
                     ],
                     "inbound_decisions": [
                         {"at": now - 55, "host": "secret-remote.example", "inbox": "personal", "type": "Like", "decision": "ignored", "reason": "no_object", "recipient": "716412345678901234", "object_id": None},
@@ -482,7 +486,7 @@ def test_account_and_server_bundles_include_safe_federation_diagnostics(tmp_path
     acct_members = _members(acct_info.filepath)
     acct_blob = b"\n".join(acct_members.values()).decode("utf-8", errors="replace")
     # The host of a follower or of a followed account is in the bundle (contract 1.26); a remote actor address, a host of another account, and the journal of another account are not.
-    for forbidden in ("SECRET NOTE TEXT ALPHA", "SECRET NOTE HTML ALPHA", "OTHER ACCOUNT NOTE TEXT", "secret-remote.example/", "secret-other.example", "stranger.example", "other_account_err", "other_client_err", "other_account_decision", "217660457792953794", "816412345678901234"):
+    for forbidden in ("SECRET NOTE TEXT ALPHA", "SECRET NOTE HTML ALPHA", "OTHER ACCOUNT NOTE TEXT", "secret-remote.example/", "secret-other.example", "stranger.example", "gone.example", "other_account_err", "other_client_err", "other_account_decision", "217660457792953794", "816412345678901234"):
         assert forbidden not in acct_blob, forbidden
 
     fed = json.loads(acct_members["federation/summary.json"])
@@ -494,7 +498,7 @@ def test_account_and_server_bundles_include_safe_federation_diagnostics(tmp_path
     assert [(d["host"], d["type"], d["signature"], d["status"], d["knock"]) for d in fed["sidecar"]["deliveries_recent"]] == [("secret-remote.example", "Accept", "draft-cavage", 401, 2), ("secret-remote.example", "Accept", "rfc9421", 401, 1)]
     assert fed["sidecar"]["traffic"]["inbound_rejected_by"] == {
         "hosts": [{"host": "secret-remote.example", "reason": "key_address_refused", "type": "Follow", "count": 5, "last_at": utc_text(now - 50)}],
-        "other_hosts": {"count": 3, "by_reason": {"invalid_signature": 2, "key_address_refused": 1}},
+        "other_hosts": {"count": 33, "by_reason": {"invalid_signature": 2, "key_address_refused": 1, "key_fetch_failed:410": 30}},
     }
     assert fed["sidecar"]["inbound_decisions_recent"] == [{"at": utc_text(now - 55), "host": "secret-remote.example", "inbox": "personal", "type": "Like", "decision": "ignored", "reason": "no_object", "object_id": None}]
     assert next(r for r in fed["outbox_tasks"]["by_kind_status"] if r["status"] == "rejected")["newest_error_code"] == "object_not_found"
@@ -506,8 +510,11 @@ def test_account_and_server_bundles_include_safe_federation_diagnostics(tmp_path
     assert fed["reactions"]["by_kind"] == {"announce": 1}
     assert fed["quotes"]["by_state"] == {"pending": 1}
     assert fed["sidecar"]["signed_checks"]["rfc9421"] == {"result": "failed", "problem": "signature_invalid", "status": 404}
-    assert fed["sidecar"]["traffic"]["inbound_rejected_count"] == 34 and fed["sidecar"]["traffic"]["deliveries_failed_total"] == 2
-    expected_codes = {"SIDECAR_SIGNED_CHECK_FAILED", "INBOUND_SIGNATURES_REJECTED", "DELIVERIES_FAILED", "OUTBOX_TASKS_REJECTED", "CLIENT_OUTBOX_TASKS_REJECTED", "ACCEPT_NOT_DELIVERED", "INBOUND_REJECTED_FROM_FOLLOWER_HOST", "INBOUND_KEY_ADDRESS_REFUSED"}
+    assert fed["sidecar"]["traffic"]["inbound_rejected_count"] == 38 and fed["sidecar"]["traffic"]["deliveries_failed_total"] == 2
+    # The account bundle names no host in the Follow finding: the host can be of another account.
+    assert messages["INBOUND_FOLLOW_REJECTED"].startswith("Follow requests failed the signature check in the last 24 hours (host: reason count): all hosts: key_address_refused 5.")
+    assert messages["INBOUND_SIGNATURES_REJECTED"].startswith("8 inbound signed requests failed verification in the last 24 hours (type and reason: ") and "30 Deletes of gone remote accounts" in messages["INBOUND_SIGNATURES_REJECTED"]
+    expected_codes = {"SIDECAR_SIGNED_CHECK_FAILED", "INBOUND_SIGNATURES_REJECTED", "INBOUND_FOLLOW_REJECTED", "DELIVERIES_FAILED", "OUTBOX_TASKS_REJECTED", "CLIENT_OUTBOX_TASKS_REJECTED", "ACCEPT_NOT_DELIVERED", "INBOUND_REJECTED_FROM_FOLLOWER_HOST", "INBOUND_KEY_ADDRESS_REFUSED"}
     assert {f["code"] for f in fed["findings"]} == expected_codes
     rejected_messages = {f["code"]: f["message"] for f in fed["findings"] if f["code"].endswith("OUTBOX_TASKS_REJECTED")}
     assert rejected_messages == {"OUTBOX_TASKS_REJECTED": "1 account outbox tasks were rejected in the period of the bundle.", "CLIENT_OUTBOX_TASKS_REJECTED": "1 client outbox tasks were rejected in the period of the bundle."}
@@ -518,7 +525,9 @@ def test_account_and_server_bundles_include_safe_federation_diagnostics(tmp_path
     srv_members = _members(create_support_bundle(settings, days=1, now_epoch=now).filepath)
     srv_manifest = json.loads(srv_members["manifest.json"])
     srv_client = json.loads(srv_members["federation/client_db.json"])
-    assert set(srv_manifest["federation_findings"]) == {"SIDECAR_SIGNED_CHECK_FAILED", "INBOUND_SIGNATURES_REJECTED", "DELIVERIES_FAILED", "INBOUND_KEY_ADDRESS_REFUSED"}
+    assert set(srv_manifest["federation_findings"]) == {"SIDECAR_SIGNED_CHECK_FAILED", "INBOUND_SIGNATURES_REJECTED", "INBOUND_FOLLOW_REJECTED", "DELIVERIES_FAILED", "INBOUND_KEY_ADDRESS_REFUSED"}
+    srv_heartbeat = {f["code"]: f["message"] for f in json.loads(srv_members["federation/server_queues.json"])["heartbeat_findings"]}
+    assert "(host: reason count): secret-remote.example: key_address_refused 5." in srv_heartbeat["INBOUND_FOLLOW_REJECTED"]
     assert srv_client["federation_notes"]["total"] == 2
     assert srv_client["federation_object_reactions"]["by_kind"] == {"announce": 1, "like": 1}
     assert srv_client["federation_quote_authorizations"] == {"by_state": {"pending": 1}}

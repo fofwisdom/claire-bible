@@ -6,6 +6,7 @@
 // The log file changes at 00:00 UTC: the old file gets the name `<file>.<YYYY-MM-DD>` with the UTC day of its lines.
 // This module is the only writer of log lines in `src/`. It does not use `console`.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { configureSync, type LogLevel, type LogRecord, sanitizeControlSequences } from "@logtape/logtape";
 
 // The logger name of the lines that the code of the sidecar writes.
@@ -170,8 +171,12 @@ function renderValue(value: unknown): string {
   return sanitizeControlSequences(text, { newlines: "escape", sgr: "escape" });
 }
 
+// The server actor (an Application, as the instance actor of other software) has no collections. Fedify warns about each configured collection that an actor document does not have, at each read; the knowledge self-check reads the server actor each 30 s, so these warnings filled 40 % of the log. A personal actor has all its collections, so only the server actor gives them.
+const SERVER_ACTOR_COLLECTION_WARNING = /^You configured an? [a-z ]+ collection dispatcher, but the actor does not have an? [A-Za-z]+ property\./;
+
 // The LogTape sink (configured in main.ts): the logger name is the category, joined with dots like a Python logger name.
 export function logtapeSink(record: LogRecord): void {
+  if (record.category.join(".") === "fedify.federation.actor" && typeof record.message[0] === "string" && SERVER_ACTOR_COLLECTION_WARNING.test(record.message[0])) return;
   let message = "";
   record.message.forEach((part, index) => {
     message += index % 2 === 0 ? String(part) : renderValue(part);
@@ -183,6 +188,8 @@ export function logtapeSink(record: LogRecord): void {
 // The meta logger of LogTape (errors of the logging itself) uses the same sink and level. Without its configuration LogTape writes it with `console` in another form.
 export function configureLogTape(): void {
   configureSync({
+    // Fedify writes its records with implicit contexts. Without a context storage the meta logger warns at each such record.
+    contextLocalStorage: new AsyncLocalStorage(),
     sinks: { claire: logtapeSink },
     loggers: [
       { category: "fedify", sinks: ["claire"], lowestLevel: "warning" },

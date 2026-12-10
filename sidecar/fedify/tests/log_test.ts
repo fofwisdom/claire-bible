@@ -2,7 +2,7 @@
 // The test task permits writes only in `.test_tmp/` of the sidecar directory. Each test removes its files.
 
 import assert from "node:assert/strict";
-import { getLogger, resetSync } from "@logtape/logtape";
+import { getLogger, resetSync, withContext } from "@logtape/logtape";
 import { configureLogTape, DailyLogFile, logError, logInfo, logWarn, openLogFileFromEnvironment, setLogFile, writeLogLine } from "../src/log.ts";
 
 const LINE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z (INFO |WARNING|ERROR) \[/;
@@ -153,6 +153,31 @@ Deno.test("LogTape records of Fedify from level warning go to the log in the TR3
       for (const line of written) assert.match(line, LINE);
       assert.ok(written[0].endsWith(" WARNING [fedify.federation.inbox] Activity https://a.example/2\\n2026-12-01T00:00:00.000Z ERROR [x] forged failed: 3 tries."), written[0]);
       assert.ok(written[1].endsWith(" ERROR [fedify.federation.inbox] Error with { a: 1 }."), written[1]);
+    } finally {
+      resetSync();
+    }
+  });
+});
+
+Deno.test("the warnings about the collections of the server actor and the context storage warning of LogTape do not go to the log", () => {
+  withTempDir((dir) => {
+    const path = `${dir}/fedify.log`;
+    setLogFile(new DailyLogFile(path));
+    configureLogTape();
+    try {
+      const actorLogger = getLogger(["fedify", "federation", "actor"]);
+      capture(() => {
+        actorLogger.warn("You configured a followers collection dispatcher, but the actor does not have a followers property.  Set the property with Context.getFollowersUri(identifier).");
+        actorLogger.warn("You configured a featured tags collection dispatcher, but the actor does not have a featuredTags property.  Set the property with Context.getFeaturedTagsUri(identifier).");
+        actorLogger.warn("You configured an outbox collection dispatcher, but the actor does not have an outbox property.  Set the property with Context.getOutboxUri(identifier).");
+        actorLogger.warn("You configured a followers collection dispatcher, but the actor's followers property does not match the followers collection URI.");
+      });
+      // Fedify writes with an implicit context: with the context storage of configureLogTape, LogTape has no warning about it.
+      withContext({ requestId: "r1" }, () => capture(() => getLogger(["fedify", "federation", "inbox"]).warn("Inside a context.")));
+      const written = lines(path);
+      assert.equal(written.length, 2, written.join("\n"));
+      assert.ok(written[0].endsWith("[fedify.federation.actor] You configured a followers collection dispatcher, but the actor's followers property does not match the followers collection URI."), written[0]);
+      assert.ok(written[1].endsWith("[fedify.federation.inbox] Inside a context."), written[1]);
     } finally {
       resetSync();
     }

@@ -85,15 +85,23 @@ def _url_host(url: Any) -> str | None:
     return host.lower() if host else None
 
 
+_GATEWAY_PREFIX = "/.well-known/apgateway/"
+
+
 def _url_path(url: Any) -> tuple[str, str] | None:
-    """The path and the fragment of an address of this server, or ``None``."""
+    """The path and the fragment of an address of this server, or ``None``. A FEP-ef61 Compatible Identifier (``/.well-known/apgateway/{did}{path}``) gives the path after the DID, so a portable actor and its objects match their ``/ap/...`` paths."""
     if not isinstance(url, str):
         return None
     try:
         parts = urlsplit(url)
     except ValueError:
         return None
-    return parts.path, parts.fragment
+    path = parts.path
+    if path.startswith(_GATEWAY_PREFIX):
+        rest = path[len(_GATEWAY_PREFIX):]
+        slash = rest.find("/")
+        path = rest[slash:] if rest.startswith("did:") and slash > 0 else path
+    return path, parts.fragment
 
 
 def _delivery_item(record: dict[str, Any]) -> dict[str, Any]:
@@ -159,8 +167,40 @@ def key_address_finding(heartbeat: dict[str, Any] | None, *, visible_hosts: set[
     )
 
 
-def sidecar_findings(heartbeat: dict[str, Any] | None, *, now: float) -> tuple[dict[str, Any], list[dict[str, str]]]:
-    """Summarize the Fedify sidecar heartbeat without secrets and return diagnostic findings."""
+# A Delete whose key is gone (410): a remote account deleted itself and its server sends the Delete to every server it knows. The key cannot be read any more, so the check fails; this is normal traffic of the fediverse.
+_GONE_ACTOR_DELETE = ("Delete", "key_fetch_failed:410")
+
+
+def _rejection_findings(rejected_count: int, diagnostics: dict[str, list[dict[str, Any]]] | None, *, name_hosts: bool) -> list[dict[str, str]]:
+    """The findings of the inbound signature rejections: the total without the Deletes of gone accounts, and each rejected Follow by reason (a follower stays 'requested' on its server). ``name_hosts``: the server bundle names the host of each Follow; an account bundle does not, because the host can be of another account."""
+    counts = diagnostics["inbound_rejected_by"] if diagnostics is not None else []
+    gone_deletes = sum(int(c.get("count") or 0) for c in counts if (c.get("type"), c.get("reason")) == _GONE_ACTOR_DELETE)
+    other = max(rejected_count - gone_deletes, 0)
+    findings: list[dict[str, str]] = []
+    if other > 0:
+        reasons: dict[str, int] = {}
+        for c in counts:
+            if (c.get("type"), c.get("reason")) != _GONE_ACTOR_DELETE:
+                reason = f"{c.get('type') or 'unknown type'} {c.get('reason') or 'unknown'}"
+                reasons[reason] = reasons.get(reason, 0) + int(c.get("count") or 0)
+        detail = f" (type and reason: {', '.join(f'{reason} {number}' for reason, number in sorted(reasons.items()))})" if reasons else ""
+        gone = f" {gone_deletes} Deletes of gone remote accounts (key 410) are not in this number." if gone_deletes else ""
+        findings.append(_finding("INBOUND_SIGNATURES_REJECTED", f"{other} inbound signed requests failed verification in the last 24 hours{detail}.{gone}"))
+    follows: dict[str, dict[str, int]] = {}
+    for c in counts:
+        if c.get("type") == "Follow":
+            host = str(c.get("host") or "other hosts") if name_hosts else "all hosts"
+            reasons = follows.setdefault(host, {})
+            reason = str(c.get("reason") or "unknown")
+            reasons[reason] = reasons.get(reason, 0) + int(c.get("count") or 0)
+    if follows:
+        detail = "; ".join(f"{host}: " + ", ".join(f"{reason} {number}" for reason, number in sorted(reasons.items())) for host, reasons in sorted(follows.items()))
+        findings.append(_finding("INBOUND_FOLLOW_REJECTED", f"Follow requests failed the signature check in the last 24 hours (host: reason count): {detail}. The remote account stays 'requested' until its server sends the Follow again and the check passes."))
+    return findings
+
+
+def sidecar_findings(heartbeat: dict[str, Any] | None, *, now: float, name_hosts: bool) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    """Summarize the Fedify sidecar heartbeat without secrets and return diagnostic findings. ``name_hosts`` is false for an account bundle (see ``_rejection_findings``)."""
     findings: list[dict[str, str]] = []
     if not isinstance(heartbeat, dict):
         findings.append(_finding("SIDECAR_HEARTBEAT_ABSENT", "The Fedify sidecar has not written a heartbeat record."))
@@ -227,7 +267,7 @@ def sidecar_findings(heartbeat: dict[str, Any] | None, *, now: float) -> tuple[d
             "deliveries_failed_by_class": {str(k): int(v or 0) for k, v in failed_map.items() if int(v or 0) > 0},
         }
         if rejected_count > 0:
-            findings.append(_finding("INBOUND_SIGNATURES_REJECTED", f"{rejected_count} inbound signed requests failed verification in the last 24 hours."))
+            findings.extend(_rejection_findings(rejected_count, _diagnostics(heartbeat), name_hosts=name_hosts))
         if failed_total > 0:
             findings.append(_finding("DELIVERIES_FAILED", f"{failed_total} outbound federation delivery attempts failed in the last 24 hours."))
 
@@ -368,7 +408,7 @@ def collect_account_federation(settings: Any, *, account_id: int, now: float, si
 
     data_dir = Path(settings.data_dir)
     heartbeat = read_heartbeat(data_dir)
-    sidecar_summary, findings = sidecar_findings(heartbeat, now=now)
+    sidecar_summary, findings = sidecar_findings(heartbeat, now=now, name_hosts=False)
     decision_objects = _decision_object_ids(heartbeat)
     follower_rows: list[tuple[Any, ...]] = []
     follower_hosts: set[str] = set()
