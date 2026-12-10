@@ -90,44 +90,44 @@ _BLOCKED_LOCK = threading.Lock()
 
 # Section 3.3 exact IPv4 CIDR policy.
 _PERMITTED_PRIVATE_V4: tuple[ipaddress.IPv4Network, ...] = (
-    ipaddress.ip_network("10.0.0.0/8"),
-    ipaddress.ip_network("172.16.0.0/12"),
-    ipaddress.ip_network("192.168.0.0/16"),
-    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+    ipaddress.IPv4Network("192.168.0.0/16"),
+    ipaddress.IPv4Network("100.64.0.0/10"),
 )
 _STRICTLY_PROHIBITED_V4: tuple[ipaddress.IPv4Network, ...] = (
-    ipaddress.ip_network("127.0.0.0/8"),
-    ipaddress.ip_network("169.254.0.0/16"),
-    ipaddress.ip_network("0.0.0.0/8"),
-    ipaddress.ip_network("224.0.0.0/4"),
-    ipaddress.ip_network("240.0.0.0/4"),
-    ipaddress.ip_network("192.0.0.0/24"),
-    ipaddress.ip_network("192.0.2.0/24"),
-    ipaddress.ip_network("198.51.100.0/24"),
-    ipaddress.ip_network("203.0.113.0/24"),
-    ipaddress.ip_network("198.18.0.0/15"),
+    ipaddress.IPv4Network("127.0.0.0/8"),
+    ipaddress.IPv4Network("169.254.0.0/16"),
+    ipaddress.IPv4Network("0.0.0.0/8"),
+    ipaddress.IPv4Network("224.0.0.0/4"),
+    ipaddress.IPv4Network("240.0.0.0/4"),
+    ipaddress.IPv4Network("192.0.0.0/24"),
+    ipaddress.IPv4Network("192.0.2.0/24"),
+    ipaddress.IPv4Network("198.51.100.0/24"),
+    ipaddress.IPv4Network("203.0.113.0/24"),
+    ipaddress.IPv4Network("198.18.0.0/15"),
 )
 
 # Section 3.3 exact IPv6 CIDR policy.
-_PERMITTED_PRIVATE_V6 = ipaddress.ip_network("fc00::/7")
-_IPV6_GLOBAL_UNICAST = ipaddress.ip_network("2000::/3")
+_PERMITTED_PRIVATE_V6 = ipaddress.IPv6Network("fc00::/7")
+_IPV6_GLOBAL_UNICAST = ipaddress.IPv6Network("2000::/3")
 _STRICTLY_PROHIBITED_V6: tuple[ipaddress.IPv6Network, ...] = (
-    ipaddress.ip_network("::1/128"),
-    ipaddress.ip_network("::/128"),
-    ipaddress.ip_network("fe80::/10"),
-    ipaddress.ip_network("ff00::/8"),
-    ipaddress.ip_network("100::/64"),
-    ipaddress.ip_network("2001:db8::/32"),
-    ipaddress.ip_network("2001:2::/48"),
-    ipaddress.ip_network("fec0::/10"),
-    ipaddress.ip_network("::/96"),
-    ipaddress.ip_network("64:ff9b::/96"),
-    ipaddress.ip_network("64:ff9b:1::/48"),
-    ipaddress.ip_network("2002::/16"),
-    ipaddress.ip_network("2001::/32"),
+    ipaddress.IPv6Network("::1/128"),
+    ipaddress.IPv6Network("::/128"),
+    ipaddress.IPv6Network("fe80::/10"),
+    ipaddress.IPv6Network("ff00::/8"),
+    ipaddress.IPv6Network("100::/64"),
+    ipaddress.IPv6Network("2001:db8::/32"),
+    ipaddress.IPv6Network("2001:2::/48"),
+    ipaddress.IPv6Network("fec0::/10"),
+    ipaddress.IPv6Network("::/96"),
+    ipaddress.IPv6Network("64:ff9b::/96"),
+    ipaddress.IPv6Network("64:ff9b:1::/48"),
+    ipaddress.IPv6Network("2002::/16"),
+    ipaddress.IPv6Network("2001::/32"),
 )
-_LOOPBACK_V4 = ipaddress.ip_network("127.0.0.0/8")
-_LOOPBACK_V6 = ipaddress.ip_network("::1/128")
+_LOOPBACK_V4 = ipaddress.IPv4Network("127.0.0.0/8")
+_LOOPBACK_V6 = ipaddress.IPv6Network("::1/128")
 
 
 class PrivateHostError(ValueError):
@@ -801,7 +801,7 @@ def dismiss_private_blocked(data_dir: Path | str, *, host: str | None = None, al
 
 
 def _system_resolver(hostname: str) -> set[str]:
-    return {item[4][0] for item in socket.getaddrinfo(hostname, None) if item and len(item) > 4 and item[4]}
+    return {addr for item in socket.getaddrinfo(hostname, None) if isinstance((addr := item[4][0]), str)}
 
 
 def check_media_address(

@@ -6,7 +6,7 @@ import json
 import os
 import time
 from pathlib import Path
-from types import SimpleNamespace
+from types import EllipsisType, SimpleNamespace
 from typing import Any, cast
 
 import httpx
@@ -38,9 +38,9 @@ class _OriginClient:
         self._tc = tc
         self._origin = origin
 
-    def request(self, method: str, path: str, *, session: str | None = None, headers: dict[str, str] | None = None, origin: str | None = ..., **kwargs: Any):  # type: ignore[assignment]
+    def request(self, method: str, path: str, *, session: str | None = None, headers: dict[str, str] | None = None, origin: str | None | EllipsisType = ..., **kwargs: Any):
         hdrs = dict(headers or {})
-        use_origin = self._origin if origin is ... else origin
+        use_origin = self._origin if isinstance(origin, EllipsisType) else origin
         if use_origin is not None:
             hdrs.setdefault("Origin", use_origin)
         if session is not None:
@@ -362,7 +362,7 @@ def test_storage_crud_limit_and_corrupted_json_fail_closed(conn) -> None:
 def test_blocked_subdomain_ring_buffer_ttl_dedup_and_prune(tmp_path: Path) -> None:
     data_dir = tmp_path
     # Fill 55 distinct hosts to verify ring-buffer cap of 50 (evicts oldest last_seen_at).
-    batch = [(f"sub{i:02d}.ap.internal.example", "ap.internal.example", "sidecar", "fetch", 1, NOW - 100 + i) for i in range(55)]
+    batch: list[tuple[str, str, private_network.BlockedSource, private_network.BlockedContext, int, float]] = [(f"sub{i:02d}.ap.internal.example", "ap.internal.example", "sidecar", "fetch", 1, NOW - 100 + i) for i in range(55)]
     private_network.record_private_blocked_batch(data_dir, batch, now=NOW)
     events = private_network.read_private_blocked(data_dir, now=NOW)
     assert len(events) == 50

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
 
 import httpx
 import pytest
@@ -87,8 +88,8 @@ def media_server():
     server.stop()
 
 
-def _fetcher(**changes) -> MediaFetcher:
-    values = {"image_max_bytes": 1000, "av_max_bytes": 1800, "user_agent": "ClaireBible-MediaProxy/1.0 (+https://claire.example)", "allow_private": True, **changes}
+def _fetcher(**changes: Any) -> MediaFetcher:
+    values: dict[str, Any] = {"image_max_bytes": 1000, "av_max_bytes": 1800, "user_agent": "ClaireBible-MediaProxy/1.0 (+https://claire.example)", "allow_private": True, **changes}
     return MediaFetcher(**values)
 
 
