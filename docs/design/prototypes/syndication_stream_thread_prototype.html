@@ -1,0 +1,874 @@
+<!doctype html>
+<html lang="ko" data-theme="light">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<meta name="robots" content="noindex, nofollow"/>
+<title>Claire Bible — 신디케이션 스트림을 유저 홈 글타래 방식으로 (시각 프로토타입)</title>
+<!--
+  Prototype for /syndication?stage=collect (stage 1 stream).
+  Goal: the stream timeline and reader use the same card anatomy and thread view as User Home (/@{username}/),
+  and keep every stage-1 function (streams, unread, bookmark, ingest, reply, quote, like, boost, edit, delete, block, report, links, poll, media).
+  Mock data only. Third-party names and hosts are fictional (*.example).
+-->
+<style>
+:root {
+  color-scheme: light;
+  --bg: #ffffff; --fg: #1f2328; --muted: #656d76; --border: #d0d7de; --bar-bg: #f6f8fa; --panel-bg: #f6f8fa;
+  --card-bg: #ffffff; --chip-bg: #eaeef2; --hover: #eef1f4; --active: #ddf4ff; --accent: #0969da; --accent2: #1a7f37;
+  --btn-bg: #1f883d; --btn-fg: #ffffff; --remote: #8250df; --remote-bg: #fbefff; --warn: #9a6700; --warn-bg: #fff8c5;
+  --danger: #cf222e; --ok: #1a7f37; --ok-bg: #dafbe1; --shadow: rgba(31, 35, 40, .28);
+  --stage-collect: #8250df; --stage-ingest: #1a7f37; --stage-publish: #d97706;
+  --like: #cf222e; --boost: #1a7f37; --mark: #0969da;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0e1116; --fg: #d7dbe0; --muted: #8b949e; --border: #2a2f37; --bar-bg: #161b22; --panel-bg: #10151c;
+  --card-bg: #0e1116; --chip-bg: #1f2937; --hover: #161b22; --active: #1f2937; --accent: #58a6ff; --accent2: #7ee787;
+  --btn-bg: #238636; --btn-fg: #ffffff; --remote: #c297ff; --remote-bg: #2a193f; --warn: #d29922; --warn-bg: #332300;
+  --danger: #f85149; --ok: #7ee787; --ok-bg: #0d351d; --shadow: rgba(1, 4, 9, .6);
+  --like: #f85149; --boost: #3fb950; --mark: #58a6ff;
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: var(--panel-bg); color: var(--fg); font: 14px/1.55 system-ui, -apple-system, "Segoe UI", "Noto Sans KR", Roboto, sans-serif; word-break: keep-all; overflow-wrap: anywhere; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+h2[tabindex="-1"]:focus { outline: none; }
+[hidden] { display: none !important; }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.ic { width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; vertical-align: middle; }
+.ic.sm { width: 13px; height: 13px; }
+.ic.fill { fill: currentColor; stroke: none; }
+kbd { font: 600 10.5px/1 "D2Coding", ui-monospace, monospace; padding: 2px 5px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; background: var(--card-bg); color: var(--fg); }
+
+/* ---------- Prototype chrome (not product UI) ---------- */
+.proto-bar { position: sticky; top: 0; z-index: 90; background: #161b22; color: #f0f6fc; border-bottom: 1px solid #30363d; padding: 8px 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 12px; }
+.proto-badge { padding: 2px 8px; border-radius: 999px; background: #241c3d; color: #c4b5fd; border: 1px solid #4c1d95; font-weight: 700; font-size: 11px; white-space: nowrap; }
+.proto-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.proto-lbl { color: #8b949e; font-weight: 700; margin-right: 2px; }
+.proto-bar button { background: #21262d; border: 1px solid #30363d; color: #c9d1d9; border-radius: 6px; padding: 3px 9px; font-size: 11.5px; min-height: 26px; }
+.proto-bar button:hover { background: #30363d; }
+.proto-bar button[aria-pressed="true"] { background: #0969da; border-color: #388bfd; color: #fff; font-weight: 700; }
+.proto-subbar { background: var(--bar-bg); border-bottom: 1px solid var(--border); padding: 6px 14px; font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; }
+.proto-subbar code { font-family: "D2Coding", ui-monospace, monospace; font-size: 11px; background: var(--chip-bg); padding: 1px 5px; border-radius: 4px; color: var(--fg); }
+.proto-notes { background: var(--card-bg); border-bottom: 1px solid var(--border); padding: 10px 14px 12px; font-size: 12.5px; }
+.proto-notes ol { margin: 4px 0 0; padding-left: 20px; display: grid; gap: 3px; max-width: 1100px; }
+.proto-notes b { color: var(--fg); }
+
+.stage-wrap { padding: 14px; display: flex; justify-content: center; }
+.device { width: 100%; max-width: 1360px; height: 820px; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 10px 30px var(--shadow); display: flex; flex-direction: column; overflow: hidden; position: relative; container: frame / inline-size; }
+.device[data-width="mid"] { max-width: 1024px; }
+.device[data-width="narrow"] { max-width: 390px; height: 790px; border-radius: 24px; border-width: 2px; }
+
+/* ---------- App bar and stage bar (unchanged, mock) ---------- */
+.appbar { height: 46px; flex: none; background: var(--bar-bg); border-bottom: 1px solid var(--border); padding: 0 12px; display: flex; align-items: center; gap: 10px; font-size: 13px; }
+.brand { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; white-space: nowrap; }
+.brand i { width: 18px; height: 18px; border-radius: 50%; border: 2px solid #3fb9a0; display: inline-block; }
+.appnav { display: flex; gap: 12px; color: var(--fg); white-space: nowrap; }
+.appsearch { flex: 0 1 240px; min-width: 120px; height: 30px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); display: flex; align-items: center; gap: 6px; padding: 0 8px; color: var(--muted); font-size: 12.5px; }
+.apptabs { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+.apptabs span { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 6px; font-size: 12.5px; white-space: nowrap; }
+.apptabs span.on { background: var(--accent); color: #fff; font-weight: 700; }
+.appright { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+.newnote { background: var(--btn-bg); color: var(--btn-fg); border: 0; border-radius: 6px; padding: 5px 12px; font-weight: 700; font-size: 12.5px; display: inline-flex; gap: 5px; align-items: center; white-space: nowrap; }
+.sqbtn { width: 30px; height: 30px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); display: inline-grid; place-items: center; color: var(--fg); }
+.stagebar { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); flex: none; border-bottom: 1px solid var(--border); background: var(--bg); }
+.stage { text-align: left; border: 0; border-right: 1px solid var(--border); background: transparent; padding: 6px 14px 5px; border-bottom: 3px solid transparent; font-size: 11.5px; color: var(--muted); min-width: 0; }
+.stage b { color: var(--st); font-size: 12.5px; }
+.stage.on { background: var(--active); border-bottom-color: var(--st); }
+.stage small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.toolbar { flex: none; display: flex; align-items: center; gap: 8px; padding: 5px 12px; border-bottom: 1px solid var(--border); background: var(--bg); font-size: 12.5px; }
+.toolbar b { font-size: 13px; }
+
+/* ---------- Client layout ---------- */
+.client { flex: 1; min-height: 0; display: flex; }
+.tree { width: 242px; flex: none; overflow: auto; background: var(--panel-bg); border-right: 1px solid var(--border); padding: 10px 10px 16px; font-size: 13px; }
+.tree h3 { margin: 10px 2px 6px; font-size: 12.5px; display: flex; align-items: center; gap: 4px; }
+.tree h3:first-child { margin-top: 0; }
+.tree ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.tt-item { width: 100%; display: flex; align-items: center; gap: 8px; border: 0; background: transparent; border-radius: 6px; padding: 5px 8px; text-align: left; font-size: 13px; }
+.tt-item:hover { background: var(--hover); }
+.tt-item[aria-current="true"] { background: var(--active); font-weight: 700; }
+.tt-item .pill { margin-left: auto; font-size: 11px; padding: 0 7px; border-radius: 999px; background: var(--chip-bg); color: var(--muted); font-weight: 600; min-width: 20px; text-align: center; }
+.tt-item .pill.fresh { background: var(--ok-bg); color: var(--ok); }
+.tree-form { display: flex; gap: 4px; margin: 4px 0; }
+.tree-form input { flex: 1; min-width: 0; height: 28px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); padding: 0 8px; font-size: 12px; }
+.tbtn { height: 28px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); padding: 0 10px; font-size: 12px; font-weight: 600; white-space: nowrap; display: inline-flex; align-items: center; gap: 5px; }
+.tree p { margin: 4px 2px; font-size: 12px; color: var(--muted); }
+
+.main { flex: 1; min-width: 0; display: flex; container: client / inline-size; }
+.list-pane { flex: 1.1 1 0; min-width: 320px; overflow: auto; border-right: 1px solid var(--border); background: var(--card-bg); position: relative; }
+.thread-pane { flex: 1.4 1 0; min-width: 400px; max-width: 780px; overflow: auto; background: var(--card-bg); position: relative; }
+@container client (max-width: 719px) {
+  .list-pane { flex: 1; min-width: 0; border-right: 0; }
+  .thread-pane { display: none; }
+  .main[data-thread-open="1"] .list-pane { display: none; }
+  .main[data-thread-open="1"] .thread-pane { display: block; flex: 1; min-width: 0; max-width: none; }
+}
+@container frame (max-width: 719px) {
+  .appnav, .appsearch, .apptabs, .appright .sqbtn:not(:last-child) { display: none; }
+  .newnote span { display: none; }
+  .stage { padding: 5px 8px 4px; }
+  .stage small { display: none; }
+  .client { flex-direction: column; }
+  .tree { width: auto; flex: none; border-right: 0; border-bottom: 1px solid var(--border); padding: 6px 8px; overflow-x: auto; overflow-y: hidden; }
+  .tree > :not(.streams) { display: none; }
+  .tree .streams h3 { display: none; }
+  .tree .streams ul { display: flex; gap: 4px; }
+  .tt-item { white-space: nowrap; padding: 4px 9px; border: 1px solid var(--border); border-radius: 999px; }
+  .main { min-height: 0; flex: 1; }
+  .device .keyhint { display: none; }
+}
+.keyhint { flex: none; height: 28px; display: flex; align-items: center; gap: 14px; padding: 0 12px; border-top: 1px solid var(--border); background: var(--bar-bg); font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; }
+
+/* ---------- Shared buttons ---------- */
+.uh-btn { display: inline-flex; align-items: center; gap: 5px; min-height: 1.75rem; padding: 0 .625rem; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); font-size: .78125rem; font-weight: 600; white-space: nowrap; transition: transform 160ms var(--ease-out), background-color 120ms ease; }
+.uh-btn.sm { min-height: 1.625rem; padding: 0 .5rem; font-size: .75rem; }
+.uh-btn.primary { background: var(--btn-bg); border-color: transparent; color: var(--btn-fg); }
+.uh-btn:disabled { opacity: .55; cursor: not-allowed; }
+.uh-btn:not(:disabled):active, .api-btn:not(:disabled):active, .tt-item:active, .tbtn:active { transform: scale(.97); }
+@media (hover: hover) and (pointer: fine) { .uh-btn:not(:disabled):not(.primary):hover { background: var(--hover); } }
+.spin { width: 12px; height: 12px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; display: inline-block; animation: spin .6s linear infinite; flex: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* Interaction bar: the same component as User Home (ap_interactions.js API.barHtml) */
+.api-bar { display: inline-flex; align-items: center; gap: 2px; flex-wrap: wrap; }
+.api-btn { display: inline-flex; align-items: center; gap: .3125rem; min-height: 1.75rem; min-width: 1.75rem; padding: 0 .4375rem; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: .75rem; font-variant-numeric: tabular-nums; transition: transform 160ms var(--ease-out), color 150ms ease, background-color 120ms ease; }
+@media (hover: hover) and (pointer: fine) { .api-btn:not(:disabled):hover { background: var(--hover); color: var(--fg); } }
+.api-btn[data-act="fav"][aria-pressed="true"] { color: var(--like); }
+.api-btn[data-act="fav"][aria-pressed="true"] .ic { fill: currentColor; }
+.api-btn[data-act="boost"][aria-pressed="true"] { color: var(--boost); }
+.api-btn[data-act="bookmark"][aria-pressed="true"] { color: var(--mark); }
+.api-btn[data-act="bookmark"][aria-pressed="true"] .ic { fill: currentColor; }
+
+/* ---------- Timeline card (User Home .uh-post anatomy) ---------- */
+.list-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; padding: 6px 12px 6px 15px; background: color-mix(in srgb, var(--card-bg) 92%, transparent); backdrop-filter: blur(6px); border-bottom: 1px solid var(--border); font-size: 12px; color: var(--muted); }
+.list-head b { color: var(--fg); font-size: 12.5px; }
+.uh-post { position: relative; display: grid; gap: .4375rem; padding: .75rem .9375rem .625rem 1.875rem; border-bottom: 1px solid var(--border); cursor: pointer; }
+@media (hover: hover) and (pointer: fine) { .uh-post:hover { background: color-mix(in srgb, var(--hover) 45%, var(--card-bg)); } }
+.uh-post:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.uh-post.is-current { background: var(--active); box-shadow: inset 3px 0 0 var(--accent); }
+.unread-dot { position: absolute; left: .25rem; top: .625rem; width: 1.5rem; height: 1.5rem; border: 0; background: transparent; border-radius: 50%; display: grid; place-items: center; padding: 0; }
+.unread-dot span { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid transparent; transition: background-color 150ms ease, border-color 150ms ease; }
+.uh-post.is-unread .unread-dot span { background: var(--accent); }
+@media (hover: hover) and (pointer: fine) { .uh-post:not(.is-unread):hover .unread-dot span, .unread-dot:hover span { border-color: var(--muted); } }
+.unread-dot:focus-visible span { border-color: var(--muted); }
+.uh-post.is-unread .uh-post-author { font-weight: 800; }
+.uh-boost { display: flex; align-items: center; gap: .375rem; font-size: .75rem; color: var(--muted); }
+.uh-post-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .1875rem .375rem; font-size: .75rem; color: var(--muted); min-width: 0; }
+.uh-post-author { font-weight: 700; color: var(--fg); font-size: .8125rem; }
+.uh-post-meta time { white-space: nowrap; }
+.uh-chip { display: inline-flex; align-items: center; gap: 3px; font-size: .71875rem; line-height: 1.25rem; padding: 0 .4375rem; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); background: var(--card-bg); white-space: nowrap; }
+.uh-chip.mention { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); border-style: dashed; }
+.uh-chip.ingested { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); }
+.uh-chip.origin { border: 0; padding: 0; background: none; }
+.uh-rp-context { font-size: .75rem; color: var(--muted); display: grid; gap: .25rem; }
+.uh-rp-context a { color: var(--accent); font-weight: 600; text-decoration: none; }
+.uh-rp-parent { margin: 0; padding-left: .5rem; border-left: 2px solid var(--border); color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.uh-post-title { margin: 0; font-size: .875rem; line-height: 1.4; }
+.mention-row { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: .375rem; }
+.mention-chip { display: inline-flex; align-items: center; padding: .0625rem .625rem; border-radius: 999px; border: 1px solid var(--border); font-size: .8125rem; color: var(--accent); text-decoration: none; background: var(--card-bg); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.uh-post-body { font-size: .84375rem; line-height: 1.55; }
+.uh-post-body p { margin: 0 0 .5em; }
+.uh-post-body p:last-child { margin-bottom: 0; }
+.uh-post-body a { color: var(--accent); }
+.is-clamped { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.is-clamped p { display: inline; }
+.is-clamped p + p::before { content: " "; }
+details.uh-cw > summary { cursor: pointer; font-size: .78125rem; color: var(--warn); background: var(--warn-bg); border-radius: 6px; padding: .25rem .5rem; list-style: none; display: flex; gap: 6px; align-items: center; }
+details.uh-cw > summary::-webkit-details-marker { display: none; }
+details.uh-cw[open] > summary { margin-bottom: .4375rem; }
+.thumbs { display: flex; gap: .375rem; }
+.thumb { width: 4.5rem; height: 3.25rem; border-radius: 6px; border: 1px solid var(--border); background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 18%, var(--chip-bg)), var(--chip-bg)); flex: none; }
+.uh-post-foot { display: flex; align-items: center; gap: .375rem; flex-wrap: wrap; margin-left: -.4375rem; }
+.sp { flex: 1; }
+.uh-quote-box { border: 1px solid var(--border); border-radius: 6px; padding: .4375rem .625rem; font-size: .78125rem; color: var(--muted); background: var(--panel-bg); }
+.uh-quote-box b { color: var(--fg); }
+.poll-mini { font-size: .75rem; color: var(--muted); }
+.list-more { display: block; margin: 12px auto 18px; }
+.list-empty { padding: 40px 20px; text-align: center; color: var(--muted); font-size: 13px; }
+
+/* ---------- Thread view (User Home .uh-th-* anatomy) ---------- */
+.th-empty { height: 100%; display: grid; place-content: center; text-align: center; gap: 6px; color: var(--muted); font-size: 13px; padding: 20px; }
+.uh-th-head { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: .5rem; padding: .5rem .875rem; background: color-mix(in srgb, var(--card-bg) 92%, transparent); backdrop-filter: blur(6px); border-bottom: 1px solid var(--border); min-height: 2.75rem; }
+.uh-th-title { margin: 0; font-size: .9375rem; }
+.th-count { font-size: .75rem; color: var(--muted); white-space: nowrap; }
+.th-fetch { display: inline-flex; align-items: center; gap: 6px; font-size: .75rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.uh-th-body { padding: .375rem 0 1.5rem; }
+.uh-th-node { position: relative; display: grid; grid-template-columns: 1.75rem minmax(0, 1fr); gap: .625rem; padding: .625rem .875rem .375rem calc(.875rem + var(--depth, 0) * 22px); cursor: pointer; }
+@media (hover: hover) and (pointer: fine) { .uh-th-node:hover { background: color-mix(in srgb, var(--hover) 55%, var(--card-bg)); } }
+.uh-th-node:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.uh-th-node.has-line::before { content: ""; position: absolute; left: calc(.875rem + .875rem - 1px); top: 2.625rem; bottom: -.625rem; width: 2px; background: var(--border); border-radius: 1px; }
+.uh-th-node-main { min-width: 0; display: grid; gap: .3125rem; }
+.uh-th-node .uh-post-body { font-size: .8125rem; }
+.uh-ava { width: 2.5rem; height: 2.5rem; border-radius: 9px; background: var(--chip-bg); border: 1px solid var(--border); display: grid; place-items: center; font-weight: 700; font-size: .875rem; color: var(--fg); flex: none; position: relative; z-index: 1; }
+.uh-ava.sm { width: 1.75rem; height: 1.75rem; border-radius: 7px; font-size: .6875rem; }
+.uh-th-empty { display: grid; grid-template-columns: 1.75rem minmax(0, 1fr); gap: .625rem; padding: .625rem .875rem; position: relative; color: var(--muted); font-size: .78125rem; align-items: center; }
+.uh-th-empty .uh-ava { border-style: dashed; background: transparent; }
+.uh-th-empty.has-line::before { content: ""; position: absolute; left: calc(.875rem + .875rem - 1px); top: 2.625rem; bottom: -.625rem; width: 2px; background: var(--border); }
+.uh-th-focus { margin: .375rem .625rem; padding: .875rem .875rem .5rem; border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border)); border-radius: 10px; background: color-mix(in srgb, var(--accent) 4%, var(--card-bg)); display: grid; gap: .5rem; scroll-margin-top: 3.5rem; }
+.uh-th-focus-head { display: flex; gap: .625rem; align-items: center; min-width: 0; }
+.uh-th-focus-head .who { min-width: 0; display: grid; }
+.uh-th-focus-head .who b { font-size: .9375rem; }
+.uh-th-focus-head .who span { font-size: .75rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.uh-th-focus .uh-post-body { font-size: .9375rem; line-height: 1.6; }
+.uh-th-focus .uh-post-title { font-size: 1rem; }
+.uh-th-when { font-size: .75rem; color: var(--muted); }
+.th-ingest { display: flex; align-items: center; gap: .375rem; flex-wrap: wrap; padding-top: .5rem; border-top: 1px solid var(--border); }
+.th-ingest-note { margin: 0; font-size: .75rem; color: var(--muted); }
+.uh-th-mod { border: 0; background: none; color: var(--muted); font-size: .75rem; padding: .25rem .375rem; border-radius: 6px; display: inline-flex; gap: 4px; align-items: center; }
+@media (hover: hover) and (pointer: fine) { .uh-th-mod:hover { background: var(--hover); color: var(--fg); } }
+.uh-th-mod.danger { color: var(--danger); }
+.link-row { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem; font-size: .75rem; color: var(--muted); }
+.link-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 16rem; border: 1px solid var(--border); border-radius: 999px; padding: .0625rem .5rem; background: var(--card-bg); color: var(--accent); font-size: .75rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.media-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .375rem; }
+.media-grid figure { margin: 0; aspect-ratio: 4 / 3; border-radius: 8px; border: 1px solid var(--border); background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 20%, var(--chip-bg)), color-mix(in srgb, var(--remote) 14%, var(--chip-bg))); display: flex; align-items: flex-end; padding: 6px; font-size: .6875rem; color: var(--muted); }
+.poll { display: grid; gap: .3125rem; font-size: .8125rem; }
+.poll-opt { position: relative; border: 1px solid var(--border); border-radius: 6px; padding: .3125rem .625rem; display: flex; justify-content: space-between; overflow: hidden; }
+.poll-opt i { position: absolute; inset: 0 auto 0 0; background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.poll-opt span { position: relative; }
+.poll-meta { font-size: .75rem; color: var(--muted); display: flex; gap: 8px; align-items: center; }
+.uh-th-frame { border: 1px solid var(--border); border-radius: 8px; background: #ffffff; color: #1f2328; min-height: 12rem; resize: vertical; overflow: auto; padding: 12px 14px; font: 15px/1.65 system-ui, "Noto Sans KR", sans-serif; }
+.uh-th-frame p { margin: 0 0 .7em; }
+.uh-th-frame a { color: #0969da; }
+.frame-cap { font-size: .6875rem; color: var(--muted); }
+.th-sec-head { display: flex; align-items: baseline; gap: .625rem; padding: .875rem .875rem .25rem; border-top: 1px solid var(--border); margin-top: .5rem; }
+.th-sec-head b { font-size: .8125rem; }
+.th-sec-head span { font-size: .71875rem; color: var(--muted); }
+.th-none { padding: .25rem .875rem .5rem; color: var(--muted); font-size: .78125rem; margin: 0; }
+details.th-others { border-top: 1px solid var(--border); margin-top: .5rem; }
+details.th-others > summary { padding: .75rem .875rem; cursor: pointer; font-size: .8125rem; font-weight: 700; list-style: none; display: flex; align-items: center; gap: 6px; }
+details.th-others > summary::-webkit-details-marker { display: none; }
+details.th-others > summary .ic { transition: transform 150ms var(--ease-out); transform: rotate(-90deg); }
+details.th-others[open] > summary .ic { transform: none; }
+details.th-others > summary small { font-weight: 400; color: var(--muted); }
+
+/* ---------- Menu and toast ---------- */
+.menu { position: absolute; z-index: 60; min-width: 11rem; padding: 4px; border: 1px solid var(--border); border-radius: 8px; background: var(--card-bg); box-shadow: 0 8px 24px var(--shadow); display: grid; gap: 1px; opacity: 0; transform: scale(.97); visibility: hidden; transition: opacity 100ms ease, transform 100ms ease, visibility 0s linear 100ms; transform-origin: top right; }
+.menu.is-open { opacity: 1; transform: none; visibility: visible; transition: opacity 150ms var(--ease-out), transform 150ms var(--ease-out), visibility 0s; }
+.menu.up { transform-origin: bottom right; }
+.menu button { display: flex; align-items: center; gap: 8px; border: 0; background: none; text-align: left; padding: 6px 10px; border-radius: 6px; font-size: 12.5px; }
+.menu button:hover, .menu button:focus-visible { background: var(--hover); outline: none; }
+.menu button.danger { color: var(--danger); }
+.menu hr { border: 0; border-top: 1px solid var(--border); margin: 3px 4px; }
+.toast { position: absolute; left: 50%; bottom: 40px; z-index: 70; translate: -50% 0; background: #1f2328; color: #f0f6fc; border-radius: 8px; padding: 8px 14px; font-size: 12.5px; box-shadow: 0 8px 24px rgba(0,0,0,.25); opacity: 0; transform: translateY(6px); transition: opacity 150ms ease, transform 150ms ease; pointer-events: none; max-width: 90%; }
+.toast.is-on { opacity: 1; transform: none; transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out); }
+[data-theme="dark"] .toast { background: #e6edf3; color: #0e1116; }
+@media (prefers-reduced-motion: reduce) {
+  .menu, .menu.is-open, .toast, .toast.is-on { transform: none !important; }
+  .spin { animation-duration: 1.6s; }
+  details.th-others > summary .ic { transition: none; }
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-reply" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol>
+  <symbol id="i-boost" viewBox="0 0 24 24"><path d="M17 2l4 4-4 4"/><path d="M3 12v-2a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 12v2a4 4 0 0 1-4 4H3"/></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21l7.8-7.5 1-1.1a5.5 5.5 0 0 0 0-7.8z"/></symbol>
+  <symbol id="i-quote" viewBox="0 0 24 24"><path d="M10 11H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v4c0 3-1.5 5-4 6"/><path d="M19 11h-4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v4c0 3-1.5 5-4 6"/></symbol>
+  <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></symbol>
+  <symbol id="i-ext" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14 21 3"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></symbol>
+  <symbol id="i-doc" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M23 4v6h-6"/><path d="M20.5 15a9 9 0 1 1-2.1-9.4L23 10"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="i-dot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/></symbol>
+  <symbol id="i-at" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.9 7.9"/></symbol>
+  <symbol id="i-block" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/></symbol>
+  <symbol id="i-flag" viewBox="0 0 24 24"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><path d="M4 22v-7"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></symbol>
+  <symbol id="i-rss" viewBox="0 0 24 24"><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-graph" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="8" r="2.5"/><circle cx="9" cy="18" r="2.5"/><path d="M8.3 7l7.4.8M7 8.4l1.4 7.2M16.4 10l-5.6 6.4"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 2 2 7l10 5 10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></symbol>
+</svg>
+
+<div class="proto-bar" role="toolbar" aria-label="프로토타입 제어">
+  <span class="proto-badge">PROTOTYPE · /syndication 1 · 교류 스트림</span>
+  <span class="proto-group"><span class="proto-lbl">데이터</span><button data-p-data="basic" aria-pressed="true">스크린샷과 같은 모양</button><button data-p-data="rich" aria-pressed="false">긴 글타래 · CW · 미디어 · 투표</button></span>
+  <span class="proto-group"><span class="proto-lbl">폭</span><button data-p-width="wide" aria-pressed="true">넓게</button><button data-p-width="mid" aria-pressed="false">중간 1024</button><button data-p-width="narrow" aria-pressed="false">좁게 390</button></span>
+  <span class="proto-group"><span class="proto-lbl">테마</span><button data-p-theme="light" aria-pressed="true">밝게</button><button data-p-theme="dark" aria-pressed="false">어둡게</button></span>
+  <span class="proto-group"><span class="proto-lbl">API 제공자</span><button data-p-api="1" aria-pressed="true">있음</button><button data-p-api="0" aria-pressed="false">없음</button></span>
+  <span class="proto-group"><button data-p-notes aria-pressed="true" aria-controls="proto-notes">바뀌는 점</button></span>
+</div>
+<div class="proto-notes" id="proto-notes">
+  <b>바뀌는 점 (기능은 그대로, 보이는 방식만 유저 홈과 같게)</b>
+  <ol>
+    <li><b>리더 → 글타래.</b> 원글 사슬은 세로선으로 이은 압축 노드, 고른 글은 가운데 강조, 그 글의 답글은 아래 나무 구조. 같은 대화의 다른 갈래는 접어 둡니다. 지금은 모든 글이 같은 크기 패널로 쌓입니다.</li>
+    <li><b>본문은 평문이 기본.</b> 높이 260px 고정 격리 프레임은 <code>본문 보기</code>를 누를 때만 엽니다. 지금은 글마다 프레임이 하나씩 열립니다.</li>
+    <li><b>상호작용 막대는 유저 홈과 같은 부품.</b> 답글 · 부스트 · 좋아요 · 인용 · 북마크를 아이콘과 수로 보여 줍니다. 별도의 <code>좋아요 N · 부스트 N · 인용 N</code> 글줄은 막대의 수로 합칩니다. 별 아이콘은 북마크 아이콘으로 바뀝니다.</li>
+    <li><b>행의 글 버튼을 줄임.</b> <code>안 읽음 표시</code>는 행 왼쪽 점(누르면 전환, <kbd>u</kbd>), <code>지식베이스에 적재</code>는 <code>적재</code> 버튼(같은 동작). 수정 · 삭제 · 액터 차단 · 신고 · 원문은 <code>⋯</code> 메뉴. 글타래의 가운데 글에는 모두 그대로 보입니다.</li>
+    <li><b>답글 맥락.</b> 행에 <code>↩ @상대 님에게 답글</code>과 원글 2줄, 내 글에 이은 글은 <code>↳ 이어진 글</code>. 지금의 <code>↩ 답글</code> 배지를 대신합니다.</li>
+    <li><b>링크 줄.</b> 본문 안의 링크만 보입니다. 글 자신의 주소는 머리의 <code>원문 ↗</code>로 엽니다. 지금은 모든 패널에 글 자신의 주소가 링크 칩으로 붙습니다.</li>
+    <li><b>탐색.</b> <kbd>Esc</kbd>와 <code>← 타임라인</code>으로 닫기, 주소 <code>?item=</code> 동기화, 좁은 폭에서는 글타래가 목록 자리를 대신합니다. 원글을 늦게 가져와도 읽던 글의 위치는 움직이지 않습니다.</li>
+  </ol>
+</div>
+<div class="proto-subbar"><span>주소: <code id="p-addr">/syndication?stage=collect</code></span><span>단축키: <kbd>j</kbd>/<kbd>k</kbd> 이동 · <kbd>Enter</kbd> 열기 · <kbd>Esc</kbd> 닫기 · <kbd>s</kbd> 북마크 · <kbd>u</kbd> 안 읽음</span><span>버튼 동작 중 대화상자를 여는 것은 안내 메시지로 대신합니다 (지금과 같은 대화상자).</span></div>
+
+<div class="stage-wrap">
+<div class="device" id="device" data-width="wide">
+  <header class="appbar">
+    <span class="brand"><i aria-hidden="true"></i>Claire Bible</span>
+    <nav class="appnav" aria-label="공개 메뉴"><span>테마</span><span>디렉터리</span><span>소개</span></nav>
+    <span class="appsearch"><svg class="ic sm"><use href="#i-search"/></svg>검색 · 이동 · 명령</span>
+    <span class="apptabs"><span><svg class="ic sm"><use href="#i-home"/></svg>홈</span><span><svg class="ic sm"><use href="#i-doc"/></svg>본문</span><span><svg class="ic sm"><use href="#i-graph"/></svg>그래프</span><span class="on"><svg class="ic sm"><use href="#i-rss"/></svg>신디케이션</span></span>
+    <span class="appright"><button class="newnote" type="button" data-act="compose"><svg class="ic sm"><use href="#i-pen"/></svg><span>새 노트</span></button><span class="sqbtn"><svg class="ic"><use href="#i-bell"/></svg></span><span class="sqbtn"><svg class="ic"><use href="#i-layers"/></svg></span><span class="sqbtn"><svg class="ic"><use href="#i-menu"/></svg></span></span>
+  </header>
+  <nav class="stagebar" aria-label="흐름">
+    <button type="button" class="stage on" style="--st:var(--stage-collect)" aria-current="page"><b>1 · 교류</b> <small>연합 클라이언트 · 계정</small><small id="stage-counts">안 읽음 0 · 멘션 0</small></button>
+    <button type="button" class="stage" style="--st:var(--stage-ingest)"><b>2 · 적재 · 발행</b> <small>지식베이스 · 공유 전달 · 발행</small><small>문서 300 · 발행됨 2</small></button>
+    <button type="button" class="stage" style="--st:var(--stage-publish)"><b>3 · 중재</b> <small>기여 심사 · 복선 브리지 · 세계관 확인</small><small>대기 없음</small></button>
+  </nav>
+  <div class="client">
+    <aside class="tree" aria-label="스트림과 구독">
+      <div class="streams">
+        <h3><svg class="ic sm"><use href="#i-chev"/></svg>스트림</h3>
+        <ul id="stream-list"></ul>
+      </div>
+      <h3><svg class="ic sm"><use href="#i-chev"/></svg>팔로잉</h3>
+      <div class="tree-form"><input placeholder="@name@host 또는 액터" aria-label="팔로우할 계정"/><button class="tbtn" type="button" data-act="follow">팔로우</button></div>
+      <p>아직 팔로우한 계정이 없습니다.</p>
+      <h3><svg class="ic sm"><use href="#i-chev"/></svg>피드</h3>
+      <div class="tree-form"><input placeholder="https://example.com/feed" aria-label="피드 주소"/><button class="tbtn" type="button" data-act="follow">구독</button></div>
+      <p>아직 피드가 없습니다. 피드를 구독하거나 OPML 파일을 가져오세요.</p>
+      <p style="margin-top:14px">교류는 적재가 아닙니다. 게시물은 직접 적재할 때만 테마에 들어갑니다.</p>
+    </aside>
+    <div class="main" id="main" data-thread-open="0">
+      <section class="list-pane" id="list-pane" aria-label="타임라인"></section>
+      <section class="thread-pane" id="thread-pane" aria-labelledby="th-title"></section>
+    </div>
+  </div>
+  <footer class="keyhint" aria-hidden="true"><span><kbd>j</kbd> <kbd>k</kbd> 이동</span><span><kbd>Enter</kbd> 열기</span><span><kbd>Esc</kbd> 닫기</span><span><kbd>s</kbd> 북마크</span><span><kbd>u</kbd> 안 읽음</span><span><kbd>Ctrl</kbd> <kbd>K</kbd> 명령</span></footer>
+  <div class="menu" id="menu" role="menu" aria-hidden="true"></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+</div>
+</div>
+
+<script>
+(() => {
+"use strict";
+const H = 3600e3, D = 24 * H, MIN = 60e3;
+const NOW = Date.UTC(2026, 11, 10, 6, 0); // 2026-12-10 15:00 KST
+
+const PEOPLE = {
+  me: { name: "FoW", handle: "@FoW@claire.bible", origin: "own" },
+  news: { name: "Claire 개발 소식", handle: "@news@claire.bible", origin: "claire" },
+  software: { name: "New fediverse software", handle: "@software@stats.example", origin: "remote" },
+  mira: { name: "mira ⁂", handle: "@mira@social.example", origin: "remote" },
+  hana: { name: "한아름", handle: "@hana@mastodon.example", origin: "remote" },
+  ilse: { name: "Ilse Varga", handle: "@ilse@scholar.example", origin: "remote" },
+  tomas: { name: "Tomás", handle: "@tomas@fosstodon.example", origin: "remote" },
+  archive: { name: "Open Atlas Archive", handle: "@archive@lib.example", origin: "remote" },
+  noor: { name: "Noor", handle: "@noor@social.example", origin: "remote" },
+  jun: { name: "준", handle: "@jun@blog.example", origin: "remote" },
+};
+
+function basicData() {
+  return [
+    { id: "a1", a: "software", ctx: "A", rep: null, t: NOW - 3 * D - 80 * MIN, lang: "en", fetchLater: true, links: ["https://fedistats.example/software/claire-bible"], text: "New on FediStats: Claire Bible\n\nSeen on 1 server so far, including claire.bible.\n\nhttps://fedistats.example/software/claire-bible" },
+    { id: "a2", a: "mira", ctx: "A", rep: "a1", t: NOW - 3 * D - 65 * MIN, lang: "en", inTl: true, unread: true, mention: true, men: ["@software@stats.example"], text: "hello @FoW" },
+    { id: "a3", a: "me", ctx: "A", rep: "a2", t: NOW - 3 * D - 59 * MIN, lang: "en", inTl: true, men: ["@mira@social.example", "@fow@netspheres.one"], text: "Hi Mira, this site is under construction. Please message to my main handle.", likes: 1, boosts: 0, quotes: 0, replies: 0 },
+    { id: "a4", a: "me", ctx: "C", rep: "a5", t: NOW - 9 * D, lang: "en", inTl: true, text: "For the people who are still alive.", likes: 0, boosts: 0, quotes: 0, replies: 0 },
+    { id: "a5", a: "me", ctx: "C", rep: null, t: NOW - 18 * D, lang: "en", inTl: true, text: "A world above.", likes: 1, boosts: 0, quotes: 0, replies: 1 },
+  ];
+}
+function richData() {
+  return basicData().concat([
+    { id: "b1", a: "hana", ctx: "B", rep: null, t: NOW - 2 * D, inTl: true, text: "개인 지식 그래프를 쓰는 분들께 묻습니다. 문서에서 개체를 뽑을 때 어디까지 자동으로 두시나요?" },
+    { id: "b2", a: "ilse", ctx: "B", rep: "b1", t: NOW - 2 * D + 50 * MIN, inTl: true, starred: true, men: ["@hana@mastodon.example"], links: ["https://scholar.example/notes/entity-review"], text: "저는 관계만 사람이 확인합니다. 개체 이름은 거의 자동으로 둡니다.\n\n정리한 메모: https://scholar.example/notes/entity-review" },
+    { id: "b3", a: "me", ctx: "B", rep: "b2", t: NOW - 2 * D + 2 * H, inTl: true, men: ["@ilse@scholar.example", "@hana@mastodon.example"], text: "Claire에서는 관계 판정을 따로 기록합니다. 판정이 쌓이면 그 기록으로 임계값을 다시 맞춥니다.", likes: 3, boosts: 1, quotes: 1, replies: 2 },
+    { id: "b4", a: "hana", ctx: "B", rep: "b3", t: NOW - 1 * D - 3 * H, inTl: true, unread: true, mention: true, men: ["@FoW@claire.bible"], text: "판정 기록도 공개하시나요? 공개라면 다른 서버에서 가져다 비교해 보고 싶어요." },
+    { id: "b5", a: "ilse", ctx: "B", rep: "b3", t: NOW - 1 * D - 1 * H, fetchLater: true, men: ["@FoW@claire.bible"], text: "임계값을 얼마나 자주 다시 맞추시는지 궁금합니다. 주기가 정해져 있나요?" },
+    { id: "b6", a: "me", ctx: "B", rep: "b4", t: NOW - 20 * H, inTl: true, men: ["@hana@mastodon.example"], text: "지식베이스가 공개면 판정 기록도 같이 공개됩니다. 비공개 지식베이스의 판정은 밖으로 나가지 않습니다.", likes: 1, boosts: 0, quotes: 0, replies: 0 },
+    { id: "b7", a: "tomas", ctx: "B", rep: "b1", t: NOW - 2 * D + 3 * H, men: ["@hana@mastodon.example"], text: "저는 전부 손으로 합니다. 느리지만 틀린 연결이 거의 없어요." },
+    { id: "b8", a: "hana", ctx: "B", rep: "b7", t: NOW - 2 * D + 4 * H, men: ["@tomas@fosstodon.example"], text: "손으로 하면 문서 몇 개쯤에서 지치시나요? 😅" },
+    { id: "c1", a: "archive", ctx: "D", rep: null, t: NOW - 6 * H, bt: NOW - 5 * H, boostedBy: "ilse", inTl: true, unread: true, links: ["https://lib.example/atlas-1890"], media: ["1890년 지도책 표지", "한반도 지도 장 (색인 포함)"], text: "1890년 지도책 스캔본 42장을 공개 도메인으로 올렸습니다. 각 장마다 지명 색인을 붙였습니다.\n\nhttps://lib.example/atlas-1890" },
+    { id: "c2", a: "noor", ctx: "E", rep: null, t: NOW - 3 * H, inTl: true, unread: true, cw: "선거 이야기", text: "투표소 앞 줄이 생각보다 길었습니다. 다들 미리 위치를 확인하고 가세요." },
+    { id: "c3", a: "jun", ctx: "F", rep: null, t: NOW - 1 * D, inTl: true, starred: true, linked: true, title: "개인 지식 관리 도구 비교 2026", links: ["https://blog.example/pkm-2026"], text: "노트 앱 여섯 개를 석 달씩 써 보고 정리했습니다. 기준은 내보내기, 링크, 검색 속도입니다. 표와 점수는 본문에 있습니다." },
+    { id: "c4", a: "hana", ctx: "G", rep: null, t: NOW - 9 * H, inTl: true, poll: { opts: [["개체 정규화", 12], ["출처 표시", 7], ["그래프 시각화", 9]], left: "2일 남음" }, text: "다음 모임 주제를 골라 주세요." },
+    { id: "c5", a: "news", ctx: "H", rep: null, t: NOW - 30 * H, inTl: true, filled: true, text: "글타래 보기가 유저 홈에 들어왔습니다. 답글과 원글 사슬을 오른쪽 칸에서 봅니다." },
+    { id: "c6", a: "me", ctx: "I", rep: null, t: NOW - 22 * H, inTl: true, quoteOf: "c3", text: "석 달씩 써 본 비교라 믿을 만합니다.", likes: 2, boosts: 0, quotes: 0, replies: 0 },
+  ]);
+}
+
+const S = {
+  data: "basic", api: true, stream: "home",
+  items: [], byId: {},
+  open: false, focus: null, listCur: null,
+  fetched: new Set(), fetching: null, frames: new Set(), confirmDel: null,
+};
+function load(kind) {
+  S.data = kind;
+  S.items = (kind === "rich" ? richData() : basicData()).map(o => Object.assign({ men: [], links: [], media: [], inTl: false, unread: false, starred: false, mention: false, fav: false, boo: false }, o));
+  S.byId = Object.fromEntries(S.items.map(o => [o.id, o]));
+  S.open = false; S.focus = null; S.listCur = null; S.fetched = new Set(); S.fetching = null; S.frames = new Set(); S.confirmDel = null;
+}
+
+// ---------- helpers ----------
+const $ = sel => document.querySelector(sel);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const ic = (name, cls = "") => `<svg class="ic ${cls}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+const own = o => o.a === "me";
+const who = o => PEOPLE[o.a];
+const visible = o => !!o && !o.deleted && (!o.fetchLater || S.fetched.has(o.ctx));
+function ago(ts) {
+  const s = (NOW - ts) / 1000;
+  if (s < 60) return "방금";
+  if (s < 3600) return Math.floor(s / 60) + "분 전";
+  if (s < 86400) return Math.floor(s / 3600) + "시간 전";
+  return Math.floor(s / 86400) + "일 전";
+}
+function absTime(ts) {
+  const d = new Date(ts + 9 * H);
+  let h = d.getUTCHours();
+  const ap = h < 12 ? "오전" : "오후";
+  h = h % 12 || 12;
+  return `${d.getUTCFullYear()}. ${d.getUTCMonth() + 1}. ${d.getUTCDate()}. ${ap} ${h}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
+}
+function initials(name) { const n = name.replace(/[^\p{L}\p{N}]/gu, ""); return n.slice(0, 2); }
+function bodyHtml(text) {
+  const parts = text.split(/\n{2,}/).map(p => esc(p)
+    .replace(/(https?:\/\/[^\s<]+)/g, m => `<a href="#" data-act="extlink">${m.replace(/^https?:\/\//, "")}</a>`)
+    .replace(/(^|[\s(])(@[A-Za-z0-9_]+(?:@[A-Za-z0-9.-]+)?)/g, (m, pre, h) => `${pre}<a href="#" data-act="extlink">${h}</a>`)
+    .replace(/\n/g, "<br>"));
+  return parts.map(p => `<p>${p}</p>`).join("");
+}
+function mentionsHtml(o) {
+  if (!o.men.length) return "";
+  return `<ul class="mention-row">${o.men.map(m => `<li><a class="mention-chip" href="#" data-act="extlink">${esc(m)}</a></li>`).join("")}</ul>`;
+}
+function counts() {
+  const tl = S.items.filter(o => o.inTl && visible(o));
+  return {
+    total: tl.length,
+    unread: tl.filter(o => o.unread).length,
+    mentions: tl.filter(o => o.mention).length,
+    unreadMentions: tl.filter(o => o.mention && o.unread).length,
+    starred: S.items.filter(o => o.starred && visible(o)).length,
+  };
+}
+function streamItems() {
+  let list = S.items.filter(visible);
+  if (S.stream === "starred") list = list.filter(o => o.starred);
+  else {
+    list = list.filter(o => o.inTl);
+    if (S.stream === "unread") list = list.filter(o => o.unread || o.id === S.listCur);
+    if (S.stream === "mentions") list = list.filter(o => o.mention);
+  }
+  return list.sort((x, y) => (y.bt || y.t) - (x.bt || x.t));
+}
+
+// ---------- pieces ----------
+function apiBar(o) {
+  const n = v => (own(o) && typeof v === "number") ? `<span class="api-count">${v}</span>` : "";
+  const lbl = (base, v) => own(o) && typeof v === "number" ? `${base} ${v}` : base;
+  return `<span class="api-bar">` +
+    `<button type="button" class="api-btn" data-act="reply" data-oid="${o.id}" aria-label="${lbl("답글", o.replies)}" title="답글">${ic("reply")}${n(o.replies)}</button>` +
+    `<button type="button" class="api-btn" data-act="boost" data-oid="${o.id}" aria-pressed="${o.boo}" aria-label="${lbl(o.boo ? "부스트 취소" : "부스트", o.boosts)}" title="${o.boo ? "부스트 취소" : "부스트"}">${ic("boost")}${n(o.boosts)}</button>` +
+    `<button type="button" class="api-btn" data-act="fav" data-oid="${o.id}" aria-pressed="${o.fav}" aria-label="${lbl(o.fav ? "좋아요 취소" : "좋아요", o.likes)}" title="${o.fav ? "좋아요 취소" : "좋아요"}">${ic("heart")}${n(o.likes)}</button>` +
+    `<button type="button" class="api-btn" data-act="quote" data-oid="${o.id}" aria-label="${lbl("인용", o.quotes)}" title="인용">${ic("quote")}${n(o.quotes)}</button>` +
+    `<button type="button" class="api-btn" data-act="bookmark" data-oid="${o.id}" aria-pressed="${o.starred}" aria-label="${o.starred ? "북마크 해제" : "북마크"}" title="${o.starred ? "북마크 해제" : "북마크"}">${ic("bookmark")}</button>` +
+    `</span>`;
+}
+function ingestBtn(o, place) {
+  if (o.linked) return `<button type="button" class="uh-btn sm" data-act="opendoc" data-oid="${o.id}">${ic("doc", "sm")}문서 열기</button>`;
+  if (o.busy) return `<button type="button" class="uh-btn sm" disabled><span class="spin" aria-hidden="true"></span>적재 중…</button>`;
+  const dis = S.api ? "" : ` disabled title="API 제공자가 없어 적재할 수 없습니다."`;
+  if (place === "focus") return `<button type="button" class="uh-btn primary" data-act="ingest" data-oid="${o.id}"${dis}>${ic("book", "sm")}지식베이스에 적재</button>`;
+  return `<button type="button" class="uh-btn sm" data-act="ingest" data-oid="${o.id}" aria-label="지식베이스에 적재"${dis}>${ic("book", "sm")}적재</button>`;
+}
+function moreBtn(o) {
+  return `<button type="button" class="api-btn" data-act="more" data-oid="${o.id}" aria-haspopup="menu" aria-expanded="false" aria-label="더 보기" title="더 보기">${ic("more", "fill")}</button>`;
+}
+function chips(o) {
+  let h = "";
+  if (o.mention) h += `<span class="uh-chip mention">멘션</span>`;
+  if (o.filled) h += `<span class="uh-chip">팔로우 전 글</span>`;
+  if (o.linked) h += `<span class="uh-chip ingested">적재됨</span>`;
+  if (o.poll) h += `<span class="uh-chip">투표</span>`;
+  if (o.media.length) h += `<span class="uh-chip">📎 ${o.media.length}</span>`;
+  if (o.edited) h += `<span class="uh-chip">수정됨</span>`;
+  return h;
+}
+function replyContext(o) {
+  if (!o.rep) return "";
+  const p = S.byId[o.rep];
+  if (p && visible(p) && own(p) && own(o)) return `<div class="uh-rp-context"><span>↳ 이어진 글</span></div>`;
+  if (p && visible(p)) return `<div class="uh-rp-context"><span>↩ <a href="#" data-act="openparent" data-oid="${p.id}">${esc(who(p).handle)}</a> 님에게 답글</span><p class="uh-rp-parent">${esc(p.cw ? "콘텐츠 경고: " + p.cw : p.text.replace(/\n+/g, " "))}</p></div>`;
+  return `<div class="uh-rp-context"><span>↩ 답글</span></div>`;
+}
+function contentHtml(o, clamp) {
+  const inner = `${mentionsHtml(o)}<div class="uh-post-body${clamp ? " is-clamped" : ""}">${bodyHtml(o.text)}</div>`;
+  if (o.cw) return `<details class="uh-cw"><summary>${ic("eye", "sm")}콘텐츠 경고: ${esc(o.cw)}</summary>${inner}</details>`;
+  return inner;
+}
+function quoteBox(o) {
+  if (!o.quoteOf) return "";
+  const q = S.byId[o.quoteOf];
+  return `<div class="uh-quote-box">인용한 글 · <b>${esc(who(q).handle)}</b> ${esc(q.title || q.text.slice(0, 60))}</div>`;
+}
+
+// ---------- timeline ----------
+function rowHtml(o) {
+  const cur = S.open && o.id === S.listCur;
+  const p = who(o);
+  return `<article class="uh-post${o.unread ? " is-unread" : ""}${cur ? " is-current" : ""}" data-id="${o.id}" tabindex="0"${cur ? ' aria-current="true"' : ""} aria-label="${esc(p.name)}, ${ago(o.t)}${o.unread ? ", 안 읽음" : ""}">` +
+    `<button type="button" class="unread-dot" data-act="unread" data-oid="${o.id}" aria-label="${o.unread ? "읽음 표시" : "안 읽음 표시"}" title="${o.unread ? "읽음 표시" : "안 읽음 표시"}"><span></span></button>` +
+    (o.boostedBy ? `<div class="uh-boost">${ic("boost", "sm")}${esc(PEOPLE[o.boostedBy].name)} 님이 부스트</div>` : "") +
+    `<div class="uh-post-meta"><span class="uh-post-author">${esc(p.name)}</span><span>${esc(p.handle)}</span><span aria-hidden="true">·</span><time>${ago(o.t)}</time>${chips(o)}</div>` +
+    replyContext(o) +
+    (o.title ? `<h3 class="uh-post-title">${esc(o.title)}</h3>` : "") +
+    contentHtml(o, true) +
+    (o.media.length ? `<div class="thumbs">${o.media.map(m => `<span class="thumb" role="img" aria-label="${esc(m)}"></span>`).join("")}</div>` : "") +
+    (o.poll ? `<div class="poll-mini">투표 · ${o.poll.opts.reduce((s, x) => s + x[1], 0)}표 · ${o.poll.left}</div>` : "") +
+    quoteBox(o) +
+    `<div class="uh-post-foot">${apiBar(o)}<span class="sp"></span>${ingestBtn(o, "row")}${moreBtn(o)}</div>` +
+    `</article>`;
+}
+const STREAMS = [["home", "home", "홈"], ["unread", "dot", "안 읽음"], ["mentions", "at", "멘션 · 답글"], ["starred", "bookmark", "북마크"]];
+function renderTree() {
+  const c = counts();
+  const pill = { home: [c.total, false], unread: [c.unread, c.unread > 0], mentions: [c.unreadMentions, c.unreadMentions > 0], starred: [c.starred, false] };
+  $("#stream-list").innerHTML = STREAMS.map(([k, i, l]) => `<li><button type="button" class="tt-item" data-act="stream" data-stream="${k}"${S.stream === k ? ' aria-current="true"' : ""}>${ic(i, "sm")}${l}<span class="pill${pill[k][1] ? " fresh" : ""}">${pill[k][0]}</span></button></li>`).join("");
+  $("#stage-counts").textContent = `안 읽음 ${c.unread} · 멘션 ${c.unreadMentions}`;
+}
+function renderList() {
+  const list = streamItems();
+  const label = STREAMS.find(s => s[0] === S.stream)[2];
+  $("#list-pane").innerHTML = `<div class="list-head"><b>${label}</b><span>게시물 ${list.length}</span><span class="sp"></span><button type="button" class="uh-btn sm" data-act="refresh">${ic("refresh", "sm")}새로고침</button></div>` +
+    (list.length ? list.map(rowHtml).join("") + `<button type="button" class="uh-btn sm list-more" data-act="more-list">이전 게시물</button>` : `<p class="list-empty">이 스트림에 게시물이 없습니다.</p>`);
+}
+
+// ---------- thread ----------
+function threadOf(fid) {
+  const f = S.byId[fid];
+  const ctxItems = S.items.filter(x => x.ctx === f.ctx && visible(x));
+  const seen = new Set([fid]);
+  const anc = [];
+  let p = f.rep;
+  while (p && visible(S.byId[p]) && !seen.has(p)) { anc.unshift(S.byId[p]); seen.add(p); p = S.byId[p].rep; }
+  const missing = !!p; // the chain continues but the parent is not stored (yet)
+  const reps = [];
+  const kids = id => ctxItems.filter(x => x.rep === id).sort((a, b) => a.t - b.t);
+  (function walk(id, d) { for (const k of kids(id)) { if (seen.has(k.id)) continue; seen.add(k.id); reps.push([k, d]); walk(k.id, d + 1); } })(fid, 0);
+  const others = ctxItems.filter(x => !seen.has(x.id)).sort((a, b) => a.t - b.t);
+  return { anc, reps, others, missing, size: ctxItems.length };
+}
+function originLabel(o) {
+  const g = who(o).origin;
+  return g === "remote" ? "다른 서버" : g === "claire" ? "클레어바이블 서버" : "";
+}
+function frameHtml(o) {
+  if (!S.frames.has(o.id)) return "";
+  return `<div class="frame-cap">격리된 본문 · ${esc(who(o).name)} 님의 게시물 본문</div><div class="uh-th-frame" role="document" aria-label="${esc(who(o).name)} 님의 게시물 본문">${o.title ? `<p><b>${esc(o.title)}</b></p>` : ""}${o.text.split(/\n{2,}/).map(p => `<p>${esc(p).replace(/(https?:\/\/[^\s<]+)/g, '<a href="#">$1</a>').replace(/\n/g, "<br>")}</p>`).join("")}</div>`;
+}
+function frameBtn(o) {
+  if (who(o).origin !== "remote") return "";
+  const on = S.frames.has(o.id);
+  return `<button type="button" class="uh-btn sm" data-act="frame" data-oid="${o.id}" aria-expanded="${on}">${ic("eye", "sm")}${on ? "본문 닫기" : "본문 보기"}</button>`;
+}
+function nodeHtml(o, { line = false, depth = 0 } = {}) {
+  const p = who(o);
+  const org = originLabel(o);
+  return `<article class="uh-th-node${line ? " has-line" : ""}" data-node="${o.id}" tabindex="0" style="--depth:${Math.min(depth, 3)}" aria-label="${esc(p.name)}의 게시물. 누르면 이 글을 글타래 가운데에 둡니다.">` +
+    `<span class="uh-ava sm" aria-hidden="true">${esc(initials(p.name))}</span>` +
+    `<div class="uh-th-node-main">` +
+    `<div class="uh-post-meta"><span class="uh-post-author">${esc(p.name)}</span><span>${esc(p.handle)}</span><span aria-hidden="true">·</span><time title="${absTime(o.t)}">${ago(o.t)}</time>${org ? `<span class="uh-chip origin">${org}</span>` : ""}${chips(o)}</div>` +
+    (o.title ? `<h3 class="uh-post-title">${esc(o.title)}</h3>` : "") +
+    contentHtml(o, false) +
+    (o.media.length ? `<div class="thumbs">${o.media.map(m => `<span class="thumb" role="img" aria-label="${esc(m)}"></span>`).join("")}</div>` : "") +
+    quoteBox(o) + frameHtml(o) +
+    `<div class="uh-post-foot">${apiBar(o)}${frameBtn(o)}<span class="sp"></span>${moreBtn(o)}</div>` +
+    `</div></article>`;
+}
+function focusHtml(o) {
+  const p = who(o);
+  const org = originLabel(o);
+  const total = o.poll ? o.poll.opts.reduce((s, x) => s + x[1], 0) : 0;
+  const mod = own(o)
+    ? `<button type="button" class="uh-th-mod" data-act="edit" data-oid="${o.id}">${ic("edit", "sm")}수정</button><button type="button" class="uh-th-mod danger" data-act="delete" data-oid="${o.id}">${ic("trash", "sm")}${S.confirmDel === o.id ? "정말 삭제" : "삭제"}</button>`
+    : `<button type="button" class="uh-th-mod" data-act="block" data-oid="${o.id}">${ic("block", "sm")}액터 차단</button><button type="button" class="uh-th-mod" data-act="report" data-oid="${o.id}">${ic("flag", "sm")}신고</button>`;
+  const ingestRow = o.linked
+    ? `<button type="button" class="uh-btn" data-act="opendoc" data-oid="${o.id}">${ic("doc", "sm")}문서 열기</button><button type="button" class="uh-btn" data-act="publish" data-oid="${o.id}">발행…</button>`
+    : ingestBtn(o, "focus");
+  return `<article class="uh-th-focus" data-focus="${o.id}" aria-labelledby="th-focus-name">` +
+    (o.boostedBy ? `<div class="uh-boost">${ic("boost", "sm")}${esc(PEOPLE[o.boostedBy].name)} 님이 부스트</div>` : "") +
+    `<div class="uh-th-focus-head"><span class="uh-ava" aria-hidden="true">${esc(initials(p.name))}</span><span class="who"><b id="th-focus-name">${esc(p.name)}</b><span>${esc(p.handle)}${org ? " · " + org : ""}</span></span><span class="sp"></span>${chips(o)}${o.lang ? `<span class="uh-chip">${o.lang}</span>` : ""}</div>` +
+    (o.title ? `<h3 class="uh-post-title">${esc(o.title)}</h3>` : "") +
+    contentHtml(o, false) +
+    (o.media.length ? `<div class="media-grid">${o.media.map(m => `<figure role="img" aria-label="${esc(m)}">${esc(m)}</figure>`).join("")}</div>` : "") +
+    (o.poll ? `<div class="poll">${o.poll.opts.map(([l, v]) => `<div class="poll-opt"><i style="width:${Math.round(v / total * 100)}%"></i><span>${esc(l)}</span><span>${Math.round(v / total * 100)}%</span></div>`).join("")}<div class="poll-meta">${total}표 · ${o.poll.left}<span class="sp"></span><button type="button" class="uh-btn sm" data-act="vote" data-oid="${o.id}">투표</button></div></div>` : "") +
+    quoteBox(o) +
+    (o.links.length ? `<div class="link-row"><span>링크</span>${o.links.map(u => `<button type="button" class="link-chip" data-act="linkchip" data-oid="${o.id}" title="앱 안에서 읽기">${ic("link", "sm")}${esc(u.replace(/^https?:\/\//, ""))}</button>`).join("")}<button type="button" class="uh-btn sm" data-act="linkingest" data-oid="${o.id}"${S.api ? "" : " disabled"}>적재하기</button></div>` : "") +
+    frameHtml(o) +
+    `<div class="uh-th-when"><time>${absTime(o.t)}</time> · 게시</div>` +
+    `<div class="uh-post-foot">${apiBar(o)}${frameBtn(o)}</div>` +
+    `<div class="th-ingest">${ingestRow}<span class="sp"></span>${mod}</div>` +
+    (!S.api && !o.linked ? `<p class="th-ingest-note">API 제공자가 없어 적재할 수 없습니다. 에이전트 클라이언트로 적재할 수 있습니다.</p>` : "") +
+    `</article>`;
+}
+function renderThread() {
+  const pane = $("#thread-pane");
+  $("#main").dataset.threadOpen = S.open ? "1" : "0";
+  if (!S.open) {
+    pane.innerHTML = `<div class="th-empty"><p>읽을 게시물을 선택하세요.</p><p><kbd>j</kbd> <kbd>k</kbd> 이동 · <kbd>Enter</kbd> 열기</p></div>`;
+    return;
+  }
+  const f = S.byId[S.focus];
+  const th = threadOf(f.id);
+  const fetching = S.fetching === f.ctx;
+  const ext = who(f).origin === "remote" ? `<button type="button" class="uh-btn sm" data-act="origin" data-oid="${f.id}">원문 ${ic("ext", "sm")}</button>` : `<button type="button" class="uh-btn sm" data-act="origin" data-oid="${f.id}">고유 주소 열기 ${ic("ext", "sm")}</button>`;
+  let h = `<div class="uh-th-head"><button type="button" class="uh-btn sm" data-act="back">${ic("back", "sm")}타임라인</button><h2 class="uh-th-title" id="th-title" tabindex="-1">글타래</h2><span class="th-count">게시물 ${th.size}개</span><span class="th-fetch" role="status">${fetching ? `<span class="spin" aria-hidden="true"></span>더 가져오는 중…` : ""}</span><span class="sp"></span>${ext}</div><div class="uh-th-body">`;
+  if (th.missing) h += `<div class="uh-th-empty has-line"><span class="uh-ava sm" aria-hidden="true"></span><span>${fetching ? "원글을 가져오는 중…" : "원글을 볼 수 없습니다. 지워졌거나 공개 글이 아닙니다."}</span></div>`;
+  h += th.anc.map(o => nodeHtml(o, { line: true })).join("");
+  h += focusHtml(f);
+  h += `<div class="th-sec-head"><b>답글 ${th.reps.length}</b><span>공개 답글만 보입니다</span></div>`;
+  h += th.reps.length ? th.reps.map(([o, d]) => nodeHtml(o, { depth: d })).join("") : `<p class="th-none">${fetching ? "다른 서버에서 답글을 더 찾고 있습니다. 찾은 답글은 이 자리에 더해집니다." : "아직 답글이 없습니다."}</p>`;
+  if (th.others.length) h += `<details class="th-others"><summary>${ic("chev", "sm")}같은 대화의 다른 글 ${th.others.length}개 <small>다른 갈래</small></summary>${th.others.map(o => nodeHtml(o)).join("")}</details>`;
+  h += `</div>`;
+  const keepOthers = pane.querySelector("details.th-others")?.open;
+  pane.innerHTML = h;
+  if (keepOthers) { const d = pane.querySelector("details.th-others"); if (d) d.open = true; }
+}
+function renderAll() {
+  const key = activeKey();
+  renderTree(); renderList(); renderThread();
+  restoreFocus(key);
+  $("#p-addr").textContent = "/syndication?stage=collect" + (S.open ? "&item=" + S.focus : "") + (S.stream !== "home" ? "&stream=" + S.stream : "");
+}
+function activeKey() {
+  const a = document.activeElement;
+  if (!a || a === document.body) return null;
+  const region = a.closest("#list-pane") ? "list" : a.closest("#thread-pane") ? "thread" : a.closest(".tree") ? "tree" : null;
+  if (!region) return null;
+  if (a.dataset.act) return { region, sel: `[data-act="${a.dataset.act}"]` + (a.dataset.oid ? `[data-oid="${a.dataset.oid}"]` : "") + (a.dataset.stream ? `[data-stream="${a.dataset.stream}"]` : "") };
+  if (a.dataset.id) return { region, sel: `[data-id="${a.dataset.id}"]` };
+  if (a.dataset.node) return { region, sel: `[data-node="${a.dataset.node}"]` };
+  if (a.id) return { region, sel: "#" + a.id };
+  return null;
+}
+function restoreFocus(key) {
+  if (!key) return;
+  const root = key.region === "list" ? $("#list-pane") : key.region === "thread" ? $("#thread-pane") : $(".tree");
+  const el = root.querySelector(key.sel);
+  if (el) el.focus({ preventScroll: true });
+}
+
+// Scroll rule: if the ancestors take less than 45% of the pane, start at the top; otherwise show the focus with a peek of the last ancestor.
+function placeThreadScroll() {
+  const pane = $("#thread-pane");
+  const focus = pane.querySelector(".uh-th-focus");
+  if (!focus) return;
+  const head = pane.querySelector(".uh-th-head").offsetHeight;
+  const top = focus.offsetTop - head;
+  pane.scrollTop = top < pane.clientHeight * 0.45 ? 0 : Math.max(0, top - 72);
+}
+const isNarrow = () => $("#main").clientWidth < 720;
+
+function openItem(id, { via = "click" } = {}) {
+  const o = S.byId[id];
+  if (!o) return;
+  const sameThread = S.open && S.focus === id;
+  S.open = true; S.focus = id;
+  if (streamItems().some(x => x.id === id)) S.listCur = id;
+  if (o.unread) o.unread = false;
+  S.confirmDel = null;
+  maybeFetch(o.ctx);
+  renderAll();
+  if (!sameThread) placeThreadScroll();
+  if (isNarrow() || via === "node") $("#th-title")?.focus({ preventScroll: true });
+}
+function closeThread() {
+  if (!S.open) return;
+  const back = S.listCur;
+  S.open = false; S.focus = null; S.confirmDel = null;
+  renderAll();
+  const row = back && $(`#list-pane [data-id="${back}"]`);
+  if (row) { row.focus({ preventScroll: true }); row.scrollIntoView({ block: "nearest" }); }
+}
+function maybeFetch(ctx) {
+  if (S.fetched.has(ctx) || S.fetching) return;
+  const hasLate = S.items.some(x => x.ctx === ctx && x.fetchLater);
+  if (!hasLate) { S.fetched.add(ctx); return; }
+  S.fetching = ctx;
+  setTimeout(() => {
+    S.fetched.add(ctx);
+    S.fetching = null;
+    // Keep the reading position: the focus post must not move when posts appear above it.
+    const pane = $("#thread-pane");
+    const fBefore = pane.querySelector(".uh-th-focus");
+    const before = fBefore ? fBefore.getBoundingClientRect().top : 0;
+    const anchored = pane.scrollTop > 0;
+    renderAll();
+    const fAfter = pane.querySelector(".uh-th-focus");
+    if (fAfter && anchored) pane.scrollTop += fAfter.getBoundingClientRect().top - before;
+  }, 1600);
+}
+
+// ---------- menu ----------
+let menuFor = null;
+function openMenu(btn) {
+  const o = S.byId[btn.dataset.oid];
+  const menu = $("#menu");
+  const items = [];
+  if (!btn.closest(".uh-post")) items.push(o.linked ? ["opendoc", "doc", "문서 열기"] : ["ingest", "book", "지식베이스에 적재", !S.api]);
+  else items.push(["unread", "dot", o.unread ? "읽음 표시" : "안 읽음 표시"]);
+  items.push(["origin", "ext", who(o).origin === "remote" ? "원문 열기" : "고유 주소 열기"], ["copy", "link", "링크 복사"], ["hr"]);
+  if (own(o)) items.push(["edit", "edit", "수정"], ["delete", "trash", S.confirmDel === o.id ? "정말 삭제" : "삭제", false, true]);
+  else items.push(["block", "block", "액터 차단"], ["report", "flag", "신고"]);
+  menu.innerHTML = items.map(([a, i, l, dis, danger]) => a === "hr" ? "<hr>" : `<button type="button" role="menuitem" data-act="${a}" data-oid="${o.id}"${dis ? " disabled" : ""}${danger ? ' class="danger"' : ""}>${ic(i, "sm")}${l}</button>`).join("");
+  const dev = $("#device").getBoundingClientRect();
+  const r = btn.getBoundingClientRect();
+  menu.style.right = (dev.right - r.right) + "px";
+  menu.classList.remove("up");
+  menu.style.top = (r.bottom - dev.top + 4) + "px";
+  menu.style.bottom = "";
+  menu.classList.add("is-open");
+  menu.setAttribute("aria-hidden", "false");
+  if (r.bottom + menu.offsetHeight + 8 > dev.bottom) { menu.classList.add("up"); menu.style.top = ""; menu.style.bottom = (dev.bottom - r.top + 4) + "px"; }
+  btn.setAttribute("aria-expanded", "true");
+  menuFor = btn;
+  menu.querySelector("button:not(:disabled)")?.focus({ preventScroll: true });
+}
+function closeMenu(returnFocus) {
+  const menu = $("#menu");
+  if (!menu.classList.contains("is-open")) return false;
+  menu.classList.remove("is-open");
+  menu.setAttribute("aria-hidden", "true");
+  if (menuFor) { menuFor.setAttribute("aria-expanded", "false"); if (returnFocus && document.contains(menuFor)) menuFor.focus({ preventScroll: true }); }
+  menuFor = null;
+  return true;
+}
+
+// ---------- toast ----------
+let toastTimer = 0;
+function toast(msg) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.classList.add("is-on");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove("is-on"), 2200);
+}
+
+// ---------- actions ----------
+function act(name, oid, el) {
+  const o = oid ? S.byId[oid] : null;
+  const fromMenu = !!el.closest("#menu");
+  if (fromMenu && name !== "delete") closeMenu(false);
+  switch (name) {
+    case "unread": o.unread = !o.unread; renderAll(); break;
+    case "bookmark": o.starred = !o.starred; renderAll(); break;
+    case "fav": o.fav = !o.fav; if (own(o)) o.likes += o.fav ? 1 : -1; renderAll(); break;
+    case "boost": o.boo = !o.boo; if (own(o)) o.boosts += o.boo ? 1 : -1; renderAll(); break;
+    case "reply": toast(`${who(o).handle} 님에게 답글 — 지금과 같은 작성 대화상자가 열립니다`); break;
+    case "quote": toast("인용 — 지금과 같은 작성 대화상자가 열립니다"); break;
+    case "compose": toast("새 노트 — 지금과 같은 작성 대화상자가 열립니다"); break;
+    case "ingest":
+      if (!S.api || o.busy) break;
+      o.busy = true; renderAll();
+      setTimeout(() => { o.busy = false; o.linked = true; renderAll(); toast("지식베이스에 적재했습니다"); }, 900);
+      break;
+    case "opendoc": toast("2 · 적재 · 발행의 문서 보기로 이동합니다"); break;
+    case "publish": toast("발행 보기 — 지금과 같습니다"); break;
+    case "frame": S.frames.has(oid) ? S.frames.delete(oid) : S.frames.add(oid); renderAll(); break;
+    case "origin": toast("새 탭에서 엽니다"); break;
+    case "copy": toast("링크를 복사했습니다"); break;
+    case "extlink": toast("링크를 새 탭에서 엽니다"); break;
+    case "linkchip": toast("앱 안에서 읽기 — 지금과 같은 링크 읽기 대화상자"); break;
+    case "linkingest": toast("첫 링크를 적재합니다 — 지금과 같습니다"); break;
+    case "vote": toast("투표했습니다"); break;
+    case "edit": toast("수정 — 지금과 같은 작성 대화상자"); break;
+    case "block": toast(`${who(o).handle} 액터 차단 — 지금과 같은 확인 대화상자`); break;
+    case "report": toast("신고 — 지금과 같은 신고 대화상자"); break;
+    case "delete":
+      if (S.confirmDel !== oid) { S.confirmDel = oid; if (fromMenu) { el.innerHTML = ic("trash", "sm") + "정말 삭제"; } else renderAll(); break; }
+      closeMenu(false);
+      o.deleted = true; S.confirmDel = null;
+      if (S.focus === oid) { S.open = false; S.focus = null; }
+      renderAll(); toast("삭제했습니다");
+      break;
+    case "openparent": openItem(oid, { via: "node" }); break;
+    case "back": closeThread(); break;
+    case "stream": S.stream = el.dataset.stream; renderAll(); $("#list-pane").scrollTop = 0; break;
+    case "refresh": toast("새로고침 — 30초마다 자동으로도 가져옵니다"); break;
+    case "more-list": toast("이전 게시물을 더 가져옵니다"); break;
+    case "follow": toast("지금과 같습니다"); break;
+    case "more": menuFor === el ? closeMenu(true) : (closeMenu(false), openMenu(el)); break;
+  }
+}
+
+document.addEventListener("click", e => {
+  const menu = $("#menu");
+  if (menu.classList.contains("is-open") && !e.target.closest("#menu") && !e.target.closest('[data-act="more"]')) closeMenu(false);
+  const a = e.target.closest("#device [data-act]");
+  if (a) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!a.disabled) act(a.dataset.act, a.dataset.oid, a);
+    return;
+  }
+  if (e.target.closest("a, button, input, summary, select, textarea, .uh-th-frame")) return;
+  if (String(getSelection())) return;
+  const row = e.target.closest("#list-pane .uh-post[data-id]");
+  if (row) { openItem(row.dataset.id); return; }
+  const node = e.target.closest("#thread-pane [data-node]");
+  if (node) openItem(node.dataset.node, { via: "node" });
+});
+
+document.addEventListener("keydown", e => {
+  const menu = $("#menu");
+  if (menu.classList.contains("is-open")) {
+    const btns = [...menu.querySelectorAll("button:not(:disabled)")];
+    const i = btns.indexOf(document.activeElement);
+    if (e.key === "Escape") { e.preventDefault(); closeMenu(true); return; }
+    if (e.key === "ArrowDown") { e.preventDefault(); btns[(i + 1) % btns.length].focus(); return; }
+    if (e.key === "ArrowUp") { e.preventDefault(); btns[(i - 1 + btns.length) % btns.length].focus(); return; }
+    if (e.key === "Tab") { closeMenu(false); }
+    return;
+  }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.target.closest("input, textarea, select, [contenteditable]")) return;
+  if (e.key === "Escape") { if (S.open) { e.preventDefault(); closeThread(); } return; }
+  if ((e.key === "Enter" || e.key === " ") && e.target.matches(".uh-post[data-id]")) { e.preventDefault(); openItem(e.target.dataset.id, { via: "key" }); return; }
+  if ((e.key === "Enter" || e.key === " ") && e.target.matches("[data-node]")) { e.preventDefault(); openItem(e.target.dataset.node, { via: "node" }); return; }
+  if (e.key === "j" || e.key === "k") {
+    e.preventDefault();
+    const list = streamItems();
+    if (!list.length) return;
+    let i = list.findIndex(o => o.id === S.listCur);
+    i = i < 0 ? 0 : Math.max(0, Math.min(list.length - 1, i + (e.key === "j" ? 1 : -1)));
+    openItem(list[i].id, { via: "key" });
+    const row = $(`#list-pane [data-id="${list[i].id}"]`);
+    if (row && !isNarrow()) { row.focus({ preventScroll: true }); row.scrollIntoView({ block: "nearest" }); }
+    return;
+  }
+  if (e.key === "s") { const id = S.focus || S.listCur; if (id) act("bookmark", id, document.body); return; }
+  if (e.key === "u") { const id = S.listCur || S.focus; if (id) act("unread", id, document.body); return; }
+});
+
+// ---------- prototype controls ----------
+function press(attr, val) { document.querySelectorAll(`[${attr}]`).forEach(b => b.setAttribute("aria-pressed", String(b.getAttribute(attr) === val))); }
+document.querySelectorAll("[data-p-data]").forEach(b => b.addEventListener("click", () => { press("data-p-data", b.dataset.pData); load(b.dataset.pData); S.stream = "home"; renderAll(); }));
+document.querySelectorAll("[data-p-width]").forEach(b => b.addEventListener("click", () => { press("data-p-width", b.dataset.pWidth); $("#device").dataset.width = b.dataset.pWidth; renderAll(); }));
+document.querySelectorAll("[data-p-theme]").forEach(b => b.addEventListener("click", () => { press("data-p-theme", b.dataset.pTheme); document.documentElement.dataset.theme = b.dataset.pTheme; }));
+document.querySelectorAll("[data-p-api]").forEach(b => b.addEventListener("click", () => { press("data-p-api", b.dataset.pApi); S.api = b.dataset.pApi === "1"; renderAll(); }));
+$("[data-p-notes]").addEventListener("click", e => { const n = $("#proto-notes"); n.hidden = !n.hidden; e.currentTarget.setAttribute("aria-pressed", String(!n.hidden)); });
+
+load("basic");
+renderAll();
+})();
+</script>
+</body>
+</html>
