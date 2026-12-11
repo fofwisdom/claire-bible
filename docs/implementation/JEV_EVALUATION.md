@@ -241,3 +241,32 @@ The lowest Jev probability of a positive is 0.32 now (0.79 in §1.6). The eviden
 - Confirm the labels: the two UNSURE pairs of §2.3, and the false merge VMware Telco Cloud Infrastructure → VMware Telco Cloud Platform (document of 2026-11-30).
 - Roles (b) and (c) need a new owner decision (design section "Decision role").
 - The gate of 150 positives is not possible with the current collection (items 1 and 2 of §2.7).
+
+---
+
+## 3. Shadow data of 2026-12-11
+
+Basis: graph bundles `gb_20261211_035344_3b3ce47c` (knowledge base 0), `gb_20261211_035409_43565df0` (5), `gb_20261211_035417_805a4b3a` (2), `gb_20261211_035430_e0d9c496` (1), `gb_20261211_035439_1a7be9e3` (3), production, 2026-12-11.
+
+### 3.1 Gemini Decisions shadow [measured]
+
+- The switch is on in production (`decisions_shadow_enabled: true`). 84 decisions of 9 documents have the record (knowledge base 0: 74 of 7 documents; knowledge base 3: 10 of 2 documents), 2026-12-07 11:01 to 2026-12-11 00:43.
+- No request has an answer. Entity requests: `error:RuntimeError` 34 (17 decisions, two requests each), `circuit_open` 129, `no_context` 5. Relation requests: `circuit_open` for all 9 documents. Thus 0 scored pairs, 0 pre-labels from the shadow, and no comparison.
+- Pattern in each document: the first two decisions fail in 5 to 30 ms (about 900 ms for the first call of a process), the circuit opens after 3 failures, and each later request of the document is `circuit_open`.
+- Cause [code, reproduced]: `_client_create` returned `client.decisions.create` and did not keep the `genai.Client`. `Client.__del__` closes the HTTP client, thus each call raised `RuntimeError` "Cannot send a request, as the client has been closed." without a request to Google. The pre-label of the pair review and the alias correction sweep use the same factory. The bundles have 0 pre-labels and 0 alias correction queries: nobody called them, thus the failure did not show there, but each of their calls would fail in the same way. The record had only the type name of the error.
+- Fix (2026-12-11): the factory returns a function that holds the client; a failed call records 200 characters of the error text; a test calls a closed local port after a garbage collection.
+
+### 3.2 Relation judgement record [measured]
+
+- 76 judgements (knowledge base 0: 65 in 7 documents; knowledge base 3: 11 in 2 documents), all with judge status `ok`. 8 have a relation (`uses` 5, `authored_by`, `implements`, `part_of` 1 each); 8 edges added, 0 refused by the TBox. Judge latency p50 7.8 s, p95 12.2 s (knowledge base 0).
+
+### 3.3 Coverage [measured]
+
+- Knowledge base 0: each document since the deploy (2026-12-07 11:48) has the shadow record on each decision with candidates. The two documents before it (01:52, 02:19) have Jev only.
+- Knowledge base 3 (personal, member account): the two documents after the deploy have the shadow record; the four before it have none.
+- Knowledge base 5 (shared, real, new): 46 decisions with candidates and no shadow record. Their outcomes are `invariant_reject` 23 and `no_judge` 111: a contribution copies a document without a judge (`collaboration/contributions.py` gives no judge and no shadow). This is the design, not a gap.
+- Jev: 74 decisions since 2026-12-07, all `ok`, administrator account only (design decision 9).
+
+### 3.4 Next
+
+The evaluation of `DECISIONS_SHADOW_DESIGN.md` Section 11 starts after the fix is in production and 14 days of answers are recorded.

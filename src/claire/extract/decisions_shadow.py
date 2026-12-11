@@ -20,6 +20,7 @@ from typing import Any
 
 from ..ontology import tbox
 from .alias_correction_engine import _answer_dict, _block_code_of_http_error, _input_tokens, text_windows
+from . import decisions_prelabel
 from .decisions_prelabel import CreateFn, build_pair_request
 
 logger = logging.getLogger(__name__)
@@ -33,6 +34,8 @@ INITIAL_SETTINGS: dict[str, str] = {SETTING_ENABLED: "0"}
 TIMEOUT_S = 15.0
 CIRCUIT_FAILURE_THRESHOLD = 3
 CIRCUIT_COOLDOWN_S = 600.0
+# The longest error text in a record: the status alone did not tell the cause of the first production failures (2026-12-07 to 2026-12-11)
+ERROR_TEXT_MAX = 200
 MAX_CANDIDATES = 24
 CONTEXT_MAX_WINDOWS = 3
 CONTEXT_WINDOW_CHARS = 400
@@ -172,6 +175,7 @@ class _Outcome:
     status: str
     latency_ms: float
     response: Any = None
+    error: str = ""
 
 
 @dataclass
@@ -241,8 +245,8 @@ class DecisionsShadow:
             status, counts = _failure_status(exc)
             if counts:
                 self._note(True)
-                logger.warning("Decisions shadow call failed: %s", status)
-            return _Outcome(status, round((time.perf_counter() - started) * 1000.0, 1))
+                logger.warning("Decisions shadow call failed: %s: %s", status, str(exc)[:ERROR_TEXT_MAX])
+            return _Outcome(status, round((time.perf_counter() - started) * 1000.0, 1), error=str(exc)[:ERROR_TEXT_MAX])
         self._note(False)
         return _Outcome("ok", round((time.perf_counter() - started) * 1000.0, 1), response)
 
@@ -272,6 +276,8 @@ class DecisionsShadow:
         meta["latency_ms"] = outcome.latency_ms
         if outcome.response is None:
             meta["status"] = outcome.status
+            if outcome.error:
+                meta["error"] = outcome.error
             return ShadowAnswer(meta)
         response = outcome.response
         meta["input_tokens"] = _input_tokens(response)
@@ -370,10 +376,7 @@ def _shared_executor() -> concurrent.futures.ThreadPoolExecutor:
 
 
 def _client_create(api_key: str) -> CreateFn:
-    from google import genai
-
-    client = genai.Client(api_key=api_key, http_options={"api_version": "v1beta", "timeout": int(TIMEOUT_S * 1000)})
-    return client.decisions.create
+    return decisions_prelabel._client_create(api_key, timeout_ms=int(TIMEOUT_S * 1000))
 
 
 def make_decisions_shadow(conn: sqlite3.Connection, settings: Any, *, create: CreateFn | None = None) -> DecisionsShadow | None:

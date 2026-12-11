@@ -39,11 +39,18 @@ class PrelabelRequest(NamedTuple):
     item_ids: dict[str, int]
 
 
-def _client_create(api_key: str) -> CreateFn:
+def _client_create(api_key: str, *, timeout_ms: int | None = None, base_url: str | None = None) -> CreateFn:
+    """The ``create`` function of one SDK client. The function holds the client: ``genai.Client.__del__`` closes the HTTP client, thus a bound method alone fails after a garbage collection with ``RuntimeError`` "client has been closed". ``base_url`` is for tests."""
     from google import genai
+    from google.genai import types
 
-    client = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
-    return client.decisions.create
+    http_options = types.HttpOptions(api_version="v1beta", timeout=int(timeout_ms) if timeout_ms is not None else None, base_url=base_url)
+    client = genai.Client(api_key=api_key, http_options=http_options)
+
+    def create(**kwargs: Any) -> CreateDecisionResponse:
+        return client.decisions.create(**kwargs)
+
+    return create
 
 
 def build_pair_request(

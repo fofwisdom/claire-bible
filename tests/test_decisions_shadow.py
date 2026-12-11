@@ -137,6 +137,8 @@ def test_failures_give_a_status_open_the_circuit_and_never_raise() -> None:
         return create
 
     assert status_of(raising(httpx.ReadTimeout("slow"))) == "error:ReadTimeout"
+    timed_out = ds.DecisionsShadow(raising(RuntimeError("Cannot send a request, as the client has been closed.")), executor=_InlineExecutor())
+    assert timed_out.collect(timed_out.submit(request)).meta["error"] == "Cannot send a request, as the client has been closed."
     assert status_of(raising(_Http(429))) == "http_429"
     assert status_of(raising(_Http(400, json.dumps({"error": {"code": "safety"}})))) == "blocked:safety"
     assert status_of(lambda **_k: CreateDecisionResponse(answers={})) == "error:no_answer"

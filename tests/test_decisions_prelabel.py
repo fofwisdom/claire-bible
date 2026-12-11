@@ -62,6 +62,23 @@ def test_sdk_client_has_the_decisions_resource() -> None:
     assert callable(create)
 
 
+def test_the_create_function_keeps_its_client_open_after_a_garbage_collection() -> None:
+    """``genai.Client.__del__`` closes the HTTP client. The pre-label, the alias correction, and the Decisions shadow keep only the ``create`` function, thus it must hold the client. Before the fix each production call failed with RuntimeError "client has been closed" (2026-12-07 to 2026-12-11). A closed port gives a connection error without a request to Google."""
+    import gc
+
+    from claire.extract import decisions_shadow as ds
+
+    for create in (dp._client_create("AIzaTestKeyWithoutNetwork", base_url="http://127.0.0.1:9"), ds.decisions_prelabel._client_create("AIzaTestKeyWithoutNetwork", timeout_ms=2000, base_url="http://127.0.0.1:9")):
+        gc.collect()
+        question = {"type": "noul", "instructions": "x?", "criteria": {"true_description": "a", "false_description": "b"}}
+        try:
+            create(model=dp.PRELABEL_MODEL, input="{}", questions={"c1": question})
+        except RuntimeError as exc:
+            raise AssertionError(f"the SDK client was closed: {exc}") from exc
+        except Exception as exc:  # noqa: BLE001 - any failure of the connection is the expected result
+            assert "closed" not in str(exc).lower(), exc
+
+
 def test_rule_text_change_needs_a_new_version() -> None:
     pinned = {"2026-11-20": "791d882837aa4b46788a4277d83f7dbc97883d3428f1b8a980ff9b14f2e20f65"}
     assert pinned[SAME_ENTITY_RULE_VERSION] == hashlib.sha256(f"{SAME_ENTITY_TRUE}\n{SAME_ENTITY_FALSE}".encode()).hexdigest()
