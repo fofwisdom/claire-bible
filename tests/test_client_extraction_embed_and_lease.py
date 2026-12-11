@@ -253,7 +253,7 @@ def test_fail_fast_embed_preflight_on_claim_and_dry_run_submit(tmp_path: Path) -
         )
     assert dry_rej.value.status_code == 403 and dry_rej.value.code == "provider_key_rejected"
 
-    # dry_run=True succeeds with zero network embed calls when embed_provider is ready.
+    # PP3 (owner decision PO8): the dry run runs the store of the commit, thus it embeds the payload frames (one batch call); the commit of the same frames gets them from the dry-run cache and makes no call.
     dry_ok = ce.submit_client_extraction(
         world.settings.db_file,
         kb_id=world.alice_kb.id,
@@ -268,7 +268,21 @@ def test_fail_fast_embed_preflight_on_claim_and_dry_run_submit(tmp_path: Path) -
         root_settings=prod_settings,
     )
     assert dry_ok["ok"] is True and dry_ok["dry_run"] is True and dry_ok["committed"] is False
-    assert ready_embed.batch_calls == [] and ready_embed.single_calls == []
+    assert [call["titles"] for call in ready_embed.batch_calls] == [["OpenAI", "ReasoningEngine"]] and ready_embed.single_calls == []
+    committed = ce.submit_client_extraction(
+        world.settings.db_file,
+        kb_id=world.alice_kb.id,
+        account_id=world.alice.id,
+        document_id=doc_id,
+        claim_token=claim["claim_token"],
+        expected_content_hash=claim["content_hash"],
+        payload=_valid_payload(),
+        theme_svc=ready_svc,
+        kb_settings=prod_settings,
+        root_settings=prod_settings,
+    )
+    assert committed["ok"] is True and committed["committed"] is True
+    assert len(ready_embed.batch_calls) == 1 and ready_embed.single_calls == []
 
 
 def test_precompute_entity_embeddings_batches_embed_many_for_active_and_shadow_spaces(tmp_path: Path) -> None:
@@ -573,3 +587,105 @@ def test_http_legacy_v1_and_mcp_claim_fail_fast_and_v1_read_slides_lease(tmp_pat
         assert r_v1_read.status_code == 200, r_v1_read.text
         read_data = r_v1_read.json()
         assert read_data["lease_expires_at"] > claim_data["lease_expires_at"] + 500.0
+
+
+# --- PP3: the dry-run embedding cache by (embed pin, sha256(entity frame text)) (owner decision PO8; Section 9.3 `J-A`) ---
+
+
+def _stage_and_claim(world: SimpleNamespace, text: str, *, title: str) -> tuple[str, dict]:
+    conn = dbm.connect_existing(world.settings.db_file)
+    try:
+        staged = ce.stage_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, url_or_text=text, title=title, settings=world.settings)
+        claim = ce.claim_staged_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=staged["document_id"], client_id="claude-agent")
+    finally:
+        conn.close()
+    return staged["document_id"], claim
+
+
+def _submit_with(world: SimpleNamespace, doc_id: str, claim: dict, payload: dict, embed: object, *, dry_run: bool) -> dict:
+    return ce.submit_client_extraction(world.settings.db_file, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, claim_token=claim["claim_token"], expected_content_hash=claim["content_hash"], payload=payload, dry_run=dry_run, theme_svc=SimpleNamespace(provider=embed, embed_provider=embed), kb_settings=world.settings, root_settings=world.settings)
+
+
+def test_pp3_entity_edit_after_the_dry_run_is_a_cache_miss_with_the_same_content_hash(tmp_path: Path) -> None:
+    world = _setup_world(tmp_path)
+    doc_id, claim = _stage_and_claim(world, "OpenAI developed ReasoningEngine.", title="Cache Doc")
+    spy = _SpyBatchEmbedProvider()
+    dry = _submit_with(world, doc_id, claim, _valid_payload(), spy, dry_run=True)
+    assert dry["ok"] is True and [call["titles"] for call in spy.batch_calls] == [["OpenAI", "ReasoningEngine"]]
+    # The agent edits one entity between the dry run and the commit; the claim and its content_hash stay the same.
+    edited = _valid_payload(entities=[{"name": "OpenAI", "type": "Org", "aliases": [], "observations": ["Published reasoning architecture", "Edited after the dry run"]}, {"name": "ReasoningEngine", "type": "Concept", "aliases": [], "observations": ["Supports structured outputs"]}])
+    committed = _submit_with(world, doc_id, claim, edited, spy, dry_run=False)
+    assert committed["ok"] is True and committed["committed"] is True
+    # Only the changed frame goes to the provider at the commit; the unchanged frame is a hit.
+    assert [call["titles"] for call in spy.batch_calls] == [["OpenAI", "ReasoningEngine"], ["OpenAI"]]
+    assert "Edited after the dry run" in spy.batch_calls[1]["items"][0]
+
+
+def test_pp3_embedding_failure_of_the_dry_run_gives_503_and_caches_nothing(tmp_path: Path) -> None:
+    world = _setup_world(tmp_path)
+    conn = dbm.connect_existing(world.settings.db_file)
+    try:
+        ensure_embedding_space(conn, space_id="mock:embed-mock:64", provider="mock", model="embed-mock", dim=64, status="active")
+        ensure_embedding_space(conn, space_id="mock:embed-shadow:64", provider="mock", model="embed-shadow", dim=64, status="shadow")
+        conn.execute("UPDATE knowledge_bases SET active_space_id='mock:embed-mock:64', target_space_id='mock:embed-shadow:64' WHERE id=?", (world.alice_kb.id,))
+        conn.commit()
+    finally:
+        conn.close()
+    doc_id, claim = _stage_and_claim(world, "OpenAI developed ReasoningEngine.", title="Failure Doc")
+
+    class _TargetSpaceFails(_SpyBatchEmbedProvider):
+        """The active space returns vectors; the target space returns empty vectors."""
+
+        def embed_many(self, items: list[str], *, task_type: str | None = None, titles: list[str | None] | None = None, model: str | None = None, output_dimensionality: int | None = None) -> list[list[float]]:
+            vectors = super().embed_many(items, task_type=task_type, titles=titles, model=model, output_dimensionality=output_dimensionality)
+            return [[] for _ in items] if model == "embed-shadow" else vectors
+
+    failing = _TargetSpaceFails()
+    with pytest.raises(ce.ClientExtractionError) as err:
+        _submit_with(world, doc_id, claim, _valid_payload(), failing, dry_run=True)
+    assert (err.value.status_code, err.value.code) == (503, "embedding_failed")
+    # Both spaces were called; the vectors of the active space that succeeded are not cached either (C2: a failure stores nothing).
+    assert [call["model"] for call in failing.batch_calls] == [None, "embed-shadow"]
+    assert len(ce.ENTITY_EMBEDDING_CACHE) == 0
+    working = _SpyBatchEmbedProvider()
+    dry = _submit_with(world, doc_id, claim, _valid_payload(), working, dry_run=True)
+    assert dry["ok"] is True and [call["model"] for call in working.batch_calls] == [None, "embed-shadow"]
+    assert len(ce.ENTITY_EMBEDDING_CACHE) == 4
+
+
+def test_pp3_embedding_cache_keeps_float64_arrays_and_bounds_entries_and_bytes() -> None:
+    """The cache keeps each vector as ``array('d')`` (8 bytes for each value) and gives back the same Python floats that it got, also values that float32 cannot hold (the resolver uses the vector as its query vector at full precision). The oldest entries go when the cache has more than ``max_entries`` entries or more than ``max_bytes`` bytes of vectors."""
+    cache = ce.EntityEmbeddingCache(max_entries=3, ttl_seconds=60.0, max_bytes=8 * 3072 * 2)
+    vector = [0.1 + i * 1e-9 for i in range(3072)]
+    cache.put(("p", "m", "m", 0, "a"), vector)
+    got = cache.get(("p", "m", "m", 0, "a"))
+    assert got == vector and type(got) is list and all(type(v) is float for v in got)
+    assert cache.vector_bytes == 8 * 3072
+    # A second put of the same key replaces the entry and counts its bytes once.
+    cache.put(("p", "m", "m", 0, "a"), vector)
+    assert (len(cache), cache.vector_bytes) == (1, 8 * 3072)
+    # The byte bound: a third vector of 3072 values is more than 2 * 3072 * 8 bytes, thus the oldest entry goes.
+    cache.put(("p", "m", "m", 0, "b"), vector)
+    cache.put(("p", "m", "m", 0, "c"), vector)
+    assert (len(cache), cache.vector_bytes) == (2, 8 * 3072 * 2)
+    assert cache.get(("p", "m", "m", 0, "a")) is None and cache.get(("p", "m", "m", 0, "c")) == vector
+    # The entry bound with small vectors.
+    for name in ("d", "e", "f", "g"):
+        cache.put(("p", "m", "m", 0, name), [1.0, 2.0])
+    assert len(cache) == 3 and cache.get(("p", "m", "m", 0, "d")) is None
+    cache.clear()
+    assert (len(cache), cache.vector_bytes) == (0, 0)
+
+
+def test_pp3_embedding_cache_hit_starts_the_entry_time_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each dry run slides the claim lease; a hit of a later dry run starts the time of the entry again, thus the commit after a long chain of dry runs still gets the vector that the first dry run computed."""
+    now = [1000.0]
+    monkeypatch.setattr(ce.time, "monotonic", lambda: now[0])
+    cache = ce.EntityEmbeddingCache(max_entries=4, ttl_seconds=600.0, max_bytes=1 << 20)
+    cache.put(("p", "m", "m", 0, "a"), [1.0, 2.0])
+    now[0] += 500.0
+    assert cache.get(("p", "m", "m", 0, "a")) == [1.0, 2.0]
+    now[0] += 500.0
+    assert cache.get(("p", "m", "m", 0, "a")) == [1.0, 2.0]
+    now[0] += 601.0
+    assert cache.get(("p", "m", "m", 0, "a")) is None and len(cache) == 0

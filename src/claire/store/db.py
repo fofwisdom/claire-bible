@@ -29,7 +29,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 82
+SCHEMA_VERSION = 83
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -1354,6 +1354,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v80_hashlink_media(conn)
     _migrate_v81_outbox_move(conn)
     _migrate_v82_agent_relation_confidence(conn)
+    _migrate_v83_client_judgement_requests(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -3150,6 +3151,105 @@ def _migrate_v82_agent_relation_confidence(conn: sqlite3.Connection) -> None:
     conn.execute("RELEASE SAVEPOINT v82_agent_relation_confidence")
     if relations_changed:
         logger.info("schema v82: set confidence %.1f on %d asserted relations that only the agent path stored with %.1f", new_conf, relations_changed, old_conf)
+
+
+# v83: the judgement request ids that the server issued to the agent client for one claim of a staged document (EXTRACTION_PATH_PARITY_DESIGN.md Section 11.1, owner decision ``PO9`` option C).
+CLIENT_JUDGEMENT_REQUESTS_TABLE = "client_judgement_requests"
+CLIENT_JUDGEMENT_REQUEST_KINDS = ("same_entity", "relationship", "watch")
+_V83_COLUMNS = ("document_id", "claim_token", "request_id", "kind", "issued_at", "kb_id")
+# The columns of the first form of the v83 table (before ``kb_id``; never on a production server). The step copies its rows into the table of v83.
+_V83_FIRST_FORM_COLUMNS = ("document_id", "claim_token", "request_id", "kind", "issued_at")
+_V83_CREATE_SQL = """
+CREATE TABLE IF NOT EXISTS client_judgement_requests (
+    document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    claim_token TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    issued_at REAL NOT NULL,
+    kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    PRIMARY KEY (document_id, claim_token, request_id)
+)
+"""
+
+
+def _migrate_v83_client_judgement_requests(conn: sqlite3.Connection) -> None:
+    """v83 (SCHEMA_VERSIONING.md "v83", EXTRACTION_PATH_PARITY_DESIGN.md Section 11.1 ``PO9`` option C, unit ``PP3``): make the table ``client_judgement_requests``. Idempotent; it runs at each ``init_db`` call and needs no operator action.
+
+    The primary key ``(document_id, claim_token, request_id)`` is also the index for the lookup of the ids of one claim. A row goes away with its document (``ON DELETE CASCADE``) and when the claim ends (``delete_client_judgement_requests``). ``kb_id`` is the knowledge base of the document: the account restore (``account_backup._restore_theme``) deletes and restores each table with a ``kb_id`` column, thus it also deletes the rows of the documents that it deletes, and its foreign key check finds no row without its document.
+
+    A table of the first form of v83 (exactly the columns of v83 without ``kb_id``) gets a new form: the step copies each row whose document exists, with the ``kb_id`` of the document, into the new table and deletes the old table (a row without its document is a row that the cascade deletes; the log gets their number). A table of this name with other columns is not deleted: it gets the name ``client_judgement_requests_retired_v83`` (or ``..._retired_v83_<n>``), the log gets a warning, and the step makes a new table. The step does not stop ``init_db``: on an error it puts back its changes (savepoint), writes a warning, and the next ``init_db`` call does the step again.
+    """
+    if not _table_exists(conn, "documents") or not _table_exists(conn, "knowledge_bases"):
+        return
+    table = CLIENT_JUDGEMENT_REQUESTS_TABLE
+    conn.execute("SAVEPOINT v83_client_judgement_requests")
+    try:
+        columns = set(_column_names(conn, table)) if _table_exists(conn, table) else set()
+        if columns == set(_V83_FIRST_FORM_COLUMNS):
+            first_form = f"{table}_v83_first_form"
+            suffix = 1
+            while _table_exists(conn, first_form):
+                suffix += 1
+                first_form = f"{table}_v83_first_form_{suffix}"
+            conn.execute(f"ALTER TABLE {table} RENAME TO {first_form}")
+            conn.execute(_V83_CREATE_SQL)
+            copied = conn.execute(f"INSERT OR IGNORE INTO {table} (document_id, claim_token, request_id, kind, issued_at, kb_id) SELECT r.document_id, r.claim_token, r.request_id, r.kind, r.issued_at, d.kb_id FROM {first_form} r JOIN documents d ON d.id = r.document_id").rowcount
+            total = int(conn.execute(f"SELECT COUNT(*) FROM {first_form}").fetchone()[0])
+            conn.execute(f"DROP TABLE {first_form}")
+            if total != copied:
+                logger.info("schema v83: %d rows of %s had no document and were not copied", total - copied, table)
+        elif columns and not set(_V83_COLUMNS).issubset(columns):
+            retired = f"{table}_retired_v83"
+            suffix = 1
+            while _table_exists(conn, retired):
+                suffix += 1
+                retired = f"{table}_retired_v83_{suffix}"
+            conn.execute(f"ALTER TABLE {table} RENAME TO {retired}")
+            logger.warning("schema v83: the table %s did not have the expected columns; it now has the name %s, and a new table is made", table, retired)
+        conn.execute(_V83_CREATE_SQL)
+    except Exception:  # noqa: BLE001
+        conn.execute("ROLLBACK TO SAVEPOINT v83_client_judgement_requests")
+        conn.execute("RELEASE SAVEPOINT v83_client_judgement_requests")
+        logger.warning("schema v83: the table client_judgement_requests was not made; the next init_db call does the step again", exc_info=True)
+        return
+    conn.execute("RELEASE SAVEPOINT v83_client_judgement_requests")
+
+
+def record_client_judgement_requests(conn: sqlite3.Connection, document_id: str, claim_token: str, requests: Iterable[tuple[str, str]], *, now: float | None = None) -> int:
+    """Record the judgement request ids that the server issued for one claim (``PO9`` option C). ``requests`` holds ``(request_id, kind)`` pairs; ``kind`` is one of ``CLIENT_JUDGEMENT_REQUEST_KINDS``.
+
+    An id that the claim has already is not changed (``INSERT OR IGNORE``; the first ``issued_at`` and ``kind`` stay). The function writes only while ``claim_token`` is the current claim of the document (``documents.claim_token``); for another claim it writes no row. Each insert is one statement that reads the document row (``INSERT ... SELECT ... FROM documents WHERE id=? AND claim_token=?``), thus the check of the claim and the write cannot see two states of the document, and the row gets the ``kb_id`` of the document. Return the number of new rows. The function does not commit: the caller owns the transaction.
+    """
+    if not document_id or not claim_token:
+        raise ValueError("document_id and claim_token are required")
+    rows: list[tuple[str, str]] = []
+    for request_id, kind in requests:
+        if not isinstance(request_id, str) or not request_id:
+            raise ValueError(f"invalid judgement request id: {request_id!r}")
+        if kind not in CLIENT_JUDGEMENT_REQUEST_KINDS:
+            raise ValueError(f"invalid judgement request kind: {kind!r}")
+        rows.append((request_id, kind))
+    if not rows:
+        return 0
+    stamp = time.time() if now is None else float(now)
+    added = 0
+    for request_id, kind in rows:
+        added += conn.execute("INSERT OR IGNORE INTO client_judgement_requests (document_id, claim_token, request_id, kind, issued_at, kb_id) SELECT id, claim_token, ?, ?, ?, kb_id FROM documents WHERE id=? AND claim_token=?", (request_id, kind, stamp, document_id, claim_token)).rowcount
+    return added
+
+
+def issued_client_judgement_requests(conn: sqlite3.Connection, document_id: str, claim_token: str) -> dict[str, str]:
+    """Return ``{request_id: kind}`` of each judgement request id that the server issued for one claim of the document. An id that is not in the result was never issued for this claim (``unknown_judgement_request``)."""
+    if not document_id or not claim_token:
+        return {}
+    return {str(row[0]): str(row[1]) for row in conn.execute("SELECT request_id, kind FROM client_judgement_requests WHERE document_id=? AND claim_token=?", (document_id, claim_token)).fetchall()}
+
+
+def delete_client_judgement_requests(conn: sqlite3.Connection, document_id: str) -> int:
+    """Delete the issued judgement request ids of each claim of the document. Call it when a claim ends (commit, a new claim, a restage, a status change that clears the claim). A document has at most one claim at a time, thus the rows of the document are the rows of the claim that ends. Return the number of deleted rows. The function does not commit: the caller owns the transaction."""
+    if not document_id:
+        return 0
+    return conn.execute("DELETE FROM client_judgement_requests WHERE document_id=?", (document_id,)).rowcount
 
 
 def _migrate_v73_direct_kb_reference_layers(conn: sqlite3.Connection) -> None:
@@ -5136,6 +5236,9 @@ def mark_document_extraction_status(conn: sqlite3.Connection, document_id: str, 
         where += " AND kb_id=?"
         params.append(int(kb_id))
     cur = conn.execute(f"UPDATE documents SET {', '.join(assignments)} {where}", tuple(params))
+    if clear_claim and cur.rowcount > 0:
+        # The claim ends: its issued judgement request ids go (v83).
+        delete_client_judgement_requests(conn, document_id)
     conn.commit()
     return cur.rowcount > 0
 
@@ -5209,6 +5312,9 @@ def claim_staged_document(conn: sqlite3.Connection, document_id: str, *, kb_id: 
         where += " AND kb_id=?"
         params.append(int(scoped_kb_id))
     cur = conn.execute(f"UPDATE documents SET {sql_set} WHERE {where}", tuple(params))
+    if cur.rowcount == 1:
+        # A new claim ends the earlier claim of the document (an expired lease or a re-extraction): the issued judgement request ids of the earlier claim go (v83). The new token has no row yet.
+        delete_client_judgement_requests(conn, document_id)
     conn.commit()
     if cur.rowcount != 1:
         return None
@@ -8622,7 +8728,10 @@ def update_document_content(
     if kb_id is not None:
         where += " AND kb_id=?"
         vals.append(kb_id)
-    conn.execute(f"UPDATE documents SET {', '.join(cols)} {where}", tuple(vals))
+    cur = conn.execute(f"UPDATE documents SET {', '.join(cols)} {where}", tuple(vals))
+    if clear_claim and cur.rowcount > 0:
+        # The claim ends: its issued judgement request ids go (v83).
+        delete_client_judgement_requests(conn, doc_id)
     conn.commit()
 
 

@@ -15,7 +15,8 @@ import pytest
 
 from claire.core.config import Settings
 from claire.extract.frame import format_entity_frame
-from claire.extract.provider import BridgeTargetSpec, ExtractedEntity, ExtractedRelation, ExtractionContent, RelationJudgement
+from claire.extract.prompts import classify_watch_prompt, doc_to_prompt, judge_relationship_prompt, judge_same_entity_prompt
+from claire.extract.provider import BridgeTargetSpec, ExtractedEntity, ExtractedRelation, ExtractionContent, MergeCandidate, RelationJudgement, WatchClassification
 from claire.ingest import extraction_store as es
 from claire.ontology.base import Document, Entity, Relation
 from claire.store import db as dbm
@@ -120,29 +121,41 @@ def test_worldview_hint_and_bridge_errors(conn: sqlite3.Connection) -> None:
     assert (plan_stored.worldview_hint_write, plan_stored.bridge_worldview_hint) == (None, "mixed")
 
 
-def test_request_ids_are_stable(conn: sqlite3.Connection) -> None:
-    content = _content(ENTITIES, RELATIONS)
+def test_request_id_functions_use_stable_keys(conn: sqlite3.Connection) -> None:
+    content = _content([*ENTITIES, ExtractedEntity(name="OpenAI", type="Org", observations=["Builds models"])], RELATIONS)
     first = es.plan_extraction(conn, content, kb_id=KB, worldview="real", document=DOC)
     second = es.plan_extraction(conn, content, kb_id=KB, worldview="real", document=DOC)
     assert first == second
-    assert first.watch_request == es.WatchRequest(request_id=es.watch_request_id("doc-plan", "hash-plan"), document_id="doc-plan")
-    assert first.watch_request.request_id.startswith("w_") and len(first.watch_request.request_id) == 26
-    assert es.watch_request_id("doc-plan", "hash-other") != first.watch_request.request_id
-    # PP2 builds no merge or relation request before the writes (interpretation 9).
-    assert (first.merge_requests, first.relation_requests) == ((), ())
+    # Interpretation 13: the key is the hash of the frame text and the occurrence among the entities with the same frame; the index is not a part of the key.
     frame = first.entities[0].frame_text
-    assert es.merge_request_id(0, frame, "ent_seed_acme") == es.merge_request_id(0, frame, "ent_seed_acme")
-    assert es.merge_request_id(0, frame + "x", "ent_seed_acme") != es.merge_request_id(0, frame, "ent_seed_acme")
-    assert es.relation_request_id("ent_a", "ent_b") == es.relation_request_id("ent_b", "ent_a") != es.relation_request_id("ent_a", "ent_c")
+    assert first.entities[0].stable_key == es.entity_stable_key(frame, 0) and first.entities[-1].stable_key == es.entity_stable_key(frame, 1)
+    shifted = es.plan_extraction(conn, _content(ENTITIES[1:], []), kb_id=KB, worldview="real", document=DOC)
+    assert [e.stable_key for e in shifted.entities] == [e.stable_key for e in first.entities[1:len(ENTITIES)]]
+    # A created entity has the key `p:<stable key>`; a stored entity has its id.
+    created = {"ent_random_1": first.entities[0].stable_key}
+    assert es.entity_ref_key("ent_random_1", created) == "p:" + first.entities[0].stable_key
+    assert es.entity_ref_key("ent_seed_acme", created) == "ent_seed_acme"
+    key = first.entities[0].stable_key
+    assert es.merge_request_id(key, "ent_seed_acme", "prompt") == es.merge_request_id(key, "ent_seed_acme", "prompt")
+    assert es.merge_request_id(key, "ent_seed_acme", "prompt").startswith("m_") and len(es.merge_request_id(key, "ent_seed_acme", "prompt")) == 34
+    assert es.merge_request_id(es.entity_stable_key(frame + "x", 0), "ent_seed_acme", "prompt") != es.merge_request_id(key, "ent_seed_acme", "prompt")
+    # The same keys with another prompt give another id: an answer to the old question is not applied to the new question.
+    assert es.merge_request_id(key, "ent_seed_acme", "prompt 2") != es.merge_request_id(key, "ent_seed_acme", "prompt")
+    assert es.merge_request_id(key, "ent_seed_acme", "prompt 2")[:26] == es.merge_request_id(key, "ent_seed_acme", "prompt")[:26]
+    assert es.relation_request_id("ent_a", "p:k", "prompt") == es.relation_request_id("p:k", "ent_a", "prompt") != es.relation_request_id("ent_a", "ent_c", "prompt")
+    assert es.relation_request_id("ent_a", "p:k", "prompt") != es.relation_request_id("ent_a", "p:k", "prompt 2") and len(es.relation_request_id("ent_a", "p:k", "prompt")) == 34
+    assert es.watch_request_id("doc-plan", "hash-plan", "prompt").startswith("w_") and es.watch_request_id("doc-plan", "hash-other", "prompt") != es.watch_request_id("doc-plan", "hash-plan", "prompt")
+    assert es.watch_request_id("doc-plan", "hash-plan", "prompt") != es.watch_request_id("doc-plan", "hash-plan", "prompt 2") and len(es.watch_request_id("doc-plan", "hash-plan", "prompt")) == 34
 
 
 def test_no_judgements_port_has_no_answer(conn: sqlite3.Connection) -> None:
     plan = es.plan_extraction(conn, _content(ENTITIES[:1], []), kb_id=KB, worldview="real", document=DOC)
     port = es.NO_JUDGEMENTS
     assert (port.path, port.calls_provider) == ("agent", False)
-    assert port.same_entity_fn(plan, plan.entities[0]) is None
-    assert port.watch(plan.watch_request) is None
-    assert port.resolver_shadows() is None
+    assert port.same_entity_fn(plan, plan.entities[0], {}) is None
+    doc = Document(id=DOC.id, title=DOC.title, raw_text="Plan text.", source_type="text", content_hash=DOC.content_hash)
+    assert port.watch(es.build_watch_request(doc)) is None
+    assert port.resolver_shadows() is None and port.judgement_record() is None
 
 
 def test_asserted_relation_confidence_is_the_relation_default() -> None:
@@ -161,6 +174,7 @@ class _RecordingPort:
 
     path: es.PathName = "api"
     entity_judge_workers = 1
+    no_answer_status = "error"
 
     def __init__(self, *, calls_provider: bool = False, answers_relationships: bool = True) -> None:
         self.calls_provider = calls_provider
@@ -173,7 +187,7 @@ class _RecordingPort:
     def relation_judge_workers(self) -> int:
         return 1
 
-    def same_entity_fn(self, plan: es.StorePlan, entity: es.PlannedEntity):
+    def same_entity_fn(self, plan: es.StorePlan, entity: es.PlannedEntity, created_keys):
         self.same_entity_asks.append(entity.index)
         return None
 
@@ -186,6 +200,9 @@ class _RecordingPort:
         return None
 
     def resolver_shadows(self) -> es.ResolverShadows | None:
+        return None
+
+    def judgement_record(self) -> es.JudgementRecord | None:
         return None
 
 
@@ -239,15 +256,21 @@ def _stored_meta(conn: sqlite3.Connection) -> dict:
     return json.loads(row[0])
 
 
-def _provenance(settings: Settings, *, is_revision: bool = False, cancel_check=None) -> es.ExtractionProvenance:
+def _provenance(settings: Settings, *, is_revision: bool = False, cancel_check=None, classify_watch: bool = False) -> es.ExtractionProvenance:
     def _finalizer(report: es.StoreReport) -> tuple[dict, tuple[str, ...]]:
         return {"model_lineage": {"stages": ["test"]}}, es.AGENT_PROVENANCE_META_KEYS
 
-    return es.ExtractionProvenance(path="api", extraction_id=None, inbox_id=None, is_revision=is_revision, graph_only=False, settings=settings, recorded_at=1700000000.0, meta_finalizer=_finalizer, cancel_check=cancel_check, on_progress=None, hook_db_path=None)
+    return es.ExtractionProvenance(path="api", extraction_id=None, inbox_id=None, is_revision=is_revision, graph_only=False, classify_watch=classify_watch, settings=settings, recorded_at=1700000000.0, meta_finalizer=_finalizer, cancel_check=cancel_check, on_progress=None, hook_db_path=None)
 
 
-def _apply(conn: sqlite3.Connection, plan: es.StorePlan, port: _RecordingPort, provenance: es.ExtractionProvenance) -> es.StoreReport:
+def _apply(conn: sqlite3.Connection, plan: es.StorePlan, port: es.JudgementSource, provenance: es.ExtractionProvenance) -> es.StoreReport:
     return es.apply_extraction(conn, plan, port, provenance=provenance, commit_mode="per_entity", vstore=VectorStore(conn, "brute", kb_id=KB), embedder=_NoVectors())
+
+
+def _trace(report: es.StoreReport, index: int) -> list[dict]:
+    decision = report.resolution_results[index].decision
+    assert decision is not None and decision.candidates is not None
+    return decision.candidates
 
 
 def test_apply_writes_the_fixed_meta_key_set(conn: sqlite3.Connection, settings: Settings, merge_checks: list) -> None:
@@ -318,10 +341,11 @@ def test_apply_asks_the_port_at_the_resolver_and_cross_link_points(conn: sqlite3
     openai = dbm.get_entity(conn, report.resolved_entity_ids[0], kb_id=KB)
     seed = dbm.get_entity(conn, "ent_seed_tool", kb_id=KB)
     assert openai is not None and seed is not None
-    assert [r.request_id for r in port.relationship_asks] == [es.relation_request_id(openai.id, "ent_seed_tool")]
+    # The run created "OpenAI": its key is `p:<stable key>`, not its random id (interpretation 13).
     context = port.relationship_asks[0].candidate.context
     assert context is not None and context.startswith("문서: Plan\n")
-    expected = es.build_relation_request(openai, seed, 0.8, context=context)
+    expected = es.build_relation_request(openai, seed, 0.8, context=context, created_keys={openai.id: plan.entities[0].stable_key}, worldview="real")
+    assert [r.request_id for r in port.relationship_asks] == [es.relation_request_id("p:" + plan.entities[0].stable_key, "ent_seed_tool", expected.prompt)]
     assert port.relationship_asks[0] == expected
     assert port.watch_asks == []
     assert report.relation_judge_calls == 1
@@ -337,6 +361,13 @@ def test_apply_atomic_mode_refuses_a_provider_port(conn: sqlite3.Connection, set
     atomic_provenance = dataclasses.replace(_provenance(settings), hook_db_path=tmp_path / "claire.db")
     with pytest.raises(ValueError, match="AED4-rev"):
         es.apply_extraction(conn, plan, _RecordingPort(calls_provider=True), provenance=atomic_provenance, commit_mode="atomic", vstore=vstore, embedder=_NoVectors())
+    # The simulation of the agent dry run has the same refusals (AED4-rev, no cancel check, an open atomic transaction); it does not need the hook database.
+    with pytest.raises(ValueError, match="AED4-rev"):
+        es.apply_extraction(conn, plan, _RecordingPort(calls_provider=True), provenance=_provenance(settings), commit_mode="simulate", vstore=vstore, embedder=_NoVectors())
+    with pytest.raises(ValueError, match="cancel_check"):
+        es.apply_extraction(conn, plan, es.AgentJudgements({}), provenance=_provenance(settings, cancel_check=lambda: None), commit_mode="simulate", vstore=vstore, embedder=_NoVectors())
+    with pytest.raises(ValueError, match="commit_atomic"):
+        es.apply_extraction(conn, plan, es.AgentJudgements({}), provenance=_provenance(settings), commit_mode="simulate", vstore=vstore, embedder=_NoVectors())
     # The atomic mode needs the hook database, refuses a cancel check, and needs a connection with `commit_atomic` and an open transaction.
     with pytest.raises(ValueError, match="hook_db_path"):
         es.apply_extraction(conn, plan, _RecordingPort(), provenance=_provenance(settings), commit_mode="atomic", vstore=vstore, embedder=_NoVectors())
@@ -366,9 +397,10 @@ def test_apply_atomic_mode_is_one_transaction_with_the_hooks_after_the_commit(co
         atomic.close()
     # D8 runs once, after the commit, on the hook connection.
     assert merge_checks == [("post_revision", False, DOC.id)]
-    # The entity with the envelope reference merged into the stored entity, outside the Decision Stream (D5 until PP3).
-    assert report.referenced_entity_ids == ["ent_seed_acme"] and report.resolved_entity_ids[3] == "ent_seed_acme"
-    assert all(r.entity.id != "ent_seed_acme" for r in report.resolution_results)
+    # PP3: the entity with the envelope reference goes through the resolver. Its name is the name of the stored entity, thus Gate 1 merges it, and the merge is a decision of the Decision Stream.
+    assert report.resolved_entity_ids[3] == "ent_seed_acme"
+    reference_decision = report.resolution_results[3].decision
+    assert reference_decision is not None and (reference_decision.stage, reference_decision.target_entity_id) == ("exact_match", "ent_seed_acme")
     assert report.relations_dropped == [(3, "tbox_domain_violation"), (5, "relation_self_loop"), (6, "dangling_relation_endpoint"), (7, "dangling_relation_endpoint"), (9, "tbox_cycle_detected")]
     check = dbm.connect_existing(db_file, readonly=True)
     try:
@@ -422,3 +454,307 @@ def test_apply_cancel_writes_the_partial_decisions(conn: sqlite3.Connection, set
     assert [d["decision"] for d in decisions] == ["MERGE"]
     assert (meta["resolution_log"], meta["has_decision_stream"]) == (decisions, True)
     assert not conn.in_transaction
+
+
+# --- PP3: judgement requests, the agent port, the simulation, and the watch step (Section 9.3, owner decisions PO8 and PO9) ---
+
+# "Acme Holdings" finds the stored "Acme Corp" by FTS only (a borderline candidate with no vector score). "Widget Beta" finds "Widget Alpha", which an earlier entity of the same content created.
+JUDGED = [ExtractedEntity(name="Acme Holdings", type="Org", observations=["A holding"]), ExtractedEntity(name="Widget Alpha", type="Tool", observations=["First widget"]), ExtractedEntity(name="Widget Beta", type="Tool", observations=["Second widget"])]
+
+
+def _fresh_conn(path: Path) -> sqlite3.Connection:
+    c = dbm.connect(path)
+    dbm.init_db(c)
+    c.execute("INSERT INTO knowledge_bases (id, seq, label, is_personal, is_public, knowledge_type, effective_knowledge_type, created_at, updated_at) VALUES (?, ?, 'Personal', 1, 0, 'real', 'real', 1.0, 1.0)", (KB, KB))
+    dbm.upsert_entity(c, Entity(id="ent_seed_acme", type="Org", name="Acme Corp", aliases=["ACME"], sources=["doc-seed"]), kb_id=KB)
+    dbm.upsert_entity(c, Entity(id="ent_seed_tool", type="Tool", name="SeedTool", sources=["doc-seed"]), kb_id=KB)
+    c.commit()
+    return c
+
+
+def _watch_row(conn: sqlite3.Connection) -> tuple:
+    return tuple(conn.execute("SELECT watch_enabled, watch_interval, watch_reason FROM documents WHERE id=? AND kb_id=?", (DOC.id, KB)).fetchone())
+
+
+def _requests(report: es.StoreReport, kind: str) -> list[dict]:
+    return [r for r in report.judgement_requests if r["kind"] == kind]
+
+
+def _merge_id(conn: sqlite3.Connection, plan: es.StorePlan, index: int, candidate_id: str) -> str:
+    """The id of the same-entity request of the planned entity ``index`` about the stored candidate as it is now (the arguments of the judge call of the resolver)."""
+    entity = plan.entities[index]
+    candidate = dbm.get_entity(conn, candidate_id, kb_id=KB)
+    assert candidate is not None
+    return es.build_merge_request(entity, candidate, name=entity.name, etype=entity.etype, observations=list(entity.observations), aliases=list(entity.aliases), created_keys={}, worldview=plan.judge_worldview).request_id
+
+
+def _watch_id(conn: sqlite3.Connection) -> str:
+    """The id of the watch request of the stored document ``DOC`` (the document that the watch step of the store reads)."""
+    stored = dbm.get_document(conn, DOC.id, kb_id=KB)
+    assert stored is not None
+    return es.build_watch_request(stored).request_id
+
+
+def test_stable_request_ids_across_two_runs_that_create_the_same_entities(tmp_path: Path, settings: Settings, merge_checks: list) -> None:
+    runs: list[tuple[es.StoreReport, dict[int, str]]] = []
+    for name in ("one", "two"):
+        c = _fresh_conn(tmp_path / f"{name}.db")
+        try:
+            _insert_doc(c)
+            plan = es.plan_extraction(c, _content(JUDGED, []), kb_id=KB, worldview="real", document=DOC)
+            report = _apply(c, plan, es.AgentJudgements({}), _provenance(settings, classify_watch=True))
+            runs.append((report, dict(report.resolved_entity_ids)))
+        finally:
+            c.close()
+    (first, first_ids), (second, second_ids) = runs
+    # The created entities have new random ids in each run (F1 of the PP3 map), but each request id is the same.
+    assert first_ids[1] != second_ids[1] and first_ids[2] != second_ids[2]
+    assert [(r["kind"], r["request_id"]) for r in first.judgement_requests] == [(r["kind"], r["request_id"]) for r in second.judgement_requests]
+    assert {r["kind"] for r in first.judgement_requests} == {"same_entity", "relationship", "watch"}
+    # A same-entity request whose candidate an earlier entity of the content created names that entity by index, not by its random id.
+    created_candidate = [r for r in _requests(first, "same_entity") if r["candidate_entity_index"] is not None]
+    assert created_candidate and created_candidate[0]["candidate_entity_index"] == 1 and created_candidate[0]["candidate_entity_id"] is None
+    assert all(r["status"] == "open" for r in first.judgement_requests)
+    assert first.unanswered == [r["request_id"] for r in first.judgement_requests] and first.unused == []
+
+
+def test_builders_give_the_api_inputs_and_the_server_prompts(conn: sqlite3.Connection) -> None:
+    plan = es.plan_extraction(conn, _content(JUDGED[:1], []), kb_id=KB, worldview="real", document=DOC)
+    entity = plan.entities[0]
+    cand = dbm.get_entity(conn, "ent_seed_acme", kb_id=KB)
+    assert cand is not None
+    request = es.build_merge_request(entity, cand, name="Acme Holdings", etype="Org", observations=["A holding"], aliases=["AH"], created_keys={}, worldview="fictional")
+    # The MergeCandidate of the API path before PP3 (`ProviderJudgements._judge_same_entity`, PP2).
+    before = MergeCandidate(new_name="Acme Holdings", new_type="Org", new_aliases=["AH"], new_observations=["A holding"], cand_name=cand.name, cand_type=cand.type, cand_aliases=cand.aliases, cand_observations=cand.observations)
+    assert request.candidate == before
+    assert request.prompt == judge_same_entity_prompt(before, worldview="fictional")
+    assert (request.request_id, request.entity_key, request.candidate_key) == (es.merge_request_id(entity.stable_key, "ent_seed_acme", request.prompt), entity.stable_key, "ent_seed_acme")
+    seed = dbm.get_entity(conn, "ent_seed_tool", kb_id=KB)
+    assert seed is not None
+    relation = es.build_relation_request(cand, seed, 0.8, context="문서: Plan", created_keys={}, worldview="real")
+    assert relation.prompt == judge_relationship_prompt(relation.candidate, worldview="real")
+    assert relation.request_id == es.relation_request_id("ent_seed_acme", "ent_seed_tool", relation.prompt)
+    doc = Document(id=DOC.id, title=DOC.title, raw_text="순위표 " * 2000, source_type="text", content_hash=DOC.content_hash)
+    watch = es.build_watch_request(doc)
+    # The body of the watch prompt is the body that the Gemini provider used before PP3.
+    assert watch.prompt == classify_watch_prompt(doc_to_prompt(doc)[:4000])
+    assert (watch.request_id, watch.document_id) == (es.watch_request_id(DOC.id, DOC.content_hash, watch.prompt), DOC.id)
+    # The plan has the worldview of the judgement prompts.
+    assert plan.judge_worldview == es.judge_prompt_worldview(conn, kb_id=KB, document_id=DOC.id) == "real"
+
+
+def test_agent_port_refuses_an_answer_of_the_wrong_type() -> None:
+    with pytest.raises(ValueError):
+        es.AgentJudgements({"m_" + "0" * 24: RelationJudgement(has_relation=True, relation_type="uses")})
+    with pytest.raises(ValueError):
+        es.AgentJudgements({"w_" + "0" * 24: True})
+    with pytest.raises(ValueError):
+        es.AgentJudgements({"x_" + "0" * 24: True})
+    port = es.AgentJudgements({})
+    assert (port.path, port.calls_provider, port.answers_relationships, port.no_answer_status) == ("agent", False, True, "agent_unanswered")
+    from claire.extract.resolver import MAX_JUDGE
+
+    assert port.entity_judge_workers == MAX_JUDGE
+
+
+def test_omitted_answer_never_merges_and_records_agent_unanswered(conn: sqlite3.Connection, settings: Settings, merge_checks: list) -> None:
+    _insert_doc(conn)
+    plan = es.plan_extraction(conn, _content(JUDGED[:1], []), kb_id=KB, worldview="real", document=DOC)
+    report = _apply(conn, plan, es.AgentJudgements({}), _provenance(settings, classify_watch=True))
+    # Section 9.3 item 3: no merge, no edge, no watch write.
+    assert report.resolution_results[0].created is True and report.resolved_entity_ids[0] != "ent_seed_acme"
+    trace = _trace(report, 0)
+    assert [(c["id"], c["outcome"]) for c in trace if c["id"] == "ent_seed_acme"] == [("ent_seed_acme", "agent_unanswered")]
+    meta = _stored_meta(conn)
+    assert any(c["outcome"] == "agent_unanswered" for d in meta["resolution_log"] for c in (d.get("candidates") or []))
+    # The candidate with no answer is a cross-link candidate, as after DIFFERENT; the cross-link request has no answer either.
+    assert [(e["b_id"], e["judge"]["status"], e["edge_added"]) for e in meta["relation_log"]] == [("ent_seed_acme", "agent_unanswered", False)]
+    assert conn.execute("SELECT COUNT(*) FROM relations WHERE kb_id=? AND origin='cross_linked'", (KB,)).fetchone()[0] == 0
+    assert _watch_row(conn) == (None, None, None)
+    merge_id = _merge_id(conn, plan, 0, "ent_seed_acme")
+    assert [r["request_id"] for r in _requests(report, "same_entity")] == [merge_id]
+    assert set(report.unanswered) == {r["request_id"] for r in report.judgement_requests}
+    same = _requests(report, "same_entity")[0]
+    assert (same["entity_index"], same["entity_name"], same["candidate_entity_id"], same["candidate_entity_index"], same["score"], same["worldview"]) == (0, "Acme Holdings", "ent_seed_acme", None, None, "real")
+
+
+def test_same_answer_merges_and_unused_answers_have_no_effect(conn: sqlite3.Connection, settings: Settings, merge_checks: list) -> None:
+    _insert_doc(conn)
+    plan = es.plan_extraction(conn, _content(JUDGED[:1], []), kb_id=KB, worldview="real", document=DOC)
+    merge_id = _merge_id(conn, plan, 0, "ent_seed_acme")
+    unused_id = "m_" + "0" * 32
+    watch_id = _watch_id(conn)
+    report = _apply(conn, plan, es.AgentJudgements({merge_id: True, unused_id: False, watch_id: WatchClassification(watch=True, interval_days=7, reason="ranking")}), _provenance(settings, classify_watch=True))
+    assert report.resolved_entity_ids[0] == "ent_seed_acme"
+    decision = report.resolution_results[0].decision
+    assert decision is not None and decision.stage == "borderline_llm_judge"
+    assert [(r["request_id"], r["status"]) for r in report.judgement_requests] == [(merge_id, "answered"), (watch_id, "answered")]
+    assert (report.unanswered, report.unused) == ([], [unused_id])
+    acme = dbm.get_entity(conn, "ent_seed_acme", kb_id=KB)
+    assert acme is not None and "Acme Holdings" in acme.aliases and DOC.id in acme.sources
+    # One writer of the watch fields (D7): the interval in seconds and the reason with the prefix `llm: `.
+    assert _watch_row(conn) == (1, 7 * 86400.0, "llm: ranking")
+    assert report.watch_classification == WatchClassification(watch=True, interval_days=7, reason="ranking")
+
+
+def test_answered_relationship_adds_the_cross_link(conn: sqlite3.Connection, settings: Settings, merge_checks: list) -> None:
+    _insert_doc(conn)
+    plan = es.plan_extraction(conn, _content(JUDGED[:1], []), kb_id=KB, worldview="real", document=DOC)
+    merge_id = _merge_id(conn, plan, 0, "ent_seed_acme")
+    probe = _apply(conn, plan, es.AgentJudgements({merge_id: False}), _provenance(settings))
+    [relation_request] = _requests(probe, "relationship")
+    relation_id = relation_request["request_id"]
+    assert relation_id == es.relation_request_id("p:" + plan.entities[0].stable_key, "ent_seed_acme", relation_request["prompt"])
+    # A second run of the same content asks the same requests (the created entity of the first run is now a stored candidate; the request ids of the first run do not depend on its id).
+    dbm.rollback_document_graph_contributions(conn, [DOC.id], prune_orphans=True, kb_id=KB)
+    report = _apply(conn, plan, es.AgentJudgements({merge_id: False, relation_id: RelationJudgement(has_relation=True, relation_type="competes_with", direction="forward", reason="test", confidence=0.6)}), _provenance(settings))
+    log = _stored_meta(conn)["relation_log"]
+    assert [(e["judge"]["status"], e["judge"]["reason"], e["edge_added"]) for e in log] == [("ok", "test", True)]
+    assert report.cross_linked_relations == ["Acme Holdings -> Acme Corp (competes_with)"]
+    assert conn.execute("SELECT confidence FROM relations WHERE kb_id=? AND origin='cross_linked' AND target_id='ent_seed_acme'", (KB,)).fetchone()[0] == 0.6
+    assert report.unanswered == [] and report.unused == []
+
+
+def test_reference_is_the_first_candidate_and_the_same_answer(conn: sqlite3.Connection, settings: Settings, merge_checks: list) -> None:
+    _insert_doc(conn)
+    content = _content([ExtractedEntity(name="Totally Other Name", type="Org", observations=["Named by id"])], [])
+    references = es.EnvelopeReferences(entity_ids={0: "ent_seed_acme"}, relation_ids={})
+    plan = es.plan_extraction(conn, content, kb_id=KB, worldview="real", document=DOC, references=references)
+    report = _apply(conn, plan, es.AgentJudgements({}), _provenance(settings))
+    # Interpretation 15: the reference adds the stored entity as the first borderline candidate (trace origin `reference`, the searches did not find it) and counts as SAME; the merge is a decision of the resolver.
+    assert report.resolved_entity_ids[0] == "ent_seed_acme"
+    decision = report.resolution_results[0].decision
+    assert decision is not None and decision.stage == "borderline_llm_judge" and decision.candidates is not None
+    assert (decision.candidates[0]["id"], decision.candidates[0]["origin"], decision.candidates[0]["outcome"]) == ("ent_seed_acme", "reference", "judge_same")
+    assert [(r["candidate_entity_id"], r["status"]) for r in _requests(report, "same_entity")] == [("ent_seed_acme", "answered_by_entity_id")]
+    assert report.unanswered == []
+    assert any(d.get("target_entity_id") == "ent_seed_acme" for d in _stored_meta(conn)["resolution_log"])
+
+
+def test_reference_without_an_answering_port_is_not_a_blind_merge(conn: sqlite3.Connection, settings: Settings, merge_checks: list) -> None:
+    _insert_doc(conn)
+    content = _content([ExtractedEntity(name="Totally Other Name", type="Org")], [])
+    plan = es.plan_extraction(conn, content, kb_id=KB, worldview="real", document=DOC, references=es.EnvelopeReferences(entity_ids={0: "ent_seed_acme"}, relation_ids={}))
+    report = _apply(conn, plan, es.NO_JUDGEMENTS, _provenance(settings))
+    assert report.resolution_results[0].created is True
+    assert _trace(report, 0)[0]["outcome"] == "no_judge"
+    # A reference to a type that Gate 2 refuses is not merged either.
+    tool_plan = es.plan_extraction(conn, _content([ExtractedEntity(name="Another Name", type="Person")], []), kb_id=KB, worldview="real", document=DOC, references=es.EnvelopeReferences(entity_ids={0: "ent_seed_tool"}, relation_ids={}))
+    tool_report = _apply(conn, tool_plan, es.AgentJudgements({}), _provenance(settings))
+    assert tool_report.resolution_results[0].created is True
+    assert _trace(tool_report, 0)[0]["outcome"] == "invariant_reject"
+
+
+def test_simulate_leaves_no_rows_after_the_rollback(conn: sqlite3.Connection, tmp_path: Path, settings: Settings, merge_checks: list) -> None:
+    from claire.ingest.client_extraction import _open_atomic_conn
+
+    db_file = tmp_path / "claire.db"
+    _insert_doc(conn)
+    tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
+
+    def _snapshot() -> tuple:
+        check = dbm.connect_existing(db_file, readonly=True)
+        try:
+            counts = tuple((t, check.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0]) for t in tables)
+            doc_row = tuple(check.execute("SELECT meta, watch_enabled, watch_interval, watch_reason FROM documents WHERE id=?", (DOC.id,)).fetchone())
+            return counts, doc_row
+        finally:
+            check.close()
+
+    before = _snapshot()
+    finalizer_calls: list[es.StoreReport] = []
+
+    def _finalizer(report: es.StoreReport) -> tuple[dict, tuple[str, ...]]:
+        finalizer_calls.append(report)
+        return {}, ()
+
+    atomic = _open_atomic_conn(db_file)
+    try:
+        plan = es.plan_extraction(atomic, _content([*JUDGED, ExtractedEntity(name="Proposed", type="Tool", proposed_type="widget_kit")], [ExtractedRelation(source="Widget Alpha", target="Widget Beta", type="integrates_with")]), kb_id=KB, worldview="real", document=DOC)
+        atomic.begin_atomic()
+        provenance = dataclasses.replace(_provenance(settings, classify_watch=True), path="agent", meta_finalizer=_finalizer)
+        report = es.apply_extraction(atomic, plan, es.AgentJudgements({}), provenance=provenance, commit_mode="simulate", vstore=VectorStore(atomic, "brute", kb_id=KB), embedder=_NoVectors())
+        # The simulation made the writes of the commit in the open transaction and did not commit.
+        assert atomic.in_transaction
+        assert report.entities_created >= 3 and report.relations_added >= 1 and report.proposals == 1
+        atomic.rollback_atomic()
+    finally:
+        atomic.close()
+    assert _snapshot() == before
+    # No finalizer, no heatmap, no hooks, no D8.
+    assert finalizer_calls == [] and report.heatmap_matrix is None and report.notices is None and merge_checks == []
+    assert [r["kind"] for r in _requests(report, "watch")] == ["watch"]
+    watch = _requests(report, "watch")[0]
+    stored = dbm.get_document(conn, DOC.id, kb_id=KB)
+    assert stored is not None and watch["prompt"] == es.build_watch_request(stored).prompt and watch["document_id"] == DOC.id
+
+
+def _bridged_plan(conn: sqlite3.Connection) -> es.StorePlan:
+    """A plan whose entity "Acme Corp" (Gate 1 merges it into the stored Org "Acme Corp") has a validated bridge target of the class Person: the class check after the resolution refuses it (`D26`)."""
+    from claire.collaboration.layer_lexicon import ValidatedBridgeTarget
+    from claire.ontology.bridges import BridgeKind
+
+    plan = es.plan_extraction(conn, _content([ExtractedEntity(name="Acme Corp", type="Org", observations=["A company"])], []), kb_id=KB, worldview="real", document=DOC)
+    target = ValidatedBridgeTarget(target_theme_id=None, resolved_target_kb_id=KB + 1, resolved_target_entity_id="ent_far_person", target_norm_name="acme corp", target_entity_type="Person", bridge_kind=BridgeKind.DISCUSSES_FICTIONAL)
+    return dataclasses.replace(plan, entities=(dataclasses.replace(plan.entities[0], bridge_targets=(target,)),))
+
+
+def test_simulate_gives_the_bridge_class_error_of_the_commit(conn: sqlite3.Connection, tmp_path: Path, settings: Settings, merge_checks: list) -> None:
+    from claire.ingest.client_extraction import _open_atomic_conn
+
+    db_file = tmp_path / "claire.db"
+    _insert_doc(conn)
+    codes: dict[str, tuple[int, str, str | None]] = {}
+    atomic = _open_atomic_conn(db_file)
+    try:
+        plan = _bridged_plan(atomic)
+        for mode in ("simulate", "atomic"):
+            atomic.begin_atomic()
+            provenance = dataclasses.replace(_provenance(settings, classify_watch=True), path="agent", hook_db_path=db_file if mode == "atomic" else None)
+            with pytest.raises(es.ExtractionStoreError) as exc:
+                es.apply_extraction(atomic, plan, es.AgentJudgements({}), provenance=provenance, commit_mode=mode, vstore=VectorStore(atomic, "brute", kb_id=KB), embedder=_NoVectors())
+            codes[mode] = (exc.value.status_code, exc.value.code, exc.value.field)
+            atomic.rollback_atomic()
+    finally:
+        atomic.close()
+    # A clean dry run cannot fail at the commit with this error: the dry run gives it first.
+    assert codes["simulate"] == codes["atomic"] == (422, "bridge_homonym_disjoint_blocked", "entities[0].bridge_targets")
+    assert merge_checks == []
+
+
+def test_a_bridge_class_error_leaves_the_watch_fields_unchanged(conn: sqlite3.Connection, settings: Settings, merge_checks: list) -> None:
+    _insert_doc(conn)
+    plan = _bridged_plan(conn)
+    watch_id = _watch_id(conn)
+    with pytest.raises(es.ExtractionStoreError) as exc:
+        _apply(conn, plan, es.AgentJudgements({watch_id: WatchClassification(watch=True, interval_days=1, reason="ranking")}), _provenance(settings, classify_watch=True))
+    assert exc.value.code == "bridge_homonym_disjoint_blocked"
+    # The check runs before the watch step: the port gets no watch question, and the watch fields do not change.
+    assert _watch_row(conn) == (None, None, None)
+    port = _RecordingPort()
+    with pytest.raises(es.ExtractionStoreError):
+        _apply(conn, plan, port, _provenance(settings, classify_watch=True))
+    assert port.watch_asks == [] and _watch_row(conn) == (None, None, None)
+    assert merge_checks == []
+
+
+def test_write_watch_is_the_one_writer(conn: sqlite3.Connection) -> None:
+    _insert_doc(conn)
+    es.write_watch(conn, DOC.id, WatchClassification(watch=True, interval_days=1, reason="x" * 300), kb_id=KB)
+    enabled, interval, reason = _watch_row(conn)
+    assert (enabled, interval, reason) == (1, 86400.0, ("llm: " + "x" * 300)[:200])
+    # An empty interval keeps the stored interval (`set_document_watch`), as on the API path before PP3.
+    es.write_watch(conn, DOC.id, WatchClassification(watch=False, interval_days=None, reason="static"), kb_id=KB)
+    assert _watch_row(conn) == (0, 86400.0, "llm: static")
+    assert es.WATCH_EXCLUDED_SOURCE_PREFIXES == ("expand:", "recover", "replay", "refresh", "research")
+
+
+def test_watch_step_runs_only_with_classify_watch(conn: sqlite3.Connection, settings: Settings, merge_checks: list) -> None:
+    _insert_doc(conn)
+    plan = es.plan_extraction(conn, _content([], []), kb_id=KB, worldview="real", document=DOC)
+    watch_id = _watch_id(conn)
+    answer = {watch_id: WatchClassification(watch=True, interval_days=1, reason="ranking")}
+    off = _apply(conn, plan, es.AgentJudgements(answer), _provenance(settings, classify_watch=False))
+    assert off.judgement_requests == [] and off.unused == [watch_id] and _watch_row(conn) == (None, None, None)
+    on = _apply(conn, plan, es.AgentJudgements(answer), _provenance(settings, classify_watch=True))
+    assert [r["request_id"] for r in on.judgement_requests] == [watch_id] and _watch_row(conn) == (1, 86400.0, "llm: ranking")

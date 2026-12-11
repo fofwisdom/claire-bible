@@ -4,15 +4,19 @@
 
 The `pt1_*` functions return the problems that they find. The tests call them with the real models; a mutation check can call them with other models. The negative self-tests at the end give each `pt1_*` function a mutant model with one defect, thus a function that finds nothing fails.
 
-`PT2` (store parity, the section at the end): both paths store one fixture on two fresh databases with the same seed, and the test compares the normalized rows. The main comparison excludes only the `scope` selectors of `ALLOWED_PATH_DIFFERENCES`. The variants `D5`, `D6`, `D11`, and `D12` change one input and check which selectors differ; the variants `D5` and `D6` (the judge of the API path says yes) also exclude the `judgement_scope` of their entry, and of no other entry.
+`PT2` (store parity): both paths store one fixture on two fresh databases with the same seed, and the test compares the normalized rows. The agent answers the judgement requests of its dry run with the answers of the judges of the API path (`J-A`). The main comparison excludes only the `scope` selectors of `ALLOWED_PATH_DIFFERENCES`. The variants `D5` (also with the reference `entity_id`), `D6`, `D7`, `D11`, and `D12` change one input and expect no difference; the variant with no answers expects differences only in the `judgement_scope` of the entry `agent_unanswered`.
+
+`PT3` (judgement input parity, the section after `PT2`): one builder makes each judge input, and the requests of the agent dry run equal the judge inputs of the API run of the same fixture.
 """
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import re
 import sqlite3
+import threading
 from collections import Counter
 from dataclasses import dataclass
 from dataclasses import fields as dataclass_fields
@@ -28,6 +32,8 @@ from pydantic.functional_validators import BeforeValidator, PlainValidator, Skip
 
 from claire.core.config import Settings
 from claire.extract.frame import format_entity_frame
+from claire.extract.prompts import classify_watch_prompt, judge_relationship_prompt, judge_same_entity_prompt, watch_prompt_body
+from claire.extract.resolver import MAX_JUDGE
 from claire.extract.provider import BridgeTargetSpec, ExtractedEntity, ExtractedRelation, ExtractionContent, ExtractionResult, MergeCandidate, MockProvider, RelationCandidate, RelationJudgement
 from claire.ingest import client_extraction as ce
 from claire.ingest import extraction_store as es
@@ -48,7 +54,7 @@ LEVELS: dict[str, tuple[type[BaseModel], type[BaseModel]]] = {
 }
 
 # The agent models that hold only envelope data. They have no reference model. Only an envelope field (or an other envelope-only model) can hold them.
-ENVELOPE_ONLY_MODELS: tuple[type[BaseModel], ...] = (ce.ClientSourceSpan,)
+ENVELOPE_ONLY_MODELS: tuple[type[BaseModel], ...] = (ce.ClientSourceSpan, ce.ClientSameEntityAnswer, ce.ClientRelationshipAnswer, ce.ClientWatchAnswer)
 
 # The public attributes of `FieldInfo` in the installed pydantic version. `_field_definition` compares each of them, thus an attribute that a later pydantic version adds is also compared.
 FIELD_INFO_ATTRIBUTES: tuple[str, ...] = tuple(name for cls in reversed(FieldInfo.__mro__) for name in getattr(cls, "__slots__", ()) if not name.startswith("_"))
@@ -770,6 +776,9 @@ PT2_CONTENT = ExtractionContent(summary="Acme ships the Widget data tool. Bob Sm
 # The judge answers of the `D5` variant: (new name, candidate name) -> same entity. In the main comparison the judge says no to each pair.
 PT2_D5_SAME_ENTITY: dict[tuple[str, str], bool] = {("acme corporation", "acme corp"): True}
 
+# The selectors that differ when the agent sends no answer, against the API path with "no" answers (`test_pt2_unanswered_requests_never_merge_link_or_watch`): the records `agent_unanswered` and the watch fields that the "no" watch answer of the API path writes (its interval is empty, thus `documents.watch_interval` is NULL on both paths).
+PT2_UNANSWERED_DIFFERENCES: list[str] = ["documents.watch_enabled", "documents.watch_reason", "meta.relation_log", "meta.resolution_log"]
+
 
 class PT2Provider(MockProvider):
     """The API path provider of `PT2`: `MockProvider` (deterministic embeddings) that gives the fixture content and fixed judge answers.
@@ -806,8 +815,12 @@ def _pt2_document() -> Document:
     return Document(id=PT2_DOC_ID, url="https://pt2.example/widget", canonical_url="https://pt2.example/widget", title=PT2_TITLE, raw_text=PT2_RAW_TEXT, source_type="text", fetched_at=PT2_FETCHED_AT)
 
 
-def _pt2_world(root: Path, provider: PT2Provider) -> SimpleNamespace:
-    """Make a fresh database with the `PT2` seed: one member with a personal KB, two seed entities with fixed ids and their embeddings, and a seed document that is near the fixture document (`D8`). ``provider`` is the provider of the API path and the embedding provider of both paths."""
+# The seed entities of the `PT2` world (fixed ids).
+PT2_SEEDS: tuple[Entity, ...] = (Entity(id="ent_seed_acme", type="Org", name="Acme Corp", aliases=["ACME"], observations=["A seed company"], sources=[PT2_SEED_DOC_ID]), Entity(id="ent_seed_nw", type="Org", name="Northwind Analytics", aliases=[], observations=["A seed analytics company"], sources=[PT2_SEED_DOC_ID]))
+
+
+def _pt2_world(root: Path, provider: PT2Provider, seeds: tuple[Entity, ...] = PT2_SEEDS) -> SimpleNamespace:
+    """Make a fresh database with the `PT2` seed: one member with a personal KB, the seed entities (``seeds``, fixed ids) and their embeddings, and a seed document that is near the fixture document (`D8`). ``provider`` is the provider of the API path and the embedding provider of both paths."""
     data_dir = root / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
     settings = Settings(_env_file=None, CLAIRE_DB_PATH=str(data_dir / "claire.db"), CLAIRE_PROVIDER="mock", CLAIRE_ENVIRONMENT="development", CLAIRE_FQDN=PT2_ORIGIN)
@@ -827,7 +840,7 @@ def _pt2_world(root: Path, provider: PT2Provider) -> SimpleNamespace:
         seed_doc = Document(id=PT2_SEED_DOC_ID, url="https://pt2.example/widget-mirror", canonical_url="https://pt2.example/widget-mirror", title=PT2_TITLE + " (mirror)", raw_text=PT2_RAW_TEXT + " appendix", source_type="text", fetched_at=PT2_FETCHED_AT)
         dbm.insert_document(conn, seed_doc, kb_id=kb.id, extraction_status="extracted", raw_chars=len(seed_doc.raw_text))
         vstore = make_vector_store(conn, kb_id=kb.id)
-        for ent in (Entity(id="ent_seed_acme", type="Org", name="Acme Corp", aliases=["ACME"], observations=["A seed company"], sources=[PT2_SEED_DOC_ID]), Entity(id="ent_seed_nw", type="Org", name="Northwind Analytics", aliases=[], observations=["A seed analytics company"], sources=[PT2_SEED_DOC_ID])):
+        for ent in seeds:
             dbm.upsert_entity(conn, ent, kb_id=kb.id)
             vstore.put(ent.id, provider.embed(format_entity_frame(ent)), pin.model, kb_id=kb.id, embed_provider=pin.provider)
         conn.commit()
@@ -855,8 +868,27 @@ def _pt2_agent_payload(content: ExtractionContent) -> dict[str, Any]:
     return payload
 
 
-def _pt2_run_agent_path(world: SimpleNamespace, content: ExtractionContent = PT2_CONTENT, *, entity_ids: dict[int, str] | None = None) -> tuple[list[list[str]], dict[str, Any], dict[str, Any]]:
-    """Run the agent path. ``entity_ids``: entity index -> the envelope field `entity_id` of that entity. Each dry-run error names an entity or a relation; the scripted edit removes that item, and the dry run runs again until it has no error. Return the error codes of each dry run, the committed payload (the corrected payload of `D12`), and the commit result."""
+# The maximum number of dry-run rounds with new answers (the protocol of the `PP3` map Section 2.2: an answer can change the later requests).
+PT2_MAX_ANSWER_ROUNDS = 3
+
+
+def pt2_answer(judge: PT2Provider, request: dict[str, Any]) -> dict[str, Any]:
+    """The answer of the agent to one judgement request of the dry run: the answer of the `PT2Provider` judge methods to the candidate of the request, in the shape of the `judgements` models (`ClientSameEntityAnswer`, `ClientRelationshipAnswer`, `ClientWatchAnswer`). The watch request has no candidate; `PT2Provider.classify_watch` does not read the document."""
+    if request["kind"] == "same_entity":
+        return {"same_entity": judge.judge_same_entity(MergeCandidate(**request["candidate"]), worldview=request["worldview"])}
+    if request["kind"] == "relationship":
+        judgement = judge.judge_relationship(RelationCandidate(**request["candidate"]), worldview=request["worldview"])
+        return {"relation_type": judgement.relation_type if judgement.has_relation else None, "direction": judgement.direction, "confidence": judgement.confidence, "reason": judgement.reason}
+    assert request["kind"] == "watch", request
+    classified = judge.classify_watch(_pt2_document())
+    return {"watch_enabled": bool(classified["watch"]), "watch_interval_days": classified["interval_days"], "watch_reason": classified["reason"]}
+
+
+def _pt2_run_agent_path(world: SimpleNamespace, content: ExtractionContent = PT2_CONTENT, *, entity_ids: dict[int, str] | None = None, judge: PT2Provider | None) -> SimpleNamespace:
+    """Run the agent path. ``entity_ids``: entity index -> the envelope field `entity_id` of that entity. Each dry-run error names an entity or a relation; the scripted edit removes that item, and the dry run runs again until it has no error. Then ``judge`` answers each `open` request of the dry run (`pt2_answer`), and the dry run runs again with all answers until no request is `open` (at most `PT2_MAX_ANSWER_ROUNDS` rounds with new answers). With ``judge`` None the agent sends no `judgements`. Then the commit.
+
+    Return the error codes of each dry run (`dry_run_codes`), the result of each dry run (`dries`), the committed payload (`payload`, the corrected payload of `D12` with its `judgements`), the last dry-run result (`last_dry`), and the commit result (`done`).
+    """
     conn = dbm.connect_existing(world.settings.db_file)
     try:
         staged = stage_raw(PT2_DOC_ID, conn=conn, prefetched=_pt2_document(), kb_id=world.kb_id, settings=world.settings, data_dir=world.settings.data_dir, account_id=world.alice.id, source="cli")
@@ -872,11 +904,20 @@ def _pt2_run_agent_path(world: SimpleNamespace, content: ExtractionContent = PT2
     for index, entity_id in (entity_ids or {}).items():
         payload["entities"][index]["entity_id"] = entity_id
     rounds: list[list[str]] = []
-    for _ in range(4):
+    dries: list[dict[str, Any]] = []
+    answer_rounds = 0
+    for _ in range(4 + PT2_MAX_ANSWER_ROUNDS + 1):
         dry = submit(payload, dry_run=True)
+        dries.append(dry)
         rounds.append([err["code"] for err in dry["errors"]])
         if dry["ok"]:
-            break
+            open_requests = [request for request in dry["judgement_requests"] if request["status"] == "open"]
+            if judge is None or not open_requests:
+                break
+            answer_rounds += 1
+            assert answer_rounds <= PT2_MAX_ANSWER_ROUNDS, f"requests are open after {PT2_MAX_ANSWER_ROUNDS} rounds with answers: {open_requests}"
+            payload = {**payload, "judgements": {**payload.get("judgements", {}), **{request["request_id"]: pt2_answer(judge, request) for request in open_requests}}}
+            continue
         drop: dict[str, set[int]] = {"entities": set(), "relations": set()}
         for err in dry["errors"]:
             match = _PT2_ITEM_FIELD.match(str(err.get("field") or ""))
@@ -884,10 +925,10 @@ def _pt2_run_agent_path(world: SimpleNamespace, content: ExtractionContent = PT2
             drop[match.group(1)].add(int(match.group(2)))
         payload = {**payload, "entities": [e for i, e in enumerate(payload["entities"]) if i not in drop["entities"]], "relations": [r for i, r in enumerate(payload["relations"]) if i not in drop["relations"]]}
     else:
-        raise AssertionError(f"the dry run has errors after 4 edits: {rounds}")
+        raise AssertionError(f"the dry run has errors or open requests after all rounds: {rounds}")
     done = submit(payload, dry_run=False)
     assert done["ok"] is True and done["committed"] is True, done
-    return rounds, payload, done
+    return SimpleNamespace(dry_run_codes=rounds, dries=dries, payload=payload, last_dry=dry, done=done)
 
 
 # The columns of a time. `pt2_snapshot` keeps only if the value is set.
@@ -926,9 +967,9 @@ def _pt2_dump(row: dict[str, Any]) -> str:
 
 
 def _pt2_meta_value(value: Any) -> Any:
-    """A value of `documents.meta` with each time (a key of `_PT2_TIME_COLUMN` or `timestamp`, at each depth) as `<set>` or None, as `_pt2_row` does for a column."""
+    """A value of `documents.meta` with each time (a key of `_PT2_TIME_COLUMN` or `timestamp`, at each depth) and each duration (a key that ends with `_ms`, for example `judge_ms`) as `<set>` or None, as `_pt2_row` does for a column."""
     if isinstance(value, dict):
-        return {k: (("<set>" if v is not None else None) if (_PT2_TIME_COLUMN.search(k) or k == "timestamp") else _pt2_meta_value(v)) for k, v in value.items()}
+        return {k: (("<set>" if v is not None else None) if (_PT2_TIME_COLUMN.search(k) or k == "timestamp" or k.endswith("_ms")) else _pt2_meta_value(v)) for k, v in value.items()}
     if isinstance(value, list):
         return [_pt2_meta_value(v) for v in value]
     return value
@@ -986,7 +1027,8 @@ def pt2_excluded_selectors() -> frozenset[str]:
 
 
 def pt2_entry(diff_id: str) -> Any:
-    return next(entry for entry in ALLOWED_PATH_DIFFERENCES if entry.diff_ids == (diff_id,))
+    """The entry of `ALLOWED_PATH_DIFFERENCES` that has ``diff_id`` among its diff IDs."""
+    return next(entry for entry in ALLOWED_PATH_DIFFERENCES if diff_id in entry.diff_ids)
 
 
 def pt2_differences(api: dict[str, Any], agent: dict[str, Any], *, excluded: frozenset[str]) -> dict[str, Any]:
@@ -1029,17 +1071,18 @@ def pt2_differences(api: dict[str, Any], agent: dict[str, Any], *, excluded: fro
     return {sel: pair for sel, pair in diffs.items() if sel not in excluded}
 
 
-def _pt2_api_snapshot(root: Path, provider: PT2Provider) -> dict[str, Any]:
-    world = _pt2_world(root, provider)
+def _pt2_api_snapshot(root: Path, provider: PT2Provider, seeds: tuple[Entity, ...] = PT2_SEEDS) -> dict[str, Any]:
+    world = _pt2_world(root, provider, seeds)
     _pt2_run_api_path(world)
     return pt2_snapshot(world.settings.db_file, kb_id=world.kb_id, document_id=PT2_DOC_ID, dry_run_codes=[])
 
 
-def _pt2_agent_snapshot(root: Path, content: ExtractionContent = PT2_CONTENT, *, entity_ids: dict[int, str] | None = None) -> SimpleNamespace:
-    world = _pt2_world(root, PT2Provider(content=content))
-    dry_run_codes, payload, done = _pt2_run_agent_path(world, content, entity_ids=entity_ids)
-    snap = pt2_snapshot(world.settings.db_file, kb_id=world.kb_id, document_id=PT2_DOC_ID, dry_run_codes=dry_run_codes)
-    return SimpleNamespace(snapshot=snap, dry_run_codes=dry_run_codes, payload=payload, done=done)
+def _pt2_agent_snapshot(root: Path, content: ExtractionContent = PT2_CONTENT, *, entity_ids: dict[int, str] | None = None, judge: PT2Provider | None, seeds: tuple[Entity, ...] = PT2_SEEDS) -> SimpleNamespace:
+    """Run the agent path (`_pt2_run_agent_path`) on a fresh database and read its snapshot. ``judge`` answers the judgement requests; None sends no `judgements`."""
+    world = _pt2_world(root, PT2Provider(content=content), seeds)
+    run = _pt2_run_agent_path(world, content, entity_ids=entity_ids, judge=judge)
+    snap = pt2_snapshot(world.settings.db_file, kb_id=world.kb_id, document_id=PT2_DOC_ID, dry_run_codes=run.dry_run_codes)
+    return SimpleNamespace(snapshot=snap, dry_run_codes=run.dry_run_codes, dries=run.dries, payload=run.payload, last_dry=run.last_dry, done=run.done)
 
 
 def _pt2_content_of_payload(payload: dict[str, Any]) -> ExtractionContent:
@@ -1050,19 +1093,20 @@ def _pt2_content_of_payload(payload: dict[str, Any]) -> ExtractionContent:
 
 @pytest.fixture(scope="module")
 def pt2_runs(tmp_path_factory: pytest.TempPathFactory) -> SimpleNamespace:
-    """Run both paths once for the module, each on a fresh database with the same seed. The judge of the API path says no to each same-entity question."""
+    """Run both paths once for the module, each on a fresh database with the same seed. The judge of the API path says no to each same-entity and cross-link question, and the agent sends the same answers."""
     api = _pt2_api_snapshot(tmp_path_factory.mktemp("pt2_api"), PT2Provider())
-    agent = _pt2_agent_snapshot(tmp_path_factory.mktemp("pt2_agent"))
-    return SimpleNamespace(api=api, agent=agent.snapshot, dry_run_codes=agent.dry_run_codes, done=agent.done)
+    agent = _pt2_agent_snapshot(tmp_path_factory.mktemp("pt2_agent"), judge=PT2Provider())
+    return SimpleNamespace(api=api, agent=agent.snapshot, dry_run_codes=agent.dry_run_codes, last_dry=agent.last_dry, done=agent.done)
 
 
 def test_pt2_both_paths_store_the_fixture_document(pt2_runs: SimpleNamespace) -> None:
-    """The harness runs: each path stores the fixture document as extracted with a merge candidate of the seed document (`D8`), and the agent dry run gives the errors of the gates that the scripted edits remove (`D3` and `D12`: the domain violation, the lowercase endpoint name of `D15`, and the self-loop)."""
+    """The harness runs: each path stores the fixture document as extracted with a merge candidate of the seed document (`D8`), and the agent dry run gives the errors of the gates that the scripted edits remove (`D3` and `D12`: the domain violation, the lowercase endpoint name of `D15`, and the self-loop). The first dry run without errors gives the open judgement requests; the next dry run, with the answers, has no open request."""
     for snap in (pt2_runs.api, pt2_runs.agent):
         assert snap["columns"]["documents.extraction_status"] == "extracted"
         assert snap["columns"]["extractions.<rows>"] == 1
         assert snap["rows"]["entities"] and len(snap["rows"]["document_merge_candidates"]) == 1
-    assert pt2_runs.dry_run_codes == [["tbox_domain_violation", "dangling_relation_endpoint", "relation_self_loop", "tbox_cycle_detected"], []]
+    assert pt2_runs.dry_run_codes == [["tbox_domain_violation", "dangling_relation_endpoint", "relation_self_loop", "tbox_cycle_detected"], [], []]
+    assert pt2_runs.last_dry["judgement_requests"] and {request["status"] for request in pt2_runs.last_dry["judgement_requests"]} == {"answered"}
 
 
 def _pt2_print(diffs: dict[str, Any]) -> None:
@@ -1079,33 +1123,37 @@ def test_pt2_the_two_paths_store_the_same_rows(pt2_runs: SimpleNamespace) -> Non
     assert pt2_runs.done["relations_dropped"] == []
 
 
-def test_pt2_d5_judge_yes_differs_only_in_the_judged_entity(pt2_runs: SimpleNamespace, tmp_path: Path) -> None:
-    """`D5`: the judge of the API path says yes for "Acme Corporation" and the seed "Acme Corp". Each difference is in the `scope` or the `judgement_scope` of `D5`, and each difference of rows is about the judged entity. When the agent sends the same answer as the envelope reference `entity_id`, `meta.resolution_log` differs (the merge by `entity_id` is not a decision), the heatmap differs (it reads `resolution_log`), and the vector of "Acme Corp" differs (the agent path embeds the merged frame before its transaction, thus that frame does not have the observation that "ACME", an earlier item of the same payload, merges into "Acme Corp"). When the agent sends no reference, the agent path has no judge and keeps "Acme Corporation" as a new entity."""
+def _pt2_merged_acme(snap: dict[str, Any]) -> list[str]:
+    """The names of the stored entities whose name has "acme": one entity "Acme Corp" when the judge merged "Acme Corporation" into the seed."""
+    return sorted(json.loads(row)["name"] for row in snap["rows"]["entities"] if "acme" in json.loads(row)["name"].casefold())
+
+
+def test_pt2_d5_same_answer_gives_the_same_rows(tmp_path: Path) -> None:
+    """`D5`: the judge of the API path says yes for "Acme Corporation" and the seed "Acme Corp", and the agent sends the same answer. The two paths store the same rows, also `meta.resolution_log` and the heatmap (nothing is excluded but the `scope` of the registry)."""
     api = _pt2_api_snapshot(tmp_path / "api", PT2Provider(same_entity=PT2_D5_SAME_ENTITY))
-    d5 = pt2_entry("D5")
-    referenced = _pt2_agent_snapshot(tmp_path / "agent", entity_ids={1: "ent_seed_acme"})
-    diffs = pt2_differences(api, referenced.snapshot, excluded=pt2_excluded_selectors() - frozenset(d5.scope))
+    agent = _pt2_agent_snapshot(tmp_path / "agent", judge=PT2Provider(same_entity=PT2_D5_SAME_ENTITY))
+    diffs = pt2_differences(api, agent.snapshot, excluded=pt2_excluded_selectors())
     _pt2_print(diffs)
-    assert sorted(diffs) == ["meta.heatmap_matrix", "meta.resolution_log", "rows:embeddings"]
-    assert set(diffs) <= {*d5.scope, *d5.judgement_scope}
-    assert pt2_differences(api, referenced.snapshot, excluded=pt2_excluded_selectors() | frozenset(d5.judgement_scope)) == {}
-    assert [json.loads(row)["owner_id"] for side in diffs["rows:embeddings"] for row in side] == ["<entity:acme corp|Org>", "<entity:acme corp|Org>"]
-    api_heatmap, agent_heatmap = (json.loads(side) for side in diffs["meta.heatmap_matrix"])
-    assert {k: v for k, v in api_heatmap.items() if k != "matrix"} == {k: v for k, v in agent_heatmap.items() if k != "matrix"}
-
-    no_judge = pt2_differences(api, pt2_runs.agent, excluded=pt2_excluded_selectors())
-    assert sorted(no_judge) == ["meta.heatmap_matrix", "rows:embeddings", "rows:entities", "rows:proposition_evidence", "rows:propositions"]
-    assert set(no_judge) <= set(d5.judgement_scope)
-    for sel, (api_rows, agent_rows) in no_judge.items():
-        if sel.startswith("rows:"):
-            assert all("acme corp" in row.casefold() for row in [*api_rows, *agent_rows]), sel
-    api_cols, agent_cols = (json.loads(side)["cols"] for side in no_judge["meta.heatmap_matrix"])
-    assert api_cols == [col for col in agent_cols if col != "Acme Corporation"]
+    assert diffs == {}
+    assert _pt2_merged_acme(agent.snapshot) == ["Acme Corp"]
+    assert [request["status"] for request in agent.last_dry["judgement_requests"] if request["kind"] == "same_entity"] == ["answered"]
 
 
-def test_pt2_d6_cross_link_differs_only_in_the_cross_linked_rows(tmp_path: Path) -> None:
-    """`D6`: the resolver gives "Bob Smith" the seed "Northwind Analytics" as a relational candidate on each path, and the judge of the API path says yes. Only the `scope` and the `judgement_scope` of `D6` differ."""
-    real_resolve = es.resolve_or_create
+def test_pt2_d5_entity_id_reference_is_the_same_answer(tmp_path: Path) -> None:
+    """`D5` with the envelope reference: the agent names the seed "Acme Corp" by `entity_id` on "Acme Corporation" and sends no explicit answer for that candidate. The reference is the SAME answer (interpretation 15): the resolver merges through its gates and records the merge in `meta.resolution_log`. "Acme Corp" is an FTS candidate of the API path, thus the two paths store the same rows, also `meta.resolution_log`, the heatmap, and the vector of "Acme Corp" (the blind merge by `entity_id` and its precomputed merged frame are gone). The `judgement_scope` of the entry `entity_id_reference` is only for a reference that the search of the API path does not find."""
+    api = _pt2_api_snapshot(tmp_path / "api", PT2Provider(same_entity=PT2_D5_SAME_ENTITY))
+    agent = _pt2_agent_snapshot(tmp_path / "agent", entity_ids={1: "ent_seed_acme"}, judge=PT2Provider())
+    diffs = pt2_differences(api, agent.snapshot, excluded=pt2_excluded_selectors())
+    _pt2_print(diffs)
+    assert diffs == {}
+    assert _pt2_merged_acme(agent.snapshot) == ["Acme Corp"]
+    reference_requests = [request for request in agent.last_dry["judgement_requests"] if request["kind"] == "same_entity"]
+    assert [(request["entity_index"], request["candidate_entity_id"], request["status"]) for request in reference_requests] == [(1, "ent_seed_acme", "answered_by_entity_id")]
+    assert not [w for w in agent.last_dry["warnings"] if w["code"] == "entity_reference_not_used"]
+
+
+def _pt2_d6_resolver(real_resolve: Any) -> Any:
+    """A resolver that gives "Bob Smith" the seed "Northwind Analytics" as a relational candidate (the `D6` variant)."""
 
     def resolve_with_candidate(*args: Any, **kwargs: Any) -> Any:
         res = real_resolve(*args, **kwargs)
@@ -1113,22 +1161,66 @@ def test_pt2_d6_cross_link_differs_only_in_the_cross_linked_rows(tmp_path: Path)
             res.relational_candidates = [*res.relational_candidates, ("ent_seed_nw", 0.71)]
         return res
 
+    return resolve_with_candidate
+
+
+def test_pt2_d6_cross_link_answer_gives_the_same_rows(tmp_path: Path) -> None:
+    """`D6`: the resolver gives "Bob Smith" the seed "Northwind Analytics" as a relational candidate on each path, the judge of the API path says yes, and the agent sends the same answer. The two paths store the same `cross_linked` relations and the same `meta.relation_log`."""
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(es, "resolve_or_create", resolve_with_candidate)
+        mp.setattr(es, "resolve_or_create", _pt2_d6_resolver(es.resolve_or_create))
         api = _pt2_api_snapshot(tmp_path / "api", PT2Provider(relationship=True))
-        agent = _pt2_agent_snapshot(tmp_path / "agent")
-    d6 = pt2_entry("D6")
-    diffs = pt2_differences(api, agent.snapshot, excluded=pt2_excluded_selectors() - frozenset(d6.scope))
+        agent = _pt2_agent_snapshot(tmp_path / "agent", judge=PT2Provider(relationship=True))
+    diffs = pt2_differences(api, agent.snapshot, excluded=pt2_excluded_selectors())
     _pt2_print(diffs)
-    assert sorted(diffs) == ["meta.relation_log", "rows:proposition_evidence", "rows:propositions", "rows:relations"]
-    assert [json.loads(row)["origin"] for row in diffs["rows:relations"][0]] == ["cross_linked", "cross_linked"] and diffs["rows:relations"][1] == []
-    assert pt2_differences(api, agent.snapshot, excluded=pt2_excluded_selectors() | frozenset(d6.judgement_scope)) == {}
+    assert diffs == {}
+    assert sorted(json.loads(row)["origin"] for row in agent.snapshot["rows"]["relations"] if json.loads(row)["origin"] == "cross_linked") == ["cross_linked", "cross_linked"]
+
+
+class PT2WatchProvider(PT2Provider):
+    """The `D7` variant: the watch judge says that the document changes each day."""
+
+    def classify_watch(self, doc: Document) -> dict:
+        return {"watch": True, "interval_days": 1, "reason": "PT2 fixture: a daily table"}
+
+
+def test_pt2_d7_watch_answer_gives_the_same_watch_fields(tmp_path: Path) -> None:
+    """`D7`: the watch judge of the API path says watch with an interval of 1 day, and the agent sends the same answer. The two paths write the same watch fields with the one writer (`write_watch`)."""
+    api = _pt2_api_snapshot(tmp_path / "api", PT2WatchProvider())
+    agent = _pt2_agent_snapshot(tmp_path / "agent", judge=PT2WatchProvider())
+    diffs = pt2_differences(api, agent.snapshot, excluded=pt2_excluded_selectors())
+    _pt2_print(diffs)
+    assert diffs == {}
+    assert (agent.snapshot["columns"]["documents.watch_enabled"], agent.snapshot["columns"]["documents.watch_interval"], agent.snapshot["columns"]["documents.watch_reason"]) == (1, 86400.0, "llm: PT2 fixture: a daily table")
+
+
+def test_pt2_unanswered_requests_never_merge_link_or_watch(tmp_path: Path) -> None:
+    """Section 9.3 item 3: the agent sends no `judgements`. The judges of the API path say yes to the same-entity, the cross-link, and the watch questions. The agent path applies the safe default to each request: its entities, relations, propositions, and evidence are those of the API path with "no" answers, and only the `judgement_scope` of the entry `agent_unanswered` differs from that run (the records `agent_unanswered` and the watch fields)."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(es, "resolve_or_create", _pt2_d6_resolver(es.resolve_or_create))
+        api_no = _pt2_api_snapshot(tmp_path / "api_no", PT2Provider())
+        api_yes = _pt2_api_snapshot(tmp_path / "api_yes", PT2WatchProvider(same_entity=PT2_D5_SAME_ENTITY, relationship=True))
+        agent = _pt2_agent_snapshot(tmp_path / "agent", judge=None)
+    entry = pt2_entry("agent_unanswered")
+    diffs = pt2_differences(api_no, agent.snapshot, excluded=pt2_excluded_selectors())
+    _pt2_print(diffs)
+    assert sorted(diffs) == PT2_UNANSWERED_DIFFERENCES
+    assert set(diffs) <= set(entry.judgement_scope)
+    # No merge, no cross-link: the graph rows differ from those of the API path with "yes" answers.
+    assert _pt2_merged_acme(agent.snapshot) == ["Acme Corp", "Acme Corporation"] and _pt2_merged_acme(api_yes) == ["Acme Corp"]
+    assert not [row for row in agent.snapshot["rows"]["relations"] if json.loads(row)["origin"] == "cross_linked"]
+    assert (agent.snapshot["columns"]["documents.watch_enabled"], agent.snapshot["columns"]["documents.watch_interval"], agent.snapshot["columns"]["documents.watch_reason"]) == (None, None, None)
+    resolution_log = json.loads(agent.snapshot["meta"]["resolution_log"])
+    assert "agent_unanswered" in {candidate.get("outcome") for decision in resolution_log for candidate in decision.get("candidates") or []}
+    assert {entry_["judge"]["status"] for entry_ in json.loads(agent.snapshot["meta"]["relation_log"])} == {"agent_unanswered"}
+    summary = agent.done["judgements"]
+    assert summary["answered"] == [] and summary["unused"] == [] and summary["watch"] == "agent_unanswered"
+    assert sorted(summary["unanswered"]) == sorted(request["request_id"] for request in agent.last_dry["judgement_requests"])
 
 
 def test_pt2_d11_abstract_type_is_a_dry_run_error_and_an_unknown_type_is_provisional(pt2_runs: SimpleNamespace, tmp_path: Path) -> None:
     """`D11`: the agent dry run refuses an abstract TBox class, and the corrected payload gives the same graph. An unknown type ("Gizmo") is provisional on each path."""
     content = PT2_CONTENT.model_copy(update={"entities": [*PT2_CONTENT.entities, ExtractedEntity(name="Some Agency", type="Agent", aliases=[], observations=["An agency"])]})
-    agent = _pt2_agent_snapshot(tmp_path, content)
+    agent = _pt2_agent_snapshot(tmp_path, content, judge=PT2Provider())
     assert "tbox_abstract_class" in agent.dry_run_codes[0]
     assert agent.dry_run_codes[-1] == []
     assert pt2_differences(pt2_runs.api, agent.snapshot, excluded=pt2_excluded_selectors()) == {}
@@ -1140,7 +1232,7 @@ def test_pt2_d11_abstract_type_is_a_dry_run_error_and_an_unknown_type_is_provisi
 def test_pt2_d12_corrected_payload_gives_the_same_graph(tmp_path: Path) -> None:
     """`D12`: the agent dry run refuses an alias that breaks a hard invariant ("Zed", a Person, with the alias "ACME" of the seed Org); the scripted edit removes the entity. The API path with the corrected payload stores the same graph. The relation "Widget Pro" -> "Widget" becomes a self-loop only after the resolver merges the two entities: the agent commit drops it and reports it (`D17`), as the API path drops it."""
     content = PT2_CONTENT.model_copy(update={"entities": [*PT2_CONTENT.entities, ExtractedEntity(name="Zed", type="Person", aliases=["ACME"], observations=["A person"])], "relations": [*PT2_CONTENT.relations, ExtractedRelation(source="Widget Pro", target="Widget", type="integrates_with")]})
-    agent = _pt2_agent_snapshot(tmp_path / "agent", content)
+    agent = _pt2_agent_snapshot(tmp_path / "agent", content, judge=PT2Provider())
     assert "hard_invariant_violation" in agent.dry_run_codes[0]
     assert agent.dry_run_codes[-1] == []
     assert [(item["field"], item["code"]) for item in agent.done["relations_dropped"]] == [(f"relations[{len(agent.payload['relations']) - 1}]", "relation_self_loop")]
@@ -1148,6 +1240,163 @@ def test_pt2_d12_corrected_payload_gives_the_same_graph(tmp_path: Path) -> None:
     diffs = pt2_differences(api, agent.snapshot, excluded=pt2_excluded_selectors())
     _pt2_print(diffs)
     assert diffs == {}
+
+
+# ---------------------------------------------------------------------------
+# PT3 (judgement input parity, EXTRACTION_PATH_PARITY_DESIGN.md Section 9.4, `PP3` map Section 8.3).
+#
+# The judge inputs of the API path and the `judgement_requests` of the agent dry run come from one builder (`build_merge_request`, `build_relation_request`, `build_watch_request`). The API run of the `PT2` fixture records each judge call of its provider; the agent dry run of the same fixture on a fresh database gives its requests. With the same answers, the two sets of (kind, candidate, prompt) are equal, and the commit asks exactly the requests of the last dry run.
+# ---------------------------------------------------------------------------
+
+# The modules of the store and of its two callers. Only the builders of `extraction_store.py` construct a judge input.
+_PT3_SOURCES: tuple[Path, ...] = tuple(Path(__file__).resolve().parents[1] / "src" / "claire" / rel for rel in ("ingest/extraction_store.py", "ingest/pipeline.py", "ingest/client_extraction.py", "extract/resolver.py"))
+
+
+def _pt3_constructors(path: Path, names: frozenset[str]) -> list[tuple[str, str, str]]:
+    """(class name, file name, enclosing function) for each call of a class of ``names`` in the file."""
+    found: list[tuple[str, str, str]] = []
+
+    def visit(node: ast.AST, function: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            name = child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else function
+            if isinstance(child, ast.Call):
+                func = child.func
+                called = func.id if isinstance(func, ast.Name) else (func.attr if isinstance(func, ast.Attribute) else None)
+                if called in names:
+                    found.append((str(called), path.name, function))
+            visit(child, name)
+
+    visit(ast.parse(path.read_text(encoding="utf-8")), "<module>")
+    return found
+
+
+def test_pt3_one_builder_makes_each_judge_input() -> None:
+    """Only `build_merge_request` constructs a `MergeCandidate` and only `build_relation_request` constructs a `RelationCandidate` in the store and its two callers: the port of the API path (`ProviderJudgements`) and the port of the agent path (`AgentJudgements`) get the judge input from the one builder (no inline construction)."""
+    found = sorted(found for path in _PT3_SOURCES for found in _pt3_constructors(path, frozenset({"MergeCandidate", "RelationCandidate"})))
+    assert found == [("MergeCandidate", "extraction_store.py", "build_merge_request"), ("RelationCandidate", "extraction_store.py", "build_relation_request")]
+
+
+class PT3RecordingProvider(PT2Provider):
+    """The `PT2Provider` of the API path that records the input of each judge call as (kind, candidate dump, prompt). The prompt is the server prompt of the call (`judge_same_entity_prompt`, `judge_relationship_prompt`, `classify_watch_prompt` of `watch_prompt_body`) with the worldview and the document that the provider got."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.calls: list[tuple[str, str | None, str]] = []
+        self._lock = threading.Lock()
+
+    def _record(self, kind: str, candidate: BaseModel | None, prompt: str) -> None:
+        with self._lock:
+            self.calls.append((kind, None if candidate is None else _pt3_dump(candidate.model_dump()), prompt))
+
+    def judge_same_entity(self, mc: MergeCandidate, *, document_id: str | None = None, worldview: Literal["real", "fictional"] = "real") -> bool:
+        self._record("same_entity", mc, judge_same_entity_prompt(mc, worldview=worldview))
+        return super().judge_same_entity(mc, document_id=document_id, worldview=worldview)
+
+    def judge_relationship(self, rc: RelationCandidate, *, document_id: str | None = None, worldview: Literal["real", "fictional"] = "real") -> RelationJudgement:
+        self._record("relationship", rc, judge_relationship_prompt(rc, worldview=worldview))
+        return super().judge_relationship(rc, document_id=document_id, worldview=worldview)
+
+    def classify_watch(self, doc: Document) -> dict:
+        self._record("watch", None, classify_watch_prompt(watch_prompt_body(doc)))
+        return super().classify_watch(doc)
+
+
+def _pt3_dump(value: dict[str, Any]) -> str:
+    return json.dumps(value, sort_keys=True, ensure_ascii=False)
+
+
+def _pt3_requests(dry: dict[str, Any]) -> list[tuple[str, str | None, str]]:
+    """(kind, candidate dump, prompt) of each judgement request of an agent dry-run result."""
+    return sorted((request["kind"], _pt3_dump(request["candidate"]) if "candidate" in request else None, request["prompt"]) for request in dry["judgement_requests"])
+
+
+def _pt3_many_candidates_resolver(real_resolve: Any) -> Any:
+    """A resolver that gives each entity each other stored entity of the knowledge base as a relational candidate (in the order of the normalized name, thus the same order on each path), to reach the caps of the cross-link step."""
+
+    def resolve_with_candidates(*args: Any, **kwargs: Any) -> Any:
+        res = real_resolve(*args, **kwargs)
+        conn = args[0]
+        others = [str(row[0]) for row in conn.execute("SELECT id FROM entities WHERE kb_id=? AND id<>? ORDER BY norm_name, type", (kwargs["kb_id"], res.entity.id))]
+        res.relational_candidates = [*res.relational_candidates, *((other, 0.70) for other in others)]
+        return res
+
+    return resolve_with_candidates
+
+
+# The `PT3` variants: name -> (the judge arguments of `PT2Provider`, a resolver wrapper or None). The judge of the API path and the agent give the same answers.
+PT3_VARIANTS: dict[str, tuple[dict[str, Any], Any]] = {
+    "main": ({}, None),
+    "d5_yes": ({"same_entity": PT2_D5_SAME_ENTITY}, None),
+    "d6": ({"relationship": True}, _pt2_d6_resolver),
+    "caps": ({}, _pt3_many_candidates_resolver),
+}
+
+
+@pytest.mark.parametrize("variant", sorted(PT3_VARIANTS))
+def test_pt3_dry_run_requests_equal_the_api_judge_inputs(variant: str, tmp_path: Path) -> None:
+    """`PT3`: the (kind, candidate, prompt) of the requests of the last agent dry run equal the judge inputs of the API run with the same answers (also the watch prompt: both paths make it from the stored document). The caps of the API path hold: at most `MAX_JUDGE` same-entity requests for each entity, at most `max_relation_judges_per_entity` cross-link requests for each entity and `max_relation_judges_per_doc` for each document. With the same answers the commit asks exactly the requests of the last dry run: no request is unanswered and no answer is unused."""
+    judge_kwargs, resolver_wrapper = PT3_VARIANTS[variant]
+    recorder = PT3RecordingProvider(**judge_kwargs)
+    with pytest.MonkeyPatch.context() as mp:
+        if resolver_wrapper is not None:
+            mp.setattr(es, "resolve_or_create", resolver_wrapper(es.resolve_or_create))
+        _pt2_api_snapshot(tmp_path / "api", recorder)
+        agent = _pt2_agent_snapshot(tmp_path / "agent", judge=PT2Provider(**judge_kwargs))
+    requests = agent.last_dry["judgement_requests"]
+    assert _pt3_requests(agent.last_dry) == sorted(recorder.calls)
+    assert {request["kind"] for request in requests} >= {"same_entity", "watch"}
+
+    settings = Settings(_env_file=None)
+    same_entity_per_entity = Counter(request["entity_index"] for request in requests if request["kind"] == "same_entity")
+    relationship_per_entity = Counter(request["entity_key"] for request in requests if request["kind"] == "relationship")
+    assert max(same_entity_per_entity.values()) <= MAX_JUDGE
+    assert not relationship_per_entity or max(relationship_per_entity.values()) <= settings.max_relation_judges_per_entity
+    assert sum(relationship_per_entity.values()) <= settings.max_relation_judges_per_doc
+    if variant == "caps":
+        assert sum(relationship_per_entity.values()) == settings.max_relation_judges_per_doc
+
+    summary = agent.done["judgements"]
+    assert summary["unanswered"] == []
+    assert sorted(summary["answered"]) == sorted(request["request_id"] for request in requests)
+    # An answer of an earlier round that the last dry run does not ask is unused at the commit too, and only such an answer: in `d5_yes` the SAME answer removes the cross-link request of the pair that the first round (no answer = DIFFERENT) asked.
+    dry_unused = sorted(warning["field"].removeprefix("judgements.") for warning in agent.last_dry["warnings"] if warning["code"] == "agent_unused")
+    assert sorted(summary["unused"]) == dry_unused
+    assert len(dry_unused) == (1 if variant == "d5_yes" else 0)
+
+
+# The `PT3` changed-candidate case: one stored candidate that two entities of the content ask about. The SAME answer to entity 0 merges "Acme Corp" into the seed, thus the question of entity 1 about the seed has new content.
+PT3_SHARED_SEED: tuple[Entity, ...] = (Entity(id="ent_seed_acme_corporation", type="Org", name="Acme Corporation", aliases=[], observations=["Makes industrial robots"], sources=[PT2_SEED_DOC_ID]),)
+PT3_SHARED_CONTENT = ExtractionContent(summary="Acme Corp builds robots for factories, and Acme Robotics Group sells them.", key_claims=["Acme Corp builds robots for factories."], entities=[ExtractedEntity(name="Acme Corp", type="Org", aliases=[], observations=["Builds robots for factories"]), ExtractedEntity(name="Acme Robotics Group", type="Org", aliases=[], observations=["Sells factory robots"])], relations=[])
+PT3_SHARED_SAME_ENTITY: dict[tuple[str, str], bool] = {("acme corp", "acme corporation"): True}
+
+
+def test_pt3_a_same_answer_that_changes_a_shared_candidate_gives_the_later_question_a_new_id(tmp_path: Path) -> None:
+    """The id of a same-entity request has the hash of its exact prompt. Round 1: entity 0 ("Acme Corp") and entity 1 ("Acme Robotics Group") ask about the stored "Acme Corporation"; the harness answers by content (SAME for entity 0, DIFFERENT for entity 1). Round 2: the SAME answer merged "Acme Corp" into the stored entity, thus the question of entity 1 about it has a new prompt and a new id with the status `open`; the round-1 answer of entity 1 is `agent_unused` and never applies to the new question. Round 3 answers the new question. The two paths store the same rows, and the requests of the last dry run equal the judge inputs of the API run."""
+    recorder = PT3RecordingProvider(content=PT3_SHARED_CONTENT, same_entity=PT3_SHARED_SAME_ENTITY)
+    api = _pt2_api_snapshot(tmp_path / "api", recorder, PT3_SHARED_SEED)
+    agent = _pt2_agent_snapshot(tmp_path / "agent", PT3_SHARED_CONTENT, judge=PT2Provider(content=PT3_SHARED_CONTENT, same_entity=PT3_SHARED_SAME_ENTITY), seeds=PT3_SHARED_SEED)
+    diffs = pt2_differences(api, agent.snapshot, excluded=pt2_excluded_selectors())
+    _pt2_print(diffs)
+    assert diffs == {}
+    assert _pt3_requests(agent.last_dry) == sorted(recorder.calls)
+
+    def seed_question(dry: dict[str, Any], entity_index: int) -> dict[str, Any]:
+        [request] = [r for r in dry["judgement_requests"] if r["kind"] == "same_entity" and r["entity_index"] == entity_index and r["candidate_entity_id"] == "ent_seed_acme_corporation"]
+        return request
+
+    assert agent.dry_run_codes == [[], [], []]
+    first, second, last = agent.dries
+    old, new = seed_question(first, 1), seed_question(second, 1)
+    assert (seed_question(first, 0)["status"], old["status"]) == ("open", "open")
+    # The SAME answer of round 1 changed the content of the candidate: same keys, new prompt, new id, an open question.
+    assert "Acme Corp" not in old["candidate"]["cand_aliases"] and "Acme Corp" in new["candidate"]["cand_aliases"]
+    assert new["prompt"] != old["prompt"] and new["request_id"] != old["request_id"] and new["request_id"][:26] == old["request_id"][:26]
+    assert (seed_question(second, 0)["status"], new["status"]) == ("answered", "open")
+    assert old["request_id"] in {w["field"].removeprefix("judgements.") for w in second["warnings"] if w["code"] == "agent_unused"}
+    assert seed_question(last, 1) == {**new, "status": "answered"}
+    # The commit merged only entity 0, and the round-1 answers that the last run did not ask are unused.
+    assert _pt2_merged_acme(agent.snapshot) == ["Acme Corporation", "Acme Robotics Group"]
+    assert old["request_id"] in agent.done["judgements"]["unused"] and new["request_id"] in agent.done["judgements"]["answered"]
 
 
 def test_pt2_comparator_finds_one_changed_row_and_honours_the_exclusions(pt2_runs: SimpleNamespace) -> None:
@@ -1174,12 +1423,14 @@ _PT2_SELECTOR = re.compile(r"^(?:\w+\.\w+|meta\.\w+|rows:\w+(?:\[\w+=[^\]]+\])?|
 
 
 def test_pt2_allowed_differences_registry_is_well_formed() -> None:
-    assert sorted(diff_id for entry in ALLOWED_PATH_DIFFERENCES if entry.removed_by == "PP3" for diff_id in entry.diff_ids) == ["D5", "D6", "D7"]
+    # `PP3` removed the judgement entries `D5` to `D7`: the agent path answers the same questions (`J-A`).
+    assert not [entry for entry in ALLOWED_PATH_DIFFERENCES if entry.removed_by == "PP3"]
+    assert not {"D5", "D6", "D7"} & {diff_id for entry in ALLOWED_PATH_DIFFERENCES for diff_id in entry.diff_ids}
     for entry in ALLOWED_PATH_DIFFERENCES:
         assert entry.diff_ids and entry.what.strip() and entry.reason.strip(), entry
         assert all(_PT2_SELECTOR.match(sel) for sel in (*entry.scope, *entry.judgement_scope)), entry
-        # Only the judgement entries (`D5` to `D7`, removed by `PP3`) have a judgement scope.
-        assert not entry.judgement_scope or entry.removed_by == "PP3", entry
+        # Only the permanent entry of the omitted answers and the `entity_id` reference has a judgement scope, and it excludes nothing from the main comparison.
+        assert not entry.judgement_scope or (entry.diff_ids == ("agent_unanswered", "entity_id_reference") and entry.scope == () and entry.removed_by is None), entry
     selectors = [sel for entry in ALLOWED_PATH_DIFFERENCES for sel in (*entry.scope, *entry.judgement_scope)]
     assert len(selectors) == len(set(selectors)), "a selector is in two entries"
     # The main comparison compares all rows of the entities, the propositions, their evidence, the relations, and the embeddings: no `scope` excludes such a row set as a whole.

@@ -77,7 +77,7 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
     assert "rendition_prompts" in claude_extractor
     assert "worldview_hint" in claude_extractor
     assert "bridge_targets" in claude_extractor
-    assert '`schema_version` (`"agent-extract-v2"`)' in claude_extractor
+    assert '`schema_version` (`"agent-extract-v3"`)' in claude_extractor
     # PO1 (a) of EXTRACTION_PATH_PARITY_DESIGN.md: the extractor text names no field that the agent schema does not have.
     for removed_field in ("observation_metadata", "`based_on`", "valid_at", "invalid_at", "valid_from", "valid_to", "`fact`", "`confidence`"):
         assert removed_field not in claude_extractor

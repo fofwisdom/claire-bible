@@ -215,7 +215,7 @@ def test_e2e_tier_none_client_extraction_sliding_lease_batched_embed_and_hybrid_
     assert stub_genai.created_keys == [] and stub_genai.embed_calls == []
 
     payload = {
-        "schema_version": "agent-extract-v2",
+        "schema_version": "agent-extract-v3",
         "model": "claude-sonnet-4-6",
         "summary": "QuantumLatticeEngine은 VectorBridgePipeline과 SqliteHybridIndex를 결합해 벡터와 키워드 검색을 제공한다.",
         "detail": _clean_adoc_detail("Quantum Lattice 아키텍처", "QuantumLatticeEngine은 *VectorBridgePipeline* 과 *SqliteHybridIndex* 를 통해 하이브리드 검색을 수행한다."),
@@ -236,7 +236,8 @@ def test_e2e_tier_none_client_extraction_sliding_lease_batched_embed_and_hybrid_
     dry_data = _extract_mcp_json(dry_res)
     assert dry_data["ok"] is True and dry_data["dry_run"] is True and dry_data["committed"] is False
     assert float(dry_data["lease_expires_at"]) >= slid_lease
-    assert stub_genai.created_keys == [] and stub_genai.embed_calls == []
+    # PP3 (owner decision PO8): the dry run runs the store of the commit, thus it makes the one batched embed_many call; the commit of the same frames gets the vectors from the dry-run cache.
+    assert len(stub_genai.embed_calls) == 1
 
     _, commit_res = mcp_call(env.client, write_tok, "extract_submit", {"document_id": doc_id, "claim_token": claim_token, "expected_content_hash": content_hash, "payload": payload, "dry_run": False})
     committed = _extract_mcp_json(commit_res)
@@ -244,8 +245,8 @@ def test_e2e_tier_none_client_extraction_sliding_lease_batched_embed_and_hybrid_
     assert committed["extraction_status"] == "extracted"
     assert committed["entities_created"] == 3 and committed["relations_added"] == 2
 
-    # Commit used a single batched embed_many call via the server admin Gemini key and zero LLM calls.
-    assert stub_genai.created_keys == [SERVER_GEMINI_KEY]
+    # The dry run and the commit together used a single batched embed_many call via the server admin Gemini key and zero LLM calls.
+    assert stub_genai.created_keys and all(key == SERVER_GEMINI_KEY for key in stub_genai.created_keys)
     assert len(stub_genai.embed_calls) == 1
     assert stub_genai.embed_calls[0]["api_key"] == SERVER_GEMINI_KEY
     assert stub_genai.embed_calls[0]["is_batch"] is True
@@ -345,7 +346,7 @@ def test_e2e_strict_c2_no_fallback_on_rejected_and_inactive_personal_keys(claire
 
     # 2. Dana (rejected key) fails fast on extract_submit (dry_run=True and dry_run=False) across MCP, legacy HTTP, and v1 HTTP with 403 provider_key_rejected.
     submit_payload = {
-        "schema_version": "agent-extract-v2",
+        "schema_version": "agent-extract-v3",
         "model": "claude-sonnet-4-6",
         "summary": "Dana 문서 요약이다.",
         "detail": _clean_adoc_detail("Dana C2 문서", "엄격한 C2 정책으로 거절된 키는 서버 키로 폴백하지 않는다."),
@@ -429,7 +430,7 @@ def test_e2e_active_byok_member_uses_personal_key_not_server_key_for_extract_sub
     assert float(read_data["lease_expires_at"]) > float(claim["lease_expires_at"]) + 450.0
 
     byok_payload = {
-        "schema_version": "agent-extract-v2",
+        "schema_version": "agent-extract-v3",
         "model": "claude-sonnet-4-6",
         "summary": "ByokGraphModule은 PersonalIndexNode를 멤버 개인 API 키로 임베딩한다.",
         "detail": _clean_adoc_detail("BYOK 인덱싱 명세", "ByokGraphModule은 *PersonalIndexNode* 를 멤버의 개인 키로 임베딩하여 저장한다."),
@@ -445,7 +446,8 @@ def test_e2e_active_byok_member_uses_personal_key_not_server_key_for_extract_sub
 
     _, dry_res = mcp_call(env.client, write_tok, "extract_submit", {"document_id": doc_id, "claim_token": claim_token, "expected_content_hash": content_hash, "payload": byok_payload, "dry_run": True})
     assert _extract_mcp_json(dry_res)["ok"] is True and _extract_mcp_json(dry_res)["committed"] is False
-    assert stub_genai.embed_calls == []
+    # PP3 (owner decision PO8): the dry run makes the one batched embed_many call; the commit gets the vectors from the dry-run cache.
+    assert len(stub_genai.embed_calls) == 1
 
     _, commit_res = mcp_call(env.client, write_tok, "extract_submit", {"document_id": doc_id, "claim_token": claim_token, "expected_content_hash": content_hash, "payload": byok_payload, "dry_run": False})
     committed = _extract_mcp_json(commit_res)

@@ -857,7 +857,7 @@ def test_extract_submit_worldview_hint_real_allows_mention_bridge_in_fictional_p
     doc_id = staged["document_id"]
     claimed = _mcp(w.client, w.alice_write_bearer, "extract_claim", {"document_id": doc_id})
     payload = {
-        "schema_version": "agent-extract-v2",
+        "schema_version": "agent-extract-v3",
         "model": "gemini-3.8-flash",
         "worldview_hint": "real",
         "summary": "Real-world developer commentary on Vesper from Chronicle 1999.",

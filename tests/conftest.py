@@ -26,6 +26,16 @@ def _configure_claire_bible_ports() -> None:
     claire_bible.bootstrap.configure(force=True)
 
 
+@pytest.fixture(autouse=True)
+def _empty_entity_embedding_cache() -> Iterator[None]:
+    """Each test starts with an empty dry-run embedding cache of the agent path (`client_extraction.ENTITY_EMBEDDING_CACHE`): the cache lives in the process, and a vector of an earlier test must not hide the provider calls or the provider failures of the next test."""
+    from claire.ingest.client_extraction import ENTITY_EMBEDDING_CACHE
+
+    ENTITY_EMBEDDING_CACHE.clear()
+    yield
+    ENTITY_EMBEDDING_CACHE.clear()
+
+
 @pytest.fixture
 def korean_interface(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """State the interface locale that a test expects: Korean (I18N design Sections 3.2 and 7.1).

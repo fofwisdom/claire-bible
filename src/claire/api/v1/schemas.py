@@ -1088,6 +1088,14 @@ class ExtractionSubmitRequest(InputModel):
     payload: dict[str, Any]
 
 
+class ExtractionSubmitWarning(SealedModel):
+    """One warning of an extraction submit: the same object as an item of `warnings` of MCP `extract_submit` and of the legacy client extraction route."""
+
+    field: str = Field(description="The path of the item in the payload, for example `entities[0].type` or `judgements.<request_id>`.")
+    code: str = Field(description="The warning code, for example `unknown_entity_type`, `model_missing`, `entity_reference_not_used`, or `agent_unused`.")
+    message: str
+
+
 class ExtractionSubmitResponse(SealedModel):
     """Response for `POST /api/v1/extraction/sources/{document_id}/submit`."""
 
@@ -1114,8 +1122,10 @@ class ExtractionSubmitResponse(SealedModel):
     permalink_url: str | None = None
     relations_dropped: list[dict[str, Any]] | None = Field(default=None, description="Commit only: the relations that the commit did not store because they became a self-loop, a domain or range violation, or a cycle after the entity resolution of the commit (`field`, `code`, `message`).")
     notices: list[dict[str, Any]] | None = Field(default=None, description="Commit only: the campaign notices of the new document, with the shape of `notices` of the ingest response (`code`, `message`; a fiction-like theme match also has `document`, `theme`, `theme_label`). Absent when the post-commit hooks did not start.")
+    judgement_requests: list[dict[str, Any]] | None = Field(default=None, description="Dry run only: the server judgements that the commit asks with this payload and the given `judgements` (`same_entity`, `relationship`, `watch`). Each item has `request_id`, `kind`, `status` (`open`, `answered`, `answered_by_entity_id`, `not_reached`: a same-entity request that needs no answer, because a SAME answer of an earlier candidate merged the entity), `worldview`, and `prompt` (the server prompt text of the API path), and the fields of its kind. Answer an item in the payload field `judgements`, keyed by `request_id`, and run the dry run again: an answer can change the later requests. The server records each issued `request_id` for the claim.")
+    judgements: dict[str, Any] | None = Field(default=None, description="Commit only: the use of the `judgements` of the payload, also in `meta.client_extraction.judgements` of the document: `answered` (ids that the commit asked and that had an answer), `unanswered` (ids that the commit asked with no answer; the safe default applied: no merge, no cross-link, no watch, recorded as `agent_unanswered`; a request with the status `not_reached` is in neither list), `unused` (issued ids that the commit did not ask; no effect, recorded as `agent_unused`), and `watch` (`answered` or `agent_unanswered`).")
     lease_expires_at: float | None = None
-    warnings: list[str] = Field(default_factory=list)
+    warnings: list[ExtractionSubmitWarning] = Field(default_factory=list)
     errors: list[dict[str, Any]] = Field(default_factory=list)
 
 

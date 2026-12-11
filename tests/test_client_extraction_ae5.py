@@ -643,10 +643,12 @@ def test_precomputed_entity_id_and_target_space_embeddings_avoid_duplicate_calls
         root_settings=world.settings,
     )
     assert res["ok"] is True and res["entities_linked"] == 1 and res["entities_created"] == 1
-    # Exactly 1 active + 1 target call per entity (4 calls total; zero duplicate calls inside transaction).
-    assert len(counting.calls) == 4
-    # Merged observation appears in the precomputed frame for ent_existing_org.
-    assert any("Existing organization" in c[0] and "Published reasoning architecture" in c[0] for c in counting.calls)
+    # PP3 (interpretation 15): the query vector of an entity with `entity_id` is the vector of its payload frame, as on the API path. Exactly 1 active + 1 target call for the payload frame of each entity (4 calls), and 1 target call of the resolver for the merged frame after the merge into the referenced entity (`sync_entity_space_embeddings`, the same call as on the API path).
+    payload_calls = [c for c in counting.calls if "Existing organization" not in c[0]]
+    merged_calls = [c for c in counting.calls if "Existing organization" in c[0]]
+    assert len(counting.calls) == 5
+    assert sorted((c[1] or "", c[2] or 0) for c in payload_calls) == [("", 0), ("", 0), ("embed-shadow", 64), ("embed-shadow", 64)]
+    assert len(merged_calls) == 1 and "Published reasoning architecture" in merged_calls[0][0] and merged_calls[0][1:] == ("embed-shadow", 64)
 
     # sync_entity_space_embeddings raises when fail_on_target_error=True on target embedding errors.
     class _TargetFailProvider:
@@ -1445,3 +1447,276 @@ def test_a_reextraction_with_a_relation_reference_to_an_entity_of_the_earlier_ru
         assert rels == [("GraphRAG", "uses", "KnowledgeGraph"), ("KnowledgeGraph", "related_to", "GraphRAG")]
     finally:
         check.close()
+
+
+# --- PP3 (EXTRACTION_PATH_PARITY_DESIGN.md Section 9.3 `J-A`, owner decisions PO8 and PO9): judgement requests of the dry run and the answers of the commit ---
+
+
+def _pp3_seed(world: SimpleNamespace, *entities: Entity) -> None:
+    conn = dbm.connect_existing(world.settings.db_file)
+    try:
+        for ent in entities:
+            dbm.upsert_entity(conn, ent, kb_id=world.alice_kb.id)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _pp3_stage(world: SimpleNamespace, text: str, *, title: str) -> tuple[str, dict]:
+    conn = dbm.connect_existing(world.settings.db_file)
+    try:
+        staged = ce.stage_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, url_or_text=text, title=title, settings=world.settings)
+        claim = ce.claim_staged_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=staged["document_id"], client_id="claude-agent")
+    finally:
+        conn.close()
+    return staged["document_id"], claim
+
+
+def _pp3_submit(world: SimpleNamespace, doc_id: str, claim: dict, payload: dict, *, dry_run: bool) -> dict:
+    return ce.submit_client_extraction(world.settings.db_file, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, claim_token=claim["claim_token"], expected_content_hash=claim["content_hash"], payload=payload, dry_run=dry_run, kb_settings=world.settings, root_settings=world.settings)
+
+
+def _pp3_requests_by_kind(result: dict) -> dict[str, list[dict]]:
+    out: dict[str, list[dict]] = {}
+    for request in result["judgement_requests"]:
+        out.setdefault(request["kind"], []).append(request)
+    return out
+
+
+def _pp3_acme_payload(**extra: Any) -> dict:
+    return {**_valid_payload(entities=[{"name": "Acme Corp", "type": "Org", "aliases": [], "observations": ["Announced a new robot line"]}], relations=[], model="claude-sonnet-4-6"), **extra}
+
+
+def test_pp3_v2_payload_and_payload_without_version_are_refused(tmp_path: Path) -> None:
+    world = _setup_world(tmp_path)
+    doc_id, claim = _pp3_stage(world, "OpenAI released ReasoningEngine.", title="Version Doc")
+    v2 = _pp3_submit(world, doc_id, claim, {**_valid_payload(), "schema_version": "agent-extract-v2"}, dry_run=True)
+    assert v2["ok"] is False and [e["code"] for e in v2["errors"]] == ["unsupported_schema_version"]
+    no_version = {k: v for k, v in _valid_payload().items() if k != "schema_version"}
+    missing = _pp3_submit(world, doc_id, claim, no_version, dry_run=True)
+    assert missing["ok"] is False and [(e["field"], e["code"]) for e in missing["errors"]] == [("schema_version", "schema_validation_error")]
+
+
+def test_pp3_dry_run_issues_requests_and_commit_applies_the_answers(tmp_path: Path) -> None:
+    from claire.extract.prompts import classify_watch_prompt, judge_relationship_prompt, judge_same_entity_prompt
+    from claire.extract.provider import MergeCandidate, RelationCandidate
+
+    world = _setup_world(tmp_path)
+    _pp3_seed(world, Entity(id="ent_acme_stored", type="Org", name="Acme Corporation", aliases=[], observations=["Makes industrial robots"], sources=["doc_seed"]))
+    doc_id, claim = _pp3_stage(world, "Acme Corp announced a new robot line.", title="Acme Robots")
+    payload = _pp3_acme_payload()
+
+    # Before a dry run, the server issued no id for this claim (PO9 option C).
+    early = _pp3_submit(world, doc_id, claim, _pp3_acme_payload(judgements={"m_" + "0" * 24: {"same_entity": True}}), dry_run=True)
+    assert early["ok"] is False and [(e["field"], e["code"]) for e in early["errors"]] == [("judgements.m_" + "0" * 24, "unknown_judgement_request")]
+
+    first = _pp3_submit(world, doc_id, claim, payload, dry_run=True)
+    assert first["ok"] is True and first["errors"] == []
+    kinds = _pp3_requests_by_kind(first)
+    assert sorted(kinds) == ["relationship", "same_entity", "watch"]
+    [same] = kinds["same_entity"]
+    [rel] = kinds["relationship"]
+    [watch] = kinds["watch"]
+    assert (same["status"], same["entity_index"], same["candidate_entity_id"], same["candidate"]["cand_name"]) == ("open", 0, "ent_acme_stored", "Acme Corporation")
+    # Each request carries the exact server prompt of the API path (PT3).
+    assert same["prompt"] == judge_same_entity_prompt(MergeCandidate(**same["candidate"]), worldview=same["worldview"])
+    assert rel["status"] == "open" and rel["prompt"] == judge_relationship_prompt(RelationCandidate(**rel["candidate"]), worldview=rel["worldview"])
+    assert watch["status"] == "open" and watch["document_id"] == doc_id and watch["prompt"].startswith(classify_watch_prompt("")[:40])
+    check = dbm.connect_existing(world.settings.db_file, readonly=True)
+    try:
+        assert dbm.issued_client_judgement_requests(check, doc_id, claim["claim_token"]) == {same["request_id"]: "same_entity", rel["request_id"]: "relationship", watch["request_id"]: "watch"}
+        # The simulation wrote nothing.
+        assert check.execute("SELECT COUNT(*) FROM entities WHERE kb_id=?", (world.alice_kb.id,)).fetchone()[0] == 1
+        doc_row = dbm.get_document_row(check, doc_id, kb_id=world.alice_kb.id)
+        assert doc_row is not None and doc_row["extraction_status"] == "pending"
+    finally:
+        check.close()
+
+    # A wrong answer model for the kind of the id, and a relation type that is not a seed type.
+    bad = _pp3_submit(world, doc_id, claim, _pp3_acme_payload(judgements={same["request_id"]: {"watch_enabled": True}, rel["request_id"]: {"relation_type": "invented_type"}}), dry_run=True)
+    assert bad["ok"] is False and sorted(e["code"] for e in bad["errors"]) == ["invalid_judgement_relation_type", "judgement_kind_mismatch"]
+
+    # The SAME answer merges the entity, thus the cross-link request of the pair is not asked again: its answer is `agent_unused`.
+    answers = {same["request_id"]: {"same_entity": True}, rel["request_id"]: {"relation_type": "related_to", "reason": "The same company."}, watch["request_id"]: {"watch_enabled": True, "watch_interval_days": 7, "watch_reason": "Product line page"}}
+    second = _pp3_submit(world, doc_id, claim, _pp3_acme_payload(judgements=answers), dry_run=True)
+    assert second["ok"] is True
+    assert {r["request_id"]: r["status"] for r in second["judgement_requests"]} == {same["request_id"]: "answered", watch["request_id"]: "answered"}
+    assert [(w["field"], w["code"]) for w in second["warnings"] if w["code"] == "agent_unused"] == [(f"judgements.{rel['request_id']}", "agent_unused")]
+
+    committed = _pp3_submit(world, doc_id, claim, _pp3_acme_payload(judgements=answers), dry_run=False)
+    assert committed["ok"] is True and (committed["entities_created"], committed["entities_linked"]) == (0, 1)
+    assert committed["judgements"] == {"answered": [same["request_id"], watch["request_id"]], "unanswered": [], "unused": [rel["request_id"]], "watch": "answered"}
+    check = dbm.connect_existing(world.settings.db_file, readonly=True)
+    try:
+        row = check.execute("SELECT watch_enabled, watch_interval, watch_reason, meta FROM documents WHERE id=?", (doc_id,)).fetchone()
+        assert (row["watch_enabled"], row["watch_interval"], row["watch_reason"]) == (1, 7 * 86400, "llm: Product line page")
+        meta = json.loads(row["meta"])
+        assert meta["client_extraction"]["judgements"] == committed["judgements"]
+        [decision] = meta["resolution_log"]
+        assert [(c["id"], c["outcome"]) for c in decision["candidates"]] == [("ent_acme_stored", "judge_same")]
+        assert check.execute("SELECT COUNT(*) FROM entities WHERE kb_id=?", (world.alice_kb.id,)).fetchone()[0] == 1
+        # The commit ends the claim: the issued ids go.
+        assert check.execute("SELECT COUNT(*) FROM client_judgement_requests WHERE document_id=?", (doc_id,)).fetchone()[0] == 0
+    finally:
+        check.close()
+
+
+def test_pp3_commit_without_answers_never_merges_and_records_agent_unanswered(tmp_path: Path) -> None:
+    world = _setup_world(tmp_path)
+    _pp3_seed(world, Entity(id="ent_acme_stored", type="Org", name="Acme Corporation", aliases=[], observations=["Makes industrial robots"], sources=["doc_seed"]))
+    doc_id, claim = _pp3_stage(world, "Acme Corp announced a new robot line.", title="Acme Robots")
+    committed = _pp3_submit(world, doc_id, claim, _pp3_acme_payload(), dry_run=False)
+    assert committed["ok"] is True and (committed["entities_created"], committed["entities_linked"]) == (1, 0)
+    assert committed["judgements"]["answered"] == [] and committed["judgements"]["unused"] == [] and committed["judgements"]["watch"] == "agent_unanswered"
+    assert len(committed["judgements"]["unanswered"]) == 3
+    check = dbm.connect_existing(world.settings.db_file, readonly=True)
+    try:
+        row = check.execute("SELECT watch_enabled, watch_reason, meta FROM documents WHERE id=?", (doc_id,)).fetchone()
+        assert (row["watch_enabled"], row["watch_reason"]) == (None, None)
+        meta = json.loads(row["meta"])
+        [decision] = meta["resolution_log"]
+        assert [(c["id"], c["outcome"]) for c in decision["candidates"]] == [("ent_acme_stored", "agent_unanswered")]
+        [link] = meta["relation_log"]
+        assert (link["judge"]["status"], link["edge_added"]) == ("agent_unanswered", False)
+        assert check.execute("SELECT COUNT(*) FROM relations WHERE kb_id=? AND origin='cross_linked'", (world.alice_kb.id,)).fetchone()[0] == 0
+    finally:
+        check.close()
+
+
+def test_pp3_a_candidate_after_the_same_answer_is_not_reached_and_not_unanswered(tmp_path: Path) -> None:
+    world = _setup_world(tmp_path)
+    _pp3_seed(world, Entity(id="ent_x", type="Org", name="Acme Corporation", aliases=[], observations=["Makes industrial robots"], sources=["doc_seed"]), Entity(id="ent_y", type="Org", name="Acme Corp Holdings", aliases=[], observations=["Holding company"], sources=["doc_seed"]))
+    doc_id, claim = _pp3_stage(world, "Acme Corp builds robots.", title="Acme")
+    first_dry = _pp3_submit(world, doc_id, claim, _pp3_acme_payload(), dry_run=True)
+    same = _pp3_requests_by_kind(first_dry)["same_entity"]
+    # The resolver asks both stored candidates at the same time; with no answer, both are open questions.
+    assert len(same) == 2 and {r["status"] for r in same} == {"open"}
+    first, second = same
+    answers = {first["request_id"]: {"same_entity": True}}
+    second_dry = _pp3_submit(world, doc_id, claim, _pp3_acme_payload(judgements=answers), dry_run=True)
+    statuses = {r["request_id"]: r["status"] for r in _pp3_requests_by_kind(second_dry)["same_entity"]}
+    assert statuses == {first["request_id"]: "answered", second["request_id"]: "not_reached"}
+    committed = _pp3_submit(world, doc_id, claim, _pp3_acme_payload(judgements=answers), dry_run=False)
+    assert committed["ok"] is True and committed["entities_linked"] == 1
+    assert first["request_id"] in committed["judgements"]["answered"]
+    assert second["request_id"] not in committed["judgements"]["answered"] and second["request_id"] not in committed["judgements"]["unanswered"]
+    check = dbm.connect_existing(world.settings.db_file, readonly=True)
+    try:
+        meta = json.loads(check.execute("SELECT meta FROM documents WHERE id=?", (doc_id,)).fetchone()["meta"])
+        [decision] = meta["resolution_log"]
+        outcomes = {c["id"]: c["outcome"] for c in decision["candidates"]}
+        assert outcomes[second["candidate_entity_id"]] == "not_reached"
+        assert meta["client_extraction"]["judgements"]["unanswered"] == committed["judgements"]["unanswered"]
+    finally:
+        check.close()
+
+
+def test_pp3_entity_id_reference_goes_through_the_resolver_as_a_same_answer(tmp_path: Path) -> None:
+    world = _setup_world(tmp_path)
+    _pp3_seed(world, Entity(id="ent_omega", type="Concept", name="Omega Gadget", aliases=[], observations=["A stored concept"], sources=["doc_seed"]))
+    doc_id, claim = _pp3_stage(world, "Zeta Widget is described here.", title="Zeta Doc")
+    payload = _valid_payload(entities=[{"name": "Zeta Widget", "type": "Concept", "entity_id": "ent_omega", "aliases": [], "observations": ["Described in the new document"]}], relations=[], model="claude-sonnet-4-6")
+    dry = _pp3_submit(world, doc_id, claim, payload, dry_run=True)
+    assert dry["ok"] is True
+    [same] = _pp3_requests_by_kind(dry)["same_entity"]
+    # The search does not find the referenced entity: it is a candidate only by the reference, and the reference is the SAME answer (interpretation 15).
+    assert (same["candidate_entity_id"], same["status"]) == ("ent_omega", "answered_by_entity_id")
+    assert [w for w in dry["warnings"] if w["code"] == "entity_reference_not_used"] == []
+    committed = _pp3_submit(world, doc_id, claim, payload, dry_run=False)
+    assert committed["ok"] is True and (committed["entities_created"], committed["entities_linked"]) == (0, 1)
+    assert same["request_id"] in committed["judgements"]["answered"]
+    check = dbm.connect_existing(world.settings.db_file, readonly=True)
+    try:
+        meta = json.loads(check.execute("SELECT meta FROM documents WHERE id=?", (doc_id,)).fetchone()[0])
+        [decision] = meta["resolution_log"]
+        assert decision["target_entity_id"] == "ent_omega"
+        assert [(c["id"], c["origin"], c["outcome"]) for c in decision["candidates"]] == [("ent_omega", "reference", "judge_same")]
+        merged = dbm.get_entity(check, "ent_omega", kb_id=world.alice_kb.id)
+        assert merged is not None and "Zeta Widget" in merged.aliases and "Described in the new document" in merged.observations
+    finally:
+        check.close()
+
+
+def test_pp3_different_answer_to_a_request_that_entity_id_answers_gives_judgement_ignored_by_entity_id(tmp_path: Path) -> None:
+    world = _setup_world(tmp_path)
+    _pp3_seed(world, Entity(id="ent_omega", type="Concept", name="Omega Gadget", aliases=[], observations=["A stored concept"], sources=["doc_seed"]))
+    doc_id, claim = _pp3_stage(world, "Zeta Widget is described here.", title="Zeta Doc")
+    payload = _valid_payload(entities=[{"name": "Zeta Widget", "type": "Concept", "entity_id": "ent_omega", "aliases": [], "observations": ["Described in the new document"]}], relations=[], model="claude-sonnet-4-6")
+    first = _pp3_submit(world, doc_id, claim, payload, dry_run=True)
+    [same] = _pp3_requests_by_kind(first)["same_entity"]
+    assert same["status"] == "answered_by_entity_id"
+    # An explicit SAME answer agrees with the reference: no warning.
+    agree = _pp3_submit(world, doc_id, claim, {**payload, "judgements": {same["request_id"]: {"same_entity": True}}}, dry_run=True)
+    assert agree["ok"] is True and [w for w in agree["warnings"] if w["code"] == "judgement_ignored_by_entity_id"] == []
+    # An explicit DIFFERENT answer has no effect: the reference is the SAME answer. The dry run says so.
+    conflict = {**payload, "judgements": {same["request_id"]: {"same_entity": False}}}
+    second = _pp3_submit(world, doc_id, claim, conflict, dry_run=True)
+    assert second["ok"] is True
+    assert [(w["field"], w["code"]) for w in second["warnings"] if w["code"] in ("judgement_ignored_by_entity_id", "agent_unused")] == [(f"judgements.{same['request_id']}", "judgement_ignored_by_entity_id")]
+    assert [r["status"] for r in _pp3_requests_by_kind(second)["same_entity"]] == ["answered_by_entity_id"]
+    committed = _pp3_submit(world, doc_id, claim, conflict, dry_run=False)
+    assert committed["ok"] is True and (committed["entities_created"], committed["entities_linked"]) == (0, 1)
+
+
+def test_pp3_gate_1_merge_into_another_entity_gives_entity_reference_not_used(tmp_path: Path) -> None:
+    world = _setup_world(tmp_path)
+    _pp3_seed(world, Entity(id="ent_beta", type="Org", name="Beta Labs", aliases=[], observations=["A lab"], sources=["doc_seed"]), Entity(id="ent_ref", type="Org", name="Beta Laboratories", aliases=[], observations=["Another lab"], sources=["doc_seed"]))
+    doc_id, claim = _pp3_stage(world, "Beta Labs opened a new site.", title="Beta Doc")
+    payload = _valid_payload(entities=[{"name": "Beta Labs", "type": "Org", "entity_id": "ent_ref", "aliases": [], "observations": ["Opened a new site"]}], relations=[], model="claude-sonnet-4-6")
+    dry = _pp3_submit(world, doc_id, claim, payload, dry_run=True)
+    assert dry["ok"] is True
+    assert [(w["field"], w["code"]) for w in dry["warnings"] if w["code"] == "entity_reference_not_used"] == [("entities[0].entity_id", "entity_reference_not_used")]
+    committed = _pp3_submit(world, doc_id, claim, payload, dry_run=False)
+    assert committed["ok"] is True and committed["entities_linked"] == 1
+    check = dbm.connect_existing(world.settings.db_file, readonly=True)
+    try:
+        assert "Opened a new site" in need(dbm.get_entity(check, "ent_beta", kb_id=world.alice_kb.id)).observations
+        assert "Opened a new site" not in need(dbm.get_entity(check, "ent_ref", kb_id=world.alice_kb.id)).observations
+    finally:
+        check.close()
+
+
+@pytest.mark.parametrize(
+    ("staged_inbox", "inbox_source", "partial", "renditions_stale", "expected"),
+    [
+        (True, "mcp_stage", False, False, True),
+        (True, "mcp_stage_file", False, False, True),
+        (False, None, False, False, False),
+        (True, "mcp_stage", True, False, False),
+        (True, "mcp_stage", False, True, False),
+        (True, "expand:https://example.org", False, False, False),
+        (True, "research", False, False, False),
+        (True, "refresh", False, False, False),
+    ],
+)
+def test_pp3_agent_watch_gate_is_the_api_gate(staged_inbox: bool, inbox_source: str | None, partial: bool, renditions_stale: bool, expected: bool) -> None:
+    assert ce.agent_watch_gate(staged_inbox=staged_inbox, inbox_source=inbox_source, partial=partial, renditions_stale=renditions_stale) is expected
+
+
+def test_pp3_reextraction_asks_no_watch_question_and_restage_ends_the_issued_ids(tmp_path: Path) -> None:
+    world = _setup_world(tmp_path)
+    doc_id, claim = _pp3_stage(world, "OpenAI released ReasoningEngine.", title="Watch Gate Doc")
+    first = _pp3_submit(world, doc_id, claim, _valid_payload(model="claude-sonnet-4-6"), dry_run=True)
+    [watch] = _pp3_requests_by_kind(first)["watch"]
+    conn = dbm.connect_existing(world.settings.db_file)
+    try:
+        assert dbm.issued_client_judgement_requests(conn, doc_id, claim["claim_token"]) == {watch["request_id"]: "watch"}
+        # A restage ends the claim: the issued ids of the claim go.
+        ce.restage_existing_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id)
+        assert conn.execute("SELECT COUNT(*) FROM client_judgement_requests WHERE document_id=?", (doc_id,)).fetchone()[0] == 0
+        claim = ce.claim_staged_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, client_id="claude-agent")
+    finally:
+        conn.close()
+    # The id of the ended claim is unknown for the new claim.
+    stale = _pp3_submit(world, doc_id, claim, _valid_payload(model="claude-sonnet-4-6") | {"judgements": {watch["request_id"]: {"watch_enabled": False}}}, dry_run=True)
+    assert [e["code"] for e in stale["errors"]] == ["unknown_judgement_request"]
+    assert _pp3_submit(world, doc_id, claim, _valid_payload(model="claude-sonnet-4-6"), dry_run=False)["committed"] is True
+
+    conn = dbm.connect_existing(world.settings.db_file)
+    try:
+        again = ce.claim_staged_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, client_id="claude-agent", force=True)
+    finally:
+        conn.close()
+    # A re-extraction from the stored text has no staged inbox row (as a regeneration on the API path): no watch question.
+    redo = _pp3_submit(world, doc_id, again, _valid_payload(model="claude-sonnet-4-6"), dry_run=True)
+    assert redo["ok"] is True and "watch" not in _pp3_requests_by_kind(redo)

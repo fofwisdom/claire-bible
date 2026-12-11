@@ -82,7 +82,7 @@ def test_e2e_mcp_oauth_client_extraction_full_lifecycle_and_guards(claire_factor
 
     # 2. Verify readonly OAuth token can inspect spec but is denied all write/staging operations.
     _, spec_ro = mcp_call(env.client, ro_tok, "extract_spec", {})
-    assert _extract_mcp_json(spec_ro)["schema_version"] == "agent-extract-v2"
+    assert _extract_mcp_json(spec_ro)["schema_version"] == "agent-extract-v3"
     _, ro_stage_res = mcp_call(env.client, ro_tok, "extract_stage", {"text": "blocked text"})
     assert _extract_mcp_json(ro_stage_res)["error"] == "scope_insufficient"
     assert env.client.post("/api/client-extraction/stage", json={"text": "blocked"}, headers={"Authorization": f"Bearer {ro_tok}"}).status_code == 403
@@ -155,7 +155,7 @@ def test_e2e_mcp_oauth_client_extraction_full_lifecycle_and_guards(claire_factor
     assert env.client.post(f"/api/client-extraction/sources/{doc_id}/submit", json={"claim_token": claim_token, "expected_content_hash": content_hash, "kb": shared_kb.number, "payload": {"summary": "Valid", "detail": _clean_adoc_detail("T", "Body")}}, headers={"Authorization": f"Bearer {write_tok}"}).status_code == 403
 
     bad_payload = {
-        "schema_version": "agent-extract-v2",
+        "schema_version": "agent-extract-v3",
         "summary": "Claire combines FTS5 keyword search with vector embeddings.",
         "detail": "# Bad Markdown Heading",
         "entities": [{"name": "SharedForeignTool", "type": "Tool", "entity_id": "ent_foreign_shared"}],
@@ -168,7 +168,7 @@ def test_e2e_mcp_oauth_client_extraction_full_lifecycle_and_guards(claire_factor
     assert {"markdown_heading_leak", "cross_kb_entity_reference"}.issubset(fail_codes)
 
     valid_payload = {
-        "schema_version": "agent-extract-v2",
+        "schema_version": "agent-extract-v3",
         "model": "gemini-3.8-flash",
         "summary": "Claire combines SQLite FTS5 keyword search with Gemini Option B vector embeddings.",
         "detail": _clean_adoc_detail("Claire 아키텍처", "Claire는 *SQLite FTS5* 와 *Gemini 임베딩* 을 결합하여 검색 성능을 높인다."),
@@ -300,6 +300,8 @@ def test_e2e_http_client_extraction_routes_and_optimistic_hash_conflict(claire_f
             "claim_token": token,
             "expected_content_hash": doc_hash,
             "payload": {
+                # PP3 (interpretation 11): the version is required.
+                "schema_version": "agent-extract-v3",
                 "summary": "PyTorch integrates the Triton compiler for GPU kernel optimization.",
                 "detail": _clean_adoc_detail("PyTorch와 Triton", "PyTorch는 *Triton* 컴파일러를 통합해 GPU 커널을 최적화한다."),
                 "entities": [

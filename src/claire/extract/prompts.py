@@ -917,6 +917,15 @@ def clean_code_fence(text: str) -> str:
     return t
 
 
+# The maximum length of the document body in the watch question.
+WATCH_PROMPT_BODY_MAX = 4000
+
+
+def watch_prompt_body(doc: Document) -> str:
+    """The document body of the watch question: the first ``WATCH_PROMPT_BODY_MAX`` characters of ``doc_to_prompt``. The provider and the watch request of the store use this one function (EXTRACTION_PATH_PARITY_DESIGN.md `D7`)."""
+    return doc_to_prompt(doc)[:WATCH_PROMPT_BODY_MAX]
+
+
 def classify_watch_prompt(body: str) -> str:
     """문서의 주기적 갱신 여부 판단 프롬프트."""
     return (

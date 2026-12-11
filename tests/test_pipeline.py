@@ -414,3 +414,124 @@ def test_reingest_same_canonical_url_clears_stale_additional_renditions():
     assert [r.template for r in renditions_store.list_renditions(conn, doc_id, 0)] == ["standard"]
     assert federation_store.get_tombstone(conn, old_concise_pub_id) is not None
     conn.close()
+
+
+# --- EXTRACTION_PATH_PARITY_DESIGN.md PP3: the watch step of the store on the API path (D7, interpretation 16) ---
+
+
+def _watch_columns(conn: sqlite3.Connection, doc_id: str | None) -> tuple:
+    assert doc_id is not None
+    return tuple(conn.execute("SELECT watch_enabled, watch_interval, watch_reason FROM documents WHERE id=?", (doc_id,)).fetchone())
+
+
+def _lineage_stages(conn: sqlite3.Connection, doc_id: str | None) -> list[str]:
+    assert doc_id is not None
+    doc = dbm.get_document(conn, doc_id)
+    assert doc is not None
+    return [ev["stage"] for ev in doc.meta["model_lineage"]["stages"]]
+
+
+def test_api_watch_step_writes_with_the_one_writer_and_records_the_lineage_stage():
+    conn = _db()
+    vstore = VectorStore(conn, "brute")
+    bench = Document(url="https://x/lb2", title="LLM Leaderboard 리더보드", raw_text="순위표 1위 A 2위 B " * 20, source_type="web", content_hash="b2")
+    rep = ingest("x", conn=conn, provider=MockProvider(), vstore=vstore, source="web", fetch_fn=_fetch_doc(bench))
+    assert rep.error is None
+    # The writer of the store (`extraction_store.write_watch`): the interval in seconds and the prefix `llm: `.
+    assert _watch_columns(conn, rep.document_id) == (1, 86400.0, "llm: 키워드 매칭(mock)")
+    # The finalizer records the stage once, in the lineage that the store writes; the report has the same lineage.
+    stages = _lineage_stages(conn, rep.document_id)
+    assert stages.count("classify_watch") == 1
+    assert rep.document_id is not None
+    stored = dbm.get_document(conn, rep.document_id)
+    assert stored is not None and rep.model_lineage == stored.meta["model_lineage"]
+    conn.close()
+
+
+def test_api_watch_failure_and_excluded_sources_keep_the_watch_fields_empty():
+    class _FailingWatch(MockProvider):
+        def classify_watch(self, doc: Document) -> dict:
+            raise RuntimeError("rate limit")
+
+    conn = _db()
+    vstore = VectorStore(conn, "brute")
+    bench = Document(url="https://x/lb3", title="LLM Leaderboard 리더보드", raw_text="순위표 1위 A 2위 B " * 20, source_type="web", content_hash="b3")
+    rep = ingest("x", conn=conn, provider=_FailingWatch(), vstore=vstore, source="web", fetch_fn=_fetch_doc(bench))
+    # A failed call writes nothing and records no stage; the ingest does not fail.
+    assert rep.error is None
+    assert _watch_columns(conn, rep.document_id) == (None, None, None)
+    assert "classify_watch" not in _lineage_stages(conn, rep.document_id)
+    # A source with an excluded prefix asks no watch question.
+    for source, h in (("research:q", "b4"), ("refresh", "b5")):
+        doc = Document(url=f"https://x/{h}", title="LLM Leaderboard 리더보드", raw_text="순위표 " * 40 + h, source_type="web", content_hash=h)
+        excluded = ingest("x", conn=conn, provider=MockProvider(), vstore=vstore, source=source, fetch_fn=_fetch_doc(doc))
+        assert excluded.error is None
+        assert _watch_columns(conn, excluded.document_id) == (None, None, None)
+        assert "classify_watch" not in _lineage_stages(conn, excluded.document_id)
+    conn.close()
+
+
+def test_api_refresh_of_an_existing_document_asks_no_watch_question():
+    conn = _db()
+    vstore = VectorStore(conn, "brute")
+    asked: list[str] = []
+
+    class _CountingWatch(MockProvider):
+        def classify_watch(self, doc: Document) -> dict:
+            asked.append(doc.content_hash)
+            return super().classify_watch(doc)
+
+    d1 = Document(url="https://x/lb6", canonical_url="https://x/lb6", title="LLM Leaderboard 리더보드", raw_text="순위표 1위 A " * 20, source_type="web", content_hash="h6a")
+    ingest("x", conn=conn, provider=_CountingWatch(), vstore=vstore, fetch_fn=_fetch_doc(d1))
+    d2 = Document(url="https://x/lb6", canonical_url="https://x/lb6", title="LLM Leaderboard 리더보드", raw_text="순위표 1위 B " * 20, source_type="web", content_hash="h6b")
+    r2 = ingest("x", conn=conn, provider=_CountingWatch(), vstore=vstore, fetch_fn=_fetch_doc(d2))
+    assert r2.updated is True
+    # Interpretation 16: the same gate as before PP3 (`run_watch_and_expand` is False for the refresh of an existing document with new content).
+    assert asked == ["h6a"]
+    conn.close()
+
+
+def test_provider_port_gives_the_provider_the_request_of_the_one_builder(tmp_path: Path):
+    from claire.core.config import Settings
+    from claire.extract.provider import LineageCollector, RelationCandidate, WatchClassification
+    from claire.ingest import extraction_store as es
+    from claire.ingest.pipeline import ProviderJudgements
+    from claire.ontology.base import Entity
+
+    conn = _db()
+    dbm.upsert_entity(conn, Entity(id="ent_cand", type="Org", name="Acme Corp", observations=["A company"], sources=["d0"]))
+    doc = Document(id="doc_port", title="Port", raw_text="Acme Holdings text", source_type="text", content_hash="h_port")
+    dbm.insert_document(conn, doc)
+    conn.commit()
+    calls: list[tuple] = []
+
+    class _Recording(MockProvider):
+        def judge_same_entity(self, mc, *, document_id=None, worldview="real"):
+            calls.append(("same", mc, worldview))
+            return False
+
+        def judge_relationship(self, rc, *, document_id=None, worldview="real"):
+            calls.append(("rel", rc, worldview))
+            return super().judge_relationship(rc)
+
+        def classify_watch(self, doc: Document) -> dict:
+            calls.append(("watch", doc.id, None))
+            return {"watch": True, "interval_days": 7, "reason": "ranking"}
+
+    settings = Settings(_env_file=None, CLAIRE_DB_PATH=str(tmp_path / "claire.db"), CLAIRE_PROVIDER="mock", CLAIRE_ENVIRONMENT="development")
+    port = ProviderJudgements(provider=_Recording(), conn=conn, settings=settings, doc=doc, prompt_worldview="real", lineage=LineageCollector(), bind_lineage=False)
+    assert (port.calls_provider, port.no_answer_status, port.judgement_record()) == (True, "error", None)
+    content = es.ExtractionContent(summary="s", entities=[ExtractedEntity(name="Acme Holdings", type="Org", observations=["A holding"])], relations=[])
+    plan = es.plan_extraction(conn, content, kb_id=0, worldview="real", document=es.DocumentRef(id=doc.id, title=doc.title, content_hash=doc.content_hash, stored_worldview_hint=None, meta_worldview_hint=None))
+    cand = dbm.get_entity(conn, "ent_cand")
+    assert cand is not None
+    judge = port.same_entity_fn(plan, plan.entities[0], {})
+    assert judge is not None and judge("Acme Holdings", "Org", ["A holding"], cand, ["AH"]) is False
+    expected = es.build_merge_request(plan.entities[0], cand, name="Acme Holdings", etype="Org", observations=["A holding"], aliases=["AH"], created_keys={}, worldview=plan.judge_worldview)
+    assert calls[0] == ("same", expected.candidate, plan.judge_worldview)
+    relation = es.build_relation_request(cand, cand, 0.8, context="c", created_keys={}, worldview="fictional")
+    port.relationship(relation)
+    assert calls[1][0] == "rel" and isinstance(calls[1][1], RelationCandidate) and calls[1][1] == relation.candidate and calls[1][2] == "fictional"
+    # The watch question calls the provider with the document of the run and maps its dict to a classification.
+    assert port.watch(es.build_watch_request(doc)) == WatchClassification(watch=True, interval_days=7, reason="ranking")
+    conn.close()

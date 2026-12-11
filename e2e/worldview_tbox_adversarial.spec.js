@@ -14,7 +14,7 @@ async function createSharedKb(_request, cookieToken, label, knowledgeType = 'rea
 
 function buildValidPayload(title, bodyText, entities = [], relations = [], extra = {}) {
   return {
-    schema_version: 'agent-extract-v2',
+    schema_version: 'agent-extract-v3',
     summary: `${title} summary for cross-feature verification.`,
     detail: buildAdocDetail(title, bodyText),
     key_claims: [`${title} states cross-feature synthetic claims.`],

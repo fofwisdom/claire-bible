@@ -328,7 +328,7 @@ def test_client_extraction_ct4_isolation_and_lifecycle(ext_world: _ExtWorld) -> 
     # Public spec requires no credentials.
     r_spec = ext_world.client.get("/api/v1/extraction/spec")
     assert r_spec.status_code == 200
-    assert r_spec.json()["schema_version"] == "agent-extract-v2"
+    assert r_spec.json()["schema_version"] == "agent-extract-v3"
 
     # Readonly token cannot access write-only extraction stage (403 scope_insufficient via ROUTE_POLICY).
     r_ro = ext_world.client.post(
@@ -394,7 +394,7 @@ def test_client_extraction_ct4_isolation_and_lifecycle(ext_world: _ExtWorld) -> 
     assert "<untrusted_source_document" in r_src.json()["framed_content"]
 
     extraction_payload = {
-        "schema_version": "agent-extract-v2",
+        "schema_version": "agent-extract-v3",
         "summary": "Kubernetes stores cluster state in etcd.",
         "detail": "= K8s Storage\n\nKubernetes uses etcd for distributed state.",
         "entities": [
@@ -413,6 +413,16 @@ def test_client_extraction_ct4_isolation_and_lifecycle(ext_world: _ExtWorld) -> 
     assert r_dry.json()["dry_run"] is True
     # The campaign notices are a result of the commit only (EXTRACTION_PATH_PARITY_DESIGN.md `D19`).
     assert "notices" not in r_dry.json()
+    assert r_dry.json()["warnings"] == []
+    # Each warning is an object, the same object as in MCP `extract_submit` and the legacy route (not a text form of the object).
+    r_dry_no_model = ext_world.client.post(
+        f"/api/v1/extraction/sources/{staged_doc}/submit",
+        json={"claim_token": claim_token, "expected_content_hash": content_hash, "dry_run": True, "payload": {k: v for k, v in extraction_payload.items() if k != "model"}},
+        headers=_bearer(ext_world.alice_oauth_write),
+    )
+    assert r_dry_no_model.status_code == 200, r_dry_no_model.text
+    [warning] = r_dry_no_model.json()["warnings"]
+    assert (warning["field"], warning["code"]) == ("model", "model_missing") and set(warning) == {"field", "code", "message"} and warning["message"]
 
     r_commit = ext_world.client.post(
         f"/api/v1/extraction/sources/{staged_doc}/submit",

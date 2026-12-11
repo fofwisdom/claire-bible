@@ -320,7 +320,7 @@ def test_pipeline_chronicle_1999_vesper_grounding_and_real_kb_preservation(tmp_p
 
         vstore = VectorStore(conn, "brute", kb_id=personal_kb.id)
         report = IngestReport(document_id=doc.id, title=doc.title, source_type=doc.source_type)
-        ok, err = _extract_resolve_store_impl(conn, _GroundingProvider(), vstore, doc, report, kb_id=personal_kb.id, settings=s, is_revision=False)
+        ok, err = _extract_resolve_store_impl(conn, _GroundingProvider(), vstore, doc, report, kb_id=personal_kb.id, settings=s, is_revision=False, classify_watch=False)
         assert ok is True, err
         assert seen_lexicons and "ent:ent_vesper|type:Person" in seen_lexicons[0]
 
@@ -387,7 +387,7 @@ def test_pipeline_bridge_validation_fail_closed_and_homonym_apple(tmp_path: Path
 
             vstore = VectorStore(conn, "brute", kb_id=personal_kb.id)
             report = IngestReport(document_id=doc.id, title=doc.title, source_type=doc.source_type)
-            return _extract_resolve_store_impl(conn, _CaseProvider(), vstore, doc, report, kb_id=personal_kb.id, settings=s, is_revision=False)
+            return _extract_resolve_store_impl(conn, _CaseProvider(), vstore, doc, report, kb_id=personal_kb.id, settings=s, is_revision=False, classify_watch=False)
 
         cases = (
             ("bridge_target_not_subscribed", [ExtractedEntity(name="Apple", type="Person", bridge_targets=[BridgeTargetSpec(bridge_kind="discusses_fictional", target_theme_number=unsub_num, target_entity_id="ent_apple_char")])]),

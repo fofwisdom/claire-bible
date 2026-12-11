@@ -38,6 +38,7 @@ from .schemas import (
     ExtractionStageResponse,
     ExtractionSubmitRequest,
     ExtractionSubmitResponse,
+    ExtractionSubmitWarning,
 )
 
 
@@ -501,8 +502,10 @@ def build_extraction_handlers(ctx: V1Context) -> dict[str, Any]:
                 permalink_url=res.get("permalink_url"),
                 relations_dropped=[dict(item) for item in res["relations_dropped"]] if res.get("relations_dropped") is not None else None,
                 notices=[dict(item) for item in res["notices"]] if res.get("notices") is not None else None,
+                judgement_requests=[dict(item) for item in res["judgement_requests"]] if res.get("judgement_requests") is not None else None,
+                judgements=dict(res["judgements"]) if res.get("judgements") is not None else None,
                 lease_expires_at=float(res["lease_expires_at"]) if res.get("lease_expires_at") is not None else None,
-                warnings=[str(w) for w in (res.get("warnings") or [])],
+                warnings=[ExtractionSubmitWarning.model_validate(w) for w in (res.get("warnings") or [])],
                 errors=[dict(e) for e in (res.get("errors") or [])],
             )
 

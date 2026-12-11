@@ -14,7 +14,7 @@ import json
 import re
 import sqlite3
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -23,7 +23,7 @@ from ..accounts.provider_policy import ProviderPolicyError, context_of, split_ge
 from ..collaboration import layer_lexicon
 from ..collaboration import worldview as worldview_mod
 from ..collaboration.worldview import Worldview
-from ..extract.provider import LineageCollector, MergeCandidate, Provider, RelationJudgement, WatchClassification, _accepts_kwarg, emit_progress
+from ..extract.provider import LineageCollector, Provider, RelationJudgement, WatchClassification, _accepts_kwarg, emit_progress
 from ..extract.rendition_templates import ADDITIONAL_RENDITION_TEMPLATES, PRIMARY_RENDITION_TEMPLATE
 from ..extract.resolver import _call_provider_embed
 from ..ontology.base import Document, Entity
@@ -81,16 +81,8 @@ def _effective_provider_effort(provider: Any, requested_effort: str | None, *, s
     return requested_effort or provider_effort(provider)
 
 
-def _record_classify_watch_lineage(
-    conn: sqlite3.Connection,
-    provider: Any,
-    doc: Document,
-    report: IngestReport,
-    *,
-    duration_ms: float,
-    kb_id: int,
-) -> None:
-    """Record classify_watch stage in doc.meta['model_lineage'] and persist doc.meta."""
+def _record_classify_watch_stage(lineage: LineageCollector, provider: Any, *, duration_ms: float) -> None:
+    """Record the stage ``classify_watch`` in the lineage of the run. The finalizer of the API path calls it when the watch step of the store wrote a classification (EXTRACTION_PATH_PARITY_DESIGN.md `D7`)."""
     slot_spec_fn = getattr(provider, "slot_spec", None)
     spec = slot_spec_fn("classify") if callable(slot_spec_fn) else None
     if isinstance(spec, (tuple, list)) and len(spec) >= 3:
@@ -103,29 +95,7 @@ def _record_classify_watch_lineage(
         cw_model = str(raw_model if isinstance(raw_model, str) and raw_model else cw_prov)
         cw_req_eff = None
     cw_eff = _effective_provider_effort(provider, cw_req_eff, slot="classify")
-    existing = doc.meta.get("model_lineage") if isinstance(doc.meta, dict) else None
-    collector = LineageCollector()
-    if isinstance(existing, dict):
-        collector.events = [dict(ev) for ev in (existing.get("stages") or []) if isinstance(ev, dict)]
-        collector.jev = dict(existing.get("jev") or {})
-        collector.decisions_shadow = dict(existing.get("decisions_shadow") or {})
-    collector.record_stage(
-        stage="classify_watch",
-        requested_provider=cw_prov,
-        requested_model=cw_model,
-        requested_effort=cw_eff,
-        final_provider=cw_prov,
-        final_model=cw_model,
-        status="ok",
-        duration_ms=duration_ms,
-    )
-    updated_lineage = collector.summarize()
-    if doc.meta is None:
-        doc.meta = {}
-    doc.meta["model_lineage"] = updated_lineage
-    report.model_lineage = updated_lineage
-    if getattr(doc, "id", None):
-        dbm.update_document_meta(conn, doc.id, doc.meta, kb_id=kb_id)
+    lineage.record_stage(stage="classify_watch", requested_provider=cw_prov, requested_model=cw_model, requested_effort=cw_eff, final_provider=cw_prov, final_model=cw_model, status="ok", duration_ms=duration_ms)
 
 
 def resolve_job_settings(settings: Any = None, provider: Any = None) -> Any:
@@ -662,8 +632,10 @@ def _complete_server_extraction(
         return _abort_cancelled(before_extract_cancel, extraction_ran=False)
 
     cancel_cb = (lambda: _consume_cancel(data_dir, job)) if job is not None else None
+    # The watch gate of the API path (`D7`): the store asks the watch question in its watch step.
+    classify_watch = run_watch_and_expand and not doc.partial and not source.startswith(es.WATCH_EXCLUDED_SOURCE_PREFIXES)
     try:
-        ok, err = extract_resolve_store(conn, provider, vstore, doc, report, format=format, focus=focus, effort=effort, full_content=full_content, kb_id=tid, settings=job_settings, cancel_check=cancel_cb, is_revision=(not newly_created_doc and bool(report.updated)), inbox_id=inbox_id)
+        ok, err = extract_resolve_store(conn, provider, vstore, doc, report, format=format, focus=focus, effort=effort, full_content=full_content, kb_id=tid, settings=job_settings, cancel_check=cancel_cb, is_revision=(not newly_created_doc and bool(report.updated)), inbox_id=inbox_id, classify_watch=classify_watch)
     except ProviderPolicyError as e:
         ok, err = False, error_text(e)
     if not ok and err == "__cancelled__":
@@ -678,12 +650,6 @@ def _complete_server_extraction(
     dbm.mark_document_extraction_status(conn, doc.id, "extracted", kb_id=tid, clear_claim=True)
     report.extraction_status = "extracted"
     if run_watch_and_expand:
-        if not doc.partial and not source.startswith(("expand:", "recover", "replay", "refresh", "research")):
-            emit_progress("주기 갱신 콘텐츠 여부 판단 중…")
-            cw_started = time.perf_counter()
-            if ensure_watch_classification(conn, provider, doc, kb_id=tid):
-                cw_ms = (time.perf_counter() - cw_started) * 1000.0
-                _record_classify_watch_lineage(conn, provider, doc, report, duration_ms=cw_ms, kb_id=tid)
         if expand_max > 0 and not doc.partial:
             if auto_expand:
                 dbm.enqueue_expand(conn, doc.id, kb_id=tid)
@@ -1495,6 +1461,7 @@ def extract_resolve_store(
     graph_only: bool = False,
     is_revision: bool,
     inbox_id: int | None = None,
+    classify_watch: bool,
 ) -> tuple[bool, str | None]:
     """문서 1건의 추출→엔티티 해소/머지→관계 검증/적재.
 
@@ -1503,6 +1470,8 @@ def extract_resolve_store(
     ``before_store``: called after the LLM extraction (and the separate summary) is successful, before the first write of the new result. A regeneration removes the old graph of the document here, so a failed LLM call keeps the old graph.
 
     ``is_revision``: True when the document row existed before this ingest call. It selects the document merge candidate check that the store runs as its last step (`extraction_store.run_document_merge_candidate_check`, EXTRACTION_PATH_PARITY_DESIGN.md `D8`). ``inbox_id`` is the inbox row of the ingest, when the run has one.
+
+    ``classify_watch``: True when the store asks the watch question of the document in its watch step (`D7`, `extraction_store.ExtractionProvenance.classify_watch`). Only a new ingest with the watch gate of ``_complete_server_extraction`` sets it.
     """
     valid, guard_err = validate_extractable_content(doc)
     if not valid:
@@ -1518,13 +1487,13 @@ def extract_resolve_store(
                 conn, provider, vstore, doc, report,
                 format=format, focus=focus, effort=effort, full_content=full_content,
                 on_progress=on_progress, kb_id=kb_id, settings=settings, before_store=before_store,
-                cancel_check=cancel_check, graph_only=graph_only, is_revision=is_revision, inbox_id=inbox_id,
+                cancel_check=cancel_check, graph_only=graph_only, is_revision=is_revision, inbox_id=inbox_id, classify_watch=classify_watch,
             )
     return _extract_resolve_store_impl(
         conn, provider, vstore, doc, report,
         format=format, focus=focus, effort=effort, full_content=full_content,
         on_progress=on_progress, kb_id=kb_id, settings=settings, before_store=before_store,
-        cancel_check=cancel_check, graph_only=graph_only, is_revision=is_revision, inbox_id=inbox_id,
+        cancel_check=cancel_check, graph_only=graph_only, is_revision=is_revision, inbox_id=inbox_id, classify_watch=classify_watch,
     )
 
 
@@ -1547,6 +1516,7 @@ def _extract_resolve_store_impl(
     graph_only: bool = False,
     is_revision: bool,
     inbox_id: int | None = None,
+    classify_watch: bool,
 ) -> tuple[bool, str | None]:
     tid = kb_id if kb_id is not None else getattr(conn, "kb_id", 0)
     prior_summary = dbm.latest_extraction_summary(conn, doc.id, kb_id=tid) if (graph_only and getattr(doc, "id", None)) else None
@@ -1634,13 +1604,8 @@ def _extract_resolve_store_impl(
         kb_wv: Worldview = worldview_mod.effective_worldview(conn, int(tid))
     except KeyError:
         kb_wv = "real"
-    prompt_wv: Worldview = kb_wv
-    if getattr(doc, "id", None):
-        try:
-            doc_wv = worldview_mod.document_worldview(conn, int(tid), doc.id)
-            prompt_wv = "fictional" if doc_wv in ("fictional", "mixed") else "real"
-        except KeyError:
-            prompt_wv = kb_wv
+    # The worldview of the prompts: the one rule of both paths (`extraction_store.judge_prompt_worldview`).
+    prompt_wv: Worldview = es.judge_prompt_worldview(conn, kb_id=int(tid), document_id=getattr(doc, "id", None))
 
     reference_lexicon = layer_lexicon.build_reference_lexicon(conn, int(tid), title=doc.title, raw_text=doc.raw_text)
 
@@ -1672,10 +1637,9 @@ def _extract_resolve_store_impl(
     if hint_write is not None and dbm.set_document_worldview_hint(conn, doc.id, hint_write, kb_id=int(tid), commit=False):
         try:
             kb_wv = worldview_mod.effective_worldview(conn, int(tid))
-            doc_wv = worldview_mod.document_worldview(conn, int(tid), doc.id)
-            prompt_wv = "fictional" if doc_wv in ("fictional", "mixed") else "real"
         except KeyError:
             pass
+        prompt_wv = es.judge_prompt_worldview(conn, kb_id=int(tid), document_id=doc.id)
 
     for ee in result.entities:
         if len(ee.bridge_targets) > MAX_BRIDGE_TARGETS_PER_ENTITY:
@@ -1836,6 +1800,9 @@ def _extract_resolve_store_impl(
                 if judge_cands:
                     ej_eff = _effective_provider_effort(provider, eff, slot="entity_judge")
                     lineage.record_stage(stage="entity_judge", requested_provider=p_name, requested_model=p_model, requested_effort=ej_eff, final_provider=p_name, final_model=p_model, status="ok", duration_ms=sum(float(c.get("judge_ms") or 0.0) for c in judge_cands), calls=len(judge_cands))
+        # The watch step of the store wrote a classification (`D7`): the stage `classify_watch` with the slot `classify`, also for a provider with its own lineage (its call ran in an isolated collector, `ProviderJudgements.watch`).
+        if store.watch_classification is not None:
+            _record_classify_watch_stage(lineage, provider, duration_ms=store.watch_ms)
         if store.decisions:
             shadows = [shadow for d in store.decisions if (shadow := getattr(d, "shadow", None))]
             last_shadow = shadows[-1] if shadows else {}
@@ -1863,12 +1830,12 @@ def _extract_resolve_store_impl(
 
     # The relation judgement gets the summary of this run (a graph-only run keeps the earlier summary).
     plan = dataclasses.replace(plan, summary=result.summary)
-    provenance = es.ExtractionProvenance(path="api", extraction_id=ext_id, inbox_id=inbox_id, is_revision=is_revision, graph_only=graph_only, settings=settings, recorded_at=time.time(), meta_finalizer=_finalize_provenance, cancel_check=cancel_check, on_progress=on_progress, hook_db_path=None)
+    provenance = es.ExtractionProvenance(path="api", extraction_id=ext_id, inbox_id=inbox_id, is_revision=is_revision, graph_only=graph_only, classify_watch=classify_watch, settings=settings, recorded_at=time.time(), meta_finalizer=_finalize_provenance, cancel_check=cancel_check, on_progress=on_progress, hook_db_path=None)
     try:
         store = es.apply_extraction(conn, plan, judgements, provenance=provenance, commit_mode="per_entity", vstore=vstore, embedder=embedder)
     except es.ExtractionStoreError as exc:
         return False, f"{exc.status_code} {exc.code}: {exc.message}"
-    # The copy of the document follows the stored `meta`: a later write of the whole copy (the watch lineage) must not put back a removed key.
+    # The copy of the document follows the stored `meta`: a later write of the whole copy must not put back a removed key.
     for key in store.meta_removed:
         doc.meta.pop(key, None)
     doc.meta.update(store.meta_set)
@@ -1896,10 +1863,14 @@ class ProviderJudgements:
     """The judgement port of the API path (EXTRACTION_PATH_PARITY_DESIGN.md interpretation 9): the provider judges the same-entity and the relationship questions, and the shadows of the resolver record their answers (owner decision `PO5`: only this path has them).
 
     The lineage of a provider is bound for each judge call, because the resolver and the store run the judge calls on worker threads.
+
+    Each judge call gets the request of the one builder of the store (`extraction_store.build_merge_request`, `build_relation_request`) and the worldview of that request. The watch question calls ``classify_watch`` of the provider with the document of the run (`D7`). The port keeps no record of the requests.
     """
 
     path: es.PathName = "api"
     calls_provider: bool = True
+    # A relationship question with no answer is a failed provider call.
+    no_answer_status: str = "error"
 
     def __init__(self, *, provider: Any, conn: sqlite3.Connection, settings: Any, doc: Document, prompt_worldview: Worldview, lineage: LineageCollector, bind_lineage: bool) -> None:
         from ..extract import decisions_shadow as decisions_shadow_mod
@@ -1908,7 +1879,6 @@ class ProviderJudgements:
 
         self._provider = provider
         self._document_id = doc.id
-        self._prompt_worldview = prompt_worldview
         self._lineage = lineage
         self._bind_lineage = bind_lineage
         self._judge_method = getattr(provider, "judge_same_entity", None)
@@ -1935,23 +1905,26 @@ class ProviderJudgements:
         bind_fn = getattr(self._provider, "bind_lineage", None)
         return bind_fn(self._lineage) if (self._bind_lineage and callable(bind_fn)) else contextlib.nullcontext()
 
-    def _judge_same_entity(self, nm: str, et: str, obs: list[str], cand: Entity, aliases: list[str] | None = None) -> bool:
-        if self._judge_method is None:
+    def _judge_same_entity(self, request: es.MergeJudgementRequest) -> bool:
+        method = self._judge_method
+        if method is None:
             return False
-        mc = MergeCandidate(new_name=nm, new_type=et, new_aliases=list(aliases or []), new_observations=obs, cand_name=cand.name, cand_type=cand.type, cand_aliases=cand.aliases, cand_observations=cand.observations)
         j_kwargs: dict[str, Any] = {}
-        if _accepts_kwarg(self._judge_method, "document_id"):
+        if _accepts_kwarg(method, "document_id"):
             j_kwargs["document_id"] = self._document_id
-        if _accepts_kwarg(self._judge_method, "worldview"):
-            j_kwargs["worldview"] = self._prompt_worldview
+        if _accepts_kwarg(method, "worldview"):
+            j_kwargs["worldview"] = request.worldview
         with self._bound_lineage():
             try:
-                return self._judge_method(mc, **j_kwargs)
+                return method(request.candidate, **j_kwargs)
             except TypeError:
-                return self._judge_method(mc)
+                return method(request.candidate)
 
-    def same_entity_fn(self, plan: es.StorePlan, entity: es.PlannedEntity) -> Callable[..., bool] | None:
-        return self._judge_same_entity
+    def same_entity_fn(self, plan: es.StorePlan, entity: es.PlannedEntity, created_keys: Mapping[str, str]) -> Callable[..., bool | None] | None:
+        def _judge(nm: str, et: str, obs: list[str], cand: Entity, aliases: list[str] | None = None) -> bool:
+            return self._judge_same_entity(es.build_merge_request(entity, cand, name=nm, etype=et, observations=obs, aliases=aliases, created_keys=created_keys, worldview=plan.judge_worldview))
+
+        return _judge
 
     def relationship(self, request: es.RelationJudgementRequest) -> RelationJudgement | None:
         """The judgement of the provider, or None when the call fails (the store records the status ``error``)."""
@@ -1964,7 +1937,7 @@ class ProviderJudgements:
                 if _accepts_kwarg(method, "document_id"):
                     r_kwargs["document_id"] = self._document_id
                 if _accepts_kwarg(method, "worldview"):
-                    r_kwargs["worldview"] = self._prompt_worldview
+                    r_kwargs["worldview"] = request.worldview
                 try:
                     return method(request.candidate, **r_kwargs)
                 except TypeError:
@@ -1973,10 +1946,35 @@ class ProviderJudgements:
                 return None
 
     def watch(self, request: es.WatchRequest) -> WatchClassification | None:
-        raise NotImplementedError("The API path classifies the watch after the store (`ensure_watch_classification`); the store asks no watch question in PP2.")
+        """The watch classification of the provider for the stored document of the request (the same source as the prompt that the agent path gives), or None when the provider has no ``classify_watch``, the call fails, or the result is not a classification (the watch fields then do not change, as before `PP3`).
+
+        A provider with its own lineage records the stage ``classify`` for this call; the call runs in an isolated collector, because the finalizer records the stage ``classify_watch`` of the run (`_record_classify_watch_stage`).
+        """
+        method = getattr(self._provider, "classify_watch", None)
+        if method is None:
+            return None
+        bind_fn = getattr(self._provider, "bind_lineage", None)
+        isolated = bind_fn(LineageCollector()) if (self._bind_lineage and callable(bind_fn)) else contextlib.nullcontext()
+        with isolated:
+            try:
+                result = method(request.document)
+            except Exception:  # noqa: BLE001
+                return None
+        if isinstance(result, WatchClassification):
+            return result
+        if not isinstance(result, dict):
+            return None
+        try:
+            days = result.get("interval_days")
+            return WatchClassification(watch=bool(result.get("watch")), interval_days=int(days) if days else None, reason=str(result.get("reason") or ""))
+        except (TypeError, ValueError):
+            return None
 
     def resolver_shadows(self) -> es.ResolverShadows | None:
         return self._shadows
+
+    def judgement_record(self) -> es.JudgementRecord | None:
+        return None
 
 
 class ProviderEmbedder:
@@ -2224,30 +2222,6 @@ def _render_body(render: Callable[..., str], doc: Document, *, template: str, fo
     if _accepts_kwarg(render, "effort"):
         return render(doc, format="adoc", focus=focus, template=template, effort=effort)
     return render(doc, format="adoc", focus=focus, template=template)
-
-
-def ensure_watch_classification(
-    conn: sqlite3.Connection, provider: Provider, doc: Document, kb_id: int | None = None,
-) -> bool:
-    """[주기 재확인] 변하는 콘텐츠(벤치/순위 등)인지 LLM 판단 → watch 설정. 비필수(별도 호출).
-
-    신규 1차 적재에만 호출(비용 통제 — 호출측 source 게이트). rate limit 등 실패는 조용히 False(적재 막지 않음 — watch 미판단으로 남고 나중에 수동/재판단 가능)."""
-    fn = getattr(provider, "classify_watch", None)
-    if fn is None:
-        return False
-    try:
-        res = fn(doc)
-    except Exception:  # noqa: BLE001
-        return False
-    if not isinstance(res, dict):
-        return False
-    days = res.get("interval_days")
-    interval = float(days) * 86400 if days else None
-    reason = ("llm: " + (res.get("reason") or ""))[:200]
-    tid = kb_id if kb_id is not None else getattr(conn, "kb_id", 0)
-    dbm.set_document_watch(conn, doc.id, enabled=bool(res.get("watch")),
-                           interval=interval, reason=reason, kb_id=tid)
-    return True
 
 
 def _guess_kind(payload: str) -> str:

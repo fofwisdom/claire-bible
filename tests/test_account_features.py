@@ -649,6 +649,33 @@ def test_restore_refuses_theme_now_owned_by_other_account(env):
     assert _doc_count(s, env.theme_a) == 1  # 아무것도 바꾸지 않았다
 
 
+def test_restore_deletes_the_issued_judgement_ids_of_a_document_made_after_the_backup(env):
+    """The restore deletes the rows of each table with a ``kb_id`` column of the knowledge base (claire.db v83 ``client_judgement_requests`` has one), thus the issued judgement request ids of a document that the backup does not have go with the document, and the foreign key check of the restore passes."""
+    s = env.settings
+    record = account_backup.create_account_backup(s, account_id=env.a)
+    conn = dbm.connect_existing(s.db_file)
+    try:
+        dbm.insert_document(conn, Document(id="doc-after-backup", url="https://example.com/after-backup", title="After backup", raw_text="Made after the backup.", source_type="web", content_hash="hash-after-backup"), kb_id=env.theme_a, extraction_status="pending")
+        conn.commit()
+        claimed = dbm.claim_staged_document(conn, "doc-after-backup", kb_id=env.theme_a, client_id="test-client", lease_seconds=60.0)
+        assert claimed is not None
+        assert dbm.record_client_judgement_requests(conn, "doc-after-backup", str(claimed["claim_token"]), [("m_a", "same_entity"), ("w_b", "watch")]) == 2
+        conn.commit()
+        assert [int(r[0]) for r in conn.execute("SELECT kb_id FROM client_judgement_requests WHERE document_id='doc-after-backup'").fetchall()] == [env.theme_a, env.theme_a]
+    finally:
+        conn.close()
+    assert _doc_count(s, env.theme_a) == 2
+    result = account_backup.restore_account_backup(s, account_id=env.a, backup_id=record["backup_id"], actor_account_id=1)
+    assert result["restored_themes"][0]["counts"]["documents"] == 1
+    assert _doc_count(s, env.theme_a) == 1
+    conn = sqlite3.connect(s.db_file)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM client_judgement_requests").fetchone()[0] == 0
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    finally:
+        conn.close()
+
+
 def test_purge_removes_account_features(env, fake_telegram):
     c = env.client
     assert c.request("PUT", "/api/me/telegram", session=env.sa, json={"bot_token": BOT_TOKEN_A, "allowed_user_ids": "11"}).status_code == 200

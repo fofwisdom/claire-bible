@@ -13,11 +13,14 @@ import math
 import re
 import secrets
 import sqlite3
+import threading
 import time
+from array import array
+from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -25,9 +28,8 @@ from ..accounts.provider_policy import ProviderBudgetExceeded, ProviderKeyReject
 from ..collaboration import layer_lexicon
 from ..collaboration import worldview as worldview_mod
 from ..collaboration.worldview import WORLDVIEWS, Worldview
-from ..extract.frame import format_entity_frame
 from ..extract.prompts import PROMPT_VERSION, build_extraction_prompt_bundle, clean_plain_summary, remove_leading_original_link, sanitize_rendered_detail
-from ..extract.provider import BridgeTargetSpec, ExtractedEntity, ExtractedRelation, ExtractionContent, UnavailableProvider, get_provider
+from ..extract.provider import BridgeTargetSpec, ExtractedEntity, ExtractedRelation, ExtractionContent, RelationJudgement, UnavailableProvider, WatchClassification, get_provider
 from ..extract.rendition_templates import ADDITIONAL_RENDITION_TEMPLATES, PRIMARY_RENDITION_TEMPLATE, rendition_template
 from ..extract.resolver import _call_provider_embed, collision_other, is_type_compatible, passes_hard_invariants
 from ..ingest.fetchers.base import FetchError, bound_fetch_settings
@@ -39,7 +41,7 @@ from ..ontology import tbox
 from ..ontology.base import Entity, normalize_name
 from ..ontology.bridges import MAX_BRIDGE_TARGETS_PER_ENTITY
 from ..core.ports import get_document_renderer
-from ..ontology.registry import PROVISIONAL_TYPE_PATTERN, classify_entity_type, export_ontology_spec, validate_relation
+from ..ontology.registry import PROVISIONAL_TYPE_PATTERN, classify_entity_type, classify_relation_type, export_ontology_spec, validate_relation
 from ..store import alias_correction as alias_store
 from ..store import db as dbm
 from ..store import document_renditions as renditions_store
@@ -49,7 +51,7 @@ from . import extraction_store as es
 
 logger = logging.getLogger(__name__)
 
-CLIENT_EXTRACTION_SCHEMA_VERSION = "agent-extract-v2"
+CLIENT_EXTRACTION_SCHEMA_VERSION = "agent-extract-v3"
 DEFAULT_STAGED_CHUNK_LIMIT = 32000
 EMBED_BATCH_CHUNK_SIZE = 64
 MAX_ENTITY_NAME_LEN = 200
@@ -132,6 +134,38 @@ class ClientExtractedRelation(ExtractedRelation):
     target_id: str | None = None
 
 
+class ClientSameEntityAnswer(BaseModel):
+    """The answer of the agent to one same-entity request (``m_`` id, EXTRACTION_PATH_PARITY_DESIGN.md interpretation 12): the answer of ``judge_same_entity`` on the API path."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    same_entity: bool
+
+
+class ClientRelationshipAnswer(BaseModel):
+    """The answer of the agent to one cross-link request (``r_`` id, interpretation 12): the fields of ``RelationJudgement`` that the store uses. ``relation_type`` is a seed relation type, or null for no relation; the validation refuses another value (``invalid_judgement_relation_type``)."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    relation_type: str | None
+    direction: Literal["forward", "backward", "bidirectional"] = "forward"
+    confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+    reason: str = Field(default="", max_length=es.RELATION_LOG_REASON_MAX)
+
+
+class ClientWatchAnswer(BaseModel):
+    """The answer of the agent to the watch request (``w_`` id, interpretation 12): the fields of ``WatchClassification``. ``watch_interval_days`` is the interval of a new check in days."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    watch_enabled: bool
+    watch_interval_days: int | None = Field(default=None, ge=1, le=365)
+    watch_reason: str | None = Field(default=None, max_length=es.WATCH_REASON_MAX)
+
+
+ClientJudgementAnswer = ClientSameEntityAnswer | ClientRelationshipAnswer | ClientWatchAnswer
+
+
 class ClientExtractionPayload(ExtractionContent):
     """Strict Layer 2 extraction submission payload (`extra='forbid'`, `strict=True`)."""
 
@@ -142,7 +176,8 @@ class ClientExtractionPayload(ExtractionContent):
     entities: list[ClientExtractedEntity] = Field(default_factory=list)  # ty: ignore[incompatible-attribute-override]
     relations: list[ClientExtractedRelation] = Field(default_factory=list)  # ty: ignore[incompatible-attribute-override]
     # Envelope fields (`ENVELOPE_FIELDS["payload"]`).
-    schema_version: str = CLIENT_EXTRACTION_SCHEMA_VERSION
+    schema_version: str = Field(description=f"The version of the payload contract: {CLIENT_EXTRACTION_SCHEMA_VERSION!r}. Required.")
+    judgements: dict[str, ClientJudgementAnswer] = Field(default_factory=dict, description="The answers to the `judgement_requests` of the dry run, keyed by `request_id`: `{same_entity}` for an `m_` id, `{relation_type, direction, confidence, reason}` for an `r_` id, `{watch_enabled, watch_interval_days, watch_reason}` for a `w_` id. A request with no answer gets the safe default (no merge, no cross-link, no watch).")
     detail: str
     evidence: list[ClientSourceSpan] | None = None
     focus: str | None = None
@@ -161,6 +196,7 @@ ENVELOPE_FIELDS: dict[str, dict[str, str]] = {
         "lang": "Document metadata from the agent: the language of its output. The server keeps the value in `documents.meta`; it is not a part of the extraction content.",
         "focus": "The extraction focus of the request. On the API path it is a parameter of the ingest call, kept in `documents.meta`; the agent sends it in the payload and the server keeps it in the same place.",
         "evidence": "Grounding spans of the payload as a whole. The server only checks them against the source text (AED9); they are not extraction content and are not stored.",
+        "judgements": "The answers of the agent to the server judgement requests of the dry run (same entity, cross-link, watch; Section 9.3, `J-A`). On the API path the server asks its provider at the same points; the answers are not extraction content.",
     },
     "entity": {
         "entity_id": "A reference to a stored entity of the personal knowledge base that the agent found with `entity_search`. It selects the entity to merge into; it is not extraction content.",
@@ -744,6 +780,8 @@ def restage_existing_source(
         params.append(str(source_type).strip())
     params.extend([doc_id, int(kb_id)])
     conn.execute(f"UPDATE documents SET {', '.join(assignments)} WHERE id=? AND kb_id=?", tuple(params))
+    # The UPDATE ends the claim; the judgement request ids that the server issued for it go in the same commit (`PO9` option C).
+    dbm.delete_client_judgement_requests(conn, doc_id)
     conn.commit()
     updated_row = dbm.get_document_row(conn, doc_id, kb_id=int(kb_id)) or row
     return {
@@ -1080,6 +1118,56 @@ def _validate_model(model: str | None, errors: list[dict[str, str]]) -> str | No
         errors.append({"field": "model", "code": "model_invalid", "message": f"model must be a single-line model name (max {MAX_MODEL_NAME_LEN} chars), not an OAuth client_id or 'agent_client'."})
         return None
     return stripped
+
+
+# The answer model of each judgement kind (`dbm.CLIENT_JUDGEMENT_REQUEST_KINDS`; the kind of an id is the kind that the server recorded when it issued the id).
+_JUDGEMENT_ANSWER_MODELS: dict[str, type[BaseModel]] = {
+    "same_entity": ClientSameEntityAnswer,
+    "relationship": ClientRelationshipAnswer,
+    "watch": ClientWatchAnswer,
+}
+
+
+def judgement_answers(judgements: Mapping[str, ClientJudgementAnswer], issued: Mapping[str, str]) -> tuple[dict[str, es.JudgementAnswer], list[dict[str, str]]]:
+    """Check the answers of the payload against the judgement request ids that the server issued for the claim (``issued``: ``{request_id: kind}``, owner decision `PO9` option C), and change them into the answers of `extraction_store.AgentJudgements`.
+
+    Errors (dry-run errors; HTTP 422 at the commit): ``unknown_judgement_request`` for an id that the server did not issue for this claim; ``judgement_kind_mismatch`` for an answer that does not have the model of the kind of its id (``same_entity`` for ``m_``, ``relationship`` for ``r_``, ``watch`` for ``w_``); ``invalid_judgement_relation_type`` for a relation type that is not a seed relation type (Section 9.3 item 1). An issued id that the run does not ask is not an error: its answer has no effect, and the run records it as ``agent_unused``.
+
+    A relationship answer with a relation type has ``has_relation`` True; with null it has no relation. A watch answer without a reason has the reason ``""``.
+    """
+    answers: dict[str, es.JudgementAnswer] = {}
+    errors: list[dict[str, str]] = []
+    for request_id, answer in judgements.items():
+        item = f"judgements.{request_id}"
+        kind = issued.get(request_id)
+        if kind is None:
+            errors.append({"field": item, "code": "unknown_judgement_request", "message": f"The server did not issue the judgement request {request_id!r} for this claim. Answer only the request_id values of judgement_requests from a dry run of this claim."})
+            continue
+        expected = _JUDGEMENT_ANSWER_MODELS.get(kind)
+        if expected is None or not isinstance(answer, expected):
+            errors.append({"field": item, "code": "judgement_kind_mismatch", "message": f"The request {request_id!r} is a {kind} request; its answer must have the fields of {expected.__name__ if expected is not None else kind}."})
+            continue
+        if isinstance(answer, ClientSameEntityAnswer):
+            answers[request_id] = answer.same_entity
+        elif isinstance(answer, ClientRelationshipAnswer):
+            relation_type: str | None = None
+            if answer.relation_type is not None:
+                canonical, not_seed = classify_relation_type(answer.relation_type)
+                if not_seed:
+                    errors.append({"field": f"{item}.relation_type", "code": "invalid_judgement_relation_type", "message": f"relation_type {answer.relation_type!r} is not a seed RelationType; use a seed RelationType or null for no relation."})
+                    continue
+                relation_type = canonical
+            answers[request_id] = RelationJudgement(has_relation=relation_type is not None, relation_type=relation_type, direction=answer.direction, reason=answer.reason, confidence=answer.confidence)
+        elif isinstance(answer, ClientWatchAnswer):
+            answers[request_id] = WatchClassification(watch=answer.watch_enabled, interval_days=answer.watch_interval_days, reason=answer.watch_reason or "")
+    return answers, errors
+
+
+def agent_watch_gate(*, staged_inbox: bool, inbox_source: str | None, partial: bool, renditions_stale: bool) -> bool:
+    """The watch gate of the agent path, the gate of the API path (`D7`, interpretation 16): the commit asks the watch question only for a new ingest (``staged_inbox``: the document has a staged inbox row; a re-extraction from the stored text has none, as a regeneration on the API path), not for a partial document, not for an inbox source with a prefix of `extraction_store.WATCH_EXCLUDED_SOURCE_PREFIXES`, and not for a refresh of an existing document with new content (``renditions_stale``: the staging wrote new content into an existing document)."""
+    if not staged_inbox or partial or renditions_stale:
+        return False
+    return not str(inbox_source or "").startswith(es.WATCH_EXCLUDED_SOURCE_PREFIXES)
 
 
 def _validate_summary(summary: str, errors: list[dict[str, str]], warnings: list[dict[str, str]]) -> str:
@@ -1709,6 +1797,79 @@ def _call_provider_embed_many(provider: Any, texts: list[str], *, titles: list[s
     return fn(texts, **kwargs)
 
 
+EmbeddingCacheKey = tuple[str, str, str, int, str]
+
+
+class EntityEmbeddingCache:
+    """The vectors of the entity frames that a dry run computed, for the commit of the same frames (owner decision `PO8`; EXTRACTION_PATH_PARITY_DESIGN.md Section 9.3 `J-A`).
+
+    The key is `(embed pin, sha256(entity frame text))` (`embedding_cache_key`), never the ``content_hash`` of the document: an edit of an entity between the dry run and the commit changes its frame, and the content hash stays the same. Only vectors that the provider returned go into the cache; a failed call stores nothing (`C2`). The server has one process, thus the MCP tools and the HTTP routes use the same cache. An entry ends ``ttl_seconds`` after its last `put` or hit, or when ``max_entries`` newer entries are in the cache, or when the vectors of the newer entries use more than ``max_bytes``. A restart empties the cache; a miss calls the provider again.
+
+    An entry keeps its vector as ``array('d')`` (8 bytes for each value; about 24 KB for 3072 values, against about 98 KB for a tuple of Python floats). The type is float64, not float32: the vector store keeps float32 (``vectors.pack_vector``), but the resolver also uses the vector as its query vector at full precision (``VectorStore.search``), thus a float32 copy would give the commit other scores than the dry run that computed the vector. `get` gives back a new list of the same Python floats that `put` got.
+    """
+
+    def __init__(self, *, max_entries: int, ttl_seconds: float, max_bytes: int) -> None:
+        self._max_entries = int(max_entries)
+        self._ttl_seconds = float(ttl_seconds)
+        self._max_bytes = int(max_bytes)
+        self._bytes = 0
+        self._entries: OrderedDict[EmbeddingCacheKey, tuple[float, array]] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def _drop(self, key: EmbeddingCacheKey) -> None:
+        _stored_at, vector = self._entries.pop(key)
+        self._bytes -= vector.itemsize * len(vector)
+
+    def get(self, key: EmbeddingCacheKey) -> list[float] | None:
+        now = time.monotonic()
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None:
+                return None
+            stored_at, vector = entry
+            if now - stored_at > self._ttl_seconds:
+                self._drop(key)
+                return None
+            # A hit starts the time of the entry again: each dry run slides the claim lease, thus the entry lives as long as the dry runs of the claim go on.
+            self._entries[key] = (now, vector)
+            self._entries.move_to_end(key)
+            return vector.tolist()
+
+    def put(self, key: EmbeddingCacheKey, vector: Sequence[float]) -> None:
+        compact = array("d", (float(v) for v in vector))
+        with self._lock:
+            if key in self._entries:
+                self._drop(key)
+            self._entries[key] = (time.monotonic(), compact)
+            self._bytes += compact.itemsize * len(compact)
+            while self._entries and (len(self._entries) > self._max_entries or self._bytes > self._max_bytes):
+                self._drop(next(iter(self._entries)))
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+            self._bytes = 0
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._entries)
+
+    @property
+    def vector_bytes(self) -> int:
+        """The number of bytes of the vectors in the cache."""
+        with self._lock:
+            return self._bytes
+
+
+def embedding_cache_key(pin: EmbedPin, *, model: str, dim: int | None, frame_text: str) -> EmbeddingCacheKey:
+    """The key of one vector in `ENTITY_EMBEDDING_CACHE`: the pin of the embedding provider, the model and the dimension of the space of the vector, and the SHA-256 of the entity frame text (``PlannedEntity.frame_text``). The frame has the name of the entity, which is also the title of the embedding call."""
+    return (str(pin.provider), str(pin.model), str(model), int(dim or 0), hashlib.sha256(frame_text.encode("utf-8")).hexdigest())
+
+
+# The one cache of the server process (`EntityEmbeddingCache`). An entry lives as long as a claim lease. 64 MiB hold about 2700 vectors of 3072 values.
+ENTITY_EMBEDDING_CACHE = EntityEmbeddingCache(max_entries=4096, ttl_seconds=dbm.DEFAULT_STAGED_CLAIM_TTL_SECONDS, max_bytes=64 * 1024 * 1024)
+
+
 def _precompute_entity_embeddings(
     conn: sqlite3.Connection,
     embed_provider: Any,
@@ -1718,7 +1879,7 @@ def _precompute_entity_embeddings(
 ) -> tuple[dict[int, tuple[list[float] | None, list[float] | None]], str, str]:
     """Compute Option B active and target embeddings before any DB write transaction so failures write nothing.
 
-    The text of each vector is the frame of the store plan (``PlannedEntity.frame_text``, `D13`), the frame that the API path embeds. For an entity with an envelope reference, the text is the frame of the merged stored entity (`extraction_store.build_merged_referenced_entity`), because the store writes the vector of that entity. Return the vectors by entity index of the plan, the model, and the provider.
+    The text of each vector is the frame of the store plan (``PlannedEntity.frame_text``, `D13`), the frame that the API path embeds; an entity with an envelope reference goes through the resolver as each entity (interpretation 15), thus its query vector is also the vector of its payload frame. The dry run and the commit call this function: a vector that `ENTITY_EMBEDDING_CACHE` has is not computed again, and only the misses go to the provider. A failed call raises ``embedding_failed`` (503) and stores nothing. Return the vectors by entity index of the plan, the model, and the provider.
     """
     kb_id = plan.kb_id
     entities = plan.entities
@@ -1748,43 +1909,50 @@ def _precompute_entity_embeddings(
             raise ClientExtractionError(503, "embedding_failed", "Server embedding provider returned no vector.")
         return {}, eff_embed_model, eff_embed_provider
 
-    prepared: list[tuple[int, str, str, str]] = []
-    for entity in entities:
-        stored = dbm.get_entity(conn, entity.referenced_entity_id, kb_id=kb_id) if entity.referenced_entity_id is not None else None
-        if stored is not None:
-            preview_ent, _refused = es.build_merged_referenced_entity(conn, stored, kb_id=kb_id, clean_name=entity.name, clean_aliases=list(entity.aliases), clean_obs=list(entity.observations), doc_id=plan.document.id, provisional=entity.type_provisional, worldview="fictional" if plan.worldview == "fictional" else "real")
-            prepared.append((entity.index, entity.name, format_entity_frame(preview_ent), preview_ent.name))
-        else:
-            prepared.append((entity.index, entity.name, entity.frame_text, entity.name))
+    # (entity index, entity name, frame text, embedding title)
+    prepared: list[tuple[int, str, str, str]] = [(entity.index, entity.name, entity.frame_text, entity.name) for entity in entities]
 
     has_batch = callable(getattr(embed_provider, "embed_many", None)) and not isinstance(embed_provider, UnavailableProvider) and getattr(embed_provider, "name", "") != "unavailable"
 
-    def _embed_all(*, model_arg: str | None, dim_arg: int | None, error_prefix: str) -> list[list[float]]:
+    def _embed_all(*, model_arg: str | None, dim_arg: int | None, space_model: str, error_prefix: str) -> list[list[float]]:
+        keys = [embedding_cache_key(embed_pin, model=space_model, dim=dim_arg, frame_text=item[2]) for item in prepared]
+        found: dict[int, list[float]] = {}
+        for pos, key in enumerate(keys):
+            cached = ENTITY_EMBEDDING_CACHE.get(key)
+            if cached is not None:
+                found[pos] = cached
+        misses = [pos for pos in range(len(prepared)) if pos not in found]
+        computed: dict[int, list[float]] = {}
         if has_batch:
-            out: list[list[float]] = []
-            for start in range(0, len(prepared), EMBED_BATCH_CHUNK_SIZE):
-                chunk = prepared[start : start + EMBED_BATCH_CHUNK_SIZE]
-                chunk_frames = [item[2] for item in chunk]
-                chunk_titles: list[str | None] = [item[3] for item in chunk]
+            for start in range(0, len(misses), EMBED_BATCH_CHUNK_SIZE):
+                chunk = misses[start : start + EMBED_BATCH_CHUNK_SIZE]
+                chunk_frames = [prepared[pos][2] for pos in chunk]
+                chunk_titles: list[str | None] = [prepared[pos][3] for pos in chunk]
                 chunk_vecs = _call_provider_embed_many(embed_provider, chunk_frames, titles=chunk_titles, model=model_arg, dim=dim_arg)
                 if not isinstance(chunk_vecs, (list, tuple)) or len(chunk_vecs) != len(chunk):
                     raise ClientExtractionError(503, "embedding_failed", f"{error_prefix}: batch embedding count mismatch.")
-                for item, vec in zip(chunk, chunk_vecs):
+                for pos, vec in zip(chunk, chunk_vecs):
                     if not isinstance(vec, (list, tuple)) or len(vec) == 0:
-                        raise ClientExtractionError(503, "embedding_failed", f"{error_prefix} for entity {item[1]!r}.")
-                    out.append(list(vec))
-            return out
-        out_single: list[list[float]] = []
-        for _idx, entity_name, frame_text, embed_title in prepared:
-            vec = _call_provider_embed(embed_provider, frame_text, title=embed_title, model=model_arg, dim=dim_arg)
-            if vec is None:
-                raise ClientExtractionError(503, "embedding_failed", f"{error_prefix} for entity {entity_name!r}.")
-            out_single.append(vec)
-        return out_single
+                        raise ClientExtractionError(503, "embedding_failed", f"{error_prefix} for entity {prepared[pos][1]!r}.")
+                    computed[pos] = list(vec)
+        else:
+            for pos in misses:
+                _idx, entity_name, frame_text, embed_title = prepared[pos]
+                vec = _call_provider_embed(embed_provider, frame_text, title=embed_title, model=model_arg, dim=dim_arg)
+                if vec is None:
+                    raise ClientExtractionError(503, "embedding_failed", f"{error_prefix} for entity {entity_name!r}.")
+                computed[pos] = list(vec)
+        new_entries.extend((keys[pos], vec) for pos, vec in computed.items())
+        found.update(computed)
+        return [found[pos] for pos in range(len(prepared))]
 
+    # The new vectors of both spaces go into the cache only after each call returned a vector (`C2`: a failure stores nothing).
+    new_entries: list[tuple[EmbeddingCacheKey, list[float]]] = []
     primary_model_arg = eff_embed_model if eff_embed_model and eff_embed_model != embed_pin.model else None
-    primary_vecs: list[list[float]] | None = _embed_all(model_arg=primary_model_arg, dim_arg=None, error_prefix="Embedding failed") if not active_eos else None
-    target_vecs: list[list[float]] | None = _embed_all(model_arg=target_space.model, dim_arg=target_space.dim, error_prefix=f"Dual-embed failed for target space {target_sid!r}") if (has_target and target_space is not None) else None
+    primary_vecs: list[list[float]] | None = _embed_all(model_arg=primary_model_arg, dim_arg=None, space_model=eff_embed_model or embed_pin.model, error_prefix="Embedding failed") if not active_eos else None
+    target_vecs: list[list[float]] | None = _embed_all(model_arg=target_space.model, dim_arg=target_space.dim, space_model=target_space.model, error_prefix=f"Dual-embed failed for target space {target_sid!r}") if (has_target and target_space is not None) else None
+    for key, vec in new_entries:
+        ENTITY_EMBEDDING_CACHE.put(key, vec)
 
     vectors: dict[int, tuple[list[float] | None, list[float] | None]] = {}
     for pos, (idx, _entity_name, _frame_text, _embed_title) in enumerate(prepared):
@@ -1872,6 +2040,9 @@ def submit_client_extraction(
                     errors.extend({**e, "field": f"renditions.{template}"} for e in body_errors)
                     if cleaned_body:
                         rendition_bodies[template] = cleaned_body
+            # The answers against the judgement request ids that the server issued for this claim (owner decision `PO9` option C). The store transaction checks them again before the claim ends.
+            _answers, answer_errors = judgement_answers(validated.judgements, dbm.issued_client_judgement_requests(read_conn, doc_id, claim_token))
+            errors.extend(answer_errors)
     finally:
         read_conn.close()
 
@@ -1892,38 +2063,12 @@ def submit_client_extraction(
         return fail_res
 
     cleaned_model = (validated.model or "").strip() or None
-    recorded_model = cleaned_model or ""
     notification_agent = resolved_oauth_client_name or (claimed_by if not _is_opaque_oauth_client_id(claimed_by) else "agent_client")
 
     cleaned_detail = sanitize_rendered_detail(remove_leading_original_link(validated.detail.strip()), format="adoc").strip()
-    if dry_run:
-        check_embed_provider_ready(theme_svc=theme_svc, kb_settings=kb_settings, root_settings=root_settings, root_provider=root_provider)
-        slid_lease = _slide_staged_claim_lease(None, db_path=db_path, kb_id=int(kb_id), account_id=None, document_id=doc_id, claim_token=claim_token, current_lease=current_lease, now=now)
-        warnings: list[dict[str, str]] = list(validation_warnings)
-        if cleaned_model is None:
-            warnings.append({"field": "model", "code": "model_missing", "message": "model was omitted; set payload.model to the active processing LLM model name (for example 'gemini-3.8-flash' or 'claude-sonnet-4-6') when known. Without a model, the document shows the name of the agent client."})
-        dry_res: dict[str, Any] = {
-            "ok": True,
-            "dry_run": True,
-            "committed": False,
-            "document_id": doc_id,
-            "kb_id": int(kb_id),
-            "expected_content_hash": str(expected_content_hash),
-            "model": cleaned_model,
-            "summary": cleaned_summary,
-            "entities_count": len(validated.entities),
-            "relations_count": len(validated.relations),
-            "key_claims_count": len(clean_claims),
-            "detail_chars": len(cleaned_detail),
-            "warnings": warnings,
-            "errors": [],
-        }
-        if slid_lease is not None:
-            dry_res["lease_expires_at"] = slid_lease
-        return dry_res
-
+    # The dry run and the commit both compute the embeddings (`C2`: no fallback): the dry run runs the store of the commit (owner decision `PO8`), and the resolver needs the vectors to find the candidates.
     embed_provider = check_embed_provider_ready(theme_svc=theme_svc, kb_settings=kb_settings, root_settings=root_settings, root_provider=root_provider)
-    _slide_staged_claim_lease(None, db_path=db_path, kb_id=int(kb_id), account_id=None, document_id=doc_id, claim_token=claim_token, current_lease=current_lease, now=now, fail_if_lost=True)
+    slid_lease = _slide_staged_claim_lease(None, db_path=db_path, kb_id=int(kb_id), account_id=None, document_id=doc_id, claim_token=claim_token, current_lease=current_lease, now=now, fail_if_lost=not dry_run)
 
     assert dry_plan is not None
     embed_conn = dbm.connect_existing(db_path, readonly=True)
@@ -1939,128 +2084,37 @@ def submit_client_extraction(
     finally:
         embed_conn.close()
 
-    commit_ts = time.time() if now is None else float(now)
+    inputs = _StoreInputs(
+        db_path=db_path,
+        kb_id=int(kb_id),
+        doc_id=doc_id,
+        claim_token=claim_token,
+        expected_content_hash=expected_content_hash,
+        commit_ts=time.time() if now is None else float(now),
+        validated=validated,
+        cleaned_summary=cleaned_summary,
+        cleaned_detail=cleaned_detail,
+        detail_html=detail_html,
+        clean_claims=clean_claims,
+        cleaned_model=cleaned_model,
+        rendition_bodies=rendition_bodies,
+        renditions_stale=renditions_stale,
+        claimed_by=claimed_by,
+        oauth_client_id=resolved_oauth_client,
+        client_name=recorded_client_name,
+        references=_plan_references(dry_plan),
+        settings=kb_settings or root_settings,
+        embedder=PrecomputedEmbedder(precomputed_vectors, provider=embed_provider, pin=EmbedPin(eff_embed_provider, eff_embed_model)),
+    )
+    if dry_run:
+        return _simulated_dry_run(inputs, validation_warnings=validation_warnings, lease_expires_at=slid_lease, now=now)
+
     atomic_conn = _open_atomic_conn(db_path)
     try:
         vstore = make_vector_store(atomic_conn, "brute", kb_id=int(kb_id))
         atomic_conn.begin_atomic()
-
-        # Re-check and transition document state atomically at transaction start to eliminate TOCTOU races.
-        cur = atomic_conn.execute(
-            "UPDATE documents SET extraction_status='extracted', detail=?, detail_format='adoc', detail_html=?, claim_token=NULL, lease_expires_at=NULL, claimed_by_client_id=NULL "
-            "WHERE id=? AND kb_id=? AND extraction_status='pending' AND claim_token=? AND content_hash=? AND lease_expires_at IS NOT NULL AND lease_expires_at > ?",
-            (cleaned_detail, detail_html, doc_id, int(kb_id), claim_token, expected_content_hash, commit_ts),
-        )
-        if cur.rowcount != 1:
-            atomic_conn.rollback_atomic()
-            _, race_err = _inspect_document_claim_error(
-                atomic_conn,
-                doc_id,
-                kb_id=int(kb_id),
-                claim_token=claim_token,
-                expected_content_hash=expected_content_hash,
-                require_claim_token=True,
-                now=commit_ts,
-            )
-            raise race_err or ClientExtractionError(409, "claim_conflict", "Document claim state changed before commit.")
-        # The side effects of a new body, as `set_document_detail` of the API path makes them (`D23`).
-        dbm.mark_document_detail_changed(atomic_conn, doc_id, kb_id=int(kb_id))
-        # The body is the 대표 정리본 of the template standard (Section 5.1 rule 4); the other bodies are the requested renditions.
-        renditions_store.record_primary(atomic_conn, doc_id, int(kb_id), lineage={"provider": "agent_client", "model": cleaned_model or ""}, now=commit_ts)
-        for template, body in rendition_bodies.items():
-            renditions_store.store_additional(atomic_conn, doc_id, int(kb_id), template=template, detail=body, lineage={"provider": "agent_client", "model": cleaned_model or ""}, now=commit_ts)
-        if renditions_stale:
-            for template in ADDITIONAL_RENDITION_TEMPLATES:
-                if template not in rendition_bodies:
-                    renditions_store.delete_additional(atomic_conn, doc_id, int(kb_id), template)
-
-        # The clean-up of the earlier run (`D22`) keeps each stored entity that the payload names by reference: the dry run validated the payload against these entities, thus the commit plan must find them (`PP2` audit 1, B1).
-        references = _plan_references(dry_plan)
-        referenced_ids = {*references.entity_ids.values(), *(ref for pair in references.relation_ids.values() for ref in pair if ref is not None)}
-        dbm.rollback_document_graph_contributions(atomic_conn, [doc_id], prune_orphans=True, kb_id=int(kb_id), keep_entity_ids=referenced_ids)
-        atomic_conn.execute("DELETE FROM extractions WHERE document_id=? AND kb_id=?", (doc_id, int(kb_id)))
-        atomic_conn.execute("DELETE FROM proposals WHERE document_id=? AND kb_id=?", (doc_id, int(kb_id)))
-
-        raw_response = {
-            "summary": cleaned_summary,
-            "key_claims": clean_claims,
-            "entities": [ee.model_dump() for ee in validated.entities],
-            "relations": [rr.model_dump() for rr in validated.relations],
-            "extraction_origin": "agent_client",
-            "client_id": claimed_by,
-            "oauth_client_id": resolved_oauth_client,
-            "client_name": recorded_client_name,
-            "model": cleaned_model,
-            "schema_version": validated.schema_version,
-            "prompt_version": PROMPT_VERSION,
-            "prompt_template": PRIMARY_RENDITION_TEMPLATE,
-            "template_version": rendition_template(PRIMARY_RENDITION_TEMPLATE).version,
-            "expected_content_hash": expected_content_hash,
-        }
-        if validated.worldview_hint is not None:
-            raw_response["worldview_hint"] = validated.worldview_hint
-        # The worldview hint is written before the plan, with the rule of the API path: the bridge validation of the plan reads the worldview of the stored document.
-        doc_ref = document_ref(atomic_conn, doc_id, kb_id=int(kb_id))
-        hint_write = es.worldview_hint_to_write(atomic_conn, validated, kb_id=int(kb_id), document=doc_ref)
-        if hint_write is not None:
-            dbm.set_document_worldview_hint(atomic_conn, doc_id, hint_write, kb_id=int(kb_id), commit=False)
-        dbm.log_extraction(
-            atomic_conn,
-            document_id=doc_id,
-            provider="agent_client",
-            model=recorded_model,
-            prompt_version=PROMPT_VERSION,
-            raw_response=json.dumps(raw_response, ensure_ascii=False),
-            kb_id=int(kb_id),
-        )
-        ext_row = atomic_conn.execute("SELECT id FROM extractions WHERE document_id=? AND kb_id=? ORDER BY id DESC LIMIT 1", (doc_id, int(kb_id))).fetchone()
-        ext_id = int(ext_row[0]) if ext_row is not None else None
-
-        # The one store function of both paths (EXTRACTION_PATH_PARITY_DESIGN.md Section 9.2). The plan is made again in the transaction, after the worldview hint and the clean-up of the earlier run.
-        plan = es.plan_extraction(atomic_conn, validated, kb_id=int(kb_id), worldview=worldview_mod.effective_worldview(atomic_conn, int(kb_id)), document=doc_ref, references=references)
-        if plan.errors:
-            first_error = plan.errors[0]
-            raise ClientExtractionError(first_error.status_code, first_error.code, first_error.message, errors=[{"field": e.field or "entities", "code": e.code, "message": e.message} for e in plan.errors])
-
-        # The envelope keys of the agent payload (`envelope.payload_format` in `ALLOWED_PATH_DIFFERENCES`).
-        envelope_meta: dict[str, Any] = {}
-        if rendition_bodies:
-            # The requests are done; a later re-extraction does not ask for them again.
-            envelope_meta[RENDITION_REQUESTS_META_KEY] = []
-        if renditions_stale:
-            envelope_meta["renditions_stale"] = False
-        if validated.focus and validated.focus.strip():
-            envelope_meta["focus"] = validated.focus.strip()
-        if validated.lang and validated.lang.strip():
-            envelope_meta["lang"] = validated.lang.strip()
-        if envelope_meta:
-            dbm.update_document_meta(atomic_conn, doc_id, envelope_meta, kb_id=int(kb_id))
-        inbox_row = atomic_conn.execute("SELECT id FROM raw_inbox WHERE document_id=? AND kb_id=? AND status='staged' ORDER BY id DESC LIMIT 1", (doc_id, int(kb_id))).fetchone()
-        atomic_conn.execute("UPDATE raw_inbox SET status='done' WHERE document_id=? AND kb_id=? AND status='staged'", (doc_id, int(kb_id)))
-
-        client_provenance = {
-            "extraction_origin": "agent_client",
-            "client_id": claimed_by,
-            "oauth_client_id": resolved_oauth_client,
-            "client_name": recorded_client_name,
-            "model": cleaned_model,
-            "schema_version": validated.schema_version,
-            "prompt_version": PROMPT_VERSION,
-            "prompt_template": PRIMARY_RENDITION_TEMPLATE,
-            "template_version": rendition_template(PRIMARY_RENDITION_TEMPLATE).version,
-            "expected_content_hash": expected_content_hash,
-            "committed_at": commit_ts,
-        }
-
-        def _finalize_provenance(_store: es.StoreReport) -> tuple[dict[str, Any], tuple[str, ...]]:
-            """The provenance keys of the agent path; the keys of the API path go (`D9`, `D18`)."""
-            return {"extraction_origin": "agent_client", "client_extraction": client_provenance}, es.API_PROVENANCE_META_KEYS
-
-        # `is_revision`: the document row exists before the commit (the stage made it), as in the dedup rule of the API path (`D8`).
-        provenance = es.ExtractionProvenance(path="agent", extraction_id=ext_id, inbox_id=int(inbox_row[0]) if inbox_row is not None else None, is_revision=True, graph_only=False, settings=kb_settings or root_settings, recorded_at=commit_ts, meta_finalizer=_finalize_provenance, cancel_check=None, on_progress=None, hook_db_path=Path(db_path))
-        embedder = PrecomputedEmbedder(precomputed_vectors, provider=embed_provider, pin=EmbedPin(eff_embed_provider, eff_embed_model))
         # `apply_extraction` writes the graph and `meta` in this transaction, calls `commit_atomic`, and then runs the hooks and the document merge candidate check on a new connection.
-        store = es.apply_extraction(atomic_conn, plan, es.NO_JUDGEMENTS, provenance=provenance, commit_mode="atomic", vstore=vstore, embedder=embedder)
+        _plan, store = _run_store_transaction(atomic_conn, inputs, mode="atomic", vstore=vstore)
     except es.ExtractionStoreError as exc:
         atomic_conn.rollback_atomic()
         raise ClientExtractionError(exc.status_code, exc.code, exc.message, errors=[{"field": exc.field or "payload", "code": exc.code, "message": exc.message}]) from exc
@@ -2104,6 +2158,8 @@ def submit_client_extraction(
         "relations_dropped": [{"field": f"relations[{index}]", "code": code, "message": f"The relation was not stored: {code} after the entity resolution of the commit."} for index, code in store.relations_dropped],
         # The campaign notices of the new document, with the shape of `IngestReport.notices` of the API path (`D19`). The notice of the day is given one time for each account and day; the user gets it from this result. None when the post-commit hooks did not start.
         "notices": None if store.notices is None else [dict(notice) for notice in store.notices],
+        # The use of the `judgements` of the payload, also in `meta.client_extraction.judgements` (interpretation 14).
+        "judgements": judgement_summary(store),
         "errors": [],
     }
 
@@ -2111,6 +2167,253 @@ def submit_client_extraction(
 def _plan_references(plan: es.StorePlan) -> es.EnvelopeReferences:
     """The envelope references of a store plan, for a new plan of the same payload."""
     return es.EnvelopeReferences(entity_ids={entity.index: entity.referenced_entity_id for entity in plan.entities if entity.referenced_entity_id is not None}, relation_ids={rel.index: (rel.source_ref_id, rel.target_ref_id) for rel in plan.relations if rel.source_ref_id is not None or rel.target_ref_id is not None})
+
+
+def judgement_summary(report: es.StoreReport) -> dict[str, Any]:
+    """The use of the judgement answers in one run of the store (interpretation 14): the value of ``meta.client_extraction.judgements`` and of the field ``judgements`` of the commit result.
+
+    ``answered``: the ids of the requests that the run asked and that had an answer (an answer of the payload, or the reference of an ``entity_id``, status ``answered_by_entity_id``). ``unanswered``: the ids of the requests that the run asked with no answer (the safe default applied; ``agent_unanswered``); a request with the status ``not_reached`` (the decision merged the entity at an earlier candidate) is in neither list. ``unused``: the ids of the answers that the run did not ask (no effect; ``agent_unused``). ``watch``: ``answered`` or ``agent_unanswered`` for the watch request, None when the run asked no watch question (the watch gate, interpretation 16).
+    """
+    watch_request = next((r for r in report.judgement_requests if r.get("kind") == "watch"), None)
+    watch_status = None if watch_request is None else ("agent_unanswered" if watch_request.get("status") == "open" else "answered")
+    return {"answered": [str(r["request_id"]) for r in report.judgement_requests if r.get("status") in ("answered", "answered_by_entity_id")], "unanswered": list(report.unanswered), "unused": list(report.unused), "watch": watch_status}
+
+
+@dataclass(frozen=True)
+class _StoreInputs:
+    """The validated inputs of one run of `_run_store_transaction` (the dry run and the commit get the same inputs)."""
+
+    db_path: Path | str
+    kb_id: int
+    doc_id: str
+    claim_token: str
+    expected_content_hash: str
+    commit_ts: float
+    validated: ClientExtractionPayload
+    cleaned_summary: str
+    cleaned_detail: str
+    detail_html: str
+    clean_claims: list[str]
+    cleaned_model: str | None
+    rendition_bodies: dict[str, str]
+    renditions_stale: bool
+    claimed_by: str
+    oauth_client_id: str | None
+    client_name: str | None
+    references: es.EnvelopeReferences
+    settings: Any
+    embedder: PrecomputedEmbedder
+
+
+def _run_store_transaction(atomic_conn: _AtomicConnection, inputs: _StoreInputs, *, mode: Literal["simulate", "atomic"], vstore: Any) -> tuple[es.StorePlan, es.StoreReport]:
+    """The writes of one agent extraction in the open transaction of ``atomic_conn`` (``begin_atomic``). The dry run and the commit run this one function, thus the dry run asks the judgement requests at the same points and with the same code as the commit (owner decision `PO8`).
+
+    Mode ``simulate`` (dry run): `extraction_store.apply_extraction` stops after the watch step; the caller always rolls back the transaction (``rollback_atomic``). Mode ``atomic`` (commit): `extraction_store.apply_extraction` calls ``commit_atomic`` and then runs the hooks on a new connection.
+
+    The steps: the answers of the payload are checked against the issued request ids of the claim before the claim ends (`PO9` option C, 422 ``unknown_judgement_request``); the guarded ``documents`` UPDATE ends the claim (409 when the claim changed); the issued ids of the claim go in the same transaction; the renditions; the clean-up of the earlier run (`D22`); the worldview hint; the ``extractions`` row; the plan in the transaction with the cleaned summary as the context of the relation judgements (the summary that the API path stores); the envelope keys of ``meta``; the inbox row; the watch gate (`agent_watch_gate`); the store with the port `extraction_store.AgentJudgements`.
+    """
+    validated = inputs.validated
+    kb_id = int(inputs.kb_id)
+    doc_id = inputs.doc_id
+    commit_ts = inputs.commit_ts
+    answers, answer_errors = judgement_answers(validated.judgements, dbm.issued_client_judgement_requests(atomic_conn, doc_id, inputs.claim_token))
+    if answer_errors:
+        raise ClientExtractionError(422, answer_errors[0]["code"], answer_errors[0]["message"], errors=answer_errors)
+
+    # Re-check and transition document state atomically at transaction start to eliminate TOCTOU races.
+    cur = atomic_conn.execute(
+        "UPDATE documents SET extraction_status='extracted', detail=?, detail_format='adoc', detail_html=?, claim_token=NULL, lease_expires_at=NULL, claimed_by_client_id=NULL "
+        "WHERE id=? AND kb_id=? AND extraction_status='pending' AND claim_token=? AND content_hash=? AND lease_expires_at IS NOT NULL AND lease_expires_at > ?",
+        (inputs.cleaned_detail, inputs.detail_html, doc_id, kb_id, inputs.claim_token, inputs.expected_content_hash, commit_ts),
+    )
+    if cur.rowcount != 1:
+        atomic_conn.rollback_atomic()
+        _, race_err = _inspect_document_claim_error(atomic_conn, doc_id, kb_id=kb_id, claim_token=inputs.claim_token, expected_content_hash=inputs.expected_content_hash, require_claim_token=True, now=commit_ts)
+        raise race_err or ClientExtractionError(409, "claim_conflict", "Document claim state changed before commit.")
+    # The claim ends with the commit, thus its issued judgement request ids go in the same transaction.
+    dbm.delete_client_judgement_requests(atomic_conn, doc_id)
+    # The side effects of a new body, as `set_document_detail` of the API path makes them (`D23`).
+    dbm.mark_document_detail_changed(atomic_conn, doc_id, kb_id=kb_id)
+    # The body is the 대표 정리본 of the template standard (Section 5.1 rule 4); the other bodies are the requested renditions.
+    lineage = {"provider": "agent_client", "model": inputs.cleaned_model or ""}
+    renditions_store.record_primary(atomic_conn, doc_id, kb_id, lineage=lineage, now=commit_ts)
+    for template, body in inputs.rendition_bodies.items():
+        renditions_store.store_additional(atomic_conn, doc_id, kb_id, template=template, detail=body, lineage=lineage, now=commit_ts)
+    if inputs.renditions_stale:
+        for template in ADDITIONAL_RENDITION_TEMPLATES:
+            if template not in inputs.rendition_bodies:
+                renditions_store.delete_additional(atomic_conn, doc_id, kb_id, template)
+
+    # The clean-up of the earlier run (`D22`) keeps each stored entity that the payload names by reference: the dry run validated the payload against these entities, thus the commit plan must find them (`PP2` audit 1, B1).
+    references = inputs.references
+    referenced_ids = {*references.entity_ids.values(), *(ref for pair in references.relation_ids.values() for ref in pair if ref is not None)}
+    dbm.rollback_document_graph_contributions(atomic_conn, [doc_id], prune_orphans=True, kb_id=kb_id, keep_entity_ids=referenced_ids)
+    atomic_conn.execute("DELETE FROM extractions WHERE document_id=? AND kb_id=?", (doc_id, kb_id))
+    atomic_conn.execute("DELETE FROM proposals WHERE document_id=? AND kb_id=?", (doc_id, kb_id))
+
+    raw_response = {
+        "summary": inputs.cleaned_summary,
+        "key_claims": inputs.clean_claims,
+        "entities": [ee.model_dump() for ee in validated.entities],
+        "relations": [rr.model_dump() for rr in validated.relations],
+        "extraction_origin": "agent_client",
+        "client_id": inputs.claimed_by,
+        "oauth_client_id": inputs.oauth_client_id,
+        "client_name": inputs.client_name,
+        "model": inputs.cleaned_model,
+        "schema_version": validated.schema_version,
+        "prompt_version": PROMPT_VERSION,
+        "prompt_template": PRIMARY_RENDITION_TEMPLATE,
+        "template_version": rendition_template(PRIMARY_RENDITION_TEMPLATE).version,
+        "expected_content_hash": inputs.expected_content_hash,
+    }
+    if validated.worldview_hint is not None:
+        raw_response["worldview_hint"] = validated.worldview_hint
+    # The worldview hint is written before the plan, with the rule of the API path: the bridge validation of the plan reads the worldview of the stored document.
+    doc_ref = document_ref(atomic_conn, doc_id, kb_id=kb_id)
+    hint_write = es.worldview_hint_to_write(atomic_conn, validated, kb_id=kb_id, document=doc_ref)
+    if hint_write is not None:
+        dbm.set_document_worldview_hint(atomic_conn, doc_id, hint_write, kb_id=kb_id, commit=False)
+    dbm.log_extraction(atomic_conn, document_id=doc_id, provider="agent_client", model=inputs.cleaned_model or "", prompt_version=PROMPT_VERSION, raw_response=json.dumps(raw_response, ensure_ascii=False), kb_id=kb_id)
+    ext_row = atomic_conn.execute("SELECT id FROM extractions WHERE document_id=? AND kb_id=? ORDER BY id DESC LIMIT 1", (doc_id, kb_id)).fetchone()
+    ext_id = int(ext_row[0]) if ext_row is not None else None
+
+    # The one store function of both paths (EXTRACTION_PATH_PARITY_DESIGN.md Section 9.2). The plan is made again in the transaction, after the worldview hint and the clean-up of the earlier run.
+    plan = es.plan_extraction(atomic_conn, validated, kb_id=kb_id, worldview=worldview_mod.effective_worldview(atomic_conn, kb_id), document=doc_ref, references=references)
+    if plan.errors:
+        first_error = plan.errors[0]
+        raise ClientExtractionError(first_error.status_code, first_error.code, first_error.message, errors=[{"field": e.field or "entities", "code": e.code, "message": e.message} for e in plan.errors])
+    # The context of the relation judgements is the summary that the store keeps (`clean_plain_summary`), as on the API path (`PP3` map Section 7).
+    plan = replace(plan, summary=inputs.cleaned_summary)
+
+    # The envelope keys of the agent payload (`envelope.payload_format` in `ALLOWED_PATH_DIFFERENCES`).
+    envelope_meta: dict[str, Any] = {}
+    if inputs.rendition_bodies:
+        # The requests are done; a later re-extraction does not ask for them again.
+        envelope_meta[RENDITION_REQUESTS_META_KEY] = []
+    if inputs.renditions_stale:
+        envelope_meta["renditions_stale"] = False
+    if validated.focus and validated.focus.strip():
+        envelope_meta["focus"] = validated.focus.strip()
+    if validated.lang and validated.lang.strip():
+        envelope_meta["lang"] = validated.lang.strip()
+    if envelope_meta:
+        dbm.update_document_meta(atomic_conn, doc_id, envelope_meta, kb_id=kb_id)
+    inbox_row = atomic_conn.execute("SELECT id, source FROM raw_inbox WHERE document_id=? AND kb_id=? AND status='staged' ORDER BY id DESC LIMIT 1", (doc_id, kb_id)).fetchone()
+    atomic_conn.execute("UPDATE raw_inbox SET status='done' WHERE document_id=? AND kb_id=? AND status='staged'", (doc_id, kb_id))
+    partial_row = atomic_conn.execute("SELECT partial FROM documents WHERE id=? AND kb_id=?", (doc_id, kb_id)).fetchone()
+    classify_watch = agent_watch_gate(staged_inbox=inbox_row is not None, inbox_source=inbox_row["source"] if inbox_row is not None else None, partial=bool(partial_row is not None and partial_row[0]), renditions_stale=inputs.renditions_stale)
+
+    client_provenance = {
+        "extraction_origin": "agent_client",
+        "client_id": inputs.claimed_by,
+        "oauth_client_id": inputs.oauth_client_id,
+        "client_name": inputs.client_name,
+        "model": inputs.cleaned_model,
+        "schema_version": validated.schema_version,
+        "prompt_version": PROMPT_VERSION,
+        "prompt_template": PRIMARY_RENDITION_TEMPLATE,
+        "template_version": rendition_template(PRIMARY_RENDITION_TEMPLATE).version,
+        "expected_content_hash": inputs.expected_content_hash,
+        "committed_at": commit_ts,
+    }
+
+    def _finalize_provenance(store: es.StoreReport) -> tuple[dict[str, Any], tuple[str, ...]]:
+        """The provenance keys of the agent path with the use of the judgement answers (interpretation 14); the keys of the API path go (`D9`, `D18`)."""
+        return {"extraction_origin": "agent_client", "client_extraction": {**client_provenance, "judgements": judgement_summary(store)}}, es.API_PROVENANCE_META_KEYS
+
+    # `is_revision`: the document row exists before the commit (the stage made it), as in the dedup rule of the API path (`D8`). The `simulate` mode runs no hooks and has no hook database.
+    provenance = es.ExtractionProvenance(path="agent", extraction_id=ext_id, inbox_id=int(inbox_row["id"]) if inbox_row is not None else None, is_revision=True, graph_only=False, classify_watch=classify_watch, settings=inputs.settings, recorded_at=commit_ts, meta_finalizer=_finalize_provenance, cancel_check=None, on_progress=None, hook_db_path=Path(inputs.db_path) if mode == "atomic" else None)
+    report = es.apply_extraction(atomic_conn, plan, es.AgentJudgements(answers), provenance=provenance, commit_mode=mode, vstore=vstore, embedder=inputs.embedder)
+    return plan, report
+
+
+def _reference_not_used_warnings(plan: es.StorePlan, report: es.StoreReport) -> list[dict[str, str]]:
+    """The dry-run warning ``entity_reference_not_used`` for each entity with ``entity_id`` that the simulated resolution did not merge into the referenced entity (interpretation 15): Gate 1 or Gate 3 merged it into another entity, or the resolver made a new entity. The store writes what the resolver decided, as on the API path."""
+    out: list[dict[str, str]] = []
+    for entity, res in zip(plan.entities, report.resolution_results):
+        ref_id = entity.referenced_entity_id
+        if ref_id is None or res.entity.id == ref_id:
+            continue
+        item = f"entities[{entity.index}].entity_id"
+        if res.created:
+            what = "the resolver makes a new entity"
+        else:
+            what = f"the resolver merges the entity into {res.entity.name!r} ({res.entity.type}), another entity"
+        out.append({"field": item, "code": "entity_reference_not_used", "message": f"The commit does not merge {entity.name!r} into the referenced entity {ref_id!r}: {what}. The reference is a candidate of the resolver, not a forced merge."})
+    return out
+
+
+def _simulated_dry_run(inputs: _StoreInputs, *, validation_warnings: list[dict[str, str]], lease_expires_at: float | None, now: float | None) -> dict[str, Any]:
+    """The dry run after a validation with no errors (owner decision `PO8`): run the store of the commit (`_run_store_transaction`, mode ``simulate``) in a transaction that is always rolled back, then record the issued judgement request ids of the claim (`PO9` option C) on a new connection.
+
+    The result has ``judgement_requests`` (the requests that the run asked, `extraction_store.judgement_request_dicts`) and the warnings ``agent_unused`` (an answer of the payload that the run did not ask; it has no effect), ``judgement_ignored_by_entity_id`` (an answer ``same_entity: false`` to a request that the ``entity_id`` reference answers; it has no effect), and ``entity_reference_not_used``. An error of the store (for example a bridge target) gives a result with ``ok`` False and the error, as an error of the validation.
+    """
+    doc_id = inputs.doc_id
+    kb_id = int(inputs.kb_id)
+    atomic_conn = _open_atomic_conn(inputs.db_path)
+    try:
+        vstore = make_vector_store(atomic_conn, "brute", kb_id=kb_id)
+        atomic_conn.begin_atomic()
+        try:
+            plan, report = _run_store_transaction(atomic_conn, inputs, mode="simulate", vstore=vstore)
+        finally:
+            # The simulation keeps no write.
+            atomic_conn.rollback_atomic()
+    except (es.ExtractionStoreError, ClientExtractionError) as exc:
+        if isinstance(exc, ClientExtractionError) and (exc.status_code != 422 or not exc.errors):
+            raise
+        store_errors = exc.errors if isinstance(exc, ClientExtractionError) else [{"field": exc.field or "payload", "code": exc.code, "message": exc.message}]
+        fail_res: dict[str, Any] = {"ok": False, "error": "validation_failed", "dry_run": True, "committed": False, "document_id": doc_id, "kb_id": kb_id, "errors": store_errors}
+        if lease_expires_at is not None:
+            fail_res["lease_expires_at"] = lease_expires_at
+        return fail_res
+    except (ProviderKeyRejected, ProviderBudgetExceeded, ProviderNotAllowed, ProviderNotConfigured) as exc:
+        raise ClientExtractionError(403 if isinstance(exc, (ProviderKeyRejected, ProviderBudgetExceeded, ProviderNotAllowed)) else 503, getattr(exc, "code", "provider_policy"), str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise ClientExtractionError(500, "dry_run_failed", f"The simulation of the commit failed; nothing was written: {exc}") from exc
+    finally:
+        atomic_conn.close()
+
+    issued = [(str(request["request_id"]), str(request["kind"])) for request in report.judgement_requests]
+    if issued:
+        rw_conn = dbm.connect_existing(inputs.db_path)
+        try:
+            dbm.record_client_judgement_requests(rw_conn, doc_id, inputs.claim_token, issued, now=now)
+            rw_conn.commit()
+        finally:
+            rw_conn.close()
+
+    warnings: list[dict[str, str]] = list(validation_warnings)
+    if inputs.cleaned_model is None:
+        warnings.append({"field": "model", "code": "model_missing", "message": "model was omitted; set payload.model to the active processing LLM model name (for example 'gemini-3.8-flash' or 'claude-sonnet-4-6') when known. Without a model, the document shows the name of the agent client."})
+    warnings.extend(_reference_not_used_warnings(plan, report))
+    for request_id in report.unused:
+        warnings.append({"field": f"judgements.{request_id}", "code": "agent_unused", "message": f"The run with this payload does not ask the request {request_id!r}; its answer has no effect. An earlier answer can change the later requests."})
+    for request_id in report.ignored_by_entity_id:
+        warnings.append({"field": f"judgements.{request_id}", "code": "judgement_ignored_by_entity_id", "message": f"The request {request_id!r} is about the entity that the entity_id of the payload entity names; the reference is the SAME answer, thus the answer same_entity: false has no effect. Remove entity_id to keep the entities apart."})
+    validated = inputs.validated
+    dry_res: dict[str, Any] = {
+        "ok": True,
+        "dry_run": True,
+        "committed": False,
+        "document_id": doc_id,
+        "kb_id": kb_id,
+        "expected_content_hash": str(inputs.expected_content_hash),
+        "model": inputs.cleaned_model,
+        "summary": inputs.cleaned_summary,
+        "entities_count": len(validated.entities),
+        "relations_count": len(validated.relations),
+        "key_claims_count": len(inputs.clean_claims),
+        "detail_chars": len(inputs.cleaned_detail),
+        # The requests of the store run with the answers of this payload; an `open` request gets the safe default at the commit.
+        "judgement_requests": report.judgement_requests,
+        "warnings": warnings,
+        "errors": [],
+    }
+    if lease_expires_at is not None:
+        dry_res["lease_expires_at"] = lease_expires_at
+    return dry_res
 
 
 class PrecomputedEmbedder:

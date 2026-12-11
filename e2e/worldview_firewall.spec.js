@@ -22,7 +22,7 @@ async function openAndJoinKb(_request, ownerCookie, memberCookie, kbNum) {
 
 function buildValidPayload(title, bodyText, entities = [], relations = [], extra = {}) {
   return {
-    schema_version: 'agent-extract-v2',
+    schema_version: 'agent-extract-v3',
     summary: `${title} summary describing synthetic test subjects.`,
     detail: buildAdocDetail(title, bodyText),
     key_claims: [`${title} contains verifiable synthetic test claims.`],

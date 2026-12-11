@@ -200,7 +200,7 @@ def test_feature_routed_provider_decouples_extract_and_summarize_and_records_lin
     dbm.insert_document(conn, doc)
     report = IngestReport(document_id=doc.id, title=doc.title, source_type=doc.source_type)
 
-    ok, err = extract_resolve_store(conn, routed, vstore, doc, report, settings=settings, is_revision=False)
+    ok, err = extract_resolve_store(conn, routed, vstore, doc, report, settings=settings, is_revision=False, classify_watch=False)
     assert ok is True and err is None
     assert ("extract", "gemini-3.8-flash") in calls
     assert ("summarize_document", "gemini-4-hydrogen") in calls

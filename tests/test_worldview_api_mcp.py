@@ -774,7 +774,7 @@ def test_mcp_tools_worldview_metadata_spec_and_contribution_firewall(wv_world: _
     doc_id = staged["document_id"]
     claimed = _mcp(w.client, w.alice_oauth_write, "extract_claim", {"document_id": doc_id})
     payload = {
-        "schema_version": "agent-extract-v2",
+        "schema_version": "agent-extract-v3",
         "model": "gemini-3.8-flash",
         "summary": "Chronicle II depicts the fictional figure 갑 inspired by a historical archive.",
         "detail": "= Chronicle II\n\n== Overview\n\nChronicle II depicts the fictional figure 갑 inspired by a historical archive.",
@@ -942,7 +942,7 @@ def test_http_e2e_unverified_personal_doc_verify_as_real_and_contribute(wv_world
     doc_id = staged["document_id"]
     claimed = _mcp(w.client, w.alice_oauth_write, "extract_claim", {"document_id": doc_id})
     payload = {
-        "schema_version": "agent-extract-v2",
+        "schema_version": "agent-extract-v3",
         "model": "gemini-3.8-flash",
         "summary": "Benchmark report comparing consensus latency across three clusters.",
         "detail": "= Distributed Benchmark 2026\n\n== Results\n\nLatency stayed under 4ms.",

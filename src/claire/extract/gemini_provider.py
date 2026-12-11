@@ -40,6 +40,7 @@ from .prompts import (
     select_followups_prompt,
     summarize_document_prompt,
     summarize_search_prompt,
+    watch_prompt_body,
 )
 from .prompts import (
     doc_to_prompt as _doc_to_prompt,
@@ -773,8 +774,7 @@ class GeminiProvider:
         """[주기 재확인] 문서가 '주기적으로 내용이 바뀌는 콘텐츠'인지 판단(별도 경량 호출).
 
         리더보드/벤치마크 순위표/실시간 통계/가격/랭킹 = watch(주기 재크롤 가치). 뉴스/블로그/논문/일회성 설명 = 1회성. rate limit 등 실패는 위로 raise(호출측이 비필수로 조용히 무시 — watch 미판단으로 남고 적재는 정상)."""
-        body = _doc_to_prompt(doc)[:4000]
-        prompt = classify_watch_prompt(body)
+        prompt = classify_watch_prompt(watch_prompt_body(doc))
         response_format = {
             "type": "text",
             "mime_type": "application/json",

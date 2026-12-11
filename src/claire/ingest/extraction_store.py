@@ -3,11 +3,12 @@
 This module has the one store function of the two paths:
 
 - `plan_extraction` reads only the fields of `ExtractionContent` (interpretation 3) and the envelope references (interpretation 1), and makes no writes. It normalizes the entities (`D13`, `D14`, `D16`), finds the relation endpoints among the payload entities (`D15`), gives each relation a verdict (`D3`, `D4`, and the item checks of `D12`), and validates the bridge targets (`D26`).
-- `apply_extraction` makes the writes of the plan: the entities (also the merge into an entity that an envelope reference names), the observations, the relations, the symmetric edges, the contradiction tags, the proposals, the cross-link relations, the fixed set of `meta` keys (`D18`), the bridges, the post-commit hooks in one order (`D20`), and the document merge candidate check as the last step (`D8`). The commit mode `per_entity` is the mode of the API path; the commit mode `atomic` is the mode of the agent path (one transaction, `D21`).
-- The ports `JudgementSource` and `EntityEmbedder` (interpretation 9): the store function asks a port at the points where the resolver and the cross-link step ask. `NO_JUDGEMENTS` is the port of the agent path in `PP2`: it has no answers, thus `D5` to `D7` stay as today.
+- `apply_extraction` makes the writes of the plan: the entities (an entity that an envelope reference names goes through the resolver with the referenced entity as its first borderline candidate, `PP3`), the observations, the relations, the symmetric edges, the contradiction tags, the proposals, the cross-link relations, the watch fields (`D7`), the fixed set of `meta` keys (`D18`), the bridges, the post-commit hooks in one order (`D20`), and the document merge candidate check as the last step (`D8`). The commit mode `per_entity` is the mode of the API path; the commit mode `atomic` is the mode of the agent path (one transaction, `D21`); the commit mode `simulate` is the dry run of the agent path (owner decision `PO8`): the same writes up to the watch step in a transaction that the caller always rolls back.
+- The ports `JudgementSource` and `EntityEmbedder` (interpretation 9): the store function asks a port at the points where the resolver, the cross-link step, and the watch step ask. `AgentJudgements` is the port of the agent path (`PP3`): it answers from the `judgements` of the payload and records each request that it gets. `NO_JUDGEMENTS` has no answers.
+- The builders `build_merge_request`, `build_relation_request`, and `build_watch_request` make each judgement request with the exact server prompt (`PT3`). The request ids use stable keys (interpretation 13): the id of a request does not change when the run creates a new entity with a new random id.
 - `ALLOWED_PATH_DIFFERENCES` is the one list of the differences that the transport makes necessary. `PT2` (`tests/test_extraction_path_parity.py`) excludes only the `scope` selectors of these entries.
 
-The post-commit hooks (`start_contribution_revisions`, `match_document_theme`, `detect_alias_corrections_after_ingest`, `detect_bridge_suggestions_after_ingest`, `auto_contribute_document`, `run_document_merge_candidate_check`) and the merge into a referenced entity (`build_merged_referenced_entity`) are in this module; `pipeline.py` imports the hooks with their earlier names.
+The post-commit hooks (`start_contribution_revisions`, `match_document_theme`, `detect_alias_corrections_after_ingest`, `detect_bridge_suggestions_after_ingest`, `auto_contribute_document`, `run_document_merge_candidate_check`) are in this module; `pipeline.py` imports the hooks with their earlier names.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import hashlib
 import json
 import logging
 import sqlite3
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -25,22 +27,22 @@ from typing import Any, Literal, Protocol
 
 from ..collaboration import layer_lexicon
 from ..collaboration import worldview as worldview_mod
-from ..extract.decision import REFUSED_ALIASES_KEY, ResolutionDecision
+from ..collaboration.worldview import Worldview
 from ..extract.frame import format_entity_frame
+from ..extract.prompts import classify_watch_prompt, judge_relationship_prompt, judge_same_entity_prompt, watch_prompt_body
 from ..extract.provider import ExtractedEntity, ExtractedRelation, ExtractionContent, MergeCandidate, RelationCandidate, RelationJudgement, WatchClassification, emit_progress
-from ..extract.resolver import ResolutionResult, collision_other, resolve_or_create, sync_entity_space_embeddings
+from ..extract.resolver import MAX_JUDGE, ResolutionResult, resolve_or_create
 from ..ontology import tbox
-from ..ontology.base import Entity, Relation, normalize_name
+from ..ontology.base import Document, Entity, Relation, normalize_name
 from ..ontology.inference import TBoxCycleDetectedError, TBoxDomainViolationError, TBoxSelfLoopError
 from ..ontology.registry import classify_entity_type, classify_relation_type
-from ..store import alias_correction as alias_store
 from ..store import db as dbm
 from ..store import inference as tbox_inference
 from ..store import layer_bridges
 from ..store.graph import GraphStore
 from ..store.vectors import EmbedPin, VectorStore
 
-CommitMode = Literal["per_entity", "atomic"]
+CommitMode = Literal["per_entity", "atomic", "simulate"]
 PathName = Literal["api", "agent"]
 RelationVerdict = Literal["store", "store_provisional", "drop_endpoint", "drop_self_loop", "drop_domain_range", "drop_cycle"]
 
@@ -104,6 +106,8 @@ class PlannedEntity:
     """One entity of the content after the normalization of the store.
 
     ``name``, ``aliases``, and ``observations`` are stripped; empty values are removed and the lists keep the first of each value in the order of the content. ``etype`` and ``type_provisional`` come from ``classify_entity_type`` only (`D11`, `D14`). ``proposed_type`` is stripped and None when empty (`D16`). ``frame_text`` is the embedding frame of the normalized fields, the frame that ``sync_entity_space_embeddings`` also makes (`D13`).
+
+    ``stable_key`` is the key of the entity in the judgement request ids (interpretation 13, `entity_stable_key`): the hash of the frame text and the occurrence number among the entities of the content with the same frame text. It does not use the index, thus an edit that removes another item does not change it.
     """
 
     index: int
@@ -118,6 +122,7 @@ class PlannedEntity:
     observations: tuple[str, ...]
     observation_provisional: bool
     frame_text: str
+    stable_key: str
     referenced_entity_id: str | None
     bridge_targets: tuple[layer_lexicon.ValidatedBridgeTarget, ...]
 
@@ -146,32 +151,51 @@ class PlannedRelation:
 
 @dataclass(frozen=True)
 class MergeJudgementRequest:
-    """One same-entity question for a candidate in the borderline band of the resolver (`D5`). ``candidate`` is the exact input of ``judge_same_entity``."""
+    """One same-entity question for a candidate in the borderline band of the resolver (`D5`). ``candidate`` is the exact input of ``judge_same_entity``; ``prompt`` is the exact server prompt (``judge_same_entity_prompt`` with ``worldview``). Only `build_merge_request` makes it.
+
+    ``entity_key`` is the stable key of the payload entity; ``candidate_key`` is the key of the candidate (`entity_ref_key`): the stored id, or ``p:<stable key>`` when an earlier entity of the same run created the candidate. The request has no score: the judge call has no score input (`F5` of the `PP3` map); the score of the candidate is in the trace of the decision.
+    """
 
     request_id: str
     entity_index: int
+    entity_key: str
     candidate_entity_id: str
-    score: float
+    candidate_key: str
+    worldview: Worldview
     candidate: MergeCandidate
+    prompt: str
 
 
 @dataclass(frozen=True)
 class RelationJudgementRequest:
-    """One cross-link question for a pair of entities (`D6`). ``candidate`` is the exact input of ``judge_relationship``."""
+    """One cross-link question for a pair of entities (`D6`). ``candidate`` is the exact input of ``judge_relationship``; ``prompt`` is the exact server prompt (``judge_relationship_prompt`` with ``worldview``). Only `build_relation_request` makes it. ``entity_key`` and ``candidate_key`` are the keys of `entity_ref_key`."""
 
     request_id: str
     entity_id: str
     candidate_entity_id: str
+    entity_key: str
+    candidate_key: str
     score: float
+    worldview: Worldview
     candidate: RelationCandidate
+    prompt: str
 
 
 @dataclass(frozen=True)
 class WatchRequest:
-    """The watch question of the document (`D7`). The input of ``classify_watch`` is the stored document."""
+    """The watch question of the document (`D7`). ``prompt`` is the exact server prompt (``classify_watch_prompt`` of ``watch_prompt_body``) of the stored document. ``document`` is that stored document: a port that calls the provider gives it this document, thus both paths use one source. Only `build_watch_request` makes it."""
 
     request_id: str
     document_id: str
+    prompt: str
+    document: Document = field(compare=False, repr=False)
+
+
+JudgementRequest = MergeJudgementRequest | RelationJudgementRequest | WatchRequest
+# The answer of one request: a bool for a same-entity request, a `RelationJudgement` for a cross-link request, a `WatchClassification` for the watch request.
+JudgementAnswer = bool | RelationJudgement | WatchClassification
+# `open`: the port has no answer; `answered`: the port has an answer; `answered_by_entity_id`: the extraction names the candidate by `entity_id`, and the reference is the SAME answer (interpretation 15, option (i)); `not_reached`: a same-entity request with no answer that the decision did not use, because a SAME answer of an earlier candidate merged the entity (the resolver asks up to `MAX_JUDGE` candidates at the same time; the trace outcome of the candidate is `not_reached`; only `judgement_request_dicts` gives this status).
+RequestStatus = Literal["open", "answered", "answered_by_entity_id", "not_reached"]
 
 
 @dataclass(frozen=True)
@@ -180,11 +204,14 @@ class StorePlan:
 
     ``worldview_hint_write`` is the hint that the store writes into ``documents.worldview_hint`` (None when the rule of step 6 does not write). ``bridge_worldview_hint`` is the hint that the bridge validation got. ``errors`` holds the bridge target errors; the API path stops at the first one, the agent dry run gives each one.
 
-    ``merge_requests`` and ``relation_requests`` are empty in `PP2`: the candidates of entity N exist only after the store resolved entities 1 to N-1, and the relation candidates exist only after the resolution, thus the store asks the `JudgementSource` port during the writes (interpretation 9). `PP3` lists the requests that it can build before the writes.
+    ``worldview`` is the worldview of the knowledge base (the resolver worldview). ``judge_worldview`` is the worldview of the judgement prompts (`judge_prompt_worldview`); the caller writes the worldview hint before the plan, thus the plan reads the hint of this run.
+
+    The plan has no judgement requests: the candidates of entity N exist only after the store resolved entities 1 to N-1, and the relation candidates exist only after the resolution, thus the store asks the `JudgementSource` port during the writes (interpretation 9), and the agent dry run gets the requests from a rolled-back run of the store (commit mode `simulate`, owner decision `PO8`).
     """
 
     kb_id: int
     worldview: str
+    judge_worldview: Worldview
     document: DocumentRef
     summary: str
     worldview_hint_write: str | None
@@ -192,9 +219,6 @@ class StorePlan:
     entities: tuple[PlannedEntity, ...]
     relations: tuple[PlannedRelation, ...]
     errors: tuple[ExtractionStoreError, ...]
-    merge_requests: tuple[MergeJudgementRequest, ...]
-    relation_requests: tuple[RelationJudgementRequest, ...]
-    watch_request: WatchRequest
 
 
 @dataclass(frozen=True)
@@ -210,29 +234,58 @@ class ResolverShadows:
     worldview: Literal["real", "fictional"]
 
 
+@dataclass(frozen=True)
+class ReceivedRequest:
+    """One request that a recording port got, with its status. ``sequence`` is the order of arrival (the judge calls of one resolver decision can run on threads, thus the order of arrival is not stable; the report orders the requests by the plan)."""
+
+    request: JudgementRequest
+    status: RequestStatus
+    sequence: int
+
+
+@dataclass(frozen=True)
+class JudgementRecord:
+    """The record of a port that answers from given answers (`AgentJudgements`).
+
+    ``received`` holds each request that the port got (one entry for each request id). ``unanswered`` holds the ids of the received requests with the status ``open``. ``unused`` holds the ids of the given answers that the run did not ask (the answer has no effect; `PO9`: the caller records them as ``agent_unused``). ``ignored_by_entity_id`` holds the ids of the given DIFFERENT answers (``same_entity: false``) to a request that the ``entity_id`` reference of the entity answers: the reference is the SAME answer (interpretation 15), thus the given answer has no effect (the dry run warns ``judgement_ignored_by_entity_id``).
+    """
+
+    received: tuple[ReceivedRequest, ...]
+    unanswered: tuple[str, ...]
+    unused: tuple[str, ...]
+    ignored_by_entity_id: tuple[str, ...] = ()
+
+
 class JudgementSource(Protocol):
     """The port that answers the judgement questions of the store (interpretation 9).
 
-    ``same_entity_fn`` returns the ``judge_fn`` of the resolver (signature ``(name, etype, observations, candidate, aliases=None) -> bool``) for one entity, or None; with None the resolver records the trace ``no_judge`` and creates a new entity for a borderline candidate. ``relationship`` and ``watch`` return None when the source has no answer. ``calls_provider`` is True for a port that calls an LLM provider; the `atomic` commit mode refuses such a port (`AED4-rev`).
+    ``same_entity_fn`` returns the ``judge_fn`` of the resolver (signature ``(name, etype, observations, candidate, aliases=None) -> bool | None``) for one entity, or None; with None the resolver records the trace ``no_judge`` and creates a new entity for a borderline candidate. A ``judge_fn`` that returns None has no answer: the resolver does what it does with DIFFERENT and records the outcome ``agent_unanswered``. ``created_keys`` maps the id of each entity that this run created to its stable key (the store adds an entity after its resolution); the port gives it to `build_merge_request`.
+
+    ``relationship`` and ``watch`` return None when the source has no answer. ``no_answer_status`` is the status that ``meta.relation_log`` records for a relationship question with no answer: ``error`` for a port whose provider call failed, ``agent_unanswered`` for a port with no given answer. ``calls_provider`` is True for a port that calls an LLM provider; the `atomic` and `simulate` commit modes refuse such a port (`AED4-rev`).
 
     ``answers_relationships`` is False for a port that has no relationship judge: the store then does not run the cross-link step and writes no ``relation_log``. ``entity_judge_workers`` is the number of threads of the judge calls of one resolver decision. ``relation_judge_workers`` is the maximum number of threads of the relationship calls; the store reads it only when it has relationship questions.
+
+    ``judgement_record`` returns the record of the requests that the port got, or None for a port that keeps no record.
     """
 
     path: PathName
     calls_provider: bool
     answers_relationships: bool
     entity_judge_workers: int
+    no_answer_status: str
 
     @property
     def relation_judge_workers(self) -> int: ...
 
-    def same_entity_fn(self, plan: StorePlan, entity: PlannedEntity) -> Callable[..., bool] | None: ...
+    def same_entity_fn(self, plan: StorePlan, entity: PlannedEntity, created_keys: Mapping[str, str]) -> Callable[..., bool | None] | None: ...
 
     def relationship(self, request: RelationJudgementRequest) -> RelationJudgement | None: ...
 
     def watch(self, request: WatchRequest) -> WatchClassification | None: ...
 
     def resolver_shadows(self) -> ResolverShadows | None: ...
+
+    def judgement_record(self) -> JudgementRecord | None: ...
 
 
 class EntityEmbedder(Protocol):
@@ -248,18 +301,19 @@ class EntityEmbedder(Protocol):
 
 
 class _NoJudgements:
-    """The judgement port of the agent path in `PP2`: no answer to any question (`D5` to `D7` stay as today)."""
+    """A judgement port with no answer to any question and no record."""
 
     path: PathName = "agent"
     calls_provider: bool = False
     answers_relationships: bool = False
     entity_judge_workers: int = 1
+    no_answer_status: str = "agent_unanswered"
 
     @property
     def relation_judge_workers(self) -> int:
         return 1
 
-    def same_entity_fn(self, plan: StorePlan, entity: PlannedEntity) -> Callable[..., bool] | None:
+    def same_entity_fn(self, plan: StorePlan, entity: PlannedEntity, created_keys: Mapping[str, str]) -> Callable[..., bool | None] | None:
         return None
 
     def relationship(self, request: RelationJudgementRequest) -> RelationJudgement | None:
@@ -271,6 +325,9 @@ class _NoJudgements:
     def resolver_shadows(self) -> ResolverShadows | None:
         return None
 
+    def judgement_record(self) -> JudgementRecord | None:
+        return None
+
 
 NO_JUDGEMENTS: JudgementSource = _NoJudgements()
 
@@ -279,20 +336,162 @@ def _sha256_hex(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def merge_request_id(entity_index: int, frame_text: str, candidate_entity_id: str) -> str:
-    """The stable id of a same-entity question. The frame text is a part of the key: a change of the entity between the dry run and the commit gives a new id."""
-    return "m_" + _sha256_hex(f"{int(entity_index)}|{_sha256_hex(frame_text)}|{candidate_entity_id}")[:24]
+# The prefix of the key of an entity that the run created (`entity_ref_key`).
+CREATED_KEY_PREFIX = "p:"
 
 
-def relation_request_id(entity_id: str, candidate_entity_id: str) -> str:
-    """The stable id of a cross-link question. The order of the two entities does not change the id, as the pair key of the cross-link step."""
-    low, high = sorted((str(entity_id), str(candidate_entity_id)))
-    return "r_" + _sha256_hex(f"{low}|{high}")[:24]
+def entity_stable_key(frame_text: str, occurrence: int) -> str:
+    """The stable key of one entity of the content (interpretation 13): ``sha256(frame_text)#<occurrence>``, where ``occurrence`` counts the earlier entities of the content with the same frame text (0 for the first)."""
+    return f"{_sha256_hex(frame_text)}#{int(occurrence)}"
 
 
-def watch_request_id(document_id: str, content_hash: str) -> str:
-    """The stable id of the watch question of one content of a document."""
-    return "w_" + _sha256_hex(f"{document_id}|{content_hash}")[:24]
+def entity_ref_key(entity_id: str, created_keys: Mapping[str, str]) -> str:
+    """The key of a resolved entity in a request id: ``p:<stable key>`` when an entity of this run created it (``created_keys`` maps its id to the stable key of that entity), else the stored id. The id of a created entity is random, thus it is never a part of a request id (`F1` of the `PP3` map)."""
+    key = created_keys.get(entity_id)
+    return CREATED_KEY_PREFIX + key if key is not None else str(entity_id)
+
+
+def merge_request_id(entity_key: str, candidate_key: str, prompt: str) -> str:
+    """The stable id of a same-entity question: ``m_`` + 12 hex characters of the entity key + 12 hex characters of the candidate key + 8 hex characters of the exact prompt. The frame text is a part of the entity key: a change of the entity between the dry run and the commit gives a new id. The prompt hash gives a new id when the question changes for the same keys: a SAME answer to an earlier entity merges new names and observations into a stored candidate, thus a later question about that candidate has a new prompt, and an answer to the old prompt is not applied to the new question (it becomes ``agent_unused``)."""
+    return "m_" + _sha256_hex(entity_key)[:12] + _sha256_hex(candidate_key)[:12] + _sha256_hex(prompt)[:8]
+
+
+def relation_request_id(entity_key: str, candidate_key: str, prompt: str) -> str:
+    """The stable id of a cross-link question from the keys of `entity_ref_key` and the exact prompt: ``r_`` + 24 hex characters of the pair key + 8 hex characters of the prompt. The order of the two keys does not change the pair key, as the pair key of the cross-link step. The prompt hash gives a new id when the question changes for the same pair (a merge changed the content of one entity, or the order of the two entities in the prompt changed, which changes the meaning of ``direction``)."""
+    low, high = sorted((str(entity_key), str(candidate_key)))
+    return "r_" + _sha256_hex(f"{low}|{high}")[:24] + _sha256_hex(prompt)[:8]
+
+
+def watch_request_id(document_id: str, content_hash: str, prompt: str) -> str:
+    """The stable id of the watch question of one content of a document. The last 8 hex characters hash the exact prompt (as for ``m_`` and ``r_`` ids): a prompt that changes with the same ``content_hash`` gives a new id."""
+    return "w_" + _sha256_hex(f"{document_id}|{content_hash}")[:24] + _sha256_hex(prompt)[:8]
+
+
+# The source prefixes of an ingest that asks no watch question (the gate of the API path, `D7`, interpretation 16).
+WATCH_EXCLUDED_SOURCE_PREFIXES: tuple[str, ...] = ("expand:", "recover", "replay", "refresh", "research")
+
+
+def judge_prompt_worldview(conn: sqlite3.Connection, *, kb_id: int, document_id: str | None) -> Worldview:
+    """The worldview of the judgement prompts of one document, the same rule on both paths: ``fictional`` when the worldview of the document is ``fictional`` or ``mixed``, else ``real``. Without a stored document, the worldview of the knowledge base (``real`` when the knowledge base is not found)."""
+    try:
+        kb_wv: Worldview = worldview_mod.effective_worldview(conn, int(kb_id))
+    except KeyError:
+        kb_wv = "real"
+    if not document_id:
+        return kb_wv
+    try:
+        doc_wv = worldview_mod.document_worldview(conn, int(kb_id), document_id)
+    except KeyError:
+        return kb_wv
+    return "fictional" if doc_wv in ("fictional", "mixed") else "real"
+
+
+def build_merge_request(entity: PlannedEntity, candidate: Entity, *, name: str, etype: str, observations: Sequence[str], aliases: Sequence[str] | None, created_keys: Mapping[str, str], worldview: Worldview) -> MergeJudgementRequest:
+    """The same-entity question for one borderline candidate (`D5`). ``name``, ``etype``, ``observations``, and ``aliases`` are the arguments of the ``judge_fn`` call of the resolver. Each port builds each same-entity question with this function only (`PT3`)."""
+    merge_candidate = MergeCandidate(new_name=name, new_type=etype, new_aliases=list(aliases or []), new_observations=list(observations), cand_name=candidate.name, cand_type=candidate.type, cand_aliases=candidate.aliases, cand_observations=candidate.observations)
+    candidate_key = entity_ref_key(candidate.id, created_keys)
+    prompt = judge_same_entity_prompt(merge_candidate, worldview=worldview)
+    return MergeJudgementRequest(request_id=merge_request_id(entity.stable_key, candidate_key, prompt), entity_index=entity.index, entity_key=entity.stable_key, candidate_entity_id=candidate.id, candidate_key=candidate_key, worldview=worldview, candidate=merge_candidate, prompt=prompt)
+
+
+def build_watch_request(doc: Document) -> WatchRequest:
+    """The watch question of one stored document (`D7`), with the prompt of ``classify_watch_prompt``."""
+    prompt = classify_watch_prompt(watch_prompt_body(doc))
+    return WatchRequest(request_id=watch_request_id(doc.id, doc.content_hash, prompt), document_id=doc.id, prompt=prompt, document=doc)
+
+
+# The maximum length of the stored watch reason, and its prefix. The prefix is the same on both paths (interpretation 16).
+WATCH_REASON_MAX = 200
+WATCH_REASON_PREFIX = "llm: "
+
+
+def write_watch(conn: sqlite3.Connection, document_id: str, classification: WatchClassification, *, kb_id: int) -> None:
+    """The one writer of the watch fields of a document on both paths (`D7`): the interval in seconds (``interval_days`` * 86400, or no change when it is empty) and the reason with the prefix ``llm: ``. ``set_document_watch`` calls ``commit``; on a connection of the `atomic` or `simulate` mode that call has no effect until the end of the transaction."""
+    days = classification.interval_days
+    interval = float(days) * 86400 if days else None
+    reason = (WATCH_REASON_PREFIX + (classification.reason or ""))[:WATCH_REASON_MAX]
+    dbm.set_document_watch(conn, document_id, enabled=bool(classification.watch), interval=interval, reason=reason, kb_id=int(kb_id))
+
+
+class AgentJudgements:
+    """The judgement port of the agent path (EXTRACTION_PATH_PARITY_DESIGN.md Section 9.3, `J-A`, `PP3`). It calls no provider (`AED4-rev`).
+
+    ``answers`` maps a request id to its answer: a bool for an ``m_`` id (same entity), a `RelationJudgement` for an ``r_`` id, a `WatchClassification` for a ``w_`` id. The caller validates the answers of the payload first; the port refuses an answer of the wrong type with ``ValueError``.
+
+    The port records each request that it gets, with the status ``open`` (no answer: the safe default applies, Section 9.3 item 3), ``answered``, or ``answered_by_entity_id`` (the candidate is the stored entity that the extraction names by ``entity_id``: the reference is the SAME answer, interpretation 15 option (i); a given DIFFERENT answer to that request has no effect, and the record names it in ``ignored_by_entity_id``). The record is thread-safe: the resolver can call the judge on worker threads. ``entity_judge_workers`` is ``MAX_JUDGE``, thus the resolver asks the first ``MAX_JUDGE`` borderline candidates of each entity, as on the API path.
+    """
+
+    path: PathName = "agent"
+    calls_provider: bool = False
+    answers_relationships: bool = True
+    entity_judge_workers: int = MAX_JUDGE
+    no_answer_status: str = "agent_unanswered"
+
+    def __init__(self, answers: Mapping[str, JudgementAnswer]) -> None:
+        for request_id, answer in answers.items():
+            expected: type | tuple[type, ...]
+            if request_id.startswith("m_"):
+                expected = bool
+            elif request_id.startswith("r_"):
+                expected = RelationJudgement
+            elif request_id.startswith("w_"):
+                expected = WatchClassification
+            else:
+                raise ValueError(f"unknown judgement request id {request_id!r}")
+            if not isinstance(answer, expected):
+                raise ValueError(f"the answer of {request_id!r} has the type {type(answer).__name__}, not {getattr(expected, '__name__', expected)}")
+        self._answers: dict[str, JudgementAnswer] = dict(answers)
+        self._lock = threading.Lock()
+        self._received: dict[str, ReceivedRequest] = {}
+        self._ignored_by_entity_id: set[str] = set()
+
+    @property
+    def relation_judge_workers(self) -> int:
+        # The answers are in memory; one thread keeps the order of the record stable.
+        return 1
+
+    def _receive(self, request: JudgementRequest, status: RequestStatus) -> None:
+        with self._lock:
+            if request.request_id not in self._received:
+                self._received[request.request_id] = ReceivedRequest(request=request, status=status, sequence=len(self._received))
+
+    def same_entity_fn(self, plan: StorePlan, entity: PlannedEntity, created_keys: Mapping[str, str]) -> Callable[..., bool | None] | None:
+        def _judge(name: str, etype: str, observations: list[str], candidate: Entity, aliases: list[str] | None = None) -> bool | None:
+            request = build_merge_request(entity, candidate, name=name, etype=etype, observations=observations, aliases=aliases, created_keys=created_keys, worldview=plan.judge_worldview)
+            if entity.referenced_entity_id is not None and candidate.id == entity.referenced_entity_id:
+                self._receive(request, "answered_by_entity_id")
+                if self._answers.get(request.request_id) is False:
+                    with self._lock:
+                        self._ignored_by_entity_id.add(request.request_id)
+                return True
+            answer = self._answers.get(request.request_id)
+            if answer is None:
+                self._receive(request, "open")
+                return None
+            self._receive(request, "answered")
+            return bool(answer)
+
+        return _judge
+
+    def relationship(self, request: RelationJudgementRequest) -> RelationJudgement | None:
+        answer = self._answers.get(request.request_id)
+        self._receive(request, "open" if answer is None else "answered")
+        return answer if isinstance(answer, RelationJudgement) else None
+
+    def watch(self, request: WatchRequest) -> WatchClassification | None:
+        answer = self._answers.get(request.request_id)
+        self._receive(request, "open" if answer is None else "answered")
+        return answer if isinstance(answer, WatchClassification) else None
+
+    def resolver_shadows(self) -> ResolverShadows | None:
+        return None
+
+    def judgement_record(self) -> JudgementRecord:
+        with self._lock:
+            received = tuple(sorted(self._received.values(), key=lambda r: r.sequence))
+            ignored = tuple(sorted(self._ignored_by_entity_id))
+        asked = {r.request.request_id for r in received}
+        return JudgementRecord(received=received, unanswered=tuple(r.request.request_id for r in received if r.status == "open"), unused=tuple(sorted(set(self._answers) - asked)), ignored_by_entity_id=ignored)
 
 
 def _stripped_unique(values: Sequence[str]) -> tuple[str, ...]:
@@ -322,13 +521,15 @@ def worldview_hint_to_write(conn: sqlite3.Connection, content: ExtractionContent
     return hint
 
 
-def _plan_entity(conn: sqlite3.Connection, index: int, ee: ExtractedEntity, *, kb_id: int, document: DocumentRef, bridge_hint: str | None, references: EnvelopeReferences | None, errors: list[ExtractionStoreError]) -> PlannedEntity:
+def _plan_entity(conn: sqlite3.Connection, index: int, ee: ExtractedEntity, *, kb_id: int, document: DocumentRef, bridge_hint: str | None, references: EnvelopeReferences | None, errors: list[ExtractionStoreError], frame_counts: dict[str, int]) -> PlannedEntity:
     name = str(ee.name or "").strip()
     etype, type_provisional = classify_entity_type(ee.type)
     proposed_type = _stripped_or_none(ee.proposed_type)
     aliases = _stripped_unique(ee.aliases)
     observations = _stripped_unique(ee.observations)
     frame_text = format_entity_frame(Entity(id="plan", name=name, type=etype, aliases=list(aliases), observations=list(observations)))
+    occurrence = frame_counts.get(frame_text, 0)
+    frame_counts[frame_text] = occurrence + 1
     validated_targets: list[layer_lexicon.ValidatedBridgeTarget] = []
     # The API rule (`D26`): the bridge validation gets the type of the content; the store checks the class of the resolved type again after the resolution.
     for b_idx, bt in enumerate(ee.bridge_targets):
@@ -337,7 +538,7 @@ def _plan_entity(conn: sqlite3.Connection, index: int, ee: ExtractedEntity, *, k
         except layer_lexicon.BridgeTargetValidationError as exc:
             item = f"entities[{index}].bridge_targets[{b_idx}]"
             errors.append(ExtractionStoreError(exc.status_code, exc.code, f"{item}: {exc.message}", field=item))
-    return PlannedEntity(index=index, name=name, norm_name=normalize_name(name), raw_type=str(ee.type), etype=etype, type_provisional=type_provisional, type_abstract=bool(type_provisional and tbox.is_abstract_class(ee.type)), proposed_type=proposed_type, aliases=aliases, observations=observations, observation_provisional=bool(type_provisional or proposed_type is not None), frame_text=frame_text, referenced_entity_id=references.entity_ids.get(index) if references is not None else None, bridge_targets=tuple(validated_targets))
+    return PlannedEntity(index=index, name=name, norm_name=normalize_name(name), raw_type=str(ee.type), etype=etype, type_provisional=type_provisional, type_abstract=bool(type_provisional and tbox.is_abstract_class(ee.type)), proposed_type=proposed_type, aliases=aliases, observations=observations, observation_provisional=bool(type_provisional or proposed_type is not None), frame_text=frame_text, stable_key=entity_stable_key(frame_text, occurrence), referenced_entity_id=references.entity_ids.get(index) if references is not None else None, bridge_targets=tuple(validated_targets))
 
 
 @dataclass(frozen=True)
@@ -403,21 +604,22 @@ def _plan_relation(conn: sqlite3.Connection, index: int, er: ExtractedRelation, 
 
 
 def plan_extraction(conn: sqlite3.Connection, content: ExtractionContent, *, kb_id: int, worldview: str, document: DocumentRef, references: EnvelopeReferences | None = None) -> StorePlan:
-    """Make the store plan of one extraction. No writes: the function only reads the knowledge base (TBox cycle check, bridge subscriptions, referenced entities).
+    """Make the store plan of one extraction. No writes: the function only reads the knowledge base (TBox cycle check, bridge subscriptions, referenced entities, the worldview of the judgement prompts).
 
     It reads only the fields of `ExtractionContent` (interpretation 3); an envelope field comes in only through ``references``.
     """
     errors: list[ExtractionStoreError] = []
     hint_write = worldview_hint_to_write(conn, content, kb_id=kb_id, document=document)
     bridge_hint = document.meta_worldview_hint or hint_write
-    entities = tuple(_plan_entity(conn, idx, ee, kb_id=kb_id, document=document, bridge_hint=bridge_hint, references=references, errors=errors) for idx, ee in enumerate(content.entities))
+    frame_counts: dict[str, int] = {}
+    entities = tuple(_plan_entity(conn, idx, ee, kb_id=kb_id, document=document, bridge_hint=bridge_hint, references=references, errors=errors, frame_counts=frame_counts) for idx, ee in enumerate(content.entities))
     by_name: dict[str, list[PlannedEntity]] = {}
     for entity in entities:
         if entity.name:
             by_name.setdefault(entity.name, []).append(entity)
     accepted_edges: list[tuple[str, str, str]] = []
     relations = tuple(_plan_relation(conn, idx, er, kb_id=kb_id, by_name=by_name, references=references, accepted_edges=accepted_edges) for idx, er in enumerate(content.relations))
-    return StorePlan(kb_id=int(kb_id), worldview=str(worldview), document=document, summary=content.summary, worldview_hint_write=hint_write, bridge_worldview_hint=bridge_hint, entities=entities, relations=relations, errors=tuple(errors), merge_requests=(), relation_requests=(), watch_request=WatchRequest(request_id=watch_request_id(document.id, document.content_hash), document_id=document.id))
+    return StorePlan(kb_id=int(kb_id), worldview=str(worldview), judge_worldview=judge_prompt_worldview(conn, kb_id=int(kb_id), document_id=document.id), document=document, summary=content.summary, worldview_hint_write=hint_write, bridge_worldview_hint=bridge_hint, entities=entities, relations=relations, errors=tuple(errors))
 
 
 # The `meta` keys that only the provenance of one path writes. The finalizer of each path removes the keys of the other path (`D18`).
@@ -428,10 +630,13 @@ AGENT_PROVENANCE_META_KEYS: tuple[str, ...] = ("extraction_origin", "client_extr
 RELATION_LOG_REASON_MAX = 300
 
 
-def build_relation_request(entity: Entity, candidate: Entity, score: float, *, context: str) -> RelationJudgementRequest:
-    """The cross-link question for one pair of stored entities (`D6`). ``candidate`` of the result is the exact input of ``judge_relationship``. The store builds each relationship question with this function only (`PT3`)."""
+def build_relation_request(entity: Entity, candidate: Entity, score: float, *, context: str, created_keys: Mapping[str, str], worldview: Worldview) -> RelationJudgementRequest:
+    """The cross-link question for one pair of stored entities (`D6`). ``candidate`` of the result is the exact input of ``judge_relationship``. The store builds each relationship question with this function only (`PT3`). ``created_keys`` is the map of `entity_ref_key`."""
     relation_candidate = RelationCandidate(entity_a_name=entity.name, entity_a_type=entity.type, entity_a_observations=entity.observations[:5], entity_a_aliases=entity.aliases[:5], entity_b_name=candidate.name, entity_b_type=candidate.type, entity_b_observations=candidate.observations[:5], entity_b_aliases=candidate.aliases[:5], similarity_score=score, context=context)
-    return RelationJudgementRequest(request_id=relation_request_id(entity.id, candidate.id), entity_id=entity.id, candidate_entity_id=candidate.id, score=score, candidate=relation_candidate)
+    entity_key = entity_ref_key(entity.id, created_keys)
+    candidate_key = entity_ref_key(candidate.id, created_keys)
+    prompt = judge_relationship_prompt(relation_candidate, worldview=worldview)
+    return RelationJudgementRequest(request_id=relation_request_id(entity_key, candidate_key, prompt), entity_id=entity.id, candidate_entity_id=candidate.id, entity_key=entity_key, candidate_key=candidate_key, score=score, worldview=worldview, candidate=relation_candidate, prompt=prompt)
 
 
 @dataclass
@@ -440,7 +645,9 @@ class StoreReport:
 
     ``relations_rejected`` counts each relation that the store did not write; ``relations_dropped`` names each one as (relation index, code) with the codes of the dry run (``dangling_relation_endpoint``, ``relation_self_loop``, and the codes of ``TBoxValidationError``, `D17`). ``meta_set`` and ``meta_removed`` are the keys of ``documents.meta`` that the run wrote and removed; the caller copies them into its copy of the document. ``relation_judge_calls`` and ``relation_judge_ms`` are the number and the duration of the relationship questions, for the model lineage of the finalizer. ``cancelled`` is True when ``cancel_check`` stopped the run.
 
-    ``referenced_entity_ids`` are the stored entities that an envelope reference (``entity_id``) merged into; ``alias_hook_decisions`` are the records of the aliases that such a merge refused. They are not in ``meta.resolution_log`` (`D5`, until `PP3`); only the alias correction Detect after the commit reads them.
+    ``watch_classification`` is the answer of the watch step that the store wrote (None when the step did not run or had no answer); ``watch_ms`` is the duration of the watch question, for the model lineage of the finalizer.
+
+    ``judgement_requests``, ``unanswered``, ``unused``, and ``ignored_by_entity_id`` come from the record of the port (`JudgementSource.judgement_record`; empty for a port without a record). ``judgement_requests`` holds one dict for each request that the port got (shape: `judgement_request_dicts`), in the order of the plan; ``unanswered`` holds the ids of the requests with no answer (the safe default applied: no merge, no edge, no watch write); ``unused`` holds the ids of the given answers that the run did not ask; ``ignored_by_entity_id`` holds the ids of the given DIFFERENT answers that the ``entity_id`` reference overrides (`JudgementRecord`).
     """
 
     entities_created: int = 0
@@ -456,12 +663,16 @@ class StoreReport:
     decisions: list[Any] = field(default_factory=list)
     resolution_results: list[ResolutionResult] = field(default_factory=list)
     resolved_entity_ids: dict[int, str] = field(default_factory=dict)
-    referenced_entity_ids: list[str] = field(default_factory=list)
-    alias_hook_decisions: list[Any] = field(default_factory=list)
     heatmap_matrix: dict[str, Any] | None = None
     relation_log: list[dict[str, Any]] = field(default_factory=list)
     relation_judge_calls: int = 0
     relation_judge_ms: float = 0.0
+    watch_classification: WatchClassification | None = None
+    watch_ms: float = 0.0
+    judgement_requests: list[dict[str, Any]] = field(default_factory=list)
+    unanswered: list[str] = field(default_factory=list)
+    unused: list[str] = field(default_factory=list)
+    ignored_by_entity_id: list[str] = field(default_factory=list)
     meta_set: dict[str, Any] = field(default_factory=dict)
     meta_removed: set[str] = field(default_factory=set)
     notices: list[Any] | None = None
@@ -477,7 +688,9 @@ class ExtractionProvenance:
 
     ``meta_finalizer`` gets the report after the graph writes and returns the provenance keys of ``documents.meta`` to set and the keys to remove (`D9`, `D18`); the store writes them before the hooks, thus the automatic contribution copies them. ``cancel_check`` returns a value that is not None to stop the run (`per_entity` mode only; the `atomic` mode refuses it). ``on_progress`` gets the progress messages.
 
-    ``hook_db_path`` is the database file of the post-commit hooks in the `atomic` mode: the hooks, the notices, and the document merge candidate check run on a new connection to this file after the commit of the transaction. The `per_entity` mode runs them on ``conn`` and refuses a value.
+    ``hook_db_path`` is the database file of the post-commit hooks in the `atomic` mode: the hooks, the notices, and the document merge candidate check run on a new connection to this file after the commit of the transaction. The `per_entity` mode runs them on ``conn`` and refuses a value. The `simulate` mode runs no hooks and ignores it.
+
+    ``classify_watch`` is True when the run asks the watch question (`D7`). The caller sets it with the gate of the API path: a run of a new ingest (not a refresh of an existing document with new content), not a partial document, and a source that does not start with a prefix of `WATCH_EXCLUDED_SOURCE_PREFIXES`.
     """
 
     path: PathName
@@ -485,6 +698,7 @@ class ExtractionProvenance:
     inbox_id: int | None
     is_revision: bool
     graph_only: bool
+    classify_watch: bool
     settings: Any
     recorded_at: float
     meta_finalizer: Callable[[StoreReport], tuple[Mapping[str, Any], tuple[str, ...]]]
@@ -520,6 +734,47 @@ def _relation_side(ent: Entity) -> dict[str, Any]:
     return {"name": ent.name, "type": ent.type, "aliases": list(ent.aliases), "observations": list(ent.observations)}
 
 
+def judgement_request_dicts(record: JudgementRecord, *, plan: StorePlan, results_by_index: Mapping[int, ResolutionResult], created_index: Mapping[str, int]) -> list[dict[str, Any]]:
+    """The requests of a port record as dicts (the `judgement_requests` of the agent dry run, `PP3` map Section 1.2).
+
+    Each dict has ``request_id``, ``kind`` (``same_entity``, ``relationship``, or ``watch``), ``status`` (`RequestStatus`; an open same-entity request whose trace outcome is ``not_reached`` gets ``not_reached``), ``worldview`` (the worldview of the prompt; None for the watch request), and ``prompt`` (the exact server prompt). A ``same_entity`` dict also has ``entity_index``, ``entity_name``, ``candidate_entity_id`` (the stored id, or None when an earlier entity of the same payload created the candidate), ``candidate_entity_index`` (the index of that earlier entity, else None), ``score`` (the score of the candidate in the trace of the decision; None for a candidate without a vector score), and ``candidate`` (the `MergeCandidate` as a dict). A ``relationship`` dict also has ``entity_key``, ``candidate_key`` (`entity_ref_key`), ``entity_name``, ``candidate_name``, ``score``, and ``candidate`` (the `RelationCandidate` as a dict). A ``watch`` dict also has ``document_id``.
+
+    Order: the same-entity requests by entity index and by the order of the candidates in the trace of the decision, then the relationship requests in the order of the cross-link step, then the watch request. The judge calls of one decision can run on threads, thus the order of arrival is not used for them.
+    """
+
+    def _trace(entity_index: int) -> list[dict[str, Any]]:
+        res = results_by_index.get(entity_index)
+        decision = res.decision if res is not None else None
+        return list(getattr(decision, "candidates", None) or [])
+
+    def _order(received: ReceivedRequest) -> tuple[int, int, int]:
+        request = received.request
+        if isinstance(request, MergeJudgementRequest):
+            ids = [entry.get("id") for entry in _trace(request.entity_index)]
+            position = ids.index(request.candidate_entity_id) if request.candidate_entity_id in ids else len(ids) + received.sequence
+            return (0, request.entity_index, position)
+        if isinstance(request, RelationJudgementRequest):
+            return (1, 0, received.sequence)
+        return (2, 0, received.sequence)
+
+    names = {entity.index: entity.name for entity in plan.entities}
+    out: list[dict[str, Any]] = []
+    for received in sorted(record.received, key=_order):
+        request = received.request
+        if isinstance(request, MergeJudgementRequest):
+            trace_entry = next((entry for entry in _trace(request.entity_index) if entry.get("id") == request.candidate_entity_id), None)
+            created_by = created_index.get(request.candidate_entity_id)
+            # An open request whose candidate the decision did not reach changes nothing: it is not an unanswered question.
+            status = "not_reached" if received.status == "open" and trace_entry is not None and trace_entry.get("outcome") == "not_reached" else received.status
+            out.append({"request_id": request.request_id, "kind": "same_entity", "status": status, "worldview": request.worldview, "prompt": request.prompt, "entity_index": request.entity_index, "entity_name": names.get(request.entity_index), "candidate_entity_id": None if created_by is not None else request.candidate_entity_id, "candidate_entity_index": created_by, "score": trace_entry.get("score") if trace_entry is not None else None, "candidate": request.candidate.model_dump()})
+        elif isinstance(request, RelationJudgementRequest):
+            out.append({"request_id": request.request_id, "kind": "relationship", "status": received.status, "worldview": request.worldview, "prompt": request.prompt, "entity_key": request.entity_key, "candidate_key": request.candidate_key, "entity_name": request.candidate.entity_a_name, "candidate_name": request.candidate.entity_b_name, "score": request.score, "candidate": request.candidate.model_dump()})
+        else:
+            # The watch prompt has no worldview.
+            out.append({"request_id": request.request_id, "kind": "watch", "status": received.status, "worldview": None, "prompt": request.prompt, "document_id": request.document_id})
+    return out
+
+
 def apply_extraction(conn: sqlite3.Connection, plan: StorePlan, judgements: JudgementSource, *, provenance: ExtractionProvenance, commit_mode: CommitMode, vstore: VectorStore, embedder: EntityEmbedder) -> StoreReport:
     """Write the store plan of one extraction (EXTRACTION_PATH_PARITY_DESIGN.md Section 9.2).
 
@@ -527,19 +782,25 @@ def apply_extraction(conn: sqlite3.Connection, plan: StorePlan, judgements: Judg
 
     Mode ``atomic`` (agent path): ``conn`` is a connection with ``commit_atomic`` (``client_extraction._AtomicConnection``) and an open transaction that the caller started. All writes of the graph and of ``meta`` are in that transaction; the function calls ``commit_atomic`` after the last write. The post-commit hooks, the notices, and the document merge candidate check then run on a new connection to ``provenance.hook_db_path``; a failure there writes a warning and never changes the committed writes. The mode refuses a port that calls a provider (`AED4-rev`), a ``cancel_check``, and a provenance without ``hook_db_path`` (``ValueError``). The function never calls ``rollback`` in this mode: it raises the error, and the caller rolls back the transaction.
 
-    An entity with an envelope reference (``referenced_entity_id``) merges into the stored entity (`build_merged_referenced_entity`, `D5` until `PP3`): the resolver does not run for it, and the merge is not in ``meta.resolution_log``.
+    Mode ``simulate`` (agent dry run, owner decision `PO8`): the checks of the ``atomic`` mode, except ``hook_db_path``. The function does the writes of the ``atomic`` mode in the open transaction of the caller up to and with the cross-link step, the class check of the bridge targets, and the watch step, with the same decision points, and then returns the report. It does not compute the heatmap (it changes no request), and it does not call the finalizer, the bridges, ``commit_atomic``, the hooks, the notices, or the document merge candidate check. The caller always rolls back the transaction (``rollback_atomic``).
 
-    ``ExtractionStoreError``: 422 ``bridge_homonym_disjoint_blocked`` when a resolved entity has a type that the class check of a bridge target refuses (`D26`); 422 ``unknown_entity_reference`` when a referenced entity is not in the knowledge base. In mode ``per_entity`` the function rolls back the writes that it did not commit.
+    An entity with an envelope reference (``referenced_entity_id``) goes through the resolver with the referenced entity as its first borderline candidate (``resolve_or_create(reference_entity_id=...)``, interpretation 15); the port answers its request, and the merge or the creation is in ``meta.resolution_log``.
+
+    The watch step (`D7`) runs when ``provenance.classify_watch`` is True: the store reads the stored document, makes the request with `build_watch_request`, asks the port, and writes an answer with `write_watch`. With no answer the watch fields do not change.
+
+    The report gets the record of the port (``judgement_requests``, ``unanswered``, ``unused``) after the watch step, before the finalizer, thus the finalizer can record it.
+
+    ``ExtractionStoreError``: 422 ``bridge_homonym_disjoint_blocked`` when a resolved entity has a type that the class check of a bridge target refuses (`D26`; the check runs after the cross-link step and before the watch step, in each mode, thus a refused run writes no watch fields and the dry run gives the error of the commit); 422 ``unknown_entity_reference`` when a referenced entity is not in the knowledge base. In mode ``per_entity`` the function rolls back the writes that it did not commit.
     """
-    if commit_mode == "atomic":
+    if commit_mode in ("atomic", "simulate"):
         if judgements.calls_provider:
-            raise ValueError("The commit mode 'atomic' refuses a judgement port that calls an LLM provider (AED4-rev).")
+            raise ValueError(f"The commit mode {commit_mode!r} refuses a judgement port that calls an LLM provider (AED4-rev).")
         if provenance.cancel_check is not None:
-            raise ValueError("The commit mode 'atomic' refuses a cancel_check: the transaction has no partial result.")
-        if provenance.hook_db_path is None:
+            raise ValueError(f"The commit mode {commit_mode!r} refuses a cancel_check: the transaction has no partial result.")
+        if commit_mode == "atomic" and provenance.hook_db_path is None:
             raise ValueError("The commit mode 'atomic' needs hook_db_path: the hooks run on a new connection after the commit.")
         if not callable(getattr(conn, "commit_atomic", None)) or not conn.in_transaction:
-            raise ValueError("The commit mode 'atomic' needs a connection with commit_atomic and an open transaction.")
+            raise ValueError(f"The commit mode {commit_mode!r} needs a connection with commit_atomic and an open transaction.")
     elif commit_mode == "per_entity":
         if provenance.hook_db_path is not None:
             raise ValueError("The commit mode 'per_entity' runs the hooks on the same connection and refuses hook_db_path.")
@@ -572,9 +833,16 @@ def apply_extraction(conn: sqlite3.Connection, plan: StorePlan, judgements: Judg
         return _stop()
 
     resolved: dict[int, Entity] = {}
+    # The stable keys of the entities that this run created (`entity_ref_key`), and the payload index of each one.
+    created_keys: dict[str, str] = {}
+    created_index: dict[str, int] = {}
+    results_by_index: dict[int, ResolutionResult] = {}
     for entity in plan.entities:
         if _cancelled():
             return _stop()
+        if entity.referenced_entity_id is not None and dbm.get_entity(conn, entity.referenced_entity_id, kb_id=kb_id) is None:
+            item = f"entities[{entity.index}].entity_id"
+            raise ExtractionStoreError(422, "unknown_entity_reference", f"{item}: the entity {entity.referenced_entity_id!r} is not an entity of the knowledge base.", field=item)
         if entity.proposed_type is not None:
             dbm.log_proposal(conn, "entity_type", entity.proposed_type, context=entity.name, document_id=doc_id, kb_id=kb_id)
             report.proposals += 1
@@ -584,13 +852,13 @@ def apply_extraction(conn: sqlite3.Connection, plan: StorePlan, judgements: Judg
                 on_progress("엔티티 LLM 동일체 판정", f"[{_position}/{total_entities}] '{name1}' ↔ '{name2}'")
 
         target_vec = embedder.target_vec(entity)
-        res: ResolutionResult | None = None
-        if entity.referenced_entity_id is not None:
-            ent, created = _merge_referenced_entity(conn, vstore, plan, entity, embedder=embedder, report=report), False
-        else:
-            res = resolve_or_create(conn, vstore, name=entity.name, etype=entity.etype, aliases=list(entity.aliases), observations=list(entity.observations), document_id=doc_id, embed_fn=embedder.embed_fn(entity), judge_fn=judgements.same_entity_fn(plan, entity), provisional=entity.type_provisional, on_judge=_on_judge_candidate, shadow=shadows.jev if shadows is not None else None, decisions_shadow=shadows.decisions if shadows is not None else None, context_fn=shadows.context_fn if shadows is not None else None, judge_workers=judgements.entity_judge_workers, kb_id=kb_id, embed_model=embedder.pin.model, embed_provider=embedder.pin.provider, provider=embedder.provider, target_vec=list(target_vec) if target_vec is not None else None, fail_on_target_error=embedder.fail_on_target_error, worldview=_resolver_worldview(plan))
-            ent, created = res.entity, res.created
-            report.resolution_results.append(res)
+        res = resolve_or_create(conn, vstore, name=entity.name, etype=entity.etype, aliases=list(entity.aliases), observations=list(entity.observations), document_id=doc_id, embed_fn=embedder.embed_fn(entity), judge_fn=judgements.same_entity_fn(plan, entity, created_keys), provisional=entity.type_provisional, on_judge=_on_judge_candidate, shadow=shadows.jev if shadows is not None else None, decisions_shadow=shadows.decisions if shadows is not None else None, context_fn=shadows.context_fn if shadows is not None else None, judge_workers=judgements.entity_judge_workers, kb_id=kb_id, embed_model=embedder.pin.model, embed_provider=embedder.pin.provider, provider=embedder.provider, target_vec=list(target_vec) if target_vec is not None else None, fail_on_target_error=embedder.fail_on_target_error, worldview=_resolver_worldview(plan), reference_entity_id=entity.referenced_entity_id)
+        ent, created = res.entity, res.created
+        report.resolution_results.append(res)
+        results_by_index[entity.index] = res
+        if created:
+            created_keys[ent.id] = entity.stable_key
+            created_index[ent.id] = entity.index
         resolved[entity.index] = ent
         report.resolved_entity_ids[entity.index] = ent.id
         for obs_text in entity.observations:
@@ -604,7 +872,7 @@ def apply_extraction(conn: sqlite3.Connection, plan: StorePlan, judgements: Judg
         else:
             report.entities_linked += 1
             report.linked_entity_names.append(ent.name)
-        if res is not None and res.decision is not None:
+        if res.decision is not None:
             dec = res.decision
             # The progress callback also takes a dict event (the decision stream of the job view).
             decision_event: Any = {"stage": "decision", "entity": dec.entity, "decision": dec.decision, "candidate": dec.candidate, "score": dec.score, "reason": dec.reason}
@@ -619,7 +887,10 @@ def apply_extraction(conn: sqlite3.Connection, plan: StorePlan, judgements: Judg
         pair_review.enqueue_results(conn, kb_id=kb_id, document_id=doc_id, results=report.resolution_results)
     decision_keys: dict[str, Any] = {"resolution_log": [d.to_dict() for d in decisions], "has_decision_stream": bool(decisions)}
     decision_removed: list[str] = []
-    if plan.entities:
+    if commit_mode == "simulate":
+        # The heatmap changes no judgement request; the simulation does not compute it (it reads all entities of the knowledge base).
+        pass
+    elif plan.entities:
         from ..extract.decision import evaluate_decision_matrix
 
         extracted_names = list(dict.fromkeys(entity.name for entity in plan.entities))
@@ -738,7 +1009,7 @@ def apply_extraction(conn: sqlite3.Connection, plan: StorePlan, judgements: Judg
             for e_node, cand_id, score in eval_candidates:
                 cand = dbm.get_entity(conn, cand_id, kb_id=kb_id)
                 if cand is not None:
-                    eval_items.append((e_node, cand, score, build_relation_request(e_node, cand, score, context=relation_context)))
+                    eval_items.append((e_node, cand, score, build_relation_request(e_node, cand, score, context=relation_context, created_keys=created_keys, worldview=plan.judge_worldview)))
 
             def _evaluate_candidate(item: tuple[Entity, Entity, float, RelationJudgementRequest]) -> tuple[Entity, Entity, RelationJudgement | None, float]:
                 e_node, cand, score, request = item
@@ -769,7 +1040,7 @@ def apply_extraction(conn: sqlite3.Connection, plan: StorePlan, judgements: Judg
                 relation_shadow_record, relation_shadow_answers = decisions_shadow.collect_relations(relation_shadow_call)
 
             for pair_idx, (e_node, cand, judgement, judge_ms) in enumerate(judged_results):
-                log_entry: dict[str, Any] = {"a_id": e_node.id, "a_name": e_node.name, "a_type": e_node.type, "b_id": cand.id, "b_name": cand.name, "b_type": cand.type, "score": eval_items[pair_idx][2], "timestamp": time.time(), "judge": {"status": "error", "judge_ms": judge_ms}, "edge_added": False}
+                log_entry: dict[str, Any] = {"a_id": e_node.id, "a_name": e_node.name, "a_type": e_node.type, "b_id": cand.id, "b_name": cand.name, "b_type": cand.type, "score": eval_items[pair_idx][2], "timestamp": time.time(), "judge": {"status": judgements.no_answer_status, "judge_ms": judge_ms}, "edge_added": False}
                 if pair_idx < len(relation_shadow_answers) and relation_shadow_answers[pair_idx] is not None:
                     log_entry["shadow"] = relation_shadow_answers[pair_idx]
                 report.relation_log.append(log_entry)
@@ -815,10 +1086,7 @@ def apply_extraction(conn: sqlite3.Connection, plan: StorePlan, judgements: Judg
         relation_removed.append("relation_shadow")
     _write_meta(conn, plan, report, set_keys=relation_keys, remove_keys=relation_removed, commit=True)
 
-    # The provenance keys (`D9`) are written before the hooks: the automatic contribution copies `meta`.
-    provenance_keys, provenance_removed = provenance.meta_finalizer(report)
-    if _cancelled():
-        return _stop()
+    # The class check of the bridge targets against the resolved types (`D26`). It makes no write. It runs before the watch step, thus a refused run writes no watch fields, and before the return of the `simulate` mode, thus the dry run gives the error of the commit.
     for entity in plan.entities:
         resolved_ent = resolved.get(entity.index)
         if resolved_ent is None:
@@ -828,6 +1096,42 @@ def apply_extraction(conn: sqlite3.Connection, plan: StorePlan, judgements: Judg
                 if commit_mode == "per_entity":
                     conn.rollback()
                 raise ExtractionStoreError(422, "bridge_homonym_disjoint_blocked", f"resolved entity {resolved_ent.name!r} ({resolved_ent.type}) is incompatible with target type {vbt.target_entity_type!r}", field=f"entities[{entity.index}].bridge_targets")
+
+    # The watch step (`D7`, interpretation 16): one step and one writer on both paths. The relation step committed its writes, thus no write transaction stays open across the call of the port in the `per_entity` mode.
+    if provenance.classify_watch:
+        if _cancelled():
+            return _stop()
+        stored_doc = dbm.get_document(conn, doc_id, kb_id=kb_id)
+        if stored_doc is not None:
+            emit_progress("주기 갱신 콘텐츠 여부 판단 중…")
+            watch_request = build_watch_request(stored_doc)
+            watch_started = time.perf_counter()
+            classification = judgements.watch(watch_request)
+            report.watch_ms = (time.perf_counter() - watch_started) * 1000.0
+            if classification is not None:
+                write_watch(conn, doc_id, classification, kb_id=kb_id)
+                report.watch_classification = classification
+
+    record = judgements.judgement_record()
+    if record is not None:
+        report.judgement_requests = judgement_request_dicts(record, plan=plan, results_by_index=results_by_index, created_index=created_index)
+        # The open requests of the plan order; a request with the status `not_reached` had no part in a decision.
+        report.unanswered = [str(item["request_id"]) for item in report.judgement_requests if item["status"] == "open"]
+        report.unused = list(record.unused)
+        report.ignored_by_entity_id = list(record.ignored_by_entity_id)
+    if commit_mode == "simulate":
+        return report
+
+    # The provenance keys (`D9`) are written before the hooks: the automatic contribution copies `meta`.
+    provenance_keys, provenance_removed = provenance.meta_finalizer(report)
+    if _cancelled():
+        return _stop()
+    # The class check above passed for each bridge target.
+    for entity in plan.entities:
+        resolved_ent = resolved.get(entity.index)
+        if resolved_ent is None:
+            continue
+        for vbt in entity.bridge_targets:
             layer_bridges.upsert_bridge(conn, source_kb_id=int(kb_id), source_entity_id=resolved_ent.id, source_document_id=doc_id, target_theme_id=vbt.target_theme_id, target_kb_id=vbt.target_kb_id, resolved_target_kb_id=vbt.resolved_target_kb_id, resolved_target_entity_id=vbt.resolved_target_entity_id, target_norm_name=vbt.target_norm_name, target_entity_type=vbt.target_entity_type, bridge_kind=vbt.bridge_kind, origin="ingest_grounded", status="active", confidence=1.0, now=provenance.recorded_at)
     _write_meta(conn, plan, report, set_keys=dict(provenance_keys), remove_keys=provenance_removed, commit=True)
 
@@ -872,59 +1176,14 @@ def _run_post_commit_hooks(conn: sqlite3.Connection, plan: StorePlan, report: St
 
     report.notices = notices_for_ingest(conn, kb_id=kb_id, document_id=doc_id)
     conn.commit()
-    # The refused aliases of a merge into a referenced entity are not decisions of the resolver; only Detect reads them (ALIAS_CORRECTION_DESIGN.md Section 7).
-    detect_alias_corrections_after_ingest(conn, kb_id=kb_id, document_id=doc_id, decisions=[*report.decisions, *report.alias_hook_decisions], extra_entity_ids=list(report.referenced_entity_ids))
+    # A merge into a referenced entity is a decision of the resolver (`PP3`); its refused aliases are in its rollback payload (ALIAS_CORRECTION_DESIGN.md Section 7).
+    detect_alias_corrections_after_ingest(conn, kb_id=kb_id, document_id=doc_id, decisions=list(report.decisions))
     detect_bridge_suggestions_after_ingest(conn, kb_id=int(kb_id), document_id=doc_id)
     if not provenance.graph_only and settings is not None:
         auto_contribute_document(conn, settings, kb_id=kb_id, document_id=doc_id)
     # The document merge candidate check does not run while a transaction is open (`D8`).
     conn.commit()
     report.document_merge = run_document_merge_candidate_check(conn, kb_id=kb_id, document_id=doc_id, inbox_id=provenance.inbox_id, is_revision=provenance.is_revision)
-
-
-def build_merged_referenced_entity(conn: sqlite3.Connection, existing_ent: Entity, *, kb_id: int, clean_name: str, clean_aliases: list[str], clean_obs: list[str], doc_id: str, provisional: bool, worldview: Literal["real", "fictional"]) -> tuple[Entity, list[dict[str, str]]]:
-    """Merge the extraction into an entity that the agent named by ID. The alias rules are the rules of the resolver merge (ALIAS_CORRECTION_DESIGN.md Sections 9.3 and 15): an excluded alias is not added, and an alias that is the name of another entity of the knowledge base is refused. A worldview that is not ``real`` removes ``same_as``. Return the entity and the refused aliases (``{"alias", "other_id"}``). No writes."""
-    excluded = alias_store.excluded_norms(conn, kb_id, existing_ent.id)
-    merged_aliases = list(dict.fromkeys(existing_ent.aliases))
-    refused: list[dict[str, str]] = []
-    for a in dict.fromkeys([clean_name, *clean_aliases]):
-        if not a or a == existing_ent.name or a in merged_aliases:
-            continue
-        a_norm = normalize_name(a)
-        if a_norm in excluded:
-            continue
-        other = collision_other(conn, kb_id, a_norm, existing_ent.id)
-        if other is not None:
-            refused.append({"alias": a, "other_id": other})
-            continue
-        merged_aliases.append(a)
-    if existing_ent.name in merged_aliases:
-        merged_aliases.remove(existing_ent.name)
-    merged_obs = list(dict.fromkeys([*existing_ent.observations, *clean_obs]))
-    merged_sources = list(dict.fromkeys([*existing_ent.sources, doc_id]))
-    merged_props = dict(existing_ent.props or {})
-    if worldview != "real":
-        merged_props.pop("same_as", None)
-    return Entity(id=existing_ent.id, type=existing_ent.type, name=existing_ent.name, aliases=merged_aliases, props=merged_props, observations=merged_obs, sources=merged_sources, provisional=existing_ent.provisional or provisional, created_at=existing_ent.created_at), refused
-
-
-def _merge_referenced_entity(conn: sqlite3.Connection, vstore: VectorStore, plan: StorePlan, entity: PlannedEntity, *, embedder: EntityEmbedder, report: StoreReport) -> Entity:
-    """Write the merge of one entity into the stored entity of its envelope reference, with its embeddings in the active and the target space. The refused aliases go to the alias correction Detect after the commit (`StoreReport.alias_hook_decisions`)."""
-    ref_id = entity.referenced_entity_id
-    assert ref_id is not None
-    item = f"entities[{entity.index}].entity_id"
-    existing = dbm.get_entity(conn, ref_id, kb_id=plan.kb_id)
-    if existing is None:
-        raise ExtractionStoreError(422, "unknown_entity_reference", f"{item}: the entity {ref_id!r} is not an entity of the knowledge base.", field=item)
-    updated, refused = build_merged_referenced_entity(conn, existing, kb_id=plan.kb_id, clean_name=entity.name, clean_aliases=list(entity.aliases), clean_obs=list(entity.observations), doc_id=plan.document.id, provisional=entity.type_provisional, worldview=_resolver_worldview(plan))
-    dbm.upsert_entity(conn, updated, kb_id=plan.kb_id)
-    embed = embedder.embed_fn(entity)
-    target_vec = embedder.target_vec(entity)
-    sync_entity_space_embeddings(conn, vstore, embedder.provider, updated, kb_id=plan.kb_id, primary_vec=embed() if embed is not None else None, primary_pin=embedder.pin, target_vec=list(target_vec) if target_vec is not None else None, write_active=True, fail_on_target_error=embedder.fail_on_target_error)
-    report.referenced_entity_ids.append(updated.id)
-    if refused:
-        report.alias_hook_decisions.append(ResolutionDecision(entity=entity.name, stage="referenced_entity", decision="MERGE", target_entity_id=updated.id, reason="The agent named the entity by ID.", rollback_payload={REFUSED_ALIASES_KEY: refused}))
-    return updated
 
 
 def detect_bridge_suggestions_after_ingest(conn: sqlite3.Connection, *, kb_id: int, document_id: str) -> None:
@@ -1073,7 +1332,7 @@ class AllowedPathDifference:
 
     ``scope`` lists the `PT2` selectors that the entry excludes from the comparison: ``<table>.<column>`` for a column of one row, ``meta.<key>`` for a key of ``documents.meta``, ``rows:<table>`` or ``rows:<table>[<column>=<value>]`` for the row set of a table (for ``proposition_evidence``, the column can also be a column of the proposition of the row), and ``dry_run.<code>`` for a code of the agent dry run. ``removed_by`` names the unit that removes the entry, or None for a permanent entry.
 
-    ``judgement_scope`` lists the selectors (same syntax) that differ only when the judgement answers of the two paths differ (`D5` to `D7`, until `PP3` gives the agent path the same answers). The main `PT2` comparison, where the judges of the API path say no, does not exclude them; only a variant test whose judge says yes excludes the ``judgement_scope`` of its entry.
+    ``judgement_scope`` lists the selectors (same syntax) that differ only when the agent omits a judgement answer or names a candidate by ``entity_id`` (entry ``agent_unanswered``). The main `PT2` comparison, where the agent sends the answers of the API judges, does not exclude them; only the variant tests of these two inputs exclude them.
     """
 
     diff_ids: tuple[str, ...]
@@ -1094,11 +1353,10 @@ ALLOWED_PATH_DIFFERENCES: tuple[AllowedPathDifference, ...] = (
     AllowedPathDifference(diff_ids=("D3",), what="A relation that breaks the domain or the range: the agent dry run gives an error; the API path drops the relation.", scope=("dry_run.tbox_domain_violation",), reason="Owner decision PO7 (a): AED9 Layer 4 stays an interactive gate. A corrected payload gives the same graph.", removed_by=None),
     AllowedPathDifference(diff_ids=("D11",), what="An entity type that is an abstract TBox class: the agent dry run gives the error `tbox_abstract_class`; the API path stores the entity as provisional with that type.", scope=("dry_run.tbox_abstract_class",), reason="A TBox rule, the same class as D3 (Section 6.4).", removed_by=None),
     AllowedPathDifference(diff_ids=("D12",), what="Item checks of the agent dry run that the API path does as a drop or as a refusal of the resolver.", scope=("dry_run.entity_name_invalid", "dry_run.invalid_proposed_type", "dry_run.invalid_observation", "dry_run.invalid_alias", "dry_run.invalid_entity_id", "dry_run.unknown_entity_reference", "dry_run.cross_kb_entity_reference", "dry_run.incompatible_entity_type", "dry_run.duplicate_entity_type_conflict", "dry_run.hard_invariant_violation", "dry_run.relation_self_loop", "dry_run.tbox_cycle_detected", "dry_run.dangling_relation_endpoint", "dry_run.claim_empty", "dry_run.claim_too_long", "dry_run.claim_invalid_markup"), reason="Interactive gate. A corrected payload gives the same graph; PT2 checks this.", removed_by=None),
-    AllowedPathDifference(diff_ids=("D21",), what="Transaction and embedding mechanics: partial writes after a failure (API) against none (agent); lazy against precomputed embeddings; `fail_on_target_error`. The vector of an entity that the agent names by `entity_id` is in the judgement scope of `D5`.", scope=(), reason="No open transaction across a provider call (`per_entity`), against an atomic commit (`atomic`).", removed_by=None),
+    AllowedPathDifference(diff_ids=("D21",), what="Transaction and embedding mechanics: partial writes after a failure (API) against none (agent); lazy against precomputed embeddings; `fail_on_target_error`.", scope=(), reason="No open transaction across a provider call (`per_entity`), against an atomic commit (`atomic`).", removed_by=None),
     AllowedPathDifference(diff_ids=("C2",), what="The agent path refuses a commit without an embedding provider; the API path stores without vectors.", scope=(), reason="C2: no fallback.", removed_by=None),
-    AllowedPathDifference(diff_ids=("D5",), what="Same-entity judgement: the API path asks the provider judge for a borderline candidate; the agent path has no judge (trace `no_judge`) and its `entity_id` merge is not in `resolution_log`. When the judge of the API path says yes, the merged entity also differs: without a reference the agent path stores a new entity (its row, its observations, their evidence); with a reference `entity_id` the heatmap (it reads `resolution_log`) and the vector of the referenced entity differ, because the agent path embeds the merged frame before its transaction (`D21`).", scope=("meta.resolution_log",), reason="AED4-rev: a request of an agent client never runs the server API. PP2 gives the agent path no judgement port answers.", removed_by="PP3", judgement_scope=("meta.heatmap_matrix", "rows:embeddings", "rows:entities", "rows:propositions", "rows:proposition_evidence")),
-    AllowedPathDifference(diff_ids=("D6",), what="Cross-link relations: only the API path asks `judge_relationship` (`meta.relation_log`); when the judge says yes, only the API path stores `cross_linked` relations, their propositions, and the evidence of these propositions.", scope=("meta.relation_log",), reason="The same reason as D5.", removed_by="PP3", judgement_scope=("rows:relations[origin=cross_linked]", "rows:propositions[origin=cross_linked]", "rows:proposition_evidence[origin=cross_linked]")),
-    AllowedPathDifference(diff_ids=("D7",), what="Watch classification: only the API path sets the watch fields of the document.", scope=("documents.watch_enabled", "documents.watch_interval", "documents.watch_reason"), reason="The same reason as D5.", removed_by="PP3"),
+    AllowedPathDifference(diff_ids=("agent_unanswered", "entity_id_reference"), what="The agent answers the judgement requests of the dry run (same entity, cross-link, watch) and can omit an answer: the store then applies the safe default (no merge, no cross-link, no change of the watch fields) and records `agent_unanswered` in `resolution_log` and `relation_log`, where the API path records the answer of its provider. The agent can name a stored entity by `entity_id`: the resolver adds it as the first borderline candidate (trace origin `reference` when the search did not find it), and the reference is the SAME answer for it.", scope=(), reason="Section 9.3 item 3: an unanswered request never merges or links. Interpretation 15: the reference is an envelope input of the agent path. With the same answers and no reference, the two paths store the same rows (PT2).", removed_by=None, judgement_scope=("meta.resolution_log", "meta.relation_log", "meta.heatmap_matrix", "documents.watch_enabled", "documents.watch_interval", "documents.watch_reason")),
+    AllowedPathDifference(diff_ids=("J-A.answer_format",), what="The agent dry run checks the `judgements` of the payload: an id that the server did not issue for the claim, an answer of the wrong kind, and a relation type that is not a seed type are errors (HTTP 422 at the commit); an answer that the run does not ask (`agent_unused`), an answer `same_entity: false` to a request that the `entity_id` reference answers (`judgement_ignored_by_entity_id`), and an `entity_id` that the resolver does not merge into the referenced entity (`entity_reference_not_used`) are warnings. The API path asks its provider and has no answer format.", scope=("dry_run.unknown_judgement_request", "dry_run.judgement_kind_mismatch", "dry_run.invalid_judgement_relation_type", "dry_run.entity_reference_not_used", "dry_run.agent_unused", "dry_run.judgement_ignored_by_entity_id"), reason="Owner decisions PO3 (J-A) and PO9 (option C): the answers come from an untrusted payload (Section 9.3 items 1 and 2).", removed_by=None),
     AllowedPathDifference(diff_ids=("PO5",), what="The Jev shadow and the Gemini Decisions shadow run only on the API path.", scope=("meta.relation_shadow",), reason="Owner decision PO5: the shadows do not run for agent-path documents.", removed_by=None),
     AllowedPathDifference(diff_ids=("D27",), what="Only the API path can enqueue the document for the link expansion (`expand_queue`) and list expansion candidates.", scope=("rows:expand_queue",), reason="AED4-rev: the expansion asks the server LLM (`select_followups`, `judge_gate`).", removed_by=None),
     AllowedPathDifference(diff_ids=("D29",), what="Only the agent path makes the permalink row of the document at the commit; the API path does not make it at the ingest.", scope=("rows:permalinks",), reason="The response contract of the agent path: the commit response has `permalink_url` (Section 6.4).", removed_by=None),

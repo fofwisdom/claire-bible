@@ -1037,7 +1037,7 @@ class IngestService:
             try:
                 ok, err = extract_resolve_store(
                     conn, self.provider, vstore, doc, report, format=fmt,
-                    on_progress=on_progress, kb_id=self.kb_id, settings=self.s, is_revision=True)
+                    on_progress=on_progress, kb_id=self.kb_id, settings=self.s, is_revision=True, classify_watch=False)
             except ProviderPolicyError as e:
                 ok, err = False, error_text(e)
             if not ok:
@@ -1187,7 +1187,7 @@ class IngestService:
                     try:
                         ok, err = extract_resolve_store(
                             conn, self.provider, vstore, doc, report,
-                            format=fmt, on_progress=step_cb, kb_id=self.kb_id, settings=self.s, is_revision=True)
+                            format=fmt, on_progress=step_cb, kb_id=self.kb_id, settings=self.s, is_revision=True, classify_watch=False)
                     except ProviderPolicyError as e:
                         ok, err = False, error_text(e)
                     if ok:
@@ -2037,6 +2037,7 @@ class IngestService:
                                             graph_only=do_graph_only,
                                             full_content=bool(refetch_full) if do_refetch else True,
                                             is_revision=True,
+                                            classify_watch=False,
                                         )
                                     except Exception as exc:  # noqa: BLE001
                                         ok, err = False, error_text(exc)
@@ -2417,7 +2418,7 @@ class IngestService:
             report.title = doc.title
             try:
                 ok, err = extract_resolve_store(
-                    conn, self.provider, vstore, doc, report, kb_id=self.kb_id, settings=self.s, is_revision=True, inbox_id=inbox_id)
+                    conn, self.provider, vstore, doc, report, kb_id=self.kb_id, settings=self.s, is_revision=True, inbox_id=inbox_id, classify_watch=False)
             except ProviderPolicyError as e:
                 ok, err = False, error_text(e)
             if ok:

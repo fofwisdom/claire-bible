@@ -407,7 +407,7 @@ def test_extract_resolve_store_graph_only_preserves_summary_detail_lineage_and_s
         vstore = make_vector_store(conn, "brute", kb_id=0)
         report = IngestReport(document_id=doc.id)
 
-        ok, err = extract_resolve_store(conn, prov, vstore, doc, report, kb_id=0, settings=settings, graph_only=True, is_revision=True)
+        ok, err = extract_resolve_store(conn, prov, vstore, doc, report, kb_id=0, settings=settings, graph_only=True, is_revision=True, classify_watch=False)
         assert ok is True
         assert err is None
         assert prov.extract_calls == 1

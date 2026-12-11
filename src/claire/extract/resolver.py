@@ -190,8 +190,11 @@ def _embed_identity(
     if embed_provider:
         ident = EmbedPin(embed_provider.strip(), ident.model)
     return ident, provider is not None
-# Call (new_name, new_type, new_observations, candidate[, new_aliases]) to check if the entities are the same.
-JudgeFn = Callable[..., bool]
+# Call (new_name, new_type, new_observations, candidate[, new_aliases]) to check if the entities are the same. True: SAME; False: DIFFERENT; None: the judge has no answer (the agent client did not answer the request, EXTRACTION_PATH_PARITY_DESIGN.md Section 9.3 item 3). The resolver does with None what it does with DIFFERENT, and records the outcome `agent_unanswered`.
+JudgeFn = Callable[..., bool | None]
+
+# The trace outcome of a borderline candidate whose judge gave no answer.
+AGENT_UNANSWERED = "agent_unanswered"
 
 
 class ResolutionResult(tuple):
@@ -317,11 +320,16 @@ def _trace_entry(
     outcome: str,
     cand: Entity | None = None,
     judge_ms: float | None = None,
+    *,
+    reference: bool = False,
 ) -> dict[str, Any]:
-    """검토 증거용 후보 1건 추적 레코드. FTS 단독 후보는 코사인 점수가 없으므로 score=None."""
+    """검토 증거용 후보 1건 추적 레코드. FTS 단독 후보는 코사인 점수가 없으므로 score=None.
+
+    ``reference``: the candidate is only in the list because the extraction names it by ``entity_id`` (the vector search and the FTS search did not find it); the origin is ``reference``.
+    """
     entry: dict[str, Any] = {
         "id": owner_id,
-        "origin": "vector" if from_vector else "fts",
+        "origin": "vector" if from_vector else ("reference" if reference else "fts"),
         "score": round(score, 6) if from_vector else None,
         "outcome": outcome,
     }
@@ -505,14 +513,14 @@ def _execute_reversible_merge(
     return cand, decision
 
 
-def _run_judge(judge_fn: JudgeFn, name: str, etype: str, observations: list[str], cand: Entity, aliases: list[str]) -> tuple[bool, float]:
-    """One judge call and its duration in ms. It runs on the caller thread or on a judge worker thread; it does not read the database."""
+def _run_judge(judge_fn: JudgeFn, name: str, etype: str, observations: list[str], cand: Entity, aliases: list[str]) -> tuple[bool | None, float]:
+    """One judge call and its duration in ms. It runs on the caller thread or on a judge worker thread; it does not read the database. The answer is None when the judge has no answer."""
     started = time.perf_counter()
     try:
         is_same = judge_fn(name, etype, observations, cand, aliases)
     except TypeError:
         is_same = judge_fn(name, etype, observations, cand)
-    return bool(is_same), round((time.perf_counter() - started) * 1000.0, 1)
+    return (None if is_same is None else bool(is_same)), round((time.perf_counter() - started) * 1000.0, 1)
 
 
 def resolve_or_create(
@@ -540,12 +548,17 @@ def resolve_or_create(
     fail_on_target_error: bool = False,
     props: dict[str, Any] | None = None,
     worldview: Worldview | None = None,
+    reference_entity_id: str | None = None,
 ) -> ResolutionResult:
     """기존 엔티티에 머지하거나 신규 생성 (5단계 Multi-Tier Safe Gating 적용). (entity, created?) 반환.
 
     shadow 가 주어지면 후보 루프 진입 시 같은 후보를 Jev 에 동시 질의해 결과를 판정 기록에만 남긴다 (판정 불관여).
     decisions_shadow asks Gemini Decisions about the same candidates in two requests (plain, and context with the source text windows that context_fn gives) and only records the answers (DECISIONS_SHADOW_DESIGN.md).
     The judge calls of one decision (at most MAX_JUDGE) run at the same time on judge_workers threads. The decision and its record are those of the calls in sequence: the first SAME in candidate order merges, the candidates after it stay not_reached, and an error of a call after it is not raised.
+
+    A judge answer None (no answer) has the flow of DIFFERENT and the trace outcome ``agent_unanswered``.
+
+    ``reference_entity_id`` is a stored entity that the extraction names by ``entity_id`` (EXTRACTION_PATH_PARITY_DESIGN.md Section 9.3 item 4, interpretation 15). Gate 1 does not change: a name or alias match merges as for each extraction. Else the referenced entity is a candidate with its vector score when the vector search found it, else with the score 0.0 and the trace origin ``reference``; Gate 2 and Gate 3 apply to it as to each candidate, and it is the first candidate of Gate 4, thus the judge cap never drops it. The judge decides the merge; the resolver gives the reference no other effect.
     """
     eff_wv = _resolve_worldview_for_kb(conn, kb_id, worldview)
     norm = normalize_name(name)
@@ -644,6 +657,12 @@ def resolve_or_create(
     for eid in dbm.fts_search(conn, name, limit=8, kb_id=kb_id):
         scored.setdefault(eid, 0.0)
 
+    # The referenced entity is a candidate also when the searches did not find it (trace origin `reference`).
+    reference_only_id: str | None = None
+    if reference_entity_id is not None and reference_entity_id not in scored:
+        scored[reference_entity_id] = 0.0
+        reference_only_id = reference_entity_id
+
     # 점수 높은 순. tier_auto 이상은 즉시 머지.
     ordered = sorted(scored.items(), key=lambda kv: kv[1], reverse=True)
     judged = 0
@@ -668,7 +687,7 @@ def resolve_or_create(
 
     def _finish(dec: ResolutionDecision, rest: list[tuple[str, float]]) -> ResolutionDecision:
         # The pre-merge state keeps name and type, so that a review record names each candidate (loaded is read before the loop)
-        trace.extend(_trace_entry(oid, sc, oid in vector_ids, "not_reached", loaded.get(oid)) for oid, sc in rest)
+        trace.extend(_trace_entry(oid, sc, oid in vector_ids, "not_reached", loaded.get(oid), reference=oid == reference_only_id) for oid, sc in rest)
         if trace:
             dec.candidates = trace
             dec.input_snapshot = {
@@ -709,10 +728,11 @@ def resolve_or_create(
         if cand is None:
             continue
         from_vector = owner_id in vector_ids
+        is_reference_only = owner_id == reference_only_id
 
         # Gate 2: 온톨로지 불변식 검증 (타입, 버전 충돌 등)
         if not passes_hard_invariants(name, etype, cand.name, cand.type, provisional):
-            trace.append(_trace_entry(owner_id, score, from_vector, "invariant_reject", cand))
+            trace.append(_trace_entry(owner_id, score, from_vector, "invariant_reject", cand, reference=is_reference_only))
             if score >= tier_relational:
                 relational_candidates.append((owner_id, score))
             elif score >= tier_multihop:
@@ -721,7 +741,7 @@ def resolve_or_create(
 
         # Gate 3: 점수 대역 판정 (초고신뢰도 자동 병합)
         if score >= tier_auto:
-            trace.append(_trace_entry(owner_id, score, from_vector, "auto_merge", cand))
+            trace.append(_trace_entry(owner_id, score, from_vector, "auto_merge", cand, reference=is_reference_only))
             cand_m, dec = _execute_reversible_merge(
                 conn, cand, name, aliases + [name], observations, document_id,
                 new_type=etype, stage="high_confidence_vector", score=score,
@@ -737,6 +757,10 @@ def resolve_or_create(
 
         borderline_ordered.append((owner_id, score))
 
+    # The referenced entity is the first candidate of Gate 4 (the sort is stable: the other candidates keep their order).
+    if reference_entity_id is not None:
+        borderline_ordered.sort(key=lambda kv: kv[0] != reference_entity_id)
+
     def _announce_judge(cand_name: str) -> None:
         if on_judge is not None:
             try:
@@ -744,7 +768,7 @@ def resolve_or_create(
             except Exception:
                 pass
 
-    judge_answers: dict[str, tuple[bool, float]] = {}
+    judge_answers: dict[str, tuple[bool | None, float]] = {}
     judge_errors: dict[str, Exception] = {}
     if judge_fn is not None and judge_workers > 1:
         judge_first = [jc for oid, _ in borderline_ordered if (jc := loaded.get(oid)) is not None][:MAX_JUDGE]
@@ -765,6 +789,7 @@ def resolve_or_create(
         if cand is None:
             continue
         from_vector = owner_id in vector_ids
+        is_reference_only = owner_id == reference_only_id
 
         # Gate 4: 경계선(borderline) → System 2 LLM judge (게이팅)
         if judge_fn is not None and judged < MAX_JUDGE:
@@ -778,7 +803,8 @@ def resolve_or_create(
                 is_same, judge_ms = _run_judge(judge_fn, name, etype, observations, cand, aliases)
             trace.append(_trace_entry(
                 owner_id, score, from_vector,
-                "judge_same" if is_same else "judge_different", cand, judge_ms,
+                AGENT_UNANSWERED if is_same is None else ("judge_same" if is_same else "judge_different"), cand, judge_ms,
+                reference=is_reference_only,
             ))
             if is_same:
                 # FTS 단독 후보는 코사인 점수가 없다: 0.0 대신 None 으로 남겨 점수 분포를 오염시키지 않는다
@@ -788,7 +814,7 @@ def resolve_or_create(
                     score=score if from_vector else None,
                     reason=(
                         f"Judge confirmed SAME at score {score:.4f}" if from_vector
-                        else "Judge confirmed SAME (FTS candidate, no vector score)"
+                        else ("Judge confirmed SAME (reference candidate, no vector score)" if is_reference_only else "Judge confirmed SAME (FTS candidate, no vector score)")
                     ),
                     kb_id=kb_id, props=props, worldview=eff_wv,
                 )
@@ -799,11 +825,12 @@ def resolve_or_create(
                     decision=_finish(dec, borderline_ordered[idx + 1:]), candidate_snapshots=candidate_snapshots,
                 )
             else:
-                # DIFFERENT 판정된 후보: 버리지 않고 Tier 3 직접 관계 후보로 보존
+                # DIFFERENT 판정된 후보 (또는 응답 없음): 버리지 않고 Tier 3 직접 관계 후보로 보존
                 relational_candidates.append((owner_id, score))
         else:
             trace.append(_trace_entry(
                 owner_id, score, from_vector, "no_judge" if judge_fn is None else "judge_cap", cand,
+                reference=is_reference_only,
             ))
             if score >= tier_relational:
                 relational_candidates.append((owner_id, score))

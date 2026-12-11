@@ -261,7 +261,7 @@ _MCP_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "name": "extract_submit",
         "domain": "extract",
         "title": "Validate and Commit Extraction",
-        "description": "Validate extraction payload with dry_run=True or atomically commit graph, AsciiDoc detail, and embeddings (scope write). The commit result gives permalink_url (the Silvercord address of the document; null when the server has no public address), relations_dropped, and notices (the campaign notices of the new document; tell them to the user).",
+        "description": "Validate extraction payload with dry_run=True or atomically commit graph, AsciiDoc detail, and embeddings (scope write). payload.schema_version is agent-extract-v3. A dry run with no errors gives judgement_requests (same_entity, relationship, and watch judgements, each with request_id and the server prompt text); answer them in payload.judgements keyed by request_id, and run the dry run again, because an answer can change the later requests. An id that the server did not issue for this claim gives unknown_judgement_request; an issued id that the commit does not ask has no effect (agent_unused); a request with no answer gets the safe default (no merge, no cross-link, no watch; agent_unanswered). The commit result gives permalink_url (the Silvercord address of the document; null when the server has no public address), relations_dropped, notices (the campaign notices of the new document; tell them to the user), and judgements (answered, unanswered, unused, watch).",
         "read_only": False,
         "scope": "write",
         "annotations": _LOCAL_WRITE_ANNOTATIONS,
@@ -1807,7 +1807,7 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
         dry_run: bool = False,
         kb: str | int | None = None,
     ) -> dict[str, Any]:
-        """Validate extraction payload with dry_run=True or atomically commit graph, AsciiDoc detail, and embeddings (scope write). The commit result gives permalink_url (the Silvercord address of the document; null when the server has no public address), relations_dropped, and notices (the campaign notices of the new document; tell them to the user)."""
+        """Validate extraction payload with dry_run=True or atomically commit graph, AsciiDoc detail, and embeddings (scope write). payload.schema_version is agent-extract-v3. A dry run with no errors gives judgement_requests (same_entity, relationship, and watch judgements, each with request_id and the server prompt text); answer them in payload.judgements keyed by request_id, and run the dry run again, because an answer can change the later requests. An id that the server did not issue for this claim gives unknown_judgement_request; an issued id that the commit does not ask has no effect (agent_unused); a request with no answer gets the safe default (no merge, no cross-link, no watch; agent_unanswered). The commit result gives permalink_url (the Silvercord address of the document; null when the server has no public address), relations_dropped, notices (the campaign notices of the new document; tell them to the user), and judgements (answered, unanswered, unused, watch)."""
         scope_err = require_mcp_write_scope()
         if scope_err is not None:
             return scope_err

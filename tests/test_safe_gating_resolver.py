@@ -777,3 +777,121 @@ def test_candidate_trace_absent_for_deterministic_gate(monkeypatch):
     assert res.decision.candidates is None
     assert res.decision.input_snapshot is None
     assert res.decision.gate_params is None
+
+
+# --- EXTRACTION_PATH_PARITY_DESIGN.md PP3: a judge with no answer, and the reference of an agent extraction ---
+
+
+def test_judge_without_answer_has_the_flow_of_different(monkeypatch):
+    _fixed_thresholds(monkeypatch)
+    conn = _init_memory_db()
+    vstore = VectorStore(conn, "brute")
+    cands = _three_borderline_candidates(conn, vstore)
+
+    res = resolve_or_create(
+        conn, vstore, name="Agent Memory Server", etype="Framework", aliases=[], observations=[], document_id="doc_2",
+        embed_fn=lambda: [1.0, 0.0, 0.0], judge_fn=lambda nm, et, obs, cand, aliases=None: None,
+    )
+
+    # No answer: no merge, the outcome `agent_unanswered`, and each candidate stays a cross-link candidate (Section 9.3 item 3).
+    assert res.created is True
+    assert res.decision is not None and res.decision.candidates is not None
+    assert [(c["id"], c["outcome"]) for c in res.decision.candidates] == [(c.id, "agent_unanswered") for c in cands]
+    assert [cid for cid, _ in res.relational_candidates] == [c.id for c in cands]
+
+    # A SAME after a candidate with no answer merges as after DIFFERENT (a new database: the first call created an entity that the search finds).
+    conn = _init_memory_db()
+    vstore = VectorStore(conn, "brute")
+    cands = _three_borderline_candidates(conn, vstore)
+    mixed = resolve_or_create(
+        conn, vstore, name="Agent Memory Server", etype="Framework", aliases=[], observations=[], document_id="doc_3",
+        embed_fn=lambda: [1.0, 0.0, 0.0], judge_fn=lambda nm, et, obs, cand, aliases=None: True if cand.name == "LlamaIndex" else None, judge_workers=1,
+    )
+    assert mixed.entity.id == cands[1].id
+    assert mixed.decision is not None and mixed.decision.candidates is not None
+    assert [c["outcome"] for c in mixed.decision.candidates] == ["agent_unanswered", "judge_same", "not_reached"]
+
+
+def test_reference_is_the_first_borderline_candidate_with_origin_reference(monkeypatch):
+    _fixed_thresholds(monkeypatch)
+    conn = _init_memory_db()
+    vstore = VectorStore(conn, "brute")
+    cands = _three_borderline_candidates(conn, vstore)
+    # The vector search and the FTS search do not find this entity.
+    referenced = Entity(type="Framework", name="Zebrafish Store", sources=["doc_1"])
+    dbm.upsert_entity(conn, referenced)
+    asked: list[str] = []
+
+    def _judge(nm, et, obs, cand, aliases=None):
+        asked.append(cand.name)
+        return False
+
+    res = resolve_or_create(
+        conn, vstore, name="Agent Memory Server", etype="Framework", aliases=[], observations=[], document_id="doc_2",
+        embed_fn=lambda: [1.0, 0.0, 0.0], judge_fn=_judge, judge_workers=1, reference_entity_id=referenced.id,
+    )
+
+    # The reference is first, thus the judge cap (MAX_JUDGE = 3) never drops it; the last vector candidate gets the cap.
+    assert asked == ["Zebrafish Store", "Letta", "LlamaIndex"]
+    assert res.created is True and res.decision is not None and res.decision.candidates is not None
+    trace = res.decision.candidates
+    assert (trace[0]["id"], trace[0]["origin"], trace[0]["score"], trace[0]["outcome"]) == (referenced.id, "reference", None, "judge_different")
+    assert [(c["id"], c["outcome"]) for c in trace[1:]] == [(cands[0].id, "judge_different"), (cands[1].id, "judge_different"), (cands[2].id, "judge_cap")]
+
+    # A SAME answer for the reference merges with a decision of the resolver (stage `borderline_llm_judge`), not a blind merge (a new database: the first call created an entity that the search finds).
+    conn = _init_memory_db()
+    vstore = VectorStore(conn, "brute")
+    _three_borderline_candidates(conn, vstore)
+    dbm.upsert_entity(conn, referenced)
+    merged = resolve_or_create(
+        conn, vstore, name="Agent Memory Server", etype="Framework", aliases=["AMS"], observations=["new note"], document_id="doc_3",
+        embed_fn=lambda: [1.0, 0.0, 0.0], judge_fn=lambda nm, et, obs, cand, aliases=None: cand.id == referenced.id, reference_entity_id=referenced.id,
+    )
+    assert merged.entity.id == referenced.id
+    assert merged.decision is not None and merged.decision.stage == "borderline_llm_judge" and merged.decision.score is None
+    assert "reference candidate" in merged.decision.reason
+    stored = dbm.get_entity(conn, referenced.id)
+    assert stored is not None and "AMS" in stored.aliases and "new note" in stored.observations and "doc_3" in stored.sources
+
+
+def test_reference_found_by_the_search_keeps_its_score_and_goes_first(monkeypatch):
+    _fixed_thresholds(monkeypatch)
+    conn = _init_memory_db()
+    vstore = VectorStore(conn, "brute")
+    cands = _three_borderline_candidates(conn, vstore)
+    asked: list[str] = []
+
+    def _judge(nm, et, obs, cand, aliases=None):
+        asked.append(cand.name)
+        return False
+
+    res = resolve_or_create(
+        conn, vstore, name="Agent Memory Server", etype="Framework", aliases=[], observations=[], document_id="doc_2",
+        embed_fn=lambda: [1.0, 0.0, 0.0], judge_fn=_judge, judge_workers=1, reference_entity_id=cands[2].id,
+    )
+    assert asked == ["Haystack", "Letta", "LlamaIndex"]
+    assert res.decision is not None and res.decision.candidates is not None
+    first = res.decision.candidates[0]
+    assert (first["id"], first["origin"], first["score"]) == (cands[2].id, "vector", pytest.approx(0.75, abs=1e-4))
+
+
+def test_reference_does_not_change_gate_one_and_gate_two(monkeypatch):
+    _fixed_thresholds(monkeypatch)
+    conn = _init_memory_db()
+    vstore = VectorStore(conn, "brute")
+    exact = Entity(type="Tool", name="Claude Code", sources=["doc_1"])
+    other = Entity(type="Tool", name="Other Tool", sources=["doc_1"])
+    person = Entity(type="Person", name="Some Person", sources=["doc_1"])
+    for ent in (exact, other, person):
+        dbm.upsert_entity(conn, ent)
+
+    # Gate 1: the exact name match merges, also when the extraction names another entity.
+    res = resolve_or_create(conn, vstore, name="claude code", etype="Tool", aliases=[], observations=[], document_id="doc_2", judge_fn=lambda *a, **k: True, reference_entity_id=other.id)
+    assert res.entity.id == exact.id and res.decision is not None and res.decision.stage == "exact_match"
+
+    # Gate 2: a referenced entity of a disjoint type is refused before the judge.
+    asked: list[str] = []
+    refused = resolve_or_create(conn, vstore, name="Unrelated Thing", etype="Tool", aliases=[], observations=[], document_id="doc_3", judge_fn=lambda nm, et, obs, cand, aliases=None: asked.append(cand.name) or True, reference_entity_id=person.id)
+    assert refused.created is True and asked == []
+    assert refused.decision is not None and refused.decision.candidates is not None
+    assert (refused.decision.candidates[0]["id"], refused.decision.candidates[0]["origin"], refused.decision.candidates[0]["outcome"]) == (person.id, "reference", "invariant_reject")

@@ -109,6 +109,7 @@ Limits:
 
 - 모바일 테스트 5개(`mobile primary view …` 등)는 하단 바(`#botnav`) 기준으로 고쳤고 통과한다. 좁은 화면으로 시작하면 첫 화면이 본문 뷰다(`initialCenterView()`).
 - 2026-11-24: `e2e/provider_settings.spec.js` replaces the old provider routing and lineage spec, and the workspace test `admin providers checks capabilities …` is gone with the capability lock of the old provider page. Each test of the new spec has its own seed token; the first test saves on the E2E server (`data/providers.json` of the repository) and restores the values.
+- 간헐 실패(2026-12-11 기준, 에이전트 추출 페이로드와 무관): `e2e/worldview_firewall.spec.js` T1-F4-01과 `e2e/tbox_inference_propositions.spec.js` T1-F8-02·T1-F8-03. 연합 Offer 두 개가 한 엔티티로 병합되어야 하는데 두 개가 남는다. 단위 테스트 `tests/test_cb_manuscript_backup.py`는 긴 `TMPDIR`과 `-n auto`에서 AF_UNIX 경로 길이 때문에 실패하고 단독 실행은 통과한다.
 - 시드 DB의 로그인 토큰은 한 번만 쓸 수 있다. owner 세션이 필요한 테스트는 `e2e/seed_db.py`에 자기 토큰을 둔다.
 - 실행: `bash scripts/e2e.sh run [<spec>.spec.js]`. 실행은 분리된 백그라운드 세션(`setsid` 슈퍼바이저, 포트별 `data/e2e-runs/active-<포트>`로 추적)에서 돈다. 시작한 터미널이나 에이전트 세션이 끝나도 실행은 계속되고, 실행이 죽어도 세션은 남는다. git worktree에서도 메인 저장소의 `.venv`·`e2e/node_modules`를 재사용한다. `cd e2e && npx playwright test`는 쓰지 않는다.
   - 명령: `run`(시작하고 끝까지 기다림), `start`(시작만 하고 바로 돌아옴), `wait [초]`, `status`, `watch`(출력 따라가기), `tmux`(tmux 세션에서 `watch`), `stop`. 인자가 없으면 스펙 파일마다 Playwright 프로세스를 따로 띄우고, 인자가 있으면 한 프로세스에 그대로 넘긴다.
@@ -142,6 +143,12 @@ Limits:
 2. `multihop_candidates`는 엣지를 만들지 않는다(2홉 누락 링크는 구상: [`MISSING_LINK_DISCOVERY_IDEAS.md`](../ideas/MISSING_LINK_DISCOVERY_IDEAS.md)). Phase 2의 선언적 TBox(`tbox-v1`), 명제 저장(`SCHEMA_VERSION = 66`, `propositions`·`proposition_evidence`), 결정론적 규칙 추론(`RULE_SYMMETRY`, 유한 `RULE_TRANSITIVE`, `RULE_ACYCLIC`, `RULE_CONTRADICTION`)은 각 `kb_id` 안에서 구현되었으나(`Invariant T4`, `PRINCIPLES.md` A2), Phase 3 교차 레이어 브리지(`SCHEMA_VERSION = 71`, `src/claire/ontology/bridges.py`, `src/claire/store/layer_bridges.py`, `src/claire/collaboration/layer_lexicon.py`, `extract-v12`)는 비오염 읽기 전용 포인터와 bounded `<reference_layer_lexicon>` 그라운딩만 제공하며 **[결정] 기반 세계관(base-worldview) 교차 KB 추론 상속은 실행하지 않는다(`CB5`, `Invariant L4`).** `extract-v12`는 추출 시 문서 단위 `worldview_hint`(`real` | `fictional` | `mixed`)를 산출하고 개인 KB에서 `documents.worldview_hint IS NULL`일 때만 기록한다(`src/claire/store/db.py::set_document_worldview_hint`). 기존에 미분류(`NULL`)로 남은 개인 문서가 `fictional` 승격 개인 KB에 있으면 `src/claire/collaboration/worldview.py::explain_document_worldview`가 `unverified_personal_document`로 차단하며, 소유자가 `PATCH /api/v1/kbs/personal/documents/{doc_id}`·`claire doc --worldview`·UI로 `real` 확인하면 `real` 공유 KB 기여가 열린다(개인 KB `effective_knowledge_type`은 단조 유지, Invariant W1). (`[코드]`, 테스트: `tests/test_worldview_*.py`, `tests/test_tbox_*.py`, `tests/test_cross_layer_*.py`, `tests/test_store_v66_propositions.py`, `tests/test_client_extraction_ae5.py`, `tests/test_cb_manuscript.py`.)
 3. 동일 주제 출처 병합 복원은 실패한 재추출이 이미 커밋한 엔티티를 남긴다.
 4. 선호 언어는 추출 요약·상세 출력 언어에 쓰이지 않는다. 출력은 항상 한국어다.
+5. 추출 경로 동등화([`EXTRACTION_PATH_PARITY_DESIGN.md`](../design/EXTRACTION_PATH_PARITY_DESIGN.md))의 남은 제약:
+   - (a) `src/claire/collaboration/contributions.py::build_graph_from_extraction`은 공유 저장 함수(`extraction_store.py`) 밖의 세 번째 저장 루프이고, 관계에 `props.proposed_type`을 쓴다.
+   - (b) 스키마 v82가 신뢰도를 고친 관계에서 나온 `RULE_TRANSITIVE_*` 추론 엣지는 다음 추론 실행까지 옛 감쇠 값을 유지한다.
+   - (c) 재추출의 dry run 게이트는 이전 실행의 엣지를 본다. 커밋은 그 엣지를 지우므로, 뒤집힌 엣지가 dry run에서만 거짓 `tbox_cycle_detected`를 낼 수 있다.
+   - (d) 재추출이 `keep_entity_ids`로 남긴 엔티티는 이전 실행의 관찰을 관찰 명제 없이 유지한다.
+   - (e) 에이전트 판단 요청(`J-A`): 요청 id에 질문 문장의 해시가 들어가므로, 앞 엔티티의 SAME 답이 공유 후보를 바꾸면 뒤 질문이 새 id로 다시 열린다. 후보를 공유하는 엔티티가 N개 이어지면 dry run이 약 N번까지 필요할 수 있고, 서버는 횟수를 제한하지 않는다. dry run은 시뮬레이션 동안 쓰기 잠금을 잡고 임베딩 프로바이더가 준비되어 있어야 한다(`PO8`). 임베딩 캐시 키에는 계정이 없어서, 같은 모델과 같은 프레임 글이면 다른 계정의 키로 계산한 벡터를 쓴다. 스키마 v83 단계가 실패하면 다음 `init_db`까지 dry run이 500을 낸다.
 
 ### 4.3 판정 기록과 그래프 ([`GRAPH_BUNDLE_REVIEW.md`](GRAPH_BUNDLE_REVIEW.md), [`GRAPH_ENGINE.md`](GRAPH_ENGINE.md))
 
