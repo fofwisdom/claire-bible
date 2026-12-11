@@ -20,6 +20,7 @@ docs/
 │   ├── DECISIONS_SHADOW_DESIGN.md         # Gemini Decisions shadow: 엔티티 판정(plain·context)과 관계 판정, 관계 판정 기록, 모든 계정의 작업, DS1–DS11·DSH0–DSH7 구현(→ GRAPH_BUNDLE_REVIEW.md §2.5·§5.6·§6.2), 평가 실행은 14일 뒤
 │   ├── EMBEDDING_MODEL_CHANGE_DESIGN.md   # 임베딩 모델 고정(EMD1: gemini-embedding-001, 서버 관리자 선택 제거, EMW1–EMW7 구현 2026-12-07), 임베딩 사용처 U1–U7과 gemini-embedding-2 영향, 모델 변경 검토 단계 R0–R7(미착수)
 │   ├── EXPANSION_DESIGN.md
+│   ├── EXTRACTION_PATH_PARITY_DESIGN.md  # API 경로와 에이전트 클라이언트 경로의 추출 정책 일치: 실측 비교(2026-12-11)·조사 기록·워크플로우/데이터 그래프·차이 D1–D10·경위·공용 스키마/저장 함수/동등성 테스트(PX1–PX6), 소유자 결정 PO1–PO6 대기, 미구현(PP1–PP7)
 │   ├── FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md  # Fedify 2.4.6 기준 ActivityPub 수렴 설계 (`FN1`–`FN10`, 미구현 Phase 0–2·보류 Phase 3): 표준 AP(Lane A) vs 지식 연합(Lane B) 분리, 큐 누수 수정·분리 SQLite 큐·네이티브 Tombstone·OTel 관측(`FN4`)·객체 컬렉션 `?cursor=`(`FN5`)·WebFinger/NodeInfo/FEP-8fcf(`FN6`)·프로필/미디어/Flag/Block/답글 포워딩/Poll(`FN7`), `@fedify/relay` 제외(`FN8`)
 │   ├── FEDERATION_REMOTE_READING_DESIGN.md  # FP4 구현 완료(`FN3`·`FN6`·`FN7` 부분 개정), 남은 계획 D2·D4(RD12 보류)·피드 자동 적재·아이디어 I1–I3, 시각 프로토타입은 design/prototypes/federation_client_prototype.html, 수집 원문 보기는 구상(ideas/SOURCE_TEXT_VIEW_IDEAS.md)
 │   ├── FEDERATED_SERVER_MANAGEMENT_DESIGN.md  # 알려진 서버를 모든 ActivityPub 서버로 넓힘·가용성(failing/unavailable)·서버 중재(none/limit/suspend)·퍼지, 소유자 결정 SD1–SD6(2026-12-08), FS1–FS7 구현(→ implementation/FEDERATION.md §29), `FN4`·`FN7b` 부분 개정
