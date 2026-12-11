@@ -1184,3 +1184,38 @@ def test_pt2_allowed_differences_registry_is_well_formed() -> None:
     assert len(selectors) == len(set(selectors)), "a selector is in two entries"
     # The main comparison compares all rows of the entities, the propositions, their evidence, the relations, and the embeddings: no `scope` excludes such a row set as a whole.
     assert not {"rows:entities", "rows:propositions", "rows:proposition_evidence", "rows:relations", "rows:embeddings"} & pt2_excluded_selectors()
+
+
+# The implementation document that has the table "Allowed path differences" (EXTRACTION_PATH_PARITY_DESIGN.md Section 9.5, unit `PP7`).
+_EXTRACTION_DOC = Path(__file__).resolve().parents[1] / "docs" / "implementation" / "EXTRACTION.md"
+_ALLOWED_DIFFERENCES_HEADING = "### 9.1 Allowed path differences"
+_BACKTICK_TOKEN = re.compile(r"`([^`]+)`")
+
+
+def _without_code_marks(text: str) -> str:
+    return text.replace("`", "")
+
+
+def allowed_differences_table_rows(text: str) -> list[tuple[list[str], str, list[str], list[str], str, str | None]]:
+    """Return (diff IDs, what, scope, judgement scope, reason, removed by) for each body row of the table "Allowed path differences" in the text. The texts "what" and "reason" are returned without code marks (backticks)."""
+    section = text.split(_ALLOWED_DIFFERENCES_HEADING, 1)[1].split("\n#", 1)[0]
+    table_lines = [line for line in section.splitlines() if line.startswith("|")]
+    rows = []
+    for line in table_lines[2:]:
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        assert len(cells) == 5, line
+        scope_cell, _, judgement_cell = cells[2].partition("; judgement scope:")
+        scope = _BACKTICK_TOKEN.findall(scope_cell)
+        assert scope or scope_cell.strip() == "none", line
+        removed_by_match = _BACKTICK_TOKEN.fullmatch(cells[4])
+        assert cells[4] == "permanent" or removed_by_match, line
+        removed_by = removed_by_match.group(1) if removed_by_match else None
+        rows.append((_BACKTICK_TOKEN.findall(cells[0]), _without_code_marks(cells[1]), scope, _BACKTICK_TOKEN.findall(judgement_cell), _without_code_marks(cells[3]), removed_by))
+    return rows
+
+
+def test_pt2_allowed_differences_table_equals_the_registry() -> None:
+    """The table in EXTRACTION.md Section 9.1 has the entries of `ALLOWED_PATH_DIFFERENCES` in the same order, with the same diff IDs, text of what differs, scope, judgement scope, reason, and removed-by unit (texts compared without code marks)."""
+    documented = allowed_differences_table_rows(_EXTRACTION_DOC.read_text(encoding="utf-8"))
+    registry = [(list(entry.diff_ids), _without_code_marks(entry.what), list(entry.scope), list(entry.judgement_scope), _without_code_marks(entry.reason), entry.removed_by) for entry in ALLOWED_PATH_DIFFERENCES]
+    assert documented == registry

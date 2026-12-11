@@ -511,7 +511,7 @@ The coordinator updates this table after each unit passes its audit and its veri
 | `PP3` | not started | | | |
 | `PP4` | not started | | | |
 | `PP6` | not started | | | |
-| `PP7` | not started | | | |
+| `PP7` | Phase A part done: `EXTRACTION.md` Section 9.1 table "Allowed path differences" (19 rows, same order as `ALLOWED_PATH_DIFFERENCES`), `test_pt2_allowed_differences_table_equals_the_registry` (all columns; texts without code marks), `AGENTS.md` section "Extraction paths" (`PO6`). Open: the Phase B part (`judgement_requests` / `judgements` contract) after `PP6` | this commit (Phase A part) | PASS; one medium finding fixed by the coordinator (the test did not compare the columns "what" and "reason"); the `AGENTS.md` line is a little wider than the `PO6` proposal text ("for both the API path and the agent client path", "must keep"), same meaning | path parity and docs consistency tests 194 passed; `ty` passed; mutation checks of the table test |
 
 Notes from the audits (facts for the later units):
 

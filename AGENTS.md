@@ -22,3 +22,7 @@ When you read, use each folder for its purpose. When you write, keep each folder
 - Mount client-rendered panels inside `.console-host` (`console_host`) and render top-level `.console-subcard` elements directly without nested cards.
 - Use native `input[type="checkbox"][switch]` toggles and `.pref-btn` / `.pref-btn-accent` / `.pref-btn-danger` buttons. Do not add ad-hoc card, switch, button, inline fake-card, or `var(--error)` styles.
 - `tests/test_console_ui_contract.py` and `e2e/console_ui_consistency.spec.js` enforce these rules.
+
+## Extraction paths
+
+- A change to the extraction schema or the extraction store changes the reference for both the API path and the agent client path, and must keep `tests/test_extraction_path_parity.py` passing.
