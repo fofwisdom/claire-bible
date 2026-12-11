@@ -328,7 +328,7 @@ def test_client_extraction_ct4_isolation_and_lifecycle(ext_world: _ExtWorld) -> 
     # Public spec requires no credentials.
     r_spec = ext_world.client.get("/api/v1/extraction/spec")
     assert r_spec.status_code == 200
-    assert r_spec.json()["schema_version"] == "agent-extract-v1"
+    assert r_spec.json()["schema_version"] == "agent-extract-v2"
 
     # Readonly token cannot access write-only extraction stage (403 scope_insufficient via ROUTE_POLICY).
     r_ro = ext_world.client.post(
@@ -394,14 +394,14 @@ def test_client_extraction_ct4_isolation_and_lifecycle(ext_world: _ExtWorld) -> 
     assert "<untrusted_source_document" in r_src.json()["framed_content"]
 
     extraction_payload = {
-        "schema_version": "agent-extract-v1",
+        "schema_version": "agent-extract-v2",
         "summary": "Kubernetes stores cluster state in etcd.",
         "detail": "= K8s Storage\n\nKubernetes uses etcd for distributed state.",
         "entities": [
             {"name": "Kubernetes", "type": "Tool", "aliases": ["K8s"], "observations": ["Container orchestrator"]},
             {"name": "etcd", "type": "Tool", "aliases": [], "observations": ["Distributed key-value store"]},
         ],
-        "relations": [{"source": "Kubernetes", "target": "etcd", "type": "uses", "confidence": 0.9}],
+        "relations": [{"source": "Kubernetes", "target": "etcd", "type": "uses"}],
         "model": "gemini-3.8-flash",
     }
     r_dry = ext_world.client.post(

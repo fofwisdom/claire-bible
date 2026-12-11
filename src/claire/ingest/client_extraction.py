@@ -15,18 +15,18 @@ import secrets
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..accounts.provider_policy import ProviderBudgetExceeded, ProviderKeyRejected, ProviderNotAllowed, ProviderNotConfigured
 from ..collaboration import layer_lexicon
 from ..collaboration import worldview as worldview_mod
-from ..collaboration.worldview import AUTHORITY_ID_FORMS, AUTHORITY_IDS_MAX, WORLDVIEWS, Worldview, authority_ids
+from ..collaboration.worldview import WORLDVIEWS, Worldview
 from ..extract.decision import REFUSED_ALIASES_KEY, ResolutionDecision, attach_resolution_meta
 from ..extract.frame import format_entity_frame
 from ..extract.prompts import PROMPT_VERSION, build_extraction_prompt_bundle, clean_plain_summary, is_corrupted_summary, is_preface_summary, remove_leading_original_link, sanitize_rendered_detail
-from ..extract.provider import UnavailableProvider, get_provider
+from ..extract.provider import BridgeTargetSpec, ExtractedEntity, ExtractedRelation, ExtractionContent, UnavailableProvider, get_provider
 from ..extract.rendition_templates import ADDITIONAL_RENDITION_TEMPLATES, PRIMARY_RENDITION_TEMPLATE, rendition_template
 from ..extract.resolver import _call_provider_embed, collision_other, is_type_compatible, passes_hard_invariants, resolve_or_create, sync_entity_space_embeddings
 from ..ingest.fetchers.base import FetchError, bound_fetch_settings
@@ -45,12 +45,11 @@ from ..store import document_renditions as renditions_store
 from ..store import inference as tbox_inference
 from ..store import layer_bridges
 from ..store.telemetry import evaluate_summary_verdict
-from ..store.temporal import TemporalValidationError, try_normalize_utc_instant, validate_temporal_interval
 from ..store.vectors import EmbedPin, is_kb_active_space_eos, kb_embed_pin, make_vector_store, read_embedding_space, read_kb_embedding_spaces, resolve_embed_identity
 
 logger = logging.getLogger(__name__)
 
-CLIENT_EXTRACTION_SCHEMA_VERSION = "agent-extract-v1"
+CLIENT_EXTRACTION_SCHEMA_VERSION = "agent-extract-v2"
 DEFAULT_STAGED_CHUNK_LIMIT = 32000
 EMBED_BATCH_CHUNK_SIZE = 64
 MAX_ENTITY_NAME_LEN = 200
@@ -105,103 +104,73 @@ class ClientSourceSpan(BaseModel):
     end: int | None = None
 
 
-class ClientObservationMetadata(BaseModel):
-    """Strict Layer 2 observation metadata with optional temporal validity and grounding spans."""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    text: str
-    valid_from: str | None = None
-    valid_to: str | None = None
-    evidence: list[ClientSourceSpan] | None = None
-
-
-class ClientBridgeTargetSpec(BaseModel):
+class ClientBridgeTargetSpec(BridgeTargetSpec):
     """Strict Layer 2 cross-layer bridge target submitted by the external extraction client (theme-anchored or direct-KB)."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    bridge_kind: Literal[
-        "about_work",
-        "discusses_fictional",
-        "based_on_real",
-        "same_subject_cross_layer",
-        "canon_variant_of",
-    ]
-    target_theme_number: str | None = None
-    target_kb_number: str | None = None
-    target_entity_id: str
 
-    @model_validator(mode="after")
-    def _validate_target_present(self) -> ClientBridgeTargetSpec:
-        has_theme = bool(self.target_theme_number and self.target_theme_number.strip())
-        has_kb = bool(self.target_kb_number and self.target_kb_number.strip())
-        if not has_theme and not has_kb:
-            raise ValueError("Either target_theme_number or target_kb_number must be provided")
-        return self
-
-
-class ClientExtractedEntity(BaseModel):
+class ClientExtractedEntity(ExtractedEntity):
     """Strict Layer 2 entity model submitted by the external extraction client."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    name: str
-    type: str
-    aliases: list[str] = Field(default_factory=list)
-    observations: list[str] = Field(default_factory=list)
-    observation_metadata: list[ClientObservationMetadata] | None = None
-    proposed_type: str | None = None
+    # Content fields: inherited from `ExtractedEntity`. The container declaration below changes only the item model to the strict agent model; `PT1` checks that all other parts of the field are equal to the reference. The type checker refuses a narrower item type for a `list` (a list is invariant); the code only reads these lists, thus the override is safe.
+    # If a later change makes the config of the reference model `BridgeTargetSpec` less strict, this override and `ClientBridgeTargetSpec` keep the agent schema strict.
+    bridge_targets: list[ClientBridgeTargetSpec] = Field(default_factory=list, max_length=MAX_BRIDGE_TARGETS_PER_ENTITY)  # ty: ignore[incompatible-attribute-override]
+    # Envelope field (`ENVELOPE_FIELDS["entity"]`).
     entity_id: str | None = None
-    based_on: list[str] = Field(default_factory=list)
-    bridge_targets: list[ClientBridgeTargetSpec] = Field(default_factory=list, max_length=MAX_BRIDGE_TARGETS_PER_ENTITY)
-    evidence: list[ClientSourceSpan] | None = None
 
 
-class ClientExtractedRelation(BaseModel):
+class ClientExtractedRelation(ExtractedRelation):
     """Strict Layer 2 relation model submitted by the external extraction client."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    source: str
-    target: str
-    type: str
-    fact: str | None = None
-    proposed_type: str | None = None
-    confidence: float = 0.9
-    valid_at: str | None = None
-    invalid_at: str | None = None
-    valid_from: str | None = None
-    valid_to: str | None = None
+    # Content fields: inherited from `ExtractedRelation`. Envelope fields (`ENVELOPE_FIELDS["relation"]`):
     source_id: str | None = None
     target_id: str | None = None
-    evidence: list[ClientSourceSpan] | None = None
-
-    @field_validator("confidence")
-    @classmethod
-    def _validate_confidence(cls, value: float) -> float:
-        if isinstance(value, bool) or not math.isfinite(value) or value < 0.0 or value > 1.0:
-            raise ValueError("confidence must be a finite number between 0.0 and 1.0")
-        return float(value)
 
 
-class ClientExtractionPayload(BaseModel):
+class ClientExtractionPayload(ExtractionContent):
     """Strict Layer 2 extraction submission payload (`extra='forbid'`, `strict=True`)."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
+    # Content fields: inherited from `ExtractionContent`. The three declarations below change only what the transport needs. `summary` has no default: the agent must send it, as the JSON schema of the API path requires it (`ExtractionResult.extraction_json_schema`). The two containers change only the item model to the strict agent model. `PT1` checks that all other parts of these fields are equal to the reference.
+    summary: str = Field(description=ExtractionContent.model_fields["summary"].description)
+    entities: list[ClientExtractedEntity] = Field(default_factory=list)  # ty: ignore[incompatible-attribute-override]
+    relations: list[ClientExtractedRelation] = Field(default_factory=list)  # ty: ignore[incompatible-attribute-override]
+    # Envelope fields (`ENVELOPE_FIELDS["payload"]`).
     schema_version: str = CLIENT_EXTRACTION_SCHEMA_VERSION
-    summary: str
     detail: str
-    worldview_hint: Literal["real", "fictional", "mixed"] | None = None
-    key_claims: list[str] = Field(default_factory=list)
-    entities: list[ClientExtractedEntity] = Field(default_factory=list)
-    relations: list[ClientExtractedRelation] = Field(default_factory=list)
     evidence: list[ClientSourceSpan] | None = None
     focus: str | None = None
     lang: str | None = None
     model: str | None = Field(default=None, description="Exact processing LLM model identifier (for example 'gemini-3.8-flash' or 'claude-sonnet-4-6'). Never pass an OAuth client_id or 'agent_client'.")
     renditions: dict[str, str] = Field(default_factory=dict, description="One AsciiDoc body for each template of `rendition_prompts` of extract_read, written with that prompt (keys: the template identifiers). Exactly the requested templates; empty when extract_read gives no `rendition_prompts`.")
+
+
+# The envelope fields of the agent payload: level -> field -> reason. An envelope field exists because of the transport, not because of the extraction content (EXTRACTION_PATH_PARITY_DESIGN.md Section 9.1). Each field of an agent model that is not in this list must be a field of the reference model of `src/claire/extract/provider.py` (`PT1`, `tests/test_extraction_path_parity.py`).
+ENVELOPE_FIELDS: dict[str, dict[str, str]] = {
+    "payload": {
+        "schema_version": "The version of the payload contract. The server refuses a payload of a different version.",
+        "model": "Provenance: the name of the model that the agent used. On the API path the server knows the model of its provider.",
+        "detail": "The body of the primary rendition. On the API path a separate provider call (`render_detail`) writes it; the agent sends it in the same payload.",
+        "renditions": "The bodies of the additional renditions that the staged document asks for (`rendition_prompts` of `extract_read`). The agent sends them in the same payload as the primary body.",
+        "lang": "Document metadata from the agent: the language of its output. The server keeps the value in `documents.meta`; it is not a part of the extraction content.",
+        "focus": "The extraction focus of the request. On the API path it is a parameter of the ingest call, kept in `documents.meta`; the agent sends it in the payload and the server keeps it in the same place.",
+        "evidence": "Grounding spans of the payload as a whole. The server only checks them against the source text (AED9); they are not extraction content and are not stored.",
+    },
+    "entity": {
+        "entity_id": "A reference to a stored entity of the personal knowledge base that the agent found with `entity_search`. It selects the entity to merge into; it is not extraction content.",
+    },
+    "relation": {
+        "source_id": "A reference to a stored entity as the source endpoint of the relation. It selects an entity; it is not extraction content.",
+        "target_id": "A reference to a stored entity as the target endpoint of the relation. It selects an entity; it is not extraction content.",
+    },
+    "bridge_target": {},
+}
 
 
 class _AtomicConnection(sqlite3.Connection):
@@ -1352,24 +1321,6 @@ def _validate_and_normalize_payload(
             obs_clean = str(obs or "").strip()
             if not obs_clean or len(obs_clean) > MAX_OBSERVATION_LEN:
                 errors.append({"field": f"entities[{idx}].observations[{o_idx}]", "code": "invalid_observation", "message": f"Observation must be 1..{MAX_OBSERVATION_LEN} characters."})
-        for om_idx, om in enumerate(ee.observation_metadata or []):
-            om_clean = str(om.text or "").strip()
-            if not om_clean or len(om_clean) > MAX_OBSERVATION_LEN:
-                errors.append({"field": f"entities[{idx}].observation_metadata[{om_idx}].text", "code": "invalid_observation", "message": f"Observation must be 1..{MAX_OBSERVATION_LEN} characters."})
-            try:
-                validate_temporal_interval(om.valid_from, om.valid_to)
-            except TemporalValidationError as exc:
-                errors.append({"field": f"entities[{idx}].observation_metadata[{om_idx}]", "code": exc.code, "message": str(exc)})
-            _validate_evidence_spans(om.evidence, field_prefix=f"entities[{idx}].observation_metadata[{om_idx}].evidence", raw_text=raw_text, normalized_raw_lower=normalized_raw_lower, errors=errors)
-
-        if len(ee.based_on) > AUTHORITY_IDS_MAX:
-            errors.append({"field": f"entities[{idx}].based_on", "code": "based_on_too_many", "message": f"based_on supports at most {AUTHORITY_IDS_MAX} authority IDs."})
-        for b_idx, bid in enumerate(ee.based_on):
-            b_str = str(bid or "").strip()
-            if not b_str or not any(form.fullmatch(b_str) for form in AUTHORITY_ID_FORMS):
-                errors.append({"field": f"entities[{idx}].based_on[{b_idx}]", "code": "invalid_based_on", "message": f"Invalid authority ID {bid!r}; expected wd:Q..., isbn:..., or orcid:...."})
-
-        _validate_evidence_spans(ee.evidence, field_prefix=f"entities[{idx}].evidence", raw_text=raw_text, normalized_raw_lower=normalized_raw_lower, errors=errors)
 
         ee_eid: str | None = None
         if ee.entity_id is not None:
@@ -1530,33 +1481,12 @@ def _validate_and_normalize_payload(
         errors.append({"field": f"relations[{idx}].{side}", "code": "dangling_relation_endpoint", "message": f"Relation {side} {clean_name!r} does not match any submitted or personal KB entity."})
         return None
 
-    candidate_edges: list[tuple[str, str, str, str | None, str | None]] = []
+    candidate_edges: list[tuple[str, str, str]] = []
     for idx, rel in enumerate(validated.relations):
         norm_rtype, r_is_prov = classify_relation_type(rel.type)
         rdef = None if r_is_prov else tbox.get_relation(norm_rtype)
         src_resolved = _resolve_endpoint(idx, "source", rel.source, rel.source_id, rdef.domain_types if rdef is not None else None)
         tgt_resolved = _resolve_endpoint(idx, "target", rel.target, rel.target_id, rdef.range_types if rdef is not None else None)
-
-        if rel.valid_at is not None and rel.valid_from is not None:
-            va_norm = try_normalize_utc_instant(rel.valid_at)
-            vf_norm = try_normalize_utc_instant(rel.valid_from)
-            if (va_norm is not None and vf_norm is not None and va_norm != vf_norm) or ((va_norm is None or vf_norm is None) and rel.valid_at.strip() != rel.valid_from.strip()):
-                errors.append({"field": f"relations[{idx}].valid_from", "code": "validation_error", "message": "Conflicting valid_at and valid_from values."})
-        if rel.invalid_at is not None and rel.valid_to is not None:
-            ia_norm = try_normalize_utc_instant(rel.invalid_at)
-            vt_norm = try_normalize_utc_instant(rel.valid_to)
-            if (ia_norm is not None and vt_norm is not None and ia_norm != vt_norm) or ((ia_norm is None or vt_norm is None) and rel.invalid_at.strip() != rel.valid_to.strip()):
-                errors.append({"field": f"relations[{idx}].valid_to", "code": "validation_error", "message": "Conflicting invalid_at and valid_to values."})
-        eff_vf = rel.valid_from if rel.valid_from is not None else rel.valid_at
-        eff_vt = rel.valid_to if rel.valid_to is not None else rel.invalid_at
-        temporal_ok = True
-        norm_eff_vf: str | None = None
-        norm_eff_vt: str | None = None
-        try:
-            norm_eff_vf, norm_eff_vt = validate_temporal_interval(eff_vf, eff_vt)
-        except TemporalValidationError as exc:
-            temporal_ok = False
-            errors.append({"field": f"relations[{idx}]", "code": exc.code, "message": str(exc)})
 
         if src_resolved and tgt_resolved:
             src_ident, src_type = src_resolved
@@ -1575,17 +1505,14 @@ def _validate_and_normalize_payload(
                 elif not is_self_loop and rdef is not None and rdef.acyclic:
                     src_node = src_ident[1] if src_ident[0] == "kb" else f"__payload_{src_ident[1]}"
                     tgt_node = tgt_ident[1] if tgt_ident[0] == "kb" else f"__payload_{tgt_ident[1]}"
-                    cycle_vf = norm_eff_vf if temporal_ok else None
-                    cycle_vt = norm_eff_vt if temporal_ok else None
-                    cycle = tbox_inference.find_acyclic_path(conn, kb_id=int(kb_id), source_id=src_node, target_id=tgt_node, rel_type=norm_rtype, valid_from=cycle_vf, valid_to=cycle_vt, extra_edges=candidate_edges)
+                    cycle = tbox_inference.find_acyclic_path(conn, kb_id=int(kb_id), source_id=src_node, target_id=tgt_node, rel_type=norm_rtype, extra_edges=candidate_edges)
                     if cycle is not None:
                         errors.append({"field": f"relations[{idx}]", "code": "tbox_cycle_detected", "message": f"Cycle detected for acyclic relation {norm_rtype!r}."})
                     else:
-                        candidate_edges.append((src_node, tgt_node, norm_rtype, cycle_vf, cycle_vt))
+                        candidate_edges.append((src_node, tgt_node, norm_rtype))
         if rel.proposed_type is not None and str(rel.proposed_type).strip():
             if not _PROVISIONAL_TYPE_RE.match(str(rel.proposed_type).strip()):
                 errors.append({"field": f"relations[{idx}].proposed_type", "code": "invalid_proposed_type", "message": "proposed_type must match lowercase snake_case ^[a-z][a-z0-9_]{1,47}$."})
-        _validate_evidence_spans(rel.evidence, field_prefix=f"relations[{idx}].evidence", raw_text=raw_text, normalized_raw_lower=normalized_raw_lower, errors=errors)
 
     return validated, cleaned_summary, detail_html, clean_claims, referenced_kb_entities, errors
 
@@ -1665,7 +1592,7 @@ def _call_provider_embed_many(provider: Any, texts: list[str], *, titles: list[s
     return fn(texts, **kwargs)
 
 
-def _build_merged_referenced_entity(conn: sqlite3.Connection, existing_ent: Entity, *, kb_id: int, clean_name: str, clean_aliases: list[str], clean_obs: list[str], doc_id: str, provisional: bool, clean_based_on: list[str] | None = None, worldview: Worldview = "real") -> tuple[Entity, list[dict[str, str]]]:
+def _build_merged_referenced_entity(conn: sqlite3.Connection, existing_ent: Entity, *, kb_id: int, clean_name: str, clean_aliases: list[str], clean_obs: list[str], doc_id: str, provisional: bool, worldview: Worldview = "real") -> tuple[Entity, list[dict[str, str]]]:
     """Merge the extraction into an entity that the agent named by ID. The alias rules are the rules of the resolver merge (ALIAS_CORRECTION_DESIGN.md Sections 9.3 and 15): an excluded alias is not added, and an alias that is the name of another entity of the knowledge base is refused. Return the entity and the refused aliases (``{"alias", "other_id"}``)."""
     excluded = alias_store.excluded_norms(conn, kb_id, existing_ent.id)
     merged_aliases = list(dict.fromkeys(existing_ent.aliases))
@@ -1688,12 +1615,6 @@ def _build_merged_referenced_entity(conn: sqlite3.Connection, existing_ent: Enti
     merged_props = dict(existing_ent.props or {})
     if worldview != "real":
         merged_props.pop("same_as", None)
-    if clean_based_on:
-        existing_bo = [v for v in (merged_props.get("based_on") or []) if isinstance(v, str) and authority_ids([v])]
-        incoming_bo = [v for v in clean_based_on if isinstance(v, str) and authority_ids([v])]
-        merged_bo = sorted(set([*existing_bo, *incoming_bo]))[:AUTHORITY_IDS_MAX]
-        if merged_bo:
-            merged_props["based_on"] = merged_bo
     return Entity(
         id=existing_ent.id,
         type=existing_ent.type,
@@ -1750,7 +1671,7 @@ def _precompute_entity_embeddings(
         eff_type, _ = classify_entity_type(ee.type)
         clean_name = ee.name.strip()
         clean_aliases = [a.strip() for a in ee.aliases if a.strip()]
-        clean_obs = list(dict.fromkeys([*(o.strip() for o in ee.observations if o.strip()), *(om.text.strip() for om in (ee.observation_metadata or []) if om.text.strip())]))
+        clean_obs = list(dict.fromkeys(o.strip() for o in ee.observations if o.strip()))
         provisional = bool(ee.proposed_type and ee.proposed_type.strip())
         if ee.entity_id and ee.entity_id.strip() in ref_map:
             preview_ent, _refused = _build_merged_referenced_entity(
@@ -2052,8 +1973,7 @@ def submit_client_extraction(
             eff_type, _ = classify_entity_type(ee.type)
             clean_name = ee.name.strip()
             clean_aliases = [a.strip() for a in ee.aliases if a.strip()]
-            clean_obs = list(dict.fromkeys([*(o.strip() for o in ee.observations if o.strip()), *(om.text.strip() for om in (ee.observation_metadata or []) if om.text.strip())]))
-            clean_based_on = sorted({b.strip() for b in ee.based_on if b.strip() and authority_ids([b.strip()])})[:AUTHORITY_IDS_MAX]
+            clean_obs = list(dict.fromkeys(o.strip() for o in ee.observations if o.strip()))
             provisional = bool(ee.proposed_type and ee.proposed_type.strip())
 
             pre_primary, pre_target = precomputed_vectors.get(idx, (None, None))
@@ -2068,7 +1988,6 @@ def submit_client_extraction(
                     clean_obs=clean_obs,
                     doc_id=doc_id,
                     provisional=provisional,
-                    clean_based_on=clean_based_on,
                     worldview=kb_wv,
                 )
                 dbm.upsert_entity(atomic_conn, updated_ent, kb_id=int(kb_id))
@@ -2110,7 +2029,6 @@ def submit_client_extraction(
                     provider=embed_provider,
                     target_vec=pre_target,
                     fail_on_target_error=True,
-                    props={"based_on": clean_based_on} if clean_based_on else None,
                     worldview=kb_wv,
                 )
                 ent = res.entity
@@ -2129,29 +2047,9 @@ def submit_client_extraction(
             resolved_by_id[ent.id] = ent
             resolved_entity_by_idx[idx] = ent
 
-            obs_entries: list[tuple[str, str | None, str | None, list[ClientSourceSpan] | None]] = []
-            meta_obs_texts: set[str] = set()
-            for om in ee.observation_metadata or []:
-                om_text = om.text.strip()
-                if not om_text:
-                    continue
-                meta_obs_texts.add(om_text)
-                try:
-                    om_vf, om_vt = validate_temporal_interval(om.valid_from, om.valid_to)
-                except TemporalValidationError as exc:
-                    raise ClientExtractionError(422, exc.code, str(exc)) from exc
-                obs_entries.append((om_text, om_vf, om_vt, om.evidence or ee.evidence))
             for obs_text in clean_obs:
-                if obs_text not in meta_obs_texts:
-                    obs_entries.append((obs_text, None, None, ee.evidence))
-
-            for obs_text, om_vf, om_vt, obs_spans in obs_entries:
-                obs_prop = dbm.upsert_proposition(atomic_conn, kb_id=int(kb_id), subject_entity_id=ent.id, predicate="observation", object_entity_id=None, literal_text=obs_text, origin="asserted", provisional=provisional, confidence=1.0, valid_from=om_vf, valid_to=om_vt, recorded_at=commit_ts, commit=False)
-                if obs_spans:
-                    for sp in obs_spans:
-                        dbm.add_proposition_evidence(atomic_conn, proposition_id=str(obs_prop["id"]), kb_id=int(kb_id), document_id=doc_id, extraction_id=ext_id, quote=sp.quote, span_start=sp.start, span_end=sp.end, recorded_at=commit_ts, commit=False)
-                else:
-                    dbm.add_proposition_evidence(atomic_conn, proposition_id=str(obs_prop["id"]), kb_id=int(kb_id), document_id=doc_id, extraction_id=ext_id, recorded_at=commit_ts, commit=False)
+                obs_prop = dbm.upsert_proposition(atomic_conn, kb_id=int(kb_id), subject_entity_id=ent.id, predicate="observation", object_entity_id=None, literal_text=obs_text, origin="asserted", provisional=provisional, confidence=1.0, recorded_at=commit_ts, commit=False)
+                dbm.add_proposition_evidence(atomic_conn, proposition_id=str(obs_prop["id"]), kb_id=int(kb_id), document_id=doc_id, extraction_id=ext_id, recorded_at=commit_ts, commit=False)
 
             if provisional:
                 dbm.log_proposal(atomic_conn, "entity_type", str(ee.proposed_type).strip(), clean_name, document_id=doc_id, kb_id=int(kb_id))
@@ -2220,8 +2118,6 @@ def submit_client_extraction(
             if src_ent is None or tgt_ent is None:
                 raise ClientExtractionError(422, "dangling_relation_endpoint", f"Unable to resolve relation endpoints for {rel.source!r} -> {rel.target!r}.")
 
-            eff_vf = rel.valid_from if rel.valid_from is not None else rel.valid_at
-            eff_vt = rel.valid_to if rel.valid_to is not None else rel.invalid_at
             rel_prov = bool(rel.proposed_type and rel.proposed_type.strip())
             try:
                 ev = tbox_inference.validate_edge_for_commit(
@@ -2233,33 +2129,18 @@ def submit_client_extraction(
                     source_type=src_ent.type,
                     target_type=tgt_ent.type,
                     provisional=rel_prov,
-                    valid_from=eff_vf,
-                    valid_to=eff_vt,
                     check_cycle=True,
                 )
-            except TemporalValidationError as exc:
-                raise ClientExtractionError(422, exc.code, str(exc)) from exc
             except tbox_inference.TBoxValidationError as exc:
                 raise ClientExtractionError(exc.status_code, exc.code, str(exc)) from exc
 
             props: dict[str, Any] = {}
-            lit_fact = rel.fact.strip() if rel.fact and rel.fact.strip() else None
-            if lit_fact:
-                props["fact"] = lit_fact
-            if ev.valid_from is not None:
-                props["valid_from"] = ev.valid_from
-            if ev.valid_to is not None:
-                props["valid_to"] = ev.valid_to
-            if rel.valid_at:
-                props["valid_at"] = rel.valid_at
-            if rel.invalid_at:
-                props["invalid_at"] = rel.invalid_at
             if rel.proposed_type and rel.proposed_type.strip():
                 props["proposed_type"] = rel.proposed_type.strip()
                 dbm.log_proposal(atomic_conn, "relation_type", rel.proposed_type.strip(), f"{src_ent.name} -> {tgt_ent.name}", document_id=doc_id, kb_id=int(kb_id))
                 proposals_logged += 1
 
-            evidence_dicts = [{"document_id": doc_id, "extraction_id": ext_id, "quote": sp.quote, "span_start": sp.start, "span_end": sp.end} for sp in (rel.evidence or [])]
+            # The confidence of an asserted relation is the server value (the `Relation` default), as on the API path. The payload has no confidence field.
             rel_obj = Relation(
                 id=new_id("r"),
                 type=ev.canonical_type,
@@ -2267,11 +2148,10 @@ def submit_client_extraction(
                 target_id=tgt_ent.id,
                 props=props,
                 sources=[doc_id],
-                confidence=float(rel.confidence),
                 provisional=ev.provisional,
                 created_at=commit_ts,
             )
-            if dbm.upsert_relation(atomic_conn, rel_obj, kb_id=int(kb_id), origin="asserted", valid_from=ev.valid_from, valid_to=ev.valid_to, literal_text=lit_fact, extraction_id=ext_id, evidence=evidence_dicts or None, commit=False):
+            if dbm.upsert_relation(atomic_conn, rel_obj, kb_id=int(kb_id), origin="asserted", extraction_id=ext_id, commit=False):
                 relations_added += 1
 
             tbox_inference.materialize_symmetry_for_edge(
@@ -2280,10 +2160,8 @@ def submit_client_extraction(
                 source_id=src_ent.id,
                 target_id=tgt_ent.id,
                 rel_type=ev.canonical_type,
-                confidence=float(rel.confidence),
+                confidence=rel_obj.confidence,
                 provisional=ev.provisional,
-                valid_from=ev.valid_from,
-                valid_to=ev.valid_to,
                 sources=[doc_id],
                 commit=False,
             )

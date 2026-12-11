@@ -79,7 +79,7 @@ def _valid_payload(*, entities: list[dict] | None = None, relations: list[dict] 
         {"name": "ReasoningEngine", "type": "Concept", "aliases": [], "observations": ["Supports structured outputs"]},
     ]
     default_relations = relations if relations is not None else [
-        {"source": "OpenAI", "target": "ReasoningEngine", "type": "uses", "fact": "OpenAI uses ReasoningEngine", "confidence": 0.95},
+        {"source": "OpenAI", "target": "ReasoningEngine", "type": "uses"},
     ]
     body: dict = {
         "schema_version": ce.CLIENT_EXTRACTION_SCHEMA_VERSION,
@@ -330,9 +330,15 @@ def test_layer2_layer3_gates_reject_invalid_payloads_with_zero_partial_writes(tm
     res_extra = _run_submit(p_extra)
     assert res_extra["ok"] is False and any(e["code"] == "schema_validation_error" for e in res_extra["errors"])
 
-    p_strict = _valid_payload(relations=[{"source": "OpenAI", "target": "ReasoningEngine", "type": "uses", "confidence": "0.9"}])
+    # strict=True: no type coercion. A string is not accepted for an integer field.
+    p_strict = _valid_payload(evidence=[{"start": "0", "end": 6, "quote": "OpenAI"}])
     res_strict = _run_submit(p_strict)
-    assert res_strict["ok"] is False and any(e["code"] == "schema_validation_error" for e in res_strict["errors"])
+    assert res_strict["ok"] is False and any(e["code"] == "schema_validation_error" and e["field"] == "evidence.0.start" for e in res_strict["errors"])
+
+    # PO1 (a): relation confidence and the agent-only content fields are not in the schema; a payload that sends one gets the normal schema error.
+    for removed_field, removed_value in (("confidence", 0.9), ("fact", "OpenAI uses ReasoningEngine"), ("valid_from", "2024-01-01"), ("evidence", [{"quote": "OpenAI"}])):
+        res_removed = _run_submit(_valid_payload(relations=[{"source": "OpenAI", "target": "ReasoningEngine", "type": "uses", removed_field: removed_value}]))
+        assert res_removed["ok"] is False and [(e["code"], e["field"]) for e in res_removed["errors"]] == [("schema_validation_error", f"relations.0.{removed_field}")]
 
     # 2. Layer 3 summary + AsciiDoc leaks
     res_md = _run_submit(_valid_payload(summary="[MOCK] bad summary", detail="# Markdown Heading\n\n**bold** text\n```\ncode\n```"))
@@ -502,7 +508,7 @@ def test_option_b_embedding_failure_rolls_back_atomically_and_dual_embeds_aed7(t
             {"name": "Anthropic", "type": "Org", "aliases": [], "observations": ["Developed Constitutional AI"]},
             {"name": "ClaudeCore", "type": "Concept", "aliases": [], "observations": ["Safety alignment approach"]},
         ],
-        relations=[{"source": "Anthropic", "target": "ClaudeCore", "type": "uses", "fact": "Anthropic uses ClaudeCore"}],
+        relations=[{"source": "Anthropic", "target": "ClaudeCore", "type": "uses"}],
     )
     re_ok = ce.submit_client_extraction(
         world.settings.db_file,
@@ -924,7 +930,7 @@ def test_force_reingest_restage_and_force_claim_reextraction(tmp_path: Path) -> 
                 {"name": "OldOnlyEntity", "type": "Concept", "aliases": [], "observations": ["First pass only"]},
                 {"name": "GraphRAG", "type": "Framework", "aliases": [], "observations": ["First pass shared"]},
             ],
-            relations=[{"source": "GraphRAG", "target": "OldOnlyEntity", "type": "uses", "fact": "GraphRAG uses OldOnlyEntity"}],
+            relations=[{"source": "GraphRAG", "target": "OldOnlyEntity", "type": "uses"}],
         ),
         kb_settings=world.settings,
         root_settings=world.settings,
@@ -976,7 +982,7 @@ def test_force_reingest_restage_and_force_claim_reextraction(tmp_path: Path) -> 
                 {"name": "GraphRAG", "type": "Framework", "aliases": [], "observations": ["Second pass updated"]},
                 {"name": "VectorSearch", "type": "Concept", "aliases": [], "observations": ["Combined with GraphRAG"]},
             ],
-            relations=[{"source": "GraphRAG", "target": "VectorSearch", "type": "uses", "fact": "GraphRAG uses VectorSearch"}],
+            relations=[{"source": "GraphRAG", "target": "VectorSearch", "type": "uses"}],
         ),
         kb_settings=world.settings,
         root_settings=world.settings,
@@ -1065,7 +1071,7 @@ def test_force_reingest_lifts_tombstones_refetches_in_place_and_purges_old_extra
                 {"name": "GraphRAG", "type": "Framework", "proposed_type": "graph_framework", "aliases": [], "observations": ["First pass"]},
                 {"name": "OldConcept", "type": "Concept", "aliases": [], "observations": ["Stale concept"]},
             ],
-            relations=[{"source": "GraphRAG", "target": "OldConcept", "type": "uses", "fact": "GraphRAG uses OldConcept"}],
+            relations=[{"source": "GraphRAG", "target": "OldConcept", "type": "uses"}],
         ),
         kb_settings=world.settings,
         root_settings=world.settings,
@@ -1100,7 +1106,7 @@ def test_force_reingest_lifts_tombstones_refetches_in_place_and_purges_old_extra
                 {"name": "Rust", "type": "Tool", "aliases": [], "observations": ["Systems language"]},
                 {"name": "Smoltcp", "type": "Framework", "aliases": [], "observations": ["User-space TCP/IP"]},
             ],
-            relations=[{"source": "Smoltcp", "target": "Rust", "type": "uses", "fact": "Smoltcp uses Rust"}],
+            relations=[{"source": "Smoltcp", "target": "Rust", "type": "uses"}],
         ),
         kb_settings=world.settings,
         root_settings=world.settings,

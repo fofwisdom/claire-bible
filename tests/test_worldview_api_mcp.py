@@ -769,12 +769,12 @@ def test_mcp_tools_worldview_metadata_spec_and_contribution_firewall(wv_world: _
     assert sub_remote["target_worldview"] == "real"
     assert sub_remote["operation"] == "contrib_submit"
 
-    # 5. extract_submit preserves fictional effective_knowledge_type (stores based_on, never same_as)
+    # 5. extract_submit in a fictional knowledge base never stores same_as. based_on is not a field of the agent schema (PO1 (a) of EXTRACTION_PATH_PARITY_DESIGN.md): a payload that sends it gets the normal schema error.
     staged = _mcp(w.client, w.alice_oauth_write, "extract_stage", {"text": "Fictional chronicle of 갑 modeled on wd:Q999999.", "title": "Chronicle II"})
     doc_id = staged["document_id"]
     claimed = _mcp(w.client, w.alice_oauth_write, "extract_claim", {"document_id": doc_id})
     payload = {
-        "schema_version": "agent-extract-v1",
+        "schema_version": "agent-extract-v2",
         "model": "gemini-3.8-flash",
         "summary": "Chronicle II depicts the fictional figure 갑 inspired by a historical archive.",
         "detail": "= Chronicle II\n\n== Overview\n\nChronicle II depicts the fictional figure 갑 inspired by a historical archive.",
@@ -785,11 +785,13 @@ def test_mcp_tools_worldview_metadata_spec_and_contribution_firewall(wv_world: _
                 "type": "Person",
                 "observations": ["Fictional character in Chronicle II."],
                 "aliases": [],
-                "based_on": ["wd:Q999999"],
             }
         ],
         "relations": [],
     }
+    with_based_on = {**payload, "entities": [{**payload["entities"][0], "based_on": ["wd:Q999999"]}]}
+    refused = _mcp(w.client, w.alice_oauth_write, "extract_submit", {"document_id": doc_id, "claim_token": claimed["claim_token"], "expected_content_hash": claimed["expected_content_hash"], "payload": with_based_on, "dry_run": True})
+    assert refused["ok"] is False and [(e["code"], e["field"]) for e in refused["errors"]] == [("schema_validation_error", "entities.0.based_on")], refused
     dry = _mcp(
         w.client,
         w.alice_oauth_write,
@@ -822,7 +824,7 @@ def test_mcp_tools_worldview_metadata_spec_and_contribution_firewall(wv_world: _
         assert len(rows) == 1
         props = json.loads(rows[0]["props"] or "{}")
         assert "same_as" not in props
-        assert props.get("based_on") == ["wd:Q999999"]
+        assert "based_on" not in props
     finally:
         conn.close()
 
@@ -940,7 +942,7 @@ def test_http_e2e_unverified_personal_doc_verify_as_real_and_contribute(wv_world
     doc_id = staged["document_id"]
     claimed = _mcp(w.client, w.alice_oauth_write, "extract_claim", {"document_id": doc_id})
     payload = {
-        "schema_version": "agent-extract-v1",
+        "schema_version": "agent-extract-v2",
         "model": "gemini-3.8-flash",
         "summary": "Benchmark report comparing consensus latency across three clusters.",
         "detail": "= Distributed Benchmark 2026\n\n== Results\n\nLatency stayed under 4ms.",

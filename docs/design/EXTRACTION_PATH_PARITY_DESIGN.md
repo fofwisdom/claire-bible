@@ -233,6 +233,31 @@ Only **`D5` to `D7`** come from `AED4-rev` ("a request of an agent client never 
 - Effort: the API path applies an effort (`high` in the measurement). The agent path has no effort setting. The owner did not ask about it.
 - Re-extraction and regeneration paths (`force=True`, `graph_only`).
 
+### 6.4 Differences found by the `PP2` map (2026-12-11)
+
+A read-only subagent compared the two store paths step by step after `PP1` (44 steps). It found more differences than Section 6.1. The IDs continue after `D10`. The column "Decision" is the decision of the coordinator under the authority that the owner delegated for small decisions; the owner can change each one. "Align" means that both paths do what the API path does now, unless the row says more. The implementer of `PP2` checks each row against the code before the change.
+
+| ID | What | API path (reference) | Agent path | Decision |
+| :--- | :--- | :--- | :--- | :--- |
+| `D11` | Entity type that is not a seed type | `classify_entity_type` keeps the raw type and stores the entity as provisional | Dry-run errors `unknown_entity_type` and `tbox_abstract_class` | Split as `PO7` (a). `unknown_entity_type`: provisional on both paths (as `D4`); the dry run gives a warning, not an error. `tbox_abstract_class`: stays a dry-run error (a TBox rule, as `D3`); allowed difference. |
+| `D12` | Item checks of the agent dry run: `entity_name_invalid`, `invalid_proposed_type`, `invalid_observation`, `entity_id` checks, `duplicate_entity_type_conflict`, `hard_invariant_violation`, `relation_self_loop`, `tbox_cycle_detected`, `dangling_relation_endpoint` | Drops self-loops, cycles, and missing endpoints; the resolver (Gate 5) refuses a colliding alias | Dry-run error | Allowed difference (interactive gate, same class as `D3`). A corrected payload gives the same graph; `PT2` checks this. |
+| `D13` | Entity frame text for the embedding | `format_entity_frame` of the raw `ExtractedEntity` | Frame of the normalized entity | Align to one frame of the normalized fields, the frame that `sync_entity_space_embeddings` also uses. A small change of the reference. |
+| `D14` | Entity `provisional` flag | From `classify_entity_type` only | From `proposed_type` | Align to the API path. |
+| `D15` | How a relation endpoint is found | Exact name among the payload entities | Also normalized names, resolved names, and a KB-wide name lookup | Align to the API path, plus the envelope references `source_id` / `target_id` (interpretation 1). The KB-wide name lookup goes. A name with no match gives `dangling_relation_endpoint` in the dry run (`D12`). |
+| `D16` | Proposal rows and relation `props` | Raw `proposed_type`, raw names as proposal context, no `props["proposed_type"]` | Stripped value, resolved names as context, `props["proposed_type"]` | Align to the API context and `props`. Both paths strip `proposed_type` and log no proposal when it is empty. Stored rows stay. |
+| `D17` | Relation that fails at apply time (a merge changed an endpoint type after a clean dry run) | Dropped and counted | 422 and a full rollback | Align: drop, count, and report it (`relations_dropped`). The agent result gets an additive warning list. |
+| `D18` | Document `meta` keys of each run | `resolution_log` only when decisions exist; `heatmap_matrix`; a stale `relation_log` or `relation_shadow` stays, because `update_document_meta` merges keys | `resolution_log` always (`[]`); no heatmap | Align to one fixed key set on each run: `resolution_log` (`[]` when empty), `has_decision_stream`, `heatmap_matrix`, `relation_log` and `relation_shadow` (removed when empty). Each path removes the provenance keys of the other path. This corrects the reference: the graph rollback reads an old `resolution_log` again. |
+| `D19` | `notices_for_ingest` | Runs | Does not run | Align. |
+| `D20` | Order and conditions of the post-commit hooks | One order | Another order; theme and auto contribution only with settings, else `recompute_personal_worldview` | Align to one order. Both paths keep the `recompute_personal_worldview` branch when there are no settings. |
+| `D21` | Transaction and embedding mechanics | Commit per entity; lazy embedding | Atomic commit; embeddings before the transaction; `fail_on_target_error`; refusal without an embedding provider (`C2`) | Allowed difference (`commit_mode`, `C2`). |
+| `D22` | Clean-up of the earlier run on re-extraction | Graph rollback only; old proposals stay | Deletes the old `extractions` and `proposals` rows | Allowed difference; Section 6.3 does not compare re-extraction. Not scheduled. |
+| `D23` | Side effects of the detail write | `set_document_detail` marks presentations as stale and syncs the published object | Guarded UPDATE without these effects | Align at the caller: a db helper without commit after the guarded UPDATE. |
+| `D24` | Relation id and timestamps | Id prefix `rel_` | Id prefix `r_`; commit time | Align the id prefix; both paths take the time from the provenance. |
+| `D25` | `extractions.raw_response` | Provider JSON | Payload dump and provenance | Allowed difference (provenance). |
+| `D26` | Bridge targets | Hint from the document or the extraction; validates with the payload type, then checks the class of the resolved type | Hint from the payload; validates with the resolved type | Align to the API rule. |
+| `D27` | Expand queue | Runs | Does not run | Allowed difference in `PP2` (`AED4-rev`). The implementer records which extraction mode the expand worker uses. |
+| `D28` | `promote_parent_jobs` | Runs | Does not run | The implementer checks whether a rendition job can wait on an inbox row that the agent path staged. If it can, align. |
+
 ---
 
 ## 7. History: why the agent path does not follow the reference policy
@@ -368,6 +393,10 @@ Interpretations by the agent (small decisions that the answers do not state; the
 5. **`PO1` and the agent clients.** The extractor template (`agent_clients/common/agents/extractor.md.tmpl`) and the rules template (`agent_clients/common/rules/AGENTS.md.tmpl`) name some of the removed fields. `PP1` updates each text that tells an agent to write a removed field, and gives the bundle a new revision. An old bundle that sends a removed field gets a `dry_run` schema error and reads the current schema from `extract_spec`.
 6. **`PO4` scope.** `D10` names the rejection by `is_corrupted_summary` / `is_preface_summary` and the rejection by `evaluate_summary_verdict` (`client_extraction.py` `_validate_summary`, the last 3 checks). `PP2` removes these 3 checks. The agent path then applies `clean_plain_summary` to the summary, as `GeminiProvider` does, and stores the result. The checks `summary_empty`, `summary_mock_placeholder`, and `summary_markup_leak` are not in `D10`. They stay as envelope checks of the payload format (same class as the AsciiDoc lint, Section 9.2) and get an entry in `ALLOWED_PATH_DIFFERENCES`.
 7. **Gate command.** Section 13.2 names `.venv/bin/ruff check`. This repository has no `ruff` (not in `pyproject.toml`, not in `.venv/bin`, not in `PATH`; measured 2026-12-11). The static gate is `.venv/bin/ty check`. The agent does not install a new tool for the gate.
+8. **Differences after `D10`.** The `PP2` map found `D11` to `D28`. Section 6.4 gives the decision for each one.
+9. **Judgements during `apply_extraction`.** Section 9.2 says that `plan_extraction` lists the judgement requests and `apply_extraction` applies the answers. The resolver asks the judge inside its gate sequence, and the candidates of entity N exist only after entities 1 to N-1 are stored; relation candidates exist only after resolution. Answers made before `apply_extraction` would need a second, read-only copy of the resolver, which is the drift that this design removes. Thus `apply_extraction` takes a judgement port (`JudgementSource`) and asks it at the same points as today. The API path gives a port that calls the provider. In `atomic` mode, `apply_extraction` refuses a port that calls a provider (`AED4-rev`). In `PP2` the agent path gives a port with no answers (`D5`–`D7` stay as today). `PP3` gives a port that answers from the agent `judgements`, and `PT3` compares the requests that the port received with the `judgement_requests` of the dry run.
+10. **Stored 0.9 in old extraction JSON.** `build_graph_from_extraction` (`contributions.py`) and the provenance reader (`decision.py`) take the server value for an asserted relation (`Relation` default 1.0) and ignore a stored `confidence` (Section 14 notes 1 and 2).
+11. **`schema_version` default.** `PP3` changes the protocol version (`agent-extract-v3`) and makes the field required, so an old bundle gets a clear version error. `PP2` does not change it.
 
 ---
 
@@ -380,6 +409,34 @@ Interpretations by the agent (small decisions that the answers do not state; the
 | `PP1` | `PO1` | `src/claire/extract/provider.py`, `src/claire/ingest/client_extraction.py`, `tests/test_extraction_path_parity.py` | Define `ExtractionContent`; build `ClientExtractionPayload` from it plus the explicit envelope list; remove `confidence` from `ClientExtractedRelation`; apply `PO1`. **Done**: `PT1` passes at all nesting levels. | `PT1` |
 | `PP2` | `PP1`, `PO4`, `PO7` | new `src/claire/ingest/extraction_store.py`, `src/claire/ingest/pipeline.py`, `src/claire/ingest/client_extraction.py` | Implement `plan_extraction` and `apply_extraction` (`commit_mode`: `per_entity` \| `atomic`); wire both paths to them; delete duplicate store logic from `pipeline.py` and `client_extraction.py`; restore `_run_document_merge_candidate_check` (`D8`) unconditionally on both paths; apply `PO4` (`D10`) and `PO7` (`D3`/`D4`). **Done**: zero duplicate store code; `D8` runs on agent commits; `ALLOWED_PATH_DIFFERENCES` is the sole delta list. | `PT2` (Phase A), `tests/test_pipeline.py`, `tests/test_client_extraction_ae5.py`, `tests/test_client_extraction_embed_and_lease.py`, `tests/test_tbox_inference_ingest.py`, `tests/test_cross_layer_ingest_lexicon.py`, `tests/test_document_merge_candidates.py` |
 | `PP5` | `PO2` | `src/claire/store/db.py` (and migration test in `tests/`) | Self-completing migration setting `confidence = 1.0` only where `confidence = 0.9` and every source in `sources` has `extraction_origin = 'agent_client'` (updating asserted relations, asserted propositions, and symmetric edges). **Done**: mixed-source rows and non-0.9 rows stay untouched; migration is idempotent. | Migration unit test on mixed-source copy |
+
+#### `PP2` plan (coordinator, 2026-12-11)
+
+Interfaces in `src/claire/ingest/extraction_store.py`:
+
+- `plan_extraction(conn, content, *, kb_id, worldview, document, references=None, vectors=None) -> StorePlan`. It reads only the fields of `ExtractionContent`. The envelope references (`entity_id`, `source_id`, `target_id`) come in through `references` (interpretation 1). It makes no writes; a test asserts that `conn.total_changes` does not change. `StorePlan` holds the normalized entities (with the frame text of `D13`), the relations with a verdict (`store`, `store_provisional`, or a drop reason), the bridge target errors, and the judgement requests that it can build before resolution.
+- `apply_extraction(conn, plan, judgements, *, provenance, commit_mode, vstore, embedder) -> StoreReport`. `judgements` is the port of interpretation 9. `provenance` holds the path, the extraction id, the D8 mode, the hook connection for `atomic` mode, and a finalizer for the provenance keys (`D9`, `D18`). The last step is `_run_document_merge_candidate_check` (`D8`); in `per_entity` mode it runs after the commit, in `atomic` mode on a new connection after `commit_atomic`.
+- `ALLOWED_PATH_DIFFERENCES`: entries of the shape `(diff_ids, what, scope, reason, removed_by)`. `scope` lists the `PT2` selectors.
+
+`ALLOWED_PATH_DIFFERENCES` at the end of `PP2`: provenance (`D25`, `meta.extraction_origin`, `meta.client_extraction`, `D9`), effort (Section 6.3), envelope format (Section 9.2, interpretation 6), `D3` (`PO7` (a)), `tbox_abstract_class` (`D11`), the item gates of `D12`, `D21`, `C2`, `D5`, `D6`, `D7` (removed by `PP3`), shadows (`PO5`), `D27`, agent notifications, `D22`. All other differences are aligned.
+
+Steps:
+
+| Step | Work |
+| :--- | :--- |
+| `W0` | Commit `PP1`. |
+| `W1` | `PT2` harness first, with a provisional list of differences, to measure the differences of today. Answer `D27` and `D28`. |
+| `W2` | `PO4` (b): remove the last 3 checks of `_validate_summary`; store `clean_plain_summary` of the summary. `PO7` (a): `unknown_relation_type` becomes a warning, and the relation is provisional. `D11`: `unknown_entity_type` becomes a warning, and the entity is provisional. |
+| `W3` | `extraction_store.py`: data classes, `plan_extraction`, ports, `ExtractionStoreError`, `ALLOWED_PATH_DIFFERENCES`. New `tests/test_extraction_store.py` (no writes in the plan, stable request ids, relation verdicts). Interpretation 10 (`contributions.py`, `decision.py`). |
+| `W4` | `apply_extraction` in `per_entity` mode: move the store loop and the post-commit hooks out of `pipeline.py`; `_extract_resolve_store_impl` calls plan and apply. Delete the `getattr` reads of `fact` and the time fields (interpretation 3). Keep `_auto_contribute_document` and `_start_contribution_revisions` importable from `pipeline.py`. |
+| `W5` | `atomic` mode; `submit_client_extraction` calls plan and apply. Keep the result counts of today. |
+| `W6` | `D8` as the last step of `apply_extraction` on both paths; remove the separate call in `pipeline.py`. Expect new candidate rows also in regenerate, refresh, and retry. |
+| `W7` | The agent dry run uses the verdicts of the plan (`D3` error, `D15` dangling endpoint); the gates of `D11` and `D12` stay. |
+| `W8` | Section 14 notes; then the Phase A gate (Section 13.2) and the new tests. |
+
+`PT2` fixture (two fresh databases, the same seed rows with fixed ids, personal KB, `CLAIRE_PROVIDER=mock`): a known relation; an unknown relation type with and without `proposed_type` (`D4`); a domain/range violation (`D3`); a symmetric relation; a Gate 1 link to a seed entity; an FTS-borderline entity; an entity with `proposed_type` (`D14`, `D16`); an alias collision inside the document; a lowercase endpoint name (`D15`); a self-loop; a seed document for `D8`. Path 1 runs the API path with a fixture provider. Path 2 runs dry run, the scripted edits for the expected dry-run codes, and commit. The comparison maps entity ids to `(normalized name, type)`, drops other ids and timestamps, and excludes only the `scope` of `ALLOWED_PATH_DIFFERENCES`. Variants: `D5` (judge says yes), `D6` (a cross-link), `D11`, `D12`. A comparator test changes one row and expects a failure.
+
+Known risks: the resolver can call the embedding provider inside the `atomic` transaction when it merges into a target space (exists today; keep and record); a merge by `entity_id` is not in `resolution_log` (`D5`, `PP3`); in `atomic` mode `apply_extraction` raises `ExtractionStoreError` and does not call `rollback`; the model lineage must be in `meta` before `_auto_contribute_document` copies `meta`; `build_graph_from_extraction` (`contributions.py`) is a third store loop that `PP2` does not wire (it still writes `props.proposed_type`).
 
 ### Phase B: Agent answers to server judgements (`D5`–`D7`, only when `PO3 = J-A`)
 
@@ -447,7 +504,7 @@ The coordinator updates this table after each unit passes its audit and its veri
 
 | Unit | State | Commit | Audit | Verification |
 | :--- | :--- | :--- | :--- | :--- |
-| `PP1` | not started | | | |
+| `PP1` | done (`ExtractionContent`; strict agent models inherit the reference models; `PO1` (a) fields removed; `ENVELOPE_FIELDS`; protocol `agent-extract-v2`; agent client bundle 0.0.21; `PT1` with 29 tests) | this commit | 3 rounds; BLOCKED once (hard-wrapped call arguments in E2E specs), then PASS; notes N1 and N2 fixed | Phase A gate 114 passed; `ty` passed; marketplace `--check` passed; marketplace, docs, and agent extraction tests 168 passed; 17 other affected files 183 passed (11 devnet skips); 7 changed E2E specs passed except `worldview_firewall` T1-F4-01 (see the note below); full unit suite 5172 passed, 2 failed (`test_principal` time-boundary, `test_cb_manuscript_backup`; both pass alone) |
 | `PP5` | done (schema v82, `_migrate_v82_agent_relation_confidence`; runs at each `init_db` call, see the note below) | this commit | PASS, 2 SHOULD-FIX fixed (tests pin the guards of the mirror updates; docstring and doc describe the no-row branch) | HEAD worktree with PP5 only: migration test 2 passed, schema/migration/docs tests 307 passed, Phase A gate files 85 passed, `ty` passed |
 | `PP2` | not started | | | |
 | `PP3` | not started | | | |
@@ -462,3 +519,4 @@ Notes from the audits (facts for the later units):
 - The agent path stores `props["proposed_type"]` on a relation; the API path does not. `PT2` of `PP2` shows this difference.
 - `ClientExtractionPayload.schema_version` has the current version as its default, thus a payload without the field is not refused for its version. This existed before `PP1`. For `PP2` or `PP3`.
 - Stored inferred edges `RULE_TRANSITIVE_*` from migrated relations keep their old decayed value until the next inference run.
+- `e2e/worldview_firewall.spec.js` T1-F4-01 (federation Offers, `same_as` merge in a `real` KB) fails without `PP1`: on a worktree of `5a2f1690` it failed in 2 of 3 runs (`expect(graphJson.entities.length).toBe(1)`, received 2). The test does not touch the agent payload. The other 44 tests of the spec pass with `PP1`. The flaky test is not in the scope of this design.

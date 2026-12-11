@@ -82,7 +82,7 @@ def _valid_client_payload(*, entities: list[dict] | None = None, relations: list
         "detail": "= 연대기 기록\n\n== 주요 인물\n\n갑은 가상의 도시에서 비밀 조직과 접촉하였다.\n",
         "key_claims": ["갑은 가상의 도시에서 유물을 탐색했다."],
         "entities": entities or [
-            {"name": "갑", "type": "Person", "aliases": ["Gap"], "observations": ["연대기의 주인공 인물"], "based_on": ["wd:Q999999"]},
+            {"name": "갑", "type": "Person", "aliases": ["Gap"], "observations": ["연대기의 주인공 인물"]},
         ],
         "relations": relations or [],
         "model": "gemini-3.8-flash",
@@ -310,7 +310,7 @@ def test_client_extraction_c4_based_on_spec_and_props_hydration(tmp_path: Path):
     fic_kb = km.define_kb("Chronicle Fiction", account_id=1, is_personal=False, knowledge_type="fictional")
 
     # Seed existing fictional entity with custom props + stale same_as to test props hydration & same_as stripping.
-    existing = Entity(id="ent_gap", type="Person", name="갑", aliases=[], props={"canon_role": "protagonist", "same_as": ["wd:Q12345"]}, observations=["초기 설정"], sources=["doc_0"])
+    existing = Entity(id="ent_gap", type="Person", name="갑", aliases=[], props={"canon_role": "protagonist", "same_as": ["wd:Q12345"], "based_on": ["wd:Q999999"]}, observations=["초기 설정"], sources=["doc_0"])
     dbm.upsert_entity(conn, existing, kb_id=fic_kb.id)
     doc = Document(id="doc_fic_1", url="https://example.com/fiction/chronicle-gap", title="Chronicle Gap", raw_text="갑은 가상의 도시에서 비밀 조직과 접촉하였다.", source_type="web", content_hash="h_fic_1")
     dbm.insert_document(conn, doc, kb_id=fic_kb.id, extraction_status="pending", raw_chars=len(doc.raw_text))
@@ -318,37 +318,13 @@ def test_client_extraction_c4_based_on_spec_and_props_hydration(tmp_path: Path):
     conn.commit()
     conn.close()
 
-    # Invalid based_on and >10 based_on fail validation in dry_run.
-    bad_res = ce.submit_client_extraction(
-        s.db_file,
-        kb_id=fic_kb.id,
-        account_id=1,
-        document_id=doc.id,
-        claim_token="tok1",
-        expected_content_hash="h_fic_1",
-        payload=_valid_client_payload(entities=[{"name": "갑", "type": "Person", "based_on": ["not:an-id"]}]),
-        dry_run=True,
-        root_settings=s,
-    )
-    assert bad_res["ok"] is False
-    assert any(e["code"] == "invalid_based_on" for e in bad_res["errors"])
+    # PO1 (a) of EXTRACTION_PATH_PARITY_DESIGN.md: based_on is not a field of the agent schema. A payload that sends it gets the normal schema error in dry_run.
+    for based_on_value in (["wd:Q999999"], ["not:an-id"], [f"wd:Q{i + 1}" for i in range(11)]):
+        bad_res = ce.submit_client_extraction(s.db_file, kb_id=fic_kb.id, account_id=1, document_id=doc.id, claim_token="tok1", expected_content_hash="h_fic_1", payload=_valid_client_payload(entities=[{"name": "갑", "type": "Person", "based_on": based_on_value}]), dry_run=True, root_settings=s)
+        assert bad_res["ok"] is False
+        assert [(e["code"], e["field"]) for e in bad_res["errors"]] == [("schema_validation_error", "entities.0.based_on")]
 
-    too_many = [f"wd:Q{i + 1}" for i in range(11)]
-    too_many_res = ce.submit_client_extraction(
-        s.db_file,
-        kb_id=fic_kb.id,
-        account_id=1,
-        document_id=doc.id,
-        claim_token="tok1",
-        expected_content_hash="h_fic_1",
-        payload=_valid_client_payload(entities=[{"name": "갑", "type": "Person", "based_on": too_many}]),
-        dry_run=True,
-        root_settings=s,
-    )
-    assert too_many_res["ok"] is False
-    assert any(e["code"] == "based_on_too_many" for e in too_many_res["errors"])
-
-    # Submit referencing existing entity_id: preserves canon_role (props hydration fix!), strips same_as, persists based_on!
+    # Submit referencing existing entity_id: preserves canon_role and the stored based_on (props hydration fix!), strips same_as. The agent path adds no authority ID.
     ok_res = ce.submit_client_extraction(
         s.db_file,
         kb_id=fic_kb.id,
@@ -358,8 +334,8 @@ def test_client_extraction_c4_based_on_spec_and_props_hydration(tmp_path: Path):
         expected_content_hash="h_fic_1",
         payload=_valid_client_payload(
             entities=[
-                {"name": "갑", "type": "Person", "entity_id": "ent_gap", "observations": ["유물을 탐색한다"], "based_on": ["wd:Q999999"]},
-                {"name": "비밀결사", "type": "Org", "observations": ["가상의 조직"], "based_on": ["wd:Q888888"]},
+                {"name": "갑", "type": "Person", "entity_id": "ent_gap", "observations": ["유물을 탐색한다"]},
+                {"name": "비밀결사", "type": "Org", "observations": ["가상의 조직"]},
             ]
         ),
         dry_run=False,
@@ -375,7 +351,7 @@ def test_client_extraction_c4_based_on_spec_and_props_hydration(tmp_path: Path):
     assert gap_after.props["based_on"] == ["wd:Q999999"]
     org_after = dbm.find_entities_by_norm(check_conn, "비밀결사", kb_id=fic_kb.id)[0]
     assert "same_as" not in org_after.props
-    assert org_after.props["based_on"] == ["wd:Q888888"]
+    assert "based_on" not in org_after.props
     check_conn.close()
 
 

@@ -136,7 +136,7 @@ def test_mcp_timed_call_records_domain_errors_as_error_and_success_as_success(tm
                         "claim_token": claim["claim_token"],
                         "expected_content_hash": claim["content_hash"],
                         "dry_run": True,
-                        "payload": {"schema_version": "agent-extract-v1", "summary": "[MOCK] invalid", "detail": "# Bad markdown"},
+                        "payload": {"schema_version": "agent-extract-v2", "summary": "[MOCK] invalid", "detail": "# Bad markdown"},
                     },
                 },
             ),
@@ -162,7 +162,7 @@ def test_mcp_timed_call_records_domain_errors_as_error_and_success_as_success(tm
                         "expected_content_hash": claim["content_hash"],
                         "dry_run": True,
                         "payload": {
-                            "schema_version": "agent-extract-v1",
+                            "schema_version": "agent-extract-v2",
                             "model": "claude-sonnet-4-6",
                             "summary": "OpenAI가 추론 모델 아키텍처와 구조화 출력 기능을 공개했다.",
                             "detail": "= 제목\n\n== 본문\n\nOpenAI가 추론 아키텍처를 공개했다.\n",

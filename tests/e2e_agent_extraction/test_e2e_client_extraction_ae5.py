@@ -82,7 +82,7 @@ def test_e2e_mcp_oauth_client_extraction_full_lifecycle_and_guards(claire_factor
 
     # 2. Verify readonly OAuth token can inspect spec but is denied all write/staging operations.
     _, spec_ro = mcp_call(env.client, ro_tok, "extract_spec", {})
-    assert _extract_mcp_json(spec_ro)["schema_version"] == "agent-extract-v1"
+    assert _extract_mcp_json(spec_ro)["schema_version"] == "agent-extract-v2"
     _, ro_stage_res = mcp_call(env.client, ro_tok, "extract_stage", {"text": "blocked text"})
     assert _extract_mcp_json(ro_stage_res)["error"] == "scope_insufficient"
     assert env.client.post("/api/client-extraction/stage", json={"text": "blocked"}, headers={"Authorization": f"Bearer {ro_tok}"}).status_code == 403
@@ -155,7 +155,7 @@ def test_e2e_mcp_oauth_client_extraction_full_lifecycle_and_guards(claire_factor
     assert env.client.post(f"/api/client-extraction/sources/{doc_id}/submit", json={"claim_token": claim_token, "expected_content_hash": content_hash, "kb": shared_kb.number, "payload": {"summary": "Valid", "detail": _clean_adoc_detail("T", "Body")}}, headers={"Authorization": f"Bearer {write_tok}"}).status_code == 403
 
     bad_payload = {
-        "schema_version": "agent-extract-v1",
+        "schema_version": "agent-extract-v2",
         "summary": "Claire combines FTS5 keyword search with vector embeddings.",
         "detail": "# Bad Markdown Heading",
         "entities": [{"name": "SharedForeignTool", "type": "Tool", "entity_id": "ent_foreign_shared"}],
@@ -168,7 +168,7 @@ def test_e2e_mcp_oauth_client_extraction_full_lifecycle_and_guards(claire_factor
     assert {"markdown_heading_leak", "cross_kb_entity_reference"}.issubset(fail_codes)
 
     valid_payload = {
-        "schema_version": "agent-extract-v1",
+        "schema_version": "agent-extract-v2",
         "model": "gemini-3.8-flash",
         "summary": "Claire combines SQLite FTS5 keyword search with Gemini Option B vector embeddings.",
         "detail": _clean_adoc_detail("Claire 아키텍처", "Claire는 *SQLite FTS5* 와 *Gemini 임베딩* 을 결합하여 검색 성능을 높인다."),
@@ -178,7 +178,7 @@ def test_e2e_mcp_oauth_client_extraction_full_lifecycle_and_guards(claire_factor
             {"name": "VectorPipeline", "type": "Concept", "aliases": [], "observations": ["Runs Option B embeddings"]},
         ],
         "relations": [
-            {"source": "ClaireArchitecture", "target": "VectorPipeline", "type": "uses", "fact": "ClaireArchitecture uses VectorPipeline", "confidence": 0.96},
+            {"source": "ClaireArchitecture", "target": "VectorPipeline", "type": "uses"},
         ],
         "evidence": [{"quote": "Claire architecture uses SQLite FTS5 and Gemini embeddings."}],
     }
@@ -306,7 +306,7 @@ def test_e2e_http_client_extraction_routes_and_optimistic_hash_conflict(claire_f
                     {"name": "PyTorch", "type": "Framework", "observations": ["Deep learning framework"]},
                     {"name": "Triton", "type": "Tool", "observations": ["GPU kernel compiler"]},
                 ],
-                "relations": [{"source": "PyTorch", "target": "Triton", "type": "integrates_with", "fact": "PyTorch integrates Triton"}],
+                "relations": [{"source": "PyTorch", "target": "Triton", "type": "integrates_with"}],
             },
         },
         headers=auth_hdr,
@@ -360,7 +360,7 @@ def test_e2e_direct_docx_and_multipart_file_staging_then_extraction(claire_facto
             {"name": "Claire Bible", "type": "Tool", "aliases": [], "observations": ["Direct file staging"]},
             {"name": "MCPServer", "type": "Framework", "aliases": [], "observations": ["Streamable HTTP transport"]},
         ],
-        "relations": [{"source": "Claire Bible", "target": "MCPServer", "type": "uses", "fact": "Claire Bible uses MCPServer", "confidence": 0.95}],
+        "relations": [{"source": "Claire Bible", "target": "MCPServer", "type": "uses"}],
     }
     _, dry_res = mcp_call(env.client, write_tok, "extract_submit", {"document_id": doc_id, "claim_token": claim_token, "expected_content_hash": content_hash, "payload": payload, "dry_run": True})
     assert _extract_mcp_json(dry_res)["ok"] is True
@@ -415,7 +415,7 @@ def test_e2e_mcp_and_http_reingest_and_regeneration(claire_factory) -> None:
             {"name": "ClairePipeline", "type": "Framework", "aliases": [], "observations": ["Initial pass"]},
             {"name": "LegacyNode", "type": "Concept", "aliases": [], "observations": ["Only in v1"]},
         ],
-        "relations": [{"source": "ClairePipeline", "target": "LegacyNode", "type": "uses", "fact": "ClairePipeline uses LegacyNode", "confidence": 0.9}],
+        "relations": [{"source": "ClairePipeline", "target": "LegacyNode", "type": "uses"}],
     }
     _, sub1 = mcp_call(env.client, write_tok, "extract_submit", {"document_id": doc_id, "claim_token": c1["claim_token"], "expected_content_hash": content_hash, "payload": payload_v1, "dry_run": False})
     assert _extract_mcp_json(sub1)["committed"] is True
@@ -443,7 +443,7 @@ def test_e2e_mcp_and_http_reingest_and_regeneration(claire_factory) -> None:
             {"name": "ClairePipeline", "type": "Framework", "aliases": [], "observations": ["Re-ingested pass"]},
             {"name": "UpdatedNode", "type": "Concept", "aliases": [], "observations": ["Only in v2"]},
         ],
-        "relations": [{"source": "ClairePipeline", "target": "UpdatedNode", "type": "uses", "fact": "ClairePipeline uses UpdatedNode", "confidence": 0.95}],
+        "relations": [{"source": "ClairePipeline", "target": "UpdatedNode", "type": "uses"}],
     }
     _, sub2 = mcp_call(env.client, write_tok, "extract_submit", {"document_id": doc_id, "claim_token": c2["claim_token"], "expected_content_hash": content_hash, "payload": payload_v2, "dry_run": False})
     assert _extract_mcp_json(sub2)["committed"] is True
@@ -466,7 +466,7 @@ def test_e2e_mcp_and_http_reingest_and_regeneration(claire_factory) -> None:
             {"name": "ClairePipeline", "type": "Framework", "aliases": [], "observations": ["Regenerated pass"]},
             {"name": "FinalRegenNode", "type": "Concept", "aliases": [], "observations": ["Final v3"]},
         ],
-        "relations": [{"source": "ClairePipeline", "target": "FinalRegenNode", "type": "uses", "fact": "ClairePipeline uses FinalRegenNode", "confidence": 0.98}],
+        "relations": [{"source": "ClairePipeline", "target": "FinalRegenNode", "type": "uses"}],
     }
     _, sub3 = mcp_call(env.client, write_tok, "extract_submit", {"document_id": doc_id, "claim_token": c3["claim_token"], "expected_content_hash": content_hash, "payload": payload_v3, "dry_run": False})
     assert _extract_mcp_json(sub3)["committed"] is True

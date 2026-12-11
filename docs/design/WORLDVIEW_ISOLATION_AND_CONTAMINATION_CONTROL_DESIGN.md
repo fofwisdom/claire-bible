@@ -216,9 +216,9 @@ Phase 1 adds a deterministic worldview guard in `contextual_research` `[proposal
 Preserve `ConfigDict(extra="forbid", strict=True)` (`C4`) across all schemas `[decision]`:
 
 1. **`src/claire/ingest/client_extraction.py`**:
-   - Add optional `based_on: list[str] = Field(default_factory=list)` (validated against `AUTHORITY_ID_FORMS`, max 10) on `ClientExtractedEntity`.
+   - Add optional `based_on: list[str] = Field(default_factory=list)` (validated against `AUTHORITY_ID_FORMS`, max 10) on `ClientExtractedEntity`. *(Revised 2026-12-11, [`EXTRACTION_PATH_PARITY_DESIGN.md`](EXTRACTION_PATH_PARITY_DESIGN.md) Section 11.1, owner decision `PO1` (a): the agent payload `agent-extract-v2` no longer has `based_on`; a stored `entities.props["based_on"]` stays, and `same_as` is still stripped in a non-`real` worldview.)*
    - Extend `get_extraction_spec(kb_worldview: Literal["real", "fictional"] = "real")` to return worldview-scoped prompt rules (`prompts.extract_system_prompt`, `prompts.render_detail_prompt`) and `"worldview": kb_worldview` inside the `ontology` dictionary.
-   - In `submit_client_extraction` (`extract_submit`), enforce the target KB's `effective_knowledge_type`: reject real-world `same_as` merges when `fictional` and store `based_on` in `entities.props["based_on"]`.
+   - In `submit_client_extraction` (`extract_submit`), enforce the target KB's `effective_knowledge_type`: reject real-world `same_as` merges when `fictional` and store `based_on` in `entities.props["based_on"]`. *(Revised 2026-12-11, `PO1` (a): the `same_as` rejection stays; the payload gives no `based_on` to store.)*
 2. **`src/claire/api/v1/schemas.py` & `src/claire/api/mcp_tools.py`**:
    - Place `"worldview": Literal["real", "fictional"]` inside `ExtractionSpecResponse.ontology` (`src/claire/api/v1/schemas.py::ExtractionSpecResponse`, `SealedModel`), preserving `ExtractionSpecResponse`'s top-level sealed fields across `D1`, `D5`, `D6`, and `D7`.
    - Add `effective_knowledge_type: Literal["real", "fictional"]` to `KnowledgeBaseSummary` (`GET /api/v1/kbs`, `GET /api/v1/kbs/{kb}`).

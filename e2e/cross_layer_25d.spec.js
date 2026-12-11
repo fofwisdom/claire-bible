@@ -12,7 +12,7 @@ let srv = null;
 
 function buildPayload(title, bodyText, entities = [], relations = [], extra = {}) {
   return {
-    schema_version: 'agent-extract-v1',
+    schema_version: 'agent-extract-v2',
     summary: `${title} summary for synthetic cross-layer test.`,
     detail: buildAdocDetail(title, bodyText),
     key_claims: [`${title} records synthetic test claims.`],

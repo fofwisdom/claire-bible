@@ -215,7 +215,7 @@ def test_e2e_tier_none_client_extraction_sliding_lease_batched_embed_and_hybrid_
     assert stub_genai.created_keys == [] and stub_genai.embed_calls == []
 
     payload = {
-        "schema_version": "agent-extract-v1",
+        "schema_version": "agent-extract-v2",
         "model": "claude-sonnet-4-6",
         "summary": "QuantumLatticeEngine은 VectorBridgePipeline과 SqliteHybridIndex를 결합해 벡터와 키워드 검색을 제공한다.",
         "detail": _clean_adoc_detail("Quantum Lattice 아키텍처", "QuantumLatticeEngine은 *VectorBridgePipeline* 과 *SqliteHybridIndex* 를 통해 하이브리드 검색을 수행한다."),
@@ -226,8 +226,8 @@ def test_e2e_tier_none_client_extraction_sliding_lease_batched_embed_and_hybrid_
             {"name": "SqliteHybridIndex", "type": "Tool", "aliases": [], "observations": ["Combines FTS5 and cosine similarity"]},
         ],
         "relations": [
-            {"source": "QuantumLatticeEngine", "target": "VectorBridgePipeline", "type": "uses", "fact": "QuantumLatticeEngine uses VectorBridgePipeline", "confidence": 0.96},
-            {"source": "QuantumLatticeEngine", "target": "SqliteHybridIndex", "type": "uses", "fact": "QuantumLatticeEngine uses SqliteHybridIndex", "confidence": 0.94},
+            {"source": "QuantumLatticeEngine", "target": "VectorBridgePipeline", "type": "uses"},
+            {"source": "QuantumLatticeEngine", "target": "SqliteHybridIndex", "type": "uses"},
         ],
         "evidence": [{"quote": "QuantumLatticeEngine connects VectorBridgePipeline with SqliteHybridIndex for deterministic hybrid retrieval."}],
     }
@@ -345,7 +345,7 @@ def test_e2e_strict_c2_no_fallback_on_rejected_and_inactive_personal_keys(claire
 
     # 2. Dana (rejected key) fails fast on extract_submit (dry_run=True and dry_run=False) across MCP, legacy HTTP, and v1 HTTP with 403 provider_key_rejected.
     submit_payload = {
-        "schema_version": "agent-extract-v1",
+        "schema_version": "agent-extract-v2",
         "model": "claude-sonnet-4-6",
         "summary": "Dana 문서 요약이다.",
         "detail": _clean_adoc_detail("Dana C2 문서", "엄격한 C2 정책으로 거절된 키는 서버 키로 폴백하지 않는다."),
@@ -429,7 +429,7 @@ def test_e2e_active_byok_member_uses_personal_key_not_server_key_for_extract_sub
     assert float(read_data["lease_expires_at"]) > float(claim["lease_expires_at"]) + 450.0
 
     byok_payload = {
-        "schema_version": "agent-extract-v1",
+        "schema_version": "agent-extract-v2",
         "model": "claude-sonnet-4-6",
         "summary": "ByokGraphModule은 PersonalIndexNode를 멤버 개인 API 키로 임베딩한다.",
         "detail": _clean_adoc_detail("BYOK 인덱싱 명세", "ByokGraphModule은 *PersonalIndexNode* 를 멤버의 개인 키로 임베딩하여 저장한다."),
@@ -439,7 +439,7 @@ def test_e2e_active_byok_member_uses_personal_key_not_server_key_for_extract_sub
             {"name": "PersonalIndexNode", "type": "Concept", "aliases": [], "observations": ["Stored in the member personal KB"]},
         ],
         "relations": [
-            {"source": "ByokGraphModule", "target": "PersonalIndexNode", "type": "uses", "fact": "ByokGraphModule indexes PersonalIndexNode", "confidence": 0.97},
+            {"source": "ByokGraphModule", "target": "PersonalIndexNode", "type": "uses"},
         ],
     }
 

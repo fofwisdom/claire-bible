@@ -22,7 +22,7 @@ async function openAndJoinKb(_request, ownerCookie, memberCookie, kbNum) {
 
 function buildValidPayload(title, bodyText, entities = [], relations = [], extra = {}) {
   return {
-    schema_version: 'agent-extract-v1',
+    schema_version: 'agent-extract-v2',
     summary: `${title} summary describing synthetic test subjects.`,
     detail: buildAdocDetail(title, bodyText),
     key_claims: [`${title} contains verifiable synthetic test claims.`],
@@ -31,6 +31,18 @@ function buildValidPayload(title, bodyText, entities = [], relations = [], extra
     model: 'gemini-3.8-flash',
     ...extra,
   };
+}
+
+// PO1 (a) (EXTRACTION_PATH_PARITY_DESIGN.md Section 11.1): the agent payload has no based_on and no other agent-only content field. Send the payload as a dry run and as a commit. Each response must be HTTP 422 with schema_validation_error at exactly the given field locations, and must not commit.
+async function expectRemovedFieldsRefused(request, token, staged, payload, fields) {
+  expect(staged.claimStatus).toBe(200);
+  for (const dryRun of [true, false]) {
+    const res = await srv.submitExtraction(request, token, { documentId: staged.documentId, claimToken: staged.claimJson.claim_token, expectedContentHash: staged.claimJson.expected_content_hash, payload, dryRun });
+    assertExtraction422(res, ['schema_validation_error']);
+    expect(res.json.dry_run).toBe(dryRun);
+    expect(res.json.committed).toBe(false);
+    expect(res.json.errors.filter((e) => e.code === 'schema_validation_error').map((e) => e.field).sort()).toEqual([...fields].sort());
+  }
 }
 
 function buildRemoteOffer({ activityId, actor, targetKbIri, docIri, title, entities, relations = [], knowledgeType = 'fictional', contextUrls = null, docPublished = '2026-12-01T10:00:00Z', capability = null }) {
@@ -151,7 +163,7 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
       title: 'Chronicle Gap Fictional Doc',
       text: `Source: https://example.com/novel/gap\n\n${bodyText}`,
       payload: buildValidPayload('Chronicle Gap Fictional Doc', bodyText, [
-        { name: '갑', type: 'Person', aliases: [], observations: ['Fictional warrior in Eastern Fantasy.'], based_on: ['wd:Q999999'] },
+        { name: '갑', type: 'Person', aliases: [], observations: ['Fictional warrior in Eastern Fantasy.'] },
         { name: 'Crystal Tower', type: 'Concept', aliases: [], observations: ['Fictional spire in Eastern Fantasy.'] },
         { name: 'Eastern Fantasy', type: 'Concept', aliases: [], observations: ['Fictional world setting.'] },
       ]),
@@ -176,7 +188,7 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
         title: `Member Fictional Lore ${i}`,
         text: `Personal chronicle ${i} of 갑 near Crystal Tower in Eastern Fantasy.`,
         payload: buildValidPayload(`Member Fictional Lore ${i}`, `Personal chronicle ${i} of 갑 near Crystal Tower in Eastern Fantasy.`, [
-          { name: '갑', type: 'Person', aliases: [], observations: [`Personal lore ${i}.`], based_on: ['wd:Q999999'] },
+          { name: '갑', type: 'Person', aliases: [], observations: [`Personal lore ${i}.`] },
           { name: 'Crystal Tower', type: 'Concept', aliases: [], observations: [`Personal spire ${i}.`] },
           { name: 'Eastern Fantasy', type: 'Concept', aliases: [], observations: [`Personal realm ${i}.`] },
         ]),
@@ -441,22 +453,16 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     expect(audit.entities[0].props.based_on).toBeUndefined();
   });
 
-  test('T1-F4-02: fictional personal KB stores based_on=[wd:Q999999] on 갑 without same_as key', async ({ request }) => {
+  test('T1-F4-02: extract_submit refuses based_on=[wd:Q999999] on 갑 with 422 schema_validation_error (PO1 (a)), and the fictional personal KB keeps no same_as key', async ({ request }) => {
     const memberWrite = srv.manifest.accounts.member.oauth_write;
-    const res = await srv.stageAndSubmit(request, memberWrite, {
-      title: 'Chronicle Gap BasedOn',
-      text: 'Source: https://example.com/fiction/gap — 갑 was modeled on historical strategist.',
-      payload: buildValidPayload('Chronicle Gap BasedOn', '갑 was modeled on historical strategist.', [{ name: '갑', type: 'Person', aliases: [], observations: ['Fictional hero modeled on a historical figure.'], based_on: ['wd:Q999999'] }]),
-    });
-    expect(res.submitStatus).toBe(200);
+    const staged = await srv.stageClaimRead(request, memberWrite, { title: 'Chronicle Gap BasedOn', text: 'Source: https://example.com/fiction/gap — 갑 was modeled on historical strategist.' });
+    await expectRemovedFieldsRefused(request, memberWrite, staged, buildValidPayload('Chronicle Gap BasedOn', '갑 was modeled on historical strategist.', [{ name: '갑', type: 'Person', aliases: [], observations: ['Fictional hero modeled on a historical figure.'], based_on: ['wd:Q999999'] }]), ['entities.0.based_on']);
     const audit = srv.runSeeder(['inspect-audit', srv.manifest.accounts.member.personal_kb_number]);
-    const memberAudit = audit.entities.find((e) => e.name === '갑' && Array.isArray(e.props.based_on));
-    expect(memberAudit).toBeTruthy();
-    expect(memberAudit.props.based_on).toEqual(['wd:Q999999']);
-    expect(memberAudit.props.same_as).toBeUndefined();
+    expect(audit.entities.some((e) => e.observations.includes('Fictional hero modeled on a historical figure.'))).toBe(false);
+    expect(audit.entities.filter((e) => e.props.same_as !== undefined)).toEqual([]);
   });
 
-  test('T1-F4-03: real -> fictional contribution with wd:Q999999 keeps 갑 and Historical Figure distinct without same_as merge', async ({ request }) => {
+  test('T1-F4-03: real -> fictional contribution keeps 갑 and Historical Figure distinct without same_as merge', async ({ request }) => {
     const adminWrite = srv.manifest.accounts.admin.oauth_write;
     const modWrite = srv.manifest.accounts.mod.oauth_write;
     const modCookie = srv.manifest.accounts.mod.cookie_token;
@@ -467,7 +473,7 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     const ficDoc = await srv.stageAndSubmit(request, modWrite, {
       title: 'Fictional Gap Story',
       text: 'Source: https://example.com/fiction/gap-story — 갑 leads the phantom vanguard.',
-      payload: buildValidPayload('Fictional Gap Story', '갑 leads the phantom vanguard.', [{ name: '갑', type: 'Person', aliases: [], observations: ['Fictional vanguard leader.'], based_on: ['wd:Q999999'] }]),
+      payload: buildValidPayload('Fictional Gap Story', '갑 leads the phantom vanguard.', [{ name: '갑', type: 'Person', aliases: [], observations: ['Fictional vanguard leader.'] }]),
     });
     expect(ficDoc.submitStatus).toBe(200);
     expect((await request.post(`${srv.origin}/api/v1/kbs/${ficNum}/contributions`, { headers: { Authorization: `Bearer ${modWrite}`, 'Content-Type': 'application/json' }, data: { document_id: ficDoc.documentId } })).status()).toBe(201);
@@ -475,7 +481,7 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     const realDoc = await srv.stageAndSubmit(request, adminWrite, {
       title: 'Real Historical Figure Bio',
       text: 'Source: https://example.com/history/figure-bio — Historical Figure served in 1592.',
-      payload: buildValidPayload('Real Historical Figure Bio', 'Historical Figure served in 1592.', [{ name: 'Historical Figure', type: 'Person', aliases: [], observations: ['Real historical figure from 1592.'], based_on: ['wd:Q999999'] }]),
+      payload: buildValidPayload('Real Historical Figure Bio', 'Historical Figure served in 1592.', [{ name: 'Historical Figure', type: 'Person', aliases: [], observations: ['Real historical figure from 1592.'] }]),
     });
     expect(realDoc.submitStatus).toBe(200);
     expect((await request.post(`${srv.origin}/api/v1/kbs/${ficNum}/contributions`, { headers: { Authorization: `Bearer ${adminWrite}`, 'Content-Type': 'application/json' }, data: { document_id: realDoc.documentId } })).status()).toBe(201);
@@ -488,6 +494,8 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     const gapEnt = (await graphRes.json()).entities.find((e) => e.name === '갑');
     const histEnt = (await graphRes.json()).entities.find((e) => e.name === 'Historical Figure');
     expect(gapEnt.id).not.toBe(histEnt.id);
+    const ficAudit = srv.runSeeder(['inspect-audit', ficNum]);
+    expect(ficAudit.entities.filter((e) => e.props.same_as !== undefined)).toEqual([]);
   });
 
   test('T1-F4-04: GET /ns/v3 defines claire:basedOn and federation inbox accepts WIRE_CONTEXT_V3 Offer with basedOn', async ({ request }) => {
@@ -772,7 +780,7 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
       title: 'Fictional Auto Route Candidate',
       text: 'Fictional chronicle of 갑 at Crystal Tower in Eastern Fantasy.',
       payload: buildValidPayload('Fictional Auto Route Candidate', 'Fictional chronicle of 갑 at Crystal Tower in Eastern Fantasy.', [
-        { name: '갑', type: 'Person', aliases: [], observations: ['Fictional protagonist.'], based_on: ['wd:Q999999'] },
+        { name: '갑', type: 'Person', aliases: [], observations: ['Fictional protagonist.'] },
         { name: 'Crystal Tower', type: 'Concept', aliases: [], observations: ['Fictional citadel.'] },
         { name: 'Eastern Fantasy', type: 'Concept', aliases: [], observations: ['Fictional setting.'] },
       ]),
@@ -961,47 +969,29 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     expect(remoteRow.firewall_blocked).toBe(1);
   });
 
-  test('T2-F4-01: extract_submit rejects >10 based_on IDs or malformed authority ID with 422 validation_error', async ({ request }) => {
+  test('T2-F4-01: extract_submit refuses >10 based_on IDs or a malformed authority ID with 422 schema_validation_error, because the agent payload has no based_on (PO1 (a))', async ({ request }) => {
     const token = srv.manifest.accounts.member.oauth_write;
     const tooManyIds = Array.from({ length: 11 }, (_, idx) => `wd:Q${900000 + idx}`);
-    const r1 = await srv.stageAndSubmit(request, token, {
-      title: 'Too Many BasedOn',
-      text: 'Entity with 11 based_on IDs.',
-      payload: buildValidPayload('Too Many BasedOn', 'Entity with 11 based_on IDs.', [{ name: 'Overbound', type: 'Person', aliases: [], observations: ['Too many IDs.'], based_on: tooManyIds }]),
-    });
-    assertExtraction422(r1, ['based_on_too_many']);
+    const staged1 = await srv.stageClaimRead(request, token, { title: 'Too Many BasedOn', text: 'Entity with 11 based_on IDs.' });
+    await expectRemovedFieldsRefused(request, token, staged1, buildValidPayload('Too Many BasedOn', 'Entity with 11 based_on IDs.', [{ name: 'Overbound', type: 'Person', aliases: [], observations: ['Too many IDs.'], based_on: tooManyIds }]), ['entities.0.based_on']);
 
-    const r2 = await srv.stageAndSubmit(request, token, {
-      title: 'Malformed BasedOn',
-      text: 'Entity with bad authority ID.',
-      payload: buildValidPayload('Malformed BasedOn', 'Entity with bad authority ID.', [{ name: 'BadForm', type: 'Person', aliases: [], observations: ['Bad authority ID.'], based_on: ['wikidata:123'] }]),
-    });
-    assertExtraction422(r2, ['invalid_based_on']);
-  });
-
-  test('T2-F4-02: fictional KB submission never merges entities sharing wd:Q999999 and stores no same_as key', async ({ request }) => {
-    const memberWrite = srv.manifest.accounts.member.oauth_write;
-    const docA = await srv.stageAndSubmit(request, memberWrite, {
-      title: 'Fictional Twin A',
-      text: 'Hero 갑 modeled on wd:Q999999.',
-      payload: buildValidPayload('Fictional Twin A', 'Hero 갑 modeled on wd:Q999999.', [{ name: 'Hero Twin Alpha', type: 'Person', aliases: [], observations: ['First fictional character modeled on Q999999.'], based_on: ['wd:Q999999'] }]),
-    });
-    const docB = await srv.stageAndSubmit(request, memberWrite, {
-      title: 'Fictional Twin B',
-      text: 'Rival 을 also modeled on wd:Q999999.',
-      payload: buildValidPayload('Fictional Twin B', 'Rival 을 also modeled on wd:Q999999.', [{ name: 'Rival Twin Beta', type: 'Person', aliases: [], observations: ['Second fictional character modeled on Q999999.'], based_on: ['wd:Q999999'] }]),
-    });
-    expect(docA.submitStatus).toBe(200);
-    expect(docB.submitStatus).toBe(200);
+    const staged2 = await srv.stageClaimRead(request, token, { title: 'Malformed BasedOn', text: 'Entity with bad authority ID.' });
+    await expectRemovedFieldsRefused(request, token, staged2, buildValidPayload('Malformed BasedOn', 'Entity with bad authority ID.', [{ name: 'BadForm', type: 'Person', aliases: [], observations: ['Bad authority ID.'], based_on: ['wikidata:123'] }]), ['entities.0.based_on']);
 
     const audit = srv.runSeeder(['inspect-audit', srv.manifest.accounts.member.personal_kb_number]);
-    const twinA = audit.entities.find((e) => e.name === 'Hero Twin Alpha');
-    const twinB = audit.entities.find((e) => e.name === 'Rival Twin Beta');
-    expect(twinA).toBeTruthy();
-    expect(twinB).toBeTruthy();
-    expect(twinA.id).not.toBe(twinB.id);
-    expect(twinA.props.same_as).toBeUndefined();
-    expect(twinB.props.same_as).toBeUndefined();
+    expect(audit.entities.some((e) => e.name === 'Overbound' || e.name === 'BadForm')).toBe(false);
+  });
+
+  test('T2-F4-02: extract_submit refuses based_on=[wd:Q999999] on two fictional characters with 422 schema_validation_error (PO1 (a)), and the fictional personal KB stores no same_as key', async ({ request }) => {
+    const memberWrite = srv.manifest.accounts.member.oauth_write;
+    const stagedA = await srv.stageClaimRead(request, memberWrite, { title: 'Fictional Twin A', text: 'Hero 갑 modeled on wd:Q999999.' });
+    await expectRemovedFieldsRefused(request, memberWrite, stagedA, buildValidPayload('Fictional Twin A', 'Hero 갑 modeled on wd:Q999999.', [{ name: 'Hero Twin Alpha', type: 'Person', aliases: [], observations: ['First fictional character modeled on Q999999.'], based_on: ['wd:Q999999'] }]), ['entities.0.based_on']);
+    const stagedB = await srv.stageClaimRead(request, memberWrite, { title: 'Fictional Twin B', text: 'Rival 을 also modeled on wd:Q999999.' });
+    await expectRemovedFieldsRefused(request, memberWrite, stagedB, buildValidPayload('Fictional Twin B', 'Rival 을 also modeled on wd:Q999999.', [{ name: 'Rival Twin Beta', type: 'Person', aliases: [], observations: ['Second fictional character modeled on Q999999.'], based_on: ['wd:Q999999'] }]), ['entities.0.based_on']);
+
+    const audit = srv.runSeeder(['inspect-audit', srv.manifest.accounts.member.personal_kb_number]);
+    expect(audit.entities.some((e) => e.name === 'Hero Twin Alpha' || e.name === 'Rival Twin Beta')).toBe(false);
+    expect(audit.entities.filter((e) => e.props.same_as !== undefined)).toEqual([]);
   });
 
   test('T2-F4-03: federation refuses WIRE_CONTEXT_V3 Offer with sameAs on fictional container (fictional_same_as_forbidden)', async ({ request }) => {
@@ -1203,7 +1193,7 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     const ficDoc = await srv.stageAndSubmit(request, memberWrite, {
       title: 'Chronicle of Gap',
       text: 'Source: https://example.com/fiction/chronicle-gap — Character 갑 rides a wind dragon.',
-      payload: buildValidPayload('Chronicle of Gap', 'Character 갑 rides a wind dragon.', [{ name: '갑', type: 'Person', aliases: [], observations: ['Fictional protagonist modeled on historical general.'], based_on: ['wd:Q999999'] }]),
+      payload: buildValidPayload('Chronicle of Gap', 'Character 갑 rides a wind dragon.', [{ name: '갑', type: 'Person', aliases: [], observations: ['Fictional protagonist modeled on historical general.'] }]),
     });
     expect(ficDoc.submitStatus).toBe(200);
 

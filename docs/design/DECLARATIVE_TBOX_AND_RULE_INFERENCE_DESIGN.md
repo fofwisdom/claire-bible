@@ -207,6 +207,8 @@ Phase 2 introduces normalized `propositions` and `proposition_evidence` tables i
 
 ### 4.3 Reconciling `ClientExtractedRelation` and `decision.py::Provenance`
 
+> **Revised 2026-12-11** ([`EXTRACTION_PATH_PARITY_DESIGN.md`](EXTRACTION_PATH_PARITY_DESIGN.md) Section 11.1, owner decision `PO1` (a)): the agent payload (`agent-extract-v2`) no longer has relation `fact`, `valid_at`, `invalid_at`, `valid_from`, `valid_to`, `evidence`, or entity `observation_metadata`. The agent schema is made from the API-path schema `ExtractionContent`. The propositions, `proposition_evidence`, and the temporal query features of this design stay; only the entry of these values through the agent payload is removed. If a later decision wants one of these fields, it goes into `ExtractionContent` for both paths.
+
 1. **`ClientExtractedRelation` (`src/claire/ingest/client_extraction.py`)**:
    - `ClientExtractedRelation` defines `fact`, `valid_at`, `invalid_at`, and `evidence: list[ClientSourceSpan] | None = None` under `ConfigDict(extra="forbid", strict=True)` (`[code]`).
    - Phase 2 adds `valid_from: str | None = None` and `valid_to: str | None = None` alongside `valid_at` and `invalid_at` (and optional `observation_metadata` on `ClientExtractedEntity`). Reject payloads that supply conflicting values for `valid_at` and `valid_from` (`422 validation_error`, `C1`).

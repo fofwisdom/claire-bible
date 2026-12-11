@@ -1,4 +1,5 @@
 // Cross-feature & adversarial opaque-box E2E test suite (Tier 3: T3-01..T3-08).
+const crypto = require('node:crypto');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
 const { buildAdocDetail, assertExtraction422, startIsolatedServer } = require('./support/isolated_harness');
@@ -13,7 +14,7 @@ async function createSharedKb(_request, cookieToken, label, knowledgeType = 'rea
 
 function buildValidPayload(title, bodyText, entities = [], relations = [], extra = {}) {
   return {
-    schema_version: 'agent-extract-v1',
+    schema_version: 'agent-extract-v2',
     summary: `${title} summary for cross-feature verification.`,
     detail: buildAdocDetail(title, bodyText),
     key_claims: [`${title} states cross-feature synthetic claims.`],
@@ -30,6 +31,78 @@ function spanFor(text, quote) {
   return { quote, start, end: start + quote.length };
 }
 
+// PO1 (a) (EXTRACTION_PATH_PARITY_DESIGN.md Section 11.1): the agent payload has no relation fact, confidence, or time fields, no relation or entity evidence, no observation_metadata, and no based_on. Send the payload as a dry run and as a commit. Each response must be HTTP 422 with schema_validation_error at exactly the given field locations, and must not commit.
+async function expectRemovedFieldsRefused(request, token, staged, payload, fields) {
+  expect(staged.claimStatus).toBe(200);
+  for (const dryRun of [true, false]) {
+    const res = await srv.submitExtraction(request, token, { documentId: staged.documentId, claimToken: staged.claimJson.claim_token, expectedContentHash: staged.claimJson.expected_content_hash, payload, dryRun });
+    assertExtraction422(res, ['schema_validation_error']);
+    expect(res.json.dry_run).toBe(dryRun);
+    expect(res.json.committed).toBe(false);
+    expect(res.json.errors.filter((e) => e.code === 'schema_validation_error').map((e) => e.field).sort()).toEqual([...fields].sort());
+  }
+}
+
+// After PO1 (a), no agent payload gives relation time bounds. A WIRE_CONTEXT_V3 Offer from a remote peer gives them with the relation keys validFrom and validTo. Seed a remote peer that has a grant for the shared knowledge base kbNum.
+function seedV3Peer(kbNum, knowledgeType, remoteKbId) {
+  const actor = `https://peer.example/ap/actors/adv-${remoteKbId}`;
+  const seeded = srv.runSeeder(['seed-remote-peer', 'peer.example', `https://peer.example/ap/kb/${remoteKbId}`, knowledgeType, actor, kbNum]);
+  expect(seeded.grant_iri).toBeTruthy();
+  return { actor, grantIri: seeded.grant_iri, kbNum, knowledgeType };
+}
+
+// Send one WIRE_CONTEXT_V3 Offer with one document from the peer to its shared knowledge base. The decision must be "processed".
+async function offerV3Document(peer, { slug, title, text, entities, relations }) {
+  const kbIri = `${srv.origin}/ap/kb/${peer.kbNum}`;
+  const docIri = `https://peer.example/ap/docs/${slug}`;
+  const activity = {
+    '@context': ['https://www.w3.org/ns/activitystreams', 'https://w3id.org/claire-bible/ns/v3'],
+    id: `https://peer.example/ap/offers/${slug}`,
+    type: 'Offer',
+    actor: peer.actor,
+    capability: peer.grantIri,
+    object: {
+      type: ['Object', 'claire:Contribution'],
+      attributedTo: peer.actor,
+      context: kbIri,
+      'claire:knowledgeType': peer.knowledgeType,
+      'claire:document': {
+        id: docIri,
+        type: 'Article',
+        name: title,
+        content: `<p>${text}</p>`,
+        attributedTo: peer.actor,
+        'claire:root': docIri,
+        'claire:contentHash': crypto.createHash('sha256').update(slug).digest('hex'),
+        published: '2026-12-01T10:00:00Z',
+        'claire:extraction': {
+          type: ['Object', 'claire:Extraction'],
+          summary: `${title} summary.`,
+          'claire:keyClaims': [`${title} claim.`],
+          'claire:entities': entities.map((e) => ({ aliases: [], ...e, norm_name: e.name.toLowerCase() })),
+          'claire:relations': relations,
+        },
+      },
+    },
+    target: kbIri,
+    to: [kbIri],
+  };
+  const res = await srv.sendFederationInternal('POST', '/internal/federation/v1/knowledge-activities', { activity, signer: peer.actor, verified_by: 'http-signature', recipient: kbIri });
+  expect(res.status).toBe(200);
+  expect(res.json.decision).toBe('processed');
+}
+
+// Wait until the shared knowledge base has a minimum of count contributions and all of them are visible.
+async function waitForVisibleContributions(request, kbNum, token, count) {
+  const allVisible = async () => {
+    const res = await request.get(`${srv.origin}/api/v1/kbs/${kbNum}/contributions`, { headers: { Authorization: `Bearer ${token}` } });
+    if (res.status() !== 200) return false;
+    const items = (await res.json()).items || [];
+    return items.length >= count && items.every((c) => c.state === 'visible');
+  };
+  await expect.poll(allVisible, { timeout: 15_000 }).toBe(true);
+}
+
 test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invariants', () => {
   test.beforeAll(async () => {
     test.setTimeout(90_000);
@@ -40,7 +113,7 @@ test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invarian
     if (srv) await srv.stop();
   });
 
-  test('T3-01: mixed personal KB + firewall + based_on non-merge across real -> fictional flow (F2+F3+F4)', async ({ request }) => {
+  test('T3-01: mixed personal KB + firewall + non-merge across real -> fictional flow (F2+F3+F4)', async ({ request }) => {
     const adminWrite = srv.manifest.accounts.admin.oauth_write;
     const adminCookie = srv.manifest.accounts.admin.cookie_token;
     const memberWrite = srv.manifest.accounts.member.oauth_write;
@@ -87,7 +160,7 @@ test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invarian
       title: 'T301 Fictional Gap',
       text: 'Source: https://example.com/t301/gap — 갑 commands a phantom fleet near Crystal Tower in Eastern Fantasy.',
       payload: buildValidPayload('T301 Fictional Gap', '갑 commands a phantom fleet near Crystal Tower in Eastern Fantasy.', [
-        { name: '갑', type: 'Person', aliases: [], observations: ['Fictional commander modeled on Q999999.'], based_on: ['wd:Q999999'] },
+        { name: '갑', type: 'Person', aliases: [], observations: ['Fictional commander modeled on Q999999.'] },
         { name: 'Crystal Tower', type: 'Concept', aliases: [], observations: ['Fictional citadel.'] },
         { name: 'Eastern Fantasy', type: 'Concept', aliases: [], observations: ['Fictional setting.'] },
       ]),
@@ -106,7 +179,7 @@ test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invarian
     const realDoc = await srv.stageAndSubmit(request, modWrite, {
       title: 'T301 Historical Figure Bio',
       text: 'Source: https://example.com/t301/bio — Admiral Alpha lived in 1592.',
-      payload: buildValidPayload('T301 Historical Figure Bio', 'Admiral Alpha lived in 1592.', [{ name: 'Admiral Alpha', type: 'Person', aliases: [], observations: ['Historical figure.'], based_on: ['wd:Q999999'] }]),
+      payload: buildValidPayload('T301 Historical Figure Bio', 'Admiral Alpha lived in 1592.', [{ name: 'Admiral Alpha', type: 'Person', aliases: [], observations: ['Historical figure.'] }]),
     });
     expect(realDoc.submitStatus).toBe(200);
     expect((await request.post(`${srv.origin}/api/v1/kbs/${ficNum}/contributions`, { headers: { Authorization: `Bearer ${modWrite}`, 'Content-Type': 'application/json' }, data: { document_id: realDoc.documentId } })).status()).toBe(403);
@@ -114,7 +187,7 @@ test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invarian
     const adminRealDoc = await srv.stageAndSubmit(request, adminWrite, {
       title: 'T301 Admin Verified Real Bio',
       text: 'Source: https://example.com/t301/admin-bio — Historical Commander Alpha documented.',
-      payload: buildValidPayload('T301 Admin Verified Real Bio', 'Historical Commander Alpha documented.', [{ name: 'Historical Commander Alpha', type: 'Person', aliases: [], observations: ['Verified real figure.'], based_on: ['wd:Q999999'] }]),
+      payload: buildValidPayload('T301 Admin Verified Real Bio', 'Historical Commander Alpha documented.', [{ name: 'Historical Commander Alpha', type: 'Person', aliases: [], observations: ['Verified real figure.'] }]),
     });
     expect(adminRealDoc.submitStatus).toBe(200);
     expect((await request.post(`${srv.origin}/api/v1/kbs/${ficNum}/contributions`, { headers: { Authorization: `Bearer ${adminWrite}`, 'Content-Type': 'application/json' }, data: { document_id: adminRealDoc.documentId } })).status()).toBe(201);
@@ -125,6 +198,7 @@ test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invarian
     expect(gapEnt).toBeTruthy();
     expect(histEnt).toBeTruthy();
     expect(gapEnt.id).not.toBe(histEnt.id);
+    expect(srv.runSeeder(['inspect-audit', ficNum]).entities.filter((e) => e.props.same_as !== undefined)).toEqual([]);
   });
 
   test('T3-02: admin override fictional -> real switches extraction spec worldview, bundle v5 effective_knowledge_type, and preserves audit (F3+F5)', async ({ request }) => {
@@ -270,7 +344,7 @@ test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invarian
     expect(audit.relations.some((r) => r.source_id === protoEnt.id && r.target_id === coreEnt.id && r.type === 'implements')).toBe(false);
   });
 
-  test('T3-05: fictional spec + observation_metadata + evidence + provisional edge dashes=true vs asserted dashes=false (F5+F6+F8)', async ({ request }) => {
+  test('T3-05: fictional spec + provisional edge dashes=true vs asserted dashes=false; the agent payload refuses observation_metadata, relation time bounds, and evidence (F5+F6+F8, PO1 (a))', async ({ request }) => {
     const adminWrite = srv.manifest.accounts.admin.oauth_write;
     const adminCookie = srv.manifest.accounts.admin.cookie_token;
     const ficKb = await createSharedKb(request, adminCookie, 'T305 Provisional Dashes KB', 'fictional');
@@ -281,25 +355,32 @@ test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invarian
     expect(spec.ontology.worldview).toBe('fictional');
 
     const bodyText = 'StarBlade is linked to StarForge and StarBlade uses StarAlloy.';
-    const doc = await srv.stageAndSubmit(request, adminWrite, {
-      title: 'T305 Provisional Doc',
-      text: bodyText,
-      payload: buildValidPayload(
-        'T305 Provisional Doc',
-        bodyText,
-        [
-          { name: 'StarBlade', type: 'Tool', aliases: [], observations: ['Mythic weapon forged in StarForge.'], observation_metadata: [{ text: 'Mythic weapon forged in StarForge.', valid_from: '2024-01-01', evidence: [spanFor(bodyText, 'StarBlade is linked to StarForge')] }] },
-          { name: 'StarForge', type: 'Concept', aliases: [], observations: ['Celestial forge.'] },
-          { name: 'StarAlloy', type: 'Concept', aliases: [], observations: ['Rare alloy.'] },
-        ],
-        [
-          { source: 'StarBlade', target: 'StarForge', type: 'related_to', proposed_type: 'mystic_bond', valid_from: '2024-01-01', valid_to: '2025-01-01', evidence: [spanFor(bodyText, 'StarBlade is linked to StarForge')] },
-          { source: 'StarBlade', target: 'StarAlloy', type: 'uses', valid_from: '2024-01-01', evidence: [spanFor(bodyText, 'StarBlade uses StarAlloy')] },
-        ],
-      ),
-    });
-    expect(doc.submitStatus).toBe(200);
-    expect((await request.post(`${srv.origin}/api/v1/kbs/${ficNum}/contributions`, { headers: { Authorization: `Bearer ${adminWrite}`, 'Content-Type': 'application/json' }, data: { document_id: doc.documentId } })).status()).toBe(201);
+    const entities = [
+      { name: 'StarBlade', type: 'Tool', aliases: [], observations: ['Mythic weapon forged in StarForge.'] },
+      { name: 'StarForge', type: 'Concept', aliases: [], observations: ['Celestial forge.'] },
+      { name: 'StarAlloy', type: 'Concept', aliases: [], observations: ['Rare alloy.'] },
+    ];
+    const relations = [
+      { source: 'StarBlade', target: 'StarForge', type: 'related_to', proposed_type: 'mystic_bond' },
+      { source: 'StarBlade', target: 'StarAlloy', type: 'uses' },
+    ];
+    const staged = await srv.stageClaimRead(request, adminWrite, { title: 'T305 Provisional Doc', text: bodyText });
+
+    // PO1 (a): the agent payload has no observation_metadata, no relation time bounds, and no relation evidence.
+    const entitiesWithRemovedFields = [{ ...entities[0], observation_metadata: [{ text: 'Mythic weapon forged in StarForge.', valid_from: '2024-01-01', evidence: [spanFor(bodyText, 'StarBlade is linked to StarForge')] }] }, entities[1], entities[2]];
+    const relationsWithRemovedFields = [
+      { ...relations[0], valid_from: '2024-01-01', valid_to: '2025-01-01', evidence: [spanFor(bodyText, 'StarBlade is linked to StarForge')] },
+      { ...relations[1], valid_from: '2024-01-01', evidence: [spanFor(bodyText, 'StarBlade uses StarAlloy')] },
+    ];
+    const removedFields = ['entities.0.observation_metadata', 'relations.0.evidence', 'relations.0.valid_from', 'relations.0.valid_to', 'relations.1.evidence', 'relations.1.valid_from'];
+    await expectRemovedFieldsRefused(request, adminWrite, staged, buildValidPayload('T305 Provisional Doc', bodyText, entitiesWithRemovedFields, relationsWithRemovedFields), removedFields);
+    expect(srv.runSeeder(['inspect-audit', 'personal']).entities.some((e) => e.name === 'StarBlade')).toBe(false);
+
+    // The same document without the removed fields commits.
+    const doc = await srv.submitExtraction(request, adminWrite, { documentId: staged.documentId, claimToken: staged.claimJson.claim_token, expectedContentHash: staged.claimJson.expected_content_hash, payload: buildValidPayload('T305 Provisional Doc', bodyText, entities, relations) });
+    expect(doc.status).toBe(200);
+    expect(doc.json.committed).toBe(true);
+    expect((await request.post(`${srv.origin}/api/v1/kbs/${ficNum}/contributions`, { headers: { Authorization: `Bearer ${adminWrite}`, 'Content-Type': 'application/json' }, data: { document_id: staged.documentId } })).status()).toBe(201);
 
     const legacyGraph = (await srv.cookieRequest('GET', `/kb/${ficNum}/graph`, adminCookie)).json;
     const bladeNode = legacyGraph.nodes.find((n) => n.label === 'StarBlade');
@@ -318,7 +399,6 @@ test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invarian
     const detail = await (await request.get(`${srv.origin}/api/v1/kbs/${ficNum}/entities/${bladeNode.id}`, { headers: { Authorization: `Bearer ${adminWrite}` } })).json();
     const obsProp = (detail.propositions || []).find((p) => (p.literal_text || '').includes('Mythic weapon forged in StarForge.'));
     expect(obsProp).toBeTruthy();
-    expect(obsProp.valid_from).toBe('2024-01-01T00:00:00Z');
     expect(Array.isArray(obsProp.evidence) && obsProp.evidence.length > 0).toBe(true);
   });
 
@@ -383,25 +463,24 @@ test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invarian
     const kb = await createSharedKb(request, adminCookie, 'T307 Transitive Temporal KB', 'real');
     const kbNum = kb.json.knowledge_base.number;
 
-    const doc = await srv.stageAndSubmit(request, token, {
+    // PO1 (a): no agent payload gives relation time bounds or a relation confidence. A WIRE_CONTEXT_V3 Offer gives the time bounds; each relation then has confidence 1.0.
+    const peer = seedV3Peer(kbNum, 'real', 9307);
+    const offer = {
+      slug: 't3-07',
       title: 'T307 Chain Doc',
       text: 'T307A part_of T307B and T307B part_of T307C.',
-      payload: buildValidPayload(
-        'T307 Chain Doc',
-        'T307A part_of T307B and T307B part_of T307C.',
-        [
-          { name: 'T307A', type: 'Repo', aliases: [], observations: ['Repo A.'] },
-          { name: 'T307B', type: 'Framework', aliases: [], observations: ['Framework B.'] },
-          { name: 'T307C', type: 'Tool', aliases: [], observations: ['Tool C.'] },
-        ],
-        [
-          { source: 'T307A', target: 'T307B', type: 'part_of', valid_from: '2024-01-01', valid_to: '2025-01-01', confidence: 0.9 },
-          { source: 'T307B', target: 'T307C', type: 'part_of', valid_from: '2024-06-01', valid_to: '2025-06-01', confidence: 0.9 },
-        ],
-      ),
-    });
-    expect(doc.submitStatus).toBe(200);
-    expect((await request.post(`${srv.origin}/api/v1/kbs/${kbNum}/contributions`, { headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, data: { document_id: doc.documentId } })).status()).toBe(201);
+      entities: [
+        { name: 'T307A', type: 'Repo', aliases: [], observations: ['Repo A.'] },
+        { name: 'T307B', type: 'Framework', aliases: [], observations: ['Framework B.'] },
+        { name: 'T307C', type: 'Tool', aliases: [], observations: ['Tool C.'] },
+      ],
+      relations: [
+        { source: 'T307A', target: 'T307B', type: 'part_of', validFrom: '2024-01-01', validTo: '2025-01-01' },
+        { source: 'T307B', target: 'T307C', type: 'part_of', validFrom: '2024-06-01', validTo: '2025-06-01' },
+      ],
+    };
+    await offerV3Document(peer, offer);
+    await waitForVisibleContributions(request, kbNum, token, 1);
 
     expect(srv.runCli(['tbox-reconcile', '--kb', kbNum, '--apply', '--json']).status).toBe(0);
 
@@ -411,6 +490,12 @@ test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invarian
     const transEdge = graph.relations.find((r) => r.source_id === idA && r.target_id === idC && r.rule_id === 'RULE_TRANSITIVE_2HOP');
     expect(transEdge).toBeTruthy();
     expect(transEdge.inferred).toBe(true);
+    // The 2-hop edge holds in the intersection [max(2024-01-01, 2024-06-01), min(2025-01-01, 2025-06-01)) of the two intervals.
+    expect(transEdge.valid_from).toBe('2024-06-01T00:00:00Z');
+    expect(transEdge.valid_to).toBe('2025-01-01T00:00:00Z');
+    // compute_transitive_decay gives round(min(1.0, 1.0) * 0.85 ** (2 - 1), 4) = 0.85.
+    const transProp = srv.runSeeder(['inspect-audit', kbNum]).propositions.find((p) => p.subject_entity_id === idA && p.object_entity_id === idC && p.rule_id === 'RULE_TRANSITIVE_2HOP');
+    expect(transProp.confidence).toBeCloseTo(0.85, 4);
 
     const pathRes = await (await request.get(`${srv.origin}/api/v1/kbs/${kbNum}/graph/path?from_entity_id=${idA}&to_entity_id=${idC}&as_of=2024-07-01T00:00:00Z&include_inferred=true`, { headers: { Authorization: `Bearer ${token}` } })).json();
     expect(pathRes.found).toBe(true);
@@ -436,7 +521,7 @@ test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invarian
           { name: 'Hero308', type: 'Person', aliases: [], observations: ['Hero308 observation.'] },
           { name: 'Relic308', type: 'Concept', aliases: [], observations: ['Relic308 observation.'] },
         ],
-        [{ source: 'Hero308', target: 'Relic308', type: 'uses', fact: 'Wielded in arc 1', valid_from: '2024-01-01', evidence: [spanFor(text, text)] }],
+        [{ source: 'Hero308', target: 'Relic308', type: 'uses' }],
       ),
     });
     expect(doc.submitStatus).toBe(200);

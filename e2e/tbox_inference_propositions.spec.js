@@ -1,4 +1,5 @@
 // Phase 2 opaque-box E2E test suite: Declarative TBox, Deterministic Rule Inference, Proposition Provenance, and Temporal Validity (F6-F8, Tiers 1, 2, and 4).
+const crypto = require('node:crypto');
 const { test, expect } = require('@playwright/test');
 const { authenticateWithCookie, expectNoRawKeys, watchErrors } = require('./support/console_pages');
 const { buildAdocDetail, assertExtraction422, startIsolatedServer } = require('./support/isolated_harness');
@@ -13,7 +14,7 @@ async function createSharedKb(_request, cookieToken, label, knowledgeType = 'rea
 
 function buildValidPayload(title, bodyText, entities = [], relations = [], extra = {}) {
   return {
-    schema_version: 'agent-extract-v1',
+    schema_version: 'agent-extract-v2',
     summary: `${title} summary describing synthetic TBox entities and relations.`,
     detail: buildAdocDetail(title, bodyText),
     key_claims: [`${title} states deterministic TBox facts.`],
@@ -28,6 +29,78 @@ function spanFor(text, quote) {
   const start = text.indexOf(quote);
   if (start < 0) throw new Error(`Quote not found in text: ${quote}`);
   return { quote, start, end: start + quote.length };
+}
+
+// PO1 (a) (EXTRACTION_PATH_PARITY_DESIGN.md Section 11.1): the agent payload has no relation fact, confidence, or time fields, no relation or entity evidence, no observation_metadata, and no based_on. Send the payload as a dry run and as a commit. Each response must be HTTP 422 with schema_validation_error at exactly the given field locations, and must not commit.
+async function expectRemovedFieldsRefused(request, token, staged, payload, fields) {
+  expect(staged.claimStatus).toBe(200);
+  for (const dryRun of [true, false]) {
+    const res = await srv.submitExtraction(request, token, { documentId: staged.documentId, claimToken: staged.claimJson.claim_token, expectedContentHash: staged.claimJson.expected_content_hash, payload, dryRun });
+    assertExtraction422(res, ['schema_validation_error']);
+    expect(res.json.dry_run).toBe(dryRun);
+    expect(res.json.committed).toBe(false);
+    expect(res.json.errors.filter((e) => e.code === 'schema_validation_error').map((e) => e.field).sort()).toEqual([...fields].sort());
+  }
+}
+
+// After PO1 (a), no agent payload gives relation time bounds or a relation fact. A WIRE_CONTEXT_V3 Offer from a remote peer gives them with the relation keys validFrom, validTo, and fact. Seed a remote peer that has a grant for the shared knowledge base kbNum.
+function seedV3Peer(kbNum, knowledgeType, remoteKbId) {
+  const actor = `https://peer.example/ap/actors/tbox-${remoteKbId}`;
+  const seeded = srv.runSeeder(['seed-remote-peer', 'peer.example', `https://peer.example/ap/kb/${remoteKbId}`, knowledgeType, actor, kbNum]);
+  expect(seeded.grant_iri).toBeTruthy();
+  return { actor, grantIri: seeded.grant_iri, kbNum, knowledgeType };
+}
+
+// Send one WIRE_CONTEXT_V3 Offer with one document from the peer to its shared knowledge base. The decision must be "processed".
+async function offerV3Document(peer, { slug, title, text, entities, relations }) {
+  const kbIri = `${srv.origin}/ap/kb/${peer.kbNum}`;
+  const docIri = `https://peer.example/ap/docs/${slug}`;
+  const activity = {
+    '@context': ['https://www.w3.org/ns/activitystreams', 'https://w3id.org/claire-bible/ns/v3'],
+    id: `https://peer.example/ap/offers/${slug}`,
+    type: 'Offer',
+    actor: peer.actor,
+    capability: peer.grantIri,
+    object: {
+      type: ['Object', 'claire:Contribution'],
+      attributedTo: peer.actor,
+      context: kbIri,
+      'claire:knowledgeType': peer.knowledgeType,
+      'claire:document': {
+        id: docIri,
+        type: 'Article',
+        name: title,
+        content: `<p>${text}</p>`,
+        attributedTo: peer.actor,
+        'claire:root': docIri,
+        'claire:contentHash': crypto.createHash('sha256').update(slug).digest('hex'),
+        published: '2026-12-01T10:00:00Z',
+        'claire:extraction': {
+          type: ['Object', 'claire:Extraction'],
+          summary: `${title} summary.`,
+          'claire:keyClaims': [`${title} claim.`],
+          'claire:entities': entities.map((e) => ({ aliases: [], ...e, norm_name: e.name.toLowerCase() })),
+          'claire:relations': relations,
+        },
+      },
+    },
+    target: kbIri,
+    to: [kbIri],
+  };
+  const res = await srv.sendFederationInternal('POST', '/internal/federation/v1/knowledge-activities', { activity, signer: peer.actor, verified_by: 'http-signature', recipient: kbIri });
+  expect(res.status).toBe(200);
+  expect(res.json.decision).toBe('processed');
+}
+
+// Wait until the shared knowledge base has a minimum of count contributions and all of them are visible.
+async function waitForVisibleContributions(request, kbNum, token, count) {
+  const allVisible = async () => {
+    const res = await request.get(`${srv.origin}/api/v1/kbs/${kbNum}/contributions`, { headers: { Authorization: `Bearer ${token}` } });
+    if (res.status() !== 200) return false;
+    const items = (await res.json()).items || [];
+    return items.length >= count && items.every((c) => c.state === 'visible');
+  };
+  await expect.poll(allVisible, { timeout: 15_000 }).toBe(true);
 }
 
 test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition Metadata', () => {
@@ -173,7 +246,7 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
           { name: 'SymA', type: 'Tool', aliases: [], observations: ['Tool SymA.'] },
           { name: 'SymB', type: 'Tool', aliases: [], observations: ['Tool SymB.'] },
         ],
-        [{ source: 'SymA', target: 'SymB', type: 'integrates_with', confidence: 0.9 }],
+        [{ source: 'SymA', target: 'SymB', type: 'integrates_with' }],
       ),
     });
     expect(doc.submitStatus).toBe(200);
@@ -189,6 +262,13 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
     expect(inferredEdge.origin).toBe('rule_inferred');
     expect(inferredEdge.rule_id).toBe('RULE_SYMMETRY');
     expect(inferredEdge.inferred).toBe(true);
+
+    // PO1 (a): the agent payload has no relation confidence. The contribution copy of the asserted relation has 1.0, and RULE_SYMMETRY gives the same value to the inferred edge.
+    const audit = srv.runSeeder(['inspect-audit', kbNum]);
+    const assertedRow = audit.relations.find((r) => r.source_id === entA.id && r.target_id === entB.id && r.type === 'integrates_with');
+    const inferredRow = audit.relations.find((r) => r.source_id === entB.id && r.target_id === entA.id && r.type === 'integrates_with');
+    expect(assertedRow.confidence).toBeCloseTo(1.0, 4);
+    expect(inferredRow.confidence).toBeCloseTo(1.0, 4);
 
     const legacyGraph = await (await request.get(`${srv.origin}/kb/${kbNum}/graph`, { headers: { Cookie: `claire_session=${srv.manifest.accounts.admin.cookie_token}` } })).json();
     const legacyInferred = (legacyGraph.edges || []).find((e) => e.from === entB.id && e.to === entA.id);
@@ -303,81 +383,65 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
     expect(rComp.contradiction_group_id).toBe(rPart.contradiction_group_id);
   });
 
-  test('T1-F8-01: extract_submit persists UTC temporal bounds, fact, recorded_at, and proposition_evidence spans', async ({ request }) => {
+  test('T1-F8-01: extract_submit refuses relation fact, UTC temporal bounds, and evidence spans with 422 schema_validation_error and commits nothing (PO1 (a))', async ({ request }) => {
     const token = srv.manifest.accounts.admin.oauth_write;
     const text = 'ToolProv was maintained by MaintainerBob during 2024 in synthetic tests.';
     const quote = 'ToolProv was maintained by MaintainerBob during 2024';
     const span = spanFor(text, quote);
 
-    const res = await srv.stageAndSubmit(request, token, {
-      title: 'Proposition Evidence Span Doc',
-      text,
-      payload: buildValidPayload(
-        'Proposition Evidence Span Doc',
-        text,
-        [
-          { name: 'ToolProv', type: 'Tool', aliases: [], observations: ['Provenance test tool.'] },
-          { name: 'MaintainerBob', type: 'Person', aliases: [], observations: ['Synthetic maintainer.'] },
-        ],
-        [{ source: 'ToolProv', target: 'MaintainerBob', type: 'authored_by', fact: 'Maintained v1', valid_from: '2024-01-01', valid_to: '2025-01-01', evidence: [span] }],
-      ),
-    });
-    expect(res.submitStatus).toBe(200);
+    const staged = await srv.stageClaimRead(request, token, { title: 'Proposition Evidence Span Doc', text });
+    const entities = [
+      { name: 'ToolProv', type: 'Tool', aliases: [], observations: ['Provenance test tool.'] },
+      { name: 'MaintainerBob', type: 'Person', aliases: [], observations: ['Synthetic maintainer.'] },
+    ];
+    const relations = [{ source: 'ToolProv', target: 'MaintainerBob', type: 'authored_by', fact: 'Maintained v1', valid_from: '2024-01-01', valid_to: '2025-01-01', evidence: [span] }];
+    await expectRemovedFieldsRefused(request, token, staged, buildValidPayload('Proposition Evidence Span Doc', text, entities, relations), ['relations.0.evidence', 'relations.0.fact', 'relations.0.valid_from', 'relations.0.valid_to']);
 
     const audit = srv.runSeeder(['inspect-audit', 'personal']);
-    const toolEnt = audit.entities.find((e) => e.name === 'ToolProv');
-    const detail = await (await request.get(`${srv.origin}/api/v1/kbs/personal/entities/${toolEnt.id}`, { headers: { Authorization: `Bearer ${token}` } })).json();
-    const relProp = (detail.propositions || []).find((p) => p.predicate === 'authored_by' && p.literal_text === 'Maintained v1');
-    expect(relProp).toBeTruthy();
-    expect(relProp.valid_from).toBe('2024-01-01T00:00:00Z');
-    expect(relProp.valid_to).toBe('2025-01-01T00:00:00Z');
-    expect(relProp.evidence.length).toBeGreaterThanOrEqual(1);
-    expect(relProp.evidence[0].document_id).toBe(res.documentId);
-    expect(relProp.evidence[0].quote).toBe(quote);
-    expect(relProp.evidence[0].span_start).toBe(span.start);
-    expect(relProp.evidence[0].span_end).toBe(span.end);
+    expect(audit.entities.some((e) => e.name === 'ToolProv' || e.name === 'MaintainerBob')).toBe(false);
   });
 
-  test('T1-F8-02: multi-span relations store distinct propositions with separate evidence while retaining max confidence', async ({ request }) => {
+  test('T1-F8-02: multi-span relations store distinct propositions with separate evidence; the agent payload refuses relation confidence, fact, time bounds, and evidence (PO1 (a))', async ({ request }) => {
     const token = srv.manifest.accounts.admin.oauth_write;
     const t1 = 'SpanX integrated with SpanY in 2022.';
     const t2 = 'SpanX integrated with SpanY again in 2024.';
-    const d1 = await srv.stageAndSubmit(request, token, {
-      title: 'Multi Span 2022',
-      text: t1,
-      payload: buildValidPayload(
-        'Multi Span 2022',
-        t1,
-        [
-          { name: 'SpanX', type: 'Tool', aliases: [], observations: ['Tool SpanX.'] },
-          { name: 'SpanY', type: 'Tool', aliases: [], observations: ['Tool SpanY.'] },
-        ],
-        [{ source: 'SpanX', target: 'SpanY', type: 'integrates_with', confidence: 0.7, fact: 'Integration phase 1', valid_from: '2022-01-01', valid_to: '2023-01-01', evidence: [spanFor(t1, t1)] }],
-      ),
-    });
-    const d2 = await srv.stageAndSubmit(request, token, {
-      title: 'Multi Span 2024',
-      text: t2,
-      payload: buildValidPayload(
-        'Multi Span 2024',
-        t2,
-        [
-          { name: 'SpanX', type: 'Tool', aliases: [], observations: ['Tool SpanX.'] },
-          { name: 'SpanY', type: 'Tool', aliases: [], observations: ['Tool SpanY.'] },
-        ],
-        [{ source: 'SpanX', target: 'SpanY', type: 'integrates_with', confidence: 0.95, fact: 'Integration phase 2', valid_from: '2024-01-01', valid_to: '2025-01-01', evidence: [spanFor(t2, t2)] }],
-      ),
-    });
-    expect(d1.submitStatus).toBe(200);
-    expect(d2.submitStatus).toBe(200);
+    const spanEntities = [
+      { name: 'SpanX', type: 'Tool', aliases: [], observations: ['Tool SpanX.'] },
+      { name: 'SpanY', type: 'Tool', aliases: [], observations: ['Tool SpanY.'] },
+    ];
 
-    const audit = srv.runSeeder(['inspect-audit', 'personal']);
+    // PO1 (a): the agent payload has no relation confidence, fact, time bounds, or evidence. Thus no ingest route gives two different confidences for one relation.
+    const removedFields = ['relations.0.confidence', 'relations.0.evidence', 'relations.0.fact', 'relations.0.valid_from', 'relations.0.valid_to'];
+    const staged1 = await srv.stageClaimRead(request, token, { title: 'Multi Span 2022', text: t1 });
+    await expectRemovedFieldsRefused(request, token, staged1, buildValidPayload('Multi Span 2022', t1, spanEntities, [{ source: 'SpanX', target: 'SpanY', type: 'integrates_with', confidence: 0.7, fact: 'Integration phase 1', valid_from: '2022-01-01', valid_to: '2023-01-01', evidence: [spanFor(t1, t1)] }]), removedFields);
+    const staged2 = await srv.stageClaimRead(request, token, { title: 'Multi Span 2024', text: t2 });
+    await expectRemovedFieldsRefused(request, token, staged2, buildValidPayload('Multi Span 2024', t2, spanEntities, [{ source: 'SpanX', target: 'SpanY', type: 'integrates_with', confidence: 0.95, fact: 'Integration phase 2', valid_from: '2024-01-01', valid_to: '2025-01-01', evidence: [spanFor(t2, t2)] }]), removedFields);
+    expect(srv.runSeeder(['inspect-audit', 'personal']).entities.some((e) => e.name === 'SpanX' || e.name === 'SpanY')).toBe(false);
+
+    // Two WIRE_CONTEXT_V3 Offers give the two time spans and facts of one relation.
+    const kb = await createSharedKb(request, srv.manifest.accounts.admin.cookie_token, 'Multi Span KB', 'real');
+    const kbNum = kb.json.knowledge_base.number;
+    const peer = seedV3Peer(kbNum, 'real', 9802);
+    await offerV3Document(peer, { slug: 't1-f8-02-a', title: 'Multi Span 2022', text: t1, entities: spanEntities, relations: [{ source: 'SpanX', target: 'SpanY', type: 'integrates_with', fact: 'Integration phase 1', validFrom: '2022-01-01', validTo: '2023-01-01' }] });
+    await offerV3Document(peer, { slug: 't1-f8-02-b', title: 'Multi Span 2024', text: t2, entities: spanEntities, relations: [{ source: 'SpanX', target: 'SpanY', type: 'integrates_with', fact: 'Integration phase 2', validFrom: '2024-01-01', validTo: '2025-01-01' }] });
+    await waitForVisibleContributions(request, kbNum, token, 2);
+
+    const audit = srv.runSeeder(['inspect-audit', kbNum]);
+    expect(audit.entities.filter((e) => e.name === 'SpanX').length).toBe(1);
+    expect(audit.entities.filter((e) => e.name === 'SpanY').length).toBe(1);
     const spanX = audit.entities.find((e) => e.name === 'SpanX');
     const spanY = audit.entities.find((e) => e.name === 'SpanY');
     const matchingProps = audit.propositions.filter((p) => p.subject_entity_id === spanX.id && p.object_entity_id === spanY.id && p.predicate === 'integrates_with' && p.origin === 'asserted');
     expect(matchingProps.length).toBe(2);
-    const relSummary = audit.relations.find((r) => r.source_id === spanX.id && r.target_id === spanY.id && r.type === 'integrates_with');
-    expect(relSummary.confidence).toBeCloseTo(0.95, 4);
+    expect(matchingProps.map((p) => p.literal_text).sort()).toEqual(['Integration phase 1', 'Integration phase 2']);
+    const evidenceDocs = matchingProps.map((p) => [...new Set(audit.proposition_evidence.filter((ev) => ev.proposition_id === p.id).map((ev) => ev.document_id))]);
+    expect(evidenceDocs[0].length).toBe(1);
+    expect(evidenceDocs[1].length).toBe(1);
+    expect(evidenceDocs[0][0]).not.toBe(evidenceDocs[1][0]);
+    // One relations row. Each input has confidence 1.0 (no confidence in the stored extraction), and the row keeps max(1.0, 1.0) = 1.0.
+    const relRows = audit.relations.filter((r) => r.source_id === spanX.id && r.target_id === spanY.id && r.type === 'integrates_with');
+    expect(relRows.length).toBe(1);
+    expect(relRows[0].confidence).toBeCloseTo(1.0, 4);
   });
 
   test('T1-F8-03: as_of query parameter filters neighbors and graph/path to temporally active edges', async ({ request }) => {
@@ -385,36 +449,31 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
     const kb = await createSharedKb(request, srv.manifest.accounts.admin.cookie_token, 'Temporal Filter KB', 'real');
     const kbNum = kb.json.knowledge_base.number;
 
-    const d1 = await srv.stageAndSubmit(request, token, {
+    // PO1 (a): no agent payload gives relation time bounds. Two WIRE_CONTEXT_V3 Offers give them.
+    const peer = seedV3Peer(kbNum, 'real', 9803);
+    const offer2023 = {
+      slug: 't1-f8-03-a',
       title: 'Temporal Window 2023',
       text: 'FilterSrc used LegacyDep in 2023.',
-      payload: buildValidPayload(
-        'Temporal Window 2023',
-        'FilterSrc used LegacyDep in 2023.',
-        [
-          { name: 'FilterSrc', type: 'Tool', aliases: [], observations: ['FilterSrc tool.'] },
-          { name: 'LegacyDep', type: 'Framework', aliases: [], observations: ['2023 dependency.'] },
-        ],
-        [{ source: 'FilterSrc', target: 'LegacyDep', type: 'uses', valid_from: '2023-01-01', valid_to: '2024-01-01' }],
-      ),
-    });
-    const d2 = await srv.stageAndSubmit(request, token, {
+      entities: [
+        { name: 'FilterSrc', type: 'Tool', aliases: [], observations: ['FilterSrc tool.'] },
+        { name: 'LegacyDep', type: 'Framework', aliases: [], observations: ['2023 dependency.'] },
+      ],
+      relations: [{ source: 'FilterSrc', target: 'LegacyDep', type: 'uses', validFrom: '2023-01-01', validTo: '2024-01-01' }],
+    };
+    await offerV3Document(peer, offer2023);
+    const offer2024 = {
+      slug: 't1-f8-03-b',
       title: 'Temporal Window 2024',
       text: 'FilterSrc uses ModernDep since mid 2024.',
-      payload: buildValidPayload(
-        'Temporal Window 2024',
-        'FilterSrc uses ModernDep since mid 2024.',
-        [
-          { name: 'FilterSrc', type: 'Tool', aliases: [], observations: ['FilterSrc tool.'] },
-          { name: 'ModernDep', type: 'Framework', aliases: [], observations: ['2024 dependency.'] },
-        ],
-        [{ source: 'FilterSrc', target: 'ModernDep', type: 'uses', valid_from: '2024-06-01' }],
-      ),
-    });
-    expect(d1.submitStatus).toBe(200);
-    expect(d2.submitStatus).toBe(200);
-    expect((await request.post(`${srv.origin}/api/v1/kbs/${kbNum}/contributions`, { headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, data: { document_id: d1.documentId } })).status()).toBe(201);
-    expect((await request.post(`${srv.origin}/api/v1/kbs/${kbNum}/contributions`, { headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, data: { document_id: d2.documentId } })).status()).toBe(201);
+      entities: [
+        { name: 'FilterSrc', type: 'Tool', aliases: [], observations: ['FilterSrc tool.'] },
+        { name: 'ModernDep', type: 'Framework', aliases: [], observations: ['2024 dependency.'] },
+      ],
+      relations: [{ source: 'FilterSrc', target: 'ModernDep', type: 'uses', validFrom: '2024-06-01' }],
+    };
+    await offerV3Document(peer, offer2024);
+    await waitForVisibleContributions(request, kbNum, token, 2);
 
     const graph = await (await request.get(`${srv.origin}/api/v1/kbs/${kbNum}/graph`, { headers: { Authorization: `Bearer ${token}` } })).json();
     const srcId = graph.entities.find((e) => e.name === 'FilterSrc').id;
@@ -443,7 +502,7 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
           { name: 'SafeUpsertTool', type: 'Tool', aliases: [], observations: ['Original observation.'] },
           { name: 'SafeBaseFramework', type: 'Framework', aliases: [], observations: ['Original framework.'] },
         ],
-        [{ source: 'SafeUpsertTool', target: 'SafeBaseFramework', type: 'uses', fact: 'Initial dependency', evidence: [spanFor(text, text)] }],
+        [{ source: 'SafeUpsertTool', target: 'SafeBaseFramework', type: 'uses' }],
       ),
     });
     expect(res.submitStatus).toBe(200);
@@ -708,10 +767,10 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
           { name: 'HopE', type: 'Tool', aliases: [], observations: ['E'] },
         ],
         [
-          { source: 'HopA', target: 'HopB', type: 'part_of', confidence: 0.9 },
-          { source: 'HopB', target: 'HopC', type: 'part_of', confidence: 0.9 },
-          { source: 'HopC', target: 'HopD', type: 'part_of', confidence: 0.9 },
-          { source: 'HopD', target: 'HopE', type: 'part_of', confidence: 0.9 },
+          { source: 'HopA', target: 'HopB', type: 'part_of' },
+          { source: 'HopB', target: 'HopC', type: 'part_of' },
+          { source: 'HopC', target: 'HopD', type: 'part_of' },
+          { source: 'HopD', target: 'HopE', type: 'part_of' },
         ],
       ),
     });
@@ -726,6 +785,9 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
     const idC = audit.entities.find((e) => e.name === 'HopC').id;
     const idE = audit.entities.find((e) => e.name === 'HopE').id;
     expect(audit.propositions.some((p) => p.subject_entity_id === idA && p.object_entity_id === idC && p.origin === 'rule_inferred')).toBe(true);
+    // PO1 (a): each asserted part_of edge has confidence 1.0. compute_transitive_decay gives round(min(1.0, 1.0) * 0.85 ** (2 - 1), 4) = 0.85 for the 2-hop edge HopA -> HopC.
+    const twoHop = audit.propositions.find((p) => p.subject_entity_id === idA && p.object_entity_id === idC && p.rule_id === 'RULE_TRANSITIVE_2HOP');
+    expect(twoHop.confidence).toBeCloseTo(0.85, 4);
     expect(audit.propositions.some((p) => p.subject_entity_id === idA && p.object_entity_id === idE)).toBe(false);
     expect(audit.propositions.some((p) => p.subject_entity_id === p.object_entity_id)).toBe(false);
   });
@@ -786,41 +848,29 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
     expect(ctrl2.contradiction_group_id ?? null).toBeNull();
   });
 
-  test('T2-F8-01: extract_submit rejects inverted [valid_from > valid_to] and malformed timestamp with 422 invalid_temporal_interval', async ({ request }) => {
+  test('T2-F8-01: extract_submit refuses inverted [valid_from > valid_to] and malformed relation time bounds with 422 schema_validation_error, because the agent payload has no relation time fields (PO1 (a))', async ({ request }) => {
     const token = srv.manifest.accounts.admin.oauth_write;
     const staged = await srv.stageClaimRead(request, token, { title: 'Bad Temporal Bounds', text: 'TempA uses TempB.' });
-    for (const rel of [
-      { source: 'TempA', target: 'TempB', type: 'uses', valid_from: '2025-10-01', valid_to: '2025-01-01' },
-      { source: 'TempA', target: 'TempB', type: 'uses', valid_from: 'not-a-date' },
-    ]) {
-      const res = await srv.submitExtraction(request, token, {
-        documentId: staged.documentId,
-        claimToken: staged.claimJson.claim_token,
-        expectedContentHash: staged.claimJson.expected_content_hash,
-        payload: buildValidPayload('Bad Temporal Bounds', 'TempA uses TempB.', [{ name: 'TempA', type: 'Tool', aliases: [], observations: ['A'] }, { name: 'TempB', type: 'Framework', aliases: [], observations: ['B'] }], [rel]),
-      });
-      assertExtraction422(res, ['invalid_temporal_interval']);
+    const cases = [
+      [{ source: 'TempA', target: 'TempB', type: 'uses', valid_from: '2025-10-01', valid_to: '2025-01-01' }, ['relations.0.valid_from', 'relations.0.valid_to']],
+      [{ source: 'TempA', target: 'TempB', type: 'uses', valid_from: 'not-a-date' }, ['relations.0.valid_from']],
+    ];
+    for (const [rel, fields] of cases) {
+      await expectRemovedFieldsRefused(request, token, staged, buildValidPayload('Bad Temporal Bounds', 'TempA uses TempB.', [{ name: 'TempA', type: 'Tool', aliases: [], observations: ['A'] }, { name: 'TempB', type: 'Framework', aliases: [], observations: ['B'] }], [rel]), fields);
     }
+    expect(srv.runSeeder(['inspect-audit', 'personal']).entities.some((e) => e.name === 'TempA' || e.name === 'TempB')).toBe(false);
   });
 
-  test('T2-F8-02: extract_submit rejects conflicting valid_at and valid_from aliases with 422 validation_error', async ({ request }) => {
+  test('T2-F8-02: extract_submit refuses the valid_at and valid_from time fields with 422 schema_validation_error, because the agent payload has no relation time fields (PO1 (a))', async ({ request }) => {
     const token = srv.manifest.accounts.admin.oauth_write;
     const staged = await srv.stageClaimRead(request, token, { title: 'Conflicting Temporal Aliases', text: 'AliasA uses AliasB.' });
-    const res = await srv.submitExtraction(request, token, {
-      documentId: staged.documentId,
-      claimToken: staged.claimJson.claim_token,
-      expectedContentHash: staged.claimJson.expected_content_hash,
-      payload: buildValidPayload(
-        'Conflicting Temporal Aliases',
-        'AliasA uses AliasB.',
-        [
-          { name: 'AliasA', type: 'Tool', aliases: [], observations: ['A'] },
-          { name: 'AliasB', type: 'Framework', aliases: [], observations: ['B'] },
-        ],
-        [{ source: 'AliasA', target: 'AliasB', type: 'uses', valid_at: '2024-01-01', valid_from: '2024-02-01' }],
-      ),
-    });
-    assertExtraction422(res, ['validation_error', 'schema_validation_error', 'conflicting_temporal_fields']);
+    const entities = [
+      { name: 'AliasA', type: 'Tool', aliases: [], observations: ['A'] },
+      { name: 'AliasB', type: 'Framework', aliases: [], observations: ['B'] },
+    ];
+    const relations = [{ source: 'AliasA', target: 'AliasB', type: 'uses', valid_at: '2024-01-01', valid_from: '2024-02-01' }];
+    await expectRemovedFieldsRefused(request, token, staged, buildValidPayload('Conflicting Temporal Aliases', 'AliasA uses AliasB.', entities, relations), ['relations.0.valid_at', 'relations.0.valid_from']);
+    expect(srv.runSeeder(['inspect-audit', 'personal']).entities.some((e) => e.name === 'AliasA' || e.name === 'AliasB')).toBe(false);
   });
 
   test('T2-F8-03: half-open [valid_from, valid_to) boundary includes valid_from and excludes valid_to', async ({ request }) => {
@@ -828,21 +878,20 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
     const kb = await createSharedKb(request, srv.manifest.accounts.admin.cookie_token, 'Half Open Boundary KB', 'real');
     const kbNum = kb.json.knowledge_base.number;
 
-    const doc = await srv.stageAndSubmit(request, token, {
+    // PO1 (a): no agent payload gives relation time bounds. A WIRE_CONTEXT_V3 Offer gives them.
+    const peer = seedV3Peer(kbNum, 'real', 9823);
+    const offer = {
+      slug: 't2-f8-03',
       title: 'Half Open Doc',
       text: 'BoundA uses BoundB.',
-      payload: buildValidPayload(
-        'Half Open Doc',
-        'BoundA uses BoundB.',
-        [
-          { name: 'BoundA', type: 'Tool', aliases: [], observations: ['Bound A'] },
-          { name: 'BoundB', type: 'Framework', aliases: [], observations: ['Bound B'] },
-        ],
-        [{ source: 'BoundA', target: 'BoundB', type: 'uses', valid_from: '2024-01-01', valid_to: '2024-06-01' }],
-      ),
-    });
-    expect(doc.submitStatus).toBe(200);
-    expect((await request.post(`${srv.origin}/api/v1/kbs/${kbNum}/contributions`, { headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, data: { document_id: doc.documentId } })).status()).toBe(201);
+      entities: [
+        { name: 'BoundA', type: 'Tool', aliases: [], observations: ['Bound A'] },
+        { name: 'BoundB', type: 'Framework', aliases: [], observations: ['Bound B'] },
+      ],
+      relations: [{ source: 'BoundA', target: 'BoundB', type: 'uses', validFrom: '2024-01-01', validTo: '2024-06-01' }],
+    };
+    await offerV3Document(peer, offer);
+    await waitForVisibleContributions(request, kbNum, token, 1);
 
     const graph = await (await request.get(`${srv.origin}/api/v1/kbs/${kbNum}/graph`, { headers: { Authorization: `Bearer ${token}` } })).json();
     const idA = graph.entities.find((e) => e.name === 'BoundA').id;
@@ -860,21 +909,20 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
     const kb = await createSharedKb(request, srv.manifest.accounts.admin.cookie_token, 'Timezone Norm KB', 'real');
     const kbNum = kb.json.knowledge_base.number;
 
-    const doc = await srv.stageAndSubmit(request, token, {
+    // PO1 (a): no agent payload gives relation time bounds. A WIRE_CONTEXT_V3 Offer gives a time with a UTC offset.
+    const peer = seedV3Peer(kbNum, 'real', 9824);
+    const offer = {
+      slug: 't2-f8-04',
       title: 'Timezone Offset Doc',
       text: 'TzSrc uses TzDst.',
-      payload: buildValidPayload(
-        'Timezone Offset Doc',
-        'TzSrc uses TzDst.',
-        [
-          { name: 'TzSrc', type: 'Tool', aliases: [], observations: ['TzSrc'] },
-          { name: 'TzDst', type: 'Framework', aliases: [], observations: ['TzDst'] },
-        ],
-        [{ source: 'TzSrc', target: 'TzDst', type: 'uses', valid_from: '2024-06-01T02:00:00+02:00' }],
-      ),
-    });
-    expect(doc.submitStatus).toBe(200);
-    expect((await request.post(`${srv.origin}/api/v1/kbs/${kbNum}/contributions`, { headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, data: { document_id: doc.documentId } })).status()).toBe(201);
+      entities: [
+        { name: 'TzSrc', type: 'Tool', aliases: [], observations: ['TzSrc'] },
+        { name: 'TzDst', type: 'Framework', aliases: [], observations: ['TzDst'] },
+      ],
+      relations: [{ source: 'TzSrc', target: 'TzDst', type: 'uses', validFrom: '2024-06-01T02:00:00+02:00' }],
+    };
+    await offerV3Document(peer, offer);
+    await waitForVisibleContributions(request, kbNum, token, 1);
 
     const graph = await (await request.get(`${srv.origin}/api/v1/kbs/${kbNum}/graph`, { headers: { Authorization: `Bearer ${token}` } })).json();
     const idSrc = graph.entities.find((e) => e.name === 'TzSrc').id;
@@ -940,9 +988,9 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
           { name: 'Module1', type: 'Repo', aliases: [], observations: ['Module 1.'] },
         ],
         [
-          { source: 'EngineA', target: 'EngineB', type: 'integrates_with', confidence: 0.9 },
-          { source: 'CoreLib', target: 'PlatformX', type: 'part_of', confidence: 0.8 },
-          { source: 'Module1', target: 'CoreLib', type: 'part_of', confidence: 0.9 },
+          { source: 'EngineA', target: 'EngineB', type: 'integrates_with' },
+          { source: 'CoreLib', target: 'PlatformX', type: 'part_of' },
+          { source: 'Module1', target: 'CoreLib', type: 'part_of' },
         ],
       ),
     });
@@ -978,6 +1026,10 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
     const idEngB = graphJson.entities.find((e) => e.name === 'EngineB').id;
     expect(graphJson.relations.some((r) => r.source_id === idEngB && r.target_id === idEngA && r.rule_id === 'RULE_SYMMETRY')).toBe(true);
     expect(graphJson.relations.some((r) => r.source_id === idMod1 && r.target_id === idPlatX && r.rule_id === 'RULE_TRANSITIVE_2HOP')).toBe(true);
+    // PO1 (a): the asserted part_of edges Module1 -> CoreLib and CoreLib -> PlatformX have confidence 1.0. compute_transitive_decay gives round(min(1.0, 1.0) * 0.85 ** (2 - 1), 4) = 0.85.
+    const audit404 = srv.runSeeder(['inspect-audit', kbNum]);
+    const transProp404 = audit404.propositions.find((p) => p.subject_entity_id === idMod1 && p.object_entity_id === idPlatX && p.rule_id === 'RULE_TRANSITIVE_2HOP');
+    expect(transProp404.confidence).toBeCloseTo(0.85, 4);
     expect(graphJson.relations.filter((r) => r.contradiction_group_id).length).toBeGreaterThanOrEqual(2);
 
     const legacyGraph = await (await request.get(`${srv.origin}/kb/${kbNum}/graph`, { headers: { Cookie: `claire_session=${adminCookie}` } })).json();
@@ -1004,44 +1056,38 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
     const kb = await createSharedKb(request, srv.manifest.accounts.admin.cookie_token, 'Temporal Timeline T405', 'real');
     const kbNum = kb.json.knowledge_base.number;
 
+    // PO1 (a): no agent payload gives relation time bounds. Two WIRE_CONTEXT_V3 Offers give the two periods of ToolZ.
+    const peer = seedV3Peer(kbNum, 'real', 9845);
     const text1 = 'ToolZ was derived_from BaseV1 throughout 2023.';
-    const fullText1 = `Source: https://example.com/org/timeline-2023\n\n${text1}`;
-    const span1 = spanFor(fullText1, text1);
-    const d1 = await srv.stageAndSubmit(request, token, {
+    const offer2023 = {
+      slug: 't4-05-a',
       title: 'Timeline 2023',
-      text: fullText1,
-      payload: buildValidPayload(
-        'Timeline 2023',
-        text1,
-        [
-          { name: 'ToolZ', type: 'Tool', aliases: [], observations: ['ToolZ 2023 release.'] },
-          { name: 'BaseV1', type: 'Framework', aliases: [], observations: ['BaseV1 framework.'] },
-        ],
-        [{ source: 'ToolZ', target: 'BaseV1', type: 'derived_from', valid_from: '2023-01-01', valid_to: '2024-01-01', evidence: [span1] }],
-      ),
-    });
-    expect(d1.submitStatus).toBe(200);
+      text: text1,
+      entities: [
+        { name: 'ToolZ', type: 'Tool', aliases: [], observations: ['ToolZ 2023 release.'] },
+        { name: 'BaseV1', type: 'Framework', aliases: [], observations: ['BaseV1 framework.'] },
+      ],
+      relations: [{ source: 'ToolZ', target: 'BaseV1', type: 'derived_from', validFrom: '2023-01-01', validTo: '2024-01-01' }],
+    };
+    await offerV3Document(peer, offer2023);
 
     const text2 = 'ToolZ is derived_from BaseV2 starting January 2024.';
-    const d2 = await srv.stageAndSubmit(request, token, {
+    const offer2024 = {
+      slug: 't4-05-b',
       title: 'Timeline 2024',
-      text: `Source: https://example.com/org/timeline-2024\n\n${text2}`,
-      payload: buildValidPayload(
-        'Timeline 2024',
-        text2,
-        [
-          { name: 'ToolZ', type: 'Tool', aliases: ['ToolZ-LTS'], observations: ['ToolZ 2024 release.'] },
-          { name: 'BaseV2', type: 'Framework', aliases: [], observations: ['BaseV2 framework.'] },
-        ],
-        [{ source: 'ToolZ', target: 'BaseV2', type: 'derived_from', valid_from: '2024-01-01' }],
-      ),
-    });
-    expect(d2.submitStatus).toBe(200);
+      text: text2,
+      entities: [
+        { name: 'ToolZ', type: 'Tool', aliases: ['ToolZ-LTS'], observations: ['ToolZ 2024 release.'] },
+        { name: 'BaseV2', type: 'Framework', aliases: [], observations: ['BaseV2 framework.'] },
+      ],
+      relations: [{ source: 'ToolZ', target: 'BaseV2', type: 'derived_from', validFrom: '2024-01-01' }],
+    };
+    await offerV3Document(peer, offer2024);
+    await waitForVisibleContributions(request, kbNum, token, 2);
 
-    const contrib1Res = await request.post(`${srv.origin}/api/v1/kbs/${kbNum}/contributions`, { headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, data: { document_id: d1.documentId } });
-    expect(contrib1Res.status()).toBe(201);
-    const contrib1 = await contrib1Res.json();
-    expect((await request.post(`${srv.origin}/api/v1/kbs/${kbNum}/contributions`, { headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, data: { document_id: d2.documentId } })).status()).toBe(201);
+    const contribList = await (await request.get(`${srv.origin}/api/v1/kbs/${kbNum}/contributions`, { headers: { Authorization: `Bearer ${token}` } })).json();
+    const doc1Id = (contribList.items || []).find((c) => c.title === 'Timeline 2023')?.document_id;
+    expect(doc1Id).toBeTruthy();
 
     const graph = await (await request.get(`${srv.origin}/api/v1/kbs/${kbNum}/graph`, { headers: { Authorization: `Bearer ${token}` } })).json();
     const toolZId = graph.entities.find((e) => e.name === 'ToolZ').id;
@@ -1066,11 +1112,11 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
     expect(path2024.found).toBe(true);
 
     // Alias update via ON CONFLICT DO UPDATE preserves all propositions and evidence on the shared KB document copy.
-    srv.runSeeder(['upsert-entity-and-restage', kbNum, toolZId, 'ToolZ-Alias-2025', contrib1.contribution.document_id, `https://example.com/org/timeline-2023\n\n${text1}`]);
+    srv.runSeeder(['upsert-entity-and-restage', kbNum, toolZId, 'ToolZ-Alias-2025', doc1Id, `https://example.com/org/timeline-2023\n\n${text1}`]);
     const detailAfter = await (await request.get(`${srv.origin}/api/v1/kbs/${kbNum}/entities/${toolZId}`, { headers: { Authorization: `Bearer ${token}` } })).json();
     expect(detailAfter.propositions.length).toBe(detail.propositions.length);
     expect(detailAfter.aliases).toContain('ToolZ-Alias-2025');
     const auditAfter = srv.runSeeder(['inspect-audit', kbNum]);
-    expect(auditAfter.proposition_evidence.some((ev) => ev.document_id === contrib1.contribution.document_id)).toBe(true);
+    expect(auditAfter.proposition_evidence.some((ev) => ev.document_id === doc1Id)).toBe(true);
   });
 });

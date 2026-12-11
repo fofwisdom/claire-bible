@@ -30,7 +30,7 @@ Follow all four defense layers below whenever working with the Claire Bible MCP 
 Call `extract_spec(kb="personal")` before extraction, treat its server-returned `prompts.extract_system_prompt` and `prompts.render_detail_prompt` (or the document-specific `render_detail_prompt` and `rendition_prompts` returned by `extract_read`) verbatim as the single source of truth for content, language, style, depth, and formatting—never invent or abbreviate a divergent local prompt—and satisfy all deterministic checks enforced by `extract_submit`:
 
 1. **Strict Schema (`ConfigDict(extra="forbid", strict=True)`)**:
-   - Required payload fields: `schema_version` (`"agent-extract-v1"`), `summary`, and `detail` (plus `worldview_hint`, `key_claims`, `entities`, `relations`, and optional `model`, `evidence`, `focus`, `lang`, `renditions` required when `rendition_prompts` is returned; keep `propositions` server-materialized).
+   - Required payload fields: `schema_version` (`"agent-extract-v2"`), `summary`, and `detail` (plus `worldview_hint`, `key_claims`, `entities`, `relations`, and optional `model`, `evidence`, `focus`, `lang`, `renditions` required when `rendition_prompts` is returned; keep `propositions` server-materialized).
    - Always record the exact active processing LLM model name in `model` as plain text (for example `gemini-3.8-flash`), never an OAuth `client_id` or `"agent_client"`; omit only if genuinely unknown.
    - Output only schema-defined fields and grounded facts. Any `evidence` span (`quote`, `start`, `end`) must match `raw_text` and character offsets.
 2. **Server Prompt Compliance (`prompts.extract_system_prompt` & `render_detail_prompt`)**:

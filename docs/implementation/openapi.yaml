@@ -2221,7 +2221,7 @@ paths:
       tags:
         - "Client Extraction"
       summary: "Get client-driven extraction schema and ontology specification"
-      description: "Return active ontology, AsciiDoc constraints, framing rules, and agent-extract-v1 JSON schema."
+      description: "Return active ontology, AsciiDoc constraints, framing rules, and agent-extract-v2 JSON schema."
       operationId: v1GetExtractionSpec
       x-claire-access: read
       x-claire-surface: system

@@ -9,7 +9,7 @@ const SCREENSHOT_DIR = path.join('test-results', 'theme-and-shared-kb-workspace'
 
 function buildPayload(title, bodyText, entities = [], relations = [], extra = {}) {
   return {
-    schema_version: 'agent-extract-v1',
+    schema_version: 'agent-extract-v2',
     summary: `${title} summary for synthetic workspace test.`,
     detail: buildAdocDetail(title, bodyText),
     key_claims: [`${title} records synthetic test claims.`],

@@ -85,7 +85,9 @@ class ExtractedRelation(BaseModel):
     proposed_type: str | None = None
 
 
-class ExtractionResult(BaseModel):
+class ExtractionContent(BaseModel):
+    """The extraction content: the one definition of the fields that the API path and the agent path write. `ExtractionResult` (API path) and `ClientExtractionPayload` (agent path, `src/claire/ingest/client_extraction.py`) inherit these fields. A new content field goes here, not into one path (`tests/test_extraction_path_parity.py`)."""
+
     summary: str = Field(
         default="",
         description=(
@@ -102,6 +104,10 @@ class ExtractionResult(BaseModel):
     key_claims: list[str] = Field(default_factory=list)
     entities: list[ExtractedEntity] = Field(default_factory=list)
     relations: list[ExtractedRelation] = Field(default_factory=list)
+
+
+class ExtractionResult(ExtractionContent):
+    # The result of the API path: `ExtractionContent` plus internal fields. This class has no docstring, because a docstring becomes a `description` in the JSON schema that the LLM providers get.
     # [재적재 LLM tier] 모델이 반환한 raw 출력 + 어떤 프롬프트/모델로 뽑았는지.
     raw_response: str = ""
     model: str = ""

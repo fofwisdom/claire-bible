@@ -312,7 +312,10 @@ def test_client_extraction_tbox_homonyms_observations_temporal_and_atomic_cycle(
     world = _setup_world(tmp_path)
     schema = ce.ClientExtractionPayload.model_json_schema()
     assert schema["additionalProperties"] is False
-    assert "ClientObservationMetadata" in json.dumps(schema)
+    # PO1 (a) of EXTRACTION_PATH_PARITY_DESIGN.md: the agent schema has no observation metadata, no relation fact, no time fields, and no relation confidence.
+    assert "ClientObservationMetadata" not in json.dumps(schema)
+    assert not {"fact", "valid_at", "invalid_at", "valid_from", "valid_to", "confidence", "evidence"} & set(schema["$defs"]["ClientExtractedRelation"]["properties"])
+    assert not {"observation_metadata", "based_on", "evidence"} & set(schema["$defs"]["ClientExtractedEntity"]["properties"])
 
     def _stage_and_claim(conn: sqlite3.Connection, title: str, text: str) -> tuple[str, str, str]:
         staged = ce.stage_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, url_or_text=text, title=title, settings=world.settings)
@@ -329,19 +332,18 @@ def test_client_extraction_tbox_homonyms_observations_temporal_and_atomic_cycle(
     finally:
         conn.close()
 
-    # 1. Same-doc disjoint_with homonyms (Mercury Person vs Mercury Tool), endpoint type disambiguation, observation_metadata, temporal normalization, and 1-hop RULE_SYMMETRY.
+    # 1. Same-doc disjoint_with homonyms (Mercury Person vs Mercury Tool), endpoint type disambiguation, observation propositions, server confidence, and 1-hop RULE_SYMMETRY.
     quote_obs = "Mercury Tool works fast."
-    s_obs = "Mercury Person authored Mercury Tool and ToolA integrates with ToolB. Mercury Tool works fast.".index(quote_obs)
     p1 = _valid_ce_payload(
         entities=[
             {"name": "Mercury", "type": "Person", "aliases": [], "observations": ["Lead author"]},
-            {"name": "Mercury", "type": "Tool", "aliases": [], "observations": [quote_obs], "observation_metadata": [{"text": quote_obs, "valid_from": "2024-01-01", "evidence": [{"quote": quote_obs, "start": s_obs, "end": s_obs + len(quote_obs)}]}]},
+            {"name": "Mercury", "type": "Tool", "aliases": [], "observations": [quote_obs]},
             {"name": "ToolA", "type": "Tool", "aliases": [], "observations": ["Tool A"]},
             {"name": "ToolB", "type": "Tool", "aliases": [], "observations": ["Tool B"]},
         ],
         relations=[
-            {"source": "Mercury", "target": "Mercury", "type": "authored_by", "fact": "Mercury Person authored Mercury Tool", "valid_from": "2024-02-01", "valid_to": "2025-02-01"},
-            {"source": "ToolA", "target": "ToolB", "type": "integrates_with", "confidence": 0.9},
+            {"source": "Mercury", "target": "Mercury", "type": "authored_by"},
+            {"source": "ToolA", "target": "ToolB", "type": "integrates_with"},
         ],
     )
     res1 = ce.submit_client_extraction(world.settings.db_file, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc1_id, claim_token=tok1, expected_content_hash=hash1, payload=p1, kb_settings=world.settings, root_settings=world.settings)
@@ -368,13 +370,18 @@ def test_client_extraction_tbox_homonyms_observations_temporal_and_atomic_cycle(
         tool_props = dbm.list_entity_propositions(check_conn, merc_tool_id, kb_id=world.alice_kb.id)
         obs_props = [p for p in tool_props if p["predicate"] == "observation" and p["literal_text"] == quote_obs]
         assert len(obs_props) == 1
-        assert obs_props[0]["valid_from"] == "2024-01-01T00:00:00Z"
+        assert (obs_props[0]["valid_from"], obs_props[0]["valid_to"]) == (None, None)
         assert obs_props[0]["evidence"][0]["document_id"] == doc1_id
         assert obs_props[0]["evidence"][0]["extraction_id"] is not None
 
         authored_props = [p for p in tool_props if p["predicate"] == "authored_by"]
         assert len(authored_props) == 1 and authored_props[0]["object_entity_id"] == merc_person_id
-        assert authored_props[0]["valid_from"] == "2024-02-01T00:00:00Z" and authored_props[0]["valid_to"] == "2025-02-01T00:00:00Z"
+        assert (authored_props[0]["valid_from"], authored_props[0]["valid_to"], authored_props[0]["literal_text"]) == (None, None, None)
+
+        # The confidence of an asserted relation is the server value 1.0, as on the API path (D1); the symmetric edge gets the same value.
+        doc1_rels = check_conn.execute("SELECT type, origin, confidence, props FROM relations WHERE kb_id=? AND sources LIKE ? ORDER BY type, origin", (world.alice_kb.id, f'%"{doc1_id}"%')).fetchall()
+        assert [(r["type"], r["origin"], r["confidence"], json.loads(r["props"])) for r in doc1_rels] == [("authored_by", "asserted", 1.0, {}), ("integrates_with", "asserted", 1.0, {}), ("integrates_with", "rule_inferred", 1.0, {})]
+        assert {r["confidence"] for r in check_conn.execute("SELECT confidence FROM propositions WHERE kb_id=? AND predicate IN ('authored_by', 'integrates_with')", (world.alice_kb.id,)).fetchall()} == {1.0}
 
         # 1-hop RULE_SYMMETRY materialized for ToolB -> ToolA.
         sym_props = check_conn.execute("SELECT origin, rule_id FROM propositions WHERE kb_id=? AND predicate='integrates_with' AND origin='rule_inferred'", (world.alice_kb.id,)).fetchall()
@@ -411,7 +418,7 @@ def test_client_extraction_tbox_homonyms_observations_temporal_and_atomic_cycle(
     res4 = ce.submit_client_extraction(world.settings.db_file, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc4_id, claim_token=tok4, expected_content_hash=hash4, payload=p4, kb_settings=world.settings, root_settings=world.settings)
     assert res4["ok"] is False and any(e["code"] == "tbox_cycle_detected" for e in res4["errors"])
 
-    # 4. Validation error codes: tbox_abstract_class, validation_error (valid_at vs valid_from), invalid_temporal_interval, tbox_domain_violation, tbox_cycle_detected on acyclic self-loop.
+    # 4. Validation error codes: tbox_abstract_class, tbox_domain_violation, relation_self_loop, and tbox_cycle_detected on acyclic self-loop. The agent schema has no time fields (PO1 (a)), thus the time checks of the store layer (test_store_v66_propositions.py, the GraphStore check above) are not reachable from the payload.
     p_bad = _valid_ce_payload(
         entities=[
             {"name": "AbsThing", "type": "Work", "aliases": [], "observations": ["Abstract"]},
@@ -419,14 +426,19 @@ def test_client_extraction_tbox_homonyms_observations_temporal_and_atomic_cycle(
             {"name": "ToolBox", "type": "Tool", "aliases": [], "observations": ["Tool"]},
         ],
         relations=[
-            {"source": "DevAlice", "target": "ToolBox", "type": "authored_by", "valid_at": "2024-01-01", "valid_from": "2024-02-01"},
-            {"source": "ToolBox", "target": "DevAlice", "type": "authored_by", "valid_from": "2025-01-01", "valid_to": "2024-01-01"},
+            {"source": "DevAlice", "target": "ToolBox", "type": "authored_by"},
             {"source": "ToolBox", "target": "ToolBox", "type": "part_of"},
         ],
     )
     res_bad = ce.submit_client_extraction(world.settings.db_file, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc5_id, claim_token=tok5, expected_content_hash=hash5, payload=p_bad, kb_settings=world.settings, root_settings=world.settings)
     bad_codes = {e["code"] for e in res_bad["errors"]}
-    assert {"tbox_abstract_class", "tbox_domain_violation", "validation_error", "invalid_temporal_interval", "relation_self_loop", "tbox_cycle_detected"}.issubset(bad_codes)
+    assert {"tbox_abstract_class", "tbox_domain_violation", "relation_self_loop", "tbox_cycle_detected"}.issubset(bad_codes)
+
+    # A payload with a time field on a relation or with observation_metadata on an entity gets the normal schema error and writes nothing.
+    p_time = _valid_ce_payload(entities=[{"name": "DevAlice", "type": "Person", "aliases": [], "observations": ["Dev"], "observation_metadata": [{"text": "Dev", "valid_from": "2024-01-01"}]}, {"name": "ToolBox", "type": "Tool", "aliases": [], "observations": ["Tool"]}], relations=[{"source": "ToolBox", "target": "DevAlice", "type": "authored_by", "valid_at": "2024-01-01", "valid_from": "2025-01-01", "valid_to": "2024-01-01", "invalid_at": "2024-01-01"}])
+    res_time = ce.submit_client_extraction(world.settings.db_file, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc5_id, claim_token=tok5, expected_content_hash=hash5, payload=p_time, kb_settings=world.settings, root_settings=world.settings)
+    assert res_time["ok"] is False and res_time["committed"] is False
+    assert sorted((e["code"], e["field"]) for e in res_time["errors"]) == [("schema_validation_error", "entities.0.observation_metadata"), ("schema_validation_error", "relations.0.invalid_at"), ("schema_validation_error", "relations.0.valid_at"), ("schema_validation_error", "relations.0.valid_from"), ("schema_validation_error", "relations.0.valid_to")]
 
 
 def test_pipeline_ingest_mirrors_propositions_symmetry_acyclic_and_provenance() -> None:
@@ -729,10 +741,6 @@ def test_bug1_rollback_cleans_observation_and_rule_symmetry_propositions(tmp_pat
                     "type": "Tool",
                     "aliases": [],
                     "observations": ["Second obs", "Base obs"],
-                    "observation_metadata": [
-                        {"text": "Second obs"},
-                        {"text": "Base obs", "valid_from": "2024-01-01", "valid_to": "2025-01-01"},
-                    ],
                 },
                 {"name": "PartnerTool", "type": "Tool", "aliases": [], "observations": ["Partner obs"]},
             ],
@@ -744,6 +752,15 @@ def test_bug1_rollback_cleans_observation_and_rule_symmetry_propositions(tmp_pat
 
     conn = dbm.connect_existing(world.settings.db_file)
     try:
+        # The agent schema has no observation metadata (PO1 (a)), thus the store layer adds the observation of the second document with a validity interval. The rollback must remove it and keep the observation of the first document.
+        shared_before = dbm.find_entities_by_name_or_alias(conn, "sharedtool", kb_id=kb_id)[0]
+        sec_ext_id = int(conn.execute("SELECT id FROM extractions WHERE document_id=? AND kb_id=? ORDER BY id DESC LIMIT 1", (d_sec, kb_id)).fetchone()[0])
+        timed_prop = dbm.upsert_proposition(conn, kb_id=kb_id, subject_entity_id=shared_before.id, predicate="observation", object_entity_id=None, literal_text="Base obs", origin="asserted", confidence=1.0, valid_from="2024-01-01", valid_to="2025-01-01", commit=False)
+        assert dbm.add_proposition_evidence(conn, proposition_id=str(timed_prop["id"]), kb_id=kb_id, document_id=d_sec, extraction_id=sec_ext_id, commit=True) is True
+        before = conn.execute("SELECT literal_text, valid_from, valid_to FROM propositions WHERE kb_id=? AND subject_entity_id=? AND predicate='observation' ORDER BY literal_text, valid_from", (kb_id, shared_before.id)).fetchall()
+        assert [(r["literal_text"], r["valid_from"], r["valid_to"]) for r in before] == [("Base obs", None, None), ("Base obs", "2024-01-01T00:00:00Z", "2025-01-01T00:00:00Z"), ("Second obs", None, None)]
+        assert conn.execute("SELECT COUNT(*) FROM proposition_evidence WHERE document_id = ?", (d_sec,)).fetchone()[0] > 0
+
         dbm.rollback_document_graph_contributions(conn, [d_sec], prune_orphans=True, kb_id=kb_id)
         shared_ent = dbm.find_entities_by_name_or_alias(conn, "sharedtool", kb_id=kb_id)[0]
         assert shared_ent.observations == ["Base obs"]

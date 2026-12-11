@@ -71,7 +71,7 @@ def _valid_payload(*, entities: list[dict] | None = None, relations: list[dict] 
         {"name": "ReasoningEngine", "type": "Concept", "aliases": [], "observations": ["Supports structured outputs"]},
     ]
     default_relations = relations if relations is not None else [
-        {"source": "OpenAI", "target": "ReasoningEngine", "type": "uses", "fact": "OpenAI uses ReasoningEngine", "confidence": 0.95},
+        {"source": "OpenAI", "target": "ReasoningEngine", "type": "uses"},
     ]
     body: dict = {
         "schema_version": ce.CLIENT_EXTRACTION_SCHEMA_VERSION,
