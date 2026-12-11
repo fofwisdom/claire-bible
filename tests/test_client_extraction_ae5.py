@@ -1720,3 +1720,115 @@ def test_pp3_reextraction_asks_no_watch_question_and_restage_ends_the_issued_ids
     # A re-extraction from the stored text has no staged inbox row (as a regeneration on the API path): no watch question.
     redo = _pp3_submit(world, doc_id, again, _valid_payload(model="claude-sonnet-4-6"), dry_run=True)
     assert redo["ok"] is True and "watch" not in _pp3_requests_by_kind(redo)
+
+
+def test_pp3_dry_run_simulation_does_not_call_embed_provider_on_merge_in_target_space(tmp_path: Path) -> None:
+    ce.ENTITY_EMBEDDING_CACHE.clear()
+    world = _setup_world(tmp_path)
+    conn = dbm.connect_existing(world.settings.db_file)
+    try:
+        ensure_embedding_space(conn, space_id="mock:embed-mock:64", provider="mock", model="embed-mock", dim=64, status="active")
+        ensure_embedding_space(conn, space_id="mock:embed-shadow:64", provider="mock", model="embed-shadow", dim=64, status="shadow")
+        conn.execute("UPDATE knowledge_bases SET active_space_id='mock:embed-mock:64', target_space_id='mock:embed-shadow:64' WHERE id=?", (world.alice_kb.id,))
+        dbm.upsert_entity(conn, Entity(id="ent_existing_org", type="Org", name="OpenAI", aliases=[], observations=["Existing organization"], sources=["doc_prev"]), kb_id=world.alice_kb.id)
+        conn.commit()
+        staged = ce.stage_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, url_or_text="OpenAI released ReasoningEngine.", title="No Simulation Sync Embeds", settings=world.settings)
+        doc_id = staged["document_id"]
+        claim = ce.claim_staged_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, client_id="antigravity")
+    finally:
+        conn.close()
+
+    class _CountingEmbedProvider:
+        name = "mock"
+        embed_model = "embed-mock"
+
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, str | None, int | None]] = []
+
+        def has_embed_capability(self) -> bool:
+            return True
+
+        def embed(self, text: str, *, model: str | None = None, output_dimensionality: int | None = None, **_kwargs: Any) -> list[float]:
+            self.calls.append((text, model, output_dimensionality))
+            dim = output_dimensionality or 64
+            vec = [0.0] * dim
+            vec[0 if "OpenAI" in text else 1] = 1.0
+            return vec
+
+    counting = _CountingEmbedProvider()
+    payload = _valid_payload(
+        entities=[
+            {"name": "OpenAI", "type": "Org", "aliases": [], "observations": ["Published reasoning architecture"]},
+            {"name": "ReasoningEngine", "type": "Concept", "aliases": [], "observations": ["Supports structured outputs"]},
+        ]
+    )
+
+    def _submit(dry_run: bool, *, judgements: dict[str, Any] | None = None) -> dict[str, Any]:
+        sub_payload = payload if judgements is None else {**payload, "judgements": judgements}
+        return ce.submit_client_extraction(world.settings.db_file, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, claim_token=claim["claim_token"], expected_content_hash=claim["content_hash"], payload=sub_payload, dry_run=dry_run, theme_svc=SimpleNamespace(provider=counting), kb_settings=world.settings, root_settings=world.settings)
+
+    dry1 = _submit(True)
+    assert dry1["ok"] is True
+    assert len(counting.calls) == 4
+    assert sorted((c[1] or "", c[2] or 0) for c in counting.calls) == [("", 0), ("", 0), ("embed-shadow", 64), ("embed-shadow", 64)]
+    assert all("Existing organization" not in c[0] for c in counting.calls)
+
+    [watch] = [r for r in dry1["judgement_requests"] if r["kind"] == "watch"]
+    dry2 = _submit(True, judgements={watch["request_id"]: {"watch_enabled": False, "watch_interval_days": None, "watch_reason": "Static announcement"}})
+    assert dry2["ok"] is True and len(counting.calls) == 4
+
+    committed = _submit(False, judgements={watch["request_id"]: {"watch_enabled": False, "watch_interval_days": None, "watch_reason": "Static announcement"}})
+    assert committed["ok"] is True and committed["committed"] is True and committed["entities_linked"] == 1 and committed["entities_created"] == 1
+    assert len(counting.calls) == 5
+    merged_calls = [c for c in counting.calls if "Existing organization" in c[0]]
+    assert len(merged_calls) == 1 and merged_calls[0][1:] == ("embed-shadow", 64)
+
+
+def test_reextraction_can_reverse_single_source_acyclic_relation_and_keeps_multi_source_cycle_gate(tmp_path: Path) -> None:
+    world = _setup_world(tmp_path)
+    kb_id = world.alice_kb.id
+    doc_id, claim = _pp3_stage(world, "SubModule is part of CoreSystem.", title="Acyclic Direction Doc")
+    ent_sub = {"name": "SubModule", "type": "Tool", "aliases": [], "observations": ["Submodule component"]}
+    ent_core = {"name": "CoreSystem", "type": "Tool", "aliases": [], "observations": ["Core system"]}
+    first_payload = _valid_payload(entities=[ent_sub, ent_core], relations=[{"source": "SubModule", "target": "CoreSystem", "type": "part_of"}], model="claude-sonnet-4-6")
+    assert _pp3_submit(world, doc_id, claim, first_payload, dry_run=False)["committed"] is True
+
+    conn = dbm.connect_existing(world.settings.db_file)
+    try:
+        ce.restage_existing_source(conn, kb_id=kb_id, account_id=world.alice.id, document_id=doc_id, refetch=False)
+        claim2 = ce.claim_staged_source(conn, kb_id=kb_id, account_id=world.alice.id, document_id=doc_id, client_id="claude-agent")
+    finally:
+        conn.close()
+
+    reversed_payload = _valid_payload(entities=[ent_sub, ent_core], relations=[{"source": "CoreSystem", "target": "SubModule", "type": "part_of"}], model="claude-sonnet-4-6")
+    dry_rev = _pp3_submit(world, doc_id, claim2, reversed_payload, dry_run=True)
+    assert dry_rev["ok"] is True and dry_rev["errors"] == []
+
+    # Dry-run validation and simulation keep no writes: original edge remains until commit.
+    check = dbm.connect_existing(world.settings.db_file, readonly=True)
+    try:
+        rels_before = [(r[0], r[1], r[2]) for r in check.execute("SELECT s.name, r.type, t.name FROM relations r JOIN entities s ON s.id=r.source_id JOIN entities t ON t.id=r.target_id WHERE r.kb_id=?", (kb_id,)).fetchall()]
+        assert rels_before == [("SubModule", "part_of", "CoreSystem")]
+    finally:
+        check.close()
+
+    commit_rev = _pp3_submit(world, doc_id, claim2, reversed_payload, dry_run=False)
+    assert commit_rev["ok"] is True and commit_rev["committed"] is True and (commit_rev["relations_added"], commit_rev["relations_dropped"]) == (1, [])
+    check = dbm.connect_existing(world.settings.db_file, readonly=True)
+    try:
+        rels_after = [(r[0], r[1], r[2]) for r in check.execute("SELECT s.name, r.type, t.name FROM relations r JOIN entities s ON s.id=r.source_id JOIN entities t ON t.id=r.target_id WHERE r.kb_id=?", (kb_id,)).fetchall()]
+        assert rels_after == [("CoreSystem", "part_of", "SubModule")]
+    finally:
+        check.close()
+
+    # A second document makes CoreSystem part_of SubModule multi-source, so doc_id re-extraction must still block reversing it back.
+    doc2_id, doc2_claim = _pp3_stage(world, "CoreSystem is part of SubModule in doc 2.", title="Second Source Doc")
+    assert _pp3_submit(world, doc2_id, doc2_claim, reversed_payload, dry_run=False)["committed"] is True
+    conn = dbm.connect_existing(world.settings.db_file)
+    try:
+        ce.restage_existing_source(conn, kb_id=kb_id, account_id=world.alice.id, document_id=doc_id, refetch=False)
+        claim3 = ce.claim_staged_source(conn, kb_id=kb_id, account_id=world.alice.id, document_id=doc_id, client_id="claude-agent")
+    finally:
+        conn.close()
+    dry_blocked = _pp3_submit(world, doc_id, claim3, first_payload, dry_run=True)
+    assert dry_blocked["ok"] is False and "tbox_cycle_detected" in [e["code"] for e in dry_blocked["errors"]]

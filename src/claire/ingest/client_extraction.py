@@ -17,7 +17,8 @@ import threading
 import time
 from array import array
 from collections import OrderedDict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -1316,7 +1317,7 @@ def _validate_and_normalize_payload(
     raw_payload: dict[str, Any] | ClientExtractionPayload,
     db_path: Path | str,
 ) -> tuple[ClientExtractionPayload | None, str, str, list[str], es.StorePlan | None, list[dict[str, str]], list[dict[str, str]]]:
-    """Validate the payload. Return ``(payload, summary, detail_html, key_claims, plan, errors, warnings)``. ``plan`` is the store plan of the payload (`extraction_store.plan_extraction`, None after a schema error), made with the worldview hint that the commit writes (`_plan_as_the_commit`, which uses ``db_path``); the dry run reports its relation verdicts. An error stops the commit; a warning goes to the dry-run result only."""
+    """Validate the payload. Return ``(payload, summary, detail_html, key_claims, plan, errors, warnings)``. ``plan`` is the store plan of the payload (`extraction_store.plan_extraction`, None after a schema error), made inside `_validation_commit_view` with the earlier extraction rolled back (`D22`) and the worldview hint that the commit writes (`db_path`); the dry run reports its relation verdicts. An error stops the commit; a warning goes to the dry-run result only."""
     errors: list[dict[str, str]] = []
     warnings: list[dict[str, str]] = []
     if isinstance(raw_payload, ClientExtractionPayload):
@@ -1354,189 +1355,224 @@ def _validate_and_normalize_payload(
     normalized_raw_lower = " ".join(raw_text.split()).lower()
     _validate_evidence_spans(validated.evidence, field_prefix="evidence", raw_text=raw_text, normalized_raw_lower=normalized_raw_lower, errors=errors)
 
-    existing_rows = conn.execute("SELECT id, type, name, norm_name, aliases, props, observations, sources, provisional FROM entities WHERE kb_id=?", (int(kb_id),)).fetchall()
-    kb_entities_by_id: dict[str, Entity] = {}
-    kb_entities_by_norm: dict[str, list[Entity]] = {}
-    seen_norm_ent: set[tuple[str, str]] = set()
-    for er in existing_rows:
-        raw_props = er["props"] if "props" in er.keys() else "{}"
-        try:
-            parsed_props = json.loads(raw_props or "{}") if isinstance(raw_props, str) else dict(raw_props or {})
-        except ValueError:
-            parsed_props = {}
-        if not isinstance(parsed_props, dict):
-            parsed_props = {}
-        ent = Entity(
-            id=str(er["id"]),
-            type=str(er["type"]),
-            name=str(er["name"]),
-            aliases=list(json.loads(er["aliases"] or "[]")),
-            props=parsed_props,
-            observations=list(json.loads(er["observations"] or "[]")),
-            sources=list(json.loads(er["sources"] or "[]")),
-            provisional=bool(er["provisional"]),
-        )
-        kb_entities_by_id[ent.id] = ent
-        for norm_val in [normalize_name(ent.name), *(normalize_name(alias) for alias in ent.aliases)]:
-            if norm_val and (norm_val, ent.id) not in seen_norm_ent:
-                seen_norm_ent.add((norm_val, ent.id))
-                kb_entities_by_norm.setdefault(norm_val, []).append(ent)
+    keep_entity_ids: set[str] = {str(ee.entity_id).strip() for ee in validated.entities if ee.entity_id is not None and str(ee.entity_id).strip()}
+    for rel in validated.relations:
+        for id_val in (rel.source_id, rel.target_id):
+            if id_val is not None and str(id_val).strip():
+                keep_entity_ids.add(str(id_val).strip())
 
-    payload_by_norm: dict[str, list[tuple[int, str, str, bool, str | None]]] = {}
-    # The envelope references (interpretation 1): entity index -> the `entity_id` of a stored entity of this knowledge base.
-    entity_refs: dict[int, str] = {}
-    # The entities that the dry run refuses before the other checks. A relation endpoint that names one of them is dangling, as before the plan.
-    refused_entities: set[int] = set()
-    # Entity index -> the stored entity that the KB-wide name lookup of the relation gates predicts for a payload entity without `entity_id`. Validation only, not a store endpoint.
-    gate_payload_kb_ids: dict[int, str] = {}
-    for idx, ee in enumerate(validated.entities):
-        e_name = str(ee.name or "").strip()
-        if not e_name or len(e_name) > MAX_ENTITY_NAME_LEN:
-            errors.append({"field": f"entities[{idx}].name", "code": "entity_name_invalid", "message": f"Entity name must be 1..{MAX_ENTITY_NAME_LEN} non-whitespace characters."})
-            refused_entities.add(idx)
-            continue
-        e_norm = normalize_name(e_name)
-        if not e_norm:
-            errors.append({"field": f"entities[{idx}].name", "code": "entity_name_invalid", "message": "Entity name normalizes to empty string."})
-            refused_entities.add(idx)
-            continue
-        eff_type, is_prov_type = classify_entity_type(ee.type)
-        has_proposed = bool(ee.proposed_type and str(ee.proposed_type).strip())
-        if is_prov_type and tbox.is_abstract_class(ee.type):
-            # A TBox rule, as `tbox_domain_violation` (allowed path difference `D11`).
-            errors.append({"field": f"entities[{idx}].type", "code": "tbox_abstract_class", "message": f"Entity type {ee.type!r} is an abstract TBox class; choose a concrete subclass."})
-            refused_entities.add(idx)
-            continue
-        if is_prov_type:
-            # As on the API path (`classify_entity_type`), the commit stores the entity with the stripped type as provisional (`D11`).
-            warnings.append({"field": f"entities[{idx}].type", "code": "unknown_entity_type", "message": f"Entity type {ee.type!r} is not a known seed EntityType; the entity is stored as provisional with this type. Choose a valid EntityType and set proposed_type if a seed type fits."})
-        # The flag that the resolver gets at the commit: from the type only, as on the API path (`D14`).
-        ent_provisional = is_prov_type
-        if has_proposed and not _PROVISIONAL_TYPE_RE.match(str(ee.proposed_type).strip()):
-            errors.append({"field": f"entities[{idx}].proposed_type", "code": "invalid_proposed_type", "message": "proposed_type must match lowercase snake_case ^[a-z][a-z0-9_]{1,47}$."})
-        for o_idx, obs in enumerate(ee.observations):
-            obs_clean = str(obs or "").strip()
-            if not obs_clean or len(obs_clean) > MAX_OBSERVATION_LEN:
-                errors.append({"field": f"entities[{idx}].observations[{o_idx}]", "code": "invalid_observation", "message": f"Observation must be 1..{MAX_OBSERVATION_LEN} characters."})
+    doc_ref = document_ref(conn, document_id, kb_id=int(kb_id))
+    with _validation_commit_view(conn, db_path, validated, kb_id=int(kb_id), document=doc_ref, keep_entity_ids=keep_entity_ids) as val_conn:
+        existing_rows = val_conn.execute("SELECT id, type, name, norm_name, aliases, props, observations, sources, provisional FROM entities WHERE kb_id=?", (int(kb_id),)).fetchall()
+        kb_entities_by_id: dict[str, Entity] = {}
+        kb_entities_by_norm: dict[str, list[Entity]] = {}
+        seen_norm_ent: set[tuple[str, str]] = set()
+        for er in existing_rows:
+            raw_props = er["props"] if "props" in er.keys() else "{}"
+            try:
+                parsed_props = json.loads(raw_props or "{}") if isinstance(raw_props, str) else dict(raw_props or {})
+            except ValueError:
+                parsed_props = {}
+            if not isinstance(parsed_props, dict):
+                parsed_props = {}
+            ent = Entity(
+                id=str(er["id"]),
+                type=str(er["type"]),
+                name=str(er["name"]),
+                aliases=list(json.loads(er["aliases"] or "[]")),
+                props=parsed_props,
+                observations=list(json.loads(er["observations"] or "[]")),
+                sources=list(json.loads(er["sources"] or "[]")),
+                provisional=bool(er["provisional"]),
+            )
+            kb_entities_by_id[ent.id] = ent
+            for norm_val in [normalize_name(ent.name), *(normalize_name(alias) for alias in ent.aliases)]:
+                if norm_val and (norm_val, ent.id) not in seen_norm_ent:
+                    seen_norm_ent.add((norm_val, ent.id))
+                    kb_entities_by_norm.setdefault(norm_val, []).append(ent)
 
-        ee_eid: str | None = None
-        if ee.entity_id is not None:
-            eid = str(ee.entity_id).strip()
-            if not eid:
-                errors.append({"field": f"entities[{idx}].entity_id", "code": "invalid_entity_id", "message": "entity_id must not be blank when provided."})
-            elif eid in kb_entities_by_id:
-                ee_eid = eid
-                cand = kb_entities_by_id[eid]
-                entity_refs[idx] = eid
-                if not is_type_compatible(eff_type, cand.type, provisional=ent_provisional):
-                    errors.append({"field": f"entities[{idx}]", "code": "incompatible_entity_type", "message": f"Entity {e_name!r} ({eff_type}) is type-incompatible with {cand.name!r} ({cand.type})."})
-                if not passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=ent_provisional):
-                    errors.append({"field": f"entities[{idx}]", "code": "hard_invariant_violation", "message": f"Entity {e_name!r} violates hard invariants against existing entity {cand.name!r}."})
-            else:
-                other = conn.execute("SELECT kb_id FROM entities WHERE id=?", (eid,)).fetchone()
-                if other is not None:
-                    errors.append({"field": f"entities[{idx}].entity_id", "code": "cross_kb_entity_reference", "message": f"Referenced entity_id {eid!r} belongs to another knowledge base."})
+        payload_by_norm: dict[str, list[tuple[int, str, str, bool, str | None]]] = {}
+        # The envelope references (interpretation 1): entity index -> the `entity_id` of a stored entity of this knowledge base.
+        entity_refs: dict[int, str] = {}
+        # The entities that the dry run refuses before the other checks. A relation endpoint that names one of them is dangling, as before the plan.
+        refused_entities: set[int] = set()
+        # Entity index -> the stored entity that the KB-wide name lookup of the relation gates predicts for a payload entity without `entity_id`. Validation only, not a store endpoint.
+        gate_payload_kb_ids: dict[int, str] = {}
+        for idx, ee in enumerate(validated.entities):
+            e_name = str(ee.name or "").strip()
+            if not e_name or len(e_name) > MAX_ENTITY_NAME_LEN:
+                errors.append({"field": f"entities[{idx}].name", "code": "entity_name_invalid", "message": f"Entity name must be 1..{MAX_ENTITY_NAME_LEN} non-whitespace characters."})
+                refused_entities.add(idx)
+                continue
+            e_norm = normalize_name(e_name)
+            if not e_norm:
+                errors.append({"field": f"entities[{idx}].name", "code": "entity_name_invalid", "message": "Entity name normalizes to empty string."})
+                refused_entities.add(idx)
+                continue
+            eff_type, is_prov_type = classify_entity_type(ee.type)
+            has_proposed = bool(ee.proposed_type and str(ee.proposed_type).strip())
+            if is_prov_type and tbox.is_abstract_class(ee.type):
+                # A TBox rule, as `tbox_domain_violation` (allowed path difference `D11`).
+                errors.append({"field": f"entities[{idx}].type", "code": "tbox_abstract_class", "message": f"Entity type {ee.type!r} is an abstract TBox class; choose a concrete subclass."})
+                refused_entities.add(idx)
+                continue
+            if is_prov_type:
+                # As on the API path (`classify_entity_type`), the commit stores the entity with the stripped type as provisional (`D11`).
+                warnings.append({"field": f"entities[{idx}].type", "code": "unknown_entity_type", "message": f"Entity type {ee.type!r} is not a known seed EntityType; the entity is stored as provisional with this type. Choose a valid EntityType and set proposed_type if a seed type fits."})
+            # The flag that the resolver gets at the commit: from the type only, as on the API path (`D14`).
+            ent_provisional = is_prov_type
+            if has_proposed and not _PROVISIONAL_TYPE_RE.match(str(ee.proposed_type).strip()):
+                errors.append({"field": f"entities[{idx}].proposed_type", "code": "invalid_proposed_type", "message": "proposed_type must match lowercase snake_case ^[a-z][a-z0-9_]{1,47}$."})
+            for o_idx, obs in enumerate(ee.observations):
+                obs_clean = str(obs or "").strip()
+                if not obs_clean or len(obs_clean) > MAX_OBSERVATION_LEN:
+                    errors.append({"field": f"entities[{idx}].observations[{o_idx}]", "code": "invalid_observation", "message": f"Observation must be 1..{MAX_OBSERVATION_LEN} characters."})
+
+            ee_eid: str | None = None
+            if ee.entity_id is not None:
+                eid = str(ee.entity_id).strip()
+                if not eid:
+                    errors.append({"field": f"entities[{idx}].entity_id", "code": "invalid_entity_id", "message": "entity_id must not be blank when provided."})
+                elif eid in kb_entities_by_id:
+                    ee_eid = eid
+                    cand = kb_entities_by_id[eid]
+                    entity_refs[idx] = eid
+                    if not is_type_compatible(eff_type, cand.type, provisional=ent_provisional):
+                        errors.append({"field": f"entities[{idx}]", "code": "incompatible_entity_type", "message": f"Entity {e_name!r} ({eff_type}) is type-incompatible with {cand.name!r} ({cand.type})."})
+                    if not passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=ent_provisional):
+                        errors.append({"field": f"entities[{idx}]", "code": "hard_invariant_violation", "message": f"Entity {e_name!r} violates hard invariants against existing entity {cand.name!r}."})
                 else:
-                    errors.append({"field": f"entities[{idx}].entity_id", "code": "unknown_entity_reference", "message": f"Referenced entity_id {eid!r} does not exist in your personal knowledge base."})
-        else:
-            # Only for the relation gates of the dry run (`PP2` verification 1): the stored entity that the commit can merge this entity into. The store does not use it (`D15`).
-            gate_kb_id = _gate_predicted_kb_entity(conn, kb_id=int(kb_id), e_name=e_name, e_norm=e_norm, eff_type=eff_type, aliases=ee.aliases, provisional=has_proposed or is_prov_type, kb_entities_by_norm=kb_entities_by_norm)
-            if gate_kb_id is not None:
-                gate_payload_kb_ids[idx] = gate_kb_id
+                    other = val_conn.execute("SELECT kb_id FROM entities WHERE id=?", (eid,)).fetchone()
+                    if other is not None:
+                        errors.append({"field": f"entities[{idx}].entity_id", "code": "cross_kb_entity_reference", "message": f"Referenced entity_id {eid!r} belongs to another knowledge base."})
+                    else:
+                        errors.append({"field": f"entities[{idx}].entity_id", "code": "unknown_entity_reference", "message": f"Referenced entity_id {eid!r} does not exist in your personal knowledge base."})
+            else:
+                # Only for the relation gates of the dry run (`PP2` verification 1): the stored entity that the commit can merge this entity into. The store does not use it (`D15`).
+                gate_kb_id = _gate_predicted_kb_entity(val_conn, kb_id=int(kb_id), e_name=e_name, e_norm=e_norm, eff_type=eff_type, aliases=ee.aliases, provisional=has_proposed or is_prov_type, kb_entities_by_norm=kb_entities_by_norm)
+                if gate_kb_id is not None:
+                    gate_payload_kb_ids[idx] = gate_kb_id
 
-        for prev_idx, prev_name, prev_type, prev_prov, prev_eid in payload_by_norm.get(e_norm, []):
-            if ee_eid is None and prev_eid is None and tbox.is_disjoint_class(eff_type, prev_type):
-                continue
-            if not is_type_compatible(eff_type, prev_type, provisional=ent_provisional or prev_prov):
-                errors.append({"field": f"entities[{idx}]", "code": "duplicate_entity_type_conflict", "message": f"Entity {e_name!r} ({eff_type}) conflicts with entities[{prev_idx}] {prev_name!r} ({prev_type})."})
-            if not passes_hard_invariants(e_name, eff_type, prev_name, prev_type, provisional=ent_provisional or prev_prov):
-                errors.append({"field": f"entities[{idx}]", "code": "hard_invariant_violation", "message": f"Entity {e_name!r} violates hard invariants with entities[{prev_idx}] {prev_name!r}."})
-        payload_by_norm.setdefault(e_norm, []).append((idx, e_name, eff_type, ent_provisional, ee_eid))
+            for prev_idx, prev_name, prev_type, prev_prov, prev_eid in payload_by_norm.get(e_norm, []):
+                if ee_eid is None and prev_eid is None and tbox.is_disjoint_class(eff_type, prev_type):
+                    continue
+                if not is_type_compatible(eff_type, prev_type, provisional=ent_provisional or prev_prov):
+                    errors.append({"field": f"entities[{idx}]", "code": "duplicate_entity_type_conflict", "message": f"Entity {e_name!r} ({eff_type}) conflicts with entities[{prev_idx}] {prev_name!r} ({prev_type})."})
+                if not passes_hard_invariants(e_name, eff_type, prev_name, prev_type, provisional=ent_provisional or prev_prov):
+                    errors.append({"field": f"entities[{idx}]", "code": "hard_invariant_violation", "message": f"Entity {e_name!r} violates hard invariants with entities[{prev_idx}] {prev_name!r}."})
+            payload_by_norm.setdefault(e_norm, []).append((idx, e_name, eff_type, ent_provisional, ee_eid))
 
-        # Check aliases against KB entities and other payload entities for hard-invariant collisions.
-        for a_idx, alias in enumerate(ee.aliases):
-            a_str = str(alias or "").strip()
-            a_norm = normalize_name(a_str)
-            if not a_norm:
-                errors.append({"field": f"entities[{idx}].aliases[{a_idx}]", "code": "invalid_alias", "message": "Entity alias must not be empty."})
-                continue
-            for cand in kb_entities_by_norm.get(a_norm, []):
+            # Check aliases against KB entities and other payload entities for hard-invariant collisions.
+            for a_idx, alias in enumerate(ee.aliases):
+                a_str = str(alias or "").strip()
+                a_norm = normalize_name(a_str)
+                if not a_norm:
+                    errors.append({"field": f"entities[{idx}].aliases[{a_idx}]", "code": "invalid_alias", "message": "Entity alias must not be empty."})
+                    continue
+                for cand in kb_entities_by_norm.get(a_norm, []):
+                    if cand.sources == [document_id]:
+                        continue
+                    if ee_eid is None and a_norm == e_norm and tbox.is_disjoint_class(eff_type, cand.type):
+                        continue
+                    if not passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=ent_provisional):
+                        errors.append({"field": f"entities[{idx}].aliases[{a_idx}]", "code": "hard_invariant_violation", "message": f"Alias {a_str!r} on {e_name!r} collides with existing entity {cand.name!r} violating hard invariants."})
+                        break
+            for cand in kb_entities_by_norm.get(e_norm, []):
                 if cand.sources == [document_id]:
                     continue
-                if ee_eid is None and a_norm == e_norm and tbox.is_disjoint_class(eff_type, cand.type):
+                if ee_eid is None and tbox.is_disjoint_class(eff_type, cand.type):
                     continue
                 if not passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=ent_provisional):
-                    errors.append({"field": f"entities[{idx}].aliases[{a_idx}]", "code": "hard_invariant_violation", "message": f"Alias {a_str!r} on {e_name!r} collides with existing entity {cand.name!r} violating hard invariants."})
+                    errors.append({"field": f"entities[{idx}]", "code": "hard_invariant_violation", "message": f"Entity {e_name!r} violates hard invariants against existing KB entity {cand.name!r}."})
                     break
-        for cand in kb_entities_by_norm.get(e_norm, []):
-            if cand.sources == [document_id]:
-                continue
-            if ee_eid is None and tbox.is_disjoint_class(eff_type, cand.type):
-                continue
-            if not passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=ent_provisional):
-                errors.append({"field": f"entities[{idx}]", "code": "hard_invariant_violation", "message": f"Entity {e_name!r} violates hard invariants against existing KB entity {cand.name!r}."})
-                break
 
-    # The envelope references of the relations (interpretation 1). A relation with a refused reference gets only the reference error.
-    relation_refs: dict[int, tuple[str | None, str | None]] = {}
-    refused_relation_refs: set[int] = set()
-    for idx, rel in enumerate(validated.relations):
-        side_refs: dict[str, str | None] = {}
-        for side, id_val in (("source", rel.source_id), ("target", rel.target_id)):
-            side_refs[side] = None
-            if id_val is None:
-                continue
-            rid = str(id_val).strip()
-            if not rid:
-                errors.append({"field": f"relations[{idx}].{side}_id", "code": "invalid_entity_id", "message": f"{side}_id must not be blank."})
-                refused_relation_refs.add(idx)
-            elif rid in kb_entities_by_id:
-                side_refs[side] = rid
-            else:
-                other = conn.execute("SELECT kb_id FROM entities WHERE id=?", (rid,)).fetchone()
-                refused_relation_refs.add(idx)
-                if other is not None:
-                    errors.append({"field": f"relations[{idx}].{side}_id", "code": "cross_kb_entity_reference", "message": f"Relation {side}_id {rid!r} belongs to another knowledge base."})
+        # The envelope references of the relations (interpretation 1). A relation with a refused reference gets only the reference error.
+        relation_refs: dict[int, tuple[str | None, str | None]] = {}
+        refused_relation_refs: set[int] = set()
+        for idx, rel in enumerate(validated.relations):
+            side_refs: dict[str, str | None] = {}
+            for side, id_val in (("source", rel.source_id), ("target", rel.target_id)):
+                side_refs[side] = None
+                if id_val is None:
+                    continue
+                rid = str(id_val).strip()
+                if not rid:
+                    errors.append({"field": f"relations[{idx}].{side}_id", "code": "invalid_entity_id", "message": f"{side}_id must not be blank."})
+                    refused_relation_refs.add(idx)
+                elif rid in kb_entities_by_id:
+                    side_refs[side] = rid
                 else:
-                    errors.append({"field": f"relations[{idx}].{side}_id", "code": "unknown_entity_reference", "message": f"Relation {side}_id {rid!r} was not found in your personal knowledge base."})
-        if side_refs["source"] is not None or side_refs["target"] is not None:
-            relation_refs[idx] = (side_refs["source"], side_refs["target"])
-        if rel.proposed_type is not None and str(rel.proposed_type).strip():
-            if not _PROVISIONAL_TYPE_RE.match(str(rel.proposed_type).strip()):
-                errors.append({"field": f"relations[{idx}].proposed_type", "code": "invalid_proposed_type", "message": "proposed_type must match lowercase snake_case ^[a-z][a-z0-9_]{1,47}$."})
+                    other = val_conn.execute("SELECT kb_id FROM entities WHERE id=?", (rid,)).fetchone()
+                    refused_relation_refs.add(idx)
+                    if other is not None:
+                        errors.append({"field": f"relations[{idx}].{side}_id", "code": "cross_kb_entity_reference", "message": f"Relation {side}_id {rid!r} belongs to another knowledge base."})
+                    else:
+                        errors.append({"field": f"relations[{idx}].{side}_id", "code": "unknown_entity_reference", "message": f"Relation {side}_id {rid!r} was not found in your personal knowledge base."})
+            if side_refs["source"] is not None or side_refs["target"] is not None:
+                relation_refs[idx] = (side_refs["source"], side_refs["target"])
+            if rel.proposed_type is not None and str(rel.proposed_type).strip():
+                if not _PROVISIONAL_TYPE_RE.match(str(rel.proposed_type).strip()):
+                    errors.append({"field": f"relations[{idx}].proposed_type", "code": "invalid_proposed_type", "message": "proposed_type must match lowercase snake_case ^[a-z][a-z0-9_]{1,47}$."})
 
-    # The store plan gives the bridge target errors (`D26`) and the relation verdicts (`W7`): the dry run reports the verdicts that the store would drop as the item gates of `D3` and `D12`.
-    plan = _plan_as_the_commit(conn, db_path, validated, kb_id=int(kb_id), document=document_ref(conn, document_id, kb_id=int(kb_id)), references=es.EnvelopeReferences(entity_ids=entity_refs, relation_ids=relation_refs))
-    for store_err in plan.errors:
-        errors.append({"field": store_err.field or "entities", "code": store_err.code, "message": store_err.message})
-    gate_prediction = _GateEndpointPrediction(kb_entities_by_id=kb_entities_by_id, kb_entities_by_norm=kb_entities_by_norm, payload_by_norm=payload_by_norm, payload_kb_ids=gate_payload_kb_ids)
-    gate_edges: list[tuple[str, str, str]] = []
-    for planned in plan.relations:
-        _relation_verdict_items(conn, plan, planned, validated.relations[planned.index], kb_id=int(kb_id), refused_entities=refused_entities, refused_refs=planned.index in refused_relation_refs, gate_prediction=gate_prediction, gate_edges=gate_edges, errors=errors, warnings=warnings)
+        # The store plan gives the bridge target errors (`D26`) and the relation verdicts (`W7`): the dry run reports the verdicts that the store would drop as the item gates of `D3` and `D12`.
+        plan = es.plan_extraction(val_conn, validated, kb_id=int(kb_id), worldview=worldview_mod.effective_worldview(val_conn, int(kb_id)), document=doc_ref, references=es.EnvelopeReferences(entity_ids=entity_refs, relation_ids=relation_refs))
+        for store_err in plan.errors:
+            errors.append({"field": store_err.field or "entities", "code": store_err.code, "message": store_err.message})
+        gate_prediction = _GateEndpointPrediction(kb_entities_by_id=kb_entities_by_id, kb_entities_by_norm=kb_entities_by_norm, payload_by_norm=payload_by_norm, payload_kb_ids=gate_payload_kb_ids)
+        gate_edges: list[tuple[str, str, str]] = []
+        for planned in plan.relations:
+            _relation_verdict_items(val_conn, plan, planned, validated.relations[planned.index], kb_id=int(kb_id), refused_entities=refused_entities, refused_refs=planned.index in refused_relation_refs, gate_prediction=gate_prediction, gate_edges=gate_edges, errors=errors, warnings=warnings)
 
     return validated, cleaned_summary, detail_html, clean_claims, plan, errors, warnings
 
 
-def _plan_as_the_commit(conn: sqlite3.Connection, db_path: Path | str, content: ClientExtractionPayload, *, kb_id: int, document: es.DocumentRef, references: es.EnvelopeReferences) -> es.StorePlan:
-    """The store plan of the validation, with the worldview hint that the commit writes before its plan (`PP2` audit 1, N4).
+def _document_has_prior_graph_contributions(conn: sqlite3.Connection, document_id: str, *, kb_id: int) -> bool:
+    """Return True when the document already has stored extraction records or graph contributions in ``kb_id`` that a commit will roll back before planning (`D22`)."""
+    if conn.execute("SELECT 1 FROM extractions WHERE document_id=? AND kb_id=? LIMIT 1", (document_id, int(kb_id))).fetchone() is not None:
+        return True
+    src_like_sql, src_like_p = dbm._sources_like_clause([document_id])
+    if src_like_sql:
+        for table in ("entities", "relations"):
+            if conn.execute(f"SELECT 1 FROM {table} WHERE kb_id=? AND {src_like_sql} LIMIT 1", (int(kb_id), *src_like_p)).fetchone() is not None:
+                return True
+    doc_row = conn.execute("SELECT meta FROM documents WHERE id=? AND kb_id=?", (document_id, int(kb_id))).fetchone()
+    if doc_row is not None and doc_row["meta"]:
+        try:
+            meta = json.loads(doc_row["meta"])
+        except ValueError:
+            meta = None
+        if isinstance(meta, dict) and meta.get("resolution_log"):
+            return True
+    return False
 
-    The bridge validation of the plan reads the worldview of the stored document (``layer_lexicon._resolve_source_worldview``), and the hint write can also promote the personal knowledge base. When the commit writes a hint (`extraction_store.worldview_hint_to_write`), this function writes the same hint on a new connection in a transaction, makes the plan there, and rolls the transaction back: it writes nothing. Without a hint write, the plan is made on ``conn``.
+
+@contextmanager
+def _validation_commit_view(conn: sqlite3.Connection, db_path: Path | str, content: ClientExtractionPayload, *, kb_id: int, document: es.DocumentRef, keep_entity_ids: set[str]) -> Generator[sqlite3.Connection]:
+    """Yield a connection whose state matches what `_run_store_transaction` sees right before `plan_extraction` (earlier graph contributions rolled back and worldview hint applied) without keeping any writes.
+
+    For a brand-new staged document with no prior contributions and no worldview hint change, yield ``conn`` directly with zero extra connection or lock overhead.
     """
-    if es.worldview_hint_to_write(conn, content, kb_id=kb_id, document=document) is None:
-        return es.plan_extraction(conn, content, kb_id=kb_id, worldview=worldview_mod.effective_worldview(conn, kb_id), document=document, references=references)
-    plan_conn = _open_atomic_conn(db_path)
+    has_prior = _document_has_prior_graph_contributions(conn, document.id, kb_id=kb_id)
+    needs_hint = es.worldview_hint_to_write(conn, content, kb_id=kb_id, document=document) is not None
+    if not has_prior and not needs_hint:
+        yield conn
+        return
+    val_conn = _open_atomic_conn(db_path)
     try:
         # `begin_atomic` makes each nested `commit()` a no-op, thus no write of this transaction can stay.
-        plan_conn.begin_atomic()
+        val_conn.begin_atomic()
         try:
-            hint_write = es.worldview_hint_to_write(plan_conn, content, kb_id=kb_id, document=document)
-            if hint_write is not None:
-                dbm.set_document_worldview_hint(plan_conn, document.id, hint_write, kb_id=kb_id, commit=False)
-            return es.plan_extraction(plan_conn, content, kb_id=kb_id, worldview=worldview_mod.effective_worldview(plan_conn, kb_id), document=document, references=references)
+            if has_prior:
+                dbm.rollback_document_graph_contributions(val_conn, [document.id], prune_orphans=True, kb_id=kb_id, keep_entity_ids=keep_entity_ids)
+            if needs_hint:
+                hint_write = es.worldview_hint_to_write(val_conn, content, kb_id=kb_id, document=document)
+                if hint_write is not None:
+                    dbm.set_document_worldview_hint(val_conn, document.id, hint_write, kb_id=kb_id, commit=False)
+            yield val_conn
         finally:
-            plan_conn.rollback_atomic()
+            val_conn.rollback_atomic()
     finally:
-        plan_conn.close()
+        val_conn.close()
 
 
 def document_ref(conn: sqlite3.Connection, document_id: str, *, kb_id: int) -> es.DocumentRef:
