@@ -2721,14 +2721,15 @@ _AGENT_SERVER_RE = re.compile(r"\+https?://([A-Za-z0-9.-]{1,253}(?::[0-9]{1,5})?
 
 
 def _activitypub_log_suffix(scope: Scope) -> str:
-    """The access log fields of a request that asks for an ActivityPub media type: ``accept=activitypub`` (``-ap-first`` when the quality values select ActivityPub over HTML) and ``agent_server`` from the ``+https://{host}`` part of the User-Agent of a fediverse server. A browser request gives no fields."""
-    accept = ""
+    """The access log fields of a request that asks for an ActivityPub media type: ``accept=activitypub-first`` (when the quality values select ActivityPub over HTML) or ``accept=activitypub-after-html`` and ``agent_server`` from the ``+https://{host}`` part of the User-Agent of a fediverse server. A browser request gives no fields."""
+    accept_values: list[str] = []
     agent = ""
     for name, value in scope.get("headers") or []:
         if name == b"accept":
-            accept = value.decode("latin-1")
+            accept_values.append(value.decode("latin-1"))
         elif name == b"user-agent":
             agent = value.decode("latin-1")
+    accept = ", ".join(accept_values)
     lowered = accept.lower()
     if "application/activity+json" not in lowered and "application/ld+json" not in lowered:
         return ""

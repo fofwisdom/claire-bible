@@ -925,39 +925,53 @@ def _mastodon_state() -> dict[str, Any] | None:
 
 @_devnet_only
 def test_mastodon_follow_is_accepted_and_the_silvercord_link_of_a_note_is_found(admins: dict[str, Session]) -> None:
-    """A real Mastodon server with AUTHORIZED_FETCH (as mastodon.social) follows the admin of server a: the follow becomes 'following', never stays 'requested'. A Mastodon search of the Silvercord link of a new note finds the note.
+    """A real Mastodon server with AUTHORIZED_FETCH (as mastodon.social) follows the admin of server a: the follow becomes 'following', never stays 'requested'. A Mastodon search of the Silvercord link of a new note and of a published document finds each item.
 
     Before the fix of 2026-12-11 both failed as on the production server: the key owner of a portable actor was its ap+ef61 IRI, so Mastodon refused each signature of Claire (401 on the signed read of the key of the follower, 401 on the Accept), and the Silvercord link gave HTML to the Accept header of Mastodon (``text/html;q=0.1``)."""
     mastodon = _mastodon_state()
     if mastodon is None:
         pytest.skip("no Mastodon server: ./cb-manuscript dev devnet up --servers a --mastodon")
     a = admins["a"]
-    m = httpx.Client(timeout=60, headers={"Authorization": f"Bearer {mastodon['token']}"})
     origin = mastodon["origin"]
-    handle = f"{a.username}@{a.origin.removeprefix('https://')}"
-    found = m.get(f"{origin}/api/v2/search", params={"q": handle, "resolve": "true", "type": "accounts"})
-    assert found.status_code == 200, found.text
-    accounts = found.json()["accounts"]
-    assert accounts and accounts[0]["uri"] == actor_of(a), accounts
-    account_id = accounts[0]["id"]
+    with httpx.Client(timeout=60, headers={"Authorization": f"Bearer {mastodon['token']}"}) as m:
+        handle = f"{a.username}@{a.origin.removeprefix('https://')}"
+        found = m.get(f"{origin}/api/v2/search", params={"q": handle, "resolve": "true", "type": "accounts"})
+        assert found.status_code == 200, found.text
+        accounts = found.json()["accounts"]
+        assert accounts and accounts[0]["uri"] == actor_of(a), accounts
+        account_id = accounts[0]["id"]
 
-    # Follow again on each run: Mastodon sends a new Follow, and Claire must verify it and send an Accept that Mastodon verifies.
-    m.post(f"{origin}/api/v1/accounts/{account_id}/unfollow")
-    assert m.post(f"{origin}/api/v1/accounts/{account_id}/follow").status_code == 200
+        # Follow again on each run: Mastodon sends a new Follow, and Claire must verify it and send an Accept that Mastodon verifies.
+        m.post(f"{origin}/api/v1/accounts/{account_id}/unfollow")
+        assert m.post(f"{origin}/api/v1/accounts/{account_id}/follow").status_code == 200
 
-    def relationship() -> dict | None:
-        rel = m.get(f"{origin}/api/v1/accounts/relationships", params={"id[]": account_id}).json()[0]
-        return rel if rel["following"] else None
+        def relationship() -> dict | None:
+            rel = m.get(f"{origin}/api/v1/accounts/relationships", params={"id[]": account_id}).json()[0]
+            return rel if rel["following"] else None
 
-    rel = wait_for(f"the follow of {handle} from Mastodon is accepted", relationship, timeout=90)
-    assert rel["requested"] is False
+        rel = wait_for(f"the follow of {handle} from Mastodon is accepted", relationship, timeout=90)
+        assert rel["requested"] is False
 
-    made = a.ok("POST", "/api/federation/notes", {"content": f"A note for the Mastodon search {secrets.token_hex(4)}."})
-    note = made.get("note", made)
-    item = a.client.get(f"{a.origin}/ap/objects/{note['id']}", headers={"Accept": "application/activity+json"})
-    assert item.status_code == 200, item.text
-    silvercord = item.json()["url"]
-    assert "/silvercord/" in silvercord
-    searched = m.get(f"{origin}/api/v2/search", params={"q": silvercord, "resolve": "true", "type": "statuses"})
-    assert searched.status_code == 200, searched.text
-    assert [s["uri"] for s in searched.json()["statuses"]] == [item.json()["id"]]
+        made = a.ok("POST", "/api/federation/notes", {"content": f"A note for the Mastodon search {secrets.token_hex(4)}."})
+        note = made.get("note", made)
+        item = a.client.get(f"{a.origin}/ap/objects/{note['id']}", headers={"Accept": "application/activity+json"})
+        assert item.status_code == 200, item.text
+        silvercord = item.json()["url"]
+        assert "/silvercord/" in silvercord
+        searched = m.get(f"{origin}/api/v2/search", params={"q": silvercord, "resolve": "true", "type": "statuses"})
+        assert searched.status_code == 200, searched.text
+        assert [s["uri"] for s in searched.json()["statuses"]] == [item.json()["id"]]
+
+        # Also verify searching the Silvercord link of a published document (Article).
+        personal = next(kb for kb in a.ok("GET", "/kb")["knowledge_bases"] if kb.get("is_personal"))
+        if not personal.get("is_public"):
+            a.ok("PATCH", f"/@{a.username}/", {"is_public": True})
+        doc_id = add_document(a, f"Mastodon search doc {secrets.token_hex(4)}", ["Seoul"])
+        pub = a.ok("POST", "/api/federation/publish", {"kb": personal["number"], "document_id": doc_id})
+        doc_ap = a.client.get(f"{a.origin}/ap/objects/{pub['object']['public_id']}", headers={"Accept": "application/activity+json"})
+        assert doc_ap.status_code == 200, doc_ap.text
+        doc_silvercord = doc_ap.json()["url"]
+        assert "/silvercord/" in doc_silvercord
+        doc_searched = m.get(f"{origin}/api/v2/search", params={"q": doc_silvercord, "resolve": "true", "type": "statuses"})
+        assert doc_searched.status_code == 200, doc_searched.text
+        assert [s["uri"] for s in doc_searched.json()["statuses"]] == [doc_ap.json()["id"]]

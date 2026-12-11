@@ -133,6 +133,13 @@ def account_portable_actor_iri(account: Any, origin: str) -> str:
     return f"{base}/ap/actors/{ids.format_public_id(int(account.public_id))}"
 
 
+def object_portable_path(public_id: int, *, portable_did: str | None = None, portable_path: str | None = None) -> str:
+    """Return the Compatible Identifier path ``/.well-known/apgateway/{did}{path}`` when portable, else ``/ap/objects/{public_id}``."""
+    if portable_did:
+        return f"{AP_GATEWAY_PREFIX}{portable_did}{_normalize_path(portable_path or default_portable_object_path(public_id))}"
+    return default_portable_object_path(public_id)
+
+
 def object_portable_iri(origin: str, public_id: int, *, portable_did: str | None = None, portable_path: str | None = None) -> str:
     """Return the Compatible Identifier for a local object when portable, else its classic object IRI."""
     base = origin.rstrip("/")

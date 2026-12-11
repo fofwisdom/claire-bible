@@ -299,6 +299,7 @@ def test_e2e_a_note_has_a_silvercord_address_with_an_item_view(tmp_path: Path, c
 
     page = client.get(f"/silvercord/{token}", headers={"Accept": "text/html"})
     assert page.status_code == 200 and 'class="note-item-page"' in page.text
+    assert page.headers.get("vary") == "Accept"
     assert "<p>A world above.</p>" in page.text and "<script>x" not in page.text
     assert 'href="/@alice/">@alice</a>' in page.text
     assert f'<link rel="canonical" href="{origin}/silvercord/{token}"/>' in page.text
@@ -306,6 +307,8 @@ def test_e2e_a_note_has_a_silvercord_address_with_an_item_view(tmp_path: Path, c
     # An ActivityPub client goes to the object ID. A deleted note is gone. A note is not at the entity path.
     activity = client.get(f"/silvercord/{token}", headers={"Accept": "application/activity+json"})
     assert activity.status_code == 303 and activity.headers["location"] == "/ap/objects/900001"
+    # An exact ActivityPub type beats a */* wildcard on equal quality.
+    assert client.get(f"/silvercord/{token}", headers={"Accept": "application/activity+json, */*"}).status_code == 303
     # A Mastodon search sends text/html at a low quality value: the quality values select ActivityPub. A browser gets the page.
     mastodon_accept = 'application/activity+json, application/ld+json; profile="https://www.w3.org/ns/activitystreams", text/html;q=0.1'
     with caplog.at_level(logging.INFO, logger="claire.api.access"):
@@ -322,3 +325,59 @@ def test_e2e_a_note_has_a_silvercord_address_with_an_item_view(tmp_path: Path, c
     timeline = client.get("/@alice/home-timeline").json()
     note_items = [item for item in timeline["items"] if item["kind"] == "Note"]
     assert [item["share_url"] for item in note_items] == [f"{origin}/silvercord/{token}"]
+
+
+def test_prefers_activitypub_follows_rfc9110_specificity() -> None:
+    from claire.api.activitypub_accept import prefers_activitypub
+
+    assert prefers_activitypub('application/activity+json, application/ld+json; profile="https://www.w3.org/ns/activitystreams", text/html;q=0.1') is True
+    assert prefers_activitypub("application/activity+json, */*") is True
+    assert prefers_activitypub("application/activity+json, text/*") is True
+    assert prefers_activitypub("application/activity+json;q=0.9, text/html;q=0.1, */*") is True
+    assert prefers_activitypub("application/activity+json;q=0.5, */*;q=0.8") is False
+    assert prefers_activitypub("application/activity+json, text/html") is False
+    assert prefers_activitypub("application/activity+json;q=0.5, text/html;q=0.5") is False
+    assert prefers_activitypub("application/activity+json;q=0, */*") is False
+    assert prefers_activitypub("text/html;q=0, application/activity+json;q=0.1") is True
+    assert prefers_activitypub("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8") is False
+    assert prefers_activitypub("") is False
+
+
+def test_e2e_portable_actor_silvercord_and_profile_use_compatible_identifiers(tmp_path: Path) -> None:
+    from claire.store import client_db
+
+    s, env = _setup_network_env(tmp_path)
+    alice_did = "did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV"
+    conn = dbm.connect_existing(env["db_file"])
+    try:
+        alice = accounts_store.AccountStore(conn).set_portable_identity(env["alice_id"], portable_did=alice_did)
+        conn.commit()
+    finally:
+        conn.close()
+    client_conn = client_db.connect_client_db(client_db.client_db_path(env["db_file"]))
+    try:
+        client_db.init_client_db(client_conn)
+        client_conn.execute(
+            "INSERT INTO federation_notes (public_id, account_id, content_text, content_html, mentions_json, tags_json, published_at, updated_at) VALUES (?, ?, 'Portable note.', '<p>Portable note.</p>', '[]', '[]', 1800000000, 1800000000)",
+            (900011, env["alice_id"]),
+        )
+        client_conn.commit()
+    finally:
+        client_conn.close()
+    token = permalinks.ensure_note_token(env["db_file"], 900011, env["alice_id"])
+    assert token is not None
+    client = TestClient(create_app(s), base_url=s.public_url, follow_redirects=False)
+    origin = s.public_url.rstrip("/")
+
+    expected_note_path = f"/.well-known/apgateway/{alice_did}/ap/objects/900011"
+    activity = client.get(f"/silvercord/{token}", headers={"Accept": "application/activity+json, */*"})
+    assert activity.status_code == 303 and activity.headers["location"] == expected_note_path and activity.headers["vary"] == "Accept"
+    page = client.get(f"/silvercord/{token}", headers={"Accept": "text/html"})
+    assert page.status_code == 200 and page.headers.get("vary") == "Accept"
+    assert f'<link rel="alternate" type="application/activity+json" href="{origin}{expected_note_path}"/>' in page.text
+
+    expected_actor_iri = f"{origin}/.well-known/apgateway/{alice_did}/ap/actors/{alice.public_id}"
+    profile = client.get("/@alice/", headers={"Accept": "text/html"})
+    assert profile.status_code == 200
+    assert f'<link rel="alternate" type="application/activity+json" href="{expected_actor_iri}">' in profile.text
+    assert profile.headers.get("link") == f'<{expected_actor_iri}>; rel="alternate"; type="application/activity+json"'

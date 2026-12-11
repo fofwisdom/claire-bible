@@ -1176,3 +1176,41 @@ def test_note_silvercord_permalink_shows_opinions_frames_and_actions(tmp_path: P
     assert alice("DELETE", f"/api/federation/notes/{note_id}").status_code == 200
     assert anon("GET", f"/silvercord/{tok_note}/opinions").status_code == 410
     assert anon("GET", anon_view["opinions"][0]["frame_url"]).status_code == 410
+
+
+def test_portable_actor_document_and_rendition_silvercord_use_compatible_identifiers(tmp_path: Path) -> None:
+    from claire.store import document_renditions as renditions_store
+    from claire.store import federation as federation_store
+
+    s, env = _setup_network_env(tmp_path)
+    alice_did = "did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV"
+    conn = dbm.connect_existing(env["db_file"])
+    try:
+        accounts_store.AccountStore(conn).set_portable_identity(env["alice_id"], portable_did=alice_did)
+        dbm.set_document_detail(conn, "doc1", "= 기본\n\n기본 본문.", kb_id=10)
+        renditions_store.record_primary(conn, "doc1", 10, lineage={"provider": "mock", "model": "m"}, now=1800000000.0)
+        renditions_store.store_additional(conn, "doc1", 10, template="concise", detail="= 간결\n\n== 핵심\n\n* 간결 본문.", lineage={"provider": "mock", "model": "m"}, now=1800000100.0)
+        token = permalinks.ensure_document(conn, "doc1", 10)
+        salt = accounts_store.AccountStore(conn).id_salt()
+        doc_obj, _task, _made = federation_store.publish_document(conn, account_id=env["alice_id"], kb_id=10, document_id="doc1", published_by_account_id=env["alice_id"], salt=salt, now=1800000200.0)
+        rend_obj = next(r for r in federation_store.rendition_objects_of(conn, doc_obj.public_id) if r.template == "concise")
+        conn.commit()
+    finally:
+        conn.close()
+
+    test_client = TestClient(create_app(s), base_url=s.public_url, follow_redirects=False)
+    origin = s.public_url.rstrip("/")
+    expected_doc_path = f"/.well-known/apgateway/{alice_did}/ap/objects/{doc_obj.public_id}"
+    expected_rend_path = f"/.well-known/apgateway/{alice_did}/ap/objects/{rend_obj.public_id}"
+
+    ap_doc = test_client.get(f"/silvercord/{token}", headers={"Accept": "application/activity+json, */*"})
+    assert (ap_doc.status_code, ap_doc.headers["location"], ap_doc.headers["vary"]) == (303, expected_doc_path, "Accept")
+    ap_concise = test_client.get(f"/silvercord/{token}/renditions/concise", headers={"Accept": "application/activity+json, */*"})
+    assert (ap_concise.status_code, ap_concise.headers["location"], ap_concise.headers["vary"]) == (303, expected_rend_path, "Accept")
+
+    page_doc = test_client.get(f"/silvercord/{token}", headers={"Accept": "text/html"})
+    assert page_doc.status_code == 200
+    assert f'<link rel="alternate" type="application/activity+json" href="{origin}{expected_doc_path}"/>' in page_doc.text
+    page_concise = test_client.get(f"/silvercord/{token}/renditions/concise", headers={"Accept": "text/html"})
+    assert page_concise.status_code == 200
+    assert f'<link rel="alternate" type="application/activity+json" href="{origin}{expected_rend_path}"/>' in page_concise.text

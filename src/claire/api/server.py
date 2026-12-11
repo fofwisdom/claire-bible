@@ -4998,7 +4998,7 @@ def create_app(
         finally:
             conn.close()
         is_actor = account.status == "active" and bool(account.username)
-        actor_url = f"{WebRuntimeConfig.from_settings(s).public_origin}/ap/actors/{account.public_id}" if is_actor else None
+        actor_url = portable.account_portable_actor_iri(account, WebRuntimeConfig.from_settings(s).public_origin) if is_actor else None
         return actor_url, bool(account.profile_public)
 
     def _open_optional_client_readonly() -> sqlite3.Connection | None:
@@ -7403,7 +7403,7 @@ def create_app(
             title=html.escape(f"{display_name}: {excerpt[:80]}", quote=True),
             description=html.escape(excerpt, quote=True),
             url=html.escape(permalinks.permalink_url(origin, found.token) if origin else permalinks.permalink_path(found.token), quote=True),
-            object_url=html.escape(f"{origin}/ap/objects/{note.public_id}", quote=True),
+            object_url=html.escape(f"{origin}{portable.object_portable_path(note.public_id, portable_did=author.portable_did, portable_path=note.portable_path)}", quote=True),
             display_name=html.escape(display_name),
             handle=html.escape(f"@{author.username}"),
             home_path=html.escape(f"/@{author.username}/", quote=True),
@@ -7416,7 +7416,25 @@ def create_app(
             opinions_url=html.escape(f"{permalinks.permalink_path(found.token)}/opinions", quote=True),
             i18n_catalog_json=browser_catalog_json(locale, scope="share"),
         )
-        return HTMLResponse(page, headers={"Referrer-Policy": "strict-origin-when-cross-origin"})
+        return HTMLResponse(page, headers={"Referrer-Policy": "strict-origin-when-cross-origin", "Vary": "Accept"})
+
+    def _note_object_path(public_id: int) -> str:
+        from ..store import federation_notes as notes_store
+
+        client = _open_optional_client_readonly()
+        if client is None:
+            return portable.default_portable_object_path(public_id)
+        try:
+            note = notes_store.get_note(client, public_id)
+        finally:
+            client.close()
+        if note is None:
+            return portable.default_portable_object_path(public_id)
+        try:
+            author = namespace_directory.account(int(note.account_id))
+        except accounts_store.AccountNotFound:
+            return portable.default_portable_object_path(public_id)
+        return portable.object_portable_path(public_id, portable_did=author.portable_did, portable_path=note.portable_path)
 
     def _load_document_permalink(token: str, *, entity_language: str | None = None, with_detail: bool = False) -> tuple[permalinks.Permalink | None, dict[str, Any] | None, bool, bool]:
         from ..store.queries import document_detail
@@ -7629,7 +7647,8 @@ def create_app(
         if found.kind == "note":
             if _wants_activitypub_only(request):
                 # An ActivityPub client at the permalink goes to the object ID (design U11). 303: the permalink did not move.
-                return RedirectResponse(f"/ap/objects/{found.target}", status_code=303, headers={"Vary": "Accept"})
+                target_path = await asyncio.to_thread(_note_object_path, int(found.target))
+                return RedirectResponse(target_path, status_code=303, headers={"Vary": "Accept"})
             return await asyncio.to_thread(_note_item_page, found)
         if found.kind != "document" or document is None:
             # An entity is not at this path: Silvercord is only for ActivityPub object kinds, and the address of an entity is ``/entity/{token}``. No fallback.
@@ -7646,24 +7665,37 @@ def create_app(
         if not is_member and not readable_kb and not found.link_access:
             return await _workspace_view(request, kb, token=found.token, kind="document", target=found.target, readable=False)
 
-        def _publication() -> tuple[int | None, float | None, str, str, int | None]:
+        def _publication() -> tuple[int | None, float | None, str, str, int | None, str | None, str | None]:
             # The published object of the document while its knowledge base is public (its public ID and the time of the publication), the account of a personal knowledge base (USERNAME, display name) for the citation tags, and the published object of the selected rendition. A withdrawn object (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7) exists, so its ID is in the answer; it is not a publication, so it gives no time.
             conn = dbm.connect_existing(s.db_file, readonly=True)
             try:
-                row = conn.execute("SELECT public_id, CASE WHEN withdrawn_at IS NULL THEN published_at END FROM federation_objects WHERE kb_id=? AND document_id=?", (kb.id, found.target)).fetchone() if kb.is_public else None
-                account = conn.execute("SELECT username, display_name FROM accounts WHERE id=? AND status='active'", (kb.account_id,)).fetchone() if (kb.is_personal and kb.account_id is not None) else None
+                row = conn.execute("SELECT public_id, CASE WHEN withdrawn_at IS NULL THEN published_at END, portable_path, account_id FROM federation_objects WHERE kb_id=? AND document_id=?", (kb.id, found.target)).fetchone() if kb.is_public else None
+                account = conn.execute("SELECT username, display_name, portable_did FROM accounts WHERE id=? AND status='active'", (kb.account_id,)).fetchone() if (kb.is_personal and kb.account_id is not None) else None
+                owner_did = None if account is None or account[2] is None else str(account[2])
+                if owner_did is None and row is not None and row[3] is not None:
+                    did_row = conn.execute("SELECT portable_did FROM accounts WHERE id=?", (int(row[3]),)).fetchone()
+                    owner_did = None if did_row is None or did_row[0] is None else str(did_row[0])
+                doc_object_id = None if row is None else int(row[0])
+                doc_portable_path = None if row is None or row[2] is None else str(row[2])
+                doc_object_path = None if doc_object_id is None else portable.object_portable_path(doc_object_id, portable_did=owner_did, portable_path=doc_portable_path)
                 rendition_object_id: int | None = None
+                rendition_object_path: str | None = None
                 if rendition is not None:
                     from .accounts_routes import rendition_marks
 
                     target = rendition_marks.local_rendition_object(conn, kb_id=kb.id, document_id=found.target, template=rendition, include_withdrawn=True)
                     if target is not None:
                         rendition_object_id = target[0]
-                return (None if row is None else int(row[0]), None if row is None or row[1] is None else float(row[1]), str((account[0] if account else "") or ""), str((account[1] if account else "") or ""), rendition_object_id)
+                        rend_owner_did = owner_did
+                        if rend_owner_did is None:
+                            rend_did_row = conn.execute("SELECT portable_did FROM accounts WHERE id=?", (int(target[1]),)).fetchone()
+                            rend_owner_did = None if rend_did_row is None or rend_did_row[0] is None else str(rend_did_row[0])
+                        rendition_object_path = portable.object_portable_path(rendition_object_id, portable_did=rend_owner_did)
+                return (doc_object_id, None if row is None or row[1] is None else float(row[1]), str((account[0] if account else "") or ""), str((account[1] if account else "") or ""), rendition_object_id, doc_object_path, rendition_object_path)
             finally:
                 conn.close()
 
-        object_id, published_at, owner_username, owner_name, rendition_object_id = await asyncio.to_thread(_publication) if (is_member or readable_kb) else (None, None, "", "", None)
+        object_id, published_at, owner_username, owner_name, rendition_object_id, doc_object_path, rendition_object_path = await asyncio.to_thread(_publication) if (is_member or readable_kb) else (None, None, "", "", None, None, None)
 
         def _renditions() -> list[Any]:
             conn = dbm.connect_existing(s.db_file, readonly=True)
@@ -7781,13 +7813,13 @@ def create_app(
             return PlainTextResponse("Not Found", status_code=404)
         if _wants_activitypub_only(request):
             if rendition is not None:
-                if rendition_object_id is not None:
+                if rendition_object_path is not None:
                     # An ActivityPub client at the rendition permalink goes to its rendition object ID.
-                    return RedirectResponse(f"/ap/objects/{rendition_object_id}", status_code=303, headers={"Vary": "Accept"})
+                    return RedirectResponse(rendition_object_path, status_code=303, headers={"Vary": "Accept"})
                 return PlainTextResponse("Not Acceptable", status_code=406, headers={"Vary": "Accept"})
-            if object_id is not None:
+            if doc_object_path is not None:
                 # An ActivityPub client at the permalink goes to the object ID (design U11).
-                return RedirectResponse(f"/ap/objects/{object_id}", status_code=303, headers={"Vary": "Accept"})
+                return RedirectResponse(doc_object_path, status_code=303, headers={"Vary": "Accept"})
 
         from ..ingest.source_key import source_identifier
 
@@ -7869,9 +7901,9 @@ def create_app(
         headers = {"Referrer-Policy": "strict-origin-when-cross-origin", "Vary": "Accept, Cookie"}
         if viewer_principal is not None or is_member or not readable_kb:
             headers["Cache-Control"] = "private, no-store"
-        active_object_id = rendition_object_id if rendition is not None else object_id
-        if active_object_id is not None:
-            page = page.replace("</head>", f'<link rel="alternate" type="application/activity+json" href="{html.escape(base_url, quote=True)}/ap/objects/{active_object_id}"/></head>', 1)
+        active_object_path = rendition_object_path if rendition is not None else doc_object_path
+        if active_object_path is not None:
+            page = page.replace("</head>", f'<link rel="alternate" type="application/activity+json" href="{html.escape(base_url, quote=True)}{html.escape(active_object_path, quote=True)}"/></head>', 1)
         # Citation tags (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.7). The author is the account of a personal knowledge base; the date is the publication, else the ingest. The text of a document is Korean (EXTRACTION.md Section 2.2).
         cited_at = published_at if published_at is not None else document.get("fetched_at")
         handle_host = runtime_cfg.handle_host
