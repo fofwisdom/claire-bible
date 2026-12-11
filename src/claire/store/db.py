@@ -29,7 +29,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 81
+SCHEMA_VERSION = 82
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -1353,6 +1353,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v79_portable_identity(conn)
     _migrate_v80_hashlink_media(conn)
     _migrate_v81_outbox_move(conn)
+    _migrate_v82_agent_relation_confidence(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -3055,6 +3056,100 @@ def _migrate_v81_outbox_move(conn: sqlite3.Connection) -> None:
     conn.execute("DROP TABLE federation_outbox")
     conn.execute("ALTER TABLE federation_outbox_v81_new RENAME TO federation_outbox")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_outbox_ready ON federation_outbox(status, id)")
+
+
+# v82: the agent path wrote this value into ``documents.meta.extraction_origin`` and wrote the confidence 0.9 into its relations (EXTRACTION_PATH_PARITY_DESIGN.md D1). The reference value of an asserted relation is 1.0.
+_V82_AGENT_EXTRACTION_ORIGIN = "agent_client"
+_V82_AGENT_CONFIDENCE = 0.9
+_V82_REFERENCE_CONFIDENCE = 1.0
+
+
+def _v82_agent_only_sources(conn: sqlite3.Connection, raw_sources: object, agent_documents: dict[str, bool]) -> bool:
+    """Return True only when ``raw_sources`` is the JSON text of a list with one or more entries, and each entry is the ID of a document whose ``meta.extraction_origin`` is ``agent_client``. All other data gives False: text that is not JSON, a value that is not a list, an empty list, an entry that is not text, an ID without a document row, and a document ``meta`` that is not a JSON object. ``agent_documents`` keeps the answer for each document ID of this run."""
+    if not isinstance(raw_sources, str):
+        return False
+    try:
+        sources = json.loads(raw_sources)
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(sources, list) or not sources:
+        return False
+    for source in sources:
+        if not isinstance(source, str):
+            return False
+        is_agent = agent_documents.get(source)
+        if is_agent is None:
+            is_agent = False
+            doc_row = conn.execute("SELECT meta FROM documents WHERE id = ?", (source,)).fetchone()
+            if doc_row is not None and isinstance(doc_row[0], str):
+                try:
+                    meta = json.loads(doc_row[0])
+                except (ValueError, RecursionError):
+                    meta = None
+                is_agent = isinstance(meta, dict) and meta.get("extraction_origin") == _V82_AGENT_EXTRACTION_ORIGIN
+            agent_documents[source] = is_agent
+        if not is_agent:
+            return False
+    return True
+
+
+def _migrate_v82_agent_relation_confidence(conn: sqlite3.Connection) -> None:
+    """v82 (SCHEMA_VERSIONING.md "v82", EXTRACTION_PATH_PARITY_DESIGN.md Section 9.6 ``PX6``, owner decision ``PO2``): set the confidence 1.0 on the relations that only the agent path stored with 0.9. Idempotent; it runs at each ``init_db`` call (server start, ingest service, and CLI commands open the database through ``init_db``), changes no other row, and needs no operator action.
+
+    A relation changes only when all these conditions are true: ``origin = 'asserted'``, ``confidence = 0.9``, ``sources`` has one or more entries, and each entry is a document with ``meta.extraction_origin = 'agent_client'`` (``_v82_agent_only_sources``). A relation with another confidence, with a source that is not such a document, with no source, or with ``sources`` that is not a JSON list stays as it is.
+
+    For each relation that changes, the step also sets 1.0 on these rows, and only where their confidence is 0.9. The proposition updates do not look at ``superseded_at``.
+
+    (1) The asserted propositions of the same knowledge base, subject, predicate, and object (the rows that ``upsert_relation`` mirrors). An asserted proposition of the same edge with another confidence (for example 0.6) stays as it is.
+
+    (2) The symmetric edge in the opposite direction, only when the TBox materializes the relation type as symmetric (``symmetric`` and ``materialize_symmetry``) and the source is not the target (``materialize_symmetry_for_edge`` makes no symmetric edge for a self-loop). The step looks for the ``relations`` row in the opposite direction with ``origin = 'rule_inferred'``, ``rule_id = 'RULE_SYMMETRY'``, and confidence 0.9:
+
+    - (a) When such a row matches, the row and the ``propositions`` rows in the opposite direction with ``origin = 'rule_inferred'``, ``rule_id = 'RULE_SYMMETRY'``, and confidence 0.9 change only when the ``sources`` of the row pass the same source check. When the check fails, the row and these propositions stay as they are.
+    - (b) When no such row matches (the row in the opposite direction is not there, is asserted or ``cross_linked``, has another ``rule_id``, or has another confidence), the ``propositions`` rows in the opposite direction with ``origin = 'rule_inferred'``, ``rule_id = 'RULE_SYMMETRY'``, and confidence 0.9 change without a source check, because only the symmetry rule of the agent relation writes them.
+
+    The step does not stop ``init_db``: on an error it puts back the rows that it changed (savepoint), writes a warning, and the next ``init_db`` call does the step again.
+    """
+    if not _table_exists(conn, "relations") or not _table_exists(conn, "documents"):
+        return
+    if not {"kb_id", "origin", "rule_id", "sources", "confidence"}.issubset(_column_names(conn, "relations")):
+        return
+    has_propositions = _table_exists(conn, "propositions")
+    from ..ontology.tbox import get_tbox
+
+    registry = get_tbox()
+    old_conf = _V82_AGENT_CONFIDENCE
+    new_conf = _V82_REFERENCE_CONFIDENCE
+    agent_documents: dict[str, bool] = {}
+    relations_changed = 0
+    conn.execute("SAVEPOINT v82_agent_relation_confidence")
+    try:
+        candidates = conn.execute("SELECT id, kb_id, type, source_id, target_id, sources FROM relations WHERE origin = 'asserted' AND confidence = ?", (old_conf,)).fetchall()
+        for rel_id, kb_id, rel_type, source_id, target_id, raw_sources in candidates:
+            if not _v82_agent_only_sources(conn, raw_sources, agent_documents):
+                continue
+            relations_changed += conn.execute("UPDATE relations SET confidence = ? WHERE id = ? AND kb_id = ? AND origin = 'asserted' AND confidence = ?", (new_conf, rel_id, kb_id, old_conf)).rowcount
+            if has_propositions:
+                conn.execute("UPDATE propositions SET confidence = ? WHERE kb_id = ? AND subject_entity_id = ? AND predicate = ? AND object_entity_id = ? AND origin = 'asserted' AND confidence = ?", (new_conf, kb_id, source_id, rel_type, target_id, old_conf))
+            # The symmetric edge: the same rule as ``materialize_symmetry_for_edge`` gives its type and its direction.
+            rdef = registry.get_relation(rel_type) if isinstance(rel_type, str) else None
+            if rdef is None or not (rdef.symmetric and rdef.materialize_symmetry) or source_id == target_id:
+                continue
+            rev_type = rdef.inverse_of or rdef.name
+            sym_row = conn.execute("SELECT id, sources FROM relations WHERE kb_id = ? AND type = ? AND source_id = ? AND target_id = ? AND origin = 'rule_inferred' AND rule_id = 'RULE_SYMMETRY' AND confidence = ?", (kb_id, rev_type, target_id, source_id, old_conf)).fetchone()
+            if sym_row is not None:
+                if not _v82_agent_only_sources(conn, sym_row[1], agent_documents):
+                    continue
+                conn.execute("UPDATE relations SET confidence = ? WHERE id = ? AND kb_id = ? AND origin = 'rule_inferred' AND rule_id = 'RULE_SYMMETRY' AND confidence = ?", (new_conf, sym_row[0], kb_id, old_conf))
+            if has_propositions:
+                conn.execute("UPDATE propositions SET confidence = ? WHERE kb_id = ? AND subject_entity_id = ? AND predicate = ? AND object_entity_id = ? AND origin = 'rule_inferred' AND rule_id = 'RULE_SYMMETRY' AND confidence = ?", (new_conf, kb_id, target_id, rev_type, source_id, old_conf))
+    except Exception:  # noqa: BLE001
+        conn.execute("ROLLBACK TO SAVEPOINT v82_agent_relation_confidence")
+        conn.execute("RELEASE SAVEPOINT v82_agent_relation_confidence")
+        logger.warning("schema v82: the confidence step for agent-path relations did not complete; no row changed, and the next init_db call does the step again", exc_info=True)
+        return
+    conn.execute("RELEASE SAVEPOINT v82_agent_relation_confidence")
+    if relations_changed:
+        logger.info("schema v82: set confidence %.1f on %d asserted relations that only the agent path stored with %.1f", new_conf, relations_changed, old_conf)
 
 
 def _migrate_v73_direct_kb_reference_layers(conn: sqlite3.Connection) -> None:

@@ -63,8 +63,10 @@ v13은 사용자 기능을 더하지 않은 version이다. v9의 테이블, 컬�
 | 73 | 직전 version (아래 "v73" 절) | 직접 KB 참조 계층(`kb_layer_subscriptions.target_kb_id`, `cross_layer_bridges.target_kb_id`, nullable `target_theme_id`, 부분 고유·`COALESCE` 인덱스) |
 | 74 | 직전 version (아래 "v74" 절) | 공개 현실 지식 전역 자동 투영(`idx_entities_norm_kb`), 테마 공유 참조 테이블(`theme_layer_subscriptions`, `theme_layer_bridges`), `<74` 이전 브리지·구독·`canonical_kb_id` 1회 초기화 |
 | 75 | 직전 version (아래 "v75" 절) | 레거시 호스트 308 리다이렉트와 일몰 시계 제거: `legacy_hosts` 테이블, `server_settings.legacy_host_policy` 삭제 |
-| 76 | 현재 version (아래 "v76" 절) | 연합 서버 관리: 알려진 서버 `federation_known_servers`(`kf_known_servers` 이름 변경, 접촉·전달 상태 열), 도메인 중재 규칙 `federation_domain_moderation`(`federation_domain_blocks` 전환), 서버 퍼지 기록 `federation_server_purges` |
-| 77 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
+| 76 | 직전 version (아래 "v76" 절) | 연합 서버 관리: 알려진 서버 `federation_known_servers`(`kf_known_servers` 이름 변경, 접촉·전달 상태 열), 도메인 중재 규칙 `federation_domain_moderation`(`federation_domain_blocks` 전환), 서버 퍼지 기록 `federation_server_purges` |
+| 77–81 | 직전 version (절은 [`FEDERATION.md`](FEDERATION.md)에 있다) | 연합 신고(v77), 프로필 미디어(v78), 이식 가능한 신원 열(v79), `federation_profile_media.digest_multibase`(v80), `federation_outbox`의 `move` 종류(v81) |
+| 82 | 현재 version (아래 "v82" 절) | 에이전트 경로만 출처인 단언 관계의 `confidence` 0.9를 1.0으로 변경(미러 명제와 대칭 엣지 포함). 테이블과 열은 바뀌지 않는다 |
+| 83 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
 
 v12는 정본 DB에 진단 테이블을 추가해 관측성 저장소 분리 원칙(PRINCIPLES A4)을 위반했던 version이므로 영구 폐기한다(`RETIRED_SCHEMA_VERSIONS`).
 
@@ -751,3 +753,18 @@ Basis: [`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](../design/FEDERATED_SERVER_MANA
 - **[code] Store functions.** `src/claire/federation/known_servers.py`: `note_contact` (in place of `note_server`), `note_rejected`, `record_delivery_results`, `restart_delivery`, `availability`, `unavailable_domains`, `is_claire`, `claire_servers`, `lease_reads`, `request_read`, `record_read`, `record_read_error`. `src/claire/store/federation.py`: `ModerationRule`, `moderation_rule`, `get_moderation_rule`, `blocking_domain` (a rule with `suspend`), `limiting_domain`, `rejects_media`, `rejects_reports`, `set_moderation_rule`, `remove_moderation_rule`, `list_moderation_rules`, `obfuscated_domain`, `server_rules`, `server_rules_etag`, `record_server_purge`, `recent_server_purges`; `add_domain_block`, `remove_domain_block`, `list_domain_blocks`, and `domain_blocks_etag` are removed, and so are `note_server` and `touch_contact` of the old module. `src/claire/federation/moderation.py`: `limit_hides`. The internal route `GET /domain-blocks` became `GET /server-rules` (contract 1.29, [`FEDERATION.md`](FEDERATION.md) Section 29.8).
 - **[code]** `client.db` does not change (version 14).
 - **[test]** `tests/test_federated_servers_store.py` (`test_a_version_75_database_keeps_its_rows_and_the_hosts_of_its_data_become_known_servers`, `test_a_table_that_is_not_as_expected_is_kept_under_another_name_and_the_start_continues`, `test_the_start_after_the_upgrade_shows_the_servers_of_the_existing_data_to_the_admin`), `tests/test_knowledge_federation_stores.py`, `tests/test_schema_v17.py`.
+
+## v82 (confidence of the relations that only the agent path stored)
+
+Basis: [`EXTRACTION_PATH_PARITY_DESIGN.md`](../design/EXTRACTION_PATH_PARITY_DESIGN.md) Section 9.6 (`PX6`), owner decision `PO2` (2026-12-11), unit `PP5`. Versions 77 to 81 have their sections in [`FEDERATION.md`](FEDERATION.md).
+
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `82`. `src/claire/store/db.py::_migrate_v82_agent_relation_confidence` runs idempotently at each `init_db` call (server start, ingest service, and CLI commands open the database through `init_db`) (`PRINCIPLES.md` A3) and needs no operator action. It changes no table and no column; it changes only the value `confidence` of these rows from `0.9` to `1.0`:
+  - **Relations.** A `relations` row with `origin = 'asserted'`, `confidence = 0.9`, and `sources` that is a JSON list with one or more entries, where each entry is the ID of a document with `documents.meta.extraction_origin = 'agent_client'` (`_v82_agent_only_sources`).
+  - **Mirrored propositions.** The `propositions` rows with `origin = 'asserted'` and `confidence = 0.9` of the same knowledge base, subject, predicate, and object as such a relation. An asserted proposition of the same edge with another confidence (for example `0.6`) stays.
+  - **Symmetric edges.** Only for a relation type that the TBox materializes as symmetric (`symmetric` and `materialize_symmetry`), and only when the source is not the target (`materialize_symmetry_for_edge` makes no symmetric edge for a self-loop). The step looks for the `relations` row in the opposite direction with `origin = 'rule_inferred'`, `rule_id = 'RULE_SYMMETRY'`, and `confidence = 0.9`:
+    - When such a row matches, the row and the `propositions` rows in the opposite direction with `origin = 'rule_inferred'`, `rule_id = 'RULE_SYMMETRY'`, and `confidence = 0.9` change only when the `sources` of the row pass the same source check. When the check fails, the row and these propositions stay.
+    - When no such row matches (the row in the opposite direction is not there, is asserted or `cross_linked`, has another `rule_id`, or has another confidence), the `propositions` rows in the opposite direction with `origin = 'rule_inferred'`, `rule_id = 'RULE_SYMMETRY'`, and `confidence = 0.9` change without a source check, because only the symmetry rule of the agent relation writes them.
+  - The proposition updates do not look at `superseded_at`: a superseded proposition that matches these conditions also changes.
+- **[code]** All other rows stay: a relation with another confidence (for example `0.6`), a relation with a source that is not an agent-path document (also a source without a document row), a relation with no source, a relation with another origin, and a row whose `sources` or whose document `meta` is not the expected JSON.
+- **[code]** An error in the step does not stop `init_db`: a savepoint puts back the rows of the step, the log gets a warning, and the next `init_db` call does the step again.
+- **[test]** `tests/test_schema_v82_agent_relation_confidence.py`.

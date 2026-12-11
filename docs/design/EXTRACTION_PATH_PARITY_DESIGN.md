@@ -448,9 +448,17 @@ The coordinator updates this table after each unit passes its audit and its veri
 | Unit | State | Commit | Audit | Verification |
 | :--- | :--- | :--- | :--- | :--- |
 | `PP1` | not started | | | |
-| `PP5` | not started | | | |
+| `PP5` | done (schema v82, `_migrate_v82_agent_relation_confidence`; runs at each `init_db` call, see the note below) | this commit | PASS, 2 SHOULD-FIX fixed (tests pin the guards of the mirror updates; docstring and doc describe the no-row branch) | HEAD worktree with PP5 only: migration test 2 passed, schema/migration/docs tests 307 passed, Phase A gate files 85 passed, `ty` passed |
 | `PP2` | not started | | | |
 | `PP3` | not started | | | |
 | `PP4` | not started | | | |
 | `PP6` | not started | | | |
 | `PP7` | not started | | | |
+
+Notes from the audits (facts for the later units):
+
+- `PP5` has no version gate, as the other steps of `_migrate`. Reason: `init_db` writes the new version also after a failed step, and old agent extractions keep `confidence: 0.9` in `extractions.raw_response`. `src/claire/collaboration/contributions.py` (`build_graph_from_extraction`) reads that value when it builds the graph of a contributed copy, and the copy keeps `meta.extraction_origin`. Thus a contribution of an old agent document can write asserted 0.9 rows again; the step corrects them at the next `init_db` call. `PP2` decides whether the one store function ignores this stored value.
+- `src/claire/extract/decision.py` (provenance reader of stored extraction JSON) gives `confidence` 0.9 when a stored relation has none. It is reachable only for a relation with no `proposition_evidence` row for the document. For `PP2`.
+- The agent path stores `props["proposed_type"]` on a relation; the API path does not. `PT2` of `PP2` shows this difference.
+- `ClientExtractionPayload.schema_version` has the current version as its default, thus a payload without the field is not refused for its version. This existed before `PP1`. For `PP2` or `PP3`.
+- Stored inferred edges `RULE_TRANSITIVE_*` from migrated relations keep their old decayed value until the next inference run.
