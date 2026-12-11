@@ -586,8 +586,8 @@ def build_graph_from_extraction(conn: sqlite3.Connection, provider: Any, setting
         raw_vt = raw_rel.get("valid_to") if raw_rel.get("valid_to") is not None else raw_rel.get("invalid_at")
         raw_fact = raw_rel.get("fact")
         lit_fact = raw_fact.strip() if isinstance(raw_fact, str) and raw_fact.strip() else None
-        raw_conf = raw_rel.get("confidence")
-        conf = max(0.0, min(1.0, float(raw_conf))) if isinstance(raw_conf, (int, float)) and not isinstance(raw_conf, bool) else 1.0
+        # The server sets the confidence of an asserted relation (the `Relation` default), as both extraction paths do. A `confidence` in the stored extraction JSON (an old agent extraction stored 0.9) is not used (EXTRACTION_PATH_PARITY_DESIGN.md interpretation 10).
+        conf = Relation.model_fields["confidence"].default
         try:
             ev = tbox_inference.validate_edge_for_commit(
                 conn,

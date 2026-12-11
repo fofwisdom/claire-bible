@@ -411,6 +411,8 @@ def test_client_extraction_ct4_isolation_and_lifecycle(ext_world: _ExtWorld) -> 
     )
     assert r_dry.status_code == 200
     assert r_dry.json()["dry_run"] is True
+    # The campaign notices are a result of the commit only (EXTRACTION_PATH_PARITY_DESIGN.md `D19`).
+    assert "notices" not in r_dry.json()
 
     r_commit = ext_world.client.post(
         f"/api/v1/extraction/sources/{staged_doc}/submit",
@@ -420,6 +422,8 @@ def test_client_extraction_ct4_isolation_and_lifecycle(ext_world: _ExtWorld) -> 
     assert r_commit.status_code == 200
     assert r_commit.json()["committed"] is True
     assert r_commit.json()["extraction_origin"] == "agent_client"
+    notices = r_commit.json()["notices"]
+    assert isinstance(notices, list) and all(set(n) >= {"code", "message"} for n in notices)
 
 
 def test_federation_and_feeds_endpoints(ext_world: _ExtWorld) -> None:

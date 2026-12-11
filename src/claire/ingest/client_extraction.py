@@ -14,6 +14,8 @@ import re
 import secrets
 import sqlite3
 import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -23,29 +25,27 @@ from ..accounts.provider_policy import ProviderBudgetExceeded, ProviderKeyReject
 from ..collaboration import layer_lexicon
 from ..collaboration import worldview as worldview_mod
 from ..collaboration.worldview import WORLDVIEWS, Worldview
-from ..extract.decision import REFUSED_ALIASES_KEY, ResolutionDecision, attach_resolution_meta
 from ..extract.frame import format_entity_frame
-from ..extract.prompts import PROMPT_VERSION, build_extraction_prompt_bundle, clean_plain_summary, is_corrupted_summary, is_preface_summary, remove_leading_original_link, sanitize_rendered_detail
+from ..extract.prompts import PROMPT_VERSION, build_extraction_prompt_bundle, clean_plain_summary, remove_leading_original_link, sanitize_rendered_detail
 from ..extract.provider import BridgeTargetSpec, ExtractedEntity, ExtractedRelation, ExtractionContent, UnavailableProvider, get_provider
 from ..extract.rendition_templates import ADDITIONAL_RENDITION_TEMPLATES, PRIMARY_RENDITION_TEMPLATE, rendition_template
-from ..extract.resolver import _call_provider_embed, collision_other, is_type_compatible, passes_hard_invariants, resolve_or_create, sync_entity_space_embeddings
+from ..extract.resolver import _call_provider_embed, collision_other, is_type_compatible, passes_hard_invariants
 from ..ingest.fetchers.base import FetchError, bound_fetch_settings
 from ..ingest.fetchers.textfile import MAX_STAGE_FILE_BYTES, fetch_file_bytes
 from ..ingest.normalize import content_hash as compute_content_hash
-from ..ingest.pipeline import _auto_contribute_document, _download_doc_images, _fetch_settings_for_staging, _match_document_theme, _start_contribution_revisions, _store_required_doc_attachments, detect_alias_corrections_after_ingest, preserve_presentation_history, stage_raw
+from ..ingest.pipeline import _download_doc_images, _fetch_settings_for_staging, _store_required_doc_attachments, preserve_presentation_history, stage_raw
 from ..ingest.router import fetch as default_fetch
 from ..ontology import tbox
-from ..ontology.base import Entity, Relation, new_id, normalize_name
+from ..ontology.base import Entity, normalize_name
 from ..ontology.bridges import MAX_BRIDGE_TARGETS_PER_ENTITY
 from ..core.ports import get_document_renderer
-from ..ontology.registry import PROVISIONAL_TYPE_PATTERN, classify_entity_type, classify_relation_type, export_ontology_spec, validate_relation
+from ..ontology.registry import PROVISIONAL_TYPE_PATTERN, classify_entity_type, export_ontology_spec, validate_relation
 from ..store import alias_correction as alias_store
 from ..store import db as dbm
 from ..store import document_renditions as renditions_store
 from ..store import inference as tbox_inference
-from ..store import layer_bridges
-from ..store.telemetry import evaluate_summary_verdict
 from ..store.vectors import EmbedPin, is_kb_active_space_eos, kb_embed_pin, make_vector_store, read_embedding_space, read_kb_embedding_spaces, resolve_embed_identity
+from . import extraction_store as es
 
 logger = logging.getLogger(__name__)
 
@@ -208,10 +208,11 @@ class _AtomicConnection(sqlite3.Connection):
 
 def _open_atomic_conn(db_path: Path | str) -> _AtomicConnection:
     uri = Path(db_path).resolve().as_uri() + "?mode=rw"
-    conn = sqlite3.connect(uri, uri=True, timeout=5.0, check_same_thread=False, factory=_AtomicConnection)
+    # The same busy timeout as the other connections of the server (`dbm.DB_BUSY_TIMEOUT_SEC`): the dry run also opens this connection when it plans with the worldview hint of the commit, and a shorter wait made a busy database fail the dry run (`PP2` audit 2).
+    conn = sqlite3.connect(uri, uri=True, timeout=dbm.DB_BUSY_TIMEOUT_SEC, check_same_thread=False, factory=_AtomicConnection)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON;")
-    conn.execute("PRAGMA busy_timeout=5000;")
+    conn.execute(f"PRAGMA busy_timeout={int(dbm.DB_BUSY_TIMEOUT_SEC * 1000)};")
     return conn
 
 
@@ -358,7 +359,7 @@ def get_extraction_spec(kb_worldview: Worldview = "real") -> dict[str, Any]:
         "summary_rules": {
             "plain_text_only": True,
             "reject_markdown_or_adoc": True,
-            "reject_mock_or_raw_slice_or_preface": True,
+            "reject_mock_placeholder": True,
         },
         "asciidoc_rules": {
             "format": "adoc",
@@ -1081,7 +1082,11 @@ def _validate_model(model: str | None, errors: list[dict[str, str]]) -> str | No
     return stripped
 
 
-def _validate_summary(summary: str, raw_text: str, errors: list[dict[str, str]]) -> str:
+def _validate_summary(summary: str, errors: list[dict[str, str]], warnings: list[dict[str, str]]) -> str:
+    """Check the format of the summary and return the stored text.
+
+    The three checks below are envelope checks of the payload format (EXTRACTION_PATH_PARITY_DESIGN.md interpretation 6). The agent path has no quality verdict gate (owner decision `PO4` (b)): it stores `clean_plain_summary` of the summary, as `GeminiProvider` does on the API path. A summary that is empty after the clean-up is stored empty, as on the API path, and the dry run gives the warning `summary_empty_after_clean`.
+    """
     raw = str(summary or "")
     stripped = raw.strip()
     if not stripped:
@@ -1093,18 +1098,9 @@ def _validate_summary(summary: str, raw_text: str, errors: list[dict[str, str]])
     if _ASCIIDOC_FENCE_RE.search(stripped) or _MARKDOWN_HEADING_RE.match(stripped) or _MARKDOWN_BOLD_RE.search(stripped) or _MARKDOWN_LINK_RE.search(stripped) or re.match(r"^\s*=+\s+\S", stripped):
         errors.append({"field": "summary", "code": "summary_markup_leak", "message": "summary must be plain prose without Markdown or AsciiDoc markup."})
         return ""
-    if is_corrupted_summary(stripped) or is_preface_summary(stripped):
-        errors.append({"field": "summary", "code": "summary_corrupted_or_preface", "message": "summary contains preface metadata or corrupted markup."})
-        return ""
-    verdict = evaluate_summary_verdict(stripped, raw_text, provider_name="agent_client")
-    if verdict != "REAL_LLM":
-        errors.append({"field": "summary", "code": f"summary_{verdict.lower()}", "message": f"summary failed quality lint with verdict {verdict}."})
-        return ""
     cleaned = clean_plain_summary(stripped)
-    cleaned_verdict = evaluate_summary_verdict(cleaned, raw_text, provider_name="agent_client") if cleaned else "EMPTY"
-    if not cleaned or cleaned_verdict != "REAL_LLM":
-        errors.append({"field": "summary", "code": "summary_invalid_after_clean", "message": "summary became empty or invalid after plain-text normalization."})
-        return ""
+    if not cleaned:
+        warnings.append({"field": "summary", "code": "summary_empty_after_clean", "message": "summary is empty after plain-text normalization (metadata lines such as 'Author:' or 'Source:' are removed); the document is stored without a summary. Write the summary as plain prose."})
     return cleaned
 
 
@@ -1230,8 +1226,11 @@ def _validate_and_normalize_payload(
     document_id: str,
     raw_text: str,
     raw_payload: dict[str, Any] | ClientExtractionPayload,
-) -> tuple[ClientExtractionPayload | None, str, str, list[str], dict[str, Entity], list[dict[str, str]]]:
+    db_path: Path | str,
+) -> tuple[ClientExtractionPayload | None, str, str, list[str], es.StorePlan | None, list[dict[str, str]], list[dict[str, str]]]:
+    """Validate the payload. Return ``(payload, summary, detail_html, key_claims, plan, errors, warnings)``. ``plan`` is the store plan of the payload (`extraction_store.plan_extraction`, None after a schema error), made with the worldview hint that the commit writes (`_plan_as_the_commit`, which uses ``db_path``); the dry run reports its relation verdicts. An error stops the commit; a warning goes to the dry-run result only."""
     errors: list[dict[str, str]] = []
+    warnings: list[dict[str, str]] = []
     if isinstance(raw_payload, ClientExtractionPayload):
         validated = raw_payload
     else:
@@ -1241,13 +1240,13 @@ def _validate_and_normalize_payload(
             for item in exc.errors():
                 loc = ".".join(str(part) for part in item.get("loc", ())) or "payload"
                 errors.append({"field": loc, "code": "schema_validation_error", "message": str(item.get("msg") or "invalid schema")})
-            return None, "", "", [], {}, errors
+            return None, "", "", [], None, errors, warnings
 
     if validated.schema_version != CLIENT_EXTRACTION_SCHEMA_VERSION:
         errors.append({"field": "schema_version", "code": "unsupported_schema_version", "message": f"Expected schema_version={CLIENT_EXTRACTION_SCHEMA_VERSION!r}, got {validated.schema_version!r}."})
 
     _validate_model(validated.model, errors)
-    cleaned_summary = _validate_summary(validated.summary, raw_text, errors)
+    cleaned_summary = _validate_summary(validated.summary, errors, warnings)
     cleaned_detail, detail_html = _validate_asciidoc_detail(validated.detail, errors)
 
     clean_claims: list[str] = []
@@ -1296,25 +1295,35 @@ def _validate_and_normalize_payload(
                 kb_entities_by_norm.setdefault(norm_val, []).append(ent)
 
     payload_by_norm: dict[str, list[tuple[int, str, str, bool, str | None]]] = {}
-    payload_idx_to_kb_id: dict[int, str] = {}
-    referenced_kb_entities: dict[str, Entity] = {}
+    # The envelope references (interpretation 1): entity index -> the `entity_id` of a stored entity of this knowledge base.
+    entity_refs: dict[int, str] = {}
+    # The entities that the dry run refuses before the other checks. A relation endpoint that names one of them is dangling, as before the plan.
+    refused_entities: set[int] = set()
+    # Entity index -> the stored entity that the KB-wide name lookup of the relation gates predicts for a payload entity without `entity_id`. Validation only, not a store endpoint.
+    gate_payload_kb_ids: dict[int, str] = {}
     for idx, ee in enumerate(validated.entities):
         e_name = str(ee.name or "").strip()
         if not e_name or len(e_name) > MAX_ENTITY_NAME_LEN:
             errors.append({"field": f"entities[{idx}].name", "code": "entity_name_invalid", "message": f"Entity name must be 1..{MAX_ENTITY_NAME_LEN} non-whitespace characters."})
+            refused_entities.add(idx)
             continue
         e_norm = normalize_name(e_name)
         if not e_norm:
             errors.append({"field": f"entities[{idx}].name", "code": "entity_name_invalid", "message": "Entity name normalizes to empty string."})
+            refused_entities.add(idx)
             continue
         eff_type, is_prov_type = classify_entity_type(ee.type)
         has_proposed = bool(ee.proposed_type and str(ee.proposed_type).strip())
-        if is_prov_type:
-            if tbox.is_abstract_class(ee.type):
-                errors.append({"field": f"entities[{idx}].type", "code": "tbox_abstract_class", "message": f"Entity type {ee.type!r} is an abstract TBox class; choose a concrete subclass."})
-            else:
-                errors.append({"field": f"entities[{idx}].type", "code": "unknown_entity_type", "message": f"Entity type {ee.type!r} is not a known seed EntityType; choose a valid EntityType and set proposed_type if needed."})
+        if is_prov_type and tbox.is_abstract_class(ee.type):
+            # A TBox rule, as `tbox_domain_violation` (allowed path difference `D11`).
+            errors.append({"field": f"entities[{idx}].type", "code": "tbox_abstract_class", "message": f"Entity type {ee.type!r} is an abstract TBox class; choose a concrete subclass."})
+            refused_entities.add(idx)
             continue
+        if is_prov_type:
+            # As on the API path (`classify_entity_type`), the commit stores the entity with the stripped type as provisional (`D11`).
+            warnings.append({"field": f"entities[{idx}].type", "code": "unknown_entity_type", "message": f"Entity type {ee.type!r} is not a known seed EntityType; the entity is stored as provisional with this type. Choose a valid EntityType and set proposed_type if a seed type fits."})
+        # The flag that the resolver gets at the commit: from the type only, as on the API path (`D14`).
+        ent_provisional = is_prov_type
         if has_proposed and not _PROVISIONAL_TYPE_RE.match(str(ee.proposed_type).strip()):
             errors.append({"field": f"entities[{idx}].proposed_type", "code": "invalid_proposed_type", "message": "proposed_type must match lowercase snake_case ^[a-z][a-z0-9_]{1,47}$."})
         for o_idx, obs in enumerate(ee.observations):
@@ -1330,11 +1339,10 @@ def _validate_and_normalize_payload(
             elif eid in kb_entities_by_id:
                 ee_eid = eid
                 cand = kb_entities_by_id[eid]
-                referenced_kb_entities[eid] = cand
-                payload_idx_to_kb_id[idx] = eid
-                if not is_type_compatible(eff_type, cand.type, provisional=has_proposed):
+                entity_refs[idx] = eid
+                if not is_type_compatible(eff_type, cand.type, provisional=ent_provisional):
                     errors.append({"field": f"entities[{idx}]", "code": "incompatible_entity_type", "message": f"Entity {e_name!r} ({eff_type}) is type-incompatible with {cand.name!r} ({cand.type})."})
-                if not passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=has_proposed):
+                if not passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=ent_provisional):
                     errors.append({"field": f"entities[{idx}]", "code": "hard_invariant_violation", "message": f"Entity {e_name!r} violates hard invariants against existing entity {cand.name!r}."})
             else:
                 other = conn.execute("SELECT kb_id FROM entities WHERE id=?", (eid,)).fetchone()
@@ -1343,46 +1351,19 @@ def _validate_and_normalize_payload(
                 else:
                     errors.append({"field": f"entities[{idx}].entity_id", "code": "unknown_entity_reference", "message": f"Referenced entity_id {eid!r} does not exist in your personal knowledge base."})
         else:
-            exact_kb_matches = [cand for cand in kb_entities_by_norm.get(e_norm, []) if normalize_name(cand.name) == e_norm and not tbox.is_disjoint_class(eff_type, cand.type) and passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=has_proposed)]
-            if len(exact_kb_matches) == 1:
-                payload_idx_to_kb_id[idx] = exact_kb_matches[0].id
-            elif not exact_kb_matches:
-                alias_kb_matches = [
-                    cand
-                    for cand in kb_entities_by_norm.get(e_norm, [])
-                    if not tbox.is_disjoint_class(eff_type, cand.type)
-                    and passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=has_proposed)
-                    and e_norm not in alias_store.excluded_norms(conn, int(kb_id), cand.id)
-                ]
-                if len(alias_kb_matches) == 1:
-                    payload_idx_to_kb_id[idx] = alias_kb_matches[0].id
-                else:
-                    submitted_alias_matches: dict[str, Entity] = {}
-                    for raw_alias in ee.aliases:
-                        a_str = str(raw_alias or "").strip()
-                        a_norm = normalize_name(a_str)
-                        if not a_norm:
-                            continue
-                        for cand in kb_entities_by_norm.get(a_norm, []):
-                            cand_name_norm = normalize_name(cand.name)
-                            if a_norm != cand_name_norm:
-                                if a_norm in alias_store.excluded_norms(conn, int(kb_id), cand.id):
-                                    continue
-                                if collision_other(conn, int(kb_id), a_norm, cand.id) is not None:
-                                    continue
-                            if passes_hard_invariants(a_str, eff_type, cand.name, cand.type, provisional=has_proposed) or passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=has_proposed):
-                                submitted_alias_matches[cand.id] = cand
-                    if len(submitted_alias_matches) == 1:
-                        payload_idx_to_kb_id[idx] = next(iter(submitted_alias_matches))
+            # Only for the relation gates of the dry run (`PP2` verification 1): the stored entity that the commit can merge this entity into. The store does not use it (`D15`).
+            gate_kb_id = _gate_predicted_kb_entity(conn, kb_id=int(kb_id), e_name=e_name, e_norm=e_norm, eff_type=eff_type, aliases=ee.aliases, provisional=has_proposed or is_prov_type, kb_entities_by_norm=kb_entities_by_norm)
+            if gate_kb_id is not None:
+                gate_payload_kb_ids[idx] = gate_kb_id
 
         for prev_idx, prev_name, prev_type, prev_prov, prev_eid in payload_by_norm.get(e_norm, []):
             if ee_eid is None and prev_eid is None and tbox.is_disjoint_class(eff_type, prev_type):
                 continue
-            if not is_type_compatible(eff_type, prev_type, provisional=has_proposed or prev_prov):
+            if not is_type_compatible(eff_type, prev_type, provisional=ent_provisional or prev_prov):
                 errors.append({"field": f"entities[{idx}]", "code": "duplicate_entity_type_conflict", "message": f"Entity {e_name!r} ({eff_type}) conflicts with entities[{prev_idx}] {prev_name!r} ({prev_type})."})
-            if not passes_hard_invariants(e_name, eff_type, prev_name, prev_type, provisional=has_proposed or prev_prov):
+            if not passes_hard_invariants(e_name, eff_type, prev_name, prev_type, provisional=ent_provisional or prev_prov):
                 errors.append({"field": f"entities[{idx}]", "code": "hard_invariant_violation", "message": f"Entity {e_name!r} violates hard invariants with entities[{prev_idx}] {prev_name!r}."})
-        payload_by_norm.setdefault(e_norm, []).append((idx, e_name, eff_type, has_proposed, ee_eid))
+        payload_by_norm.setdefault(e_norm, []).append((idx, e_name, eff_type, ent_provisional, ee_eid))
 
         # Check aliases against KB entities and other payload entities for hard-invariant collisions.
         for a_idx, alias in enumerate(ee.aliases):
@@ -1396,7 +1377,7 @@ def _validate_and_normalize_payload(
                     continue
                 if ee_eid is None and a_norm == e_norm and tbox.is_disjoint_class(eff_type, cand.type):
                     continue
-                if not passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=has_proposed):
+                if not passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=ent_provisional):
                     errors.append({"field": f"entities[{idx}].aliases[{a_idx}]", "code": "hard_invariant_violation", "message": f"Alias {a_str!r} on {e_name!r} collides with existing entity {cand.name!r} violating hard invariants."})
                     break
         for cand in kb_entities_by_norm.get(e_norm, []):
@@ -1404,117 +1385,253 @@ def _validate_and_normalize_payload(
                 continue
             if ee_eid is None and tbox.is_disjoint_class(eff_type, cand.type):
                 continue
-            if not passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=has_proposed):
+            if not passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=ent_provisional):
                 errors.append({"field": f"entities[{idx}]", "code": "hard_invariant_violation", "message": f"Entity {e_name!r} violates hard invariants against existing KB entity {cand.name!r}."})
                 break
 
-        effective_bridge_src_type = kb_entities_by_id[ee_eid].type if ee_eid and ee_eid in kb_entities_by_id else eff_type
-        for b_idx, bt in enumerate(ee.bridge_targets):
-            try:
-                layer_lexicon.validate_bridge_target(
-                    conn,
-                    kb_id=int(kb_id),
-                    source_entity_type=effective_bridge_src_type,
-                    bridge_kind=bt.bridge_kind,
-                    target_theme_number=bt.target_theme_number,
-                    target_kb_number=bt.target_kb_number,
-                    target_entity_id=bt.target_entity_id,
-                    source_document_id=document_id,
-                    source_worldview_hint=validated.worldview_hint,
-                )
-            except layer_lexicon.BridgeTargetValidationError as exc:
-                errors.append({"field": f"entities[{idx}].bridge_targets[{b_idx}]", "code": exc.code, "message": exc.message})
-
-    def _resolve_endpoint(idx: int, side: str, name_val: str, id_val: str | None, allowed_types: frozenset[str] | None) -> tuple[tuple[str, str], str] | None:
-        clean_name = str(name_val or "").strip()
-        if id_val is not None:
+    # The envelope references of the relations (interpretation 1). A relation with a refused reference gets only the reference error.
+    relation_refs: dict[int, tuple[str | None, str | None]] = {}
+    refused_relation_refs: set[int] = set()
+    for idx, rel in enumerate(validated.relations):
+        side_refs: dict[str, str | None] = {}
+        for side, id_val in (("source", rel.source_id), ("target", rel.target_id)):
+            side_refs[side] = None
+            if id_val is None:
+                continue
             rid = str(id_val).strip()
             if not rid:
                 errors.append({"field": f"relations[{idx}].{side}_id", "code": "invalid_entity_id", "message": f"{side}_id must not be blank."})
-                return None
-            if rid in kb_entities_by_id:
-                ent = kb_entities_by_id[rid]
-                referenced_kb_entities[rid] = ent
-                return ("kb", rid), ent.type
-            other = conn.execute("SELECT kb_id FROM entities WHERE id=?", (rid,)).fetchone()
-            if other is not None:
-                errors.append({"field": f"relations[{idx}].{side}_id", "code": "cross_kb_entity_reference", "message": f"Relation {side}_id {rid!r} belongs to another knowledge base."})
+                refused_relation_refs.add(idx)
+            elif rid in kb_entities_by_id:
+                side_refs[side] = rid
             else:
-                errors.append({"field": f"relations[{idx}].{side}_id", "code": "unknown_entity_reference", "message": f"Relation {side}_id {rid!r} was not found in your personal knowledge base."})
-            return None
-        norm_key = normalize_name(clean_name)
-        if not norm_key:
-            errors.append({"field": f"relations[{idx}].{side}", "code": "dangling_relation_endpoint", "message": f"Relation {side} must not be empty."})
-            return None
-
-        candidates: list[tuple[tuple[str, str], str, Entity | None, bool, int]] = []
-        for p_idx, _, p_type, _, p_eid in payload_by_norm.get(norm_key, []):
-            if p_eid and p_eid in kb_entities_by_id:
-                ident = ("kb", p_eid)
-                kb_cand: Entity | None = kb_entities_by_id[p_eid]
-            elif p_idx in payload_idx_to_kb_id:
-                mapped_id = payload_idx_to_kb_id[p_idx]
-                ident = ("kb", mapped_id)
-                kb_cand = kb_entities_by_id.get(mapped_id)
-            else:
-                ident = ("payload", str(p_idx))
-                kb_cand = None
-            candidates.append((ident, p_type, kb_cand, True, 0))
-        for cand in kb_entities_by_norm.get(norm_key, []):
-            candidates.append((("kb", cand.id), cand.type, cand, normalize_name(cand.name) == norm_key, 1))
-
-        if candidates:
-            if len(candidates) > 1 and allowed_types is not None:
-                typed = [c for c in candidates if (c_canon := tbox.canonical_class_name(c[1])) is not None and any(tbox.is_subclass_of(c_canon, allowed) for allowed in allowed_types)]
-                if typed:
-                    candidates = typed
-            candidates.sort(key=lambda item: (item[4], 0 if item[3] else 1))
-            chosen_ident, chosen_type, chosen_kb, _, _ = candidates[0]
-            if chosen_kb is not None:
-                referenced_kb_entities[chosen_kb.id] = chosen_kb
-            return chosen_ident, chosen_type
-
-        other_id_row = conn.execute("SELECT kb_id FROM entities WHERE id=?", (clean_name,)).fetchone()
-        if other_id_row is not None and int(other_id_row["kb_id"]) != int(kb_id):
-            errors.append({"field": f"relations[{idx}].{side}", "code": "cross_kb_entity_reference", "message": f"Relation {side} {clean_name!r} references an entity in another knowledge base."})
-            return None
-        errors.append({"field": f"relations[{idx}].{side}", "code": "dangling_relation_endpoint", "message": f"Relation {side} {clean_name!r} does not match any submitted or personal KB entity."})
-        return None
-
-    candidate_edges: list[tuple[str, str, str]] = []
-    for idx, rel in enumerate(validated.relations):
-        norm_rtype, r_is_prov = classify_relation_type(rel.type)
-        rdef = None if r_is_prov else tbox.get_relation(norm_rtype)
-        src_resolved = _resolve_endpoint(idx, "source", rel.source, rel.source_id, rdef.domain_types if rdef is not None else None)
-        tgt_resolved = _resolve_endpoint(idx, "target", rel.target, rel.target_id, rdef.range_types if rdef is not None else None)
-
-        if src_resolved and tgt_resolved:
-            src_ident, src_type = src_resolved
-            tgt_ident, tgt_type = tgt_resolved
-            is_self_loop = (rel.source_id and rel.target_id and rel.source_id.strip() == rel.target_id.strip()) or (src_ident == tgt_ident)
-            if is_self_loop:
-                errors.append({"field": f"relations[{idx}]", "code": "relation_self_loop", "message": f"Self-loop relation on {rel.source!r} is forbidden."})
-                if rdef is not None and rdef.acyclic:
-                    errors.append({"field": f"relations[{idx}]", "code": "tbox_cycle_detected", "message": f"Self-loop on acyclic relation {rdef.name!r} creates a cycle."})
-            if r_is_prov:
-                errors.append({"field": f"relations[{idx}].type", "code": "unknown_relation_type", "message": f"Relation type {rel.type!r} is not a known seed RelationType."})
-            else:
-                vr = validate_relation(norm_rtype, src_type, tgt_type)
-                if not vr.ok:
-                    errors.append({"field": f"relations[{idx}]", "code": "tbox_domain_violation", "message": vr.reason})
-                elif not is_self_loop and rdef is not None and rdef.acyclic:
-                    src_node = src_ident[1] if src_ident[0] == "kb" else f"__payload_{src_ident[1]}"
-                    tgt_node = tgt_ident[1] if tgt_ident[0] == "kb" else f"__payload_{tgt_ident[1]}"
-                    cycle = tbox_inference.find_acyclic_path(conn, kb_id=int(kb_id), source_id=src_node, target_id=tgt_node, rel_type=norm_rtype, extra_edges=candidate_edges)
-                    if cycle is not None:
-                        errors.append({"field": f"relations[{idx}]", "code": "tbox_cycle_detected", "message": f"Cycle detected for acyclic relation {norm_rtype!r}."})
-                    else:
-                        candidate_edges.append((src_node, tgt_node, norm_rtype))
+                other = conn.execute("SELECT kb_id FROM entities WHERE id=?", (rid,)).fetchone()
+                refused_relation_refs.add(idx)
+                if other is not None:
+                    errors.append({"field": f"relations[{idx}].{side}_id", "code": "cross_kb_entity_reference", "message": f"Relation {side}_id {rid!r} belongs to another knowledge base."})
+                else:
+                    errors.append({"field": f"relations[{idx}].{side}_id", "code": "unknown_entity_reference", "message": f"Relation {side}_id {rid!r} was not found in your personal knowledge base."})
+        if side_refs["source"] is not None or side_refs["target"] is not None:
+            relation_refs[idx] = (side_refs["source"], side_refs["target"])
         if rel.proposed_type is not None and str(rel.proposed_type).strip():
             if not _PROVISIONAL_TYPE_RE.match(str(rel.proposed_type).strip()):
                 errors.append({"field": f"relations[{idx}].proposed_type", "code": "invalid_proposed_type", "message": "proposed_type must match lowercase snake_case ^[a-z][a-z0-9_]{1,47}$."})
 
-    return validated, cleaned_summary, detail_html, clean_claims, referenced_kb_entities, errors
+    # The store plan gives the bridge target errors (`D26`) and the relation verdicts (`W7`): the dry run reports the verdicts that the store would drop as the item gates of `D3` and `D12`.
+    plan = _plan_as_the_commit(conn, db_path, validated, kb_id=int(kb_id), document=document_ref(conn, document_id, kb_id=int(kb_id)), references=es.EnvelopeReferences(entity_ids=entity_refs, relation_ids=relation_refs))
+    for store_err in plan.errors:
+        errors.append({"field": store_err.field or "entities", "code": store_err.code, "message": store_err.message})
+    gate_prediction = _GateEndpointPrediction(kb_entities_by_id=kb_entities_by_id, kb_entities_by_norm=kb_entities_by_norm, payload_by_norm=payload_by_norm, payload_kb_ids=gate_payload_kb_ids)
+    gate_edges: list[tuple[str, str, str]] = []
+    for planned in plan.relations:
+        _relation_verdict_items(conn, plan, planned, validated.relations[planned.index], kb_id=int(kb_id), refused_entities=refused_entities, refused_refs=planned.index in refused_relation_refs, gate_prediction=gate_prediction, gate_edges=gate_edges, errors=errors, warnings=warnings)
+
+    return validated, cleaned_summary, detail_html, clean_claims, plan, errors, warnings
+
+
+def _plan_as_the_commit(conn: sqlite3.Connection, db_path: Path | str, content: ClientExtractionPayload, *, kb_id: int, document: es.DocumentRef, references: es.EnvelopeReferences) -> es.StorePlan:
+    """The store plan of the validation, with the worldview hint that the commit writes before its plan (`PP2` audit 1, N4).
+
+    The bridge validation of the plan reads the worldview of the stored document (``layer_lexicon._resolve_source_worldview``), and the hint write can also promote the personal knowledge base. When the commit writes a hint (`extraction_store.worldview_hint_to_write`), this function writes the same hint on a new connection in a transaction, makes the plan there, and rolls the transaction back: it writes nothing. Without a hint write, the plan is made on ``conn``.
+    """
+    if es.worldview_hint_to_write(conn, content, kb_id=kb_id, document=document) is None:
+        return es.plan_extraction(conn, content, kb_id=kb_id, worldview=worldview_mod.effective_worldview(conn, kb_id), document=document, references=references)
+    plan_conn = _open_atomic_conn(db_path)
+    try:
+        # `begin_atomic` makes each nested `commit()` a no-op, thus no write of this transaction can stay.
+        plan_conn.begin_atomic()
+        try:
+            hint_write = es.worldview_hint_to_write(plan_conn, content, kb_id=kb_id, document=document)
+            if hint_write is not None:
+                dbm.set_document_worldview_hint(plan_conn, document.id, hint_write, kb_id=kb_id, commit=False)
+            return es.plan_extraction(plan_conn, content, kb_id=kb_id, worldview=worldview_mod.effective_worldview(plan_conn, kb_id), document=document, references=references)
+        finally:
+            plan_conn.rollback_atomic()
+    finally:
+        plan_conn.close()
+
+
+def document_ref(conn: sqlite3.Connection, document_id: str, *, kb_id: int) -> es.DocumentRef:
+    """The stored document of an agent extraction for the store plan, with the same fields as the API path gives (``pipeline._extract_resolve_store_impl``)."""
+    row = conn.execute("SELECT title, content_hash, meta FROM documents WHERE id=? AND kb_id=?", (document_id, int(kb_id))).fetchone()
+    if row is None:
+        raise ClientExtractionError(404, "document_not_found", f"Document {document_id!r} is not in the knowledge base.")
+    stored_hint: str | None = None
+    if "worldview_hint" in dbm._column_names(conn, "documents"):
+        hint_row = conn.execute("SELECT worldview_hint FROM documents WHERE id=? AND kb_id=?", (document_id, int(kb_id))).fetchone()
+        stored_hint = hint_row[0] if hint_row is not None else None
+    try:
+        meta = json.loads(row["meta"] or "{}")
+    except ValueError:
+        meta = {}
+    meta_hint = meta.get("worldview_hint") if isinstance(meta, dict) else None
+    return es.DocumentRef(id=document_id, title=row["title"], content_hash=str(row["content_hash"] or ""), stored_worldview_hint=stored_hint, meta_worldview_hint=meta_hint)
+
+
+def _planned_endpoint_type(conn: sqlite3.Connection, plan: es.StorePlan, index: int | None, ref_id: str | None) -> str | None:
+    if index is not None:
+        return plan.entities[index].etype
+    if ref_id is not None:
+        stored = dbm.get_entity(conn, ref_id, kb_id=plan.kb_id)
+        return stored.type if stored is not None else None
+    return None
+
+
+def _gate_predicted_kb_entity(conn: sqlite3.Connection, *, kb_id: int, e_name: str, e_norm: str, eff_type: str, aliases: Sequence[str], provisional: bool, kb_entities_by_norm: Mapping[str, list[Entity]]) -> str | None:
+    """The stored entity that the commit can merge a payload entity (without `entity_id`) into, as the agent validation found it before `PP2`: one exact-name match, else one alias match, else one match of a submitted alias. Return None when no match or more than one match is found.
+
+    Validation only (`PP2` verification 1): the relation gates of the dry run use the result to predict an endpoint. The store does not use it; the store finds each endpoint among the payload entities and the envelope references (`D15`).
+    """
+    exact_kb_matches = [cand for cand in kb_entities_by_norm.get(e_norm, []) if normalize_name(cand.name) == e_norm and not tbox.is_disjoint_class(eff_type, cand.type) and passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=provisional)]
+    if len(exact_kb_matches) == 1:
+        return exact_kb_matches[0].id
+    if exact_kb_matches:
+        return None
+    alias_kb_matches = [cand for cand in kb_entities_by_norm.get(e_norm, []) if not tbox.is_disjoint_class(eff_type, cand.type) and passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=provisional) and e_norm not in alias_store.excluded_norms(conn, int(kb_id), cand.id)]
+    if len(alias_kb_matches) == 1:
+        return alias_kb_matches[0].id
+    submitted_alias_matches: dict[str, Entity] = {}
+    for raw_alias in aliases:
+        a_str = str(raw_alias or "").strip()
+        a_norm = normalize_name(a_str)
+        if not a_norm:
+            continue
+        for cand in kb_entities_by_norm.get(a_norm, []):
+            if a_norm != normalize_name(cand.name):
+                if a_norm in alias_store.excluded_norms(conn, int(kb_id), cand.id):
+                    continue
+                if collision_other(conn, int(kb_id), a_norm, cand.id) is not None:
+                    continue
+            if passes_hard_invariants(a_str, eff_type, cand.name, cand.type, provisional=provisional) or passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=provisional):
+                submitted_alias_matches[cand.id] = cand
+    if len(submitted_alias_matches) == 1:
+        return next(iter(submitted_alias_matches))
+    return None
+
+
+@dataclass(frozen=True)
+class _GateEndpointPrediction:
+    """The endpoint prediction of the relation gates of the agent dry run (`D3`, `tbox_cycle_detected`, `relation_self_loop`; `PP2` verification 1). Validation only: it does not select the endpoints that the store writes (`D15`).
+
+    The prediction is the endpoint rule of the agent validation before `PP2`: an envelope reference first; else the payload entities with the same normalized name (a payload entity counts as its stored entity when it has `entity_id` or ``payload_kb_ids`` has it) and the stored entities with that name or alias. ``payload_by_norm`` holds ``(index, name, type, provisional, entity_id)`` of each payload entity that the dry run did not refuse.
+    """
+
+    kb_entities_by_id: Mapping[str, Entity]
+    kb_entities_by_norm: Mapping[str, list[Entity]]
+    payload_by_norm: Mapping[str, list[tuple[int, str, str, bool, str | None]]]
+    payload_kb_ids: Mapping[int, str]
+
+    def endpoint(self, name: str, ref_id: str | None, allowed_types: frozenset[str] | None) -> tuple[tuple[str, str], str] | None:
+        """Return ``(node, type)``: ``node`` is ``("kb", entity id)`` for a stored entity or ``("payload", index)``; ``type`` is the type that the gates check. Return None when nothing matches."""
+        if ref_id is not None:
+            stored = self.kb_entities_by_id.get(ref_id)
+            return (("kb", ref_id), stored.type) if stored is not None else None
+        norm_key = normalize_name(str(name or "").strip())
+        if not norm_key:
+            return None
+        # (node, type, exact name, priority): the payload entities come before the stored entities.
+        candidates: list[tuple[tuple[str, str], str, bool, int]] = []
+        for p_idx, _p_name, p_type, _p_prov, p_eid in self.payload_by_norm.get(norm_key, []):
+            if p_eid and p_eid in self.kb_entities_by_id:
+                node = ("kb", p_eid)
+            elif p_idx in self.payload_kb_ids:
+                node = ("kb", self.payload_kb_ids[p_idx])
+            else:
+                node = ("payload", str(p_idx))
+            candidates.append((node, p_type, True, 0))
+        for cand in self.kb_entities_by_norm.get(norm_key, []):
+            candidates.append((("kb", cand.id), cand.type, normalize_name(cand.name) == norm_key, 1))
+        if not candidates:
+            return None
+        if len(candidates) > 1 and allowed_types is not None:
+            typed = [c for c in candidates if (c_canon := tbox.canonical_class_name(c[1])) is not None and any(tbox.is_subclass_of(c_canon, allowed) for allowed in allowed_types)]
+            if typed:
+                candidates = typed
+        candidates.sort(key=lambda item: (item[3], 0 if item[2] else 1))
+        return candidates[0][0], candidates[0][1]
+
+
+def _predicted_gate_items(conn: sqlite3.Connection, planned: es.PlannedRelation, rel: ClientExtractedRelation, *, kb_id: int, source: tuple[tuple[str, str], str], target: tuple[tuple[str, str], str], gate_edges: list[tuple[str, str, str]]) -> list[dict[str, str]]:
+    """The gate errors of one relation with the predicted endpoints, as the agent validation gave them before `PP2`. An accepted edge of an acyclic relation goes into ``gate_edges`` for the cycle check of the next relations."""
+    idx = planned.index
+    items: list[dict[str, str]] = []
+    src_node, src_type = source
+    tgt_node, tgt_type = target
+    rdef = None if planned.type_provisional else tbox.get_relation(planned.rtype)
+    is_self_loop = src_node == tgt_node
+    if is_self_loop:
+        items.append({"field": f"relations[{idx}]", "code": "relation_self_loop", "message": f"Self-loop relation on {rel.source!r} is forbidden."})
+        if rdef is not None and rdef.acyclic:
+            items.append({"field": f"relations[{idx}]", "code": "tbox_cycle_detected", "message": f"Self-loop on acyclic relation {rdef.name!r} creates a cycle."})
+    if planned.type_provisional:
+        return items
+    vr = validate_relation(planned.rtype, src_type, tgt_type)
+    if not vr.ok:
+        items.append({"field": f"relations[{idx}]", "code": "tbox_domain_violation", "message": vr.reason})
+    elif not is_self_loop and rdef is not None and rdef.acyclic:
+        src_key = src_node[1] if src_node[0] == "kb" else f"__payload_{src_node[1]}"
+        tgt_key = tgt_node[1] if tgt_node[0] == "kb" else f"__payload_{tgt_node[1]}"
+        if tbox_inference.find_acyclic_path(conn, kb_id=int(kb_id), source_id=src_key, target_id=tgt_key, rel_type=planned.rtype, extra_edges=gate_edges) is not None:
+            items.append({"field": f"relations[{idx}]", "code": "tbox_cycle_detected", "message": f"Cycle detected for acyclic relation {planned.rtype!r}."})
+        else:
+            gate_edges.append((src_key, tgt_key, planned.rtype))
+    return items
+
+
+def _relation_verdict_items(conn: sqlite3.Connection, plan: es.StorePlan, planned: es.PlannedRelation, rel: ClientExtractedRelation, *, kb_id: int, refused_entities: set[int], refused_refs: bool, gate_prediction: _GateEndpointPrediction, gate_edges: list[tuple[str, str, str]], errors: list[dict[str, str]], warnings: list[dict[str, str]]) -> None:
+    """The dry-run items of one relation (`W7`). A dangling endpoint comes from the store plan (`D15`). A type that is not in the TBox is a warning (`PO7` (a), `D4`).
+
+    The gates `relation_self_loop`, `tbox_domain_violation` (`D3`), and `tbox_cycle_detected` use the predicted endpoints (`_GateEndpointPrediction`) when one of them is a stored entity: then the errors of the agent validation before `PP2` are added (`PP2` verification 1). A drop verdict of the plan is always an error. The commit drops a relation that fails after the entity resolution and that this prediction did not see (`D17`).
+    """
+    idx = planned.index
+    if planned.type_provisional:
+        # As on the API path (`TBoxRegistry.validate_relation` gives `ok=True, provisional=True` for a type that is not in the TBox), the commit stores the relation as provisional (`PO7` (a), `D4`). The API path has no domain/range check for such a type.
+        warnings.append({"field": f"relations[{idx}].type", "code": "unknown_relation_type", "message": f"Relation type {rel.type!r} is not a known seed RelationType; the relation is stored as provisional with this type. Choose a valid RelationType and set proposed_type if a seed type fits."})
+    if refused_refs:
+        return
+    dangling: list[tuple[str, str]] = []
+    for side, name, index, ref_id in (("source", planned.source_name, planned.source_index, planned.source_ref_id), ("target", planned.target_name, planned.target_index, planned.target_ref_id)):
+        if (index is None and ref_id is None) or (index is not None and index in refused_entities):
+            dangling.append((side, name))
+    if dangling:
+        for side, name in dangling:
+            other_kb = conn.execute("SELECT kb_id FROM entities WHERE id=?", (name,)).fetchone() if name else None
+            if other_kb is not None and int(other_kb["kb_id"]) != int(kb_id):
+                errors.append({"field": f"relations[{idx}].{side}", "code": "cross_kb_entity_reference", "message": f"Relation {side} {name!r} references an entity in another knowledge base."})
+            else:
+                # The API rule (`D15`): an endpoint is the exact name (after stripping) of an entity of the payload, or an envelope reference (`source_id`, `target_id`).
+                errors.append({"field": f"relations[{idx}].{side}", "code": "dangling_relation_endpoint", "message": f"Relation {side} {name!r} is not the exact name of an entity of this payload; use the exact entity name or {side}_id."})
+        return
+    rdef = None if planned.type_provisional else tbox.get_relation(planned.rtype)
+    plan_items: list[dict[str, str]] = []
+    if planned.verdict == "drop_self_loop":
+        plan_items.append({"field": f"relations[{idx}]", "code": "relation_self_loop", "message": f"Self-loop relation on {rel.source!r} is forbidden."})
+        if rdef is not None and rdef.acyclic:
+            plan_items.append({"field": f"relations[{idx}]", "code": "tbox_cycle_detected", "message": f"Self-loop on acyclic relation {rdef.name!r} creates a cycle."})
+    elif planned.verdict == "drop_domain_range":
+        plan_items.append({"field": f"relations[{idx}]", "code": "tbox_domain_violation", "message": planned.reason or f"Relation {planned.rtype!r} breaks the domain or the range."})
+    elif planned.verdict == "drop_cycle":
+        plan_items.append({"field": f"relations[{idx}]", "code": "tbox_cycle_detected", "message": planned.reason or f"Cycle detected for acyclic relation {planned.rtype!r}."})
+    elif planned.verdict == "store_provisional" and rdef is not None:
+        # A seed type with a proposed type: the store keeps the relation as provisional without the domain check, but the agent dry run keeps the domain/range gate (`D3`, `PO7` (a), part-1 finding 3).
+        src_type = _planned_endpoint_type(conn, plan, planned.source_index, planned.source_ref_id)
+        tgt_type = _planned_endpoint_type(conn, plan, planned.target_index, planned.target_ref_id)
+        if src_type is not None and tgt_type is not None:
+            vr = validate_relation(planned.rtype, src_type, tgt_type)
+            if not vr.ok:
+                plan_items.append({"field": f"relations[{idx}]", "code": "tbox_domain_violation", "message": vr.reason})
+    predicted_source = gate_prediction.endpoint(planned.source_name, planned.source_ref_id, rdef.domain_types if rdef is not None else None)
+    predicted_target = gate_prediction.endpoint(planned.target_name, planned.target_ref_id, rdef.range_types if rdef is not None else None)
+    if predicted_source is not None and predicted_target is not None:
+        # The prediction runs for each relation, thus `gate_edges` holds each accepted edge of the payload, as before `PP2`.
+        predicted_items = _predicted_gate_items(conn, planned, rel, kb_id=int(kb_id), source=predicted_source, target=predicted_target, gate_edges=gate_edges)
+        if predicted_source[0][0] == "kb" or predicted_target[0][0] == "kb":
+            # The prediction only adds errors: a drop verdict of the plan stays an error, because the store cannot keep that relation (`PP2` fix audit, B1).
+            predicted_codes = {item["code"] for item in predicted_items}
+            errors.extend(predicted_items)
+            errors.extend(item for item in plan_items if item["code"] not in predicted_codes)
+            return
+    errors.extend(plan_items)
 
 
 def _select_embed_provider(theme_svc: Any, root_settings: Any, *, kb_settings: Any = None, root_provider: Any = None) -> Any:
@@ -1592,53 +1709,19 @@ def _call_provider_embed_many(provider: Any, texts: list[str], *, titles: list[s
     return fn(texts, **kwargs)
 
 
-def _build_merged_referenced_entity(conn: sqlite3.Connection, existing_ent: Entity, *, kb_id: int, clean_name: str, clean_aliases: list[str], clean_obs: list[str], doc_id: str, provisional: bool, worldview: Worldview = "real") -> tuple[Entity, list[dict[str, str]]]:
-    """Merge the extraction into an entity that the agent named by ID. The alias rules are the rules of the resolver merge (ALIAS_CORRECTION_DESIGN.md Sections 9.3 and 15): an excluded alias is not added, and an alias that is the name of another entity of the knowledge base is refused. Return the entity and the refused aliases (``{"alias", "other_id"}``)."""
-    excluded = alias_store.excluded_norms(conn, kb_id, existing_ent.id)
-    merged_aliases = list(dict.fromkeys(existing_ent.aliases))
-    refused: list[dict[str, str]] = []
-    for a in dict.fromkeys([clean_name, *clean_aliases]):
-        if not a or a == existing_ent.name or a in merged_aliases:
-            continue
-        a_norm = normalize_name(a)
-        if a_norm in excluded:
-            continue
-        other = collision_other(conn, kb_id, a_norm, existing_ent.id)
-        if other is not None:
-            refused.append({"alias": a, "other_id": other})
-            continue
-        merged_aliases.append(a)
-    if existing_ent.name in merged_aliases:
-        merged_aliases.remove(existing_ent.name)
-    merged_obs = list(dict.fromkeys([*existing_ent.observations, *clean_obs]))
-    merged_sources = list(dict.fromkeys([*existing_ent.sources, doc_id]))
-    merged_props = dict(existing_ent.props or {})
-    if worldview != "real":
-        merged_props.pop("same_as", None)
-    return Entity(
-        id=existing_ent.id,
-        type=existing_ent.type,
-        name=existing_ent.name,
-        aliases=merged_aliases,
-        props=merged_props,
-        observations=merged_obs,
-        sources=merged_sources,
-        provisional=existing_ent.provisional or provisional,
-        created_at=existing_ent.created_at,
-    ), refused
-
-
 def _precompute_entity_embeddings(
     conn: sqlite3.Connection,
     embed_provider: Any,
     *,
-    kb_id: int,
     kb_settings: Any,
-    entities: list[ClientExtractedEntity],
-    referenced_kb_entities: dict[str, Entity] | None = None,
-    document_id: str = "",
+    plan: es.StorePlan,
 ) -> tuple[dict[int, tuple[list[float] | None, list[float] | None]], str, str]:
-    """Compute Option B active and target embeddings before any DB write transaction so failures write nothing."""
+    """Compute Option B active and target embeddings before any DB write transaction so failures write nothing.
+
+    The text of each vector is the frame of the store plan (``PlannedEntity.frame_text``, `D13`), the frame that the API path embeds. For an entity with an envelope reference, the text is the frame of the merged stored entity (`extraction_store.build_merged_referenced_entity`), because the store writes the vector of that entity. Return the vectors by entity index of the plan, the model, and the provider.
+    """
+    kb_id = plan.kb_id
+    entities = plan.entities
     has_embed = bool(embed_provider.has_embed_capability()) if hasattr(embed_provider, "has_embed_capability") else True
     if not has_embed:
         raise ClientExtractionError(503, "provider_unavailable", "Configured provider has no embedding capability.")
@@ -1665,31 +1748,14 @@ def _precompute_entity_embeddings(
             raise ClientExtractionError(503, "embedding_failed", "Server embedding provider returned no vector.")
         return {}, eff_embed_model, eff_embed_provider
 
-    ref_map = referenced_kb_entities or {}
     prepared: list[tuple[int, str, str, str]] = []
-    for idx, ee in enumerate(entities):
-        eff_type, _ = classify_entity_type(ee.type)
-        clean_name = ee.name.strip()
-        clean_aliases = [a.strip() for a in ee.aliases if a.strip()]
-        clean_obs = list(dict.fromkeys(o.strip() for o in ee.observations if o.strip()))
-        provisional = bool(ee.proposed_type and ee.proposed_type.strip())
-        if ee.entity_id and ee.entity_id.strip() in ref_map:
-            preview_ent, _refused = _build_merged_referenced_entity(
-                conn,
-                ref_map[ee.entity_id.strip()],
-                kb_id=kb_id,
-                clean_name=clean_name,
-                clean_aliases=clean_aliases,
-                clean_obs=clean_obs,
-                doc_id=document_id,
-                provisional=provisional,
-            )
-            embed_title = preview_ent.name
+    for entity in entities:
+        stored = dbm.get_entity(conn, entity.referenced_entity_id, kb_id=kb_id) if entity.referenced_entity_id is not None else None
+        if stored is not None:
+            preview_ent, _refused = es.build_merged_referenced_entity(conn, stored, kb_id=kb_id, clean_name=entity.name, clean_aliases=list(entity.aliases), clean_obs=list(entity.observations), doc_id=plan.document.id, provisional=entity.type_provisional, worldview="fictional" if plan.worldview == "fictional" else "real")
+            prepared.append((entity.index, entity.name, format_entity_frame(preview_ent), preview_ent.name))
         else:
-            preview_ent = Entity(id="preview", name=clean_name, type=eff_type, aliases=clean_aliases, observations=clean_obs)
-            embed_title = clean_name
-        frame_text = format_entity_frame(preview_ent)
-        prepared.append((idx, ee.name, frame_text, embed_title))
+            prepared.append((entity.index, entity.name, entity.frame_text, entity.name))
 
     has_batch = callable(getattr(embed_provider, "embed_many", None)) and not isinstance(embed_provider, UnavailableProvider) and getattr(embed_provider, "name", "") != "unavailable"
 
@@ -1787,13 +1853,7 @@ def submit_client_extraction(
         )
         resolved_oauth_client_name = resolve_oauth_client_name(read_conn, resolved_oauth_client)
         recorded_client_name = agent_client_name(read_conn, resolved_oauth_client)
-        validated, cleaned_summary, detail_html, clean_claims, referenced_kb_entities, errors = _validate_and_normalize_payload(
-            read_conn,
-            kb_id=int(kb_id),
-            document_id=doc_id,
-            raw_text=raw_text,
-            raw_payload=payload,
-        )
+        validated, cleaned_summary, detail_html, clean_claims, dry_plan, errors, validation_warnings = _validate_and_normalize_payload(read_conn, kb_id=int(kb_id), document_id=doc_id, raw_text=raw_text, raw_payload=payload, db_path=db_path)
         rendition_bodies: dict[str, str] = {}
         renditions_stale = False
         if validated is not None:
@@ -1839,7 +1899,7 @@ def submit_client_extraction(
     if dry_run:
         check_embed_provider_ready(theme_svc=theme_svc, kb_settings=kb_settings, root_settings=root_settings, root_provider=root_provider)
         slid_lease = _slide_staged_claim_lease(None, db_path=db_path, kb_id=int(kb_id), account_id=None, document_id=doc_id, claim_token=claim_token, current_lease=current_lease, now=now)
-        warnings: list[dict[str, str]] = []
+        warnings: list[dict[str, str]] = list(validation_warnings)
         if cleaned_model is None:
             warnings.append({"field": "model", "code": "model_missing", "message": "model was omitted; set payload.model to the active processing LLM model name (for example 'gemini-3.8-flash' or 'claude-sonnet-4-6') when known. Without a model, the document shows the name of the agent client."})
         dry_res: dict[str, Any] = {
@@ -1865,17 +1925,11 @@ def submit_client_extraction(
     embed_provider = check_embed_provider_ready(theme_svc=theme_svc, kb_settings=kb_settings, root_settings=root_settings, root_provider=root_provider)
     _slide_staged_claim_lease(None, db_path=db_path, kb_id=int(kb_id), account_id=None, document_id=doc_id, claim_token=claim_token, current_lease=current_lease, now=now, fail_if_lost=True)
 
+    assert dry_plan is not None
     embed_conn = dbm.connect_existing(db_path, readonly=True)
     try:
-        precomputed_vectors, eff_embed_model, eff_embed_provider = _precompute_entity_embeddings(
-            embed_conn,
-            embed_provider,
-            kb_id=int(kb_id),
-            kb_settings=kb_settings or root_settings,
-            entities=validated.entities,
-            referenced_kb_entities=referenced_kb_entities,
-            document_id=doc_id,
-        )
+        # The frames of the plan of the validation are the frames of the plan of the commit: the normalization of the plan reads only the payload (`D13`).
+        precomputed_vectors, eff_embed_model, eff_embed_provider = _precompute_entity_embeddings(embed_conn, embed_provider, kb_settings=kb_settings or root_settings, plan=dry_plan)
     except ClientExtractionError:
         raise
     except (ProviderKeyRejected, ProviderBudgetExceeded, ProviderNotAllowed, ProviderNotConfigured) as exc:
@@ -1909,6 +1963,8 @@ def submit_client_extraction(
                 now=commit_ts,
             )
             raise race_err or ClientExtractionError(409, "claim_conflict", "Document claim state changed before commit.")
+        # The side effects of a new body, as `set_document_detail` of the API path makes them (`D23`).
+        dbm.mark_document_detail_changed(atomic_conn, doc_id, kb_id=int(kb_id))
         # The body is the 대표 정리본 of the template standard (Section 5.1 rule 4); the other bodies are the requested renditions.
         renditions_store.record_primary(atomic_conn, doc_id, int(kb_id), lineage={"provider": "agent_client", "model": cleaned_model or ""}, now=commit_ts)
         for template, body in rendition_bodies.items():
@@ -1918,7 +1974,10 @@ def submit_client_extraction(
                 if template not in rendition_bodies:
                     renditions_store.delete_additional(atomic_conn, doc_id, int(kb_id), template)
 
-        dbm.rollback_document_graph_contributions(atomic_conn, [doc_id], prune_orphans=True, kb_id=int(kb_id))
+        # The clean-up of the earlier run (`D22`) keeps each stored entity that the payload names by reference: the dry run validated the payload against these entities, thus the commit plan must find them (`PP2` audit 1, B1).
+        references = _plan_references(dry_plan)
+        referenced_ids = {*references.entity_ids.values(), *(ref for pair in references.relation_ids.values() for ref in pair if ref is not None)}
+        dbm.rollback_document_graph_contributions(atomic_conn, [doc_id], prune_orphans=True, kb_id=int(kb_id), keep_entity_ids=referenced_ids)
         atomic_conn.execute("DELETE FROM extractions WHERE document_id=? AND kb_id=?", (doc_id, int(kb_id)))
         atomic_conn.execute("DELETE FROM proposals WHERE document_id=? AND kb_id=?", (doc_id, int(kb_id)))
 
@@ -1940,11 +1999,11 @@ def submit_client_extraction(
         }
         if validated.worldview_hint is not None:
             raw_response["worldview_hint"] = validated.worldview_hint
-            if "worldview_hint" in dbm._column_names(atomic_conn, "documents"):
-                kb_personal_row = atomic_conn.execute("SELECT is_personal FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
-                doc_hint_row = atomic_conn.execute("SELECT worldview_hint FROM documents WHERE id=? AND kb_id=?", (doc_id, int(kb_id))).fetchone()
-                if kb_personal_row is not None and int(kb_personal_row[0] or 0) == 1 and doc_hint_row is not None and doc_hint_row[0] is None:
-                    dbm.set_document_worldview_hint(atomic_conn, doc_id, validated.worldview_hint, kb_id=int(kb_id), commit=False)
+        # The worldview hint is written before the plan, with the rule of the API path: the bridge validation of the plan reads the worldview of the stored document.
+        doc_ref = document_ref(atomic_conn, doc_id, kb_id=int(kb_id))
+        hint_write = es.worldview_hint_to_write(atomic_conn, validated, kb_id=int(kb_id), document=doc_ref)
+        if hint_write is not None:
+            dbm.set_document_worldview_hint(atomic_conn, doc_id, hint_write, kb_id=int(kb_id), commit=False)
         dbm.log_extraction(
             atomic_conn,
             document_id=doc_id,
@@ -1957,219 +2016,29 @@ def submit_client_extraction(
         ext_row = atomic_conn.execute("SELECT id FROM extractions WHERE document_id=? AND kb_id=? ORDER BY id DESC LIMIT 1", (doc_id, int(kb_id))).fetchone()
         ext_id = int(ext_row[0]) if ext_row is not None else None
 
-        kb_wv = worldview_mod.effective_worldview(atomic_conn, int(kb_id))
-        referenced_for_upsert = dict(referenced_kb_entities)
-        resolved_by_norm: dict[str, list[Entity]] = {}
-        resolved_by_id: dict[str, Entity] = {eid: ent for eid, ent in referenced_kb_entities.items() if dbm.get_entity(atomic_conn, eid, kb_id=int(kb_id)) is not None}
-        entities_created = 0
-        entities_linked = 0
-        res_decisions = []
-        referenced_updated_ids: list[str] = []
-        alias_hook_decisions: list[ResolutionDecision] = []
-        proposals_logged = 0
-        resolved_entity_by_idx: dict[int, Entity] = {}
+        # The one store function of both paths (EXTRACTION_PATH_PARITY_DESIGN.md Section 9.2). The plan is made again in the transaction, after the worldview hint and the clean-up of the earlier run.
+        plan = es.plan_extraction(atomic_conn, validated, kb_id=int(kb_id), worldview=worldview_mod.effective_worldview(atomic_conn, int(kb_id)), document=doc_ref, references=references)
+        if plan.errors:
+            first_error = plan.errors[0]
+            raise ClientExtractionError(first_error.status_code, first_error.code, first_error.message, errors=[{"field": e.field or "entities", "code": e.code, "message": e.message} for e in plan.errors])
 
-        for idx, ee in enumerate(validated.entities):
-            eff_type, _ = classify_entity_type(ee.type)
-            clean_name = ee.name.strip()
-            clean_aliases = [a.strip() for a in ee.aliases if a.strip()]
-            clean_obs = list(dict.fromkeys(o.strip() for o in ee.observations if o.strip()))
-            provisional = bool(ee.proposed_type and ee.proposed_type.strip())
+        # The envelope keys of the agent payload (`envelope.payload_format` in `ALLOWED_PATH_DIFFERENCES`).
+        envelope_meta: dict[str, Any] = {}
+        if rendition_bodies:
+            # The requests are done; a later re-extraction does not ask for them again.
+            envelope_meta[RENDITION_REQUESTS_META_KEY] = []
+        if renditions_stale:
+            envelope_meta["renditions_stale"] = False
+        if validated.focus and validated.focus.strip():
+            envelope_meta["focus"] = validated.focus.strip()
+        if validated.lang and validated.lang.strip():
+            envelope_meta["lang"] = validated.lang.strip()
+        if envelope_meta:
+            dbm.update_document_meta(atomic_conn, doc_id, envelope_meta, kb_id=int(kb_id))
+        inbox_row = atomic_conn.execute("SELECT id FROM raw_inbox WHERE document_id=? AND kb_id=? AND status='staged' ORDER BY id DESC LIMIT 1", (doc_id, int(kb_id))).fetchone()
+        atomic_conn.execute("UPDATE raw_inbox SET status='done' WHERE document_id=? AND kb_id=? AND status='staged'", (doc_id, int(kb_id)))
 
-            pre_primary, pre_target = precomputed_vectors.get(idx, (None, None))
-            if ee.entity_id and ee.entity_id.strip() in referenced_for_upsert:
-                existing_ent = referenced_for_upsert[ee.entity_id.strip()]
-                updated_ent, refused_aliases = _build_merged_referenced_entity(
-                    atomic_conn,
-                    existing_ent,
-                    kb_id=int(kb_id),
-                    clean_name=clean_name,
-                    clean_aliases=clean_aliases,
-                    clean_obs=clean_obs,
-                    doc_id=doc_id,
-                    provisional=provisional,
-                    worldview=kb_wv,
-                )
-                dbm.upsert_entity(atomic_conn, updated_ent, kb_id=int(kb_id))
-                sync_entity_space_embeddings(
-                    atomic_conn,
-                    vstore,
-                    embed_provider,
-                    updated_ent,
-                    kb_id=int(kb_id),
-                    primary_vec=pre_primary,
-                    primary_pin=EmbedPin(eff_embed_provider, eff_embed_model),
-                    target_vec=pre_target,
-                    write_active=True,
-                    fail_on_target_error=True,
-                )
-                ent = updated_ent
-                referenced_updated_ids.append(ent.id)
-                if refused_aliases:
-                    # Only for Detect after the commit (a case with alias_present=0 for each refused alias); not in the resolution log.
-                    alias_hook_decisions.append(ResolutionDecision(entity=clean_name, stage="referenced_entity", decision="MERGE", target_entity_id=ent.id, reason="The agent named the entity by ID.", rollback_payload={REFUSED_ALIASES_KEY: refused_aliases}))
-                entities_linked += 1
-            else:
-                def _cached_embed(_vec=pre_primary):
-                    return _vec
-
-                res = resolve_or_create(
-                    atomic_conn,
-                    vstore,
-                    name=clean_name,
-                    etype=eff_type,
-                    aliases=clean_aliases,
-                    observations=clean_obs,
-                    document_id=doc_id,
-                    embed_fn=_cached_embed if pre_primary is not None else None,
-                    provisional=provisional,
-                    kb_id=int(kb_id),
-                    embed_model=eff_embed_model,
-                    embed_provider=eff_embed_provider,
-                    provider=embed_provider,
-                    target_vec=pre_target,
-                    fail_on_target_error=True,
-                    worldview=kb_wv,
-                )
-                ent = res.entity
-                if res.created:
-                    entities_created += 1
-                else:
-                    entities_linked += 1
-                if res.decision is not None:
-                    res_decisions.append(res.decision)
-
-            for norm_key_ent in dict.fromkeys([normalize_name(clean_name), normalize_name(ent.name)]):
-                if norm_key_ent:
-                    bucket = resolved_by_norm.setdefault(norm_key_ent, [])
-                    if all(item.id != ent.id for item in bucket):
-                        bucket.append(ent)
-            resolved_by_id[ent.id] = ent
-            resolved_entity_by_idx[idx] = ent
-
-            for obs_text in clean_obs:
-                obs_prop = dbm.upsert_proposition(atomic_conn, kb_id=int(kb_id), subject_entity_id=ent.id, predicate="observation", object_entity_id=None, literal_text=obs_text, origin="asserted", provisional=provisional, confidence=1.0, recorded_at=commit_ts, commit=False)
-                dbm.add_proposition_evidence(atomic_conn, proposition_id=str(obs_prop["id"]), kb_id=int(kb_id), document_id=doc_id, extraction_id=ext_id, recorded_at=commit_ts, commit=False)
-
-            if provisional:
-                dbm.log_proposal(atomic_conn, "entity_type", str(ee.proposed_type).strip(), clean_name, document_id=doc_id, kb_id=int(kb_id))
-                proposals_logged += 1
-
-        for idx, ee in enumerate(validated.entities):
-            if not ee.bridge_targets:
-                continue
-            resolved_ent = resolved_entity_by_idx[idx]
-            for bt in ee.bridge_targets:
-                try:
-                    vbt = layer_lexicon.validate_bridge_target(
-                        atomic_conn,
-                        kb_id=int(kb_id),
-                        source_entity_type=resolved_ent.type,
-                        bridge_kind=bt.bridge_kind,
-                        target_theme_number=bt.target_theme_number,
-                        target_kb_number=bt.target_kb_number,
-                        target_entity_id=bt.target_entity_id,
-                        source_document_id=doc_id,
-                        source_worldview_hint=validated.worldview_hint,
-                    )
-                except layer_lexicon.BridgeTargetValidationError as exc:
-                    raise ClientExtractionError(exc.status_code, exc.code, exc.message) from exc
-                layer_bridges.upsert_bridge(
-                    atomic_conn,
-                    source_kb_id=int(kb_id),
-                    source_entity_id=resolved_ent.id,
-                    source_document_id=doc_id,
-                    target_theme_id=vbt.target_theme_id,
-                    target_kb_id=vbt.target_kb_id,
-                    resolved_target_kb_id=vbt.resolved_target_kb_id,
-                    resolved_target_entity_id=vbt.resolved_target_entity_id,
-                    target_norm_name=vbt.target_norm_name,
-                    target_entity_type=vbt.target_entity_type,
-                    bridge_kind=vbt.bridge_kind,
-                    origin="ingest_grounded",
-                    status="active",
-                    confidence=1.0,
-                    now=commit_ts,
-                )
-
-        def _pick_commit_endpoint(name_val: str, id_val: str | None, allowed_types: frozenset[str] | None) -> Entity | None:
-            if id_val:
-                rid = id_val.strip()
-                return resolved_by_id.get(rid) or dbm.get_entity(atomic_conn, rid, kb_id=int(kb_id))
-            nkey = normalize_name(name_val)
-            cands: list[Entity] = list(resolved_by_norm.get(nkey, []))
-            for kb_cand in dbm.find_entities_by_name_or_alias(atomic_conn, nkey, kb_id=int(kb_id)):
-                if all(existing.id != kb_cand.id for existing in cands):
-                    cands.append(kb_cand)
-            if not cands:
-                return None
-            if len(cands) > 1 and allowed_types is not None:
-                typed = [c for c in cands if (c_canon := tbox.canonical_class_name(c.type)) is not None and any(tbox.is_subclass_of(c_canon, allowed) for allowed in allowed_types)]
-                if typed:
-                    return typed[0]
-            return cands[0]
-
-        relations_added = 0
-        for rel in validated.relations:
-            norm_rtype, _ = classify_relation_type(rel.type)
-            rdef = tbox.get_relation(norm_rtype)
-            src_ent = _pick_commit_endpoint(rel.source, rel.source_id, rdef.domain_types if rdef is not None else None)
-            tgt_ent = _pick_commit_endpoint(rel.target, rel.target_id, rdef.range_types if rdef is not None else None)
-            if src_ent is None or tgt_ent is None:
-                raise ClientExtractionError(422, "dangling_relation_endpoint", f"Unable to resolve relation endpoints for {rel.source!r} -> {rel.target!r}.")
-
-            rel_prov = bool(rel.proposed_type and rel.proposed_type.strip())
-            try:
-                ev = tbox_inference.validate_edge_for_commit(
-                    atomic_conn,
-                    kb_id=int(kb_id),
-                    source_id=src_ent.id,
-                    target_id=tgt_ent.id,
-                    rel_type=norm_rtype,
-                    source_type=src_ent.type,
-                    target_type=tgt_ent.type,
-                    provisional=rel_prov,
-                    check_cycle=True,
-                )
-            except tbox_inference.TBoxValidationError as exc:
-                raise ClientExtractionError(exc.status_code, exc.code, str(exc)) from exc
-
-            props: dict[str, Any] = {}
-            if rel.proposed_type and rel.proposed_type.strip():
-                props["proposed_type"] = rel.proposed_type.strip()
-                dbm.log_proposal(atomic_conn, "relation_type", rel.proposed_type.strip(), f"{src_ent.name} -> {tgt_ent.name}", document_id=doc_id, kb_id=int(kb_id))
-                proposals_logged += 1
-
-            # The confidence of an asserted relation is the server value (the `Relation` default), as on the API path. The payload has no confidence field.
-            rel_obj = Relation(
-                id=new_id("r"),
-                type=ev.canonical_type,
-                source_id=src_ent.id,
-                target_id=tgt_ent.id,
-                props=props,
-                sources=[doc_id],
-                provisional=ev.provisional,
-                created_at=commit_ts,
-            )
-            if dbm.upsert_relation(atomic_conn, rel_obj, kb_id=int(kb_id), origin="asserted", extraction_id=ext_id, commit=False):
-                relations_added += 1
-
-            tbox_inference.materialize_symmetry_for_edge(
-                atomic_conn,
-                kb_id=int(kb_id),
-                source_id=src_ent.id,
-                target_id=tgt_ent.id,
-                rel_type=ev.canonical_type,
-                confidence=rel_obj.confidence,
-                provisional=ev.provisional,
-                sources=[doc_id],
-                commit=False,
-            )
-
-        if validated.relations or validated.entities:
-            tbox_inference.detect_and_tag_contradictions(atomic_conn, kb_id=int(kb_id), dry_run=False, commit=False)
-
-        provenance = {
+        client_provenance = {
             "extraction_origin": "agent_client",
             "client_id": claimed_by,
             "oauth_client_id": resolved_oauth_client,
@@ -2183,28 +2052,18 @@ def submit_client_extraction(
             "committed_at": commit_ts,
         }
 
-        meta_patch: dict[str, Any] = {"extraction_origin": "agent_client", "client_extraction": provenance}
-        if rendition_bodies:
-            # The requests are done; a later re-extraction does not ask for them again.
-            meta_patch[RENDITION_REQUESTS_META_KEY] = []
-        if renditions_stale:
-            meta_patch["renditions_stale"] = False
-        if validated.focus and validated.focus.strip():
-            meta_patch["focus"] = validated.focus.strip()
-        if validated.lang and validated.lang.strip():
-            meta_patch["lang"] = validated.lang.strip()
-        if res_decisions:
-            from types import SimpleNamespace
+        def _finalize_provenance(_store: es.StoreReport) -> tuple[dict[str, Any], tuple[str, ...]]:
+            """The provenance keys of the agent path; the keys of the API path go (`D9`, `D18`)."""
+            return {"extraction_origin": "agent_client", "client_extraction": client_provenance}, es.API_PROVENANCE_META_KEYS
 
-            meta_holder = SimpleNamespace(meta={})
-            attach_resolution_meta(meta_holder, res_decisions)
-            meta_patch.update(meta_holder.meta)
-        else:
-            meta_patch["resolution_log"] = []
-        dbm.update_document_meta(atomic_conn, doc_id, meta_patch, kb_id=int(kb_id))
-        atomic_conn.execute("UPDATE raw_inbox SET status='done' WHERE document_id=? AND kb_id=? AND status='staged'", (doc_id, int(kb_id)))
-
-        atomic_conn.commit_atomic()
+        # `is_revision`: the document row exists before the commit (the stage made it), as in the dedup rule of the API path (`D8`).
+        provenance = es.ExtractionProvenance(path="agent", extraction_id=ext_id, inbox_id=int(inbox_row[0]) if inbox_row is not None else None, is_revision=True, graph_only=False, settings=kb_settings or root_settings, recorded_at=commit_ts, meta_finalizer=_finalize_provenance, cancel_check=None, on_progress=None, hook_db_path=Path(db_path))
+        embedder = PrecomputedEmbedder(precomputed_vectors, provider=embed_provider, pin=EmbedPin(eff_embed_provider, eff_embed_model))
+        # `apply_extraction` writes the graph and `meta` in this transaction, calls `commit_atomic`, and then runs the hooks and the document merge candidate check on a new connection.
+        store = es.apply_extraction(atomic_conn, plan, es.NO_JUDGEMENTS, provenance=provenance, commit_mode="atomic", vstore=vstore, embedder=embedder)
+    except es.ExtractionStoreError as exc:
+        atomic_conn.rollback_atomic()
+        raise ClientExtractionError(exc.status_code, exc.code, exc.message, errors=[{"field": exc.field or "payload", "code": exc.code, "message": exc.message}]) from exc
     except ClientExtractionError:
         atomic_conn.rollback_atomic()
         raise
@@ -2216,41 +2075,6 @@ def submit_client_extraction(
         raise ClientExtractionError(500, "commit_failed", f"Client extraction commit failed and rolled back cleanly: {exc}") from exc
     finally:
         atomic_conn.close()
-
-    # Non-fatal contribution and theme hooks run on an independent connection after atomic commit so they can never roll back or abort committed extraction writes.
-    settings_for_hooks = kb_settings or root_settings
-    hook_conn = dbm.connect_existing(db_path)
-    try:
-        if settings_for_hooks is not None:
-            _start_contribution_revisions(hook_conn, settings_for_hooks, kb_id=int(kb_id), document_id=doc_id)
-            _match_document_theme(hook_conn, kb_id=int(kb_id), document_id=doc_id)
-            _auto_contribute_document(hook_conn, settings_for_hooks, kb_id=int(kb_id), document_id=doc_id)
-        else:
-            row_kb = hook_conn.execute("SELECT is_personal FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
-            if row_kb is not None and int(row_kb[0] or 0) == 1:
-                worldview_mod.recompute_personal_worldview(hook_conn, int(kb_id))
-                hook_conn.commit()
-        try:
-            layer_lexicon.detect_bridge_suggestions(hook_conn, kb_id=int(kb_id), document_id=doc_id)
-            hook_conn.commit()
-        except Exception as exc:  # noqa: BLE001
-            hook_conn.rollback()
-            logger.warning("post-commit bridge suggestion scan warning for %s: %s", doc_id, exc)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("post-commit contribution/theme hook warning for %s: %s", doc_id, exc)
-    finally:
-        hook_conn.close()
-
-    # Detect of the alias correction (ALIAS_CORRECTION_DESIGN.md Section 7): after the commit, on its own connection; a failure only writes a warning.
-    try:
-        detect_conn = dbm.connect_existing(db_path)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("alias correction Detect after the commit of %s did not start: %s", doc_id, exc)
-    else:
-        try:
-            detect_alias_corrections_after_ingest(detect_conn, kb_id=int(kb_id), document_id=doc_id, decisions=[*res_decisions, *alias_hook_decisions], extra_entity_ids=referenced_updated_ids)
-        finally:
-            detect_conn.close()
 
     from ..notifications import events as notification_events
 
@@ -2272,9 +2096,39 @@ def submit_client_extraction(
         "schema_version": validated.schema_version,
         "expected_content_hash": expected_content_hash,
         "summary": cleaned_summary,
-        "entities_created": entities_created,
-        "entities_linked": entities_linked,
-        "relations_added": relations_added,
-        "proposals_logged": proposals_logged,
+        "entities_created": store.entities_created,
+        "entities_linked": store.entities_linked,
+        "relations_added": store.relations_added,
+        "proposals_logged": store.proposals,
+        # The relations that the store did not write after the entity resolution of the commit (`D17`): a merge can change an endpoint after a clean dry run.
+        "relations_dropped": [{"field": f"relations[{index}]", "code": code, "message": f"The relation was not stored: {code} after the entity resolution of the commit."} for index, code in store.relations_dropped],
+        # The campaign notices of the new document, with the shape of `IngestReport.notices` of the API path (`D19`). The notice of the day is given one time for each account and day; the user gets it from this result. None when the post-commit hooks did not start.
+        "notices": None if store.notices is None else [dict(notice) for notice in store.notices],
         "errors": [],
     }
+
+
+def _plan_references(plan: es.StorePlan) -> es.EnvelopeReferences:
+    """The envelope references of a store plan, for a new plan of the same payload."""
+    return es.EnvelopeReferences(entity_ids={entity.index: entity.referenced_entity_id for entity in plan.entities if entity.referenced_entity_id is not None}, relation_ids={rel.index: (rel.source_ref_id, rel.target_ref_id) for rel in plan.relations if rel.source_ref_id is not None or rel.target_ref_id is not None})
+
+
+class PrecomputedEmbedder:
+    """The embedding port of the agent path (`D21`): the vectors are computed before the transaction (`_precompute_entity_embeddings`), and the store gets them by the entity index of the plan. The resolver can still call ``provider`` for a merge into the target space; an error there fails the commit (``fail_on_target_error``)."""
+
+    fail_on_target_error: bool = True
+
+    def __init__(self, vectors: dict[int, tuple[list[float] | None, list[float] | None]], *, provider: Any, pin: EmbedPin) -> None:
+        self._vectors = vectors
+        self.provider = provider
+        self.pin = pin
+
+    def embed_fn(self, entity: es.PlannedEntity) -> Callable[[], list[float] | None] | None:
+        primary, _target = self._vectors.get(entity.index, (None, None))
+        if primary is None:
+            return None
+        vector = list(primary)
+        return lambda: vector
+
+    def target_vec(self, entity: es.PlannedEntity) -> Sequence[float] | None:
+        return self._vectors.get(entity.index, (None, None))[1]

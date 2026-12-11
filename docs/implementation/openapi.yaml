@@ -2641,7 +2641,7 @@ paths:
       tags:
         - "Client Extraction"
       summary: "Submit client-extracted ontology payload for a staged document"
-      description: "Validate extraction payload, compute Option B server embeddings, and commit atomically."
+      description: "Validate extraction payload, compute Option B server embeddings, and commit atomically. A relation endpoint is the exact name of a payload entity or `source_id`/`target_id`; another name gives `dangling_relation_endpoint`. A relation that becomes a self-loop, a domain or range violation, or a cycle after the entity resolution of the commit is not stored and is in `relations_dropped`. After the commit, the document merge candidate check runs as a revision check. The commit result has the campaign notices of the new document in `notices`, as the ingest response."
       operationId: v1SubmitExtraction
       x-claire-access: write
       x-claire-surface: system
@@ -8278,6 +8278,26 @@ components:
             - type: "null"
           default: null
           title: "Permalink Url"
+        relations_dropped:
+          anyOf:
+            - items:
+                additionalProperties: true
+                type: object
+              type: array
+            - type: "null"
+          default: null
+          description: "Commit only: the relations that the commit did not store because they became a self-loop, a domain or range violation, or a cycle after the entity resolution of the commit (`field`, `code`, `message`)."
+          title: "Relations Dropped"
+        notices:
+          anyOf:
+            - items:
+                additionalProperties: true
+                type: object
+              type: array
+            - type: "null"
+          default: null
+          description: "Commit only: the campaign notices of the new document, with the shape of `notices` of the ingest response (`code`, `message`; a fiction-like theme match also has `document`, `theme`, `theme_label`). Absent when the post-commit hooks did not start."
+          title: Notices
         lease_expires_at:
           anyOf:
             - type: number

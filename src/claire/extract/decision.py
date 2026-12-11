@@ -12,7 +12,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from ..ontology.base import Document, Entity
+from ..ontology.base import Document, Entity, Relation
 
 
 @dataclass
@@ -337,7 +337,8 @@ class Provenance:
                 "origin": "asserted",
                 "rule_id": None,
                 "provisional": bool(rel.get("proposed_type")),
-                "confidence": float(rel.get("confidence", 0.9)) if rel.get("confidence") is not None else 0.9,
+                # The server sets the confidence of an asserted relation (the `Relation` default); a stored `confidence` is not used (EXTRACTION_PATH_PARITY_DESIGN.md interpretation 10).
+                "confidence": Relation.model_fields["confidence"].default,
                 "valid_from": vf,
                 "valid_to": vt,
                 "contradiction_group_id": None,

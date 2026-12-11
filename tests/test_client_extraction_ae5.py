@@ -20,6 +20,7 @@ from claire.extract.rendition_templates import rendition_template
 from claire.store import document_renditions as renditions_store
 from claire.extract.provider import UnavailableProvider
 from claire.ingest import client_extraction as ce
+from claire.ingest import extraction_store
 from claire.ingest.pipeline import stage_raw
 from claire.federation.knowledge import actors
 from claire.ontology.base import Document, Entity
@@ -546,7 +547,8 @@ def test_post_commit_hook_failure_and_atomic_rollback_guard(tmp_path: Path, monk
         hook_conn.rollback()
         raise RuntimeError("simulated contribution hook failure")
 
-    monkeypatch.setattr(ce, "_start_contribution_revisions", _failing_hook)
+    # The post-commit hooks of both paths are in `extraction_store` (EXTRACTION_PATH_PARITY_DESIGN.md `D20`).
+    monkeypatch.setattr(extraction_store, "start_contribution_revisions", _failing_hook)
 
     res = ce.submit_client_extraction(
         world.settings.db_file,
@@ -1267,6 +1269,55 @@ def test_an_agent_commit_by_entity_id_keeps_the_alias_rules_of_the_resolver(tmp_
         check.close()
 
 
+def test_unknown_types_and_a_raw_slice_summary_are_warnings_and_store_as_on_the_api_path(tmp_path: Path) -> None:
+    """EXTRACTION_PATH_PARITY_DESIGN.md `PO7` (a), `D11`, and `PO4` (b): an entity type or a relation type that is not a seed type is a dry-run warning, and the commit stores the row as provisional with the stripped type. The summary has no quality verdict gate: a summary that repeats the start of the source is accepted, and the stored summary is `clean_plain_summary` of it. An abstract TBox class stays an error."""
+    world = _setup_world(tmp_path)
+    raw = "OpenAI forks Gadget into a new reasoning engine for structured outputs and long tool calls."
+    conn = dbm.connect_existing(world.settings.db_file)
+    try:
+        staged = ce.stage_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, url_or_text=raw, title="Unknown types", settings=world.settings)
+        doc_id = staged["document_id"]
+        claim = ce.claim_staged_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, client_id="antigravity")
+    finally:
+        conn.close()
+
+    def _submit(payload: dict, *, dry_run: bool) -> dict:
+        return ce.submit_client_extraction(world.settings.db_file, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, claim_token=claim["claim_token"], expected_content_hash=claim["content_hash"], payload=payload, dry_run=dry_run, kb_settings=world.settings, root_settings=world.settings)
+
+    # The verdict gate gave `summary_raw_slice_200` for this summary before PO4 (b). The metadata line goes away in the clean-up.
+    raw_slice = raw[:79]
+    summary = "Source: example\n" + raw_slice
+    entities = [{"name": "OpenAI", "type": "Org", "aliases": [], "observations": ["Forks Gadget"]}, {"name": "Gadget", "type": " Gizmo ", "aliases": [], "observations": ["A gizmo of OpenAI"]}]
+    relations = [{"source": "OpenAI", "target": "Gadget", "type": "forks_into"}]
+    payload = _valid_payload(entities=entities, relations=relations, summary=summary, model="gemini-3.8-flash")
+
+    # An abstract TBox class is still an error.
+    abstract = _submit(_valid_payload(entities=[*entities[:1], {"name": "Gadget", "type": "Work", "aliases": [], "observations": ["Abstract"]}], relations=relations, summary=summary, model="gemini-3.8-flash"), dry_run=True)
+    assert abstract["ok"] is False and [e["code"] for e in abstract["errors"]] == ["tbox_abstract_class", "dangling_relation_endpoint"]
+
+    dry = _submit(payload, dry_run=True)
+    assert dry["ok"] is True and dry["errors"] == []
+    assert [(w["code"], w["field"]) for w in dry["warnings"]] == [("unknown_entity_type", "entities[1].type"), ("unknown_relation_type", "relations[0].type")]
+    assert dry["summary"] == raw_slice
+
+    done = _submit(payload, dry_run=False)
+    assert done["ok"] is True and done["committed"] is True and done["summary"] == raw_slice
+    assert (done["entities_created"], done["relations_added"], done["proposals_logged"]) == (2, 1, 0)
+    check = dbm.connect_existing(world.settings.db_file, readonly=True)
+    try:
+        gadget = check.execute("SELECT type, provisional FROM entities WHERE kb_id=? AND name='Gadget'", (world.alice_kb.id,)).fetchone()
+        assert (gadget["type"], gadget["provisional"]) == ("Gizmo", 1)
+        obs = check.execute("SELECT provisional FROM propositions WHERE kb_id=? AND predicate='observation' AND literal_text='A gizmo of OpenAI'", (world.alice_kb.id,)).fetchone()
+        assert obs["provisional"] == 1
+        rel = check.execute("SELECT type, origin, provisional, confidence, props FROM relations WHERE kb_id=?", (world.alice_kb.id,)).fetchall()
+        assert [(r["type"], r["origin"], r["provisional"], r["confidence"], json.loads(r["props"])) for r in rel] == [("forks_into", "asserted", 1, 1.0, {})]
+        assert check.execute("SELECT COUNT(*) FROM proposals WHERE kb_id=?", (world.alice_kb.id,)).fetchone()[0] == 0
+        stored = json.loads(check.execute("SELECT raw_response FROM extractions WHERE document_id=?", (doc_id,)).fetchone()[0])
+        assert stored["summary"] == raw_slice
+    finally:
+        check.close()
+
+
 def test_a_commit_gives_the_silvercord_address(tmp_path: Path) -> None:
     from claire.store import permalinks
 
@@ -1293,3 +1344,104 @@ def test_a_commit_gives_the_silvercord_address(tmp_path: Path) -> None:
     assert done["permalink_url"] == f"{ORIGIN}/silvercord/{token}"
     # Without the settings of the server, there is no public address: the result gives no guessed address.
     assert commit("no_address", None)["permalink_url"] is None
+
+
+def test_an_agent_commit_returns_the_campaign_notices_of_the_api_path(tmp_path: Path) -> None:
+    """`D19`: the agent commit runs `notices_for_ingest`, which gives the standing notice one time for each account and day. The commit result returns the notices with the shape of `IngestReport.notices` of the API path, thus the user gets the notice of the day (`PP2` audit 1, S1)."""
+    from claire.collaboration import campaign
+
+    world = _setup_world(tmp_path)
+    kb_id = world.alice_kb.id
+    results: list[dict[str, Any]] = []
+    for text in ("OpenAI builds ReasoningEngine.", "OpenAI sells ReasoningEngine."):
+        conn = dbm.connect_existing(world.settings.db_file)
+        try:
+            staged = ce.stage_source(conn, kb_id=kb_id, account_id=world.alice.id, url_or_text=text, title=text, settings=world.settings)
+            claim = ce.claim_staged_source(conn, kb_id=kb_id, account_id=world.alice.id, document_id=staged["document_id"], client_id="antigravity")
+        finally:
+            conn.close()
+        dry = ce.submit_client_extraction(world.settings.db_file, kb_id=kb_id, account_id=world.alice.id, document_id=staged["document_id"], claim_token=claim["claim_token"], expected_content_hash=claim["content_hash"], payload=_valid_payload(), dry_run=True, kb_settings=world.settings, root_settings=world.settings)
+        assert dry["ok"] is True and "notices" not in dry
+        results.append(ce.submit_client_extraction(world.settings.db_file, kb_id=kb_id, account_id=world.alice.id, document_id=staged["document_id"], claim_token=claim["claim_token"], expected_content_hash=claim["content_hash"], payload=_valid_payload(), kb_settings=world.settings, root_settings=world.settings))
+    first, second = results
+    assert first["notices"] == [{"code": campaign.STANDING, "message": campaign.notice_text({"code": campaign.STANDING})}]
+    # The notice of the day is used up by the first commit of the day.
+    assert second["notices"] == []
+
+
+def _reextract_world(tmp_path: Path) -> tuple[SimpleNamespace, str, str]:
+    """A document that an agent commit extracted (entities GraphRAG and VectorSearch, only from this document), opened again for a new extraction. Return the world, the document id, and the id of GraphRAG."""
+    world = _setup_world(tmp_path)
+    kb_id = world.alice_kb.id
+    conn = dbm.connect_existing(world.settings.db_file)
+    try:
+        staged = ce.stage_source(conn, kb_id=kb_id, account_id=world.alice.id, url_or_text="GraphRAG uses VectorSearch for multi-hop reasoning.", title="GraphRAG", settings=world.settings)
+        doc_id = staged["document_id"]
+        claim = ce.claim_staged_source(conn, kb_id=kb_id, account_id=world.alice.id, document_id=doc_id, client_id="antigravity")
+    finally:
+        conn.close()
+    first = _valid_payload(entities=[{"name": "GraphRAG", "type": "Framework", "aliases": [], "observations": ["First pass"]}, {"name": "VectorSearch", "type": "Concept", "aliases": [], "observations": ["A retrieval method"]}], relations=[{"source": "GraphRAG", "target": "VectorSearch", "type": "uses"}])
+    res = ce.submit_client_extraction(world.settings.db_file, kb_id=kb_id, account_id=world.alice.id, document_id=doc_id, claim_token=claim["claim_token"], expected_content_hash=claim["content_hash"], payload=first, kb_settings=world.settings, root_settings=world.settings)
+    assert res["ok"] is True and res["committed"] is True
+    conn = dbm.connect_existing(world.settings.db_file)
+    try:
+        graphrag_id = str(conn.execute("SELECT id FROM entities WHERE kb_id=? AND name='GraphRAG'", (kb_id,)).fetchone()[0])
+        ce.restage_existing_source(conn, kb_id=kb_id, account_id=world.alice.id, document_id=doc_id, refetch=False)
+        claim2 = ce.claim_staged_source(conn, kb_id=kb_id, account_id=world.alice.id, document_id=doc_id, client_id="antigravity")
+    finally:
+        conn.close()
+    world.claim = claim2
+    return world, doc_id, graphrag_id
+
+
+def test_a_reextraction_that_names_an_entity_of_the_earlier_run_by_entity_id_commits(tmp_path: Path) -> None:
+    """The clean-up of the earlier run (`D22`) must not prune an entity that the payload names by `entity_id`: the dry run and the commit agree, and the commit merges into the entity (EXTRACTION_PATH_PARITY_DESIGN.md Section 14, `PP2` audit 1, B1)."""
+    world, doc_id, graphrag_id = _reextract_world(tmp_path)
+    kb_id = world.alice_kb.id
+    payload = _valid_payload(entities=[{"name": "GraphRAG", "type": "Framework", "entity_id": graphrag_id, "aliases": ["Graph RAG"], "observations": ["Second pass"]}, {"name": "KnowledgeGraph", "type": "Concept", "aliases": [], "observations": ["A typed graph"]}], relations=[{"source": "GraphRAG", "target": "KnowledgeGraph", "type": "uses"}])
+
+    def _submit(dry_run: bool) -> dict:
+        return ce.submit_client_extraction(world.settings.db_file, kb_id=kb_id, account_id=world.alice.id, document_id=doc_id, claim_token=world.claim["claim_token"], expected_content_hash=world.claim["content_hash"], payload=payload, dry_run=dry_run, kb_settings=world.settings, root_settings=world.settings)
+
+    dry = _submit(True)
+    assert dry["ok"] is True and dry["errors"] == []
+    done = _submit(False)
+    assert done["ok"] is True and done["committed"] is True
+    assert (done["entities_created"], done["entities_linked"], done["relations_added"], done["relations_dropped"]) == (1, 1, 1, [])
+    check = dbm.connect_existing(world.settings.db_file, readonly=True)
+    try:
+        graphrag = need(dbm.get_entity(check, graphrag_id, kb_id=kb_id))
+        assert graphrag.aliases == ["Graph RAG"] and "Second pass" in graphrag.observations and graphrag.sources == [doc_id]
+        assert check.execute("SELECT COUNT(*) FROM embeddings WHERE owner_id=? AND kb_id=?", (graphrag_id, kb_id)).fetchone()[0] >= 1
+        names = {r[0] for r in check.execute("SELECT name FROM entities WHERE kb_id=?", (kb_id,)).fetchall()}
+        assert names == {"GraphRAG", "KnowledgeGraph"}
+        rels = [(r[0], r[1]) for r in check.execute("SELECT s.name, t.name FROM relations r JOIN entities s ON s.id=r.source_id JOIN entities t ON t.id=r.target_id WHERE r.kb_id=?", (kb_id,)).fetchall()]
+        assert rels == [("GraphRAG", "KnowledgeGraph")]
+    finally:
+        check.close()
+
+
+def test_a_reextraction_with_a_relation_reference_to_an_entity_of_the_earlier_run_commits(tmp_path: Path) -> None:
+    """A relation `source_id` / `target_id` to an entity that only the earlier run gave: the clean-up of the earlier run keeps the entity, thus the relation is stored and is not dropped as `dangling_relation_endpoint` (`PP2` audit 1, B1)."""
+    world, doc_id, graphrag_id = _reextract_world(tmp_path)
+    kb_id = world.alice_kb.id
+    payload = _valid_payload(entities=[{"name": "KnowledgeGraph", "type": "Concept", "aliases": [], "observations": ["A typed graph"]}], relations=[{"source": "GraphRAG", "source_id": graphrag_id, "target": "KnowledgeGraph", "type": "uses"}, {"source": "KnowledgeGraph", "target": "GraphRAG", "target_id": graphrag_id, "type": "related_to"}])
+
+    def _submit(dry_run: bool) -> dict:
+        return ce.submit_client_extraction(world.settings.db_file, kb_id=kb_id, account_id=world.alice.id, document_id=doc_id, claim_token=world.claim["claim_token"], expected_content_hash=world.claim["content_hash"], payload=payload, dry_run=dry_run, kb_settings=world.settings, root_settings=world.settings)
+
+    dry = _submit(True)
+    assert dry["ok"] is True and dry["errors"] == []
+    done = _submit(False)
+    assert done["ok"] is True and done["committed"] is True
+    assert (done["relations_added"], done["relations_dropped"]) == (2, [])
+    check = dbm.connect_existing(world.settings.db_file, readonly=True)
+    try:
+        assert dbm.get_entity(check, graphrag_id, kb_id=kb_id) is not None
+        names = {r[0] for r in check.execute("SELECT name FROM entities WHERE kb_id=?", (kb_id,)).fetchall()}
+        # VectorSearch came only from the earlier run and has no reference: the clean-up prunes it.
+        assert names == {"GraphRAG", "KnowledgeGraph"}
+        rels = sorted((r[0], r[1], r[2]) for r in check.execute("SELECT s.name, r.type, t.name FROM relations r JOIN entities s ON s.id=r.source_id JOIN entities t ON t.id=r.target_id WHERE r.kb_id=? AND r.origin='asserted'", (kb_id,)).fetchall())
+        assert rels == [("GraphRAG", "uses", "KnowledgeGraph"), ("KnowledgeGraph", "related_to", "GraphRAG")]
+    finally:
+        check.close()

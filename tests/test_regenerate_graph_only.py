@@ -14,7 +14,7 @@ from claire import cli
 from claire.core import ids
 from claire.core.config import Settings
 from claire.extract.provider import ExtractedEntity, ExtractedRelation, ExtractionResult, LineageCollector, MockProvider
-from claire.ingest import pipeline as pipemod
+from claire.ingest import extraction_store
 from claire.ingest.pipeline import IngestReport, extract_resolve_store
 from claire.ingest.service import IngestService
 from claire.ontology import bridges
@@ -400,14 +400,14 @@ def test_extract_resolve_store_graph_only_preserves_summary_detail_lineage_and_s
 
         contrib_rev_mock = MagicMock()
         auto_contrib_mock = MagicMock()
-        monkeypatch.setattr(pipemod, "_start_contribution_revisions", contrib_rev_mock)
-        monkeypatch.setattr(pipemod, "_auto_contribute_document", auto_contrib_mock)
+        monkeypatch.setattr(extraction_store, "start_contribution_revisions", contrib_rev_mock)
+        monkeypatch.setattr(extraction_store, "auto_contribute_document", auto_contrib_mock)
 
         prov = _TrackingProvider()
         vstore = make_vector_store(conn, "brute", kb_id=0)
         report = IngestReport(document_id=doc.id)
 
-        ok, err = extract_resolve_store(conn, prov, vstore, doc, report, kb_id=0, settings=settings, graph_only=True)
+        ok, err = extract_resolve_store(conn, prov, vstore, doc, report, kb_id=0, settings=settings, graph_only=True, is_revision=True)
         assert ok is True
         assert err is None
         assert prov.extract_calls == 1

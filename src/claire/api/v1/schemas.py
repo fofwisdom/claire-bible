@@ -1112,6 +1112,8 @@ class ExtractionSubmitResponse(SealedModel):
     relations_added: int | None = None
     proposals_logged: int | None = None
     permalink_url: str | None = None
+    relations_dropped: list[dict[str, Any]] | None = Field(default=None, description="Commit only: the relations that the commit did not store because they became a self-loop, a domain or range violation, or a cycle after the entity resolution of the commit (`field`, `code`, `message`).")
+    notices: list[dict[str, Any]] | None = Field(default=None, description="Commit only: the campaign notices of the new document, with the shape of `notices` of the ingest response (`code`, `message`; a fiction-like theme match also has `document`, `theme`, `theme_label`). Absent when the post-commit hooks did not start.")
     lease_expires_at: float | None = None
     warnings: list[str] = Field(default_factory=list)
     errors: list[dict[str, Any]] = Field(default_factory=list)

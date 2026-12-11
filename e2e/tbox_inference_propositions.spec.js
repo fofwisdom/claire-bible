@@ -184,7 +184,7 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
     expect(matchDec.rollback_payload.prev_type).toBe('Concept');
   });
 
-  test('T1-F6-04: valid provisional proposed_type on entity and relation commits with provisional=1 bypassing domain/range rejection', async ({ request }) => {
+  test('T1-F6-04: valid proposed_type on a seed-typed entity and on a relation commits: entity provisional=0 (D14), relation and observation provisional=1, both type proposals logged', async ({ request }) => {
     const token = srv.manifest.accounts.admin.oauth_write;
     const text = 'RuneBlade is enchanted_by Archmage.';
     const res = await srv.stageAndSubmit(request, token, {
@@ -205,7 +205,18 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
     const audit = srv.runSeeder(['inspect-audit', 'personal']);
     const ent = audit.entities.find((e) => e.name === 'RuneBlade');
     expect(ent).toBeTruthy();
-    expect(ent.provisional).toBe(1);
+    // EXTRACTION_PATH_PARITY_DESIGN.md D14: the entity flag comes from the type only, as on the API path; Concept is a seed type.
+    expect(ent.provisional).toBe(0);
+    const archmage = audit.entities.find((e) => e.name === 'Archmage');
+    expect(archmage).toBeTruthy();
+    const rel = audit.relations.find((r) => r.source_id === ent.id && r.target_id === archmage.id && r.type === 'related_to');
+    expect(rel).toBeTruthy();
+    expect(rel.provisional).toBe(1);
+    const obs = audit.propositions.find((p) => p.subject_entity_id === ent.id && p.predicate === 'observation' && p.literal_text === 'Mystic artifact.');
+    expect(obs).toBeTruthy();
+    expect(obs.provisional).toBe(1);
+    const proposals = audit.proposals.filter((p) => p.document_id === res.documentId).map((p) => [p.kind, p.proposed]);
+    expect(proposals).toEqual(expect.arrayContaining([['entity_type', 'magic_artifact'], ['relation_type', 'enchanted_by']]));
   });
 
   test('T1-F6-05: disjoint_with (Person vs Tool) prevents auto-merge on identical norm_name Mercury', async ({ request }) => {
@@ -559,7 +570,7 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
         expectedContentHash: staged.claimJson.expected_content_hash,
         payload: buildValidPayload('Abstract Class Check', 'Checking abstract class rejection.', [{ name: `Abs_${absType}`, type: absType, aliases: [], observations: ['Abstract node.'] }]),
       });
-      assertExtraction422(res, ['unknown_entity_type', 'abstract_class_not_allowed', 'tbox_abstract_class', 'schema_validation_error', 'validation_error']);
+      assertExtraction422(res, ['abstract_class_not_allowed', 'tbox_abstract_class', 'schema_validation_error', 'validation_error']);
     }
   });
 

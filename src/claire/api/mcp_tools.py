@@ -261,7 +261,7 @@ _MCP_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "name": "extract_submit",
         "domain": "extract",
         "title": "Validate and Commit Extraction",
-        "description": "Validate extraction payload with dry_run=True or atomically commit graph, AsciiDoc detail, and embeddings (scope write). The commit result gives permalink_url (the Silvercord address of the document; null when the server has no public address).",
+        "description": "Validate extraction payload with dry_run=True or atomically commit graph, AsciiDoc detail, and embeddings (scope write). The commit result gives permalink_url (the Silvercord address of the document; null when the server has no public address), relations_dropped, and notices (the campaign notices of the new document; tell them to the user).",
         "read_only": False,
         "scope": "write",
         "annotations": _LOCAL_WRITE_ANNOTATIONS,
@@ -1807,7 +1807,7 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
         dry_run: bool = False,
         kb: str | int | None = None,
     ) -> dict[str, Any]:
-        """Validate extraction payload with dry_run=True or atomically commit graph, AsciiDoc detail, and embeddings (scope write). The commit result gives permalink_url (the Silvercord address of the document; null when the server has no public address)."""
+        """Validate extraction payload with dry_run=True or atomically commit graph, AsciiDoc detail, and embeddings (scope write). The commit result gives permalink_url (the Silvercord address of the document; null when the server has no public address), relations_dropped, and notices (the campaign notices of the new document; tell them to the user)."""
         scope_err = require_mcp_write_scope()
         if scope_err is not None:
             return scope_err

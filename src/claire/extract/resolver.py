@@ -66,7 +66,8 @@ def _is_acronym_token(name: str) -> bool:
     s = name.strip()
     return len(s) >= ACRONYM_MIN and s.isalpha() and s.isupper()
 
-EmbedFn = Callable[[], list[float]]
+# The embedding function of one entity. It can return None (no vector); the resolver then searches by FTS only.
+EmbedFn = Callable[[], list[float] | None]
 
 log = logging.getLogger(__name__)
 

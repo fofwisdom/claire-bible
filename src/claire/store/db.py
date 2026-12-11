@@ -7775,6 +7775,13 @@ def latest_extraction_summary(conn: sqlite3.Connection, document_id: str, kb_id:
     return None
 
 
+def mark_document_detail_changed(conn: sqlite3.Connection, document_id: str, *, kb_id: int) -> None:
+    """The side effects of a new body of a document: its presentations become stale, and a published object compares its content again. The caller commits. The agent path calls it after its guarded UPDATE of the body (EXTRACTION_PATH_PARITY_DESIGN.md `D23`); ``set_document_detail`` calls it after its UPDATE."""
+    conn.execute("UPDATE document_presentations SET status='stale', updated_at=strftime('%s', 'now') WHERE document_id=? AND kb_id=?", (document_id, kb_id))
+    # The title of the body is the first line of a published object (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV5).
+    _sync_published_object(conn, kb_id, document_id)
+
+
 def set_document_detail(
     conn: sqlite3.Connection,
     document_id: str,
@@ -7802,12 +7809,7 @@ def set_document_detail(
             "UPDATE documents SET detail=?, detail_format=?, detail_html=? WHERE id=? AND kb_id=?",
             (detail, fmt, html_content, document_id, kb_id),
         )
-        conn.execute(
-            "UPDATE document_presentations SET status='stale', updated_at=strftime('%s', 'now') WHERE document_id=? AND kb_id=?",
-            (document_id, kb_id),
-        )
-        # The title of the body is the first line of a published object (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV5).
-        _sync_published_object(conn, kb_id, document_id)
+        mark_document_detail_changed(conn, document_id, kb_id=kb_id)
     else:
         conn.execute(
             "UPDATE documents SET detail=?, detail_format=?, detail_html=? WHERE id=?",
@@ -8741,6 +8743,28 @@ def update_document_meta(conn: sqlite3.Connection, doc_id: str, meta: dict, kb_i
         upd_params.append(kb_id)
     conn.execute(upd, tuple(upd_params))
     conn.commit()
+
+
+def replace_document_meta_keys(conn: sqlite3.Connection, doc_id: str, *, set_keys: Mapping[str, Any], remove_keys: Iterable[str], kb_id: int, commit: bool) -> bool:
+    """Set some keys of ``documents.meta`` and remove other keys in one write. The other keys stay. A key cannot be in both groups (``ValueError``). Return False when the document row does not exist.
+
+    ``update_document_meta`` only merges keys, thus it cannot remove a key. The extraction store uses this function for the fixed key set of each run (EXTRACTION_PATH_PARITY_DESIGN.md Section 6.4 `D18`).
+    """
+    removed = set(remove_keys)
+    both = removed & set(set_keys)
+    if both:
+        raise ValueError(f"keys to set and to remove at the same time: {sorted(both)}")
+    row = conn.execute("SELECT meta FROM documents WHERE id=? AND kb_id=?", (doc_id, int(kb_id))).fetchone()
+    if row is None:
+        return False
+    current = json.loads(row["meta"] or "{}")
+    for key in removed:
+        current.pop(key, None)
+    current.update(set_keys)
+    conn.execute("UPDATE documents SET meta=? WHERE id=? AND kb_id=?", (json.dumps(current), doc_id, int(kb_id)))
+    if commit:
+        conn.commit()
+    return True
 
 
 def purge_document_matrix(conn: sqlite3.Connection, doc_id: str, kb_id: int | None = None) -> bool:
@@ -9990,10 +10014,13 @@ def rollback_document_graph_contributions(
     commit: bool = True,
     provenance: dict[int, Any] | None = None,
     precomputed_fts: dict[str, tuple[float | None, str]] | None = None,
+    keep_entity_ids: Iterable[str] = (),
 ) -> dict[str, int]:
     """Undo the entity decisions of the specified documents and optionally prune orphan graph nodes.
 
     A ``MERGE`` decision gives back the state of the entity before the merge; a ``CREATE_NEW`` decision removes from the entity what the document gave, when another document merged into the entity later (``extract.decision.rollback_resolution``). A value that a document that stays also gave stays. ``rolled_back_merges`` counts the ``MERGE`` decisions.
+
+    ``keep_entity_ids``: the prune step does not delete these entities when no source remains; the row, its search row, its embeddings, and its sources stay. The agent path gives the stored entities that its new payload names by reference (``entity_id``, ``source_id``, ``target_id``), because the dry run validated the payload against them (EXTRACTION_PATH_PARITY_DESIGN.md `D22`, `PP2` audit 1, B1).
     """
     if not target_ids:
         return {"rolled_back_merges": 0, "pruned_entities": 0, "pruned_relations": 0, "pruned_proposition_evidence": 0}
@@ -10050,6 +10077,7 @@ def rollback_document_graph_contributions(
 
     if prune_orphans:
         target_set = set(target_ids)
+        keep_set = set(keep_entity_ids)
         ent_conds: list[str] = []
         ent_p: list[Any] = []
         if kb_id is not None:
@@ -10067,6 +10095,8 @@ def rollback_document_graph_contributions(
                 srcs = []
             remaining = [s for s in srcs if s not in target_set]
             if len(remaining) != len(srcs) or (not remaining and r["id"] in rolled_back_entities):
+                if not remaining and r["id"] in keep_set:
+                    continue
                 if not remaining:
                     del_ent = "DELETE FROM entities WHERE id=?"
                     del_ent_p: list[Any] = [r["id"]]

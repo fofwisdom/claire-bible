@@ -284,9 +284,9 @@ def test_pipeline_cancel_mid_resolve_loop_compensates_atomically(tmp_path: Path,
         )
 
         # Trigger cancel right after TempNodeA resolves (2nd entity) and before TempNodeB starts.
-        from claire.ingest import pipeline as pipeline_mod
+        from claire.ingest import extraction_store as store_mod
 
-        orig_resolve = pipeline_mod.resolve_or_create
+        orig_resolve = store_mod.resolve_or_create
         resolve_calls = 0
 
         def _wrapped_resolve(*args, **kwargs):
@@ -299,7 +299,7 @@ def test_pipeline_cancel_mid_resolve_loop_compensates_atomically(tmp_path: Path,
                 request_job_cancel(data_dir, active_jobs[0]["job_id"], tombstone=False, reason="mid_loop_abort")
             return res
 
-        monkeypatch.setattr(pipeline_mod, "resolve_or_create", _wrapped_resolve)
+        monkeypatch.setattr(store_mod, "resolve_or_create", _wrapped_resolve)
         conn.set_trace_callback(lambda sql: vacuums.append(sql) if "VACUUM" in sql.upper() else None)
 
         url = "https://example.com/cancel-mid-resolve"

@@ -416,7 +416,14 @@ def test_client_extraction_tbox_homonyms_observations_temporal_and_atomic_cycle(
         relations=[{"source": "ProtocolSpec", "target": "RefineCore", "type": "implements"}],
     )
     res4 = ce.submit_client_extraction(world.settings.db_file, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc4_id, claim_token=tok4, expected_content_hash=hash4, payload=p4, kb_settings=world.settings, root_settings=world.settings)
+    # EXTRACTION_PATH_PARITY_DESIGN.md Section 14 (`PP2` verification 1): the relation gates predict the endpoint "RefineCore" with the KB-wide name lookup (the stored Concept fits the range of `implements`), thus the validation refuses the cycle as before `PP2`. The commit writes nothing.
     assert res4["ok"] is False and any(e["code"] == "tbox_cycle_detected" for e in res4["errors"])
+    cycle_check = dbm.connect_existing(world.settings.db_file, readonly=True)
+    try:
+        assert cycle_check.execute("SELECT COUNT(*) FROM relations WHERE kb_id=? AND type='implements'", (world.alice_kb.id,)).fetchone()[0] == 0
+        assert cycle_check.execute("SELECT extraction_status FROM documents WHERE id=?", (doc4_id,)).fetchone()[0] == "pending"
+    finally:
+        cycle_check.close()
 
     # 4. Validation error codes: tbox_abstract_class, tbox_domain_violation, relation_self_loop, and tbox_cycle_detected on acyclic self-loop. The agent schema has no time fields (PO1 (a)), thus the time checks of the store layer (test_store_v66_propositions.py, the GraphStore check above) are not reachable from the payload.
     p_bad = _valid_ce_payload(
@@ -526,6 +533,13 @@ def test_pipeline_ingest_mirrors_propositions_symmetry_acyclic_and_provenance() 
         assert leg_given is not None and leg_given[leg_ent.id] == ({"Legacy obs"}, {"LegacyOrg", "LO"})
         leg_rels = prov.relations(legacy_doc.id)
         assert leg_rels is not None and leg_rels[0]["valid_from"] == "2023-05-01T00:00:00Z"
+        # Interpretation 10 of EXTRACTION_PATH_PARITY_DESIGN.md: the confidence of an asserted relation is the server value 1.0; a missing value and a stored 0.9 both give 1.0.
+        assert leg_rels[0]["confidence"] == 1.0
+        legacy_doc_09 = Document(id="doc-legacy-09", title="Legacy 0.9", raw_text="Legacy text 0.9")
+        dbm.insert_document(conn, legacy_doc_09, kb_id=1)
+        dbm.log_extraction(conn, document_id=legacy_doc_09.id, provider="agent_client", model="m", prompt_version="v1", raw_response=json.dumps({"entities": [], "relations": [{"source": "LegacyOrg", "target": "AlphaTool", "type": "uses", "confidence": 0.9}]}), kb_id=1)
+        leg_rels_09 = prov.relations(legacy_doc_09.id)
+        assert leg_rels_09 is not None and [r["confidence"] for r in leg_rels_09] == [1.0]
         assert rollback_resolution(conn, dec, kb_id=1, document_id=legacy_doc.id) is False  # sole source stays
     finally:
         conn.close()
@@ -1121,9 +1135,111 @@ def test_tier5_client_extraction_dry_run_alias_cycle_parity(tmp_path: Path) -> N
     )
     dry_res = ce.submit_client_extraction(world.settings.db_file, kb_id=kb_id, account_id=world.alice.id, document_id=staged["document_id"], claim_token=claim["claim_token"], expected_content_hash=claim["content_hash"], payload=payload, kb_settings=world.settings, root_settings=world.settings, dry_run=True)
     commit_res = ce.submit_client_extraction(world.settings.db_file, kb_id=kb_id, account_id=world.alice.id, document_id=staged["document_id"], claim_token=claim["claim_token"], expected_content_hash=claim["content_hash"], payload=payload, kb_settings=world.settings, root_settings=world.settings, dry_run=False)
+    # EXTRACTION_PATH_PARITY_DESIGN.md Section 14 (`PP2` verification 1): the relation gates predict that "Docker Engine" is the stored "Docker" (an alias, KB-wide name lookup), thus the dry run and the commit validation refuse the cycle as before `PP2`.
     assert dry_res["ok"] is False and commit_res["ok"] is False
     assert any(e["code"] == "tbox_cycle_detected" for e in dry_res["errors"])
     assert any(e["code"] == "tbox_cycle_detected" for e in commit_res["errors"])
+    check = dbm.connect_existing(world.settings.db_file, readonly=True)
+    try:
+        assert [tuple(r) for r in check.execute("SELECT source_id, target_id FROM relations WHERE kb_id=? AND type='part_of' AND origin='asserted'", (kb_id,))] == [("ent-docker", "ent-stack")]
+    finally:
+        check.close()
+
+
+def _seed_and_stage_for_gate_prediction(world: SimpleNamespace, *, entities: list[Entity], relations: list[Relation], text: str, title: str) -> tuple[str, str, str]:
+    """Store a seed document with the given graph rows in the personal knowledge base of Alice, then stage and claim a new source. Return (document id, claim token, content hash)."""
+    kb_id = world.alice_kb.id
+    conn = dbm.connect_existing(world.settings.db_file)
+    try:
+        seed_doc = Document(id=f"doc-gate-seed-{title}", url=f"https://example.com/gate-seed/{title}", title=f"Seed {title}", raw_text="Seed graph.")
+        dbm.insert_document(conn, seed_doc, kb_id=kb_id)
+        for ent in entities:
+            dbm.upsert_entity(conn, ent.model_copy(update={"sources": [seed_doc.id]}), kb_id=kb_id)
+        for rel in relations:
+            dbm.upsert_relation(conn, rel.model_copy(update={"sources": [seed_doc.id]}), kb_id=kb_id)
+        staged = ce.stage_source(conn, kb_id=kb_id, account_id=world.alice.id, url_or_text=text, title=title, settings=world.settings)
+        claim = ce.claim_staged_source(conn, kb_id=kb_id, account_id=world.alice.id, document_id=staged["document_id"], client_id="antigravity")
+        conn.commit()
+    finally:
+        conn.close()
+    return staged["document_id"], claim["claim_token"], claim["content_hash"]
+
+
+def _dry_run_and_commit(world: SimpleNamespace, doc_id: str, token: str, content_hash: str, payload: dict) -> tuple[dict, dict]:
+    results = [ce.submit_client_extraction(world.settings.db_file, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, claim_token=token, expected_content_hash=content_hash, payload=payload, kb_settings=world.settings, root_settings=world.settings, dry_run=dry_run) for dry_run in (True, False)]
+    return results[0], results[1]
+
+
+def _assert_nothing_committed(world: SimpleNamespace, doc_id: str, relation_count: int) -> None:
+    check = dbm.connect_existing(world.settings.db_file, readonly=True)
+    try:
+        assert check.execute("SELECT extraction_status FROM documents WHERE id=?", (doc_id,)).fetchone()[0] == "pending"
+        assert check.execute("SELECT COUNT(*) FROM relations WHERE kb_id=? AND origin='asserted'", (world.alice_kb.id,)).fetchone()[0] == relation_count
+    finally:
+        check.close()
+
+
+def test_gate_prediction_refuses_cross_document_cycle_in_dry_run_and_commit(tmp_path: Path) -> None:
+    """EXTRACTION_PATH_PARITY_DESIGN.md Section 14 (`PP2` verification 1): a payload names entities of an earlier document by name only. The relation gates predict the stored entities with the KB-wide name lookup and refuse the back edge of a stored part_of chain, as before `PP2` (e2e T2-F7-01)."""
+    world = _setup_world(tmp_path)
+    chain = [Entity(id=f"ent-cyc{n}", type="Tool", name=f"Cyc{n}") for n in (1, 2, 3)]
+    edges = [Relation(id="rel-cyc12", type="part_of", source_id="ent-cyc1", target_id="ent-cyc2"), Relation(id="rel-cyc23", type="part_of", source_id="ent-cyc2", target_id="ent-cyc3")]
+    doc_id, token, content_hash = _seed_and_stage_for_gate_prediction(world, entities=chain, relations=edges, text="Cyc3 part_of Cyc1.", title="CycleBackEdge")
+    payload = _valid_ce_payload(entities=[{"name": "Cyc3", "type": "Tool", "aliases": [], "observations": ["Node 3."]}, {"name": "Cyc1", "type": "Tool", "aliases": [], "observations": ["Node 1."]}], relations=[{"source": "Cyc3", "target": "Cyc1", "type": "part_of"}])
+    dry_res, commit_res = _dry_run_and_commit(world, doc_id, token, content_hash, payload)
+    for res in (dry_res, commit_res):
+        assert res["ok"] is False and res["error"] == "validation_failed"
+        assert [(e["field"], e["code"]) for e in res["errors"]] == [("relations[0]", "tbox_cycle_detected")]
+    _assert_nothing_committed(world, doc_id, relation_count=2)
+
+
+def test_gate_prediction_refuses_cross_document_cycle_that_the_commit_drops_as_domain_violation(tmp_path: Path) -> None:
+    """EXTRACTION_PATH_PARITY_DESIGN.md Section 14 (`PP2` verification 1), e2e T2-F7-02: the stored SubA is a Tool; the payload gives SubA the type Concept. After the merge into the stored Tool, the commit store would drop `SubB implements SubA` with `tbox_domain_violation` (`D17`). The relation gates predict the stored SubA with the payload type, as before `PP2`, and refuse the cycle with `uses` in the dry run and in the commit validation."""
+    world = _setup_world(tmp_path)
+    stored = [Entity(id="ent-suba", type="Tool", name="SubA"), Entity(id="ent-subb", type="Framework", name="SubB")]
+    doc_id, token, content_hash = _seed_and_stage_for_gate_prediction(world, entities=stored, relations=[Relation(id="rel-suba-subb", type="uses", source_id="ent-suba", target_id="ent-subb")], text="SubB implements SubA.", title="SubPropertyCycle")
+    payload = _valid_ce_payload(entities=[{"name": "SubB", "type": "Framework", "aliases": [], "observations": ["Framework SubB."]}, {"name": "SubA", "type": "Concept", "aliases": [], "observations": ["Concept SubA."]}], relations=[{"source": "SubB", "target": "SubA", "type": "implements"}])
+    dry_res, commit_res = _dry_run_and_commit(world, doc_id, token, content_hash, payload)
+    for res in (dry_res, commit_res):
+        assert res["ok"] is False and res["error"] == "validation_failed"
+        assert [(e["field"], e["code"]) for e in res["errors"]] == [("relations[0]", "tbox_cycle_detected")]
+    _assert_nothing_committed(world, doc_id, relation_count=1)
+
+
+def test_gate_prediction_keeps_the_domain_violation_of_the_plan(tmp_path: Path) -> None:
+    """EXTRACTION_PATH_PARITY_DESIGN.md Section 14 (`PP2` fix audit, B1): the prediction only adds errors. The typed lookup predicts the source as the stored Tool "Orion", which fits the domain of `implements`, but the payload entity "Orion" is a Person and the store plan drops the relation (`D3`). The dry run and the commit validation keep `tbox_domain_violation` (`PO7` (a)), thus the dry run does not accept a relation that the commit would drop."""
+    world = _setup_world(tmp_path)
+    doc_id, token, content_hash = _seed_and_stage_for_gate_prediction(world, entities=[Entity(id="ent-orion", type="Tool", name="Orion")], relations=[], text="Orion implements OSpec.", title="DomainViolation")
+    payload = _valid_ce_payload(entities=[{"name": "Orion", "type": "Person", "aliases": [], "observations": ["Engineer."]}, {"name": "OSpec", "type": "Framework", "aliases": [], "observations": ["Spec."]}], relations=[{"source": "Orion", "target": "OSpec", "type": "implements"}])
+    dry_res, commit_res = _dry_run_and_commit(world, doc_id, token, content_hash, payload)
+    for res in (dry_res, commit_res):
+        assert res["ok"] is False and res["error"] == "validation_failed"
+        assert [(e["field"], e["code"]) for e in res["errors"]] == [("relations[0]", "tbox_domain_violation")]
+    _assert_nothing_committed(world, doc_id, relation_count=0)
+
+
+def test_gate_prediction_keeps_the_domain_check_of_a_proposed_relation_type(tmp_path: Path) -> None:
+    """EXTRACTION_PATH_PARITY_DESIGN.md Section 14 (`PP2` fix re-audit): a seed relation type with `proposed_type` gets the plan verdict `store_provisional`, and the agent dry run keeps the domain/range gate for it (`PO7` (a), `D3`). The prediction picks the stored Tool "Orion", which fits the domain of `implements`, but the payload Person "Orion" does not; the gate keeps `tbox_domain_violation`."""
+    world = _setup_world(tmp_path)
+    doc_id, token, content_hash = _seed_and_stage_for_gate_prediction(world, entities=[Entity(id="ent-orion", type="Tool", name="Orion")], relations=[], text="Orion specifies OSpec.", title="ProposedDomainViolation")
+    payload = _valid_ce_payload(entities=[{"name": "Orion", "type": "Person", "aliases": [], "observations": ["Engineer."]}, {"name": "OSpec", "type": "Framework", "aliases": [], "observations": ["Spec."]}], relations=[{"source": "Orion", "target": "OSpec", "type": "implements", "proposed_type": "specifies"}])
+    dry_res, commit_res = _dry_run_and_commit(world, doc_id, token, content_hash, payload)
+    for res in (dry_res, commit_res):
+        assert res["ok"] is False and res["error"] == "validation_failed"
+        assert [(e["field"], e["code"]) for e in res["errors"]] == [("relations[0]", "tbox_domain_violation")]
+    _assert_nothing_committed(world, doc_id, relation_count=0)
+
+
+def test_gate_prediction_keeps_dangling_endpoint_for_a_name_of_a_stored_entity_only(tmp_path: Path) -> None:
+    """EXTRACTION_PATH_PARITY_DESIGN.md `D15` and Section 14 (`PP2` verification 1): the prediction does not make a relation acceptable that the store cannot write. A relation endpoint that matches only a stored entity (no payload entity, no `target_id`) stays `dangling_relation_endpoint`; before `PP2` the KB-wide name lookup accepted it."""
+    world = _setup_world(tmp_path)
+    doc_id, token, content_hash = _seed_and_stage_for_gate_prediction(world, entities=[Entity(id="ent-kube", type="Tool", name="Kubernetes")], relations=[], text="Helm is part of Kubernetes.", title="KbOnlyEndpoint")
+    payload = _valid_ce_payload(entities=[{"name": "Helm", "type": "Tool", "aliases": [], "observations": ["Package manager."]}], relations=[{"source": "Helm", "target": "Kubernetes", "type": "part_of"}])
+    dry_res, commit_res = _dry_run_and_commit(world, doc_id, token, content_hash, payload)
+    for res in (dry_res, commit_res):
+        assert res["ok"] is False and res["error"] == "validation_failed"
+        assert [(e["field"], e["code"]) for e in res["errors"]] == [("relations[0].target", "dangling_relation_endpoint")]
+    _assert_nothing_committed(world, doc_id, relation_count=0)
 
 
 def test_tier5_bidirectional_cross_link_creates_single_active_proposition_per_direction() -> None:

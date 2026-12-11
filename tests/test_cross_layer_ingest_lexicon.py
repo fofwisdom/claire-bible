@@ -320,7 +320,7 @@ def test_pipeline_chronicle_1999_vesper_grounding_and_real_kb_preservation(tmp_p
 
         vstore = VectorStore(conn, "brute", kb_id=personal_kb.id)
         report = IngestReport(document_id=doc.id, title=doc.title, source_type=doc.source_type)
-        ok, err = _extract_resolve_store_impl(conn, _GroundingProvider(), vstore, doc, report, kb_id=personal_kb.id, settings=s)
+        ok, err = _extract_resolve_store_impl(conn, _GroundingProvider(), vstore, doc, report, kb_id=personal_kb.id, settings=s, is_revision=False)
         assert ok is True, err
         assert seen_lexicons and "ent:ent_vesper|type:Person" in seen_lexicons[0]
 
@@ -387,7 +387,7 @@ def test_pipeline_bridge_validation_fail_closed_and_homonym_apple(tmp_path: Path
 
             vstore = VectorStore(conn, "brute", kb_id=personal_kb.id)
             report = IngestReport(document_id=doc.id, title=doc.title, source_type=doc.source_type)
-            return _extract_resolve_store_impl(conn, _CaseProvider(), vstore, doc, report, kb_id=personal_kb.id, settings=s)
+            return _extract_resolve_store_impl(conn, _CaseProvider(), vstore, doc, report, kb_id=personal_kb.id, settings=s, is_revision=False)
 
         cases = (
             ("bridge_target_not_subscribed", [ExtractedEntity(name="Apple", type="Person", bridge_targets=[BridgeTargetSpec(bridge_kind="discusses_fictional", target_theme_number=unsub_num, target_entity_id="ent_apple_char")])]),
@@ -643,3 +643,51 @@ def test_detect_bridge_suggestions_skips_fictional_to_public_real_auto(tmp_path:
         assert any(sg["source_entity_id"] == "ent_r_vesper" and sg["target_entity_id"] == "ent_f_vesper" and sg["proposed_bridge_kind"] in ("discusses_fictional", "about_work") for sg in real_suggs)
     finally:
         conn.close()
+
+
+def test_agent_dry_run_validates_bridges_with_the_worldview_hint_that_the_commit_writes(tmp_path: Path) -> None:
+    """The commit writes the extracted `worldview_hint` before its store plan, and the bridge validation reads the worldview of the stored document. The dry run makes its plan with the same hint and writes nothing, thus the dry run and the commit agree (EXTRACTION_PATH_PARITY_DESIGN.md `PP2` audit 1, N4)."""
+    s, conn, personal_kb, fic_kb, _ = _setup_world(tmp_path)
+    try:
+        theme = themes_store.create_theme(conn, label="Chronicle 1999", knowledge_type="fictional", now_ms=lambda: 1796488700000)
+        themes_store.add_theme_member(conn, theme_id=theme["id"], kb_id=fic_kb.id, source="admin")
+        conn.commit()
+        layer_bridges.create_subscription(conn, kb_id=personal_kb.id, target_theme_id=theme["id"], auto_ground_ingest=True)
+        conn.execute("INSERT INTO documents (id, kb_id, url, canonical_url, title, raw_text, hidden, extraction_status, fetched_at) VALUES ('doc_f1', ?, 'https://example.com/f1', 'https://example.com/f1', 'Canon', 'Canon', 0, 'extracted', 1.0)", (fic_kb.id,))
+        dbm.upsert_entity(conn, Entity(id="ent_vesper", type="Person", name="Vesper", observations=["Fictional character"], sources=["doc_f1"]), kb_id=fic_kb.id, commit=False)
+        dbm.upsert_entity(conn, Entity(id="ent_chronicle", type="Concept", name="Chronicle 1999", observations=["Fictional lore"], sources=["doc_f1"]), kb_id=fic_kb.id, commit=False)
+        conn.commit()
+        claims: dict[str, tuple[str, dict[str, Any]]] = {}
+        for key in ("mention", "variant"):
+            staged = ce.stage_source(conn, kb_id=personal_kb.id, account_id=1, url_or_text=f"Fan fiction {key}: Vesper meets the crew of Chronicle 1999.", title=f"Fan fiction {key}", settings=s)
+            claims[key] = (staged["document_id"], ce.claim_staged_source(conn, kb_id=personal_kb.id, account_id=1, document_id=staged["document_id"], client_id="agent-test"))
+        assert conn.execute("SELECT COUNT(*) FROM documents WHERE kb_id=? AND worldview_hint IS NOT NULL", (personal_kb.id,)).fetchone()[0] == 0
+    finally:
+        conn.close()
+
+    def submit(key: str, entity: dict[str, Any], *, dry_run: bool) -> dict[str, Any]:
+        doc_id, claim = claims[key]
+        payload = {**_valid_client_payload(entities=[entity]), "worldview_hint": "fictional"}
+        return ce.submit_client_extraction(s.db_file, kb_id=personal_kb.id, account_id=1, document_id=doc_id, claim_token=claim["claim_token"], expected_content_hash=claim["content_hash"], payload=payload, dry_run=dry_run, root_settings=s)
+
+    def stored_state() -> tuple[Any, ...]:
+        check = dbm.connect_existing(s.db_file, readonly=True)
+        try:
+            return (tuple(r[0] for r in check.execute("SELECT worldview_hint FROM documents WHERE kb_id=? ORDER BY id", (personal_kb.id,))), worldview.effective_worldview(check, personal_kb.id))
+        finally:
+            check.close()
+
+    before = stored_state()
+    # A fictional document can not mention a fictional work with `discusses_fictional` (real -> fictional only): the dry run gives the error that the commit gives.
+    mention = {"name": "Vesper", "type": "Person", "observations": ["A fan fiction character"], "bridge_targets": [{"bridge_kind": "discusses_fictional", "target_theme_number": ids.format_public_id(theme["number"]), "target_entity_id": "ent_vesper"}]}
+    dry_mention = submit("mention", mention, dry_run=True)
+    assert dry_mention["ok"] is False and [e["code"] for e in dry_mention["errors"]] == ["bridge_kind_worldview_mismatch"]
+    commit_mention = submit("mention", mention, dry_run=False)
+    assert commit_mention["committed"] is False and [e["code"] for e in commit_mention["errors"]] == ["bridge_kind_worldview_mismatch"]
+    # A fictional document can be a canon variant of a fictional work (fictional -> fictional): the dry run and the commit accept it.
+    variant = {"name": "Chronicle 1999", "type": "Concept", "observations": ["A fan fiction variant"], "bridge_targets": [{"bridge_kind": "canon_variant_of", "target_theme_number": ids.format_public_id(theme["number"]), "target_entity_id": "ent_chronicle"}]}
+    dry_variant = submit("variant", variant, dry_run=True)
+    assert dry_variant["ok"] is True and dry_variant["errors"] == [], dry_variant
+    # The dry runs wrote nothing: no hint and no promotion of the knowledge base.
+    assert stored_state() == before
+    assert submit("variant", variant, dry_run=False)["committed"] is True

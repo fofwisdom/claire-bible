@@ -6,6 +6,7 @@ The rows come from the store functions that the two ingest paths call (``upsert_
 from __future__ import annotations
 
 import copy
+import json
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -276,5 +277,29 @@ def test_v82_error_puts_the_rows_back_and_the_start_continues(tmp_path: Path) ->
         for table, ids in changes.items():
             assert {row_id for row_id, row in after[table].items() if row != before[table][row_id]} == ids
             assert all(after[table][row_id]["confidence"] == 1.0 for row_id in ids)
+    finally:
+        conn.close()
+
+
+def test_a_contributed_copy_of_an_old_agent_extraction_gets_the_server_confidence(tmp_path: Path) -> None:
+    """Interpretation 10 of EXTRACTION_PATH_PARITY_DESIGN.md: ``build_graph_from_extraction`` takes the server value (the ``Relation`` default 1.0) for an asserted relation. A stored ``confidence`` of 0.9 and a missing value both give 1.0."""
+    from claire.collaboration import contributions
+    from claire.core.config import Settings
+    from claire.extract.provider import MockProvider
+
+    settings = Settings(_env_file=None, CLAIRE_DB_PATH=str(tmp_path / "claire.db"), CLAIRE_PROVIDER="mock", CLAIRE_ENVIRONMENT="development")
+    conn = dbm.connect(tmp_path / "claire.db")
+    try:
+        dbm.init_db(conn)
+        doc_id = "doc-old-agent-copy"
+        dbm.insert_document(conn, Document(id=doc_id, url=f"https://example.com/{doc_id}", title=doc_id, raw_text="ToolA integrates with ToolB. ToolA uses ToolC.", source_type="web", content_hash=f"hash-{doc_id}"), kb_id=0)
+        # The raw response of an agent extraction before PP1: the relations have a stored confidence of 0.9, or no confidence.
+        raw = {"extraction_origin": "agent_client", "entities": [{"name": "ToolA", "type": "Tool", "aliases": [], "observations": ["Tool A"]}, {"name": "ToolB", "type": "Tool", "aliases": [], "observations": ["Tool B"]}, {"name": "ToolC", "type": "Tool", "aliases": [], "observations": ["Tool C"]}], "relations": [{"source": "ToolA", "target": "ToolB", "type": "integrates_with", "confidence": 0.9}, {"source": "ToolA", "target": "ToolC", "type": "uses"}]}
+        dbm.log_extraction(conn, document_id=doc_id, provider="agent_client", model="test-model", prompt_version="extract-test", raw_response=json.dumps(raw), kb_id=0)
+        conn.commit()
+        contributions.build_graph_from_extraction(conn, MockProvider(), settings, kb_id=0, document_id=doc_id)
+        rows = conn.execute("SELECT type, origin, confidence FROM relations WHERE kb_id = 0 ORDER BY type, origin").fetchall()
+        assert [(r["type"], r["origin"], r["confidence"]) for r in rows] == [("integrates_with", "asserted", 1.0), ("integrates_with", "rule_inferred", 1.0), ("uses", "asserted", 1.0)]
+        assert {r["confidence"] for r in conn.execute("SELECT confidence FROM propositions WHERE kb_id = 0 AND predicate IN ('integrates_with', 'uses')").fetchall()} == {1.0}
     finally:
         conn.close()

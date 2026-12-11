@@ -16,7 +16,8 @@ This document tells what the code does now. Anchors are file paths and symbol na
 | `src/claire/extract/same_entity_rule.py` | The one rule for "same entity": `SAME_ENTITY_RULE_VERSION`, `SAME_ENTITY_TRUE`, `SAME_ENTITY_FALSE` (Jev criteria, LLM judge prompt, pre-label, review) |
 | `src/claire/extract/decisions_prelabel.py` | `prelabel`, `build_request`: pre-labels from the Gemini Decisions API |
 | `src/claire/store/pair_review.py` | Entity pair review: `queue_reasons`, `enqueue_results`, `backfill_from_records`, `pending_items_for`, `set_verdict`, `consensus`, `report`, `insert_alias_collision_item`, `alias_collision_item` |
-| `src/claire/ingest/pipeline.py` | Calls the resolver with the Jev settings, writes `resolution_log` and `heatmap_matrix` into `documents.meta`, sends the `heatmap_matrix` progress event |
+| `src/claire/ingest/pipeline.py` | Gives the store the judgement port with the Jev settings (`ProviderJudgements`) |
+| `src/claire/ingest/extraction_store.py` | `apply_extraction`: calls the resolver, writes `resolution_log` and `heatmap_matrix` into `documents.meta`, sends the `heatmap_matrix` progress event |
 | `src/claire/ops/graph_bundle.py` | `create_graph_bundle`, `import_graph_bundle`, `GRAPH_BUNDLE_FORMAT_VERSION`, `GRAPH_BUNDLE_TTL_SECONDS` |
 | `src/claire/ops/graph_bundle_review.py` | `export_review_evidence`, `count_review_tables`, `REVIEW_SCHEMA_VERSION`, `REVIEW_TABLES` |
 | `src/claire/api/server.py` | `rollback_resolution_route`, `resolution_decisions_route`, `create_graph_bundle_route`, `download_graph_bundle_route`, `pair_review_items_route`, `pair_review_verdict_route`, `pair_review_stats_route`, `admin_pair_review_report_route` |

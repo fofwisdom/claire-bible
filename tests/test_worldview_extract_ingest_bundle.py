@@ -449,7 +449,7 @@ def test_pipeline_worldview_resolution_and_personal_recompute(tmp_path: Path):
     conn.execute("UPDATE documents SET worldview_hint='mixed' WHERE id=? AND kb_id=0", (doc_mixed.id,))
     conn.commit()
     rep = IngestReport(document_id=doc_mixed.id, title=doc_mixed.title or "")
-    ok, err = _extract_resolve_store_impl(conn, _TrackingProvider(), vstore, doc_mixed, rep, kb_id=0, settings=s)
+    ok, err = _extract_resolve_store_impl(conn, _TrackingProvider(), vstore, doc_mixed, rep, kb_id=0, settings=s, is_revision=False)
     assert ok is True and err is None
     assert "extract:fictional" in seen_worldviews
     assert effective_worldview(conn, 0) == "fictional"
@@ -817,7 +817,7 @@ def test_pipeline_persists_worldview_hint_on_personal_kbs_and_unblocks_direct_co
         doc_fic = Document(id="doc_wv_fic", url="https://example.com/wv-fic", canonical_url="https://example.com/wv-fic", title="Dragon Saga", raw_text="A fictional dragon lore chronicle.", source_type="web", content_hash="h_wv_fic")
         dbm.insert_document(conn, doc_fic, kb_id=0, extraction_status="pending", raw_chars=len(doc_fic.raw_text))
         conn.commit()
-        ok, err = _extract_resolve_store_impl(conn, _HintProvider("fictional"), personal_vstore, doc_fic, IngestReport(document_id=doc_fic.id, title=doc_fic.title or ""), kb_id=0, settings=s)
+        ok, err = _extract_resolve_store_impl(conn, _HintProvider("fictional"), personal_vstore, doc_fic, IngestReport(document_id=doc_fic.id, title=doc_fic.title or ""), kb_id=0, settings=s, is_revision=False)
         assert ok is True and err is None
         assert _doc_hint(doc_fic.id, 0) == "fictional"
         assert effective_worldview(conn, 0) == "fictional"
@@ -826,7 +826,7 @@ def test_pipeline_persists_worldview_hint_on_personal_kbs_and_unblocks_direct_co
         doc_preset = Document(id="doc_wv_preset", url="https://example.com/wv-preset", canonical_url="https://example.com/wv-preset", title="Preset Real Doc", raw_text="Already classified real article.", source_type="web", content_hash="h_wv_preset")
         dbm.insert_document(conn, doc_preset, kb_id=0, extraction_status="pending", raw_chars=len(doc_preset.raw_text))
         dbm.set_document_worldview_hint(conn, doc_preset.id, "real", kb_id=0)
-        ok2, err2 = _extract_resolve_store_impl(conn, _HintProvider("fictional"), personal_vstore, doc_preset, IngestReport(document_id=doc_preset.id, title=doc_preset.title or ""), kb_id=0, settings=s)
+        ok2, err2 = _extract_resolve_store_impl(conn, _HintProvider("fictional"), personal_vstore, doc_preset, IngestReport(document_id=doc_preset.id, title=doc_preset.title or ""), kb_id=0, settings=s, is_revision=False)
         assert ok2 is True and err2 is None
         assert _doc_hint(doc_preset.id, 0) == "real"
 
@@ -834,7 +834,7 @@ def test_pipeline_persists_worldview_hint_on_personal_kbs_and_unblocks_direct_co
         doc_shared = Document(id="doc_wv_shared", url="https://example.com/wv-shared", canonical_url="https://example.com/wv-shared", title="Shared Doc", raw_text="Shared KB factual note.", source_type="web", content_hash="h_wv_shared")
         dbm.insert_document(conn, doc_shared, kb_id=shared_real.id, extraction_status="pending", raw_chars=len(doc_shared.raw_text))
         conn.commit()
-        ok3, err3 = _extract_resolve_store_impl(conn, _HintProvider("fictional"), shared_vstore, doc_shared, IngestReport(document_id=doc_shared.id, title=doc_shared.title or ""), kb_id=shared_real.id, settings=s)
+        ok3, err3 = _extract_resolve_store_impl(conn, _HintProvider("fictional"), shared_vstore, doc_shared, IngestReport(document_id=doc_shared.id, title=doc_shared.title or ""), kb_id=shared_real.id, settings=s, is_revision=False)
         assert ok3 is True and err3 is None
         assert _doc_hint(doc_shared.id, shared_real.id) is None
 
@@ -842,7 +842,7 @@ def test_pipeline_persists_worldview_hint_on_personal_kbs_and_unblocks_direct_co
         doc_real = Document(id="doc_wv_real", url="https://example.com/wv-real", canonical_url="https://example.com/wv-real", title="Real Engineering Guide", raw_text="Real-world PostgreSQL indexing guide.", source_type="web", content_hash="h_wv_real")
         dbm.insert_document(conn, doc_real, kb_id=0, raw_chars=len(doc_real.raw_text))
         conn.commit()
-        ok4, err4 = _extract_resolve_store_impl(conn, _HintProvider("real"), personal_vstore, doc_real, IngestReport(document_id=doc_real.id, title=doc_real.title or ""), kb_id=0, settings=s)
+        ok4, err4 = _extract_resolve_store_impl(conn, _HintProvider("real"), personal_vstore, doc_real, IngestReport(document_id=doc_real.id, title=doc_real.title or ""), kb_id=0, settings=s, is_revision=False)
         assert ok4 is True and err4 is None
         assert _doc_hint(doc_real.id, 0) == "real"
         assert effective_worldview(conn, 0) == "fictional"

@@ -15,13 +15,16 @@ from claire.extract import document_merge as dm
 from claire.extract import document_merge_sweep as dm_sweep
 from claire.extract.document_merge_engine import DocumentMergeEvidence, DocumentMergeJudgement
 from claire.extract.provider import MockProvider, UnavailableProvider
+from claire.ingest import client_extraction as ce
 from claire.ingest.normalize import minhash_signature
 from claire.ingest.pipeline import ingest, stage_raw
 from claire.ontology.base import Document, Entity
+from claire.store import accounts as accounts_store
 from claire.store import client_db
 from claire.store import db as dbm
 from claire.store import document_merge as store_dm
 from claire.store import notifications as notif_store
+from claire.store.knowledge_base import KnowledgeBaseManager
 from claire.store.vectors import VectorStore, mark_space_eos_retired, pack_vector
 
 
@@ -354,6 +357,56 @@ def test_dedup3_allows_ingest_and_registers_candidate(tmp_path: Path) -> None:
         assert dbm.counts(conn)["documents"] == 3
     finally:
         conn.close()
+
+
+def test_agent_commit_runs_the_revision_check_and_registers_candidate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`D8` on the agent path: the agent commit runs the merge candidate check as the last step of the store, as a revision of the staged document (EXTRACTION_PATH_PARITY_DESIGN.md `W6`)."""
+    settings = Settings(_env_file=None, CLAIRE_DB_PATH=str(tmp_path / "data" / "claire.db"), CLAIRE_PROVIDER="mock", CLAIRE_ENVIRONMENT="development")
+    settings.db_file.parent.mkdir(parents=True, exist_ok=True)
+    conn = dbm.connect(settings.db_file)
+    try:
+        dbm.init_db(conn)
+        acc = accounts_store.AccountStore(conn)
+        acc.complete_setup(1, username="admin_dm", display_name="Admin")
+        alice = acc.create_member(username="alice_dm", display_name="Alice")
+        conn.commit()
+    finally:
+        conn.close()
+    kb = KnowledgeBaseManager(settings).define_kb("Alice Personal KB", account_id=alice.id, is_personal=True)
+    base = " ".join(f"tok_{i:03d}" for i in range(140))
+    provider = MockProvider()
+    checks: list[tuple[str, str]] = []
+    real_revision_check = dm.post_revision_candidate_check
+
+    def spy_revision_check(conn: sqlite3.Connection, *, kb_id: int, document_id: str, inbox_id: int | None) -> Any:
+        checks.append(("post_revision", document_id))
+        return real_revision_check(conn, kb_id=kb_id, document_id=document_id, inbox_id=inbox_id)
+
+    monkeypatch.setattr(dm, "post_revision_candidate_check", spy_revision_check)
+    conn = dbm.connect_existing(settings.db_file)
+    try:
+        _add_doc(conn, "doc_dm_seed", kb_id=kb.id, url="https://near.example/seed", title="Paper One", raw_text=base)
+        staged_doc = Document(id="doc_dm_agent", url="https://near.example/agent", canonical_url="https://near.example/agent", title="Paper One Mirror", raw_text=base + " appendix", source_type="text", fetched_at=100.0)
+        staged = stage_raw("doc_dm_agent", conn=conn, prefetched=staged_doc, kb_id=kb.id, settings=settings, data_dir=settings.data_dir, account_id=alice.id, source="cli")
+        assert staged.error is None and staged.staged, staged
+        # The staging registers the candidate already. Remove it, so that only the check of the commit can register it again.
+        assert len(store_dm.list_candidates(conn, kb_id=kb.id, open_only=True)) == 1
+        conn.execute("DELETE FROM document_merge_members")
+        conn.execute("DELETE FROM document_merge_candidates")
+        conn.commit()
+        claim = ce.claim_staged_source(conn, kb_id=kb.id, account_id=alice.id, document_id="doc_dm_agent", client_id="dm-agent", root_settings=settings, root_provider=provider)
+    finally:
+        conn.close()
+    payload = {"schema_version": ce.CLIENT_EXTRACTION_SCHEMA_VERSION, "summary": "Paper One lists the tokens of the corpus.", "detail": "= Paper One Mirror\n\n== Summary\n\nPaper One lists the tokens of the corpus.\n", "entities": [{"name": "Paper One", "type": "Paper", "aliases": [], "observations": ["Lists the tokens of the corpus"]}], "relations": []}
+    done = ce.submit_client_extraction(settings.db_file, kb_id=kb.id, account_id=alice.id, document_id="doc_dm_agent", claim_token=claim["claim_token"], expected_content_hash=claim["content_hash"], payload=payload, dry_run=False, root_settings=settings, root_provider=provider)
+    assert done["ok"] is True and done["committed"] is True, done.get("errors")
+    assert checks == [("post_revision", "doc_dm_agent")]
+    conn = dbm.connect_existing(settings.db_file)
+    try:
+        cands = store_dm.list_candidates(conn, kb_id=kb.id, open_only=True)
+    finally:
+        conn.close()
+    assert [sorted(c["member_ids"]) for c in cands] == [["doc_dm_agent", "doc_dm_seed"]]
 
 
 # --- Sweep, pending deferral, circuit breaker, follow-up, split, notifications

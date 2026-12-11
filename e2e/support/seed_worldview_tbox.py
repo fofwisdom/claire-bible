@@ -271,6 +271,7 @@ def cmd_inspect_audit(kb_number_str: str) -> None:
             d["observations"] = json.loads(d["observations"] or "[]")
             entities.append(d)
         relations = [dict(r) for r in conn.execute("SELECT * FROM relations WHERE kb_id = ? ORDER BY id", (kb_id,)).fetchall()]
+        proposals = [dict(r) for r in conn.execute("SELECT kind, proposed, context, document_id FROM proposals WHERE kb_id = ? ORDER BY id", (kb_id,)).fetchall()] if "proposals" in tables else []
         remote_kbs = [dict(r) for r in conn.execute("SELECT * FROM kf_remote_knowledge_bases ORDER BY id").fetchall()] if "kf_remote_knowledge_bases" in tables else []
         theme_links = [dict(r) for r in conn.execute("SELECT * FROM theme_knowledge_bases ORDER BY theme_id").fetchall()] if "theme_knowledge_bases" in tables else []
         journal_rows = [dict(r) for r in conn.execute("SELECT id, activity_iri, activity_type, kind, status, error_code FROM kf_inbox_journal ORDER BY id").fetchall()] if "kf_inbox_journal" in tables else []
@@ -291,7 +292,7 @@ def cmd_inspect_audit(kb_number_str: str) -> None:
         finally:
             aconn.close()
 
-    print(json.dumps({"kb_id": kb_id, "kb_worldview_overrides": overrides, "kb_moderation_log": mod_logs, "admin_audit": auth_rows, "propositions": propositions, "proposition_evidence": evidence, "entities": entities, "relations": relations, "remote_kbs": remote_kbs, "theme_links": theme_links, "journal_rows": journal_rows}))
+    print(json.dumps({"kb_id": kb_id, "kb_worldview_overrides": overrides, "kb_moderation_log": mod_logs, "admin_audit": auth_rows, "propositions": propositions, "proposition_evidence": evidence, "entities": entities, "relations": relations, "proposals": proposals, "remote_kbs": remote_kbs, "theme_links": theme_links, "journal_rows": journal_rows}))
 
 
 def cmd_seed_legacy_contradiction(kb_number_str: str, mode: str) -> None:

@@ -95,7 +95,7 @@ The tests act only through the public routes and the federation paths, through t
 
 How the tests make their data through public routes:
 
-1. **Documents with chosen entities.** The tests use the path of the agent client: `POST /api/v1/extraction/stage`, `…/claim`, and `…/submit` with an extraction of the test (`schema_version` `agent-extract-v2`, entity type `Concept`). The summary must not be a slice of the text (lint `summary_raw_slice_200`).
+1. **Documents with chosen entities.** The tests use the path of the agent client: `POST /api/v1/extraction/stage`, `…/claim`, and `…/submit` with an extraction of the test (`schema_version` `agent-extract-v2`, entity type `Concept`).
 2. **Shared knowledge bases** take documents only by contribution (`kb_ingest_by_contribution`): the founder contributes documents of its personal knowledge base. Six documents with three entities each give a knowledge base a signature.
 3. **Web pages.** A test serves pages from the toolbox container (`_Page`, a thread of `http.server` on the network); the servers fetch them (`CLAIRE_ALLOW_PRIVATE_NETWORKS=1`). The fetcher refuses a thin body ("본문 빈약", about 220 characters), so each page has twelve paragraphs. The automatic contribution never sends a pasted text (design Section 9.9 rule 2), so the documents of KF5 are web pages.
 4. **Accounts.** The admin of each server is the actor of the tests (the contributor on A, the founder and the reviewer on B). A member of a server has no mock provider: the server tier accepts only `none` and `gemini`. The admin uses the provider of the server (`mock`).

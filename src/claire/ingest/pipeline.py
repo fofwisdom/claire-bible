@@ -7,14 +7,14 @@ fetch_fn 을 주입 가능하게 하여 네트워크 없이 테스트한다.
 
 from __future__ import annotations
 
-import concurrent.futures
 import contextlib
 import copy
+import dataclasses
 import json
 import re
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -23,27 +23,27 @@ from ..accounts.provider_policy import ProviderPolicyError, context_of, split_ge
 from ..collaboration import layer_lexicon
 from ..collaboration import worldview as worldview_mod
 from ..collaboration.worldview import Worldview
-from ..extract.provider import LineageCollector, Provider, RelationCandidate, _accepts_kwarg, emit_progress
+from ..extract.provider import LineageCollector, MergeCandidate, Provider, RelationJudgement, WatchClassification, _accepts_kwarg, emit_progress
 from ..extract.rendition_templates import ADDITIONAL_RENDITION_TEMPLATES, PRIMARY_RENDITION_TEMPLATE
-from ..extract.resolver import _call_provider_embed, resolve_or_create
-from ..ontology import tbox
-from ..ontology.base import Document, Entity, Relation
+from ..extract.resolver import _call_provider_embed
+from ..ontology.base import Document, Entity
 from ..ontology.bridges import MAX_BRIDGE_TARGETS_PER_ENTITY
 from ..ontology.registry import (
-    classify_entity_type,
-    classify_relation_type,
     validate_relation,
 )
 from ..store import db as dbm
 from ..store import document_renditions as renditions_store
-from ..store import inference as tbox_inference
-from ..store import layer_bridges
-from ..store.graph import GraphStore
 from ..store.knowledge_base import personal_kb_label
-from ..store.temporal import TemporalValidationError
 from ..core.secret_scrub import scrub_exception, scrub_text
-from ..store.vectors import VectorStore, is_kb_active_space_eos, kb_embed_pin, resolve_embed_identity
+from ..store.vectors import EmbedPin, VectorStore, is_kb_active_space_eos, kb_embed_pin, resolve_embed_identity
+from . import extraction_store as es
 from .active import active_job, clear_active_ingest, clear_job_cancel_request, get_job_cancel_request, purge_active_matrix, set_active_ingest, update_active_ingest
+# The post-commit hooks are in `extraction_store`. These names are the earlier names for the callers of `pipeline.py` (`client_extraction.py`, `contributions.py`, tests).
+from .extraction_store import auto_contribute_document as _auto_contribute_document
+from .extraction_store import detect_alias_corrections_after_ingest as detect_alias_corrections_after_ingest
+from .extraction_store import match_document_theme as _match_document_theme
+from .extraction_store import run_document_merge_candidate_check as _run_document_merge_candidate_check
+from .extraction_store import start_contribution_revisions as _start_contribution_revisions
 from .fetchers.base import bound_fetch_settings
 from .router import fetch as default_fetch
 
@@ -79,10 +79,6 @@ def _effective_provider_effort(provider: Any, requested_effort: str | None, *, s
         if fixed_eff is not None:
             return fixed_eff
     return requested_effort or provider_effort(provider)
-
-
-# The longest reason text of the relation judge in documents.meta["relation_log"] (DECISIONS_SHADOW_DESIGN.md Section 4.1)
-RELATION_LOG_REASON_MAX = 300
 
 
 def _record_classify_watch_lineage(
@@ -667,7 +663,7 @@ def _complete_server_extraction(
 
     cancel_cb = (lambda: _consume_cancel(data_dir, job)) if job is not None else None
     try:
-        ok, err = extract_resolve_store(conn, provider, vstore, doc, report, format=format, focus=focus, effort=effort, full_content=full_content, kb_id=tid, settings=job_settings, cancel_check=cancel_cb)
+        ok, err = extract_resolve_store(conn, provider, vstore, doc, report, format=format, focus=focus, effort=effort, full_content=full_content, kb_id=tid, settings=job_settings, cancel_check=cancel_cb, is_revision=(not newly_created_doc and bool(report.updated)), inbox_id=inbox_id)
     except ProviderPolicyError as e:
         ok, err = False, error_text(e)
     if not ok and err == "__cancelled__":
@@ -703,7 +699,6 @@ def _complete_server_extraction(
 
     rj_store.promote_parent_jobs(conn, kb_id=tid, parent_inbox_id=inbox_id, document_id=doc.id)
     conn.commit()
-    _run_document_merge_candidate_check(conn, kb_id=tid, document_id=doc.id, inbox_id=inbox_id, is_revision=(not newly_created_doc and bool(report.updated)))
     return report
 
 
@@ -1498,12 +1493,16 @@ def extract_resolve_store(
     before_store: Callable[[], None] | None = None,
     cancel_check: Callable[[], dict[str, Any] | None] | None = None,
     graph_only: bool = False,
+    is_revision: bool,
+    inbox_id: int | None = None,
 ) -> tuple[bool, str | None]:
     """문서 1건의 추출→엔티티 해소/머지→관계 검증/적재.
 
     ingest(신규 적재)와 refresh(복원 재적재)가 공유한다. doc.id 기준으로 동작하므로 refresh 시 같은 id 로 호출하면 기존 엔티티 sources 에 누적된다(연결 보존). 추출 실패 시 (False, error). 성공 시 (True, None).
 
     ``before_store``: called after the LLM extraction (and the separate summary) is successful, before the first write of the new result. A regeneration removes the old graph of the document here, so a failed LLM call keeps the old graph.
+
+    ``is_revision``: True when the document row existed before this ingest call. It selects the document merge candidate check that the store runs as its last step (`extraction_store.run_document_merge_candidate_check`, EXTRACTION_PATH_PARITY_DESIGN.md `D8`). ``inbox_id`` is the inbox row of the ingest, when the run has one.
     """
     valid, guard_err = validate_extractable_content(doc)
     if not valid:
@@ -1519,13 +1518,13 @@ def extract_resolve_store(
                 conn, provider, vstore, doc, report,
                 format=format, focus=focus, effort=effort, full_content=full_content,
                 on_progress=on_progress, kb_id=kb_id, settings=settings, before_store=before_store,
-                cancel_check=cancel_check, graph_only=graph_only,
+                cancel_check=cancel_check, graph_only=graph_only, is_revision=is_revision, inbox_id=inbox_id,
             )
     return _extract_resolve_store_impl(
         conn, provider, vstore, doc, report,
         format=format, focus=focus, effort=effort, full_content=full_content,
         on_progress=on_progress, kb_id=kb_id, settings=settings, before_store=before_store,
-        cancel_check=cancel_check, graph_only=graph_only,
+        cancel_check=cancel_check, graph_only=graph_only, is_revision=is_revision, inbox_id=inbox_id,
     )
 
 
@@ -1546,6 +1545,8 @@ def _extract_resolve_store_impl(
     before_store: Callable[[], None] | None = None,
     cancel_check: Callable[[], dict[str, Any] | None] | None = None,
     graph_only: bool = False,
+    is_revision: bool,
+    inbox_id: int | None = None,
 ) -> tuple[bool, str | None]:
     tid = kb_id if kb_id is not None else getattr(conn, "kb_id", 0)
     prior_summary = dbm.latest_extraction_summary(conn, doc.id, kb_id=tid) if (graph_only and getattr(doc, "id", None)) else None
@@ -1664,48 +1665,25 @@ def _extract_resolve_store_impl(
         return False, error_text(e, prefix="extract failed: ")
     extract_ms = (time.perf_counter() - extract_started) * 1000.0
 
-    doc_hint_for_bridge = (doc.meta or {}).get("worldview_hint") if isinstance(getattr(doc, "meta", None), dict) else None
-    extracted_hint = getattr(result, "worldview_hint", None)
-    if getattr(doc, "id", None) and extracted_hint in ("real", "fictional", "mixed") and "worldview_hint" in dbm._column_names(conn, "documents"):
-        kb_personal_row = conn.execute("SELECT is_personal FROM knowledge_bases WHERE id=?", (int(tid),)).fetchone()
-        doc_hint_row = conn.execute("SELECT worldview_hint FROM documents WHERE id=? AND kb_id=?", (doc.id, int(tid))).fetchone()
-        if kb_personal_row is not None and int(kb_personal_row[0] or 0) == 1 and doc_hint_row is not None and doc_hint_row[0] is None:
-            if dbm.set_document_worldview_hint(conn, doc.id, extracted_hint, kb_id=int(tid), commit=False):
-                doc_hint_for_bridge = doc_hint_for_bridge or extracted_hint
-                try:
-                    kb_wv = worldview_mod.effective_worldview(conn, int(tid))
-                    doc_wv = worldview_mod.document_worldview(conn, int(tid), doc.id)
-                    prompt_wv = "fictional" if doc_wv in ("fictional", "mixed") else "real"
-                except KeyError:
-                    pass
+    # The worldview hint is written before the plan: the bridge validation of the plan reads the worldview of the stored document. The reference keeps the stored hint of before this write (`extraction_store.worldview_hint_to_write`).
+    stored_hint_row = conn.execute("SELECT worldview_hint FROM documents WHERE id=? AND kb_id=?", (doc.id, int(tid))).fetchone() if "worldview_hint" in dbm._column_names(conn, "documents") else None
+    doc_ref = es.DocumentRef(id=doc.id, title=doc.title, content_hash=doc.content_hash, stored_worldview_hint=stored_hint_row[0] if stored_hint_row is not None else None, meta_worldview_hint=(doc.meta or {}).get("worldview_hint"))
+    hint_write = es.worldview_hint_to_write(conn, result, kb_id=int(tid), document=doc_ref)
+    if hint_write is not None and dbm.set_document_worldview_hint(conn, doc.id, hint_write, kb_id=int(tid), commit=False):
+        try:
+            kb_wv = worldview_mod.effective_worldview(conn, int(tid))
+            doc_wv = worldview_mod.document_worldview(conn, int(tid), doc.id)
+            prompt_wv = "fictional" if doc_wv in ("fictional", "mixed") else "real"
+        except KeyError:
+            pass
 
-    validated_bridge_targets: dict[int, list[layer_lexicon.ValidatedBridgeTarget]] = {}
-    doc_id_for_bridge = getattr(doc, "id", None)
-    for idx_bt, ee in enumerate(result.entities):
-        raw_targets = list(getattr(ee, "bridge_targets", None) or [])
-        if not raw_targets:
-            continue
-        if len(raw_targets) > MAX_BRIDGE_TARGETS_PER_ENTITY:
+    for ee in result.entities:
+        if len(ee.bridge_targets) > MAX_BRIDGE_TARGETS_PER_ENTITY:
             return False, f"422 bridge_targets_too_many: entity {ee.name!r} has more than {MAX_BRIDGE_TARGETS_PER_ENTITY} bridge_targets"
-        ee_type, _ = classify_entity_type(ee.type)
-        validated_list: list[layer_lexicon.ValidatedBridgeTarget] = []
-        for bt in raw_targets:
-            try:
-                vbt = layer_lexicon.validate_bridge_target(
-                    conn,
-                    kb_id=int(tid),
-                    source_entity_type=ee_type,
-                    bridge_kind=str(bt.bridge_kind),
-                    target_theme_number=None if getattr(bt, "target_theme_number", None) is None else str(bt.target_theme_number),
-                    target_kb_number=None if getattr(bt, "target_kb_number", None) is None else str(bt.target_kb_number),
-                    target_entity_id=str(bt.target_entity_id),
-                    source_document_id=doc_id_for_bridge,
-                    source_worldview_hint=doc_hint_for_bridge,
-                )
-            except layer_lexicon.BridgeTargetValidationError as exc:
-                return False, f"{exc.status_code} {exc.code}: {exc.message}"
-            validated_list.append(vbt)
-        validated_bridge_targets[idx_bt] = validated_list
+    plan = es.plan_extraction(conn, result, kb_id=int(tid), worldview=kb_wv, document=doc_ref)
+    if plan.errors:
+        first_error = plan.errors[0]
+        return False, f"{first_error.status_code} {first_error.code}: {first_error.message}"
     if not has_provider_lineage:
         p_name = str(getattr(provider, "name", "?") or "?")
         raw_res_model = getattr(result, "model", "")
@@ -1831,691 +1809,206 @@ def _extract_resolve_store_impl(
             report.detail_error = f"가독 상세(detail) 생성 실패 ({err_detail})"
             emit_progress(f"기본 정리본 생성 실패: {err_detail}")
 
-    _judge_method = getattr(provider, "judge_same_entity", None)
-
-    def _judge_fn(nm, et, obs, cand, aliases=None):
-        if _judge_method is None:
-            return False
-        from ..extract.provider import MergeCandidate
-
-        mc = MergeCandidate(
-            new_name=nm, new_type=et, new_aliases=list(aliases or []), new_observations=obs,
-            cand_name=cand.name, cand_type=cand.type,
-            cand_aliases=cand.aliases, cand_observations=cand.observations,
-        )
-        j_kwargs: dict[str, Any] = {}
-        if _accepts_kwarg(_judge_method, "document_id"):
-            j_kwargs["document_id"] = doc.id
-        if _accepts_kwarg(_judge_method, "worldview"):
-            j_kwargs["worldview"] = prompt_wv
-        # The resolver runs the judge calls of one decision on worker threads, and the lineage of a provider is bound for each thread
-        judge_bind = getattr(provider, "bind_lineage", None)
-        with judge_bind(lineage) if (has_provider_lineage and callable(judge_bind)) else contextlib.nullcontext():
-            try:
-                return _judge_method(mc, **j_kwargs)
-            except TypeError:
-                return _judge_method(mc)
-
-    from ..extract.jev import make_jev_shadow
-    from ..extract.resolver import MAX_JUDGE
-
-    judge_workers = max(1, int(getattr(provider, "max_concurrency", MAX_JUDGE) or 1))
-
-    # Jev has no decision role: it scores the same candidates at the same time and only records the result (JEV_SHADOW_EVALUATION_DESIGN.md, owner decision 2026-11-20)
-    jev_shadow = make_jev_shadow(settings)
-    # The Gemini Decisions shadow has no decision role either. It runs for the jobs of all accounts with the server Gemini key (DECISIONS_SHADOW_DESIGN.md DS1, DS3, DS4)
-    from ..extract import decisions_shadow as decisions_shadow_mod
-
-    decisions_shadow = decisions_shadow_mod.make_decisions_shadow(conn, settings)
-
-    def _shadow_context(ent_name: str, ent_aliases: list[str]) -> dict[str, Any] | None:
-        return decisions_shadow_mod.source_document_context(doc.title or "", doc.raw_text or "", [ent_name, *ent_aliases])
+    judgements = ProviderJudgements(provider=provider, conn=conn, settings=settings, doc=doc, prompt_worldview=prompt_wv, lineage=lineage, bind_lineage=has_provider_lineage)
 
     embed_pin = resolve_embed_identity(provider, settings)
     active_eos = is_kb_active_space_eos(conn, tid)
-    # The model comes from the active space of the knowledge base, not from the provider (EMD1 rule 3).
-    eff_embed_provider, eff_embed_model = kb_embed_pin(conn, tid, embed_pin)
     has_embed = bool(provider.has_embed_capability()) if hasattr(provider, "has_embed_capability") else True
+    # The model comes from the active space of the knowledge base, not from the provider (EMD1 rule 3).
+    embedder = ProviderEmbedder(provider, pin=kb_embed_pin(conn, tid, embed_pin), base_model=embed_pin.model, enabled=has_embed and not active_eos, has_embed=has_embed)
 
-    name_to_id: dict[str, str] = {}
-    name_to_entities: dict[str, list[Entity]] = {}
-    resolved_entity_by_idx: dict[int, Entity] = {}
-    touched_entities = []
-    resolution_results = []
-    total_entities = len(result.entities)
+    def _finalize_provenance(store: es.StoreReport) -> tuple[dict[str, Any], tuple[str, ...]]:
+        """The provenance keys of the API path (`D9`): the model lineage of the run. The keys of the agent path go (`D18`)."""
+        from ..extract import decisions_shadow as decisions_shadow_mod
 
-    if on_progress:
-        on_progress("지식 그래프 엔티티 해소/병합", f"추출된 엔티티 {total_entities}개")
-    emit_progress(f"지식 그래프 엔티티 해소/병합 ({total_entities}개)")
-
-    def _flush_partial_decisions() -> None:
-        from ..extract.decision import ResolutionDecision, attach_resolution_meta
-
-        partial_decisions = [d for r in resolution_results if isinstance((d := getattr(r, "decision", None)), ResolutionDecision)]
-        if partial_decisions and getattr(doc, "id", None):
-            attach_resolution_meta(doc, partial_decisions)
-            dbm.update_document_meta(conn, doc.id, doc.meta, kb_id=tid)
-            conn.commit()
-
-    if cancel_check is not None and cancel_check() is not None:
-        _flush_partial_decisions()
-        return False, "__cancelled__"
-
-    embed_calls = [0]
-    embed_ms = [0.0]
-    for idx_e, ee in enumerate(result.entities, 1):
-        if cancel_check is not None and cancel_check() is not None:
-            _flush_partial_decisions()
-            return False, "__cancelled__"
-        etype, prov = classify_entity_type(ee.type)
-        if ee.proposed_type:
-            dbm.log_proposal(conn, "entity_type", ee.proposed_type,
-                             context=ee.name, document_id=doc.id, kb_id=tid)
-            report.proposals += 1
-
-        embed_callable = None
-        if has_embed and not active_eos:
-            def _embed(ee=ee, _model=eff_embed_model):
-                from ..extract.frame import format_entity_frame
-
-                frame_text = format_entity_frame(ee)
-                t0 = time.perf_counter()
-                try:
-                    return _call_provider_embed(provider, frame_text, title=ee.name, model=_model if _model and _model != embed_pin.model else None)
-                finally:
-                    embed_calls[0] += 1
-                    embed_ms[0] += (time.perf_counter() - t0) * 1000.0
-
-            embed_callable = _embed
-
-        def _on_judge_candidate(name1: str, name2: str):
-            if on_progress:
-                on_progress("엔티티 LLM 동일체 판정", f"[{idx_e}/{total_entities}] '{name1}' ↔ '{name2}'")
-
-        res = resolve_or_create(
-            conn, vstore,
-            name=ee.name, etype=etype, aliases=ee.aliases,
-            observations=ee.observations, document_id=doc.id,
-            embed_fn=embed_callable, judge_fn=_judge_fn, provisional=prov,
-            on_judge=_on_judge_candidate, shadow=jev_shadow,
-            decisions_shadow=decisions_shadow, context_fn=_shadow_context if decisions_shadow is not None else None,
-            judge_workers=judge_workers,
-            kb_id=tid,
-            embed_model=eff_embed_model,
-            embed_provider=eff_embed_provider,
-            provider=provider if has_embed else None,
-            worldview=kb_wv,
-        )
-        ent, created = res.entity, res.created
-        resolution_results.append(res)
-        resolved_entity_by_idx[idx_e - 1] = ent
-        name_to_id[ee.name] = ent.id
-        ent_bucket = name_to_entities.setdefault(ee.name, [])
-        if all(existing_e.id != ent.id for existing_e in ent_bucket):
-            ent_bucket.append(ent)
-        obs_prov = bool(prov or (ee.proposed_type and str(ee.proposed_type).strip()))
-        for obs_text in dict.fromkeys(o.strip() for o in (ee.observations or []) if isinstance(o, str) and o.strip()):
-            obs_prop = dbm.upsert_proposition(conn, kb_id=tid, subject_entity_id=ent.id, predicate="observation", object_entity_id=None, literal_text=obs_text, origin="asserted", provisional=obs_prov, confidence=1.0, commit=False)
-            dbm.add_proposition_evidence(conn, proposition_id=str(obs_prop["id"]), kb_id=tid, document_id=doc.id, extraction_id=ext_id, commit=False)
-        # The observations of one entity are one commit. The next entity calls the provider (embedding, judgement), and no write transaction stays open across a provider call.
-        conn.commit()
-        touched_entities.append(ent)
-        if created:
-            report.entities_created += 1
-            report.new_entity_names.append(ent.name)
-        else:
-            report.entities_linked += 1
-            report.linked_entity_names.append(ent.name)
-
-        if getattr(res, "decision", None) is not None:
-            dec = res.decision
-            emit_progress({
-                "stage": "decision",
-                "entity": dec.entity,
-                "decision": dec.decision,
-                "candidate": dec.candidate,
-                "score": dec.score,
-                "reason": dec.reason,
-            })
-
-    # Decision Stream (방안 B: documents.meta["resolution_log"]) 및 Heatmap Matrix 산출
-    decisions = [
-        getattr(r, "decision", None)
-        for r in resolution_results
-        if getattr(r, "decision", None) is not None
-    ]
-    if decisions:
-        from ..extract.decision import attach_resolution_meta
-
-        attach_resolution_meta(doc, decisions)
-        dbm.update_document_meta(conn, doc.id, doc.meta, kb_id=tid)
-        report.has_decision_stream = True
-        if jev_shadow is not None or decisions_shadow is not None:
-            from ..store import pair_review
-
-            pair_review.enqueue_results(conn, kb_id=tid, document_id=doc.id, results=resolution_results)
-
-    if name_to_id:
-        from ..extract.decision import evaluate_decision_matrix
-
-        candidate_map: dict[str, Any] = {}
-        for dec in decisions or []:
-            if dec.candidate and dec.candidate not in candidate_map:
-                cand_ent = None
-                if dec.target_entity_id:
-                    cand_ent = dbm.get_entity(conn, dec.target_entity_id, kb_id=tid)
-                if not cand_ent:
-                    for found in dbm.find_entities_by_name_or_alias(conn, dec.candidate, kb_id=tid):
-                        cand_ent = found
-                        break
-                candidate_map[dec.candidate] = cand_ent if cand_ent else dec.candidate
-
-        for res in resolution_results:
-            rel_cands = (getattr(res, "relational_candidates", []) or []) + (getattr(res, "multihop_candidates", []) or [])
-            for owner_id, _ in rel_cands:
-                if len(candidate_map) >= 30:
-                    break
-                cand_ent = dbm.get_entity(conn, owner_id, kb_id=tid)
-                if cand_ent and cand_ent.name not in candidate_map:
-                    candidate_map[cand_ent.name] = cand_ent
-
-        all_cands = dbm.all_entities(conn, kb_id=tid)
-        for cand in all_cands:
-            if len(candidate_map) >= 30:
-                break
-            if cand.name not in candidate_map:
-                candidate_map[cand.name] = cand
-
-        final_candidates = list(candidate_map.values())[:30] if candidate_map else (all_cands[:30] if all_cands else list(name_to_id.keys()))
-        mat_data = evaluate_decision_matrix(
-            settings=settings,
-            document_id=doc.id,
-            extracted_entities=list(name_to_id.keys()),
-            candidate_entities=final_candidates,
-            decisions=decisions or [],
-        )
-        report.heatmap_matrix = mat_data.to_dict()
-        doc.meta["heatmap_matrix"] = report.heatmap_matrix
-        dbm.update_document_meta(conn, doc.id, doc.meta, kb_id=tid)
-        emit_progress({
-            "stage": "heatmap_matrix",
-            "matrix": report.heatmap_matrix,
-        })
-
-    if cancel_check is not None and cancel_check() is not None:
-        _flush_partial_decisions()
-        return False, "__cancelled__"
-
-    if on_progress:
-        on_progress("관계(Relation) 검증 및 적재", f"총 {len(result.relations)}개 관계")
-    emit_progress(f"관계(Relation) 검증 및 적재 ({len(result.relations)}개)")
-
-    def _pick_pipeline_entity(raw_name: str, allowed_types: frozenset[str] | None) -> Entity | None:
-        cands = list(name_to_entities.get(raw_name, []))
-        if not cands and raw_name in name_to_id:
-            found = dbm.get_entity(conn, name_to_id[raw_name], kb_id=tid)
-            if found is not None:
-                cands = [found]
-        if not cands:
-            return None
-        if len(cands) > 1 and allowed_types is not None:
-            typed = [c for c in cands if (c_canon := tbox.canonical_class_name(c.type)) is not None and any(tbox.is_subclass_of(c_canon, allowed) for allowed in allowed_types)]
-            if typed:
-                return typed[0]
-        return cands[0]
-
-    for er in result.relations:
-        rtype, _ = classify_relation_type(er.type)
-        rdef = tbox.get_relation(rtype)
-        src = _pick_pipeline_entity(er.source, rdef.domain_types if rdef is not None else None)
-        tgt = _pick_pipeline_entity(er.target, rdef.range_types if rdef is not None else None)
-        if src is None or tgt is None or src.id == tgt.id:
-            report.relations_rejected += 1
-            continue
-        rel_prov = bool(getattr(er, "proposed_type", None) and str(getattr(er, "proposed_type")).strip())
-        raw_fact = getattr(er, "fact", None)
-        norm_fact = raw_fact.strip() if isinstance(raw_fact, str) and raw_fact.strip() else None
-        raw_vf = getattr(er, "valid_from", None) if getattr(er, "valid_from", None) is not None else getattr(er, "valid_at", None)
-        raw_vt = getattr(er, "valid_to", None) if getattr(er, "valid_to", None) is not None else getattr(er, "invalid_at", None)
-        try:
-            ev = tbox_inference.validate_edge_for_commit(conn, kb_id=tid, source_id=src.id, target_id=tgt.id, rel_type=rtype, source_type=src.type, target_type=tgt.type, provisional=rel_prov, valid_from=raw_vf, valid_to=raw_vt, check_cycle=True)
-        except (TemporalValidationError, tbox_inference.TBoxValidationError):
-            report.relations_rejected += 1
-            continue
-        if er.proposed_type:
-            dbm.log_proposal(conn, "relation_type", er.proposed_type, context=f"{er.source}->{er.target}", document_id=doc.id, kb_id=tid)
-            report.proposals += 1
-        rel = Relation(type=ev.canonical_type, source_id=src.id, target_id=tgt.id, sources=[doc.id], provisional=ev.provisional)
-        if dbm.upsert_relation(conn, rel, kb_id=tid, origin="asserted", valid_from=ev.valid_from, valid_to=ev.valid_to, literal_text=norm_fact, extraction_id=ext_id, commit=True):
-            report.relations_added += 1
-        tbox_inference.materialize_symmetry_for_edge(conn, kb_id=tid, source_id=src.id, target_id=tgt.id, rel_type=ev.canonical_type, confidence=rel.confidence, provisional=ev.provisional, valid_from=ev.valid_from, valid_to=ev.valid_to, sources=[doc.id], commit=False)
-    if result.relations or result.entities:
-        tbox_inference.detect_and_tag_contradictions(conn, kb_id=tid, dry_run=False, commit=False)
-    # The writes after the last relation (the items of the pair review, the symmetric edges, the contradiction tags) are one commit. The relation judgement below calls the provider, and no write transaction stays open across a provider call.
-    conn.commit()
-
-    relation_log: list[dict[str, Any]] = []
-    relation_shadow_record: dict[str, Any] | None = None
-    # Phase 2: 지식 그래프 전역 관계(Edge) 자동 형성 파이프라인
-    # ResolutionResult.relational_candidates를 소비하여 횡단형 엣지 수립
-    enable_linking = getattr(settings, "enable_relation_linking", True)
-    judge_rel_method = getattr(provider, "judge_relationship", None)
-    if enable_linking and judge_rel_method is not None and resolution_results:
-        gstore = GraphStore(conn, kb_id=tid)
-        max_per_ent = getattr(settings, "max_relation_judges_per_entity", 3)
-        max_per_doc = getattr(settings, "max_relation_judges_per_doc", 10)
-
-        cross_candidates: list[tuple[Entity, str, float]] = []
-        for r_res in resolution_results:
-            e_node = r_res.entity
-            for cand_id, score in r_res.relational_candidates[:max_per_ent]:
-                if cand_id and cand_id != e_node.id:
-                    cross_candidates.append((e_node, cand_id, score))
-
-        seen_pairs = set()
-        unique_candidates: list[tuple[Entity, str, float]] = []
-        for e_node, cand_id, score in cross_candidates:
-            pair_key = (min(e_node.id, cand_id), max(e_node.id, cand_id))
-            if pair_key in seen_pairs:
-                continue
-            seen_pairs.add(pair_key)
-            if gstore.has_edge(e_node.id, cand_id, bidirectional=True):
-                continue
-            unique_candidates.append((e_node, cand_id, score))
-
-        unique_candidates.sort(key=lambda x: x[2], reverse=True)
-        eval_candidates = unique_candidates[:max_per_doc]
-
-        if eval_candidates:
-            if cancel_check is not None and cancel_check() is not None:
-                _flush_partial_decisions()
-                return False, "__cancelled__"
-            if on_progress:
-                on_progress("전역 지식 관계(Cross-link) 판정", f"후보 {len(eval_candidates)}쌍 평가")
-            emit_progress(f"전역 지식 관계(Cross-link) 판정 ({len(eval_candidates)}쌍)")
-
-            eval_items: list[tuple[Entity, Any, float]] = []
-            for e_node, cand_id, score in eval_candidates:
-                cand = dbm.get_entity(conn, cand_id, kb_id=tid)
-                if cand is not None:
-                    eval_items.append((e_node, cand, score))
-
-            bind_fn = getattr(provider, "bind_lineage", None)
-            relation_context = f"문서: {doc.title or doc.id}\n초록: {report.summary[:300]}"
-
-            def _evaluate_candidate(item: tuple[Entity, Any, float]):
-                e_node, cand, score = item
-                if on_progress:
-                    on_progress(
-                        "관계 판정기 질의",
-                        f"'{e_node.name}' ↔ '{cand.name}' (유사도 {score:.2f})",
-                    )
-                rc = RelationCandidate(
-                    entity_a_name=e_node.name,
-                    entity_a_type=e_node.type,
-                    entity_a_observations=e_node.observations[:5],
-                    entity_a_aliases=e_node.aliases[:5],
-                    entity_b_name=cand.name,
-                    entity_b_type=cand.type,
-                    entity_b_observations=cand.observations[:5],
-                    entity_b_aliases=cand.aliases[:5],
-                    similarity_score=score,
-                    context=relation_context,
-                )
-                ctx_mgr = bind_fn(lineage) if (has_provider_lineage and callable(bind_fn)) else contextlib.nullcontext()
-                judge_started = time.perf_counter()
-                with ctx_mgr:
-                    try:
-                        r_kwargs: dict[str, Any] = {}
-                        if _accepts_kwarg(judge_rel_method, "document_id"):
-                            r_kwargs["document_id"] = doc.id
-                        if _accepts_kwarg(judge_rel_method, "worldview"):
-                            r_kwargs["worldview"] = prompt_wv
-                        try:
-                            judgement = judge_rel_method(rc, **r_kwargs)
-                        except TypeError:
-                            judgement = judge_rel_method(rc)
-                    except Exception:  # noqa: BLE001
-                        judgement = None
-                return (e_node, cand, judgement, round((time.perf_counter() - judge_started) * 1000.0, 1))
-
-            # The shadow asks about the same pairs in one request, before the judge calls start, and only records the answers (DECISIONS_SHADOW_DESIGN.md Section 4.2)
-            relation_shadow_call = None
-            if decisions_shadow is not None and eval_items:
-
-                def _relation_side(ent: Any) -> dict[str, Any]:
-                    return {"name": ent.name, "type": ent.type, "aliases": list(ent.aliases), "observations": list(ent.observations)}
-
-                relation_shadow_call = decisions_shadow.submit_relations(
-                    [(_relation_side(e_node), _relation_side(cand)) for e_node, cand, _ in eval_items], context=relation_context, worldview=prompt_wv,
-                )
-
-            rel_judge_started = time.perf_counter()
-            max_workers = min(len(eval_items), max(1, getattr(provider, "max_concurrency", 2)))
-            if max_workers > 1 and len(eval_items) > 1:
-                with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-                    judged_results = list(executor.map(_evaluate_candidate, eval_items))
-            else:
-                judged_results = [_evaluate_candidate(item) for item in eval_items]
-            rel_judge_ms = (time.perf_counter() - rel_judge_started) * 1000.0
-            if not has_provider_lineage and eval_items:
-                p_name = str(getattr(provider, "name", "?") or "?")
-                raw_p_model = getattr(provider, "model", "")
-                p_model = raw_p_model if isinstance(raw_p_model, str) and raw_p_model else p_name
+        if not has_provider_lineage:
+            p_name = str(getattr(provider, "name", "?") or "?")
+            raw_p_model = getattr(provider, "model", "")
+            p_model = raw_p_model if isinstance(raw_p_model, str) and raw_p_model else p_name
+            if store.relation_judge_calls > 0:
                 rj_eff = _effective_provider_effort(provider, eff, slot="relation_judge")
-                lineage.record_stage(stage="relation_judge", requested_provider=p_name, requested_model=p_model, requested_effort=rj_eff, final_provider=p_name, final_model=p_model, status="ok", duration_ms=rel_judge_ms, calls=len(eval_items))
+                lineage.record_stage(stage="relation_judge", requested_provider=p_name, requested_model=p_model, requested_effort=rj_eff, final_provider=p_name, final_model=p_model, status="ok", duration_ms=store.relation_judge_ms, calls=store.relation_judge_calls)
+            if has_embed and embedder.calls > 0:
+                lineage.record_stage(stage="embed", requested_provider=embed_pin.provider or p_name, requested_model=embed_pin.model or p_model, requested_effort="", final_provider=embed_pin.provider or p_name, final_model=embed_pin.model or p_model, status="ok", duration_ms=embedder.ms, calls=embedder.calls)
+            if store.decisions:
+                all_cands = [c for d in store.decisions for c in (getattr(d, "candidates", None) or [])]
+                judge_cands = [c for c in all_cands if c.get("outcome") in ("judge_same", "judge_different")]
+                if judge_cands:
+                    ej_eff = _effective_provider_effort(provider, eff, slot="entity_judge")
+                    lineage.record_stage(stage="entity_judge", requested_provider=p_name, requested_model=p_model, requested_effort=ej_eff, final_provider=p_name, final_model=p_model, status="ok", duration_ms=sum(float(c.get("judge_ms") or 0.0) for c in judge_cands), calls=len(judge_cands))
+        if store.decisions:
+            shadows = [shadow for d in store.decisions if (shadow := getattr(d, "shadow", None))]
+            last_shadow = shadows[-1] if shadows else {}
+            lineage.set_jev({"enabled": bool(judgements.jev_shadow is not None), "role": "shadow", "evaluated": len(shadows), "status": last_shadow.get("status", "disabled" if judgements.jev_shadow is None else "idle"), "model": last_shadow.get("model", getattr(settings, "jev_model", ""))})
+            if judgements.decisions_shadow is not None:
+                d_shadows = [ds for d in store.decisions if isinstance(ds := getattr(d, "decisions_shadow", None), dict)]
+                lineage.set_decisions_shadow({"enabled": True, "role": decisions_shadow_mod.ROLE, "evaluated": len(d_shadows), "status": d_shadows[-1]["plain"].get("status", "idle") if d_shadows else "idle", "model": decisions_shadow_mod.MODEL})
+        model_lineage = lineage.summarize()
+        if graph_only and isinstance(prior_lineage, dict):
+            preserved_stages = [dict(ev) for ev in (prior_lineage.get("stages") or []) if isinstance(ev, dict) and ev.get("stage") in ("summarize", "render_detail")]
+            if preserved_stages:
+                merged_collector = LineageCollector()
+                merged_collector.events = [dict(ev) for ev in (model_lineage.get("stages") or []) if isinstance(ev, dict) and ev.get("stage") not in ("summarize", "render_detail")] + preserved_stages
+                merged_collector.jev = dict(model_lineage.get("jev") or {})
+                merged_collector.decisions_shadow = dict(model_lineage.get("decisions_shadow") or {})
+                model_lineage = merged_collector.summarize()
+            prior_final = prior_lineage.get("final_output_models")
+            if isinstance(prior_final, dict):
+                final_map = model_lineage.setdefault("final_output_models", {})
+                for stage_name in ("summarize", "render_detail"):
+                    if stage_name not in final_map and isinstance(prior_final.get(stage_name), dict):
+                        final_map[stage_name] = dict(prior_final[stage_name])
+        report.model_lineage = model_lineage
+        return {"model_lineage": model_lineage}, es.AGENT_PROVENANCE_META_KEYS
 
-            relation_shadow_answers: list[dict[str, Any] | None] = []
-            if decisions_shadow is not None and relation_shadow_call is not None:
-                relation_shadow_record, relation_shadow_answers = decisions_shadow.collect_relations(relation_shadow_call)
-
-            for pair_idx, (e_node, cand, judgement, judge_ms) in enumerate(judged_results):
-                log_entry: dict[str, Any] = {
-                    "a_id": e_node.id, "a_name": e_node.name, "a_type": e_node.type,
-                    "b_id": cand.id, "b_name": cand.name, "b_type": cand.type,
-                    "score": eval_items[pair_idx][2], "timestamp": time.time(),
-                    "judge": {"status": "error", "judge_ms": judge_ms},
-                    "edge_added": False,
-                }
-                if pair_idx < len(relation_shadow_answers) and relation_shadow_answers[pair_idx] is not None:
-                    log_entry["shadow"] = relation_shadow_answers[pair_idx]
-                relation_log.append(log_entry)
-                if judgement is not None:
-                    log_entry["judge"] = {
-                        "status": "ok", "has_relation": bool(judgement.has_relation), "relation_type": judgement.relation_type,
-                        "direction": judgement.direction, "confidence": judgement.confidence,
-                        "reason": str(judgement.reason or "")[:RELATION_LOG_REASON_MAX], "judge_ms": judge_ms,
-                    }
-                if judgement and judgement.has_relation and judgement.relation_type:
-                    rtype, _ = classify_relation_type(judgement.relation_type)
-                    log_entry["judge"]["relation_class"] = rtype
-                    if judgement.direction == "backward":
-                        s_id, t_id = cand.id, e_node.id
-                        s_name, t_name = cand.name, e_node.name
-                    else:
-                        s_id, t_id = e_node.id, cand.id
-                        s_name, t_name = e_node.name, cand.name
-
-                    # strict: the TBox refusal has a code for the record; the edge result is that of a call that is not strict
-                    try:
-                        added_rel = gstore.add_edge(
-                            s_id,
-                            t_id,
-                            rtype,
-                            confidence=judgement.confidence,
-                            sources=[doc.id],
-                            origin="cross_linked",
-                            materialize_symmetry=(judgement.direction != "bidirectional"),
-                            strict=True,
-                        )
-                    except tbox_inference.TBoxValidationError as exc:
-                        added_rel = None
-                        log_entry["edge_reject"] = exc.code
-                    except ValueError:
-                        added_rel = None
-                        log_entry["edge_reject"] = "entity_missing"
-                    if added_rel is not None:
-                        log_entry["edge_added"] = True
-                        report.relations_added += 1
-                        report.cross_relations_added += 1
-                        report.cross_linked_relations.append(f"{s_name} -> {t_name} ({rtype})")
-                        if cand not in touched_entities:
-                            touched_entities.append(cand)
-                        if judgement.direction == "bidirectional":
-                            gstore.add_edge(
-                                t_id,
-                                s_id,
-                                rtype,
-                                confidence=judgement.confidence,
-                                sources=[doc.id],
-                                origin="cross_linked",
-                                materialize_symmetry=True,
-                            )
-
-    # The record of the relation judgements of this run replaces the record of an earlier run (DECISIONS_SHADOW_DESIGN.md Section 4.1)
-    if relation_log or "relation_log" in doc.meta or relation_shadow_record is not None or "relation_shadow" in doc.meta:
-        doc.meta.pop("relation_log", None)
-        doc.meta.pop("relation_shadow", None)
-        if relation_log:
-            doc.meta["relation_log"] = relation_log
-        if relation_shadow_record is not None:
-            doc.meta["relation_shadow"] = relation_shadow_record
-        dbm.update_document_meta(conn, doc.id, doc.meta, kb_id=tid)
-
-    if not has_provider_lineage:
-        p_name = str(getattr(provider, "name", "?") or "?")
-        raw_p_model = getattr(provider, "model", "")
-        p_model = raw_p_model if isinstance(raw_p_model, str) and raw_p_model else p_name
-        if has_embed and embed_calls[0] > 0:
-            lineage.record_stage(stage="embed", requested_provider=embed_pin.provider or p_name, requested_model=embed_pin.model or p_model, requested_effort="", final_provider=embed_pin.provider or p_name, final_model=embed_pin.model or p_model, status="ok", duration_ms=embed_ms[0], calls=embed_calls[0])
-        if decisions:
-            all_cands = [c for d in decisions for c in (getattr(d, "candidates", None) or [])]
-            judge_cands = [c for c in all_cands if c.get("outcome") in ("judge_same", "judge_different")]
-            if judge_cands:
-                ej_eff = _effective_provider_effort(provider, eff, slot="entity_judge")
-                lineage.record_stage(stage="entity_judge", requested_provider=p_name, requested_model=p_model, requested_effort=ej_eff, final_provider=p_name, final_model=p_model, status="ok", duration_ms=sum(float(c.get("judge_ms") or 0.0) for c in judge_cands), calls=len(judge_cands))
-    if decisions:
-        shadows = [getattr(d, "shadow", None) for d in decisions if getattr(d, "shadow", None)]
-        last_shadow = shadows[-1] if shadows else {}
-        lineage.set_jev({
-            "enabled": bool(jev_shadow is not None),
-            "role": "shadow",
-            "evaluated": len(shadows),
-            "status": last_shadow.get("status", "disabled" if jev_shadow is None else "idle"),
-            "model": last_shadow.get("model", getattr(settings, "jev_model", "")),
-        })
-        if decisions_shadow is not None:
-            d_shadows = [ds for d in decisions if isinstance(ds := getattr(d, "decisions_shadow", None), dict)]
-            lineage.set_decisions_shadow({
-                "enabled": True,
-                "role": decisions_shadow_mod.ROLE,
-                "evaluated": len(d_shadows),
-                "status": d_shadows[-1]["plain"].get("status", "idle") if d_shadows else "idle",
-                "model": decisions_shadow_mod.MODEL,
-            })
-    model_lineage = lineage.summarize()
-    if graph_only and isinstance(prior_lineage, dict):
-        preserved_stages = [dict(ev) for ev in (prior_lineage.get("stages") or []) if isinstance(ev, dict) and ev.get("stage") in ("summarize", "render_detail")]
-        if preserved_stages:
-            merged_collector = LineageCollector()
-            merged_collector.events = [dict(ev) for ev in (model_lineage.get("stages") or []) if isinstance(ev, dict) and ev.get("stage") not in ("summarize", "render_detail")] + preserved_stages
-            merged_collector.jev = dict(model_lineage.get("jev") or {})
-            merged_collector.decisions_shadow = dict(model_lineage.get("decisions_shadow") or {})
-            model_lineage = merged_collector.summarize()
-        prior_final = prior_lineage.get("final_output_models")
-        if isinstance(prior_final, dict):
-            final_map = model_lineage.setdefault("final_output_models", {})
-            for stage_name in ("summarize", "render_detail"):
-                if stage_name not in final_map and isinstance(prior_final.get(stage_name), dict):
-                    final_map[stage_name] = dict(prior_final[stage_name])
-    doc.meta["model_lineage"] = model_lineage
-    report.model_lineage = model_lineage
-    if getattr(doc, "id", None):
-        if cancel_check is not None and cancel_check() is not None:
-            _flush_partial_decisions()
-            return False, "__cancelled__"
-        for idx_bt, targets in validated_bridge_targets.items():
-            resolved_ent = resolved_entity_by_idx.get(idx_bt)
-            if resolved_ent is None:
-                continue
-            for vbt in targets:
-                if not layer_lexicon.is_bridge_class_compatible(resolved_ent.type, vbt.target_entity_type, vbt.bridge_kind):
-                    conn.rollback()
-                    return False, f"422 bridge_homonym_disjoint_blocked: resolved entity {resolved_ent.name!r} ({resolved_ent.type}) is incompatible with target type {vbt.target_entity_type!r}"
-                layer_bridges.upsert_bridge(
-                    conn,
-                    source_kb_id=int(tid),
-                    source_entity_id=resolved_ent.id,
-                    source_document_id=doc.id,
-                    target_theme_id=vbt.target_theme_id,
-                    target_kb_id=vbt.target_kb_id,
-                    resolved_target_kb_id=vbt.resolved_target_kb_id,
-                    resolved_target_entity_id=vbt.resolved_target_entity_id,
-                    target_norm_name=vbt.target_norm_name,
-                    target_entity_type=vbt.target_entity_type,
-                    bridge_kind=vbt.bridge_kind,
-                    origin="ingest_grounded",
-                    status="active",
-                    confidence=1.0,
-                )
-        dbm.update_document_meta(conn, doc.id, doc.meta, kb_id=tid)
-        if not graph_only:
-            _start_contribution_revisions(conn, settings, kb_id=tid, document_id=doc.id)
-        _match_document_theme(conn, kb_id=tid, document_id=doc.id)
-        from ..collaboration.campaign import notices_for_ingest
-
-        report.notices = notices_for_ingest(conn, kb_id=tid, document_id=doc.id)
-        conn.commit()
-        detect_alias_corrections_after_ingest(conn, kb_id=tid, document_id=doc.id, decisions=decisions)
-        _detect_bridge_suggestions_after_ingest(conn, kb_id=int(tid), document_id=doc.id)
-        if not graph_only:
-            _auto_contribute_document(conn, settings, kb_id=tid, document_id=doc.id)
-
+    # The relation judgement gets the summary of this run (a graph-only run keeps the earlier summary).
+    plan = dataclasses.replace(plan, summary=result.summary)
+    provenance = es.ExtractionProvenance(path="api", extraction_id=ext_id, inbox_id=inbox_id, is_revision=is_revision, graph_only=graph_only, settings=settings, recorded_at=time.time(), meta_finalizer=_finalize_provenance, cancel_check=cancel_check, on_progress=on_progress, hook_db_path=None)
+    try:
+        store = es.apply_extraction(conn, plan, judgements, provenance=provenance, commit_mode="per_entity", vstore=vstore, embedder=embedder)
+    except es.ExtractionStoreError as exc:
+        return False, f"{exc.status_code} {exc.code}: {exc.message}"
+    # The copy of the document follows the stored `meta`: a later write of the whole copy (the watch lineage) must not put back a removed key.
+    for key in store.meta_removed:
+        doc.meta.pop(key, None)
+    doc.meta.update(store.meta_set)
+    report.entities_created += store.entities_created
+    report.entities_linked += store.entities_linked
+    report.new_entity_names.extend(store.new_entity_names)
+    report.linked_entity_names.extend(store.linked_entity_names)
+    report.proposals += store.proposals
+    report.relations_added += store.relations_added
+    report.relations_rejected += store.relations_rejected
+    report.cross_relations_added += store.cross_relations_added
+    report.cross_linked_relations.extend(store.cross_linked_relations)
+    if store.decisions:
+        report.has_decision_stream = True
+    if store.heatmap_matrix is not None:
+        report.heatmap_matrix = store.heatmap_matrix
+    if store.notices is not None:
+        report.notices = store.notices
+    if store.cancelled:
+        return False, "__cancelled__"
     return True, None
 
 
-def _detect_bridge_suggestions_after_ingest(conn: sqlite3.Connection, *, kb_id: int, document_id: str) -> None:
-    """Run non-fatal post-commit bridge suggestion scan with zero LLM calls."""
-    import logging
+class ProviderJudgements:
+    """The judgement port of the API path (EXTRACTION_PATH_PARITY_DESIGN.md interpretation 9): the provider judges the same-entity and the relationship questions, and the shadows of the resolver record their answers (owner decision `PO5`: only this path has them).
 
-    if conn.in_transaction:
-        logging.getLogger("claire.layer_lexicon").warning("bridge suggestion scan for %s did not run: open transaction", document_id)
-        return
-    try:
-        layer_lexicon.detect_bridge_suggestions(conn, kb_id=int(kb_id), document_id=document_id)
-        conn.commit()
-    except Exception as exc:  # noqa: BLE001
-        try:
-            conn.rollback()
-        except Exception:  # noqa: BLE001
-            pass
-        logging.getLogger("claire.layer_lexicon").warning("bridge suggestion scan for %s failed: %s: %s", document_id, type(exc).__name__, exc)
+    The lineage of a provider is bound for each judge call, because the resolver and the store run the judge calls on worker threads.
+    """
 
+    path: es.PathName = "api"
+    calls_provider: bool = True
 
-def _run_document_merge_candidate_check(conn: sqlite3.Connection, *, kb_id: int, document_id: str, inbox_id: int | None, is_revision: bool) -> None:
-    """Run non-fatal deterministic merge candidate detection after ingest or revision."""
-    import logging
+    def __init__(self, *, provider: Any, conn: sqlite3.Connection, settings: Any, doc: Document, prompt_worldview: Worldview, lineage: LineageCollector, bind_lineage: bool) -> None:
+        from ..extract import decisions_shadow as decisions_shadow_mod
+        from ..extract.jev import make_jev_shadow
+        from ..extract.resolver import MAX_JUDGE
 
-    if conn.in_transaction:
-        logging.getLogger("claire.document_merge").warning("document merge candidate check for %s did not run: open transaction", document_id)
-        return
-    from ..extract.document_merge import post_ingest_candidate_check, post_revision_candidate_check
+        self._provider = provider
+        self._document_id = doc.id
+        self._prompt_worldview = prompt_worldview
+        self._lineage = lineage
+        self._bind_lineage = bind_lineage
+        self._judge_method = getattr(provider, "judge_same_entity", None)
+        self._relation_method = getattr(provider, "judge_relationship", None)
+        self.answers_relationships = self._relation_method is not None
+        self.entity_judge_workers = max(1, int(getattr(provider, "max_concurrency", MAX_JUDGE) or 1))
+        # Jev has no decision role: it scores the same candidates at the same time and only records the result (JEV_SHADOW_EVALUATION_DESIGN.md, owner decision 2026-11-20)
+        self.jev_shadow = make_jev_shadow(settings)
+        # The Gemini Decisions shadow has no decision role either. It runs for the jobs of all accounts with the server Gemini key (DECISIONS_SHADOW_DESIGN.md DS1, DS3, DS4)
+        self.decisions_shadow = decisions_shadow_mod.make_decisions_shadow(conn, settings)
+        title = doc.title or ""
+        raw_text = doc.raw_text or ""
 
-    if is_revision:
-        post_revision_candidate_check(conn, kb_id=kb_id, document_id=document_id, inbox_id=inbox_id)
-    else:
-        post_ingest_candidate_check(conn, kb_id=kb_id, document_id=document_id, inbox_id=inbox_id)
+        def _shadow_context(ent_name: str, ent_aliases: list[str]) -> dict[str, Any] | None:
+            return decisions_shadow_mod.source_document_context(title, raw_text, [ent_name, *ent_aliases])
 
+        self._shadows = es.ResolverShadows(jev=self.jev_shadow, decisions=self.decisions_shadow, context_fn=_shadow_context if self.decisions_shadow is not None else None, worldview=prompt_worldview)
 
-def detect_alias_corrections_after_ingest(conn: sqlite3.Connection, *, kb_id: int, document_id: str, decisions: list[Any], extra_entity_ids: list[str] | None = None) -> None:
-    """After the ingest of a document is complete, run Detect of the alias correction on the entities that the document merged or created, and make a case for each refused alias (ALIAS_CORRECTION_DESIGN.md Section 7, Section 15 rule 4). No model call. A failure never fails the ingest: it rolls back its own uncommitted writes and writes a warning. The connection must have no open transaction (else a warning, and Detect does not run)."""
-    import logging
+    @property
+    def relation_judge_workers(self) -> int:
+        return max(1, getattr(self._provider, "max_concurrency", 2))
 
-    if conn.in_transaction:
-        # Detect commits its cases; it must not commit or roll back the writes of the caller.
-        logging.getLogger("claire.alias_correction").warning("alias correction Detect after the ingest of document %s did not run: the connection has an open transaction", document_id)
-        return
-    try:
-        from ..extract.alias_correction import detect_after_ingest
+    def _bound_lineage(self) -> contextlib.AbstractContextManager[Any]:
+        bind_fn = getattr(self._provider, "bind_lineage", None)
+        return bind_fn(self._lineage) if (self._bind_lineage and callable(bind_fn)) else contextlib.nullcontext()
 
-        started = time.perf_counter()
-        result = detect_after_ingest(conn, kb_id, decisions or [], extra_entity_ids=extra_entity_ids or [])
-        elapsed_ms = (time.perf_counter() - started) * 1000.0
-        if result.created:
-            logging.getLogger("claire.alias_correction").info("alias correction: document %s made %d case(s) in knowledge base %s (%.1f ms)", document_id, len(result.created), kb_id, elapsed_ms)
-    except Exception as exc:  # noqa: BLE001 - Detect is a side job of the ingest
-        try:
-            conn.rollback()
-        except Exception:  # noqa: BLE001
-            pass
-        logging.getLogger("claire.alias_correction").warning("alias correction Detect after the ingest of document %s failed: %s: %s", document_id, type(exc).__name__, exc)
-
-
-def _auto_contribute_document(conn: sqlite3.Connection, settings: Any, *, kb_id: int, document_id: str) -> None:
-    """After the extraction of a new document of a personal knowledge base, fulfill any pending one-stop target KB contribution and run the automatic rule of its account for this document (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 9.9 rule 4). The merge jobs run after the service job. A failure here never fails the ingest. The canonical origin of the settings lets the run send offers to shared knowledge bases of other servers (KNOWLEDGE_FEDERATION_DESIGN.md Section 12.3)."""
-    try:
-        row = conn.execute("SELECT is_personal, account_id FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
-        if row is None or not row[0] or row[1] is None:
-            return
-        account_id = int(row[1])
-        doc_row = conn.execute("SELECT meta FROM documents WHERE id=? AND kb_id=?", (document_id, int(kb_id))).fetchone()
-        if doc_row is not None and doc_row[0]:
+    def _judge_same_entity(self, nm: str, et: str, obs: list[str], cand: Entity, aliases: list[str] | None = None) -> bool:
+        if self._judge_method is None:
+            return False
+        mc = MergeCandidate(new_name=nm, new_type=et, new_aliases=list(aliases or []), new_observations=obs, cand_name=cand.name, cand_type=cand.type, cand_aliases=cand.aliases, cand_observations=cand.observations)
+        j_kwargs: dict[str, Any] = {}
+        if _accepts_kwarg(self._judge_method, "document_id"):
+            j_kwargs["document_id"] = self._document_id
+        if _accepts_kwarg(self._judge_method, "worldview"):
+            j_kwargs["worldview"] = self._prompt_worldview
+        with self._bound_lineage():
             try:
-                meta = json.loads(doc_row[0]) if isinstance(doc_row[0], str) else {}
-            except Exception:  # noqa: BLE001
-                meta = {}
-            pending_target = meta.pop("pending_target_kb_number", None) if isinstance(meta, dict) else None
-            if pending_target:
-                conn.execute("UPDATE documents SET meta=? WHERE id=? AND kb_id=?", (json.dumps(meta, ensure_ascii=False), document_id, int(kb_id)))
-                conn.commit()
+                return self._judge_method(mc, **j_kwargs)
+            except TypeError:
+                return self._judge_method(mc)
+
+    def same_entity_fn(self, plan: es.StorePlan, entity: es.PlannedEntity) -> Callable[..., bool] | None:
+        return self._judge_same_entity
+
+    def relationship(self, request: es.RelationJudgementRequest) -> RelationJudgement | None:
+        """The judgement of the provider, or None when the call fails (the store records the status ``error``)."""
+        method = self._relation_method
+        if method is None:
+            return None
+        with self._bound_lineage():
+            try:
+                r_kwargs: dict[str, Any] = {}
+                if _accepts_kwarg(method, "document_id"):
+                    r_kwargs["document_id"] = self._document_id
+                if _accepts_kwarg(method, "worldview"):
+                    r_kwargs["worldview"] = self._prompt_worldview
                 try:
-                    from ..accounts import kb_access
-                    from ..collaboration import contributions
-                    from ..core import ids
-                    from ..store import kb_collab
+                    return method(request.candidate, **r_kwargs)
+                except TypeError:
+                    return method(request.candidate)
+            except Exception:  # noqa: BLE001
+                return None
 
-                    target_num = ids.parse_public_id(str(pending_target).strip())
-                    t_row = conn.execute("SELECT id, is_personal, is_public, state FROM knowledge_bases WHERE number=?", (target_num,)).fetchone()
-                    if t_row is not None and int(t_row["is_personal"] or 0) == 0 and str(t_row["state"] or "active") == "active":
-                        target_kb_id = int(t_row["id"])
-                        acc_row = conn.execute("SELECT role FROM accounts WHERE id=?", (account_id,)).fetchone()
-                        is_admin = bool(acc_row is not None and str(acc_row["role"] or "") == "admin")
-                        mem_row = kb_collab.get_membership(conn, target_kb_id, account_id)
-                        membership = None if mem_row is None else (str(mem_row["role"]), str(mem_row["state"]))
-                        actor = kb_access.Actor(account_id=account_id, scope="owner", is_admin=is_admin, membership=membership)
-                        if kb_access.decide(is_personal=False, owner_account_id=None, is_public=bool(t_row["is_public"]), capability="contribute_direct", actor=actor, archived=False) == "allow":
-                            is_reviewer = kb_access.decide(is_personal=False, owner_account_id=None, is_public=bool(t_row["is_public"]), capability="review", actor=actor, archived=False) == "allow"
-                            approved, pending = contributions.direct_mode(conn, kb_id=target_kb_id, account_id=account_id, is_reviewer=is_reviewer, is_admin=is_admin)
-                            contributions.contribute_direct(conn, kb_id=target_kb_id, source_kb_id=int(kb_id), source_document_id=document_id, contributor_account_id=account_id, approved=approved, pending=pending)
-                            conn.commit()
-                except Exception as pending_exc:  # noqa: BLE001
-                    import logging
+    def watch(self, request: es.WatchRequest) -> WatchClassification | None:
+        raise NotImplementedError("The API path classifies the watch after the store (`ensure_watch_classification`); the store asks no watch question in PP2.")
 
-                    conn.rollback()
-                    logging.getLogger("claire.auto_contribution").warning("pending one-stop contribution of document %s failed: %s", document_id, type(pending_exc).__name__)
-        from ..collaboration import auto_contribution
-
-        from ..collaboration.contributions import canonical_origin
-
-        auto_contribution.run_account(conn, account_id, origin=None if settings is None else canonical_origin(settings), documents=[document_id])
-    except Exception as exc:  # noqa: BLE001
-        import logging
-
-        conn.rollback()
-        logging.getLogger("claire.auto_contribution").warning("automatic contribution of document %s failed: %s", document_id, type(exc).__name__)
+    def resolver_shadows(self) -> es.ResolverShadows | None:
+        return self._shadows
 
 
-def _match_document_theme(conn: sqlite3.Connection, *, kb_id: int, document_id: str) -> None:
-    """The theme match of a document of a personal knowledge base, after its extraction (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 8.5 rule 7). It makes no LLM call. A failure here never fails the ingest."""
-    try:
-        row = conn.execute("SELECT is_personal FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
-        if row is None or not row[0]:
-            return
-        if conn.execute("SELECT 1 FROM themes WHERE state='active' LIMIT 1").fetchone() is not None:
-            from ..collaboration import theme_judgement
+class ProviderEmbedder:
+    """The embedding port of the API path: the resolver asks for the vector of an entity only when it needs one (lazy embedding, `D21`). The text is the frame of the plan (`D13`). ``calls`` and ``ms`` are for the model lineage."""
 
-            theme_judgement.match_document(conn, kb_id=kb_id, document_id=document_id)
-        else:
-            worldview_mod.recompute_personal_worldview(conn, int(kb_id))
-        conn.commit()
-    except Exception as exc:  # noqa: BLE001
-        import logging
+    fail_on_target_error: bool = False
 
-        logging.getLogger("claire.theme_judgement").warning("theme match of document %s failed: %s", document_id, type(exc).__name__)
+    def __init__(self, provider: Any, *, pin: EmbedPin, base_model: str, enabled: bool, has_embed: bool) -> None:
+        self._embed_provider = provider
+        self.provider = provider if has_embed else None
+        self.pin = pin
+        self._call_model = pin.model if pin.model and pin.model != base_model else None
+        self._enabled = enabled
+        self.calls = 0
+        self.ms = 0.0
 
+    def embed_fn(self, entity: es.PlannedEntity) -> Callable[[], list[float] | None] | None:
+        if not self._enabled:
+            return None
 
-def _start_contribution_revisions(conn: sqlite3.Connection, settings: Any, *, kb_id: int, document_id: str) -> None:
-    """The document has a new extraction. When it is the root of contributions and its content changed, their revisions start (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 9.5). The merge jobs run after the service job (``IngestService``). A failure here never fails the ingest."""
-    try:
-        if conn.execute("SELECT 1 FROM kb_contributions WHERE root_document_id=? LIMIT 1", (document_id,)).fetchone() is None:
-            return
-        from ..collaboration import contributions
+        def _embed() -> list[float] | None:
+            t0 = time.perf_counter()
+            try:
+                return _call_provider_embed(self._embed_provider, entity.frame_text, title=entity.name, model=self._call_model)
+            finally:
+                self.calls += 1
+                self.ms += (time.perf_counter() - t0) * 1000.0
 
-        contributions.start_revisions(conn, Path(settings.data_dir), root_kb_id=kb_id, root_document_id=document_id)
-    except Exception as exc:  # noqa: BLE001
-        import logging
+        return _embed
 
-        logging.getLogger("claire.contributions").warning("revisions of document %s did not start: %s", document_id, type(exc).__name__)
+    def target_vec(self, entity: es.PlannedEntity) -> Sequence[float] | None:
+        return None
 
 
 def ensure_document_detail(
