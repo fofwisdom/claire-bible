@@ -2641,7 +2641,7 @@ paths:
       tags:
         - "Client Extraction"
       summary: "Submit client-extracted ontology payload for a staged document"
-      description: "Validate extraction payload, compute Option B server embeddings, and commit atomically. A relation endpoint is the exact name of a payload entity or `source_id`/`target_id`; another name gives `dangling_relation_endpoint`. A relation that becomes a self-loop, a domain or range violation, or a cycle after the entity resolution of the commit is not stored and is in `relations_dropped`. After the commit, the document merge candidate check runs as a revision check. The commit result has the campaign notices of the new document in `notices`, as the ingest response. The payload `schema_version` is required and is `agent-extract-v3`. A dry run with no errors returns `judgement_requests`: the same-entity, relationship, and watch judgements that the API path asks its model, with the server prompt text. The payload field `judgements` holds the answers, keyed by `request_id`. An id that the server did not issue for this claim gives 422 `unknown_judgement_request`; an issued id that the commit does not ask has no effect (`agent_unused`); a request with no answer gets the safe default (no merge, no cross-link, no watch; `agent_unanswered`). The commit result has the use of the answers in `judgements`."
+      description: "Validate extraction payload, compute Option B server embeddings, and commit atomically. A relation endpoint is the exact name of a payload entity or `source_id`/`target_id`; another name gives `dangling_relation_endpoint`. A relation that becomes a self-loop, a domain or range violation, or a cycle after the entity resolution of the commit is not stored and is in `relations_dropped`. After the commit, the document merge candidate check runs as a revision check. The commit result has the campaign notices of the new document in `notices`, as the ingest response. The payload `schema_version` is required and is `agent-extract-v3`. A dry run with no errors returns `judgement_requests`: the same-entity, relationship, and watch judgements that the API path asks its model, with the server prompt text. The payload field `judgements` holds the answers, keyed by `request_id`. Keep every earlier answer in `payload.judgements` (a removed answer makes its request `open` again) and repeat the dry run until no request is `open`; there is no round limit. A new claim, a commit, or a restage deletes the issued ids; after a new claim, run the dry run again. A payload with errors gives HTTP 422 also in a dry run; the body is this response with `ok` false and the codes in `errors[].code` (for example `unknown_judgement_request` for an id that the server did not issue for this claim, `judgement_kind_mismatch` for an answer without the fields of the kind of its id, `invalid_judgement_relation_type` for a relation type that is not a seed relation type). Only an error that the commit transaction finds after a clean dry run (a state change between the two calls) gives 422 with the error envelope and a top-level code. An answer that the run does not ask has no effect (dry-run warning `agent_unused`, field `judgements.<request_id>`); a request with no answer gets the safe default (no merge, no cross-link, no change of the watch fields; `agent_unanswered`). The dry run also computes the entity embeddings, and the commit uses the cached vectors: a provider failure gives 503 `embedding_failed`; a failure of the simulation gives 500 `dry_run_failed`; a failure of the commit transaction gives 500 `commit_failed` (nothing is written). The commit result has the use of the answers in `judgements`."
       operationId: v1SubmitExtraction
       x-claire-access: write
       x-claire-surface: system
@@ -2690,6 +2690,18 @@ paths:
                 "$ref": "#/components/schemas/ErrorEnvelope"
         "422":
           description: "Request payload failed schema validation."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "500":
+          description: "Error response."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: "Service unavailable."
           content:
             application/json:
               schema:
@@ -8306,7 +8318,7 @@ components:
               type: array
             - type: "null"
           default: null
-          description: "Dry run only: the server judgements that the commit asks with this payload and the given `judgements` (`same_entity`, `relationship`, `watch`). Each item has `request_id`, `kind`, `status` (`open`, `answered`, `answered_by_entity_id`, `not_reached`: a same-entity request that needs no answer, because a SAME answer of an earlier candidate merged the entity), `worldview`, and `prompt` (the server prompt text of the API path), and the fields of its kind. Answer an item in the payload field `judgements`, keyed by `request_id`, and run the dry run again: an answer can change the later requests. The server records each issued `request_id` for the claim."
+          description: "Dry run only: the server judgements that the commit asks with this payload and the given `judgements` (`same_entity`, `relationship`, `watch`). Each item has `request_id`, `kind`, `status` (`open`, `answered`, `answered_by_entity_id`, `not_reached`: a same-entity request that needs no answer, because a SAME answer of an earlier candidate merged the entity), `worldview`, and `prompt` (the server prompt text of the API path), and the fields of its kind. Answer an item in the payload field `judgements`, keyed by `request_id`: an answer can change the later requests. Keep every earlier answer (a removed answer makes its request `open` again) and repeat the dry run until no request is `open`; there is no round limit. The server records each issued `request_id` for the claim; a new claim, a commit, or a restage deletes the issued ids."
           title: "Judgement Requests"
         judgements:
           anyOf:
@@ -8314,7 +8326,7 @@ components:
               type: object
             - type: "null"
           default: null
-          description: "Commit only: the use of the `judgements` of the payload, also in `meta.client_extraction.judgements` of the document: `answered` (ids that the commit asked and that had an answer), `unanswered` (ids that the commit asked with no answer; the safe default applied: no merge, no cross-link, no watch, recorded as `agent_unanswered`; a request with the status `not_reached` is in neither list), `unused` (issued ids that the commit did not ask; no effect, recorded as `agent_unused`), and `watch` (`answered` or `agent_unanswered`)."
+          description: "Commit only: the use of the `judgements` of the payload, also in `meta.client_extraction.judgements` of the document: `answered` (ids that the commit asked and that had an answer), `unanswered` (ids that the commit asked with no answer; the safe default applied: no merge, no cross-link, no change of the watch fields, recorded as `agent_unanswered`; a request with the status `not_reached` is in neither list), `unused` (the ids of the payload answers that the commit did not ask; no effect; the dry run gives the warning `agent_unused` for each), and `watch` (`answered`, `agent_unanswered`, or null when the commit asked no watch question)."
           title: Judgements
         lease_expires_at:
           anyOf:

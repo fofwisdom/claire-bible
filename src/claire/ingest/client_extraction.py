@@ -121,7 +121,7 @@ class ClientExtractedEntity(ExtractedEntity):
     # If a later change makes the config of the reference model `BridgeTargetSpec` less strict, this override and `ClientBridgeTargetSpec` keep the agent schema strict.
     bridge_targets: list[ClientBridgeTargetSpec] = Field(default_factory=list, max_length=MAX_BRIDGE_TARGETS_PER_ENTITY)  # ty: ignore[incompatible-attribute-override]
     # Envelope field (`ENVELOPE_FIELDS["entity"]`).
-    entity_id: str | None = None
+    entity_id: str | None = Field(default=None, description="A stored entity of the personal KB; the resolver uses it as its first candidate and the reference is a SAME answer; the gates can still merge it into another entity or create a new one (`entity_reference_not_used`).")
 
 
 class ClientExtractedRelation(ExtractedRelation):
@@ -177,7 +177,7 @@ class ClientExtractionPayload(ExtractionContent):
     relations: list[ClientExtractedRelation] = Field(default_factory=list)  # ty: ignore[incompatible-attribute-override]
     # Envelope fields (`ENVELOPE_FIELDS["payload"]`).
     schema_version: str = Field(description=f"The version of the payload contract: {CLIENT_EXTRACTION_SCHEMA_VERSION!r}. Required.")
-    judgements: dict[str, ClientJudgementAnswer] = Field(default_factory=dict, description="The answers to the `judgement_requests` of the dry run, keyed by `request_id`: `{same_entity}` for an `m_` id, `{relation_type, direction, confidence, reason}` for an `r_` id, `{watch_enabled, watch_interval_days, watch_reason}` for a `w_` id. A request with no answer gets the safe default (no merge, no cross-link, no watch).")
+    judgements: dict[str, ClientJudgementAnswer] = Field(default_factory=dict, description="The answers to the `judgement_requests` of the dry run, keyed by `request_id`: `{same_entity}` for an `m_` id, `{relation_type, direction, confidence, reason}` for an `r_` id, `{watch_enabled, watch_interval_days, watch_reason}` for a `w_` id. A request with no answer gets the safe default (no merge, no cross-link, no change of the watch fields). Keep every earlier answer: a removed answer makes its request `open` again.")
     detail: str
     evidence: list[ClientSourceSpan] | None = None
     focus: str | None = None
@@ -199,7 +199,7 @@ ENVELOPE_FIELDS: dict[str, dict[str, str]] = {
         "judgements": "The answers of the agent to the server judgement requests of the dry run (same entity, cross-link, watch; Section 9.3, `J-A`). On the API path the server asks its provider at the same points; the answers are not extraction content.",
     },
     "entity": {
-        "entity_id": "A reference to a stored entity of the personal knowledge base that the agent found with `entity_search`. It selects the entity to merge into; it is not extraction content.",
+        "entity_id": "A reference to a stored entity of the personal knowledge base that the agent found with `entity_search`. The resolver uses it as the first borderline candidate and as the SAME answer for that candidate; the gates of the resolver can still merge the entity into another entity or create a new entity (dry-run warning `entity_reference_not_used`). It is not extraction content.",
     },
     "relation": {
         "source_id": "A reference to a stored entity as the source endpoint of the relation. It selects an entity; it is not extraction content.",

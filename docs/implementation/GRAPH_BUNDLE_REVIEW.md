@@ -51,8 +51,8 @@ Thresholds come from settings `sim_tier_auto_merge` (0.93), `sim_tier_borderline
 
 When the candidate loop starts, `_finish` writes:
 
-- `candidates`: one entry for each candidate (at most 16 vector + 8 FTS). Keys: `id`, `origin` (`vector` or `fts`), `score` (`null` for FTS), `outcome`, `name`, `type`, `cand_obs_count`, `judge_ms` (judge calls only), `jev_noul` (when Jev answered), `decisions_noul` and `decisions_noul_context` (when the Gemini Decisions shadow answered, §5.6). Candidates after the deciding one get `not_reached`; they keep `name` and `type` (before 2026-11-20 they had none).
-- Outcome values: `invariant_reject`, `auto_merge`, `judge_same`, `judge_different`, `judge_cap`, `no_judge`, `not_reached`. Old records can have `jev_filtered` and `jev_hybrid_auto_merge` (removed modes, §5.4).
+- `candidates`: one entry for each candidate (at most 16 vector + 8 FTS). Keys: `id`, `origin` (`vector`, `fts`, or `reference`: the agent payload names the candidate by `entity_id` and the searches did not find it), `score` (`null` for FTS and `reference`), `outcome`, `name`, `type`, `cand_obs_count`, `judge_ms` (judge calls only), `jev_noul` (when Jev answered), `decisions_noul` and `decisions_noul_context` (when the Gemini Decisions shadow answered, §5.6). Candidates after the deciding one get `not_reached`; they keep `name` and `type` (before 2026-11-20 they had none).
+- Outcome values: `invariant_reject`, `auto_merge`, `judge_same`, `judge_different`, `agent_unanswered` (agent path: the payload has no answer to the same-entity request; the resolver does what it does with `judge_different`), `judge_cap`, `no_judge`, `not_reached`. Old records can have `jev_filtered` and `jev_hybrid_auto_merge` (removed modes, §5.4).
 - `input_snapshot`: `name`, `type`, `aliases`, `observations`, `provisional` of the new entity.
 - `gate_params`: `auto`, `borderline`, `relational`, `max_judge`, `adaptive_center`, `embedding_dim`, `embedding_hash_fallback`.
 - A judge merge of an FTS-only candidate stores `score=None` and the reason "Judge confirmed SAME (FTS candidate, no vector score)".
@@ -71,7 +71,7 @@ When the candidate loop starts, `_finish` writes:
 
 - The cross-link step ([EXTRACTION.md](EXTRACTION.md) §6) writes `documents.meta["relation_log"]` for the jobs of all accounts: one entry for each evaluated pair. A new run of the document replaces the list.
 - Entry: `a_id`, `a_name`, `a_type`, `b_id`, `b_name`, `b_type`, `score`, `timestamp`, `judge`, `edge_added`, and optional `edge_reject` and `shadow`.
-- `judge`: `status` (`ok`, or `error` when the judge call raised) and `judge_ms`; with `ok` also `has_relation`, `relation_type`, `direction`, `confidence`, `reason` (at most 300 characters), and `relation_class` (the result of `classify_relation_type`) when the judge gave a relation.
+- `judge`: `status` (`ok`; `error` when the judge call raised; `agent_unanswered` on the agent path when the payload has no answer to the cross-link request, and then no edge is added) and `judge_ms`; with `ok` also `has_relation`, `relation_type`, `direction`, `confidence`, `reason` (at most 300 characters), and `relation_class` (the result of `classify_relation_type`) when the judge gave a relation.
 - `edge_added`: the edge is in the graph. `edge_reject`: the code of the TBox check that refused the edge (`tbox_domain_violation`, `tbox_cycle_detected`, ...), or `entity_missing`.
 - `shadow`: the answer of the Gemini Decisions shadow for the pair (§5.6): `rel_noul`, and `type`, `type_confidence`, `direction`, `direction_confidence` when present. `documents.meta["relation_shadow"]` has the record of the request: `engine`, `role`, `model`, `status`, `questions`, `answered`, `latency_ms`, `input_tokens`.
 
