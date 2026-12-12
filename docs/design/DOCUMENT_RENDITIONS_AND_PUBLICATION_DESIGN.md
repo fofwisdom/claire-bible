@@ -388,7 +388,7 @@ Rules:
 
 ### 5.9 ED9: 게시 to 발행 in all layers (answer to Q4)
 
-Replace the term in all layers for the publication of documents. Keep 게시 for notes. Remove the retired text that uses 발행 in another sense. After the change each word has one concept.
+Replace the term in all layers for the publication of documents. Keep 게시 for notes. *(Amended 2026-12-13, owner decision: "발행으로 통일해주세요". Notes, replies, and quotes also use 발행 in the Korean catalog values (`synd.compose.submit`, `home.note_dlg.*`, `home.thread.posted`, `post.reply.send`, `post.quote.send`). The English values and the keys do not change. The row "Catalog values (ko), notes" below is the earlier state.)* Remove the retired text that uses 발행 in another sense. After the change each word has one concept.
 
 | Layer | Change |
 | :--- | :--- |

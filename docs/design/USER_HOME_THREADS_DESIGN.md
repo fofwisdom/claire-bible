@@ -194,7 +194,7 @@ Public namespaced route (`_namespaced("public", "none")` for `GET` and `HEAD`; e
 | `home.thread.back` | `타임라인` | `Timeline` |
 | `home.thread.open_permalink` | `고유 주소 열기` | `Open the permalink` |
 | `home.thread.published` | `발행` | `Published` |
-| `home.thread.posted` | `게시` | `Posted` |
+| `home.thread.posted` | `발행` | `Posted` |
 | `home.thread.replies` | `답글 {count}` | `{count} replies` |
 | `home.thread.empty` | `아직 답글이 없습니다.` | `No replies yet.` |
 | `home.thread.fetching` | `다른 서버에서 답글을 더 찾고 있습니다. 찾은 답글은 이 자리에 더해집니다.` | `Looking for more replies on other servers. New replies appear here.` |
