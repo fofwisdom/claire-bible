@@ -75,7 +75,7 @@ from . import features as feature_routes
 from . import notifications as notification_routes
 from . import keys as keys_routes
 from .admin import account_role_text, account_status_text
-from .common import icon_html, kb_manager, open_auth_db, reauth_options
+from .common import icon_html, kb_manager, open_auth_db, open_client_db, reauth_options
 
 # 유저 단위 기능 화면(api.accounts_routes.features가 본문을 그리고 console_features.js가 동작을 맡는다).
 FEATURE_SETTINGS_SLUGS: frozenset[str] = frozenset({"telegram", "bundles", "backups"})  # "bundles" is the page /support/bundles
@@ -418,6 +418,14 @@ ADMIN_CONSOLE_GROUP_5_SPECS: tuple[ConsoleSectionSpec, ...] = (
         group_id="admin_system",
         icon="database",
     ),
+    # FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md unit FNU4: the translation service of the server (api.accounts_routes.translation renders the body).
+    ConsoleSectionSpec(
+        slug="translation",
+        path="/admin/translation",
+        area="admin",
+        group_id="admin_system",
+        icon="globe",
+    ),
     # ALIAS_CORRECTION_DESIGN.md Section 11: the graph maintenance (api.accounts_routes.graph_maintenance renders the body).
     ConsoleSectionSpec(
         slug="graph",
@@ -616,6 +624,12 @@ def _build_admin_section_body_and_extra(ctx: AccountsContext, slug: str, princip
 
         body, extra = admin_storage_body(ctx)
         return body, {"admin_storage": extra}
+
+    if slug == "translation":
+        from .translation import admin_translation_body
+
+        body, extra = admin_translation_body(ctx)
+        return body, {"admin_translation": extra}
 
     if slug == "providers":
         body = (
@@ -1277,6 +1291,7 @@ def _account_profile_body(
             attrs={"data-settings-form": "profile-fields"},
         )
         + _settings_languages_html(account)
+        + _settings_translation_html(ctx, account)
         + _settings_time_zone_html(account)
         + _settings_entity_language_html(account)
         + console_card(
@@ -1435,6 +1450,33 @@ def _settings_languages_html(account: accounts_store.Account) -> str:
         reload_on_save=True,
     )
     return console_card(escape(t("console.account.languages.title")), body, id="settings-languages", icon="globe", badge_html=state, hint_html=escape(t("console.account.languages.hint")), split=False, aria_label=t("console.account.languages.title"))
+
+
+def _settings_translation_html(ctx: AccountsContext, account: accounts_store.Account) -> str:
+    """The card "Translation" ``#settings-translation`` (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md unit FNU4): the automatic translation of the account, the target language (the first preferred language), and the service of the server. ``console_account.js`` saves the selection with ``PUT /api/translations/preference``."""
+    from ...store import translation_settings
+    from ...store import translations as translations_store
+
+    conn = open_db(ctx, readonly=True)
+    try:
+        provider = translation_settings.selected_provider(conn)
+    finally:
+        conn.close()
+    client = open_client_db(ctx)
+    try:
+        mode = translations_store.auto_mode(client, account.id)
+    finally:
+        client.close()
+    target = (account.languages or (str(get_locale() or getattr(ctx.settings, "ui_lang", "") or ALWAYS_LANGUAGE),))[0]
+    options = "".join(f'<option value="{name}"{" selected" if name == mode else ""}>{escape(t(f"console.settings.translation.auto.{name}"))}</option>' for name in translations_store.AUTO_MODES)
+    select = f'<select id="pref-translation-auto" class="pref-input" data-translation-auto data-translation-saved="{escape(mode)}">{options}</select>'
+    service_text = t("console.settings.translation.unavailable") if provider is None else t("console.settings.translation.provider", provider=t(f"console.translation.provider.{provider}"))
+    body = (
+        console_field(t("console.settings.translation.auto.label"), select, for_id="pref-translation-auto", hint_html=escape(t("console.settings.translation.target", language=target)))
+        + f'<p class="hint" data-translation-service="{escape(provider or "none")}">{escape(service_text)}</p>'
+        + console_result(attrs={"data-settings-result": True})
+    )
+    return console_card(escape(t("console.settings.translation.title")), body, id="settings-translation", icon="globe", hint_html=escape(t("console.settings.translation.hint")), split=False, aria_label=t("console.settings.translation.title"))
 
 
 def _settings_time_zone_html(account: accounts_store.Account) -> str:

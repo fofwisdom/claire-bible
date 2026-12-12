@@ -107,6 +107,31 @@ def test_visitor_interacts_with_posts_of_the_user_home(tmp_path: Path) -> None:
         conn.close()
 
 
+def test_item_of_an_article_has_the_content_language_of_the_object(tmp_path: Path) -> None:
+    """The item that the account gets for a published document has the content language of the object (contract 1.27), as the object path gives it."""
+    settings, _member_id = _prepare(tmp_path)
+    from claire.store import db as dbm
+
+    conn = dbm.connect_existing(settings.db_file)
+    try:
+        conn.execute("UPDATE documents SET lang='en' WHERE id='doc-uh-1'")
+        conn.commit()
+    finally:
+        conn.close()
+    app = server.create_app(settings, SimpleNamespace(provider=SimpleNamespace(name="stub")))
+    headers = _headers(_session(settings, ADMIN_ID))
+    with TestClient(app, base_url=PUBLIC_URL) as tc:
+        article = next(item for item in _timeline(tc) if item["kind"] == "Article")
+        assert article["language"] == "en"
+        assert tc.post("/api/federation/posts/item", headers=headers, json={"object": article["object_url"]}).status_code == 200
+    conn = client_db.connect_client_existing(client_db.client_db_path(settings.db_file), readonly=True)
+    try:
+        rows = conn.execute("SELECT object_type, language FROM federation_timeline_items WHERE account_id=? AND object_iri=?", (ADMIN_ID, article["object_url"])).fetchall()
+        assert [tuple(row) for row in rows] == [("Article", "en")]
+    finally:
+        conn.close()
+
+
 def test_own_posts_and_posts_that_are_not_public(tmp_path: Path) -> None:
     """An own post has each interaction of each other post. A document of a private knowledge base is not a post for another account."""
     settings, member_id = _prepare(tmp_path, is_public=False)

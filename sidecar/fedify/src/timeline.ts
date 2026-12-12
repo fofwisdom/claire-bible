@@ -8,6 +8,7 @@
 // - The limits of Section 6.3 apply here and in Claire: an object with more content than the limit has no normal form, and only the first attachments within the limit are kept.
 // - A mention of an actor of this server is read from the object document only (unit FP4-8): a Mention tag, or the actor in `to` or `cc`. No tag is fetched.
 // - The quoted object of a post is read from the object document only (unit FP4-9Q): `quote` first, then the other keys (RT9).
+// - The language of a post comes from the language tags of the object only (`contentMap`, `summaryMap`, `nameMap`, or `@language`). No language is detected from the text.
 
 import type { Context, DocumentLoader } from "@fedify/fedify";
 import { type Actor, Article, Audio, Document, getTypeId, isActor, LanguageString, Link, Mention, Note, type Object as ASObject, Page, PUBLIC_COLLECTION, Question, Video } from "@fedify/fedify/vocab";
@@ -271,6 +272,16 @@ async function extractPoll(post: Post, options: LoadOptions): Promise<PollData |
   return { multiple, options: pollOptions, voters_count: votersCount, closed_at: closedAt, closed };
 }
 
+// The language of a post, or null when the object gives none. The language is the first language tag of the content that is not `und` (undetermined); without one, the same of the summary, and then of the name. An object with `content` and `contentMap` has a plain text first and the text with the language after it, thus each value is read, not only the first one.
+export function postLanguage(post: Post): string | null {
+  for (const values of [post.contents, post.summaries, post.names]) {
+    for (const value of values) {
+      if (value instanceof LanguageString && value.locale.language !== "und") return value.locale.baseName.slice(0, 64);
+    }
+  }
+  return null;
+}
+
 // The normal form of a post with the given author, or the reason why it has none.
 export async function normalObject(post: Post, author: TimelineActor, options: LoadOptions): Promise<TimelineObject | "no_id" | "too_large"> {
   if (post.id === null) return "no_id";
@@ -302,7 +313,7 @@ export async function normalObject(post: Post, author: TimelineActor, options: L
     summary: plain(post.summary, 16384),
     sensitive: post.sensitive ?? false,
     content_html: content,
-    language: post.content instanceof LanguageString ? post.content.locale.baseName.slice(0, 64) : null,
+    language: postLanguage(post),
     published_at: seconds(post.published),
     updated_at: seconds(post.updated),
     attachments,

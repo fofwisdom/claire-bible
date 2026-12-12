@@ -53,6 +53,42 @@
     return body;
   }
 
+  // The nodes of HTML that the code of this server made, or that the server cleaned. The markup of a post of another server never comes here (rule D2).
+  function htmlNodes(html) {
+    var holder = document.createElement("template");
+    holder.innerHTML = String(html || "");
+    return holder.content;
+  }
+
+  // The translation controls of a page (translation.js, FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md unit FNU4). A Silvercord page has more than one part with a control: the document or the note of the page, and each opinion. ClaireTranslation has one onChange function and gets the clicks of the page. This object connects them one time and tells each change to all parts.
+  var translation = (function () {
+    var listeners = [];
+    var ready = null;
+    return {
+      // listener(object, part) runs at each change of a translation. The answer resolves to ClaireTranslation when the translation state of the reader is known, or to null on a page without the module.
+      connect: function (listener) {
+        var api = window.ClaireTranslation;
+        // Only a viewer with an account gets a translation: the server puts this mark into the page for such a viewer. A visitor sends no request for the translation state.
+        if (!api || !document.querySelector('meta[name="claire-viewer-account"]')) return Promise.resolve(null);
+        listeners.push(listener);
+        if (ready === null) {
+          api.configure({ onChange: function (object, part) { listeners.forEach(function (fn) { fn(object, part); }); } });
+          document.addEventListener("click", function (event) { api.handleClick(event); });
+          ready = api.load().then(function () { return api; });
+        }
+        return ready;
+      },
+      // Puts the HTML of a control (ClaireTranslation.controlHtml) into its host element; an empty text hides the host. Each change makes new nodes. Thus, when the focus was in the host, it goes to the button of the new control. While a request runs, the control has no button, and the host holds the focus.
+      show: function (host, html) {
+        var focused = host.contains(document.activeElement);
+        host.tabIndex = -1;
+        host.replaceChildren(htmlNodes(html));
+        host.hidden = !html;
+        if (focused && html) (host.querySelector(".tr-btn") || host).focus({ preventScroll: true });
+      }
+    };
+  })();
+
   function create(opts) {
     var root = opts.root;
     var url = opts.url;
@@ -62,6 +98,8 @@
     var state = { started: false, phase: "loading", data: null, known: null, fresh: {}, polls: 0, timer: null, running: false, items: {} };
     var composeState = null;
     var frameState = null;
+    // ClaireTranslation after the translation state of the reader is known. Null before that time, and on a page without the module.
+    var tr = null;
 
     function announce(text) {
       if (!live) return;
@@ -94,18 +132,7 @@
         meta.appendChild(make("span", "chip-pill", rtr("share.sc.op_hidden_badge")));
       }
       article.appendChild(meta);
-      var body = bodyNode(opinion);
-      var row = mentionRowNode(opinion, rtr);
-      if (row) article.appendChild(row);
-      if (opinion.summary || opinion.sensitive) {
-        // A content warning stays closed until the reader opens it (rule D3).
-        var details = make("details", "op-cw");
-        details.appendChild(make("summary", "", opinion.summary || rtr("share.sc.op_cw_default")));
-        details.appendChild(body);
-        article.appendChild(details);
-      } else {
-        article.appendChild(body);
-      }
+      article.appendChild(textNode(opinion, false));
       var actions = make("div", "op-post-actions");
       // RD30: an opinion of an account of this server has the same controls as an opinion of another server.
       if (!opinion.hidden && state.data && state.data.actions) clientButtons(opinion, article).forEach(function (btn) { actions.appendChild(btn); });
@@ -113,6 +140,57 @@
       if (state.data && state.data.moderation && opinion.hideable) actions.appendChild(moderationButton(opinion));
       if (actions.childElementCount > 0) article.appendChild(actions);
       return article;
+    }
+
+    // The text part of one opinion: the mention row, the content warning, the body, and the translation control. While a translation shows, the body has the translated paragraphs and the content warning has the translated text; the mention row does not change. `open`: the content warning is open.
+    function textNode(opinion, open) {
+      var box = make("div", "op-post-text");
+      var fields = tr ? tr.fieldsFor(String(opinion.iri || ""), "post") : null;
+      var body = bodyNode(fields ? { text: fields.segments, language: fields.target_language } : opinion);
+      var row = mentionRowNode(opinion, rtr);
+      if (row) box.appendChild(row);
+      if (opinion.summary || opinion.sensitive) {
+        // A content warning stays closed until the reader opens it (rule D3).
+        var details = make("details", "op-cw");
+        details.open = Boolean(open);
+        details.appendChild(make("summary", "", (fields && fields.summary) || opinion.summary || rtr("share.sc.op_cw_default")));
+        details.appendChild(body);
+        box.appendChild(details);
+      } else {
+        box.appendChild(body);
+      }
+      var control = translationNode(opinion);
+      if (control) box.appendChild(control);
+      return box;
+    }
+
+    // The translation control of an opinion with text, or null. A hidden opinion has no control: the server translates only a post that all readers of the page get.
+    function translationNode(opinion) {
+      var hasText = (Array.isArray(opinion.text) && opinion.text.length > 0) || Boolean(opinion.summary);
+      if (!tr || opinion.hidden || !opinion.iri || !hasText) return null;
+      var language = opinion.language && LANG_RE.test(String(opinion.language)) ? String(opinion.language) : null;
+      var html = tr.controlHtml({ object: String(opinion.iri), part: "post", language: language });
+      if (!html) return null;
+      var holder = make("div", "op-translate");
+      translation.show(holder, html);
+      return holder;
+    }
+
+    // Makes the text part of one opinion again, in its place. A compose panel or a frame that is open in the same opinion stays, and an open content warning stays open.
+    function refreshText(article) {
+      var opinions = state.data && Array.isArray(state.data.opinions) ? state.data.opinions : [];
+      var opinion = opinions.find(function (o) { return String(o.iri || "") === article.dataset.iri; });
+      var old = article.querySelector(":scope > .op-post-text");
+      if (!opinion || !old) return;
+      var warning = old.querySelector(":scope > details.op-cw");
+      var control = old.querySelector(":scope > .op-translate");
+      var focused = Boolean(control && control.contains(document.activeElement));
+      var next = textNode(opinion, Boolean(warning && warning.open));
+      old.replaceWith(next);
+      control = next.querySelector(":scope > .op-translate");
+      // The focus of the reader stays on the control (translation.show has the rule).
+      if (focused && control) (control.querySelector(".tr-btn") || control).focus({ preventScroll: true });
+      if (tr) tr.observe(next);
     }
 
     function postJson(reqUrl, method, body) {
@@ -622,6 +700,8 @@
       }
       root.replaceChildren(box);
       deferThreads(box);
+      // An opinion in another language starts its automatic translation when it comes into view.
+      if (tr) tr.observe(box);
     }
 
     // Long opinion trees (Section 5.10 rule 6): each top-level thread that starts below the first screen gets content-visibility: auto (silvercord.css); never a thread on the first screen.
@@ -700,6 +780,17 @@
         });
     }
 
+    // A change of the translation of one opinion makes only the text part of that opinion again. When the translation state of the reader comes, each opinion on the page gets its control.
+    translation.connect(function (object, part) {
+      if (part !== "post") return;
+      root.querySelectorAll("article.op-post").forEach(function (article) {
+        if (article.dataset.iri === String(object)) refreshText(article);
+      });
+    }).then(function (api) {
+      tr = api;
+      if (api) root.querySelectorAll("article.op-post").forEach(refreshText);
+    });
+
     return {
       // Called each time the tab opens; the first call starts the request.
       open: function () {
@@ -721,7 +812,54 @@
     };
   }
 
-  window.ClaireSilvercordOpinions = { create: create };
+  // translation: the connection of the translation controls of the page. silvercord.js uses it for the control of the document.
+  window.ClaireSilvercordOpinions = { create: create, translation: translation };
+
+  // The note page (note_item.html): the translation of the note of the page. The article names the address of the note and its language. The server made the body and the content warning; they come back when the reader asks for the original.
+  function bootNoteTranslation() {
+    var article = document.getElementById("note-item");
+    var host = document.getElementById("ni-translate");
+    var body = document.getElementById("ni-body");
+    var object = article ? String(article.getAttribute("data-translation-object") || "") : "";
+    if (!host || !body || !object || host.dataset.translationMounted === "1") return;
+    host.dataset.translationMounted = "1";
+    var language = article.getAttribute("data-translation-language") || null;
+    var warning = article.querySelector("details.ni-cw");
+    var warningText = warning ? warning.querySelector("summary") : null;
+    var original = { nodes: Array.prototype.slice.call(body.childNodes), lang: body.getAttribute("lang"), warning: warningText ? warningText.textContent : "" };
+    var api = null;
+    // The fields of the translation that the page shows now, or null for the original.
+    var shown = null;
+
+    function update() {
+      var fields = api.fieldsFor(object, "post");
+      if (fields !== shown) {
+        shown = fields;
+        if (fields) {
+          // content_html is HTML that the server cleaned (translation.service.build_fields), as it cleans the original body of this page. It has no leading mention row: the row of the page stays.
+          body.replaceChildren(htmlNodes(fields.content_html));
+          if (fields.target_language) body.setAttribute("lang", String(fields.target_language));
+        } else {
+          body.replaceChildren.apply(body, original.nodes);
+          if (original.lang) body.setAttribute("lang", original.lang);
+          else body.removeAttribute("lang");
+        }
+        if (warningText) {
+          var template = String(warning.getAttribute("data-cw-template") || "{summary}");
+          warningText.textContent = fields && fields.summary ? template.replace("{summary}", function () { return String(fields.summary); }) : original.warning;
+        }
+      }
+      translation.show(host, api.controlHtml({ object: object, part: "post", language: language }));
+      api.observe(host);
+    }
+
+    translation.connect(function (changed, part) {
+      if (api && changed === object && part === "post") update();
+    }).then(function (found) {
+      api = found;
+      if (api) update();
+    });
+  }
 
   function bootAuto() {
     document.querySelectorAll('[data-opinions-auto="1"][data-opinions-url]').forEach(function (el) {
@@ -733,9 +871,14 @@
     });
   }
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", bootAuto);
-  } else {
+  function bootNotePage() {
     bootAuto();
+    bootNoteTranslation();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bootNotePage);
+  } else {
+    bootNotePage();
   }
 })();

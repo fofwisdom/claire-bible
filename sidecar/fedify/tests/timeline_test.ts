@@ -7,7 +7,7 @@ import { type Activity, Announce, Audio, Collection, Create, CryptographicKey, D
 import { InternalApi } from "../src/internal_api.ts";
 import { didKeyMaterialFromPair, signIfPortable } from "../src/portable.ts";
 import { Sidecar } from "../src/sidecar.ts";
-import { CONTENT_MAX_BYTES, MAX_ATTACHMENTS } from "../src/timeline.ts";
+import { CONTENT_MAX_BYTES, MAX_ATTACHMENTS, normalObject, postLanguage } from "../src/timeline.ts";
 import { fakeClaire, fixture, KEY } from "./fixtures.ts";
 
 const ORIGIN = "https://claire.example.com";
@@ -600,5 +600,27 @@ Deno.test("an unfollowed portable Create(Note) reply mentioning a local portable
     assert.equal(fake.timelineEvents[0].verified_by, "object-integrity-proof");
   } finally {
     restore();
+  }
+});
+
+Deno.test("the language of a remote object comes from contentMap also with a plain content, then from summaryMap, and `und` is no language", async () => {
+  const AS = "https://www.w3.org/ns/activitystreams";
+  const base = { "@context": AS, type: "Note", id: "https://remote.example/notes/lang", attributedTo: DAN, to: `${AS}#Public` };
+  const cases: [string, Record<string, unknown>, string | null][] = [
+    // The normal form of many servers: the same text as `content` and in `contentMap`.
+    ["content and contentMap", { ...base, content: "<p>Hello</p>", contentMap: { en: "<p>Hello</p>" } }, "en"],
+    ["contentMap only", { ...base, contentMap: { ja: "<p>こんにちは</p>" } }, "ja"],
+    ["@language of the context", { ...base, "@context": [AS, { "@language": "de" }], content: "<p>Hallo</p>" }, "de"],
+    ["contentMap with und", { ...base, content: "<p>Hello</p>", contentMap: { und: "<p>Hello</p>" } }, null],
+    ["plain content", { ...base, content: "<p>Hello</p>" }, null],
+    ["summaryMap without content", { ...base, summaryMap: { ko: "요약" } }, "ko"],
+  ];
+  for (const [label, document, expected] of cases) {
+    const post = await Note.fromJsonLd(document);
+    assert.equal(postLanguage(post), expected, label);
+    // The normal form for Claire has the same language.
+    const normal = await normalObject(post, { iri: DAN, name: null, handle: null }, {});
+    assert.ok(typeof normal === "object", label);
+    assert.equal(normal.language, expected, label);
   }
 });

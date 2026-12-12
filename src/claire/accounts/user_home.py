@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 import nh3
 
+from ..api.federation_routes import published_text_languages
 from ..federation.lead_mentions import split_lead_mentions
 from ..federation import moderation
 from ..federation import opinions as opinions_mod
@@ -253,7 +254,8 @@ def _render_article_item(
         "edited_at": None,
         "sensitive": False,
         "cw_summary": None,
-        "language": None,
+        # The language of the text of the card (the summary, else the title): the content language of the object (contract 1.27).
+        "language": published_text_languages(doc, body=doc["detail"], summary=excerpt or None)[1],
         "tags": [],
         "in_reply_to": None,
         "quote_policy": federation_store.DOCUMENT_QUOTE_POLICY,
@@ -553,7 +555,7 @@ def _resolve_parent_post(
                     "url": url,
                     "summary": None,
                     "sensitive": False,
-                    "language": None,
+                    "language": published_text_languages(doc, body=doc["detail"], summary=excerpt or None)[1],
                     "published": obj.published_at,
                     **_segments_and_mentions(content_html),
                     "attachments": 0,

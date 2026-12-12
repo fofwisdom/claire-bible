@@ -7366,8 +7366,14 @@ def create_app(
     def _wants_activitypub_only(request: Request) -> bool:
         return prefers_activitypub(request.headers.get("accept", ""))
 
-    def _note_item_page(found: permalinks.Permalink) -> Response:
-        """The item view of a note (PERMALINK_UNIFICATION_DESIGN.md Section 6): the author, the time, and the text. A note is public."""
+    # The mark of a Silvercord page for a viewer with an account: the scripts of the page ask for the translation state only with it, thus a visitor sends no request (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md unit FNU4).
+    VIEWER_ACCOUNT_META = '<meta name="claire-viewer-account" content="1"/>'
+
+    def _viewer_has_account(principal: Any) -> bool:
+        return principal is not None and principal.account_id is not None and principal.scope != "anonymous"
+
+    def _note_item_page(found: permalinks.Permalink, *, viewer_account: bool = False) -> Response:
+        """The item view of a note (PERMALINK_UNIFICATION_DESIGN.md Section 6): the author, the time, and the text. A note is public. ``viewer_account``: the viewer has an account of this server; the page then has the mark for the translation control and is not for a shared cache."""
         import nh3
 
         from ..store import federation_notes as notes_store
@@ -7398,9 +7404,12 @@ def create_app(
         lead, rest = split_lead_mentions(note.content_html)
         # The row is made here with escaped values and http(s) addresses only; the rest of the note goes through nh3 as before.
         row = lead_mentions_html(lead, label=_t("post.mention.row_label"))
-        body = f'<div class="ni-body">{nh3.clean(rest if lead else note.content_html)}</div>'
+        # The body element names the language of the note for browsers and assistive technology. The script of the page changes it while a translation shows (silvercord_opinions.js).
+        lang_attr = f' lang="{html.escape(note.language, quote=True)}"' if note.language else ""
+        body = f'<div class="ni-body" id="ni-body"{lang_attr}>{nh3.clean(rest if lead else note.content_html)}</div>'
         if note.sensitive:
-            body = f'<details class="ni-cw"><summary>{html.escape(_t("home.timeline.cw_prefix", summary=note.summary or ""))}</summary>{body}</details>'
+            # ``data-cw-template`` is the text of the content warning with the slot of the summary: the script of the page puts the translated summary into it.
+            body = f'<details class="ni-cw" data-cw-template="{html.escape(_t("home.timeline.cw_prefix", summary="{summary}"), quote=True)}"><summary>{html.escape(_t("home.timeline.cw_prefix", summary=note.summary or ""))}</summary>{body}</details>'
         body = row + body
         reply = ""
         if note.in_reply_to_iri:
@@ -7416,6 +7425,9 @@ def create_app(
             description=html.escape(excerpt, quote=True),
             url=html.escape(permalinks.permalink_url(origin, found.token) if origin else permalinks.permalink_path(found.token), quote=True),
             object_url=html.escape(f"{origin}{portable.object_portable_path(note.public_id, portable_did=author.portable_did, portable_path=note.portable_path)}", quote=True),
+            # The address and the language of the note for the translation control (``POST /api/translations`` finds the note by this address).
+            translation_object=html.escape(f"{runtime_cfg.public_origin}{portable.default_portable_object_path(note.public_id)}", quote=True),
+            translation_language=html.escape(note.language or "", quote=True),
             display_name=html.escape(display_name),
             handle=html.escape(f"@{author.username}"),
             home_path=html.escape(f"/@{author.username}/", quote=True),
@@ -7428,6 +7440,9 @@ def create_app(
             opinions_url=html.escape(f"{permalinks.permalink_path(found.token)}/opinions", quote=True),
             i18n_catalog_json=browser_catalog_json(locale, scope="share"),
         )
+        if viewer_account:
+            page = page.replace("</head>", VIEWER_ACCOUNT_META + "</head>", 1)
+            return HTMLResponse(page, headers={"Referrer-Policy": "strict-origin-when-cross-origin", "Vary": "Accept, Cookie", "Cache-Control": "private, no-store"})
         return HTMLResponse(page, headers={"Referrer-Policy": "strict-origin-when-cross-origin", "Vary": "Accept"})
 
     def _note_object_path(public_id: int) -> str:
@@ -7661,7 +7676,7 @@ def create_app(
                 # An ActivityPub client at the permalink goes to the object ID (design U11). 303: the permalink did not move.
                 target_path = await asyncio.to_thread(_note_object_path, int(found.target))
                 return RedirectResponse(target_path, status_code=303, headers={"Vary": "Accept"})
-            return await asyncio.to_thread(_note_item_page, found)
+            return await asyncio.to_thread(lambda: _note_item_page(found, viewer_account=_viewer_has_account(viewer_principal)))
         if found.kind != "document" or document is None:
             # An entity is not at this path: Silvercord is only for ActivityPub object kinds, and the address of an entity is ``/entity/{token}``. No fallback.
             return PlainTextResponse("Not Found", status_code=404)
@@ -7880,6 +7895,34 @@ def create_app(
         if selected is not None:
             doc_for_page["detail"] = selected.detail or ""
             doc_for_page["detail_html"] = selected.detail_html or ""
+        # The text of a document is Korean (EXTRACTION.md Section 2.2). The body element of the page and the citation tags name this language.
+        text_language = "ko"
+        doc_for_page["content_language"] = text_language
+
+        def _translation_source() -> dict[str, Any] | None:
+            # The address and the content language of the published object of the page, for the translation control (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md unit FNU4). These are the object and the language that ``translation.sources`` finds for ``POST /api/translations``. An object that is withdrawn or not public now has no translation: ``None``.
+            from .accounts_routes import rendition_marks
+            from .federation_routes import published_object_content_language, published_object_text
+
+            template = rendition if rendition is not None else PRIMARY_RENDITION_TEMPLATE
+            conn = dbm.connect_existing(s.db_file, readonly=True)
+            try:
+                target = rendition_marks.local_rendition_object(conn, kb_id=kb.id, document_id=found.target, template=template, include_withdrawn=False)
+                obj = None if target is None else federation_store.get_object_for_document(conn, kb_id=kb.id, document_id=found.target)
+                if target is None or obj is None:
+                    return None
+                settings_lang = getattr(s, "ui_lang", "") or None
+                _name, summary, _content = published_object_text(conn, obj, template=template, share_url=None, settings_lang=settings_lang)
+                language = published_object_content_language(conn, obj, template=template, summary=summary, settings_lang=settings_lang)
+                return {"object": f"{base_url}{portable.default_portable_object_path(target[0])}", "language": language}
+            finally:
+                conn.close()
+
+        # Only an account gets a translation (``GET /api/translations/state``): a visitor without a session gets no data for the control.
+        if _viewer_has_account(viewer_principal) and (is_member or readable_kb):
+            translation_source = await asyncio.to_thread(_translation_source)
+            if translation_source is not None:
+                doc_for_page["translation"] = translation_source
 
         viewer_hides_sources = bool(
             kb.is_personal
@@ -7916,7 +7959,7 @@ def create_app(
         active_object_path = rendition_object_path if rendition is not None else doc_object_path
         if active_object_path is not None:
             page = page.replace("</head>", f'<link rel="alternate" type="application/activity+json" href="{html.escape(base_url, quote=True)}{html.escape(active_object_path, quote=True)}"/></head>', 1)
-        # Citation tags (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.7). The author is the account of a personal knowledge base; the date is the publication, else the ingest. The text of a document is Korean (EXTRACTION.md Section 2.2).
+        # Citation tags (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.7). The author is the account of a personal knowledge base; the date is the publication, else the ingest. The language is the language of the text of a document (``text_language``).
         cited_at = published_at if published_at is not None else document.get("fetched_at")
         handle_host = runtime_cfg.handle_host
         citation = render_citation_tags(
@@ -7925,11 +7968,13 @@ def create_app(
             title=str(document.get("title") or ""),
             author_name=owner_name or (f"@{owner_username}" if owner_username else ""),
             publication_date=datetime.fromtimestamp(float(cited_at), tz=timezone.utc).strftime("%Y/%m/%d") if cited_at else "",
-            language="ko",
+            language=text_language,
             creator_handle=f"@{owner_username}@{handle_host}" if (object_id is not None and owner_username) else "",
             indexable=readable_kb,
         )
         page = page.replace("</head>", citation + "</head>", 1)
+        if _viewer_has_account(viewer_principal):
+            page = page.replace("</head>", VIEWER_ACCOUNT_META + "</head>", 1)
         if not readable_kb:
             # Only link access or private membership makes the document readable: search engines must not get the address (U9).
             page = page.replace('<meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1"/>', '<meta name="robots" content="noindex, nofollow"/>')

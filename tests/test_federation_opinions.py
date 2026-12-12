@@ -322,6 +322,7 @@ def test_opinions_item_access_control_and_note_id_collision_guard(internal, monk
     conn = dbm.connect_existing(internal.settings.db_file)
     try:
         conn.execute("INSERT INTO federation_rendition_objects (public_id, parent_public_id, template, created_at, updated_at) VALUES (?, ?, 'concise', ?, ?)", (rendition_id, OBJECT_ID, NOW, NOW))
+        conn.execute("UPDATE documents SET lang='en' WHERE id='doc-published'")
         alice_session = accounts_store.create_account_session(conn, account_id=internal.alice, scope="owner", now=NOW)
         conn.commit()
     finally:
@@ -356,6 +357,13 @@ def test_opinions_item_access_control_and_note_id_collision_guard(internal, monk
         headers = {"Cookie": f"__Host-claire_session={alice_session}", "Origin": ORIGIN}
         # Allowed: target object itself, direct local note, 15-hop local note (16 steps including direct parent -> OBJECT).
         assert http.post("/api/federation/opinions/item", json={"object": OBJECT, "opinion": OBJECT}, headers=headers).status_code == 200
+        # The item of the document object has the content language of the object (contract 1.27), as the object path gives it.
+        client = _client(internal)
+        try:
+            [(item_language,)] = client.execute("SELECT language FROM federation_timeline_items WHERE account_id=? AND object_iri=?", (internal.alice, OBJECT)).fetchall()
+        finally:
+            client.close()
+        assert item_language == internal.get(f"/objects/{OBJECT_ID}").json()["content_language"] == "en"
         assert http.post("/api/federation/opinions/item", json={"object": OBJECT, "opinion": f"{ORIGIN}/ap/objects/{n_valid}"}, headers=headers).status_code == 200
         assert http.post("/api/federation/opinions/item", json={"object": OBJECT, "opinion": f"{ORIGIN}/ap/objects/7115"}, headers=headers).status_code == 200
 

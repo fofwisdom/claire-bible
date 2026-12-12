@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -857,3 +858,45 @@ def test_limit_hides_the_replies_of_the_domain_on_the_user_home_from_a_reader_th
         bob_hdrs = _hdrs(_session(settings, bob_id))
         assert tc.get(f"/@alice_home/posts/{note.public_id}/thread", headers=bob_hdrs).json()["counts"]["replies"] == 2
         assert tc.get(f"/@alice_home/posts/{note.public_id}/thread/{limited_key}", headers=bob_hdrs).status_code == 200
+
+
+def test_article_card_and_own_article_parent_have_the_content_language_of_the_object(tmp_path: Path) -> None:
+    """The Article card of the timeline, the Article post of a thread, and the own Article as the parent of a note have the content language of the published object (contract 1.27)."""
+    settings, alice_id = _prepare(tmp_path)
+    conn = dbm.connect_existing(settings.db_file)
+    try:
+        conn.execute("UPDATE documents SET lang='en' WHERE id='doc-uh-1'")
+        conn.commit()
+        article_id = federation_store.list_objects(conn, alice_id, limit=1)[0].public_id
+    finally:
+        conn.close()
+    reply = _create_note(settings, account_id=alice_id, content_text="More on the article", in_reply_to_iri=f"{PUBLIC_URL}/ap/objects/{article_id}")
+
+    def _languages() -> tuple[str | None, str | None, str | None]:
+        conn = dbm.connect_existing(settings.db_file, readonly=True)
+        client = client_db.connect_client_existing(client_db.client_db_path(settings.db_file))
+        try:
+            alice = accounts_store.AccountStore(conn).get(alice_id)
+            timeline = build_user_home_timeline(conn, client, account=alice, origin=PUBLIC_URL, limit=20, reader_account_id=None)
+            card = next(item for item in timeline["items"] if item["kind"] == "Article")
+            article_thread = build_user_home_thread(conn, client, account=alice, post_id=article_id, origin=PUBLIC_URL, reader_account_id=None)
+            reply_thread = build_user_home_thread(conn, client, account=alice, post_id=reply.public_id, origin=PUBLIC_URL, reader_account_id=None)
+            assert article_thread is not None and reply_thread is not None
+            [parent] = reply_thread["ancestors"]
+            assert parent["iri"] == f"{PUBLIC_URL}/ap/objects/{article_id}"
+            return card["language"], article_thread["post"]["language"], parent["language"]
+        finally:
+            client.close()
+            conn.close()
+
+    # Without a summary the text of the card is the title of the document: the language of the document.
+    assert _languages() == ("en", "en", "en")
+    # With a summary the text of the card is the summary.
+    conn = dbm.connect_existing(settings.db_file)
+    try:
+        kb_id = conn.execute("SELECT kb_id FROM documents WHERE id='doc-uh-1'").fetchone()[0]
+        conn.execute("INSERT INTO extractions (kb_id, document_id, provider, model, prompt_version, raw_response, created_at) VALUES (?, 'doc-uh-1', 'gemini', 'm', 'v1', ?, 1.0)", (kb_id, json.dumps({"summary": "한국어 초록."})))
+        conn.commit()
+    finally:
+        conn.close()
+    assert _languages() == ("ko", "ko", "ko")

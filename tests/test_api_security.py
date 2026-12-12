@@ -544,6 +544,10 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         ("POST", "/api/federation/posts/states"),
         ("POST", "/api/federation/posts/item"),
         ("POST", "/api/federation/lookup"),
+        # Translation of a stored public object (unit FNU4)
+        *((m, "/api/translations/state") for m in ("GET", "HEAD")),
+        ("PUT", "/api/translations/preference"),
+        ("POST", "/api/translations"),
         # Moderation blocks and outbound reports (FNU2b)
         *((m, "/api/account/federation/blocks") for m in ("GET", "HEAD", "POST")),
         ("DELETE", "/api/account/federation/blocks/{block_id}"),
@@ -688,6 +692,8 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
                 "/api/admin/account-backups",
                 "/admin/storage",
                 "/api/admin/storage",
+                "/admin/translation",
+                "/api/admin/translation",
                 "/admin/graph",
                 "/api/admin/graph/overview",
                 "/api/admin/graph/references",
@@ -706,6 +712,8 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         ("POST", "/api/admin/account-backups/restore"),
         ("PUT", "/api/admin/storage"),
         ("POST", "/api/admin/storage/test"),
+        ("PUT", "/api/admin/translation"),
+        ("POST", "/api/admin/translation/test"),
         ("POST", "/api/admin/graph/references/cleanup"),
         ("POST", "/api/admin/graph/tbox/reconcile"),
         ("PATCH", "/api/admin/graph/propositions/{prop_id}"),

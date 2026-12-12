@@ -104,6 +104,7 @@ def _build_graph_html(*, linked: bool) -> str:
     doc_view_css = (_STATIC_DIR / "css" / "doc_view.css").read_text(encoding="utf-8")
     user_home_css = (_STATIC_DIR / "css" / "user_home.css").read_text(encoding="utf-8")
     ap_interactions_css = (_STATIC_DIR / "css" / "ap_interactions.css").read_text(encoding="utf-8")
+    translation_css = (_STATIC_DIR / "css" / "translation.css").read_text(encoding="utf-8")
     mention_field_css = (_STATIC_DIR / "css" / "mention_field.css").read_text(encoding="utf-8")
     local_graph_css = (_STATIC_DIR / "css" / "local_graph.css").read_text(encoding="utf-8")
 
@@ -118,6 +119,7 @@ def _build_graph_html(*, linked: bool) -> str:
     command_palette_js = (_STATIC_DIR / "js" / "command_palette.js").read_text(encoding="utf-8")
     mention_field_js = (_STATIC_DIR / "js" / "mention_field.js").read_text(encoding="utf-8")
     ap_interactions_js = (_STATIC_DIR / "js" / "ap_interactions.js").read_text(encoding="utf-8")
+    translation_js = (_STATIC_DIR / "js" / "translation.js").read_text(encoding="utf-8")
     user_home_ap_js = (_STATIC_DIR / "js" / "user_home_ap.js").read_text(encoding="utf-8")
     local_graph_js = (_STATIC_DIR / "js" / "local_graph.js").read_text(encoding="utf-8")
     app_js = (_STATIC_DIR / "js" / "app.js").read_text(encoding="utf-8")
@@ -181,7 +183,7 @@ def _build_graph_html(*, linked: bool) -> str:
     )
 
     appbar_css = (_STATIC_DIR / "css" / "appbar.css").read_text(encoding="utf-8")
-    css_bundle = _style_tag("workspace", f"\n{theme_css}\n{appbar_css}\n{shared_ui_css}\n{ws_css}\n{local_graph_css}\n{reader_css}\n{doc_view_css}\n{user_home_css}\n{ap_interactions_css}\n{mention_field_css}\n", linked)
+    css_bundle = _style_tag("workspace", f"\n{theme_css}\n{appbar_css}\n{shared_ui_css}\n{ws_css}\n{local_graph_css}\n{reader_css}\n{doc_view_css}\n{user_home_css}\n{ap_interactions_css}\n{translation_css}\n{mention_field_css}\n", linked)
     html = re.sub(r"<link rel=stylesheet href=/static/css/[^>]+>\s*", "", index_tmpl)
     html = html.replace("</head>", f"{css_bundle}\n</head>")
 
@@ -197,7 +199,7 @@ def _build_graph_html(*, linked: bool) -> str:
   };
   window.__CLAIRE_THEMES__ = window.__CLAIRE_CONFIG.themes;"""
 
-    js_text = f"{interaction_timing_js}\n{i18n_js}\n{time_js}\n{api_endpoints_js}\n{icons_js}\n{appbar_js}\n{shared_ui_js}\n{kb_dialogs_js}\n{ingest_dialogs_js}\n{graph_js}\n{doc_content_js}\n{doc_view_js}\n{local_graph_js}\n{reader_js}\n{command_palette_js}\n{mention_field_js}\n{ap_interactions_js}\n{user_home_ap_js}\n{app_js}\n"
+    js_text = f"{interaction_timing_js}\n{i18n_js}\n{time_js}\n{api_endpoints_js}\n{icons_js}\n{appbar_js}\n{shared_ui_js}\n{kb_dialogs_js}\n{ingest_dialogs_js}\n{graph_js}\n{doc_content_js}\n{doc_view_js}\n{local_graph_js}\n{reader_js}\n{command_palette_js}\n{mention_field_js}\n{ap_interactions_js}\n{translation_js}\n{user_home_ap_js}\n{app_js}\n"
     # The configuration has the values of the request, thus it stays in the page. It comes before the code that reads it.
     js_bundle = f"<script>\n{config_js}\n</script>\n{_script_tag('workspace', js_text, True)}" if linked else f"<script>\n{config_js}\n\n{js_text}</script>"
     html = html.replace("</body>", f"{js_bundle}\n</body>")
@@ -217,19 +219,22 @@ def _build_shared_html(*, linked: bool) -> str:
     silvercord_css = (_STATIC_DIR / "css" / "silvercord.css").read_text(encoding="utf-8")
     doc_view_css = (_STATIC_DIR / "css" / "doc_view.css").read_text(encoding="utf-8")
     share_mention_css = (_STATIC_DIR / "css" / "mention_field.css").read_text(encoding="utf-8")
+    share_translation_css = (_STATIC_DIR / "css" / "translation.css").read_text(encoding="utf-8")
     share_mention_js = (_STATIC_DIR / "js" / "mention_field.js").read_text(encoding="utf-8")
     doc_content_js = (_STATIC_DIR / "js" / "renderers" / "doc_content.js").read_text(encoding="utf-8")
     doc_view_js = (_STATIC_DIR / "js" / "doc_view.js").read_text(encoding="utf-8")
     api_endpoints_js = (_STATIC_DIR / "js" / "api_endpoints.js").read_text(encoding="utf-8")
     icons_js = (_STATIC_DIR / "js" / "icons.js").read_text(encoding="utf-8")
     local_graph_js = (_STATIC_DIR / "js" / "local_graph.js").read_text(encoding="utf-8")
+    share_i18n_js = (_STATIC_DIR / "js" / "i18n.js").read_text(encoding="utf-8")
+    translation_js = (_STATIC_DIR / "js" / "translation.js").read_text(encoding="utf-8")
     silvercord_opinions_js = (_STATIC_DIR / "js" / "silvercord_opinions.js").read_text(encoding="utf-8")
     silvercord_js = (_STATIC_DIR / "js" / "silvercord.js").read_text(encoding="utf-8")
     share_tmpl = (_TEMPLATES_DIR / "share.html").read_text(encoding="utf-8")
     time_js = (_STATIC_DIR / "js" / "time.js").read_text(encoding="utf-8")
     interaction_timing_js = (_STATIC_DIR / "js" / "interaction_timing.js").read_text(encoding="utf-8")
 
-    css_bundle = _style_tag("share", f"\n{theme_css}\n{reader_css}\n{local_graph_css}\n{silvercord_css}\n{doc_view_css}\n{share_mention_css}\n", linked)
+    css_bundle = _style_tag("share", f"\n{theme_css}\n{reader_css}\n{local_graph_css}\n{silvercord_css}\n{doc_view_css}\n{share_mention_css}\n{share_translation_css}\n", linked)
     html = re.sub(r"<link rel=stylesheet href=/static/css/[^>]+>\s*", "", share_tmpl)
     html = html.replace("</head>", f"{css_bundle}\n</head>")
 
@@ -237,9 +242,11 @@ def _build_shared_html(*, linked: bool) -> str:
     html = re.sub(r'<script src=["\']?/static/js/doc_view\.js["\']?></script>\s*', "", html)
     html = html.replace("<script src=/static/js/time.js></script>\n", "")
     html = html.replace('<script src="/static/js/interaction_timing.js"></script>\n', "")
+    html = html.replace('<script src="/static/js/i18n.js"></script>\n', "")
     html = html.replace('<script src="/static/js/api_endpoints.js"></script>\n', "")
     html = html.replace('<script src="/static/js/local_graph.js"></script>\n', "")
     html = html.replace('<script src="/static/js/mention_field.js"></script>\n', "")
+    html = html.replace('<script src="/static/js/translation.js"></script>\n', "")
     html = html.replace('<script src="/static/js/silvercord_opinions.js"></script>\n', "")
     html = html.replace('<script src="/static/js/silvercord.js"></script>\n', "")
     idx = html.find("<script>", html.find('id="docdata"'))
@@ -247,7 +254,8 @@ def _build_shared_html(*, linked: bool) -> str:
         reader_js_text = f"\n{time_js}\n{icons_js}\n{doc_content_js}\n{doc_view_js}\n"
         # The script of the template uses these files, thus they come before it.
         html = html[:idx] + _script_tag("share-reader", reader_js_text, True) + "\n" + html[idx:] if linked else html[: idx + 8] + reader_js_text + html[idx + 8 :]
-    sc_bundle = _script_tag("share", f"\n{interaction_timing_js}\n{api_endpoints_js}\n{local_graph_js}\n{share_mention_js}\n{silvercord_opinions_js}\n{silvercord_js}\n", linked)
+    # i18n.js reads the inline catalog of the page; translation.js gets its texts from it.
+    sc_bundle = _script_tag("share", f"\n{interaction_timing_js}\n{share_i18n_js}\n{api_endpoints_js}\n{local_graph_js}\n{share_mention_js}\n{translation_js}\n{silvercord_opinions_js}\n{silvercord_js}\n", linked)
     html = html.replace("</body>", f"{sc_bundle}\n</body>")
     return html
 
@@ -331,7 +339,8 @@ def _build_syndication_html(*, linked: bool) -> str:
     kb_dialogs_js = (_STATIC_DIR / "js" / "kb_dialogs.js").read_text(encoding="utf-8")
     synd_mention_css = (_STATIC_DIR / "css" / "mention_field.css").read_text(encoding="utf-8")
     ap_interactions_css = (_STATIC_DIR / "css" / "ap_interactions.css").read_text(encoding="utf-8")
-    css_bundle = _style_tag("syndication", f"\n{theme_css}\n{appbar_css}\n{shared_ui_css}\n{synd_css}\n{doc_view_css}\n{synd_mention_css}\n{ap_interactions_css}\n", linked)
+    translation_css = (_STATIC_DIR / "css" / "translation.css").read_text(encoding="utf-8")
+    css_bundle = _style_tag("syndication", f"\n{theme_css}\n{appbar_css}\n{shared_ui_css}\n{synd_css}\n{doc_view_css}\n{synd_mention_css}\n{ap_interactions_css}\n{translation_css}\n", linked)
     html = re.sub(r'<link rel="stylesheet" href="/static/css/[^>]+>\s*', "", syndication_tmpl)
     html = html.replace("</head>", f"{css_bundle}\n</head>", 1)
     i18n_js = (_STATIC_DIR / "js" / "i18n.js").read_text(encoding="utf-8")
@@ -346,10 +355,11 @@ def _build_syndication_html(*, linked: bool) -> str:
     synd_compose_js = (_STATIC_DIR / "js" / "syndication_compose.js").read_text(encoding="utf-8")
     synd_mention_js = (_STATIC_DIR / "js" / "mention_field.js").read_text(encoding="utf-8")
     ap_interactions_js = (_STATIC_DIR / "js" / "ap_interactions.js").read_text(encoding="utf-8")
+    translation_js = (_STATIC_DIR / "js" / "translation.js").read_text(encoding="utf-8")
     icons_js = (_STATIC_DIR / "js" / "icons.js").read_text(encoding="utf-8")
     interaction_timing_js = (_STATIC_DIR / "js" / "interaction_timing.js").read_text(encoding="utf-8")
     html = re.sub(r'<script src="/static/js/[^"]+"></script>\s*', "", html)
-    js_bundle = _script_tag("syndication", f"\n{interaction_timing_js}\n{i18n_js}\n{time_js}\n{api_endpoints_js}\n{icons_js}\n{appbar_js}\n{shared_ui_js}\n{kb_dialogs_js}\n{ingest_dialogs_js}\n{command_palette_js}\n{doc_content_js}\n{doc_view_js}\n{synd_live_js}\n{synd_mention_js}\n{synd_compose_js}\n{ap_interactions_js}\n{synd_feeds_js}\n{synd_mediation_js}\n{synd_client_js}\n", linked)
+    js_bundle = _script_tag("syndication", f"\n{interaction_timing_js}\n{i18n_js}\n{time_js}\n{api_endpoints_js}\n{icons_js}\n{appbar_js}\n{shared_ui_js}\n{kb_dialogs_js}\n{ingest_dialogs_js}\n{command_palette_js}\n{doc_content_js}\n{doc_view_js}\n{synd_live_js}\n{synd_mention_js}\n{synd_compose_js}\n{ap_interactions_js}\n{translation_js}\n{synd_feeds_js}\n{synd_mediation_js}\n{synd_client_js}\n", linked)
     html = html.replace("</body>", f"{js_bundle}\n</body>", 1)
     return html
 

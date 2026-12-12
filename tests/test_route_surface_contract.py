@@ -47,6 +47,8 @@ ANY = {"/providers", "/providers/test", "/providers/check", "/limits", "/ingest-
        "/api/federation/posts/states", "/api/federation/posts/item", "/api/federation/intents",
        # Fediverse lookup
        "/api/federation/lookup",
+       # Translation of a stored public object (unit FNU4)
+       "/api/translations", "/api/translations/state", "/api/translations/preference",
        # Quotes (FP4-9Q)
        "/api/federation/quotes", "/api/federation/quotes/{quote_id}",
        # Account feeds (FP4-F1, FP4-F2)
@@ -91,6 +93,8 @@ SYSTEM = {
     "/api/admin/mcp/telemetry",
     "/admin/backups", "/api/admin/account-backups", "/api/admin/account-backups/restore",
     "/admin/storage", "/api/admin/storage", "/api/admin/storage/test",
+    # The translation service of the server (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md unit FNU4)
+    "/admin/translation", "/api/admin/translation", "/api/admin/translation/test",
     # The graph maintenance (ALIAS_CORRECTION_DESIGN.md Section 12.2): the server administrator only.
     "/admin/graph", "/api/admin/graph/overview", "/api/admin/graph/references", "/api/admin/graph/references/cleanup",
     "/api/admin/graph/tbox/reconcile", "/api/admin/graph/propositions/{prop_id}", "/api/admin/graph/tbox/schema",
@@ -176,6 +180,9 @@ ADMIN_KEYS = {
     *((m, p) for p in ("/admin/storage", "/api/admin/storage") for m in ("GET", "HEAD")),
     ("PUT", "/api/admin/storage"),
     ("POST", "/api/admin/storage/test"),
+    *((m, p) for p in ("/admin/translation", "/api/admin/translation") for m in ("GET", "HEAD")),
+    ("PUT", "/api/admin/translation"),
+    ("POST", "/api/admin/translation/test"),
     # ALIAS_CORRECTION_DESIGN.md Section 12.2: the graph maintenance.
     *((m, p) for p in ("/admin/graph", "/api/admin/graph/overview", "/api/admin/graph/references", "/api/admin/graph/tbox/schema", "/api/admin/alias-correction/settings", "/api/admin/alias-correction/report", "/api/admin/alias-correction/cases") for m in ("GET", "HEAD")),
     ("POST", "/api/admin/graph/references/cleanup"),

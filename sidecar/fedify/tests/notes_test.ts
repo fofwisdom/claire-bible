@@ -111,6 +111,7 @@ Deno.test("a reply arrives at the test inbox with inReplyTo and a Mention; the o
     ]);
     // Content warning, and content with the language map (RT8). The HTML is the one that Claire made.
     assert.equal(note.summary, "Greeting");
+    assert.deepEqual(note.summaryMap, { en: "Greeting" });
     assert.equal(note.sensitive, true);
     assert.equal(note.content, record.content);
     assert.deepEqual(note.contentMap, { en: record.content });
@@ -158,7 +159,23 @@ Deno.test("an edited note becomes Update with updated, and a reply to a thread o
     assert.equal(note.audience, group);
     assert.deepEqual(note.cc, [`${ALICE_URL}/followers`, CAROL, group]);
     // Without a language the Note has no language map.
-    assert.ok(!("contentMap" in note) && !("summary" in note));
+    assert.ok(!("contentMap" in note) && !("summary" in note) && !("summaryMap" in note));
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("a content warning of a note without a language has no summaryMap", async () => {
+  const { sidecar, deliveries, setTasks, setAck, setNote, setFollowers, restore } = setup();
+  try {
+    setFollowers([]);
+    setNote({ language: null, mentions: [{ handle: "@carol@remote.example", iri: CAROL }] });
+    setTasks([task(21, "note")]);
+    setAck(21);
+    assert.equal(await sidecar.processInteractionTasks(), 1);
+    const note = deliveries[0].body.object as Record<string, unknown>;
+    assert.equal(note.summary, "Greeting");
+    assert.ok(!("summaryMap" in note) && !("contentMap" in note));
   } finally {
     restore();
   }

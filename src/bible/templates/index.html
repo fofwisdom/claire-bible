@@ -78,6 +78,7 @@
 <link rel=stylesheet href=/static/css/doc_view.css/>
 <link rel=stylesheet href=/static/css/user_home.css/>
 <link rel=stylesheet href=/static/css/ap_interactions.css/>
+<link rel=stylesheet href=/static/css/translation.css/>
 <link rel=stylesheet href=/static/css/mention_field.css/>
 </head>
 <body class="ro ctx-closed" data-auth-scope="unknown" data-active-pane="graph" data-center-view="home">
@@ -176,7 +177,7 @@
             <div id="uh-note-mentions" class="ingest-field"></div>
             <div class="ingest-field"><label class="ingest-label" for="uh-note-content" data-i18n="home.note_dlg.content_label">${t:home.note_dlg.content_label}</label><textarea id="uh-note-content" rows="4" maxlength="500" required data-i18n-placeholder="home.note_dlg.content_placeholder" placeholder="${t:home.note_dlg.content_placeholder}"></textarea></div>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-              <div class="ingest-field"><label class="ingest-label" for="uh-note-lang" data-i18n="home.note_dlg.lang_label">${t:home.note_dlg.lang_label}</label><select id="uh-note-lang"><option value="ko">ko</option><option value="en">en</option></select></div>
+              <div class="ingest-field"><label class="ingest-label" for="uh-note-lang" data-i18n="home.note_dlg.lang_label">${t:home.note_dlg.lang_label}</label><select id="uh-note-lang"><option value="" data-i18n="home.note_dlg.lang_auto">${t:home.note_dlg.lang_auto}</option></select></div>
               <div class="ingest-field"><label class="ingest-label" for="uh-note-quote-policy" data-i18n="home.note_dlg.quote_label">${t:home.note_dlg.quote_label}</label><select id="uh-note-quote-policy"><option value="public" data-i18n="home.note_dlg.quote_public">${t:home.note_dlg.quote_public}</option><option value="followers" data-i18n="home.note_dlg.quote_followers">${t:home.note_dlg.quote_followers}</option><option value="manual" data-i18n="home.note_dlg.quote_manual">${t:home.note_dlg.quote_manual}</option><option value="nobody" data-i18n="home.note_dlg.quote_nobody">${t:home.note_dlg.quote_nobody}</option></select></div>
             </div>
             <p id="uh-note-msg" class="claire-dialog-msg" role="status" aria-live="polite"></p>
@@ -525,6 +526,7 @@
 <script src=/static/js/command_palette.js></script>
 <script src=/static/js/mention_field.js></script>
 <script src=/static/js/ap_interactions.js></script>
+<script src=/static/js/translation.js></script>
 <script src=/static/js/user_home_ap.js></script>
 <script src=/static/js/app.js></script>
 </body>

@@ -147,6 +147,136 @@
     return { row: lead.length ? MF.rowHtml(lead, tr) : "", body: '<div class="uh-post-body">' + holder.innerHTML + "</div>" };
   }
 
+  // --- Translation of a post (static/js/translation.js) ---
+  // The control of a post and the text that a translation changes are in slots (elements without a box). A change of one translation makes only the slots of that post again: the reply panel, the edit form, and an open frame of the post stay.
+
+  // The translated fields of a post while its translation shows, else null.
+  function translatedFields(object) {
+    var api = window.ClaireTranslation;
+    return api && object ? api.fieldsFor(object, "post") : null;
+  }
+
+  // The lang attribute of a translated text: the language that the translation has.
+  function translatedLangAttr(fields) {
+    var tag = fields && fields.target_language ? String(fields.target_language) : "";
+    return LANG_RE.test(tag) ? ' lang="' + esc(tag) + '"' : "";
+  }
+
+  // The slot of the control of a post. It has the address and the language of the post, thus fillTranslationControl() makes the control again without the data of the post.
+  function translationControlSlotHtml(object, language) {
+    var api = window.ClaireTranslation;
+    if (!api || !object) return "";
+    var lang = language && LANG_RE.test(String(language)) ? String(language) : "";
+    return '<span class="tr-slot" data-tr-slot="control" data-tr-for="' + esc(object) + '" data-tr-lang="' + esc(lang) + '">' + api.controlHtml({ object: object, part: "post", language: lang || null }) + "</span>";
+  }
+
+  // The slot of the text of a post. view: "card" (a post of the timeline), "focus" (the selected post of the thread), or "node" (a parent or a reply of the thread).
+  function translationBodySlotHtml(view, object, html) {
+    if (!window.ClaireTranslation || !object) return html;
+    return '<div class="tr-slot" data-tr-slot="body" data-tr-view="' + view + '" data-tr-for="' + esc(object) + '">' + html + "</div>";
+  }
+
+  function translationSlots() {
+    var list = [];
+    ["home-ap-timeline", "home-ap-thread"].forEach(function (id) {
+      var host = document.getElementById(id);
+      if (host) Array.prototype.push.apply(list, host.querySelectorAll("[data-tr-slot]"));
+    });
+    return list;
+  }
+
+  // The control slot that had the focus when its button went away (a request runs): the button that comes back gets the focus again.
+  var translationFocusSlot = null;
+
+  function fillTranslationControl(slot) {
+    var api = window.ClaireTranslation;
+    if (!api) return;
+    var hadFocus = slot.contains(document.activeElement);
+    slot.innerHTML = api.controlHtml({ object: slot.getAttribute("data-tr-for"), part: "post", language: slot.getAttribute("data-tr-lang") || null });
+    var button = slot.querySelector("button");
+    var focusIsFree = !document.activeElement || document.activeElement === document.body;
+    if (button && (hadFocus || (translationFocusSlot === slot && focusIsFree))) button.focus({ preventScroll: true });
+    if (button || !hadFocus) {
+      if (translationFocusSlot === slot) translationFocusSlot = null;
+    } else {
+      translationFocusSlot = slot;
+    }
+  }
+
+  // The post of a text slot: the data that made it.
+  function translationSource(view, object) {
+    if (view === "card") return state.items.find(function (item) { return item.object_url === object; }) || null;
+    var data = state.threadData;
+    if (!data) return null;
+    if (view === "focus") return data.post && data.post.object_url === object ? data.post : null;
+    var entries = (Array.isArray(data.ancestors) ? data.ancestors : []).concat(Array.isArray(data.replies) ? data.replies : []);
+    return entries.find(function (entry) { return entry && entry.iri === object; }) || null;
+  }
+
+  // The post whose translation control has the focus in a container (its address), or null. A new draw of the container gives the focus back with focusTranslationControl().
+  function focusedTranslationObject(container) {
+    var active = document.activeElement;
+    var slot = active && active.closest && container.contains(active) ? active.closest('[data-tr-slot="control"]') : null;
+    return slot ? slot.getAttribute("data-tr-for") : null;
+  }
+
+  function focusTranslationControl(container, object) {
+    if (!object) return;
+    Array.prototype.some.call(container.querySelectorAll('[data-tr-slot="control"]'), function (slot) {
+      var button = slot.getAttribute("data-tr-for") === object ? slot.querySelector("button") : null;
+      if (button) button.focus({ preventScroll: true });
+      return Boolean(button);
+    });
+  }
+
+  function observeTranslations(root) {
+    if (window.ClaireTranslation && root) window.ClaireTranslation.observe(root);
+  }
+
+  // The translation module calls this for each change of the translation of a post (a request starts or ends, or the reader changes between the original and the translation).
+  function refreshTranslatedPost(object) {
+    translationSlots().forEach(function (slot) {
+      if (slot.getAttribute("data-tr-for") !== object) return;
+      if (slot.getAttribute("data-tr-slot") === "control") {
+        fillTranslationControl(slot);
+        return;
+      }
+      var view = slot.getAttribute("data-tr-view");
+      var source = translationSource(view, object);
+      if (!source) return;
+      // An open content warning stays open.
+      var warning = slot.querySelector("details.uh-cw");
+      var wasOpen = Boolean(warning && warning.open);
+      slot.innerHTML = view === "node" ? threadNodeBodyHtml(source) : postBodySectionHtml(source);
+      warning = slot.querySelector("details.uh-cw");
+      if (warning && wasOpen) warning.open = true;
+    });
+    // The poll of the thread compares the parents with the HTML of the last draw: that HTML has the new text now.
+    var ancEl = document.querySelector("#home-ap-thread .uh-th-ancestors");
+    if (ancEl && ancEl.hasAttribute("data-uh-rendered") && state.threadData) ancEl.setAttribute("data-uh-rendered", threadAncestorsHtml(state.threadData.ancestors));
+    observeTranslations(document.getElementById("home-ap-timeline"));
+    observeTranslations(document.getElementById("home-ap-thread"));
+  }
+
+  // The state of the reader arrived: each post gets its control.
+  function refreshTranslationControls() {
+    translationSlots().forEach(function (slot) {
+      if (slot.getAttribute("data-tr-slot") === "control") fillTranslationControl(slot);
+    });
+    observeTranslations(document.getElementById("home-ap-timeline"));
+    observeTranslations(document.getElementById("home-ap-thread"));
+  }
+
+  // One request for the state of the reader, when the page knows that the viewer has an account of this server. A visitor gets no control, and no request goes out.
+  var translationStarted = false;
+  function startTranslation() {
+    var api = window.ClaireTranslation;
+    if (!api || translationStarted || !isSignedInViewer()) return;
+    translationStarted = true;
+    api.configure({ onChange: function (object, part) { if (!part || part === "post") refreshTranslatedPost(object); } });
+    api.load().then(refreshTranslationControls);
+  }
+
   function panelControls(id) {
     return Array.prototype.slice.call(document.querySelectorAll('[aria-controls="' + id + '"]'));
   }
@@ -173,6 +303,38 @@
     panelControls(id).forEach(function (btn) { btn.setAttribute("aria-expanded", "true"); });
     var focusEl = focusId ? document.getElementById(focusId) : null;
     if (focusEl && typeof focusEl.focus === "function") focusEl.focus();
+  }
+
+  // The language options of the new-note form. The first option ("Automatic") is in the page and sends no language. The other options are the preferred languages of the signed-in account: `languages` of GET /api/me is the list that applies (the own list, else the server default language). The page has no other source of this list, thus the form asks one time, when it opens first.
+  var noteLanguagesLoaded = false;
+
+  function languageOptionLabel(tag) {
+    var name = "";
+    try {
+      name = new Intl.DisplayNames([document.documentElement.lang || "en"], { type: "language", fallback: "none" }).of(tag) || "";
+    } catch (e) {
+      name = "";
+    }
+    return name ? name + " (" + tag + ")" : tag;
+  }
+
+  function loadNoteLanguages() {
+    var select = document.getElementById("uh-note-lang");
+    if (!select || noteLanguagesLoaded) return;
+    noteLanguagesLoaded = true;
+    fetch("/api/me", { credentials: "same-origin", headers: { Accept: "application/json" } })
+      .then(function (r) { return r.ok ? r.json() : Promise.reject(new Error("me " + r.status)); })
+      .then(function (me) {
+        (Array.isArray(me && me.languages) ? me.languages : []).forEach(function (tag) {
+          if (typeof tag !== "string" || !LANG_RE.test(tag)) return;
+          var option = document.createElement("option");
+          option.value = tag;
+          option.textContent = languageOptionLabel(tag);
+          select.appendChild(option);
+        });
+      })
+      // The next opening of the form asks again.
+      .catch(function () { noteLanguagesLoaded = false; });
   }
 
   function avatarInitial(actor) {
@@ -415,11 +577,16 @@
   }
 
   function postBodySectionHtml(item) {
+    // The translation of the post, while it shows: its fields replace the original ones.
+    var shown = translatedFields(item.object_url);
+    var langAttr = translatedLangAttr(shown);
     if (item.kind === "Article") {
+      var title = shown && shown.name ? shown.name : item.title;
+      var summaryText = shown && shown.plain_text ? shown.plain_text : item.summary_text;
       return (
         '<div class="uh-article-card">'
-        + '<h3 class="uh-article-title">' + esc(item.title || "") + "</h3>"
-        + (item.summary_text ? '<p class="uh-article-summary">' + esc(item.summary_text) + "</p>" : "")
+        + '<h3 class="uh-article-title"' + (title !== item.title ? langAttr : "") + ">" + esc(title || "") + "</h3>"
+        + (summaryText ? '<p class="uh-article-summary"' + (summaryText !== item.summary_text ? langAttr : "") + ">" + esc(summaryText) + "</p>" : "")
         + '<div class="uh-article-links">'
         + (item.source_type ? '<span class="uh-chip">' + esc(item.source_type) + "</span>" : "")
         + "</div>"
@@ -427,15 +594,18 @@
       );
     }
     var safeContent = postBodyHtml(sanitizeHtml(item.content_html));
+    // The translated text comes without the mentions at its start: the mention row of the original stays, and the translated text gets no second split.
+    var body = shown && shown.content_html ? '<div class="uh-post-body"' + langAttr + ">" + sanitizeHtml(shown.content_html) + "</div>" : safeContent.body;
     if (item.sensitive) {
+      var warning = shown && shown.summary ? shown.summary : item.cw_summary;
       return (
         safeContent.row
         + '<details class="uh-cw"><summary>'
-        + esc(tr("home.timeline.cw_prefix", { summary: item.cw_summary || "" }))
-        + "</summary>" + safeContent.body + "</details>"
+        + esc(tr("home.timeline.cw_prefix", { summary: warning || "" }))
+        + "</summary>" + body + "</details>"
       );
     }
-    return safeContent.row + safeContent.body;
+    return safeContent.row + body;
   }
 
   function replyContextHtml(item) {
@@ -491,7 +661,9 @@
       : '<span class="uh-chip ap">' + icon("comment") + esc(tr("home.timeline.kind_note")) + "</span>";
     var langChip = item.language ? '<span class="uh-chip">' + esc(item.language) + "</span>" : "";
     var editedChip = item.edited_at ? '<span class="uh-chip">' + esc(tr("home.timeline.edited")) + "</span>" : "";
-    var bodyHtml = postBodySectionHtml(item);
+    // The translation control is in the meta line, after the language chip of the post.
+    var translateHtml = translationControlSlotHtml(item.object_url, item.language);
+    var bodyHtml = translationBodySlotHtml("card", item.object_url, postBodySectionHtml(item));
     var replyHtml = replyContextHtml(item);
     var previewHtml = replyPreviewHtml(item);
     var quoteHtml = item.quote && item.quote.iri
@@ -511,6 +683,7 @@
       + editedChip
       + kindChip
       + langChip
+      + translateHtml
       + "</div>"
       + replyHtml
       + bodyHtml
@@ -564,6 +737,7 @@
       + "</section>";
     // A new draw makes new bars: they get the known state of the viewer again.
     if (window.ClaireApInteractions) window.ClaireApInteractions.refresh(host);
+    observeTranslations(host);
   }
 
   function expandIntentTemplate(template, values) {
@@ -782,6 +956,32 @@
     return "";
   }
 
+  // The text part of a thread entry: the mention row, the content warning, and the paragraphs. While the translation of the entry shows, its paragraphs and the text of its warning replace the original ones.
+  function threadNodeBodyHtml(entry) {
+    var shown = translatedFields(entry.iri);
+    var view = entry;
+    if (shown) {
+      view = Object.assign({}, entry);
+      if (Array.isArray(shown.segments) && shown.segments.length) {
+        view.text = shown.segments;
+        if (shown.target_language) view.language = shown.target_language;
+      }
+      if (shown.summary) view.summary = shown.summary;
+    }
+    var mentionsHtml = leadMentionsRowHtml(entry);
+    var bodyContent = segmentsHtml(view);
+    if (view.summary || entry.sensitive) {
+      var cwText = view.summary ? tr("home.timeline.cw_prefix", { summary: view.summary }) : tr("home.timeline.cw_prefix", { summary: "" });
+      bodyContent = mentionsHtml + '<details class="uh-cw"><summary>' + esc(cwText) + "</summary>" + bodyContent + "</details>";
+    } else {
+      bodyContent = mentionsHtml + bodyContent;
+    }
+    if (entry.own_continuation) {
+      bodyContent = '<p class="uh-self-mark">↳ ' + esc(tr("home.timeline.continues")) + "</p>" + bodyContent;
+    }
+    return bodyContent;
+  }
+
   function threadNodeHtml(entry, opts) {
     var o = opts || {};
     var author = entry.author || {};
@@ -793,17 +993,10 @@
     var timeHtml = formatTimeHtml(entry.published, "relative");
     var timeHref = webUrl(entry.url || entry.iri);
     var timeEl = timeHtml ? (timeHref ? '<a href="' + esc(timeHref) + '" target="_blank" rel="nofollow noopener noreferrer">' + timeHtml + "</a>" : timeHtml) : "";
-    var mentionsHtml = leadMentionsRowHtml(entry);
-    var bodyContent = segmentsHtml(entry);
-    if (entry.summary || entry.sensitive) {
-      var cwText = entry.summary ? tr("home.timeline.cw_prefix", { summary: entry.summary }) : tr("home.timeline.cw_prefix", { summary: "" });
-      bodyContent = mentionsHtml + '<details class="uh-cw"><summary>' + esc(cwText) + "</summary>" + bodyContent + "</details>";
-    } else {
-      bodyContent = mentionsHtml + bodyContent;
-    }
-    if (entry.own_continuation) {
-      bodyContent = '<p class="uh-self-mark">↳ ' + esc(tr("home.timeline.continues")) + "</p>" + bodyContent;
-    }
+    // An entry with an address and a text gets the translation control, at the end of its meta line.
+    var hasText = Boolean(entry.summary || segmentsPlainText(entry.text).trim());
+    var translateHtml = entry.iri && hasText ? translationControlSlotHtml(entry.iri, entry.language) : "";
+    var bodyContent = entry.iri && hasText ? translationBodySlotHtml("node", entry.iri, threadNodeBodyHtml(entry)) : threadNodeBodyHtml(entry);
     var hiddenBadge = entry.hidden ? '<span class="uh-chip">' + esc(tr("home.thread.hidden_badge")) + "</span>" : "";
     var frameUrl = safeFrameUrl(entry.frame_url);
     var isFrameOpen = Boolean(entry.iri && state.threadOpenFrames[entry.iri] && frameUrl);
@@ -837,6 +1030,7 @@
       + (timeEl ? "<span>·</span>" + timeEl : "")
       + threadOriginLabelHtml(entry)
       + hiddenBadge
+      + translateHtml
       + "</div>"
       + '<div class="uh-th-node-content">'
       + bodyContent
@@ -911,7 +1105,9 @@
       + '<div><div class="uh-post-author">' + esc(actor.display_name || "") + '</div><div class="uh-th-focus-sub">' + esc(actor.handle || "") + "</div></div>"
       + kindChip + editedChip + langChip
       + "</div>"
-      + postBodySectionHtml(post)
+      // The meta row of the selected post does not wrap: the translation control has its own line below the row.
+      + translationControlSlotHtml(post.object_url, post.language)
+      + translationBodySlotHtml("focus", post.object_url, postBodySectionHtml(post))
       + quoteHtml
       + '<div class="uh-th-focus-time">' + timeHtml + (timeHtml ? " · " : "") + esc(actionType) + "</div>"
       + '<div class="uh-post-foot">'
@@ -948,6 +1144,7 @@
     if (!focusEl || !state.threadData || !state.threadData.post) return;
     focusEl.innerHTML = threadFocusHtml(state.threadData.post, state.threadData);
     if (window.ClaireApInteractions) window.ClaireApInteractions.refresh(focusEl);
+    observeTranslations(focusEl);
   }
 
   function noteErrorText(body) {
@@ -1124,8 +1321,11 @@
       if (!isPoll || ancEl.getAttribute("data-uh-rendered") !== nextAncHtml) {
         var scroller = isPoll && focusEl ? scrollerOf(focusEl) : null;
         var anchorTop = scroller && scroller.scrollTop > 0 ? focusEl.getBoundingClientRect().top : null;
+        var ancTranslation = focusedTranslationObject(ancEl);
         ancEl.innerHTML = nextAncHtml;
         ancEl.setAttribute("data-uh-rendered", nextAncHtml);
+        focusTranslationControl(ancEl, ancTranslation);
+        observeTranslations(ancEl);
         if (anchorTop !== null) scroller.scrollTop += focusEl.getBoundingClientRect().top - anchorTop;
       }
     }
@@ -1136,6 +1336,7 @@
       editMentionField = null;
       focusEl.innerHTML = threadFocusHtml(post, data);
       if (window.ClaireApInteractions) window.ClaireApInteractions.refresh(focusEl);
+      observeTranslations(focusEl);
       loadInteractionStates([post]);
     }
 
@@ -1160,8 +1361,11 @@
             focusedIri = document.activeElement.getAttribute("data-uh-th-frame");
           }
         }
+        var repliesTranslation = focusedTranslationObject(repliesEl);
         repliesEl.innerHTML = nextRepliesHtml;
         if (focusedAttr && focusedIri) focusMatchingThreadControl(repliesEl, focusedAttr, focusedIri);
+        focusTranslationControl(repliesEl, repliesTranslation);
+        observeTranslations(repliesEl);
       }
     }
   }
@@ -1328,6 +1532,8 @@
     document.body.dataset.uhEventsBound = "1";
 
     document.addEventListener("click", function (e) {
+      // A click on a translation control does not open the thread of its post.
+      if (window.ClaireTranslation && window.ClaireTranslation.handleClick(e)) return;
       if (window.ClaireApInteractions && window.ClaireApInteractions.handleClick(e)) return;
       if (e.target.closest("[data-uh-thread-close]")) {
         closeThread({ history: "push", restoreFocus: true });
@@ -1536,6 +1742,7 @@
       }
 
       if (e.target.closest("#uh-new-note-btn")) {
+        loadNoteLanguages();
         openInlinePanel("uh-inline-note-panel", "uh-note-content");
         return;
       }
@@ -1682,9 +1889,10 @@
         var text = textEl ? textEl.value : "";
         var payload = {
           content: mentionField ? window.ClaireMentionField.composeContent(mentionField.handles(), text) : text,
-          language: langEl ? langEl.value : "ko",
           quote_policy: qpEl ? qpEl.value : "public"
         };
+        // Without a selected language (the option "Automatic"), the request has no language: the server selects a preferred language of the account that the text can have.
+        if (langEl && langEl.value) payload.language = langEl.value;
         if (cwEl && cwEl.value.trim()) payload.summary = cwEl.value.trim();
         if (submitBtn) submitBtn.disabled = true;
         if (msgEl) msgEl.textContent = tr("home.note_dlg.posting");
@@ -1778,6 +1986,7 @@
       state.actor = prof.actor;
       state.kbSummary = prof.kb_summary || null;
       state.viewer = prof.viewer || null;
+      startTranslation();
       state.items = (tl && tl.items) || [];
       state.total = (tl && typeof tl.total === "number") ? tl.total : state.items.length;
       state.nextMaxId = (tl && tl.next_max_id) || null;
@@ -1821,6 +2030,7 @@
       state.nextMaxId = (data.timeline && data.timeline.next_max_id) || null;
       bindMobileTabs();
       bindGlobalEvents();
+      startTranslation();
       setUserHomeActive(Boolean(state.actor));
       setMobileTab("timeline", false);
       renderProfileCard();

@@ -1221,14 +1221,27 @@ def _document_language(document: Any) -> str | None:
     return None
 
 
-def _published_object_languages(conn: Any, obj: Any, *, document: Any, body: str, summary: str | None, settings_lang: str | None) -> tuple[str | None, str | None]:
-    """Return ``(name_language, content_language)`` for a published or withdrawn object (contract 1.27)."""
-    if obj.withdrawn_at is not None:
-        return _withdrawn_locale(conn, obj, settings_lang=settings_lang), None
+def published_text_languages(document: Any, *, body: str | None, summary: str | None) -> tuple[str | None, str | None]:
+    """Return ``(name_language, content_language)`` for the text of a published object that is not withdrawn (contract 1.27). ``body`` is the rendition body that gives the title, and ``summary`` is the summary of the object, or ``None`` when the document has none. The function has no I/O: the cards of User Home call it with the document row that they have."""
     doc_lang = _document_language(document)
     name_language = "ko" if renditions_store.body_title(body) else doc_lang
     content_language = "ko" if summary is not None else name_language
     return name_language, content_language
+
+
+def _published_object_languages(conn: Any, obj: Any, *, document: Any, body: str, summary: str | None, settings_lang: str | None) -> tuple[str | None, str | None]:
+    """Return ``(name_language, content_language)`` for a published or withdrawn object (contract 1.27)."""
+    if obj.withdrawn_at is not None:
+        return _withdrawn_locale(conn, obj, settings_lang=settings_lang), None
+    return published_text_languages(document, body=body, summary=summary)
+
+
+def published_object_content_language(conn: Any, obj: Any, *, template: str, summary: str | None, settings_lang: str | None) -> str | None:
+    """The language of ``summary`` and ``content`` of ``published_object_text`` for the same object and ``template``: ``content_language`` of ``_published_object_languages``. ``summary`` is the summary that ``published_object_text`` gave. The local timeline items and the opinions view use it for the ``language`` of an item, so that they agree with the object path. ``None`` for a withdrawn object: its mask has no language."""
+    document = dbm.get_document_row(conn, obj.document_id, kb_id=obj.kb_id)
+    rendition = renditions_store.get_rendition(conn, obj.document_id, obj.kb_id, template)
+    body = "" if document is None else rendition_body_text(document, rendition)
+    return _published_object_languages(conn, obj, document=document, body=body, summary=summary, settings_lang=settings_lang)[1]
 
 
 def published_object_text(conn: Any, obj: Any, *, template: str, share_url: str | None, settings_lang: str | None) -> tuple[str, str | None, str]:

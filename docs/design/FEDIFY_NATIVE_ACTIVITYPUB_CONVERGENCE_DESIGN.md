@@ -1,7 +1,7 @@
 # Fedify-Native ActivityPub Convergence Design (`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN`)
 
 - **Document Identifier**: `DESIGN-FEDIFY-NATIVE-AP-20261208`
-- **Status**: Approved design (owner decisions `FN1`–`FN10` locked 2026-12-08; **Phase 0 (`FNU0`) implemented 2026-12-09; Phase 1 (`FNU1`) implemented 2026-12-09; Phase 1 addition `FNU1a` (fediverse lookup, owner request 2026-12-09) implemented 2026-12-09**; Phase 2 unimplemented; Phase 3 officially deferred). Current implemented state remains in [`../implementation/FEDERATION.md`](../implementation/FEDERATION.md) and [`../implementation/KNOWLEDGE_FEDERATION.md`](../implementation/KNOWLEDGE_FEDERATION.md).
+- **Status**: Approved design (owner decisions `FN1`–`FN10` locked 2026-12-08; **Phase 0 (`FNU0`) implemented 2026-12-09; Phase 1 (`FNU1`) implemented 2026-12-09; Phase 1 addition `FNU1a` (fediverse lookup, owner request 2026-12-09) implemented 2026-12-09**; **addition `FNU4` (language data and reader translation, owner request 2026-12-13) implemented 2026-12-13 with agent decisions `TQ1`–`TQ9` that wait for the owner**; Phase 2 unimplemented; Phase 3 officially deferred). Current implemented state remains in [`../implementation/FEDERATION.md`](../implementation/FEDERATION.md) and [`../implementation/KNOWLEDGE_FEDERATION.md`](../implementation/KNOWLEDGE_FEDERATION.md).
 - **Date**: 2026-12-08 · Base Commit `345f28bd`
 - **Related Documents**: [`../PRINCIPLES.md`](../PRINCIPLES.md), [`ACCOUNT_IDP_AND_FEDIFY_SIDECAR_INTEGRATION_DESIGN.md`](ACCOUNT_IDP_AND_FEDIFY_SIDECAR_INTEGRATION_DESIGN.md), [`FEDERATION_GO_LIVE_DESIGN.md`](FEDERATION_GO_LIVE_DESIGN.md), [`FEDERATION_REMOTE_READING_DESIGN.md`](FEDERATION_REMOTE_READING_DESIGN.md), [`DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md`](DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md), [`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](FEDERATED_SERVER_MANAGEMENT_DESIGN.md), [`KNOWLEDGE_FEDERATION_DESIGN.md`](KNOWLEDGE_FEDERATION_DESIGN.md), [`USER_HOME_ACTIVITYPUB_DESIGN.md`](USER_HOME_ACTIVITYPUB_DESIGN.md), [`USER_HOME_THREADS_DESIGN.md`](USER_HOME_THREADS_DESIGN.md), [`PUBLIC_DOMAIN_BLOCK_LIST_DESIGN.md`](PUBLIC_DOMAIN_BLOCK_LIST_DESIGN.md), [`DATA_STORE_LAYOUT_DESIGN.md`](DATA_STORE_LAYOUT_DESIGN.md), [`CONSOLE_LAYOUT_DESIGN.md`](CONSOLE_LAYOUT_DESIGN.md), [`../implementation/FEDERATION.md`](../implementation/FEDERATION.md), [`../implementation/KNOWLEDGE_FEDERATION.md`](../implementation/KNOWLEDGE_FEDERATION.md)
 
@@ -346,6 +346,111 @@ Phase 3 executes sequentially in three waves (`FNU3a`–`FNU3c`):
   - Gateway hashlink streaming endpoint (`FNU3b`) serves locally stored public actor media and attached non-deleted note media/posters (`Range`/`206`/`HEAD`) without caching remote media on the gateway host.
   - Multi-gateway `portable_gateways_json` list management supports manual origin synchronization (`PATCH /api/account/federation/portable`) while preserving the host server at `gateways[0]`.
   - Outbound `Move` (`POST /api/account/federation/portable/move`) queues `move` and `update_actor` while keeping read access and blocking conflicting re-moves (`409 already_moved`).
+
+### `FNU4`: Language Data and Reader Translation (Contract Stays `1.39`, `client.db` v21, Implemented 2026-12-13)
+
+- **Origin**: Owner request of 2026-12-13, with two parts. (1) When a reader reads an ActivityPub note or document in a language that is different from the preferred language of the reader, the server shows a translation at once through the API of a translation service; without the automatic translation, a button translates. DeepL is necessary, and the agent selects up to three more services. (2) A published note and a published document must have language data, so that other servers can translate them; each missing element must be added. The owner asked for the recommended direction first and for the question of a new decision after it. This unit is not one of the locked decisions `FN1`–`FN10`. It applies `FN1` (the language maps are what Fedify 2.4.6 gives: `LanguageString`), `FN2` (Lane A objects; no new guard), and `FN9`. `Translation` of FEP-22cd stays deferred (`FN8`): that FEP is for a translation that an author publishes as an object, and this unit publishes no translation. The current state is in [`../implementation/FEDERATION.md`](../implementation/FEDERATION.md) Section 40.
+- **Sources (clean room)**: W3C ActivityStreams 2.0 (Section 4.7, natural language values: `contentMap`, `summaryMap`, `nameMap`, `und`), the documentation of Fedify (MIT), the documentation site of Mastodon (the `Translation` entity: content, content warning, poll options, and media descriptions; only public posts; the key `und` for a post without a language), the FEP index (FEP-22cd, FEP-9967, FEP-1311), and the public API documentation of DeepL, Google Cloud Translation, Azure Translator, LibreTranslate, Amazon Translate, and Papago (2026-12-13). No source code of a copyleft implementation was read.
+
+#### Data graph: the language of a text
+
+```mermaid
+flowchart LR
+  subgraph AUTHOR["Author on this server"]
+    COMPOSE["Composer language field<br/>User Home: Automatic, then the preferred languages<br/>/syndication: a language tag"]
+    PREF["Preferred languages of the account<br/>(else the server default language)"]
+    RULE["Script rule<br/>translation/scripts.py"]
+    DOCLANG["documents.lang, documents.meta.lang<br/>rendition body and summary: ko"]
+  end
+  COMPOSE -->|"a selected tag"| NOTELANG["federation_notes.language<br/>(NULL: not known)"]
+  PREF --> RULE
+  RULE -->|"first language that the text can have"| NOTELANG
+  DOCLANG --> OBJLANG["ObjectRecord.name_language<br/>ObjectRecord.content_language"]
+  NOTELANG --> NOTEREC["NoteRecord.language"]
+  subgraph SIDECAR["Fedify sidecar, Lane A"]
+    BUILDNOTE["buildNote<br/>content + contentMap<br/>summary + summaryMap"]
+    BUILDART["buildArticle<br/>name + nameMap, summary + summaryMap,<br/>content + contentMap"]
+    READLANG["postLanguage<br/>contentMap, then summaryMap, then nameMap<br/>(und is no language)"]
+  end
+  NOTEREC --> BUILDNOTE
+  OBJLANG --> BUILDART
+  BUILDNOTE --> REMOTE["Other servers"]
+  BUILDART --> REMOTE
+  REMOTE -->|"Create, Update, lookup, fill"| READLANG
+  READLANG --> STORED["federation_timeline_items.language<br/>federation_opinions.language"]
+  STORED --> VIEW["language of each item in a view"]
+  NOTELANG --> VIEW
+  OBJLANG --> VIEW
+  VIEW --> DECIDE["Translation decision of the reader"]
+```
+
+#### Workflow graph: one translation
+
+```mermaid
+flowchart TD
+  PAGE["A page shows a post<br/>(User Home, /syndication, Silvercord)"] --> STATE["translation.js reads GET /api/translations/state<br/>(a visitor without an account gets no control)"]
+  STATE --> WANT{"Language of the post<br/>against the preferred languages"}
+  WANT -->|"the first preferred language"| NOCTRL["No control"]
+  WANT -->|"another language, automatic translation off or the language is in the list"| BUTTON["Button: Translate"]
+  WANT -->|"automatic translation applies, or no language"| VISIBLE["Request when the post comes into view"]
+  BUTTON -->|"click: mode manual"| POST["POST /api/translations<br/>object, part, mode"]
+  VISIBLE -->|"mode auto"| POST
+  POST --> SOURCE{"Stored public object?<br/>sources.object_source"}
+  SOURCE -->|"no"| E404["404 not_found"]
+  SOURCE -->|"yes"| DECIDE{"service.decide<br/>language + script rule"}
+  DECIDE -->|"no text, same language, automatic off,<br/>reader language, language not known"| NOTR["translated: false + reason"]
+  DECIDE -->|"translate"| PLAN["service.plan<br/>the mention row stays, marks translate=no,<br/>a long body in parts"]
+  PLAN --> CACHE{"Stored answer?<br/>client.db translation_cache"}
+  CACHE -->|"yes"| FIELDS
+  CACHE -->|"no"| LIMIT{"Daily limit and rate limit of the account"}
+  LIMIT -->|"over"| E429["429 daily_limit or rate_limited"]
+  LIMIT -->|"ok"| CALL["One request to the service<br/>(LibreTranslate: /detect first for a text without a language)"]
+  CALL -->|"error"| E502["502 translation_failed + code"]
+  CALL --> STORE["Store the answer and the use"]
+  STORE --> CHECK{"A detected language:<br/>possible by the script rule?<br/>a language that the reader reads?"}
+  CHECK -->|"not possible, or the reader reads it"| NOTR
+  CHECK -->|"ok"| FIELDS["service.build_fields<br/>clean HTML, segments, plain text, title,<br/>content warning, poll options, media descriptions"]
+  FIELDS --> SHOW["The page shows the translation,<br/>the service, the source language, and Show original"]
+```
+
+#### Part A: language data on the wire (Lane A, no contract change)
+
+| Item | Gap that was found | Change |
+| :--- | :--- | :--- |
+| `L1` | The content warning of a note had no language (`summary` only). | `buildNote` writes `summary` with `summaryMap` when the note has a language. |
+| `L2` | **Incoming language was lost.** An object with `content` and `contentMap` (the normal form of Mastodon and of this server) gives a plain string first in Fedify, and the sidecar read only the first value: `language` was NULL for such posts. | `timeline.ts::postLanguage` reads each value: the first language tag of the content that is not `und`, then of the summary, then of the name. Posts that are stored already keep NULL: the object is not stored, and the next `Update` or fetch gives the language. |
+| `L3` | The default language of a new note was the interface language (`en` or `ko`), not the first preferred language; an English note of a Korean account got `ko`. | A new note without a selected language gets the first preferred language that its text can have by the script rule. When the rule excludes each preferred language, the note has no language (no `contentMap`), and a reader finds the language. An edit keeps the language. |
+| `L4` | The composer of User Home had a fixed list `ko`, `en` and always sent `ko` first. | The list is "Automatic" (no language in the request, rule `L3`) and the preferred languages of the account. |
+| `L5` | The cards of an own `Article` gave `language: null`, thus a reader could not get a decision for them. | The cards give the content language of the object (`published_text_languages`, the rule of the object path). |
+
+Not changed, with the reason: a poll option and a media description get no `nameMap` (no convention is documented, and a vote names an option by its `name`); the actor profile gets no language map (the request names notes and documents); `Translation` of FEP-22cd (`FN8`).
+
+#### Part B: reader translation
+
+- **Services** (`src/claire/translation/providers.py`): `deepl` (API v2, header key; a key that ends with `:fx` uses the free host), `google` (Cloud Translation Basic v2, API key; Advanced v3 accepts no API key), `azure` (Translator, API version `2026-06-06`, key and optional region), and `libretranslate` (a server of the administrator; an open, self-hosted service). Each one takes HTML and several texts in one request. Not selected: Amazon Translate (Signature Version 4, one text of 10,000 bytes for each request, HTML only as a document) and Papago (two-part credential, 13 languages, one text of 5,000 characters for each request).
+- **Settings of the server** (`src/claire/store/translation_settings.py`, console section `/admin/translation`): one service for the server, its key (encrypted, never in an answer), the address of a LibreTranslate server, the Azure region, the daily characters of an account, a test, and the use numbers. No environment variable. A change applies at once.
+- **Setting of the account** (`client.db` `translation_account_settings`, card "Translation" on `/account/profile`): the automatic translation `off` (the default), `unlisted` (a language that is not in the preferred languages), or `not_first` (each language that is not the first preferred language). The target language is the first preferred language.
+- **Source of the text** (`src/claire/translation/sources.py`): the server translates only a stored public object that the request names by its address: a note or a published document of this server (the card: title and abstract; the part `body`: the title, the summary, and the compiled body of the page of the document), or a stored public post of another server. The request has no text. Thus the service gets only text that is public on the network (`RD11`), and an account cannot use the service of the server for other text.
+- **Decision** (`src/claire/translation/service.py::decide`) and the **script rule** (`src/claire/translation/scripts.py`): the rule gives only the fact "this text cannot be in language X" from the writing system (a text in kana is not Korean and not English). It never gives a language. A language of an object that its text cannot have is a wrong label, and the service then detects the language.
+- **Stored answers and limits** (`src/claire/store/translations.py`, `client.db` v21): `translation_cache` (key: a hash of the service, the target language, the source language of the request, and the texts; no text of the source and no account), `translation_usage` (requests and characters of an account for each UTC day). A stored answer costs no request. A new request is refused over the daily characters of the account or over 60 requests in 60 seconds.
+- **Pages** (`src/bible/static/js/translation.js`): one module for User Home, `/syndication`, and the Silvercord pages. It shows the button, starts the automatic request when a post comes into view (3 at a time), and switches between the translation and the original. The translated HTML of a service is cleaned on the server before a page gets it. A page asks for the translation state only for a viewer with an account, thus a visitor sends no request.
+
+#### Decisions of the agent (not owner decisions; each one is a question for the owner)
+
+| # | Decision in the code | Other option |
+| :--- | :--- | :--- |
+| `TQ1` | The three more services are Google Cloud Translation Basic, Azure Translator, and LibreTranslate. | Papago (strong for Korean) or Amazon Translate in place of one of them. |
+| `TQ2` | One service and one key for the server; the administrator pays. | Each account can also store an own key. |
+| `TQ3` | The automatic translation of an account is off until the person selects it. | On for each account when the server has a service. |
+| `TQ4` | Each preferred list has English (decision `P4` of the preferred languages). Thus `unlisted` does not translate English, and `not_first` is the selection for a reader that wants English translated too. | A separate list "languages that I read" for the translation. |
+| `TQ5` | A post without a language starts an automatic request only when the script rule tells that the text is in no language that the reader reads. A Latin-script post without a language (it can be English) gets the button only. | Always let the service detect the language (more requests), or never (the button only). |
+| `TQ6` | Only a signed-in account gets a translation. | A visitor without an account gets it too (cost for the server). |
+| `TQ7` | A document body is translated only for a published document of a public knowledge base (the ActivityPub object). | Also a document that only its owner reads. |
+| `TQ8` | A new note whose text can be in no preferred language of the author is published without a language. | The first preferred language as before (a wrong label is then possible). |
+| `TQ9` | 100,000 characters for each account and UTC day (the administrator changes it; 0 is no limit); a stored answer goes after 30 days without a reader. | Other numbers. |
+
+- **Not done, and known limits**: a body of a rendition of another Claire server (`remote_renditions`) has no translation and its item has no language; a post with a wrong language label that is the first preferred language of the reader shows no control; a service that does not support the target language gives the error `rejected` (the list of languages of a service is not read); only LibreTranslate was observed live (version 1.10.0, local container); the requests to DeepL, Google, and Azure agree with their documentation and are tested with a recorded shape only; LibreTranslate documents no "do not translate" mark, but version 1.10.0 obeys `translate="no"` (measured). With that local LibreTranslate server, the path was observed in a browser from the service selection on `/admin/translation` to the automatic translation of Japanese notes on User Home and on a Silvercord note page (2026-12-13).
+- **Verification**: `deno task check`, `deno task test`, `.venv/bin/pytest tests/test_translation.py tests/test_e2e_federation_outbound.py tests/test_user_home_threads.py tests/test_post_interactions.py tests/test_federation_opinions.py tests/test_route_surface_contract.py tests/test_api_security.py tests/test_console_ui_contract.py tests/test_i18n_catalog.py`, and `e2e/translation_stream.spec.js`, `e2e/translation_silvercord.spec.js`.
 
 ---
 

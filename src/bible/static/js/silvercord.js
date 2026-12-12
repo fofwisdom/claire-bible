@@ -184,6 +184,83 @@
     });
   }
 
+  /* --- Translation of the document (translation.js, FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md unit FNU4) --- */
+  // dc.translation names the published object of the page and its content language; the server gives it only to a reader with an account. The control is below the metadata of the document (share.html). While the translation shows, the title has the translated name and the body area has the translated body. The translated body goes through the render path of the original body (ClaireDocView.renderBodyHtml and enhanceDocumentBody).
+  var trSource = dc.translation && typeof dc.translation === "object" && dc.translation.object ? dc.translation : null;
+  var trHost = document.getElementById("sc-translate");
+  var trHub = window.ClaireSilvercordOpinions ? window.ClaireSilvercordOpinions.translation : null;
+  var trDocView = window.ClaireDocView;
+  if (trSource && trHost && trHub && trDocView) {
+    var trObject = String(trSource.object);
+    var trLanguage = trSource.language ? String(trSource.language) : null;
+    var trTitle = document.getElementById("sc-doc-title-text");
+    var trOriginalTitle = trTitle ? trTitle.textContent : "";
+    var trApi = null;
+    // The fields of the translation that the body area shows now, or null for the original body.
+    var trShown = null;
+
+    // True while the body area shows a rendition of another server (a sandbox frame): the object of the page is not the text on the screen.
+    var trRemoteShown = function () {
+      var select = document.getElementById("sc-rendition-select");
+      return Boolean(select && String(select.value || "").indexOf("remote:") === 0);
+    };
+
+    var trRenderBody = function (fields) {
+      var bodyEl = document.getElementById("sc-rendition-body");
+      if (!bodyEl) return;
+      var data = fields && fields.content_html ? Object.assign({}, dc, { detail_html: fields.content_html, content_language: fields.target_language }) : dc;
+      bodyEl.innerHTML = trDocView.renderBodyHtml(data, { t: rtrFn });
+      trDocView.enhanceDocumentBody(bodyEl, { t: rtrFn });
+      if (typeof window.reapplySilvercordEntityMarks === "function") window.reapplySilvercordEntityMarks();
+      if (typeof window.updateSharedRail === "function") window.updateSharedRail();
+    };
+
+    // The abstract card of the page with the translated summary, or with the original one. The card escapes its text (renderAbstractHtml).
+    var trAbstractShown = null;
+    var trRenderAbstract = function (fields) {
+      var summary = fields && fields.summary ? String(fields.summary) : null;
+      var card = document.querySelector("section.doc-abstract-card");
+      if (!card || !dc.summary || summary === trAbstractShown) return;
+      var holder = document.createElement("div");
+      holder.innerHTML = trDocView.renderAbstractHtml(summary ? Object.assign({}, dc, { summary: summary }) : dc, { t: rtrFn });
+      var next = holder.firstElementChild;
+      if (!next) return;
+      if (summary && fields.target_language) next.setAttribute("lang", String(fields.target_language));
+      card.replaceWith(next);
+      trAbstractShown = summary;
+      if (typeof window.updateSharedRail === "function") window.updateSharedRail();
+    };
+
+    // bodyReplaced: the rendition bar put a body into the body area (the original body of the page, or the frame of another server).
+    var trSync = function (bodyReplaced) {
+      if (!trApi) return;
+      if (bodyReplaced) trShown = null;
+      var remote = trRemoteShown();
+      var fields = remote ? null : trApi.fieldsFor(trObject, "body");
+      if (!remote && fields !== trShown) {
+        trRenderBody(fields);
+        trShown = fields;
+      }
+      trRenderAbstract(fields);
+      if (trTitle) {
+        trTitle.textContent = fields && fields.name ? String(fields.name) : trOriginalTitle;
+        if (fields && fields.name && fields.target_language) trTitle.setAttribute("lang", String(fields.target_language));
+        else trTitle.removeAttribute("lang");
+      }
+      trHub.show(trHost, remote ? "" : trApi.controlHtml({ object: trObject, part: "body", language: trLanguage }));
+      trApi.observe(trHost);
+    };
+
+    // share.html calls this function after each change of the body area by the rendition bar.
+    window.syncSilvercordTranslation = function () { trSync(true); };
+    trHub.connect(function (object, part) {
+      if (object === trObject && part === "body") trSync(false);
+    }).then(function (api) {
+      trApi = api;
+      trSync(false);
+    });
+  }
+
   function syncRailVisibility() {
     if (!srail) return;
     var hide = state.activeTab !== "doc" || mobileDialog.open;

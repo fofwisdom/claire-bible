@@ -1512,6 +1512,126 @@
     }
   }
 
+  // --- /admin/translation: the translation service of the server (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md unit FNU4). The server renders the form with the values and the texts; only the changed values go to the server. ---
+  function initTranslationSection() {
+    var form = document.getElementById("admin-translation-form");
+    var result = document.getElementById("admin-translation-result");
+    var testBtn = document.getElementById("admin-translation-test");
+    var testState = document.getElementById("admin-translation-test-state");
+    if (!form) return;
+
+    function msg(name) { return form.getAttribute("data-msg-" + name) || ""; }
+
+    function setResult(text, isError) {
+      if (!result) return;
+      result.textContent = text;
+      result.setAttribute("data-state", isError ? "error" : "ok");
+    }
+
+    // Sends a change. When the server asks for recent authentication, the shared dialog opens and the change is sent again after it.
+    function sendChange(method, url, payload, onDone) {
+      var attempt = function () {
+        fetch(url, { method: method, credentials: "same-origin", headers: { "Accept": "application/json", "Content-Type": "application/json" }, body: JSON.stringify(payload) }).then(function (resp) {
+          return resp.json().catch(function () { return null; }).then(function (body) {
+            if (resp.status === 401 && body && body.error === "reauth_required") {
+              setResult(msg("reauth"), true);
+              openReauthModal(attempt);
+              return;
+            }
+            onDone({ ok: resp.ok, status: resp.status, body: body });
+          });
+        }).catch(function () {
+          setResult(msg("network"), true);
+        });
+      };
+      attempt();
+    }
+
+    // The fields that the selected service uses: the key for the three hosted services and optionally for LibreTranslate, the address for LibreTranslate, the region for Azure.
+    function showFields() {
+      var provider = form.elements.provider.value;
+      var visible = { api_key: provider !== "none", endpoint: provider === "libretranslate", region: provider === "azure", daily_characters: provider !== "none" };
+      Object.keys(visible).forEach(function (name) {
+        var field = form.elements[name];
+        var row = field ? field.closest(".console-field") : null;
+        if (row) row.hidden = !visible[name];
+      });
+    }
+
+    form.elements.provider.addEventListener("change", showFields);
+    showFields();
+
+    form.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var update = {};
+      var fields = form.querySelectorAll("[data-translation-initial]");
+      Array.prototype.forEach.call(fields, function (field) {
+        if (String(field.value) === field.getAttribute("data-translation-initial")) return;
+        update[field.name] = field.name === "daily_characters" ? Number(field.value) : field.value;
+      });
+      if (!Object.keys(update).length) {
+        setResult(msg("nochange"), false);
+        return;
+      }
+      sendChange("PUT", "/api/admin/translation", update, function (res) {
+        if (!res.ok) {
+          var detail = res.body && typeof res.body.detail === "string" ? " " + res.body.detail : "";
+          setResult(msg("failed") + detail, true);
+          return;
+        }
+        var view = res.body && res.body.translation ? res.body.translation : {};
+        Array.prototype.forEach.call(fields, function (field) {
+          if (field.name === "api_key") {
+            field.setAttribute("placeholder", view.api_key_set ? "••••••••" : "");
+            field.value = "";
+            return;
+          }
+          field.setAttribute("data-translation-initial", String(field.value));
+        });
+        var badge = document.querySelector('[data-translation-field="provider"]');
+        var option = form.elements.provider.options[form.elements.provider.selectedIndex];
+        if (badge && option) {
+          badge.textContent = option.textContent;
+          badge.className = "badge " + (form.elements.provider.value === "none" ? "badge-disabled" : "badge-enabled");
+        }
+        setResult(msg("saved"), false);
+      });
+    });
+
+    if (testBtn) {
+      testBtn.addEventListener("click", function () {
+        testBtn.disabled = true;
+        setResult(msg("testing"), false);
+        sendChange("POST", "/api/admin/translation/test", {}, function (res) {
+          testBtn.disabled = false;
+          if (res.status === 409) {
+            setResult(msg("not_configured"), true);
+            return;
+          }
+          var test = res.body && res.body.test;
+          if (!res.ok || !test) {
+            setResult(msg("failed"), true);
+            return;
+          }
+          if (testState) {
+            testState.textContent = "";
+            var badge = document.createElement("span");
+            badge.className = test.ok ? "badge badge-enabled" : "badge badge-disabled";
+            badge.setAttribute("data-translation-test-state", test.ok ? "ok" : "failed");
+            badge.textContent = test.ok ? msg("passed") : msg("test_failed") + " " + String(test.error_code || "");
+            testState.appendChild(badge);
+          }
+          if (test.ok) {
+            // The server gives the translated sample as plain text.
+            setResult(msg("test_ok") + " " + String(test.translated || ""), false);
+          } else {
+            setResult(msg("test_failed") + " " + String(test.error_code || "") + (test.detail ? " (" + test.detail + ")" : ""), true);
+          }
+        });
+      });
+    }
+  }
+
   // --- /admin/plugins: switch plugins on and off (docs/implementation/INGESTION.md section 2.2). The server renders the table, the texts, and the dialog content of each plugin; switching on sends the digest that the administrator saw and the enabled plugins of the overlap group (replace). ---
 
   function initPluginsSection() {
@@ -3450,6 +3570,8 @@
       initFederationSection();
     } else if (section === "storage") {
       initStorageSection();
+    } else if (section === "translation") {
+      initTranslationSection();
     } else if (section === "plugins") {
       initPluginsSection();
     }

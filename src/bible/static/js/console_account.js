@@ -939,6 +939,30 @@
       });
     }
 
+    // The automatic translation of the account (unit FNU4). No step-up: the selection changes only what the reader sees.
+    var translationAuto = document.querySelector("select[data-translation-auto]");
+    if (translationAuto) {
+      translationAuto.addEventListener("change", function () {
+        var card = translationAuto.closest("#settings-translation") || translationAuto.parentElement;
+        var value = translationAuto.value;
+        translationAuto.disabled = true;
+        request("PUT", "/api/translations/preference", { auto: value }).then(function (r) {
+          if (r.ok) {
+            translationAuto.setAttribute("data-translation-saved", value);
+            show(card, tr("console.js.common.saved"), false);
+          } else {
+            translationAuto.value = translationAuto.getAttribute("data-translation-saved") || "off";
+            show(card, errorText(r.status, r.body), true);
+          }
+        }).catch(function () {
+          translationAuto.value = translationAuto.getAttribute("data-translation-saved") || "off";
+          show(card, tr("console.js.common.network_error"), true);
+        }).then(function () {
+          translationAuto.disabled = false;
+        });
+      });
+    }
+
     var indexableToggle = document.querySelector("input[data-settings-toggle='indexable']");
     if (indexableToggle) {
       indexableToggle.addEventListener("change", function () {

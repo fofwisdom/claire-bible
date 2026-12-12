@@ -15,6 +15,7 @@
 <link rel="stylesheet" href="/static/css/theme.css"/>
 <link rel="stylesheet" href="/static/css/silvercord.css"/>
 <link rel="stylesheet" href="/static/css/mention_field.css"/>
+<link rel="stylesheet" href="/static/css/translation.css"/>
 <style>
 html,body.note-item-page{height:auto;min-height:100vh;min-height:100dvh;overflow-x:clip;overflow-y:visible;display:block}
 body.note-item-page{margin:0;background:var(--bg);color:var(--fg);font:16px/1.65 system-ui,-apple-system,"Noto Sans KR",sans-serif}
@@ -38,10 +39,11 @@ details.ni-cw summary{cursor:pointer;color:var(--muted)}
 </head>
 <body class="note-item-page">
 <main class="ni-wrap">
-<article class="ni-post" id="note-item">
+<article class="ni-post" id="note-item" data-translation-object="$translation_object" data-translation-language="$translation_language">
 <div class="ni-author"><strong>$display_name</strong><a class="ni-handle" href="$home_path">$handle</a><span class="ni-chip">$kind_label</span></div>
 $reply
 $body
+<div class="ni-translate" id="ni-translate" hidden></div>
 <div class="ni-meta"><time datetime="$published_iso">$published_iso</time>$edited</div>
 </article>
 <section class="ni-opinions" aria-labelledby="ni-opinions-title">
@@ -56,5 +58,6 @@ $body
 <script src="/static/js/time.js"></script>
 <script src="/static/js/icons.js"></script>
 <script src="/static/js/mention_field.js"></script>
+<script src="/static/js/translation.js"></script>
 <script src="/static/js/silvercord_opinions.js"></script>
 </body></html>

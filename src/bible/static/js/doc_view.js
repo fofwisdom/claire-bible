@@ -861,7 +861,9 @@
     if (!dc) return "";
     var o = opts || {};
     if (dc.detail_html) {
-      return '<div class="doc-content">' + sanitizeHtml(dc.detail_html, o) + "</div>";
+      // content_language is the language of the body text (a BCP 47 tag). A page that gives it gets the lang attribute on the body element.
+      var lang = dc.content_language && /^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$/.test(String(dc.content_language)) ? ' lang="' + esc(dc.content_language) + '"' : "";
+      return '<div class="doc-content"' + lang + ">" + sanitizeHtml(dc.detail_html, o) + "</div>";
     }
     var regenDisabled = Boolean(o.regenDisabled);
     var regenReason = String(o.regenDisabledReason || translate(o, "nav.ingest_disabled_no_api") || "");

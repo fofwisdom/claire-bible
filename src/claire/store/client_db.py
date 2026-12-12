@@ -47,7 +47,7 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 CLIENT_DB_FILENAME = "client.db"
-CLIENT_SCHEMA_VERSION = 20
+CLIENT_SCHEMA_VERSION = 21
 CLIENT_SCHEMA_LINEAGE = "claire-client"
 # FEDERATION_REMOTE_READING_DESIGN.md Section 5.2: the kinds of the client outbox. The publish kinds (create, update, delete, update_actor, delete_actor) stay in the publish outbox of claire.db.
 CLIENT_OUTBOX_KINDS: tuple[str, ...] = (
@@ -131,6 +131,7 @@ def init_client_db(conn: sqlite3.Connection) -> None:
     _migrate_v18(conn)
     _migrate_v19(conn)
     _migrate_v20(conn)
+    _migrate_v21(conn)
     conn.execute("INSERT INTO client_meta (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(CLIENT_SCHEMA_VERSION),))
     conn.execute("INSERT INTO client_meta (key, value) VALUES ('schema_lineage', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (CLIENT_SCHEMA_LINEAGE,))
     conn.commit()
@@ -577,6 +578,13 @@ def _migrate_v20(conn: sqlite3.Connection) -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_media_uploads_poster_digest ON federation_media_uploads(poster_digest_multibase) WHERE poster_digest_multibase IS NOT NULL")
 
 
+def _migrate_v21(conn: sqlite3.Connection) -> None:
+    """v21 (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md FNU4): add ``translation_cache``, ``translation_usage``, and ``translation_account_settings`` (``store.translations``). Idempotent."""
+    from . import translations
+
+    translations.ensure_schema(conn)
+
+
 def _migrate_v14(conn: sqlite3.Connection) -> None:
     """v14 (USER_HOME_THREADS_DESIGN.md Section 3.1): add ``ancestor`` to ``federation_opinions.kind``. Idempotent."""
     row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='federation_opinions'").fetchone()
@@ -732,6 +740,8 @@ def purge_account(conn: sqlite3.Connection, account_id: int) -> None:
     conn.execute("DELETE FROM notifications WHERE account_id=?", (account_id,))
     conn.execute("DELETE FROM push_subscriptions WHERE account_id=?", (account_id,))
     conn.execute("DELETE FROM notification_push_off WHERE account_id=?", (account_id,))
+    conn.execute("DELETE FROM translation_usage WHERE account_id=?", (account_id,))
+    conn.execute("DELETE FROM translation_account_settings WHERE account_id=?", (account_id,))
 
 
 def purge_account_of_claire_db(claire_conn: sqlite3.Connection, account_id: int) -> bool:

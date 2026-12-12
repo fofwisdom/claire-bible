@@ -62,7 +62,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         """The normal form of a public post of this server for ``upsert_timeline_item``, or ``None`` when the number is not a public post now."""
         owning = federation_store.owning_object(conn, number)
         if owning is not None:
-            from ..federation_routes import published_object_text
+            from ..federation_routes import published_object_content_language, published_object_text
 
             obj, rendition = owning
             author = _account(conn, obj.account_id)
@@ -75,8 +75,11 @@ def routes(ctx: AccountsContext) -> list[Route]:
             url = None if token is None else permalinks.permalink_url(origin, token) + ("" if rendition is None else f"/renditions/{rendition.template}")
             published_at = obj.published_at if rendition is None else rendition.created_at
             updated_at = obj.updated_at if rendition is None else rendition.updated_at
-            title, summary, content_html = published_object_text(conn, obj, template=PRIMARY_RENDITION_TEMPLATE if rendition is None else rendition.template, share_url=url, settings_lang=getattr(ctx.settings, "ui_lang", None))
-            return {"object_iri": object_iri, "url": url, "type": "Article", "author": _author(author), "name": title, "summary": summary, "sensitive": False, "content_html": content_html, "language": None, "attachments": [], "context": None, "in_reply_to": None, "quote": None, "quote_authorized": None, "published_at": published_at, "updated_at": updated_at}
+            template = PRIMARY_RENDITION_TEMPLATE if rendition is None else rendition.template
+            settings_lang = getattr(ctx.settings, "ui_lang", None)
+            title, summary, content_html = published_object_text(conn, obj, template=template, share_url=url, settings_lang=settings_lang)
+            language = published_object_content_language(conn, obj, template=template, summary=summary, settings_lang=settings_lang)
+            return {"object_iri": object_iri, "url": url, "type": "Article", "author": _author(author), "name": title, "summary": summary, "sensitive": False, "content_html": content_html, "language": language, "attachments": [], "context": None, "in_reply_to": None, "quote": None, "quote_authorized": None, "published_at": published_at, "updated_at": updated_at}
         note = notes_store.get_note(client, number)
         if note is None or note.deleted_at is not None:
             return None

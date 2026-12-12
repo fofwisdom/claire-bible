@@ -146,7 +146,7 @@ def test_e2e_reply_edit_and_delete_of_a_note(env):
 
 def test_e2e_new_note_group_reply_and_refusals(env):
     c, sc = env.client, env.sidecar
-    # A new note is not a reply. The language is the server default when the account has no locale.
+    # A new note is not a reply. Without a language in the request, the language is a preferred language of the account that the text can have.
     res = c.request("POST", NOTES, session=env.alpha_session, json={"content": "Hello world"})
     assert res.status_code == 201, res.text
     note = res.json()["note"]
@@ -201,6 +201,38 @@ def test_e2e_new_note_group_reply_and_refusals(env):
     assert sc.call("GET", f"/notes/{note['id']}").status_code == 410
     for t in _tasks(env):
         _ack(env, t)
+
+
+def test_e2e_new_note_without_a_language_gets_the_first_preferred_language_that_its_text_can_have(env):
+    c, sc = env.client, env.sidecar
+    _db(env.settings, lambda conn: accounts_store.AccountStore(conn).update_preferred_languages(env.alpha, ["ko", "en"]))
+
+    def _post(body: dict) -> dict:
+        res = c.request("POST", NOTES, session=env.alpha_session, json=body)
+        assert res.status_code == 201, res.text
+        return res.json()["note"]
+
+    # An English text cannot be Korean: the second language of the list. The handles of the mention line and the address are not words of the text.
+    assert _post({"content": "A note about the weather"})["language"] == "en"
+    korean = _post({"content": "@carol@remote.example\n\n오늘 날씨가 좋습니다 https://example.org/weather-report-of-today"})
+    assert korean["language"] == "ko"
+    # A Japanese text can be in no language of the list: the language is not known. The record for the sidecar has no language, and the Note gets no language map.
+    kana = _post({"content": "きょうはいいてんきです"})
+    assert kana["language"] is None
+    assert sc.call("GET", f"/notes/{kana['id']}").json()["language"] is None
+    [(item_language,)] = _client_rows(env.settings, "SELECT language FROM federation_timeline_items WHERE account_id=? AND object_iri=?", (env.alpha, kana["url"]))
+    assert item_language is None
+    # A language in the request is used as it is.
+    assert _post({"content": "きょうはいいてんきです", "language": "ja"})["language"] == "ja"
+    assert _post({"content": "A note about the weather", "language": "ko"})["language"] == "ko"
+    # A text without letters tells nothing: the first language of the list.
+    assert _post({"content": "2026 !!"})["language"] == "ko"
+    # An edit without a language keeps the language of the note, also when the note has none.
+    res = c.request("PATCH", f"{NOTES}/{kana['id']}", session=env.alpha_session, json={"content": "A new English text"})
+    assert res.status_code == 200, res.text
+    assert res.json()["note"]["language"] is None
+    res = c.request("PATCH", f"{NOTES}/{korean['id']}", session=env.alpha_session, json={"content": "A new English text"})
+    assert res.json()["note"]["language"] == "ko"
 
 
 def test_e2e_favourite_and_boost_with_undo(env):

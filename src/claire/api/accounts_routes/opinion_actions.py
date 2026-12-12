@@ -133,15 +133,18 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return None
         if iri == object_iri:
             if target is not None:
-                from ..federation_routes import published_object_text
+                from ..federation_routes import published_object_content_language, published_object_text
 
                 obj, rendition, author = target
                 token = permalinks.token_of(conn, "document", obj.document_id)
                 url = None if token is None else permalinks.permalink_url(origin, token) + ("" if rendition is None else f"/renditions/{rendition.template}")
                 published_at = obj.published_at if rendition is None else rendition.created_at
                 updated_at = obj.updated_at if rendition is None else rendition.updated_at
-                title, summary, content_html = published_object_text(conn, obj, template=PRIMARY_RENDITION_TEMPLATE if rendition is None else rendition.template, share_url=url, settings_lang=getattr(ctx.settings, "ui_lang", None))
-                item: dict[str, Any] = {"object_iri": iri, "url": url, "type": "Article", "name": title, "summary": summary, "sensitive": False, "content_html": content_html, "language": None, "attachments": [], "context": None, "in_reply_to": None, "quote": None, "published_at": published_at, "updated_at": updated_at}
+                template = PRIMARY_RENDITION_TEMPLATE if rendition is None else rendition.template
+                settings_lang = getattr(ctx.settings, "ui_lang", None)
+                title, summary, content_html = published_object_text(conn, obj, template=template, share_url=url, settings_lang=settings_lang)
+                language = published_object_content_language(conn, obj, template=template, summary=summary, settings_lang=settings_lang)
+                item: dict[str, Any] = {"object_iri": iri, "url": url, "type": "Article", "name": title, "summary": summary, "sensitive": False, "content_html": content_html, "language": language, "attachments": [], "context": None, "in_reply_to": None, "quote": None, "published_at": published_at, "updated_at": updated_at}
             elif note_target is not None:
                 note, author = note_target
                 item = notes_store.note_timeline_item(note, object_iri=iri, author={}, context_iri=None)

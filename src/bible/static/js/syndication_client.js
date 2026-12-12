@@ -4,6 +4,7 @@
  * - The client and the knowledge base are two views of this page. The stage bar selects the view: stage 1 is the client, stages 2 and 3 are the knowledge base (syndication_live.js).
  * - The timeline list has plain text only. The thread view shows the body as plain text paragraphs with http and https links (``segments`` of the server). The formatted body is a sandbox iframe from the render URL that the server gives (the usercontent origin), and it opens only on request ("Show the text"). This file never puts remote HTML into the page.
  * - A row and the thread view use the card and thread anatomy of the User Home (user_home_ap.js) and the interaction bar of ap_interactions.js (prototype docs/design/prototypes/syndication_stream_thread_prototype.html).
+ * - A post has the translation control of translation.js. The translated fields of the server are plain text and ``segments``, as the original ones. The formatted body in the sandbox iframe stays the original.
  * - Each text of this view is a catalog key (ClaireI18n). Each value from the server goes through esc().
  * - Live update is periodic polling while the tab is visible, and once when the tab becomes visible again (RD18).
  */
@@ -23,6 +24,8 @@
   const Compose = window.ClaireSyndicationCompose;
   // Interaction bar (ap_interactions.js): reply, boost, like, quote, and bookmark, the same control as the User Home.
   const API = window.ClaireApInteractions;
+  // Translation of a post (translation.js): the control, and the translated fields while a translation shows.
+  const TR = window.ClaireTranslation;
   const cfg = window.__CLAIRE_CONFIG || {};
   const I18n = window.ClaireI18n;
   if (!bridge || !I18n) return;
@@ -40,6 +43,7 @@
   ];
   const POLL_MS = 30000;
   const PAGE = 40;
+  const LANG_TAG = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$/;
 
   const C = {
     stage: "ingest",
@@ -301,6 +305,85 @@
     return MF && Array.isArray(item.lead_mentions) && item.lead_mentions.length ? MF.rowHtml(item.lead_mentions.map((mention) => ({ label: mention && mention.label, href: links ? mention && mention.href : null })), tr) : "";
   }
 
+  // --- Translation of a post (translation.js) -------------------------------
+  // The control of a post and the content that a translation changes are in slots (elements without a box). A change of one translation makes only the slots of that post again: an open frame, a media player of another post, and the compose panel stay.
+
+  // The entry with the translated fields in place of the original ones while its translation shows; if not, the entry itself.
+  function translated(entry) {
+    const fields = TR && entry && entry.object_iri ? TR.fieldsFor(entry.object_iri, "post") : null;
+    if (!fields) return entry;
+    const view = Object.assign({}, entry);
+    if (fields.name) view.name = fields.name;
+    // The server gives a summary only for a content warning (the summary of an Article is its abstract).
+    if (fields.summary && entry.summary) view.summary = fields.summary;
+    // A row with a content warning has no text in the list, and it gets none from a translation.
+    if (fields.plain_text && entry.text) view.text = fields.plain_text;
+    if (Array.isArray(fields.segments) && fields.segments.length && Array.isArray(entry.segments)) view.segments = fields.segments;
+    if ((view.text !== entry.text || view.segments !== entry.segments) && fields.target_language) view.language = fields.target_language;
+    const options = entry.poll && Array.isArray(entry.poll.options) ? entry.poll.options : null;
+    if (options && Array.isArray(fields.poll_options) && fields.poll_options.length === options.length) {
+      view.poll = Object.assign({}, entry.poll, { options: options.map((option, index) => (fields.poll_options[index] ? Object.assign({}, option, { title: fields.poll_options[index] }) : option)) });
+    }
+    // The names are in the order of the attachments of the post. The media list has the same order when it has each attachment.
+    if (Array.isArray(entry.media) && Array.isArray(fields.attachment_names) && fields.attachment_names.length === entry.media.length) {
+      view.media = entry.media.map((media, index) => (fields.attachment_names[index] ? Object.assign({}, media, { name: fields.attachment_names[index], alt_text: fields.attachment_names[index] }) : media));
+    }
+    return view;
+  }
+
+  // The slot of the control of a post. It has the address and the language of the post, thus fillTranslationControl() makes the control again without the data of the post.
+  function translationControlHtml(entry) {
+    if (!TR || !IS_OWNER || !entry || !entry.object_iri) return "";
+    const lang = entry.language && LANG_TAG.test(String(entry.language)) ? String(entry.language) : "";
+    return `<span class="tr-slot" data-tr-slot="control" data-tr-for="${esc(entry.object_iri)}" data-tr-lang="${esc(lang)}">${TR.controlHtml({ object: entry.object_iri, part: "post", language: lang || null })}</span>`;
+  }
+
+  // The slot of the content of a post. view: "row" (the list) or "entry" (the thread view).
+  function translationSlotHtml(view, entry, html) {
+    if (!TR || !entry || !entry.object_iri) return html;
+    return `<div class="tr-slot" data-tr-slot="body" data-tr-view="${view}" data-tr-for="${esc(entry.object_iri)}">${html}</div>`;
+  }
+
+  // The control slot that had the focus when its button went away (a request runs): the button that comes back gets the focus again.
+  let translationFocusSlot = null;
+
+  function fillTranslationControl(slot) {
+    const hadFocus = slot.contains(document.activeElement);
+    slot.innerHTML = TR.controlHtml({ object: slot.getAttribute("data-tr-for"), part: "post", language: slot.getAttribute("data-tr-lang") || null });
+    const button = slot.querySelector("button");
+    const focusIsFree = !document.activeElement || document.activeElement === document.body;
+    if (button && (hadFocus || (translationFocusSlot === slot && focusIsFree))) button.focus({ preventScroll: true });
+    if (button || !hadFocus) {
+      if (translationFocusSlot === slot) translationFocusSlot = null;
+    } else {
+      translationFocusSlot = slot;
+    }
+  }
+
+  // The post of a content slot: the data that made it. The selected post of the thread comes from the detail item, as in renderReader().
+  function translationSource(view, object) {
+    if (view === "row") return C.items.find((x) => x.object_iri === object) || null;
+    return C.detail ? [C.detail.item].concat(C.detail.thread).find((x) => x.object_iri === object) || null : null;
+  }
+
+  // translation.js calls this for each change of the translation of a post (a request starts or ends, or the reader changes between the original and the translation). object: the address of the post, or null for the controls of all posts (the state of the reader arrived).
+  function refreshTranslation(object) {
+    const panel = $("panel-client");
+    if (!TR || !panel) return;
+    panel.querySelectorAll("[data-tr-slot]").forEach((slot) => {
+      if (object !== null && slot.getAttribute("data-tr-for") !== object) return;
+      if (slot.getAttribute("data-tr-slot") === "control") { fillTranslationControl(slot); return; }
+      if (object === null) return;
+      const view = slot.getAttribute("data-tr-view");
+      const source = translationSource(view, object);
+      if (!source) return;
+      const focusKey = focusKeyIn(slot);
+      slot.innerHTML = view === "row" ? rowContentHtml(source) : entryContentHtml(source);
+      refocus(slot, focusKey);
+    });
+    TR.observe(panel);
+  }
+
   function isOwnActor(iri) {
     return Boolean(iri && C.actor && C.actor.actor_id && iri === C.actor.actor_id);
   }
@@ -346,22 +429,28 @@
     return `<button type="button" class="api-btn synd-more-btn" data-post-menu="${esc(item.id)}" data-post-menu-place="${esc(place)}" aria-haspopup="menu" aria-expanded="false" title="${esc(label)}" aria-label="${esc(label)}">${ic("more")}</button>`;
   }
 
+  // The content of a row: the title, the mention row, the text or the content warning, and the media. While the translation of the post shows, its title, text, warning, and media descriptions replace the original ones.
+  function rowContentHtml(item) {
+    const view = translated(item);
+    const lang = view.language !== item.language && LANG_TAG.test(String(view.language || "")) ? ` lang="${esc(view.language)}"` : "";
+    const body = warningText(view)
+      ? `${leadMentionsHtml(item)}<div class="synd-post-text synd-post-cw">${ic("warning")} ${esc(warningText(view))}</div>`
+      : `${view.name ? `<div class="synd-post-title">${esc(view.name)}</div>` : ""}${leadMentionsHtml(item)}<div class="synd-post-text"${lang}>${esc(view.text)}</div>`;
+    return `${body}${mediaThumbsHtml(view)}`;
+  }
+
   // One row of the timeline (User Home card anatomy). The dot at the start is the unread state; a click on it changes the state.
   function rowHtml(item) {
     const author = item.author || {};
     const selected = String(C.selectedId) === String(item.id);
     const readLabel = tr(item.unread ? "synd.client.action.mark_read" : "synd.client.action.mark_unread");
     const boosted = item.announced_by ? `<div class="synd-post-boost">${ic("repeat")} ${esc(tr("synd.client.boosted_by", { name: authorName(item.announced_by) }))}</div>` : "";
-    const body = warningText(item)
-      ? `${leadMentionsHtml(item)}<div class="synd-post-text synd-post-cw">${ic("warning")} ${esc(warningText(item))}</div>`
-      : `${item.name ? `<div class="synd-post-title">${esc(item.name)}</div>` : ""}${leadMentionsHtml(item)}<div class="synd-post-text">${esc(item.text)}</div>`;
     return `<article class="synd-post ${item.unread ? "is-unread" : ""} ${selected ? "is-selected" : ""}" data-item-id="${esc(item.id)}" tabindex="0"${selected ? ' aria-current="true"' : ""}>
         <button type="button" class="synd-unread-dot" data-item-read="${esc(item.id)}" title="${esc(readLabel)}" aria-label="${esc(readLabel)}"><span aria-hidden="true"></span></button>
         ${boosted}
-        <div class="synd-post-meta"><span class="synd-post-author">${esc(authorName(author))}</span><span class="synd-post-handle">${esc(author.handle || "")}</span><span class="synd-post-time">${esc(timeAgo(item.published_at || item.received_at))}</span>${itemBadges(item)}</div>
+        <div class="synd-post-meta"><span class="synd-post-author">${esc(authorName(author))}</span><span class="synd-post-handle">${esc(author.handle || "")}</span><span class="synd-post-time">${esc(timeAgo(item.published_at || item.received_at))}</span>${itemBadges(item)}${translationControlHtml(item)}</div>
         ${replyLineHtml(item)}
-        ${body}
-        ${mediaThumbsHtml(item)}
+        ${translationSlotHtml("row", item, rowContentHtml(item))}
         <div class="synd-post-foot">${barHtml(item)}<span class="synd-spacer"></span>${ingestButtonHtml(item, false)}${moreButtonHtml(item, "row")}</div>
       </article>`;
   }
@@ -373,6 +462,8 @@
     if (active.id) return `#${CSS.escape(active.id)}`;
     const bar = active.closest(".api-bar");
     if (bar && active.hasAttribute("data-api-action")) return `.api-bar[data-api-object="${CSS.escape(bar.getAttribute("data-api-object"))}"] [data-api-action="${CSS.escape(active.getAttribute("data-api-action"))}"]`;
+    const control = active.closest('[data-tr-slot="control"]');
+    if (control) return `[data-tr-slot="control"][data-tr-for="${CSS.escape(control.getAttribute("data-tr-for"))}"] button`;
     const attr = Array.from(active.attributes).find((a) => a.name.startsWith("data-") && a.value);
     return attr ? `${active.tagName.toLowerCase()}[${attr.name}="${CSS.escape(attr.value)}"]` : null;
   }
@@ -429,6 +520,7 @@
     }
     refocus(el, focusKey);
     syncBars();
+    if (TR) TR.observe(el);
   }
 
   // --- Media attachments and BlurHash rendering (FN7a / FNU2c-1) -----------
@@ -724,13 +816,15 @@
 
   // The content of an entry: the mention row, the content warning or the body, the poll, the media, and the quote.
   function entryContentHtml(entry) {
+    // While the translation of the post shows: its title, warning, paragraphs, poll options, and media descriptions replace the original ones.
+    const view = translated(entry);
     const warned = entry.sensitive || Boolean(warningText(entry));
     const open = warningOpen(entry);
     // Section 8 rule 4: an item with a content warning shows the summary first. The body shows after a click. The mention row stays above the closed warning (owner decision 2026-12-02).
     const warning = !warned ? "" : open
-      ? `<div class="synd-cw is-open">${ic("warning")} ${esc(warningText(entry) || tr("synd.client.sensitive"))}</div>`
-      : `<div class="synd-cw"><span>${ic("warning")} ${esc(warningText(entry) || tr("synd.client.sensitive"))}</span><button type="button" class="tt-btn synd-mini" data-open-warning="${esc(entry.id)}">${esc(tr("synd.client.action.show_content"))}</button></div>`;
-    return `${entry.name ? `<h3 class="synd-entry-title">${esc(entry.name)}</h3>` : ""}${leadMentionsHtml(entry, true)}${warning}${open ? segmentsHtml(entry) + pollHtml(entry) : ""}${mediaGalleryHtml(entry)}${Compose ? Compose.quoteHtml(entry) : ""}`;
+      ? `<div class="synd-cw is-open">${ic("warning")} ${esc(warningText(view) || tr("synd.client.sensitive"))}</div>`
+      : `<div class="synd-cw"><span>${ic("warning")} ${esc(warningText(view) || tr("synd.client.sensitive"))}</span><button type="button" class="tt-btn synd-mini" data-open-warning="${esc(entry.id)}">${esc(tr("synd.client.action.show_content"))}</button></div>`;
+    return `${view.name ? `<h3 class="synd-entry-title">${esc(view.name)}</h3>` : ""}${leadMentionsHtml(entry, true)}${warning}${open ? segmentsHtml(view) + pollHtml(view) : ""}${mediaGalleryHtml(view)}${Compose ? Compose.quoteHtml(entry) : ""}`;
   }
 
   function originLabel(entry) {
@@ -759,8 +853,8 @@
     return `<article class="synd-th-node${o.line ? " has-line" : ""}" data-thread-entry="${esc(entry.id)}" tabindex="0" style="--depth:${Math.min(3, Math.max(0, o.depth || 0))}" aria-label="${esc(tr("synd.client.thread.open_entry", { name: authorName(author) }))}">
         <span class="synd-ava sm" aria-hidden="true">${esc(initials(author))}</span>
         <div class="synd-th-main">
-          <div class="synd-post-meta"><span class="synd-post-author">${esc(authorName(author))}</span><span class="synd-post-handle">${esc(author.handle || "")}</span><span class="synd-post-time">${esc(timeAgo(entry.published_at || entry.received_at))}</span>${origin ? `<span class="synd-th-origin">${esc(origin)}</span>` : ""}${itemBadges(entry)}</div>
-          ${entryContentHtml(entry)}
+          <div class="synd-post-meta"><span class="synd-post-author">${esc(authorName(author))}</span><span class="synd-post-handle">${esc(author.handle || "")}</span><span class="synd-post-time">${esc(timeAgo(entry.published_at || entry.received_at))}</span>${origin ? `<span class="synd-th-origin">${esc(origin)}</span>` : ""}${itemBadges(entry)}${translationControlHtml(entry)}</div>
+          ${translationSlotHtml("entry", entry, entryContentHtml(entry))}
           ${frame}
           <div class="synd-post-foot">${barHtml(entry)}${frameButtonHtml(entry)}<span class="synd-spacer"></span>${moreButtonHtml(entry, "thread")}</div>
         </div>
@@ -782,8 +876,8 @@
       : remoteModControls(entry).map((c) => `<button type="button" class="synd-th-mod" ${c.attrs}>${ic(c.icon)} ${esc(c.label)}</button>`).join("");
     return `<article class="synd-th-focus" data-thread-focus="${esc(entry.id)}" aria-labelledby="client-thread-focus-name">
         ${entry.announced_by ? `<div class="synd-post-boost">${ic("repeat")} ${esc(tr("synd.client.boosted_by", { name: authorName(entry.announced_by) }))}</div>` : ""}
-        <div class="synd-th-focus-head"><span class="synd-ava" aria-hidden="true">${esc(initials(author))}</span><span class="synd-th-who"><b id="client-thread-focus-name">${esc(authorName(author))}</b><span>${esc(author.handle || "")}${origin ? ` · ${esc(origin)}` : ""}</span></span><span class="synd-spacer"></span>${itemBadges(entry)}${entry.language ? `<span class="tt-link-dot unlinked">${esc(entry.language)}</span>` : ""}</div>
-        ${entryContentHtml(entry)}
+        <div class="synd-th-focus-head"><span class="synd-ava" aria-hidden="true">${esc(initials(author))}</span><span class="synd-th-who"><b id="client-thread-focus-name">${esc(authorName(author))}</b><span>${esc(author.handle || "")}${origin ? ` · ${esc(origin)}` : ""}</span></span><span class="synd-spacer"></span>${itemBadges(entry)}${entry.language ? `<span class="tt-link-dot unlinked">${esc(entry.language)}</span>` : ""}${translationControlHtml(entry)}</div>
+        ${translationSlotHtml("entry", entry, entryContentHtml(entry))}
         ${links}
         ${frame}
         ${when ? `<div class="synd-th-when">${when} · ${esc(tr("home.thread.posted"))}</div>` : ""}
@@ -877,6 +971,7 @@
     el.innerHTML = `<section class="synd-thread" aria-labelledby="client-thread-title">${head}<div class="synd-th-body-wrap">${missing}${parts.ancestors.map((entry) => threadNodeHtml(entry, { line: true })).join("")}${threadFocusHtml(item)}<div class="synd-th-sec-head"><b>${esc(tr("home.thread.replies", { count: parts.replies.length }))}</b><span>${esc(tr("home.thread.public_only"))}</span></div>${replies}${others}</div></section>`;
     syncBars();
     refocus(el, focusKey);
+    if (TR) TR.observe(el);
     const focus = el.querySelector(".synd-th-focus");
     if (!pane || !focus) return;
     if (C.placedId !== String(item.id)) {
@@ -1522,6 +1617,8 @@
       if (copy) { copyLink(copy); return; }
       if (menuItem.tagName === "A") return;
     }
+    // A click on a translation control does not select its post.
+    if (TR && TR.handleClick(e)) return;
     if (API && API.handleClick(e)) return;
     if (Compose && Compose.handleClick(e)) return;
     const menuTrigger = e.target.closest("[data-post-menu]");
@@ -1785,6 +1882,11 @@
         renderStreams();
       }
     });
+  }
+  if (TR && IS_OWNER) {
+    TR.configure({ onChange: (object, part) => { if (!part || part === "post") refreshTranslation(object); } });
+    // The controls show after the state of the reader is known.
+    TR.load().then(() => refreshTranslation(null));
   }
   if (Feeds) Feeds.init({ setStage, renderStageBar, renderClient, stage: () => C.stage, selectTimelineItem: (id) => { renderClient(); selectItem(id); } });
   if (Mediation) Mediation.init({ onLoaded: (data) => { if (bridge.syncRoutableKbs && data && Array.isArray(data.routable_kbs)) bridge.syncRoutableKbs(data.routable_kbs); renderStageBar(); } });

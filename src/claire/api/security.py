@@ -837,6 +837,11 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("HEAD", "/api/federation/intents"): _any("public", "none"),
     # Fediverse lookup (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md unit FNU1a): one handle or address, read by the sidecar with the key of the account.
     ("POST", "/api/federation/lookup"): _any("owner", "none"),
+    # Translation of a stored public object for a signed-in account (unit FNU4). A visitor without an account gets no answer of these routes: the page then shows no translation control.
+    ("GET", "/api/translations/state"): _any("owner", "none"),
+    ("HEAD", "/api/translations/state"): _any("owner", "none"),
+    ("PUT", "/api/translations/preference"): _any("owner", "none"),
+    ("POST", "/api/translations"): _any("owner", "none"),
     ("POST", "/api/federation/timeline/{item_id}/favourite"): _any("owner", "none"),
     ("DELETE", "/api/federation/timeline/{item_id}/favourite"): _any("owner", "none"),
     ("POST", "/api/federation/timeline/{item_id}/boost"): _any("owner", "none"),
@@ -1028,6 +1033,13 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("HEAD", "/api/admin/storage"): _system("admin", "none"),
     ("PUT", "/api/admin/storage"): _system("admin", "none"),
     ("POST", "/api/admin/storage/test"): _system("admin", "none"),
+    # Translation service of the server (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md unit FNU4).
+    ("GET", "/admin/translation"): _system("admin", "none"),
+    ("HEAD", "/admin/translation"): _system("admin", "none"),
+    ("GET", "/api/admin/translation"): _system("admin", "none"),
+    ("HEAD", "/api/admin/translation"): _system("admin", "none"),
+    ("PUT", "/api/admin/translation"): _system("admin", "none"),
+    ("POST", "/api/admin/translation/test"): _system("admin", "none"),
     ("GET", "/admin/audit"): _system("admin", "none"),
     ("HEAD", "/admin/audit"): _system("admin", "none"),
     ("GET", "/admin/mcp"): _system("admin", "none"),

@@ -386,6 +386,8 @@ body[data-active-area] dialog.console-step-up .console-actions { display: flex; 
 [data-reauth-password][hidden], [data-reauth-idps][hidden] { display: none !important; }
 /* The zone picker of the card "Time zone" (#settings-time-zone): hidden while the switch "Automatic" is on. */
 [data-time-zone-picker][hidden] { display: none; }
+/* The form of /admin/translation: a field that the selected service does not use is hidden. */
+#admin-translation-form .console-field[hidden] { display: none; }
 
 /* Select + open link row, contradiction resolution blocks, and TBox schema tree */
 .console-select-link-row { display: flex; align-items: center; gap: 0.375rem; flex-wrap: wrap; min-width: 0; }

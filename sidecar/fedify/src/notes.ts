@@ -4,7 +4,7 @@
 // - Claire is canonical. The HTML of a note comes from Claire, made from plain text and sanitized. The sidecar adds the addressing, the tags, and the language map.
 // - A note is public: `to` is the public collection, `cc` has the followers collection, the mentioned actors, and the group of the thread. A reply has `inReplyTo`. The Mention tags are the mentions of the content only; the author of the parent of a reply gets the activity in its inbox also without a mention (owner decision 2026-12-02, `recipients` of the task).
 // - A handle without an actor IRI is resolved with WebFinger. A handle that does not resolve, or an actor on a blocked domain, gets no tag and no delivery; the note is sent without it. The resolved actors go to Claire with the acknowledgement.
-// - With a language, the Note has `content` and `contentMap` (RT8).
+// - With a language, the Note has `content` and `contentMap` (RT8), and a content warning has `summary` and `summaryMap`. The options of a poll and the attachments have no `nameMap`: a vote gives the `name` of an option.
 // - Each activity has a stable ID, so that a second handoff of the same task makes the same activity: {object}#create, {object}#updates/{ms}, {object}#delete, {actor}#likes/{n}, {actor}#announces/{n}, and {...}/undo for the Undo of the last two.
 // - A fetch of a remote actor is signed with the key of the actor (servers with authorized fetch).
 // - A server that is unavailable gets no delivery (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 7.3, contract 1.29). An actor on such a server is not looked up and is not a recipient. An action whose target is on such a server is rejected with `server_unavailable` (decision A8): a like or its Undo, a new reply, and an answer to a quote request. A boost, an edit, and a delete still go to the other recipients.
@@ -105,7 +105,8 @@ export function buildNote(ctx: Context<void>, record: NoteRecord, mentions: Note
     ...objectCollections(id, record, referenceCollections),
     attribution,
     contents: record.language === null ? [record.content] : [record.content, new LanguageString(record.content, record.language)],
-    summary: record.summary,
+    // The content warning has the language of the note.
+    ...(record.summary !== null && record.language !== null ? { summaries: [record.summary, new LanguageString(record.summary, record.language)] } : { summary: record.summary }),
     sensitive: record.sensitive,
     replyTarget: record.in_reply_to === null ? null : new URL(record.in_reply_to),
     audience: record.audience === null ? null : new URL(record.audience),

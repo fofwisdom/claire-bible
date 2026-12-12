@@ -33,6 +33,7 @@
 <link rel=stylesheet href=/static/css/local_graph.css/>
 <link rel=stylesheet href=/static/css/silvercord.css/>
 <link rel=stylesheet href=/static/css/mention_field.css/>
+<link rel=stylesheet href=/static/css/translation.css/>
 <style>
 html.shared-page, body.shared-page{height:auto;min-height:100vh;min-height:100dvh;overflow-x:hidden;overflow-y:auto;display:block;scrollbar-width:none;-ms-overflow-style:none}
 html.shared-page::-webkit-scrollbar, body.shared-page::-webkit-scrollbar{display:none}
@@ -165,7 +166,7 @@ if(!(dc && dc.silvercord)){
   h += '<div class="share-header-bar" style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px"><div class="brand">' + rtr('share.brand') + '</div></div>';
 }
 h += '<div class="doc-title-row">';
-h += '<h1 class="doc-title">' + esc(dc.title || rtr('share.recent_untitled')) + (dc.source_type ? ' <span class="rmeta">' + esc(dc.source_type) + '</span>' : '') + '</h1>';
+h += '<h1 class="doc-title"><span id="sc-doc-title-text">' + esc(dc.title || rtr('share.recent_untitled')) + '</span>' + (dc.source_type ? ' <span class="rmeta">' + esc(dc.source_type) + '</span>' : '') + '</h1>';
 h += '<div class="sc-head-actions">';
 if(dc && dc.has_presentation && presUrl){
   h += '<a class="focus-tag pres-tag" href="' + esc(presUrl) + '" target="_blank" rel="noopener" style="font-size:12px;padding:3px 10px;text-decoration:none" title="' + esc(rtr('share.pres_title')) + '"><span data-icon="screen"></span> ' + esc(rtr('share.pres')) + '</a>';
@@ -175,6 +176,10 @@ if(docView && typeof docView.renderReadingControlsHtml === 'function'){
 }
 h += '</div></div>';
 h += docMetaHtml(dc);
+// The translation control of a published document (silvercord.js fills it when the reader can get a translation).
+if(dc && dc.translation && dc.translation.object){
+  h += '<div class="sc-translate" id="sc-translate" hidden></div>';
+}
 h += '</header>';
 
 if(docView && typeof docView.renderAbstractHtml === 'function'){
@@ -252,6 +257,8 @@ if(scRend && docView && typeof docView.bindRenditionBar === 'function'){
       if(docView && typeof docView.setupAccessibleBlocks === 'function') docView.setupAccessibleBlocks(bodyEl, { t: rtr });
       if(typeof window.reapplySilvercordEntityMarks === 'function') window.reapplySilvercordEntityMarks();
       updateSharedRail();
+      // The body area has a new body: the translation of the document shows again, or its control hides for a rendition of another server (silvercord.js).
+      if(typeof window.syncSilvercordTranslation === 'function') window.syncSilvercordTranslation();
     }
   });
 }
@@ -281,9 +288,11 @@ if(typeof window.gtag === 'function' && dc && dc.id){
 if(typeof window !== 'undefined'){ window.updateSharedRail = updateSharedRail; }
 </script>
 <script src="/static/js/interaction_timing.js"></script>
+<script src="/static/js/i18n.js"></script>
 <script src="/static/js/api_endpoints.js"></script>
 <script src="/static/js/local_graph.js"></script>
 <script src="/static/js/mention_field.js"></script>
+<script src="/static/js/translation.js"></script>
 <script src="/static/js/silvercord_opinions.js"></script>
 <script src="/static/js/silvercord.js"></script>
 </body>
