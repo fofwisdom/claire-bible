@@ -363,6 +363,10 @@ class KnowledgeBaseManager:
         self._next_seq: int = 1
         # Rows that are neither a personal nor a shared knowledge base (design Section 12.2 step 3): no route serves them; the admin page lists them.
         self._unavailable: dict[int, tuple[KnowledgeBaseInfo, str]] = {}
+        # The change token of the DB at the last load (``dbm.db_change_token``). ``reload`` reads the rows again only when the token is different or None.
+        self._loaded_token: tuple[int, int, int, int] | None = None
+        # One load at a time: without the lock, a thread with old rows could store them after a thread with new rows, together with the new token.
+        self._reload_lock = threading.RLock()
         # A writable manager prepares the DB file in its first reload (``init_db`` included), once for each process.
         self.reload()
 
@@ -412,8 +416,20 @@ class KnowledgeBaseManager:
         ``data/themes.json`` is retired (claire.db version 27, design Section 12.1 step 3): the first writable load inserts the entries that are only in the file, as the old code did, and then renames the file to ``themes.json.retired``. No code reads or writes it after that.
 
         A writable load prepares the DB file only once in each process (``_prepared_db_files``); each later load only reads the rows.
+
+        Each read method calls ``reload``. The call reads the rows only when the DB changed after the last load (``dbm.db_change_token``): a request asks for a knowledge base some times, and a read of all rows for each of them was the largest part of a small request. A legacy input (``themes.json``, a theme DB) that a person puts in the data directory of a running server is thus imported at the first load after the next change of the DB.
         """
         db_file = getattr(self.settings, "db_file", None) or Path("data/claire.db")
+        # The token comes before the read: a commit between the two makes the next token different, and the next call reads again.
+        with self._reload_lock:
+            token = dbm.db_change_token(db_file)
+            if token is not None and token == self._loaded_token:
+                return
+            self._load(Path(db_file))
+            self._loaded_token = token
+
+    def _load(self, db_file: Path) -> None:
+        """Read the rows (the body of ``reload``)."""
         if not self.writable:
             if not Path(db_file).is_file():
                 if not self._themes or 0 not in self._themes:

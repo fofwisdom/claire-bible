@@ -117,8 +117,13 @@ def member_keys(monkeypatch):
     def has_key(conn, *, account_id):
         return int(account_id) in keys
 
+    def key_rows_state(conn, *, account_id):
+        key = keys.get(int(account_id))
+        return () if key is None else ((key.provider, key.fingerprint),)
+
     monkeypatch.setattr(provider_keys, "load_active_key", load_active_key)
     monkeypatch.setattr(provider_keys, "has_key", has_key)
+    monkeypatch.setattr(provider_keys, "key_rows_state", key_rows_state)
     return keys
 
 

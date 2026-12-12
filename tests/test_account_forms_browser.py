@@ -15,6 +15,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -101,7 +102,8 @@ def test_setup_login_logout_forms_submit_from_real_chromium(live_server, browser
     ctx = browser.new_context()
     ctx.add_cookies([{"name": "claire_session", "value": first, "url": base}])
     origins: list[str | None] = []
-    ctx.on("request", lambda r: origins.append(r.headers.get("origin")) if r.method == "POST" else None)
+    # The forms of the pages are under test. The interaction timing recorder (static/js/interaction_timing.js) sends its records with a beacon POST, and the request event of a beacon does not have the Origin header that the browser adds on the network.
+    ctx.on("request", lambda r: origins.append(r.headers.get("origin")) if r.method == "POST" and urlsplit(r.url).path != "/api/interaction-timing" else None)
     page = ctx.new_page()
 
     def session_cookie() -> str | None:

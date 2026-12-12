@@ -82,6 +82,7 @@ __all__ = [
     "client_ip",
     "parse_trusted_proxies",
     "is_cloudflare_ip",
+    "lookup_route_key",
     "lookup_route_rule",
     "read_json_body",
     "read_session_cookie",
@@ -343,6 +344,20 @@ def lookup_route_rule(method: str, path: str) -> RouteRule | None:
     for key_method, regex, param_rule in _PARAM_ROUTE_POLICY:
         if key_method == method and regex.match(path):
             return param_rule
+    return None
+
+
+def lookup_route_key(method: str, path: str) -> str | None:
+    """The route template (the path part of the ``ROUTE_POLICY`` key, for example ``/silvercord/{token}``) of the rule that ``lookup_route_rule`` selects for the same input, or ``None``.
+
+    The match order is the order of ``lookup_route_rule``: the exact key first, then the parameter table in its order. ``path`` is the path without the namespace prefix.
+    """
+    method = method.upper()
+    if (method, path) in _EXACT_ROUTE_POLICY:
+        return path
+    for (key_method, regex, _param_rule), template in zip(_PARAM_ROUTE_POLICY, _PARAM_ROUTE_TEMPLATES):
+        if key_method == method and regex.match(path):
+            return template
     return None
 
 
@@ -679,6 +694,8 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("POST", "/logout"): _system("public", "none"),
     # I18N design Section 5.4: the locale switch of an anonymous visitor. The handler accepts the same origin only.
     ("POST", "/api/locale"): _system("public", "none"),
+    # The response times of the controls that a browser measured (docs/implementation/TELEMETRY.md Section 3.9). ``read``: the middleware resolves the credential, and the handler drops the records of a request without an account. A cookie request must have the origin of the server, as each other POST.
+    ("POST", "/api/interaction-timing"): _system("read", "none"),
     ("POST", "/api/auth/reauth"): _system("owner", "none"),
     ("POST", "/api/auth/reauth/oidc/{id}/start"): _system("owner", "none"),
     ("GET", "/admin/accounts"): _system("admin", "none"),
@@ -1232,6 +1249,8 @@ _PARAM_ROUTE_POLICY: tuple[tuple[str, re.Pattern[str], RouteRule], ...] = tuple(
     for (method, path), rule in ROUTE_POLICY.items()
     if "{" in path
 )
+# The template text of each item of ``_PARAM_ROUTE_POLICY``, in the same order (``lookup_route_key``).
+_PARAM_ROUTE_TEMPLATES: tuple[str, ...] = tuple(path for (_method, path) in ROUTE_POLICY if "{" in path)
 
 
 class InvalidJSONBody(HTTPException):
@@ -2776,7 +2795,7 @@ def wrap_web_app(
 ) -> ASGIApp:
     """Starlette 앱 바깥에 보안 경계를 조립한다(§6.7).
 
-    ``SafeAccessLog`` → (``CloudflareIPFilter``) → ``HostRouter``. ``HostRouter``의 app 역할만 PrefixParser → CORS → BodyLimit → ErrorBoundary → Authentication → I18n → NamespaceResolver → 라우터를 지난다. usercontent·media 하위 앱은 쿠키를 읽지도 쓰지도 않는다. 역할이 없는 호스트는 421이다.
+    ``SafeAccessLog`` → ``Compression`` → (``CloudflareIPFilter``) → ``HostRouter``. ``HostRouter``의 app 역할만 PrefixParser → CORS → BodyLimit → ErrorBoundary → Authentication → I18n → NamespaceResolver → 라우터를 지난다. usercontent·media 하위 앱은 쿠키를 읽지도 쓰지도 않는다. 역할이 없는 호스트는 421이다.
     ``namespace_directory``가 없으면 ``settings.db_file``로 ``SqliteNamespaceDirectory``를 만든다.
     """
     from .host_router import HostRoles, HostRouter
@@ -2839,6 +2858,10 @@ def wrap_web_app(
     )
     if config.cloudflare_ips_only:
         secured = CloudflareIPFilterMiddleware(secured)
+    # gzip for the text answers of each host role (``compression.py``). It is inside the access log, thus ``duration_ms`` has the time of the compression.
+    from .compression import CompressionMiddleware
+
+    secured = CompressionMiddleware(secured)
     secured = SafeAccessLogMiddleware(secured, config, theme_manager=theme_manager)
     secured = ServerMarkerMiddleware(secured)
     # The internal federation API (docs/implementation/FEDERATION.md) is selected by the listener, not by the Host header. It is outside all public middleware.

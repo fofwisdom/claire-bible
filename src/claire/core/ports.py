@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections.abc import Mapping
 from collections.abc import Sequence
 from pathlib import Path
 from threading import RLock
@@ -77,6 +78,8 @@ class WebUIRendererPort(Protocol):
 
     static_dir: Path
     templates_dir: Path
+    # Name of each page bundle -> (content, media type). The pages name them as ``/static/bundle/<name>``.
+    bundle_assets: Mapping[str, tuple[bytes, str]]
 
     def render_favicon_head_tags(self, *, base_url: str = "", include_pwa_register: bool = True) -> str:
         """Render favicon and PWA metadata tags."""

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
+from bible.web.pages import inline_bundles
 from claire.api.server import create_app
 from claire.core.config import Settings
 from claire.extract.provider import MockProvider
@@ -142,8 +143,10 @@ def test_e2e_ingest_detail_timeout_to_telegram_and_web(tmp_path: Path):
         assert res.status_code == 200
         # HTML 템플릿에 본문 누락 안내 배너 및 재생성 안내 스크립트가 포함되어 있는지 검증
         assert "상세 본문 누락 안내" in res.text
-        assert "./cb-manuscript app regenerate" in res.text
-        assert "--detail --apply" in res.text
+        # The page gets the reader code through the page bundles that it names.
+        page_with_bundles = inline_bundles(res.text)
+        assert "./cb-manuscript app regenerate" in page_with_bundles
+        assert "--detail --apply" in page_with_bundles
 
 
 def test_e2e_one_touch_detail_regeneration_flow(tmp_path: Path):

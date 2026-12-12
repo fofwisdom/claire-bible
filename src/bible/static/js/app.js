@@ -40,6 +40,17 @@ function apiUrl(path) {
 }
 window.apiUrl = apiUrl;
 
+// One request for the callers that load the same document at the same time: the reader (openReader) and the context panel (loadDocPanel). key: the knowledge base number in a theme workspace (else '') and the document identifier. load: sends the request and gives a promise of the document. A request that is in flight gives its promise to the next caller. Nothing stays after the response settles, thus each later call reads the server again. Do not use it for a load that follows a write.
+const docJsonInFlight = new Map();
+function sharedDocJson(key, load){
+  let req = docJsonInFlight.get(key);
+  if(!req){
+    req = load().finally(() => { if(docJsonInFlight.get(key) === req) docJsonInFlight.delete(key); });
+    docJsonInFlight.set(key, req);
+  }
+  return req;
+}
+
 function rootUrl(path) {
   const p = (path || '').startsWith('/') ? path.slice(1) : (path || '');
   return ROOT_BASE + p;
@@ -1994,6 +2005,8 @@ function resumeGraphAfterIngest(){
   }
 }
 
+// The stats request of the page load. Its response gives the effort options to the ingest dialogs. The first scope decision (setAccessScope) uses this request and sends no second one.
+let bootStatsRequest = null;
 // 초기 구동 검사: 적재 진행 중이면 그래프를 표시하거나 계산하지 않고 즉시 대조 매트릭스로 진입
 if(isThemeWorkspace()){
   initGraph();
@@ -2001,7 +2014,8 @@ if(isThemeWorkspace()){
     setCenterView('reader');
   }
 } else {
-  fetch(apiUrl('stats')).then(r => r.ok ? r.json() : null).then(d => {
+  bootStatsRequest = fetch(apiUrl('stats')).then(r => r.ok ? r.json() : null);
+  bootStatsRequest.then(d => {
     applyEffortSpecFromStats(d);
     if(d && d.active_ingest && d.active_ingest.heatmap_matrix){
       const docId = (d.active_ingest.result && d.active_ingest.result.document_id) || d.active_ingest.heatmap_matrix.document_id || null;
@@ -3646,6 +3660,8 @@ function handleActiveIngestCompleted(activeInfo){
 let lastStatsSig = null;
 async function pollForUpdates(){
   if(isThemeWorkspace()) return;
+  // A hidden page with no ingest to follow sends no request. The visibilitychange listener polls at once when the page shows again.
+  if(document.hidden && !trackingIngest){ scheduleNextPoll(); return; }
   try{
     const r = await fetch(apiUrl('stats'));
     if(!r.ok){ scheduleNextPoll(); return; }
@@ -5530,7 +5546,10 @@ async function enterHome({reason = 'brand'} = {}){
   homeEntryActive = true;
   try{ resetWorkspaceState(); } finally { homeEntryActive = false; }
   // The home view shows at once. A job of this theme changes it to the job view after the stats arrive.
+  // The change to the home view starts loadHomeStats(). That request starts after this entry, thus this function uses its response and sends no second stats request.
+  const statsSeqBefore = homeStatsSeq;
   if(centerView !== 'matrix') setCenterView('home');
+  const startedStats = homeStatsSeq !== statsSeqBefore ? homeStatsRequest : null;
   document.title = HOME_TITLE;
 
   // URL / History: the path selects the knowledge base; replaceState without pushing
@@ -5545,10 +5564,14 @@ async function enterHome({reason = 'brand'} = {}){
   }
 
   let stats = null;
-  try{
-    const r = await fetch(apiUrl('stats'), { cache: 'no-store' });
-    if(r.ok) stats = await r.json();
-  }catch(_){}
+  if(startedStats){
+    stats = await startedStats;
+  } else {
+    try{
+      const r = await fetch(apiUrl('stats'), { cache: 'no-store' });
+      if(r.ok) stats = await r.json();
+    }catch(_){}
+  }
   applyEffortSpecFromStats(stats);
 
   const view = resolveHomeView(stats, activeThemeId);
@@ -5667,7 +5690,8 @@ async function loadDocPanel(id, focusTab = false){
     }
     docUrl = rootUrl('kb/' + encodeURIComponent(themeKbNum) + '/document?id=' + encodeURIComponent(id));
   }
-  fetch(docUrl).then(r=>r.json()).then(dc=>{
+  // openReader() can have the request for this document in flight: the two share it.
+  sharedDocJson(themeKbNum + ':' + id, () => fetch(docUrl).then(r=>r.json())).then(dc=>{
     if(activeDoc!==id && (typeof curReaderDoc === 'undefined' || curReaderDoc !== id)) return;
     if(!dc || dc.error){ panel.innerHTML='<p class=hint>' + tr("ws.reader.not_found") + '</p>'; return; }
     if(themeKbNum){
@@ -6360,9 +6384,14 @@ function setAccessScope(scope, reason){
   if(typeof renderReader === 'function' && curReaderDocData && (activeDoc === curReaderDocData.id || (typeof curReaderDoc !== 'undefined' && curReaderDoc === curReaderDocData.id))){
     renderReader(curReaderDocData);
   }
+  // The stats request of the page load applies the effort options from its response. Only the first scope decision uses that request. A later scope decision, or a page load request that gave no data, reads the server again.
+  const bootStats = bootStatsRequest;
+  bootStatsRequest = null;
   if(!isThemeWorkspace() && (canDirectIngest() || canMaintain() || canOneStopSharedIngest())){
     if(canOneStopSharedIngest()){
       fetch(rootUrl('stats'), { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(d => { if(d) applyEffortSpecFromStats(d); }).catch(() => {});
+    } else if(bootStats){
+      bootStats.then(d => { if(!d) refreshIngestEffortSpec(); }, () => { refreshIngestEffortSpec(); });
     } else {
       refreshIngestEffortSpec();
     }
@@ -6733,7 +6762,7 @@ replaceAppHistory({ pane: activePane || 'graph', modal: getActiveModalName() });
 
 // --- Home view (design Section 5, units HW-1 & HW-2): facts, recent ingestion, knowledge map, maintenance ---
 // Rule: a card shows only stored facts. When its source is absent, the card is hidden.
-let homeStats = null, homeStatsSeq = 0;
+let homeStats = null, homeStatsSeq = 0, homeStatsRequest = null;
 let homeMiniCacheKey = '', homeMiniLayout = null;
 function homeEntityCount(docId){
   if(!allNodes) return null;
@@ -6976,7 +7005,7 @@ function renderHomeMaintenance(){
     '<div class="home-maint-row" role="listitem"><span class="home-row-title">' + esc(it.label) + '</span><span class="home-maint-cmdwrap"><code class="home-cmd">' + esc(it.cmd) + '</code><button type="button" class="home-copy-btn" data-home-copy="' + esc(it.cmd) + '">' + esc(tr('home.maint.copy')) + '</button></span></div>'
   ).join('');
 }
-let homeThemesCache = null;
+let homeThemesCache = null, homeThemesRequest = null;
 function renderHomeThemes(){
   const card = document.getElementById('home-themes'), list = document.getElementById('home-themes-list');
   if(!card || !list) return;
@@ -6992,10 +7021,12 @@ function renderHomeThemes(){
   };
   if(homeThemesCache){ paint(homeThemesCache); return; }
   // GET /themes: the root of the collection has each theme in ``themes`` (design Section 7). The home card shows the active ones.
-  fetch('/themes', { credentials: 'same-origin', headers: { 'Accept': 'application/json' } }).then(r => r.ok ? r.json() : null).then(d => {
+  // The home view draws again for each part of its data that arrives. The request that is in flight serves each of these draws.
+  if(homeThemesRequest) return;
+  homeThemesRequest = fetch('/themes', { credentials: 'same-origin', headers: { 'Accept': 'application/json' } }).then(r => r.ok ? r.json() : null).then(d => {
     homeThemesCache = ((d && d.themes) || []).filter(th => th.state === 'active');
     paint(homeThemesCache);
-  }).catch(() => {});
+  }).catch(() => {}).finally(() => { homeThemesRequest = null; });
 }
 function hideSharedKbHomeCards(){
   const tagsEl = document.getElementById('home-kb-tags');
@@ -7215,7 +7246,11 @@ function renderHomeFlow(){
 }
 function loadHomeStats(){
   const seq = ++homeStatsSeq;
-  fetch(apiUrl('stats'), {cache: 'no-store'}).then(r => r.ok ? r.json() : null).then(d => {
+  // homeStatsRequest: the request while it is in flight. enterHome() reads it when its own change of the view started this load.
+  const req = fetch(apiUrl('stats'), {cache: 'no-store'}).then(r => r.ok ? r.json() : null).catch(() => null);
+  homeStatsRequest = req;
+  req.then(d => {
+    if(homeStatsRequest === req) homeStatsRequest = null;
     if(seq !== homeStatsSeq || !d) return;
     homeStats = d;
     if(centerView === 'home') renderHome();
@@ -7302,11 +7337,11 @@ window.claireDebug = {
   docWithMostNodes: docWithMostNodes,
   getRecentDocId: getRecentDocId,
   get lastSelectedDocId(){ return lastSelectedDocId; },
-  get sourceBaseUrl(){ return '__SOURCE_BASE_URL__'; },
-  get githubRepository(){ return '__GITHUB_REPOSITORY__'; },
+  get sourceBaseUrl(){ return (window.__CLAIRE_CONFIG && window.__CLAIRE_CONFIG.sourceBaseUrl) || ''; },
+  get githubRepository(){ return (window.__CLAIRE_CONFIG && window.__CLAIRE_CONFIG.githubRepository) || ''; },
   get activeThemeId(){ return activeThemeId; },
   get availableThemes(){ return availableThemes; },
-  get themeMode(){ return (window.__CLAIRE_CONFIG && window.__CLAIRE_CONFIG.themeMode) || '__THEME_MODE__'; },
+  get themeMode(){ return (window.__CLAIRE_CONFIG && window.__CLAIRE_CONFIG.themeMode) || ''; },
   switchKnowledgeTheme: switchKnowledgeTheme,
   get activeJobs(){ return activeJobs; },
   get selectedJobId(){ return selectedJobId; },

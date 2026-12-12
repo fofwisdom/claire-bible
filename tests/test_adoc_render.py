@@ -13,6 +13,7 @@ from claire.extract.prompts import (
     render_detail_prompt,
 )
 from claire.extract.provider import MockProvider
+from bible.web.pages import inline_bundles
 from claire_bible.web.pages import GRAPH_HTML, shared_html
 from claire.ingest.pipeline import ensure_document_detail
 from claire.ontology.base import Document
@@ -222,7 +223,7 @@ def test_graphview_detail_format_and_html():
     assert '<div class="admonitionblock note">' in dd["detail_html"]
 
     # shared_html 렌더링 검증
-    s_html = shared_html(dd)
+    s_html = inline_bundles(shared_html(dd))
     assert "convertAsciidocToHtml" not in s_html
     assert "renderPlainText" in s_html
     assert ".admonitionblock" in s_html
@@ -951,7 +952,7 @@ $$Y = \\sum_{o} \\lambda_o \\sum_{t} \\omega_{o,t} y_{o,t}$$
 
 def test_graphview_and_shared_html_katex_integration():
     """GRAPH_HTML 및 shared_html 에 KaTeX 의존성 및 렌더링 파이프라인이 정상 통합되었는지 검증."""
-    shared = shared_html({"title": "수식 문서", "detail": "경제 모형 $\\lambda_o$ 및 stem:[E = mc^2]"})
+    shared = inline_bundles(shared_html({"title": "수식 문서", "detail": "경제 모형 $\\lambda_o$ 및 stem:[E = mc^2]"}))
 
     for page in (GRAPH_HTML, shared):
         assert "katex.min.css" in page

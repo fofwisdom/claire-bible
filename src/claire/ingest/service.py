@@ -88,6 +88,49 @@ def resolve_service_context(
         return _blocked_context(int(account_id)), exc
 
 
+def _provider_context_state(settings: Any, account_id: int | None) -> tuple | None:
+    """A value that stays the same while ``resolve_service_context`` gives the same result for the account, read without a decryption of the personal key. None: the function cannot tell, and the caller resolves the context.
+
+    The provider context comes from ``claire.db`` (the account, the server tier, the languages, the knowledge base row behind ``settings``), from the provider fields of ``settings``, and from the personal key rows of the account in ``auth.db``. The value is the change token of ``claire.db`` (``dbm.db_change_token``), those fields (a key only as its hash of this process), and the stored form of those key rows. A change token of ``auth.db`` is not usable here: each resolution records its decryption in ``auth.db``.
+
+    Take the value before the resolution: a change between the two makes the next value different.
+    """
+    db_file = getattr(settings, "db_file", None)
+    data_dir = getattr(settings, "data_dir", None)
+    if db_file is None or data_dir is None:
+        return None
+    token = dbm.db_change_token(db_file)
+    if token is None:
+        return None
+    fields = (
+        getattr(settings, "provider", None),
+        getattr(settings, "gemini_model", None),
+        getattr(settings, "gemini_effort", None),
+        getattr(settings, "gemini_embed_model", None),
+        hash(getattr(settings, "gemini_api_key", None)),
+        hash(getattr(settings, "server_gemini_api_key", None)),
+        repr(getattr(settings, "feature_routing", None)),
+    )
+    if account_id is None:
+        return (token, fields, None)
+    auth_file = _auth_db.auth_db_path(data_dir)
+    if not auth_file.is_file():
+        return (token, fields, ())
+    from ..store import provider_keys as _provider_keys
+
+    try:
+        # ``mode=rw`` opens only a file that exists. The connection only reads (``query_only``); as a read-write connection it removes the ``-wal`` and ``-shm`` files at its close when it is the last one, as ``connect_auth_db`` does, thus a read leaves no file in the data directory.
+        conn = sqlite3.connect(auth_file.resolve().as_uri() + "?mode=rw", uri=True, timeout=5.0)
+        try:
+            conn.execute("PRAGMA query_only=ON;")
+            key_rows = _provider_keys.key_rows_state(conn, account_id=int(account_id))
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+    return (token, fields, key_rows)
+
+
 def _file_stat_sig(path: Path) -> tuple[int, int, int] | None:
     """Return a file stat signature ``(st_ino, st_mtime_ns, st_size)`` or ``None`` when absent."""
     try:
@@ -299,34 +342,39 @@ def run_theme_judgement_if_due(settings: Any) -> bool:
         return False
 
 
+# One runner of merge jobs at a time in a process. A merge job finds the entities of the knowledge base that agree with its copy and then writes: two jobs of one knowledge base that run at the same time do not see the entities of each other, and the result has an entity two times or loses an authority identifier. Each answer to a federation request starts a runner (``knowledge_federation_internal._after_answer``), thus two requests that follow each other closely gave two runners at the same time.
+_MERGE_JOB_RUN_LOCK = threading.RLock()
+
+
 def run_waiting_merge_jobs(settings: Any) -> int:
     """Run the contribution merge jobs that wait (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Sections 9.1 and 9.5), with the provider of the server and the settings of each knowledge base. Return the count of jobs that ran.
 
-    ``settings`` are the settings of the server, not the copy for the provider context of an account: the server pays the embeddings of a merge job (CT24). A failure is in the log and never fails the caller.
+    ``settings`` are the settings of the server, not the copy for the provider context of an account: the server pays the embeddings of a merge job (CT24). A failure is in the log and never fails the caller. A caller waits while another caller of this process runs jobs (``_MERGE_JOB_RUN_LOCK``), and then runs the jobs that still wait.
     """
     if settings is None:
         return 0
     try:
         from ..collaboration import contributions
 
-        conn = dbm.connect_existing(settings.db_file)
-        try:
-            if not contributions.has_pending_merge_jobs(conn):
-                return 0
-            manager = get_kb_manager(settings)
-            providers: dict[int, Any] = {}
+        with _MERGE_JOB_RUN_LOCK:
+            conn = dbm.connect_existing(settings.db_file)
+            try:
+                if not contributions.has_pending_merge_jobs(conn):
+                    return 0
+                manager = get_kb_manager(settings)
+                providers: dict[int, Any] = {}
 
-            def _settings(kb_id: int) -> Any:
-                return manager.get_settings_for_kb(kb_id, settings)
+                def _settings(kb_id: int) -> Any:
+                    return manager.get_settings_for_kb(kb_id, settings)
 
-            def _provider(kb_id: int) -> Any:
-                if kb_id not in providers:
-                    providers[kb_id] = get_provider(_settings(kb_id))
-                return providers[kb_id]
+                def _provider(kb_id: int) -> Any:
+                    if kb_id not in providers:
+                        providers[kb_id] = get_provider(_settings(kb_id))
+                    return providers[kb_id]
 
-            return len(contributions.run_pending_merge_jobs(conn, _provider, _settings))
-        finally:
-            conn.close()
+                return len(contributions.run_pending_merge_jobs(conn, _provider, _settings))
+            finally:
+                conn.close()
     except Exception as exc:  # noqa: BLE001
         log.warning("contribution merge jobs did not run: %s", type(exc).__name__)
         return 0
@@ -2723,6 +2771,8 @@ class IngestServicePool:
         self._config_sig = _runtime_config_signature(getattr(base_settings, "data_dir", None))
         # kb_id -> (컨텍스트 캐시 키, 서비스)
         self._services: dict[int, tuple[tuple, IngestService]] = {}
+        # kb_id -> (account of the context, ``_provider_context_state`` at the resolution that gave the service of ``_services``). While the state is the same, ``get_service`` gives that service and does not resolve the context again: a resolution decrypts the personal key and writes its record.
+        self._context_states: dict[int, tuple[int | None, tuple]] = {}
         # 컨텍스트 캐시 키 -> 멤버 프로바이더(같은 계정·자격의 테마들이 함께 쓴다)
         self._member_providers: dict[tuple, Any] = {}
         self._member_embed_providers: dict[tuple, Any] = {}
@@ -2762,6 +2812,7 @@ class IngestServicePool:
             if updates:
                 self.base_settings = self.base_settings.model_copy(update=updates)
             self._services.clear()
+            self._context_states.clear()
             self._member_providers.clear()
             self._member_embed_providers.clear()
             self._shared_provider = None
@@ -2803,10 +2854,16 @@ class IngestServicePool:
             if owner_id is None and getattr(theme, "is_shared", False):
                 owner_id = acting_account_id
             theme_settings = self.theme_manager.get_settings_for_kb(theme.id, self.base_settings)
+            cached = self._services.get(theme.id)
+            state = _provider_context_state(theme_settings, owner_id)
+            if state is not None and cached is not None and self._context_states.get(theme.id) == (owner_id, state):
+                return cached[1]
+            self._context_states.pop(theme.id, None)
             ctx, error = resolve_service_context(theme_settings, owner_id)
             key = context_cache_key(ctx, error)
-            cached = self._services.get(theme.id)
             if cached is not None and (cached[0] == key or (cached[0] == _ADMIN_ANY and ctx.is_admin)):
+                if state is not None:
+                    self._context_states[theme.id] = (owner_id, state)
                 return cached[1]
             if ctx.is_admin:
                 provider = self.shared_provider
@@ -2830,12 +2887,15 @@ class IngestServicePool:
                 self._member_providers[key] = svc.provider
                 self._member_embed_providers[key] = svc.embed_provider
             self._services[theme.id] = (key, svc)
+            if state is not None:
+                self._context_states[theme.id] = (owner_id, state)
             return svc
 
     def remove_service(self, kb_id: int) -> None:
         """테마 삭제 시 캐싱된 IngestService 인스턴스 정리."""
         with self._lock:
             self._services.pop(kb_id, None)
+            self._context_states.pop(kb_id, None)
 
     def clear(self, base_settings: Settings | None = None) -> None:
         """캐시된 서비스와 프로바이더를 모두 버린다(프로바이더 설정·서버 등급·키 변경 뒤). 다음 ``get_service``가 새로 만든다.
@@ -2846,6 +2906,7 @@ class IngestServicePool:
             if base_settings is not None:
                 self.base_settings = base_settings
             self._services.clear()
+            self._context_states.clear()
             self._member_providers.clear()
             self._member_embed_providers.clear()
             self._shared_provider = None

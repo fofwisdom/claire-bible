@@ -582,7 +582,7 @@ def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
 
 
 class SqliteNamespaceDirectory:
-    """``NamespaceDirectory`` 구현(§6.7). ``claire.db``의 계정·퇴역 이름·테마 번호·모드를 메모리에 두고, DB 파일(본 파일과 ``-wal``)이 바뀌면 다시 읽는다(``dbm.db_file_signature``).
+    """``NamespaceDirectory`` 구현(§6.7). ``claire.db``의 계정·퇴역 이름·테마 번호·모드를 메모리에 두고, 어떤 연결이 DB를 바꾸는 커밋을 하거나 DB 파일이 다른 파일로 바뀌면 다시 읽는다(``dbm.db_change_token``).
 
     DB가 없거나 표가 아직 없으면(v15 이전) 싱글 모드에 계정·테마가 없는 것으로 본다. ``server_settings.mode``가 알 수 없는 값이면 ``RuntimeError``다(C1).
     """
@@ -590,13 +590,9 @@ class SqliteNamespaceDirectory:
     def __init__(self, db_file: str | Path | None) -> None:
         self.db_file = None if db_file is None else Path(db_file)
         self._lock = threading.Lock()
-        self._signature: tuple[Any, ...] | None = None
+        # The change token of the DB at the last read (``dbm.db_change_token``). None: the next call reads the DB.
+        self._token: tuple[Any, ...] | None = None
         self._snapshot = _Snapshot()
-
-    def _file_signature(self) -> tuple[tuple[Any, ...], bool]:
-        if self.db_file is None:
-            return (None,), True
-        return dbm.db_file_signature(self.db_file)
 
     def _load(self) -> _Snapshot:
         if self.db_file is None or not self.db_file.is_file():
@@ -650,15 +646,16 @@ class SqliteNamespaceDirectory:
 
     def _current(self) -> _Snapshot:
         with self._lock:
-            signature, trusted = self._file_signature()
-            if signature != self._signature:
+            # The token comes before the read: a commit between the two makes the next token different, and the next call reads again.
+            token = (0, 0, 0) if self.db_file is None else dbm.db_change_token(self.db_file)
+            if token is None or token != self._token:
                 self._snapshot = self._load()
-                self._signature = signature if trusted else None
+                self._token = token
             return self._snapshot
 
     def invalidate(self) -> None:
         with self._lock:
-            self._signature = None
+            self._token = None
 
     def mode(self) -> ServerMode:
         return self._current().mode

@@ -202,10 +202,13 @@ def test_admin_sets_the_limit_of_the_documents_of_one_submission(world) -> None:
 def test_syndication_page_has_the_shared_knowledge_base_dialogs(world) -> None:  # noqa: F811
     """The page ``/syndication`` loads ``shared_ui.js``, ``kb_dialogs.js`` and ``shared_ui.css``, as the workspace page does."""
     from bible import STATIC_DIR as _STATIC_DIR
+    from bible.web.pages import inline_bundles
 
     page = world.client.get("/syndication", headers={**world.ben, "Accept": "text/html"})
     assert page.status_code == 200
+    # The page loads the files through the page bundles that it names.
+    page_with_bundles = inline_bundles(page.text)
     for name in ("js/shared_ui.js", "js/kb_dialogs.js", "css/shared_ui.css"):
         source = (_STATIC_DIR / name).read_text(encoding="utf-8")
         marker = next(line for line in source.splitlines() if len(line.strip()) > 40 and "${t:" not in line and "__" not in line)
-        assert marker in page.text, name
+        assert marker in page_with_bundles, name

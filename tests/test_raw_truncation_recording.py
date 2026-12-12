@@ -6,6 +6,7 @@ from claire.extract.table_budget import (
     slice_text_with_table_exemption,
     slice_text_with_table_exemption_info,
 )
+from bible.web.pages import inline_bundles
 from claire_bible.web.pages import render_graph_html, shared_html
 from claire.ingest.fetchers.textfile import fetch_file, fetch_text
 from claire.ingest.fetchers.web import fetch_web
@@ -127,7 +128,8 @@ def test_document_detail_returns_truncation_meta():
 
 
 def test_graph_html_contains_truncation_ui_and_css():
-    html = render_graph_html()
+    # The page gets its CSS and JS through the page bundles that it names.
+    html = inline_bundles(render_graph_html())
     assert ".trunc-tag" in html
     assert ".focus-tag" in html
     assert ".stt-tag" in html
@@ -164,7 +166,8 @@ def test_shared_html_contains_docmeta_ui_and_css():
         "is_stt": True,
         "summary": "테스트 요약",
     }
-    html = shared_html(doc)
+    # The page gets its CSS and JS through the page bundles that it names.
+    html = inline_bundles(shared_html(doc))
     assert ".docmeta" in html
     assert ".docmeta-tags" in html
     assert ".trunc-tag" in html
@@ -215,7 +218,7 @@ def test_document_detail_and_ui_with_vlm():
     assert detail["vlm_model"] == "gemini-3.5-flash-lite"
     assert detail["meta"]["vlm_transcribed"] is True
 
-    html = shared_html(detail)
+    html = inline_bundles(shared_html(detail))
     assert ".vlm-tag" in html
     assert "reader.tag.vlm_label" in html
     assert "reader.tag.vlm" in html
@@ -337,7 +340,7 @@ def test_shared_html_contains_cc_docmeta_badge():
         },
         "summary": "네이버 D2 발표 요약",
     }
-    html = shared_html(doc)
+    html = inline_bundles(shared_html(doc))
     assert ".cc-tag" in html
     assert 'iconHtml("captions") + " CC</span>' in html
     assert "reader.tag.cc" in html

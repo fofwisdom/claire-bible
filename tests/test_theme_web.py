@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from starlette.testclient import TestClient
 
+from bible.web.pages import inline_bundles
 from claire.api import server
 from claire.core.config import Settings
 from claire_bible.web.pages import render_graph_html
@@ -18,16 +19,18 @@ def test_theme_web_ui_elements_in_template_and_graph_html(tmp_path: Path):
         CLAIRE_ENVIRONMENT="development",
         CLAIRE_FQDN="127.0.0.1",
     )
-    html = render_graph_html(s)
+    page = render_graph_html(s)
+    # The markup is in the page of the request. The page gets its CSS and JS through the page bundles that it names.
+    html = inline_bundles(page)
 
     # 1. Header theme selector
-    assert 'id="theme-picker-wrap"' in html
-    assert 'id="theme-select"' in html
+    assert 'id="theme-picker-wrap"' in page
+    assert 'id="theme-select"' in page
     assert 'id="theme-curr-icon"' not in html
-    assert 'id="theme-plain-display"' in html
+    assert 'id="theme-plain-display"' in page
     assert 'id="theme-plain-icon"' not in html
-    assert 'id="theme-plain-label"' in html
-    assert 'onchange="switchKnowledgeTheme(this.value)"' in html
+    assert 'id="theme-plain-label"' in page
+    assert 'onchange="switchKnowledgeTheme(this.value)"' in page
 
     # 2. Ingest form theme selector
     assert 'id="ingtheme"' not in html  # ingest writes only to the personal knowledge base (CT23)
@@ -66,7 +69,9 @@ def test_theme_web_root_endpoint_serves_selector(tmp_path: Path):
         assert response.status_code == 200
         assert "text/html" in response.headers["content-type"]
         assert 'id="theme-select"' in response.text
-        assert "switchKnowledgeTheme" in response.text
+        assert 'onchange="switchKnowledgeTheme(this.value)"' in response.text
+        # The page gets the function through the page bundles that it names.
+        assert "async function switchKnowledgeTheme(" in inline_bundles(response.text)
 
 
 def test_theme_web_single_kb_inlining_and_cls_prevention(tmp_path: Path):
@@ -101,7 +106,7 @@ def test_theme_selector_ux_and_modification_features(tmp_path: Path):
     s = Settings(
         db_path=str(tmp_path / "claire.db"),
     )
-    html = render_graph_html(s)
+    html = inline_bundles(render_graph_html(s))
 
     # 1. 헤더 선택기 옵션에 중복 아이콘(${icon}) 및 일련번호(${idStr})가 포함되지 않음 확인
     assert "function renderThemeSelector()" in html
@@ -133,7 +138,8 @@ def test_theme_web_has_no_focus_controls(tmp_path: Path):
     s = Settings(
         db_path=str(tmp_path / "claire.db"),
     )
-    graph_html = render_graph_html(s)
+    page = render_graph_html(s)
+    graph_html = inline_bundles(page)
 
     # 1. The knowledge base manager of the console has no field and no label for the default focus.
     for marker in ('id="newthemep-focus"', "editthemep-focus-", "console.js.panels.themes.focus_prefix", "default_focus"):
@@ -143,8 +149,8 @@ def test_theme_web_has_no_focus_controls(tmp_path: Path):
     assert 'id="ingfocus"' not in graph_html
     assert 'id="reingfocus"' not in graph_html
     assert 'id="regenfocus"' not in graph_html
-    assert 'id="ingest-fiction-notice"' in graph_html
-    assert 'id="btn-ingest-create-kb"' in graph_html
+    assert 'id="ingest-fiction-notice"' in page
+    assert 'id="btn-ingest-create-kb"' in page
 
 
 def test_theme_web_retired_icon_and_knowledge_manager_absent(tmp_path: Path):
@@ -157,7 +163,7 @@ def test_theme_web_retired_icon_and_knowledge_manager_absent(tmp_path: Path):
     tm = KnowledgeBaseManager(s)
     tm.define_kb("일반 테마", knowledge_type="real")
 
-    graph_html = render_graph_html(s, include_private=True)
+    graph_html = inline_bundles(render_graph_html(s, include_private=True))
     html = MANAGE_PANELS_JS
 
     for marker in (

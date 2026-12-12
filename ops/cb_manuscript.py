@@ -168,6 +168,7 @@ APP_ONE_OFF_COMMANDS = {
     "re-embed",
     "reembed",
     "telemetry",
+    "request-latency",
     "support-bundle",
     "providers",
     "doc",

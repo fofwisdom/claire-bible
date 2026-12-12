@@ -8,6 +8,7 @@ from pathlib import Path
 
 from starlette.testclient import TestClient
 
+from bible.web.pages import inline_bundles
 from claire.api.server import create_app
 from claire.ingest.source_key import source_key
 from claire.store import accounts as accounts_store
@@ -119,6 +120,8 @@ def test_e2e_syndication_serves_updated_scripts_styles_and_locale_keys(tmp_path:
 
     page = alice("GET", "/syndication")
     assert page.status_code == 200
+    # The page gets its scripts and styles through the page bundles that it names.
+    page_with_bundles = inline_bundles(page.text)
     for marker in (
         "bridge.onPublished",
         "publish-renditions",
@@ -128,7 +131,7 @@ def test_e2e_syndication_serves_updated_scripts_styles_and_locale_keys(tmp_path:
         "synd-follow-row.is-active",
         "synd-publish-rendition-chip",
     ):
-        assert marker in page.text
+        assert marker in page_with_bundles
 
     expected_keys = (
         "synd.kb.opinions_count",

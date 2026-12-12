@@ -108,6 +108,7 @@ docs/
 │   ├── PROVIDERS.md            # LLM·STT·VLM 프로바이더 선택, 설정 우선순위, 운영 환경 실패 동작 구현 정본
 │   ├── PUBLIC_SITE.md          # 공개 사이트: robots.txt·sitemap.xml·공유 페이지 메타데이터·GA4 태그
 │   ├── RENDITIONS_HANDOFF.md   # 정리본·+1·의견·팔로우 후 채우기(E0–E10) 인수인계: 에이전트 결정 AD1–, 설계와 달라진 점과 이유, 커밋·버전·테스트, 남은 항목
+│   ├── RESPONSE_TIME.md        # 응답 시간: 250 ms 목표, 측정 수단(접근 기록·상호작용 기록·request-latency), DB 변경 토큰과 캐시, 압축, 페이지 묶음, 측정값
 │   ├── SCHEMA_VERSIONING.md    # SQLite 스키마 버전과 마이그레이션
 │   ├── TELEMETRY.md            # 텔레메트리 DB, Support Bundle 생성·보관·파기
 │   ├── THEMES.md               # 멀티 테마(단일 DB 파티셔닝) 저장·조회·라우팅·접근 경계 구현 정본

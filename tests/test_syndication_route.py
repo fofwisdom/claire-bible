@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 from starlette.testclient import TestClient
 
+from bible.web.pages import inline_bundles
 from claire.api.server import create_app
 from claire.i18n import load_catalog
 from claire.store import db as dbm
@@ -61,6 +62,8 @@ def test_syndication_and_preferences_routes_io_interface(syndication_env) -> Non
         headers = syndication_env.owner_headers
         res_public = client.get("/syndication", headers=headers)
         assert res_public.status_code == 200
+        # The markup and the request values are in the page of the request. The page gets its code through the page bundles that it names: ``full`` is the page with the content of these bundles.
+        full = inline_bundles(res_public.text)
         assert "Claire Bible — Syndication" in res_public.text
         assert "authScope: 'owner'" in res_public.text
         assert 'data-layout="three-panel"' in res_public.text
@@ -69,36 +72,36 @@ def test_syndication_and_preferences_routes_io_interface(syndication_env) -> Non
         assert 'id="btn-toggle-layout"' in res_public.text
         assert 'id="headlines-container"' in res_public.text
         # Entry links point straight to the root-mounted /settings/* console (D1, P4).
-        assert "/syndication/preferences" not in res_public.text
+        assert "/syndication/preferences" not in full
         for path in ("/settings/reader", "/settings/tags"):
             assert f'data-settings-path="{path}"' in res_public.text, path
         # The sections of the retired connected-account model are gone (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.9).
         for path in ("/settings/connections", "/settings/outbound"):
-            assert path not in res_public.text, path
+            assert path not in full, path
         assert 'name="claire-storage-key" content="a' in res_public.text
-        assert "claireSyndicationPrefs_v2" not in res_public.text
-        assert 'PREFS_SLOT_PREFIX: "claire_synd_prefs_v2:"' in res_public.text
+        assert "claireSyndicationPrefs_v2" not in full
+        assert 'PREFS_SLOT_PREFIX: "claire_synd_prefs_v2:"' in full
         # The text of the reader comes from the catalogs (static/locales/{en,ko}.json).
         for key in ("synd.kb.reader.entities_label", "synd.kb.publish.published_badge", "synd.kb.dispatch.action"):
-            assert f'tr("{key}")' in res_public.text, key
-        assert "/prototype/syndication" not in res_public.text
+            assert f'tr("{key}")' in full, key
+        assert "/prototype/syndication" not in full
 
         # Live /syndication does not ship fake seeds or simulated federation prototypes.
-        assert "CLAIRE_SYND_SEEDS" not in res_public.text
-        assert "CLAIRE_SYND_CLIENT_FACTORY" not in res_public.text
-        assert "CLAIRE_SYND_PEERS_FACTORY" not in res_public.text
-        assert "/api/peers/publications" not in res_public.text
-        assert "/api/syndication/dispatch" in res_public.text
-        assert "/api/syndication/dispatches" in res_public.text
+        assert "CLAIRE_SYND_SEEDS" not in full
+        assert "CLAIRE_SYND_CLIENT_FACTORY" not in full
+        assert "CLAIRE_SYND_PEERS_FACTORY" not in full
+        assert "/api/peers/publications" not in full
+        assert "/api/syndication/dispatch" in full
+        assert "/api/syndication/dispatches" in full
 
         # Four list styles: list / compact / card / roomy.
         for style in ("list", "compact", "card", "roomy"):
             assert f'data-set-list-style="{style}"' in res_public.text
         # The labels come from the catalogs; the page has the keys and the glyphs.
         for glyph, style in (("☰", "list"), ("≡", "compact"), ("▤", "card"), ("▭", "roomy")):
-            assert f'{style}: {{ icon: "{glyph}", label: "synd.kb.list_style.{style}", desc: "synd.kb.list_style.{style}_desc" }}' in res_public.text
+            assert f'{style}: {{ icon: "{glyph}", label: "synd.kb.list_style.{style}", desc: "synd.kb.list_style.{style}_desc" }}' in full
         for paren in ("(리스트)", "(컴팩트)", "(카드)", "(루미)"):
-            assert paren not in res_public.text
+            assert paren not in full
         catalog_en = load_catalog("en")
         assert catalog_en["synd.kb.list_style.compact"] == "Compact"
         assert catalog_en["synd.kb.list_style.roomy"] == "Roomy"
@@ -210,9 +213,11 @@ def test_live_syndication_ships_no_prototype_seeds(syndication_env) -> None:
         owner_headers = syndication_env.owner_headers
         res_live = client.get("/syndication", headers=owner_headers)
         assert res_live.status_code == 200
-        assert "CLAIRE_SYND_SEEDS" not in res_live.text
-        assert "CLAIRE_SYND_CLIENT_FACTORY" not in res_live.text
-        assert "CLAIRE_SYND_PEERS_FACTORY" not in res_live.text
-        assert "/api/peers/publications" not in res_live.text
-        assert "/api/syndication/dispatch" in res_live.text
+        # The page gets its code through the page bundles that it names.
+        live = inline_bundles(res_live.text)
+        assert "CLAIRE_SYND_SEEDS" not in live
+        assert "CLAIRE_SYND_CLIENT_FACTORY" not in live
+        assert "CLAIRE_SYND_PEERS_FACTORY" not in live
+        assert "/api/peers/publications" not in live
+        assert "/api/syndication/dispatch" in live
 

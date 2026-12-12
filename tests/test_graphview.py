@@ -27,6 +27,13 @@ from claire.store.queries import (
 )
 
 
+def _inline_config(page_html: str) -> str:
+    """The inline configuration script of a linked page: the text from ``window.__CLAIRE_CONFIG = {`` to the end of that script. It must come before the page bundle that reads it."""
+    start = page_html.index("window.__CLAIRE_CONFIG = {")
+    assert start < page_html.index('<script src="/static/bundle/workspace.')
+    return page_html[start : page_html.index("</script>", start)]
+
+
 def _db():
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
@@ -401,12 +408,14 @@ def test_browser_dependencies_are_pinned_with_sri():
             "sha384-43gviWU0YVjaDtb/GhzOouOXtZMP/7XUzwPTstBeZFe/+rCMvRwr4yROQP43s0Xk",
         ),
     )
-    shared = shared_html({"title": "x"})
+    shared_page = shared_html({"title": "x"})
+    # The shared page gets its own code through the page bundles that it names.
+    shared = bible_pages.inline_bundles(shared_page)
     for url, integrity in expected:
         assert url in GRAPH_HTML
         assert integrity in GRAPH_HTML
-        assert url in shared
-        assert integrity in shared
+        assert url in shared_page
+        assert integrity in shared_page
     assert 'crossorigin="anonymous"' in GRAPH_HTML
     # 그래프 렌더러는 외부 CDN 없이 static/js/graph/ 엔진을 번들에 인라인한다.
     assert "unpkg.com/vis-network" not in GRAPH_HTML
@@ -547,20 +556,26 @@ def test_synthesize_empty_selection():
 
 def test_render_graph_html_default():
     html = render_graph_html()
+    # The page of a request has the markup and the request values. The code comes through the page bundles that the page names.
+    full = bible_pages.inline_bundles(html)
     assert "https://github.com/fofwisdom/claire-bible" in html
     assert "fofwisdom/claire-bible" in html
     assert '<a class="brand" href="/" id="appbar-brand"' in html
     assert 'onclick=' not in html[html.index('<a class="brand"'):html.index('</a>', html.index('<a class="brand"'))]
     assert 'title="Claire Bible home"' in html
-    assert 'function resetHome()' in html
-    assert 'function enterHome(' in html
+    assert 'function resetHome()' in full
+    assert 'function enterHome(' in full
     assert 'id="repolink"' in html
-    assert 'id="drawermanager"' not in html
-    assert "get sourceBaseUrl(){ return 'https://github.com/fofwisdom/claire-bible'; }" in html
-    assert "get githubRepository(){ return 'fofwisdom/claire-bible'; }" in html
-    assert "get sorcerer()" not in html
-    assert "get owner()" not in html
-    assert "get knowledgeManager()" not in html
+    assert 'id="drawermanager"' not in full
+    # The request values are in the inline configuration of the page, and the getters of the bundle read them from there.
+    config = _inline_config(html)
+    assert "sourceBaseUrl: 'https://github.com/fofwisdom/claire-bible'," in config
+    assert "githubRepository: 'fofwisdom/claire-bible'," in config
+    assert "get sourceBaseUrl(){ return (window.__CLAIRE_CONFIG && window.__CLAIRE_CONFIG.sourceBaseUrl) || ''; }" in full
+    assert "get githubRepository(){ return (window.__CLAIRE_CONFIG && window.__CLAIRE_CONFIG.githubRepository) || ''; }" in full
+    assert "get sorcerer()" not in full
+    assert "get owner()" not in full
+    assert "get knowledgeManager()" not in full
 
 
 def test_render_graph_html_custom_settings(tmp_path):
@@ -579,20 +594,27 @@ def test_render_graph_html_custom_settings(tmp_path):
         _env_file=None,
     )
     html = render_graph_html(settings)
+    full = bible_pages.inline_bundles(html)
     assert 'href="https://custom.git/custom-team/my-kb"' in html
     assert 'title="custom-team/my-kb (GitHub)"' in html or 'custom-team/my-kb' in html
-    assert 'id="drawermanager"' not in html
-    assert "Knowledge manager:" not in html
-    assert "get sourceBaseUrl(){ return 'https://custom.git/custom-team/my-kb'; }" in html
-    assert "get githubRepository(){ return 'custom-team/my-kb'; }" in html
+    assert 'id="drawermanager"' not in full
+    assert "Knowledge manager:" not in full
+    # The request values are in the inline configuration of the page, and the getters of the bundle read them from there.
+    config = _inline_config(html)
+    assert "sourceBaseUrl: 'https://custom.git/custom-team/my-kb'," in config
+    assert "githubRepository: 'custom-team/my-kb'," in config
+    assert "get sourceBaseUrl(){ return (window.__CLAIRE_CONFIG && window.__CLAIRE_CONFIG.sourceBaseUrl) || ''; }" in full
+    assert "get githubRepository(){ return (window.__CLAIRE_CONFIG && window.__CLAIRE_CONFIG.githubRepository) || ''; }" in full
 
 
 def test_drawerfooter_github_icon_layout():
     """Verify #drawerfooter keeps #repolink right-aligned and excludes legacy #drawermanager."""
     html = render_graph_html()
-    assert "#drawerfooter{margin-top:auto;padding-top:14px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px}" in html
-    assert "#drawermanager" not in html
-    assert "#repolink{margin-left:auto;flex-shrink:0}" in html
+    # The page gets its CSS through the page bundles that it names. The footer markup is in the page of the request.
+    full = bible_pages.inline_bundles(html)
+    assert "#drawerfooter{margin-top:auto;padding-top:14px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px}" in full
+    assert "#drawermanager" not in full
+    assert "#repolink{margin-left:auto;flex-shrink:0}" in full
 
     footer_idx = html.find('<div id="drawerfooter">')
     assert footer_idx != -1
@@ -608,7 +630,7 @@ def test_code_block_css_resets():
     """인라인 코드(.doc-content code) 스타일이 블록 코드(.doc-content pre code)에 오염되지 않도록 transparent 리셋 CSS 검증."""
     from claire_bible.web.pages import _SHARED_HTML, render_graph_html
 
-    main_html = render_graph_html()
+    main_html = bible_pages.inline_bundles(render_graph_html())
     assert ".doc-content pre code{background:transparent;padding:0;border-radius:0;font-size:inherit;" in main_html
     assert ".doc-content pre code{background:transparent;padding:0;border-radius:0;font-size:inherit;" in _SHARED_HTML
 
@@ -617,7 +639,7 @@ def test_rendered_document_uses_format_neutral_class_and_justifies_top_level_par
     """Markdown와 AsciiDoc 공통 컨테이너가 중립 명칭과 제한된 문단 양끝 정렬을 사용한다."""
     from claire_bible.web.pages import _SHARED_HTML, render_graph_html
 
-    main_html = render_graph_html()
+    main_html = bible_pages.inline_bundles(render_graph_html())
     expected_rule = ".doc-content > p{text-align:justify;text-align-last:start;text-justify:auto;text-indent:1em}"
     img_reset_rule = ".doc-content > p:has(> img:only-child),.doc-content > p:has(> a:only-child > img:only-child){text-indent:0}"
 

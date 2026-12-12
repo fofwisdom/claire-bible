@@ -518,10 +518,14 @@ function openReader(docId, pushHist=true){
       if(activeDoc===docId && panel) panel.innerHTML='<p class=hint>' + rtr("ws.reader.not_found") + '</p>';
       return;
     }
-    const resp = isTheme
-      ? await fetch((typeof rootUrl === 'function' ? rootUrl : (p => '/' + String(p || '').replace(/^\/+/, '')))('kb/' + encodeURIComponent(themeKbNum) + '/document?id=' + encodeURIComponent(docId)))
-      : await fetch(readerApiEndpoint('kb.document', { id: docId }));
-    const dc = await resp.json();
+    const loadDoc = async () => {
+      const resp = isTheme
+        ? await fetch((typeof rootUrl === 'function' ? rootUrl : (p => '/' + String(p || '').replace(/^\/+/, '')))('kb/' + encodeURIComponent(themeKbNum) + '/document?id=' + encodeURIComponent(docId)))
+        : await fetch(readerApiEndpoint('kb.document', { id: docId }));
+      return resp.json();
+    };
+    // The context panel (loadDocPanel) asks for the same document when the view changes to the reader: the two share one request (sharedDocJson of app.js).
+    const dc = typeof sharedDocJson === 'function' ? await sharedDocJson(themeKbNum + ':' + docId, loadDoc) : await loadDoc();
     if(activeDoc !== docId && curReaderDoc !== docId) return;
     if(!dc || dc.error){
       document.getElementById('rbody').innerHTML='<p class=hint>' + rtr("ws.reader.not_found") + '</p>';

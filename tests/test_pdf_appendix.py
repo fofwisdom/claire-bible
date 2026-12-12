@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pytest
 
 from claire.core.config import get_settings
+from bible.web.pages import inline_bundles
 from claire_bible.web.pages import render_graph_html
 from claire.ingest.fetchers.pdf import (
     find_appendix_split,
@@ -309,7 +310,8 @@ def test_graphview_appendix_truncation_ui():
     assert detail["meta"]["appendix_truncated"] is True
 
     # 2. render_graph_html에 녹색 CSS 및 JS 로직 포함 검증
-    html = render_graph_html()
+    # The page gets its CSS and JS through the page bundles that it names.
+    html = inline_bundles(render_graph_html())
     assert ".trunc-tag.trunc-appendix" in html
     assert "#3fb950" in html
     assert "reader.trunc.appendix" in html

@@ -30,7 +30,7 @@ VERIFY_MODELS: Final[dict[str, str]] = {"gemini": "gemini-3.1-flash-lite"}
 
 # Key decryption audit (owner decision 2026-11-19): each decryption is recorded; rows are kept 31 days.
 DECRYPTION_AUDIT_DAYS: Final[int] = 31
-# request: the server prepared the provider context of the account for a request (a web or API request, also a page view; a Telegram bot message). verify: a check of the key. unseal: a sealed key (old rule) was stored again without the seal.
+# request: the server prepared the provider context of the account for a request (a web or API request that uses the ingest service; a Telegram bot message). The service pool keeps the prepared context while the account, the settings, and the key rows are the same (``ingest.service._provider_context_state``), thus requests that follow each other give one record. verify: a check of the key. unseal: a sealed key (old rule) was stored again without the seal.
 DECRYPTION_PURPOSES: Final[tuple[str, ...]] = ("request", "verify", "unseal")
 # The process that decrypts: "api", "bot", or a worker loop. A long-running process sets it at start (cli._set_plugin_process).
 _PROCESS_LABEL: list[str] = ["other"]
@@ -165,6 +165,12 @@ def has_key(conn: sqlite3.Connection, *, account_id: int) -> bool:
     """관리자 목록용 등록 여부(§11.2)."""
     row = conn.execute("SELECT 1 FROM account_provider_keys WHERE account_id=? LIMIT 1", (account_id,)).fetchone()
     return row is not None
+
+
+def key_rows_state(conn: sqlite3.Connection, *, account_id: int) -> tuple:
+    """The stored form of the key rows of an account, without a decryption and without a record: a value that changes when a key is added, replaced, encrypted again, verified, rejected, or deleted, or when its model preferences change. A cache of the provider context compares it (``ingest.service._provider_context_state``)."""
+    rows = conn.execute("SELECT id, provider, status, key_version, fingerprint, nonce, model_prefs_json FROM account_provider_keys WHERE account_id=? ORDER BY id", (int(account_id),)).fetchall()
+    return tuple(tuple(row) for row in rows)
 
 
 def delete_key(conn: sqlite3.Connection, *, account_id: int, provider: str | None = None) -> int:

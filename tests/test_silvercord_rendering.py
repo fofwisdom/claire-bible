@@ -111,7 +111,8 @@ def test_silvercord_html_headers_and_docdata_across_callers(tmp_path: Path) -> N
     assert r_anon.status_code == 200
     assert 'class="shared-page"' in r_anon.text
     assert r_anon.headers["referrer-policy"] == "strict-origin-when-cross-origin"
-    assert r_anon.headers["vary"] == "Accept, Cookie"
+    # HTML is a compressible type: the compression middleware adds ``Accept-Encoding`` at the end of ``Vary``.
+    assert r_anon.headers["vary"] == "Accept, Cookie, Accept-Encoding"
     assert "cache-control" not in r_anon.headers
     assert "x-robots-tag" not in r_anon.headers
     docdata_anon = _extract_docdata(r_anon.text)
@@ -159,7 +160,7 @@ def test_silvercord_html_headers_and_docdata_across_callers(tmp_path: Path) -> N
     r_bob = bob("GET", f"/silvercord/{tok_doc1}")
     assert r_bob.status_code == 200
     assert r_bob.headers["cache-control"] == "private, no-store"
-    assert r_bob.headers["vary"] == "Accept, Cookie"
+    assert r_bob.headers["vary"] == "Accept, Cookie, Accept-Encoding"
     assert "x-robots-tag" not in r_bob.headers
 
     # Public KB: KB member gets unified Silvercord view with workspace link and Cache-Control: private, no-store.
@@ -208,7 +209,7 @@ def test_silvercord_html_headers_and_docdata_across_callers(tmp_path: Path) -> N
         assert r_link.status_code == 200
         assert r_link.headers["cache-control"] == "private, no-store"
         assert r_link.headers["referrer-policy"] == "strict-origin-when-cross-origin"
-        assert r_link.headers["vary"] == "Accept, Cookie"
+        assert r_link.headers["vary"] == "Accept, Cookie, Accept-Encoding"
         assert r_link.headers["x-robots-tag"] == "noindex, nofollow"
         assert '<meta name="robots" content="noindex, nofollow"/>' in r_link.text
         assert "ent_alpha" not in r_link.text and "ent_beta" not in r_link.text
@@ -416,7 +417,8 @@ def test_silvercord_graph_full_scope_ring_limits_dedup_and_visibility(tmp_path: 
     assert resp.headers["cache-control"] == "private, no-store"
     assert resp.headers["referrer-policy"] == "strict-origin-when-cross-origin"
     assert resp.headers["x-robots-tag"] == "noindex, nofollow"
-    assert resp.headers["vary"] == "Cookie"
+    # JSON is a compressible type: the compression middleware adds ``Accept-Encoding`` at the end of ``Vary``.
+    assert resp.headers["vary"] == "Cookie, Accept-Encoding"
     assert anon("HEAD", f"/silvercord/{tok_doc1}/graph").status_code == 200
 
     data = resp.json()
@@ -592,7 +594,8 @@ def test_silvercord_rendition_sub_paths_and_the_section_data(tmp_path: Path) -> 
     # An unpublished rendition returns 406 for ActivityPub requests.
     test_client.cookies.clear()
     unpub_ap = test_client.get(f"/silvercord/{token}/renditions/concise", headers={"Accept": "application/activity+json"})
-    assert unpub_ap.status_code == 406 and unpub_ap.headers["vary"] == "Accept"
+    # The 406 answer is plain text, a compressible type: the compression middleware adds ``Accept-Encoding`` at the end of ``Vary``. A 303 answer has no body type, thus its ``Vary`` has no change.
+    assert unpub_ap.status_code == 406 and unpub_ap.headers["vary"] == "Accept, Accept-Encoding"
 
     # A published rendition redirects ActivityPub requests with 303 to its own rendition object ID and emits <link rel="alternate">.
     conn = dbm.connect_existing(env["db_file"])

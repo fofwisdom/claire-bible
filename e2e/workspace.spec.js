@@ -2961,7 +2961,8 @@ test.describe('document context panel (HW-3)', () => {
     // T2: Click marked entity text triggers GET /node with zero POST requests
     const postRequests = [];
     page.on('request', req => {
-      if (req.method() === 'POST') postRequests.push(req.url());
+      // The interaction timing recorder sends its records with a POST (static/js/interaction_timing.js). That request is not a request of the control under test.
+      if (req.method() === 'POST' && new URL(req.url()).pathname !== '/api/interaction-timing') postRequests.push(req.url());
     });
 
     // Set sample text with candidate match to verify pointer selection

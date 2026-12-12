@@ -245,7 +245,8 @@
   }
 
   // New items come first. A poll reads the first page and puts the items that the list does not have before the others.
-  async function pollTimeline() {
+  // firstLoad: the poll of the page load. Compose.init() loaded the quote requests a moment before, thus this poll does not load them again.
+  async function pollTimeline(firstLoad) {
     if (!IS_OWNER || document.hidden || C.loading || C.stream === "actor") return;
     const filter = streamOf(C.stream).filter;
     const seq = C.seq;
@@ -253,7 +254,7 @@
     if (seq !== C.seq || !result.ok) return;
     C.counts = result.data.counts;
     // The quote requests of remote actors (FP4-9Q) come with the same poll.
-    if (Compose) Compose.loadQuotes();
+    if (Compose && firstLoad !== true) Compose.loadQuotes();
     if (C.stage === "collect" && C.loaded) {
       const known = new Set(C.items.map((item) => item.id));
       const fresh = result.data.items.filter((item) => !known.has(item.id));
@@ -1809,7 +1810,7 @@
   }
   if (IS_OWNER) {
     // The counts of the stage bar. The lists load when their stage opens.
-    pollTimeline();
+    pollTimeline(true);
     loadPublished().then(renderStageBar);
     // An item in the address (?item=) opens its thread.
     const itemParam = pageParams.get("item");

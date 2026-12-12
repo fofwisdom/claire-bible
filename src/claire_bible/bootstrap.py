@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -63,6 +63,10 @@ class _WebUIRendererAdapter:
     @property
     def templates_dir(self) -> Path:
         return bible.TEMPLATES_DIR
+
+    @property
+    def bundle_assets(self) -> Mapping[str, tuple[bytes, str]]:
+        return pages.BUNDLE_ASSETS
 
     def render_favicon_head_tags(self, *, base_url: str = "", include_pwa_register: bool = True) -> str:
         return favicon.render_favicon_head_tags(base_url=base_url, include_pwa_register=include_pwa_register)

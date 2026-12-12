@@ -437,15 +437,19 @@ Basis: commit d15ae8e0 (2026-11-16); updated for the `bible` / `claire` / `clair
 | Data queries | `src/claire/store/queries.py` | `graph_json`, `documents_list`, `documents_page`, `node_detail`, `document_detail`, `dedup_clusters`, `synthesis_context`, `synthesize`, `theme_summary`. The API server, the MCP tools (`src/claire/api/mcp_tools.py`), and the CLI import them from here. |
 | Templates | `src/bible/templates/`, `src/claire/api/templates/` | `src/bible/templates/` holds `index.html` (workspace), `share.html` (shared document), `syndication.html`, and `partials/common_*.html`. `src/claire/api/templates/` holds `console_shell.html`, `login.html`, `setup.html`, `docs.html`, `public_kb.html`, `public_directory.html`, `partials/settings_syndication/`, and `prototype/federation_client_prototype.html`. |
 | Static assets | `src/bible/static/` | `css/` (`theme.css`, `appbar.css`, `workspace.css`, `reader.css`, `syndication.css`, `reveal-claire.css`), `js/` (`app.js`, `reader.js`, `command_palette.js`, `i18n.js`, `icons.js`, `graph/`, `renderers/doc_content.js`, console and syndication scripts), `fonts/`, `icons/`, `vendor/`, `docs/`, `ns/` |
-| Pure bundle assembly | `src/bible/web/pages.py` | Builds standalone inline bundles and fills DTO slots (`render_graph_page`, `render_shared_page`, `render_syndication_page`) with zero imports from `claire`. |
+| Pure bundle assembly | `src/bible/web/pages.py` | Builds each page in a standalone form and in a linked form with page bundles (§15.2), and fills DTO slots (`render_graph_page`, `render_shared_page`, `render_syndication_page`) with zero imports from `claire`. |
 | Request page assembly and ports | `src/claire_bible/web/pages.py`, `src/claire_bible/bootstrap.py`, `src/claire/core/ports.py` | Loads database, settings, and locale data (`render_graph_html`, `render_syndication_html`, `shared_html`) and binds them to `WebUIRendererPort`. |
 
 Callers import the query functions directly from `src/claire/store/queries.py` [code].
 
-### 15.2 Inline bundles [code]
+### 15.2 Page bundles [code]
 
-- At import time, `src/bible/web/pages.py` builds three strings: `GRAPH_HTML` (`_build_standalone_graph_html`), `_SHARED_HTML` (`_build_standalone_shared_html`), and `SYNDICATION_HTML` (`_build_standalone_syndication_html`).
-- Each builder reads a template, removes its `<link … href=/static/css/…>` and `<script src=/static/js/…>` tags, and puts the CSS and JS file contents inline in the page.
+- At import time, `src/bible/web/pages.py` builds each of the three pages in two forms from the same template and static files:
+  - the standalone form has the CSS and the JS in the page: `GRAPH_HTML` (`_build_standalone_graph_html`), `_SHARED_HTML` (`_build_standalone_shared_html`), and `SYNDICATION_HTML` (`_build_standalone_syndication_html`). The tests of the page content read this form;
+  - the linked form has a `<link rel="stylesheet">` and a `<script src>` to page bundles: `GRAPH_PAGE_HTML`, `_SHARED_PAGE_HTML`, `SYNDICATION_PAGE_HTML`. The server sends this form. `inline_bundles(page)` gives the standalone form of a linked page.
+- Each builder reads a template, removes its `<link … href=/static/css/…>` and `<script src=/static/js/…>` tags, and puts the CSS and JS file contents in their place (standalone) or in page bundles (linked).
+- A page bundle is one CSS text or one JS text of a page (`workspace`, `syndication`, `share`, `share-reader`). `BUNDLE_ASSETS` holds each bundle with the name `<page>.<first 20 hexadecimal digits of the SHA-256 of the content>.<css|js>`; its address is `/static/bundle/<name>`. A given address always gives the same bytes, thus the answer has `Cache-Control: public, max-age=31536000, immutable` (§15.3) and a browser gets a bundle one time for each release [measured: the workspace page of a request is 67 KB plus the i18n catalog in place of 1.4 MB; 2026-12-12].
+- A bundle is the same for all requests. `_bundle_address` refuses a bundle that has a translation slot or a request slot (`_REQUEST_SLOTS`): the server then does not start. The values of a request stay in the page (`window.__CLAIRE_CONFIG`, `<meta>` tags, the i18n catalog).
 - `GRAPH_HTML` script order: config, `i18n.js`, `icons.js`, the four engine files (`_GRAPH_ENGINE_FILES`), `doc_content.js`, `reader.js`, `command_palette.js`, `app.js`.
 - The shared page and the workspace use the same file of display helpers `src/bible/static/js/renderers/doc_content.js` (plain text, sanitizer options, math). It has no AsciiDoc converter: see [`DOCUMENT_FORMAT.md`](DOCUMENT_FORMAT.md) §3.2.
 - `localize_page` in `src/claire_bible/web/pages.py` calls `src/bible/web/pages.py` to resolve translation slots (`${html_lang}`, `${t:key}`, `${tj:key}`) once for each locale (`lru_cache` on `_graph_html_for`, `_syndication_html_for`, `_shared_html_for`).
@@ -455,7 +459,9 @@ Callers import the query functions directly from `src/claire/store/queries.py` [
 ### 15.3 Static file serving [code]
 
 - `src/claire/api/server.py` mounts `/static/locales` on `src/claire/i18n/locales/` (`LOCALES_DIR`) before `/static` on `src/bible/static/` (resolved from `get_web_ui_renderer().static_dir`).
+- The `/static` handler is `BundleStaticFiles` (`src/claire/api/static_assets.py`): the path `bundle/<name>` gives a page bundle from `get_web_ui_renderer().bundle_assets` (not a file), each other path gives a file of the static directory. A file of the static directory has an address without a version, thus its answer has no `Cache-Control`: the browser decides with `ETag` and `Last-Modified`.
 - `src/claire/api/security.py` makes `GET` and `HEAD` on `/static/{path:path}` public.
+- `CompressionMiddleware` (`src/claire/api/compression.py`, in `wrap_web_app` inside the access log) compresses the text answers of all routes with gzip when the client accepts it: pages, JSON, CSS, JS, SVG. A stream (an answer without `Content-Length`) and an answer smaller than 1 KB go out without a change.
 - The console pages (`src/claire/api/accounts_routes/console.py`) load their scripts from `/static/js/` with `defer`; they are not inline bundles.
 - The wheel includes the assets because `pyproject.toml` has `only-include = ["src/claire", "src/bible", "src/claire_bible"]`.
 

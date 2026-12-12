@@ -231,6 +231,7 @@ _ACCOUNT_HTML_PATHS: frozenset[str] = frozenset(
         "/posts/{post_id}/thread",
         "/posts/{post_id}/thread/{key}",
         "/api/locale",
+        "/api/interaction-timing",
         "/mcp",
     }
 )

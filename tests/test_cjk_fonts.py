@@ -10,6 +10,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from claire.api.server import create_app
+from bible.web.pages import inline_bundles
 from claire.core.config import Settings
 from claire_bible.web.pages import GRAPH_HTML, render_graph_html, shared_html
 
@@ -96,7 +97,8 @@ def test_graph_html_cjk_typography_and_font_faces(tmp_path: Path):
         db_path=str(tmp_path / "test.db"),
         data_dir=str(tmp_path / "data"),
     )
-    html_content = render_graph_html(settings)
+    # The page gets its CSS through the page bundles that it names.
+    html_content = inline_bundles(render_graph_html(settings))
 
     # Google Fonts preconnect and stylesheet links
     assert "https://fonts.googleapis.com" in html_content
@@ -132,7 +134,8 @@ def test_shared_html_cjk_typography_and_font_faces():
         "detail_format": "adoc",
         "detail_html": '<div class="quoteblock"><blockquote><p>인용문 본문</p></blockquote></div>',
     }
-    html_out = shared_html(doc)
+    # The page gets its CSS through the page bundles that it names.
+    html_out = inline_bundles(shared_html(doc))
 
     # Google Fonts preconnect and stylesheet links
     assert "https://fonts.googleapis.com" in html_out

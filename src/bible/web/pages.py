@@ -1,8 +1,17 @@
-"""Standalone HTML bundle builders and pure slot assembly helpers."""
+"""HTML page builders and pure slot assembly helpers.
+
+Each of the three pages (workspace, syndication, shared document) has two forms that the builders make from the same templates and static files:
+
+- the standalone form (``GRAPH_HTML``, ``SYNDICATION_HTML``, ``_SHARED_HTML``) has the CSS and the JS in the page;
+- the linked form (``GRAPH_PAGE_HTML``, ``SYNDICATION_PAGE_HTML``, ``_SHARED_PAGE_HTML``) has a ``<link>`` and a ``<script src>`` to page bundles. The server sends the linked form. The page of a request then has only the markup and the values of that request, and the browser keeps the bundles.
+
+A page bundle is the same text that the standalone form has in the page. Its name has a hash of its content (``BUNDLE_ASSETS``), thus the address of a given content never changes and a browser can keep it without a time limit.
+"""
 
 from __future__ import annotations
 
 from collections.abc import Callable
+import hashlib
 import html as _html
 import json as _json
 from pathlib import Path
@@ -20,12 +29,18 @@ _TEMPLATES_DIR = _PACKAGE_DIR / "templates"
 _GRAPH_ENGINE_FILES = ("core.js", "simulation.js", "renderers.js", "network.js")
 
 __all__ = [
+    "BUNDLE_ASSETS",
+    "BUNDLE_URL_PREFIX",
     "GRAPH_HTML",
+    "GRAPH_PAGE_HTML",
     "SYNDICATION_HTML",
+    "SYNDICATION_PAGE_HTML",
     "_SHARED_HTML",
+    "_SHARED_PAGE_HTML",
     "_build_standalone_graph_html",
     "_build_standalone_shared_html",
     "_build_standalone_syndication_html",
+    "inline_bundles",
     "localize_page",
     "render_graph_page",
     "render_shared_page",
@@ -33,8 +48,55 @@ __all__ = [
 ]
 
 
+BUNDLE_URL_PREFIX = "/static/bundle/"
+# Name of each page bundle -> (content, media type). The static file handler of the server sends these (``claire.api.static_assets``).
+BUNDLE_ASSETS: dict[str, tuple[bytes, str]] = {}
+_PAGE_SLOT = re.compile(r"\$\{(?:(t|tj):([a-z0-9_.]+)|html_lang)\}")
+# Slots that ``render_graph_page``, ``render_syndication_page`` and ``render_shared_page`` fill for each request. A page bundle is the same for all requests, thus it must have none of them.
+_REQUEST_SLOTS = ("__SOURCE_BASE_URL__", "__GITHUB_REPOSITORY__", "__THEME_MODE__", "__API_PROVIDER_AVAILABLE__", "__THEMES_JSON__", "__CLAIRE_ROOT_BASE__", "__CLAIRE_STORAGE_KEY__", "__ACTIVE_THEME_ID__", "__AUTH_SCOPE__", "__SYND_WORKSPACE_HOME__", "__DATA__", "__TITLE__")
+
+
+def _bundle_address(stem: str, suffix: str, text: str) -> str:
+    """Record ``text`` as the page bundle ``<stem>.<hash>.<suffix>`` and return its address."""
+    slot = _PAGE_SLOT.search(text)
+    found = slot.group(0) if slot else next((name for name in _REQUEST_SLOTS if name in text), None)
+    if found is not None:
+        raise ValueError(f"The page bundle {stem}.{suffix} has the slot {found}. A slot gets its value for each request, and a bundle is the same for all requests: move the value to the page.")
+    data = text.encode("utf-8")
+    name = f"{stem}.{hashlib.sha256(data).hexdigest()[:20]}.{suffix}"
+    BUNDLE_ASSETS[name] = (data, "text/css; charset=utf-8" if suffix == "css" else "text/javascript; charset=utf-8")
+    return BUNDLE_URL_PREFIX + name
+
+
+def _style_tag(stem: str, css: str, linked: bool) -> str:
+    return f'<link rel="stylesheet" href="{_bundle_address(stem, "css", css)}"/>' if linked else f"<style>{css}</style>"
+
+
+def _script_tag(stem: str, js: str, linked: bool) -> str:
+    return f'<script src="{_bundle_address(stem, "js", js)}"></script>' if linked else f"<script>{js}</script>"
+
+
+_BUNDLE_LINK = re.compile(r'<link rel="stylesheet" href="/static/bundle/([^"]+)"/>|<script src="/static/bundle/([^"]+)"></script>')
+
+
+def inline_bundles(page_html: str) -> str:
+    """The standalone form of a linked page: the content of each page bundle that the page names goes into the page."""
+
+    def _inline(match: re.Match[str]) -> str:
+        css_name, js_name = match.group(1), match.group(2)
+        content = BUNDLE_ASSETS[css_name or js_name][0].decode("utf-8")
+        return f"<style>{content}</style>" if css_name else f"<script>{content}</script>"
+
+    return _BUNDLE_LINK.sub(_inline, page_html)
+
+
 def _build_standalone_graph_html() -> str:
     """Combine static CSS/JS assets and templates/index.html into standalone GRAPH_HTML."""
+    return _build_graph_html(linked=False)
+
+
+def _build_graph_html(*, linked: bool) -> str:
+    """The workspace page from templates/index.html: standalone, or linked to its page bundles."""
     theme_css = (_STATIC_DIR / "css" / "theme.css").read_text(encoding="utf-8")
     shared_ui_css = (_STATIC_DIR / "css" / "shared_ui.css").read_text(encoding="utf-8")
     ws_css = (_STATIC_DIR / "css" / "workspace.css").read_text(encoding="utf-8")
@@ -63,6 +125,7 @@ def _build_standalone_graph_html() -> str:
     api_endpoints_js = (_STATIC_DIR / "js" / "api_endpoints.js").read_text(encoding="utf-8")
     icons_js = (_STATIC_DIR / "js" / "icons.js").read_text(encoding="utf-8")
     time_js = (_STATIC_DIR / "js" / "time.js").read_text(encoding="utf-8")
+    interaction_timing_js = (_STATIC_DIR / "js" / "interaction_timing.js").read_text(encoding="utf-8")
     index_tmpl = (_TEMPLATES_DIR / "index.html").read_text(encoding="utf-8")
 
     ws_kb_picker = (
@@ -118,7 +181,7 @@ def _build_standalone_graph_html() -> str:
     )
 
     appbar_css = (_STATIC_DIR / "css" / "appbar.css").read_text(encoding="utf-8")
-    css_bundle = f"<style>\n{theme_css}\n{appbar_css}\n{shared_ui_css}\n{ws_css}\n{local_graph_css}\n{reader_css}\n{doc_view_css}\n{user_home_css}\n{ap_interactions_css}\n{mention_field_css}\n</style>"
+    css_bundle = _style_tag("workspace", f"\n{theme_css}\n{appbar_css}\n{shared_ui_css}\n{ws_css}\n{local_graph_css}\n{reader_css}\n{doc_view_css}\n{user_home_css}\n{ap_interactions_css}\n{mention_field_css}\n", linked)
     html = re.sub(r"<link rel=stylesheet href=/static/css/[^>]+>\s*", "", index_tmpl)
     html = html.replace("</head>", f"{css_bundle}\n</head>")
 
@@ -134,13 +197,20 @@ def _build_standalone_graph_html() -> str:
   };
   window.__CLAIRE_THEMES__ = window.__CLAIRE_CONFIG.themes;"""
 
-    js_bundle = f"<script>\n{config_js}\n\n{i18n_js}\n{time_js}\n{api_endpoints_js}\n{icons_js}\n{appbar_js}\n{shared_ui_js}\n{kb_dialogs_js}\n{ingest_dialogs_js}\n{graph_js}\n{doc_content_js}\n{doc_view_js}\n{local_graph_js}\n{reader_js}\n{command_palette_js}\n{mention_field_js}\n{ap_interactions_js}\n{user_home_ap_js}\n{app_js}\n</script>"
+    js_text = f"{interaction_timing_js}\n{i18n_js}\n{time_js}\n{api_endpoints_js}\n{icons_js}\n{appbar_js}\n{shared_ui_js}\n{kb_dialogs_js}\n{ingest_dialogs_js}\n{graph_js}\n{doc_content_js}\n{doc_view_js}\n{local_graph_js}\n{reader_js}\n{command_palette_js}\n{mention_field_js}\n{ap_interactions_js}\n{user_home_ap_js}\n{app_js}\n"
+    # The configuration has the values of the request, thus it stays in the page. It comes before the code that reads it.
+    js_bundle = f"<script>\n{config_js}\n</script>\n{_script_tag('workspace', js_text, True)}" if linked else f"<script>\n{config_js}\n\n{js_text}</script>"
     html = html.replace("</body>", f"{js_bundle}\n</body>")
     return html
 
 
 def _build_standalone_shared_html() -> str:
     """Combine static CSS/JS assets and templates/share.html into standalone _SHARED_HTML."""
+    return _build_shared_html(linked=False)
+
+
+def _build_shared_html(*, linked: bool) -> str:
+    """The shared document page from templates/share.html: standalone, or linked to its page bundles."""
     theme_css = (_STATIC_DIR / "css" / "theme.css").read_text(encoding="utf-8")
     reader_css = (_STATIC_DIR / "css" / "reader.css").read_text(encoding="utf-8")
     local_graph_css = (_STATIC_DIR / "css" / "local_graph.css").read_text(encoding="utf-8")
@@ -157,14 +227,16 @@ def _build_standalone_shared_html() -> str:
     silvercord_js = (_STATIC_DIR / "js" / "silvercord.js").read_text(encoding="utf-8")
     share_tmpl = (_TEMPLATES_DIR / "share.html").read_text(encoding="utf-8")
     time_js = (_STATIC_DIR / "js" / "time.js").read_text(encoding="utf-8")
+    interaction_timing_js = (_STATIC_DIR / "js" / "interaction_timing.js").read_text(encoding="utf-8")
 
-    css_bundle = f"<style>\n{theme_css}\n{reader_css}\n{local_graph_css}\n{silvercord_css}\n{doc_view_css}\n{share_mention_css}\n</style>"
+    css_bundle = _style_tag("share", f"\n{theme_css}\n{reader_css}\n{local_graph_css}\n{silvercord_css}\n{doc_view_css}\n{share_mention_css}\n", linked)
     html = re.sub(r"<link rel=stylesheet href=/static/css/[^>]+>\s*", "", share_tmpl)
     html = html.replace("</head>", f"{css_bundle}\n</head>")
 
     html = html.replace("<script src=/static/js/renderers/doc_content.js></script>\n", "")
     html = re.sub(r'<script src=["\']?/static/js/doc_view\.js["\']?></script>\s*', "", html)
     html = html.replace("<script src=/static/js/time.js></script>\n", "")
+    html = html.replace('<script src="/static/js/interaction_timing.js"></script>\n', "")
     html = html.replace('<script src="/static/js/api_endpoints.js"></script>\n', "")
     html = html.replace('<script src="/static/js/local_graph.js"></script>\n', "")
     html = html.replace('<script src="/static/js/mention_field.js"></script>\n', "")
@@ -172,14 +244,21 @@ def _build_standalone_shared_html() -> str:
     html = html.replace('<script src="/static/js/silvercord.js"></script>\n', "")
     idx = html.find("<script>", html.find('id="docdata"'))
     if idx != -1:
-        html = html[: idx + 8] + f"\n{time_js}\n{icons_js}\n{doc_content_js}\n{doc_view_js}\n" + html[idx + 8 :]
-    sc_bundle = f"<script>\n{api_endpoints_js}\n{local_graph_js}\n{share_mention_js}\n{silvercord_opinions_js}\n{silvercord_js}\n</script>"
+        reader_js_text = f"\n{time_js}\n{icons_js}\n{doc_content_js}\n{doc_view_js}\n"
+        # The script of the template uses these files, thus they come before it.
+        html = html[:idx] + _script_tag("share-reader", reader_js_text, True) + "\n" + html[idx:] if linked else html[: idx + 8] + reader_js_text + html[idx + 8 :]
+    sc_bundle = _script_tag("share", f"\n{interaction_timing_js}\n{api_endpoints_js}\n{local_graph_js}\n{share_mention_js}\n{silvercord_opinions_js}\n{silvercord_js}\n", linked)
     html = html.replace("</body>", f"{sc_bundle}\n</body>")
     return html
 
 
 def _build_standalone_syndication_html() -> str:
     """Combine static CSS/JS assets and templates/syndication.html into standalone SYNDICATION_HTML."""
+    return _build_syndication_html(linked=False)
+
+
+def _build_syndication_html(*, linked: bool) -> str:
+    """The syndication page from templates/syndication.html: standalone, or linked to its page bundles."""
     theme_css = (_STATIC_DIR / "css" / "theme.css").read_text(encoding="utf-8")
     synd_css = (_STATIC_DIR / "css" / "syndication.css").read_text(encoding="utf-8")
     doc_view_css = (_STATIC_DIR / "css" / "doc_view.css").read_text(encoding="utf-8")
@@ -252,7 +331,7 @@ def _build_standalone_syndication_html() -> str:
     kb_dialogs_js = (_STATIC_DIR / "js" / "kb_dialogs.js").read_text(encoding="utf-8")
     synd_mention_css = (_STATIC_DIR / "css" / "mention_field.css").read_text(encoding="utf-8")
     ap_interactions_css = (_STATIC_DIR / "css" / "ap_interactions.css").read_text(encoding="utf-8")
-    css_bundle = f"<style>\n{theme_css}\n{appbar_css}\n{shared_ui_css}\n{synd_css}\n{doc_view_css}\n{synd_mention_css}\n{ap_interactions_css}\n</style>"
+    css_bundle = _style_tag("syndication", f"\n{theme_css}\n{appbar_css}\n{shared_ui_css}\n{synd_css}\n{doc_view_css}\n{synd_mention_css}\n{ap_interactions_css}\n", linked)
     html = re.sub(r'<link rel="stylesheet" href="/static/css/[^>]+>\s*', "", syndication_tmpl)
     html = html.replace("</head>", f"{css_bundle}\n</head>", 1)
     i18n_js = (_STATIC_DIR / "js" / "i18n.js").read_text(encoding="utf-8")
@@ -268,8 +347,9 @@ def _build_standalone_syndication_html() -> str:
     synd_mention_js = (_STATIC_DIR / "js" / "mention_field.js").read_text(encoding="utf-8")
     ap_interactions_js = (_STATIC_DIR / "js" / "ap_interactions.js").read_text(encoding="utf-8")
     icons_js = (_STATIC_DIR / "js" / "icons.js").read_text(encoding="utf-8")
+    interaction_timing_js = (_STATIC_DIR / "js" / "interaction_timing.js").read_text(encoding="utf-8")
     html = re.sub(r'<script src="/static/js/[^"]+"></script>\s*', "", html)
-    js_bundle = f"<script>\n{i18n_js}\n{time_js}\n{api_endpoints_js}\n{icons_js}\n{appbar_js}\n{shared_ui_js}\n{kb_dialogs_js}\n{ingest_dialogs_js}\n{command_palette_js}\n{doc_content_js}\n{doc_view_js}\n{synd_live_js}\n{synd_mention_js}\n{synd_compose_js}\n{ap_interactions_js}\n{synd_feeds_js}\n{synd_mediation_js}\n{synd_client_js}\n</script>"
+    js_bundle = _script_tag("syndication", f"\n{interaction_timing_js}\n{i18n_js}\n{time_js}\n{api_endpoints_js}\n{icons_js}\n{appbar_js}\n{shared_ui_js}\n{kb_dialogs_js}\n{ingest_dialogs_js}\n{command_palette_js}\n{doc_content_js}\n{doc_view_js}\n{synd_live_js}\n{synd_mention_js}\n{synd_compose_js}\n{ap_interactions_js}\n{synd_feeds_js}\n{synd_mediation_js}\n{synd_client_js}\n", linked)
     html = html.replace("</body>", f"{js_bundle}\n</body>", 1)
     return html
 
@@ -277,8 +357,9 @@ def _build_standalone_syndication_html() -> str:
 GRAPH_HTML: str = _build_standalone_graph_html()
 _SHARED_HTML: str = _build_standalone_shared_html()
 SYNDICATION_HTML: str = _build_standalone_syndication_html()
-
-_PAGE_SLOT = re.compile(r"\$\{(?:(t|tj):([a-z0-9_.]+)|html_lang)\}")
+GRAPH_PAGE_HTML: str = _build_graph_html(linked=True)
+_SHARED_PAGE_HTML: str = _build_shared_html(linked=True)
+SYNDICATION_PAGE_HTML: str = _build_syndication_html(linked=True)
 
 
 def localize_page(page_html: str, locale: str, translate: Callable[[str], str] | None = None) -> str:

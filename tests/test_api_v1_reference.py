@@ -303,7 +303,8 @@ def test_e2e_reference_and_openapi_endpoints_in_live_app(tmp_path: Path) -> None
     r_acc = client.get("/openapi/account.json", headers={"Cookie": f"claire_session={alice_session}"})
     assert r_acc.status_code == 200
     assert r_acc.headers["cache-control"] == "private, no-store"
-    assert r_acc.headers["vary"] == "Cookie, Authorization"
+    # JSON and HTML are compressible types: the compression middleware adds ``Accept-Encoding`` at the end of ``Vary``.
+    assert r_acc.headers["vary"] == "Cookie, Authorization, Accept-Encoding"
     assert r_acc.headers["referrer-policy"] == "same-origin"
 
     r_adm = client.get("/openapi/admin.json", headers={"Cookie": f"claire_session={admin_session}"})
@@ -315,7 +316,7 @@ def test_e2e_reference_and_openapi_endpoints_in_live_app(tmp_path: Path) -> None
     r_ref_anon = client.get("/reference")
     assert r_ref_anon.status_code == 200
     assert r_ref_anon.headers["cache-control"] == "private, no-store"
-    assert r_ref_anon.headers["vary"] == "Cookie, Authorization"
+    assert r_ref_anon.headers["vary"] == "Cookie, Authorization, Accept-Encoding"
     assert "/openapi/v1.json" in r_ref_anon.text
     assert "/openapi/account.json" not in r_ref_anon.text
     assert "/openapi/admin.json" not in r_ref_anon.text

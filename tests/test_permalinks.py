@@ -299,7 +299,8 @@ def test_e2e_a_note_has_a_silvercord_address_with_an_item_view(tmp_path: Path, c
 
     page = client.get(f"/silvercord/{token}", headers={"Accept": "text/html"})
     assert page.status_code == 200 and 'class="note-item-page"' in page.text
-    assert page.headers.get("vary") == "Accept"
+    # HTML is a compressible type: the compression middleware adds ``Accept-Encoding`` at the end of ``Vary``.
+    assert page.headers.get("vary") == "Accept, Accept-Encoding"
     assert "<p>A world above.</p>" in page.text and "<script>x" not in page.text
     assert 'href="/@alice/">@alice</a>' in page.text
     assert f'<link rel="canonical" href="{origin}/silvercord/{token}"/>' in page.text
@@ -373,7 +374,8 @@ def test_e2e_portable_actor_silvercord_and_profile_use_compatible_identifiers(tm
     activity = client.get(f"/silvercord/{token}", headers={"Accept": "application/activity+json, */*"})
     assert activity.status_code == 303 and activity.headers["location"] == expected_note_path and activity.headers["vary"] == "Accept"
     page = client.get(f"/silvercord/{token}", headers={"Accept": "text/html"})
-    assert page.status_code == 200 and page.headers.get("vary") == "Accept"
+    # HTML is a compressible type: the compression middleware adds ``Accept-Encoding`` at the end of ``Vary``. The redirect above has no body type, thus its ``Vary`` has no change.
+    assert page.status_code == 200 and page.headers.get("vary") == "Accept, Accept-Encoding"
     assert f'<link rel="alternate" type="application/activity+json" href="{origin}{expected_note_path}"/>' in page.text
 
     expected_actor_iri = f"{origin}/.well-known/apgateway/{alice_did}/ap/actors/{alice.public_id}"

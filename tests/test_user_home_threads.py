@@ -606,7 +606,8 @@ def test_user_home_thread_dfs_ancestors_moderation_refresh_actions_and_frame(tmp
         anon_res = tc.get(f"/@alice_home/posts/{focus_note.public_id}/thread")
         assert anon_res.status_code == 200
         assert anon_res.headers["cache-control"] == "private, no-store"
-        assert anon_res.headers["vary"] == "Cookie"
+        # JSON is a compressible type: the compression middleware adds ``Accept-Encoding`` at the end of ``Vary``.
+        assert anon_res.headers["vary"] == "Cookie, Accept-Encoding"
         assert anon_res.headers["x-robots-tag"] == "noindex, nofollow"
         anon_data = anon_res.json()
 

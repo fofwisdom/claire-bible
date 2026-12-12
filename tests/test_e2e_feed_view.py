@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 import pytest
 from starlette.testclient import TestClient
 
+from bible.web.pages import inline_bundles
 from claire.api import server, usercontent
 from claire.ingest.pipeline import IngestReport
 from claire.ingest.service import IngestServicePool
@@ -125,7 +126,8 @@ def test_e2e_single_mode_subscribe_read_and_ingest(tmp_path, site, monkeypatch, 
     with TestClient(app, base_url=PUBLIC_URL) as tc:
         # The page has the feed view in single mode.
         page = _call(tc, "GET", "/syndication", owner)
-        assert page.status_code == 200 and 'id="client-feeds"' in page.text and "ClaireSyndicationFeeds" in page.text
+        # The markup is in the page of the request. The page gets the feed view code through the page bundles that it names.
+        assert page.status_code == 200 and 'id="client-feeds"' in page.text and "ClaireSyndicationFeeds" in inline_bundles(page.text)
 
         feed_id = _subscribe(tc, owner, site)
         # A second discovery says that the account has the feed. The feed address itself is a feed too.

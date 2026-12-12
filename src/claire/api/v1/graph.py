@@ -6,10 +6,11 @@ import asyncio
 from typing import Any, Literal
 
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 
 from ...collaboration import worldview as worldview_mod
 from ...extract.provider import _accepts_kwarg
+from ...i18n.context import get_locale
 from ...ontology.bridges import is_mention_bridge
 from ...ontology.label_language import display_label
 from ...retrieval.query import search as _retrieval_search
@@ -19,6 +20,7 @@ from ...store.queries import graph_json, kb_cross_layer_bridges_detail, node_det
 from ...store.temporal import TemporalValidationError, normalize_utc_instant
 from ...store.vectors import make_vector_store
 from ..mcp_tools import graph_neighbors_impl, graph_path_impl
+from ..response_cache import DbBodyCache
 from ..security import request_auth_scope
 from ._context import (
     MAX_ANONYMOUS_SEARCH_RESULTS,
@@ -62,6 +64,9 @@ from .schemas import (
     SearchRequest,
     SearchResponse,
 )
+
+# Finished bodies of ``GET /kbs/{kb}/graph``, each valid while the change token of its DB file is the same.
+_GRAPH_BODIES = DbBodyCache()
 
 MAX_NEIGHBORS_LIMIT = 200
 MAX_PATH_HOPS = 8
@@ -353,7 +358,7 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
         return JSONResponse(resp.model_dump())
 
     @v1_endpoint
-    async def get_graph(request: Request) -> JSONResponse:
+    async def get_graph(request: Request) -> Response:
         kb = resolve_kb(ctx, request, capability="read")
         _, kb_settings, _ = kb_runtime_context(ctx, request, kb)
         include_hidden = sees_hidden(ctx, request, kb)
@@ -371,6 +376,12 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
             raise V1Error(400, "invalid_max_remote_nodes", f"max_remote_nodes must be an integer between 1 and {MAX_REMOTE_NODES_CAP}") from exc
         can_view_bridges = _can_view_kb_bridges(ctx, request, kb)
         viewer_account_id = enforce_v1_auth_policy(request).account_id
+        # The answer is a function of the rows of the DB and of these values (``response_cache``). The token comes before the read.
+        db_token = dbm.db_change_token(kb_settings.db_file)
+        body_key = ("graph", str(kb_settings.db_file), kb.id, include_hidden, lang_kwargs.get("entity_language"), include_inferred, as_of, include_layers, max_remote_layers, max_remote_nodes, can_view_bridges, viewer_account_id, get_locale())
+        body = _GRAPH_BODIES.get(db_token, body_key)
+        if body is not None:
+            return Response(body, media_type="application/json")
 
         def _load() -> GraphResponse:
             conn = dbm.connect_existing(kb_settings.db_file, readonly=True)
@@ -449,12 +460,16 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
             finally:
                 conn.close()
 
-        payload = await asyncio.to_thread(_load)
-        data = payload.model_dump()
-        if not include_layers:
-            data.pop("layers", None)
-            data.pop("bridges", None)
-        return JSONResponse(data)
+        def _render() -> bytes:
+            data = _load().model_dump()
+            if not include_layers:
+                data.pop("layers", None)
+                data.pop("bridges", None)
+            return bytes(JSONResponse(data).body)
+
+        body = await asyncio.to_thread(_render)
+        _GRAPH_BODIES.put(db_token, body_key, body)
+        return Response(body, media_type="application/json")
 
     @v1_endpoint
     async def get_entity(request: Request) -> JSONResponse:

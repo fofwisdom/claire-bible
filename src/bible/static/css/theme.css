@@ -105,3 +105,15 @@ button, input, select, textarea { font-family: inherit; }
 [data-icon]{display:inline-flex;align-items:center;flex:none;vertical-align:-0.18em}
 [data-icon]:empty{width:16px;height:16px}
 [data-icon].filled .lineicon{fill:currentColor}
+
+/* Progress bar of a slow control (static/js/interaction_timing.js; docs/implementation/TELEMETRY.md Section 3.9). One element at the top edge of the viewport. It takes no pointer event and no layout space. */
+.claire-interaction-progress{position:fixed;inset:0 0 auto 0;width:auto;height:3px;margin:0;padding:0;border:0;overflow:hidden;background:transparent;pointer-events:none;z-index:2147483000}
+.claire-interaction-progress[hidden]{display:none}
+.claire-interaction-progress::before{content:"";display:block;width:40%;height:100%;background:var(--accent);animation:claire-interaction-progress 1.1s ease-in-out infinite}
+@keyframes claire-interaction-progress{from{transform:translateX(-100%)}to{transform:translateX(250%)}}
+@media (prefers-reduced-motion:reduce){
+  .claire-interaction-progress::before{width:100%;animation:none}
+}
+@media (forced-colors: active){
+  .claire-interaction-progress::before{background:Highlight}
+}

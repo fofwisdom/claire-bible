@@ -179,7 +179,8 @@ def test_accounts_json_and_html_negotiation(tmp_path: Path):
     res_root = client.get("/directory", headers={"Accept": "application/json"})
     assert res_root.status_code == 200
     assert "application/json" in res_root.headers.get("content-type", "")
-    assert res_root.headers.get("vary") == "Cookie, Authorization, Sec-Fetch-Dest, Accept"
+    # JSON is a compressible type: the compression middleware adds ``Accept-Encoding`` at the end of ``Vary``.
+    assert res_root.headers.get("vary") == "Cookie, Authorization, Sec-Fetch-Dest, Accept, Accept-Encoding"
     etag_root = res_root.headers.get("etag")
     assert etag_root is not None
     root_json = res_root.json()

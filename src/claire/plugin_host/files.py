@@ -111,7 +111,7 @@ def folder_digest(folder: Path, *, check_owner: bool = False, read_only_mount: b
     listing = list_files(folder, check_owner=check_owner, read_only_mount=read_only_mount)
     key = str(folder.resolve())
     cached = _CACHE.get(key)
-    # A write in the same coarse clock tick can keep size and times; a signature less than one second old is not trusted (as store.db.db_file_signature).
+    # A write in the same coarse clock tick can keep size and times; a signature less than one second old is not trusted (the rule of the racy entries of the git index).
     newest = max((max(sig[2], sig[3]) for sig in listing.signature), default=0)
     fresh = time.time_ns() - newest < 1_000_000_000
     if cached is not None and cached[0] == listing.signature and not fresh:

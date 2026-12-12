@@ -684,6 +684,16 @@ FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이�
     * `--purge`: 6시간을 초과한 만료 번들 즉시 수동 파기.
     * `--json`: 번들 메타데이터를 JSON 포맷으로 출력.
 
+* `claire request-latency [--days N] [--budget-ms <ms>] [--json]`:
+  * **Summary of response times**: Reads the API log files of the log directory (`<CLAIRE_LOG_DIR>/claire/api.log` and the dated files `api.log.<YYYY-MM-DD>` of the period; a `.gz` file is not read) and prints a summary of the HTTP response times (access lines of the logger `claire.api.access`) and of the browser interaction times (lines of the logger `claire.web.interaction`). The summary groups the requests by method and route label, which has no user name, number, or token (`src/claire/cli.py::cmd_request_latency`, `src/claire/ops/request_latency.py`, [`TELEMETRY.md`](TELEMETRY.md) §3.9).
+  * **Text output**: the totals (requests, bursts, interactions), the routes with requests over the budget (when no request is over the budget: the 15 routes with the highest p95), the routes that occur more than one time in one burst of requests, and the controls with interactions over the budget.
+  * **Limits**: the time of a request covers the API process only (not the edge, the network, or the browser), and the command reads only the log files that still exist.
+  * **Exit codes**: `0` with a summary. `2` when `CLAIRE_LOG_DIR` is not set (the server writes no log file) or an option value is not valid. `1` when the log directory has no API log file.
+  * **Options**:
+    * `--days N`: the days of log lines to read (default: 1, minimum: 1).
+    * `--budget-ms <ms>`: the budget in milliseconds; a time above it is over budget (default: 250).
+    * `--json`: the full summary in JSON format (the content of the Support Bundle member `diagnostics/request_latency.json`).
+
 * `Telegram 봇: /support bundle [<일수>] [<대상>]`, `/support bundle list`, `/support bundle purge`:
   * **원격 진단 번들 발급**: 텔레그램 채팅창에서 `/support bundle` 명령으로 즉시 최근 1일(또는 지정 일수, 대상 문서)의 zstd 진단 번들을 생성하고 6시간 다운로드 링크를 회신받음. 관리자 봇은 `data/run/bot.sock` 유닉스 소켓이 열려 있으면 HMAC 서명(`data/auth/bot_service.key`)으로 내부 API(`POST /internal/bot/v1/support/bundle`)에 위임하고, 없으면 같은 프로세스에서 만든다. 멤버 봇은 계정 범위 번들을 만든다([TELEMETRY.md](TELEMETRY.md)).[^telemetry-implementation]
   * **인라인 원터치 액션 (`sb:{doc_id}`)**: 보관 문서의 공유 링크(`/p?s=token`) 또는 문서 ID를 봇에 전송하면 나타나는 스마트 액션 메뉴에 `[📦 Support Bundle 생성]` 버튼이 제공되어 원클릭으로 특정 문서 추적 번들 생성 가능.

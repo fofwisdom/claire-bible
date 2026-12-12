@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import itertools
 import json
 import logging
 import os
@@ -15,6 +16,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
@@ -963,27 +965,57 @@ def connect(db_path: str | Path) -> sqlite3.Connection:
     return conn
 
 
-# A file that changed in this time before a read can change again with the same modification time: some kernels give file times from a coarse clock of some milliseconds.
-DB_FILE_RACY_WINDOW_NS = 1_000_000_000
+# The change watches of this process: for each DB file, one read-only connection that stays open and answers ``PRAGMA data_version``. The oldest watch closes when there are more than this number.
+_CHANGE_WATCH_LIMIT = 8
+# A watch must not wait for a lock of the file: all callers share one lock, and some of them are on the event loop. After this time the token is None and the caller reads the DB.
+_CHANGE_WATCH_TIMEOUT_SEC = 0.25
+# Path -> ((device, inode), number of the watch, connection). The number is in the token: ``data_version`` starts again for each new connection, thus the values of two watches of one file are not comparable.
+_change_watches: dict[str, tuple[tuple[int, int], int, sqlite3.Connection]] = {}
+_change_watch_count = itertools.count(1)
+_change_watch_lock = threading.Lock()
 
 
-def db_file_signature(db_file: Path) -> tuple[tuple[Any, ...], bool]:
-    """Return the signature (modification time, size, inode) of a DB file and its ``-wal`` file, and True when a cache can trust the signature.
-
-    A write in the same clock tick as an earlier read can keep the same signature. Thus a signature of a file that changed less than ``DB_FILE_RACY_WINDOW_NS`` before this call is not trusted: the caller reads the DB again on the next call (the same rule as the racy entries of the git index). Take the signature before the read of the DB.
-    """
-    read_started_ns = time.time_ns()
-    parts: list[Any] = []
-    newest_mtime_ns = 0
-    for path in (db_file, db_file.with_name(db_file.name + "-wal")):
+def _close_change_watch(key: str) -> None:
+    watch = _change_watches.pop(key, None)
+    if watch is not None:
         try:
-            st = path.stat()
-        except FileNotFoundError:
-            parts.append(None)
-        else:
-            parts.append((st.st_mtime_ns, st.st_size, st.st_ino))
-            newest_mtime_ns = max(newest_mtime_ns, st.st_mtime_ns)
-    return tuple(parts), newest_mtime_ns < read_started_ns - DB_FILE_RACY_WINDOW_NS
+            watch[2].close()
+        except sqlite3.Error:
+            pass
+
+
+def db_change_token(db_file: str | Path) -> tuple[int, int, int, int] | None:
+    """Return a value that changes when a connection (of this process or of another process) commits a change to the DB file, or when another file takes the place of the DB file. None: the function cannot tell (no file, or the read failed), and the caller must read the DB.
+
+    A cache of DB rows keeps the token that it got before its read of the DB, and reads the DB again when a later token is different or None. The token is the device and the inode of the file, the number of the change watch, and ``PRAGMA data_version`` of that watch: a read-only connection that stays open for the life of the process. When a watch closes (an error, or more than ``_CHANGE_WATCH_LIMIT`` files), the next watch of the file has a new number, thus a token of the old watch is never equal to a token of the new one. ``data_version`` changes only for a commit of another connection that changed the DB, thus a read or an empty transaction does not make a cache read again. The file times are not used: a connection that opens and closes a DB in WAL mode makes a new ``-wal`` file, and a write in the same clock tick can keep the times.
+
+    The cost is one ``stat`` and one PRAGMA (some microseconds), thus a caller can ask for the token at each request.
+    """
+    path = Path(db_file)
+    key = str(path)
+    with _change_watch_lock:
+        try:
+            st = os.stat(path)
+        except OSError:
+            _close_change_watch(key)
+            return None
+        ident = (st.st_dev, st.st_ino)
+        watch = _change_watches.get(key)
+        if watch is not None and watch[0] != ident:
+            _close_change_watch(key)
+            watch = None
+        try:
+            if watch is None:
+                conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=_CHANGE_WATCH_TIMEOUT_SEC, check_same_thread=False)
+                while len(_change_watches) >= _CHANGE_WATCH_LIMIT:
+                    _close_change_watch(next(iter(_change_watches)))
+                watch = (ident, next(_change_watch_count), conn)
+                _change_watches[key] = watch
+            row = watch[2].execute("PRAGMA data_version").fetchone()
+        except sqlite3.Error:
+            _close_change_watch(key)
+            return None
+        return (ident[0], ident[1], watch[1], int(row[0]))
 
 
 def connect_existing(

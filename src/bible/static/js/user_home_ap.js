@@ -36,6 +36,9 @@
     loading: false,
     mobileTab: "timeline",
     loadedKey: "",
+    // The key of the workspace home load that is in flight ("" when there is none), and the number of the newest load.
+    loadingKey: "",
+    loadSeq: 0,
     threadPostId: null,
     threadOriginPostId: null,
     threadData: null,
@@ -1741,7 +1744,12 @@
 
   function fetchWorkspaceHome(force, theme) {
     var themeId = (theme && theme.id != null) ? theme.id : (window.activeThemeId || "0");
-    var key = String(themeId) + ":" + currentAuthScope();
+    var scope = currentAuthScope();
+    // The workspace did not decide the scope of the session yet (setAccessScope() of app.js writes it to the body). It draws the home view again when it has the scope, and that call loads the data. Thus one page view sends one load, not one for each scope value.
+    if (!force && !scope) return;
+    var key = String(themeId) + ":" + scope;
+    // The workspace draws the home view again for each part of its data that arrives. A load of the same key that is in flight serves each of these calls. A forced load (after a write) always sends new requests.
+    if (!force && state.loadingKey === key) return;
     if (!force && state.loadedKey === key && state.actor) {
       var timelineEl = document.getElementById("home-ap-timeline");
       if (!timelineEl || !timelineEl.querySelector(".uh-tl-card")) {
@@ -1751,10 +1759,15 @@
       return;
     }
     state.loadedKey = key;
+    state.loadingKey = key;
+    var seq = ++state.loadSeq;
     Promise.all([
       fetch(apiBaseUrl("home-profile"), { cache: "no-store", credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
       fetch(apiBaseUrl("home-timeline?limit=20"), { cache: "no-store", credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; })
     ]).then(function (results) {
+      // A newer load started (another key, or a forced load after a write): its response draws the page, not this one.
+      if (seq !== state.loadSeq) return;
+      state.loadingKey = "";
       var prof = results[0];
       var tl = results[1];
       if (!prof || !prof.actor) {

@@ -367,7 +367,7 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/api/client-extraction/spec",
         "/reference",
     }
-    read_post = {"/search", "/mcp", "/share", "/entities/{entity_id}/share"}
+    read_post = {"/search", "/mcp", "/share", "/entities/{entity_id}/share", "/api/interaction-timing"}
     # SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 6.6 route review: ``write`` replaces ``collaborator``; presentations need ``owner``.
     write_post = {
         "/ingest",
@@ -1313,7 +1313,8 @@ async def test_cors_preflight_and_bearer_only_actual_request(tmp_path):
     )
     assert actual.status == 200
     assert actual.header("access-control-allow-origin") == CROSS_ORIGIN
-    assert "Origin" in actual.header_values("vary")
+    # The answer is JSON, a compressible type: the compression middleware adds ``Accept-Encoding`` at the end of ``Vary``.
+    assert actual.header_values("vary") == ["Origin, Accept-Encoding"]
     assert actual.header("access-control-allow-credentials") is None
 
     mixed = await _call(

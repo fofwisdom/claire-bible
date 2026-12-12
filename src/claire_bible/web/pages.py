@@ -1,4 +1,7 @@
-"""Request-aware page hydration connecting Claire data to Bible bundles."""
+"""Request-aware page hydration connecting Claire data to Bible bundles.
+
+The pages of a request use the linked form of each page (``bible.web.pages``): the CSS and the JS are page bundles that the static file handler sends.
+"""
 
 from __future__ import annotations
 
@@ -12,11 +15,12 @@ from bible import STATIC_DIR as _STATIC_DIR
 from bible import TEMPLATES_DIR as _TEMPLATES_DIR
 from bible.web import metadata as _metadata
 from bible.web import pages as _bible_pages
-from bible.web.pages import GRAPH_HTML, SYNDICATION_HTML, _SHARED_HTML
+from bible.web.pages import BUNDLE_ASSETS, GRAPH_HTML, GRAPH_PAGE_HTML, SYNDICATION_HTML, SYNDICATION_PAGE_HTML, _SHARED_HTML, _SHARED_PAGE_HTML
 from claire.api.time_zone_context import with_root_time_zone
 from claire.i18n import browser_catalog_json, get_locale, t
 
 __all__ = [
+    "BUNDLE_ASSETS",
     "GRAPH_HTML",
     "SYNDICATION_HTML",
     "_SHARED_HTML",
@@ -39,18 +43,18 @@ def localize_page(page_html: str, locale: str) -> str:
 
 @lru_cache(maxsize=None)
 def _graph_html_for(locale: str) -> str:
-    return localize_page(GRAPH_HTML, locale)
+    return localize_page(GRAPH_PAGE_HTML, locale)
 
 
 @lru_cache(maxsize=None)
 def _syndication_html_for(locale: str) -> str:
-    return localize_page(SYNDICATION_HTML, locale)
+    return localize_page(SYNDICATION_PAGE_HTML, locale)
 
 
 @lru_cache(maxsize=None)
 def _shared_html_for(locale: str) -> str:
     catalog = browser_catalog_json(locale, scope="share")  # type: ignore[arg-type]
-    return localize_page(_SHARED_HTML, locale).replace("<!-- __I18N_CATALOG__ -->", f'<script id="claire-i18n-catalog" type="application/json">{catalog}</script>', 1)
+    return localize_page(_SHARED_PAGE_HTML, locale).replace("<!-- __I18N_CATALOG__ -->", f'<script id="claire-i18n-catalog" type="application/json">{catalog}</script>', 1)
 
 
 def shared_html(doc: dict, settings: Any = None, *, base_url: str = "", share_token: str = "", can_access_raw: bool = False) -> str:

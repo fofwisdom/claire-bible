@@ -78,9 +78,14 @@ def browser_catalog(locale: LocaleCode | None = None, *, scope: BrowserCatalogSc
     return {key: value for key, value in merged.items() if _in_browser_catalog(key, scope)}
 
 
-def browser_catalog_json(locale: LocaleCode | None = None, *, scope: BrowserCatalogScope = "page") -> str:
-    """``browser_catalog`` as JSON for ``<script id="claire-i18n-catalog" type="application/json">``. The characters ``<``, ``>`` and ``&`` are Unicode escapes, thus the text cannot close the script element."""
+@lru_cache(maxsize=None)
+def _browser_catalog_json(locale: LocaleCode, scope: BrowserCatalogScope) -> str:
     return json.dumps(browser_catalog(locale, scope=scope), ensure_ascii=False, sort_keys=True).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+
+
+def browser_catalog_json(locale: LocaleCode | None = None, *, scope: BrowserCatalogScope = "page") -> str:
+    """``browser_catalog`` as JSON for ``<script id="claire-i18n-catalog" type="application/json">``. The characters ``<``, ``>`` and ``&`` are Unicode escapes, thus the text cannot close the script element. The text of one locale and one scope is made one time for each process, like the catalog files (``load_catalog``): each page of a request has it."""
+    return _browser_catalog_json(locale if locale is not None else get_locale(), scope)
 
 
 def interpolate(template: str, params: dict[str, Any]) -> str:

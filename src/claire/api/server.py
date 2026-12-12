@@ -73,6 +73,7 @@ from ..store import auth_db
 from .routes import (
     FONTS,
     build_client_extraction_routes,
+    build_interaction_timing_routes,
     build_providers_limits_routes,
     build_public_about_routes,
     build_public_site_routes,
@@ -111,6 +112,7 @@ from .principal import PRINCIPAL_STATE_KEY, Principal, request_principal
 from ..ontology.label_language import display_label
 from .mcp_tools import build_mcp_app
 from ..core.ports import get_document_renderer, get_slide_renderer, get_web_ui_renderer
+from .static_assets import BundleStaticFiles
 from .security import (
     ErrorBoundaryMiddleware,
     WebRuntimeConfig,
@@ -609,21 +611,30 @@ def create_app(
             raise HTTPException(status_code=404, detail="theme not found")
         return theme
 
+    def _get_theme_settings(request: Request) -> tuple[KnowledgeBaseInfo, Settings]:
+        """The knowledge base of the request (``_select_kb``) and its settings. A route that does not start provider work uses this function: the ingest service of ``_get_theme_ctx`` needs the provider context of the account (reads of ``claire.db`` and ``auth.db``, and the personal key), which a read of rows does not need."""
+        theme = _select_kb(request)
+        try:
+            theme_settings = theme_mgr.get_settings_for_kb(theme.id, s)
+        except KnowledgeBaseNotFound as exc:
+            raise HTTPException(status_code=404, detail="theme not found") from exc
+        if theme.is_shared:
+            # Design Section 13.1 rule 5: work in a shared knowledge base runs with the provider context of the requester, never with the one of the server.
+            acting = request_principal(request).account_id
+            _kb_acting_account.set(acting)
+            if acting is not None and hasattr(theme_settings, "model_copy"):
+                theme_settings = theme_settings.model_copy(update={"account_id": acting})
+        return theme, theme_settings
+
     def _get_theme_ctx(
         request: Request, body: dict[str, Any] | None = None
     ) -> tuple[KnowledgeBaseInfo, Settings, IngestService]:
         """The knowledge base of the request (``_select_kb``), its settings, and its ingest service. ``body`` is not read: no body field selects a knowledge base."""
         del body
-        theme = _select_kb(request)
+        theme, theme_settings = _get_theme_settings(request)
         try:
-            theme_settings = theme_mgr.get_settings_for_kb(theme.id, s)
             if theme.is_shared:
-                # Design Section 13.1 rule 5: work in a shared knowledge base runs with the provider context of the requester, never with the one of the server.
-                acting = request_principal(request).account_id
-                _kb_acting_account.set(acting)
-                if acting is not None and hasattr(theme_settings, "model_copy"):
-                    theme_settings = theme_settings.model_copy(update={"account_id": acting})
-                theme_svc = service_pool.get_service(theme.id, acting_account_id=acting)
+                theme_svc = service_pool.get_service(theme.id, acting_account_id=request_principal(request).account_id)
             else:
                 theme_svc = service_pool.get_service(theme.id)
         except KnowledgeBaseNotFound as exc:
@@ -945,7 +956,7 @@ def create_app(
         if request.scope.get("claire.permalink_dispatch"):
             # Only for the permalink route (PERMALINK_UNIFICATION_DESIGN.md Section 6 rule 4): ``member`` is true for the account of the personal knowledge base of the path and for an active member of its shared knowledge base.
             try:
-                answer["member"] = _is_kb_member(request, _get_theme_ctx(request)[0])
+                answer["member"] = _is_kb_member(request, _get_theme_settings(request)[0])
             except HTTPException:
                 answer["member"] = False
         return JSONResponse(answer)
@@ -994,7 +1005,7 @@ def create_app(
         return JSONResponse(res)
 
     async def active_ingest_route(request: Request) -> JSONResponse:
-        theme, theme_settings, _ = _get_theme_ctx(request)
+        theme, theme_settings = _get_theme_settings(request)
         from ..ingest.active import get_primary_active_job
 
         jobs = _visible_active_jobs(request, theme_settings.data_dir)
@@ -4613,7 +4624,7 @@ def create_app(
     async def graph_data(request: Request) -> JSONResponse:
         from ..store.queries import active_relations, graph_json
 
-        theme, theme_settings, _ = _get_theme_ctx(request)
+        theme, theme_settings = _get_theme_settings(request)
         include_hidden = _sees_hidden(request, theme)
         raw_inf = (request.query_params.get("include_inferred") or "").strip().lower()
         include_inferred = raw_inf not in ("false", "0", "no")
@@ -4653,7 +4664,7 @@ def create_app(
 
     async def _shared_kb_root(request: Request) -> Response | None:
         """``GET /kb/{number}/``: return ``{"knowledge_base": ...}`` for JSON requests, or ``None`` so ``graph_ui`` renders the workspace home or redirects ``?doc=``/``?node=``."""
-        kb, _, _ = _get_theme_ctx(request)
+        kb, _ = _get_theme_settings(request)
         wants_html = collections.wants_html(request)
         if not wants_html and "application/json" in request.headers.get("accept", "").lower():
             principal = request_principal(request)
@@ -4782,7 +4793,7 @@ def create_app(
         theme = None
 
         try:
-            theme, _, _ = _get_theme_ctx(request)
+            theme, _ = _get_theme_settings(request)
         except HTTPException as exc:
             if exc.status_code == 404 and ns is not None and ns.account_id is not None and ns.pinned_kb_id is None and principal.account_id != ns.account_id:
                 return await asyncio.to_thread(_render_private_profile_page, request, ns.account_id, ns.mode)
@@ -4796,7 +4807,7 @@ def create_app(
             kb_for_link = theme
             if kb_for_link is None:
                 try:
-                    kb_for_link, _, _ = _get_theme_ctx(request)
+                    kb_for_link, _ = _get_theme_settings(request)
                 except Exception:
                     kb_for_link = None
 
@@ -5260,7 +5271,7 @@ def create_app(
         include_private = scope in {"owner", "write", "readonly"}
         theme = None
         try:
-            theme, _, _ = _get_theme_ctx(request)
+            theme, _ = _get_theme_settings(request)
             if scope in {"public", "anonymous"} and theme is not None and not theme.is_public:
                 theme = None
         except HTTPException:
@@ -5294,7 +5305,7 @@ def create_app(
         theme_query: str | None = None
         raw_kb = request.query_params.get("kb")
         if raw_kb is not None:
-            theme, _, _ = _get_theme_ctx(request)
+            theme, _ = _get_theme_settings(request)
             # The settings are of the account of the caller: a knowledge base of another account is 404 (C1).
             if theme.account_id != request_principal(request).account_id:
                 raise HTTPException(status_code=404, detail="theme not found")
@@ -5900,7 +5911,7 @@ def create_app(
     async def documents_list_route(request: Request) -> JSONResponse:
         from ..store.queries import DOCUMENTS_DEFAULT_LIMIT, DOCUMENTS_MAX_IDS, DOCUMENTS_MAX_LIMIT, documents_list, documents_page
 
-        theme, theme_settings, _ = _get_theme_ctx(request)
+        theme, theme_settings = _get_theme_settings(request)
         include_hidden = _sees_hidden(request, theme)
         hides_sources = _hides_sources(request, theme)
         render_format = "adoc"
@@ -6001,7 +6012,7 @@ def create_app(
         if not node_id:
             raise HTTPException(status_code=400, detail="id required")
 
-        theme, theme_settings, _ = _get_theme_ctx(request)
+        theme, theme_settings = _get_theme_settings(request)
         include_hidden = _sees_hidden(request, theme)
         hides_sources = _hides_sources(request, theme)
         # docs=brief: the source documents have no detail text (the WebUI sends it). The keyword is sent only in this mode, thus the default call does not change.
@@ -6058,7 +6069,7 @@ def create_app(
         """``POST`` and ``DELETE {namespace}/entities/{entity_id}/share``: set link access of an entity to 1 or 0 (PERMALINK_UNIFICATION_DESIGN.md U4, Section 6.2). The address of the entity stays."""
         from ..store.queries import node_detail as _detail
 
-        theme, theme_settings, _ = _get_theme_ctx(request)
+        theme, theme_settings = _get_theme_settings(request)
         entity_id = str(request.path_params.get("entity_id", ""))
         value = request.method == "POST"
         include_hidden = _sees_hidden(request, theme)
@@ -6094,7 +6105,7 @@ def create_app(
         fmt = request.query_params.get("format", "markdown").strip().lower()
         if fmt not in ("markdown", "md"):
             return JSONResponse({"error": "unsupported_format", "formats": ["markdown"]}, status_code=400)
-        theme, theme_settings, _ = _get_theme_ctx(request)
+        theme, theme_settings = _get_theme_settings(request)
         include_hidden = _sees_hidden(request, theme)
         hides_sources = _hides_sources(request, theme)
 
@@ -6137,7 +6148,7 @@ def create_app(
             raise HTTPException(status_code=400, detail="id required")
 
         language_kwargs = _entity_language_kwargs(request)
-        theme, theme_settings, _ = _get_theme_ctx(request)
+        theme, theme_settings = _get_theme_settings(request)
         # A hidden document (also the copy of a pending or hidden contribution) is for the account of a personal knowledge base and for the reviewers of a shared one (design Sections 6.2, 9.4, 9.6).
         include_hidden = _sees_hidden(request, theme)
         hides_sources = _hides_sources(request, theme)
@@ -6213,7 +6224,7 @@ def create_app(
         if not doc_id:
             return PlainTextResponse("Missing document id", status_code=400, headers=raw_security_headers)
 
-        theme, theme_settings, _ = _get_theme_ctx(request)
+        theme, theme_settings = _get_theme_settings(request)
         raw_sees_hidden = _sees_hidden(request, theme)
 
         class _DocumentNotExtracted(Exception):
@@ -6350,7 +6361,7 @@ def create_app(
 
     async def document_seen_route(request: Request) -> JSONResponse:
         body = await _json_object(request)
-        theme, theme_settings, _ = _get_theme_ctx(request, body)
+        theme, theme_settings = _get_theme_settings(request)
         document_id = str(body.get("id") or "").strip()
         if not document_id:
             raise HTTPException(status_code=400, detail="id required")
@@ -6375,7 +6386,7 @@ def create_app(
 
     async def document_pin_route(request: Request) -> JSONResponse:
         body = await _json_object(request)
-        theme, theme_settings, _ = _get_theme_ctx(request, body)
+        theme, theme_settings = _get_theme_settings(request)
         document_id = str(body.get("id") or "").strip()
         if not document_id:
             raise HTTPException(status_code=400, detail="id required")
@@ -6397,7 +6408,7 @@ def create_app(
 
     async def document_hide_route(request: Request) -> JSONResponse:
         body = await _json_object(request)
-        theme, theme_settings, _ = _get_theme_ctx(request, body)
+        theme, theme_settings = _get_theme_settings(request)
         document_id = str(body.get("id") or "").strip()
         if not document_id:
             raise HTTPException(status_code=400, detail="id required")
@@ -6431,7 +6442,7 @@ def create_app(
 
     async def document_title_route(request: Request) -> JSONResponse:
         body = await _json_object(request)
-        theme, theme_settings, _ = _get_theme_ctx(request, body)
+        theme, theme_settings = _get_theme_settings(request)
         document_id = str(body.get("id") or "").strip()
         if not document_id:
             raise HTTPException(status_code=400, detail="id required")
@@ -6454,7 +6465,7 @@ def create_app(
 
     async def document_matrix_purge_route(request: Request) -> JSONResponse:
         body = await _json_object(request)
-        theme, theme_settings, _ = _get_theme_ctx(request, body)
+        theme, theme_settings = _get_theme_settings(request)
         document_id = str(body.get("id") or "").strip()
         if not document_id:
             raise HTTPException(status_code=400, detail="id required")
@@ -6482,7 +6493,7 @@ def create_app(
 
     async def document_purge_route(request: Request) -> JSONResponse:
         body = await _json_object(request)
-        theme, theme_settings, _ = _get_theme_ctx(request, body)
+        theme, theme_settings = _get_theme_settings(request)
         if theme.is_shared:
             # A document of a shared knowledge base goes only by the removal of its contribution: a reason code, a tombstone, and a row in the moderation log (design Section 9.6). Use ``POST /kb/{number}/contributions/{contribution}/remove``.
             raise HTTPException(status_code=403, detail="kb_remove_by_contribution")
@@ -7103,7 +7114,7 @@ def create_app(
 
     async def entity_primary_label_route(request: Request) -> JSONResponse:
         body = await _json_object(request)
-        theme, theme_settings, _ = _get_theme_ctx(request, body)
+        theme, theme_settings = _get_theme_settings(request)
         entity_id = str(body.get("id") or "").strip()
         new_name = str(body.get("name") or "").strip()
         if not entity_id:
@@ -7185,7 +7196,7 @@ def create_app(
         return JSONResponse(res)
 
     async def resolution_decisions_route(request: Request) -> JSONResponse:
-        theme, theme_settings, _ = _get_theme_ctx(request)
+        theme, theme_settings = _get_theme_settings(request)
         try:
             limit = min(500, max(1, int(request.query_params.get("limit", 100))))
         except (ValueError, TypeError):
@@ -7209,7 +7220,7 @@ def create_app(
 
     async def create_share_route(request: Request) -> JSONResponse:
         body = await _json_object(request)
-        theme, theme_settings, _ = _get_theme_ctx(request, body)
+        theme, theme_settings = _get_theme_settings(request)
         document_id = str(body.get("doc_id") or "").strip()
         if not document_id:
             raise HTTPException(status_code=400, detail="doc_id required")
@@ -7243,7 +7254,7 @@ def create_app(
     async def stop_share_route(request: Request) -> JSONResponse:
         """``DELETE /share``: set link access of a document to 0 (PERMALINK_UNIFICATION_DESIGN.md U4). The permalink stays."""
         body = await _json_object(request)
-        theme, theme_settings, _ = _get_theme_ctx(request, body)
+        theme, theme_settings = _get_theme_settings(request)
         document_id = str(body.get("doc_id") or "").strip()
         if not document_id:
             raise HTTPException(status_code=400, detail="doc_id required")
@@ -7293,7 +7304,8 @@ def create_app(
             "type": "http", "asgi": source.get("asgi", {"version": "3.0"}), "http_version": source.get("http_version", "1.1"), "method": "GET",
             "scheme": source.get("scheme", "http"), "server": source.get("server"), "client": source.get("client"), "root_path": "",
             "path": path, "raw_path": path.encode("utf-8"), "query_string": query.encode("utf-8"),
-            "headers": [(k, v) for k, v in source.get("headers", []) if k.lower() not in (b"content-length", b"content-type")],
+            # Without ``Accept-Encoding``: the caller of this function reads and changes the body, thus the inner answer must not be compressed. The answer of the outer request is compressed on its way out.
+            "headers": [(k, v) for k, v in source.get("headers", []) if k.lower() not in (b"content-length", b"content-type", b"accept-encoding")],
             "claire.permalink_dispatch": True,
         }
         result: dict[str, Any] = {"status": 500, "headers": [], "body": b""}
@@ -8516,7 +8528,7 @@ def create_app(
                 doc_obj.get("id", ""),
                 doc_obj.get("title", ""),
             )
-        target_theme, theme_settings, _ = _get_theme_ctx(request, None)
+        target_theme, theme_settings = _get_theme_settings(request)
         return target_theme, theme_settings, theme_settings.db_file, theme_settings.data_dir, doc_id, ""
 
     async def presentation_page(request: Request) -> Response:
@@ -9083,7 +9095,7 @@ def create_app(
         else:
             body = {}
 
-        theme, _, _ = _get_theme_ctx(request, body)
+        theme, _ = _get_theme_settings(request)
         kb_id = theme.id
         # The data bundle of a shared knowledge base (design Section 13.2) is for its moderators and the admin: the capability ``settings`` of the route. The registry records the account that made it, because a shared knowledge base has no owner account.
         bundle_account = request_principal(request).account_id if theme.is_shared else None
@@ -9341,6 +9353,7 @@ def create_app(
         Route("/support/graph-bundle", create_graph_bundle_route, methods=["POST"]),
         Route("/support/graph-bundle/{token}", download_graph_bundle_route, methods=["GET"]),
         *build_reference_routes(runtime_cfg),
+        *build_interaction_timing_routes(),
         *build_v1_routes(
             s,
             context=v1_ctx,
@@ -9355,7 +9368,7 @@ def create_app(
         Route("/mcp", mcp_route, methods=["GET", "POST"]),
         *account_routes.routes,
         Mount("/static/locales", StaticFiles(directory=str(LOCALES_DIR), check_dir=False), name="static-locales"),
-        Mount("/static", StaticFiles(directory=str(static_dir), check_dir=False), name="static"),
+        Mount("/static", BundleStaticFiles(directory=str(static_dir), bundles=get_web_ui_renderer().bundle_assets), name="static"),
     ]
 
     app = Starlette(
@@ -9511,6 +9524,8 @@ def run_api() -> int:
             sockets.append(edge_sock)
         for host, port in listeners:
             sock = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_STREAM)
+            # Each accepted connection gets this option from the listener. Without it the body of an answer waits for the acknowledgement of the header segment (the Nagle algorithm against the delayed acknowledgement of the client): each request after the first one on a connection then takes 40 ms more. asyncio sets the option only for a socket that was made with the TCP protocol number, and this socket has the number 0.
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             sockets.append(sock)
             optional = (host, port) in optional_listeners
             # SO_REUSEADDR lets two processes bind the same port; the second one then fails at listen(). The optional prototype listener listens at once, so that a port in use is found here and skipped.

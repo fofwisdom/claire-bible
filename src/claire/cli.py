@@ -4,7 +4,7 @@ Provides commands for knowledge ingestion, extraction, graph maintenance,
 multi-theme database management, presentations, and background operations.
 
 Command Groups:
-  System & Health:       preflight, doctor, telemetry, support-bundle, health, liveness, migrate, status, repo, stats
+  System & Health:       preflight, doctor, telemetry, support-bundle, request-latency, health, liveness, migrate, status, repo, stats
   Providers & Themes:    providers, theme
   Services & Daemons:    bot, serve-api, recover-loop, refresh-loop, expand-loop
   Ingestion & Search:    ingest, search
@@ -5186,6 +5186,102 @@ def cmd_support_bundle(args) -> int:
     return 0
 
 
+def _latency_ms(value: Any) -> str:
+    """A time of the request latency table: one decimal place, or ``-`` when there is no value."""
+    return "-" if value is None else f"{float(value):.1f}"
+
+
+def cmd_request_latency(args) -> int:
+    """Print the summary of the HTTP response times from the API access log (docs/implementation/TELEMETRY.md Section 3.9)."""
+    import time
+
+    from .ops.request_latency import collect_request_latency
+
+    days = args.days
+    budget_ms = float(args.budget_ms)
+    if days < 1:
+        print(f"Error: days must be at least 1 (got {days})", file=sys.stderr)
+        return 2
+    if budget_ms <= 0:
+        print(f"Error: budget-ms must be more than 0 (got {args.budget_ms})", file=sys.stderr)
+        return 2
+
+    s = get_settings()
+    report = collect_request_latency(s.log_dir, cutoff_timestamp=time.time() - days * 86400.0, budget_ms=budget_ms)
+
+    if report["state"] == "absent":
+        if report["reason"] == "log_dir_not_set":
+            message, code = "CLAIRE_LOG_DIR is not set. The server writes no log file, thus there are no response times to read.", 2
+        else:
+            message, code = f"The log directory {s.log_dir} has no file claire/api.log. The API service did not write a log file there.", 1
+        if getattr(args, "json", False):
+            print(json.dumps({**report, "error": message}, ensure_ascii=False, indent=2))
+        print(f"claire request-latency: {message}", file=sys.stderr)
+        return code
+
+    if getattr(args, "json", False):
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0
+
+    period = report["period"]
+    requests = report["requests"]
+    bursts = report["bursts"]
+    interactions = report["interactions"]
+    files = report["files"]
+    width = 118
+    print("=" * width)
+    print("claire: [Request and interaction times]")
+    print("=" * width)
+    print(f"• Period       : last {days} days, records from {period['from'] or '-'} to {period['to'] or '-'}")
+    print(f"• Log lines    : {period['access_lines']} requests, {period['interaction_lines']} interactions (files: {', '.join(files['read']) or 'none'})")
+    if files["compressed_not_read"]:
+        print(f"• Not read     : {', '.join(files['compressed_not_read'])} (a .gz file is not read)")
+    if files["unreadable"]:
+        print(f"• Read failed  : {', '.join(files['unreadable'])}")
+    print(f"• Budget       : {report['budget_ms']:.1f} ms")
+    print(f"• Requests     : {requests['count']}, over budget {requests['over_budget']}, p50 {_latency_ms(requests['p50_ms'])} ms, p95 {_latency_ms(requests['p95_ms'])} ms, p99 {_latency_ms(requests['p99_ms'])} ms, max {_latency_ms(requests['max_ms'])} ms")
+    burst_walls = f", wall time p50 {_latency_ms(bursts['wall_ms']['p50_ms'])} ms, p95 {_latency_ms(bursts['wall_ms']['p95_ms'])} ms, max {_latency_ms(bursts['wall_ms']['max_ms'])} ms" if bursts["count"] else ""
+    print(f"• Bursts       : {bursts['count']} with {bursts['min_requests']} or more requests{burst_walls}")
+    print(f"• Interactions : {interactions['count']}, over budget {interactions['over_budget']}, first visible change over budget {interactions['ack_over_budget']}")
+
+    over_routes = [item for item in report["routes"] if item["over_budget"] > 0]
+    if over_routes:
+        print("\n[Routes with requests over budget]")
+    else:
+        print("\n[No request is over budget. The 15 routes with the highest p95]")
+    route_rows = over_routes or report["routes"][:15]
+    if route_rows:
+        print(f"{'Method':<7} | {'Route':<60} | {'Count':>7} | {'Over':>6} | {'p50(ms)':>9} | {'p95(ms)':>9} | {'max(ms)':>9}")
+        print("-" * width)
+        for item in route_rows:
+            print(f"{item['method']:<7} | {item['route']:<60} | {item['count']:>7} | {item['over_budget']:>6} | {_latency_ms(item['p50_ms']):>9} | {_latency_ms(item['p95_ms']):>9} | {_latency_ms(item['max_ms']):>9}")
+    else:
+        print("(no request)")
+    if over_routes and report["routes_omitted"]:
+        print(f"({report['routes_omitted']} more routes are not in the summary.)")
+
+    print("\n[Routes that occur more than one time in one burst]")
+    if bursts["repeated_routes"]:
+        print(f"{'Method':<7} | {'Route':<60} | {'Bursts':>7} | {'Highest count in one burst':>26}")
+        print("-" * width)
+        for item in bursts["repeated_routes"]:
+            print(f"{item['method']:<7} | {item['route']:<60} | {item['bursts']:>7} | {item['max_count']:>26}")
+    else:
+        print("(none)")
+
+    print("\n[Controls with interactions over budget]")
+    over_controls = [item for item in interactions["controls"] if item["over_budget"] > 0]
+    if over_controls:
+        print(f"{'Kind':<10} | {'Page':<28} | {'Control':<28} | {'Count':>5} | {'Over':>4} | {'p95(ms)':>8} | {'ack p95':>8} | Slowest request")
+        print("-" * width)
+        for item in over_controls:
+            print(f"{item['kind']:<10} | {item['page']:<28} | {item['control']:<28} | {item['count']:>5} | {item['over_budget']:>4} | {_latency_ms(item['p95_ms']):>8} | {_latency_ms(item['ack_p95_ms']):>8} | {item['slowest_request'] or '-'}")
+    else:
+        print("(none)")
+    print("=" * width)
+    return 0
+
+
 def cmd_health(args) -> int:
 
     """시스템 건강 상태를 JSON 으로 출력. degraded(주의 필요) 또는 db 실패 시 비0 종료."""
@@ -6284,6 +6380,16 @@ def build_parser() -> argparse.ArgumentParser:
     psb.add_argument("--purge", action="store_true", help="purge all expired support bundles immediately")
     psb.add_argument("--json", action="store_true", help="output bundle metadata in JSON format")
     psb.set_defaults(func=cmd_support_bundle)
+
+    prl_times = sub.add_parser(
+        "request-latency",
+        help="summarize HTTP response times and browser interaction times from the API access log",
+        description="Summarize the HTTP response times and the browser interaction times from the API log files of the log directory (CLAIRE_LOG_DIR): totals, routes over the budget, routes repeated in one burst of requests, and controls over the budget.",
+    )
+    prl_times.add_argument("--days", type=int, default=1, help="days of log lines to read (default: 1, minimum: 1)")
+    prl_times.add_argument("--budget-ms", type=float, default=250.0, help="the budget in milliseconds: a time above it is over budget (default: 250)")
+    prl_times.add_argument("--json", action="store_true", help="output the full summary in JSON format")
+    prl_times.set_defaults(func=cmd_request_latency)
 
     sub.add_parser(
         "health",

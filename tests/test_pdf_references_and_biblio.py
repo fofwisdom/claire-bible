@@ -258,6 +258,7 @@ def test_pdf_parser_fallback_metadata_and_ingest_report(tmp_path: Path, monkeypa
 def test_graphview_parser_fallback_badge():
     """웹 UI 및 document_detail API에서 pdf_parser_fallback 및 주황색 배지가 노출되는지 검증."""
     import sqlite3
+    from bible.web.pages import inline_bundles
     from claire_bible.web.pages import render_graph_html
     from claire.store import db as dbm
     from claire.store.queries import document_detail
@@ -288,7 +289,8 @@ def test_graphview_parser_fallback_badge():
     assert "Corrupt stream" in detail["pdf_parser_fallback_reason"]
 
     # 2. HTML 렌더링에 CSS 및 태그 로직 포함 검증
-    html = render_graph_html()
+    # The page gets its CSS and JS through the page bundles that it names.
+    html = inline_bundles(render_graph_html())
     assert "parser-fallback-tag" in html
     assert "PyPDFium2" in html
 

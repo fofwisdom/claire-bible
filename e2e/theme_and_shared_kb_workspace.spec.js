@@ -283,7 +283,8 @@ test.describe.serial('Wave 2: Theme & Shared KB Workspace + Document Management'
     await expect(page.locator('#sc-ws-link')).toBeVisible();
     await page.locator('#sc-ws-link').click();
 
-    await expect(page).toHaveURL(/\/silvercord\/[^/?#]+\/workspace$/);
+    // The workspace adds ?view=reader to the address when it opens the document in the reader (setCenterView). The address has no query before that moment.
+    await expect(page).toHaveURL(/\/silvercord\/[^/?#]+\/workspace(\?view=reader)?$/);
     await expect(page.locator('#reader')).toBeVisible();
     await expect(page.locator('#rtitle')).toContainText('Beacon Foundry Manual');
     await expect(page.locator('#doclist .docitem')).toHaveCount(1);

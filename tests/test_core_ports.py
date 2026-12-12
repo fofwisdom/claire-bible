@@ -62,6 +62,7 @@ class _FakeWebUIRenderer:
     def __init__(self, root: Path) -> None:
         self.static_dir = root / "static"
         self.templates_dir = root / "templates"
+        self.bundle_assets: dict[str, tuple[bytes, str]] = {}
 
     def render_favicon_head_tags(self, *, base_url: str = "", include_pwa_register: bool = True) -> str:
         return ""
@@ -169,6 +170,7 @@ def test_real_render_modules_satisfy_port_protocols() -> None:
     class _RealWebUIAdapter:
         static_dir = bible.STATIC_DIR
         templates_dir = bible.TEMPLATES_DIR
+        bundle_assets = pages.BUNDLE_ASSETS
         render_favicon_head_tags = staticmethod(favicon.render_favicon_head_tags)
         inject_favicon_head_tags = staticmethod(favicon.inject_favicon_head_tags)
         get_scalar_favicon_config = staticmethod(favicon.get_scalar_favicon_config)
