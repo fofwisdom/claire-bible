@@ -880,7 +880,7 @@
         ${translationSlotHtml("entry", entry, entryContentHtml(entry))}
         ${links}
         ${frame}
-        ${when ? `<div class="synd-th-when">${when} · ${esc(tr("home.thread.posted"))}</div>` : ""}
+        ${when ? `<div class="synd-th-when">${when} · ${esc(tr("home.thread.published"))}</div>` : ""}
         <div class="synd-post-foot">${barHtml(entry)}${frameButtonHtml(entry)}</div>
         <div class="synd-th-ingest">${ingest}<span class="synd-spacer"></span>${mod}</div>
       </article>`;

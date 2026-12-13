@@ -388,7 +388,7 @@ Rules:
 
 ### 5.9 ED9: 게시 to 발행 in all layers (answer to Q4)
 
-Replace the term in all layers for the publication of documents. Keep 게시 for notes. *(Amended 2026-12-13, owner decision: "발행으로 통일해주세요". Notes, replies, and quotes also use 발행 in the Korean catalog values (`synd.compose.submit`, `home.note_dlg.*`, `home.thread.posted`, `post.reply.send`, `post.quote.send`). The English values and the keys do not change. The row "Catalog values (ko), notes" below is the earlier state.)* Remove the retired text that uses 발행 in another sense. After the change each word has one concept.
+Replace the term in all layers for the publication of documents. Keep 게시 for notes. *(Amended 2026-12-13, owner decisions: "발행으로 통일해주세요", then "영어 post도 publish로 바꾸세요. 내부 용어도 철저히 바꾸세요." Notes, replies, and quotes use 발행 and "Publish" in the catalog values (`synd.compose.submit`, `home.note_dlg.*`, `post.reply.send`, `post.quote.send`). The keys `home.note_dlg.post*` are `home.note_dlg.publish*`, and `home.thread.posted` is removed: notes and documents use `home.thread.published`. The noun "post" (게시물) stays the name of a timeline item. The rows "Catalog values (ko), notes", "Catalog keys", and the note part of "Catalog values (en)" below are the earlier state, and O7 is replaced.)* Remove the retired text that uses 발행 in another sense. After the change each word has one concept.
 
 | Layer | Change |
 | :--- | :--- |
@@ -671,7 +671,7 @@ Tests (global rules: unit tests only for module interfaces, input and output, an
 | O4 | Files without a URL in rendition sets | A: not in the first version. |
 | O5 | Favourites | The ActivityPub `Like` as it is, for posts. Rev. 6: +1 is separate (O13). |
 | O6 | Change of the primary rendition | It does not change. Since Rev. 9 it is always the rendition 기본 (O19). |
-| O7 | English word for a note | Recommendation: "Post". |
+| O7 | English word for a note | Recommendation: "Post". Replaced 2026-12-13 (owner): the action is "Publish" (Section 5.9). |
 | O9 | Recent posts of a newly followed actor | Rev. 3: an idea. Rev. 6: in this design ("이번에 같이 고려합시다"), Section 5.13; the idea document is removed. |
 | O10 | Term for 에디션 | 정리본 (English "rendition"). |
 | O11 | Label of `academic` | 학술. |

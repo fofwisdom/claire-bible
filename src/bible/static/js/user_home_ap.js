@@ -1091,7 +1091,7 @@
     var editedChip = post.edited_at ? '<span class="uh-chip">' + esc(tr("home.timeline.edited")) + "</span>" : "";
     var langChip = post.language ? '<span class="uh-chip">' + esc(post.language) + "</span>" : "";
     var timeHtml = formatTimeHtml(post.published_at, "dateTime");
-    var actionType = isArticle ? tr("home.thread.published") : tr("home.thread.posted");
+    var actionType = tr("home.thread.published");
     var quoteHtml = post.quote && post.quote.iri
       ? '<div class="uh-quote-box' + (post.quote.state === "pending" ? " pending" : "") + '">'
         + esc(tr("home.timeline.quote_label", { state: post.quote.state || "pending" }))
@@ -1895,7 +1895,7 @@
         if (langEl && langEl.value) payload.language = langEl.value;
         if (cwEl && cwEl.value.trim()) payload.summary = cwEl.value.trim();
         if (submitBtn) submitBtn.disabled = true;
-        if (msgEl) msgEl.textContent = tr("home.note_dlg.posting");
+        if (msgEl) msgEl.textContent = tr("home.note_dlg.publishing");
         fetch("/api/federation/notes", {
           method: "POST",
           credentials: "same-origin",
@@ -1913,7 +1913,7 @@
               if (msgEl) msgEl.textContent = (res.body && res.body.error) || tr("home.note_dlg.error");
               return;
             }
-            if (msgEl) msgEl.textContent = tr("home.note_dlg.posted");
+            if (msgEl) msgEl.textContent = tr("home.note_dlg.published");
             noteForm.reset();
             if (mentionField) mentionField.clear();
             closeInlinePanel("uh-inline-note-panel", true);

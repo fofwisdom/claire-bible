@@ -162,11 +162,11 @@
   - 쓰지 않는 이름: 이 뜻으로 "인용"(인용은 FEP-044f의 인용 게시물이다).
 
 ### 1.14. 발행 (Publication / Publish)
-- 설계: [`DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md`](../design/DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md) §5.9. **상태**: 구현됨(단계 E0, 2026-11-26; 노트까지 통일 2026-12-13): 카탈로그 값.
+- 설계: [`DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md`](../design/DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md) §5.9. **상태**: 구현됨(단계 E0, 2026-11-26; 노트까지 통일 2026-12-13): 카탈로그 값과 키.
 - **발행 (Publication / Publish)**: 게시물(노트 또는 문서, §1.11)을 공개 ActivityPub 객체로 내보내는 동작. 소유자 결정(2026-12-13)으로 노트에도 같은 낱말을 쓴다.
   - **문서의 발행**: 공개 개인 지식 베이스의 문서를 공개 ActivityPub 객체(수신 범위 공개, 팔로워의 서버에도 전달)로 내보내고, 그 정리본을 Claire 서버에 내주는 동작. 흐름 "교류 · 적재 · 발행"의 3단계다. 코드 식별자는 `publish`다.
-  - **노트의 발행**: 노트(답글과 인용 포함)를 보내는 동작. 한국어 화면은 "발행"이다. 영어 화면 값("Post")과 카탈로그 키(`home.note_dlg.post*`)는 바꾸지 않았다.
-  - 쓰지 않는 이름: 노트나 문서를 보내는 동작에 "게시". 게시물(Post)은 타임라인 항목의 이름으로 남는다(§1.11).
+  - **노트의 발행**: 노트(답글과 인용 포함)를 보내는 동작. 한국어 화면은 "발행", 영어 화면은 "Publish"다. 카탈로그 키는 `home.note_dlg.publish*`이고, 글타래의 시각 표시는 노트와 문서가 같은 키 `home.thread.published`를 쓴다.
+  - 쓰지 않는 이름: 노트나 문서를 보내는 동작에 "게시", 영어 동사 "post". 게시물(Post)은 타임라인 항목의 이름으로 남는다(§1.11).
 
 ### 1.15. 선언적 TBox (Declarative TBox)
 - 설계: [`DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md`](../design/DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md) §2. **상태**: 구현됨 (`src/claire/ontology/tbox.py::TBOX_VERSION` = `"tbox-v1"`).
