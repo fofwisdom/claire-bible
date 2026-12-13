@@ -9214,7 +9214,25 @@ def create_app(
         feed_task = asyncio.create_task(_feed_poll_scheduler(s))
         from ..federation.media_proxy import run_cleanup_scheduler as _media_cleanup_scheduler
 
-        media_cleanup_task = asyncio.create_task(_media_cleanup_scheduler(s))
+        def _stored_translation_sweep() -> None:
+            # A stored translation is kept while its object is on this server (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md unit FNU4): after the retention run, the translations of the posts that went are deleted.
+            from ..store import client_db as _client_db
+            from ..translation import service as _translation_service
+
+            client_path = _client_db.client_db_path(s.db_file)
+            if not client_path.exists():
+                return
+            conn = dbm.connect_existing(s.db_file, readonly=True)
+            client = _client_db.connect_client_existing(client_path)
+            try:
+                removed = _translation_service.sweep_stored(conn, client, origin=runtime_cfg.public_origin.rstrip("/"), settings_lang=getattr(s, "ui_lang", "") or None)
+                if removed:
+                    log.info("stored translations: %d translation(s) without their object deleted", removed)
+            finally:
+                client.close()
+                conn.close()
+
+        media_cleanup_task = asyncio.create_task(_media_cleanup_scheduler(s, after_retention=_stored_translation_sweep))
         from ..notifications.sender import run_scheduler as _web_push_scheduler
 
         web_push_task = asyncio.create_task(_web_push_scheduler(s))

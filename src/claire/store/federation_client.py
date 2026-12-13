@@ -515,8 +515,13 @@ def update_timeline_items(conn: sqlite3.Connection, *, item: dict[str, Any], now
 
 
 def delete_timeline_items(conn: sqlite3.Connection, object_iri: str, author_iri: str) -> int:
-    """Delete the items of all accounts that have the object with this author (Section 6.1, ``Delete``). Return the number of items."""
-    return conn.execute("DELETE FROM federation_timeline_items WHERE object_iri=? AND author_iri=?", (object_iri, author_iri)).rowcount
+    """Delete the items of all accounts that have the object with this author (Section 6.1, ``Delete``). Return the number of items. The stored translations of the object go with it: the server keeps no text of a post that its author deleted."""
+    from . import translations
+
+    removed = conn.execute("DELETE FROM federation_timeline_items WHERE object_iri=? AND author_iri=?", (object_iri, author_iri)).rowcount
+    if removed:
+        translations.delete_object(conn, object_iri)
+    return removed
 
 
 def delete_announced_items(conn: sqlite3.Connection, object_iri: str, announcer_iri: str) -> int:

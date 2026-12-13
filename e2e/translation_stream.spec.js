@@ -9,6 +9,8 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
 const STATE = { available: true, signed_in: true, provider: 'deepl', auto: 'off', auto_modes: ['off', 'unlisted', 'not_first'], languages: ['ko', 'en'], target_language: 'ko' };
 const SHOW_ORIGINAL = /원문 보기|Show original/;
 const TRANSLATE = /^(번역|Translate)$/;
+// The answer of the server to an automatic request of a reader without the automatic translation, for a post without a stored translation: no request goes to a service.
+const AUTO_OFF = { translated: false, reason: 'auto_off', source_language: null, target_language: 'ko' };
 
 // The answer of POST /api/translations for one post.
 function translation(changes) {
@@ -54,11 +56,14 @@ async function openHome(page, options) {
     stateRequests.push(route.request().method());
     return route.fulfill(json(options.state));
   });
+  // options.stored: the posts that have a stored translation on the server (another reader got it).
+  const stored = options.stored || [];
   await page.route('**/api/translations', route => {
     const body = route.request().postDataJSON();
+    if (body.mode === 'auto' && options.state.auto === 'off' && !stored.includes(body.object)) return route.fulfill(json(AUTO_OFF));
     sent.push(body);
     const answer = HOME_TRANSLATIONS[body.object];
-    return route.fulfill(answer ? json(answer) : json({ error: 'not_found' }, 404));
+    return route.fulfill(answer ? json(Object.assign({}, answer, { cached: stored.includes(body.object) })) : json({ error: 'not_found' }, 404));
   });
   await authenticateOwner(page, 'trstream01');
   await expect(page.locator('#home-ap-timeline .uh-post')).toHaveCount(3);
@@ -100,6 +105,7 @@ async function openStream(page) {
   await page.route('**/api/translations/state', route => answer(route, STATE));
   await page.route('**/api/translations', route => {
     const body = route.request().postDataJSON();
+    if (body.mode === 'auto') return answer(route, AUTO_OFF);
     sent.push(body);
     if (body.object !== japanese.object_iri) return answer(route, { error: 'not_found' }, 404);
     return answer(route, translation({ plain_text: '오늘은 날씨가 좋습니다', content_html: '<p>오늘은 날씨가 좋습니다</p>', segments: [[{ text: '오늘은 날씨가 좋습니다 ' }, { text: 'example.org', href: 'https://example.org/page' }]], poll_options: ['예', '아니요'] }));
@@ -168,6 +174,23 @@ test.describe('translation controls of a post', () => {
     await reply.locator('[data-tr-toggle]').click();
     await expect(reply.locator('.uh-post-body')).toHaveText('おはようございます');
     await expectNoRawKeys(page, '.home-b-scope');
+    expect(errors).toEqual([]);
+  });
+
+  test('a reader without the automatic translation gets the translation that the server has stored for a post, without a click', async ({ page }) => {
+    const errors = watchErrors(page);
+    await page.setViewportSize({ width: 1400, height: 900 });
+    const object = ORIGIN + '/ap/objects/41';
+    const { sent } = await openHome(page, { state: STATE, stored: [object] });
+    const card = id => page.locator(`#home-ap-timeline .uh-post[data-uh-post-id="${id}"]`);
+
+    // Another reader translated the Japanese post: the server gives its stored translation to the automatic request of the page.
+    await expect(card(41).locator('.uh-post-body')).toHaveText('안녕, 세계');
+    await expect(card(41).locator('[data-tr-toggle]')).toHaveText(SHOW_ORIGINAL);
+    // English is in the list of the reader: the page sends no automatic request for it, and the button stays.
+    await expect(card(43).locator('[data-tr-request]')).toHaveText(TRANSLATE);
+    await expect(card(43).locator('.uh-post-body')).toHaveText('Hello world');
+    expect(sent).toEqual([{ object, part: 'post', mode: 'auto' }]);
     expect(errors).toEqual([]);
   });
 

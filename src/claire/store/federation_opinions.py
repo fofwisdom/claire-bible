@@ -352,9 +352,14 @@ def delete_for_object(conn: sqlite3.Connection, object_iri: str) -> int:
 
 def delete_opinion(conn: sqlite3.Connection, opinion_iri: str, author_iri: str) -> int:
     """A remote ``Delete`` of a post (Section 5.11 C4): delete the opinion rows of that post for each object, when the actor of the ``Delete`` is the author. Its replies move under the object. The caller commits."""
+    from . import translations
+
     removed = 0
     for (object_iri,) in conn.execute("SELECT object_iri FROM federation_opinions WHERE opinion_iri=? AND author_iri=?", (opinion_iri, author_iri)).fetchall():
         removed += forget(conn, str(object_iri), [opinion_iri])
+    if removed:
+        # The stored translations of the post go with it.
+        translations.delete_object(conn, opinion_iri)
     return removed
 
 

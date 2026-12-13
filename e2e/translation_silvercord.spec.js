@@ -37,6 +37,8 @@ async function mockTranslation(page, state, requests, answer) {
   await page.route((u) => u.pathname === '/api/translations/state', (route) => json(route, state));
   await page.route((u) => u.pathname === '/api/translations', (route) => {
     const body = route.request().postDataJSON();
+    // The server gives nothing to an automatic request of a reader without the automatic translation, when no translation of the object is stored.
+    if (body.mode === 'auto' && state.auto === 'off') return json(route, { translated: false, reason: 'auto_off', source_language: null, target_language: state.target_language });
     requests.push(body);
     return json(route, answer(body));
   });

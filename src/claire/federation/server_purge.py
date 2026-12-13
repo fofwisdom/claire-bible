@@ -200,6 +200,8 @@ def _client_account_federation(client: sqlite3.Connection, match: HostMatch, res
     items, item_media = _timeline_items(client, match, apply=apply)
     deleted["timeline_items"] += items
     deleted["opinions"] += _opinions(client, match, objects_too=purge, apply=apply)
+    if apply and _has_table(client, "stored_translations"):
+        _delete_rowids(client, "stored_translations", _rowids(client, "stored_translations", ("object_iri",), match), apply=True)
     deleted["reactions"] += _client_reactions(client, match, apply=apply)
     deleted["quote_authorizations"] += _quote_authorizations(client, match, apply=apply)
     deleted["notifications"] += _notifications(client, match, apply=apply)

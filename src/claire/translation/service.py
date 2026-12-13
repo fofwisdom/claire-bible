@@ -4,7 +4,7 @@ The steps of ``translate_source``:
 
 1. ``decide`` tells if the reader needs a translation, from the language of the object, the preferred languages of the reader, and the script rule (``scripts``). No request goes to a service when the answer is no.
 2. The texts of the object become HTML texts for the service (``markup``).
-3. A stored answer for the same texts, target language, and service is used (``store.translations``). If there is none, the limits of the account are checked, the service gets one request, and the answer is stored.
+3. The stored translation of the object for the target language is used (``store.translations``; owner instruction 2026-12-13: the server keeps a translation, and each reader gets it, also a reader without the automatic translation). If there is none, the limits of the account are checked, the service gets one request, and the translation is stored.
 4. The answer becomes the fields of the reply. The HTML of the service is cleaned before a page gets it.
 
 ``decide`` and ``build_fields`` have no I/O.
@@ -67,6 +67,11 @@ def source_text(source: Source) -> str:
     return " ".join(part for part in parts if part)
 
 
+def named_language(source: Source) -> str | None:
+    """The language that the object names, or ``None``. A language that the text cannot have (the script rule) is a wrong label: the text then has no known language."""
+    return source.language if source.language and scripts.can_be(source_text(source), source.language) is not False else None
+
+
 def decide(source: Source, *, languages: Sequence[str], auto_mode: str, request_mode: str) -> Decision:
     """Tell if the reader gets a translation of ``source``. ``languages`` is the preferred list of the reader (not empty); its first item is the target language.
 
@@ -76,8 +81,7 @@ def decide(source: Source, *, languages: Sequence[str], auto_mode: str, request_
     if not scripts.has_letters(text):
         return Decision(False, REASON_NO_TEXT)
     target = languages[0]
-    # A language that the text cannot have is a wrong label: the text then has no known language.
-    named = source.language if source.language and scripts.can_be(text, source.language) is not False else None
+    named = named_language(source)
     if request_mode == MODE_MANUAL:
         if named is not None and primary(named) == primary(target):
             return Decision(False, REASON_SAME_LANGUAGE)
@@ -201,7 +205,7 @@ class Outcome:
     fields: dict[str, Any] | None
 
 
-# One request to the service for one set of texts at a time: a second reader of the same post waits for the first answer.
+# One request to the service for one object and one target language at a time: a second reader of the same post waits for the first answer.
 _in_flight: dict[str, asyncio.Lock] = {}
 
 
@@ -219,46 +223,73 @@ async def translate_source(
     transport: Any = None,
     now: Callable[[], float] = time.time,
 ) -> Outcome:
-    """Translate ``source`` into the first language of ``languages`` for the account, or tell why not. ``TranslationRefused`` for a limit of the account; ``providers.TranslationError`` for a failure of the service."""
+    """Translate ``source`` into the first language of ``languages`` for the account, or tell why not. ``TranslationRefused`` for a limit of the account; ``providers.TranslationError`` for a failure of the service.
+
+    An automatic request of a reader without the automatic translation (``off``), or for an object without a known language, sends nothing to the service. It still gives the stored translation of the object, when another reader got one and the reader does not read its source language.
+    """
     target = languages[0]
     decision = decide(source, languages=languages, auto_mode=auto_mode, request_mode=request_mode)
 
     def not_translated(reason: str | None, *, source_language: str | None = None, cached: bool = False) -> Outcome:
         return Outcome(False, reason, None, source_language if source_language is not None else source.language, target, False, cached, None)
 
-    if not decision.translate:
+    stored_only = not decision.translate and request_mode == MODE_AUTO and decision.reason in (REASON_AUTO_OFF, REASON_LANGUAGE_UNKNOWN)
+    if not decision.translate and not stored_only:
         return not_translated(decision.reason)
     made = plan(source)
     if not made.texts:
         return not_translated(REASON_NO_TEXT)
-    key = translations_store.cache_key(config.provider + "|" + config.endpoint, target, decision.source, made.texts)
-    lock = _in_flight.setdefault(key, asyncio.Lock())
-    try:
-        async with lock:
-            answer, cached = await _answer(key, made.texts, target=target, source=decision.source, plain_text=source_text(source), account_id=account_id, config=config, open_client_db=open_client_db, daily_characters=daily_characters, limiter=limiter, transport=transport, now=now)
-    finally:
-        if not lock.locked():
-            _in_flight.pop(key, None)
-    found = answer.source_language or decision.source
-    detected = decision.source is None and found is not None
-    if detected and found is not None:
+    named = named_language(source)
+    if stored_only:
+        stored = await asyncio.to_thread(_stored, source, target, made.texts, open_client_db, now)
+        if stored is None:
+            return not_translated(decision.reason)
+        answer, cached = stored, True
+    else:
+        key = f"{source.part}\n{target.lower()}\n{source.iri}"
+        lock = _in_flight.setdefault(key, asyncio.Lock())
+        try:
+            async with lock:
+                answer, cached = await _answer(source, made.texts, target=target, named=decision.source, account_id=account_id, config=config, open_client_db=open_client_db, daily_characters=daily_characters, limiter=limiter, transport=transport, now=now)
+        finally:
+            if not lock.locked():
+                _in_flight.pop(key, None)
+    found = answer.source_language or named
+    if found is None:
+        if stored_only:
+            # A stored translation without a source language: the server cannot tell that the reader needs it. The button gives it.
+            return not_translated(decision.reason, cached=cached)
+        return Outcome(True, None, answer.provider, None, target, False, cached, build_fields(source, made, answer.texts))
+    detected = named is None
+    if detected and scripts.can_be(source_text(source), found) is False:
         # A detected language that the text cannot have (the script rule) is an error of the detection: its translation is not usable.
-        if scripts.can_be(source_text(source), found) is False:
-            return not_translated(REASON_LANGUAGE_UNKNOWN, cached=cached)
-        # The service detected the language. A text in a language that the reader reads needs no translation.
+        return not_translated(REASON_LANGUAGE_UNKNOWN, cached=cached)
+    if detected or stored_only:
+        # A text in a language that the reader reads needs no translation. With ``off`` a stored translation shows as with ``unlisted``.
         read = [target] if request_mode == MODE_MANUAL or auto_mode == translations_store.AUTO_NOT_FIRST else list(languages)
         if primary(found) in {primary(language) for language in read}:
             return not_translated(REASON_SAME_LANGUAGE if request_mode == MODE_MANUAL else REASON_READER_LANGUAGE, source_language=found, cached=cached)
-    return Outcome(True, None, config.provider, found, target, detected, cached, build_fields(source, made, answer.texts))
+    return Outcome(True, None, answer.provider, found, target, detected, cached, build_fields(source, made, answer.texts))
 
 
-async def _answer(key: str, texts: Sequence[str], *, target: str, source: str | None, plain_text: str, account_id: int, config: ProviderConfig, open_client_db: Callable[[], sqlite3.Connection], daily_characters: int, limiter: RateLimiter, transport: Any, now: Callable[[], float]) -> tuple[translations_store.CachedTranslation, bool]:
+def _stored(source: Source, target: str, texts: Sequence[str], open_client_db: Callable[[], sqlite3.Connection], now: Callable[[], float]) -> translations_store.StoredTranslation | None:
+    conn = open_client_db()
+    try:
+        found = translations_store.get(conn, source.iri, source.part, target, texts=texts, now=now())
+        conn.commit()
+        return found
+    finally:
+        conn.close()
+
+
+async def _answer(source: Source, texts: Sequence[str], *, target: str, named: str | None, account_id: int, config: ProviderConfig, open_client_db: Callable[[], sqlite3.Connection], daily_characters: int, limiter: RateLimiter, transport: Any, now: Callable[[], float]) -> tuple[translations_store.StoredTranslation, bool]:
+    """The stored translation of the object, or a new one from the service (then stored). The second value is true for a stored one."""
     characters = sum(len(text) for text in texts)
 
-    def read() -> tuple[translations_store.CachedTranslation | None, int]:
+    def read() -> tuple[translations_store.StoredTranslation | None, int]:
         conn = open_client_db()
         try:
-            found = translations_store.get(conn, key, now=now())
+            found = translations_store.get(conn, source.iri, source.part, target, texts=texts, now=now())
             used = 0 if found is not None else translations_store.characters_today(conn, account_id, now=now())
             conn.commit()
             return found, used
@@ -266,28 +297,40 @@ async def _answer(key: str, texts: Sequence[str], *, target: str, source: str | 
             conn.close()
 
     found, used = await asyncio.to_thread(read)
-    if found is not None and len(found.texts) == len(texts):
+    if found is not None:
         return found, True
     if daily_characters > 0 and used + characters > daily_characters:
         raise TranslationRefused("daily_limit")
     if not limiter.allow(account_id):
         raise TranslationRefused("rate_limited")
     client = TranslationClient(config, transport=transport)
-    result: list[Translated] = await client.translate(list(texts), target=target, source=source, plain_text=plain_text)
-    reported = next((item.source_language for item in result if item.source_language), None)
-    stored = translations_store.CachedTranslation(provider=config.provider, target_language=target, source_language=reported, texts=tuple(item.text for item in result), characters=characters)
+    result: list[Translated] = await client.translate(list(texts), target=target, source=named, plain_text=source_text(source))
+    reported = next((item.source_language for item in result if item.source_language), None) or named
 
-    def write() -> None:
+    def write() -> translations_store.StoredTranslation:
         conn = open_client_db()
         try:
-            translations_store.put(conn, key, provider=stored.provider, target_language=target, source_language=reported, texts=stored.texts, characters=characters, now=now())
+            stored = translations_store.put(conn, source.iri, source.part, target, source_texts=texts, provider=config.provider, source_language=reported, texts=[item.text for item in result], characters=characters, now=now())
             translations_store.record_use(conn, account_id=account_id, provider=config.provider, characters=characters, now=now())
             conn.commit()
+            return stored
         finally:
             conn.close()
 
-    await asyncio.to_thread(write)
-    return stored, False
+    return await asyncio.to_thread(write), False
+
+
+def sweep_stored(conn: sqlite3.Connection, client: sqlite3.Connection, *, origin: str, settings_lang: str | None) -> int:
+    """Delete the stored translations whose object is not on this server now, and commit ``client``: a post of another server without a timeline item or an opinion, and an object of this server that is deleted, withdrawn, or not public (``sources.object_source`` gives nothing for it). A translation is kept while its object is here; it has no time limit."""
+    from . import sources
+
+    prefix = origin.rstrip("/") + "/"
+    removed = translations_store.delete_without_remote_object(client, local_prefix=prefix)
+    for iri, part in translations_store.local_objects(client, local_prefix=prefix):
+        if sources.object_source(conn, client, origin=origin, iri=iri, part=part, reader_account_id=0, settings_lang=settings_lang) is None:
+            removed += translations_store.delete_object(client, iri)
+    client.commit()
+    return removed
 
 
 __all__ = [
@@ -301,7 +344,9 @@ __all__ = [
     "TranslationRefused",
     "build_fields",
     "decide",
+    "named_language",
     "plan",
     "primary",
+    "sweep_stored",
     "translate_source",
 ]

@@ -36,6 +36,8 @@ class Source:
 
     iri: str
     object_type: str
+    # ``post`` or ``body``: with the address, it names the stored translation of the text.
+    part: str
     language: str | None
     content_html: str
     name: str | None = None
@@ -86,9 +88,9 @@ def _local_source(conn: sqlite3.Connection, client: sqlite3.Connection, *, iri: 
                 return None
             # The compiled body is HTML that this server made. The translated HTML is cleaned before the page gets it (``service.build_fields``).
             # The page of the document shows the title, the summary of the latest extraction (the abstract card), and the body.
-            return Source(iri=iri, object_type="Article", language=language, content_html=compiled, name=name or None, summary=dbm.latest_extraction_summary(conn, obj.document_id, kb_id=obj.kb_id) or None, long=True)
+            return Source(iri=iri, object_type="Article", part=PART_BODY, language=language, content_html=compiled, name=name or None, summary=dbm.latest_extraction_summary(conn, obj.document_id, kb_id=obj.kb_id) or None, long=True)
         # The card of a document: the title and the abstract. The link to the share page is not text for a translation.
-        return Source(iri=iri, object_type="Article", language=language, content_html=summary_html or "", name=name or None)
+        return Source(iri=iri, object_type="Article", part=PART_POST, language=language, content_html=summary_html or "", name=name or None)
     if part != PART_POST:
         return None
     note = notes_store.get_note(client, public_id)
@@ -97,6 +99,7 @@ def _local_source(conn: sqlite3.Connection, client: sqlite3.Connection, *, iri: 
     return Source(
         iri=iri,
         object_type="Question" if note.poll else "Note",
+        part=PART_POST,
         language=note.language,
         content_html=note.content_html,
         summary=note.summary,
@@ -124,6 +127,7 @@ def _remote_source(client: sqlite3.Connection, *, iri: str, reader_account_id: i
         return Source(
             iri=iri,
             object_type=object_type,
+            part=PART_POST,
             language=row[4],
             content_html=str(row[3] or ""),
             name=row[1],
@@ -141,7 +145,7 @@ def _remote_source(client: sqlite3.Connection, *, iri: str, reader_account_id: i
         attachments = json.loads(opinion[3] or "[]")
     except ValueError:
         attachments = []
-    return Source(iri=iri, object_type="Note", language=opinion[2], content_html=str(opinion[1] or ""), summary=opinion[0], attachment_names=_attachment_names(attachments))
+    return Source(iri=iri, object_type="Note", part=PART_POST, language=opinion[2], content_html=str(opinion[1] or ""), summary=opinion[0], attachment_names=_attachment_names(attachments))
 
 
 def object_source(conn: sqlite3.Connection, client: sqlite3.Connection, *, origin: str, iri: str, part: str, reader_account_id: int, settings_lang: str | None) -> Source | None:
@@ -150,7 +154,8 @@ def object_source(conn: sqlite3.Connection, client: sqlite3.Connection, *, origi
         return None
     public_id = portable.local_object_public_id(conn, origin, iri, client_conn=client)
     if public_id is not None:
-        return _local_source(conn, client, iri=iri, public_id=public_id, part=part, settings_lang=settings_lang)
+        # One address for an object of this server (the classic object path), also when the request has its portable address: the stored translation of the object has this address.
+        return _local_source(conn, client, iri=f"{origin.rstrip('/')}/ap/objects/{public_id}", public_id=public_id, part=part, settings_lang=settings_lang)
     if part != PART_POST:
         return None
     return _remote_source(client, iri=iri, reader_account_id=reader_account_id)

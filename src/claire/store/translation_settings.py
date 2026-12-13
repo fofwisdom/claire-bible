@@ -126,7 +126,7 @@ def validate_update(body: Any) -> dict[str, Any]:
 
 
 def set_admin_settings(conn: sqlite3.Connection, update: dict[str, Any], *, secret_service: SecretService | None = None, updated_by: int | None, now: float | None = None) -> bool:
-    """Apply a checked update and commit. Return ``True`` when the service or its address changed (the stored translations of the old service are then of no use). A selected service needs its necessary fields; else ``TranslationSettingsError``.
+    """Apply a checked update and commit. Return ``True`` when the service or its address changed. A selected service needs its necessary fields; else ``TranslationSettingsError``.
 
     A key belongs to one service: when the service changes and the update has no new key, the stored key is removed.
     """

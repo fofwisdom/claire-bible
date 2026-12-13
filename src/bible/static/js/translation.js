@@ -3,7 +3,7 @@
  * The module does not know the page. A page that shows posts puts controlHtml(...) into each post, calls observe(root) after each render, and reads fieldsFor(object, part) when it makes the HTML of a post: when the translation shows, the page writes the translated fields in place of the original fields. The module tells the page each change with the function that configure({ onChange }) got; the page then makes that post again.
  * A post is known by its object address. The server translates only a public object that it has (POST /api/translations); the module never sends text.
  * Only a signed-in account gets the controls: the state route gives a visitor no answer, and the module then shows nothing.
- * The reader starts a translation with the button. With the automatic translation of the account, a post in another language starts alone when it comes into view.
+ * The reader starts a translation with the button. A post in a language outside the preferred languages asks the server alone when it comes into view: the server gives the translation that it has stored for the post (another reader got it), and with the automatic translation of the account it makes a new one.
  * The module puts no content of a post into the page: its texts are catalog keys, and a language or a service name is a text in escaped HTML.
  */
 (function () {
@@ -77,10 +77,10 @@
     if (!state || !state.available || !Array.isArray(state.languages) || !state.languages.length) return "none";
     var target = primary(state.target_language || state.languages[0]);
     if (language && primary(language) === target) return "none";
-    if (state.auto === "off" || !state.auto) return "manual";
-    // The server decides for a post without a language (the script rule).
+    // The server decides for a post without a language (the script rule, or the language of a stored translation).
     if (!language) return "auto";
     if (state.auto === "not_first") return "auto";
+    // With "off" the automatic request sends nothing to a translation service: it gives only a translation that the server has stored for the post. Thus "off" asks for the same posts as "unlisted".
     var listed = state.languages.some(function (item) { return primary(item) === primary(language); });
     return listed ? "manual" : "auto";
   }

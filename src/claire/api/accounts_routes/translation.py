@@ -3,7 +3,7 @@
 Routes for an account:
 
 - ``GET /api/translations/state``: what the page needs to show the translation controls (``available``, ``provider``, ``auto``, ``languages``, ``target_language``). A visitor without an account gets no answer (the access rule of the route), and the page shows no control.
-- ``PUT /api/translations/preference`` with ``{"auto": "off" | "unlisted" | "not_first"}``: the automatic translation of the account.
+- ``PUT /api/translations/preference`` with ``{"auto": "off" | "unlisted" | "not_first"}``: the automatic translation of the account (when the server sends a request to the service without the button). A stored translation needs no request: an automatic request gives it also with ``off``.
 - ``POST /api/translations`` with ``{"object": IRI, "part": "post" | "body", "mode": "auto" | "manual"}``: the translation of one stored public object into the first preferred language of the account. The answer is ``{"translated": true, ...fields}`` or ``{"translated": false, "reason"}``. Refusals: 400 ``invalid_request``, 404 ``not_found``, 409 ``translation_not_configured``, 429 ``rate_limited`` and ``daily_limit``, 502 ``translation_failed`` (with ``code``, the code of ``translation.providers.TranslationError``).
 
 Routes for the administrator (the body of the console section ``/admin/translation`` uses them):
@@ -345,19 +345,12 @@ def routes(ctx: AccountsContext) -> list[Route]:
             conn = open_db(ctx)
             try:
                 try:
-                    service_changed = translation_settings.set_admin_settings(conn, update, secret_service=_secret_service(), updated_by=principal.account_id)
+                    # The stored translations stay after a change of the service: a translation of an object is good for each reader, with each service (owner instruction 2026-12-13).
+                    translation_settings.set_admin_settings(conn, update, secret_service=_secret_service(), updated_by=principal.account_id)
                 except translation_settings.TranslationSettingsError as exc:
                     return 400, {"error": "invalid_request", "field": exc.field, "detail": str(exc)}
             finally:
                 conn.close()
-            if service_changed:
-                # The stored translations are of the old service.
-                client = open_client_db(ctx)
-                try:
-                    translations_store.clear_cache(client)
-                    client.commit()
-                finally:
-                    client.close()
             # The audit record has the names of the changed settings, and never the API key.
             _audit(principal, AUDIT_UPDATE, {"changed": sorted(update), **({"provider": update["provider"]} if "provider" in update else {})})
             return 200, {"translation": _admin_view(ctx)}

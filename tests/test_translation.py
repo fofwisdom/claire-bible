@@ -1,4 +1,4 @@
-"""Tests of the translation of ActivityPub notes and documents (``FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`` unit ``FNU4``, ``FEDERATION.md`` Section 31): the requests to the translation services (``translation.providers``), the settings store, the tables of ``client.db``, and the routes ``/api/translations*`` and ``/api/admin/translation*`` in a real app.
+"""Tests of the translation of ActivityPub notes and documents (``FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`` unit ``FNU4``, ``FEDERATION.md`` Section 40): the requests to the translation services (``translation.providers``), the settings store, the tables of ``client.db``, and the routes ``/api/translations*`` and ``/api/admin/translation*`` in a real app.
 
 No test calls a real service: ``httpx.MockTransport`` answers as the services answer by their documentation.
 """
@@ -171,22 +171,54 @@ def test_settings_store_keeps_the_key_encrypted_and_out_of_the_view(tmp_path: Pa
         conn.close()
 
 
-def test_client_db_version_21_makes_the_translation_tables_and_the_purge_of_an_account_removes_its_rows() -> None:
+def test_client_db_keeps_a_translation_while_its_object_is_on_the_server() -> None:
     conn = sqlite3.connect(":memory:")
     try:
+        # A development database of version 21 has the table of that version: version 23 removes it.
+        conn.execute("CREATE TABLE translation_cache (cache_key TEXT PRIMARY KEY)")
         client_db.init_client_db(conn)
         client_db.init_client_db(conn)
-        assert client_db.stored_client_version(conn) == client_db.CLIENT_SCHEMA_VERSION >= 21
+        assert client_db.stored_client_version(conn) == client_db.CLIENT_SCHEMA_VERSION >= 23
+        assert conn.execute("SELECT 1 FROM sqlite_master WHERE name='translation_cache'").fetchone() is None
         translations_store.set_auto_mode(conn, 7, translations_store.AUTO_UNLISTED)
         translations_store.record_use(conn, account_id=7, provider="deepl", characters=40, now=1_800_000_000.0)
-        key = translations_store.cache_key("deepl", "ko", None, ["a"])
-        translations_store.put(conn, key, provider="deepl", target_language="ko", source_language="en", texts=["가"], characters=1, now=1_800_000_000.0)
         assert translations_store.auto_mode(conn, 7) == "unlisted" and translations_store.characters_today(conn, 7, now=1_800_000_000.0) == 40
         with pytest.raises(ValueError):
             translations_store.set_auto_mode(conn, 7, "always")
-        # A stored answer that no reader used for the retention time goes; a new one stays.
-        translations_store.prune(conn, now=1_800_000_000.0 + (translations_store.CACHE_DAYS + 1) * 86400.0, force=True)
-        assert translations_store.get(conn, key) is None
+
+        remote, gone, local = "https://remote.example/notes/1", "https://remote.example/notes/2", "https://claire.example/ap/objects/5"
+        for iri in (remote, gone, local):
+            translations_store.put(conn, iri, "post", "KO", source_texts=["<p>a</p>"], provider="deepl", source_language="en", texts=["<p>가</p>"], characters=8, now=1_800_000_000.0)
+        found = translations_store.get(conn, remote, "post", "ko", texts=["<p>a</p>"], now=1_800_000_000.0 + 400 * 86400.0)
+        # A translation has no time limit, and a reader of each service gets it.
+        assert found is not None and found.texts == ("<p>가</p>",) and found.provider == "deepl" and found.source_language == "en"
+        # After an edit of the object the stored translation is not used, and the next translation replaces it.
+        assert translations_store.get(conn, remote, "post", "ko", texts=["<p>b</p>"]) is None
+        assert translations_store.get(conn, remote, "post", "ja", texts=["<p>a</p>"]) is None and translations_store.get(conn, remote, "body", "ko", texts=["<p>a</p>"]) is None
+        translations_store.put(conn, remote, "post", "ko", source_texts=["<p>b</p>"], provider="google", source_language="en", texts=["<p>나</p>"], characters=8)
+        replaced = translations_store.get(conn, remote, "post", "ko", texts=["<p>b</p>"])
+        assert replaced is not None and replaced.provider == "google" and conn.execute("SELECT COUNT(*) FROM stored_translations WHERE object_iri=?", (remote,)).fetchone()[0] == 1
+
+        # A translation goes with its object: a post of another server that no timeline item and no opinion has.
+        other_local = "https://other-claire.example/ap/objects/5"
+        translations_store.put(conn, other_local, "post", "ko", source_texts=["<p>c</p>"], provider="deepl", source_language="en", texts=["<p>다</p>"], characters=8, now=1_800_000_000.0)
+        client_store.upsert_timeline_item(conn, account_id=7, announced_by=None, in_timeline=True, now=1.0, item={"object_iri": remote, "url": None, "type": "Note", "author": {"iri": "https://remote.example/users/dan", "name": None, "handle": None}, "name": None, "summary": None, "sensitive": False, "content_html": "<p>b</p>", "language": "en", "published_at": 1.0, "updated_at": None, "attachments": [], "poll": None, "context": None, "in_reply_to": None, "quote": None, "quote_authorized": None})
+        client_store.upsert_timeline_item(conn, account_id=7, announced_by=None, in_timeline=True, now=1.0, item={"object_iri": other_local, "url": None, "type": "Note", "author": {"iri": "https://other-claire.example/users/eve", "name": None, "handle": None}, "name": None, "summary": None, "sensitive": False, "content_html": "<p>c</p>", "language": "en", "published_at": 1.0, "updated_at": None, "attachments": [], "poll": None, "context": None, "in_reply_to": None, "quote": None, "quote_authorized": None})
+        assert translations_store.delete_without_remote_object(conn, local_prefix="https://claire.example/") == 1
+        assert translations_store.local_objects(conn, local_prefix="https://claire.example/") == [(local, "post")]
+        assert {row[0] for row in conn.execute("SELECT object_iri FROM stored_translations")} == {remote, local, other_local}
+        # The author deletes the post, and deleting local note 5 leaves another server's /ap/objects/5 intact.
+        assert client_store.delete_timeline_items(conn, remote, "https://remote.example/users/dan") == 1
+        assert translations_store.delete_local_object(conn, 5, origin="https://claire.example") == 1
+        assert [row[0] for row in conn.execute("SELECT object_iri FROM stored_translations")] == [other_local]
+        # Deleting an own note removes its stored translation even without a timeline item.
+        note = notes_store.add_note(conn, account_id=7, salt=b"notesalt", taken=lambda _n: False, in_reply_to_iri=None, audience_iri=None, content_text="Hi", content_html="<p>Hi</p>", mentions=[], summary=None, sensitive=False, language="en", tags=[], now=1_800_000_000.0)
+        note_iri = f"https://claire.example/ap/objects/{note.public_id}"
+        translations_store.put(conn, note_iri, "post", "ko", source_texts=["<p>Hi</p>"], provider="deepl", source_language="en", texts=["<p>안녕</p>"], characters=9, now=1_800_000_000.0)
+        notes_store.delete_note(conn, note, actor_iri="https://claire.example/ap/actors/7", object_iri=note_iri, now=1_800_000_100.0)
+        assert translations_store.get(conn, note_iri, "post", "ko", texts=["<p>Hi</p>"]) is None
+        conn.execute("DELETE FROM stored_translations")
+
         client_db.purge_account(conn, 7)
         assert translations_store.auto_mode(conn, 7) == "off" and conn.execute("SELECT COUNT(*) FROM translation_usage").fetchone()[0] == 0
     finally:
@@ -266,10 +298,15 @@ def test_translation_of_a_note_for_a_reader_end_to_end(tmp_path: Path) -> None:
             }
             sent = json.loads(service.requests[0].content)
             assert sent == {"text": [JAPANESE, "ネタバレ"], "target_lang": "KO", "source_lang": "JA", "tag_handling": "html"}
-            # The second reader of the same note with the same first language gets the stored answer: no second request.
+            # The server keeps the translation. A second reader with the same first language gets it without a request to the service, also without the automatic translation (the page asks with ``auto`` when the post comes into view).
             assert tc.patch("/api/me", headers=member, json={"preferred_languages": ["ko"]}).status_code == 200
+            assert tc.get("/api/translations/state", headers=member).json()["auto"] == "off"
+            reused = tc.post("/api/translations", headers=member, json={"object": japanese, "part": "post", "mode": "auto"})
+            assert reused.status_code == 200 and reused.json()["translated"] is True and reused.json()["cached"] is True and reused.json()["content_html"] == done.json()["content_html"]
             again = tc.post("/api/translations", headers=member, json={"object": japanese, "part": "post", "mode": "manual"})
             assert again.status_code == 200 and again.json()["cached"] is True and len(service.requests) == 1
+            # A note without a stored translation: a reader without the automatic translation makes no request.
+            assert tc.post("/api/translations", headers=member, json={"object": unlabelled, "part": "post", "mode": "auto"}).json()["reason"] == "auto_off" and len(service.requests) == 1
 
             # The automatic translation for languages outside the list.
             bad = tc.put("/api/translations/preference", headers=admin, json={"auto": "always"})
@@ -288,6 +325,12 @@ def test_translation_of_a_note_for_a_reader_end_to_end(tmp_path: Path) -> None:
             # "Each language that is not my first language" translates English too.
             assert tc.put("/api/translations/preference", headers=admin, json={"auto": "not_first"}).status_code == 200
             assert tc.post("/api/translations", headers=admin, json={"object": english, "part": "post", "mode": "auto"}).json()["content_html"] == "<p>영어 노트</p>"
+            # The stored translations of the other notes show for the reader without the automatic translation too: the note without a language has the language that the service detected. English is in the list of that reader: its stored translation comes with the button only.
+            count = len(service.requests)
+            shown = tc.post("/api/translations", headers=member, json={"object": unlabelled, "part": "post", "mode": "auto"}).json()
+            assert shown["translated"] is True and shown["cached"] is True and shown["source_language"] == "ja"
+            assert tc.post("/api/translations", headers=member, json={"object": english, "part": "post", "mode": "auto"}).json()["reason"] == "reader_language"
+            assert tc.post("/api/translations", headers=member, json={"object": english, "part": "post", "mode": "manual"}).json()["cached"] is True and len(service.requests) == count
 
             # The daily limit of an account: a stored answer still comes, a new request to the service does not.
             assert tc.put("/api/admin/translation", headers=admin, json={"daily_characters": 10}).status_code == 200
@@ -396,8 +439,71 @@ def test_translation_of_a_published_document_a_remote_post_and_the_service_test(
                 conn.close()
             assert tc.post("/api/translations", headers=admin, json={"object": article, "part": "body", "mode": "manual"}).status_code == 404
 
-            # Another service: the stored answers of the old service go.
+            # Another service: the stored translations stay, and a reader gets them without a request to the new service.
+            before = tc.get("/api/admin/translation", headers=admin).json()["translation"]["usage"]["stored_translations"]
             assert tc.put("/api/admin/translation", headers=admin, json={"provider": "libretranslate", "endpoint": "http://libretranslate:5000"}).status_code == 200
-            assert tc.get("/api/admin/translation", headers=admin).json()["translation"]["usage"]["stored_translations"] == 0
+            assert before >= 3 and tc.get("/api/admin/translation", headers=admin).json()["translation"]["usage"]["stored_translations"] == before
+            assert tc.patch("/api/me", headers=admin, json={"preferred_languages": ["ko"]}).status_code == 200
+            kept = tc.post("/api/translations", headers=admin, json={"object": "https://remote.example/notes/1", "part": "post", "mode": "manual"}).json()
+            assert kept["cached"] is True and kept["provider"] == "deepl"
+
+            # The cleanup of the stored translations: the translations of the document go (its knowledge base is not public now), and the translation of the remote post stays while a timeline item has the post.
+            from claire.translation import service as translation_service
+
+            conn = dbm.connect_existing(settings.db_file, readonly=True)
+            client = client_db.connect_client_existing(client_db.client_db_path(settings.db_file))
+            try:
+                assert translation_service.sweep_stored(conn, client, origin=PUBLIC_URL, settings_lang=None) == 2
+                assert [row[0] for row in client.execute("SELECT object_iri FROM stored_translations")] == ["https://remote.example/notes/1"]
+                client.execute("DELETE FROM federation_timeline_items")
+                assert translation_service.sweep_stored(conn, client, origin=PUBLIC_URL, settings_lang=None) == 1
+            finally:
+                client.close()
+                conn.close()
     finally:
         translation_routes.set_transport_for_tests(None)
+
+
+def test_manual_translation_without_detected_language_and_purge_cleanup(tmp_path: Path) -> None:
+    settings, member_id = _prepare(tmp_path)
+    unlabelled = _add_note(settings, member_id, text="こんにちは", html="<p>こんにちは</p>", language=None)
+    # A service that gives no detected source language (for example Azure without detectedLanguage).
+    service = _Service(lambda _r: httpx.Response(200, json={"value": [{"translations": [{"text": "<p>안녕하세요</p>", "language": "ko"}]}]}))
+    translation_routes.set_transport_for_tests(service.transport)
+    app = server.create_app(settings, SimpleNamespace(provider=SimpleNamespace(name="stub")))
+    admin = _headers(_session(settings, ADMIN_ID))
+    member = _headers(_session(settings, member_id))
+    try:
+        with TestClient(app, base_url=PUBLIC_URL) as tc:
+            assert tc.put("/api/admin/translation", headers=admin, json={"provider": "azure", "api_key": KEY}).status_code == 200
+            assert tc.patch("/api/me", headers=admin, json={"preferred_languages": ["ko"]}).status_code == 200
+            assert tc.patch("/api/me", headers=member, json={"preferred_languages": ["ko"]}).status_code == 200
+
+            manual = tc.post("/api/translations", headers=admin, json={"object": unlabelled, "part": "post", "mode": "manual"})
+            assert manual.status_code == 200 and manual.json()["translated"] is True and manual.json()["source_language"] is None and manual.json()["content_html"] == "<p>안녕하세요</p>"
+
+            # Stored without a source language: auto with off does not show it, while the manual button reuses it.
+            auto_off = tc.post("/api/translations", headers=member, json={"object": unlabelled, "part": "post", "mode": "auto"})
+            assert auto_off.status_code == 200 and auto_off.json()["translated"] is False and auto_off.json()["reason"] == "auto_off"
+            reused = tc.post("/api/translations", headers=member, json={"object": unlabelled, "part": "post", "mode": "manual"})
+            assert reused.status_code == 200 and reused.json()["translated"] is True and reused.json()["cached"] is True and reused.json()["source_language"] is None
+            assert len(service.requests) == 1
+    finally:
+        translation_routes.set_transport_for_tests(None)
+
+    from claire.federation import server_purge
+
+    conn = dbm.connect_existing(settings.db_file)
+    client = client_db.connect_client_existing(client_db.client_db_path(settings.db_file))
+    try:
+        translations_store.put(client, "https://purged.example/notes/1", "post", "ko", source_texts=["<p>hi</p>"], provider="deepl", source_language="en", texts=["<p>안녕</p>"], characters=9)
+        translations_store.put(client, "https://kept.example/notes/1", "post", "ko", source_texts=["<p>hi</p>"], provider="deepl", source_language="en", texts=["<p>안녕</p>"], characters=9)
+        client.commit()
+        server_purge.purge_server(conn, client, "purged.example", now=1_800_000_000.0)
+        client.commit()
+        conn.commit()
+        left = [row[0] for row in client.execute("SELECT object_iri FROM stored_translations ORDER BY object_iri")]
+        assert "https://purged.example/notes/1" not in left and "https://kept.example/notes/1" in left
+    finally:
+        client.close()
+        conn.close()

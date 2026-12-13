@@ -394,8 +394,8 @@ def run_retention(settings: Any, *, apply: bool, now: float | None = None) -> di
         client.close()
 
 
-async def run_cleanup_scheduler(settings: Any) -> None:
-    """The retention run and the media eviction, one time each day in the ``api`` process. The first run is ``CLEANUP_START_DELAY`` seconds after the start. Cancel the task to stop."""
+async def run_cleanup_scheduler(settings: Any, *, after_retention: Callable[[], Any] | None = None) -> None:
+    """The retention run and the media eviction, one time each day in the ``api`` process. The first run is ``CLEANUP_START_DELAY`` seconds after the start. Cancel the task to stop. ``after_retention`` runs in a thread after the retention run: the cleanup of other data that depends on the items that went (the stored translations)."""
     await asyncio.sleep(CLEANUP_START_DELAY)
     while True:
         try:
@@ -403,6 +403,8 @@ async def run_cleanup_scheduler(settings: Any) -> None:
             kept = await asyncio.to_thread(run_retention, settings, apply=True)
             if kept["expired_items"]:
                 log.info("retention run: %d timeline item(s) older than the retention deleted", kept["expired_items"])
+            if after_retention is not None:
+                await asyncio.to_thread(after_retention)
             result = await cleanup_proxy(settings).evict()
             if result["evicted"] or result["orphans"]:
                 log.info("media cleanup: %d entry(ies) without an access in %d day(s), %d entry(ies) without an item", result["evicted"], result["evict_days"], result["orphans"])

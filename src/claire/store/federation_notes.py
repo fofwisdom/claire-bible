@@ -143,14 +143,19 @@ def set_note_mentions(conn: sqlite3.Connection, public_id: int, *, mentions: lis
     return conn.execute("UPDATE federation_notes SET mentions_json=?, content_html=? WHERE public_id=? AND deleted_at IS NULL", (json.dumps(mentions, ensure_ascii=False), content_html, public_id)).rowcount == 1
 
 
-def mark_note_deleted(conn: sqlite3.Connection, public_id: int, *, now: float) -> bool:
-    """Delete a note (Section 5.4 rule 7): the row stays as the tombstone, without the text, the HTML, the content warning, and the tags. The reply target, the audience, and the mentions stay: the ``delete_note`` task sends ``Delete`` to them."""
-    return conn.execute("UPDATE federation_notes SET content_text='', content_html='', summary=NULL, sensitive=0, tags_json='[]', attachments_json='[]', poll_json=NULL, deleted_at=?, updated_at=? WHERE public_id=? AND deleted_at IS NULL", (now, now, public_id)).rowcount == 1
+def mark_note_deleted(conn: sqlite3.Connection, public_id: int, *, now: float, object_iri: str | None = None) -> bool:
+    """Delete a note (Section 5.4 rule 7): the row stays as the tombstone, without the text, the HTML, the content warning, and the tags. The reply target, the audience, and the mentions stay: the ``delete_note`` task sends ``Delete`` to them. When ``object_iri`` is given, the stored translations of the note go too."""
+    from . import translations
+
+    deleted = conn.execute("UPDATE federation_notes SET content_text='', content_html='', summary=NULL, sensitive=0, tags_json='[]', attachments_json='[]', poll_json=NULL, deleted_at=?, updated_at=? WHERE public_id=? AND deleted_at IS NULL", (now, now, public_id)).rowcount == 1
+    if deleted and object_iri:
+        translations.delete_object(conn, object_iri)
+    return deleted
 
 
 def delete_note(conn: sqlite3.Connection, note: Note, *, actor_iri: str, object_iri: str, now: float) -> int:
-    """Delete an own note with its timeline item and make the ``delete_note`` task. Return the task ID. The three changes are in one transaction of the caller."""
-    mark_note_deleted(conn, note.public_id, now=now)
+    """Delete an own note with its timeline item and stored translations, and make the ``delete_note`` task. Return the task ID. The changes are in one transaction of the caller."""
+    mark_note_deleted(conn, note.public_id, now=now, object_iri=object_iri)
     client_store.delete_timeline_items(conn, object_iri, actor_iri)
     return client_store.add_client_task(conn, account_id=note.account_id, kind="delete_note", target_iri=None, ref_id=note.public_id, now=now)
 
