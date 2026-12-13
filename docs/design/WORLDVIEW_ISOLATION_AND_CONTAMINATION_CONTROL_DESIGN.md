@@ -2,6 +2,7 @@
 
 - **Document Identifier**: `DESIGN-WORLDVIEW-ISOLATION-20261201`
 - **Status**: Proposed (`SCHEMA_VERSION = 64 -> 65`).
+- **Replaced in part (2026-12-13)**: [`KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md`](KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md) replaces Section 2.1 rule 3 (Mixed-KB Governance Rule), Section 2.2 (`documents.worldview_hint`), invariant W1, and each part of Sections 3, 4, and 6 that reads a worldview of a personal knowledge base or of a document. The worldview is now a property of an entity and of a proposition. The rules between two shared knowledge bases stay.
 - **Date**: 2026-12-01
 - **Principles**: [`PRINCIPLES.md`](../PRINCIPLES.md) (`A1`–`A4`, `B1`–`B4`, `C1`–`C4`, `F1`–`F3`).
 - **Related Documents**:
