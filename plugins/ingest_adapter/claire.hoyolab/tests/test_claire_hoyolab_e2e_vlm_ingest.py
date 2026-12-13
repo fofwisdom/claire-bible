@@ -97,13 +97,15 @@ def test_e2e_hoyolab_article_vlm_ingestion(tmp_path: Path):
 
             # 2-1. Docmeta presentation contract & UI verification
             from claire.store.queries import document_detail
+            from bible.web.pages import inline_bundles
             from claire_bible.web.pages import GRAPH_HTML, shared_html
 
             detail = document_detail(conn, report.document_id)
             assert detail is not None
             assert detail["vlm_transcribed"] is True
             assert detail["vlm_language"] == "ko"
-            rendered_page = shared_html(detail)
+            # The server sends the linked form of the page; the standalone form has the content of its page bundles (doc_view.js) in the page.
+            rendered_page = inline_bundles(shared_html(detail))
             assert ".vlm-tag" in rendered_page
             assert 'iconHtml("image") + " "' in rendered_page and "reader.tag.vlm_label" in rendered_page
             assert '"vlm_language": "ko"' in rendered_page

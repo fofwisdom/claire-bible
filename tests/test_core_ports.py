@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -62,7 +62,7 @@ class _FakeWebUIRenderer:
     def __init__(self, root: Path) -> None:
         self.static_dir = root / "static"
         self.templates_dir = root / "templates"
-        self.bundle_assets: dict[str, tuple[bytes, str]] = {}
+        self.bundle_assets: Mapping[str, tuple[bytes, str]] = {}
 
     def render_favicon_head_tags(self, *, base_url: str = "", include_pwa_register: bool = True) -> str:
         return ""

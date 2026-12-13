@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from starlette.testclient import TestClient
@@ -47,7 +47,8 @@ def settings(tmp_path: Path) -> _Settings:
 
 @pytest.fixture
 def client(settings: _Settings):
-    app = server.create_app(settings, SimpleNamespace(provider=SimpleNamespace(name="stub")))
+    # The test settings have only the fields that this route reads.
+    app = server.create_app(cast(Any, settings), SimpleNamespace(provider=SimpleNamespace(name="stub")))
     with TestClient(app, base_url=PUBLIC_URL) as tc:
         yield tc
 
