@@ -4087,6 +4087,9 @@ def create_app(
             "contribution_state": None,
             "contribution_kb_number": target_num,
             "contribution_error": None,
+            # The counts of the firewall of the copy (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9): the statements that went into the target and the fictional statements that stayed out. None when no contribution was made.
+            "contribution_kept_statements": None,
+            "contribution_dropped_statements": None,
         }
         doc_id = str(getattr(report, "document_id", None) or "").strip()
         if not doc_id or getattr(report, "error", None):
@@ -4123,6 +4126,8 @@ def create_app(
                 return out
             conn.commit()
             public_id = int(created_row["public_id"])
+            out["contribution_kept_statements"] = int(created_row["kept_statements"])
+            out["contribution_dropped_statements"] = int(created_row["dropped_statements"])
         finally:
             conn.close()
         _run_merge_jobs_of(target_kb)
@@ -7474,7 +7479,7 @@ def create_app(
 
     def _build_silvercord_graph_payload(conn: sqlite3.Connection, *, found: permalinks.Permalink, kb: KnowledgeBaseInfo, doc_title: str, is_member: bool, readable_kb: bool, entity_language: str | None) -> dict[str, Any]:
         from ..ontology.label_language import display_names
-        from ..store.queries import _excluded_document_ids, active_relations
+        from ..store.queries import _excluded_document_ids, _observation_worldviews, active_relations, mixed_ids_for_view, unit_worldview_reader
 
         include_hidden = is_member
         scope = "full" if (is_member or readable_kb) else "link_only"
@@ -7521,6 +7526,9 @@ def create_app(
 
         rendered_ids = ring1_ids + ring2_ids
         rendered_set = set(rendered_ids)
+        # The effective worldviews of the units (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md rules U5 and U9, Section 16): the view marks a real, fictional, or mixed entity and each fictional statement.
+        unit_wv = unit_worldview_reader(conn, kb.id)
+        mixed_ids = mixed_ids_for_view(conn, kb.id, rendered_ids)
         id_map = {eid: f"e{idx}" for idx, eid in enumerate(rendered_ids)} if scope == "link_only" else {eid: eid for eid in rendered_ids}
 
         pair_edges: dict[tuple[str, str], dict[str, Any]] = {}
@@ -7531,7 +7539,7 @@ def create_app(
                 pair_key = (src_id, tgt_id) if src_id < tgt_id else (tgt_id, src_id)
                 existing = pair_edges.get(pair_key)
                 if existing is None or (existing["provisional"] and not bool(rel["provisional"])):
-                    pair_edges[pair_key] = {"from": id_map[src_id], "to": id_map[tgt_id], "rel": str(rel["type"]), "provisional": bool(rel["provisional"])}
+                    pair_edges[pair_key] = {"from": id_map[src_id], "to": id_map[tgt_id], "rel": str(rel["type"]), "provisional": bool(rel["provisional"]), "worldview": unit_wv(rel.get("worldview"))}
 
         candidate_doc_ids: set[str] = set()
         for eid in doc_ent_ids:
@@ -7557,6 +7565,7 @@ def create_app(
         def _entity_item(eid: str, *, connected_r1_real_ids: set[str] | None = None) -> dict[str, Any]:
             ent = visible_ents_by_id[eid]
             shown_name, other_names = names_by_id[eid]
+            observation_wv = _observation_worldviews(conn, eid, kb_id=kb.id)
             seen_other: set[str] = set()
             unique_other_ids: list[str] = []
             for did in visible_sources_by_id.get(eid, []):
@@ -7580,6 +7589,9 @@ def create_app(
                 "degree": degrees.get(eid, 0),
                 "aliases": other_names,
                 "observations": list(ent.observations or []),
+                "observation_worldviews": [unit_wv(observation_wv.get(obs)) for obs in ent.observations or []],
+                "worldview": unit_wv(ent.worldview),
+                "mixed": eid in mixed_ids,
                 "entity_path": entity_path,
                 "other_docs": other_docs,
                 "hidden_other_docs_count": hidden_other_docs_count,
@@ -8433,6 +8445,12 @@ def create_app(
         nodes: list[dict[str, Any]] = [{"id": "e0", "label": name, "group": entity_type, "degree": 0}]
         edges: list[dict[str, Any]] = []
         relations_html: list[str] = []
+        # The worldview marks (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 16): the entity has the mark 현실, 허구, or 혼합 (no mark when it is not judged), and each fictional statement has a mark.
+        fiction_mark = f'<span class="el-wv-mark" data-worldview="fictional" title="{html.escape(_t("worldview.statement.fictional_title"), quote=True)}">{html.escape(_t("worldview.statement.fictional"))}</span>'
+        entity_worldview = "mixed" if detail.get("mixed") else detail.get("worldview")
+        entity_mark = ""
+        if entity_worldview in ("real", "fictional", "mixed"):
+            entity_mark = f'<span class="el-wv {entity_worldview}" data-worldview="{entity_worldview}" title="{html.escape(_t(f"worldview.unit.{entity_worldview}_title"), quote=True)}">{html.escape(_t(f"worldview.unit.{entity_worldview}"))}</span>'
         for neighbor in detail.get("neighbors") or []:
             node_id = index.get(str(neighbor["id"]))
             if node_id is None:
@@ -8441,7 +8459,7 @@ def create_app(
                 nodes.append({"id": node_id, "label": str(neighbor["name"]), "group": str(neighbor["type"]), "degree": 0})
             outgoing = neighbor.get("dir") == "out"
             edges.append({"id": f"r{len(edges)}", "from": "e0" if outgoing else node_id, "to": node_id if outgoing else "e0", "label": str(neighbor["rel"]), "arrows": "to", "dashes": bool(neighbor.get("provisional"))})
-            relations_html.append(f'<li><span class="el-rel">{"→" if outgoing else "←"} {html.escape(str(neighbor["rel"]))}</span>{html.escape(str(neighbor["name"]))} <span class="el-rel">{html.escape(str(neighbor["type"]))}</span></li>')
+            relations_html.append(f'<li><span class="el-rel">{"→" if outgoing else "←"} {html.escape(str(neighbor["rel"]))}</span>{html.escape(str(neighbor["name"]))} <span class="el-rel">{html.escape(str(neighbor["type"]))}</span>{fiction_mark if neighbor.get("relation_worldview") == "fictional" else ""}</li>')
         degrees: dict[str, int] = {}
         for edge in edges:
             degrees[edge["from"]] = degrees.get(edge["from"], 0) + 1
@@ -8449,13 +8467,14 @@ def create_app(
         for node in nodes:
             node["degree"] = degrees.get(node["id"], 0)
 
-        panel = [f'<h1>{html.escape(name)}<small>{html.escape(entity_type)}</small></h1>']
+        panel = [f'<h1>{html.escape(name)}<small>{html.escape(entity_type)}</small>{entity_mark}</h1>']
         aliases = [str(a) for a in detail.get("aliases") or []]
         if aliases:
             panel.append(f'<h2>{html.escape(_t("ws.entity_link.aliases"))}</h2><div class="el-chips">' + "".join(f'<span class="el-chip">{html.escape(a)}</span>' for a in aliases) + "</div>")
         observations = [str(o) for o in detail.get("observations") or []]
+        observation_worldviews = list(detail.get("observation_worldviews") or [])
         if observations:
-            panel.append(f'<h2>{html.escape(_t("ws.entity_link.observations"))}</h2><ul>' + "".join(f"<li>{html.escape(o)}</li>" for o in observations) + "</ul>")
+            panel.append(f'<h2>{html.escape(_t("ws.entity_link.observations"))}</h2><ul>' + "".join(f"<li>{html.escape(o)}{fiction_mark if i < len(observation_worldviews) and observation_worldviews[i] == 'fictional' else ''}</li>" for i, o in enumerate(observations)) + "</ul>")
         panel.append(f'<h2>{html.escape(_t("ws.entity_link.relations", count=len(edges)))}</h2><ul id="entity-relations">' + "".join(relations_html) + "</ul>")
         panel.append(f'<h2>{html.escape(_t("ws.entity_link.documents", count=len(open_documents) + closed))}</h2>')
         if open_documents:

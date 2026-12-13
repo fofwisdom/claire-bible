@@ -467,6 +467,10 @@ def test_silvercord_graph_link_only_scope_opaque_ids_and_blocked_docs(tmp_path: 
         conn.execute("INSERT INTO entities (id, kb_id, type, name, norm_name, sources) VALUES ('ent-secret-r2', 10, 'Concept', 'OSA', 'osa', '[\"doc2\"]')")
         conn.execute("INSERT INTO relations (id, kb_id, type, source_id, target_id, provisional) VALUES ('rel-12', 10, 'runs_on', 'ent-secret-1', 'ent-secret-2', 0)")
         conn.execute("INSERT INTO relations (id, kb_id, type, source_id, target_id, provisional) VALUES ('rel-1r2', 10, 'succeeds', 'ent-secret-1', 'ent-secret-r2', 1)")
+        # The worldviews of the units (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 16): vSAN is real and has one fictional observation, thus it is mixed (rule U5); the relation to ESXi is fictional.
+        conn.execute("UPDATE entities SET worldview='real' WHERE id='ent-secret-1'")
+        conn.execute("UPDATE relations SET worldview='fictional' WHERE id='rel-12'")
+        conn.execute("INSERT INTO propositions (id, kb_id, subject_entity_id, predicate, literal_text, origin, recorded_at, worldview) VALUES ('prop-obs', 10, 'ent-secret-1', 'observation', 'Obs vSAN', 'asserted', 0, 'fictional')")
         tok_doc1 = permalinks.ensure_document(conn, "doc1", 10)
         tok_doc2 = permalinks.ensure_document(conn, "doc2", 10)
         tok_ent1 = permalinks.ensure_entity(conn, "ent-secret-1")
@@ -517,6 +521,9 @@ def test_silvercord_graph_link_only_scope_opaque_ids_and_blocked_docs(tmp_path: 
         assert osa_node["entity_path"] is None
         assert osa_node["connected_r1"] == [vsan_node["id"]]
         assert all(re.fullmatch(r"e\d+", edge["from"]) and re.fullmatch(r"e\d+", edge["to"]) for edge in payload["edges"])
+        assert (vsan_node["worldview"], vsan_node["mixed"], vsan_node["observation_worldviews"]) == ("real", True, ["fictional"])
+        assert (esxi_node["worldview"], esxi_node["mixed"]) == (None, False)
+        assert {edge["rel"]: edge["worldview"] for edge in payload["edges"]} == {"runs_on": "fictional", "succeeds": None}
 
     # Member on same private KB gets scope == "full" with real IDs and both visible + hidden other docs.
     member_resp = alice("GET", f"/silvercord/{tok_doc1}/graph")
@@ -1089,7 +1096,7 @@ def test_tier5_silvercord_graph_excludes_hidden_only_edges_between_visible_entit
     assert member_resp.status_code == 200
     member_data = member_resp.json()
     assert [n["id"] for n in member_data["ring2"]] == ["e2"]
-    assert member_data["edges"] == [{"from": "e1", "to": "e2", "rel": "uses", "provisional": False}]
+    assert member_data["edges"] == [{"from": "e1", "to": "e2", "rel": "uses", "provisional": False, "worldview": None}]
 
 
 def test_note_silvercord_permalink_shows_opinions_frames_and_actions(tmp_path: Path) -> None:

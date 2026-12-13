@@ -1,4 +1,4 @@
-"""Migration steps v85 and v86: the worldview of knowledge units replaces the worldview of documents and of personal knowledge bases (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Sections 6 and 15)."""
+"""Migration steps v85 and v86: the worldview of entities and propositions replaces the worldview of documents and of personal knowledge bases (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Sections 6 and 15)."""
 
 from __future__ import annotations
 

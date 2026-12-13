@@ -199,6 +199,9 @@ def _apply_onestop_contribution(
         "contribution_state": None,
         "contribution_kb_number": target_num,
         "contribution_error": None,
+        # The counts of the firewall of the copy (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9): the statements that went into the target and the fictional statements that stayed out. None when no contribution was made.
+        "contribution_kept_statements": None,
+        "contribution_dropped_statements": None,
     }
     doc_id = str(getattr(report, "document_id", None) or "").strip()
     if not doc_id or getattr(report, "error", None):
@@ -235,6 +238,8 @@ def _apply_onestop_contribution(
             return out
         conn.commit()
         public_id = int(created_row["public_id"])
+        out["contribution_kept_statements"] = int(created_row["kept_statements"])
+        out["contribution_dropped_statements"] = int(created_row["dropped_statements"])
     finally:
         conn.close()
     mconn = dbm.connect_existing(ctx.settings.db_file)

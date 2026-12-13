@@ -68,7 +68,7 @@ v13은 사용자 기능을 더하지 않은 version이다. v9의 테이블, 컬�
 | 82 | 직전 version (아래 "v82" 절) | 에이전트 경로만 출처인 단언 관계의 `confidence` 0.9를 1.0으로 변경(미러 명제와 대칭 엣지 포함). 테이블과 열은 바뀌지 않는다 |
 | 83 | 직전 version (아래 "v83" 절) | 에이전트 클라이언트 claim마다 서버가 발급한 판단 요청 id 기록(`client_judgement_requests`) |
 | 84 | 직전 version (아래 "v84" 절) | OAuth 클라이언트의 API 계열(`oauth_clients.api`)과 Mastodon 호환 클라이언트 API 애플리케이션의 `website`·`scopes` 열 |
-| 85 | 직전 version (아래 "v85" 절) | 지식 단위의 세계관: `entities`·`propositions`·`proposition_evidence`·`relations`의 `worldview` 열, `documents.worldview_hint` 삭제, 개인 지식 베이스의 `effective_knowledge_type` = NULL |
+| 85 | 직전 version (아래 "v85" 절) | 엔티티·명제 단위의 세계관: `entities`·`propositions`·`proposition_evidence`·`relations`의 `worldview` 열, `documents.worldview_hint` 삭제, 개인 지식 베이스의 `effective_knowledge_type` = NULL |
 | 86 | 직전 version (아래 "v86" 절) | `account_reputation`에서 `fiction_share`·`fiction_like_documents`·`campaign_day` 삭제, `server_settings`의 `reputation_fiction_share_limited`·`reputation_fiction_share_low` 삭제 |
 | 87 | 현재 version (아래 "v87" 절) | `kb_signatures`의 키를 `(kb_id, knowledge_type)`으로 변경(개인 지식 베이스는 지식 유형마다 시그니처를 가질 수 있다). 공유 지식 베이스의 행은 남고 개인 지식 베이스의 행은 지운다 |
 | 88 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
@@ -799,7 +799,7 @@ Basis: [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](../design/FEDIFY_NATI
 - **[code] Helpers**: `src/claire/store/db.py::register_oauth_application`, `src/claire/store/db.py::read_oauth_access_token`.
 - **[test]** `tests/test_mastodon_api.py::test_schema_steps_of_the_unit`.
 
-## v85 (worldview of knowledge units)
+## v85 (worldview of entities and propositions)
 
 Basis: [`KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md`](../design/KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md) Sections 4, 6, and 15 (owner decisions `OD1` to `OD4`, 2026-12-13), unit `UW1`. Only an entity and a proposition have a worldview (`real`, `fictional`, or not judged). A document and a personal knowledge base have none.
 

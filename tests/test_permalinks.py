@@ -230,9 +230,11 @@ def test_e2e_link_access_of_an_entity_gives_its_graph_to_a_caller_outside_the_kn
     try:
         session_token = accounts_store.create_account_session(conn, account_id=env["alice_id"], scope="owner")
         conn.execute("UPDATE knowledge_bases SET is_public=0 WHERE id=10")
-        conn.execute("INSERT INTO entities (id, kb_id, type, name, norm_name, aliases, observations, sources) VALUES ('ent-vsan', 10, 'Tool', 'vSAN', 'vsan', '[\"Virtual SAN\"]', '[\"A storage tool.\"]', '[\"doc1\", \"doc2\"]')")
+        conn.execute("INSERT INTO entities (id, kb_id, type, name, norm_name, aliases, observations, sources, worldview) VALUES ('ent-vsan', 10, 'Tool', 'vSAN', 'vsan', '[\"Virtual SAN\"]', '[\"A storage tool.\", \"A tool of the space fleet.\"]', '[\"doc1\", \"doc2\"]', 'real')")
         conn.execute("INSERT INTO entities (id, kb_id, type, name, norm_name, sources) VALUES ('ent-esx', 10, 'Tool', 'ESX', 'esx', '[\"doc1\"]')")
-        conn.execute("INSERT INTO relations (id, kb_id, type, source_id, target_id, sources) VALUES ('rel-1', 10, 'uses', 'ent-vsan', 'ent-esx', '[\"doc1\"]')")
+        conn.execute("INSERT INTO relations (id, kb_id, type, source_id, target_id, sources, worldview) VALUES ('rel-1', 10, 'uses', 'ent-vsan', 'ent-esx', '[\"doc1\"]', 'fictional')")
+        # A real entity with a fictional statement is mixed (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md rule U5).
+        conn.execute("INSERT INTO propositions (id, kb_id, subject_entity_id, predicate, literal_text, origin, recorded_at, worldview) VALUES ('prop-1', 10, 'ent-vsan', 'observation', 'A storage tool.', 'asserted', 0, 'real'), ('prop-2', 10, 'ent-vsan', 'observation', 'A tool of the space fleet.', 'asserted', 0, 'fictional')")
         dbm.create_doc_share(conn, "doc1", kb_id=10)
         conn.commit()
     finally:
@@ -262,8 +264,10 @@ def test_e2e_link_access_of_an_entity_gives_its_graph_to_a_caller_outside_the_kn
     assert page.status_code == 200 and 'class="entity-link-page"' in page.text
     assert page.headers["x-robots-tag"] == "noindex, nofollow"
     # The page has the entity, its direct relation, and the one source document that has link access. It has no internal ID.
-    assert "<h1>vSAN<small>Tool</small></h1>" in page.text and "Virtual SAN" in page.text and "A storage tool." in page.text
-    assert "→ uses</span>ESX" in page.text and '"label": "ESX"' in page.text
+    assert "<h1>vSAN<small>Tool</small><span class=\"el-wv mixed\" data-worldview=\"mixed\"" in page.text and "Virtual SAN" in page.text
+    # Only the fictional statements have the mark: the fictional observation and the fictional relation.
+    assert "<li>A storage tool.</li>" in page.text and "<li>A tool of the space fleet.<span class=\"el-wv-mark\" data-worldview=\"fictional\"" in page.text
+    assert "→ uses</span>ESX <span class=\"el-rel\">Tool</span><span class=\"el-wv-mark\" data-worldview=\"fictional\"" in page.text and '"label": "ESX"' in page.text
     assert 'href="/silvercord/' in page.text and "Doc 1" in page.text and "Doc 2" not in page.text
     assert "ent-vsan" not in page.text and "ent-esx" not in page.text and "doc1" not in page.text
 

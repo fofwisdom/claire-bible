@@ -41,6 +41,19 @@
   };
   var rtrFn = typeof window.rtr === "function" ? window.rtr : function (k) { return k; };
 
+  // The mark of an entity: 현실, 허구, or 혼합 (a real entity with a fictional statement, rule U5). An entity that is not judged gets no mark.
+  function entityWorldviewMark(ent) {
+    var kind = ent.mixed ? "mixed" : ent.worldview;
+    if (kind !== "real" && kind !== "fictional" && kind !== "mixed") return "";
+    return '<span class="sc-wv ' + kind + '" data-worldview="' + kind + '" title="' + escFn(rtrFn("worldview.unit." + kind + "_title")) + '">' + escFn(rtrFn("worldview.unit." + kind)) + "</span>";
+  }
+
+  // The mark of a statement (an observation or a relation) that is true only in a fiction. Other statements get no mark.
+  function statementFictionMark(worldview) {
+    if (worldview !== "fictional") return "";
+    return ' <span class="sc-wv-mark" data-worldview-mark="fictional" title="' + escFn(rtrFn("worldview.statement.fictional_title")) + '">' + escFn(rtrFn("worldview.statement.fictional")) + "</span>";
+  }
+
   function iconSvg(name, cls) {
     if (window.ClaireIcons && typeof window.ClaireIcons.svg === "function") {
       return window.ClaireIcons.svg(name, cls);
@@ -317,6 +330,11 @@
     if (scGraphToggleBot) scGraphToggleBot.setAttribute("aria-expanded", val);
   }
 
+  // The worldview of a unit (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 16): "real", "fictional", or null (not judged).
+  function worldviewOf(value) {
+    return value === "real" || value === "fictional" ? value : null;
+  }
+
   function normalizeGraphPayload(raw) {
     var data = raw && typeof raw === "object" ? raw : {};
     var scope = data.scope === "link_only" ? "link_only" : "full";
@@ -328,7 +346,8 @@
         to: String((e && e.to) || ""),
         rel: String((e && (e.rel || e.label)) || ""),
         provisional: isProv,
-        dashes: isProv
+        dashes: isProv,
+        worldview: worldviewOf(e && e.worldview)
       };
     });
 
@@ -337,6 +356,7 @@
       var aliases = Array.isArray(n && n.aliases) ? n.aliases : [];
       var otherDocs = Array.isArray(n && n.other_docs) ? n.other_docs : [];
       var r1Conn = Array.isArray(n && n.connectedR1) ? n.connectedR1 : [];
+      var obsWorldviews = Array.isArray(n && n.observation_worldviews) ? n.observation_worldviews : [];
       return {
         id: String((n && n.id) || ""),
         label: String((n && (n.label || n.name)) || (n && n.id) || ""),
@@ -345,6 +365,9 @@
         degree: n && n.degree != null ? Number(n.degree) : null,
         aliases: aliases.map(String),
         observations: obs.map(String),
+        observation_worldviews: obs.map(function (_, i) { return worldviewOf(obsWorldviews[i]); }),
+        worldview: worldviewOf(n && n.worldview),
+        mixed: Boolean(n && n.mixed),
         entity_path: n && n.entity_path ? String(n.entity_path) : null,
         other_docs: otherDocs,
         hidden_other_docs_count: Number((n && n.hidden_other_docs_count) || 0),
@@ -601,14 +624,14 @@
       var color = TYPE_COLORS[ent.group] || "#8b949e";
       var detailHtml = '<button type="button" class="gp-back-btn" id="gp-back-btn">' + escFn(rtrFn("share.sc.back_to_graph")) + "</button>";
       detailHtml += '<div class="gp-detail-card">';
-      detailHtml += '<h3><span class="gp-dot" style="background:' + escFn(color) + '"></span>' + escFn(ent.label) + ' <span class="chip-pill">' + escFn(ent.group) + "</span></h3>";
+      detailHtml += '<h3><span class="gp-dot" style="background:' + escFn(color) + '"></span>' + escFn(ent.label) + ' <span class="chip-pill">' + escFn(ent.group) + "</span>" + entityWorldviewMark(ent) + "</h3>";
       detailHtml += '<div class="gp-detail-id">' + escFn(rtrFn("share.sc.entity_id_label")) + ": <code>" + escFn(ent.id) + "</code></div>";
 
       if (ent.aliases && ent.aliases.length) {
         detailHtml += '<div><div class="gp-detail-sec">' + escFn(rtrFn("share.sc.entity_aliases")) + '</div><div class="gp-detail-chips">' + ent.aliases.map(function (a) { return '<span class="chip-pill">' + escFn(a) + "</span>"; }).join("") + "</div></div>";
       }
       if (ent.observations && ent.observations.length) {
-        detailHtml += '<div><div class="gp-detail-sec">' + escFn(rtrFn("share.sc.entity_observations")) + '</div><ul class="gp-detail-list">' + ent.observations.map(function (o) { return "<li>" + escFn(o) + "</li>"; }).join("") + "</ul></div>";
+        detailHtml += '<div><div class="gp-detail-sec">' + escFn(rtrFn("share.sc.entity_observations")) + '</div><ul class="gp-detail-list">' + ent.observations.map(function (o, i) { return "<li>" + escFn(o) + statementFictionMark(ent.observation_worldviews[i]) + "</li>"; }).join("") + "</ul></div>";
       }
 
       detailHtml += '<div><div class="gp-detail-sec">' + escFn(rtrFn("share.sc.entity_relations", { count: rels.length })) + '</div><ul class="gp-detail-list">';
@@ -619,7 +642,7 @@
         var relText = arrow + " " + r.rel + (r.provisional ? (" " + rtrFn("share.sc.rel_provisional")) : "");
         var otherLabel = other ? other.label : otherId;
         var targetHtml = other ? ('<button type="button" class="gp-rel-jump" data-jump-entity="' + escFn(other.id) + '">' + escFn(otherLabel) + "</button>") : escFn(otherLabel);
-        detailHtml += "<li><code>" + escFn(relText) + "</code> " + targetHtml + "</li>";
+        detailHtml += "<li><code>" + escFn(relText) + "</code> " + targetHtml + statementFictionMark(r.worldview) + "</li>";
       });
       detailHtml += "</ul></div>";
 

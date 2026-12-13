@@ -37,7 +37,7 @@
 .claire-tag.fic { background: var(--fic-bg); color: var(--fic); border-color: transparent; }
 .claire-tag.danger { background: var(--danger-bg); color: var(--danger); border-color: transparent; }
 .claire-tag.proto { background: var(--proto-bg); color: var(--proto); border-color: transparent; }
-/* Worldview marks of knowledge units: a mixed entity is real (accent text) with a fictional border; a fictional statement has a small mark. */
+/* Worldview marks of entities and propositions: a mixed entity is real (accent text) with a fictional border; a fictional statement has a small mark. */
 .claire-tag.mix { background: var(--active); color: var(--accent); border-color: var(--fic); }
 .claire-tag.wv-mark { padding: 0 6px; font-size: 10.5px; vertical-align: 1px; }
 .wv-counts { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }

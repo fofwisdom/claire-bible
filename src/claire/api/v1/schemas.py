@@ -433,6 +433,8 @@ class IngestResponse(SealedModel):
     contribution_state: str | None = None
     contribution_kb_number: str | None = None
     contribution_error: str | None = None
+    contribution_kept_statements: int | None = None
+    contribution_dropped_statements: int | None = None
 
 
 class AddRenditionRequest(InputModel):

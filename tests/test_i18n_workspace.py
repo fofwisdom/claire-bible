@@ -40,8 +40,10 @@ def test_the_share_page_gets_only_the_keys_of_the_document_view() -> None:
         page = pages.shared_html(doc)
     assert '<html lang="en" class="shared-page">' in page and not SLOT.search(page)
     catalog = json.loads(re.search(r'<script id="claire-i18n-catalog" type="application/json">(.*?)</script>', page, re.S).group(1))
-    assert catalog and all(key.startswith(("reader.", "share.", "rendition.", "post.mention.", "post.translate.")) for key in catalog)
+    assert catalog and all(key.startswith(("reader.", "share.", "rendition.", "post.mention.", "post.translate.", "worldview.unit.", "worldview.statement.")) for key in catalog)
     assert catalog["share.brand"] == "Claire Bible · Shared document"
+    # The entity detail of the graph marks the worldview of the entity and of a fictional statement (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 16).
+    assert catalog["worldview.unit.mixed"] and catalog["worldview.statement.fictional"] and not any(key.startswith("worldview.judge.") for key in catalog)
     with use_locale("ko"):
         page = pages.shared_html(doc)
     catalog = json.loads(re.search(r'<script id="claire-i18n-catalog" type="application/json">(.*?)</script>', page, re.S).group(1))

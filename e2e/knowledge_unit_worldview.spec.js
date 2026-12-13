@@ -102,7 +102,7 @@ async function openDirectDialog(page, kbNum) {
   return dlg;
 }
 
-test.describe.serial('Worldview of knowledge units: marks, statement counts, projection, and judgement', () => {
+test.describe.serial('Worldview of entities and propositions: marks, statement counts, projection, and judgement', () => {
   test.beforeAll(async () => {
     test.setTimeout(90_000);
     srv = await startIsolatedServer();
@@ -168,8 +168,8 @@ test.describe.serial('Worldview of knowledge units: marks, statement counts, pro
     await expect(fictionalRelation.locator('[data-worldview="fictional"]')).toHaveCount(1);
     await expectNoRawKeys(page, '#panel');
 
-    // The document panel: the statement counts by worldview. All statements are judged, thus there is no judgement action.
-    await page.evaluate((id) => window.loadDocPanel(id), state.docA);
+    // The document panel: the statement counts by worldview. All statements are judged, thus there is no judgement action. selectDoc is the action of a click on the document in the list: it makes the document active, and the panel shows only the active document.
+    await page.evaluate((id) => window.selectDoc(id), state.docA);
     const counts = page.locator('#panel #ctx-doc-statements');
     await expect(counts.locator('[data-statement-count="real"]')).toHaveAttribute('data-count', '3');
     await expect(counts.locator('[data-statement-count="fictional"]')).toHaveAttribute('data-count', '3');
@@ -287,7 +287,7 @@ test.describe.serial('Worldview of knowledge units: marks, statement counts, pro
     await page.setViewportSize({ width: 1280, height: 820 });
     await openWorkspace(page, owner.personal_kb_number);
     const tr = await textOf(page);
-    await page.evaluate((id) => window.loadDocPanel(id), state.docB);
+    await page.evaluate((id) => window.selectDoc(id), state.docB);
     const counts = page.locator('#panel #ctx-doc-statements');
     await expect(counts.locator('[data-statement-count="unjudged"]')).toHaveAttribute('data-count', '3');
     const judgeBtn = page.locator('#ctx-judge-worldview-btn');

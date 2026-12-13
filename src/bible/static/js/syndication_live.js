@@ -2324,7 +2324,9 @@
             state.routedDocIds.add(String(data.document_id));
             setOneStopStepState({ fetch: "done", extract: "done", contrib: "done" });
             const stLbl = (window.ClaireKbDialogs && typeof window.ClaireKbDialogs.stateLabel === "function") ? window.ClaireKbDialogs.stateLabel(data.contribution_state || "pending") : String(data.contribution_state || "pending");
-            showOneStopStatus(tr("synd.onestop.done_contributed", { state: stLbl }), "ok");
+            // The counts of the firewall of the copy: the statements that went in and the fictional statements that stayed out (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9).
+            const countsTxt = data.contribution_kept_statements != null ? " " + tr("kb.dlg.contrib_counts", { kept: Number(data.contribution_kept_statements) || 0, dropped: Number(data.contribution_dropped_statements) || 0 }) : "";
+            showOneStopStatus(tr("synd.onestop.done_contributed", { state: stLbl }) + countsTxt, "ok");
           } else {
             setOneStopStepState({ fetch: "done", extract: "done", contrib: "" });
             showOneStopStatus(tr("synd.onestop.done", { id: data.document_id || "" }), "ok");

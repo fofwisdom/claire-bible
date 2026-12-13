@@ -128,7 +128,17 @@ test('desktop pull-out graph panel lazily fetches Ring 1 + Ring 2, highlights bo
     payload.ring2 = [
       { id: 'ent-3', label: '엔티티 C', group: 'Model', degree: 1, aliases: [], observations: ['이웃 모델 설명'], entity_path: '/entity/78923456abcdefgh', other_docs: [{ title: '테스트 문서 2 (응용 도구)', path: '/silvercord/45678923abcdefgh' }], hidden_other_docs_count: 0, connected_r1: ['ent-1'] },
     ];
-    payload.edges.push({ from: 'ent-1', to: 'ent-3', rel: 'depends_on', provisional: true });
+    expect(payload.edges.every((e) => 'worldview' in e)).toBe(true);
+    payload.edges.forEach((e) => { e.worldview = null; });
+    payload.edges.push({ from: 'ent-1', to: 'ent-3', rel: 'depends_on', provisional: true, worldview: 'fictional' });
+    // The worldviews of the units (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 16): entity A is real and has one fictional observation, thus it is mixed (rule U5).
+    const entA = payload.ring1.find((n) => n.id === 'ent-1');
+    expect(entA).toHaveProperty('mixed');
+    expect(entA).toHaveProperty('observation_worldviews');
+    entA.worldview = 'real';
+    entA.mixed = true;
+    entA.observations = [...entA.observations, '허구 속 함대의 도구'];
+    entA.observation_worldviews = [...entA.observation_worldviews.map(() => 'real'), 'fictional'];
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(payload) });
   });
 
@@ -174,6 +184,13 @@ test('desktop pull-out graph panel lazily fetches Ring 1 + Ring 2, highlights bo
   await expect(detailCard.locator('h3')).toContainText('엔티티 A');
   await expect(detailCard.locator('.gp-detail-id code')).toHaveText('ent-1');
   await expect(page.locator('#gp-back-btn')).toBeVisible();
+  // The entity has the mark 혼합, and only the fictional observation and the fictional relation have the mark 허구.
+  const entityMark = detailCard.locator('h3 .sc-wv[data-worldview="mixed"]');
+  await expect(entityMark).toBeVisible();
+  expect(await entityMark.evaluate((el) => getComputedStyle(el).borderTopStyle)).toBe('solid');
+  await expect(detailCard.locator('.sc-wv-mark[data-worldview-mark="fictional"]')).toHaveCount(2);
+  await expect(detailCard.locator('li', { hasText: '허구 속 함대의 도구' }).locator('.sc-wv-mark')).toBeVisible();
+  await expect(detailCard.locator('li', { hasText: 'depends_on' }).locator('.sc-wv-mark')).toBeVisible();
 
   await page.locator('#gp-back-btn').click();
   await expect(detailCard).toHaveCount(0);

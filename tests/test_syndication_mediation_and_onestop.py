@@ -256,6 +256,8 @@ def test_one_stop_ingest_ct4_auto_contribute_firewall_and_authz(med_world: tuple
     assert v1_body["contribution_kb_number"] == w.shared_real_number
     assert v1_body["contribution_number"] is not None
     assert v1_body["contribution_error"] is None
+    # The counts of the firewall of the copy (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9): all statements are real, thus none stays out.
+    assert v1_body["contribution_kept_statements"] > 0 and v1_body["contribution_dropped_statements"] == 0
 
     # Verify personal KB holds the source doc (CT4) and shared KB received the contribution.
     conn = dbm.connect_existing(w.settings.db_file, readonly=True)
@@ -282,6 +284,7 @@ def test_one_stop_ingest_ct4_auto_contribute_firewall_and_authz(med_world: tuple
         assert blk_body["document_id"]
         assert blk_body["contribution_error"] == code
         assert "contribution_worldview_reason" not in blk_body
+        assert blk_body["contribution_kept_statements"] is None and blk_body["contribution_dropped_statements"] is None
         conn = dbm.connect_existing(w.settings.db_file, readonly=True)
         try:
             assert dbm.get_document_row(conn, blk_body["document_id"], kb_id=w.alice_personal_id) is not None
@@ -302,6 +305,7 @@ def test_one_stop_ingest_ct4_auto_contribute_firewall_and_authz(med_world: tuple
     assert leg_body["contribution_kb_number"] == w.shared_real_number
     assert leg_body["contribution_number"] is not None
     assert leg_body["contribution_error"] is None
+    assert leg_body["contribution_kept_statements"] > 0 and leg_body["contribution_dropped_statements"] == 0
 
 
 def test_mediation_hub_api_aggregates_and_enforces_owner_scoping(med_world: tuple[_MediationWorld, _ConfigurableWorldviewProvider]) -> None:

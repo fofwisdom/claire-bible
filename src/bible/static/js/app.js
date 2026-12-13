@@ -2242,7 +2242,7 @@ function clearNodeIsolation(){
 window.toggleNodeIsolation = toggleNodeIsolation;
 window.clearNodeIsolation = clearNodeIsolation;
 
-// Worldview marks of knowledge units (shared_ui.js): the mark 현실, 허구, or 혼합 of an entity, the mark of a fictional statement, and the statement counts of a document. A unit that is not judged gets no mark.
+// Worldview marks of entities and propositions (shared_ui.js): the mark 현실, 허구, or 혼합 of an entity, the mark of a fictional statement, and the statement counts of a document. A unit that is not judged gets no mark.
 function wvBadge(unit){
   return (window.ClaireUi && typeof window.ClaireUi.worldviewBadge === 'function') ? window.ClaireUi.worldviewBadge(unit) : '';
 }
@@ -2852,7 +2852,9 @@ function renderIngestResult(d){
   if(d.summary) h+='<div class=synth>'+esc(d.summary)+'</div>';
   if(d.contribution_number){
     const stateLbl = (window.ClaireKbDialogs && typeof window.ClaireKbDialogs.stateLabel === 'function') ? window.ClaireKbDialogs.stateLabel(d.contribution_state || 'pending') : String(d.contribution_state || 'pending');
-    h+='<div class="claire-note ok" style="margin-top:8px"><span>'+esc(tr('ws.ingest.shared_contrib_done', { state: stateLbl }))+'</span></div>';
+    // The counts of the firewall of the copy: the statements that went in and the fictional statements that stayed out (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9).
+    const countsTxt = d.contribution_kept_statements != null ? ' ' + tr('kb.dlg.contrib_counts', { kept: Number(d.contribution_kept_statements) || 0, dropped: Number(d.contribution_dropped_statements) || 0 }) : '';
+    h+='<div class="claire-note ok" style="margin-top:8px"><span data-onestop-contrib-done>'+esc(tr('ws.ingest.shared_contrib_done', { state: stateLbl }) + countsTxt)+'</span></div>';
     if(isSharedWorkspace()) refreshGraph();
   } else if(d.contribution_error){
     // A refusal of the firewall (worldview_unjudged, worldview_no_real_statement) has its remedy in the catalog text of its code.

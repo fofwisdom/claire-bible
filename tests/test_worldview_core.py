@@ -1,4 +1,4 @@
-"""The worldview of knowledge units in the store, in the inference, and in ``collaboration/worldview.py`` (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Sections 4, 6, 8, and 9)."""
+"""The worldview of entities and propositions in the store, in the inference, and in ``collaboration/worldview.py`` (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Sections 4, 6, 8, and 9)."""
 
 from __future__ import annotations
 

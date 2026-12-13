@@ -1,6 +1,6 @@
 """The one API for a worldview (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Sections 4, 6, 7, and 9).
 
-Only a knowledge unit (an entity or a proposition) has a worldview: ``real``, ``fictional``, or not judged (``None``). A document has none. A personal knowledge base has none. A shared knowledge base has a knowledge type, which its curator declares.
+Only a unit (an entity or a proposition) has a worldview: ``real``, ``fictional``, or not judged (``None``). A document has none. A personal knowledge base has none. A shared knowledge base has a knowledge type, which its curator declares.
 
 This module gives transaction-agnostic helpers (the caller owns ``conn.commit()``):
 - the knowledge type of a knowledge base (``kb_knowledge_type``; ``None`` for a personal knowledge base) and the effective worldview of a unit (``effective_unit_worldview``, rule U9),

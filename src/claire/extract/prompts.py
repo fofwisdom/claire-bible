@@ -1172,7 +1172,7 @@ def judge_worldview_prompt(request: WorldviewJudgementRequest) -> str:
         ],
     }
     return (
-        "You judge the worldview of the knowledge units that an earlier extraction took from one source document for a personal knowledge base. "
+        "You judge the worldview of the units (entities, observations, and relations) that an earlier extraction took from one source document for a personal knowledge base. "
         "The earlier extraction did not judge the worldview. You get the summary of the document and the units, not the document text. "
         "Do not add, remove, or change a unit, and do not rewrite a statement: give only the worldview of each unit.\n\n"
         "Rules:\n"

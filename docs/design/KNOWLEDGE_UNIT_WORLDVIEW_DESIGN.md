@@ -1,4 +1,4 @@
-# Worldview of Knowledge Units: Entities and Propositions
+# Worldview of Entities and Propositions
 
 - **Status**: Decided by the owner on 2026-12-13 (Section 2). All other choices in this document are agent decisions (`AD`, Section 20); the owner did not review them. Work units `UW0` to `UW9` (Section 19).
 - **Date**: 2026-12-13
@@ -15,7 +15,7 @@
 
 Terms in this document:
 
-- **Knowledge unit** (unit): an entity or a proposition. A proposition is an observation (a statement about one entity) or a relation (a statement that connects two entities).
+- **Unit** (the word 단위 of `OD1`): an entity or a proposition. A proposition is an observation (a statement about one entity) or a relation (a statement that connects two entities). It is not the 지식 단위 of [`GLOSSARY.md`](../implementation/GLOSSARY.md), which is a document. Korean text says 엔티티·명제 (or 엔티티·명제 단위), not 지식 단위.
 - **Worldview of a unit**: `real` or `fictional`. For an entity it tells where the thing exists. For a proposition it tells where the statement is true.
 - **Not judged**: a unit that has no worldview. This is a state, not a third worldview.
 - **Mixed** (혼합): a derived description of one entity: the entity exists in the real world and has a minimum of one `fictional` proposition. The server does not store it, and no model judges it.

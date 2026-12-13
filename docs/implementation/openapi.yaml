@@ -10012,6 +10012,18 @@ components:
             - type: "null"
           default: null
           title: "Contribution Error"
+        contribution_kept_statements:
+          anyOf:
+            - type: integer
+            - type: "null"
+          default: null
+          title: "Contribution Kept Statements"
+        contribution_dropped_statements:
+          anyOf:
+            - type: integer
+            - type: "null"
+          default: null
+          title: "Contribution Dropped Statements"
       title: IngestResponse
       type: object
     JoinMemberResponse:
