@@ -30,6 +30,7 @@ from .graph import build_graph_handlers
 from .kbs import build_kb_handlers
 from .layers import build_layer_handlers
 from .support import build_support_handlers
+from .worldview_judgement import WorldviewJudgementResponse, build_worldview_judgement_handlers
 from .schemas import (
     AcceptBridgeSuggestionResponse,
     AddRenditionRequest,
@@ -343,6 +344,33 @@ V1_ROUTE_SPECS: tuple[V1RouteSpec, ...] = (
         request_model=IngestRequest,
         response_media_type="application/x-ndjson",
         extra_statuses=(400, 401, 403, 422, 429),
+    ),
+    V1RouteSpec(
+        method="POST",
+        path="/api/v1/kbs/personal/documents/{doc_id}/worldview-judgement",
+        handler_key="judge_personal_document_worldview",
+        operation_id="v1JudgePersonalDocumentWorldview",
+        tag="Documents & Ingest",
+        summary="Judge the worldview of a document of the caller's personal KB",
+        description="Judge the units of the latest stored extraction of one document that have no worldview (`real` or `fictional`), with one call to the server provider of the account (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 14). The server stores a new extraction row (`worldview-judge-v1`) and writes the judgement to the graph rows of the document. No text changes. A unit without a valid answer stays not judged and is in `not_judged`. A document whose extraction has a worldview gets no provider call (`already_judged` or `graph_updated`). An agent client gets 403 `agent_client_provider_refused`: it judges a document by a regeneration.",
+        access="write",
+        capability="maintain",
+        response_model=WorldviewJudgementResponse,
+        params=(_DOC_ID_PARAM,),
+        extra_statuses=(400, 401, 403, 404, 409, 429),
+    ),
+    V1RouteSpec(
+        method="POST",
+        path="/api/v1/kbs/personal/worldview-judgement",
+        handler_key="judge_personal_worldviews",
+        operation_id="v1JudgePersonalWorldviews",
+        tag="Documents & Ingest",
+        summary="Judge the worldview of all not-judged documents of the caller's personal KB",
+        description="Judge each document of the caller's personal KB that has a graph statement or an extraction unit without a worldview, oldest first, with one call to the server provider of the account for each document (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 14). The run is a job of the job view; a cancel of the job stops it before the next document (`cancelled`). A provider policy error stops the run (`stopped_reason`); when no document was judged before it, the response is the error. The server never starts this run by itself.",
+        access="write",
+        capability="maintain",
+        response_model=WorldviewJudgementResponse,
+        extra_statuses=(401, 403, 409, 429),
     ),
     V1RouteSpec(
         method="GET",
@@ -816,13 +844,13 @@ V1_ROUTE_SPECS: tuple[V1RouteSpec, ...] = (
         operation_id="v1GetExtractionSpec",
         tag="Client Extraction",
         summary="Get client-driven extraction schema and ontology specification",
-        description="Return active ontology, AsciiDoc constraints, framing rules, and agent-extract-v3 JSON schema.",
+        description="Return the canonical server prompts, active ontology, AsciiDoc constraints, framing rules, and agent-extract-v4 JSON schema. One specification serves each personal knowledge base: the payload judges the worldview of each entity and each relation (`real` or `fictional`).",
         access="read",
         capability="none",
         response_model=ExtractionSpecResponse,
         params=(
-            V1ParamSpec("kb", "query", False, "Optional knowledge base selector ('personal' or external KB number) for worldview-scoped prompts."),
-            V1ParamSpec("worldview", "query", False, "Optional explicit worldview selector.", "string", ("real", "fictional")),
+            V1ParamSpec("kb", "query", False, "Ignored: one specification serves each personal knowledge base."),
+            V1ParamSpec("worldview", "query", False, "Ignored: the payload judges the worldview of each unit.", "string", ("real", "fictional")),
         ),
         extra_statuses=(400, 404),
     ),
@@ -917,7 +945,7 @@ V1_ROUTE_SPECS: tuple[V1RouteSpec, ...] = (
         operation_id="v1SubmitExtraction",
         tag="Client Extraction",
         summary="Submit client-extracted ontology payload for a staged document",
-        description="Validate extraction payload, compute Option B server embeddings, and commit atomically. A relation endpoint is the exact name of a payload entity or `source_id`/`target_id`; another name gives `dangling_relation_endpoint`. A relation that becomes a self-loop, a domain or range violation, or a cycle after the entity resolution of the commit is not stored and is in `relations_dropped`. After the commit, the document merge candidate check runs as a revision check. The commit result has the campaign notices of the new document in `notices`, as the ingest response. The payload `schema_version` is required and is `agent-extract-v3`. A dry run with no errors returns `judgement_requests`: the same-entity, relationship, and watch judgements that the API path asks its model, with the server prompt text. The payload field `judgements` holds the answers, keyed by `request_id`. Keep every earlier answer in `payload.judgements` (a removed answer makes its request `open` again) and repeat the dry run until no request is `open`; there is no round limit. A new claim, a commit, or a restage deletes the issued ids; after a new claim, run the dry run again. A payload with errors gives HTTP 422 also in a dry run; the body is this response with `ok` false and the codes in `errors[].code` (for example `unknown_judgement_request` for an id that the server did not issue for this claim, `judgement_kind_mismatch` for an answer without the fields of the kind of its id, `invalid_judgement_relation_type` for a relation type that is not a seed relation type). Only an error that the commit transaction finds after a clean dry run (a state change between the two calls) gives 422 with the error envelope and a top-level code. An answer that the run does not ask has no effect (dry-run warning `agent_unused`, field `judgements.<request_id>`); a request with no answer gets the safe default (no merge, no cross-link, no change of the watch fields; `agent_unanswered`). The dry run also computes the entity embeddings, and the commit uses the cached vectors: a provider failure gives 503 `embedding_failed`; a failure of the simulation gives 500 `dry_run_failed`; a failure of the commit transaction gives 500 `commit_failed` (nothing is written). The commit result has the use of the answers in `judgements`.",
+        description="Validate extraction payload, compute Option B server embeddings, and commit atomically. A relation endpoint is the exact name of a payload entity or `source_id`/`target_id`; another name gives `dangling_relation_endpoint`. A relation that becomes a self-loop, a domain or range violation, or a cycle after the entity resolution of the commit is not stored and is in `relations_dropped`. After the commit, the document merge candidate check runs as a revision check. The payload `schema_version` is required and is `agent-extract-v4`: each entity and each relation has the required `worldview` (`real` or `fictional`), and an entity can have `fictional_observations` (statements that are true only in a fiction) besides `observations` (statements that are true in the real world). A dry run with no errors returns `judgement_requests`: the same-entity, relationship, and watch judgements that the API path asks its model, with the server prompt text. The payload field `judgements` holds the answers, keyed by `request_id`. Keep every earlier answer in `payload.judgements` (a removed answer makes its request `open` again) and repeat the dry run until no request is `open`; there is no round limit. A new claim, a commit, or a restage deletes the issued ids; after a new claim, run the dry run again. A payload with errors gives HTTP 422 also in a dry run; the body is this response with `ok` false and the codes in `errors[].code` (for example `unknown_judgement_request` for an id that the server did not issue for this claim, `judgement_kind_mismatch` for an answer without the fields of the kind of its id, `invalid_judgement_relation_type` for a relation type that is not a seed relation type). Only an error that the commit transaction finds after a clean dry run (a state change between the two calls) gives 422 with the error envelope and a top-level code. An answer that the run does not ask has no effect (dry-run warning `agent_unused`, field `judgements.<request_id>`); a request with no answer gets the safe default (no merge, no cross-link, no change of the watch fields; `agent_unanswered`). The dry run also computes the entity embeddings, and the commit uses the cached vectors: a provider failure gives 503 `embedding_failed`; a failure of the simulation gives 500 `dry_run_failed`; a failure of the commit transaction gives 500 `commit_failed` (nothing is written). The commit result has the use of the answers in `judgements`.",
         access="write",
         capability="write",
         request_model=ExtractionSubmitRequest,
@@ -1469,6 +1497,7 @@ def build_v1_routes(
     handlers.update(build_alias_correction_handlers(ctx))
     handlers.update(build_document_merge_handlers(ctx))
     handlers.update(build_layer_handlers(ctx))
+    handlers.update(build_worldview_judgement_handlers(ctx))
 
     routes: list[Route] = []
     for spec in V1_ROUTE_SPECS:

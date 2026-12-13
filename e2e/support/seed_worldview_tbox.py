@@ -264,7 +264,7 @@ def cmd_inspect_audit(kb_number_str: str) -> None:
         propositions = [dict(r) for r in conn.execute("SELECT * FROM propositions WHERE kb_id = ? ORDER BY id", (kb_id,)).fetchall()] if "propositions" in tables else []
         evidence = [dict(r) for r in conn.execute("SELECT * FROM proposition_evidence WHERE kb_id = ? ORDER BY id", (kb_id,)).fetchall()] if "proposition_evidence" in tables else []
         entities = []
-        for r in conn.execute("SELECT id, name, type, aliases, props, observations, provisional FROM entities WHERE kb_id = ? ORDER BY id", (kb_id,)).fetchall():
+        for r in conn.execute("SELECT id, name, type, aliases, props, observations, provisional, worldview FROM entities WHERE kb_id = ? ORDER BY id", (kb_id,)).fetchall():
             d = dict(r)
             d["props"] = json.loads(d["props"] or "{}")
             d["aliases"] = json.loads(d["aliases"] or "[]")
@@ -427,18 +427,28 @@ def cmd_upsert_entity_and_restage(kb_number_str: str, entity_id: str, new_alias:
     print(json.dumps({"ok": True}))
 
 
-def cmd_set_doc_worldview(doc_id: str, hint: str) -> None:
+def cmd_unjudge_document(doc_id: str) -> None:
+    """Make the units of one document not judged, as migration v85 leaves a document of an older server (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 15): the stored extractions of the document lose the worldview of each entity and relation (the fictional observations join the observations, as in an extraction before `extract-v15`), and the graph rows that the document states get a NULL worldview."""
     s = _settings_from_env()
     conn = dbm.connect_existing(s.db_file)
     try:
-        cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(documents)").fetchall()}
-        val = None if hint == "null" else hint
-        if "worldview_hint" in cols:
-            conn.execute("UPDATE documents SET worldview_hint = ? WHERE id = ?", (val, doc_id))
+        marker = f'%"{doc_id}"%'
+        for ext_id, raw in conn.execute("SELECT id, raw_response FROM extractions WHERE document_id = ?", (doc_id,)).fetchall():
+            content = json.loads(raw or "{}")
+            for entity in content.get("entities") or []:
+                entity.pop("worldview", None)
+                entity["observations"] = list(entity.get("observations") or []) + list(entity.pop("fictional_observations", None) or [])
+            for relation in content.get("relations") or []:
+                relation.pop("worldview", None)
+            conn.execute("UPDATE extractions SET raw_response = ? WHERE id = ?", (json.dumps(content, ensure_ascii=False), ext_id))
+        conn.execute("UPDATE proposition_evidence SET worldview = NULL WHERE document_id = ?", (doc_id,))
+        conn.execute("UPDATE propositions SET worldview = NULL WHERE id IN (SELECT proposition_id FROM proposition_evidence WHERE document_id = ?) AND NOT EXISTS (SELECT 1 FROM proposition_evidence pe WHERE pe.proposition_id = propositions.id AND pe.worldview IS NOT NULL)", (doc_id,))
+        conn.execute("UPDATE relations SET worldview = NULL WHERE sources LIKE ?", (marker,))
+        conn.execute("UPDATE entities SET worldview = NULL WHERE sources LIKE ?", (marker,))
         conn.commit()
     finally:
         conn.close()
-    print(json.dumps({"ok": True, "document_id": doc_id, "worldview_hint": None if hint == "null" else hint}))
+    print(json.dumps({"ok": True, "document_id": doc_id}))
 
 
 def cmd_repack_v4_bundle(src_path_str: str, dst_path_str: str) -> None:
@@ -504,8 +514,8 @@ if __name__ == "__main__":
         cmd_seed_remote_peer(sys.argv[2], sys.argv[3], sys.argv[4], grant_actor, local_kb)
     elif action == "upsert-entity-and-restage":
         cmd_upsert_entity_and_restage(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6])
-    elif action == "set-doc-worldview":
-        cmd_set_doc_worldview(sys.argv[2], sys.argv[3])
+    elif action == "unjudge-document":
+        cmd_unjudge_document(sys.argv[2])
     elif action == "repack-v4-bundle":
         cmd_repack_v4_bundle(sys.argv[2], sys.argv[3])
     else:

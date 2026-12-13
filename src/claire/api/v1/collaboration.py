@@ -180,11 +180,13 @@ def _contribution_view(
             if "matcher" not in cache:
                 cache["matcher"] = theme_judgement.DocumentMatcher.load(conn)
             matcher = cache["matcher"]
-            keys = (
-                theme_judgement.document_keys(conn, int(row["source_kb_id"]), str(row["source_document_id"]))
-                if row["source_kb_id"] is not None
-                else set()
-            )
+            # The keys of the source document for the knowledge type of the signature (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 10). A source knowledge base that is gone or has no valid knowledge type gives no keys and thus no score.
+            keys: set[tuple[str, str]] = set()
+            if row["source_kb_id"] is not None:
+                try:
+                    keys = theme_judgement.document_keys_by_type(conn, int(row["source_kb_id"]), str(row["source_document_id"])).get(str(signature["knowledge_type"]), set())
+                except (LookupError, ValueError):
+                    keys = set()
             kb_keys = {(str(e[0]), str(e[1])) for e in json.loads(signature["entities"] or "[]")}
             kb_score = matcher.score(keys, kb_keys) if keys else None
         review_help_data = {
@@ -366,13 +368,15 @@ def build_collaboration_handlers(ctx: V1Context) -> dict[str, Any]:
                     raise _contribution_v1_error(exc, kb=kb, origin=origin) from exc
                 conn.commit()
                 public_id = int(row["public_id"])
+                # The counts of the firewall of the copy (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9): the statements that went into K and the statements that the projection left out.
+                counts = {"kept_statements": int(row["kept_statements"]), "dropped_statements": int(row["dropped_statements"])}
             finally:
                 conn.close()
             _run_merge_jobs_of(ctx, kb)
             rconn = dbm.connect_existing(ctx.settings.db_file, readonly=True)
             try:
                 latest = kb_collab.get_contribution(rconn, public_id) or row
-                return ContributionDetailResponse(contribution=_contribution_view(ctx, rconn, latest, full=True))
+                return ContributionDetailResponse(contribution=_contribution_view(ctx, rconn, latest, full=True), **counts)
             finally:
                 rconn.close()
 

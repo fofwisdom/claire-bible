@@ -139,10 +139,10 @@ def get_read(conn: sqlite3.Connection, read_id: int) -> dict[str, Any] | None:
 
 
 def sources_of(conn: sqlite3.Connection, kb_id: int) -> list[remote_kbs.RemoteKnowledgeBase]:
-    """The remote knowledge bases that a reviewer of K can curate from: the members (not excluded) of each active theme that K is a member of (design Section 11 rule 1), filtered by the unidirectional ``real -> fictional`` firewall and ``firewall_blocked`` quarantine."""
+    """The remote knowledge bases that a reviewer of K can curate from: the members (not excluded) of each active theme that K is a member of (design Section 11 rule 1), filtered by the unidirectional ``real -> fictional`` firewall between two shared knowledge bases (``worldview.check_shared_transfer``: the knowledge type of the record and of K) and ``firewall_blocked`` quarantine. A personal knowledge base has no knowledge type and gets no source (the check fails closed)."""
     try:
-        target_wv = worldview.effective_worldview(conn, int(kb_id))
-    except KeyError:
+        target_type = worldview.kb_knowledge_type(conn, int(kb_id))
+    except LookupError:
         return []
     themes = set(themes_store.themes_of_kb(conn, int(kb_id)))
     wanted = {int(member["remote_kb_id"]) for member in themes_store.remote_members(conn) if int(member["theme_id"]) in themes}
@@ -151,7 +151,7 @@ def sources_of(conn: sqlite3.Connection, kb_id: int) -> list[remote_kbs.RemoteKn
         if record.id not in wanted or record.firewall_blocked:
             continue
         try:
-            worldview.check_worldview_firewall(record.knowledge_type, target_wv, operation="curate_remote")
+            worldview.check_shared_transfer(record.knowledge_type, target_type, operation="curate_remote")
         except worldview.WorldviewFirewallError:
             continue
         out.append(record)
@@ -166,12 +166,12 @@ def source_of(conn: sqlite3.Connection, *, kb_id: int, remote_kb_id: int) -> rem
     if record.firewall_blocked:
         raise SourceError(403, "worldview_firewall_blocked")
     try:
-        target_wv = worldview.effective_worldview(conn, int(kb_id))
-    except KeyError:
-        target_wv = None
-    if target_wv is not None:
+        target_type = worldview.kb_knowledge_type(conn, int(kb_id))
+    except LookupError:
+        pass  # no knowledge base K: ``sources_of`` gives no source, thus ``source_not_in_theme`` below
+    else:
         try:
-            worldview.check_worldview_firewall(record.knowledge_type, target_wv, operation="curate_remote")
+            worldview.check_shared_transfer(record.knowledge_type, target_type, operation="curate_remote")
         except worldview.WorldviewFirewallError:
             raise SourceError(403, "worldview_firewall_blocked") from None
     if record.id not in {source.id for source in sources_of(conn, kb_id)}:
@@ -402,16 +402,15 @@ def _record_document(conn: sqlite3.Connection, read: dict[str, Any], document: d
     if conn.execute("SELECT 1 FROM knowledge_bases WHERE id=? AND is_personal=0 AND account_id IS NULL AND state='active'", (read["kb_id"],)).fetchone() is None:
         _finish(conn, read["id"], status="failed", error_code="kb_not_available", now=now)
         return "failed"
-    if source_kb is not None:
-        target_wv = worldview.effective_worldview(conn, int(read["kb_id"]))
-        if source_kb.firewall_blocked:
-            _finish(conn, read["id"], status="failed", error_code="worldview_firewall_blocked", now=now)
-            return "failed"
-        try:
-            worldview.check_worldview_firewall(source_kb.knowledge_type, target_wv, operation="curate_remote")
-        except worldview.WorldviewFirewallError:
-            _finish(conn, read["id"], status="failed", error_code="worldview_firewall_blocked", now=now)
-            return "failed"
+    if source_kb is not None and source_kb.firewall_blocked:
+        _finish(conn, read["id"], status="failed", error_code="worldview_firewall_blocked", now=now)
+        return "failed"
+    # The source type is the knowledge type of the record of S (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 13). Without a record the check fails closed.
+    try:
+        worldview.check_shared_transfer(source_kt, worldview.kb_knowledge_type(conn, int(read["kb_id"])), operation="curate_remote")
+    except worldview.WorldviewFirewallError:
+        _finish(conn, read["id"], status="failed", error_code="worldview_firewall_blocked", now=now)
+        return "failed"
     conn.execute("SAVEPOINT kf_remote_curation")
     try:
         row = contributions.curate_remote(conn, kb_id=int(read["kb_id"]), source_kb_iri=read["kb_iri"], article=document, curator_account_id=read["account_id"], now=now)
@@ -457,14 +456,14 @@ def _record_recheck(conn: sqlite3.Connection, read: dict[str, Any], document: di
         return "failed"
     if read.get("kb_id") is not None:
         try:
-            target_wv = worldview.effective_worldview(conn, int(read["kb_id"]))
-        except KeyError:
+            target_type = worldview.kb_knowledge_type(conn, int(read["kb_id"]))
+        except LookupError:
             _finish(conn, read["id"], status="failed", error_code="kb_not_available", now=now)
             return "failed"
         eff_source_kt = source_kt if source_kt is not None else document.get(vocabulary.KNOWLEDGE_TYPE)
         if isinstance(eff_source_kt, str) and eff_source_kt:
             try:
-                worldview.check_worldview_firewall(eff_source_kt, target_wv, operation="remote_revision")
+                worldview.check_shared_transfer(eff_source_kt, target_type, operation="remote_revision")
             except worldview.WorldviewFirewallError:
                 _finish(conn, read["id"], status="failed", error_code="worldview_firewall_blocked", now=now)
                 return "failed"

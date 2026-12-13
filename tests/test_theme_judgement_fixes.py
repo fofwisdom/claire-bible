@@ -5,6 +5,7 @@ Each test fails with the code before its fix: the schedule that stays due, the n
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
@@ -53,13 +54,13 @@ def test_run_is_not_due_again_for_documents_that_a_run_counted(env) -> None:  # 
     # A public shared knowledge base with 25 visible documents and no entity: it gets no signature.
     plain = manager.define_kb("No entities", account_id=1, knowledge_type="real").id
     _add_documents(settings, plain, 25, "plain")
-    # A public personal knowledge base with 30 visible documents; 25 of them are fiction-like, so its signature counts 5.
+    # A public personal knowledge base with 30 visible documents: 5 have units that are not ``fictional``, 25 have only ``fictional`` units. Its ``real`` signature counts 5 documents, its ``fictional`` signature 25.
     personal = manager.define_kb("Ann home", account_id=2, is_personal=True, is_public=True).id
     documents = _fill(settings, personal, KOREA, documents=30)
     conn = dbm.connect(settings.db_file)
     try:
-        for document_id in documents[5:]:
-            themes_store.save_document_match(conn, document_id=document_id, kb_id=personal, theme_id=999, knowledge_type="fictional", score=1.0)
+        conn.execute("UPDATE entities SET sources=? WHERE kb_id=?", (json.dumps(documents[:5]), personal))
+        conn.execute("INSERT INTO entities (id, kb_id, type, name, norm_name, aliases, sources, worldview, created_at, updated_at) VALUES ('ent_dragon', ?, 'Concept', 'Dragon', 'dragon', '[]', ?, 'fictional', 1, 1)", (personal, json.dumps(documents[5:])))
         conn.commit()
     finally:
         conn.close()
@@ -68,7 +69,7 @@ def test_run_is_not_due_again_for_documents_that_a_run_counted(env) -> None:  # 
     _run(settings)
     conn = dbm.connect_existing(settings.db_file, readonly=True)
     try:
-        assert {r["kb_id"]: r["visible_documents"] for r in themes_store.load_signatures(conn)} == {personal: 5}
+        assert {(r["kb_id"], r["knowledge_type"]): r["visible_documents"] for r in themes_store.load_signatures(conn)} == {(personal, "real"): 5, (personal, "fictional"): 25}
         counts = themes_store.load_judged_counts(conn)
         assert (counts[plain], counts[personal]) == (25, 30)
     finally:
@@ -142,7 +143,9 @@ def test_matcher_computes_the_idf_ceiling_one_time() -> None:
     for _ in range(5):
         # The key that no signature has gets the highest idf (2.0): 1.0 / (1.0 + 2.0 + 2.0).
         assert matcher.score(keys, {("Concept", "seoul")}) == 0.2
-        assert matcher.match(keys, threshold=0.1).theme_id == 1
+        assert matcher.match({"real": keys, "fictional": set()}, threshold=0.1).theme_id == 1
+        # A ``real`` theme reads only the ``real`` keys of a document.
+        assert matcher.match({"real": set(), "fictional": keys}, threshold=0.1).theme_id is None
         assert matcher.seed_score(keys, ["Seoul", "Unknown"]) == 1.0
     assert idf.reads == 1
 
@@ -190,7 +193,7 @@ def test_run_computes_outside_of_a_transaction_and_commits(env, monkeypatch) -> 
         # The run committed: the connection has no open transaction, and another connection reads the result with no commit of the caller.
         assert conn.in_transaction is False
         assert report.memberships == 3 and report.document_matches == 4  # the two last documents of ``_fill`` have fewer than 3 keys
-        assert len(themes_store.all_members(other)) == 3 and len(themes_store.fiction_like_documents(other, personal)) == 0
+        assert len(themes_store.all_members(other)) == 3
         assert other.execute("SELECT COUNT(*) FROM kb_document_matches WHERE kb_id=? AND theme_id IS NOT NULL", (personal,)).fetchone()[0] == 4
         assert tj.run_is_due(other) is False
     finally:

@@ -61,7 +61,7 @@ test.describe('federation client view (FP4-5)', () => {
     await page.route('**/api/federation/following?**', route => route.fulfill(json({ total: 1, limit: 1000, items: [{ id: '1', request: '@carol@remote.example', actor_iri: author.iri, actor_type: 'Person', display_name: 'Carol', state: 'accepted', created_at: 1, updated_at: 1 }], next_max_id: null })));
     await page.route('**/api/federation/status', route => route.fulfill(json({ handle: '@owner@claire.example', actor_id: 'https://claire.example/ap/actors/1', is_actor: true, actor_state: 'active', discoverable: true, followers: { total: 0 }, pending_tasks: 0 })));
     await page.route('**/api/federation/objects?**', route => route.fulfill(json({ total: 0, items: [], next_max_id: null })));
-    await page.route('**/api/syndication/mediation', route => route.fulfill(json({ contributions: [], bridges: [], worldview_unverified: [], counts: { total: 0, contributions: 0, bridges: 0, worldview_unverified: 0 }, routable_kbs: [] })));
+    await page.route('**/api/syndication/mediation', route => route.fulfill(json({ contributions: [], bridges: [], counts: { total: 0, contributions: 0, bridges: 0 }, routable_kbs: [] })));
 
     await authenticateWithCookie(page, 'e2e-fedclient-token-0123456789abcd', '/');
     await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
@@ -195,7 +195,7 @@ test.describe('federation client view (FP4-5)', () => {
     await page.route('**/api/federation/following?**', route => route.fulfill(json({ total: 2, limit: 1000, items: [{ id: '1', request: '@carol@remote.example', actor_iri: author.iri, actor_type: 'Person', display_name: 'Carol', state: 'accepted', created_at: 1, updated_at: 1 }, { id: '2', request: '@dan@remote.example', actor_iri: null, actor_type: null, display_name: null, state: 'pending', created_at: 1, updated_at: 1 }], next_max_id: null })));
     await page.route('**/api/federation/status', route => route.fulfill(json({ handle: '@owner@claire.example', actor_id: 'https://claire.example/ap/actors/1', is_actor: true, actor_state: 'active', discoverable: true, followers: { total: 0 }, pending_tasks: 0 })));
     await page.route('**/api/federation/objects?**', route => route.fulfill(json({ total: 0, items: [], next_max_id: null })));
-    await page.route('**/api/syndication/mediation', route => route.fulfill(json({ contributions: [], bridges: [], worldview_unverified: [], counts: { total: 0, contributions: 0, bridges: 0, worldview_unverified: 0 }, routable_kbs: [] })));
+    await page.route('**/api/syndication/mediation', route => route.fulfill(json({ contributions: [], bridges: [], counts: { total: 0, contributions: 0, bridges: 0 }, routable_kbs: [] })));
     await authenticateOwner(page, 'fillview1');
     await page.goto('/syndication?stage=collect', { waitUntil: 'domcontentloaded' });
     await expect(page.locator('.synd-post')).toHaveCount(1);

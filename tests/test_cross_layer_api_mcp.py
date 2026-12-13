@@ -161,11 +161,11 @@ def cl_world(tmp_path: Path) -> Iterator[_CrossLayerWorld]:
             ),
             kb_id=alice_personal.id,
         )
-        conn.execute("UPDATE documents SET worldview_hint='real' WHERE id='doc_p1' AND kb_id=?", (alice_personal.id,))
-        dbm.upsert_entity(conn, Entity(id="ent_p_work", type="Tool", name="Chronicle 1999", observations=["Released by Studio Azure"], sources=["doc_p1"]), kb_id=alice_personal.id, commit=False)
-        dbm.upsert_entity(conn, Entity(id="ent_p_vesper", type="Person", name="Vesper", observations=["Protagonist discussed in producer interview"], sources=["doc_p1"]), kb_id=alice_personal.id, commit=False)
-        dbm.upsert_entity(conn, Entity(id="ent_p_apple_org", type="Org", name="Apple", observations=["Technology company mentioned in hardware notes"], sources=["doc_p1"]), kb_id=alice_personal.id, commit=False)
-        dbm.upsert_entity(conn, Entity(id="ent_p_studio", type="Org", name="Studio Azure", observations=["Animation and game studio"], sources=["doc_p1"]), kb_id=alice_personal.id, commit=False)
+        # The real interview mentions each entity: each is judged real (the source worldview of a bridge is the worldview of its source entity).
+        dbm.upsert_entity(conn, Entity(id="ent_p_work", type="Tool", name="Chronicle 1999", observations=["Released by Studio Azure"], sources=["doc_p1"], worldview="real"), kb_id=alice_personal.id, commit=False)
+        dbm.upsert_entity(conn, Entity(id="ent_p_vesper", type="Person", name="Vesper", observations=["Protagonist discussed in producer interview"], sources=["doc_p1"], worldview="real"), kb_id=alice_personal.id, commit=False)
+        dbm.upsert_entity(conn, Entity(id="ent_p_apple_org", type="Org", name="Apple", observations=["Technology company mentioned in hardware notes"], sources=["doc_p1"], worldview="real"), kb_id=alice_personal.id, commit=False)
+        dbm.upsert_entity(conn, Entity(id="ent_p_studio", type="Org", name="Studio Azure", observations=["Animation and game studio"], sources=["doc_p1"], worldview="real"), kb_id=alice_personal.id, commit=False)
         dbm.upsert_relation(conn, Relation(id="rel_p1", type="authored_by", source_id="ent_p_work", target_id="ent_p_studio", sources=["doc_p1"]), kb_id=alice_personal.id, commit=False)
 
         # Seed shared real KB (Industry News).
@@ -383,6 +383,22 @@ def test_bridges_worldview_cb7_homonym_and_suggestions_lifecycle(cl_world: _Cros
     )
     assert r_bad_wv.status_code == 422
     assert r_bad_wv.json()["error"]["code"] == "bridge_kind_worldview_mismatch"
+
+    # 1b. A not-judged entity of a personal KB has no source worldview: 422 bridge_source_unjudged with the remedy (rule U10).
+    conn = dbm.connect_existing(w.settings.db_file)
+    try:
+        dbm.upsert_entity(conn, Entity(id="ent_p_unjudged", type="Tool", name="Chronicle 1999 Remaster", sources=["doc_p1"]), kb_id=w.alice_personal_id)
+    finally:
+        conn.close()
+    r_unjudged = w.client.post(
+        "/api/v1/kbs/personal/bridges",
+        json={"source_entity_id": "ent_p_unjudged", "target_theme_number": w.fic_theme_number, "target_entity_id": "ent_f_work", "bridge_kind": "about_work", "source_document_id": "doc_p1"},
+        headers=alice_hdrs,
+    )
+    assert r_unjudged.status_code == 422, r_unjudged.text
+    assert r_unjudged.json()["error"]["code"] == "bridge_source_unjudged"
+    assert r_unjudged.json()["error"]["details"] == {"source_entity_id": "ent_p_unjudged"}
+    assert "Remedy" in r_unjudged.json()["error"]["message"]
 
     # 2. CB7 homonym guard blocks Apple (Org) -> Apple (Person) with 422 bridge_homonym_disjoint_blocked.
     r_homonym = w.client.post(
@@ -840,8 +856,8 @@ def test_mcp_layer_list_supports_direct_kb_subscriptions(cl_world: _CrossLayerWo
     assert by_kind["kb"]["auto_ground_ingest"] is True
 
 
-def test_extract_submit_worldview_hint_real_allows_mention_bridge_in_fictional_personal_kb(cl_world: _CrossLayerWorld) -> None:
-    """A worldview_hint='real' document in a fictional personal KB passes dry-run and commits a Mention bridge via extract_submit."""
+def test_extract_submit_real_entity_commits_a_mention_bridge(cl_world: _CrossLayerWorld) -> None:
+    """A `real` entity of a personal KB passes the dry run and commits a Mention bridge via extract_submit: the source worldview of a bridge is the worldview of its source entity (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 12)."""
     w = cl_world
     alice_hdrs = _cookie(w.alice_session)
     conn = dbm.connect_existing(w.settings.db_file)
@@ -857,9 +873,8 @@ def test_extract_submit_worldview_hint_real_allows_mention_bridge_in_fictional_p
     doc_id = staged["document_id"]
     claimed = _mcp(w.client, w.alice_write_bearer, "extract_claim", {"document_id": doc_id})
     payload = {
-        "schema_version": "agent-extract-v3",
+        "schema_version": "agent-extract-v4",
         "model": "gemini-3.8-flash",
-        "worldview_hint": "real",
         "summary": "Real-world developer commentary on Vesper from Chronicle 1999.",
         "detail": "= Vesper Commentary\n\n== Overview\n\nReal-world developer commentary analyzing Vesper in Chronicle 1999.",
         "key_claims": ["The developer commentary discusses Vesper."],
@@ -867,6 +882,7 @@ def test_extract_submit_worldview_hint_real_allows_mention_bridge_in_fictional_p
             {
                 "name": "Vesper Analysis",
                 "type": "Concept",
+                "worldview": "real",
                 "observations": ["Commentary analyzing the fictional character Vesper."],
                 "aliases": [],
                 "bridge_targets": [

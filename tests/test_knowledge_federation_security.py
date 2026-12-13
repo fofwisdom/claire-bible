@@ -324,8 +324,8 @@ def test_an_authority_identifier_of_another_server_makes_no_merge_alone_and_does
         assert set(_entities()) == {"Ada Lovelace", "Charles Babbage"}
         # The same identifier and the same name with another type: no match by the identifier.
         person = a.db(lambda conn: conn.execute("SELECT type FROM entities WHERE kb_id=? AND name='Ada Lovelace'", (kb_id,)).fetchone()[0])
-        assert a.db(lambda conn: contributions._entity_with_authority_id(conn, kb_id, ["wd:Q7259"], etype=person, names=["Lady Ada", "Ada Lovelace"])) == "Ada Lovelace"
-        assert a.db(lambda conn: contributions._entity_with_authority_id(conn, kb_id, ["wd:Q7259"], etype=person + "_other", names=["Ada Lovelace"])) is None
+        assert a.db(lambda conn: contributions._entity_with_authority_id(conn, kb_id, ["wd:Q7259"], etype=person, names=["Lady Ada", "Ada Lovelace"], entity_worldview=None)) == "Ada Lovelace"
+        assert a.db(lambda conn: contributions._entity_with_authority_id(conn, kb_id, ["wd:Q7259"], etype=person + "_other", names=["Ada Lovelace"], entity_worldview=None)) is None
         # A merge by the name alone does not give the entity the identifiers of the other server.
         _curate(4, _entity("Ada Lovelace", same_as=["wd:Q42"]))
         assert _entities()["Ada Lovelace"] == ["wd:Q7259"]

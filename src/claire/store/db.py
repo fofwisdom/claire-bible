@@ -24,6 +24,7 @@ from typing import Any, TypeVar
 
 from ..core.ids import ID_SALT_BYTES, generate_id_salt, legacy_timestamp_id
 from ..ontology.base import Document, Entity, Relation
+from ..ontology.inference import summary_worldview
 from .temporal import TemporalValidationError, normalize_utc_instant, try_normalize_utc_instant, validate_temporal_interval
 
 T = TypeVar("T")
@@ -31,7 +32,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 84
+SCHEMA_VERSION = 87
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -176,7 +177,9 @@ CREATE TABLE IF NOT EXISTS entities (
     sources TEXT,
     provisional INTEGER DEFAULT 0,
     created_at REAL,
-    updated_at REAL
+    updated_at REAL,
+    -- v85: the worldview of the unit ('real' | 'fictional'); NULL = not judged (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 6).
+    worldview TEXT CHECK (worldview IN ('real', 'fictional'))
 );
 CREATE INDEX IF NOT EXISTS idx_entities_norm ON entities(norm_name);
 CREATE INDEX IF NOT EXISTS idx_entities_type ON entities(type);
@@ -198,6 +201,8 @@ CREATE TABLE IF NOT EXISTS relations (
     valid_to TEXT,
     recorded_at REAL,
     superseded_at REAL,
+    -- v85: the summary of the worldview of the active propositions of the triple ('real' first, then 'fictional'); NULL = not judged.
+    worldview TEXT CHECK (worldview IN ('real', 'fictional')),
     UNIQUE(kb_id, type, source_id, target_id)
 );
 CREATE INDEX IF NOT EXISTS idx_relations_src ON relations(source_id);
@@ -696,7 +701,9 @@ CREATE TABLE IF NOT EXISTS propositions (
     valid_to TEXT,
     recorded_at REAL NOT NULL,
     superseded_at REAL,
-    contradiction_group_id TEXT
+    contradiction_group_id TEXT,
+    -- v85: the summary of the worldview of the evidence rows ('real' first, then 'fictional'); NULL = not judged. A 'rule_inferred' proposition gets its value from the inference rule.
+    worldview TEXT CHECK (worldview IN ('real', 'fictional'))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_propositions_natural_key
     ON propositions(
@@ -728,7 +735,9 @@ CREATE TABLE IF NOT EXISTS proposition_evidence (
     quote TEXT,
     span_start INTEGER,
     span_end INTEGER,
-    recorded_at REAL NOT NULL
+    recorded_at REAL NOT NULL,
+    -- v85: the worldview that the document of this row gave to the proposition ('real' | 'fictional'); NULL = not judged.
+    worldview TEXT CHECK (worldview IN ('real', 'fictional'))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_proposition_evidence_dedup
     ON proposition_evidence(
@@ -1393,6 +1402,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v82_agent_relation_confidence(conn)
     _migrate_v83_client_judgement_requests(conn)
     _migrate_v84_oauth_client_api(conn)
+    _migrate_v85_unit_worldview(conn)
+    _migrate_v86_reputation_without_fiction(conn)
+    _migrate_v87_signature_per_knowledge_type(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -1985,12 +1997,9 @@ CREATE INDEX IF NOT EXISTS idx_kb_moderation_log_kb ON kb_moderation_log(kb_id, 
 CREATE TABLE IF NOT EXISTS account_reputation (
     account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
     level TEXT NOT NULL CHECK (level IN ('good', 'limited', 'low')),
-    fiction_share REAL NOT NULL,
-    fiction_like_documents INTEGER NOT NULL,
     approval_rate REAL,
     decisions INTEGER NOT NULL,
-    computed_at REAL NOT NULL,
-    campaign_day TEXT                           -- the UTC day of the last standing message of the campaign (Section 8.7 rule 3)
+    computed_at REAL NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS themes (
@@ -2022,13 +2031,14 @@ CREATE TABLE IF NOT EXISTS theme_knowledge_bases (
 CREATE INDEX IF NOT EXISTS idx_theme_knowledge_bases_kb ON theme_knowledge_bases(kb_id);
 
 CREATE TABLE IF NOT EXISTS kb_signatures (
-    kb_id INTEGER PRIMARY KEY REFERENCES knowledge_bases(id) ON DELETE CASCADE,
-    knowledge_type TEXT NOT NULL,
+    kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    knowledge_type TEXT NOT NULL CHECK (knowledge_type IN ('real', 'fictional')),
     embed_model TEXT NOT NULL DEFAULT '',
     entities TEXT NOT NULL,
     centroid BLOB,
     visible_documents INTEGER NOT NULL,
-    computed_at REAL NOT NULL
+    computed_at REAL NOT NULL,
+    PRIMARY KEY (kb_id, knowledge_type)
 );
 
 CREATE TABLE IF NOT EXISTS kb_document_matches (
@@ -2054,7 +2064,6 @@ def _migrate_v28_shared_kb_schema(conn: sqlite3.Connection) -> None:
     for statement in _V28_TABLES.split(";"):
         if statement.strip():
             conn.execute(statement)
-    _ensure_column(conn, "account_reputation", "campaign_day", "TEXT")  # a database of an earlier state of this schema has the table without the column
     for table in _V28_RETIRED_TABLES:
         if not _table_exists(conn, table):
             continue
@@ -3595,6 +3604,131 @@ def _migrate_v84_oauth_client_api(conn: sqlite3.Connection) -> None:
     _ensure_column(conn, "oauth_clients", "scopes", "TEXT")
 
 
+_UNIT_WORLDVIEW_DECL = "TEXT CHECK (worldview IN ('real', 'fictional'))"
+_V85_UNIT_TABLES = ("entities", "propositions", "proposition_evidence", "relations")
+_V85_DOCUMENT_HINT_COLUMN = "worldview_hint"
+_V86_REPUTATION_COLUMNS = ("fiction_share", "fiction_like_documents", "campaign_day")
+_V86_REPUTATION_SETTINGS = ("reputation_fiction_share_limited", "reputation_fiction_share_low")
+
+
+def _drop_column(conn: sqlite3.Connection, table: str, column: str, *, step: str) -> bool:
+    """Drop one column when it is there. Return True when the column is absent after the call.
+
+    An index of the table, a view, or a trigger whose text names the column stops ``ALTER TABLE ... DROP COLUMN``, thus the function drops each such object first. It never raises for a database error: it writes a warning, the column stays, and the next ``init_db`` call tries again (the start of the server continues).
+    """
+    if column not in _column_names(conn, table):
+        return True
+    try:
+        for kind, name in conn.execute("SELECT type, name FROM sqlite_master WHERE ((type = 'index' AND tbl_name = ?) OR type IN ('view', 'trigger')) AND sql LIKE ?", (table, f"%{column}%")).fetchall():
+            conn.execute(f'DROP {str(kind).upper()} IF EXISTS "{name}"')
+            logger.warning("schema %s: dropped the %s %s, because it names the retired column %s.%s", step, kind, name, table, column)
+        conn.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+    except sqlite3.Error as exc:
+        if column not in _column_names(conn, table):
+            # A second process dropped the column between the check and the statement.
+            return True
+        logger.warning("schema %s: the column %s.%s stays (%s); the next init_db call tries again", step, table, column, exc)
+        return False
+    return True
+
+
+def _migrate_v85_unit_worldview(conn: sqlite3.Connection) -> None:
+    """v85 (SCHEMA_VERSIONING.md "v85", KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Sections 6 and 15): the worldview belongs to a knowledge unit, not to a document and not to a personal knowledge base. Idempotent; it runs at each ``init_db`` call and needs no operator action.
+
+    1. ``entities``, ``propositions``, ``proposition_evidence``, and ``relations`` get the column ``worldview`` (``'real'`` | ``'fictional'``; ``NULL`` = not judged). Each row that exists is not judged.
+    2. ``documents.worldview_hint`` is dropped, with all its values (``real``, ``fictional``, ``mixed``).
+    3. ``knowledge_bases.effective_knowledge_type`` becomes ``NULL`` for each personal knowledge base: the promotion of a personal knowledge base to ``fictional`` is undone. A shared knowledge base keeps its value.
+
+    ``kb_worldview_overrides`` and ``kb_document_matches`` stay as they are. No v65 object served only the document hint or the promotion of a personal knowledge base: v65 made no trigger, and its one index is on the audit table.
+    """
+    for table in _V85_UNIT_TABLES:
+        if _table_exists(conn, table):
+            _ensure_column(conn, table, "worldview", _UNIT_WORLDVIEW_DECL)
+    if _table_exists(conn, "documents"):
+        _drop_column(conn, "documents", _V85_DOCUMENT_HINT_COLUMN, step="v85")
+    if _table_exists(conn, "knowledge_bases") and {"effective_knowledge_type", "is_personal"} <= _column_names(conn, "knowledge_bases"):
+        reset = conn.execute("UPDATE knowledge_bases SET effective_knowledge_type = NULL WHERE COALESCE(is_personal, 0) = 1 AND effective_knowledge_type IS NOT NULL").rowcount
+        if reset:
+            logger.info("schema v85: cleared the worldview of %d personal knowledge base(s)", reset)
+
+
+def _migrate_v86_reputation_without_fiction(conn: sqlite3.Connection) -> None:
+    """v86 (SCHEMA_VERSIONING.md "v86", KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 11): ``account_reputation`` loses ``fiction_share`` and ``fiction_like_documents`` (the fiction reputation) and ``campaign_day`` (the day of the last standing message of the retired campaign), and ``server_settings`` loses the two fiction share limits. Idempotent; it runs at each ``init_db`` call and needs no operator action.
+
+    SQLite builds the table again for each ``DROP COLUMN``: each row and each other column stays (also a column that this code does not know).
+    """
+    if _table_exists(conn, "account_reputation"):
+        for column in _V86_REPUTATION_COLUMNS:
+            _drop_column(conn, "account_reputation", column, step="v86")
+    if _table_exists(conn, "server_settings"):
+        conn.execute(f"DELETE FROM server_settings WHERE key IN ({', '.join('?' for _ in _V86_REPUTATION_SETTINGS)})", _V86_REPUTATION_SETTINGS)
+
+
+_V87_SIGNATURE_COLUMNS = ("kb_id", "knowledge_type", "embed_model", "entities", "centroid", "visible_documents", "computed_at")
+# The same table as the v28 DDL of ``kb_signatures``, with another name: the step fills it and then gives it the name ``kb_signatures``.
+_V87_SIGNATURES_DDL = """
+CREATE TABLE kb_signatures_v87 (
+    kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    knowledge_type TEXT NOT NULL CHECK (knowledge_type IN ('real', 'fictional')),
+    embed_model TEXT NOT NULL DEFAULT '',
+    entities TEXT NOT NULL,
+    centroid BLOB,
+    visible_documents INTEGER NOT NULL,
+    computed_at REAL NOT NULL,
+    PRIMARY KEY (kb_id, knowledge_type)
+)
+"""
+# The time of the last theme judgement run: ``collaboration.theme_judgement.LAST_RUN_KEY`` (the store does not import the collaboration package).
+_V87_THEME_JUDGEMENT_LAST_RUN_KEY = "theme_judgement_last_run"
+
+
+def _primary_key_columns(conn: sqlite3.Connection, table: str) -> list[str]:
+    """The columns of the primary key of a table, in the sequence of the key."""
+    rows = [row for row in conn.execute(f'PRAGMA table_info("{table}")').fetchall() if int(row[5] or 0) > 0]
+    return [str(row[1]) for row in sorted(rows, key=lambda row: int(row[5]))]
+
+
+def _migrate_v87_signature_per_knowledge_type(conn: sqlite3.Connection) -> None:
+    """v87 (SCHEMA_VERSIONING.md "v87", KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 10): a personal knowledge base can be a member of themes of the two knowledge types, thus it can have a signature of each type. ``kb_signatures`` gets the key ``(kb_id, knowledge_type)`` in place of ``kb_id``. Idempotent: the step changes data only while the table has the old key. It needs no operator action.
+
+    1. The step builds the table again with the new key. A signature is a cache that each theme judgement run computes again. The rows of the shared knowledge bases stay. The rows of the personal knowledge bases go, because the old model computed them from the worldview of the whole knowledge base.
+    2. Each computed membership of a personal knowledge base in a ``fictional`` theme goes (a row of ``theme_knowledge_bases`` with ``pinned = 0`` and ``excluded = 0``): the old model made it from the worldview of the whole knowledge base, and after v85 no unit of a personal knowledge base is judged. A pinned or an excluded row (an adjustment of the admin) stays. A computed membership in a ``real`` theme stays until the next run computes it again (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 8.2 rule 6).
+    3. The time of the last theme judgement run goes. Thus the next service cycle starts a run, and the run computes the signatures of the personal knowledge bases.
+
+    The three changes are one unit (a savepoint). When a database error occurs, nothing changes, the log gets a warning, the start continues, and the next ``init_db`` call tries again.
+    """
+    if not _table_exists(conn, "kb_signatures") or not _table_exists(conn, "knowledge_bases") or _primary_key_columns(conn, "kb_signatures") == ["kb_id", "knowledge_type"]:
+        return
+    columns = ", ".join(_V87_SIGNATURE_COLUMNS)
+    conn.execute("SAVEPOINT v87_signature_per_knowledge_type")
+    try:
+        conn.execute("DROP TABLE IF EXISTS kb_signatures_v87")
+        conn.execute(_V87_SIGNATURES_DDL)
+        before = int(conn.execute("SELECT COUNT(*) FROM kb_signatures").fetchone()[0])
+        kept = conn.execute(
+            f"INSERT INTO kb_signatures_v87 ({columns}) SELECT {', '.join(f's.{column}' for column in _V87_SIGNATURE_COLUMNS)} FROM kb_signatures s "
+            "JOIN knowledge_bases k ON k.id = s.kb_id WHERE COALESCE(k.is_personal, 0) = 0 AND s.knowledge_type IN ('real', 'fictional')"
+        ).rowcount
+        conn.execute("DROP TABLE kb_signatures")
+        conn.execute("ALTER TABLE kb_signatures_v87 RENAME TO kb_signatures")
+        memberships = 0
+        if _table_exists(conn, "theme_knowledge_bases") and _table_exists(conn, "themes"):
+            memberships = conn.execute(
+                "DELETE FROM theme_knowledge_bases WHERE pinned = 0 AND excluded = 0 "
+                "AND kb_id IN (SELECT id FROM knowledge_bases WHERE COALESCE(is_personal, 0) = 1) "
+                "AND theme_id IN (SELECT id FROM themes WHERE knowledge_type = 'fictional')"
+            ).rowcount
+        if _table_exists(conn, "server_settings"):
+            conn.execute("DELETE FROM server_settings WHERE key = ?", (_V87_THEME_JUDGEMENT_LAST_RUN_KEY,))
+    except sqlite3.Error as exc:
+        conn.execute("ROLLBACK TO SAVEPOINT v87_signature_per_knowledge_type")
+        conn.execute("RELEASE SAVEPOINT v87_signature_per_knowledge_type")
+        logger.warning("schema v87: kb_signatures keeps the key kb_id (%s); the next init_db call tries again", exc)
+        return
+    conn.execute("RELEASE SAVEPOINT v87_signature_per_knowledge_type")
+    logger.info("schema v87: kb_signatures has the key (kb_id, knowledge_type); kept %d signature(s) of shared knowledge bases, removed %d other signature(s) and %d computed membership(s) of personal knowledge bases in fictional themes", kept, before - kept, memberships)
+
+
 def _migrate_v64_oauth_resource_and_hash(conn: sqlite3.Connection) -> None:
     """v64 (BUILTIN_MCP_OAUTH21_AND_RAUTHY_RETIREMENT_DESIGN.md BO3): add resource and client_name columns, delete legacy unhashed OAuth codes/pending/device rows, and revoke legacy unhashed tokens."""
     now = time.time()
@@ -3619,12 +3753,13 @@ def _migrate_v64_oauth_resource_and_hash(conn: sqlite3.Connection) -> None:
 
 
 def _migrate_v65_worldview_isolation(conn: sqlite3.Connection) -> None:
-    """v65 (DESIGN-WORLDVIEW-ISOLATION-20261201 Section 6): add effective worldview columns, document worldview hints, remote KB firewall flag, and kb_worldview_overrides audit table. Idempotent (A3)."""
+    """v65 (DESIGN-WORLDVIEW-ISOLATION-20261201 Section 6): add ``knowledge_bases.effective_knowledge_type`` and ``worldview_updated_at``, the remote KB firewall flag, and the ``kb_worldview_overrides`` audit table. Idempotent (A3).
+
+    Since v85 (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 6) this step does not add ``documents.worldview_hint`` and gives no worldview to a personal knowledge base: ``effective_knowledge_type`` gets the ``knowledge_type`` of a shared knowledge base only. ``kb_worldview_overrides`` stays: it holds the audit rows of the administrator override of the knowledge type of a shared knowledge base.
+    """
     if _table_exists(conn, "knowledge_bases"):
         _ensure_column(conn, "knowledge_bases", "effective_knowledge_type", "TEXT CHECK (effective_knowledge_type IN ('real', 'fictional'))")
         _ensure_column(conn, "knowledge_bases", "worldview_updated_at", "REAL")
-    if _table_exists(conn, "documents"):
-        _ensure_column(conn, "documents", "worldview_hint", "TEXT CHECK (worldview_hint IN ('real', 'fictional', 'mixed'))")
     if _table_exists(conn, "kf_remote_knowledge_bases"):
         _ensure_column(conn, "kf_remote_knowledge_bases", "firewall_blocked", "INTEGER NOT NULL DEFAULT 0")
 
@@ -3649,79 +3784,7 @@ def _migrate_v65_worldview_isolation(conn: sqlite3.Connection) -> None:
     if not _table_exists(conn, "knowledge_bases"):
         return
 
-    threshold = 0.5
-    if _table_exists(conn, "server_settings"):
-        row = conn.execute("SELECT value FROM server_settings WHERE key='document_match_threshold'").fetchone()
-        if row is not None:
-            try:
-                parsed = float(row[0])
-                if 0.0 <= parsed <= 1.0:
-                    threshold = parsed
-            except (TypeError, ValueError):
-                pass
-
-    if _table_exists(conn, "documents") and _table_exists(conn, "kb_document_matches"):
-        tombstone_clause = "AND NOT EXISTS (SELECT 1 FROM purged_tombstones pt WHERE pt.id = d.id AND pt.kb_id = d.kb_id)" if _table_exists(conn, "purged_tombstones") else ""
-        conn.execute(
-            f"""
-            UPDATE knowledge_bases
-            SET effective_knowledge_type = CASE
-                WHEN COALESCE(is_personal, 0) = 0 THEN knowledge_type
-                WHEN EXISTS (
-                    SELECT 1
-                    FROM documents d
-                    LEFT JOIN kb_document_matches m
-                        ON m.document_id = d.id AND m.kb_id = d.kb_id
-                    WHERE d.kb_id = knowledge_bases.id
-                      AND COALESCE(d.hidden, 0) = 0
-                      {tombstone_clause}
-                      AND (
-                          d.worldview_hint IN ('fictional', 'mixed')
-                          OR (
-                              m.theme_id IS NOT NULL
-                              AND m.knowledge_type = 'fictional'
-                              AND (m.score IS NULL OR m.score >= ?)
-                          )
-                      )
-                ) THEN 'fictional'
-                ELSE 'real'
-            END
-            WHERE effective_knowledge_type IS NULL
-            """,
-            (threshold,),
-        )
-    elif _table_exists(conn, "documents"):
-        tombstone_clause = "AND NOT EXISTS (SELECT 1 FROM purged_tombstones pt WHERE pt.id = d.id AND pt.kb_id = d.kb_id)" if _table_exists(conn, "purged_tombstones") else ""
-        conn.execute(
-            f"""
-            UPDATE knowledge_bases
-            SET effective_knowledge_type = CASE
-                WHEN COALESCE(is_personal, 0) = 0 THEN knowledge_type
-                WHEN EXISTS (
-                    SELECT 1
-                    FROM documents d
-                    WHERE d.kb_id = knowledge_bases.id
-                      AND COALESCE(d.hidden, 0) = 0
-                      {tombstone_clause}
-                      AND d.worldview_hint IN ('fictional', 'mixed')
-                ) THEN 'fictional'
-                ELSE 'real'
-            END
-            WHERE effective_knowledge_type IS NULL
-            """
-        )
-    else:
-        conn.execute(
-            """
-            UPDATE knowledge_bases
-            SET effective_knowledge_type = CASE
-                WHEN COALESCE(is_personal, 0) = 0 THEN knowledge_type
-                ELSE 'real'
-            END
-            WHERE effective_knowledge_type IS NULL
-            """
-        )
-
+    conn.execute("UPDATE knowledge_bases SET effective_knowledge_type = knowledge_type WHERE effective_knowledge_type IS NULL AND COALESCE(is_personal, 0) = 0 AND knowledge_type IN ('real', 'fictional')")
     conn.execute("UPDATE knowledge_bases SET worldview_updated_at = ? WHERE worldview_updated_at IS NULL", (time.time(),))
 
 
@@ -5111,12 +5174,11 @@ def documents_timeline(
     since/query 는 MCP `documents` 툴이 "전체를 다 훑지 않고 좁혀서 찾을" 수 있게 추가된 선택적 필터(기본 None, 기존 웹 UI 호출은 동작 그대로). include_hidden=False 면 hidden=0 인 공개 문서만 조회한다. filters: the keyword filters of _documents_filter() (before, pinned, hidden, ids, text, detail, detail_format)."""
     where_sql, params = _documents_filter(since, query, include_hidden=include_hidden, kb_id=kb_id, **filters)
     params.append(limit)
-    wv_col = "worldview_hint" if "worldview_hint" in _column_names(conn, "documents") else "NULL AS worldview_hint"
     return conn.execute(
         f"SELECT id, title, url, source_type, fetched_at, seen, watch_enabled, "
         f"pinned, hidden, coalesce(extraction_status, 'extracted') AS extraction_status, "
         f"(detail IS NOT NULL AND trim(detail) != '') AS has_detail, "
-        f"coalesce(detail_format, 'adoc') AS detail_format, {wv_col} FROM documents {where_sql} "
+        f"coalesce(detail_format, 'adoc') AS detail_format FROM documents {where_sql} "
         f"{DOCUMENTS_ORDER_SQL} LIMIT ?",
         params,
     ).fetchall()
@@ -5211,33 +5273,6 @@ def set_document_title(conn: sqlite3.Connection, document_id: str, title: str | 
             (clean_title, sig_json, document_id),
         )
     conn.commit()
-    return cur.rowcount > 0
-
-
-def set_document_worldview_hint(conn: sqlite3.Connection, document_id: str, worldview_hint: str | None, kb_id: int | None = None, *, commit: bool = True) -> bool:
-    """Update ``documents.worldview_hint`` (``'real'``, ``'fictional'``, ``'mixed'``, or ``None``) and promote personal KB monotonically if needed."""
-    if worldview_hint is not None and worldview_hint not in ("real", "fictional", "mixed"):
-        raise ValueError("invalid_worldview_hint")
-    if "worldview_hint" not in _column_names(conn, "documents"):
-        return False
-
-    if kb_id is None:
-        row = conn.execute("SELECT kb_id FROM documents WHERE id=?", (document_id,)).fetchone()
-        if row is None:
-            return False
-        resolved_kb_id = int(row["kb_id"])
-    else:
-        resolved_kb_id = int(kb_id)
-
-    cur = conn.execute("UPDATE documents SET worldview_hint=? WHERE id=? AND kb_id=?", (worldview_hint, document_id, resolved_kb_id))
-    if cur.rowcount > 0 and worldview_hint in ("fictional", "mixed") and _table_exists(conn, "knowledge_bases"):
-        kb_row = conn.execute("SELECT is_personal FROM knowledge_bases WHERE id=?", (resolved_kb_id,)).fetchone()
-        if kb_row is not None and int(kb_row[0] or 0) == 1:
-            from ..collaboration import worldview as worldview_mod
-
-            worldview_mod.recompute_personal_worldview(conn, resolved_kb_id)
-    if commit:
-        conn.commit()
     return cur.rowcount > 0
 
 
@@ -5494,6 +5529,16 @@ def get_staged_document(conn: sqlite3.Connection, document_id: str, *, kb_id: in
 
 # --- entities ---
 
+UNIT_WORLDVIEWS: tuple[str, ...] = ("real", "fictional")
+
+
+def _checked_worldview(value: str | None) -> str | None:
+    """Return the worldview of a unit as the store holds it: ``'real'``, ``'fictional'``, or ``None`` (not judged). Any other value raises ``ValueError``; the store gives no default (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md U2, U10)."""
+    if value is None or value in UNIT_WORLDVIEWS:
+        return value
+    raise ValueError(f"invalid worldview: {value!r}")
+
+
 def compute_entity_fts_body(ent: Entity) -> str:
     """Compute the FTS body string for an entity outside database write locks."""
     from ..retrieval.tokenizer import get_search_tokenizer
@@ -5513,6 +5558,11 @@ def upsert_entity(
     commit: bool = True,
     precomputed_fts_body: str | None = None,
 ) -> None:
+    """Add or update one entity row and its FTS row.
+
+    ``ent.worldview`` sets the worldview of a new row and of a row that is not judged. A row that has a worldview keeps it (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md U8: the first judgement stays).
+    """
+    wv = _checked_worldview(ent.worldview)
     body = precomputed_fts_body if precomputed_fts_body is not None else compute_entity_fts_body(ent)
     ent.updated_at = time.time()
 
@@ -5520,8 +5570,8 @@ def upsert_entity(
         conn.execute(
             """INSERT INTO entities
             (id,kb_id,type,name,norm_name,aliases,props,observations,sources,provisional,
-             created_at,updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+             created_at,updated_at,worldview)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET
                 kb_id=excluded.kb_id,
                 type=excluded.type,
@@ -5533,12 +5583,13 @@ def upsert_entity(
                 sources=excluded.sources,
                 provisional=excluded.provisional,
                 created_at=COALESCE(entities.created_at, excluded.created_at),
-                updated_at=excluded.updated_at""",
+                updated_at=excluded.updated_at,
+                worldview=COALESCE(entities.worldview, excluded.worldview)""",
             (
                 ent.id, kb_id, ent.type, ent.name, ent.norm_name,
                 json.dumps(ent.aliases, ensure_ascii=False), json.dumps(ent.props, ensure_ascii=False),
                 json.dumps(ent.observations, ensure_ascii=False), json.dumps(ent.sources, ensure_ascii=False),
-                int(ent.provisional), ent.created_at, ent.updated_at,
+                int(ent.provisional), ent.created_at, ent.updated_at, wv,
             ),
         )
         conn.execute("DELETE FROM entities_fts WHERE entity_id=?", (ent.id,))
@@ -5674,6 +5725,7 @@ def _row_to_entity(row: sqlite3.Row) -> Entity:
         observations=json.loads(row["observations"] or "[]"),
         sources=json.loads(row["sources"] or "[]"),
         provisional=bool(row["provisional"]),
+        worldview=row["worldview"],
         created_at=row["created_at"] or 0.0,
         updated_at=row["updated_at"] or 0.0,
     )
@@ -5844,6 +5896,7 @@ def _proposition_row_to_dict(row: sqlite3.Row, evidence: list[dict[str, Any]] | 
         "recorded_at": float(row["recorded_at"]),
         "superseded_at": float(row["superseded_at"]) if row["superseded_at"] is not None else None,
         "contradiction_group_id": str(row["contradiction_group_id"]) if row["contradiction_group_id"] is not None else None,
+        "worldview": str(row["worldview"]) if row["worldview"] is not None else None,
         "evidence": list(evidence) if evidence is not None else [],
     }
 
@@ -5858,7 +5911,7 @@ def _hydrate_proposition_evidence(conn: sqlite3.Connection, prop_rows: Sequence[
         for start in range(0, len(unique_prop_ids), 500):
             part = unique_prop_ids[start : start + 500]
             placeholders = ",".join("?" for _ in part)
-            ev_rows = conn.execute(f"SELECT id, proposition_id, kb_id, document_id, extraction_id, quote, span_start, span_end, recorded_at FROM proposition_evidence WHERE proposition_id IN ({placeholders}) ORDER BY id ASC", tuple(part)).fetchall()
+            ev_rows = conn.execute(f"SELECT id, proposition_id, kb_id, document_id, extraction_id, quote, span_start, span_end, recorded_at, worldview FROM proposition_evidence WHERE proposition_id IN ({placeholders}) ORDER BY id ASC", tuple(part)).fetchall()
             for ev in ev_rows:
                 pid = str(ev["proposition_id"])
                 evidence_by_prop.setdefault(pid, []).append({
@@ -5871,14 +5924,19 @@ def _hydrate_proposition_evidence(conn: sqlite3.Connection, prop_rows: Sequence[
                     "span_start": int(ev["span_start"]) if ev["span_start"] is not None else None,
                     "span_end": int(ev["span_end"]) if ev["span_end"] is not None else None,
                     "recorded_at": float(ev["recorded_at"]),
+                    "worldview": str(ev["worldview"]) if ev["worldview"] is not None else None,
                 })
     return [_proposition_row_to_dict(r, evidence_by_prop.get(str(r["id"]), [])) for r in prop_rows]
 
 
-def upsert_proposition(conn: sqlite3.Connection, *, kb_id: int = 0, subject_entity_id: str, predicate: str, object_entity_id: str | None = None, literal_text: str | None = None, origin: str = "asserted", rule_id: str | None = None, provisional: bool = False, confidence: float = 1.0, valid_from: str | None = None, valid_to: str | None = None, recorded_at: float | None = None, superseded_at: float | None = None, contradiction_group_id: str | None = None, commit: bool = True) -> dict[str, Any]:
-    """Insert or update a canonical proposition row with normalized UTC temporal bounds and deterministic ID."""
+def upsert_proposition(conn: sqlite3.Connection, *, kb_id: int = 0, subject_entity_id: str, predicate: str, object_entity_id: str | None = None, literal_text: str | None = None, origin: str = "asserted", rule_id: str | None = None, provisional: bool = False, confidence: float = 1.0, valid_from: str | None = None, valid_to: str | None = None, recorded_at: float | None = None, superseded_at: float | None = None, contradiction_group_id: str | None = None, worldview: str | None = None, commit: bool = True) -> dict[str, Any]:
+    """Insert or update a canonical proposition row with normalized UTC temporal bounds and deterministic ID.
+
+    ``worldview`` is the direct value of a proposition that has no evidence row (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md U7, Section 8). A ``rule_inferred`` proposition takes each given value, also ``None``: the inference rule gives it. A proposition of another origin takes the value only while it is not judged, and as soon as it has evidence rows the summary of those rows replaces the value (``sync_proposition_worldview``). The worldview is not a part of the deterministic ID and not a part of the natural key.
+    """
     if origin not in PROPOSITION_ORIGINS:
         raise ValueError(f"invalid proposition origin: {origin!r}")
+    wv = _checked_worldview(worldview)
     conf = float(confidence)
     if not (0.0 <= conf <= 1.0):
         raise ValueError(f"confidence must be between 0.0 and 1.0, got {confidence!r}")
@@ -5890,17 +5948,19 @@ def upsert_proposition(conn: sqlite3.Connection, *, kb_id: int = 0, subject_enti
     conn.execute(
         """
         INSERT INTO propositions
-        (id, kb_id, subject_entity_id, predicate, object_entity_id, literal_text, origin, rule_id, provisional, confidence, valid_from, valid_to, recorded_at, superseded_at, contradiction_group_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, kb_id, subject_entity_id, predicate, object_entity_id, literal_text, origin, rule_id, provisional, confidence, valid_from, valid_to, recorded_at, superseded_at, contradiction_group_id, worldview)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             confidence = MAX(propositions.confidence, excluded.confidence),
             provisional = CASE WHEN propositions.provisional = 0 OR excluded.provisional = 0 THEN 0 ELSE 1 END,
             rule_id = COALESCE(excluded.rule_id, propositions.rule_id),
             superseded_at = excluded.superseded_at,
-            contradiction_group_id = COALESCE(excluded.contradiction_group_id, propositions.contradiction_group_id)
+            contradiction_group_id = COALESCE(excluded.contradiction_group_id, propositions.contradiction_group_id),
+            worldview = CASE WHEN propositions.origin = 'rule_inferred' THEN excluded.worldview ELSE COALESCE(propositions.worldview, excluded.worldview) END
         """,
-        (prop_id, int(kb_id), subject_entity_id, predicate, norm_obj, norm_lit, origin, rule_id, int(bool(provisional)), conf, norm_vf, norm_vt, rec_at, superseded_at, contradiction_group_id),
+        (prop_id, int(kb_id), subject_entity_id, predicate, norm_obj, norm_lit, origin, rule_id, int(bool(provisional)), conf, norm_vf, norm_vt, rec_at, superseded_at, contradiction_group_id, wv),
     )
+    sync_proposition_worldview(conn, [prop_id])
     if commit:
         conn.commit()
     row = conn.execute("SELECT * FROM propositions WHERE id = ?", (prop_id,)).fetchone()
@@ -5909,8 +5969,12 @@ def upsert_proposition(conn: sqlite3.Connection, *, kb_id: int = 0, subject_enti
     return _hydrate_proposition_evidence(conn, [row])[0]
 
 
-def add_proposition_evidence(conn: sqlite3.Connection, *, proposition_id: str, kb_id: int = 0, document_id: str | None = None, extraction_id: int | None = None, quote: str | None = None, span_start: int | None = None, span_end: int | None = None, recorded_at: float | None = None, commit: bool = True) -> bool:
-    """Attach idempotent provenance evidence to a proposition. Returns True if a new row was inserted."""
+def add_proposition_evidence(conn: sqlite3.Connection, *, proposition_id: str, kb_id: int = 0, document_id: str | None = None, extraction_id: int | None = None, quote: str | None = None, span_start: int | None = None, span_end: int | None = None, recorded_at: float | None = None, worldview: str | None = None, commit: bool = True) -> bool:
+    """Attach idempotent provenance evidence to a proposition. Returns True if a new row was inserted.
+
+    ``worldview`` is the judgement that the document of this row gives to the proposition (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md U6). When the row is there already and is not judged, it takes the given value; a row that has a worldview keeps it. After each call the summary of the proposition follows its evidence rows (``sync_proposition_worldview``).
+    """
+    wv = _checked_worldview(worldview)
     resolved_doc_id: str | None = None
     if isinstance(document_id, str) and document_id.strip():
         doc_candidate = document_id.strip()
@@ -5926,14 +5990,69 @@ def add_proposition_evidence(conn: sqlite3.Connection, *, proposition_id: str, k
     cur = conn.execute(
         """
         INSERT OR IGNORE INTO proposition_evidence
-        (proposition_id, kb_id, document_id, extraction_id, quote, span_start, span_end, recorded_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        (proposition_id, kb_id, document_id, extraction_id, quote, span_start, span_end, recorded_at, worldview)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (proposition_id, int(kb_id), resolved_doc_id, resolved_ext_id, norm_quote, span_start, span_end, rec_at),
+        (proposition_id, int(kb_id), resolved_doc_id, resolved_ext_id, norm_quote, span_start, span_end, rec_at, wv),
     )
+    inserted = cur.rowcount == 1
+    if not inserted and wv is not None:
+        # The row of the dedup index (idx_proposition_evidence_dedup) is there already: give it the judgement when it has none.
+        conn.execute(
+            "UPDATE proposition_evidence SET worldview = ? WHERE worldview IS NULL AND proposition_id = ? AND COALESCE(document_id, '') = COALESCE(?, '') AND COALESCE(extraction_id, -1) = COALESCE(?, -1) AND COALESCE(span_start, -1) = COALESCE(?, -1) AND COALESCE(span_end, -1) = COALESCE(?, -1) AND COALESCE(quote, '') = COALESCE(?, '')",
+            (wv, proposition_id, resolved_doc_id, resolved_ext_id, span_start, span_end, norm_quote),
+        )
+    sync_proposition_worldview(conn, [proposition_id])
     if commit:
         conn.commit()
-    return cur.rowcount == 1
+    return inserted
+
+
+def _sync_relation_worldview(conn: sqlite3.Connection, kb_id: int, source_id: str, rel_type: str, target_id: str) -> None:
+    """Set ``relations.worldview`` of one triple to the summary of its active propositions. A triple that has no active proposition keeps its value."""
+    if not _table_exists(conn, "relations"):
+        return
+    active = conn.execute("SELECT worldview FROM propositions WHERE kb_id = ? AND subject_entity_id = ? AND predicate = ? AND object_entity_id = ? AND superseded_at IS NULL", (int(kb_id), source_id, rel_type, target_id)).fetchall()
+    if not active:
+        return
+    summary = summary_worldview(r[0] for r in active)
+    conn.execute("UPDATE relations SET worldview = ? WHERE kb_id = ? AND type = ? AND source_id = ? AND target_id = ? AND worldview IS NOT ?", (summary, int(kb_id), rel_type, source_id, target_id, summary))
+
+
+def sync_proposition_worldview(conn: sqlite3.Connection, proposition_ids: Sequence[str], *, commit: bool = False) -> None:
+    """Compute ``propositions.worldview`` again from the evidence rows, and ``relations.worldview`` from the propositions (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md U7, Section 6).
+
+    - A proposition that has evidence rows gets the summary of their worldviews: ``'real'`` when one row is ``'real'``; else ``'fictional'`` when one row is ``'fictional'``; else ``NULL`` (not judged).
+    - A proposition without an evidence row keeps its value.
+    - A ``rule_inferred`` proposition keeps its value also when it has evidence rows: the inference rule gives its worldview (Section 8), and its evidence rows name the documents of its premises, not a judgement of the statement.
+    - For each given proposition that is a relation, the ``relations`` row of the same triple gets the summary of the active propositions of the triple, with the same precedence.
+    """
+    ids = list(dict.fromkeys(str(pid) for pid in proposition_ids if pid))
+    if not ids or not _table_exists(conn, "propositions"):
+        return
+    has_evidence_table = _table_exists(conn, "proposition_evidence")
+    triples: dict[tuple[int, str, str, str], None] = {}
+    for start in range(0, len(ids), 500):
+        part = ids[start : start + 500]
+        placeholders = ",".join("?" for _ in part)
+        if has_evidence_table:
+            conn.execute(
+                f"""
+                UPDATE propositions SET worldview = (
+                    SELECT CASE WHEN SUM(pe.worldview = 'real') > 0 THEN 'real' WHEN SUM(pe.worldview = 'fictional') > 0 THEN 'fictional' END
+                    FROM proposition_evidence pe WHERE pe.proposition_id = propositions.id
+                )
+                WHERE id IN ({placeholders}) AND origin != 'rule_inferred'
+                  AND EXISTS (SELECT 1 FROM proposition_evidence pe WHERE pe.proposition_id = propositions.id)
+                """,
+                tuple(part),
+            )
+        for r in conn.execute(f"SELECT DISTINCT kb_id, subject_entity_id, predicate, object_entity_id FROM propositions WHERE id IN ({placeholders}) AND object_entity_id IS NOT NULL AND predicate != 'observation'", tuple(part)).fetchall():
+            triples[(int(r[0]), str(r[1]), str(r[2]), str(r[3]))] = None
+    for t_kb, subj_id, pred, obj_id in triples:
+        _sync_relation_worldview(conn, t_kb, subj_id, pred, obj_id)
+    if commit:
+        conn.commit()
 
 
 def list_entity_propositions(conn: sqlite3.Connection, entity_id: str, *, kb_id: int | None = None, include_superseded: bool = False, include_inferred: bool = True, as_of: str | None = None, direction: str = "all") -> list[dict[str, Any]]:
@@ -6082,26 +6201,33 @@ def _compute_proposition_envelope(active_rows: Sequence[sqlite3.Row | Mapping[st
 
 
 def _sync_relation_from_active_propositions(conn: sqlite3.Connection, kb_id: int, source_id: str, rel_type: str, target_id: str) -> None:
-    """Recompute surviving relation origin, rule_id, and temporal bounds from active propositions."""
+    """Recompute surviving relation origin, rule_id, temporal bounds, and worldview from active propositions."""
     if not _table_exists(conn, "relations") or not _table_exists(conn, "propositions"):
         return
     rel_cols = _column_names(conn, "relations")
-    if not {"valid_from", "valid_to", "origin", "rule_id"}.issubset(rel_cols):
+    if not {"valid_from", "valid_to", "origin", "rule_id", "worldview"}.issubset(rel_cols):
         return
     rel_row = conn.execute("SELECT id FROM relations WHERE kb_id = ? AND type = ? AND source_id = ? AND target_id = ?", (int(kb_id), rel_type, source_id, target_id)).fetchone()
     if rel_row is None:
         return
-    active_rows = conn.execute("SELECT origin, rule_id, valid_from, valid_to FROM propositions WHERE kb_id = ? AND subject_entity_id = ? AND predicate = ? AND object_entity_id = ? AND superseded_at IS NULL", (int(kb_id), source_id, rel_type, target_id)).fetchall()
+    active_rows = conn.execute("SELECT origin, rule_id, valid_from, valid_to, worldview FROM propositions WHERE kb_id = ? AND subject_entity_id = ? AND predicate = ? AND object_entity_id = ? AND superseded_at IS NULL", (int(kb_id), source_id, rel_type, target_id)).fetchall()
     if not active_rows:
         return
     synced_origin, synced_rule_id, synced_vf, synced_vt = _compute_proposition_envelope(active_rows)
-    conn.execute("UPDATE relations SET origin = ?, rule_id = ?, valid_from = ?, valid_to = ? WHERE id = ? AND kb_id = ?", (synced_origin, synced_rule_id, synced_vf, synced_vt, str(rel_row["id"]), int(kb_id)))
+    synced_wv = summary_worldview(ar["worldview"] for ar in active_rows)
+    conn.execute("UPDATE relations SET origin = ?, rule_id = ?, valid_from = ?, valid_to = ?, worldview = ? WHERE id = ? AND kb_id = ?", (synced_origin, synced_rule_id, synced_vf, synced_vt, synced_wv, str(rel_row["id"]), int(kb_id)))
 
 
-def upsert_relation(conn: sqlite3.Connection, rel: Relation, kb_id: int = 0, *, origin: str = "asserted", rule_id: str | None = None, valid_from: str | None = None, valid_to: str | None = None, literal_text: str | None = None, extraction_id: int | None = None, evidence: Sequence[dict[str, Any]] | None = None, commit: bool = True) -> bool:
-    """Add or update one relation and mirror its canonical proposition and evidence when endpoint entities exist. Return True when the relations row is new."""
+def upsert_relation(conn: sqlite3.Connection, rel: Relation, kb_id: int = 0, *, origin: str = "asserted", rule_id: str | None = None, valid_from: str | None = None, valid_to: str | None = None, literal_text: str | None = None, extraction_id: int | None = None, evidence: Sequence[dict[str, Any]] | None = None, worldview: str | None = None, commit: bool = True) -> bool:
+    """Add or update one relation and mirror its canonical proposition and evidence when endpoint entities exist. Return True when the relations row is new.
+
+    ``worldview`` is the judgement of this call (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md U4, U6). For the origin ``asserted`` or ``cross_linked`` each evidence row that the call adds gets it, and an evidence row of the same document that is not judged gets it. A proposition of these origins that has no evidence row takes it as its direct value while it is not judged. For the origin ``rule_inferred`` the proposition gets it (the inference rule gives the value), and the evidence rows get no worldview. ``relations.worldview`` is the summary of the active propositions of the triple. A new ``relations`` row starts with ``worldview``, or with ``rel.worldview`` when ``worldview`` is ``None``; this value stays only while no proposition mirrors the relation.
+    """
     if origin not in PROPOSITION_ORIGINS:
         raise ValueError(f"invalid proposition origin: {origin!r}")
+    wv = _checked_worldview(worldview)
+    row_wv = wv if wv is not None else _checked_worldview(rel.worldview)
+    evidence_wv = None if origin == "rule_inferred" else wv
     props_dict: dict[str, Any] = dict(rel.props or {})
     raw_vf = valid_from if valid_from is not None else (props_dict.get("valid_from") if props_dict.get("valid_from") is not None else props_dict.get("valid_at"))
     raw_vt = valid_to if valid_to is not None else (props_dict.get("valid_to") if props_dict.get("valid_to") is not None else props_dict.get("invalid_at"))
@@ -6122,10 +6248,10 @@ def upsert_relation(conn: sqlite3.Connection, rel: Relation, kb_id: int = 0, *, 
     if row is None:
         cur = conn.execute(
             """INSERT INTO relations
-            (id,kb_id,type,source_id,target_id,props,sources,confidence,provisional,created_at,origin,rule_id,valid_from,valid_to,recorded_at,superseded_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)
+            (id,kb_id,type,source_id,target_id,props,sources,confidence,provisional,created_at,origin,rule_id,valid_from,valid_to,recorded_at,superseded_at,worldview)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)
             ON CONFLICT(kb_id, type, source_id, target_id) DO NOTHING""",
-            (rel.id, kb_id, rel.type, rel.source_id, rel.target_id, json.dumps(props_dict, ensure_ascii=False), json.dumps(rel.sources, ensure_ascii=False), conf, int(rel.provisional), rel.created_at, origin, rule_id, norm_vf, norm_vt, rec_at),
+            (rel.id, kb_id, rel.type, rel.source_id, rel.target_id, json.dumps(props_dict, ensure_ascii=False), json.dumps(rel.sources, ensure_ascii=False), conf, int(rel.provisional), rel.created_at, origin, rule_id, norm_vf, norm_vt, rec_at, row_wv),
         )
         added = cur.rowcount == 1
         if not added:
@@ -6172,7 +6298,7 @@ def upsert_relation(conn: sqlite3.Connection, rel: Relation, kb_id: int = 0, *, 
         src_exists = conn.execute("SELECT 1 FROM entities WHERE id=? AND kb_id=?", (rel.source_id, kb_id)).fetchone() is not None
         tgt_exists = conn.execute("SELECT 1 FROM entities WHERE id=? AND kb_id=?", (rel.target_id, kb_id)).fetchone() is not None
         if kb_exists and src_exists and tgt_exists:
-            prop = upsert_proposition(conn, kb_id=kb_id, subject_entity_id=rel.source_id, predicate=rel.type, object_entity_id=rel.target_id, literal_text=prop_lit, origin=origin, rule_id=rule_id, provisional=bool(rel.provisional), confidence=conf, valid_from=prop_vf, valid_to=prop_vt, recorded_at=rec_at, superseded_at=None, commit=False)
+            prop = upsert_proposition(conn, kb_id=kb_id, subject_entity_id=rel.source_id, predicate=rel.type, object_entity_id=rel.target_id, literal_text=prop_lit, origin=origin, rule_id=rule_id, provisional=bool(rel.provisional), confidence=conf, valid_from=prop_vf, valid_to=prop_vt, recorded_at=rec_at, superseded_at=None, worldview=wv, commit=False)
             prop_id = str(prop["id"])
             if origin in ("asserted", "cross_linked"):
                 if prop_vf is None and prop_vt is None:
@@ -6200,15 +6326,19 @@ def upsert_relation(conn: sqlite3.Connection, rel: Relation, kb_id: int = 0, *, 
                     end_val = ev.get("span_end", ev.get("end"))
                     if isinstance(doc_val, str) and doc_val.strip():
                         seen_docs.add(doc_val.strip())
-                    add_proposition_evidence(conn, proposition_id=prop_id, kb_id=kb_id, document_id=doc_val, extraction_id=ext_val, quote=quote_val, span_start=start_val, span_end=end_val, recorded_at=rec_at, commit=False)
+                    add_proposition_evidence(conn, proposition_id=prop_id, kb_id=kb_id, document_id=doc_val, extraction_id=ext_val, quote=quote_val, span_start=start_val, span_end=end_val, recorded_at=rec_at, worldview=evidence_wv, commit=False)
             for src_doc in rel.sources or []:
                 if isinstance(src_doc, str) and src_doc.strip() and src_doc.strip() not in seen_docs:
                     doc_str = src_doc.strip()
                     doc_exists = conn.execute("SELECT 1 FROM documents WHERE id=?", (doc_str,)).fetchone() is not None
                     if doc_exists and extraction_id is None and conn.execute("SELECT 1 FROM proposition_evidence WHERE proposition_id = ? AND document_id = ? LIMIT 1", (prop_id, doc_str)).fetchone() is not None:
+                        if evidence_wv is not None:
+                            # The document has evidence rows of this proposition already: the rows that are not judged take the judgement of this call (one document gives one judgement of a unit, U6).
+                            conn.execute("UPDATE proposition_evidence SET worldview = ? WHERE proposition_id = ? AND document_id = ? AND worldview IS NULL", (evidence_wv, prop_id, doc_str))
                         continue
                     if doc_exists or extraction_id is not None:
-                        add_proposition_evidence(conn, proposition_id=prop_id, kb_id=kb_id, document_id=doc_str if doc_exists else None, extraction_id=extraction_id, recorded_at=rec_at, commit=False)
+                        add_proposition_evidence(conn, proposition_id=prop_id, kb_id=kb_id, document_id=doc_str if doc_exists else None, extraction_id=extraction_id, recorded_at=rec_at, worldview=evidence_wv, commit=False)
+            sync_proposition_worldview(conn, [prop_id])
 
     if commit:
         conn.commit()
@@ -6221,6 +6351,7 @@ def _row_to_relation(r: sqlite3.Row) -> Relation:
         target_id=r["target_id"], props=json.loads(r["props"] or "{}"),
         sources=json.loads(r["sources"] or "[]"),
         confidence=r["confidence"], provisional=bool(r["provisional"]),
+        worldview=r["worldview"],
         created_at=r["created_at"] or 0.0,
     )
 
@@ -10089,6 +10220,13 @@ def _cleanup_document_proposition_evidence(conn: sqlite3.Connection, document_id
                 del_sql += " AND kb_id = ?"
                 del_params.append(int(kb_id))
             conn.execute(del_sql, tuple(del_params))
+
+        # The summary of each proposition that stays follows its evidence rows again (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md U7). A proposition that stays without an evidence row is not judged: its judgement went with the document. A 'rule_inferred' proposition keeps its value (the inference rule gives it).
+        for start in range(0, len(affected_prop_ids), 500):
+            st_part = affected_prop_ids[start : start + 500]
+            st_ph = ",".join("?" for _ in st_part)
+            conn.execute(f"UPDATE propositions SET worldview = NULL WHERE id IN ({st_ph}) AND origin != 'rule_inferred' AND worldview IS NOT NULL AND NOT EXISTS (SELECT 1 FROM proposition_evidence pe WHERE pe.proposition_id = propositions.id)", tuple(st_part))
+        sync_proposition_worldview(conn, affected_prop_ids)
     return deleted_ev
 
 

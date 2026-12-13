@@ -5,8 +5,8 @@
 <title>$title</title>
 <link rel="canonical" href="$canonical"/>
 <style>
-:root{color-scheme:light dark;--bg:#ffffff;--fg:#1f2328;--muted:#57606a;--line:#d0d7de;--card:#f6f8fa;--accent:#0969da}
-@media (prefers-color-scheme: dark){:root{--bg:#0d1117;--fg:#e6edf3;--muted:#8b949e;--line:#30363d;--card:#161b22;--accent:#58a6ff}}
+:root{color-scheme:light dark;--bg:#ffffff;--fg:#1f2328;--muted:#57606a;--line:#d0d7de;--card:#f6f8fa;--accent:#0969da;--fic:#bf3989;--fic-bg:#ffeff7}
+@media (prefers-color-scheme: dark){:root{--bg:#0d1117;--fg:#e6edf3;--muted:#8b949e;--line:#30363d;--card:#161b22;--accent:#58a6ff;--fic:#f778ba;--fic-bg:#38142a}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 system-ui,-apple-system,"Noto Sans KR",sans-serif}
 .el-wrap{display:grid;grid-template-columns:minmax(0,1fr) 380px;min-height:100vh}
@@ -23,6 +23,11 @@ body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 system-ui,-appl
 .el-rel{color:var(--muted);font-size:.82rem;margin-right:6px}
 .el-note{margin-top:24px;color:var(--muted);font-size:.82rem;border-top:1px solid var(--line);padding-top:12px}
 .el-panel a{color:var(--accent)}
+/* Worldview marks (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 16): the mark of the entity after its name, and the mark of a fictional statement. */
+.el-wv{display:inline-block;margin-left:6px;padding:0 8px;border:1px solid transparent;border-radius:999px;font-size:.75rem;font-weight:600;line-height:1.6;vertical-align:middle;background:var(--card);color:var(--accent)}
+.el-wv.fictional{background:var(--fic-bg);color:var(--fic)}
+.el-wv.mixed{border-color:var(--fic)}
+.el-wv-mark{display:inline-block;margin-left:6px;padding:0 6px;border-radius:999px;font-size:.7rem;font-weight:600;background:var(--fic-bg);color:var(--fic)}
 @media (max-width: 860px){.el-wrap{grid-template-columns:1fr}.el-graph{min-height:48vh;border-right:0;border-bottom:1px solid var(--line)}}
 </style>
 </head>
@@ -46,7 +51,7 @@ $panel
   var G = window.ClaireGraph, el = document.getElementById('entity-net');
   if(!G || !G.DataSet || !G.Network || !el) return;
   var dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-  var colors = {Tool:'#1f6feb',Framework:'#8957e5',Model:'#bf3989',Paper:'#bf8700',Article:'#1a7f37',Repo:'#1b7c83',Concept:'#cf222e',Person:'#bc4c00',Org:'#9a6700',Event:'#0969da',Note:'#6e7781'};
+  var colors = {Tool:'#1f6feb',Framework:'#8957e5',Model:'#bf3989',Paper:'#bf8700',Article:'#1a7f37',Repo:'#1b7c83',Concept:'#cf222e',Person:'#bc4c00',Org:'#9a6700',Event:'#0969da',Place:'#6e8b00',CreativeWork:'#a626a4',PhysicalObject:'#7d5a3c',Note:'#6e7781'};
   var border = dark ? '#30363d' : '#d0d7de', lit = dark ? '#58a6ff' : '#0969da', font = dark ? '#e6edf3' : '#1f2328';
   var groups = {};
   data.nodes.forEach(function(n){ var c = colors[n.group] || '#8b949e'; groups[n.group] = {color:{background:c,border:border,highlight:{background:c,border:lit},hover:{background:c,border:lit}}}; });

@@ -5,13 +5,6 @@
       <button type="button" data-close-dialog="modal-ingest" class="claire-dialog-close" data-i18n-aria-label="common.action.close" aria-label="${t:common.action.close}"><span data-icon="close"></span></button>
     </div>
     <p class="claire-dialog-intro" data-i18n="ws.ingest.intro">${t:ws.ingest.intro}</p>
-    <div id="ingest-fiction-notice" class="claire-note fic" role="note">
-      <div>
-        <span data-i18n="campaign.standing">${t:campaign.standing}</span>
-        <a href="/themes?knowledge_type=fictional" data-i18n="campaign.fictional_themes_link">${t:campaign.fictional_themes_link}</a>
-      </div>
-      <button type="button" id="btn-ingest-create-kb" class="claire-btn claire-btn-sm sec" data-i18n="campaign.make_kb_link">${t:campaign.make_kb_link}</button>
-    </div>
     <div class="ingest-field">
       <label class="ingest-label" for="ingin"><span data-i18n="ws.ingest.material">${t:ws.ingest.material}</span> <span class="ingest-help" data-i18n="ws.ingest.url_or_text">${t:ws.ingest.url_or_text}</span></label>
       <textarea id="ingin" rows="5" required autofocus placeholder="https://example.com/article"></textarea>
@@ -46,7 +39,6 @@
       </div>
     </fieldset>
     <p id="ingest-modal-msg" class="claire-dialog-msg" role="status" aria-live="polite"></p>
-    <div id="ingest-notices" class="claire-dialog-result"></div>
     <div class="claire-dialog-foot">
       <button type="button" data-close-dialog="modal-ingest" class="sec" data-i18n="common.action.cancel">${t:common.action.cancel}</button>
       <button type="submit" id="btn-submit-ingest" class="pri"><span data-icon="plus"></span> <span data-i18n="ws.ingest.start">${t:ws.ingest.start}</span></button>

@@ -36,7 +36,7 @@ async function answerFederation(page, calls) {
     return route.fulfill(json({ following: { id: '7', request: DAN.iri, actor_iri: null, actor_type: null, display_name: null, state: 'pending', created_at: NOW, updated_at: NOW }, created: true }, 202));
   });
   await page.route('**/api/federation/objects?**', route => route.fulfill(json({ total: 0, items: [], next_max_id: null })));
-  await page.route('**/api/syndication/mediation', route => route.fulfill(json({ contributions: [], bridges: [], worldview_unverified: [], counts: { total: 0, contributions: 0, bridges: 0, worldview_unverified: 0 }, routable_kbs: [] })));
+  await page.route('**/api/syndication/mediation', route => route.fulfill(json({ contributions: [], bridges: [], counts: { total: 0, contributions: 0, bridges: 0 }, routable_kbs: [] })));
 }
 
 test.describe('Fediverse lookup of the command palette (FNU1a)', () => {

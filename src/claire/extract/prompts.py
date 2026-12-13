@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from ..ontology.base import Document
-    from .provider import MergeCandidate, RelationCandidate
+    from .provider import MergeCandidate, RelationCandidate, WorldviewJudgementRequest
 
 Worldview = Literal["real", "fictional"]
 _WORLDVIEWS: tuple[Worldview, ...] = ("real", "fictional")
@@ -33,7 +33,8 @@ def _validate_worldview(worldview: str) -> Worldview:
 # v12: per-document worldview_hint ('real' | 'fictional' | 'mixed') classification during extraction.
 # v13: 초록(summary)에는 괄호 표현을 쓰지 않고, observations와 key_claims의 설명 괄호는 앞말과 한 칸 띄어 쓴다 (owner, 2026-12-10).
 # v14: exclude bibliography/reference lists, acknowledgements/funding notices, author biographies, boilerplate, and raw timestamp/log dumps from extraction and document summary prompts.
-PROMPT_VERSION = "extract-v14"
+# v15: one extraction prompt for a personal knowledge base that extracts real and in-universe knowledge together and judges each unit: `worldview` of each entity and relation, `observations` (real) and `fictional_observations`. No `worldview_hint` and no fictional prompt variant (docs/design/KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 5).
+PROMPT_VERSION = "extract-v15"
 # 프레젠테이션 저작 프롬프트 버전
 PRESENTATION_PROMPT_VERSION = "pres-v2"
 
@@ -51,29 +52,52 @@ PARENTHESES_RULE_SHORT_KO = "설명 괄호는 앞말과 한 칸 띄어 쓴다"
 PARENTHESES_RULE_SHORT_EN = "one space before an explanatory parenthesis"
 ABSTRACT_NO_PARENTHESES_EN = "Do NOT use parenthetical expressions '( )' in the summary. Do not put an original-language term, an abbreviation, an example, or a number in parentheses; write it as a part of the sentence or leave it out."
 
+# The worldview rules of a knowledge unit (rules U3 and U4 of docs/design/KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md). The extraction prompt (`extract-v15`) and the worldview judgement prompt (`worldview-judge-v1`) use the same text. A change here changes both prompts and needs a new version of both.
+WORLDVIEW_ENTITY_RULES = (
+    '  * "fictional": the thing exists only in a fiction (a character, an invented place, an invented organization, object, technology, or event).\n'
+    '  * "real": the thing exists or existed in the real world. A real person, place, or organization that a fiction uses is "real". A creative work (a novel, a film, a game) is "real", because the work exists in the real world.'
+)
+WORLDVIEW_RELATION_RULE = '"real" when the statement of the relation is true in the real world; "fictional" when it is true only in a fiction. It does not follow from the worldview of the two entities.'
+WORLDVIEW_EXAMPLES = (
+    '  * The author and the publication year of a novel are "real" statements: the novel is a "real" entity, and these statements go to its `observations` and to "real" relations.\n'
+    '  * A character of the novel is a "fictional" entity.\n'
+    '  * "The hero lives in London" is a "fictional" statement about the "real" entity London: it goes to `fictional_observations` of London, and a relation for it is "fictional".\n'
+    '  * "Actor A voices character C" is a "real" relation between a "real" entity and a "fictional" entity.'
+)
+# The version of the worldview judgement prompt (`judge_worldview_prompt`). The judgement gives a worldview to the units of a stored extraction that has none (docs/design/KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 14). The new `extractions` row of a judgement has this `prompt_version`.
+WORLDVIEW_JUDGE_PROMPT_VERSION = "worldview-judge-v1"
+
 _SYS = """You extract a knowledge-graph fragment from a single source document for a
-personal knowledge base about AI/software tools and research.
+personal knowledge base. The document can state real-world knowledge (tools, research, history, people, organizations, works...), in-universe knowledge of a fiction (stories, games, literature, lore, worldbuilding), or both. Extract the two kinds together, and separate them with the worldview fields below.
 
 {ontology}{reference_lexicon_block}
 
 Rules:
-- LANGUAGE & STYLE: write `summary`, every `observations` item, and `key_claims` in Korean
-  (한국어) using formal/declarative written style (문어체 / 서술체: e.g. '~한다', '~이다', '~함' without conversational honorifics like '~합니다', '~해요'), REGARDLESS of the source document's language. Keep proper nouns, product/tool/model names, org names, and technical terms in their original form — do NOT transliterate (e.g. "OpenSkill", "arXiv", "LLM agent" stay as-is). Entity `name` and `aliases` stay in their canonical original form (usually the original language).
+- LANGUAGE & STYLE: write `summary`, every `observations` and `fictional_observations` item, and `key_claims` in Korean
+  (한국어) using formal/declarative written style (문어체 / 서술체: e.g. '~한다', '~이다', '~함' without conversational honorifics like '~합니다', '~해요'), REGARDLESS of the source document's language. Keep proper nouns, product/tool/model names, org names, character/work/faction/place names, canon terms, and technical terms in their original form — do NOT transliterate (e.g. "OpenSkill", "arXiv", "LLM agent" stay as-is). Entity `name` and `aliases` stay in their canonical original form (usually the original language).
 - summary: 1-3 factual sentences in Korean written style (문어체: ~한다/~이다) providing a comprehensive executive summary (초록) in pure plain text ONLY (평문).
-  * Scope: You MUST summarize the entire document across its core problem, specific technical solution/architecture/mechanisms, and key outcomes/conclusions.
+  * Scope: You MUST summarize the entire document across its core problem or subject, specific technical solution/architecture/mechanisms or events/settings, and key outcomes/conclusions.
   * NO Preface/Prologue: NEVER write an introductory preface (서문/머리말), teaser, or outline of what the document will discuss. Do NOT merely summarize the opening paragraphs, motivation, or background.
-  * NO Meta-phrasing: NEVER use introductory meta-phrases such as '이 글은/본 문서는 ~를 다룬다', '~에 대해 소개한다', '~의 배경을 살펴본다', or '~를 설명한다'. Write direct, substantive factual statements of what was built, how it works, and what was achieved.
+  * NO Meta-phrasing: NEVER use introductory meta-phrases such as '이 글은/본 문서는 ~를 다룬다', '~에 대해 소개한다', '~의 배경을 살펴본다', or '~를 설명한다'. Write direct, substantive factual statements of what was built, how it works, what occurs, and what was achieved or established.
   * Plain text ONLY: Do NOT use any AsciiDoc or Markdown markup syntax (e.g. NEVER use headers like '= Title' or '== Section', block markers like '[NOTE]', tables '|===', links 'link:...', lists, bold/italic, or quote formatting).
   * NO parentheses: {abstract_no_parentheses}
-- PARENTHESES (every `observations` item and `key_claims`; not `summary`, and not an entity `name` or `aliases`): {parentheses_rule}
-- entities: the key things this document is ABOUT (tools, repos, models, people, orgs, concepts...).
+- PARENTHESES (every `observations` and `fictional_observations` item and `key_claims`; not `summary`, and not an entity `name` or `aliases`): {parentheses_rule}
+- entities: the key things this document is ABOUT (tools, repos, models, people, orgs, concepts, works, characters, factions, places, items, events...). Do NOT force narrative, game, or literary entities into software or tool types when a person, organization, work, place, or concept type fits better.
   * Cross-lingual & Canonical Aliases: For proper nouns (characters, persons, organizations, tools, concepts) in translated or localized documents (e.g., Korean text of a foreign or multilingual work), populate `aliases` with the standard English/original name, transliteration variants, and canonical full/short names when known from the text or domain context (e.g., extracting `name="마커스"` with `aliases=["Marcus"]`, `name="울리히"` with `aliases=["Ulrich"]`, `name="이니그마"` with `aliases=["Enigma"]`, `name="메디슨 포켓"` with `aliases=["Medicine Pocket"]`, `name="라플라스"` with `aliases=["Laplace", "Laplace Scientific Computing Center", "라플라스 연구 센터"]`).
-- TABLES & DATA MATRICES: When the document contains tables, benchmarks, or comparison matrices,
+- WORLDVIEW OF AN ENTITY (`worldview` of each entity, required, "real" or "fictional"): where the thing exists.
+{worldview_entity_rules}
+  * When a fiction only uses a real thing, the entity is "real" and its in-universe statements go to `fictional_observations`. When the document describes a fictional version of a real thing as a different being (for example a real emperor as a character with invented traits), extract that version as a separate "fictional" entity.
+- STATEMENTS OF AN ENTITY: put each statement that is true in the real world in `observations`. Put each statement that is true only in a fiction (an in-universe statement) in `fictional_observations`. Do not put one statement in both lists.
+- WORLDVIEW OF A RELATION (`worldview` of each relation, required, "real" or "fictional"): {worldview_relation_rule}
+- WORLDVIEW EXAMPLES:
+{worldview_examples}
+- FICTIONAL CANON GROUNDING: for in-universe statements, extract ONLY what the source document or the canon of the work states. NEVER backfill biographies, historical facts, or attributes from external real-world memory (for example, if a fictional character shares a name with or is modeled on a real historical figure, extract only what the fictional context states).
+- TABLES & DATA MATRICES: When the document contains tables, benchmarks, stat blocks, or comparison matrices,
   you MUST NOT omit or ignore the data inside tables. Extract entities (tools, models, benchmarks,
-  metrics, datasets, configurations) and their relationships directly from table rows and columns.
+  metrics, datasets, configurations, characters, items, stats, factions, locations, events) and their relationships directly from table rows and columns.
   Ensure accurate attribute/observation capture for each entity mentioned in tables.
-- Do NOT create an entity for the publishing platform, source site, news aggregator, or
-  forum that merely HOSTS or links to this content (e.g. GeekNews, Hacker News, Reddit,
+- Do NOT create an entity for the publishing platform, source site, wiki host, news aggregator, or
+  forum that merely HOSTS or links to this content (e.g. GeekNews, Hacker News, Reddit, Fandom, Namuwiki,
   a Discourse forum, PyTorch Korea, a personal blog). Include such a site ONLY if the
   document is genuinely ABOUT that platform itself.
 - NON-BODY & REFERENCE LIST EXCLUSION: Do NOT extract entities, observations, key claims, or relations solely from bibliography/reference lists, acknowledgements/funding notices, author biographies, comment threads, related-article sidebars, navigation/copyright/disclaimer boilerplate, or raw timestamp/log dumps. Extract cited works or authors ONLY when they are substantively discussed in the main body.
@@ -82,50 +106,7 @@ Rules:
 - relations: typed edges between entities you listed (reference them by exact `name`).
   Use the relation types provided; only set `proposed_type` if none fits.
 - Do NOT invent facts not supported by the document.
-- STRICT PROPORTIONALITY & NO HALLUCINATION: Do NOT invent facts, methods, metrics, or claims not directly supported by the document. If the document is brief or lacks detail, keep your summary, key claims, and entity extraction strictly proportional to what is genuinely stated; NEVER extrapolate speculative architectures, unmentioned results, or fabricated facts.
-- worldview_hint: classify strictly from this document's own primary subject matter, regardless of the host knowledge base's worldview:
-  * "real": real-world subjects (history, food, science, tech, real people/orgs/events, or real-world interviews, production commentary, or reviews discussing a fictional work from outside the fiction).
-  * "fictional": in-universe fictional lore, plot, characters, items, places, or worldbuilding.
-  * "mixed": primary content substantially blends in-universe fictional canon claims and real-world facts that cannot be separated.
-"""
-
-_SYS_FICTIONAL = """You extract a knowledge-graph fragment from a single source document for a
-fictional or narrative knowledge base (stories, games, literature, lore, and worldbuilding).
-
-{ontology}{reference_lexicon_block}
-
-Rules:
-- LANGUAGE & STYLE: write `summary`, every `observations` item, and `key_claims` in Korean
-  (한국어) using formal/declarative written style (문어체 / 서술체: e.g. '~한다', '~이다', '~함' without conversational honorifics like '~합니다', '~해요'), REGARDLESS of the source document's language. Keep proper nouns, character/work/faction/place names, and canon terms in their original form — do NOT transliterate (e.g. original localized or canonical names stay as-is). Entity `name` and `aliases` stay in their canonical original form (usually the original language).
-- summary: 1-3 factual sentences in Korean written style (문어체: ~한다/~이다) providing a comprehensive executive summary (초록) in pure plain text ONLY (평문).
-  * Scope: You MUST summarize the entire document across its core narrative/lore subject, specific events/mechanisms/settings, and key outcomes/conclusions.
-  * NO Preface/Prologue: NEVER write an introductory preface (서문/머리말), teaser, or outline of what the document will discuss. Do NOT merely summarize the opening paragraphs, motivation, or background.
-  * NO Meta-phrasing: NEVER use introductory meta-phrases such as '이 글은/본 문서는 ~를 다룬다', '~에 대해 소개한다', '~의 배경을 살펴본다', or '~를 설명한다'. Write direct, substantive statements of what occurs, how the setting works, and what is established in the work.
-  * Plain text ONLY: Do NOT use any AsciiDoc or Markdown markup syntax (e.g. NEVER use headers like '= Title' or '== Section', block markers like '[NOTE]', tables '|===', links 'link:...', lists, bold/italic, or quote formatting).
-  * NO parentheses: {abstract_no_parentheses}
-- PARENTHESES (every `observations` item and `key_claims`; not `summary`, and not an entity `name` or `aliases`): {parentheses_rule}
-- entities: the key things this document is ABOUT (characters, people, factions, organizations, locations, items, artifacts, events, works, concepts...). Do NOT force narrative, game, or literary entities into software or tool types when a person, organization, work, or concept type fits better.
-  * Cross-lingual & Canonical Aliases: For proper nouns (characters, persons, organizations, factions, artifacts, concepts) in translated or localized documents (e.g., Korean text of a foreign or multilingual work), populate `aliases` with the standard English/original name, transliteration variants, and canonical full/short names when known from the text or fictional canon (e.g., extracting `name="마커스"` with `aliases=["Marcus"]`, `name="울리히"` with `aliases=["Ulrich"]`, `name="이니그마"` with `aliases=["Enigma"]`, `name="메디슨 포켓"` with `aliases=["Medicine Pocket"]`, `name="라플라스"` with `aliases=["Laplace", "Laplace Scientific Computing Center", "라플라스 연구 센터"]`).
-- FICTIONAL CANON GROUNDING: Extract ONLY statements, traits, and relationships grounded directly in the source document or the fictional work's canon. NEVER backfill biographies, historical facts, or attributes from external real-world memory (for example, if a fictional character shares a name with or is modeled on a real historical figure, extract only what the fictional context states).
-- TABLES & DATA MATRICES: When the document contains tables, stat blocks, or comparison matrices,
-  you MUST NOT omit or ignore the data inside tables. Extract entities (characters, items, stats,
-  factions, locations, events, attributes) and their relationships directly from table rows and columns.
-  Ensure accurate attribute/observation capture for each entity mentioned in tables.
-- Do NOT create an entity for the publishing platform, source wiki host, news aggregator, or
-  forum that merely HOSTS or links to this content (e.g. Fandom, Namuwiki, Reddit,
-  a Discourse forum, a personal blog). Include such a site ONLY if the
-  document is genuinely ABOUT that platform itself.
-- NON-BODY & REFERENCE LIST EXCLUSION: Do NOT extract entities, observations, key claims, or relations solely from bibliography/reference lists, acknowledgements/funding notices, author biographies, comment threads, related-article sidebars, navigation/copyright/disclaimer boilerplate, or raw timestamp/log dumps. Extract cited works or authors ONLY when they are substantively discussed in the main body.
-- For each entity pick the single best `type` from the list. If truly none fits,
-  leave type as your best guess AND set `proposed_type` to a snake_case suggestion.
-- relations: typed edges between entities you listed (reference them by exact `name`).
-  Use the relation types provided; only set `proposed_type` if none fits.
-- Do NOT invent facts not supported by the document or fictional canon.
-- STRICT PROPORTIONALITY & NO HALLUCINATION: Do NOT invent facts, lore, metrics, or claims not directly supported by the document. If the document is brief or lacks detail, keep your summary, key claims, and entity extraction strictly proportional to what is genuinely stated; NEVER extrapolate unmentioned lore, real-world history, or fabricated facts.
-- worldview_hint: classify strictly from this document's own primary subject matter, regardless of the host knowledge base's worldview:
-  * "real": real-world subjects (history, food, science, tech, real people/orgs/events, or real-world interviews, production commentary, or reviews discussing a fictional work from outside the fiction).
-  * "fictional": in-universe fictional lore, plot, characters, items, places, or worldbuilding.
-  * "mixed": primary content substantially blends in-universe fictional canon claims and real-world facts that cannot be separated.
+- STRICT PROPORTIONALITY & NO HALLUCINATION: Do NOT invent facts, methods, metrics, lore, or claims not directly supported by the document. If the document is brief or lacks detail, keep your summary, key claims, and entity extraction strictly proportional to what is genuinely stated; NEVER extrapolate speculative architectures, unmentioned results or lore, or fabricated facts.
 """
 
 
@@ -551,11 +532,17 @@ def _reference_lexicon_block(reference_lexicon: str | None) -> str:
     )
 
 
-def extract_system_prompt(ontology_block: str, *, worldview: Worldview = "real", reference_lexicon: str = "") -> str:
-    """구조화 추출을 위한 시스템 프롬프트 반환."""
-    wv = _validate_worldview(worldview)
-    template = _SYS_FICTIONAL if wv == "fictional" else _SYS
-    return template.format(ontology=ontology_block, reference_lexicon_block=_reference_lexicon_block(reference_lexicon), abstract_no_parentheses=ABSTRACT_NO_PARENTHESES_EN, parentheses_rule=PARENTHESES_RULE_EN)
+def extract_system_prompt(ontology_block: str, *, reference_lexicon: str = "") -> str:
+    """Return the system prompt of the structured extraction. One prompt serves each personal knowledge base: the model judges the worldview of each unit (`extract-v15`)."""
+    return _SYS.format(
+        ontology=ontology_block,
+        reference_lexicon_block=_reference_lexicon_block(reference_lexicon),
+        abstract_no_parentheses=ABSTRACT_NO_PARENTHESES_EN,
+        parentheses_rule=PARENTHESES_RULE_EN,
+        worldview_entity_rules=WORLDVIEW_ENTITY_RULES,
+        worldview_relation_rule=WORLDVIEW_RELATION_RULE,
+        worldview_examples=WORLDVIEW_EXAMPLES,
+    )
 
 
 def doc_to_prompt(doc: Document, *, full_content: bool = False) -> str:
@@ -600,10 +587,10 @@ def extract_fallback_prompt(sys: str, body: str) -> str:
     return (
         sys
         + "\n\nReturn ONLY valid JSON matching this shape:\n"
-        + '{"summary":str,"worldview_hint":"real"|"fictional"|"mixed","key_claims":[str],'
-        '"entities":[{"name":str,"type":str,"aliases":[str],'
-        '"observations":[str],"proposed_type":str|null}],'
-        '"relations":[{"source":str,"target":str,"type":str,"proposed_type":str|null}]}'
+        + '{"summary":str,"key_claims":[str],'
+        '"entities":[{"name":str,"type":str,"worldview":"real"|"fictional","aliases":[str],'
+        '"observations":[str],"fictional_observations":[str],"proposed_type":str|null}],'
+        '"relations":[{"source":str,"target":str,"type":str,"worldview":"real"|"fictional","proposed_type":str|null}]}'
         + "\n(Note: 'summary' must be 1-3 factual plain text sentences in Korean written style providing an executive summary across the entire document without writing an introductory preface, teaser, markup, or parentheses)\n"
         + "\n\nDOCUMENT:\n"
         + body
@@ -623,15 +610,28 @@ def summarize_document_prompt(doc: Document) -> str:
     )
 
 
-def summarize_search_prompt(query: str, context: str, *, worldview: Worldview = "real") -> str:
-    """검색된 컨텍스트만 사용해 질의에 답하는 프롬프트(인용 포함, 환각 억제, 문어체)."""
-    wv = _validate_worldview(worldview)
-    wv_rule = (
-        "Treat all entities and claims strictly within the fictional canon described in the context; "
-        "do not import external real-world biographies or history unless explicitly stated in the context. "
-        if wv == "fictional"
-        else ""
-    )
+# The mark of a `fictional` unit in the question-answering context of a personal knowledge base (``retrieval.query._build_context``, KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 12).
+FICTION_MARK = "[fiction]"
+
+
+def summarize_search_prompt(query: str, context: str, *, worldview: Worldview | None) -> str:
+    """검색된 컨텍스트만 사용해 질의에 답하는 프롬프트(인용 포함, 환각 억제, 문어체).
+
+    ``worldview`` is the knowledge type of a shared knowledge base. ``None`` is the context of a personal knowledge base: it marks each fictional unit with ``FICTION_MARK``, and the prompt tells the model that a marked statement is true only inside a fiction (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 12).
+    """
+    if worldview is None:
+        wv_rule = (
+            f"A line or statement of the context that starts with {FICTION_MARK} is true only inside a fiction, not in the real world. "
+            "Do not present a marked statement as a real-world fact, and say that it is fiction when you use it. "
+            "Do not mix fictional and real facts. "
+        )
+    elif _validate_worldview(worldview) == "fictional":
+        wv_rule = (
+            "Treat all entities and claims strictly within the fictional canon described in the context; "
+            "do not import external real-world biographies or history unless explicitly stated in the context. "
+        )
+    else:
+        wv_rule = ""
     return (
         "You answer the user's query using ONLY the knowledge-base context below. "
         "Do not invent facts beyond it. Cite entities in [brackets]. "
@@ -706,19 +706,17 @@ def build_extraction_prompt_bundle(
     merged: bool = False,
     scale: int = 1,
     focus: str | None = None,
-    worldview: Worldview = "real",
     reference_lexicon: str = "",
 ) -> dict[str, str]:
     """Return the canonical extraction and body prompt bundle for server and client extractors. ``template`` is a rendition template identifier (``rendition_templates``); there is no default template."""
     from .rendition_templates import rendition_template
 
-    wv = _validate_worldview(worldview)
     chosen = rendition_template(template)
     return {
         "template": chosen.id,
         "template_version": chosen.version,
         "prompt_version": PROMPT_VERSION,
-        "extract_system_prompt": extract_system_prompt(ontology_block, worldview=wv, reference_lexicon=reference_lexicon),
+        "extract_system_prompt": extract_system_prompt(ontology_block, reference_lexicon=reference_lexicon),
         "render_detail_prompt": chosen.build_instructions(images=images, merged=merged, scale=scale, focus=focus),
     }
 
@@ -940,17 +938,26 @@ def classify_watch_prompt(body: str) -> str:
     )
 
 
-def research_prompt(query: str, context: str, *, worldview: Worldview = "real") -> str:
-    """맥락 고정 웹 조사 프롬프트 (다의어 오염 방지, 문어체)."""
-    wv = _validate_worldview(worldview)
-    fictional_rule = (
-        "5. [허구 세계관 엄격 격리] 이 지식베이스는 허구/서사 (fictional) 세계관이다. "
-        "반드시 해당 작품의 공식 설정·문서·로어 (documented lore)로 확인되는 내용만 작성하라. "
-        "실세계 동명이인, 실존 역사 인물·사건·기관·전기 정보는 절대 가져오지 말며, "
-        "실세계 정보만 검색되면 INSUFFICIENT 라고 선언하라.\n"
-        if wv == "fictional"
-        else ""
-    )
+def research_prompt(query: str, context: str, *, worldview: Worldview | None) -> str:
+    """맥락 고정 웹 조사 프롬프트 (다의어 오염 방지, 문어체).
+
+    ``worldview`` is the worldview of the research target (``retrieval.research.research_worldview``). ``None`` means that it is not known: the prompt then tells the model not to mix fictional and real facts (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 12, rule U10).
+    """
+    if worldview is None:
+        fictional_rule = (
+            "5. [세계관 미판정] 조사 대상의 세계관 (현실 또는 허구)은 판정되지 않았다. "
+            "먼저 [맥락]에서 조사 대상이 현실 세계의 대상인지 허구 작품 속의 대상인지 판단하고 그 판단을 명시하라. "
+            "허구의 사실과 현실의 사실을 절대 섞지 말라.\n"
+        )
+    elif _validate_worldview(worldview) == "fictional":
+        fictional_rule = (
+            "5. [허구 세계관 엄격 격리] 조사 대상은 허구/서사 (fictional) 세계관에 속한다. "
+            "반드시 해당 작품의 공식 설정·문서·로어 (documented lore)로 확인되는 내용만 작성하라. "
+            "실세계 동명이인, 실존 역사 인물·사건·기관·전기 정보는 절대 가져오지 말며, "
+            "실세계 정보만 검색되면 INSUFFICIENT 라고 선언하라.\n"
+        )
+    else:
+        fictional_rule = ""
     return (
         "당신은 개인 지식그래프를 확장하는 리서처다. 사용자가 아래 [맥락]의 자료를 "
         "읽다가 [조사 대상]에 대해 더 알고 싶어한다.\n\n"
@@ -1115,6 +1122,9 @@ def judge_relationship_prompt(rc: RelationCandidate, *, worldview: Worldview = "
         "   - integrates_with: source integrates or interoperates with target.\n"
         "   - authored_by: source was created by target person or organization.\n"
         "   - cites: source explicitly cites or references target paper/work.\n"
+        "   - located_in: source is located in target place.\n"
+        "   - member_of: source (person or organization) is a member of target organization.\n"
+        "   - appears_in: source appears in target work.\n"
         "3. DIRECTION: Explicitly define whether the relationship flows:\n"
         "   - 'forward': Entity A -> Entity B (e.g. Entity A uses Entity B, or Entity A improves Entity B)\n"
         "   - 'backward': Entity B -> Entity A (e.g. Entity B uses Entity A, or Entity B improves Entity A)\n"
@@ -1136,6 +1146,52 @@ def judge_relationship_prompt(rc: RelationCandidate, *, worldview: Worldview = "
         f"Name: {rc.entity_b_name} (Type: {rc.entity_b_type})\n"
         f"Aliases: {aliases_b}\n"
         f"Observations:\n{obs_b}\n"
+    )
+
+
+def judge_worldview_prompt(request: WorldviewJudgementRequest) -> str:
+    """Return the prompt of the worldview judgement (`worldview-judge-v1`, docs/design/KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 14).
+
+    The input is the summary and the units of a stored extraction that has no worldview. The model gives the worldview of each entity and each relation, and the indexes of the fictional statements of each entity. The rules are the rules of the extraction prompt (`WORLDVIEW_ENTITY_RULES`, `WORLDVIEW_RELATION_RULE`, `WORLDVIEW_EXAMPLES`).
+    """
+    import json
+
+    units = {
+        "entities": [
+            {
+                "index": entity.index,
+                "name": entity.name,
+                "type": entity.type,
+                "observations": [{"index": i, "text": text} for i, text in enumerate(entity.observations)],
+            }
+            for entity in request.entities
+        ],
+        "relations": [
+            {"index": relation.index, "source": relation.source, "type": relation.type, "target": relation.target}
+            for relation in request.relations
+        ],
+    }
+    return (
+        "You judge the worldview of the knowledge units that an earlier extraction took from one source document for a personal knowledge base. "
+        "The earlier extraction did not judge the worldview. You get the summary of the document and the units, not the document text. "
+        "Do not add, remove, or change a unit, and do not rewrite a statement: give only the worldview of each unit.\n\n"
+        "Rules:\n"
+        '- WORLDVIEW OF AN ENTITY (`worldview` of each entity, "real" or "fictional"): where the thing exists.\n'
+        f"{WORLDVIEW_ENTITY_RULES}\n"
+        '  * When a fiction only uses a real thing, the entity is "real" and its in-universe statements are fictional statements. An entity that is a fictional version of a real thing, which the document describes as a different being (for example a real emperor as a character with invented traits), is "fictional".\n'
+        "- STATEMENTS OF AN ENTITY: each statement (observation) of an entity has an index. A statement that is true in the real world is a real statement. "
+        "A statement that is true only in a fiction (an in-universe statement) is a fictional statement: put its index in `fictional_observation_indexes` of the entity. "
+        "The worldview of a statement does not follow from the worldview of its entity.\n"
+        f'- WORLDVIEW OF A RELATION (`worldview` of each relation, "real" or "fictional"): {WORLDVIEW_RELATION_RULE}\n'
+        "- WORLDVIEW EXAMPLES (`observations` are the real statements of an entity; `fictional_observations` are the statements whose indexes you put in `fictional_observation_indexes`):\n"
+        f"{WORLDVIEW_EXAMPLES}\n"
+        "- FICTIONAL CANON GROUNDING: judge from the summary, the names, the types, and the statements. Do not add facts from external memory.\n"
+        "- ANSWER: give exactly one answer for each entity index and for each relation index of the input, with the index of the input. "
+        "Return ONLY valid JSON of this shape:\n"
+        '{"entities":[{"index":int,"worldview":"real"|"fictional","fictional_observation_indexes":[int]}],'
+        '"relations":[{"index":int,"worldview":"real"|"fictional"}]}\n\n'
+        f"SUMMARY:\n{request.summary.strip() or '(none)'}\n\n"
+        f"UNITS:\n{json.dumps(units, ensure_ascii=False, indent=1)}\n"
     )
 
 

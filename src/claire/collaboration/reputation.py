@@ -1,9 +1,8 @@
 """Reputation of an account (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 8.6, CT18; unit CT-11).
 
-The reputation controls how far the personal knowledge base and the contributions of an account go in the exchange. It never controls reading, ingest into the personal knowledge base, publication, or membership.
+The reputation controls how far the personal knowledge base and the contributions of an account go in the exchange. It never controls reading, ingest into the personal knowledge base, publication, or membership. The content of the personal knowledge base (real or fictional knowledge) has no effect on it (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 11).
 
-Two signals:
-- Fiction share: the fiction-like documents (the theme match is a ``fictional`` theme) divided by the visible documents of the personal knowledge base. A fiction-like document does not count when the account contributed it to a shared knowledge base of the type ``fictional`` and that contribution is visible or approved.
+One signal:
 - Approval rate: in the window, the approved contributions divided by the decided contributions of the account. Only the contributions that the account made itself count (origins ``direct``, ``bulk``, ``auto``), and only the decisions of another account. A rejection or a removal counts only with a reason code of ``COUNTED_REASONS``. The decisions of one shared knowledge base count for at most one third of the decisions. There is no value with fewer decisions than the minimum.
 
 The level is computed from the data at each use, so a decision takes effect at once. ``refresh`` also stores it in ``account_reputation`` for the lists.
@@ -17,14 +16,13 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..store import kb_collab
-from ..store import themes as themes_store
 
 LEVELS = ("good", "limited", "low")
 COUNTED_REASONS = ("off_subject", "wrong_knowledge_type", "low_quality", "spam")
 OWN_ORIGINS = ("direct", "bulk", "auto")
 
 # Admin settings in ``server_settings``. The first values are the ones of the design; they are not calibrated (the development data has no decisions).
-SHARE_SETTINGS = {"reputation_fiction_share_limited": 0.2, "reputation_fiction_share_low": 0.5, "reputation_approval_rate_limited": 0.5, "reputation_approval_rate_low": 0.2}
+SHARE_SETTINGS = {"reputation_approval_rate_limited": 0.5, "reputation_approval_rate_low": 0.2}
 COUNT_SETTINGS = {
     "reputation_window_days": 180,
     "reputation_min_decisions": 10,
@@ -78,14 +76,11 @@ def write_setting(conn: sqlite3.Connection, key: str, value: Any, *, updated_by:
 class Reputation:
     account_id: int
     level: str
-    fiction_share: float
-    fiction_like_documents: tuple[str, ...]  # the documents that count
-    visible_documents: int
     approval_rate: float | None
     decisions: int
 
     def to_dict(self) -> dict[str, Any]:
-        return {"level": self.level, "fiction_share": self.fiction_share, "fiction_like_documents": len(self.fiction_like_documents), "visible_documents": self.visible_documents, "approval_rate": self.approval_rate, "decisions": self.decisions}
+        return {"level": self.level, "approval_rate": self.approval_rate, "decisions": self.decisions}
 
 
 def approval_rate(decisions: list[tuple[int, bool]], *, min_decisions: int) -> tuple[float | None, int]:
@@ -107,10 +102,11 @@ def approval_rate(decisions: list[tuple[int, bool]], *, min_decisions: int) -> t
     return approved_weight / weight, total
 
 
-def level_of(fiction_share: float, rate: float | None, settings: dict[str, float]) -> str:
-    if fiction_share >= settings["reputation_fiction_share_low"] or (rate is not None and rate < settings["reputation_approval_rate_low"]):
+def level_of(rate: float | None, settings: dict[str, float]) -> str:
+    """The level from the approval rate. An account with no rate (fewer decisions than the minimum) is ``good``."""
+    if rate is not None and rate < settings["reputation_approval_rate_low"]:
         return "low"
-    if fiction_share >= settings["reputation_fiction_share_limited"] or (rate is not None and rate < settings["reputation_approval_rate_limited"]):
+    if rate is not None and rate < settings["reputation_approval_rate_limited"]:
         return "limited"
     return "good"
 
@@ -119,53 +115,30 @@ def compute(conn: sqlite3.Connection, account_id: int, *, now: float | None = No
     """The reputation of an account from the data now. It writes nothing."""
     ts = time.time() if now is None else now
     settings = read_settings(conn) if settings is None else settings
-    personal = conn.execute("SELECT id FROM knowledge_bases WHERE is_personal=1 AND account_id=?", (int(account_id),)).fetchone()
-    visible: set[str] = set()
-    fiction_like: list[str] = []
-    if personal is not None:
-        kb_id = int(personal[0])
-        visible = {str(r[0]) for r in conn.execute("SELECT id FROM documents WHERE kb_id=? AND hidden=0", (kb_id,))}
-        contributed = kb_collab.roots_in_fictional_kbs(conn, int(account_id))
-        doc_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(documents)").fetchall()}
-        hinted_fictional: set[str] = set()
-        if "worldview_hint" in doc_cols:
-            hinted_fictional = {
-                str(r[0])
-                for r in conn.execute(
-                    "SELECT id FROM documents WHERE kb_id=? AND hidden=0 AND worldview_hint IN ('fictional', 'mixed')",
-                    (kb_id,),
-                ).fetchall()
-            }
-        raw_fiction_like = themes_store.fiction_like_documents(conn, kb_id) | hinted_fictional
-        fiction_like = sorted(d for d in raw_fiction_like if d in visible and d not in contributed)
-    share = len(fiction_like) / len(visible) if visible else 0.0
     since = ts - settings["reputation_window_days"] * 24 * 60 * 60
     decisions = [(row["kb_id"], row["approved"]) for row in kb_collab.decisions_of_account(conn, int(account_id), since=since, origins=OWN_ORIGINS, reasons=COUNTED_REASONS)]
     rate, count = approval_rate(decisions, min_decisions=int(settings["reputation_min_decisions"]))
-    return Reputation(int(account_id), level_of(share, rate, settings), share, tuple(fiction_like), len(visible), rate, count)
+    return Reputation(int(account_id), level_of(rate, settings), rate, count)
 
 
 def compute_remote(conn: sqlite3.Connection, actor_iri: str, *, now: float | None = None, settings: dict[str, float] | None = None) -> tuple[str, float | None, int]:
     """The reputation of an account of another server on this server: ``(level, approval rate, decisions)`` (federation design Sections 12.1 rule 5 and 12.2 rule 2).
 
-    It comes only from the decisions of the reviewers of this server on the contributions that the account offered; no value of another server is read (KS4). The account has no personal knowledge base on this server, so the fiction share is 0 and only the approval rate can lower the level.
+    It comes only from the decisions of the reviewers of this server on the contributions that the account offered; no value of another server is read (KS4).
     """
     ts = time.time() if now is None else now
     settings = read_settings(conn) if settings is None else settings
     since = ts - settings["reputation_window_days"] * 24 * 60 * 60
     decisions = [(row["kb_id"], row["approved"]) for row in kb_collab.decisions_of_remote_actor(conn, actor_iri, since=since, reasons=COUNTED_REASONS)]
     rate, count = approval_rate(decisions, min_decisions=int(settings["reputation_min_decisions"]))
-    return level_of(0.0, rate, settings), rate, count
+    return level_of(rate, settings), rate, count
 
 
 def refresh(conn: sqlite3.Connection, account_id: int, *, now: float | None = None) -> Reputation:
     """Compute the reputation and store it. No commit."""
     ts = time.time() if now is None else now
     reputation = compute(conn, account_id, now=ts)
-    kb_collab.save_reputation(
-        conn, account_id=reputation.account_id, level=reputation.level, fiction_share=reputation.fiction_share, fiction_like_documents=len(reputation.fiction_like_documents),
-        approval_rate=reputation.approval_rate, decisions=reputation.decisions, now=ts,
-    )
+    kb_collab.save_reputation(conn, account_id=reputation.account_id, level=reputation.level, approval_rate=reputation.approval_rate, decisions=reputation.decisions, now=ts)
     return reputation
 
 

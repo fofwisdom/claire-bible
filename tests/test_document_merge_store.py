@@ -549,7 +549,7 @@ def test_purge_handling_and_contribution_revision_transition(tmp_path):
         # 3. Contribution revision via contributions._run_revision transitions open compilation merge cleanly.
         _insert_doc(conn, "root1", kb_id=1, title="Root Part 1", raw_text="root part 1 v1")
         _insert_doc(conn, "other_part", kb_id=2, title="Part 2", raw_text="part 2 body")
-        ext_payload = json.dumps({"summary": "summary", "entities": [], "relations": []})
+        ext_payload = json.dumps({"summary": "summary", "entities": [{"name": "Root", "type": "Concept", "worldview": "real", "aliases": [], "observations": ["A root part."]}], "relations": []})
         conn.execute("INSERT INTO extractions (kb_id, document_id, provider, model, prompt_version, raw_response, created_at) VALUES (1, 'root1', 'mock', 'mock', 'v1', ?, 1.0)", (ext_payload,))
         conn.commit()
 

@@ -57,7 +57,7 @@ def _offer(kb_actor: str, *, actor: str = ALICE, name: str = "one", capability: 
     extraction = vocabulary.build_extraction({"summary": "A city.", "key_claims": [], "entities": [{"name": "Korea", "type": "Concept", "aliases": [], "observations": [], "proposed_type": None}], "relations": []}, {})
     iri = f"{actor}/documents/doc_{name}"
     document = vocabulary.build_document({"title": f"Title {name}", "content_html": f"<p>{name}</p>", "canonical_url": f"https://example.org/{name}", "content_hash": next(HASHES), "published": 1_700_000_000.0, "updated": None}, {"id": iri, "attributed_to": actor, "origin": None, "root": iri, **changes}, extraction)
-    contribution = vocabulary.build_contribution(document=document, attributed_to=actor, knowledge_base=kb_actor, contribution_id=None, automatic=False)
+    contribution = vocabulary.build_contribution(document=document, attributed_to=actor, knowledge_base=kb_actor, contribution_id=None, automatic=False, knowledge_type="real")
     return vocabulary.build_offer(activity_id=f"{actor}#offers/{name}", contribution=contribution, capability=capability)
 
 

@@ -22,10 +22,10 @@ from claire.federation.knowledge import handlers, journal, vocabulary
 from claire.store import themes as themes_store
 from claire.store.secrets import reset_secret_service
 from tests.knowledge_federation_servers import KfWorld, server_actor
-from tests.test_contributions import EXTRACTION, _new_version, _personal_document, no_llm  # noqa: F401 (fixture)
+from tests.test_contributions import EXTRACTION, _judged, _new_version, _personal_document, no_llm  # noqa: F401 (fixture)
 
 BEN = 3
-REVISED = {**EXTRACTION, "entities": [EXTRACTION["entities"][0], {"name": "Incheon", "type": "Concept", "aliases": [], "observations": ["A port city."]}], "relations": [{"source": "Incheon", "target": "Korea", "type": "part_of"}]}
+REVISED = _judged({**EXTRACTION, "entities": [EXTRACTION["entities"][0], {"name": "Incheon", "type": "Concept", "aliases": [], "observations": ["A port city."]}], "relations": [{"source": "Incheon", "target": "Korea", "type": "part_of"}]})
 
 
 @pytest.fixture(autouse=True)

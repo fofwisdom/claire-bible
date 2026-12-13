@@ -207,7 +207,7 @@ def test_summary_prompt_plain_text_definition():
     )
     from claire.extract.provider import ExtractionResult
 
-    assert PROMPT_VERSION == "extract-v14"
+    assert PROMPT_VERSION == "extract-v15"
 
     sys = extract_system_prompt("{ontology}")
     assert "plain text" in sys.lower() or "평문" in sys
@@ -220,7 +220,7 @@ def test_summary_prompt_plain_text_definition():
     assert "plain text" in fb.lower() or "평문" in fb
     assert "executive summary" in fb.lower()
 
-    search_p = summarize_search_prompt("query", "context")
+    search_p = summarize_search_prompt("query", "context", worldview="real")
     assert "plain text" in search_p.lower()
     assert "asciidoc" in search_p.lower()
 
@@ -705,11 +705,10 @@ def test_backfill_summaries_normalizes_plain_text_raw_response(tmp_path):
 def test_extract_and_summarize_prompts_exclude_non_body_and_boilerplate():
     from claire.extract.prompts import extract_system_prompt, summarize_document_prompt
 
-    for worldview in ("real", "fictional"):
-        sys_prompt = extract_system_prompt("{ontology}", worldview=worldview)
-        assert "NON-BODY & REFERENCE LIST EXCLUSION" in sys_prompt
-        assert "bibliography/reference lists" in sys_prompt
-        assert "substantively discussed in the main body" in sys_prompt
+    sys_prompt = extract_system_prompt("{ontology}")
+    assert "NON-BODY & REFERENCE LIST EXCLUSION" in sys_prompt
+    assert "bibliography/reference lists" in sys_prompt
+    assert "substantively discussed in the main body" in sys_prompt
 
     doc = Document(id="doc_non_body", title="Paper Title", url="https://example.org/paper", source_type="pdf", raw_text="Main body.\n\nReferences\n[1] Doe 2020", content_hash="h_nb")
     sum_prompt = summarize_document_prompt(doc)

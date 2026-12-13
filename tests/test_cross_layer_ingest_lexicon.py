@@ -7,13 +7,13 @@ import sqlite3
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Literal
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 from pydantic import ValidationError
 
-from claire.collaboration import layer_lexicon, worldview
+from claire.collaboration import layer_lexicon
 from claire.core import ids
 from claire.core.config import Settings
 from claire.extract.gemini_provider import GeminiProvider
@@ -162,28 +162,23 @@ def test_reference_lexicon_caps_ranking_hidden_pending_and_firewall(tmp_path: Pa
 
 
 def test_extract_v11_prompts_and_sealed_bridge_target_schemas() -> None:
-    assert PROMPT_VERSION == "extract-v14"
+    assert PROMPT_VERSION == "extract-v15"
 
-    real_empty = extract_system_prompt("{ontology}", worldview="real")
-    fic_empty = extract_system_prompt("{ontology}", worldview="fictional")
-    assert "<reference_layer_lexicon>" not in real_empty
-    assert "<reference_layer_lexicon>" not in fic_empty
+    assert "<reference_layer_lexicon>" not in extract_system_prompt("{ontology}")
 
     lex = "[theme:100|fictional|kb:2|ent:ent_vesper|type:Person] Vesper (aliases: 베스퍼) — Protagonist"
-    real_with_lex = extract_system_prompt("{ontology}", worldview="real", reference_lexicon=lex)
-    fic_with_lex = extract_system_prompt("{ontology}", worldview="fictional", reference_lexicon=lex)
-    for prompt_text in (real_with_lex, fic_with_lex):
-        assert "{ontology}\n\n<reference_layer_lexicon>" in prompt_text
-        assert "</reference_layer_lexicon>" in prompt_text
-        assert "bridge_targets" in prompt_text
-        assert "NEVER copy reference lore" in prompt_text
-        assert "SKIP disjoint TBox homonyms" in prompt_text
+    prompt_text = extract_system_prompt("{ontology}", reference_lexicon=lex)
+    assert "{ontology}\n\n<reference_layer_lexicon>" in prompt_text
+    assert "</reference_layer_lexicon>" in prompt_text
+    assert "bridge_targets" in prompt_text
+    assert "NEVER copy reference lore" in prompt_text
+    assert "SKIP disjoint TBox homonyms" in prompt_text
 
-    bundle_plain = build_extraction_prompt_bundle(ontology_prompt_block(), template="standard", worldview="real")
-    assert bundle_plain["prompt_version"] == "extract-v14"
+    bundle_plain = build_extraction_prompt_bundle(ontology_prompt_block(), template="standard")
+    assert bundle_plain["prompt_version"] == "extract-v15"
     assert "<reference_layer_lexicon>" not in bundle_plain["extract_system_prompt"]
 
-    bundle_lex = build_extraction_prompt_bundle(ontology_prompt_block(), template="standard", worldview="real", reference_lexicon=lex)
+    bundle_lex = build_extraction_prompt_bundle(ontology_prompt_block(), template="standard", reference_lexicon=lex)
     assert "<reference_layer_lexicon>" in bundle_lex["extract_system_prompt"]
 
     # Sealed BridgeTargetSpec and max_length=4 enforcement
@@ -193,11 +188,11 @@ def test_extract_v11_prompts_and_sealed_bridge_target_schemas() -> None:
         BridgeTargetSpec.model_validate({"bridge_kind": "about_work", "target_theme_number": 100, "target_entity_id": "e1"})
     five_targets = [{"bridge_kind": "about_work", "target_theme_number": "100", "target_entity_id": f"e{i}"} for i in range(5)]
     with pytest.raises(ValidationError):
-        ExtractedEntity.model_validate({"name": "Chronicle 1999", "type": "Concept", "bridge_targets": five_targets})
+        ExtractedEntity.model_validate({"name": "Chronicle 1999", "type": "Concept", "worldview": "real", "bridge_targets": five_targets})
     with pytest.raises(ValidationError):
         ce.ClientBridgeTargetSpec.model_validate({"bridge_kind": "about_work", "target_theme_number": "100", "target_entity_id": "e1", "extra": 1})
     with pytest.raises(ValidationError):
-        ce.ClientExtractedEntity.model_validate({"name": "Chronicle 1999", "type": "Concept", "bridge_targets": five_targets})
+        ce.ClientExtractedEntity.model_validate({"name": "Chronicle 1999", "type": "Concept", "worldview": "real", "bridge_targets": five_targets})
 
     schema = ExtractionResult.extraction_json_schema()
     assert "bridge_targets" in schema["$defs"]["ExtractedEntity"]["properties"]
@@ -219,7 +214,7 @@ def test_gemini_provider_extract_forwards_reference_lexicon(tmp_path: Path, monk
     doc = Document(id="d_gp", title="Chronicle 1999", raw_text="Vesper casting schedule.", source_type="text", content_hash="h_gp")
     lex = "[theme:100|fictional|kb:2|ent:ent_vesper|type:Person] Vesper — Protagonist"
 
-    res_plain = gp.extract(doc, "{ontology}", worldview="real")
+    res_plain = gp.extract(doc, "{ontology}")
     assert res_plain.prompt_version == PROMPT_VERSION
     sys_plain = gp.client.interactions.create.call_args.kwargs["system_instruction"]
     assert "<reference_layer_lexicon>" not in sys_plain
@@ -227,7 +222,7 @@ def test_gemini_provider_extract_forwards_reference_lexicon(tmp_path: Path, monk
     s = _make_settings(tmp_path).model_copy(update={"feature_routing": {"extract_graph": {"provider": "gemini", "model": "gemini-3.8-flash"}}})
     monkeypatch.setattr(provider_mod, "_build_direct_provider", lambda _s: gp)
     routed = FeatureRoutedProvider(s)
-    res_lex = routed.extract(doc, "{ontology}", worldview="real", reference_lexicon=lex)
+    res_lex = routed.extract(doc, "{ontology}", reference_lexicon=lex)
     sys_lex = gp.client.interactions.create.call_args.kwargs["system_instruction"]
     assert "<reference_layer_lexicon>" in sys_lex
     assert "ent:ent_vesper|type:Person" in sys_lex
@@ -267,10 +262,8 @@ def test_pipeline_chronicle_1999_vesper_grounding_and_real_kb_preservation(tmp_p
             raw_text="Studio Azure confirmed the Chronicle 1999 animation budget and 베스퍼 voice casting schedule.",
             source_type="web",
             content_hash="h_interview",
-            meta={"worldview_hint": "real"},
         )
         dbm.insert_document(conn, doc, kb_id=personal_kb.id, raw_chars=len(doc.raw_text))
-        conn.execute("UPDATE documents SET worldview_hint='real' WHERE id=? AND kb_id=?", (doc.id, personal_kb.id))
         # Seed a fictional kb_document_matches hit (simulating CB3 Mention hit) to verify Mention bridge preserves real KB worldview.
         conn.execute(
             "INSERT INTO kb_document_matches (kb_id, document_id, theme_id, knowledge_type, score, computed_at) VALUES (?, ?, ?, 'fictional', 0.9, 1.0)",
@@ -288,28 +281,30 @@ def test_pipeline_chronicle_1999_vesper_grounding_and_real_kb_preservation(tmp_p
             def has_embed_capability(self) -> bool:
                 return False
 
-            def extract(self, doc: Document, ontology_block: str = "", *, worldview: Literal["real", "fictional"] = "real", reference_lexicon: str = "") -> ExtractionResult:
+            def extract(self, doc: Document, ontology_block: str = "", *, reference_lexicon: str = "") -> ExtractionResult:
                 seen_lexicons.append(reference_lexicon)
                 return ExtractionResult(
                     summary="Studio Azure가 Chronicle 1999 애니메이션 예산과 성우 일정을 공개했다.",
                     key_claims=["Studio Azure disclosed production budget."],
                     entities=[
-                        ExtractedEntity(name="Studio Azure", type="Org", observations=["Animation studio"]),
+                        ExtractedEntity(name="Studio Azure", type="Org", worldview="real", observations=["Animation studio"]),
                         ExtractedEntity(
                             name="Chronicle 1999",
                             type="Concept",
+                            worldview="real",
                             observations=["Production budget discussed in interview"],
                             bridge_targets=[BridgeTargetSpec(bridge_kind="about_work", target_theme_number=t_num, target_entity_id="ent_chronicle")],
                         ),
                         ExtractedEntity(
                             name="Vesper",
                             type="Person",
+                            worldview="real",
                             aliases=["베스퍼"],
                             observations=["Voice casting schedule noted"],
                             bridge_targets=[BridgeTargetSpec(bridge_kind="discusses_fictional", target_theme_number=t_num, target_entity_id="ent_vesper")],
                         ),
                     ],
-                    relations=[ExtractedRelation(source="Studio Azure", target="Chronicle 1999", type="related_to")],
+                    relations=[ExtractedRelation(source="Studio Azure", target="Chronicle 1999", type="related_to", worldview="real")],
                     raw_response='{"summary":"ok"}',
                     model="test-model",
                     prompt_version=PROMPT_VERSION,
@@ -332,8 +327,7 @@ def test_pipeline_chronicle_1999_vesper_grounding_and_real_kb_preservation(tmp_p
         # Fictional canon lore must NEVER be copied into personal KB entities or propositions.
         local_vesper = dbm.find_entities_by_norm(conn, "vesper", kb_id=personal_kb.id)[0]
         assert "Fictional secret character backstory" not in local_vesper.observations
-        assert worldview.effective_worldview(conn, personal_kb.id) == "real"
-        assert worldview.document_worldview(conn, personal_kb.id, doc.id) == "real"
+        assert {e.worldview for e in dbm.all_entities(conn, kb_id=personal_kb.id)} == {"real"}
     finally:
         conn.close()
 
@@ -362,9 +356,8 @@ def test_pipeline_bridge_validation_fail_closed_and_homonym_apple(tmp_path: Path
         dbm.upsert_entity(conn, Entity(id="ent_apple_char", type="Person", name="Apple", observations=["Fictional apple character"], sources=["doc_f1"]), kb_id=fic_kb.id, commit=False)
         dbm.upsert_entity(conn, Entity(id="ent_studio_real", type="Org", name="Studio Azure", observations=["Real studio"], sources=["doc_r1"]), kb_id=real_kb.id, commit=False)
 
-        doc = Document(id="doc_apple_tech", url="https://example.com/apple-tech", title="Apple Hardware", raw_text="Apple announced a new hardware chip.", source_type="web", content_hash="h_apple", meta={"worldview_hint": "real"})
+        doc = Document(id="doc_apple_tech", url="https://example.com/apple-tech", title="Apple Hardware", raw_text="Apple announced a new hardware chip.", source_type="web", content_hash="h_apple")
         dbm.insert_document(conn, doc, kb_id=personal_kb.id, raw_chars=len(doc.raw_text))
-        conn.execute("UPDATE documents SET worldview_hint='real' WHERE id=? AND kb_id=?", (doc.id, personal_kb.id))
         conn.commit()
 
         fic_num = ids.format_public_id(t_fic["number"])
@@ -379,7 +372,7 @@ def test_pipeline_bridge_validation_fail_closed_and_homonym_apple(tmp_path: Path
                 def has_embed_capability(self) -> bool:
                     return False
 
-                def extract(self, doc: Document, ontology_block: str = "", *, worldview: Literal["real", "fictional"] = "real", reference_lexicon: str = "") -> ExtractionResult:
+                def extract(self, doc: Document, ontology_block: str = "", *, reference_lexicon: str = "") -> ExtractionResult:
                     return ExtractionResult(summary="요약.", entities=entities, relations=[], raw_response='{"summary":"요약."}', model="case-m", prompt_version=PROMPT_VERSION)
 
                 def render_detail(self, doc: Document, format: str = "adoc", focus: str | None = None, *, template: str) -> str:
@@ -390,10 +383,10 @@ def test_pipeline_bridge_validation_fail_closed_and_homonym_apple(tmp_path: Path
             return _extract_resolve_store_impl(conn, _CaseProvider(), vstore, doc, report, kb_id=personal_kb.id, settings=s, is_revision=False, classify_watch=False)
 
         cases = (
-            ("bridge_target_not_subscribed", [ExtractedEntity(name="Apple", type="Person", bridge_targets=[BridgeTargetSpec(bridge_kind="discusses_fictional", target_theme_number=unsub_num, target_entity_id="ent_apple_char")])]),
-            ("bridge_target_not_found", [ExtractedEntity(name="Apple", type="Person", bridge_targets=[BridgeTargetSpec(bridge_kind="discusses_fictional", target_theme_number=fic_num, target_entity_id="ent_missing")])]),
-            ("bridge_kind_worldview_mismatch", [ExtractedEntity(name="Studio Azure", type="Org", bridge_targets=[BridgeTargetSpec(bridge_kind="discusses_fictional", target_theme_number=real_num, target_entity_id="ent_studio_real")])]),
-            ("bridge_homonym_disjoint_blocked", [ExtractedEntity(name="Apple", type="Org", bridge_targets=[BridgeTargetSpec(bridge_kind="discusses_fictional", target_theme_number=fic_num, target_entity_id="ent_apple_char")])]),
+            ("bridge_target_not_subscribed", [ExtractedEntity(name="Apple", type="Person", worldview="real", bridge_targets=[BridgeTargetSpec(bridge_kind="discusses_fictional", target_theme_number=unsub_num, target_entity_id="ent_apple_char")])]),
+            ("bridge_target_not_found", [ExtractedEntity(name="Apple", type="Person", worldview="real", bridge_targets=[BridgeTargetSpec(bridge_kind="discusses_fictional", target_theme_number=fic_num, target_entity_id="ent_missing")])]),
+            ("bridge_kind_worldview_mismatch", [ExtractedEntity(name="Studio Azure", type="Org", worldview="real", bridge_targets=[BridgeTargetSpec(bridge_kind="discusses_fictional", target_theme_number=real_num, target_entity_id="ent_studio_real")])]),
+            ("bridge_homonym_disjoint_blocked", [ExtractedEntity(name="Apple", type="Org", worldview="real", bridge_targets=[BridgeTargetSpec(bridge_kind="discusses_fictional", target_theme_number=fic_num, target_entity_id="ent_apple_char")])]),
         )
         for expected_code, ents in cases:
             ok, err = _run_case(ents)
@@ -429,11 +422,10 @@ def test_detect_bridge_suggestions_unsubscribed_cooccurrence_and_guards(tmp_path
             content_hash="h_p1",
         )
         dbm.insert_document(conn, doc1, kb_id=personal_kb.id, raw_chars=len(doc1.raw_text))
-        conn.execute("UPDATE documents SET worldview_hint='real' WHERE id=? AND kb_id=?", (doc1.id, personal_kb.id))
-        dbm.upsert_entity(conn, Entity(id="p_chron", type="Concept", name="Chronicle 1999", sources=[doc1.id]), kb_id=personal_kb.id, commit=False)
-        dbm.upsert_entity(conn, Entity(id="p_vesper", type="Person", name="Vesper", sources=[doc1.id]), kb_id=personal_kb.id, commit=False)
-        dbm.upsert_entity(conn, Entity(id="p_apple_org", type="Org", name="Apple", sources=[doc1.id]), kb_id=personal_kb.id, commit=False)
-        dbm.upsert_entity(conn, Entity(id="p_ai", type="Concept", name="AI", sources=[doc1.id]), kb_id=personal_kb.id, commit=False)
+        dbm.upsert_entity(conn, Entity(id="p_chron", type="Concept", name="Chronicle 1999", worldview="real", sources=[doc1.id]), kb_id=personal_kb.id, commit=False)
+        dbm.upsert_entity(conn, Entity(id="p_vesper", type="Person", name="Vesper", worldview="real", sources=[doc1.id]), kb_id=personal_kb.id, commit=False)
+        dbm.upsert_entity(conn, Entity(id="p_apple_org", type="Org", name="Apple", worldview="real", sources=[doc1.id]), kb_id=personal_kb.id, commit=False)
+        dbm.upsert_entity(conn, Entity(id="p_ai", type="Concept", name="AI", worldview="real", sources=[doc1.id]), kb_id=personal_kb.id, commit=False)
 
         # Document 2: isolated Vesper match with ZERO theme co-occurrence -> must produce zero suggestions.
         t_iso = themes_store.create_theme(conn, label="Isolated World", knowledge_type="fictional", now_ms=lambda: 1796488601000)
@@ -448,8 +440,7 @@ def test_detect_bridge_suggestions_unsubscribed_cooccurrence_and_guards(tmp_path
         dbm.upsert_entity(conn, Entity(id="ent_solo", type="Concept", name="SoloToken", sources=["doc_iso"]), kb_id=iso_kb.id, commit=False)
         doc2 = Document(id="doc_p2", url="https://example.com/p2", title="Solo Note", raw_text="SoloToken appears alone.", source_type="web", content_hash="h_p2")
         dbm.insert_document(conn, doc2, kb_id=personal_kb.id, raw_chars=len(doc2.raw_text))
-        conn.execute("UPDATE documents SET worldview_hint='real' WHERE id=? AND kb_id=?", (doc2.id, personal_kb.id))
-        dbm.upsert_entity(conn, Entity(id="p_solo", type="Concept", name="SoloToken", sources=[doc2.id]), kb_id=personal_kb.id, commit=False)
+        dbm.upsert_entity(conn, Entity(id="p_solo", type="Concept", name="SoloToken", worldview="real", sources=[doc2.id]), kb_id=personal_kb.id, commit=False)
         conn.commit()
 
         created = layer_lexicon.detect_bridge_suggestions(conn, kb_id=personal_kb.id, document_id=doc1.id)
@@ -496,7 +487,6 @@ def test_client_extraction_staged_reference_lexicon_and_submission_validation(tm
         raw_body = "Studio Azure revealed Chronicle 1999 budget, Vesper casting, and Nova cameo."
         staged = ce.stage_source(conn, kb_id=personal_kb.id, account_id=1, url_or_text=raw_body, title="Chronicle 1999 Interview", settings=s)
         doc_id = staged["document_id"]
-        conn.execute("UPDATE documents SET worldview_hint='real' WHERE id=? AND kb_id=?", (doc_id, personal_kb.id))
         conn.commit()
         claim = ce.claim_staged_source(conn, kb_id=personal_kb.id, account_id=1, document_id=doc_id, client_id="agent-test")
         token = claim["claim_token"]
@@ -515,10 +505,10 @@ def test_client_extraction_staged_reference_lexicon_and_submission_validation(tm
 
     # Dry-run rejects unsubscribed, missing, worldview-mismatched, and homonym-disjoint bridge targets.
     for bad_code, bad_entity in (
-        ("bridge_target_not_subscribed", {"name": "Nova", "type": "Person", "bridge_targets": [{"bridge_kind": "discusses_fictional", "target_theme_number": unsub_num, "target_entity_id": "ent_spin_nova"}]}),
-        ("bridge_target_not_found", {"name": "Vesper", "type": "Person", "bridge_targets": [{"bridge_kind": "discusses_fictional", "target_theme_number": sub_num, "target_entity_id": "ent_missing"}]}),
-        ("bridge_kind_worldview_mismatch", {"name": "Chronicle 1999", "type": "Concept", "bridge_targets": [{"bridge_kind": "canon_variant_of", "target_theme_number": sub_num, "target_entity_id": "ent_chronicle"}]}),
-        ("bridge_homonym_disjoint_blocked", {"name": "Apple", "type": "Org", "bridge_targets": [{"bridge_kind": "discusses_fictional", "target_theme_number": sub_num, "target_entity_id": "ent_apple_char"}]}),
+        ("bridge_target_not_subscribed", {"name": "Nova", "type": "Person", "worldview": "real", "bridge_targets": [{"bridge_kind": "discusses_fictional", "target_theme_number": unsub_num, "target_entity_id": "ent_spin_nova"}]}),
+        ("bridge_target_not_found", {"name": "Vesper", "type": "Person", "worldview": "real", "bridge_targets": [{"bridge_kind": "discusses_fictional", "target_theme_number": sub_num, "target_entity_id": "ent_missing"}]}),
+        ("bridge_kind_worldview_mismatch", {"name": "Chronicle 1999", "type": "Concept", "worldview": "real", "bridge_targets": [{"bridge_kind": "canon_variant_of", "target_theme_number": sub_num, "target_entity_id": "ent_chronicle"}]}),
+        ("bridge_homonym_disjoint_blocked", {"name": "Apple", "type": "Org", "worldview": "real", "bridge_targets": [{"bridge_kind": "discusses_fictional", "target_theme_number": sub_num, "target_entity_id": "ent_apple_char"}]}),
     ):
         res_bad = ce.submit_client_extraction(
             s.db_file,
@@ -544,21 +534,23 @@ def test_client_extraction_staged_reference_lexicon_and_submission_validation(tm
         expected_content_hash=expected_hash,
         payload=_valid_client_payload(
             entities=[
-                {"name": "Studio Azure", "type": "Org", "observations": ["Animation studio"]},
+                {"name": "Studio Azure", "type": "Org", "worldview": "real", "observations": ["Animation studio"]},
                 {
                     "name": "Chronicle 1999",
                     "type": "Concept",
+                    "worldview": "real",
                     "observations": ["Production budget discussed"],
                     "bridge_targets": [{"bridge_kind": "about_work", "target_theme_number": sub_num, "target_entity_id": "ent_chronicle"}],
                 },
                 {
                     "name": "Vesper",
                     "type": "Person",
+                    "worldview": "real",
                     "aliases": ["베스퍼"],
                     "observations": ["Casting schedule"],
                     "bridge_targets": [{"bridge_kind": "discusses_fictional", "target_theme_number": sub_num, "target_entity_id": "ent_vesper"}],
                 },
-                {"name": "Nova", "type": "Person", "observations": ["Cameo mentioned"]},
+                {"name": "Nova", "type": "Person", "worldview": "real", "observations": ["Cameo mentioned"]},
             ]
         ),
         dry_run=False,
@@ -571,7 +563,7 @@ def test_client_extraction_staged_reference_lexicon_and_submission_validation(tm
         bridges = layer_bridges.list_bridges(verify, source_kb_id=personal_kb.id, status="active")
         assert len(bridges) == 2
         assert all(b["origin"] == "ingest_grounded" for b in bridges)
-        assert worldview.effective_worldview(verify, personal_kb.id) == "real"
+        assert {e.worldview for e in dbm.all_entities(verify, kb_id=personal_kb.id)} == {"real"}
         suggestions = layer_bridges.list_suggestions(verify, personal_kb.id, status="pending")
         assert any(sug["target_entity_id"] == "ent_spin_nova" and sug["target_theme_id"] == t_unsub["id"] for sug in suggestions)
     finally:
@@ -612,11 +604,11 @@ def test_direct_kb_reference_lexicon_and_bridge_target_validation_zero_themes(tm
             ce.ClientBridgeTargetSpec.model_validate({"bridge_kind": "based_on_real", "target_entity_id": "ent_sachertorte"})
 
         # validate_bridge_target allows based_on_real (fictional -> real) on direct KB and blocks same_subject_cross_layer (CB4).
-        vbt = layer_lexicon.validate_bridge_target(conn, kb_id=rev_kb.id, source_entity_type="Concept", bridge_kind="based_on_real", target_kb_number=pastry_num, target_entity_id="ent_sachertorte")
+        vbt = layer_lexicon.validate_bridge_target(conn, kb_id=rev_kb.id, source_entity_type="Concept", bridge_kind="based_on_real", target_kb_number=pastry_num, target_entity_id="ent_sachertorte", source_entity_worldview=None)
         assert vbt.target_theme_id is None and vbt.target_kb_id == pastry_kb.id and vbt.resolved_target_entity_id == "ent_sachertorte"
 
         with pytest.raises(layer_lexicon.BridgeTargetValidationError) as bad_exc:
-            layer_lexicon.validate_bridge_target(conn, kb_id=rev_kb.id, source_entity_type="Concept", bridge_kind="same_subject_cross_layer", target_kb_number=pastry_num, target_entity_id="ent_sachertorte")
+            layer_lexicon.validate_bridge_target(conn, kb_id=rev_kb.id, source_entity_type="Concept", bridge_kind="same_subject_cross_layer", target_kb_number=pastry_num, target_entity_id="ent_sachertorte", source_entity_worldview=None)
         assert bad_exc.value.code == "bridge_kind_worldview_mismatch" and bad_exc.value.status_code == 422
     finally:
         conn.close()
@@ -626,8 +618,8 @@ def test_detect_bridge_suggestions_skips_fictional_to_public_real_auto(tmp_path:
     s, conn, _, fic_kb, real_kb = _setup_world(tmp_path)
     try:
         # Both KBs are active public shared KBs with matching entities; fic_kb -> real_kb based_on_real is handled by global_real_auto and must NOT create suggestions.
-        conn.execute("INSERT INTO documents (id, kb_id, url, canonical_url, title, raw_text, hidden, worldview_hint, extraction_status, fetched_at) VALUES ('doc_r_sugg', ?, 'https://example.com/rs', 'https://example.com/rs', 'Studio', 'Vesper cameo note', 0, 'real', 'extracted', 1.0)", (real_kb.id,))
-        conn.execute("INSERT INTO documents (id, kb_id, url, canonical_url, title, raw_text, hidden, worldview_hint, extraction_status, fetched_at) VALUES ('doc_f_sugg', ?, 'https://example.com/fs', 'https://example.com/fs', 'Lore', 'Sachertorte scene', 0, 'fictional', 'extracted', 1.0)", (fic_kb.id,))
+        conn.execute("INSERT INTO documents (id, kb_id, url, canonical_url, title, raw_text, hidden, extraction_status, fetched_at) VALUES ('doc_r_sugg', ?, 'https://example.com/rs', 'https://example.com/rs', 'Studio', 'Vesper cameo note', 0, 'extracted', 1.0)", (real_kb.id,))
+        conn.execute("INSERT INTO documents (id, kb_id, url, canonical_url, title, raw_text, hidden, extraction_status, fetched_at) VALUES ('doc_f_sugg', ?, 'https://example.com/fs', 'https://example.com/fs', 'Lore', 'Sachertorte scene', 0, 'extracted', 1.0)", (fic_kb.id,))
 
         dbm.upsert_entity(conn, Entity(id="ent_r_sacher", type="Concept", name="Sachertorte", observations=["Real pastry"], sources=["doc_r_sugg"]), kb_id=real_kb.id, commit=False)
         dbm.upsert_entity(conn, Entity(id="ent_f_sacher", type="Concept", name="Sachertorte", observations=["Fic pastry"], sources=["doc_f_sugg"]), kb_id=fic_kb.id, commit=False)
@@ -645,8 +637,8 @@ def test_detect_bridge_suggestions_skips_fictional_to_public_real_auto(tmp_path:
         conn.close()
 
 
-def test_agent_dry_run_validates_bridges_with_the_worldview_hint_that_the_commit_writes(tmp_path: Path) -> None:
-    """The commit writes the extracted `worldview_hint` before its store plan, and the bridge validation reads the worldview of the stored document. The dry run makes its plan with the same hint and writes nothing, thus the dry run and the commit agree (EXTRACTION_PATH_PARITY_DESIGN.md `PP2` audit 1, N4)."""
+def test_agent_dry_run_and_commit_validate_bridges_with_the_worldview_of_the_source_entity(tmp_path: Path) -> None:
+    """The source worldview of a bridge is the worldview of its source entity (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 12). The dry run and the commit read it from the payload, thus they agree, and the dry run writes nothing."""
     s, conn, personal_kb, fic_kb, _ = _setup_world(tmp_path)
     try:
         theme = themes_store.create_theme(conn, label="Chronicle 1999", knowledge_type="fictional", now_ms=lambda: 1796488700000)
@@ -661,33 +653,32 @@ def test_agent_dry_run_validates_bridges_with_the_worldview_hint_that_the_commit
         for key in ("mention", "variant"):
             staged = ce.stage_source(conn, kb_id=personal_kb.id, account_id=1, url_or_text=f"Fan fiction {key}: Vesper meets the crew of Chronicle 1999.", title=f"Fan fiction {key}", settings=s)
             claims[key] = (staged["document_id"], ce.claim_staged_source(conn, kb_id=personal_kb.id, account_id=1, document_id=staged["document_id"], client_id="agent-test"))
-        assert conn.execute("SELECT COUNT(*) FROM documents WHERE kb_id=? AND worldview_hint IS NOT NULL", (personal_kb.id,)).fetchone()[0] == 0
     finally:
         conn.close()
 
     def submit(key: str, entity: dict[str, Any], *, dry_run: bool) -> dict[str, Any]:
         doc_id, claim = claims[key]
-        payload = {**_valid_client_payload(entities=[entity]), "worldview_hint": "fictional"}
+        payload = _valid_client_payload(entities=[entity])
         return ce.submit_client_extraction(s.db_file, kb_id=personal_kb.id, account_id=1, document_id=doc_id, claim_token=claim["claim_token"], expected_content_hash=claim["content_hash"], payload=payload, dry_run=dry_run, root_settings=s)
 
     def stored_state() -> tuple[Any, ...]:
         check = dbm.connect_existing(s.db_file, readonly=True)
         try:
-            return (tuple(r[0] for r in check.execute("SELECT worldview_hint FROM documents WHERE kb_id=? ORDER BY id", (personal_kb.id,))), worldview.effective_worldview(check, personal_kb.id))
+            return (tuple(tuple(r) for r in check.execute("SELECT id, extraction_status FROM documents WHERE kb_id=? ORDER BY id", (personal_kb.id,))), check.execute("SELECT COUNT(*) FROM entities WHERE kb_id=?", (personal_kb.id,)).fetchone()[0])
         finally:
             check.close()
 
     before = stored_state()
-    # A fictional document can not mention a fictional work with `discusses_fictional` (real -> fictional only): the dry run gives the error that the commit gives.
-    mention = {"name": "Vesper", "type": "Person", "observations": ["A fan fiction character"], "bridge_targets": [{"bridge_kind": "discusses_fictional", "target_theme_number": ids.format_public_id(theme["number"]), "target_entity_id": "ent_vesper"}]}
+    # A fictional entity can not mention a fictional work with `discusses_fictional` (real -> fictional only): the dry run gives the error that the commit gives.
+    mention = {"name": "Vesper", "type": "Person", "worldview": "fictional", "observations": ["A fan fiction character"], "bridge_targets": [{"bridge_kind": "discusses_fictional", "target_theme_number": ids.format_public_id(theme["number"]), "target_entity_id": "ent_vesper"}]}
     dry_mention = submit("mention", mention, dry_run=True)
     assert dry_mention["ok"] is False and [e["code"] for e in dry_mention["errors"]] == ["bridge_kind_worldview_mismatch"]
     commit_mention = submit("mention", mention, dry_run=False)
     assert commit_mention["committed"] is False and [e["code"] for e in commit_mention["errors"]] == ["bridge_kind_worldview_mismatch"]
-    # A fictional document can be a canon variant of a fictional work (fictional -> fictional): the dry run and the commit accept it.
-    variant = {"name": "Chronicle 1999", "type": "Concept", "observations": ["A fan fiction variant"], "bridge_targets": [{"bridge_kind": "canon_variant_of", "target_theme_number": ids.format_public_id(theme["number"]), "target_entity_id": "ent_chronicle"}]}
+    # A fictional entity can be a canon variant of a fictional work (fictional -> fictional): the dry run and the commit accept it.
+    variant = {"name": "Chronicle 1999", "type": "Concept", "worldview": "fictional", "observations": ["A fan fiction variant"], "bridge_targets": [{"bridge_kind": "canon_variant_of", "target_theme_number": ids.format_public_id(theme["number"]), "target_entity_id": "ent_chronicle"}]}
     dry_variant = submit("variant", variant, dry_run=True)
     assert dry_variant["ok"] is True and dry_variant["errors"] == [], dry_variant
-    # The dry runs wrote nothing: no hint and no promotion of the knowledge base.
+    # The dry runs wrote nothing.
     assert stored_state() == before
     assert submit("variant", variant, dry_run=False)["committed"] is True

@@ -22,7 +22,7 @@ async function openAndJoinKb(_request, ownerCookie, memberCookie, kbNum) {
 
 function buildValidPayload(title, bodyText, entities = [], relations = [], extra = {}) {
   return {
-    schema_version: 'agent-extract-v3',
+    schema_version: 'agent-extract-v4',
     summary: `${title} summary describing synthetic test subjects.`,
     detail: buildAdocDetail(title, bodyText),
     key_claims: [`${title} contains verifiable synthetic test claims.`],
@@ -97,29 +97,30 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     expect(fetchedJson.knowledge_base.effective_knowledge_type).toBe('fictional');
   });
 
-  test('T1-F2-02: fresh personal KB keeps knowledge_type=null and effective_knowledge_type=real across v1 and MCP kb_list', async ({ request }) => {
+  test('T1-F2-02: fresh personal KB has knowledge_type=null and effective_knowledge_type=null across v1 and MCP kb_list', async ({ request }) => {
     const v1Res = await request.get(`${srv.origin}/api/v1/kbs/personal`, { headers: { Authorization: `Bearer ${srv.manifest.accounts.member.oauth_readonly}` } });
     expect(v1Res.status()).toBe(200);
     const v1Json = await v1Res.json();
     expect(v1Json.knowledge_base.is_personal).toBe(true);
     expect(v1Json.knowledge_base.knowledge_type ?? null).toBeNull();
-    expect(v1Json.knowledge_base.effective_knowledge_type).toBe('real');
+    expect(v1Json.knowledge_base.effective_knowledge_type ?? null).toBeNull();
 
     const mcpRes = await srv.mcpToolCall(srv.manifest.accounts.member.oauth_readonly, 'kb_list', {});
     expect(mcpRes.status).toBe(200);
     const personalEntry = (mcpRes.parsed.knowledge_bases || []).find((k) => k.is_personal);
     expect(personalEntry).toBeTruthy();
     expect(personalEntry.knowledge_type ?? null).toBeNull();
-    expect(personalEntry.effective_knowledge_type).toBe('real');
+    expect(personalEntry.effective_knowledge_type ?? null).toBeNull();
   });
 
-  test('T1-F2-03: staging and submitting fictional doc flips personal KB effective_knowledge_type to fictional while preserving knowledge_type=null', async ({ request }) => {
+  test('T1-F2-03: a personal document with real and fictional units gives statement counts and leaves the personal KB without a knowledge type', async ({ request }) => {
     const modWrite = srv.manifest.accounts.mod.oauth_write;
     const modCookie = srv.manifest.accounts.mod.cookie_token;
     const adminWrite = srv.manifest.accounts.admin.oauth_write;
     const adminCookie = srv.manifest.accounts.admin.cookie_token;
+    const memberCookie = srv.manifest.accounts.member.cookie_token;
 
-    // Seed active fictional and real themes (MIN_SIGNATURE_DOCUMENTS = 5) so document matching runs genuinely via public APIs.
+    // Seed active fictional and real themes (MIN_SIGNATURE_DOCUMENTS = 5) through the public APIs. T1-F2-04 uses these themes.
     const ficShared = await createSharedKb(request, modCookie, 'Eastern Fantasy Lore KB', 'fictional');
     expect(ficShared.status).toBe(201);
     const ficSharedNum = ficShared.json.knowledge_base.number;
@@ -128,9 +129,9 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
         title: `Eastern Fantasy Seed ${i}`,
         text: `Fictional chapter ${i} featuring 갑 at the Crystal Tower in Eastern Fantasy.`,
         payload: buildValidPayload(`Eastern Fantasy Seed ${i}`, `Fictional chapter ${i} featuring 갑 at the Crystal Tower in Eastern Fantasy.`, [
-          { name: '갑', type: 'Person', aliases: [], observations: [`Fictional hero chapter ${i}.`] },
-          { name: 'Crystal Tower', type: 'Concept', aliases: [], observations: [`Fictional tower chapter ${i}.`] },
-          { name: 'Eastern Fantasy', type: 'Concept', aliases: [], observations: [`Fictional realm chapter ${i}.`] },
+          { name: '갑', type: 'Person', worldview: 'fictional', aliases: [], observations: [], fictional_observations: [`Fictional hero chapter ${i}.`] },
+          { name: 'Crystal Tower', type: 'Concept', worldview: 'fictional', aliases: [], observations: [], fictional_observations: [`Fictional tower chapter ${i}.`] },
+          { name: 'Eastern Fantasy', type: 'Concept', worldview: 'fictional', aliases: [], observations: [], fictional_observations: [`Fictional realm chapter ${i}.`] },
         ]),
       });
       expect(sDoc.submitStatus).toBe(200);
@@ -145,9 +146,9 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
         title: `Quantum Lattice Seed ${i}`,
         text: `Optics experiment ${i} measuring Quantum Lattice inside Optical Cavity using Photon Clock.`,
         payload: buildValidPayload(`Quantum Lattice Seed ${i}`, `Optics experiment ${i} measuring Quantum Lattice inside Optical Cavity using Photon Clock.`, [
-          { name: 'Quantum Lattice', type: 'Concept', aliases: [], observations: [`Real physics experiment ${i}.`] },
-          { name: 'Photon Clock', type: 'Tool', aliases: [], observations: [`Precision instrument ${i}.`] },
-          { name: 'Optical Cavity', type: 'Concept', aliases: [], observations: [`Optical apparatus ${i}.`] },
+          { name: 'Quantum Lattice', type: 'Concept', worldview: 'real', aliases: [], observations: [`Real physics experiment ${i}.`] },
+          { name: 'Photon Clock', type: 'Tool', worldview: 'real', aliases: [], observations: [`Precision instrument ${i}.`] },
+          { name: 'Optical Cavity', type: 'Concept', worldview: 'real', aliases: [], observations: [`Optical apparatus ${i}.`] },
         ]),
       });
       expect(rDoc.submitStatus).toBe(200);
@@ -157,15 +158,17 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     const judgeRes = await srv.cookieRequest('POST', '/api/admin/themes/judge', adminCookie, {});
     expect(judgeRes.status).toBe(200);
 
+    // One real statement (about the novel) and three fictional statements (in the story).
     const token = srv.manifest.accounts.member.oauth_write;
-    const bodyText = 'Hero 갑 guards the Crystal Tower across the Eastern Fantasy realm.';
+    const bodyText = 'The novel Chronicle Gap tells how the hero 갑 guards the Crystal Tower across the Eastern Fantasy realm.';
     const res = await srv.stageAndSubmit(request, token, {
       title: 'Chronicle Gap Fictional Doc',
       text: `Source: https://example.com/novel/gap\n\n${bodyText}`,
       payload: buildValidPayload('Chronicle Gap Fictional Doc', bodyText, [
-        { name: '갑', type: 'Person', aliases: [], observations: ['Fictional warrior in Eastern Fantasy.'] },
-        { name: 'Crystal Tower', type: 'Concept', aliases: [], observations: ['Fictional spire in Eastern Fantasy.'] },
-        { name: 'Eastern Fantasy', type: 'Concept', aliases: [], observations: ['Fictional world setting.'] },
+        { name: 'Chronicle Gap', type: 'CreativeWork', worldview: 'real', aliases: [], observations: ['Chronicle Gap is a novel that was published in 1990.'] },
+        { name: '갑', type: 'Person', worldview: 'fictional', aliases: [], observations: [], fictional_observations: ['Fictional warrior in Eastern Fantasy.'] },
+        { name: 'Crystal Tower', type: 'Concept', worldview: 'fictional', aliases: [], observations: [], fictional_observations: ['Fictional spire in Eastern Fantasy.'] },
+        { name: 'Eastern Fantasy', type: 'Concept', worldview: 'fictional', aliases: [], observations: [], fictional_observations: ['Fictional world setting.'] },
       ]),
     });
     expect(res.submitStatus).toBe(200);
@@ -174,35 +177,44 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     expect(pkbRes.status()).toBe(200);
     const pkbJson = await pkbRes.json();
     expect(pkbJson.knowledge_base.knowledge_type ?? null).toBeNull();
-    expect(pkbJson.knowledge_base.effective_knowledge_type).toBe('fictional');
+    expect(pkbJson.knowledge_base.effective_knowledge_type ?? null).toBeNull();
+
+    // GET /documents gives the statement counts of the document by worldview.
+    const docsRes = await srv.cookieRequest('GET', '/documents', memberCookie);
+    expect(docsRes.status).toBe(200);
+    const entry = (docsRes.json.documents || []).find((d) => d.id === res.documentId);
+    expect(entry).toBeTruthy();
+    expect(entry.statement_counts).toEqual({ real: 1, fictional: 3, unjudged: 0 });
   });
 
-  test('T1-F2-04: mixed personal KB attaches only to fictional themes after theme judgement', async ({ request }) => {
+  test('T1-F2-04: a personal KB with real and fictional documents attaches to a real theme and to a fictional theme after theme judgement', async ({ request }) => {
     const adminCookie = srv.manifest.accounts.admin.cookie_token;
     const memberWrite = srv.manifest.accounts.member.oauth_write;
     const themeHeaders = { Cookie: `claire_session=${adminCookie}`, Origin: srv.origin, 'Content-Type': 'application/json' };
 
-    // Add 4 more visible fictional docs to member's personal KB (total >= MIN_SIGNATURE_DOCUMENTS = 5) so theme judgement attaches it.
+    // Add 4 more fictional documents to the personal KB of the member (with the document of T1-F2-03: 5 = MIN_SIGNATURE_DOCUMENTS) for its fictional signature.
     for (let i = 2; i <= 5; i += 1) {
       const mDoc = await srv.stageAndSubmit(request, memberWrite, {
         title: `Member Fictional Lore ${i}`,
         text: `Personal chronicle ${i} of 갑 near Crystal Tower in Eastern Fantasy.`,
         payload: buildValidPayload(`Member Fictional Lore ${i}`, `Personal chronicle ${i} of 갑 near Crystal Tower in Eastern Fantasy.`, [
-          { name: '갑', type: 'Person', aliases: [], observations: [`Personal lore ${i}.`] },
-          { name: 'Crystal Tower', type: 'Concept', aliases: [], observations: [`Personal spire ${i}.`] },
-          { name: 'Eastern Fantasy', type: 'Concept', aliases: [], observations: [`Personal realm ${i}.`] },
+          { name: '갑', type: 'Person', worldview: 'fictional', aliases: [], observations: [], fictional_observations: [`Personal lore ${i}.`] },
+          { name: 'Crystal Tower', type: 'Concept', worldview: 'fictional', aliases: [], observations: [], fictional_observations: [`Personal spire ${i}.`] },
+          { name: 'Eastern Fantasy', type: 'Concept', worldview: 'fictional', aliases: [], observations: [], fictional_observations: [`Personal realm ${i}.`] },
         ]),
       });
       expect(mDoc.submitStatus).toBe(200);
     }
 
-    // Also submit 6 pure real documents (non-matching entities) so member's fiction_share stays 5/11 = 0.454 < 0.5 (reputation != "low"), while personal KB stays monotonically fictional.
-    for (let i = 1; i <= 6; i += 1) {
+    // Add 5 real documents with the entities of the real shared KB of T1-F2-03 for the real signature of the same personal KB.
+    for (let i = 1; i <= 5; i += 1) {
       const realNote = await srv.stageAndSubmit(request, memberWrite, {
-        title: `Member Real Note ${i}`,
-        text: `Pure real-world civil engineering registry ${i} for Real Harbor Node ${i}.`,
-        payload: buildValidPayload(`Member Real Note ${i}`, `Pure real-world civil engineering registry ${i} for Real Harbor Node ${i}.`, [
-          { name: `Real Harbor Node ${i}`, type: 'Org', aliases: [], observations: [`Real civil registry ${i}.`] },
+        title: `Member Optics Note ${i}`,
+        text: `Personal optics note ${i} about Quantum Lattice inside Optical Cavity with Photon Clock.`,
+        payload: buildValidPayload(`Member Optics Note ${i}`, `Personal optics note ${i} about Quantum Lattice inside Optical Cavity with Photon Clock.`, [
+          { name: 'Quantum Lattice', type: 'Concept', worldview: 'real', aliases: [], observations: [`Personal physics note ${i}.`] },
+          { name: 'Photon Clock', type: 'Tool', worldview: 'real', aliases: [], observations: [`Personal instrument note ${i}.`] },
+          { name: 'Optical Cavity', type: 'Concept', worldview: 'real', aliases: [], observations: [`Personal apparatus note ${i}.`] },
         ]),
       });
       expect(realNote.submitStatus).toBe(200);
@@ -211,17 +223,18 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     const judgeRes = await request.post(`${srv.origin}/api/admin/themes/judge`, { headers: themeHeaders, data: {} });
     expect(judgeRes.status()).toBe(200);
 
+    // A personal KB has no knowledge type (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 10): it can be a member of themes of the two types.
     const adminThemesRes = await request.get(`${srv.origin}/api/admin/themes`, { headers: { Cookie: `claire_session=${adminCookie}` } });
     expect(adminThemesRes.status()).toBe(200);
     const adminThemes = (await adminThemesRes.json()).themes || [];
     const memberPkbNum = srv.manifest.accounts.member.personal_kb_number;
     const attachedReal = adminThemes.filter((t) => t.knowledge_type === 'real' && (t.knowledge_bases || []).some((kb) => kb.number === memberPkbNum && !kb.excluded));
     const attachedFic = adminThemes.filter((t) => t.knowledge_type === 'fictional' && (t.knowledge_bases || []).some((kb) => kb.number === memberPkbNum && !kb.excluded));
-    expect(attachedReal).toEqual([]);
+    expect(attachedReal.length).toBeGreaterThanOrEqual(1);
     expect(attachedFic.length).toBeGreaterThanOrEqual(1);
   });
 
-  test('T1-F2-05: document-level routing permits verified real document from mixed personal KB to real shared KB', async ({ request }) => {
+  test('T1-F2-05: a contribution of a personal document to a real shared KB copies the real statements and drops the fictional statements', async ({ request }) => {
     const modCookie = srv.manifest.accounts.mod.cookie_token;
     const memberCookie = srv.manifest.accounts.member.cookie_token;
     const realKb = await createSharedKb(request, modCookie, 'Verified History Archive', 'real');
@@ -229,20 +242,46 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     const realKbNum = realKb.json.knowledge_base.number;
     await openAndJoinKb(request, modCookie, memberCookie, realKbNum);
 
+    // Real statements: 1 observation of Archive Alpha and the relation appears_in (2). Fictional statements: 3 fictional observations and the relation uses (4).
+    // Archive Keeper is fictional and stays because the real relation names it. Archive Dragon is fictional and has no real statement: it stays out.
     const memberWrite = srv.manifest.accounts.member.oauth_write;
+    const fictionalAlpha = 'In the story, Archive Alpha is a library that never closes.';
     const doc = await srv.stageAndSubmit(request, memberWrite, {
-      title: 'Verified Real Historical Record',
-      text: 'Verified real-world engineering timeline record from 1998.',
-      payload: buildValidPayload('Verified Real Historical Record', 'Verified real-world engineering timeline record from 1998.', [{ name: 'Archive Alpha', type: 'Org', aliases: [], observations: ['Verified real-world archive.'] }]),
+      title: 'Archive Alpha Novel Record',
+      text: 'Archive Alpha is a novel from 1998. In the story, the Archive Keeper guards the Archive Dragon under a library that never closes.',
+      payload: buildValidPayload(
+        'Archive Alpha Novel Record',
+        'Archive Alpha is a novel from 1998. In the story, the Archive Keeper guards the Archive Dragon under a library that never closes.',
+        [
+          { name: 'Archive Alpha', type: 'CreativeWork', worldview: 'real', aliases: [], observations: ['Archive Alpha is a novel that was published in 1998.'], fictional_observations: [fictionalAlpha] },
+          { name: 'Archive Keeper', type: 'Person', worldview: 'fictional', aliases: [], observations: [], fictional_observations: ['The Archive Keeper guards a dragon egg.'] },
+          { name: 'Archive Dragon', type: 'Concept', worldview: 'fictional', aliases: [], observations: [], fictional_observations: ['The Archive Dragon sleeps under the library.'] },
+        ],
+        [
+          { source: 'Archive Keeper', target: 'Archive Alpha', type: 'appears_in', worldview: 'real' },
+          { source: 'Archive Keeper', target: 'Archive Dragon', type: 'uses', worldview: 'fictional' },
+        ],
+      ),
     });
     expect(doc.submitStatus).toBe(200);
-    srv.runSeeder(['set-doc-worldview', doc.documentId, 'real']);
 
     const contribRes = await request.post(`${srv.origin}/api/v1/kbs/${realKbNum}/contributions`, {
       headers: { Authorization: `Bearer ${memberWrite}`, 'Content-Type': 'application/json' },
       data: { document_id: doc.documentId },
     });
     expect(contribRes.status()).toBe(201);
+    const contribJson = await contribRes.json();
+    expect(contribJson.kept_statements).toBe(2);
+    expect(contribJson.dropped_statements).toBe(4);
+
+    const audit = srv.runSeeder(['inspect-audit', realKbNum]);
+    const names = audit.entities.map((e) => e.name);
+    expect(names).toEqual(expect.arrayContaining(['Archive Alpha', 'Archive Keeper']));
+    expect(names).not.toContain('Archive Dragon');
+    const alphaRow = audit.entities.find((e) => e.name === 'Archive Alpha');
+    expect(alphaRow.worldview).toBe('real');
+    expect(alphaRow.observations).not.toContain(fictionalAlpha);
+    expect(audit.entities.find((e) => e.name === 'Archive Keeper').worldview).toBe('fictional');
   });
 
   test('T1-F3-01: moderator updates real shared KB to fictional via PATCH /api/v1/kbs/{kb}', async ({ request }) => {
@@ -284,7 +323,7 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     const realDoc = await srv.stageAndSubmit(request, adminWrite, {
       title: 'Real Geography Fact',
       text: 'Mount Hallasan is located on Jeju Island in real geography.',
-      payload: buildValidPayload('Real Geography Fact', 'Mount Hallasan is located on Jeju Island in real geography.', [{ name: 'Hallasan', type: 'Concept', aliases: [], observations: ['Real mountain on Jeju Island.'] }]),
+      payload: buildValidPayload('Real Geography Fact', 'Mount Hallasan is located on Jeju Island in real geography.', [{ name: 'Hallasan', type: 'Concept', worldview: 'real', aliases: [], observations: ['Real mountain on Jeju Island.'] }]),
     });
     expect(realDoc.submitStatus).toBe(200);
 
@@ -318,10 +357,9 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     const memberRealDoc = await srv.stageAndSubmit(request, memberWrite, {
       title: 'Personal Real Curation Source Doc',
       text: 'Verified historical maritime signal code reference from 1988.',
-      payload: buildValidPayload('Personal Real Curation Source Doc', 'Verified historical maritime signal code reference from 1988.', [{ name: 'Signal Code 1988', type: 'Concept', aliases: [], observations: ['Real maritime signaling.'] }]),
+      payload: buildValidPayload('Personal Real Curation Source Doc', 'Verified historical maritime signal code reference from 1988.', [{ name: 'Signal Code 1988', type: 'Concept', worldview: 'real', aliases: [], observations: ['Real maritime signaling.'] }]),
     });
     expect(memberRealDoc.submitStatus).toBe(200);
-    srv.runSeeder(['set-doc-worldview', memberRealDoc.documentId, 'real']);
 
     const curateRes = await srv.cookieRequest('POST', `/kb/${ficNum}/curations`, adminCookie, { source: memberPkbNum, documents: [memberRealDoc.documentId] });
     expect(curateRes.status).toBe(201);
@@ -333,7 +371,7 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     const adminSrcDoc = await srv.stageAndSubmit(request, adminWrite, {
       title: 'Admin Real Source Doc',
       text: 'Historical maritime signal code reference.',
-      payload: buildValidPayload('Admin Real Source Doc', 'Historical maritime signal code reference.', [{ name: 'Signal Code', type: 'Concept', aliases: [], observations: ['Real maritime signaling.'] }]),
+      payload: buildValidPayload('Admin Real Source Doc', 'Historical maritime signal code reference.', [{ name: 'Signal Code', type: 'Concept', worldview: 'real', aliases: [], observations: ['Real maritime signaling.'] }]),
     });
     expect(adminSrcDoc.submitStatus).toBe(200);
     const cRes = await request.post(`${srv.origin}/api/v1/kbs/${realNum}/contributions`, {
@@ -453,10 +491,10 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     expect(audit.entities[0].props.based_on).toBeUndefined();
   });
 
-  test('T1-F4-02: extract_submit refuses based_on=[wd:Q999999] on 갑 with 422 schema_validation_error (PO1 (a)), and the fictional personal KB keeps no same_as key', async ({ request }) => {
+  test('T1-F4-02: extract_submit refuses based_on=[wd:Q999999] on 갑 with 422 schema_validation_error (PO1 (a)), and the personal KB keeps no same_as key', async ({ request }) => {
     const memberWrite = srv.manifest.accounts.member.oauth_write;
     const staged = await srv.stageClaimRead(request, memberWrite, { title: 'Chronicle Gap BasedOn', text: 'Source: https://example.com/fiction/gap — 갑 was modeled on historical strategist.' });
-    await expectRemovedFieldsRefused(request, memberWrite, staged, buildValidPayload('Chronicle Gap BasedOn', '갑 was modeled on historical strategist.', [{ name: '갑', type: 'Person', aliases: [], observations: ['Fictional hero modeled on a historical figure.'], based_on: ['wd:Q999999'] }]), ['entities.0.based_on']);
+    await expectRemovedFieldsRefused(request, memberWrite, staged, buildValidPayload('Chronicle Gap BasedOn', '갑 was modeled on historical strategist.', [{ name: '갑', type: 'Person', worldview: 'fictional', aliases: [], observations: ['Fictional hero modeled on a historical figure.'], based_on: ['wd:Q999999'] }]), ['entities.0.based_on']);
     const audit = srv.runSeeder(['inspect-audit', srv.manifest.accounts.member.personal_kb_number]);
     expect(audit.entities.some((e) => e.observations.includes('Fictional hero modeled on a historical figure.'))).toBe(false);
     expect(audit.entities.filter((e) => e.props.same_as !== undefined)).toEqual([]);
@@ -473,7 +511,7 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     const ficDoc = await srv.stageAndSubmit(request, modWrite, {
       title: 'Fictional Gap Story',
       text: 'Source: https://example.com/fiction/gap-story — 갑 leads the phantom vanguard.',
-      payload: buildValidPayload('Fictional Gap Story', '갑 leads the phantom vanguard.', [{ name: '갑', type: 'Person', aliases: [], observations: ['Fictional vanguard leader.'] }]),
+      payload: buildValidPayload('Fictional Gap Story', '갑 leads the phantom vanguard.', [{ name: '갑', type: 'Person', worldview: 'fictional', aliases: [], observations: ['Fictional vanguard leader.'] }]),
     });
     expect(ficDoc.submitStatus).toBe(200);
     expect((await request.post(`${srv.origin}/api/v1/kbs/${ficNum}/contributions`, { headers: { Authorization: `Bearer ${modWrite}`, 'Content-Type': 'application/json' }, data: { document_id: ficDoc.documentId } })).status()).toBe(201);
@@ -481,7 +519,7 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     const realDoc = await srv.stageAndSubmit(request, adminWrite, {
       title: 'Real Historical Figure Bio',
       text: 'Source: https://example.com/history/figure-bio — Historical Figure served in 1592.',
-      payload: buildValidPayload('Real Historical Figure Bio', 'Historical Figure served in 1592.', [{ name: 'Historical Figure', type: 'Person', aliases: [], observations: ['Real historical figure from 1592.'] }]),
+      payload: buildValidPayload('Real Historical Figure Bio', 'Historical Figure served in 1592.', [{ name: 'Historical Figure', type: 'Person', worldview: 'real', aliases: [], observations: ['Real historical figure from 1592.'] }]),
     });
     expect(realDoc.submitStatus).toBe(200);
     expect((await request.post(`${srv.origin}/api/v1/kbs/${ficNum}/contributions`, { headers: { Authorization: `Bearer ${adminWrite}`, 'Content-Type': 'application/json' }, data: { document_id: realDoc.documentId } })).status()).toBe(201);
@@ -566,57 +604,25 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     expect(fedRes.json.decision).toBe('processed');
   });
 
-  test('T1-F5-01: extraction spec worldview=fictional returns the current extract prompt version without established real-world facts', async ({ request }) => {
-    const realSpecRes = await request.get(`${srv.origin}/api/v1/extraction/spec?worldview=real`);
-    const ficSpecRes = await request.get(`${srv.origin}/api/v1/extraction/spec?worldview=fictional`);
-    expect(realSpecRes.status()).toBe(200);
-    expect(ficSpecRes.status()).toBe(200);
-    const realSpec = await realSpecRes.json();
-    const ficSpec = await ficSpecRes.json();
-    expect(ficSpec.prompt_version).toMatch(/^extract-v\d+$/);
-    expect(realSpec.prompt_version).toBe(ficSpec.prompt_version);
-    expect(ficSpec.ontology.worldview).toBe('fictional');
-    expect(realSpec.ontology.worldview).toBe('real');
-    expect(JSON.stringify(ficSpec.prompts)).not.toContain('established real-world facts');
+  test('T1-F5-01: HTTP extraction spec and MCP extract_spec give one specification (agent-extract-v4) that requires a worldview on each entity and relation', async ({ request }) => {
+    const specRes = await request.get(`${srv.origin}/api/v1/extraction/spec`);
+    expect(specRes.status()).toBe(200);
+    const spec = await specRes.json();
+    expect(spec.schema_version).toBe('agent-extract-v4');
+    expect(spec.prompt_version).toMatch(/^extract-v\d+$/);
+    // The knowledge base gives no worldview to the specification: the agent judges each unit (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 5).
+    expect(spec.ontology).not.toHaveProperty('worldview');
+    const defs = spec.json_schema.$defs || {};
+    expect(defs.ClientExtractedEntity.required).toContain('worldview');
+    expect(defs.ClientExtractedEntity.properties).toHaveProperty('fictional_observations');
+    expect(defs.ClientExtractedRelation.required).toContain('worldview');
+    expect(JSON.stringify(spec.prompts)).toContain('fictional_observations');
 
-    const mcpSpec = await srv.mcpToolCall(srv.manifest.accounts.mod.oauth_readonly, 'extract_spec', { worldview: 'fictional' });
+    const mcpSpec = await srv.mcpToolCall(srv.manifest.accounts.mod.oauth_readonly, 'extract_spec', { kb: 'personal' });
     expect(mcpSpec.status).toBe(200);
-    expect(mcpSpec.parsed.prompt_version).toBe(ficSpec.prompt_version);
-    expect(mcpSpec.parsed.ontology.worldview).toBe('fictional');
-  });
-
-  test('T1-F5-02: extraction spec HTTP and MCP surfaces differentiate fictional canon prompts from real prompts without established real-world facts', async ({ request }) => {
-    const modRead = srv.manifest.accounts.mod.oauth_readonly;
-    const modCookie = srv.manifest.accounts.mod.cookie_token;
-    const ficKb = await createSharedKb(request, modCookie, 'Prompt Worldview Fictional KB', 'fictional');
-    expect(ficKb.status).toBe(201);
-    const ficNum = ficKb.json.knowledge_base.number;
-
-    const realSpecRes = await request.get(`${srv.origin}/api/v1/extraction/spec?worldview=real`, { headers: { Authorization: `Bearer ${modRead}` } });
-    const ficSpecRes = await request.get(`${srv.origin}/api/v1/extraction/spec?worldview=fictional`, { headers: { Authorization: `Bearer ${modRead}` } });
-    const kbSpecRes = await request.get(`${srv.origin}/api/v1/extraction/spec?kb=${ficNum}`, { headers: { Authorization: `Bearer ${modRead}` } });
-    expect(realSpecRes.status()).toBe(200);
-    expect(ficSpecRes.status()).toBe(200);
-    expect(kbSpecRes.status()).toBe(200);
-
-    const realSpec = await realSpecRes.json();
-    const ficSpec = await ficSpecRes.json();
-    const kbSpec = await kbSpecRes.json();
-    expect(realSpec.prompt_version).toMatch(/^extract-v\d+$/);
-    expect(ficSpec.prompt_version).toBe(realSpec.prompt_version);
-    expect(kbSpec.prompt_version).toBe(realSpec.prompt_version);
-    expect(realSpec.ontology.worldview).toBe('real');
-    expect(ficSpec.ontology.worldview).toBe('fictional');
-    expect(kbSpec.ontology.worldview).toBe('fictional');
-    expect(JSON.stringify(ficSpec.prompts)).not.toContain('established real-world facts');
-    expect(JSON.stringify(kbSpec.prompts)).not.toContain('established real-world facts');
-    expect(JSON.stringify(ficSpec.prompts)).not.toBe(JSON.stringify(realSpec.prompts));
-
-    const mcpFic = await srv.mcpToolCall(modRead, 'extract_spec', { worldview: 'fictional' });
-    expect(mcpFic.status).toBe(200);
-    expect(mcpFic.parsed.prompt_version).toBe(realSpec.prompt_version);
-    expect(mcpFic.parsed.ontology.worldview).toBe('fictional');
-    expect(JSON.stringify(mcpFic.parsed.prompts)).not.toContain('established real-world facts');
+    expect(mcpSpec.parsed.schema_version).toBe('agent-extract-v4');
+    expect(mcpSpec.parsed.prompt_version).toBe(spec.prompt_version);
+    expect(mcpSpec.parsed.ontology).not.toHaveProperty('worldview');
   });
 
   test('T1-F5-03: POST /research on fictional KB holds web grounding report in preview mode (added=false)', async ({ request }) => {
@@ -628,7 +634,7 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     const doc = await srv.stageAndSubmit(request, adminWrite, {
       title: 'Fictional Lore Seed',
       text: 'Chronicle of Aethelgard and the Crystal Tower.',
-      payload: buildValidPayload('Fictional Lore Seed', 'Chronicle of Aethelgard and the Crystal Tower.', [{ name: 'Crystal Tower', type: 'Concept', aliases: [], observations: ['Landmark in Aethelgard lore.'] }]),
+      payload: buildValidPayload('Fictional Lore Seed', 'Chronicle of Aethelgard and the Crystal Tower.', [{ name: 'Crystal Tower', type: 'Concept', worldview: 'fictional', aliases: [], observations: ['Landmark in Aethelgard lore.'] }]),
     });
     expect(doc.submitStatus).toBe(200);
     const contribRes = await request.post(`${srv.origin}/api/v1/kbs/${ficNum}/contributions`, {
@@ -651,9 +657,9 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     expect(finalReport.verdict).toBe('held_fictional_web_grounding');
   });
 
-  test('T1-F5-04: POST /support/graph-bundle exports bundle_version=6 with kb_metadata and zero secrets', async ({ request }) => {
+  test('T1-F5-04: POST /support/graph-bundle exports bundle_version=7 with kb_metadata and zero secrets', async ({ request }) => {
     const adminCookie = srv.manifest.accounts.admin.cookie_token;
-    const ficKb = await createSharedKb(request, adminCookie, 'Bundle V6 Fictional KB', 'fictional');
+    const ficKb = await createSharedKb(request, adminCookie, 'Bundle V7 Fictional KB', 'fictional');
     const ficNum = ficKb.json.knowledge_base.number;
 
     const bundleRes = await request.post(`${srv.origin}/kb/${ficNum}/support/graph-bundle`, {
@@ -662,7 +668,7 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     });
     expect(bundleRes.status()).toBe(200);
     const bundleJson = await bundleRes.json();
-    expect(bundleJson.bundle_version).toBe(6);
+    expect(bundleJson.bundle_version).toBe(7);
     expect(bundleJson.knowledge_type).toBe('fictional');
     expect(bundleJson.effective_knowledge_type).toBe('fictional');
     expect(new URL(bundleJson.download_url).pathname).toMatch(/^\/support\/graph-bundle\/[A-Za-z0-9_-]{16,}$/);
@@ -671,7 +677,7 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     const dlRes = await request.get(`${srv.origin}${dlPath}`);
     expect(dlRes.status()).toBe(200);
     const inspected = srv.inspectBundleBytes(await dlRes.body());
-    expect(inspected.manifest.bundle_version).toBe(6);
+    expect(inspected.manifest.bundle_version).toBe(7);
     expect(inspected.manifest.knowledge_type).toBe('fictional');
     expect(inspected.manifest.effective_knowledge_type).toBe('fictional');
     expect(inspected.tables).toContain('kb_metadata');
@@ -716,50 +722,59 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     }
   });
 
-  test('T2-F2-02: mixed personal KB effective_knowledge_type stays fictional after ingesting 3 pure real docs (monotonic W1)', async ({ request }) => {
-    const memberWrite = srv.manifest.accounts.member.oauth_write;
-    for (let i = 1; i <= 3; i += 1) {
-      const res = await srv.stageAndSubmit(request, memberWrite, {
-        title: `Pure Real Doc ${i}`,
-        text: `Pure real-world Quantum Lattice experiment ${i} using Photon Clock in Optical Cavity.`,
-        payload: buildValidPayload(`Pure Real Doc ${i}`, `Pure real-world Quantum Lattice experiment ${i} using Photon Clock in Optical Cavity.`, [
-          { name: 'Quantum Lattice', type: 'Concept', aliases: [], observations: [`Real fact ${i}.`] },
-          { name: 'Photon Clock', type: 'Tool', aliases: [], observations: [`Precision instrument ${i}.`] },
-          { name: 'Optical Cavity', type: 'Concept', aliases: [], observations: [`Optical apparatus ${i}.`] },
-        ]),
-      });
-      expect(res.submitStatus).toBe(200);
-    }
-    const pkb = await request.get(`${srv.origin}/api/v1/kbs/personal`, { headers: { Authorization: `Bearer ${memberWrite}` } });
-    expect(pkb.status()).toBe(200);
-    expect((await pkb.json()).knowledge_base.effective_knowledge_type).toBe('fictional');
-  });
-
-  test('T2-F2-03: fail-closed unverified doc (worldview_hint=null) from fictional personal KB -> real shared KB blocked 403', async ({ request }) => {
+  test('T2-F2-03: fail-closed transfer to a real shared KB refuses a not-judged document (403 worldview_unjudged) and a document without a real statement (403 worldview_no_real_statement); after the worldview judgement the document goes in', async ({ request }) => {
+    // The worldview judgement uses the server provider of the account. In this harness only the admin has a provider (mock), thus the admin is the contributor.
     const modCookie = srv.manifest.accounts.mod.cookie_token;
-    const memberCookie = srv.manifest.accounts.member.cookie_token;
-    const memberWrite = srv.manifest.accounts.member.oauth_write;
+    const adminCookie = srv.manifest.accounts.admin.cookie_token;
+    const adminWrite = srv.manifest.accounts.admin.oauth_write;
     const realKb = await createSharedKb(request, modCookie, 'Fail Closed Real Target', 'real');
     expect(realKb.status).toBe(201);
     const realNum = realKb.json.knowledge_base.number;
-    await openAndJoinKb(request, modCookie, memberCookie, realNum);
 
-    const unverified = await srv.stageAndSubmit(request, memberWrite, {
-      title: 'Unverified Personal Note',
-      text: 'Ambiguous note with null worldview_hint.',
-      payload: buildValidPayload('Unverified Personal Note', 'Ambiguous note with null worldview_hint.', [{ name: 'Ambiguous Entity', type: 'Concept', aliases: [], observations: ['Ambiguous observation.'] }]),
-    });
-    expect(unverified.submitStatus).toBe(200);
+    async function contribute(documentId) {
+      return request.post(`${srv.origin}/api/v1/kbs/${realNum}/contributions`, {
+        headers: { Authorization: `Bearer ${adminWrite}`, 'Content-Type': 'application/json' },
+        data: { document_id: documentId },
+      });
+    }
 
-    const contribRes = await request.post(`${srv.origin}/api/v1/kbs/${realNum}/contributions`, {
-      headers: { Authorization: `Bearer ${memberWrite}`, 'Content-Type': 'application/json' },
-      data: { document_id: unverified.documentId },
+    // Document A: real statements, but the seeder makes its units not judged (as an extraction of an older server).
+    const unjudged = await srv.stageAndSubmit(request, adminWrite, {
+      title: 'Fail Closed Tide Gauge Note',
+      text: 'The Fail Closed Tide Gauge measures the tide height in the harbour.',
+      payload: buildValidPayload('Fail Closed Tide Gauge Note', 'The Fail Closed Tide Gauge measures the tide height in the harbour.', [{ name: 'Fail Closed Tide Gauge', type: 'Concept', worldview: 'real', aliases: [], observations: ['The gauge measures the tide height.'] }]),
     });
-    expect(contribRes.status()).toBe(403);
-    expect((await contribRes.json()).error.code).toBe('worldview_firewall_blocked');
+    expect(unjudged.submitStatus).toBe(200);
+    srv.runSeeder(['unjudge-document', unjudged.documentId]);
+
+    const unjudgedRes = await contribute(unjudged.documentId);
+    expect(unjudgedRes.status()).toBe(403);
+    expect((await unjudgedRes.json()).error.code).toBe('worldview_unjudged');
+
+    // Document B: fictional statements only.
+    const fictionalOnly = await srv.stageAndSubmit(request, adminWrite, {
+      title: 'Fail Closed Phantom Tale',
+      text: 'In the tale, the Fail Closed Phantom walks on the water of the harbour.',
+      payload: buildValidPayload('Fail Closed Phantom Tale', 'In the tale, the Fail Closed Phantom walks on the water of the harbour.', [{ name: 'Fail Closed Phantom', type: 'Person', worldview: 'fictional', aliases: [], observations: [], fictional_observations: ['The phantom walks on the water.'] }]),
+    });
+    expect(fictionalOnly.submitStatus).toBe(200);
+    const fictionalRes = await contribute(fictionalOnly.documentId);
+    expect(fictionalRes.status()).toBe(403);
+    expect((await fictionalRes.json()).error.code).toBe('worldview_no_real_statement');
+
+    // The admin judges document A in the session (POST /api/v1/kbs/personal/documents/{id}/worldview-judgement). Then the transfer copies its real statement.
+    const judgeRes = await srv.cookieRequest('POST', `/api/v1/kbs/personal/documents/${unjudged.documentId}/worldview-judgement`, adminCookie);
+    expect(judgeRes.status).toBe(200);
+    expect(judgeRes.json.documents.map((d) => [d.document_id, d.status])).toEqual([[unjudged.documentId, 'judged']]);
+
+    const retryRes = await contribute(unjudged.documentId);
+    expect(retryRes.status()).toBe(201);
+    const retryJson = await retryRes.json();
+    expect(retryJson.kept_statements).toBe(1);
+    expect(retryJson.dropped_statements).toBe(0);
   });
 
-  test('T2-F2-04: POST /submissions auto-routing skips real shared KBs for fictional/unverified doc with wrong_knowledge_type', async ({ request }) => {
+  test('T2-F2-04: POST /submissions skips a real shared KB for a document without a real statement with the reason worldview_no_real_statement', async ({ request }) => {
     const adminCookie = srv.manifest.accounts.admin.cookie_token;
     const adminHeaders = { Cookie: `claire_session=${adminCookie}`, Origin: srv.origin, 'Content-Type': 'application/json' };
     const modWrite = srv.manifest.accounts.mod.oauth_write;
@@ -780,9 +795,9 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
       title: 'Fictional Auto Route Candidate',
       text: 'Fictional chronicle of 갑 at Crystal Tower in Eastern Fantasy.',
       payload: buildValidPayload('Fictional Auto Route Candidate', 'Fictional chronicle of 갑 at Crystal Tower in Eastern Fantasy.', [
-        { name: '갑', type: 'Person', aliases: [], observations: ['Fictional protagonist.'] },
-        { name: 'Crystal Tower', type: 'Concept', aliases: [], observations: ['Fictional citadel.'] },
-        { name: 'Eastern Fantasy', type: 'Concept', aliases: [], observations: ['Fictional setting.'] },
+        { name: '갑', type: 'Person', worldview: 'fictional', aliases: [], observations: [], fictional_observations: ['Fictional protagonist.'] },
+        { name: 'Crystal Tower', type: 'Concept', worldview: 'fictional', aliases: [], observations: [], fictional_observations: ['Fictional citadel.'] },
+        { name: 'Eastern Fantasy', type: 'Concept', worldview: 'fictional', aliases: [], observations: [], fictional_observations: ['Fictional setting.'] },
       ]),
     });
     expect(doc.submitStatus).toBe(200);
@@ -800,7 +815,8 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     const realTargetEntry = explicitTargets.find((t) => t.knowledge_base === realTargetNum);
     expect(realTargetEntry).toBeTruthy();
     expect(realTargetEntry.state).toBe('skipped');
-    expect(realTargetEntry.reason).toBe('wrong_knowledge_type');
+    // The projection for a real target keeps no statement (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9).
+    expect(realTargetEntry.reason).toBe('worldview_no_real_statement');
 
     const realContribs = await request.get(`${srv.origin}/api/v1/kbs/${realTargetNum}/contributions`, { headers: { Authorization: `Bearer ${modWrite}` } });
     expect(realContribs.status()).toBe(200);
@@ -973,21 +989,21 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     const token = srv.manifest.accounts.member.oauth_write;
     const tooManyIds = Array.from({ length: 11 }, (_, idx) => `wd:Q${900000 + idx}`);
     const staged1 = await srv.stageClaimRead(request, token, { title: 'Too Many BasedOn', text: 'Entity with 11 based_on IDs.' });
-    await expectRemovedFieldsRefused(request, token, staged1, buildValidPayload('Too Many BasedOn', 'Entity with 11 based_on IDs.', [{ name: 'Overbound', type: 'Person', aliases: [], observations: ['Too many IDs.'], based_on: tooManyIds }]), ['entities.0.based_on']);
+    await expectRemovedFieldsRefused(request, token, staged1, buildValidPayload('Too Many BasedOn', 'Entity with 11 based_on IDs.', [{ name: 'Overbound', type: 'Person', worldview: 'real', aliases: [], observations: ['Too many IDs.'], based_on: tooManyIds }]), ['entities.0.based_on']);
 
     const staged2 = await srv.stageClaimRead(request, token, { title: 'Malformed BasedOn', text: 'Entity with bad authority ID.' });
-    await expectRemovedFieldsRefused(request, token, staged2, buildValidPayload('Malformed BasedOn', 'Entity with bad authority ID.', [{ name: 'BadForm', type: 'Person', aliases: [], observations: ['Bad authority ID.'], based_on: ['wikidata:123'] }]), ['entities.0.based_on']);
+    await expectRemovedFieldsRefused(request, token, staged2, buildValidPayload('Malformed BasedOn', 'Entity with bad authority ID.', [{ name: 'BadForm', type: 'Person', worldview: 'real', aliases: [], observations: ['Bad authority ID.'], based_on: ['wikidata:123'] }]), ['entities.0.based_on']);
 
     const audit = srv.runSeeder(['inspect-audit', srv.manifest.accounts.member.personal_kb_number]);
     expect(audit.entities.some((e) => e.name === 'Overbound' || e.name === 'BadForm')).toBe(false);
   });
 
-  test('T2-F4-02: extract_submit refuses based_on=[wd:Q999999] on two fictional characters with 422 schema_validation_error (PO1 (a)), and the fictional personal KB stores no same_as key', async ({ request }) => {
+  test('T2-F4-02: extract_submit refuses based_on=[wd:Q999999] on two fictional characters with 422 schema_validation_error (PO1 (a)), and the personal KB stores no same_as key', async ({ request }) => {
     const memberWrite = srv.manifest.accounts.member.oauth_write;
     const stagedA = await srv.stageClaimRead(request, memberWrite, { title: 'Fictional Twin A', text: 'Hero 갑 modeled on wd:Q999999.' });
-    await expectRemovedFieldsRefused(request, memberWrite, stagedA, buildValidPayload('Fictional Twin A', 'Hero 갑 modeled on wd:Q999999.', [{ name: 'Hero Twin Alpha', type: 'Person', aliases: [], observations: ['First fictional character modeled on Q999999.'], based_on: ['wd:Q999999'] }]), ['entities.0.based_on']);
+    await expectRemovedFieldsRefused(request, memberWrite, stagedA, buildValidPayload('Fictional Twin A', 'Hero 갑 modeled on wd:Q999999.', [{ name: 'Hero Twin Alpha', type: 'Person', worldview: 'fictional', aliases: [], observations: ['First fictional character modeled on Q999999.'], based_on: ['wd:Q999999'] }]), ['entities.0.based_on']);
     const stagedB = await srv.stageClaimRead(request, memberWrite, { title: 'Fictional Twin B', text: 'Rival 을 also modeled on wd:Q999999.' });
-    await expectRemovedFieldsRefused(request, memberWrite, stagedB, buildValidPayload('Fictional Twin B', 'Rival 을 also modeled on wd:Q999999.', [{ name: 'Rival Twin Beta', type: 'Person', aliases: [], observations: ['Second fictional character modeled on Q999999.'], based_on: ['wd:Q999999'] }]), ['entities.0.based_on']);
+    await expectRemovedFieldsRefused(request, memberWrite, stagedB, buildValidPayload('Fictional Twin B', 'Rival 을 also modeled on wd:Q999999.', [{ name: 'Rival Twin Beta', type: 'Person', worldview: 'fictional', aliases: [], observations: ['Second fictional character modeled on Q999999.'], based_on: ['wd:Q999999'] }]), ['entities.0.based_on']);
 
     const audit = srv.runSeeder(['inspect-audit', srv.manifest.accounts.member.personal_kb_number]);
     expect(audit.entities.some((e) => e.name === 'Hero Twin Alpha' || e.name === 'Rival Twin Beta')).toBe(false);
@@ -1085,16 +1101,6 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     }
   });
 
-  test('T2-F5-01: GET /api/v1/extraction/spec rejects invalid worldview=bogus (400 invalid_worldview) and kb=0 (400 invalid_kb)', async ({ request }) => {
-    const badWv = await request.get(`${srv.origin}/api/v1/extraction/spec?worldview=bogus`);
-    expect(badWv.status()).toBe(400);
-    expect((await badWv.json()).error.code).toBe('invalid_worldview');
-
-    const badKb = await request.get(`${srv.origin}/api/v1/extraction/spec?kb=0`, { headers: { Authorization: `Bearer ${srv.manifest.accounts.mod.oauth_readonly}` } });
-    expect(badKb.status()).toBe(400);
-    expect((await badKb.json()).error.code).toBe('invalid_kb');
-  });
-
   test('T2-F5-02: submit rejects model=agent_client, model=claire_mcp_123, or extra unknown field with 422', async ({ request }) => {
     const token = srv.manifest.accounts.mod.oauth_write;
     const staged = await srv.stageClaimRead(request, token, { title: 'Model Rule Check', text: 'Checking strict model validation rules.' });
@@ -1119,7 +1125,7 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     const doc = await srv.stageAndSubmit(request, adminWrite, {
       title: 'Fictional Context Anchor',
       text: 'The Obsidian Gate stands in the fictional northern wastes.',
-      payload: buildValidPayload('Fictional Context Anchor', 'The Obsidian Gate stands in the fictional northern wastes.', [{ name: 'Obsidian Gate', type: 'Concept', aliases: [], observations: ['Fictional gate.'] }]),
+      payload: buildValidPayload('Fictional Context Anchor', 'The Obsidian Gate stands in the fictional northern wastes.', [{ name: 'Obsidian Gate', type: 'Concept', worldview: 'fictional', aliases: [], observations: ['Fictional gate.'] }]),
     });
     expect(doc.submitStatus).toBe(200);
     const contribRes = await request.post(`${srv.origin}/api/v1/kbs/${ficNum}/contributions`, { headers: { Authorization: `Bearer ${adminWrite}`, 'Content-Type': 'application/json' }, data: { document_id: doc.documentId } });
@@ -1185,7 +1191,7 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     const bioDoc = await srv.stageAndSubmit(request, adminWrite, {
       title: 'General Biography',
       text: 'Source: https://example.com/history/general-bio — Historical General commanded fleets.',
-      payload: buildValidPayload('General Biography', 'Historical General commanded fleets.', [{ name: 'Historical General', type: 'Person', aliases: [], observations: ['Real historical admiral.'] }]),
+      payload: buildValidPayload('General Biography', 'Historical General commanded fleets.', [{ name: 'Historical General', type: 'Person', worldview: 'real', aliases: [], observations: ['Real historical admiral.'] }]),
     });
     expect(bioDoc.submitStatus).toBe(200);
     expect((await request.post(`${srv.origin}/api/v1/kbs/${realNum}/contributions`, { headers: { Authorization: `Bearer ${adminWrite}`, 'Content-Type': 'application/json' }, data: { document_id: bioDoc.documentId } })).status()).toBe(201);
@@ -1193,14 +1199,14 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     const ficDoc = await srv.stageAndSubmit(request, memberWrite, {
       title: 'Chronicle of Gap',
       text: 'Source: https://example.com/fiction/chronicle-gap — Character 갑 rides a wind dragon.',
-      payload: buildValidPayload('Chronicle of Gap', 'Character 갑 rides a wind dragon.', [{ name: '갑', type: 'Person', aliases: [], observations: ['Fictional protagonist modeled on historical general.'] }]),
+      payload: buildValidPayload('Chronicle of Gap', 'Character 갑 rides a wind dragon.', [{ name: '갑', type: 'Person', worldview: 'fictional', aliases: [], observations: [], fictional_observations: ['Fictional protagonist modeled on historical general.'] }]),
     });
     expect(ficDoc.submitStatus).toBe(200);
 
-    // Blocked: fictional doc -> World History (real).
+    // Blocked: the fictional document has no real statement for World History (real).
     const blockedRes = await request.post(`${srv.origin}/api/v1/kbs/${realNum}/contributions`, { headers: { Authorization: `Bearer ${memberWrite}`, 'Content-Type': 'application/json' }, data: { document_id: ficDoc.documentId } });
     expect(blockedRes.status()).toBe(403);
-    expect((await blockedRes.json()).error.code).toBe('worldview_firewall_blocked');
+    expect((await blockedRes.json()).error.code).toBe('worldview_no_real_statement');
 
     // Allowed: fictional doc -> Eastern Fantasy AND real bio -> Eastern Fantasy (real -> fictional).
     expect((await request.post(`${srv.origin}/api/v1/kbs/${ficNum}/contributions`, { headers: { Authorization: `Bearer ${memberWrite}`, 'Content-Type': 'application/json' }, data: { document_id: ficDoc.documentId } })).status()).toBe(201);
@@ -1212,8 +1218,9 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     expect(gapNode).toBeTruthy();
     expect(genNode).toBeTruthy();
     expect(gapNode.id).not.toBe(genNode.id);
+    // A personal KB has no knowledge type (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 4.1, rule U1).
     const pkb = await (await request.get(`${srv.origin}/api/v1/kbs/personal`, { headers: { Authorization: `Bearer ${memberWrite}` } })).json();
-    expect(pkb.knowledge_base.effective_knowledge_type).toBe('fictional');
+    expect(pkb.knowledge_base.effective_knowledge_type ?? null).toBeNull();
   });
 
   test('T4-02: Admin Emergency Rescue & Console Governance across /moderation/kb/{n}, /moderation/oversight, and /admin/audit', async ({ browser, request }) => {
@@ -1287,7 +1294,7 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     });
     expect(bundleRes.status()).toBe(200);
     const bundleJson = await bundleRes.json();
-    expect(bundleJson.bundle_version).toBe(6);
+    expect(bundleJson.bundle_version).toBe(7);
     expect(bundleJson.effective_knowledge_type).toBe('real');
 
     const audit = srv.runSeeder(['inspect-audit', kbNum]);
@@ -1408,67 +1415,61 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     expect(gapRow.props.same_as).toBeUndefined();
   });
 
-  test('T4-04: direct contribution of unverified personal doc in mixed personal KB is blocked with unverified guidance, verified as real via dialog PATCH, and succeeds (201)', async ({ browser, request }) => {
+  test('T4-04: direct contribution of a not-judged personal document is refused with worldview_unjudged, the dialog judges the worldview and contributes again (201)', async ({ browser, request }) => {
     test.setTimeout(90_000);
+    // The worldview judgement uses the server provider of the account. In this harness only the admin has a provider (mock), thus the admin is the contributor.
     const modCookie = srv.manifest.accounts.mod.cookie_token;
-    const memberCookie = srv.manifest.accounts.member.cookie_token;
-    const memberWrite = srv.manifest.accounts.member.oauth_write;
-    const memberRead = srv.manifest.accounts.member.oauth_readonly;
+    const adminCookie = srv.manifest.accounts.admin.cookie_token;
+    const adminWrite = srv.manifest.accounts.admin.oauth_write;
+    const adminRead = srv.manifest.accounts.admin.oauth_readonly;
 
-    // Ensure member's personal KB is mixed (effective_knowledge_type === 'fictional') even if this test is run standalone.
-    const pkbBefore = await (await request.get(`${srv.origin}/api/v1/kbs/personal`, { headers: { Authorization: `Bearer ${memberRead}` } })).json();
-    if (pkbBefore.knowledge_base.effective_knowledge_type !== 'fictional') {
-      const seedFic = await srv.stageAndSubmit(request, memberWrite, {
-        title: 'T404 Seed Fictional Lore',
-        text: 'Fictional guild charter of Starspire.',
-        payload: buildValidPayload('T404 Seed Fictional Lore', 'Fictional guild charter of Starspire.', [{ name: 'Starspire Guild', type: 'Org', aliases: [], observations: ['Fictional guild.'] }], [], { worldview_hint: 'fictional' }),
-      });
-      expect(seedFic.submitStatus).toBe(200);
-    }
-
-    const realKb = await createSharedKb(request, modCookie, 'T404 Direct Verify Real KB', 'real');
+    const realKb = await createSharedKb(request, modCookie, 'T404 Direct Judge Real KB', 'real');
     expect(realKb.status).toBe(201);
     const realNum = realKb.json.knowledge_base.number;
-    await openAndJoinKb(request, modCookie, memberCookie, realNum);
+    // The direct contribution button shows only for a member of the shared KB.
+    await openAndJoinKb(request, modCookie, adminCookie, realNum);
 
-    // Stage and submit an unverified personal document (worldview_hint omitted -> null).
-    const unverified = await srv.stageAndSubmit(request, memberWrite, {
-      title: 'T404 Unverified Real Field Note',
-      text: 'Verified real-world oceanographic buoy calibration report for 2026.',
-      payload: buildValidPayload('T404 Unverified Real Field Note', 'Verified real-world oceanographic buoy calibration report for 2026.', [{ name: 'Buoy Array 2026', type: 'Concept', aliases: [], observations: ['Real-world calibration note.'] }]),
+    // A real document whose units the seeder makes not judged (as an extraction of an older server).
+    const unjudged = await srv.stageAndSubmit(request, adminWrite, {
+      title: 'T404 Buoy Calibration Note',
+      text: 'Real-world oceanographic buoy calibration report for 2026.',
+      payload: buildValidPayload('T404 Buoy Calibration Note', 'Real-world oceanographic buoy calibration report for 2026.', [{ name: 'Buoy Array 2026', type: 'Concept', worldview: 'real', aliases: [], observations: ['Real-world calibration note.'] }]),
     });
-    expect(unverified.submitStatus).toBe(200);
+    expect(unjudged.submitStatus).toBe(200);
+    srv.runSeeder(['unjudge-document', unjudged.documentId]);
 
-    // Legacy GET /documents exposes effective_knowledge_type='fictional' and worldview_hint=null.
-    const docsRes = await srv.cookieRequest('GET', '/documents', memberCookie);
+    // GET /documents gives the statement counts of the document.
+    const docsRes = await srv.cookieRequest('GET', '/documents', adminCookie);
     expect(docsRes.status).toBe(200);
-    expect(docsRes.json.effective_knowledge_type).toBe('fictional');
-    const unvEntry = (docsRes.json.documents || []).find((d) => d.id === unverified.documentId);
-    expect(unvEntry).toBeTruthy();
-    expect(unvEntry.worldview_hint ?? null).toBeNull();
+    const unjudgedEntry = (docsRes.json.documents || []).find((d) => d.id === unjudged.documentId);
+    expect(unjudgedEntry).toBeTruthy();
+    expect(unjudgedEntry.statement_counts).toEqual({ real: 0, fictional: 0, unjudged: 1 });
 
-    // Legacy POST /kb/{number}/contributions returns 403 worldview_firewall_blocked + worldview_reason='unverified_personal_document'.
-    const blockedRes = await srv.cookieRequest('POST', `/kb/${realNum}/contributions`, memberCookie, { document: unverified.documentId });
+    // Legacy POST /kb/{number}/contributions refuses the document with 403 worldview_unjudged.
+    const blockedRes = await srv.cookieRequest('POST', `/kb/${realNum}/contributions`, adminCookie, { document: unjudged.documentId });
     expect(blockedRes.status).toBe(403);
-    expect(blockedRes.json.error).toBe('worldview_firewall_blocked');
-    expect(blockedRes.json.worldview_reason).toBe('unverified_personal_document');
+    expect(blockedRes.json.error).toBe('worldview_unjudged');
 
-    // Browser E2E: open shared KB workspace, launch direct contribution dialog, see unverified guidance, click verify-as-real-and-retry, and confirm PATCH 200 + POST 201.
-    const ctx = await browser.newContext({ baseURL: srv.baseUrl, serviceWorkers: 'block', locale: 'en-US' });
+    // Browser: the direct contribution dialog shows the statement counts and the refusal preview, then the judgement button judges the document and contributes it again.
+    const ctx = await browser.newContext({ baseURL: srv.baseUrl, serviceWorkers: 'block', locale: 'ko-KR' });
     const page = await ctx.newPage();
     const errors = watchErrors(page);
     try {
-      await authenticateWithCookie(page, memberCookie, `/kb/${realNum}/`, { origin: srv.origin });
+      await authenticateWithCookie(page, adminCookie, `/kb/${realNum}/`, { origin: srv.origin });
       const directBtn = page.locator('[data-kb-act="direct"]').first();
       await expect(directBtn).toBeVisible({ timeout: 20_000 });
       await directBtn.click();
 
       const dlg = page.locator('dialog.claire-dlg[open]');
       await expect(dlg).toBeVisible();
-      const docCheckbox = dlg.locator(`input[name="doc"][value="${unverified.documentId}"]`);
-      await expect(docCheckbox).toBeVisible({ timeout: 15_000 });
-      await expect(docCheckbox.locator('xpath=ancestor::label[1]')).toContainText('Unverified');
-      await docCheckbox.check();
+      const row = dlg.locator(`label[data-doc-row="${unjudged.documentId}"]`);
+      await expect(row).toBeVisible({ timeout: 15_000 });
+      await expect(row.locator('[data-statement-count="unjudged"]')).toHaveAttribute('data-count', '1');
+      await expect(row.locator('[data-statement-count="unjudged"]')).toContainText('미판정');
+      const preview = row.locator(`[data-contrib-preview="${unjudged.documentId}"]`);
+      await expect(preview).toHaveAttribute('data-preview-state', 'refused');
+      await expect(preview).toHaveAttribute('data-preview-refusal', 'worldview_unjudged');
+      await row.locator(`input[name="doc"][value="${unjudged.documentId}"]`).check();
 
       const submitBtn = dlg.locator('.claire-dlg-foot .claire-btn.pri');
       const blockedRespPromise = page.waitForResponse((res) => res.url().includes(`/kb/${realNum}/contributions`) && res.request().method() === 'POST');
@@ -1477,31 +1478,33 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
 
       const msgBox = dlg.locator('#claire-direct-msg');
       await expect(msgBox).toBeVisible();
-      await expect(msgBox).toContainText('Verify unclassified documents as real world');
-      const verifyBtn = msgBox.locator('button[data-verify-real-retry="1"]');
-      await expect(verifyBtn).toBeVisible();
+      await expect(msgBox).toContainText('문서에 미판정 진술이 있습니다.');
+      const judgeBtn = msgBox.locator('button[data-judge-worldview-retry="1"]');
+      await expect(judgeBtn).toBeVisible();
+      await expect(judgeBtn).toHaveText('세계관 판정 후 다시 기여');
       await expectNoRawKeys(page, 'dialog.claire-dlg[open]');
 
-      const patchRespPromise = page.waitForResponse((res) => res.url().includes(`/api/v1/kbs/personal/documents/${unverified.documentId}`) && res.request().method() === 'PATCH');
+      const judgeRespPromise = page.waitForResponse((res) => res.url().includes(`/api/v1/kbs/personal/documents/${unjudged.documentId}/worldview-judgement`) && res.request().method() === 'POST');
       const retryContribPromise = page.waitForResponse((res) => res.url().includes(`/kb/${realNum}/contributions`) && res.request().method() === 'POST');
-      await verifyBtn.click();
-      expect((await patchRespPromise).status()).toBe(200);
+      await judgeBtn.click();
+      expect((await judgeRespPromise).status()).toBe(200);
       expect((await retryContribPromise).status()).toBe(201);
       await expect(dlg).toBeHidden({ timeout: 15_000 });
+      const toast = page.locator('.claire-toast', { hasText: '기여를 보냈습니다.' }).last();
+      await expect(toast).toContainText('진술 1개가 들어갔고, 허구 진술 0개는 빠졌습니다.');
       expect(errors).toEqual([]);
     } finally {
       await ctx.close();
     }
 
-    // Confirm persisted document worldview_hint='real' and monotonic personal KB effective_knowledge_type='fictional' (Invariant W1).
-    const docDetail = await request.get(`${srv.origin}/api/v1/kbs/personal/documents/${unverified.documentId}`, { headers: { Authorization: `Bearer ${memberRead}` } });
+    // The document detail has the statement counts after the judgement.
+    const docDetail = await request.get(`${srv.origin}/api/v1/kbs/personal/documents/${unjudged.documentId}`, { headers: { Authorization: `Bearer ${adminRead}` } });
     expect(docDetail.status()).toBe(200);
     const docDetailJson = await docDetail.json();
-    expect(docDetailJson.worldview_hint).toBe('real');
-    expect(docDetailJson.effective_worldview).toBe('real');
+    expect(docDetailJson.statement_counts).toEqual({ real: 1, fictional: 0, unjudged: 0 });
 
-    const pkbAfter = await (await request.get(`${srv.origin}/api/v1/kbs/personal`, { headers: { Authorization: `Bearer ${memberRead}` } })).json();
-    expect(pkbAfter.knowledge_base.effective_knowledge_type).toBe('fictional');
+    const pkbAfter = await (await request.get(`${srv.origin}/api/v1/kbs/personal`, { headers: { Authorization: `Bearer ${adminRead}` } })).json();
+    expect(pkbAfter.knowledge_base.effective_knowledge_type ?? null).toBeNull();
   });
 
   test('T4-05: /moderation/themes displays top-level principles card, core top_entities in list & detail, and deletes theme via #adm-th-delete dialog', async ({ browser, request }) => {
@@ -1518,9 +1521,9 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
         title: `Ocean Acoustics Log ${i}`,
         text: `Oceanographic acoustics run ${i} tracking Hydrophone Array and Sonar Beacon near Abyssal Trench.`,
         payload: buildValidPayload(`Ocean Acoustics Log ${i}`, `Oceanographic acoustics run ${i} tracking Hydrophone Array and Sonar Beacon near Abyssal Trench.`, [
-          { name: 'Hydrophone Array', type: 'Tool', aliases: [], observations: [`Hydrophone calibration ${i}.`] },
-          { name: 'Sonar Beacon', type: 'Tool', aliases: [], observations: [`Sonar telemetry ${i}.`] },
-          { name: 'Abyssal Trench', type: 'Concept', aliases: [], observations: [`Deep trench measurement ${i}.`] },
+          { name: 'Hydrophone Array', type: 'Tool', worldview: 'real', aliases: [], observations: [`Hydrophone calibration ${i}.`] },
+          { name: 'Sonar Beacon', type: 'Tool', worldview: 'real', aliases: [], observations: [`Sonar telemetry ${i}.`] },
+          { name: 'Abyssal Trench', type: 'Concept', worldview: 'real', aliases: [], observations: [`Deep trench measurement ${i}.`] },
         ]),
       });
       expect(doc.submitStatus).toBe(200);

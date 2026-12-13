@@ -46,6 +46,8 @@ def _build_upgraded_pre_v14_relations_db(db_path: Path) -> sqlite3.Connection:
         ALTER TABLE relations ADD COLUMN valid_to TEXT;
         ALTER TABLE relations ADD COLUMN recorded_at REAL;
         ALTER TABLE relations ADD COLUMN superseded_at REAL;
+        -- The v85 column is here because the first test calls upsert_relation before init_db, and upsert_relation writes it: thus that call shows only the ON CONFLICT fault of v67.
+        ALTER TABLE relations ADD COLUMN worldview TEXT CHECK (worldview IN ('real', 'fictional'));
         CREATE INDEX IF NOT EXISTS idx_relations_src ON relations(source_id);
         CREATE INDEX IF NOT EXISTS idx_relations_tgt ON relations(target_id);
         CREATE INDEX IF NOT EXISTS idx_relations_kb_src ON relations(kb_id, source_id);

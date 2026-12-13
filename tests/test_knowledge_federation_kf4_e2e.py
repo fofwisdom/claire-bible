@@ -23,7 +23,7 @@ from claire.store import accounts as accounts_store
 from claire.store import themes as themes_store
 from claire.store.secrets import reset_secret_service
 from tests.knowledge_federation_servers import KfWorld, server_actor
-from tests.test_contributions import EXTRACTION, _personal_document, no_llm  # noqa: F401 (fixture)
+from tests.test_contributions import EXTRACTION, _judged, _personal_document, no_llm  # noqa: F401 (fixture)
 
 ANN, BEN = 2, 3
 
@@ -136,8 +136,8 @@ def test_kf4_contribution_across_servers_with_approval_then_a_grant_then_a_revok
 
     theme_number, remote_id = a.db(_theme)
     first = _personal_document(a.settings, a.manager, BEN, "Seoul and Busan are cities of Korea. " * 3, url="https://example.org/cities", extraction=EXTRACTION)
-    second = _personal_document(a.settings, a.manager, BEN, "Daegu is a city in the south-east of Korea. " * 3, url="https://example.org/daegu", extraction={**EXTRACTION, "entities": [EXTRACTION["entities"][0], {"name": "Daegu", "type": "Concept", "aliases": [], "observations": ["A city."]}], "relations": [{"source": "Daegu", "target": "Korea", "type": "part_of"}]})
-    third = _personal_document(a.settings, a.manager, BEN, "Gwangju is a city in the south-west of Korea. " * 3, url="https://example.org/gwangju", extraction={**EXTRACTION, "entities": [EXTRACTION["entities"][0], {"name": "Gwangju", "type": "Concept", "aliases": [], "observations": ["A city."]}], "relations": []})
+    second = _personal_document(a.settings, a.manager, BEN, "Daegu is a city in the south-east of Korea. " * 3, url="https://example.org/daegu", extraction=_judged({**EXTRACTION, "entities": [EXTRACTION["entities"][0], {"name": "Daegu", "type": "Concept", "aliases": [], "observations": ["A city."]}], "relations": [{"source": "Daegu", "target": "Korea", "type": "part_of"}]}))
+    third = _personal_document(a.settings, a.manager, BEN, "Gwangju is a city in the south-west of Korea. " * 3, url="https://example.org/gwangju", extraction=_judged({**EXTRACTION, "entities": [EXTRACTION["entities"][0], {"name": "Gwangju", "type": "Concept", "aliases": [], "observations": ["A city."]}], "relations": []}))
 
     # 1. ben of A contributes the first document to the theme. The theme has Cities of B: the account actor of ben sends an ``Offer`` (design Section 12.1 rules 1 and 2).
     sent = a.client.post("/submissions", json={"documents": [first], "theme": theme_number}, headers=a.headers("ben"))

@@ -19,6 +19,17 @@ class InputModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
+WorldviewLiteral = Literal["real", "fictional"]
+
+
+class StatementCounts(SealedModel):
+    """Number of the active statements of one document in its knowledge base, by the worldview of the document judgement (`unjudged`: no judgement)."""
+
+    real: int
+    fictional: int
+    unjudged: int
+
+
 class ErrorDetail(SealedModel):
     """Structured error object inside the v1 error envelope."""
 
@@ -75,7 +86,7 @@ class KnowledgeBaseSummary(SealedModel):
     is_shared: bool
     is_public: bool
     knowledge_type: Literal["real", "fictional"] | None = None
-    effective_knowledge_type: Literal["real", "fictional"]
+    effective_knowledge_type: WorldviewLiteral | None = Field(default=None, description="Knowledge type of a shared knowledge base after an administrator override. Null or absent for a personal knowledge base, which has no knowledge type.")
     join_policy: str
     state: str
     presentation_enabled: bool
@@ -242,7 +253,7 @@ class DocumentListItem(SealedModel):
     has_presentation: bool
     has_detail: bool
     detail_format: str
-    worldview_hint: Literal["real", "fictional", "mixed"] | None = None
+    statement_counts: StatementCounts
     member_count: int = 1
     merge: DocumentMergeInfo | None = None
 
@@ -263,6 +274,8 @@ class DocumentEntityItem(SealedModel):
     type: str
     observations: list[str]
     aliases: list[str]
+    worldview: WorldviewLiteral | None = Field(description="Effective worldview of the entity in its knowledge base. Null when it is not judged in a personal knowledge base.")
+    mixed: bool = Field(description="True when the entity is real and has one or more active fictional propositions.")
 
 
 class DocumentDetailResponse(SealedModel):
@@ -296,8 +309,7 @@ class DocumentDetailResponse(SealedModel):
     extraction_client: str | None = None
     raw_truncated: bool = False
     meta: dict[str, Any] = Field(default_factory=dict)
-    worldview_hint: Literal["real", "fictional", "mixed"] | None = None
-    effective_worldview: Literal["real", "fictional", "mixed"] | None = None
+    statement_counts: StatementCounts
     member_count: int = 1
     merge: DocumentMergeInfo | None = None
 
@@ -309,7 +321,6 @@ class UpdateDocumentRequest(InputModel):
     pinned: bool | None = None
     hidden: bool | None = None
     seen: bool | None = None
-    worldview_hint: Literal["real", "fictional", "mixed"] | None = None
 
 
 class UpdateDocumentResponse(SealedModel):
@@ -321,8 +332,6 @@ class UpdateDocumentResponse(SealedModel):
     pinned: bool
     hidden: bool
     seen: bool
-    worldview_hint: Literal["real", "fictional", "mixed"] | None = None
-    effective_worldview: Literal["real", "fictional", "mixed"] | None = None
 
 
 class DeleteDocumentResponse(SealedModel):
@@ -412,7 +421,6 @@ class IngestResponse(SealedModel):
     stt_language: str | None = None
     caption_language: str | None = None
     model_lineage: dict[str, Any] = Field(default_factory=dict)
-    notices: list[dict[str, Any]] = Field(default_factory=list)
     staged: bool = False
     extraction_status: str = "extracted"
     content_hash: str | None = None
@@ -425,7 +433,6 @@ class IngestResponse(SealedModel):
     contribution_state: str | None = None
     contribution_kb_number: str | None = None
     contribution_error: str | None = None
-    contribution_worldview_reason: str | None = None
 
 
 class AddRenditionRequest(InputModel):
@@ -490,6 +497,8 @@ class SearchHitItem(SealedModel):
     name: str
     via: list[str]
     score: float
+    worldview: WorldviewLiteral | None = Field(description="Effective worldview of the entity in its knowledge base. Null when it is not judged in a personal knowledge base.")
+    mixed: bool = Field(description="True when the entity is real and has one or more active fictional propositions.")
 
 
 class SearchResponse(SealedModel):
@@ -512,6 +521,8 @@ class GraphEntityItem(SealedModel):
     observation_preview: str
     created_at: float | None = None
     degree: int
+    worldview: WorldviewLiteral | None = Field(description="Effective worldview of the entity in its knowledge base. Null when it is not judged in a personal knowledge base.")
+    mixed: bool = Field(description="True when the entity is real and has one or more active fictional propositions.")
 
 
 class GraphRelationItem(SealedModel):
@@ -529,6 +540,7 @@ class GraphRelationItem(SealedModel):
     valid_to: str | None = None
     contradiction_group_id: str | None = None
     sources: list[str] = Field(default_factory=list)
+    worldview: WorldviewLiteral | None = Field(description="Effective worldview of the relation in its knowledge base. Null when it is not judged in a personal knowledge base.")
 
 
 class GraphStats(SealedModel):
@@ -540,7 +552,6 @@ class GraphStats(SealedModel):
 
 
 BridgeKindLiteral = Literal["about_work", "discusses_fictional", "based_on_real", "same_subject_cross_layer", "canon_variant_of"]
-WorldviewLiteral = Literal["real", "fictional"]
 
 
 class GraphRemoteEntity(SealedModel):
@@ -553,6 +564,7 @@ class GraphRemoteEntity(SealedModel):
     is_anchor: bool
     anchor_entity_id: str
     observation_preview: str = ""
+    worldview: WorldviewLiteral | None = Field(description="Effective worldview of the entity in its knowledge base. Null when it is not judged in a personal knowledge base.")
 
 
 class GraphRemoteRelation(SealedModel):
@@ -573,8 +585,8 @@ class GraphRemoteLayer(SealedModel):
     theme_label: str = ""
     target_kb_number: str | None = None
     target_kb_label: str = ""
-    knowledge_type: WorldviewLiteral
-    worldview: WorldviewLiteral
+    knowledge_type: WorldviewLiteral | None = Field(description="Knowledge type of the target theme or shared knowledge base. Null for a personal target knowledge base, which has no knowledge type.")
+    worldview: WorldviewLiteral | None = Field(description="Same value as `knowledge_type`.")
     z: int
     canonical_kb_number: str | None = None
     canonical_kb_label: str = ""
@@ -594,13 +606,13 @@ class GraphBridgeItem(SealedModel):
     layer_key: str | None = None
     source_entity_id: str
     source_document_id: str | None = None
-    source_worldview: WorldviewLiteral
+    source_worldview: WorldviewLiteral | None = Field(description="Effective worldview of the source entity. Null when it is not judged in a personal knowledge base.")
     target_kind: Literal["theme", "kb"] = "theme"
     target_theme_number: str | None = None
     target_theme_label: str = ""
     target_kb_number: str | None = None
     target_kb_label: str = ""
-    target_worldview: WorldviewLiteral
+    target_worldview: WorldviewLiteral | None = Field(description="Knowledge type of the target theme or shared knowledge base, else the worldview of the target entity in a personal knowledge base. Null when it is not judged.")
     resolved_target_kb_number: str | None = None
     resolved_target_entity_id: str | None = None
     target_name: str
@@ -651,6 +663,7 @@ class PropositionItem(SealedModel):
     valid_to: str | None = None
     evidence: list[PropositionEvidenceItem] = Field(default_factory=list)
     contradiction_group_id: str | None = None
+    worldview: WorldviewLiteral | None = Field(default=None, description="Effective worldview of the proposition in its knowledge base. Absent when it is not judged in a personal knowledge base.")
 
 
 class EntityRelationSummary(SealedModel):
@@ -665,6 +678,7 @@ class EntityRelationSummary(SealedModel):
     inferred: bool = False
     valid_from: str | None = None
     valid_to: str | None = None
+    relation_worldview: WorldviewLiteral | None = Field(default=None, description="Effective worldview of the relation in its knowledge base. Absent when it is not judged in a personal knowledge base.")
 
 
 class EntitySourceDocument(SealedModel):
@@ -692,13 +706,13 @@ class EntityBridgeItem(SealedModel):
     status: Literal["active", "stale", "rejected"]
     confidence: float
     rationale: str = ""
-    source_worldview: WorldviewLiteral
+    source_worldview: WorldviewLiteral | None = Field(default=None, description="Effective worldview of the source entity. Absent when it is not judged in a personal knowledge base.")
     target_kind: Literal["theme", "kb"] = "theme"
     target_theme_number: str | None = None
     target_theme_label: str = ""
     target_kb_number: str | None = None
     target_kb_label: str = ""
-    target_worldview: WorldviewLiteral
+    target_worldview: WorldviewLiteral | None = Field(default=None, description="Knowledge type of the target theme or shared knowledge base, else the worldview of the target entity in a personal knowledge base. Absent when it is not judged.")
     canonical_kb_number: str | None = None
     canonical_kb_label: str = ""
     target_entity_id: str | None = None
@@ -717,7 +731,10 @@ class EntityDetailResponse(SealedModel):
     type: str
     aliases: list[str]
     observations: list[str]
+    observation_worldviews: list[WorldviewLiteral | None] = Field(description="Effective worldview of each item of `observations`, in the same order. Null for an observation that is not judged in a personal knowledge base.")
     provisional: bool
+    worldview: WorldviewLiteral | None = Field(default=None, description="Effective worldview of the entity in its knowledge base. Absent when it is not judged in a personal knowledge base.")
+    mixed: bool = Field(description="True when the entity is real and has one or more active fictional propositions.")
     permalink: str | None = None
     link_access: bool | None = None
     relations: list[EntityRelationSummary]
@@ -732,6 +749,7 @@ class NeighborViaItem(SealedModel):
     from_id: str
     relation: str
     direction: Literal["in", "out"]
+    worldview: WorldviewLiteral | None = Field(description="Effective worldview of the relation in its knowledge base. Null when it is not judged in a personal knowledge base.")
 
 
 class NeighborEntityItem(SealedModel):
@@ -742,6 +760,8 @@ class NeighborEntityItem(SealedModel):
     type: str
     degree: int
     via: list[NeighborViaItem]
+    worldview: WorldviewLiteral | None = Field(description="Effective worldview of the entity in its knowledge base. Null when it is not judged in a personal knowledge base.")
+    mixed: bool = Field(description="True when the entity is real and has one or more active fictional propositions.")
 
 
 class EntityNeighborsResponse(SealedModel):
@@ -760,6 +780,8 @@ class GraphPathEntityItem(SealedModel):
     id: str
     name: str
     type: str
+    worldview: WorldviewLiteral | None = Field(default=None, description="Effective worldview of the entity in its knowledge base. Absent when it is not judged in a personal knowledge base.")
+    mixed: bool = Field(description="True when the entity is real and has one or more active fictional propositions.")
 
 
 class GraphPathRelationItem(SealedModel):
@@ -771,6 +793,7 @@ class GraphPathRelationItem(SealedModel):
     rule_id: str | None = None
     valid_from: str | None = None
     valid_to: str | None = None
+    worldview: WorldviewLiteral | None = Field(default=None, description="Effective worldview of the relation in its knowledge base. Absent when it is not judged in a personal knowledge base.")
 
 
 class GraphPathResponse(SealedModel):
@@ -885,6 +908,8 @@ class ContributionDetailResponse(SealedModel):
     """Response for contribution mutations."""
 
     contribution: ContributionSummary | None = None
+    kept_statements: int | None = Field(default=None, description="`POST /api/v1/kbs/{kb}/contributions` only: the number of statements that the copy took into the knowledge base.")
+    dropped_statements: int | None = Field(default=None, description="`POST /api/v1/kbs/{kb}/contributions` only: the number of fictional statements that the firewall left out of the copy to a `real` knowledge base.")
 
 
 class WithdrawContributionResponse(SealedModel):
@@ -1121,7 +1146,6 @@ class ExtractionSubmitResponse(SealedModel):
     proposals_logged: int | None = None
     permalink_url: str | None = None
     relations_dropped: list[dict[str, Any]] | None = Field(default=None, description="Commit only: the relations that the commit did not store because they became a self-loop, a domain or range violation, or a cycle after the entity resolution of the commit (`field`, `code`, `message`).")
-    notices: list[dict[str, Any]] | None = Field(default=None, description="Commit only: the campaign notices of the new document, with the shape of `notices` of the ingest response (`code`, `message`; a fiction-like theme match also has `document`, `theme`, `theme_label`). Absent when the post-commit hooks did not start.")
     judgement_requests: list[dict[str, Any]] | None = Field(default=None, description="Dry run only: the server judgements that the commit asks with this payload and the given `judgements` (`same_entity`, `relationship`, `watch`). Each item has `request_id`, `kind`, `status` (`open`, `answered`, `answered_by_entity_id`, `not_reached`: a same-entity request that needs no answer, because a SAME answer of an earlier candidate merged the entity), `worldview`, and `prompt` (the server prompt text of the API path), and the fields of its kind. Answer an item in the payload field `judgements`, keyed by `request_id`: an answer can change the later requests. Keep every earlier answer (a removed answer makes its request `open` again) and repeat the dry run until no request is `open`; there is no round limit. The server records each issued `request_id` for the claim; a new claim, a commit, or a restage deletes the issued ids.")
     judgements: dict[str, Any] | None = Field(default=None, description="Commit only: the use of the `judgements` of the payload, also in `meta.client_extraction.judgements` of the document: `answered` (ids that the commit asked and that had an answer), `unanswered` (ids that the commit asked with no answer; the safe default applied: no merge, no cross-link, no change of the watch fields, recorded as `agent_unanswered`; a request with the status `not_reached` is in neither list), `unused` (the ids of the payload answers that the commit did not ask; no effect; the dry run gives the warning `agent_unused` for each), and `watch` (`answered`, `agent_unanswered`, or null when the commit asked no watch question).")
     lease_expires_at: float | None = None
@@ -1401,7 +1425,7 @@ class AvailableLayerThemeItem(SealedModel):
     theme_number: str
     label: str
     description: str
-    knowledge_type: WorldviewLiteral
+    knowledge_type: WorldviewLiteral | None = Field(description="Knowledge type of the theme. Null when the theme has no valid knowledge type.")
     state: str
     canonical_kb_number: str | None = None
     canonical_kb_label: str = ""
@@ -1414,7 +1438,7 @@ class AvailableLayerKbItem(SealedModel):
 
     kb_number: str
     label: str
-    knowledge_type: WorldviewLiteral
+    knowledge_type: WorldviewLiteral | None = Field(description="Knowledge type of a shared knowledge base. Null for a personal knowledge base, which has no knowledge type.")
     is_personal: bool = False
     visible_documents: int = 0
     subscribed: bool = False
@@ -1430,7 +1454,7 @@ class LayerSubscriptionItem(SealedModel):
     target_theme_label: str | None = None
     target_kb_number: str | None = None
     target_kb_label: str | None = None
-    knowledge_type: WorldviewLiteral
+    knowledge_type: WorldviewLiteral | None = Field(description="Knowledge type of the target theme or shared knowledge base. Null for a personal target knowledge base, which has no knowledge type.")
     theme_state: str = "active"
     preferred_kb_number: str | None = None
     canonical_kb_number: str | None = None
@@ -1504,13 +1528,13 @@ class CrossLayerBridgeItem(SealedModel):
     source_entity_name: str
     source_entity_type: str
     source_document_id: str | None = None
-    source_worldview: WorldviewLiteral
+    source_worldview: WorldviewLiteral | None = Field(description="Effective worldview of the source entity. Null when it is not judged in a personal knowledge base.")
     target_kind: Literal["theme", "kb"] = "theme"
     target_theme_number: str | None = None
     target_theme_label: str = ""
     target_kb_number: str | None = None
     target_kb_label: str = ""
-    target_worldview: WorldviewLiteral
+    target_worldview: WorldviewLiteral | None = Field(description="Knowledge type of the target theme or shared knowledge base, else the worldview of the target entity in a personal knowledge base. Null when it is not judged.")
     canonical_kb_number: str | None = None
     canonical_kb_label: str = ""
     target_entity_id: str | None = None
@@ -1586,7 +1610,7 @@ class BridgeSuggestionItem(SealedModel):
     target_kind: Literal["theme", "kb"] = "theme"
     target_theme_number: str | None = None
     target_theme_label: str = ""
-    target_worldview: WorldviewLiteral
+    target_worldview: WorldviewLiteral | None = Field(description="Knowledge type of the target theme or shared knowledge base, else the worldview of the target entity in a personal knowledge base. Null when it is not judged.")
     target_kb_number: str | None = None
     target_kb_label: str = ""
     target_entity_id: str
@@ -1659,6 +1683,7 @@ class ThemeDocumentItem(SealedModel):
     hidden: int = 0
     has_detail: bool = False
     detail_format: str = "adoc"
+    statement_counts: StatementCounts
 
 
 class ThemeDocumentListResponse(SealedModel):
@@ -1686,6 +1711,8 @@ class ThemeGraphEntityItem(SealedModel):
     kb_number: str
     kb_label: str
     kb_url: str
+    worldview: WorldviewLiteral | None = Field(description="Effective worldview of the entity in its shared knowledge base.")
+    mixed: bool = Field(description="True when the entity is real and has one or more active fictional propositions.")
 
 
 class ThemeGraphEdgeItem(SealedModel):
@@ -1704,6 +1731,7 @@ class ThemeGraphEdgeItem(SealedModel):
     contradiction_group_id: str | None = None
     sources: list[str] = Field(default_factory=list)
     kb_number: str
+    worldview: WorldviewLiteral | None = Field(description="Effective worldview of the relation in its shared knowledge base.")
 
 
 class ThemeGraphStats(SealedModel):

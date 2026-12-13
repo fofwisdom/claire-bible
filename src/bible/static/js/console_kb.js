@@ -159,13 +159,16 @@
           "<span>" + esc(t("kb.dlg.col_docs")) + ": " + esc(stats.documents || 0) + " · " + esc(t("kb.dlg.col_entities")) + ": " + esc(stats.entities || 0) + "</span></div></div>";
         h += '<div class="pref-row"><div class="pref-row-label"><label for="kb-personal-public"><strong>' + esc(t("console.js.kb.public_toggle")) + "</strong></label><span>" + esc(t("console.js.kb.public_hint")) + "</span></div>" +
           '<input id="kb-personal-public" type="checkbox" switch data-personal-public' + (pkb.is_public ? " checked" : "") + "/></div>";
+        // The worldview judgement of all documents that are not judged (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 14). Only the owner starts it, because each document is one call to the provider of the server.
+        h += '<div class="pref-row"><div class="pref-row-label"><strong>' + esc(t("worldview.judge.all_title")) + "</strong><span>" + esc(t("worldview.judge.all_desc")) + " " + esc(t("worldview.judge.tokens_note")) + '</span><span class="claire-hint" id="kb-judge-all-msg"></span></div>' +
+          '<button type="button" class="pref-btn pref-btn-sm claire-btn claire-btn-sm" id="kb-judge-all-btn">' + esc(t("worldview.judge.all_button")) + "</button></div>";
       } else {
         h += '<p class="hint claire-hint">' + esc(t("kb.ui.empty_list")) + "</p>";
       }
       h += "</section>";
       h += '<section class="console-subcard claire-card"><div class="console-card-head claire-card-head"><h2>' + ui().icon("users") + " " + esc(t("console.js.kb.moderated_card")) + "</h2>" +
         '<div class="console-actions claire-actions"><a class="pref-btn pref-btn-sm claire-btn claire-btn-sm" href="/themes">' + esc(t("kb.pub.nav_themes")) + "</a>" +
-        '<button type="button" class="pref-btn pref-btn-accent pref-btn-sm claire-btn pri claire-btn-sm" id="kb-create-btn">' + ui().icon("plus") + " " + esc(t("campaign.make_kb_link")) + "</button></div></div>";
+        '<button type="button" class="pref-btn pref-btn-accent pref-btn-sm claire-btn pri claire-btn-sm" id="kb-create-btn">' + ui().icon("plus") + " " + esc(t("kb.dlg.create_title")) + "</button></div></div>";
       h += ui().renderTable({
         caption: t("console.js.kb.moderated_card"),
         columns: [
@@ -294,8 +297,6 @@
       var h = '<section class="console-subcard claire-card"><h2>' + ui().icon("chart") + " " + esc(t("console.js.kb.rep_card")) + " " + levelTag(rep.level) + "</h2>";
       h += '<p class="hint claire-hint">' + esc(t("console.js.kb.rep_level_" + rep.level)) + "</p>";
       h += '<div class="pref-stat-row claire-kpis">' +
-        '<div class="pref-stat claire-kpi"><strong>' + esc(percent(rep.fiction_share)) + "</strong><span>" + esc(t("console.js.kb.rep_fiction_share")) + "</span></div>" +
-        '<div class="pref-stat claire-kpi"><strong>' + esc(rep.fiction_like_documents || 0) + " / " + esc(rep.visible_documents || 0) + "</strong><span>" + esc(t("console.js.kb.rep_fiction_count")) + "</span></div>" +
         '<div class="pref-stat claire-kpi"><strong>' + esc(percent(rep.approval_rate)) + "</strong><span>" + esc(t("console.js.kb.rep_approval_180")) + "</span></div>" +
         '<div class="pref-stat claire-kpi"><strong>' + esc(rep.decisions || 0) + "</strong><span>" + esc(t("console.js.kb.rep_decisions")) + "</span></div>" +
         "</div>";
@@ -306,20 +307,6 @@
         h += '<div class="pref-row"><div class="pref-row-label"><strong>' + esc(t("console.js.kb.rep_limit_pending")) + "</strong><span>" + esc(t("console.js.kb.rep_limit_pending_hint")) + '</span></div><span class="claire-tag">' + esc(limits.pending == null ? t("console.js.kb.rep_limit_none") : limits.pending) + "</span></div>";
         h += '<div class="pref-row"><div class="pref-row-label"><strong>' + esc(t("console.js.kb.rep_limit_auto")) + "</strong><span>" + esc(t("console.js.kb.rep_limit_auto_hint")) + '</span></div><span class="claire-tag' + (Number(autoLimit) === 0 && autoLimit != null ? " danger" : "") + '">' + esc(autoLimit == null ? t("console.js.kb.rep_limit_none") : (Number(autoLimit) === 0 ? t("console.js.kb.rep_limit_auto_paused") : autoLimit)) + "</span></div>";
       }
-      h += "</section>";
-      h += '<section class="console-subcard claire-card"><h2>' + esc(t("console.js.kb.rep_fiction_docs")) + "</h2>";
-      h += '<p class="hint claire-hint">' + esc(t("campaign.standing")) + ' <a href="/themes?knowledge_type=fictional">' + esc(t("campaign.fictional_themes_link")) + "</a></p>";
-      h += ui().renderTable({
-        caption: t("console.js.kb.rep_fiction_docs"),
-        columns: [
-          { label: t("kb.dlg.col_document"), render: function (d) { return esc(d.title || d.document); } },
-          { label: t("kb.dlg.col_theme"), render: function (d) { return d.theme ? '<a href="/themes/' + esc(d.theme) + '/">' + esc(d.theme_label || d.theme) + "</a>" : "—"; } },
-          { label: t("kb.pub.col_actions"), actions: true, render: function (d) {
-            return '<button type="button" class="pref-btn pref-btn-sm claire-btn claire-btn-sm" data-fic-contrib="' + esc(d.document) + '" data-fic-title="' + esc(d.title || "") + '" data-fic-theme="' + esc(d.theme || "") + '" data-fic-tlabel="' + esc(d.theme_label || "") + '">' + esc(t(d.theme ? "campaign.contribute_action" : "ws.kb.contribute_this_doc")) + "</button>";
-          } }
-        ],
-        rows: rep.documents || []
-      });
       h += "</section>";
       return h;
     }
@@ -435,6 +422,20 @@
 
       on("#kb-create-btn", "click", function () { dlgs().openCreateKbDialog({ onCreated: function () { loadAll(); } }); });
       on("#kb-submit-btn", "click", function () { dlgs().openContribPreview({ homeHref: homeHref, onSubmitted: function () { loadAll(); } }); });
+      // POST /api/v1/kbs/personal/worldview-judgement: the run is a job of the job view; the answer has the result of each document.
+      on("#kb-judge-all-btn", "click", function (btn) {
+        var msg = host.querySelector("#kb-judge-all-msg");
+        btn.disabled = true;
+        btn.setAttribute("aria-busy", "true");
+        if (msg) msg.textContent = t("worldview.judge.running");
+        ui().request("/api/v1/kbs/personal/worldview-judgement", { method: "POST" }).then(function (res) {
+          btn.disabled = false;
+          btn.removeAttribute("aria-busy");
+          var text = ui().judgementText(res);
+          if (msg) msg.textContent = text;
+          ui().toast(text, res.ok && !(res.data && (res.data.stopped_reason || res.data.cancelled)) ? "ok" : "warn");
+        });
+      });
 
       on("[data-personal-public]", "change", function (toggle) {
         var next = toggle.checked;
@@ -480,17 +481,6 @@
         ui().request("/api/contribution-blocks/" + encodeURIComponent(btn.getAttribute("data-unblock-doc")), { method: "DELETE" }).then(function (res) {
           if (!res.ok) { fail(res); return; }
           loadAll();
-        });
-      });
-
-      on("[data-fic-contrib]", "click", function (btn) {
-        dlgs().openContribPreview({
-          documentId: btn.getAttribute("data-fic-contrib"),
-          documentTitle: btn.getAttribute("data-fic-title"),
-          theme: btn.getAttribute("data-fic-theme"),
-          themeLabel: btn.getAttribute("data-fic-tlabel"),
-          homeHref: homeHref,
-          onSubmitted: function () { loadAll(); }
         });
       });
 

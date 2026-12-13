@@ -149,8 +149,9 @@ def test_theme_web_has_no_focus_controls(tmp_path: Path):
     assert 'id="ingfocus"' not in graph_html
     assert 'id="reingfocus"' not in graph_html
     assert 'id="regenfocus"' not in graph_html
-    assert 'id="ingest-fiction-notice"' in page
-    assert 'id="btn-ingest-create-kb"' in page
+    # The ingest dialog has no standing note about fiction (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 11).
+    assert 'id="ingest-fiction-notice"' not in page
+    assert 'id="btn-ingest-create-kb"' not in page
 
 
 def test_theme_web_retired_icon_and_knowledge_manager_absent(tmp_path: Path):

@@ -13,6 +13,7 @@ Rules:
 - A holder never gives a remote object as its own (design Section 10.1 rule 2): a copy of a document of another server has ``origin`` (the document that was copied), the root of that document, and its credit.
 - The credit of a local document (``attributedTo``) is the actor of the contributor when that account is an active federation actor (FEDERATION.md Section 3; FEDERATION_GO_LIVE_DESIGN.md decision GD8). For an inactive or deleted account, the field is absent.
 - The root of a document whose root is on this server is the document itself (its own ``id``): the root document is in a personal knowledge base, which never leaves the server (KD3, KS5).
+- The wire has no key for the worldview of a unit (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 13, AD12). The ``observations`` of a wire entity are the two observation lists of the stored entity together. A document of a personal knowledge base for a remote ``real`` knowledge base is the projection of design Section 9 (``personal_article``). An entity whose effective worldview is not ``real`` has no ``sameAs`` on the wire (rule I2, ``_entity_authority_maps``).
 """
 
 from __future__ import annotations
@@ -307,13 +308,29 @@ def personal_document_iri(actor_iri: str, document_id: str) -> str:
     return f"{actor_iri}/documents/{document_id}"
 
 
-def personal_article(conn: sqlite3.Connection, *, kb_id: int, document_id: str, actor_iri: str, origin: str) -> dict[str, Any] | None:
-    """The ``Article`` of one document of the personal knowledge base ``kb_id`` with its ``claire:Extraction``, for a ``claire:Contribution`` of its account (design Section 12.1 rule 2), without ``@context``. The document is its own root and has no ``origin``. None when the document is not there or has no extraction that the wire contract can have."""
+def personal_article(conn: sqlite3.Connection, *, kb_id: int, document_id: str, actor_iri: str, origin: str, knowledge_type: str) -> dict[str, Any] | None:
+    """The ``Article`` of one document of the knowledge base ``kb_id`` of the account with its ``claire:Extraction``, for a ``claire:Contribution`` of its account (design Section 12.1 rule 2), without ``@context``. The document is its own root and has no ``origin``. None when the document is not there or has no extraction that the wire contract can have.
+
+    ``knowledge_type`` is the ``claire:knowledgeType`` of the contribution (``real`` or ``fictional``, KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 13): for a personal knowledge base the knowledge type of the remote target, for a shared knowledge base its own knowledge type. From a personal knowledge base to a ``real`` target the wire extraction is the projection of design Section 9 (``worldview.project_extraction_for_real``); a refusal of the projection raises ``worldview.WorldviewFirewallError`` with the code ``worldview_unjudged`` or ``worldview_no_real_statement``. To a ``fictional`` target each unit goes, also a unit that is not judged.
+    """
+    if knowledge_type not in worldview.WORLDVIEWS:
+        raise ValueError(f"invalid knowledge type of a contribution: {knowledge_type!r}")
     row = conn.execute("SELECT id, title, canonical_url, content_hash, raw_text, detail, detail_format, detail_html, fetched_at FROM documents WHERE id=? AND kb_id=? AND COALESCE(extraction_status, 'extracted')='extracted'", (document_id, int(kb_id))).fetchone()
     if row is None:
         return None
-    doc_wv = worldview.document_worldview(conn, int(kb_id), str(row["id"]))
-    extraction = _wire_extraction(conn, int(kb_id), str(row["id"]), include_authority=True, kb_worldview="fictional" if doc_wv != "real" else "real")
+    data = _stored_extraction(conn, int(kb_id), str(row["id"]))
+    if data is None:
+        return None
+    holder_type = worldview.kb_knowledge_type(conn, int(kb_id))
+    if holder_type is not None and holder_type != knowledge_type:
+        raise ValueError(f"a contribution from a shared knowledge base has its knowledge type: {holder_type!r}, not {knowledge_type!r}")
+    if holder_type is None and knowledge_type == "real":
+        projected = worldview.project_extraction_for_real(data)
+        if projected.refusal is not None:
+            raise worldview.WorldviewFirewallError(projected.refusal, target_worldview="real", operation="offer_send", message=f"the projection for a real knowledge base refused the document: {projected.refusal}")
+        assert projected.content is not None  # ``ProjectionResult``: no content exactly when there is a refusal
+        data = projected.content
+    extraction = _wire_extraction_of(conn, int(kb_id), str(row["id"]), data, include_authority=True, holder_type=holder_type, wire_type=knowledge_type)
     if extraction is None:
         return None
     iri = personal_document_iri(actor_iri, str(row["id"]))
@@ -334,15 +351,21 @@ def _content_html(row: sqlite3.Row, origin: str) -> str:
     return _ROOT_REFERENCE.sub(lambda match: f"{match.group(1)}{origin}/", nh3.clean(html))
 
 
-def _entity_authority_maps(conn: sqlite3.Connection, kb_id: int, document_id: str, entities: list[dict[str, Any]], *, kb_worldview: str) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
-    """Read local entity authority IDs (``same_as`` / ``based_on``) for a local document, keeping ``sameAs`` strictly restricted to ``real`` knowledge bases."""
+def _entity_authority_maps(conn: sqlite3.Connection, kb_id: int, document_id: str, entities: list[dict[str, Any]], *, holder_type: worldview.Worldview | None, wire_type: str) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """Read the authority identifiers (``same_as`` / ``based_on``) of the stored entities of a local document for the wire (rule I2 of KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 7).
+
+    ``entities`` are the entities of the stored extraction (plain dicts with ``worldview`` when the document was judged). ``holder_type`` is the knowledge type of ``kb_id`` (``None`` for a personal knowledge base); ``wire_type`` is the ``claire:knowledgeType`` that goes with the document.
+
+    - ``wire_type`` ``fictional``: no entity has ``sameAs``; each identifier of an entity goes in ``basedOn``.
+    - ``wire_type`` ``real``: an entity has ``sameAs`` only when its effective worldview (``worldview.effective_unit_worldview`` with ``holder_type``) in the extraction is ``real`` and no stored entity that it matches has the effective worldview ``fictional``. Each other entity has its identifiers in ``basedOn``.
+    """
     rows = conn.execute(
-        "SELECT type, norm_name, aliases, sources, props FROM entities WHERE kb_id=? AND sources LIKE ? AND (props LIKE ? OR props LIKE ?)",
+        "SELECT type, norm_name, aliases, sources, props, worldview FROM entities WHERE kb_id=? AND sources LIKE ? AND (props LIKE ? OR props LIKE ?)",
         (int(kb_id), f'%"{document_id}"%', '%"same_as"%', '%"based_on"%'),
     ).fetchall()
     if not rows:
         return {}, {}
-    stored: list[tuple[str, set[str], list[str], list[str]]] = []
+    stored: list[tuple[str, set[str], list[str], list[str], str | None]] = []
     for row in rows:
         try:
             sources = json.loads(row["sources"] or "[]")
@@ -359,7 +382,7 @@ def _entity_authority_maps(conn: sqlite3.Connection, kb_id: int, document_id: st
         name_keys = {str(row["norm_name"])}
         if isinstance(aliases, list):
             name_keys.update(normalize_name(str(a)) for a in aliases if isinstance(a, str) and a)
-        stored.append((str(row["type"]), name_keys, same_as, based_on))
+        stored.append((str(row["type"]), name_keys, same_as, based_on, worldview.effective_unit_worldview(holder_type, row["worldview"])))
     if not stored:
         return {}, {}
     same_as_map: dict[str, list[str]] = {}
@@ -373,7 +396,8 @@ def _entity_authority_maps(conn: sqlite3.Connection, kb_id: int, document_id: st
             continue
         found_same = contributions.authority_ids([v for entry in matched for v in entry[2]])
         found_based = contributions.authority_ids([v for entry in matched for v in entry[3]])
-        if kb_worldview == "real":
+        real_entity = wire_type == "real" and worldview.effective_unit_worldview(holder_type, entity.get("worldview")) == "real" and not any(entry[4] == "fictional" for entry in matched)
+        if real_entity:
             if found_same:
                 same_as_map[name] = found_same
             if found_based:
@@ -385,8 +409,8 @@ def _entity_authority_maps(conn: sqlite3.Connection, kb_id: int, document_id: st
     return same_as_map, based_on_map
 
 
-def _wire_extraction(conn: sqlite3.Connection, kb_id: int, document_id: str, *, include_authority: bool = False, kb_worldview: str | None = None) -> dict[str, Any] | None:
-    """The ``claire:Extraction`` of a document from its stored extraction, or None when the document has no extraction that the wire contract can have. A relation whose source or target is not an entity of the extraction is not sent: the merge job does not use it."""
+def _stored_extraction(conn: sqlite3.Connection, kb_id: int, document_id: str) -> dict[str, Any] | None:
+    """The latest stored extraction of a document as plain dicts (``extractions.raw_response``), or None when there is none or it is not a JSON object."""
     row = conn.execute("SELECT raw_response FROM extractions WHERE document_id=? AND kb_id=? ORDER BY id DESC LIMIT 1", (document_id, int(kb_id))).fetchone()
     if row is None:
         return None
@@ -394,8 +418,32 @@ def _wire_extraction(conn: sqlite3.Connection, kb_id: int, document_id: str, *, 
         data = json.loads(row["raw_response"] or "")
     except ValueError:
         return None
-    if not isinstance(data, dict):
+    return data if isinstance(data, dict) else None
+
+
+def _wire_observations(entity: dict[str, Any]) -> list[str]:
+    """The ``observations`` of a wire entity: the statements of ``observations`` and then of ``fictional_observations``, each text one time. The wire has no key for the worldview of a statement (design Section 13); the ``claire:knowledgeType`` of the document tells the receiver its worldview (rule U9)."""
+    out: list[str] = []
+    for key in ("observations", "fictional_observations"):
+        for text in entity.get(key) or []:
+            if isinstance(text, str) and text not in out:
+                out.append(text)
+    return out
+
+
+def _wire_extraction(conn: sqlite3.Connection, kb_id: int, document_id: str, *, include_authority: bool, kb_worldview: str) -> dict[str, Any] | None:
+    """The ``claire:Extraction`` of a document of the shared knowledge base ``kb_id`` from its stored extraction, or None when the document has no extraction that the wire contract can have. ``kb_worldview`` is the knowledge type of ``kb_id``: it is the ``claire:knowledgeType`` of the record of the knowledge base actor, thus of each of its documents."""
+    data = _stored_extraction(conn, int(kb_id), document_id)
+    if data is None:
         return None
+    if kb_worldview not in worldview.WORLDVIEWS:
+        raise ValueError(f"invalid knowledge type of a shared knowledge base: {kb_worldview!r}")
+    holder_type: worldview.Worldview = "real" if kb_worldview == "real" else "fictional"
+    return _wire_extraction_of(conn, int(kb_id), document_id, data, include_authority=include_authority, holder_type=holder_type, wire_type=holder_type)
+
+
+def _wire_extraction_of(conn: sqlite3.Connection, kb_id: int, document_id: str, data: dict[str, Any], *, include_authority: bool, holder_type: worldview.Worldview | None, wire_type: str) -> dict[str, Any] | None:
+    """The ``claire:Extraction`` of the stored extraction ``data`` of a document of ``kb_id``, or None when it is not one that the wire contract can have. A relation whose source or target is not an entity of the extraction is not sent: the merge job does not use it. ``holder_type`` and ``wire_type``: see ``_entity_authority_maps``."""
     entities = [e for e in data.get("entities") or [] if isinstance(e, dict) and isinstance(e.get("name"), str) and e["name"].strip() and isinstance(e.get("type"), str) and e["type"].strip()]
     names = {e["name"] for e in entities}
     relations = [r for r in data.get("relations") or [] if isinstance(r, dict) and r.get("source") in names and r.get("target") in names]
@@ -422,16 +470,15 @@ def _wire_extraction(conn: sqlite3.Connection, kb_id: int, document_id: str, *, 
     result = {
         "summary": data.get("summary") if isinstance(data.get("summary"), str) else "",
         "key_claims": [c for c in data.get("key_claims") or [] if isinstance(c, str)],
-        "entities": [{"name": e["name"], "type": e["type"], "aliases": [a for a in e.get("aliases") or [] if isinstance(a, str)], "observations": [o for o in e.get("observations") or [] if isinstance(o, str)], "proposed_type": e.get("proposed_type") or None} for e in entities],
+        "entities": [{"name": e["name"], "type": e["type"], "aliases": [a for a in e.get("aliases") or [] if isinstance(a, str)], "observations": _wire_observations(e), "proposed_type": e.get("proposed_type") or None} for e in entities],
         "relations": [_wire_relation(r) for r in relations],
     }
     same_as_map: dict[str, list[str]] = {}
     based_on_map: dict[str, list[str]] = {}
     if include_authority:
-        eff_wv = kb_worldview or worldview.effective_worldview(conn, int(kb_id))
-        same_as_map, based_on_map = _entity_authority_maps(conn, int(kb_id), document_id, result["entities"], kb_worldview=eff_wv)
+        same_as_map, based_on_map = _entity_authority_maps(conn, int(kb_id), document_id, entities, holder_type=holder_type, wire_type=wire_type)
     try:
-        # Remote copies never re-emit authority identifiers onward (KS4). Local documents emit ``sameAs`` in ``real`` KBs and ``basedOn`` in ``fictional`` KBs.
+        # Remote copies never re-emit authority identifiers onward (KS4). A local document emits ``sameAs`` only for an entity whose effective worldview is ``real`` in a ``real`` document, and ``basedOn`` for all other identifiers (rule I2).
         return vocabulary.build_extraction(result, same_as_map, based_on=based_on_map)
     except vocabulary.ContractError:
         return None

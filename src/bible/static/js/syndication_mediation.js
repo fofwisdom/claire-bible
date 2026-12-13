@@ -18,7 +18,7 @@
     loading: false,
     loaded: false,
     error: "",
-    data: { contributions: [], bridges: [], worldview_unverified: [], counts: { total: 0, contributions: 0, bridges: 0, worldview_unverified: 0 }, routable_kbs: [] },
+    data: { contributions: [], bridges: [], counts: { total: 0, contributions: 0, bridges: 0 }, routable_kbs: [] },
     lastAcceptedBridge: null,
     manualOpen: false,
     manual: {
@@ -74,10 +74,20 @@
     if (window.ClaireSyndication && typeof window.ClaireSyndication.ticker === "function") window.ClaireSyndication.ticker(msg);
   }
 
-  function wvTag(wv) {
+  // The knowledge type of a shared knowledge base or of a theme. A personal knowledge base has none (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md rule U1), thus no tag.
+  function kbTypeTag(wv) {
     if (wv === "fictional") return `<span class="claire-tag fic">${esc(tr("kb.knowledge_type.fictional"))}</span>`;
     if (wv === "real") return `<span class="claire-tag acc">${esc(tr("kb.knowledge_type.real"))}</span>`;
-    return `<span class="claire-tag warn">${esc(tr("kb.dlg.worldview_unverified"))}</span>`;
+    return "";
+  }
+
+  // The worldview mark of an entity (shared_ui.js): 현실 or 허구; no mark when it is not judged.
+  function entityBadge(wv) {
+    return (window.ClaireUi && typeof window.ClaireUi.worldviewBadge === "function") ? window.ClaireUi.worldviewBadge({ worldview: wv || null }) : "";
+  }
+
+  function statementCountsHtml(counts) {
+    return (window.ClaireUi && typeof window.ClaireUi.statementCountsHtml === "function") ? window.ClaireUi.statementCountsHtml(counts) : "";
   }
 
   function contributorLabel(v) {
@@ -93,9 +103,6 @@
     });
     (M.data.bridges || []).forEach((b) => {
       list.push({ kind: "bridges", key: `bridge:${b.source_kb_number}:${b.suggestion_id}`, data: b });
-    });
-    (M.data.worldview_unverified || []).forEach((w) => {
-      list.push({ kind: "worldview", key: `wv:${w.document_id}`, data: w });
     });
     return M.filter === "all" ? list : list.filter((it) => it.kind === M.filter);
   }
@@ -114,8 +121,7 @@
     const tabs = [
       { id: "all", label: tr("synd.mediate.filter_all"), count: Number(c.total || 0) },
       { id: "contributions", label: tr("synd.mediate.filter_contributions"), count: Number(c.contributions || 0) },
-      { id: "bridges", label: tr("synd.mediate.filter_bridges"), count: Number(c.bridges || 0) },
-      { id: "worldview", label: tr("synd.mediate.filter_worldview"), count: Number(c.worldview_unverified || 0) }
+      { id: "bridges", label: tr("synd.mediate.filter_bridges"), count: Number(c.bridges || 0) }
     ];
     el.innerHTML = tabs.map((tab) => `<button type="button" role="tab" class="tt-btn ${M.filter === tab.id ? "tt-btn-pri" : ""}" data-mediate-filter="${tab.id}" aria-selected="${M.filter === tab.id ? "true" : "false"}">${esc(tab.label)} <span class="tt-count-pill ${tab.count > 0 ? "fresh" : ""}">${esc(tab.count)}</span></button>`).join("");
   }
@@ -146,8 +152,7 @@
         const b = it.data;
         return `<button type="button" class="synd-mediate-item ${sel}" data-mediate-key="${esc(it.key)}"><div class="synd-mediate-item-head"><span class="claire-tag fic">${esc(tr("synd.mediate.filter_bridges"))}</span><span>${esc(b.source_kb_label || b.source_kb_number)} → ${esc(b.target_label || b.target_kb_number || b.target_theme_number || "")}</span></div><div class="synd-mediate-item-title">${esc(b.source_entity_name)} ⇢ ${esc(b.target_entity_name)}</div><div class="synd-mediate-item-sub">${esc(tr("synd.layers.bridge_kind." + b.proposed_bridge_kind))} · ${esc(Number(b.score || 0).toFixed(2))}</div></button>`;
       }
-      const w = it.data;
-      return `<button type="button" class="synd-mediate-item ${sel}" data-mediate-key="${esc(it.key)}"><div class="synd-mediate-item-head"><span class="claire-tag warn">${esc(tr("synd.mediate.filter_worldview"))}</span><span>${esc(tr("kb.dlg.worldview_unverified"))}</span></div><div class="synd-mediate-item-title">${esc(w.title || w.document_id)}</div><div class="synd-mediate-item-sub">${esc(w.summary || w.document_id)}</div></button>`;
+      return "";
     }).join("");
   }
 
@@ -181,8 +186,9 @@
       const reasonOpts = REASON_CODES.map((code) => `<option value="${esc(code)}">${esc(tr("kb.reason." + code))}</option>`).join("");
       const who = contributorLabel(c.contributor) || "—";
       el.innerHTML = banner + `<article class="synd-mediate-card" data-mediate-detail="contribution">
-        <div class="claire-tags"><span class="claire-tag acc">${esc(tr("synd.mediate.filter_contributions"))}</span><span><strong>${esc(c.kb_label || c.kb_number)}</strong></span>${wvTag(c.kb_knowledge_type)}</div>
+        <div class="claire-tags"><span class="claire-tag acc">${esc(tr("synd.mediate.filter_contributions"))}</span><span><strong>${esc(c.kb_label || c.kb_number)}</strong></span>${kbTypeTag(c.kb_knowledge_type)}</div>
         <h2>${esc(c.title || c.document_id)}</h2>
+        ${statementCountsHtml(c.source_statement_counts) ? `<div class="synd-note" data-mediate-statements>${statementCountsHtml(c.source_statement_counts)}</div>` : ""}
         <div class="synd-note">${esc(tr("synd.mediate.contributor"))}: <strong>${esc(who)}</strong> · <code>${esc(c.document_id)}</code></div>
         ${c.summary ? `<div class="tt-card-claire-summary">${esc(c.summary)}</div>` : ""}
         ${entChips ? `<div class="claire-tags">${entChips}</div>` : ""}
@@ -207,14 +213,14 @@
         <div class="synd-mediate-compare">
           <section class="synd-mediate-side">
             <h3>${esc(tr("synd.mediate.source_side"))}</h3>
-            <div class="claire-tags"><strong>${esc(b.source_kb_label || b.source_kb_number)}</strong>${wvTag(b.source_kb_worldview)}</div>
-            <div><strong>[[${esc(b.source_entity_name)}]]</strong> <span class="synd-note">${esc(b.source_entity_type || "")}</span></div>
+            <div class="claire-tags"><strong>${esc(b.source_kb_label || b.source_kb_number)}</strong>${kbTypeTag(b.source_kb_worldview)}</div>
+            <div><strong>[[${esc(b.source_entity_name)}]]</strong> ${entityBadge(b.source_worldview)} <span class="synd-note">${esc(b.source_entity_type || "")}</span></div>
             ${b.source_document_title ? `<div class="synd-note">${esc(b.source_document_title)}</div>` : ""}
             ${b.source_excerpt ? `<p class="synd-note">${esc(b.source_excerpt)}</p>` : ""}
           </section>
           <section class="synd-mediate-side">
             <h3>${esc(tr("synd.mediate.target_side"))}</h3>
-            <div class="claire-tags"><span class="claire-tag acc">${esc(targetKindLbl)}</span><strong>${esc(b.target_label || b.target_kb_number || b.target_theme_number || "")}</strong>${wvTag(b.target_worldview)}</div>
+            <div class="claire-tags"><span class="claire-tag acc">${esc(targetKindLbl)}</span><strong>${esc(b.target_label || b.target_kb_number || b.target_theme_number || "")}</strong>${kbTypeTag(b.target_worldview)}</div>
             <div><strong>[[${esc(b.target_entity_name)}]]</strong> <span class="synd-note">${esc(b.target_entity_type || "")}</span></div>
             ${b.target_excerpt ? `<p class="synd-note">${esc(b.target_excerpt)}</p>` : ""}
           </section>
@@ -227,22 +233,6 @@
       </article>`;
       return;
     }
-    const w = item.data;
-    const entChips = (w.entities || []).slice(0, 12).map((name) => `<span class="tt-entity-chip resolved">[[${esc(typeof name === "string" ? name : (name.name || name.label || ""))}]]</span>`).join("");
-    const realKbs = (M.data.routable_kbs || []).filter((k) => k.knowledge_type === "real");
-    const kbOpts = `<option value="">${esc(tr("synd.mediate.no_contrib_after"))}</option>` + realKbs.map((k) => `<option value="${esc(k.number)}">${esc(k.label)}</option>`).join("");
-    el.innerHTML = banner + `<article class="synd-mediate-card" data-mediate-detail="worldview">
-      <div class="claire-tags"><span class="claire-tag warn">${esc(tr("synd.mediate.filter_worldview"))}</span><span class="claire-tag warn">${esc(tr("kb.dlg.worldview_unverified"))}</span></div>
-      <h2>${esc(w.title || w.document_id)}</h2>
-      <div class="synd-note"><code>${esc(w.document_id)}</code></div>
-      ${w.summary ? `<div class="tt-card-claire-summary">${esc(w.summary)}</div>` : ""}
-      ${entChips ? `<div class="claire-tags">${entChips}</div>` : ""}
-      ${realKbs.length ? `<div><label for="mediate-wv-target-kb" class="synd-note">${esc(tr("synd.mediate.target_kb_optional"))}</label><select id="mediate-wv-target-kb" class="tt-search">${kbOpts}</select></div>` : ""}
-      <div class="synd-mediate-actions">
-        <button type="button" class="tt-btn tt-btn-pri" data-mediate-verify-real="${esc(w.document_id)}">${esc(tr(realKbs.length ? "synd.mediate.verify_and_contrib" : "synd.mediate.verify_real"))}</button>
-        <button type="button" class="tt-btn" data-mediate-mark-fictional="${esc(w.document_id)}">${esc(tr("synd.mediate.mark_fictional"))}</button>
-      </div>
-    </article>`;
   }
 
   const MANUAL_BRIDGE_KINDS = ["based_on_real", "about_work", "discusses_fictional", "same_subject_cross_layer", "canon_variant_of"];
@@ -379,7 +369,7 @@
       M.error = errText(res);
     } else {
       M.error = "";
-      M.data = Object.assign({ contributions: [], bridges: [], worldview_unverified: [], counts: { total: 0, contributions: 0, bridges: 0, worldview_unverified: 0 }, routable_kbs: [] }, res.data || {});
+      M.data = Object.assign({ contributions: [], bridges: [], counts: { total: 0, contributions: 0, bridges: 0 }, routable_kbs: [] }, res.data || {});
     }
     render();
     if (M.host && typeof M.host.onLoaded === "function") M.host.onLoaded(M.data);
@@ -466,39 +456,6 @@
       await load();
       return;
     }
-    const verifyBtn = e.target.closest("[data-mediate-verify-real]");
-    if (verifyBtn) {
-      verifyBtn.disabled = true;
-      const docId = verifyBtn.getAttribute("data-mediate-verify-real");
-      const targetSel = $("mediate-wv-target-kb");
-      const targetKb = targetSel ? targetSel.value : "";
-      const pRes = await api("PATCH", `/api/v1/kbs/personal/documents/${encodeURIComponent(docId)}`, { worldview_hint: "real" });
-      if (!pRes.ok) { verifyBtn.disabled = false; notify(tr("synd.mediate.failed", { error: errText(pRes) }), "danger"); return; }
-      if (targetKb) {
-        const cRes = await api("POST", `/kb/${encodeURIComponent(targetKb)}/contributions`, { document: docId });
-        if (!cRes.ok) {
-          notify(tr("synd.mediate.failed", { error: errText(cRes) }), "danger");
-          await load();
-          return;
-        }
-        notify(tr("synd.mediate.verified_and_sent"), "ok");
-      } else {
-        notify(tr("synd.mediate.verified_done"), "ok");
-      }
-      if (window.ClaireSyndication && typeof window.ClaireSyndication.reload === "function") window.ClaireSyndication.reload();
-      await load();
-      return;
-    }
-    const ficBtn = e.target.closest("[data-mediate-mark-fictional]");
-    if (ficBtn) {
-      ficBtn.disabled = true;
-      const docId = ficBtn.getAttribute("data-mediate-mark-fictional");
-      const pRes = await api("PATCH", `/api/v1/kbs/personal/documents/${encodeURIComponent(docId)}`, { worldview_hint: "fictional" });
-      if (!pRes.ok) { ficBtn.disabled = false; notify(tr("synd.mediate.failed", { error: errText(pRes) }), "danger"); return; }
-      notify(tr("synd.mediate.marked_fictional"), "ok");
-      if (window.ClaireSyndication && typeof window.ClaireSyndication.reload === "function") window.ClaireSyndication.reload();
-      await load();
-    }
   }
 
   const panel = $("panel-mediate");
@@ -561,7 +518,7 @@
     },
     load,
     getCounts() {
-      return M.data.counts || { total: 0, contributions: 0, bridges: 0, worldview_unverified: 0 };
+      return M.data.counts || { total: 0, contributions: 0, bridges: 0 };
     },
     getRoutableKbs() {
       return M.data.routable_kbs || [];

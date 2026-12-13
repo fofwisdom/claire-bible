@@ -5,7 +5,7 @@ test.use({ serviceWorkers: 'block' });
 
 // /moderation/themes and /moderation/oversight against answers in the shapes of api/server.py: "_admin_themes_payload" ("_theme_view" with "admin"), "admin_reputations_route" (the keys of reputation.SETTINGS), "admin_themes_judge_route" (the fields of theme_judgement.RunReport), "admin_auto_contribution_route", and "_kb_collection_item".
 
-const REP_SETTINGS = { reputation_fiction_share_limited: 0.2, reputation_fiction_share_low: 0.5, reputation_approval_rate_limited: 0.5, reputation_approval_rate_low: 0.2, reputation_window_days: 180, reputation_min_decisions: 10, pending_limit_good: 100, pending_limit_limited: 20, pending_limit_low: 5, auto_contribution_limited_documents: 10 };
+const REP_SETTINGS = { reputation_approval_rate_limited: 0.5, reputation_approval_rate_low: 0.2, reputation_window_days: 180, reputation_min_decisions: 10, pending_limit_good: 100, pending_limit_limited: 20, pending_limit_low: 5, auto_contribution_limited_documents: 10 };
 
 // "settings" of GET /api/admin/themes: theme_judgement.SETTINGS and contributions.LIMITS (the defaults).
 const THEME_SETTINGS = { theme_match_threshold: 0.25, document_match_threshold: 0.5, seed_match_threshold: 0.5, submission_max_documents: 20, remote_account_pending_limit: 20, remote_domain_pending_limit: 200, remote_domain_daily_offers: 500, remote_domain_daily_activities: 10000, remote_domain_daily_bytes: 104857600, kb_followers_limit: 1000, remote_domain_followers_limit: 1000, remote_revision_min_seconds: 300, remote_domain_daily_revisions: 200 };
@@ -42,9 +42,9 @@ test('/moderation/themes: the reputation settings form with its labels, the labe
     }
     if (path === '/api/admin/auto-contribution' && method === 'PUT') return [{ ok: true, state: 'on', settings: { auto_match_threshold: 0.5, auto_run_documents: 50, ...body } }];
     if (path === '/api/admin/reputations' && method === 'GET') return [{ settings: repSettings, accounts: [
-      { account: '5550001', display_name: 'Bob', level: 'good', fiction_share: 0, fiction_like_documents: 0, visible_documents: 3, approval_rate: 0.9, decisions: 10 },
-      { account: '5550002', display_name: 'Carol', level: 'limited', fiction_share: 0.25, fiction_like_documents: 1, visible_documents: 4, approval_rate: null, decisions: 0 },
-      { account: '5550003', display_name: 'Dan', level: 'low', fiction_share: 0.6, fiction_like_documents: 3, visible_documents: 5, approval_rate: 0.1, decisions: 20 }
+      { account: '5550001', display_name: 'Bob', level: 'good', approval_rate: 0.9, decisions: 10 },
+      { account: '5550002', display_name: 'Carol', level: 'limited', approval_rate: 0.4, decisions: 15 },
+      { account: '5550003', display_name: 'Dan', level: 'low', approval_rate: 0.1, decisions: 20 }
     ] }];
     if (path === '/api/admin/reputations/settings' && method === 'PUT') {
       Object.assign(repSettings, body);
@@ -108,7 +108,7 @@ test('/moderation/themes: the reputation settings form with its labels, the labe
   await tabs.nth(3).click();
   const rep = page.locator('#admin-themes-tabs [role="tabpanel"][data-tabpanel="rep"]');
   const repLabels = rep.locator('#adm-rep-form label');
-  await expect(repLabels).toHaveCount(10);
+  await expect(repLabels).toHaveCount(8);
   await expect(rep.locator('label[for="rep-reputation_window_days"]')).toHaveText('승인율에 넣는 결정의 기간, 일 (reputation_window_days)');
   await expect(rep.locator('label[for="rep-pending_limit_low"]')).toContainText('심사를 기다리는 기여의 최대 수, 수준 낮음');
   for (const key of Object.keys(REP_SETTINGS)) {
@@ -134,7 +134,9 @@ test('/moderation/themes: the reputation settings form with its labels, the labe
   await expect(accounts.nth(1).locator('.claire-tag')).toHaveClass(/warn/);
   await expect(accounts.nth(2).locator('.claire-tag')).toHaveClass(/danger/);
   for (const i of [0, 1, 2]) await expect(accounts.nth(i).locator('.claire-tag')).not.toHaveText(/^(good|limited|low)$/);
-  await expect(accounts.nth(2)).toContainText('60%');
+  // The approval rate of each account. The table has no column for a fiction share (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 11).
+  await expect(accounts.nth(2)).toContainText('10%');
+  await expect(rep.locator('thead th')).toHaveCount(3);
   await expectNoRawKeys(page);
 
   // The adjustments tab: an active theme has the membership menu for each member, the merge control, and the pin form.

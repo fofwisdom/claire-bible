@@ -92,7 +92,7 @@ def test_e2e_merge_job_and_revision_call_the_provider_without_the_write_lock(wor
     provider_calls.clear()
 
     # A revision: the new version of the root document has a new entity, which the merge job of the revision embeds.
-    revised = {**EXTRACTION, "entities": [EXTRACTION["entities"][0], {"name": "Incheon", "type": "Concept", "aliases": [], "observations": ["A port city."]}], "relations": [{"source": "Incheon", "target": "Korea", "type": "part_of"}]}
+    revised = {**EXTRACTION, "entities": [EXTRACTION["entities"][0], {"name": "Incheon", "type": "Concept", "aliases": [], "worldview": "real", "observations": ["A port city."]}], "relations": [{"source": "Incheon", "target": "Korea", "type": "part_of", "worldview": "real"}]}
     _new_version(world, document, personal.id, "The second version of a page about the cities of Korea. " * 3, revised)
     conn = dbm.connect_existing(world.settings.db_file, readonly=True)
     try:

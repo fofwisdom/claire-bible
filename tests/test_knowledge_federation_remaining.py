@@ -258,7 +258,7 @@ def _offer(kb_actor: str, *, name: str) -> dict:
     extraction = vocabulary.build_extraction({"summary": "A city.", "key_claims": [], "entities": [{"name": "Korea", "type": "Concept", "aliases": [], "observations": [], "proposed_type": None}], "relations": []}, {})
     iri = f"{ALICE}/documents/doc_{name}"
     document = vocabulary.build_document({"title": f"Title {name}", "content_html": f"<p>{name}</p>", "canonical_url": f"https://example.org/{name}", "content_hash": next(HASHES), "published": 1_700_000_000.0, "updated": None}, {"id": iri, "attributed_to": ALICE, "origin": None, "root": iri}, extraction)
-    return vocabulary.build_offer(activity_id=f"{ALICE}#offers/{name}", contribution=vocabulary.build_contribution(document=document, attributed_to=ALICE, knowledge_base=kb_actor, contribution_id=None, automatic=False), capability=None)
+    return vocabulary.build_offer(activity_id=f"{ALICE}#offers/{name}", contribution=vocabulary.build_contribution(document=document, attributed_to=ALICE, knowledge_base=kb_actor, contribution_id=None, automatic=False, knowledge_type="real"), capability=None)
 
 
 def test_a_limit_of_the_receiver_rejects_with_limit_reached_and_the_sender_can_offer_again(b: KfWorld, no_llm) -> None:  # noqa: F811

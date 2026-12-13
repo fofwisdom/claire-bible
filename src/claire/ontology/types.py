@@ -24,6 +24,9 @@ class EntityType(str, Enum):
     PERSON = "Person"
     ORG = "Org"
     EVENT = "Event"
+    PLACE = "Place"
+    CREATIVE_WORK = "CreativeWork"
+    PHYSICAL_OBJECT = "PhysicalObject"
     NOTE = "Note"
 
 
@@ -38,6 +41,9 @@ class RelationType(str, Enum):
     INTEGRATES_WITH = "integrates_with"
     IMPROVES = "improves"
     DERIVED_FROM = "derived_from"
+    LOCATED_IN = "located_in"
+    MEMBER_OF = "member_of"
+    APPEARS_IN = "appears_in"
     RELATED_TO = "related_to"
 
 
@@ -53,6 +59,9 @@ ENTITY_DESCRIPTIONS: dict[EntityType, str] = {
     EntityType.PERSON: "An individual person.",
     EntityType.ORG: "A company, lab, team, or organization.",
     EntityType.EVENT: "A dated happening: release, announcement, benchmark result.",
+    EntityType.PLACE: "A location: a country, city, region, building, natural place, or invented place.",
+    EntityType.CREATIVE_WORK: "A work of art or entertainment: a novel, film, series, game, piece of music, or artwork.",
+    EntityType.PHYSICAL_OBJECT: "A material thing: a device, vehicle, weapon, food, substance, or natural object.",
     EntityType.NOTE: "A free-form note or keyword the user dropped in.",
 }
 
@@ -90,5 +99,8 @@ RELATION_DESCRIPTIONS: dict[RelationType, str] = {
     RelationType.INTEGRATES_WITH: "source integrates/interoperates with target.",
     RelationType.IMPROVES: "source improves upon or optimizes target.",
     RelationType.DERIVED_FROM: "source is derived from, based on, or built upon target.",
+    RelationType.LOCATED_IN: "source is located in target (a place).",
+    RelationType.MEMBER_OF: "source (person/org) is a member of target (org).",
+    RelationType.APPEARS_IN: "source appears in target (a work).",
     RelationType.RELATED_TO: "generic association (use only when nothing fits).",
 }

@@ -4,6 +4,7 @@ This module exports graph topology snapshots without vector embeddings or secret
 Each bundle contains manifest.json and clean graph_export.db with entities, relations, and sanitized document metadata.
 Format v2 adds review_* tables with the resolution pipeline's decision evidence (graph_bundle_review); importers skip them.
 Format v4 adds the table ``contributions``. The bundle of a shared knowledge base has only its visible content (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 13.2): see ``_shared_kb_scope``.
+Format v7 adds the worldview of each unit. The import applies the firewall of KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9 to the units (``_import_worldview_plan``).
 Active bundles expire after 24 hours (GRAPH_BUNDLE_TTL_SECONDS).
 """
 
@@ -34,18 +35,20 @@ from ..core.config import ROOT, Settings, get_settings
 from .graph_bundle_review import count_review_tables, export_review_evidence
 from ..core import ids
 from ..ontology.base import normalize_name
-from ..ontology.bridges import BRIDGE_ORIGINS, BRIDGE_STATUSES, SUBSCRIPTION_MODES, BridgeWorldviewError, check_bridge_worldview, is_mention_bridge, parse_bridge_kind
+from ..ontology.bridges import BRIDGE_ORIGINS, BRIDGE_STATUSES, SUBSCRIPTION_MODES, BridgeWorldviewError, check_bridge_worldview, parse_bridge_kind
+from ..ontology.inference import summary_worldview
 from ..store import accounts as accounts_store
 from ..store import db as dbm
 from ..store import inference as tbox_inference
 from ..store import kb_collab
+from ..store import layer_bridges
 from ..store.temporal import try_normalize_utc_instant
 
 logger = logging.getLogger(__name__)
 
 GRAPH_BUNDLE_TTL_SECONDS = 24 * 3600  # 86400 seconds (24 hours)
 _GRAPH_BUNDLE_TOKEN_PREFIX = "gb3_"
-GRAPH_BUNDLE_FORMAT_VERSION = 6  # 6: cross-layer subscriptions and bridges (``kb_layer_subscriptions``, ``cross_layer_bridges``). 5: worldview metadata (``kb_metadata`` and manifest ``knowledge_type``/``effective_knowledge_type``). 4: ``contributions``. 3: ``kb_id``. 1-2: ``theme_id``.
+GRAPH_BUNDLE_FORMAT_VERSION = 7  # 7: the worldview of each unit (column ``worldview`` of ``entities``, ``relations``, ``propositions``, and ``proposition_evidence``); the knowledge type of a personal knowledge base is NULL (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md). 6: cross-layer subscriptions and bridges (``kb_layer_subscriptions``, ``cross_layer_bridges``). 5: worldview metadata (``kb_metadata`` and manifest ``knowledge_type``/``effective_knowledge_type``). 4: ``contributions``. 3: ``kb_id``. 1-2: ``theme_id``.
 _BUNDLE_REGISTRY_DIRNAME = ".registry"
 _BUNDLE_REGISTRY_FORMAT_VERSION = 2  # 2: the key ``kb_id``. Version 1 sidecars have ``theme_id`` and stay readable.
 
@@ -597,29 +600,12 @@ def _contribution_rows(source_conn: sqlite3.Connection, contributions: list[dict
     return rows
 
 
-def _read_source_kb_metadata(source_conn: sqlite3.Connection, kb_id: int) -> tuple[int, str | None, str]:
-    """Read KB worldview metadata from ``source_conn`` with safe legacy fixture fallback."""
-    tables = {r[0] for r in source_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-    if "knowledge_bases" not in tables:
-        return (1 if int(kb_id) == 0 else 0, None, "real")
-    cols = {r[1] for r in source_conn.execute("PRAGMA table_info(knowledge_bases)").fetchall()}
-    if "effective_knowledge_type" in cols:
-        row = source_conn.execute("SELECT is_personal, knowledge_type, effective_knowledge_type FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
-    else:
-        row = source_conn.execute("SELECT is_personal, knowledge_type FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
+def _read_source_kb_metadata(source_conn: sqlite3.Connection, kb_id: int) -> tuple[int, worldview.Worldview | None]:
+    """The metadata of the source knowledge base for ``kb_metadata`` and the manifest: ``(is_personal, knowledge_type)``. ``knowledge_type`` is None for a personal knowledge base: it has no knowledge type (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md U1). ``LookupError`` when the knowledge base is not in the source database."""
+    row = source_conn.execute("SELECT is_personal FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
     if row is None:
-        return (1 if int(kb_id) == 0 else 0, None, "real")
-    is_personal = int(row["is_personal"] or 0)
-    knowledge_type = row["knowledge_type"]
-    if "effective_knowledge_type" in cols and row["effective_knowledge_type"] in worldview.WORLDVIEWS:
-        effective_wv = str(row["effective_knowledge_type"])
-    elif is_personal == 1:
-        effective_wv = worldview.effective_worldview(source_conn, int(kb_id))
-    elif knowledge_type in worldview.WORLDVIEWS:
-        effective_wv = str(knowledge_type)
-    else:
-        effective_wv = "real"
-    return (is_personal, str(knowledge_type) if knowledge_type is not None else None, effective_wv)
+        raise LookupError(f"knowledge base {kb_id} not found in the source database")
+    return int(row[0] or 0), worldview.kb_knowledge_type(source_conn, int(kb_id))
 
 
 def create_graph_bundle(
@@ -703,7 +689,9 @@ def create_graph_bundle(
     shared_scope = _shared_kb_scope(source_conn, resolved_kb_id)
     visible_ids: set[str] = shared_scope[0] if shared_scope is not None else set()
     contribution_rows = _contribution_rows(source_conn, shared_scope[1]) if shared_scope is not None else []
-    kb_is_personal, kb_knowledge_type, kb_effective_wv = _read_source_kb_metadata(source_conn, resolved_kb_id)
+    kb_is_personal, kb_knowledge_type = _read_source_kb_metadata(source_conn, resolved_kb_id)
+    # Format 7: ``effective_knowledge_type`` is the knowledge type of a shared knowledge base, and NULL for a personal knowledge base, as ``knowledge_type``.
+    kb_effective_wv = kb_knowledge_type
 
     with tempfile.TemporaryDirectory() as tmp_dir_str:
         tmp_dir = Path(tmp_dir_str)
@@ -727,7 +715,8 @@ def create_graph_bundle(
                 sources TEXT,
                 provisional INTEGER DEFAULT 0,
                 created_at REAL,
-                updated_at REAL
+                updated_at REAL,
+                worldview TEXT
             );
             """
         )
@@ -747,7 +736,8 @@ def create_graph_bundle(
                 rule_id TEXT,
                 valid_from TEXT,
                 valid_to TEXT,
-                recorded_at REAL
+                recorded_at REAL,
+                worldview TEXT
             );
             """
         )
@@ -797,7 +787,7 @@ def create_graph_bundle(
                 kb_id INTEGER PRIMARY KEY,
                 is_personal INTEGER NOT NULL,
                 knowledge_type TEXT,
-                effective_knowledge_type TEXT NOT NULL
+                effective_knowledge_type TEXT
             );
             """
         )
@@ -820,7 +810,7 @@ def create_graph_bundle(
         if has_ev_table:
             ev_cols = _table_columns(source_conn, "proposition_evidence")
             ev_has_kb = "kb_id" in ev_cols
-            ev_query = "SELECT proposition_id, document_id, extraction_id, quote, span_start, span_end, recorded_at FROM proposition_evidence" + (" WHERE kb_id = ?" if ev_has_kb else "") + " ORDER BY id ASC"
+            ev_query = "SELECT proposition_id, document_id, extraction_id, quote, span_start, span_end, recorded_at, " + ("worldview" if "worldview" in ev_cols else "NULL AS worldview") + " FROM proposition_evidence" + (" WHERE kb_id = ?" if ev_has_kb else "") + " ORDER BY id ASC"
             ev_params = (resolved_kb_id,) if ev_has_kb else ()
             for er in source_conn.execute(ev_query, ev_params):
                 ev_by_prop.setdefault(str(er["proposition_id"]), []).append(er)
@@ -929,12 +919,13 @@ def create_graph_bundle(
                     r["provisional"] if "provisional" in src_cols else 0,
                     r["created_at"] if "created_at" in src_cols else 0.0,
                     r["updated_at"] if "updated_at" in src_cols else 0.0,
+                    r["worldview"] if "worldview" in src_cols else None,
                 ))
             export_conn.executemany(
                 """
                 INSERT INTO entities (
-                    id, type, name, norm_name, aliases, props, observations, sources, provisional, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    id, type, name, norm_name, aliases, props, observations, sources, provisional, created_at, updated_at, worldview
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 rows_ent,
             )
@@ -991,12 +982,13 @@ def create_graph_bundle(
                     rel_vf,
                     rel_vt,
                     rel_rec_at,
+                    r["worldview"] if "worldview" in src_cols else None,
                 ))
             export_conn.executemany(
                 """
                 INSERT INTO relations (
-                    id, type, source_id, target_id, confidence, props, sources, provisional, created_at, origin, rule_id, valid_from, valid_to, recorded_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    id, type, source_id, target_id, confidence, props, sources, provisional, created_at, origin, rule_id, valid_from, valid_to, recorded_at, worldview
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 rows_rel,
             )
@@ -1065,7 +1057,8 @@ def create_graph_bundle(
                     valid_from TEXT,
                     valid_to TEXT,
                     recorded_at REAL NOT NULL,
-                    contradiction_group_id TEXT
+                    contradiction_group_id TEXT,
+                    worldview TEXT
                 );
                 """
             )
@@ -1082,7 +1075,8 @@ def create_graph_bundle(
                         quote TEXT,
                         span_start INTEGER,
                         span_end INTEGER,
-                        recorded_at REAL NOT NULL
+                        recorded_at REAL NOT NULL,
+                        worldview TEXT
                     );
                     """
                 )
@@ -1102,7 +1096,7 @@ def create_graph_bundle(
 
             rows_prop: list[tuple[Any, ...]] = []
             rows_ev: list[tuple[Any, ...]] = []
-            exported_rel_props_by_triple: dict[tuple[str, str, str], list[tuple[str, str | None, str | None, str | None]]] = {}
+            exported_rel_props_by_triple: dict[tuple[str, str, str], list[tuple[str, str | None, str | None, str | None, str | None]]] = {}
             source_rel_triples_with_props: set[tuple[str, str, str]] = set()
             pending_prop_entries: list[dict[str, Any]] = []
             for p in source_conn.execute(prop_query, tuple(prop_params)):
@@ -1135,6 +1129,10 @@ def create_graph_bundle(
                 p_vt = try_normalize_utc_instant(p["valid_to"]) if "valid_to" in prop_cols else None
                 if p_vf is not None and p_vt is not None and p_vf > p_vt:
                     p_vf, p_vt = None, None
+                # The worldview of a proposition with evidence rows is the summary of the rows in the bundle (U7, ``dbm.sync_proposition_worldview``); a ``rule_inferred`` proposition and a proposition without such rows keep their own value.
+                p_wv = p["worldview"] if "worldview" in prop_cols else None
+                if kept_ev and p_origin != "rule_inferred":
+                    p_wv = summary_worldview(e["worldview"] for e in kept_ev)
                 is_rel = pred != "observation" and obj is not None
                 pending_prop_entries.append({
                     "id": pid,
@@ -1146,6 +1144,7 @@ def create_graph_bundle(
                     "rule_id": str(p_rule_id) if p_rule_id is not None else None,
                     "vf": p_vf,
                     "vt": p_vt,
+                    "wv": p_wv,
                     "prop_dict": {
                         "id": pid,
                         "kb_id": resolved_kb_id,
@@ -1171,6 +1170,7 @@ def create_graph_bundle(
                         p_vt,
                         p["recorded_at"] if ("recorded_at" in prop_cols and p["recorded_at"] is not None) else 0.0,
                         p["contradiction_group_id"] if "contradiction_group_id" in prop_cols else None,
+                        p_wv,
                     ),
                     "kept_ev": kept_ev,
                 })
@@ -1181,7 +1181,7 @@ def create_graph_bundle(
                 if item["id"] in invalid_trans_ids:
                     continue
                 if item["is_rel"]:
-                    exported_rel_props_by_triple.setdefault((item["subj"], item["pred"], item["obj"]), []).append((item["origin"], item["rule_id"], item["vf"], item["vt"]))
+                    exported_rel_props_by_triple.setdefault((item["subj"], item["pred"], item["obj"]), []).append((item["origin"], item["rule_id"], item["vf"], item["vt"], item["wv"]))
                 rows_prop.append(item["row"])
                 for e in item["kept_ev"]:
                     rows_ev.append((
@@ -1192,11 +1192,12 @@ def create_graph_bundle(
                         e["span_start"],
                         e["span_end"],
                         e["recorded_at"] if e["recorded_at"] is not None else 0.0,
+                        e["worldview"],
                     ))
 
-            export_conn.executemany("INSERT INTO propositions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows_prop)
+            export_conn.executemany("INSERT INTO propositions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows_prop)
             if has_ev_table and rows_ev:
-                export_conn.executemany("INSERT INTO proposition_evidence VALUES (?, ?, ?, ?, ?, ?, ?)", rows_ev)
+                export_conn.executemany("INSERT INTO proposition_evidence VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows_ev)
             if shared_scope is not None and exported_rel_triples:
                 for subj, pred, obj in sorted(exported_rel_triples):
                     exp_props = exported_rel_props_by_triple.get((subj, pred, obj))
@@ -1214,7 +1215,7 @@ def create_graph_bundle(
                     env_vt: str | None = None
                     has_unbounded_vf = False
                     has_unbounded_vt = False
-                    for _, _, item_vf, item_vt in exp_props:
+                    for _, _, item_vf, item_vt, _ in exp_props:
                         if item_vf is None:
                             has_unbounded_vf = True
                         elif not has_unbounded_vf:
@@ -1227,7 +1228,8 @@ def create_graph_bundle(
                     synced_vt = None if has_unbounded_vt else env_vt
                     if synced_vf is not None and synced_vt is not None and synced_vf > synced_vt:
                         synced_vf, synced_vt = None, None
-                    export_conn.execute("UPDATE relations SET origin = ?, rule_id = ?, valid_from = ?, valid_to = ? WHERE type = ? AND source_id = ? AND target_id = ?", (synced_origin, synced_rule_id, synced_vf, synced_vt, pred, subj, obj))
+                    synced_wv = summary_worldview(item[4] for item in exp_props)
+                    export_conn.execute("UPDATE relations SET origin = ?, rule_id = ?, valid_from = ?, valid_to = ?, worldview = ? WHERE type = ? AND source_id = ? AND target_id = ?", (synced_origin, synced_rule_id, synced_vf, synced_vt, synced_wv, pred, subj, obj))
                 relations_count = int(export_conn.execute("SELECT COUNT(*) FROM relations").fetchone()[0])
 
         # Export v6 cross-layer subscriptions and bridges without internal account IDs or tokens (B4)
@@ -1448,7 +1450,7 @@ def create_graph_bundle(
 
 
 def _normalize_fictional_entity_props(raw_props: Any) -> Any:
-    """Convert any ``same_as`` authority IDs to ``based_on`` for fictional target KBs (Invariant W3)."""
+    """Convert any ``same_as`` authority IDs to ``based_on`` for an entity whose effective worldview in the target is ``fictional`` (rule I2)."""
     if raw_props is None:
         return None
     try:
@@ -1474,8 +1476,136 @@ def _normalize_fictional_entity_props(raw_props: Any) -> Any:
     return json.dumps(props, ensure_ascii=False)
 
 
-def _merge_entity_props(cur_raw: Any, inc_raw: Any, *, target_effective_wv: str) -> str:
-    """Merge existing and incoming entity props dicts, preserving fictional same_as -> based_on normalization."""
+@dataclass(frozen=True)
+class _WorldviewPlan:
+    """What the import of a bundle writes for the worldview of each unit (``_import_worldview_plan``). The keys are the IDs in the bundle; ``evidence`` uses the ``rowid`` of the table ``proposition_evidence`` of the bundle."""
+
+    entities: dict[str, str | None]
+    relations: dict[str, str | None]
+    propositions: dict[str, str | None]
+    evidence: dict[int, str | None]
+    dropped_entities: frozenset[str]
+    dropped_relations: frozenset[str]
+    dropped_propositions: frozenset[str]
+    dropped_evidence: frozenset[int]
+    dropped_observations: dict[str, frozenset[str]]
+    dropped_statements: int
+
+
+def _bundle_worldview(value: Any, where: str) -> str | None:
+    """The worldview of one unit of a bundle: ``real``, ``fictional``, or None (not judged). Another value is a corrupt bundle: ``ValueError``."""
+    if value is None or value in worldview.WORLDVIEWS:
+        return value
+    raise ValueError(f"Invalid worldview in bundle ({where}): {value!r}")
+
+
+def _import_worldview_plan(export_conn: sqlite3.Connection, export_tables: set[str], *, source_type: worldview.Worldview | None, target_type: worldview.Worldview | None) -> _WorldviewPlan:
+    """Apply the firewall of KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9 to the units of a bundle, without a write.
+
+    ``source_type`` is the knowledge type that the bundle declares (the type of a shared source knowledge base; None for a personal source and for a bundle without ``kb_metadata``). ``target_type`` is the knowledge type of the target (None for a personal knowledge base). A bundle of format 6 or earlier has no worldview of a unit: each unit is not judged. The effective worldview of a unit of the bundle is its worldview, else ``source_type`` (rule U9).
+
+    - Shared source and shared target: ``worldview.check_shared_transfer`` (``fictional -> real`` raises ``WorldviewFirewallError``, ``worldview_firewall_blocked``).
+    - Target ``real``: an entity, a relation, or a proposition (not ``rule_inferred``) whose effective worldview is None refuses the bundle (``WorldviewFirewallError``, ``worldview_unjudged``). Each proposition and each relation whose effective worldview is ``fictional`` is dropped, and each evidence row whose effective worldview is ``fictional``. A ``fictional`` entity stays only when a kept proposition or a kept relation names it. The observation texts of a kept entity that only dropped propositions give are dropped, and for a ``fictional`` entity also each text that no proposition gives. When the bundle has statements and none stays: ``WorldviewFirewallError``, ``worldview_no_real_statement``.
+    - Target ``fictional``: each unit passes with its own worldview.
+    - Personal target: each unit that is not judged takes ``source_type`` when the bundle declares one (the declaration goes with the unit, design Section 9 row 5); else each unit passes with its own worldview.
+    """
+    if source_type is not None and target_type is not None:
+        worldview.check_shared_transfer(source_type, target_type, operation="import_graph_bundle")
+    ent_has_wv = "worldview" in _table_columns(export_conn, "entities")
+    entities: dict[str, str | None] = {}
+    observations: dict[str, list[str]] = {}
+    for r in export_conn.execute("SELECT * FROM entities").fetchall():
+        entities[str(r["id"])] = _bundle_worldview(r["worldview"] if ent_has_wv else None, "entities")
+        observations[str(r["id"])] = [o.strip() for o in _parse_json_list(r["observations"]) if o.strip()]
+    rel_has_wv = "worldview" in _table_columns(export_conn, "relations")
+    relations: dict[str, str | None] = {}
+    rel_ends: dict[str, tuple[str, str]] = {}
+    for r in export_conn.execute("SELECT * FROM relations").fetchall():
+        relations[str(r["id"])] = _bundle_worldview(r["worldview"] if rel_has_wv else None, "relations")
+        rel_ends[str(r["id"])] = (str(r["source_id"]), str(r["target_id"]))
+    propositions: dict[str, str | None] = {}
+    prop_rows: dict[str, sqlite3.Row] = {}
+    if "propositions" in export_tables:
+        prop_has_wv = "worldview" in _table_columns(export_conn, "propositions")
+        for p in export_conn.execute("SELECT * FROM propositions").fetchall():
+            propositions[str(p["id"])] = _bundle_worldview(p["worldview"] if prop_has_wv else None, "propositions")
+            prop_rows[str(p["id"])] = p
+    evidence: dict[int, str | None] = {}
+    if "proposition_evidence" in export_tables:
+        ev_has_wv = "worldview" in _table_columns(export_conn, "proposition_evidence")
+        for ev in export_conn.execute("SELECT rowid AS bundle_rowid, * FROM proposition_evidence").fetchall():
+            evidence[int(ev["bundle_rowid"])] = _bundle_worldview(ev["worldview"] if ev_has_wv else None, "proposition_evidence")
+
+    dropped_entities: set[str] = set()
+    dropped_relations: set[str] = set()
+    dropped_propositions: set[str] = set()
+    dropped_evidence: set[int] = set()
+    dropped_observations: dict[str, frozenset[str]] = {}
+    dropped_statements = 0
+    if target_type is None and source_type is not None:
+        entities = {key: source_type if value is None else value for key, value in entities.items()}
+        relations = {key: source_type if value is None else value for key, value in relations.items()}
+        propositions = {key: source_type if value is None else value for key, value in propositions.items()}
+        evidence = {key: source_type if value is None else value for key, value in evidence.items()}
+    elif target_type == "real":
+
+        def effective(value: str | None) -> str | None:
+            return worldview.effective_unit_worldview(source_type, value)
+
+        unjudged = any(effective(v) is None for v in entities.values()) or any(effective(v) is None for v in relations.values()) or any(effective(v) is None for pid, v in propositions.items() if str(prop_rows[pid]["origin"]) != "rule_inferred")
+        if unjudged:
+            raise worldview.WorldviewFirewallError(worldview.REFUSAL_UNJUDGED, target_worldview="real", operation="import_graph_bundle", message="the bundle has units that are not judged, and the target is a real knowledge base")
+        dropped_propositions = {pid for pid, v in propositions.items() if effective(v) == "fictional"}
+        dropped_relations = {rid for rid, v in relations.items() if effective(v) == "fictional"}
+        dropped_evidence = {rowid for rowid, v in evidence.items() if effective(v) == "fictional"}
+        needed: set[str] = set()
+        for pid, p in prop_rows.items():
+            if pid not in dropped_propositions:
+                needed.add(str(p["subject_entity_id"]))
+                if p["object_entity_id"] is not None:
+                    needed.add(str(p["object_entity_id"]))
+        for rid, ends in rel_ends.items():
+            if rid not in dropped_relations:
+                needed.update(ends)
+        dropped_entities = {eid for eid, v in entities.items() if effective(v) == "fictional" and eid not in needed}
+        kept_texts: dict[str, set[str]] = {}
+        dropped_texts: dict[str, set[str]] = {}
+        for pid, p in prop_rows.items():
+            if str(p["predicate"]) != "observation":
+                continue
+            text = str(p["literal_text"] or "").strip()
+            if text:
+                (dropped_texts if pid in dropped_propositions else kept_texts).setdefault(str(p["subject_entity_id"]), set()).add(text)
+        for eid, texts in observations.items():
+            if eid in dropped_entities:
+                continue
+            gone = dropped_texts.get(eid, set()) - kept_texts.get(eid, set())
+            if effective(entities[eid]) == "fictional":
+                gone |= {t for t in texts if t not in kept_texts.get(eid, set())}
+            if gone:
+                dropped_observations[eid] = frozenset(gone)
+        if propositions:
+            total, dropped_statements = len(propositions), len(dropped_propositions)
+        else:
+            total, dropped_statements = len(relations), len(dropped_relations)
+        if dropped_statements and total == dropped_statements:
+            raise worldview.WorldviewFirewallError(worldview.REFUSAL_NO_REAL_STATEMENT, target_worldview="real", operation="import_graph_bundle", message="no real statement of the bundle stays for a real knowledge base")
+    return _WorldviewPlan(
+        entities=entities,
+        relations=relations,
+        propositions=propositions,
+        evidence=evidence,
+        dropped_entities=frozenset(dropped_entities),
+        dropped_relations=frozenset(dropped_relations),
+        dropped_propositions=frozenset(dropped_propositions),
+        dropped_evidence=frozenset(dropped_evidence),
+        dropped_observations=dropped_observations,
+        dropped_statements=dropped_statements,
+    )
+
+
+def _merge_entity_props(cur_raw: Any, inc_raw: Any, *, entity_worldview: str | None) -> str:
+    """Merge existing and incoming entity props dicts. ``entity_worldview`` is the effective worldview of the entity in the target: for ``fictional`` each ``same_as`` goes to ``based_on`` (rule I2)."""
     cur_dict = _parse_json_dict(cur_raw)
     inc_dict = _parse_json_dict(inc_raw)
 
@@ -1495,7 +1625,7 @@ def _merge_entity_props(cur_raw: Any, inc_raw: Any, *, target_effective_wv: str)
         return out
 
     merged = _merge_dicts(cur_dict, inc_dict)
-    if target_effective_wv == "fictional":
+    if entity_worldview == "fictional":
         normalized = _normalize_fictional_entity_props(merged)
         return normalized if isinstance(normalized, str) else json.dumps(merged, ensure_ascii=False)
     for auth_key in ("same_as", "based_on"):
@@ -1513,7 +1643,10 @@ def import_graph_bundle(
     bundle_path: Path | str,
     target_kb_id: int | None = None,
 ) -> dict[str, Any]:
-    """Import graph bundle archive into target database."""
+    """Import graph bundle archive into target database.
+
+    The worldview of each unit goes through the firewall of KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9 (``_import_worldview_plan``): ``WorldviewFirewallError`` (``worldview_firewall_blocked``, ``worldview_unjudged``, or ``worldview_no_real_statement``) refuses the bundle, and the result has ``dropped_statements``. A bundle of format 6 or earlier has no worldview of a unit: each of its units is not judged.
+    """
     bundle_file = Path(bundle_path).resolve()
     if not bundle_file.is_file():
         raise FileNotFoundError(f"Graph bundle archive not found at {bundle_path}")
@@ -1582,38 +1715,32 @@ def import_graph_bundle(
             bundle_kt = manifest_kt if manifest_kt is not None else (meta_row["knowledge_type"] if meta_row is not None else None)
             if bundle_kt is not None and bundle_kt not in worldview.WORLDVIEWS:
                 raise ValueError(f"Invalid knowledge_type in bundle: {bundle_kt!r}")
-            bundle_is_personal = int(meta_row["is_personal"]) if meta_row is not None else (0 if manifest.get("shared") else (1 if dest_kb_id == 0 else 0))
+            # The knowledge type that the bundle declares for its units: the type of a shared source knowledge base. A personal knowledge base has no knowledge type (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md U1): its bundle declares none, and the value of a bundle of format 5 or 6 for it is a derived value of the old model, not a declaration. A bundle without ``kb_metadata`` (format 4 or earlier) declares none.
+            bundle_is_personal = int(meta_row["is_personal"] or 0) if meta_row is not None else None
+            declared_type: worldview.Worldview | None = None
+            if bundle_is_personal == 0:
+                if bundle_effective_wv not in worldview.WORLDVIEWS:
+                    raise ValueError("Cannot import bundle: kb_metadata of a shared knowledge base without a knowledge type")
+                declared_type = "real" if bundle_effective_wv == "real" else "fictional"
 
-            if bundle_effective_wv is None and target_kb_id is None:
-                raise ValueError("Cannot import bundle without effective_knowledge_type: explicit target_kb_id is required")
+            if meta_row is None and target_kb_id is None:
+                raise ValueError("Cannot import bundle without kb_metadata: explicit target_kb_id is required")
 
             # Ensure target database has standard schema
             dbm.init_db(target_conn)
 
-            target_kb_row = target_conn.execute("SELECT id, is_personal, knowledge_type, effective_knowledge_type FROM knowledge_bases WHERE id=?", (dest_kb_id,)).fetchone()
-            target_effective_wv: str
-            if bundle_effective_wv is not None:
-                if target_existed and target_kb_row is not None:
-                    target_wv = worldview.effective_worldview(target_conn, dest_kb_id)
-                    worldview.check_worldview_firewall(bundle_effective_wv, target_wv, operation="import_graph_bundle")
-                    target_effective_wv = target_wv
-                elif target_kb_row is not None:
-                    target_conn.execute(
-                        "UPDATE knowledge_bases SET effective_knowledge_type=?, worldview_updated_at=? WHERE id=?",
-                        (bundle_effective_wv, time.time(), dest_kb_id),
-                    )
-                    target_effective_wv = bundle_effective_wv
-                else:
-                    now_ts = time.time()
-                    target_conn.execute(
-                        "INSERT INTO knowledge_bases (id, label, description, is_personal, is_public, knowledge_type, effective_knowledge_type, worldview_updated_at, created_at, updated_at) VALUES (?, ?, '', ?, 1, ?, ?, ?, ?, ?)",
-                        (dest_kb_id, f"Imported KB {dest_kb_id}", bundle_is_personal, bundle_kt, bundle_effective_wv, now_ts, now_ts, now_ts),
-                    )
-                    target_effective_wv = bundle_effective_wv
-            else:
-                if target_kb_row is None:
-                    raise ValueError(f"Cannot import bundle without effective_knowledge_type: target knowledge base {dest_kb_id} does not exist")
-                target_effective_wv = worldview.effective_worldview(target_conn, dest_kb_id)
+            target_kb_row = target_conn.execute("SELECT id FROM knowledge_bases WHERE id=?", (dest_kb_id,)).fetchone()
+            if target_kb_row is None:
+                if bundle_is_personal is None:
+                    raise ValueError(f"Cannot import bundle without kb_metadata: target knowledge base {dest_kb_id} does not exist")
+                # The bundle makes its knowledge base: personal without a knowledge type, or shared with the declared type.
+                now_ts = time.time()
+                target_conn.execute(
+                    "INSERT INTO knowledge_bases (id, label, description, is_personal, is_public, knowledge_type, effective_knowledge_type, worldview_updated_at, created_at, updated_at) VALUES (?, ?, '', ?, 1, ?, ?, ?, ?, ?)",
+                    (dest_kb_id, f"Imported KB {dest_kb_id}", bundle_is_personal, declared_type, declared_type, now_ts, now_ts, now_ts),
+                )
+            target_type = worldview.kb_knowledge_type(target_conn, dest_kb_id)
+            wv_plan = _import_worldview_plan(export_conn, export_tables, source_type=declared_type, target_type=target_type)
 
             # Inspect target columns
             target_ent_cols = {r["name"] for r in target_conn.execute("PRAGMA table_info(entities)").fetchall()}
@@ -1627,7 +1754,8 @@ def import_graph_bundle(
             target_has_theme_doc = "kb_id" in target_doc_cols
 
             # 1. Import entities
-            ent_rows = export_conn.execute("SELECT * FROM entities").fetchall()
+            target_has_wv_ent = "worldview" in target_ent_cols
+            ent_rows = [r for r in export_conn.execute("SELECT * FROM entities").fetchall() if str(r["id"]) not in wv_plan.dropped_entities]
             entities_imported = 0
             if ent_rows:
                 target_has_fts = target_conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entities_fts'").fetchone() is not None
@@ -1638,17 +1766,21 @@ def import_graph_bundle(
                     if target_has_theme_ent and existing is not None and int(existing["kb_id"]) != dest_kb_id:
                         raise ValueError(f"Cannot import bundle: entity {row_id} already exists in another theme {existing['kb_id']}")
                     norm_val = r["norm_name"] if ("norm_name" in r.keys() and r["norm_name"]) else r["name"]
+                    gone_obs = wv_plan.dropped_observations.get(row_id, frozenset())
+                    inc_obs = [o for o in _parse_json_list(r["observations"]) if o.strip() not in gone_obs]
+                    # An entity keeps its first worldview, and a ``real`` entity and a ``fictional`` entity are never the same entity (U8, I1: ``ValueError``).
+                    ent_wv = worldview.merged_entity_worldview(existing["worldview"] if (existing is not None and target_has_wv_ent) else None, wv_plan.entities.get(row_id))
+                    ent_effective = worldview.effective_unit_worldview(target_type, ent_wv)
                     if existing is not None:
                         cur_sources = _parse_json_list(existing["sources"])
                         inc_sources = _parse_json_list(r["sources"])
                         merged_sources = [*cur_sources, *[s for s in inc_sources if s not in cur_sources]]
                         cur_obs = _parse_json_list(existing["observations"])
-                        inc_obs = _parse_json_list(r["observations"])
                         merged_obs = [*cur_obs, *[o for o in inc_obs if o not in cur_obs]]
                         cur_aliases = _parse_json_list(existing["aliases"])
                         inc_aliases = _parse_json_list(r["aliases"])
                         merged_aliases = [*cur_aliases, *[a for a in inc_aliases if a not in cur_aliases]]
-                        merged_props = _merge_entity_props(existing["props"], r["props"], target_effective_wv=target_effective_wv)
+                        merged_props = _merge_entity_props(existing["props"], r["props"], entity_worldview=ent_effective)
                         ex_prov = 1 if existing["provisional"] else 0
                         inc_prov = 1 if r["provisional"] else 0
                         merged_prov = 0 if (not ex_prov or not inc_prov) else 1
@@ -1664,6 +1796,9 @@ def import_graph_bundle(
                         if target_has_norm:
                             upd_cols.append("norm_name = ?")
                             upd_vals.append(merged_norm)
+                        if target_has_wv_ent:
+                            upd_cols.append("worldview = ?")
+                            upd_vals.append(ent_wv)
                         where_sql = "id = ? AND kb_id = ?" if target_has_theme_ent else "id = ?"
                         upd_vals.append(row_id)
                         if target_has_theme_ent:
@@ -1671,30 +1806,21 @@ def import_graph_bundle(
                         target_conn.execute(f"UPDATE entities SET {', '.join(upd_cols)} WHERE {where_sql}", tuple(upd_vals))
                         fts_targets.append((row_id, merged_name, merged_aliases, merged_obs))
                     else:
-                        props_val = _normalize_fictional_entity_props(r["props"]) if target_effective_wv == "fictional" else r["props"]
+                        props_val = _normalize_fictional_entity_props(r["props"]) if ent_effective == "fictional" else r["props"]
+                        obs_val = r["observations"] if not gone_obs else json.dumps(inc_obs, ensure_ascii=False)
+                        ins_cols = ["id", "type", "name", "aliases", "props", "observations", "sources", "provisional", "created_at", "updated_at"]
+                        ins_vals: list[Any] = [row_id, r["type"], r["name"], r["aliases"], props_val, obs_val, r["sources"], r["provisional"], r["created_at"], r["updated_at"]]
                         if target_has_theme_ent:
-                            if target_has_norm:
-                                target_conn.execute(
-                                    "INSERT INTO entities (id, kb_id, type, name, norm_name, aliases, props, observations, sources, provisional, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                                    (row_id, dest_kb_id, r["type"], r["name"], norm_val, r["aliases"], props_val, r["observations"], r["sources"], r["provisional"], r["created_at"], r["updated_at"]),
-                                )
-                            else:
-                                target_conn.execute(
-                                    "INSERT INTO entities (id, kb_id, type, name, aliases, props, observations, sources, provisional, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                                    (row_id, dest_kb_id, r["type"], r["name"], r["aliases"], props_val, r["observations"], r["sources"], r["provisional"], r["created_at"], r["updated_at"]),
-                                )
-                        else:
-                            if target_has_norm:
-                                target_conn.execute(
-                                    "INSERT INTO entities (id, type, name, norm_name, aliases, props, observations, sources, provisional, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                                    (row_id, r["type"], r["name"], norm_val, r["aliases"], props_val, r["observations"], r["sources"], r["provisional"], r["created_at"], r["updated_at"]),
-                                )
-                            else:
-                                target_conn.execute(
-                                    "INSERT INTO entities (id, type, name, aliases, props, observations, sources, provisional, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                                    (row_id, r["type"], r["name"], r["aliases"], props_val, r["observations"], r["sources"], r["provisional"], r["created_at"], r["updated_at"]),
-                                )
-                        fts_targets.append((row_id, str(r["name"]), _parse_json_list(r["aliases"]), _parse_json_list(r["observations"])))
+                            ins_cols.append("kb_id")
+                            ins_vals.append(dest_kb_id)
+                        if target_has_norm:
+                            ins_cols.append("norm_name")
+                            ins_vals.append(norm_val)
+                        if target_has_wv_ent:
+                            ins_cols.append("worldview")
+                            ins_vals.append(ent_wv)
+                        target_conn.execute(f"INSERT INTO entities ({', '.join(ins_cols)}) VALUES ({', '.join('?' for _ in ins_cols)})", tuple(ins_vals))
+                        fts_targets.append((row_id, str(r["name"]), _parse_json_list(r["aliases"]), inc_obs))
                 if target_has_fts and fts_targets:
                     from ..retrieval.tokenizer import get_search_tokenizer
 
@@ -1717,6 +1843,7 @@ def import_graph_bundle(
             export_rel_cols = _table_columns(export_conn, "relations")
             target_has_v66_rel = {"origin", "rule_id", "valid_from", "valid_to", "recorded_at"}.issubset(target_rel_cols)
             target_has_sup_rel = "superseded_at" in target_rel_cols
+            target_has_wv_rel = "worldview" in target_rel_cols
             relations_imported = 0
             imported_rel_triples: list[tuple[str, str, str]] = []
             if rel_rows:
@@ -1725,6 +1852,9 @@ def import_graph_bundle(
                     r_type = str(r["type"])
                     src_id = str(r["source_id"])
                     tgt_id = str(r["target_id"])
+                    if row_id in wv_plan.dropped_relations or src_id in wv_plan.dropped_entities or tgt_id in wv_plan.dropped_entities:
+                        continue
+                    rel_wv = wv_plan.relations.get(row_id)
                     existing_by_id = target_conn.execute("SELECT * FROM relations WHERE id = ?", (row_id,)).fetchone()
                     if target_has_theme_rel and existing_by_id is not None and int(existing_by_id["kb_id"]) != dest_kb_id:
                         raise ValueError(f"Cannot import bundle: relation {row_id} already exists in another theme {existing_by_id['kb_id']}")
@@ -1769,27 +1899,28 @@ def import_graph_bundle(
                             update_vals.extend([merged_origin, merged_rule_id, merged_vf, merged_vt, merged_rec_at])
                         if target_has_sup_rel:
                             update_cols.append("superseded_at = NULL")
+                        if target_has_wv_rel:
+                            # The summary of the two rows (U7); the import of the propositions below gives the summary of the active propositions of the triple.
+                            update_cols.append("worldview = ?")
+                            update_vals.append(summary_worldview([target_row["worldview"], rel_wv]))
                         where_sql = "id = ? AND kb_id = ?" if target_has_theme_rel else "id = ?"
                         update_vals.append(str(target_row["id"]))
                         if target_has_theme_rel:
                             update_vals.append(dest_kb_id)
                         target_conn.execute(f"UPDATE relations SET {', '.join(update_cols)} WHERE {where_sql}", tuple(update_vals))
-                    elif target_has_theme_rel:
-                        if target_has_v66_rel:
-                            target_conn.execute(
-                                "INSERT INTO relations (id, kb_id, type, source_id, target_id, confidence, props, sources, provisional, created_at, origin, rule_id, valid_from, valid_to, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                                (row_id, dest_kb_id, r_type, src_id, tgt_id, rel_conf, r["props"], r["sources"], rel_prov, rel_created_at, rel_origin, rel_rule_id, rel_vf, rel_vt, rel_rec_at),
-                            )
-                        else:
-                            target_conn.execute(
-                                "INSERT INTO relations (id, kb_id, type, source_id, target_id, confidence, props, sources, provisional, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                                (row_id, dest_kb_id, r_type, src_id, tgt_id, rel_conf, r["props"], r["sources"], rel_prov, rel_created_at),
-                            )
                     else:
-                        target_conn.execute(
-                            "INSERT INTO relations (id, type, source_id, target_id, confidence, props, sources, provisional, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                            (row_id, r_type, src_id, tgt_id, rel_conf, r["props"], r["sources"], rel_prov, rel_created_at),
-                        )
+                        rel_cols = ["id", "type", "source_id", "target_id", "confidence", "props", "sources", "provisional", "created_at"]
+                        rel_vals: list[Any] = [row_id, r_type, src_id, tgt_id, rel_conf, r["props"], r["sources"], rel_prov, rel_created_at]
+                        if target_has_theme_rel:
+                            rel_cols.append("kb_id")
+                            rel_vals.append(dest_kb_id)
+                            if target_has_v66_rel:
+                                rel_cols.extend(["origin", "rule_id", "valid_from", "valid_to", "recorded_at"])
+                                rel_vals.extend([rel_origin, rel_rule_id, rel_vf, rel_vt, rel_rec_at])
+                        if target_has_wv_rel:
+                            rel_cols.append("worldview")
+                            rel_vals.append(rel_wv)
+                        target_conn.execute(f"INSERT INTO relations ({', '.join(rel_cols)}) VALUES ({', '.join('?' for _ in rel_cols)})", tuple(rel_vals))
                     imported_rel_triples.append((src_id, r_type, tgt_id))
                     relations_imported += 1
 
@@ -1881,6 +2012,8 @@ def import_graph_bundle(
                     obj = str(p["object_entity_id"]) if p["object_entity_id"] is not None else None
                     if subj not in existing_ent_ids or (obj is not None and obj not in existing_ent_ids):
                         continue
+                    if str(p["id"]) in wv_plan.dropped_propositions or subj in wv_plan.dropped_entities or obj in wv_plan.dropped_entities:
+                        continue
                     p_origin = str(p["origin"]) if ("origin" in export_prop_cols and p["origin"] in dbm.PROPOSITION_ORIGINS) else "asserted"
                     p_rule_id = str(p["rule_id"]) if ("rule_id" in export_prop_cols and p_origin == "rule_inferred" and p["rule_id"] is not None) else None
                     p_vf = try_normalize_utc_instant(p["valid_from"]) if "valid_from" in export_prop_cols else None
@@ -1895,15 +2028,16 @@ def import_graph_bundle(
                     p_prov = bool(p["provisional"]) if "provisional" in export_prop_cols else False
                     p_lit = p["literal_text"] if "literal_text" in export_prop_cols else None
                     p_rec = float(p["recorded_at"]) if ("recorded_at" in export_prop_cols and p["recorded_at"] is not None) else time.time()
-                    restored = dbm.upsert_proposition(target_conn, kb_id=dest_kb_id, subject_entity_id=subj, predicate=str(p["predicate"]), object_entity_id=obj, literal_text=p_lit, origin=p_origin, rule_id=p_rule_id, provisional=p_prov, confidence=p_conf, valid_from=p_vf, valid_to=p_vt, recorded_at=p_rec, superseded_at=None, contradiction_group_id=None, commit=False)
+                    restored = dbm.upsert_proposition(target_conn, kb_id=dest_kb_id, subject_entity_id=subj, predicate=str(p["predicate"]), object_entity_id=obj, literal_text=p_lit, origin=p_origin, rule_id=p_rule_id, provisional=p_prov, confidence=p_conf, valid_from=p_vf, valid_to=p_vt, recorded_at=p_rec, superseded_at=None, contradiction_group_id=None, worldview=wv_plan.propositions.get(str(p["id"])), commit=False)
                     prop_id_map[str(p["id"])] = str(restored["id"])
 
                 if "proposition_evidence" in export_tables and "proposition_evidence" in target_tables and prop_id_map:
                     export_ev_cols = _table_columns(export_conn, "proposition_evidence")
                     existing_doc_ids = {str(r[0]) for r in target_conn.execute("SELECT id FROM documents WHERE kb_id = ?", (dest_kb_id,)).fetchall()}
-                    for ev in export_conn.execute("SELECT * FROM proposition_evidence").fetchall():
+                    for ev in export_conn.execute("SELECT rowid AS bundle_rowid, * FROM proposition_evidence").fetchall():
                         tgt_pid = prop_id_map.get(str(ev["proposition_id"]))
-                        if tgt_pid is None:
+                        ev_rowid = int(ev["bundle_rowid"])
+                        if tgt_pid is None or ev_rowid in wv_plan.dropped_evidence:
                             continue
                         doc_id = ev["document_id"] if "document_id" in export_ev_cols else None
                         ext_id = ev["extraction_id"] if "extraction_id" in export_ev_cols else None
@@ -1913,7 +2047,7 @@ def import_graph_bundle(
                         ev_rec = float(ev["recorded_at"]) if ("recorded_at" in export_ev_cols and ev["recorded_at"] is not None) else time.time()
                         if doc_id is not None and str(doc_id) not in existing_doc_ids and quote is None and span_start is None and span_end is None:
                             continue
-                        dbm.add_proposition_evidence(target_conn, proposition_id=tgt_pid, kb_id=dest_kb_id, document_id=doc_id, extraction_id=ext_id, quote=quote, span_start=span_start, span_end=span_end, recorded_at=ev_rec, commit=False)
+                        dbm.add_proposition_evidence(target_conn, proposition_id=tgt_pid, kb_id=dest_kb_id, document_id=doc_id, extraction_id=ext_id, quote=quote, span_start=span_start, span_end=span_end, recorded_at=ev_rec, worldview=wv_plan.evidence.get(ev_rowid), commit=False)
 
                 if target_has_v66_rel and target_has_theme_rel and imported_rel_triples:
                     for src_id, r_type, tgt_id in dict.fromkeys(imported_rel_triples):
@@ -2006,12 +2140,6 @@ def import_graph_bundle(
                 exp_br_cols = _table_columns(export_conn, "cross_layer_bridges")
                 kb_ent_ids = {str(r[0]) for r in target_conn.execute("SELECT id FROM entities WHERE kb_id = ?", (dest_kb_id,)).fetchall()}
                 kb_doc_ids = {str(r[0]) for r in target_conn.execute("SELECT id FROM documents WHERE kb_id = ?", (dest_kb_id,)).fetchall()}
-                target_kb_meta = target_conn.execute("SELECT is_personal FROM knowledge_bases WHERE id = ?", (dest_kb_id,)).fetchone()
-                dest_is_personal = bool(target_kb_meta is not None and int(target_kb_meta["is_personal"] or 0) == 1)
-                doc_hints: dict[str, str | None] = {}
-                if dest_is_personal and "worldview_hint" in target_doc_cols:
-                    for drow in target_conn.execute("SELECT id, worldview_hint FROM documents WHERE kb_id = ?", (dest_kb_id,)).fetchall():
-                        doc_hints[str(drow["id"])] = str(drow["worldview_hint"]) if drow["worldview_hint"] is not None else None
 
                 for br in export_conn.execute("SELECT * FROM cross_layer_bridges").fetchall():
                     src_ent_id = str(br["source_entity_id"])
@@ -2045,9 +2173,11 @@ def import_graph_bundle(
                         continue
                     tgt_theme_id, tgt_theme_kt = resolved_theme
 
-                    source_wv = target_effective_wv
-                    if dest_is_personal and src_doc_id is not None and doc_hints.get(src_doc_id) == "real" and is_mention_bridge(kind):
-                        source_wv = "real"
+                    # The source worldview of a bridge is the effective worldview of its source entity in the target (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 12). A bridge from an entity that is not judged does not stay.
+                    source_wv = layer_bridges.entity_effective_worldview(target_conn, dest_kb_id, src_ent_id)
+                    if source_wv is None:
+                        bridges_scrubbed += 1
+                        continue
                     try:
                         check_bridge_worldview(source_wv, tgt_theme_kt, kind)
                     except BridgeWorldviewError:
@@ -2122,5 +2252,6 @@ def import_graph_bundle(
         "bundle_version": manifest.get("bundle_version", 1),
         "knowledge_type": bundle_kt,
         "effective_knowledge_type": bundle_effective_wv,
+        "dropped_statements": wv_plan.dropped_statements,
         "review_tables": review_tables,
     }

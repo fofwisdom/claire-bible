@@ -139,7 +139,7 @@ def test_invariant_t1_safe_upserts_and_real_deletes(tmp_path: Path) -> None:
 
 
 def test_import_graph_bundle_preserves_propositions_and_enforces_fk(tmp_path: Path) -> None:
-    assert GRAPH_BUNDLE_FORMAT_VERSION == 6
+    assert GRAPH_BUNDLE_FORMAT_VERSION == 7
     (tmp_path / "src_data").mkdir(exist_ok=True)
     src_db = tmp_path / "src_data" / "src.db"
     dst_db = tmp_path / "dst.db"
@@ -147,7 +147,6 @@ def test_import_graph_bundle_preserves_propositions_and_enforces_fk(tmp_path: Pa
     s_conn = dbm.connect(src_db)
     try:
         dbm.init_db(s_conn)
-        s_conn.execute("UPDATE knowledge_bases SET knowledge_type='real', effective_knowledge_type='real' WHERE id = 0")
         d = Document(id="doc-b-1", url="https://example.com/b1", title="Bundle Doc", raw_text="Body", source_type="web", fetched_at=10.0)
         dbm.insert_document(s_conn, d, kb_id=0)
         e1 = Entity(id="ent-b-1", type="Tool", name="BundleTool", sources=[d.id], created_at=10.0)
@@ -164,7 +163,6 @@ def test_import_graph_bundle_preserves_propositions_and_enforces_fk(tmp_path: Pa
     d_conn = dbm.connect(dst_db)
     try:
         dbm.init_db(d_conn)
-        d_conn.execute("UPDATE knowledge_bases SET knowledge_type='real', effective_knowledge_type='real' WHERE id = 0")
         dbm.insert_document(d_conn, Document(id="doc-b-1", url="https://example.com/b1", title="Old", raw_text="Keep raw", source_type="web", fetched_at=5.0), kb_id=0)
         dbm.upsert_entity(d_conn, Entity(id="ent-b-1", type="Tool", name="BundleTool", sources=["doc-b-1"], created_at=5.0), kb_id=0)
         dbm.upsert_entity(d_conn, Entity(id="ent-b-2", type="Person", name="BundleAuthor", sources=["doc-b-1"], created_at=5.0), kb_id=0)
@@ -624,7 +622,6 @@ def test_graph_bundle_skips_superseded_relations_and_reconciles_propositions_on_
     s_conn = dbm.connect(src_db)
     try:
         dbm.init_db(s_conn)
-        s_conn.execute("UPDATE knowledge_bases SET knowledge_type='real', effective_knowledge_type='real' WHERE id = 0")
         d1 = Document(id="doc-gb-1", url="https://example.com/gb1", title="GB1", raw_text="Body 1", source_type="web", fetched_at=10.0)
         dbm.insert_document(s_conn, d1, kb_id=0)
         e1 = Entity(id="ent-gb-1", type="Tool", name="ObsTool", observations=["important capability"], sources=[d1.id], created_at=10.0)
@@ -683,22 +680,22 @@ def test_tier5_graph_bundle_preserves_temporal_fact_rule_inferred_and_evidence(t
     s_conn = dbm.connect(src_db)
     try:
         dbm.init_db(s_conn)
-        s_conn.execute("UPDATE knowledge_bases SET knowledge_type='real', effective_knowledge_type='real' WHERE id = 0")
         d1 = Document(id="doc-f7-1", url="https://example.com/f7-1", title="F7 Doc 1", raw_text="X1 part of X2 in 2020. EA is part of EB in 2020-2021.", source_type="web", fetched_at=10.0)
         d2 = Document(id="doc-f7-2", url="https://example.com/f7-2", title="F7 Doc 2", raw_text="X2 part of X1 in 2021. EB is part of EC in 2021-2022.", source_type="web", fetched_at=20.0)
         dbm.insert_document(s_conn, d1, kb_id=0)
         dbm.insert_document(s_conn, d2, kb_id=0)
 
+        # Each unit is judged real: the target is a real knowledge base (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9).
         for eid, name in (("x1", "X1"), ("x2", "X2"), ("ea", "EA"), ("eb", "EB"), ("ec", "EC")):
-            dbm.upsert_entity(s_conn, Entity(id=eid, type="Tool", name=name, sources=[d1.id, d2.id], created_at=10.0), kb_id=0)
+            dbm.upsert_entity(s_conn, Entity(id=eid, type="Tool", name=name, sources=[d1.id, d2.id], created_at=10.0, worldview="real"), kb_id=0)
 
         # Disjoint historical inverse pair (must have 0 contradictions after bundle round-trip).
-        dbm.upsert_relation(s_conn, Relation(id="r-x12", type="part_of", source_id="x1", target_id="x2", props={}, sources=[d1.id], confidence=0.9), kb_id=0, origin="asserted", valid_from="2020-01-01", valid_to="2021-01-01", literal_text="X1 part of X2", evidence=[{"document_id": d1.id, "quote": "X1 part of X2 in 2020.", "span_start": 0, "span_end": 22}])
-        dbm.upsert_relation(s_conn, Relation(id="r-x21", type="part_of", source_id="x2", target_id="x1", props={}, sources=[d2.id], confidence=0.9), kb_id=0, origin="asserted", valid_from="2021-01-01", valid_to="2022-01-01", literal_text="X2 part of X1", evidence=[{"document_id": d2.id, "quote": "X2 part of X1 in 2021.", "span_start": 0, "span_end": 22}])
+        dbm.upsert_relation(s_conn, Relation(id="r-x12", type="part_of", source_id="x1", target_id="x2", props={}, sources=[d1.id], confidence=0.9), kb_id=0, origin="asserted", valid_from="2020-01-01", valid_to="2021-01-01", literal_text="X1 part of X2", evidence=[{"document_id": d1.id, "quote": "X1 part of X2 in 2020.", "span_start": 0, "span_end": 22}], worldview="real")
+        dbm.upsert_relation(s_conn, Relation(id="r-x21", type="part_of", source_id="x2", target_id="x1", props={}, sources=[d2.id], confidence=0.9), kb_id=0, origin="asserted", valid_from="2021-01-01", valid_to="2022-01-01", literal_text="X2 part of X1", evidence=[{"document_id": d2.id, "quote": "X2 part of X1 in 2021.", "span_start": 0, "span_end": 22}], worldview="real")
 
         # 2-hop chain generating RULE_TRANSITIVE_2HOP with overlapping temporal bounds [2021-01-01, 2022-01-01).
-        dbm.upsert_relation(s_conn, Relation(id="r-ab", type="part_of", source_id="ea", target_id="eb", props={}, sources=[d1.id], confidence=0.9), kb_id=0, origin="asserted", valid_from="2020-01-01", valid_to="2022-01-01", literal_text="EA is part of EB in 2020-2021")
-        dbm.upsert_relation(s_conn, Relation(id="r-bc", type="part_of", source_id="eb", target_id="ec", props={}, sources=[d2.id], confidence=0.8), kb_id=0, origin="asserted", valid_from="2021-01-01", valid_to="2023-01-01", literal_text="EB is part of EC in 2021-2022")
+        dbm.upsert_relation(s_conn, Relation(id="r-ab", type="part_of", source_id="ea", target_id="eb", props={}, sources=[d1.id], confidence=0.9), kb_id=0, origin="asserted", valid_from="2020-01-01", valid_to="2022-01-01", literal_text="EA is part of EB in 2020-2021", worldview="real")
+        dbm.upsert_relation(s_conn, Relation(id="r-bc", type="part_of", source_id="eb", target_id="ec", props={}, sources=[d2.id], confidence=0.8), kb_id=0, origin="asserted", valid_from="2021-01-01", valid_to="2023-01-01", literal_text="EB is part of EC in 2021-2022", worldview="real")
 
         rep = tbox_inference.reconcile_kb(s_conn, kb_id=0, dry_run=False, max_hops=2)
         assert rep.transitive_added == 1
@@ -758,7 +755,7 @@ def test_tier5_graph_bundle_preserves_temporal_fact_rule_inferred_and_evidence(t
     finally:
         verify.close()
 
-    # Legacy bundle compatibility: strip v66 relations columns and propositions tables and confirm import still succeeds cleanly.
+    # Legacy bundle compatibility: a bundle of format 5 of a shared real knowledge base (no v66 relations columns, no propositions tables, no worldview of a unit) still imports; its units stay not judged (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md U9 gives them the type of the target).
     legacy_bundle = tmp_path / "legacy_f7_bundle.tar.zst"
     with tarfile.open(fileobj=zstd.ZstdFile(bundle_info.filepath, "rb"), mode="r|") as tar_in:
         members: list[tuple[str, bytes]] = []
@@ -777,11 +774,13 @@ def test_tier5_graph_bundle_preserves_temporal_fact_rule_inferred_and_evidence(t
     l_conn.execute("INSERT INTO relations_legacy SELECT id, type, source_id, target_id, confidence, props, sources, provisional, created_at FROM relations")
     l_conn.execute("DROP TABLE relations")
     l_conn.execute("ALTER TABLE relations_legacy RENAME TO relations")
+    l_conn.execute("ALTER TABLE entities DROP COLUMN worldview")
+    l_conn.execute("UPDATE kb_metadata SET is_personal = 0, knowledge_type = 'real', effective_knowledge_type = 'real'")
     l_conn.commit()
     l_conn.close()
     new_db_bytes = legacy_export_db.read_bytes()
     manifest_obj = json.loads(manifest_raw.decode("utf-8"))
-    manifest_obj["graph_export_sha256"] = hashlib.sha256(new_db_bytes).hexdigest()
+    manifest_obj.update({"bundle_version": 5, "knowledge_type": "real", "effective_knowledge_type": "real", "graph_export_sha256": hashlib.sha256(new_db_bytes).hexdigest()})
     new_manifest_bytes = json.dumps(manifest_obj, indent=2, ensure_ascii=False).encode("utf-8")
     with open(legacy_bundle, "wb") as f_out:
         with zstd.ZstdFile(f_out, "wb", level=3) as zw:
@@ -799,10 +798,12 @@ def test_tier5_graph_bundle_preserves_temporal_fact_rule_inferred_and_evidence(t
     finally:
         ld_conn.close()
     legacy_res = import_graph_bundle(legacy_dst_db, legacy_bundle, target_kb_id=2)
-    assert legacy_res["relations_count"] == 5
+    assert (legacy_res["bundle_version"], legacy_res["relations_count"], legacy_res["dropped_statements"]) == (5, 5, 0)
     l_verify = dbm.connect(legacy_dst_db)
     try:
         assert len(dbm.list_kb_propositions(l_verify, 2)) == 5
+        assert {r[0] for r in l_verify.execute("SELECT worldview FROM entities WHERE kb_id = 2")} == {None}
+        assert {r[0] for r in l_verify.execute("SELECT worldview FROM relations WHERE kb_id = 2")} == {None}
     finally:
         l_verify.close()
 
@@ -817,21 +818,23 @@ def test_tier5_import_graph_bundle_merges_relation_triple_collisions_and_origin_
     s_conn = dbm.connect(src_db)
     try:
         dbm.init_db(s_conn)
-        s_conn.execute("UPDATE knowledge_bases SET knowledge_type='real', effective_knowledge_type='real' WHERE id = 0")
         d_src = Document(id="doc-f9-src", url="https://example.com/f9-src", title="F9 Src", raw_text="Src text", source_type="web", fetched_at=10.0)
         dbm.insert_document(s_conn, d_src, kb_id=0)
+        # Each unit is judged real: the target is a real knowledge base (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9).
         for eid, name in (("ea", "EA"), ("eb", "EB"), ("ec", "EC"), ("ed", "ED")):
             if eid == "ea":
-                dbm.upsert_entity(s_conn, Entity(id=eid, type="Tool", name=name, aliases=["SRC_A"], props={"same_as": ["wd:Q2"], "src_prop": "src_val"}, observations=["src obs"], sources=[d_src.id], created_at=10.0), kb_id=0)
+                dbm.upsert_entity(s_conn, Entity(id=eid, type="Tool", name=name, aliases=["SRC_A"], props={"same_as": ["wd:Q2"], "src_prop": "src_val"}, observations=["src obs"], sources=[d_src.id], created_at=10.0, worldview="real"), kb_id=0)
             else:
-                dbm.upsert_entity(s_conn, Entity(id=eid, type="Tool", name=name, sources=[d_src.id], created_at=10.0), kb_id=0)
+                dbm.upsert_entity(s_conn, Entity(id=eid, type="Tool", name=name, sources=[d_src.id], created_at=10.0, worldview="real"), kb_id=0)
+        # The worldview of an observation is in its proposition (Section 6); without it, the v66 backfill of `init_db` makes a proposition that is not judged.
+        dbm.upsert_proposition(s_conn, kb_id=0, subject_entity_id="ea", predicate="observation", literal_text="src obs", recorded_at=10.0, worldview="real", commit=False)
 
         # Case 1 (different id): src has rule_inferred (ea -> eb), dst will have asserted under a different relation id.
-        dbm.upsert_relation(s_conn, Relation(id="rel-src-1", type="part_of", source_id="ea", target_id="eb", props={"src_note": "inferred"}, sources=[d_src.id], confidence=0.6, provisional=True), kb_id=0, origin="rule_inferred", rule_id="RULE_TRANSITIVE_2HOP", valid_from="2022-01-01", valid_to="2023-01-01")
+        dbm.upsert_relation(s_conn, Relation(id="rel-src-1", type="part_of", source_id="ea", target_id="eb", props={"src_note": "inferred"}, sources=[d_src.id], confidence=0.6, provisional=True), kb_id=0, origin="rule_inferred", rule_id="RULE_TRANSITIVE_2HOP", valid_from="2022-01-01", valid_to="2023-01-01", worldview="real")
         # Case 2 (same id): src has rule_inferred (ec -> ed), dst will have asserted under the same relation id.
-        dbm.upsert_relation(s_conn, Relation(id="rel-same-id", type="uses", source_id="ec", target_id="ed", props={"src_note": "same_id"}, sources=[d_src.id], confidence=0.5), kb_id=0, origin="rule_inferred", rule_id="RULE_SYMMETRY", valid_from="2022-01-01", valid_to="2023-01-01")
+        dbm.upsert_relation(s_conn, Relation(id="rel-same-id", type="uses", source_id="ec", target_id="ed", props={"src_note": "same_id"}, sources=[d_src.id], confidence=0.5), kb_id=0, origin="rule_inferred", rule_id="RULE_SYMMETRY", valid_from="2022-01-01", valid_to="2023-01-01", worldview="real")
         # Case 3 (different id, upgrade): src has asserted (eb -> ed), dst will have rule_inferred under a different relation id.
-        dbm.upsert_relation(s_conn, Relation(id="rel-src-upgrade", type="uses", source_id="eb", target_id="ed", props={"src_note": "asserted"}, sources=[d_src.id], confidence=0.95), kb_id=0, origin="asserted", valid_from="2020-01-01", valid_to="2021-01-01")
+        dbm.upsert_relation(s_conn, Relation(id="rel-src-upgrade", type="uses", source_id="eb", target_id="ed", props={"src_note": "asserted"}, sources=[d_src.id], confidence=0.95), kb_id=0, origin="asserted", valid_from="2020-01-01", valid_to="2021-01-01", worldview="real")
         s_conn.commit()
     finally:
         s_conn.close()
@@ -920,3 +923,99 @@ def test_tier5_import_graph_bundle_merges_relation_triple_collisions_and_origin_
         assert json.loads(rel_after["sources"]) == ["doc-f9-dst"]
     finally:
         verify.close()
+
+
+def _unit_worldviews(conn: sqlite3.Connection, kb_id: int) -> dict[str, Any]:
+    """The worldview of each entity, relation, proposition, and evidence row of a knowledge base, with keys that do not depend on the knowledge base ID."""
+    return {
+        "entities": {str(r["id"]): r["worldview"] for r in conn.execute("SELECT id, worldview FROM entities WHERE kb_id = ?", (kb_id,))},
+        "relations": {str(r["id"]): r["worldview"] for r in conn.execute("SELECT id, worldview FROM relations WHERE kb_id = ?", (kb_id,))},
+        "propositions": {(str(r["subject_entity_id"]), str(r["predicate"]), str(r["object_entity_id"] or r["literal_text"])): r["worldview"] for r in conn.execute("SELECT subject_entity_id, predicate, object_entity_id, literal_text, worldview FROM propositions WHERE kb_id = ?", (kb_id,))},
+        "evidence": sorted((str(r["subject_entity_id"]), str(r["predicate"]), str(r["object_entity_id"] or r["literal_text"]), str(r["document_id"]), r["worldview"]) for r in conn.execute("SELECT p.subject_entity_id, p.predicate, p.object_entity_id, p.literal_text, e.document_id, e.worldview FROM proposition_evidence e JOIN propositions p ON p.id = e.proposition_id WHERE e.kb_id = ?", (kb_id,))),
+    }
+
+
+def test_graph_bundle_v7_keeps_unit_worldviews_and_a_real_target_keeps_only_real_units(tmp_path: Path) -> None:
+    """Format 7 carries the worldview of each unit (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9): a personal target keeps each value, a real target drops the fictional units, and a unit that is not judged refuses a real target."""
+    from claire.collaboration.worldview import WorldviewFirewallError
+
+    (tmp_path / "src_data").mkdir(exist_ok=True)
+    src_db = tmp_path / "src_data" / "src.db"
+    s_conn = dbm.connect(src_db)
+    try:
+        dbm.init_db(s_conn)
+        doc = Document(id="doc-w7", url="https://example.com/w7", title="W7", raw_text="Seoul is part of Korea. A sea dragon lives in Seoul.", source_type="web", fetched_at=10.0)
+        dbm.insert_document(s_conn, doc, kb_id=0)
+        dbm.upsert_entity(s_conn, Entity(id="seoul", type="Place", name="Seoul", observations=["The capital of Korea.", "A sea dragon guards the city."], sources=[doc.id], created_at=10.0, worldview="real"), kb_id=0, commit=False)
+        dbm.upsert_entity(s_conn, Entity(id="korea", type="Place", name="Korea", sources=[doc.id], created_at=10.0, worldview="real"), kb_id=0, commit=False)
+        dbm.upsert_entity(s_conn, Entity(id="dragon", type="Person", name="Sea Dragon", observations=["It breathes fire."], sources=[doc.id], created_at=10.0, worldview="fictional"), kb_id=0, commit=False)
+        for subject, text, wv in (("seoul", "The capital of Korea.", "real"), ("seoul", "A sea dragon guards the city.", "fictional"), ("dragon", "It breathes fire.", "fictional")):
+            prop = dbm.upsert_proposition(s_conn, kb_id=0, subject_entity_id=subject, predicate="observation", literal_text=text, recorded_at=10.0, commit=False)
+            dbm.add_proposition_evidence(s_conn, proposition_id=prop["id"], kb_id=0, document_id=doc.id, recorded_at=10.0, worldview=wv, commit=False)
+        dbm.upsert_relation(s_conn, Relation(id="r-seoul-korea", type="part_of", source_id="seoul", target_id="korea", sources=[doc.id], confidence=0.9), kb_id=0, evidence=[{"document_id": doc.id, "quote": "Seoul is part of Korea."}], worldview="real", commit=False)
+        dbm.upsert_relation(s_conn, Relation(id="r-dragon-seoul", type="located_in", source_id="dragon", target_id="seoul", sources=[doc.id], confidence=0.9), kb_id=0, evidence=[{"document_id": doc.id, "quote": "A sea dragon lives in Seoul."}], worldview="fictional", commit=False)
+        s_conn.commit()
+        source_wv = _unit_worldviews(s_conn, 0)
+    finally:
+        s_conn.close()
+    assert source_wv["entities"] == {"seoul": "real", "korea": "real", "dragon": "fictional"}
+    assert source_wv["relations"] == {"r-seoul-korea": "real", "r-dragon-seoul": "fictional"}
+
+    src_settings = Settings(_env_file=None, CLAIRE_DB_PATH=str(src_db), CLAIRE_PROVIDER="mock", CLAIRE_ENVIRONMENT="development")
+    bundle = create_graph_bundle(src_settings, kb_id=0, output_path=tmp_path / "w7.tar.zst")
+    assert (bundle.bundle_version, bundle.knowledge_type, bundle.effective_knowledge_type) == (7, None, None)
+
+    # 1. A personal target keeps the worldview of each unit.
+    personal_db = tmp_path / "personal.db"
+    personal_res = import_graph_bundle(personal_db, bundle.filepath, target_kb_id=0)
+    assert (personal_res["bundle_version"], personal_res["dropped_statements"]) == (7, 0)
+    p_conn = dbm.connect(personal_db)
+    try:
+        assert _unit_worldviews(p_conn, 0) == source_wv
+    finally:
+        p_conn.close()
+
+    # 2. A real target keeps the real units only: the fictional observations, the fictional relation, and the fictional entity that no kept statement names are dropped.
+    real_db = tmp_path / "real.db"
+    r_conn = dbm.connect(real_db)
+    try:
+        dbm.init_db(r_conn)
+        _seed_kb(r_conn, 2, knowledge_type="real")
+    finally:
+        r_conn.close()
+    real_res = import_graph_bundle(real_db, bundle.filepath, target_kb_id=2)
+    assert (real_res["entities_count"], real_res["relations_count"], real_res["dropped_statements"]) == (2, 1, 3)
+    r_conn = dbm.connect(real_db)
+    try:
+        real_wv = _unit_worldviews(r_conn, 2)
+        assert real_wv["entities"] == {"seoul": "real", "korea": "real"}
+        assert real_wv["relations"] == {"r-seoul-korea": "real"}
+        assert real_wv["propositions"] == {("seoul", "observation", "The capital of Korea."): "real", ("seoul", "part_of", "korea"): "real"}
+        assert {row[4] for row in real_wv["evidence"]} == {"real"}
+        seoul = dbm.get_entity(r_conn, "seoul", kb_id=2)
+        assert seoul is not None and seoul.observations == ["The capital of Korea."]
+    finally:
+        r_conn.close()
+
+    # 3. A unit that is not judged in a personal source refuses a real target, and the target stays empty.
+    s_conn = dbm.connect(src_db)
+    try:
+        dbm.upsert_entity(s_conn, Entity(id="busan", type="Place", name="Busan", sources=["doc-w7"], created_at=10.0), kb_id=0)
+    finally:
+        s_conn.close()
+    unjudged_bundle = create_graph_bundle(src_settings, kb_id=0, output_path=tmp_path / "w7_unjudged.tar.zst")
+    empty_db = tmp_path / "real_empty.db"
+    e_conn = dbm.connect(empty_db)
+    try:
+        dbm.init_db(e_conn)
+        _seed_kb(e_conn, 2, knowledge_type="real")
+    finally:
+        e_conn.close()
+    with pytest.raises(WorldviewFirewallError) as refused:
+        import_graph_bundle(empty_db, unjudged_bundle.filepath, target_kb_id=2)
+    assert refused.value.code == "worldview_unjudged"
+    e_conn = dbm.connect(empty_db)
+    try:
+        assert e_conn.execute("SELECT COUNT(*) FROM entities WHERE kb_id = 2").fetchone()[0] == 0
+    finally:
+        e_conn.close()

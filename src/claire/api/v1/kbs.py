@@ -116,8 +116,8 @@ def _kb_summary(
         try:
             t_stats = theme_summary(conn, include_hidden=include_hidden, kb_id=kb.id)
             try:
-                eff_ktype = worldview.effective_worldview(conn, kb.id)
-            except (KeyError, ValueError):
+                eff_ktype = worldview.kb_knowledge_type(conn, kb.id)
+            except (LookupError, ValueError):
                 eff_ktype = None
         finally:
             conn.close()
@@ -137,11 +137,10 @@ def _kb_summary(
 
     url = f"{origin}{kb_base_path(kb.number)}" if (kb.is_shared and kb.number is not None) else None
     ktype = kb.knowledge_type if kb.knowledge_type in ("real", "fictional") else None
-    if eff_ktype is None:
-        if kb.effective_knowledge_type in ("real", "fictional"):
-            eff_ktype = "fictional" if kb.effective_knowledge_type == "fictional" else "real"
-        else:
-            eff_ktype = "fictional" if ktype == "fictional" else "real"
+    if eff_ktype is None and kb.is_shared:
+        # The registry row of the shared knowledge base when its database file was not read. A personal knowledge base has no knowledge type: it stays None (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md U1), with no default (U10).
+        registry_type = kb.effective_knowledge_type if kb.effective_knowledge_type in ("real", "fictional") else ktype
+        eff_ktype = "real" if registry_type == "real" else ("fictional" if registry_type == "fictional" else None)
     return KnowledgeBaseSummary(
         number=kb_number_str(kb),
         label=kb.label,
@@ -409,18 +408,20 @@ def build_kb_handlers(ctx: V1Context) -> dict[str, Any]:
             if refused:
                 raise V1Error(403, f"{refused[0]}_admin_only", f"{refused[0]} can only be changed by an admin")
 
-        def _read_old_effective() -> Literal["real", "fictional"]:
+        def _read_old_effective() -> Literal["real", "fictional"] | None:
+            # The knowledge type before the change. A personal knowledge base has none (U1); a shared knowledge base without a valid type gives None, with no default (U10), and ``update_kb`` of the store refuses a type change of it.
+            if kb.is_personal:
+                return None
             if ctx.settings.db_file.is_file():
                 conn = dbm.connect_existing(ctx.settings.db_file, readonly=True)
                 try:
-                    return worldview.effective_worldview(conn, kb.id)
-                except (KeyError, ValueError):
+                    return worldview.kb_knowledge_type(conn, kb.id)
+                except (LookupError, ValueError):
                     pass
                 finally:
                     conn.close()
-            if kb.effective_knowledge_type == "fictional" or (kb.effective_knowledge_type is None and kb.knowledge_type == "fictional"):
-                return "fictional"
-            return "real"
+            registry_type = kb.effective_knowledge_type if kb.effective_knowledge_type in ("real", "fictional") else kb.knowledge_type
+            return "real" if registry_type == "real" else ("fictional" if registry_type == "fictional" else None)
 
         old_effective = await asyncio.to_thread(_read_old_effective)
         if worldview_override and principal.server_role != "admin":
@@ -428,7 +429,7 @@ def build_kb_handlers(ctx: V1Context) -> dict[str, Any]:
                 403,
                 "worldview_firewall_admin_only",
                 "Only a server administrator may override the worldview firewall",
-                details={"source_worldview": old_effective, "target_worldview": str(updates.get("knowledge_type") or old_effective), "operation": "update_kb"},
+                details={"source_worldview": old_effective, "target_worldview": updates.get("knowledge_type") or old_effective, "operation": "update_kb"},
             )
         override_used = False
         cleaned_reason: str | None = None
@@ -761,11 +762,7 @@ def build_kb_handlers(ctx: V1Context) -> dict[str, Any]:
                 layers_out = None
                 bridges_out = None
                 if include_layers:
-                    layers_out, bridges_out = serialize_portal_payload(
-                        conn,
-                        {"layers": data.get("layers") or [], "bridges": data.get("bridges") or []},
-                        base_wv=ktype,
-                    )
+                    layers_out, bridges_out = serialize_portal_payload({"layers": data.get("layers") or [], "bridges": data.get("bridges") or []})
                 return ThemeGraphResponse(
                     theme_number=num_str,
                     theme_label=str(theme["label"]),

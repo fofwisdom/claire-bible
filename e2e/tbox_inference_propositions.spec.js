@@ -14,7 +14,7 @@ async function createSharedKb(_request, cookieToken, label, knowledgeType = 'rea
 
 function buildValidPayload(title, bodyText, entities = [], relations = [], extra = {}) {
   return {
-    schema_version: 'agent-extract-v3',
+    schema_version: 'agent-extract-v4',
     summary: `${title} summary describing synthetic TBox entities and relations.`,
     detail: buildAdocDetail(title, bodyText),
     key_claims: [`${title} states deterministic TBox facts.`],
@@ -138,14 +138,14 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
         'TBox Subclass Validation',
         text,
         [
-          { name: 'AlphaCLI', type: 'Tool', aliases: [], observations: ['CLI tool.'] },
-          { name: 'Dev', type: 'Person', aliases: [], observations: ['Author.'] },
-          { name: 'CoreRepo', type: 'Repo', aliases: [], observations: ['Code repository.'] },
-          { name: 'SpecPaper', type: 'Paper', aliases: [], observations: ['Design specification.'] },
+          { name: 'AlphaCLI', type: 'Tool', worldview: 'real', aliases: [], observations: ['CLI tool.'] },
+          { name: 'Dev', type: 'Person', worldview: 'real', aliases: [], observations: ['Author.'] },
+          { name: 'CoreRepo', type: 'Repo', worldview: 'real', aliases: [], observations: ['Code repository.'] },
+          { name: 'SpecPaper', type: 'Paper', worldview: 'real', aliases: [], observations: ['Design specification.'] },
         ],
         [
-          { source: 'AlphaCLI', target: 'Dev', type: 'authored_by' },
-          { source: 'CoreRepo', target: 'SpecPaper', type: 'implements' },
+          { source: 'AlphaCLI', target: 'Dev', type: 'authored_by', worldview: 'real' },
+          { source: 'CoreRepo', target: 'SpecPaper', type: 'implements', worldview: 'real' },
         ],
       ),
     });
@@ -158,14 +158,14 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
     const d1 = await srv.stageAndSubmit(request, token, {
       title: 'BetaEngine Concept Pass',
       text: 'BetaEngine is an abstract computing concept.',
-      payload: buildValidPayload('BetaEngine Concept Pass', 'BetaEngine is an abstract computing concept.', [{ name: 'BetaEngine', type: 'Concept', aliases: [], observations: ['Computing concept.'] }]),
+      payload: buildValidPayload('BetaEngine Concept Pass', 'BetaEngine is an abstract computing concept.', [{ name: 'BetaEngine', type: 'Concept', worldview: 'real', aliases: [], observations: ['Computing concept.'] }]),
     });
     expect(d1.submitStatus).toBe(200);
 
     const d2 = await srv.stageAndSubmit(request, token, {
       title: 'BetaEngine Tool Pass',
       text: 'BetaEngine runs as a command line tool.',
-      payload: buildValidPayload('BetaEngine Tool Pass', 'BetaEngine runs as a command line tool.', [{ name: 'BetaEngine', type: 'Tool', aliases: [], observations: ['Command line tool.'] }]),
+      payload: buildValidPayload('BetaEngine Tool Pass', 'BetaEngine runs as a command line tool.', [{ name: 'BetaEngine', type: 'Tool', worldview: 'real', aliases: [], observations: ['Command line tool.'] }]),
     });
     expect(d2.submitStatus).toBe(200);
 
@@ -194,10 +194,10 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
         'Provisional Type Test',
         text,
         [
-          { name: 'RuneBlade', type: 'Concept', proposed_type: 'magic_artifact', aliases: [], observations: ['Mystic artifact.'] },
-          { name: 'Archmage', type: 'Person', aliases: [], observations: ['Spellcaster.'] },
+          { name: 'RuneBlade', type: 'Concept', worldview: 'fictional', proposed_type: 'magic_artifact', aliases: [], observations: ['Mystic artifact.'] },
+          { name: 'Archmage', type: 'Person', worldview: 'fictional', aliases: [], observations: ['Spellcaster.'] },
         ],
-        [{ source: 'RuneBlade', target: 'Archmage', type: 'related_to', proposed_type: 'enchanted_by' }],
+        [{ source: 'RuneBlade', target: 'Archmage', type: 'related_to', worldview: 'fictional', proposed_type: 'enchanted_by' }],
       ),
     });
     expect(res.submitStatus).toBe(200);
@@ -224,12 +224,12 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
     const d1 = await srv.stageAndSubmit(request, token, {
       title: 'Mercury Person',
       text: 'Mercury is a researcher.',
-      payload: buildValidPayload('Mercury Person', 'Mercury is a researcher.', [{ name: 'Mercury', type: 'Person', aliases: [], observations: ['Lead researcher.'] }]),
+      payload: buildValidPayload('Mercury Person', 'Mercury is a researcher.', [{ name: 'Mercury', type: 'Person', worldview: 'real', aliases: [], observations: ['Lead researcher.'] }]),
     });
     const d2 = await srv.stageAndSubmit(request, token, {
       title: 'Mercury Tool',
       text: 'Mercury is a build compiler tool.',
-      payload: buildValidPayload('Mercury Tool', 'Mercury is a build compiler tool.', [{ name: 'Mercury', type: 'Tool', aliases: [], observations: ['Build compiler tool.'] }]),
+      payload: buildValidPayload('Mercury Tool', 'Mercury is a build compiler tool.', [{ name: 'Mercury', type: 'Tool', worldview: 'real', aliases: [], observations: ['Build compiler tool.'] }]),
     });
     expect(d1.submitStatus).toBe(200);
     expect(d2.submitStatus).toBe(200);
@@ -254,10 +254,10 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
         'Symmetry Integration Doc',
         text,
         [
-          { name: 'SymA', type: 'Tool', aliases: [], observations: ['Tool SymA.'] },
-          { name: 'SymB', type: 'Tool', aliases: [], observations: ['Tool SymB.'] },
+          { name: 'SymA', type: 'Tool', worldview: 'real', aliases: [], observations: ['Tool SymA.'] },
+          { name: 'SymB', type: 'Tool', worldview: 'real', aliases: [], observations: ['Tool SymB.'] },
         ],
-        [{ source: 'SymA', target: 'SymB', type: 'integrates_with' }],
+        [{ source: 'SymA', target: 'SymB', type: 'integrates_with', worldview: 'real' }],
       ),
     });
     expect(doc.submitStatus).toBe(200);
@@ -319,12 +319,12 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
         'Mutual Citations Doc',
         text,
         [
-          { name: 'Paper1', type: 'Paper', aliases: [], observations: ['First paper.'] },
-          { name: 'Paper2', type: 'Paper', aliases: [], observations: ['Second paper.'] },
+          { name: 'Paper1', type: 'Paper', worldview: 'real', aliases: [], observations: ['First paper.'] },
+          { name: 'Paper2', type: 'Paper', worldview: 'real', aliases: [], observations: ['Second paper.'] },
         ],
         [
-          { source: 'Paper1', target: 'Paper2', type: 'cites' },
-          { source: 'Paper2', target: 'Paper1', type: 'cites' },
+          { source: 'Paper1', target: 'Paper2', type: 'cites', worldview: 'real' },
+          { source: 'Paper2', target: 'Paper1', type: 'cites', worldview: 'real' },
         ],
       ),
     });
@@ -345,13 +345,13 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
         'Directed Filter Doc',
         text,
         [
-          { name: 'DirSrc', type: 'Tool', aliases: [], observations: ['Source tool.'] },
-          { name: 'DirMid', type: 'Tool', aliases: [], observations: ['Middle tool.'] },
-          { name: 'DirLeaf', type: 'Concept', aliases: [], observations: ['Leaf concept.'] },
+          { name: 'DirSrc', type: 'Tool', worldview: 'real', aliases: [], observations: ['Source tool.'] },
+          { name: 'DirMid', type: 'Tool', worldview: 'real', aliases: [], observations: ['Middle tool.'] },
+          { name: 'DirLeaf', type: 'Concept', worldview: 'real', aliases: [], observations: ['Leaf concept.'] },
         ],
         [
-          { source: 'DirSrc', target: 'DirMid', type: 'integrates_with' },
-          { source: 'DirLeaf', target: 'DirMid', type: 'related_to' },
+          { source: 'DirSrc', target: 'DirMid', type: 'integrates_with', worldview: 'real' },
+          { source: 'DirLeaf', target: 'DirMid', type: 'related_to', worldview: 'real' },
         ],
       ),
     });
@@ -402,10 +402,10 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
 
     const staged = await srv.stageClaimRead(request, token, { title: 'Proposition Evidence Span Doc', text });
     const entities = [
-      { name: 'ToolProv', type: 'Tool', aliases: [], observations: ['Provenance test tool.'] },
-      { name: 'MaintainerBob', type: 'Person', aliases: [], observations: ['Synthetic maintainer.'] },
+      { name: 'ToolProv', type: 'Tool', worldview: 'real', aliases: [], observations: ['Provenance test tool.'] },
+      { name: 'MaintainerBob', type: 'Person', worldview: 'real', aliases: [], observations: ['Synthetic maintainer.'] },
     ];
-    const relations = [{ source: 'ToolProv', target: 'MaintainerBob', type: 'authored_by', fact: 'Maintained v1', valid_from: '2024-01-01', valid_to: '2025-01-01', evidence: [span] }];
+    const relations = [{ source: 'ToolProv', target: 'MaintainerBob', type: 'authored_by', worldview: 'real', fact: 'Maintained v1', valid_from: '2024-01-01', valid_to: '2025-01-01', evidence: [span] }];
     await expectRemovedFieldsRefused(request, token, staged, buildValidPayload('Proposition Evidence Span Doc', text, entities, relations), ['relations.0.evidence', 'relations.0.fact', 'relations.0.valid_from', 'relations.0.valid_to']);
 
     const audit = srv.runSeeder(['inspect-audit', 'personal']);
@@ -424,9 +424,9 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
     // PO1 (a): the agent payload has no relation confidence, fact, time bounds, or evidence. Thus no ingest route gives two different confidences for one relation.
     const removedFields = ['relations.0.confidence', 'relations.0.evidence', 'relations.0.fact', 'relations.0.valid_from', 'relations.0.valid_to'];
     const staged1 = await srv.stageClaimRead(request, token, { title: 'Multi Span 2022', text: t1 });
-    await expectRemovedFieldsRefused(request, token, staged1, buildValidPayload('Multi Span 2022', t1, spanEntities, [{ source: 'SpanX', target: 'SpanY', type: 'integrates_with', confidence: 0.7, fact: 'Integration phase 1', valid_from: '2022-01-01', valid_to: '2023-01-01', evidence: [spanFor(t1, t1)] }]), removedFields);
+    await expectRemovedFieldsRefused(request, token, staged1, buildValidPayload('Multi Span 2022', t1, spanEntities.map((e) => ({ ...e, worldview: 'real' })), [{ source: 'SpanX', target: 'SpanY', type: 'integrates_with', worldview: 'real', confidence: 0.7, fact: 'Integration phase 1', valid_from: '2022-01-01', valid_to: '2023-01-01', evidence: [spanFor(t1, t1)] }]), removedFields);
     const staged2 = await srv.stageClaimRead(request, token, { title: 'Multi Span 2024', text: t2 });
-    await expectRemovedFieldsRefused(request, token, staged2, buildValidPayload('Multi Span 2024', t2, spanEntities, [{ source: 'SpanX', target: 'SpanY', type: 'integrates_with', confidence: 0.95, fact: 'Integration phase 2', valid_from: '2024-01-01', valid_to: '2025-01-01', evidence: [spanFor(t2, t2)] }]), removedFields);
+    await expectRemovedFieldsRefused(request, token, staged2, buildValidPayload('Multi Span 2024', t2, spanEntities.map((e) => ({ ...e, worldview: 'real' })), [{ source: 'SpanX', target: 'SpanY', type: 'integrates_with', worldview: 'real', confidence: 0.95, fact: 'Integration phase 2', valid_from: '2024-01-01', valid_to: '2025-01-01', evidence: [spanFor(t2, t2)] }]), removedFields);
     expect(srv.runSeeder(['inspect-audit', 'personal']).entities.some((e) => e.name === 'SpanX' || e.name === 'SpanY')).toBe(false);
 
     // Two WIRE_CONTEXT_V3 Offers give the two time spans and facts of one relation.
@@ -510,10 +510,10 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
         'Safe Upsert Original',
         text,
         [
-          { name: 'SafeUpsertTool', type: 'Tool', aliases: [], observations: ['Original observation.'] },
-          { name: 'SafeBaseFramework', type: 'Framework', aliases: [], observations: ['Original framework.'] },
+          { name: 'SafeUpsertTool', type: 'Tool', worldview: 'real', aliases: [], observations: ['Original observation.'] },
+          { name: 'SafeBaseFramework', type: 'Framework', worldview: 'real', aliases: [], observations: ['Original framework.'] },
         ],
-        [{ source: 'SafeUpsertTool', target: 'SafeBaseFramework', type: 'uses' }],
+        [{ source: 'SafeUpsertTool', target: 'SafeBaseFramework', type: 'uses', worldview: 'real' }],
       ),
     });
     expect(res.submitStatus).toBe(200);
@@ -568,7 +568,7 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
         documentId: staged.documentId,
         claimToken: staged.claimJson.claim_token,
         expectedContentHash: staged.claimJson.expected_content_hash,
-        payload: buildValidPayload('Abstract Class Check', 'Checking abstract class rejection.', [{ name: `Abs_${absType}`, type: absType, aliases: [], observations: ['Abstract node.'] }]),
+        payload: buildValidPayload('Abstract Class Check', 'Checking abstract class rejection.', [{ name: `Abs_${absType}`, type: absType, worldview: 'real', aliases: [], observations: ['Abstract node.'] }]),
       });
       assertExtraction422(res, ['abstract_class_not_allowed', 'tbox_abstract_class', 'schema_validation_error', 'validation_error']);
     }
@@ -577,7 +577,7 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
   test('T2-F6-02: extract_submit rejects domain/range violations with 422 tbox_domain_violation', async ({ request }) => {
     const token = srv.manifest.accounts.admin.oauth_write;
     const staged = await srv.stageClaimRead(request, token, { title: 'Domain Violation Check', text: 'Alice implements Hammer and authored_by Hammer.' });
-    for (const badRel of [{ source: 'Alice', target: 'Hammer', type: 'implements' }, { source: 'Alice', target: 'Hammer', type: 'authored_by' }]) {
+    for (const badRel of [{ source: 'Alice', target: 'Hammer', type: 'implements', worldview: 'real' }, { source: 'Alice', target: 'Hammer', type: 'authored_by', worldview: 'real' }]) {
       const res = await srv.submitExtraction(request, token, {
         documentId: staged.documentId,
         claimToken: staged.claimJson.claim_token,
@@ -586,8 +586,8 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
           'Domain Violation Check',
           'Alice implements Hammer and authored_by Hammer.',
           [
-            { name: 'Alice', type: 'Person', aliases: [], observations: ['Person Alice.'] },
-            { name: 'Hammer', type: 'Tool', aliases: [], observations: ['Tool Hammer.'] },
+            { name: 'Alice', type: 'Person', worldview: 'real', aliases: [], observations: ['Person Alice.'] },
+            { name: 'Hammer', type: 'Tool', worldview: 'real', aliases: [], observations: ['Tool Hammer.'] },
           ],
           [badRel],
         ),
@@ -604,7 +604,7 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
         documentId: staged.documentId,
         claimToken: staged.claimJson.claim_token,
         expectedContentHash: staged.claimJson.expected_content_hash,
-        payload: buildValidPayload('Proposed Type Bounds', 'Checking proposed_type regex bounds.', [{ name: 'BadProp', type: 'Concept', proposed_type: badType, aliases: [], observations: ['Invalid proposed type.'] }]),
+        payload: buildValidPayload('Proposed Type Bounds', 'Checking proposed_type regex bounds.', [{ name: 'BadProp', type: 'Concept', worldview: 'real', proposed_type: badType, aliases: [], observations: ['Invalid proposed type.'] }]),
       });
       assertExtraction422(res, ['invalid_proposed_type', 'schema_validation_error', 'validation_error']);
     }
@@ -615,12 +615,12 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
     const d1 = await srv.stageAndSubmit(request, token, {
       title: 'Atlas Org Doc',
       text: 'Atlas is an international research organization.',
-      payload: buildValidPayload('Atlas Org Doc', 'Atlas is an international research organization.', [{ name: 'Atlas', type: 'Org', aliases: [], observations: ['Research organization.'] }]),
+      payload: buildValidPayload('Atlas Org Doc', 'Atlas is an international research organization.', [{ name: 'Atlas', type: 'Org', worldview: 'real', aliases: [], observations: ['Research organization.'] }]),
     });
     const d2 = await srv.stageAndSubmit(request, token, {
       title: 'Atlas Tool Doc',
       text: 'Atlas is a command-line deployment tool.',
-      payload: buildValidPayload('Atlas Tool Doc', 'Atlas is a command-line deployment tool.', [{ name: 'Atlas', type: 'Tool', aliases: [], observations: ['Deployment tool.'] }]),
+      payload: buildValidPayload('Atlas Tool Doc', 'Atlas is a command-line deployment tool.', [{ name: 'Atlas', type: 'Tool', worldview: 'real', aliases: [], observations: ['Deployment tool.'] }]),
     });
     expect(d1.submitStatus).toBe(200);
     expect(d2.submitStatus).toBe(200);
@@ -640,7 +640,7 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
     const foreignDoc = await srv.stageAndSubmit(request, modToken, {
       title: 'Foreign Tool Doc',
       text: 'ForeignTool exists in another KB.',
-      payload: buildValidPayload('Foreign Tool Doc', 'ForeignTool exists in another KB.', [{ name: 'ForeignTool', type: 'Tool', aliases: [], observations: ['Foreign tool.'] }]),
+      payload: buildValidPayload('Foreign Tool Doc', 'ForeignTool exists in another KB.', [{ name: 'ForeignTool', type: 'Tool', worldview: 'real', aliases: [], observations: ['Foreign tool.'] }]),
     });
     expect(foreignDoc.submitStatus).toBe(200);
     expect((await request.post(`${srv.origin}/api/v1/kbs/${foreignKb.json.knowledge_base.number}/contributions`, { headers: { Authorization: `Bearer ${modToken}`, 'Content-Type': 'application/json' }, data: { document_id: foreignDoc.documentId } })).status()).toBe(201);
@@ -652,7 +652,7 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
       documentId: staged.documentId,
       claimToken: staged.claimJson.claim_token,
       expectedContentHash: staged.claimJson.expected_content_hash,
-      payload: buildValidPayload('Self Loop Check', 'SelfLoopA related to SelfLoopA.', [{ name: 'SelfLoopA', type: 'Tool', aliases: [], observations: ['Tool A.'] }], [{ source: 'SelfLoopA', target: 'SelfLoopA', type: 'integrates_with' }]),
+      payload: buildValidPayload('Self Loop Check', 'SelfLoopA related to SelfLoopA.', [{ name: 'SelfLoopA', type: 'Tool', worldview: 'real', aliases: [], observations: ['Tool A.'] }], [{ source: 'SelfLoopA', target: 'SelfLoopA', type: 'integrates_with', worldview: 'real' }]),
     });
     assertExtraction422(selfLoopRes, ['relation_self_loop']);
 
@@ -664,10 +664,10 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
         'Self Loop Check',
         'SelfLoopA uses ForeignTool.',
         [
-          { name: 'SelfLoopA', type: 'Tool', aliases: [], observations: ['Tool A.'] },
-          { name: 'ForeignTool', type: 'Tool', entity_id: foreignEntId, aliases: [], observations: ['Cross-KB entity ref.'] },
+          { name: 'SelfLoopA', type: 'Tool', worldview: 'real', aliases: [], observations: ['Tool A.'] },
+          { name: 'ForeignTool', type: 'Tool', worldview: 'real', entity_id: foreignEntId, aliases: [], observations: ['Cross-KB entity ref.'] },
         ],
-        [{ source: 'SelfLoopA', target: 'ForeignTool', type: 'uses' }],
+        [{ source: 'SelfLoopA', target: 'ForeignTool', type: 'uses', worldview: 'real' }],
       ),
     });
     assertExtraction422(crossKbRes, ['cross_kb_entity_reference']);
@@ -682,7 +682,7 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
       documentId: directStaged.documentId,
       claimToken: directStaged.claimJson.claim_token,
       expectedContentHash: directStaged.claimJson.expected_content_hash,
-      payload: buildValidPayload('Direct Cycle Check', 'CycSelf part_of CycSelf.', [{ name: 'CycSelf', type: 'Tool', aliases: [], observations: ['Self cycle.'] }], [{ source: 'CycSelf', target: 'CycSelf', type: 'part_of' }]),
+      payload: buildValidPayload('Direct Cycle Check', 'CycSelf part_of CycSelf.', [{ name: 'CycSelf', type: 'Tool', worldview: 'real', aliases: [], observations: ['Self cycle.'] }], [{ source: 'CycSelf', target: 'CycSelf', type: 'part_of', worldview: 'real' }]),
     });
     assertExtraction422(directRes, ['tbox_cycle_detected']);
 
@@ -693,13 +693,13 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
         'Cycle Chain Base',
         'Cyc1 part_of Cyc2 and Cyc2 part_of Cyc3.',
         [
-          { name: 'Cyc1', type: 'Tool', aliases: [], observations: ['Node 1.'] },
-          { name: 'Cyc2', type: 'Tool', aliases: [], observations: ['Node 2.'] },
-          { name: 'Cyc3', type: 'Tool', aliases: [], observations: ['Node 3.'] },
+          { name: 'Cyc1', type: 'Tool', worldview: 'real', aliases: [], observations: ['Node 1.'] },
+          { name: 'Cyc2', type: 'Tool', worldview: 'real', aliases: [], observations: ['Node 2.'] },
+          { name: 'Cyc3', type: 'Tool', worldview: 'real', aliases: [], observations: ['Node 3.'] },
         ],
         [
-          { source: 'Cyc1', target: 'Cyc2', type: 'part_of' },
-          { source: 'Cyc2', target: 'Cyc3', type: 'part_of' },
+          { source: 'Cyc1', target: 'Cyc2', type: 'part_of', worldview: 'real' },
+          { source: 'Cyc2', target: 'Cyc3', type: 'part_of', worldview: 'real' },
         ],
       ),
     });
@@ -714,10 +714,10 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
         'Cycle Back Edge',
         'Cyc3 part_of Cyc1.',
         [
-          { name: 'Cyc3', type: 'Tool', aliases: [], observations: ['Node 3.'] },
-          { name: 'Cyc1', type: 'Tool', aliases: [], observations: ['Node 1.'] },
+          { name: 'Cyc3', type: 'Tool', worldview: 'real', aliases: [], observations: ['Node 3.'] },
+          { name: 'Cyc1', type: 'Tool', worldview: 'real', aliases: [], observations: ['Node 1.'] },
         ],
-        [{ source: 'Cyc3', target: 'Cyc1', type: 'part_of' }],
+        [{ source: 'Cyc3', target: 'Cyc1', type: 'part_of', worldview: 'real' }],
       ),
     });
     assertExtraction422(backRes, ['tbox_cycle_detected']);
@@ -732,10 +732,10 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
         'SubProperty Uses Base',
         'SubA uses SubB.',
         [
-          { name: 'SubA', type: 'Tool', aliases: [], observations: ['Tool SubA.'] },
-          { name: 'SubB', type: 'Framework', aliases: [], observations: ['Framework SubB.'] },
+          { name: 'SubA', type: 'Tool', worldview: 'real', aliases: [], observations: ['Tool SubA.'] },
+          { name: 'SubB', type: 'Framework', worldview: 'real', aliases: [], observations: ['Framework SubB.'] },
         ],
-        [{ source: 'SubA', target: 'SubB', type: 'uses' }],
+        [{ source: 'SubA', target: 'SubB', type: 'uses', worldview: 'real' }],
       ),
     });
     expect(base.submitStatus).toBe(200);
@@ -749,10 +749,10 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
         'SubProperty Implements Cycle',
         'SubB implements SubA.',
         [
-          { name: 'SubB', type: 'Framework', aliases: [], observations: ['Framework SubB.'] },
-          { name: 'SubA', type: 'Concept', aliases: [], observations: ['Concept SubA.'] },
+          { name: 'SubB', type: 'Framework', worldview: 'real', aliases: [], observations: ['Framework SubB.'] },
+          { name: 'SubA', type: 'Concept', worldview: 'real', aliases: [], observations: ['Concept SubA.'] },
         ],
-        [{ source: 'SubB', target: 'SubA', type: 'implements' }],
+        [{ source: 'SubB', target: 'SubA', type: 'implements', worldview: 'real' }],
       ),
     });
     assertExtraction422(cycRes, ['tbox_cycle_detected']);
@@ -771,17 +771,17 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
         '4-Hop Chain Doc',
         text,
         [
-          { name: 'HopA', type: 'Tool', aliases: [], observations: ['A'] },
-          { name: 'HopB', type: 'Tool', aliases: [], observations: ['B'] },
-          { name: 'HopC', type: 'Tool', aliases: [], observations: ['C'] },
-          { name: 'HopD', type: 'Tool', aliases: [], observations: ['D'] },
-          { name: 'HopE', type: 'Tool', aliases: [], observations: ['E'] },
+          { name: 'HopA', type: 'Tool', worldview: 'real', aliases: [], observations: ['A'] },
+          { name: 'HopB', type: 'Tool', worldview: 'real', aliases: [], observations: ['B'] },
+          { name: 'HopC', type: 'Tool', worldview: 'real', aliases: [], observations: ['C'] },
+          { name: 'HopD', type: 'Tool', worldview: 'real', aliases: [], observations: ['D'] },
+          { name: 'HopE', type: 'Tool', worldview: 'real', aliases: [], observations: ['E'] },
         ],
         [
-          { source: 'HopA', target: 'HopB', type: 'part_of' },
-          { source: 'HopB', target: 'HopC', type: 'part_of' },
-          { source: 'HopC', target: 'HopD', type: 'part_of' },
-          { source: 'HopD', target: 'HopE', type: 'part_of' },
+          { source: 'HopA', target: 'HopB', type: 'part_of', worldview: 'real' },
+          { source: 'HopB', target: 'HopC', type: 'part_of', worldview: 'real' },
+          { source: 'HopC', target: 'HopD', type: 'part_of', worldview: 'real' },
+          { source: 'HopD', target: 'HopE', type: 'part_of', worldview: 'real' },
         ],
       ),
     });
@@ -814,12 +814,12 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
     const d1 = await srv.stageAndSubmit(request, token, {
       title: 'KB1 Edge',
       text: 'IsoA part_of IsoB.',
-      payload: buildValidPayload('KB1 Edge', 'IsoA part_of IsoB.', [{ name: 'IsoA', type: 'Tool', aliases: [], observations: ['IsoA'] }, { name: 'IsoB', type: 'Tool', aliases: [], observations: ['IsoB'] }], [{ source: 'IsoA', target: 'IsoB', type: 'part_of' }]),
+      payload: buildValidPayload('KB1 Edge', 'IsoA part_of IsoB.', [{ name: 'IsoA', type: 'Tool', worldview: 'real', aliases: [], observations: ['IsoA'] }, { name: 'IsoB', type: 'Tool', worldview: 'real', aliases: [], observations: ['IsoB'] }], [{ source: 'IsoA', target: 'IsoB', type: 'part_of', worldview: 'real' }]),
     });
     const d2 = await srv.stageAndSubmit(request, token, {
       title: 'KB2 Edge',
       text: 'IsoB part_of IsoC.',
-      payload: buildValidPayload('KB2 Edge', 'IsoB part_of IsoC.', [{ name: 'IsoB', type: 'Tool', aliases: [], observations: ['IsoB'] }, { name: 'IsoC', type: 'Tool', aliases: [], observations: ['IsoC'] }], [{ source: 'IsoB', target: 'IsoC', type: 'part_of' }]),
+      payload: buildValidPayload('KB2 Edge', 'IsoB part_of IsoC.', [{ name: 'IsoB', type: 'Tool', worldview: 'real', aliases: [], observations: ['IsoB'] }, { name: 'IsoC', type: 'Tool', worldview: 'real', aliases: [], observations: ['IsoC'] }], [{ source: 'IsoB', target: 'IsoC', type: 'part_of', worldview: 'real' }]),
     });
     expect(d1.submitStatus).toBe(200);
     expect(d2.submitStatus).toBe(200);
@@ -863,11 +863,11 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
     const token = srv.manifest.accounts.admin.oauth_write;
     const staged = await srv.stageClaimRead(request, token, { title: 'Bad Temporal Bounds', text: 'TempA uses TempB.' });
     const cases = [
-      [{ source: 'TempA', target: 'TempB', type: 'uses', valid_from: '2025-10-01', valid_to: '2025-01-01' }, ['relations.0.valid_from', 'relations.0.valid_to']],
-      [{ source: 'TempA', target: 'TempB', type: 'uses', valid_from: 'not-a-date' }, ['relations.0.valid_from']],
+      [{ source: 'TempA', target: 'TempB', type: 'uses', worldview: 'real', valid_from: '2025-10-01', valid_to: '2025-01-01' }, ['relations.0.valid_from', 'relations.0.valid_to']],
+      [{ source: 'TempA', target: 'TempB', type: 'uses', worldview: 'real', valid_from: 'not-a-date' }, ['relations.0.valid_from']],
     ];
     for (const [rel, fields] of cases) {
-      await expectRemovedFieldsRefused(request, token, staged, buildValidPayload('Bad Temporal Bounds', 'TempA uses TempB.', [{ name: 'TempA', type: 'Tool', aliases: [], observations: ['A'] }, { name: 'TempB', type: 'Framework', aliases: [], observations: ['B'] }], [rel]), fields);
+      await expectRemovedFieldsRefused(request, token, staged, buildValidPayload('Bad Temporal Bounds', 'TempA uses TempB.', [{ name: 'TempA', type: 'Tool', worldview: 'real', aliases: [], observations: ['A'] }, { name: 'TempB', type: 'Framework', worldview: 'real', aliases: [], observations: ['B'] }], [rel]), fields);
     }
     expect(srv.runSeeder(['inspect-audit', 'personal']).entities.some((e) => e.name === 'TempA' || e.name === 'TempB')).toBe(false);
   });
@@ -876,10 +876,10 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
     const token = srv.manifest.accounts.admin.oauth_write;
     const staged = await srv.stageClaimRead(request, token, { title: 'Conflicting Temporal Aliases', text: 'AliasA uses AliasB.' });
     const entities = [
-      { name: 'AliasA', type: 'Tool', aliases: [], observations: ['A'] },
-      { name: 'AliasB', type: 'Framework', aliases: [], observations: ['B'] },
+      { name: 'AliasA', type: 'Tool', worldview: 'real', aliases: [], observations: ['A'] },
+      { name: 'AliasB', type: 'Framework', worldview: 'real', aliases: [], observations: ['B'] },
     ];
-    const relations = [{ source: 'AliasA', target: 'AliasB', type: 'uses', valid_at: '2024-01-01', valid_from: '2024-02-01' }];
+    const relations = [{ source: 'AliasA', target: 'AliasB', type: 'uses', worldview: 'real', valid_at: '2024-01-01', valid_from: '2024-02-01' }];
     await expectRemovedFieldsRefused(request, token, staged, buildValidPayload('Conflicting Temporal Aliases', 'AliasA uses AliasB.', entities, relations), ['relations.0.valid_at', 'relations.0.valid_from']);
     expect(srv.runSeeder(['inspect-audit', 'personal']).entities.some((e) => e.name === 'AliasA' || e.name === 'AliasB')).toBe(false);
   });
@@ -992,16 +992,16 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
         'Architecture Core',
         doc1Text,
         [
-          { name: 'EngineA', type: 'Tool', aliases: [], observations: ['Engine A.'] },
-          { name: 'EngineB', type: 'Tool', aliases: [], observations: ['Engine B.'] },
-          { name: 'CoreLib', type: 'Framework', aliases: [], observations: ['Core library.'] },
-          { name: 'PlatformX', type: 'Tool', aliases: [], observations: ['Platform X.'] },
-          { name: 'Module1', type: 'Repo', aliases: [], observations: ['Module 1.'] },
+          { name: 'EngineA', type: 'Tool', worldview: 'real', aliases: [], observations: ['Engine A.'] },
+          { name: 'EngineB', type: 'Tool', worldview: 'real', aliases: [], observations: ['Engine B.'] },
+          { name: 'CoreLib', type: 'Framework', worldview: 'real', aliases: [], observations: ['Core library.'] },
+          { name: 'PlatformX', type: 'Tool', worldview: 'real', aliases: [], observations: ['Platform X.'] },
+          { name: 'Module1', type: 'Repo', worldview: 'real', aliases: [], observations: ['Module 1.'] },
         ],
         [
-          { source: 'EngineA', target: 'EngineB', type: 'integrates_with' },
-          { source: 'CoreLib', target: 'PlatformX', type: 'part_of' },
-          { source: 'Module1', target: 'CoreLib', type: 'part_of' },
+          { source: 'EngineA', target: 'EngineB', type: 'integrates_with', worldview: 'real' },
+          { source: 'CoreLib', target: 'PlatformX', type: 'part_of', worldview: 'real' },
+          { source: 'Module1', target: 'CoreLib', type: 'part_of', worldview: 'real' },
         ],
       ),
     });
@@ -1018,10 +1018,10 @@ test.describe.serial('Phase 2: Declarative TBox, Rule Inference, and Proposition
         'Architecture Cycle Reject',
         'PlatformX part_of Module1.',
         [
-          { name: 'PlatformX', type: 'Tool', aliases: [], observations: ['Platform X.'] },
-          { name: 'Module1', type: 'Repo', aliases: [], observations: ['Module 1.'] },
+          { name: 'PlatformX', type: 'Tool', worldview: 'real', aliases: [], observations: ['Platform X.'] },
+          { name: 'Module1', type: 'Repo', worldview: 'real', aliases: [], observations: ['Module 1.'] },
         ],
-        [{ source: 'PlatformX', target: 'Module1', type: 'part_of' }],
+        [{ source: 'PlatformX', target: 'Module1', type: 'part_of', worldview: 'real' }],
       ),
     });
     assertExtraction422(cycAttempt, ['tbox_cycle_detected']);

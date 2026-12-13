@@ -28,11 +28,11 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ..accounts.provider_policy import ProviderBudgetExceeded, ProviderKeyRejected, ProviderNotAllowed, ProviderNotConfigured
 from ..collaboration import layer_lexicon
 from ..collaboration import worldview as worldview_mod
-from ..collaboration.worldview import WORLDVIEWS, Worldview
+from ..collaboration.worldview import Worldview
 from ..extract.prompts import PROMPT_VERSION, build_extraction_prompt_bundle, clean_plain_summary, remove_leading_original_link, sanitize_rendered_detail
 from ..extract.provider import BridgeTargetSpec, ExtractedEntity, ExtractedRelation, ExtractionContent, RelationJudgement, UnavailableProvider, WatchClassification, get_provider
 from ..extract.rendition_templates import ADDITIONAL_RENDITION_TEMPLATES, PRIMARY_RENDITION_TEMPLATE, rendition_template
-from ..extract.resolver import _call_provider_embed, collision_other, is_type_compatible, passes_hard_invariants
+from ..extract.resolver import _call_provider_embed, collision_other, is_type_compatible, passes_hard_invariants, worldview_conflict
 from ..ingest.fetchers.base import FetchError, bound_fetch_settings
 from ..ingest.fetchers.textfile import MAX_STAGE_FILE_BYTES, fetch_file_bytes
 from ..ingest.normalize import content_hash as compute_content_hash
@@ -52,7 +52,7 @@ from . import extraction_store as es
 
 logger = logging.getLogger(__name__)
 
-CLIENT_EXTRACTION_SCHEMA_VERSION = "agent-extract-v3"
+CLIENT_EXTRACTION_SCHEMA_VERSION = "agent-extract-v4"
 DEFAULT_STAGED_CHUNK_LIMIT = 32000
 EMBED_BATCH_CHUNK_SIZE = 64
 MAX_ENTITY_NAME_LEN = 200
@@ -121,6 +121,8 @@ class ClientExtractedEntity(ExtractedEntity):
     # Content fields: inherited from `ExtractedEntity`. The container declaration below changes only the item model to the strict agent model; `PT1` checks that all other parts of the field are equal to the reference. The type checker refuses a narrower item type for a `list` (a list is invariant); the code only reads these lists, thus the override is safe.
     # If a later change makes the config of the reference model `BridgeTargetSpec` less strict, this override and `ClientBridgeTargetSpec` keep the agent schema strict.
     bridge_targets: list[ClientBridgeTargetSpec] = Field(default_factory=list, max_length=MAX_BRIDGE_TARGETS_PER_ENTITY)  # ty: ignore[incompatible-attribute-override]
+    # `worldview` has no default and no null: a new submission must judge each entity (`agent-extract-v4`), as the JSON schema of the API path requires (`ExtractionResult.extraction_json_schema`). The reference accepts None only for a stored extraction from before `extract-v15`. `PT1` checks that the other parts of the field are equal to the reference. The type checker refuses a narrower type for a mutable attribute; the code only reads the field, thus the override is safe.
+    worldview: Literal["real", "fictional"] = Field(description=ExtractedEntity.model_fields["worldview"].description)  # ty: ignore[incompatible-mutable-override]
     # Envelope field (`ENVELOPE_FIELDS["entity"]`).
     entity_id: str | None = Field(default=None, description="A stored entity of the personal KB; the resolver uses it as its first candidate and the reference is a SAME answer; the gates can still merge it into another entity or create a new one (`entity_reference_not_used`).")
 
@@ -130,7 +132,9 @@ class ClientExtractedRelation(ExtractedRelation):
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    # Content fields: inherited from `ExtractedRelation`. Envelope fields (`ENVELOPE_FIELDS["relation"]`):
+    # Content fields: inherited from `ExtractedRelation`. `worldview` has no default and no null: a new submission must judge each relation (`agent-extract-v4`), as the JSON schema of the API path requires. `PT1` checks that the other parts of the field are equal to the reference. The type checker refuses a narrower type for a mutable attribute; the code only reads the field, thus the override is safe.
+    worldview: Literal["real", "fictional"] = Field(description=ExtractedRelation.model_fields["worldview"].description)  # ty: ignore[incompatible-mutable-override]
+    # Envelope fields (`ENVELOPE_FIELDS["relation"]`):
     source_id: str | None = None
     target_id: str | None = None
 
@@ -245,7 +249,7 @@ class _AtomicConnection(sqlite3.Connection):
 
 def _open_atomic_conn(db_path: Path | str) -> _AtomicConnection:
     uri = Path(db_path).resolve().as_uri() + "?mode=rw"
-    # The same busy timeout as the other connections of the server (`dbm.DB_BUSY_TIMEOUT_SEC`): the dry run also opens this connection when it plans with the worldview hint of the commit, and a shorter wait made a busy database fail the dry run (`PP2` audit 2).
+    # The same busy timeout as the other connections of the server (`dbm.DB_BUSY_TIMEOUT_SEC`): the dry run also opens this connection when it plans with the earlier extraction rolled back, and a shorter wait made a busy database fail the dry run (`PP2` audit 2).
     conn = sqlite3.connect(uri, uri=True, timeout=dbm.DB_BUSY_TIMEOUT_SEC, check_same_thread=False, factory=_AtomicConnection)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON;")
@@ -369,16 +373,13 @@ def requested_client_renditions(meta: Any) -> list[str]:
     return [t for t in ADDITIONAL_RENDITION_TEMPLATES if t in wanted]
 
 
-def get_extraction_spec(kb_worldview: Worldview = "real") -> dict[str, Any]:
+def get_extraction_spec() -> dict[str, Any]:
     """Return the deterministic extraction specification, canonical server prompts, ontology rules, and JSON schema.
 
-    The body prompt is the prompt of the 대표 정리본 (rendition template ``standard``, DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.2 rules 5 and 6): ``prompt_template`` is the template identifier and ``template_version`` its version.
+    The body prompt is the prompt of the 대표 정리본 (rendition template ``standard``, DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.2 rules 5 and 6): ``prompt_template`` is the template identifier and ``template_version`` its version. One extraction prompt serves each personal knowledge base: the agent judges the worldview of each entity and each relation in the payload (`agent-extract-v4`, KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 5).
     """
-    if kb_worldview not in WORLDVIEWS:
-        raise ClientExtractionError(400, "invalid_worldview", f"Invalid worldview {kb_worldview!r}; expected one of {list(WORLDVIEWS)}.")
     ontology_spec = export_ontology_spec()
-    ontology_spec["worldview"] = kb_worldview
-    prompt_bundle = build_extraction_prompt_bundle(str(ontology_spec["prompt_block"]), template=PRIMARY_RENDITION_TEMPLATE, worldview=kb_worldview)
+    prompt_bundle = build_extraction_prompt_bundle(str(ontology_spec["prompt_block"]), template=PRIMARY_RENDITION_TEMPLATE)
     return {
         "schema_version": CLIENT_EXTRACTION_SCHEMA_VERSION,
         "prompt_version": prompt_bundle["prompt_version"],
@@ -1317,7 +1318,7 @@ def _validate_and_normalize_payload(
     raw_payload: dict[str, Any] | ClientExtractionPayload,
     db_path: Path | str,
 ) -> tuple[ClientExtractionPayload | None, str, str, list[str], es.StorePlan | None, list[dict[str, str]], list[dict[str, str]]]:
-    """Validate the payload. Return ``(payload, summary, detail_html, key_claims, plan, errors, warnings)``. ``plan`` is the store plan of the payload (`extraction_store.plan_extraction`, None after a schema error), made inside `_validation_commit_view` with the earlier extraction rolled back (`D22`) and the worldview hint that the commit writes (`db_path`); the dry run reports its relation verdicts. An error stops the commit; a warning goes to the dry-run result only."""
+    """Validate the payload. Return ``(payload, summary, detail_html, key_claims, plan, errors, warnings)``. ``plan`` is the store plan of the payload (`extraction_store.plan_extraction`, None after a schema error), made inside `_validation_commit_view` with the earlier extraction rolled back (`D22`, `db_path`); the dry run reports its relation verdicts. An error stops the commit; a warning goes to the dry-run result only."""
     errors: list[dict[str, str]] = []
     warnings: list[dict[str, str]] = []
     if isinstance(raw_payload, ClientExtractionPayload):
@@ -1326,6 +1327,10 @@ def _validate_and_normalize_payload(
         try:
             validated = ClientExtractionPayload.model_validate(raw_payload)
         except ValidationError as exc:
+            # A payload of an earlier version usually fails the schema too: the version error names the cause first.
+            sent_version = raw_payload.get("schema_version") if isinstance(raw_payload, dict) else None
+            if isinstance(sent_version, str) and sent_version != CLIENT_EXTRACTION_SCHEMA_VERSION:
+                errors.append({"field": "schema_version", "code": "unsupported_schema_version", "message": f"Expected schema_version={CLIENT_EXTRACTION_SCHEMA_VERSION!r}, got {sent_version!r}."})
             for item in exc.errors():
                 loc = ".".join(str(part) for part in item.get("loc", ())) or "payload"
                 errors.append({"field": loc, "code": "schema_validation_error", "message": str(item.get("msg") or "invalid schema")})
@@ -1362,8 +1367,10 @@ def _validate_and_normalize_payload(
                 keep_entity_ids.add(str(id_val).strip())
 
     doc_ref = document_ref(conn, document_id, kb_id=int(kb_id))
-    with _validation_commit_view(conn, db_path, validated, kb_id=int(kb_id), document=doc_ref, keep_entity_ids=keep_entity_ids) as val_conn:
-        existing_rows = val_conn.execute("SELECT id, type, name, norm_name, aliases, props, observations, sources, provisional FROM entities WHERE kb_id=?", (int(kb_id),)).fetchall()
+    with _validation_commit_view(conn, db_path, kb_id=int(kb_id), document=doc_ref, keep_entity_ids=keep_entity_ids) as val_conn:
+        existing_rows = val_conn.execute("SELECT id, type, name, norm_name, aliases, props, observations, sources, provisional, worldview FROM entities WHERE kb_id=?", (int(kb_id),)).fetchall()
+        # The resolver never merges a `real` entity and a `fictional` entity (I1): the checks below skip a stored entity with the other worldview.
+        kb_type = worldview_mod.kb_knowledge_type(val_conn, int(kb_id))
         kb_entities_by_id: dict[str, Entity] = {}
         kb_entities_by_norm: dict[str, list[Entity]] = {}
         seen_norm_ent: set[tuple[str, str]] = set()
@@ -1384,6 +1391,7 @@ def _validate_and_normalize_payload(
                 observations=list(json.loads(er["observations"] or "[]")),
                 sources=list(json.loads(er["sources"] or "[]")),
                 provisional=bool(er["provisional"]),
+                worldview=er["worldview"],
             )
             kb_entities_by_id[ent.id] = ent
             for norm_val in [normalize_name(ent.name), *(normalize_name(alias) for alias in ent.aliases)]:
@@ -1423,10 +1431,11 @@ def _validate_and_normalize_payload(
             ent_provisional = is_prov_type
             if has_proposed and not _PROVISIONAL_TYPE_RE.match(str(ee.proposed_type).strip()):
                 errors.append({"field": f"entities[{idx}].proposed_type", "code": "invalid_proposed_type", "message": "proposed_type must match lowercase snake_case ^[a-z][a-z0-9_]{1,47}$."})
-            for o_idx, obs in enumerate(ee.observations):
-                obs_clean = str(obs or "").strip()
-                if not obs_clean or len(obs_clean) > MAX_OBSERVATION_LEN:
-                    errors.append({"field": f"entities[{idx}].observations[{o_idx}]", "code": "invalid_observation", "message": f"Observation must be 1..{MAX_OBSERVATION_LEN} characters."})
+            for obs_field, obs_list in (("observations", ee.observations), ("fictional_observations", ee.fictional_observations)):
+                for o_idx, obs in enumerate(obs_list):
+                    obs_clean = str(obs or "").strip()
+                    if not obs_clean or len(obs_clean) > MAX_OBSERVATION_LEN:
+                        errors.append({"field": f"entities[{idx}].{obs_field}[{o_idx}]", "code": "invalid_observation", "message": f"Observation must be 1..{MAX_OBSERVATION_LEN} characters."})
 
             ee_eid: str | None = None
             if ee.entity_id is not None:
@@ -1449,7 +1458,7 @@ def _validate_and_normalize_payload(
                         errors.append({"field": f"entities[{idx}].entity_id", "code": "unknown_entity_reference", "message": f"Referenced entity_id {eid!r} does not exist in your personal knowledge base."})
             else:
                 # Only for the relation gates of the dry run (`PP2` verification 1): the stored entity that the commit can merge this entity into. The store does not use it (`D15`).
-                gate_kb_id = _gate_predicted_kb_entity(val_conn, kb_id=int(kb_id), e_name=e_name, e_norm=e_norm, eff_type=eff_type, aliases=ee.aliases, provisional=has_proposed or is_prov_type, kb_entities_by_norm=kb_entities_by_norm)
+                gate_kb_id = _gate_predicted_kb_entity(val_conn, kb_id=int(kb_id), e_name=e_name, e_norm=e_norm, eff_type=eff_type, aliases=ee.aliases, provisional=has_proposed or is_prov_type, kb_entities_by_norm=kb_entities_by_norm, kb_type=kb_type, worldview=ee.worldview)
                 if gate_kb_id is not None:
                     gate_payload_kb_ids[idx] = gate_kb_id
 
@@ -1470,7 +1479,7 @@ def _validate_and_normalize_payload(
                     errors.append({"field": f"entities[{idx}].aliases[{a_idx}]", "code": "invalid_alias", "message": "Entity alias must not be empty."})
                     continue
                 for cand in kb_entities_by_norm.get(a_norm, []):
-                    if cand.sources == [document_id]:
+                    if cand.sources == [document_id] or worldview_conflict(kb_type, ee.worldview, cand):
                         continue
                     if ee_eid is None and a_norm == e_norm and tbox.is_disjoint_class(eff_type, cand.type):
                         continue
@@ -1478,7 +1487,7 @@ def _validate_and_normalize_payload(
                         errors.append({"field": f"entities[{idx}].aliases[{a_idx}]", "code": "hard_invariant_violation", "message": f"Alias {a_str!r} on {e_name!r} collides with existing entity {cand.name!r} violating hard invariants."})
                         break
             for cand in kb_entities_by_norm.get(e_norm, []):
-                if cand.sources == [document_id]:
+                if cand.sources == [document_id] or worldview_conflict(kb_type, ee.worldview, cand):
                     continue
                 if ee_eid is None and tbox.is_disjoint_class(eff_type, cand.type):
                     continue
@@ -1515,7 +1524,7 @@ def _validate_and_normalize_payload(
                     errors.append({"field": f"relations[{idx}].proposed_type", "code": "invalid_proposed_type", "message": "proposed_type must match lowercase snake_case ^[a-z][a-z0-9_]{1,47}$."})
 
         # The store plan gives the bridge target errors (`D26`) and the relation verdicts (`W7`): the dry run reports the verdicts that the store would drop as the item gates of `D3` and `D12`.
-        plan = es.plan_extraction(val_conn, validated, kb_id=int(kb_id), worldview=worldview_mod.effective_worldview(val_conn, int(kb_id)), document=doc_ref, references=es.EnvelopeReferences(entity_ids=entity_refs, relation_ids=relation_refs))
+        plan = es.plan_extraction(val_conn, validated, kb_id=int(kb_id), document=doc_ref, references=es.EnvelopeReferences(entity_ids=entity_refs, relation_ids=relation_refs))
         for store_err in plan.errors:
             errors.append({"field": store_err.field or "entities", "code": store_err.code, "message": store_err.message})
         gate_prediction = _GateEndpointPrediction(kb_entities_by_id=kb_entities_by_id, kb_entities_by_norm=kb_entities_by_norm, payload_by_norm=payload_by_norm, payload_kb_ids=gate_payload_kb_ids)
@@ -1547,14 +1556,12 @@ def _document_has_prior_graph_contributions(conn: sqlite3.Connection, document_i
 
 
 @contextmanager
-def _validation_commit_view(conn: sqlite3.Connection, db_path: Path | str, content: ClientExtractionPayload, *, kb_id: int, document: es.DocumentRef, keep_entity_ids: set[str]) -> Generator[sqlite3.Connection]:
-    """Yield a connection whose state matches what `_run_store_transaction` sees right before `plan_extraction` (earlier graph contributions rolled back and worldview hint applied) without keeping any writes.
+def _validation_commit_view(conn: sqlite3.Connection, db_path: Path | str, *, kb_id: int, document: es.DocumentRef, keep_entity_ids: set[str]) -> Generator[sqlite3.Connection]:
+    """Yield a connection whose state matches what `_run_store_transaction` sees right before `plan_extraction` (earlier graph contributions rolled back) without keeping any writes.
 
-    For a brand-new staged document with no prior contributions and no worldview hint change, yield ``conn`` directly with zero extra connection or lock overhead.
+    For a brand-new staged document with no prior contributions, yield ``conn`` directly with zero extra connection or lock overhead.
     """
-    has_prior = _document_has_prior_graph_contributions(conn, document.id, kb_id=kb_id)
-    needs_hint = es.worldview_hint_to_write(conn, content, kb_id=kb_id, document=document) is not None
-    if not has_prior and not needs_hint:
+    if not _document_has_prior_graph_contributions(conn, document.id, kb_id=kb_id):
         yield conn
         return
     val_conn = _open_atomic_conn(db_path)
@@ -1562,12 +1569,7 @@ def _validation_commit_view(conn: sqlite3.Connection, db_path: Path | str, conte
         # `begin_atomic` makes each nested `commit()` a no-op, thus no write of this transaction can stay.
         val_conn.begin_atomic()
         try:
-            if has_prior:
-                dbm.rollback_document_graph_contributions(val_conn, [document.id], prune_orphans=True, kb_id=kb_id, keep_entity_ids=keep_entity_ids)
-            if needs_hint:
-                hint_write = es.worldview_hint_to_write(val_conn, content, kb_id=kb_id, document=document)
-                if hint_write is not None:
-                    dbm.set_document_worldview_hint(val_conn, document.id, hint_write, kb_id=kb_id, commit=False)
+            dbm.rollback_document_graph_contributions(val_conn, [document.id], prune_orphans=True, kb_id=kb_id, keep_entity_ids=keep_entity_ids)
             yield val_conn
         finally:
             val_conn.rollback_atomic()
@@ -1577,19 +1579,10 @@ def _validation_commit_view(conn: sqlite3.Connection, db_path: Path | str, conte
 
 def document_ref(conn: sqlite3.Connection, document_id: str, *, kb_id: int) -> es.DocumentRef:
     """The stored document of an agent extraction for the store plan, with the same fields as the API path gives (``pipeline._extract_resolve_store_impl``)."""
-    row = conn.execute("SELECT title, content_hash, meta FROM documents WHERE id=? AND kb_id=?", (document_id, int(kb_id))).fetchone()
+    row = conn.execute("SELECT title, content_hash FROM documents WHERE id=? AND kb_id=?", (document_id, int(kb_id))).fetchone()
     if row is None:
         raise ClientExtractionError(404, "document_not_found", f"Document {document_id!r} is not in the knowledge base.")
-    stored_hint: str | None = None
-    if "worldview_hint" in dbm._column_names(conn, "documents"):
-        hint_row = conn.execute("SELECT worldview_hint FROM documents WHERE id=? AND kb_id=?", (document_id, int(kb_id))).fetchone()
-        stored_hint = hint_row[0] if hint_row is not None else None
-    try:
-        meta = json.loads(row["meta"] or "{}")
-    except ValueError:
-        meta = {}
-    meta_hint = meta.get("worldview_hint") if isinstance(meta, dict) else None
-    return es.DocumentRef(id=document_id, title=row["title"], content_hash=str(row["content_hash"] or ""), stored_worldview_hint=stored_hint, meta_worldview_hint=meta_hint)
+    return es.DocumentRef(id=document_id, title=row["title"], content_hash=str(row["content_hash"] or ""))
 
 
 def _planned_endpoint_type(conn: sqlite3.Connection, plan: es.StorePlan, index: int | None, ref_id: str | None) -> str | None:
@@ -1601,17 +1594,21 @@ def _planned_endpoint_type(conn: sqlite3.Connection, plan: es.StorePlan, index: 
     return None
 
 
-def _gate_predicted_kb_entity(conn: sqlite3.Connection, *, kb_id: int, e_name: str, e_norm: str, eff_type: str, aliases: Sequence[str], provisional: bool, kb_entities_by_norm: Mapping[str, list[Entity]]) -> str | None:
-    """The stored entity that the commit can merge a payload entity (without `entity_id`) into, as the agent validation found it before `PP2`: one exact-name match, else one alias match, else one match of a submitted alias. Return None when no match or more than one match is found.
+def _gate_predicted_kb_entity(conn: sqlite3.Connection, *, kb_id: int, e_name: str, e_norm: str, eff_type: str, aliases: Sequence[str], provisional: bool, kb_entities_by_norm: Mapping[str, list[Entity]], kb_type: Worldview | None, worldview: Worldview | None) -> str | None:
+    """The stored entity that the commit can merge a payload entity (without `entity_id`) into, as the agent validation found it before `PP2`: one exact-name match, else one alias match, else one match of a submitted alias. Return None when no match or more than one match is found. A stored entity with the other worldview is never a match (I1, ``resolver.worldview_conflict``).
 
     Validation only (`PP2` verification 1): the relation gates of the dry run use the result to predict an endpoint. The store does not use it; the store finds each endpoint among the payload entities and the envelope references (`D15`).
     """
-    exact_kb_matches = [cand for cand in kb_entities_by_norm.get(e_norm, []) if normalize_name(cand.name) == e_norm and not tbox.is_disjoint_class(eff_type, cand.type) and passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=provisional)]
+
+    def _stored(norm: str) -> list[Entity]:
+        return [cand for cand in kb_entities_by_norm.get(norm, []) if not worldview_conflict(kb_type, worldview, cand)]
+
+    exact_kb_matches = [cand for cand in _stored(e_norm) if normalize_name(cand.name) == e_norm and not tbox.is_disjoint_class(eff_type, cand.type) and passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=provisional)]
     if len(exact_kb_matches) == 1:
         return exact_kb_matches[0].id
     if exact_kb_matches:
         return None
-    alias_kb_matches = [cand for cand in kb_entities_by_norm.get(e_norm, []) if not tbox.is_disjoint_class(eff_type, cand.type) and passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=provisional) and e_norm not in alias_store.excluded_norms(conn, int(kb_id), cand.id)]
+    alias_kb_matches = [cand for cand in _stored(e_norm) if not tbox.is_disjoint_class(eff_type, cand.type) and passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=provisional) and e_norm not in alias_store.excluded_norms(conn, int(kb_id), cand.id)]
     if len(alias_kb_matches) == 1:
         return alias_kb_matches[0].id
     submitted_alias_matches: dict[str, Entity] = {}
@@ -1620,7 +1617,7 @@ def _gate_predicted_kb_entity(conn: sqlite3.Connection, *, kb_id: int, e_name: s
         a_norm = normalize_name(a_str)
         if not a_norm:
             continue
-        for cand in kb_entities_by_norm.get(a_norm, []):
+        for cand in _stored(a_norm):
             if a_norm != normalize_name(cand.name):
                 if a_norm in alias_store.excluded_norms(conn, int(kb_id), cand.id):
                     continue
@@ -2192,8 +2189,6 @@ def submit_client_extraction(
         "proposals_logged": store.proposals,
         # The relations that the store did not write after the entity resolution of the commit (`D17`): a merge can change an endpoint after a clean dry run.
         "relations_dropped": [{"field": f"relations[{index}]", "code": code, "message": f"The relation was not stored: {code} after the entity resolution of the commit."} for index, code in store.relations_dropped],
-        # The campaign notices of the new document, with the shape of `IngestReport.notices` of the API path (`D19`). The notice of the day is given one time for each account and day; the user gets it from this result. None when the post-commit hooks did not start.
-        "notices": None if store.notices is None else [dict(notice) for notice in store.notices],
         # The use of the `judgements` of the payload, also in `meta.client_extraction.judgements` (interpretation 14).
         "judgements": judgement_summary(store),
         "errors": [],
@@ -2246,7 +2241,7 @@ def _run_store_transaction(atomic_conn: _AtomicConnection, inputs: _StoreInputs,
 
     Mode ``simulate`` (dry run): `extraction_store.apply_extraction` stops after the watch step; the caller always rolls back the transaction (``rollback_atomic``). Mode ``atomic`` (commit): `extraction_store.apply_extraction` calls ``commit_atomic`` and then runs the hooks on a new connection.
 
-    The steps: the answers of the payload are checked against the issued request ids of the claim before the claim ends (`PO9` option C, 422 ``unknown_judgement_request``); the guarded ``documents`` UPDATE ends the claim (409 when the claim changed); the issued ids of the claim go in the same transaction; the renditions; the clean-up of the earlier run (`D22`); the worldview hint; the ``extractions`` row; the plan in the transaction with the cleaned summary as the context of the relation judgements (the summary that the API path stores); the envelope keys of ``meta``; the inbox row; the watch gate (`agent_watch_gate`); the store with the port `extraction_store.AgentJudgements`.
+    The steps: the answers of the payload are checked against the issued request ids of the claim before the claim ends (`PO9` option C, 422 ``unknown_judgement_request``); the guarded ``documents`` UPDATE ends the claim (409 when the claim changed); the issued ids of the claim go in the same transaction; the renditions; the clean-up of the earlier run (`D22`); the ``extractions`` row; the plan in the transaction with the cleaned summary as the context of the relation judgements (the summary that the API path stores); the envelope keys of ``meta``; the inbox row; the watch gate (`agent_watch_gate`); the store with the port `extraction_store.AgentJudgements`.
     """
     validated = inputs.validated
     kb_id = int(inputs.kb_id)
@@ -2303,19 +2298,13 @@ def _run_store_transaction(atomic_conn: _AtomicConnection, inputs: _StoreInputs,
         "template_version": rendition_template(PRIMARY_RENDITION_TEMPLATE).version,
         "expected_content_hash": inputs.expected_content_hash,
     }
-    if validated.worldview_hint is not None:
-        raw_response["worldview_hint"] = validated.worldview_hint
-    # The worldview hint is written before the plan, with the rule of the API path: the bridge validation of the plan reads the worldview of the stored document.
     doc_ref = document_ref(atomic_conn, doc_id, kb_id=kb_id)
-    hint_write = es.worldview_hint_to_write(atomic_conn, validated, kb_id=kb_id, document=doc_ref)
-    if hint_write is not None:
-        dbm.set_document_worldview_hint(atomic_conn, doc_id, hint_write, kb_id=kb_id, commit=False)
     dbm.log_extraction(atomic_conn, document_id=doc_id, provider="agent_client", model=inputs.cleaned_model or "", prompt_version=PROMPT_VERSION, raw_response=json.dumps(raw_response, ensure_ascii=False), kb_id=kb_id)
     ext_row = atomic_conn.execute("SELECT id FROM extractions WHERE document_id=? AND kb_id=? ORDER BY id DESC LIMIT 1", (doc_id, kb_id)).fetchone()
     ext_id = int(ext_row[0]) if ext_row is not None else None
 
-    # The one store function of both paths (EXTRACTION_PATH_PARITY_DESIGN.md Section 9.2). The plan is made again in the transaction, after the worldview hint and the clean-up of the earlier run.
-    plan = es.plan_extraction(atomic_conn, validated, kb_id=kb_id, worldview=worldview_mod.effective_worldview(atomic_conn, kb_id), document=doc_ref, references=references)
+    # The one store function of both paths (EXTRACTION_PATH_PARITY_DESIGN.md Section 9.2). The plan is made again in the transaction, after the clean-up of the earlier run.
+    plan = es.plan_extraction(atomic_conn, validated, kb_id=kb_id, document=doc_ref, references=references)
     if plan.errors:
         first_error = plan.errors[0]
         raise ClientExtractionError(first_error.status_code, first_error.code, first_error.message, errors=[{"field": e.field or "entities", "code": e.code, "message": e.message} for e in plan.errors])

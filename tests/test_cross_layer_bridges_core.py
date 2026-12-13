@@ -10,7 +10,6 @@ from pathlib import Path
 
 import pytest
 
-from claire.collaboration import worldview
 from claire.core.config import Settings
 from claire.extract.decision import ResolutionDecision, rollback_resolution
 from claire.federation.knowledge import remote_kbs
@@ -49,17 +48,17 @@ def _insert_kb(conn: sqlite3.Connection, kb_id: int, label: str, *, is_personal:
     )
 
 
-def _insert_doc(conn: sqlite3.Connection, doc_id: str, kb_id: int, *, title: str = "Doc", hidden: int = 0, worldview_hint: str | None = None) -> None:
+def _insert_doc(conn: sqlite3.Connection, doc_id: str, kb_id: int, *, title: str = "Doc", hidden: int = 0) -> None:
     conn.execute(
-        "INSERT INTO documents (id, kb_id, url, canonical_url, title, raw_text, hidden, worldview_hint, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1.0)",
-        (doc_id, kb_id, f"https://example.com/{kb_id}/{doc_id}", f"https://example.com/{kb_id}/{doc_id}", title, f"Text for {title}", hidden, worldview_hint),
+        "INSERT INTO documents (id, kb_id, url, canonical_url, title, raw_text, hidden, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1.0)",
+        (doc_id, kb_id, f"https://example.com/{kb_id}/{doc_id}", f"https://example.com/{kb_id}/{doc_id}", title, f"Text for {title}", hidden),
     )
 
 
-def _insert_entity(conn: sqlite3.Connection, ent_id: str, kb_id: int, name: str, *, etype: str = "Concept", sources: list[str] | None = None, observations: list[str] | None = None) -> None:
+def _insert_entity(conn: sqlite3.Connection, ent_id: str, kb_id: int, name: str, *, etype: str = "Concept", sources: list[str] | None = None, observations: list[str] | None = None, worldview: str | None = None) -> None:
     dbm.upsert_entity(
         conn,
-        Entity(id=ent_id, type=etype, name=name, aliases=[], observations=observations or [], sources=sources or []),
+        Entity(id=ent_id, type=etype, name=name, aliases=[], observations=observations or [], sources=sources or [], worldview=worldview),
         kb_id=kb_id,
         commit=False,
     )
@@ -105,7 +104,6 @@ def test_ontology_bridges_pure_module_and_worldview_matrix() -> None:
         ("real", "real", bridges.BridgeKind.CANON_VARIANT_OF),
         ("real", "fictional", bridges.BridgeKind.CANON_VARIANT_OF),
         ("fictional", "real", bridges.BridgeKind.CANON_VARIANT_OF),
-        ("mixed", "fictional", bridges.BridgeKind.ABOUT_WORK),
         ("real", "unknown", bridges.BridgeKind.ABOUT_WORK),
         ("real", "fictional", "unknown_bridge_kind"),
     )
@@ -275,10 +273,11 @@ def test_subscription_quota_lifecycle_transitions_and_portal_subgraph(tmp_path: 
         t_b = themes_store.create_theme(conn, label="Chronicle 1999 B", knowledge_type="fictional")
         t_r = themes_store.create_theme(conn, label="Studio Azure Theme", knowledge_type="real")
 
-        _insert_doc(conn, "doc_p1", personal.id, title="Studio Azure Interview", worldview_hint="real")
-        _insert_entity(conn, "ent_p_work", personal.id, "Chronicle 1999", etype="Concept", sources=["doc_p1"])
-        _insert_entity(conn, "ent_p_char", personal.id, "Vesper", etype="Concept", sources=["doc_p1"])
-        _insert_entity(conn, "ent_p_studio", personal.id, "Studio Azure", etype="Org", sources=["doc_p1"])
+        _insert_doc(conn, "doc_p1", personal.id, title="Studio Azure Interview")
+        # The interview mentions the work and its character: the entities are real (a real document discusses them).
+        _insert_entity(conn, "ent_p_work", personal.id, "Chronicle 1999", etype="Concept", sources=["doc_p1"], worldview="real")
+        _insert_entity(conn, "ent_p_char", personal.id, "Vesper", etype="Concept", sources=["doc_p1"], worldview="real")
+        _insert_entity(conn, "ent_p_studio", personal.id, "Studio Azure", etype="Org", sources=["doc_p1"], worldview="real")
 
         _insert_doc(conn, "doc_fa1", fic_primary.id, title="Lore A1")
         _insert_entity(conn, "ent_fa_work", fic_primary.id, "Chronicle 1999", etype="Concept", sources=["doc_fa1"], observations=["Chronicle 1999 lore."])
@@ -342,6 +341,10 @@ def test_subscription_quota_lifecycle_transitions_and_portal_subgraph(tmp_path: 
         # 2 anchors + at most 6 satellites = <= 8 nodes.
         assert len(portal["layers"][0]["nodes"]) == 8
         assert len(portal["bridges"]) == 2
+        # The worldviews come from the units: the source entity (real) and the fictional theme layer; a not-judged node of a shared knowledge base takes its knowledge type.
+        assert portal["layers"][0]["knowledge_type"] == "fictional"
+        assert {n["worldview"] for n in portal["layers"][0]["nodes"]} == {"fictional"}
+        assert {(b["source_worldview"], b["target_worldview"]) for b in portal["bridges"]} == {("real", "fictional")}
 
         # Lifecycle 1: Theme merge (t_a -> t_b) moves subscriptions & bridges and deduplicates conflicts.
         themes_store.merge_themes(conn, source_id=t_a["id"], target_id=t_b["id"])
@@ -406,11 +409,10 @@ def test_subscription_quota_lifecycle_transitions_and_portal_subgraph(tmp_path: 
         assert acc_sug["status"] == "accepted"
         assert acc_br["status"] == "active" and acc_br["origin"] == "suggestion_accepted"
 
-        # Flip personal KB worldview to fictional -> same_subject_cross_layer to real theme becomes invalid -> rejected.
-        conn.execute("UPDATE knowledge_bases SET effective_knowledge_type='fictional' WHERE id=?", (personal.id,))
-        conn.execute("UPDATE cross_layer_bridges SET source_document_id=NULL WHERE id=?", (acc_br["id"],))
+        # Judge the source entity fictional -> same_subject_cross_layer to the real theme becomes invalid -> rejected.
+        conn.execute("UPDATE entities SET worldview='fictional' WHERE id='ent_p_studio' AND kb_id=?", (personal.id,))
         wv_counts = layer_bridges.on_worldview_changed(conn, kb_id=personal.id)
-        assert wv_counts["bridges_rejected"] >= 1
+        assert wv_counts["bridges_rejected"] >= 1 and wv_counts["bridges_unjudged"] == 0
         rejected_br = layer_bridges.get_bridge(conn, acc_br["id"])
         assert rejected_br is not None and rejected_br["status"] == "rejected"
         conn.commit()
@@ -418,51 +420,53 @@ def test_subscription_quota_lifecycle_transitions_and_portal_subgraph(tmp_path: 
         conn.close()
 
 
-def test_worldview_mention_bridge_non_contamination_and_firewall(tmp_path: Path) -> None:
+def test_bridge_source_worldview_is_the_effective_worldview_of_the_source_entity(tmp_path: Path) -> None:
     conn = dbm.connect(tmp_path / "claire.db")
     try:
         dbm.init_db(conn)
         _insert_account(conn, 2, "alice")
-        _insert_kb(conn, 10, "Alice Home", is_personal=1, knowledge_type=None, effective_knowledge_type="real", account_id=2)
+        _insert_kb(conn, 10, "Alice Home", is_personal=1, knowledge_type=None, account_id=2)
         _insert_kb(conn, 11, "Chronicle 1999 Lore", is_personal=0, knowledge_type="fictional")
+        _insert_kb(conn, 12, "Vienna History", is_personal=0, knowledge_type="real")
         t_fic = themes_store.create_theme(conn, label="Chronicle 1999", knowledge_type="fictional")
         themes_store.add_theme_member(conn, theme_id=t_fic["id"], kb_id=11, source="admin")
 
-        _insert_doc(conn, "doc_interview", 10, title="Studio Azure Interview on Chronicle 1999", worldview_hint="real")
-        _insert_entity(conn, "ent_work", 10, "Chronicle 1999", etype="Concept", sources=["doc_interview"])
-        _insert_entity(conn, "ent_fic_work", 11, "Chronicle 1999", etype="Concept", sources=[])
+        _insert_doc(conn, "doc_mixed", 10, title="Notes on Chronicle 1999 and Vienna")
+        # One personal document gives a real mention of the work, a fictional character, a fictional place, and an entity that is not judged.
+        _insert_entity(conn, "ent_work", 10, "Chronicle 1999", etype="Concept", sources=["doc_mixed"], worldview="real")
+        _insert_entity(conn, "ent_vesper", 10, "Vesper", etype="Concept", sources=["doc_mixed"], worldview="fictional")
+        _insert_entity(conn, "ent_fic_vienna", 10, "Vienna 1913", etype="Concept", sources=["doc_mixed"], worldview="fictional")
+        _insert_entity(conn, "ent_unjudged", 10, "Studio Azure", etype="Concept", sources=["doc_mixed"])
+        _insert_entity(conn, "ent_fic_work", 11, "Chronicle 1999", etype="Concept")
+        _insert_entity(conn, "ent_fic_vesper", 11, "Vesper", etype="Concept")
+        _insert_entity(conn, "ent_real_vienna", 12, "Vienna", etype="Concept")
 
-        # Matching fictional theme via kb_document_matches + Mention bridge (about_work) must NOT flip real KB to fictional.
-        themes_store.save_document_match(conn, document_id="doc_interview", kb_id=10, theme_id=t_fic["id"], knowledge_type="fictional", score=0.92, now=1.0)
-        layer_bridges.upsert_bridge(
-            conn,
-            source_kb_id=10,
-            source_entity_id="ent_work",
-            source_document_id="doc_interview",
-            target_theme_id=t_fic["id"],
-            resolved_target_kb_id=11,
-            resolved_target_entity_id="ent_fic_work",
-            target_norm_name="Chronicle 1999",
-            target_entity_type="Concept",
-            bridge_kind="about_work",
-            origin="ingest_grounded",
-        )
-        assert worldview.document_worldview(conn, 10, "doc_interview") == "real"
-        assert worldview._personal_has_fictional_signals(conn, 10) is False
-        assert worldview.recompute_personal_worldview(conn, 10, now=5.0) == "real"
-        assert worldview.effective_worldview(conn, 10) == "real"
+        def _theme_bridge(source_entity_id: str, target_entity_id: str, kind: str) -> dict:
+            return layer_bridges.upsert_bridge(conn, source_kb_id=10, source_entity_id=source_entity_id, source_document_id="doc_mixed", target_theme_id=t_fic["id"], resolved_target_kb_id=11, resolved_target_entity_id=target_entity_id, target_norm_name="Chronicle 1999", target_entity_type="Concept", bridge_kind=kind, origin="manual")
 
-        # Untyped document (worldview_hint=None) with fictional match still fails closed to fictional.
-        _insert_doc(conn, "doc_untyped", 10, title="Untyped Lore", worldview_hint=None)
-        themes_store.save_document_match(conn, document_id="doc_untyped", kb_id=10, theme_id=t_fic["id"], knowledge_type="fictional", score=0.9, now=1.0)
-        assert worldview.document_worldview(conn, 10, "doc_untyped") == "fictional"
-        assert worldview._personal_has_fictional_signals(conn, 10) is True
-        assert worldview.recompute_personal_worldview(conn, 10, now=10.0) == "fictional"
+        # A real entity of a personal knowledge base follows the real rules: a mention bridge to the fictional work.
+        assert _theme_bridge("ent_work", "ent_fic_work", "about_work")["status"] == "active"
+        # A fictional entity of the same document follows the fictional rules: canon_variant_of to a fictional layer, based_on_real to a real layer.
+        assert _theme_bridge("ent_vesper", "ent_fic_vesper", "canon_variant_of")["status"] == "active"
+        with pytest.raises(bridges.BridgeWorldviewError) as fic_exc:
+            _theme_bridge("ent_vesper", "ent_fic_vesper", "about_work")
+        assert fic_exc.value.code == "bridge_kind_worldview_mismatch"
+        based = layer_bridges.upsert_bridge(conn, source_kb_id=10, source_entity_id="ent_fic_vienna", target_kb_id=12, resolved_target_kb_id=12, resolved_target_entity_id="ent_real_vienna", target_norm_name="Vienna", target_entity_type="Concept", bridge_kind="based_on_real", origin="manual")
+        assert based["status"] == "active"
 
-        # Unidirectional firewall remains intact.
-        with pytest.raises(worldview.WorldviewFirewallError) as fw_exc:
-            worldview.check_worldview_firewall("fictional", "real", operation="contribute")
-        assert fw_exc.value.code == "worldview_firewall_blocked"
+        # A not-judged entity of a personal knowledge base has no source worldview: the bridge is refused with a reason and a remedy (rule U10).
+        with pytest.raises(layer_bridges.LayerBridgeError) as unjudged_exc:
+            _theme_bridge("ent_unjudged", "ent_fic_work", "about_work")
+        assert unjudged_exc.value.code == "bridge_source_unjudged"
+        assert unjudged_exc.value.status_code == 422
+        assert unjudged_exc.value.details == {"source_entity_id": "ent_unjudged"}
+        assert str(unjudged_exc.value) == layer_bridges.BRIDGE_SOURCE_UNJUDGED_MESSAGE
+
+        # A bridge whose source entity is not judged any more cannot be validated again: it does not change and it is counted.
+        conn.execute("UPDATE entities SET worldview=NULL WHERE id='ent_work' AND kb_id=10")
+        counts = layer_bridges.on_worldview_changed(conn, kb_id=10)
+        assert counts == {"bridges_rejected": 0, "bridges_unjudged": 1}
+        assert {r[0] for r in conn.execute("SELECT status FROM cross_layer_bridges WHERE source_kb_id=10")} == {"active"}
         conn.commit()
     finally:
         conn.close()
@@ -488,12 +492,12 @@ def test_purge_heal_rollback_and_delete_kb_cleanup(tmp_path: Path) -> None:
         themes_store.add_theme_member(conn, theme_id=t_fic["id"], kb_id=fic_shared.id, source="admin")
         themes_store.add_theme_member(conn, theme_id=t_fic["id"], kb_id=fic_fallback.id, source="admin")
 
-        _insert_doc(conn, "doc_keep", personal.id, title="Keep Doc", worldview_hint="real")
-        _insert_doc(conn, "doc_rb", personal.id, title="Rollback Doc", worldview_hint="real")
-        _insert_doc(conn, "doc_purge", personal.id, title="Purge Doc", worldview_hint="real")
-        _insert_doc(conn, "doc_fic_src", fic_shared.id, title="Fic Src", worldview_hint="fictional")
+        _insert_doc(conn, "doc_keep", personal.id, title="Keep Doc")
+        _insert_doc(conn, "doc_rb", personal.id, title="Rollback Doc")
+        _insert_doc(conn, "doc_purge", personal.id, title="Purge Doc")
+        _insert_doc(conn, "doc_fic_src", fic_shared.id, title="Fic Src")
 
-        _insert_entity(conn, "ent_shared", personal.id, "Vesper", etype="Concept", sources=["doc_keep", "doc_rb", "doc_purge"], observations=["Base obs"])
+        _insert_entity(conn, "ent_shared", personal.id, "Vesper", etype="Concept", sources=["doc_keep", "doc_rb", "doc_purge"], observations=["Base obs"], worldview="real")
         _insert_entity(conn, "ent_fic_vesper", fic_shared.id, "Vesper", etype="Concept", sources=["doc_fic_src"])
         _insert_entity(conn, "ent_fic_apple", fic_shared.id, "Apple", etype="Concept", sources=["doc_fic_src"])
 
@@ -606,10 +610,10 @@ def test_v72_to_v73_idempotent_migration_and_direct_kb_reference_layers(tmp_path
         _insert_kb(conn, 20, "Alice Personal", is_personal=1, knowledge_type=None, effective_knowledge_type="real", account_id=2)
         _insert_kb(conn, 21, "Reverse: 1999", is_personal=0, knowledge_type="fictional", effective_knowledge_type="fictional")
         _insert_kb(conn, 22, "제과", is_personal=0, knowledge_type="real", effective_knowledge_type="real")
-        _insert_doc(conn, "doc_p_1", 20, title="Personal Note", worldview_hint="real")
+        _insert_doc(conn, "doc_p_1", 20, title="Personal Note")
         _insert_doc(conn, "doc_rev_1", 21, title="Vienna 1913 Chapter")
         _insert_doc(conn, "doc_pastry_1", 22, title="Viennese Tortes")
-        _insert_entity(conn, "ent_p_vesper", 20, "Vesper", etype="Person", sources=["doc_p_1"])
+        _insert_entity(conn, "ent_p_vesper", 20, "Vesper", etype="Person", sources=["doc_p_1"], worldview="real")
         _insert_entity(conn, "ent_rev_torte", 21, "Sachertorte Clue", etype="Concept", sources=["doc_rev_1"], observations=["Fictional clue referencing Viennese chocolate cake"])
         _insert_entity(conn, "ent_pastry_sacher", 22, "Sachertorte", etype="Concept", sources=["doc_pastry_1"], observations=["Real Austrian chocolate cake created in Vienna in 1832"])
 
@@ -751,27 +755,29 @@ def test_global_real_auto_projection_cb7_tiebreak_and_optout(tmp_path: Path) -> 
 
     conn = dbm.connect(s.db_file)
     try:
-        _insert_doc(conn, "doc_f_sh", fic_shared.id, title="Vienna 1913", worldview_hint="fictional")
+        _insert_doc(conn, "doc_f_sh", fic_shared.id, title="Vienna 1913")
         _insert_entity(conn, "ent_f_cake", fic_shared.id, "Sachertorte", etype="Concept", sources=["doc_f_sh"])
         _insert_entity(conn, "ent_f_tool", fic_shared.id, "Franz Sacher", etype="Tool", sources=["doc_f_sh"])
         _insert_entity(conn, "ent_f_priv_only", fic_shared.id, "SecretKey", etype="Concept", sources=["doc_f_sh"])
 
-        _insert_doc(conn, "doc_f_pers", fic_personal.id, title="Personal Fic Draft", worldview_hint="fictional")
-        _insert_entity(conn, "ent_fp_cake", fic_personal.id, "Sachertorte", etype="Concept", sources=["doc_f_pers"])
-        worldview.recompute_personal_worldview(conn, fic_personal.id)
+        _insert_doc(conn, "doc_f_pers", fic_personal.id, title="Personal Fic Draft")
+        _insert_entity(conn, "ent_fp_cake", fic_personal.id, "Sachertorte", etype="Concept", sources=["doc_f_pers"], worldview="fictional")
+        # Tier 1 applies to each fictional entity of a personal knowledge base, not to a real or not-judged entity.
+        _insert_entity(conn, "ent_fp_real_baker", fic_personal.id, "Franz Sacher", etype="Person", sources=["doc_f_pers"], worldview="real")
+        _insert_entity(conn, "ent_fp_unjudged_cake", fic_personal.id, "Sachertorte Recipe", etype="Concept", sources=["doc_f_pers"])
 
-        _insert_doc(conn, "doc_r_p1", real_pastry.id, title="Sacher Recipe", worldview_hint="real")
-        _insert_doc(conn, "doc_r_p2", real_pastry.id, title="Sacher History", worldview_hint="real")
+        _insert_doc(conn, "doc_r_p1", real_pastry.id, title="Sacher Recipe")
+        _insert_doc(conn, "doc_r_p2", real_pastry.id, title="Sacher History")
         _insert_entity(conn, "ent_r_cake_1", real_pastry.id, "Sachertorte", etype="Concept", sources=["doc_r_p1", "doc_r_p2"], observations=["1832 chocolate cake."])
         _insert_entity(conn, "ent_r_baker", real_pastry.id, "Franz Sacher", etype="Person", sources=["doc_r_p1"], observations=["Austrian confectioner."])
 
-        _insert_doc(conn, "doc_r_tie", real_tie.id, title="Cafe Sacher", worldview_hint="real")
+        _insert_doc(conn, "doc_r_tie", real_tie.id, title="Cafe Sacher")
         _insert_entity(conn, "ent_r_cake_2", real_tie.id, "Sachertorte", etype="Concept", sources=["doc_r_tie"], observations=["Vienna cake."])
 
-        _insert_doc(conn, "doc_r_priv", real_priv.id, title="Private Doc", worldview_hint="real")
+        _insert_doc(conn, "doc_r_priv", real_priv.id, title="Private Doc")
         _insert_entity(conn, "ent_r_priv", real_priv.id, "SecretKey", etype="Concept", sources=["doc_r_priv"])
 
-        _insert_doc(conn, "doc_r_rd", real_reader.id, title="Other Real Doc", worldview_hint="real")
+        _insert_doc(conn, "doc_r_rd", real_reader.id, title="Other Real Doc")
         _insert_entity(conn, "ent_r_rd", real_reader.id, "Eiffel Tower", etype="Concept", sources=["doc_r_rd"])
         conn.commit()
 
@@ -789,6 +795,7 @@ def test_global_real_auto_projection_cb7_tiebreak_and_optout(tmp_path: Path) -> 
 
         v_pers = layer_bridges.list_virtual_bridges_for_kb(conn, kb_id=fic_personal.id)
         assert len(v_pers) == 1 and v_pers[0]["origin"] == "global_real_auto" and v_pers[0]["resolved_target_kb_id"] == real_pastry.id
+        assert v_pers[0]["source_entity_id"] == "ent_fp_cake"
 
         # real -> real is NOT globally auto-projected.
         assert layer_bridges.list_virtual_bridges_for_kb(conn, kb_id=real_reader.id) == []
@@ -835,11 +842,11 @@ def test_theme_layer_bridges_zero_duplication_and_cleanup(tmp_path: Path) -> Non
         themes_store.add_theme_member(conn, theme_id=t_src["id"], kb_id=fic_a.id, source="admin")
         themes_store.add_theme_member(conn, theme_id=t_src["id"], kb_id=fic_b.id, source="admin")
 
-        _insert_doc(conn, "doc_a", fic_a.id, title="Alpha Cathedral", worldview_hint="fictional")
+        _insert_doc(conn, "doc_a", fic_a.id, title="Alpha Cathedral")
         _insert_entity(conn, "ent_a_fly", fic_a.id, "Flying Buttress Clue", etype="Concept", sources=["doc_a"])
-        _insert_doc(conn, "doc_b", fic_b.id, title="Beta Cathedral", worldview_hint="fictional")
+        _insert_doc(conn, "doc_b", fic_b.id, title="Beta Cathedral")
         _insert_entity(conn, "ent_b_fly", fic_b.id, "Flying Buttress Clue", etype="Concept", sources=["doc_b"])
-        _insert_doc(conn, "doc_r", real_curated.id, title="Gothic Vaulting", worldview_hint="real")
+        _insert_doc(conn, "doc_r", real_curated.id, title="Gothic Vaulting")
         _insert_entity(conn, "ent_r_fly", real_curated.id, "Flying Buttress", etype="Concept", sources=["doc_r"], observations=["Masonry arch support."])
 
         # Store 1 row in theme_layer_subscriptions & 1 row in theme_layer_bridges -> projects into BOTH sibling fictional KBs with 0 rows in cross_layer_bridges.

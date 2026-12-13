@@ -25,11 +25,11 @@ RULE = {"state": "active", "memberships": False, "mutual": True, "include_upload
 
 
 def _document(world, account_id: int, name: str, entities: list[str], *, source_type: str = "web", url: bool = True) -> str:  # noqa: F811
-    """One document of the personal knowledge base of the account, with its extraction and its entities (the keys of the document match)."""
+    """One document of the personal knowledge base of the account, with its judged extraction (each entity ``real``) and its entities (the keys of the document match)."""
     kb_id = world.manager.personal_kb_for(account_id).id
     document_id = f"doc_{name}"
     address = f"https://example.org/{name}" if url else None
-    extraction = {"summary": name, "key_claims": [], "entities": [{"name": e, "type": "Concept", "aliases": [], "observations": [f"{e} in {name}."]} for e in entities], "relations": []}
+    extraction = {"summary": name, "key_claims": [], "entities": [{"name": e, "type": "Concept", "aliases": [], "worldview": "real", "observations": [f"{e} in {name}."]} for e in entities], "relations": []}
     conn = dbm.connect(world.settings.db_file)
     try:
         conn.execute(
@@ -196,33 +196,45 @@ def test_switch_off_stops_each_run_and_uploads_need_the_rule(world) -> None:  # 
     assert _contributions(world, world.kb["id"]) == [(web, "auto", "visible", False)]
 
 
-def test_level_low_pauses_the_rule_and_the_new_document_hook_runs_it(world) -> None:  # noqa: F811
+def test_the_new_document_hook_runs_the_rule_for_that_document_only(world) -> None:  # noqa: F811
     client, s = world.client, world.settings
-    first = _document(world, BEN, "first", KOREA)
+    _document(world, BEN, "first", KOREA)
     assert client.patch(f"{world.base}/", json={"seed_entities": ["Korea", "Seoul"]}, headers=world.ann).status_code == 200
-    assert client.put("/api/admin/auto-contribution", json={"state": "on"}, headers=world.admin).status_code == 200
     rule = {"state": "active", "memberships": True, "mutual": False, "include_uploads": False, "themes": []}
-
-    # The reputation ``low`` pauses the automatic contribution (Section 8.6).
-    personal_id = world.manager.personal_kb_for(BEN).id
-    conn = dbm.connect(s.db_file)
-    try:
-        fiction = themes_store.create_theme(conn, label="Novels", knowledge_type="fictional")
-        themes_store.save_document_match(conn, document_id=first, kb_id=personal_id, theme_id=fiction["id"], knowledge_type="fictional", score=0.9)
-        conn.commit()
-    finally:
-        conn.close()
+    # The rule is saved while the server switch is off: no run, and the document ``first`` stays in the personal knowledge base only.
     assert step_up_request(client, s, "PUT", "/api/auto-rule", account_id=BEN, json=rule).json()["contributions"] == 0
+    personal_id = world.manager.personal_kb_for(BEN).id
     second = _document(world, BEN, "second", KOREA)
     conn = dbm.connect(s.db_file)
     try:
-        themes_store.delete_document_matches_of_kb(conn, personal_id)
+        auto_contribution.set_switch(conn, True, updated_by=1)
         conn.commit()
         # After the extraction of a new document, the rule runs for that document only (the hook of the ingest pipeline).
         from claire.ingest.pipeline import _auto_contribute_document
 
         _auto_contribute_document(conn, s, kb_id=personal_id, document_id=second)
         assert [(r["source_document_id"], r["origin"], r["state"]) for r in kb_collab.list_contributions(conn, world.kb["id"])] == [(second, "auto", "merging")]
+    finally:
+        conn.close()
+
+
+def test_candidates_give_the_firewall_result_and_the_plan_leaves_out_a_refused_document(world) -> None:  # noqa: F811
+    """KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9: the automatic contribution uses the projection of a direct contribution. A candidate tells the refusal and the counts; a refused document does not take the place of a document that can go."""
+    judged = _document(world, BEN, "judged", KOREA)
+    unjudged = _document(world, BEN, "unjudged", KOREA)
+    assert world.client.patch(f"{world.base}/", json={"seed_entities": ["Korea", "Seoul"]}, headers=world.ann).status_code == 200
+    personal_id = world.manager.personal_kb_for(BEN).id
+    conn = dbm.connect(world.settings.db_file)
+    try:
+        stored = json.loads(conn.execute("SELECT raw_response FROM extractions WHERE document_id=?", (unjudged,)).fetchone()[0])
+        stored["entities"] = [{k: v for k, v in e.items() if k != "worldview"} for e in stored["entities"]]
+        conn.execute("UPDATE extractions SET raw_response=? WHERE document_id=?", (json.dumps(stored), unjudged))
+        conn.commit()
+        found = auto_contribution.candidates(conn, account_id=BEN, personal_kb_id=personal_id, kb_id=world.kb["id"], include_uploads=False)
+        assert sorted((c["document"], c["refusal"], c["kept_statements"], c["dropped_statements"]) for c in found) == [(judged, None, 3, 0), (unjudged, "worldview_unjudged", 0, 0)]
+        rule = {"state": "active", "to_memberships": True, "to_mutual": False, "include_uploads": False, "theme_ids": []}
+        planned = auto_contribution.plan(conn, BEN, rule, origin=None)
+        assert [(t["kb_id"], t["mode"], [d["document"] for d in t["documents"]]) for t in planned] == [(world.kb["id"], "direct", [judged])]
     finally:
         conn.close()
 

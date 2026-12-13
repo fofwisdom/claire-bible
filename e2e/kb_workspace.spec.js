@@ -3,7 +3,7 @@ const { authenticateOwner, json, watchErrors, expectNoRawKeys, kbInfo, kbItem, i
 
 test.use({ serviceWorkers: 'block' });
 
-// The workspace of a shared knowledge base ("/kb/101/": the shared knowledge base bar of app.js with the buttons of kb_dialogs.js), and the campaign notices of the ingest dialog (ingest_dialogs.js, design Section 8.7). The membership, the contribution, the fork, the ingest stream, and the submission get fixed answers in the shapes of api/server.py ("_shared_kb_root", "kb_membership_route", "kb_contribute_route", "kb_forks_route", "campaign.notices_for_ingest", "_submission_view").
+// The workspace of a shared knowledge base ("/kb/101/": the shared knowledge base bar of app.js with the buttons of kb_dialogs.js), and the ingest dialog without a note about fiction (ingest_dialogs.js, KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 11). The membership, the contribution, and the fork get fixed answers in the shapes of api/server.py ("_shared_kb_root", "kb_membership_route", "kb_contribute_route", "kb_forks_route").
 // The E2E server database has no shared KB 101 seeded: "_select_kb" gives 404 for "/kb/101/". Thus the spec gives the workspace page of the admin ("/@e2eadmin/", from the server) with the API base "/kb/101/", and sends each content request of "/kb/101/…" (graph, documents, statistics) to "/@e2eadmin/…" of the server.
 
 const ADMIN_BASE = '/@e2eadmin/';
@@ -159,69 +159,19 @@ test('the shared knowledge base bar: a refused join shows a text, an archived kn
   expect(errors).toEqual([]);
 });
 
-test('the campaign notices of the ingest dialog: the standing message with its two links, and the notice of a fiction-like document with the action that contributes to the theme', async ({ page }) => {
+test('the ingest dialog has no note about fiction: no standing message, no control that makes a shared knowledge base, and no notice area', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 900 });
   const errors = watchErrors(page);
   await authenticateOwner(page, 'kbwspace3');
-  const submissions = [];
-  const answers = [[{ error: 'pending_limit' }, 429]];
-  // The ingest stream: lines of JSON; the last line has the result with the notices of campaign.notices_for_ingest.
-  await page.route((u) => u.pathname.endsWith('/ingest-stream') || u.pathname === '/ingest-stream', (route) => route.fulfill({ status: 200, contentType: 'application/x-ndjson', body: [
-    JSON.stringify({ stage: 'fetch', msg: 'reading' }),
-    JSON.stringify({ done: true, result: { document_id: 'doc-2', title: 'Space Opera Draft', entities_created: 2, entities_linked: 1, relations_added: 1, notices: [
-      { code: 'fiction_like_document', document: 'doc-2', theme: '202', theme_label: 'Dragons · Elves', message: '이 문서는 허구로 보입니다(테마: Dragons · Elves). 이 테마에 기여하면 평판이 유지됩니다.' },
-      { code: 'fiction_standing_message', message: "허구는 지식 유형이 '허구'인 공유 지식 베이스에 넣습니다." }
-    ] } })
-  ].join('\n') + '\n' }));
-  await page.route((u) => u.pathname === '/submissions', (route) => {
-    const req = route.request();
-    if (req.method() !== 'POST') return route.fallback();
-    submissions.push(JSON.parse(req.postData()));
-    const answer = answers.shift();
-    if (answer) return json(route, answer[0], answer[1]);
-    return json(route, { ok: true, submission: { number: '7001', created_at: 1700000000, items: [{ document: 'doc-2', title: 'Space Opera Draft', theme: '202', theme_label: 'Dragons · Elves', routed_by: 'account', score: null, targets: [{ knowledge_base: '102', label: 'Fantasy Lore', state: 'pending', contribution: '9200', approved: false }, { knowledge_base: '106', label: 'Elf Atlas', state: 'skipped', reason: 'contribution_duplicate' }] }] } }, 201);
-  });
 
   await page.locator('#addbtn').click();
   await page.locator('#pop-ingest-menu [data-ingest-cmd="ingest"]').click();
   const modal = page.locator('#modal-ingest');
   await expect(modal).toBeVisible();
-  // The standing message: its text, the link to the fictional themes, and the control that makes a shared knowledge base. The two are inside the dialog and can get a click.
-  const notice = modal.locator('#ingest-fiction-notice');
-  await expect(notice).toContainText('소설, 만화, 게임, 영화, 가상 세계 같은 허구는');
-  const themesLink = notice.locator('a[href="/themes?knowledge_type=fictional"]');
-  await expect(themesLink).toHaveText("지식 유형이 '허구'인 테마 보기");
-  const makeKb = notice.locator('#btn-ingest-create-kb');
-  await expect(makeKb).toHaveText('공유 지식 베이스 만들기');
-  const modalBox = await modal.boundingBox();
-  for (const el of [themesLink, makeKb]) {
-    const box = await el.boundingBox();
-    expect(box.x).toBeGreaterThanOrEqual(modalBox.x);
-    expect(box.x + box.width).toBeLessThanOrEqual(modalBox.x + modalBox.width + 1);
-    await el.click({ trial: true });
-  }
-  await expectNoRawKeys(page);
-
-  // An ingest whose result has the notice "fiction_like_document": the notice names the theme and has the action.
-  await modal.locator('#ingin').fill('A story about dragons and elves.');
-  await modal.locator('#btn-submit-ingest').click();
-  const result = page.locator('.campaign-notice');
-  await expect(result).toHaveCount(1);
-  await expect(result).toContainText('이 문서는 허구로 보입니다(테마: Dragons · Elves)');
-  const action = result.locator('[data-campaign-contribute="doc-2"]');
-  await expect(action).toHaveText('이 테마에 기여');
-  await expect(action).toHaveAttribute('data-campaign-theme', '202');
-  await expectNoRawKeys(page);
-
-  // The server refuses: the text of the code shows, and the action is ready again.
-  await action.click();
-  await expect(result.locator('.campaign-notice-msg')).toHaveText('이 공유 지식 베이스에서 심사를 기다리는 기여가 한도에 이르렀습니다.');
-  await expect(action).toBeEnabled();
-  // The action sends POST /submissions with the document and the theme; the message counts the targets that got the contribution.
-  await action.click();
-  await expect(result.locator('.campaign-notice-msg')).toHaveText('공유 지식 베이스 1곳에 기여했습니다.');
-  await expect(action).toBeHidden();
-  expect(submissions).toEqual([{ documents: ['doc-2'], theme: '202' }, { documents: ['doc-2'], theme: '202' }]);
+  // A personal knowledge base takes real and fictional knowledge together: the form does not send fiction to a different place.
+  await expect(modal.locator('#ingest-fiction-notice, #btn-ingest-create-kb, #ingest-notices, .campaign-notice')).toHaveCount(0);
+  await expect(modal.locator('a[href="/themes?knowledge_type=fictional"]')).toHaveCount(0);
+  await expect(modal.locator('#ingin')).toBeVisible();
   await expectNoRawKeys(page);
   expect(errors).toEqual([]);
 });

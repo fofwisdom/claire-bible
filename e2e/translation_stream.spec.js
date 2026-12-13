@@ -101,7 +101,7 @@ async function openStream(page) {
   await page.route('**/api/account/federation/blocks?**', route => answer(route, { total: 0, items: [], next_max_id: null }));
   await page.route('**/api/federation/status', route => answer(route, { handle: '@owner@claire.example', actor_id: 'https://claire.example/ap/actors/1', is_actor: true, actor_state: 'active', discoverable: true, followers: { total: 0 }, pending_tasks: 0 }));
   await page.route('**/api/federation/objects?**', route => answer(route, { total: 0, items: [], next_max_id: null }));
-  await page.route('**/api/syndication/mediation', route => answer(route, { contributions: [], bridges: [], worldview_unverified: [], counts: { total: 0, contributions: 0, bridges: 0, worldview_unverified: 0 }, routable_kbs: [] }));
+  await page.route('**/api/syndication/mediation', route => answer(route, { contributions: [], bridges: [], counts: { total: 0, contributions: 0, bridges: 0 }, routable_kbs: [] }));
   await page.route('**/api/translations/state', route => answer(route, STATE));
   await page.route('**/api/translations', route => {
     const body = route.request().postDataJSON();

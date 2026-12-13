@@ -17,6 +17,7 @@ from claire.api.accounts_routes import prepare_auth_db, prepare_client_db
 from claire.collaboration import contributions, worldview
 from claire.core import ids
 from claire.core.config import Settings
+from claire.extract.prompts import PROMPT_VERSION
 from claire.extract.provider import ExtractedEntity, ExtractionResult, MockProvider
 from claire.ontology.base import Document, Entity
 from claire.store import accounts as accounts_store, db as dbm, kb_collab, layer_bridges
@@ -68,26 +69,33 @@ def _make_settings(tmp_path: Path) -> Settings:
     )
 
 
-class _ConfigurableHintProvider(MockProvider):
-    def __init__(self, hint: Literal["real", "fictional", "mixed"] | None = None) -> None:
-        super().__init__()
-        self.next_hint: Literal["real", "fictional", "mixed"] | None = hint
+class _ConfigurableWorldviewProvider(MockProvider):
+    """A mock provider that judges its one entity with ``next_worldview`` (None: the entity is not judged). A fictional entity has its statement in ``fictional_observations``."""
 
-    def extract(self, doc: Document, ontology_block: str = "", *, worldview: str = "real", reference_lexicon: str = "") -> ExtractionResult:
+    def __init__(self, worldview: Literal["real", "fictional"] | None = None) -> None:
+        super().__init__()
+        self.next_worldview: Literal["real", "fictional"] | None = worldview
+
+    def extract(self, doc: Document, ontology_block: str = "", *, reference_lexicon: str = "") -> ExtractionResult:
+        statements = ["Viennese pastry note."]
+        if self.next_worldview == "fictional":
+            entity = ExtractedEntity(name="Sachertorte", type="Concept", worldview="fictional", fictional_observations=statements)
+        else:
+            entity = ExtractedEntity(name="Sachertorte", type="Concept", worldview=self.next_worldview, observations=statements)
+        summary = f"Summary of {doc.title or doc.id}"
         return ExtractionResult(
-            summary=f"Summary of {doc.title or doc.id}",
-            worldview_hint=self.next_hint,
+            summary=summary,
             key_claims=[f"Key claim from {doc.title or doc.id}"],
-            entities=[ExtractedEntity(name="Sachertorte", type="Concept", observations=["Viennese pastry note."])],
+            entities=[entity],
             relations=[],
-            raw_response=json.dumps({"summary": f"Summary of {doc.title or doc.id}", "worldview_hint": self.next_hint}),
+            raw_response=json.dumps({"summary": summary, "entities": [entity.model_dump(exclude_none=True)], "relations": []}),
             model="mock",
-            prompt_version="extract-v12",
+            prompt_version=PROMPT_VERSION,
         )
 
 
 @pytest.fixture()
-def med_world(tmp_path: Path) -> Iterator[tuple[_MediationWorld, _ConfigurableHintProvider]]:
+def med_world(tmp_path: Path) -> Iterator[tuple[_MediationWorld, _ConfigurableWorldviewProvider]]:
     s = _make_settings(tmp_path)
     conn = dbm.connect(s.db_file)
     try:
@@ -121,7 +129,7 @@ def med_world(tmp_path: Path) -> Iterator[tuple[_MediationWorld, _ConfigurableHi
 
     alice_session = issue_session_token(s, account_id=alice.id, scope="owner", authenticated_ago=0.0)
     bob_session = issue_session_token(s, account_id=bob.id, scope="owner", authenticated_ago=0.0)
-    provider = _ConfigurableHintProvider("real")
+    provider = _ConfigurableWorldviewProvider("real")
 
     app = server.create_app(s, SimpleNamespace(provider=provider))
     with TestClient(app, base_url=PUBLIC_URL) as client:
@@ -162,7 +170,7 @@ def test_extract_external_links_sanitizes_and_deduplicates() -> None:
     ]
 
 
-def test_link_preview_ssrf_blocks_and_safe_plain_text_extraction(med_world: tuple[_MediationWorld, _ConfigurableHintProvider], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_link_preview_ssrf_blocks_and_safe_plain_text_extraction(med_world: tuple[_MediationWorld, _ConfigurableWorldviewProvider], monkeypatch: pytest.MonkeyPatch) -> None:
     w, _ = med_world
     hdrs = _cookie(w.alice_session)
 
@@ -212,7 +220,7 @@ def test_link_preview_ssrf_blocks_and_safe_plain_text_extraction(med_world: tupl
     assert all("<script>" not in p and "window.__xss" not in p for p in body["paragraphs"])
 
 
-def test_one_stop_ingest_ct4_auto_contribute_firewall_and_authz(med_world: tuple[_MediationWorld, _ConfigurableHintProvider], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_one_stop_ingest_ct4_auto_contribute_firewall_and_authz(med_world: tuple[_MediationWorld, _ConfigurableWorldviewProvider], monkeypatch: pytest.MonkeyPatch) -> None:
     import claire.extract.provider as provider_mod
 
     w, provider = med_world
@@ -234,8 +242,8 @@ def test_one_stop_ingest_ct4_auto_contribute_firewall_and_authz(med_world: tuple
     finally:
         conn.close()
 
-    # 2. v1 One-stop ingest with provider worldview_hint='real' ingests into personal KB (CT4) AND auto-contributes to real shared KB.
-    provider.next_hint = "real"
+    # 2. v1 One-stop ingest with a real entity ingests into personal KB (CT4) AND auto-contributes to real shared KB.
+    provider.next_worldview = "real"
     w.client.cookies.clear()
     r_v1_ok = w.client.post(
         "/api/v1/kbs/personal/ingest",
@@ -257,36 +265,31 @@ def test_one_stop_ingest_ct4_auto_contribute_firewall_and_authz(med_world: tuple
     finally:
         conn.close()
 
-    # 3. Flip Alice's personal KB to mixed (effective='fictional'), then ingest an unverified doc (worldview_hint=None) targeting real shared KB:
-    #    personal doc is preserved (CT4), while contribution fails closed with worldview_firewall_blocked + unverified_personal_document!
-    conn = dbm.connect_existing(w.settings.db_file)
-    try:
-        dbm.insert_document(conn, Document(id="doc_alice_fic_seed", title="Fictional Seed", raw_text="Fictional lore", source_type="text", content_hash="h_fic_seed", fetched_at=100.0), kb_id=w.alice_personal_id)
-        dbm.set_document_worldview_hint(conn, "doc_alice_fic_seed", "fictional", kb_id=w.alice_personal_id)
-        assert worldview.effective_worldview(conn, w.alice_personal_id) == "fictional"
-    finally:
-        conn.close()
-
-    provider.next_hint = None
-    w.client.cookies.clear()
-    r_blocked = w.client.post(
-        "/api/v1/kbs/personal/ingest",
-        json={"payload": "Ambiguous Vienna café notes without hint.", "extraction_mode": "provider", "renditions": [], "target_kb_number": w.shared_real_number},
-        headers=alice_hdrs,
-    )
-    assert r_blocked.status_code == 200, r_blocked.text
-    blk_body = r_blocked.json()
-    assert blk_body["document_id"]
-    assert blk_body["contribution_error"] == "worldview_firewall_blocked"
-    assert blk_body["contribution_worldview_reason"] == "unverified_personal_document"
-    conn = dbm.connect_existing(w.settings.db_file, readonly=True)
-    try:
-        assert dbm.get_document_row(conn, blk_body["document_id"], kb_id=w.alice_personal_id) is not None
-    finally:
-        conn.close()
+    # 3. Ingest a document whose entity is not judged, or is fictional, with a real shared KB as target: the personal doc is kept (CT4), while the contribution fails closed with the code of the projection (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9). The response has no worldview reason.
+    for entity_worldview, payload_text, code in (
+        (None, "Ambiguous Vienna café notes without a judgement.", worldview.REFUSAL_UNJUDGED),
+        ("fictional", "A novel scene in a Vienna café.", worldview.REFUSAL_NO_REAL_STATEMENT),
+    ):
+        provider.next_worldview = entity_worldview
+        w.client.cookies.clear()
+        r_blocked = w.client.post(
+            "/api/v1/kbs/personal/ingest",
+            json={"payload": payload_text, "extraction_mode": "provider", "renditions": [], "target_kb_number": w.shared_real_number},
+            headers=alice_hdrs,
+        )
+        assert r_blocked.status_code == 200, r_blocked.text
+        blk_body = r_blocked.json()
+        assert blk_body["document_id"]
+        assert blk_body["contribution_error"] == code
+        assert "contribution_worldview_reason" not in blk_body
+        conn = dbm.connect_existing(w.settings.db_file, readonly=True)
+        try:
+            assert dbm.get_document_row(conn, blk_body["document_id"], kb_id=w.alice_personal_id) is not None
+        finally:
+            conn.close()
 
     # 4. Legacy POST /ingest with target_kb also ingests into personal KB and auto-contributes when real.
-    provider.next_hint = "real"
+    provider.next_worldview = "real"
     w.client.cookies.clear()
     r_legacy = w.client.post(
         "/ingest",
@@ -301,21 +304,22 @@ def test_one_stop_ingest_ct4_auto_contribute_firewall_and_authz(med_world: tuple
     assert leg_body["contribution_error"] is None
 
 
-def test_mediation_hub_api_aggregates_and_enforces_owner_scoping(med_world: tuple[_MediationWorld, _ConfigurableHintProvider]) -> None:
+def test_mediation_hub_api_aggregates_and_enforces_owner_scoping(med_world: tuple[_MediationWorld, _ConfigurableWorldviewProvider]) -> None:
     w, _ = med_world
 
     # Seed:
     # (a) Bob contributes a real doc to Alice's shared_real KB (pending -> Alice can review, Bob cannot).
     # (b) Direct-KB bridge suggestion from Alice's Reverse: 1999 (fictional) -> 제과 (real) (Alice can curate, Bob cannot).
-    # (c) Unverified personal document in Alice's mixed personal KB (Alice sees it, Bob does not).
-    # (d) Bob's own unverified personal document in Bob's mixed personal KB (Bob sees only his own, never Alice's).
+    # (c) Personal documents of Alice and Bob: the hub has no queue for them (the document worldview hint is removed, KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md U1).
     conn = dbm.connect_existing(w.settings.db_file)
     try:
         # Bob's real personal doc -> pending contribution into shared_real (which Alice moderates).
         dbm.insert_document(conn, Document(id="doc_bob_contrib", url="https://example.com/bob-contrib", canonical_url="https://example.com/bob-contrib", title="Bob Linzer Torte Note", raw_text="Linzer torte historical recipe.", source_type="web", content_hash="h_bob_c", fetched_at=100.0), kb_id=w.bob_personal_id)
-        dbm.set_document_worldview_hint(conn, "doc_bob_contrib", "real", kb_id=w.bob_personal_id, commit=False)
-        dbm.log_extraction(conn, document_id="doc_bob_contrib", provider="mock", model="mock", prompt_version="extract-v12", raw_response=json.dumps({"summary": "Linzer torte origin note."}), kb_id=w.bob_personal_id)
-        dbm.upsert_entity(conn, Entity(id="ent_bob_linzer", type="Concept", name="Linzer Torte", observations=["Austrian torte"], sources=["doc_bob_contrib"]), kb_id=w.bob_personal_id, commit=False)
+        linzer = {"name": "Linzer Torte", "type": "Concept", "worldview": "real", "observations": ["Austrian torte"], "fictional_observations": []}
+        dbm.log_extraction(conn, document_id="doc_bob_contrib", provider="mock", model="mock", prompt_version=PROMPT_VERSION, raw_response=json.dumps({"summary": "Linzer torte origin note.", "entities": [linzer], "relations": []}), kb_id=w.bob_personal_id)
+        dbm.upsert_entity(conn, Entity(id="ent_bob_linzer", type="Concept", name="Linzer Torte", observations=["Austrian torte"], sources=["doc_bob_contrib"], worldview="real"), kb_id=w.bob_personal_id, commit=False)
+        prop = dbm.upsert_proposition(conn, kb_id=w.bob_personal_id, subject_entity_id="ent_bob_linzer", predicate="observation", literal_text="Austrian torte", commit=False)
+        dbm.add_proposition_evidence(conn, proposition_id=prop["id"], kb_id=w.bob_personal_id, document_id="doc_bob_contrib", worldview="real", commit=False)
         contributions.contribute_direct(conn, kb_id=w.shared_real_id, source_kb_id=w.bob_personal_id, source_document_id="doc_bob_contrib", contributor_account_id=w.bob_id, approved=False, pending=True)
 
         # Direct-KB bridge suggestion on Reverse: 1999 -> 제과.
@@ -325,38 +329,41 @@ def test_mediation_hub_api_aggregates_and_enforces_owner_scoping(med_world: tupl
         dbm.upsert_entity(conn, Entity(id="ent_pastry_sacher", type="Concept", name="Sachertorte", observations=["Real 1832 chocolate cake"], sources=["doc_pastry_s"]), kb_id=w.shared_real_id, commit=False)
         layer_bridges.upsert_suggestion(conn, source_kb_id=w.shared_fic_id, source_entity_id="ent_rev_sacher", source_document_id="doc_rev_s", target_theme_id=None, target_kb_id=w.shared_real_id, target_entity_id="ent_pastry_sacher", target_norm_name="sachertorte", target_entity_type="Concept", proposed_bridge_kind="based_on_real", score=0.92)
 
-        # Alice mixed personal KB with 1 fictional doc + 1 unverified doc.
-        dbm.insert_document(conn, Document(id="doc_alice_fic", title="Alice Fic", raw_text="Fictional", source_type="text", content_hash="h_af", fetched_at=100.0), kb_id=w.alice_personal_id)
-        dbm.set_document_worldview_hint(conn, "doc_alice_fic", "fictional", kb_id=w.alice_personal_id, commit=False)
-        dbm.insert_document(conn, Document(id="doc_alice_unv", title="Alice Unverified Note", raw_text="Unclassified note", source_type="text", content_hash="h_au", fetched_at=101.0), kb_id=w.alice_personal_id)
-
-        # Bob mixed personal KB with 1 fictional doc + 1 unverified doc.
-        dbm.insert_document(conn, Document(id="doc_bob_fic", title="Bob Fic", raw_text="Fictional", source_type="text", content_hash="h_bf", fetched_at=100.0), kb_id=w.bob_personal_id)
-        dbm.set_document_worldview_hint(conn, "doc_bob_fic", "fictional", kb_id=w.bob_personal_id, commit=False)
-        dbm.insert_document(conn, Document(id="doc_bob_unv", title="Bob Unverified Note", raw_text="Bob unclassified", source_type="text", content_hash="h_bu", fetched_at=101.0), kb_id=w.bob_personal_id)
+        # Personal documents without a contribution or a bridge.
+        dbm.insert_document(conn, Document(id="doc_alice_note", title="Alice Note", raw_text="Unclassified note", source_type="text", content_hash="h_au", fetched_at=101.0), kb_id=w.alice_personal_id)
+        dbm.insert_document(conn, Document(id="doc_bob_note", title="Bob Note", raw_text="Bob unclassified", source_type="text", content_hash="h_bu", fetched_at=101.0), kb_id=w.bob_personal_id)
         conn.commit()
     finally:
         conn.close()
 
-    # Alice's Mediation Hub sees all 3 queues + accurate counts, and never sees Bob's personal doc or Bob's private KB.
+    # Alice's Mediation Hub sees the 2 queues + accurate counts, and never sees Bob's personal doc or Bob's private KB.
     w.client.cookies.clear()
     r_alice = w.client.get("/api/syndication/mediation", headers=_cookie(w.alice_session))
     assert r_alice.status_code == 200, r_alice.text
     a_body = r_alice.json()
-    assert a_body["counts"] == {"total": 3, "contributions": 1, "bridges": 1, "worldview_unverified": 1}
-    assert a_body["contributions"][0]["kb_number"] == w.shared_real_number
-    assert a_body["contributions"][0]["title"] == "Bob Linzer Torte Note"
-    assert a_body["bridges"][0]["target_kind"] == "kb"
-    assert a_body["bridges"][0]["target_kb_number"] == w.shared_real_number
-    assert a_body["bridges"][0]["proposed_bridge_kind"] == "based_on_real"
-    assert [d["document_id"] for d in a_body["worldview_unverified"]] == ["doc_alice_unv"]
-    routable_nums = {kb["number"] for kb in a_body["routable_kbs"]}
-    assert w.shared_real_number in routable_nums and w.bob_shared_real_number not in routable_nums
+    assert a_body["counts"] == {"total": 2, "contributions": 1, "bridges": 1}
+    assert "worldview_unverified" not in a_body
+    [contribution] = a_body["contributions"]
+    assert contribution["kb_number"] == w.shared_real_number
+    assert contribution["kb_knowledge_type"] == "real"
+    assert contribution["title"] == "Bob Linzer Torte Note"
+    # The statement counts of the source document in the personal knowledge base of Bob (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 16).
+    assert contribution["source_statement_counts"] == {"real": 1, "fictional": 0, "unjudged": 0}
+    assert "source_worldview" not in contribution
+    [bridge] = a_body["bridges"]
+    assert bridge["target_kind"] == "kb"
+    assert bridge["target_kb_number"] == w.shared_real_number
+    assert bridge["proposed_bridge_kind"] == "based_on_real"
+    # The source entity is not judged: it has the knowledge type of its shared knowledge base (rule U9).
+    assert (bridge["source_kb_worldview"], bridge["source_worldview"], bridge["target_worldview"]) == ("fictional", "fictional", "real")
+    routable = {kb["number"]: kb for kb in a_body["routable_kbs"]}
+    assert w.shared_real_number in routable and w.bob_shared_real_number not in routable
+    assert routable[w.shared_real_number]["knowledge_type"] == "real"
 
-    # Bob's Mediation Hub sees ONLY Bob's unverified personal doc (never Alice's pending contribution review or Alice's bridges or Alice's personal docs).
+    # Bob's Mediation Hub has no item (never Alice's pending contribution review or Alice's bridges or Alice's personal docs).
     w.client.cookies.clear()
     r_bob = w.client.get("/api/syndication/mediation", headers=_cookie(w.bob_session))
     assert r_bob.status_code == 200, r_bob.text
     b_body = r_bob.json()
-    assert b_body["counts"] == {"total": 1, "contributions": 0, "bridges": 0, "worldview_unverified": 1}
-    assert [d["document_id"] for d in b_body["worldview_unverified"]] == ["doc_bob_unv"]
+    assert b_body["counts"] == {"total": 0, "contributions": 0, "bridges": 0}
+    assert b_body["contributions"] == [] and b_body["bridges"] == []

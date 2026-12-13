@@ -336,14 +336,14 @@ def test_client_extraction_tbox_homonyms_observations_temporal_and_atomic_cycle(
     quote_obs = "Mercury Tool works fast."
     p1 = _valid_ce_payload(
         entities=[
-            {"name": "Mercury", "type": "Person", "aliases": [], "observations": ["Lead author"]},
-            {"name": "Mercury", "type": "Tool", "aliases": [], "observations": [quote_obs]},
-            {"name": "ToolA", "type": "Tool", "aliases": [], "observations": ["Tool A"]},
-            {"name": "ToolB", "type": "Tool", "aliases": [], "observations": ["Tool B"]},
+            {"name": "Mercury", "type": "Person", "worldview": "real", "aliases": [], "observations": ["Lead author"]},
+            {"name": "Mercury", "type": "Tool", "worldview": "real", "aliases": [], "observations": [quote_obs]},
+            {"name": "ToolA", "type": "Tool", "worldview": "real", "aliases": [], "observations": ["Tool A"]},
+            {"name": "ToolB", "type": "Tool", "worldview": "real", "aliases": [], "observations": ["Tool B"]},
         ],
         relations=[
-            {"source": "Mercury", "target": "Mercury", "type": "authored_by"},
-            {"source": "ToolA", "target": "ToolB", "type": "integrates_with"},
+            {"source": "Mercury", "target": "Mercury", "type": "authored_by", "worldview": "real"},
+            {"source": "ToolA", "target": "ToolB", "type": "integrates_with", "worldview": "real"},
         ],
     )
     res1 = ce.submit_client_extraction(world.settings.db_file, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc1_id, claim_token=tok1, expected_content_hash=hash1, payload=p1, kb_settings=world.settings, root_settings=world.settings)
@@ -352,10 +352,10 @@ def test_client_extraction_tbox_homonyms_observations_temporal_and_atomic_cycle(
     # 2. Cross-doc disjoint homonym check (Mercury Tool resolves without hard_invariant_violation against Mercury Person).
     p2 = _valid_ce_payload(
         entities=[
-            {"name": "Mercury", "type": "Tool", "aliases": [], "observations": ["Updated build tool"]},
-            {"name": "CoreLib", "type": "Framework", "aliases": [], "observations": ["Core lib"]},
+            {"name": "Mercury", "type": "Tool", "worldview": "real", "aliases": [], "observations": ["Updated build tool"]},
+            {"name": "CoreLib", "type": "Framework", "worldview": "real", "aliases": [], "observations": ["Core lib"]},
         ],
-        relations=[{"source": "Mercury", "target": "CoreLib", "type": "uses"}],
+        relations=[{"source": "Mercury", "target": "CoreLib", "type": "uses", "worldview": "real"}],
     )
     res2 = ce.submit_client_extraction(world.settings.db_file, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc2_id, claim_token=tok2, expected_content_hash=hash2, payload=p2, kb_settings=world.settings, root_settings=world.settings)
     assert res2["ok"] is True and res2["entities_linked"] == 1
@@ -401,19 +401,19 @@ def test_client_extraction_tbox_homonyms_observations_temporal_and_atomic_cycle(
     # 3. T3-04: Concept -> Tool compatible refinement + implements->uses cycle aborts atomically.
     p3 = _valid_ce_payload(
         entities=[
-            {"name": "RefineCore", "type": "Concept", "aliases": [], "observations": ["Concept"]},
-            {"name": "ProtocolSpec", "type": "Framework", "aliases": [], "observations": ["Spec"]},
+            {"name": "RefineCore", "type": "Concept", "worldview": "real", "aliases": [], "observations": ["Concept"]},
+            {"name": "ProtocolSpec", "type": "Framework", "worldview": "real", "aliases": [], "observations": ["Spec"]},
         ],
-        relations=[{"source": "RefineCore", "target": "ProtocolSpec", "type": "uses"}],
+        relations=[{"source": "RefineCore", "target": "ProtocolSpec", "type": "uses", "worldview": "real"}],
     )
     assert ce.submit_client_extraction(world.settings.db_file, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc3_id, claim_token=tok3, expected_content_hash=hash3, payload=p3, kb_settings=world.settings, root_settings=world.settings)["ok"] is True
 
     p4 = _valid_ce_payload(
         entities=[
-            {"name": "RefineCore", "type": "Tool", "aliases": [], "observations": ["Refined"]},
-            {"name": "ProtocolSpec", "type": "Framework", "aliases": [], "observations": ["Spec"]},
+            {"name": "RefineCore", "type": "Tool", "worldview": "real", "aliases": [], "observations": ["Refined"]},
+            {"name": "ProtocolSpec", "type": "Framework", "worldview": "real", "aliases": [], "observations": ["Spec"]},
         ],
-        relations=[{"source": "ProtocolSpec", "target": "RefineCore", "type": "implements"}],
+        relations=[{"source": "ProtocolSpec", "target": "RefineCore", "type": "implements", "worldview": "real"}],
     )
     res4 = ce.submit_client_extraction(world.settings.db_file, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc4_id, claim_token=tok4, expected_content_hash=hash4, payload=p4, kb_settings=world.settings, root_settings=world.settings)
     # EXTRACTION_PATH_PARITY_DESIGN.md Section 14 (`PP2` verification 1): the relation gates predict the endpoint "RefineCore" with the KB-wide name lookup (the stored Concept fits the range of `implements`), thus the validation refuses the cycle as before `PP2`. The commit writes nothing.
@@ -428,13 +428,13 @@ def test_client_extraction_tbox_homonyms_observations_temporal_and_atomic_cycle(
     # 4. Validation error codes: tbox_abstract_class, tbox_domain_violation, relation_self_loop, and tbox_cycle_detected on acyclic self-loop. The agent schema has no time fields (PO1 (a)), thus the time checks of the store layer (test_store_v66_propositions.py, the GraphStore check above) are not reachable from the payload.
     p_bad = _valid_ce_payload(
         entities=[
-            {"name": "AbsThing", "type": "Work", "aliases": [], "observations": ["Abstract"]},
-            {"name": "DevAlice", "type": "Person", "aliases": [], "observations": ["Dev"]},
-            {"name": "ToolBox", "type": "Tool", "aliases": [], "observations": ["Tool"]},
+            {"name": "AbsThing", "type": "Work", "worldview": "real", "aliases": [], "observations": ["Abstract"]},
+            {"name": "DevAlice", "type": "Person", "worldview": "real", "aliases": [], "observations": ["Dev"]},
+            {"name": "ToolBox", "type": "Tool", "worldview": "real", "aliases": [], "observations": ["Tool"]},
         ],
         relations=[
-            {"source": "DevAlice", "target": "ToolBox", "type": "authored_by"},
-            {"source": "ToolBox", "target": "ToolBox", "type": "part_of"},
+            {"source": "DevAlice", "target": "ToolBox", "type": "authored_by", "worldview": "real"},
+            {"source": "ToolBox", "target": "ToolBox", "type": "part_of", "worldview": "real"},
         ],
     )
     res_bad = ce.submit_client_extraction(world.settings.db_file, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc5_id, claim_token=tok5, expected_content_hash=hash5, payload=p_bad, kb_settings=world.settings, root_settings=world.settings)
@@ -442,7 +442,7 @@ def test_client_extraction_tbox_homonyms_observations_temporal_and_atomic_cycle(
     assert {"tbox_abstract_class", "tbox_domain_violation", "relation_self_loop", "tbox_cycle_detected"}.issubset(bad_codes)
 
     # A payload with a time field on a relation or with observation_metadata on an entity gets the normal schema error and writes nothing.
-    p_time = _valid_ce_payload(entities=[{"name": "DevAlice", "type": "Person", "aliases": [], "observations": ["Dev"], "observation_metadata": [{"text": "Dev", "valid_from": "2024-01-01"}]}, {"name": "ToolBox", "type": "Tool", "aliases": [], "observations": ["Tool"]}], relations=[{"source": "ToolBox", "target": "DevAlice", "type": "authored_by", "valid_at": "2024-01-01", "valid_from": "2025-01-01", "valid_to": "2024-01-01", "invalid_at": "2024-01-01"}])
+    p_time = _valid_ce_payload(entities=[{"name": "DevAlice", "type": "Person", "worldview": "real", "aliases": [], "observations": ["Dev"], "observation_metadata": [{"text": "Dev", "valid_from": "2024-01-01"}]}, {"name": "ToolBox", "type": "Tool", "worldview": "real", "aliases": [], "observations": ["Tool"]}], relations=[{"source": "ToolBox", "target": "DevAlice", "type": "authored_by", "worldview": "real", "valid_at": "2024-01-01", "valid_from": "2025-01-01", "valid_to": "2024-01-01", "invalid_at": "2024-01-01"}])
     res_time = ce.submit_client_extraction(world.settings.db_file, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc5_id, claim_token=tok5, expected_content_hash=hash5, payload=p_time, kb_settings=world.settings, root_settings=world.settings)
     assert res_time["ok"] is False and res_time["committed"] is False
     assert sorted((e["code"], e["field"]) for e in res_time["errors"]) == [("schema_validation_error", "entities.0.observation_metadata"), ("schema_validation_error", "relations.0.invalid_at"), ("schema_validation_error", "relations.0.valid_at"), ("schema_validation_error", "relations.0.valid_from"), ("schema_validation_error", "relations.0.valid_to")]
@@ -736,7 +736,7 @@ def test_bug1_rollback_cleans_observation_and_rule_symmetry_propositions(tmp_pat
         document_id=d_base,
         claim_token=c_base["claim_token"],
         expected_content_hash=c_base["content_hash"],
-        payload=_valid_ce_payload(entities=[{"name": "SharedTool", "type": "Tool", "aliases": [], "observations": ["Base obs"]}], relations=[]),
+        payload=_valid_ce_payload(entities=[{"name": "SharedTool", "type": "Tool", "worldview": "real", "aliases": [], "observations": ["Base obs"]}], relations=[]),
         kb_settings=world.settings,
         root_settings=world.settings,
     )["ok"] is True
@@ -753,12 +753,13 @@ def test_bug1_rollback_cleans_observation_and_rule_symmetry_propositions(tmp_pat
                 {
                     "name": "SharedTool",
                     "type": "Tool",
+                    "worldview": "real",
                     "aliases": [],
                     "observations": ["Second obs", "Base obs"],
                 },
-                {"name": "PartnerTool", "type": "Tool", "aliases": [], "observations": ["Partner obs"]},
+                {"name": "PartnerTool", "type": "Tool", "worldview": "real", "aliases": [], "observations": ["Partner obs"]},
             ],
-            relations=[{"source": "SharedTool", "target": "PartnerTool", "type": "integrates_with"}],
+            relations=[{"source": "SharedTool", "target": "PartnerTool", "type": "integrates_with", "worldview": "real"}],
         ),
         kb_settings=world.settings,
         root_settings=world.settings,
@@ -807,10 +808,10 @@ def test_bug1_reextraction_cleans_stale_observation_and_rule_symmetry_propositio
         expected_content_hash=c1["content_hash"],
         payload=_valid_ce_payload(
             entities=[
-                {"name": "AlphaTool", "type": "Tool", "aliases": [], "observations": ["Old obs"]},
-                {"name": "BetaTool", "type": "Tool", "aliases": [], "observations": ["Beta obs"]},
+                {"name": "AlphaTool", "type": "Tool", "worldview": "real", "aliases": [], "observations": ["Old obs"]},
+                {"name": "BetaTool", "type": "Tool", "worldview": "real", "aliases": [], "observations": ["Beta obs"]},
             ],
-            relations=[{"source": "AlphaTool", "target": "BetaTool", "type": "integrates_with"}],
+            relations=[{"source": "AlphaTool", "target": "BetaTool", "type": "integrates_with", "worldview": "real"}],
         ),
         kb_settings=world.settings,
         root_settings=world.settings,
@@ -831,7 +832,7 @@ def test_bug1_reextraction_cleans_stale_observation_and_rule_symmetry_propositio
         claim_token=c2["claim_token"],
         expected_content_hash=c2["content_hash"],
         payload=_valid_ce_payload(
-            entities=[{"name": "AlphaTool", "type": "Tool", "aliases": [], "observations": ["New obs"]}],
+            entities=[{"name": "AlphaTool", "type": "Tool", "worldview": "real", "aliases": [], "observations": ["New obs"]}],
             relations=[],
         ),
         kb_settings=world.settings,
@@ -868,7 +869,7 @@ def test_bug1_purge_cascade_heal_true_and_false_leave_identical_clean_state(tmp_
         document_id=d_base,
         claim_token=c_base["claim_token"],
         expected_content_hash=c_base["content_hash"],
-        payload=_valid_ce_payload(entities=[{"name": "SharedTool", "type": "Tool", "aliases": [], "observations": ["Base obs"]}], relations=[]),
+        payload=_valid_ce_payload(entities=[{"name": "SharedTool", "type": "Tool", "worldview": "real", "aliases": [], "observations": ["Base obs"]}], relations=[]),
         kb_settings=world.settings,
         root_settings=world.settings,
     )["ok"] is True
@@ -882,10 +883,10 @@ def test_bug1_purge_cascade_heal_true_and_false_leave_identical_clean_state(tmp_
         expected_content_hash=c_sec["content_hash"],
         payload=_valid_ce_payload(
             entities=[
-                {"name": "SharedTool", "type": "Tool", "aliases": [], "observations": ["Second obs"]},
-                {"name": "PartnerTool", "type": "Tool", "aliases": [], "observations": ["Partner obs"]},
+                {"name": "SharedTool", "type": "Tool", "worldview": "real", "aliases": [], "observations": ["Second obs"]},
+                {"name": "PartnerTool", "type": "Tool", "worldview": "real", "aliases": [], "observations": ["Partner obs"]},
             ],
-            relations=[{"source": "SharedTool", "target": "PartnerTool", "type": "integrates_with"}],
+            relations=[{"source": "SharedTool", "target": "PartnerTool", "type": "integrates_with", "worldview": "real"}],
         ),
         kb_settings=world.settings,
         root_settings=world.settings,
@@ -998,7 +999,7 @@ def test_bug1_legacy_v65_untimed_observation_preserved_when_v66_doc_rolled_back(
         claim_token=c_v66["claim_token"],
         expected_content_hash=c_v66["content_hash"],
         payload=_valid_ce_payload(
-            entities=[{"name": "LegacyTool", "type": "Tool", "aliases": [], "observations": ["Shared obs", "New v66 obs"]}],
+            entities=[{"name": "LegacyTool", "type": "Tool", "worldview": "real", "aliases": [], "observations": ["Shared obs", "New v66 obs"]}],
             relations=[],
         ),
         kb_settings=world.settings,
@@ -1128,10 +1129,10 @@ def test_tier5_client_extraction_dry_run_alias_cycle_parity(tmp_path: Path) -> N
 
     payload = _valid_ce_payload(
         entities=[
-            {"name": "ContainerStack", "type": "Tool", "aliases": [], "observations": ["Stack"]},
-            {"name": "Docker Engine", "type": "Tool", "aliases": [], "observations": ["Engine"]},
+            {"name": "ContainerStack", "type": "Tool", "worldview": "real", "aliases": [], "observations": ["Stack"]},
+            {"name": "Docker Engine", "type": "Tool", "worldview": "real", "aliases": [], "observations": ["Engine"]},
         ],
-        relations=[{"source": "ContainerStack", "target": "Docker Engine", "type": "part_of"}],
+        relations=[{"source": "ContainerStack", "target": "Docker Engine", "type": "part_of", "worldview": "real"}],
     )
     dry_res = ce.submit_client_extraction(world.settings.db_file, kb_id=kb_id, account_id=world.alice.id, document_id=staged["document_id"], claim_token=claim["claim_token"], expected_content_hash=claim["content_hash"], payload=payload, kb_settings=world.settings, root_settings=world.settings, dry_run=True)
     commit_res = ce.submit_client_extraction(world.settings.db_file, kb_id=kb_id, account_id=world.alice.id, document_id=staged["document_id"], claim_token=claim["claim_token"], expected_content_hash=claim["content_hash"], payload=payload, kb_settings=world.settings, root_settings=world.settings, dry_run=False)
@@ -1185,7 +1186,7 @@ def test_gate_prediction_refuses_cross_document_cycle_in_dry_run_and_commit(tmp_
     chain = [Entity(id=f"ent-cyc{n}", type="Tool", name=f"Cyc{n}") for n in (1, 2, 3)]
     edges = [Relation(id="rel-cyc12", type="part_of", source_id="ent-cyc1", target_id="ent-cyc2"), Relation(id="rel-cyc23", type="part_of", source_id="ent-cyc2", target_id="ent-cyc3")]
     doc_id, token, content_hash = _seed_and_stage_for_gate_prediction(world, entities=chain, relations=edges, text="Cyc3 part_of Cyc1.", title="CycleBackEdge")
-    payload = _valid_ce_payload(entities=[{"name": "Cyc3", "type": "Tool", "aliases": [], "observations": ["Node 3."]}, {"name": "Cyc1", "type": "Tool", "aliases": [], "observations": ["Node 1."]}], relations=[{"source": "Cyc3", "target": "Cyc1", "type": "part_of"}])
+    payload = _valid_ce_payload(entities=[{"name": "Cyc3", "type": "Tool", "worldview": "real", "aliases": [], "observations": ["Node 3."]}, {"name": "Cyc1", "type": "Tool", "worldview": "real", "aliases": [], "observations": ["Node 1."]}], relations=[{"source": "Cyc3", "target": "Cyc1", "type": "part_of", "worldview": "real"}])
     dry_res, commit_res = _dry_run_and_commit(world, doc_id, token, content_hash, payload)
     for res in (dry_res, commit_res):
         assert res["ok"] is False and res["error"] == "validation_failed"
@@ -1198,7 +1199,7 @@ def test_gate_prediction_refuses_cross_document_cycle_that_the_commit_drops_as_d
     world = _setup_world(tmp_path)
     stored = [Entity(id="ent-suba", type="Tool", name="SubA"), Entity(id="ent-subb", type="Framework", name="SubB")]
     doc_id, token, content_hash = _seed_and_stage_for_gate_prediction(world, entities=stored, relations=[Relation(id="rel-suba-subb", type="uses", source_id="ent-suba", target_id="ent-subb")], text="SubB implements SubA.", title="SubPropertyCycle")
-    payload = _valid_ce_payload(entities=[{"name": "SubB", "type": "Framework", "aliases": [], "observations": ["Framework SubB."]}, {"name": "SubA", "type": "Concept", "aliases": [], "observations": ["Concept SubA."]}], relations=[{"source": "SubB", "target": "SubA", "type": "implements"}])
+    payload = _valid_ce_payload(entities=[{"name": "SubB", "type": "Framework", "worldview": "real", "aliases": [], "observations": ["Framework SubB."]}, {"name": "SubA", "type": "Concept", "worldview": "real", "aliases": [], "observations": ["Concept SubA."]}], relations=[{"source": "SubB", "target": "SubA", "type": "implements", "worldview": "real"}])
     dry_res, commit_res = _dry_run_and_commit(world, doc_id, token, content_hash, payload)
     for res in (dry_res, commit_res):
         assert res["ok"] is False and res["error"] == "validation_failed"
@@ -1210,7 +1211,7 @@ def test_gate_prediction_keeps_the_domain_violation_of_the_plan(tmp_path: Path) 
     """EXTRACTION_PATH_PARITY_DESIGN.md Section 14 (`PP2` fix audit, B1): the prediction only adds errors. The typed lookup predicts the source as the stored Tool "Orion", which fits the domain of `implements`, but the payload entity "Orion" is a Person and the store plan drops the relation (`D3`). The dry run and the commit validation keep `tbox_domain_violation` (`PO7` (a)), thus the dry run does not accept a relation that the commit would drop."""
     world = _setup_world(tmp_path)
     doc_id, token, content_hash = _seed_and_stage_for_gate_prediction(world, entities=[Entity(id="ent-orion", type="Tool", name="Orion")], relations=[], text="Orion implements OSpec.", title="DomainViolation")
-    payload = _valid_ce_payload(entities=[{"name": "Orion", "type": "Person", "aliases": [], "observations": ["Engineer."]}, {"name": "OSpec", "type": "Framework", "aliases": [], "observations": ["Spec."]}], relations=[{"source": "Orion", "target": "OSpec", "type": "implements"}])
+    payload = _valid_ce_payload(entities=[{"name": "Orion", "type": "Person", "worldview": "real", "aliases": [], "observations": ["Engineer."]}, {"name": "OSpec", "type": "Framework", "worldview": "real", "aliases": [], "observations": ["Spec."]}], relations=[{"source": "Orion", "target": "OSpec", "type": "implements", "worldview": "real"}])
     dry_res, commit_res = _dry_run_and_commit(world, doc_id, token, content_hash, payload)
     for res in (dry_res, commit_res):
         assert res["ok"] is False and res["error"] == "validation_failed"
@@ -1222,7 +1223,7 @@ def test_gate_prediction_keeps_the_domain_check_of_a_proposed_relation_type(tmp_
     """EXTRACTION_PATH_PARITY_DESIGN.md Section 14 (`PP2` fix re-audit): a seed relation type with `proposed_type` gets the plan verdict `store_provisional`, and the agent dry run keeps the domain/range gate for it (`PO7` (a), `D3`). The prediction picks the stored Tool "Orion", which fits the domain of `implements`, but the payload Person "Orion" does not; the gate keeps `tbox_domain_violation`."""
     world = _setup_world(tmp_path)
     doc_id, token, content_hash = _seed_and_stage_for_gate_prediction(world, entities=[Entity(id="ent-orion", type="Tool", name="Orion")], relations=[], text="Orion specifies OSpec.", title="ProposedDomainViolation")
-    payload = _valid_ce_payload(entities=[{"name": "Orion", "type": "Person", "aliases": [], "observations": ["Engineer."]}, {"name": "OSpec", "type": "Framework", "aliases": [], "observations": ["Spec."]}], relations=[{"source": "Orion", "target": "OSpec", "type": "implements", "proposed_type": "specifies"}])
+    payload = _valid_ce_payload(entities=[{"name": "Orion", "type": "Person", "worldview": "real", "aliases": [], "observations": ["Engineer."]}, {"name": "OSpec", "type": "Framework", "worldview": "real", "aliases": [], "observations": ["Spec."]}], relations=[{"source": "Orion", "target": "OSpec", "type": "implements", "worldview": "real", "proposed_type": "specifies"}])
     dry_res, commit_res = _dry_run_and_commit(world, doc_id, token, content_hash, payload)
     for res in (dry_res, commit_res):
         assert res["ok"] is False and res["error"] == "validation_failed"
@@ -1234,7 +1235,7 @@ def test_gate_prediction_keeps_dangling_endpoint_for_a_name_of_a_stored_entity_o
     """EXTRACTION_PATH_PARITY_DESIGN.md `D15` and Section 14 (`PP2` verification 1): the prediction does not make a relation acceptable that the store cannot write. A relation endpoint that matches only a stored entity (no payload entity, no `target_id`) stays `dangling_relation_endpoint`; before `PP2` the KB-wide name lookup accepted it."""
     world = _setup_world(tmp_path)
     doc_id, token, content_hash = _seed_and_stage_for_gate_prediction(world, entities=[Entity(id="ent-kube", type="Tool", name="Kubernetes")], relations=[], text="Helm is part of Kubernetes.", title="KbOnlyEndpoint")
-    payload = _valid_ce_payload(entities=[{"name": "Helm", "type": "Tool", "aliases": [], "observations": ["Package manager."]}], relations=[{"source": "Helm", "target": "Kubernetes", "type": "part_of"}])
+    payload = _valid_ce_payload(entities=[{"name": "Helm", "type": "Tool", "worldview": "real", "aliases": [], "observations": ["Package manager."]}], relations=[{"source": "Helm", "target": "Kubernetes", "type": "part_of", "worldview": "real"}])
     dry_res, commit_res = _dry_run_and_commit(world, doc_id, token, content_hash, payload)
     for res in (dry_res, commit_res):
         assert res["ok"] is False and res["error"] == "validation_failed"

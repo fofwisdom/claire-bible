@@ -651,7 +651,7 @@ def test_usage_hooks_wrap_llm_and_embedding_calls(tmp_path, fake_genai):
     p.client.interactions.create.return_value = SimpleNamespace(
         output_text="answer", usage=SimpleNamespace(total_input_tokens=11, total_output_tokens=7,
                                                     total_thought_tokens=2))
-    assert p.summarize_search("q", "ctx") == "answer"
+    assert p.summarize_search("q", "ctx", worldview="real") == "answer"
     p.client.models.embed_content.return_value = SimpleNamespace(embeddings=[SimpleNamespace(values=[0.1])])
     assert p.embed("text") == [0.1]
     assert hooks.events == [("before",), ("after", 11, 9), ("before",), ("after", 0, 0)]

@@ -8,14 +8,18 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections import Counter, deque
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..ontology.label_language import display_label, display_names
 from . import db as dbm
 from . import permalinks
 from .inference import unwitnessed_transitive_proposition_ids
 from .temporal import normalize_utc_instant, try_normalize_utc_instant
+
+if TYPE_CHECKING:
+    from ..collaboration.worldview import Worldview
 
 
 def _is_web_url(url: str | None) -> bool:
@@ -557,7 +561,10 @@ def active_relations(
     include_hidden: bool = True,
     hidden_doc_ids: set[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Query active non-superseded relations with proposition provenance, temporal bounds, and contradiction_group_id."""
+    """Query active non-superseded relations with proposition provenance, temporal bounds, and contradiction_group_id.
+
+    ``worldview`` of each item is the stored worldview of the relation (the summary of its active propositions, rule U7; ``None`` = not judged). A view applies rule U9 with ``unit_worldview_reader``.
+    """
     norm_as_of = normalize_utc_instant(as_of, field="as_of") if as_of is not None else None
     excluded_docs = (hidden_doc_ids if hidden_doc_ids is not None else _excluded_document_ids(conn, include_hidden=False, kb_id=kb_id)) if not include_hidden else set()
     rel_cols = _table_columns(conn, "relations")
@@ -656,6 +663,7 @@ def active_relations(
     has_rule_col = "rule_id" in rel_cols
     has_vf_col = "valid_from" in rel_cols
     has_vt_col = "valid_to" in rel_cols
+    has_wv_col = "worldview" in rel_cols
     doc_map = _logical_doc_map(conn, kb_id=kb_id, include_hidden=include_hidden, hidden_doc_ids=excluded_docs)
 
     for r in rows:
@@ -728,8 +736,36 @@ def active_relations(
             "valid_from": eff_vf,
             "valid_to": eff_vt,
             "contradiction_group_id": cg_id,
+            "worldview": r["worldview"] if has_wv_col else None,
         })
     return out
+
+
+def unit_worldview_reader(conn: sqlite3.Connection, kb_id: int | None) -> Callable[[str | None], Worldview | None]:
+    """Return a function that gives the effective worldview of a unit of the knowledge base of a view (rule U9) from its stored worldview.
+
+    In a shared knowledge base a unit that is not judged takes the knowledge type. In a personal knowledge base, and in a view that has no single knowledge base (``kb_id`` is ``None``), each unit keeps its stored worldview (``None`` = not judged).
+    """
+    from ..collaboration import worldview as worldview_mod
+    from .layer_bridges import layer_kb_worldview
+
+    kb_type = layer_kb_worldview(conn, int(kb_id)) if kb_id is not None else None
+
+    def _read(stored: str | None) -> Worldview | None:
+        return worldview_mod.effective_unit_worldview(kb_type, stored)
+
+    return _read
+
+
+def mixed_ids_for_view(conn: sqlite3.Connection, kb_id: int | None, entity_ids: list[str]) -> set[str]:
+    """Return the ids of the mixed entities among ``entity_ids`` (rule U5), with one query. Empty for a view that has no single knowledge base."""
+    if kb_id is None or not entity_ids:
+        return set()
+    from ..collaboration import worldview as worldview_mod
+
+    if len(entity_ids) > 500:
+        return worldview_mod.mixed_entity_ids(conn, int(kb_id)) & set(entity_ids)
+    return worldview_mod.mixed_entity_ids(conn, int(kb_id), entity_ids)
 
 
 def graph_json(
@@ -746,13 +782,16 @@ def graph_json(
     각 노드에 degree(연결 수)를 실어 UI 가 degree-centrality 임계로 핵심 서브그래프만 표시할 수 있게 한다(전체 N개 렌더 → 큰 그래프의 가시성/스케일 문제 해소). include_hidden=False 면 숨김 문서 전용 엔티티 및 엣지를 제외한다.
 
     entity_language is the entity language of the viewer (ontology.label_language). It selects the label of each node. None gives the stored main label.
+
+    Each node has ``worldview`` (the effective worldview of the entity, rule U9; ``None`` = not judged) and ``mixed`` (rule U5). Each edge has ``worldview`` (the effective worldview of the relation).
     """
     ents = dbm.all_entities(conn, kb_id=kb_id)
     hidden_doc_ids = _excluded_document_ids(conn, include_hidden=include_hidden, kb_id=kb_id)
     doc_map = _logical_doc_map(conn, kb_id=kb_id, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids)
     rels = active_relations(conn, kb_id=kb_id, include_inferred=include_inferred, as_of=as_of, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids)
+    unit_wv = unit_worldview_reader(conn, kb_id)
 
-    visible_nodes = []
+    visible_nodes: list[dict[str, Any]] = []
     visible_ent_ids = set()
     for e in ents:
         sources = e.sources or []
@@ -779,7 +818,11 @@ def graph_json(
             # 관찰 첫 줄 — hover 시 마우스 위치 커스텀 팝업이 쓴다.
             "obs": (e.observations[0][:200] if e.observations else ""),
             "created_at": e.created_at,
+            "worldview": unit_wv(e.worldview),
         })
+    mixed_ids = mixed_ids_for_view(conn, kb_id, [n["id"] for n in visible_nodes])
+    for n in visible_nodes:
+        n["mixed"] = n["id"] in mixed_ids
 
     # 양 끝 노드가 모두 존재하는 관계만(고아 엣지는 vis.js 가 유령 노드를 만들어 깨짐).
     edges = [
@@ -798,6 +841,7 @@ def graph_json(
             "valid_to": r["valid_to"],
             "contradiction_group_id": r["contradiction_group_id"],
             "sources": list(r.get("sources") or []),
+            "worldview": unit_wv(r["worldview"]),
         }
         for i, r in enumerate(
             r for r in rels if r["source_id"] in visible_ent_ids and r["target_id"] in visible_ent_ids
@@ -910,6 +954,8 @@ def node_detail(
     When docs_brief is true, each source document has only id, title, url, summary, fetched_at, has_detail, source_type, and has_raw_file (GET /node?docs=brief). The default result does not change.
 
     entity_language is the entity language of the viewer. ``name`` is then the label in that language and ``aliases`` has the other names (the stored main label first). The names of the neighbors follow the same rule.
+
+    The worldviews are effective worldviews (rule U9; ``None`` = not judged): ``worldview`` and ``mixed`` (rule U5) of the entity, ``observation_worldviews`` (one item for each item of ``observations``, in the same order), ``relation_worldview`` of each neighbor, and ``worldview`` of each proposition.
     """
     norm_as_of = normalize_utc_instant(as_of, field="as_of") if as_of is not None else None
     ent = dbm.get_entity(conn, entity_id, kb_id=kb_id)
@@ -921,6 +967,7 @@ def node_detail(
         valid_sources = [s for s in ent.sources if s not in hidden_doc_ids]
         if not valid_sources:
             return None
+    unit_wv = unit_worldview_reader(conn, kb_id)
 
     neighbors = []
     for r in active_relations(conn, kb_id=kb_id, entity_id=entity_id, include_inferred=include_inferred, as_of=norm_as_of, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids):
@@ -943,6 +990,7 @@ def node_detail(
                 "origin": r["origin"],
                 "rule_id": r["rule_id"],
                 "contradiction_group_id": r["contradiction_group_id"],
+                "relation_worldview": unit_wv(r["worldview"]),
             })
 
     excluded_cache: dict[str, bool] = {entity_id: False}
@@ -1006,6 +1054,7 @@ def node_detail(
             "valid_to": p.get("valid_to"),
             "evidence": collapsed_ev,
             "contradiction_group_id": p.get("contradiction_group_id"),
+            "worldview": unit_wv(p.get("worldview")),
         })
 
     collapsed_sources = collapse_document_ids(conn, list(ent.sources or []), kb_id=kb_id, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids, doc_map=doc_map)
@@ -1038,17 +1087,41 @@ def node_detail(
             })
 
     shown_name, other_names = display_names(ent.name, ent.aliases, entity_language)
+    observation_wv = _observation_worldviews(conn, ent.id, kb_id=kb_id)
     return {
         "id": ent.id,
         "name": shown_name,
         "type": ent.type,
         "aliases": other_names,
         "observations": ent.observations,
+        "observation_worldviews": [unit_wv(observation_wv.get(obs)) for obs in ent.observations],
         "provisional": ent.provisional,
+        "worldview": unit_wv(ent.worldview),
+        "mixed": ent.id in mixed_ids_for_view(conn, kb_id, [ent.id]),
         "neighbors": neighbors,
         "propositions": propositions,
         "documents": documents,
     }
+
+
+def _observation_worldviews(conn: sqlite3.Connection, entity_id: str, *, kb_id: int | None) -> dict[str, str | None]:
+    """Return the stored worldview of each active observation proposition of an entity, by its text. When two propositions have the same text, ``real`` comes first, then ``fictional`` (rule U7)."""
+    sql = "SELECT literal_text, worldview FROM propositions WHERE subject_entity_id = ? AND predicate = 'observation' AND superseded_at IS NULL AND literal_text IS NOT NULL"
+    params: list[Any] = [entity_id]
+    if kb_id is not None:
+        sql += " AND kb_id = ?"
+        params.append(int(kb_id))
+    out: dict[str, str | None] = {}
+    for text, wv in conn.execute(sql, tuple(params)).fetchall():
+        key = str(text)
+        prev = out.get(key)
+        if prev == "real":
+            continue
+        if wv == "real" or (wv == "fictional" and prev is None):
+            out[key] = str(wv)
+        elif key not in out:
+            out[key] = None
+    return out
 
 
 def graph_neighbors(
@@ -1063,9 +1136,13 @@ def graph_neighbors(
     as_of: str | None = None,
     include_hidden: bool = True,
 ) -> dict[str, Any]:
-    """Return deduplicated 1-hop neighbors of one or more seed entity IDs sorted by degree descending."""
+    """Return deduplicated 1-hop neighbors of one or more seed entity IDs sorted by degree descending.
+
+    Each neighbor has ``worldview`` (effective, rule U9) and ``mixed`` (rule U5); each ``via`` item has the effective ``worldview`` of its relation.
+    """
     norm_as_of = normalize_utc_instant(as_of, field="as_of") if as_of is not None else None
     hidden_doc_ids = _excluded_document_ids(conn, include_hidden=include_hidden, kb_id=kb_id)
+    unit_wv = unit_worldview_reader(conn, kb_id)
     ent_cache: dict[str, Any] = {}
 
     def _get_ent(eid: str) -> Any:
@@ -1100,6 +1177,7 @@ def graph_neighbors(
                 "inferred": r["inferred"],
                 "valid_from": r["valid_from"],
                 "valid_to": r["valid_to"],
+                "worldview": unit_wv(r["worldview"]),
             })
     out_list = []
     for oid, entry in found.items():
@@ -1108,6 +1186,7 @@ def graph_neighbors(
             continue
         entry["name"] = other.name
         entry["type"] = other.type
+        entry["worldview"] = unit_wv(other.worldview)
         oid_rels = active_relations(conn, kb_id=kb_id, entity_id=oid, include_inferred=include_inferred, as_of=norm_as_of, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids)
         if not include_hidden:
             oid_rels = [r for r in oid_rels if not _is_excluded_id(r["source_id"]) and not _is_excluded_id(r["target_id"])]
@@ -1116,6 +1195,9 @@ def graph_neighbors(
     out_list.sort(key=lambda x: x["degree"], reverse=True)
     total = len(out_list)
     out_list = out_list[:limit]
+    mixed_ids = mixed_ids_for_view(conn, kb_id, [str(entry["id"]) for entry in out_list])
+    for entry in out_list:
+        entry["mixed"] = str(entry["id"]) in mixed_ids
     return {"neighbors": out_list, "truncated": total > len(out_list), "omitted": max(0, total - len(out_list))}
 
 
@@ -1133,10 +1215,14 @@ def graph_path(
     max_visited: int = 2000,
     include_hidden: bool = True,
 ) -> dict[str, Any]:
-    """Find the shortest BFS path between two entities within max_hops (directed or undirected)."""
+    """Find the shortest BFS path between two entities within max_hops (directed or undirected).
+
+    Each entity of the path has ``worldview`` (effective, rule U9) and ``mixed`` (rule U5); each relation has its effective ``worldview``.
+    """
     norm_as_of = normalize_utc_instant(as_of, field="as_of") if as_of is not None else None
     max_hops = max(1, min(max_hops, max_path_hops))
     hidden_doc_ids = _excluded_document_ids(conn, include_hidden=include_hidden, kb_id=kb_id)
+    unit_wv = unit_worldview_reader(conn, kb_id)
     ent_cache: dict[str, Any] = {}
 
     def _get_ent(eid: str) -> Any:
@@ -1154,12 +1240,12 @@ def graph_path(
         ent = _get_ent(from_id)
         if ent is None or (not include_hidden and _entity_is_excluded(ent, hidden_doc_ids)):
             return {"found": False, "path": [], "relations": [], "reason": "from_id not found"}
-        return {"found": True, "path": [{"id": ent.id, "name": ent.name, "type": ent.type}], "relations": []}
+        return {"found": True, "path": [{"id": ent.id, "name": ent.name, "type": ent.type, "worldview": unit_wv(ent.worldview), "mixed": ent.id in mixed_ids_for_view(conn, kb_id, [ent.id])}], "relations": []}
 
     if not include_hidden and (_is_excluded_id(from_id) or _is_excluded_id(to_id)):
         return {"found": False, "path": [], "relations": [], "hops_tried": max_hops}
 
-    parent: dict[str, tuple[str, str, str, bool, str | None, str | None, str | None]] = {}
+    parent: dict[str, tuple[str, str, str, bool, str | None, str | None, str | None, str | None]] = {}
     visited = {from_id}
     q = deque([from_id])
     depth = {from_id: 0}
@@ -1176,7 +1262,7 @@ def graph_path(
             if other_id in visited or _is_excluded_id(other_id):
                 continue
             visited.add(other_id)
-            parent[other_id] = (cur, r["type"], "out" if out else "in", bool(r["inferred"]), r["rule_id"], r["valid_from"], r["valid_to"])
+            parent[other_id] = (cur, r["type"], "out" if out else "in", bool(r["inferred"]), r["rule_id"], r["valid_from"], r["valid_to"], unit_wv(r["worldview"]))
             depth[other_id] = depth[cur] + 1
             if other_id == to_id:
                 q.clear()
@@ -1193,7 +1279,7 @@ def graph_path(
     rels = []
     cur = to_id
     while cur != from_id:
-        prev, rel_type, direction, inferred, rule_id, vf, vt = parent[cur]
+        prev, rel_type, direction, inferred, rule_id, vf, vt, rel_wv = parent[cur]
         rels.append({
             "type": rel_type,
             "dir": direction,
@@ -1201,6 +1287,7 @@ def graph_path(
             "rule_id": rule_id,
             "valid_from": vf,
             "valid_to": vt,
+            "worldview": rel_wv,
         })
         chain.append(prev)
         cur = prev
@@ -1211,7 +1298,10 @@ def graph_path(
         ent = _get_ent(nid)
         if ent is None:
             return {"found": False, "reason": "path node vanished"}
-        nodes.append({"id": ent.id, "name": ent.name, "type": ent.type})
+        nodes.append({"id": ent.id, "name": ent.name, "type": ent.type, "worldview": unit_wv(ent.worldview)})
+    mixed_ids = mixed_ids_for_view(conn, kb_id, [str(n["id"]) for n in nodes])
+    for n in nodes:
+        n["mixed"] = str(n["id"]) in mixed_ids
     return {"found": True, "path": nodes, "relations": rels}
 
 
@@ -1225,14 +1315,21 @@ def document_detail(
     """한 문서(article)의 우측 패널용 상세 — 제목·출처·요약·상세(detail). 없으면 None.
 
     좌측 문서를 고르면 그래프 강조에 더해 우측에 이 요약/상세를 펼친다(노드 클릭 없이 문서 자체를 읽게). 노드 목록은 클라이언트가 graph 의 node.sources 로 계산하므로 여기선 싣지 않는다(중복 전송 방지).
+
+    Each node has ``worldview`` (the effective worldview of the entity, rule U9) and ``mixed`` (rule U5). ``statement_counts`` is the count of the statements of the document by worldview in its knowledge base (``document_statement_counts``).
     """
+    from ..collaboration import worldview as worldview_mod
+
     row = dbm.get_document_row(conn, document_id, kb_id=kb_id)
     if row is None:
         return None
     doc_status = str(row["extraction_status"] or "extracted") if "extraction_status" in row.keys() else "extracted"
     if not include_hidden and (bool(row["hidden"]) or doc_status == "pending"):
         return None
+    doc_kb_id = int(row["kb_id"])
+    unit_wv = unit_worldview_reader(conn, doc_kb_id)
     ents = dbm.document_entities(conn, document_id, kb_id=kb_id)
+    mixed_ids = mixed_ids_for_view(conn, doc_kb_id, [e.id for e in ents])
     nodes = []
     for e in ents:
         shown_name, other_names = display_names(e.name, e.aliases or [], entity_language)
@@ -1242,6 +1339,8 @@ def document_detail(
             "group": e.type,
             "observations": e.observations or [],
             "aliases": other_names,
+            "worldview": unit_wv(e.worldview),
+            "mixed": e.id in mixed_ids,
         })
     raw_meta = None
     try:
@@ -1322,24 +1421,12 @@ def document_detail(
         meta_dict["presentation_pdfs"] = clean_pdfs
 
     merge_meta, member_count = document_merge_metadata(conn, document_id, include_hidden=include_hidden, kb_id=kb_id, include_members=True)
-    row_keys = set(row.keys())
-    wv_hint = row["worldview_hint"] if "worldview_hint" in row_keys else None
-    eff_wv: str | None = None
-    if kb_id is not None:
-        try:
-            from ..collaboration import worldview as worldview_mod
-
-            eff_wv = worldview_mod.document_worldview(conn, int(kb_id), document_id)
-        except KeyError:
-            eff_wv = None
 
     return {
         "id": document_id,
         "title": row["title"] or "(제목 없음)",
         "url": row["url"] if _is_web_url(row["url"]) else None,
         "source_type": row["source_type"],
-        "worldview_hint": wv_hint,
-        "effective_worldview": eff_wv,
         "summary": dbm.latest_extraction_summary(conn, document_id, kb_id=kb_id) or "",
         "detail": dbm.get_document_detail(conn, document_id, kb_id=kb_id) or "",
         "detail_format": dbm.get_document_detail_format(conn, document_id, kb_id=kb_id),
@@ -1395,6 +1482,7 @@ def document_detail(
         # The name of the agent client of the latest extraction. None when a server provider made it or the server has no name for the client.
         "extraction_client": extraction_client,
         "meta": meta_dict,
+        "statement_counts": worldview_mod.document_statement_counts(conn, doc_kb_id, [document_id])[document_id],
         "member_count": member_count,
         "merge": merge_meta,
     }
@@ -1528,12 +1616,11 @@ def documents_timeline(
     """List visible logical documents ordered by fetched_at descending then id descending."""
     join_sql, where_sql, params = _documents_folded_filter(conn, since, query, include_hidden=include_hidden, kb_id=kb_id, **filters)
     params.append(limit)
-    wv_col = "d.worldview_hint" if "worldview_hint" in dbm._column_names(conn, "documents") else "NULL AS worldview_hint"
     return conn.execute(
-        f"SELECT d.id, d.title, d.url, d.source_type, d.fetched_at, d.seen, d.watch_enabled, "
+        f"SELECT d.id, d.kb_id, d.title, d.url, d.source_type, d.fetched_at, d.seen, d.watch_enabled, "
         f"d.pinned, d.hidden, coalesce(d.extraction_status, 'extracted') AS extraction_status, "
         f"(d.detail IS NOT NULL AND trim(d.detail) != '') AS has_detail, "
-        f"coalesce(d.detail_format, 'adoc') AS detail_format, {wv_col} FROM documents d{join_sql} {where_sql} "
+        f"coalesce(d.detail_format, 'adoc') AS detail_format FROM documents d{join_sql} {where_sql} "
         f"ORDER BY d.fetched_at DESC, d.id DESC LIMIT ?",
         params,
     ).fetchall()
@@ -1595,8 +1682,10 @@ def documents_list(
     """좌측 문서 패널용 — 최신순 문서(제목·요약·출처타입·시각).
 
     The keywords before, pinned, hidden, ids, text, detail, and detail_format go to documents_timeline() (GET /documents, unit LP-5).
+
+    ``statement_counts`` of each document is the count of its statements by worldview in its knowledge base (``document_statement_counts``, one query for each knowledge base of the page).
     """
-    filters = {k: kwargs[k] for k in DOCUMENT_LIST_FILTERS if kwargs.get(k) is not None}
+    filters ={k: kwargs[k] for k in DOCUMENT_LIST_FILTERS if kwargs.get(k) is not None}
     if "since" in kwargs:
         since = kwargs["since"]
     if "include_hidden" in kwargs:
@@ -1633,6 +1722,7 @@ def documents_list(
         **filters,
     )
     merge_by_id = _batch_list_merge_metadata(conn, rows, kb_id=kb_id)
+    counts_by_id = statement_counts_by_document(conn, [(int(r["kb_id"]), str(r["id"])) for r in rows])
 
     out = []
     for r in rows:
@@ -1653,10 +1743,24 @@ def documents_list(
             "has_presentation": bool(has_pres),
             "has_detail": bool(r["has_detail"]) if "has_detail" in r.keys() else False,
             "detail_format": r["detail_format"] if "detail_format" in r.keys() else "adoc",
-            "worldview_hint": r["worldview_hint"] if "worldview_hint" in r.keys() else None,
+            "statement_counts": counts_by_id[(int(r["kb_id"]), str(doc_id))],
             "member_count": merge_info[1] if merge_info is not None else 1,
             "merge": merge_info[0] if merge_info is not None else None,
         })
+    return out
+
+
+def statement_counts_by_document(conn: sqlite3.Connection, keys: list[tuple[int, str]]) -> dict[tuple[int, str], dict[str, int]]:
+    """Return the statement counts (``document_statement_counts``) of each ``(kb_id, document_id)``, with one call for each knowledge base."""
+    from ..collaboration import worldview as worldview_mod
+
+    by_kb: dict[int, list[str]] = {}
+    for kb, doc_id in keys:
+        by_kb.setdefault(int(kb), []).append(str(doc_id))
+    out: dict[tuple[int, str], dict[str, int]] = {}
+    for kb, doc_ids in by_kb.items():
+        for doc_id, counts in worldview_mod.document_statement_counts(conn, kb, doc_ids).items():
+            out[(kb, doc_id)] = counts
     return out
 
 
@@ -1673,11 +1777,24 @@ def synthesis_context(
     """선택 노드들의 지식(관찰·연결·출처요약)을 LLM 종합용 컨텍스트 텍스트로 조립.
 
     결정론적(LLM 없음) — 이 텍스트가 summarize_search 의 근거가 된다. (context, names). compact=True (MCP 용): 관찰은 앞 3개로 자르고 출처요약은 생략해 에이전트의 컨텍스트 윈도우를 아낀다(docs/design/MCP_SUPPORT.md 참고).
+
+    The worldview rule is the rule of the search context (``retrieval.query._build_context``, KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 12): the context of a shared knowledge base of the type `fictional` starts with one line for the whole knowledge base; the context of a personal knowledge base (and of a context without a knowledge base) marks each `fictional` entity, observation, and relation with ``FICTION_MARK``. A not-judged unit has no mark.
     """
+    from ..collaboration.worldview import kb_knowledge_type
+    from ..extract.prompts import FICTION_MARK
+
     norm_as_of = normalize_utc_instant(as_of, field="as_of") if as_of is not None else None
     blocks: list[str] = []
     names: list[str] = []
     hidden_doc_ids = _excluded_document_ids(conn, include_hidden=include_hidden, kb_id=kb_id)
+    kb_type = kb_knowledge_type(conn, int(kb_id)) if kb_id is not None else None
+    mark_units = kb_type is None
+    if kb_type == "fictional":
+        blocks.append("[WORLDVIEW: fictional] Treat all entities and relations below strictly within the fictional canon; do not import real-world facts.")
+
+    def _mark(unit_worldview: object) -> str:
+        return f"{FICTION_MARK} " if mark_units and unit_worldview == "fictional" else ""
+
     for eid in entity_ids:
         ent = dbm.get_entity(conn, eid, kb_id=kb_id)
         if ent is None:
@@ -1686,12 +1803,13 @@ def synthesis_context(
             if not any(s not in hidden_doc_ids for s in ent.sources):
                 continue
         names.append(ent.name)
-        parts = [f"== {ent.name} ({ent.type})"]
+        parts = [f"== {_mark(ent.worldview)}{ent.name} ({ent.type})"]
         if ent.aliases:
             parts.append("별칭: " + ", ".join(ent.aliases))
         if ent.observations:
             obs = ent.observations[:3] if compact else ent.observations
-            parts.append("관찰: " + " ".join(obs))
+            obs_wv = _observation_worldviews(conn, ent.id, kb_id=kb_id) if mark_units else {}
+            parts.append("관찰: " + " ".join(f"{_mark(obs_wv.get(o))}{o}" for o in obs))
         rels = []
         for r in active_relations(conn, kb_id=kb_id, entity_id=eid, include_inferred=include_inferred, as_of=norm_as_of, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids):
             out = r["source_id"] == eid
@@ -1708,7 +1826,7 @@ def synthesis_context(
                 if r["valid_from"] or r["valid_to"]:
                     tags.append(f"{r['valid_from'] or '..'}..{r['valid_to'] or '..'}")
                 tag_suffix = f" [{' '.join(tags)}]" if tags else ""
-                rels.append(f"{r['type']}{tag_suffix} {'→' if out else '←'} {other.name}")
+                rels.append(f"{_mark(r['worldview'])}{r['type']}{tag_suffix} {'→' if out else '←'} {other.name}")
         if rels:
             parts.append("연결: " + ", ".join(rels[:12]))
         if not compact:
@@ -1732,14 +1850,24 @@ def synthesize(
     """선택 노드들을 아우르는 종합 지식 문서(인용 포함, 한국어)를 생성.
 
     summarize_search 재사용(검색 정리와 동일 경로) — 컨텍스트는 그래프(관찰·연결·출처요약). 비용(LLM 호출)이 있으므로 호출측(API)에서 토큰 인증 + 명시적 액션으로만 부른다.
+
+    The provider gets the knowledge type of the knowledge base as ``worldview``, as for a search (``retrieval.query.search``): ``None`` for a personal knowledge base, whose context marks the fictional units.
     """
+    from ..collaboration.worldview import kb_knowledge_type
+    from ..extract.provider import _accepts_kwarg
+
     context, names = synthesis_context(conn, entity_ids, include_hidden=include_hidden, kb_id=kb_id)
-    if not context:
+    if not names:
         return {"error": "유효한 노드가 없습니다"}
     if not hasattr(provider, "summarize_search"):
         return {"error": "이 provider 는 종합을 지원하지 않습니다"}
     q = query or f"선택한 항목들({', '.join(names)})을 아우르는 핵심 지식을 정리해줘."
-    answer = provider.summarize_search(q, context)
+    wv = kb_knowledge_type(conn, int(kb_id)) if kb_id is not None else None
+    if _accepts_kwarg(provider.summarize_search, "worldview"):
+        summarize_fn: Any = provider.summarize_search
+        answer = summarize_fn(q, context, worldview=wv)
+    else:
+        answer = provider.summarize_search(q, context)
     return {"answer": answer, "entities": names, "query": q}
 
 
@@ -1802,7 +1930,6 @@ def kb_cross_layer_bridges_detail(
     """Return read-only cross-layer bridge metadata enriched with theme or direct KB info and 1-line target summary."""
     from ..collaboration import worldview as worldview_mod
     from ..core import ids as core_ids
-    from ..ontology.bridges import is_mention_bridge
     from . import layer_bridges
 
     raw_bridges: list[dict[str, Any]] = []
@@ -1842,45 +1969,30 @@ def kb_cross_layer_bridges_detail(
     kb_meta_cache: dict[int, dict[str, Any] | None] = {}
     hidden_target_cache: dict[int, set[str]] = {}
     source_ent_cache: dict[str, Any] = {}
-    doc_cols = _table_columns(conn, "documents") if _table_exists(conn, "documents") else set()
     kb_row = conn.execute("SELECT is_personal, account_id FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
     is_personal_kb = bool(kb_row is not None and int(kb_row[0] or 0) == 1)
     src_account_id = int(kb_row[1]) if kb_row is not None and kb_row[1] is not None else None
-    try:
-        kb_wv = worldview_mod.effective_worldview(conn, int(kb_id))
-    except (KeyError, ValueError, sqlite3.Error):
-        kb_wv = "real"
+    # The source worldview of a bridge is the effective worldview of its source entity (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 12, rule U9); ``None`` when the entity is not judged in a personal knowledge base.
+    src_kb_type = layer_bridges.layer_kb_worldview(conn, int(kb_id))
 
     def _kb_meta(target_kb: int) -> dict[str, Any] | None:
         if target_kb not in kb_meta_cache:
-            row = conn.execute("SELECT id, number, label, state, knowledge_type, is_personal, account_id FROM knowledge_bases WHERE id=?", (int(target_kb),)).fetchone()
+            row = conn.execute("SELECT id, number, label, state, is_personal, account_id FROM knowledge_bases WHERE id=?", (int(target_kb),)).fetchone()
             if row is None:
                 kb_meta_cache[target_kb] = None
             else:
                 num_str = core_ids.format_public_id(int(row[1])) if row[1] is not None else None
-                try:
-                    eff_wv = worldview_mod.effective_worldview(conn, int(row[0]))
-                except (KeyError, ValueError, sqlite3.Error):
-                    eff_wv = "fictional" if str(row[4]) == "fictional" else "real"
                 kb_meta_cache[target_kb] = {
                     "id": int(row[0]),
                     "number": num_str,
                     "label": str(row[2] or ""),
                     "state": str(row[3] or "active"),
-                    "worldview": eff_wv,
-                    "is_personal": bool(int(row[5] or 0) == 1),
-                    "account_id": int(row[6]) if row[6] is not None else None,
+                    # ``None`` for a personal knowledge base: it has no knowledge type.
+                    "worldview": layer_bridges.layer_kb_worldview(conn, int(row[0])),
+                    "is_personal": bool(int(row[4] or 0) == 1),
+                    "account_id": int(row[5]) if row[5] is not None else None,
                 }
         return kb_meta_cache[target_kb]
-
-    def _source_wv(source_doc_id: str | None, kind_str: str) -> str:
-        if source_doc_id is not None and "worldview_hint" in doc_cols:
-            drow = conn.execute("SELECT worldview_hint FROM documents WHERE id=? AND kb_id=?", (source_doc_id, int(kb_id))).fetchone()
-            if drow is not None:
-                if is_personal_kb and drow[0] == "real" and is_mention_bridge(kind_str):
-                    return "real"
-                return worldview_mod.document_worldview(conn, int(kb_id), source_doc_id)
-        return kb_wv
 
     out: list[dict[str, Any]] = []
     for br in raw_bridges:
@@ -1917,7 +2029,7 @@ def kb_cross_layer_bridges_detail(
                 continue
             theme_num = core_ids.format_public_id(int(res.theme_number)) if res.theme_number is not None else None
             theme_label = res.theme_label or ""
-            target_wv = res.theme_knowledge_type if res.theme_knowledge_type in ("real", "fictional") else "real"
+            target_wv: str | None = res.theme_knowledge_type if res.theme_knowledge_type in ("real", "fictional") else None
         else:
             target_kind = "kb"
             raw_tkb = br.get("target_kb_id") if br.get("target_kb_id") is not None else br.get("resolved_target_kb_id")
@@ -1931,9 +2043,12 @@ def kb_cross_layer_bridges_detail(
                     continue
             theme_num = None
             theme_label = ""
-            target_wv = kb_info["worldview"] if kb_info is not None and kb_info["worldview"] in ("real", "fictional") else "real"
+            target_wv = kb_info["worldview"] if kb_info is not None else None
 
         target_eid = str(br["resolved_target_entity_id"]) if br.get("resolved_target_entity_id") else None
+        if target_kind == "kb" and target_wv is None and kb_info is not None and kb_info["is_personal"] and resolved_kb_id is not None:
+            # A personal target knowledge base has no knowledge type: the target worldview is the worldview of the target entity.
+            target_wv = layer_bridges.direct_target_worldview(conn, resolved_kb_id, target_eid)
         target_name = str(br["target_norm_name"])
         target_summary = ""
         if resolved_kb_id is not None and target_eid is not None:
@@ -1960,7 +2075,7 @@ def kb_cross_layer_bridges_detail(
                 "source_entity_name": src_ent.name,
                 "source_entity_type": src_ent.type,
                 "source_document_id": br.get("source_document_id"),
-                "source_worldview": _source_wv(br.get("source_document_id"), str(br["bridge_kind"])),
+                "source_worldview": worldview_mod.effective_unit_worldview(src_kb_type, src_ent.worldview),
                 "target_kind": target_kind,
                 "target_theme_number": theme_num,
                 "target_theme_label": theme_label,
@@ -1995,7 +2110,8 @@ def format_reference_layer_blocks(bridges: list[dict[str, Any]]) -> str:
         key = (
             str(br.get("target_theme_number") or ""),
             str(br.get("target_theme_label") or "Reference"),
-            str(br.get("target_worldview") or "real"),
+            # A target entity of a personal knowledge base that is not judged has no target worldview.
+            str(br.get("target_worldview") or "not judged"),
         )
         grouped.setdefault(key, []).append(br)
 
@@ -2123,6 +2239,7 @@ def theme_documents_list(
     has_more = len(rows) > bounded_limit
     rows = rows[:bounded_limit]
     merge_by_id = _batch_list_merge_metadata(conn, rows, kb_id=None)
+    counts_by_id = statement_counts_by_document(conn, [(int(r["kb_id"]), str(r["id"])) for r in rows])
 
     documents: list[dict[str, Any]] = []
     for r in rows:
@@ -2148,6 +2265,7 @@ def theme_documents_list(
                 "kb_url": kb_meta["url"],
                 "has_detail": bool(r["has_detail"]),
                 "detail_format": str(r["detail_format"] or "adoc"),
+                "statement_counts": counts_by_id[(row_kb_id, doc_id)],
             }
         )
     next_before = dbm.encode_documents_cursor(documents[-1]["fetched_at"], documents[-1]["id"]) if (has_more and documents) else None
@@ -2166,7 +2284,10 @@ def theme_graph_payload(
     max_remote_nodes: int = 48,
     viewer_account_id: int | None = None,
 ) -> dict[str, Any]:
-    """Return read-only aggregated entity graph across active local shared KBs of ``theme_id``, optionally with bounded cross-layer portal layers."""
+    """Return read-only aggregated entity graph across active local shared KBs of ``theme_id``, optionally with bounded cross-layer portal layers.
+
+    Each node has ``worldview`` and ``mixed`` and each edge has ``worldview``, from ``graph_json`` of its knowledge base (effective worldviews, rule U9).
+    """
     members = theme_member_shared_kbs(conn, theme_id)
     cleaned_kb = str(kb_number or "").strip() or None
     target_members = [m for m in members if cleaned_kb is None or m["kb_number"] == cleaned_kb]
@@ -2213,6 +2334,7 @@ def theme_graph_payload(
                     "contradiction_group_id": e.get("contradiction_group_id"),
                     "sources": [str(src) for src in (e.get("sources") or []) if src],
                     "kb_number": member["kb_number"],
+                    "worldview": e.get("worldview"),
                 }
             )
 

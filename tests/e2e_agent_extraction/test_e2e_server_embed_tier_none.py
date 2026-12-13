@@ -215,19 +215,19 @@ def test_e2e_tier_none_client_extraction_sliding_lease_batched_embed_and_hybrid_
     assert stub_genai.created_keys == [] and stub_genai.embed_calls == []
 
     payload = {
-        "schema_version": "agent-extract-v3",
+        "schema_version": "agent-extract-v4",
         "model": "claude-sonnet-4-6",
         "summary": "QuantumLatticeEngine은 VectorBridgePipeline과 SqliteHybridIndex를 결합해 벡터와 키워드 검색을 제공한다.",
         "detail": _clean_adoc_detail("Quantum Lattice 아키텍처", "QuantumLatticeEngine은 *VectorBridgePipeline* 과 *SqliteHybridIndex* 를 통해 하이브리드 검색을 수행한다."),
         "key_claims": ["QuantumLatticeEngine pairs VectorBridgePipeline with SqliteHybridIndex."],
         "entities": [
-            {"name": "QuantumLatticeEngine", "type": "Framework", "aliases": [], "observations": ["Coordinates topological vector indexing"]},
-            {"name": "VectorBridgePipeline", "type": "Concept", "aliases": [], "observations": ["Streams batched entity embeddings"]},
-            {"name": "SqliteHybridIndex", "type": "Tool", "aliases": [], "observations": ["Combines FTS5 and cosine similarity"]},
+            {"name": "QuantumLatticeEngine", "type": "Framework", "worldview": "real", "aliases": [], "observations": ["Coordinates topological vector indexing"]},
+            {"name": "VectorBridgePipeline", "type": "Concept", "worldview": "real", "aliases": [], "observations": ["Streams batched entity embeddings"]},
+            {"name": "SqliteHybridIndex", "type": "Tool", "worldview": "real", "aliases": [], "observations": ["Combines FTS5 and cosine similarity"]},
         ],
         "relations": [
-            {"source": "QuantumLatticeEngine", "target": "VectorBridgePipeline", "type": "uses"},
-            {"source": "QuantumLatticeEngine", "target": "SqliteHybridIndex", "type": "uses"},
+            {"source": "QuantumLatticeEngine", "target": "VectorBridgePipeline", "type": "uses", "worldview": "real"},
+            {"source": "QuantumLatticeEngine", "target": "SqliteHybridIndex", "type": "uses", "worldview": "real"},
         ],
         "evidence": [{"quote": "QuantumLatticeEngine connects VectorBridgePipeline with SqliteHybridIndex for deterministic hybrid retrieval."}],
     }
@@ -346,12 +346,12 @@ def test_e2e_strict_c2_no_fallback_on_rejected_and_inactive_personal_keys(claire
 
     # 2. Dana (rejected key) fails fast on extract_submit (dry_run=True and dry_run=False) across MCP, legacy HTTP, and v1 HTTP with 403 provider_key_rejected.
     submit_payload = {
-        "schema_version": "agent-extract-v3",
+        "schema_version": "agent-extract-v4",
         "model": "claude-sonnet-4-6",
         "summary": "Dana 문서 요약이다.",
         "detail": _clean_adoc_detail("Dana C2 문서", "엄격한 C2 정책으로 거절된 키는 서버 키로 폴백하지 않는다."),
         "key_claims": ["Rejected personal keys never fall back to the server admin key."],
-        "entities": [{"name": "StrictC2Guard", "type": "Concept", "aliases": [], "observations": ["Blocks server key fallback"]}],
+        "entities": [{"name": "StrictC2Guard", "type": "Concept", "worldview": "real", "aliases": [], "observations": ["Blocks server key fallback"]}],
         "relations": [],
     }
     for dry_run in (True, False):
@@ -430,17 +430,17 @@ def test_e2e_active_byok_member_uses_personal_key_not_server_key_for_extract_sub
     assert float(read_data["lease_expires_at"]) > float(claim["lease_expires_at"]) + 450.0
 
     byok_payload = {
-        "schema_version": "agent-extract-v3",
+        "schema_version": "agent-extract-v4",
         "model": "claude-sonnet-4-6",
         "summary": "ByokGraphModule은 PersonalIndexNode를 멤버 개인 API 키로 임베딩한다.",
         "detail": _clean_adoc_detail("BYOK 인덱싱 명세", "ByokGraphModule은 *PersonalIndexNode* 를 멤버의 개인 키로 임베딩하여 저장한다."),
         "key_claims": ["ByokGraphModule embeds PersonalIndexNode with the member BYOK key."],
         "entities": [
-            {"name": "ByokGraphModule", "type": "Framework", "aliases": [], "observations": ["Embeds using personal BYOK credentials"]},
-            {"name": "PersonalIndexNode", "type": "Concept", "aliases": [], "observations": ["Stored in the member personal KB"]},
+            {"name": "ByokGraphModule", "type": "Framework", "worldview": "real", "aliases": [], "observations": ["Embeds using personal BYOK credentials"]},
+            {"name": "PersonalIndexNode", "type": "Concept", "worldview": "real", "aliases": [], "observations": ["Stored in the member personal KB"]},
         ],
         "relations": [
-            {"source": "ByokGraphModule", "target": "PersonalIndexNode", "type": "uses"},
+            {"source": "ByokGraphModule", "target": "PersonalIndexNode", "type": "uses", "worldview": "real"},
         ],
     }
 

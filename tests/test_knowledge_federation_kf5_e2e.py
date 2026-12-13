@@ -52,12 +52,12 @@ def servers(tmp_path: Path):
 
 
 def personal_document(world: KfWorld, account_id: int, name: str, entities: list[str]) -> str:
-    """One document of the personal knowledge base of the account, with its extraction and its entities (the keys of the document match, design Section 8.5)."""
+    """One document of the personal knowledge base of the account, with its judged extraction (each entity ``real``) and its entities (the keys of the document match, design Section 8.5)."""
     kb_id = world.manager.personal_kb_for(account_id).id
     document_id = f"doc_{name}"
     url = f"https://example.org/{name}"
     text = f"{name}: " + ", ".join(entities) + "."
-    extraction = {"summary": text, "key_claims": [], "entities": [{"name": e, "type": "Concept", "aliases": [], "observations": [f"{e} in {name}."]} for e in entities], "relations": []}
+    extraction = {"summary": text, "key_claims": [], "entities": [{"name": e, "type": "Concept", "aliases": [], "worldview": "real", "observations": [f"{e} in {name}."]} for e in entities], "relations": []}
 
     def _insert(conn) -> None:
         conn.execute(

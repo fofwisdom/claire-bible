@@ -2335,20 +2335,6 @@
         "lineCount": 1
       }
     ],
-    "src/claire/collaboration/campaign.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 42,
-        "endColumn": 55,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 34,
-        "endColumn": 47,
-        "lineCount": 1
-      }
-    ],
     "src/claire/collaboration/contributions.py": [
       {
         "rule": "invalid-argument-type",

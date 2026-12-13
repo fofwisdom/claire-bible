@@ -96,6 +96,7 @@ from ..store import db as dbm
 from ..store.public_index import SqlitePublicIndexStore
 from ..store.temporal import TemporalValidationError, normalize_utc_instant
 from ..store.queries import theme_summary
+from ..store import layer_bridges
 from ..store.knowledge_base import KnowledgeBaseInfo, KnowledgeBaseManager, KnowledgeBaseNotFound, get_kb_manager
 from .accounts_routes import build_account_routes, clean_purged_account_sign_in_rows, import_idp_client_secrets, prepare_auth_db, prepare_client_db
 from .accounts_routes.idp_status import end_sessions_of_accounts_without_grant as end_idp_sessions_without_grant
@@ -1043,23 +1044,20 @@ def create_app(
         is_settings_view = _kb_decide(request, kb, "settings") == "allow"
         include_hidden = (request_principal(request).account_id == kb.account_id) if kb.is_personal else _kb_decide(request, kb, "review") == "allow"
         t_stats = {"documents": 0, "entities": 0, "relations": 0}
-        eff_kt: str | None = None
+        # A personal knowledge base has no knowledge type (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md rule U1): ``knowledge_type`` and ``effective_knowledge_type`` are null.
+        eff_kt: str | None = kb.effective_knowledge_type
         abs_db = theme_mgr.get_settings_for_kb(kb.id, s).db_file
         if abs_db.is_file():
             conn = dbm.connect_existing(abs_db, readonly=True)
             try:
                 t_stats = theme_summary(conn, include_hidden=include_hidden, kb_id=kb.id)
-                try:
-                    eff_kt = worldview.effective_worldview(conn, kb.id)
-                except (KeyError, ValueError):
-                    eff_kt = None
+                eff_kt = layer_bridges.layer_kb_worldview(conn, kb.id)
             finally:
                 conn.close()
         item = _kb_public_dict(kb, settings_view=is_settings_view)
-        if eff_kt is not None:
-            item["effective_knowledge_type"] = eff_kt
-        elif item.get("effective_knowledge_type") not in ("real", "fictional"):
-            item["effective_knowledge_type"] = "fictional" if item.get("knowledge_type") == "fictional" else "real"
+        if kb.is_personal:
+            item["knowledge_type"] = None
+        item["effective_knowledge_type"] = eff_kt
         item["stats"] = t_stats
         item["url"] = f"{origin}{kb_base_path(kb.number)}" if (kb.is_shared and kb.number is not None) else None
         if role is not None:
@@ -1743,16 +1741,17 @@ def create_app(
             if refused:
                 raise HTTPException(status_code=403, detail=f"{refused[0]}_admin_only")
 
-        def _read_old_effective() -> str:
+        def _read_old_effective() -> str | None:
+            """The knowledge type before the change. None for a personal knowledge base, which has no knowledge type (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md rule U1)."""
             if s.db_file.is_file():
                 conn = dbm.connect_existing(s.db_file, readonly=True)
                 try:
-                    return worldview.effective_worldview(conn, kb.id)
-                except (KeyError, ValueError):
+                    return worldview.kb_knowledge_type(conn, kb.id)
+                except (LookupError, ValueError):
                     pass
                 finally:
                     conn.close()
-            return kb.effective_knowledge_type or kb.knowledge_type or "real"
+            return kb.effective_knowledge_type
 
         old_effective = await asyncio.to_thread(_read_old_effective)
         if worldview_override and principal.server_role != "admin":
@@ -1761,7 +1760,7 @@ def create_app(
                     "error": "worldview_firewall_admin_only",
                     "details": {
                         "source_worldview": old_effective,
-                        "target_worldview": str(values.get("knowledge_type") or old_effective),
+                        "target_worldview": values.get("knowledge_type") or old_effective,
                         "operation": "update_kb",
                     },
                 },
@@ -2195,16 +2194,17 @@ def create_app(
         except worldview.WorldviewFirewallError as exc:
             return JSONResponse({"error": exc.code, "message": str(exc)}, status_code=exc.status_code)
 
-        def _read_old_effective() -> str:
+        def _read_old_effective() -> str | None:
+            """The knowledge type of the shared knowledge base before the override; None when it has no valid knowledge type."""
             if s.db_file.is_file():
                 conn = dbm.connect_existing(s.db_file, readonly=True)
                 try:
-                    return worldview.effective_worldview(conn, kb.id)
-                except (KeyError, ValueError):
+                    return worldview.kb_knowledge_type(conn, kb.id)
+                except (LookupError, ValueError):
                     pass
                 finally:
                     conn.close()
-            return kb.effective_knowledge_type or kb.knowledge_type or "real"
+            return kb.effective_knowledge_type
 
         old_effective = await asyncio.to_thread(_read_old_effective)
         try:
@@ -2261,9 +2261,10 @@ def create_app(
 
     def _contribution_error(exc: contributions.ContributionError, *, kb: KnowledgeBaseInfo, origin: str) -> JSONResponse:
         body: dict[str, Any] = {"error": exc.code}
-        if exc.code == "worldview_firewall_blocked":
-            for key in ("source_worldview", "target_worldview", "operation", "worldview_reason"):
-                if key in exc.extra and exc.extra[key] is not None:
+        if exc.code in contributions.TRANSFER_REFUSALS:
+            # A refusal of the firewall (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9): ``worldview_unjudged``, ``worldview_no_real_statement``, or ``worldview_firewall_blocked``.
+            for key in ("source_worldview", "target_worldview", "operation"):
+                if exc.extra.get(key):
                     body[key] = exc.extra[key]
         if "document" in exc.extra and exc.extra.get("visible"):
             # Design Section 9.1: a duplicate gets 409 with the URL of the document that K has. A duplicate that is hidden (a pending or hidden contribution, Section 9.4) gives only the code.
@@ -2354,7 +2355,9 @@ def create_app(
                 if "matcher" not in cache:
                     cache["matcher"] = theme_judgement.DocumentMatcher.load(conn)
                 matcher = cache["matcher"]
-                keys = theme_judgement.document_keys(conn, int(row["source_kb_id"]), str(row["source_document_id"])) if row["source_kb_id"] is not None else set()
+                # The keys of the source document for the knowledge type of K (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 10): a personal source has keys of each type. K without a valid knowledge type gives no keys.
+                k_type = themes_store.knowledge_type_for_themes(conn, int(row["kb_id"]))
+                keys = theme_judgement.document_keys_by_type(conn, int(row["source_kb_id"]), str(row["source_document_id"])).get(k_type, set()) if (row["source_kb_id"] is not None and k_type is not None) else set()
                 kb_keys = {(str(e[0]), str(e[1])) for e in json.loads(signature["entities"] or "[]")}
                 kb_score = matcher.score(keys, kb_keys) if keys else None
             view["review_help"] = {"other_decisions": others, "theme_score": None if item is None else item["match_score"], "routed_by": None if item is None else item["routed_by"], "kb_score": kb_score}
@@ -2400,7 +2403,16 @@ def create_app(
             _run_merge_jobs_of(kb)
             conn = dbm.connect_existing(s.db_file, readonly=True)
             try:
-                return JSONResponse({"ok": True, "contribution": _contribution_view(conn, kb_collab.get_contribution(conn, public_id) or row, full=True)}, status_code=201)
+                # The counts of the firewall of the copy (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9): the statements that went into K and the fictional statements that the projection left out.
+                return JSONResponse(
+                    {
+                        "ok": True,
+                        "contribution": _contribution_view(conn, kb_collab.get_contribution(conn, public_id) or row, full=True),
+                        "kept_statements": int(row["kept_statements"]),
+                        "dropped_statements": int(row["dropped_statements"]),
+                    },
+                    status_code=201,
+                )
             finally:
                 conn.close()
 
@@ -2995,7 +3007,8 @@ def create_app(
             owner_level = reputation.level(conn, int(kb.account_id)) if kb.is_personal and kb.account_id is not None else None
             if owner_level is not None and not reputation.attaches_to_themes(owner_level) and not admin:
                 continue  # Section 8.6: the level ``low`` has no theme attachment
-            entry: dict[str, Any] = {"number": ids.format_public_id(kb.number) if kb.number is not None else None, "label": kb.label, "is_personal": kb.is_personal, "knowledge_type": kb.knowledge_type, "url": f"{origin}{kb_base_path(kb.number)}" if (kb.is_shared and kb.number is not None) else None, "remote": False, "server": None}
+            # A personal knowledge base has no knowledge type (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md rule U1).
+            entry: dict[str, Any] = {"number": ids.format_public_id(kb.number) if kb.number is not None else None, "label": kb.label, "is_personal": kb.is_personal, "knowledge_type": None if kb.is_personal else kb.knowledge_type, "url": f"{origin}{kb_base_path(kb.number)}" if (kb.is_shared and kb.number is not None) else None, "remote": False, "server": None}
             if kb.is_shared and not member["excluded"]:
                 contributions_visible += len(kb_collab.list_contributions(conn, kb.id, state="visible"))
             if owner_level is not None:
@@ -3591,7 +3604,7 @@ def create_app(
     # --- Reputation (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 8.6) ---
 
     async def reputation_route(request: Request) -> JSONResponse:
-        """``GET /api/reputation``: the account sees its level, its signals, its limits, and each fiction-like document that counts, with its matched theme. No other account sees it.
+        """``GET /api/reputation``: the account sees its level, its approval rate, and its limits. No other account sees it.
 
         ``limits``: ``pending`` is the number of pending contributions in one shared knowledge base; ``auto_documents`` is the number of documents of one run and target of the automatic contribution (null: no limit; 0: paused).
         """
@@ -3605,15 +3618,9 @@ def create_app(
             try:
                 current = reputation.refresh(conn, account_id)
                 conn.commit()
-                documents = []
-                for document_id in current.fiction_like_documents:
-                    match = themes_store.get_document_match(conn, document_id)
-                    theme = themes_store.get_theme(conn, int(match["theme_id"])) if match is not None and match["theme_id"] is not None else None
-                    title = conn.execute("SELECT title FROM documents WHERE id=?", (document_id,)).fetchone()
-                    documents.append({"document": document_id, "title": None if title is None else title[0], "theme": None if theme is None else ids.format_public_id(int(theme["number"])), "theme_label": None if theme is None else theme["label"]})
                 settings = reputation.read_settings(conn)
                 limits = {"pending": reputation.pending_limit(settings, current.level), "auto_documents": reputation.auto_contribution_limit(settings, current.level)}
-                return {**current.to_dict(), "limits": limits, "documents": documents}
+                return {**current.to_dict(), "limits": limits}
             finally:
                 conn.close()
 
@@ -3971,8 +3978,8 @@ def create_app(
                 theme = _admin_theme_of_path(conn, request)
                 if theme["state"] == "merged":
                     return JSONResponse({"error": "theme_merged"}, status_code=409)
-                if membership == "pinned" and themes_store.knowledge_type_for_themes(conn, kb.id) != theme["knowledge_type"]:
-                    # A theme has one knowledge type (CT18).
+                if membership == "pinned" and not themes_store.fits_theme(conn, kb.id, theme["knowledge_type"]):
+                    # A theme has one knowledge type (CT18). A personal knowledge base has no knowledge type and fits a theme of each type (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 10).
                     return JSONResponse({"error": "knowledge_type_mismatch"}, status_code=409)
                 themes_store.set_admin_member(conn, theme_id=int(theme["id"]), kb_id=kb.id, pinned=membership == "pinned", excluded=membership == "excluded")
                 if membership == "pinned":
@@ -4080,7 +4087,6 @@ def create_app(
             "contribution_state": None,
             "contribution_kb_number": target_num,
             "contribution_error": None,
-            "contribution_worldview_reason": None,
         }
         doc_id = str(getattr(report, "document_id", None) or "").strip()
         if not doc_id or getattr(report, "error", None):
@@ -4114,8 +4120,6 @@ def create_app(
             except contributions.ContributionError as exc:
                 conn.rollback()
                 out["contribution_error"] = str(exc.code)
-                if exc.extra.get("worldview_reason"):
-                    out["contribution_worldview_reason"] = str(exc.extra["worldview_reason"])
                 return out
             conn.commit()
             public_id = int(created_row["public_id"])
@@ -5725,13 +5729,16 @@ def create_app(
 
         def _query() -> dict[str, Any]:
             from ..store.knowledge_base import kb_label as resolve_kb_label
+            from ..store.queries import statement_counts_by_document
 
             conn = dbm.connect_existing(s.db_file, readonly=True)
             try:
                 contrib_items: list[dict[str, Any]] = []
+                # The statement counts of the source document of each contribution (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 16), keyed by (source kb_id, source document id).
+                source_keys: list[tuple[int, str]] = []
                 for kb in reviewable_kbs:
                     kb_num = ids.format_public_id(int(kb.number)) if kb.number is not None else str(kb.id)
-                    kb_wv = worldview.effective_worldview(conn, kb.id)
+                    kb_wv = layer_bridges.layer_kb_worldview(conn, kb.id)
                     pending_rows = kb_collab.list_contributions(conn, kb.id, state="pending")[:200]
                     for row in pending_rows:
                         doc_id = str(row["document_id"])
@@ -5747,12 +5754,9 @@ def create_app(
                                 contributor = None
                         elif row.get("remote_credit_iri"):
                             contributor = {"display_name": str(row["remote_credit_iri"]), "remote": True}
-                        src_wv: str = kb_wv
-                        if row.get("source_kb_id") is not None and row.get("source_document_id"):
-                            try:
-                                src_wv = worldview.document_worldview(conn, int(row["source_kb_id"]), str(row["source_document_id"]))
-                            except KeyError:
-                                src_wv = kb_wv
+                        source_key = (int(row["source_kb_id"]), str(row["source_document_id"])) if row.get("source_kb_id") is not None and row.get("source_document_id") else None
+                        if source_key is not None:
+                            source_keys.append(source_key)
                         contrib_items.append(
                             {
                                 "kb_number": kb_num,
@@ -5764,10 +5768,15 @@ def create_app(
                                 "summary": summary,
                                 "entities": entities,
                                 "contributor": contributor,
-                                "source_worldview": src_wv,
+                                "source_key": source_key,
                                 "created_at": row["contributed_at"],
                             }
                         )
+                source_counts = statement_counts_by_document(conn, source_keys)
+                for item in contrib_items:
+                    # None: the contribution has no source document of this server (a remote contribution).
+                    key = item.pop("source_key")
+                    item["source_statement_counts"] = source_counts[key] if key is not None else None
                 contrib_items.sort(key=lambda item: float(item.get("created_at") or 0.0), reverse=True)
 
                 bridge_items: list[dict[str, Any]] = []
@@ -5776,7 +5785,7 @@ def create_app(
                     marks = ",".join("?" for _ in src_ids)
                     s_rows = conn.execute(
                         f"SELECT s.id, s.source_kb_id, s.source_entity_id, s.source_document_id, s.target_theme_id, s.target_kb_id, s.target_entity_id, s.target_norm_name, s.target_entity_type, s.proposed_bridge_kind, s.score, s.created_at, "
-                        f"se.name AS source_entity_name, se.type AS source_entity_type, se.observations AS source_observations, "
+                        f"se.name AS source_entity_name, se.type AS source_entity_type, se.observations AS source_observations, se.worldview AS source_entity_worldview, "
                         f"sd.title AS source_document_title, "
                         f"t.number AS target_theme_num, t.label AS target_theme_label, t.knowledge_type AS target_theme_wv, "
                         f"tkb.number AS target_kb_num, tkb.label AS target_kb_label, tkb.is_personal AS target_kb_is_personal, "
@@ -5794,20 +5803,20 @@ def create_app(
                     for r in s_rows:
                         src_kb_info = bridge_source_kbs[int(r["source_kb_id"])]
                         src_kb_num = "personal" if src_kb_info.is_personal else (ids.format_public_id(int(src_kb_info.number)) if src_kb_info.number is not None else str(src_kb_info.id))
-                        src_kb_wv = worldview.effective_worldview(conn, src_kb_info.id)
+                        # The knowledge type of the source knowledge base (None for a personal one, rule U1) and the effective worldview of the source entity (rule U9, KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 12).
+                        src_kb_wv = layer_bridges.layer_kb_worldview(conn, src_kb_info.id)
+                        src_entity_wv = worldview.effective_unit_worldview(src_kb_wv, r["source_entity_worldview"])
                         has_theme = r["target_theme_id"] is not None
                         target_kind = "theme" if has_theme else "kb"
                         target_theme_num = ids.format_public_id(int(r["target_theme_num"])) if has_theme and r["target_theme_num"] is not None else None
                         target_kb_num = ids.format_public_id(int(r["target_kb_num"])) if r["target_kb_num"] is not None else None
+                        target_wv: str | None
                         if has_theme:
                             target_label = str(r["target_theme_label"] or "")
-                            target_wv = str(r["target_theme_wv"] or "real")
+                            target_wv = str(r["target_theme_wv"]) if r["target_theme_wv"] in worldview.WORLDVIEWS else None
                         else:
                             target_label = resolve_kb_label(str(r["target_kb_label"] or ""), is_personal=bool(r["target_kb_is_personal"]))
-                            try:
-                                target_wv = worldview.effective_worldview(conn, int(r["target_kb_id"]))
-                            except KeyError:
-                                target_wv = "real"
+                            target_wv = layer_bridges.direct_target_worldview(conn, int(r["target_kb_id"]), str(r["target_entity_id"]) if r["target_entity_id"] else None)
                         src_excerpt = _first_observation_excerpt(r["source_observations"])
                         if not src_excerpt and r["source_document_id"]:
                             src_excerpt = (dbm.latest_extraction_summary(conn, str(r["source_document_id"]), kb_id=src_kb_info.id) or "")[:240]
@@ -5818,6 +5827,7 @@ def create_app(
                                 "source_kb_number": src_kb_num,
                                 "source_kb_label": src_kb_info.label,
                                 "source_kb_worldview": src_kb_wv,
+                                "source_worldview": src_entity_wv,
                                 "source_entity_id": str(r["source_entity_id"]),
                                 "source_entity_name": str(r["source_entity_name"] or r["source_entity_id"]),
                                 "source_entity_type": str(r["source_entity_type"] or ""),
@@ -5839,45 +5849,23 @@ def create_app(
                             }
                         )
 
-                unverified_items: list[dict[str, Any]] = []
-                if personal_kb is not None and "worldview_hint" in dbm._column_names(conn, "documents"):
-                    if worldview.effective_worldview(conn, personal_kb.id) == "fictional":
-                        tombstone_clause = "AND NOT EXISTS (SELECT 1 FROM purged_tombstones pt WHERE pt.id = d.id AND pt.kb_id = d.kb_id)" if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='purged_tombstones'").fetchone() is not None else ""
-                        doc_rows = conn.execute(
-                            f"SELECT d.id, d.title, d.fetched_at FROM documents d WHERE d.kb_id=? AND COALESCE(d.hidden, 0)=0 AND COALESCE(d.extraction_status, 'extracted')='extracted' AND d.worldview_hint IS NULL {tombstone_clause} ORDER BY d.fetched_at DESC, d.id DESC LIMIT 200",
-                            (personal_kb.id,),
-                        ).fetchall()
-                        for dr in doc_rows:
-                            did = str(dr["id"])
-                            unverified_items.append(
-                                {
-                                    "document_id": did,
-                                    "title": str(dr["title"] or ""),
-                                    "summary": dbm.latest_extraction_summary(conn, did, kb_id=personal_kb.id) or "",
-                                    "entities": _doc_entities_preview(conn, personal_kb.id, did, limit=8),
-                                    "fetched_at": dr["fetched_at"],
-                                }
-                            )
-
                 routable_kbs = [
                     {
                         "number": ids.format_public_id(int(kb.number)),
                         "label": kb.label,
-                        "knowledge_type": worldview.effective_worldview(conn, kb.id),
+                        "knowledge_type": layer_bridges.layer_kb_worldview(conn, kb.id),
                     }
                     for kb in routable_kbs_info
                     if kb.number is not None
                 ]
                 counts = {
-                    "total": len(contrib_items) + len(bridge_items) + len(unverified_items),
+                    "total": len(contrib_items) + len(bridge_items),
                     "contributions": len(contrib_items),
                     "bridges": len(bridge_items),
-                    "worldview_unverified": len(unverified_items),
                 }
                 return {
                     "contributions": contrib_items,
                     "bridges": bridge_items,
-                    "worldview_unverified": unverified_items,
                     "counts": counts,
                     "routable_kbs": routable_kbs,
                 }
@@ -5997,8 +5985,6 @@ def create_app(
                     "next_before": page["next_before"],
                     "total": page["total"],
                 }
-                if theme.is_personal:
-                    out_payload["effective_knowledge_type"] = worldview.effective_worldview(conn, theme.id)
                 return out_payload
             finally:
                 conn.close()

@@ -14,7 +14,7 @@ from starlette.testclient import TestClient
 from claire.api import server
 from claire.api.accounts_routes import prepare_auth_db, prepare_client_db
 from claire.api.mcp_tools import entity_get_impl, entity_search_impl, get_mcp_tools_metadata, graph_context_impl, graph_neighbors_impl, graph_path_impl
-from claire.collaboration import contributions, worldview
+from claire.collaboration import contributions
 from claire.core import ids
 from claire.core.config import Settings
 from claire.extract.provider import MockProvider
@@ -127,14 +127,18 @@ def test_store_queries_dashes_temporal_directed_and_propositions(tmp_path: Path)
 
 
 def test_retrieval_search_temporal_inferred_superseded_and_worldview(tmp_path: Path) -> None:
+    """The answer context of a personal knowledge base marks each fictional unit, and has no line for the knowledge base as a whole (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 12)."""
     db_file = tmp_path / "r.db"
     conn = dbm.connect(db_file)
     try:
         dbm.init_db(conn)
         _seed_directed_temporal_graph(conn, kb_id=0)
-        conn.execute("UPDATE documents SET worldview_hint = 'fictional' WHERE id = 'doc_1' AND kb_id = 0")
-        conn.execute("UPDATE knowledge_bases SET effective_knowledge_type = 'fictional' WHERE id = 0")
-        worldview.sync_personal_worldviews_from_hints(conn)
+        assert conn.execute("SELECT is_personal FROM knowledge_bases WHERE id = 0").fetchone()[0] == 1
+        # ToolB is a fictional entity, the observation of ToolA and the relation ToolA -> ToolB are fictional statements, and LeafConcept is real.
+        conn.execute("UPDATE entities SET worldview = 'fictional' WHERE id = 'ent_b' AND kb_id = 0")
+        conn.execute("UPDATE entities SET worldview = 'real' WHERE id = 'ent_leaf' AND kb_id = 0")
+        conn.execute("UPDATE propositions SET worldview = 'fictional' WHERE kb_id = 0 AND subject_entity_id = 'ent_a' AND predicate = 'observation'")
+        conn.execute("UPDATE relations SET worldview = 'fictional' WHERE id = 'rel_ab' AND kb_id = 0")
         conn.commit()
         conn.close()
 
@@ -151,10 +155,19 @@ def test_retrieval_search_temporal_inferred_superseded_and_worldview(tmp_path: P
             spy = _SummarySpy()
             vstore = VectorStore(ro, "brute")
             res_2024 = retrieval_search(ro, vstore, spy, "ToolB", summarize=True, mode="hybrid", kb_id=0, as_of="2024-06-01T00:00:00Z", include_inferred=True)
-            assert res_2024.worldview == "fictional"
+            # A personal knowledge base has no knowledge type: the provider gets ``worldview=None``, the prompt that explains the marks.
+            assert res_2024.worldview is None
             ctx, wv = spy.contexts[-1]
-            assert wv == "fictional"
-            assert "[WORLDVIEW: fictional]" in ctx
+            assert wv is None
+            assert "[WORLDVIEW" not in ctx
+            ctx_lines = ctx.splitlines()
+            assert "[fiction] [ToolB] (type=Tool)" in ctx_lines
+            assert "  rel: [fiction] ToolB <-integrates_with<- ToolA [2024-01-01T00:00:00Z..2025-01-01T00:00:00Z]" in ctx_lines
+            assert "  rel: ToolB <-related_to<- LeafConcept" in ctx_lines
+            ent_a = dbm.get_entity(ro, "ent_a", kb_id=0)
+            assert ent_a is not None
+            ctx_a = _build_context(ro, [SearchHit(entity=ent_a, score=1.0, via=["fts"])], kb_id=0, as_of="2024-06-01T00:00:00Z")
+            assert ctx_a.splitlines()[:2] == ["[ToolA] (type=Tool)", "  - [fiction] ToolA active in 2024 [2024-01-01T00:00:00Z..2025-01-01T00:00:00Z]"]
             assert "cites" not in ctx  # superseded excluded
             assert "LegacyFW" not in ctx  # 2022 edge excluded in 2024
             assert "[inferred]" in ctx

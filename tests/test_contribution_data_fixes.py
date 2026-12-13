@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from tests.test_auto_contribution import KOREA, SPACE, _document
-from tests.test_contributions import EXTRACTION, _personal_document, world  # noqa: F401 (fixtures)
+from tests.test_contributions import EXTRACTION, _judged, _personal_document, world  # noqa: F401 (fixtures)
 
 from claire.collaboration import auto_contribution, contributions, theme_judgement
 from claire.extract.decision import ResolutionDecision
@@ -25,8 +25,8 @@ from claire.store import kb_collab
 from claire.store import themes as themes_store
 
 ANN, BEN, CHO = 2, 3, 4
-# A second document about Korea: its entity ``Korea`` merges into the entity of the first document and adds an alias and an observation.
-KOREA_MORE = {
+# A second document about Korea, judged: its entity ``Korea`` merges into the entity of the first document and adds an alias and an observation.
+KOREA_MORE = _judged({
     "summary": "Korea has mountains and the island Jeju.",
     "key_claims": [],
     "entities": [
@@ -35,7 +35,7 @@ KOREA_MORE = {
         {"name": "Jeju", "type": "Concept", "aliases": [], "observations": ["An island of Korea."]},
     ],
     "relations": [{"source": "Seoul", "target": "Korea", "type": "part_of"}, {"source": "Jeju", "target": "Korea", "type": "part_of"}],
-}
+})
 
 
 def _run_jobs(world, conn) -> list[contributions.MergeResult]:  # noqa: F811
@@ -343,13 +343,13 @@ def test_automatic_rule_reads_the_personal_knowledge_base_one_time_and_follows_m
     try:
         reads: list[int] = []
         checked: list[str] = []
-        real_keys, real_duplicate = theme_judgement._document_keys, contributions.find_duplicate
+        real_keys, real_duplicate = theme_judgement.visible_document_keys_by_type, contributions.find_duplicate
 
         def _one_document(*args, **kwargs):
             raise AssertionError("the run read the entities again for one document")
 
-        monkeypatch.setattr(theme_judgement, "_document_keys", lambda c, kb: reads.append(kb) or real_keys(c, kb))
-        monkeypatch.setattr(theme_judgement, "document_keys", _one_document)
+        monkeypatch.setattr(theme_judgement, "visible_document_keys_by_type", lambda c, kb: reads.append(kb) or real_keys(c, kb))
+        monkeypatch.setattr(theme_judgement, "document_keys_by_type", _one_document)
         monkeypatch.setattr(contributions, "find_duplicate", lambda c, kb, **kwargs: checked.append(kwargs["canonical_url"]) or real_duplicate(c, kb, **kwargs))
         planned = auto_contribution.plan(conn, BEN, rule, origin=None)
         assert [(t["kb_id"], [d["document"] for d in t["documents"]]) for t in planned] == [(kb_id, [web]), (int(towns["id"]), [web])]

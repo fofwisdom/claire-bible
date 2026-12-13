@@ -30,6 +30,8 @@ from claire.ontology import (
     acyclic_family,
     ancestors,
     are_classes_compatible,
+    classify_entity_type,
+    classify_relation_type,
     effective_disjoint_classes,
     export_ontology_spec,
     is_abstract_class,
@@ -42,8 +44,9 @@ from claire.ontology import (
     tbox,
     validate_relation,
 )
-from claire.ontology.base import Entity
+from claire.ontology.base import Entity, Relation
 from claire.store import db as dbm
+from claire.store import inference as tbox_inference
 from claire.store.vectors import VectorStore
 
 
@@ -57,7 +60,7 @@ def _init_memory_db() -> sqlite3.Connection:
 # --- 1. Declarative TBox Class Lattice & Compatibility ---
 
 
-def test_tbox_16_class_lattice_hierarchy_and_abstract_generic_flags() -> None:
+def test_tbox_19_class_lattice_hierarchy_and_abstract_generic_flags() -> None:
     expected_classes = {
         "Thing",
         "Concept",
@@ -75,25 +78,28 @@ def test_tbox_16_class_lattice_hierarchy_and_abstract_generic_flags() -> None:
         "Paper",
         "Article",
         "Event",
+        "Place",
+        "CreativeWork",
+        "PhysicalObject",
     }
     assert set(CLASSES) == expected_classes
-    assert len(CLASSES) == 16
-    assert TBOX_VERSION == "tbox-v1"
+    assert len(CLASSES) == 19
+    assert TBOX_VERSION == "tbox-v2"
     assert isinstance(tbox.tbox, TBoxRegistry)
 
-    # Preserve concrete 11-type EntityType & 11-type RelationType string values unchanged.
-    assert {e.value for e in EntityType} == {"Tool", "Framework", "Model", "Paper", "Article", "Repo", "Concept", "Person", "Org", "Event", "Note"}
-    assert {r.value for r in RelationType} == {"implements", "alternative_to", "competes_with", "authored_by", "cites", "part_of", "uses", "integrates_with", "improves", "derived_from", "related_to"}
+    # The 11 entity type values and the 11 relation type values of tbox-v1 stay unchanged; tbox-v2 adds 3 of each.
+    assert {e.value for e in EntityType} == {"Tool", "Framework", "Model", "Paper", "Article", "Repo", "Concept", "Person", "Org", "Event", "Note", "Place", "CreativeWork", "PhysicalObject"}
+    assert {r.value for r in RelationType} == {"implements", "alternative_to", "competes_with", "authored_by", "cites", "part_of", "uses", "integrates_with", "improves", "derived_from", "related_to", "located_in", "member_of", "appears_in"}
 
     # Abstract & generic flags
     for abs_cls in ("Thing", "Agent", "Work", "SoftwareArtifact", "Publication"):
         assert is_abstract_class(abs_cls) is True
-    for concrete_cls in ("Concept", "Note", "Person", "Org", "Tool", "Framework", "Model", "Repo", "Paper", "Article", "Event"):
+    for concrete_cls in ("Concept", "Note", "Person", "Org", "Tool", "Framework", "Model", "Repo", "Paper", "Article", "Event", "Place", "CreativeWork", "PhysicalObject"):
         assert is_abstract_class(concrete_cls) is False
 
     for gen_cls in ("Thing", "Concept", "Note"):
         assert is_generic_class(gen_cls) is True
-    for non_gen in ("Agent", "Person", "Org", "Work", "SoftwareArtifact", "Tool", "Paper", "Event"):
+    for non_gen in ("Agent", "Person", "Org", "Work", "SoftwareArtifact", "Tool", "Paper", "Event", "Place", "CreativeWork", "PhysicalObject"):
         assert is_generic_class(non_gen) is False
 
     # Ancestor chains and subClassOf
@@ -101,6 +107,9 @@ def test_tbox_16_class_lattice_hierarchy_and_abstract_generic_flags() -> None:
     assert ancestors("Paper") == ("Paper", "Publication", "Work", "Thing")
     assert ancestors("Person") == ("Person", "Agent", "Thing")
     assert ancestors("Note") == ("Note", "Concept", "Thing")
+    assert ancestors("Place") == ("Place", "Thing")
+    assert ancestors("CreativeWork") == ("CreativeWork", "Work", "Thing")
+    assert ancestors("PhysicalObject") == ("PhysicalObject", "Thing")
     assert ancestors("Thing") == ("Thing",)
     assert ancestors("CustomType") == ("CustomType",)
 
@@ -112,7 +121,7 @@ def test_tbox_16_class_lattice_hierarchy_and_abstract_generic_flags() -> None:
     assert is_subclass_of("Paper", "SoftwareArtifact") is False
     assert is_subclass_of("Person", "Work") is False
 
-    assert subclasses("Work", include_abstract=False) == frozenset({"Tool", "Framework", "Model", "Repo", "Paper", "Article"})
+    assert subclasses("Work", include_abstract=False) == frozenset({"Tool", "Framework", "Model", "Repo", "Paper", "Article", "CreativeWork"})
     assert subclasses("Agent", include_abstract=True) == frozenset({"Agent", "Person", "Org"})
 
 
@@ -141,6 +150,18 @@ def test_tbox_downward_disjointness_and_class_compatibility() -> None:
     assert {"Work", "SoftwareArtifact", "Tool", "Publication", "Paper", "Event"}.issubset(effective_disjoint_classes("Person"))
     assert effective_disjoint_classes("Concept") == frozenset()
 
+    # tbox-v2 classes: `Place` is disjoint with `Person` and the software classes; `CreativeWork` has the disjointness of `Work`; `PhysicalObject` has none.
+    assert effective_disjoint_classes("Place") == frozenset({"Person", "SoftwareArtifact", "Tool", "Framework", "Model", "Repo"})
+    assert effective_disjoint_classes("CreativeWork") == frozenset({"Agent", "Person", "Org"})
+    assert effective_disjoint_classes("PhysicalObject") == frozenset()
+    assert is_disjoint_class("Place", "Org") is False
+    assert is_disjoint_class("Place", "Event") is False
+    # A thing that tbox-v1 stored as `Concept` or `Tool` can merge with the same thing in a new class.
+    for new_cls in ("Place", "CreativeWork", "PhysicalObject"):
+        assert are_classes_compatible("Concept", new_cls) is True
+    assert is_disjoint_class("Tool", "PhysicalObject") is False
+    assert is_disjoint_class("Tool", "CreativeWork") is False
+
     # Compatibility
     assert are_classes_compatible("Tool", "Tool") is True
     assert are_classes_compatible("Tool", "SoftwareArtifact") is True
@@ -158,7 +179,7 @@ def test_tbox_downward_disjointness_and_class_compatibility() -> None:
 # --- 2. Declarative TBox Relation Axioms & Validation ---
 
 
-def test_tbox_11_relation_axioms_hierarchy_and_acyclic_family() -> None:
+def test_tbox_14_relation_axioms_hierarchy_and_acyclic_family() -> None:
     expected_relations = {
         "related_to",
         "authored_by",
@@ -171,9 +192,20 @@ def test_tbox_11_relation_axioms_hierarchy_and_acyclic_family() -> None:
         "competes_with",
         "improves",
         "derived_from",
+        "located_in",
+        "member_of",
+        "appears_in",
     }
     assert set(RELATIONS) == expected_relations
-    assert len(RELATIONS) == 11
+    assert len(RELATIONS) == 14
+
+    # The relations of tbox-v2 have the parent `related_to` and no axiom flag.
+    for new_rel in ("located_in", "member_of", "appears_in"):
+        rdef = RELATIONS[new_rel]
+        assert rdef.parent == "related_to"
+        assert (rdef.symmetric, rdef.transitive, rdef.acyclic, rdef.exclusive_temporal) == (False, False, False, False)
+        assert rdef.inverse_of is None and rdef.disjoint_with == frozenset()
+        assert acyclic_family(new_rel) == frozenset()
 
     assert RELATIONS["related_to"].symmetric is True
     assert RELATIONS["related_to"].materialize_symmetry is False
@@ -243,6 +275,119 @@ def test_tbox_validate_relation_subclass_expansion_and_provisional() -> None:
     assert prov_ent.ok is True and prov_ent.provisional is False
 
 
+def test_tbox_v2_relations_validate_domain_and_range() -> None:
+    # `located_in`: a place, an organization, an event, a physical object, or a person is in a place.
+    for source_type in ("Place", "Org", "Event", "PhysicalObject", "Person"):
+        assert validate_relation("located_in", source_type, "Place").ok is True
+    wrong_target = validate_relation("located_in", "Org", "Org")
+    assert wrong_target.ok is False and wrong_target.provisional is False and "range" in wrong_target.reason
+    wrong_source = validate_relation("located_in", "Tool", "Place")
+    assert wrong_source.ok is False and "domain" in wrong_source.reason
+
+    # `member_of`: a person or an organization is a member of an organization.
+    assert validate_relation("member_of", "Person", "Org").ok is True
+    assert validate_relation("member_of", "Org", "Org").ok is True
+    assert validate_relation("member_of", "Person", "Person").ok is False
+    assert validate_relation("member_of", "Place", "Org").ok is False
+
+    # `appears_in`: each concrete class appears in a work (a creative work, a publication, a software artifact).
+    for et in EntityType:
+        assert validate_relation("appears_in", et.value, "CreativeWork").ok is True
+    assert validate_relation("appears_in", "Person", "Article").ok is True
+    assert validate_relation("appears_in", "Place", "Tool").ok is True
+    assert validate_relation("appears_in", "Person", "Place").ok is False
+    assert validate_relation("appears_in", "Person", "Person").ok is False
+
+    # `derived_from`: a person can be derived from a person, and each concrete class is in the domain and in the range.
+    assert validate_relation("derived_from", "Person", "Person").ok is True
+    for et in EntityType:
+        assert validate_relation("derived_from", et.value, "Person").ok is True
+        assert validate_relation("derived_from", "Person", et.value).ok is True
+    assert RELATION_DOMAIN_RANGE[RelationType.DERIVED_FROM] == (None, None)
+    assert RELATION_DOMAIN_RANGE[RelationType.APPEARS_IN][0] is None
+    assert RELATION_DOMAIN_RANGE[RelationType.LOCATED_IN][1] == {EntityType.PLACE}
+    assert RELATION_DOMAIN_RANGE[RelationType.MEMBER_OF] == ({EntityType.PERSON, EntityType.ORG}, {EntityType.ORG})
+
+    # A creative work is a `Work`: the present relations of a work take it.
+    assert validate_relation("authored_by", "CreativeWork", "Person").ok is True
+    assert validate_relation("part_of", "CreativeWork", "CreativeWork").ok is True
+
+    # The registry gives the new names as seed types, not as provisional types.
+    assert classify_entity_type("place") == ("Place", False)
+    assert classify_relation_type("Located_In") == ("located_in", False)
+
+
+def test_tbox_v2_keeps_each_relation_that_tbox_v1_accepted() -> None:
+    # The domain and the range of each tbox-v1 relation only became wider: each pair of tbox-v1 classes that was valid stays valid.
+    v1_domain_range = {
+        "related_to": ({"Thing"}, {"Thing"}),
+        "authored_by": ({"Work", "Event"}, {"Agent"}),
+        "cites": ({"Work", "Concept"}, {"Work", "Event", "Concept"}),
+        "part_of": ({"Work", "Org", "Event", "Concept"}, {"Work", "Org", "Event", "Concept"}),
+        "uses": ({"Agent", "Work", "Event", "Concept"}, {"Work", "Concept"}),
+        "implements": ({"SoftwareArtifact", "Concept"}, {"Concept", "Publication", "Framework"}),
+        "integrates_with": ({"Work"}, {"Work"}),
+        "alternative_to": ({"Work", "Concept"}, {"Work", "Concept"}),
+        "competes_with": ({"Agent", "Work"}, {"Agent", "Work"}),
+        "improves": ({"Work", "Concept"}, {"Work", "Concept"}),
+        "derived_from": ({"Work", "Concept", "Event"}, {"Work", "Concept", "Event"}),
+    }
+    for name, (v1_domain, v1_range) in v1_domain_range.items():
+        rdef = RELATIONS[name]
+        assert rdef.domain_types is not None and rdef.range_types is not None
+        assert v1_domain <= rdef.domain_types, name
+        assert v1_range <= rdef.range_types, name
+
+    # A thing that tbox-v1 stored as `Tool` or `Concept` keeps its relations as a `PhysicalObject`, and a place keeps `part_of`.
+    assert validate_relation("authored_by", "PhysicalObject", "Org").ok is True
+    assert validate_relation("uses", "Person", "PhysicalObject").ok is True
+    assert validate_relation("uses", "PhysicalObject", "Tool").ok is True
+    assert validate_relation("implements", "PhysicalObject", "Concept").ok is True
+    for rel in ("part_of", "integrates_with", "alternative_to", "competes_with", "improves"):
+        assert validate_relation(rel, "PhysicalObject", "PhysicalObject").ok is True
+    assert validate_relation("part_of", "Place", "Place").ok is True
+    assert validate_relation("uses", "Place", "Tool").ok is False
+    assert validate_relation("authored_by", "Place", "Person").ok is False
+
+
+def test_tbox_v2_reconcile_keeps_stored_tbox_v1_rows() -> None:
+    # A tbox-v1 knowledge base: places are `Concept` entities, and relations with the names of the tbox-v2 relations are provisional rows (tbox-v1 did not know the names).
+    conn = _init_memory_db()
+    try:
+        for eid, etype, name in (("p1", "Concept", "Gangnam"), ("p2", "Concept", "Seoul"), ("p3", "Concept", "South Korea"), ("o1", "Org", "Acme"), ("h1", "Person", "Jane Roe"), ("h2", "Person", "Jane Roe of the novel")):
+            dbm.upsert_entity(conn, Entity(id=eid, type=etype, name=name))
+        stored = [
+            Relation(id="r1", type="located_in", source_id="p1", target_id="p2", provisional=True),
+            Relation(id="r2", type="located_in", source_id="p2", target_id="p3", provisional=True),
+            Relation(id="r3", type="located_in", source_id="p3", target_id="p2", provisional=True),
+            Relation(id="r4", type="member_of", source_id="p1", target_id="o1", provisional=True),
+            Relation(id="r5", type="appears_in", source_id="h1", target_id="p3", provisional=True),
+            Relation(id="r6", type="derived_from", source_id="h2", target_id="h1", provisional=True),
+            Relation(id="r7", type="part_of", source_id="p2", target_id="p3"),
+        ]
+        for rel in stored:
+            dbm.upsert_relation(conn, rel)
+        before_entities = [tuple(r) for r in conn.execute("SELECT id, type, provisional FROM entities ORDER BY id").fetchall()]
+        before_relations = [tuple(r) for r in conn.execute("SELECT id, type, source_id, target_id, provisional, origin FROM relations ORDER BY id").fetchall()]
+
+        report = tbox_inference.reconcile_kb(conn, kb_id=0, dry_run=False)
+
+        # No rule of tbox-v2 tags, extends, or changes the stored rows: the new relations have no axiom flag, and the domain and range check skips a provisional row.
+        assert report.contradictions_found == 0
+        assert report.symmetry_added == 0
+        assert report.transitive_added == 0
+        assert [tuple(r) for r in conn.execute("SELECT id, type, provisional FROM entities ORDER BY id").fetchall()] == before_entities
+        assert [tuple(r) for r in conn.execute("SELECT id, type, source_id, target_id, provisional, origin FROM relations ORDER BY id").fetchall()] == before_relations
+        assert conn.execute("SELECT COUNT(*) FROM propositions WHERE contradiction_group_id IS NOT NULL").fetchone()[0] == 0
+
+        # A stored `Concept` place merges with the same place of class `Place`, and the stored `part_of` relation stays valid for the refined class.
+        assert _refined_entity_type("Concept", "Place") == "Place"
+        assert validate_relation("part_of", "Place", "Concept").ok is True
+        assert validate_relation("part_of", "Place", "Place").ok is True
+    finally:
+        conn.close()
+
+
 # --- 3. Export Ontology Spec & Sealed ExtractionSpecResponse ---
 
 
@@ -254,21 +399,26 @@ def test_export_ontology_spec_and_extraction_spec_response_sealed_validation() -
     classes_spec = exported["classes"]
     hierarchy_spec = exported["class_hierarchy"]
     rel_axioms = exported["relation_axioms"]
-    assert isinstance(classes_spec, dict) and len(classes_spec) == 16
-    assert isinstance(hierarchy_spec, dict) and len(hierarchy_spec) == 16
-    assert isinstance(rel_axioms, dict) and len(rel_axioms) == 11
+    assert isinstance(classes_spec, dict) and len(classes_spec) == 19
+    assert isinstance(hierarchy_spec, dict) and len(hierarchy_spec) == 19
+    assert isinstance(rel_axioms, dict) and len(rel_axioms) == 14
+    entity_types_spec = exported["entity_types"]
+    relation_types_spec = exported["relation_types"]
+    prompt_block = exported["prompt_block"]
+    assert isinstance(entity_types_spec, list) and isinstance(relation_types_spec, list) and isinstance(prompt_block, str)
+    assert {"Place", "CreativeWork", "PhysicalObject"}.issubset({item["name"] for item in entity_types_spec})
+    assert {"located_in", "member_of", "appears_in"}.issubset({item["name"] for item in relation_types_spec})
+    assert "- Place:" in prompt_block and "- located_in:" in prompt_block
 
     assert rel_axioms["integrates_with"]["materialize_symmetry"] is True
     assert rel_axioms["related_to"]["materialize_symmetry"] is False
     assert "exclusive_temporal" in rel_axioms["authored_by"]
     assert rel_axioms["authored_by"]["exclusive_temporal"] is False
 
-    for wv in ("real", "fictional"):
-        spec = get_extraction_spec(wv)
-        model = ExtractionSpecResponse.model_validate(spec)
-        assert model.ontology["tbox_version"] == TBOX_VERSION
-        assert model.ontology["relation_axioms"]["integrates_with"]["materialize_symmetry"] is True
-        assert model.ontology["relation_axioms"]["related_to"]["materialize_symmetry"] is False
+    model = ExtractionSpecResponse.model_validate(get_extraction_spec())
+    assert model.ontology["tbox_version"] == TBOX_VERSION
+    assert model.ontology["relation_axioms"]["integrates_with"]["materialize_symmetry"] is True
+    assert model.ontology["relation_axioms"]["related_to"]["materialize_symmetry"] is False
 
 
 # --- 4. Resolver Integration (Disjoint Blocking, Type Refinement, Phase 1 Preservation) ---

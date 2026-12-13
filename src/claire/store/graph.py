@@ -47,6 +47,7 @@ class GraphStore:
         materialize_symmetry: bool = True,
         strict: bool = False,
         commit: bool = True,
+        worldview: str | None = None,
     ) -> Relation | None:
         """두 엔티티 사이에 엣지를 안전하게 추가하거나 갱신한다.
 
@@ -54,6 +55,8 @@ class GraphStore:
         - 존재하지 않는 엔티티 ID는 거부한다.
         - 온톨로지 도메인/레인지 및 비순환(RULE_ACYCLIC) 제약을 검증한다.
         - 이미 존재하는 동일 (type, source, target) 엣지는 upsert_relation 으로 병합하며 proposition/evidence, RULE_SYMMETRY, RULE_CONTRADICTION 을 함께 갱신한다.
+
+        ``worldview`` is the judgement of the relation in this call (``real``, ``fictional``, or None when it is not judged); it goes to ``dbm.upsert_relation`` (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md U4, U6).
         """
         if not source_id or not target_id:
             if strict:
@@ -114,6 +117,7 @@ class GraphStore:
             literal_text=literal_text,
             extraction_id=extraction_id,
             evidence=evidence,
+            worldview=worldview,
             commit=False,
         )
 

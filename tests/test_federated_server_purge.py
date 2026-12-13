@@ -73,7 +73,7 @@ def _offer(kb_actor: str, host: str, *, capability: str | None = None) -> dict[s
     extraction = vocabulary.build_extraction({"summary": "A city.", "key_claims": [], "entities": [{"name": "Korea", "type": "Concept", "aliases": [], "observations": [], "proposed_type": None}], "relations": []}, {})
     iri = f"{actor}/documents/doc_1"
     document = vocabulary.build_document({"title": f"Title of {host}", "content_html": f"<p>{host}</p>", "canonical_url": f"https://{host}/notes/1", "content_hash": next(_HASHES), "published": 1_700_000_000.0, "updated": None}, {"id": iri, "attributed_to": actor, "origin": None, "root": iri}, extraction)
-    contribution = vocabulary.build_contribution(document=document, attributed_to=actor, knowledge_base=kb_actor, contribution_id=None, automatic=False)
+    contribution = vocabulary.build_contribution(document=document, attributed_to=actor, knowledge_base=kb_actor, contribution_id=None, automatic=False, knowledge_type="real")
     return vocabulary.build_offer(activity_id=f"{actor}#offers/1", contribution=contribution, capability=capability)
 
 

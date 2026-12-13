@@ -118,7 +118,7 @@
         '<div class="obs-metric"><dt>' + esc(t("kb.pub.themes_metric_remote")) + "</dt><dd>" + esc(String(totalRemoteKbs)) + "</dd></div>" +
         "</dl></header>";
       h += '<div class="obs-catalog-toolbar"><div class="claire-actions">' + knowledgeTypeChips("pub-themes-knowledge-type", knowledgeTypeFilter);
-      if (bs.is_authenticated) h += '<button type="button" class="claire-btn pri" id="pub-th-create-kb">' + ui().icon("plus") + " " + esc(t("campaign.make_kb_link")) + "</button>";
+      if (bs.is_authenticated) h += '<button type="button" class="claire-btn pri" id="pub-th-create-kb">' + ui().icon("plus") + " " + esc(t("kb.dlg.create_title")) + "</button>";
       h += "</div></div>";
       if (loadError) h += '<div class="claire-note warn"><span>' + esc(ui().errorText(loadError)) + "</span></div>";
       h += '<div class="obs-themes-catalog-grid">';
@@ -176,7 +176,7 @@
         '<p class="obs-subtitle claire-page-sub">' + esc(t("themes.counts_federated", { knowledge_bases: th.shared_knowledge_bases || 0, remote: th.remote_knowledge_bases || 0, contributions: th.visible_contributions || 0 })) + "</p></div>";
       h += '<div class="obs-page-head-actions claire-actions">';
       if (bs.is_authenticated) {
-        h += '<button type="button" class="claire-btn pri" id="th-contrib-btn">' + ui().icon("merge") + " " + esc(t("campaign.contribute_action")) + "</button>";
+        h += '<button type="button" class="claire-btn pri" id="th-contrib-btn">' + ui().icon("merge") + " " + esc(t("kb.dlg.contrib_submit_this_theme")) + "</button>";
         h += '<button type="button" class="claire-btn sec" id="th-make-kb-btn">' + ui().icon("plus") + " " + esc(t("kb.pub.theme_make_kb")) + "</button>";
       } else {
         h += '<a class="claire-btn pri" href="' + esc(loginHref()) + '">' + esc(t("kb.pub.login_to_act")) + "</a>";

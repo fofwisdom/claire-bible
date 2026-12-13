@@ -157,7 +157,7 @@ def ext_world(tmp_path: Path) -> Iterator[_ExtWorld]:
                 provider="mock",
                 model="mock",
                 prompt_version="v1",
-                raw_response=json.dumps({"summary": f"Summary of {title}"}),
+                raw_response=json.dumps({"summary": f"Summary of {title}", "key_claims": [], "entities": [{"name": title, "type": "Concept", "worldview": "real", "aliases": [], "observations": [f"{title} is a test page."]}], "relations": []}),
                 kb_id=kb_id,
             )
             permalinks.ensure_document(conn, did, kb_id)
@@ -328,7 +328,7 @@ def test_client_extraction_ct4_isolation_and_lifecycle(ext_world: _ExtWorld) -> 
     # Public spec requires no credentials.
     r_spec = ext_world.client.get("/api/v1/extraction/spec")
     assert r_spec.status_code == 200
-    assert r_spec.json()["schema_version"] == "agent-extract-v3"
+    assert r_spec.json()["schema_version"] == "agent-extract-v4"
 
     # Readonly token cannot access write-only extraction stage (403 scope_insufficient via ROUTE_POLICY).
     r_ro = ext_world.client.post(
@@ -394,14 +394,14 @@ def test_client_extraction_ct4_isolation_and_lifecycle(ext_world: _ExtWorld) -> 
     assert "<untrusted_source_document" in r_src.json()["framed_content"]
 
     extraction_payload = {
-        "schema_version": "agent-extract-v3",
+        "schema_version": "agent-extract-v4",
         "summary": "Kubernetes stores cluster state in etcd.",
         "detail": "= K8s Storage\n\nKubernetes uses etcd for distributed state.",
         "entities": [
-            {"name": "Kubernetes", "type": "Tool", "aliases": ["K8s"], "observations": ["Container orchestrator"]},
-            {"name": "etcd", "type": "Tool", "aliases": [], "observations": ["Distributed key-value store"]},
+            {"name": "Kubernetes", "type": "Tool", "worldview": "real", "aliases": ["K8s"], "observations": ["Container orchestrator"]},
+            {"name": "etcd", "type": "Tool", "worldview": "real", "aliases": [], "observations": ["Distributed key-value store"]},
         ],
-        "relations": [{"source": "Kubernetes", "target": "etcd", "type": "uses"}],
+        "relations": [{"source": "Kubernetes", "target": "etcd", "type": "uses", "worldview": "real"}],
         "model": "gemini-3.8-flash",
     }
     r_dry = ext_world.client.post(
@@ -411,8 +411,6 @@ def test_client_extraction_ct4_isolation_and_lifecycle(ext_world: _ExtWorld) -> 
     )
     assert r_dry.status_code == 200
     assert r_dry.json()["dry_run"] is True
-    # The campaign notices are a result of the commit only (EXTRACTION_PATH_PARITY_DESIGN.md `D19`).
-    assert "notices" not in r_dry.json()
     assert r_dry.json()["warnings"] == []
     # Each warning is an object, the same object as in MCP `extract_submit` and the legacy route (not a text form of the object).
     r_dry_no_model = ext_world.client.post(
@@ -432,8 +430,8 @@ def test_client_extraction_ct4_isolation_and_lifecycle(ext_world: _ExtWorld) -> 
     assert r_commit.status_code == 200
     assert r_commit.json()["committed"] is True
     assert r_commit.json()["extraction_origin"] == "agent_client"
-    notices = r_commit.json()["notices"]
-    assert isinstance(notices, list) and all(set(n) >= {"code", "message"} for n in notices)
+    # An extraction result has no `notices` (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 11).
+    assert "notices" not in r_commit.json()
 
 
 def test_federation_and_feeds_endpoints(ext_world: _ExtWorld) -> None:

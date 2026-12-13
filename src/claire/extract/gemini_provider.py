@@ -26,6 +26,7 @@ from .document_merge_engine import (
 from .prompts import (
     _MERGED_DETAIL_MIN_CHARS,
     PROMPT_VERSION,
+    WORLDVIEW_JUDGE_PROMPT_VERSION,
     Worldview,
     classify_watch_prompt,
     clean_plain_summary,
@@ -35,6 +36,7 @@ from .prompts import (
     judge_gate_prompt,
     judge_relationship_prompt,
     judge_same_entity_prompt,
+    judge_worldview_prompt,
     render_detail_prompt,
     research_prompt,
     select_followups_prompt,
@@ -56,7 +58,11 @@ from .provider import (
     RelationJudgement,
     ResearchJudgement,
     WatchClassification,
+    WorldviewJudgement,
+    WorldviewJudgementRequest,
     emit_progress,
+    parse_worldview_judgement,
+    worldview_judgement_json_schema,
 )
 
 class _CallState:
@@ -480,11 +486,10 @@ class GeminiProvider:
         ontology_block: str | None = None,
         *,
         effort: str | None = None,
-        worldview: Worldview = "real",
         reference_lexicon: str = "",
     ) -> ExtractionResult:
         block = ontology_block or ontology_prompt_block()
-        sys = extract_system_prompt(block, worldview=worldview, reference_lexicon=reference_lexicon)
+        sys = extract_system_prompt(block, reference_lexicon=reference_lexicon)
         body = _doc_to_prompt(doc)
 
         response_format = {
@@ -625,7 +630,7 @@ class GeminiProvider:
             out.append(self._finalize_embed_vector(emb_obj.values, prompt_fmt=prompt_fmt, dim=dim))
         return out
 
-    def summarize_search(self, query: str, context: str, *, worldview: Worldview = "real") -> str:
+    def summarize_search(self, query: str, context: str, *, worldview: Worldview | None) -> str:
         """검색된 컨텍스트만 사용해 질의에 답한다(인용 포함, 환각 억제, 문어체)."""
         prompt = summarize_search_prompt(query, context, worldview=worldview)
         kwargs: dict[str, Any] = {"model": self._api_model(), "input": prompt, "store": False}
@@ -796,7 +801,7 @@ class GeminiProvider:
             except Exception:  # noqa: BLE001
                 return {"watch": False, "interval_days": None, "reason": "판정 파싱 실패"}
 
-    def research(self, query: str, context: str, *, worldview: Worldview = "real") -> dict:
+    def research(self, query: str, context: str, *, worldview: Worldview | None) -> dict:
         """맥락 고정 웹 조사(google_search grounding) → 한국어 보고서 + 출처.
 
         다의어 위험(사용자 요구): 키워드를 일반 의미가 아니라 **주어진 맥락 안에서의 의미로만** 해석하도록 강제하고, 맥락과 맞는 자료를 못 찾으면 지어내는 대신 INSUFFICIENT 를 선언하게 한다. 판정(judge_gate)은 별도 호출로 이중 방어."""
@@ -946,6 +951,27 @@ class GeminiProvider:
             except Exception:  # noqa: BLE001
                 pass
             return RelationJudgement(has_relation=False, reason="Evaluation failed or unavailable")
+
+    def judge_worldview(self, request: WorldviewJudgementRequest, *, document_id: str | None = None) -> WorldviewJudgement:
+        """Judge the worldview of the not-judged units of a stored extraction (`worldview-judge-v1`). The answer comes in the strict JSON mode of the answer schema. An answer that is not a JSON object raises ``WorldviewJudgementError``; the caller does not store a judgement then."""
+        response_format = {
+            "type": "text",
+            "mime_type": "application/json",
+            "schema": worldview_judgement_json_schema(),
+        }
+        prompt = judge_worldview_prompt(request)
+        interaction = self._call(lambda: self.client.interactions.create(
+            model=self._api_model(),
+            input=prompt,
+            response_format=response_format,
+            generation_config=self._task_generation_config({"temperature": 0.0}),
+            store=False,
+        ))
+        raw_text = _extract_output_text(interaction)
+        result = parse_worldview_judgement(raw_text)
+        result.model = self.model
+        result.prompt_version = WORLDVIEW_JUDGE_PROMPT_VERSION
+        return result
 
     def judge_document_merge(
         self,

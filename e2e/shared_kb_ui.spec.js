@@ -82,7 +82,7 @@ async function installApi(page) {
       { knowledge_base: null, label: 'Canal Archive', remote: true, remote_id: 6, server: 'c.example', url: 'https://c.example/kb/902/', actor: 'https://c.example/ap/kb/902', mode: 'closed', documents: [] }
     ] });
     if (path === '/api/contribution-blocks') return json(route, { documents: [] });
-    if (path === '/api/reputation') return json(route, { level: 'limited', fiction_share: 0.25, fiction_like_documents: 1, visible_documents: 4, approval_rate: null, decisions: 0, limits: { pending: 5, auto_documents: 0 }, documents: [{ document: 'doc-2', title: 'Space Opera Draft', theme: '202', theme_label: 'Dragons · Elves' }] });
+    if (path === '/api/reputation') return json(route, { level: 'low', approval_rate: 0.15, decisions: 20, limits: { pending: 5, auto_documents: 0 } });
     if (path === '/api/mutual-collaborations') return json(route, { mutual_collaborations: [{ account: '5550001', display_name: 'Bob', state: 'pending', requested_by_me: false, created_at: 1, decided_at: null }] });
     if (path === '/api/admin/themes') return json(route, {
       settings: { theme_match_threshold: 0.25, document_match_threshold: 0.5, seed_match_threshold: 0.5, submission_max_documents: 20 },
@@ -90,14 +90,14 @@ async function installApi(page) {
       themes: themes.concat([{ number: '203', label: 'Canals', knowledge_type: 'real', state: 'active' }]).map((t) => ({ ...t, label_locked: false, knowledge_bases: t.number === '201' ? [{ number: '101', label: 'Modern History', is_personal: false, knowledge_type: 'real', remote: false, server: null, pinned: false, excluded: false, source: 'computed', score: 0.6 }, { number: null, label: 'Railway Archive', is_personal: false, knowledge_type: 'real', url: 'https://b.example/kb/901/', remote: true, server: 'b.example', remote_id: 5, pinned: false, excluded: false, source: 'computed', score: 0.4 }] : [] })),
       decision_agreement: [{ knowledge_base: '101', label: 'Modern History', decisions: 12, agreement: 0.75 }]
     });
-    if (path === '/api/admin/reputations') return json(route, { settings: { reputation_window_days: 180 }, accounts: [{ account: '5550001', display_name: 'Bob', level: 'good', fiction_share: 0, fiction_like_documents: 0, visible_documents: 3, approval_rate: null, decisions: 0 }] });
+    if (path === '/api/admin/reputations') return json(route, { settings: { reputation_window_days: 180 }, accounts: [{ account: '5550001', display_name: 'Bob', level: 'good', approval_rate: null, decisions: 0 }] });
     if (path === '/api/admin/auto-contribution') return json(route, { state: 'on', settings: { auto_match_threshold: 0.5, auto_run_documents: 50 } });
     return json(route, { ok: true });
   });
   return calls;
 }
 
-test('ingest dialog: no focus input, no knowledge base selector, the standing fiction message, and the dialog to make a shared knowledge base', async ({ page }) => {
+test('ingest dialog: no focus input, no knowledge base selector, and no note about fiction; the dialog to make a shared knowledge base opens from /settings/kb', async ({ page }) => {
   await authenticateOwner(page, 1);
   const calls = await installApi(page);
 
@@ -105,16 +105,18 @@ test('ingest dialog: no focus input, no knowledge base selector, the standing fi
   await page.locator('#pop-ingest-menu [data-ingest-cmd="ingest"]').click();
   const ingestModal = page.locator('#modal-ingest');
   await expect(ingestModal).toBeVisible();
-  // Design Section 8.7: the form shows the standing message each time, with the link to the fictional themes.
-  await expect(ingestModal.locator('#ingest-fiction-notice')).toBeVisible();
-  await expect(ingestModal.locator('#ingest-fiction-notice a[href="/themes?knowledge_type=fictional"]')).toBeVisible();
+  // KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 11: a personal knowledge base takes fiction. The form has no standing message about fiction and no control that makes a shared knowledge base.
+  await expect(ingestModal.locator('#ingest-fiction-notice, #btn-ingest-create-kb')).toHaveCount(0);
   // Design Section 13.7 and Section 5.2 rule 3: no focus input and no knowledge base selector.
   await expect(page.locator('#ingfocus, #reingfocus, #regenfocus, #ingtheme, #reingtheme, #regentheme')).toHaveCount(0);
 
-  await ingestModal.locator('#btn-ingest-create-kb').click();
+  // The dialog that makes a shared knowledge base opens from the knowledge base settings.
+  await page.goto('/settings/kb', { waitUntil: 'domcontentloaded' });
+  await page.locator('#kb-create-btn').click();
   const dlg = page.locator('dialog.claire-dlg[open]');
   await expect(dlg).toBeVisible();
-  // The dialog opens for the type "fictional" and shows the shared knowledge bases of that type.
+  // With the type "fictional" the dialog shows the shared knowledge bases of that type.
+  await dlg.locator('label.claire-chip', { has: page.locator('input[name="knowledge_type"][value="fictional"]') }).click();
   await expect(dlg.locator('input[name="knowledge_type"][value="fictional"]')).toBeChecked();
   await expect(dlg.locator('#claire-similar-kbs')).toContainText('Fantasy Lore');
   // A shared knowledge base of another server has the domain of its server and the link to its origin.
@@ -179,16 +181,13 @@ test('/settings/kb: six tabs, the dry run before the rule turns on, reputation, 
   await expect.poll(() => calls.find((c) => c.method === 'PUT' && c.path === '/api/auto-rule')?.body).toEqual({ state: 'active', memberships: true, mutual: false, include_uploads: false, themes: ['201'] });
   await expect(page.locator('#kb-rule-pause')).toBeVisible();
 
-  // Reputation: the fiction-like documents with the action "Contribute to this theme" (POST /submissions with the document and the theme).
+  // Reputation: the approval rate and the limits. The tab has no list of documents (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 11).
   await page.locator('#settings-kb-tabs [role="tab"]').nth(3).click();
+  await expect(page.locator('#settings-kb-host')).toContainText('15%');
   // The limits of GET /api/reputation: 5 pending contributions; the automatic contribution is paused (0).
   await expect(page.locator('#settings-kb-host')).toContainText('대기 중인 기여 한도');
   await expect(page.locator('#settings-kb-host')).toContainText('멈춤');
-  await page.locator('[data-fic-contrib="doc-2"]').click();
-  const contribDlg = page.locator('dialog.claire-dlg[open]');
-  await contribDlg.locator('.claire-dlg-foot .claire-btn.pri').click();
-  await expect.poll(() => calls.find((c) => c.method === 'POST' && c.path === '/submissions')?.body).toEqual({ documents: ['doc-2'], theme: '202' });
-  await page.keyboard.press('Escape');
+  await expect(page.locator('#settings-kb-host [data-fic-contrib]')).toHaveCount(0);
 
   // Memberships: a join request that waits shows after a reload ("membership_state"). Mutual collaboration: a request of another account has the action "accept".
   await page.locator('#settings-kb-tabs [role="tab"]').nth(4).click();

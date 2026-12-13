@@ -48,7 +48,7 @@ async function mockFederation(page, published, publishRequests, publishStatus, w
     if (publishStatus && publishStatus.fail) return json(route, { error: 'theme_not_public' }, 409);
     return json(route, { object: { id: '951', url: 'https://claire.example/ap/objects/951', published_at: NOW, updated_at: NOW }, task: { id: 1, kind: 'create' }, created: true }, 202);
   });
-  await page.route('**/api/syndication/mediation', route => json(route, { contributions: [], bridges: [], worldview_unverified: [], counts: { total: 0, contributions: 0, bridges: 0, worldview_unverified: 0 }, routable_kbs: [] }));
+  await page.route('**/api/syndication/mediation', route => json(route, { contributions: [], bridges: [], counts: { total: 0, contributions: 0, bridges: 0 }, routable_kbs: [] }));
 }
 
 test.describe('publication and cross-theme dispatch of /syndication', () => {

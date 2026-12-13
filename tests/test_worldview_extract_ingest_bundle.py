@@ -1,4 +1,4 @@
-"""Unit and integration tests for M2.3: worldview-scoped prompts (extract-v10), providers, resolver, ingest pipeline/client extraction, retrieval guards, and graph bundle v5."""
+"""Unit and integration tests for M2.3: extraction and judgement prompts (extract-v15), providers, resolver, ingest pipeline/client extraction, retrieval guards, and graph bundle v5."""
 
 from __future__ import annotations
 
@@ -20,12 +20,13 @@ from compression import zstd
 from pydantic import ValidationError
 
 from claire.cli import build_parser, cmd_export_graph, cmd_import_graph
-from claire.collaboration.worldview import Worldview, WorldviewFirewallError, effective_worldview
+from claire.collaboration.worldview import Worldview, WorldviewFirewallError, kb_knowledge_type
 from claire.core.config import Settings
 from claire.extract.gemini_provider import GeminiProvider
 from claire.extract.prompts import (
     PROMPT_VERSION,
     build_extraction_prompt_bundle,
+    extract_fallback_prompt,
     extract_system_prompt,
     judge_gate_prompt,
     judge_relationship_prompt,
@@ -34,6 +35,7 @@ from claire.extract.prompts import (
 )
 from claire.extract.provider import (
     ExtractedEntity,
+    ExtractedRelation,
     ExtractionResult,
     FeatureRoutedProvider,
     MergeCandidate,
@@ -82,7 +84,7 @@ def _valid_client_payload(*, entities: list[dict] | None = None, relations: list
         "detail": "= 연대기 기록\n\n== 주요 인물\n\n갑은 가상의 도시에서 비밀 조직과 접촉하였다.\n",
         "key_claims": ["갑은 가상의 도시에서 유물을 탐색했다."],
         "entities": entities or [
-            {"name": "갑", "type": "Person", "aliases": ["Gap"], "observations": ["연대기의 주인공 인물"]},
+            {"name": "갑", "type": "Person", "worldview": "fictional", "aliases": ["Gap"], "observations": ["연대기 소설의 주인공 인물이다"]},
         ],
         "relations": relations or [],
         "model": "gemini-3.8-flash",
@@ -139,24 +141,30 @@ def tempfile_dir():
         yield Path(d)
 
 
-# --- 1. Prompts (extract-v10) ---
+# --- 1. Prompts (extract-v15) ---
 
 
-def test_extract_v10_worldview_prompts_and_fail_closed():
-    assert PROMPT_VERSION == "extract-v14"
+def test_extract_v15_one_prompt_and_the_judgement_prompts_by_worldview():
+    assert PROMPT_VERSION == "extract-v15"
     schema = ExtractionResult.extraction_json_schema()
-    assert "worldview_hint" in schema["required"]
-    assert "worldview_hint" in schema["properties"]
-    assert MockProvider().extract(Document(id="d_mock_wv", title="T", raw_text="Body", source_type="text", content_hash="h_mock_wv")).worldview_hint is None
+    assert "worldview_hint" not in schema["properties"]
+    for unit in ("ExtractedEntity", "ExtractedRelation"):
+        assert "worldview" in schema["$defs"][unit]["required"]
+        assert schema["$defs"][unit]["properties"]["worldview"]["enum"] == ["real", "fictional"]
+    assert "fictional_observations" not in schema["$defs"]["ExtractedEntity"]["required"]
+    mock_result = MockProvider().extract(Document(id="d_mock_wv", title="T", raw_text="Body", source_type="text", content_hash="h_mock_wv"))
+    assert mock_result.entities and all(e.worldview == "real" for e in mock_result.entities)
 
-    real_sys = extract_system_prompt("{ontology}", worldview="real")
-    fic_sys = extract_system_prompt("{ontology}", worldview="fictional")
-    assert "AI/software tools and research" in real_sys
-    assert "AI/software tools and research" not in fic_sys
-    assert "fictional or narrative knowledge base" in fic_sys
-    assert "FICTIONAL CANON GROUNDING" in fic_sys
-    assert "NON-BODY & REFERENCE LIST EXCLUSION" in real_sys
-    assert "NON-BODY & REFERENCE LIST EXCLUSION" in fic_sys
+    # One extraction prompt for each personal knowledge base: it judges each unit and keeps the canon grounding (rules U3 and U4).
+    sys_prompt = extract_system_prompt("{ontology}")
+    for rule in ("WORLDVIEW OF AN ENTITY", "WORLDVIEW OF A RELATION", "WORLDVIEW EXAMPLES", "FICTIONAL CANON GROUNDING", "NON-BODY & REFERENCE LIST EXCLUSION", "fictional_observations"):
+        assert rule in sys_prompt
+    assert "worldview_hint" not in sys_prompt
+    bundle = build_extraction_prompt_bundle(ontology_prompt_block(), template="standard")
+    assert bundle["prompt_version"] == PROMPT_VERSION
+    assert "WORLDVIEW OF AN ENTITY" in bundle["extract_system_prompt"]
+    fallback = extract_fallback_prompt(sys_prompt, "BODY")
+    assert '"worldview":"real"|"fictional"' in fallback and '"fictional_observations":[str]' in fallback and "worldview_hint" not in fallback
 
     rc = RelationCandidate(entity_a_name="갑", entity_a_type="Person", entity_a_observations=["주인공"], entity_b_name="을", entity_b_type="Person", entity_b_observations=["조력자"], context="가상 연대기")
     real_rel_prompt = judge_relationship_prompt(rc, worldview="real")
@@ -166,6 +174,8 @@ def test_extract_v10_worldview_prompts_and_fail_closed():
     assert "AI and software engineering" not in fic_rel_prompt
     assert "strictly within the provided fictional context and observations" in fic_rel_prompt
     assert "Do NOT import real-world facts or real-world biographies unless explicitly stated in the context." in fic_rel_prompt
+    for prompt in (real_rel_prompt, fic_rel_prompt):
+        assert prompt.index("- cites:") < prompt.index("- located_in:") < prompt.index("- member_of:") < prompt.index("- appears_in:")
 
     mc = MergeCandidate(new_name="갑", new_type="Person", new_observations=["가상 연대기 인물"], cand_name="실존인물", cand_type="Person", cand_observations=["실제 역사 인물"])
     real_same_prompt = judge_same_entity_prompt(mc, worldview="real")
@@ -181,14 +191,10 @@ def test_extract_v10_worldview_prompts_and_fail_closed():
     fic_gate = judge_gate_prompt("갑", "가상 연대기 맥락", "보고서", worldview="fictional")
     assert "worldview_aligned" in fic_gate
 
-    bundle_fic = build_extraction_prompt_bundle(ontology_prompt_block(), template="standard", worldview="fictional")
-    assert bundle_fic["prompt_version"] == PROMPT_VERSION
-    assert "FICTIONAL CANON GROUNDING" in bundle_fic["extract_system_prompt"]
-
     bad_mixed: Any = "mixed"
     bad_unknown: Any = "unknown"
     with pytest.raises(ValueError, match="invalid worldview"):
-        extract_system_prompt("{ontology}", worldview=bad_mixed)
+        judge_same_entity_prompt(mc, worldview=bad_mixed)
     with pytest.raises(ValueError, match="invalid worldview"):
         judge_relationship_prompt(rc, worldview=bad_unknown)
 
@@ -222,7 +228,7 @@ def test_providers_worldview_routing_and_judge_gate_fail_closed(tmp_path: Path, 
     res_err = gp.judge_gate("q", "ctx", "rep", worldview="fictional")
     assert res_err["worldview_aligned"] is False and res_err["relevance"] == 0.0
 
-    # FeatureRoutedProvider forwards worldview only when accepted by slot provider.
+    # FeatureRoutedProvider gives the extraction no worldview (the extraction judges each unit), and gives a judgement its worldview only when the slot provider accepts it.
     calls: list[tuple[str, str | None]] = []
 
     class _LegacySlotProvider:
@@ -254,9 +260,9 @@ def test_providers_worldview_routing_and_judge_gate_fail_closed(tmp_path: Path, 
             return "ok"
 
     class _WorldviewSlotProvider(_LegacySlotProvider):
-        def extract(self, doc: Document, ontology_block: str = "", *, worldview: str = "real") -> ExtractionResult:
-            calls.append(("extract_wv", worldview))
-            return ExtractionResult(summary="s", entities=[], relations=[])
+        def judge_relationship(self, rc: RelationCandidate, *, document_id: str | None = None, worldview: str = "real") -> RelationJudgement:
+            calls.append(("judge_relationship_wv", worldview))
+            return RelationJudgement(has_relation=False)
 
         def research(self, query: str, context: str, *, worldview: str = "real") -> dict:
             calls.append(("research_wv", worldview))
@@ -269,7 +275,7 @@ def test_providers_worldview_routing_and_judge_gate_fail_closed(tmp_path: Path, 
     monkeypatch.setattr(provider_mod, "_build_direct_provider", lambda _s: _LegacySlotProvider())
     routed_legacy = FeatureRoutedProvider(s)
     doc = Document(id="d1", title="T", raw_text="Body", source_type="text", content_hash="h1")
-    routed_legacy.extract(doc, worldview="fictional")
+    routed_legacy.extract(doc)
     routed_legacy.judge_same_entity(MergeCandidate(new_name="A", new_type="Person", cand_name="B", cand_type="Person"), worldview="fictional")
     routed_legacy.judge_relationship(RelationCandidate(entity_a_name="A", entity_a_type="Person", entity_b_name="B", entity_b_type="Person"), worldview="fictional")
     routed_legacy.research("q", "ctx", worldview="fictional")
@@ -280,9 +286,10 @@ def test_providers_worldview_routing_and_judge_gate_fail_closed(tmp_path: Path, 
     calls.clear()
     monkeypatch.setattr(provider_mod, "_build_direct_provider", lambda _s: _WorldviewSlotProvider())
     routed_wv = FeatureRoutedProvider(s)
-    routed_wv.extract(doc, worldview="fictional")
+    routed_wv.extract(doc)
+    routed_wv.judge_relationship(RelationCandidate(entity_a_name="A", entity_a_type="Person", entity_b_name="B", entity_b_type="Person"), worldview="fictional")
     routed_wv.research("q", "ctx", worldview="fictional")
-    assert calls == [("extract_wv", "fictional"), ("research_wv", "fictional")]
+    assert calls == [("extract", None), ("judge_relationship_wv", "fictional"), ("research_wv", "fictional")]
 
 
 # --- 3 & 4 & 5. Client extraction C4 schema, spec, props hydration, based_on vs same_as ---
@@ -293,15 +300,13 @@ def test_client_extraction_c4_based_on_spec_and_props_hydration(tmp_path: Path):
     with pytest.raises(ValidationError):
         ce.ClientExtractionPayload.model_validate({**_valid_client_payload(), "unexpected": 1})
     with pytest.raises(ValidationError):
-        ce.ClientExtractionPayload.model_validate({**_valid_client_payload(entities=[{"name": "갑", "type": "Person", "same_as": ["wd:Q999999"]}])})
+        ce.ClientExtractionPayload.model_validate({**_valid_client_payload(entities=[{"name": "갑", "type": "Person", "worldview": "fictional", "same_as": ["wd:Q999999"]}])})
 
-    spec_fic = ce.get_extraction_spec("fictional")
-    assert spec_fic["ontology"]["worldview"] == "fictional"
-    assert "FICTIONAL CANON GROUNDING" in spec_fic["prompts"]["extract_system_prompt"]
-    bad_wv: Any = "mixed"
-    with pytest.raises(ce.ClientExtractionError) as exc_info:
-        ce.get_extraction_spec(bad_wv)
-    assert exc_info.value.code == "invalid_worldview"
+    # One specification serves each personal knowledge base: its prompt judges the worldview of each unit.
+    spec = ce.get_extraction_spec()
+    assert "worldview" not in spec["ontology"]
+    assert "WORLDVIEW OF AN ENTITY" in spec["prompts"]["extract_system_prompt"]
+    assert "FICTIONAL CANON GROUNDING" in spec["prompts"]["extract_system_prompt"]
 
     s = _make_settings(tmp_path)
     conn = dbm.connect(s.db_file)
@@ -314,13 +319,13 @@ def test_client_extraction_c4_based_on_spec_and_props_hydration(tmp_path: Path):
     dbm.upsert_entity(conn, existing, kb_id=fic_kb.id)
     doc = Document(id="doc_fic_1", url="https://example.com/fiction/chronicle-gap", title="Chronicle Gap", raw_text="갑은 가상의 도시에서 비밀 조직과 접촉하였다.", source_type="web", content_hash="h_fic_1")
     dbm.insert_document(conn, doc, kb_id=fic_kb.id, extraction_status="pending", raw_chars=len(doc.raw_text))
-    conn.execute("UPDATE documents SET worldview_hint='fictional', claim_token=?, lease_expires_at=?, claimed_by_client_id=? WHERE id=? AND kb_id=?", ("tok1", time.time() + 300, "client1", doc.id, fic_kb.id))
+    conn.execute("UPDATE documents SET claim_token=?, lease_expires_at=?, claimed_by_client_id=? WHERE id=? AND kb_id=?", ("tok1", time.time() + 300, "client1", doc.id, fic_kb.id))
     conn.commit()
     conn.close()
 
     # PO1 (a) of EXTRACTION_PATH_PARITY_DESIGN.md: based_on is not a field of the agent schema. A payload that sends it gets the normal schema error in dry_run.
     for based_on_value in (["wd:Q999999"], ["not:an-id"], [f"wd:Q{i + 1}" for i in range(11)]):
-        bad_res = ce.submit_client_extraction(s.db_file, kb_id=fic_kb.id, account_id=1, document_id=doc.id, claim_token="tok1", expected_content_hash="h_fic_1", payload=_valid_client_payload(entities=[{"name": "갑", "type": "Person", "based_on": based_on_value}]), dry_run=True, root_settings=s)
+        bad_res = ce.submit_client_extraction(s.db_file, kb_id=fic_kb.id, account_id=1, document_id=doc.id, claim_token="tok1", expected_content_hash="h_fic_1", payload=_valid_client_payload(entities=[{"name": "갑", "type": "Person", "worldview": "fictional", "based_on": based_on_value}]), dry_run=True, root_settings=s)
         assert bad_res["ok"] is False
         assert [(e["code"], e["field"]) for e in bad_res["errors"]] == [("schema_validation_error", "entities.0.based_on")]
 
@@ -334,8 +339,8 @@ def test_client_extraction_c4_based_on_spec_and_props_hydration(tmp_path: Path):
         expected_content_hash="h_fic_1",
         payload=_valid_client_payload(
             entities=[
-                {"name": "갑", "type": "Person", "entity_id": "ent_gap", "observations": ["유물을 탐색한다"]},
-                {"name": "비밀결사", "type": "Org", "observations": ["가상의 조직"]},
+                {"name": "갑", "type": "Person", "worldview": "fictional", "entity_id": "ent_gap", "fictional_observations": ["유물을 탐색한다"]},
+                {"name": "비밀결사", "type": "Org", "worldview": "fictional", "fictional_observations": ["갑이 접촉한 조직이다"]},
             ]
         ),
         dry_run=False,
@@ -417,45 +422,44 @@ def test_resolver_based_on_non_merge_and_same_as_isolation(tmp_path: Path):
     conn.close()
 
 
-# --- 7. Pipeline worldview resolution & personal KB recompute without active themes ---
+# --- 7. Pipeline: no worldview into the extraction, the worldview of each unit into the store ---
 
 
-def test_pipeline_worldview_resolution_and_personal_recompute(tmp_path: Path):
-    from claire.ingest.pipeline import IngestReport, _extract_resolve_store_impl
-
+def test_pipeline_gives_no_worldview_to_the_extraction_and_stores_the_worldview_of_each_unit(tmp_path: Path):
+    """The API path calls the extraction without a worldview and stores the judged worldview of each unit (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 5). A unit that the provider does not judge stays not judged (U10)."""
     s = _make_settings(tmp_path)
     conn = dbm.connect(s.db_file)
     dbm.init_db(conn)
     vstore = VectorStore(conn, "brute", kb_id=0)
+    extract_kwargs: list[dict[str, Any]] = []
 
-    seen_worldviews: list[str] = []
+    class _JudgedProvider(MockProvider):
+        def extract(self, doc: Document, ontology_block: str = "", **kwargs: Any) -> ExtractionResult:
+            extract_kwargs.append(dict(kwargs))
+            return ExtractionResult(
+                summary="가상의 용이 실제 도시 런던에 산다.",
+                entities=[
+                    ExtractedEntity(name="불꽃용", type="Person", worldview="fictional", observations=["소설 연대기의 등장인물이다"], fictional_observations=["런던에 사는 용이다"]),
+                    ExtractedEntity(name="런던", type="Place", worldview="real", observations=["영국의 수도이다"], fictional_observations=["불꽃용이 사는 도시이다"]),
+                ],
+                relations=[ExtractedRelation(source="불꽃용", target="런던", type="located_in", worldview="fictional")],
+                raw_response="{}",
+                model="mock-model",
+                prompt_version=PROMPT_VERSION,
+            )
 
-    class _TrackingProvider(MockProvider):
-        def extract(self, doc: Document, ontology_block: str = "", *, worldview: Worldview = "real", reference_lexicon: str = "") -> ExtractionResult:
-            seen_worldviews.append(f"extract:{worldview}")
-            return super().extract(doc, ontology_block, worldview=worldview, reference_lexicon=reference_lexicon)
+    doc = Document(id="doc_units_1", title="Dragon Chronicle", raw_text="불꽃용은 런던에 산다.", source_type="text", content_hash="h_units_1")
+    rep = ingest("x", conn=conn, provider=_JudgedProvider(), vstore=vstore, prefetched=doc, kb_id=0, settings=s)
+    assert rep.error is None
+    assert extract_kwargs and all("worldview" not in kw for kw in extract_kwargs)
+    entities = {r["name"]: r["worldview"] for r in conn.execute("SELECT name, worldview FROM entities WHERE kb_id=0")}
+    assert entities == {"불꽃용": "fictional", "런던": "real"}
+    evidence = {r["literal_text"]: r["worldview"] for r in conn.execute("SELECT p.literal_text, e.worldview FROM propositions p JOIN proposition_evidence e ON e.proposition_id = p.id WHERE p.kb_id=0 AND p.predicate='observation'")}
+    assert evidence == {"소설 연대기의 등장인물이다": "real", "런던에 사는 용이다": "fictional", "영국의 수도이다": "real", "불꽃용이 사는 도시이다": "fictional"}
+    assert {(r["type"], r["worldview"]) for r in conn.execute("SELECT type, worldview FROM relations WHERE kb_id=0 AND origin='asserted'")} == {("located_in", "fictional")}
 
-        def judge_same_entity(self, mc: MergeCandidate, *, document_id: str | None = None, worldview: Worldview = "real") -> bool:
-            seen_worldviews.append(f"same:{worldview}")
-            return super().judge_same_entity(mc, document_id=document_id, worldview=worldview)
-
-        def judge_relationship(self, rc: RelationCandidate, *, document_id: str | None = None, worldview: Worldview = "real") -> RelationJudgement:
-            seen_worldviews.append(f"rel:{worldview}")
-            return super().judge_relationship(rc, document_id=document_id, worldview=worldview)
-
-    # Mixed worldview_hint maps to "fictional" prompt worldview and flips personal KB even with 0 active themes.
-    doc_mixed = Document(id="doc_mixed_1", title="Mixed Doc", raw_text="가상과 현실이 섞인 문서", source_type="text", content_hash="h_m1")
-    dbm.insert_document(conn, doc_mixed, kb_id=0, extraction_status="pending", raw_chars=len(doc_mixed.raw_text))
-    conn.execute("UPDATE documents SET worldview_hint='mixed' WHERE id=? AND kb_id=0", (doc_mixed.id,))
-    conn.commit()
-    rep = IngestReport(document_id=doc_mixed.id, title=doc_mixed.title or "")
-    ok, err = _extract_resolve_store_impl(conn, _TrackingProvider(), vstore, doc_mixed, rep, kb_id=0, settings=s, is_revision=False, classify_watch=False)
-    assert ok is True and err is None
-    assert "extract:fictional" in seen_worldviews
-    assert effective_worldview(conn, 0) == "fictional"
-
-    # Legacy provider double without worldview kwarg still runs cleanly via _accepts_kwarg.
-    class _LegacyDouble:
+    # A provider double without judgements still runs; its units stay not judged.
+    class _UnjudgedDouble:
         name = "legacy"
         model = "legacy-m"
 
@@ -468,10 +472,11 @@ def test_pipeline_worldview_resolution_and_personal_recompute(tmp_path: Path):
         def render_detail(self, doc: Document, format: str = "adoc", focus: str | None = None, *, template: str) -> str:
             return "= Detail\n\nBody"
 
-    legacy_prov: Any = _LegacyDouble()
-    doc_fic2 = Document(id="doc_fic_2", title="Fic 2", raw_text="유물A 설명", source_type="text", content_hash="h_f2")
-    rep2 = ingest("y", conn=conn, provider=legacy_prov, vstore=vstore, prefetched=doc_fic2, kb_id=0, settings=s)
+    unjudged_prov: Any = _UnjudgedDouble()
+    doc_unjudged = Document(id="doc_units_2", title="Fic 2", raw_text="유물A 설명", source_type="text", content_hash="h_units_2")
+    rep2 = ingest("y", conn=conn, provider=unjudged_prov, vstore=vstore, prefetched=doc_unjudged, kb_id=0, settings=s)
     assert rep2.error is None
+    assert conn.execute("SELECT worldview FROM entities WHERE kb_id=0 AND name='유물A'").fetchone()[0] is None
     conn.close()
 
 
@@ -539,10 +544,10 @@ def test_query_worldview_metadata_and_readonly_safety(tmp_path: Path):
     ro_conn = dbm.connect_existing(s.db_file, readonly=True)
     try:
         vstore = VectorStore(ro_conn, "brute", kb_id=fic_kb.id)
-        seen: list[tuple[str, str]] = []
+        seen: list[tuple[Worldview | None, str]] = []
 
         class _WvSearchProvider(MockProvider):
-            def summarize_search(self, query: str, context: str, *, worldview: str = "real") -> str:
+            def summarize_search(self, query: str, context: str, *, worldview: Worldview | None) -> str:
                 seen.append((worldview, context))
                 return "요약 응답"
 
@@ -563,7 +568,7 @@ def test_query_worldview_metadata_and_readonly_safety(tmp_path: Path):
 
 
 def test_graph_bundle_v5_v4_compat_firewall_and_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
-    assert GRAPH_BUNDLE_FORMAT_VERSION == 6
+    assert GRAPH_BUNDLE_FORMAT_VERSION == 7
     s = _make_settings(tmp_path)
     conn = dbm.connect(s.db_file)
     dbm.init_db(conn)
@@ -582,7 +587,7 @@ def test_graph_bundle_v5_v4_compat_firewall_and_cli(tmp_path: Path, monkeypatch:
     conn.commit()
     conn.close()
 
-    # Export v6 using public KB number
+    # Export the current format with the public KB number
     assert fic_kb.number is not None
     info = create_graph_bundle(s, kb_id=fic_kb.number)
     assert info.kb_id == fic_kb.id
@@ -618,7 +623,7 @@ def test_graph_bundle_v5_v4_compat_firewall_and_cli(tmp_path: Path, monkeypatch:
     imp_v5 = import_graph_bundle(fresh_db, info.filepath)
     assert imp_v5["effective_knowledge_type"] == "fictional"
     f_conn = dbm.connect_existing(fresh_db, readonly=True)
-    assert effective_worldview(f_conn, fic_kb.id) == "fictional"
+    assert kb_knowledge_type(f_conn, fic_kb.id) == "fictional"
     f_conn.close()
 
     # v4 bundle compatibility: fails closed if target_kb_id is None; preserves fictional target when target_kb_id is given
@@ -640,7 +645,7 @@ def test_graph_bundle_v5_v4_compat_firewall_and_cli(tmp_path: Path, monkeypatch:
     cli_imp_json = json.loads(capsys.readouterr().out)
     assert cli_imp_json["kb_id"] == fic_kb.id
     chk_conn = dbm.connect_existing(s.db_file, readonly=True)
-    assert effective_worldview(chk_conn, fic_kb.id) == "fictional"
+    assert kb_knowledge_type(chk_conn, fic_kb.id) == "fictional"
     chk_conn.close()
 
     # Unknown public KB number fails non-zero in CLI
@@ -667,7 +672,7 @@ def test_cli_import_graph_v4_without_theme_fails_closed_and_protects_personal_kb
     v4_bundle = tmp_path / "legacy_v4_no_theme.tar.zst"
     _repack_bundle_as_v4(v5_info.filepath, v4_bundle)
 
-    # Fresh target environment with personal KB 0 (real)
+    # Fresh target environment with personal KB 0 (a personal knowledge base has no knowledge type)
     dst_dir = tmp_path / "dst"
     dst_s = _make_settings(dst_dir)
     dst_conn = dbm.connect(dst_s.db_file)
@@ -683,7 +688,7 @@ def test_cli_import_graph_v4_without_theme_fails_closed_and_protects_personal_kb
     capsys.readouterr()
     chk_conn = dbm.connect_existing(dst_s.db_file, readonly=True)
     assert chk_conn.execute("SELECT COUNT(*) FROM entities WHERE kb_id=0 AND name='갑'").fetchone()[0] == 0
-    assert effective_worldview(chk_conn, 0) == "real"
+    assert kb_knowledge_type(chk_conn, 0) is None
     chk_conn.close()
 
     # 2. v4 without -t and WITH --target-db fails non-zero
@@ -698,7 +703,7 @@ def test_cli_import_graph_v4_without_theme_fails_closed_and_protects_personal_kb
     chk_conn2 = dbm.connect_existing(dst_s.db_file, readonly=True)
     assert chk_conn2.execute("SELECT COUNT(*) FROM entities WHERE kb_id=0 AND name='갑'").fetchone()[0] == 0
     assert chk_conn2.execute("SELECT COUNT(*) FROM entities WHERE kb_id=? AND name='갑'", (fic_kb.id,)).fetchone()[0] == 1
-    assert effective_worldview(chk_conn2, fic_kb.id) == "fictional"
+    assert kb_knowledge_type(chk_conn2, fic_kb.id) == "fictional"
     chk_conn2.close()
 
 
@@ -785,129 +790,43 @@ def test_reconcile_kb_backfills_observations_idempotently_and_preserves_supersed
         conn.close()
 
 
-def test_pipeline_persists_worldview_hint_on_personal_kbs_and_unblocks_direct_contribution(tmp_path: Path) -> None:
-    from claire.collaboration import contributions, worldview as worldview_mod
-    from claire.ingest.pipeline import IngestReport, _extract_resolve_store_impl
-
-    s = _make_settings(tmp_path)
-    conn = dbm.connect(s.db_file)
-    try:
-        dbm.init_db(conn)
-        km = KnowledgeBaseManager(s)
-        shared_real = km.define_kb("Shared Real Target", account_id=1, is_personal=False, knowledge_type="real")
-
-        class _HintProvider(MockProvider):
-            def __init__(self, hint: str | None) -> None:
-                super().__init__()
-                self._hint = hint
-
-            def extract(self, doc: Document, ontology_block: str = "", *, worldview: Worldview = "real", reference_lexicon: str = "") -> ExtractionResult:
-                res = super().extract(doc, ontology_block, worldview=worldview, reference_lexicon=reference_lexicon)
-                return res.model_copy(update={"worldview_hint": self._hint})
-
-        personal_vstore = VectorStore(conn, "brute", kb_id=0)
-        shared_vstore = VectorStore(conn, "brute", kb_id=shared_real.id)
-
-        def _doc_hint(doc_id: str, kb_id: int) -> str | None:
-            row = dbm.get_document_row(conn, doc_id, kb_id=kb_id)
-            assert row is not None
-            return row["worldview_hint"]
-
-        # 1. Personal KB with NULL worldview_hint persists result.worldview_hint='fictional' and promotes KB to 'fictional'.
-        doc_fic = Document(id="doc_wv_fic", url="https://example.com/wv-fic", canonical_url="https://example.com/wv-fic", title="Dragon Saga", raw_text="A fictional dragon lore chronicle.", source_type="web", content_hash="h_wv_fic")
-        dbm.insert_document(conn, doc_fic, kb_id=0, extraction_status="pending", raw_chars=len(doc_fic.raw_text))
-        conn.commit()
-        ok, err = _extract_resolve_store_impl(conn, _HintProvider("fictional"), personal_vstore, doc_fic, IngestReport(document_id=doc_fic.id, title=doc_fic.title or ""), kb_id=0, settings=s, is_revision=False, classify_watch=False)
-        assert ok is True and err is None
-        assert _doc_hint(doc_fic.id, 0) == "fictional"
-        assert effective_worldview(conn, 0) == "fictional"
-
-        # 2. Personal KB preserves an already-set worldview_hint without overwriting.
-        doc_preset = Document(id="doc_wv_preset", url="https://example.com/wv-preset", canonical_url="https://example.com/wv-preset", title="Preset Real Doc", raw_text="Already classified real article.", source_type="web", content_hash="h_wv_preset")
-        dbm.insert_document(conn, doc_preset, kb_id=0, extraction_status="pending", raw_chars=len(doc_preset.raw_text))
-        dbm.set_document_worldview_hint(conn, doc_preset.id, "real", kb_id=0)
-        ok2, err2 = _extract_resolve_store_impl(conn, _HintProvider("fictional"), personal_vstore, doc_preset, IngestReport(document_id=doc_preset.id, title=doc_preset.title or ""), kb_id=0, settings=s, is_revision=False, classify_watch=False)
-        assert ok2 is True and err2 is None
-        assert _doc_hint(doc_preset.id, 0) == "real"
-
-        # 3. Shared KB does NOT write documents.worldview_hint even when provider returns a hint.
-        doc_shared = Document(id="doc_wv_shared", url="https://example.com/wv-shared", canonical_url="https://example.com/wv-shared", title="Shared Doc", raw_text="Shared KB factual note.", source_type="web", content_hash="h_wv_shared")
-        dbm.insert_document(conn, doc_shared, kb_id=shared_real.id, extraction_status="pending", raw_chars=len(doc_shared.raw_text))
-        conn.commit()
-        ok3, err3 = _extract_resolve_store_impl(conn, _HintProvider("fictional"), shared_vstore, doc_shared, IngestReport(document_id=doc_shared.id, title=doc_shared.title or ""), kb_id=shared_real.id, settings=s, is_revision=False, classify_watch=False)
-        assert ok3 is True and err3 is None
-        assert _doc_hint(doc_shared.id, shared_real.id) is None
-
-        # 4. Real doc extracted in a mixed (effective='fictional') personal KB persists worldview_hint='real' and can be contributed directly to a real shared KB.
-        doc_real = Document(id="doc_wv_real", url="https://example.com/wv-real", canonical_url="https://example.com/wv-real", title="Real Engineering Guide", raw_text="Real-world PostgreSQL indexing guide.", source_type="web", content_hash="h_wv_real")
-        dbm.insert_document(conn, doc_real, kb_id=0, raw_chars=len(doc_real.raw_text))
-        conn.commit()
-        ok4, err4 = _extract_resolve_store_impl(conn, _HintProvider("real"), personal_vstore, doc_real, IngestReport(document_id=doc_real.id, title=doc_real.title or ""), kb_id=0, settings=s, is_revision=False, classify_watch=False)
-        assert ok4 is True and err4 is None
-        assert _doc_hint(doc_real.id, 0) == "real"
-        assert effective_worldview(conn, 0) == "fictional"
-        assert worldview_mod.explain_document_worldview(conn, 0, doc_real.id) == ("real", "real")
-
-        contrib = contributions.contribute_direct(conn, kb_id=shared_real.id, source_kb_id=0, source_document_id=doc_real.id, contributor_account_id=1, approved=True)
-        conn.commit()
-        assert contrib["source_document_id"] == doc_real.id
-        assert contrib["kb_id"] == shared_real.id
-    finally:
-        conn.close()
-
-
-def test_client_extraction_optional_worldview_hint_persistence(tmp_path: Path) -> None:
-    # Sealed schema accepts valid worldview_hint values and rejects invalid ones.
-    for valid_hint in ("real", "fictional", "mixed", None):
-        parsed = ce.ClientExtractionPayload.model_validate({**_valid_client_payload(), "worldview_hint": valid_hint})
-        assert parsed.worldview_hint == valid_hint
+def test_client_extraction_requires_the_worldview_of_each_unit_and_refuses_a_document_hint(tmp_path: Path) -> None:
+    """agent-extract-v4 (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 5): each entity and each relation has the required `worldview`, `fictional_observations` is optional, and the payload has no document hint. A commit stores the judged worldview of each unit."""
+    ce.ClientExtractionPayload.model_validate(_valid_client_payload())
     with pytest.raises(ValidationError):
-        ce.ClientExtractionPayload.model_validate({**_valid_client_payload(), "worldview_hint": "invalid"})
+        ce.ClientExtractionPayload.model_validate({**_valid_client_payload(), "worldview_hint": "fictional"})
+    with pytest.raises(ValidationError):
+        ce.ClientExtractionPayload.model_validate(_valid_client_payload(entities=[{"name": "갑", "type": "Person", "observations": ["연대기 소설의 주인공 인물이다"]}]))
+    with pytest.raises(ValidationError):
+        ce.ClientExtractionPayload.model_validate(_valid_client_payload(entities=[{"name": "갑", "type": "Person", "worldview": "mixed"}]))
+    two_entities = [{"name": "갑", "type": "Person", "worldview": "fictional"}, {"name": "비밀결사", "type": "Org", "worldview": "fictional"}]
+    with pytest.raises(ValidationError):
+        ce.ClientExtractionPayload.model_validate(_valid_client_payload(entities=two_entities, relations=[{"source": "갑", "target": "비밀결사", "type": "member_of"}]))
 
     s = _make_settings(tmp_path)
     conn = dbm.connect(s.db_file)
     dbm.init_db(conn)
-    km = KnowledgeBaseManager(s)
-    shared_real = km.define_kb("Client Shared Real", account_id=1, is_personal=False, knowledge_type="real")
-
-    # Stage 3 docs: personal unhinted -> real, personal preset -> preserved, personal unhinted -> fictional (promotes KB), shared -> not written.
-    def _prep_doc(kb_id: int, doc_id: str, token: str, *, preset_hint: str | None = None) -> str:
-        raw_text = f"Sample body for {doc_id}"
-        doc = Document(id=doc_id, url=f"https://example.com/{doc_id}", canonical_url=f"https://example.com/{doc_id}", title=f"Title {doc_id}", raw_text=raw_text, source_type="web", content_hash=f"hash_{doc_id}")
-        dbm.insert_document(conn, doc, kb_id=kb_id, extraction_status="pending", raw_chars=len(raw_text))
-        conn.execute("UPDATE documents SET worldview_hint=?, claim_token=?, lease_expires_at=?, claimed_by_client_id=? WHERE id=? AND kb_id=?", (preset_hint, token, time.time() + 300, "client_wv", doc_id, kb_id))
-        return f"hash_{doc_id}"
-
-    h_p_real = _prep_doc(0, "ce_p_real", "tok_p_real")
-    h_p_preset = _prep_doc(0, "ce_p_preset", "tok_p_preset", preset_hint="real")
-    h_p_fic = _prep_doc(0, "ce_p_fic", "tok_p_fic")
-    h_shared = _prep_doc(shared_real.id, "ce_shared", "tok_shared")
+    doc = Document(id="ce_units", url="https://example.com/ce_units", canonical_url="https://example.com/ce_units", title="Chronicle Units", raw_text="갑은 비밀결사의 일원이다.", source_type="web", content_hash="hash_ce_units")
+    dbm.insert_document(conn, doc, kb_id=0, extraction_status="pending", raw_chars=len(doc.raw_text))
+    conn.execute("UPDATE documents SET claim_token=?, lease_expires_at=?, claimed_by_client_id=? WHERE id=? AND kb_id=0", ("tok_units", time.time() + 300, "client_wv", doc.id))
     conn.commit()
     conn.close()
 
-    r_real = ce.submit_client_extraction(s.db_file, kb_id=0, account_id=1, document_id="ce_p_real", claim_token="tok_p_real", expected_content_hash=h_p_real, payload={**_valid_client_payload(), "worldview_hint": "real"}, dry_run=False, root_settings=s)
-    assert r_real["committed"] is True
-
-    r_preset = ce.submit_client_extraction(s.db_file, kb_id=0, account_id=1, document_id="ce_p_preset", claim_token="tok_p_preset", expected_content_hash=h_p_preset, payload={**_valid_client_payload(), "worldview_hint": "fictional"}, dry_run=False, root_settings=s)
-    assert r_preset["committed"] is True
-
-    r_fic = ce.submit_client_extraction(s.db_file, kb_id=0, account_id=1, document_id="ce_p_fic", claim_token="tok_p_fic", expected_content_hash=h_p_fic, payload={**_valid_client_payload(), "worldview_hint": "fictional"}, dry_run=False, root_settings=s)
-    assert r_fic["committed"] is True
-
-    r_shared = ce.submit_client_extraction(s.db_file, kb_id=shared_real.id, account_id=1, document_id="ce_shared", claim_token="tok_shared", expected_content_hash=h_shared, payload={**_valid_client_payload(), "worldview_hint": "fictional"}, dry_run=False, root_settings=s)
-    assert r_shared["committed"] is True
+    payload = _valid_client_payload(
+        entities=[
+            {"name": "갑", "type": "Person", "worldview": "fictional", "observations": ["연대기 소설의 주인공 인물이다"], "fictional_observations": ["비밀결사의 일원이다"]},
+            {"name": "비밀결사", "type": "Org", "worldview": "fictional", "observations": ["연대기 소설에 나오는 조직이다"]},
+        ],
+        relations=[{"source": "갑", "target": "비밀결사", "type": "member_of", "worldview": "fictional"}],
+    )
+    res = ce.submit_client_extraction(s.db_file, kb_id=0, account_id=1, document_id=doc.id, claim_token="tok_units", expected_content_hash="hash_ce_units", payload=payload, dry_run=False, root_settings=s)
+    assert res["committed"] is True, res
 
     chk = dbm.connect_existing(s.db_file, readonly=True)
     try:
-        def _chk_hint(doc_id: str, kb_id: int) -> str | None:
-            row = dbm.get_document_row(chk, doc_id, kb_id=kb_id)
-            assert row is not None
-            return row["worldview_hint"]
-
-        assert _chk_hint("ce_p_real", 0) == "real"
-        assert _chk_hint("ce_p_preset", 0) == "real"
-        assert _chk_hint("ce_p_fic", 0) == "fictional"
-        assert effective_worldview(chk, 0) == "fictional"
-        assert _chk_hint("ce_shared", shared_real.id) is None
+        assert {r["name"]: r["worldview"] for r in chk.execute("SELECT name, worldview FROM entities WHERE kb_id=0")} == {"갑": "fictional", "비밀결사": "fictional"}
+        evidence = {r["literal_text"]: r["worldview"] for r in chk.execute("SELECT p.literal_text, e.worldview FROM propositions p JOIN proposition_evidence e ON e.proposition_id = p.id WHERE p.kb_id=0 AND p.predicate='observation'")}
+        assert evidence == {"연대기 소설의 주인공 인물이다": "real", "비밀결사의 일원이다": "fictional", "연대기 소설에 나오는 조직이다": "real"}
+        assert {(r["type"], r["worldview"]) for r in chk.execute("SELECT type, worldview FROM relations WHERE kb_id=0 AND origin='asserted'")} == {("member_of", "fictional")}
     finally:
         chk.close()

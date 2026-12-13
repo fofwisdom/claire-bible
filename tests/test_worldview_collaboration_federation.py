@@ -48,10 +48,6 @@ def _create_shared_kb(world_obj: Any, *, label: str, knowledge_type: str, header
     return resp.json()["knowledge_base"]
 
 
-def _set_hint(conn: sqlite3.Connection, kb_id: int, doc_id: str, hint: str | None) -> None:
-    conn.execute("UPDATE documents SET worldview_hint=? WHERE id=? AND kb_id=?", (hint, doc_id, int(kb_id)))
-
-
 def _entity_props(conn: sqlite3.Connection, kb_id: int) -> dict[str, dict[str, Any]]:
     rows = conn.execute("SELECT name, props FROM entities WHERE kb_id=?", (int(kb_id),)).fetchall()
     return {str(r["name"]): json.loads(r["props"] or "{}") for r in rows}
@@ -71,12 +67,13 @@ def _extraction_payload(entities: list[dict[str, Any]], *, relations: list[dict[
     return data
 
 
-def _insert_doc_with_extraction(conn: sqlite3.Connection, *, kb_id: int, doc_id: str, title: str, url: str, raw_response: dict[str, Any], hint: str | None = None) -> str:
+def _insert_doc_with_extraction(conn: sqlite3.Connection, *, kb_id: int, doc_id: str, title: str, url: str, raw_response: dict[str, Any]) -> str:
+    """One document with its stored extraction. The judgement of the document is in the extraction (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md U6)."""
     now = time.time()
     conn.execute(
-        "INSERT INTO documents (id, kb_id, url, canonical_url, title, raw_text, source_type, content_hash, partial, detail_format, seen, watch_enabled, pinned, hidden, worldview_hint, fetched_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, 'web', ?, 0, 'adoc', 1, 0, 0, 0, ?, ?)",
-        (doc_id, int(kb_id), url, url, title, title, f"hash_{doc_id}", hint, now),
+        "INSERT INTO documents (id, kb_id, url, canonical_url, title, raw_text, source_type, content_hash, partial, detail_format, seen, watch_enabled, pinned, hidden, fetched_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, 'web', ?, 0, 'adoc', 1, 0, 0, 0, ?)",
+        (doc_id, int(kb_id), url, url, title, title, f"hash_{doc_id}", now),
     )
     conn.execute(
         "INSERT INTO extractions (kb_id, document_id, provider, model, prompt_version, raw_response, created_at) VALUES (?, ?, 'mock', 'mock', 'extract-v10', ?, ?)",
@@ -131,7 +128,8 @@ def test_fictional_kb_stores_based_on_and_never_merges_via_same_as(world, no_llm
         assert len(fic_props["갑"]["based_on"]) == contributions.AUTHORITY_IDS_MAX
         assert fic_props["Historical Figure"]["based_on"] == ["wd:Q999999"]
         # Guarded helper always returns None in fictional KB.
-        assert contributions._entity_with_authority_id(conn, fic_id, ["wd:Q999999"], etype="Person", names=["갑", "Gap"]) is None
+        assert contributions._entity_with_authority_id(conn, fic_id, ["wd:Q999999"], etype="Person", names=["갑", "Gap"], entity_worldview=None) is None
+        assert contributions._entity_with_authority_id(conn, fic_id, ["wd:Q999999"], etype="Person", names=["갑", "Gap"], entity_worldview="real") is None
         # Direct call to _add_authority_ids with same_as in fictional KB is a no-op.
         ent_gap = conn.execute("SELECT id FROM entities WHERE kb_id=? AND name='갑'", (fic_id,)).fetchone()[0]
         contributions._add_authority_ids(conn, fic_id, ent_gap, ["wd:Q7259"], prop_key="same_as")
@@ -139,7 +137,9 @@ def test_fictional_kb_stores_based_on_and_never_merges_via_same_as(world, no_llm
 
         # In real KB: same_as merging stays active AND based_on is persisted without merging on based_on.
         contributions.build_graph_from_extraction(conn, provider, world.settings, kb_id=real_id, document_id="doc_real_a")
-        assert contributions._entity_with_authority_id(conn, real_id, ["wd:Q999999"], etype="Person", names=["Real Alias", "Gap"]) == "Historical Figure"
+        # A not-judged entity in a ``real`` knowledge base is ``real`` (U9) and matches by the identifier; a ``fictional`` entity has no ``same_as`` (I2) and matches by no identifier.
+        assert contributions._entity_with_authority_id(conn, real_id, ["wd:Q999999"], etype="Person", names=["Real Alias", "Gap"], entity_worldview=None) == "Historical Figure"
+        assert contributions._entity_with_authority_id(conn, real_id, ["wd:Q999999"], etype="Person", names=["Real Alias", "Gap"], entity_worldview="fictional") is None
         contributions.build_graph_from_extraction(conn, provider, world.settings, kb_id=real_id, document_id="doc_real_b")
         real_props = _entity_props(conn, real_id)
         assert list(real_props) == ["Historical Figure"]
@@ -191,43 +191,33 @@ def test_copy_remote_document_separates_same_as_and_based_on_by_target_worldview
 # ---------------------------------------------------------------------------
 
 
-def test_unidirectional_firewall_across_direct_theme_curation_and_fork(world, no_llm) -> None:  # noqa: F811
+# Stored extractions of personal documents with each kind of judgement (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 5).
+_REAL_EXT = {"summary": "Summary.", "key_claims": [], "entities": [{"name": "갑", "type": "Person", "aliases": [], "worldview": "real", "observations": ["Obs."]}], "relations": []}
+_FICTIONAL_EXT = {"summary": "Summary.", "key_claims": [], "entities": [{"name": "갑", "type": "Person", "aliases": [], "worldview": "fictional", "observations": [], "fictional_observations": ["Obs."]}], "relations": []}
+_UNJUDGED_EXT = {"summary": "Summary.", "key_claims": [], "entities": [{"name": "갑", "type": "Person", "aliases": [], "observations": ["Obs."]}], "relations": []}
+_MIXED_EXT = {"summary": "Summary.", "key_claims": [], "entities": [
+    {"name": "을", "type": "Person", "aliases": [], "worldview": "real", "observations": ["A real fact."], "fictional_observations": ["A fact of the novel."]},
+    {"name": "병", "type": "Person", "aliases": [], "worldview": "fictional", "observations": [], "fictional_observations": ["A character."]},
+], "relations": []}
+
+
+def test_firewall_projection_across_direct_theme_and_curation(world, no_llm) -> None:  # noqa: F811
     real_kb = _create_shared_kb(world, label="Real KB", knowledge_type="real")
     fic_kb = _create_shared_kb(world, label="Fictional KB", knowledge_type="fictional")
     real_id, fic_id = int(real_kb["id"]), int(fic_kb["id"])
     ben_personal = world.manager.personal_kb_for(BEN).id
-    ext = {"summary": "Summary.", "key_claims": [], "entities": [{"name": "갑", "type": "Person", "aliases": [], "observations": ["Obs."]}], "relations": []}
 
-    doc_real = _personal_document(world.settings, world.manager, BEN, "Real content " * 3, url="https://example.com/real", extraction=ext)
-    doc_real_sub = _personal_document(world.settings, world.manager, BEN, "Real submit content " * 3, url="https://example.com/real-sub", extraction=ext)
-    doc_fic = _personal_document(world.settings, world.manager, BEN, "Fictional content " * 3, url="https://example.com/fic", extraction=ext)
-    doc_mixed = _personal_document(world.settings, world.manager, BEN, "Mixed content " * 3, url="https://example.com/mixed", extraction=ext)
-    doc_unhinted = _personal_document(world.settings, world.manager, BEN, "Unhinted content " * 3, url="https://example.com/unhinted", extraction=ext)
+    doc_real = _personal_document(world.settings, world.manager, BEN, "Real content " * 3, url="https://example.com/real", extraction=_REAL_EXT)
+    doc_real_sub = _personal_document(world.settings, world.manager, BEN, "Real submit content " * 3, url="https://example.com/real-sub", extraction=_REAL_EXT)
+    doc_fic = _personal_document(world.settings, world.manager, BEN, "Fictional content " * 3, url="https://example.com/fic", extraction=_FICTIONAL_EXT)
+    doc_mixed = _personal_document(world.settings, world.manager, BEN, "Mixed content " * 3, url="https://example.com/mixed", extraction=_MIXED_EXT)
+    doc_unjudged = _personal_document(world.settings, world.manager, BEN, "Unjudged content " * 3, url="https://example.com/unjudged", extraction=_UNJUDGED_EXT)
+    doc_curated = _personal_document(world.settings, world.manager, BEN, "Curated content " * 3, url="https://example.com/curated", extraction=_MIXED_EXT)
 
     conn = dbm.connect(world.settings.db_file)
     try:
-        _set_hint(conn, ben_personal, doc_real, "real")
-        _set_hint(conn, ben_personal, doc_real_sub, "real")
-        _set_hint(conn, ben_personal, doc_fic, "fictional")
-        _set_hint(conn, ben_personal, doc_mixed, "mixed")
-        worldview.recompute_personal_worldview(conn, ben_personal, now=10.0)
-        assert worldview.effective_worldview(conn, ben_personal) == "fictional"
-        # Add real-KB entity with same_as so we can verify real -> fictional fork migrates it to based_on.
-        conn.execute(
-            "INSERT INTO documents (id, kb_id, url, canonical_url, title, raw_text, source_type, content_hash, partial, detail_format, seen, watch_enabled, pinned, hidden, fetched_at) "
-            "VALUES ('doc_real_seed', ?, 'https://example.com/seed', 'https://example.com/seed', 'Seed', 'Seed text', 'web', 'seedhash', 0, 'adoc', 1, 0, 0, 0, 10.0)",
-            (real_id,),
-        )
-        conn.execute(
-            "INSERT INTO extractions (kb_id, document_id, provider, model, prompt_version, raw_response, created_at) VALUES (?, 'doc_real_seed', 'mock', 'mock', 'extract-v10', ?, 10.0)",
-            (real_id, json.dumps(_extraction_payload([{"name": "Historical Figure", "type": "Person", "aliases": [], "observations": ["Real obs."]}]))),
-        )
-        kb_collab.add_contribution(conn, kb_id=real_id, document_id="doc_real_seed", origin="direct", state="visible", contributor_account_id=ANN, approved_at=10.0, approved_by_account_id=ANN, now=10.0)
-        conn.execute(
-            "INSERT INTO entities (id, kb_id, type, name, norm_name, aliases, observations, sources, props, created_at, updated_at) "
-            "VALUES ('ent_real_seed', ?, 'Person', 'Historical Figure', 'historical figure', '[]', '[\"Real obs.\"]', '[\"doc_real_seed\"]', '{\"same_as\": [\"wd:Q999999\"]}', 10.0, 10.0)",
-            (real_id,),
-        )
+        # A personal knowledge base has no knowledge type (U1).
+        assert worldview.kb_knowledge_type(conn, ben_personal) is None
         real_theme = themes_store.create_theme(conn, label="Real Theme", knowledge_type="real")
         fic_theme = themes_store.create_theme(conn, label="Fic Theme", knowledge_type="fictional")
         themes_store.add_theme_member(conn, theme_id=real_theme["id"], kb_id=real_id, source="admin", pinned=True)
@@ -236,27 +226,27 @@ def test_unidirectional_firewall_across_direct_theme_curation_and_fork(world, no
         themes_store.update_theme(conn, fic_theme["id"], state="active")
         conn.commit()
 
-        # --- contribute_direct 4-direction matrix ---
-        # real -> real (explicitly real-hinted doc in mixed personal KB) allowed
+        # --- contribute_direct: personal -> shared (design Section 9, rows 1 and 2) ---
         c_rr = contributions.contribute_direct(conn, kb_id=real_id, source_kb_id=ben_personal, source_document_id=doc_real, contributor_account_id=BEN, approved=True)
-        assert c_rr["state"] == "merging"
-        # real -> fictional allowed
-        c_rf = contributions.contribute_direct(conn, kb_id=fic_id, source_kb_id=ben_personal, source_document_id=doc_real, contributor_account_id=BEN, approved=True)
-        assert c_rf["state"] == "merging"
-        # fictional -> fictional allowed
-        c_ff = contributions.contribute_direct(conn, kb_id=fic_id, source_kb_id=ben_personal, source_document_id=doc_fic, contributor_account_id=BEN, approved=True)
-        assert c_ff["state"] == "merging"
-        # fictional -> real, mixed -> real, unhinted-in-fictional-personal -> real all blocked (403 worldview_firewall_blocked)
-        for bad_doc in (doc_fic, doc_mixed, doc_unhinted):
+        assert (c_rr["state"], c_rr["kept_statements"], c_rr["dropped_statements"]) == ("merging", 1, 0)
+        # The projection keeps the real statements of a mixed document and drops the fictional ones.
+        c_mr = contributions.contribute_direct(conn, kb_id=real_id, source_kb_id=ben_personal, source_document_id=doc_mixed, contributor_account_id=BEN, approved=True)
+        assert (c_mr["kept_statements"], c_mr["dropped_statements"]) == (1, 2)
+        # A fictional knowledge base takes each unit, also a unit that is not judged; no projection runs.
+        for document, kept in ((doc_real, 1), (doc_fic, 1), (doc_unjudged, 1)):
+            row = contributions.contribute_direct(conn, kb_id=fic_id, source_kb_id=ben_personal, source_document_id=document, contributor_account_id=BEN, approved=True)
+            assert (row["state"], row["kept_statements"], row["dropped_statements"]) == ("merging", kept, 0)
+        # A refusal of the projection has the status of the firewall error and the target knowledge type.
+        for bad_doc, code in ((doc_fic, "worldview_no_real_statement"), (doc_unjudged, "worldview_unjudged")):
             with pytest.raises(contributions.ContributionError) as caught:
                 contributions.contribute_direct(conn, kb_id=real_id, source_kb_id=ben_personal, source_document_id=bad_doc, contributor_account_id=BEN, approved=True)
-            assert (caught.value.status, caught.value.code) == (403, "worldview_firewall_blocked")
+            assert (caught.value.status, caught.value.code) == (403, code)
             assert caught.value.extra["target_worldview"] == "real"
+        conn.commit()
 
-        # --- submit_to_themes ---
-        sub_id = contributions.submit_to_themes(conn, account_id=BEN, is_admin=False, personal_kb_id=ben_personal, documents=[doc_fic, doc_mixed], theme_id=real_theme["id"], origin=None)
-        items = kb_collab.submission_items(conn, sub_id)
-        assert all(item["skipped"] == [{"kb_id": real_id, "reason": "wrong_knowledge_type"}] for item in items)
+        # --- submit_to_themes: each target skips a refused document with the code of the refusal ---
+        sub_id = contributions.submit_to_themes(conn, account_id=BEN, is_admin=False, personal_kb_id=ben_personal, documents=[doc_fic, doc_unjudged], theme_id=real_theme["id"], origin=None)
+        assert [item["skipped"] for item in kb_collab.submission_items(conn, sub_id)] == [[{"kb_id": real_id, "reason": "worldview_no_real_statement"}], [{"kb_id": real_id, "reason": "worldview_unjudged"}]]
         sub_rf = contributions.submit_to_themes(conn, account_id=BEN, is_admin=False, personal_kb_id=ben_personal, documents=[doc_real_sub], theme_id=fic_theme["id"], origin=None)
         assert kb_collab.submission_items(conn, sub_rf)[0]["skipped"] == []
 
@@ -267,16 +257,23 @@ def test_unidirectional_firewall_across_direct_theme_curation_and_fork(world, no
         with pytest.raises(contributions.ContributionError) as caught_priv:
             contributions.curation_source(conn, kb_id=real_id, source_kb_id=ben_personal)
         assert (caught_priv.value.status, caught_priv.value.code) == (404, "source_not_found")
-        # Fictional shared KB -> real shared KB -> 403 worldview_firewall_blocked
+        # Fictional shared KB -> real shared KB -> 403 worldview_firewall_blocked (design Section 9, row 4)
         with pytest.raises(contributions.ContributionError) as caught_cur:
             contributions.curation_source(conn, kb_id=real_id, source_kb_id=fic_id)
         assert (caught_cur.value.status, caught_cur.value.code) == (403, "worldview_firewall_blocked")
-        # Public personal KB (mixed -> fictional effective) -> real KB -> 403 worldview_firewall_blocked
+        # A public personal KB of the theme is a source of a real KB: it has no knowledge type, and the projection runs for each document in ``curate``.
         conn.commit()
         world.manager.update_kb(ben_personal, is_public=True)
+        themes_store.add_theme_member(conn, theme_id=real_theme["id"], kb_id=ben_personal, source="admin", pinned=True)
+        conn.commit()
+        source = contributions.curation_source(conn, kb_id=real_id, source_kb_id=ben_personal)
         with pytest.raises(contributions.ContributionError) as caught_pcur:
-            contributions.curation_source(conn, kb_id=real_id, source_kb_id=ben_personal)
-        assert (caught_pcur.value.status, caught_pcur.value.code) == (403, "worldview_firewall_blocked")
+            contributions.curate(conn, kb_id=real_id, source=source, document_id=doc_fic, curator_account_id=ANN)
+        assert (caught_pcur.value.status, caught_pcur.value.code) == (403, "worldview_no_real_statement")
+        curated = contributions.curate(conn, kb_id=real_id, source=source, document_id=doc_curated, curator_account_id=ANN)
+        assert (curated["origin"], curated["kept_statements"], curated["dropped_statements"]) == ("curation", 1, 2)
+        stored = json.loads(conn.execute("SELECT raw_response FROM extractions WHERE document_id=?", (curated["document_id"],)).fetchone()[0])
+        assert [(e["name"], e["observations"], e["fictional_observations"]) for e in stored["entities"]] == [("을", ["A real fact."], [])]
         # Real shared KB -> fictional shared KB (when sharing no theme -> 409 source_not_in_theme, NOT 403!)
         with pytest.raises(contributions.ContributionError) as caught_rf_cur:
             contributions.curation_source(conn, kb_id=fic_id, source_kb_id=real_id)
@@ -290,12 +287,11 @@ def test_start_revisions_freezes_incompatible_real_kb_contributions(world, no_ll
     fic_kb = _create_shared_kb(world, label="Fic Target", knowledge_type="fictional")
     real_id, fic_id = int(real_kb["id"]), int(fic_kb["id"])
     ben_personal = world.manager.personal_kb_for(BEN).id
-    ext = {"summary": "Summary.", "key_claims": [], "entities": [{"name": "Korea", "type": "Concept", "aliases": [], "observations": ["Obs."]}], "relations": []}
+    ext = {"summary": "Summary.", "key_claims": [], "entities": [{"name": "Korea", "type": "Concept", "aliases": [], "worldview": "real", "observations": ["Obs."]}], "relations": []}
     doc_id = _personal_document(world.settings, world.manager, BEN, "Original real text " * 3, url="https://example.com/evolving", extraction=ext)
 
     conn = dbm.connect(world.settings.db_file)
     try:
-        _set_hint(conn, ben_personal, doc_id, "real")
         c_real = contributions.contribute_direct(conn, kb_id=real_id, source_kb_id=ben_personal, source_document_id=doc_id, contributor_account_id=BEN, approved=True)
         c_fic = contributions.contribute_direct(conn, kb_id=fic_id, source_kb_id=ben_personal, source_document_id=doc_id, contributor_account_id=BEN, approved=True)
         conn.commit()
@@ -303,26 +299,49 @@ def test_start_revisions_freezes_incompatible_real_kb_contributions(world, no_ll
         conn.close()
 
     provider = MockProvider()
-    run_conn = dbm.connect(world.settings.db_file)
-    try:
-        contributions.run_pending_merge_jobs(run_conn, lambda _kb: provider, lambda _kb: world.settings)
-    finally:
-        run_conn.close()
 
-    conn = dbm.connect(world.settings.db_file)
+    def _merge() -> None:
+        run_conn = dbm.connect(world.settings.db_file)
+        try:
+            contributions.run_pending_merge_jobs(run_conn, lambda _kb: provider, lambda _kb: world.settings)
+        finally:
+            run_conn.close()
+
+    def _new_version(content_hash: str, extraction: dict[str, Any]) -> list[int]:
+        """The root gets a new content and a new stored extraction (U6), and the revisions start."""
+        conn = dbm.connect(world.settings.db_file)
+        try:
+            conn.execute("UPDATE documents SET content_hash=? WHERE id=? AND kb_id=?", (content_hash, doc_id, ben_personal))
+            conn.execute("INSERT INTO extractions (kb_id, document_id, provider, model, prompt_version, raw_response, created_at) VALUES (?, ?, 'mock', 'mock', 'test', ?, ?)", (ben_personal, doc_id, json.dumps(extraction), time.time()))
+            conn.commit()
+            return contributions.start_revisions(conn, Path(world.settings.data_dir), root_kb_id=ben_personal, root_document_id=doc_id)
+        finally:
+            conn.close()
+
+    def _frozen() -> tuple[int, int]:
+        conn = dbm.connect_existing(world.settings.db_file, readonly=True)
+        try:
+            real_row, fic_row = kb_collab.get_contribution(conn, c_real["public_id"]), kb_collab.get_contribution(conn, c_fic["public_id"])
+            assert real_row is not None and fic_row is not None
+            return int(real_row["updates_frozen"]), int(fic_row["updates_frozen"])
+        finally:
+            conn.close()
+
+    _merge()
+    # A version that is not judged: the real KB copy gets no revision and its updates stay on (the remedy is a judgement of the root); the fictional KB copy takes it.
+    unjudged = {**ext, "entities": [{k: v for k, v in e.items() if k != "worldview"} for e in ext["entities"]]}
+    assert len(_new_version("new_hash_v2", unjudged)) == 1
+    assert _frozen() == (0, 0)
+    _merge()
+    # A version with fictional statements only: the real KB copy freezes instead of revising; the fictional KB copy gets a revision merge job.
+    fictional = {**ext, "entities": [{"name": "Korea", "type": "Concept", "aliases": [], "worldview": "fictional", "observations": [], "fictional_observations": ["Obs."]}]}
+    assert len(_new_version("new_hash_v3", fictional)) == 1
+    assert _frozen() == (1, 0)
+    conn = dbm.connect_existing(world.settings.db_file, readonly=True)
     try:
-        # Root document changes content AND becomes fictional.
-        conn.execute("UPDATE documents SET content_hash='new_hash_v2', worldview_hint='fictional' WHERE id=? AND kb_id=?", (doc_id, ben_personal))
-        conn.commit()
-        jobs = contributions.start_revisions(conn, Path(world.settings.data_dir), root_kb_id=ben_personal, root_document_id=doc_id)
-        # Real KB copy freezes instead of revising; fictional KB copy gets a revision merge job.
-        real_row = kb_collab.get_contribution(conn, c_real["public_id"])
-        fic_row = kb_collab.get_contribution(conn, c_fic["public_id"])
-        assert real_row is not None and real_row["updates_frozen"] == 1
-        assert fic_row is not None and fic_row["updates_frozen"] == 0
-        assert len(jobs) == 1
         mod_reasons = [r["reason"] for r in kb_collab.list_moderation_log(conn, real_id) if r["action"] == "contribution_stop_updates"]
         assert mod_reasons == ["wrong_knowledge_type"]
+        assert [r["state"] for r in kb_collab.list_revisions(conn, c_real["public_id"])] == []
     finally:
         conn.close()
 
@@ -334,49 +353,48 @@ def test_start_revisions_freezes_incompatible_real_kb_contributions(world, no_ll
 
 def test_auto_contribution_and_reputation_worldview_guards(world) -> None:
     real_kb = _create_shared_kb(world, label="Real Auto", knowledge_type="real", seed_entities=["Korea", "Seoul", "Busan"])
-    fic_kb = _create_shared_kb(world, label="Fic Auto", knowledge_type="fictional", seed_entities=["Korea", "Seoul", "Busan"])
+    fic_kb = _create_shared_kb(world, label="Fic Auto", knowledge_type="fictional", seed_entities=["Dragon", "Castle", "Wizard"])
     real_id, fic_id = int(real_kb["id"]), int(fic_kb["id"])
     ben_personal = world.manager.personal_kb_for(BEN).id
-    ext = {"summary": "Summary.", "key_claims": [], "entities": [
-        {"name": "Korea", "type": "Concept", "aliases": [], "observations": ["O1"]},
-        {"name": "Seoul", "type": "Concept", "aliases": [], "observations": ["O2"]},
-        {"name": "Busan", "type": "Concept", "aliases": [], "observations": ["O3"]},
-    ], "relations": []}
-    doc_real = _personal_document(world.settings, world.manager, BEN, "Real Korea " * 3, url="https://example.com/auto-real", extraction=ext)
-    doc_fic = _personal_document(world.settings, world.manager, BEN, "Fic Korea " * 3, url="https://example.com/auto-fic", extraction=ext)
-    doc_mixed = _personal_document(world.settings, world.manager, BEN, "Mixed Korea " * 3, url="https://example.com/auto-mixed", extraction=ext)
+    names = ("Korea", "Seoul", "Busan")
+    # The score of a target reads the keys of the units of its knowledge type (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 10): not-judged entities are keys of ``real`` targets, ``fictional`` entities keys of ``fictional`` targets.
+    fictional_names = ("Dragon", "Castle", "Wizard")
+    real_ext = {"summary": "Summary.", "key_claims": [], "entities": [{"name": n, "type": "Concept", "aliases": [], "worldview": "real", "observations": [f"O{i}"]} for i, n in enumerate(names)], "relations": []}
+    fic_ext = {"summary": "Summary.", "key_claims": [], "entities": [{"name": n, "type": "Concept", "aliases": [], "worldview": "fictional", "observations": [], "fictional_observations": [f"O{i}"]} for i, n in enumerate(names)], "relations": []}
+    unjudged_ext = {"summary": "Summary.", "key_claims": [], "entities": [{"name": n, "type": "Concept", "aliases": [], "observations": [f"O{i}"]} for i, n in enumerate(names)], "relations": []}
+    doc_real = _personal_document(world.settings, world.manager, BEN, "Real Korea " * 3, url="https://example.com/auto-real", extraction=real_ext)
+    doc_fic = _personal_document(world.settings, world.manager, BEN, "Fic Korea " * 3, url="https://example.com/auto-fic", extraction=fic_ext)
+    doc_other_fic = _personal_document(world.settings, world.manager, BEN, "Other fic Korea " * 3, url="https://example.com/auto-other-fic", extraction=fic_ext)
+    doc_unjudged = _personal_document(world.settings, world.manager, BEN, "Unjudged Korea " * 3, url="https://example.com/auto-unjudged", extraction=unjudged_ext)
+    documents = [doc_real, doc_fic, doc_other_fic, doc_unjudged]
 
     conn = dbm.connect(world.settings.db_file)
     try:
-        conn.execute("UPDATE documents SET source_type='web' WHERE kb_id=? AND id IN (?, ?, ?)", (ben_personal, doc_real, doc_fic, doc_mixed))
-        for idx, name in enumerate(("Korea", "Seoul", "Busan")):
+        conn.execute(f"UPDATE documents SET source_type='web' WHERE kb_id=? AND id IN ({', '.join('?' for _ in documents)})", (ben_personal, *documents))
+        for idx, name in enumerate(names):
             conn.execute(
                 "INSERT INTO entities (id, kb_id, type, name, norm_name, aliases, sources, created_at, updated_at) VALUES (?, ?, 'Concept', ?, ?, '[]', ?, 1.0, 1.0) "
                 "ON CONFLICT(id) DO UPDATE SET sources=excluded.sources",
-                (f"ent_auto_{idx}", ben_personal, name, normalize_name(name), json.dumps([doc_real, doc_fic, doc_mixed])),
+                (f"ent_auto_{idx}", ben_personal, name, normalize_name(name), json.dumps(documents)),
             )
-        _set_hint(conn, ben_personal, doc_real, "real")
-        _set_hint(conn, ben_personal, doc_fic, "fictional")
-        _set_hint(conn, ben_personal, doc_mixed, "mixed")
-        worldview.recompute_personal_worldview(conn, ben_personal, now=10.0)
+        for idx, name in enumerate(fictional_names):
+            conn.execute(
+                "INSERT INTO entities (id, kb_id, type, name, norm_name, aliases, sources, worldview, created_at, updated_at) VALUES (?, ?, 'Concept', ?, ?, '[]', ?, 'fictional', 1.0, 1.0)",
+                (f"ent_auto_fic_{idx}", ben_personal, name, normalize_name(name), json.dumps(documents)),
+            )
         conn.commit()
 
-        # reputation.compute counts worldview_hint IN ('fictional', 'mixed') without kb_document_matches.
-        rep = reputation.compute(conn, BEN)
-        assert set(rep.fiction_like_documents) == {doc_fic, doc_mixed}
-        assert rep.level == "low"
+        # Fiction in the personal knowledge base does not change the reputation (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 11).
+        assert reputation.compute(conn, BEN).level == "good"
 
-        # Contribute doc_fic to a fictional KB whose effective_knowledge_type='fictional': roots_in_fictional_kbs removes it from fiction_like.
+        # Contribute doc_fic to a fictional KB.
         contributions.contribute_direct(conn, kb_id=fic_id, source_kb_id=ben_personal, source_document_id=doc_fic, contributor_account_id=BEN, approved=True)
-        assert doc_fic in kb_collab.roots_in_fictional_kbs(conn, BEN)
-        rep_after = reputation.compute(conn, BEN)
-        assert rep_after.fiction_like_documents == (doc_mixed,)
 
-        # candidates: real target sees ONLY doc_real; fictional target sees doc_real and doc_mixed (doc_fic already contributed).
-        real_cands = [c["document"] for c in auto_contribution.candidates(conn, account_id=BEN, personal_kb_id=ben_personal, kb_id=real_id, include_uploads=False)]
-        fic_cands = [c["document"] for c in auto_contribution.candidates(conn, account_id=BEN, personal_kb_id=ben_personal, kb_id=fic_id, include_uploads=False)]
-        assert real_cands == [doc_real]
-        assert set(fic_cands) == {doc_real, doc_mixed}
+        # candidates: the real target lists each document with the result of the projection, and the plan sends only doc_real; the fictional target takes each document (doc_fic already contributed).
+        real_cands = {c["document"]: (c["refusal"], c["kept_statements"], c["dropped_statements"]) for c in auto_contribution.candidates(conn, account_id=BEN, personal_kb_id=ben_personal, kb_id=real_id, include_uploads=False)}
+        fic_cands = {c["document"]: (c["refusal"], c["kept_statements"], c["dropped_statements"]) for c in auto_contribution.candidates(conn, account_id=BEN, personal_kb_id=ben_personal, kb_id=fic_id, include_uploads=False)}
+        assert real_cands == {doc_real: (None, 3, 0), doc_fic: ("worldview_no_real_statement", 0, 0), doc_other_fic: ("worldview_no_real_statement", 0, 0), doc_unjudged: ("worldview_unjudged", 0, 0)}
+        assert fic_cands == {doc_real: (None, 3, 0), doc_other_fic: (None, 3, 0), doc_unjudged: (None, 3, 0)}
 
         # Remote targets & remote_candidates exclude firewall_blocked remote KBs.
         blocked_kb = {
@@ -509,22 +527,69 @@ def test_federation_actors_offers_handlers_and_remote_kbs_quarantine(tmp_path: P
         assert doc_obj[vocabulary.EXTRACTION_OF][vocabulary.ENTITIES][0]["basedOn"] == ["wd:Q999999"]
         assert "sameAs" not in doc_obj[vocabulary.EXTRACTION_OF][vocabulary.ENTITIES][0]
 
-        # Outbound offers.send skips fictional -> real with reason_code = wrong_knowledge_type.
+        # An offer from a personal knowledge base (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Sections 9 and 13): for a remote real knowledge base the sender projects the document.
         a_ben_personal = a.db(lambda conn: int(conn.execute("SELECT id FROM knowledge_bases WHERE is_personal=1 AND account_id=3").fetchone()[0]))
-        a.db(lambda conn: _insert_doc_with_extraction(conn, kb_id=a_ben_personal, doc_id="doc_ben_fic", title="Ben Fic", url="https://example.com/ben-fic", raw_response=_extraction_payload([{"name": "갑", "type": "Person", "aliases": [], "observations": ["Obs"]}]), hint="fictional"))
-        a.db(lambda conn: conn.execute("INSERT INTO entities (id, kb_id, type, name, norm_name, aliases, observations, sources, props, created_at, updated_at) VALUES ('ent_ben_gap', ?, 'Person', '갑', '갑', '[]', '[\"Obs\"]', '[\"doc_ben_fic\"]', '{\"based_on\": [\"wd:Q999999\"]}', 1.0, 1.0)", (a_ben_personal,)))
-        b_real_remote = remote_kbs.RemoteKnowledgeBase(id=1, iri=b_real_iri, domain="b.example", url=f"{b.origin}/kb/{b_real['number']}/", label="B Real", description="", knowledge_type="real", document_count=0, entity_count=0, relation_count=0, signature=None, payload=None, first_seen_at=a.now, seen_at=a.now, changed_at=a.now)
-        skipped_offer = a.db(lambda conn: offers.send(conn, account_id=3, source_kb_id=a_ben_personal, source_document_id="doc_ben_fic", remote_kb=b_real_remote, submission_item_id=None, pending_limit=5, automatic=False, origin=a.origin, now=a.now))
-        assert (skipped_offer["state"], skipped_offer["reason_code"]) == ("skipped", "wrong_knowledge_type")
 
-        # Outbound offers.send succeeds for fictional -> fictional carrying claire:knowledgeType='fictional' and basedOn under v3!
+        def _seed_personal(conn: sqlite3.Connection) -> None:
+            _insert_doc_with_extraction(conn, kb_id=a_ben_personal, doc_id="doc_ben_unjudged", title="Ben Unjudged", url="https://example.com/ben-unjudged", raw_response=_extraction_payload([{"name": "을", "type": "Person", "aliases": [], "observations": ["Obs"]}]))
+            _insert_doc_with_extraction(conn, kb_id=a_ben_personal, doc_id="doc_ben_fic", title="Ben Fic", url="https://example.com/ben-fic", raw_response=_extraction_payload([{"name": "갑", "type": "Person", "worldview": "fictional", "aliases": [], "observations": [], "fictional_observations": ["Obs"]}]))
+            conn.execute("INSERT INTO entities (id, kb_id, type, name, norm_name, aliases, observations, sources, props, created_at, updated_at, worldview) VALUES ('ent_ben_gap', ?, 'Person', '갑', '갑', '[]', '[\"Obs\"]', '[\"doc_ben_fic\"]', '{\"based_on\": [\"wd:Q999999\"]}', 1.0, 1.0, 'fictional')", (a_ben_personal,))
+            mixed = _extraction_payload(
+                [
+                    {"name": "Seoul", "type": "Place", "worldview": "real", "aliases": [], "observations": ["The capital of Korea."], "fictional_observations": ["The home of the sea dragon."]},
+                    {"name": "Korea", "type": "Place", "worldview": "real", "aliases": [], "observations": ["A country in East Asia."], "fictional_observations": []},
+                    {"name": "Hong Gildong", "type": "Person", "worldview": "fictional", "aliases": [], "observations": ["A character of a Joseon novel."], "fictional_observations": ["He can fly."]},
+                    {"name": "Sea Dragon", "type": "Person", "worldview": "fictional", "aliases": [], "observations": [], "fictional_observations": ["It rules the sea."]},
+                ],
+                relations=[{"source": "Seoul", "target": "Korea", "type": "part_of", "worldview": "real"}, {"source": "Sea Dragon", "target": "Seoul", "type": "located_in", "worldview": "fictional"}],
+            )
+            _insert_doc_with_extraction(conn, kb_id=a_ben_personal, doc_id="doc_ben_mixed", title="Ben Mixed", url="https://example.com/ben-mixed", raw_response=mixed)
+            for ent_id, etype, name, props, wv in (("ent_mixed_seoul", "Place", "Seoul", {"same_as": ["wd:Q8684"]}, "real"), ("ent_mixed_hong", "Person", "Hong Gildong", {"same_as": ["wd:Q1234567"]}, "fictional")):
+                conn.execute(
+                    "INSERT INTO entities (id, kb_id, type, name, norm_name, aliases, observations, sources, props, created_at, updated_at, worldview) VALUES (?, ?, ?, ?, ?, '[]', '[]', '[\"doc_ben_mixed\"]', ?, 1.0, 1.0, ?)",
+                    (ent_id, a_ben_personal, etype, name, normalize_name(name), json.dumps(props), wv),
+                )
+
+        a.db(_seed_personal)
+        b_real_remote = remote_kbs.RemoteKnowledgeBase(id=1, iri=b_real_iri, domain="b.example", url=f"{b.origin}/kb/{b_real['number']}/", label="B Real", description="", knowledge_type="real", document_count=0, entity_count=0, relation_count=0, signature=None, payload=None, first_seen_at=a.now, seen_at=a.now, changed_at=a.now)
+
+        def _send(document_id: str, remote: remote_kbs.RemoteKnowledgeBase) -> dict[str, Any]:
+            return a.db(lambda conn: offers.send(conn, account_id=3, source_kb_id=a_ben_personal, source_document_id=document_id, remote_kb=remote, submission_item_id=None, pending_limit=5, automatic=False, origin=a.origin, now=a.now))
+
+        # A unit that is not judged, or no real statement: no offer goes to the real knowledge base.
+        assert [(row["state"], row["reason_code"]) for row in (_send("doc_ben_unjudged", b_real_remote), _send("doc_ben_fic", b_real_remote))] == [("skipped", "worldview_unjudged"), ("skipped", "worldview_no_real_statement")]
+
+        # A fictional knowledge base gets each unit, with claire:knowledgeType 'fictional' and basedOn under v3.
         b_fic_remote = remote_kbs.RemoteKnowledgeBase(id=2, iri=b_fic_iri, domain="b.example", url=f"{b.origin}/kb/{b_fic['number']}/", label="B Fic", description="", knowledge_type="fictional", document_count=0, entity_count=0, relation_count=0, signature=None, payload=None, first_seen_at=a.now, seen_at=a.now, changed_at=a.now)
-        sent_offer = a.db(lambda conn: offers.send(conn, account_id=3, source_kb_id=a_ben_personal, source_document_id="doc_ben_fic", remote_kb=b_fic_remote, submission_item_id=None, pending_limit=5, automatic=False, origin=a.origin, now=a.now))
-        assert sent_offer["state"] == "pending"
+        assert _send("doc_ben_fic", b_fic_remote)["state"] == "pending"
+        # A document with real and fictional statements goes to the real knowledge base with only its real statements.
+        assert _send("doc_ben_mixed", b_real_remote)["state"] == "pending"
         outbox_tasks = a.internal("GET", "/knowledge-outbox-tasks?limit=10").json()["tasks"]
-        offer_activity = outbox_tasks[0]["activity"]
+        offer_activity = next(task["activity"] for task in outbox_tasks if task["activity"].get("target") == b_fic_iri)
         assert tuple(offer_activity["@context"]) == vocabulary.WIRE_CONTEXT_V3
         assert offer_activity["object"][vocabulary.KNOWLEDGE_TYPE] == "fictional"
+        fic_entities = offer_activity["object"][vocabulary.DOCUMENT][vocabulary.EXTRACTION_OF][vocabulary.ENTITIES]
+        assert [(e["name"], e["observations"], e.get("basedOn"), "sameAs" in e) for e in fic_entities] == [("갑", ["Obs"], ["wd:Q999999"], False)]
+        real_activity = next(task["activity"] for task in outbox_tasks if task["activity"].get("target") == b_real_iri)
+        assert real_activity["object"][vocabulary.KNOWLEDGE_TYPE] == "real"
+        real_extraction = real_activity["object"][vocabulary.DOCUMENT][vocabulary.EXTRACTION_OF]
+        assert {e["name"]: e["observations"] for e in real_extraction[vocabulary.ENTITIES]} == {"Seoul": ["The capital of Korea."], "Korea": ["A country in East Asia."], "Hong Gildong": ["A character of a Joseon novel."]}
+        assert [(r["source"], r["type"], r["target"]) for r in real_extraction[vocabulary.RELATIONS]] == [("Seoul", "part_of", "Korea")]
+        # Rule I2 on the wire: the real entity has sameAs; the fictional entity has no sameAs, and its identifiers are in basedOn.
+        by_name = {e["name"]: e for e in real_extraction[vocabulary.ENTITIES]}
+        assert (by_name["Seoul"].get("sameAs"), by_name["Seoul"].get("basedOn")) == (["wd:Q8684"], None)
+        assert ("sameAs" in by_name["Hong Gildong"], by_name["Hong Gildong"].get("basedOn")) == (False, ["wd:Q1234567"])
+
+        # Inbound: the real knowledge base takes the projected document; an offer without a declared knowledge type fails closed.
+        assert b.deliver(real_activity, signer=real_activity["actor"], recipient=b_real_iri).json()["decision"] == "processed"
+        inbound_real = b.db(lambda conn: offers.inbound_of_iri(conn, real_activity["id"]))
+        assert inbound_real is not None and inbound_real["state"] == "pending"
+        untyped = copy.deepcopy(real_activity)
+        untyped["id"] = f"{real_activity['actor']}#offers/untyped"
+        del untyped["object"][vocabulary.KNOWLEDGE_TYPE]
+        assert b.deliver(untyped, signer=untyped["actor"], recipient=b_real_iri).json()["decision"] == "processed"
+        inbound_untyped = b.db(lambda conn: offers.inbound_of_iri(conn, untyped["id"]))
+        assert inbound_untyped is not None and (inbound_untyped["state"], inbound_untyped["reason_code"], inbound_untyped["detail"]) == ("rejected", "wrong_knowledge_type", "worldview_firewall_blocked")
 
         # Inbound handlers.offer_contribution rejects fictional -> real with Reject(reason="wrong_knowledge_type").
         bad_offer = copy.deepcopy(offer_activity)

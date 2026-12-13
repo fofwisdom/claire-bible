@@ -137,6 +137,8 @@ KB_ROUTES = [
     ("POST", "/api/client-extraction/sources/{document_id}/submit", "write", "write"),
     ("POST", "/api/v1/kbs/personal/ingest", "write", "write"),
     ("POST", "/api/v1/kbs/personal/ingest/stream", "write", "write"),
+    ("POST", "/api/v1/kbs/personal/documents/{doc_id}/worldview-judgement", "write", "maintain"),
+    ("POST", "/api/v1/kbs/personal/worldview-judgement", "write", "maintain"),
     ("GET|HEAD", "/api/v1/kbs/{kb}", "readonly", "read"),
     ("PATCH", "/api/v1/kbs/{kb}", "owner", "settings"),
     ("DELETE", "/api/v1/kbs/{kb}", "owner", "delete"),

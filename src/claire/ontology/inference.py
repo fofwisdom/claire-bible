@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -225,6 +225,30 @@ def is_symmetry_satisfied_in_rows(rows: Sequence[dict[str, Any]], *, target_id: 
                 if rel_sources is not None and all(s in rel_sources for s in req_sources):
                     return True
     return False
+
+
+def summary_worldview(values: Iterable[object]) -> str | None:
+    """Return the summary of the worldviews of several statements (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md U7): ``'real'`` when one value is ``'real'``; else ``'fictional'`` when one value is ``'fictional'``; else ``None`` (not judged)."""
+    summary: str | None = None
+    for value in values:
+        if value == "real":
+            return "real"
+        if value == "fictional":
+            summary = "fictional"
+    return summary
+
+
+def transitive_worldview(premises: Iterable[object]) -> str | None:
+    """Return the worldview of a transitive proposition from the worldviews of its premises (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 8): ``'fictional'`` when one premise is ``'fictional'``; else ``None`` (not judged) when one premise is not judged or when there is no premise; else ``'real'``."""
+    count = 0
+    unjudged = False
+    for value in premises:
+        count += 1
+        if value == "fictional":
+            return "fictional"
+        if value != "real":
+            unjudged = True
+    return None if unjudged or count == 0 else "real"
 
 
 def deterministic_contradiction_group_id(proposition_ids: Sequence[str]) -> str:

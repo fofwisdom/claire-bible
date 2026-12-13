@@ -68,7 +68,7 @@ def test_summarize_search():
     mock_interaction = SimpleNamespace(output_text="[OpenSkill]은 유용한 도구입니다.")
     p.client.interactions.create.return_value = mock_interaction
 
-    answer = p.summarize_search("OpenSkill이란?", "OpenSkill is great")
+    answer = p.summarize_search("OpenSkill이란?", "OpenSkill is great", worldview=None)
     assert answer == "[OpenSkill]은 유용한 도구입니다."
     assert p.client.interactions.create.call_args.kwargs["store"] is False
 
@@ -112,7 +112,7 @@ def test_research_grounding_annotations():
     )
     p.client.interactions.create.return_value = mock_interaction
 
-    res = p.research("OpenSkill", "Context about OpenSkill")
+    res = p.research("OpenSkill", "Context about OpenSkill", worldview="real")
     assert res["report"] == "OpenSkill에 관한 심층 보고서입니다."
     assert len(res["sources"]) == 1
     assert res["sources"][0]["title"] == "OpenSkill Docs"

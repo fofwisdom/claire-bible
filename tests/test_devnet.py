@@ -417,10 +417,10 @@ def add_document(session: Session, title: str, entities: list[str], *, url: str 
     document = staged["document_id"]
     claim = session.ok("POST", f"/api/v1/extraction/sources/{document}/claim", {"client_id": "devnet-test", "lease_seconds": 120})
     payload = {
-        "schema_version": "agent-extract-v3",
+        "schema_version": "agent-extract-v4",
         "summary": f"A note about {len(entities)} cities of Korea: " + ", ".join(entities) + ".",
         "detail": f"= {title}\n\n{text}",
-        "entities": [{"name": name, "type": "Concept", "aliases": [], "observations": [f"{name} is a city of Korea."]} for name in entities],
+        "entities": [{"name": name, "type": "Concept", "worldview": "real", "aliases": [], "observations": [f"{name} is a city of Korea."]} for name in entities],
         "relations": [],
         "model": "devnet-test",
     }

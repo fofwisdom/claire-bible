@@ -1,29 +1,34 @@
-"""Worldview isolation, unidirectional firewall, and personal KB effective worldview core (DESIGN-WORLDVIEW-ISOLATION-20261201 Sections 2, 3, and 6).
+"""The one API for a worldview (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Sections 4, 6, 7, and 9).
 
-This module provides deterministic, transaction-agnostic helpers (callers own ``conn.commit()``) for:
-- checking the unidirectional ``real -> fictional`` firewall (failing closed per ``PRINCIPLES.md`` C1),
-- resolving the effective worldview (``real`` or ``fictional``) of knowledge bases and documents,
-- maintaining monotonic personal knowledge base effective worldviews (Invariant W1),
-- validating override reasons and recording immutable ``kb_worldview_overrides`` entries.
+Only a knowledge unit (an entity or a proposition) has a worldview: ``real``, ``fictional``, or not judged (``None``). A document has none. A personal knowledge base has none. A shared knowledge base has a knowledge type, which its curator declares.
+
+This module gives transaction-agnostic helpers (the caller owns ``conn.commit()``):
+- the knowledge type of a knowledge base (``kb_knowledge_type``; ``None`` for a personal knowledge base) and the effective worldview of a unit (``effective_unit_worldview``, rule U9),
+- the worldview of the result of an entity merge (``merged_entity_worldview``, rule I1),
+- the derived description "mixed" of an entity (``entity_is_mixed``, ``mixed_entity_ids``, rule U5),
+- the count of the statements of a document by worldview (``document_statement_counts``),
+- the firewall as a projection of the units of a stored extraction (``project_extraction_for_real``, ``stamp_unjudged_units``) and the rule between two shared knowledge bases (``check_shared_transfer``),
+- the administrator override of the knowledge type of a shared knowledge base (``validate_override_reason``, ``record_worldview_override``, ``list_worldview_overrides``).
 """
 
 from __future__ import annotations
 
+import copy
 import re
 import sqlite3
-import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from ..store import kb_collab
 
 Worldview = Literal["real", "fictional"]
-DocumentWorldview = Literal["real", "fictional", "mixed"]
 
 WORLDVIEWS: tuple[Worldview, ...] = ("real", "fictional")
-DOCUMENT_WORLDVIEWS: tuple[DocumentWorldview, ...] = ("real", "fictional", "mixed")
 
-DEFAULT_DOCUMENT_MATCH_THRESHOLD = 0.5
-MAX_OVERRIDE_REASON_LENGTH = 500
+REFUSAL_UNJUDGED = "worldview_unjudged"
+REFUSAL_NO_REAL_STATEMENT = "worldview_no_real_statement"
+
 FIREWALL_ERROR_CODES: tuple[str, ...] = ("worldview_firewall_blocked", "worldview_override_required", "worldview_firewall_admin_only", "reason_required")
 AUTHORITY_ID_FORMS = (re.compile(r"wd:Q[1-9][0-9]{0,11}"), re.compile(r"isbn:(?:97[89])?[0-9]{9}[0-9X]"), re.compile(r"orcid:[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]"))
 AUTHORITY_IDS_MAX = 10
@@ -39,7 +44,7 @@ def authority_ids(values: Any) -> list[str]:
 
 
 class WorldviewFirewallError(PermissionError):
-    """Raised when a cross-worldview operation violates the unidirectional ``real -> fictional`` firewall or override policy."""
+    """Raised when an operation between two shared knowledge bases violates the unidirectional ``real -> fictional`` firewall or the override policy."""
 
     def __init__(
         self,
@@ -62,248 +67,241 @@ class WorldviewFirewallError(PermissionError):
         return {"source_worldview": self.source_worldview, "target_worldview": self.target_worldview, "operation": self.operation}
 
 
-def check_worldview_firewall(source_worldview: str, target_worldview: str, *, operation: str = "", allow_override: bool = False) -> None:
-    """Enforce the unidirectional ``real -> fictional`` firewall (Design Section 3.1).
+# --- knowledge type and effective worldview (U9) ----------------------------------------------------
 
-    Allows ``real -> real``, ``fictional -> fictional``, ``real -> fictional``, and ``mixed -> fictional``.
-    Blocks ``fictional -> real`` and ``mixed -> real`` unless ``allow_override=True``.
-    Invalid or unknown worldview strings ALWAYS fail closed (``PRINCIPLES.md`` C1), even when ``allow_override=True``.
+
+def kb_knowledge_type(conn: sqlite3.Connection, kb_id: int) -> Worldview | None:
+    """Return the knowledge type of a shared knowledge base, or ``None`` for a personal knowledge base (rule U1: it has no worldview, thus each caller must handle ``None``).
+
+    Raises ``LookupError`` when the knowledge base does not exist, and ``ValueError`` when a shared knowledge base has no valid knowledge type.
     """
-    if not isinstance(source_worldview, str) or source_worldview not in DOCUMENT_WORLDVIEWS or not isinstance(target_worldview, str) or target_worldview not in WORLDVIEWS:
+    row = conn.execute("SELECT is_personal, knowledge_type, effective_knowledge_type FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
+    if row is None:
+        raise LookupError(f"knowledge base {kb_id} not found")
+    if int(row[0] or 0) == 1:
+        return None
+    knowledge_type, effective = row[1], row[2]
+    # For a shared knowledge base the two columns are equal (design Section 6). The effective column is read first, as before this design, so that a database where they differ keeps the result that it had.
+    if effective == "real" or (effective is None and knowledge_type == "real"):
+        return "real"
+    if effective == "fictional" or (effective is None and knowledge_type == "fictional"):
+        return "fictional"
+    raise ValueError(f"shared knowledge base {kb_id} has no valid knowledge type: knowledge_type={knowledge_type!r}, effective_knowledge_type={effective!r}")
+
+
+def effective_unit_worldview(kb_type: Worldview | None, unit_worldview: str | None) -> Worldview | None:
+    """Return the effective worldview of a unit (rule U9).
+
+    A judged unit has its own worldview. A unit that is not judged has the knowledge type of its shared knowledge base (``kb_type``). In a personal knowledge base (``kb_type`` is ``None``) it stays not judged (``None``). A value that is not one of the two worldviews is "not judged", as for a stored extraction (design Section 5).
+    """
+    if unit_worldview == "real":
+        return "real"
+    if unit_worldview == "fictional":
+        return "fictional"
+    return kb_type
+
+
+def merged_entity_worldview(first: str | None, second: str | None) -> Worldview | None:
+    """Return the worldview of the entity that a merge of two entities gives (rules I1 and U8).
+
+    A ``real`` entity and a ``fictional`` entity are never the same entity: the merge raises ``ValueError``. A merge with an entity that is not judged gives the judged worldview. Each function that merges an entity into another one calls this before it writes.
+    """
+    a = effective_unit_worldview(None, first)
+    b = effective_unit_worldview(None, second)
+    if a is not None and b is not None and a != b:
+        raise ValueError(f"entity_worldview_conflict: a {a} entity and a {b} entity are never the same entity")
+    return a if a is not None else b
+
+
+# --- derived views (U5, Section 16) -----------------------------------------------------------------
+
+
+def mixed_entity_ids(conn: sqlite3.Connection, kb_id: int, entity_ids: Sequence[str] | None = None) -> set[str]:
+    """Return the ids of the mixed entities of a knowledge base (rule U5): the effective worldview of the entity is ``real``, and the effective worldview of a minimum of one active proposition whose subject is the entity is ``fictional``.
+
+    ``entity_ids`` limits the result to these entities; ``None`` reads all entities of the knowledge base. The result is derived at each call; the store does not hold it.
+    """
+    # The effective worldview of each unit (rule U9): a unit that is not judged has the knowledge type of a shared knowledge base, and stays not judged in a personal knowledge base.
+    try:
+        kb_type = kb_knowledge_type(conn, kb_id)
+    except ValueError:
+        # A shared knowledge base with no valid knowledge type gives no effective worldview to its units that are not judged; only judged units count.
+        kb_type = None
+    entity_real = "(e.worldview = 'real' OR e.worldview IS NULL)" if kb_type == "real" else "e.worldview = 'real'"
+    proposition_fictional = "(p.worldview = 'fictional' OR p.worldview IS NULL)" if kb_type == "fictional" else "p.worldview = 'fictional'"
+    base = (
+        f"SELECT e.id FROM entities e WHERE e.kb_id = ? AND {entity_real} "
+        f"AND EXISTS (SELECT 1 FROM propositions p WHERE p.kb_id = e.kb_id AND p.subject_entity_id = e.id AND p.superseded_at IS NULL AND {proposition_fictional})"
+    )
+    if entity_ids is None:
+        return {str(r[0]) for r in conn.execute(base, (int(kb_id),)).fetchall()}
+    ids = list(dict.fromkeys(str(eid) for eid in entity_ids if eid))
+    out: set[str] = set()
+    for start in range(0, len(ids), 500):
+        part = ids[start : start + 500]
+        marks = ",".join("?" for _ in part)
+        out.update(str(r[0]) for r in conn.execute(f"{base} AND e.id IN ({marks})", (int(kb_id), *part)).fetchall())
+    return out
+
+
+def entity_is_mixed(conn: sqlite3.Connection, entity_id: str, *, kb_id: int) -> bool:
+    """Return True when the entity is mixed (rule U5). See ``mixed_entity_ids``."""
+    return entity_id in mixed_entity_ids(conn, int(kb_id), [entity_id])
+
+
+def document_statement_counts(conn: sqlite3.Connection, kb_id: int, document_ids: Sequence[str]) -> dict[str, dict[str, int]]:
+    """Return for each given document the count of its statements by worldview: ``{"real": n, "fictional": n, "unjudged": n}``.
+
+    A statement of a document is a proposition for which the document has a minimum of one evidence row. The worldview of the statement is the judgement of that document (``proposition_evidence.worldview``, rule U6); when the document has more than one evidence row for the proposition, ``real`` comes first, then ``fictional``, then not judged. A ``rule_inferred`` proposition is not a statement of a document: its evidence rows name the documents of its premises.
+    """
+    ids = list(dict.fromkeys(str(did) for did in document_ids if did))
+    out: dict[str, dict[str, int]] = {did: {"real": 0, "fictional": 0, "unjudged": 0} for did in ids}
+    for start in range(0, len(ids), 500):
+        part = ids[start : start + 500]
+        marks = ",".join("?" for _ in part)
+        rows = conn.execute(
+            f"""
+            SELECT document_id, SUM(wv = 'real'), SUM(wv = 'fictional'), SUM(wv IS NULL)
+            FROM (
+                SELECT pe.document_id AS document_id,
+                       CASE WHEN SUM(pe.worldview = 'real') > 0 THEN 'real' WHEN SUM(pe.worldview = 'fictional') > 0 THEN 'fictional' END AS wv
+                FROM proposition_evidence pe
+                JOIN propositions p ON p.id = pe.proposition_id
+                WHERE pe.kb_id = ? AND pe.document_id IN ({marks}) AND p.origin != 'rule_inferred'
+                GROUP BY pe.document_id, pe.proposition_id
+            )
+            GROUP BY document_id
+            """,
+            (int(kb_id), *part),
+        ).fetchall()
+        for r in rows:
+            out[str(r[0])] = {"real": int(r[1] or 0), "fictional": int(r[2] or 0), "unjudged": int(r[3] or 0)}
+    return out
+
+
+# --- firewall (Section 9) ---------------------------------------------------------------------------
+
+
+def check_shared_transfer(source_type: str | None, target_type: str | None, *, operation: str = "", allow_override: bool = False) -> None:
+    """Enforce the unidirectional firewall between two shared knowledge bases (design Section 9, rows 3 and 4).
+
+    ``real -> real``, ``fictional -> fictional``, and ``real -> fictional`` pass. ``fictional -> real`` raises ``WorldviewFirewallError`` unless ``allow_override`` is True (the administrator override of the knowledge type of a shared knowledge base). A value that is not a knowledge type always fails closed (``PRINCIPLES.md`` C1), also with ``allow_override``: a personal knowledge base has no knowledge type, and its documents go through ``project_extraction_for_real``.
+    """
+    if source_type not in WORLDVIEWS or target_type not in WORLDVIEWS:
         raise WorldviewFirewallError(
             "worldview_firewall_blocked",
             status_code=403,
-            source_worldview=str(source_worldview),
-            target_worldview=str(target_worldview),
+            source_worldview=str(source_type),
+            target_worldview=str(target_type),
             operation=operation,
-            message=f"invalid worldview transition {source_worldview!r} -> {target_worldview!r}",
+            message=f"invalid worldview transition {source_type!r} -> {target_type!r}",
         )
-    if target_worldview == "fictional":
-        return None
-    if source_worldview == "real":
-        return None
-    if allow_override:
+    if target_type == "fictional" or source_type == "real" or allow_override:
         return None
     op_suffix = f" during {operation}" if operation else ""
     raise WorldviewFirewallError(
         "worldview_firewall_blocked",
         status_code=403,
-        source_worldview=source_worldview,
-        target_worldview=target_worldview,
+        source_worldview=source_type,
+        target_worldview=target_type,
         operation=operation,
-        message=f"worldview firewall blocked {source_worldview} -> {target_worldview}{op_suffix}",
+        message=f"worldview firewall blocked {source_type} -> {target_type}{op_suffix}",
     )
 
 
-def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
-    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is not None
+@dataclass(frozen=True)
+class ProjectionResult:
+    """The result of ``project_extraction_for_real``. ``content`` is ``None`` exactly when ``refusal`` is set. ``kept_statements`` and ``dropped_statements`` count propositions (observations and relations)."""
+
+    content: dict[str, Any] | None
+    refusal: str | None
+    kept_statements: int
+    dropped_statements: int
 
 
-def _column_names(conn: sqlite3.Connection, table: str) -> set[str]:
-    return {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+def _unit_worldview(unit: Any) -> Worldview | None:
+    """The worldview of one unit of a stored extraction. A unit is not judged when it is not a mapping, when its ``worldview`` key is absent, or when the value is not one of the two worldviews."""
+    return effective_unit_worldview(None, unit.get("worldview")) if isinstance(unit, Mapping) else None
 
 
-def _document_match_threshold(conn: sqlite3.Connection) -> float:
-    if not _table_exists(conn, "server_settings"):
-        return DEFAULT_DOCUMENT_MATCH_THRESHOLD
-    row = conn.execute("SELECT value FROM server_settings WHERE key='document_match_threshold'").fetchone()
-    if row is None:
-        return DEFAULT_DOCUMENT_MATCH_THRESHOLD
-    try:
-        value = float(row[0])
-    except (TypeError, ValueError):
-        raise RuntimeError(f"server_settings.document_match_threshold is not a number: {row[0]!r}") from None
-    if not 0.0 <= value <= 1.0:
-        raise RuntimeError(f"server_settings.document_match_threshold is out of range: {value!r}")
-    return value
+def _items(value: Any) -> list[Any]:
+    return list(value) if isinstance(value, list) else []
 
 
-def _has_fictional_document_match(conn: sqlite3.Connection, kb_id: int, document_id: str | None = None) -> bool:
-    if not _table_exists(conn, "kb_document_matches") or not _table_exists(conn, "documents"):
-        return False
-    threshold = _document_match_threshold(conn)
-    sql = (
-        "SELECT 1 FROM kb_document_matches m "
-        "JOIN documents d ON d.id = m.document_id AND d.kb_id = m.kb_id "
-        "WHERE COALESCE(d.hidden, 0) = 0 "
-        "AND m.kb_id = ? "
-        "AND m.theme_id IS NOT NULL "
-        "AND m.knowledge_type = 'fictional' "
-        "AND (m.score IS NULL OR m.score >= ?)"
-    )
-    args: list[Any] = [int(kb_id), threshold]
-    if _table_exists(conn, "purged_tombstones"):
-        sql += " AND NOT EXISTS (SELECT 1 FROM purged_tombstones pt WHERE pt.id = d.id AND pt.kb_id = d.kb_id)"
-    # DESIGN-CROSS-LAYER-BRIDGE-20261206 Section 4.3: explicit worldview_hint='real' with Mention bridges does not promote a real document or personal KB to fictional.
-    if _table_exists(conn, "cross_layer_bridges") and "worldview_hint" in _column_names(conn, "documents"):
-        sql += (
-            " AND NOT ("
-            "COALESCE(d.worldview_hint, '') = 'real' "
-            "AND EXISTS ("
-            "SELECT 1 FROM cross_layer_bridges b "
-            "WHERE b.source_kb_id = d.kb_id "
-            "AND b.source_document_id = d.id "
-            "AND b.status IN ('active', 'stale') "
-            "AND b.bridge_kind IN ('about_work', 'discusses_fictional')"
-            ")"
-            ")"
-        )
-    if document_id is not None:
-        sql += " AND d.id = ?"
-        args.append(document_id)
-    return conn.execute(sql + " LIMIT 1", args).fetchone() is not None
+def _endpoint(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
 
 
-def personal_has_fictional_hint(conn: sqlite3.Connection, kb_id: int) -> bool:
-    """Return True when a personal KB has any visible non-purged document with ``worldview_hint`` in ``('fictional', 'mixed')``."""
-    if not _table_exists(conn, "documents") or "worldview_hint" not in _column_names(conn, "documents"):
-        return False
-    sql = "SELECT 1 FROM documents d WHERE d.kb_id = ? AND COALESCE(d.hidden, 0) = 0 AND d.worldview_hint IN ('fictional', 'mixed')"
-    if _table_exists(conn, "purged_tombstones"):
-        sql += " AND NOT EXISTS (SELECT 1 FROM purged_tombstones pt WHERE pt.id = d.id AND pt.kb_id = d.kb_id)"
-    return conn.execute(sql + " LIMIT 1", (int(kb_id),)).fetchone() is not None
+def project_extraction_for_real(content: Mapping[str, Any]) -> ProjectionResult:
+    """Project the stored extraction of a document for a transfer from a personal knowledge base to a ``real`` shared knowledge base (design Section 9, row 1).
 
+    ``content`` is the JSON of ``extractions.raw_response`` as plain dicts. The statements are the observations of the entities (``observations``: true in the real world; ``fictional_observations``: true only in a fiction) and the relations.
 
-def _personal_has_fictional_signals(conn: sqlite3.Connection, kb_id: int) -> bool:
-    if personal_has_fictional_hint(conn, int(kb_id)):
-        return True
-    return _has_fictional_document_match(conn, int(kb_id))
-
-
-def sync_personal_worldviews_from_hints(conn: sqlite3.Connection, *, now: float | None = None) -> list[int]:
-    """Promote personal KBs with visible non-purged ``worldview_hint IN ('fictional', 'mixed')`` to ``effective_knowledge_type = 'fictional'``."""
-    if not _table_exists(conn, "knowledge_bases") or "effective_knowledge_type" not in _column_names(conn, "knowledge_bases"):
-        return []
-    if not _table_exists(conn, "documents") or "worldview_hint" not in _column_names(conn, "documents"):
-        return []
-    tombstone_clause = "AND NOT EXISTS (SELECT 1 FROM purged_tombstones pt WHERE pt.id = d.id AND pt.kb_id = d.kb_id)" if _table_exists(conn, "purged_tombstones") else ""
-    rows = conn.execute(
-        f"SELECT kb.id FROM knowledge_bases kb WHERE COALESCE(kb.is_personal, 0) = 1 AND COALESCE(kb.effective_knowledge_type, 'real') != 'fictional' "
-        f"AND EXISTS (SELECT 1 FROM documents d WHERE d.kb_id = kb.id AND COALESCE(d.hidden, 0) = 0 {tombstone_clause} AND d.worldview_hint IN ('fictional', 'mixed')) ORDER BY kb.id"
-    ).fetchall()
-    kb_ids = [int(r[0]) for r in rows]
-    if not kb_ids:
-        return []
-    ts = time.time() if now is None else float(now)
-    marks = ",".join("?" for _ in kb_ids)
-    conn.execute(f"UPDATE knowledge_bases SET effective_knowledge_type='fictional', worldview_updated_at=? WHERE id IN ({marks})", (ts, *kb_ids))
-    return kb_ids
-
-
-def effective_worldview(conn: sqlite3.Connection, kb_id: int) -> Worldview:
-    """Resolve the effective worldview (``real`` or ``fictional``) of a knowledge base."""
-    cols = _column_names(conn, "knowledge_bases")
-    if "effective_knowledge_type" in cols:
-        row = conn.execute("SELECT is_personal, knowledge_type, effective_knowledge_type FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
-        if row is None:
-            raise KeyError(f"knowledge base {kb_id} not found")
-        is_personal, knowledge_type, effective = int(row[0] or 0), row[1], row[2]
-    else:
-        row = conn.execute("SELECT is_personal, knowledge_type FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
-        if row is None:
-            raise KeyError(f"knowledge base {kb_id} not found")
-        is_personal, knowledge_type, effective = int(row[0] or 0), row[1], None
-
-    if effective == "real":
-        return "real"
-    if effective == "fictional":
-        return "fictional"
-    if effective is not None:
-        raise ValueError(f"invalid effective_knowledge_type on knowledge base {kb_id}: {effective!r}")
-
-    if is_personal == 1:
-        return "fictional" if _personal_has_fictional_signals(conn, int(kb_id)) else "real"
-    if knowledge_type == "real":
-        return "real"
-    if knowledge_type == "fictional":
-        return "fictional"
-    raise ValueError(f"knowledge base {kb_id} has invalid knowledge_type: {knowledge_type!r}")
-
-
-def explain_document_worldview(conn: sqlite3.Connection, kb_id: int, document_id: str) -> tuple[DocumentWorldview, str]:
-    """Resolve the worldview and deterministic explanation reason of a document within a knowledge base (Design Section 2.2 rule 4)."""
-    kb_row = conn.execute("SELECT is_personal FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
-    if kb_row is None:
-        raise KeyError(f"knowledge base {kb_id} not found")
-    if "worldview_hint" in _column_names(conn, "documents"):
-        doc_row = conn.execute("SELECT worldview_hint FROM documents WHERE id=? AND kb_id=?", (document_id, int(kb_id))).fetchone()
-        if doc_row is None:
-            raise KeyError(f"document {document_id!r} not found in knowledge base {kb_id}")
-        hint = doc_row[0]
-    else:
-        doc_row = conn.execute("SELECT 1 FROM documents WHERE id=? AND kb_id=?", (document_id, int(kb_id))).fetchone()
-        if doc_row is None:
-            raise KeyError(f"document {document_id!r} not found in knowledge base {kb_id}")
-        hint = None
-
-    kb_wv = effective_worldview(conn, int(kb_id))
-    if hint == "mixed":
-        return "mixed", "document_worldview_hint"
-    if hint == "fictional":
-        return "fictional", "document_worldview_hint"
-    if hint is not None and hint != "real":
-        return "fictional", "document_worldview_hint"
-
-    is_personal = int(kb_row[0] or 0)
-    if is_personal == 0:
-        if kb_wv == "fictional":
-            return "fictional", "source_kb_fictional"
-        if _has_fictional_document_match(conn, int(kb_id), document_id):
-            return "fictional", "fictional_theme_match"
-        return "real", "real"
-
-    if _has_fictional_document_match(conn, int(kb_id), document_id):
-        return "fictional", "fictional_theme_match"
-    if hint == "real":
-        return "real", "real"
-    if kb_wv == "fictional":
-        return "fictional", "unverified_personal_document"
-    return "real", "real"
-
-
-def document_worldview(conn: sqlite3.Connection, kb_id: int, document_id: str) -> DocumentWorldview:
-    """Resolve the worldview of a document within a knowledge base (Design Section 2.2 rule 4)."""
-    return explain_document_worldview(conn, kb_id, document_id)[0]
-
-
-def _prune_mismatched_worldview_theme_data(conn: sqlite3.Connection, kb_id: int, target: Worldview) -> None:
-    from ..store import themes as themes_store
-
-    if _table_exists(conn, "theme_knowledge_bases") and _table_exists(conn, "themes"):
-        themes_store.delete_mismatched_worldview_members(conn, int(kb_id), target)
-    if _table_exists(conn, "kb_signatures"):
-        themes_store.delete_mismatched_worldview_signatures(conn, int(kb_id), target)
-
-
-def recompute_personal_worldview(conn: sqlite3.Connection, kb_id: int, *, now: float | None = None, allow_downgrade_to_real: bool = False) -> Worldview:
-    """Recompute and persist ``effective_knowledge_type`` for a personal knowledge base (Invariant W1, monotonic by default).
-
-    Does not commit; the caller owns the transaction boundary.
+    - A unit (an entity or a relation) that is not judged refuses the document with ``worldview_unjudged``. An entity with a worldview is judged, and its two observation lists carry the judgement of its observations.
+    - Each ``real`` relation and each observation in ``observations`` stays. Each ``fictional`` relation and each observation in ``fictional_observations`` is dropped.
+    - Each ``real`` entity stays. A ``fictional`` entity stays only when a kept relation names it (an endpoint is equal to the stripped ``name``) or when it has observations in ``observations``. A kept entity has an empty ``fictional_observations`` list.
+    - When no ``real`` statement stays, the document is refused with ``worldview_no_real_statement``.
+    - Each other key of the content, of an entity, and of a relation passes through unchanged. The input is not changed.
     """
-    row = conn.execute("SELECT is_personal, effective_knowledge_type FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
-    if row is None:
-        raise KeyError(f"knowledge base {kb_id} not found")
-    if int(row[0] or 0) != 1:
-        raise ValueError("kb_personal_only")
-    current = row[1]
-    if current == "fictional" and not allow_downgrade_to_real:
-        _prune_mismatched_worldview_theme_data(conn, int(kb_id), "fictional")
-        return "fictional"
+    entities = _items(content.get("entities"))
+    relations = _items(content.get("relations"))
+    if any(_unit_worldview(unit) is None for unit in (*entities, *relations)):
+        return ProjectionResult(content=None, refusal=REFUSAL_UNJUDGED, kept_statements=0, dropped_statements=0)
 
-    target: Worldview = "fictional" if _personal_has_fictional_signals(conn, int(kb_id)) else "real"
-    if current == "fictional" and target == "real" and not allow_downgrade_to_real:
-        target = "fictional"
+    kept_relations = [rel for rel in relations if _unit_worldview(rel) == "real"]
+    needed_names = {name for rel in kept_relations for name in (_endpoint(rel.get("source")), _endpoint(rel.get("target"))) if name}
+    kept = len(kept_relations)
+    dropped = len(relations) - len(kept_relations)
+    kept_entities: list[dict[str, Any]] = []
+    for entity in entities:
+        real_observations = _items(entity.get("observations"))
+        kept += len(real_observations)
+        dropped += len(_items(entity.get("fictional_observations")))
+        if _unit_worldview(entity) == "fictional" and not real_observations and _endpoint(entity.get("name")) not in needed_names:
+            continue
+        projected = copy.deepcopy(dict(entity))
+        if "fictional_observations" in projected:
+            projected["fictional_observations"] = []
+        kept_entities.append(projected)
+    if kept == 0:
+        return ProjectionResult(content=None, refusal=REFUSAL_NO_REAL_STATEMENT, kept_statements=0, dropped_statements=dropped)
 
-    if current != target:
-        ts = time.time() if now is None else float(now)
-        conn.execute("UPDATE knowledge_bases SET effective_knowledge_type=?, worldview_updated_at=? WHERE id=?", (target, ts, int(kb_id)))
-    if current != target or target == "fictional":
-        _prune_mismatched_worldview_theme_data(conn, int(kb_id), target)
-    return target
+    out = copy.deepcopy({key: value for key, value in content.items() if key not in ("entities", "relations")})
+    out["entities"] = kept_entities
+    out["relations"] = copy.deepcopy(kept_relations)
+    return ProjectionResult(content=out, refusal=None, kept_statements=kept, dropped_statements=dropped)
+
+
+def stamp_unjudged_units(content: Mapping[str, Any], worldview: Worldview) -> dict[str, Any]:
+    """Return a copy of a stored extraction in which each unit that is not judged has ``worldview`` (design Section 9, row 5: the declaration of the source goes with the unit).
+
+    A judged unit does not change. For an entity that is not judged: with ``fictional`` its ``observations`` move to the end of ``fictional_observations``; with ``real`` they stay. An entry that is not a mapping passes through unchanged.
+    """
+    if worldview not in WORLDVIEWS:
+        raise ValueError(f"invalid worldview: {worldview!r}")
+    out = copy.deepcopy(dict(content))
+    for entity in _items(out.get("entities")):
+        if not isinstance(entity, dict) or _unit_worldview(entity) is not None:
+            continue
+        entity["worldview"] = worldview
+        if worldview == "fictional":
+            moved = _items(entity.get("fictional_observations"))
+            moved.extend(obs for obs in _items(entity.get("observations")) if obs not in moved)
+            entity["fictional_observations"] = moved
+            entity["observations"] = []
+    for relation in _items(out.get("relations")):
+        if isinstance(relation, dict) and _unit_worldview(relation) is None:
+            relation["worldview"] = worldview
+    return out
+
+
+# --- administrator override of the knowledge type of a shared knowledge base (Section 9, rows 3 and 4) ---
+
+MAX_OVERRIDE_REASON_LENGTH = 500
 
 
 def validate_override_reason(reason: str | None) -> str:
-    """Validate and strip an admin worldview override reason (1..500 chars after stripping)."""
+    """Validate and strip the reason of an administrator override of the knowledge type of a shared knowledge base (1..500 chars after stripping)."""
     if not isinstance(reason, str):
         raise WorldviewFirewallError("reason_required", status_code=422, message="a non-empty reason between 1 and 500 characters is required")
     cleaned = reason.strip()

@@ -193,6 +193,71 @@ def test_personal_knowledge_base_attaches_and_never_makes_a_theme(env) -> None:
     assert {t["type"]: t["members"] for t in _themes(settings).values()} == {"real": [korea], "fictional": [fiction]}
 
 
+MYTHS = ["Zeus", "Hera", "Olympus", "Athena", "Ares"]
+
+
+def test_personal_knowledge_base_with_real_and_fictional_units_is_in_a_theme_of_each_type(env) -> None:
+    """KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 10: the ``real`` signature of a personal knowledge base reads its units that are not ``fictional``, the ``fictional`` signature reads its ``fictional`` units, and the knowledge base can be a member of a theme of each type."""
+    settings, manager = env
+    korea = manager.define_kb("Korea", account_id=1, knowledge_type="real").id
+    myths = manager.define_kb("Myths", account_id=1, knowledge_type="fictional").id
+    personal = manager.define_kb("Ann home", account_id=2, is_personal=True, is_public=True).id
+    _fill(settings, korea, KOREA)
+    _fill(settings, myths, MYTHS)
+    real_documents = _fill(settings, personal, KOREA, prefix="pr")  # entities that are not judged: units of the ``real`` judgement
+    fiction_documents = _fill(settings, personal, MYTHS, prefix="pf")
+    conn = dbm.connect(settings.db_file)
+    try:
+        conn.execute("UPDATE entities SET worldview='fictional' WHERE kb_id=? AND id LIKE 'ent_pf_%'", (personal,))
+        conn.execute("UPDATE entities SET worldview='real' WHERE kb_id=? AND id='ent_pr_0'", (personal,))
+        # A fictional document has a fictional statement about the real entity Seoul ("Zeus visits Seoul"): Seoul is also a ``fictional`` unit of that document.
+        conn.execute("UPDATE entities SET sources=? WHERE id='ent_pr_0'", (json.dumps([*real_documents, fiction_documents[0]]),))
+        conn.execute("INSERT INTO propositions (id, kb_id, subject_entity_id, predicate, object_entity_id, origin, recorded_at, worldview) VALUES ('prop_visit', ?, 'ent_pf_0', 'related_to', 'ent_pr_0', 'asserted', 1, 'fictional')", (personal,))
+        conn.execute("INSERT INTO proposition_evidence (proposition_id, kb_id, document_id, recorded_at, worldview) VALUES ('prop_visit', ?, ?, 1, 'fictional')", (personal, fiction_documents[0]))
+        conn.commit()
+
+        real = tj.compute_signature(conn, kb_id=personal, knowledge_type="real", is_shared=False)
+        fictional = tj.compute_signature(conn, kb_id=personal, knowledge_type="fictional", is_shared=False)
+        assert real is not None and fictional is not None
+        assert set(real.weights) == {("Concept", normalize_name(name)) for name in KOREA}
+        assert set(fictional.weights) == {("Concept", normalize_name(name)) for name in MYTHS} | {("Concept", "seoul")}
+        # Seoul is a ``real`` entity, thus also a ``real`` unit of the fictional document; in the ``fictional`` signature only that document counts.
+        assert (real.weights[("Concept", "seoul")], fictional.weights[("Concept", "seoul")]) == (7, 1)
+        assert (real.visible_documents, fictional.visible_documents) == (7, 6)
+        keys = tj.document_keys_by_type(conn, personal, fiction_documents[0])
+        assert keys["fictional"] == {("Concept", normalize_name(name)) for name in MYTHS} | {("Concept", "seoul")} and keys["real"] == {("Concept", "seoul")}
+    finally:
+        conn.close()
+
+    _run(settings)
+    themes = {t["type"]: t for t in _themes(settings).values()}
+    assert themes["real"]["members"] == [korea, personal] and themes["fictional"]["members"] == [myths, personal]
+    conn = dbm.connect(settings.db_file)
+    try:
+        assert {(r["kb_id"], r["knowledge_type"]): r["visible_documents"] for r in themes_store.load_signatures(conn)} == {(korea, "real"): 6, (myths, "fictional"): 6, (personal, "real"): 7, (personal, "fictional"): 6}
+        # A personal knowledge base can be a member of a theme of each type; a shared knowledge base only of a theme of its knowledge type.
+        manual = {knowledge_type: themes_store.create_theme(conn, label=f"Manual {knowledge_type}", knowledge_type=knowledge_type)["id"] for knowledge_type in ("real", "fictional")}
+        for theme_id in manual.values():
+            themes_store.add_theme_member(conn, theme_id=theme_id, kb_id=personal, source="admin", pinned=True)
+        with pytest.raises(ValueError, match="knowledge_type_mismatch"):
+            themes_store.add_theme_member(conn, theme_id=manual["fictional"], kb_id=korea, source="admin", pinned=True)
+        conn.commit()
+    finally:
+        conn.close()
+    # The next run keeps the two pinned rows and the two computed rows (a theme with only personal members has the state ``empty``, design Section 8.2 rule 7).
+    _run(settings)
+    conn = dbm.connect_existing(settings.db_file, readonly=True)
+    try:
+        pins = {}
+        for theme_id in (themes["real"]["id"], themes["fictional"]["id"], *manual.values()):
+            member = themes_store.get_member(conn, theme_id, personal)
+            assert member is not None
+            pins[theme_id] = member["pinned"]
+        assert pins == {themes["real"]["id"]: 0, themes["fictional"]["id"]: 0, manual["real"]: 1, manual["fictional"]: 1}
+    finally:
+        conn.close()
+
+
 def test_document_with_the_entities_of_a_theme_matches_it(env) -> None:
     settings, manager = env
     korea = manager.define_kb("Korea", account_id=1, knowledge_type="real").id
@@ -208,20 +273,31 @@ def test_document_with_the_entities_of_a_theme_matches_it(env) -> None:
         for doc_id in documents:
             conn.execute("INSERT INTO documents (id, kb_id, title, raw_text, hidden) VALUES (?, ?, ?, 'text', 0)", (doc_id, personal, doc_id))
         names = sorted({n for ns in documents.values() for n in ns})
+        fictional = {"Zeus", "Hera", "Olympus"}
         for i, name in enumerate(names):
             sources = [d for d, ns in documents.items() if name in ns]
-            conn.execute("INSERT INTO entities (id, kb_id, type, name, norm_name, aliases, sources, created_at, updated_at) VALUES (?, ?, 'Concept', ?, ?, '[]', ?, 1, 1)", (f"ent_p_{i}", personal, name, normalize_name(name), json.dumps(sources)))
+            conn.execute(
+                "INSERT INTO entities (id, kb_id, type, name, norm_name, aliases, sources, worldview, created_at, updated_at) VALUES (?, ?, 'Concept', ?, ?, '[]', ?, ?, 1, 1)",
+                (f"ent_p_{i}", personal, name, normalize_name(name), json.dumps(sources), "fictional" if name in fictional else None),
+            )
         conn.commit()
         report = tj.run_judgement(conn)
         conn.commit()
         themes = {tuple(m["kb_id"] for m in themes_store.theme_members(conn, t["id"])): t for t in themes_store.list_themes(conn)}
         matches = {d: themes_store.get_document_match(conn, d) for d in documents}
-        # The document with the entities of a theme matches that theme; a fiction-like document matches a ``fictional`` theme.
+        # The document with the entities of a theme matches that theme. A ``fictional`` theme reads the ``fictional`` units of a document: the document with three fictional entities matches it.
         assert (matches["korea"]["theme_id"], matches["korea"]["knowledge_type"], matches["korea"]["score"]) == (themes[(korea,)]["id"], "real", pytest.approx(1.0))
-        assert (matches["myth"]["theme_id"], matches["myth"]["knowledge_type"]) == (themes[(myths,)]["id"], "fictional")
+        myth = matches["myth"]
+        assert myth is not None and (myth["theme_id"], myth["knowledge_type"], myth["score"]) == (themes[(myths,)]["id"], "fictional", pytest.approx(1.0))
         # Below the threshold, and with fewer than 3 keys: no match.
         assert matches["mixed"]["theme_id"] is None and matches["short"]["theme_id"] is None
-        assert report.document_matches == 2 and themes_store.fiction_like_documents(conn, personal) == {"myth"}
+        assert report.document_matches == 2
+
+        # Units that are not judged are not ``fictional``: with the same entities not judged, the document has only ``real`` keys and no ``fictional`` theme reads them.
+        conn.execute("UPDATE entities SET worldview=NULL WHERE kb_id=?", (personal,))
+        assert tj.match_document(conn, kb_id=personal, document_id="myth").theme_id is None
+        assert tj.document_keys_by_type(conn, personal, "myth") == {"real": {("Concept", "zeus"), ("Concept", "hera"), ("Concept", "olympus"), ("Concept", "cooking")}, "fictional": set()}
+        conn.execute("UPDATE entities SET worldview='fictional' WHERE kb_id=? AND name IN ('Zeus', 'Hera', 'Olympus')", (personal,))
 
         # The match of one new document, as the ingest job computes it after the extraction.
         conn.execute("INSERT INTO documents (id, kb_id, title, raw_text, hidden) VALUES ('new', ?, 'new', 'text', 0)", (personal,))
@@ -232,7 +308,7 @@ def test_document_with_the_entities_of_a_theme_matches_it(env) -> None:
 
         # Seed entities (rule 5): the part of the seed names that the document has.
         matcher = tj.DocumentMatcher.load(conn)
-        keys = tj.document_keys(conn, personal, "korea")
+        keys = tj.document_keys_by_type(conn, personal, "korea")["real"]
         assert matcher.seed_score(keys, ["Seoul", "Busan"]) == pytest.approx(1.0)
         assert 0.0 < matcher.seed_score(keys, ["Seoul", "Mars"]) < 1.0 and matcher.seed_score(keys, ["Mars"]) == 0.0 and matcher.seed_score(keys, []) == 0.0
     finally:
@@ -393,6 +469,8 @@ def test_delete_theme_store_cleans_fk_and_non_fk_references(env) -> None:
         conn.execute("INSERT INTO kb_submissions (public_id, account_id, created_at) VALUES (7001, 1, 10.0)")
         conn.execute("INSERT INTO kb_submission_items (submission_public_id, source_document_id, theme_id, routed_by) VALUES (7001, 'doc_del_p_0', ?, 'account')", (active_id,))
         layer_bridges.create_subscription(conn, kb_id=0, target_theme_id=active_id, auto_ground_ingest=True)
+        # The source entity of a bridge from a personal knowledge base must be judged (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 12).
+        conn.execute("UPDATE entities SET worldview='real' WHERE id='ent_del_p_1'")
         layer_bridges.upsert_bridge(conn, source_kb_id=0, source_entity_id="ent_del_p_1", source_document_id="doc_del_p_1", target_theme_id=active_id, resolved_target_kb_id=fic_kb.id, resolved_target_entity_id="ent_del_f_0", target_norm_name="vesper", target_entity_type="Concept", bridge_kind="discusses_fictional", origin="manual")
         layer_bridges.upsert_suggestion(conn, source_kb_id=0, source_entity_id="ent_del_p_1", source_document_id="doc_del_p_1", target_theme_id=active_id, target_kb_id=fic_kb.id, target_entity_id="ent_del_f_0", target_norm_name="vesper", target_entity_type="Concept", proposed_bridge_kind="discusses_fictional", score=0.9)
         conn.commit()

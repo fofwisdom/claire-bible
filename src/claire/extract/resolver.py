@@ -366,15 +366,18 @@ def _matches_through_alias(conn: sqlite3.Connection, kb_id: int, norm: str, cand
     return check_collision and collision_other(conn, kb_id, norm, cand.id) is not None
 
 
-def _resolve_worldview_for_kb(conn: sqlite3.Connection, kb_id: int, worldview: Worldview | None) -> Worldview:
-    if worldview is not None:
-        if worldview not in WORLDVIEWS:
-            raise ValueError(f"invalid worldview: {worldview!r}")
-        return worldview
-    try:
-        return worldview_mod.effective_worldview(conn, int(kb_id))
-    except KeyError:
-        return "real"
+def _checked_entity_worldview(worldview: str | None) -> Worldview | None:
+    if worldview is None:
+        return None
+    if worldview not in WORLDVIEWS:
+        raise ValueError(f"invalid worldview: {worldview!r}")
+    return worldview
+
+
+def worldview_conflict(kb_type: Worldview | None, new_worldview: Worldview | None, cand: Entity) -> bool:
+    """True when ``cand`` is not a candidate of the new entity (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md I1): the two effective worldviews (U9) are judged and different. A not-judged entity can merge with a judged entity."""
+    cand_worldview = worldview_mod.effective_unit_worldview(kb_type, cand.worldview)
+    return new_worldview is not None and cand_worldview is not None and cand_worldview != new_worldview
 
 
 def _normalize_authority_list(values: Any) -> list[str]:
@@ -389,7 +392,8 @@ def _normalize_authority_list(values: Any) -> list[str]:
     return sorted(set(valid))[:AUTHORITY_IDS_MAX]
 
 
-def _sanitize_entity_props(existing_props: dict[str, Any] | None, incoming_props: dict[str, Any] | None, *, worldview: Worldview) -> tuple[dict[str, Any], bool]:
+def _sanitize_entity_props(existing_props: dict[str, Any] | None, incoming_props: dict[str, Any] | None, *, worldview: Worldview | None) -> tuple[dict[str, Any], bool]:
+    """Merge the props of an entity. ``worldview`` is the effective worldview of the entity after the merge (U9). Only a `real` entity has ``same_as`` (I2): a `fictional` entity and a not-judged entity drop it. ``based_on`` stays for each entity."""
     merged = dict(existing_props or {})
     changed = False
     if worldview != "real" and "same_as" in merged:
@@ -431,10 +435,17 @@ def _execute_reversible_merge(
     props: dict[str, Any] | None = None,
     worldview: Worldview | None = None,
 ) -> tuple[Entity, ResolutionDecision]:
-    """엔티티를 안전하게 병합하고 롤백 페이로드가 포함된 ResolutionDecision을 생성."""
+    """엔티티를 안전하게 병합하고 롤백 페이로드가 포함된 ResolutionDecision을 생성.
+
+    ``worldview`` is the worldview of the new entity. The merged entity keeps its judged worldview, and a not-judged entity takes the judged worldview of the new entity (U8). A merge of a `real` entity and a `fictional` entity raises ``ValueError`` (I1): the resolver never makes such a merge, thus the error is a guard.
+    """
     changed = False
     prev_type: str | None = None
-    eff_wv = _resolve_worldview_for_kb(conn, kb_id, worldview)
+    merged_worldview = worldview_mod.merged_entity_worldview(cand.worldview, worldview)
+    if merged_worldview != cand.worldview:
+        cand.worldview = merged_worldview
+        changed = True
+    eff_wv = worldview_mod.effective_unit_worldview(worldview_mod.kb_knowledge_type(conn, kb_id), cand.worldview)
 
     # TBox 계층/범용 타입에서 구체 비추상 하위 타입으로의 승격/정제
     refined_type = _refined_entity_type(cand.type, new_type)
@@ -554,13 +565,16 @@ def resolve_or_create(
 
     shadow 가 주어지면 후보 루프 진입 시 같은 후보를 Jev 에 동시 질의해 결과를 판정 기록에만 남긴다 (판정 불관여).
     decisions_shadow asks Gemini Decisions about the same candidates in two requests (plain, and context with the source text windows that context_fn gives) and only records the answers (DECISIONS_SHADOW_DESIGN.md).
+    ``worldview`` is the worldview of the new entity (``real``, ``fictional``, or None when it is not judged). Before any model call, a stored entity whose effective worldview (U9) is judged and differs from the effective worldview of the new entity is not a candidate (I1, trace outcome ``worldview_reject``). A new entity gets ``worldview``; a merge gives the merged entity the judged worldview (U8). ``same_as`` stays only on an entity whose effective worldview is ``real`` (I2).
     The judge calls of one decision (at most MAX_JUDGE) run at the same time on judge_workers threads. The decision and its record are those of the calls in sequence: the first SAME in candidate order merges, the candidates after it stay not_reached, and an error of a call after it is not raised.
 
     A judge answer None (no answer) has the flow of DIFFERENT and the trace outcome ``agent_unanswered``.
 
     ``reference_entity_id`` is a stored entity that the extraction names by ``entity_id`` (EXTRACTION_PATH_PARITY_DESIGN.md Section 9.3 item 4, interpretation 15). Gate 1 does not change: a name or alias match merges as for each extraction. Else the referenced entity is a candidate with its vector score when the vector search found it, else with the score 0.0 and the trace origin ``reference``; Gate 2 and Gate 3 apply to it as to each candidate, and it is the first candidate of Gate 4, thus the judge cap never drops it. The judge decides the merge; the resolver gives the reference no other effect.
     """
-    eff_wv = _resolve_worldview_for_kb(conn, kb_id, worldview)
+    new_worldview = _checked_entity_worldview(worldview)
+    kb_type = worldview_mod.kb_knowledge_type(conn, kb_id)
+    new_eff_wv = worldview_mod.effective_unit_worldview(kb_type, new_worldview)
     norm = normalize_name(name)
     tier_auto, tier_borderline, tier_relational, tier_multihop, adaptive_center = (
         _get_tier_thresholds()
@@ -572,13 +586,13 @@ def resolve_or_create(
 
     # 1) Gate 1: 새 이름이 기존 name 또는 기존 alias 와 일치 (임베딩 불필요)
     for cand in dbm.find_entities_by_name_or_alias(conn, norm, kb_id=kb_id):
-        if _matches_through_alias(conn, kb_id, norm, cand, check_collision=False):
+        if worldview_conflict(kb_type, new_eff_wv, cand) or _matches_through_alias(conn, kb_id, norm, cand, check_collision=False):
             continue
         if passes_hard_invariants(name, etype, cand.name, cand.type, provisional):
             cand_m, dec = _execute_reversible_merge(
                 conn, cand, name, aliases + [name], observations, document_id,
                 new_type=etype, stage="exact_match", score=1.0, reason="Exact normalized name match",
-                kb_id=kb_id, props=props, worldview=eff_wv,
+                kb_id=kb_id, props=props, worldview=new_worldview,
             )
             if has_shadow_target and eff_provider is not None:
                 sync_entity_space_embeddings(conn, vstore, eff_provider, cand_m, kb_id=kb_id, write_active=True, fail_on_target_error=fail_on_target_error)
@@ -590,13 +604,13 @@ def resolve_or_create(
             continue
         alias_norm = normalize_name(alias)
         for cand in dbm.find_entities_by_name_or_alias(conn, alias_norm, kb_id=kb_id):
-            if _matches_through_alias(conn, kb_id, alias_norm, cand, check_collision=True):
+            if worldview_conflict(kb_type, new_eff_wv, cand) or _matches_through_alias(conn, kb_id, alias_norm, cand, check_collision=True):
                 continue
             if passes_hard_invariants(alias, etype, cand.name, cand.type, provisional) or passes_hard_invariants(name, etype, cand.name, cand.type, provisional):
                 cand_m, dec = _execute_reversible_merge(
                     conn, cand, name, aliases + [name], observations, document_id,
                     new_type=etype, stage="alias_match", score=1.0, reason=f"Matched registered alias '{alias}'",
-                    kb_id=kb_id, props=props, worldview=eff_wv,
+                    kb_id=kb_id, props=props, worldview=new_worldview,
                 )
                 if has_shadow_target and eff_provider is not None:
                     sync_entity_space_embeddings(conn, vstore, eff_provider, cand_m, kb_id=kb_id, write_active=True, fail_on_target_error=fail_on_target_error)
@@ -608,7 +622,7 @@ def resolve_or_create(
     if (acr_self and len(acr_self) >= ACRONYM_MIN) or new_is_acr:
         target_acr = name.strip().upper()
         for cand in dbm.all_entities(conn, kb_id=kb_id):
-            if cand.type != etype or not passes_hard_invariants(name, etype, cand.name, cand.type, provisional):
+            if cand.type != etype or worldview_conflict(kb_type, new_eff_wv, cand) or not passes_hard_invariants(name, etype, cand.name, cand.type, provisional):
                 continue
             cand_names = [cand.name, *cand.aliases]
             hit = (
@@ -620,7 +634,7 @@ def resolve_or_create(
                 cand_m, dec = _execute_reversible_merge(
                     conn, cand, name, aliases + [name], observations, document_id,
                     new_type=etype, stage="acronym_match", score=1.0, reason="Deterministic acronym match",
-                    kb_id=kb_id, props=props, worldview=eff_wv,
+                    kb_id=kb_id, props=props, worldview=new_worldview,
                 )
                 if has_shadow_target and eff_provider is not None:
                     sync_entity_space_embeddings(conn, vstore, eff_provider, cand_m, kb_id=kb_id, write_active=True, fail_on_target_error=fail_on_target_error)
@@ -670,11 +684,13 @@ def resolve_or_create(
     trace: list[dict[str, Any]] = []
     # 병합이 후보를 변경하기 전 상태로 미리 읽는다: Jev shadow 입력이 병합 결과를 보지 않게 하기 위함
     loaded = {owner_id: dbm.get_entity(conn, owner_id, kb_id=kb_id) for owner_id, _ in ordered}
+    # I1 holds before any model call: a candidate with the other worldview goes to no judge and to no shadow.
+    worldview_rejected = {oid for oid, c in loaded.items() if c is not None and worldview_conflict(kb_type, new_eff_wv, c)}
     shadow_call = None
     decisions_call = None
     candidate_snapshots: dict[str, dict[str, Any]] = {}
-    if (shadow is not None or decisions_shadow is not None) and any(loaded.values()):
-        candidate_snapshots = {oid: snapshot_of(c) for oid, c in loaded.items() if c is not None}
+    if (shadow is not None or decisions_shadow is not None) and any(c is not None and oid not in worldview_rejected for oid, c in loaded.items()):
+        candidate_snapshots = {oid: snapshot_of(c) for oid, c in loaded.items() if c is not None and oid not in worldview_rejected}
         new_snapshot = entity_snapshot(name, etype, aliases, observations)
         if shadow is not None:
             shadow_call = shadow.submit(new_snapshot, list(candidate_snapshots.items()))
@@ -730,6 +746,15 @@ def resolve_or_create(
         from_vector = owner_id in vector_ids
         is_reference_only = owner_id == reference_only_id
 
+        # I1: a `real` entity and a `fictional` entity are never the same entity. The candidate can still be a relational candidate (for example `derived_from`, I3).
+        if owner_id in worldview_rejected:
+            trace.append(_trace_entry(owner_id, score, from_vector, "worldview_reject", cand, reference=is_reference_only))
+            if score >= tier_relational:
+                relational_candidates.append((owner_id, score))
+            elif score >= tier_multihop:
+                multihop_candidates.append((owner_id, score))
+            continue
+
         # Gate 2: 온톨로지 불변식 검증 (타입, 버전 충돌 등)
         if not passes_hard_invariants(name, etype, cand.name, cand.type, provisional):
             trace.append(_trace_entry(owner_id, score, from_vector, "invariant_reject", cand, reference=is_reference_only))
@@ -746,7 +771,7 @@ def resolve_or_create(
                 conn, cand, name, aliases + [name], observations, document_id,
                 new_type=etype, stage="high_confidence_vector", score=score,
                 reason=f"Vector similarity {score:.4f} >= auto-merge threshold {tier_auto}",
-                kb_id=kb_id, props=props, worldview=eff_wv,
+                kb_id=kb_id, props=props, worldview=new_worldview,
             )
             if has_shadow_target and eff_provider is not None:
                 sync_entity_space_embeddings(conn, vstore, eff_provider, cand_m, kb_id=kb_id, write_active=True, fail_on_target_error=fail_on_target_error)
@@ -816,7 +841,7 @@ def resolve_or_create(
                         f"Judge confirmed SAME at score {score:.4f}" if from_vector
                         else ("Judge confirmed SAME (reference candidate, no vector score)" if is_reference_only else "Judge confirmed SAME (FTS candidate, no vector score)")
                     ),
-                    kb_id=kb_id, props=props, worldview=eff_wv,
+                    kb_id=kb_id, props=props, worldview=new_worldview,
                 )
                 if has_shadow_target and eff_provider is not None:
                     sync_entity_space_embeddings(conn, vstore, eff_provider, cand_m, kb_id=kb_id, write_active=True, fail_on_target_error=fail_on_target_error)
@@ -845,7 +870,7 @@ def resolve_or_create(
             create_refused.append({"alias": a, "other_id": other})
         else:
             create_aliases.append(a)
-    create_props, _ = _sanitize_entity_props(None, props, worldview=eff_wv)
+    create_props, _ = _sanitize_entity_props(None, props, worldview=new_eff_wv)
     ent = Entity(
         type=etype,
         name=name,
@@ -854,6 +879,7 @@ def resolve_or_create(
         observations=list(dict.fromkeys(observations)),
         sources=[document_id],
         provisional=provisional,
+        worldview=new_worldview,
     )
     dbm.upsert_entity(conn, ent, kb_id=kb_id)
     if has_shadow_target and (target_vec is not None or eff_provider is not None):

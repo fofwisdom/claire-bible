@@ -8,15 +8,14 @@ from typing import Any, Literal
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from ...collaboration import worldview as worldview_mod
+from ...collaboration.worldview import Worldview
 from ...extract.provider import _accepts_kwarg
 from ...i18n.context import get_locale
-from ...ontology.bridges import is_mention_bridge
 from ...ontology.label_language import display_label
 from ...retrieval.query import search as _retrieval_search
 from ...store import db as dbm, layer_bridges, permalinks
 from ...store.knowledge_base import KnowledgeBaseInfo
-from ...store.queries import graph_json, kb_cross_layer_bridges_detail, node_detail
+from ...store.queries import graph_json, kb_cross_layer_bridges_detail, mixed_ids_for_view, node_detail, unit_worldview_reader
 from ...store.temporal import TemporalValidationError, normalize_utc_instant
 from ...store.vectors import make_vector_store
 from ..mcp_tools import graph_neighbors_impl, graph_path_impl
@@ -147,19 +146,15 @@ def _visible_entity_ids(conn: Any, kb_id: int, include_hidden: bool) -> set[str]
     return visible
 
 
-def serialize_portal_payload(
-    conn: Any,
-    portal: dict[str, Any],
-    *,
-    base_wv: Literal["real", "fictional"],
-    source_kb_id: int | None = None,
-    source_kb_is_personal: bool = False,
-) -> tuple[list[GraphRemoteLayer], list[GraphBridgeItem]]:
-    """Serialize query_portal_subgraph / query_theme_portal_subgraph output into sealed GraphRemoteLayer and GraphBridgeItem lists."""
+def serialize_portal_payload(portal: dict[str, Any]) -> tuple[list[GraphRemoteLayer], list[GraphBridgeItem]]:
+    """Serialize query_portal_subgraph / query_theme_portal_subgraph output into sealed GraphRemoteLayer and GraphBridgeItem lists.
+
+    The worldviews come from the portal: the knowledge type of each layer (``None`` for a personal target knowledge base), and the source and target worldview of each bridge (the effective worldview of its source entity, KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 12; ``None`` when it is not judged).
+    """
     node_lookup: dict[tuple[str, str], dict[str, Any]] = {}
     layers_out: list[GraphRemoteLayer] = []
     for layer in portal.get("layers") or []:
-        wv: Literal["real", "fictional"] = "fictional" if layer.get("knowledge_type") == "fictional" else "real"
+        wv = layer.get("knowledge_type")
         target_kind: Literal["theme", "kb"] = "kb" if layer.get("target_kind") == "kb" else "theme"
         theme_num = layer.get("theme_number")
         canon_num = layer.get("canonical_kb_number")
@@ -178,6 +173,7 @@ def serialize_portal_payload(
                     is_anchor=bool(rn["is_anchor"]),
                     anchor_entity_id=str(rn["anchor_entity_id"]),
                     observation_preview=str(rn.get("observation_preview") or ""),
+                    worldview=rn.get("worldview"),
                 )
             )
             node_lookup[(layer_key, str(rn["id"]))] = rn
@@ -218,32 +214,19 @@ def serialize_portal_payload(
         br_layer_key = str(br.get("layer_key") or (f"kb:{t_kb_num}" if br_target_kind == "kb" else f"theme:{t_num or ''}"))
         t_eid = str(br.get("resolved_target_entity_id") or "")
         r_node = node_lookup.get((br_layer_key, t_eid))
-        src_wv: Literal["real", "fictional"] = base_wv
-        src_doc_id = br.get("source_document_id")
-        br_kb_id = br.get("source_kb_id") if br.get("source_kb_id") is not None else source_kb_id
-        if src_doc_id and br_kb_id is not None:
-            drow = conn.execute("SELECT worldview_hint FROM documents WHERE id=? AND kb_id=?", (str(src_doc_id), int(br_kb_id))).fetchone()
-            if drow is not None and source_kb_is_personal and drow[0] == "real" and is_mention_bridge(str(br["bridge_kind"])):
-                src_wv = "real"
-            else:
-                try:
-                    doc_wv = worldview_mod.document_worldview(conn, int(br_kb_id), str(src_doc_id))
-                    src_wv = "fictional" if doc_wv != "real" else "real"
-                except (KeyError, ValueError):
-                    src_wv = base_wv
         bridges_out.append(
             GraphBridgeItem(
                 id=str(br["id"]),
                 layer_key=br_layer_key,
                 source_entity_id=str(br["source_entity_id"]),
                 source_document_id=br.get("source_document_id"),
-                source_worldview=src_wv,
+                source_worldview=br.get("source_worldview"),
                 target_kind=br_target_kind,
                 target_theme_number=t_num,
                 target_theme_label=str(br.get("target_theme_label") or ""),
                 target_kb_number=t_kb_num,
                 target_kb_label=t_kb_lbl,
-                target_worldview="fictional" if br.get("target_worldview") == "fictional" else "real",
+                target_worldview=br.get("target_worldview"),
                 resolved_target_kb_number=br.get("resolved_target_kb_number"),
                 resolved_target_entity_id=br.get("resolved_target_entity_id"),
                 target_name=str(r_node["name"]) if r_node is not None else str(br["target_norm_name"]),
@@ -338,6 +321,16 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                     conn.close()
 
             result = await runner(_temporal_search)
+
+        def _hit_worldviews() -> tuple[list[Worldview | None], set[str]]:
+            conn = dbm.connect_existing(kb_settings.db_file, readonly=True)
+            try:
+                unit_wv = unit_worldview_reader(conn, kb.id)
+                return [unit_wv(hit.entity.worldview) for hit in result.hits], mixed_ids_for_view(conn, kb.id, [str(hit.entity.id) for hit in result.hits])
+            finally:
+                conn.close()
+
+        hit_wvs, mixed_ids = await asyncio.to_thread(_hit_worldviews) if result.hits else ([], set())
         hits = [
             SearchHitItem(
                 id=str(hit.entity.id),
@@ -345,8 +338,10 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                 name=display_label(hit.entity.name, hit.entity.aliases, principal.entity_language),
                 via=[str(v) for v in (hit.via or [])],
                 score=float(hit.score),
+                worldview=hit_wv,
+                mixed=str(hit.entity.id) in mixed_ids,
             )
-            for hit in result.hits
+            for hit, hit_wv in zip(result.hits, hit_wvs, strict=True)
         ]
         resp = SearchResponse(
             query=str(result.query),
@@ -396,6 +391,8 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                         observation_preview=str(n.get("obs") or ""),
                         created_at=float(n["created_at"]) if n.get("created_at") is not None else None,
                         degree=int(n.get("degree") or 0),
+                        worldview=n["worldview"],
+                        mixed=bool(n["mixed"]),
                     )
                     for n in (raw.get("nodes") or [])
                 ]
@@ -413,6 +410,7 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                         valid_to=e.get("valid_to"),
                         contradiction_group_id=e.get("contradiction_group_id"),
                         sources=[str(src) for src in (e.get("sources") or []) if src],
+                        worldview=e["worldview"],
                     )
                     for e in (raw.get("edges") or [])
                 ]
@@ -435,17 +433,7 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                             include_hidden=include_hidden,
                             viewer_account_id=viewer_account_id,
                         )
-                        try:
-                            base_wv: Literal["real", "fictional"] = worldview_mod.effective_worldview(conn, kb.id)
-                        except (KeyError, ValueError):
-                            base_wv = "fictional" if kb.effective_knowledge_type == "fictional" else "real"
-                        layers_out, bridges_out = serialize_portal_payload(
-                            conn,
-                            portal,
-                            base_wv=base_wv,
-                            source_kb_id=kb.id,
-                            source_kb_is_personal=bool(kb.is_personal),
-                        )
+                        layers_out, bridges_out = serialize_portal_payload(portal)
                     else:
                         layers_out = []
                         bridges_out = []
@@ -576,6 +564,7 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                     inferred=bool(n.get("inferred", False)),
                     valid_from=n.get("valid_from"),
                     valid_to=n.get("valid_to"),
+                    relation_worldview=n["relation_worldview"],
                 )
                 for n in (rep.get("neighbors") or [])
             ]
@@ -600,6 +589,7 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                         for ev in (p.get("evidence") or [])
                     ],
                     contradiction_group_id=p.get("contradiction_group_id"),
+                    worldview=p["worldview"],
                 )
                 for p in (rep.get("propositions") or [])
             ]
@@ -626,7 +616,10 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                 type=str(rep["type"]),
                 aliases=[str(a) for a in (rep.get("aliases") or [])],
                 observations=[str(o) for o in (rep.get("observations") or [])],
+                observation_worldviews=list(rep["observation_worldviews"]),
                 provisional=bool(rep.get("provisional", False)),
+                worldview=rep["worldview"],
+                mixed=bool(rep["mixed"]),
                 permalink=permalink,
                 link_access=link_access_val,
                 relations=relations,
@@ -697,9 +690,12 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                                     from_id=str(v["from"]),
                                     relation=str(v["rel"]),
                                     direction=_direction(v["dir"]),
+                                    worldview=v["worldview"],
                                 )
                                 for v in (item.get("via") or [])
                             ],
+                            worldview=item["worldview"],
+                            mixed=bool(item["mixed"]),
                         )
                     )
                 return EntityNeighborsResponse(
@@ -759,7 +755,7 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                         return GraphPathResponse(kb_number=kb_number_str(kb), found=False, hops_tried=max_hops)
                     ent = dbm.get_entity(conn, step_id, kb_id=kb.id)
                     label = display_label(ent.name, ent.aliases, principal.entity_language) if ent else str(step["name"])
-                    path_items.append(GraphPathEntityItem(id=step_id, name=label, type=str(step["type"])))
+                    path_items.append(GraphPathEntityItem(id=step_id, name=label, type=str(step["type"]), worldview=step["worldview"], mixed=bool(step["mixed"])))
                 rel_items = [
                     GraphPathRelationItem(
                         type=str(r["type"]),
@@ -768,6 +764,7 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                         rule_id=r.get("rule_id"),
                         valid_from=r.get("valid_from"),
                         valid_to=r.get("valid_to"),
+                        worldview=r["worldview"],
                     )
                     for r in (raw.get("relations") or [])
                 ]

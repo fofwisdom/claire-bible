@@ -1,1 +1,1 @@
-"""Collaboration workflows for shared knowledge bases, campaigns, and reputation."""
+"""Collaboration workflows for shared knowledge bases and reputation."""

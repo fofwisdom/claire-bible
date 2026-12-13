@@ -1,7 +1,7 @@
 // End-to-end Playwright test for the 3-Stage Syndication Workflow:
 // Stage 1 (Interaction): In-App Link Reader (plain text, zero XSS) -> "적재하기" -> Stage 2 One-Stop Ingest auto-fill.
-// Stage 2 (Ingestion & Publication): Direct KB Reference Layer (+ 직접 연결, Reverse: 1999 -> 제과 with zero themes), One-Stop Ingest, inline verify-as-real guardrail, and ?stage=publish backward compatibility.
-// Stage 3 (Mediation Hub): Inline contribution approval, direct-KB based_on_real bridge suggestion acceptance, and personal document worldview verification without leaving /syndication.
+// Stage 2 (Ingestion & Publication): Direct KB Reference Layer (+ 직접 연결, Reverse: 1999 -> 제과 with zero themes), One-Stop Ingest, inline worldview judgement guardrail, and ?stage=publish backward compatibility.
+// Stage 3 (Mediation Hub): Inline contribution approval and direct-KB based_on_real bridge suggestion acceptance without leaving /syndication. The hub has no worldview queue: a document has no worldview of its own.
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -20,7 +20,7 @@ function resolvePython() {
 
 function buildValidPayload(title, bodyText, entities = [], extra = {}) {
   return {
-    schema_version: 'agent-extract-v3',
+    schema_version: 'agent-extract-v4',
     summary: `${title} summary describing synthetic test subjects.`,
     detail: buildAdocDetail(title, bodyText),
     key_claims: [`${title} contains verifiable synthetic test claims.`],
@@ -69,7 +69,7 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
     if (srv) await srv.stop();
   });
 
-  test('Stage 1 link reader -> Stage 2 direct KB layer & verify-as-real guardrail -> Stage 3 inline mediation hub', async ({ browser, request }) => {
+  test('Stage 1 link reader -> Stage 2 direct KB layer & worldview judgement guardrail -> Stage 3 inline mediation hub', async ({ browser, request }) => {
     test.setTimeout(120_000);
     const adminCookie = srv.manifest.accounts.admin.cookie_token;
     const adminWrite = srv.manifest.accounts.admin.oauth_write;
@@ -93,39 +93,35 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
     const pastrySeed = await srv.stageAndSubmit(request, adminWrite, {
       title: 'Sachertorte 1832 Origin',
       text: 'Franz Sacher created the Sachertorte in Vienna in 1832.',
-      payload: buildValidPayload('Sachertorte 1832 Origin', 'Franz Sacher created the Sachertorte in Vienna in 1832.', [{ name: 'Sachertorte', type: 'Concept', aliases: ['자허토르테'], observations: ['Real Viennese chocolate cake created in 1832.'] }], { worldview_hint: 'real' }),
+      payload: buildValidPayload('Sachertorte 1832 Origin', 'Franz Sacher created the Sachertorte in Vienna in 1832.', [{ name: 'Sachertorte', type: 'Concept', worldview: 'real', aliases: ['자허토르테'], observations: ['Real Viennese chocolate cake created in 1832.'] }]),
     });
     expect(pastrySeed.submitStatus).toBe(200);
     expect((await request.post(`${srv.origin}/api/v1/kbs/${pastryNum}/contributions`, { headers: { Authorization: `Bearer ${adminWrite}`, 'Content-Type': 'application/json' }, data: { document_id: pastrySeed.documentId } })).status()).toBe(201);
 
+    // In this story the Sachertorte is an enchanted cake: a fictional version of the real cake, thus a fictional entity (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md rule U3). A based_on_real bridge needs a fictional source entity.
     const revSeed = await srv.stageAndSubmit(request, adminWrite, {
       title: 'Reverse 1999 Vienna 1913',
-      text: 'In the fictional 1913 Vienna chapter, a character shares Sachertorte at a café.',
-      payload: buildValidPayload('Reverse 1999 Vienna 1913', 'In the fictional 1913 Vienna chapter, a character shares Sachertorte at a café.', [{ name: 'Sachertorte', type: 'Concept', aliases: [], observations: ['Fictional story clue referencing Viennese cake.'] }], { worldview_hint: 'fictional' }),
+      text: 'In the fictional 1913 Vienna chapter, a character shares an enchanted Sachertorte at a café.',
+      payload: buildValidPayload('Reverse 1999 Vienna 1913', 'In the fictional 1913 Vienna chapter, a character shares an enchanted Sachertorte at a café.', [{ name: 'Sachertorte', type: 'Concept', worldview: 'fictional', aliases: [], observations: [], fictional_observations: ['Fictional story clue referencing Viennese cake.'] }]),
     });
     expect(revSeed.submitStatus).toBe(200);
     expect((await request.post(`${srv.origin}/api/v1/kbs/${revNum}/contributions`, { headers: { Authorization: `Bearer ${adminWrite}`, 'Content-Type': 'application/json' }, data: { document_id: revSeed.documentId } })).status()).toBe(201);
 
-    // Seed 2 unverified docs in admin's now-mixed personal KB (worldview_hint omitted -> null).
-    const docStage2Unv = await srv.stageAndSubmit(request, adminWrite, {
-      title: 'Stage2 Unverified Vienna Cake Note',
+    // Seed 1 document in the personal KB of the admin whose units the seeder makes not judged (as an extraction of an older server).
+    // The worldview judgement uses the server provider of the account; in this harness the admin has the mock provider.
+    const docStage2Unjudged = await srv.stageAndSubmit(request, adminWrite, {
+      title: 'Stage2 Unjudged Vienna Cake Note',
       text: 'Historical glaze technique for Viennese apricot chocolate torte.',
-      payload: buildValidPayload('Stage2 Unverified Vienna Cake Note', 'Historical glaze technique for Viennese apricot chocolate torte.', [{ name: 'Apricot Glaze', type: 'Concept', aliases: [], observations: ['Classic pastry glaze.'] }]),
+      payload: buildValidPayload('Stage2 Unjudged Vienna Cake Note', 'Historical glaze technique for Viennese apricot chocolate torte.', [{ name: 'Apricot Glaze', type: 'Concept', worldview: 'real', aliases: [], observations: ['Classic pastry glaze.'] }]),
     });
-    expect(docStage2Unv.submitStatus).toBe(200);
-
-    const docStage3Unv = await srv.stageAndSubmit(request, adminWrite, {
-      title: 'Stage3 Unverified Vienna Café Note',
-      text: 'Real-world Vienna coffeehouse directory from 1910.',
-      payload: buildValidPayload('Stage3 Unverified Vienna Café Note', 'Real-world Vienna coffeehouse directory from 1910.', [{ name: 'Vienna Coffeehouse', type: 'Concept', aliases: [], observations: ['Historical coffeehouse.'] }]),
-    });
-    expect(docStage3Unv.submitStatus).toBe(200);
+    expect(docStage2Unjudged.submitStatus).toBe(200);
+    srv.runSeeder(['unjudge-document', docStage2Unjudged.documentId]);
 
     // Seed member's real doc + pending contribution to 제과 + pending direct-KB based_on_real bridge suggestion (Reverse: 1999 -> 제과).
     const memberRealDoc = await srv.stageAndSubmit(request, memberWrite, {
       title: 'Member Linzer Torte Record',
       text: 'Linzer torte is one of the oldest known cake recipes from Austria.',
-      payload: buildValidPayload('Member Linzer Torte Record', 'Linzer torte is one of the oldest known cake recipes from Austria.', [{ name: 'Linzer Torte', type: 'Concept', aliases: [], observations: ['Austrian lattice pastry.'] }], { worldview_hint: 'real' }),
+      payload: buildValidPayload('Member Linzer Torte Record', 'Linzer torte is one of the oldest known cake recipes from Austria.', [{ name: 'Linzer Torte', type: 'Concept', worldview: 'real', aliases: [], observations: ['Austrian lattice pastry.'] }]),
     });
     expect(memberRealDoc.submitStatus).toBe(200);
     const seeded = seedPendingMediationItems(srv, { pastryNum, revNum, memberDocId: memberRealDoc.documentId });
@@ -214,25 +210,31 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
       await expect(page.locator('[data-stage-btn="ingest"]')).toHaveAttribute('aria-current', 'page');
       await expect(page.locator('#synd-onestop-url')).toHaveValue('https://vienna.example/sachertorte');
 
-      // ── (b) Stage 2: Direct KB Reference Layer (Reverse: 1999 -> 제과, zero themes), One-Stop Ingest, Click-Route Verify Guardrail, ?stage=publish compat ──
-      // First test click-route + inline verify-as-real guardrail on admin's personal KB for docStage2Unv -> 제과.
+      // ── (b) Stage 2: Direct KB Reference Layer (Reverse: 1999 -> 제과, zero themes), One-Stop Ingest, Click-Route Judgement Guardrail, ?stage=publish compat ──
+      // First test click-route + inline worldview judgement guardrail on admin's personal KB for docStage2Unjudged -> 제과.
       await expect(page.locator(`#synd-onestop-target option[value="${pastryNum}"]`)).toBeAttached({ timeout: 15_000 });
       await page.locator('#synd-onestop-target').selectOption(pastryNum);
-      const quickRouteBtn = page.locator(`[data-quick-route-doc="${docStage2Unv.documentId}"]`);
+      const quickRouteBtn = page.locator(`[data-quick-route-doc="${docStage2Unjudged.documentId}"]`);
       await expect(quickRouteBtn).toBeVisible({ timeout: 15_000 });
       const blockedRouteResp = page.waitForResponse((res) => res.url().includes(`/kb/${pastryNum}/contributions`) && res.request().method() === 'POST');
       await quickRouteBtn.click();
-      expect((await blockedRouteResp).status()).toBe(403);
+      const blockedRoute = await blockedRouteResp;
+      expect(blockedRoute.status()).toBe(403);
+      expect((await blockedRoute.json()).error).toBe('worldview_unjudged');
 
       const guardrail = page.locator('#synd-route-guardrail');
       await expect(guardrail).toBeVisible();
-      const guardBtn = guardrail.locator('[data-guardrail-verify-route="1"]');
+      await expect(guardrail).toContainText('제과에 보내지 않았습니다');
+      await expect(guardrail).toContainText('문서에 미판정 진술이 있습니다.');
+      const guardBtn = guardrail.locator('[data-guardrail-judge-route="1"]');
       await expect(guardBtn).toBeVisible();
-      const patchUnvPromise = page.waitForResponse((res) => res.url().includes(`/api/v1/kbs/personal/documents/${docStage2Unv.documentId}`) && res.request().method() === 'PATCH');
+      await expect(guardBtn).toHaveText('세계관 판정 후 다시 보내기');
+      const judgePromise = page.waitForResponse((res) => res.url().includes(`/api/v1/kbs/personal/documents/${docStage2Unjudged.documentId}/worldview-judgement`) && res.request().method() === 'POST');
       const retryRoutePromise = page.waitForResponse((res) => res.url().includes(`/kb/${pastryNum}/contributions`) && res.request().method() === 'POST');
       await guardBtn.click();
-      expect((await patchUnvPromise).status()).toBe(200);
+      expect((await judgePromise).status()).toBe(200);
       expect((await retryRoutePromise).status()).toBe(201);
+      await expect(guardrail).toBeHidden();
 
       // Test Stage 2 One-Stop Ingest bar submitting plain text directly targeting 제과.
       await page.locator('#synd-onestop-url').fill('Vienna 1885 pastry craft reference note');
@@ -270,6 +272,9 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
       await page.locator('[data-stage-btn="mediate"]').click();
       await expect(page.locator('#panel-mediate')).toBeVisible();
       await expectNoRawKeys(page, '#panel-mediate');
+      // The hub has the filters all, contributions, and bridges. It has no worldview filter.
+      await expect(page.locator('[data-mediate-filter]')).toHaveCount(3);
+      await expect(page.locator('[data-mediate-filter="worldview"]')).toHaveCount(0);
 
       // 1) Approve pending contribution inline.
       await page.locator('[data-mediate-filter="contributions"]').click();
@@ -299,17 +304,6 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
       await page.locator('#mediate-manual-panel [data-mediate-manual-close="1"]').click();
       await expect(page.locator('#mediate-manual-panel')).toBeHidden();
 
-      // 3) Verify unverified personal document (docStage3Unv) as real inline.
-      await page.locator('[data-mediate-filter="worldview"]').click();
-      const doc3QueueBtn = page.locator(`#mediate-queue [data-mediate-key="wv:${docStage3Unv.documentId}"]`);
-      await expect(doc3QueueBtn).toBeVisible({ timeout: 15_000 });
-      await doc3QueueBtn.click();
-      const verifyBtn = page.locator(`[data-mediate-verify-real="${docStage3Unv.documentId}"]`);
-      await expect(verifyBtn).toBeVisible();
-      const verifyPromise = page.waitForResponse((res) => res.url().includes(`/api/v1/kbs/personal/documents/${docStage3Unv.documentId}`) && res.request().method() === 'PATCH');
-      await verifyBtn.click();
-      expect((await verifyPromise).status()).toBe(200);
-
       // Stayed inside /syndication throughout with zero JS errors.
       await expect(page).toHaveURL(/\/syndication\?stage=mediate/);
       expect(pageErrors).toEqual([]);
@@ -317,14 +311,14 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
       await ctx.close();
     }
 
-    // Confirm backend state: direct-KB bridge is active and docStage3Unv is verified real.
+    // Confirm backend state: the direct-KB bridge is active, and docStage2Unjudged has judged statements.
     const bridgesRes = await srv.cookieRequest('GET', `/api/v1/kbs/${revNum}/bridges`, adminCookie);
     expect(bridgesRes.status).toBe(200);
     expect((bridgesRes.json.items || []).some((b) => b.target_kind === 'kb' && b.target_kb_number === pastryNum && b.bridge_kind === 'based_on_real')).toBe(true);
 
-    const doc3After = await srv.cookieRequest('GET', `/api/v1/kbs/personal/documents/${docStage3Unv.documentId}`, adminCookie);
-    expect(doc3After.status).toBe(200);
-    expect(doc3After.json.worldview_hint).toBe('real');
+    const doc2After = await srv.cookieRequest('GET', `/api/v1/kbs/personal/documents/${docStage2Unjudged.documentId}`, adminCookie);
+    expect(doc2After.status).toBe(200);
+    expect(doc2After.json.statement_counts).toEqual({ real: 1, fictional: 0, unjudged: 0 });
   });
 
   test('Phase 4: fictional KB opens with auto-2.5D ON from public real KB and supports inline opt-out', async ({ browser, request }) => {
@@ -337,13 +331,14 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
     expect(loreKb.status).toBe(201);
     const loreNum = loreKb.json.knowledge_base.number;
 
+    // The auto-reference to a public real KB starts only from a fictional entity. In this story the Sachertorte is a fictional version of the real cake (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md rule U3).
     const loreSeed = await srv.stageAndSubmit(request, adminWrite, {
       title: 'Zero Setup Sachertorte Clues',
-      text: 'A detective spots Sachertorte at a Vienna patisserie.',
-      payload: buildValidPayload('Zero Setup Sachertorte Clues', 'A detective spots Sachertorte at a Vienna patisserie.', [
-        { name: 'Sachertorte', type: 'Concept', aliases: [], observations: ['Fictional bakery mystery clue.'] },
-        { name: 'Detective', type: 'Person', aliases: [], observations: ['Lead investigator in Vienna.'] },
-      ], { worldview_hint: 'fictional' }),
+      text: 'A detective spots a talking Sachertorte at a Vienna patisserie.',
+      payload: buildValidPayload('Zero Setup Sachertorte Clues', 'A detective spots a talking Sachertorte at a Vienna patisserie.', [
+        { name: 'Sachertorte', type: 'Concept', worldview: 'fictional', aliases: [], observations: [], fictional_observations: ['Fictional bakery mystery clue.'] },
+        { name: 'Detective', type: 'Person', worldview: 'fictional', aliases: [], observations: [], fictional_observations: ['Lead investigator in Vienna.'] },
+      ]),
     });
     expect(loreSeed.submitStatus).toBe(200);
     expect((await request.post(`${srv.origin}/api/v1/kbs/${loreNum}/contributions`, { headers: { Authorization: `Bearer ${adminWrite}`, 'Content-Type': 'application/json' }, data: { document_id: loreSeed.documentId } })).status()).toBe(201);

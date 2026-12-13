@@ -115,6 +115,8 @@
         if(lineIcon) html += '<span class="cmd-palette-icon" aria-hidden="true">' + lineIcon + '</span>';
         else if(row.icon) html += '<span class="cmd-palette-icon" aria-hidden="true">' + esc(row.icon) + '</span>';
         html += '<span class="cmd-palette-label">' + esc(row.label) + '</span>';
+        // `badgeHtml` is markup of a shared helper (ClaireUi.worldviewBadge), not text of the row.
+        if(row.badgeHtml) html += row.badgeHtml;
         if(row.meta) html += '<span class="cmd-palette-meta">' + esc(row.meta) + '</span>';
         html += '</button>';
         rowIdx++;
@@ -171,6 +173,8 @@
     return matched.map(n => ({
       icon: '●',
       label: n.label || n.id,
+      // The worldview mark of the entity (normalizeGraphPayload in app.js: unitWorldview, mixed). A unit that is not judged has no mark.
+      badgeHtml: (window.ClaireUi && typeof window.ClaireUi.worldviewBadge === 'function') ? window.ClaireUi.worldviewBadge({worldview: n.unitWorldview || null, mixed: !!n.mixed}) : '',
       meta: n.group || '',
       run: () => { if(config && typeof config.onSelectEntity === 'function') config.onSelectEntity(n); }
     }));

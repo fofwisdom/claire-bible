@@ -10,7 +10,7 @@ const ctxData = {};
 
 function buildPayload(title, bodyText, entities = [], relations = [], extra = {}) {
   return {
-    schema_version: 'agent-extract-v3',
+    schema_version: 'agent-extract-v4',
     summary: `${title} summary for Phase 2/3 E2E verification.`,
     detail: buildAdocDetail(title, bodyText),
     key_claims: [`${title} states deterministic Phase 2/3 test facts.`],
@@ -69,21 +69,21 @@ test.describe.serial('Phase 2/3 Web UI E2E Workflows', () => {
         'Real Engineering Architecture',
         realText,
         [
-          { name: 'AlphaTool', type: 'Tool', aliases: [], observations: ['Primary CLI tool.'] },
-          { name: 'BetaTool', type: 'Tool', aliases: [], observations: ['Core build tool.'] },
-          { name: 'GammaTool', type: 'Tool', aliases: [], observations: ['Packaging runtime.'] },
-          { name: 'DeltaTool', type: 'Tool', aliases: [], observations: ['Deployment daemon.'] },
-          { name: 'Ada', type: 'Person', aliases: [], observations: ['Lead architect.'] },
-          { name: 'Acme', type: 'Org', aliases: [], observations: ['Engineering org.'] },
+          { name: 'AlphaTool', type: 'Tool', worldview: 'real', aliases: [], observations: ['Primary CLI tool.'] },
+          { name: 'BetaTool', type: 'Tool', worldview: 'real', aliases: [], observations: ['Core build tool.'] },
+          { name: 'GammaTool', type: 'Tool', worldview: 'real', aliases: [], observations: ['Packaging runtime.'] },
+          { name: 'DeltaTool', type: 'Tool', worldview: 'real', aliases: [], observations: ['Deployment daemon.'] },
+          { name: 'Ada', type: 'Person', worldview: 'real', aliases: [], observations: ['Lead architect.'] },
+          { name: 'Acme', type: 'Org', worldview: 'real', aliases: [], observations: ['Engineering org.'] },
         ],
         [
-          { source: 'AlphaTool', target: 'BetaTool', type: 'integrates_with' },
-          { source: 'AlphaTool', target: 'BetaTool', type: 'part_of' },
-          { source: 'AlphaTool', target: 'BetaTool', type: 'competes_with' },
-          { source: 'BetaTool', target: 'GammaTool', type: 'part_of' },
-          { source: 'GammaTool', target: 'DeltaTool', type: 'part_of' },
-          { source: 'GammaTool', target: 'DeltaTool', type: 'competes_with' },
-          { source: 'AlphaTool', target: 'Ada', type: 'authored_by' },
+          { source: 'AlphaTool', target: 'BetaTool', type: 'integrates_with', worldview: 'real' },
+          { source: 'AlphaTool', target: 'BetaTool', type: 'part_of', worldview: 'real' },
+          { source: 'AlphaTool', target: 'BetaTool', type: 'competes_with', worldview: 'real' },
+          { source: 'BetaTool', target: 'GammaTool', type: 'part_of', worldview: 'real' },
+          { source: 'GammaTool', target: 'DeltaTool', type: 'part_of', worldview: 'real' },
+          { source: 'GammaTool', target: 'DeltaTool', type: 'competes_with', worldview: 'real' },
+          { source: 'AlphaTool', target: 'Ada', type: 'authored_by', worldview: 'real' },
         ],
       ),
     });
@@ -96,7 +96,7 @@ test.describe.serial('Phase 2/3 Web UI E2E Workflows', () => {
     const altDoc = await srv.stageAndSubmit(fetchReq, adminWrite, {
       title: 'Alt Reference Note',
       text: altText,
-      payload: buildPayload('Alt Reference Note', altText, [{ name: 'AlphaTool', type: 'Tool', aliases: [], observations: ['Shared tool entry.'] }], []),
+      payload: buildPayload('Alt Reference Note', altText, [{ name: 'AlphaTool', type: 'Tool', worldview: 'real', aliases: [], observations: ['Shared tool entry.'] }], []),
     });
     expect(altDoc.submitStatus, JSON.stringify(altDoc.json)).toBe(200);
     expect((await srv.cookieRequest('POST', `/api/v1/kbs/${ctxData.realAltNum}/contributions`, adminCookie, { document_id: altDoc.documentId })).status).toBe(201);
@@ -110,11 +110,11 @@ test.describe.serial('Phase 2/3 Web UI E2E Workflows', () => {
         'Chronicle 1999 Lore',
         ficText,
         [
-          { name: 'Chronicle 1999', type: 'Tool', aliases: [], observations: ['Fictional tactical RPG.'] },
-          { name: 'Vesper', type: 'Person', aliases: [], observations: ['Protagonist of Chronicle 1999.'] },
-          { name: 'Starlight Blade', type: 'Tool', aliases: [], observations: ['Relic weapon.'] },
+          { name: 'Chronicle 1999', type: 'Tool', worldview: 'real', aliases: [], observations: ['Fictional tactical RPG.'] },
+          { name: 'Vesper', type: 'Person', worldview: 'fictional', aliases: [], observations: ['Protagonist of Chronicle 1999.'] },
+          { name: 'Starlight Blade', type: 'Tool', worldview: 'fictional', aliases: [], observations: ['Relic weapon.'] },
         ],
-        [{ source: 'Vesper', target: 'Starlight Blade', type: 'uses' }],
+        [{ source: 'Vesper', target: 'Starlight Blade', type: 'uses', worldview: 'fictional' }],
       ),
     });
     expect(ficDoc.submitStatus).toBe(200);
@@ -129,11 +129,11 @@ test.describe.serial('Phase 2/3 Web UI E2E Workflows', () => {
         'Developer Interview on Chronicle 1999',
         memText,
         [
-          { name: 'Ada', type: 'Person', aliases: [], observations: ['Real-world engineer.'] },
-          { name: 'Vesper', type: 'Person', aliases: [], observations: ['Character discussed in interview.'] },
-          { name: 'Chronicle 1999', type: 'Tool', aliases: [], observations: ['Game covered in interview.'] },
+          { name: 'Ada', type: 'Person', worldview: 'real', aliases: [], observations: ['Real-world engineer.'] },
+          { name: 'Vesper', type: 'Person', worldview: 'fictional', aliases: [], observations: ['Character discussed in interview.'] },
+          { name: 'Chronicle 1999', type: 'Tool', worldview: 'real', aliases: [], observations: ['Game covered in interview.'] },
         ],
-        [{ source: 'Ada', target: 'Chronicle 1999', type: 'related_to' }],
+        [{ source: 'Ada', target: 'Chronicle 1999', type: 'related_to', worldview: 'real' }],
       ),
     });
     expect(memDoc.submitStatus, JSON.stringify(memDoc.json)).toBe(200);
@@ -362,14 +362,14 @@ test.describe.serial('Phase 2/3 Web UI E2E Workflows', () => {
     await expect(page.locator('#admin-graph-contradictions[data-e2e-stale="1"]')).toHaveCount(0);
     await expect(contraCard.locator(`tr[data-contradiction-group][data-contradiction-kb="${ctxData.realCanonNum}"]`)).toHaveCount(0);
 
-    // TBox Schema Viewer: 16 classes + interactive pick, then 11 relations + search.
+    // TBox Schema Viewer: 19 classes + interactive pick, then 14 relations + search.
     const schemaCard = page.locator('#admin-graph-tbox-schema');
-    await expect(schemaCard.locator('[data-tbox-class]')).toHaveCount(16);
+    await expect(schemaCard.locator('[data-tbox-class]')).toHaveCount(19);
     await schemaCard.locator('[data-tbox-pick-class="Agent"]').click();
     await expect(schemaCard.locator('[data-tbox-class="Agent"]')).toHaveAttribute('data-selected', 'true');
 
     await schemaCard.locator('[data-tbox-schema-tab="relations"]').click();
-    await expect(schemaCard.locator('#admin-graph-tbox-rel-tbody tr[data-tbox-relation]')).toHaveCount(11);
+    await expect(schemaCard.locator('#admin-graph-tbox-rel-tbody tr[data-tbox-relation]')).toHaveCount(14);
     await schemaCard.locator('#admin-graph-tbox-rel-search').fill('integrates_with');
     await expect(schemaCard.locator('#admin-graph-tbox-rel-tbody tr[data-tbox-relation]')).toHaveCount(1);
     await expect(schemaCard.locator('#admin-graph-tbox-rel-tbody tr[data-tbox-relation="integrates_with"]')).toBeVisible();

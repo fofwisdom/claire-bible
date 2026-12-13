@@ -391,7 +391,9 @@
 
   // The text of a failed request or of a reason code: the catalog text of the code ("kb.err.<code>", or "kb.reason.<code>" for a reason code of a decision) when there is one, else the general text with the code.
   function errorText(res) {
-    var code = String((res && res.error) || "");
+    var err = res && res.error;
+    // A route of /api/v1 gives the error envelope {"error": {"code", "message", ...}}.
+    var code = String((err && typeof err === "object" ? err.code : err) || "");
     // The knowledge base routes give 404 with the text "theme not found" for a knowledge base that is not there or that the requester cannot read.
     if (code === "theme not found") code = "kb_not_found";
     if (/^[a-z0-9_]+$/.test(code)) {
@@ -402,6 +404,67 @@
       }
     }
     return t("kb.err.failed", { error: code });
+  }
+
+  // Worldview marks of knowledge units (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 16). ``unit`` is an entity of an API response: ``worldview`` is "real", "fictional", or null (not judged), and ``mixed`` is true for a real entity with a minimum of one fictional statement (rule U5). An entity that is not judged gets no mark.
+  function worldviewKind(unit) {
+    var wv = unit && unit.worldview;
+    if (wv === "real") return unit.mixed ? "mixed" : "real";
+    if (wv === "fictional") return "fictional";
+    return null;
+  }
+
+  var WORLDVIEW_TAG_CLASS = { real: "acc", fictional: "fic", mixed: "mix" };
+
+  function worldviewBadge(unit) {
+    var kind = worldviewKind(unit);
+    if (!kind) return "";
+    return '<span class="claire-tag wv-badge ' + WORLDVIEW_TAG_CLASS[kind] + '" data-worldview="' + kind + '" title="' + esc(t("worldview.unit." + kind + "_title")) + '">' + esc(t("worldview.unit." + kind)) + "</span>";
+  }
+
+  // The mark of one statement (an observation or a relation) that is true only in a fiction. Other statements get no mark.
+  function fictionMark(worldview) {
+    if (worldview !== "fictional") return "";
+    return '<span class="claire-tag fic wv-mark" data-worldview-mark="fictional" title="' + esc(t("worldview.statement.fictional_title")) + '">' + esc(t("worldview.statement.fictional")) + "</span>";
+  }
+
+  // The counts of the statements of a document by worldview: {"real", "fictional", "unjudged"} (GET /document, GET /documents). No counts give no text.
+  function statementCountsHtml(counts) {
+    if (!counts || typeof counts !== "object") return "";
+    var parts = ["real", "fictional", "unjudged"].map(function (key) {
+      var n = Number(counts[key]) || 0;
+      return '<span data-statement-count="' + key + '" data-count="' + n + '">' + esc(t("worldview.counts." + key, { count: n })) + "</span>";
+    });
+    return '<span class="wv-counts" data-statement-counts title="' + esc(t("worldview.counts.title")) + '">' + parts.join(' <span aria-hidden="true">·</span> ') + "</span>";
+  }
+
+  // The text of a response of the worldview judgement routes (POST /api/v1/kbs/personal/documents/{id}/worldview-judgement and POST /api/v1/kbs/personal/worldview-judgement). ``res`` is the result of ``request``.
+  var JUDGEMENT_DONE = { judged: true, already_judged: true, graph_updated: true };
+
+  function judgementText(res) {
+    if (!res || !res.ok || !res.data) {
+      var code = res && res.data && res.data.error && typeof res.data.error === "object" ? res.data.error.code : (res && res.error);
+      var key = "worldview.judge.err." + code;
+      var text = t(key);
+      return text !== key ? text : errorText({ error: code });
+    }
+    var docs = res.data.documents || [];
+    if (res.data.cancelled) return t("worldview.judge.cancelled");
+    if (!docs.length) return res.data.stopped_reason ? t("worldview.judge.stopped", { reason: res.data.stopped_reason }) : t("worldview.judge.none");
+    if (docs.length === 1 && !res.data.stopped_reason) return judgementStatusText(docs[0]);
+    var done = docs.filter(function (d) { return JUDGEMENT_DONE[d.status]; }).length;
+    var text2 = t("worldview.judge.summary", { done: done, total: docs.length });
+    if (done < docs.length) text2 += " " + t("worldview.judge.summary_open", { count: docs.length - done });
+    if (res.data.stopped_reason) text2 += " " + t("worldview.judge.stopped", { reason: res.data.stopped_reason });
+    return text2;
+  }
+
+  function judgementStatusText(doc) {
+    return t("worldview.judge.status." + doc.status, { error: doc.error || "" });
+  }
+
+  function judgementDone(doc) {
+    return !!(doc && JUDGEMENT_DONE[doc.status]);
   }
 
   function enhanceTabs(rootNode) {
@@ -725,6 +788,12 @@
     request: request,
     yieldToMain: yieldToMain,
     errorText: errorText,
+    worldviewKind: worldviewKind,
+    worldviewBadge: worldviewBadge,
+    fictionMark: fictionMark,
+    statementCountsHtml: statementCountsHtml,
+    judgementText: judgementText,
+    judgementDone: judgementDone,
     enhance: enhance,
     enhanceSwitches: enhanceSwitches,
     renderChips: renderChips,

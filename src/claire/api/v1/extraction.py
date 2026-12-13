@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from starlette.datastructures import UploadFile
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from ...collaboration import worldview as worldview_mod
 from ...ingest import client_extraction as ce
 from ...store import db as dbm
 from ._context import (
@@ -21,7 +20,6 @@ from ._context import (
     read_v1_json_dict,
     reject_foreign_kb_input,
     reject_retired_params,
-    resolve_kb,
     resolve_personal_kb_context,
 )
 from .errors import V1Error, v1_endpoint
@@ -81,42 +79,8 @@ def build_extraction_handlers(ctx: V1Context) -> dict[str, Any]:
     async def get_extraction_spec(request: Request) -> JSONResponse:
         enforce_v1_auth_policy(request)
         reject_retired_params(request)
-        has_kb = "kb" in request.query_params
-        has_wv = "worldview" in request.query_params
-        raw_kb = request.query_params.get("kb")
-        raw_wv = request.query_params.get("worldview")
-        if has_wv and raw_wv not in worldview_mod.WORLDVIEWS:
-            try:
-                ce.get_extraction_spec(cast(Any, raw_wv))
-            except ce.ClientExtractionError as exc:
-                raise _extraction_v1_error(exc) from exc
-        if has_kb:
-            kb = resolve_kb(ctx, request, capability="read", kb_param=raw_kb or "")
-
-            def _read_kb_wv() -> worldview_mod.Worldview:
-                if ctx.settings.db_file.is_file():
-                    conn = dbm.connect_existing(ctx.settings.db_file, readonly=True)
-                    try:
-                        return worldview_mod.effective_worldview(conn, kb.id)
-                    except (KeyError, ValueError):
-                        pass
-                    finally:
-                        conn.close()
-                if kb.effective_knowledge_type == "fictional" or (kb.effective_knowledge_type is None and kb.knowledge_type == "fictional"):
-                    return "fictional"
-                return "real"
-
-            kb_wv = await asyncio.to_thread(_read_kb_wv)
-            if has_wv and raw_wv != kb_wv:
-                raise V1Error(400, "worldview_mismatch", f"Requested worldview {raw_wv!r} does not match knowledge base worldview {kb_wv!r}")
-            target_worldview: worldview_mod.Worldview = kb_wv
-        else:
-            target_worldview = raw_wv if (has_wv and raw_wv in worldview_mod.WORLDVIEWS) else "real"  # type: ignore[assignment]
-        try:
-            spec = ce.get_extraction_spec(target_worldview)
-        except ce.ClientExtractionError as exc:
-            raise _extraction_v1_error(exc) from exc
-        payload = ExtractionSpecResponse.model_validate(spec)
+        # One specification serves each personal knowledge base (`agent-extract-v4`): the agent judges the worldview of each unit. The route reads no knowledge base and no worldview.
+        payload = ExtractionSpecResponse.model_validate(ce.get_extraction_spec())
         return JSONResponse(payload.model_dump())
 
     @v1_endpoint
@@ -501,7 +465,6 @@ def build_extraction_handlers(ctx: V1Context) -> dict[str, Any]:
                 proposals_logged=res.get("proposals_logged"),
                 permalink_url=res.get("permalink_url"),
                 relations_dropped=[dict(item) for item in res["relations_dropped"]] if res.get("relations_dropped") is not None else None,
-                notices=[dict(item) for item in res["notices"]] if res.get("notices") is not None else None,
                 judgement_requests=[dict(item) for item in res["judgement_requests"]] if res.get("judgement_requests") is not None else None,
                 judgements=dict(res["judgements"]) if res.get("judgements") is not None else None,
                 lease_expires_at=float(res["lease_expires_at"]) if res.get("lease_expires_at") is not None else None,

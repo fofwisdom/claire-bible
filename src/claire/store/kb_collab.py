@@ -736,40 +736,21 @@ def purge_account(conn: sqlite3.Connection, account_id: int, *, delete_activity_
 
 # --- reputation (design Section 8.6) -------------------------------------------------------------
 
-_REPUTATION_KEYS = ("account_id", "level", "fiction_share", "fiction_like_documents", "approval_rate", "decisions", "computed_at", "campaign_day")
+_REPUTATION_KEYS = ("account_id", "level", "approval_rate", "decisions", "computed_at")
 
 
-def save_reputation(conn: sqlite3.Connection, *, account_id: int, level: str, fiction_share: float, fiction_like_documents: int, approval_rate: float | None, decisions: int, now: float | None = None) -> None:
+def save_reputation(conn: sqlite3.Connection, *, account_id: int, level: str, approval_rate: float | None, decisions: int, now: float | None = None) -> None:
     ts = time.time() if now is None else now
     conn.execute(
-        "INSERT INTO account_reputation (account_id, level, fiction_share, fiction_like_documents, approval_rate, decisions, computed_at) VALUES (?, ?, ?, ?, ?, ?, ?) "
-        "ON CONFLICT(account_id) DO UPDATE SET level=excluded.level, fiction_share=excluded.fiction_share, fiction_like_documents=excluded.fiction_like_documents, "
-        "approval_rate=excluded.approval_rate, decisions=excluded.decisions, computed_at=excluded.computed_at",
-        (int(account_id), level, float(fiction_share), int(fiction_like_documents), approval_rate, int(decisions), ts),
+        "INSERT INTO account_reputation (account_id, level, approval_rate, decisions, computed_at) VALUES (?, ?, ?, ?, ?) "
+        "ON CONFLICT(account_id) DO UPDATE SET level=excluded.level, approval_rate=excluded.approval_rate, decisions=excluded.decisions, computed_at=excluded.computed_at",
+        (int(account_id), level, approval_rate, int(decisions), ts),
     )
 
 
 def get_reputation(conn: sqlite3.Connection, account_id: int) -> dict[str, Any] | None:
     row = conn.execute(f"SELECT {', '.join(_REPUTATION_KEYS)} FROM account_reputation WHERE account_id=?", (int(account_id),)).fetchone()
     return None if row is None else dict(zip(_REPUTATION_KEYS, tuple(row)))
-
-
-def take_campaign_day(conn: sqlite3.Connection, account_id: int, day: str) -> bool:
-    """True one time for each account and day: the standing message of the campaign shows with the first ingest of the day (design Section 8.7 rule 3). The account must have a stored reputation. No commit."""
-    cur = conn.execute("UPDATE account_reputation SET campaign_day=? WHERE account_id=? AND (campaign_day IS NULL OR campaign_day != ?)", (day, int(account_id), day))
-    return cur.rowcount == 1
-
-
-def roots_in_fictional_kbs(conn: sqlite3.Connection, account_id: int) -> set[str]:
-    """The root documents that the account contributed to a shared knowledge base of the type ``fictional``, where the contribution is visible or approved."""
-    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(knowledge_bases)").fetchall()}
-    kt_expr = "COALESCE(k.effective_knowledge_type, k.knowledge_type)" if "effective_knowledge_type" in cols else "k.knowledge_type"
-    rows = conn.execute(
-        f"SELECT c.root_document_id FROM kb_contributions c JOIN knowledge_bases k ON k.id = c.kb_id "
-        f"WHERE c.contributor_account_id=? AND {kt_expr}='fictional' AND c.root_document_id IS NOT NULL AND (c.state='visible' OR c.approved_at IS NOT NULL) AND c.state NOT IN ('rejected', 'removed')",
-        (int(account_id),),
-    ).fetchall()
-    return {str(r[0]) for r in rows}
 
 
 def decisions_of_account(conn: sqlite3.Connection, account_id: int, *, since: float, origins: tuple[str, ...], reasons: tuple[str, ...]) -> list[dict[str, Any]]:

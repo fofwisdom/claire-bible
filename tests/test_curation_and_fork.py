@@ -17,7 +17,7 @@ from claire.store import kb_collab
 from claire.store import themes as themes_store
 
 ANN, BEN, CHO = 2, 3, 4
-OTHER = {"summary": "Mars is a planet.", "key_claims": [], "entities": [{"name": "Mars", "type": "Concept", "aliases": [], "observations": ["A planet."]}], "relations": []}
+OTHER = {"summary": "Mars is a planet.", "key_claims": [], "entities": [{"name": "Mars", "type": "Concept", "aliases": [], "worldview": "real", "observations": ["A planet."]}], "relations": []}
 
 
 def _number(world, account_id: int) -> str:  # noqa: F811

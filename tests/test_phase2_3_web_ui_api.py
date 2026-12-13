@@ -219,15 +219,15 @@ def test_tbox_reconcile_overview_and_proposition_resolution_endpoints(api_env: A
     assert c.post("/api/admin/graph/tbox/reconcile", headers={**api_env.admin, "Origin": "https://evil.example"}, json={"kb": "all"}).status_code == 403
     assert c.patch(f"/api/admin/graph/propositions/{api_env.prop_part_id}", headers={**api_env.admin, "Origin": "https://evil.example"}, json={"kb": SHARED_REAL_NUM, "action": "retract"}).status_code == 403
 
-    # TBox schema exposes all 16 classes and 11 relations.
+    # TBox schema exposes all 19 classes and 14 relations.
     head_schema = c.head("/api/admin/graph/tbox/schema", headers=api_env.admin)
     assert head_schema.status_code == 200
     schema_res = c.get("/api/admin/graph/tbox/schema", headers=api_env.admin)
     assert schema_res.status_code == 200
     schema = schema_res.json()
-    assert schema["version"] == "tbox-v1"
-    assert len(schema["classes"]) == len(CLASSES) == 16
-    assert len(schema["relations"]) == len(RELATIONS) == 11
+    assert schema["version"] == "tbox-v2"
+    assert len(schema["classes"]) == len(CLASSES) == 19
+    assert len(schema["relations"]) == len(RELATIONS) == 14
     agent_cls = next(cls for cls in schema["classes"] if cls["name"] == "Agent")
     assert "Work" in agent_cls["disjoint_with"]
     part_of_rel = next(rel for rel in schema["relations"] if rel["name"] == "part_of")

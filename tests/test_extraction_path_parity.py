@@ -22,8 +22,8 @@ from dataclasses import dataclass
 from dataclasses import fields as dataclass_fields
 from dataclasses import is_dataclass
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Annotated, Any, Literal, NamedTuple, Self, TypeAliasType, TypedDict, get_args, get_origin, is_typeddict
+from types import SimpleNamespace, UnionType
+from typing import Annotated, Any, Literal, NamedTuple, Self, TypeAliasType, TypedDict, Union, get_args, get_origin, is_typeddict
 
 import pytest
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
@@ -209,8 +209,26 @@ def _validator_modes(model: type[BaseModel]) -> dict[tuple[str, str], str]:
     return {(kind, name): form["mode"] for kind in _VALIDATOR_KINDS for name, form in forms[kind].items()}
 
 
-def pt1_content_field_problems(levels: dict[str, tuple[type[BaseModel], type[BaseModel]]], api_required: set[str]) -> list[str]:
-    """Each agent model inherits its reference model, and each reference field has the same definition on the agent model. The agent schema can require a payload field that the reference does not require only when the JSON schema of the API path (`api_required`) requires it."""
+def _annotation_without_none(annotation: Any) -> Any:
+    """The annotation without `None`: the type of a field that a schema requires with a value that is not null."""
+    if get_origin(annotation) not in (Union, UnionType):
+        return annotation
+    args = tuple(arg for arg in get_args(annotation) if arg is not type(None))
+    return args[0] if len(args) == 1 else Union[args]
+
+
+def pt1_api_required(levels: dict[str, tuple[type[BaseModel], type[BaseModel]]]) -> dict[str, set[str]]:
+    """The fields that the JSON schema of the API path (`ExtractionResult.extraction_json_schema`) requires, by level. The payload level is the root of the schema; each other level is the `$defs` entry of its reference model."""
+    schema = ExtractionResult.extraction_json_schema()
+    required: dict[str, set[str]] = {}
+    for level, (_, reference_model) in levels.items():
+        part = schema if level == "payload" else schema["$defs"][reference_model.__name__]
+        required[level] = set(part.get("required", []))
+    return required
+
+
+def pt1_content_field_problems(levels: dict[str, tuple[type[BaseModel], type[BaseModel]]], api_required: dict[str, set[str]]) -> list[str]:
+    """Each agent model inherits its reference model, and each reference field has the same definition on the agent model. The agent schema can require a field that the reference does not require only when the JSON schema of the API path requires it at the same level (`api_required`, level -> field names). Such a field can also remove `None` from the reference type, because the JSON schema of the API path also refuses null for a required field (for example `worldview` of an entity, KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 5)."""
     problems: list[str] = []
     agent_level_of = {agent_model: level for level, (agent_model, _) in levels.items()}
     reference_level_of = {reference_model: level for level, (_, reference_model) in levels.items()}
@@ -226,11 +244,12 @@ def pt1_content_field_problems(levels: dict[str, tuple[type[BaseModel], type[Bas
             agent_definition = _field_definition(agent_info, agent_level_of)
             reference_definition = _field_definition(reference_info, reference_level_of)
             if agent_info.is_required() and not reference_info.is_required():
-                if not (level == "payload" and name in api_required):
+                if name not in api_required.get(level, set()):
                     problems.append(f"{where}: the agent schema requires a field that the JSON schema of the API path does not require")
                 for key in ("default", "default_factory"):
                     agent_definition.pop(key)
                     reference_definition.pop(key)
+                reference_definition["annotation"] = _shape(_annotation_without_none(reference_info.annotation), reference_level_of)
             elif agent_info.is_required() != reference_info.is_required():
                 problems.append(f"{where}: the reference requires the field and the agent schema does not")
             for key, agent_value in agent_definition.items():
@@ -409,9 +428,16 @@ def test_pt1_agent_fields_minus_envelope_equal_reference_fields():
 
 
 def test_pt1_content_fields_have_the_reference_definition():
-    # The JSON schema that the LLM providers get requires these content fields. The agent schema can require a content field only when this list has it.
-    api_required = set(ExtractionResult.extraction_json_schema()["required"])
+    # The JSON schema that the LLM providers get requires these content fields at each level. The agent schema can require a content field only when this list has it at the same level.
+    api_required = pt1_api_required(LEVELS)
+    assert {"worldview"} <= api_required["entity"] and {"worldview"} <= api_required["relation"]
     assert pt1_content_field_problems(LEVELS, api_required) == []
+
+
+def test_pt1_content_field_problems_reports_a_required_field_that_the_api_schema_does_not_require():
+    api_required = pt1_api_required(LEVELS)
+    api_required["entity"] = api_required["entity"] - {"worldview"}
+    assert _problem_places(pt1_content_field_problems(LEVELS, api_required)) == ["entity.worldview"]
 
 
 def test_pt1_field_definition_has_each_wire_attribute_of_field_info():
@@ -633,7 +659,7 @@ def _problem_places(problems: list[str]) -> list[str]:
 
 
 def test_pt1_content_field_problems_reports_a_changed_field_definition():
-    problems = pt1_content_field_problems({"relation": (_MutantDescriptionRelation, ExtractedRelation)}, set())
+    problems = pt1_content_field_problems({"relation": (_MutantDescriptionRelation, ExtractedRelation)}, pt1_api_required(LEVELS))
     assert _problem_places(problems) == ["relation.proposed_type.description"]
 
 
@@ -741,35 +767,36 @@ PT2_DETAIL = "= Acme ships Widget\n\n== Summary\n\nAcme ships the *Widget* data 
 # Each case of the `PT2` fixture of the design. The comment of each item names the case.
 PT2_ENTITIES: list[ExtractedEntity] = [
     # A Gate 1 link to a seed entity: the alias "ACME" of the seed "Acme Corp".
-    ExtractedEntity(name="ACME", type="Org", aliases=[], observations=["Funds the work on Widget"]),
+    ExtractedEntity(name="ACME", type="Org", worldview="real", aliases=[], observations=["Funds the work on Widget"]),
     # An FTS-borderline entity: the judge of the API path is asked about the seed "Acme Corp" (`D5`). In the main comparison the judge says no; in the `D5` variant it says yes.
-    ExtractedEntity(name="Acme Corporation", type="Org", aliases=[], observations=["Ships the Widget data tool"]),
+    ExtractedEntity(name="Acme Corporation", type="Org", worldview="real", aliases=[], observations=["Ships the Widget data tool"]),
     # A Gate 1 link to a seed entity by its name.
-    ExtractedEntity(name="Northwind Analytics", type="Org", aliases=[], observations=["Competes with ACME"]),
-    ExtractedEntity(name="Widget", type="Tool", aliases=["WX"], observations=["A data tool"]),
+    ExtractedEntity(name="Northwind Analytics", type="Org", worldview="real", aliases=[], observations=["Competes with ACME"]),
+    # A real entity with a fictional statement (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md U5 and U6): the evidence row of that statement is fictional.
+    ExtractedEntity(name="Widget", type="Tool", worldview="real", aliases=["WX"], observations=["A data tool"], fictional_observations=["In a story, a dragon guards Widget"]),
     # An alias collision inside the document: "WX" is also an alias of "Widget".
-    ExtractedEntity(name="Widget Pro", type="Tool", aliases=["WX"], observations=["The paid edition of Widget"]),
-    ExtractedEntity(name="Bob Smith", type="Person", aliases=[], observations=["Wrote Widget"]),
-    # An unknown entity type (`D11`).
-    ExtractedEntity(name="Gizmo X", type="Gizmo", aliases=[], observations=["A new gizmo"]),
+    ExtractedEntity(name="Widget Pro", type="Tool", worldview="real", aliases=["WX"], observations=["The paid edition of Widget"]),
+    ExtractedEntity(name="Bob Smith", type="Person", worldview="real", aliases=[], observations=["Wrote Widget"]),
+    # An unknown entity type (`D11`). A fictional entity: its statements are fictional evidence.
+    ExtractedEntity(name="Gizmo X", type="Gizmo", worldview="fictional", aliases=[], observations=["A new gizmo"]),
     # An entity with `proposed_type` (`D14`, `D16`).
-    ExtractedEntity(name="Ledger", type="Concept", aliases=[], observations=["Keeps the books"], proposed_type="accounting_method"),
+    ExtractedEntity(name="Ledger", type="Concept", worldview="real", aliases=[], observations=["Keeps the books"], proposed_type="accounting_method"),
 ]
 PT2_RELATIONS: list[ExtractedRelation] = [
     # A known relation.
-    ExtractedRelation(source="Widget", target="Bob Smith", type="authored_by"),
-    # A symmetric relation.
-    ExtractedRelation(source="Northwind Analytics", target="ACME", type="competes_with"),
+    ExtractedRelation(source="Widget", target="Bob Smith", type="authored_by", worldview="real"),
+    # A symmetric relation. A fictional relation between two real entities (U4).
+    ExtractedRelation(source="Northwind Analytics", target="ACME", type="competes_with", worldview="fictional"),
     # An unknown relation type without `proposed_type` (`D4`).
-    ExtractedRelation(source="Gizmo X", target="Widget", type="forks_into"),
+    ExtractedRelation(source="Gizmo X", target="Widget", type="forks_into", worldview="fictional"),
     # An unknown relation type with `proposed_type` (`D4`).
-    ExtractedRelation(source="ACME", target="Widget", type="funds", proposed_type="funds"),
+    ExtractedRelation(source="ACME", target="Widget", type="funds", worldview="real", proposed_type="funds"),
     # A domain/range violation (`D3`): a Person cannot integrate with an Org.
-    ExtractedRelation(source="Bob Smith", target="Northwind Analytics", type="integrates_with"),
+    ExtractedRelation(source="Bob Smith", target="Northwind Analytics", type="integrates_with", worldview="real"),
     # A lowercase endpoint name (`D15`). The endpoints are not "Widget Pro" and "Widget": the resolver of each path merges "Widget Pro" into "Widget" (the shared alias "WX"), and that relation becomes a self-loop only after the merge. The commit drops it (`D17`); `test_pt2_d12_corrected_payload_gives_the_same_graph` checks this. Under `D15` the lowercase name is a dangling endpoint, a dry-run error that the scripted edit removes.
-    ExtractedRelation(source="gizmo x", target="Ledger", type="related_to"),
+    ExtractedRelation(source="gizmo x", target="Ledger", type="related_to", worldview="fictional"),
     # A self-loop.
-    ExtractedRelation(source="Widget", target="Widget", type="part_of"),
+    ExtractedRelation(source="Widget", target="Widget", type="part_of", worldview="real"),
 ]
 PT2_CONTENT = ExtractionContent(summary="Acme ships the Widget data tool. Bob Smith wrote it, and Northwind Analytics competes with ACME.", key_claims=["Acme ships the Widget data tool.", "Bob Smith wrote Widget."], entities=PT2_ENTITIES, relations=PT2_RELATIONS)
 
@@ -791,7 +818,7 @@ class PT2Provider(MockProvider):
         self.same_entity = dict(same_entity or {})
         self.relationship = relationship
 
-    def extract(self, doc: Document, ontology_block: str = "", *, worldview: Literal["real", "fictional"] = "real", reference_lexicon: str = "") -> ExtractionResult:
+    def extract(self, doc: Document, ontology_block: str = "", *, reference_lexicon: str = "") -> ExtractionResult:
         result = ExtractionResult(**self.content.model_dump(), model="pt2-fixture", prompt_version="pt2-1")
         result.raw_response = self.content.model_dump_json()
         return result
@@ -1123,6 +1150,41 @@ def test_pt2_the_two_paths_store_the_same_rows(pt2_runs: SimpleNamespace) -> Non
     assert pt2_runs.done["relations_dropped"] == []
 
 
+def pt2_worldviews(snap: dict[str, Any]) -> dict[str, list[tuple[Any, ...]]]:
+    """The stored worldview of each unit of one path (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 6): each entity by its name, each proposition and each evidence row by its statement (subject, predicate, object or text), and each relation by its triple."""
+
+    def rows(table: str) -> list[dict[str, Any]]:
+        return [json.loads(text) for text in snap["rows"][table]]
+
+    def statement(prop: dict[str, Any]) -> tuple[Any, ...]:
+        return (prop["subject_entity_id"], prop["predicate"], prop["object_entity_id"] or prop["literal_text"], prop["origin"])
+
+    return {
+        "entities.worldview": sorted((row["name"], row["worldview"]) for row in rows("entities")),
+        "propositions.worldview": sorted((*statement(row), row["worldview"]) for row in rows("propositions")),
+        "proposition_evidence.worldview": sorted((*statement(json.loads(row["proposition"])), row["worldview"]) for row in rows("proposition_evidence")),
+        "relations.worldview": sorted((row["source_id"], row["type"], row["target_id"], row["origin"], row["worldview"]) for row in rows("relations")),
+    }
+
+
+def test_pt2_both_paths_store_the_same_worldview_of_each_unit(pt2_runs: SimpleNamespace) -> None:
+    """The judged content of the fixture (a fictional entity, a fictional statement of a real entity, and fictional relations) gives the same worldview columns on the two paths: `entities.worldview`, `proposition_evidence.worldview`, `propositions.worldview`, and `relations.worldview`."""
+    api, agent = pt2_worldviews(pt2_runs.api), pt2_worldviews(pt2_runs.agent)
+    assert api == agent
+    assert ("Gizmo X", "fictional") in api["entities.worldview"] and ("Widget", "real") in api["entities.worldview"]
+    widget = "<entity:widget|Tool>"
+    assert (widget, "observation", "In a story, a dragon guards Widget", "asserted", "fictional") in api["proposition_evidence.worldview"]
+    assert (widget, "observation", "A data tool", "asserted", "real") in api["proposition_evidence.worldview"]
+    assert (widget, "observation", "In a story, a dragon guards Widget", "asserted", "fictional") in api["propositions.worldview"]
+    assert ("<entity:northwind analytics|Org>", "competes_with", "<entity:acme corp|Org>", "asserted", "fictional") in api["relations.worldview"]
+    assert (widget, "authored_by", "<entity:bob smith|Person>", "asserted", "real") in api["relations.worldview"]
+    # Each asserted unit is judged, because the fixture judges each unit. A seed entity takes the worldview of the judged entity that merges into it (U8). A rule-inferred unit gets its worldview from the inference (Section 8), which this test does not check.
+    assert None not in {worldview for _, worldview in api["entities.worldview"]}
+    for column in ("propositions.worldview", "proposition_evidence.worldview", "relations.worldview"):
+        asserted = [value for value in api[column] if value[-2] == "asserted"]
+        assert asserted and None not in {value[-1] for value in asserted}, column
+
+
 def _pt2_merged_acme(snap: dict[str, Any]) -> list[str]:
     """The names of the stored entities whose name has "acme": one entity "Acme Corp" when the judge merged "Acme Corporation" into the seed."""
     return sorted(json.loads(row)["name"] for row in snap["rows"]["entities"] if "acme" in json.loads(row)["name"].casefold())
@@ -1219,7 +1281,7 @@ def test_pt2_unanswered_requests_never_merge_link_or_watch(tmp_path: Path) -> No
 
 def test_pt2_d11_abstract_type_is_a_dry_run_error_and_an_unknown_type_is_provisional(pt2_runs: SimpleNamespace, tmp_path: Path) -> None:
     """`D11`: the agent dry run refuses an abstract TBox class, and the corrected payload gives the same graph. An unknown type ("Gizmo") is provisional on each path."""
-    content = PT2_CONTENT.model_copy(update={"entities": [*PT2_CONTENT.entities, ExtractedEntity(name="Some Agency", type="Agent", aliases=[], observations=["An agency"])]})
+    content = PT2_CONTENT.model_copy(update={"entities": [*PT2_CONTENT.entities, ExtractedEntity(name="Some Agency", type="Agent", worldview="real", aliases=[], observations=["An agency"])]})
     agent = _pt2_agent_snapshot(tmp_path, content, judge=PT2Provider())
     assert "tbox_abstract_class" in agent.dry_run_codes[0]
     assert agent.dry_run_codes[-1] == []
@@ -1231,7 +1293,7 @@ def test_pt2_d11_abstract_type_is_a_dry_run_error_and_an_unknown_type_is_provisi
 
 def test_pt2_d12_corrected_payload_gives_the_same_graph(tmp_path: Path) -> None:
     """`D12`: the agent dry run refuses an alias that breaks a hard invariant ("Zed", a Person, with the alias "ACME" of the seed Org); the scripted edit removes the entity. The API path with the corrected payload stores the same graph. The relation "Widget Pro" -> "Widget" becomes a self-loop only after the resolver merges the two entities: the agent commit drops it and reports it (`D17`), as the API path drops it."""
-    content = PT2_CONTENT.model_copy(update={"entities": [*PT2_CONTENT.entities, ExtractedEntity(name="Zed", type="Person", aliases=["ACME"], observations=["A person"])], "relations": [*PT2_CONTENT.relations, ExtractedRelation(source="Widget Pro", target="Widget", type="integrates_with")]})
+    content = PT2_CONTENT.model_copy(update={"entities": [*PT2_CONTENT.entities, ExtractedEntity(name="Zed", type="Person", worldview="real", aliases=["ACME"], observations=["A person"])], "relations": [*PT2_CONTENT.relations, ExtractedRelation(source="Widget Pro", target="Widget", type="integrates_with", worldview="real")]})
     agent = _pt2_agent_snapshot(tmp_path / "agent", content, judge=PT2Provider())
     assert "hard_invariant_violation" in agent.dry_run_codes[0]
     assert agent.dry_run_codes[-1] == []
@@ -1366,7 +1428,7 @@ def test_pt3_dry_run_requests_equal_the_api_judge_inputs(variant: str, tmp_path:
 
 # The `PT3` changed-candidate case: one stored candidate that two entities of the content ask about. The SAME answer to entity 0 merges "Acme Corp" into the seed, thus the question of entity 1 about the seed has new content.
 PT3_SHARED_SEED: tuple[Entity, ...] = (Entity(id="ent_seed_acme_corporation", type="Org", name="Acme Corporation", aliases=[], observations=["Makes industrial robots"], sources=[PT2_SEED_DOC_ID]),)
-PT3_SHARED_CONTENT = ExtractionContent(summary="Acme Corp builds robots for factories, and Acme Robotics Group sells them.", key_claims=["Acme Corp builds robots for factories."], entities=[ExtractedEntity(name="Acme Corp", type="Org", aliases=[], observations=["Builds robots for factories"]), ExtractedEntity(name="Acme Robotics Group", type="Org", aliases=[], observations=["Sells factory robots"])], relations=[])
+PT3_SHARED_CONTENT = ExtractionContent(summary="Acme Corp builds robots for factories, and Acme Robotics Group sells them.", key_claims=["Acme Corp builds robots for factories."], entities=[ExtractedEntity(name="Acme Corp", type="Org", worldview="real", aliases=[], observations=["Builds robots for factories"]), ExtractedEntity(name="Acme Robotics Group", type="Org", worldview="real", aliases=[], observations=["Sells factory robots"])], relations=[])
 PT3_SHARED_SAME_ENTITY: dict[tuple[str, str], bool] = {("acme corp", "acme corporation"): True}
 
 

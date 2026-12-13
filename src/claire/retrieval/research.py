@@ -10,7 +10,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
-from ..collaboration.worldview import effective_worldview
+from ..collaboration.worldview import Worldview, effective_unit_worldview, kb_knowledge_type
 from ..expand.gate import QUALITY_MIN, RELEVANCE_MIN
 from ..store import db as dbm
 
@@ -39,6 +39,19 @@ def build_context(conn: sqlite3.Connection, node_id: str | None = None,
                          f"초록: {summ}\n{detail[:2000]}")
             focus = focus or (row["title"] or "")
     return "\n\n".join(parts), focus
+
+
+def research_worldview(conn: sqlite3.Connection, kb_id: int, node_id: str | None) -> Worldview | None:
+    """Return the worldview of a research (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 12).
+
+    Research on one entity uses the effective worldview of that entity (rule U9). Research without an entity uses the knowledge type of the knowledge base. ``None`` means that the worldview is not known (a not-judged entity of a personal knowledge base, or a personal knowledge base without an entity): the research prompt then tells the model not to mix fictional and real facts. Raises ``LookupError`` when the knowledge base does not exist.
+    """
+    kb_type = kb_knowledge_type(conn, kb_id)
+    if node_id:
+        ent = dbm.get_entity(conn, node_id, kb_id=kb_id)
+        if ent is not None:
+            return effective_unit_worldview(kb_type, ent.worldview)
+    return kb_type
 
 
 def contextual_research(settings, provider, *, query: str,
@@ -72,7 +85,7 @@ def contextual_research(settings, provider, *, query: str,
     set_progress_callback(lambda m: _p("llm", m))  # rate limit 대기 등 내부 이벤트
     try:
         kb_id = int(getattr(settings, "kb_id", 0) or 0)
-        wv = effective_worldview(conn, kb_id)
+        wv = research_worldview(conn, kb_id, node_id)
         # 테마별 Settings 사본은 kb_id를 가진다(KnowledgeBaseManager._settings_for_theme_info)
         context, focus = build_context(conn, node_id, doc_id, kb_id=settings.kb_id)
         if not context:
@@ -99,7 +112,8 @@ def contextual_research(settings, provider, *, query: str,
         _p("judge", "판정 중 — 맥락 일치·품질 채점(별도 LLM 호출)…")
         if _accepts_kwarg(provider.judge_gate, "worldview"):
             judge_fn: Any = provider.judge_gate
-            judge = judge_fn(query, context, report, worldview=wv)
+            # A judgement prompt gets `fictional` when the entity of the request is `fictional`, else `real` (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 5).
+            judge = judge_fn(query, context, report, worldview="fictional" if wv == "fictional" else "real")
         else:
             judge = provider.judge_gate(query, context, report)
         rel = float(judge.get("relevance") or 0.0)

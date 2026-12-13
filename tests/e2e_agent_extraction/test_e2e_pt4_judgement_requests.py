@@ -111,7 +111,7 @@ def _seed_payload() -> dict[str, Any]:
         summary="Acme Corporation builds industrial robot arms for the northern logistics market.",
         title="Acme plants",
         body="Acme Corporation builds industrial robot arms.",
-        entities=[{"name": "Acme Corporation", "type": "Org", "aliases": [], "observations": ["Builds industrial robot arms"]}],
+        entities=[{"name": "Acme Corporation", "type": "Org", "worldview": "real", "aliases": [], "observations": ["Builds industrial robot arms"]}],
         relations=[],
     )
 
@@ -122,12 +122,12 @@ def _near_copy_payload(judgements: dict[str, Any] | None = None) -> dict[str, An
         title="Acme RoboArm Controller",
         body="Acme Corp announced the *RoboArm Controller*.",
         entities=[
-            {"name": "Acme Corp", "type": "Org", "aliases": [], "observations": ACME_CORP_OBSERVATIONS},
-            {"name": "RoboArm Controller", "type": "Tool", "aliases": [], "observations": ["Control unit of industrial robot arms"]},
+            {"name": "Acme Corp", "type": "Org", "worldview": "real", "aliases": [], "observations": ACME_CORP_OBSERVATIONS},
+            {"name": "RoboArm Controller", "type": "Tool", "worldview": "real", "aliases": [], "observations": ["Control unit of industrial robot arms"]},
         ],
         relations=[
-            {"source": "Acme Corp", "target": "RoboArm Controller", "type": "uses"},
-            {"source": "Acme Corp", "target": "RoboArm Controller", "type": UNKNOWN_RELATION_TYPE},
+            {"source": "Acme Corp", "target": "RoboArm Controller", "type": "uses", "worldview": "real"},
+            {"source": "Acme Corp", "target": "RoboArm Controller", "type": UNKNOWN_RELATION_TYPE, "worldview": "real"},
         ],
         judgements=judgements,
     )
@@ -138,7 +138,7 @@ def _other_payload(judgements: dict[str, Any] | None = None) -> dict[str, Any]:
         summary="Acme Robotics opened research labs for warehouse automation pilots.",
         title="Acme Robotics labs",
         body="Acme Robotics opened research labs.",
-        entities=[{"name": "Acme Robotics", "type": "Org", "aliases": [], "observations": ["Opened warehouse automation labs"]}],
+        entities=[{"name": "Acme Robotics", "type": "Org", "worldview": "real", "aliases": [], "observations": ["Opened warehouse automation labs"]}],
         relations=[],
         judgements=judgements,
     )
@@ -328,11 +328,11 @@ def test_e2e_pt4_refused_answers_and_refused_schema_version(claire_factory) -> N
     doc_id, claim_token, content_hash = agent.stage_and_claim(NEAR_COPY_BODY, title="Acme RoboArm Controller")
 
     # The old protocol version: the dry run and the commit refuse it.
-    v2_payload = {**_near_copy_payload(), "schema_version": "agent-extract-v2"}
-    v2_dry = agent.submit(doc_id, claim_token, content_hash, v2_payload, dry_run=True)
-    assert v2_dry["ok"] is False and [e["code"] for e in v2_dry["errors"]] == ["unsupported_schema_version"]
-    v2_commit = agent.submit_v1(doc_id, claim_token, content_hash, v2_payload, dry_run=False)
-    assert v2_commit.status_code == 422 and [e["code"] for e in v2_commit.json()["errors"]] == ["unsupported_schema_version"]
+    old_payload = {**_near_copy_payload(), "schema_version": "agent-extract-v3"}
+    old_dry = agent.submit(doc_id, claim_token, content_hash, old_payload, dry_run=True)
+    assert old_dry["ok"] is False and [e["code"] for e in old_dry["errors"]] == ["unsupported_schema_version"]
+    old_commit = agent.submit_v1(doc_id, claim_token, content_hash, old_payload, dry_run=False)
+    assert old_commit.status_code == 422 and [e["code"] for e in old_commit.json()["errors"]] == ["unsupported_schema_version"]
 
     # The dry run issues the request ids of this claim (owner decision `PO9` option C).
     dry = agent.submit(doc_id, claim_token, content_hash, _near_copy_payload(), dry_run=True)

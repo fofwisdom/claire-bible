@@ -31,7 +31,7 @@ flowchart LR
 ## 주요 기능
 
 - **다채로운 소스 수집과 어댑터 플러그인**: 정적·동적 JS 페이지(스텔스 Fetcher 에스컬레이션), PDF(적응형 추론 및 VLM), YouTube·웹 비디오(자막/STT), RSS/Atom/JSON Feed·OPML 피드를 지원하며, 사설망·콘텐츠 가드와 격리된 적재 어댑터 플러그인(`claire.youtube`, `claire.xcom`, `claire.hoyolab` 등)을 제공한다.
-- **온톨로지 지식 그래프와 링크 확장**: 닫힌 온톨로지(11종 엔티티·11종 관계)와 도메인/레인지 규칙으로 그래프를 축적하고, 다단계 엔티티 해소, 링크 자동 확장·동일 주제 출처 병합, 중복 정리(MinHash LSH, canonical URL/콘텐츠 해시)를 수행한다.
+- **온톨로지 지식 그래프와 링크 확장**: 닫힌 온톨로지(14종 엔티티·14종 관계)와 엔티티·명제 단위의 현실/허구 판정과 도메인/레인지 규칙으로 그래프를 축적하고, 다단계 엔티티 해소, 링크 자동 확장·동일 주제 출처 병합, 중복 정리(MinHash LSH, canonical URL/콘텐츠 해시)를 수행한다.
 - **하이브리드 검색과 AsciiDoc AOT 렌더링**: SQLite FTS5(BM25, 한국어 `kiwipiepy` 형태소 분석)와 지식 베이스별 고정 임베딩 공간의 코사인 유사도, 그래프 이웃 확장을 RRF로 결합한다. 본문은 AsciiDoc 원문에서 사전 컴파일한 `detail_html`(KaTeX 수식·표·코드 지원)로 렌더링하며, AsciiDoc/Markdown 내보내기와 Asciidoctor reveal.js 프레젠테이션 저작을 지원한다.
 - **개인·공유 지식 베이스와 테마**: 단일 `claire.db` 내 `kb_id` 격리로 계정별 개인 지식 베이스와 협업용 공유 지식 베이스를 운영하며, 주제별 컬렉션 테마와 기여·검토·평판 워크플로를 제공한다.
 - **멀티 계정·보안·통합 콘솔·PWA 알림**: 싱글·네트워크 모드, 초대제 가입, 로컬 비밀번호(`scrypt`) 및 표준 OIDC 외부 IdP 로그인, 4계층 RBAC(`owner`/`write`/`readonly`/`anonymous`), 내장 OAuth 2.1 인가 서버(`/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, CIMD, RFC 7591 DCR, RFC 8707 `resource` 바인딩, RFC 8628 Device Flow, `sha256:` 불투명 토큰, `/account/mcp` 권한 부여 관리)를 지원한다. 한/영 i18n 기반 Web UI(홈 개요, 엔티티 마크 리더, 2D 그래프, 명령 팔레트, `/syndication`, `/directory`)와 `/account/*`·`/settings/*`·`/moderation/*`·`/admin/*` 통합 콘솔, 연계 요청 알림 및 PWA Web Push를 제공한다.

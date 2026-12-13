@@ -13,7 +13,7 @@ from pathlib import Path
 
 from compression import zstd
 
-from tests.test_contributions import EXTRACTION, _contribute, _personal_document, no_llm, world  # noqa: F401 (fixtures)
+from tests.test_contributions import EXTRACTION, _contribute, _judged, _personal_document, no_llm, world  # noqa: F401 (fixtures)
 
 from claire.collaboration import contributions
 from claire.core import ids
@@ -22,8 +22,8 @@ from claire.store import db as dbm
 from claire.store import kb_collab
 
 ANN, BEN, CHO = 2, 3, 4
-OTHER = {"summary": "Mars is a planet.", "key_claims": [], "entities": [{"name": "Mars", "type": "Concept", "aliases": [], "observations": ["A planet."]}], "relations": []}
-PENDING = {"summary": "Venus is a planet.", "key_claims": [], "entities": [{"name": "Venus", "type": "Concept", "aliases": [], "observations": ["A planet."]}], "relations": []}
+OTHER = _judged({"summary": "Mars is a planet.", "key_claims": [], "entities": [{"name": "Mars", "type": "Concept", "aliases": [], "observations": ["A planet."]}], "relations": []})
+PENDING = _judged({"summary": "Venus is a planet.", "key_claims": [], "entities": [{"name": "Venus", "type": "Concept", "aliases": [], "observations": ["A planet."]}], "relations": []})
 
 
 def _open_bundle(client, token: str, into: Path) -> tuple[dict, sqlite3.Connection]:
@@ -64,7 +64,7 @@ def test_e2e_moderator_makes_the_bundle_of_the_visible_content(world, no_llm, tm
     personal_id = world.manager.personal_kb_for(BEN).id
     conn = dbm.connect(world.settings.db_file)
     try:
-        copy_id = contributions.copy_document(conn, source_document_id=pending, source_kb_id=personal_id, target_kb_id=kb_id, hidden=True)
+        copy_id = contributions.copy_document(conn, source_document_id=pending, source_kb_id=personal_id, target_kb_id=kb_id, hidden=True).document_id
         kb_collab.add_contribution(conn, kb_id=kb_id, document_id=copy_id, origin="direct", state="pending", contributor_account_id=BEN, source_kb_id=personal_id, source_document_id=pending, root_kb_id=personal_id, root_document_id=pending)
         conn.commit()
     finally:

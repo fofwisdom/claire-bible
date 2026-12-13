@@ -412,7 +412,7 @@ def test_shared_kb_document_contributions_renditions_and_ct4(workspace_env) -> N
     assert report.error is None, report.error
     conn = dbm.connect(env.settings.db_file)
     try:
-        personal_doc_id = contributions.copy_document(conn, source_document_id=str(report.document_id), source_kb_id=0, target_kb_id=env.alice_personal.id, hidden=False)
+        personal_doc_id = contributions.copy_document(conn, source_document_id=str(report.document_id), source_kb_id=0, target_kb_id=env.alice_personal.id, hidden=False).document_id
         conn.commit()
     finally:
         conn.close()

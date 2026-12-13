@@ -75,8 +75,8 @@ def test_e2e_regenerate_graph_only_reset_graph_shared_and_personal_kb(tmp_path: 
             meta={"worldview_hint": "real"},
         )
         dbm.insert_document(conn, doc_pers, kb_id=0)
-        ent_pers_a = Entity(id="ent_pers_a", type="Tool", name="PersonalEngine", sources=["doc_pers_e2e"])
-        ent_pers_b = Entity(id="ent_pers_b", type="Org", name="PersonalOrg", sources=["doc_pers_e2e"])
+        ent_pers_a = Entity(id="ent_pers_a", type="Tool", name="PersonalEngine", sources=["doc_pers_e2e"], worldview="real")
+        ent_pers_b = Entity(id="ent_pers_b", type="Org", name="PersonalOrg", sources=["doc_pers_e2e"], worldview="real")
         dbm.upsert_entity(conn, ent_pers_a, kb_id=0, commit=False)
         dbm.upsert_entity(conn, ent_pers_b, kb_id=0, commit=False)
         dbm.upsert_relation(conn, Relation(source_id=ent_pers_a.id, target_id=ent_pers_b.id, type="authored_by", sources=["doc_pers_e2e"]), kb_id=0, commit=False)
@@ -320,7 +320,7 @@ def test_e2e_regenerate_graph_only_reset_graph_shared_and_personal_kb(tmp_path: 
         assert permalinks.entity_path(revived_token) == f"/entity/{core_permalink_token}"
 
         # Outbound manual bridge is restored onto new entity ID, and personal KB inbound bridge is rebound active.
-        assert apply_res["bridges_restored"] == {"restored": 1, "unmatched": 0}
+        assert apply_res["bridges_restored"] == {"restored": 1, "unmatched": 0, "refused": 0}
         assert apply_res["inbound_bridges"] == {"rebound": 1, "staled": 0, "suggestions_cleared": 0}
         restored_out = conn.execute("SELECT id, source_entity_id, origin, status FROM cross_layer_bridges WHERE source_kb_id=?", (shared_kb.id,)).fetchone()
         assert restored_out is not None and restored_out["source_entity_id"] == new_core_id and restored_out["origin"] == "manual" and restored_out["status"] == "active"

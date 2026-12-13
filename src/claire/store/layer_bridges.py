@@ -9,7 +9,7 @@ import time
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, unquote
 
 from ..core import ids
@@ -21,11 +21,15 @@ from ..ontology.bridges import (
     SUBSCRIPTION_MODES,
     SUGGESTION_STATUSES,
     BridgeKind,
+    BridgeWorldviewError,
     check_bridge_worldview,
     is_bridge_class_compatible,
     parse_bridge_kind,
 )
 from . import db as dbm
+
+if TYPE_CHECKING:
+    from ..collaboration.worldview import Worldview
 
 DEFAULT_MAX_LAYER_SUBSCRIPTIONS_PER_KB = 12
 MIN_LAYER_SUBSCRIPTIONS_LIMIT = 1
@@ -112,26 +116,69 @@ def _preview_observation(raw_observations: Any, *, max_chars: int = 160) -> str:
     return ""
 
 
-def _source_worldview_for_bridge(conn: sqlite3.Connection, source_kb_id: int, source_document_id: str | None, *, bridge_kind: BridgeKind | None = None) -> str:
-    from ..collaboration import worldview
-    from ..ontology.bridges import is_mention_bridge
+# The worldview of a bridge (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 12, rules U9 and U10). The source worldview is the effective worldview of the source entity. The target worldview is the knowledge type of the target theme or of the shared target knowledge base; a personal target knowledge base has no knowledge type, thus the target worldview is the worldview of the target entity.
 
-    if source_document_id is not None:
-        doc_cols = _column_names(conn, "documents")
-        if "worldview_hint" in doc_cols:
-            row = conn.execute(
-                "SELECT kb.is_personal, d.worldview_hint FROM documents d JOIN knowledge_bases kb ON kb.id = d.kb_id WHERE d.id=? AND d.kb_id=?",
-                (source_document_id, int(source_kb_id)),
-            ).fetchone()
-            if row is not None:
-                if int(row[0] or 0) == 1 and row[1] == "real" and bridge_kind is not None and is_mention_bridge(bridge_kind):
-                    return "real"
-                return worldview.document_worldview(conn, int(source_kb_id), source_document_id)
-        else:
-            row = conn.execute("SELECT 1 FROM documents WHERE id=? AND kb_id=?", (source_document_id, int(source_kb_id))).fetchone()
-            if row is not None:
-                return worldview.document_worldview(conn, int(source_kb_id), source_document_id)
-    return worldview.effective_worldview(conn, int(source_kb_id))
+BRIDGE_SOURCE_UNJUDGED = "bridge_source_unjudged"
+BRIDGE_TARGET_UNJUDGED = "bridge_target_unjudged"
+BRIDGE_SOURCE_UNJUDGED_MESSAGE = "The source entity of the bridge is not judged (it has no worldview), thus the bridge cannot be validated. Remedy: judge the worldview of a document of the entity, or regenerate a document of the entity. Then create the bridge again."
+BRIDGE_TARGET_UNJUDGED_MESSAGE = "The target entity of the bridge is in a personal knowledge base and is not judged (it has no worldview), thus the bridge cannot be validated. Remedy: the owner of that knowledge base judges the worldview of a document of the entity, or regenerates a document of the entity. Then create the bridge again."
+
+
+def layer_kb_worldview(conn: sqlite3.Connection, kb_id: int) -> Worldview | None:
+    """Return the knowledge type of a knowledge base for a layer or a bridge: ``real`` or ``fictional`` for a shared knowledge base, ``None`` for a personal knowledge base.
+
+    ``None`` is also the value for a knowledge base that does not exist or that has no valid knowledge type: a caller that must validate refuses ``None``, and a view shows no value.
+    """
+    from ..collaboration import worldview
+
+    try:
+        return worldview.kb_knowledge_type(conn, int(kb_id))
+    except (LookupError, ValueError):
+        return None
+
+
+def entity_effective_worldview(conn: sqlite3.Connection, kb_id: int, entity_id: str) -> Worldview | None:
+    """Return the effective worldview of an entity (rule U9): its own worldview, else the knowledge type of its shared knowledge base. ``None`` when the entity is not judged in a personal knowledge base, or when the entity does not exist."""
+    from ..collaboration import worldview
+
+    row = conn.execute("SELECT worldview FROM entities WHERE id=? AND kb_id=?", (str(entity_id), int(kb_id))).fetchone()
+    if row is None:
+        return None
+    return worldview.effective_unit_worldview(layer_kb_worldview(conn, int(kb_id)), row[0])
+
+
+def require_source_entity_worldview(conn: sqlite3.Connection, source_kb_id: int, source_entity_id: str) -> Worldview:
+    """Return the source worldview of a bridge: the effective worldview of its source entity. Raise ``LayerBridgeError`` (``bridge_source_unjudged``, 422) when the entity is not judged in a personal knowledge base (rule U10)."""
+    wv = entity_effective_worldview(conn, int(source_kb_id), source_entity_id)
+    if wv is None:
+        raise LayerBridgeError(BRIDGE_SOURCE_UNJUDGED, status_code=422, details={"source_entity_id": str(source_entity_id)}, message=BRIDGE_SOURCE_UNJUDGED_MESSAGE)
+    return wv
+
+
+def direct_target_worldview(conn: sqlite3.Connection, target_kb_id: int, target_entity_id: str | None) -> Worldview | None:
+    """Return the target worldview of a bridge to a knowledge base (not to a theme).
+
+    For a shared target knowledge base it is the knowledge type. A personal target knowledge base has no knowledge type: the value is the worldview of the target entity. ``None`` when the target entity is not judged or not given, or when the knowledge base does not exist.
+    """
+    from ..collaboration import worldview
+
+    row = conn.execute("SELECT is_personal FROM knowledge_bases WHERE id=?", (int(target_kb_id),)).fetchone()
+    if row is None:
+        return None
+    if int(row[0] or 0) != 1:
+        return layer_kb_worldview(conn, int(target_kb_id))
+    if not target_entity_id:
+        return None
+    erow = conn.execute("SELECT worldview FROM entities WHERE id=? AND kb_id=?", (str(target_entity_id), int(target_kb_id))).fetchone()
+    return worldview.effective_unit_worldview(None, erow[0]) if erow is not None else None
+
+
+def require_direct_target_worldview(conn: sqlite3.Connection, target_kb_id: int, target_entity_id: str | None) -> Worldview:
+    """Return ``direct_target_worldview`` or raise ``LayerBridgeError`` (``bridge_target_unjudged``, 422) when it is ``None`` (rule U10)."""
+    wv = direct_target_worldview(conn, int(target_kb_id), target_entity_id)
+    if wv is None:
+        raise LayerBridgeError(BRIDGE_TARGET_UNJUDGED, status_code=422, details={"target_entity_id": target_entity_id}, message=BRIDGE_TARGET_UNJUDGED_MESSAGE)
+    return wv
 
 
 def max_layer_subscriptions_per_kb(conn: sqlite3.Connection) -> int:
@@ -334,9 +381,10 @@ def resolve_theme_canonical_kb(conn: sqlite3.Connection, target_theme_id: int, *
 
 
 def resolve_subscription_target(conn: sqlite3.Connection, sub: Mapping[str, Any]) -> dict[str, Any]:
-    """Resolve either a theme-anchored or direct-KB layer subscription into its target KB and effective worldview."""
-    from ..collaboration import worldview
+    """Resolve either a theme-anchored or direct-KB layer subscription into its target KB and its knowledge type.
 
+    ``worldview`` is the knowledge type of the target theme or of the shared target knowledge base. It is ``None`` for a personal target knowledge base (it has no knowledge type; the worldview of each of its entities applies), and for a target that does not exist.
+    """
     target_theme_id = sub.get("target_theme_id")
     target_kb_id = sub.get("target_kb_id")
     if target_kb_id is not None and target_theme_id is None:
@@ -352,7 +400,7 @@ def resolve_subscription_target(conn: sqlite3.Connection, sub: Mapping[str, Any]
                 "theme_label": "",
                 "kb_number": None,
                 "kb_label": "",
-                "worldview": "real",
+                "worldview": None,
                 "state": "missing",
                 "is_personal": False,
                 "account_id": None,
@@ -361,10 +409,6 @@ def resolve_subscription_target(conn: sqlite3.Connection, sub: Mapping[str, Any]
                 "theme_resolution": None,
             }
         state = str(row[4] or "active")
-        try:
-            eff_wv = worldview.effective_worldview(conn, tkb_id)
-        except (KeyError, ValueError, sqlite3.Error):
-            eff_wv = "fictional" if str(row[3]) == "fictional" else "real"
         is_active = state == "active"
         return {
             "target_kind": "kb",
@@ -375,7 +419,7 @@ def resolve_subscription_target(conn: sqlite3.Connection, sub: Mapping[str, Any]
             "theme_label": "",
             "kb_number": _format_number(row[1]),
             "kb_label": str(row[2] or ""),
-            "worldview": eff_wv,
+            "worldview": layer_kb_worldview(conn, tkb_id),
             "state": state,
             "is_personal": bool(int(row[5] or 0) == 1),
             "account_id": int(row[6]) if row[6] is not None else None,
@@ -404,7 +448,7 @@ def resolve_subscription_target(conn: sqlite3.Connection, sub: Mapping[str, Any]
         "theme_label": res.theme_label or "",
         "kb_number": kb_num,
         "kb_label": kb_lbl,
-        "worldview": res.theme_knowledge_type or "real",
+        "worldview": res.theme_knowledge_type,
         "state": res.theme_state or "empty",
         "is_personal": False,
         "account_id": None,
@@ -755,9 +799,10 @@ def upsert_bridge(
     bridge_id: str | None = None,
     now: float | None = None,
 ) -> dict[str, Any]:
-    """Validate worldview rules and insert or update a theme-anchored or direct-KB cross-layer bridge."""
-    from ..collaboration import worldview
+    """Validate worldview rules and insert or update a theme-anchored or direct-KB cross-layer bridge.
 
+    The source worldview is the effective worldview of the source entity (``require_source_entity_worldview``); the target worldview is the knowledge type of the target theme or ``require_direct_target_worldview``. ``source_document_id`` is only stored: it does not select a worldview.
+    """
     if origin not in BRIDGE_ORIGINS:
         raise LayerBridgeError("invalid_bridge_origin", status_code=422, details={"origin": origin})
     if status not in BRIDGE_STATUSES:
@@ -776,7 +821,7 @@ def upsert_bridge(
     if target_theme_id is None and target_kb_id is None:
         raise LayerBridgeError("invalid_bridge_target", status_code=422, message="Either target_theme_id or target_kb_id is required")
 
-    source_wv = _source_worldview_for_bridge(conn, int(source_kb_id), source_document_id, bridge_kind=kind)
+    source_wv = require_source_entity_worldview(conn, int(source_kb_id), source_entity_id)
     resolved_theme_id: int | None = None
     stored_target_kb_id: int | None = None
     effective_target_kb_id: int | None = int(resolved_target_kb_id) if resolved_target_kb_id is not None else None
@@ -799,13 +844,10 @@ def upsert_bridge(
         tkb_id = int(target_kb_id)
         if tkb_id == int(source_kb_id):
             raise LayerBridgeError("self_layer_bridge", status_code=422, details={"source_kb_id": int(source_kb_id), "target_kb_id": tkb_id}, message="A knowledge base cannot create a cross-layer bridge to itself")
-        trow = conn.execute("SELECT id, knowledge_type, state FROM knowledge_bases WHERE id=?", (tkb_id,)).fetchone()
+        trow = conn.execute("SELECT id FROM knowledge_bases WHERE id=?", (tkb_id,)).fetchone()
         if trow is None:
             raise LayerBridgeError("target_kb_not_found", status_code=404, details={"target_kb_id": tkb_id})
-        try:
-            target_wv = worldview.effective_worldview(conn, tkb_id)
-        except (KeyError, ValueError, sqlite3.Error):
-            target_wv = "fictional" if str(trow[1]) == "fictional" else "real"
+        target_wv = require_direct_target_worldview(conn, tkb_id, resolved_target_entity_id)
         check_bridge_worldview(source_wv, target_wv, kind)
         stored_target_kb_id = tkb_id
         if effective_target_kb_id is None:
@@ -965,8 +1007,11 @@ def snapshot_preserved_outbound_bridges(conn: sqlite3.Connection, kb_id: int) ->
 
 
 def restore_preserved_outbound_bridges(conn: sqlite3.Connection, kb_id: int, snapshots: list[dict[str, Any]], *, now: float | None = None) -> dict[str, int]:
-    """Restore snapshotted manual or accepted outbound bridges onto rebuilt entities."""
-    counts = {"restored": 0, "unmatched": 0}
+    """Restore snapshotted manual or accepted outbound bridges onto rebuilt entities.
+
+    The rebuilt entity has the worldview of the new extraction. A bridge that the worldview rules now refuse (a source or target that is not judged, or a pair outside the bridge matrix) is not restored and is counted in ``refused``.
+    """
+    counts = {"restored": 0, "unmatched": 0, "refused": 0}
     if not snapshots:
         return counts
     if not _table_exists(conn, "cross_layer_bridges"):
@@ -979,24 +1024,33 @@ def restore_preserved_outbound_bridges(conn: sqlite3.Connection, kb_id: int, sna
         if matched_ent_id is None:
             counts["unmatched"] += 1
             continue
-        upsert_bridge(
-            conn,
-            source_kb_id=source_kb,
-            source_entity_id=matched_ent_id,
-            source_document_id=snap.get("source_document_id"),
-            target_theme_id=int(snap["target_theme_id"]) if snap.get("target_theme_id") is not None else None,
-            target_kb_id=int(snap["target_kb_id"]) if snap.get("target_kb_id") is not None else None,
-            resolved_target_kb_id=snap.get("resolved_target_kb_id"),
-            resolved_target_entity_id=snap.get("resolved_target_entity_id"),
-            target_norm_name=str(snap["target_norm_name"]),
-            target_entity_type=str(snap["target_entity_type"]),
-            bridge_kind=str(snap["bridge_kind"]),
-            origin=str(snap["origin"]),
-            status=str(snap["status"]),
-            confidence=float(snap["confidence"]),
-            rationale=str(snap.get("rationale") or ""),
-            now=ts,
-        )
+        try:
+            upsert_bridge(
+                conn,
+                source_kb_id=source_kb,
+                source_entity_id=matched_ent_id,
+                source_document_id=snap.get("source_document_id"),
+                target_theme_id=int(snap["target_theme_id"]) if snap.get("target_theme_id") is not None else None,
+                target_kb_id=int(snap["target_kb_id"]) if snap.get("target_kb_id") is not None else None,
+                resolved_target_kb_id=snap.get("resolved_target_kb_id"),
+                resolved_target_entity_id=snap.get("resolved_target_entity_id"),
+                target_norm_name=str(snap["target_norm_name"]),
+                target_entity_type=str(snap["target_entity_type"]),
+                bridge_kind=str(snap["bridge_kind"]),
+                origin=str(snap["origin"]),
+                status=str(snap["status"]),
+                confidence=float(snap["confidence"]),
+                rationale=str(snap.get("rationale") or ""),
+                now=ts,
+            )
+        except BridgeWorldviewError:
+            counts["refused"] += 1
+            continue
+        except LayerBridgeError as exc:
+            if exc.code not in (BRIDGE_SOURCE_UNJUDGED, BRIDGE_TARGET_UNJUDGED):
+                raise
+            counts["refused"] += 1
+            continue
         counts["restored"] += 1
     return counts
 
@@ -1253,14 +1307,15 @@ def on_kb_removed_or_archived(conn: sqlite3.Connection, *, kb_id: int, theme_id:
 
 
 def on_worldview_changed(conn: sqlite3.Connection, *, kb_id: int | None = None, theme_id: int | None = None, now: float | None = None) -> dict[str, int]:
-    """Re-validate theme and direct-KB bridges against check_bridge_worldview and mark violating rows rejected (Section 4.2)."""
-    from ..collaboration import worldview
+    """Re-validate theme and direct-KB bridges against check_bridge_worldview and mark violating rows rejected (Section 4.2).
 
-    counts = {"bridges_rejected": 0}
+    The source worldview is the effective worldview of the source entity, and the target worldview is the knowledge type of the target theme or ``direct_target_worldview``. A bridge whose target theme or target knowledge base does not exist is rejected. A bridge whose source entity or personal target entity is not judged cannot be validated: it does not change, and it is counted in ``bridges_unjudged`` (rule U10).
+    """
+    counts = {"bridges_rejected": 0, "bridges_unjudged": 0}
     if not _table_exists(conn, "cross_layer_bridges"):
         return counts
     ts = time.time() if now is None else float(now)
-    sql = "SELECT id, source_kb_id, source_document_id, target_theme_id, target_kb_id, bridge_kind FROM cross_layer_bridges WHERE status != 'rejected'"
+    sql = "SELECT id, source_kb_id, source_entity_id, target_theme_id, target_kb_id, resolved_target_entity_id, bridge_kind FROM cross_layer_bridges WHERE status != 'rejected'"
     args: list[Any] = []
     if kb_id is not None:
         sql += " AND (source_kb_id=? OR target_kb_id=? OR resolved_target_kb_id=?)"
@@ -1271,26 +1326,32 @@ def on_worldview_changed(conn: sqlite3.Connection, *, kb_id: int | None = None, 
 
     for row in conn.execute(sql, tuple(args)).fetchall():
         bid = str(row["id"])
+        target_missing = False
         target_wv: str | None = None
         if row["target_theme_id"] is not None:
             theme = resolve_active_theme(conn, int(row["target_theme_id"]))
-            if theme is not None:
+            if theme is None:
+                target_missing = True
+            else:
                 target_wv = str(theme["knowledge_type"])
         elif row["target_kb_id"] is not None:
-            trow = conn.execute("SELECT id, knowledge_type FROM knowledge_bases WHERE id=?", (int(row["target_kb_id"]),)).fetchone()
-            if trow is not None:
-                try:
-                    target_wv = worldview.effective_worldview(conn, int(row["target_kb_id"]))
-                except (KeyError, ValueError, sqlite3.Error):
-                    target_wv = "fictional" if str(trow[1]) == "fictional" else "real"
-        if target_wv is None:
+            if conn.execute("SELECT 1 FROM knowledge_bases WHERE id=?", (int(row["target_kb_id"]),)).fetchone() is None:
+                target_missing = True
+            else:
+                target_wv = direct_target_worldview(conn, int(row["target_kb_id"]), row["resolved_target_entity_id"])
+        else:
+            target_missing = True
+        if target_missing:
             conn.execute("UPDATE cross_layer_bridges SET status='rejected', updated_at=? WHERE id=?", (ts, bid))
             counts["bridges_rejected"] += 1
             continue
-        source_wv = _source_worldview_for_bridge(conn, int(row["source_kb_id"]), row["source_document_id"], bridge_kind=parse_bridge_kind(str(row["bridge_kind"])))
+        source_wv = entity_effective_worldview(conn, int(row["source_kb_id"]), str(row["source_entity_id"]))
+        if source_wv is None or target_wv is None:
+            counts["bridges_unjudged"] += 1
+            continue
         try:
             check_bridge_worldview(source_wv, target_wv, str(row["bridge_kind"]))
-        except Exception:
+        except BridgeWorldviewError:
             conn.execute("UPDATE cross_layer_bridges SET status='rejected', updated_at=? WHERE id=?", (ts, bid))
             counts["bridges_rejected"] += 1
     return counts
@@ -1741,7 +1802,10 @@ def upsert_theme_bridge(
     rationale: str = "",
     now: float | None = None,
 ) -> dict[str, Any]:
-    """Insert or update 1 theme-level bridge row (zero row duplication across member KBs)."""
+    """Insert or update 1 theme-level bridge row (zero row duplication across member KBs).
+
+    The source worldview is the knowledge type of the source theme: a theme bridge has no source entity, and it applies to each member knowledge base of the theme. The target worldview is the knowledge type of the target theme or of the shared target knowledge base.
+    """
     from ..collaboration import worldview
 
     if origin not in BRIDGE_ORIGINS:
@@ -1756,7 +1820,7 @@ def upsert_theme_bridge(
     if src_theme is None:
         raise LayerBridgeError("theme_not_found", status_code=404, details={"source_theme_id": int(source_theme_id)})
     src_tid = int(src_theme["id"])
-    src_wv = str(src_theme["knowledge_type"] or "real")
+    src_wv = str(src_theme["knowledge_type"])
     kind = parse_bridge_kind(bridge_kind)
 
     if target_theme_id is None and target_kb_id is None and resolved_target_kb_id is not None:
@@ -1781,15 +1845,14 @@ def upsert_theme_bridge(
     else:
         assert target_kb_id is not None
         tkb_id = int(target_kb_id)
-        trow = conn.execute("SELECT id, knowledge_type, is_personal FROM knowledge_bases WHERE id=?", (tkb_id,)).fetchone()
+        trow = conn.execute("SELECT id, is_personal FROM knowledge_bases WHERE id=?", (tkb_id,)).fetchone()
         if trow is None:
             raise LayerBridgeError("target_kb_not_found", status_code=404, details={"target_kb_id": tkb_id})
-        if int(trow[2] or 0) == 1:
+        if int(trow[1] or 0) == 1:
             raise LayerBridgeError("kb_capability_required", status_code=403, message="A shared theme bridge cannot target a private personal KB")
-        try:
-            target_wv = worldview.effective_worldview(conn, tkb_id)
-        except (KeyError, ValueError, sqlite3.Error):
-            target_wv = "fictional" if str(trow[1]) == "fictional" else "real"
+        # A shared knowledge base always has a knowledge type; ``kb_knowledge_type`` raises ``ValueError`` for a stored value that is not valid.
+        target_wv = worldview.kb_knowledge_type(conn, tkb_id)
+        assert target_wv is not None
         check_bridge_worldview(src_wv, target_wv, kind)
         stored_tgt_kb_id = tkb_id
         if eff_tgt_kb_id is None:
@@ -1898,25 +1961,25 @@ def list_virtual_bridges_for_kb(
     include_hidden: bool = False,
     viewer_account_id: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Compute Tier 2 (theme-inherited) and Tier 1 (global public real auto-reference) virtual bridges for kb_id with zero DB row duplication."""
+    """Compute Tier 2 (theme-inherited) and Tier 1 (global public real auto-reference) virtual bridges for kb_id with zero DB row duplication.
+
+    The source worldview of each virtual bridge is the effective worldview of its source entity (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 12, rule U9). An entity that is not judged (in a personal knowledge base) gets no virtual bridge (rule U10). Tier 1 applies to each ``fictional`` entity, in a personal or a shared knowledge base.
+    """
     from ..collaboration import worldview
 
     del viewer_account_id
     if not _table_exists(conn, "entities") or not _table_exists(conn, "knowledge_bases"):
         return []
-    kb_row = conn.execute("SELECT id, is_personal, knowledge_type, state FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
-    if kb_row is None or str(kb_row[3] or "active") != "active":
+    kb_row = conn.execute("SELECT id, is_personal, state FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
+    if kb_row is None or str(kb_row[2] or "active") != "active":
         return []
     src_is_personal = int(kb_row[1] or 0) == 1
-    try:
-        src_wv = worldview.effective_worldview(conn, int(kb_id))
-    except (KeyError, ValueError, sqlite3.Error):
-        src_wv = "fictional" if str(kb_row[2]) == "fictional" else "real"
+    src_kb_type = layer_kb_worldview(conn, int(kb_id))
 
     hidden_src_docs = _hidden_doc_ids_for_kb(conn, int(kb_id), include_hidden)
     local_entities: list[dict[str, Any]] = []
     norm_to_local_ents: dict[str, list[dict[str, Any]]] = {}
-    for er in conn.execute("SELECT id, type, name, norm_name, aliases, sources FROM entities WHERE kb_id=? ORDER BY id ASC", (int(kb_id),)).fetchall():
+    for er in conn.execute("SELECT id, type, name, norm_name, aliases, sources, worldview FROM entities WHERE kb_id=? ORDER BY id ASC", (int(kb_id),)).fetchall():
         eid = str(er[0])
         if visible_source_entity_ids is not None and eid not in visible_source_entity_ids:
             continue
@@ -1932,7 +1995,10 @@ def list_virtual_bridges_for_kb(
                 norms.append(nv)
         if not norms:
             continue
-        ent_info = {"id": eid, "type": str(er[1] or "Concept"), "name": str(er[2] or eid), "norm_name": norms[0], "norms": norms}
+        ent_wv = worldview.effective_unit_worldview(src_kb_type, er[6])
+        if ent_wv is None:
+            continue
+        ent_info = {"id": eid, "type": str(er[1] or "Concept"), "name": str(er[2] or eid), "norm_name": norms[0], "norms": norms, "worldview": ent_wv}
         local_entities.append(ent_info)
         for nv in norms:
             norm_to_local_ents.setdefault(nv, []).append(ent_info)
@@ -1971,19 +2037,16 @@ def list_virtual_bridges_for_kb(
     covered_real_norms: set[tuple[str, str]] = set(active_based_on_real_norms)
     hidden_cache: dict[int, set[str]] = {}
     resolutions: dict[int, CanonicalThemeResolution] = {}
-    kb_wv_cache: dict[int, tuple[str, bool, bool]] = {}
+    kb_wv_cache: dict[int, tuple[Worldview | None, bool, bool]] = {}
 
-    def _kb_state(tkb_id: int) -> tuple[str, bool, bool]:
+    def _kb_state(tkb_id: int) -> tuple[Worldview | None, bool, bool]:
+        """Return (knowledge type, active, personal) of a target knowledge base. The knowledge type is ``None`` for a personal or a missing knowledge base."""
         if tkb_id not in kb_wv_cache:
-            kr = conn.execute("SELECT knowledge_type, state, is_personal FROM knowledge_bases WHERE id=?", (tkb_id,)).fetchone()
-            if kr is None or str(kr[1] or "active") != "active":
-                kb_wv_cache[tkb_id] = ("real", False, False)
+            kr = conn.execute("SELECT state, is_personal FROM knowledge_bases WHERE id=?", (tkb_id,)).fetchone()
+            if kr is None or str(kr[0] or "active") != "active":
+                kb_wv_cache[tkb_id] = (None, False, False)
             else:
-                try:
-                    ewv = worldview.effective_worldview(conn, tkb_id)
-                except (KeyError, ValueError, sqlite3.Error):
-                    ewv = "fictional" if str(kr[0]) == "fictional" else "real"
-                kb_wv_cache[tkb_id] = (ewv, True, int(kr[2] or 0) == 1)
+                kb_wv_cache[tkb_id] = (layer_kb_worldview(conn, tkb_id), True, int(kr[1] or 0) == 1)
         return kb_wv_cache[tkb_id]
 
     def _target_ent_visible(tkb_id: int, teid: str) -> sqlite3.Row | None:
@@ -2065,7 +2128,7 @@ def list_virtual_bridges_for_kb(
                 if resolved_kb_id == int(kb_id):
                     continue
                 tgt_wv, tgt_active, tgt_personal = _kb_state(resolved_kb_id)
-                if not tgt_active or tgt_personal:
+                if not tgt_active or tgt_personal or tgt_wv is None:
                     continue
                 teid = str(rule.get("resolved_target_entity_id") or "")
                 if not teid:
@@ -2074,16 +2137,16 @@ def list_virtual_bridges_for_kb(
                 if terow is None:
                     continue
                 bkind = str(rule["bridge_kind"])
-                try:
-                    check_bridge_worldview(src_wv, tgt_wv, bkind)
-                except Exception:
-                    continue
                 t_type = str(terow[2] or rule.get("target_entity_type") or "Concept")
                 t_norm = str(rule.get("target_norm_name") or terow[3] or normalize_name(str(terow[1])))
                 for sn in s_norms:
                     for lent in norm_to_local_ents.get(sn, []):
                         leid = lent["id"]
                         if (leid, resolved_kb_id, teid) in explicit_targets or (leid, resolved_kb_id, teid) in rejected_targets or (leid, resolved_kb_id, t_norm) in rejected_norms:
+                            continue
+                        try:
+                            check_bridge_worldview(lent["worldview"], tgt_wv, bkind)
+                        except BridgeWorldviewError:
                             continue
                         if not is_bridge_class_compatible(lent["type"], t_type, bkind):
                             continue
@@ -2116,9 +2179,10 @@ def list_virtual_bridges_for_kb(
                             }
                         )
 
-    # --- Tier 1: Global public real shared KB auto-reference for fictional KBs (0 stored rows) ---
-    if src_wv == "fictional":
-        eligible_norms = sorted({nv for lent in local_entities for nv in lent["norms"] if _is_eligible_auto_norm(nv)})
+    # --- Tier 1: Global public real shared KB auto-reference for fictional entities (0 stored rows) ---
+    fictional_entities = [lent for lent in local_entities if lent["worldview"] == "fictional"]
+    if fictional_entities:
+        eligible_norms = sorted({nv for lent in fictional_entities for nv in lent["norms"] if _is_eligible_auto_norm(nv)})
         if eligible_norms:
             real_kb_rows = conn.execute(
                 "SELECT id FROM knowledge_bases WHERE COALESCE(is_public, 0)=1 AND COALESCE(is_personal, 0)=0 AND COALESCE(state, 'active')='active' AND COALESCE(effective_knowledge_type, knowledge_type)='real' AND id != ? ORDER BY id ASC",
@@ -2186,7 +2250,7 @@ def list_virtual_bridges_for_kb(
                                 {"id": teid, "kb_id": tkb, "type": str(er[2] or "Concept"), "norm_name": primary_norm or anorm, "support": len(srcs), "exact": False}
                             )
 
-                for lent in local_entities:
+                for lent in fictional_entities:
                     leid = lent["id"]
                     for nv in lent["norms"]:
                         if not _is_eligible_auto_norm(nv) or (leid, nv) in covered_real_norms:
@@ -2257,7 +2321,10 @@ def query_portal_subgraph(
     include_hidden: bool = False,
     viewer_account_id: int | None = None,
 ) -> dict[str, Any]:
-    """Return bounded remote portal layers (explicit, theme-inherited, and global public real auto) and cross-layer bridges for GET /api/v1/kbs/{kb}/graph?layers=1 (CB10)."""
+    """Return bounded remote portal layers (explicit, theme-inherited, and global public real auto) and cross-layer bridges for GET /api/v1/kbs/{kb}/graph?layers=1 (CB10).
+
+    ``knowledge_type`` of a layer is the knowledge type of its target theme or of its shared target knowledge base, and ``None`` for a personal target knowledge base. Each node has ``worldview``: the effective worldview of the entity in its knowledge base (rule U9), ``None`` when it is not judged in a personal knowledge base. Each bridge has ``source_worldview`` (the effective worldview of its source entity) and ``target_worldview`` (the knowledge type of the layer, else the worldview of the target entity); each is ``None`` when it is not known.
+    """
     from ..collaboration import worldview
 
     layer_cap = max(1, min(MAX_PORTAL_REMOTE_LAYERS, int(max_remote_layers)))
@@ -2298,24 +2365,29 @@ def query_portal_subgraph(
 
     def _kb_meta(target_kb_id: int) -> dict[str, Any] | None:
         if target_kb_id not in kb_meta_cache:
-            r = conn.execute("SELECT id, number, label, state, knowledge_type, is_personal, account_id FROM knowledge_bases WHERE id=?", (target_kb_id,)).fetchone()
+            r = conn.execute("SELECT id, number, label, state, is_personal, account_id FROM knowledge_bases WHERE id=?", (target_kb_id,)).fetchone()
             if r is None:
                 kb_meta_cache[target_kb_id] = None
             else:
-                try:
-                    eff_wv = worldview.effective_worldview(conn, int(r[0]))
-                except (KeyError, ValueError, sqlite3.Error):
-                    eff_wv = "fictional" if str(r[4]) == "fictional" else "real"
                 kb_meta_cache[target_kb_id] = {
                     "id": int(r[0]),
                     "number": _format_number(r[1]),
                     "label": str(r[2] or ""),
                     "state": str(r[3] or "active"),
-                    "worldview": eff_wv,
-                    "is_personal": bool(int(r[5] or 0) == 1),
-                    "account_id": int(r[6]) if r[6] is not None else None,
+                    "worldview": layer_kb_worldview(conn, int(r[0])),
+                    "is_personal": bool(int(r[4] or 0) == 1),
+                    "account_id": int(r[5]) if r[5] is not None else None,
                 }
         return kb_meta_cache[target_kb_id]
+
+    src_kb_type = layer_kb_worldview(conn, int(kb_id))
+    source_wv_cache: dict[str, Worldview | None] = {}
+
+    def _source_wv(source_entity_id: str) -> Worldview | None:
+        if source_entity_id not in source_wv_cache:
+            srow = conn.execute("SELECT worldview FROM entities WHERE id=? AND kb_id=?", (source_entity_id, int(kb_id))).fetchone()
+            source_wv_cache[source_entity_id] = worldview.effective_unit_worldview(src_kb_type, srow[0]) if srow is not None else None
+        return source_wv_cache[source_entity_id]
 
     for bridge in all_rows:
         if visible_source_entity_ids is not None and bridge["source_entity_id"] not in visible_source_entity_ids:
@@ -2414,6 +2486,7 @@ def query_portal_subgraph(
 
     for lkey in ranked_layer_keys:
         lmeta, layer_bridges_list = grouped[lkey]
+        # A fictional layer goes below the primary plane. Each other layer goes above it: a real layer, and a layer of a personal target knowledge base, which has no knowledge type (its ``knowledge_type`` stays ``None``).
         if lmeta["knowledge_type"] == "fictional":
             layer_z = fic_z
             fic_z -= 1
@@ -2425,6 +2498,7 @@ def query_portal_subgraph(
         kb_info = _kb_meta(target_kb_id)
         assert kb_info is not None
         hidden_docs = hidden_cache.setdefault(target_kb_id, _hidden_doc_ids_for_kb(conn, target_kb_id, include_hidden))
+        target_kb_type: Worldview | None = kb_info["worldview"]
 
         nodes_by_id: dict[str, dict[str, Any]] = {}
         anchor_pairs: list[tuple[str, str]] = []
@@ -2436,7 +2510,7 @@ def query_portal_subgraph(
                 if len(nodes_by_id) >= node_cap:
                     continue
                 erow = conn.execute(
-                    "SELECT id, name, type, observations, sources FROM entities WHERE id=? AND kb_id=?",
+                    "SELECT id, name, type, observations, sources, worldview FROM entities WHERE id=? AND kb_id=?",
                     (ent_id, target_kb_id),
                 ).fetchone()
                 if erow is None or not _entity_visible(erow["sources"], hidden_docs):
@@ -2445,6 +2519,7 @@ def query_portal_subgraph(
                     "id": str(erow["id"]),
                     "name": str(erow["name"]),
                     "type": str(erow["type"]),
+                    "worldview": worldview.effective_unit_worldview(target_kb_type, erow["worldview"]),
                     "layer_z": layer_z,
                     "is_anchor": True,
                     "anchor_entity_id": str(br["source_entity_id"]),
@@ -2462,7 +2537,9 @@ def query_portal_subgraph(
                 enriched["target_theme_label"] = lmeta["theme_label"] if lmeta["target_kind"] == "theme" else ""
                 enriched["target_kb_number"] = kb_info["number"]
                 enriched["target_kb_label"] = kb_info["label"]
-                enriched["target_worldview"] = lmeta["knowledge_type"]
+                enriched["source_worldview"] = _source_wv(str(br["source_entity_id"]))
+                # The target worldview of a bridge to a personal knowledge base is the worldview of its target entity (``direct_target_worldview``).
+                enriched["target_worldview"] = lmeta["knowledge_type"] if lmeta["knowledge_type"] is not None else nodes_by_id[ent_id]["worldview"]
                 enriched["resolved_target_kb_number"] = kb_info["number"]
                 enriched["layer_z"] = layer_z
                 included_bridges.append(enriched)
@@ -2483,7 +2560,7 @@ def query_portal_subgraph(
                     if nbr_id in nodes_by_id:
                         continue
                     nrow = conn.execute(
-                        "SELECT id, name, type, observations, sources FROM entities WHERE id=? AND kb_id=?",
+                        "SELECT id, name, type, observations, sources, worldview FROM entities WHERE id=? AND kb_id=?",
                         (nbr_id, target_kb_id),
                     ).fetchone()
                     if nrow is None or not _entity_visible(nrow["sources"], hidden_docs):
@@ -2492,6 +2569,7 @@ def query_portal_subgraph(
                         "id": str(nrow["id"]),
                         "name": str(nrow["name"]),
                         "type": str(nrow["type"]),
+                        "worldview": worldview.effective_unit_worldview(target_kb_type, nrow["worldview"]),
                         "layer_z": layer_z,
                         "is_anchor": False,
                         "anchor_entity_id": primary_id,

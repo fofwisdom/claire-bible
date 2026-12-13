@@ -14,7 +14,7 @@ async function createSharedKb(_request, cookieToken, label, knowledgeType = 'rea
 
 function buildValidPayload(title, bodyText, entities = [], relations = [], extra = {}) {
   return {
-    schema_version: 'agent-extract-v3',
+    schema_version: 'agent-extract-v4',
     summary: `${title} summary for cross-feature verification.`,
     detail: buildAdocDetail(title, bodyText),
     key_claims: [`${title} states cross-feature synthetic claims.`],
@@ -113,7 +113,7 @@ test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invarian
     if (srv) await srv.stop();
   });
 
-  test('T3-01: mixed personal KB + firewall + non-merge across real -> fictional flow (F2+F3+F4)', async ({ request }) => {
+  test('T3-01: personal document without a real statement + firewall projection + non-merge across real -> fictional flow (F2+F3+F4)', async ({ request }) => {
     const adminWrite = srv.manifest.accounts.admin.oauth_write;
     const adminCookie = srv.manifest.accounts.admin.cookie_token;
     const memberWrite = srv.manifest.accounts.member.oauth_write;
@@ -126,7 +126,7 @@ test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invarian
     const realNum = realKb.json.knowledge_base.number;
     const ficNum = ficKb.json.knowledge_base.number;
 
-    // Seed active fictional theme signature (MIN_SIGNATURE_DOCUMENTS = 5) so member's personal KB flips genuinely via extract_submit.
+    // Seed an active fictional theme (MIN_SIGNATURE_DOCUMENTS = 5) through the public APIs.
     const ficSeedKb = await createSharedKb(request, modCookie, 'T301 Fic Theme Seed', 'fictional');
     const ficSeedNum = ficSeedKb.json.knowledge_base.number;
     for (let i = 1; i <= 5; i += 1) {
@@ -134,9 +134,9 @@ test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invarian
         title: `T301 Seed ${i}`,
         text: `Fictional episode ${i} with 갑 at Crystal Tower in Eastern Fantasy.`,
         payload: buildValidPayload(`T301 Seed ${i}`, `Fictional episode ${i} with 갑 at Crystal Tower in Eastern Fantasy.`, [
-          { name: '갑', type: 'Person', aliases: [], observations: [`Seed episode ${i}.`] },
-          { name: 'Crystal Tower', type: 'Concept', aliases: [], observations: [`Seed tower ${i}.`] },
-          { name: 'Eastern Fantasy', type: 'Concept', aliases: [], observations: [`Seed realm ${i}.`] },
+          { name: '갑', type: 'Person', worldview: 'fictional', aliases: [], observations: [], fictional_observations: [`Seed episode ${i}.`] },
+          { name: 'Crystal Tower', type: 'Concept', worldview: 'fictional', aliases: [], observations: [], fictional_observations: [`Seed tower ${i}.`] },
+          { name: 'Eastern Fantasy', type: 'Concept', worldview: 'fictional', aliases: [], observations: [], fictional_observations: [`Seed realm ${i}.`] },
         ]),
       });
       expect(sDoc.submitStatus).toBe(200);
@@ -144,13 +144,13 @@ test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invarian
     }
     expect((await srv.cookieRequest('POST', '/api/admin/themes/judge', adminCookie, {})).status).toBe(200);
 
-    // Submit 2 pure real documents first so member's fiction_share stays 1/3 = 0.333 < 0.5 ("limited", needs_approval=false).
+    // Submit 2 pure real documents first. The reputation does not read the documents of the personal KB (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 11), thus the level of the member is "good".
     for (let i = 1; i <= 2; i += 1) {
       const rNote = await srv.stageAndSubmit(request, memberWrite, {
         title: `T301 Real Note ${i}`,
         text: `Pure real-world baseline log ${i} for T301 Real Facility ${i}.`,
         payload: buildValidPayload(`T301 Real Note ${i}`, `Pure real-world baseline log ${i} for T301 Real Facility ${i}.`, [
-          { name: `T301 Real Facility ${i}`, type: 'Org', aliases: [], observations: [`Real baseline ${i}.`] },
+          { name: `T301 Real Facility ${i}`, type: 'Org', worldview: 'real', aliases: [], observations: [`Real baseline ${i}.`] },
         ]),
       });
       expect(rNote.submitStatus).toBe(200);
@@ -160,17 +160,17 @@ test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invarian
       title: 'T301 Fictional Gap',
       text: 'Source: https://example.com/t301/gap — 갑 commands a phantom fleet near Crystal Tower in Eastern Fantasy.',
       payload: buildValidPayload('T301 Fictional Gap', '갑 commands a phantom fleet near Crystal Tower in Eastern Fantasy.', [
-        { name: '갑', type: 'Person', aliases: [], observations: ['Fictional commander modeled on Q999999.'] },
-        { name: 'Crystal Tower', type: 'Concept', aliases: [], observations: ['Fictional citadel.'] },
-        { name: 'Eastern Fantasy', type: 'Concept', aliases: [], observations: ['Fictional setting.'] },
+        { name: '갑', type: 'Person', worldview: 'fictional', aliases: [], observations: [], fictional_observations: ['Fictional commander modeled on Q999999.'] },
+        { name: 'Crystal Tower', type: 'Concept', worldview: 'fictional', aliases: [], observations: [], fictional_observations: ['Fictional citadel.'] },
+        { name: 'Eastern Fantasy', type: 'Concept', worldview: 'fictional', aliases: [], observations: [], fictional_observations: ['Fictional setting.'] },
       ]),
     });
     expect(ficDoc.submitStatus).toBe(200);
 
-    // P -> real_kb blocked (403); P -> fictional_kb allowed (201).
+    // P -> real_kb blocked (403: the projection keeps no real statement); P -> fictional_kb allowed (201).
     const blocked = await request.post(`${srv.origin}/api/v1/kbs/${realNum}/contributions`, { headers: { Authorization: `Bearer ${memberWrite}`, 'Content-Type': 'application/json' }, data: { document_id: ficDoc.documentId } });
     expect(blocked.status()).toBe(403);
-    expect((await blocked.json()).error.code).toBe('worldview_firewall_blocked');
+    expect((await blocked.json()).error.code).toBe('worldview_no_real_statement');
 
     const allowed = await request.post(`${srv.origin}/api/v1/kbs/${ficNum}/contributions`, { headers: { Authorization: `Bearer ${memberWrite}`, 'Content-Type': 'application/json' }, data: { document_id: ficDoc.documentId } });
     expect(allowed.status()).toBe(201);
@@ -179,7 +179,7 @@ test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invarian
     const realDoc = await srv.stageAndSubmit(request, modWrite, {
       title: 'T301 Historical Figure Bio',
       text: 'Source: https://example.com/t301/bio — Admiral Alpha lived in 1592.',
-      payload: buildValidPayload('T301 Historical Figure Bio', 'Admiral Alpha lived in 1592.', [{ name: 'Admiral Alpha', type: 'Person', aliases: [], observations: ['Historical figure.'] }]),
+      payload: buildValidPayload('T301 Historical Figure Bio', 'Admiral Alpha lived in 1592.', [{ name: 'Admiral Alpha', type: 'Person', worldview: 'real', aliases: [], observations: ['Historical figure.'] }]),
     });
     expect(realDoc.submitStatus).toBe(200);
     expect((await request.post(`${srv.origin}/api/v1/kbs/${ficNum}/contributions`, { headers: { Authorization: `Bearer ${modWrite}`, 'Content-Type': 'application/json' }, data: { document_id: realDoc.documentId } })).status()).toBe(403);
@@ -187,7 +187,7 @@ test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invarian
     const adminRealDoc = await srv.stageAndSubmit(request, adminWrite, {
       title: 'T301 Admin Verified Real Bio',
       text: 'Source: https://example.com/t301/admin-bio — Historical Commander Alpha documented.',
-      payload: buildValidPayload('T301 Admin Verified Real Bio', 'Historical Commander Alpha documented.', [{ name: 'Historical Commander Alpha', type: 'Person', aliases: [], observations: ['Verified real figure.'] }]),
+      payload: buildValidPayload('T301 Admin Verified Real Bio', 'Historical Commander Alpha documented.', [{ name: 'Historical Commander Alpha', type: 'Person', worldview: 'real', aliases: [], observations: ['Verified real figure.'] }]),
     });
     expect(adminRealDoc.submitStatus).toBe(200);
     expect((await request.post(`${srv.origin}/api/v1/kbs/${ficNum}/contributions`, { headers: { Authorization: `Bearer ${adminWrite}`, 'Content-Type': 'application/json' }, data: { document_id: adminRealDoc.documentId } })).status()).toBe(201);
@@ -201,20 +201,14 @@ test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invarian
     expect(srv.runSeeder(['inspect-audit', ficNum]).entities.filter((e) => e.props.same_as !== undefined)).toEqual([]);
   });
 
-  test('T3-02: admin override fictional -> real switches extraction spec worldview, bundle v5 effective_knowledge_type, and preserves audit (F3+F5)', async ({ request }) => {
+  test('T3-02: admin override fictional -> real switches the bundle v7 effective_knowledge_type and preserves audit (F3+F5)', async ({ request }) => {
     const adminCookie = srv.manifest.accounts.admin.cookie_token;
-    const adminWrite = srv.manifest.accounts.admin.oauth_write;
     const kb = await createSharedKb(request, adminCookie, 'T302 Override Pipeline KB', 'fictional');
     const kbNum = kb.json.knowledge_base.number;
 
-    const specBefore = await (await request.get(`${srv.origin}/api/v1/extraction/spec?kb=${kbNum}`, { headers: { Authorization: `Bearer ${adminWrite}` } })).json();
-    expect(specBefore.ontology.worldview).toBe('fictional');
-
     const ovRes = await srv.cookieRequest('POST', `/api/admin/kb/${kbNum}/worldview-override`, adminCookie, { target_worldview: 'real', reason: 'Confirmed real-world engineering dataset' });
     expect(ovRes.status).toBe(200);
-
-    const specAfter = await (await request.get(`${srv.origin}/api/v1/extraction/spec?kb=${kbNum}`, { headers: { Authorization: `Bearer ${adminWrite}` } })).json();
-    expect(specAfter.ontology.worldview).toBe('real');
+    expect(ovRes.json.knowledge_base.effective_knowledge_type).toBe('real');
 
     const bundleRes = await request.post(`${srv.origin}/kb/${kbNum}/support/graph-bundle`, {
       headers: { Cookie: `claire_session=${adminCookie}`, Origin: srv.origin, 'Content-Type': 'application/json' },
@@ -222,7 +216,7 @@ test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invarian
     });
     expect(bundleRes.status()).toBe(200);
     const bundleJson = await bundleRes.json();
-    expect(bundleJson.bundle_version).toBe(6);
+    expect(bundleJson.bundle_version).toBe(7);
     expect(bundleJson.effective_knowledge_type).toBe('real');
 
     const audit = srv.runSeeder(['inspect-audit', kbNum]);
@@ -313,10 +307,10 @@ test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invarian
         'T304 Uses Base',
         'RefineCore uses ProtocolSpec.',
         [
-          { name: 'RefineCore', type: 'Concept', aliases: [], observations: ['Initially Concept.'] },
-          { name: 'ProtocolSpec', type: 'Framework', aliases: [], observations: ['Framework spec.'] },
+          { name: 'RefineCore', type: 'Concept', worldview: 'real', aliases: [], observations: ['Initially Concept.'] },
+          { name: 'ProtocolSpec', type: 'Framework', worldview: 'real', aliases: [], observations: ['Framework spec.'] },
         ],
-        [{ source: 'RefineCore', target: 'ProtocolSpec', type: 'uses' }],
+        [{ source: 'RefineCore', target: 'ProtocolSpec', type: 'uses', worldview: 'real' }],
       ),
     });
     expect(baseDoc.submitStatus).toBe(200);
@@ -330,10 +324,10 @@ test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invarian
         'T304 Refine Plus Cycle',
         'ProtocolSpec implements RefineCore.',
         [
-          { name: 'RefineCore', type: 'Tool', aliases: [], observations: ['Refined to Tool.'] },
-          { name: 'ProtocolSpec', type: 'Framework', aliases: [], observations: ['Framework spec.'] },
+          { name: 'RefineCore', type: 'Tool', worldview: 'real', aliases: [], observations: ['Refined to Tool.'] },
+          { name: 'ProtocolSpec', type: 'Framework', worldview: 'real', aliases: [], observations: ['Framework spec.'] },
         ],
-        [{ source: 'ProtocolSpec', target: 'RefineCore', type: 'implements' }],
+        [{ source: 'ProtocolSpec', target: 'RefineCore', type: 'implements', worldview: 'real' }],
       ),
     });
     assertExtraction422(badRes, ['tbox_cycle_detected']);
@@ -344,25 +338,21 @@ test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invarian
     expect(audit.relations.some((r) => r.source_id === protoEnt.id && r.target_id === coreEnt.id && r.type === 'implements')).toBe(false);
   });
 
-  test('T3-05: fictional spec + provisional edge dashes=true vs asserted dashes=false; the agent payload refuses observation_metadata, relation time bounds, and evidence (F5+F6+F8, PO1 (a))', async ({ request }) => {
+  test('T3-05: fictional KB provisional edge dashes=true vs asserted dashes=false; the agent payload refuses observation_metadata, relation time bounds, and evidence (F5+F6+F8, PO1 (a))', async ({ request }) => {
     const adminWrite = srv.manifest.accounts.admin.oauth_write;
     const adminCookie = srv.manifest.accounts.admin.cookie_token;
     const ficKb = await createSharedKb(request, adminCookie, 'T305 Provisional Dashes KB', 'fictional');
     const ficNum = ficKb.json.knowledge_base.number;
 
-    const spec = await (await request.get(`${srv.origin}/api/v1/extraction/spec?worldview=fictional`)).json();
-    expect(spec.prompt_version).toMatch(/^extract-v\d+$/);
-    expect(spec.ontology.worldview).toBe('fictional');
-
     const bodyText = 'StarBlade is linked to StarForge and StarBlade uses StarAlloy.';
     const entities = [
-      { name: 'StarBlade', type: 'Tool', aliases: [], observations: ['Mythic weapon forged in StarForge.'] },
-      { name: 'StarForge', type: 'Concept', aliases: [], observations: ['Celestial forge.'] },
-      { name: 'StarAlloy', type: 'Concept', aliases: [], observations: ['Rare alloy.'] },
+      { name: 'StarBlade', type: 'Tool', worldview: 'fictional', aliases: [], observations: ['Mythic weapon forged in StarForge.'] },
+      { name: 'StarForge', type: 'Concept', worldview: 'fictional', aliases: [], observations: ['Celestial forge.'] },
+      { name: 'StarAlloy', type: 'Concept', worldview: 'fictional', aliases: [], observations: ['Rare alloy.'] },
     ];
     const relations = [
-      { source: 'StarBlade', target: 'StarForge', type: 'related_to', proposed_type: 'mystic_bond' },
-      { source: 'StarBlade', target: 'StarAlloy', type: 'uses' },
+      { source: 'StarBlade', target: 'StarForge', type: 'related_to', worldview: 'fictional', proposed_type: 'mystic_bond' },
+      { source: 'StarBlade', target: 'StarAlloy', type: 'uses', worldview: 'fictional' },
     ];
     const staged = await srv.stageClaimRead(request, adminWrite, { title: 'T305 Provisional Doc', text: bodyText });
 
@@ -402,7 +392,7 @@ test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invarian
     expect(Array.isArray(obsProp.evidence) && obsProp.evidence.length > 0).toBe(true);
   });
 
-  test('T3-06: auto-contribution dry-run, MCP contrib_candidates, and fictional research guard exclude real targets (F2+F3+F5)', async ({ request }) => {
+  test('T3-06: auto-contribution dry-run and MCP contrib_candidates offer no real target for a document without a real statement, and fictional research guard holds (F2+F3+F5)', async ({ request }) => {
     const memberWrite = srv.manifest.accounts.member.oauth_write;
     const memberCookie = srv.manifest.accounts.member.cookie_token;
     const adminWrite = srv.manifest.accounts.admin.oauth_write;
@@ -416,17 +406,17 @@ test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invarian
     const ficDoc = await srv.stageAndSubmit(request, memberWrite, {
       title: 'T306 Fictional Doc',
       text: 'Fictional dragon chronicle in T306.',
-      payload: buildValidPayload('T306 Fictional Doc', 'Fictional dragon chronicle in T306.', [{ name: 'T306Dragon', type: 'Concept', aliases: [], observations: ['Fictional dragon.'] }]),
+      payload: buildValidPayload('T306 Fictional Doc', 'Fictional dragon chronicle in T306.', [{ name: 'T306Dragon', type: 'Concept', worldview: 'fictional', aliases: [], observations: [], fictional_observations: ['Fictional dragon.'] }]),
     });
     expect(ficDoc.submitStatus).toBe(200);
 
-    // MCP contrib_candidates for fictional personal KB excludes realNum.
+    // MCP contrib_candidates lists each active shared KB as a target. The real target offers the fictional document only with a refusal of the firewall.
     const candRes = await srv.mcpToolCall(memberWrite, 'contrib_candidates', { kb: 'personal' });
     expect(candRes.status).toBe(200);
-    const serialized = JSON.stringify(candRes.parsed);
-    expect(serialized).not.toContain(realNum);
+    const realCandidates = (candRes.parsed.targets || []).filter((t) => String(t.kb) === String(realNum)).flatMap((t) => t.documents || []);
+    expect(realCandidates.filter((d) => d.document === ficDoc.documentId && !d.refusal)).toEqual([]);
 
-    // Auto-rule dry-run for fictional personal KB never targets real shared KBs.
+    // Auto-rule dry-run never sends the document without a real statement to a real shared KB.
     const dryRunRes = await srv.cookieRequest('POST', '/api/auto-rule/dry-run', memberCookie, { state: 'active', memberships: true, mutual: false, include_uploads: false, themes: [] });
     expect(dryRunRes.status).toBe(200);
     const dryJson = dryRunRes.json;
@@ -437,7 +427,7 @@ test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invarian
     const anchorDoc = await srv.stageAndSubmit(request, adminWrite, {
       title: 'T306 Fic Anchor',
       text: 'Anchor lore in T306 fictional KB.',
-      payload: buildValidPayload('T306 Fic Anchor', 'Anchor lore in T306 fictional KB.', [{ name: 'T306Anchor', type: 'Concept', aliases: [], observations: ['Anchor.'] }]),
+      payload: buildValidPayload('T306 Fic Anchor', 'Anchor lore in T306 fictional KB.', [{ name: 'T306Anchor', type: 'Concept', worldview: 'fictional', aliases: [], observations: ['Anchor.'] }]),
     });
     expect(anchorDoc.submitStatus).toBe(200);
     const contribRes = await request.post(`${srv.origin}/api/v1/kbs/${ficNum}/contributions`, { headers: { Authorization: `Bearer ${adminWrite}`, 'Content-Type': 'application/json' }, data: { document_id: anchorDoc.documentId } });
@@ -518,10 +508,10 @@ test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invarian
         'T308 Relic Doc',
         text,
         [
-          { name: 'Hero308', type: 'Person', aliases: [], observations: ['Hero308 observation.'] },
-          { name: 'Relic308', type: 'Concept', aliases: [], observations: ['Relic308 observation.'] },
+          { name: 'Hero308', type: 'Person', worldview: 'fictional', aliases: [], observations: ['Hero308 observation.'] },
+          { name: 'Relic308', type: 'Concept', worldview: 'fictional', aliases: [], observations: ['Relic308 observation.'] },
         ],
-        [{ source: 'Hero308', target: 'Relic308', type: 'uses' }],
+        [{ source: 'Hero308', target: 'Relic308', type: 'uses', worldview: 'fictional' }],
       ),
     });
     expect(doc.submitStatus).toBe(200);

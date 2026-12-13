@@ -288,17 +288,9 @@
     return !!(theme && doc && state.publishedKeys.has(`${theme.id}:${doc.id}`));
   }
 
-  function docWorldviewTagHtml(doc, theme) {
-    const hint = doc && doc.worldviewHint ? doc.worldviewHint : null;
-    const kbEff = theme && theme.effectiveKnowledgeType ? theme.effectiveKnowledgeType : null;
-    if (window.ClaireKbDialogs && typeof window.ClaireKbDialogs.documentWorldviewTag === "function") {
-      return window.ClaireKbDialogs.documentWorldviewTag(hint, kbEff);
-    }
-    if (hint === "real") return `<span class="claire-tag acc">${esc(tr("kb.knowledge_type.real"))}</span>`;
-    if (hint === "fictional") return `<span class="claire-tag fic">${esc(tr("kb.knowledge_type.fictional"))}</span>`;
-    if (hint === "mixed") return `<span class="claire-tag fic">${esc(tr("kb.knowledge_type.mixed"))}</span>`;
-    if (!hint && kbEff === "fictional") return `<span class="claire-tag warn">${esc(tr("kb.dlg.worldview_unverified"))}</span>`;
-    return "";
+  // The statement counts of a document by worldview (GET /documents and GET /document: statement_counts; KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 16). No counts give no text.
+  function docCountsHtml(doc) {
+    return (window.ClaireUi && typeof window.ClaireUi.statementCountsHtml === "function") ? window.ClaireUi.statementCountsHtml(doc && doc.statementCounts) : "";
   }
 
   function currentKbApiRef() {
@@ -643,6 +635,7 @@
     bar.hidden = false;
   }
 
+  // A contribution that the firewall refused with ``worldview_unjudged`` (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9): the banner names the target and has the action that judges the documents and sends them again (Section 14).
   function renderGuardrailBanner() {
     const box = document.getElementById("synd-route-guardrail");
     if (!box) return;
@@ -654,29 +647,46 @@
     }
     box.replaceChildren();
     const span = document.createElement("span");
-    span.textContent = tr("synd.route.blocked_unverified", { kb: g.kbLabel || g.kbNumber });
+    span.textContent = tr("synd.route.blocked_refused", { kb: g.kbLabel || g.kbNumber, reason: errorTextOf("worldview_unjudged") });
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "tt-btn tt-btn-pri";
-    btn.setAttribute("data-guardrail-verify-route", "1");
-    btn.textContent = tr("synd.route.verify_and_route");
+    btn.setAttribute("data-guardrail-judge-route", "1");
+    btn.textContent = tr("synd.route.judge_and_route");
+    const note = document.createElement("span");
+    note.className = "synd-note";
+    note.textContent = tr("worldview.judge.tokens_note");
     box.appendChild(span);
     box.appendChild(btn);
+    box.appendChild(note);
     box.hidden = false;
   }
 
-  async function verifyDocsAndRoute(docIds, kbNumber, kbLabel) {
-    const theme = curTheme();
+  function errorTextOf(code) {
+    return (window.ClaireUi && typeof window.ClaireUi.errorText === "function") ? window.ClaireUi.errorText({ error: code }) : String(code);
+  }
+
+  // POST /api/v1/kbs/personal/documents/{id}/worldview-judgement for each document (Section 14). The result is true when each judgement completed.
+  async function judgeDocuments(docIds) {
+    const ui = window.ClaireUi;
+    if (!ui || typeof ui.request !== "function") return false;
+    const open = [];
     for (const docId of docIds) {
-      const res = await fetch(`/api/v1/kbs/personal/documents/${encodeURIComponent(docId)}`, { method: "PATCH", credentials: "same-origin", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ worldview_hint: "real" }) });
-      if (!res.ok) {
-        const d = await res.json().catch(() => ({}));
-        ticker(tr("synd.route.failed", { reason: (d && (d.detail || (d.error && d.error.message) || d.error)) || `HTTP ${res.status}` }));
-        return false;
-      }
-      const doc = (theme && theme.documents || []).find((x) => x.id === docId);
-      if (doc) doc.worldviewHint = "real";
+      const res = await ui.request(`/api/v1/kbs/personal/documents/${encodeURIComponent(docId)}/worldview-judgement`, { method: "POST" });
+      const first = res.ok && res.data && res.data.documents ? res.data.documents[0] : null;
+      if (!ui.judgementDone(first)) open.push(ui.judgementText(res));
     }
+    if (open.length) {
+      ticker(open[0]);
+      ui.toast(open.join(" · "), "warn");
+      return false;
+    }
+    return true;
+  }
+
+  async function judgeDocsAndRoute(docIds, kbNumber, kbLabel) {
+    const ok = await judgeDocuments(docIds);
+    if (!ok) return false;
     state.pendingGuardrail = null;
     renderGuardrailBanner();
     return routeDocumentsToKb(docIds, kbNumber, kbLabel);
@@ -685,32 +695,36 @@
   async function routeDocumentsToKb(docIds, kbNumber, kbLabel) {
     if (!docIds || !docIds.length || !kbNumber) return false;
     let okCount = 0;
-    const unverifiedIds = [];
+    let kept = 0;
+    let dropped = 0;
+    const unjudgedIds = [];
     const errors = [];
     for (const docId of docIds) {
       const resp = await fetch(`/kb/${encodeURIComponent(kbNumber)}/contributions`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ document: docId }) });
       const data = await resp.json().catch(() => ({}));
       if (resp.ok) {
         okCount += 1;
+        kept += Number(data.kept_statements) || 0;
+        dropped += Number(data.dropped_statements) || 0;
         state.routedDocIds.add(String(docId));
-      } else if (data && data.error === "worldview_firewall_blocked" && data.worldview_reason === "unverified_personal_document") {
-        unverifiedIds.push(docId);
+      } else if (data && data.error === "worldview_unjudged") {
+        unjudgedIds.push(docId);
       } else {
-        const reason = (window.ClaireUi && typeof window.ClaireUi.errorText === "function") ? window.ClaireUi.errorText({ error: data.error || `HTTP ${resp.status}` }) : String(data.error || `HTTP ${resp.status}`);
-        errors.push(reason);
+        errors.push(errorTextOf(data.error || `HTTP ${resp.status}`));
       }
     }
     if (okCount > 0) {
-      const msg = tr("synd.route.sent_ok", { count: okCount, kb: kbLabel || kbNumber });
+      // The counts of the firewall: the statements that went in and the fictional statements that stayed out.
+      const msg = tr("synd.route.sent_ok", { count: okCount, kb: kbLabel || kbNumber }) + " " + tr("kb.dlg.contrib_counts", { kept, dropped });
       ticker(msg);
       if (window.ClaireUi && typeof window.ClaireUi.toast === "function") window.ClaireUi.toast(msg, "ok");
       state.checkedIds.clear();
       if (window.ClaireSyndicationMediation && typeof window.ClaireSyndicationMediation.load === "function") window.ClaireSyndicationMediation.load();
     }
-    if (unverifiedIds.length > 0) {
-      state.pendingGuardrail = { docIds: unverifiedIds, kbNumber, kbLabel };
+    if (unjudgedIds.length > 0) {
+      state.pendingGuardrail = { docIds: unjudgedIds, kbNumber, kbLabel };
       renderGuardrailBanner();
-      ticker(tr("synd.route.blocked_unverified", { kb: kbLabel || kbNumber }));
+      ticker(tr("synd.route.blocked_refused", { kb: kbLabel || kbNumber, reason: errorTextOf("worldview_unjudged") }));
     } else if (errors.length > 0) {
       const msg = tr("synd.route.failed", { reason: errors[0] });
       ticker(msg);
@@ -732,7 +746,6 @@
         if (s.value === "unread" && !doc.unread) return false;
         if (s.value === "starred" && !doc.starred) return false;
         if (s.value === "unrouted" && state.routedDocIds.has(String(doc.id))) return false;
-        if (s.value === "unverified" && doc.worldviewHint) return false;
         if (s.value === "syndicated" && !doc.syndicationMeta && !doc.dispatchedCount) return false;
       } else if (s.kind === "source") {
         if ((doc.sourceType || "web") !== s.value) return false;
@@ -815,7 +828,6 @@
     const starredCnt = docs.filter((d) => d.starred).length;
     const publishedCnt = docs.filter((d) => isPublished(theme, d)).length;
     const unroutedCnt = docs.filter((d) => !state.routedDocIds.has(String(d.id))).length;
-    const unverifiedCnt = docs.filter((d) => !d.worldviewHint).length;
     const dispatchCnt = (theme.dispatches || []).length;
 
     const specials = [
@@ -824,7 +836,6 @@
       { v: "starred", icon: "★", label: tr("synd.kb.stream.starred"), cnt: starredCnt, fresh: false },
       { v: "published", icon: ic("megaphone"), label: tr("synd.kb.stream.published"), cnt: publishedCnt, fresh: false },
       { v: "unrouted", icon: ic("folder-arrow"), label: tr("synd.kb.stream.unrouted"), cnt: unroutedCnt, fresh: false },
-      { v: "unverified", icon: ic("warning"), label: tr("synd.kb.stream.unverified"), cnt: unverifiedCnt, fresh: theme.effectiveKnowledgeType === "fictional" && unverifiedCnt > 0 },
       { v: "dispatches", icon: ic("merge"), label: tr("synd.kb.stream.dispatches"), cnt: dispatchCnt, fresh: false }
     ];
     const specEl = document.getElementById("tree-specials");
@@ -1111,9 +1122,12 @@
       ? `<a href="${esc(doc.url)}" target="_blank" rel="noopener noreferrer">${esc(doc.title)}</a>`
       : esc(doc.title);
 
-    const wvInlineHtml = (theme.isPersonal && cfg.authScope === "owner")
-      ? `<label class="synd-reader-worldview" for="synd-reader-worldview"><span>${esc(tr("ws.doc.worldview_label"))}</span><select id="synd-reader-worldview" data-reader-worldview-doc="${esc(doc.id)}"><option value=""${!doc.worldviewHint ? " selected" : ""}>${esc(tr("ws.doc.worldview_unset"))}</option><option value="real"${doc.worldviewHint === "real" ? " selected" : ""}>${esc(tr("kb.knowledge_type.real"))}</option><option value="fictional"${doc.worldviewHint === "fictional" ? " selected" : ""}>${esc(tr("kb.knowledge_type.fictional"))}</option><option value="mixed"${doc.worldviewHint === "mixed" ? " selected" : ""}>${esc(tr("kb.knowledge_type.mixed"))}</option></select></label>`
+    // The statement counts of the document; in the personal knowledge base of the owner, a document with statements that are not judged has the action of the judgement (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 14).
+    const unjudgedCnt = doc.statementCounts ? (Number(doc.statementCounts.unjudged) || 0) : 0;
+    const judgeBtnHtml = (theme.isPersonal && cfg.authScope === "owner" && unjudgedCnt > 0)
+      ? `<button type="button" class="tt-btn" data-reader-judge-worldview="${esc(doc.id)}" title="${esc(tr("worldview.judge.tokens_note"))}">${esc(tr("worldview.judge.button"))}</button>`
       : "";
+    const statementsHtml = docCountsHtml(doc) ? `<span class="synd-reader-statements" id="synd-reader-statements">${docCountsHtml(doc)}${judgeBtnHtml}</span>` : "";
     const flowHasShared = state.routedDocIds.has(String(doc.id)) || !theme.isPersonal;
     const flowHasBridge = ((state.layersData && state.layersData.subscriptions) || []).length > 0;
     const flowHasPub = isPublished(theme, doc);
@@ -1138,9 +1152,8 @@
         <div class="doc-host-strip tt-view-switcher" role="toolbar" aria-label="${esc(tr("synd.kb.reader.actions_label"))}">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <span class="doc-pill-id">${ic("link")} ${esc(doc.id)}</span>
-            ${docWorldviewTagHtml(doc, theme)}
             ${publishedBadgeHtml(theme, doc)}
-            ${wvInlineHtml}
+            ${statementsHtml}
           </div>
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
             ${dispatchBtn}
@@ -1359,7 +1372,7 @@
                 <input type="checkbox" class="tt-row-check" data-check-id="${esc(doc.id)}" ${checked} aria-label="${esc(tr("synd.kb.row.select", { title: doc.title }))}"/>
                 <button type="button" class="tt-icon-btn ${doc.starred ? "starred" : ""}" data-star-id="${esc(doc.id)}" title="${esc(tr("synd.kb.row.star"))}">${doc.starred ? "★" : "☆"}</button>
                 <span class="tt-feed-pill proto-rss">${esc(srcLabel)}</span>
-                ${docWorldviewTagHtml(doc, theme)}
+                ${docCountsHtml(doc)}
                 <span class="tt-card-feed-title">${esc(doc.author)}</span>
               </div>
               <div class="tt-card-meta-right">
@@ -1391,7 +1404,6 @@
             <input type="checkbox" class="tt-row-check" data-check-id="${esc(doc.id)}" ${checked} aria-label="${esc(tr("synd.kb.row.select", { title: doc.title }))}"/>
             <button type="button" class="tt-icon-btn ${doc.starred ? "starred" : ""}" data-star-id="${esc(doc.id)}" title="${esc(tr("synd.kb.row.star"))}">${doc.starred ? "★" : "☆"}</button>
             ${hasOtherTheme() ? `<button type="button" class="tt-icon-btn" data-quick-dispatch="${esc(doc.id)}" title="${esc(tr("synd.kb.dispatch.action"))}" aria-label="${esc(tr("synd.kb.dispatch.action"))}">${ic("folder-arrow")}</button>` : ""}
-            ${docWorldviewTagHtml(doc, theme)}
             ${publishedBadgeHtml(theme, doc)}
             ${reactionBadge(doc)}
             <div class="tt-flat-main">
@@ -1928,34 +1940,25 @@
       });
     });
 
-    const readerWvSel = document.getElementById("synd-reader-worldview");
-    if (readerWvSel) {
-      readerWvSel.addEventListener("change", async () => {
-        const docId = readerWvSel.getAttribute("data-reader-worldview-doc");
+    // The worldview judgement of the document in the reader (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 14). After it, the reader reads the document again for the new statement counts.
+    document.querySelectorAll("[data-reader-judge-worldview]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const docId = btn.getAttribute("data-reader-judge-worldview");
         const doc = (curTheme().documents || []).find((x) => x.id === docId);
-        const prev = (doc && doc.worldviewHint) || "";
-        const nextHint = (readerWvSel.value === "real" || readerWvSel.value === "fictional" || readerWvSel.value === "mixed") ? readerWvSel.value : null;
-        readerWvSel.disabled = true;
-        try {
-          const resp = await fetch(`/api/v1/kbs/personal/documents/${encodeURIComponent(docId)}`, { method: "PATCH", credentials: "same-origin", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ worldview_hint: nextHint }) });
-          const data = await resp.json().catch(() => ({}));
-          if (!resp.ok) {
-            readerWvSel.value = prev;
-            const reason = (data && (data.detail || (data.error && data.error.message) || data.error)) || `HTTP ${resp.status}`;
-            ticker(tr("ws.doc.worldview_update_failed", { reason }));
-            if (window.ClaireUi && typeof window.ClaireUi.toast === "function") window.ClaireUi.toast(tr("ws.doc.worldview_update_failed", { reason }), "danger");
-            return;
-          }
-          if (doc) doc.worldviewHint = data.worldview_hint !== undefined ? data.worldview_hint : nextHint;
-          ticker(tr("ws.doc.worldview_updated"));
-          if (window.ClaireUi && typeof window.ClaireUi.toast === "function") window.ClaireUi.toast(tr("ws.doc.worldview_updated"), "ok");
-          if (window.ClaireSyndicationMediation && typeof window.ClaireSyndicationMediation.load === "function") window.ClaireSyndicationMediation.load();
-          renderAll();
-        } finally {
-          readerWvSel.disabled = false;
-        }
+        const ui = window.ClaireUi;
+        if (!doc || !ui || typeof ui.request !== "function") return;
+        btn.disabled = true;
+        btn.setAttribute("aria-busy", "true");
+        btn.textContent = tr("worldview.judge.running");
+        const res = await ui.request(`/api/v1/kbs/personal/documents/${encodeURIComponent(docId)}/worldview-judgement`, { method: "POST" });
+        const first = res.ok && res.data && res.data.documents ? res.data.documents[0] : null;
+        const text = ui.judgementText(res);
+        ticker(text);
+        ui.toast(text, ui.judgementDone(first) ? "ok" : "warn");
+        await hydrateLiveDocument(doc, { force: true });
+        renderAll();
       });
-    }
+    });
 
     document.querySelectorAll("[data-star-id]").forEach((btn) => {
       btn.addEventListener("click", (e) => {
@@ -2030,7 +2033,7 @@
       if (typeof d.url === "string" && d.url) doc.url = d.url;
       if (typeof d.source_type === "string" && d.source_type) doc.sourceType = d.source_type;
       if (typeof d.author === "string" && d.author) doc.author = d.author;
-      if (Object.prototype.hasOwnProperty.call(d, "worldview_hint")) doc.worldviewHint = d.worldview_hint || null;
+      if (d.statement_counts) doc.statementCounts = d.statement_counts;
       doc.summary = typeof d.summary === "string" ? d.summary : "";
       if (d.detail_html) doc.detail_html = d.detail_html;
       else if (d.detail) doc.detail_html = `<p>${esc(d.detail)}</p>`;
@@ -2117,7 +2120,6 @@
 
       if (dResp.ok) {
         const dJson = await dResp.json();
-        theme.effectiveKnowledgeType = dJson.effective_knowledge_type || null;
         const rawDocs = Array.isArray(dJson.documents) ? dJson.documents : (Array.isArray(dJson.items) ? dJson.items : []);
         theme.documents = rawDocs.map((doc) => ({
           id: doc.id,
@@ -2129,7 +2131,7 @@
           timeAgo: formatTimestamp(doc.fetched_at),
           unread: !doc.seen,
           starred: !!doc.pinned,
-          worldviewHint: doc.worldview_hint || null,
+          statementCounts: doc.statement_counts || null,
           summary: doc.summary || "",
           detail_html: doc.detail_html || "",
           detailHtml: doc.detail_html || "",
@@ -2247,10 +2249,16 @@
         renderAll();
         return;
       }
-      const guardBtn = e.target.closest("[data-guardrail-verify-route]");
+      const guardBtn = e.target.closest("[data-guardrail-judge-route]");
       if (guardBtn && state.pendingGuardrail) {
         guardBtn.disabled = true;
-        verifyDocsAndRoute(state.pendingGuardrail.docIds, state.pendingGuardrail.kbNumber, state.pendingGuardrail.kbLabel);
+        guardBtn.setAttribute("aria-busy", "true");
+        judgeDocsAndRoute(state.pendingGuardrail.docIds, state.pendingGuardrail.kbNumber, state.pendingGuardrail.kbLabel).then((ok) => {
+          if (!ok && guardBtn.isConnected) {
+            guardBtn.disabled = false;
+            guardBtn.removeAttribute("aria-busy");
+          }
+        });
       }
     });
 
@@ -2286,28 +2294,32 @@
           if (data.staged && targetKb) {
             setOneStopStepState({ fetch: "done", extract: "active", contrib: "" });
             showOneStopStatus(tr("synd.onestop.staged_target"), "ok");
-          } else if (data.contribution_error === "worldview_firewall_blocked" && data.contribution_worldview_reason === "unverified_personal_document" && data.document_id && targetKb) {
+          } else if (data.contribution_error === "worldview_unjudged" && data.document_id && targetKb) {
+            // The document has statements that are not judged (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9): judge it and contribute it again (Section 14).
             setOneStopStepState({ fetch: "done", extract: "done", contrib: "warn" });
             const kbObj = (state.routableKbs || []).find((k) => String(k.number) === String(targetKb));
-            const verifyBtn = document.createElement("button");
-            verifyBtn.type = "button";
-            verifyBtn.className = "tt-btn tt-btn-pri";
-            verifyBtn.setAttribute("data-onestop-verify-retry", "1");
-            verifyBtn.textContent = tr("synd.route.verify_and_route");
-            verifyBtn.addEventListener("click", async () => {
-              verifyBtn.disabled = true;
-              const ok = await verifyDocsAndRoute([data.document_id], targetKb, kbObj ? kbObj.label : targetKb);
+            const judgeBtn = document.createElement("button");
+            judgeBtn.type = "button";
+            judgeBtn.className = "tt-btn tt-btn-pri";
+            judgeBtn.setAttribute("data-onestop-judge-retry", "1");
+            judgeBtn.title = tr("worldview.judge.tokens_note");
+            judgeBtn.textContent = tr("synd.route.judge_and_route");
+            judgeBtn.addEventListener("click", async () => {
+              judgeBtn.disabled = true;
+              judgeBtn.setAttribute("aria-busy", "true");
+              const ok = await judgeDocsAndRoute([data.document_id], targetKb, kbObj ? kbObj.label : targetKb);
               if (ok) {
                 setOneStopStepState({ fetch: "done", extract: "done", contrib: "done" });
                 showOneStopStatus(tr("synd.onestop.done_contributed", { state: tr("kb.state.pending") }), "ok");
               } else {
-                verifyBtn.disabled = false;
+                judgeBtn.disabled = false;
+                judgeBtn.removeAttribute("aria-busy");
               }
             });
-            showOneStopStatus(tr("synd.onestop.contrib_blocked_unverified"), "warn", verifyBtn);
+            showOneStopStatus(tr("synd.onestop.contrib_failed", { reason: errorTextOf(data.contribution_error) }), "warn", judgeBtn);
           } else if (data.contribution_error) {
             setOneStopStepState({ fetch: "done", extract: "done", contrib: "warn" });
-            showOneStopStatus(tr("synd.onestop.contrib_failed", { reason: data.contribution_error }), "warn");
+            showOneStopStatus(tr("synd.onestop.contrib_failed", { reason: errorTextOf(data.contribution_error) }), "warn");
           } else if (data.contribution_number) {
             state.routedDocIds.add(String(data.document_id));
             setOneStopStepState({ fetch: "done", extract: "done", contrib: "done" });
@@ -2488,9 +2500,6 @@
           if (window.ClaireIngestDialogs) window.ClaireIngestDialogs.showMsg("ingest-modal-msg", errText, true);
           ticker(errText);
         } else {
-          // Design Section 8.7: a document that looks like fiction shows with the action "Contribute to this theme". The dialog stays open for that action.
-          const noticesHtml = window.ClaireIngestDialogs ? window.ClaireIngestDialogs.ingestNoticesHtml(data) : "";
-          const noticesEl = document.getElementById("ingest-notices");
           const rendList = Array.isArray(data.renditions) ? data.renditions : [];
           const hasRendErr = !!data.detail_error || rendList.some((r) => r && r.state === "failed");
           const rendSummary = rendList.map((r) => {
@@ -2504,10 +2513,7 @@
           let baseMsg = data.staged ? tr("synd.ingest.staged", { id: data.document_id || "" }) : tr("synd.kb.ingest.completed", { id: data.document_id || "" });
           if (data.detail_error) baseMsg += " · " + tr("ws.ingest.standard_failed", { error: data.detail_error });
           if (rendSummary) baseMsg += " (" + rendSummary + ")";
-          if (noticesHtml && noticesEl) {
-            noticesEl.innerHTML = noticesHtml;
-            window.ClaireIngestDialogs.showMsg("ingest-modal-msg", baseMsg, hasRendErr);
-          } else if (hasRendErr && window.ClaireIngestDialogs) {
+          if (hasRendErr && window.ClaireIngestDialogs) {
             window.ClaireIngestDialogs.showMsg("ingest-modal-msg", baseMsg, true);
           } else if (window.ClaireIngestDialogs) {
             window.ClaireIngestDialogs.closeDialog("modal-ingest");

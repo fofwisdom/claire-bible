@@ -14,12 +14,41 @@
     return '<span class="claire-tag ' + (knowledgeType === "fictional" ? "fic" : "acc") + '">' + esc(t(knowledgeType === "fictional" ? "kb.knowledge_type.fictional" : "kb.knowledge_type.real")) + "</span>";
   }
 
-  function documentWorldviewTag(hint, kbEffectiveType) {
-    if (hint === "real") return '<span class="claire-tag acc">' + esc(t("kb.knowledge_type.real")) + "</span>";
-    if (hint === "fictional") return '<span class="claire-tag fic">' + esc(t("kb.knowledge_type.fictional")) + "</span>";
-    if (hint === "mixed") return '<span class="claire-tag fic">' + esc(t("kb.knowledge_type.mixed")) + "</span>";
-    if (!hint && kbEffectiveType === "fictional") return '<span class="claire-tag warn">' + esc(t("kb.dlg.worldview_unverified")) + "</span>";
-    return "";
+  // What a transfer of one document of the personal knowledge base to a shared knowledge base of the knowledge type ``knowledgeType`` gives, from the statement counts of the document (GET /documents: statement_counts; KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9). To a real shared knowledge base: the real statements go in and the fictional statements stay out; a statement that is not judged, or no real statement, refuses the document. To a fictional one: all statements go in. No counts or no knowledge type: no preview.
+  function contributionPreview(counts, knowledgeType) {
+    if (!counts || (knowledgeType !== "real" && knowledgeType !== "fictional")) return null;
+    var real = Number(counts.real) || 0;
+    var fictional = Number(counts.fictional) || 0;
+    var unjudged = Number(counts.unjudged) || 0;
+    if (knowledgeType === "fictional") return { refusal: null, kept: real + fictional + unjudged, dropped: 0 };
+    if (unjudged > 0) return { refusal: "worldview_unjudged", kept: 0, dropped: 0 };
+    if (real === 0) return { refusal: "worldview_no_real_statement", kept: 0, dropped: fictional };
+    return { refusal: null, kept: real, dropped: fictional };
+  }
+
+  function contributionPreviewHtml(docId, counts, knowledgeType) {
+    var preview = contributionPreview(counts, knowledgeType);
+    if (!preview) return "";
+    var text;
+    if (preview.refusal) text = t("kb.dlg.preview_refused", { reason: errText({ error: preview.refusal }) });
+    else if (knowledgeType === "fictional") text = t("kb.dlg.preview_all", { count: preview.kept });
+    else text = t("kb.dlg.preview_real", { kept: preview.kept, dropped: preview.dropped });
+    return '<span class="claire-hint" data-contrib-preview="' + esc(docId) + '" data-preview-state="' + (preview.refusal ? "refused" : "go") + '"' + (preview.refusal ? ' data-preview-refusal="' + esc(preview.refusal) + '"' : "") + ">" + esc(text) + "</span>";
+  }
+
+  // POST /api/v1/kbs/personal/documents/{id}/worldview-judgement for each document, one after the other (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 14). The result is the list of the texts of the documents that the judgement did not complete.
+  function judgeDocuments(docIds) {
+    var open = [];
+    var chain = Promise.resolve();
+    docIds.forEach(function (docId) {
+      chain = chain.then(function () {
+        return ui().request("/api/v1/kbs/personal/documents/" + encodeURIComponent(docId) + "/worldview-judgement", { method: "POST" }).then(function (res) {
+          var first = res.ok && res.data && res.data.documents ? res.data.documents[0] : null;
+          if (!ui().judgementDone(first)) open.push(docId + ": " + ui().judgementText(res));
+        });
+      });
+    });
+    return chain.then(function () { return open; });
   }
 
   function stateLabel(state) {
@@ -32,9 +61,9 @@
     return String(text || "").split(",").map(function (s) { return s.trim(); }).filter(Boolean);
   }
 
-  // The documents of the personal knowledge base of the requester, as a list with check boxes. ``homeHref`` is the path of that knowledge base ("/" or "/@user/").
+  // The documents of the personal knowledge base of the requester, as a list with check boxes. ``homeHref`` is the path of that knowledge base ("/" or "/@user/"). Each row has the statement counts of the document by worldview; with ``knowledgeType`` (the knowledge type of the one target), each row also has the preview of the transfer (``contributionPreview``).
   // GET …/documents gives one page ("documents", "next_before", "total"): the parameter "q" is the search text (200 characters or less), and "before" is the cursor of the next page. A selected document stays in the list when the search text changes.
-  function loadDocumentChoices(box, homeHref) {
+  function loadDocumentChoices(box, homeHref, knowledgeType) {
     var base = (homeHref || "/") + "documents";
     var docs = [];
     var picked = {};
@@ -44,21 +73,21 @@
     var query = "";
     var serial = 0;
     var timer = null;
-    var kbEffectiveType = null;
     box.innerHTML = '<div class="claire-field"><label class="claire-field-label" for="kb-doc-search">' + esc(t("kb.dlg.doc_search")) + '</label><input id="kb-doc-search" type="search" class="claire-input" maxlength="200" autocomplete="off"/></div><div data-doc-list><p class="claire-hint">' + esc(t("kb.ui.loading")) + "</p></div>";
     var searchInput = box.querySelector("#kb-doc-search");
     var listBox = box.querySelector("[data-doc-list]");
 
-    function rowHtml(id, title, checked, worldviewHint) {
-      var tag = documentWorldviewTag(worldviewHint, kbEffectiveType);
-      return '<label class="claire-srow"><input type="checkbox" name="doc" value="' + esc(id) + '"' + (checked ? " checked" : "") + '/><span class="claire-srow-info"><strong>' + esc(title || id) + "</strong>" + (tag ? " " + tag : "") + "</span></label>";
+    function rowHtml(id, title, checked, counts) {
+      var countsHtml = ui().statementCountsHtml(counts);
+      var preview = contributionPreviewHtml(id, counts, knowledgeType);
+      return '<label class="claire-srow" data-doc-row="' + esc(id) + '"><input type="checkbox" name="doc" value="' + esc(id) + '"' + (checked ? " checked" : "") + '/><span class="claire-srow-info"><strong>' + esc(title || id) + "</strong>" + countsHtml + preview + "</span></label>";
     }
 
     function draw(failure) {
       var inPage = {};
       docs.forEach(function (d) { inPage[String(d.id)] = true; });
       // The selected documents that the current search does not show come first.
-      var rows = Object.keys(picked).filter(function (id) { return !inPage[id]; }).map(function (id) { return rowHtml(id, picked[id].title, true, picked[id].worldview_hint); }).concat(docs.map(function (d) { return rowHtml(d.id, d.title, Object.prototype.hasOwnProperty.call(picked, String(d.id)), d.worldview_hint || null); }));
+      var rows = Object.keys(picked).filter(function (id) { return !inPage[id]; }).map(function (id) { return rowHtml(id, picked[id].title, true, picked[id].counts); }).concat(docs.map(function (d) { return rowHtml(d.id, d.title, Object.prototype.hasOwnProperty.call(picked, String(d.id)), d.statement_counts || null); }));
       var h = "";
       if (failure) h += '<div class="claire-note warn">' + esc(errText(failure)) + "</div>";
       if (rows.length) h += '<fieldset class="claire-field" style="border:0;padding:0;margin:0;max-height:260px;overflow:auto"><legend class="claire-field-label">' + esc(t("kb.dlg.pick_documents")) + "</legend>" + rows.join("") + "</fieldset>";
@@ -83,22 +112,16 @@
           return;
         }
         var page = (res.data && res.data.documents) || [];
-        kbEffectiveType = (res.data && res.data.effective_knowledge_type) || null;
-        page.forEach(function (d) { docMeta[String(d.id)] = { title: d.title || String(d.id), worldview_hint: d.worldview_hint || null }; });
+        page.forEach(function (d) {
+          var key = String(d.id);
+          docMeta[key] = { title: d.title || key, counts: d.statement_counts || null };
+          if (picked[key]) picked[key].counts = docMeta[key].counts;
+        });
         docs = more ? docs.concat(page) : page;
         nextBefore = (res.data && res.data.next_before) || null;
         total = res.data && typeof res.data.total === "number" ? res.data.total : null;
         draw(null);
       });
-    }
-
-    function setWorldviewHint(docId, hint) {
-      var key = String(docId);
-      var normalized = hint || null;
-      docs.forEach(function (d) { if (String(d.id) === key) d.worldview_hint = normalized; });
-      if (docMeta[key]) docMeta[key].worldview_hint = normalized;
-      if (picked[key]) picked[key].worldview_hint = normalized;
-      draw(null);
     }
 
     listBox.addEventListener("change", function (ev) {
@@ -108,7 +131,7 @@
         var meta = docMeta[String(input.value)];
         var label = input.closest("label");
         var strong = label && label.querySelector("strong");
-        picked[input.value] = meta ? { title: meta.title, worldview_hint: meta.worldview_hint } : { title: strong ? strong.textContent : (label ? label.textContent : input.value), worldview_hint: null };
+        picked[input.value] = meta ? { title: meta.title, counts: meta.counts } : { title: strong ? strong.textContent : (label ? label.textContent : input.value), counts: null };
       } else {
         delete picked[input.value];
       }
@@ -137,7 +160,8 @@
       ev.preventDefault();
       search();
     });
-    return { ready: load(false), setWorldviewHint: setWorldviewHint };
+    // ``reload``: read the first page again (the statement counts change after a judgement); the selection stays.
+    return { ready: load(false), reload: function () { return load(false); } };
   }
 
   function selectedDocuments(opts, box) {
@@ -214,7 +238,8 @@
                 // "closed": the server of the target accepts no automatic contributions now; nothing goes there.
                 return '<span class="claire-tag ' + (r.mode === "closed" ? "warn" : "acc") + '">' + esc(t("kb.dlg.mode_" + r.mode)) + "</span>" + (r.mode === "closed" ? ' <span class="claire-hint">' + esc(t("kb.dlg.mode_closed_hint")) + "</span>" : "");
               } },
-              { label: t("kb.dlg.col_docs"), render: function (r) { return (r.documents || []).map(function (d) { return esc(d.title || d.document) + (d.score != null ? ' <span class="claire-hint">(' + esc(Number(d.score).toFixed(2)) + ")</span>" : ""); }).join("<br>"); } }
+              // Each document with its score and the counts of the firewall for this target: the statements that go in and the fictional statements that stay out (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9).
+              { label: t("kb.dlg.col_docs"), render: function (r) { return (r.documents || []).map(function (d) { return esc(d.title || d.document) + (d.score != null ? ' <span class="claire-hint">(' + esc(Number(d.score).toFixed(2)) + ")</span>" : "") + (d.kept_statements != null ? ' <span class="claire-hint" data-dry-run-counts>' + esc(t("kb.dlg.preview_kept_dropped", { kept: Number(d.kept_statements) || 0, dropped: Number(d.dropped_statements) || 0 })) + "</span>" : ""); }).join("<br>"); } }
             ],
             rows: targets
           });
@@ -247,10 +272,11 @@
     var createBtn = document.createElement("button");
     createBtn.type = "button";
     createBtn.className = "claire-btn sec";
-    createBtn.textContent = t("campaign.make_kb_link");
+    createBtn.textContent = t("kb.dlg.create_title");
 
-    function contribute(kbNumber, button, dlg) {
-      var documents = selectedDocuments(opts, docBox);
+    // POST /kb/{number}/contributions for each selected document (or for ``onlyDocs``). The answer of a copy has the counts of the firewall: ``kept_statements`` went in, ``dropped_statements`` (fictional statements) stayed out (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9). A document with statements that are not judged gets ``worldview_unjudged``: the message has a button that judges these documents and contributes them again.
+    function contribute(kbNumber, button, dlg, onlyDocs) {
+      var documents = onlyDocs || selectedDocuments(opts, docBox);
       if (!documents.length) {
         msgBox.textContent = t("kb.dlg.need_document");
         msgBox.hidden = false;
@@ -260,25 +286,21 @@
       msgBox.replaceChildren();
       msgBox.hidden = true;
       var failures = [];
-      var unverifiedIds = [];
+      var unjudgedIds = [];
+      var kept = 0;
+      var dropped = 0;
       var chain = Promise.resolve();
       documents.forEach(function (documentId) {
         chain = chain.then(function () {
           return ui().request("/kb/" + encodeURIComponent(kbNumber) + "/contributions", { method: "POST", body: { document: documentId } }).then(function (res) {
             if (!res.ok) {
-              var msg = errText(res);
-              if (res.data && res.data.error === "worldview_firewall_blocked") {
-                var reason = res.data.worldview_reason;
-                if (reason === "unverified_personal_document") {
-                  msg = t("kb.err.worldview_document_unverified");
-                  unverifiedIds.push(documentId);
-                } else if (reason === "document_worldview_hint" || reason === "fictional_theme_match") {
-                  msg = t("kb.err.worldview_document_fictional");
-                }
-              }
-              failures.push(documentId + ": " + msg);
+              if (res.data && res.data.error === "worldview_unjudged") unjudgedIds.push(documentId);
+              failures.push(documentId + ": " + errText(res));
             } else if (res.data && res.data.contribution && res.data.contribution.state === "failed") {
               failures.push(documentId + ": " + errText({ error: res.data.contribution.reason }));
+            } else if (res.data) {
+              kept += Number(res.data.kept_statements) || 0;
+              dropped += Number(res.data.dropped_statements) || 0;
             }
           });
         });
@@ -290,52 +312,40 @@
           var textSpan = document.createElement("span");
           textSpan.textContent = failures.join(" · ");
           msgBox.appendChild(textSpan);
-          if (unverifiedIds.length > 0) {
-            var verifyBtn = document.createElement("button");
-            verifyBtn.type = "button";
-            verifyBtn.className = "claire-btn pri claire-btn-sm";
-            verifyBtn.setAttribute("data-verify-real-retry", "1");
-            verifyBtn.textContent = t("kb.dlg.verify_real_and_retry");
-            verifyBtn.addEventListener("click", function () {
-              verifyBtn.disabled = true;
+          if (unjudgedIds.length > 0) {
+            var judgeBtn = document.createElement("button");
+            judgeBtn.type = "button";
+            judgeBtn.className = "claire-btn pri claire-btn-sm";
+            judgeBtn.setAttribute("data-judge-worldview-retry", "1");
+            judgeBtn.textContent = t("kb.dlg.judge_and_retry");
+            var note = document.createElement("span");
+            note.className = "claire-hint";
+            note.textContent = t("worldview.judge.tokens_note");
+            judgeBtn.addEventListener("click", function () {
+              judgeBtn.disabled = true;
+              judgeBtn.setAttribute("aria-busy", "true");
               button.disabled = true;
-              var verifyErrs = [];
-              var vChain = Promise.resolve();
-              unverifiedIds.forEach(function (docId) {
-                vChain = vChain.then(function () {
-                  return ui().request("/api/v1/kbs/personal/documents/" + encodeURIComponent(docId), { method: "PATCH", body: { worldview_hint: "real" } }).then(function (vRes) {
-                    if (!vRes.ok) {
-                      verifyErrs.push(docId + ": " + errText(vRes));
-                      return;
-                    }
-                    if (docChoices) {
-                      docChoices.setWorldviewHint(docId, "real");
-                    } else if (opts.documentId && String(opts.documentId) === String(docId)) {
-                      docBox.innerHTML = '<div class="claire-srow"><div class="claire-srow-info"><strong>' + esc(opts.documentTitle || opts.documentId) + "</strong> " + documentWorldviewTag("real", null) + "</div></div>";
-                    }
-                  });
-                });
-              });
-              vChain.then(function () {
-                if (verifyErrs.length) {
-                  verifyBtn.disabled = false;
+              judgeDocuments(unjudgedIds).then(function (open) {
+                if (docChoices) docChoices.reload();
+                if (open.length) {
+                  judgeBtn.disabled = false;
+                  judgeBtn.removeAttribute("aria-busy");
                   button.disabled = false;
-                  msgBox.replaceChildren();
-                  var errSpan = document.createElement("span");
-                  errSpan.textContent = verifyErrs.join(" · ");
-                  msgBox.appendChild(errSpan);
-                  msgBox.hidden = false;
+                  textSpan.textContent = open.join(" · ");
+                  ui().announce(textSpan.textContent);
                   return;
                 }
-                contribute(kbNumber, button, dlg);
+                contribute(kbNumber, button, dlg, unjudgedIds);
               });
             });
-            msgBox.appendChild(verifyBtn);
+            msgBox.appendChild(judgeBtn);
+            msgBox.appendChild(note);
           }
           msgBox.hidden = false;
+          ui().announce(textSpan.textContent);
         }
         if (failures.length < documents.length) {
-          ui().toast(t("kb.dlg.contrib_done"), "ok");
+          ui().toast(t("kb.dlg.contrib_done") + " " + t("kb.dlg.contrib_counts", { kept: kept, dropped: dropped }), "ok");
           if (opts.onSubmitted) opts.onSubmitted();
           if (!failures.length) dlg.close("submitted");
         }
@@ -396,7 +406,7 @@
           openCreateKbDialog({ onCreated: function () { if (opts.onSubmitted) opts.onSubmitted(); } });
         });
         if (opts.documentId) docBox.innerHTML = '<div class="claire-srow"><div class="claire-srow-info"><strong>' + esc(opts.documentTitle || opts.documentId) + "</strong></div></div>";
-        else docChoices = loadDocumentChoices(docBox, opts.homeHref);
+        else docChoices = loadDocumentChoices(docBox, opts.homeHref, opts.kbNumber ? opts.knowledgeType : null);
         if (opts.kbNumber) return;
         ui().request("/api/kb/remote-grants").then(function (res) { if (res.ok && res.data) drawRemoteTargets(res.data.grants); });
         ui().request("/kb?joined=true").then(function (res) {
@@ -448,7 +458,7 @@
       icon: "merge",
       bodyEl: box,
       extraFooterButtons: [pickDirectBtn],
-      submitLabel: t(opts.theme ? "campaign.contribute_action" : "kb.dlg.contrib_submit_theme"),
+      submitLabel: t(opts.theme ? "kb.dlg.contrib_submit_this_theme" : "kb.dlg.contrib_submit_theme"),
       onOpen: function (dlg) {
         pickDirectBtn.addEventListener("click", function () {
           dlg.close("direct");
@@ -521,7 +531,7 @@
       title: t("kb.dlg.create_title"),
       icon: "plus",
       bodyEl: box,
-      submitLabel: t("campaign.make_kb_link"),
+      submitLabel: t("kb.dlg.create_title"),
       onOpen: function (_dlg, _b, submitBtn) {
         // KNOWLEDGE_FEDERATION_DESIGN.md Section 8.3 rule 4: the shared knowledge bases of this server and of other servers near the subject, before the account makes a new one. GET /api/kb/similar gives "knowledge_bases" (remote, server, number, label, knowledge_type, url, score) and "matched" (false: the account typed no text, and the list has the knowledge bases of the type).
         var similarSeq = 0;
@@ -904,7 +914,7 @@
             changed();
           });
         } else if (act === "direct") {
-          openNoThemePicker({ kbNumber: kb.number, homeHref: opts.homeHref, onSubmitted: changed });
+          openNoThemePicker({ kbNumber: kb.number, knowledgeType: kb.knowledge_type, homeHref: opts.homeHref, onSubmitted: changed });
         }
       });
     });
@@ -913,7 +923,7 @@
   root.ClaireKbDialogs = {
     REASON_CODES: REASON_CODES,
     knowledgeTypeTag: knowledgeTypeTag,
-    documentWorldviewTag: documentWorldviewTag,
+    contributionPreview: contributionPreview,
     stateLabel: stateLabel,
     seedList: seedList,
     membershipOf: membershipOf,

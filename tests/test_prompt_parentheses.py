@@ -16,11 +16,10 @@ def _doc() -> Document:
     return Document(id="doc-1", title="제목", url="https://example.org/a", source_type="web", raw_text="본문")
 
 
-@pytest.mark.parametrize("worldview", ["real", "fictional"])
-def test_the_extraction_prompt_has_both_rules(worldview: prompts.Worldview) -> None:
-    built = prompts.extract_system_prompt("ONTOLOGY", worldview=worldview)
+def test_the_extraction_prompt_has_both_rules() -> None:
+    built = prompts.extract_system_prompt("ONTOLOGY")
     assert f"  * NO parentheses: {prompts.ABSTRACT_NO_PARENTHESES_EN}\n" in built
-    assert f"- PARENTHESES (every `observations` item and `key_claims`; not `summary`, and not an entity `name` or `aliases`): {prompts.PARENTHESES_RULE_EN}\n" in built
+    assert f"- PARENTHESES (every `observations` and `fictional_observations` item and `key_claims`; not `summary`, and not an entity `name` or `aliases`): {prompts.PARENTHESES_RULE_EN}\n" in built
     assert "{" not in built.replace("ONTOLOGY", "")
 
 
@@ -33,8 +32,9 @@ def test_the_abstract_prompts_forbid_parentheses_and_have_no_spacing_rule() -> N
 
 
 def test_the_prose_prompts_have_the_spacing_rule() -> None:
-    assert prompts.PARENTHESES_RULE_EN in prompts.summarize_search_prompt("질의", "맥락")
-    assert prompts.PARENTHESES_RULE_KO in prompts.research_prompt("대상", "맥락")
+    for worldview in ("real", "fictional", None):
+        assert prompts.PARENTHESES_RULE_EN in prompts.summarize_search_prompt("질의", "맥락", worldview=worldview)
+        assert prompts.PARENTHESES_RULE_KO in prompts.research_prompt("대상", "맥락", worldview=worldview)
     assert prompts.PARENTHESES_RULE_KO in prompts.compose_presentation_prompt_adoc("제목", "= 제목\n\n본문", "초록")
     assert prompts.PARENTHESES_RULE_KO in prompts.render_detail_prompt("본문", [], merged=False, template="standard")
 

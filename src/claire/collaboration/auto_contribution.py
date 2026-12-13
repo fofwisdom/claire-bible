@@ -23,6 +23,7 @@ import time
 from typing import Any
 
 from . import contributions, reputation, theme_judgement, worldview
+from .worldview import Worldview
 from ..core import ids
 from ..store import db as dbm
 from ..store import kb_collab
@@ -35,6 +36,8 @@ SWITCH_KEY = "kb_auto_contribution"
 SETTINGS: dict[str, float] = {"auto_match_threshold": 0.5, "auto_run_documents": 50}
 # ``documents.source_type`` of a pasted text. Such a document never goes by the rule.
 PASTED_TEXT = "text"
+# Document → knowledge type → the keys of the document for the targets of that type (``personal_document_keys``).
+DocumentKeys = dict[str, dict[str, set[tuple[str, str]]]]
 # Can a rule have targets on other servers now (``remote_state``)? ``on``, or the reason that it cannot.
 REMOTE_STATES = ("on", "no_origin", "not_a_federation_actor")
 # The modes of a target (rule 3): ``approved`` (a collaborator or a moderator; on another server, an account with a grant in its term, and the other server decides at the end), ``direct`` (a member), ``pending``; and ``closed`` for a target on a server that accepts no automatic contributions now.
@@ -167,41 +170,46 @@ def _seed_names(raw: Any) -> list[str]:
     return [str(n) for n in names if isinstance(n, str) and n.strip()] if isinstance(names, list) else []
 
 
-def personal_document_keys(conn: sqlite3.Connection, personal_kb_id: int) -> dict[str, set[tuple[str, str]]]:
-    """The keys of each visible document of the personal knowledge base, from one read of its entities. A run computes this one time and uses it for each target."""
-    return theme_judgement._document_keys(conn, int(personal_kb_id))
+def personal_document_keys(conn: sqlite3.Connection, personal_kb_id: int) -> DocumentKeys:
+    """The keys of each visible document of the personal knowledge base for each knowledge type (``theme_judgement.visible_document_keys_by_type``), from one read of its entities. A run computes this one time and uses it for each target: a target reads the keys of its own knowledge type (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 10)."""
+    return theme_judgement.visible_document_keys_by_type(conn, int(personal_kb_id))
 
 
-def candidates(conn: sqlite3.Connection, *, account_id: int, personal_kb_id: int, kb_id: int, include_uploads: bool, documents: list[str] | None = None, matcher: theme_judgement.DocumentMatcher | None = None, settings: dict[str, float] | None = None, document_keys: dict[str, set[tuple[str, str]]] | None = None) -> list[dict[str, Any]]:
-    """The documents of the personal knowledge base that fit K, with the highest score first (Section 9.9 rule 2): ``{"document", "title", "score"}``.
+def candidates(conn: sqlite3.Connection, *, account_id: int, personal_kb_id: int, kb_id: int, include_uploads: bool, documents: list[str] | None = None, matcher: theme_judgement.DocumentMatcher | None = None, settings: dict[str, float] | None = None, document_keys: DocumentKeys | None = None) -> list[dict[str, Any]]:
+    """The documents of the personal knowledge base that fit K, with the highest score first (Section 9.9 rule 2): ``{"document", "title", "score", "refusal", "kept_statements", "dropped_statements"}``.
 
-    Not candidates: a hidden document; a document with the flag "never contribute"; a pasted text; an uploaded file unless ``include_uploads``; a document with a contribution in K in any state; a document with a duplicate or a tombstone in K.
+    ``refusal`` and the two counts are the result of the firewall of KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9 for the knowledge type of K (``contributions.transfer_preview``): a document that the projection refuses is in the list with the code, so that a view can show it; ``plan`` sends only the documents without a refusal.
+    Not candidates: a hidden document; a document with the flag "never contribute"; a pasted text; an uploaded file unless ``include_uploads``; a document without a readable extraction; a document with a contribution in K in any state; a document with a duplicate or a tombstone in K.
     ``documents``: only these documents are checked (after the extraction of a new document).
-    ``document_keys``: the result of ``personal_document_keys`` for this personal knowledge base, when the caller has it (a run with more than one target); else this call reads it. The score comes first; the checks that read the database for each document (extraction, duplicate, tombstone) run only for a document at or over the threshold.
+    ``document_keys``: the result of ``personal_document_keys`` for this personal knowledge base, when the caller has it (a run with more than one target); else this call reads it. The score comes first; the checks that read the database for each document (extraction, firewall, duplicate, tombstone) run only for a document at or over the threshold.
+    A K without a valid knowledge type has no candidates (the firewall fails closed).
     """
     matcher = matcher or theme_judgement.DocumentMatcher.load(conn)
     settings = settings or read_settings(conn)
     score = _scorer(conn, matcher, kb_id)
     if score is None:
         return []
+    try:
+        target_type = worldview.kb_knowledge_type(conn, int(kb_id))
+    except (LookupError, ValueError):
+        return []
     if document_keys is None:
         document_keys = personal_document_keys(conn, personal_kb_id)
     done = kb_collab.documents_contributed_to(conn, kb_id, account_id)
-    target_wv = worldview.effective_worldview(conn, int(kb_id))
     out: list[dict[str, Any]] = []
-    for row, value in _over_threshold(conn, account_id=account_id, personal_kb_id=personal_kb_id, done=done, include_uploads=include_uploads, documents=documents, score=score, settings=settings, document_keys=document_keys, target_worldview=target_wv):
+    for row, value, preview in _over_threshold(conn, account_id=account_id, personal_kb_id=personal_kb_id, done=done, include_uploads=include_uploads, documents=documents, score=score, settings=settings, document_keys=document_keys, target_type=target_type):
         if contributions.find_duplicate(conn, kb_id, canonical_url=row["canonical_url"], content_hash=row["content_hash"]) is not None:
             continue
         by_url = bool(row["canonical_url"])
         if dbm.is_tombstoned(conn, canonical_url=row["canonical_url"] if by_url else None, content_hash=None if by_url else row["content_hash"], kb_id=int(kb_id)):
             continue
-        out.append({"document": str(row["id"]), "title": row["title"], "score": value})
+        out.append({"document": str(row["id"]), "title": row["title"], "score": value, **preview})
     out.sort(key=lambda c: (-c["score"], c["document"]))
     return out
 
 
-def _over_threshold(conn: sqlite3.Connection, *, account_id: int, personal_kb_id: int, done: set[str], include_uploads: bool, documents: list[str] | None, score: Any, settings: dict[str, float], document_keys: dict[str, set[tuple[str, str]]], target_worldview: str | None = None) -> list[tuple[sqlite3.Row, float]]:
-    """The visible documents of the personal knowledge base with a score at or over ``auto_match_threshold`` and a stored extraction, without the documents of ``done``, the documents with the flag "never contribute", the pasted texts, and (unless ``include_uploads``) the uploaded files. The checks of the target come after this step."""
+def _over_threshold(conn: sqlite3.Connection, *, account_id: int, personal_kb_id: int, done: set[str], include_uploads: bool, documents: list[str] | None, score: Any, settings: dict[str, float], document_keys: DocumentKeys, target_type: Worldview | None) -> list[tuple[sqlite3.Row, float, dict[str, Any]]]:
+    """The visible documents of the personal knowledge base with a score at or over ``auto_match_threshold`` and a readable stored extraction, without the documents of ``done``, the documents with the flag "never contribute", the pasted texts, and (unless ``include_uploads``) the uploaded files. Each one has the result of ``contributions.transfer_preview`` for a target of the knowledge type ``target_type``. The other checks of the target come after this step."""
     blocked = kb_collab.contribution_blocks(conn, account_id)
     sql = "SELECT id, title, url, canonical_url, content_hash, source_type FROM documents WHERE kb_id=? AND hidden=0 AND coalesce(extraction_status, 'extracted') != 'pending'"
     args: list[Any] = [int(personal_kb_id)]
@@ -210,21 +218,22 @@ def _over_threshold(conn: sqlite3.Connection, *, account_id: int, personal_kb_id
             return []
         sql += f" AND id IN ({', '.join('?' for _ in documents)})"
         args.extend(documents)
-    out: list[tuple[sqlite3.Row, float]] = []
+    out: list[tuple[sqlite3.Row, float, dict[str, Any]]] = []
     for row in conn.execute(sql, args).fetchall():
         document_id = str(row["id"])
         if document_id in blocked or document_id in done or row["source_type"] == PASTED_TEXT:
             continue
         if not str(row["url"] or "").strip() and not include_uploads:
             continue  # a document with no URL comes from an uploaded file
-        if target_worldview == "real" and worldview.document_worldview(conn, int(personal_kb_id), document_id) != "real":
-            continue
-        value = score(document_keys.get(document_id, set()))
+        # The keys of the units of the document for the knowledge type of the target (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 10).
+        value = score(document_keys.get(document_id, {}).get(str(target_type), set()))
         if value < settings["auto_match_threshold"]:
             continue
-        if not conn.execute("SELECT 1 FROM extractions WHERE document_id=? AND kb_id=? LIMIT 1", (document_id, int(personal_kb_id))).fetchone():
-            continue
-        out.append((row, value))
+        try:
+            preview = contributions.transfer_preview(conn, source_kb_id=int(personal_kb_id), source_document_id=document_id, target_type=target_type)
+        except contributions.ContributionError:
+            continue  # no extraction, or an extraction that the firewall cannot read
+        out.append((row, value, preview))
     return out
 
 
@@ -276,10 +285,10 @@ def _remote_scorer(conn: sqlite3.Connection, matcher: theme_judgement.DocumentMa
     return None
 
 
-def remote_candidates(conn: sqlite3.Connection, *, account_id: int, personal_kb_id: int, record: Any, include_uploads: bool, documents: list[str] | None = None, matcher: theme_judgement.DocumentMatcher | None = None, settings: dict[str, float] | None = None, document_keys: dict[str, set[tuple[str, str]]] | None = None) -> list[dict[str, Any]]:
-    """The documents of the personal knowledge base that fit a remote knowledge base, with the highest score first: ``{"document", "title", "score"}`` (federation design Section 12.3 rule 2, shared knowledge base design Section 9.9 rule 2).
+def remote_candidates(conn: sqlite3.Connection, *, account_id: int, personal_kb_id: int, record: Any, include_uploads: bool, documents: list[str] | None = None, matcher: theme_judgement.DocumentMatcher | None = None, settings: dict[str, float] | None = None, document_keys: DocumentKeys | None = None) -> list[dict[str, Any]]:
+    """The documents of the personal knowledge base that fit a remote knowledge base, with the highest score first: ``{"document", "title", "score", "refusal", "kept_statements", "dropped_statements"}`` (federation design Section 12.3 rule 2, shared knowledge base design Section 9.9 rule 2). The firewall result is for the knowledge type of the record, as in ``candidates`` (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Sections 9 and 13).
 
-    Not candidates: the documents of ``candidates`` that are not candidates (hidden, "never contribute", pasted text, uploaded file unless ``include_uploads``, no extraction), and each document with a row of ``kf_outbound_offers`` for that knowledge base (``offers.automatic_offered``: offered, accepted, rejected, removed, or skipped for a reason of the document). The duplicate and tombstone checks are on the other server: it rejects such an offer with ``duplicate``.
+    Not candidates: the documents of ``candidates`` that are not candidates (hidden, "never contribute", pasted text, uploaded file unless ``include_uploads``, no readable extraction), and each document with a row of ``kf_outbound_offers`` for that knowledge base (``offers.automatic_offered``: offered, accepted, rejected, removed, or skipped for a reason of the document). The duplicate and tombstone checks are on the other server: it rejects such an offer with ``duplicate``.
     """
     from ..federation.knowledge import offers
 
@@ -293,7 +302,7 @@ def remote_candidates(conn: sqlite3.Connection, *, account_id: int, personal_kb_
     if document_keys is None:
         document_keys = personal_document_keys(conn, personal_kb_id)
     done = offers.automatic_offered(conn, account_id=account_id, kb_iri=record.iri)
-    out = [{"document": str(row["id"]), "title": row["title"], "score": value} for row, value in _over_threshold(conn, account_id=account_id, personal_kb_id=personal_kb_id, done=done, include_uploads=include_uploads, documents=documents, score=score, settings=settings, document_keys=document_keys, target_worldview=record.knowledge_type)]
+    out = [{"document": str(row["id"]), "title": row["title"], "score": value, **preview} for row, value, preview in _over_threshold(conn, account_id=account_id, personal_kb_id=personal_kb_id, done=done, include_uploads=include_uploads, documents=documents, score=score, settings=settings, document_keys=document_keys, target_type=record.knowledge_type)]
     out.sort(key=lambda c: (-c["score"], c["document"]))
     return out
 
@@ -301,11 +310,28 @@ def remote_candidates(conn: sqlite3.Connection, *, account_id: int, personal_kb_
 # --- run -------------------------------------------------------------------------------------------------------------
 
 
+def _passing(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The candidates that the firewall does not refuse."""
+    return [candidate for candidate in found if candidate["refusal"] is None]
+
+
+def _any_document_passes(conn: sqlite3.Connection, personal_kb_id: int, target_type: Worldview) -> bool:
+    """True when a minimum of one visible extracted document of the personal knowledge base passes the firewall for a target of the knowledge type ``target_type``."""
+    for row in conn.execute("SELECT id FROM documents WHERE kb_id=? AND hidden=0 AND coalesce(extraction_status, 'extracted') != 'pending' ORDER BY id", (int(personal_kb_id),)).fetchall():
+        try:
+            if contributions.transfer_preview(conn, source_kb_id=int(personal_kb_id), source_document_id=str(row[0]), target_type=target_type)["refusal"] is None:
+                return True
+        except contributions.ContributionError:
+            continue
+    return False
+
+
 def plan(conn: sqlite3.Connection, account_id: int, rule: dict[str, Any], *, origin: str | None, documents: list[str] | None = None, now: float | None = None) -> list[dict[str, Any]]:
     """What a run of the rule sends now (also the dry run of Section 9.9 rule 6). It writes nothing.
 
     A target of this server: ``{"kb_id", "mode", "documents": [...]}``. A target on another server (federation design Section 12.3): ``{"remote_id", "kb_iri", "server", "label", "url", "mode", "documents": [...]}``; ``origin`` is the canonical origin of this server, or None when it has none (then no remote target).
     ``mode`` (rule 3): ``approved`` for a collaborator or a moderator (on another server: a grant in its term), ``direct`` for a member, ``pending`` for each other account, and ``closed`` for a remote target whose server accepts no automatic contributions now (a ``closed`` target is in the result with no documents, so that the dry run shows it). The reputation applies (Section 8.6): with ``low`` the rule is paused, and with ``limited`` a run sends fewer documents. The pending limit of the level also limits a ``pending`` target.
+    A candidate that the firewall refuses (``refusal`` of ``candidates``, KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9) is not in ``documents``, thus it does not take the place of a document that can go.
     """
     personal = conn.execute("SELECT id FROM knowledge_bases WHERE is_personal=1 AND account_id=?", (int(account_id),)).fetchone()
     if personal is None:
@@ -318,7 +344,7 @@ def plan(conn: sqlite3.Connection, account_id: int, rule: dict[str, Any], *, ori
     if run_limit <= 0:
         return []
     matcher = theme_judgement.DocumentMatcher.load(conn)
-    document_keys: dict[str, set[tuple[str, str]]] | None = None
+    document_keys: DocumentKeys | None = None
     out = []
     for kb_id in targets(conn, account_id, rule):
         if document_keys is None:
@@ -326,7 +352,7 @@ def plan(conn: sqlite3.Connection, account_id: int, rule: dict[str, Any], *, ori
         membership = kb_collab.get_membership(conn, kb_id, account_id)
         active = membership is not None and membership["state"] == "active"
         mode = "approved" if active and membership["role"] in ("collaborator", "moderator") else ("direct" if active else "pending")
-        found = candidates(conn, account_id=account_id, personal_kb_id=int(personal[0]), kb_id=kb_id, include_uploads=bool(rule["include_uploads"]), documents=documents, matcher=matcher, settings=settings, document_keys=document_keys)[:run_limit]
+        found = _passing(candidates(conn, account_id=account_id, personal_kb_id=int(personal[0]), kb_id=kb_id, include_uploads=bool(rule["include_uploads"]), documents=documents, matcher=matcher, settings=settings, document_keys=document_keys))[:run_limit]
         if mode == "pending":
             room = reputation.pending_limit(reputation_settings, level) - kb_collab.pending_count(conn, kb_id=kb_id, account_id=account_id)
             found = found[: max(room, 0)]
@@ -342,19 +368,15 @@ def plan(conn: sqlite3.Connection, account_id: int, rule: dict[str, Any], *, ori
             continue
         target = {"remote_id": record.id, "kb_iri": record.iri, "server": record.domain, "label": record.label, "url": record.url}
         if remote_kbs.accepts_automatic(record) is False:
-            if record.knowledge_type == "real" and worldview.effective_worldview(conn, int(personal[0])) != "real":
-                has_real_doc = any(
-                    worldview.document_worldview(conn, int(personal[0]), str(r[0])) == "real"
-                    for r in conn.execute("SELECT id FROM documents WHERE kb_id=? AND hidden=0 AND coalesce(extraction_status, 'extracted') != 'pending'", (int(personal[0]),)).fetchall()
-                )
-                if not has_real_doc:
-                    continue
+            # The dry run shows a closed target only when a document could go to it: for a ``real`` target, a minimum of one visible document passes the projection (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9).
+            if record.knowledge_type == "real" and not _any_document_passes(conn, int(personal[0]), "real"):
+                continue
             out.append({**target, "mode": "closed", "documents": []})
             continue
         if document_keys is None:
             document_keys = personal_document_keys(conn, int(personal[0]))
         mode = "approved" if grants.capability_for(conn, account_id=account_id, kb_iri=record.iri, now=ts) is not None else "pending"
-        found = remote_candidates(conn, account_id=account_id, personal_kb_id=int(personal[0]), record=record, include_uploads=bool(rule["include_uploads"]), documents=documents, matcher=matcher, settings=settings, document_keys=document_keys)[:run_limit]
+        found = _passing(remote_candidates(conn, account_id=account_id, personal_kb_id=int(personal[0]), record=record, include_uploads=bool(rule["include_uploads"]), documents=documents, matcher=matcher, settings=settings, document_keys=document_keys))[:run_limit]
         if mode == "pending":
             # The pending limit of the sender counts the offers to that knowledge base that wait for an answer (federation implementation Section 13.8 item 4).
             room = reputation.pending_limit(reputation_settings, level) - offers.pending_outbound(conn, account_id=account_id, kb_iri=record.iri)

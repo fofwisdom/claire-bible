@@ -308,7 +308,8 @@ def _row_to_theme(row: Any, default_db_path: str) -> KnowledgeBaseInfo:
     db_p = str(d.get("db_path") or "").strip() or default_db_path
     kt = d.get("knowledge_type")
     raw_eff_kt = d.get("effective_knowledge_type")
-    eff_kt = str(raw_eff_kt) if raw_eff_kt in ("real", "fictional") else ("real" if is_def else (str(kt) if kt in ("real", "fictional") else None))
+    # A personal knowledge base has no knowledge type (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md U1, migration v85): it reads as None, also when an old row has a value.
+    eff_kt = None if is_def else (str(raw_eff_kt) if raw_eff_kt in ("real", "fictional") else (str(kt) if kt in ("real", "fictional") else None))
     raw_wv_ts = d.get("worldview_updated_at")
     wv_ts = float(raw_wv_ts) if raw_wv_ts is not None else None
     return KnowledgeBaseInfo(
@@ -602,7 +603,7 @@ class KnowledgeBaseManager:
             "SELECT 1 FROM knowledge_bases WHERE number=?", (number,)
         ).fetchone() is not None:
             number = None
-        eff_kt = theme.effective_knowledge_type or ("real" if theme.is_personal else theme.knowledge_type)
+        eff_kt = None if theme.is_personal else (theme.effective_knowledge_type or theme.knowledge_type)  # a personal knowledge base has no knowledge type (U1)
         wv_ts = theme.worldview_updated_at if theme.worldview_updated_at is not None else (theme.updated_at or time.time())
         conn.execute(
             """
@@ -659,7 +660,7 @@ class KnowledgeBaseManager:
             created_at=now,
             updated_at=now,
             account_id=dbm.ADMIN_ACCOUNT_ID,
-            effective_knowledge_type="real",
+            effective_knowledge_type=None,
             worldview_updated_at=now,
         )
 
@@ -924,7 +925,7 @@ class KnowledgeBaseManager:
         db_path = str(db_file)
 
         now = time.time()
-        eff_kt = "real" if is_personal else knowledge_type
+        eff_kt = None if is_personal else knowledge_type  # a personal knowledge base has no knowledge type (U1)
         theme = KnowledgeBaseInfo(
             id=seq,
             seq=seq,
@@ -1101,7 +1102,8 @@ class KnowledgeBaseManager:
         type_changed = False
         override_used = False
         old_effective_raw = theme.effective_knowledge_type
-        old_effective = old_effective_raw or theme.knowledge_type or "real"
+        # The knowledge type of a shared knowledge base before the change, with no default (U10): a knowledge base without a valid type fails closed in ``check_shared_transfer`` below.
+        old_effective = next((value for value in (old_effective_raw, theme.knowledge_type) if value in _themes_store.KNOWLEDGE_TYPES), None)
         cleaned_reason: str | None = None
         if any(v is not None for v in (join_policy, knowledge_type, seed_entities, state)):
             if not updated.is_shared:
@@ -1117,7 +1119,8 @@ class KnowledgeBaseManager:
                 if knowledge_type != old_effective:
                     from ..collaboration import worldview
 
-                    worldview.check_worldview_firewall(old_effective, knowledge_type, operation=operation, allow_override=allow_worldview_override)
+                    # The rule between two shared knowledge bases (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9): the units of the old type get the new type. ``fictional -> real`` needs the override of an administrator, with its audit row below.
+                    worldview.check_shared_transfer(old_effective, knowledge_type, operation=operation, allow_override=allow_worldview_override)
                     if old_effective == "fictional" and knowledge_type == "real":
                         if actor_account_id is None:
                             raise worldview.WorldviewFirewallError(
@@ -1208,7 +1211,7 @@ class KnowledgeBaseManager:
             if override_used:
                 from ..collaboration import worldview
 
-                assert actor_account_id is not None and cleaned_reason is not None and updated.knowledge_type is not None
+                assert actor_account_id is not None and cleaned_reason is not None and updated.knowledge_type is not None and old_effective is not None
                 worldview.record_worldview_override(
                     conn,
                     kb_id=tid,

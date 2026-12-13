@@ -1,4 +1,4 @@
-"""Unit and integration tests for M2.4: API v1, legacy server, admin step-up + dual audit, research guard, client extraction spec, and MCP worldview isolation."""
+"""Integration tests of the unit worldview in API v1, the legacy server routes, MCP, and the client extraction spec (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md): the knowledge type of a personal knowledge base, the worldview and "mixed" of entities, the statement counts of documents, the firewall of contributions, and the administrator override with step-up and dual audit."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from starlette.testclient import TestClient
 from claire.api import server
 from claire.api.accounts_routes import prepare_auth_db, prepare_client_db
 from claire.api.v1 import build_v1_openapi_yaml
-from claire.api.v1.schemas import ExtractionSpecResponse, KnowledgeBaseSummary, UpdateKnowledgeBaseRequest
+from claire.api.v1.schemas import ExtractionSpecResponse, KnowledgeBaseSummary, UpdateDocumentRequest, UpdateKnowledgeBaseRequest
 from claire.collaboration import worldview
 from claire.core import ids
 from claire.core.config import Settings
@@ -24,11 +24,19 @@ from claire.extract.prompts import PROMPT_VERSION
 from claire.federation.knowledge import remote_kbs
 from claire.ingest import client_extraction as ce
 from claire.ontology.base import Document, Entity
-from claire.store import accounts as accounts_store, auth_db, db as dbm, kb_collab, themes as themes_store
+from claire.store import accounts as accounts_store, auth_db, db as dbm, themes as themes_store
 from claire.store.knowledge_base import KnowledgeBaseManager
 from tests.auth_helpers import issue_oauth_token, issue_session_token
 
 PUBLIC_URL = "http://127.0.0.1:8765"
+
+# The four documents of the personal knowledge base of Alice: one entity each, with its real and fictional statements (rule U6: the evidence row holds the judgement of the document).
+_ALICE_DOCS: dict[str, dict[str, Any]] = {
+    "real": {"doc_id": "doc_real_000001", "title": "Quantum Paper", "url": "https://example.com/physics", "entity_id": "ent_phys_000001", "name": "Physics", "worldview": "real", "observations": ["Physics studies matter and energy."], "fictional_observations": []},
+    "fictional": {"doc_id": "doc_fic_0000002", "title": "Chronicle of 갑", "url": "https://example.com/fiction/gap", "entity_id": "ent_gap_0000002", "name": "갑", "worldview": "fictional", "observations": [], "fictional_observations": ["갑 rules the kingdom of Eldoria."]},
+    "mixed": {"doc_id": "doc_mix_0000003", "title": "Historical Novel of London", "url": "https://example.com/mixed", "entity_id": "ent_lon_0000003", "name": "London", "worldview": "real", "observations": ["London is the capital of England."], "fictional_observations": ["The hero of the novel lives in London."]},
+    "unjudged": {"doc_id": "doc_unj_0000004", "title": "Unjudged Note", "url": "https://example.com/unjudged", "entity_id": "ent_opt_0000004", "name": "Optics", "worldview": None, "observations": ["Optics studies light."], "fictional_observations": []},
+}
 
 
 @dataclass
@@ -60,7 +68,7 @@ class _World:
     doc_alice_real_id: str
     doc_alice_fic_id: str
     doc_alice_mixed_id: str
-    doc_alice_unhinted_id: str
+    doc_alice_unjudged_id: str
 
 
 def _make_settings(tmp_path: Path) -> Settings:
@@ -98,7 +106,8 @@ def _mcp(client: TestClient, token: str, name: str, arguments: dict[str, Any]) -
     return json.loads(resp.json()["result"]["content"][0]["text"])
 
 
-def _seed_doc(conn: Any, *, kb_id: int, doc_id: str, title: str, url: str, worldview_hint: str | None, entity_name: str, entity_id: str) -> None:
+def _seed_doc(conn: Any, *, kb_id: int, doc_id: str, title: str, url: str, entity_id: str, name: str, worldview: str | None, observations: list[str], fictional_observations: list[str]) -> None:
+    """Write one extracted document with one entity: the stored extraction, the entity, and one observation proposition for each statement with the evidence row of the document."""
     dbm.insert_document(
         conn,
         Document(
@@ -113,19 +122,24 @@ def _seed_doc(conn: Any, *, kb_id: int, doc_id: str, title: str, url: str, world
         ),
         kb_id=kb_id,
     )
-    if worldview_hint is not None:
-        conn.execute("UPDATE documents SET worldview_hint=? WHERE id=? AND kb_id=?", (worldview_hint, doc_id, kb_id))
-    dbm.set_document_detail(conn, doc_id, f"= {title}\n\nDetails about {entity_name}.", format="adoc", html=f"<p>{title}</p>", kb_id=kb_id)
+    dbm.set_document_detail(conn, doc_id, f"= {title}\n\nDetails about {name}.", format="adoc", html=f"<p>{title}</p>", kb_id=kb_id)
+    entity: dict[str, Any] = {"name": name, "type": "Concept", "observations": observations, "fictional_observations": fictional_observations, "aliases": []}
+    if worldview is not None:
+        entity["worldview"] = worldview
     dbm.log_extraction(
         conn,
         document_id=doc_id,
         provider="mock",
         model="mock",
-        prompt_version="extract-v10",
-        raw_response=json.dumps({"summary": f"Summary of {title}"}),
+        prompt_version=PROMPT_VERSION,
+        raw_response=json.dumps({"summary": f"Summary of {title}", "entities": [entity], "relations": []}, ensure_ascii=False),
         kb_id=kb_id,
     )
-    dbm.upsert_entity(conn, Entity(id=entity_id, name=entity_name, type="Concept", observations=[f"Obs for {entity_name}"], sources=[doc_id]), kb_id=kb_id)
+    dbm.upsert_entity(conn, Entity(id=entity_id, name=name, type="Concept", observations=[*observations, *fictional_observations], sources=[doc_id], worldview=worldview), kb_id=kb_id, commit=False)
+    statements = [(text, "real" if worldview is not None else None) for text in observations] + [(text, "fictional") for text in fictional_observations]
+    for text, evidence_worldview in statements:
+        prop = dbm.upsert_proposition(conn, kb_id=kb_id, subject_entity_id=entity_id, predicate="observation", literal_text=text, commit=False)
+        dbm.add_proposition_evidence(conn, proposition_id=prop["id"], kb_id=kb_id, document_id=doc_id, worldview=evidence_worldview, commit=False)
 
 
 @pytest.fixture()
@@ -151,7 +165,7 @@ def wv_world(tmp_path: Path) -> Iterator[_World]:
 
         alice_kb = mgr.define_kb("Alice Personal", is_personal=True, is_public=False, account_id=alice.id)
         bob_kb = mgr.define_kb("Bob Personal", is_personal=True, is_public=False, account_id=bob.id)
-        shared_real = mgr.define_kb("Real Science KB", description="Real KB", knowledge_type="real", is_public=True, account_id=alice.id, seed_entities=["Physics", "Quantum"])
+        shared_real = mgr.define_kb("Real Science KB", description="Real KB", knowledge_type="real", is_public=True, account_id=alice.id, seed_entities=["Physics", "Quantum", "London", "Optics"])
         shared_fic = mgr.define_kb("Fictional Lore KB", description="Fic KB", knowledge_type="fictional", is_public=True, account_id=alice.id, seed_entities=["Eldoria", "갑"])
 
         real_theme = themes_store.create_theme(conn, label="Real Theme", description="Real", knowledge_type="real")
@@ -162,18 +176,11 @@ def wv_world(tmp_path: Path) -> Iterator[_World]:
         themes_store.update_theme(conn, int(fic_theme["id"]), state="active")
         themes_store.add_theme_member(conn, theme_id=int(fic_theme["id"]), kb_id=shared_fic.id, source="admin", pinned=True)
 
-        doc_real = "doc_real_000001"
-        doc_fic = "doc_fic_0000002"
-        doc_mixed = "doc_mix_000003"
-        doc_unhinted = "doc_unh_000004"
-
-        _seed_doc(conn, kb_id=alice_kb.id, doc_id=doc_real, title="Quantum Paper", url="https://example.com/physics", worldview_hint="real", entity_name="Physics", entity_id="ent_phys_000001")
-        _seed_doc(conn, kb_id=alice_kb.id, doc_id=doc_fic, title="Chronicle of 갑", url="https://example.com/fiction/gap", worldview_hint="fictional", entity_name="갑", entity_id="ent_gap_0000002")
-        _seed_doc(conn, kb_id=alice_kb.id, doc_id=doc_mixed, title="Historical Novel of 갑", url="https://example.com/mixed", worldview_hint="mixed", entity_name="Eldoria", entity_id="ent_mix_0000003")
-        _seed_doc(conn, kb_id=alice_kb.id, doc_id=doc_unhinted, title="Unhinted Note", url="https://example.com/unhinted", worldview_hint=None, entity_name="Physics", entity_id="ent_unh_0000004")
-
-        _seed_doc(conn, kb_id=shared_fic.id, doc_id="doc_shared_fic_1", title="Lore Seed", url="https://example.com/lore", worldview_hint="fictional", entity_name="갑", entity_id="ent_sfic_000001")
-        _seed_doc(conn, kb_id=shared_real.id, doc_id="doc_shared_real_1", title="Real Seed", url="https://example.com/real-seed", worldview_hint="real", entity_name="Quantum", entity_id="ent_sreal_00001")
+        for spec in _ALICE_DOCS.values():
+            _seed_doc(conn, kb_id=alice_kb.id, **spec)
+        # The units of the two shared knowledge bases are not judged: each one has the knowledge type of its knowledge base (rule U9).
+        _seed_doc(conn, kb_id=shared_fic.id, doc_id="doc_shared_fic_1", title="Lore Seed", url="https://example.com/lore", entity_id="ent_sfic_000001", name="갑", worldview=None, observations=["갑 is the king of Eldoria."], fictional_observations=[])
+        _seed_doc(conn, kb_id=shared_real.id, doc_id="doc_shared_real_1", title="Real Seed", url="https://example.com/real-seed", entity_id="ent_sreal_00001", name="Quantum", worldview=None, observations=["Quantum mechanics describes atoms."], fictional_observations=[])
         conn.commit()
     finally:
         conn.close()
@@ -215,74 +222,80 @@ def wv_world(tmp_path: Path) -> Iterator[_World]:
             real_theme_number=ids.format_public_id(int(real_theme["number"])),
             fic_theme_id=int(fic_theme["id"]),
             fic_theme_number=ids.format_public_id(int(fic_theme["number"])),
-            doc_alice_real_id=doc_real,
-            doc_alice_fic_id=doc_fic,
-            doc_alice_mixed_id=doc_mixed,
-            doc_alice_unhinted_id=doc_unhinted,
+            doc_alice_real_id=_ALICE_DOCS["real"]["doc_id"],
+            doc_alice_fic_id=_ALICE_DOCS["fictional"]["doc_id"],
+            doc_alice_mixed_id=_ALICE_DOCS["mixed"]["doc_id"],
+            doc_alice_unjudged_id=_ALICE_DOCS["unjudged"]["doc_id"],
         )
 
 
-def test_c4_schemas_and_openapi_yaml_include_worldview_fields() -> None:
+_EXPECTED_COUNTS = {
+    "real": {"real": 1, "fictional": 0, "unjudged": 0},
+    "fictional": {"real": 0, "fictional": 1, "unjudged": 0},
+    "mixed": {"real": 1, "fictional": 1, "unjudged": 0},
+    "unjudged": {"real": 0, "fictional": 0, "unjudged": 1},
+}
+
+
+def test_schemas_and_openapi_yaml_list_the_unit_worldview_fields() -> None:
     with pytest.raises(ValidationError):
         UpdateKnowledgeBaseRequest.model_validate({"label": "X", "unknown_extra": 1})
     req = UpdateKnowledgeBaseRequest.model_validate({"knowledge_type": "real", "worldview_override": True, "reason": "Verified archive"})
     assert req.worldview_override is True and req.reason == "Verified archive"
+    # The document worldview hint is removed (rule U1): the sealed request refuses it.
+    with pytest.raises(ValidationError):
+        UpdateDocumentRequest.model_validate({"worldview_hint": "real"})
 
-    spec = ce.get_extraction_spec("fictional")
-    assert spec["ontology"]["worldview"] == "fictional"
+    # One extraction specification for each personal knowledge base: the agent judges each unit (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 5).
+    spec = ce.get_extraction_spec()
     validated = ExtractionSpecResponse.model_validate(spec)
-    assert validated.ontology["worldview"] == "fictional"
+    assert "worldview" not in validated.ontology
     with pytest.raises(ValidationError):
         ExtractionSpecResponse.model_validate({**spec, "extra_top_field": True})
+    personal_summary = {
+        "number": None,
+        "label": "L",
+        "description": "",
+        "is_personal": True,
+        "is_shared": False,
+        "is_public": False,
+        "knowledge_type": None,
+        "effective_knowledge_type": None,
+        "join_policy": "approval",
+        "state": "active",
+        "presentation_enabled": False,
+        "stats": {"documents": 0, "entities": 0, "relations": 0},
+        "created_at": 1.0,
+        "updated_at": 1.0,
+    }
+    assert KnowledgeBaseSummary.model_validate(personal_summary).effective_knowledge_type is None
     with pytest.raises(ValidationError):
-        KnowledgeBaseSummary.model_validate(
-            {
-                "number": None,
-                "label": "L",
-                "description": "",
-                "is_personal": True,
-                "is_shared": False,
-                "is_public": False,
-                "knowledge_type": None,
-                "effective_knowledge_type": "real",
-                "join_policy": "approval",
-                "state": "active",
-                "presentation_enabled": False,
-                "stats": {"documents": 0, "entities": 0, "relations": 0},
-                "created_at": 1.0,
-                "updated_at": 1.0,
-                "unexpected": 1,
-            }
-        )
+        KnowledgeBaseSummary.model_validate({**personal_summary, "unexpected": 1})
 
     yaml_text = build_v1_openapi_yaml()
-    assert "effective_knowledge_type" in yaml_text
-    assert "worldview_override" in yaml_text
-    assert "/api/v1/extraction/spec" in yaml_text
+    for present in ("effective_knowledge_type", "worldview_override", "/api/v1/extraction/spec", "statement_counts", "observation_worldviews", "relation_worldview", "mixed"):
+        assert present in yaml_text, present
+    for absent in ("worldview_hint", "effective_worldview", "contribution_worldview_reason", "worldview_reason", "fiction_share", "fiction_like_documents"):
+        assert absent not in yaml_text, absent
 
 
-def test_v1_kb_summary_reads_fresh_effective_knowledge_type_and_enforces_firewall_and_audit(wv_world: _World) -> None:
+def test_v1_kb_summary_gives_no_knowledge_type_to_a_personal_kb_and_enforces_firewall_and_audit(wv_world: _World) -> None:
     w = wv_world
-    # Flip Alice's personal KB in DB directly (simulating post-commit personal KB flip without theme_mgr.reload()).
-    conn = dbm.connect_existing(w.settings.db_file)
-    try:
-        worldview.recompute_personal_worldview(conn, w.alice_personal_id)
-        conn.commit()
-    finally:
-        conn.close()
-
     r_list = w.client.get("/api/v1/kbs", headers=_bearer(w.alice_oauth_readonly))
     assert r_list.status_code == 200, r_list.text
     list_body = r_list.json()
+    # Rule U1: a personal knowledge base has no knowledge type, also when it holds fictional units.
     assert list_body["personal_kb"]["knowledge_type"] is None
-    assert list_body["personal_kb"]["effective_knowledge_type"] == "fictional"
+    assert list_body["personal_kb"]["effective_knowledge_type"] is None
     by_num = {item["number"]: item for item in list_body["items"]}
     assert by_num[w.shared_real_number]["effective_knowledge_type"] == "real"
     assert by_num[w.shared_fic_number]["effective_knowledge_type"] == "fictional"
 
     r_get = w.client.get("/api/v1/kbs/personal", headers=_bearer(w.alice_oauth_readonly))
     assert r_get.status_code == 200
-    assert r_get.json()["knowledge_base"]["effective_knowledge_type"] == "fictional"
+    # The detail response leaves out a null value.
+    assert r_get.json()["knowledge_base"].get("knowledge_type") is None
+    assert r_get.json()["knowledge_base"].get("effective_knowledge_type") is None
 
     # Empty updatable fields rejected even when override control fields are provided.
     w.client.cookies.clear()
@@ -404,83 +417,40 @@ def test_v1_kb_summary_reads_fresh_effective_knowledge_type_and_enforces_firewal
     assert r_down.json()["knowledge_base"]["effective_knowledge_type"] == "fictional"
 
 
-def test_v1_contributions_preserve_firewall_details_for_fictional_mixed_and_unhinted(wv_world: _World) -> None:
+def test_v1_contributions_apply_the_projection_for_a_real_kb(wv_world: _World) -> None:
     w = wv_world
-    conn = dbm.connect_existing(w.settings.db_file)
-    try:
-        worldview.recompute_personal_worldview(conn, w.alice_personal_id)
-        conn.commit()
-    finally:
-        conn.close()
-
-    for doc_id, expected_src in (
-        (w.doc_alice_fic_id, "fictional"),
-        (w.doc_alice_mixed_id, "mixed"),
-        (w.doc_alice_unhinted_id, "fictional"),
-    ):
-        resp = w.client.post(
-            f"/api/v1/kbs/{w.shared_real_number}/contributions",
-            json={"document_id": doc_id},
-            headers=_bearer(w.alice_oauth_write),
-        )
+    # Personal -> shared real: the projection refuses a document that has a unit that is not judged, or no real statement (design Section 9, row 1).
+    for doc_id, code in ((w.doc_alice_fic_id, worldview.REFUSAL_NO_REAL_STATEMENT), (w.doc_alice_unjudged_id, worldview.REFUSAL_UNJUDGED)):
+        resp = w.client.post(f"/api/v1/kbs/{w.shared_real_number}/contributions", json={"document_id": doc_id}, headers=_bearer(w.alice_oauth_write))
         assert resp.status_code == 403, resp.text
         err = resp.json()["error"]
-        assert err["code"] == "worldview_firewall_blocked"
-        assert err["details"] == {"source_worldview": expected_src, "target_worldview": "real", "operation": "contribute"}
+        assert err["code"] == code
+        assert err["details"] == {"target_worldview": "real", "operation": "contribute"}
+
+    # A document with a real statement and a fictional statement goes in with the real statement only.
+    mixed = w.client.post(f"/api/v1/kbs/{w.shared_real_number}/contributions", json={"document_id": w.doc_alice_mixed_id}, headers=_bearer(w.alice_oauth_write))
+    assert mixed.status_code == 201, mixed.text
+    assert (mixed.json()["kept_statements"], mixed.json()["dropped_statements"]) == (1, 1)
+
+    # Personal -> shared fictional: each unit passes (design Section 9, row 2).
+    fic = w.client.post(f"/api/v1/kbs/{w.shared_fic_number}/contributions", json={"document_id": w.doc_alice_fic_id}, headers=_bearer(w.alice_oauth_write))
+    assert fic.status_code == 201, fic.text
+    assert (fic.json()["kept_statements"], fic.json()["dropped_statements"]) == (1, 0)
 
 
-def test_v1_and_legacy_extraction_spec_kb_and_worldview_selection(wv_world: _World) -> None:
+def test_v1_and_legacy_extraction_spec_is_one_specification(wv_world: _World) -> None:
+    """One extraction specification (`agent-extract-v4`) serves each personal knowledge base: the agent judges the worldview of each unit (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 5)."""
     w = wv_world
-    conn = dbm.connect_existing(w.settings.db_file)
-    try:
-        worldview.recompute_personal_worldview(conn, w.alice_personal_id)
-        conn.commit()
-    finally:
-        conn.close()
-
     for prefix in ("/api/v1/extraction/spec", "/api/client-extraction/spec"):
-        # Anonymous default -> real
-        r_def = w.client.get(prefix)
-        assert r_def.status_code == 200, r_def.text
-        assert r_def.json()["ontology"]["worldview"] == "real"
-        assert r_def.json()["prompt_version"] == PROMPT_VERSION
-
-        # Explicit fictional worldview -> fictional prompt without real-world memory backfill
-        r_fic = w.client.get(f"{prefix}?worldview=fictional")
-        assert r_fic.status_code == 200, r_fic.text
-        assert r_fic.json()["ontology"]["worldview"] == "fictional"
-        assert "established real-world facts" not in r_fic.json()["prompts"]["extract_system_prompt"]
-
-        # Invalid worldview -> 400 invalid_worldview
-        r_bad_wv = w.client.get(f"{prefix}?worldview=bogus")
-        assert r_bad_wv.status_code == 400
-        err_code = r_bad_wv.json()["error"]["code"] if prefix.startswith("/api/v1") else r_bad_wv.json()["error"]
-        assert err_code == "invalid_worldview"
-
-        # Anonymous ?kb=personal -> 404
-        r_anon_p = w.client.get(f"{prefix}?kb=personal")
-        assert r_anon_p.status_code == 404
-
-        # Authenticated ?kb=personal (flipped to fictional) -> 200 fictional spec
-        r_auth_p = w.client.get(f"{prefix}?kb=personal", headers=_bearer(w.alice_oauth_readonly))
-        assert r_auth_p.status_code == 200, r_auth_p.text
-        assert r_auth_p.json()["ontology"]["worldview"] == "fictional"
-
-        # Bob's private personal KB hidden from Alice -> 404
-        r_other_p = w.client.get(f"{prefix}?kb={w.bob_personal_number}", headers=_bearer(w.alice_oauth_readonly))
-        assert r_other_p.status_code == 404
-
-        # Invalid kb=0 -> 400 invalid_kb
-        r_bad_kb = w.client.get(f"{prefix}?kb=0", headers=_bearer(w.alice_oauth_readonly))
-        assert r_bad_kb.status_code == 400
-        bad_kb_code = r_bad_kb.json()["error"]["code"] if prefix.startswith("/api/v1") else r_bad_kb.json()["error"]
-        assert bad_kb_code == "invalid_kb"
-
-        # Conflicting ?kb=<fictional>&worldview=real -> 400 worldview_mismatch
-        r_mismatch = w.client.get(f"{prefix}?kb={w.shared_fic_number}&worldview=real", headers=_bearer(w.alice_oauth_readonly))
-        assert r_mismatch.status_code == 400
-        mismatch_code = r_mismatch.json()["error"]["code"] if prefix.startswith("/api/v1") else r_mismatch.json()["error"]
-        assert mismatch_code == "worldview_mismatch"
+        r_anon = w.client.get(prefix)
+        assert r_anon.status_code == 200, r_anon.text
+        spec = r_anon.json()
+        assert spec["schema_version"] == "agent-extract-v4" and spec["prompt_version"] == PROMPT_VERSION
+        assert "worldview" not in spec["ontology"]
+        assert "WORLDVIEW OF AN ENTITY" in spec["prompts"]["extract_system_prompt"]
+        r_auth = w.client.get(f"{prefix}?kb=personal", headers=_bearer(w.alice_oauth_readonly))
+        assert r_auth.status_code == 200, r_auth.text
+        assert r_auth.json() == spec
 
 
 def test_legacy_admin_worldview_override_and_kb_settings_and_forks_and_research(wv_world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -650,7 +620,6 @@ def test_legacy_admin_worldview_override_and_kb_settings_and_forks_and_research(
         return orig_research(settings, provider, **kwargs)
 
     monkeypatch.setattr(research_mod, "contextual_research", _spy_research)
-    # Give the mock provider research & judge_gate methods via a lightweight monkeypatch on server's service_pool or mock provider.
     w.client.cookies.clear()
     r_bad_flag = w.client.post(
         f"/kb/{w.shared_fic_number}/research",
@@ -689,12 +658,10 @@ def test_legacy_admin_worldview_override_and_kb_settings_and_forks_and_research(
     assert hold_events[-1]["result"]["verdict"] == "held_fictional_web_grounding"
 
 
-def test_mcp_tools_worldview_metadata_spec_and_contribution_firewall(wv_world: _World) -> None:
+def test_mcp_tools_knowledge_types_spec_and_contribution_firewall(wv_world: _World) -> None:
     w = wv_world
-    # Flip Alice's personal KB in DB directly without reloading theme_mgr.
     conn = dbm.connect_existing(w.settings.db_file)
     try:
-        worldview.recompute_personal_worldview(conn, w.alice_personal_id)
         conn.execute(
             "INSERT INTO kf_remote_knowledge_bases (iri, domain, url, label, description, knowledge_type, document_count, entity_count, relation_count, signature, payload, first_seen_at, seen_at, changed_at) VALUES (?, ?, ?, ?, ?, ?, 1, 1, 0, ?, ?, 100.0, 100.0, 100.0)",
             (
@@ -714,67 +681,56 @@ def test_mcp_tools_worldview_metadata_spec_and_contribution_firewall(wv_world: _
     finally:
         conn.close()
 
-    # 1. kb_list & kb_overview return DB-fresh effective_knowledge_type
+    # 1. kb_list and kb_overview: a personal knowledge base has no knowledge type (rule U1).
     listed = _mcp(w.client, w.alice_oauth_readonly, "kb_list", {})
     by_kb = {item["kb"]: item for item in listed["knowledge_bases"]}
     assert by_kb[w.alice_personal_number]["knowledge_type"] is None
-    assert by_kb[w.alice_personal_number]["effective_knowledge_type"] == "fictional"
+    assert by_kb[w.alice_personal_number]["effective_knowledge_type"] is None
     assert by_kb[w.shared_real_number]["effective_knowledge_type"] == "real"
     assert by_kb[w.shared_fic_number]["effective_knowledge_type"] == "fictional"
 
     ov_pers = _mcp(w.client, w.alice_oauth_readonly, "kb_overview", {"kb": "personal"})
-    assert ov_pers["effective_knowledge_type"] == "fictional"
+    assert ov_pers["knowledge_type"] is None and ov_pers["effective_knowledge_type"] is None
     ov_real = _mcp(w.client, w.alice_oauth_readonly, "kb_overview", {"kb": w.shared_real_number})
     assert ov_real["effective_knowledge_type"] == "real"
 
-    # 2. extract_spec supports worldview, kb, and mismatch checks
-    assert _mcp(w.client, w.alice_oauth_readonly, "extract_spec", {})["ontology"]["worldview"] == "real"
-    assert _mcp(w.client, w.alice_oauth_readonly, "extract_spec", {"worldview": "fictional"})["ontology"]["worldview"] == "fictional"
-    assert _mcp(w.client, w.alice_oauth_readonly, "extract_spec", {"worldview": "bogus"})["error"] == "invalid_worldview"
-    assert _mcp(w.client, w.alice_oauth_readonly, "extract_spec", {"kb": "personal"})["ontology"]["worldview"] == "fictional"
+    # 2. extract_spec gives one specification (`agent-extract-v4`) and checks the access to `kb`
+    spec = _mcp(w.client, w.alice_oauth_readonly, "extract_spec", {})
+    assert spec["schema_version"] == "agent-extract-v4" and "worldview" not in spec["ontology"]
+    assert _mcp(w.client, w.alice_oauth_readonly, "extract_spec", {"kb": "personal"})["schema_version"] == "agent-extract-v4"
     assert _mcp(w.client, w.alice_oauth_readonly, "extract_spec", {"kb": "0"})["error"] == "invalid_kb"
     assert _mcp(w.client, w.alice_oauth_readonly, "extract_spec", {"kb": w.bob_personal_number})["error"] == "kb_not_found"
-    assert _mcp(w.client, w.alice_oauth_readonly, "extract_spec", {"kb": w.shared_fic_number, "worldview": "real"})["error"] == "worldview_mismatch"
 
-    # 3. contrib_candidates supports kb='personal' and omits empty real targets when personal KB is fictional
-    cands = _mcp(w.client, w.alice_oauth_readonly, "contrib_candidates", {"kb": "personal"})
-    target_kbs = {t["kb"] for t in cands["targets"] if t["kb"] is not None}
-    assert w.shared_fic_number in target_kbs
-    # Empty real target with no eligible candidates is excluded when personal KB is fictional, while real-hinted doc_alice_real_id may match shared_real if scored; confirm fictional docs never appear in real targets.
-    for target in cands["targets"]:
-        if target.get("effective_knowledge_type") == "real":
-            doc_ids = {d["document"] for d in target["documents"]}
-            assert w.doc_alice_fic_id not in doc_ids
-            assert w.doc_alice_mixed_id not in doc_ids
-            assert w.doc_alice_unhinted_id not in doc_ids
+    # 3. contrib_candidates gives the preview of the firewall for each document of a target (design Section 9).
+    cands = _mcp(w.client, w.alice_oauth_readonly, "contrib_candidates", {"kb": w.shared_real_number})
+    assert [t["kb"] for t in cands["targets"]] == [w.shared_real_number]
+    real_target = cands["targets"][0]
+    assert real_target["effective_knowledge_type"] == "real"
+    # The score of a document comes from the signature of the target; this world has no signature, thus the list can be empty. Each listed document has the preview.
+    by_doc = {d["document"]: d for d in real_target["documents"]}
+    for doc_id, preview in by_doc.items():
+        assert set(preview) >= {"refusal", "kept_statements", "dropped_statements"}, doc_id
+    if w.doc_alice_real_id in by_doc:
+        assert (by_doc[w.doc_alice_real_id]["refusal"], by_doc[w.doc_alice_real_id]["kept_statements"], by_doc[w.doc_alice_real_id]["dropped_statements"]) == (None, 1, 0)
+    if w.doc_alice_mixed_id in by_doc:
+        assert (by_doc[w.doc_alice_mixed_id]["refusal"], by_doc[w.doc_alice_mixed_id]["kept_statements"], by_doc[w.doc_alice_mixed_id]["dropped_statements"]) == (None, 1, 1)
+    if w.doc_alice_unjudged_id in by_doc:
+        assert by_doc[w.doc_alice_unjudged_id]["refusal"] == worldview.REFUSAL_UNJUDGED
 
-    # If personal KB only has fictional docs (no real docs match), real shared KB is completely omitted from kb='personal'.
-    conn = dbm.connect_existing(w.settings.db_file)
-    try:
-        conn.execute("UPDATE documents SET hidden=1 WHERE id=? AND kb_id=?", (w.doc_alice_real_id, w.alice_personal_id))
-        conn.commit()
-    finally:
-        conn.close()
-    cands_after_hide = _mcp(w.client, w.alice_oauth_readonly, "contrib_candidates", {"kb": "personal"})
-    assert w.shared_real_number not in {t["kb"] for t in cands_after_hide["targets"]}
-
-    # 4. contrib_submit rejects explicit fictional -> real theme or remote_kb with worldview_firewall_blocked
+    # 4. contrib_submit: the target of the real theme skips the fictional document with the reason of the firewall.
     sub_theme = _mcp(w.client, w.alice_oauth_write, "contrib_submit", {"document_ids": [w.doc_alice_fic_id], "theme": w.real_theme_number})
-    assert sub_theme["error"] == "worldview_firewall_blocked"
-    assert sub_theme["target_worldview"] == "real"
-    assert sub_theme["operation"] == "contrib_submit"
-
-    sub_remote = _mcp(w.client, w.alice_oauth_write, "contrib_submit", {"document_ids": [w.doc_alice_fic_id], "remote_kb": remote_real.id})
-    assert sub_remote["error"] == "worldview_firewall_blocked"
-    assert sub_remote["target_worldview"] == "real"
-    assert sub_remote["operation"] == "contrib_submit"
+    assert "error" not in sub_theme, sub_theme
+    [item] = sub_theme["items"]
+    assert item["document"] == w.doc_alice_fic_id
+    assert [(t["kb"], t["state"], t.get("reason")) for t in item["targets"]] == [(w.shared_real_number, "skipped", worldview.REFUSAL_NO_REAL_STATEMENT)]
+    assert _mcp(w.client, w.alice_oauth_write, "contrib_submit", {"document_ids": [w.doc_alice_fic_id], "remote_kb": 999_999})["error"] == "kb_not_found"
 
     # 5. extract_submit in a fictional knowledge base never stores same_as. based_on is not a field of the agent schema (PO1 (a) of EXTRACTION_PATH_PARITY_DESIGN.md): a payload that sends it gets the normal schema error.
     staged = _mcp(w.client, w.alice_oauth_write, "extract_stage", {"text": "Fictional chronicle of 갑 modeled on wd:Q999999.", "title": "Chronicle II"})
     doc_id = staged["document_id"]
     claimed = _mcp(w.client, w.alice_oauth_write, "extract_claim", {"document_id": doc_id})
     payload = {
-        "schema_version": "agent-extract-v3",
+        "schema_version": "agent-extract-v4",
         "model": "gemini-3.8-flash",
         "summary": "Chronicle II depicts the fictional figure 갑 inspired by a historical archive.",
         "detail": "= Chronicle II\n\n== Overview\n\nChronicle II depicts the fictional figure 갑 inspired by a historical archive.",
@@ -783,6 +739,7 @@ def test_mcp_tools_worldview_metadata_spec_and_contribution_firewall(wv_world: _
             {
                 "name": "갑",
                 "type": "Person",
+                "worldview": "fictional",
                 "observations": ["Fictional character in Chronicle II."],
                 "aliases": [],
             }
@@ -848,145 +805,141 @@ def test_ns_v3_context_and_ui_locale_keys_present(wv_world: _World) -> None:
             assert key in data and data[key].strip()
 
 
-def test_document_worldview_hint_patch_legacy_reasons_and_documents_list(wv_world: _World) -> None:
+def test_documents_carry_statement_counts_and_the_worldview_hint_is_closed(wv_world: _World) -> None:
     w = wv_world
-    conn = dbm.connect_existing(w.settings.db_file)
-    try:
-        worldview.recompute_personal_worldview(conn, w.alice_personal_id)
-        _seed_doc(conn, kb_id=w.alice_personal_id, doc_id="doc_unh_v1_0005", title="Second Unhinted Note", url="https://example.com/unhinted-v1", worldview_hint=None, entity_name="Optics", entity_id="ent_unh_0000005")
-        conn.commit()
-    finally:
-        conn.close()
+    expected = {spec["doc_id"]: _EXPECTED_COUNTS[key] for key, spec in _ALICE_DOCS.items()}
 
-    # 1. GET /documents returns worldview_hint per document and effective_knowledge_type on personal KB only.
+    # 1. GET /documents: each document has its statement counts; no worldview hint, and no knowledge type for the personal knowledge base.
     w.client.cookies.clear()
     r_pers_docs = w.client.get("/documents", headers=_cookie(w.alice_session_fresh))
     assert r_pers_docs.status_code == 200, r_pers_docs.text
     pers_body = r_pers_docs.json()
-    assert pers_body["effective_knowledge_type"] == "fictional"
+    assert "effective_knowledge_type" not in pers_body
     by_id = {d["id"]: d for d in pers_body["documents"]}
-    assert by_id[w.doc_alice_real_id]["worldview_hint"] == "real"
-    assert by_id[w.doc_alice_fic_id]["worldview_hint"] == "fictional"
-    assert by_id[w.doc_alice_mixed_id]["worldview_hint"] == "mixed"
-    assert by_id[w.doc_alice_unhinted_id]["worldview_hint"] is None
+    for doc_id, counts in expected.items():
+        assert by_id[doc_id]["statement_counts"] == counts, doc_id
+        assert "worldview_hint" not in by_id[doc_id]
 
-    r_shared_docs = w.client.get(f"/kb/{w.shared_real_number}/documents", headers=_cookie(w.alice_session_fresh))
-    assert r_shared_docs.status_code == 200, r_shared_docs.text
-    assert "effective_knowledge_type" not in r_shared_docs.json()
-
-    # 2. Legacy POST /kb/{number}/contributions returns worldview_reason on 403 worldview_firewall_blocked.
-    r_leg_unh = w.client.post(f"/kb/{w.shared_real_number}/contributions", json={"document": w.doc_alice_unhinted_id}, headers=_cookie(w.alice_session_fresh))
-    assert r_leg_unh.status_code == 403, r_leg_unh.text
-    leg_unh_body = r_leg_unh.json()
-    assert leg_unh_body["error"] == "worldview_firewall_blocked"
-    assert leg_unh_body["source_worldview"] == "fictional"
-    assert leg_unh_body["target_worldview"] == "real"
-    assert leg_unh_body["operation"] == "contribute"
-    assert leg_unh_body["worldview_reason"] == "unverified_personal_document"
-
-    r_leg_fic = w.client.post(f"/kb/{w.shared_real_number}/contributions", json={"document": w.doc_alice_fic_id}, headers=_cookie(w.alice_session_fresh))
-    assert r_leg_fic.status_code == 403, r_leg_fic.text
-    assert r_leg_fic.json()["worldview_reason"] == "document_worldview_hint"
-
-    # v1 POST /api/v1/kbs/{kb}/contributions keeps details strictly 3 keys.
+    # 2. API v1 list and detail.
     w.client.cookies.clear()
-    r_v1_unh = w.client.post(f"/api/v1/kbs/{w.shared_real_number}/contributions", json={"document_id": "doc_unh_v1_0005"}, headers=_bearer(w.alice_oauth_write))
-    assert r_v1_unh.status_code == 403, r_v1_unh.text
-    assert r_v1_unh.json()["error"]["details"] == {"source_worldview": "fictional", "target_worldview": "real", "operation": "contribute"}
+    r_v1_list = w.client.get("/api/v1/kbs/personal/documents", headers=_bearer(w.alice_oauth_readonly))
+    assert r_v1_list.status_code == 200, r_v1_list.text
+    v1_by_id = {d["id"]: d for d in r_v1_list.json()["items"]}
+    for doc_id, counts in expected.items():
+        assert v1_by_id[doc_id]["statement_counts"] == counts, doc_id
+    r_v1_detail = w.client.get(f"/api/v1/kbs/personal/documents/{w.doc_alice_mixed_id}", headers=_bearer(w.alice_oauth_readonly))
+    assert r_v1_detail.status_code == 200, r_v1_detail.text
+    detail = r_v1_detail.json()
+    assert detail["statement_counts"] == {"real": 1, "fictional": 1, "unjudged": 0}
+    assert "worldview_hint" not in detail and "effective_worldview" not in detail
+    [london] = [e for e in detail["entities"] if e["id"] == _ALICE_DOCS["mixed"]["entity_id"]]
+    assert (london["worldview"], london["mixed"]) == ("real", True)
 
-    # MCP contrib_submit includes worldview_reason == "unverified_personal_document" for unhinted doc.
-    mcp_unh = _mcp(w.client, w.alice_oauth_write, "contrib_submit", {"document_ids": [w.doc_alice_unhinted_id], "theme": w.real_theme_number})
-    assert mcp_unh["error"] == "worldview_firewall_blocked"
-    assert mcp_unh["worldview_reason"] == "unverified_personal_document"
+    # 3. MCP doc_list and doc_get.
+    mcp_list = _mcp(w.client, w.alice_oauth_readonly, "doc_list", {"kb": "personal"})
+    mcp_by_id = {d["id"]: d for d in mcp_list["documents"]}
+    for doc_id, counts in expected.items():
+        assert mcp_by_id[doc_id]["statement_counts"] == counts, doc_id
+    mcp_doc = _mcp(w.client, w.alice_oauth_readonly, "doc_get", {"kb": "personal", "document_id": w.doc_alice_unjudged_id})
+    assert mcp_doc["statement_counts"] == {"real": 0, "fictional": 0, "unjudged": 1}
 
-    # 3. Shared KB PATCH worldview_hint returns 403 kb_personal_only.
-    r_shared_patch = w.client.patch(f"/api/v1/kbs/{w.shared_real_number}/documents/doc_shared_real_1", json={"worldview_hint": "fictional"}, headers=_cookie(w.alice_session_fresh))
-    assert r_shared_patch.status_code == 403, r_shared_patch.text
-    assert r_shared_patch.json()["error"]["code"] == "kb_personal_only"
+    # 4. PATCH with worldview_hint is a validation error, in a personal and in a shared knowledge base.
+    for kb_ref, doc_id in (("personal", w.doc_alice_unjudged_id), (w.shared_real_number, "doc_shared_real_1")):
+        w.client.cookies.clear()
+        r_patch = w.client.patch(f"/api/v1/kbs/{kb_ref}/documents/{doc_id}", json={"worldview_hint": "real"}, headers=_cookie(w.alice_session_fresh))
+        assert r_patch.status_code == 422, r_patch.text
+        assert r_patch.json()["error"]["code"] == "validation_error"
 
-    # 4. PATCH /api/v1/kbs/personal/documents/{doc_id} worldview_hint='real' unblocks BOTH legacy and v1 contributions while keeping personal KB fictional (W1).
-    r_patch_leg = w.client.patch(f"/api/v1/kbs/personal/documents/{w.doc_alice_unhinted_id}", json={"worldview_hint": "real"}, headers=_cookie(w.alice_session_fresh))
-    assert r_patch_leg.status_code == 200, r_patch_leg.text
-    assert r_patch_leg.json()["worldview_hint"] == "real"
-    assert r_patch_leg.json()["effective_worldview"] == "real"
-
-    r_leg_ok = w.client.post(f"/kb/{w.shared_real_number}/contributions", json={"document": w.doc_alice_unhinted_id}, headers=_cookie(w.alice_session_fresh))
-    assert r_leg_ok.status_code == 201, r_leg_ok.text
-
+    # 5. Legacy POST /kb/{number}/contributions: the refusal has the code of the projection and no worldview_reason; a copy gives the counts of the projection.
     w.client.cookies.clear()
-    r_patch_v1 = w.client.patch("/api/v1/kbs/personal/documents/doc_unh_v1_0005", json={"worldview_hint": "real"}, headers=_cookie(w.alice_session_fresh))
-    assert r_patch_v1.status_code == 200, r_patch_v1.text
-    assert r_patch_v1.json()["worldview_hint"] == "real"
-    assert r_patch_v1.json()["effective_worldview"] == "real"
-
-    w.client.cookies.clear()
-    r_v1_ok = w.client.post(f"/api/v1/kbs/{w.shared_real_number}/contributions", json={"document_id": "doc_unh_v1_0005"}, headers=_bearer(w.alice_oauth_write))
-    assert r_v1_ok.status_code == 201, r_v1_ok.text
-
-    r_pkb_after = w.client.get("/api/v1/kbs/personal", headers=_bearer(w.alice_oauth_readonly))
-    assert r_pkb_after.status_code == 200
-    assert r_pkb_after.json()["knowledge_base"]["effective_knowledge_type"] == "fictional"
+    r_leg_unj = w.client.post(f"/kb/{w.shared_real_number}/contributions", json={"document": w.doc_alice_unjudged_id}, headers=_cookie(w.alice_session_fresh))
+    assert r_leg_unj.status_code == 403, r_leg_unj.text
+    assert r_leg_unj.json() == {"error": worldview.REFUSAL_UNJUDGED, "target_worldview": "real", "operation": "contribute"}
+    r_leg_mixed = w.client.post(f"/kb/{w.shared_real_number}/contributions", json={"document": w.doc_alice_mixed_id}, headers=_cookie(w.alice_session_fresh))
+    assert r_leg_mixed.status_code == 201, r_leg_mixed.text
+    assert (r_leg_mixed.json()["kept_statements"], r_leg_mixed.json()["dropped_statements"]) == (1, 1)
 
 
-def test_http_e2e_unverified_personal_doc_verify_as_real_and_contribute(wv_world: _World) -> None:
+def test_entity_and_graph_views_carry_the_unit_worldview_and_mixed(wv_world: _World) -> None:
     w = wv_world
-    conn = dbm.connect_existing(w.settings.db_file)
-    try:
-        worldview.recompute_personal_worldview(conn, w.alice_personal_id)
-        conn.commit()
-    finally:
-        conn.close()
+    mixed_spec = _ALICE_DOCS["mixed"]
 
-    # Step 1: Stage, claim, and submit a brand-new unhinted document in Alice's mixed personal KB.
-    staged = _mcp(w.client, w.alice_oauth_write, "extract_stage", {"text": "Real-world distributed systems benchmark report from 2026.", "title": "Distributed Benchmark 2026"})
+    # 1. Entity detail: the worldview, "mixed" (rule U5), and the worldview of each observation in the order of the observations.
+    r_entity = w.client.get(f"/api/v1/kbs/personal/entities/{mixed_spec['entity_id']}", headers=_bearer(w.alice_oauth_readonly))
+    assert r_entity.status_code == 200, r_entity.text
+    entity = r_entity.json()
+    assert (entity["worldview"], entity["mixed"]) == ("real", True)
+    assert entity["observations"] == [*mixed_spec["observations"], *mixed_spec["fictional_observations"]]
+    assert entity["observation_worldviews"] == ["real", "fictional"]
+    assert {p["worldview"] for p in entity.get("propositions", []) if p.get("predicate") == "observation"} <= {"real", "fictional"}
+
+    mcp_entity = _mcp(w.client, w.alice_oauth_readonly, "entity_get", {"kb": "personal", "entity_id": mixed_spec["entity_id"]})
+    assert (mcp_entity["worldview"], mcp_entity["mixed"], mcp_entity["observation_worldviews"]) == ("real", True, ["real", "fictional"])
+
+    # 2. Graph of the personal knowledge base: a unit that is not judged stays not judged (rule U9 does not apply to a personal knowledge base).
+    r_graph = w.client.get("/api/v1/kbs/personal/graph", headers=_bearer(w.alice_oauth_readonly))
+    assert r_graph.status_code == 200, r_graph.text
+    nodes = {n["id"]: n for n in r_graph.json()["entities"]}
+    assert (nodes[_ALICE_DOCS["real"]["entity_id"]]["worldview"], nodes[_ALICE_DOCS["real"]["entity_id"]]["mixed"]) == ("real", False)
+    assert nodes[_ALICE_DOCS["fictional"]["entity_id"]]["worldview"] == "fictional"
+    assert nodes[mixed_spec["entity_id"]]["mixed"] is True
+    assert nodes[_ALICE_DOCS["unjudged"]["entity_id"]]["worldview"] is None
+
+    # 3. Graph of a shared fictional knowledge base: a unit that is not judged has the knowledge type of the knowledge base (rule U9).
+    r_fic_graph = w.client.get(f"/api/v1/kbs/{w.shared_fic_number}/graph", headers=_bearer(w.alice_oauth_readonly))
+    assert r_fic_graph.status_code == 200, r_fic_graph.text
+    fic_nodes = r_fic_graph.json()["entities"]
+    assert fic_nodes and all(n["worldview"] == "fictional" and n["mixed"] is False for n in fic_nodes)
+
+
+def test_http_e2e_agent_extraction_with_judged_statements_reaches_views_and_real_contribution(wv_world: _World) -> None:
+    w = wv_world
+    # Step 1: Stage, claim, and submit a document whose entity is real and has one real and one fictional statement.
+    staged = _mcp(w.client, w.alice_oauth_write, "extract_stage", {"text": "A report about the Port of Busan, and a novel scene set there.", "title": "Busan Report 2026"})
     doc_id = staged["document_id"]
     claimed = _mcp(w.client, w.alice_oauth_write, "extract_claim", {"document_id": doc_id})
     payload = {
-        "schema_version": "agent-extract-v3",
+        "schema_version": "agent-extract-v4",
         "model": "gemini-3.8-flash",
-        "summary": "Benchmark report comparing consensus latency across three clusters.",
-        "detail": "= Distributed Benchmark 2026\n\n== Results\n\nLatency stayed under 4ms.",
-        "key_claims": ["Consensus latency stayed under 4ms."],
-        "entities": [{"name": "Consensus Benchmark", "type": "Concept", "observations": ["Real-world benchmark."], "aliases": []}],
+        "summary": "A report about the Port of Busan with a scene of a novel.",
+        "detail": "= Busan Report 2026\n\n== Port\n\nThe Port of Busan is the largest port of Korea.",
+        "key_claims": ["The Port of Busan is the largest port of Korea."],
+        "entities": [
+            {
+                "name": "Port of Busan",
+                "type": "Place",
+                "worldview": "real",
+                "observations": ["The Port of Busan is the largest port of Korea."],
+                "fictional_observations": ["The detective of the novel hides in the Port of Busan."],
+                "aliases": [],
+            }
+        ],
         "relations": [],
     }
     submitted = _mcp(w.client, w.alice_oauth_write, "extract_submit", {"document_id": doc_id, "claim_token": claimed["claim_token"], "expected_content_hash": claimed["expected_content_hash"], "payload": payload, "dry_run": False})
-    assert submitted["ok"] is True and submitted["committed"] is True
+    assert submitted["ok"] is True and submitted["committed"] is True, submitted
 
-    # Step 2: GET /documents shows worldview_hint=None and effective_knowledge_type='fictional'.
+    # Step 2: The document list and the document detail show one real and one fictional statement.
     w.client.cookies.clear()
-    docs_before = w.client.get("/documents", headers=_cookie(w.alice_session_fresh))
-    assert docs_before.status_code == 200
-    assert docs_before.json()["effective_knowledge_type"] == "fictional"
-    doc_item_before = next(d for d in docs_before.json()["documents"] if d["id"] == doc_id)
-    assert doc_item_before["worldview_hint"] is None
-
-    # Step 3: Direct contribution to real shared KB is blocked with unverified_personal_document.
-    blocked = w.client.post(f"/kb/{w.shared_real_number}/contributions", json={"document": doc_id}, headers=_cookie(w.alice_session_fresh))
-    assert blocked.status_code == 403
-    assert blocked.json()["error"] == "worldview_firewall_blocked"
-    assert blocked.json()["worldview_reason"] == "unverified_personal_document"
-
-    # Step 4: User verifies document as real via PATCH /api/v1/kbs/personal/documents/{doc_id}.
-    patched = w.client.patch(f"/api/v1/kbs/personal/documents/{doc_id}", json={"worldview_hint": "real"}, headers=_cookie(w.alice_session_fresh))
-    assert patched.status_code == 200, patched.text
-    assert patched.json()["worldview_hint"] == "real"
-    assert patched.json()["effective_worldview"] == "real"
-
-    # Step 5: GET /documents and GET /api/v1/kbs/personal/documents/{doc_id} reflect the verified real hint.
-    docs_after = w.client.get("/documents", headers=_cookie(w.alice_session_fresh))
-    assert docs_after.status_code == 200
-    assert docs_after.json()["effective_knowledge_type"] == "fictional"
-    doc_item_after = next(d for d in docs_after.json()["documents"] if d["id"] == doc_id)
-    assert doc_item_after["worldview_hint"] == "real"
-
+    docs = w.client.get("/documents", headers=_cookie(w.alice_session_fresh))
+    assert docs.status_code == 200, docs.text
+    assert next(d for d in docs.json()["documents"] if d["id"] == doc_id)["statement_counts"] == {"real": 1, "fictional": 1, "unjudged": 0}
     w.client.cookies.clear()
-    detail_after = w.client.get(f"/api/v1/kbs/personal/documents/{doc_id}", headers=_bearer(w.alice_oauth_readonly))
-    assert detail_after.status_code == 200
-    assert detail_after.json()["worldview_hint"] == "real"
-    assert detail_after.json()["effective_worldview"] == "real"
+    detail = w.client.get(f"/api/v1/kbs/personal/documents/{doc_id}", headers=_bearer(w.alice_oauth_readonly))
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["statement_counts"] == {"real": 1, "fictional": 1, "unjudged": 0}
+    [port] = [e for e in detail.json()["entities"] if e["name"] == "Port of Busan"]
+    assert (port["worldview"], port["mixed"]) == ("real", True)
 
-    # Step 6: Retry direct contribution -> succeeds with 201 Created.
-    succeeded = w.client.post(f"/kb/{w.shared_real_number}/contributions", json={"document": doc_id}, headers=_cookie(w.alice_session_fresh))
-    assert succeeded.status_code == 201, succeeded.text
-    assert succeeded.json()["contribution"]["document"] is not None
+    # Step 3: The entity detail gives the worldview of each observation.
+    entity = w.client.get(f"/api/v1/kbs/personal/entities/{port['id']}", headers=_bearer(w.alice_oauth_readonly))
+    assert entity.status_code == 200, entity.text
+    worldview_by_text = dict(zip(entity.json()["observations"], entity.json()["observation_worldviews"], strict=True))
+    assert worldview_by_text["The Port of Busan is the largest port of Korea."] == "real"
+    assert worldview_by_text["The detective of the novel hides in the Port of Busan."] == "fictional"
+
+    # Step 4: A contribution to the real shared knowledge base keeps the real statement and drops the fictional statement.
+    contributed = w.client.post(f"/kb/{w.shared_real_number}/contributions", json={"document": doc_id}, headers=_cookie(w.alice_session_fresh))
+    assert contributed.status_code == 201, contributed.text
+    assert contributed.json()["contribution"]["document"] is not None
+    assert (contributed.json()["kept_statements"], contributed.json()["dropped_statements"]) == (1, 1)

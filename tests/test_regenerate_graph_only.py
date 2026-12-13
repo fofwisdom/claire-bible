@@ -127,7 +127,7 @@ def test_inspect_and_reset_graph_only_preserves_content_and_other_kbs(tmp_path: 
         # Seed personal KB (kb_id=0) rows that must stay intact.
         doc_p = Document(id="doc_p0", url="https://example.com/p0", canonical_url="https://example.com/p0", title="Personal Doc", raw_text="Personal body", source_type="web", content_hash="hp0", meta={"worldview_hint": "real", "resolution_log": [{"entity": "KeepMe"}]})
         dbm.insert_document(conn, doc_p, kb_id=0)
-        ent_p = Entity(id="ent_p0", type="Tool", name="PersonalTool", sources=["doc_p0"])
+        ent_p = Entity(id="ent_p0", type="Tool", name="PersonalTool", sources=["doc_p0"], worldview="real")
         dbm.upsert_entity(conn, ent_p, kb_id=0, commit=False)
 
         # Seed target shared KB rows.
@@ -462,7 +462,7 @@ def test_layer_bridges_snapshot_restore_and_rebind_across_rebuild(tmp_path: Path
         old_a = Entity(id="ent_old_a", type="Tool", name="WidgetA", sources=["doc_src"])
         old_b = Entity(id="ent_old_b", type="Tool", name="WidgetB", sources=["doc_src"])
         old_c = Entity(id="ent_old_c", type="Tool", name="WidgetC", sources=["doc_src"])
-        ent_p = Entity(id="ent_pers", type="Tool", name="PersonalViewer", sources=["doc_p"])
+        ent_p = Entity(id="ent_pers", type="Tool", name="PersonalViewer", sources=["doc_p"], worldview="real")
         ent_rem = Entity(id="ent_rem", type="Concept", name="LoreObject", sources=[])
         for ent, kid in ((old_a, source_kb.id), (old_b, source_kb.id), (old_c, source_kb.id), (ent_p, 0), (ent_rem, remote_kb.id)):
             dbm.upsert_entity(conn, ent, kb_id=kid, commit=False)
@@ -495,7 +495,7 @@ def test_layer_bridges_snapshot_restore_and_rebind_across_rebuild(tmp_path: Path
         layer_bridges.upsert_bridge(conn, source_kb_id=source_kb.id, source_entity_id=new_a.id, source_document_id="doc_src", target_theme_id=int(rem_theme["id"]), resolved_target_kb_id=remote_kb.id, resolved_target_entity_id=ent_rem.id, target_norm_name=ent_rem.norm_name, target_entity_type=ent_rem.type, bridge_kind=bridges.BridgeKind.DISCUSSES_FICTIONAL, origin="ingest_grounded", status="active")
 
         restored = layer_bridges.restore_preserved_outbound_bridges(conn, source_kb.id, snapshots)
-        assert restored == {"restored": 2, "unmatched": 0}
+        assert restored == {"restored": 2, "unmatched": 0, "refused": 0}
         out_rows = conn.execute("SELECT source_entity_id, origin FROM cross_layer_bridges WHERE source_kb_id=?", (source_kb.id,)).fetchall()
         assert {(r["source_entity_id"], r["origin"]) for r in out_rows} == {
             (new_a.id, "manual"),

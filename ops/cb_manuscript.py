@@ -149,6 +149,7 @@ APP_ONE_OFF_COMMANDS = {
     "regenerate-doc",
     "regen",
     "summary-regenerate",
+    "judge-worldview",
     "reingest",
     "purge",
     "untombstone",

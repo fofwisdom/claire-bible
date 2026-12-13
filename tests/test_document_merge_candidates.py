@@ -397,7 +397,7 @@ def test_agent_commit_runs_the_revision_check_and_registers_candidate(tmp_path: 
         claim = ce.claim_staged_source(conn, kb_id=kb.id, account_id=alice.id, document_id="doc_dm_agent", client_id="dm-agent", root_settings=settings, root_provider=provider)
     finally:
         conn.close()
-    payload = {"schema_version": ce.CLIENT_EXTRACTION_SCHEMA_VERSION, "summary": "Paper One lists the tokens of the corpus.", "detail": "= Paper One Mirror\n\n== Summary\n\nPaper One lists the tokens of the corpus.\n", "entities": [{"name": "Paper One", "type": "Paper", "aliases": [], "observations": ["Lists the tokens of the corpus"]}], "relations": []}
+    payload = {"schema_version": ce.CLIENT_EXTRACTION_SCHEMA_VERSION, "summary": "Paper One lists the tokens of the corpus.", "detail": "= Paper One Mirror\n\n== Summary\n\nPaper One lists the tokens of the corpus.\n", "entities": [{"name": "Paper One", "type": "Paper", "worldview": "real", "aliases": [], "observations": ["Lists the tokens of the corpus"]}], "relations": []}
     done = ce.submit_client_extraction(settings.db_file, kb_id=kb.id, account_id=alice.id, document_id="doc_dm_agent", claim_token=claim["claim_token"], expected_content_hash=claim["content_hash"], payload=payload, dry_run=False, root_settings=settings, root_provider=provider)
     assert done["ok"] is True and done["committed"] is True, done.get("errors")
     assert checks == [("post_revision", "doc_dm_agent")]

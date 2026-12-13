@@ -12,7 +12,7 @@ let srv = null;
 
 function buildPayload(title, bodyText, entities = [], relations = [], extra = {}) {
   return {
-    schema_version: 'agent-extract-v3',
+    schema_version: 'agent-extract-v4',
     summary: `${title} summary for synthetic cross-layer test.`,
     detail: buildAdocDetail(title, bodyText),
     key_claims: [`${title} records synthetic test claims.`],
@@ -33,7 +33,7 @@ test.describe.serial('Phase 3 CL6: Cross-Layer Bridges & 2.5D Elevation Graph UX
     if (srv) await srv.stop();
   });
 
-  test('real KB subscribes to fictional theme, keeps worldview real, renders 2.5D bridges, and dives into target layer', async ({ page, request }) => {
+  test('personal KB subscribes to fictional theme, keeps no knowledge type, renders 2.5D bridges, and dives into target layer', async ({ page, request }) => {
     const errors = watchErrors(page);
     const adminCookie = srv.manifest.accounts.admin.cookie_token;
     const modCookie = srv.manifest.accounts.mod.cookie_token;
@@ -58,15 +58,15 @@ test.describe.serial('Phase 3 CL6: Cross-Layer Bridges & 2.5D Elevation Graph UX
         'Chronicle 1999 Lore Compendium',
         ficDocText,
         [
-          { name: 'Chronicle 1999', type: 'Tool', aliases: ['C1999'], observations: ['Fictional tactical RPG set in Silver Harbor.'] },
-          { name: 'Vesper', type: 'Person', aliases: ['베스퍼'], observations: ['Main protagonist of Chronicle 1999.'] },
-          { name: 'Starlight Blade', type: 'Tool', aliases: [], observations: ['Signature relic wielded by Vesper.'] },
-          { name: 'Silver Harbor', type: 'Concept', aliases: [], observations: ['Coastal citadel in Chronicle 1999.'] },
+          { name: 'Chronicle 1999', type: 'Tool', worldview: 'real', aliases: ['C1999'], observations: ['Fictional tactical RPG set in Silver Harbor.'] },
+          { name: 'Vesper', type: 'Person', worldview: 'fictional', aliases: ['베스퍼'], observations: ['Main protagonist of Chronicle 1999.'] },
+          { name: 'Starlight Blade', type: 'Tool', worldview: 'fictional', aliases: [], observations: ['Signature relic wielded by Vesper.'] },
+          { name: 'Silver Harbor', type: 'Concept', worldview: 'fictional', aliases: [], observations: ['Coastal citadel in Chronicle 1999.'] },
         ],
         [
-          { source: 'Vesper', type: 'uses', target: 'Starlight Blade' },
-          { source: 'Vesper', type: 'related_to', target: 'Silver Harbor' },
-          { source: 'Vesper', type: 'related_to', target: 'Chronicle 1999' },
+          { source: 'Vesper', type: 'uses', worldview: 'fictional', target: 'Starlight Blade' },
+          { source: 'Vesper', type: 'related_to', worldview: 'fictional', target: 'Silver Harbor' },
+          { source: 'Vesper', type: 'related_to', worldview: 'real', target: 'Chronicle 1999' },
         ],
       ),
     });
@@ -90,7 +90,7 @@ test.describe.serial('Phase 3 CL6: Cross-Layer Bridges & 2.5D Elevation Graph UX
     });
     expect(pinRes.status).toBe(200);
 
-    // 3. Subscribe member's personal real KB to the fictional theme.
+    // 3. Subscribe member's personal KB to the fictional theme.
     const subRes = await srv.cookieRequest('POST', '/api/v1/kbs/personal/layers', memberCookie, {
       target_theme_number: ficThemeNum,
       preferred_kb_number: ficKbNum,
@@ -99,8 +99,8 @@ test.describe.serial('Phase 3 CL6: Cross-Layer Bridges & 2.5D Elevation Graph UX
     });
     expect(subRes.status, subRes.text).toBe(201);
 
-    // 4. Stage and submit a real-world interview in member's personal KB with real-world entities.
-    const realDocText = 'Studio Azure announced an artbook interview covering Chronicle 1999 and character Vesper.';
+    // 4. Stage and submit a real-world interview in member's personal KB with real-world entities. Mira Sato is a real person who voices the fictional character Vesper.
+    const realDocText = 'Studio Azure announced an artbook interview covering Chronicle 1999 and character Vesper with voice actor Mira Sato.';
     const realDoc = await srv.stageAndSubmit(request, memberWrite, {
       title: 'Studio Azure Producer Interview',
       text: realDocText,
@@ -108,13 +108,15 @@ test.describe.serial('Phase 3 CL6: Cross-Layer Bridges & 2.5D Elevation Graph UX
         'Studio Azure Producer Interview',
         realDocText,
         [
-          { name: 'Studio Azure', type: 'Org', aliases: [], observations: ['Independent development studio founded in 2020.'] },
-          { name: 'Chronicle 1999', type: 'Tool', aliases: [], observations: ['Commercial release produced by Studio Azure.'] },
-          { name: 'Vesper', type: 'Person', aliases: [], observations: ['Lead character discussed in producer interview.'] },
+          { name: 'Studio Azure', type: 'Org', worldview: 'real', aliases: [], observations: ['Independent development studio founded in 2020.'] },
+          { name: 'Chronicle 1999', type: 'Tool', worldview: 'real', aliases: [], observations: ['Commercial release produced by Studio Azure.'] },
+          { name: 'Vesper', type: 'Person', worldview: 'fictional', aliases: [], observations: ['Lead character discussed in producer interview.'] },
+          { name: 'Mira Sato', type: 'Person', worldview: 'real', aliases: [], observations: ['Voice actor who voices Vesper in Chronicle 1999.'] },
         ],
         [
-          { source: 'Chronicle 1999', type: 'authored_by', target: 'Studio Azure' },
-          { source: 'Chronicle 1999', type: 'related_to', target: 'Vesper' },
+          { source: 'Chronicle 1999', type: 'authored_by', worldview: 'real', target: 'Studio Azure' },
+          { source: 'Chronicle 1999', type: 'related_to', worldview: 'real', target: 'Vesper' },
+          { source: 'Mira Sato', type: 'related_to', worldview: 'real', target: 'Vesper' },
         ],
       ),
     });
@@ -128,8 +130,10 @@ test.describe.serial('Phase 3 CL6: Cross-Layer Bridges & 2.5D Elevation Graph UX
     const personalGraphJson = await personalGraphRes.json();
     const entWork = personalGraphJson.entities.find((e) => e.name === 'Chronicle 1999');
     const entVesper = personalGraphJson.entities.find((e) => e.name === 'Vesper');
+    const entActor = personalGraphJson.entities.find((e) => e.name === 'Mira Sato');
     expect(entWork).toBeTruthy();
     expect(entVesper).toBeTruthy();
+    expect(entActor).toBeTruthy();
 
     const b1 = await srv.cookieRequest('POST', '/api/v1/kbs/personal/bridges', memberCookie, {
       source_entity_id: entWork.id,
@@ -141,7 +145,8 @@ test.describe.serial('Phase 3 CL6: Cross-Layer Bridges & 2.5D Elevation Graph UX
     });
     expect(b1.status, b1.text).toBe(201);
 
-    const b2 = await srv.cookieRequest('POST', '/api/v1/kbs/personal/bridges', memberCookie, {
+    // The source worldview of a bridge is the worldview of its source entity (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 12). discusses_fictional needs a real source entity: the fictional entity Vesper is refused.
+    const fictionalSource = await srv.cookieRequest('POST', '/api/v1/kbs/personal/bridges', memberCookie, {
       source_entity_id: entVesper.id,
       target_theme_number: ficThemeNum,
       target_name: 'Vesper',
@@ -149,14 +154,25 @@ test.describe.serial('Phase 3 CL6: Cross-Layer Bridges & 2.5D Elevation Graph UX
       source_document_id: realDoc.documentId,
       rationale: 'Producer interview discusses fictional protagonist Vesper.',
     });
+    expect(fictionalSource.status, fictionalSource.text).toBe(422);
+    expect(fictionalSource.json.error.code).toBe('bridge_kind_worldview_mismatch');
+
+    const b2 = await srv.cookieRequest('POST', '/api/v1/kbs/personal/bridges', memberCookie, {
+      source_entity_id: entActor.id,
+      target_theme_number: ficThemeNum,
+      target_name: 'Vesper',
+      bridge_kind: 'discusses_fictional',
+      source_document_id: realDoc.documentId,
+      rationale: 'The voice actor Mira Sato discusses the fictional protagonist Vesper.',
+    });
     expect(b2.status, b2.text).toBe(201);
 
-    // Verify Mention bridges do NOT contaminate the personal real KB's effective_knowledge_type.
+    // The bridges do not give a knowledge type to the personal KB: a personal KB has none (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 4.1, rule U1).
     const pkbAfter = await request.get(`${srv.origin}/api/v1/kbs/personal`, {
       headers: { Authorization: `Bearer ${memberWrite}` },
     });
     expect(pkbAfter.status()).toBe(200);
-    expect((await pkbAfter.json()).knowledge_base.effective_knowledge_type).toBe('real');
+    expect((await pkbAfter.json()).knowledge_base.effective_knowledge_type ?? null).toBeNull();
 
     // Verify /api/v1/kbs/personal/graph?layers=1 returns remote layer and bridges.
     const layersRes = await request.get(`${srv.origin}/api/v1/kbs/personal/graph?layers=1&max_remote_layers=3&max_remote_nodes=48`, {

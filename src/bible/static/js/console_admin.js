@@ -3310,7 +3310,6 @@
             columns: [
               { label: ui.t("kb.dlg.col_account"), render: function (a) { return ui.esc(a.display_name || a.account) + ' <span class="claire-hint">' + ui.esc(a.account) + "</span>"; } },
               { label: tr("console.js.admin.themes.col_level"), render: function (a) { return '<span class="claire-tag ' + (a.level === "good" ? "ok" : (a.level === "limited" ? "warn" : "danger")) + '">' + ui.esc(ui.t("kb.level." + a.level)) + "</span>"; } },
-              { label: ui.t("console.js.kb.rep_fiction_share"), render: function (a) { return ui.esc(percent(a.fiction_share)) + ' <span class="claire-hint">' + ui.esc(a.fiction_like_documents || 0) + " / " + ui.esc(a.visible_documents || 0) + "</span>"; } },
               { label: ui.t("console.js.kb.rep_approval_180"), render: function (a) { return ui.esc(percent(a.approval_rate)) + ' <span class="claire-hint">' + ui.esc(a.decisions || 0) + "</span>"; } }
             ],
             rows: accounts

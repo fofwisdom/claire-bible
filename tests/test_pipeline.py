@@ -519,17 +519,19 @@ def test_provider_port_gives_the_provider_the_request_of_the_one_builder(tmp_pat
             return {"watch": True, "interval_days": 7, "reason": "ranking"}
 
     settings = Settings(_env_file=None, CLAIRE_DB_PATH=str(tmp_path / "claire.db"), CLAIRE_PROVIDER="mock", CLAIRE_ENVIRONMENT="development")
-    port = ProviderJudgements(provider=_Recording(), conn=conn, settings=settings, doc=doc, prompt_worldview="real", lineage=LineageCollector(), bind_lineage=False)
+    port = ProviderJudgements(provider=_Recording(), conn=conn, settings=settings, doc=doc, lineage=LineageCollector(), bind_lineage=False)
     assert (port.calls_provider, port.no_answer_status, port.judgement_record()) == (True, "error", None)
-    content = es.ExtractionContent(summary="s", entities=[ExtractedEntity(name="Acme Holdings", type="Org", observations=["A holding"])], relations=[])
-    plan = es.plan_extraction(conn, content, kb_id=0, worldview="real", document=es.DocumentRef(id=doc.id, title=doc.title, content_hash=doc.content_hash, stored_worldview_hint=None, meta_worldview_hint=None))
+    content = es.ExtractionContent(summary="s", entities=[ExtractedEntity(name="Acme Holdings", type="Org", worldview="fictional", observations=["A holding"])], relations=[])
+    plan = es.plan_extraction(conn, content, kb_id=0, document=es.DocumentRef(id=doc.id, title=doc.title, content_hash=doc.content_hash))
     cand = dbm.get_entity(conn, "ent_cand")
     assert cand is not None
     judge = port.same_entity_fn(plan, plan.entities[0], {})
     assert judge is not None and judge("Acme Holdings", "Org", ["A holding"], cand, ["AH"]) is False
-    expected = es.build_merge_request(plan.entities[0], cand, name="Acme Holdings", etype="Org", observations=["A holding"], aliases=["AH"], created_keys={}, worldview=plan.judge_worldview)
-    assert calls[0] == ("same", expected.candidate, plan.judge_worldview)
-    relation = es.build_relation_request(cand, cand, 0.8, context="c", created_keys={}, worldview="fictional")
+    # The provider gets the worldview of the request: the new entity is `fictional` (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 5).
+    expected = es.build_merge_request(plan.entities[0], cand, name="Acme Holdings", etype="Org", observations=["A holding"], aliases=["AH"], created_keys={}, knowledge_type=plan.knowledge_type)
+    assert expected.worldview == "fictional" and calls[0] == ("same", expected.candidate, "fictional")
+    # Two stored entities that are not judged, in a shared `fictional` knowledge base (U9).
+    relation = es.build_relation_request(cand, cand, 0.8, context="c", created_keys={}, knowledge_type="fictional")
     port.relationship(relation)
     assert calls[1][0] == "rel" and isinstance(calls[1][1], RelationCandidate) and calls[1][1] == relation.candidate and calls[1][2] == "fictional"
     # The watch question calls the provider with the document of the run and maps its dict to a classification.

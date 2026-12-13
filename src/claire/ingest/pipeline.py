@@ -21,8 +21,6 @@ from typing import Any
 
 from ..accounts.provider_policy import ProviderPolicyError, context_of, split_gemini_model_and_effort
 from ..collaboration import layer_lexicon
-from ..collaboration import worldview as worldview_mod
-from ..collaboration.worldview import Worldview
 from ..extract.provider import LineageCollector, Provider, RelationJudgement, WatchClassification, _accepts_kwarg, emit_progress
 from ..extract.rendition_templates import ADDITIONAL_RENDITION_TEMPLATES, PRIMARY_RENDITION_TEMPLATE
 from ..extract.resolver import _call_provider_embed
@@ -166,20 +164,12 @@ class IngestReport:
     stt_language: str | None = None
     caption_language: str | None = None
     model_lineage: dict[str, Any] = field(default_factory=dict)
-    # Campaign notices (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 8.7): see ``claire.campaign``.
-    notices: list[dict[str, Any]] = field(default_factory=list)
     staged: bool = False
     extraction_status: str = "extracted"
     content_hash: str | None = None
     raw_chars: int = 0
     message: str | None = None
     cancelled: bool = False
-
-    def notice_lines(self, *, locale: str | None = "en") -> list[str]:
-        """The texts of the campaign notices. ``locale`` None: the active locale."""
-        from ..collaboration.campaign import notice_text
-
-        return [notice_text(notice, locale=locale) for notice in self.notices]
 
     def telegram_summary(self) -> str:
         if self.error:
@@ -1600,13 +1590,6 @@ def _extract_resolve_store_impl(
     if doc.meta.get("vlm_transcribed") and doc.meta.get("vlm_model"):
         lineage.record_stage(stage="vlm", requested_provider=str(doc.meta.get("vlm_provider") or "gemini"), requested_model=str(doc.meta.get("vlm_model") or ""), requested_effort="", final_provider=str(doc.meta.get("vlm_provider") or "gemini"), final_model=str(doc.meta.get("vlm_model") or ""), status="ok")
 
-    try:
-        kb_wv: Worldview = worldview_mod.effective_worldview(conn, int(tid))
-    except KeyError:
-        kb_wv = "real"
-    # The worldview of the prompts: the one rule of both paths (`extraction_store.judge_prompt_worldview`).
-    prompt_wv: Worldview = es.judge_prompt_worldview(conn, kb_id=int(tid), document_id=getattr(doc, "id", None))
-
     reference_lexicon = layer_lexicon.build_reference_lexicon(conn, int(tid), title=doc.title, raw_text=doc.raw_text)
 
     if on_progress:
@@ -1620,8 +1603,6 @@ def _extract_resolve_store_impl(
         extract_kwargs: dict[str, Any] = {}
         if _accepts_kwarg(provider.extract, "effort"):
             extract_kwargs["effort"] = eff
-        if _accepts_kwarg(provider.extract, "worldview"):
-            extract_kwargs["worldview"] = prompt_wv
         if reference_lexicon and _accepts_kwarg(provider.extract, "reference_lexicon"):
             extract_kwargs["reference_lexicon"] = reference_lexicon
         extract_fn: Any = provider.extract
@@ -1630,21 +1611,12 @@ def _extract_resolve_store_impl(
         return False, error_text(e, prefix="extract failed: ")
     extract_ms = (time.perf_counter() - extract_started) * 1000.0
 
-    # The worldview hint is written before the plan: the bridge validation of the plan reads the worldview of the stored document. The reference keeps the stored hint of before this write (`extraction_store.worldview_hint_to_write`).
-    stored_hint_row = conn.execute("SELECT worldview_hint FROM documents WHERE id=? AND kb_id=?", (doc.id, int(tid))).fetchone() if "worldview_hint" in dbm._column_names(conn, "documents") else None
-    doc_ref = es.DocumentRef(id=doc.id, title=doc.title, content_hash=doc.content_hash, stored_worldview_hint=stored_hint_row[0] if stored_hint_row is not None else None, meta_worldview_hint=(doc.meta or {}).get("worldview_hint"))
-    hint_write = es.worldview_hint_to_write(conn, result, kb_id=int(tid), document=doc_ref)
-    if hint_write is not None and dbm.set_document_worldview_hint(conn, doc.id, hint_write, kb_id=int(tid), commit=False):
-        try:
-            kb_wv = worldview_mod.effective_worldview(conn, int(tid))
-        except KeyError:
-            pass
-        prompt_wv = es.judge_prompt_worldview(conn, kb_id=int(tid), document_id=doc.id)
+    doc_ref = es.DocumentRef(id=doc.id, title=doc.title, content_hash=doc.content_hash)
 
     for ee in result.entities:
         if len(ee.bridge_targets) > MAX_BRIDGE_TARGETS_PER_ENTITY:
             return False, f"422 bridge_targets_too_many: entity {ee.name!r} has more than {MAX_BRIDGE_TARGETS_PER_ENTITY} bridge_targets"
-    plan = es.plan_extraction(conn, result, kb_id=int(tid), worldview=kb_wv, document=doc_ref)
+    plan = es.plan_extraction(conn, result, kb_id=int(tid), document=doc_ref)
     if plan.errors:
         first_error = plan.errors[0]
         return False, f"{first_error.status_code} {first_error.code}: {first_error.message}"
@@ -1773,7 +1745,7 @@ def _extract_resolve_store_impl(
             report.detail_error = f"가독 상세(detail) 생성 실패 ({err_detail})"
             emit_progress(f"기본 정리본 생성 실패: {err_detail}")
 
-    judgements = ProviderJudgements(provider=provider, conn=conn, settings=settings, doc=doc, prompt_worldview=prompt_wv, lineage=lineage, bind_lineage=has_provider_lineage)
+    judgements = ProviderJudgements(provider=provider, conn=conn, settings=settings, doc=doc, lineage=lineage, bind_lineage=has_provider_lineage)
 
     embed_pin = resolve_embed_identity(provider, settings)
     active_eos = is_kb_active_space_eos(conn, tid)
@@ -1852,8 +1824,6 @@ def _extract_resolve_store_impl(
         report.has_decision_stream = True
     if store.heatmap_matrix is not None:
         report.heatmap_matrix = store.heatmap_matrix
-    if store.notices is not None:
-        report.notices = store.notices
     if store.cancelled:
         return False, "__cancelled__"
     return True, None
@@ -1872,7 +1842,7 @@ class ProviderJudgements:
     # A relationship question with no answer is a failed provider call.
     no_answer_status: str = "error"
 
-    def __init__(self, *, provider: Any, conn: sqlite3.Connection, settings: Any, doc: Document, prompt_worldview: Worldview, lineage: LineageCollector, bind_lineage: bool) -> None:
+    def __init__(self, *, provider: Any, conn: sqlite3.Connection, settings: Any, doc: Document, lineage: LineageCollector, bind_lineage: bool) -> None:
         from ..extract import decisions_shadow as decisions_shadow_mod
         from ..extract.jev import make_jev_shadow
         from ..extract.resolver import MAX_JUDGE
@@ -1895,7 +1865,7 @@ class ProviderJudgements:
         def _shadow_context(ent_name: str, ent_aliases: list[str]) -> dict[str, Any] | None:
             return decisions_shadow_mod.source_document_context(title, raw_text, [ent_name, *ent_aliases])
 
-        self._shadows = es.ResolverShadows(jev=self.jev_shadow, decisions=self.decisions_shadow, context_fn=_shadow_context if self.decisions_shadow is not None else None, worldview=prompt_worldview)
+        self._shadows = es.ResolverShadows(jev=self.jev_shadow, decisions=self.decisions_shadow, context_fn=_shadow_context if self.decisions_shadow is not None else None)
 
     @property
     def relation_judge_workers(self) -> int:
@@ -1922,7 +1892,7 @@ class ProviderJudgements:
 
     def same_entity_fn(self, plan: es.StorePlan, entity: es.PlannedEntity, created_keys: Mapping[str, str]) -> Callable[..., bool | None] | None:
         def _judge(nm: str, et: str, obs: list[str], cand: Entity, aliases: list[str] | None = None) -> bool:
-            return self._judge_same_entity(es.build_merge_request(entity, cand, name=nm, etype=et, observations=obs, aliases=aliases, created_keys=created_keys, worldview=plan.judge_worldview))
+            return self._judge_same_entity(es.build_merge_request(entity, cand, name=nm, etype=et, observations=obs, aliases=aliases, created_keys=created_keys, knowledge_type=plan.knowledge_type))
 
         return _judge
 

@@ -334,6 +334,8 @@ details.pref-disclosure summary { cursor: pointer; font-size: 0.78125rem; font-w
 .console-shell .claire-tag.fic { background: var(--fic-bg); color: var(--fic); border-color: transparent; }
 .console-shell .claire-tag.danger { background: var(--danger-bg); color: var(--danger); border-color: transparent; }
 .console-shell .claire-tag.proto { background: var(--proto-bg); color: var(--proto); border-color: transparent; }
+.console-shell .claire-tag.mix { background: var(--active); color: var(--accent); border-color: var(--fic); }
+.console-shell .claire-tag.wv-mark { padding: 0 0.375rem; font-size: 0.625rem; }
 
 .console-shell .claire-srow { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.625rem 0; min-height: 0; border-top: 1px solid var(--border); border-bottom: 0; flex-wrap: wrap; }
 .console-shell .claire-srow:first-of-type, .console-shell .claire-srow:first-child, .console-shell .claire-card-head + .claire-srow { border-top: 0; padding-top: 0.125rem; }

@@ -1,6 +1,6 @@
-"""Reputation and campaign message (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Sections 8.6 and 8.7; unit CT-11).
+"""Reputation (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 8.6, unit CT-11; KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 11).
 
-Completion criteria: fiction-like documents raise the fiction share; the level changes the theme attachment, the pending limit, the queue order, and the direct contribution; an approved contribution to a ``fictional`` shared knowledge base removes the document from the count; the notices are in the result of the ingest.
+Completion criteria: the level comes only from the approval rate; the level changes the theme attachment, the pending limit, the queue order, and the direct contribution; fiction in the personal knowledge base does not change the level.
 """
 
 from __future__ import annotations
@@ -9,10 +9,9 @@ import time
 
 import pytest
 
-from tests.kb_paths import seed
 from tests.test_contributions import EXTRACTION, _contribute, _personal_document, world  # noqa: F401 (fixtures)
 
-from claire.collaboration import campaign, contributions, reputation, theme_judgement
+from claire.collaboration import contributions, reputation
 from claire.core import ids
 from claire.store import db as dbm
 from claire.store import kb_collab
@@ -48,6 +47,21 @@ def _documents(world, account_id: int, count: int, prefix: str) -> list[str]:  #
     return [_personal_document(world.settings, world.manager, account_id, f"{prefix} note number {i} about a subject. " * 3, extraction=EXTRACTION) for i in range(count)]
 
 
+def _decide(world, account_id: int, *, approved: int = 0, rejected: int = 0) -> None:  # noqa: F811
+    """Decisions of other accounts on contributions of the account in the shared knowledge base of the world: ``approved`` approvals of ann, and ``rejected`` rejections with a reason code that counts."""
+    conn = dbm.connect(world.settings.db_file)
+    try:
+        ts = time.time() - 86400
+        first_ms = time.time_ns() // 1_000_000  # one public ID for each row
+        for index in range(approved + rejected):
+            is_approved = index < approved
+            number = kb_collab.add_contribution(conn, kb_id=world.kb["id"], document_id=None, origin="direct", state="visible" if is_approved else "rejected", contributor_account_id=account_id, approved_at=ts if is_approved else None, approved_by_account_id=ANN if is_approved else None, now=ts, now_ms=first_ms + index)
+            kb_collab.update_contribution(conn, number, now=ts, decided_at=ts, **({} if is_approved else {"decision_reason": "spam"}))
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def _reputation(world, account_id: int) -> reputation.Reputation:  # noqa: F811
     conn = dbm.connect_existing(world.settings.db_file, readonly=True)
     try:
@@ -65,31 +79,30 @@ def test_approval_rate_and_level_rules() -> None:
     rate, count = reputation.approval_rate([(1, False)] * 10 + [(2, True), (3, True)], min_decisions=10)
     assert count == 12 and rate == pytest.approx(2 / 6)
     settings = dict(reputation.SETTINGS)
-    assert [reputation.level_of(share, rate, settings) for share, rate in ((0.0, None), (0.19, 0.5), (0.2, None), (0.0, 0.49), (0.5, None), (0.0, 0.19))] == ["good", "good", "limited", "limited", "low", "low"]
+    assert [reputation.level_of(rate, settings) for rate in (None, 0.5, 0.49, 0.2, 0.19)] == ["good", "good", "limited", "limited", "low"]
     assert [reputation.pending_limit(settings, name) for name in reputation.LEVELS] == [100, 20, 5]
     assert [reputation.auto_contribution_limit(settings, name) for name in reputation.LEVELS] == [None, 10, 0]
     assert [reputation.queue_rank(name) for name in ("good", "limited", "low", None)] == [0, 1, 2, 3]
     with pytest.raises(ValueError):
         reputation._checked("pending_limit_low", 0)
     with pytest.raises(ValueError):
-        reputation._checked("reputation_fiction_share_low", 1.5)
+        reputation._checked("reputation_approval_rate_low", 1.5)
 
 
-def test_e2e_fiction_share_sets_the_level_and_its_effects(world) -> None:  # noqa: F811
+def test_e2e_approval_rate_sets_the_level_and_its_effects(world) -> None:  # noqa: F811
     client = world.client
-    theme = _fictional_theme(world)
     documents = _documents(world, BEN, 4, "Ben")
-    assert (_reputation(world, BEN).level, _reputation(world, BEN).fiction_share) == ("good", 0.0)
-    # One of four documents is fiction-like: 0.25, thus ``limited``. Two of four: 0.5, thus ``low``.
-    _mark_fiction(world, BEN, documents[:1], theme["id"])
-    assert (_reputation(world, BEN).level, _reputation(world, BEN).fiction_share) == ("limited", 0.25)
+    assert (_reputation(world, BEN).level, _reputation(world, BEN).approval_rate) == ("good", None)
+    # Three approvals of ten decisions: 0.3, thus ``limited``.
+    _decide(world, BEN, approved=3, rejected=7)
+    assert _reputation(world, BEN).level == "limited"
     mine = client.get("/api/reputation", headers=world.ben).json()
-    assert (mine["level"], mine["fiction_like_documents"], mine["visible_documents"], mine["approval_rate"]) == ("limited", 1, 4, None)
-    assert [(d["document"], d["theme"], d["theme_label"]) for d in mine["documents"]] == [(documents[0], ids.format_public_id(theme["number"]), "Novels")]
+    assert mine == {"level": "limited", "approval_rate": pytest.approx(0.3), "decisions": 10, "limits": {"pending": 20, "auto_documents": 10}}
     # ``limited``: a member still contributes directly.
     assert _contribute(world, world.ben, documents[3]).json()["contribution"]["state"] == "visible"
 
-    _mark_fiction(world, BEN, documents[1:2], theme["id"])
+    # Ten more rejections: 3 of 20, thus ``low``.
+    _decide(world, BEN, rejected=10)
     assert _reputation(world, BEN).level == "low"
     # ``low``: the direct contribution of a member waits for approval; the copy is hidden.
     waiting = _contribute(world, world.ben, documents[2])
@@ -97,31 +110,41 @@ def test_e2e_fiction_share_sets_the_level_and_its_effects(world) -> None:  # noq
     assert client.get(f"{world.base}/contributions?state=pending").json()["contributions"] == []
     # The reviewer sees the level of the contributor; the contributor and other readers do not.
     queue = client.get(f"{world.base}/contributions?state=pending", headers=world.ann).json()["contributions"]
-    assert [c["contributor_reputation"] for c in queue] == [{"level": "low", "approval_rate": None}]
+    assert [c["contributor_reputation"] for c in queue] == [{"level": "low", "approval_rate": pytest.approx(0.15)}]
     assert "contributor_reputation" not in client.get(f"{world.base}/contributions?state=pending", headers=world.ben).json()["contributions"][0]
     # The pending limit of the level ``low``.
     assert client.put("/api/admin/reputations/settings", json={"pending_limit_low": 1}, headers=world.admin).json()["settings"]["pending_limit_low"] == 1
-    extra = _documents(world, BEN, 1, "More")[0]
-    _mark_fiction(world, BEN, [extra], theme["id"])  # three of five documents: the level stays ``low``
-    limited = _contribute(world, world.ben, extra)
+    limited = _contribute(world, world.ben, documents[1])
     assert (limited.status_code, limited.json()["error"]) == (409, "pending_limit")
 
     # Only the account and the admin see a reputation.
     assert client.get("/api/reputation").status_code in (401, 404)
     assert client.get("/api/admin/reputations", headers=world.ben).status_code == 404
-    listed = {row["display_name"]: row["level"] for row in client.get("/api/admin/reputations", headers=world.admin).json()["accounts"]}
-    assert (listed["Ben"], listed["Ann"]) == ("low", "good")
+    listing = client.get("/api/admin/reputations", headers=world.admin).json()
+    assert set(listing["settings"]) == set(reputation.SETTINGS)
+    listed = {row["display_name"]: row for row in listing["accounts"]}
+    assert (listed["Ben"]["level"], listed["Ann"]["level"]) == ("low", "good")
+    assert set(listed["Ben"]) == {"account", "display_name", "level", "approval_rate", "decisions"}
     assert client.put("/api/admin/reputations/settings", json={"pending_limit_low": 0}, headers=world.admin).status_code == 400
     assert client.put("/api/admin/reputations/settings", json={"unknown": 1}, headers=world.admin).status_code == 400
+    # A setting of the fiction share is not a setting.
+    assert client.put("/api/admin/reputations/settings", json={"reputation_fiction_share_low": 0.5}, headers=world.admin).status_code == 400
+
+
+def test_e2e_fiction_in_the_personal_knowledge_base_does_not_change_the_level(world) -> None:  # noqa: F811
+    """KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 11: a personal knowledge base takes fiction. Documents with a ``fictional`` theme match do not lower the level and do not change the limits."""
+    theme = _fictional_theme(world)
+    documents = _documents(world, BEN, 2, "Story")
+    _mark_fiction(world, BEN, documents, theme["id"])
+    assert world.client.get("/api/reputation", headers=world.ben).json() == {"level": "good", "approval_rate": None, "decisions": 0, "limits": {"pending": 100, "auto_documents": None}}
 
 
 def test_low_level_of_a_reviewer_waits_for_approval_and_the_queue_order(world) -> None:  # noqa: F811
     client = world.client
-    theme = _fictional_theme(world)
     # cho becomes a member; ann (the moderator) gets the level ``low``.
     assert client.post(f"{world.base}/membership", headers=world.cho).status_code == 201
     ann_documents = _documents(world, ANN, 2, "Ann")
-    _mark_fiction(world, ANN, ann_documents[:1], theme["id"])
+    _decide(world, ANN, rejected=10)
     assert _reputation(world, ANN).level == "low"
     first = _contribute(world, world.ann, ann_documents[1]).json()["contribution"]
     assert (first["state"], first["approved"]) == ("pending", False)
@@ -139,26 +162,6 @@ def test_low_level_of_a_reviewer_waits_for_approval_and_the_queue_order(world) -
     # The admin has no reputation rule.
     admin_document = _documents(world, 1, 1, "Admin")[0]
     assert _contribute(world, world.admin, admin_document).json()["contribution"]["approved"] is True
-
-
-def test_contribution_to_a_fictional_kb_removes_the_document_from_the_count(world) -> None:  # noqa: F811
-    client = world.client
-    theme = _fictional_theme(world)
-    documents = _documents(world, BEN, 2, "Story")
-    _mark_fiction(world, BEN, documents, theme["id"])
-    assert (_reputation(world, BEN).level, _reputation(world, BEN).fiction_share) == ("low", 1.0)
-    novels = client.post("/kb", json={"label": "Novels", "knowledge_type": "fictional"}, headers=world.cho).json()["knowledge_base"]
-    base = f"/kb/{novels['number']}"
-    assert client.patch(f"{base}/", json={"join_policy": "open"}, headers=world.cho).status_code == 200
-    assert client.post(f"{base}/membership", headers=world.ben).status_code == 201
-    # ``low``: the contributions wait. A pending contribution does not change the count.
-    numbers = [client.post(f"{base}/contributions", json={"document": d}, headers=world.ben).json()["contribution"]["number"] for d in documents]
-    assert _reputation(world, BEN).fiction_share == 1.0
-    # cho approves one: that document does not count; the share is 0.5. After the second approval: 0, thus ``good``.
-    assert client.patch(f"{base}/contributions/{numbers[0]}", json={"action": "approve"}, headers=world.cho).status_code == 200
-    assert _reputation(world, BEN).fiction_share == 0.5
-    assert client.patch(f"{base}/contributions/{numbers[1]}", json={"action": "approve"}, headers=world.cho).status_code == 200
-    assert (_reputation(world, BEN).level, _reputation(world, BEN).fiction_like_documents) == ("good", ())
 
 
 def test_approval_rate_from_decisions(world) -> None:  # noqa: F811
@@ -196,7 +199,6 @@ def test_approval_rate_from_decisions(world) -> None:  # noqa: F811
 
 def test_low_level_has_no_theme_attachment_and_is_no_curation_source(world) -> None:  # noqa: F811
     client = world.client
-    fictional = _fictional_theme(world)
     documents = _documents(world, BEN, 2, "Ben")
     ben_kb = world.manager.personal_kb_for(BEN)
     conn = dbm.connect(world.settings.db_file)
@@ -212,43 +214,10 @@ def test_low_level_has_no_theme_attachment_and_is_no_curation_source(world) -> N
     labels = lambda: [(kb["label"], kb.get("limited")) for kb in client.get(f"/themes/{number}/", headers={"Accept": "application/json"}).json()["knowledge_bases"]]  # noqa: E731
     assert labels() == [("Cities", None), (ben_kb.label, False)]
     # ``limited``: the personal knowledge base stays in the theme with a mark.
-    extra = _documents(world, BEN, 2, "Extra")
-    _mark_fiction(world, BEN, extra[:1], fictional["id"])
+    _decide(world, BEN, approved=3, rejected=7)
     assert _reputation(world, BEN).level == "limited" and labels() == [("Cities", None), (ben_kb.label, True)]
     # ``low``: the theme page does not list it, and it is no curation source.
-    _mark_fiction(world, BEN, extra[1:], fictional["id"])
+    _decide(world, BEN, rejected=10)
     assert _reputation(world, BEN).level == "low" and labels() == [("Cities", None)]
     refused = client.post(f"{world.base}/curations", json=body, headers=world.ann)
     assert (refused.status_code, refused.json()) == (409, {"error": "source_not_in_theme"})
-
-
-def test_e2e_ingest_result_has_the_campaign_notices(world, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    theme = _fictional_theme(world)
-    original = theme_judgement.match_document
-
-    def _match(conn, *, kb_id, document_id, now=None):
-        # The match of unit CT-5 has its own tests: here each new document matches the ``fictional`` theme.
-        themes_store.save_document_match(conn, document_id=document_id, kb_id=kb_id, theme_id=theme["id"], knowledge_type="fictional", score=0.8)
-        return theme_judgement.Match(theme["id"], "fictional", 0.8)
-
-    monkeypatch.setattr(theme_judgement, "match_document", _match)
-    first = seed(world.settings, 0, "A story about a dragon and a knight in an invented world. " * 3)
-    assert first.error is None
-    number = ids.format_public_id(theme["number"])
-    # The first ingest of the day: the notice for the fiction-like document, and the standing message.
-    assert [n["code"] for n in first.notices] == [campaign.FICTION_LIKE, campaign.STANDING]
-    assert (first.notices[0]["document"], first.notices[0]["theme"], first.notices[0]["theme_label"]) == (first.document_id, number, "Novels")
-    lines = first.notice_lines()
-    assert "Novels" in lines[0] and "knowledge type Fiction" in lines[1]
-    assert "허구" in first.notice_lines(locale="ko")[1]
-    # The second ingest of the day: no standing message.
-    second = seed(world.settings, 0, "A second story about a wizard and a tower in an invented world. " * 3)
-    assert [n["code"] for n in second.notices] == [campaign.FICTION_LIKE]
-    monkeypatch.setattr(theme_judgement, "match_document", original)
-    # The admin has two fiction-like documents of two: the stored reputation is ``low``.
-    conn = dbm.connect_existing(world.settings.db_file, readonly=True)
-    try:
-        stored = kb_collab.get_reputation(conn, 1)
-        assert (stored["level"], stored["fiction_like_documents"], stored["campaign_day"]) == ("low", 2, time.strftime("%Y-%m-%d", time.gmtime()))
-    finally:
-        conn.close()

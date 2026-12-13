@@ -1,4 +1,4 @@
-"""Store of the themes: collections of knowledge bases with the same subject and the same knowledge type (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Sections 8 and 11.2, unit CT-1).
+"""Store of the themes: collections of knowledge bases with the same subject and the same knowledge type (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Sections 8 and 11.2, unit CT-1). A personal knowledge base has no knowledge type and can be a member of themes of the two types (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 10).
 
 Only this module reads and writes the tables ``themes``, ``theme_knowledge_bases``, ``theme_remote_knowledge_bases``, ``kb_signatures``, ``kb_judged_counts``, and ``kb_document_matches`` (store boundary RD27 R2).
 
@@ -114,7 +114,7 @@ def add_theme_member(
     pinned: bool = False,
     now: float | None = None,
 ) -> None:
-    """Put a knowledge base in a theme. The effective knowledge type of the knowledge base must match the theme."""
+    """Put a knowledge base in a theme. A shared knowledge base must have the knowledge type of the theme; a personal knowledge base can be a member of a theme of each type (``fits_theme``)."""
     if source not in MEMBER_SOURCES:
         raise ValueError(f"invalid member source: {source!r}")
     theme = get_theme(conn, theme_id)
@@ -122,8 +122,7 @@ def add_theme_member(
         raise KeyError(f"theme {theme_id} not found")
     if conn.execute("SELECT 1 FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone() is None:
         raise KeyError(f"knowledge base {kb_id} not found")
-    knowledge_type = knowledge_type_for_themes(conn, kb_id)
-    if knowledge_type != theme["knowledge_type"]:
+    if not fits_theme(conn, kb_id, str(theme["knowledge_type"])):
         raise ValueError("knowledge_type_mismatch")
     ts = time.time() if now is None else now
     conn.execute(
@@ -203,13 +202,20 @@ def set_computed_member(conn: sqlite3.Connection, *, theme_id: int, kb_id: int, 
     return True
 
 
-def delete_free_members_of_kb(conn: sqlite3.Connection, kb_id: int) -> int:
-    """Delete the memberships of a knowledge base that the judgement can change: not pinned and not excluded (design Section 8.3)."""
-    return conn.execute("DELETE FROM theme_knowledge_bases WHERE kb_id=? AND pinned=0 AND excluded=0", (int(kb_id),)).rowcount
+def delete_free_members_of_kb(conn: sqlite3.Connection, kb_id: int, *, knowledge_type: str | None) -> int:
+    """Delete the memberships of a knowledge base that the judgement can change: not pinned and not excluded (design Section 8.3). ``knowledge_type``: only the memberships in the themes of this knowledge type; None: the memberships in the themes of the two types."""
+    if knowledge_type is None:
+        return conn.execute("DELETE FROM theme_knowledge_bases WHERE kb_id=? AND pinned=0 AND excluded=0", (int(kb_id),)).rowcount
+    if knowledge_type not in KNOWLEDGE_TYPES:
+        raise ValueError(f"invalid knowledge type: {knowledge_type!r}")
+    return conn.execute(
+        "DELETE FROM theme_knowledge_bases WHERE kb_id=? AND pinned=0 AND excluded=0 AND theme_id IN (SELECT id FROM themes WHERE knowledge_type=?)",
+        (int(kb_id), knowledge_type),
+    ).rowcount
 
 
 def delete_mismatched_worldview_members(conn: sqlite3.Connection, kb_id: int, knowledge_type: str) -> int:
-    """Delete memberships of ``kb_id`` (including pinned or excluded rows) whose theme has a different knowledge type."""
+    """Delete the memberships of a shared knowledge base (also the pinned and the excluded rows) whose theme has another knowledge type than ``knowledge_type``, the knowledge type of the shared knowledge base. Do not call it for a personal knowledge base: it can be a member of themes of the two types (``fits_theme``)."""
     if knowledge_type not in KNOWLEDGE_TYPES:
         raise ValueError(f"invalid knowledge type: {knowledge_type!r}")
     return conn.execute(
@@ -236,32 +242,29 @@ _SIGNATURE_KEYS = ("kb_id", "knowledge_type", "embed_model", "entities", "centro
 
 
 def save_signature(conn: sqlite3.Connection, *, kb_id: int, knowledge_type: str, embed_model: str, entities: str, centroid: bytes | None, visible_documents: int, now: float | None = None) -> None:
-    """Store the signature of one knowledge base. ``entities`` is the JSON list ``[[type, norm_name, weight, name | null], ...]``."""
+    """Store the signature of one knowledge base for one knowledge type. A shared knowledge base has one signature, of its knowledge type; a personal knowledge base can have one signature of each type (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 10). ``entities`` is the JSON list ``[[type, norm_name, weight, name | null], ...]``."""
+    if knowledge_type not in KNOWLEDGE_TYPES:
+        raise ValueError(f"invalid knowledge type: {knowledge_type!r}")
     conn.execute(
         "INSERT INTO kb_signatures (kb_id, knowledge_type, embed_model, entities, centroid, visible_documents, computed_at) VALUES (?, ?, ?, ?, ?, ?, ?) "
-        "ON CONFLICT(kb_id) DO UPDATE SET knowledge_type=excluded.knowledge_type, embed_model=excluded.embed_model, entities=excluded.entities, centroid=excluded.centroid, "
+        "ON CONFLICT(kb_id, knowledge_type) DO UPDATE SET embed_model=excluded.embed_model, entities=excluded.entities, centroid=excluded.centroid, "
         "visible_documents=excluded.visible_documents, computed_at=excluded.computed_at",
         (int(kb_id), knowledge_type, embed_model, entities, centroid, int(visible_documents), time.time() if now is None else now),
     )
 
 
 def delete_signature(conn: sqlite3.Connection, kb_id: int) -> None:
+    """Delete each signature of a knowledge base (one for each knowledge type that it has)."""
     conn.execute("DELETE FROM kb_signatures WHERE kb_id=?", (int(kb_id),))
 
 
-def delete_mismatched_worldview_signatures(conn: sqlite3.Connection, kb_id: int, knowledge_type: str) -> int:
-    """Delete stored signatures of ``kb_id`` whose knowledge type does not match ``knowledge_type``."""
-    if knowledge_type not in KNOWLEDGE_TYPES:
-        raise ValueError(f"invalid knowledge type: {knowledge_type!r}")
-    return conn.execute("DELETE FROM kb_signatures WHERE kb_id=? AND knowledge_type != ?", (int(kb_id), knowledge_type)).rowcount
-
-
 def load_signatures(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    rows = conn.execute(f"SELECT {', '.join(_SIGNATURE_KEYS)} FROM kb_signatures ORDER BY kb_id").fetchall()
+    """Each stored signature: one row for each knowledge base and knowledge type."""
+    rows = conn.execute(f"SELECT {', '.join(_SIGNATURE_KEYS)} FROM kb_signatures ORDER BY kb_id, knowledge_type").fetchall()
     return [dict(zip(_SIGNATURE_KEYS, tuple(r))) for r in rows]
 
 
-# The count of all visible documents of each public knowledge base at the last judgement run (design Section 8.2 rule 10). ``kb_signatures.visible_documents`` cannot give it: that count has no fiction-like documents, and a knowledge base without a signature has no row there.
+# The count of all visible documents of each public knowledge base at the last judgement run (design Section 8.2 rule 10). ``kb_signatures.visible_documents`` cannot give it: for a personal knowledge base that count has only the documents with units of the knowledge type of the signature, and a knowledge base without a signature has no row there.
 _JUDGED_COUNT_SCHEMA = """
 CREATE TABLE IF NOT EXISTS kb_judged_counts (
     kb_id INTEGER PRIMARY KEY REFERENCES knowledge_bases(id) ON DELETE CASCADE,
@@ -317,66 +320,30 @@ def delete_kb_rows(conn: sqlite3.Connection, kb_id: int) -> None:
     conn.execute("DELETE FROM theme_knowledge_bases WHERE kb_id=?", (int(kb_id),))
 
 
-def fiction_like_documents(conn: sqlite3.Connection, kb_id: int) -> set[str]:
-    """The documents of a knowledge base whose theme match is a ``fictional`` theme (design Section 8.5, CT18)."""
-    return {str(r[0]) for r in conn.execute("SELECT document_id FROM kb_document_matches WHERE kb_id=? AND knowledge_type='fictional' AND theme_id IS NOT NULL", (int(kb_id),))}
-
-
 def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
     return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is not None
 
 
-def _document_match_threshold(conn: sqlite3.Connection) -> float:
-    if not _table_exists(conn, "server_settings"):
-        return 0.5
-    row = conn.execute("SELECT value FROM server_settings WHERE key='document_match_threshold'").fetchone()
-    if row is None:
-        return 0.5
-    try:
-        value = float(row[0])
-    except (TypeError, ValueError):
-        raise RuntimeError(f"server_settings.document_match_threshold is not a number: {row[0]!r}") from None
-    if not 0.0 <= value <= 1.0:
-        raise RuntimeError(f"server_settings.document_match_threshold is out of range: {value!r}")
-    return value
-
-
 def knowledge_type_for_themes(conn: sqlite3.Connection, kb_id: int) -> str | None:
-    """The effective knowledge type of a knowledge base for themes (DESIGN-WORLDVIEW-ISOLATION-20261201 Section 2.2). None: no such knowledge base."""
-    kb_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(knowledge_bases)").fetchall()}
-    if "effective_knowledge_type" in kb_cols:
-        row = conn.execute("SELECT is_personal, knowledge_type, effective_knowledge_type FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
-        if row is None:
-            return None
-        is_personal, knowledge_type, effective = int(row[0] or 0), row[1], row[2]
-        if effective in KNOWLEDGE_TYPES:
-            return str(effective)
-    else:
-        row = conn.execute("SELECT is_personal, knowledge_type FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
-        if row is None:
-            return None
-        is_personal, knowledge_type = int(row[0] or 0), row[1]
+    """The knowledge type of a shared knowledge base for themes: ``effective_knowledge_type``, else ``knowledge_type``. None: no such knowledge base, a shared knowledge base without a valid knowledge type, or a personal knowledge base. A personal knowledge base has no knowledge type and can be a member of themes of the two types (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 10): use ``fits_theme`` for a membership."""
+    row = conn.execute("SELECT is_personal, knowledge_type, effective_knowledge_type FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
+    if row is None or int(row[0] or 0) == 1:
+        return None
+    if row[2] in KNOWLEDGE_TYPES:
+        return str(row[2])
+    return str(row[1]) if row[1] in KNOWLEDGE_TYPES else None
 
-    if is_personal == 1:
-        tombstone_clause = " AND NOT EXISTS (SELECT 1 FROM purged_tombstones pt WHERE pt.id = d.id AND pt.kb_id = d.kb_id)" if _table_exists(conn, "purged_tombstones") else ""
-        if _table_exists(conn, "documents"):
-            doc_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(documents)").fetchall()}
-            if "worldview_hint" in doc_cols:
-                if conn.execute(
-                    f"SELECT 1 FROM documents d WHERE d.kb_id=? AND COALESCE(d.hidden, 0)=0 AND d.worldview_hint IN ('fictional', 'mixed'){tombstone_clause} LIMIT 1",
-                    (int(kb_id),),
-                ).fetchone() is not None:
-                    return "fictional"
-        if _table_exists(conn, "kb_document_matches") and _table_exists(conn, "documents"):
-            threshold = _document_match_threshold(conn)
-            if conn.execute(
-                f"SELECT 1 FROM kb_document_matches m JOIN documents d ON d.id = m.document_id AND d.kb_id = m.kb_id "
-                f"WHERE m.kb_id=? AND COALESCE(d.hidden, 0)=0 AND m.theme_id IS NOT NULL AND m.knowledge_type='fictional' AND (m.score IS NULL OR m.score >= ?){tombstone_clause} LIMIT 1",
-                (int(kb_id), threshold),
-            ).fetchone() is not None:
-                return "fictional"
-        return "real"
-    return str(knowledge_type) if knowledge_type in KNOWLEDGE_TYPES else None
+
+def fits_theme(conn: sqlite3.Connection, kb_id: int, knowledge_type: str) -> bool:
+    """True when the knowledge base can be a member of a theme of ``knowledge_type``. A personal knowledge base can be a member of a theme of each type: the ``real`` judgement reads its units that are not ``fictional``, the ``fictional`` judgement its ``fictional`` units (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 10). A shared knowledge base can be a member only of a theme of its own knowledge type. False: no such knowledge base."""
+    if knowledge_type not in KNOWLEDGE_TYPES:
+        raise ValueError(f"invalid knowledge type: {knowledge_type!r}")
+    row = conn.execute("SELECT is_personal FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
+    if row is None:
+        return False
+    if int(row[0] or 0) == 1:
+        return True
+    return knowledge_type_for_themes(conn, kb_id) == knowledge_type
 
 
 def merge_themes(conn: sqlite3.Connection, *, source_id: int, target_id: int, now: float | None = None) -> None:

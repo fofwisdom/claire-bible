@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from tests.test_contribution_data_fixes import KOREA_MORE, _at_entity, _contribution, _documents, _entities, _new_root_version, _run_jobs
-from tests.test_contributions import EXTRACTION, _personal_document, world  # noqa: F401 (fixtures)
+from tests.test_contributions import EXTRACTION, _judged, _personal_document, world  # noqa: F401 (fixtures)
 from tests.test_curation_and_fork import theme  # noqa: F401 (fixture)
 
 from claire.collaboration import contributions
@@ -23,11 +23,11 @@ ANN, BEN, CHO = 2, 3, 4
 
 
 def _korea(observations: list[str], aliases: list[str], *, busan: bool = True) -> dict:
-    """An extraction of the page about Korea with other observations and aliases of ``Korea``."""
+    """A judged extraction of the page about Korea with other observations and aliases of ``Korea``."""
     entities = [{"name": "Korea", "type": "Concept", "aliases": aliases, "observations": observations}]
     if busan:
         entities.append({"name": "Busan", "type": "Concept", "aliases": [], "observations": ["A port city of Korea."]})
-    return {"summary": "Korea.", "key_claims": [], "entities": entities, "relations": [{"source": "Busan", "target": "Korea", "type": "part_of"}] if busan else []}
+    return _judged({"summary": "Korea.", "key_claims": [], "entities": entities, "relations": [{"source": "Busan", "target": "Korea", "type": "part_of"}] if busan else []})
 
 
 # --- defect 1: the files of a new version of a curated copy ----------------------------------------------------------

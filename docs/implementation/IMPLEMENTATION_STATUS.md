@@ -1,6 +1,6 @@
 # 구현 상태: 알려진 제약 · 보류 결정 · 테스트 기준선
 
-기준일: 2026-12-07 (Phase 3 교차 레이어 브리지·2.5D 및 `extract-v12` 문서 세계관 분류 반영) · 대상 독자: 기능을 바꾸는 에이전트 · 근거 태그: [`PROVIDERS.md`](PROVIDERS.md)와 같다(`[코드]`, `[실측]`, `[결정]`, `[미검증]`)
+기준일: 2026-12-14 (엔티티·명제 단위 세계관 판정 반영) · 대상 독자: 기능을 바꾸는 에이전트 · 근거 태그: [`PROVIDERS.md`](PROVIDERS.md)와 같다(`[코드]`, `[실측]`, `[결정]`, `[미검증]`)
 
 이 문서는 **치명적이지 않은** 구현 상태만 적는다. 버그는 아니지만 알고 시작해야 하는 제약, 소유자가 보류한 결정, 이미 실패하는 테스트가 대상이다. 작업 전에 해당 절만 읽으면 따로 분석하지 않고 착수할 수 있게 쓴다.
 
@@ -140,7 +140,7 @@ Limits:
 ### 4.2 추출과 링크 확장 ([`EXTRACTION.md`](EXTRACTION.md), [`EXPANSION.md`](EXPANSION.md))
 
 1. `diagnose_google_block` has no caller after the host-cli provider `AntigravityProvider` was deleted in `AE8` (2026-11-21). `evaluate_summary_verdict` also has no caller: the agent path has no summary verdict gate (owner decision `PO4` (b), [`EXTRACTION_PATH_PARITY_DESIGN.md`](../design/EXTRACTION_PATH_PARITY_DESIGN.md)).
-2. `multihop_candidates`는 엣지를 만들지 않는다(2홉 누락 링크는 구상: [`MISSING_LINK_DISCOVERY_IDEAS.md`](../ideas/MISSING_LINK_DISCOVERY_IDEAS.md)). Phase 2의 선언적 TBox(`tbox-v1`), 명제 저장(`SCHEMA_VERSION = 66`, `propositions`·`proposition_evidence`), 결정론적 규칙 추론(`RULE_SYMMETRY`, 유한 `RULE_TRANSITIVE`, `RULE_ACYCLIC`, `RULE_CONTRADICTION`)은 각 `kb_id` 안에서 구현되었으나(`Invariant T4`, `PRINCIPLES.md` A2), Phase 3 교차 레이어 브리지(`SCHEMA_VERSION = 71`, `src/claire/ontology/bridges.py`, `src/claire/store/layer_bridges.py`, `src/claire/collaboration/layer_lexicon.py`, `extract-v12`)는 비오염 읽기 전용 포인터와 bounded `<reference_layer_lexicon>` 그라운딩만 제공하며 **[결정] 기반 세계관(base-worldview) 교차 KB 추론 상속은 실행하지 않는다(`CB5`, `Invariant L4`).** `extract-v12`는 추출 시 문서 단위 `worldview_hint`(`real` | `fictional` | `mixed`)를 산출하고 개인 KB에서 `documents.worldview_hint IS NULL`일 때만 기록한다(`src/claire/store/db.py::set_document_worldview_hint`). 기존에 미분류(`NULL`)로 남은 개인 문서가 `fictional` 승격 개인 KB에 있으면 `src/claire/collaboration/worldview.py::explain_document_worldview`가 `unverified_personal_document`로 차단하며, 소유자가 `PATCH /api/v1/kbs/personal/documents/{doc_id}`·`claire doc --worldview`·UI로 `real` 확인하면 `real` 공유 KB 기여가 열린다(개인 KB `effective_knowledge_type`은 단조 유지, Invariant W1). (`[코드]`, 테스트: `tests/test_worldview_*.py`, `tests/test_tbox_*.py`, `tests/test_cross_layer_*.py`, `tests/test_store_v66_propositions.py`, `tests/test_client_extraction_ae5.py`, `tests/test_cb_manuscript.py`.)
+2. `multihop_candidates`는 엣지를 만들지 않는다(2홉 누락 링크는 구상: [`MISSING_LINK_DISCOVERY_IDEAS.md`](../ideas/MISSING_LINK_DISCOVERY_IDEAS.md)). Phase 2의 선언적 TBox(지금 `tbox-v2`), 명제 저장(`SCHEMA_VERSION = 66`, `propositions`·`proposition_evidence`), 결정론적 규칙 추론(`RULE_SYMMETRY`, 유한 `RULE_TRANSITIVE`, `RULE_ACYCLIC`, `RULE_CONTRADICTION`)은 각 `kb_id` 안에서 구현되었으나(`Invariant T4`, `PRINCIPLES.md` A2), Phase 3 교차 레이어 브리지(`SCHEMA_VERSION = 71`, `src/claire/ontology/bridges.py`, `src/claire/store/layer_bridges.py`, `src/claire/collaboration/layer_lexicon.py`, `extract-v12`)는 비오염 읽기 전용 포인터와 bounded `<reference_layer_lexicon>` 그라운딩만 제공하며 **[결정] 기반 세계관(base-worldview) 교차 KB 추론 상속은 실행하지 않는다(`CB5`, `Invariant L4`).** 세계관은 엔티티와 명제 단위다([`KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md`](../design/KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md), 스키마 v85–v87, `extract-v15`, `agent-extract-v4`): 문서와 개인 KB에는 세계관이 없고, 추출이 엔티티·관찰·관계마다 `real`·`fictional`을 판정하며, `real` 공유 KB 기여는 허구 진술을 뺀 투영본만 복사한다. 판정 전 문서(v85가 모든 판정을 비웠다)는 `real` 공유 KB로 기여할 수 없고(`worldview_unjudged`), 소유자가 판정(`POST /api/v1/kbs/personal/.../worldview-judgement`, `claire judge-worldview`)이나 재생성을 실행해야 한다. (`[코드]`, 테스트: `tests/test_worldview_*.py`, `tests/test_tbox_*.py`, `tests/test_cross_layer_*.py`, `tests/test_store_v66_propositions.py`, `tests/test_client_extraction_ae5.py`, `tests/test_cb_manuscript.py`.)
 3. 동일 주제 출처 병합 복원은 실패한 재추출이 이미 커밋한 엔티티를 남긴다.
 4. 선호 언어는 추출 요약·상세 출력 언어에 쓰이지 않는다. 출력은 항상 한국어다.
 5. 추출 경로 동등화([`EXTRACTION_PATH_PARITY_DESIGN.md`](../design/EXTRACTION_PATH_PARITY_DESIGN.md))의 남은 제약:
@@ -149,6 +149,12 @@ Limits:
    - (c) 재추출의 dry run 게이트는 이전 실행의 엣지를 본다. 커밋은 그 엣지를 지우므로, 뒤집힌 엣지가 dry run에서만 거짓 `tbox_cycle_detected`를 낼 수 있다.
    - (d) 재추출이 `keep_entity_ids`로 남긴 엔티티는 이전 실행의 관찰을 관찰 명제 없이 유지한다.
    - (e) 에이전트 판단 요청(`J-A`): 요청 id에 질문 문장의 해시가 들어가므로, 앞 엔티티의 SAME 답이 공유 후보를 바꾸면 뒤 질문이 새 id로 다시 열린다. 후보를 공유하는 엔티티가 N개 이어지면 dry run이 약 N번까지 필요할 수 있고, 서버는 횟수를 제한하지 않는다. dry run은 시뮬레이션 동안 쓰기 잠금을 잡고 임베딩 프로바이더가 준비되어 있어야 한다(`PO8`). 임베딩 캐시 키에는 계정이 없어서, 같은 모델과 같은 프레임 글이면 다른 계정의 키로 계산한 벡터를 쓴다. 스키마 v83 단계가 실패하면 다음 `init_db`까지 dry run이 500을 낸다.
+6. 엔티티·명제 단위 세계관([`KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md`](../design/KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md))의 남은 제약:
+   - (a) v85 이전에 적재한 문서는 모두 미판정이다. 서버는 판정을 스스로 시작하지 않는다(프로바이더 토큰을 쓰기 때문, 에이전트 결정 `AD8`). 판정 전에는 `real` 공유 KB 기여가 `worldview_unjudged`로 거부된다.
+   - (b) 판정 결과를 사용자가 단위 하나씩 고치는 기능은 없다. 판정이 틀리면 문서를 재생성한다(에이전트 결정 `AD9`, [`KNOWLEDGE_CLASSIFICATION_IDEAS.md`](../ideas/KNOWLEDGE_CLASSIFICATION_IDEAS.md)).
+   - (c) 병합 롤백(`POST /resolution/rollback`)은 엔티티의 세계관을 되돌리지 않는다. 롤백 페이로드에 이전 세계관이 없어서, 롤백한 문서가 처음 판정한 세계관이 남는다.
+   - (d) 연합 전송 형식에는 단위 세계관이 없다(새 JSON-LD 용어는 소유자가 호스팅해야 한다, 에이전트 결정 `AD12`). 받은 문서의 단위는 받는 공유 KB의 지식 유형을 실효 세계관으로 갖는다. `claire:knowledgeType`을 선언하지 않은 제안은 거부한다.
+   - (e) 판정 품질과 `extract-v15` 프롬프트는 실제 프로바이더로 측정하지 않았다.
 
 ### 4.3 판정 기록과 그래프 ([`GRAPH_BUNDLE_REVIEW.md`](GRAPH_BUNDLE_REVIEW.md), [`GRAPH_ENGINE.md`](GRAPH_ENGINE.md))
 

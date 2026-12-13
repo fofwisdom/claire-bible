@@ -5,6 +5,7 @@ A contribution is a copy of a document of a personal knowledge base in a shared 
 - ``contribute_direct`` copies the document row and its latest extraction and adds the contribution and its merge job, in one transaction.
 - ``run_merge_job`` builds the graph of K from the copied extraction. It makes no LLM call (CT24): there is no new extraction, no judge of same entities, and no judge of relations. Embeddings use the fixed embedding model of K and the provider of the server.
 - The review actions (Section 9.6), the withdrawal (Section 9.4), and the revisions (Section 9.5) are the other functions of this module.
+- Each copy applies the firewall of KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9 to the stored extraction (``transfer_content``): the copy stores the extraction that passed, thus a later transfer from K reads only that.
 
 Facts that this unit checked in the code:
 - ``extractions.raw_response`` is the JSON of ``ExtractionResult`` (summary, entities, relations), so the graph comes from it without the model.
@@ -21,11 +22,13 @@ import re
 import shutil
 import sqlite3
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
 from . import worldview
+from .worldview import Worldview
 from ..extract.decision import EXTRACTED_NAME_KEY, Provenance
 from ..extract.provider import ExtractionResult
 from ..extract.resolver import _call_provider_embed, resolve_or_create
@@ -63,16 +66,130 @@ class ContributionError(Exception):
         self.extra = extra
 
 
-def _check_firewall(conn: sqlite3.Connection, *, source_worldview: str, target_kb_id: int, operation: str, extra: dict[str, Any] | None = None) -> None:
-    """Enforce the unidirectional ``real -> fictional`` firewall against ``target_kb_id`` and translate refusals to ``ContributionError``."""
+def _firewall_refusal(exc: worldview.WorldviewFirewallError) -> ContributionError:
+    """The ``ContributionError`` of a refusal of the firewall, with the status of the firewall error. A detail without a value (a personal knowledge base has no knowledge type) is not in ``extra``."""
+    return ContributionError(exc.status_code, exc.code, **{key: value for key, value in exc.to_details().items() if value})
+
+
+def _knowledge_type(conn: sqlite3.Connection, kb_id: int, *, operation: str) -> Worldview | None:
+    """``worldview.kb_knowledge_type`` for a transfer. A shared knowledge base without a valid knowledge type fails closed: ``ContributionError(403, "worldview_firewall_blocked")``."""
     try:
-        target_worldview = worldview.effective_worldview(conn, int(target_kb_id))
-        worldview.check_worldview_firewall(source_worldview, target_worldview, operation=operation)
+        return worldview.kb_knowledge_type(conn, int(kb_id))
+    except ValueError as exc:
+        raise ContributionError(403, "worldview_firewall_blocked", operation=operation) from exc
+
+
+def _check_shared_transfer(source_type: str | None, target_type: str | None, *, operation: str) -> None:
+    """The rule between two shared knowledge bases (design Section 9, rows 3 and 4) as a ``ContributionError``. A value that is not a knowledge type fails closed (``worldview.check_shared_transfer``)."""
+    try:
+        worldview.check_shared_transfer(source_type, target_type, operation=operation)
     except worldview.WorldviewFirewallError as exc:
-        details = exc.to_details()
-        if extra:
-            details.update(extra)
-        raise ContributionError(exc.status_code, exc.code, **details) from exc
+        raise _firewall_refusal(exc) from exc
+
+
+# --- the firewall as a projection (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9) --------------------------------------
+
+# The codes of a refusal of a transfer: the projection (design Section 9, row 1) and the rule between two shared knowledge bases (rows 3 and 4).
+TRANSFER_REFUSALS = (worldview.REFUSAL_UNJUDGED, worldview.REFUSAL_NO_REAL_STATEMENT, "worldview_firewall_blocked")
+
+
+@dataclass(frozen=True, slots=True)
+class TransferredContent:
+    """The stored extraction that a copy in the target knowledge base gets, and the counts of the statements (observations and relations) that the transfer kept and dropped. ``dropped_statements`` is 0 when no projection ran."""
+
+    content: dict[str, Any]
+    kept_statements: int
+    dropped_statements: int
+
+
+@dataclass(frozen=True, slots=True)
+class CopiedDocument:
+    """The result of ``copy_document``: the ID of the copy and the counts of ``TransferredContent``."""
+
+    document_id: str
+    kept_statements: int
+    dropped_statements: int
+
+
+def _list_items(value: Any) -> list[Any]:
+    return list(value) if isinstance(value, list) else []
+
+
+def statement_count(content: Mapping[str, Any]) -> int:
+    """The count of the statements of a stored extraction: the observations of the two lists of each entity, and the relations."""
+    entities = [e for e in _list_items(content.get("entities")) if isinstance(e, Mapping)]
+    return sum(len(_list_items(e.get("observations"))) + len(_list_items(e.get("fictional_observations"))) for e in entities) + len(_list_items(content.get("relations")))
+
+
+def transfer_content(content: Mapping[str, Any], *, source_type: Worldview | None, target_type: Worldview | None, operation: str) -> TransferredContent:
+    """Apply the firewall of design Section 9 to the stored extraction of one document that goes from a knowledge base of the knowledge type ``source_type`` to one of ``target_type``. ``None`` is a personal knowledge base (it has no knowledge type). The input does not change.
+
+    - personal -> shared ``real``: the projection (``worldview.project_extraction_for_real``). A refusal raises ``WorldviewFirewallError`` with the code ``worldview_unjudged`` or ``worldview_no_real_statement``.
+    - personal -> shared ``fictional``: each unit passes, also a unit that is not judged.
+    - shared -> shared: ``worldview.check_shared_transfer`` (``fictional -> real`` raises ``worldview_firewall_blocked``); no projection.
+    - shared -> personal: each unit that is not judged takes ``source_type`` (``worldview.stamp_unjudged_units``).
+    - personal -> personal: each unit passes with its own judgement; neither side has a knowledge type.
+
+    A target or a source that is not ``None`` and not a knowledge type raises ``worldview_firewall_blocked`` (fail closed).
+    """
+    for kind in (source_type, target_type):
+        if kind is not None and kind not in worldview.WORLDVIEWS:
+            raise worldview.WorldviewFirewallError("worldview_firewall_blocked", source_worldview=str(source_type or ""), target_worldview=str(target_type or ""), operation=operation, message=f"invalid knowledge type in a transfer: {source_type!r} -> {target_type!r}")
+    if source_type is None and target_type == "real":
+        projected = worldview.project_extraction_for_real(content)
+        if projected.refusal is not None:
+            raise worldview.WorldviewFirewallError(projected.refusal, target_worldview="real", operation=operation, message=f"the projection for a real knowledge base refused the document: {projected.refusal}")
+        assert projected.content is not None  # ``ProjectionResult``: no content exactly when there is a refusal
+        return TransferredContent(content=projected.content, kept_statements=projected.kept_statements, dropped_statements=projected.dropped_statements)
+    if source_type is not None and target_type is not None:
+        worldview.check_shared_transfer(source_type, target_type, operation=operation)
+        out = dict(content)
+    elif source_type is not None:
+        out = worldview.stamp_unjudged_units(content, source_type)
+    else:
+        out = dict(content)
+    return TransferredContent(content=out, kept_statements=statement_count(out), dropped_statements=0)
+
+
+def _parsed_content(raw_response: Any) -> dict[str, Any]:
+    """The stored extraction as plain dicts, without personal cross-layer bridges. ``ContributionError(409, "extraction_unreadable")`` when it is not a JSON object: the firewall cannot read its units."""
+    try:
+        data = json.loads(str(raw_response))
+    except ValueError as exc:
+        raise ContributionError(409, "extraction_unreadable") from exc
+    if not isinstance(data, dict):
+        raise ContributionError(409, "extraction_unreadable")
+    return strip_cross_layer_bridges(data)
+
+
+def _latest_extraction(conn: sqlite3.Connection, document_id: str, kb_id: int) -> sqlite3.Row:
+    """The latest ``extractions`` row of a document. ``ContributionError(409, "document_not_extracted")`` when there is none or it is empty."""
+    row = conn.execute("SELECT provider, model, prompt_version, raw_response FROM extractions WHERE document_id=? AND kb_id=? ORDER BY id DESC LIMIT 1", (document_id, int(kb_id))).fetchone()
+    if row is None or not str(row["raw_response"] or "").strip():
+        raise ContributionError(409, "document_not_extracted")
+    return row
+
+
+def _transferred(content: Mapping[str, Any], *, source_type: Worldview | None, target_type: Worldview | None, operation: str) -> TransferredContent:
+    try:
+        return transfer_content(content, source_type=source_type, target_type=target_type, operation=operation)
+    except worldview.WorldviewFirewallError as exc:
+        raise _firewall_refusal(exc) from exc
+
+
+def transfer_preview(conn: sqlite3.Connection, *, source_kb_id: int, source_document_id: str, target_type: Worldview | None) -> dict[str, Any]:
+    """What a transfer of one document to a knowledge base of the knowledge type ``target_type`` gives, without a write (design Section 9: a view shows it before the user confirms): ``{"refusal", "kept_statements", "dropped_statements"}``. ``refusal`` is None or one of ``TRANSFER_REFUSALS``; with a refusal the counts are 0.
+
+    ``ContributionError`` (``document_not_extracted``, ``extraction_unreadable``) when the document has no readable extraction.
+    """
+    content = _parsed_content(_latest_extraction(conn, source_document_id, int(source_kb_id))["raw_response"])
+    try:
+        result = transfer_content(content, source_type=_knowledge_type(conn, int(source_kb_id), operation="preview"), target_type=target_type, operation="preview")
+    except worldview.WorldviewFirewallError as exc:
+        return {"refusal": exc.code, "kept_statements": 0, "dropped_statements": 0}
+    except ContributionError as exc:  # a source without a valid knowledge type (``_knowledge_type``)
+        return {"refusal": exc.code, "kept_statements": 0, "dropped_statements": 0}
+    return {"refusal": None, "kept_statements": result.kept_statements, "dropped_statements": result.dropped_statements}
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,28 +225,15 @@ def strip_cross_layer_bridges(payload: Any) -> Any:
     return cleaned
 
 
-def _strip_bridges_from_raw_response(raw_response: str) -> str:
-    """Strip personal cross-layer bridge fields from a stored extraction JSON string before copying into another knowledge base."""
-    try:
-        parsed = json.loads(raw_response)
-    except (TypeError, ValueError):
-        return raw_response
-    if not isinstance(parsed, dict):
-        return raw_response
-    cleaned = strip_cross_layer_bridges(parsed)
-    if cleaned == parsed:
-        return raw_response
-    return json.dumps(cleaned, ensure_ascii=False)
-
-
 def _document_columns(conn: sqlite3.Connection) -> list[str]:
     return [str(r[1]) for r in conn.execute("PRAGMA table_info(documents)")]
 
 
-def copy_document(conn: sqlite3.Connection, *, source_document_id: str, source_kb_id: int, target_kb_id: int, hidden: bool) -> str:
+def copy_document(conn: sqlite3.Connection, *, source_document_id: str, source_kb_id: int, target_kb_id: int, hidden: bool, operation: str = "copy") -> CopiedDocument:
     """Copy one ``documents`` row and its latest ``extractions`` row into ``target_kb_id`` with a new document ID. No graph, no files, no commit.
 
-    ``ContributionError(409, "document_not_extracted")`` when the source has no extraction.
+    The copied extraction is the result of ``transfer_content`` for the knowledge types of the two knowledge bases, without personal cross-layer bridges: the copy in a ``real`` shared knowledge base stores the projected extraction (design Section 9). ``operation`` names the transfer in the details of a refusal.
+    ``ContributionError(409, "document_not_extracted")`` when the source has no extraction; ``ContributionError(409, "extraction_unreadable")`` when its extraction is not a JSON object; ``ContributionError(403, code)`` with a code of ``TRANSFER_REFUSALS`` when the firewall refuses the document.
     """
     columns = _document_columns(conn)
     row = conn.execute(f"SELECT {', '.join(columns)} FROM documents WHERE id=? AND kb_id=?", (source_document_id, int(source_kb_id))).fetchone()
@@ -138,12 +242,13 @@ def copy_document(conn: sqlite3.Connection, *, source_document_id: str, source_k
     values = dict(zip(columns, tuple(row)))
     if str(values.get("extraction_status") or "extracted") != "extracted":
         raise ContributionError(409, "document_not_extracted")
-    extraction = conn.execute(
-        "SELECT provider, model, prompt_version, raw_response FROM extractions WHERE document_id=? AND kb_id=? ORDER BY id DESC LIMIT 1",
-        (source_document_id, int(source_kb_id)),
-    ).fetchone()
-    if extraction is None or not str(extraction["raw_response"] or "").strip():
-        raise ContributionError(409, "document_not_extracted")
+    extraction = _latest_extraction(conn, source_document_id, int(source_kb_id))
+    transferred = _transferred(
+        _parsed_content(extraction["raw_response"]),
+        source_type=_knowledge_type(conn, int(source_kb_id), operation=operation),
+        target_type=_knowledge_type(conn, int(target_kb_id), operation=operation),
+        operation=operation,
+    )
     target_id = new_id("doc")
     try:
         meta = json.loads(values.get("meta") or "{}")
@@ -156,10 +261,9 @@ def copy_document(conn: sqlite3.Connection, *, source_document_id: str, source_k
     values.update(_COPY_OVERRIDES)
     values.update({"id": target_id, "kb_id": int(target_kb_id), "hidden": 1 if hidden else 0, "meta": json.dumps(meta, ensure_ascii=False)})
     conn.execute(f"INSERT INTO documents ({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)})", tuple(values[c] for c in columns))
-    cleaned_raw_response = _strip_bridges_from_raw_response(str(extraction["raw_response"]))
     conn.execute(
         "INSERT INTO extractions (kb_id, document_id, provider, model, prompt_version, raw_response, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (int(target_kb_id), target_id, extraction["provider"], extraction["model"], extraction["prompt_version"], cleaned_raw_response, time.time()),
+        (int(target_kb_id), target_id, extraction["provider"], extraction["model"], extraction["prompt_version"], json.dumps(transferred.content, ensure_ascii=False), time.time()),
     )
     if str(values.get("detail") or "").strip():
         from ..extract.rendition_templates import PRIMARY_RENDITION_TEMPLATE
@@ -176,7 +280,7 @@ def copy_document(conn: sqlite3.Connection, *, source_document_id: str, source_k
             )
         else:
             renditions_store.record_primary(conn, target_id, int(target_kb_id), lineage={})
-    return target_id
+    return CopiedDocument(document_id=target_id, kept_statements=transferred.kept_statements, dropped_statements=transferred.dropped_statements)
 
 
 def copy_document_files(conn: sqlite3.Connection, data_dir: Path, *, source_document_id: str, target_document_id: str, kb_id: int) -> int:
@@ -289,6 +393,7 @@ def contribute_direct(
     ``approved``: the contributor is a reviewer of K, so the contribution needs no approval (Section 6.2 rule 2). Else ``approved_at`` stays NULL and the contributor can withdraw (CT7).
     The checks of the capability, the scope, and the state of K are of the caller (``kb_access.decide``).
     ``pending`` (a contribution to a theme by an account that is not a reviewer of K, Section 9.2 rule 5): the copy stays hidden, the state is ``pending``, and no merge job starts until a reviewer approves.
+    The result is the contribution row with two more keys, ``kept_statements`` and ``dropped_statements``: the counts of the firewall of the copy (``copy_document``; KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9).
     """
     if pending and approved:
         raise ValueError("a pending contribution is not approved")
@@ -315,15 +420,22 @@ def _add_copy(
     submission_item_id: int | None,
     ts: float,
 ) -> dict[str, Any]:
-    """The common part of a direct contribution, a contribution to a theme, and a curation: the duplicate and tombstone checks, the hidden copy, the contribution, and its merge job (not for a pending one)."""
+    """The common part of a direct contribution, a contribution to a theme, and a curation: the rule between two shared knowledge bases, the duplicate and tombstone checks, the hidden copy (with the projection of design Section 9), the contribution, and its merge job (not for a pending one).
+
+    Return the contribution row with the counts ``kept_statements`` and ``dropped_statements`` of the copy.
+    """
     source = conn.execute("SELECT canonical_url, content_hash FROM documents WHERE id=? AND kb_id=?", (source_document_id, int(source_kb_id))).fetchone()
     if source is None:
         raise ContributionError(404, "document_not_found")
-    source_wv, wv_reason = worldview.explain_document_worldview(conn, int(source_kb_id), source_document_id)
-    _check_firewall(conn, source_worldview=source_wv, target_kb_id=int(kb_id), operation="curate" if origin == "curation" else "contribute", extra={"worldview_reason": wv_reason})
+    operation = "curate" if origin == "curation" else "contribute"
+    source_type = _knowledge_type(conn, int(source_kb_id), operation=operation)
+    if source_type is not None:
+        # A shared source: the rule between two shared knowledge bases comes first, as before. A personal source has no knowledge type; the projection of its document runs in the copy.
+        _check_shared_transfer(source_type, _knowledge_type(conn, int(kb_id), operation=operation), operation=operation)
     check_new_source(conn, kb_id, canonical_url=source["canonical_url"], content_hash=source["content_hash"])
     # The copy is hidden until the merge job completes: a document without a graph is not a visible contribution.
-    target_id = copy_document(conn, source_document_id=source_document_id, source_kb_id=source_kb_id, target_kb_id=kb_id, hidden=True)
+    copied = copy_document(conn, source_document_id=source_document_id, source_kb_id=source_kb_id, target_kb_id=kb_id, hidden=True, operation=operation)
+    target_id = copied.document_id
     public_id = kb_collab.add_contribution(
         conn,
         kb_id=kb_id,
@@ -345,7 +457,7 @@ def _add_copy(
         add_merge_job(conn, kb_id=kb_id, contribution=public_id, now=ts)
     contribution = kb_collab.get_contribution(conn, public_id)
     assert contribution is not None
-    return contribution
+    return {**contribution, "kept_statements": copied.kept_statements, "dropped_statements": copied.dropped_statements}
 
 
 def add_merge_job(conn: sqlite3.Connection, *, kb_id: int, contribution: int, revision: int | None = None, now: float | None = None) -> int:
@@ -395,7 +507,15 @@ def pending_merge_jobs(conn: sqlite3.Connection, *, kb_id: int | None = None) ->
 # --- merge job (Section 9.1 step 3) ----------------------------------------------------------------------------------
 
 
+def _units_with_checked_worldview(units: Any) -> Any:
+    """A copy of a list of units (entities or relations) of a stored extraction in which a ``worldview`` that is not one of the two worldviews is None (not judged), as ``worldview.project_extraction_for_real`` reads it. A value that is not a list, and an entry that is not a mapping, do not change."""
+    if not isinstance(units, list):
+        return units
+    return [{**unit, "worldview": None} if isinstance(unit, dict) and "worldview" in unit and unit["worldview"] not in worldview.WORLDVIEWS else unit for unit in units]
+
+
 def _parse_extraction_with_raw(raw_response: str) -> tuple[ExtractionResult, list[dict[str, Any]], list[dict[str, Any]]]:
+    """Read a stored extraction (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 5). A new extraction has ``worldview`` on each entity and relation and ``fictional_observations`` on each entity; an extraction from before `extract-v15` has none of them, and each of its units is not judged (None)."""
     try:
         data = json.loads(raw_response)
     except ValueError as exc:
@@ -403,6 +523,7 @@ def _parse_extraction_with_raw(raw_response: str) -> tuple[ExtractionResult, lis
     if not isinstance(data, dict):
         raise ContributionError(409, "extraction_unreadable")
     data = strip_cross_layer_bridges(data)
+    data = {**data, **{key: _units_with_checked_worldview(data[key]) for key in ("entities", "relations") if key in data}}
     try:
         parsed = ExtractionResult.model_validate({k: data[k] for k in ("summary", "key_claims", "entities", "relations") if k in data})
     except Exception as exc:  # noqa: BLE001 - a validation error of the stored JSON
@@ -450,11 +571,11 @@ def build_graph_from_extraction(conn: sqlite3.Connection, provider: Any, setting
     name_to_id: dict[str, str] = {}
     name_to_entities: dict[str, list[Entity]] = {}
     decisions = [] if decisions is None else decisions
-    # Authority identifiers of the entities of a copy from another server (federation design Section 10.4 rule 2, KD7). In fictional KBs, authority IDs record non-identical ``based_on`` references and never merge via ``same_as`` (Invariant W3).
+    # Authority identifiers of the entities of a copy from another server (federation design Section 10.4 rule 2, KD7). Only an entity whose effective worldview is ``real`` gets ``same_as``, and no entity of a ``fictional`` shared knowledge base gets it (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md I2): for each other entity the identifiers are non-identical ``based_on`` references and never make a merge.
     raw_extraction = str(extraction["raw_response"] or "")
     same_as = _stored_authority_ids(raw_extraction)
     based_on_map = _stored_based_on_ids(raw_extraction)
-    kb_wv = worldview.effective_worldview(conn, int(kb_id))
+    kb_type = worldview.kb_knowledge_type(conn, int(kb_id))
     tbox = get_tbox()
     has_propositions = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='propositions' LIMIT 1").fetchone() is not None
     try:
@@ -464,23 +585,28 @@ def build_graph_from_extraction(conn: sqlite3.Connection, provider: Any, setting
             obs_meta: list[Any] = raw_obs_meta if isinstance(raw_obs_meta, list) else []
             raw_ent_ev = raw_ent.get("evidence")
             ent_evidence: list[dict[str, Any]] = [sp for sp in raw_ent_ev if isinstance(sp, dict)] if isinstance(raw_ent_ev, list) else []
+            # The judgement of this document (U6), as the ingest store gives it (``extraction_store``): a statement of ``observations`` is ``real`` when the entity is judged (else not judged), a statement of ``fictional_observations`` is ``fictional``, and a statement that is in the two lists stays only in ``observations``.
+            real_evidence: Worldview | None = "real" if extracted.worldview is not None else None
+            statement_worldview: dict[str, Worldview | None] = {}
             clean_obs: list[str] = []
-            seen_obs: set[str] = set()
-            for o in extracted.observations:
-                if isinstance(o, str) and o.strip() and o.strip() not in seen_obs:
-                    seen_obs.add(o.strip())
-                    clean_obs.append(o.strip())
-            for om in obs_meta:
-                if isinstance(om, dict) and isinstance(om.get("text"), str) and om["text"].strip() and om["text"].strip() not in seen_obs:
-                    seen_obs.add(om["text"].strip())
-                    clean_obs.append(om["text"].strip())
+            fictional_evidence: Worldview = "fictional"
+            for text, text_worldview in [*((o, real_evidence) for o in extracted.observations), *((o, fictional_evidence) for o in extracted.fictional_observations)]:
+                if isinstance(text, str) and text.strip() and text.strip() not in statement_worldview:
+                    statement_worldview[text.strip()] = text_worldview
+                    clean_obs.append(text.strip())
+            if extracted.worldview is None:
+                # An old agent extraction (before PP1) can name more observations in ``observation_metadata``; they are not judged, as each statement of a content that is not judged. A judged extraction has no such field, and a text that is in no list of a judged entity has no judgement: it is not stored.
+                for om in obs_meta:
+                    if isinstance(om, dict) and isinstance(om.get("text"), str) and om["text"].strip() and om["text"].strip() not in statement_worldview:
+                        statement_worldview[om["text"].strip()] = None
+                        clean_obs.append(om["text"].strip())
 
             etype, provisional = classify_entity_type(extracted.type)
-            if kb_wv == "real":
+            if _same_as_allowed(kb_type, extracted.worldview):
                 authority = same_as.get(extracted.name, [])
                 based_on = based_on_map.get(extracted.name, [])
-                # An entity of K with the same authority identifier, the same type, and a name or an alias that agrees is matched first: its name goes to the resolver, which then merges by the name; the name of the extraction becomes an alias. Without such an entity the keys decide, as for each other entity (federation design Section 10.4, KS4: an identifier of another server alone makes no merge).
-                matched_name = _entity_with_authority_id(conn, kb_id, authority, etype=etype, names=[extracted.name, *extracted.aliases]) if authority else None
+                # An entity of K with the same authority identifier, the same type, a name or an alias that agrees, and no other worldview (I1) is matched first: its name goes to the resolver, which then merges by the name; the name of the extraction becomes an alias. Without such an entity the keys decide, as for each other entity (federation design Section 10.4, KS4: an identifier of another server alone makes no merge).
+                matched_name = _entity_with_authority_id(conn, kb_id, authority, etype=etype, names=[extracted.name, *extracted.aliases], entity_worldview=extracted.worldview) if authority else None
             else:
                 authority = []
                 based_on = authority_ids([*same_as.get(extracted.name, []), *based_on_map.get(extracted.name, [])])
@@ -499,7 +625,8 @@ def build_graph_from_extraction(conn: sqlite3.Connection, provider: Any, setting
                     name=matched_name or extracted.name, etype=etype, aliases=extracted.aliases if matched_name is None else [*extracted.aliases, extracted.name], observations=clean_obs,
                     document_id=document_id, embed_fn=embed_fn, judge_fn=None, provisional=provisional, shadow=None,
                     kb_id=kb_id, embed_model=eff_model, embed_provider=eff_provider, provider=provider if has_embed else None,
-                    worldview=kb_wv,
+                    # The judgement of the entity in this document; the resolver never merges it with an entity of the other worldview (I1) and keeps the first judgement (U8).
+                    worldview=extracted.worldview,
                 )
             except EmbeddingModelMismatch as exc:
                 raise ContributionError(409, "embedding_model_unavailable") from exc
@@ -508,7 +635,7 @@ def build_graph_from_extraction(conn: sqlite3.Connection, provider: Any, setting
             if all(existing_e.id != resolved.entity.id for existing_e in ent_bucket):
                 ent_bucket.append(resolved.entity)
             # The identifiers go to the entity only when it matched by them or is new: a match by the name alone does not prove that the entity of K is the thing of the identifier.
-            if kb_wv == "real" and authority and (matched_name is not None or bool(getattr(resolved, "created", False))):
+            if authority and (matched_name is not None or bool(getattr(resolved, "created", False))):
                 _add_authority_ids(conn, kb_id, resolved.entity.id, authority, prop_key=_ENTITY_SAME_AS)
             if based_on:
                 _add_authority_ids(conn, kb_id, resolved.entity.id, based_on, prop_key=_ENTITY_BASED_ON)
@@ -519,7 +646,7 @@ def build_graph_from_extraction(conn: sqlite3.Connection, provider: Any, setting
                     if not isinstance(om, dict):
                         continue
                     om_text = str(om.get("text") or "").strip()
-                    if not om_text:
+                    if not om_text or om_text not in statement_worldview or om_text in meta_obs_texts:
                         continue
                     meta_obs_texts.add(om_text)
                     try:
@@ -534,12 +661,13 @@ def build_graph_from_extraction(conn: sqlite3.Connection, provider: Any, setting
                         obs_entries.append((obs_text, None, None, ent_evidence))
                 obs_prov = bool(provisional or resolved.entity.provisional or (extracted.proposed_type and str(extracted.proposed_type).strip()))
                 for obs_text, om_vf, om_vt, obs_spans in obs_entries:
+                    obs_worldview = statement_worldview[obs_text]
                     obs_prop = dbm.upsert_proposition(conn, kb_id=int(kb_id), subject_entity_id=resolved.entity.id, predicate="observation", object_entity_id=None, literal_text=obs_text, origin="asserted", provisional=obs_prov, confidence=1.0, valid_from=om_vf, valid_to=om_vt, commit=False)
                     if obs_spans:
                         for sp in obs_spans:
-                            dbm.add_proposition_evidence(conn, proposition_id=str(obs_prop["id"]), kb_id=int(kb_id), document_id=document_id, extraction_id=ext_id, quote=sp.get("quote"), span_start=sp.get("span_start", sp.get("start")), span_end=sp.get("span_end", sp.get("end")), commit=False)
+                            dbm.add_proposition_evidence(conn, proposition_id=str(obs_prop["id"]), kb_id=int(kb_id), document_id=document_id, extraction_id=ext_id, quote=sp.get("quote"), span_start=sp.get("span_start", sp.get("start")), span_end=sp.get("span_end", sp.get("end")), worldview=obs_worldview, commit=False)
                     else:
-                        dbm.add_proposition_evidence(conn, proposition_id=str(obs_prop["id"]), kb_id=int(kb_id), document_id=document_id, extraction_id=ext_id, commit=False)
+                        dbm.add_proposition_evidence(conn, proposition_id=str(obs_prop["id"]), kb_id=int(kb_id), document_id=document_id, extraction_id=ext_id, worldview=obs_worldview, commit=False)
                 # The observations of one entity are one commit, also without ``heartbeat``: the next entity calls the embedding provider, and no write transaction stays open across that call.
                 conn.commit()
             if getattr(resolved, "decision", None) is not None:
@@ -629,7 +757,7 @@ def build_graph_from_extraction(conn: sqlite3.Connection, provider: Any, setting
             for sp in (raw_ev if isinstance(raw_ev, list) else [])
             if isinstance(sp, dict)
         ]
-        # A relation that is there gets this document as one more source and does not count.
+        # A relation that is there gets this document as one more source and does not count. Its evidence rows of this document get the judgement of the relation in the extraction (U4, U6; None when the extraction is not judged).
         if dbm.upsert_relation(
             conn,
             Relation(type=ev.canonical_type, source_id=source.id, target_id=target.id, props=props, sources=[document_id], confidence=conf, provisional=ev.provisional),
@@ -640,6 +768,7 @@ def build_graph_from_extraction(conn: sqlite3.Connection, provider: Any, setting
             literal_text=lit_fact,
             extraction_id=ext_id,
             evidence=evidence_dicts or None,
+            worldview=extracted.worldview,
             commit=False,
         ):
             relations += 1
@@ -963,12 +1092,23 @@ def start_revisions(conn: sqlite3.Connection, data_dir: Path, *, root_kb_id: int
     - A pending contribution: the new version replaces the pending copy.
     - A contribution in ``failed``: its copy has no complete graph and no job, so the new version replaces the copy and a new merge job starts.
     - The newest version wins: a revision of the contribution that still waits is closed and its copy is purged, but a revision that waits with this same version stays and no second one starts.
+    - The firewall of KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9 applies to the latest extraction of the root, as for a first copy (``copy_document``). A version that is not of the knowledge type of K (``worldview_no_real_statement``, or ``worldview_firewall_blocked`` between two shared knowledge bases) stops the updates of the contribution with the reason ``wrong_knowledge_type``. A version that is not judged (``worldview_unjudged``) starts no revision and the updates stay on: the remedy is a judgement or a regeneration of the root, and the next version can pass.
     """
     root = conn.execute("SELECT content_hash FROM documents WHERE id=? AND kb_id=?", (root_document_id, int(root_kb_id))).fetchone()
     if root is None:
         return []
     content_hash = str(root["content_hash"] or "")
-    source_wv = worldview.document_worldview(conn, int(root_kb_id), root_document_id)
+    refusals: dict[Worldview | None, str | None] = {}
+
+    def _refusal(target_type: Worldview | None) -> str | None:
+        # One reading of the root for each knowledge type of the targets. A root without a readable extraction is no refusal here: ``copy_document`` refuses it below, and the revision does not start.
+        if target_type not in refusals:
+            try:
+                refusals[target_type] = transfer_preview(conn, source_kb_id=int(root_kb_id), source_document_id=root_document_id, target_type=target_type)["refusal"]
+            except ContributionError:
+                refusals[target_type] = None
+        return refusals[target_type]
+
     jobs: list[int] = []
     for row in kb_collab.contributions_of_root(conn, root_document_id):
         if row["updates_frozen"] or row["state"] in ("removed", "rejected") or not row["document_id"]:
@@ -977,8 +1117,10 @@ def start_revisions(conn: sqlite3.Connection, data_dir: Path, *, root_kb_id: int
         old_copy = str(row["document_id"])
         public_id = int(row["public_id"])
         try:
-            worldview.check_worldview_firewall(source_wv, worldview.effective_worldview(conn, kb_id), operation="revision")
-        except worldview.WorldviewFirewallError:
+            refusal = _refusal(worldview.kb_knowledge_type(conn, kb_id))
+        except ValueError:
+            refusal = "worldview_firewall_blocked"  # K has no valid knowledge type: fail closed
+        if refusal in (worldview.REFUSAL_NO_REAL_STATEMENT, "worldview_firewall_blocked"):
             kb_collab.update_contribution(conn, public_id, updates_frozen=1)
             stale = _waiting_revision_copies(conn, public_id)
             kb_collab.log_moderation(conn, kb_id=kb_id, actor_account_id=None, action="contribution_stop_updates", target=str(public_id), reason="wrong_knowledge_type")
@@ -998,7 +1140,7 @@ def start_revisions(conn: sqlite3.Connection, data_dir: Path, *, root_kb_id: int
                 _purge_copy(conn, data_dir, kb_id=kb_id, document_id=copy_id, tombstone=False, reason="contribution_revision_dropped")
             continue
         try:
-            new_copy = copy_document(conn, source_document_id=root_document_id, source_kb_id=root_kb_id, target_kb_id=kb_id, hidden=True)
+            new_copy = copy_document(conn, source_document_id=root_document_id, source_kb_id=root_kb_id, target_kb_id=kb_id, hidden=True, operation="revision").document_id
         except ContributionError as exc:
             conn.rollback()
             log.warning("revision of contribution %s did not start: %s", public_id, exc.code)
@@ -1154,7 +1296,7 @@ def submit_to_themes(
     ``origin`` is the canonical origin of this server (``canonical_origin``), or None when the server has none: then no offer goes to another server. With an origin and the switch ``federation`` on, each remote knowledge base that is a member of the theme of an item is a target too (federation design Section 12.1): the account actor sends an ``Offer`` (``knowledge_federation.offers.send``), and the reviewers of the other server decide.
     ``remote_kb_id`` (not with ``theme_id``): the direct choice of one shared knowledge base of another server. It needs a grant of that knowledge base in its term (403 ``grant_required``), because only a collaborator has ``contribute_direct`` without a membership (federation design Section 12.2 rule 4); the items have no theme.
 
-    For each document: the theme is ``theme_id`` (the account selected it) or the theme match of the document (the server routes it). Without a theme the item has no target (the response gives ``no_theme``). The targets are the active shared knowledge bases of the theme where the account is not banned. In each target: a duplicate, a tombstone, and the pending limit skip the target with the reason; a reviewer of the target contributes without approval; each other account makes a pending contribution with a hidden copy and no graph.
+    For each document: the theme is ``theme_id`` (the account selected it) or the theme match of the document (the server routes it). Without a theme the item has no target (the response gives ``no_theme``). The targets are the active shared knowledge bases of the theme where the account is not banned. In each target: the firewall of KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9 (the projection for a ``real`` target: ``worldview_unjudged`` or ``worldview_no_real_statement``; ``wrong_knowledge_type`` for a target without a valid knowledge type), a duplicate, a tombstone, and the pending limit skip the target with the reason; a reviewer of the target contributes without approval; each other account makes a pending contribution with a hidden copy and no graph.
     """
     from . import reputation, theme_judgement
     from ..store import themes as themes_store
@@ -1185,6 +1327,7 @@ def submit_to_themes(
         if grants.capability_for(conn, account_id=account_id, kb_iri=direct_remote.iri, now=ts) is None:
             raise ContributionError(403, "grant_required")
     submission = kb_collab.add_submission(conn, account_id=account_id, now=ts)
+    refusals: dict[tuple[str, Worldview | None], str | None] = {}
     for document_id in documents:
         if direct_remote is not None:
             item_id = kb_collab.add_submission_item(conn, submission_public_id=submission, source_document_id=document_id, theme_id=None, routed_by="account", match_score=None)
@@ -1199,9 +1342,6 @@ def submit_to_themes(
         item_id = kb_collab.add_submission_item(conn, submission_public_id=submission, source_document_id=document_id, theme_id=item_theme, routed_by=routed_by, match_score=score)
         if item_theme is None:
             continue
-        doc_wv = worldview.document_worldview(conn, int(personal_kb_id), document_id)
-        theme_row = themes_store.get_theme(conn, int(item_theme))
-        theme_blocked = theme_row is not None and theme_row["knowledge_type"] == "real" and doc_wv != "real"
         targets: list[int] = []
         skipped: list[dict[str, Any]] = []
         for member in themes_store.theme_members(conn, item_theme):
@@ -1213,8 +1353,10 @@ def submit_to_themes(
             if membership is not None and membership["state"] == "banned":
                 continue
             targets.append(kb_id)
-            if theme_blocked or (doc_wv != "real" and worldview.effective_worldview(conn, kb_id) == "real"):
-                skipped.append({"kb_id": kb_id, "reason": "wrong_knowledge_type"})
+            # The firewall of KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9 comes before the pending limit, as before: the reason is the refusal of the projection, or ``wrong_knowledge_type`` for a target whose knowledge type is not valid.
+            refusal = _submission_refusal(conn, personal_kb_id=personal_kb_id, document_id=document_id, target_kb_id=kb_id, cache=refusals)
+            if refusal is not None:
+                skipped.append({"kb_id": kb_id, "reason": refusal})
                 continue
             # With the reputation ``low`` the contribution of a collaborator or a moderator also waits for approval (Section 8.6). The admin has no reputation rule.
             reviewer = is_admin or (membership is not None and membership["state"] == "active" and membership["role"] in ("collaborator", "moderator") and not reputation.needs_approval(level))
@@ -1230,20 +1372,34 @@ def submit_to_themes(
                 if exc.code == "worldview_firewall_blocked":
                     skipped.append({"kb_id": kb_id, "reason": "wrong_knowledge_type"})
                     continue
-                if exc.code not in ("contribution_duplicate", "contribution_tombstoned", "document_not_extracted"):
+                if exc.code not in ("contribution_duplicate", "contribution_tombstoned", "document_not_extracted", "extraction_unreadable", worldview.REFUSAL_UNJUDGED, worldview.REFUSAL_NO_REAL_STATEMENT):
                     raise
                 skipped.append({"kb_id": kb_id, "reason": exc.code})
         kb_collab.set_submission_item_targets(conn, item_id, target_kb_ids=targets, skipped=skipped)
         if remote_on:
             assert origin is not None
+            # ``offers.send`` applies the firewall to each remote target itself (the projection for a ``real`` target).
             for member in themes_store.remote_members(conn, theme_id=int(item_theme)):
                 remote = remote_kbs.get(conn, int(member["remote_kb_id"]))
                 if remote is not None:
-                    if theme_blocked:
-                        offers.skip(conn, account_id=account_id, kb_iri=remote.iri, domain=remote.domain, source_kb_id=personal_kb_id, source_document_id=document_id, submission_item_id=item_id, automatic=False, reason="wrong_knowledge_type", now=ts)
-                    else:
-                        offers.send(conn, account_id=account_id, source_kb_id=personal_kb_id, source_document_id=document_id, remote_kb=remote, submission_item_id=item_id, pending_limit=pending_limit, automatic=False, origin=origin, now=ts)
+                    offers.send(conn, account_id=account_id, source_kb_id=personal_kb_id, source_document_id=document_id, remote_kb=remote, submission_item_id=item_id, pending_limit=pending_limit, automatic=False, origin=origin, now=ts)
     return submission
+
+
+def _submission_refusal(conn: sqlite3.Connection, *, personal_kb_id: int, document_id: str, target_kb_id: int, cache: dict[tuple[str, Worldview | None], str | None]) -> str | None:
+    """The skip reason of the firewall for one target of a submission, or None. ``cache`` keeps the result for each document and knowledge type of the target. A document without a readable extraction gives None here: ``contribute_direct`` then gives its code."""
+    try:
+        target_type = worldview.kb_knowledge_type(conn, int(target_kb_id))
+    except ValueError:
+        return "wrong_knowledge_type"
+    key = (document_id, target_type)
+    if key not in cache:
+        try:
+            refusal = transfer_preview(conn, source_kb_id=int(personal_kb_id), source_document_id=document_id, target_type=target_type)["refusal"]
+        except ContributionError:
+            refusal = None
+        cache[key] = "wrong_knowledge_type" if refusal == "worldview_firewall_blocked" else refusal
+    return cache[key]
 
 
 def canonical_origin(settings: Any) -> str | None:
@@ -1298,7 +1454,7 @@ def decision_agreement(conn: sqlite3.Connection) -> list[dict[str, Any]]:
 def curation_source(conn: sqlite3.Connection, *, kb_id: int, source_kb_id: int) -> dict[str, Any]:
     """The knowledge base S that a reviewer of K curates from: another knowledge base of a theme of K, shared or a public personal one (CT14).
 
-    A private personal knowledge base gets 404 ``source_not_found`` (the same answer as for no knowledge base). A knowledge base that shares no theme with K gets 409 ``source_not_in_theme``.
+    A private personal knowledge base gets 404 ``source_not_found`` (the same answer as for no knowledge base). A knowledge base that shares no theme with K gets 409 ``source_not_in_theme``. A shared S whose knowledge type K does not take gets 403 ``worldview_firewall_blocked``.
     """
     from ..store import themes as themes_store
 
@@ -1307,7 +1463,10 @@ def curation_source(conn: sqlite3.Connection, *, kb_id: int, source_kb_id: int) 
         raise ContributionError(404, "source_not_found")
     if int(row["id"]) == int(kb_id):
         raise ContributionError(400, "source_invalid")
-    _check_firewall(conn, source_worldview=worldview.effective_worldview(conn, int(row["id"])), target_kb_id=int(kb_id), operation="curate")
+    source_type = _knowledge_type(conn, int(row["id"]), operation="curate")
+    if source_type is not None:
+        # A shared S: the rule between two shared knowledge bases (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9). A personal S has no knowledge type: ``curate`` projects each document in its copy.
+        _check_shared_transfer(source_type, _knowledge_type(conn, int(kb_id), operation="curate"), operation="curate")
     if not themes_store.share_a_theme(conn, int(kb_id), int(source_kb_id)):
         raise ContributionError(409, "source_not_in_theme")
     if row["is_personal"] and row["account_id"] is not None:
@@ -1411,10 +1570,15 @@ def _stored_based_on_ids(raw_response: str) -> dict[str, list[str]]:
     return _stored_entity_authority_map(raw_response, _BASED_ON_KEY)
 
 
-def _entities_with_authority_ids(conn: sqlite3.Connection, kb_id: int) -> list[tuple[str, str, str, str, list[str], list[str]]]:
-    """The entities of K that have authority identifiers: ``(id, name, type, norm_name, aliases, identifiers)``."""
+def _same_as_allowed(kb_type: Worldview | None, entity_worldview: str | None) -> bool:
+    """True when an entity can have ``same_as`` (a pointer to a real-world authority; KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md I2): its effective worldview (U9) is ``real``, and its knowledge base is not a ``fictional`` shared knowledge base. ``kb_type`` is the knowledge type of the knowledge base (None for a personal one); ``entity_worldview`` is the worldview of the entity (None when it is not judged)."""
+    return kb_type != "fictional" and worldview.effective_unit_worldview(kb_type, entity_worldview) == "real"
+
+
+def _entities_with_authority_ids(conn: sqlite3.Connection, kb_id: int) -> list[tuple[str, str, str, str, list[str], list[str], str | None]]:
+    """The entities of K that have authority identifiers: ``(id, name, type, norm_name, aliases, identifiers, worldview)``. ``worldview`` is the stored worldview of the entity (None when it is not judged)."""
     out = []
-    for row in conn.execute("SELECT id, name, type, norm_name, aliases, props FROM entities WHERE kb_id=? AND props LIKE ?", (int(kb_id), f'%"{_ENTITY_SAME_AS}"%')).fetchall():
+    for row in conn.execute("SELECT id, name, type, norm_name, aliases, props, worldview FROM entities WHERE kb_id=? AND props LIKE ?", (int(kb_id), f'%"{_ENTITY_SAME_AS}"%')).fetchall():
         try:
             props = json.loads(row["props"] or "{}")
             aliases = json.loads(row["aliases"] or "[]")
@@ -1422,34 +1586,45 @@ def _entities_with_authority_ids(conn: sqlite3.Connection, kb_id: int) -> list[t
             continue
         found = props.get(_ENTITY_SAME_AS) if isinstance(props, dict) else None
         if isinstance(found, list) and found:
-            out.append((str(row["id"]), str(row["name"]), str(row["type"]), str(row["norm_name"]), [str(a) for a in aliases] if isinstance(aliases, list) else [], [str(v) for v in found]))
+            out.append((str(row["id"]), str(row["name"]), str(row["type"]), str(row["norm_name"]), [str(a) for a in aliases] if isinstance(aliases, list) else [], [str(v) for v in found], row["worldview"]))
     return out
 
 
-def _entity_with_authority_id(conn: sqlite3.Connection, kb_id: int, identifiers: list[str], *, etype: str, names: list[str]) -> str | None:
-    """The name of an entity of K that has one of the authority identifiers, the same type, and a name or an alias that agrees with one of ``names`` (the name and the aliases of the received entity), or None (the entity with the lowest ID when there is more than one). Disabled in non-``real`` knowledge bases (Invariant W3)."""
-    if worldview.effective_worldview(conn, int(kb_id)) != "real":
+def _entity_with_authority_id(conn: sqlite3.Connection, kb_id: int, identifiers: list[str], *, etype: str, names: list[str], entity_worldview: str | None) -> str | None:
+    """The name of an entity of K that has one of the authority identifiers, the same type, and a name or an alias that agrees with one of ``names`` (the name and the aliases of the received entity), or None (the entity with the lowest ID when there is more than one).
+
+    ``entity_worldview`` is the worldview of the received entity (None when it is not judged). None when the received entity cannot have ``same_as`` (``_same_as_allowed``, I2). An entity of K whose effective worldview (U9) is judged and is not the effective worldview of the received entity is no candidate (I1): two entities with different worldviews are never the same entity.
+    """
+    kb_type = worldview.kb_knowledge_type(conn, int(kb_id))
+    if not _same_as_allowed(kb_type, entity_worldview):
         return None
     from ..ontology.base import normalize_name
 
+    wanted_worldview = worldview.effective_unit_worldview(kb_type, entity_worldview)
     wanted, keys = set(identifiers), {normalize_name(name) for name in names if name}
-    for _id, name, entity_type, norm, aliases, found in sorted(_entities_with_authority_ids(conn, kb_id)):
+    for _id, name, entity_type, norm, aliases, found, stored_worldview in sorted(_entities_with_authority_ids(conn, kb_id), key=lambda entry: entry[0]):
+        candidate_worldview = worldview.effective_unit_worldview(kb_type, stored_worldview)
+        if candidate_worldview is not None and candidate_worldview != wanted_worldview:
+            continue
         if entity_type == etype and wanted & set(found) and keys & {norm, *(normalize_name(a) for a in aliases)}:
             return name
     return None
 
 
 def _add_authority_ids(conn: sqlite3.Connection, kb_id: int, entity_id: str, identifiers: list[str], *, prop_key: str = _ENTITY_SAME_AS) -> None:
-    """Add authority identifiers to an entity of K, at most ``AUTHORITY_IDS_MAX``. Commits, as each other step of the graph build."""
+    """Add authority identifiers to an entity of K, at most ``AUTHORITY_IDS_MAX``. Commits, as each other step of the graph build.
+
+    ``same_as`` goes only to an entity that can have it (``_same_as_allowed`` of its stored worldview, I2); for each other entity the call changes nothing. ``based_on`` goes to each entity.
+    """
     if prop_key not in (_ENTITY_SAME_AS, _ENTITY_BASED_ON):
         raise ValueError(f"invalid authority property key: {prop_key!r}")
-    if prop_key == _ENTITY_SAME_AS and worldview.effective_worldview(conn, int(kb_id)) != "real":
-        return
     clean = authority_ids(identifiers)
     if not clean:
         return
-    row = conn.execute("SELECT props FROM entities WHERE id=? AND kb_id=?", (entity_id, int(kb_id))).fetchone()
+    row = conn.execute("SELECT props, worldview FROM entities WHERE id=? AND kb_id=?", (entity_id, int(kb_id))).fetchone()
     if row is None:
+        return
+    if prop_key == _ENTITY_SAME_AS and not _same_as_allowed(worldview.kb_knowledge_type(conn, int(kb_id)), row["worldview"]):
         return
     try:
         props = json.loads(row["props"] or "{}")
@@ -1534,20 +1709,21 @@ def _credit_and_root(article: dict[str, Any], sender: str) -> tuple[str | None, 
 def copy_remote_document(conn: sqlite3.Connection, *, article: dict[str, Any], sanitized_html: str, canonical_url: str | None, credit: str | None, root: str, target_kb_id: int, hidden: bool, now: float | None = None) -> str:
     """Make one ``documents`` row and its ``extractions`` row in ``target_kb_id`` from the ``Article`` of another server with its ``claire:Extraction``. No graph, no files, no commit.
 
-    The caller validated the ``Article`` (``vocabulary.validate_object`` gives ``document``, with the extraction) and its limits (``remote_article_refusal``). ``sanitized_html`` is ``remote_html(article)``; the content hash is ``remote_content_hash`` of it and of the extraction. ``canonical_url`` is the address of the copy: the ``url`` of the first copy, also for a revision. ``credit`` and ``root`` are those of ``_credit_and_root``. The stored extraction has the form of ``ExtractionResult``, so the merge job builds the graph without an LLM call; in ``real`` knowledge bases authority identifiers go under ``same_as`` and ``based_on``, whereas in ``fictional`` knowledge bases all authority identifiers go under ``based_on`` and ``same_as`` stays empty.
+    The caller validated the ``Article`` (``vocabulary.validate_object`` gives ``document``, with the extraction) and its limits (``remote_article_refusal``). ``sanitized_html`` is ``remote_html(article)``; the content hash is ``remote_content_hash`` of it and of the extraction. ``canonical_url`` is the address of the copy: the ``url`` of the first copy, also for a revision. ``credit`` and ``root`` are those of ``_credit_and_root``. The stored extraction has the form of ``ExtractionResult``, so the merge job builds the graph without an LLM call.
+    A received unit has no worldview (the wire has no key for it; KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 13): in K its effective worldview is the knowledge type of K (U9), and the stored extraction gives it none. Thus in a ``real`` knowledge base the authority identifiers go under ``same_as`` and ``based_on``, and in each other knowledge base all of them go under ``based_on`` and ``same_as`` stays empty (I2).
     """
     from ..federation.knowledge import vocabulary
 
     ts = time.time() if now is None else now
     extraction = article[vocabulary.EXTRACTION_OF]
-    target_wv = worldview.effective_worldview(conn, int(target_kb_id))
+    target_wv = worldview.kb_knowledge_type(conn, int(target_kb_id))
     same_as_out: dict[str, list[str]] = {}
     based_on_out: dict[str, list[str]] = {}
     for entity in extraction[vocabulary.ENTITIES]:
         name = str(entity["name"])
         found_same = authority_ids(entity.get("sameAs"))
         found_based = authority_ids(entity.get("basedOn"))
-        if target_wv == "fictional":
+        if not _same_as_allowed(target_wv, None):
             combined = authority_ids([*found_based, *found_same])
             if combined:
                 based_on_out[name] = combined
@@ -1578,7 +1754,7 @@ def copy_remote_document(conn: sqlite3.Connection, *, article: dict[str, Any], s
         "key_claims": list(extraction[vocabulary.KEY_CLAIMS]),
         "entities": [{"name": e["name"], "type": e["type"], "aliases": list(e["aliases"]), "observations": list(e["observations"]), "proposed_type": e.get("proposed_type")} for e in extraction[vocabulary.ENTITIES]],
         "relations": [_remote_relation_entry(r) for r in extraction[vocabulary.RELATIONS]],
-        _SAME_AS_KEY: same_as_out if target_wv == "real" else {},
+        _SAME_AS_KEY: same_as_out,
     }
     if based_on_out:
         result[_BASED_ON_KEY] = based_on_out
@@ -1612,18 +1788,20 @@ def curate_remote(conn: sqlite3.Connection, *, kb_id: int, source_kb_iri: str, a
     """Copy one document of a shared knowledge base of another server into K as a contribution with the origin ``curation`` (federation design Section 11 rule 2). The curator approves it; its merge job waits. The caller commits.
 
     ``article`` is the ``Article`` with its extraction that the sidecar read with a signed GET; the caller validated it. The credit is the actor of ``attributedTo`` and the root is ``claire:root`` when they are on the origin of ``source_kb_iri`` (``_credit_and_root``); ``origin`` of the copy is the ``id`` of the article. The duplicate and tombstone checks are those of a local curation, with the content hash that this server computes; a document that K has a contribution of gives ``contribution_duplicate``, and one that K removed gives ``contribution_tombstoned``.
+    The source is a shared knowledge base of another server: the rule between two shared knowledge bases applies to its knowledge type and to the ``claire:knowledgeType`` of the article (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Sections 9 and 13); no projection, because a received unit has no worldview.
+    The result is the contribution row with ``kept_statements`` (the statements of the copied extraction) and ``dropped_statements`` (0).
     """
     from ..federation.knowledge import remote_kbs, vocabulary
 
     source_kb = remote_kbs.get_by_iri(conn, source_kb_iri)
-    target_wv = worldview.effective_worldview(conn, int(kb_id))
+    target_wv = worldview.kb_knowledge_type(conn, int(kb_id))
     if source_kb is not None:
         if source_kb.firewall_blocked and target_wv == "real":
             raise ContributionError(403, "worldview_firewall_blocked", source_worldview="fictional", target_worldview="real", operation="curate_remote")
-        _check_firewall(conn, source_worldview=source_kb.knowledge_type, target_kb_id=int(kb_id), operation="curate_remote")
+        _check_shared_transfer(source_kb.knowledge_type, target_wv, operation="curate_remote")
     article_kt = article.get(vocabulary.KNOWLEDGE_TYPE)
     if article_kt is not None:
-        _check_firewall(conn, source_worldview=str(article_kt), target_kb_id=int(kb_id), operation="curate_remote")
+        _check_shared_transfer(str(article_kt), target_wv, operation="curate_remote")
     ts = time.time() if now is None else now
     _known_remote_source(conn, kb_id, article)
     html = remote_html(article)
@@ -1640,7 +1818,15 @@ def curate_remote(conn: sqlite3.Connection, *, kb_id: int, source_kb_iri: str, a
     kb_collab.log_moderation(conn, kb_id=kb_id, actor_account_id=curator_account_id, action="curate", target=str(public_id), now=ts)
     row = kb_collab.get_contribution(conn, public_id)
     assert row is not None
-    return row
+    return {**row, "kept_statements": _remote_statement_count(article), "dropped_statements": 0}
+
+
+def _remote_statement_count(article: dict[str, Any]) -> int:
+    """The count of the statements of the extraction of a validated ``Article`` (the observations of its entities and its relations), as ``statement_count`` counts them in the copy."""
+    from ..federation.knowledge import vocabulary
+
+    extraction = article[vocabulary.EXTRACTION_OF]
+    return sum(len(entity["observations"]) for entity in extraction[vocabulary.ENTITIES]) + len(extraction[vocabulary.RELATIONS])
 
 
 def contribute_remote(conn: sqlite3.Connection, *, kb_id: int, article: dict[str, Any], actor_iri: str, approved: bool, automatic: bool, source_knowledge_type: str | None = None, now: float | None = None) -> dict[str, Any]:
@@ -1649,12 +1835,14 @@ def contribute_remote(conn: sqlite3.Connection, *, kb_id: int, article: dict[str
     ``article`` is the ``Article`` of the ``claire:Contribution`` with its extraction; the caller validated it, its limits, and that it is the own document of ``actor_iri``. The credit is the remote actor; the root and the source are the document on the other server. The checks are those of a direct contribution, with the content hash that this server computes: a document that K has gives ``contribution_duplicate``, and one that K removed gives ``contribution_tombstoned``.
     ``approved`` (the offer has a grant in effect, and the reputation of the account on this server is not ``low``; federation design Section 12.2 rule 2): no approval, the state is ``merging`` with a merge job, and the origin is ``direct``. No account approved it, so the approval is no decision for the reputation. Else the copy stays hidden, the state is ``pending`` with the origin ``bulk``, and no graph is built until a reviewer approves.
     ``automatic`` (the ``claire:Contribution`` has ``claire:automatic``; federation design Section 12.3, shared knowledge base design Section 9.9 rule 3): the origin is ``auto`` in the two cases, so that the review page shows it (Section 9.3 rule 2). The caller checked that this server accepts automatic contributions.
+    The sender applied the projection for a ``real`` knowledge base and declares the knowledge type of the units that it sends (``source_knowledge_type``, else ``claire:knowledgeType`` of the article; KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 13). The received units have no worldview, thus the rule between two shared knowledge bases applies to the declared type; the handler of the offer (``federation.knowledge.handlers.offer_contribution``) rejects an offer without a declared type, thus this function always gets one from a remote offer.
+    The result is the contribution row with ``kept_statements`` (the statements of the copied extraction) and ``dropped_statements`` (0).
     """
     from ..federation.knowledge import vocabulary
 
     eff_source_wv = source_knowledge_type if source_knowledge_type is not None else article.get(vocabulary.KNOWLEDGE_TYPE)
     if eff_source_wv is not None:
-        _check_firewall(conn, source_worldview=str(eff_source_wv), target_kb_id=int(kb_id), operation="offer_contribution")
+        _check_shared_transfer(str(eff_source_wv), worldview.kb_knowledge_type(conn, int(kb_id)), operation="offer_contribution")
     ts = time.time() if now is None else now
     _known_remote_source(conn, kb_id, article)
     # The HTML of another server goes through the sanitizer for remote HTML (no element that loads a resource) before it is stored (KS2).
@@ -1671,7 +1859,7 @@ def contribute_remote(conn: sqlite3.Connection, *, kb_id: int, article: dict[str
         add_merge_job(conn, kb_id=kb_id, contribution=public_id, now=ts)
     row = kb_collab.get_contribution(conn, public_id)
     assert row is not None
-    return row
+    return {**row, "kept_statements": _remote_statement_count(article), "dropped_statements": 0}
 
 
 def remote_actor_deleted(conn: sqlite3.Connection, actor_iri: str) -> dict[str, int]:
@@ -1751,11 +1939,12 @@ def start_remote_revisions(conn: sqlite3.Connection, *, source_kb_iri: str, arti
     current_copies = [row for row in copies if row["remote_updated_at"] is None or version >= float(row["remote_updated_at"])]
     for row in current_copies:
         kb_id, public_id = int(row["kb_id"]), int(row["public_id"])
-        target_wv = worldview.effective_worldview(conn, kb_id)
+        target_wv = worldview.kb_knowledge_type(conn, kb_id)
         incompatible = firewall_blocked and target_wv == "real"
         if not incompatible and source_wv is not None:
+            # The rule between two shared knowledge bases on the declared type (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 13): a received unit has no worldview, thus no projection.
             try:
-                worldview.check_worldview_firewall(str(source_wv), target_wv, operation="remote_revision")
+                worldview.check_shared_transfer(str(source_wv), target_wv, operation="remote_revision")
             except worldview.WorldviewFirewallError:
                 incompatible = True
         if incompatible:

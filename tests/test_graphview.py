@@ -154,7 +154,7 @@ def test_graph_html_self_contained_markers():
     assert 'id="reingest-effort-grid" class="ingest-choice-grid effort"' in GRAPH_HTML
     assert 'id="regen-effort-grid" class="ingest-choice-grid effort"' in GRAPH_HTML
     assert 'id="ingeffort-default" type="radio" name="ingest-effort" value="" checked' in GRAPH_HTML
-    assert 'id="ingest-fiction-notice"' in GRAPH_HTML
+    assert 'id="ingest-fiction-notice"' not in GRAPH_HTML
     assert 'id="ingfocus"' not in GRAPH_HTML
     assert 'id="reingfocus"' not in GRAPH_HTML
     assert 'id="regenfocus"' not in GRAPH_HTML

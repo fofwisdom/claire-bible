@@ -1,6 +1,6 @@
 """Declarative TBox (Terminological Box) for Claire Bible's ontology.
 
-Defines the 16-class `subClassOf` / `disjoint_with` lattice and the 11-relation `subPropertyOf` / domain-range / axiom specification without any LLM or database dependencies.
+Defines the 19-class `subClassOf` / `disjoint_with` lattice and the 14-relation `subPropertyOf` / domain-range / axiom specification without any LLM or database dependencies.
 """
 
 from __future__ import annotations
@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-TBOX_VERSION = "tbox-v1"
+TBOX_VERSION = "tbox-v2"
 
 PROVISIONAL_TYPE_PATTERN = r"^[a-z][a-z0-9_]{1,47}$"
 _PROVISIONAL_TYPE_RE = re.compile(PROVISIONAL_TYPE_PATTERN)
@@ -165,9 +165,35 @@ CLASSES: dict[str, ClassDef] = {
         disjoint_with=frozenset({"Agent", "SoftwareArtifact"}),
         description="A dated happening: release, announcement, benchmark result.",
     ),
+    # `Place` is not disjoint with `Org` (a country or a city is a place and an organization), with `Event`, or with `Concept` (tbox-v1 stored places as `Concept`).
+    "Place": ClassDef(
+        name="Place",
+        parent="Thing",
+        is_abstract=False,
+        is_generic=False,
+        disjoint_with=frozenset({"Person", "SoftwareArtifact"}),
+        description="A location: a country, city, region, building, natural place, or invented place.",
+    ),
+    # `CreativeWork` has the disjointness of `Work` only (`Agent`): a game can be a `Tool`, a book can be a publication, a performance can be an `Event`, and an artwork can be a place or a physical object.
+    "CreativeWork": ClassDef(
+        name="CreativeWork",
+        parent="Work",
+        is_abstract=False,
+        is_generic=False,
+        description="A work of art or entertainment: a novel, film, series, game, piece of music, or artwork.",
+    ),
+    # `PhysicalObject` has no disjoint class: tbox-v1 stored a device as `Tool`, and a ship, a robot character, a spacecraft of a mission, or a painting can sensibly have a second class.
+    "PhysicalObject": ClassDef(
+        name="PhysicalObject",
+        parent="Thing",
+        is_abstract=False,
+        is_generic=False,
+        description="A material thing: a device, vehicle, weapon, food, substance, or natural object.",
+    ),
 }
 
 
+# Domain and range rule of tbox-v2: tbox-v1 stored a material thing as `Tool` or `Concept` and a place as `Concept`. `PhysicalObject` is in each tbox-v1 relation whose meaning holds for a material thing (all but `cites`, and not in the range of `implements` and `authored_by`), and `Place` is in `part_of`. Thus these relations of a stored entity stay valid when a merge refines the entity from `Concept` to a new class, and a new extraction can use them. No tbox-v1 domain or range became narrower.
 RELATIONS: dict[str, RelationDef] = {
     "related_to": RelationDef(
         name="related_to",
@@ -181,7 +207,7 @@ RELATIONS: dict[str, RelationDef] = {
     "authored_by": RelationDef(
         name="authored_by",
         parent="related_to",
-        domain_types=frozenset({"Work", "Event"}),
+        domain_types=frozenset({"Work", "Event", "PhysicalObject"}),
         range_types=frozenset({"Agent"}),
         acyclic=True,
         disjoint_with=frozenset({"part_of"}),
@@ -198,8 +224,8 @@ RELATIONS: dict[str, RelationDef] = {
     "part_of": RelationDef(
         name="part_of",
         parent="related_to",
-        domain_types=frozenset({"Work", "Org", "Event", "Concept"}),
-        range_types=frozenset({"Work", "Org", "Event", "Concept"}),
+        domain_types=frozenset({"Work", "Org", "Event", "Concept", "Place", "PhysicalObject"}),
+        range_types=frozenset({"Work", "Org", "Event", "Concept", "Place", "PhysicalObject"}),
         transitive=True,
         acyclic=True,
         disjoint_with=frozenset({"authored_by", "competes_with"}),
@@ -208,15 +234,15 @@ RELATIONS: dict[str, RelationDef] = {
     "uses": RelationDef(
         name="uses",
         parent="related_to",
-        domain_types=frozenset({"Agent", "Work", "Event", "Concept"}),
-        range_types=frozenset({"Work", "Concept"}),
+        domain_types=frozenset({"Agent", "Work", "Event", "Concept", "PhysicalObject"}),
+        range_types=frozenset({"Work", "Concept", "PhysicalObject"}),
         acyclic=True,
         description="source uses/depends on target.",
     ),
     "implements": RelationDef(
         name="implements",
         parent="uses",
-        domain_types=frozenset({"SoftwareArtifact", "Concept"}),
+        domain_types=frozenset({"SoftwareArtifact", "Concept", "PhysicalObject"}),
         range_types=frozenset({"Concept", "Publication", "Framework"}),
         acyclic=True,
         description="source implements/realizes target.",
@@ -224,8 +250,8 @@ RELATIONS: dict[str, RelationDef] = {
     "integrates_with": RelationDef(
         name="integrates_with",
         parent="related_to",
-        domain_types=frozenset({"Work"}),
-        range_types=frozenset({"Work"}),
+        domain_types=frozenset({"Work", "PhysicalObject"}),
+        range_types=frozenset({"Work", "PhysicalObject"}),
         inverse_of="integrates_with",
         symmetric=True,
         materialize_symmetry=True,
@@ -234,8 +260,8 @@ RELATIONS: dict[str, RelationDef] = {
     "alternative_to": RelationDef(
         name="alternative_to",
         parent="related_to",
-        domain_types=frozenset({"Work", "Concept"}),
-        range_types=frozenset({"Work", "Concept"}),
+        domain_types=frozenset({"Work", "Concept", "PhysicalObject"}),
+        range_types=frozenset({"Work", "Concept", "PhysicalObject"}),
         inverse_of="alternative_to",
         symmetric=True,
         materialize_symmetry=True,
@@ -244,8 +270,8 @@ RELATIONS: dict[str, RelationDef] = {
     "competes_with": RelationDef(
         name="competes_with",
         parent="related_to",
-        domain_types=frozenset({"Agent", "Work"}),
-        range_types=frozenset({"Agent", "Work"}),
+        domain_types=frozenset({"Agent", "Work", "PhysicalObject"}),
+        range_types=frozenset({"Agent", "Work", "PhysicalObject"}),
         inverse_of="competes_with",
         symmetric=True,
         materialize_symmetry=True,
@@ -255,19 +281,41 @@ RELATIONS: dict[str, RelationDef] = {
     "improves": RelationDef(
         name="improves",
         parent="derived_from",
-        domain_types=frozenset({"Work", "Concept"}),
-        range_types=frozenset({"Work", "Concept"}),
+        domain_types=frozenset({"Work", "Concept", "PhysicalObject"}),
+        range_types=frozenset({"Work", "Concept", "PhysicalObject"}),
         acyclic=True,
         description="source improves upon or optimizes target.",
     ),
     "derived_from": RelationDef(
         name="derived_from",
         parent="related_to",
-        domain_types=frozenset({"Work", "Concept", "Event"}),
-        range_types=frozenset({"Work", "Concept", "Event"}),
+        domain_types=frozenset({"Work", "Concept", "Event", "Person", "Org", "Place", "PhysicalObject"}),
+        range_types=frozenset({"Work", "Concept", "Event", "Person", "Org", "Place", "PhysicalObject"}),
         transitive=True,
         acyclic=True,
         description="source is derived from, based on, or built upon target.",
+    ),
+    # The three relations below have no axiom flag (`transitive`, `acyclic`, `symmetric`, `exclusive_temporal`). The acyclic rule and the transitive rule also read stored rows that tbox-v1 kept as provisional types with the same names, thus a flag could tag or extend stored data.
+    "located_in": RelationDef(
+        name="located_in",
+        parent="related_to",
+        domain_types=frozenset({"Place", "Org", "Event", "PhysicalObject", "Person"}),
+        range_types=frozenset({"Place"}),
+        description="source is located in target (a place).",
+    ),
+    "member_of": RelationDef(
+        name="member_of",
+        parent="related_to",
+        domain_types=frozenset({"Person", "Org"}),
+        range_types=frozenset({"Org"}),
+        description="source (person/org) is a member of target (org).",
+    ),
+    "appears_in": RelationDef(
+        name="appears_in",
+        parent="related_to",
+        domain_types=frozenset({"Thing"}),
+        range_types=frozenset({"Work"}),
+        description="source appears in target (a work).",
     ),
 }
 

@@ -12,9 +12,10 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from ...collaboration import layer_lexicon, worldview as worldview_mod
+from ...collaboration.worldview import Worldview
 from ...core import ids
 from ...ontology.base import normalize_name
-from ...ontology.bridges import BRIDGE_KINDS, BRIDGE_STATUSES, BridgeWorldviewError, check_bridge_worldview, is_mention_bridge
+from ...ontology.bridges import BRIDGE_KINDS, BRIDGE_STATUSES, BridgeWorldviewError, check_bridge_worldview
 from ...store import db as dbm, layer_bridges, themes as themes_store
 from ...store.knowledge_base import KnowledgeBaseInfo, KnowledgeBaseNotFound
 from ...store.queries import kb_cross_layer_bridges_detail
@@ -168,8 +169,9 @@ def _raise_domain_error(exc: Exception) -> None:
     raise exc
 
 
-def _worldview_lit(raw: Any) -> Literal["real", "fictional"]:
-    return "fictional" if str(raw) == "fictional" else "real"
+def _worldview_or_none(raw: Any) -> Worldview | None:
+    """Return ``raw`` as a worldview, or ``None`` when it is not one (a personal knowledge base has no knowledge type, and a not-judged entity has no worldview; rule U10: no default)."""
+    return worldview_mod.effective_unit_worldview(None, raw if isinstance(raw, str) else None)
 
 
 def _kb_meta(conn: sqlite3.Connection, kb_id: int | None, cache: dict[int, dict[str, Any] | None]) -> dict[str, Any] | None:
@@ -204,7 +206,7 @@ def _serialize_subscription(conn: sqlite3.Connection, sub: dict[str, Any], kb_ca
             target_theme_label=None,
             target_kb_number=kb_num,
             target_kb_label=kb_lbl,
-            knowledge_type=_worldview_lit(resolved["worldview"]),
+            knowledge_type=_worldview_or_none(resolved["worldview"]),
             theme_state=str(resolved["state"] or "active"),
             preferred_kb_number=None,
             canonical_kb_number=kb_num,
@@ -230,7 +232,7 @@ def _serialize_subscription(conn: sqlite3.Connection, sub: dict[str, Any], kb_ca
         target_theme_label=theme_lbl,
         target_kb_number=None,
         target_kb_label=None,
-        knowledge_type=_worldview_lit(res.theme_knowledge_type),
+        knowledge_type=_worldview_or_none(res.theme_knowledge_type),
         theme_state=res.theme_state or "empty",
         preferred_kb_number=pref_meta["number"] if pref_meta is not None else None,
         canonical_kb_number=canon_meta["number"] if canon_meta is not None else None,
@@ -351,16 +353,12 @@ def _serialize_suggestion(conn: sqlite3.Connection, sug: dict[str, Any], kb_cach
         target_kind: Literal["theme", "kb"] = "theme"
         theme_num = ids.format_public_id(int(res.theme_number)) if res.theme_number is not None else None
         theme_label = res.theme_label or ""
-        target_wv = _worldview_lit(res.theme_knowledge_type)
+        target_wv = _worldview_or_none(res.theme_knowledge_type)
     else:
         target_kind = "kb"
         theme_num = None
         theme_label = ""
-        try:
-            eff_wv = worldview_mod.effective_worldview(conn, tgt_kb_id)
-        except (KeyError, ValueError, sqlite3.Error):
-            eff_wv = "real"
-        target_wv = _worldview_lit(eff_wv)
+        target_wv = layer_bridges.direct_target_worldview(conn, tgt_kb_id, tgt_eid)
     return BridgeSuggestionItem(
         id=int(sug["id"]),
         source_entity_id=src_eid,
@@ -441,7 +439,7 @@ def build_layer_handlers(ctx: V1Context) -> dict[str, Any]:
                             theme_number=ids.format_public_id(int(th["number"])),
                             label=str(th["label"]),
                             description=str(th.get("description") or ""),
-                            knowledge_type=_worldview_lit(th["knowledge_type"]),
+                            knowledge_type=_worldview_or_none(th["knowledge_type"]),
                             state=str(th["state"]),
                             canonical_kb_number=canon_meta["number"] if canon_meta is not None else None,
                             canonical_kb_label=canon_meta["label"] if canon_meta is not None else "",
@@ -452,15 +450,11 @@ def build_layer_handlers(ctx: V1Context) -> dict[str, Any]:
 
                 available_kbs: list[AvailableLayerKbItem] = []
                 for cand in sorted(candidate_kbs, key=lambda c: (1 if c.is_personal else 0, -(c.number or 0))):
-                    try:
-                        eff_wv = worldview_mod.effective_worldview(conn, cand.id)
-                    except (KeyError, ValueError, sqlite3.Error):
-                        eff_wv = cand.effective_knowledge_type
                     available_kbs.append(
                         AvailableLayerKbItem(
                             kb_number=ids.format_public_id(int(cand.number)) if cand.number is not None else "",
                             label=str(cand.label or ""),
-                            knowledge_type=_worldview_lit(eff_wv),
+                            knowledge_type=layer_bridges.layer_kb_worldview(conn, cand.id),
                             is_personal=bool(cand.is_personal),
                             visible_documents=_visible_doc_count_for_kb(conn, cand.id),
                             subscribed=cand.id in subscribed_kb_ids,
@@ -729,14 +723,10 @@ def build_layer_handlers(ctx: V1Context) -> dict[str, Any]:
                 resolved_theme_id: int | None = None
                 direct_kb_id: int | None = None
                 target_kb_id: int
-                target_wv: str
+                target_theme_wv: Worldview | None = None
                 if direct_target_kb is not None:
                     direct_kb_id = direct_target_kb.id
                     target_kb_id = direct_target_kb.id
-                    try:
-                        target_wv = worldview_mod.effective_worldview(conn, target_kb_id)
-                    except (KeyError, ValueError, sqlite3.Error):
-                        target_wv = str(direct_target_kb.effective_knowledge_type or direct_target_kb.knowledge_type or "real")
                 else:
                     assert body.target_theme_number is not None
                     theme_row = _resolve_theme_row(conn, body.target_theme_number)
@@ -749,7 +739,7 @@ def build_layer_handlers(ctx: V1Context) -> dict[str, Any]:
                         raise V1Error(422, "bridge_target_not_found", "Target theme has no active canonical shared KB")
                     resolved_theme_id = res.resolved_theme_id
                     target_kb_id = res.canonical_kb_id
-                    target_wv = str(res.theme_knowledge_type)
+                    target_theme_wv = _worldview_or_none(res.theme_knowledge_type)
 
                 target_ent = _find_visible_target_entity(
                     conn,
@@ -760,17 +750,11 @@ def build_layer_handlers(ctx: V1Context) -> dict[str, Any]:
                 if target_ent is None:
                     raise V1Error(422, "bridge_target_not_found", "Target entity was not found in the resolved target KB")
 
-                if body.source_document_id is not None and kb.is_personal and is_mention_bridge(body.bridge_kind):
-                    drow = conn.execute("SELECT worldview_hint FROM documents WHERE id=? AND kb_id=?", (body.source_document_id, kb.id)).fetchone()
-                    if drow is not None and drow[0] == "real":
-                        src_wv = "real"
-                    else:
-                        src_wv = worldview_mod.document_worldview(conn, kb.id, body.source_document_id)
-                elif body.source_document_id is not None:
-                    src_wv = worldview_mod.document_worldview(conn, kb.id, body.source_document_id)
-                else:
-                    src_wv = worldview_mod.effective_worldview(conn, kb.id)
-                check_bridge_worldview(src_wv, target_wv, body.bridge_kind)
+                if body.scope != "theme":
+                    # The source worldview of a bridge is the effective worldview of its source entity, not of a document (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 12). A not-judged source entity or personal target entity refuses the bridge (rule U10). ``upsert_bridge`` checks the same rules when it writes.
+                    src_wv = layer_bridges.require_source_entity_worldview(conn, kb.id, src_ent.id)
+                    target_wv = target_theme_wv if target_theme_wv is not None else layer_bridges.require_direct_target_worldview(conn, target_kb_id, target_ent["id"])
+                    check_bridge_worldview(src_wv, target_wv, body.bridge_kind)
 
                 if not layer_lexicon.is_bridge_class_compatible(src_ent.type, target_ent["type"], body.bridge_kind):
                     raise V1Error(
@@ -786,9 +770,10 @@ def build_layer_handlers(ctx: V1Context) -> dict[str, Any]:
                     active_theme_ids = themes_store.themes_of_kb(conn, kb.id)
                     if not active_theme_ids:
                         raise V1Error(422, "kb_not_in_active_theme", "Knowledge base does not belong to an active theme")
+                    source_theme_id = int(active_theme_ids[0])
                     created_tbr = layer_bridges.upsert_theme_bridge(
                         conn,
-                        source_theme_id=int(active_theme_ids[0]),
+                        source_theme_id=source_theme_id,
                         source_norm_name=src_ent.norm_name or normalize_name(src_ent.name) or src_ent.name,
                         source_entity_type=src_ent.type,
                         target_theme_id=resolved_theme_id,
@@ -807,19 +792,23 @@ def build_layer_handlers(ctx: V1Context) -> dict[str, Any]:
                     tgt_kb_meta = _kb_meta(conn, target_kb_id, {})
                     tgt_theme_meta = themes_store.get_theme(conn, resolved_theme_id) if resolved_theme_id is not None else None
                     t_num = ids.format_public_id(int(tgt_theme_meta["number"])) if tgt_theme_meta is not None and tgt_theme_meta.get("number") is not None else None
+                    # A theme bridge has no source entity: its source worldview is the knowledge type of the source theme, and its target is a theme or a shared knowledge base (``upsert_theme_bridge``).
+                    src_theme_meta = themes_store.get_theme(conn, source_theme_id)
+                    theme_src_wv = _worldview_or_none(src_theme_meta["knowledge_type"]) if src_theme_meta is not None else None
+                    theme_tgt_wv = target_theme_wv if target_theme_wv is not None else layer_bridges.layer_kb_worldview(conn, target_kb_id)
                     bridge_item = CrossLayerBridgeItem(
                         id=str(created_tbr["id"]),
                         source_entity_id=src_ent.id,
                         source_entity_name=src_ent.name,
                         source_entity_type=src_ent.type,
                         source_document_id=body.source_document_id,
-                        source_worldview=_worldview_lit(src_wv),
+                        source_worldview=theme_src_wv,
                         target_kind="theme" if resolved_theme_id is not None else "kb",
                         target_theme_number=t_num,
                         target_theme_label=str(tgt_theme_meta["label"] or "") if tgt_theme_meta is not None else "",
                         target_kb_number=tgt_kb_meta["number"] if tgt_kb_meta is not None else None,
                         target_kb_label=tgt_kb_meta["label"] if tgt_kb_meta is not None else "",
-                        target_worldview=_worldview_lit(target_wv),
+                        target_worldview=theme_tgt_wv,
                         canonical_kb_number=tgt_kb_meta["number"] if tgt_kb_meta is not None else None,
                         canonical_kb_label=tgt_kb_meta["label"] if tgt_kb_meta is not None else "",
                         target_entity_id=target_ent["id"],

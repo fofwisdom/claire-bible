@@ -895,3 +895,47 @@ def test_reference_does_not_change_gate_one_and_gate_two(monkeypatch):
     assert refused.created is True and asked == []
     assert refused.decision is not None and refused.decision.candidates is not None
     assert (refused.decision.candidates[0]["id"], refused.decision.candidates[0]["origin"], refused.decision.candidates[0]["outcome"]) == (person.id, "reference", "invariant_reject")
+
+
+def test_an_entity_of_the_other_worldview_is_no_candidate_and_same_as_needs_a_real_entity(monkeypatch):
+    """I1 and I2 of KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md: a stored entity of the other worldview is no candidate before any model call (Gate 1 and the vector candidates), a not-judged entity merges and takes the judged worldview (U8), and `same_as` stays only on an entity whose effective worldview is `real`."""
+    _fixed_thresholds(monkeypatch)
+    conn = _init_memory_db()
+    vstore = VectorStore(conn, "brute")
+    fictional_same_name = Entity(type="Tool", name="Gizmo X", worldview="fictional", sources=["doc_1"])
+    dbm.upsert_entity(conn, fictional_same_name)
+    fictional_auto = _seed_with_vector(conn, vstore, Entity(type="Tool", name="Widget Prime", worldview="fictional", sources=["doc_1"]), [0.96, 0.28, 0.0])
+    fictional_borderline = _seed_with_vector(conn, vstore, Entity(type="Tool", name="Sprocket Nine", worldview="fictional", sources=["doc_1"]), [0.85, 0.5268, 0.0])
+    unjudged = Entity(type="Tool", name="Gadget Y", props={"same_as": ["wd:Q7"]}, sources=["doc_1"])
+    dbm.upsert_entity(conn, unjudged)
+    asked: list[str] = []
+
+    def _judge(nm, et, obs, cand, aliases=None):
+        asked.append(cand.name)
+        return True
+
+    # Gate 1: the same name of the other worldview does not merge.
+    gate_one = resolve_or_create(conn, vstore, name="Gizmo X", etype="Tool", aliases=[], observations=["A real product"], document_id="doc_2", judge_fn=_judge, worldview="real")
+    assert gate_one.created is True and gate_one.entity.id != fictional_same_name.id and gate_one.entity.worldview == "real"
+
+    # The vector candidates of the other worldview go to no auto merge and to no judge.
+    vector = resolve_or_create(conn, vstore, name="Lathe Model", etype="Tool", aliases=[], observations=["A real machine"], document_id="doc_3", embed_fn=lambda: [1.0, 0.0, 0.0], judge_fn=_judge, worldview="real")
+    assert vector.created is True and vector.entity.worldview == "real" and asked == []
+    assert vector.decision is not None and vector.decision.candidates is not None
+    outcomes = {c["id"]: c["outcome"] for c in vector.decision.candidates}
+    assert outcomes[fictional_auto.id] == "worldview_reject" and outcomes[fictional_borderline.id] == "worldview_reject"
+
+    # A not-judged entity merges, takes the judged worldview, and drops `same_as` because it is now `fictional`.
+    merged = resolve_or_create(conn, vstore, name="Gadget Y", etype="Tool", aliases=[], observations=["A device in a novel"], document_id="doc_4", props={"same_as": ["wd:Q8"]}, worldview="fictional")
+    assert merged.created is False and merged.entity.id == unjudged.id and merged.entity.worldview == "fictional"
+    assert "same_as" not in merged.entity.props
+    stored = dbm.get_entity(conn, unjudged.id)
+    assert stored is not None and stored.worldview == "fictional" and "same_as" not in stored.props
+
+    # A new entity keeps `same_as` only when it is `real`.
+    real_new = resolve_or_create(conn, vstore, name="Real Gadget", etype="Tool", aliases=[], observations=[], document_id="doc_5", props={"same_as": ["wd:Q42"]}, worldview="real")
+    fictional_new = resolve_or_create(conn, vstore, name="Dream Gadget", etype="Tool", aliases=[], observations=[], document_id="doc_5", props={"same_as": ["wd:Q43"]}, worldview="fictional")
+    unjudged_new = resolve_or_create(conn, vstore, name="Unknown Gadget", etype="Tool", aliases=[], observations=[], document_id="doc_5", props={"same_as": ["wd:Q44"]}, worldview=None)
+    assert real_new.entity.props["same_as"] == ["wd:Q42"]
+    assert "same_as" not in fictional_new.entity.props and "same_as" not in unjudged_new.entity.props
+    assert (fictional_new.entity.worldview, unjudged_new.entity.worldview) == ("fictional", None)

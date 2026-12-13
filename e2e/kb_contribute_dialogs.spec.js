@@ -31,7 +31,7 @@ async function installApi(page, opts) {
     if (path === '/themes') return [{ type: 'OrderedCollection', totalItems: 0, themes: [] }];
     if (path === '/submissions' && method === 'GET') return [{ submissions: [] }];
     if (path === '/api/auto-rule') return [{ server_switch: true, rule: null }];
-    if (path === '/api/reputation') return [{ level: 'good', fiction_share: 0, fiction_like_documents: 0, visible_documents: 0, approval_rate: null, decisions: 0, limits: { pending: 5, auto_documents: null }, documents: [] }];
+    if (path === '/api/reputation') return [{ level: 'good', approval_rate: null, decisions: 0, limits: { pending: 5, auto_documents: null } }];
     if (path === '/api/contributions') return [{ contributions: [] }];
     if (path === '/api/mutual-collaborations') return [{ mutual_collaborations: [] }];
     if (path === '/api/contribution-blocks') return [{ documents: [] }];

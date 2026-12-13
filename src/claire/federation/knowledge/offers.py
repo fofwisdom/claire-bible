@@ -72,9 +72,10 @@ INBOUND_STATES: tuple[str, ...] = ("pending", "accepted", "rejected", "closed")
 # The time that an inbound row without a contribution stays after its answer.
 INBOUND_RETENTION_SECONDS = 30 * 86400.0
 # The reasons that a remote target gets no offer.
-SKIP_REASONS: tuple[str, ...] = ("not_a_federation_actor", "blocked_domain", "document_not_extracted", "document_too_large", "title_too_long", "extraction_too_large", "contribution_duplicate", "pending_limit", "knowledge_base_not_found", "wrong_knowledge_type", vocabulary.AUTOMATIC_NOT_ACCEPTED)
-# The reasons of a skipped target that can change before the next run of the automatic rule: such a row does not keep the document from that knowledge base. A ``Reject`` with ``vocabulary.AUTOMATIC_NOT_ACCEPTED`` or ``vocabulary.LIMIT_REACHED`` is the same: the other server can accept automatic contributions later, and its pending limits can have room later.
-RETRY_REASONS: tuple[str, ...] = ("not_a_federation_actor", "blocked_domain", "pending_limit", "knowledge_base_not_found", vocabulary.AUTOMATIC_NOT_ACCEPTED, vocabulary.LIMIT_REACHED)
+# ``worldview_unjudged`` and ``worldview_no_real_statement``: the projection of a document of a personal knowledge base for a ``real`` target refused it (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9; the codes of ``collaboration.worldview``).
+SKIP_REASONS: tuple[str, ...] = ("not_a_federation_actor", "blocked_domain", "document_not_extracted", "document_too_large", "title_too_long", "extraction_too_large", "contribution_duplicate", "pending_limit", "knowledge_base_not_found", "wrong_knowledge_type", "worldview_unjudged", "worldview_no_real_statement", vocabulary.AUTOMATIC_NOT_ACCEPTED)
+# The reasons of a skipped target that can change before the next run of the automatic rule: such a row does not keep the document from that knowledge base. A ``Reject`` with ``vocabulary.AUTOMATIC_NOT_ACCEPTED`` or ``vocabulary.LIMIT_REACHED`` is the same: the other server can accept automatic contributions later, and its pending limits can have room later. ``worldview_unjudged`` is the same: the account can judge the units of the document later.
+RETRY_REASONS: tuple[str, ...] = ("not_a_federation_actor", "blocked_domain", "pending_limit", "knowledge_base_not_found", "worldview_unjudged", vocabulary.AUTOMATIC_NOT_ACCEPTED, vocabulary.LIMIT_REACHED)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS kf_outbound_offers (
@@ -174,7 +175,7 @@ def pending_outbound(conn: sqlite3.Connection, *, account_id: int, kb_iri: str) 
 def send(conn: sqlite3.Connection, *, account_id: int, source_kb_id: int, source_document_id: str, remote_kb: remote_kbs.RemoteKnowledgeBase, submission_item_id: int | None, pending_limit: int, automatic: bool, origin: str, now: float) -> dict[str, Any]:
     """Offer one document of the personal knowledge base of the account to a shared knowledge base of another server: the ``Offer`` goes to the outbox with the account actor as the signer, and the row is ``pending``. A target that cannot get the offer is recorded as ``skipped`` with the reason. Return the row. No commit.
 
-    The checks of the sender, in this sequence: a domain block (``blocked_domain``); the account is a federation actor (``not_a_federation_actor``: an account that is not ``active`` or has no USERNAME has no actor that can sign, design Section 12.1 rule 2); an offer of this document to this knowledge base that waits or was accepted (``contribution_duplicate``); the pending limit of the account (``pending_limit``); the document has an extraction (``document_not_extracted``); the limits of one document (KS2: the other server has the same limits). The offer carries the grant of the account for the knowledge base when it has one in its term (design Section 12.2 rule 2); the other server decides if the grant is in effect.
+    The checks of the sender, in this sequence: a domain block (``blocked_domain``); the account is a federation actor (``not_a_federation_actor``: an account that is not ``active`` or has no USERNAME has no actor that can sign, design Section 12.1 rule 2); an offer of this document to this knowledge base that waits or was accepted (``contribution_duplicate``); the pending limit of the account (``pending_limit``); the knowledge types (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Sections 9 and 13: from a shared knowledge base, its knowledge type must agree with the target, ``wrong_knowledge_type``, and the offer has that type; from a personal knowledge base, the offer has the type of the target, and for a ``real`` target the document is projected, ``worldview_unjudged`` or ``worldview_no_real_statement`` when the projection refuses it); the document has an extraction (``document_not_extracted``); the limits of one document (KS2: the other server has the same limits). The offer carries the grant of the account for the knowledge base when it has one in its term (design Section 12.2 rule 2); the other server decides if the grant is in effect.
     ``automatic`` (unit KF5, design Section 12.3): the automatic rule of the account sends the offer. The ``claire:Contribution`` has ``claire:automatic``, and a target whose record says that its server accepts no automatic contributions is skipped first (``automatic_not_accepted``).
     """
     from ...collaboration import contributions, worldview  # the import is here: ``contributions`` loads this module for a submission
@@ -198,21 +199,29 @@ def send(conn: sqlite3.Connection, *, account_id: int, source_kb_id: int, source
     if capability is None and pending_outbound(conn, account_id=account_id, kb_iri=remote_kb.iri) >= pending_limit:
         return _skipped("pending_limit")
     try:
-        source_wv = worldview.document_worldview(conn, int(source_kb_id), source_document_id)
-    except KeyError:
+        source_type = worldview.kb_knowledge_type(conn, int(source_kb_id))
+    except LookupError:
         return _skipped("document_not_extracted")
+    if source_type is not None:
+        # A shared source knowledge base: the knowledge types must agree (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9), and the offer carries the type of the source.
+        try:
+            worldview.check_shared_transfer(source_type, remote_kb.knowledge_type, operation="offer_send")
+        except worldview.WorldviewFirewallError:
+            return _skipped("wrong_knowledge_type")
+        offer_kt: str = source_type
+    else:
+        # A personal source knowledge base has no knowledge type: the offer carries the type of the target, and ``personal_article`` projects the document for a ``real`` target.
+        offer_kt = remote_kb.knowledge_type
     try:
-        worldview.check_worldview_firewall(source_wv, remote_kb.knowledge_type, operation="offer_send")
-    except worldview.WorldviewFirewallError:
-        return _skipped("wrong_knowledge_type")
-    article = actors.personal_article(conn, kb_id=source_kb_id, document_id=source_document_id, actor_iri=actor_iri, origin=origin)
+        article = actors.personal_article(conn, kb_id=source_kb_id, document_id=source_document_id, actor_iri=actor_iri, origin=origin, knowledge_type=offer_kt)
+    except worldview.WorldviewFirewallError as exc:
+        return _skipped(exc.code)
     if article is None:
         return _skipped("document_not_extracted")
     refusal = contributions.remote_article_refusal(article)
     if refusal is not None:
         return _skipped(refusal)
     offer_iri = f"{actor_iri}#offers/{secrets.token_hex(12)}"
-    offer_kt = "fictional" if source_wv != "real" else "real"
     contribution = vocabulary.build_contribution(document=article, attributed_to=actor_iri, knowledge_base=remote_kb.iri, contribution_id=None, automatic=automatic, knowledge_type=offer_kt)
     offer = vocabulary.build_offer(activity_id=offer_iri, contribution=contribution, capability=capability)
     public_id = int(conn.execute("SELECT public_id FROM accounts WHERE id=?", (int(account_id),)).fetchone()[0])

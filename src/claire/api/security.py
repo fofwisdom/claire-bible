@@ -1234,6 +1234,8 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("HEAD", "/api/v1/themes/{theme_number}/graph"): _system("read", "none"),
     ("POST", "/api/v1/kbs/personal/ingest"): _system("write", "write"),
     ("POST", "/api/v1/kbs/personal/ingest/stream"): _system("write", "write"),
+    ("POST", "/api/v1/kbs/personal/documents/{doc_id}/worldview-judgement"): _system("write", "maintain"),
+    ("POST", "/api/v1/kbs/personal/worldview-judgement"): _system("write", "maintain"),
     ("GET", "/api/v1/kbs/{kb}"): _system("read", "read"),
     ("HEAD", "/api/v1/kbs/{kb}"): _system("read", "read"),
     ("PATCH", "/api/v1/kbs/{kb}"): _system("owner", "settings"),

@@ -9,7 +9,7 @@
   4. "'혼합'은 문서도 지식 베이스도 아닌 다른 단위(예: 엔티티나 명제)의 개념입니다. 설계부터 다시 써서 구현하세요. 지식베이스의 세계관 유형으로서의 혼합은 완전히 없애야 합니다. 이미 구현된 프로덕션 서버에서도 판정을 비워 초기화해야하고 버그가 없어야 합니다."
   5. "개인 지식베이스에는 현실만 넣게하고 허구 지식베이스에 개별 기여하게 하는 방법은 기능을 익히는 등의 학습 기간이 필요합니다. 그러므로 개인 지식베이스에 현실과 허구를 함께 넣을 수 있도록 하되 적재 과정에서 자동 판정합니다. 개인 지식베이스에 현실만 넣는 것이 아니게 되므로 허구 지식이 있을 때의 평판 판정은 폐기합니다."
   6. "https://github.com/bjacobso/open-ontology 등의 전문 자료 참조하고 지식 분류에서 빠진 것이 무엇인지 찾아서 설계/구현해보세요."
-- **Basis**: local code at commit `f2478be5` (schema v84, contract 1.39, `extract-v14`, `agent-extract-v3`, agent client bundle 0.0.22, `tbox-v1`, graph bundle format 5). Production data was not available to the agent.
+- **Basis**: local code at commit `f2478be5` (schema v84, contract 1.39, `extract-v14`, `agent-extract-v3`, agent client bundle 0.0.22, `tbox-v1`, graph bundle format 6). Production data was not available to the agent.
 - **Replaces**: in [`WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md`](WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md): Section 2.1 rule 3 (Mixed-KB Governance Rule), Section 2.2 (`documents.worldview_hint`), invariant W1 (monotonic promotion of a personal knowledge base), and the parts of Sections 3, 4, and 6 that read a worldview of a personal knowledge base or of a document. In [`SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md`](SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md): the parts of `CT18` that treat a personal knowledge base as `real` and that make fiction in a personal knowledge base costly (the reputation and the campaign), and the Phase 1 amendments of `CT12`, `CT14`, `CT18`, and Section 8.1 that read the worldview of a document or of a personal knowledge base.
 - **Related**: [`DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md`](DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md), [`EXTRACTION_PATH_PARITY_DESIGN.md`](EXTRACTION_PATH_PARITY_DESIGN.md), [`CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md`](CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md), [`KNOWLEDGE_FEDERATION_DESIGN.md`](KNOWLEDGE_FEDERATION_DESIGN.md).
 
@@ -206,7 +206,7 @@ Migration v86 (Section 11) rebuilds `account_reputation` and removes the two set
 
 After the migration: each unit is not judged; each shared knowledge base works as before by U9; each personal knowledge base shows its units without a worldview mark until a judgement (Section 14) or a regeneration.
 
-## 16. API, MCP, CLI, and views (contract 1.40)
+## 16. API, MCP, CLI, and views
 
 - Removed at once, with no alias: the `worldview_hint` field of a document and its `PATCH`, the worldview reason fields of a document, the `effective_knowledge_type` of a personal knowledge base (it is `null`), `claire doc --worldview`, the fiction fields of the reputation, the `notices` of an ingestion result, the stream "세계관 미분류", the worldview selector of a document, and the action "verify as real".
 - Added: `worldview` on an entity, an observation, a relation, and a proposition; `mixed` (boolean, derived by U5) on an entity; the counts of statements by worldview for a document (`real`, `fictional`, `unjudged`, from the evidence rows); the dropped count in a transfer response; the judgement endpoints of Section 14.
@@ -226,6 +226,14 @@ After the migration: each unit is not judged; each shared knowledge base works a
 
 A fictional character is a `Person` with the worldview `fictional`; no class "character" is necessary. The additions do not change stored entities.
 
+Details of the implementation (agent decisions `AD13` to `AD15`):
+
+- `derived_from` has the same seven classes in its domain and its range (`Work`, `Concept`, `Event`, `Person`, `Org`, `Place`, `PhysicalObject`), thus a fictional person can be derived from a real person. It stays transitive and acyclic.
+- `PhysicalObject` is also in the domain of `authored_by` and `implements`, and in the domain and range of `uses`, `integrates_with`, `alternative_to`, `competes_with`, and `improves`. `Place` and `PhysicalObject` are in the domain and range of `part_of`. Without this, a device that was a `Tool` in `tbox-v1` loses these relations as a `PhysicalObject`, and a stored `Concept` that a merge refines to a new class gets contradictions. No `tbox-v1` domain or range became narrower.
+- `Place` is disjoint with `Person` and `SoftwareArtifact`. `CreativeWork` has only the disjointness of `Work`. `PhysicalObject` has no disjoint class. No new class is disjoint with `Concept`, thus a stored `Concept` can merge and get the new class.
+- The three new relations have no flag (not transitive, not acyclic, not symmetric). A server of `tbox-v1` can hold provisional rows with these names, and a flag would tag or infer on them. `located_in` (acyclic, transitive) and `member_of` (acyclic) are candidates after a measurement of stored rows.
+- A change of `TBOX_VERSION` starts nothing: two places report it, and no code compares it.
+
 ## 18. Tests
 
 - Unit tests: the interfaces between modules (the extraction content on the two paths, the store functions for the summaries, the projection, the migration), and the provider call of the judgement.
@@ -238,12 +246,12 @@ A fictional character is a `Person` with the worldview `fictional`; no class "ch
 |---|---|
 | `UW0` | This design; status lines of the replaced designs. |
 | `UW1` | Core: migration v85, `collaboration/worldview.py`, extraction content and prompts (`extract-v15`, `agent-extract-v4`, bundle 0.0.23), store, resolver (I1, I2), inference (Section 8), parity test. |
-| `UW2` | Transfers: the projection in each copy, offer, curation, remote, and graph bundle path (bundle format 6); identity on the wire. |
+| `UW2` | Transfers: the projection in each copy, offer, curation, remote, and graph bundle path (bundle format 7; the code was at format 6 already); identity on the wire. |
 | `UW3` | Themes; reputation and campaign retirement (migration v86). |
 | `UW4` | Layers, bridges, retrieval, research. |
 | `UW5` | Judgement of not-judged documents (Section 14). |
 | `UW6` | `tbox-v2`. |
-| `UW7` | API, MCP, CLI, OpenAPI (contract 1.40). |
+| `UW7` | API, MCP, CLI, OpenAPI. The sidecar contract (`CONTRACT_VERSION`) does not change, because the wire does not change (Section 13). |
 | `UW8` | Views, catalog keys, end-to-end specifications. |
 | `UW9` | Implementation documents, full test run, review. |
 
@@ -265,3 +273,6 @@ The owner decisions are `OD1` to `OD6`. The agent made each of these choices, an
 | `AD10` | The campaign and the `notices` field go away with the fiction reputation. | Keep the campaign texts without the reputation. |
 | `AD11` | The classes and relations of Section 17. | No change of the TBox. |
 | `AD12` | No new key on the federation wire. | A new JSON-LD context term for the worldview of a unit (needs hosting by the owner). |
+| `AD13` | The wider `derived_from` range and the wider `tbox-v1` relations of Section 17. | Only the additions of the first table of Section 17. |
+| `AD14` | The disjointness of the new classes of Section 17. | Disjointness of each new class with `Concept`. |
+| `AD15` | No inference flag on the new relations. | `located_in` transitive and acyclic at once. |

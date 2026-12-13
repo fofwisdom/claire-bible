@@ -13,6 +13,9 @@
     Person: "#bc4c00",
     Org: "#9a6700",
     Event: "#0969da",
+    Place: "#6e8b00",
+    CreativeWork: "#a626a4",
+    PhysicalObject: "#7d5a3c",
     Note: "#6e7781"
   };
 

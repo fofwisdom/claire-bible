@@ -42,6 +42,7 @@ class Entity(BaseModel):
     observations: list[str] = Field(default_factory=list)  # 자료에서 누적된 관찰/주장
     sources: list[str] = Field(default_factory=list)  # document id 들
     provisional: bool = False  # type 이 시드 enum 밖이면 True
+    worldview: str | None = None  # 'real' | 'fictional'; None = not judged (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md U2, U3)
     created_at: float = Field(default_factory=_now)
     updated_at: float = Field(default_factory=_now)
 
@@ -66,6 +67,7 @@ class Relation(BaseModel):
     sources: list[str] = Field(default_factory=list)
     confidence: float = 1.0
     provisional: bool = False
+    worldview: str | None = None  # 'real' | 'fictional'; None = not judged. The stored value is the summary of the active propositions of the triple (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 6).
     created_at: float = Field(default_factory=_now)
 
     def is_known_type(self) -> bool:

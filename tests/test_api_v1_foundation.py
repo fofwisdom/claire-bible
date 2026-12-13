@@ -70,8 +70,8 @@ def test_schemas_enforce_sealed_strict_config_and_canonical_terms() -> None:
     graph = GraphResponse.model_validate(
         {
             "kb_number": None,
-            "entities": [{"id": "ent_1", "name": "vSAN", "type": "Tech", "sources": ["doc_1"], "observation_preview": "obs", "created_at": 1.0, "degree": 1}],
-            "relations": [{"id": "e0", "source_id": "ent_1", "target_id": "ent_2", "type": "uses", "provisional": False}],
+            "entities": [{"id": "ent_1", "name": "vSAN", "type": "Tech", "sources": ["doc_1"], "observation_preview": "obs", "created_at": 1.0, "degree": 1, "worldview": None, "mixed": False}],
+            "relations": [{"id": "e0", "source_id": "ent_1", "target_id": "ent_2", "type": "uses", "provisional": False, "worldview": None}],
             "stats": {"entities": 1, "relations": 1, "max_degree": 1},
         }
     )

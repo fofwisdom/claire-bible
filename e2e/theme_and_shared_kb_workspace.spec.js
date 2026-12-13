@@ -9,7 +9,7 @@ const SCREENSHOT_DIR = path.join('test-results', 'theme-and-shared-kb-workspace'
 
 function buildPayload(title, bodyText, entities = [], relations = [], extra = {}) {
   return {
-    schema_version: 'agent-extract-v3',
+    schema_version: 'agent-extract-v4',
     summary: `${title} summary for synthetic workspace test.`,
     detail: buildAdocDetail(title, bodyText),
     key_claims: [`${title} records synthetic test claims.`],
@@ -77,11 +77,11 @@ test.describe.serial('Wave 2: Theme & Shared KB Workspace + Document Management'
         'Lantern Pier Survey',
         docA1Text,
         [
-          { name: 'Kestrel Pier', type: 'Concept', aliases: [], observations: ['Western breakwater pier in Harbor Archipelago.'] },
-          { name: 'Aster Crest', type: 'Person', aliases: [], observations: ['Harbor surveyor assigned to Kestrel Pier.'] },
+          { name: 'Kestrel Pier', type: 'Concept', worldview: 'fictional', aliases: [], observations: ['Western breakwater pier in Harbor Archipelago.'] },
+          { name: 'Aster Crest', type: 'Person', worldview: 'fictional', aliases: [], observations: ['Harbor surveyor assigned to Kestrel Pier.'] },
         ],
         [
-          { source: 'Aster Crest', type: 'related_to', target: 'Kestrel Pier' },
+          { source: 'Aster Crest', type: 'related_to', worldview: 'fictional', target: 'Kestrel Pier' },
         ],
       ),
     });
@@ -104,11 +104,11 @@ test.describe.serial('Wave 2: Theme & Shared KB Workspace + Document Management'
         'Tide Chart Notes',
         docA2Text,
         [
-          { name: 'Tide Chart', type: 'Tool', aliases: [], observations: ['Seasonal tide schedule table for local vessels.'] },
-          { name: 'Aster Crest', type: 'Person', aliases: [], observations: ['Maintainer of the seasonal tide schedules.'] },
+          { name: 'Tide Chart', type: 'Tool', worldview: 'fictional', aliases: [], observations: ['Seasonal tide schedule table for local vessels.'] },
+          { name: 'Aster Crest', type: 'Person', worldview: 'fictional', aliases: [], observations: ['Maintainer of the seasonal tide schedules.'] },
         ],
         [
-          { source: 'Aster Crest', type: 'uses', target: 'Tide Chart' },
+          { source: 'Aster Crest', type: 'uses', worldview: 'fictional', target: 'Tide Chart' },
         ],
       ),
     });
@@ -131,13 +131,13 @@ test.describe.serial('Wave 2: Theme & Shared KB Workspace + Document Management'
         'Beacon Foundry Manual',
         docB1Text,
         [
-          { name: 'Beacon Foundry', type: 'Org', aliases: [], observations: ['Workshop producing harbor signal lamps.'] },
-          { name: 'Copper Beacon', type: 'Tool', aliases: [], observations: ['Primary coastal beacon calibrated by the foundry.'] },
-          { name: 'Solar Lantern', type: 'Tool', aliases: [], observations: ['Portable brass signal lamp built at Beacon Foundry.'] },
+          { name: 'Beacon Foundry', type: 'Org', worldview: 'fictional', aliases: [], observations: ['Workshop producing harbor signal lamps.'] },
+          { name: 'Copper Beacon', type: 'Tool', worldview: 'fictional', aliases: [], observations: ['Primary coastal beacon calibrated by the foundry.'] },
+          { name: 'Solar Lantern', type: 'Tool', worldview: 'fictional', aliases: [], observations: ['Portable brass signal lamp built at Beacon Foundry.'] },
         ],
         [
-          { source: 'Copper Beacon', type: 'authored_by', target: 'Beacon Foundry' },
-          { source: 'Solar Lantern', type: 'authored_by', target: 'Beacon Foundry' },
+          { source: 'Copper Beacon', type: 'authored_by', worldview: 'fictional', target: 'Beacon Foundry' },
+          { source: 'Solar Lantern', type: 'authored_by', worldview: 'fictional', target: 'Beacon Foundry' },
         ],
       ),
     });

@@ -16,7 +16,7 @@ import pytest
 from compression import zstd
 
 from claire.collaboration import contributions
-from claire.collaboration.worldview import WorldviewFirewallError, effective_worldview
+from claire.collaboration.worldview import WorldviewFirewallError
 from claire.core.config import Settings
 from claire.extract.provider import MockProvider
 from claire.federation import known_servers
@@ -109,9 +109,9 @@ def _insert_account(conn: sqlite3.Connection, account_id: int, username: str) ->
     )
 
 
-def test_graph_bundle_v6_round_trip_and_b4_manifest_privacy(tmp_path: Path) -> None:
-    """Export and import v6 bundles while keeping manifest.json and export DB free of account IDs and tokens."""
-    assert GRAPH_BUNDLE_FORMAT_VERSION == 6
+def test_graph_bundle_v7_round_trip_and_b4_manifest_privacy(tmp_path: Path) -> None:
+    """Export and import bundles of format 7 while keeping manifest.json and export DB free of account IDs and tokens. The worldview of the source entity of a bridge goes with the bundle, thus the bridge stays (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9)."""
+    assert GRAPH_BUNDLE_FORMAT_VERSION == 7
     src_settings = _make_settings(tmp_path / "src")
     km = KnowledgeBaseManager(src_settings)
     fic_kb = km.define_kb("Chronicle 1999 Lore", account_id=1, is_personal=False, knowledge_type="fictional")
@@ -127,10 +127,8 @@ def test_graph_bundle_v6_round_trip_and_b4_manifest_privacy(tmp_path: Path) -> N
         dbm.insert_document(conn, Document(id="doc_fic_1", url="https://example.com/fic/vesper", title="Vesper Canon", raw_text="Vesper lore", source_type="web", fetched_at=now), kb_id=fic_kb.id)
         dbm.upsert_entity(conn, Entity(id="ent_fic_vesper", type="Concept", name="Vesper", aliases=["갑"], observations=["Chronicle 1999 character"], sources=["doc_fic_1"]), kb_id=fic_kb.id, commit=False)
 
-        conn.execute("UPDATE knowledge_bases SET knowledge_type='real', effective_knowledge_type='real' WHERE id=0")
         dbm.insert_document(conn, Document(id="doc_real_1", url="https://example.com/interview/chronicle", title="Studio Azure Interview", raw_text="Producer interview on Chronicle 1999 and Vesper.", source_type="web", fetched_at=now), kb_id=0)
-        conn.execute("UPDATE documents SET worldview_hint='real' WHERE id='doc_real_1' AND kb_id=0")
-        dbm.upsert_entity(conn, Entity(id="ent_real_vesper", type="Concept", name="Vesper", observations=["Discussed in interview"], sources=["doc_real_1"]), kb_id=0, commit=False)
+        dbm.upsert_entity(conn, Entity(id="ent_real_vesper", type="Concept", name="Vesper", observations=["Discussed in interview"], sources=["doc_real_1"], worldview="real"), kb_id=0, commit=False)
 
         layer_bridges.create_subscription(conn, kb_id=0, target_theme_id=int(t_fic["id"]), preferred_kb_id=fic_kb.id, mode="active", auto_ground_ingest=True, created_by_account_id=42, now=now)
         layer_bridges.upsert_bridge(
@@ -156,11 +154,12 @@ def test_graph_bundle_v6_round_trip_and_b4_manifest_privacy(tmp_path: Path) -> N
         conn.close()
 
     info = create_graph_bundle(src_settings, kb_id=0, account_id=42)
-    assert info.bundle_version == 6
-    assert info.effective_knowledge_type == "real"
+    assert info.bundle_version == 7
+    # A personal knowledge base has no knowledge type.
+    assert info.effective_knowledge_type is None
 
-    manifest, export_db, manifest_text = _extract_bundle(info.filepath, tmp_path / "extracted_v6")
-    assert manifest["bundle_version"] == 6
+    manifest, export_db, manifest_text = _extract_bundle(info.filepath, tmp_path / "extracted_v7")
+    assert manifest["bundle_version"] == 7
     assert "created_by_account_id" not in manifest_text
     assert "account_id" not in manifest_text
     assert "gb3_" not in manifest_text
@@ -180,19 +179,20 @@ def test_graph_bundle_v6_round_trip_and_b4_manifest_privacy(tmp_path: Path) -> N
         assert len(exp_bridges) == 1
         assert exp_bridges[0]["id"] == "brg_roundtrip_1"
         assert exp_bridges[0]["bridge_kind"] == "discusses_fictional"
+        assert exp_conn.execute("SELECT worldview FROM entities WHERE id='ent_real_vesper'").fetchone()[0] == "real"
     finally:
         exp_conn.close()
 
-    fresh_db = tmp_path / "fresh_v6_import.db"
+    fresh_db = tmp_path / "fresh_v7_import.db"
     imp_res = import_graph_bundle(fresh_db, info.filepath)
-    assert imp_res["bundle_version"] == 6
+    assert imp_res["bundle_version"] == 7
     assert imp_res["subscriptions_count"] == 1
     assert imp_res["bridges_count"] == 1
     assert imp_res["bridges_scrubbed"] == 0
 
     dst_conn = dbm.connect_existing(fresh_db, readonly=True)
     try:
-        assert effective_worldview(dst_conn, 0) == "real"
+        assert dst_conn.execute("SELECT worldview FROM entities WHERE id='ent_real_vesper' AND kb_id=0").fetchone()[0] == "real"
         subs = layer_bridges.list_subscriptions(dst_conn, 0)
         assert len(subs) == 1
         assert subs[0]["created_by_account_id"] is None
@@ -215,21 +215,22 @@ def test_graph_bundle_v5_backward_compatible_import(tmp_path: Path) -> None:
     conn = dbm.connect(src_settings.db_file)
     try:
         dbm.init_db(conn)
-        conn.execute("UPDATE knowledge_bases SET knowledge_type='real', effective_knowledge_type='real' WHERE id=0")
         dbm.insert_document(conn, Document(id="doc_v5_1", url="https://example.com/studio-azure", title="Studio Azure Profile", raw_text="Studio Azure builds tools.", source_type="web", fetched_at=10.0), kb_id=0)
         dbm.upsert_entity(conn, Entity(id="ent_v5_studio", type="Org", name="Studio Azure", observations=["Game studio"], sources=["doc_v5_1"]), kb_id=0, commit=False)
         conn.commit()
     finally:
         conn.close()
 
-    v6_info = create_graph_bundle(src_settings, kb_id=0)
+    v7_info = create_graph_bundle(src_settings, kb_id=0)
     v5_bundle = tmp_path / "compat_v5.tar.zst"
 
-    def _drop_v6_tables(exp_conn: sqlite3.Connection) -> None:
+    def _drop_v6_and_v7_parts(exp_conn: sqlite3.Connection) -> None:
         exp_conn.execute("DROP TABLE IF EXISTS kb_layer_subscriptions")
         exp_conn.execute("DROP TABLE IF EXISTS cross_layer_bridges")
+        for table in ("entities", "relations", "propositions", "proposition_evidence"):
+            exp_conn.execute(f"ALTER TABLE {table} DROP COLUMN worldview")
 
-    _repack_bundle_from_export_db(v6_info.filepath, v5_bundle, _drop_v6_tables, bundle_version=5)
+    _repack_bundle_from_export_db(v7_info.filepath, v5_bundle, _drop_v6_and_v7_parts, bundle_version=5)
 
     fresh_db = tmp_path / "target_v5.db"
     res = import_graph_bundle(fresh_db, v5_bundle)
@@ -244,6 +245,8 @@ def test_graph_bundle_v5_backward_compatible_import(tmp_path: Path) -> None:
     try:
         ent = dbm.get_entity(chk, "ent_v5_studio", kb_id=0)
         assert ent is not None and ent.name == "Studio Azure"
+        # A bundle of format 5 has no worldview of a unit: the entity stays not judged in the personal target.
+        assert chk.execute("SELECT worldview FROM entities WHERE id='ent_v5_studio' AND kb_id=0").fetchone()[0] is None
         assert chk.execute("SELECT COUNT(*) FROM kb_layer_subscriptions").fetchone()[0] == 0
         assert chk.execute("SELECT COUNT(*) FROM cross_layer_bridges").fetchone()[0] == 0
     finally:
@@ -364,6 +367,7 @@ def test_contributions_and_outbound_offer_strip_personal_cross_layer_bridges(tmp
                     {
                         "name": "Studio Azure",
                         "type": "Org",
+                        "worldview": "real",
                         "aliases": [],
                         "observations": ["Animation studio."],
                         "bridge_targets": [
@@ -373,6 +377,7 @@ def test_contributions_and_outbound_offer_strip_personal_cross_layer_bridges(tmp
                     {
                         "name": "Chronicle 1999",
                         "type": "Work",
+                        "worldview": "real",
                         "aliases": [],
                         "observations": ["Mentioned in interview."],
                         "bridge_targets": [
@@ -380,22 +385,22 @@ def test_contributions_and_outbound_offer_strip_personal_cross_layer_bridges(tmp
                         ],
                     },
                 ],
-                "relations": [{"source": "Studio Azure", "target": "Chronicle 1999", "type": "related_to"}],
+                "relations": [{"source": "Studio Azure", "target": "Chronicle 1999", "type": "related_to", "worldview": "real"}],
                 "cross_layer_bridges": [{"id": "brg_raw_leak", "bridge_kind": "about_work"}],
             }
             doc_id = "doc_personal_real_1"
             meta = {"cross_layer_bridges": ["brg_meta_leak"], "bridge_targets": ["ent_fic_work"], "focus": "strip_me"}
             conn.execute(
-                "INSERT INTO documents (id, kb_id, url, canonical_url, title, raw_text, source_type, content_hash, partial, meta, detail_format, seen, watch_enabled, pinned, hidden, worldview_hint, fetched_at) "
-                "VALUES (?, ?, 'https://example.com/interview', 'https://example.com/interview', 'Studio Azure Interview', 'Studio Azure discussed Chronicle 1999.', 'web', ?, 0, ?, 'adoc', 1, 0, 0, 0, 'real', ?)",
+                "INSERT INTO documents (id, kb_id, url, canonical_url, title, raw_text, source_type, content_hash, partial, meta, detail_format, seen, watch_enabled, pinned, hidden, fetched_at) "
+                "VALUES (?, ?, 'https://example.com/interview', 'https://example.com/interview', 'Studio Azure Interview', 'Studio Azure discussed Chronicle 1999.', 'web', ?, 0, ?, 'adoc', 1, 0, 0, 0, ?)",
                 (doc_id, personal_id, "aa" * 32, json.dumps(meta), world_a.now),
             )
             conn.execute(
                 "INSERT INTO extractions (kb_id, document_id, provider, model, prompt_version, raw_response, created_at) VALUES (?, ?, 'mock', 'mock', 'extract-v11', ?, ?)",
                 (personal_id, doc_id, json.dumps(raw_extraction), world_a.now),
             )
-            dbm.upsert_entity(conn, Entity(id="ent_p_studio", type="Org", name="Studio Azure", observations=["Animation studio."], sources=[doc_id]), kb_id=personal_id, commit=False)
-            dbm.upsert_entity(conn, Entity(id="ent_p_work", type="Work", name="Chronicle 1999", observations=["Mentioned in interview."], sources=[doc_id]), kb_id=personal_id, commit=False)
+            dbm.upsert_entity(conn, Entity(id="ent_p_studio", type="Org", name="Studio Azure", observations=["Animation studio."], sources=[doc_id], worldview="real"), kb_id=personal_id, commit=False)
+            dbm.upsert_entity(conn, Entity(id="ent_p_work", type="Work", name="Chronicle 1999", observations=["Mentioned in interview."], sources=[doc_id], worldview="real"), kb_id=personal_id, commit=False)
             layer_bridges.upsert_bridge(
                 conn,
                 source_kb_id=personal_id,
@@ -441,15 +446,15 @@ def test_contributions_and_outbound_offer_strip_personal_cross_layer_bridges(tmp
 
             doc_remote_id = "doc_personal_real_2"
             conn.execute(
-                "INSERT INTO documents (id, kb_id, url, canonical_url, title, raw_text, source_type, content_hash, partial, meta, detail_format, seen, watch_enabled, pinned, hidden, worldview_hint, fetched_at) "
-                "VALUES (?, ?, 'https://example.com/interview-2', 'https://example.com/interview-2', 'Studio Azure Interview 2', 'Studio Azure discussed Chronicle 1999.', 'web', ?, 0, ?, 'adoc', 1, 0, 0, 0, 'real', ?)",
+                "INSERT INTO documents (id, kb_id, url, canonical_url, title, raw_text, source_type, content_hash, partial, meta, detail_format, seen, watch_enabled, pinned, hidden, fetched_at) "
+                "VALUES (?, ?, 'https://example.com/interview-2', 'https://example.com/interview-2', 'Studio Azure Interview 2', 'Studio Azure discussed Chronicle 1999.', 'web', ?, 0, ?, 'adoc', 1, 0, 0, 0, ?)",
                 (doc_remote_id, personal_id, "bb" * 32, json.dumps(meta), world_a.now),
             )
             conn.execute(
                 "INSERT INTO extractions (kb_id, document_id, provider, model, prompt_version, raw_response, created_at) VALUES (?, ?, 'mock', 'mock', 'extract-v11', ?, ?)",
                 (personal_id, doc_remote_id, json.dumps(raw_extraction), world_a.now),
             )
-            dbm.upsert_entity(conn, Entity(id="ent_p_work_2", type="Work", name="Chronicle 1999", observations=["Mentioned in interview."], sources=[doc_remote_id]), kb_id=personal_id, commit=False)
+            dbm.upsert_entity(conn, Entity(id="ent_p_work_2", type="Work", name="Chronicle 1999", observations=["Mentioned in interview."], sources=[doc_remote_id], worldview="real"), kb_id=personal_id, commit=False)
             layer_bridges.upsert_bridge(
                 conn,
                 source_kb_id=personal_id,
@@ -474,21 +479,21 @@ def test_contributions_and_outbound_offer_strip_personal_cross_layer_bridges(tmp
                 now=world_a.now,
             )
 
-            # 3. Fictional personal document with based_on_real bridge remains firewall-blocked against real shared KB (CB4, L3).
+            # 3. A personal document with only fictional statements gives no real statement: the projection for the real shared KB refuses it (CB4, L3; KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9).
             fic_doc_id = "doc_personal_fic_1"
             conn.execute(
-                "INSERT INTO documents (id, kb_id, url, canonical_url, title, raw_text, source_type, content_hash, partial, detail_format, seen, watch_enabled, pinned, hidden, worldview_hint, fetched_at) "
-                "VALUES (?, ?, 'https://example.com/fic-work', 'https://example.com/fic-work', 'Chronicle 1999 Chapter 1', 'Fictional lore.', 'web', ?, 0, 'adoc', 1, 0, 0, 0, 'fictional', ?)",
+                "INSERT INTO documents (id, kb_id, url, canonical_url, title, raw_text, source_type, content_hash, partial, detail_format, seen, watch_enabled, pinned, hidden, fetched_at) "
+                "VALUES (?, ?, 'https://example.com/fic-work', 'https://example.com/fic-work', 'Chronicle 1999 Chapter 1', 'Fictional lore.', 'web', ?, 0, 'adoc', 1, 0, 0, 0, ?)",
                 (fic_doc_id, personal_id, "cc" * 32, world_a.now),
             )
             conn.execute(
                 "INSERT INTO extractions (kb_id, document_id, provider, model, prompt_version, raw_response, created_at) VALUES (?, ?, 'mock', 'mock', 'extract-v11', ?, ?)",
-                (personal_id, fic_doc_id, json.dumps({"summary": "Lore.", "key_claims": [], "entities": [{"name": "Vesper", "type": "Person", "aliases": [], "observations": ["Lore."]}], "relations": []}), world_a.now),
+                (personal_id, fic_doc_id, json.dumps({"summary": "Lore.", "key_claims": [], "entities": [{"name": "Vesper", "type": "Person", "worldview": "fictional", "aliases": [], "observations": [], "fictional_observations": ["Lore."]}], "relations": []}), world_a.now),
             )
             conn.commit()
             with pytest.raises(contributions.ContributionError) as fw_err:
                 contributions.contribute_direct(conn, kb_id=shared_real_id, source_kb_id=personal_id, source_document_id=fic_doc_id, contributor_account_id=3, approved=True, now=world_a.now)
-            assert fw_err.value.code == "worldview_firewall_blocked"
+            assert fw_err.value.code == "worldview_no_real_statement"
 
             return {
                 "copied_meta": json.loads(copied_doc["meta"]),

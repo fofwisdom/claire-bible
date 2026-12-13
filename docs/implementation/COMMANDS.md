@@ -326,7 +326,7 @@ URL, 일반 텍스트, 또는 로컬 파일로부터 문서를 수집하고 지�
 ### 3.3 검색 및 질의 (Search)
 
 #### `search <query>`
-FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이브리드 검색을 수행하고, LLM을 통해 인용 출처가 포함된 종합 답변을 생성한다. `src/claire/cli.py::cmd_search`는 대상 KB의 `kb_id`를 `src/claire/retrieval/query.py::search`에 전달해 `fictional` KB에서 `[WORLDVIEW: fictional]` 컨텍스트 프레이밍과 허구 세계관 요약 프롬프트를 적용한다.
+FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이브리드 검색을 수행하고, LLM을 통해 인용 출처가 포함된 종합 답변을 생성한다. `src/claire/cli.py::cmd_search`는 대상 KB의 `kb_id`를 `src/claire/retrieval/query.py::search`에 전달해 `fictional` 공유 KB에서 `[WORLDVIEW: fictional]` 컨텍스트 프레이밍과 허구 세계관 요약 프롬프트를 적용한다. 개인 KB의 컨텍스트에는 KB 전체에 대한 줄이 없고, `fictional` 엔티티·관찰·관계마다 `[fiction]` 표시가 붙으며, 요약 프롬프트는 표시된 진술이 허구 안에서만 참이라고 알린다.
 * **사용법**: `claire search "검색 질의어" [--no-summary] [--limit 10]`
 * **주요 옵션**:
   * `--no-summary`: LLM 종합 요약을 건너뛰고 랭킹된 원본 매칭 엔티티/문서 스니펫만 빠르게 반환.
@@ -340,6 +340,7 @@ FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이�
 | :--- | :--- | :--- | :--- |
 | `reprocess` | `./cb-manuscript app reprocess [<target>] [-c {all,summary,detail,graph,format}] [-s {all,missing,corrupted,tables}] [--apply] [--json]` | `uv run claire reprocess [...]` | **[통합 재처리]** 요약, 상세, 그래프, 포맷 등 파생 데이터 일괄 갱신 엔진 |
 | `regenerate` | `./cb-manuscript app regenerate [<target>] [--kb <ref> \| -t <theme>] [--tables] [--model <name>] [--exclude-model <name>] [--since <ts>] [--all-themes] [--summary] [--detail] [--graph] [--graph-only] [--reset-graph] [--all] [--apply] [--force] [--yes] [--effort <level>]` | `uv run claire regenerate [...]` | 특정 문서 또는 표(Table)·모델·기간 조건 문서 컴포넌트(요약/상세/그래프) 선택적 LLM 재생성, `--graph-only` 그래프 전용 재추출, `--reset-graph` 대상 KB 전체 그래프 초기화 재구축 (기본: dry-run, 실행: `--apply`) |
+| `judge-worldview` | `./cb-manuscript app judge-worldview <doc_id> \| --all --kb <ref> \| --list --kb <ref> [--json]` | `uv run claire judge-worldview [...]` | **[code]** 개인 지식 베이스에서 세계관(현실/허구)이 미판정인 문서의 저장된 추출을 판정한다. 문서마다 서버 LLM 호출 1회, 본문 변경 없음 (`--list`: 대상 목록만, 호출 없음) |
 | `summary-regenerate`| `./cb-manuscript app summary-regenerate [<target>] [--tables] [--apply] [--force] [--effort <level>]` | `uv run claire summary-regenerate [...]` | `reprocess -c summary`의 단축 Alias |
 | `format-migrate` | `./cb-manuscript app format-migrate [--format adoc] [--apply] [--yes] [--json]` | `uv run claire format-migrate [...]` | 문서 렌더링 포맷 진단 및 일괄 변환 (기본: dry-run, 실행: `--apply`) |
 | `format-status` | `./cb-manuscript app format-status [--format adoc] [--json]` | `uv run claire format-status [...]` | 문서 detail이 AsciiDoc인지, 아닌지, 누락인지 통계 출력. `--format`은 `adoc`만 받는다 |
@@ -394,7 +395,7 @@ FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이�
   * `--graph-only` (`-c graph-only`): **[code]** 저장된 `extractions` 요약, `documents.detail`/`detail_html`, `document_renditions`, `model_lineage`의 `summarize`/`render_detail` 단계를 그대로 보존한 채 엔티티·관계·임베딩·명제만 재추출한다(`src/claire/ingest/pipeline.py::extract_resolve_store(..., graph_only=True)`). `--summary`, `--detail`, `--all`, `--renditions`, `--refetch`, `--refetch-full`과 함께 지정하면 실행 전에 오류로 거부한다.
   * `--reset-graph`: **[code]** 대상 KB의 그래프 파생 데이터를 초기화한 뒤 추출 완료 문서를 오래된 순으로 전량 재구축한다(`src/claire/ingest/service.py::IngestService.regenerate_components`).
     * **Dry-run 미리보기 (`reset_scope`)**: `--apply` 없이 실행하면 `src/claire/store/db.py::inspect_graph_reset_scope`로 삭제·보존 건수(`entities`, `relations`, `embeddings`, `propositions`, `proposition_evidence`, `proposals`, `outbound_bridges_preserved`/`ingest`, `inbound_bridges`, `extractions_preserved`, `renditions_preserved`)를 계산해 출력한다.
-    * **자동 SQLite 체크포인트**: `--apply` 시 초기화 전에 `src/claire/store/db.py::checkpoint_database`로 `data/backups/pre_reset_graph_kb<id>_<ts>.db`에 단일 파일 스냅샷을 먼저 만든다. `--graph-only --reset-graph`는 `src/claire/store/db.py::reset_graph_only`로 그래프 파생 테이블과 `documents.meta["resolution_log"]`만 지우고 요약·상세·정리본·퍼머링크를 남긴다. 또한 `src/claire/store/layer_bridges.py::snapshot_preserved_outbound_bridges`·`restore_preserved_outbound_bridges`로 수동·수락된 송신 브리지를 복원하고 `rebind_inbound_bridges_for_target_kb`로 수신 브리지를 새 엔티티에 다시 연결한다.
+    * **자동 SQLite 체크포인트**: `--apply` 시 초기화 전에 `src/claire/store/db.py::checkpoint_database`로 `data/backups/pre_reset_graph_kb<id>_<ts>.db`에 단일 파일 스냅샷을 먼저 만든다. `--graph-only --reset-graph`는 `src/claire/store/db.py::reset_graph_only`로 그래프 파생 테이블과 `documents.meta["resolution_log"]`만 지우고 요약·상세·정리본·퍼머링크를 남긴다. 또한 `src/claire/store/layer_bridges.py::snapshot_preserved_outbound_bridges`·`restore_preserved_outbound_bridges`로 수동·수락된 송신 브리지를 복원하고 `rebind_inbound_bridges_for_target_kb`로 수신 브리지를 새 엔티티에 다시 연결한다. 출력 `Outbound bridges` 줄은 `restored`, `unmatched`, `refused`(새 추출의 세계관 규칙이 거부해 복원하지 않은 브리지) 수를 보여 준다.
     * **Fail-closed 가드 (`C1`)**: 명시적 `--kb` 또는 `-t/--theme`가 필수이며 `--reset-graph` 실행에서는 레이블 부분 일치를 끄고 정확 일치만 허용한다(`strict_kb_match=True`). `--all-themes`, 단건/부분 필터(`target`, `--token`, `--doc-id`, `--corrupted`, `--missing`, `--tables`, `--model`, `--exclude-model`, `--since`), 또는 컴포넌트 미지정(`--graph-only`/`--graph`/`--all` 중 하나 필요)은 실행 전 종료 코드 `1`로 차단한다. `--reset-graph --apply`는 비대화형(non-TTY) 환경에서 `--yes`가 없으면 즉시 거부하고, 대화형 TTY에서도 `y/N` 확인을 요구한다. 배치 중 개별 문서가 실패해도 나머지 문서를 계속 재구축하고 최종 종료 코드 `1`을 반환한다.
   * `--all`: 요약, 상세, 그래프 전체 동시 재생성.
   * `--corrupted`: AsciiDoc/마크업 문법 잔존으로 오염된 요약을 가진 문서를 전체 DB에서 자동 탐지.
@@ -410,6 +411,23 @@ FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이�
   * `--dry-run`: 대상 문서 정보 및 계획만 출력하고 DB 변경 없음 (기본값).
   * `--effort <level>`: Gemini 사고/추론 레벨 오버라이드 (`minimal`, `low`, `medium`, `high` 중 모델이 지원하는 값). Gemini interactions API에는 토큰 budget이 없으므로 `none`과 정수 값은 호출 전에 오류이다.
   * `--format adoc`: 상세 detail 렌더링 포맷 지정.
+
+#### `judge-worldview`
+**[code]** 개인 지식 베이스에서 세계관이 미판정인 문서를 판정한다(`docs/design/KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md` 14절, `docs/implementation/EXTRACTION.md` 10절). 문서의 최신 추출에서 세계관이 없는 엔티티와 관계만 서버 LLM에 한 번 보내고, 판정한 내용을 새 `extractions` 행(`worldview-judge-v1`)으로 저장한 뒤 이 문서의 그래프 행(엔티티, 이 문서의 명제 근거, 명제, 관계)에 세계관을 쓴다. 본문은 바꾸지 않는다. 최신 추출이 이미 모두 판정된 문서는 LLM을 부르지 않는다. 서버가 스스로 시작하지 않는다. 제공자, 키, 사용량 기록, 비용은 재생성과 같다(`src/claire/ingest/service.py::IngestService.judge_worldviews`, `src/claire/ingest/worldview_judgement.py::judge_document`).
+* **사용법**:
+  ```bash
+  ./cb-manuscript app judge-worldview <doc_id>                 # 문서 하나 판정
+  ./cb-manuscript app judge-worldview --list --kb personal     # 미판정 문서 목록 (LLM 호출 없음)
+  ./cb-manuscript app judge-worldview --all --kb personal      # 미판정 문서 전체 판정
+  ```
+* **옵션**:
+  * `doc_id`: 판정할 문서 ID. `--kb`가 없으면 문서 ID로 지식 베이스를 찾는다.
+  * `--all`: 지식 베이스의 미판정 문서를 모두 판정한다. `--kb`가 필요하다.
+  * `--list`: 미판정 문서 ID만 출력하고 LLM을 부르지 않는다. `--kb`가 필요하다.
+  * `--kb <ref>`: 개인 지식 베이스 (`"personal"`, 18자리 외부 KB 번호, 내부 ID, 또는 레이블). 공유 지식 베이스는 `worldview_judgement_personal_only`로 거부한다.
+  * `--json`: 결과를 JSON으로 출력한다 (문서마다 `status`, `not_judged`, `unmapped`, `conflicts`, `mixed_entity_ids`, 그리고 `counts`).
+* **문서 상태**: `judged`, `partly_judged`(답이 없거나 틀린 단위는 미판정으로 남고 `not_judged`에 나온다), `already_judged`, `graph_updated`(추출은 판정되었고 그래프 행만 채움), `not_extracted`, `extraction_unreadable`, `changed`(판정 중 다른 추출이 저장됨), `failed`.
+* **종료 코드**: `failed` 또는 `changed` 문서가 있거나 제공자 정책이 실행을 멈추면 `1`, 그 밖에는 `0`.
 
 #### `summary-regenerate`
 `regenerate --summary`의 단축 Alias이다.
@@ -517,7 +535,7 @@ FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이�
   * `--cutover` / `--no-cutover`: 목표 공간을 `active_space_id`로 원자 승격하거나 전환을 보류.
 
 #### `link-relations`
-기존에 축적된 지식베이스 전체 엔티티의 벡터 임베딩을 분석하여, 아직 연결되지 않은 엔티티 쌍 중 유사도 `[min_score, 0.93)` 대역에 위치한 후보군을 발굴하고 LLM 관계 판정기(`judge_relationship`)를 통해 전역 횡단 엣지(Edge)를 일괄 수립한다. `src/claire/cli.py::cmd_link_relations`는 `src/claire/collaboration/worldview.py::effective_worldview`로 판별한 `worldview`를 `judge_relationship`에 전달한다. ([EXTRACTION.md](EXTRACTION.md) §6 참조)
+기존에 축적된 지식베이스 전체 엔티티의 벡터 임베딩을 분석하여, 아직 연결되지 않은 엔티티 쌍 중 유사도 `[min_score, 0.93)` 대역에 위치한 후보군을 발굴하고 LLM 관계 판정기(`judge_relationship`)를 통해 전역 횡단 엣지(Edge)를 일괄 수립한다. `src/claire/cli.py::cmd_link_relations`는 쌍마다 두 엔티티의 유효 세계관(`src/claire/collaboration/worldview.py::effective_unit_worldview`)으로 `src/claire/ingest/extraction_store.py::judge_pair_worldview`가 정한 `worldview`를 `judge_relationship`에 전달한다. ([EXTRACTION.md](EXTRACTION.md) §6 참조)
 * **사용법**:
   ```bash
   ./cb-manuscript app link-relations --dry-run             # 횡단 관계 판정 시뮬레이션 (DB 변경 없음)
@@ -625,7 +643,7 @@ FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이�
 ### 3.7 감시 및 문서 관리 (Watch & Doc)
 
 * `claire watch [--list | <target> --on/--off --interval-days N]`: 주기적 재수집 대상 문서 목록 조회 및 주기 설정. `target`으로 문서 ID, 일반 URL, 공유 URL(`/p?s=token`)을 스마트 인식.
-* `claire doc <target> [--pin | --unpin] [--hide | --unhide] [--seen | --unseen] [--json]`: 문서의 주요 상태 플래그(상단 고정, 공개 목록 숨김, 읽음 처리)를 수동 토글/갱신.
+* `claire doc <target> [--pin | --unpin] [--hide | --unhide] [--seen | --unseen] [--json]`: 문서의 주요 상태 플래그(상단 고정, 공개 목록 숨김, 읽음 처리)를 수동 토글/갱신. 출력(`--json`의 `statement_counts`)은 근거 행의 판정별 명제 수(`real`, `fictional`, `unjudged`)를 보여 준다.
 * `claire doc-title <target> "<new_title>"`: 특정 문서의 제목을 수동 수정하고 MinHash 서명 재계산. `target`으로 문서 ID, 일반 URL, 공유 URL 지원.
 * `claire share <target> [--json]`: 특정 문서의 링크 공개를 켜고 고유 주소(`/silvercord/token`)와 주소 토큰을 출력. 문서의 주소 토큰은 하나이며 다시 실행해도 같다([`PERMALINKS.md`](PERMALINKS.md)).
 * `claire auth`: (`RC0`에서 퇴역) CLI 매직 로그인 링크·세션 발급 명령은 제거되었다.
@@ -779,7 +797,7 @@ A theme is a collection of knowledge bases with one subject (SHARED_KNOWLEDGE_BA
 
 #### `claire contribute` (contributions)
 
-The command contributes documents of the personal knowledge base of the admin account to themes and to shared knowledge bases (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Sections 8.6, 8.7, 9.1, 9.2, 9.9). It reads and writes `data/claire.db` directly and runs the merge jobs of the new contributions before it ends. The admin account needs no approval. A sub-command is necessary: `claire contribute` alone is a syntax error (exit code 2).
+The command contributes documents of the personal knowledge base of the admin account to themes and to shared knowledge bases (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Sections 8.6, 9.1, 9.2, 9.9). It reads and writes `data/claire.db` directly and runs the merge jobs of the new contributions before it ends. The admin account needs no approval. A sub-command is necessary: `claire contribute` alone is a syntax error (exit code 2).
 
 | Command | Usage | Description |
 | :--- | :--- | :--- |
@@ -787,7 +805,7 @@ The command contributes documents of the personal knowledge base of the admin ac
 | `contribute direct` | `claire contribute direct <kb> <document> [--json]` | Contribute one document directly to one shared knowledge base. |
 | `contribute list` | `claire contribute list [--origin <origin>] [--json]` | Each contribution of the admin account, the newest first: number, state, origin, approval, shared knowledge base, source document, title. `<origin>` is one of `direct`, `bulk`, `auto`, `curation`, `fork`, `migration`. |
 | `contribute withdraw` | `claire contribute withdraw <contribution>` | Withdraw a contribution that is not approved. The copy is deleted from the shared knowledge base. |
-| `contribute reputation` | `claire contribute reputation [--json]` | Compute and show the reputation: level, fiction share, approval rate, limits, and each fiction-like document with its matched theme and the command that contributes it. |
+| `contribute reputation` | `claire contribute reputation [--json]` | Compute and show the reputation: level, approval rate, and limits. |
 | `contribute rule show` | `claire contribute rule show [--json]` | The automatic rule of the admin account and the switch of the server. |
 | `contribute rule set` | `claire contribute rule set --state <active\|paused> --memberships <on\|off> --mutual <on\|off> --uploads <on\|off> (--theme <theme>... \| --no-themes) [--apply] [--json]` | Set the automatic rule. Each field is necessary. Without `--apply` the command is a dry run: it prints the documents that the rule sends now to each target and changes nothing. With `--apply` it sets the rule and runs it. |
 | `contribute blocks` | `claire contribute blocks [--json]` | The documents with the flag "never contribute". |
@@ -797,15 +815,6 @@ The command contributes documents of the personal knowledge base of the admin ac
 `<document>` is a document ID in the personal knowledge base. `<theme>` is a theme number, and the theme must be active. `<kb>` is the number of a shared knowledge base. `<contribution>` is a contribution number from `claire contribute list`. An unknown reference or a refused contribution (for example a duplicate) gives exit code 1 and a message on stderr.
 
 The states of a target of `contribute submit`: `visible` (merged), `pending` (waits for a decision), `merging`, `failed`, and `skipped` with a reason (`contribution_duplicate`, `contribution_tombstoned`, `document_not_extracted`, `pending_limit`).
-
-After `claire ingest`, a notice for a fiction-like document has an action line with the command that contributes the document to the matched theme:
-
-```text
-NOTICE: This document looks like fiction (theme: <label>). Contribute it to this theme to keep your reputation.
-ACTION: Contribute to this theme: claire contribute submit <document> --theme <theme>
-```
-
-The Telegram ingest reply has the same action as the inline button "Contribute to this theme". The button contributes the document for the account of the bot and answers with the state of each target.
 
 ### 3.11 프레젠테이션 관리 및 렌더링 (`presentation`)
 
@@ -983,8 +992,8 @@ The Telegram ingest reply has the same action as the inline button "Contribute t
 
 ### 3.18 그래프 번들 (`export-graph`, `import-graph`)
 
-* `./cb-manuscript app export-graph [-t <theme>] [-o <path>] [--json]` (로컬 개발: `uv run claire export-graph ...`): 엔티티·관계·정제된 문서 메타와 검토 증거(`review_*`), KB 세계관 메타데이터(`kb_metadata` 테이블 및 `manifest.json`의 `knowledge_type`/`effective_knowledge_type`), 교차 레이어 구독·브리지(`kb_layer_subscriptions`, `cross_layer_bridges`; `created_by_account_id`·토큰 미포함, format `v6` = `src/claire/ops/graph_bundle.py::GRAPH_BUNDLE_FORMAT_VERSION`)를 `.tar.zst` 번들로 만든다. 벡터와 비밀값은 넣지 않는다.
-* `./cb-manuscript app import-graph <bundle> [-t <theme>] [--target-db <path>] [--json]` (로컬 개발: `uv run claire import-graph ...`, `src/claire/cli.py::cmd_import_graph`, `src/claire/ops/graph_bundle.py::import_graph_bundle`): 그래프 테이블만 가져온다(`review_*`·`contributions` 제외). `-t` 기본값은 `None`이다: `v5`–`v6` 번들은 `-t` 없이 가져올 수 있고(`v1`–`v5` 하위 호환 유지), `effective_knowledge_type`이 없는 `v1`–`v4` 번들은 기존 대상 KB를 가리키는 `-t`가 필수다(실패 시 fail-closed). `-t`는 `src/claire/cli.py::_resolve_graph_bundle_kb`로 공개 KB 번호(`>= 2^56`), 내부 ID, 레이블을 해석하며, 기존 KB로 가져올 때는 `check_worldview_firewall`(`fictional -> real` 차단)을 검사하고 대상 세계관이 `fictional`이면 `entities.props["same_as"]`를 `based_on`으로 정규화하며(`_normalize_fictional_entity_props`), `check_bridge_worldview`를 위반하는 `cross_layer_bridges` 행을 제거한다. `import_graph_bundle`은 `PRAGMA foreign_keys = ON`을 설정하고 `entities`, `relations`, `documents`에 `ON CONFLICT(id) DO UPDATE SET`(`Invariant T1`)을 사용해 기존 `propositions`·`proposition_evidence` 행이 재가져오기 중 보존된다.
+* `./cb-manuscript app export-graph [-t <theme>] [-o <path>] [--json]` (로컬 개발: `uv run claire export-graph ...`): 엔티티·관계·정제된 문서 메타와 검토 증거(`review_*`), KB 세계관 메타데이터(`kb_metadata` 테이블 및 `manifest.json`의 `knowledge_type`/`effective_knowledge_type`; 개인 지식 베이스는 지식 유형이 없어 NULL), 교차 레이어 구독·브리지(`kb_layer_subscriptions`, `cross_layer_bridges`; `created_by_account_id`·토큰 미포함), 각 지식 단위의 세계관(`entities`·`relations`·`propositions`·`proposition_evidence`의 `worldview`: `real`, `fictional`, 미판정이면 NULL; format `v7` = `src/claire/ops/graph_bundle.py::GRAPH_BUNDLE_FORMAT_VERSION`)를 `.tar.zst` 번들로 만든다. 벡터와 비밀값은 넣지 않는다.
+* `./cb-manuscript app import-graph <bundle> [-t <theme>] [--target-db <path>] [--json]` (로컬 개발: `uv run claire import-graph ...`, `src/claire/cli.py::cmd_import_graph`, `src/claire/ops/graph_bundle.py::import_graph_bundle`): 그래프 테이블만 가져온다(`review_*`·`contributions` 제외). `-t` 기본값은 `None`이다: `v5`–`v7` 번들은 `-t` 없이 가져올 수 있고(`v1`–`v6` 하위 호환 유지; `v6` 이하 번들의 단위는 미판정), `kb_metadata`가 없는 `v1`–`v4` 번들은 기존 대상 KB를 가리키는 `-t`가 필수다(실패 시 fail-closed). `-t`는 `src/claire/cli.py::_resolve_graph_bundle_kb`로 공개 KB 번호(`>= 2^56`), 내부 ID, 레이블을 해석한다. 쓰기 전에 KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md 9절의 방화벽(`_import_worldview_plan`)을 적용한다: 공유→공유는 `check_shared_transfer`(`fictional -> real` 차단), `real` 대상은 미판정 단위가 있으면 `worldview_unjudged`로 거부하고 허구 명제·관계·근거 행과 남는 명제가 가리키지 않는 허구 엔티티를 버리며(현실 명제가 하나도 남지 않으면 `worldview_no_real_statement`), 개인 대상은 공유 원본이 선언한 지식 유형을 미판정 단위에 준다(결과에 `dropped_statements`). 대상에서 엔티티의 유효 세계관이 `fictional`이면 `entities.props["same_as"]`를 `based_on`으로 정규화하며(`_normalize_fictional_entity_props`), `check_bridge_worldview`를 위반하는 `cross_layer_bridges` 행을 제거한다. `import_graph_bundle`은 `PRAGMA foreign_keys = ON`을 설정하고 `entities`, `relations`, `documents`에 `ON CONFLICT(id) DO UPDATE SET`(`Invariant T1`)을 사용해 기존 `propositions`·`proposition_evidence` 행이 재가져오기 중 보존된다.
 * 현재 동작: [GRAPH_BUNDLE_REVIEW.md](GRAPH_BUNDLE_REVIEW.md) §6.
 
 ### 3.19 플러그인 (`plugin`)

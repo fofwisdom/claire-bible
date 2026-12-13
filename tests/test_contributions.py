@@ -30,8 +30,19 @@ from tests.auth_helpers import bearer_headers
 
 PUBLIC_URL = "http://127.0.0.1:8765"
 ACCOUNTS = {"admin": 1, "ann": 2, "ben": 3, "cho": 4}
-# A stored extraction with entities and relations (the JSON of ``ExtractionResult``).
-EXTRACTION = {
+
+
+def _judged(extraction: dict) -> dict:
+    """The same extraction with the worldview ``real`` on each entity and each relation that has no worldview (a judged extraction, KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 5)."""
+    return {
+        **extraction,
+        "entities": [{"worldview": "real", **entity} for entity in extraction.get("entities", [])],
+        "relations": [{"worldview": "real", **relation} for relation in extraction.get("relations", [])],
+    }
+
+
+# A stored extraction with entities and relations (the JSON of ``ExtractionResult``). Each unit is judged ``real``.
+EXTRACTION = _judged({
     "summary": "Seoul and Busan are cities of Korea.",
     "key_claims": ["Seoul is the capital."],
     "entities": [
@@ -43,6 +54,22 @@ EXTRACTION = {
         {"source": "Seoul", "target": "Korea", "type": "part_of"},
         {"source": "Busan", "target": "Korea", "type": "part_of"},
         {"source": "Seoul", "target": "Nowhere", "type": "part_of"},
+    ],
+})
+# A document with real and fictional knowledge (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9): the real relation from ``Hong Gildong`` needs that fictional entity in a ``real`` knowledge base; ``Dragon`` and each fictional statement stay out of it.
+MIXED = {
+    "summary": "A novel that is set in Seoul, and facts about Seoul.",
+    "key_claims": [],
+    "entities": [
+        {"name": "Seoul", "type": "Concept", "aliases": [], "worldview": "real", "observations": ["The capital of Korea."], "fictional_observations": ["A dragon sleeps under Seoul."], "same_as": ["wd:Q8684"]},
+        {"name": "Korea", "type": "Concept", "aliases": [], "worldview": "real", "observations": ["A country in East Asia."]},
+        {"name": "Hong Gildong", "type": "Concept", "aliases": [], "worldview": "fictional", "observations": [], "fictional_observations": ["A hero who lives under Seoul."], "same_as": ["wd:Q1"]},
+        {"name": "Dragon", "type": "Concept", "aliases": [], "worldview": "fictional", "observations": [], "fictional_observations": ["A dragon of the novel."]},
+    ],
+    "relations": [
+        {"source": "Seoul", "target": "Korea", "type": "part_of", "worldview": "real"},
+        {"source": "Hong Gildong", "target": "Seoul", "type": "cites", "worldview": "real"},
+        {"source": "Dragon", "target": "Seoul", "type": "cites", "worldview": "fictional"},
     ],
 }
 
@@ -87,7 +114,7 @@ def _personal_document(settings: Settings, manager: KnowledgeBaseManager, accoun
         if personal.id == 0:
             document_id = report.document_id
         else:
-            document_id = contributions.copy_document(conn, source_document_id=report.document_id, source_kb_id=0, target_kb_id=personal.id, hidden=False)
+            document_id = contributions.copy_document(conn, source_document_id=report.document_id, source_kb_id=0, target_kb_id=personal.id, hidden=False).document_id
             conn.commit()
             dbm.purge_document_cascade(conn, data_dir=Path(settings.data_dir), target_ids=[report.document_id], tombstone=False, kb_id=0)
         if url is not None:
@@ -209,7 +236,7 @@ def test_e2e_direct_contribution_builds_the_graph_without_an_llm_call(world, no_
     assert _contribute(world, world.ann, other).json()["error"] == "contribution_duplicate"
 
     # A reviewer contributes without approval (Section 6.2 rule 2).
-    second = _personal_document(world.settings, world.manager, 2, "Daegu is a city of Korea too. " * 3, extraction={**EXTRACTION, "entities": [EXTRACTION["entities"][0], {"name": "Daegu", "type": "Concept", "aliases": [], "observations": ["A city."]}], "relations": [{"source": "Daegu", "target": "Korea", "type": "part_of"}]})
+    second = _personal_document(world.settings, world.manager, 2, "Daegu is a city of Korea too. " * 3, extraction=_judged({**EXTRACTION, "entities": [EXTRACTION["entities"][0], {"name": "Daegu", "type": "Concept", "aliases": [], "observations": ["A city."]}], "relations": [{"source": "Daegu", "target": "Korea", "type": "part_of"}]}))
     by_moderator = _contribute(world, world.ann, second).json()["contribution"]
     assert (by_moderator["state"], by_moderator["approved"]) == ("visible", True)
     # The entity ``Korea`` merges by its name, without a judge: it has two sources now.
@@ -252,16 +279,31 @@ def test_contribution_checks(world) -> None:
 
 
 def test_failed_merge_job_and_retry(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    from claire.ingest.service import run_waiting_merge_jobs
+
     document = _personal_document(world.settings, world.manager, 3, "A note with a broken extraction. " * 3)
     conn = dbm.connect(world.settings.db_file)
     try:
+        stored = conn.execute("SELECT raw_response FROM extractions WHERE document_id=?", (document,)).fetchone()[0]
         conn.execute("UPDATE extractions SET raw_response='not json' WHERE document_id=?", (document,))
         conn.commit()
     finally:
         conn.close()
-    made = _contribute(world, world.ben, document)
-    failed = made.json()["contribution"]
-    assert (made.status_code, failed["state"], failed["reason"]) == (201, "failed", "extraction_unreadable")
+    # The firewall reads the units of the extraction: an extraction that is not JSON is refused at the copy, and no contribution is made.
+    refused = _contribute(world, world.ben, document)
+    assert (refused.status_code, refused.json()) == (409, {"error": "extraction_unreadable"})
+    # The copy passed the firewall, and its stored extraction breaks before the merge job runs: the merge fails.
+    conn = dbm.connect(world.settings.db_file)
+    try:
+        conn.execute("UPDATE extractions SET raw_response=? WHERE document_id=?", (stored, document))
+        row = contributions.contribute_direct(conn, kb_id=world.kb["id"], source_kb_id=world.manager.personal_kb_for(3).id, source_document_id=document, contributor_account_id=3, approved=False)
+        conn.execute("UPDATE extractions SET raw_response='not json' WHERE document_id=?", (row["document_id"],))
+        conn.commit()
+    finally:
+        conn.close()
+    run_waiting_merge_jobs(world.settings)
+    (failed,) = world.client.get(f"{world.base}/contributions", headers=world.ben).json()["contributions"]
+    assert (failed["state"], failed["reason"]) == ("failed", "extraction_unreadable")
     # The copy of a failed contribution is not visible.
     assert world.client.get(f"{world.base}/document?id={failed['document']}").status_code == 404
     assert world.client.get(f"{world.base}/contributions").json()["contributions"] == []
@@ -287,6 +329,104 @@ def test_failed_merge_job_and_retry(world, monkeypatch: pytest.MonkeyPatch) -> N
         conn.close()
     other = _personal_document(world.settings, world.manager, 3, "A note for another embedding model. " * 3)
     assert _contribute(world, world.ben, other).json()["contribution"]["reason"] == "embedding_model_unavailable"
+
+
+# --- the firewall as a projection (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9) -----------------------------------
+
+
+def _units(world, kb_id: int) -> dict[str, object]:
+    """The units of one knowledge base: entities (name → worldview, same_as, based_on), relations (source, type, target, worldview), and observations (text → worldviews of the evidence rows)."""
+    conn = _db(world)
+    try:
+        entities = {}
+        for r in conn.execute("SELECT name, worldview, props FROM entities WHERE kb_id=?", (kb_id,)):
+            props = json.loads(r["props"] or "{}")
+            entities[r["name"]] = (r["worldview"], props.get("same_as"), props.get("based_on"))
+        relations = sorted(
+            tuple(r)
+            for r in conn.execute("SELECT s.name, r.type, t.name, r.worldview FROM relations r JOIN entities s ON s.id = r.source_id JOIN entities t ON t.id = r.target_id WHERE r.kb_id=?", (kb_id,))
+        )
+        observations: dict[str, list[str | None]] = {}
+        for r in conn.execute("SELECT p.literal_text, e.worldview FROM propositions p JOIN proposition_evidence e ON e.proposition_id = p.id WHERE p.kb_id=? AND p.predicate='observation'", (kb_id,)):
+            observations.setdefault(r[0], []).append(r[1])
+        return {"entities": entities, "relations": relations, "observations": observations}
+    finally:
+        conn.close()
+
+
+def _stored_extraction(world, document_id: str) -> dict:
+    conn = _db(world)
+    try:
+        return json.loads(conn.execute("SELECT raw_response FROM extractions WHERE document_id=? ORDER BY id DESC LIMIT 1", (document_id,)).fetchone()[0])
+    finally:
+        conn.close()
+
+
+def test_e2e_real_knowledge_base_takes_only_the_real_statements_and_fictional_takes_all(world, no_llm) -> None:
+    client, kb_id = world.client, world.kb["id"]
+    stories = client.post("/kb", json={"label": "Stories", "knowledge_type": "fictional"}, headers=world.ann).json()["knowledge_base"]
+    document = _personal_document(world.settings, world.manager, 2, "A novel that is set in Seoul, and facts about Seoul. " * 3, extraction=MIXED)
+    personal_id = world.manager.personal_kb_for(2).id
+    conn = _db(world)
+    try:
+        # The preview of a view: the counts before the user confirms (Section 9).
+        assert contributions.transfer_preview(conn, source_kb_id=personal_id, source_document_id=document, target_type="real") == {"refusal": None, "kept_statements": 4, "dropped_statements": 4}
+        assert contributions.transfer_preview(conn, source_kb_id=personal_id, source_document_id=document, target_type="fictional") == {"refusal": None, "kept_statements": 8, "dropped_statements": 0}
+    finally:
+        conn.close()
+
+    # To the ``real`` knowledge base: the response tells the counts of the projection.
+    made = client.post(f"/api/v1/kbs/{world.kb['number']}/contributions", json={"document_id": document}, headers=world.ann)
+    assert made.status_code == 201, made.text
+    assert (made.json()["kept_statements"], made.json()["dropped_statements"]) == (4, 4)
+    copy_id = made.json()["contribution"]["document_id"]
+    units = _units(world, kb_id)
+    # ``Hong Gildong`` stays as a fictional entity, because a real relation needs it; it has no ``same_as`` (I2), only ``based_on``. ``Dragon`` and each fictional statement are not in K.
+    assert units["entities"] == {"Seoul": ("real", ["wd:Q8684"], None), "Korea": ("real", None, None), "Hong Gildong": ("fictional", None, ["wd:Q1"])}
+    assert units["relations"] == [("Hong Gildong", "cites", "Seoul", "real"), ("Seoul", "part_of", "Korea", "real")]
+    assert units["observations"] == {"The capital of Korea.": ["real"], "A country in East Asia.": ["real"]}
+    # The copy stores the projected extraction, thus a later transfer from K reads only what passed.
+    stored = _stored_extraction(world, copy_id)
+    assert [(e["name"], e["worldview"], e.get("fictional_observations")) for e in stored["entities"]] == [("Seoul", "real", []), ("Korea", "real", None), ("Hong Gildong", "fictional", [])]
+    assert [(r["source"], r["target"], r["worldview"]) for r in stored["relations"]] == [("Seoul", "Korea", "real"), ("Hong Gildong", "Seoul", "real")]
+
+    # To the ``fictional`` knowledge base: each unit passes, and no entity has ``same_as`` there (I2).
+    taken = _contribute(SimpleNamespace(client=client, base=f"/kb/{stories['number']}"), world.ann, document)
+    assert (taken.status_code, taken.json()["contribution"]["state"]) == (201, "visible")
+    fictional = _units(world, stories["id"])
+    assert fictional["entities"] == {"Seoul": ("real", None, ["wd:Q8684"]), "Korea": ("real", None, None), "Hong Gildong": ("fictional", None, ["wd:Q1"]), "Dragon": ("fictional", None, None)}
+    assert fictional["relations"] == [("Dragon", "cites", "Seoul", "fictional"), ("Hong Gildong", "cites", "Seoul", "real"), ("Seoul", "part_of", "Korea", "real")]
+    assert fictional["observations"] == {"The capital of Korea.": ["real"], "A dragon sleeps under Seoul.": ["fictional"], "A country in East Asia.": ["real"], "A hero who lives under Seoul.": ["fictional"], "A dragon of the novel.": ["fictional"]}
+    assert _stored_extraction(world, taken.json()["contribution"]["document"]) == MIXED
+    assert no_llm == []
+
+
+def test_real_knowledge_base_refuses_a_document_that_is_not_judged_or_has_no_real_statement(world) -> None:
+    client, kb_id = world.client, world.kb["id"]
+    stories = client.post("/kb", json={"label": "Stories", "knowledge_type": "fictional"}, headers=world.ann).json()["knowledge_base"]
+    unjudged = {key: value for key, value in EXTRACTION.items() if key not in ("entities", "relations")}
+    unjudged["entities"] = [{k: v for k, v in e.items() if k != "worldview"} for e in EXTRACTION["entities"]]
+    unjudged["relations"] = [{k: v for k, v in r.items() if k != "worldview"} for r in EXTRACTION["relations"]]
+    old = _personal_document(world.settings, world.manager, 2, "A document from before the judgement. " * 3, extraction=unjudged)
+    only_fiction = _personal_document(world.settings, world.manager, 2, "A document with fiction only. " * 3, extraction={
+        "summary": "A dragon of a novel.",
+        "key_claims": [],
+        "entities": [{"name": "Dragon", "type": "Concept", "aliases": [], "worldview": "fictional", "observations": [], "fictional_observations": ["A dragon of the novel."]}],
+        "relations": [],
+    })
+    # A unit that is not judged: the remedy is a judgement or a regeneration of the document.
+    assert (lambda r: (r.status_code, r.json()))(_contribute(world, world.ann, old)) == (403, {"error": "worldview_unjudged", "target_worldview": "real", "operation": "contribute"})
+    assert (lambda r: (r.status_code, r.json()))(_contribute(world, world.ann, only_fiction)) == (403, {"error": "worldview_no_real_statement", "target_worldview": "real", "operation": "contribute"})
+    conn = _db(world)
+    try:
+        # A refusal leaves no copy and no contribution in K.
+        assert conn.execute("SELECT COUNT(*) FROM documents WHERE kb_id=?", (kb_id,)).fetchone()[0] == 0
+        assert kb_collab.list_contributions(conn, kb_id) == []
+    finally:
+        conn.close()
+    # A ``fictional`` knowledge base takes the two documents: each unit passes, also a unit that is not judged.
+    stories_base = SimpleNamespace(client=client, base=f"/kb/{stories['number']}")
+    assert [_contribute(stories_base, world.ann, d).status_code for d in (old, only_fiction)] == [201, 201]
 
 
 # --- Sections 9.4 and 9.6 -------------------------------------------------------------------------------------------
@@ -376,7 +516,7 @@ def test_pending_contribution_is_approved_or_rejected(world, no_llm) -> None:
     conn = dbm.connect(world.settings.db_file)
     try:
         for document in documents:
-            copy_id = contributions.copy_document(conn, source_document_id=document, source_kb_id=personal_id, target_kb_id=kb_id, hidden=True)
+            copy_id = contributions.copy_document(conn, source_document_id=document, source_kb_id=personal_id, target_kb_id=kb_id, hidden=True).document_id
             numbers.append(kb_collab.add_contribution(conn, kb_id=kb_id, document_id=copy_id, origin="direct", state="pending", contributor_account_id=3, source_kb_id=personal_id, source_document_id=document, root_kb_id=personal_id, root_document_id=document))
         conn.commit()
     finally:
@@ -420,7 +560,7 @@ def test_new_content_of_the_root_updates_the_copies_without_approval(world, no_l
     client, kb_id = world.client, world.kb["id"]
     personal = world.manager.personal_kb_for(3)
     followed = _personal_document(world.settings, world.manager, 3, "The first version of a page about Korea. " * 3, url="https://example.org/followed", extraction=EXTRACTION)
-    stopped = _personal_document(world.settings, world.manager, 3, "The first version of another page. " * 3, url="https://example.org/stopped", extraction={**EXTRACTION, "entities": [{"name": "Jeju", "type": "Concept", "aliases": [], "observations": ["An island."]}], "relations": []})
+    stopped = _personal_document(world.settings, world.manager, 3, "The first version of another page. " * 3, url="https://example.org/stopped", extraction=_judged({**EXTRACTION, "entities": [{"name": "Jeju", "type": "Concept", "aliases": [], "observations": ["An island."]}], "relations": []}))
     first = _contribute(world, world.ben, followed).json()["contribution"]
     second = _contribute(world, world.ben, stopped).json()["contribution"]
     assert client.patch(f"{world.base}/contributions/{first['number']}", json={"action": "approve"}, headers=world.ann).status_code == 200
@@ -428,7 +568,7 @@ def test_new_content_of_the_root_updates_the_copies_without_approval(world, no_l
     # The personal knowledge base becomes private after the contribution (CT26): the revisions still go.
     assert client.patch("/@ben/", json={"is_public": False}, headers=world.ben).status_code == 200
 
-    revised = {**EXTRACTION, "entities": [EXTRACTION["entities"][0], {"name": "Incheon", "type": "Concept", "aliases": [], "observations": ["A port city."]}], "relations": [{"source": "Incheon", "target": "Korea", "type": "part_of"}]}
+    revised = _judged({**EXTRACTION, "entities": [EXTRACTION["entities"][0], {"name": "Incheon", "type": "Concept", "aliases": [], "observations": ["A port city."]}], "relations": [{"source": "Incheon", "target": "Korea", "type": "part_of"}]})
     _new_version(world, followed, personal.id, "The second version of a page about Korea. " * 3, revised)
     _new_version(world, stopped, personal.id, "The second version of another page. " * 3, revised)
     assert no_llm == []

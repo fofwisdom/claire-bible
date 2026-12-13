@@ -76,11 +76,11 @@ def _setup_world(tmp_path: Path, *, provider: str = "mock") -> SimpleNamespace:
 def _valid_payload(*, entities: list[dict] | None = None, relations: list[dict] | None = None, summary: str = "OpenAI가 추론 모델 아키텍처와 구조화 출력 기능을 공개했다.", detail: str | None = None, key_claims: list[str] | None = None, evidence: list[dict] | None = None, model: str | None = None) -> dict:
     adoc = detail if detail is not None else ("= 추론 모델 분석\n\n== 핵심 구조\n\nOpenAI는 *추론 파이프라인* 과 _구조화 출력_ 을 공개했다.\n\n[quote, OpenAI]\n____\nReasoning and structured output pipeline.\n____\n\n'''\n\n참고 링크: https://openai.com[공식 문서]\n")
     default_entities = entities if entities is not None else [
-        {"name": "OpenAI", "type": "Org", "aliases": [], "observations": ["Published reasoning architecture"]},
-        {"name": "ReasoningEngine", "type": "Concept", "aliases": [], "observations": ["Supports structured outputs"]},
+        {"name": "OpenAI", "type": "Org", "worldview": "real", "aliases": [], "observations": ["Published reasoning architecture"]},
+        {"name": "ReasoningEngine", "type": "Concept", "worldview": "real", "aliases": [], "observations": ["Supports structured outputs"]},
     ]
     default_relations = relations if relations is not None else [
-        {"source": "OpenAI", "target": "ReasoningEngine", "type": "uses"},
+        {"source": "OpenAI", "target": "ReasoningEngine", "type": "uses", "worldview": "real"},
     ]
     body: dict = {
         "schema_version": ce.CLIENT_EXTRACTION_SCHEMA_VERSION,
@@ -120,8 +120,8 @@ def test_pending_isolation_in_server_usercontent_and_federation_actors(tmp_path:
         admin_session = accounts_store.create_account_session(conn, account_id=1, scope="owner", now=time.time())
 
         # Federation actors must exclude pending docs and serve extracted docs.
-        assert actors.personal_article(conn, kb_id=world.alice_kb.id, document_id=alice_doc.id, actor_iri="https://example.org/u/alice", origin=ORIGIN) is None
-        assert actors.personal_article(conn, kb_id=world.alice_kb.id, document_id=extracted_doc.id, actor_iri="https://example.org/u/alice", origin=ORIGIN) is not None
+        assert actors.personal_article(conn, kb_id=world.alice_kb.id, document_id=alice_doc.id, actor_iri="https://example.org/u/alice", origin=ORIGIN, knowledge_type="fictional") is None
+        assert actors.personal_article(conn, kb_id=world.alice_kb.id, document_id=extracted_doc.id, actor_iri="https://example.org/u/alice", origin=ORIGIN, knowledge_type="fictional") is not None
         assert actors._visible_document(conn, world.alice_kb.id, {"state": "visible", "document_id": alice_doc.id}) is None
         assert actors._visible_document(conn, world.alice_kb.id, {"state": "visible", "document_id": extracted_doc.id}) is not None
 
@@ -338,7 +338,7 @@ def test_layer2_layer3_gates_reject_invalid_payloads_with_zero_partial_writes(tm
 
     # PO1 (a): relation confidence and the agent-only content fields are not in the schema; a payload that sends one gets the normal schema error.
     for removed_field, removed_value in (("confidence", 0.9), ("fact", "OpenAI uses ReasoningEngine"), ("valid_from", "2024-01-01"), ("evidence", [{"quote": "OpenAI"}])):
-        res_removed = _run_submit(_valid_payload(relations=[{"source": "OpenAI", "target": "ReasoningEngine", "type": "uses", removed_field: removed_value}]))
+        res_removed = _run_submit(_valid_payload(relations=[{"source": "OpenAI", "target": "ReasoningEngine", "type": "uses", "worldview": "real", removed_field: removed_value}]))
         assert res_removed["ok"] is False and [(e["code"], e["field"]) for e in res_removed["errors"]] == [("schema_validation_error", f"relations.0.{removed_field}")]
 
     # 2. Layer 3 summary + AsciiDoc leaks
@@ -352,14 +352,14 @@ def test_layer2_layer3_gates_reject_invalid_payloads_with_zero_partial_writes(tm
 
     # 3. Cross-KB entity reference + domain/range + hard invariant + bad evidence span
     bad_entities = [
-        {"name": "OpenAI", "type": "Org", "entity_id": "ent_shared_only"},
-        {"name": "GPT-4", "type": "Model", "aliases": ["GPT-3"], "observations": ["Collision test"]},
-        {"name": "MyTool", "type": "Tool", "proposed_type": "Invalid-Case"},
-        {"name": "OtherTool", "type": "Tool"},
+        {"name": "OpenAI", "type": "Org", "worldview": "real", "entity_id": "ent_shared_only"},
+        {"name": "GPT-4", "type": "Model", "worldview": "real", "aliases": ["GPT-3"], "observations": ["Collision test"]},
+        {"name": "MyTool", "type": "Tool", "worldview": "real", "proposed_type": "Invalid-Case"},
+        {"name": "OtherTool", "type": "Tool", "worldview": "real"},
     ]
     bad_relations = [
-        {"source": "MyTool", "target": "OtherTool", "type": "authored_by"},
-        {"source": "MyTool", "target": "MyTool", "type": "uses"},
+        {"source": "MyTool", "target": "OtherTool", "type": "authored_by", "worldview": "real"},
+        {"source": "MyTool", "target": "MyTool", "type": "uses", "worldview": "real"},
     ]
     bad_evidence = [{"start": 0, "end": 10, "quote": "non matching"}, {"quote": "nonexistent sentence"}]
     res_ont = _run_submit(_valid_payload(entities=bad_entities, relations=bad_relations, evidence=bad_evidence))
@@ -506,10 +506,10 @@ def test_option_b_embedding_failure_rolls_back_atomically_and_dual_embeds_aed7(t
     re_payload = _valid_payload(
         summary="Anthropic가 Constitutional AI 기반 모델 아키텍처를 공개했다.",
         entities=[
-            {"name": "Anthropic", "type": "Org", "aliases": [], "observations": ["Developed Constitutional AI"]},
-            {"name": "ClaudeCore", "type": "Concept", "aliases": [], "observations": ["Safety alignment approach"]},
+            {"name": "Anthropic", "type": "Org", "worldview": "real", "aliases": [], "observations": ["Developed Constitutional AI"]},
+            {"name": "ClaudeCore", "type": "Concept", "worldview": "real", "aliases": [], "observations": ["Safety alignment approach"]},
         ],
-        relations=[{"source": "Anthropic", "target": "ClaudeCore", "type": "uses"}],
+        relations=[{"source": "Anthropic", "target": "ClaudeCore", "type": "uses", "worldview": "real"}],
     )
     re_ok = ce.submit_client_extraction(
         world.settings.db_file,
@@ -626,8 +626,8 @@ def test_precomputed_entity_id_and_target_space_embeddings_avoid_duplicate_calls
     counting = _CountingEmbedProvider()
     payload = _valid_payload(
         entities=[
-            {"name": "OpenAI", "type": "Org", "entity_id": "ent_existing_org", "aliases": [], "observations": ["Published reasoning architecture"]},
-            {"name": "ReasoningEngine", "type": "Concept", "aliases": [], "observations": ["Supports structured outputs"]},
+            {"name": "OpenAI", "type": "Org", "worldview": "real", "entity_id": "ent_existing_org", "aliases": [], "observations": ["Published reasoning architecture"]},
+            {"name": "ReasoningEngine", "type": "Concept", "worldview": "real", "aliases": [], "observations": ["Supports structured outputs"]},
         ]
     )
     res = ce.submit_client_extraction(
@@ -931,10 +931,10 @@ def test_force_reingest_restage_and_force_claim_reextraction(tmp_path: Path) -> 
         payload=_valid_payload(
             model="gemini-3.8-flash",
             entities=[
-                {"name": "OldOnlyEntity", "type": "Concept", "aliases": [], "observations": ["First pass only"]},
-                {"name": "GraphRAG", "type": "Framework", "aliases": [], "observations": ["First pass shared"]},
+                {"name": "OldOnlyEntity", "type": "Concept", "worldview": "real", "aliases": [], "observations": ["First pass only"]},
+                {"name": "GraphRAG", "type": "Framework", "worldview": "real", "aliases": [], "observations": ["First pass shared"]},
             ],
-            relations=[{"source": "GraphRAG", "target": "OldOnlyEntity", "type": "uses"}],
+            relations=[{"source": "GraphRAG", "target": "OldOnlyEntity", "type": "uses", "worldview": "real"}],
         ),
         kb_settings=world.settings,
         root_settings=world.settings,
@@ -983,10 +983,10 @@ def test_force_reingest_restage_and_force_claim_reextraction(tmp_path: Path) -> 
             model="claude-sonnet-4-6",
             summary="GraphRAG는 지식 그래프와 벡터 검색을 결합해 다중 홉 추론 정확도를 높인다.",
             entities=[
-                {"name": "GraphRAG", "type": "Framework", "aliases": [], "observations": ["Second pass updated"]},
-                {"name": "VectorSearch", "type": "Concept", "aliases": [], "observations": ["Combined with GraphRAG"]},
+                {"name": "GraphRAG", "type": "Framework", "worldview": "real", "aliases": [], "observations": ["Second pass updated"]},
+                {"name": "VectorSearch", "type": "Concept", "worldview": "real", "aliases": [], "observations": ["Combined with GraphRAG"]},
             ],
-            relations=[{"source": "GraphRAG", "target": "VectorSearch", "type": "uses"}],
+            relations=[{"source": "GraphRAG", "target": "VectorSearch", "type": "uses", "worldview": "real"}],
         ),
         kb_settings=world.settings,
         root_settings=world.settings,
@@ -1072,10 +1072,10 @@ def test_force_reingest_lifts_tombstones_refetches_in_place_and_purges_old_extra
         payload=_valid_payload(
             model="gemini-3.8-flash",
             entities=[
-                {"name": "GraphRAG", "type": "Framework", "proposed_type": "graph_framework", "aliases": [], "observations": ["First pass"]},
-                {"name": "OldConcept", "type": "Concept", "aliases": [], "observations": ["Stale concept"]},
+                {"name": "GraphRAG", "type": "Framework", "worldview": "real", "proposed_type": "graph_framework", "aliases": [], "observations": ["First pass"]},
+                {"name": "OldConcept", "type": "Concept", "worldview": "real", "aliases": [], "observations": ["Stale concept"]},
             ],
-            relations=[{"source": "GraphRAG", "target": "OldConcept", "type": "uses"}],
+            relations=[{"source": "GraphRAG", "target": "OldConcept", "type": "uses", "worldview": "real"}],
         ),
         kb_settings=world.settings,
         root_settings=world.settings,
@@ -1107,10 +1107,10 @@ def test_force_reingest_lifts_tombstones_refetches_in_place_and_purges_old_extra
             model="claude-sonnet-4-6",
             summary="Rust 네트워킹 아키텍처로 전면 재작성된 문서를 반영한다.",
             entities=[
-                {"name": "Rust", "type": "Tool", "aliases": [], "observations": ["Systems language"]},
-                {"name": "Smoltcp", "type": "Framework", "aliases": [], "observations": ["User-space TCP/IP"]},
+                {"name": "Rust", "type": "Tool", "worldview": "real", "aliases": [], "observations": ["Systems language"]},
+                {"name": "Smoltcp", "type": "Framework", "worldview": "real", "aliases": [], "observations": ["User-space TCP/IP"]},
             ],
-            relations=[{"source": "Smoltcp", "target": "Rust", "type": "uses"}],
+            relations=[{"source": "Smoltcp", "target": "Rust", "type": "uses", "worldview": "real"}],
         ),
         kb_settings=world.settings,
         root_settings=world.settings,
@@ -1256,7 +1256,7 @@ def test_an_agent_commit_by_entity_id_keeps_the_alias_rules_of_the_resolver(tmp_
     finally:
         conn.close()
 
-    payload = _valid_payload(entities=[{"name": "Broadcom", "type": "Org", "entity_id": "ent_broadcom", "aliases": ["AVGO", "VMware", "Broadcom Limited"], "observations": ["bought VMware"]}], relations=[])
+    payload = _valid_payload(entities=[{"name": "Broadcom", "type": "Org", "worldview": "real", "entity_id": "ent_broadcom", "aliases": ["AVGO", "VMware", "Broadcom Limited"], "observations": ["bought VMware"]}], relations=[])
     res = ce.submit_client_extraction(world.settings.db_file, kb_id=kb_id, account_id=world.alice.id, document_id=doc_id, claim_token=claim["claim_token"], expected_content_hash=claim["content_hash"], payload=payload, kb_settings=world.settings, root_settings=world.settings)
     assert res["ok"] is True and res["entities_linked"] == 1
 
@@ -1289,12 +1289,12 @@ def test_unknown_types_and_a_raw_slice_summary_are_warnings_and_store_as_on_the_
     # The verdict gate gave `summary_raw_slice_200` for this summary before PO4 (b). The metadata line goes away in the clean-up.
     raw_slice = raw[:79]
     summary = "Source: example\n" + raw_slice
-    entities = [{"name": "OpenAI", "type": "Org", "aliases": [], "observations": ["Forks Gadget"]}, {"name": "Gadget", "type": " Gizmo ", "aliases": [], "observations": ["A gizmo of OpenAI"]}]
-    relations = [{"source": "OpenAI", "target": "Gadget", "type": "forks_into"}]
+    entities = [{"name": "OpenAI", "type": "Org", "worldview": "real", "aliases": [], "observations": ["Forks Gadget"]}, {"name": "Gadget", "type": " Gizmo ", "worldview": "real", "aliases": [], "observations": ["A gizmo of OpenAI"]}]
+    relations = [{"source": "OpenAI", "target": "Gadget", "type": "forks_into", "worldview": "real"}]
     payload = _valid_payload(entities=entities, relations=relations, summary=summary, model="gemini-3.8-flash")
 
     # An abstract TBox class is still an error.
-    abstract = _submit(_valid_payload(entities=[*entities[:1], {"name": "Gadget", "type": "Work", "aliases": [], "observations": ["Abstract"]}], relations=relations, summary=summary, model="gemini-3.8-flash"), dry_run=True)
+    abstract = _submit(_valid_payload(entities=[*entities[:1], {"name": "Gadget", "type": "Work", "worldview": "real", "aliases": [], "observations": ["Abstract"]}], relations=relations, summary=summary, model="gemini-3.8-flash"), dry_run=True)
     assert abstract["ok"] is False and [e["code"] for e in abstract["errors"]] == ["tbox_abstract_class", "dangling_relation_endpoint"]
 
     dry = _submit(payload, dry_run=True)
@@ -1348,29 +1348,6 @@ def test_a_commit_gives_the_silvercord_address(tmp_path: Path) -> None:
     assert commit("no_address", None)["permalink_url"] is None
 
 
-def test_an_agent_commit_returns_the_campaign_notices_of_the_api_path(tmp_path: Path) -> None:
-    """`D19`: the agent commit runs `notices_for_ingest`, which gives the standing notice one time for each account and day. The commit result returns the notices with the shape of `IngestReport.notices` of the API path, thus the user gets the notice of the day (`PP2` audit 1, S1)."""
-    from claire.collaboration import campaign
-
-    world = _setup_world(tmp_path)
-    kb_id = world.alice_kb.id
-    results: list[dict[str, Any]] = []
-    for text in ("OpenAI builds ReasoningEngine.", "OpenAI sells ReasoningEngine."):
-        conn = dbm.connect_existing(world.settings.db_file)
-        try:
-            staged = ce.stage_source(conn, kb_id=kb_id, account_id=world.alice.id, url_or_text=text, title=text, settings=world.settings)
-            claim = ce.claim_staged_source(conn, kb_id=kb_id, account_id=world.alice.id, document_id=staged["document_id"], client_id="antigravity")
-        finally:
-            conn.close()
-        dry = ce.submit_client_extraction(world.settings.db_file, kb_id=kb_id, account_id=world.alice.id, document_id=staged["document_id"], claim_token=claim["claim_token"], expected_content_hash=claim["content_hash"], payload=_valid_payload(), dry_run=True, kb_settings=world.settings, root_settings=world.settings)
-        assert dry["ok"] is True and "notices" not in dry
-        results.append(ce.submit_client_extraction(world.settings.db_file, kb_id=kb_id, account_id=world.alice.id, document_id=staged["document_id"], claim_token=claim["claim_token"], expected_content_hash=claim["content_hash"], payload=_valid_payload(), kb_settings=world.settings, root_settings=world.settings))
-    first, second = results
-    assert first["notices"] == [{"code": campaign.STANDING, "message": campaign.notice_text({"code": campaign.STANDING})}]
-    # The notice of the day is used up by the first commit of the day.
-    assert second["notices"] == []
-
-
 def _reextract_world(tmp_path: Path) -> tuple[SimpleNamespace, str, str]:
     """A document that an agent commit extracted (entities GraphRAG and VectorSearch, only from this document), opened again for a new extraction. Return the world, the document id, and the id of GraphRAG."""
     world = _setup_world(tmp_path)
@@ -1382,7 +1359,7 @@ def _reextract_world(tmp_path: Path) -> tuple[SimpleNamespace, str, str]:
         claim = ce.claim_staged_source(conn, kb_id=kb_id, account_id=world.alice.id, document_id=doc_id, client_id="antigravity")
     finally:
         conn.close()
-    first = _valid_payload(entities=[{"name": "GraphRAG", "type": "Framework", "aliases": [], "observations": ["First pass"]}, {"name": "VectorSearch", "type": "Concept", "aliases": [], "observations": ["A retrieval method"]}], relations=[{"source": "GraphRAG", "target": "VectorSearch", "type": "uses"}])
+    first = _valid_payload(entities=[{"name": "GraphRAG", "type": "Framework", "worldview": "real", "aliases": [], "observations": ["First pass"]}, {"name": "VectorSearch", "type": "Concept", "worldview": "real", "aliases": [], "observations": ["A retrieval method"]}], relations=[{"source": "GraphRAG", "target": "VectorSearch", "type": "uses", "worldview": "real"}])
     res = ce.submit_client_extraction(world.settings.db_file, kb_id=kb_id, account_id=world.alice.id, document_id=doc_id, claim_token=claim["claim_token"], expected_content_hash=claim["content_hash"], payload=first, kb_settings=world.settings, root_settings=world.settings)
     assert res["ok"] is True and res["committed"] is True
     conn = dbm.connect_existing(world.settings.db_file)
@@ -1400,7 +1377,7 @@ def test_a_reextraction_that_names_an_entity_of_the_earlier_run_by_entity_id_com
     """The clean-up of the earlier run (`D22`) must not prune an entity that the payload names by `entity_id`: the dry run and the commit agree, and the commit merges into the entity (EXTRACTION_PATH_PARITY_DESIGN.md Section 14, `PP2` audit 1, B1)."""
     world, doc_id, graphrag_id = _reextract_world(tmp_path)
     kb_id = world.alice_kb.id
-    payload = _valid_payload(entities=[{"name": "GraphRAG", "type": "Framework", "entity_id": graphrag_id, "aliases": ["Graph RAG"], "observations": ["Second pass"]}, {"name": "KnowledgeGraph", "type": "Concept", "aliases": [], "observations": ["A typed graph"]}], relations=[{"source": "GraphRAG", "target": "KnowledgeGraph", "type": "uses"}])
+    payload = _valid_payload(entities=[{"name": "GraphRAG", "type": "Framework", "worldview": "real", "entity_id": graphrag_id, "aliases": ["Graph RAG"], "observations": ["Second pass"]}, {"name": "KnowledgeGraph", "type": "Concept", "worldview": "real", "aliases": [], "observations": ["A typed graph"]}], relations=[{"source": "GraphRAG", "target": "KnowledgeGraph", "type": "uses", "worldview": "real"}])
 
     def _submit(dry_run: bool) -> dict:
         return ce.submit_client_extraction(world.settings.db_file, kb_id=kb_id, account_id=world.alice.id, document_id=doc_id, claim_token=world.claim["claim_token"], expected_content_hash=world.claim["content_hash"], payload=payload, dry_run=dry_run, kb_settings=world.settings, root_settings=world.settings)
@@ -1427,7 +1404,7 @@ def test_a_reextraction_with_a_relation_reference_to_an_entity_of_the_earlier_ru
     """A relation `source_id` / `target_id` to an entity that only the earlier run gave: the clean-up of the earlier run keeps the entity, thus the relation is stored and is not dropped as `dangling_relation_endpoint` (`PP2` audit 1, B1)."""
     world, doc_id, graphrag_id = _reextract_world(tmp_path)
     kb_id = world.alice_kb.id
-    payload = _valid_payload(entities=[{"name": "KnowledgeGraph", "type": "Concept", "aliases": [], "observations": ["A typed graph"]}], relations=[{"source": "GraphRAG", "source_id": graphrag_id, "target": "KnowledgeGraph", "type": "uses"}, {"source": "KnowledgeGraph", "target": "GraphRAG", "target_id": graphrag_id, "type": "related_to"}])
+    payload = _valid_payload(entities=[{"name": "KnowledgeGraph", "type": "Concept", "worldview": "real", "aliases": [], "observations": ["A typed graph"]}], relations=[{"source": "GraphRAG", "source_id": graphrag_id, "target": "KnowledgeGraph", "type": "uses", "worldview": "real"}, {"source": "KnowledgeGraph", "target": "GraphRAG", "target_id": graphrag_id, "type": "related_to", "worldview": "real"}])
 
     def _submit(dry_run: bool) -> dict:
         return ce.submit_client_extraction(world.settings.db_file, kb_id=kb_id, account_id=world.alice.id, document_id=doc_id, claim_token=world.claim["claim_token"], expected_content_hash=world.claim["content_hash"], payload=payload, dry_run=dry_run, kb_settings=world.settings, root_settings=world.settings)
@@ -1484,14 +1461,20 @@ def _pp3_requests_by_kind(result: dict) -> dict[str, list[dict]]:
 
 
 def _pp3_acme_payload(**extra: Any) -> dict:
-    return {**_valid_payload(entities=[{"name": "Acme Corp", "type": "Org", "aliases": [], "observations": ["Announced a new robot line"]}], relations=[], model="claude-sonnet-4-6"), **extra}
+    return {**_valid_payload(entities=[{"name": "Acme Corp", "type": "Org", "worldview": "real", "aliases": [], "observations": ["Announced a new robot line"]}], relations=[], model="claude-sonnet-4-6"), **extra}
 
 
-def test_pp3_v2_payload_and_payload_without_version_are_refused(tmp_path: Path) -> None:
+def test_old_payload_versions_and_payload_without_version_are_refused(tmp_path: Path) -> None:
     world = _setup_world(tmp_path)
     doc_id, claim = _pp3_stage(world, "OpenAI released ReasoningEngine.", title="Version Doc")
-    v2 = _pp3_submit(world, doc_id, claim, {**_valid_payload(), "schema_version": "agent-extract-v2"}, dry_run=True)
-    assert v2["ok"] is False and [e["code"] for e in v2["errors"]] == ["unsupported_schema_version"]
+    # `agent-extract-v4` closes the earlier versions at once (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 5).
+    for old_version in ("agent-extract-v2", "agent-extract-v3"):
+        old = _pp3_submit(world, doc_id, claim, {**_valid_payload(), "schema_version": old_version}, dry_run=True)
+        assert old["ok"] is False and [e["code"] for e in old["errors"]] == ["unsupported_schema_version"], old_version
+    # A payload in the shape of `agent-extract-v3` (no worldview of the units) fails the schema too: the version error comes first.
+    v3_shape = {**_valid_payload(entities=[{"name": "Acme Corp", "type": "Org", "aliases": [], "observations": ["Announced a new robot line"]}], relations=[]), "schema_version": "agent-extract-v3"}
+    v3 = _pp3_submit(world, doc_id, claim, v3_shape, dry_run=True)
+    assert v3["ok"] is False and [(e["field"], e["code"]) for e in v3["errors"]] == [("schema_version", "unsupported_schema_version"), ("entities.0.worldview", "schema_validation_error")]
     no_version = {k: v for k, v in _valid_payload().items() if k != "schema_version"}
     missing = _pp3_submit(world, doc_id, claim, no_version, dry_run=True)
     assert missing["ok"] is False and [(e["field"], e["code"]) for e in missing["errors"]] == [("schema_version", "schema_validation_error")]
@@ -1615,7 +1598,7 @@ def test_pp3_entity_id_reference_goes_through_the_resolver_as_a_same_answer(tmp_
     world = _setup_world(tmp_path)
     _pp3_seed(world, Entity(id="ent_omega", type="Concept", name="Omega Gadget", aliases=[], observations=["A stored concept"], sources=["doc_seed"]))
     doc_id, claim = _pp3_stage(world, "Zeta Widget is described here.", title="Zeta Doc")
-    payload = _valid_payload(entities=[{"name": "Zeta Widget", "type": "Concept", "entity_id": "ent_omega", "aliases": [], "observations": ["Described in the new document"]}], relations=[], model="claude-sonnet-4-6")
+    payload = _valid_payload(entities=[{"name": "Zeta Widget", "type": "Concept", "worldview": "real", "entity_id": "ent_omega", "aliases": [], "observations": ["Described in the new document"]}], relations=[], model="claude-sonnet-4-6")
     dry = _pp3_submit(world, doc_id, claim, payload, dry_run=True)
     assert dry["ok"] is True
     [same] = _pp3_requests_by_kind(dry)["same_entity"]
@@ -1641,7 +1624,7 @@ def test_pp3_different_answer_to_a_request_that_entity_id_answers_gives_judgemen
     world = _setup_world(tmp_path)
     _pp3_seed(world, Entity(id="ent_omega", type="Concept", name="Omega Gadget", aliases=[], observations=["A stored concept"], sources=["doc_seed"]))
     doc_id, claim = _pp3_stage(world, "Zeta Widget is described here.", title="Zeta Doc")
-    payload = _valid_payload(entities=[{"name": "Zeta Widget", "type": "Concept", "entity_id": "ent_omega", "aliases": [], "observations": ["Described in the new document"]}], relations=[], model="claude-sonnet-4-6")
+    payload = _valid_payload(entities=[{"name": "Zeta Widget", "type": "Concept", "worldview": "real", "entity_id": "ent_omega", "aliases": [], "observations": ["Described in the new document"]}], relations=[], model="claude-sonnet-4-6")
     first = _pp3_submit(world, doc_id, claim, payload, dry_run=True)
     [same] = _pp3_requests_by_kind(first)["same_entity"]
     assert same["status"] == "answered_by_entity_id"
@@ -1662,7 +1645,7 @@ def test_pp3_gate_1_merge_into_another_entity_gives_entity_reference_not_used(tm
     world = _setup_world(tmp_path)
     _pp3_seed(world, Entity(id="ent_beta", type="Org", name="Beta Labs", aliases=[], observations=["A lab"], sources=["doc_seed"]), Entity(id="ent_ref", type="Org", name="Beta Laboratories", aliases=[], observations=["Another lab"], sources=["doc_seed"]))
     doc_id, claim = _pp3_stage(world, "Beta Labs opened a new site.", title="Beta Doc")
-    payload = _valid_payload(entities=[{"name": "Beta Labs", "type": "Org", "entity_id": "ent_ref", "aliases": [], "observations": ["Opened a new site"]}], relations=[], model="claude-sonnet-4-6")
+    payload = _valid_payload(entities=[{"name": "Beta Labs", "type": "Org", "worldview": "real", "entity_id": "ent_ref", "aliases": [], "observations": ["Opened a new site"]}], relations=[], model="claude-sonnet-4-6")
     dry = _pp3_submit(world, doc_id, claim, payload, dry_run=True)
     assert dry["ok"] is True
     assert [(w["field"], w["code"]) for w in dry["warnings"] if w["code"] == "entity_reference_not_used"] == [("entities[0].entity_id", "entity_reference_not_used")]
@@ -1758,8 +1741,8 @@ def test_pp3_dry_run_simulation_does_not_call_embed_provider_on_merge_in_target_
     counting = _CountingEmbedProvider()
     payload = _valid_payload(
         entities=[
-            {"name": "OpenAI", "type": "Org", "aliases": [], "observations": ["Published reasoning architecture"]},
-            {"name": "ReasoningEngine", "type": "Concept", "aliases": [], "observations": ["Supports structured outputs"]},
+            {"name": "OpenAI", "type": "Org", "worldview": "real", "aliases": [], "observations": ["Published reasoning architecture"]},
+            {"name": "ReasoningEngine", "type": "Concept", "worldview": "real", "aliases": [], "observations": ["Supports structured outputs"]},
         ]
     )
 
@@ -1788,9 +1771,9 @@ def test_reextraction_can_reverse_single_source_acyclic_relation_and_keeps_multi
     world = _setup_world(tmp_path)
     kb_id = world.alice_kb.id
     doc_id, claim = _pp3_stage(world, "SubModule is part of CoreSystem.", title="Acyclic Direction Doc")
-    ent_sub = {"name": "SubModule", "type": "Tool", "aliases": [], "observations": ["Submodule component"]}
-    ent_core = {"name": "CoreSystem", "type": "Tool", "aliases": [], "observations": ["Core system"]}
-    first_payload = _valid_payload(entities=[ent_sub, ent_core], relations=[{"source": "SubModule", "target": "CoreSystem", "type": "part_of"}], model="claude-sonnet-4-6")
+    ent_sub = {"name": "SubModule", "type": "Tool", "worldview": "real", "aliases": [], "observations": ["Submodule component"]}
+    ent_core = {"name": "CoreSystem", "type": "Tool", "worldview": "real", "aliases": [], "observations": ["Core system"]}
+    first_payload = _valid_payload(entities=[ent_sub, ent_core], relations=[{"source": "SubModule", "target": "CoreSystem", "type": "part_of", "worldview": "real"}], model="claude-sonnet-4-6")
     assert _pp3_submit(world, doc_id, claim, first_payload, dry_run=False)["committed"] is True
 
     conn = dbm.connect_existing(world.settings.db_file)
@@ -1800,7 +1783,7 @@ def test_reextraction_can_reverse_single_source_acyclic_relation_and_keeps_multi
     finally:
         conn.close()
 
-    reversed_payload = _valid_payload(entities=[ent_sub, ent_core], relations=[{"source": "CoreSystem", "target": "SubModule", "type": "part_of"}], model="claude-sonnet-4-6")
+    reversed_payload = _valid_payload(entities=[ent_sub, ent_core], relations=[{"source": "CoreSystem", "target": "SubModule", "type": "part_of", "worldview": "real"}], model="claude-sonnet-4-6")
     dry_rev = _pp3_submit(world, doc_id, claim2, reversed_payload, dry_run=True)
     assert dry_rev["ok"] is True and dry_rev["errors"] == []
 

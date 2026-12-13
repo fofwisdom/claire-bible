@@ -1,12 +1,11 @@
-"""The CLI command ``claire contribute`` (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Sections 8.6, 8.7, 9.1, 9.2, 9.9, 13.4).
+"""The CLI command ``claire contribute`` (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Sections 8.6, 9.1, 9.2, 9.9, 13.4).
 
-The CLI works on the database directly, for the admin account. These tests check the interface between the CLI and the contribution modules, and one end-to-end flow: ingest, notice with the command, contribution.
+The CLI works on the database directly, for the admin account. These tests check the interface between the CLI and the contribution modules, and one end-to-end flow: ingest, reputation, contribution.
 """
 
 from __future__ import annotations
 
 import json
-import shlex
 
 import pytest
 
@@ -51,7 +50,7 @@ def _json(capsys) -> dict:
     return output["data"]
 
 
-def test_e2e_ingest_notice_gives_the_command_that_contributes_to_the_theme(cli_world, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+def test_e2e_ingest_of_fiction_gives_no_notice_and_the_document_goes_to_a_theme(cli_world, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
     world = cli_world
     novels = world.client.post("/kb", json={"label": "Novels", "knowledge_type": "fictional"}, headers=world.cho).json()["knowledge_base"]
     number = _theme(world, "Dragon stories", "fictional", [novels["id"]])
@@ -68,19 +67,22 @@ def test_e2e_ingest_notice_gives_the_command_that_contributes_to_the_theme(cli_w
 
     monkeypatch.setattr(theme_judgement, "match_document", _match)
     assert cli.main(["ingest", "A story about a dragon and a knight in an invented world. " * 3, "--no-expand"]) == 0
+    # A personal knowledge base takes fiction (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 11): the ingest gives no notice about it.
     out = capsys.readouterr().out
-    assert "NOTICE: This document looks like fiction (theme: Dragon stories)." in out
-    action = next(line for line in out.splitlines() if line.startswith("ACTION: Contribute to this theme: "))
-    command = shlex.split(action.removeprefix("ACTION: Contribute to this theme: "))
-    assert command[:3] == ["claire", "contribute", "submit"] and command[-2:] == ["--theme", number]
-    document = command[3]
+    assert "NOTICE:" not in out and "ACTION:" not in out
+    conn = dbm.connect_existing(world.settings.db_file, readonly=True)
+    try:
+        [(document,)] = conn.execute("SELECT id FROM documents WHERE kb_id=?", (world.manager.personal_kb_for(ADMIN).id,)).fetchall()
+    finally:
+        conn.close()
+    command = ["claire", "contribute", "submit", document, "--theme", number]
 
-    # The reputation shows the fiction-like document with its theme and the same command.
+    # The document with the ``fictional`` theme match does not change the reputation.
     assert cli.main(["contribute", "reputation"]) == 0
     shown = capsys.readouterr().out
-    assert "Level:                  low" in shown and f"{document}  theme {number} (Dragon stories)" in shown and shlex.join(command) in shown
+    assert "Level:                  good" in shown and "Approval rate:          no value (too few decisions) (0 decisions)" in shown and "iction" not in shown
 
-    # The command of the notice contributes the document. The admin needs no approval, and the merge job runs in the command.
+    # The command contributes the document. The admin needs no approval, and the merge job runs in the command.
     assert cli.main(command[1:]) == 0
     result = capsys.readouterr().out
     assert f"theme {number} (Dragon stories), selected by the account" in result
@@ -88,10 +90,8 @@ def test_e2e_ingest_notice_gives_the_command_that_contributes_to_the_theme(cli_w
     assert cli.main(["contribute", "list", "--json"]) == 0
     listed = _json(capsys)["contributions"]
     assert [(c["knowledge_base"], c["source_document"], c["origin"], c["state"], c["approved"]) for c in listed] == [(novels["number"], document, "bulk", "visible", True)]
-    # The approved contribution to a ``fictional`` shared knowledge base removes the document from the count.
     assert cli.main(["contribute", "reputation", "--json"]) == 0
-    reputation = _json(capsys)
-    assert (reputation["level"], reputation["documents"]) == ("good", [])
+    assert _json(capsys) == {"level": "good", "approval_rate": None, "decisions": 0, "limits": {"pending": 100, "auto_documents": None}}
     # A second submission skips the target with the reason.
     assert cli.main([*command[1:], "--json"]) == 0
     assert [(t["state"], t["reason"]) for t in _json(capsys)["submission"]["items"][0]["targets"]] == [("skipped", "contribution_duplicate")]

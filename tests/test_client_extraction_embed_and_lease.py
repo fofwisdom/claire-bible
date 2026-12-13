@@ -67,11 +67,11 @@ def _setup_world(tmp_path: Path, *, provider: str = "mock", environment: str = "
 
 def _valid_payload(*, entities: list[dict] | None = None, relations: list[dict] | None = None, model: str | None = "claude-sonnet-4-6") -> dict:
     default_entities = entities if entities is not None else [
-        {"name": "OpenAI", "type": "Org", "aliases": [], "observations": ["Published reasoning architecture"]},
-        {"name": "ReasoningEngine", "type": "Concept", "aliases": [], "observations": ["Supports structured outputs"]},
+        {"name": "OpenAI", "type": "Org", "worldview": "real", "aliases": [], "observations": ["Published reasoning architecture"]},
+        {"name": "ReasoningEngine", "type": "Concept", "worldview": "real", "aliases": [], "observations": ["Supports structured outputs"]},
     ]
     default_relations = relations if relations is not None else [
-        {"source": "OpenAI", "target": "ReasoningEngine", "type": "uses"},
+        {"source": "OpenAI", "target": "ReasoningEngine", "type": "uses", "worldview": "real"},
     ]
     body: dict = {
         "schema_version": ce.CLIENT_EXTRACTION_SCHEMA_VERSION,
@@ -299,7 +299,7 @@ def test_precompute_entity_embeddings_batches_embed_many_for_active_and_shadow_s
     finally:
         conn.close()
 
-    many_entities = [{"name": f"BatchConcept{i:03d}", "type": "Concept", "aliases": [], "observations": [f"Observation {i}"]} for i in range(70)]
+    many_entities = [{"name": f"BatchConcept{i:03d}", "type": "Concept", "worldview": "real", "aliases": [], "observations": [f"Observation {i}"]} for i in range(70)]
     payload = _valid_payload(entities=many_entities, relations=[])
 
     # 1. Count mismatch in embed_many fails with 503 embedding_failed and writes nothing.
@@ -613,7 +613,7 @@ def test_pp3_entity_edit_after_the_dry_run_is_a_cache_miss_with_the_same_content
     dry = _submit_with(world, doc_id, claim, _valid_payload(), spy, dry_run=True)
     assert dry["ok"] is True and [call["titles"] for call in spy.batch_calls] == [["OpenAI", "ReasoningEngine"]]
     # The agent edits one entity between the dry run and the commit; the claim and its content_hash stay the same.
-    edited = _valid_payload(entities=[{"name": "OpenAI", "type": "Org", "aliases": [], "observations": ["Published reasoning architecture", "Edited after the dry run"]}, {"name": "ReasoningEngine", "type": "Concept", "aliases": [], "observations": ["Supports structured outputs"]}])
+    edited = _valid_payload(entities=[{"name": "OpenAI", "type": "Org", "worldview": "real", "aliases": [], "observations": ["Published reasoning architecture", "Edited after the dry run"]}, {"name": "ReasoningEngine", "type": "Concept", "worldview": "real", "aliases": [], "observations": ["Supports structured outputs"]}])
     committed = _submit_with(world, doc_id, claim, edited, spy, dry_run=False)
     assert committed["ok"] is True and committed["committed"] is True
     # Only the changed frame goes to the provider at the commit; the unchanged frame is a hit.

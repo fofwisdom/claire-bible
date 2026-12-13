@@ -7,11 +7,11 @@ ExtractionResult 스키마 (provider 가 채워야 할 계약):
   "summary": str,
   "key_claims": [str, ...],
   "entities": [
-     {"name": str, "type": str, "aliases": [str], "observations": [str],
-      "proposed_type": str|null}
+     {"name": str, "type": str, "worldview": "real"|"fictional", "aliases": [str],
+      "observations": [str], "fictional_observations": [str], "proposed_type": str|null}
   ],
   "relations": [
-     {"source": str, "target": str, "type": str, "proposed_type": str|null}
+     {"source": str, "target": str, "type": str, "worldview": "real"|"fictional", "proposed_type": str|null}
      # source/target 는 같은 결과 내 entity name 으로 참조
   ]
 }
@@ -24,6 +24,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 import hashlib
 import inspect
+import json
 import re
 import threading
 import time
@@ -41,6 +42,7 @@ from .document_merge_engine import (
     normalize_for_quote_match,
     sanitize_title,
 )
+from .prompts import WORLDVIEW_JUDGE_PROMPT_VERSION, Worldview
 from .rendition_templates import rendition_template
 
 
@@ -69,19 +71,30 @@ class BridgeTargetSpec(BaseModel):
         return self
 
 
+ENTITY_WORLDVIEW_DESCRIPTION = "Where the thing exists. 'fictional': the thing exists only in a fiction (a character, an invented place, organization, object, technology, or event). 'real': the thing exists or existed in the real world. A real person, place, or organization that a fiction uses is 'real'. A creative work (a novel, a film, a game) is 'real'."
+RELATION_WORLDVIEW_DESCRIPTION = "Where the statement is true. 'real': true in the real world. 'fictional': true only in a fiction. It does not follow from the worldview of the two entities: 'actor A voices character C' is 'real', 'the hero lives in London' is 'fictional'."
+OBSERVATIONS_DESCRIPTION = "Statements about the entity that are true in the real world."
+FICTIONAL_OBSERVATIONS_DESCRIPTION = "Statements about the entity that are true only in a fiction (in-universe statements)."
+
+
 class ExtractedEntity(BaseModel):
+    # A stored extraction from before `extract-v15` has no `worldview` and no `fictional_observations`: the reader gives None (not judged) and an empty list. A new extraction must give `worldview` (`ExtractionResult.extraction_json_schema` on the API path, `ClientExtractedEntity` on the agent path).
     name: str
     type: str
+    worldview: Literal["real", "fictional"] | None = Field(default=None, description=ENTITY_WORLDVIEW_DESCRIPTION)
     aliases: list[str] = Field(default_factory=list)
-    observations: list[str] = Field(default_factory=list)
+    observations: list[str] = Field(default_factory=list, description=OBSERVATIONS_DESCRIPTION)
+    fictional_observations: list[str] = Field(default_factory=list, description=FICTIONAL_OBSERVATIONS_DESCRIPTION)
     proposed_type: str | None = None
     bridge_targets: list[BridgeTargetSpec] = Field(default_factory=list, max_length=MAX_BRIDGE_TARGETS_PER_ENTITY)
 
 
 class ExtractedRelation(BaseModel):
+    # A stored extraction from before `extract-v15` has no `worldview`: the reader gives None (not judged). A new extraction must give it.
     source: str  # entity name within this result
     target: str
     type: str
+    worldview: Literal["real", "fictional"] | None = Field(default=None, description=RELATION_WORLDVIEW_DESCRIPTION)
     proposed_type: str | None = None
 
 
@@ -97,10 +110,6 @@ class ExtractionContent(BaseModel):
             "or background-only outline. Do NOT use parenthetical expressions."
         ),
     )
-    worldview_hint: Literal["real", "fictional", "mixed"] | None = Field(
-        default=None,
-        description="Document worldview classification based strictly on this document's own primary subject matter: 'real' for real-world facts, history, science, food, tech, or real-world interviews/reviews about a fictional work; 'fictional' for in-universe fictional lore, plot, characters, or worldbuilding; 'mixed' when both are inextricably blended as primary content.",
-    )
     key_claims: list[str] = Field(default_factory=list)
     entities: list[ExtractedEntity] = Field(default_factory=list)
     relations: list[ExtractedRelation] = Field(default_factory=list)
@@ -115,13 +124,22 @@ class ExtractionResult(ExtractionContent):
 
     @classmethod
     def extraction_json_schema(cls) -> dict:
-        """LLM 구조화 추출에 전달할 JSON Schema (summary, worldview_hint, entities, relations 필수화)."""
+        """Make the JSON schema that the LLM providers get. It requires ``summary``, ``entities``, and ``relations``, and ``worldview`` of each entity and each relation as a non-null value (`extract-v15`). The model fields accept a missing ``worldview`` only for a stored extraction from before `extract-v15`."""
         schema = cls.model_json_schema()
-        schema["required"] = ["summary", "worldview_hint", "entities", "relations"]
+        schema["required"] = ["summary", "entities", "relations"]
         # 내부 관리용 메타데이터 필드는 LLM 스키마에 노출하지 않음
         props = schema.get("properties", {})
         for meta_field in ("raw_response", "model", "prompt_version"):
             props.pop(meta_field, None)
+        defs = schema.get("$defs", {})
+        for model_name in ("ExtractedEntity", "ExtractedRelation"):
+            model_schema = defs[model_name]
+            prop = model_schema["properties"]["worldview"]
+            model_schema["properties"]["worldview"] = {"enum": ["real", "fictional"], "type": "string", "title": prop.get("title", "Worldview"), "description": prop["description"]}
+            required = list(model_schema.get("required", []))
+            if "worldview" not in required:
+                required.append("worldview")
+            model_schema["required"] = required
         return schema
 
 
@@ -161,6 +179,112 @@ class RelationJudgement(BaseModel):
     direction: str = "forward"  # "forward" (A -> B), "backward" (B -> A), or "bidirectional"
     reason: str = ""
     confidence: float = 1.0
+
+
+# --- worldview judgement of a stored extraction (docs/design/KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 14) ---
+
+
+class WorldviewJudgementEntity(BaseModel):
+    """One not-judged entity of a stored extraction. ``index`` is the position of the entity in the stored extraction. The position of a statement in ``observations`` is the index of that statement."""
+
+    index: int
+    name: str
+    type: str
+    observations: list[str] = Field(default_factory=list)
+
+
+class WorldviewJudgementRelation(BaseModel):
+    """One not-judged relation of a stored extraction. ``index`` is the position of the relation in the stored extraction."""
+
+    index: int
+    source: str
+    target: str
+    type: str
+
+
+class WorldviewJudgementRequest(BaseModel):
+    """The input of ``Provider.judge_worldview``: the summary and the not-judged units of a stored extraction."""
+
+    summary: str = ""
+    entities: list[WorldviewJudgementEntity] = Field(default_factory=list)
+    relations: list[WorldviewJudgementRelation] = Field(default_factory=list)
+
+
+class EntityWorldviewAnswer(BaseModel):
+    # No docstring: the JSON schema of the answer goes to the LLM provider.
+    model_config = ConfigDict(strict=True)
+
+    index: int = Field(description="The index of the entity in the input.")
+    worldview: Literal["real", "fictional"] = Field(description=ENTITY_WORLDVIEW_DESCRIPTION)
+    fictional_observation_indexes: list[int] = Field(description="The indexes of the statements of the entity that are true only in a fiction (in-universe statements). An empty list when all statements are true in the real world.")
+
+
+class RelationWorldviewAnswer(BaseModel):
+    # No docstring: the JSON schema of the answer goes to the LLM provider.
+    model_config = ConfigDict(strict=True)
+
+    index: int = Field(description="The index of the relation in the input.")
+    worldview: Literal["real", "fictional"] = Field(description=RELATION_WORLDVIEW_DESCRIPTION)
+
+
+class WorldviewJudgementAnswer(BaseModel):
+    # No docstring: this JSON schema goes to the LLM provider (strict JSON mode). Each field is required.
+    entities: list[EntityWorldviewAnswer]
+    relations: list[RelationWorldviewAnswer]
+
+
+class WorldviewJudgementError(ValueError):
+    """The answer of a worldview judgement is not a JSON object with the answer lists. The judgement of the document stops, and the store does not change."""
+
+
+class WorldviewJudgement(BaseModel):
+    """The result of ``Provider.judge_worldview``. ``rejected_items`` names each answer item that is not valid: its unit gets no answer from it. The caller checks the indexes (each unit exactly once)."""
+
+    entities: list[EntityWorldviewAnswer] = Field(default_factory=list)
+    relations: list[RelationWorldviewAnswer] = Field(default_factory=list)
+    rejected_items: list[str] = Field(default_factory=list)
+    raw_response: str = ""
+    model: str = ""
+    prompt_version: str = ""
+
+
+def worldview_judgement_json_schema() -> dict:
+    """Return the JSON schema of the answer of the worldview judgement (provider JSON mode)."""
+    return WorldviewJudgementAnswer.model_json_schema()
+
+
+def parse_worldview_judgement(raw_text: str) -> WorldviewJudgement:
+    """Read the answer of a worldview judgement. Each answer item is validated alone: an item that is not valid goes to ``rejected_items``, and the other items stay. An answer that is not a JSON object raises ``WorldviewJudgementError``. A missing answer list gives no item and a note in ``rejected_items``; it is never a default worldview."""
+    from pydantic import ValidationError
+
+    text = (raw_text or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?", "", text).strip().rstrip("`").strip()
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        raise WorldviewJudgementError(f"the worldview judgement answer is not JSON: {exc}") from exc
+    if not isinstance(data, dict):
+        raise WorldviewJudgementError("the worldview judgement answer is not a JSON object")
+    result = WorldviewJudgement(raw_response=raw_text or "")
+    item_models: tuple[tuple[str, type[BaseModel]], ...] = (("entities", EntityWorldviewAnswer), ("relations", RelationWorldviewAnswer))
+    for key, model in item_models:
+        items = data.get(key)
+        if items is None:
+            result.rejected_items.append(f"{key}: missing")
+            continue
+        if not isinstance(items, list):
+            result.rejected_items.append(f"{key}: not a list")
+            continue
+        target: list[Any] = result.entities if key == "entities" else result.relations
+        for position, item in enumerate(items):
+            try:
+                target.append(model.model_validate(item))
+            except ValidationError as exc:
+                first = exc.errors()[0] if exc.errors() else {}
+                where = ".".join(str(part) for part in first.get("loc", ())) or "item"
+                result.rejected_items.append(f"{key}[{position}]: {where}: {first.get('msg', 'not valid')}")
+    return result
 
 
 # --- LLM 호출 진행 이벤트(스레드-로컬) ---
@@ -222,7 +346,7 @@ class WatchClassification(BaseModel):
 class Provider(Protocol):
     name: str
 
-    def extract(self, doc: Document, ontology_block: str, *, worldview: Literal["real", "fictional"] = "real", reference_lexicon: str = "") -> ExtractionResult: ...
+    def extract(self, doc: Document, ontology_block: str, *, reference_lexicon: str = "") -> ExtractionResult: ...
 
     def embed(self, text: str, *, task_type: str | None = None, title: str | None = None, model: str | None = None, output_dimensionality: int | None = None) -> list[float]: ...
 
@@ -234,7 +358,9 @@ class Provider(Protocol):
         self, rc: RelationCandidate, *, document_id: str | None = None, worldview: Literal["real", "fictional"] = "real"
     ) -> RelationJudgement: ...
 
-    def summarize_search(self, query: str, context: str, *, worldview: Literal["real", "fictional"] = "real") -> str: ...
+    def judge_worldview(self, request: WorldviewJudgementRequest, *, document_id: str | None = None) -> WorldviewJudgement: ...
+
+    def summarize_search(self, query: str, context: str, *, worldview: Worldview | None) -> str: ...
 
     def summarize_document(self, doc: Document, *, effort: str | None = None) -> str: ...
 
@@ -244,7 +370,7 @@ class Provider(Protocol):
 
     def classify_watch(self, doc: Document) -> dict: ...
 
-    def research(self, query: str, context: str, *, worldview: Literal["real", "fictional"] = "real") -> dict: ...
+    def research(self, query: str, context: str, *, worldview: Worldview | None) -> dict: ...
 
     def judge_gate(self, query: str, context: str, report: str, *, worldview: Literal["real", "fictional"] = "real") -> dict: ...
 
@@ -293,7 +419,7 @@ class MockProvider:
     name = "mock"
     EMBED_DIM = 64
 
-    def extract(self, doc: Document, ontology_block: str = "", *, worldview: Literal["real", "fictional"] = "real", reference_lexicon: str = "") -> ExtractionResult:
+    def extract(self, doc: Document, ontology_block: str = "", *, reference_lexicon: str = "") -> ExtractionResult:
         title = (doc.title or "").strip()
         text = doc.raw_text or ""
         entities: list[ExtractedEntity] = []
@@ -319,16 +445,17 @@ class MockProvider:
             obs.append(f"source url: {doc.url}")
         if text:
             obs.append(text[:280])
+        # The mock judges each unit as `real`: a source document, a repository, and its owner exist in the real world (extract-v15 requires a worldview for each entity and relation).
         entities.append(
-            ExtractedEntity(name=primary_name, type=etype, observations=obs)
+            ExtractedEntity(name=primary_name, type=etype, worldview="real", observations=obs)
         )
 
         # github owner → Org/Person 관계
         if m:
             owner = m.group(1)
-            entities.append(ExtractedEntity(name=owner, type="Org"))
+            entities.append(ExtractedEntity(name=owner, type="Org", worldview="real"))
             relations.append(
-                ExtractedRelation(source=primary_name, target=owner, type="authored_by")
+                ExtractedRelation(source=primary_name, target=owner, type="authored_by", worldview="real")
             )
 
         summary = (text[:200] + "…") if len(text) > 200 else text
@@ -426,7 +553,19 @@ class MockProvider:
 
         return RelationJudgement(has_relation=False, reason="No direct relationship found")
 
-    def summarize_search(self, query: str, context: str, *, worldview: Literal["real", "fictional"] = "real") -> str:
+    def judge_worldview(self, request: WorldviewJudgementRequest, *, document_id: str | None = None) -> WorldviewJudgement:
+        """Deterministic stub: judge each unit as `real`, with no fictional statement (the same judgement as ``MockProvider.extract``)."""
+        answer = WorldviewJudgementAnswer(
+            entities=[EntityWorldviewAnswer(index=entity.index, worldview="real", fictional_observation_indexes=[]) for entity in request.entities],
+            relations=[RelationWorldviewAnswer(index=relation.index, worldview="real") for relation in request.relations],
+        )
+        raw = answer.model_dump_json()
+        result = parse_worldview_judgement(raw)
+        result.model = "mock"
+        result.prompt_version = WORLDVIEW_JUDGE_PROMPT_VERSION
+        return result
+
+    def summarize_search(self, query: str, context: str, *, worldview: Worldview | None) -> str:
         """결정론적 stub — 종합/검색 경로를 mock 으로 테스트 가능하게(실제 정리는 Gemini).
 
         실제 종합 품질은 실 Gemini 로 검증한다. 여기선 query·context 가 흘러들어가 답으로 나오는지(파이프라인 연결)만 결정론적으로 보장한다."""
@@ -586,7 +725,7 @@ class MockProvider:
         return {"watch": watch, "interval_days": 1 if watch else None,
                 "reason": "키워드 매칭(mock)" if watch else "1회성으로 판단(mock)"}
 
-    def research(self, query: str, context: str, *, worldview: Literal["real", "fictional"] = "real") -> dict:
+    def research(self, query: str, context: str, *, worldview: Worldview | None) -> dict:
         """결정론적 stub — 맥락 조사 파이프라인 연결용(실 조사는 Gemini+google_search).
 
         '조사불가' 포함 쿼리 → INSUFFICIENT(조사 실패 경로 테스트 훅)."""
@@ -1258,13 +1397,11 @@ class FeatureRoutedProvider:
             )
         return out
 
-    def extract(self, doc: Document, ontology_block: str = "", *, effort: str | None = None, worldview: Literal["real", "fictional"] = "real", reference_lexicon: str = "") -> ExtractionResult:
+    def extract(self, doc: Document, ontology_block: str = "", *, effort: str | None = None, reference_lexicon: str = "") -> ExtractionResult:
         def _invoke(p: Provider) -> ExtractionResult:
             call_kwargs: dict[str, Any] = {}
             if effort is not None and _accepts_kwarg(p.extract, "effort"):
                 call_kwargs["effort"] = effort
-            if _accepts_kwarg(p.extract, "worldview"):
-                call_kwargs["worldview"] = worldview
             if reference_lexicon and _accepts_kwarg(p.extract, "reference_lexicon"):
                 call_kwargs["reference_lexicon"] = reference_lexicon
             if call_kwargs:
@@ -1361,6 +1498,10 @@ class FeatureRoutedProvider:
 
         return self._call_stage("relation_judge", _invoke)
 
+    def judge_worldview(self, request: WorldviewJudgementRequest, *, document_id: str | None = None) -> WorldviewJudgement:
+        """Dispatch the worldview judgement of a stored extraction through the ``extract_graph`` slot: the judgement completes the extraction content of a document."""
+        return self._call_stage("extract_graph", lambda p: p.judge_worldview(request, document_id=document_id), result_model_attr="model")
+
     def classify_paper(self, doc: Document, *, effort: str | None = None):
         def _invoke(p: Provider):
             if effort is not None and _accepts_kwarg(p.classify_paper, "effort"):
@@ -1372,12 +1513,14 @@ class FeatureRoutedProvider:
     def classify_watch(self, doc: Document) -> dict:
         return self._call_stage("classify", lambda p: p.classify_watch(doc))
 
-    def research(self, query: str, context: str, *, worldview: Literal["real", "fictional"] = "real") -> dict:
+    def research(self, query: str, context: str, *, worldview: Worldview | None) -> dict:
         def _invoke(p: Provider) -> dict:
             if _accepts_kwarg(p.research, "worldview"):
                 fn: Any = p.research
                 return fn(query, context, worldview=worldview)
-            return p.research(query, context)
+            # A slot provider without the parameter (a test double of an older provider) gets the call without it.
+            legacy: Any = p.research
+            return legacy(query, context)
 
         return self._call_stage("research", _invoke)
 
@@ -1393,12 +1536,14 @@ class FeatureRoutedProvider:
     def select_followups(self, context: str, candidates: list[dict]) -> list[int]:
         return self._call_stage("research", lambda p: p.select_followups(context, candidates))
 
-    def summarize_search(self, query: str, context: str, *, worldview: Literal["real", "fictional"] = "real") -> str:
+    def summarize_search(self, query: str, context: str, *, worldview: Worldview | None) -> str:
         def _invoke(p: Provider) -> str:
             if _accepts_kwarg(p.summarize_search, "worldview"):
                 fn: Any = p.summarize_search
                 return fn(query, context, worldview=worldview)
-            return p.summarize_search(query, context)
+            # A slot provider without the parameter (a test double of an older provider) gets the call without it.
+            legacy: Any = p.summarize_search
+            return legacy(query, context)
 
         return self._call_stage("research", _invoke)
 

@@ -14,7 +14,6 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 
-from ..collaboration import worldview as worldview_mod
 from ..core import ids
 from ..core.timefmt import parse_instant, utc_text
 from ..ontology.base import normalize_name
@@ -33,8 +32,10 @@ from ..store.queries import (
     kb_cross_layer_bridges_detail,
     logical_corroborated_entities,
     logical_source_type_counts,
+    mixed_ids_for_view,
     node_detail,
     synthesis_context,
+    unit_worldview_reader,
 )
 from ..store.telemetry import record_mcp_telemetry
 from ..store.temporal import TemporalValidationError
@@ -81,7 +82,7 @@ _MCP_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "name": "kb_list",
         "domain": "kb",
         "title": "List Knowledge Bases",
-        "description": "List the caller personal knowledge base and accessible shared knowledge bases with external kb numbers.",
+        "description": "List the caller personal knowledge base and accessible shared knowledge bases with external kb numbers. knowledge_type and effective_knowledge_type are null for a personal knowledge base, which has no knowledge type.",
         "read_only": True,
         "scope": "readonly",
         "annotations": _READ_ANNOTATIONS,
@@ -121,7 +122,7 @@ _MCP_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "name": "entity_search",
         "domain": "entity",
         "title": "Search Entities",
-        "description": "Find entities by exact name or alias plus FTS5 full-text ranking with optional type and 1-hop neighborhood filters.",
+        "description": "Find entities by exact name or alias plus FTS5 full-text ranking with optional type and 1-hop neighborhood filters. Each entity has worldview (real, fictional, or null when it is not judged) and mixed (true for a real entity with fictional propositions).",
         "read_only": True,
         "scope": "readonly",
         "annotations": _READ_ANNOTATIONS,
@@ -131,7 +132,7 @@ _MCP_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "name": "entity_get",
         "domain": "entity",
         "title": "Get Entity Details",
-        "description": "Return one entity with full observations, propositions, typed 1-hop neighbors, and up to 10 linked source documents.",
+        "description": "Return one entity with full observations, propositions, typed 1-hop neighbors, and up to 10 linked source documents. The entity has worldview and mixed, observation_worldviews has the worldview of each observation in the same order, each proposition has worldview, and each neighbor has relation_worldview (real, fictional, or null when it is not judged).",
         "read_only": True,
         "scope": "readonly",
         "annotations": _READ_ANNOTATIONS,
@@ -141,7 +142,7 @@ _MCP_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "name": "graph_neighbors",
         "domain": "graph",
         "title": "Expand Graph Neighbors",
-        "description": "Return the deduplicated 1-hop neighbor union for one or more entity IDs, sorted by degree descending.",
+        "description": "Return the deduplicated 1-hop neighbor union for one or more entity IDs, sorted by degree descending. Each neighbor has worldview and mixed; each via item has the worldview of its relation.",
         "read_only": True,
         "scope": "readonly",
         "annotations": _READ_ANNOTATIONS,
@@ -151,7 +152,7 @@ _MCP_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "name": "graph_path",
         "domain": "graph",
         "title": "Find Shortest Path",
-        "description": "Find the shortest directed or undirected BFS path between two entity IDs within max_hops.",
+        "description": "Find the shortest directed or undirected BFS path between two entity IDs within max_hops. Each entity of the path has worldview and mixed; each relation has worldview.",
         "read_only": True,
         "scope": "readonly",
         "annotations": _READ_ANNOTATIONS,
@@ -161,7 +162,7 @@ _MCP_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "name": "graph_context",
         "domain": "graph",
         "title": "Assemble Entity Context",
-        "description": "Assemble observations, relations, and source summaries deterministically for up to 10 entity IDs.",
+        "description": "Assemble observations, relations, and source summaries deterministically for up to 10 entity IDs. The context of a fictional shared knowledge base starts with one worldview line; the context of a personal knowledge base marks each fictional entity, observation, and relation.",
         "read_only": True,
         "scope": "readonly",
         "annotations": _READ_ANNOTATIONS,
@@ -171,7 +172,7 @@ _MCP_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "name": "doc_list",
         "domain": "doc",
         "title": "List Documents",
-        "description": "List newest visible documents with an optional since time and title or URL filter (maximum 100 items). since is Unix seconds, a date (YYYY-MM-DD), or an RFC 3339 time; a value without an offset is UTC.",
+        "description": "List newest visible documents with an optional since time and title or URL filter (maximum 100 items). since is Unix seconds, a date (YYYY-MM-DD), or an RFC 3339 time; a value without an offset is UTC. Each document has statement_counts (real, fictional, unjudged).",
         "read_only": True,
         "scope": "readonly",
         "annotations": _READ_ANNOTATIONS,
@@ -181,7 +182,7 @@ _MCP_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "name": "doc_get",
         "domain": "doc",
         "title": "Get Document Details",
-        "description": "Return title, summary, rendered detail, URL, and metadata for one document without changing unread state.",
+        "description": "Return title, summary, rendered detail, URL, and metadata for one document without changing unread state. statement_counts gives the number of its statements by worldview (real, fictional, unjudged); each node has worldview and mixed.",
         "read_only": True,
         "scope": "readonly",
         "annotations": _READ_ANNOTATIONS,
@@ -191,7 +192,7 @@ _MCP_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "name": "contrib_candidates",
         "domain": "contrib",
         "title": "List Contribution Candidates",
-        "description": "Score personal knowledge base documents that fit one shared KB, theme, or federated remote KB without LLM calls.",
+        "description": "Score personal knowledge base documents that fit one shared KB, theme, or federated remote KB without LLM calls. Each document has the firewall preview of its target: refusal (null, worldview_unjudged, or worldview_no_real_statement), kept_statements, and dropped_statements.",
         "read_only": True,
         "scope": "readonly",
         "annotations": _READ_ANNOTATIONS,
@@ -211,11 +212,11 @@ _MCP_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "name": "extract_spec",
         "domain": "extract",
         "title": "Get Extraction Specification",
-        "description": "Return canonical server extraction and detail-rendering prompts (prompts.extract_system_prompt, prompts.render_detail_prompt, prompt_version), active ontology types, relation domain/range constraints, AsciiDoc lint rules, and strict JSON payload schema.",
+        "description": "Return canonical server extraction and detail-rendering prompts (prompts.extract_system_prompt, prompts.render_detail_prompt, prompt_version), active ontology types, relation domain/range constraints, AsciiDoc lint rules, and strict JSON payload schema (agent-extract-v4). One specification serves each personal knowledge base: the payload judges the worldview of each entity and each relation (real or fictional) and puts in-universe statements in fictional_observations.",
         "read_only": True,
         "scope": "readonly",
         "annotations": _READ_ANNOTATIONS,
-        "parameters": [_param("kb", "string"), _param("worldview", "string")],
+        "parameters": [_param("kb", "string")],
     },
     {
         "name": "extract_stage",
@@ -261,7 +262,7 @@ _MCP_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "name": "extract_submit",
         "domain": "extract",
         "title": "Validate and Commit Extraction",
-        "description": "Validate extraction payload with dry_run=True or atomically commit graph, AsciiDoc detail, and embeddings (scope write). payload.schema_version is agent-extract-v3. The dry run also computes the entity embeddings (a provider failure gives embedding_failed); the commit uses the cached vectors. A payload with errors gives ok false, error validation_failed, and errors [{field, code, message}], also in a dry run. A dry run with no errors gives judgement_requests (same_entity, relationship, and watch judgements, each with request_id and the server prompt text); answer them in payload.judgements keyed by request_id; an answer can change the later requests. Keep every earlier answer in payload.judgements (a removed answer makes its request open again) and repeat the dry run until no request is open; there is no round limit. A new claim, a commit, or a restage deletes the issued ids; after a new claim, run the dry run again. Judgement errors: unknown_judgement_request (an id that the server did not issue for this claim), judgement_kind_mismatch (an answer without the fields of the kind of its id), invalid_judgement_relation_type (a relation_type that is not a seed relation type). An answer that the run does not ask has no effect (dry-run warning agent_unused); a request with no answer gets the safe default (no merge, no cross-link, no change of the watch fields; agent_unanswered). The commit result gives permalink_url (the Silvercord address of the document; null when the server has no public address), relations_dropped, notices (the campaign notices of the new document; tell them to the user), and judgements (answered; unanswered; unused: the ids of the payload answers that the commit did not ask; watch: answered, agent_unanswered, or null when the commit asked no watch question).",
+        "description": "Validate extraction payload with dry_run=True or atomically commit graph, AsciiDoc detail, and embeddings (scope write). payload.schema_version is agent-extract-v4: each entity and each relation has worldview (real or fictional; required), and each entity can have fictional_observations (statements that are true only in a fiction) besides observations (statements that are true in the real world). The dry run also computes the entity embeddings (a provider failure gives embedding_failed); the commit uses the cached vectors. A payload with errors gives ok false, error validation_failed, and errors [{field, code, message}], also in a dry run. A dry run with no errors gives judgement_requests (same_entity, relationship, and watch judgements, each with request_id and the server prompt text); answer them in payload.judgements keyed by request_id; an answer can change the later requests. Keep every earlier answer in payload.judgements (a removed answer makes its request open again) and repeat the dry run until no request is open; there is no round limit. A new claim, a commit, or a restage deletes the issued ids; after a new claim, run the dry run again. Judgement errors: unknown_judgement_request (an id that the server did not issue for this claim), judgement_kind_mismatch (an answer without the fields of the kind of its id), invalid_judgement_relation_type (a relation_type that is not a seed relation type). An answer that the run does not ask has no effect (dry-run warning agent_unused); a request with no answer gets the safe default (no merge, no cross-link, no change of the watch fields; agent_unanswered). The commit result gives permalink_url (the Silvercord address of the document; null when the server has no public address), relations_dropped, and judgements (answered; unanswered; unused: the ids of the payload answers that the commit did not ask; watch: answered, agent_unanswered, or null when the commit asked no watch question).",
         "read_only": False,
         "scope": "write",
         "annotations": _LOCAL_WRITE_ANNOTATIONS,
@@ -382,9 +383,16 @@ def entity_search_impl(
                 fts_ents = [e for e in (_get_ent(eid) for eid in fts_ids) if e and _matches_filters(e)]
     total = len(fts_ents)
     capped_hits = fts_ents[:capped_limit]
+    # The worldview marks of each entity (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 16): the effective worldview (rule U9) and the derived "mixed" (rule U5).
+    unit_wv = unit_worldview_reader(conn, kb_id)
+    mixed_ids = mixed_ids_for_view(conn, kb_id, list(dict.fromkeys(e.id for e in [*exact_ents, *capped_hits])))
+
+    def _marks(ent: Any) -> dict[str, Any]:
+        return {"worldview": unit_wv(ent.worldview), "mixed": ent.id in mixed_ids}
+
     return {
-        "exact_matches": [{**_entity_brief(e), "aliases": e.aliases} for e in exact_ents],
-        "hits": [{**_entity_brief(e), "rank": i + 1, "aliases": e.aliases} for i, e in enumerate(capped_hits)],
+        "exact_matches": [{**_entity_brief(e), "aliases": e.aliases, **_marks(e)} for e in exact_ents],
+        "hits": [{**_entity_brief(e), "rank": i + 1, "aliases": e.aliases, **_marks(e)} for i, e in enumerate(capped_hits)],
         "truncated": total > len(capped_hits),
         "omitted": max(0, total - len(capped_hits)),
     }
@@ -532,15 +540,14 @@ def kb_overview_impl(conn: sqlite3.Connection, *, include_stats: bool = True, kb
         }
     target_kb_id = 0 if kb_id is None else int(kb_id)
     try:
-        kb_row = conn.execute("SELECT knowledge_type FROM knowledge_bases WHERE id=?", (target_kb_id,)).fetchone()
+        kb_row = conn.execute("SELECT knowledge_type, is_personal FROM knowledge_bases WHERE id=?", (target_kb_id,)).fetchone()
     except sqlite3.Error:
         kb_row = None
     if kb_row is not None:
-        out["knowledge_type"] = kb_row[0]
-        try:
-            out["effective_knowledge_type"] = worldview_mod.effective_worldview(conn, target_kb_id)
-        except (KeyError, ValueError, sqlite3.Error):
-            out["effective_knowledge_type"] = "fictional" if kb_row[0] == "fictional" else "real"
+        # A personal knowledge base has no knowledge type (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md rule U1): both values are null.
+        is_personal = int(kb_row[1] or 0) == 1
+        out["knowledge_type"] = None if is_personal else kb_row[0]
+        out["effective_knowledge_type"] = layer_bridges.layer_kb_worldview(conn, target_kb_id)
     if include_stats:
         out["stats"] = _visible_kb_counts(conn, kb_id=kb_id, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids, visible_ents=visible_ents, visible_rels=visible_rels)
     return out
@@ -1057,15 +1064,12 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
                     return {"personal_kb": None, "knowledge_bases": []}
                 conn = _conn(0)
                 try:
-                    row = conn.execute("SELECT number, label, is_personal, state, knowledge_type FROM knowledge_bases WHERE id=0").fetchone()
+                    row = conn.execute("SELECT number, label, is_personal, state FROM knowledge_bases WHERE id=0").fetchone()
                     counts = _visible_kb_counts(conn, kb_id=0, include_hidden=True)
-                    try:
-                        eff_kt = worldview_mod.effective_worldview(conn, 0)
-                    except (KeyError, ValueError, sqlite3.Error):
-                        eff_kt = "fictional" if (row is not None and row["knowledge_type"] == "fictional") else "real"
                 finally:
                     conn.close()
                 kb_ref = ids.format_public_id(int(row["number"])) if row is not None and row["number"] is not None else None
+                # This entry is a personal knowledge base, which has no knowledge type (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md rule U1).
                 entry = {
                     "kb": kb_ref,
                     "label": kb_label(str(row["label"] or ""), is_personal=bool(row["is_personal"])) if row is not None else personal_kb_label(),
@@ -1073,8 +1077,8 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
                     "is_personal": True,
                     "is_shared": False,
                     "state": str(row["state"] or "active") if row is not None else "active",
-                    "knowledge_type": row["knowledge_type"] if row is not None else None,
-                    "effective_knowledge_type": eff_kt,
+                    "knowledge_type": None,
+                    "effective_knowledge_type": None,
                     "counts": counts,
                 }
                 return {"personal_kb": kb_ref, "knowledge_bases": [entry]}
@@ -1082,46 +1086,30 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
             items: list[dict[str, Any]] = []
             seen_ids: set[int] = set()
             personal_ref: str | None = None
-            db_file = Path(getattr(s, "db_file", getattr(s, "db_path", "data/claire.db")))
-            reg_conn = dbm.connect_existing(db_file, readonly=True) if db_file.is_file() else None
-            try:
-                for info in theme_mgr.list_selectable_kbs(account_id):
-                    if info.id in seen_ids or info.number is None:
-                        continue
-                    seen_ids.add(info.id)
-                    kb_ref = ids.format_public_id(int(info.number))
-                    if info.is_personal and info.account_id == account_id and personal_ref is None:
-                        personal_ref = kb_ref
-                    eff_kt = None
-                    if reg_conn is not None:
-                        try:
-                            eff_kt = worldview_mod.effective_worldview(reg_conn, info.id)
-                        except (KeyError, ValueError, sqlite3.Error):
-                            eff_kt = None
-                    if eff_kt is None:
-                        if info.effective_knowledge_type in ("real", "fictional"):
-                            eff_kt = info.effective_knowledge_type
-                        else:
-                            eff_kt = "fictional" if info.knowledge_type == "fictional" else "real"
-                    conn = _conn(info.id)
-                    try:
-                        counts = _visible_kb_counts(conn, kb_id=info.id, include_hidden=_sees_hidden(info.id))
-                    finally:
-                        conn.close()
-                    items.append({
-                        "kb": kb_ref,
-                        "label": info.label,
-                        "kind": "shared" if info.is_shared else "personal",
-                        "is_personal": bool(info.is_personal),
-                        "is_shared": bool(info.is_shared),
-                        "state": info.state,
-                        "knowledge_type": info.knowledge_type,
-                        "effective_knowledge_type": eff_kt,
-                        "counts": counts,
-                    })
-            finally:
-                if reg_conn is not None:
-                    reg_conn.close()
+            for info in theme_mgr.list_selectable_kbs(account_id):
+                if info.id in seen_ids or info.number is None:
+                    continue
+                seen_ids.add(info.id)
+                kb_ref = ids.format_public_id(int(info.number))
+                if info.is_personal and info.account_id == account_id and personal_ref is None:
+                    personal_ref = kb_ref
+                conn = _conn(info.id)
+                try:
+                    counts = _visible_kb_counts(conn, kb_id=info.id, include_hidden=_sees_hidden(info.id))
+                finally:
+                    conn.close()
+                items.append({
+                    "kb": kb_ref,
+                    "label": info.label,
+                    "kind": "shared" if info.is_shared else "personal",
+                    "is_personal": bool(info.is_personal),
+                    "is_shared": bool(info.is_shared),
+                    "state": info.state,
+                    # A personal knowledge base has no knowledge type (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md rule U1): both values are null.
+                    "knowledge_type": None if info.is_personal else info.knowledge_type,
+                    "effective_knowledge_type": info.effective_knowledge_type,
+                    "counts": counts,
+                })
             return {"personal_kb": personal_ref, "knowledge_bases": items}
 
         return _timed_call("kb_list", _work)
@@ -1143,13 +1131,11 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
             if db_file.is_file():
                 reg_conn = dbm.connect_existing(db_file, readonly=True)
                 try:
-                    kb_row = reg_conn.execute("SELECT knowledge_type FROM knowledge_bases WHERE id=?", (tid,)).fetchone()
+                    kb_row = reg_conn.execute("SELECT knowledge_type, is_personal FROM knowledge_bases WHERE id=?", (tid,)).fetchone()
                     if kb_row is not None:
-                        res["knowledge_type"] = kb_row[0]
-                        try:
-                            res["effective_knowledge_type"] = worldview_mod.effective_worldview(reg_conn, tid)
-                        except (KeyError, ValueError, sqlite3.Error):
-                            res["effective_knowledge_type"] = "fictional" if kb_row[0] == "fictional" else "real"
+                        # A personal knowledge base has no knowledge type (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md rule U1): both values are null.
+                        res["knowledge_type"] = None if int(kb_row[1] or 0) == 1 else kb_row[0]
+                        res["effective_knowledge_type"] = layer_bridges.layer_kb_worldview(reg_conn, tid)
                 finally:
                     reg_conn.close()
         return res
@@ -1376,9 +1362,9 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
                     kb_ids = [int(m["kb_id"]) for m in themes_store.theme_members(conn, int(row["id"]))]
                     records = [r for r in (_remote_record(conn, int(m["remote_kb_id"])) for m in themes_store.remote_members(conn, theme_id=int(row["id"]))) if r is not None]
 
-                personal_wv = worldview_mod.effective_worldview(conn, personal_id)
                 targets = []
                 document_keys = auto_contribution.personal_document_keys(conn, personal_id)
+                # Each document of a target has the preview of the firewall (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9): ``refusal``, ``kept_statements``, and ``dropped_statements``.
                 for kb_id in kb_ids:
                     try:
                         info = theme_mgr.get_kb(kb_id)
@@ -1386,10 +1372,8 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
                         continue
                     if not info.is_shared or info.state != "active":
                         continue
-                    target_wv = worldview_mod.effective_worldview(conn, kb_id)
+                    target_wv = layer_bridges.layer_kb_worldview(conn, kb_id)
                     found = auto_contribution.candidates(conn, account_id=account_id, personal_kb_id=personal_id, kb_id=kb_id, include_uploads=bool(include_uploads), document_keys=document_keys)
-                    if target_wv == "real" and personal_wv != "real" and not found:
-                        continue
                     targets.append({"kb": ids.format_public_id(info.number), "label": info.label, "remote": False, "effective_knowledge_type": target_wv, "documents": found})
                 remote_state = auto_contribution.remote_state(conn, account_id, contributions.canonical_origin(s)) if records else None
                 if remote_state == "on":
@@ -1398,9 +1382,7 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
                         if getattr(record, "firewall_blocked", False):
                             continue
                         found = auto_contribution.remote_candidates(conn, account_id=account_id, personal_kb_id=personal_id, record=record, include_uploads=bool(include_uploads), document_keys=document_keys)
-                        if record.knowledge_type == "real" and personal_wv != "real" and not found:
-                            continue
-                        mode = "approved" if grants.capability_for(conn, account_id=account_id, kb_iri=record.iri, now=now) is not None else "pending"
+                        mode ="approved" if grants.capability_for(conn, account_id=account_id, kb_iri=record.iri, now=now) is not None else "pending"
                         targets.append({"kb": None, "label": record.label, "remote": True, "remote_kb": record.id, "server": record.domain, "url": record.url, "mode": mode, "documents": found})
                 result: dict[str, Any] = {"targets": targets}
                 if remote_state is not None:
@@ -1441,21 +1423,9 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
                 for doc_id in clean_docs:
                     if conn.execute("SELECT 1 FROM documents WHERE id=? AND kb_id=?", (doc_id, int(personal_id))).fetchone() is None:
                         return {"error": "document_not_found", "document": doc_id}
-                if remote_kb is not None:
-                    record = _remote_record(conn, remote_kb)
-                    if record is None:
-                        return {"error": "kb_not_found"}
-                    if getattr(record, "firewall_blocked", False) or record.knowledge_type == "real":
-                        for doc_id in clean_docs:
-                            doc_wv, wv_reason = worldview_mod.explain_document_worldview(conn, personal_id, doc_id)
-                            if doc_wv != "real":
-                                return {
-                                    "error": "worldview_firewall_blocked",
-                                    "source_worldview": doc_wv,
-                                    "target_worldview": "real",
-                                    "operation": "contrib_submit",
-                                    "worldview_reason": wv_reason,
-                                }
+                if remote_kb is not None and _remote_record(conn, remote_kb) is None:
+                    return {"error": "kb_not_found"}
+                # The firewall of KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9 runs in each target of the submission: a target that refuses a document is ``skipped`` with the reason (``worldview_unjudged``, ``worldview_no_real_statement``, ``wrong_knowledge_type``).
                 theme_id = None
                 if theme is not None:
                     try:
@@ -1465,17 +1435,6 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
                     if row is None or row["state"] != "active":
                         return {"error": "kb_not_found"}
                     theme_id = int(row["id"])
-                    if row["knowledge_type"] == "real":
-                        for doc_id in clean_docs:
-                            doc_wv, wv_reason = worldview_mod.explain_document_worldview(conn, personal_id, doc_id)
-                            if doc_wv != "real":
-                                return {
-                                    "error": "worldview_firewall_blocked",
-                                    "source_worldview": doc_wv,
-                                    "target_worldview": "real",
-                                    "operation": "contrib_submit",
-                                    "worldview_reason": wv_reason,
-                                }
                 is_admin = conn.execute("SELECT role FROM accounts WHERE id=?", (account_id,)).fetchone()[0] == "admin"
                 try:
                     number = contributions.submit_to_themes(conn, account_id=account_id, is_admin=is_admin, personal_kb_id=personal_id, documents=clean_docs, theme_id=theme_id, origin=origin, remote_kb_id=remote_kb)
@@ -1511,38 +1470,20 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
         return _timed_call("contrib_submit", _work)
 
     @mcp.tool(**_tool_kwargs("extract_spec"))
-    async def extract_spec(kb: str | int | None = None, worldview: str | None = None) -> dict[str, Any]:
-        """Return canonical server extraction and detail-rendering prompts, active ontology types, relation domain/range constraints, AsciiDoc lint rules, and strict JSON payload schema."""
+    async def extract_spec(kb: str | int | None = None) -> dict[str, Any]:
+        """Return canonical server extraction and detail-rendering prompts, active ontology types, relation domain/range constraints, AsciiDoc lint rules, and strict JSON payload schema (agent-extract-v4). One specification serves each personal knowledge base: the payload judges the worldview of each entity and each relation."""
         principal = current_principal.get()
         if principal is None or principal.account_id is None:
             return {"error": "account_required"}
         from ..ingest import client_extraction as ce
 
-        has_kb = kb is not None and bool(str(kb).strip())
-        has_wv = worldview is not None
-        if has_wv and worldview not in worldview_mod.WORLDVIEWS:
-            return {"error": "invalid_worldview", "message": f"Invalid worldview {worldview!r}; expected one of {list(worldview_mod.WORLDVIEWS)}."}
-        if has_kb:
+        if kb is not None and bool(str(kb).strip()):
             raw = str(kb).strip()
             if raw.lower() != "personal" and (not raw.isascii() or not raw.isdigit() or raw[0] == "0"):
                 return {"error": "invalid_kb", "message": "kb must be 'personal' or an external knowledge base number."}
-            tid, err = _resolve_read_kb(raw)
+            _, err = _resolve_read_kb(raw)
             if err is not None:
                 return err
-            assert tid is not None
-            db_file = Path(getattr(s, "db_file", getattr(s, "db_path", "data/claire.db")))
-            conn = dbm.connect_existing(db_file, readonly=True) if db_file.is_file() else _conn(tid)
-            try:
-                eff_wv = worldview_mod.effective_worldview(conn, tid)
-            except (KeyError, ValueError):
-                eff_wv = "real"
-            finally:
-                conn.close()
-            if has_wv and worldview != eff_wv:
-                return {"error": "worldview_mismatch", "message": f"Requested worldview {worldview!r} does not match knowledge base worldview {eff_wv!r}."}
-            return _timed_call("extract_spec", ce.get_extraction_spec, kb_worldview=eff_wv)
-        if has_wv and worldview is not None:
-            return _timed_call("extract_spec", ce.get_extraction_spec, kb_worldview=worldview)
         return _timed_call("extract_spec", ce.get_extraction_spec)
 
     @mcp.tool(**_tool_kwargs("extract_stage"))
@@ -1807,7 +1748,7 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
         dry_run: bool = False,
         kb: str | int | None = None,
     ) -> dict[str, Any]:
-        """Validate extraction payload with dry_run=True or atomically commit graph, AsciiDoc detail, and embeddings (scope write). payload.schema_version is agent-extract-v3. The dry run also computes the entity embeddings (a provider failure gives embedding_failed); the commit uses the cached vectors. A payload with errors gives ok false, error validation_failed, and errors [{field, code, message}], also in a dry run. A dry run with no errors gives judgement_requests (same_entity, relationship, and watch judgements, each with request_id and the server prompt text); answer them in payload.judgements keyed by request_id; an answer can change the later requests. Keep every earlier answer in payload.judgements (a removed answer makes its request open again) and repeat the dry run until no request is open; there is no round limit. A new claim, a commit, or a restage deletes the issued ids; after a new claim, run the dry run again. Judgement errors: unknown_judgement_request (an id that the server did not issue for this claim), judgement_kind_mismatch (an answer without the fields of the kind of its id), invalid_judgement_relation_type (a relation_type that is not a seed relation type). An answer that the run does not ask has no effect (dry-run warning agent_unused); a request with no answer gets the safe default (no merge, no cross-link, no change of the watch fields; agent_unanswered). The commit result gives permalink_url (the Silvercord address of the document; null when the server has no public address), relations_dropped, notices (the campaign notices of the new document; tell them to the user), and judgements (answered; unanswered; unused: the ids of the payload answers that the commit did not ask; watch: answered, agent_unanswered, or null when the commit asked no watch question)."""
+        """Validate extraction payload with dry_run=True or atomically commit graph, AsciiDoc detail, and embeddings (scope write). payload.schema_version is agent-extract-v4: each entity and each relation has worldview (real or fictional; required), and each entity can have fictional_observations (statements that are true only in a fiction) besides observations (statements that are true in the real world). The dry run also computes the entity embeddings (a provider failure gives embedding_failed); the commit uses the cached vectors. A payload with errors gives ok false, error validation_failed, and errors [{field, code, message}], also in a dry run. A dry run with no errors gives judgement_requests (same_entity, relationship, and watch judgements, each with request_id and the server prompt text); answer them in payload.judgements keyed by request_id; an answer can change the later requests. Keep every earlier answer in payload.judgements (a removed answer makes its request open again) and repeat the dry run until no request is open; there is no round limit. A new claim, a commit, or a restage deletes the issued ids; after a new claim, run the dry run again. Judgement errors: unknown_judgement_request (an id that the server did not issue for this claim), judgement_kind_mismatch (an answer without the fields of the kind of its id), invalid_judgement_relation_type (a relation_type that is not a seed relation type). An answer that the run does not ask has no effect (dry-run warning agent_unused); a request with no answer gets the safe default (no merge, no cross-link, no change of the watch fields; agent_unanswered). The commit result gives permalink_url (the Silvercord address of the document; null when the server has no public address), relations_dropped, and judgements (answered; unanswered; unused: the ids of the payload answers that the commit did not ask; watch: answered, agent_unanswered, or null when the commit asked no watch question)."""
         scope_err = require_mcp_write_scope()
         if scope_err is not None:
             return scope_err

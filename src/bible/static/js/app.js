@@ -87,7 +87,7 @@ function removeAccountStorage(key) {
 }
 
 // --- Workspace State & Core Theme Configuration ---
-const TYPE_COLORS = (window.ClaireLocalGraph && window.ClaireLocalGraph.TYPE_COLORS) || {Tool:'#1f6feb',Framework:'#8957e5',Model:'#bf3989',Paper:'#bf8700',Article:'#1a7f37',Repo:'#1b7c83',Concept:'#cf222e',Person:'#bc4c00',Org:'#9a6700',Event:'#0969da',Note:'#6e7781'};
+const TYPE_COLORS = (window.ClaireLocalGraph && window.ClaireLocalGraph.TYPE_COLORS) || {Tool:'#1f6feb',Framework:'#8957e5',Model:'#bf3989',Paper:'#bf8700',Article:'#1a7f37',Repo:'#1b7c83',Concept:'#cf222e',Person:'#bc4c00',Org:'#9a6700',Event:'#0969da',Place:'#6e8b00',CreativeWork:'#a626a4',PhysicalObject:'#7d5a3c',Note:'#6e7781'};
 const DIM = 0.16;
 // 그래프 캔버스는 CSS 변수가 안 닿아 테마별 색을 JS 로 직접 갱신한다(노드 글자/엣지/테두리).
 const THEMES = {
@@ -2242,6 +2242,17 @@ function clearNodeIsolation(){
 window.toggleNodeIsolation = toggleNodeIsolation;
 window.clearNodeIsolation = clearNodeIsolation;
 
+// Worldview marks of knowledge units (shared_ui.js): the mark 현실, 허구, or 혼합 of an entity, the mark of a fictional statement, and the statement counts of a document. A unit that is not judged gets no mark.
+function wvBadge(unit){
+  return (window.ClaireUi && typeof window.ClaireUi.worldviewBadge === 'function') ? window.ClaireUi.worldviewBadge(unit) : '';
+}
+function wvFictionMark(worldview){
+  return (window.ClaireUi && typeof window.ClaireUi.fictionMark === 'function') ? window.ClaireUi.fictionMark(worldview) : '';
+}
+function wvCountsHtml(counts){
+  return (window.ClaireUi && typeof window.ClaireUi.statementCountsHtml === 'function') ? window.ClaireUi.statementCountsHtml(counts) : '';
+}
+
 let nodeLoadSeq = 0;
 function loadNode(id, hidePop=true){
   const focusCamera = arguments.length > 2 ? arguments[2] : true;
@@ -2379,7 +2390,8 @@ function renderPanel(d){
   }
   // The node header (name, type, action buttons) stays in view while the panel scrolls.
   h+='<div class="nodehead">';
-  h+='<h2>'+esc(d.name)+' <small>'+esc(d.type)+(d.provisional?' <span data-icon="warning"></span>provisional':'')+'</small></h2>';
+  const nodeWv = wvBadge(d);
+  h+='<h2>'+esc(d.name)+(nodeWv ? ' '+nodeWv : '')+' <small>'+esc(d.type)+(d.provisional?' <span data-icon="warning"></span>provisional':'')+'</small></h2>';
   const isIsolated = (isolatedNodeId === d.id);
   const isoBtn = '<button type="button" class="sec node-isolate-btn '+(isIsolated?'active':'')+'" onclick="toggleNodeIsolation('+jsArg(d.id)+')" title="' + tr("ws.node.isolate_title") + '">'+(isIsolated?tr("ws.node.isolate_off"):'<span data-icon="search"></span> ' + tr("ws.node.isolate_on"))+'</button>';
   h+='<div class="node-actions-bar">';
@@ -2843,8 +2855,8 @@ function renderIngestResult(d){
     h+='<div class="claire-note ok" style="margin-top:8px"><span>'+esc(tr('ws.ingest.shared_contrib_done', { state: stateLbl }))+'</span></div>';
     if(isSharedWorkspace()) refreshGraph();
   } else if(d.contribution_error){
-    const reasonKey = d.contribution_worldview_reason === 'unverified_personal_document' ? 'kb.err.worldview_document_unverified' : (d.contribution_worldview_reason === 'document_worldview_hint' || d.contribution_worldview_reason === 'fictional_theme_match' ? 'kb.err.worldview_document_fictional' : '');
-    const reasonMsg = reasonKey ? tr(reasonKey) : ((window.ClaireUi && typeof window.ClaireUi.errorText === 'function') ? window.ClaireUi.errorText({ error: d.contribution_error }) : String(d.contribution_error));
+    // A refusal of the firewall (worldview_unjudged, worldview_no_real_statement) has its remedy in the catalog text of its code.
+    const reasonMsg = (window.ClaireUi && typeof window.ClaireUi.errorText === 'function') ? window.ClaireUi.errorText({ error: d.contribution_error }) : String(d.contribution_error);
     h+='<div class="claire-note warn" style="margin-top:8px"><span>'+esc(tr('ws.ingest.shared_contrib_failed', { reason: reasonMsg }))+'</span></div>';
   }
   if(KB_PIN_RE.test(API_BASE)){
@@ -2854,8 +2866,6 @@ function renderIngestResult(d){
     if(d.document_id) h+='<p><a href="#" onclick="selectDoc('+jsArg(d.document_id)+');setCenterView(\'reader\');return false">' + tr("ws.ingest.open_doc") + '</a></p>';
     refreshGraph();
   }
-  // Design Section 8.7: a document that looks like fiction shows with the action "Contribute to this theme".
-  if(window.ClaireIngestDialogs && typeof window.ClaireIngestDialogs.ingestNoticesHtml === 'function') h+=window.ClaireIngestDialogs.ingestNoticesHtml(d);
   panel.innerHTML=h;
   if(window.ClaireAppBar && typeof window.ClaireAppBar.refreshIngestQueue === 'function') window.ClaireAppBar.refreshIngestQueue();
 }
@@ -3542,7 +3552,7 @@ function refreshGraph(){
     d.nodes.forEach(n=>{
       const r = nodeRadius(n.degree), fs = nodeFontSize(n.degree);
       if(allNodes && allNodes.get(n.id))
-        changed.push({id:n.id, degree:n.degree, size:r, font:{size:fs}, sources:n.sources, obs:n.obs, created_at:n.created_at, kb_number:n.kb_number||'', kb_label:n.kb_label||'', kb_url:n.kb_url||'', layerZ:n.layerZ||0, layerKey:n.layerKey||null, isRemote:!!n.isRemote, isRemoteAnchor:!!n.isRemoteAnchor, worldview:n.worldview||null, themeLabel:n.themeLabel||'', themeNumber:n.themeNumber||'', kbNumber:n.kbNumber||'', kbLabel:n.kbLabel||'', entityId:n.entityId||n.id, ...(n.physics===false?{orbit:n.orbit||null,physics:false}:{orbit:null,physics:true})});
+        changed.push({id:n.id, degree:n.degree, size:r, font:{size:fs}, sources:n.sources, obs:n.obs, created_at:n.created_at, kb_number:n.kb_number||'', kb_label:n.kb_label||'', kb_url:n.kb_url||'', layerZ:n.layerZ||0, layerKey:n.layerKey||null, isRemote:!!n.isRemote, isRemoteAnchor:!!n.isRemoteAnchor, worldview:n.worldview||null, unitWorldview:n.unitWorldview||null, mixed:!!n.mixed, themeLabel:n.themeLabel||'', themeNumber:n.themeNumber||'', kbNumber:n.kbNumber||'', kbLabel:n.kbLabel||'', entityId:n.entityId||n.id, ...(n.physics===false?{orbit:n.orbit||null,physics:false}:{orbit:null,physics:true})});
       else if(allNodes)
         added.push({...n, size:r, font:{size:fs}});
     });
@@ -4964,12 +4974,17 @@ function setEntitySort(mode){
   document.querySelectorAll('.entsort-btn').forEach(b => { const on = b.dataset.sort === entSort; b.classList.toggle('active', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); });
   renderEntityList();
 }
+// The worldview mark of a graph node of the primary layer (normalizeGraphPayload: unitWorldview and mixed). A node of a reference layer has no unit worldview.
+function entWvBadge(n){
+  const b = wvBadge({ worldview: n.unitWorldview || null, mixed: !!n.mixed });
+  return b ? ' ' + b : '';
+}
 function entItemHtml(n){
   const open = (n.id === entOpenId), out = (n.id === entOutId), deg = n.degree || 0;
   const c = TYPE_COLORS[n.group] || '#8b949e';
   let h = '<div class="entitem' + (open ? ' open' : '') + ((open || n.id === selectedNodeId) ? ' active' : '') + '" role="listitem" data-ent-id="' + esc(n.id) + '" onmouseenter="setEntityHoverHighlight(' + jsArg(n.id) + ')" onmouseleave="clearEntityHoverHighlight()">';
   h += '<button type="button" class="entrow" aria-expanded="' + (open ? 'true' : 'false') + '"' + (open ? ' aria-controls="entbody"' : '') + '>';
-  h += '<span class="entline"><i class="entdot" style="background:' + c + '"></i><span class="entname">' + esc(n.label) + '</span>';
+  h += '<span class="entline"><i class="entdot" style="background:' + c + '"></i><span class="entname">' + esc(n.label) + '</span>' + entWvBadge(n);
   if(out) h += '<span class="entout" title="' + tr("ws.ent.outside_title") + '">' + tr("ws.ent.outside") + '</span>';
   h += '<small class="enttype">' + esc(n.group || '') + '</small><span class="entdeg" title="' + esc(tr('ws.node.connections', { count: deg })) + '">' + deg + '</span></span>';
   h += '<span class="entbar" aria-hidden="true"><i style="width:' + Math.round(100 * deg / entMaxDeg) + '%"></i></span></button>';
@@ -4986,7 +5001,9 @@ function entBodyHtml(n){
   if(!obs.length) h += '<p class="hint">' + tr("ws.ent.no_observations") + '</p>';
   else {
     const shownObs = entObsAll ? obs : obs.slice(0, ENT_OBS_PREVIEW);
-    h += '<ul class="entobs">' + shownObs.map(o => '<li>' + esc(o) + '</li>').join('') + '</ul>';
+    // observation_worldviews has one item for each observation, in the same order: a fictional statement has a mark.
+    const obsWv = Array.isArray(d.observation_worldviews) ? d.observation_worldviews : [];
+    h += '<ul class="entobs">' + shownObs.map((o, i) => { const mark = wvFictionMark(obsWv[i]); return '<li>' + esc(o) + (mark ? ' ' + mark : '') + '</li>'; }).join('') + '</ul>';
     if(obs.length > shownObs.length) h += '<button type="button" class="entmore" data-ent-act="more">' + tr('ws.ent.more', { count: obs.length - shownObs.length }) + '</button>';
   }
   h += '<h4>' + tr('ws.ent.connections', { count: nb.length }) + '</h4>';
@@ -4997,7 +5014,7 @@ function entBodyHtml(n){
   [...groups.entries()].sort((a, b) => b[1].length - a[1].length || String(a[0]).localeCompare(String(b[0]))).forEach(g => {
     const relOpen = entRelOpen.has(String(g[0])) ? entRelOpen.get(String(g[0])) : g[1].length <= ENT_REL_GROUP_OPEN_MAX;
     h += '<details class="entrel" data-rel="' + esc(g[0]) + '"' + (relOpen ? ' open' : '') + '><summary><span class="rel">' + esc(g[0]) + '</span> <span class="entrel-count">' + g[1].length + '</span></summary><ul>';
-    h += g[1].map(x => '<li>' + (x.dir == 'out' ? '→' : '←') + ' <a href="#" data-ent-go="' + esc(x.id) + '">' + esc(x.name) + '</a> <small>' + esc(x.type) + '</small></li>').join('') + '</ul></details>';
+    h += g[1].map(x => { const mark = wvFictionMark(x.relation_worldview), nbNode = (allNodes && typeof allNodes.get === 'function') ? allNodes.get(x.id) : null; return '<li>' + (x.dir == 'out' ? '→' : '←') + ' <a href="#" data-ent-go="' + esc(x.id) + '">' + esc(x.name) + '</a>' + (nbNode ? entWvBadge(nbNode) : '') + ' <small>' + esc(x.type) + '</small>' + (mark ? ' ' + mark : '') + '</li>'; }).join('') + '</ul></details>';
   });
   return h;
 }
@@ -5362,41 +5379,37 @@ async function panelToggleHide(id, val){
   if(chk) chk.checked = !!val;
   if(lbl) lbl.textContent = val ? tr("ws.list.hidden_done") : tr("ws.list.hide");
 }
-async function panelUpdateWorldview(docId, rawVal){
-  if(!canCurate() || isSharedWorkspace() || isThemeWorkspace()) return false;
-  const nextHint = (rawVal === 'real' || rawVal === 'fictional' || rawVal === 'mixed') ? rawVal : null;
-  const docEntry = Array.isArray(allDocs) ? allDocs.find(x => x && x.id === docId) : null;
-  const prevHint = (curReaderDocData && curReaderDocData.id === docId && curReaderDocData.worldview_hint !== undefined) ? curReaderDocData.worldview_hint : (docEntry && docEntry.worldview_hint !== undefined ? docEntry.worldview_hint : null);
-  const prevVal = (prevHint === 'real' || prevHint === 'fictional' || prevHint === 'mixed') ? prevHint : '';
-  const sel = document.getElementById('panelworldview');
-  if(sel) sel.disabled = true;
-  const req = window.ClaireUi && typeof window.ClaireUi.request === 'function' ? window.ClaireUi.request : null;
-  const res = req ? await req(rootUrl('api/v1/kbs/personal/documents/' + encodeURIComponent(docId)), { method: 'PATCH', body: { worldview_hint: nextHint } }) : { ok: false, status: 0, data: null, error: 'unavailable' };
-  if(sel) sel.disabled = false;
-  if(!res || !res.ok){
-    if(sel) sel.value = prevVal;
-    const reason = (window.ClaireUi && typeof window.ClaireUi.errorText === 'function') ? window.ClaireUi.errorText(res) : String((res && res.error) || 'error');
-    if(window.ClaireUi && typeof window.ClaireUi.toast === 'function') window.ClaireUi.toast(tr('ws.doc.worldview_update_failed', { reason: reason }), 'danger');
-    return false;
-  }
-  const savedHint = (res.data && Object.prototype.hasOwnProperty.call(res.data, 'worldview_hint')) ? res.data.worldview_hint : nextHint;
-  const savedEffective = (res.data && Object.prototype.hasOwnProperty.call(res.data, 'effective_worldview')) ? res.data.effective_worldview : undefined;
-  if(curReaderDocData && curReaderDocData.id === docId){
-    curReaderDocData.worldview_hint = savedHint;
-    if(savedEffective !== undefined) curReaderDocData.effective_worldview = savedEffective;
-  }
-  if(curDocPanelData && curDocPanelData.id === docId){
-    curDocPanelData.worldview_hint = savedHint;
-    if(savedEffective !== undefined) curDocPanelData.effective_worldview = savedEffective;
-  }
-  if(docEntry){
-    docEntry.worldview_hint = savedHint;
-    if(savedEffective !== undefined) docEntry.effective_worldview = savedEffective;
-  }
-  if(sel) sel.value = (savedHint === 'real' || savedHint === 'fictional' || savedHint === 'mixed') ? savedHint : '';
-  if(window.ClaireUi && typeof window.ClaireUi.toast === 'function') window.ClaireUi.toast(tr('ws.doc.worldview_updated'), 'ok');
-  return true;
+// The worldview judgement of one document of the personal knowledge base (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 14): POST /api/v1/kbs/personal/documents/{id}/worldview-judgement. Only the owner starts it, because it uses provider tokens. After it, the panel reads the document again for the new statement counts, and the graph reads the new worldviews.
+let docJudgeState = null; // {docId, text}: the result of the last judgement, for the document panel
+async function judgeDocWorldview(docId){
+  if(!docId || !canCurate() || isSharedWorkspace() || isThemeWorkspace()) return;
+  const ui = window.ClaireUi;
+  if(!ui || typeof ui.request !== 'function') return;
+  const btn = document.getElementById('ctx-judge-worldview-btn');
+  if(btn){ btn.disabled = true; btn.setAttribute('aria-busy', 'true'); btn.textContent = tr('worldview.judge.running'); }
+  const res = await ui.request(rootUrl('api/v1/kbs/personal/documents/' + encodeURIComponent(docId) + '/worldview-judgement'), { method: 'POST' });
+  const first = (res.ok && res.data && Array.isArray(res.data.documents)) ? res.data.documents[0] : null;
+  const text = ui.judgementText(res);
+  docJudgeState = { docId, text };
+  ui.toast(text, ui.judgementDone(first) ? 'ok' : 'warn');
+  try{
+    const r = await fetch(apiUrl('document?id=' + encodeURIComponent(docId)));
+    const fresh = r.ok ? await r.json() : null;
+    if(fresh && !fresh.error){
+      [curDocPanelData, curReaderDocData].forEach(x => {
+        if(!x || x.id !== docId) return;
+        x.statement_counts = fresh.statement_counts;
+        if(Array.isArray(fresh.nodes)) x.nodes = fresh.nodes;
+      });
+      const entry = Array.isArray(allDocs) ? allDocs.find(x => x && x.id === docId) : null;
+      if(entry && fresh.statement_counts) entry.statement_counts = fresh.statement_counts;
+    }
+  }catch(_){}
+  if(curDocPanelData && curDocPanelData.id === docId) renderDocPanel(curDocPanelData);
+  else if(btn && btn.isConnected){ btn.disabled = false; btn.removeAttribute('aria-busy'); btn.textContent = tr('worldview.judge.button'); }
+  if(typeof refreshGraph === 'function') refreshGraph();
 }
+window.judgeDocWorldview = judgeDocWorldview;
 function resetWorkspaceState(){
   cancelServerSearch();
   currentSearchSeq++;
@@ -5723,6 +5736,9 @@ function docNodes(docId, dc){
         degree: existing ? (existing.degree || 0) : 0,
         sources: existing ? (existing.sources || [docId]) : [docId],
         obs: n.observations || (existing ? existing.obs : []),
+        // GET /document: the effective worldview of the entity (null: not judged) and the mixed mark.
+        unitWorldview: (n.worldview === 'real' || n.worldview === 'fictional') ? n.worldview : null,
+        mixed: Boolean(n.mixed),
       };
     });
     out.sort((a,b)=> (b.degree||0)-(a.degree||0));
@@ -5893,7 +5909,7 @@ function renderDocEntitiesTab(dc, ns){
       const c = TYPE_COLORS[n.group] || '#8b949e';
       const firstObs = Array.isArray(n.obs) ? (n.obs[0] || '') : (n.obs || '');
       h += '<button type="button" class="ctx-entity-row nodebtn" role="listitem" data-entity-id="' + esc(n.id) + '" title="' + esc(n.group || '') + '" onmouseenter="peekNode(event,' + jsArg(n.id) + ');setEntityHoverHighlight(' + jsArg(n.id) + ')" onmouseleave="leaveNode();clearEntityHoverHighlight()" onclick="selectDocEntity(' + jsArg(n.id) + ')">';
-      h += '<span class="ctx-row-top"><span class="ctx-row-title"><i class="home-map-dot" style="background:' + c + '"></i>' + esc(n.label) + ' <small style="color:var(--muted);font-weight:400">' + esc(n.group || '') + '</small></span><span class="prov det">' + esc(tr('context.doc.degree_unit', {count: n.degree || 0})) + '</span></span>';
+      h += '<span class="ctx-row-top"><span class="ctx-row-title"><i class="home-map-dot" style="background:' + c + '"></i>' + esc(n.label) + entWvBadge(n) + ' <small style="color:var(--muted);font-weight:400">' + esc(n.group || '') + '</small></span><span class="prov det">' + esc(tr('context.doc.degree_unit', {count: n.degree || 0})) + '</span></span>';
       if(firstObs) h += '<span class="ctx-row-obs">' + esc(firstObs) + '</span>';
       h += '</button>';
     });
@@ -6051,9 +6067,15 @@ function renderDocPanel(dc){
       '<span id="panelhidelabel">'+(dc.hidden===1?tr("ws.list.hidden_done"):tr("ws.list.hide"))+'</span>'+
       '</label></div>';
   }
-  if(!isSharedWorkspace() && !isThemeWorkspace() && canCurate()){
-    const wv = (dc.worldview_hint === 'real' || dc.worldview_hint === 'fictional' || dc.worldview_hint === 'mixed') ? dc.worldview_hint : '';
-    h+='<div class="dochide-row docworldview-row"><label class="dochide-label" for="panelworldview">'+esc(tr('ws.doc.worldview_label'))+'</label><select id="panelworldview" class="docworldview-select" onchange="panelUpdateWorldview('+jsArg(dc.id)+',this.value)"><option value=""'+(wv===''?' selected':'')+'>'+esc(tr('ws.doc.worldview_unset'))+'</option><option value="real"'+(wv==='real'?' selected':'')+'>'+esc(tr('kb.knowledge_type.real'))+'</option><option value="fictional"'+(wv==='fictional'?' selected':'')+'>'+esc(tr('kb.knowledge_type.fictional'))+'</option><option value="mixed"'+(wv==='mixed'?' selected':'')+'>'+esc(tr('kb.knowledge_type.mixed'))+'</option></select></div>';
+  // The statement counts of the document by worldview (GET /document: statement_counts). In the personal knowledge base, a document with statements that are not judged has the action of the judgement (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 14).
+  const countsHtml = wvCountsHtml(dc.statement_counts);
+  if(countsHtml){
+    h+='<div class="dochide-row doc-statements-row" id="ctx-doc-statements">'+countsHtml;
+    if((Number(dc.statement_counts.unjudged)||0) > 0 && !isSharedWorkspace() && !isThemeWorkspace() && canCurate()){
+      h+='<button type="button" class="claire-btn claire-btn-sm sec" id="ctx-judge-worldview-btn" onclick="judgeDocWorldview('+jsArg(dc.id)+')" title="'+esc(tr('worldview.judge.tokens_note'))+'">'+esc(tr('worldview.judge.button'))+'</button>';
+    }
+    if(docJudgeState && docJudgeState.docId === dc.id) h+='<span class="hint" id="ctx-judge-worldview-msg">'+esc(docJudgeState.text)+'</span>';
+    h+='</div>';
   }
   if(isSharedWorkspace() && (canRemove() || canDocumentMerge() || KB_CAPS.has('people'))){
     const kbNum = currentKbNumber();
@@ -6921,7 +6943,7 @@ function renderMapRowsHtml(items, unitKey, valueFn, extraClass = ''){
     const color = TYPE_COLORS[n.group] || '#8b949e';
     const val = tr(unitKey, {count: valueFn(n)});
     const cls = 'home-map-row' + (extraClass ? (' ' + extraClass) : '');
-    return '<button type="button" class="' + cls + '" role="listitem" data-home-ent="' + esc(n.id) + '" data-insight-ent="' + esc(n.id) + '" onmouseenter="setEntityHoverHighlight(' + jsArg(n.id) + ')" onmouseleave="clearEntityHoverHighlight()" onfocus="setEntityHoverHighlight(' + jsArg(n.id) + ')" onblur="clearEntityHoverHighlight()"><span class="home-map-dot" style="background:' + esc(color) + '"></span><span class="home-map-name">' + esc(n.label || n.id) + '</span><span class="home-map-val">' + esc(val) + '</span></button>';
+    return '<button type="button" class="' + cls + '" role="listitem" data-home-ent="' + esc(n.id) + '" data-insight-ent="' + esc(n.id) + '" onmouseenter="setEntityHoverHighlight(' + jsArg(n.id) + ')" onmouseleave="clearEntityHoverHighlight()" onfocus="setEntityHoverHighlight(' + jsArg(n.id) + ')" onblur="clearEntityHoverHighlight()"><span class="home-map-dot" style="background:' + esc(color) + '"></span><span class="home-map-name">' + esc(n.label || n.id) + '</span>' + entWvBadge(n) + '<span class="home-map-val">' + esc(val) + '</span></button>';
   }).join('');
 }
 function renderHomeMapRows(el, items, unitKey, valueFn){
@@ -7397,7 +7419,8 @@ const STAGE_PROGRESS = {
 const KIND_LABELS = {
   ingest: tr("ws.ingest.title_short"),
   reingest: tr("ws.menu.reingest"),
-  regenerate: tr("ws.menu.regen")
+  regenerate: tr("ws.menu.regen"),
+  worldview_judgement: tr("worldview.judge.job_kind")
 };
 
 function extractActiveJobs(d){
@@ -8447,6 +8470,9 @@ function normalizeGraphPayload(d){
       kb_url: n.kb_url != null ? String(n.kb_url) : (n.kbUrl != null ? String(n.kbUrl) : ''),
       layerZ: z,
       isRemote: z !== 0,
+      // The effective worldview of the entity (null: not judged) and the derived mixed mark (GET /graph). It is not the worldview of a layer (``worldview``).
+      unitWorldview: (n.worldview === 'real' || n.worldview === 'fictional') ? n.worldview : null,
+      mixed: Boolean(n.mixed),
     };
     if(z === 0) primaryIdSet.add(item.id);
     nodes.push(item);
@@ -8484,7 +8510,8 @@ function normalizeGraphPayload(d){
   const primaryLayerEntry = {
     layerKey: 'z:0',
     z: 0,
-    worldview: (curThemeObj && curThemeObj.knowledge_type) || 'real',
+    // A shared knowledge base has its knowledge type; a personal knowledge base has no worldview (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md rule U1), thus its layer has none.
+    worldview: (curThemeObj && !curThemeObj.is_personal && (curThemeObj.knowledge_type === 'real' || curThemeObj.knowledge_type === 'fictional')) ? curThemeObj.knowledge_type : null,
     themeLabel: (curThemeObj && curThemeObj.label) || tr('ws.graph.primary_layer'),
     themeNumber: '',
     kbNumber: typeof currentKbNumber === 'function' ? currentKbNumber() : '',
@@ -8692,7 +8719,7 @@ function renderLayerStackLegend(){
     stack.replaceChildren();
     return;
   }
-  const layers = layerStackData.length ? layerStackData : [{ layerKey: 'z:0', z: 0, worldview: 'real', themeLabel: tr('ws.graph.primary_layer'), isPrimary: true }];
+  const layers = layerStackData.length ? layerStackData : [{ layerKey: 'z:0', z: 0, worldview: null, themeLabel: tr('ws.graph.primary_layer'), isPrimary: true }];
   let h = '<div class="layerstack-head"><span class="layerstack-title">' + ((window.ClaireIcons && window.ClaireIcons.svg('layers-25d')) || '') + '<span>' + esc(tr('ws.graph.layer_stack')) + '</span></span>';
   if(activeLayerFocusZ !== null){
     h += '<button type="button" class="reltog" onclick="setLayerFocus(null)">' + esc(tr('ws.graph.layer_all')) + '</button>';
@@ -8702,8 +8729,9 @@ function renderLayerStackLegend(){
   h += '</div><div class="layerstack-list" role="list">';
   for(const L of layers){
     const zTag = L.z > 0 ? ('+' + L.z) : String(L.z);
-    const wv = L.worldview === 'fictional' ? 'fictional' : 'real';
-    const wvLabel = tr(wv === 'fictional' ? 'ws.graph.worldview_fictional' : 'ws.graph.worldview_real');
+    // The layer of a personal knowledge base has no worldview label.
+    const wv = (L.worldview === 'fictional' || L.worldview === 'real') ? L.worldview : null;
+    const wvTag = wv ? '<span class="layerstack-wv ' + wv + '">' + esc(tr(wv === 'fictional' ? 'ws.graph.worldview_fictional' : 'ws.graph.worldview_real')) + '</span>' : '';
     const focused = activeLayerFocusZ === L.z;
     const checked = L.isPrimary || layerVisibility[L.layerKey] !== false;
     const hasThemeNum = !L.isPrimary && /^[1-9]\d*$/.test(String(L.themeNumber || ''));
@@ -8712,14 +8740,14 @@ function renderLayerStackLegend(){
     if(L.isPrimary || (!hasThemeNum && !hasKbNum)){
       h += '<button type="button" class="layerstack-focus-btn" onclick="setLayerFocus(' + Number(L.z) + ')" aria-pressed="' + (focused ? 'true' : 'false') + '">';
       h += '<span class="layerstack-z">z=' + esc(zTag) + '</span>';
-      h += '<span class="layerstack-wv ' + wv + '">' + esc(wvLabel) + '</span>';
+      h += wvTag;
       h += '<span class="layerstack-label">' + esc(L.themeLabel || '') + '</span>';
       h += '</button>';
     } else {
       h += '<div class="layerstack-row-main">';
       h += '<button type="button" class="layerstack-focus-pill" onclick="setLayerFocus(' + Number(L.z) + ')" aria-pressed="' + (focused ? 'true' : 'false') + '" title="' + esc(L.themeLabel || zTag) + '">';
       h += '<span class="layerstack-z">z=' + esc(zTag) + '</span>';
-      h += '<span class="layerstack-wv ' + wv + '">' + esc(wvLabel) + '</span>';
+      h += wvTag;
       h += '</button>';
       h += '<div class="layerstack-links">';
       if(hasThemeNum){

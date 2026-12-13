@@ -25,7 +25,9 @@ from ..ontology.inference import (
     is_symmetry_satisfied_in_rows,
     safe_props_dict,
     safe_sources_list,
+    summary_worldview,
     tarjan_sccs,
+    transitive_worldview,
 )
 from ..ontology.registry import validate_relation
 from ..ontology.tbox import get_tbox
@@ -244,8 +246,28 @@ def _edge_sources_map(conn: sqlite3.Connection, kb_id: int) -> dict[tuple[str, s
     return out
 
 
+def _symmetry_mirror_worldview(rows: Sequence[Mapping[str, Any]], *, subject_id: str, predicates: frozenset[str] | set[str], object_id: str) -> str | None:
+    """Return the worldview that a symmetric proposition takes (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 8): the summary of the asserted and cross-linked propositions of the mirrored triple (``subject_id``, one of ``predicates``, ``object_id``) in ``rows``. A predicate matches by its name or by its canonical TBox name."""
+    reg = get_tbox()
+    return summary_worldview(p.get("worldview") for p in rows if p["origin"] in ("asserted", "cross_linked") and p["subject_entity_id"] == subject_id and p["object_entity_id"] == object_id and (p["predicate"] in predicates or reg.canonical_relation_name(str(p["predicate"])) in predicates))
+
+
+def _set_symmetry_worldview(conn: sqlite3.Connection, *, kb_id: int, subject_id: str, predicate: str, object_id: str, worldview: str | None) -> bool:
+    """Give ``worldview`` to each active RULE_SYMMETRY proposition of one triple that has a different value, and sync the relation row. Return True when a row changed."""
+    changed = conn.execute(
+        "UPDATE propositions SET worldview = ? WHERE kb_id = ? AND subject_entity_id = ? AND predicate = ? AND object_entity_id = ? AND origin = 'rule_inferred' AND rule_id = 'RULE_SYMMETRY' AND superseded_at IS NULL AND worldview IS NOT ?",
+        (worldview, int(kb_id), subject_id, predicate, object_id, worldview),
+    ).rowcount
+    if changed:
+        dbm._sync_relation_worldview(conn, int(kb_id), subject_id, predicate, object_id)
+    return bool(changed)
+
+
 def materialize_symmetry_for_edge(conn: sqlite3.Connection, *, kb_id: int, source_id: str, target_id: str, rel_type: str, confidence: float = 1.0, provisional: bool = False, valid_from: str | None = None, valid_to: str | None = None, sources: Sequence[str] | None = None, commit: bool = False) -> bool:
-    """Materialize 1-hop RULE_SYMMETRY inverse edge when RelationDef has symmetric=True and materialize_symmetry=True."""
+    """Materialize 1-hop RULE_SYMMETRY inverse edge when RelationDef has symmetric=True and materialize_symmetry=True.
+
+    The inverse proposition takes the worldview of the propositions that it mirrors: the summary of the active asserted and cross-linked propositions of (``source_id``, ``rel_type``, ``target_id``). An inverse proposition that is there already gets this worldview also when the function adds no edge.
+    """
     reg = get_tbox()
     rdef = reg.get_relation(rel_type)
     if rdef is None or not (rdef.symmetric and rdef.materialize_symmetry) or not source_id or not target_id or source_id == target_id:
@@ -256,23 +278,30 @@ def materialize_symmetry_for_edge(conn: sqlite3.Connection, *, kb_id: int, sourc
     conf = max(0.0, min(1.0, float(confidence)))
     clean_sources = safe_sources_list(list(sources or []))
 
+    mirror_wv: str | None = None
     if _table_exists(conn, "propositions"):
+        mirror_preds = sorted({rel_type, rdef.name})
+        mirror_rows = conn.execute(f"SELECT subject_entity_id, predicate, object_entity_id, origin, worldview FROM propositions WHERE kb_id = ? AND subject_entity_id = ? AND object_entity_id = ? AND superseded_at IS NULL AND predicate IN ({','.join('?' for _ in mirror_preds)})", (int(kb_id), source_id, target_id, *mirror_preds)).fetchall()
+        mirror_wv = _symmetry_mirror_worldview([dict(r) for r in mirror_rows], subject_id=source_id, predicates=set(mirror_preds), object_id=target_id)
+        refreshed = _set_symmetry_worldview(conn, kb_id=int(kb_id), subject_id=target_id, predicate=rev_type, object_id=source_id, worldview=mirror_wv)
         existing_rows = conn.execute("SELECT id, subject_entity_id, predicate, object_entity_id, origin, rule_id, confidence, valid_from, valid_to, provisional FROM propositions WHERE kb_id = ? AND subject_entity_id = ? AND predicate = ? AND object_entity_id = ? AND superseded_at IS NULL", (int(kb_id), target_id, rev_type, source_id)).fetchall()
         rel_row = conn.execute("SELECT sources FROM relations WHERE kb_id = ? AND type = ? AND source_id = ? AND target_id = ?", (int(kb_id), rev_type, target_id, source_id)).fetchone()
         rel_sources = safe_sources_list(rel_row["sources"]) if rel_row is not None else None
         prop_dicts = [{"subject_entity_id": str(r["subject_entity_id"]), "predicate": str(r["predicate"]), "object_entity_id": str(r["object_entity_id"]), "origin": str(r["origin"]), "confidence": float(r["confidence"]), "valid_from": r["valid_from"], "valid_to": r["valid_to"]} for r in existing_rows]
         if is_symmetry_satisfied_in_rows(prop_dicts, target_id=target_id, rev_type=rev_type, source_id=source_id, norm_vf=norm_vf, norm_vt=norm_vt, conf=conf, req_sources=clean_sources, rel_sources=rel_sources):
+            if refreshed and commit:
+                conn.commit()
             return False
 
     rel = Relation(type=rev_type, source_id=target_id, target_id=source_id, sources=clean_sources, confidence=conf, provisional=bool(provisional))
-    dbm.upsert_relation(conn, rel, kb_id=int(kb_id), origin="rule_inferred", rule_id="RULE_SYMMETRY", valid_from=norm_vf, valid_to=norm_vt, literal_text=None, commit=commit)
+    dbm.upsert_relation(conn, rel, kb_id=int(kb_id), origin="rule_inferred", rule_id="RULE_SYMMETRY", valid_from=norm_vf, valid_to=norm_vt, literal_text=None, worldview=mirror_wv, commit=commit)
     return True
 
 
 def _load_active_relation_propositions(conn: sqlite3.Connection, kb_id: int, extra_props: Sequence[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     items_by_id: dict[str, dict[str, Any]] = {}
     if _table_exists(conn, "propositions"):
-        rows = conn.execute("SELECT id, subject_entity_id, predicate, object_entity_id, literal_text, origin, rule_id, provisional, confidence, valid_from, valid_to, contradiction_group_id FROM propositions WHERE kb_id = ? AND superseded_at IS NULL AND object_entity_id IS NOT NULL AND predicate != 'observation' ORDER BY recorded_at ASC, id ASC", (int(kb_id),)).fetchall()
+        rows = conn.execute("SELECT id, subject_entity_id, predicate, object_entity_id, literal_text, origin, rule_id, provisional, confidence, valid_from, valid_to, contradiction_group_id, worldview FROM propositions WHERE kb_id = ? AND superseded_at IS NULL AND object_entity_id IS NOT NULL AND predicate != 'observation' ORDER BY recorded_at ASC, id ASC", (int(kb_id),)).fetchall()
         ev_docs_by_prop: dict[str, list[str]] = {}
         props_with_evidence: set[str] = set()
         if rows and _table_exists(conn, "proposition_evidence"):
@@ -306,6 +335,7 @@ def _load_active_relation_propositions(conn: sqlite3.Connection, kb_id: int, ext
                 "valid_from": try_normalize_utc_instant(r["valid_from"]),
                 "valid_to": try_normalize_utc_instant(r["valid_to"]),
                 "contradiction_group_id": r["contradiction_group_id"],
+                "worldview": r["worldview"],
                 "sources": row_sources,
                 "has_evidence": pid in props_with_evidence,
                 "in_db": True,
@@ -329,6 +359,7 @@ def _load_active_relation_propositions(conn: sqlite3.Connection, kb_id: int, ext
                 "valid_from": try_normalize_utc_instant(ep.get("valid_from")),
                 "valid_to": try_normalize_utc_instant(ep.get("valid_to")),
                 "contradiction_group_id": ep.get("contradiction_group_id"),
+                "worldview": ep.get("worldview"),
                 "sources": ep_sources,
                 "has_evidence": bool(ep.get("has_evidence", bool(ep_sources))),
                 "in_db": bool(ep.get("in_db", False)),
@@ -417,9 +448,17 @@ def unwitnessed_transitive_proposition_ids(props: Sequence[Mapping[str, Any]]) -
 
 
 def detect_and_tag_contradictions(conn: sqlite3.Connection, *, kb_id: int, extra_props: Sequence[dict[str, Any]] | None = None, dry_run: bool = False, commit: bool = False) -> tuple[list[ContradictionRecord], int, int]:
-    """Detect all four RULE_CONTRADICTION classes in kb_id using Union-Find, tag propositions, and clear resolved stale tags."""
+    """Detect all four RULE_CONTRADICTION classes in kb_id using Union-Find, tag propositions, and clear resolved stale tags.
+
+    Two propositions can contradict only when they have the same effective worldview (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 8, rule U9): a ``fictional`` statement does not contradict a ``real`` statement. In a shared knowledge base a proposition that is not judged has the knowledge type. In a personal knowledge base it is compared only with propositions that are not judged.
+    """
+    from ..collaboration import worldview as worldview_mod
+
     reg = get_tbox()
+    kb_type = worldview_mod.kb_knowledge_type(conn, int(kb_id))
     props = _load_active_relation_propositions(conn, kb_id, extra_props=extra_props)
+    for p in props:
+        p["_eff_wv"] = worldview_mod.effective_unit_worldview(kb_type, p.get("worldview"))
     ent_types = {str(r[0]): str(r[1]) for r in conn.execute("SELECT id, type FROM entities WHERE kb_id = ?", (int(kb_id),)).fetchall()}
 
     uf_parent: dict[str, str] = {}
@@ -483,7 +522,7 @@ def detect_and_tag_contradictions(conn: sqlite3.Connection, *, kb_id: int, extra
             continue
         rev_list = by_triple.get((p["object_entity_id"], rdef.name, p["subject_entity_id"]), ())
         for q in rev_list:
-            if p["id"] < q["id"] and intervals_overlap(p["valid_from"], p["valid_to"], q["valid_from"], q["valid_to"]):
+            if p["id"] < q["id"] and p["_eff_wv"] == q["_eff_wv"] and intervals_overlap(p["valid_from"], p["valid_to"], q["valid_from"], q["valid_to"]):
                 _flag_pair(p["id"], q["id"], "asymmetric_reciprocal", f"Asymmetric reciprocal {rdef.name} between {p['subject_entity_id']} and {p['object_entity_id']}")
 
     # 1b. Multi-hop cycles within acyclic_family(R) via Tarjan SCC.
@@ -495,64 +534,69 @@ def detect_and_tag_contradictions(conn: sqlite3.Connection, *, kb_id: int, extra
         if not family or family in seen_families:
             continue
         seen_families.add(family)
-        fam_props = [p for p in props if p["_canon_pred"] in family and p["subject_entity_id"] != p["object_entity_id"]]
-        if len(fam_props) < 2:
-            continue
-        nodes = sorted({p["subject_entity_id"] for p in fam_props} | {p["object_entity_id"] for p in fam_props})
-        adj: dict[str, list[str]] = {}
-        edges_by_st: dict[tuple[str, str], list[dict[str, Any]]] = {}
-        for p in fam_props:
-            s, t = p["subject_entity_id"], p["object_entity_id"]
-            edges_by_st.setdefault((s, t), []).append(p)
-            if len(edges_by_st[(s, t)]) == 1:
-                adj.setdefault(s, []).append(t)
-        for scc in tarjan_sccs(nodes, adj):
-            if len(scc) < 2:
+        # A cycle is a contradiction only among propositions of one effective worldview.
+        fam_by_wv: dict[str | None, list[dict[str, Any]]] = {}
+        for p in props:
+            if p["_canon_pred"] in family and p["subject_entity_id"] != p["object_entity_id"]:
+                fam_by_wv.setdefault(p["_eff_wv"], []).append(p)
+        for fam_props in fam_by_wv.values():
+            if len(fam_props) < 2:
                 continue
-            scc_set = set(scc)
-            if len(scc) == 2:
-                u, v = scc[0], scc[1]
-                uv_props = edges_by_st.get((u, v), ())
-                vu_props = edges_by_st.get((v, u), ())
-                for p1 in uv_props:
-                    for p2 in vu_props:
-                        if intervals_overlap(p1["valid_from"], p1["valid_to"], p2["valid_from"], p2["valid_to"]):
-                            _flag_pair(p1["id"], p2["id"], "acyclic_cycle", f"Cycle across acyclic family {sorted(family)}")
-            else:
-                cycle_props = [p for p in fam_props if p["subject_entity_id"] in scc_set and p["object_entity_id"] in scc_set and not (p["valid_from"] is not None and p["valid_to"] is not None and p["valid_from"] == p["valid_to"])]
-                if len(cycle_props) >= 2:
-                    endpoints = sorted({t for p in cycle_props for t in (p["valid_from"], p["valid_to"]) if t is not None})
-                    slices: list[list[dict[str, Any]]] = []
-                    if not endpoints:
-                        slices.append(cycle_props)
-                    else:
-                        slices.append([p for p in cycle_props if p["valid_from"] is None])
-                        for idx_t in range(len(endpoints) - 1):
-                            t_start, t_end = endpoints[idx_t], endpoints[idx_t + 1]
-                            slices.append([p for p in cycle_props if (p["valid_from"] is None or p["valid_from"] <= t_start) and (p["valid_to"] is None or t_end <= p["valid_to"])])
-                        t_last = endpoints[-1]
-                        slices.append([p for p in cycle_props if (p["valid_from"] is None or p["valid_from"] <= t_last) and p["valid_to"] is None])
-                    scc_nodes = sorted(scc_set)
-                    for active_slice in slices:
-                        if len(active_slice) < 2:
-                            continue
-                        slice_adj: dict[str, list[str]] = {}
-                        slice_pairs: set[tuple[str, str]] = set()
-                        for p in active_slice:
-                            pair = (p["subject_entity_id"], p["object_entity_id"])
-                            if pair not in slice_pairs:
-                                slice_pairs.add(pair)
-                                slice_adj.setdefault(pair[0], []).append(pair[1])
-                        for sub_scc in tarjan_sccs(scc_nodes, slice_adj):
-                            if len(sub_scc) < 2:
+            nodes = sorted({p["subject_entity_id"] for p in fam_props} | {p["object_entity_id"] for p in fam_props})
+            adj: dict[str, list[str]] = {}
+            edges_by_st: dict[tuple[str, str], list[dict[str, Any]]] = {}
+            for p in fam_props:
+                s, t = p["subject_entity_id"], p["object_entity_id"]
+                edges_by_st.setdefault((s, t), []).append(p)
+                if len(edges_by_st[(s, t)]) == 1:
+                    adj.setdefault(s, []).append(t)
+            for scc in tarjan_sccs(nodes, adj):
+                if len(scc) < 2:
+                    continue
+                scc_set = set(scc)
+                if len(scc) == 2:
+                    u, v = scc[0], scc[1]
+                    uv_props = edges_by_st.get((u, v), ())
+                    vu_props = edges_by_st.get((v, u), ())
+                    for p1 in uv_props:
+                        for p2 in vu_props:
+                            if intervals_overlap(p1["valid_from"], p1["valid_to"], p2["valid_from"], p2["valid_to"]):
+                                _flag_pair(p1["id"], p2["id"], "acyclic_cycle", f"Cycle across acyclic family {sorted(family)}")
+                else:
+                    cycle_props = [p for p in fam_props if p["subject_entity_id"] in scc_set and p["object_entity_id"] in scc_set and not (p["valid_from"] is not None and p["valid_to"] is not None and p["valid_from"] == p["valid_to"])]
+                    if len(cycle_props) >= 2:
+                        endpoints = sorted({t for p in cycle_props for t in (p["valid_from"], p["valid_to"]) if t is not None})
+                        slices: list[list[dict[str, Any]]] = []
+                        if not endpoints:
+                            slices.append(cycle_props)
+                        else:
+                            slices.append([p for p in cycle_props if p["valid_from"] is None])
+                            for idx_t in range(len(endpoints) - 1):
+                                t_start, t_end = endpoints[idx_t], endpoints[idx_t + 1]
+                                slices.append([p for p in cycle_props if (p["valid_from"] is None or p["valid_from"] <= t_start) and (p["valid_to"] is None or t_end <= p["valid_to"])])
+                            t_last = endpoints[-1]
+                            slices.append([p for p in cycle_props if (p["valid_from"] is None or p["valid_from"] <= t_last) and p["valid_to"] is None])
+                        scc_nodes = sorted(scc_set)
+                        for active_slice in slices:
+                            if len(active_slice) < 2:
                                 continue
-                            sub_set = set(sub_scc)
-                            sub_props = [p for p in active_slice if p["subject_entity_id"] in sub_set and p["object_entity_id"] in sub_set]
-                            if len(sub_props) >= 2:
-                                reason_txt = f"Cycle across acyclic family {sorted(family)}" if len(sub_scc) == 2 else f"Multi-hop cycle across acyclic family {sorted(family)}"
-                                anchor = sub_props[0]["id"]
-                                for other in sub_props[1:]:
-                                    _flag_pair(anchor, other["id"], "acyclic_cycle", reason_txt)
+                            slice_adj: dict[str, list[str]] = {}
+                            slice_pairs: set[tuple[str, str]] = set()
+                            for p in active_slice:
+                                pair = (p["subject_entity_id"], p["object_entity_id"])
+                                if pair not in slice_pairs:
+                                    slice_pairs.add(pair)
+                                    slice_adj.setdefault(pair[0], []).append(pair[1])
+                            for sub_scc in tarjan_sccs(scc_nodes, slice_adj):
+                                if len(sub_scc) < 2:
+                                    continue
+                                sub_set = set(sub_scc)
+                                sub_props = [p for p in active_slice if p["subject_entity_id"] in sub_set and p["object_entity_id"] in sub_set]
+                                if len(sub_props) >= 2:
+                                    reason_txt = f"Cycle across acyclic family {sorted(family)}" if len(sub_scc) == 2 else f"Multi-hop cycle across acyclic family {sorted(family)}"
+                                    anchor = sub_props[0]["id"]
+                                    for other in sub_props[1:]:
+                                        _flag_pair(anchor, other["id"], "acyclic_cycle", reason_txt)
 
     # 2. Disjoint relation conflict on same ordered pair (u, v).
     for (u, v), plist in by_pair.items():
@@ -568,7 +612,7 @@ def detect_and_tag_contradictions(conn: sqlite3.Connection, *, kb_id: int, extra
                 r2 = p2["_rdef"]
                 if r2 is None or r1.name == r2.name:
                     continue
-                if r2.name in r1.disjoint_with or r1.name in r2.disjoint_with:
+                if p1["_eff_wv"] == p2["_eff_wv"] and (r2.name in r1.disjoint_with or r1.name in r2.disjoint_with):
                     if intervals_overlap(p1["valid_from"], p1["valid_to"], p2["valid_from"], p2["valid_to"]):
                         _flag_pair(p1["id"], p2["id"], "disjoint_relation", f"Disjoint relations {r1.name} and {r2.name} on ({u}, {v})")
 
@@ -597,7 +641,7 @@ def detect_and_tag_contradictions(conn: sqlite3.Connection, *, kb_id: int, extra
             p1 = plist[i]
             for j in range(i + 1, len(plist)):
                 p2 = plist[j]
-                if p1["object_entity_id"] != p2["object_entity_id"] and intervals_overlap(p1["valid_from"], p1["valid_to"], p2["valid_from"], p2["valid_to"]):
+                if p1["object_entity_id"] != p2["object_entity_id"] and p1["_eff_wv"] == p2["_eff_wv"] and intervals_overlap(p1["valid_from"], p1["valid_to"], p2["valid_from"], p2["valid_to"]):
                     _flag_pair(p1["id"], p2["id"], "exclusive_temporal", f"Overlapping exclusive_temporal {canon_pred} on {subj}")
 
     components: dict[str, list[str]] = {}
@@ -653,11 +697,12 @@ def _reconcile_kb_impl(conn: sqlite3.Connection, *, kb_id: int, kb_number: str |
         vf_sel = "r.valid_from" if "valid_from" in rel_cols else "NULL AS valid_from"
         vt_sel = "r.valid_to" if "valid_to" in rel_cols else "NULL AS valid_to"
         rec_sel = "r.recorded_at" if "recorded_at" in rel_cols else "r.created_at AS recorded_at"
+        wv_sel = "r.worldview" if "worldview" in rel_cols else "NULL AS worldview"
 
         active_rels = conn.execute(
             f"""
             SELECT r.id, r.type, r.source_id, r.target_id, r.confidence, r.props, r.sources, r.provisional, r.created_at,
-                   {origin_sel}, {rule_sel}, {vf_sel}, {vt_sel}, {rec_sel}
+                   {origin_sel}, {rule_sel}, {vf_sel}, {vt_sel}, {rec_sel}, {wv_sel}
             FROM relations r
             JOIN entities s ON s.id = r.source_id AND s.kb_id = r.kb_id
             JOIN entities t ON t.id = r.target_id AND t.kb_id = r.kb_id
@@ -691,6 +736,8 @@ def _reconcile_kb_impl(conn: sqlite3.Connection, *, kb_id: int, kb_number: str |
             prov = bool(r["provisional"])
             rec_at = float(r["recorded_at"] or r["created_at"] or now_ts)
             sources = safe_sources_list(r["sources"])
+            # An inferred proposition has its worldview from the inference rule, thus the value of the relation row goes with it. A proposition of another origin has the summary of its evidence rows, and the evidence rows of this backfill are not judged.
+            backfill_wv = r["worldview"] if origin == "rule_inferred" and r["worldview"] in ("real", "fictional") else None
 
             if not dry_run:
                 rel_updates: list[str] = []
@@ -707,12 +754,12 @@ def _reconcile_kb_impl(conn: sqlite3.Connection, *, kb_id: int, kb_number: str |
                 if rel_updates:
                     rel_upd_params.append(r["id"])
                     conn.execute(f"UPDATE relations SET {', '.join(rel_updates)} WHERE id = ?", tuple(rel_upd_params))
-                prop = dbm.upsert_proposition(conn, kb_id=int(kb_id), subject_entity_id=subj, predicate=pred, object_entity_id=obj, literal_text=lit_text, origin=origin, rule_id=rule_id, provisional=prov, confidence=conf, valid_from=norm_vf, valid_to=norm_vt, recorded_at=rec_at, commit=False)
+                prop = dbm.upsert_proposition(conn, kb_id=int(kb_id), subject_entity_id=subj, predicate=pred, object_entity_id=obj, literal_text=lit_text, origin=origin, rule_id=rule_id, provisional=prov, confidence=conf, valid_from=norm_vf, valid_to=norm_vt, recorded_at=rec_at, worldview=backfill_wv, commit=False)
                 for doc_id in sources:
                     dbm.add_proposition_evidence(conn, proposition_id=str(prop["id"]), kb_id=int(kb_id), document_id=doc_id, recorded_at=rec_at, commit=False)
             else:
                 prop_id = dbm.deterministic_proposition_id(kb_id=int(kb_id), subject_entity_id=subj, predicate=pred, object_entity_id=obj, literal_text=lit_text, valid_from=norm_vf, valid_to=norm_vt, origin=origin)
-                virtual_props.append({"id": prop_id, "subject_entity_id": subj, "predicate": pred, "object_entity_id": obj, "literal_text": lit_text, "origin": origin, "rule_id": rule_id, "provisional": prov, "confidence": conf, "valid_from": norm_vf, "valid_to": norm_vt, "contradiction_group_id": None, "sources": sources, "in_db": False})
+                virtual_props.append({"id": prop_id, "subject_entity_id": subj, "predicate": pred, "object_entity_id": obj, "literal_text": lit_text, "origin": origin, "rule_id": rule_id, "provisional": prov, "confidence": conf, "valid_from": norm_vf, "valid_to": norm_vt, "contradiction_group_id": None, "worldview": backfill_wv, "sources": sources, "in_db": False})
             existing_triples.add((subj, pred, obj))
             report.backfilled_propositions += 1
 
@@ -782,6 +829,20 @@ def _reconcile_kb_impl(conn: sqlite3.Connection, *, kb_id: int, kb_number: str |
             p["sources"] = list(rel_sources_map.get((p["subject_entity_id"], p["predicate"], p["object_entity_id"]), ()))
 
     # Step 1: RULE_SYMMETRY completion over active asserted/cross_linked edges.
+    # A symmetric proposition takes the worldview of the propositions that it mirrors (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 8). The mirrored propositions can get a judgement after the symmetric proposition was made, thus each run gives the current value to each symmetric proposition that is there.
+    for p in active_props:
+        if p["origin"] != "rule_inferred" or p.get("rule_id") != "RULE_SYMMETRY":
+            continue
+        sym_rdef = reg.get_relation(p["predicate"])
+        if sym_rdef is None:
+            continue
+        mirror_pred = sym_rdef.inverse_of or sym_rdef.name
+        mirror_wv = _symmetry_mirror_worldview(active_props, subject_id=p["object_entity_id"], predicates={mirror_pred}, object_id=p["subject_entity_id"])
+        if p.get("worldview") != mirror_wv:
+            p["worldview"] = mirror_wv
+            if not dry_run and p.get("in_db"):
+                _set_symmetry_worldview(conn, kb_id=int(kb_id), subject_id=p["subject_entity_id"], predicate=p["predicate"], object_id=p["object_entity_id"], worldview=mirror_wv)
+
     sym_candidates: list[dict[str, Any]] = []
     for p in active_props:
         if p["origin"] not in ("asserted", "cross_linked"):
@@ -796,7 +857,7 @@ def _reconcile_kb_impl(conn: sqlite3.Connection, *, kb_id: int, kb_number: str |
         rel_sources = rel_sources_map.get((p["object_entity_id"], rev_type, p["subject_entity_id"]))
         if is_symmetry_satisfied_in_rows(active_props, target_id=p["object_entity_id"], rev_type=rev_type, source_id=p["subject_entity_id"], norm_vf=p["valid_from"], norm_vt=p["valid_to"], conf=p["confidence"], req_sources=srcs, rel_sources=rel_sources):
             continue
-        sym_candidates.append({"source_id": p["object_entity_id"], "target_id": p["subject_entity_id"], "predicate": rev_type, "confidence": p["confidence"], "provisional": p["provisional"], "valid_from": p["valid_from"], "valid_to": p["valid_to"], "sources": list(srcs)})
+        sym_candidates.append({"source_id": p["object_entity_id"], "target_id": p["subject_entity_id"], "predicate": rev_type, "confidence": p["confidence"], "provisional": p["provisional"], "valid_from": p["valid_from"], "valid_to": p["valid_to"], "sources": list(srcs), "worldview": _symmetry_mirror_worldview(active_props, subject_id=p["subject_entity_id"], predicates={p["predicate"], rdef.name}, object_id=p["object_entity_id"])})
 
     for cand in sym_candidates:
         rev_sources = rel_sources_map.get((cand["source_id"], cand["predicate"], cand["target_id"]))
@@ -807,7 +868,7 @@ def _reconcile_kb_impl(conn: sqlite3.Connection, *, kb_id: int, kb_number: str |
             if not changed:
                 continue
         sym_pid = dbm.deterministic_proposition_id(kb_id=int(kb_id), subject_entity_id=cand["source_id"], predicate=cand["predicate"], object_entity_id=cand["target_id"], literal_text=None, valid_from=cand["valid_from"], valid_to=cand["valid_to"], origin="rule_inferred")
-        sym_prop = {"id": sym_pid, "subject_entity_id": cand["source_id"], "predicate": cand["predicate"], "object_entity_id": cand["target_id"], "literal_text": None, "origin": "rule_inferred", "rule_id": "RULE_SYMMETRY", "provisional": cand["provisional"], "confidence": cand["confidence"], "valid_from": cand["valid_from"], "valid_to": cand["valid_to"], "contradiction_group_id": None, "sources": cand["sources"], "in_db": not dry_run}
+        sym_prop = {"id": sym_pid, "subject_entity_id": cand["source_id"], "predicate": cand["predicate"], "object_entity_id": cand["target_id"], "literal_text": None, "origin": "rule_inferred", "rule_id": "RULE_SYMMETRY", "provisional": cand["provisional"], "confidence": cand["confidence"], "valid_from": cand["valid_from"], "valid_to": cand["valid_to"], "contradiction_group_id": None, "worldview": cand["worldview"], "sources": cand["sources"], "in_db": not dry_run}
         active_props.append(sym_prop)
         if dry_run:
             virtual_props.append(sym_prop)
@@ -834,7 +895,7 @@ def _reconcile_kb_impl(conn: sqlite3.Connection, *, kb_id: int, kb_number: str |
             out_edges.setdefault(be["subject_entity_id"], []).append(be)
 
         two_hop_best: dict[tuple[str, str, str | None, str | None], dict[str, Any]] = {}
-        two_hop_witnesses: list[tuple[str, str, str, float, str | None, str | None, bool, list[str]]] = []
+        two_hop_witnesses: list[tuple[str, str, str, float, str | None, str | None, bool, list[str], str | None]] = []
         for ab in base_edges:
             a = ab["subject_entity_id"]
             b = ab["object_entity_id"]
@@ -848,19 +909,22 @@ def _reconcile_kb_impl(conn: sqlite3.Connection, *, kb_id: int, kb_number: str |
                 conf2 = compute_transitive_decay((float(ab["confidence"]), float(bc["confidence"])), 2)
                 prov2 = bool(ab["provisional"] or bc["provisional"])
                 srcs2 = list(dict.fromkeys([*ab["sources"], *bc["sources"]]))
-                two_hop_witnesses.append((a, b, c, min(float(ab["confidence"]), float(bc["confidence"])), iv_from, iv_to, prov2, srcs2))
+                # The worldview of one derivation follows its premises. A statement that has more than one derivation gets the summary of them ('real' first), as a proposition does for its evidence rows (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 8, U7).
+                wv2 = transitive_worldview((ab.get("worldview"), bc.get("worldview")))
+                two_hop_witnesses.append((a, b, c, min(float(ab["confidence"]), float(bc["confidence"])), iv_from, iv_to, prov2, srcs2, wv2))
                 key2 = (a, c, iv_from, iv_to)
                 prev = two_hop_best.get(key2)
                 if prev is None:
-                    two_hop_best[key2] = {"rule_id": "RULE_TRANSITIVE_2HOP", "source_id": a, "target_id": c, "valid_from": iv_from, "valid_to": iv_to, "confidence": conf2, "provisional": prov2, "sources": srcs2}
+                    two_hop_best[key2] = {"rule_id": "RULE_TRANSITIVE_2HOP", "source_id": a, "target_id": c, "valid_from": iv_from, "valid_to": iv_to, "confidence": conf2, "provisional": prov2, "sources": srcs2, "worldview": wv2}
                 else:
                     prev["confidence"] = max(prev["confidence"], conf2)
                     prev["provisional"] = prev["provisional"] and prov2
                     prev["sources"] = list(dict.fromkeys([*prev["sources"], *srcs2]))
+                    prev["worldview"] = summary_worldview((prev["worldview"], wv2))
 
         three_hop_best: dict[tuple[str, str, str | None, str | None], dict[str, Any]] = {}
         if int(max_hops) >= 3:
-            for a, b, c, min_ab_bc, vf2, vt2, prov2, srcs2 in two_hop_witnesses:
+            for a, b, c, min_ab_bc, vf2, vt2, prov2, srcs2, wv2 in two_hop_witnesses:
                 for cd in out_edges.get(c, ()):
                     d = cd["object_entity_id"]
                     if d in (a, b, c):
@@ -872,16 +936,25 @@ def _reconcile_kb_impl(conn: sqlite3.Connection, *, kb_id: int, kb_number: str |
                     prov3 = bool(prov2 or cd["provisional"])
                     srcs3 = list(dict.fromkeys([*srcs2, *cd["sources"]]))
                     key3 = (a, d, iv_from3, iv_to3)
+                    wv3 = transitive_worldview((wv2, cd.get("worldview")))
                     best2 = two_hop_best.get(key3)
-                    if best2 is not None and best2["confidence"] >= conf3:
-                        continue
+                    if best2 is not None:
+                        # The two rules give one proposition for one key (the rule is not a part of the proposition ID), thus its worldview is the summary of the derivations of the two rules.
+                        best2["worldview"] = summary_worldview((best2["worldview"], wv3))
+                        if best2["confidence"] >= conf3:
+                            continue
                     prev3 = three_hop_best.get(key3)
                     if prev3 is None:
-                        three_hop_best[key3] = {"rule_id": "RULE_TRANSITIVE_3HOP", "source_id": a, "target_id": d, "valid_from": iv_from3, "valid_to": iv_to3, "confidence": conf3, "provisional": prov3, "sources": srcs3}
+                        three_hop_best[key3] = {"rule_id": "RULE_TRANSITIVE_3HOP", "source_id": a, "target_id": d, "valid_from": iv_from3, "valid_to": iv_to3, "confidence": conf3, "provisional": prov3, "sources": srcs3, "worldview": wv3}
                     else:
                         prev3["confidence"] = max(prev3["confidence"], conf3)
                         prev3["provisional"] = prev3["provisional"] and prov3
                         prev3["sources"] = list(dict.fromkeys([*prev3["sources"], *srcs3]))
+                        prev3["worldview"] = summary_worldview((prev3["worldview"], wv3))
+            for key3, item3 in three_hop_best.items():
+                best2 = two_hop_best.get(key3)
+                if best2 is not None:
+                    item3["worldview"] = best2["worldview"]
 
         all_trans = [*sorted(two_hop_best.values(), key=lambda item: (item["source_id"], item["target_id"], item["valid_from"] or "", item["valid_to"] or "")), *sorted(three_hop_best.values(), key=lambda item: (item["source_id"], item["target_id"], item["valid_from"] or "", item["valid_to"] or ""))]
 
@@ -892,6 +965,16 @@ def _reconcile_kb_impl(conn: sqlite3.Connection, *, kb_id: int, kb_number: str |
             iv_to = item["valid_to"]
             conf = item["confidence"]
             srcs = item["sources"]
+            # A transitive proposition that is there already gets the current worldview of its derivations: a premise can get a judgement after the proposition was made.
+            for p in active_props:
+                if p["origin"] != "rule_inferred" or not str(p.get("rule_id") or "").startswith("RULE_TRANSITIVE_") or p.get("worldview") == item["worldview"]:
+                    continue
+                if (reg.canonical_relation_name(p["predicate"]) or p["predicate"]) != rdef.name or p["subject_entity_id"] != subj or p["object_entity_id"] != obj or p["valid_from"] != iv_from or p["valid_to"] != iv_to:
+                    continue
+                p["worldview"] = item["worldview"]
+                if not dry_run and p.get("in_db"):
+                    conn.execute("UPDATE propositions SET worldview = ? WHERE id = ? AND kb_id = ?", (item["worldview"], p["id"], int(kb_id)))
+                    dbm.sync_proposition_worldview(conn, [p["id"]])
             already_covered = False
             for p in active_props:
                 if (reg.canonical_relation_name(p["predicate"]) or p["predicate"]) != rdef.name:
@@ -911,9 +994,9 @@ def _reconcile_kb_impl(conn: sqlite3.Connection, *, kb_id: int, kb_number: str |
                 continue
 
             if not dry_run:
-                dbm.upsert_relation(conn, Relation(type=rdef.name, source_id=subj, target_id=obj, sources=srcs, confidence=conf, provisional=item["provisional"]), kb_id=int(kb_id), origin="rule_inferred", rule_id=item["rule_id"], valid_from=iv_from, valid_to=iv_to, literal_text=None, commit=False)
+                dbm.upsert_relation(conn, Relation(type=rdef.name, source_id=subj, target_id=obj, sources=srcs, confidence=conf, provisional=item["provisional"]), kb_id=int(kb_id), origin="rule_inferred", rule_id=item["rule_id"], valid_from=iv_from, valid_to=iv_to, literal_text=None, worldview=item["worldview"], commit=False)
             trans_pid = dbm.deterministic_proposition_id(kb_id=int(kb_id), subject_entity_id=subj, predicate=rdef.name, object_entity_id=obj, literal_text=None, valid_from=iv_from, valid_to=iv_to, origin="rule_inferred")
-            trans_prop = {"id": trans_pid, "subject_entity_id": subj, "predicate": rdef.name, "object_entity_id": obj, "literal_text": None, "origin": "rule_inferred", "rule_id": item["rule_id"], "provisional": item["provisional"], "confidence": conf, "valid_from": iv_from, "valid_to": iv_to, "contradiction_group_id": None, "sources": srcs, "in_db": not dry_run}
+            trans_prop = {"id": trans_pid, "subject_entity_id": subj, "predicate": rdef.name, "object_entity_id": obj, "literal_text": None, "origin": "rule_inferred", "rule_id": item["rule_id"], "provisional": item["provisional"], "confidence": conf, "valid_from": iv_from, "valid_to": iv_to, "contradiction_group_id": None, "worldview": item["worldview"], "sources": srcs, "in_db": not dry_run}
             active_props.append(trans_prop)
             if dry_run:
                 virtual_props.append(trans_prop)

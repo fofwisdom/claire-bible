@@ -117,7 +117,7 @@
         title: tr("pipeline.neon.beat3.title", "03. 구조화 추출 · AsciiDoc 정리본 렌더링"),
         kindLabel: tr("pipeline.neon.kind.ai_client", "AI 추론 / 에이전트 경계 (점선)"),
         pillText: tr("pipeline.neon.beat3.pill", "초록 + 3종 정리본 / AED9"),
-        input: tr("pipeline.neon.beat3.input", "예산 적용 원문 + 닫힌 온톨로지(11 엔티티 · 11 관계) + 템플릿 규칙"),
+        input: tr("pipeline.neon.beat3.input", "예산 적용 원문 + 닫힌 온톨로지(14 엔티티 · 14 관계) + 템플릿 규칙"),
         apiAction: tr("pipeline.neon.beat3.api", "extract_graph가 단일 호출로 {lang} 초록·핵심 주장·엔티티·관계를 추출합니다(summarize 슬롯이 다를 때만 초록을 재정제). 이어서 비치명적 독립 단계인 render_detail이 대표 정리본(standard)을 AOT HTML로 컴파일하며, 선택적 concise·academic 정리본은 완료 후 후속 작업으로 렌더링합니다.", { lang: langName }),
         clientAction: tr("pipeline.neon.beat3.client", "격리 서브에이전트(claire-extractor)가 <untrusted_source_document nonce=...> 경계로 청크 읽기 후 자체 LLM으로 초록·정리본·엔티티·관계를 생성합니다. extract_submit(dry_run 포함)이 임베딩 사전 점검과 4계층 검증(extra=forbid·AsciiDoc·근거 스팬·온톨로지)을 통과하면 임대를 갱신한 뒤 embed_many 배치로 엔티티 벡터를 선계산합니다."),
         output: tr("pipeline.neon.beat3.output", "초록(summary) · 엔티티/관계 후보 · document_renditions (AOT HTML)"),

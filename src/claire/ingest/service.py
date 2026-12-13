@@ -1517,13 +1517,7 @@ class IngestService:
                     if not summary or not summary.strip():
                         if doc and self.provider and getattr(self.provider, "name", "") not in ("fallback", "mock"):
                             try:
-                                if _accepts_kwarg(self.provider.extract, "worldview"):
-                                    doc_wv = worldview_mod.document_worldview(conn, self.kb_id, did)
-                                    prompt_wv = "fictional" if doc_wv in ("fictional", "mixed") else "real"
-                                    ext_fn: Any = self.provider.extract
-                                    ext_res = ext_fn(doc, worldview=prompt_wv)
-                                else:
-                                    ext_res = self.provider.extract(doc)
+                                ext_res = self.provider.extract(doc)
                                 summary = clean_plain_summary(ext_res.summary)
                             except Exception:
                                 summary = ""
@@ -1560,6 +1554,52 @@ class IngestService:
                         )
                         out["filled"] += 1
             return out
+        finally:
+            conn.close()
+
+    @_service_job()
+    def judge_worldviews(self, *, document_ids: Sequence[str] | None = None, all_unjudged: bool = False, on_progress: Callable[[int, int, str], None] | None = None) -> dict[str, Any]:
+        """Judge the worldview of the stored extractions of documents of this personal knowledge base (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 14, ``worldview_judgement.judge_documents``).
+
+        The caller selects the documents: ``document_ids``, or ``all_unjudged`` for each document of ``worldview_judgement.list_unjudged_documents``; one of the two, else ``ValueError``. The run uses ``self.provider``: the provider, the keys, the usage hooks, and the budget of the account, as a regeneration. It is a job of the job view (``kind = "worldview_judgement"``); a cancel request of the job stops it before the next document. ``LookupError`` for one given document that is not in the knowledge base; ``WorldviewJudgementRefused`` for a shared knowledge base. A ``ProviderPolicyError`` before the first judged document is raised; after it, the result has ``stopped_reason``.
+        """
+        from . import worldview_judgement as wj
+        from .active import active_job, clear_job_cancel_request, get_job_cancel_request
+
+        if all_unjudged == bool(document_ids):
+            raise ValueError("select document_ids or all_unjudged, and not both")
+        conn = dbm.connect(self.s.db_file)
+        dbm.init_db(conn)
+        try:
+            wj.require_personal_kb(conn, self.kb_id)
+            targets = wj.list_unjudged_documents(conn, self.kb_id) if all_unjudged else list(dict.fromkeys(str(d) for d in document_ids or ()))
+            if not all_unjudged and len(targets) == 1 and dbm.get_document_row(conn, targets[0], kb_id=self.kb_id) is None:
+                raise LookupError(targets[0])
+            if not targets:
+                return wj.JudgementRun(kb_id=self.kb_id).to_dict()
+            first = dbm.get_document(conn, targets[0], kb_id=self.kb_id)
+            first_title = (first.title if first is not None else None) or targets[0]
+            title = first_title if len(targets) == 1 else f"{first_title} (+{len(targets) - 1})"
+            with active_job(self.s.data_dir, kind="worldview_judgement", payload=title, kb_id=self.kb_id, theme_label=self.get_theme_label(), doc_id=targets[0] if len(targets) == 1 else None, title=title, account_id=self.account_id) as job_handle:
+
+                def _cancelled() -> bool:
+                    return get_job_cancel_request(self.s.data_dir, job_handle.job_id) is not None
+
+                def _progress(position: int, total: int, document_id: str) -> None:
+                    job_handle.update(stage="extract", msg=f"[{position}/{total}] {document_id}")
+                    if on_progress is not None:
+                        on_progress(position, total, document_id)
+
+                run = wj.judge_documents(conn, kb_id=self.kb_id, document_ids=targets, provider=self.provider, cancel_check=_cancelled, on_progress=_progress)
+                if run.cancelled:
+                    job_handle.update(stage="cancelled", msg="사용자 요청으로 취소됨")
+                    clear_job_cancel_request(self.s.data_dir, job_handle.job_id)
+                else:
+                    counts = run.counts()
+                    job_handle.update(stage="done", msg=f"{counts[wj.STATUS_JUDGED] + counts[wj.STATUS_PARTLY_JUDGED]}/{len(targets)}")
+            if run.stop_error is not None and not any(item.status in (wj.STATUS_JUDGED, wj.STATUS_PARTLY_JUDGED, wj.STATUS_GRAPH_UPDATED) for item in run.documents):
+                raise run.stop_error
+            return run.to_dict()
         finally:
             conn.close()
 
@@ -2117,9 +2157,6 @@ class IngestService:
                                             ext_kwargs: dict[str, Any] = {}
                                             if effort is not None and _accepts_kwarg(self.provider.extract, "effort"):
                                                 ext_kwargs["effort"] = effort
-                                            if _accepts_kwarg(self.provider.extract, "worldview"):
-                                                doc_wv = worldview_mod.document_worldview(conn, self.kb_id, did)
-                                                ext_kwargs["worldview"] = "fictional" if doc_wv in ("fictional", "mixed") else "real"
                                             ext_fn_regen: Any = self.provider.extract
                                             extract_res = ext_fn_regen(doc, None, **ext_kwargs)
                                         except TypeError:
@@ -2250,9 +2287,6 @@ class IngestService:
                         if force and reset_graph:
                             bridges_restored = layer_bridges.restore_preserved_outbound_bridges(conn, self.kb_id, preserved_bridges)
                             inbound_bridges = layer_bridges.rebind_inbound_bridges_for_target_kb(conn, self.kb_id)
-                            kb_row = conn.execute("SELECT is_personal FROM knowledge_bases WHERE id=?", (int(self.kb_id),)).fetchone()
-                            if kb_row is not None and int(kb_row[0] or 0) == 1:
-                                worldview_mod.recompute_personal_worldview(conn, int(self.kb_id))
                             conn.commit()
 
                         if job is not None and hasattr(job, "update"):

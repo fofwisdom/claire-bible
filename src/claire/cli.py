@@ -778,7 +778,8 @@ def cmd_themes(args) -> int:
         if theme["state"] == "merged":
             print("[error] A merged theme has no members.", file=sys.stderr)
             return 1
-        if action == "pin" and themes_store.knowledge_type_for_themes(conn, kb.id) != theme["knowledge_type"]:
+        if action == "pin" and not themes_store.fits_theme(conn, kb.id, theme["knowledge_type"]):
+            # A personal knowledge base has no knowledge type and fits a theme of each type (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 10).
             print("[error] The knowledge type of the knowledge base is not the knowledge type of the theme.", file=sys.stderr)
             return 1
         themes_store.set_admin_member(conn, theme_id=int(theme["id"]), kb_id=kb.id, pinned=action == "pin", excluded=action == "exclude")
@@ -805,15 +806,8 @@ _CONTRIBUTE_ERRORS = {
 }
 
 
-def contribute_command(document_id: str, theme_number: str) -> str:
-    """The command that contributes one document to one theme: the action "Contribute to this theme" of a ``fiction_like_document`` notice (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 8.7 rule 2)."""
-    import shlex
-
-    return f"claire contribute submit {shlex.quote(str(document_id))} --theme {shlex.quote(str(theme_number))}"
-
-
 def cmd_contribute(args) -> int:
-    """``claire contribute``: the contributions of the admin account to shared knowledge bases and themes, its reputation, its automatic rule, and the flag "never contribute" (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Sections 8.6, 8.7, 9.1, 9.2, 9.9)."""
+    """``claire contribute``: the contributions of the admin account to shared knowledge bases and themes, its reputation, its automatic rule, and the flag "never contribute" (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Sections 8.6, 9.1, 9.2, 9.9)."""
     import json
 
     from .collaboration import auto_contribution, contributions, reputation
@@ -1001,29 +995,17 @@ def cmd_contribute(args) -> int:
         if action == "reputation":
             current = reputation.refresh(conn, account_id)
             conn.commit()
-            documents = []
-            for document_id in current.fiction_like_documents:
-                match = themes_store.get_document_match(conn, document_id)
-                doc_theme = themes_store.get_theme(conn, int(match["theme_id"])) if match is not None and match["theme_id"] is not None else None
-                documents.append({"document": document_id, "title": _title(document_id), "theme": None if doc_theme is None else ids.format_public_id(int(doc_theme["number"])), "theme_label": None if doc_theme is None else doc_theme["label"]})
             settings = reputation.read_settings(conn)
             limits = {"pending": reputation.pending_limit(settings, current.level), "auto_documents": reputation.auto_contribution_limit(settings, current.level)}
             if as_json:
-                _out({**current.to_dict(), "limits": limits, "documents": documents})
+                _out({**current.to_dict(), "limits": limits})
                 return 0
             rate = "no value (too few decisions)" if current.approval_rate is None else f"{current.approval_rate:.2f}"
             auto_limit = {None: "no limit", 0: "paused"}.get(limits["auto_documents"], f"{limits['auto_documents']} documents for each run and target")
             print(f"Level:                  {current.level}")
-            print(f"Fiction share:          {current.fiction_share:.2f} ({len(current.fiction_like_documents)} fiction-like of {current.visible_documents} visible documents)")
             print(f"Approval rate:          {rate} ({current.decisions} decisions)")
             print(f"Pending limit:          {limits['pending']} contributions in one shared knowledge base")
             print(f"Automatic contribution: {auto_limit}")
-            if documents:
-                print("Fiction-like documents (contribute each one to its theme to keep the reputation):")
-                for doc in documents:
-                    print(f"  {doc['document']}  {'no theme' if doc['theme'] is None else 'theme ' + doc['theme'] + ' (' + str(doc['theme_label']) + ')'}  {doc['title'] or ''}")
-                    if doc["theme"] is not None:
-                        print(f"    {contribute_command(doc['document'], doc['theme'])}")
             return 0
 
         if action == "rule":
@@ -2513,12 +2495,6 @@ def cmd_ingest(args) -> int:
     )
     print(report.telegram_summary())
     _cli_ingest_renditions(conn, provider, s, report, templates=list(dict.fromkeys(getattr(args, "renditions", []) or [])), kb_id=target_kb_id, extraction_mode=extraction_mode, effort=effort)
-    # Campaign notices (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 8.7). CLI text is English.
-    for notice, notice_line in zip(report.notices, report.notice_lines()):
-        print(f"NOTICE: {notice_line}")
-        if notice.get("code") == "fiction_like_document" and notice.get("document") and notice.get("theme"):
-            # The action of the notice (Section 8.7 rule 2).
-            print(f"ACTION: Contribute to this theme: {contribute_command(notice['document'], notice['theme'])}")
 
     # 링크 확장 후보: CLI 에서는 --expand 플래그로 즉시 재귀 적재(상한 내).
     if report.candidates and args.expand and not client_staging:
@@ -2922,6 +2898,81 @@ def _format_utc_text(ts: float | None) -> str:
     return utc_text(float(ts))
 
 
+def cmd_judge_worldview(args) -> int:
+    """Judge the worldview of documents of a personal knowledge base that are not judged (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 14): one provider call for each document. ``--list`` shows the documents and makes no provider call."""
+    import json
+
+    from .accounts.provider_policy import ProviderPolicyError
+    from .ingest import worldview_judgement as wj
+    from .ingest.service import IngestService
+
+    doc_id = getattr(args, "doc_id", None)
+    all_flag = bool(getattr(args, "all", False))
+    list_flag = bool(getattr(args, "list", False))
+    as_json = bool(getattr(args, "json", False))
+    if sum((bool(doc_id), all_flag, list_flag)) != 1:
+        print("[!] Give one document ID, --all, or --list.")
+        return 1
+    if (all_flag or list_flag) and getattr(args, "kb", None) is None:
+        print("[!] --all and --list need --kb (the personal knowledge base).")
+        return 1
+    try:
+        s, kb = get_effective_settings(args, doc_target=doc_id)
+    except ValueError as exc:
+        print(f"[!] {exc}")
+        return 1
+    if kb is None:
+        print(f"[!] Document '{doc_id}' is not found. Give its document ID, or --kb.")
+        return 1
+    svc = IngestService(s)
+    if list_flag:
+        conn = dbm.connect_existing(s.db_file, readonly=True)
+        try:
+            pending = wj.list_unjudged_documents(conn, svc.kb_id)
+        except wj.WorldviewJudgementRefused as exc:
+            print(f"[!] {exc.message}")
+            return 1
+        finally:
+            conn.close()
+        if as_json:
+            print(json.dumps({"kb_id": svc.kb_id, "documents": pending}, ensure_ascii=False, indent=2))
+        else:
+            print(f"Documents without a worldview judgement: {len(pending)}")
+            for did in pending:
+                print(f"  {did}")
+        return 0
+
+    def _progress(position: int, total: int, document_id: str) -> None:
+        if not as_json:
+            print(f"[{position}/{total}] {document_id}", flush=True)
+
+    try:
+        result = svc.judge_worldviews(document_ids=[doc_id] if doc_id else None, all_unjudged=all_flag, on_progress=_progress)
+    except LookupError:
+        print(f"[!] Document '{doc_id}' is not in the knowledge base.")
+        return 1
+    except wj.WorldviewJudgementRefused as exc:
+        print(f"[!] {exc.message}")
+        return 1
+    except ProviderPolicyError as exc:
+        print(f"[!] The provider refused the call: {exc}")
+        return 1
+    if as_json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        for item in result["documents"]:
+            print(f"{item['document_id']}: {item['status']} (entities {item['entities_judged']}, relations {item['relations_judged']}, fictional statements {item['fictional_statements']}, evidence rows {item['evidence_rows_written']})")
+            for key in ("not_judged", "unmapped", "conflicts"):
+                for line in item[key]:
+                    print(f"  {key}: {line}")
+            if item["error"]:
+                print(f"  error: {item['error']}")
+        counts = {k: v for k, v in result["counts"].items() if v}
+        print(f"Result: {counts or 'no documents'}" + (" (cancelled)" if result["cancelled"] else "") + (f" (stopped: {result['stopped_reason']})" if result["stopped_reason"] else ""))
+    failed = result["counts"].get(wj.STATUS_FAILED, 0) + result["counts"].get(wj.STATUS_CHANGED, 0)
+    return 1 if failed or result["stopped_reason"] else 0
+
+
 def cmd_regenerate(args) -> int:
     """Selectively regenerate document summary, detail, or graph components (dry-run by default; --apply writes)."""
     import json
@@ -3282,7 +3333,7 @@ def cmd_regenerate(args) -> int:
         print(f"• Reset counts     : entities={rc.get('entities', 0)}, relations={rc.get('relations', 0)}, embeddings={rc.get('embeddings', 0)}, propositions={rc.get('propositions', 0)}")
     if res.get("bridges_restored") is not None:
         br = res["bridges_restored"]
-        print(f"• Outbound bridges : restored={br.get('restored', 0)}, unmatched={br.get('unmatched', 0)}")
+        print(f"• Outbound bridges : restored={br.get('restored', 0)}, unmatched={br.get('unmatched', 0)}, refused={br.get('refused', 0)}")
     if res.get("inbound_bridges") is not None:
         ib = res["inbound_bridges"]
         print(f"• Inbound bridges  : rebound={ib.get('rebound', 0)}, staled={ib.get('staled', 0)}, suggestions_cleared={ib.get('suggestions_cleared', 0)}")
@@ -4478,6 +4529,9 @@ def cmd_doc_title(args) -> int:
 def cmd_doc(args) -> int:
     """문서 속성 및 상태 플래그(pin, hide, seen 등) 관리."""
     import json
+
+    from .collaboration import worldview as worldview_mod
+
     s, theme = get_effective_settings(args)
     conn = dbm.connect_existing(s.db_file)
 
@@ -4522,27 +4576,16 @@ def cmd_doc(args) -> int:
             dbm.set_document_seen(conn, doc_id, False)
             updates["seen"] = False
 
-        wv_arg = getattr(args, "worldview", None)
-        if wv_arg is not None:
-            kb_row = conn.execute("SELECT d.kb_id, kb.is_personal FROM documents d JOIN knowledge_bases kb ON kb.id = d.kb_id WHERE d.id=?", (doc_id,)).fetchone()
-            if kb_row is None or int(kb_row["is_personal"] or 0) != 1:
-                if getattr(args, "json", False):
-                    print(json.dumps({"error": "kb_personal_only"}, ensure_ascii=False))
-                else:
-                    print("[!] Document worldview_hint can only be edited in a personal knowledge base.", file=sys.stderr)
-                return 2
-            next_hint = None if wv_arg == "clear" else str(wv_arg)
-            dbm.set_document_worldview_hint(conn, doc_id, next_hint, kb_id=int(kb_row["kb_id"]))
-            updates["worldview_hint"] = next_hint
-
         updated_row = dbm.get_document_row(conn, doc_id)
+        # The statements of the document by worldview (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 16): a document has no worldview of its own.
+        counts = worldview_mod.document_statement_counts(conn, int(updated_row["kb_id"]), [doc_id])[doc_id] if updated_row else None
         data = {
             "document_id": doc_id,
             "title": updated_row["title"] if updated_row else doc_info.get("title", ""),
             "pinned": bool(updated_row["pinned"]) if updated_row and "pinned" in updated_row.keys() else False,
             "hidden": bool(updated_row["hidden"]) if updated_row and "hidden" in updated_row.keys() else False,
             "seen": bool(updated_row["seen"]) if updated_row and "seen" in updated_row.keys() else False,
-            "worldview_hint": updated_row["worldview_hint"] if updated_row and "worldview_hint" in updated_row.keys() else None,
+            "statement_counts": counts,
             "applied_updates": updates,
         }
 
@@ -4556,7 +4599,8 @@ def cmd_doc(args) -> int:
         print(f"• Pinned         : {'[✓] pinned' if data['pinned'] else 'not pinned'}")
         print(f"• Hidden         : {'[!] hidden' if data['hidden'] else 'visible'}")
         print(f"• Seen           : {'[✓] seen' if data['seen'] else 'not seen'}")
-        print(f"• Worldview      : {data['worldview_hint'] or 'unset'}")
+        if counts is not None:
+            print(f"• Statements     : real={counts['real']}, fictional={counts['fictional']}, unjudged={counts['unjudged']}")
         print("=" * 60)
         return 0
     finally:
@@ -5851,6 +5895,12 @@ def cmd_link_relations(args) -> int:
 
     created_count = 0
     rejected_count = 0
+    from .collaboration import worldview as worldview_mod
+    from .extract.provider import _accepts_kwarg
+    from .ingest.extraction_store import judge_pair_worldview
+
+    # The knowledge type of the knowledge base gives the effective worldview of a not-judged entity (rule U9); None for a personal knowledge base.
+    kb_type = worldview_mod.kb_knowledge_type(conn, int(svc.kb_id))
 
     for i, (ent_a, ent_b, score) in enumerate(candidates, 1):
         rc = RelationCandidate(
@@ -5867,13 +5917,11 @@ def cmd_link_relations(args) -> int:
         )
 
         try:
-            from .collaboration import worldview as worldview_mod
-            from .extract.provider import _accepts_kwarg
-
             if _accepts_kwarg(provider.judge_relationship, "worldview"):
-                kb_wv = worldview_mod.effective_worldview(conn, int(svc.kb_id))
+                # The worldview of the prompt is the worldview of the pair, the rule of the ingestion (``judge_pair_worldview``, KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 5), from the effective worldview of each entity (rule U9).
+                pair_wv = judge_pair_worldview(worldview_mod.effective_unit_worldview(kb_type, ent_a.worldview), worldview_mod.effective_unit_worldview(kb_type, ent_b.worldview))
                 judge_fn: Any = provider.judge_relationship
-                judgement = judge_fn(rc, worldview=kb_wv)
+                judgement = judge_fn(rc, worldview=pair_wv)
             else:
                 judgement = provider.judge_relationship(rc)
         except Exception as e:
@@ -6539,7 +6587,7 @@ def build_parser() -> argparse.ArgumentParser:
     pth_merge.add_argument("--into", required=True, help="number of the theme that stays")
     pthemes.set_defaults(func=cmd_themes, themes_action="list")
 
-    # Contributions of the admin account (design Sections 8.6, 8.7, 9.1, 9.2, 9.9)
+    # Contributions of the admin account (design Sections 8.6, 9.1, 9.2, 9.9)
     pcontrib = sub.add_parser("contribute", help="contribute documents to shared knowledge bases and themes", description="Contribute documents of the personal knowledge base of the admin account to themes and to shared knowledge bases. Show the reputation. Set the automatic rule and the flag \"never contribute\".")
     pcontrib_sub = pcontrib.add_subparsers(dest="contribute_action", required=True)
     pct_submit = pcontrib_sub.add_parser("submit", help="contribute documents to themes", description="Contribute documents of the personal knowledge base to the shared knowledge bases of a theme. Without the option --theme, the theme match of each document selects the theme.")
@@ -6555,7 +6603,7 @@ def build_parser() -> argparse.ArgumentParser:
     pct_list.add_argument("--json", action="store_true", help="output in JSON format")
     pct_withdraw = pcontrib_sub.add_parser("withdraw", help="withdraw a contribution that is not approved", description="Withdraw one contribution of the admin account while it is not approved. The copy is deleted from the shared knowledge base.")
     pct_withdraw.add_argument("contribution", help="contribution number")
-    pct_reputation = pcontrib_sub.add_parser("reputation", help="show the reputation of the admin account", description="Compute and show the reputation: the level, the signals, the limits, and each fiction-like document with its matched theme.")
+    pct_reputation = pcontrib_sub.add_parser("reputation", help="show the reputation of the admin account", description="Compute and show the reputation: the level, the approval rate, and the limits.")
     pct_reputation.add_argument("--json", action="store_true", help="output in JSON format")
     pct_rule = pcontrib_sub.add_parser("rule", help="show or set the automatic rule", description="Show or set the automatic rule of the admin account. The rule sends the documents that fit to shared knowledge bases without a request.")
     pct_rule_sub = pct_rule.add_subparsers(dest="rule_action", required=True)
@@ -7017,6 +7065,19 @@ def build_parser() -> argparse.ArgumentParser:
     preg.add_argument("-t", "--theme", default=None, help="target theme ID, sequence number, or label")
     preg.set_defaults(func=cmd_regenerate)
 
+    # Worldview judgement of documents that are not judged (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 14).
+    pjw = sub.add_parser(
+        "judge-worldview",
+        help="judge the worldview (real or fictional) of documents of a personal knowledge base that are not judged",
+        description="Judge the units of the stored extraction of a document that have no worldview, with one call to the server provider for each document. No text changes. A document whose extraction has a worldview gets no provider call. The server never starts this by itself.",
+    )
+    pjw.add_argument("doc_id", nargs="?", default=None, help="document ID of one document to judge")
+    pjw.add_argument("--all", action="store_true", help="judge each not-judged document of the knowledge base (requires --kb)")
+    pjw.add_argument("--list", action="store_true", help="show the not-judged documents of the knowledge base and make no provider call (requires --kb)")
+    pjw.add_argument("--kb", default=None, help="personal knowledge base ('personal', 18-digit number, internal ID, or label)")
+    pjw.add_argument("--json", action="store_true", help="output result in JSON format")
+    pjw.set_defaults(func=cmd_judge_worldview)
+
     # Alias: summary-regenerate
     psum = sub.add_parser(
         "summary-regenerate",
@@ -7123,7 +7184,6 @@ def build_parser() -> argparse.ArgumentParser:
     pdoc_seen = pdoc.add_mutually_exclusive_group()
     pdoc_seen.add_argument("--seen", action="store_true", help="mark document as seen/read")
     pdoc_seen.add_argument("--unseen", action="store_true", help="mark document as unseen/unread")
-    pdoc.add_argument("--worldview", default=None, choices=("real", "fictional", "mixed", "clear"), help="set or clear personal document worldview_hint")
     pdoc.add_argument("-t", "--theme", default=None, help="target theme ID, sequence number, or label")
     pdoc.add_argument("--json", action="store_true", help="output result in JSON format")
     pdoc.set_defaults(func=cmd_doc)

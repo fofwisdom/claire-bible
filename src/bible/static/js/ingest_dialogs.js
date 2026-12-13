@@ -272,8 +272,6 @@
     opts = opts || {};
     currentTargetKbNumber = opts.targetKbNumber ? String(opts.targetKbNumber) : "";
     showMsg("ingest-modal-msg", "", false);
-    var noticesEl = byId("ingest-notices");
-    if (noticesEl) noticesEl.replaceChildren();
     var sharedNoticeEl = byId("ingest-shared-onestop-notice");
     var formEl = byId("form-ingest");
     if (!sharedNoticeEl && formEl) {
@@ -282,7 +280,7 @@
       sharedNoticeEl.className = "claire-note ok";
       sharedNoticeEl.setAttribute("role", "note");
       sharedNoticeEl.hidden = true;
-      var anchor = byId("ingest-fiction-notice") || formEl.querySelector(".ingest-field");
+      var anchor = formEl.querySelector(".ingest-field");
       if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(sharedNoticeEl, anchor);
       else formEl.appendChild(sharedNoticeEl);
     }
@@ -433,79 +431,10 @@
         if (handlers && typeof handlers.submitRegen === "function") handlers.submitRegen(true);
       });
     }
-
-    // Design Section 8.7: the standing message of the ingest form has the link "make a shared knowledge base". A page without the dialogs of the shared knowledge bases opens the console page that has the same action.
-    var createKbBtn = byId("btn-ingest-create-kb");
-    if (createKbBtn && createKbBtn.dataset.bound !== "1") {
-      createKbBtn.dataset.bound = "1";
-      createKbBtn.addEventListener("click", function () {
-        closeDialog("modal-ingest");
-        if (window.ClaireKbDialogs && typeof window.ClaireKbDialogs.openCreateKbDialog === "function") {
-          window.ClaireKbDialogs.openCreateKbDialog({ defaultKnowledgeType: "fictional" });
-        } else {
-          window.location.assign("/settings/kb");
-        }
-      });
-    }
-
-    document.addEventListener("click", function (ev) {
-      var btn = ev.target && ev.target.closest ? ev.target.closest("[data-campaign-contribute]") : null;
-      if (btn) contributeToTheme(btn);
-    });
   }
 
   function escHtml(v) {
     return String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-  }
-
-  // The notices of an ingest result (design Section 8.7 rule 2): a document that looks like fiction shows with the action "Contribute to this theme". The form shows the standing message each time, thus the notice "fiction_standing_message" has no use here.
-  function ingestNoticesHtml(result) {
-    var notices = (result && Array.isArray(result.notices)) ? result.notices : [];
-    var h = "";
-    for (var i = 0; i < notices.length; i++) {
-      var n = notices[i] || {};
-      if (n.code !== "fiction_like_document" || !n.document || !n.theme) continue;
-      h += '<div class="claire-note fic campaign-notice" role="note"><span>' + escHtml(translate("campaign.fiction_like", { theme: n.theme_label || n.theme }, n.message || "")) + "</span>" +
-        '<button type="button" class="claire-btn claire-btn-sm pri" data-campaign-contribute="' + escHtml(n.document) + '" data-campaign-theme="' + escHtml(n.theme) + '">' + escHtml(translate("campaign.contribute_action", null, "Contribute to this theme")) + "</button>" +
-        '<span class="campaign-notice-msg" role="status" aria-live="polite"></span></div>';
-    }
-    return h;
-  }
-
-  // The text of a failed request: the catalog text of the error code (ClaireUi.errorText of shared_ui.js, which each page with this script loads first).
-  function errorText(code) {
-    if (window.ClaireUi && typeof window.ClaireUi.errorText === "function") return window.ClaireUi.errorText({ error: code });
-    return translate("campaign.contribute_failed", { error: code }, "");
-  }
-
-  // POST /submissions with the document and the theme of the notice (design Section 9.2).
-  function contributeToTheme(btn) {
-    var doc = btn.getAttribute("data-campaign-contribute");
-    var theme = btn.getAttribute("data-campaign-theme");
-    var msg = btn.parentNode ? btn.parentNode.querySelector(".campaign-notice-msg") : null;
-    btn.disabled = true;
-    fetch("/submissions", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Accept": "application/json", "Content-Type": "application/json" },
-      body: JSON.stringify({ documents: [doc], theme: theme })
-    }).then(function (resp) {
-      return resp.json().catch(function () { return null; }).then(function (data) {
-        if (!resp.ok) {
-          btn.disabled = false;
-          if (msg) msg.textContent = errorText((data && (data.error || data.detail)) || ("HTTP " + resp.status));
-          return;
-        }
-        var items = (data && data.submission && data.submission.items) || [];
-        var targets = (items[0] && items[0].targets) || [];
-        var sent = targets.filter(function (t) { return t.state !== "skipped"; }).length;
-        btn.hidden = true;
-        if (msg) msg.textContent = sent ? translate("campaign.contribute_done", { count: sent }, "") : translate("campaign.contribute_none", null, "");
-      });
-    }).catch(function () {
-      btn.disabled = false;
-      if (msg) msg.textContent = errorText("network_error");
-    });
   }
 
   var bound = false;
@@ -550,16 +479,8 @@
               showMsg("ingest-modal-msg", translate("synd.kb.ingest.failed", { error: data.detail || data.error || resp.status }, "Failed"), true);
               return;
             }
-            var noticesHtml = ingestNoticesHtml(data);
-            var noticesEl = byId("ingest-notices");
-            var baseMsg = data.staged ? translate("synd.ingest.staged", { id: data.document_id || "" }, "Staged") : translate("synd.kb.ingest.completed", { id: data.document_id || "" }, "Done");
             if (payloadEl) payloadEl.value = "";
-            if (noticesHtml && noticesEl) {
-              noticesEl.innerHTML = noticesHtml;
-              showMsg("ingest-modal-msg", baseMsg, false);
-            } else {
-              closeDialog("modal-ingest");
-            }
+            closeDialog("modal-ingest");
           });
         }).catch(function (err) {
           showMsg("ingest-modal-msg", translate("synd.kb.ingest.failed", { error: err && err.message ? err.message : String(err) }, "Failed"), true);
@@ -731,7 +652,6 @@
     openReingestDialog: openReingestDialog,
     openRegenDialog: openRegenDialog,
     closeDialog: closeDialog,
-    showMsg: showMsg,
-    ingestNoticesHtml: ingestNoticesHtml
+    showMsg: showMsg
   };
 })();

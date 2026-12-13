@@ -12,7 +12,8 @@ import sqlite3
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from ..collaboration.worldview import Worldview, effective_worldview
+from ..collaboration.worldview import Worldview, kb_knowledge_type
+from ..extract.prompts import FICTION_MARK
 from ..extract.provider import _accepts_kwarg
 from ..ontology.base import Entity
 from ..store import db as dbm
@@ -38,6 +39,7 @@ class SearchResult:
     hits: list[SearchHit] = field(default_factory=list)
     answer: str | None = None  # LLM 정리(있으면)
     citations: list[str] = field(default_factory=list)
+    # The knowledge type of the searched knowledge base; None for a personal knowledge base (its context marks each fictional unit) or for a search without a knowledge base.
     worldview: Worldview | None = None
 
     def telegram_text(self) -> str:
@@ -84,7 +86,7 @@ def search(
         raise ValueError("fts search does not support summaries")
     norm_as_of = normalize_utc_instant(as_of, field="as_of") if as_of is not None else None
 
-    wv: Worldview | None = effective_worldview(conn, int(kb_id)) if kb_id is not None else None
+    wv: Worldview | None = kb_knowledge_type(conn, int(kb_id)) if kb_id is not None else None
     res = SearchResult(query=query, worldview=wv)
 
     hidden_doc_ids = _excluded_document_ids(conn, include_hidden=include_hidden, kb_id=kb_id)
@@ -170,12 +172,12 @@ def search(
             res.hits,
             include_hidden=include_hidden,
             kb_id=kb_id,
-            worldview=wv,
             as_of=norm_as_of,
             include_inferred=include_inferred,
         )
         try:
-            if wv is not None and _accepts_kwarg(provider.summarize_search, "worldview"):
+            # ``worldview=None`` (a personal knowledge base) selects the prompt that explains the fiction marks of the context.
+            if _accepts_kwarg(provider.summarize_search, "worldview"):
                 summarize_fn: Any = provider.summarize_search
                 answer = summarize_fn(query, context, worldview=wv)
             else:
@@ -208,20 +210,27 @@ def _build_context(
     *,
     include_hidden: bool = True,
     kb_id: int | None = None,
-    worldview: Worldview | None = None,
     as_of: str | None = None,
     include_inferred: bool = True,
 ) -> str:
-    """검색된 엔티티 + 1홉 이웃을 인용 가능한 텍스트 블록으로."""
+    """검색된 엔티티 + 1홉 이웃을 인용 가능한 텍스트 블록으로.
+
+    The context of a shared knowledge base of the type `fictional` starts with one line for the whole knowledge base. The context of a personal knowledge base (and of a search without a knowledge base) has no such line: it marks each `fictional` entity, observation, and relation with ``FICTION_MARK`` (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 12). A not-judged unit has no mark.
+    """
     norm_as_of = normalize_utc_instant(as_of, field="as_of") if as_of is not None else None
     lines = []
-    eff_wv = worldview if worldview is not None else (effective_worldview(conn, int(kb_id)) if kb_id is not None else None)
-    if eff_wv == "fictional":
+    kb_type = kb_knowledge_type(conn, int(kb_id)) if kb_id is not None else None
+    mark_units = kb_type is None
+    if kb_type == "fictional":
         lines.append("[WORLDVIEW: fictional] Treat all entities and relations below strictly within the fictional canon; do not import real-world facts.")
+
+    def _mark(unit_worldview: object) -> str:
+        return f"{FICTION_MARK} " if mark_units and unit_worldview == "fictional" else ""
+
     hidden_doc_ids = _excluded_document_ids(conn, include_hidden=include_hidden, kb_id=kb_id)
     for h in hits:
         e = h.entity
-        lines.append(f"[{e.name}] (type={e.type})")
+        lines.append(f"{_mark(e.worldview)}[{e.name}] (type={e.type})")
         if _has_observation_propositions(conn, e.id, kb_id):
             obs_props = []
             for p in dbm.list_entity_propositions(conn, e.id, kb_id=kb_id, include_superseded=False, include_inferred=include_inferred, as_of=norm_as_of, direction="subject"):
@@ -238,7 +247,7 @@ def _build_context(
                 if p.get("valid_from") or p.get("valid_to"):
                     tags.append(f"[{p.get('valid_from') or '..'}..{p.get('valid_to') or '..'}]")
                 suffix = f" {' '.join(tags)}" if tags else ""
-                lines.append(f"  - {p['literal_text']}{suffix}")
+                lines.append(f"  - {_mark(p.get('worldview'))}{p['literal_text']}{suffix}")
         else:
             for o in e.observations[:4]:
                 lines.append(f"  - {o}")
@@ -260,7 +269,12 @@ def _build_context(
                 if r["valid_from"] or r["valid_to"]:
                     tags.append(f"[{r['valid_from'] or '..'}..{r['valid_to'] or '..'}]")
                 suffix = f" {' '.join(tags)}" if tags else ""
-                lines.append(f"  rel: {e.name} {arrow}{r['type']}{arrow} {other.name}{suffix}")
+                rel_mark = ""
+                if mark_units:
+                    # ``relations.worldview`` is the summary of the active propositions of the triple (rule U7).
+                    wv_row = conn.execute("SELECT worldview FROM relations WHERE id=?", (r["id"],)).fetchone()
+                    rel_mark = _mark(wv_row[0] if wv_row is not None else None)
+                lines.append(f"  rel: {rel_mark}{e.name} {arrow}{r['type']}{arrow} {other.name}{suffix}")
                 rel_emitted += 1
                 if rel_emitted >= 6:
                     break
