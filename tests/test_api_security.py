@@ -726,6 +726,7 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         ("GET", "/openapi/admin.json"),
         ("HEAD", "/openapi/admin.json"),
     }
+    from claire.api.mastodon_api.routes import ROUTE_KEYS as MASTODON_API_ROUTE_KEYS
     from claire.api.v1 import V1_ROUTE_POLICY
 
     expected = {
@@ -749,6 +750,8 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         ("HEAD", "/openapi/account.json"): "owner",
         **{key: "admin" for key in admin_methods},
         **{key: rule.access for key, rule in V1_ROUTE_POLICY.items()},
+        # The Mastodon-compatible client API (unit FNU5): public in the table, and the handler checks the token of that API. A GET route has its HEAD entry.
+        **{(m, path): "public" for method, path in MASTODON_API_ROUTE_KEYS for m in ((method, "HEAD") if method == "GET" else (method,))},
     }
 
     assert {

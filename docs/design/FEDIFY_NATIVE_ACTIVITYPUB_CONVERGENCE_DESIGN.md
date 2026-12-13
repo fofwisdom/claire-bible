@@ -1,7 +1,7 @@
 # Fedify-Native ActivityPub Convergence Design (`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN`)
 
 - **Document Identifier**: `DESIGN-FEDIFY-NATIVE-AP-20261208`
-- **Status**: Approved design (owner decisions `FN1`–`FN10` locked 2026-12-08; **Phase 0 (`FNU0`) implemented 2026-12-09; Phase 1 (`FNU1`) implemented 2026-12-09; Phase 1 addition `FNU1a` (fediverse lookup, owner request 2026-12-09) implemented 2026-12-09**; **addition `FNU4` (language data and reader translation, owner request 2026-12-13) implemented 2026-12-13 with agent decisions `TQ1`–`TQ9` that wait for the owner**; Phase 2 unimplemented; Phase 3 officially deferred). Current implemented state remains in [`../implementation/FEDERATION.md`](../implementation/FEDERATION.md) and [`../implementation/KNOWLEDGE_FEDERATION.md`](../implementation/KNOWLEDGE_FEDERATION.md).
+- **Status**: Approved design (owner decisions `FN1`–`FN10` locked 2026-12-08; **Phase 0 (`FNU0`) implemented 2026-12-09; Phase 1 (`FNU1`) implemented 2026-12-09; Phase 1 addition `FNU1a` (fediverse lookup, owner request 2026-12-09) implemented 2026-12-09**; **addition `FNU4` (language data and reader translation, owner request 2026-12-13) implemented 2026-12-13 with agent decisions `TQ1`–`TQ9` that wait for the owner**; **addition `FNU5` (sign-in of client applications through a Mastodon-compatible client API, owner request 2026-12-13 for the Flare application) implemented 2026-12-13 with agent decisions `FQ1`–`FQ16` that wait for the owner**; Phase 2 unimplemented; Phase 3 officially deferred). Current implemented state remains in [`../implementation/FEDERATION.md`](../implementation/FEDERATION.md) and [`../implementation/KNOWLEDGE_FEDERATION.md`](../implementation/KNOWLEDGE_FEDERATION.md).
 - **Date**: 2026-12-08 · Base Commit `345f28bd`
 - **Related Documents**: [`../PRINCIPLES.md`](../PRINCIPLES.md), [`ACCOUNT_IDP_AND_FEDIFY_SIDECAR_INTEGRATION_DESIGN.md`](ACCOUNT_IDP_AND_FEDIFY_SIDECAR_INTEGRATION_DESIGN.md), [`FEDERATION_GO_LIVE_DESIGN.md`](FEDERATION_GO_LIVE_DESIGN.md), [`FEDERATION_REMOTE_READING_DESIGN.md`](FEDERATION_REMOTE_READING_DESIGN.md), [`DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md`](DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md), [`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](FEDERATED_SERVER_MANAGEMENT_DESIGN.md), [`KNOWLEDGE_FEDERATION_DESIGN.md`](KNOWLEDGE_FEDERATION_DESIGN.md), [`USER_HOME_ACTIVITYPUB_DESIGN.md`](USER_HOME_ACTIVITYPUB_DESIGN.md), [`USER_HOME_THREADS_DESIGN.md`](USER_HOME_THREADS_DESIGN.md), [`PUBLIC_DOMAIN_BLOCK_LIST_DESIGN.md`](PUBLIC_DOMAIN_BLOCK_LIST_DESIGN.md), [`DATA_STORE_LAYOUT_DESIGN.md`](DATA_STORE_LAYOUT_DESIGN.md), [`CONSOLE_LAYOUT_DESIGN.md`](CONSOLE_LAYOUT_DESIGN.md), [`../implementation/FEDERATION.md`](../implementation/FEDERATION.md), [`../implementation/KNOWLEDGE_FEDERATION.md`](../implementation/KNOWLEDGE_FEDERATION.md)
 
@@ -451,6 +451,167 @@ Not changed, with the reason: a poll option and a media description get no `name
 
 - **Not done, and known limits**: a body of a rendition of another Claire server (`remote_renditions`) has no translation and its item has no language; a post with a wrong language label that is the first preferred language of the reader shows no control; a service that does not support the target language gives the error `rejected` (the list of languages of a service is not read); only LibreTranslate was observed live (version 1.10.0, local container); the requests to DeepL, Google, and Azure agree with their documentation and are tested with a recorded shape only; LibreTranslate documents no "do not translate" mark, but version 1.10.0 obeys `translate="no"` (measured). With that local LibreTranslate server, the path was observed in a browser from the service selection on `/admin/translation` to the automatic translation of Japanese notes on User Home and on a Silvercord note page (2026-12-13).
 - **Verification**: `deno task check`, `deno task test`, `.venv/bin/pytest tests/test_translation.py tests/test_e2e_federation_outbound.py tests/test_user_home_threads.py tests/test_post_interactions.py tests/test_federation_opinions.py tests/test_route_surface_contract.py tests/test_api_security.py tests/test_console_ui_contract.py tests/test_i18n_catalog.py`, and `e2e/translation_stream.spec.js`, `e2e/translation_silvercord.spec.js`.
+
+### `FNU5`: Sign-In of Client Applications — Mastodon-Compatible Client API (Contract Stays `1.39`, `claire.db` v84, `client.db` v22, Implemented 2026-12-13)
+
+- **Origin**: Owner request of 2026-12-13: a person must be able to sign in to the ActivityPub account of Claire Bible with the Flare application (`https://github.com/flaresocialapp/Flare`); the work must consider compatibility with the functions that Fedify gives; the agent designs and implements by its recommendation, draws the data graph and the workflow graph for quality control, and reports at the end so that the owner can decide. This unit is not one of the locked decisions `FN1`–`FN10`. It applies `FN1` (no own ActivityPub behaviour), `FN2` (each federation effect goes through Lane A), `FN8` (ActivityPub C2S stays deferred), and `FN9` to that request. Each choice of this unit is a decision of the agent (table `FQ1`–`FQ16` below) until the owner decides. The current state is in [`../implementation/FEDERATION.md`](../implementation/FEDERATION.md) Section 41.
+- **What Flare needs (observed)**: Flare has no ActivityPub client-to-server function. For a fediverse server it speaks the client API of Mastodon or the API of Misskey. The requests of the released desktop build 1.8.0 were recorded in a sandbox against a recording server (2026-12-13; method and evidence in `FEDERATION.md` Section 41.1). Thus the sign-in of Flare needs the OAuth endpoints and the client API of Mastodon on this server.
+- **Sources (clean room)**: the documentation site of the Mastodon API (`docs.joinmastodon.org`: OAuth, scopes, the entities `Application`, `Token`, `Account`, `CredentialAccount`, `Status`, `MediaAttachment`, `Poll`, `Relationship`, `Notification`, `Marker`, `Instance`, `V1::Instance`, `Context`, `Search`, and the methods of these routes), the documentation of Fedify (MIT), RFC 6749, RFC 7636, RFC 8252 (Section 7.1, own schemes of native applications), RFC 8707, RFC 9207, and the network requests of the released Flare binary. Flare and Mastodon are AGPL-3.0: no source code of them, and of no other copyleft implementation, was read.
+
+#### What Fedify 2.4.6 gives for this request
+
+| Need of a client application | Fedify 2.4.6 | This unit |
+| :--- | :--- | :--- |
+| Server detection | `setNodeInfoDispatcher` (NodeInfo 2.1; `software.name` must match `^[a-z0-9-]+$`) | No change: the sidecar answers `/.well-known/nodeinfo` and `/nodeinfo/2.1` with the software `claire-bible`. The detection of the client API is `GET /api/v2/instance` and `GET /api/v1/instance` of Claire. |
+| Account lookup by handle | WebFinger, `ctx.lookupObject` | Used as it is: a search for one handle or one address goes through the fediverse lookup of `FNU1a` (the sidecar). |
+| Sign-in (OAuth 2.0) | Nothing. Fedify has no authorization endpoint, no token endpoint, and no client registration; an application gives its own check in `.authorize(...)`. | The OAuth server of Claire (`BO2`) gets a second API family. No second server. |
+| Mastodon client API (`/api/v1/*`, `/api/v2/*`) | Nothing. | An adapter in Claire (Python) over the stores and the route functions of the federation client. |
+| ActivityPub C2S (`setOutboxListeners` since 2.2, `setInboxDispatcher`, `setMediaUploader` since 2.4) | Given, with the check of the application in `.authorize(...)` | Not used: Flare does not speak C2S, and `FN8` defers C2S. When C2S comes, its `.authorize(...)` can check a token of this OAuth server through the internal API (`FK2`); the OAuth work of this unit (applications with an own redirect scheme, an audience for each API) is the part that C2S needs too. |
+| Delivery of a post, a like, a boost, a follow | `ctx.sendActivity`, queues, signatures | Used as it is: this unit makes only the tasks of the client outbox that exist; the sidecar sends them (Lane A). |
+
+#### Data graph: sign-in data and the data of one answer
+
+```mermaid
+flowchart LR
+  subgraph APP["Client application (Flare)"]
+    REG["POST /api/v1/apps"]
+    AUTHZ["GET /oauth/authorize<br/>(browser of the person)"]
+    TOK["POST /oauth/token"]
+    CALLS["/api/v1/*, /api/v2/*<br/>Authorization: Bearer"]
+  end
+  subgraph CLAIRE["claire.db"]
+    OC["oauth_clients<br/>api = mastodon, scopes, website,<br/>redirect_uris, digest of the secret"]
+    PEND["oauth_pending_requests<br/>(a person without a session signs in first)"]
+    CODE["oauth_codes<br/>resource = {origin}/api/mastodon,<br/>scope names of the API,<br/>code_challenge: empty or S256"]
+    TOKEN["oauth_tokens<br/>digest of the token, resource, scope,<br/>no end time, no refresh token"]
+    ACC["accounts, federation_followers,<br/>federation_objects, federation_profile_media"]
+  end
+  subgraph CLIENT["client.db"]
+    ITEMS["federation_timeline_items<br/>(status id = item id)"]
+    NOTES["federation_notes, federation_media_uploads,<br/>federation_poll_votes"]
+    FOLLOW["federation_following"]
+    OUTBOX["federation_client_outbox<br/>(tasks for the sidecar)"]
+    ACTORS["mastodon_api_actors<br/>(account id = number of an actor address)"]
+    MARK["mastodon_api_markers"]
+  end
+  REG --> OC
+  AUTHZ --> PEND --> CODE
+  AUTHZ --> CODE
+  OC -.->|"registered scopes and addresses"| CODE
+  TOK -->|"one use"| CODE
+  TOK --> TOKEN
+  CALLS -->|"audience, account state, scope"| TOKEN
+  CALLS -->|"read: entities.Builder"| ITEMS
+  CALLS --> NOTES
+  CALLS --> FOLLOW
+  CALLS --> ACC
+  CALLS --> ACTORS
+  CALLS --> MARK
+  CALLS -->|"change: the route functions of the pages"| ROUTES["/api/federation/notes, /timeline/{id}/favourite,<br/>/boost, /vote, /context, /following, /media, /lookup"]
+  ROUTES --> ITEMS
+  ROUTES --> NOTES
+  ROUTES --> FOLLOW
+  ROUTES --> OUTBOX
+  OUTBOX --> SIDECAR["Fedify sidecar, Lane A<br/>Create, Update, Delete, Like, Announce,<br/>Follow, Undo, vote, lookup, thread fetch"]
+  SIDECAR <--> REMOTE["Other servers"]
+  SIDECAR -->|"timeline-events, context-objects"| ITEMS
+  NODEINFO["Fedify NodeInfo 2.1<br/>software claire-bible"] -.->|"server detection"| APP
+  MCP["MCP clients<br/>resource = {origin}/mcp"] -.->|"other audience: no token is valid for both"| TOKEN
+```
+
+#### Workflow graph: one sign-in
+
+```mermaid
+sequenceDiagram
+  participant F as Flare
+  participant B as Browser of the person
+  participant S as Fedify sidecar
+  participant C as Claire (oauth.py, mastodon_api)
+  F->>S: GET /.well-known/nodeinfo, then the NodeInfo document
+  F->>C: GET /api/v2/instance, GET /api/v1/instance
+  F->>C: POST /api/v1/apps (client_name, redirect_uris = flare://..., scopes)
+  C-->>F: client_id, client_secret (stored as a digest)
+  F->>B: open /oauth/authorize?client_id&response_type=code&redirect_uri&scope
+  B->>C: GET /oauth/authorize
+  alt the browser has no session
+    C-->>B: 303 /login?tx=... (password, or an IdP of /admin/idp)
+    B->>C: sign in, then GET /oauth/authorize?tx=...
+  end
+  C-->>B: consent page: application, account, scopes, "no access to the knowledge bases"
+  B->>C: POST /oauth/authorize (approve, same origin)
+  C-->>B: 302 flare://Callback/SignIn/Mastodon?code=...&iss=...
+  B->>F: the operating system gives the address to Flare
+  F->>C: POST /oauth/token (client_id, client_secret, redirect_uri, code)
+  C-->>F: access_token (audience {origin}/api/mastodon, the granted scope)
+  F->>C: GET /api/v1/accounts/verify_credentials (Bearer)
+  F->>C: GET /api/v1/timelines/home, /api/v1/notifications, ...
+```
+
+#### Workflow graph: one request of the client API
+
+```mermaid
+flowchart TD
+  REQ["Request with Authorization: Bearer"] --> TOKEN{"Token of the audience<br/>{origin}/api/mastodon,<br/>not revoked?"}
+  TOKEN -->|"no (also: an MCP token, a session cookie)"| E401["401 {error}"]
+  TOKEN -->|"yes"| ACCT{"Account accepts credentials?"}
+  ACCT -->|"no"| E401
+  ACCT -->|"yes"| SCOPE{"Token has the scope<br/>of the route?"}
+  SCOPE -->|"no"| E403["403 {error}"]
+  SCOPE -->|"yes"| KIND{"Read or change?"}
+  KIND -->|"read"| BUILD["entities.Builder<br/>stored items, notes, follows, accounts<br/>cleaned HTML, media proxy addresses"]
+  KIND -->|"change"| CALL["The route function of Claire that the pages use,<br/>as the owner of the account of the token"]
+  CALL --> RULES{"Rules of Claire<br/>(actor state, moderation rules, limits, RD11)"}
+  RULES -->|"refused"| EERR["The status and the error code of Claire"]
+  RULES -->|"ok"| TASK["Row and task in one transaction of client.db"]
+  TASK --> SIDE["Sidecar sends the activity (Lane A)"]
+  TASK --> BUILD
+  BUILD --> OUT["Entity of the Mastodon API"]
+```
+
+#### Part A: the OAuth server gets a second API family (`src/claire/api/oauth.py`, `claire.db` v84)
+
+| Item | Change |
+| :--- | :--- |
+| `A1` | `oauth_clients` gets `api` (`mcp` for each row that exists, `mastodon` for an application), `website`, and `scopes`. `POST /api/v1/apps` registers an application (public, 60 registrations in 60 seconds for a client address, as `/oauth/register`). The secret is stored as a digest (`BO3`). |
+| `A2` | The audience of a token of this API is `{origin}/api/mastodon` (an identifier, not a route). The audience of an MCP token stays `{origin}/mcp`. The API family of a `client_id` fixes the audience: an application cannot ask for the MCP resource, and the device flow and the refresh grant refuse an application. A code gives a token only to a client of its own family. |
+| `A3` | An application can register an address with an own scheme (RFC 8252 Section 7.1; Flare: `flare://Callback/SignIn/Mastodon`) and `urn:ietf:wg:oauth:2.0:oob` (the page shows the code). The match is exact. A list of known schemes that a browser or an operating system handles itself is refused; the list cannot be complete, so the consent page shows the full redirect address, and the browser asks the person before it opens another program. An MCP client keeps its rule (`https` and loopback `http` only). The consent answer adds the scheme to the CSP `form-action` of that one answer. |
+| `A4` | PKCE is optional for an application (Flare sends no challenge). A request with a challenge must use `S256`, and its token request needs the verifier. An MCP client must use PKCE, as before. |
+| `A5` | The scopes are the scope names of the Mastodon API (`read`, `write`, `follow`, `push`, `profile`, `read:*`, `write:*`; no `admin:*`), stored as they are. A request must stay inside the scopes that the application registered. Each route names the scope that it needs. |
+| `A6` | The token has no end time and no refresh token; the answer is the documented `Token` entity. It ends by `POST /oauth/revoke`, by a revocation on `/account/mcp` (the list shows the application, its scope, and its audience), or with the account (`XD3`). |
+| `A7` | An account without a USERNAME is not an actor: it gets no code for an application (403 on the consent step). |
+
+#### Part B: the client API (`src/claire/api/mastodon_api/`, `client.db` v22)
+
+- **Routes**: `src/claire/api/mastodon_api/routes.py::ROUTE_KEYS` is the list. Server data (`/api/v2/instance`, `/api/v1/instance`), application (`/api/v1/apps`, `/api/v1/apps/verify_credentials`), accounts (`verify_credentials`, by number, `statuses`, `relationships`, `lookup`, `followers`, `following`, `follow`, `unfollow`), timelines (`home`, `bookmarks`, `favourites`), statuses (read, thread, new, edit, delete, favourite, boost, bookmark, poll and vote), notifications, markers, media upload, search, preferences, and the lists that are empty for each account of this server.
+- **Token check in the handler**: the routes are `public` in `ROUTE_POLICY`, because a refusal must have the form of this API (401 or 403 with `{"error"}`), not the 404 that hides a Claire route. `security._validate_oauth_token` checks the MCP audience, thus a token of this API is no credential on any other route.
+- **One code path for a change** (`_internal`): a route that changes data calls the route function of Claire that the pages use, as the owner of the account of the token. The rules (actor state, moderation rules, limits, `RD11`), the rows, and the tasks for the sidecar are those of the pages; `RD30` holds (no path for an account of this server only).
+- **Identifiers**: a status `id` is the ID of the timeline item of the caller. An item that a boost brought is a status of the announcer with the post in `reblog`; the post in `reblog` has the item ID plus 2^62, so that a client application stores two entities. The boost of the caller itself has the item ID plus 2^61. An account `id` is a number of `mastodon_api_actors` (`client.db` v22): Claire has no table of the actors of other servers, and the API needs a number in a path. A number is valid only for the account that got it, so that the numbers do not show which actors another account sees.
+- **Content**: the HTML of a post is cleaned on the server (`usercontent.sanitize_remote_html`). A media file of another server has the address of the media proxy of the caller (`FEDERATION.md` Section 21). An `Article` shows its title, its abstract, and its link in `content`.
+
+#### Decisions of the agent (not owner decisions; each one is a question for the owner)
+
+| # | Decision in the code | Other option |
+| :--- | :--- | :--- |
+| `FQ1` | Flare gets the client API of Mastodon in Claire (Python). ActivityPub C2S of Fedify stays deferred (`FN8`). | No support for Flare until a client application speaks C2S. |
+| `FQ2` | A token of this API has no end time and no refresh token (the documented behaviour of the API; Flare sends no refresh request). This is different from `BO3` (1 hour and a refresh token), which stays for MCP. | An end after a time without use (for example 90 days): the person then signs in again in the application. |
+| `FQ3` | PKCE is optional for an application of this API. | PKCE for each client: Flare 1.8.0 then cannot sign in. |
+| `FQ4` | An application can register an address with an own scheme and the `oob` address. | `https` and loopback only: Flare then cannot sign in. |
+| `FQ5` | Each program can register an application without a sign-in (the behaviour of the API, and of `/oauth/register`). A token needs the consent of a signed-in person. | A list of permitted applications that the administrator keeps. |
+| `FQ6` | `version` of the server data is `4.3.0 (compatible; claire-bible {version})`: the documented shapes of these routes are those of Mastodon 4.3. NodeInfo keeps `claire-bible`. | Another version text; or `mastodon` as the NodeInfo software name (not true). |
+| `FQ7` | A status request with a visibility other than `public` is refused with 422 (`RD11`: a note of this server is public). | Publish it as public (a text for a small audience then becomes public). |
+| `FQ8` | `GET /api/v1/timelines/public` does not exist: Claire has no stream of all accounts of the server. The "Local" tab of Flare shows an error. | A stream of the public notes of the accounts with a public profile. |
+| `FQ9` | The notifications are the mentions and the replies that the account got (the items with `mention` = 1). A like, a boost, and a new follower are not in the list. | Add them from `federation_object_reactions` and `federation_followers` (they have the actor address only, no profile). |
+| `FQ10` | An author of another server has the neutral avatar of this server: a timeline item stores the name and the handle of its author only (`TimelineActor`). | Add the icon to `TimelineActor` (a contract change, the sidecar, and the media proxy). |
+| `FQ11` | A search text that is one full handle or one `https` address starts the fediverse lookup, also without `resolve=true` (Flare sends no `resolve`). Another text finds only the accounts of this server with a public profile. | Lookup only with `resolve=true`: Flare then finds no account of another server. |
+| `FQ12` | A new grant of an application makes no notification. The grant is in the list of `/account/mcp`. | A notification of the kind of `agent_write_grant`, and an own list for applications. |
+| `FQ13` | The read position of a client application (`markers`) is stored in `client.db`. | No marker routes. |
+| `FQ14` | The read of a thread asks for the thread fetch of the item, as the thread view of a page does. | A read that never makes a task. |
+| `FQ15` | The CORS policy does not change: a client application in a browser (another origin) cannot use this API. A native application sends no `Origin`. | Open CORS for these routes. |
+| `FQ16` | The server data name `wss://{host}` as the streaming address, the documented place of one; Claire has no streaming route, and a connection gets 404. | Add a streaming route; or give an empty text (an application with a strict reader can then fail). |
+
+- **Not done, and known limits**: no streaming; no push (`push` is a scope name without a route); no lists, filters, mutes, pins, scheduled posts, direct messages, or account changes through this API; `GET /api/v1/accounts/{id}/statuses` gives one page (the newest items of that author that the caller has); the `followers` and `following` lists exist for the own account only; the counters of a post of another server are 0; the creation time of an actor of another server is the Unix epoch; a media address of another server is valid for one hour (the media token); the idempotency keys and the registration limit are in the memory of one process.
+- **Verification**: `.venv/bin/pytest tests/test_mastodon_api.py tests/test_builtin_oauth21.py tests/test_oauth_flow.py tests/test_oauth_cimd.py tests/test_token_oauth_mcp_isolation.py tests/test_route_surface_contract.py tests/test_api_security.py tests/test_schema_v83_client_judgement_requests.py tests/test_client_db.py`, the browser test `e2e/mastodon_api_sign_in.spec.js`, and the live run with the released Flare 1.8.0 binary against two servers of the development network (`FEDERATION.md` Section 41.9: sign-in, home timeline, a like that the other server got, a post, a mention as a notification, a search by handle, and a profile).
+- **Quality steps of this unit**: the observation of the real application before the design (no source code), the data graph and the workflow graphs above, tests at the interfaces, the browser test (it found that the consent form sent a PKCE method without a challenge), one independent review of the change (it found no critical or high defect; its medium and low findings are fixed: a query parameter name was cut, so `?visibility=direct` did not stop a post; the account numbers were the same for all accounts; the deny form of a narrow scope; the ID of an own boost; a time outside the calendar; the audience of a token request; two 500 answers; the `prev` link of the favourites; the write-grant step of the agent guide), and the live run.
 
 ---
 

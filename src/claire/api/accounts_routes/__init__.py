@@ -14,6 +14,7 @@
 - `storage`: object storage settings ``/api/admin/storage``, ``/api/admin/storage/test`` (FEDERATION_REMOTE_READING_DESIGN.md Section 9.2)
 - `translation`: translation of ActivityPub notes and documents ``/api/translations*``, and the translation service settings ``/api/admin/translation*`` (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md unit FNU4)
 - `graph_maintenance`: the graph maintenance ``/api/admin/graph/*`` and the alias correction ``/api/admin/alias-correction/*`` (ALIAS_CORRECTION_DESIGN.md Section 12.2)
+- `..mastodon_api.routes`: the Mastodon-compatible client API ``/api/v1/apps``, ``/api/v1/accounts/*``, ``/api/v1/timelines/home``, ``/api/v1/statuses*``, ``/api/v2/instance``, ... (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md unit FNU5)
 - `common`: DB·쿠키·origin·단계 인증·템플릿 공용 헬퍼
 
 `api.server.create_app`이 `build_account_routes`로 라우트를 마운트하고, 접근 규칙은 `api.security.ROUTE_POLICY`에 있다.
@@ -50,6 +51,7 @@ from . import federation_profile
 from . import knowledge_federation
 from . import ingest_queue
 from . import notifications as notification_routes
+from ..mastodon_api import routes as mastodon_api_routes
 from .common import AccountsContext, build_context, clean_purged_account_sign_in_rows, import_idp_client_secrets, prepare_auth_db, prepare_client_db, require_recent_auth
 
 __all__ = [
@@ -113,6 +115,7 @@ def build_account_routes(
         *plugins.routes(ctx),
         *laboratory.routes(ctx),
         *graph_maintenance.routes(ctx),
+        *mastodon_api_routes.routes(ctx),
         *console.routes(ctx),
     )
     return AccountRoutes(context=ctx, routes=routes)

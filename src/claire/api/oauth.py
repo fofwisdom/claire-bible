@@ -46,6 +46,8 @@ from ..store import db as dbm
 from ..store import telegram_bots
 from ..store.secrets import get_secret_service
 from . import oauth_cimd, security
+from .mastodon_api import redirects as app_redirects
+from .mastodon_api import scopes as mastodon_scopes
 from .accounts_routes.common import same_origin
 from .oauth_cimd import CimdError, _is_safe_redirect_uri, _redirect_uri_matches, _sanitize_client_name, is_cimd_client_id
 from .principal import request_principal
@@ -62,6 +64,9 @@ _DCR_RATE_LIMIT_MAX_REQUESTS = 60
 _DEVICE_RATE_LIMIT_MAX_REQUESTS = 60
 _RATE_LOCK = threading.Lock()
 _PUBLIC_ENDPOINT_WINDOWS: dict[str, deque[float]] = {}
+
+# The Mastodon-compatible client API is the API of an ActivityPub actor. An account without a USERNAME is not an actor (FEDERATION.md Section 3), so it gets no code for an application of that API.
+_NOT_AN_ACTOR = "This account has no USERNAME, so it is not an ActivityPub actor. Set a USERNAME in the account settings, then sign in again."
 
 _OAUTH_PAGE_CSS = """
 :root { color-scheme: light dark; --bg: #f7f7f5; --fg: #1d1d1b; --muted: #5d5d58; --card: #ffffff; --line: #d9d9d4; --accent: #2f5d8a; --danger: #a3261d; --danger-bg: #fdeceb; }
@@ -115,6 +120,10 @@ class _ResolvedClient:
     origin: str
     client_secret_hash: str | None
     token_endpoint_auth_method: str
+    # The API family of the client (``dbm.OAUTH_CLIENT_APIS``). A CIMD client and a client of ``/oauth/register`` are ``mcp``; an application of ``POST /api/v1/apps`` is ``mastodon``.
+    api: str = "mcp"
+    # The scopes that an application of the Mastodon-compatible client API registered. ``None`` for an ``mcp`` client.
+    scopes: str | None = None
 
 
 def canonical_mcp_resource(public_origin: str) -> str:
@@ -402,8 +411,10 @@ async def _resolve_oauth_client(
     if not client:
         return None, ("invalid_client", "Unknown or unregistered client_id", unknown_status)
     redirect_uris = tuple(str(u) for u in (client.get("redirect_uris") or []))
+    api = "mastodon" if client.get("api") == "mastodon" else "mcp"
     if redirect_uri is not None:
-        if not redirect_uris or not any(_redirect_uri_matches(reg, redirect_uri) for reg in redirect_uris):
+        matches = app_redirects.redirect_uri_registered(redirect_uris, redirect_uri) if api == "mastodon" else any(_redirect_uri_matches(reg, redirect_uri) for reg in redirect_uris)
+        if not redirect_uris or not matches:
             return None, ("invalid_request", "redirect_uri mismatch", 400)
     secret_hash = client.get("client_secret")
     auth_method = "client_secret_post" if secret_hash else "none"
@@ -416,14 +427,60 @@ async def _resolve_oauth_client(
             origin="",
             client_secret_hash=str(secret_hash) if secret_hash else None,
             token_endpoint_auth_method=auth_method,
+            api=api,
+            scopes=str(client.get("scopes") or mastodon_scopes.DEFAULT_SCOPE) if api == "mastodon" else None,
         ),
         None,
     )
 
 
+def _registered_api(conn: Any, client_id: str) -> str:
+    """The API family of a ``client_id``: ``mastodon`` for a registered application of the Mastodon-compatible client API, else ``mcp`` (a CIMD address, a client of ``/oauth/register``, or an unknown value, which the client lookup refuses later)."""
+    if client_id.startswith(("http://", "https://")):
+        return "mcp"
+    client = dbm.get_oauth_client(conn, client_id)
+    return "mastodon" if client is not None and client.get("api") == "mastodon" else "mcp"
+
+
+def _resource_api(resource: str, origin: str) -> str:
+    """The API family of a stored resource (the audience of a transaction, a code, or a token)."""
+    return "mastodon" if resource == mastodon_scopes.api_resource(origin) else "mcp"
+
+
+def _redirect_uri_allowed(api: str, redirect_uri: str) -> bool:
+    """The form rule of a redirect address for the API family (the match with the registered addresses is in ``_resolve_oauth_client``)."""
+    return app_redirects.is_application_redirect_uri(redirect_uri) if api == "mastodon" else _is_safe_redirect_uri(redirect_uri)
+
+
+def _scope_parser(api: str) -> Any:
+    return mastodon_scopes.parse_scope if api == "mastodon" else dbm.parse_oauth_scope
+
+
+def _application_request(params: Any, resolved: _ResolvedClient, origin: str) -> tuple[str, str] | tuple[None, tuple[str, str]]:
+    """Check the scope, the PKCE values, and the resource of an authorization request of an application of the Mastodon-compatible client API. Return ``(scope, resource)``, or ``(None, (error, description))``.
+
+    PKCE is not necessary for such an application (the documentation of the Mastodon API makes it optional, and the application proves itself with its secret at the token endpoint), but a request with a challenge must use ``S256``, and the token request must then give the verifier. The scope must be in the scopes that the application registered.
+    """
+    challenge = str(params.get("code_challenge") or "")
+    method = str(params.get("code_challenge_method") or "")
+    if (challenge or method) and (method != "S256" or not challenge):
+        return None, ("invalid_request", "PKCE needs code_challenge with the method S256")
+    try:
+        scope = mastodon_scopes.parse_scope(params.get("scope"))
+    except mastodon_scopes.MastodonScopeError as exc:
+        return None, ("invalid_scope", str(exc))
+    if not mastodon_scopes.covered_by(scope, resolved.scopes or mastodon_scopes.DEFAULT_SCOPE):
+        return None, ("invalid_scope", "The application did not register the requested scope")
+    resource = mastodon_scopes.api_resource(origin)
+    raw_resources = params.getlist("resource") if "resource" in params else []
+    if any(str(value) != resource for value in raw_resources):
+        return None, ("invalid_target", "Resource does not match the API of the application")
+    return scope, resource
+
+
 def _permit_consent_form_redirect(request: Request, redirect_uri: str) -> None:
-    """Let the consent form of this answer go to an ``http`` loopback redirect_uri (CSP ``form-action``, see ``oauth_cimd.loopback_form_action_source``)."""
-    source = oauth_cimd.loopback_form_action_source(redirect_uri)
+    """Let the consent form of this answer go to an ``http`` loopback redirect_uri (CSP ``form-action``, see ``oauth_cimd.loopback_form_action_source``) or to an address with an own scheme of an application (``mastodon_api.redirects.form_action_source``)."""
+    source = oauth_cimd.loopback_form_action_source(redirect_uri) or app_redirects.form_action_source(redirect_uri)
     if source is not None:
         request.scope.setdefault("state", {})[security.FORM_ACTION_SOURCE_STATE_KEY] = source
 
@@ -493,6 +550,55 @@ def _scope_summary_html(scope: str) -> str:
     return "".join(badges) + details
 
 
+def _application_scope_summary_html(scope: str) -> str:
+    """The scope part of the consent page for an application of the Mastodon-compatible client API: each requested scope name, then what the scopes permit and what they never permit."""
+    names = scope.split()
+    acts = any(name == "follow" or name == "write" or name.startswith("write:") for name in names)
+    reads = any(name == "read" or name.startswith("read:") or name == "follow" for name in names)
+    badges = "".join(f'<span class="scope-badge{" scope-write" if name == "follow" or name.startswith("write") else ""}">{_h(name)}</span>' for name in names)
+    details = ""
+    if reads:
+        details += f'<p class="hint">{_h(t("auth.oauth.app.scope_read"))}</p>'
+    elif "profile" in names:
+        details += f'<p class="hint">{_h(t("auth.oauth.app.scope_profile"))}</p>'
+    if acts:
+        details += f'<div class="callout" role="alert">{_svg_icon("alert")}<span>{_h(t("auth.oauth.app.scope_write"))}</span></div>'
+    details += f'<p class="hint">{_h(t("auth.oauth.app.no_kb"))}</p>'
+    return badges + details
+
+
+def _render_code_page(*, client_name: str, code: str | None) -> str:
+    """The page for the redirect address ``urn:ietf:wg:oauth:2.0:oob``: the authorization code for a copy into the application, or the text of a refusal when ``code`` is ``None``. No script."""
+    body = (
+        f'<p class="hint">{_h(t("auth.oauth.code.denied", client=client_name))}</p>'
+        if code is None
+        else f'<p class="hint">{_h(t("auth.oauth.code.hint"))}</p><input type="text" readonly value="{_h(code)}" aria-label="{_h(t("auth.oauth.code.title", client=client_name))}">'
+    )
+    return f"""<!doctype html>
+<html lang="{_h(get_locale())}">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex, nofollow">
+    <title>{_h(t("auth.oauth.page_title"))}</title>
+    {_favicon_tags()}
+    <style>{_OAUTH_PAGE_CSS}</style>
+</head>
+<body>
+    <main>
+        <div class="card">
+            <div class="head">
+                <img src="/favicon.svg" alt="Claire" width="32" height="32">
+                <h1>{_h(t("auth.oauth.code.title", client=client_name))}</h1>
+            </div>
+            {body}
+        </div>
+    </main>
+</body>
+</html>
+"""
+
+
 def _render_authorize_page(
     *,
     client_name: str,
@@ -508,26 +614,28 @@ def _render_authorize_page(
     error_msg: str | None = None,
     tx_id: str = "",
     account_name: str = "",
+    api: str = "mcp",
 ) -> str:
-    """Render zero-JS HTML OAuth 2.1 consent page with monochrome SVG icons and i18n."""
+    """Render zero-JS HTML OAuth 2.1 consent page with monochrome SVG icons and i18n. ``api`` is the API family of the client: an application of the Mastodon-compatible client API gets the text of an ActivityPub account, its scope names, and no write choice."""
     esc_client_name = _h(client_name)
     esc_client_id = _h(client_id)
-    esc_badge = _h(client_badge)
+    esc_badge = _h(t("auth.oauth.app.badge") if api == "mastodon" else client_badge)
     esc_redirect_uri = _h(redirect_uri)
     esc_resource = _h(resource)
     esc_state = _h(state)
     esc_challenge = _h(code_challenge)
-    esc_method = _h(code_challenge_method)
+    # A request without PKCE (an application of the Mastodon-compatible client API) has no method in the form: a method without a challenge is not a valid request.
+    esc_method = _h(code_challenge_method if code_challenge else "")
     esc_scope = _h(scope)
     esc_tx = _h(tx_id)
     locale = _h(get_locale())
     error_html = f'<div class="errors" role="alert">{_svg_icon("alert")}<span>{_h(error_msg)}</span></div>' if error_msg else ""
 
     hidden_tx = f'<input type="hidden" name="tx" value="{esc_tx}">' if tx_id else ""
-    subtitle = _h(t("auth.oauth.subtitle", account=account_name)) if (has_valid_cookie and account_name) else _h(t("auth.oauth.session_required"))
+    subtitle = _h(t("auth.oauth.app.subtitle" if api == "mastodon" else "auth.oauth.subtitle", account=account_name)) if (has_valid_cookie and account_name) else _h(t("auth.oauth.session_required"))
     account_meta_html = f"<dt>{_h(t('auth.field.username'))}</dt><dd>{_h(account_name)}</dd>" if (has_valid_cookie and account_name) else ""
     write_choice_html = ""
-    if has_valid_cookie and "write" in scope.split():
+    if has_valid_cookie and api == "mcp" and "write" in scope.split():
         write_choice_html = (
             '<input type="hidden" name="write_choice" value="1">'
             '<label class="choice"><input type="checkbox" name="grant_write" value="1" checked>'
@@ -593,7 +701,7 @@ def _render_authorize_page(
                 <dt>{_h(t("auth.oauth.redirect_label"))}</dt>
                 <dd>{esc_redirect_uri}</dd>
                 <dt>{_h(t("auth.oauth.scope_label"))}</dt>
-                <dd>{_scope_summary_html(scope)}</dd>
+                <dd>{_application_scope_summary_html(scope) if api == "mastodon" else _scope_summary_html(scope)}</dd>
             </dl>
             {action_buttons}
         </div>
@@ -901,6 +1009,7 @@ async def _handle_authorize(request: Request) -> Response:
                 code_challenge_method = str(pending["code_challenge_method"])
                 scope = str(pending["scope"])
                 resource = str(pending.get("resource") or canonical_mcp_resource(origin))
+                api = _resource_api(resource, origin)
                 client_badge = _client_badge_text(client_id, allow_http=allow_http)
             else:
                 client_id = params.get("client_id", "")
@@ -913,7 +1022,8 @@ async def _handle_authorize(request: Request) -> Response:
                     return JSONResponse({"error": "unsupported_response_type"}, status_code=400, headers=no_store_headers)
                 if not client_id or not redirect_uri:
                     return JSONResponse({"error": "invalid_request", "error_description": "Missing client_id or redirect_uri"}, status_code=400, headers=no_store_headers)
-                if not _is_safe_redirect_uri(redirect_uri):
+                api = _registered_api(conn, client_id)
+                if not _redirect_uri_allowed(api, redirect_uri):
                     return JSONResponse({"error": "invalid_request", "error_description": "Invalid redirect_uri scheme or origin"}, status_code=400, headers=no_store_headers)
                 resolved_client, err = await _resolve_oauth_client(request, conn, client_id, redirect_uri=redirect_uri, unknown_status=400)
                 if err is not None:
@@ -921,17 +1031,23 @@ async def _handle_authorize(request: Request) -> Response:
                 assert resolved_client is not None
                 client_name = resolved_client.client_name
                 client_badge = _client_badge_text(client_id, allow_http=allow_http, origin=resolved_client.origin)
-                if code_challenge_method != "S256" or not code_challenge:
-                    return JSONResponse({"error": "invalid_request", "error_description": "PKCE S256 code_challenge is required"}, status_code=400, headers=no_store_headers)
-                try:
-                    scope = dbm.parse_oauth_scope(params.get("scope"))
-                except ValueError as exc:
-                    return JSONResponse({"error": "invalid_scope", "error_description": str(exc)}, status_code=400, headers=no_store_headers)
-                try:
-                    raw_resources = params.getlist("resource") if "resource" in params else None
-                    resource = normalize_and_validate_resource(raw_resources, origin)
-                except OAuthTargetError as exc:
-                    return JSONResponse({"error": exc.error, "error_description": exc.description}, status_code=400, headers=no_store_headers)
+                if api == "mastodon":
+                    checked = _application_request(params, resolved_client, origin)
+                    if checked[0] is None:
+                        return JSONResponse({"error": checked[1][0], "error_description": checked[1][1]}, status_code=400, headers=no_store_headers)
+                    scope, resource = checked
+                else:
+                    if code_challenge_method != "S256" or not code_challenge:
+                        return JSONResponse({"error": "invalid_request", "error_description": "PKCE S256 code_challenge is required"}, status_code=400, headers=no_store_headers)
+                    try:
+                        scope = dbm.parse_oauth_scope(params.get("scope"))
+                    except ValueError as exc:
+                        return JSONResponse({"error": "invalid_scope", "error_description": str(exc)}, status_code=400, headers=no_store_headers)
+                    try:
+                        raw_resources = params.getlist("resource") if "resource" in params else None
+                        resource = normalize_and_validate_resource(raw_resources, origin)
+                    except OAuthTargetError as exc:
+                        return JSONResponse({"error": exc.error, "error_description": exc.description}, status_code=400, headers=no_store_headers)
 
             if authed_acc is None:
                 tx_id = tx_param or dbm.create_oauth_pending_request(
@@ -944,11 +1060,14 @@ async def _handle_authorize(request: Request) -> Response:
                     state=state or None,
                     client_name=client_name,
                     resource=resource,
+                    scope_parser=_scope_parser(api),
                 )
                 resp = Response(status_code=303, headers={"Location": f"/login?tx={quote(tx_id, safe='')}", **no_store_headers})
                 _set_oauth_tx_cookie(resp, config, tx_id)
                 return resp
 
+            if api == "mastodon" and not authed_acc.username:
+                return JSONResponse({"error": "access_denied", "error_description": _NOT_AN_ACTOR}, status_code=403, headers=no_store_headers)
             account_label = authed_acc.username or authed_acc.display_name or f"account:{authed_acc.id}"
             _permit_consent_form_redirect(request, redirect_uri)
             html = _render_authorize_page(
@@ -964,6 +1083,7 @@ async def _handle_authorize(request: Request) -> Response:
                 has_valid_cookie=True,
                 tx_id=tx_param,
                 account_name=account_label,
+                api=api,
             )
             return HTMLResponse(html, headers=no_store_headers)
         finally:
@@ -998,6 +1118,7 @@ async def _handle_authorize(request: Request) -> Response:
             code_challenge_method = str(pending["code_challenge_method"])
             scope = str(pending["scope"])
             resource = str(pending.get("resource") or canonical_mcp_resource(origin))
+            api = _resource_api(resource, origin)
             client_badge = _client_badge_text(client_id, allow_http=allow_http)
         else:
             client_id = str(form.get("client_id") or "")
@@ -1005,8 +1126,8 @@ async def _handle_authorize(request: Request) -> Response:
             state = str(form.get("state") or "")
             code_challenge = str(form.get("code_challenge") or "")
             code_challenge_method = str(form.get("code_challenge_method") or "")
-            raw_scope = str(form.get("scope") or "readonly")
-            if not _is_safe_redirect_uri(redirect_uri):
+            api = _registered_api(conn, client_id)
+            if not _redirect_uri_allowed(api, redirect_uri):
                 return JSONResponse({"error": "invalid_request", "error_description": "Invalid redirect_uri scheme or origin"}, status_code=400, headers=no_store_headers)
             resolved_client, err = await _resolve_oauth_client(request, conn, client_id, redirect_uri=redirect_uri, unknown_status=400)
             if err is not None:
@@ -1014,17 +1135,26 @@ async def _handle_authorize(request: Request) -> Response:
             assert resolved_client is not None
             client_name = resolved_client.client_name
             client_badge = _client_badge_text(client_id, allow_http=allow_http, origin=resolved_client.origin)
-            try:
-                scope = dbm.parse_oauth_scope(raw_scope)
-            except ValueError as exc:
-                return JSONResponse({"error": "invalid_scope", "error_description": str(exc)}, status_code=400, headers=no_store_headers)
-            try:
-                raw_resources = [str(v) for v in form.getlist("resource")] if "resource" in form else None
-                resource = normalize_and_validate_resource(raw_resources, origin)
-            except OAuthTargetError as exc:
-                return JSONResponse({"error": exc.error, "error_description": exc.description}, status_code=400, headers=no_store_headers)
+            if api == "mastodon" and action == "deny":
+                # A denial needs the client and its redirect address only: the deny form of the consent page has no scope field.
+                scope, resource = mastodon_scopes.DEFAULT_SCOPE, mastodon_scopes.api_resource(origin)
+            elif api == "mastodon":
+                checked = _application_request(form, resolved_client, origin)
+                if checked[0] is None:
+                    return JSONResponse({"error": checked[1][0], "error_description": checked[1][1]}, status_code=400, headers=no_store_headers)
+                scope, resource = checked
+            else:
+                try:
+                    scope = dbm.parse_oauth_scope(str(form.get("scope") or "readonly"))
+                except ValueError as exc:
+                    return JSONResponse({"error": "invalid_scope", "error_description": str(exc)}, status_code=400, headers=no_store_headers)
+                try:
+                    raw_resources = [str(v) for v in form.getlist("resource")] if "resource" in form else None
+                    resource = normalize_and_validate_resource(raw_resources, origin)
+                except OAuthTargetError as exc:
+                    return JSONResponse({"error": exc.error, "error_description": exc.description}, status_code=400, headers=no_store_headers)
 
-        if not _is_safe_redirect_uri(redirect_uri):
+        if not _redirect_uri_allowed(api, redirect_uri):
             return JSONResponse({"error": "invalid_request", "error_description": "Invalid redirect_uri scheme or origin"}, status_code=400, headers=no_store_headers)
 
         if action not in ("approve", "deny"):
@@ -1044,14 +1174,22 @@ async def _handle_authorize(request: Request) -> Response:
                 has_valid_cookie=False,
                 tx_id=tx_id,
                 error_msg=t("auth.oauth.session_required"),
+                api=api,
             )
             return HTMLResponse(html, status_code=401, headers=no_store_headers)
+
+        if api == "mastodon" and action == "approve" and not authed_acc.username:
+            return JSONResponse({"error": "access_denied", "error_description": _NOT_AN_ACTOR}, status_code=403, headers=no_store_headers)
 
         if action == "deny":
             if tx_id:
                 consumed = dbm.consume_oauth_pending_request(conn, tx_id)
                 if consumed is None:
                     return JSONResponse({"error": "invalid_request", "error_description": "Transaction already consumed or expired"}, status_code=400, headers=no_store_headers)
+            if redirect_uri == app_redirects.OOB_REDIRECT_URI:
+                resp = HTMLResponse(_render_code_page(client_name=client_name, code=None), headers=no_store_headers)
+                _clear_oauth_tx_cookie(resp, config)
+                return resp
             delim = "&" if "?" in redirect_uri else "?"
             deny_params: dict[str, str] = {"error": "access_denied", "iss": origin}
             if state:
@@ -1060,7 +1198,11 @@ async def _handle_authorize(request: Request) -> Response:
             _clear_oauth_tx_cookie(resp, config)
             return resp
 
-        if code_challenge_method != "S256" or not code_challenge:
+        # An ``mcp`` client must use PKCE. An application of the Mastodon-compatible client API can come without it; with a challenge the method is ``S256`` (``_application_request``).
+        if api == "mastodon":
+            if code_challenge and code_challenge_method != "S256":
+                return JSONResponse({"error": "invalid_request", "error_description": "PKCE needs code_challenge with the method S256"}, status_code=400, headers=no_store_headers)
+        elif code_challenge_method != "S256" or not code_challenge:
             return JSONResponse({"error": "invalid_request", "error_description": "PKCE S256 code_challenge is required"}, status_code=400, headers=no_store_headers)
 
         if tx_id:
@@ -1070,7 +1212,7 @@ async def _handle_authorize(request: Request) -> Response:
 
         # Scope narrowing (RFC 6749 Section 3.3): the consent form offers the write choice with the marker "write_choice".
         # A form without the marker keeps the requested scope.
-        if "write" in scope.split() and str(form.get("write_choice") or "") == "1" and str(form.get("grant_write") or "") != "1":
+        if api == "mcp" and "write" in scope.split() and str(form.get("write_choice") or "") == "1" and str(form.get("grant_write") or "") != "1":
             scope = "readonly"
 
         code = dbm.create_oauth_code(
@@ -1083,12 +1225,19 @@ async def _handle_authorize(request: Request) -> Response:
             client_name=client_name,
             resource=resource,
             account_id=authed_acc.id,
+            scope_parser=_scope_parser(api),
         )
-        if "write" in scope.split():
+        # The notice is the notice of an agent client with write access to the knowledge bases; an application of the Mastodon-compatible client API has no such access.
+        if api == "mcp" and "write" in scope.split():
             await _maybe_notify_write_grant(request, conn, authed_acc.id, client_name)
     finally:
         conn.close()
 
+    if redirect_uri == app_redirects.OOB_REDIRECT_URI:
+        # The documented form of the Mastodon API for a client without a redirect: the page shows the code.
+        resp = HTMLResponse(_render_code_page(client_name=client_name, code=code), headers=no_store_headers)
+        _clear_oauth_tx_cookie(resp, config)
+        return resp
     delim = "&" if "?" in redirect_uri else "?"
     ok_params: dict[str, str] = {"code": code, "iss": origin}
     if state:
@@ -1127,13 +1276,19 @@ async def _handle_token(request: Request) -> Response:
         if not code or not client_id or not redirect_uri:
             return JSONResponse({"error": "invalid_request", "error_description": "Missing required parameters"}, status_code=400, headers=no_store)
 
-        try:
-            submitted_resource = normalize_and_validate_resource(raw_resources, origin) if raw_resources is not None else None
-        except OAuthTargetError as exc:
-            return JSONResponse({"error": exc.error, "error_description": exc.description}, status_code=400, headers=no_store)
-
         conn = dbm.connect_existing(config.db_file)
         try:
+            # The ``resource`` of a token request must be the audience of the API family of the client: the MCP resource, or the resource of the Mastodon-compatible client API for an application.
+            if _registered_api(conn, client_id) == "mastodon":
+                given = [raw_resources] if isinstance(raw_resources, str) else list(raw_resources or [])
+                if any(str(value) != mastodon_scopes.api_resource(origin) for value in given):
+                    return JSONResponse({"error": "invalid_target", "error_description": "Resource does not match the API of the application"}, status_code=400, headers=no_store)
+                submitted_resource = mastodon_scopes.api_resource(origin) if given else None
+            else:
+                try:
+                    submitted_resource = normalize_and_validate_resource(raw_resources, origin) if raw_resources is not None else None
+                except OAuthTargetError as exc:
+                    return JSONResponse({"error": exc.error, "error_description": exc.description}, status_code=400, headers=no_store)
             resolved_client, err = await _resolve_oauth_client(request, conn, client_id, redirect_uri=redirect_uri, unknown_status=401)
             if err is not None:
                 err_code, err_desc, err_status = err
@@ -1149,12 +1304,19 @@ async def _handle_token(request: Request) -> Response:
                 return JSONResponse({"error": "invalid_grant", "error_description": "Invalid, expired, or consumed code"}, status_code=400, headers=no_store)
 
             stored_resource = code_data.get("resource")
+            # The audience of the code and the API family of the client must agree: a code never gives a token of the other family.
+            if _resource_api(str(stored_resource or canonical_mcp_resource(origin)), origin) != resolved_client.api:
+                return JSONResponse({"error": "invalid_grant", "error_description": "Code does not belong to the API of the client"}, status_code=400, headers=no_store)
             if submitted_resource is not None and stored_resource and submitted_resource != stored_resource:
                 return JSONResponse({"error": "invalid_target", "error_description": "Resource does not match authorization grant"}, status_code=400, headers=no_store)
 
             challenge = str(code_data["code_challenge"])
             method = str(code_data.get("code_challenge_method") or "")
-            if not _verify_pkce(code_verifier, challenge, method):
+            # A code without a challenge exists only for an application of the Mastodon-compatible client API (``_application_request``); its token request must then have no verifier.
+            if resolved_client.api == "mastodon" and not challenge:
+                if code_verifier:
+                    return JSONResponse({"error": "invalid_grant", "error_description": "PKCE verification failed"}, status_code=400, headers=no_store)
+            elif not _verify_pkce(code_verifier, challenge, method):
                 return JSONResponse({"error": "invalid_grant", "error_description": "PKCE verification failed"}, status_code=400, headers=no_store)
 
             code_account_id = code_data.get("account_id")
@@ -1165,6 +1327,21 @@ async def _handle_token(request: Request) -> Response:
                         return JSONResponse({"error": "invalid_grant", "error_description": f"Account is {acc.status}"}, status_code=400, headers=no_store)
                 except accounts_store.AccountNotFound:
                     return JSONResponse({"error": "invalid_grant", "error_description": "Account not found"}, status_code=400, headers=no_store)
+
+            if resolved_client.api == "mastodon":
+                if code_account_id is None:
+                    return JSONResponse({"error": "invalid_grant", "error_description": "Code has no account"}, status_code=400, headers=no_store)
+                app_scope = mastodon_scopes.parse_scope(code_data.get("granted_scope") or code_data.get("scope"))
+                app_token = dbm.create_oauth_application_token(
+                    conn,
+                    client_id=client_id,
+                    scope=app_scope,
+                    client_name=str(code_data.get("client_name") or resolved_client.client_name),
+                    resource=mastodon_scopes.api_resource(origin),
+                    account_id=int(code_account_id),
+                )
+                # The token answer of the documentation of the Mastodon API: no end time and no refresh token.
+                return JSONResponse({"access_token": app_token, "token_type": "Bearer", "scope": app_scope, "created_at": int(time.time())}, headers=no_store)
 
             granted_scope = dbm.parse_oauth_scope(code_data.get("granted_scope") or code_data.get("scope") or "readonly")
             effective_name = str(code_data.get("client_name") or resolved_client.client_name)
@@ -1421,6 +1598,9 @@ async def handle_device_authorization(request: Request) -> Response:
         assert resolved_client is not None
         if not _verify_client_secret(resolved_client, req_secret):
             return JSONResponse({"error": "invalid_client", "error_description": "Client authentication failed"}, status_code=401, headers=no_store)
+        # The device flow gives a token of the MCP resource. An application of the Mastodon-compatible client API cannot get one.
+        if resolved_client.api != "mcp":
+            return JSONResponse({"error": "unauthorized_client", "error_description": "The client cannot use the device flow"}, status_code=400, headers=no_store)
 
         dc = dbm.create_oauth_device_code(
             conn,

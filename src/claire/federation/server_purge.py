@@ -214,6 +214,9 @@ def _client_account_federation(client: sqlite3.Connection, match: HostMatch, res
             _delete_rowids(client, "federation_auto_replies", _rowids(client, "federation_auto_replies", ("sender_iri",), match), apply=True)
             if _has_table(client, "federation_account_blocks"):
                 _delete_rowids(client, "federation_account_blocks", _rowids(client, "federation_account_blocks", ("actor_iri", "request"), match), apply=True)
+            # The account numbers that the Mastodon-compatible client API gave to the actors of the server (unit FNU5, ``store.mastodon_api``).
+            if _has_table(client, "mastodon_api_actors"):
+                _delete_rowids(client, "mastodon_api_actors", _rowids(client, "mastodon_api_actors", ("actor_iri",), match), apply=True)
     return size
 
 

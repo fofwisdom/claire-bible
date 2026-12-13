@@ -641,18 +641,26 @@ def _filter_sql(filters: tuple[str, ...]) -> str:
     return "".join(f" AND {name}=1" for name in filters)
 
 
-def list_timeline(conn: sqlite3.Connection, account_id: int, *, limit: int, max_id: int | None = None, filters: tuple[str, ...] = ()) -> list[TimelineItem]:
+def list_timeline(conn: sqlite3.Connection, account_id: int, *, limit: int, max_id: int | None = None, filters: tuple[str, ...] = (), min_id: int | None = None, since_id: int | None = None) -> list[TimelineItem]:
     """The items of the timeline of the account (``in_timeline`` = 1), newest first by ID. ``max_id`` gives the items with a lower ID (cursor, RD18).
+
+    ``since_id`` gives only the items with a higher ID, the newest of them first. ``min_id`` gives the items with a higher ID that are nearest to it (the page directly above the cursor), also newest first in the result. These two are the cursors of the Mastodon-compatible client API (unit FNU5); the pages of Claire use ``max_id`` only.
 
     The filter ``starred`` also gives the starred items outside the home stream: a bookmark of a post that a page showed by its address (USER_HOME_ACTIVITYPUB_DESIGN.md Section 5) is an item with ``in_timeline`` = 0.
     """
     if limit < 1:
         raise ValueError("limit must be more than 0")
-    cursor = "" if max_id is None else " AND id<?"
-    params: tuple[Any, ...] = (account_id,) if max_id is None else (account_id, max_id)
+    cursor = ""
+    params: list[Any] = [account_id]
+    for clause, value in ((" AND id<?", max_id), (" AND id>?", since_id), (" AND id>?", min_id)):
+        if value is not None:
+            cursor += clause
+            params.append(value)
     stream = "" if "starred" in filters else " AND in_timeline=1"
-    rows = conn.execute(f"SELECT {_TIMELINE_COLUMNS} FROM federation_timeline_items WHERE account_id=?{stream}{_filter_sql(filters)}{cursor} ORDER BY id DESC LIMIT ?", (*params, limit)).fetchall()
-    return [_timeline_item(r) for r in rows]
+    order = "ASC" if min_id is not None else "DESC"
+    rows = conn.execute(f"SELECT {_TIMELINE_COLUMNS} FROM federation_timeline_items WHERE account_id=?{stream}{_filter_sql(filters)}{cursor} ORDER BY id {order} LIMIT ?", (*params, limit)).fetchall()
+    items = [_timeline_item(r) for r in rows]
+    return items[::-1] if min_id is not None else items
 
 
 def list_author_items(conn: sqlite3.Connection, account_id: int, author_iri: str, *, limit: int) -> list[TimelineItem]:

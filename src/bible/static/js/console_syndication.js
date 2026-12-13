@@ -600,7 +600,7 @@
         ui.btn(tJs("console.oauth.revoke_all", "Revoke all"), { id: "pref-mcp-revoke-all", variant: "danger", disabled: true, attrs: { "data-oauth-revoke-all": "1" } })
       );
       var bodyHtml =
-        '<p class="pref-desc">' + ui.esc(tJs("console.js.synd.mcp.grants_desc", "Built-in OAuth 2.1 grants authorize external MCP clients. Revoking a grant or client invalidates its access and refresh tokens immediately.")) + "</p>" +
+        '<p class="pref-desc">' + ui.esc(tJs("console.js.synd.mcp.grants_desc", "Built-in OAuth 2.1 grants authorize external MCP clients and ActivityPub client applications (target resource /api/mastodon). Revoking a grant or client invalidates its access and refresh tokens immediately.")) + "</p>" +
         actionsHtml +
         tableHtml +
         ui.result("pref-mcp-grants-result") +

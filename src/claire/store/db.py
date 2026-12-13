@@ -31,7 +31,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 83
+SCHEMA_VERSION = 84
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -321,7 +321,12 @@ CREATE TABLE IF NOT EXISTS oauth_clients (
     client_secret TEXT,
     client_name TEXT,
     redirect_uris TEXT NOT NULL,
-    created_at REAL NOT NULL
+    created_at REAL NOT NULL,
+    -- v84: the API family of the client (OAUTH_CLIENT_APIS). 'mcp': a client of /oauth/register. 'mastodon': an application of POST /api/v1/apps.
+    api TEXT NOT NULL DEFAULT 'mcp',
+    -- v84: the website and the scopes that an application of the Mastodon-compatible client API registered. NULL for an 'mcp' client.
+    website TEXT,
+    scopes TEXT
 );
 
 CREATE TABLE IF NOT EXISTS oauth_codes (
@@ -1387,6 +1392,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v81_outbox_move(conn)
     _migrate_v82_agent_relation_confidence(conn)
     _migrate_v83_client_judgement_requests(conn)
+    _migrate_v84_oauth_client_api(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -3575,6 +3581,18 @@ def _migrate_v63_alias_correction(conn: sqlite3.Connection) -> None:
     now = time.time()
     for key, value in INITIAL_SETTINGS.items():
         conn.execute("INSERT OR IGNORE INTO server_settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, NULL)", (key, value, now))
+
+
+def _migrate_v84_oauth_client_api(conn: sqlite3.Connection) -> None:
+    """v84 (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md unit ``FNU5``): add the columns ``api``, ``website``, and ``scopes`` to ``oauth_clients``. Idempotent; it runs at each ``init_db`` call and needs no operator action.
+
+    Each row that exists is a client of ``/oauth/register`` and gets ``api`` = ``'mcp'`` (the column default). No row and no other column changes.
+    """
+    if not _table_exists(conn, "oauth_clients"):
+        return
+    _ensure_column(conn, "oauth_clients", "api", "TEXT NOT NULL DEFAULT 'mcp'")
+    _ensure_column(conn, "oauth_clients", "website", "TEXT")
+    _ensure_column(conn, "oauth_clients", "scopes", "TEXT")
 
 
 def _migrate_v64_oauth_resource_and_hash(conn: sqlite3.Connection) -> None:
@@ -6808,6 +6826,11 @@ def validate_session(
 OAUTH_ACCESS_TOKEN_TTL: float = 3600.0  # 1 hour
 OAUTH_REFRESH_TOKEN_TTL: float = 30 * 86400.0  # 30 days
 OAUTH_SCOPES: tuple[str, ...] = ("readonly", "write")
+# The API families of an OAuth client (``oauth_clients.api``, v84). ``mcp``: the MCP endpoint and the Claire API, scopes ``OAUTH_SCOPES``. ``mastodon``: the Mastodon-compatible client API (unit ``FNU5``), with the scope names of that API.
+OAUTH_CLIENT_APIS: tuple[str, ...] = ("mcp", "mastodon")
+# ``oauth_tokens.expires_at`` of an access token without an end time (9999-12-31T23:59:59Z). A token of the Mastodon-compatible client API has no end time and no refresh token: it is valid until its revocation.
+OAUTH_NO_EXPIRY: float = 253402300799.0
+ScopeParser = Callable[[str | None], str]
 OAUTH_TOKEN_HASH_PREFIX: str = "sha256:"
 _DEVICE_CODE_ALPHABET: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
@@ -6892,10 +6915,42 @@ def register_oauth_client(
     }
 
 
+def register_oauth_application(
+    conn: sqlite3.Connection,
+    client_name: str,
+    redirect_uris: list[str],
+    *,
+    scopes: str,
+    website: str | None,
+) -> dict[str, Any]:
+    """Register an application of the Mastodon-compatible client API (``api`` = ``'mastodon'``) and return its metadata with the plaintext secret (one time). ``scopes`` is the checked scope string of that API. Only the SHA-256 digest of the secret is stored."""
+    client_id = "cb_app_" + secrets.token_hex(16)
+    raw_secret = secrets.token_urlsafe(32)
+    now = time.time()
+    clean_uris = list(redirect_uris)
+    conn.execute(
+        """INSERT INTO oauth_clients
+        (client_id, client_secret, client_name, redirect_uris, created_at, api, website, scopes)
+        VALUES (?, ?, ?, ?, ?, 'mastodon', ?, ?)""",
+        (client_id, hash_oauth_secret(raw_secret), client_name, json.dumps(clean_uris), now, website, scopes),
+    )
+    conn.commit()
+    return {
+        "client_id": client_id,
+        "client_secret": raw_secret,
+        "client_name": client_name,
+        "redirect_uris": clean_uris,
+        "created_at": now,
+        "api": "mastodon",
+        "website": website,
+        "scopes": scopes,
+    }
+
+
 def get_oauth_client(conn: sqlite3.Connection, client_id: str) -> dict[str, Any] | None:
     """OAuth 클라이언트 조회."""
     row = conn.execute(
-        "SELECT client_id, client_secret, client_name, redirect_uris, created_at FROM oauth_clients WHERE client_id=?",
+        "SELECT client_id, client_secret, client_name, redirect_uris, created_at, api, website, scopes FROM oauth_clients WHERE client_id=?",
         (client_id,),
     ).fetchone()
     if row is None:
@@ -6906,6 +6961,9 @@ def get_oauth_client(conn: sqlite3.Connection, client_id: str) -> dict[str, Any]
         "client_name": row["client_name"],
         "redirect_uris": json.loads(row["redirect_uris"] or "[]"),
         "created_at": row["created_at"],
+        "api": row["api"],
+        "website": row["website"],
+        "scopes": row["scopes"],
     }
 
 
@@ -6922,12 +6980,13 @@ def create_oauth_pending_request(
     account_id: int | None = None,
     resource: str | None = None,
     ttl: float = 600.0,
+    scope_parser: ScopeParser = parse_oauth_scope,
 ) -> str:
-    """Create a pending browser OAuth transaction and store its hashed transaction identifier."""
+    """Create a pending browser OAuth transaction and store its hashed transaction identifier. ``scope_parser`` is the scope check of the API family of the client."""
     tx_id = secrets.token_urlsafe(24)
     tx_hash = hash_oauth_secret(tx_id)
     now = time.time()
-    canonical_scope = parse_oauth_scope(scope)
+    canonical_scope = scope_parser(scope)
     conn.execute(
         """INSERT INTO oauth_pending_requests
         (tx_id, client_id, client_name, redirect_uri, code_challenge, code_challenge_method, scope, resource, state, account_id, created_at, expires_at, consumed_at)
@@ -7021,9 +7080,10 @@ def create_oauth_code(
     resource: str | None = None,
     account_id: int = ADMIN_ACCOUNT_ID,
     ttl: float = 300.0,
+    scope_parser: ScopeParser = parse_oauth_scope,
 ) -> str:
-    """Create a single-use OAuth authorization code and store only its SHA-256 digest."""
-    canonical_scope = parse_oauth_scope(scope)
+    """Create a single-use OAuth authorization code and store only its SHA-256 digest. ``scope_parser`` is the scope check of the API family of the client. ``code_challenge`` is empty for a code without PKCE (only an application of the Mastodon-compatible client API can get one)."""
+    canonical_scope = scope_parser(scope)
     code = secrets.token_urlsafe(32)
     code_hash = hash_oauth_secret(code)
     now = time.time()
@@ -7092,6 +7152,49 @@ def create_oauth_token(
     )
     conn.commit()
     return access_token, refresh_token
+
+
+def create_oauth_application_token(
+    conn: sqlite3.Connection,
+    client_id: str,
+    scope: str,
+    *,
+    client_name: str | None,
+    resource: str,
+    account_id: int,
+) -> str:
+    """Issue the access token of an application of the Mastodon-compatible client API and store only its SHA-256 digest.
+
+    The token has no end time (``OAUTH_NO_EXPIRY``) and no refresh token: it is valid until its revocation (``revoke_oauth_token``, ``revoke_account_oauth_grants``, or the end of the account). ``scope`` is the checked scope string of that API and is stored as it is. ``resource`` binds the token to that API: ``validate_oauth_binding`` with the MCP resource refuses it.
+    """
+    access_token = secrets.token_urlsafe(32)
+    now = time.time()
+    conn.execute(
+        """INSERT INTO oauth_tokens
+        (token, refresh_token, client_id, client_name, scope, granted_scope, resource, token_family_id, created_at, expires_at, refresh_expires_at, rotated_at, revoked_at, last_used_at, account_id)
+        VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?)""",
+        (hash_oauth_secret(access_token), client_id, client_name, scope, scope, resource, secrets.token_urlsafe(24), now, OAUTH_NO_EXPIRY, int(account_id)),
+    )
+    conn.commit()
+    return access_token
+
+
+def read_oauth_access_token(conn: sqlite3.Connection, token: str, *, resource: str) -> dict[str, Any] | None:
+    """The active access token of ``resource``: ``account_id``, ``scope`` (the stored scope string), ``client_id``, ``client_name``, ``created_at``, and ``token_hash``. ``None`` for a token that is unknown, ended, rotated, revoked, without an account, or of another resource. The function records the use time, one time for each second at most."""
+    if not token or len(token) < 20:
+        return None
+    now = time.time()
+    token_hash = hash_oauth_secret(token)
+    row = conn.execute(
+        "SELECT COALESCE(NULLIF(granted_scope, ''), scope, '') AS effective_scope, account_id, resource, client_id, client_name, created_at, last_used_at "
+        "FROM oauth_tokens WHERE token=? AND expires_at>=? AND rotated_at IS NULL AND revoked_at IS NULL",
+        (token_hash, now),
+    ).fetchone()
+    if row is None or row["account_id"] is None or row["resource"] is None or str(row["resource"]) != resource:
+        return None
+    if row["last_used_at"] is None or (now - float(row["last_used_at"])) >= 1.0:
+        _update_oauth_last_used(conn, token_hash, now)
+    return {"account_id": int(row["account_id"]), "scope": str(row["effective_scope"]), "client_id": str(row["client_id"]), "client_name": row["client_name"], "created_at": float(row["created_at"]), "token_hash": token_hash}
 
 
 def refresh_oauth_token(
@@ -7440,7 +7543,8 @@ def list_account_oauth_grants(
                 "granted_scope": str(row["effective_scope"]),
                 "resource": row["resource"],
                 "created_at": row["created_at"],
-                "expires_at": row["expires_at"],
+                # ``None``: a token without an end time (an application of the Mastodon-compatible client API).
+                "expires_at": None if float(row["expires_at"]) >= OAUTH_NO_EXPIRY else row["expires_at"],
                 "refresh_expires_at": row["refresh_expires_at"],
                 "last_used_at": row["last_used_at"],
                 "revoked_at": row["revoked_at"],

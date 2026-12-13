@@ -20,6 +20,7 @@ from starlette.applications import Starlette
 from starlette.routing import Mount, Route, compile_path
 
 from claire.api import security, server
+from claire.api.mastodon_api.routes import ROUTE_KEYS as MASTODON_API_ROUTE_KEYS
 from claire.api.v1 import V1_ROUTE_SPECS
 
 SURFACE_HELPERS = {"_root": "root", "_system": "system", "_namespaced": "namespaced", "_any": "any", "_collection": "collection"}
@@ -70,6 +71,8 @@ SYSTEM = {
     "/fonts/D2CodingBold.woff2", "/p", "/silvercord/{token}", "/silvercord/{token}/graph", "/silvercord/{token}/workspace", "/silvercord/{token}/renditions/{template}", "/silvercord/{token}/renditions/remote/{key}", "/silvercord/{token}/opinions", "/silvercord/{token}/renditions/{template}/opinions", "/silvercord/{token}/opinions/{key}", "/silvercord/{token}/renditions/{template}/opinions/{key}", "/silvercord/{token}/renditions/remote/{key}/opinions", "/silvercord/{token}/renditions/remote/{rkey}/opinions/{key}", "/entity/{token}", "/p/presentation", "/image", "/images/{filename:path}",
     "/p/images/{filename:path}", "/media/federation/{media_id}", "/media/federation/{media_id}/poster", "/static/locales/{path:path}", "/static/{path:path}", "/reference", "/openapi/v1.json", "/openapi/account.json", "/openapi/admin.json", "/openapi.yaml",
     *(spec.path for spec in V1_ROUTE_SPECS),
+    # The Mastodon-compatible client API (unit FNU5): system routes, the token check is in the handler.
+    *(path for _method, path in MASTODON_API_ROUTE_KEYS),
     "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp",
     "/.well-known/oauth-authorization-server", "/oauth/register", "/oauth/authorize", "/oauth/token", "/oauth/revoke",
     "/oauth/device_authorization", "/device", "/api/v1/me/oauth/grants",

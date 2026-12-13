@@ -109,7 +109,8 @@ def _query_agent_onboarding_progress(conn: Any, account: accounts_store.Account)
     ).fetchone()
     pending_docs = int(pending_row[0]) if pending_row else 0
     agent_extractions = int(extracted_row[0]) if extracted_row else 0
-    has_write_oauth = any("write" in str(grant.get("scope") or "").split() for grant in dbm.list_account_oauth_grants(conn, account.id))
+    # A grant of an application of the Mastodon-compatible client API (resource ``.../api/mastodon``, unit FNU5) is not a grant of an agent client, also when its scope has the name ``write``.
+    has_write_oauth = any("write" in str(grant.get("scope") or "").split() and not str(grant.get("resource") or "").endswith("/api/mastodon") for grant in dbm.list_account_oauth_grants(conn, account.id))
     return {
         "step1_ok": has_write_oauth,
         "step2_ok": agent_extractions > 0,

@@ -47,8 +47,8 @@ def _columns(conn: sqlite3.Connection, table: str) -> list[tuple[str, str, int, 
 
 def test_v83_new_database_has_the_table_with_its_primary_key_and_foreign_key(tmp_path: Path) -> None:
     conn = _open(tmp_path)
-    assert dbm.SCHEMA_VERSION == 83
-    assert dbm.stored_schema_version(conn) == 83
+    assert dbm.SCHEMA_VERSION >= 83
+    assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION
     assert _columns(conn, "client_judgement_requests") == [
         ("document_id", "TEXT", 1, 1),
         ("claim_token", "TEXT", 1, 2),
@@ -75,7 +75,7 @@ def test_v83_migration_from_v82_makes_the_table_keeps_the_data_and_a_second_star
     assert dbm.stored_schema_version(conn) == 82
 
     dbm.init_db(conn)
-    assert dbm.stored_schema_version(conn) == 83
+    assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION
     assert _columns(conn, "client_judgement_requests")[0][0] == "document_id"
     assert conn.execute("SELECT id, extraction_status FROM documents WHERE id=?", (DOC,)).fetchone() is not None
 
@@ -87,7 +87,7 @@ def test_v83_migration_from_v82_makes_the_table_keeps_the_data_and_a_second_star
     dbm.init_db(conn)
     dbm.init_db(conn)
     assert _rows(conn) == before
-    assert dbm.stored_schema_version(conn) == 83
+    assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION
 
 
 def test_v83_keeps_a_table_of_the_same_name_with_other_columns_under_another_name(tmp_path: Path) -> None:
@@ -101,7 +101,7 @@ def test_v83_keeps_a_table_of_the_same_name_with_other_columns_under_another_nam
     conn.commit()
 
     dbm.init_db(conn)
-    assert dbm.stored_schema_version(conn) == 83
+    assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION
     assert [r[0] for r in conn.execute("SELECT note FROM client_judgement_requests_retired_v83_2").fetchall()] == ["kept"]
     assert [c[0] for c in _columns(conn, "client_judgement_requests")] == ["document_id", "claim_token", "request_id", "kind", "issued_at", "kb_id"]
 

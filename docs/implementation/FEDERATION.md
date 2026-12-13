@@ -42,6 +42,7 @@ Phases FP1 to FP3 and all units of phase FP4 are implemented. A remote server ca
 | Rendition objects (phase E4b of [`DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md`](../design/DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md), contract 1.20, `claire.db` version 52): one object for each published rendition that is not the 대표 정리본, the `claire:` fields of each object at its ID, the collection `claire:renditions`, and the signed body path `/ap/objects/{id}/body` | Implemented (Section 4.6) |
 | Private network federation allowlist (contract 1.39): admin-managed FQDN allowlist in `claire.db` (`server_settings`), outbound `ssrfGuardFetch` and bounded `GET /internal/discover-hosts` in the sidecar, `POST /private-blocked` ephemeral notices, `media_proxy.py` enforcement, admin API `/api/admin/federation/private-allowlist*`, and the 5th `/admin/federation` tab | Implemented (Section 39) |
 | Language data and reader translation (unit FNU4, `client.db` version 21, no contract change): `summaryMap` of a content warning, the language of an incoming post with `content` and `contentMap`, the default language of a new note from the preferred languages and the script rule, translation of a stored public note or document through DeepL, Google Cloud Translation Basic, Azure Translator, or LibreTranslate (console section `/admin/translation`, card on `/account/profile`, routes `/api/translations*`), and the translation control on User Home, `/syndication`, and the Silvercord pages (Section 40) | Implemented (FNU4). Decisions of the agent `TQ1` to `TQ9` wait for the owner. Only LibreTranslate was observed live. |
+| Mastodon-compatible client API for client applications (unit FNU5, `claire.db` version 84, `client.db` version 22, no contract change): the second API family of the OAuth server (`POST /api/v1/apps`, an own redirect scheme, optional PKCE, a token of the audience `{origin}/api/mastodon` without an end time), and the routes `/api/v1/*` and `/api/v2/*` of the documentation of the Mastodon API for the sign-in, the account, the home timeline, statuses, notifications, media, and search (Section 41) | Implemented (FNU5). Decisions of the agent `FQ1` to `FQ16` wait for the owner. The application that was observed live is Flare 1.8.0 (Section 41.1). |
 
 The sidecar makes these outbound requests: the public self-check to the public origin of this server (Section 7.2), signed fetches of remote actor documents and keys for the signature check of an inbox activity, deliveries of `Accept` and `Reject` for a `Follow` (Section 4.3), deliveries of published objects to the inboxes of followers (Section 4.4), deliveries of own notes, favourites, and boosts with the fetches of the actors that get them (Section 25), and deliveries of the quote activities with the fetch of the authorization of an `Accept` (Section 26).
 
@@ -2402,3 +2403,134 @@ The console section `/admin/translation` (`src/claire/api/accounts_routes/transl
 - `tests/test_translation.py`: the request and the answer of each service with `httpx.MockTransport`, the error codes, the address rule, the settings store, `client.db` version 21, and two tests of the routes in a real app (the feature end to end: service selection, preferred languages, the button, the stored answer, the automatic translation, the script rule, the daily limit, the service test, a remote post with mentions, hashtag, poll and media description, the card and the body of a published document, and a change of the service).
 - `sidecar/fedify/tests/notes_test.ts` (`summaryMap`), `sidecar/fedify/tests/timeline_test.ts` (`postLanguage`), `tests/test_e2e_federation_outbound.py` (the language of a new note), `tests/test_user_home_threads.py`, `tests/test_post_interactions.py`, and `tests/test_federation_opinions.py` (the language of an `Article` in the views).
 - `e2e/translation_stream.spec.js` and `e2e/translation_silvercord.spec.js`: the control on User Home, `/syndication`, and the Silvercord pages.
+
+## 41. Mastodon-Compatible Client API (Unit FNU5, 2026-12-13)
+
+Design: [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](../design/FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) unit `FNU5` (the data graph, the two workflow graphs, the comparison with the functions of Fedify, and the decisions of the agent `FQ1` to `FQ16` that wait for the owner). Contract `1.39` does not change. `claire.db` version 84. `client.db` version 22. The sidecar does not change.
+
+A client application of the Mastodon kind signs in to an account of this server with the OAuth server of Claire and then reads and writes the ActivityPub data of that account. The application that was observed is Flare.
+
+### 41.1 What Flare Sends (Observation)
+
+[measured] Subject: the released Linux desktop build `Flare-1.8.0.AppImage` (GitHub release `1.8.0`), 2026-12-13. Method: the program ran in a Docker container without a network, against a recording server that answered with the documented shapes of the Mastodon API; a stub browser recorded the authorization address; the screen was driven with `xdotool`. Flare is AGPL-3.0: no source code, no class file, and no text of the binary was read. Other builds (Android, iOS, macOS, Windows) were not observed. The record of the runs (request logs, screenshots, the report, and the script that starts the sandbox against a real server) is in the run folder `.dev/flare-probe/` of the checkout where the work was done; that folder is not in the repository.
+
+| Step | What Flare sends | What it needs |
+| :--- | :--- | :--- |
+| Server detection (the person types the host) | `GET /xrpc/com.atproto.server.describeServer`, `GET /.well-known/nodeinfo`, the address of each NodeInfo link, `GET /api/v2/instance`, `POST /api/meta` with `{}`, and `GET /api/v1/instance` when version 2 failed. `User-Agent: ktor-client`, `Accept: application/json`. | A NodeInfo software name `mastodon`, or an instance answer with `title`. With the software name `claire-bible` and an instance answer, Flare shows "This server uses claire-bible, Flare will run in compatibility mode" and goes on as with Mastodon. A NodeInfo link of schema 2.1 works. A host without an instance answer gives "No servers found". |
+| Registration ("Next") | `POST /api/v1/apps`, form-encoded: `client_name=Flare`, `redirect_uris=flare://Callback/SignIn/Mastodon`, `scopes=read write follow push`, `website`. | `client_id`, `client_secret`, and the one-text `redirect_uri` in the answer. |
+| Authorization | The browser of the person opens `/oauth/authorize?client_id=…&response_type=code&redirect_uri=flare%3A%2F%2FCallback%2FSignIn%2FMastodon&scope=read%20write%20follow%20push`. No `state`, no PKCE. | The code comes back through the `flare://` scheme (the desktop entry registers it). A callback without `code` still makes a token request with the callback address as the code; the server refuses it (`invalid_grant`). |
+| Token | `POST /oauth/token`, form-encoded: `client_id`, `client_secret`, `redirect_uri`, `scope`, `code`, `grant_type=authorization_code`. No `Authorization: Basic`, no `code_verifier`. | `access_token`. No refresh request was seen (also after an end time and after 401 answers), and the removal of the account in Flare sends no revocation. |
+| After the token | `GET /api/v1/accounts/verify_credentials` (needs `id`; a failure stops the sign-in), `GET /.well-known/nodeinfo` again (it needs a list `links` that is not empty; a failure stops the sign-in), `GET /api/v1/markers?timeline[]=notifications` (each 60 seconds), `GET /api/v1/accounts/{id}`, `GET /api/v1/custom_emojis`, `GET /api/v2/instance`, `GET /api/v1/timelines/home?limit=20`, then `max_id=<last id>&limit=20`. | Each status needs `id` and `account.id`. Flare reads the body of an answer and not its status. |
+| Other screens | Notifications (`GET /api/v1/notifications?limit=20`, with `exclude_types[]` for the mention filter and `min_id` for the badge; `POST /api/v1/markers` as JSON), search (`/api/v2/suggestions`, `/api/v1/trends/tags`, `/api/v1/trends/statuses`; `/api/v2/search?q=…&type=accounts&limit=20&following=false` and `type=statuses`, never `resolve`), a profile (`/api/v1/accounts/{id}`, `relationships?id[]=`, `statuses` with `pinned`, `exclude_replies`, `only_media`, `max_id`), the menus (`/api/v1/timelines/public?local=true` and `false`, `bookmarks`, `favourites`, `lists`), a status (`/api/v1/statuses/{id}`, `/context`), favourite and boost (`POST` without a body), a post (`POST /api/v1/statuses` as JSON with `Idempotency-Key`: `status`, `visibility: "public"`, `language`, `in_reply_to_id`, `media_ids`, `sensitive`), a media file (`POST /api/v1/media`, multipart, part `file`). The composer asks for `GET /api/v2/instance` for almost each typed character. | — |
+| Not seen in any run | A streaming connection, a push subscription, filters, preferences, announcements, `/api/v2/media`, `/api/v2/notifications`, `/oauth/revoke`, a `Link` header use. | — |
+
+With a host and a port in the server field, Flare 1.8.0 sends the token request and each later request to port 443. A server that Flare can use is on port 443.
+
+### 41.2 OAuth: the Second API Family
+
+Code: `src/claire/api/oauth.py`, `src/claire/api/mastodon_api/scopes.py`, `src/claire/api/mastodon_api/redirects.py`. The OAuth server is the one server of [`API_AND_MCP_GUIDE.md`](API_AND_MCP_GUIDE.md); a client is of the family `mcp` (a CIMD address or a client of `/oauth/register`) or of the family `mastodon` (an application of `POST /api/v1/apps`, `oauth_clients.api`).
+
+| Step | Family `mcp` (no change) | Family `mastodon` |
+| :--- | :--- | :--- |
+| Registration | `POST /oauth/register` (JSON), or a CIMD address | `POST /api/v1/apps` (form or JSON): `client_name`, `redirect_uris` (one text with one address in each line, or a list), `scopes` (default `read`), `website`. Public, 60 registrations in 60 seconds for a client address. The answer is the `Application` entity with `client_id` and `client_secret` (shown one time, stored as a digest). 422 for a value that is not valid. |
+| Redirect address | `https`, or loopback `http` | Also an address with an own scheme (`src/claire/api/mastodon_api/redirects.py::is_application_redirect_uri`; reserved schemes are refused) and `urn:ietf:wg:oauth:2.0:oob`. The match is exact (`src/claire/api/mastodon_api/redirects.py::redirect_uri_registered`). |
+| Audience | `{origin}/mcp` | `{origin}/api/mastodon` (`src/claire/api/mastodon_api/scopes.py::api_resource`), fixed by the family of the `client_id`. A `resource` parameter with another value gives `invalid_target`. |
+| Scope | `readonly`, `write` | The scope names of the Mastodon API (`src/claire/api/mastodon_api/scopes.py::parse_scope`), inside the scopes that the application registered (`invalid_scope`). |
+| PKCE | Necessary (`S256`) | Optional. A request with a challenge must use `S256`, and its token request needs the verifier. |
+| Consent page | Scope `readonly` or `write` with the write choice | The name of the application, the badge "Client application", the audience, each scope name, what the scopes permit, and the sentence that the application gets no access to the knowledge bases (catalog keys `auth.oauth.app.*`). No write choice. The answer adds the scheme of the redirect address to the CSP directive `form-action` (`src/claire/api/mastodon_api/redirects.py::form_action_source`). |
+| An account without a USERNAME | Can approve | 403 `access_denied`: the account is not an actor (Section 3). |
+| Code answer | 302 to the redirect address with `code`, `iss`, and `state` | The same; for the `oob` address a page shows the code (catalog keys `auth.oauth.code.*`). |
+| Token request | `authorization_code` with the verifier, `refresh_token`, device code | `authorization_code` with `client_id`, `client_secret`, `redirect_uri`, and `code` (form or JSON). A code gives a token only to a client of the family of its audience. The refresh grant and the device flow refuse an application. |
+| Token | 1 hour, with a refresh token of 30 days | No end time and no refresh token (`src/claire/store/db.py::create_oauth_application_token`). The answer is `{"access_token", "token_type": "Bearer", "scope", "created_at"}`. |
+| End of a token | `POST /oauth/revoke`, the list on `/account/mcp`, the end of the account (`XD3`) | The same. The list shows the application with its scope, its audience, and no end time. |
+
+A new grant of an application makes no notification (the notification `agent_write_grant` is about an agent client with write access to the knowledge bases).
+
+### 41.3 Token Check of the Routes
+
+Code: `src/claire/api/mastodon_api/routes.py::routes`. Each route of this section is `public` in `src/claire/api/security.py::ROUTE_POLICY` (`src/claire/api/mastodon_api/routes.py::ROUTE_KEYS` is the list; a system route, so a path below `/@{username}/` gives 404). The handler makes the check:
+
+1. `Authorization: Bearer` with an access token of the audience `{origin}/api/mastodon` that is not revoked (`src/claire/store/db.py::read_oauth_access_token`), of an account that accepts credentials. If not: 401 `{"error": "The access token is invalid"}`. A token of the MCP audience, a session cookie, and no credential get the same answer.
+2. The scope of the route (Section 41.4). If not: 403 `{"error": "This action is outside the authorized scopes"}`.
+
+A token of this API is no credential on each other route of Claire: `src/claire/api/security.py::_validate_oauth_token` accepts the MCP audience only (the routes give their 404, `/mcp` gives 401).
+
+### 41.4 Routes
+
+The paths, the parameters, and the entities are those of the documentation of the Mastodon API. A route that is not in the table does not exist (404).
+
+| Method and path | Scope | Result |
+| :--- | :--- | :--- |
+| `GET /api/v2/instance`, `GET /api/v1/instance` | None (no token) | Server data: the handle host, the site name, `version` = `4.3.0 (compatible; claire-bible {version})`, the limits of a note (the reading setting `note_max_chars`, 4 media files), of the media files, and of a poll. `registrations` is off. |
+| `POST /api/v1/apps` | None | Section 41.2 |
+| `GET /api/v1/apps/verify_credentials` | Each token | The `Application` of the token, without the secret |
+| `GET /api/v1/accounts/verify_credentials` | `profile` or `read:accounts` | The `CredentialAccount` of the caller. 403 for an account that is not an actor. |
+| `GET /api/v1/accounts/{id}` | `read:accounts` | One `Account`. An actor of another server is read now through the fediverse lookup (Section 30); without a lookup answer the entity has the stored name and handle only. |
+| `GET /api/v1/accounts/{id}/statuses` | `read:statuses` | One page: the newest items of that author that the caller has. `exclude_replies` and `only_media` apply. A request with `max_id` or `pinned` gets an empty list. |
+| `GET /api/v1/accounts/relationships` | `read:follows` | `Relationship` for each `id[]`, from the stored follows, followers, and blocks |
+| `GET /api/v1/accounts/lookup` | `read:accounts` | The account of `acct` through the fediverse lookup; 404 without one |
+| `GET /api/v1/accounts/{id}/followers`, `.../following` | `read:accounts` | The lists of the caller itself. For each other account: an empty list. |
+| `POST /api/v1/accounts/{id}/follow`, `.../unfollow` | `write:follows` | `POST /api/federation/following` with the actor address, or `DELETE /api/federation/following/{id}` (Section 17). A new follow is `requested` until the other server answers. |
+| `GET /api/v1/timelines/home` | `read:statuses` | The home stream (`in_timeline` = 1), with `limit` (20, 40 at most), `max_id`, `since_id`, `min_id`, and the `Link` header |
+| `GET /api/v1/bookmarks`, `GET /api/v1/favourites` | `read:bookmarks`, `read:favourites` | The starred items; the items with a favourite of the caller |
+| `GET /api/v1/statuses/{id}` | `read:statuses` | One `Status` |
+| `GET /api/v1/statuses/{id}/context` | `read:statuses` | The stored thread: `ancestors` and `descendants`. The route also asks for the thread fetch of the item (`POST /api/federation/timeline/{id}/context`, Section 24). |
+| `POST /api/v1/statuses` | `write:statuses` | `POST /api/federation/notes` (Section 25): `status`, `in_reply_to_id`, `quoted_status_id`, `spoiler_text`, `sensitive`, `language`, `media_ids[]`, `poll`. A `visibility` other than `public` and `scheduled_at` give 422. The header `Idempotency-Key` gives the same status again for one hour. |
+| `PUT /api/v1/statuses/{id}`, `DELETE /api/v1/statuses/{id}` | `write:statuses` | `PATCH` and `DELETE /api/federation/notes/{note_id}` for an own note; 404 for a post of another author. The answer of a deletion has the source text in `text`. |
+| `POST /api/v1/statuses/{id}/favourite`, `.../unfavourite` | `write:favourites` | `POST`, `DELETE /api/federation/timeline/{id}/favourite` |
+| `POST /api/v1/statuses/{id}/reblog`, `.../unreblog` | `write:statuses` | `POST`, `DELETE /api/federation/timeline/{id}/boost` |
+| `POST /api/v1/statuses/{id}/bookmark`, `.../unbookmark` | `write:bookmarks` | `PATCH /api/federation/timeline/{id}` with `starred` |
+| `GET /api/v1/polls/{id}`, `POST /api/v1/polls/{id}/votes` | `read:statuses`, `write:statuses` | The poll of a status; `POST /api/federation/timeline/{id}/vote` with `choices[]` |
+| `GET /api/v1/notifications` | `read:notifications` | The mentions and replies that the account got (the items with `mention` = 1, Section 22.3), type `mention`. The ID is the item ID. |
+| `GET /api/v1/markers`, `POST /api/v1/markers` | `read:statuses`, `write:statuses` | The read position of `home` and `notifications` that a client application saved |
+| `POST /api/v2/media`, `POST /api/v1/media`, `GET /api/v1/media/{id}`, `PUT /api/v1/media/{id}` | `write:media` | `POST /api/federation/media` and its item routes: `file`, `description` (the alternative text), `focus` (the focal point). An image is ready at once; a video or an audio file gives 202 and no `url` until the media service is done (`GET` then gives 206). |
+| `GET /api/v2/search` | `read:search` | For a text that is one full handle or one `https` address: the result of the fediverse lookup. For another text: the accounts of this server with a public profile whose USERNAME or name starts with the text. `hashtags` is empty. |
+| `GET /api/v1/preferences` | `read:accounts` | The defaults of a new post: public, the first preferred language |
+| `GET /api/v1/custom_emojis` | None | `[]` |
+| `GET /api/v1/filters`, `/api/v2/filters`, `/api/v1/lists`, `/api/v1/announcements`, `/api/v1/follow_requests`, `/api/v2/suggestions`, `/api/v1/trends/tags`, `/api/v1/trends/statuses`, `/api/v1/trends/links` | Each token | `[]`: Claire has none of these for each account |
+
+A refusal of a rule of Claire in a change keeps its status and has the error code of Claire as the text (for example 400 `{"error": "content_too_long"}`, 409 `{"error": "not_actor"}`, 400 `{"error": "blocked_domain"}`).
+
+### 41.5 Entities and Identifiers
+
+Code: `src/claire/api/mastodon_api/entities.py::Builder`. The builder reads stored data only.
+
+- **Status `id`**: the ID of the timeline item of the caller. An item that a boost brought is a status of the announcer with the post in `reblog`; the post in `reblog` has the item ID plus 2^62 (`src/claire/api/mastodon_api/entities.py::BOOST_INNER_OFFSET`). The boost of the caller itself (the answer of `reblog`) is a status of the caller with the post in `reblog`; it has the item ID plus 2^61 (`src/claire/api/mastodon_api/entities.py::OWN_BOOST_OFFSET`), and its deletion ends the boost. Each route takes the three forms (`src/claire/api/mastodon_api/entities.py::item_id_of`); the second form exists only for an item that a boost brought, and the third one only while the caller boosts the item.
+- **Account `id`**: the number of the actor address for the caller in `mastodon_api_actors` (`src/claire/store/mastodon_api.py::actor_ids`). A number is valid for the account that got it only: a number of another account gives 404, so the numbers do not show which actors another account sees. An actor of this server has its classic address in the table, also when an item has its Compatible Identifier (`src/claire/api/mastodon_api/entities.py::Builder` reads the rows of each address of such an actor).
+- **Account of this server**: the public profile data (USERNAME, name, summary as paragraphs, avatar and header of Section 32, fields) and the public numbers (followers, accepted follows, notes and published documents).
+- **Account of another server**: from the stored profile of an item (`iri`, `name`, `handle`): `acct` is `name@host`, `url` is the actor address, the avatar and the header are the neutral images of this server (`/static/mastodon_api/avatar.png`, `header.png`), the numbers are 0, and `created_at` is the Unix epoch. The answer of `GET /api/v1/accounts/{id}` and of a search has the data of the lookup: the summary, the proxied avatar and header, the fields, and the numbers.
+- **Content**: `content` is the cleaned HTML of the post (`src/claire/api/usercontent.py::sanitize_remote_html`). A `Note` with a summary has it as `spoiler_text`. An `Article` has its title, its abstract, its body, and its link in `content`, and no `spoiler_text`. `visibility` is `public` (`RD11`).
+- **Media**: a file of this server has its public address. A file of another server has the address of the media proxy of the caller (Section 21, valid for one hour); a file without a proxy address is not in the list.
+- **Counters and state**: `favourited`, `reblogged`, and `bookmarked` are the state of the item. `favourites_count` and `reblogs_count` are the counters of an own note; they are 0 for a post of another server. `replies_count` is 0.
+
+### 41.6 A Change Uses the Route Functions of Claire
+
+`_internal` of `src/claire/api/mastodon_api/routes.py::routes` finds the route of Claire for a method and a path in the route table of the application and calls its function with a principal of the scope `owner` for the account of the token. Thus a change of this API has the rules, the rows, and the tasks of the same change from a page, and no code of this unit makes an activity. The functions that it calls are those of Sections 17, 19, 24, 25, 30, 32, 33, and 34: `/api/federation/notes`, `/api/federation/timeline/{id}` and its `favourite`, `boost`, `vote`, and `context`, `/api/federation/following`, `/api/federation/media`, and `/api/federation/lookup`. A media ID and a status ID of a path must have their form before they go into such a path.
+
+### 41.7 Data
+
+- `claire.db` version 84 ([`SCHEMA_VERSIONING.md`](SCHEMA_VERSIONING.md) "v84"): `oauth_clients.api`, `website`, `scopes`. A code and a token of this API are rows of `oauth_codes` and `oauth_tokens` with the audience in `resource`.
+- `client.db` version 22 (`src/claire/store/mastodon_api.py`): `mastodon_api_actors` (number, account, and actor address; the account purge deletes the rows of the account, and the purge of a server deletes the rows of its actors) and `mastodon_api_markers` (the account purge deletes the rows of the account).
+- Static files: `src/bible/static/mastodon_api/avatar.png` and `header.png`.
+
+### 41.8 Limits
+
+- No streaming route (the server data name `wss://{host}`, the documented place; a connection gets 404), no push, no public timeline of the server (`GET /api/v1/timelines/public` gives 404), no lists, filters, mutes, pins, scheduled posts, direct messages, and no change of the account through this API.
+- A like, a boost, and a new follower are not notifications of this API.
+- An author of another server has the neutral avatar in a timeline.
+- A client application in a browser on another origin cannot use the API (the CORS policy of [`API_HTTP_CONTRACT.md`](API_HTTP_CONTRACT.md)).
+- A note needs text (Section 25): a status with media files and no text gives 400 `empty_content`.
+- A time of a post of another server outside the years 1 to 9999 is not in the entity (`created_at` is then the time of receipt).
+- The list of reserved redirect schemes is a list of known schemes, not of each scheme that a device handles (`src/claire/api/mastodon_api/redirects.py`).
+- The idempotency keys, the registration limit, and the 30 seconds of the server data are in the memory of one process.
+- The answer of a refusal has the error code of Claire, not a sentence for a person.
+
+### 41.9 Tests
+
+- `tests/test_mastodon_api.py`: the scope rules, the redirect address rules, the policy entries, the sign-in with the requests of Flare and the first screens, the two audiences, the authorization rules, the changes through the route functions of Claire (the same tasks), the media upload, the notifications, and the two schema steps.
+- `e2e/mastodon_api_sign_in.spec.js`: the consent step in a browser (the redirect to `flare://` after the form), the token, a post, the grant list, and the revocation.
+- [measured] Live run with the released Flare 1.8.0 binary, 2026-12-13, on the development network ([`DEVELOPMENT_NETWORK.md`](DEVELOPMENT_NETWORK.md): servers `a.claire.test` and `b.claire.test` with their edge services, their Fedify sidecars, and TLS of the private authority; Flare in the sandbox of Section 41.1 on the network of the servers). `keeper@a` followed `keeper@b`, and `keeper@b` published notes. Result:
+  1. Flare took `a.claire.test` as a Mastodon server "in compatibility mode" (NodeInfo 2.1 of the sidecar with the software `claire-bible`, and `GET /api/v2/instance`), registered itself, and opened the authorization address.
+  2. A script with the session of `keeper@a` took the place of the browser: it read the consent page, sent its approval form, and gave the `flare://` address of the redirect (with `code` and `iss`) to Flare. Flare got its token and showed the home timeline with the notes of `keeper@b` (also a Korean note) and of `keeper@a`, and the limit of 5000 characters in its composer.
+  3. In Flare: a like of a note of `keeper@b` (server b then had 1 like on that note), a new post (it was in the timeline of the pages of server a), the notifications tab ("Keeper B mentioned you" for a mention that server b sent), a search for `keeper@b.claire.test` (one account, through the fediverse lookup), and the profile of that account ("Following", 4 posts, 1 follower, its posts). Each request of Flare got 200.
+  4. Not done in this run: a real browser for the consent step (the browser test above covers the redirect to `flare://`), the hand-over of the `flare://` address by a desktop, a boost, a reply, a follow, a media upload, and a poll from inside Flare (the tests above cover these routes, and a script with the requests of Flare sent a reply that server b got), and the "Local" menu item (`GET /api/v1/timelines/public` does not exist).
