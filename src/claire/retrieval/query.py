@@ -242,6 +242,8 @@ def _build_context(
                 obs_props.append(p)
             for p in obs_props[:4]:
                 tags: list[str] = []
+                if mark_units and p.get("worldview_disputed"):
+                    tags.append("[worldview disputed]")
                 if p.get("contradiction_group_id"):
                     tags.append("[conflict]")
                 if p.get("valid_from") or p.get("valid_to"):
@@ -262,6 +264,17 @@ def _build_context(
                         continue
                 arrow = "->" if r["source_id"] == e.id else "<-"
                 tags = []
+                if mark_units:
+                    disputed = bool(r.get("worldview_disputed"))
+                    if not disputed:
+                        disp_sql = "SELECT 1 FROM propositions WHERE subject_entity_id=? AND predicate=? AND object_entity_id=? AND superseded_at IS NULL AND worldview_disputed = 1"
+                        disp_params: list[Any] = [r["source_id"], r["type"], r["target_id"]]
+                        if kb_id is not None:
+                            disp_sql += " AND kb_id=?"
+                            disp_params.append(int(kb_id))
+                        disputed = conn.execute(disp_sql + " LIMIT 1", tuple(disp_params)).fetchone() is not None
+                    if disputed:
+                        tags.append("[worldview disputed]")
                 if r["inferred"]:
                     tags.append("[inferred]")
                 if r["contradiction_group_id"]:

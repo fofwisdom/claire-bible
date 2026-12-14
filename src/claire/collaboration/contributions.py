@@ -178,7 +178,7 @@ def _transferred(content: Mapping[str, Any], *, source_type: Worldview | None, t
 
 
 def transfer_preview(conn: sqlite3.Connection, *, source_kb_id: int, source_document_id: str, target_type: Worldview | None) -> dict[str, Any]:
-    """What a transfer of one document to a knowledge base of the knowledge type ``target_type`` gives, without a write (design Section 9: a view shows it before the user confirms): ``{"refusal", "kept_statements", "dropped_statements"}``. ``refusal`` is None or one of ``TRANSFER_REFUSALS``; with a refusal the counts are 0.
+    """What a transfer of one document to a knowledge base of the knowledge type ``target_type`` gives, without a write (design Section 9: a view shows it before the user confirms): ``{"refusal", "kept_statements", "dropped_statements", "projected_from_mixed", "requires_text_review"}``. ``refusal`` is None or one of ``TRANSFER_REFUSALS``; with a refusal the counts are 0 and the boolean flags are False.
 
     ``ContributionError`` (``document_not_extracted``, ``extraction_unreadable``) when the document has no readable extraction.
     """
@@ -186,10 +186,17 @@ def transfer_preview(conn: sqlite3.Connection, *, source_kb_id: int, source_docu
     try:
         result = transfer_content(content, source_type=_knowledge_type(conn, int(source_kb_id), operation="preview"), target_type=target_type, operation="preview")
     except worldview.WorldviewFirewallError as exc:
-        return {"refusal": exc.code, "kept_statements": 0, "dropped_statements": 0}
+        return {"refusal": exc.code, "kept_statements": 0, "dropped_statements": 0, "projected_from_mixed": False, "requires_text_review": False}
     except ContributionError as exc:  # a source without a valid knowledge type (``_knowledge_type``)
-        return {"refusal": exc.code, "kept_statements": 0, "dropped_statements": 0}
-    return {"refusal": None, "kept_statements": result.kept_statements, "dropped_statements": result.dropped_statements}
+        return {"refusal": exc.code, "kept_statements": 0, "dropped_statements": 0, "projected_from_mixed": False, "requires_text_review": False}
+    projected_from_mixed = bool(result.dropped_statements > 0)
+    return {
+        "refusal": None,
+        "kept_statements": result.kept_statements,
+        "dropped_statements": result.dropped_statements,
+        "projected_from_mixed": projected_from_mixed,
+        "requires_text_review": projected_from_mixed,
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -258,6 +265,15 @@ def copy_document(conn: sqlite3.Connection, *, source_document_id: str, source_k
         meta = {}
     for key in _SOURCE_ONLY_META:
         meta.pop(key, None)
+    if transferred.dropped_statements > 0:
+        meta["worldview_projection"] = {
+            "projected": True,
+            "kept_statements": transferred.kept_statements,
+            "dropped_statements": transferred.dropped_statements,
+            "requires_text_review": True,
+        }
+    else:
+        meta.pop("worldview_projection", None)
     values.update(_COPY_OVERRIDES)
     values.update({"id": target_id, "kb_id": int(target_kb_id), "hidden": 1 if hidden else 0, "meta": json.dumps(meta, ensure_ascii=False)})
     conn.execute(f"INSERT INTO documents ({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)})", tuple(values[c] for c in columns))
@@ -435,6 +451,17 @@ def _add_copy(
     check_new_source(conn, kb_id, canonical_url=source["canonical_url"], content_hash=source["content_hash"])
     # The copy is hidden until the merge job completes: a document without a graph is not a visible contribution.
     copied = copy_document(conn, source_document_id=source_document_id, source_kb_id=source_kb_id, target_kb_id=kb_id, hidden=True, operation=operation)
+    target_type = _knowledge_type(conn, int(kb_id), operation=operation)
+    if not pending and approved_by_account_id is None and origin != "curation" and target_type == "real" and copied.dropped_statements > 0:
+        # A non-reviewer submitting a projected document to a real shared KB must wait for moderation review so moderators verify summary/detail do not leak fictional narrative.
+        if contributor_account_id is not None:
+            from . import reputation
+
+            level = reputation.level(conn, int(contributor_account_id), now=ts)
+            limit = reputation.pending_limit(reputation.read_settings(conn), level)
+            if kb_collab.pending_count(conn, kb_id=kb_id, account_id=int(contributor_account_id)) >= limit:
+                raise ContributionError(409, "pending_limit", limit=limit)
+        pending = True
     target_id = copied.document_id
     public_id = kb_collab.add_contribution(
         conn,
@@ -2057,17 +2084,35 @@ def _delete_copy_files(data_dir: Path, document_id: str) -> None:
         shutil.rmtree(attachments)
 
 
-def direct_mode(conn: sqlite3.Connection, *, kb_id: int, account_id: int, is_reviewer: bool, is_admin: bool, now: float | None = None) -> tuple[bool, bool]:
+def direct_mode(
+    conn: sqlite3.Connection,
+    *,
+    kb_id: int,
+    account_id: int,
+    is_reviewer: bool,
+    is_admin: bool,
+    source_kb_id: int | None = None,
+    source_document_id: str | None = None,
+    now: float | None = None,
+) -> tuple[bool, bool]:
     """How a direct contribution of the account enters K: ``(approved, pending)`` (design Sections 6.2 rule 2 and 8.6).
 
-    With the reputation ``low`` each contribution waits for approval, also the one of a collaborator or a moderator; the pending limit of the level applies (409 ``pending_limit``). Else a member contributes directly, and a reviewer needs no approval. The admin has no reputation rule.
+    With the reputation ``low`` each contribution waits for approval, also the one of a collaborator or a moderator; the pending limit of the level applies (409 ``pending_limit``). Else a member contributes directly, except when a non-reviewer submits a projected document to a ``real`` shared KB (which also waits for moderation review so summary/detail do not leak fictional narrative), and a reviewer needs no approval. The admin has no reputation rule.
     """
     from . import reputation
 
     if is_admin:
         return True, False
     level = reputation.level(conn, account_id, now=now)
-    if not reputation.needs_approval(level):
+    needs_projection_review = False
+    if not is_reviewer and source_kb_id is not None and source_document_id is not None:
+        if _knowledge_type(conn, int(kb_id), operation="contribute") == "real":
+            try:
+                preview = transfer_preview(conn, source_kb_id=int(source_kb_id), source_document_id=source_document_id, target_type="real")
+                needs_projection_review = preview["refusal"] is None and int(preview["dropped_statements"]) > 0
+            except ContributionError:
+                needs_projection_review = False
+    if not reputation.needs_approval(level) and not needs_projection_review:
         return is_reviewer, False
     limit = reputation.pending_limit(reputation.read_settings(conn), level)
     if kb_collab.pending_count(conn, kb_id=kb_id, account_id=account_id) >= limit:

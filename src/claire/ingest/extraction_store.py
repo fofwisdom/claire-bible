@@ -834,6 +834,11 @@ def apply_extraction(conn: sqlite3.Connection, plan: StorePlan, judgements: Judg
         target_vec = None if simulating else embedder.target_vec(entity)
         res = resolve_or_create(conn, vstore, name=entity.name, etype=entity.etype, aliases=list(entity.aliases), observations=list(entity.all_observations), document_id=doc_id, embed_fn=embedder.embed_fn(entity), judge_fn=judgements.same_entity_fn(plan, entity, created_keys), provisional=entity.type_provisional, on_judge=_on_judge_candidate, shadow=shadows.jev if shadows is not None else None, decisions_shadow=shadows.decisions if shadows is not None else None, context_fn=shadows.context_fn if shadows is not None else None, judge_workers=judgements.entity_judge_workers, kb_id=kb_id, embed_model=embedder.pin.model, embed_provider=embedder.pin.provider, provider=None if simulating else embedder.provider, target_vec=list(target_vec) if target_vec is not None else None, fail_on_target_error=False if simulating else embedder.fail_on_target_error, worldview=entity.worldview, reference_entity_id=entity.referenced_entity_id)
         ent, created = res.entity, res.created
+        if entity.worldview is not None:
+            conn.execute(
+                "UPDATE entities SET worldview_source = 'extracted' WHERE id = ? AND kb_id = ? AND worldview IS NOT NULL AND worldview_source IS NULL",
+                (ent.id, kb_id),
+            )
         report.resolution_results.append(res)
         results_by_index[entity.index] = res
         if created:
@@ -846,7 +851,7 @@ def apply_extraction(conn: sqlite3.Connection, plan: StorePlan, judgements: Judg
         statements: list[tuple[str, Worldview | None]] = [*((o, real_evidence) for o in entity.observations), *((o, "fictional") for o in entity.fictional_observations)]
         for obs_text, obs_worldview in statements:
             obs_prop = dbm.upsert_proposition(conn, kb_id=kb_id, subject_entity_id=ent.id, predicate="observation", object_entity_id=None, literal_text=obs_text, origin="asserted", provisional=entity.observation_provisional, confidence=1.0, recorded_at=provenance.recorded_at, commit=False)
-            dbm.add_proposition_evidence(conn, proposition_id=str(obs_prop["id"]), kb_id=kb_id, document_id=doc_id, extraction_id=provenance.extraction_id, recorded_at=provenance.recorded_at, worldview=obs_worldview, commit=False)
+            dbm.add_proposition_evidence(conn, proposition_id=str(obs_prop["id"]), kb_id=kb_id, document_id=doc_id, extraction_id=provenance.extraction_id, recorded_at=provenance.recorded_at, worldview=obs_worldview, worldview_source="extracted" if obs_worldview is not None else None, commit=False)
         # The observations of one entity are one commit. The next entity calls the ports (embedding, judgement), and no write transaction stays open across a provider call.
         conn.commit()
         if created:
@@ -943,7 +948,7 @@ def apply_extraction(conn: sqlite3.Connection, plan: StorePlan, judgements: Judg
             report.proposals += 1
         # The id prefix and the confidence are the defaults of `Relation` on both paths (`D1`, `D24`).
         relation = Relation(type=ev.canonical_type, source_id=src.id, target_id=tgt.id, sources=[doc_id], provisional=ev.provisional, created_at=provenance.recorded_at)
-        if dbm.upsert_relation(conn, relation, kb_id=kb_id, origin="asserted", valid_from=ev.valid_from, valid_to=ev.valid_to, extraction_id=provenance.extraction_id, worldview=rel.worldview, commit=True):
+        if dbm.upsert_relation(conn, relation, kb_id=kb_id, origin="asserted", valid_from=ev.valid_from, valid_to=ev.valid_to, extraction_id=provenance.extraction_id, worldview=rel.worldview, worldview_source="extracted" if rel.worldview is not None else None, commit=True):
             report.relations_added += 1
         tbox_inference.materialize_symmetry_for_edge(conn, kb_id=kb_id, source_id=src.id, target_id=tgt.id, rel_type=ev.canonical_type, confidence=relation.confidence, provisional=ev.provisional, valid_from=ev.valid_from, valid_to=ev.valid_to, sources=[doc_id], commit=False)
     if plan.relations or plan.entities:

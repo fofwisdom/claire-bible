@@ -32,7 +32,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 87
+SCHEMA_VERSION = 88
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -179,7 +179,9 @@ CREATE TABLE IF NOT EXISTS entities (
     created_at REAL,
     updated_at REAL,
     -- v85: the worldview of the unit ('real' | 'fictional'); NULL = not judged (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 6).
-    worldview TEXT CHECK (worldview IN ('real', 'fictional'))
+    worldview TEXT CHECK (worldview IN ('real', 'fictional')),
+    -- v88: provenance of the worldview assignment ('extracted' | 'llm_judged' | 'human_curated').
+    worldview_source TEXT CHECK (worldview_source IN ('extracted', 'llm_judged', 'human_curated'))
 );
 CREATE INDEX IF NOT EXISTS idx_entities_norm ON entities(norm_name);
 CREATE INDEX IF NOT EXISTS idx_entities_type ON entities(type);
@@ -703,7 +705,10 @@ CREATE TABLE IF NOT EXISTS propositions (
     superseded_at REAL,
     contradiction_group_id TEXT,
     -- v85: the summary of the worldview of the evidence rows ('real' first, then 'fictional'); NULL = not judged. A 'rule_inferred' proposition gets its value from the inference rule.
-    worldview TEXT CHECK (worldview IN ('real', 'fictional'))
+    worldview TEXT CHECK (worldview IN ('real', 'fictional')),
+    -- v88: provenance of the worldview assignment and cross-document dispute flag.
+    worldview_source TEXT CHECK (worldview_source IN ('extracted', 'llm_judged', 'human_curated')),
+    worldview_disputed INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_propositions_natural_key
     ON propositions(
@@ -737,7 +742,9 @@ CREATE TABLE IF NOT EXISTS proposition_evidence (
     span_end INTEGER,
     recorded_at REAL NOT NULL,
     -- v85: the worldview that the document of this row gave to the proposition ('real' | 'fictional'); NULL = not judged.
-    worldview TEXT CHECK (worldview IN ('real', 'fictional'))
+    worldview TEXT CHECK (worldview IN ('real', 'fictional')),
+    -- v88: provenance of the evidence worldview ('extracted' | 'llm_judged' | 'human_curated').
+    worldview_source TEXT CHECK (worldview_source IN ('extracted', 'llm_judged', 'human_curated'))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_proposition_evidence_dedup
     ON proposition_evidence(
@@ -1405,6 +1412,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v85_unit_worldview(conn)
     _migrate_v86_reputation_without_fiction(conn)
     _migrate_v87_signature_per_knowledge_type(conn)
+    _migrate_v88_worldview_curation_and_dispute(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -3729,6 +3737,31 @@ def _migrate_v87_signature_per_knowledge_type(conn: sqlite3.Connection) -> None:
     logger.info("schema v87: kb_signatures has the key (kb_id, knowledge_type); kept %d signature(s) of shared knowledge bases, removed %d other signature(s) and %d computed membership(s) of personal knowledge bases in fictional themes", kept, before - kept, memberships)
 
 
+_WORLDVIEW_SOURCE_DECL = "TEXT CHECK (worldview_source IN ('extracted', 'llm_judged', 'human_curated'))"
+_V88_WORLDVIEW_SOURCE_TABLES = ("entities", "propositions", "proposition_evidence")
+
+
+def _migrate_v88_worldview_curation_and_dispute(conn: sqlite3.Connection) -> None:
+    """v88: add ``worldview_source`` to ``entities``, ``propositions``, and ``proposition_evidence``, and ``worldview_disputed`` to ``propositions``. Idempotent; runs at each ``init_db`` call."""
+    for table in _V88_WORLDVIEW_SOURCE_TABLES:
+        if _table_exists(conn, table):
+            _ensure_column(conn, table, "worldview_source", _WORLDVIEW_SOURCE_DECL)
+    if _table_exists(conn, "propositions"):
+        _ensure_column(conn, "propositions", "worldview_disputed", "INTEGER NOT NULL DEFAULT 0")
+        if _table_exists(conn, "proposition_evidence"):
+            conn.execute(
+                """
+                UPDATE propositions
+                SET worldview_disputed = 1
+                WHERE origin != 'rule_inferred'
+                  AND COALESCE(worldview_source, '') != 'human_curated'
+                  AND worldview_disputed = 0
+                  AND EXISTS (SELECT 1 FROM proposition_evidence pe WHERE pe.proposition_id = propositions.id AND pe.worldview = 'real')
+                  AND EXISTS (SELECT 1 FROM proposition_evidence pe WHERE pe.proposition_id = propositions.id AND pe.worldview = 'fictional')
+                """
+            )
+
+
 def _migrate_v64_oauth_resource_and_hash(conn: sqlite3.Connection) -> None:
     """v64 (BUILTIN_MCP_OAUTH21_AND_RAUTHY_RETIREMENT_DESIGN.md BO3): add resource and client_name columns, delete legacy unhashed OAuth codes/pending/device rows, and revoke legacy unhashed tokens."""
     now = time.time()
@@ -5530,6 +5563,7 @@ def get_staged_document(conn: sqlite3.Connection, document_id: str, *, kb_id: in
 # --- entities ---
 
 UNIT_WORLDVIEWS: tuple[str, ...] = ("real", "fictional")
+WORLDVIEW_SOURCES: tuple[str, ...] = ("extracted", "llm_judged", "human_curated")
 
 
 def _checked_worldview(value: str | None) -> str | None:
@@ -5537,6 +5571,13 @@ def _checked_worldview(value: str | None) -> str | None:
     if value is None or value in UNIT_WORLDVIEWS:
         return value
     raise ValueError(f"invalid worldview: {value!r}")
+
+
+def _checked_worldview_source(value: str | None) -> str | None:
+    """Validate and return a worldview provenance source or None."""
+    if value is None or value in WORLDVIEW_SOURCES:
+        return value
+    raise ValueError(f"invalid worldview_source: {value!r}")
 
 
 def compute_entity_fts_body(ent: Entity) -> str:
@@ -5557,12 +5598,14 @@ def upsert_entity(
     *,
     commit: bool = True,
     precomputed_fts_body: str | None = None,
+    worldview_source: str | None = None,
 ) -> None:
     """Add or update one entity row and its FTS row.
 
-    ``ent.worldview`` sets the worldview of a new row and of a row that is not judged. A row that has a worldview keeps it (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md U8: the first judgement stays).
+    ``ent.worldview`` sets the worldview of a new row and of a row that is not judged. A row that has a worldview keeps it (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md U8: the first judgement stays). A ``human_curated`` row keeps its worldview and source.
     """
     wv = _checked_worldview(ent.worldview)
+    wv_src = _checked_worldview_source(worldview_source)
     body = precomputed_fts_body if precomputed_fts_body is not None else compute_entity_fts_body(ent)
     ent.updated_at = time.time()
 
@@ -5570,8 +5613,8 @@ def upsert_entity(
         conn.execute(
             """INSERT INTO entities
             (id,kb_id,type,name,norm_name,aliases,props,observations,sources,provisional,
-             created_at,updated_at,worldview)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+             created_at,updated_at,worldview,worldview_source)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET
                 kb_id=excluded.kb_id,
                 type=excluded.type,
@@ -5584,12 +5627,13 @@ def upsert_entity(
                 provisional=excluded.provisional,
                 created_at=COALESCE(entities.created_at, excluded.created_at),
                 updated_at=excluded.updated_at,
-                worldview=COALESCE(entities.worldview, excluded.worldview)""",
+                worldview=CASE WHEN entities.worldview_source = 'human_curated' THEN entities.worldview ELSE COALESCE(entities.worldview, excluded.worldview) END,
+                worldview_source=CASE WHEN entities.worldview_source = 'human_curated' THEN entities.worldview_source ELSE COALESCE(entities.worldview_source, excluded.worldview_source) END""",
             (
                 ent.id, kb_id, ent.type, ent.name, ent.norm_name,
                 json.dumps(ent.aliases, ensure_ascii=False), json.dumps(ent.props, ensure_ascii=False),
                 json.dumps(ent.observations, ensure_ascii=False), json.dumps(ent.sources, ensure_ascii=False),
-                int(ent.provisional), ent.created_at, ent.updated_at, wv,
+                int(ent.provisional), ent.created_at, ent.updated_at, wv, wv_src,
             ),
         )
         conn.execute("DELETE FROM entities_fts WHERE entity_id=?", (ent.id,))
@@ -5880,6 +5924,7 @@ def batch_select_primary_labels(
 
 
 def _proposition_row_to_dict(row: sqlite3.Row, evidence: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    keys = row.keys()
     return {
         "id": str(row["id"]),
         "kb_id": int(row["kb_id"]),
@@ -5897,6 +5942,8 @@ def _proposition_row_to_dict(row: sqlite3.Row, evidence: list[dict[str, Any]] | 
         "superseded_at": float(row["superseded_at"]) if row["superseded_at"] is not None else None,
         "contradiction_group_id": str(row["contradiction_group_id"]) if row["contradiction_group_id"] is not None else None,
         "worldview": str(row["worldview"]) if row["worldview"] is not None else None,
+        "worldview_source": str(row["worldview_source"]) if "worldview_source" in keys and row["worldview_source"] is not None else None,
+        "worldview_disputed": bool(row["worldview_disputed"]) if "worldview_disputed" in keys else False,
         "evidence": list(evidence) if evidence is not None else [],
     }
 
@@ -5907,11 +5954,13 @@ def _hydrate_proposition_evidence(conn: sqlite3.Connection, prop_rows: Sequence[
     prop_ids = [str(r["id"]) for r in prop_rows]
     evidence_by_prop: dict[str, list[dict[str, Any]]] = {pid: [] for pid in prop_ids}
     if _table_exists(conn, "proposition_evidence"):
+        has_wv_source = "worldview_source" in _column_names(conn, "proposition_evidence")
+        src_col = ", worldview_source" if has_wv_source else ""
         unique_prop_ids = list(dict.fromkeys(prop_ids))
         for start in range(0, len(unique_prop_ids), 500):
             part = unique_prop_ids[start : start + 500]
             placeholders = ",".join("?" for _ in part)
-            ev_rows = conn.execute(f"SELECT id, proposition_id, kb_id, document_id, extraction_id, quote, span_start, span_end, recorded_at, worldview FROM proposition_evidence WHERE proposition_id IN ({placeholders}) ORDER BY id ASC", tuple(part)).fetchall()
+            ev_rows = conn.execute(f"SELECT id, proposition_id, kb_id, document_id, extraction_id, quote, span_start, span_end, recorded_at, worldview{src_col} FROM proposition_evidence WHERE proposition_id IN ({placeholders}) ORDER BY id ASC", tuple(part)).fetchall()
             for ev in ev_rows:
                 pid = str(ev["proposition_id"])
                 evidence_by_prop.setdefault(pid, []).append({
@@ -5925,18 +5974,20 @@ def _hydrate_proposition_evidence(conn: sqlite3.Connection, prop_rows: Sequence[
                     "span_end": int(ev["span_end"]) if ev["span_end"] is not None else None,
                     "recorded_at": float(ev["recorded_at"]),
                     "worldview": str(ev["worldview"]) if ev["worldview"] is not None else None,
+                    "worldview_source": str(ev["worldview_source"]) if has_wv_source and ev["worldview_source"] is not None else None,
                 })
     return [_proposition_row_to_dict(r, evidence_by_prop.get(str(r["id"]), [])) for r in prop_rows]
 
 
-def upsert_proposition(conn: sqlite3.Connection, *, kb_id: int = 0, subject_entity_id: str, predicate: str, object_entity_id: str | None = None, literal_text: str | None = None, origin: str = "asserted", rule_id: str | None = None, provisional: bool = False, confidence: float = 1.0, valid_from: str | None = None, valid_to: str | None = None, recorded_at: float | None = None, superseded_at: float | None = None, contradiction_group_id: str | None = None, worldview: str | None = None, commit: bool = True) -> dict[str, Any]:
+def upsert_proposition(conn: sqlite3.Connection, *, kb_id: int = 0, subject_entity_id: str, predicate: str, object_entity_id: str | None = None, literal_text: str | None = None, origin: str = "asserted", rule_id: str | None = None, provisional: bool = False, confidence: float = 1.0, valid_from: str | None = None, valid_to: str | None = None, recorded_at: float | None = None, superseded_at: float | None = None, contradiction_group_id: str | None = None, worldview: str | None = None, worldview_source: str | None = None, commit: bool = True) -> dict[str, Any]:
     """Insert or update a canonical proposition row with normalized UTC temporal bounds and deterministic ID.
 
-    ``worldview`` is the direct value of a proposition that has no evidence row (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md U7, Section 8). A ``rule_inferred`` proposition takes each given value, also ``None``: the inference rule gives it. A proposition of another origin takes the value only while it is not judged, and as soon as it has evidence rows the summary of those rows replaces the value (``sync_proposition_worldview``). The worldview is not a part of the deterministic ID and not a part of the natural key.
+    ``worldview`` is the direct value of a proposition that has no evidence row (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md U7, Section 8). A ``rule_inferred`` proposition takes each given value, also ``None``: the inference rule gives it. A proposition of another origin takes the value only while it is not judged, and as soon as it has evidence rows the summary of those rows replaces the value (``sync_proposition_worldview``). A ``human_curated`` proposition keeps its worldview and source. The worldview is not a part of the deterministic ID and not a part of the natural key.
     """
     if origin not in PROPOSITION_ORIGINS:
         raise ValueError(f"invalid proposition origin: {origin!r}")
     wv = _checked_worldview(worldview)
+    wv_src = _checked_worldview_source(worldview_source)
     conf = float(confidence)
     if not (0.0 <= conf <= 1.0):
         raise ValueError(f"confidence must be between 0.0 and 1.0, got {confidence!r}")
@@ -5948,17 +5999,18 @@ def upsert_proposition(conn: sqlite3.Connection, *, kb_id: int = 0, subject_enti
     conn.execute(
         """
         INSERT INTO propositions
-        (id, kb_id, subject_entity_id, predicate, object_entity_id, literal_text, origin, rule_id, provisional, confidence, valid_from, valid_to, recorded_at, superseded_at, contradiction_group_id, worldview)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, kb_id, subject_entity_id, predicate, object_entity_id, literal_text, origin, rule_id, provisional, confidence, valid_from, valid_to, recorded_at, superseded_at, contradiction_group_id, worldview, worldview_source)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             confidence = MAX(propositions.confidence, excluded.confidence),
             provisional = CASE WHEN propositions.provisional = 0 OR excluded.provisional = 0 THEN 0 ELSE 1 END,
             rule_id = COALESCE(excluded.rule_id, propositions.rule_id),
             superseded_at = excluded.superseded_at,
             contradiction_group_id = COALESCE(excluded.contradiction_group_id, propositions.contradiction_group_id),
-            worldview = CASE WHEN propositions.origin = 'rule_inferred' THEN excluded.worldview ELSE COALESCE(propositions.worldview, excluded.worldview) END
+            worldview = CASE WHEN propositions.worldview_source = 'human_curated' THEN propositions.worldview WHEN propositions.origin = 'rule_inferred' THEN excluded.worldview ELSE COALESCE(propositions.worldview, excluded.worldview) END,
+            worldview_source = CASE WHEN propositions.worldview_source = 'human_curated' THEN propositions.worldview_source WHEN propositions.origin = 'rule_inferred' THEN excluded.worldview_source ELSE COALESCE(propositions.worldview_source, excluded.worldview_source) END
         """,
-        (prop_id, int(kb_id), subject_entity_id, predicate, norm_obj, norm_lit, origin, rule_id, int(bool(provisional)), conf, norm_vf, norm_vt, rec_at, superseded_at, contradiction_group_id, wv),
+        (prop_id, int(kb_id), subject_entity_id, predicate, norm_obj, norm_lit, origin, rule_id, int(bool(provisional)), conf, norm_vf, norm_vt, rec_at, superseded_at, contradiction_group_id, wv, wv_src),
     )
     sync_proposition_worldview(conn, [prop_id])
     if commit:
@@ -5969,12 +6021,13 @@ def upsert_proposition(conn: sqlite3.Connection, *, kb_id: int = 0, subject_enti
     return _hydrate_proposition_evidence(conn, [row])[0]
 
 
-def add_proposition_evidence(conn: sqlite3.Connection, *, proposition_id: str, kb_id: int = 0, document_id: str | None = None, extraction_id: int | None = None, quote: str | None = None, span_start: int | None = None, span_end: int | None = None, recorded_at: float | None = None, worldview: str | None = None, commit: bool = True) -> bool:
+def add_proposition_evidence(conn: sqlite3.Connection, *, proposition_id: str, kb_id: int = 0, document_id: str | None = None, extraction_id: int | None = None, quote: str | None = None, span_start: int | None = None, span_end: int | None = None, recorded_at: float | None = None, worldview: str | None = None, worldview_source: str | None = None, commit: bool = True) -> bool:
     """Attach idempotent provenance evidence to a proposition. Returns True if a new row was inserted.
 
     ``worldview`` is the judgement that the document of this row gives to the proposition (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md U6). When the row is there already and is not judged, it takes the given value; a row that has a worldview keeps it. After each call the summary of the proposition follows its evidence rows (``sync_proposition_worldview``).
     """
     wv = _checked_worldview(worldview)
+    wv_src = _checked_worldview_source(worldview_source) if wv is not None else None
     resolved_doc_id: str | None = None
     if isinstance(document_id, str) and document_id.strip():
         doc_candidate = document_id.strip()
@@ -5990,17 +6043,17 @@ def add_proposition_evidence(conn: sqlite3.Connection, *, proposition_id: str, k
     cur = conn.execute(
         """
         INSERT OR IGNORE INTO proposition_evidence
-        (proposition_id, kb_id, document_id, extraction_id, quote, span_start, span_end, recorded_at, worldview)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (proposition_id, kb_id, document_id, extraction_id, quote, span_start, span_end, recorded_at, worldview, worldview_source)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (proposition_id, int(kb_id), resolved_doc_id, resolved_ext_id, norm_quote, span_start, span_end, rec_at, wv),
+        (proposition_id, int(kb_id), resolved_doc_id, resolved_ext_id, norm_quote, span_start, span_end, rec_at, wv, wv_src),
     )
     inserted = cur.rowcount == 1
     if not inserted and wv is not None:
         # The row of the dedup index (idx_proposition_evidence_dedup) is there already: give it the judgement when it has none.
         conn.execute(
-            "UPDATE proposition_evidence SET worldview = ? WHERE worldview IS NULL AND proposition_id = ? AND COALESCE(document_id, '') = COALESCE(?, '') AND COALESCE(extraction_id, -1) = COALESCE(?, -1) AND COALESCE(span_start, -1) = COALESCE(?, -1) AND COALESCE(span_end, -1) = COALESCE(?, -1) AND COALESCE(quote, '') = COALESCE(?, '')",
-            (wv, proposition_id, resolved_doc_id, resolved_ext_id, span_start, span_end, norm_quote),
+            "UPDATE proposition_evidence SET worldview = ?, worldview_source = COALESCE(worldview_source, ?) WHERE worldview IS NULL AND COALESCE(worldview_source, '') != 'human_curated' AND proposition_id = ? AND COALESCE(document_id, '') = COALESCE(?, '') AND COALESCE(extraction_id, -1) = COALESCE(?, -1) AND COALESCE(span_start, -1) = COALESCE(?, -1) AND COALESCE(span_end, -1) = COALESCE(?, -1) AND COALESCE(quote, '') = COALESCE(?, '')",
+            (wv, wv_src, proposition_id, resolved_doc_id, resolved_ext_id, span_start, span_end, norm_quote),
         )
     sync_proposition_worldview(conn, [proposition_id])
     if commit:
@@ -6020,33 +6073,64 @@ def _sync_relation_worldview(conn: sqlite3.Connection, kb_id: int, source_id: st
 
 
 def sync_proposition_worldview(conn: sqlite3.Connection, proposition_ids: Sequence[str], *, commit: bool = False) -> None:
-    """Compute ``propositions.worldview`` again from the evidence rows, and ``relations.worldview`` from the propositions (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md U7, Section 6).
+    """Compute ``propositions.worldview`` and ``propositions.worldview_disputed`` again from the evidence rows, and ``relations.worldview`` from the propositions (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md U7, Section 6).
 
-    - A proposition that has evidence rows gets the summary of their worldviews: ``'real'`` when one row is ``'real'``; else ``'fictional'`` when one row is ``'fictional'``; else ``NULL`` (not judged).
+    - A proposition that has evidence rows gets the summary of their worldviews: ``'real'`` when one row is ``'real'``; else ``'fictional'`` when one row is ``'fictional'``; else ``NULL`` (not judged), and ``worldview_disputed = 1`` when both ``'real'`` and ``'fictional'`` evidence rows exist.
     - A proposition without an evidence row keeps its value.
+    - A ``human_curated`` proposition preserves its ``worldview`` and ``worldview_source = 'human_curated'`` and keeps ``worldview_disputed = 0``.
     - A ``rule_inferred`` proposition keeps its value also when it has evidence rows: the inference rule gives its worldview (Section 8), and its evidence rows name the documents of its premises, not a judgement of the statement.
     - For each given proposition that is a relation, the ``relations`` row of the same triple gets the summary of the active propositions of the triple, with the same precedence.
     """
     ids = list(dict.fromkeys(str(pid) for pid in proposition_ids if pid))
     if not ids or not _table_exists(conn, "propositions"):
         return
+    prop_cols = _column_names(conn, "propositions")
+    has_v88_prop = {"worldview_source", "worldview_disputed"} <= prop_cols
     has_evidence_table = _table_exists(conn, "proposition_evidence")
+    has_v88_ev = has_evidence_table and ("worldview_source" in _column_names(conn, "proposition_evidence"))
     triples: dict[tuple[int, str, str, str], None] = {}
     for start in range(0, len(ids), 500):
         part = ids[start : start + 500]
         placeholders = ",".join("?" for _ in part)
         if has_evidence_table:
-            conn.execute(
-                f"""
-                UPDATE propositions SET worldview = (
-                    SELECT CASE WHEN SUM(pe.worldview = 'real') > 0 THEN 'real' WHEN SUM(pe.worldview = 'fictional') > 0 THEN 'fictional' END
-                    FROM proposition_evidence pe WHERE pe.proposition_id = propositions.id
+            if has_v88_prop:
+                src_expr = (
+                    ", worldview_source = (SELECT CASE WHEN SUM(pe.worldview_source = 'human_curated') > 0 THEN 'human_curated' WHEN SUM(pe.worldview_source = 'extracted') > 0 THEN 'extracted' WHEN SUM(pe.worldview_source = 'llm_judged') > 0 THEN 'llm_judged' END FROM proposition_evidence pe WHERE pe.proposition_id = propositions.id AND pe.worldview IS NOT NULL)"
+                    if has_v88_ev
+                    else ""
                 )
-                WHERE id IN ({placeholders}) AND origin != 'rule_inferred'
-                  AND EXISTS (SELECT 1 FROM proposition_evidence pe WHERE pe.proposition_id = propositions.id)
-                """,
-                tuple(part),
-            )
+                conn.execute(
+                    f"""
+                    UPDATE propositions SET worldview = (
+                        SELECT CASE WHEN SUM(pe.worldview = 'real') > 0 THEN 'real' WHEN SUM(pe.worldview = 'fictional') > 0 THEN 'fictional' END
+                        FROM proposition_evidence pe WHERE pe.proposition_id = propositions.id
+                    ),
+                    worldview_disputed = (
+                        SELECT CASE WHEN COALESCE(SUM(pe.worldview = 'real'), 0) > 0 AND COALESCE(SUM(pe.worldview = 'fictional'), 0) > 0 THEN 1 ELSE 0 END
+                        FROM proposition_evidence pe WHERE pe.proposition_id = propositions.id
+                    ){src_expr}
+                    WHERE id IN ({placeholders}) AND origin != 'rule_inferred'
+                      AND COALESCE(worldview_source, '') != 'human_curated'
+                      AND EXISTS (SELECT 1 FROM proposition_evidence pe WHERE pe.proposition_id = propositions.id)
+                    """,
+                    tuple(part),
+                )
+                conn.execute(
+                    f"UPDATE propositions SET worldview_disputed = 0 WHERE id IN ({placeholders}) AND worldview_source = 'human_curated' AND worldview_disputed != 0",
+                    tuple(part),
+                )
+            else:
+                conn.execute(
+                    f"""
+                    UPDATE propositions SET worldview = (
+                        SELECT CASE WHEN SUM(pe.worldview = 'real') > 0 THEN 'real' WHEN SUM(pe.worldview = 'fictional') > 0 THEN 'fictional' END
+                        FROM proposition_evidence pe WHERE pe.proposition_id = propositions.id
+                    )
+                    WHERE id IN ({placeholders}) AND origin != 'rule_inferred'
+                      AND EXISTS (SELECT 1 FROM proposition_evidence pe WHERE pe.proposition_id = propositions.id)
+                    """,
+                    tuple(part),
+                )
         for r in conn.execute(f"SELECT DISTINCT kb_id, subject_entity_id, predicate, object_entity_id FROM propositions WHERE id IN ({placeholders}) AND object_entity_id IS NOT NULL AND predicate != 'observation'", tuple(part)).fetchall():
             triples[(int(r[0]), str(r[1]), str(r[2]), str(r[3]))] = None
     for t_kb, subj_id, pred, obj_id in triples:
@@ -6218,7 +6302,7 @@ def _sync_relation_from_active_propositions(conn: sqlite3.Connection, kb_id: int
     conn.execute("UPDATE relations SET origin = ?, rule_id = ?, valid_from = ?, valid_to = ?, worldview = ? WHERE id = ? AND kb_id = ?", (synced_origin, synced_rule_id, synced_vf, synced_vt, synced_wv, str(rel_row["id"]), int(kb_id)))
 
 
-def upsert_relation(conn: sqlite3.Connection, rel: Relation, kb_id: int = 0, *, origin: str = "asserted", rule_id: str | None = None, valid_from: str | None = None, valid_to: str | None = None, literal_text: str | None = None, extraction_id: int | None = None, evidence: Sequence[dict[str, Any]] | None = None, worldview: str | None = None, commit: bool = True) -> bool:
+def upsert_relation(conn: sqlite3.Connection, rel: Relation, kb_id: int = 0, *, origin: str = "asserted", rule_id: str | None = None, valid_from: str | None = None, valid_to: str | None = None, literal_text: str | None = None, extraction_id: int | None = None, evidence: Sequence[dict[str, Any]] | None = None, worldview: str | None = None, worldview_source: str | None = None, commit: bool = True) -> bool:
     """Add or update one relation and mirror its canonical proposition and evidence when endpoint entities exist. Return True when the relations row is new.
 
     ``worldview`` is the judgement of this call (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md U4, U6). For the origin ``asserted`` or ``cross_linked`` each evidence row that the call adds gets it, and an evidence row of the same document that is not judged gets it. A proposition of these origins that has no evidence row takes it as its direct value while it is not judged. For the origin ``rule_inferred`` the proposition gets it (the inference rule gives the value), and the evidence rows get no worldview. ``relations.worldview`` is the summary of the active propositions of the triple. A new ``relations`` row starts with ``worldview``, or with ``rel.worldview`` when ``worldview`` is ``None``; this value stays only while no proposition mirrors the relation.
@@ -6226,8 +6310,10 @@ def upsert_relation(conn: sqlite3.Connection, rel: Relation, kb_id: int = 0, *, 
     if origin not in PROPOSITION_ORIGINS:
         raise ValueError(f"invalid proposition origin: {origin!r}")
     wv = _checked_worldview(worldview)
+    wv_src = _checked_worldview_source(worldview_source)
     row_wv = wv if wv is not None else _checked_worldview(rel.worldview)
     evidence_wv = None if origin == "rule_inferred" else wv
+    evidence_wv_src = wv_src if evidence_wv is not None else None
     props_dict: dict[str, Any] = dict(rel.props or {})
     raw_vf = valid_from if valid_from is not None else (props_dict.get("valid_from") if props_dict.get("valid_from") is not None else props_dict.get("valid_at"))
     raw_vt = valid_to if valid_to is not None else (props_dict.get("valid_to") if props_dict.get("valid_to") is not None else props_dict.get("invalid_at"))
@@ -6298,7 +6384,7 @@ def upsert_relation(conn: sqlite3.Connection, rel: Relation, kb_id: int = 0, *, 
         src_exists = conn.execute("SELECT 1 FROM entities WHERE id=? AND kb_id=?", (rel.source_id, kb_id)).fetchone() is not None
         tgt_exists = conn.execute("SELECT 1 FROM entities WHERE id=? AND kb_id=?", (rel.target_id, kb_id)).fetchone() is not None
         if kb_exists and src_exists and tgt_exists:
-            prop = upsert_proposition(conn, kb_id=kb_id, subject_entity_id=rel.source_id, predicate=rel.type, object_entity_id=rel.target_id, literal_text=prop_lit, origin=origin, rule_id=rule_id, provisional=bool(rel.provisional), confidence=conf, valid_from=prop_vf, valid_to=prop_vt, recorded_at=rec_at, superseded_at=None, worldview=wv, commit=False)
+            prop = upsert_proposition(conn, kb_id=kb_id, subject_entity_id=rel.source_id, predicate=rel.type, object_entity_id=rel.target_id, literal_text=prop_lit, origin=origin, rule_id=rule_id, provisional=bool(rel.provisional), confidence=conf, valid_from=prop_vf, valid_to=prop_vt, recorded_at=rec_at, superseded_at=None, worldview=wv, worldview_source=wv_src, commit=False)
             prop_id = str(prop["id"])
             if origin in ("asserted", "cross_linked"):
                 if prop_vf is None and prop_vt is None:
@@ -6326,7 +6412,7 @@ def upsert_relation(conn: sqlite3.Connection, rel: Relation, kb_id: int = 0, *, 
                     end_val = ev.get("span_end", ev.get("end"))
                     if isinstance(doc_val, str) and doc_val.strip():
                         seen_docs.add(doc_val.strip())
-                    add_proposition_evidence(conn, proposition_id=prop_id, kb_id=kb_id, document_id=doc_val, extraction_id=ext_val, quote=quote_val, span_start=start_val, span_end=end_val, recorded_at=rec_at, worldview=evidence_wv, commit=False)
+                    add_proposition_evidence(conn, proposition_id=prop_id, kb_id=kb_id, document_id=doc_val, extraction_id=ext_val, quote=quote_val, span_start=start_val, span_end=end_val, recorded_at=rec_at, worldview=evidence_wv, worldview_source=evidence_wv_src, commit=False)
             for src_doc in rel.sources or []:
                 if isinstance(src_doc, str) and src_doc.strip() and src_doc.strip() not in seen_docs:
                     doc_str = src_doc.strip()
@@ -6334,10 +6420,10 @@ def upsert_relation(conn: sqlite3.Connection, rel: Relation, kb_id: int = 0, *, 
                     if doc_exists and extraction_id is None and conn.execute("SELECT 1 FROM proposition_evidence WHERE proposition_id = ? AND document_id = ? LIMIT 1", (prop_id, doc_str)).fetchone() is not None:
                         if evidence_wv is not None:
                             # The document has evidence rows of this proposition already: the rows that are not judged take the judgement of this call (one document gives one judgement of a unit, U6).
-                            conn.execute("UPDATE proposition_evidence SET worldview = ? WHERE proposition_id = ? AND document_id = ? AND worldview IS NULL", (evidence_wv, prop_id, doc_str))
+                            conn.execute("UPDATE proposition_evidence SET worldview = ?, worldview_source = COALESCE(worldview_source, ?) WHERE proposition_id = ? AND document_id = ? AND worldview IS NULL AND COALESCE(worldview_source, '') != 'human_curated'", (evidence_wv, evidence_wv_src, prop_id, doc_str))
                         continue
                     if doc_exists or extraction_id is not None:
-                        add_proposition_evidence(conn, proposition_id=prop_id, kb_id=kb_id, document_id=doc_str if doc_exists else None, extraction_id=extraction_id, recorded_at=rec_at, worldview=evidence_wv, commit=False)
+                        add_proposition_evidence(conn, proposition_id=prop_id, kb_id=kb_id, document_id=doc_str if doc_exists else None, extraction_id=extraction_id, recorded_at=rec_at, worldview=evidence_wv, worldview_source=evidence_wv_src, commit=False)
             sync_proposition_worldview(conn, [prop_id])
 
     if commit:

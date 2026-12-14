@@ -170,8 +170,50 @@ def is_fully_judged(content: Mapping[str, Any]) -> bool:
     return all(_worldview_of(e) is not None for e in content.get("entities", [])) and all(_worldview_of(r) is not None for r in content.get("relations", []))
 
 
-def build_request(content: Mapping[str, Any]) -> WorldviewJudgementRequest:
-    """The input of the provider: the summary and the units of the extraction that have no worldview, each with its index in the extraction."""
+def _build_context_windows(raw_text: str, entities: Sequence[WorldviewJudgementEntity], *, max_total_chars: int = 1600) -> list[str]:
+    """Extract bounded document context windows (head + entity-match excerpts), capped at ``max_total_chars`` total."""
+    text = raw_text.strip()
+    if not text or max_total_chars <= 0:
+        return []
+    head_len = min(len(text), 600, max_total_chars)
+    windows: list[str] = [text[:head_len]]
+    used = head_len
+    covered_ranges: list[tuple[int, int]] = [(0, head_len)]
+    lowered = text.casefold()
+    for entity in entities:
+        if used >= max_total_chars:
+            break
+        name = entity.name.strip()
+        if len(name) < 2:
+            continue
+        pos = lowered.find(name.casefold(), head_len)
+        if pos < 0:
+            continue
+        if any(start <= pos < end for start, end in covered_ranges):
+            continue
+        win_start = max(head_len, pos - 120)
+        win_end = min(len(text), pos + len(name) + 180)
+        remaining = max_total_chars - used
+        if win_end - win_start > remaining:
+            win_end = win_start + remaining
+        snippet = text[win_start:win_end].strip()
+        if not snippet:
+            continue
+        windows.append(snippet)
+        used += len(snippet)
+        covered_ranges.append((win_start, win_end))
+    return windows
+
+
+def build_request(
+    content: Mapping[str, Any],
+    *,
+    title: str = "",
+    source_url: str = "",
+    raw_text: str = "",
+    context_windows: Sequence[str] | None = None,
+) -> WorldviewJudgementRequest:
+    """The input of the provider: the summary, optional document context, and the units of the extraction that have no worldview, each with its index in the extraction."""
     entities = [
         WorldviewJudgementEntity(index=i, name=str(e.get("name") or ""), type=str(e.get("type") or ""), observations=_texts(e.get("observations")))
         for i, e in enumerate(content.get("entities", []))
@@ -182,7 +224,15 @@ def build_request(content: Mapping[str, Any]) -> WorldviewJudgementRequest:
         for j, r in enumerate(content.get("relations", []))
         if _worldview_of(r) is None
     ]
-    return WorldviewJudgementRequest(summary=str(content.get("summary") or ""), entities=entities, relations=relations)
+    windows = [str(w) for w in context_windows if isinstance(w, str) and w.strip()] if context_windows is not None else _build_context_windows(raw_text, entities)
+    return WorldviewJudgementRequest(
+        summary=str(content.get("summary") or ""),
+        title=str(title or "").strip(),
+        source_url=str(source_url or "").strip(),
+        context_windows=windows,
+        entities=entities,
+        relations=relations,
+    )
 
 
 def _single_answers(answers: Sequence[Any], asked: Mapping[int, Any], kind: str, not_judged: list[str]) -> dict[int, Any]:
@@ -356,17 +406,23 @@ def _set_evidence(conn: sqlite3.Connection, proposition_ids: Sequence[str], docu
     if not ids:
         return 0
     marks = ",".join("?" for _ in ids)
-    return conn.execute(f"UPDATE proposition_evidence SET worldview = ? WHERE worldview IS NULL AND document_id = ? AND proposition_id IN ({marks})", (worldview, document_id, *ids)).rowcount
+    return conn.execute(
+        f"UPDATE proposition_evidence SET worldview = ?, worldview_source = 'llm_judged' "
+        f"WHERE worldview IS NULL AND COALESCE(worldview_source, '') != 'human_curated' "
+        f"AND document_id = ? AND proposition_id IN ({marks}) "
+        f"AND proposition_id NOT IN (SELECT id FROM propositions WHERE id IN ({marks}) AND worldview_source = 'human_curated')",
+        (worldview, document_id, *ids, *ids),
+    ).rowcount
 
 
 def _set_entity_worldview(conn: sqlite3.Connection, kb_id: int, entity_id: str, worldview: Worldview) -> tuple[bool, str | None]:
-    """Give the worldview to an entity that has none (rule U8). Return (written, the stored worldview when it is another one). A `fictional` entity drops ``same_as`` (rule I2)."""
-    row = conn.execute("SELECT worldview, props FROM entities WHERE id=? AND kb_id=?", (entity_id, int(kb_id))).fetchone()
+    """Give the worldview to an entity that has none (rule U8). Return (written, the stored worldview when it is another one). A `human_curated` entity stays unchanged. A `fictional` entity drops ``same_as`` into ``based_on`` (rule I2)."""
+    row = conn.execute("SELECT worldview, worldview_source, props FROM entities WHERE id=? AND kb_id=?", (entity_id, int(kb_id))).fetchone()
     if row is None:
         return False, None
     stored = row["worldview"]
-    if stored is not None:
-        return False, (str(stored) if stored != worldview else None)
+    if row["worldview_source"] == "human_curated" or stored is not None:
+        return False, (str(stored) if stored is not None and stored != worldview else None)
     props_text = row["props"]
     if worldview == "fictional" and props_text:
         try:
@@ -374,9 +430,12 @@ def _set_entity_worldview(conn: sqlite3.Connection, kb_id: int, entity_id: str, 
         except ValueError:
             props = None
         if isinstance(props, dict) and "same_as" in props:
-            props.pop("same_as", None)
+            raw_same_as = props.pop("same_as", None)
+            merged_based_on = worldview_mod.authority_ids([*worldview_mod.authority_ids(props.get("based_on")), *worldview_mod.authority_ids(raw_same_as)])
+            if merged_based_on:
+                props["based_on"] = merged_based_on
             props_text = json.dumps(props, ensure_ascii=False)
-    written = conn.execute("UPDATE entities SET worldview = ?, props = ? WHERE id = ? AND kb_id = ? AND worldview IS NULL", (worldview, props_text, entity_id, int(kb_id))).rowcount == 1
+    written = conn.execute("UPDATE entities SET worldview = ?, worldview_source = 'llm_judged', props = ? WHERE id = ? AND kb_id = ? AND worldview IS NULL AND COALESCE(worldview_source, '') != 'human_curated'", (worldview, props_text, entity_id, int(kb_id))).rowcount == 1
     return written, None
 
 
@@ -488,7 +547,7 @@ def judge_document(conn: sqlite3.Connection, *, kb_id: int, document_id: str, pr
     require_personal_kb(conn, kb_id)
     if conn.in_transaction:
         raise ValueError("The worldview judgement needs a connection without an open transaction: no write transaction stays open across the provider call.")
-    doc_row = conn.execute("SELECT id, extraction_status FROM documents WHERE id=? AND kb_id=?", (document_id, int(kb_id))).fetchone()
+    doc_row = conn.execute("SELECT id, extraction_status, title, url, raw_text FROM documents WHERE id=? AND kb_id=?", (document_id, int(kb_id))).fetchone()
     if doc_row is None:
         raise LookupError(f"document {document_id} not found")
     result = DocumentJudgementResult(document_id=document_id)
@@ -518,7 +577,12 @@ def judge_document(conn: sqlite3.Connection, *, kb_id: int, document_id: str, pr
         result.status = STATUS_GRAPH_UPDATED if changed else STATUS_ALREADY_JUDGED
         return result
 
-    request = build_request(content)
+    request = build_request(
+        content,
+        title=str(doc_row["title"] or ""),
+        source_url=str(doc_row["url"] or ""),
+        raw_text=str(doc_row["raw_text"] or ""),
+    )
     try:
         with telemetry_document_scope(document_id):
             answer = provider.judge_worldview(request, document_id=document_id)
@@ -571,7 +635,7 @@ def list_unjudged_documents(conn: sqlite3.Connection, kb_id: int) -> list[str]:
     out: dict[str, None] = {}
     rows = conn.execute(
         "SELECT d.id FROM documents d WHERE d.kb_id = ? AND COALESCE(d.extraction_status, 'extracted') != 'pending' "
-        "AND EXISTS (SELECT 1 FROM proposition_evidence pe JOIN propositions p ON p.id = pe.proposition_id WHERE pe.kb_id = d.kb_id AND pe.document_id = d.id AND pe.worldview IS NULL AND p.origin = 'asserted') "
+        "AND EXISTS (SELECT 1 FROM proposition_evidence pe JOIN propositions p ON p.id = pe.proposition_id WHERE pe.kb_id = d.kb_id AND pe.document_id = d.id AND pe.worldview IS NULL AND p.origin = 'asserted' AND COALESCE(p.worldview_source, '') != 'human_curated') "
         "ORDER BY d.fetched_at ASC, d.id ASC",
         (int(kb_id),),
     ).fetchall()

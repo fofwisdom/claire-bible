@@ -14,8 +14,10 @@ This module gives transaction-agnostic helpers (the caller owns ``conn.commit()`
 from __future__ import annotations
 
 import copy
+import json
 import re
 import sqlite3
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -117,7 +119,7 @@ def merged_entity_worldview(first: str | None, second: str | None) -> Worldview 
 
 
 def mixed_entity_ids(conn: sqlite3.Connection, kb_id: int, entity_ids: Sequence[str] | None = None) -> set[str]:
-    """Return the ids of the mixed entities of a knowledge base (rule U5): the effective worldview of the entity is ``real``, and the effective worldview of a minimum of one active proposition whose subject is the entity is ``fictional``.
+    """Return the ids of the mixed entities of a knowledge base (rule U5): the effective worldview of the entity is ``real``, and the effective worldview of a minimum of one active proposition whose subject or object is the entity is ``fictional``.
 
     ``entity_ids`` limits the result to these entities; ``None`` reads all entities of the knowledge base. The result is derived at each call; the store does not hold it.
     """
@@ -131,7 +133,8 @@ def mixed_entity_ids(conn: sqlite3.Connection, kb_id: int, entity_ids: Sequence[
     proposition_fictional = "(p.worldview = 'fictional' OR p.worldview IS NULL)" if kb_type == "fictional" else "p.worldview = 'fictional'"
     base = (
         f"SELECT e.id FROM entities e WHERE e.kb_id = ? AND {entity_real} "
-        f"AND EXISTS (SELECT 1 FROM propositions p WHERE p.kb_id = e.kb_id AND p.subject_entity_id = e.id AND p.superseded_at IS NULL AND {proposition_fictional})"
+        f"AND (EXISTS (SELECT 1 FROM propositions p WHERE p.kb_id = e.kb_id AND p.subject_entity_id = e.id AND p.superseded_at IS NULL AND {proposition_fictional}) "
+        f"OR EXISTS (SELECT 1 FROM propositions p WHERE p.kb_id = e.kb_id AND p.object_entity_id = e.id AND p.superseded_at IS NULL AND {proposition_fictional}))"
     )
     if entity_ids is None:
         return {str(r[0]) for r in conn.execute(base, (int(kb_id),)).fetchall()}
@@ -211,12 +214,13 @@ def check_shared_transfer(source_type: str | None, target_type: str | None, *, o
 
 @dataclass(frozen=True)
 class ProjectionResult:
-    """The result of ``project_extraction_for_real``. ``content`` is ``None`` exactly when ``refusal`` is set. ``kept_statements`` and ``dropped_statements`` count propositions (observations and relations)."""
+    """The result of ``project_extraction_for_real``. ``content`` is ``None`` exactly when ``refusal`` is set. ``kept_statements`` and ``dropped_statements`` count propositions (observations and relations). ``projected_from_mixed`` is True when ``dropped_statements > 0``."""
 
     content: dict[str, Any] | None
     refusal: str | None
     kept_statements: int
     dropped_statements: int
+    projected_from_mixed: bool = False
 
 
 def _unit_worldview(unit: Any) -> Worldview | None:
@@ -246,7 +250,7 @@ def project_extraction_for_real(content: Mapping[str, Any]) -> ProjectionResult:
     entities = _items(content.get("entities"))
     relations = _items(content.get("relations"))
     if any(_unit_worldview(unit) is None for unit in (*entities, *relations)):
-        return ProjectionResult(content=None, refusal=REFUSAL_UNJUDGED, kept_statements=0, dropped_statements=0)
+        return ProjectionResult(content=None, refusal=REFUSAL_UNJUDGED, kept_statements=0, dropped_statements=0, projected_from_mixed=False)
 
     kept_relations = [rel for rel in relations if _unit_worldview(rel) == "real"]
     needed_names = {name for rel in kept_relations for name in (_endpoint(rel.get("source")), _endpoint(rel.get("target"))) if name}
@@ -264,12 +268,12 @@ def project_extraction_for_real(content: Mapping[str, Any]) -> ProjectionResult:
             projected["fictional_observations"] = []
         kept_entities.append(projected)
     if kept == 0:
-        return ProjectionResult(content=None, refusal=REFUSAL_NO_REAL_STATEMENT, kept_statements=0, dropped_statements=dropped)
+        return ProjectionResult(content=None, refusal=REFUSAL_NO_REAL_STATEMENT, kept_statements=0, dropped_statements=dropped, projected_from_mixed=(dropped > 0))
 
     out = copy.deepcopy({key: value for key, value in content.items() if key not in ("entities", "relations")})
     out["entities"] = kept_entities
     out["relations"] = copy.deepcopy(kept_relations)
-    return ProjectionResult(content=out, refusal=None, kept_statements=kept, dropped_statements=dropped)
+    return ProjectionResult(content=out, refusal=None, kept_statements=kept, dropped_statements=dropped, projected_from_mixed=(dropped > 0))
 
 
 def stamp_unjudged_units(content: Mapping[str, Any], worldview: Worldview) -> dict[str, Any]:
@@ -350,3 +354,377 @@ def record_worldview_override(
 def list_worldview_overrides(conn: sqlite3.Connection, kb_id: int) -> list[dict[str, Any]]:
     """Return immutable ``kb_worldview_overrides`` rows for ``kb_id`` ordered by ``id``."""
     return kb_collab.list_worldview_overrides(conn, int(kb_id))
+
+
+# --- sticky manual curation (schema v88) -------------------------------------------------------------
+
+
+def _is_shared_kb(conn: sqlite3.Connection, kb_id: int) -> bool:
+    row = conn.execute("SELECT is_personal FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
+    if row is None:
+        raise LookupError(f"knowledge base {kb_id} not found")
+    return int(row[0] or 0) == 0
+
+
+def _strip_same_as_to_based_on(props: dict[str, Any]) -> bool:
+    """Enforce I2 on a fictional entity dict: strip ``same_as`` and merge valid authority IDs into ``based_on``. Return True when ``same_as`` was present."""
+    if "same_as" not in props:
+        return False
+    raw_same_as = props.pop("same_as")
+    merged = authority_ids([*authority_ids(props.get("based_on")), *authority_ids(raw_same_as)])
+    if merged:
+        props["based_on"] = merged
+    return True
+
+
+def _json_dict(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return dict(raw)
+    if not isinstance(raw, str) or not raw.strip():
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _json_str_list(raw: Any) -> list[str]:
+    if isinstance(raw, list):
+        items = raw
+    elif isinstance(raw, str) and raw.strip():
+        try:
+            items = json.loads(raw)
+        except ValueError:
+            return []
+    else:
+        return []
+    return [str(v) for v in items if isinstance(v, str) and v] if isinstance(items, list) else []
+
+
+def _entity_norm_names(row: sqlite3.Row) -> set[str]:
+    from ..ontology.base import normalize_name
+
+    out: set[str] = set()
+    for val in (row["name"], row["norm_name"], *_json_str_list(row["aliases"])):
+        if isinstance(val, str) and val.strip():
+            norm = normalize_name(val)
+            if norm:
+                out.add(norm)
+    return out
+
+
+def _document_meta(conn: sqlite3.Connection, kb_id: int, doc_id: str) -> dict[str, Any]:
+    row = conn.execute("SELECT meta FROM documents WHERE id=? AND kb_id=?", (doc_id, int(kb_id))).fetchone()
+    return _json_dict(row["meta"]) if row is not None else {}
+
+
+def _matching_extraction_entity_indexes(conn: sqlite3.Connection, kb_id: int, doc_id: str, entities_list: list[Any], entity_id: str, norm_names: set[str]) -> list[int]:
+    from ..extract.decision import get_resolution_log_from_meta
+    from ..ontology.base import normalize_name
+
+    decisions = get_resolution_log_from_meta(_document_meta(conn, kb_id, doc_id))
+    names = [str(e.get("name") or "").strip() if isinstance(e, Mapping) else "" for e in entities_list]
+    positional = bool(decisions) and len(decisions) == len(entities_list) and all(d.entity == names[i] for i, d in enumerate(decisions))
+    logged_names = {d.entity for d in decisions if d.target_entity_id == entity_id}
+    matched: list[int] = []
+    for idx, item in enumerate(entities_list):
+        if not isinstance(item, dict):
+            continue
+        if positional and decisions[idx].target_entity_id == entity_id:
+            matched.append(idx)
+            continue
+        if item.get("entity_id") == entity_id:
+            matched.append(idx)
+            continue
+        name = names[idx]
+        if name and name in logged_names:
+            matched.append(idx)
+            continue
+        if name and normalize_name(name) in norm_names:
+            matched.append(idx)
+    return matched
+
+
+def _latest_extraction_json(conn: sqlite3.Connection, kb_id: int, doc_id: str) -> tuple[int, dict[str, Any]] | None:
+    row = conn.execute("SELECT id, raw_response FROM extractions WHERE document_id=? AND kb_id=? ORDER BY id DESC LIMIT 1", (doc_id, int(kb_id))).fetchone()
+    if row is None:
+        return None
+    content = _json_dict(row["raw_response"])
+    if not content:
+        return None
+    return int(row["id"]), content
+
+
+def _entity_referencing_docs(conn: sqlite3.Connection, kb_id: int, entity_id: str, sources_raw: Any) -> list[str]:
+    doc_ids: dict[str, None] = {d: None for d in _json_str_list(sources_raw)}
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='proposition_evidence'").fetchone() is not None:
+        rows = conn.execute(
+            "SELECT DISTINCT pe.document_id FROM proposition_evidence pe JOIN propositions p ON p.id = pe.proposition_id "
+            "WHERE pe.kb_id = ? AND pe.document_id IS NOT NULL AND (p.subject_entity_id = ? OR p.object_entity_id = ?)",
+            (int(kb_id), entity_id, entity_id),
+        ).fetchall()
+        for r in rows:
+            doc_ids[str(r[0])] = None
+    for r in conn.execute("SELECT id FROM documents WHERE kb_id=? AND meta LIKE ?", (int(kb_id), f"%{entity_id}%")).fetchall():
+        doc_ids[str(r[0])] = None
+    return list(doc_ids)
+
+
+def _sync_entity_extractions(conn: sqlite3.Connection, kb_id: int, entity_id: str, norm_names: set[str], sources_raw: Any, worldview: Worldview) -> None:
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='extractions'").fetchone() is None:
+        return
+    for doc_id in _entity_referencing_docs(conn, kb_id, entity_id, sources_raw):
+        loaded = _latest_extraction_json(conn, kb_id, doc_id)
+        if loaded is None:
+            continue
+        ext_id, content = loaded
+        entities_list = content.get("entities")
+        if not isinstance(entities_list, list):
+            continue
+        idxs = _matching_extraction_entity_indexes(conn, kb_id, doc_id, entities_list, entity_id, norm_names)
+        if not idxs:
+            continue
+        changed = False
+        matched_names: set[str] = set()
+        for idx in idxs:
+            ent_obj = entities_list[idx]
+            if ent_obj.get("worldview") != worldview:
+                ent_obj["worldview"] = worldview
+                changed = True
+            if isinstance(ent_obj.get("name"), str) and ent_obj["name"].strip():
+                matched_names.add(ent_obj["name"].strip())
+            if worldview == "fictional" and _strip_same_as_to_based_on(ent_obj):
+                changed = True
+        if worldview == "fictional" and isinstance(content.get("same_as"), dict):
+            top_same = content["same_as"]
+            for mname in list(top_same.keys()):
+                if mname in matched_names:
+                    moved = authority_ids(top_same.pop(mname))
+                    if moved:
+                        top_based = content.setdefault("based_on", {})
+                        if isinstance(top_based, dict):
+                            top_based[mname] = authority_ids([*authority_ids(top_based.get(mname)), *moved])
+                    changed = True
+            if not top_same:
+                content.pop("same_as", None)
+        if changed:
+            conn.execute("UPDATE extractions SET raw_response = ? WHERE id = ?", (json.dumps(content, ensure_ascii=False), ext_id))
+
+
+def _sync_proposition_extractions(conn: sqlite3.Connection, kb_id: int, prop_row: sqlite3.Row, worldview: Worldview) -> None:
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='extractions'").fetchone() is None:
+        return
+    prop_id = str(prop_row["id"])
+    subj_id = str(prop_row["subject_entity_id"])
+    obj_id = str(prop_row["object_entity_id"]) if prop_row["object_entity_id"] is not None else None
+    predicate = str(prop_row["predicate"])
+    literal_text = str(prop_row["literal_text"]).strip() if prop_row["literal_text"] is not None else None
+
+    doc_ids: dict[str, None] = {}
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='proposition_evidence'").fetchone() is not None:
+        for r in conn.execute("SELECT DISTINCT document_id FROM proposition_evidence WHERE proposition_id=? AND kb_id=? AND document_id IS NOT NULL", (prop_id, int(kb_id))).fetchall():
+            doc_ids[str(r[0])] = None
+    if not doc_ids and obj_id is not None and predicate != "observation":
+        rel_row = conn.execute("SELECT sources FROM relations WHERE kb_id=? AND type=? AND source_id=? AND target_id=?", (int(kb_id), predicate, subj_id, obj_id)).fetchone()
+        if rel_row is not None:
+            for d in _json_str_list(rel_row["sources"]):
+                doc_ids[d] = None
+    subj_row = conn.execute("SELECT id, name, norm_name, aliases, sources FROM entities WHERE id=? AND kb_id=?", (subj_id, int(kb_id))).fetchone()
+    if subj_row is None:
+        return
+    subj_norms = _entity_norm_names(subj_row)
+    if not doc_ids:
+        for d in _json_str_list(subj_row["sources"]):
+            doc_ids[d] = None
+
+    obj_norms: set[str] = set()
+    if obj_id is not None:
+        obj_row = conn.execute("SELECT id, name, norm_name, aliases FROM entities WHERE id=? AND kb_id=?", (obj_id, int(kb_id))).fetchone()
+        if obj_row is not None:
+            obj_norms = _entity_norm_names(obj_row)
+
+    from ..ontology import tbox
+    from ..ontology.base import normalize_name
+    from ..ontology.registry import classify_relation_type
+
+    canon_pred = tbox.canonical_relation_name(predicate) or predicate
+    target_preds = {predicate, canon_pred}
+
+    for doc_id in doc_ids:
+        loaded = _latest_extraction_json(conn, kb_id, doc_id)
+        if loaded is None:
+            continue
+        ext_id, content = loaded
+        entities_list = content.get("entities")
+        if not isinstance(entities_list, list):
+            entities_list = []
+        changed = False
+        subj_idxs = _matching_extraction_entity_indexes(conn, kb_id, doc_id, entities_list, subj_id, subj_norms)
+
+        if predicate == "observation" and literal_text:
+            for idx in subj_idxs:
+                ent_obj = entities_list[idx]
+                real_obs = [v for v in ent_obj.get("observations", []) if isinstance(v, str)] if isinstance(ent_obj.get("observations"), list) else []
+                fict_obs = [v for v in ent_obj.get("fictional_observations", []) if isinstance(v, str)] if isinstance(ent_obj.get("fictional_observations"), list) else []
+                if worldview == "real":
+                    moved = [v for v in fict_obs if v.strip() == literal_text]
+                    if moved:
+                        ent_obj["fictional_observations"] = [v for v in fict_obs if v.strip() != literal_text]
+                        for item in moved:
+                            if all(existing.strip() != literal_text for existing in real_obs):
+                                real_obs.append(item)
+                        ent_obj["observations"] = real_obs
+                        changed = True
+                else:
+                    moved = [v for v in real_obs if v.strip() == literal_text]
+                    if moved:
+                        ent_obj["observations"] = [v for v in real_obs if v.strip() != literal_text]
+                        for item in moved:
+                            if all(existing.strip() != literal_text for existing in fict_obs):
+                                fict_obs.append(item)
+                        ent_obj["fictional_observations"] = fict_obs
+                        changed = True
+        elif obj_id is not None:
+            relations_list = content.get("relations")
+            if isinstance(relations_list, list):
+                obj_idxs = _matching_extraction_entity_indexes(conn, kb_id, doc_id, entities_list, obj_id, obj_norms)
+                subj_names = {str(entities_list[i].get("name") or "").strip() for i in subj_idxs if isinstance(entities_list[i], Mapping)}
+                obj_names = {str(entities_list[i].get("name") or "").strip() for i in obj_idxs if isinstance(entities_list[i], Mapping)}
+                for rel_obj in relations_list:
+                    if not isinstance(rel_obj, dict):
+                        continue
+                    raw_type = str(rel_obj.get("type") or "").strip()
+                    rtype, _ = classify_relation_type(raw_type)
+                    rcanon = tbox.canonical_relation_name(rtype) or rtype
+                    if not ({raw_type, rtype, rcanon} & target_preds):
+                        continue
+                    src_name = str(rel_obj.get("source") or "").strip()
+                    tgt_name = str(rel_obj.get("target") or "").strip()
+                    src_match = rel_obj.get("source_id") == subj_id or (src_name and (src_name in subj_names or normalize_name(src_name) in subj_norms))
+                    tgt_match = rel_obj.get("target_id") == obj_id or (tgt_name and (tgt_name in obj_names or normalize_name(tgt_name) in obj_norms))
+                    if src_match and tgt_match and rel_obj.get("worldview") != worldview:
+                        rel_obj["worldview"] = worldview
+                        changed = True
+
+        if changed:
+            conn.execute("UPDATE extractions SET raw_response = ? WHERE id = ?", (json.dumps(content, ensure_ascii=False), ext_id))
+
+
+def set_entity_worldview(
+    conn: sqlite3.Connection,
+    *,
+    kb_id: int,
+    entity_id: str,
+    worldview: Worldview,
+    actor_account_id: int | None = None,
+    reason: str = "",
+) -> dict[str, Any]:
+    """Manually curate an entity's worldview (`human_curated`), enforce I2, sync extraction JSON, bridges, and contradictions without committing."""
+    if worldview not in WORLDVIEWS:
+        raise ValueError(f"invalid worldview: {worldview!r}")
+    shared = _is_shared_kb(conn, kb_id)
+    row = conn.execute("SELECT id, name, norm_name, aliases, props, sources, worldview, worldview_source FROM entities WHERE id=? AND kb_id=?", (entity_id, int(kb_id))).fetchone()
+    if row is None:
+        raise LookupError(f"entity {entity_id} not found in knowledge base {kb_id}")
+
+    props = _json_dict(row["props"])
+    same_as_stripped = False
+    if worldview == "fictional":
+        same_as_stripped = _strip_same_as_to_based_on(props)
+    props_text = json.dumps(props, ensure_ascii=False)
+    conn.execute(
+        "UPDATE entities SET worldview = ?, worldview_source = 'human_curated', props = ?, updated_at = ? WHERE id = ? AND kb_id = ?",
+        (worldview, props_text, time.time(), entity_id, int(kb_id)),
+    )
+
+    _sync_entity_extractions(conn, int(kb_id), entity_id, _entity_norm_names(row), row["sources"], worldview)
+
+    from ..store import inference as tbox_inference
+    from ..store import layer_bridges
+
+    layer_bridges.on_worldview_changed(conn, kb_id=int(kb_id))
+    tbox_inference.detect_and_tag_contradictions(conn, kb_id=int(kb_id), dry_run=False, commit=False)
+    if shared:
+        kb_collab.log_moderation(conn, kb_id=int(kb_id), actor_account_id=actor_account_id, action="unit_worldview_set", target=f"entity:{entity_id}", reason=str(reason or "").strip())
+
+    return {
+        "entity_id": str(entity_id),
+        "worldview": worldview,
+        "worldview_source": "human_curated",
+        "mixed": entity_is_mixed(conn, entity_id, kb_id=int(kb_id)),
+        "same_as_stripped": same_as_stripped,
+    }
+
+
+def set_proposition_worldview(
+    conn: sqlite3.Connection,
+    *,
+    kb_id: int,
+    proposition_id: str,
+    worldview: Worldview,
+    actor_account_id: int | None = None,
+    reason: str = "",
+) -> dict[str, Any]:
+    """Manually curate a proposition's worldview (`human_curated`), clear dispute flag, sync evidence/relations/symmetry/extraction JSON/contradictions without committing."""
+    if worldview not in WORLDVIEWS:
+        raise ValueError(f"invalid worldview: {worldview!r}")
+    shared = _is_shared_kb(conn, kb_id)
+    row = conn.execute(
+        "SELECT id, kb_id, subject_entity_id, predicate, object_entity_id, literal_text, origin, valid_from, valid_to, confidence, provisional FROM propositions WHERE id=? AND kb_id=?",
+        (proposition_id, int(kb_id)),
+    ).fetchone()
+    if row is None:
+        raise LookupError(f"proposition {proposition_id} not found in knowledge base {kb_id}")
+
+    conn.execute(
+        "UPDATE propositions SET worldview = ?, worldview_source = 'human_curated', worldview_disputed = 0 WHERE id = ? AND kb_id = ?",
+        (worldview, proposition_id, int(kb_id)),
+    )
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='proposition_evidence'").fetchone() is not None:
+        conn.execute(
+            "UPDATE proposition_evidence SET worldview = ?, worldview_source = 'human_curated' WHERE proposition_id = ? AND kb_id = ?",
+            (worldview, proposition_id, int(kb_id)),
+        )
+
+    from ..store import db as dbm
+    from ..store import inference as tbox_inference
+
+    subj_id = str(row["subject_entity_id"])
+    obj_id = str(row["object_entity_id"]) if row["object_entity_id"] is not None else None
+    predicate = str(row["predicate"])
+
+    if obj_id is not None and predicate != "observation":
+        dbm._sync_relation_worldview(conn, int(kb_id), subj_id, predicate, obj_id)
+        rel_row = conn.execute("SELECT confidence, provisional, sources FROM relations WHERE kb_id=? AND type=? AND source_id=? AND target_id=?", (int(kb_id), predicate, subj_id, obj_id)).fetchone()
+        tbox_inference.materialize_symmetry_for_edge(
+            conn,
+            kb_id=int(kb_id),
+            source_id=subj_id,
+            target_id=obj_id,
+            rel_type=predicate,
+            confidence=float(rel_row["confidence"]) if rel_row is not None and rel_row["confidence"] is not None else float(row["confidence"]),
+            provisional=bool(rel_row["provisional"]) if rel_row is not None else bool(row["provisional"]),
+            valid_from=row["valid_from"],
+            valid_to=row["valid_to"],
+            sources=_json_str_list(rel_row["sources"]) if rel_row is not None else [],
+            commit=False,
+        )
+
+    _sync_proposition_extractions(conn, int(kb_id), row, worldview)
+    tbox_inference.detect_and_tag_contradictions(conn, kb_id=int(kb_id), dry_run=False, commit=False)
+    if shared:
+        kb_collab.log_moderation(conn, kb_id=int(kb_id), actor_account_id=actor_account_id, action="unit_worldview_set", target=f"proposition:{proposition_id}", reason=str(reason or "").strip())
+
+    check_ids = [subj_id, obj_id] if obj_id is not None else [subj_id]
+    mixed_ids = mixed_entity_ids(conn, int(kb_id), check_ids)
+    return {
+        "proposition_id": str(proposition_id),
+        "worldview": worldview,
+        "worldview_source": "human_curated",
+        "worldview_disputed": False,
+        "subject_entity_id": subj_id,
+        "object_entity_id": obj_id,
+        "subject_mixed": subj_id in mixed_ids,
+        "object_mixed": (obj_id in mixed_ids) if obj_id is not None else False,
+    }

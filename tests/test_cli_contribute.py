@@ -91,7 +91,7 @@ def test_e2e_ingest_of_fiction_gives_no_notice_and_the_document_goes_to_a_theme(
     listed = _json(capsys)["contributions"]
     assert [(c["knowledge_base"], c["source_document"], c["origin"], c["state"], c["approved"]) for c in listed] == [(novels["number"], document, "bulk", "visible", True)]
     assert cli.main(["contribute", "reputation", "--json"]) == 0
-    assert _json(capsys) == {"level": "good", "approval_rate": None, "decisions": 0, "limits": {"pending": 100, "auto_documents": None}}
+    assert _json(capsys) == {"level": "good", "approval_rate": None, "decisions": 0, "worldview_rejections": 0, "limits": {"pending": 100, "auto_documents": None}}
     # A second submission skips the target with the reason.
     assert cli.main([*command[1:], "--json"]) == 0
     assert [(t["state"], t["reason"]) for t in _json(capsys)["submission"]["items"][0]["targets"]] == [("skipped", "contribution_duplicate")]

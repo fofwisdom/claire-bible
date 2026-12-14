@@ -406,11 +406,11 @@ def test_approval_of_a_purged_reviewer_stays_and_a_self_approval_is_no_decision(
         def _decisions() -> list[dict]:
             return kb_collab.decisions_of_account(conn, BEN, since=now - 1, origins=("direct",), reasons=("spam",))
 
-        assert _decisions() == [{"kb_id": 900, "approved": True}]
+        assert _decisions() == [{"kb_id": 900, "approved": True, "reason": None}]
         # The purge of the reviewer keeps the approval in the rate of the contributor (finding 9), and the submission of the purged account has no account (finding 19).
         kb_collab.purge_account(conn, ANN, delete_activity_records=False)
         assert conn.execute("SELECT approved_by_account_id FROM kb_contributions WHERE kb_id=900 AND decided_at IS NOT NULL").fetchone()[0] is None
-        assert _decisions() == [{"kb_id": 900, "approved": True}]
+        assert _decisions() == [{"kb_id": 900, "approved": True, "reason": None}]
         assert [r[0] for r in conn.execute("SELECT account_id FROM kb_submissions")] == [None]
 
         # The agreement of decisions: 901 rejected, 902 and 903 approved by another account, 904 has only the approval of its own reviewer (finding 20). 904 has no decision; 902 and 903 see no majority of the others.

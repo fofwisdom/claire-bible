@@ -97,7 +97,7 @@ def test_e2e_approval_rate_sets_the_level_and_its_effects(world) -> None:  # noq
     _decide(world, BEN, approved=3, rejected=7)
     assert _reputation(world, BEN).level == "limited"
     mine = client.get("/api/reputation", headers=world.ben).json()
-    assert mine == {"level": "limited", "approval_rate": pytest.approx(0.3), "decisions": 10, "limits": {"pending": 20, "auto_documents": 10}}
+    assert mine == {"level": "limited", "approval_rate": pytest.approx(0.3), "decisions": 10, "worldview_rejections": 0, "limits": {"pending": 20, "auto_documents": 10}}
     # ``limited``: a member still contributes directly.
     assert _contribute(world, world.ben, documents[3]).json()["contribution"]["state"] == "visible"
 
@@ -124,7 +124,7 @@ def test_e2e_approval_rate_sets_the_level_and_its_effects(world) -> None:  # noq
     assert set(listing["settings"]) == set(reputation.SETTINGS)
     listed = {row["display_name"]: row for row in listing["accounts"]}
     assert (listed["Ben"]["level"], listed["Ann"]["level"]) == ("low", "good")
-    assert set(listed["Ben"]) == {"account", "display_name", "level", "approval_rate", "decisions"}
+    assert set(listed["Ben"]) == {"account", "display_name", "level", "approval_rate", "decisions", "worldview_rejections"}
     assert client.put("/api/admin/reputations/settings", json={"pending_limit_low": 0}, headers=world.admin).status_code == 400
     assert client.put("/api/admin/reputations/settings", json={"unknown": 1}, headers=world.admin).status_code == 400
     # A setting of the fiction share is not a setting.
@@ -136,7 +136,7 @@ def test_e2e_fiction_in_the_personal_knowledge_base_does_not_change_the_level(wo
     theme = _fictional_theme(world)
     documents = _documents(world, BEN, 2, "Story")
     _mark_fiction(world, BEN, documents, theme["id"])
-    assert world.client.get("/api/reputation", headers=world.ben).json() == {"level": "good", "approval_rate": None, "decisions": 0, "limits": {"pending": 100, "auto_documents": None}}
+    assert world.client.get("/api/reputation", headers=world.ben).json() == {"level": "good", "approval_rate": None, "decisions": 0, "worldview_rejections": 0, "limits": {"pending": 100, "auto_documents": None}}
 
 
 def test_low_level_of_a_reviewer_waits_for_approval_and_the_queue_order(world) -> None:  # noqa: F811
@@ -221,3 +221,182 @@ def test_low_level_has_no_theme_attachment_and_is_no_curation_source(world) -> N
     assert _reputation(world, BEN).level == "low" and labels() == [("Cities", None)]
     refused = client.post(f"{world.base}/curations", json=body, headers=world.ann)
     assert (refused.status_code, refused.json()) == (409, {"error": "source_not_in_theme"})
+
+
+def test_worldview_penalty_weight_and_strikes_unit() -> None:
+    """Weighted wrong_knowledge_type penalties and strike escalation preserve backward-compatible interfaces."""
+    settings = dict(reputation.SETTINGS)
+    assert settings["reputation_worldview_penalty_weight"] == 2.0
+    assert settings["reputation_worldview_strikes_limited"] == 2
+    assert settings["reputation_worldview_strikes_low"] == 4
+
+    # Weighted 3-tuples with reason strings or numeric weights penalize wrong_knowledge_type at 2.0 by default.
+    rate_reason, count_reason = reputation.approval_rate([(1, True)] * 8 + [(1, False, "wrong_knowledge_type")] * 2, min_decisions=10)
+    rate_weight, count_weight = reputation.approval_rate([(1, True)] * 8 + [(1, False, 2.0)] * 2, min_decisions=10)
+    rate_spam, count_spam = reputation.approval_rate([(1, True)] * 8 + [(1, False, "spam")] * 2, min_decisions=10)
+    assert (count_reason, count_weight, count_spam) == (10, 10, 10)
+    assert rate_reason == pytest.approx(8 / 12)
+    assert rate_weight == pytest.approx(8 / 12)
+    assert rate_spam == pytest.approx(0.8)
+
+    # Custom penalty weight applies cleanly.
+    rate_heavy, _ = reputation.approval_rate([(1, True)] * 8 + [(1, False, "wrong_knowledge_type")] * 2, min_decisions=10, worldview_penalty_weight=4.0)
+    assert rate_heavy == pytest.approx(8 / 16)
+
+    # Strike escalation triggers even when rate is None (below min_decisions) or high, and never weakens rate-based low.
+    assert reputation.level_of(None, settings, worldview_rejections=1) == "good"
+    assert reputation.level_of(None, settings, worldview_rejections=2) == "limited"
+    assert reputation.level_of(0.9, settings, worldview_rejections=2) == "limited"
+    assert reputation.level_of(0.1, settings, worldview_rejections=2) == "low"
+    assert reputation.level_of(None, settings, worldview_rejections=4) == "low"
+    assert reputation.level_of(0.9, settings, worldview_rejections=4) == "low"
+
+    # Backward-compatible level_of call without new keys in settings.
+    legacy_settings = {"reputation_approval_rate_limited": 0.5, "reputation_approval_rate_low": 0.2}
+    assert reputation.level_of(0.6, legacy_settings) == "good"
+    assert reputation.level_of(0.3, legacy_settings) == "limited"
+
+    # Validation for the new admin settings.
+    assert reputation._checked("reputation_worldview_penalty_weight", 1.0) == 1.0
+    assert reputation._checked("reputation_worldview_penalty_weight", 10.0) == 10.0
+    assert reputation._checked("reputation_worldview_strikes_limited", 1) == 1
+    assert reputation._checked("reputation_worldview_strikes_low", 4) == 4
+    for bad_key, bad_val in (
+        ("reputation_worldview_penalty_weight", 0.5),
+        ("reputation_worldview_penalty_weight", 10.5),
+        ("reputation_worldview_penalty_weight", True),
+        ("reputation_worldview_penalty_weight", float("nan")),
+        ("reputation_worldview_strikes_limited", 0),
+        ("reputation_worldview_strikes_limited", 1.5),
+        ("reputation_worldview_strikes_low", 0),
+    ):
+        with pytest.raises(ValueError):
+            reputation._checked(bad_key, bad_val)
+
+    rep = reputation.Reputation(account_id=BEN, level="limited", approval_rate=0.6, decisions=10, worldview_rejections=2)
+    assert rep.to_dict() == {"level": "limited", "approval_rate": 0.6, "decisions": 10, "worldview_rejections": 2}
+
+
+def test_e2e_worldview_stewardship_reputation_and_remote_actor(world) -> None:  # noqa: F811
+    """wrong_knowledge_type rejections/removals weigh 2x, escalate on strikes, expose admin settings, and apply to remote actors while leaving personal KB fiction untouched."""
+    client = world.client
+    now = time.time()
+    conn = dbm.connect(world.settings.db_file)
+    try:
+        clock = iter(range(int(now * 1000), int(now * 1000) + 200))
+
+        def _add_decision(account_id: int | None, state: str, *, reason: str | None = None, remote_credit: str | None = None) -> None:
+            ts = now - 3600
+            if remote_credit is None:
+                number = kb_collab.add_contribution(
+                    conn,
+                    kb_id=world.kb["id"],
+                    document_id=None,
+                    origin="direct",
+                    state=state,
+                    contributor_account_id=account_id,
+                    approved_at=ts if state == "visible" else None,
+                    approved_by_account_id=ANN if state == "visible" else None,
+                    now=ts,
+                    now_ms=next(clock),
+                )
+            else:
+                number = kb_collab.add_contribution(
+                    conn,
+                    kb_id=world.kb["id"],
+                    document_id=None,
+                    origin="direct",
+                    state=state,
+                    contributor_account_id=None,
+                    approved_at=ts if state == "visible" else None,
+                    approved_by_account_id=ANN if state == "visible" else None,
+                    remote={"source_kb_iri": None, "source_iri": f"{remote_credit}/documents/{number_suffix(clock)}", "root_iri": f"{remote_credit}/documents/root", "credit_iri": remote_credit},
+                    now=ts,
+                    now_ms=next(clock),
+                )
+            if state in ("rejected", "removed"):
+                kb_collab.update_contribution(conn, number, now=ts, decision_reason=reason, decided_at=ts)
+            else:
+                kb_collab.update_contribution(conn, number, now=ts, decided_at=ts)
+
+        def number_suffix(c) -> int:
+            return next(c)
+
+        # 2 wrong_knowledge_type rejections with < min_decisions (only 2 total) drops Ben to limited.
+        _add_decision(BEN, "rejected", reason="wrong_knowledge_type")
+        _add_decision(BEN, "removed", reason="wrong_knowledge_type")
+        conn.commit()
+        decisions = kb_collab.decisions_of_account(conn, BEN, since=now - 86400, origins=reputation.OWN_ORIGINS, reasons=reputation.COUNTED_REASONS)
+        assert decisions == [
+            {"kb_id": world.kb["id"], "approved": False, "reason": "wrong_knowledge_type"},
+            {"kb_id": world.kb["id"], "approved": False, "reason": "wrong_knowledge_type"},
+        ]
+        rep_two = reputation.compute(conn, BEN, now=now)
+        assert (rep_two.level, rep_two.approval_rate, rep_two.decisions, rep_two.worldview_rejections) == ("limited", None, 2, 2)
+
+        # Add 8 approvals (10 total decisions): rate is 8 / (8 + 2*2) = 8/12, level remains limited via strike count 2.
+        for _ in range(8):
+            _add_decision(BEN, "visible")
+        conn.commit()
+        rep_ten = reputation.compute(conn, BEN, now=now)
+        assert rep_ten.decisions == 10
+        assert rep_ten.worldview_rejections == 2
+        assert rep_ten.approval_rate == pytest.approx(8 / 12)
+        assert rep_ten.level == "limited"
+
+        # 2 more wrong_knowledge_type rejections (total 4 strikes): level drops to low even though unweighted rate would be 8/12.
+        _add_decision(BEN, "rejected", reason="wrong_knowledge_type")
+        _add_decision(BEN, "removed", reason="wrong_knowledge_type")
+        conn.commit()
+        rep_four = reputation.compute(conn, BEN, now=now)
+        assert rep_four.decisions == 12
+        assert rep_four.worldview_rejections == 4
+        assert rep_four.approval_rate == pytest.approx(8 / 16)
+        assert rep_four.level == "low"
+
+        # Remote actor stewardship decisions carry reason and use the same weighted penalty & strike escalation.
+        remote_iri = "https://remote.example/ap/actors/1"
+        _add_decision(None, "visible", remote_credit=remote_iri)
+        _add_decision(None, "rejected", reason="wrong_knowledge_type", remote_credit=remote_iri)
+        _add_decision(None, "removed", reason="wrong_knowledge_type", remote_credit=remote_iri)
+        conn.commit()
+        remote_decisions = kb_collab.decisions_of_remote_actor(conn, remote_iri, since=now - 86400, reasons=reputation.COUNTED_REASONS)
+        assert remote_decisions == [
+            {"kb_id": world.kb["id"], "approved": True, "reason": None},
+            {"kb_id": world.kb["id"], "approved": False, "reason": "wrong_knowledge_type"},
+            {"kb_id": world.kb["id"], "approved": False, "reason": "wrong_knowledge_type"},
+        ]
+        assert reputation.compute_remote(conn, remote_iri, now=now) == ("limited", None, 3)
+        for _ in range(7):
+            _add_decision(None, "visible", remote_credit=remote_iri)
+        conn.commit()
+        r_level, r_rate, r_count = reputation.compute_remote(conn, remote_iri, now=now)
+        assert (r_level, r_count) == ("limited", 10)
+        assert r_rate == pytest.approx(8 / 12)
+    finally:
+        conn.close()
+
+    # E2E API checks: /api/reputation shows low limits (pending=5, auto_documents=0) and worldview_rejections=4.
+    mine = client.get("/api/reputation", headers=world.ben).json()
+    assert mine["level"] == "low"
+    assert mine["worldview_rejections"] == 4
+    assert mine["limits"] == {"pending": 5, "auto_documents": 0}
+
+    # Admin can configure the 3 new settings and invalid values fail with 400.
+    updated = client.put(
+        "/api/admin/reputations/settings",
+        json={"reputation_worldview_penalty_weight": 3.5, "reputation_worldview_strikes_limited": 3, "reputation_worldview_strikes_low": 5},
+        headers=world.admin,
+    )
+    assert updated.status_code == 200
+    assert updated.json()["settings"]["reputation_worldview_penalty_weight"] == 3.5
+    assert updated.json()["settings"]["reputation_worldview_strikes_limited"] == 3
+    assert updated.json()["settings"]["reputation_worldview_strikes_low"] == 5
+    assert client.put("/api/admin/reputations/settings", json={"reputation_worldview_penalty_weight": 12.0}, headers=world.admin).status_code == 400
+    assert client.put("/api/admin/reputations/settings", json={"reputation_worldview_strikes_low": 0}, headers=world.admin).status_code == 400
+
+    # With strikes_low=5 and weight=3.5, 4 wrong_knowledge_type rejections and 8 approvals yield 8 / (8 + 14) = 8/22 (< 0.5, >= 0.2 -> limited).
+    mine_after = client.get("/api/reputation", headers=world.ben).json()
+    assert mine_after["level"] == "limited"
+    assert mine_after["approval_rate"] == pytest.approx(8 / 22)
+    assert mine_after["worldview_rejections"] == 4
