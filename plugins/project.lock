@@ -13,8 +13,8 @@ digest = "sha256:bc962392017d9321d27f5753219bc0de2c57f8de194a73361d9c708b9461f5d
 
 [[plugin]]
 id = "claire.hoyolab"
-revision = 7
-digest = "sha256:9ff81a21eb3a6fffb447b10b361aabe24255ac30c5914f845fe9b4a43bba024d"
+revision = 8
+digest = "sha256:70d6eec5b855128e67db92978b66ffa6a2218a5ca0feab10b72dd60cb7a0c18b"
 
 [[plugin]]
 id = "claire.law_go_kr"

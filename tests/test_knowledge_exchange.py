@@ -30,7 +30,7 @@ from claire.federation.knowledge import remote_kbs
 from claire.ontology.base import normalize_name
 from claire.store import accounts as accounts_store
 from claire.store import themes as themes_store
-from tests.test_contributions import EXTRACTION
+from tests.test_contributions import EXTRACTION, _judged
 from tests.test_fedify_sidecar import _clean_env
 from tests.test_renditions_exchange import DENO, SIDECAR_DIR, _account, _Server
 
@@ -226,8 +226,8 @@ def test_e2e_a_contribution_across_two_real_servers_with_approval_and_a_grant(tm
         b.stop()
 
 
-# A new extraction of the root document on B: one entity changes.
-REVISED = {**EXTRACTION, "entities": [EXTRACTION["entities"][0], {"name": "Incheon", "type": "Concept", "aliases": [], "observations": ["A port city."]}], "relations": [{"source": "Incheon", "target": "Korea", "type": "part_of"}]}
+# A new extraction of the root document on B: one entity changes. Each unit is judged ``real``.
+REVISED = _judged({**EXTRACTION, "entities": [EXTRACTION["entities"][0], {"name": "Incheon", "type": "Concept", "aliases": [], "observations": ["A port city."]}], "relations": [{"source": "Incheon", "target": "Korea", "type": "part_of"}]})
 
 # A job on B: the root document gets a new content and a new extraction, and its revisions start, as the ingest pipeline does after a new fetch (``_start_contribution_revisions``); then the merge jobs run, as the CLI runs them (with the renderer ports of ``claire_bible``).
 _REVISION_JOB = """
@@ -334,13 +334,13 @@ KOREA = ["Korea", "Seoul", "Busan", "Daegu", "Incheon"]
 
 
 def _keyed_documents(server: _Server, account_id: int, documents: dict[str, list[str]]) -> None:
-    """A personal knowledge base of the account (ID 40) with one document, its extraction, and its entities for each item of ``documents`` (name: entities): the keys of the document match (design Section 8.5)."""
+    """A personal knowledge base of the account (ID 40) with one document, its extraction (each unit judged ``real``), and its entities for each item of ``documents`` (name: entities): the keys of the document match (design Section 8.5)."""
     conn = server.db()
     try:
         conn.execute("INSERT INTO knowledge_bases (id, seq, label, is_personal, is_public, created_at, updated_at, account_id, number) VALUES (40, 40, 'personal', 1, 0, 1, 1, ?, 516412345678901240)", (account_id,))
         for name, entities in documents.items():
             text = f"{name}: " + ", ".join(entities) + "."
-            extraction = {"summary": text, "key_claims": [], "entities": [{"name": e, "type": "Concept", "aliases": [], "observations": [f"{e} in {name}."]} for e in entities], "relations": []}
+            extraction = _judged({"summary": text, "key_claims": [], "entities": [{"name": e, "type": "Concept", "aliases": [], "observations": [f"{e} in {name}."]} for e in entities], "relations": []})
             conn.execute("INSERT INTO documents (id, kb_id, title, raw_text, detail, detail_format, url, canonical_url, source_type, content_hash, hidden, fetched_at) VALUES (?, 40, ?, ?, ?, 'adoc', ?, ?, 'web', ?, 0, 1)", (f"doc_{name}", name, text, text, f"https://example.org/{name}", f"https://example.org/{name}", hashlib.sha256(text.encode()).hexdigest()))
             conn.execute("INSERT INTO extractions (kb_id, document_id, provider, model, prompt_version, raw_response, created_at) VALUES (40, ?, 'mock', 'mock', 'test', ?, 1)", (f"doc_{name}", json.dumps(extraction)))
             for entity in entities:

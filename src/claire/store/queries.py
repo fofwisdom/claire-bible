@@ -2396,12 +2396,24 @@ def theme_graph_payload(
         total_docs += int(member["documents"])
         g = graph_json(conn, include_hidden=False, kb_id=kb_id)
         nodes_for_kb: list[dict[str, Any]] = []
+        # The fields of a theme node are those of ThemeGraphEntityItem (a sealed model), not all the fields of a graph_json node: the theme graph has no worldview_source.
         for n in g.get("nodes") or []:
-            node_copy = dict(n)
-            node_copy["kb_number"] = member["kb_number"]
-            node_copy["kb_label"] = member["label"]
-            node_copy["kb_url"] = member["url"]
-            nodes_for_kb.append(node_copy)
+            nodes_for_kb.append(
+                {
+                    "id": n["id"],
+                    "label": n["label"],
+                    "group": n["group"],
+                    "sources": n["sources"],
+                    "obs": n["obs"],
+                    "degree": n["degree"],
+                    "created_at": n["created_at"],
+                    "kb_number": member["kb_number"],
+                    "kb_label": member["label"],
+                    "kb_url": member["url"],
+                    "worldview": n["worldview"],
+                    "mixed": n["mixed"],
+                }
+            )
         per_kb_nodes.append((member, nodes_for_kb))
         for e in g.get("edges") or []:
             raw_edges.append(

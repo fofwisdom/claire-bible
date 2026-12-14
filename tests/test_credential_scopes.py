@@ -155,6 +155,10 @@ KB_ROUTES = [
     ("GET|HEAD", "/api/v1/kbs/{kb}/graph", "readonly", "read"),
     ("GET|HEAD", "/api/v1/kbs/{kb}/entities/{entity_id}", "readonly", "read"),
     ("GET|HEAD", "/api/v1/kbs/{kb}/entities/{entity_id}/neighbors", "readonly", "read"),
+    # WORLDVIEW_INTEGRITY_AND_CURATION_UX_DESIGN.md Section 4.4: the worldview curation of a unit, and the QuickStatements export.
+    ("PATCH", "/api/v1/kbs/{kb}/entities/{entity_id}/worldview", "owner", "maintain"),
+    ("PATCH", "/api/v1/kbs/{kb}/propositions/{proposition_id}/worldview", "owner", "maintain"),
+    ("GET|HEAD", "/api/v1/kbs/{kb}/entities/{entity_id}/wikidata-export", "readonly", "read"),
     ("GET|HEAD", "/api/v1/kbs/{kb}/graph/path", "readonly", "read"),
     ("GET|HEAD", "/api/v1/kbs/{kb}/contributions", "readonly", "read"),
     ("POST", "/api/v1/kbs/{kb}/contributions", "write", "contribute_direct"),

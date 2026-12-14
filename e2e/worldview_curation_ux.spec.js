@@ -8,7 +8,7 @@ test.use({ serviceWorkers: 'block' });
 
 let srv = null;
 const state = {};
-const SCREENSHOT_DIR = '/home/fow/.gemini/antigravity/brain/c20b594b-7505-4b9a-9ef5-08f43bd82216';
+const SCREENSHOT_DIR = path.join('test-results', 'worldview-curation-ux');
 
 const CATALOGS = {
   en: JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'src', 'claire', 'i18n', 'locales', 'en.json'), 'utf8')),
@@ -132,9 +132,7 @@ test.describe.serial('Worldview integrity & curation UX', () => {
     const relFicSeg = body.locator('details.entrel[data-rel="located_in"] li [data-wv-curate-kind="proposition"]');
     await expect(relFicSeg).toBeVisible();
 
-    if (fs.existsSync(SCREENSHOT_DIR)) {
-      await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'curation_entity_ux.png'), fullPage: false });
-    }
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'curation_entity_ux.png'), fullPage: false });
 
     // 1-click curate the fictional observation and fictional relation to real.
     await Promise.all([
@@ -301,9 +299,7 @@ test.describe.serial('Worldview integrity & curation UX', () => {
     await expect(page.locator('.claire-detail-col [data-worldview-rejections="1"]')).toHaveText(modTr('console.js.kb.queue_worldview_rejections_badge', { count: 1 }));
     await expectNoRawKeys(page);
 
-    if (fs.existsSync(SCREENSHOT_DIR)) {
-      await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'curation_moderation_ux.png'), fullPage: false });
-    }
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'curation_moderation_ux.png'), fullPage: false });
     expect(errors).toEqual([]);
   });
 });
