@@ -10,8 +10,10 @@ The level is computed from the data at each use, so a decision takes effect at o
 
 from __future__ import annotations
 
+import math
 import sqlite3
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -23,28 +25,38 @@ OWN_ORIGINS = ("direct", "bulk", "auto")
 
 # Admin settings in ``server_settings``. The first values are the ones of the design; they are not calibrated (the development data has no decisions).
 SHARE_SETTINGS = {"reputation_approval_rate_limited": 0.5, "reputation_approval_rate_low": 0.2}
+WEIGHT_SETTINGS = {"reputation_worldview_penalty_weight": 2.0}
 COUNT_SETTINGS = {
     "reputation_window_days": 180,
     "reputation_min_decisions": 10,
+    "reputation_worldview_strikes_limited": 2,
+    "reputation_worldview_strikes_low": 4,
     "pending_limit_good": 100,
     "pending_limit_limited": 20,
     "pending_limit_low": 5,
     "auto_contribution_limited_documents": 10,
 }
-SETTINGS: dict[str, float] = {**SHARE_SETTINGS, **COUNT_SETTINGS}
+SETTINGS: dict[str, float] = {**SHARE_SETTINGS, **WEIGHT_SETTINGS, **COUNT_SETTINGS}
 
 
 def _checked(key: str, value: Any) -> float:
-    """The value of one setting as a number, or ``ValueError``. A share is in [0, 1]; a count is an integer of 1 or more."""
+    """The value of one setting as a number, or ``ValueError``. A share is in [0, 1]; a weight is in [1, 10]; a count is an integer of 1 or more."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{key} must be a number")
+    numeric = float(value)
+    if not math.isfinite(numeric):
+        raise ValueError(f"{key} must be a finite number")
     if key in SHARE_SETTINGS:
-        if not 0.0 <= float(value) <= 1.0:
+        if not 0.0 <= numeric <= 1.0:
             raise ValueError(f"{key} must be a number from 0 to 1")
-        return float(value)
-    if float(value) != int(value) or int(value) < 1:
+        return numeric
+    if key in WEIGHT_SETTINGS:
+        if not 1.0 <= numeric <= 10.0:
+            raise ValueError(f"{key} must be a number from 1 to 10")
+        return numeric
+    if numeric != int(numeric) or int(numeric) < 1:
         raise ValueError(f"{key} must be an integer of 1 or more")
-    return int(value)
+    return int(numeric)
 
 
 def read_settings(conn: sqlite3.Connection) -> dict[str, float]:
@@ -78,37 +90,80 @@ class Reputation:
     level: str
     approval_rate: float | None
     decisions: int
+    worldview_rejections: int = 0
 
     def to_dict(self) -> dict[str, Any]:
-        return {"level": self.level, "approval_rate": self.approval_rate, "decisions": self.decisions}
+        return {
+            "level": self.level,
+            "approval_rate": self.approval_rate,
+            "decisions": self.decisions,
+            "worldview_rejections": self.worldview_rejections,
+        }
 
 
-def approval_rate(decisions: list[tuple[int, bool]], *, min_decisions: int) -> tuple[float | None, int]:
-    """The approval rate from ``(knowledge base, approved)`` decisions, and the count of decisions.
+def approval_rate(
+    decisions: Sequence[tuple[int, bool] | tuple[int, bool, float | str | None]],
+    *,
+    min_decisions: int,
+    worldview_penalty_weight: float = 2.0,
+) -> tuple[float | None, int]:
+    """The approval rate from ``(knowledge base, approved)`` or ``(knowledge base, approved, weight_or_reason)`` decisions, and the count of decisions.
 
-    The decisions of one knowledge base count for at most one third of all decisions: a knowledge base with more decisions keeps its own rate and gets the weight of one third. None with fewer than ``min_decisions`` decisions.
+    The decisions of one knowledge base count for at most one third of all weighted decisions: a knowledge base with more weighted decisions keeps its own rate and gets the weight of one third. None with fewer than ``min_decisions`` decisions.
     """
     total = len(decisions)
     if total < min_decisions or total == 0:
         return None, total
-    by_kb: dict[int, list[int]] = {}
-    for kb_id, approved in decisions:
-        entry = by_kb.setdefault(int(kb_id), [0, 0])
-        entry[0] += 1
-        entry[1] += 1 if approved else 0
-    cap = total / 3.0
-    weight = sum(min(count, cap) for count, _ in by_kb.values())
-    approved_weight = sum(min(count, cap) * (approved / count) for count, approved in by_kb.values())
+    by_kb: dict[int, list[float]] = {}
+    total_weight = 0.0
+    for item in decisions:
+        if len(item) == 2:
+            kb_id, approved = item
+            item_weight = 1.0
+        elif len(item) == 3:
+            kb_id, approved, extra = item
+            if isinstance(extra, (int, float)) and not isinstance(extra, bool):
+                item_weight = float(extra)
+                if not math.isfinite(item_weight) or item_weight <= 0.0:
+                    raise ValueError("decision weight must be a positive finite number")
+            else:
+                item_weight = float(worldview_penalty_weight) if (not approved and extra == "wrong_knowledge_type") else 1.0
+        else:
+            raise ValueError(f"decision must have 2 or 3 elements, got {len(item)}")
+        entry = by_kb.setdefault(int(kb_id), [0.0, 0.0])
+        entry[0] += item_weight
+        if approved:
+            entry[1] += item_weight
+        total_weight += item_weight
+    if total_weight <= 0.0:
+        return None, total
+    cap = total_weight / 3.0
+    weight = sum(min(kb_weight, cap) for kb_weight, _ in by_kb.values())
+    approved_weight = sum(min(kb_weight, cap) * (kb_approved / kb_weight) for kb_weight, kb_approved in by_kb.values())
     return approved_weight / weight, total
 
 
-def level_of(rate: float | None, settings: dict[str, float]) -> str:
-    """The level from the approval rate. An account with no rate (fewer decisions than the minimum) is ``good``."""
-    if rate is not None and rate < settings["reputation_approval_rate_low"]:
+def level_of(rate: float | None, settings: dict[str, float], *, worldview_rejections: int = 0) -> str:
+    """The level from the approval rate and worldview rejection count. An account with no rate (fewer decisions than the minimum) is ``good`` unless worldview rejections reach a strike threshold."""
+    strikes_low = int(settings.get("reputation_worldview_strikes_low", SETTINGS["reputation_worldview_strikes_low"]))
+    strikes_limited = int(settings.get("reputation_worldview_strikes_limited", SETTINGS["reputation_worldview_strikes_limited"]))
+    if worldview_rejections >= strikes_low or (rate is not None and rate < settings["reputation_approval_rate_low"]):
         return "low"
-    if rate is not None and rate < settings["reputation_approval_rate_limited"]:
+    if worldview_rejections >= strikes_limited or (rate is not None and rate < settings["reputation_approval_rate_limited"]):
         return "limited"
     return "good"
+
+
+def _evaluate_decisions(raw_decisions: list[dict[str, Any]], *, settings: dict[str, float]) -> tuple[str, float | None, int, int]:
+    """Compute ``(level, rate, count, worldview_rejections)`` from raw decision rows."""
+    penalty_weight = float(settings.get("reputation_worldview_penalty_weight", SETTINGS["reputation_worldview_penalty_weight"]))
+    worldview_rejections = sum(1 for row in raw_decisions if not row["approved"] and row.get("reason") == "wrong_knowledge_type")
+    weighted = [
+        (int(row["kb_id"]), bool(row["approved"]), penalty_weight if (not row["approved"] and row.get("reason") == "wrong_knowledge_type") else 1.0)
+        for row in raw_decisions
+    ]
+    rate, count = approval_rate(weighted, min_decisions=int(settings["reputation_min_decisions"]), worldview_penalty_weight=penalty_weight)
+    return level_of(rate, settings, worldview_rejections=worldview_rejections), rate, count, worldview_rejections
 
 
 def compute(conn: sqlite3.Connection, account_id: int, *, now: float | None = None, settings: dict[str, float] | None = None) -> Reputation:
@@ -116,9 +171,9 @@ def compute(conn: sqlite3.Connection, account_id: int, *, now: float | None = No
     ts = time.time() if now is None else now
     settings = read_settings(conn) if settings is None else settings
     since = ts - settings["reputation_window_days"] * 24 * 60 * 60
-    decisions = [(row["kb_id"], row["approved"]) for row in kb_collab.decisions_of_account(conn, int(account_id), since=since, origins=OWN_ORIGINS, reasons=COUNTED_REASONS)]
-    rate, count = approval_rate(decisions, min_decisions=int(settings["reputation_min_decisions"]))
-    return Reputation(int(account_id), level_of(rate, settings), rate, count)
+    raw_decisions = kb_collab.decisions_of_account(conn, int(account_id), since=since, origins=OWN_ORIGINS, reasons=COUNTED_REASONS)
+    computed_level, rate, count, worldview_rejections = _evaluate_decisions(raw_decisions, settings=settings)
+    return Reputation(int(account_id), computed_level, rate, count, worldview_rejections=worldview_rejections)
 
 
 def compute_remote(conn: sqlite3.Connection, actor_iri: str, *, now: float | None = None, settings: dict[str, float] | None = None) -> tuple[str, float | None, int]:
@@ -129,9 +184,9 @@ def compute_remote(conn: sqlite3.Connection, actor_iri: str, *, now: float | Non
     ts = time.time() if now is None else now
     settings = read_settings(conn) if settings is None else settings
     since = ts - settings["reputation_window_days"] * 24 * 60 * 60
-    decisions = [(row["kb_id"], row["approved"]) for row in kb_collab.decisions_of_remote_actor(conn, actor_iri, since=since, reasons=COUNTED_REASONS)]
-    rate, count = approval_rate(decisions, min_decisions=int(settings["reputation_min_decisions"]))
-    return level_of(rate, settings), rate, count
+    raw_decisions = kb_collab.decisions_of_remote_actor(conn, actor_iri, since=since, reasons=COUNTED_REASONS)
+    computed_level, rate, count, _ = _evaluate_decisions(raw_decisions, settings=settings)
+    return computed_level, rate, count
 
 
 def refresh(conn: sqlite3.Connection, account_id: int, *, now: float | None = None) -> Reputation:

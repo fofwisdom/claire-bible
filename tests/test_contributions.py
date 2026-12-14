@@ -370,8 +370,8 @@ def test_e2e_real_knowledge_base_takes_only_the_real_statements_and_fictional_ta
     conn = _db(world)
     try:
         # The preview of a view: the counts before the user confirms (Section 9).
-        assert contributions.transfer_preview(conn, source_kb_id=personal_id, source_document_id=document, target_type="real") == {"refusal": None, "kept_statements": 4, "dropped_statements": 4}
-        assert contributions.transfer_preview(conn, source_kb_id=personal_id, source_document_id=document, target_type="fictional") == {"refusal": None, "kept_statements": 8, "dropped_statements": 0}
+        assert contributions.transfer_preview(conn, source_kb_id=personal_id, source_document_id=document, target_type="real") == {"refusal": None, "kept_statements": 4, "dropped_statements": 4, "projected_from_mixed": True, "requires_text_review": True}
+        assert contributions.transfer_preview(conn, source_kb_id=personal_id, source_document_id=document, target_type="fictional") == {"refusal": None, "kept_statements": 8, "dropped_statements": 0, "projected_from_mixed": False, "requires_text_review": False}
     finally:
         conn.close()
 

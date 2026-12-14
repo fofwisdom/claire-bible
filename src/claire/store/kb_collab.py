@@ -400,7 +400,7 @@ def count_pending_among(conn: sqlite3.Connection, public_ids: list[int]) -> int:
 
 
 def decisions_of_remote_actor(conn: sqlite3.Connection, credit_iri: str, *, since: float, reasons: tuple[str, ...]) -> list[dict[str, Any]]:
-    """The decisions of the reviewers of this server on the contributions that one account of another server offered, since ``since``: ``{"kb_id", "approved"}`` (federation design Section 12.1 rule 5: only the decisions of this server). The rules are those of ``decisions_of_account``. A curation is not a contribution of the account with the credit: only a row without a knowledge base actor as its source counts."""
+    """The decisions of the reviewers of this server on the contributions that one account of another server offered, since ``since``: ``{"kb_id", "approved", "reason"}`` (federation design Section 12.1 rule 5: only the decisions of this server). The rules are those of ``decisions_of_account``. A curation is not a contribution of the account with the credit: only a row without a knowledge base actor as its source counts."""
     rows = conn.execute(
         "SELECT kb_id, state, decision_reason, approved_at, approved_by_account_id, contributor_account_id, decided_at FROM kb_contributions WHERE remote_credit_iri=? AND remote_source_kb_iri IS NULL AND contributor_account_id IS NULL AND origin IN ('direct', 'bulk', 'auto')",
         (credit_iri,),
@@ -409,9 +409,9 @@ def decisions_of_remote_actor(conn: sqlite3.Connection, credit_iri: str, *, sinc
     for row in rows:
         if row["state"] in ("rejected", "removed"):
             if row["decided_at"] is not None and row["decided_at"] >= since and row["decision_reason"] in reasons:
-                out.append({"kb_id": int(row["kb_id"]), "approved": False})
+                out.append({"kb_id": int(row["kb_id"]), "approved": False, "reason": row["decision_reason"]})
         elif row["approved_at"] is not None and row["approved_at"] >= since and approved_by_another(row):
-            out.append({"kb_id": int(row["kb_id"]), "approved": True})
+            out.append({"kb_id": int(row["kb_id"]), "approved": True, "reason": None})
     return out
 
 
@@ -754,7 +754,7 @@ def get_reputation(conn: sqlite3.Connection, account_id: int) -> dict[str, Any] 
 
 
 def decisions_of_account(conn: sqlite3.Connection, account_id: int, *, since: float, origins: tuple[str, ...], reasons: tuple[str, ...]) -> list[dict[str, Any]]:
-    """The decisions of other accounts on the contributions of the account since ``since``: ``{"kb_id", "approved"}``. A rejection or a removal counts only with one of ``reasons``; an approval that a later removal replaced is not an approval."""
+    """The decisions of other accounts on the contributions of the account since ``since``: ``{"kb_id", "approved", "reason"}``. A rejection or a removal counts only with one of ``reasons``; an approval that a later removal replaced is not an approval."""
     marks = ", ".join("?" for _ in origins)
     rows = conn.execute(
         f"SELECT kb_id, state, decision_reason, approved_at, approved_by_account_id, contributor_account_id, decided_at FROM kb_contributions WHERE contributor_account_id=? AND origin IN ({marks})",
@@ -764,10 +764,10 @@ def decisions_of_account(conn: sqlite3.Connection, account_id: int, *, since: fl
     for row in rows:
         if row["state"] in ("rejected", "removed"):
             if row["decided_at"] is not None and row["decided_at"] >= since and row["decision_reason"] in reasons:
-                out.append({"kb_id": int(row["kb_id"]), "approved": False})
+                out.append({"kb_id": int(row["kb_id"]), "approved": False, "reason": row["decision_reason"]})
         elif row["approved_at"] is not None and row["approved_at"] >= since and approved_by_another(row):
             # The approver can be a purged account (``approved_by_account_id`` NULL): the approval still counts.
-            out.append({"kb_id": int(row["kb_id"]), "approved": True})
+            out.append({"kb_id": int(row["kb_id"]), "approved": True, "reason": None})
     return out
 
 

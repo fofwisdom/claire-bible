@@ -763,3 +763,129 @@ def test_remote_recheck_blocks_quarantined_kb_without_mutating_revisions_or_docu
         a.db(_assert_zero_mutations)
     finally:
         a.close()
+
+
+# ---------------------------------------------------------------------------
+# 5. Projection Leakage Guard & Actors Real-KB Fictional Entity Wire Guard
+# ---------------------------------------------------------------------------
+
+
+def test_e2e_projection_leakage_guard_gates_non_reviewers_and_stamps_meta(world, no_llm) -> None:  # noqa: F811
+    """Mixed documents projected to a real KB stamp meta['worldview_projection'], report preview flags, and require pending review for non-reviewers."""
+    client = world.client
+    ben_personal = world.manager.personal_kb_for(BEN).id
+    ann_personal = world.manager.personal_kb_for(ANN).id
+    real_id = int(world.kb["id"])
+
+    doc_mixed_ben = _personal_document(world.settings, world.manager, BEN, "Mixed content with fictional summary narrative " * 3, url="https://example.com/ben-mixed-guard", extraction=_MIXED_EXT)
+    doc_real_ben = _personal_document(world.settings, world.manager, BEN, "Pure real content " * 3, url="https://example.com/ben-real-guard", extraction=_REAL_EXT)
+    doc_mixed_ann = _personal_document(world.settings, world.manager, ANN, "Mixed content by reviewer " * 3, url="https://example.com/ann-mixed-guard", extraction=_MIXED_EXT)
+    doc_mixed_auto = _personal_document(world.settings, world.manager, BEN, "Mixed content via auto direct " * 3, url="https://example.com/ben-auto-guard", extraction=_MIXED_EXT)
+
+    conn = dbm.connect(world.settings.db_file)
+    try:
+        # transfer_preview reports projected_from_mixed & requires_text_review accurately.
+        prev_mixed_real = contributions.transfer_preview(conn, source_kb_id=ben_personal, source_document_id=doc_mixed_ben, target_type="real")
+        assert prev_mixed_real == {"refusal": None, "kept_statements": 1, "dropped_statements": 2, "projected_from_mixed": True, "requires_text_review": True}
+        prev_real_real = contributions.transfer_preview(conn, source_kb_id=ben_personal, source_document_id=doc_real_ben, target_type="real")
+        assert prev_real_real == {"refusal": None, "kept_statements": 1, "dropped_statements": 0, "projected_from_mixed": False, "requires_text_review": False}
+        prev_mixed_fic = contributions.transfer_preview(conn, source_kb_id=ben_personal, source_document_id=doc_mixed_ben, target_type="fictional")
+        assert prev_mixed_fic == {"refusal": None, "kept_statements": 3, "dropped_statements": 0, "projected_from_mixed": False, "requires_text_review": False}
+
+        # direct_mode unit interface also enforces pending review when given source_kb_id/source_document_id.
+        assert contributions.direct_mode(conn, kb_id=real_id, account_id=BEN, is_reviewer=False, is_admin=False, source_kb_id=ben_personal, source_document_id=doc_mixed_ben) == (False, True)
+        assert contributions.direct_mode(conn, kb_id=real_id, account_id=BEN, is_reviewer=False, is_admin=False, source_kb_id=ben_personal, source_document_id=doc_real_ben) == (False, False)
+        assert contributions.direct_mode(conn, kb_id=real_id, account_id=ANN, is_reviewer=True, is_admin=False, source_kb_id=ann_personal, source_document_id=doc_mixed_ann) == (True, False)
+        assert contributions.direct_mode(conn, kb_id=real_id, account_id=1, is_reviewer=False, is_admin=True, source_kb_id=ben_personal, source_document_id=doc_mixed_ben) == (True, False)
+
+        # copy_document stamps meta['worldview_projection'] only when dropped_statements > 0.
+        copied_clean = contributions.copy_document(conn, source_document_id=doc_real_ben, source_kb_id=ben_personal, target_kb_id=real_id, hidden=True)
+        clean_meta = json.loads(conn.execute("SELECT meta FROM documents WHERE id=?", (copied_clean.document_id,)).fetchone()[0] or "{}")
+        assert "worldview_projection" not in clean_meta
+        conn.rollback()
+
+        # Non-reviewer direct/auto contribution (approved=False, pending=False) is forced to pending by _add_copy when dropped_statements > 0.
+        auto_row = contributions.contribute_direct(conn, kb_id=real_id, source_kb_id=ben_personal, source_document_id=doc_mixed_auto, contributor_account_id=BEN, approved=False, pending=False, origin="auto")
+        assert auto_row["state"] == "pending" and auto_row["approved_at"] is None
+        auto_meta = json.loads(conn.execute("SELECT meta FROM documents WHERE id=?", (auto_row["document_id"],)).fetchone()[0])
+        assert auto_meta["worldview_projection"] == {"projected": True, "kept_statements": 1, "dropped_statements": 2, "requires_text_review": True}
+        conn.commit()
+    finally:
+        conn.close()
+
+    # E2E HTTP: Ben (active member, good reputation, non-reviewer) submits mixed doc -> forced pending!
+    resp_mixed = client.post(f"{world.base}/contributions", json={"document": doc_mixed_ben}, headers=world.ben)
+    assert resp_mixed.status_code == 201, resp_mixed.text
+    c_mixed = resp_mixed.json()["contribution"]
+    assert c_mixed["state"] == "pending" and c_mixed["approved"] is False
+
+    # Ben submitting pure real doc still goes straight to visible.
+    resp_real = client.post(f"{world.base}/contributions", json={"document": doc_real_ben}, headers=world.ben)
+    assert resp_real.status_code == 201, resp_real.text
+    assert resp_real.json()["contribution"]["state"] == "visible"
+
+    # Reviewer Ann submitting mixed doc still approves immediately, while copied doc keeps worldview_projection metadata.
+    resp_ann = client.post(f"{world.base}/contributions", json={"document": doc_mixed_ann}, headers=world.ann)
+    assert resp_ann.status_code == 201, resp_ann.text
+    c_ann = resp_ann.json()["contribution"]
+    assert c_ann["state"] == "visible" and c_ann["approved"] is True
+
+    conn = dbm.connect_existing(world.settings.db_file, readonly=True)
+    try:
+        ben_meta = json.loads(conn.execute("SELECT meta FROM documents WHERE id=?", (c_mixed["document"],)).fetchone()[0])
+        ann_meta = json.loads(conn.execute("SELECT meta FROM documents WHERE id=?", (c_ann["document"],)).fetchone()[0])
+        assert ben_meta["worldview_projection"] == {"projected": True, "kept_statements": 1, "dropped_statements": 2, "requires_text_review": True}
+        assert ann_meta["worldview_projection"] == {"projected": True, "kept_statements": 1, "dropped_statements": 2, "requires_text_review": True}
+    finally:
+        conn.close()
+
+    # Moderator rejects Ben's pending projected contribution for leaking fictional text with wrong_knowledge_type -> updates worldview_rejections.
+    rej = client.patch(f"{world.base}/contributions/{c_mixed['number']}", json={"action": "reject", "reason": "wrong_knowledge_type"}, headers=world.ann)
+    assert rej.status_code == 200
+    assert client.get("/api/reputation", headers=world.ben).json()["worldview_rejections"] == 1
+    assert no_llm == []
+
+
+def test_real_shared_kb_wire_entity_with_fictional_worldview_never_emits_same_as(tmp_path: Path, no_llm) -> None:  # noqa: F811
+    """In a real shared KB, a fictional entity (e.g. endpoint kept by projection) never emits sameAs on the wire; identifiers move to basedOn under WIRE_CONTEXT_V3."""
+    a = KfWorld(tmp_path / "wire_guard", "https://a.example")
+    try:
+        a_real = a.client.post("/kb", json={"label": "A Real", "knowledge_type": "real"}, headers=a.headers("ann")).json()["knowledge_base"]
+        real_id = int(a_real["id"])
+
+        def _seed_and_build(conn: sqlite3.Connection) -> dict[str, Any] | None:
+            raw = _extraction_payload(
+                [
+                    {"name": "Seoul", "type": "Place", "worldview": "real", "aliases": [], "observations": ["Capital of South Korea."]},
+                    {"name": "Hong Gildong", "type": "Person", "worldview": "fictional", "aliases": [], "observations": []},
+                ],
+                relations=[{"source": "Hong Gildong", "target": "Seoul", "type": "cites", "worldview": "real"}],
+            )
+            _insert_doc_with_extraction(conn, kb_id=real_id, doc_id="doc_real_with_fic_ent", title="Real Essay Citing Fiction", url="https://example.com/essay", raw_response=raw)
+            pub_id = kb_collab.add_contribution(conn, kb_id=real_id, document_id="doc_real_with_fic_ent", origin="direct", state="visible", contributor_account_id=2, approved_at=a.now, approved_by_account_id=2, now=a.now)
+            conn.execute(
+                "INSERT INTO entities (id, kb_id, type, name, norm_name, aliases, observations, sources, props, created_at, updated_at, worldview) "
+                "VALUES ('ent_seoul', ?, 'Place', 'Seoul', 'seoul', '[]', '[\"Capital of South Korea.\"]', '[\"doc_real_with_fic_ent\"]', '{\"same_as\": [\"wd:Q8684\"]}', 1.0, 1.0, 'real')",
+                (real_id,),
+            )
+            conn.execute(
+                "INSERT INTO entities (id, kb_id, type, name, norm_name, aliases, observations, sources, props, created_at, updated_at, worldview) "
+                "VALUES ('ent_hong', ?, 'Person', 'Hong Gildong', 'hong gildong', '[]', '[]', '[\"doc_real_with_fic_ent\"]', '{\"same_as\": [\"wd:Q1\"]}', 1.0, 1.0, 'fictional')",
+                (real_id,),
+            )
+            kb_row = actors.shared_kb(conn, int(a_real["number"]))
+            contrib = kb_collab.get_contribution(conn, pub_id)
+            assert kb_row is not None and contrib is not None
+            return actors.document_object(conn, kb_row, contrib, origin=a.origin)
+
+        doc_obj = a.db(_seed_and_build)
+        assert doc_obj is not None
+        wrapped = vocabulary.with_context(doc_obj)
+        assert tuple(wrapped["@context"]) == vocabulary.WIRE_CONTEXT_V3
+        assert vocabulary.validate_object(wrapped, top_level=True) == "document"
+        by_name = {e["name"]: e for e in doc_obj[vocabulary.EXTRACTION_OF][vocabulary.ENTITIES]}
+        assert by_name["Seoul"].get("sameAs") == ["wd:Q8684"]
+        assert "sameAs" not in by_name["Hong Gildong"]
+        assert by_name["Hong Gildong"].get("basedOn") == ["wd:Q1"]
+    finally:
+        a.close()
