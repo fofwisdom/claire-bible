@@ -16,7 +16,7 @@
 1. **[코드] 엔진은 외부 의존성이 없다.** 파일 4개를 `src/bible/web/pages.py`의 `_GRAPH_ENGINE_FILES = ("core.js", "simulation.js", "renderers.js", "network.js")` 순서대로 `GRAPH_HTML`에 인라인한다. CDN 스크립트를 추가하지 않는다.
 2. **[코드] `GRAPH_HTML`은 모듈 import 시점에 한 번 만들어진다**(`GRAPH_HTML: str = _build_standalone_graph_html()`). JS를 고친 뒤에는 서버를 재시작해야 화면에 반영된다.
 3. **[코드] 마커 테스트는 정확한 문자열을 검사한다.** `tests/test_graphview.py`의 `test_graph_engine_physics_and_rendering_backends`, `test_graph_engine_interaction_model`, `test_topological_structure_and_isolated_orbit_layout`, `test_adaptive_physics_and_visual_hierarchy_html_markers`가 함수 시그니처, 옵션 이름, 상수 줄을 그대로 찾는다. 이름이나 줄을 바꾸면 테스트도 같이 고친다.
-4. **[결정] 운영 서버에 접근하거나 배포하지 않는다.** 검증은 개발 모드와 그래프 번들로 한다(§11). 운영 배포 상태를 알아야 하면 소유자에게 확인을 요청한다.
+4. **[결정] 운영 서버에 셸로 접근하거나 배포하지 않는다.** 검증은 개발 모드와 그래프 번들로 한다(§11). 운영 배포 상태를 알아야 하면 소유자에게 확인을 요청한다.
 5. **[결정] 그래프 배경은 앱 라이트/다크 테마를 따른다.** Shopify처럼 어두운 캔버스로 고정하지 않는다.
 6. **[결정] Shopify Editions에서는 마우스·터치 상호작용과 명확한 시각 스타일만 차용한다.** 엔티티에 숫자(연결 수 위첨자 등)를 붙이는 식으로 겉모양을 억지로 맞추지 않는다.
 7. **[코드] 앱(`app.js`)은 물리를 켜고 끄지 않는다.** 안정화, 수면, 첫 표시는 엔진이 맡는다. vis-network 시절의 `physics:false` 토글이나 드롭 고정 같은 코드를 되살리지 않는다.
