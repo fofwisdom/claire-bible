@@ -148,7 +148,8 @@ def test_bundle_collects_the_three_subdirectories(tmp_path: Path) -> None:
     _lines(log_dir / "claire" / "api.log", ["api current 1", "api current 2"])
     _lines(log_dir / "claire" / "api.log.2026-11-29", ["api old 1", "api old 2", "api old 3"])
     _lines(log_dir / "claire" / "api.log.2026-11-28", ["api older day"])
-    _lines(log_dir / "claire" / "telegram.log", ["GET https://x.example/a?token=tl7-secret-token&x=1"])
+    # The second line is an old line that a log filter did not scrub: the Bot API file URL has the bot token with the colon in URL encoding.
+    _lines(log_dir / "claire" / "telegram.log", ["GET https://x.example/a?token=tl7-secret-token&x=1", "GET https://api.telegram.org/file/bot123456789%3ATl7BotTokenSecretPart0123456789abc/documents/file_1.pdf"])
     _lines(log_dir / "claire" / "recover-loop.log.2026-11-29", ["loop of a stopped service"])
     _lines(log_dir / "fedify" / "fedify.log", ["\x1b[2m2026-11-30T13:00:00.000Z\x1b[0m WARN  [fedify.sidecar] sidecar line"])
     (log_dir / "fedify" / "fedify.log.2026-11-28.gz").write_bytes(b"\x1f\x8bcompressed")
@@ -163,6 +164,7 @@ def test_bundle_collects_the_three_subdirectories(tmp_path: Path) -> None:
     assert collected["claire/api.log"].splitlines() == ["api old 2", "api old 3", "api current 1", "api current 2"]
     assert collected["claire/recover-loop.log"] == "loop of a stopped service"
     assert "tl7-secret-token" not in collected["claire/telegram.log"] and "REDACTED" in collected["claire/telegram.log"]
+    assert "Tl7BotTokenSecretPart" not in collected["claire/telegram.log"] and "/file/bot***REDACTED***/documents/" in collected["claire/telegram.log"]
     edge = collected["edge/error.log"].splitlines()
     assert edge[0].startswith("2026-11-30T13:42:03.000Z [error] 31#31: *7 upstream timed out") and "tl7-share-secret" not in edge[0]
     assert edge[1] == "2026-11-30T13:42:04.000Z [notice] 1#1: signal process started"

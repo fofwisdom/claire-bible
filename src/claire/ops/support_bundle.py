@@ -102,6 +102,8 @@ _SENSITIVE_KEY_RE = re.compile(
     r"(?i)(?:^|[_\-])(pass(?:word)?|secret|token|api_?key|cookie|bearer|credential|cert|private_?key|auth|authorization|key)(?:$|[_\-])"
 )
 _BEARER_TOKEN_RE = re.compile(r"Bearer\s+[A-Za-z0-9_\-\.]+", re.IGNORECASE)
+# A Telegram bot token "<bot id>:<secret>", also with the colon in URL encoding (%3A) as in a file download URL of the Bot API.
+_TELEGRAM_TOKEN_RE = re.compile(r"(?<!\d)\d{6,}(?::|%3[Aa])[A-Za-z0-9_-]{30,}")
 _URL_SECRET_RE = re.compile(
     r"([?&](?:s|token|access_token|refresh_token|api_key|key|auth|code|state|"
     r"signature|sig|session|password|share)=)[^&#\s]+",
@@ -358,6 +360,7 @@ def sanitize_sensitive_data(obj: Any) -> Any:
         return tuple(sanitize_sensitive_data(item) for item in obj)
     if isinstance(obj, str):
         text = _BEARER_TOKEN_RE.sub("Bearer ***REDACTED***", obj)
+        text = _TELEGRAM_TOKEN_RE.sub("***REDACTED***", text)
         return _URL_SECRET_RE.sub(r"\1***REDACTED***", text)
     return obj
 

@@ -546,6 +546,11 @@ class IngestService:
             return
         server_tier.check_ingest_allowed(self.provider_context, auth_db_path=self.auth_db_path)
 
+    def _require_usable_provider(self) -> None:
+        """An ingest in the API mode stops before the fetch when the job cannot use the API of the account (``provider_error``: a rejected key, a key refused in a worker loop process, an account that is not active). The context of such a job has no STT and no VLM: a fetch would store a document without its transcript or its image descriptions, and the extraction would fail after it (C2)."""
+        if self.provider_error is not None:
+            raise self.provider_error
+
     def _reject_ingest(
         self,
         exc: BaseException,
@@ -634,6 +639,7 @@ class IngestService:
             try:
                 stack.enter_context(self.job_scope())
                 if not client_staging:
+                    self._require_usable_provider()
                     self._reserve_ingest(source)
             except Exception as exc:  # noqa: BLE001 — 예산·동시 작업 상한, 원장 장애 모두 원문 보존 후 실패
                 return self._reject_ingest(
@@ -720,6 +726,7 @@ class IngestService:
             try:
                 stack.enter_context(self.job_scope())
                 if not client_staging:
+                    self._require_usable_provider()
                     self._reserve_ingest(source)
             except Exception as exc:  # noqa: BLE001
                 return self._reject_ingest(

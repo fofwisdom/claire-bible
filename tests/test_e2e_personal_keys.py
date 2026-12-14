@@ -279,3 +279,63 @@ def test_e2e_member_key_works_in_the_bot_process_and_not_in_a_loop_process(tmp_p
         assert sum(r.count for r in provider_keys.list_key_decryptions(auth, account_id=2, limit=50)) == bot_count
     finally:
         auth.close()
+
+
+def test_e2e_recover_loop_does_not_fetch_a_request_of_an_account_with_a_personal_key(tmp_path: Path, gemini_calls, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A restart stops a Telegram ingest of a video URL of a member with a personal key. The recover loop process refuses the key: it does not fetch the URL and stores no document (a fetch without STT gives only the placeholder text of the transcript). The inbox row keeps the URL and tells the cause."""
+    from claire.accounts import provider_policy
+    from claire.ingest import pipeline
+    from claire.ingest.service import IngestServicePool
+
+    data_dir, db_file, settings = _setup(tmp_path)
+    conn = dbm.connect_existing(db_file)
+    try:
+        now = time.time()
+        conn.execute(
+            "INSERT INTO accounts (id, public_id, username, role, status, display_name, created_at, activated_at, updated_at) VALUES (2, 223456789077, 'member_e2e', 'member', 'active', 'Member', ?, ?, ?)",
+            (now, now, now),
+        )
+        accounts_store.AccountStore(conn).set_setting("mode", "network", updated_by=1)
+        conn.commit()
+    finally:
+        conn.close()
+    member_kb = KnowledgeBaseManager(settings).define_kb("Member personal", is_personal=True, account_id=2)
+    app = server.create_app(settings=settings)
+    with TestClient(app, base_url=PUBLIC_URL) as client:
+        client.cookies.clear()
+        put = client.put("/api/me/provider-keys", json={"provider": "gemini", "api_key": MEMBER_KEY}, headers={"Cookie": f"claire_session={_session(db_file, 2)}", "Origin": PUBLIC_URL})
+        assert put.status_code == 200, put.text
+
+    # The Telegram request that a restart stopped: the recover loop finds it as interrupted_by_restart.
+    url = "https://players.example.net/video/index.html?videoId=1"
+    conn = dbm.connect_existing(db_file)
+    try:
+        inbox_id = dbm.log_inbox(conn, source="telegram", payload=url, kind="url", kb_id=member_kb.id, extraction_mode="provider")
+        dbm.update_inbox(conn, inbox_id, status="error", error="interrupted_by_restart", kb_id=member_kb.id)
+    finally:
+        conn.close()
+
+    fetched: list[str] = []
+
+    def _fetch(payload, *args, **kwargs):
+        fetched.append(payload)
+        raise AssertionError("the recover loop must not fetch the URL")
+
+    monkeypatch.setattr(pipeline, "default_fetch", _fetch)
+    monkeypatch.setattr(provider_policy, "_PERSONAL_KEYS_IN_PROCESS", [True])
+    provider_policy.refuse_personal_keys_in_this_process()
+    loop_svc = IngestServicePool(settings, None, theme_manager=KnowledgeBaseManager(settings), account_id=2).get_service(member_kb.id)
+    results = loop_svc.recover_failed(max_attempts=5, stale_received_sec=None)
+
+    assert [(r["inbox_id"], r["status"]) for r in results] == [(inbox_id, "error")]
+    assert str(results[0]["error"]).startswith("provider_not_allowed: "), results
+    assert fetched == []
+    assert gemini_calls == []
+    conn = dbm.connect_existing(db_file)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM documents WHERE kb_id=?", (member_kb.id,)).fetchone()[0] == 0
+        row = conn.execute("SELECT status, document_id, payload, error FROM raw_inbox WHERE id=?", (inbox_id,)).fetchone()
+    finally:
+        conn.close()
+    assert (row["status"], row["document_id"], row["payload"]) == ("error", None, url)
+    assert str(row["error"]).startswith("provider_not_allowed: ")

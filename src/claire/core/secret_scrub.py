@@ -19,6 +19,8 @@ _KEY_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
     re.compile(r"\bsk-[0-9A-Za-z_\-]{16,}"),
     re.compile(r"(?i)(bearer\s+)[0-9A-Za-z._\-~+/=]{8,}"),
     re.compile(r"(?i)([?&](?:key|api_key|access_token)=)[^&\s\"']+"),
+    # A Telegram bot token "<bot id>:<secret>", also with the colon in URL encoding (%3A): the Bot API file download URL has that form, and the registered token does not match it.
+    re.compile(r"(?<!\d)\d{6,}(?::|%3[Aa])[A-Za-z0-9_-]{30,}"),
 )
 
 _lock = threading.Lock()

@@ -144,6 +144,24 @@ def test_setup_telegram_logging_scrubs_secrets(tmp_path: Path) -> None:
         _flush_and_cleanup(log_file)
 
 
+def test_setup_telegram_logging_scrubs_a_bot_token_in_a_file_url(tmp_path: Path) -> None:
+    """The Bot API file download URL has the bot token with the colon in URL encoding (%3A). The registered token does not match that form; telegram.log has neither form."""
+    token = "123456789:BotLogFileUrlSecretPart0123456789ab"
+    register_secret(token)
+    log_file = setup_telegram_logging(tmp_path)
+    assert log_file is not None
+    try:
+        logging.getLogger("httpx").info('HTTP Request: GET https://api.telegram.org/file/bot%s/documents/file_11.pdf "HTTP/1.1 200 OK"', token.replace(":", "%3A"))
+        logging.getLogger("httpx").info('HTTP Request: POST https://api.telegram.org/bot%s/getFile "HTTP/1.1 200 OK"', token)
+        _flush_log_file(log_file)
+        content = log_file.read_text(encoding="utf-8")
+        assert "BotLogFileUrlSecretPart" not in content
+        assert f"/file/bot{REDACTED}/documents/file_11.pdf" in content and f"/bot{REDACTED}/getFile" in content
+    finally:
+        forget_secret(token)
+        _flush_and_cleanup(log_file)
+
+
 @pytest.mark.asyncio
 async def test_on_document_emits_receipt_log_and_captures_inprocess_logs(tmp_path: Path) -> None:
     """on_document writes a User document received line before download/ingest and captures in-process ingest logs in telegram.log."""

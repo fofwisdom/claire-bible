@@ -43,7 +43,7 @@ __all__ = [
 _TEXT_MAX_CHARS = 300
 _LIST_LIMIT = 100
 # A Telegram bot token in an error text (for example in a request URL): "<bot id>:<secret>".
-_TELEGRAM_TOKEN_RE = re.compile(r"\b\d{6,}:[A-Za-z0-9_-]{30,}\b")
+_TELEGRAM_TOKEN_RE = re.compile(r"(?<!\d)\d{6,}(?::|%3[Aa])[A-Za-z0-9_-]{30,}")
 _URL_RE = re.compile(r"https?://[^\s'\"<>]+")
 # server_settings values that are secret material and never go into a bundle.
 _SECRET_SERVER_SETTINGS = frozenset({"id_salt"})
