@@ -3082,3 +3082,100 @@ def test_status_check_runs_one_at_a_time_and_skips_an_idp_that_is_down(test_env)
     assert _account_status(test_env, gina_id) == "active" and _account_status(test_env, hugo_id) == "active"
     with patch.object(OidcClient, "refresh", new_callable=AsyncMock, return_value={}) as refresh:
         assert asyncio.run(idp_status.run_cycle(_status_ctx(test_env))) == {"ok": 2}
+
+
+def test_oauth_and_device_step_up_through_login_uses_oidc_reauth_and_blocks_silent_bypass(test_env):
+    """AUTH-2: /login?notice=reauth_required points IdP links to reauth=1, omits non-reauth providers, enforces auth_time, and blocks silent purpose='login' bypasses."""
+    import base64
+    import hashlib
+    from urllib.parse import parse_qs, quote, urlencode, urlsplit
+
+    member_id, member = _reauth_member(test_env, "oauth_reauth_user", "oauth-reauth-sub")
+
+    # Configure one reauth-capable OIDC provider (google) and one non-reauth OIDC provider (keycloak without reauth settings).
+    path = test_env.settings.data_dir / "auth" / "idp_providers.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    kc_no_reauth = _keycloak_entry()
+    kc_no_reauth["reauth_max_age"] = None
+    kc_no_reauth["reauth_session"] = None
+    data["providers"] = [p for p in data["providers"] if p["id"] == "google"] + [kc_no_reauth]
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    # Register an MCP client and request a write grant with the stale IdP session.
+    dcr = member.post("/oauth/register", json={"client_name": "OIDC Step-up Client", "redirect_uris": ["http://127.0.0.1:9912/cb"], "token_endpoint_auth_method": "none"})
+    assert dcr.status_code == 201
+    client_id = dcr.json()["client_id"]
+    verifier = "oidc-step-up-verifier-0123456789-abcdefghijklmnopqr"
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).decode("ascii").rstrip("=")
+    auth_resp = member.get("/oauth/authorize", params={"response_type": "code", "client_id": client_id, "redirect_uri": "http://127.0.0.1:9912/cb", "code_challenge": challenge, "code_challenge_method": "S256", "scope": "readonly write", "state": "st1"}, follow_redirects=False)
+    assert auth_resp.status_code == 303
+    login_loc = auth_resp.headers["location"]
+    tx = parse_qs(urlsplit(login_loc).query)["tx"][0]
+
+    login_page = member.get(login_loc)
+    assert login_page.status_code == 200
+    assert f'/auth/oidc/google/start?tx={quote(tx, safe="")}&reauth=1' in login_page.text
+    assert "/auth/oidc/keycloak/start" not in login_page.text
+
+    # Direct access to non-reauth provider with reauth=1 fails explicitly.
+    non_reauth = member.get(f"/auth/oidc/keycloak/start?tx={quote(tx, safe='')}&reauth=1", follow_redirects=False)
+    assert non_reauth.status_code == 400 and 'data-auth-message="reauth_not_supported"' in non_reauth.text
+
+    # Stripping &reauth=1 with a stale session on a step-up-gated tx is rejected.
+    silent_tx = member.get(f"/auth/oidc/google/start?tx={quote(tx, safe='')}", follow_redirects=False)
+    assert silent_tx.status_code == 403 and 'data-auth-message="reauth_required"' in silent_tx.text
+
+    # Plain purpose="login" (no tx) with an existing stale session and silent SSO (auth_time=None) does NOT refresh authenticated_at.
+    with patch.object(OidcClient, "create_authorization_url", new_callable=AsyncMock, return_value="https://accounts.google.com/o/oauth2/v2/auth?state=s_plain"):
+        assert member.get("/auth/oidc/google/start", follow_redirects=False).status_code == 302
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        plain_state = str(auth_conn.execute("SELECT state FROM oidc_states WHERE key = ?", (member.cookies.get("claire_oidc_state"),)).fetchone()["state"])
+    finally:
+        auth_conn.close()
+    with patch.object(OidcClient, "exchange_code", new_callable=AsyncMock, return_value={"id_token": "x.y.z", **_OFFLINE}), patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock, return_value=ExternalIdentity(iss="https://accounts.google.com", sub="oauth-reauth-sub")):
+        assert member.get(f"/auth/oidc/google/callback?state={plain_state}&code=c", follow_redirects=False).status_code == 302
+    still_stale = member.get(f"/oauth/authorize?tx={quote(tx, safe='')}", follow_redirects=False)
+    assert still_stale.status_code == 303 and "notice=reauth_required" in still_stale.headers["location"]
+
+    # Completing OIDC step-up via reauth=1 prompts login, checks auth_time, and returns cleanly to /oauth/authorize?tx=...
+    with patch.object(OidcClient, "create_authorization_url", new_callable=AsyncMock, return_value="https://accounts.google.com/o/oauth2/v2/auth?state=s_reauth") as mock_auth_url:
+        start_reauth = member.get(f"/auth/oidc/google/start?tx={quote(tx, safe='')}&reauth=1", follow_redirects=False)
+    assert start_reauth.status_code == 302
+    assert mock_auth_url.call_args.kwargs["extra_params"]["prompt"] == "login"
+    assert mock_auth_url.call_args.kwargs["extra_params"]["max_age"] == "0"
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        reauth_state = str(auth_conn.execute("SELECT state FROM oidc_states WHERE key = ?", (member.cookies.get("claire_oidc_state"),)).fetchone()["state"])
+    finally:
+        auth_conn.close()
+    cb = _finish_reauth(member, reauth_state, ExternalIdentity(iss="https://accounts.google.com", sub="oauth-reauth-sub", auth_time=time.time()))
+    assert cb.status_code == 303 and cb.headers["location"] == f"/oauth/authorize?tx={quote(tx, safe='')}"
+    consent = member.get(cb.headers["location"], follow_redirects=False)
+    assert consent.status_code == 200 and 'name="action" value="approve"' in consent.text
+
+    # Device flow step-up via /login?next=/device?...&notice=reauth_required -> reauth=1 -> /device?...
+    conn = dbm.connect_existing(test_env.settings.db_file)
+    try:
+        conn.execute("UPDATE auth_sessions SET authenticated_at = authenticated_at - 3600 WHERE account_id = ?", (member_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    dev_started = member.post("/oauth/device_authorization", data={"client_id": client_id, "scope": "readonly write"})
+    assert dev_started.status_code == 200
+    user_code = dev_started.json()["user_code"]
+    dev_redir = member.get(f"/device?user_code={quote(user_code, safe='')}", follow_redirects=False)
+    assert dev_redir.status_code == 303 and "notice=reauth_required" in dev_redir.headers["location"]
+    dev_login = member.get(dev_redir.headers["location"])
+    expected_next = quote(f"/device?user_code={user_code}", safe="")
+    assert f"/auth/oidc/google/start?next={expected_next}&reauth=1" in dev_login.text
+    with patch.object(OidcClient, "create_authorization_url", new_callable=AsyncMock, return_value="https://accounts.google.com/o/oauth2/v2/auth?state=s_dev"):
+        assert member.get(f"/auth/oidc/google/start?next={expected_next}&reauth=1", follow_redirects=False).status_code == 302
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        dev_state = str(auth_conn.execute("SELECT state FROM oidc_states WHERE key = ?", (member.cookies.get("claire_oidc_state"),)).fetchone()["state"])
+    finally:
+        auth_conn.close()
+    dev_cb = _finish_reauth(member, dev_state, ExternalIdentity(iss="https://accounts.google.com", sub="oauth-reauth-sub", auth_time=time.time()))
+    assert dev_cb.status_code == 303 and dev_cb.headers["location"] == f"/device?user_code={user_code}"
+    assert member.get(dev_cb.headers["location"], follow_redirects=False).status_code == 200

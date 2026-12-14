@@ -43,7 +43,6 @@ from ..accounts_routes import federation as federation_account_routes
 from ..accounts_routes import federation_lookup, federation_notes, federation_profile
 from ..accounts_routes.common import AccountsContext, open_client_db, open_db
 from ..accounts_routes.console_federation_panels import actor_state
-from ..oauth import _check_public_rate_limit, _parse_request_params
 from ..oauth_cimd import _sanitize_client_name
 from ..principal import PRINCIPAL_STATE_KEY, Principal
 from ..security import client_ip
@@ -424,9 +423,21 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
     async def apps_post(request: Request) -> Response:
         """``POST /api/v1/apps``: register an application. Public, with a limit for each client address (the limit of ``/oauth/register``)."""
-        if not _check_public_rate_limit("mastodon_apps", client_ip(request.scope, ctx.config.trusted_proxies), _APP_RATE_LIMIT):
+        from .. import oauth
+
+        if not oauth._check_public_rate_limit("mastodon_apps", client_ip(request.scope, ctx.config.trusted_proxies), _APP_RATE_LIMIT):
             raise _Refused(429, "Too many application registrations")
-        params = await _params(request)
+        raw_body = bytearray()
+        async for chunk in request.stream():
+            raw_body.extend(chunk)
+            if len(raw_body) > oauth.DCR_MAX_BODY_BYTES:
+                raise _Refused(413, "Request body is too large")
+        body_bytes = bytes(raw_body)
+
+        async def receive() -> dict[str, Any]:
+            return {"type": "http.request", "body": body_bytes, "more_body": False}
+
+        params = await _params(Request(request.scope, receive))
         raw_name = params.get("client_name")
         if not isinstance(raw_name, str) or not raw_name.strip():
             raise _Refused(422, "Validation failed: Application name can't be blank")
@@ -444,8 +455,12 @@ def routes(ctx: AccountsContext) -> list[Route]:
             raise _Refused(422, "Validation failed: Website must be an http or https address")
 
         def _register() -> dict[str, Any]:
+            now = time.time()
             conn = open_db(ctx)
             try:
+                dbm.prune_unused_oauth_clients(conn, older_than=now - dbm.OAUTH_UNUSED_CLIENT_TTL, now=now, api="mastodon")
+                if dbm.count_recent_oauth_client_registrations(conn, since=now - 86400.0, api="mastodon") >= oauth.DCR_DAILY_REGISTRATION_CAP:
+                    raise _Refused(429, "Too many application registrations")
                 return dbm.register_oauth_application(conn, name, uris, scopes=scope, website=website or None)
             finally:
                 conn.close()

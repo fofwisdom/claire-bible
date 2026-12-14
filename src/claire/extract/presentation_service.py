@@ -468,6 +468,8 @@ class PresentationService:
                 compiler_adoc,
                 target_file,
                 doc_id=f"{self.kb_id}:{doc_id}",
+                theme=theme,
+                transition=transition,
             )
             file_size = target_file.stat().st_size
 

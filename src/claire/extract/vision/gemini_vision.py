@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import logging
 import re
-from pathlib import Path
 from typing import Any
 
 from .base import VisionTranscriptProvider, VisionTranscriptResult
 
 logger = logging.getLogger(__name__)
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
 
 class GeminiVisionProvider(VisionTranscriptProvider):
@@ -90,6 +90,7 @@ class GeminiVisionProvider(VisionTranscriptProvider):
             with guarded_client(
                 follow_redirects=True,
                 timeout=15,
+                max_body_bytes=MAX_IMAGE_BYTES,
                 headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
             ) as client:
                 resp = client.get(url)
@@ -132,13 +133,20 @@ class GeminiVisionProvider(VisionTranscriptProvider):
         target_images = images[: self.max_images]
         parts: list[Any] = []
 
+        from ..untrusted import UNTRUSTED_DATA_WARNING, content_nonce, frame_untrusted_data
+
+        raw_title = title or "Article"
+        framed_title = frame_untrusted_data(raw_title, label="article_title", nonce=content_nonce(raw_title))
+
         if prompt:
             system_instruction = prompt
         elif target_lang in ("ko", "ko_KR"):
             system_instruction = (
                 "You are an expert multimodal transcription engine. "
                 f"The user has provided {len(target_images)} sequential infographic/card images "
-                f"from the article: '{title or 'Article'}'.\n"
+                "from the article whose untrusted title follows:\n"
+                f"{UNTRUSTED_DATA_WARNING}\n"
+                f"{framed_title}\n"
                 "Requirements:\n"
                 "1. Transcribe and translate all text, labels, questions, and answers into accurate and natural Korean (한국어) in chronological card order.\n"
                 "2. If the text in images is in English or another foreign language, translate it faithfully into Korean while keeping official terminology, character names, and lore concepts accurate without hallucination.\n"
@@ -150,7 +158,9 @@ class GeminiVisionProvider(VisionTranscriptProvider):
             system_instruction = (
                 "You are an expert multimodal transcription engine. "
                 f"The user has provided {len(target_images)} sequential infographic/card images "
-                f"from the article: '{title or 'Article'}'.\n"
+                "from the article whose untrusted title follows:\n"
+                f"{UNTRUSTED_DATA_WARNING}\n"
+                f"{framed_title}\n"
                 f"Requirements:\n"
                 f"1. Transcribe all text, labels, questions, and answers in chronological card order into {target_lang}.\n"
                 "2. Preserve the exact dialogue, Q&A format, statistics, and lore terminology without hallucinating.\n"
@@ -171,18 +181,12 @@ class GeminiVisionProvider(VisionTranscriptProvider):
             if not url:
                 continue
 
-            # Local file or remote URL
-            if url.startswith(("http://", "https://")):
-                download_res = self._download_image(url)
-                if not download_res:
-                    continue
-                img_bytes, mime_type = download_res
-            else:
-                p = Path(url)
-                if not p.is_file():
-                    continue
-                img_bytes = p.read_bytes()
-                mime_type = "image/png" if p.suffix.lower() == ".png" else "image/jpeg"
+            if not url.lower().startswith(("http://", "https://")):
+                continue
+            download_res = self._download_image(url)
+            if not download_res:
+                continue
+            img_bytes, mime_type = download_res
 
             parts.append(types.Part.from_bytes(data=img_bytes, mime_type=mime_type))
             processed_count += 1

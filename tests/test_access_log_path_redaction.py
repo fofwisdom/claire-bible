@@ -92,3 +92,35 @@ def test_collect_log_files_hides_path_tokens_of_old_lines(tmp_path: Path) -> Non
     # A line of the new form keeps its template, and another path stays.
     assert "path=/entity/{token} " in text
     assert "path=/api/v1/kbs/12/entities/e1 " in text
+
+
+@pytest.mark.parametrize(
+    ("raw_path", "expected_prefix"),
+    [
+        (f"/@alice/support/bundle/{SECRET}", "/@alice/support/bundle/{token}"),
+        (f"/KB/3/invite/{SECRET}", "/KB/3/invite/{code}"),
+        (f"/@Alice/kb/12/silvercord/{SECRET}/graph", "/@Alice/kb/12/silvercord/{token}/graph"),
+        (f"/@alice/support/graph-bundle/{SECRET}", "/@alice/support/graph-bundle/{token}"),
+        (f"/kb/9/entity/{SECRET}", "/kb/9/entity/{token}"),
+    ],
+)
+def test_log_path_redacts_namespaced_secret_paths_before_prefix_parser(raw_path: str, expected_prefix: str) -> None:
+    logged = security._safe_log_path(raw_path, method="GET", inner_path=None)
+    assert SECRET not in logged
+    assert logged == expected_prefix
+
+
+def test_sanitize_sensitive_data_redacts_capability_t_param_and_path_tokens() -> None:
+    payload = {
+        "url": f"https://uc.example.test/p/presentation?id=doc_1234&t={SECRET}&embed=true",
+        "alt_url": f"https://uc.example.test/p/presentation?t={SECRET}",
+        "log_line": f"308 GET /@alice/kb/3/support/bundle/{SECRET} -> /support/bundle/{SECRET}",
+        "nested": [f"GET /invite/{SECRET}"],
+    }
+    sanitized = support_bundle.sanitize_sensitive_data(payload)
+    serialized = repr(sanitized)
+    assert SECRET not in serialized
+    assert sanitized["url"] == "https://uc.example.test/p/presentation?id=doc_1234&t=***REDACTED***&embed=true"
+    assert sanitized["alt_url"] == "https://uc.example.test/p/presentation?t=***REDACTED***"
+    assert sanitized["log_line"] == "308 GET /@alice/kb/3/support/bundle/***REDACTED*** -> /support/bundle/***REDACTED***"
+    assert sanitized["nested"] == ["GET /invite/***REDACTED***"]

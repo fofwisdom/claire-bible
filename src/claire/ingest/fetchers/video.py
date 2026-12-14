@@ -129,10 +129,23 @@ class _MediaDownloadLimits:
         reason = self.duration_reason(float(duration) if isinstance(duration, (int, float)) else None, is_live=bool(info.get("is_live")))
         if reason:
             return self.refuse(reason)
-        urls = [info.get("url"), *(f.get("url") for f in (info.get("formats") or []) if isinstance(f, dict))]
+        urls: list[Any] = [info.get("url"), info.get("manifest_url"), info.get("fragment_base_url")]
+        for frag in info.get("fragments") or []:
+            if isinstance(frag, dict):
+                urls.append(frag.get("url"))
+        for fmt in info.get("formats") or []:
+            if isinstance(fmt, dict):
+                urls.extend((fmt.get("url"), fmt.get("manifest_url"), fmt.get("fragment_base_url")))
+                for frag in fmt.get("fragments") or []:
+                    if isinstance(frag, dict):
+                        urls.append(frag.get("url"))
         for media_url in urls:
-            if not isinstance(media_url, str) or not media_url.lower().startswith(("http://", "https://")):
+            if media_url is None:
                 continue
+            if not isinstance(media_url, str) or not media_url.strip():
+                continue
+            if not media_url.lower().startswith(("http://", "https://")):
+                return self.refuse(f"media download refused: non-http(s) URL {media_url!r}")
             host = urlsplit(media_url).hostname or ""
             if host in self._checked_hosts:
                 continue

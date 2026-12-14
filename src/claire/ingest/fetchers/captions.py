@@ -8,16 +8,13 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
-import tempfile
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
 MAX_CAPTION_BYTES = 8 * 1024 * 1024
-_SAFE_EXT_RE = re.compile(r"^[a-z0-9]{1,8}$")
 _VTT_TIMING_RE = re.compile(
     r"(?m)^(?:\d{2}:)?\d{2}:\d{2}[.,]\d{3}\s+-->\s+"
     r"(?:\d{2}:)?\d{2}:\d{2}[.,]\d{3}(?:[ \t]+.*)?$"
@@ -203,6 +200,7 @@ def _check_caption_url(url: Any) -> None:
 
 
 def _read_caption(candidate: CaptionCandidate, ydl: Any, info: dict[str, Any]) -> str:
+    del ydl
     data = candidate.track.get("data")
     if data is not None:
         text = str(data)
@@ -217,17 +215,34 @@ def _read_caption(candidate: CaptionCandidate, ydl: Any, info: dict[str, Any]) -
     known_size = track.get("filesize") or track.get("filesize_approx")
     if isinstance(known_size, (int, float)) and known_size > MAX_CAPTION_BYTES:
         raise ValueError("caption exceeds size limit")
-    _check_caption_url(track.get("url"))
+    raw_url = str(track.get("url") or "").strip()
+    if not raw_url.lower().startswith(("http://", "https://")):
+        raise ValueError(f"caption URL must be http(s): {raw_url!r}")
+    _check_caption_url(raw_url)
 
-    ext = candidate.format if _SAFE_EXT_RE.fullmatch(candidate.format) else "vtt"
-    with tempfile.TemporaryDirectory(prefix="claire_caption_") as temp_dir:
-        path = Path(temp_dir) / f"caption.{ext}"
-        ydl.dl(str(path), track, subtitle=True)
-        if not path.is_file():
-            raise OSError("caption downloader produced no file")
-        if path.stat().st_size > MAX_CAPTION_BYTES:
-            raise ValueError("caption exceeds size limit")
-        return path.read_text(encoding="utf-8-sig")
+    from ...core.config import get_settings
+    from . import http as http_mod
+    from .base import fetch_settings
+    from .video import _private_network_policy
+
+    allow_private, allowlist = _private_network_policy(fetch_settings(None, get_settings))
+    req_headers: dict[str, str] = {}
+    if isinstance(track.get("http_headers"), dict):
+        for k, v in track["http_headers"].items():
+            if str(k).lower() not in {"host", "content-length", "accept-encoding", "connection", "transfer-encoding"}:
+                req_headers[str(k)] = str(v)
+
+    with http_mod.outbound_deadline(30.0), http_mod.guarded_client(
+        allow_private_networks=allow_private,
+        private_network_allowlist=allowlist,
+        follow_redirects=True,
+        max_body_bytes=MAX_CAPTION_BYTES,
+        timeout=15.0,
+        deadline_seconds=30.0,
+    ) as client, client.stream("GET", raw_url, headers=req_headers) as resp:
+        resp.raise_for_status()
+        raw_bytes = http_mod.read_limited(resp, MAX_CAPTION_BYTES)
+    return raw_bytes.decode("utf-8-sig")
 
 
 def acquire_caption(

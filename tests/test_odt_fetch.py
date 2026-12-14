@@ -307,3 +307,15 @@ def test_extract_odt_xxe_protection():
     hostname = Path("/etc/hostname").read_text(encoding="utf-8").strip() if Path("/etc/hostname").exists() else ""
     if hostname:
         assert hostname not in text
+
+
+def test_extract_odt_text_s_count_clamped_and_handles_invalid():
+    odt_data = _create_sample_odt(
+        paragraphs=[
+            'A<text:s text:c="99999999"/>B<text:s text:c="bad"/>C<text:s text:c="-5"/>D',
+        ],
+        include_table=False,
+    )
+    _title, text, _links, _anchors, err, _images = extract_odt_bytes(odt_data)
+    assert err is None
+    assert "A" + (" " * 1000) + "B C" + "D" in text

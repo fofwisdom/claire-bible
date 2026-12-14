@@ -18,7 +18,7 @@ import secrets
 import sqlite3
 import threading
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Literal
 
@@ -102,6 +102,7 @@ class ThrottleDecision:
     allowed: bool
     # 허용되지 않을 때 다시 시도할 수 있는 시각(epoch 초). 허용이면 None.
     retry_after: float | None
+    prior_retry_after: dict[str, float | None] = field(default_factory=dict)
 
 
 def auth_db_path(data_dir: Path | str) -> Path:
@@ -306,12 +307,10 @@ def _migrate_v12_session_nonce_digests(conn: sqlite3.Connection) -> None:
             rows = conn.execute(f"SELECT session_nonce FROM {table} WHERE session_nonce NOT LIKE 'sha256:%'").fetchall()
             for (nonce,) in rows:
                 conn.execute(f"UPDATE {table} SET session_nonce=? WHERE session_nonce=?", (session_nonce_digest(str(nonce)), nonce))
-    except sqlite3.Error as exc:
-        # The start continues: an IdP session that keeps the old form is not found by its browser session, so its logout token ends nothing, and the next start tries again.
+    except sqlite3.Error:
         conn.execute("ROLLBACK TO SAVEPOINT auth_v12_session_nonce_digests")
         conn.execute("RELEASE SAVEPOINT auth_v12_session_nonce_digests")
-        log.warning("auth.db v12: session nonces are not hashed (%s); the next start tries again", exc)
-        return
+        raise
     conn.execute("RELEASE SAVEPOINT auth_v12_session_nonce_digests")
 
 
@@ -407,7 +406,13 @@ def begin_login_attempt(
     try:
         decision = check_login_throttle(conn, username=username, ip=ip, now=ts)
         if decision.allowed:
+            _user_ip_key, *shared_rules = _throttle_key_rules(username, ip)
+            prior_retry_after: dict[str, float | None] = {}
+            for key, _free, _cap in shared_rules:
+                row = conn.execute("SELECT retry_after FROM login_throttle WHERE key=?", (key,)).fetchone()
+                prior_retry_after[key] = float(row[0]) if row is not None and row[0] is not None else None
             _increment_failures(conn, username=username, ip=ip, ts=ts)
+            decision = replace(decision, prior_retry_after=prior_retry_after)
         conn.commit()
     except BaseException:
         conn.rollback()
@@ -415,10 +420,10 @@ def begin_login_attempt(
     return decision
 
 
-def settle_login_success(conn: sqlite3.Connection, *, username: str, ip: str) -> None:
+def settle_login_success(conn: sqlite3.Connection, *, username: str, ip: str, prior_retry_after: dict[str, float | None] | None = None) -> None:
     """`begin_login_attempt`로 미리 센 시도가 성공했을 때 부른다.
 
-    ``(username, IP)`` 키는 지운다. ``(IP)`` 키와 ``(username)`` 키에서는 미리 센 이 시도 하나만 되돌린다. 성공은 실패가 아니므로 같은 IP의 정상 로그인이 백오프를 쌓지 않게 하고, 그 IP나 그 이름의 다른 실패는 그대로 남긴다. 되돌린 뒤 실패 수가 무료 범위면 ``retry_after``를 지우고, 아니면 그대로 둔다(보수적).
+    ``(username, IP)`` 키는 지운다. ``(IP)`` 키와 ``(username)`` 키에서는 미리 센 이 시도 하나만 되돌린다. 성공은 실패가 아니므로 같은 IP의 정상 로그인이 백오프를 쌓지 않게 하고, 그 IP나 그 이름의 다른 실패는 그대로 남긴다. 되돌린 뒤 실패 수가 무료 범위면 ``retry_after``를 지우고, 아니면 직전 ``retry_after``(없으면 기존 값)를 유지한다.
     """
     (user_ip_key, _free, _cap), *shared_rules = _throttle_key_rules(username, ip)
     with conn:
@@ -433,9 +438,10 @@ def settle_login_success(conn: sqlite3.Connection, *, username: str, ip: str) ->
                 continue
             failures = max(0, int(row[0]) - 1)
             if _throttle_delay(failures, free=free, cap=cap) > 0:
-                conn.execute(
-                    "UPDATE login_throttle SET failures=? WHERE key=?", (failures, key)
-                )
+                if prior_retry_after is not None and key in prior_retry_after:
+                    conn.execute("UPDATE login_throttle SET failures=?, retry_after=? WHERE key=?", (failures, prior_retry_after[key], key))
+                else:
+                    conn.execute("UPDATE login_throttle SET failures=? WHERE key=?", (failures, key))
             else:
                 conn.execute(
                     "UPDATE login_throttle SET failures=?, retry_after=NULL WHERE key=?",

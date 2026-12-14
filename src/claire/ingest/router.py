@@ -139,7 +139,7 @@ def kept_file_fetcher(data_dir: Path, file_ref: str):
     The function reads only ``file_ref``, and only when ``file_ref`` resolves to a regular file inside ``data_dir/raw``. The ``.odt`` sibling rule of ``fetch_file`` does not apply. Raise ``FetchError`` for any other path.
     """
     from .fetchers.base import FetchError
-    from .fetchers.textfile import fetch_file_bytes
+    from .fetchers.textfile import MAX_STAGE_FILE_BYTES, fetch_file_bytes
     from .queue_manager import _safe_raw_file_path
 
     def _fetch(payload: str, *, full_content: bool = False) -> Document:
@@ -148,6 +148,9 @@ def kept_file_fetcher(data_dir: Path, file_ref: str):
         path = _safe_raw_file_path(Path(data_dir), file_ref)
         if path is None:
             raise FetchError("the kept inbound file is not in the raw folder of the server")
+        size = path.stat().st_size
+        if size > MAX_STAGE_FILE_BYTES:
+            raise FetchError(f"file exceeds size limit ({size} > {MAX_STAGE_FILE_BYTES} bytes)")
         return fetch_file_bytes(path.read_bytes(), filename=path.name, full_content=full_content)
 
     return _fetch

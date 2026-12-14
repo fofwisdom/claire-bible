@@ -587,7 +587,7 @@ Update the `FS1` test so static enforcement remains airtight:
    - Classifies every resolved IP via the shared 3-way table (`Section 3.3`):
      - If ALL IPs are `public` -> ALLOW.
      - If ANY IP is `strictly_prohibited`:
-       - Loopback (`127.0.0.0/8`, `::1`, `::ffff:127.0.0.0/104`) is permitted ONLY if legacy env settings (`CLAIRE_ALLOW_PRIVATE_NETWORKS=true` or `CLAIRE_PRIVATE_NETWORK_ALLOWLIST`) explicitly allow it (backward compatibility for local dev tests). An admin UI `private_allowlist` entry NEVER permits loopback!
+       - Loopback (`127.0.0.0/8`, `::1`, `::ffff:127.0.0.0/104`) is permitted in Python fetchers (`http.py::check_ip_safety`, `federation/private_network.py::check_media_host_addresses`) ONLY when explicitly listed in `CLAIRE_PRIVATE_NETWORK_ALLOWLIST` (owner-confirmed rule `SD5`; neither `CLAIRE_ALLOW_PRIVATE_NETWORKS=true` nor an admin UI `private_allowlist` entry opens loopback in Python). In contrast, the development-only Fedify sidecar switch `allow_private_addresses` (active only when `CLAIRE_ENVIRONMENT=development` and `CLAIRE_ALLOW_PRIVATE_NETWORKS=true`) permits loopback for local self-checks while keeping link-local and cloud metadata blocked.
        - Cloud IMDS (`169.254.0.0/16`), link-local (`fe80::/10`), multicast, unspecified, and broadcast are ALWAYS blocked (`"blocked_address"`).
      - If ANY IP is `permitted_private` (and none is `strictly_prohibited`):
        - If `host_matches_allowlist(hostname, admin_allowlist)` -> ALLOW.

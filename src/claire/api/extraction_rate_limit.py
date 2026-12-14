@@ -16,7 +16,7 @@ from __future__ import annotations
 import math
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,14 +25,19 @@ from typing import Any, Literal
 from .principal import Principal
 
 __all__ = [
+    "EXTRACTION_ACCOUNT_RATE_LIMITS",
     "EXTRACTION_RATE_LIMITS",
     "EXTRACTION_RATE_WINDOW_SECONDS",
+    "EXTRACT_ACCOUNT_READ_LIMIT_PER_WINDOW",
+    "EXTRACT_ACCOUNT_STAGE_LIMIT_PER_WINDOW",
+    "EXTRACT_ACCOUNT_SUBMIT_LIMIT_PER_WINDOW",
     "EXTRACT_READ_LIMIT_PER_WINDOW",
     "EXTRACT_STAGE_LIMIT_PER_WINDOW",
     "EXTRACT_SUBMIT_LIMIT_PER_WINDOW",
     "ExtractionBucket",
     "ExtractionRateLimited",
     "ExtractionRateLimiter",
+    "MAX_TRACKED_KEYS",
     "check_extraction_rate",
     "extraction_rate_limiter",
     "grant_key",
@@ -43,17 +48,29 @@ ExtractionBucket = Literal["stage", "read", "submit"]
 
 # The length of the sliding window, in seconds.
 EXTRACTION_RATE_WINDOW_SECONDS = 3600
+# Maximum number of tracked (bucket, key) entries retained in memory (LRU-evicted after expired entries).
+MAX_TRACKED_KEYS = 8192
 # Server fetches (URL, file, re-open) for one grant in one window.
 EXTRACT_STAGE_LIMIT_PER_WINDOW = 120
 # Reads of staged text for one grant in one window (a long document needs some reads).
 EXTRACT_READ_LIMIT_PER_WINDOW = 1200
 # Dry runs and commits for one grant in one window (each dry run can compute embeddings).
 EXTRACT_SUBMIT_LIMIT_PER_WINDOW = 600
+# Aggregate per-account hourly ceilings across all grants of the same account.
+EXTRACT_ACCOUNT_STAGE_LIMIT_PER_WINDOW = 240
+EXTRACT_ACCOUNT_READ_LIMIT_PER_WINDOW = 2400
+EXTRACT_ACCOUNT_SUBMIT_LIMIT_PER_WINDOW = 1200
 
 EXTRACTION_RATE_LIMITS: dict[ExtractionBucket, int] = {
     "stage": EXTRACT_STAGE_LIMIT_PER_WINDOW,
     "read": EXTRACT_READ_LIMIT_PER_WINDOW,
     "submit": EXTRACT_SUBMIT_LIMIT_PER_WINDOW,
+}
+
+EXTRACTION_ACCOUNT_RATE_LIMITS: dict[ExtractionBucket, int] = {
+    "stage": EXTRACT_ACCOUNT_STAGE_LIMIT_PER_WINDOW,
+    "read": EXTRACT_ACCOUNT_READ_LIMIT_PER_WINDOW,
+    "submit": EXTRACT_ACCOUNT_SUBMIT_LIMIT_PER_WINDOW,
 }
 
 
@@ -117,37 +134,80 @@ def oauth_client_of(principal: Principal, *, db_file: str | Path) -> str | None:
 
 
 class ExtractionRateLimiter:
-    """Sliding-window counters for each (bucket, grant). Thread safe; the state is in the memory of the API process (one worker)."""
+    """Sliding-window counters for each (bucket, grant) and (bucket, account). Thread safe; the state is in the memory of the API process (one worker)."""
 
-    def __init__(self, *, limits: dict[ExtractionBucket, int] = EXTRACTION_RATE_LIMITS, window_seconds: int = EXTRACTION_RATE_WINDOW_SECONDS, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        *,
+        limits: dict[ExtractionBucket, int] = EXTRACTION_RATE_LIMITS,
+        account_limits: dict[ExtractionBucket, int] = EXTRACTION_ACCOUNT_RATE_LIMITS,
+        window_seconds: int = EXTRACTION_RATE_WINDOW_SECONDS,
+        max_tracked_keys: int = MAX_TRACKED_KEYS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._limits = dict(limits)
+        self._account_limits = dict(account_limits)
         self._window = int(window_seconds)
+        self._max_keys = max(2, int(max_tracked_keys))
         self._clock = clock
-        self._calls: dict[tuple[str, tuple[str, ...]], deque[float]] = {}
+        self._calls: OrderedDict[tuple[str, tuple[str, ...]], deque[float]] = OrderedDict()
         self._lock = threading.Lock()
 
-    def check(self, bucket: ExtractionBucket, principal: Principal, *, oauth_client_id: str | None) -> ExtractionRateLimited | None:
-        """Count one call. Return ``None`` when the call is in the limit, or the refusal when the bucket is full (the refused call is not counted)."""
-        limit = self._limits[bucket]
-        key = (bucket, grant_key(principal, oauth_client_id=oauth_client_id))
-        now = self._clock()
-        with self._lock:
-            calls = self._calls.setdefault(key, deque())
-            while calls and calls[0] <= now - self._window:
-                calls.popleft()
-            if len(calls) >= limit:
-                retry = max(1, math.ceil(calls[0] + self._window - now))
-                return ExtractionRateLimited(bucket=bucket, limit=limit, window_seconds=self._window, retry_after_seconds=retry)
-            calls.append(now)
-            self._sweep(now)
-            return None
+    @staticmethod
+    def _prune(calls: deque[float], cutoff: float) -> None:
+        while calls and calls[0] <= cutoff:
+            calls.popleft()
 
-    def _sweep(self, now: float) -> None:
-        """Remove the keys whose calls are all out of the window, so the memory does not grow with old grants."""
-        if len(self._calls) < 4096:
+    def _evict(self, cutoff: float) -> None:
+        """Remove expired entries first, then oldest LRU entries until at most ``_max_keys`` remain."""
+        if len(self._calls) <= self._max_keys:
             return
-        for key in [k for k, calls in self._calls.items() if not calls or calls[-1] <= now - self._window]:
+        for key in [k for k, calls in self._calls.items() if not calls or calls[-1] <= cutoff]:
             del self._calls[key]
+        while len(self._calls) > self._max_keys:
+            self._calls.popitem(last=False)
+
+    def check(self, bucket: ExtractionBucket, principal: Principal, *, oauth_client_id: str | None) -> ExtractionRateLimited | None:
+        """Count one call in both the grant bucket and the account bucket. Return ``None`` when both are within limit, or the refusal when either bucket is full (the refused call is not counted in either)."""
+        grant_limit = self._limits[bucket]
+        account_limit = self._account_limits[bucket]
+        g_key = (bucket, grant_key(principal, oauth_client_id=oauth_client_id))
+        a_key = (bucket, ("account", str(principal.account_id)))
+        now = self._clock()
+        cutoff = now - self._window
+        with self._lock:
+            grant_calls = self._calls.get(g_key)
+            if grant_calls is not None:
+                self._prune(grant_calls, cutoff)
+                self._calls.move_to_end(g_key)
+            account_calls = self._calls.get(a_key)
+            if account_calls is not None:
+                self._prune(account_calls, cutoff)
+                self._calls.move_to_end(a_key)
+            if grant_limit <= 0:
+                return ExtractionRateLimited(bucket=bucket, limit=grant_limit, window_seconds=self._window, retry_after_seconds=self._window)
+            if grant_calls is not None and len(grant_calls) >= grant_limit:
+                retry = max(1, math.ceil(grant_calls[0] + self._window - now))
+                self._evict(cutoff)
+                return ExtractionRateLimited(bucket=bucket, limit=grant_limit, window_seconds=self._window, retry_after_seconds=retry)
+            if account_limit <= 0:
+                return ExtractionRateLimited(bucket=bucket, limit=account_limit, window_seconds=self._window, retry_after_seconds=self._window)
+            if account_calls is not None and len(account_calls) >= account_limit:
+                retry = max(1, math.ceil(account_calls[0] + self._window - now))
+                self._evict(cutoff)
+                return ExtractionRateLimited(bucket=bucket, limit=account_limit, window_seconds=self._window, retry_after_seconds=retry)
+            if grant_calls is None:
+                grant_calls = deque()
+                self._calls[g_key] = grant_calls
+            if account_calls is None:
+                account_calls = deque()
+                self._calls[a_key] = account_calls
+            grant_calls.append(now)
+            account_calls.append(now)
+            self._calls.move_to_end(g_key)
+            self._calls.move_to_end(a_key)
+            self._evict(cutoff)
+            return None
 
     def reset(self) -> None:
         with self._lock:

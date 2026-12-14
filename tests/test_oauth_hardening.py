@@ -164,19 +164,25 @@ def test_sweep_deletes_only_old_registered_clients_without_a_grant(tmp_path: Pat
         ended_tx = dbm.register_oauth_client(conn, "Ended transaction", [REGISTERED_REDIRECT])["client_id"]
         recent = dbm.register_oauth_client(conn, "Recent", [REGISTERED_REDIRECT])["client_id"]
         application = dbm.register_oauth_application(conn, "Mastodon app", ["https://app.example/cb"], scopes="read", website=None)["client_id"]
+        granted_app = dbm.register_oauth_application(conn, "Granted app", ["https://app.example/cb"], scopes="read", website=None)["client_id"]
         conn.execute("UPDATE oauth_clients SET created_at=? WHERE client_id<>?", (old, recent))
         dbm.create_oauth_token(conn, granted, account_id=1)
+        dbm.create_oauth_application_token(conn, granted_app, "read", client_name="Granted app", resource=f"{PUBLIC_URL}/api/mastodon", account_id=1, token_family_id="fam-granted-app")
         dbm.revoke_account_oauth_grants(conn, 1)
         dbm.create_oauth_pending_request(conn, client_id=open_tx, redirect_uri=REDIRECT, code_challenge=CHALLENGE)
         dbm.create_oauth_pending_request(conn, client_id=ended_tx, redirect_uri=REDIRECT, code_challenge=CHALLENGE, ttl=-1.0)
         conn.commit()
 
-        assert dbm.prune_unused_oauth_clients(conn) == 2
+        assert dbm.count_recent_oauth_client_registrations(conn, since=now - 86400.0, api="mcp") == 1
+        assert dbm.count_recent_oauth_client_registrations(conn, since=now - 86400.0, api="mastodon") == 0
+        assert dbm.prune_unused_oauth_clients(conn, api="mcp") == 2
         left = {r[0] for r in conn.execute("SELECT client_id FROM oauth_clients")}
-        assert left == {granted, open_tx, recent, application}
+        assert left == {granted, open_tx, recent, application, granted_app}
         assert unused not in left and ended_tx not in left
         assert conn.execute("SELECT COUNT(*) FROM oauth_pending_requests WHERE client_id=?", (ended_tx,)).fetchone()[0] == 0
-        assert dbm.prune_unused_oauth_clients(conn) == 0
+        assert dbm.prune_unused_oauth_clients(conn, api="mcp") == 0
+        assert dbm.prune_unused_oauth_clients(conn) == 1
+        assert {r[0] for r in conn.execute("SELECT client_id FROM oauth_clients")} == {granted, open_tx, recent, granted_app}
     finally:
         conn.close()
 
@@ -370,3 +376,72 @@ def test_production_reads_only_the_host_prefixed_transaction_cookie() -> None:
     assert security.read_oauth_tx_cookie(legacy, secure_cookie=False) == "tx-legacy"
     assert security.read_oauth_tx_cookie(host, secure_cookie=True) == "tx-host"
     assert security.read_oauth_tx_cookie(host, secure_cookie=False) == "tx-host"
+
+
+def test_concurrent_authorization_code_reuse_never_leaves_unrevoked_tokens(client, settings) -> None:
+    import threading
+
+    _activate_owner(settings)
+    client_id = _register(client)
+    fresh = _session(settings)
+    approved = _request(client, "POST", "/oauth/authorize", cookies={"claire_session": fresh}, data={"client_id": client_id, "redirect_uri": REDIRECT, "resource": f"{PUBLIC_URL}/mcp", "state": "s1", "code_challenge": CHALLENGE, "code_challenge_method": "S256", "scope": "readonly", "action": "approve"})
+    assert approved.status_code == 302
+    code = parse_qs(urlsplit(approved.headers["location"]).query)["code"][0]
+
+    barrier = threading.Barrier(2)
+    results: list[tuple[int, dict[str, Any]]] = []
+    lock = threading.Lock()
+
+    def _exchange() -> None:
+        worker_app = server.create_app(cast(Any, settings), SimpleNamespace(provider=SimpleNamespace(name="stub")))
+        with TestClient(worker_app, base_url=PUBLIC_URL) as tc:
+            barrier.wait()
+            resp = tc.post("/oauth/token", data={"grant_type": "authorization_code", "code": code, "client_id": client_id, "redirect_uri": REDIRECT, "code_verifier": VERIFIER})
+            with lock:
+                results.append((resp.status_code, resp.json()))
+
+    threads = [threading.Thread(target=_exchange) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    statuses = sorted(status for status, _ in results)
+    assert statuses == [200, 400], results
+    conn = dbm.connect_existing(settings.db_file)
+    try:
+        issued_token = next(payload["access_token"] for status, payload in results if status == 200)
+        assert accounts_store.validate_oauth_binding(conn, issued_token) is None
+        unrevoked = conn.execute("SELECT COUNT(*) FROM oauth_tokens WHERE revoked_at IS NULL").fetchone()[0]
+        assert unrevoked == 0
+    finally:
+        conn.close()
+
+
+def test_cli_reset_password_ends_all_oauth_access_and_open_codes(settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    from claire import cli as claire_cli
+
+    init_conn = dbm.connect(settings.db_file)
+    dbm.init_db(init_conn)
+    init_conn.close()
+    _activate_owner(settings)
+    conn = dbm.connect_existing(settings.db_file)
+    try:
+        access, _refresh = dbm.create_oauth_token(conn, "cb_dcr_cli", scope="write", account_id=1)
+        dbm.create_oauth_code(conn, client_id="cb_dcr_cli", redirect_uri=REDIRECT, code_challenge=CHALLENGE, account_id=1)
+        device = dbm.create_oauth_device_code(conn, client_id="cb_dcr_cli", scope="write")
+        dbm.approve_oauth_device_code(conn, device["user_code"], 1)
+        tx = dbm.create_oauth_pending_request(conn, client_id="cb_dcr_cli", redirect_uri=REDIRECT, code_challenge=CHALLENGE, account_id=1)
+    finally:
+        conn.close()
+
+    monkeypatch.setattr(claire_cli, "get_settings", lambda: settings)
+    assert claire_cli.main(["reset-password", "--username", USERNAME, "--generate", "--json"]) == 0
+    conn = dbm.connect_existing(settings.db_file)
+    try:
+        assert accounts_store.validate_oauth_binding(conn, access) is None
+        assert conn.execute("SELECT COUNT(*) FROM oauth_codes WHERE account_id=1").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM oauth_device_codes WHERE account_id=1").fetchone()[0] == 0
+        assert dbm.get_oauth_pending_request(conn, tx) is None
+    finally:
+        conn.close()

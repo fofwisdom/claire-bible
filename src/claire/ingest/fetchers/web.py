@@ -642,16 +642,22 @@ def _curl_get_guarded(url: str) -> tuple[int, dict[str, str], bytes, str]:
                 is_literal = True
             except ValueError:
                 is_literal = False
+            resolve_host = ""
+            if not is_literal:
+                try:
+                    resolve_host = host.encode("idna").decode("ascii")
+                except UnicodeError as exc:
+                    raise BlockedAddressError(f"SSRF policy violation: invalid IDN hostname {host!r}") from exc
             try:
                 addresses = system_resolver(host)
-            except OSError as exc:
+            except (OSError, UnicodeError) as exc:
                 raise FetchError(f"Failed to resolve host {host}: {exc}") from exc
             if not addresses:
                 raise FetchError(f"No IP address resolved for {host}")
             check(host, addresses)
             pinned = addresses[0]
-            # curl uses this address for the host and does not resolve it again (no DNS rebinding).
-            session.curl_options = {} if is_literal else {CurlOpt.RESOLVE: [f"{host}:{port}:{'[' + pinned + ']' if ':' in pinned else pinned}"]}
+            # curl uses the punycode address for the host and does not resolve it again (no DNS rebinding).
+            session.curl_options = {} if is_literal else {CurlOpt.RESOLVE: [f"{resolve_host}:{port}:{'[' + pinned + ']' if ':' in pinned else pinned}"]}
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise FetchError(f"The scrapling fetch passed its deadline of {SCRAPLING_TIMEOUT_SECONDS} seconds")
@@ -856,6 +862,9 @@ def render_html_cdp(
         interaction_failed = False
 
         def _page_setup(page) -> None:
+            ctx = getattr(page, "context", None)
+            if ctx is not None and hasattr(ctx, "route"):
+                ctx.route("**/*", guard)
             page.route("**/*", guard)
 
         def _page_action(page) -> None:
@@ -891,7 +900,7 @@ def render_html_cdp(
             "retries": 1,
             "google_search": False,
             "block_webrtc": True,
-            "additional_args": {"service_workers": "block"},
+            "additional_args": {"service_workers": "block", "ignore_https_errors": False},
             "extra_flags": [
                 # The api container runs with the default seccomp profile of Docker, which refuses the user namespaces that the Chromium sandbox needs; Playwright adds this flag also by default. The network boundary above does not depend on the sandbox.
                 "--no-sandbox",
@@ -900,18 +909,26 @@ def render_html_cdp(
                 f"--proxy-server={_NO_NETWORK_PROXY}",
                 "--proxy-bypass-list=<-loopback>",
                 "--dns-prefetch-disable",
+                "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
             ],
         }
         executable = _system_chromium_executable()
         if executable:
             kwargs["executable_path"] = executable
+        raw_body: bytes | None = None
         response = StealthyFetcher.fetch(url, **kwargs)
         if not interaction_failed:
-            html = response.body.decode("utf-8", errors="replace")
+            raw_body = response.body
     except Exception:  # noqa: BLE001
-        html = ""
+        raw_body = None
     if guard.refusal is not None:
         raise guard.refusal
+    if raw_body is not None:
+        if len(raw_body) > BROWSER_MAX_TOTAL_BYTES:
+            from .http import ResponseTooLarge
+
+            raise ResponseTooLarge(f"Rendered HTML too large: {len(raw_body)} > {BROWSER_MAX_TOTAL_BYTES} bytes")
+        html = raw_body.decode("utf-8", errors="replace")
     return html
 
 

@@ -84,7 +84,10 @@ def _extract_inline(elem: ET._Element, links: list[str], anchors: dict[str, str]
     for child in elem:
         tag = child.tag
         if tag == f"{{{NS['text']}}}s":
-            cnt = int(child.get(f"{{{NS['text']}}}c", "1"))
+            try:
+                cnt = max(0, min(int(child.get(f"{{{NS['text']}}}c", "1")), 1000))
+            except ValueError:
+                cnt = 1
             parts.append(" " * cnt)
         elif tag == f"{{{NS['text']}}}tab":
             parts.append("\t")

@@ -50,6 +50,7 @@ from .pipeline import (
     provider_effort,
     ingest,
 )
+from .queue_manager import _safe_raw_file_path
 from .router import fetch as default_fetch
 from .router import kept_file_fetcher, require_http_source
 
@@ -2579,9 +2580,10 @@ class IngestService:
                 cname = row["file_name"] or cdata.get("attachment_name") or "attachment"
                 ceffort = cdata.get("effort")
                 cfull = bool(cdata.get("full_content", True))
-                if curl and Path(row["file_ref"]).exists():
+                safe_file = _safe_raw_file_path(Path(self.s.data_dir), row["file_ref"])
+                if curl and safe_file is not None:
                     rep = self.ingest_composite(
-                        Path(row["file_ref"]),
+                        safe_file,
                         cname,
                         curl,
                         source="manual-retry",
@@ -2711,10 +2713,11 @@ class IngestService:
                         cname = row["file_name"] or cdata.get("attachment_name") or "attachment"
                         ceffort = cdata.get("effort")
                         cfull = bool(cdata.get("full_content", True))
-                        if curl and Path(row["file_ref"]).exists():
+                        safe_file = _safe_raw_file_path(Path(self.s.data_dir), row["file_ref"])
+                        if curl and safe_file is not None:
                             step_cb("복합 원문 재수집 및 파이프라인 재실행 중...")
                             rep = self.ingest_composite(
-                                Path(row["file_ref"]),
+                                safe_file,
                                 cname,
                                 curl,
                                 source="recover",

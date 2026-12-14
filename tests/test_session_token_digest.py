@@ -173,3 +173,64 @@ def test_a_logout_token_ends_the_browser_session_through_the_digest_link(tmp_pat
     finally:
         auth.close()
         conn.close()
+
+
+def test_v89_migration_fails_closed_on_sqlite_error(tmp_path: Path) -> None:
+    import pytest
+
+    conn = _db(tmp_path)
+    try:
+        now = time.time()
+        clear = "legacy-fail-closed-token-0123456789abcdef"
+        conn.execute("INSERT INTO auth_sessions (nonce, session_token, approved, created_at, expires_at, scope, account_id) VALUES (?, ?, 1, ?, ?, 'owner', 1)", (clear, clear, now - DAY, now + DAY))
+        conn.execute("UPDATE meta SET value='88' WHERE key='schema_version'")
+        conn.execute("CREATE TRIGGER fail_v89_hash BEFORE UPDATE ON auth_sessions BEGIN SELECT RAISE(ABORT, 'forced v89 failure'); END;")
+        conn.commit()
+
+        with pytest.raises(sqlite3.Error, match="forced v89 failure"):
+            dbm.init_db(conn)
+        assert dbm.stored_schema_version(conn) == 88
+        assert clear in _row_values(conn)
+    finally:
+        conn.close()
+
+
+def test_live_session_refs_enforce_absolute_max_age_and_max_expires_at(tmp_path: Path) -> None:
+    from claire.notifications import sender
+    from claire.ops import support_bundle_notifications as sbn
+
+    conn = _db(tmp_path)
+    try:
+        now = time.time()
+        accounts_store.AccountStore(conn).complete_setup(1, username="notif_owner", display_name="Owner")
+        live_tok = accounts_store.create_account_session(conn, account_id=1, now=now)
+        aged_tok = accounts_store.create_account_session(conn, account_id=1, now=now)
+        idp_expired_tok = accounts_store.create_account_session(conn, account_id=1, now=now, max_age_seconds=60.0)
+        conn.execute("UPDATE auth_sessions SET created_at=?, expires_at=? WHERE session_token=?", (now - dbm.SESSION_ABSOLUTE_MAX_AGE - 10, now + DAY, dbm.hash_session_token(aged_tok)))
+        conn.execute("UPDATE auth_sessions SET expires_at=? WHERE session_token=?", (now + DAY, dbm.hash_session_token(idp_expired_tok)))
+        conn.commit()
+
+        expected = {dbm.session_credential_id(dbm.hash_session_token(live_tok))}
+        assert sender._live_session_refs(conn, 1, now + 120) == expected
+        assert sbn._live_session_refs(conn, now + 120) == {1: expected}
+    finally:
+        conn.close()
+
+
+def test_set_document_hidden_bumps_kb_visibility_epoch(tmp_path: Path) -> None:
+    conn = _db(tmp_path)
+    try:
+        now = time.time()
+        conn.execute("INSERT INTO documents (id, title, raw_text, fetched_at, kb_id) VALUES ('doc-1', 'T', 'Body', ?, 0)", (now,))
+        conn.commit()
+        before = int(conn.execute("SELECT visibility_epoch FROM knowledge_bases WHERE id=0").fetchone()[0])
+
+        assert dbm.set_document_hidden(conn, "doc-1", True, kb_id=0) is True
+        after_hide = int(conn.execute("SELECT visibility_epoch FROM knowledge_bases WHERE id=0").fetchone()[0])
+        assert after_hide == before + 1
+
+        assert dbm.set_document_hidden(conn, "doc-1", False, kb_id=0) is True
+        after_unhide = int(conn.execute("SELECT visibility_epoch FROM knowledge_bases WHERE id=0").fetchone()[0])
+        assert after_unhide == after_hide
+    finally:
+        conn.close()

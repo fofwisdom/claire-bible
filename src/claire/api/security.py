@@ -11,6 +11,7 @@ import json
 import logging
 import re
 import secrets
+import sqlite3
 import time
 import traceback
 from collections.abc import Mapping
@@ -1890,6 +1891,7 @@ def _bind_account(
     account_id: int,
     credential_id: str,
     authenticated_at: float | None,
+    client_id: str | None = None,
 ) -> _Credential | None:
     """자격증명의 계정을 읽는다. 계정이 없거나 자격증명을 받지 않는 상태면 None(없는 자격증명과 같다, §8.2)."""
     try:
@@ -1909,6 +1911,7 @@ def _bind_account(
         entity_language=account.entity_language,
         time_zone=account.time_zone,
         time_zone_seen=account.time_zone_seen,
+        client_id=client_id,
     )
 
 
@@ -1965,12 +1968,21 @@ async def _validate_oauth_token(config: WebRuntimeConfig, token: str) -> _Creden
                 binding = accounts_store.validate_oauth_binding(conn, token, expected_resource=expected_resource)
                 if binding is None:
                     return None
+                client_id = getattr(binding, "client_id", None)
+                if not client_id and hasattr(conn, "execute"):
+                    try:
+                        row = conn.execute("SELECT client_id FROM oauth_tokens WHERE token=?", (dbm.hash_oauth_secret(token),)).fetchone()
+                        if row is not None and row["client_id"]:
+                            client_id = str(row["client_id"])
+                    except sqlite3.Error:
+                        pass
                 return _bind_account(
                     conn,
                     scope=binding.scope,
                     account_id=binding.account_id,
                     credential_id=binding.credential_id,
                     authenticated_at=None,
+                    client_id=client_id,
                 )
             finally:
                 conn.close()
@@ -2747,13 +2759,23 @@ class AuthenticationMiddleware:
         await self.app(scope, receive, send)
 
 
+_NAMESPACE_PREFIX_RE = re.compile(r"^((?:/@[^/]+)?(?:/kb/[^/]+)?)(/.*)$", re.IGNORECASE)
+
+
 def _redact_secret_path(method: str, path: str, inner_path: str | None) -> str:
     """``path`` without the value of a secret path parameter (``SECRET_PATH_PARAMETERS``).
 
     ``inner_path`` is the path without the namespace prefix (``ParsedPrefix.inner_path``), or ``None`` when no prefix was parsed. A path of a route with a secret parameter becomes the namespace prefix and the route template of ``lookup_route_key`` (``/silvercord/{token}/graph``). A path that no route takes but that starts with such a route part (another method, another rest) gets only that part as a template (``/support/bundle/{token}/x``).
     """
-    inner = path if inner_path is None or not path.endswith(inner_path) else inner_path
-    prefix = path[: len(path) - len(inner)]
+    if inner_path is not None and path.endswith(inner_path):
+        inner = inner_path
+        prefix = path[: len(path) - len(inner)]
+    else:
+        ns_match = _NAMESPACE_PREFIX_RE.match(path)
+        if ns_match is not None and ns_match.group(1):
+            prefix, inner = ns_match.group(1), ns_match.group(2)
+        else:
+            prefix, inner = "", path
     for regex, head in _SECRET_PATH_HEADS:
         match = regex.match(inner)
         if match is not None:

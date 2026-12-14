@@ -12,6 +12,8 @@ const DNS: Record<string, { address: string; family: number }[]> = {
   "loop.devnet.example": [{ address: "127.0.0.1", family: 4 }],
   "mapped.devnet.example": [{ address: "::ffff:169.254.169.254", family: 6 }],
   "aws6.devnet.example": [{ address: "fd00:ec2::254", family: 6 }],
+  "nat64.devnet.example": [{ address: "64:ff9b::169.254.169.254", family: 6 }],
+  "nat64loop.devnet.example": [{ address: "64:ff9b::127.0.0.1", family: 6 }],
   "alibaba.devnet.example": [{ address: "100.100.100.200", family: 4 }],
   "mixed.devnet.example": [{ address: "10.0.0.8", family: 4 }, { address: "::1", family: 6 }],
 };
@@ -21,8 +23,8 @@ const resolve = (hostname: string) => {
   return records ? Promise.resolve(records) : Promise.reject(new Error("ENOTFOUND"));
 };
 
-Deno.test("isAlwaysBlockedAddress: link-local, unspecified, and metadata addresses, also as IPv4-mapped IPv6; loopback is permitted", () => {
-  for (const address of ["169.254.169.254", "::ffff:169.254.169.254", "fe80::1", "0.0.0.0", "::", "100.100.100.200", "::ffff:100.100.100.200", "fd00:ec2::254", "fe80::1%eth0", "not-an-ip"]) {
+Deno.test("isAlwaysBlockedAddress: link-local, unspecified, multicast, broadcast, NAT64, and metadata addresses, also as IPv4-mapped IPv6; loopback is permitted", () => {
+  for (const address of ["169.254.169.254", "::ffff:169.254.169.254", "fe80::1", "0.0.0.0", "::", "100.100.100.200", "::ffff:100.100.100.200", "fd00:ec2::254", "224.0.0.1", "239.255.255.250", "::ffff:224.0.0.1", "ff02::1", "255.255.255.255", "::ffff:255.255.255.255", "64:ff9b::169.254.169.254", "64:ff9b::127.0.0.1", "64:ff9b:1::1", "fe80::1%eth0", "not-an-ip"]) {
     assert.equal(isAlwaysBlockedAddress(address), true, address);
   }
   for (const address of ["127.0.0.1", "127.9.9.9", "::1", "::ffff:127.0.0.1", "10.0.0.1", "172.20.0.5", "192.168.1.1", "100.64.0.1", "fd00::1", "::ffff:10.0.0.1", "93.184.216.34", "2606:2800:220:1::1"]) {
@@ -83,7 +85,7 @@ Deno.test("pinnedFetch with the development switch refuses link-local and metada
   };
   const post = pinnedFetch(transport, () => DEV);
   assert.equal((await post(new Request("http://peer.devnet.example/inbox", { method: "POST", body: "{}" }))).status, 202);
-  for (const url of ["http://aws6.devnet.example/inbox", "http://alibaba.devnet.example/inbox", "http://169.254.169.254/inbox", "http://[::ffff:169.254.169.254]/inbox"]) {
+  for (const url of ["http://aws6.devnet.example/inbox", "http://nat64.devnet.example/inbox", "http://nat64loop.devnet.example/inbox", "http://alibaba.devnet.example/inbox", "http://169.254.169.254/inbox", "http://[::ffff:169.254.169.254]/inbox", "http://224.0.0.1/inbox", "http://255.255.255.255/inbox", "http://[ff02::1]/inbox"]) {
     await assert.rejects(() => post(new Request(url, { method: "POST", body: "{}" })), PrivateAddressError, url);
   }
   assert.deepEqual(connects, ["172.20.0.5:80"]);

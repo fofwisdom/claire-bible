@@ -40,14 +40,17 @@ class _SlideRendererAdapter:
     def prepare_presentation_adoc_for_compile(self, adoc: str, *, theme: str = "night", transition: str = "slide", customcss: str | None = "/static/css/reveal-claire.css", revealjsdir: str | None = "/static/vendor/reveal.js") -> str:
         return slides.prepare_presentation_adoc_for_compile(adoc, theme=theme, transition=transition, customcss=customcss, revealjsdir=revealjsdir)
 
-    def compile_presentation_html(self, adoc_content: str, output_path: Path, *, timeout_sec: float = 30.0, doc_id: str | None = None) -> Any:
-        return slides.compile_presentation_html(adoc_content, output_path, timeout_sec=timeout_sec, doc_id=doc_id)
+    def compile_presentation_html(self, adoc_content: str, output_path: Path, *, timeout_sec: float = 30.0, doc_id: str | None = None, theme: str | None = None, transition: str | None = None) -> Any:
+        return slides.compile_presentation_html(adoc_content, output_path, timeout_sec=timeout_sec, doc_id=doc_id, theme=theme, transition=transition)
 
     def find_asciidoctor_executable(self) -> list[str] | None:
         return slides.find_asciidoctor_executable()
 
     def inject_hud_toolbar(self, html_content: str) -> str:
         return slides.inject_hud_toolbar(html_content)
+
+    def needs_hud_upgrade(self, html_content: str) -> bool:
+        return slides.needs_hud_upgrade(html_content)
 
     def render_unready_presentation_page(self, *, title: str, status: str, back_url: str | None = None, error_message: str | None = None) -> str:
         return slides.render_unready_presentation_page(title=title, status=status, back_url=back_url, error_message=error_message)

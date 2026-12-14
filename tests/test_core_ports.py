@@ -45,7 +45,7 @@ class _FakeSlideRenderer:
     def prepare_presentation_adoc_for_compile(self, adoc: str, *, theme: str = "night", transition: str = "slide", customcss: str | None = "/static/css/reveal-claire.css", revealjsdir: str | None = "/static/vendor/reveal.js") -> str:
         return adoc
 
-    def compile_presentation_html(self, adoc_content: str, output_path: Path, *, timeout_sec: float = 30.0, doc_id: str | None = None) -> Any:
+    def compile_presentation_html(self, adoc_content: str, output_path: Path, *, timeout_sec: float = 30.0, doc_id: str | None = None, theme: str | None = None, transition: str | None = None) -> Any:
         return (output_path, 0)
 
     def find_asciidoctor_executable(self) -> list[str] | None:
@@ -53,6 +53,9 @@ class _FakeSlideRenderer:
 
     def inject_hud_toolbar(self, html_content: str) -> str:
         return html_content
+
+    def needs_hud_upgrade(self, html_content: str) -> bool:
+        return False
 
     def render_unready_presentation_page(self, *, title: str, status: str, back_url: str | None = None, error_message: str | None = None) -> str:
         return f"<html>{title}:{status}</html>"
@@ -171,6 +174,7 @@ def test_real_render_modules_satisfy_port_protocols() -> None:
         compile_presentation_html = staticmethod(converter.compile_presentation_html)
         find_asciidoctor_executable = staticmethod(converter.find_asciidoctor_executable)
         inject_hud_toolbar = staticmethod(hud.inject_hud_toolbar)
+        needs_hud_upgrade = staticmethod(hud.needs_hud_upgrade)
         render_unready_presentation_page = staticmethod(views.render_unready_presentation_page)
         validate_presentation_style = staticmethod(preprocessor.validate_presentation_style)
         nonce_trusted_deck_scripts = staticmethod(hud.nonce_trusted_deck_scripts)

@@ -55,7 +55,7 @@ class SlideRendererPort(Protocol):
         """Prepare AsciiDoc slide source for reveal.js compilation."""
         ...
 
-    def compile_presentation_html(self, adoc_content: str, output_path: Path, *, timeout_sec: float = 30.0, doc_id: str | None = None) -> Any:
+    def compile_presentation_html(self, adoc_content: str, output_path: Path, *, timeout_sec: float = 30.0, doc_id: str | None = None, theme: str | None = None, transition: str | None = None) -> Any:
         """Compile AsciiDoc slide source into a reveal.js HTML file."""
         ...
 
@@ -65,6 +65,10 @@ class SlideRendererPort(Protocol):
 
     def inject_hud_toolbar(self, html_content: str) -> str:
         """Inject the presentation HUD toolbar into compiled reveal.js HTML."""
+        ...
+
+    def needs_hud_upgrade(self, html_content: str) -> bool:
+        """Return True when compiled reveal.js HTML needs HUD injection or upgrade."""
         ...
 
     def render_unready_presentation_page(self, *, title: str, status: str, back_url: str | None = None, error_message: str | None = None) -> str:

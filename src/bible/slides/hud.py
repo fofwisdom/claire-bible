@@ -278,6 +278,7 @@ html.is-embedded #cb-hud, body.is-embedded #cb-hud {
   <button id="cb-hud-sharecopybtn" data-cb-action="copy-share">✓ 복사됨</button>
 </div>
 
+<!-- Claire Bible HUD Script -->
 <script>
 (function() {
   const hud = document.getElementById('cb-hud');
@@ -643,6 +644,7 @@ html.is-embedded #cb-hud, body.is-embedded #cb-hud {
   window.addEventListener('resize', fitCodeBlocks);
 })();
 </script>
+<!-- End Claire Bible HUD Script -->
 <!-- End Claire Bible Presentation HUD Toolbar -->
 """
 
@@ -696,7 +698,7 @@ def inject_hud_toolbar(html_content: str) -> str:
     if "<!-- Claire Bible Presentation HUD Toolbar -->" in html_content:
         return re.sub(
             r"<!-- Claire Bible Presentation HUD Toolbar -->.*?<!-- End Claire Bible Presentation HUD Toolbar -->",
-            HUD_SNIPPET.strip(),
+            lambda _m: HUD_SNIPPET.strip(),
             html_content,
             flags=re.DOTALL,
         )
@@ -709,32 +711,112 @@ def inject_hud_toolbar(html_content: str) -> str:
         return html_content + f"\n{HUD_SNIPPET}"
 
 
-_SCRIPT_TAG_RE = re.compile(r"<script\b(?P<attrs>[^>]*)>", re.IGNORECASE)
+_LEGACY_REVEAL_ASSET_RE = re.compile(r"""['"]reveal\.js/(?:dist|plugin)/""")
+_SCRIPT_ELEMENT_RE = re.compile(r"<script\b(?P<attrs>[^>]*)>(?:(?P<body>.*?)</script>)?", re.IGNORECASE | re.DOTALL)
 _NONCE_ATTR_RE = re.compile(r"""\s+nonce\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.IGNORECASE)
 _SRC_ATTR_RE = re.compile(r"""\bsrc\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)'|(?P<bare>[^\s>]+))""", re.IGNORECASE)
+_HUD_SCRIPT_BLOCK_RE = re.compile(
+    r"<!--\s*Claire Bible HUD Script\s*-->\s*<script\b[^>]*>(?P<body>.*?)</script>\s*<!--\s*End Claire Bible HUD Script\s*-->",
+    re.IGNORECASE | re.DOTALL,
+)
+_REVEAL_INIT_PREFIX_RE = re.compile(r"^Reveal\.initialize\s*\(")
+
+
+def needs_hud_upgrade(html_content: str) -> bool:
+    """Return True when compiled deck HTML lacks the current HUD toolbar or has legacy HUD or asset markers."""
+    return (
+        "<!-- Claire Bible Presentation HUD Toolbar -->" not in html_content
+        or "<!-- Claire Bible HUD Script -->" not in html_content
+        or "data-cb-action=" not in html_content
+        or "cb-subslide-badge" in html_content
+        or "cb-down-hint" in html_content
+        or "decorateSubslides" in html_content
+        or "하위 슬라이드로 계속" in html_content
+        or "is-embedded" not in html_content
+        or "문서로" in html_content
+        or "cbReturnToDoc" in html_content
+        or _LEGACY_REVEAL_ASSET_RE.search(html_content) is not None
+    )
+
+
+def _is_safe_converter_init_script(body: str) -> bool:
+    """Return True only when an inline tail script is a single ``Reveal.initialize(...)`` call."""
+    lines = [ln for ln in body.splitlines() if not ln.lstrip().startswith("//")]
+    code = "\n".join(lines).strip()
+    prefix_match = _REVEAL_INIT_PREFIX_RE.match(code)
+    if prefix_match is None:
+        return False
+    depth = 1
+    quote: str | None = None
+    escaped = False
+    end_idx = -1
+    for idx in range(prefix_match.end(), len(code)):
+        ch = code[idx]
+        if escaped:
+            escaped = False
+            continue
+        if quote is not None:
+            if ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ('"', "'", "`"):
+            quote = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                end_idx = idx
+                break
+    if end_idx < 0:
+        return False
+    return code[end_idx + 1 :].strip() in ("", ";")
 
 
 def nonce_trusted_deck_scripts(html_content: str, nonce: str) -> str:
     """Give ``nonce`` only to the scripts that the converter and the HUD put around the slides.
 
-    The trusted scripts are in ``<head>`` and after the last ``</section>`` (the end of the last slide): the reveal.js runtime, its plugins, the script that starts reveal.js, the favicon script, and the HUD. A script inside the slides comes from the deck source and gets no nonce, so the content security policy of the deck refuses it. A trusted script with ``src`` gets the nonce only when its address is a path of this server below ``/static/``. Each ``nonce`` attribute that the file already has is removed first.
+    The trusted scripts are in ``<head>`` and after the slides closing boundary (both ``</section>`` and ``<div class="slides">...</div>``): the reveal.js runtime, its plugins, the ``Reveal.initialize(...)`` converter script, and the HUD script inside its marker block. A script inside the slides or an unrecognized inline script gets no nonce, so the content security policy of the deck refuses it. A trusted script with ``src`` gets the nonce only when its address is a path of this server below ``/static/``. Each ``nonce`` attribute that the file already has is removed first.
     """
+    from .converter import _find_slides_region
+
     lowered = html_content.lower()
     body_start = lowered.find("<body")
     head_end = body_start if body_start >= 0 else 0
-    last_section_end = lowered.rfind("</section>")
-    tail_start = last_section_end if last_section_end >= 0 else len(html_content)
+    last_section_idx = lowered.rfind("</section>")
+    last_section_end = (last_section_idx + len("</section>")) if last_section_idx >= 0 else 0
+    slides_region = _find_slides_region(html_content)
+    slides_close_end = slides_region[1] if slides_region is not None else 0
+    if last_section_end == 0 and slides_close_end == 0:
+        tail_start = len(html_content)
+    else:
+        tail_start = max(last_section_end, slides_close_end)
+
+    hud_spans = [
+        (m.start(), m.end())
+        for m in _HUD_SCRIPT_BLOCK_RE.finditer(html_content, tail_start)
+        if "<script" not in m.group("body").lower()
+    ]
 
     def _tag(match: re.Match[str]) -> str:
         attrs = _NONCE_ATTR_RE.sub("", match.group("attrs"))
-        trusted = match.start() < head_end or match.start() >= tail_start
-        if trusted:
+        body = match.group("body")
+        if body is None:
+            return f"<script{attrs}>"
+        in_head = match.start() < head_end
+        in_tail = match.start() >= tail_start
+        if in_head or in_tail:
             src_match = _SRC_ATTR_RE.search(attrs)
-            if src_match is None:
-                return f'<script nonce="{nonce}"{attrs}>'
-            src = (src_match.group("dq") or src_match.group("sq") or src_match.group("bare") or "").strip()
-            if src.startswith("/static/") and ".." not in src and "\\" not in src:
-                return f'<script nonce="{nonce}"{attrs}>'
-        return f"<script{attrs}>"
+            if src_match is not None:
+                src = (src_match.group("dq") or src_match.group("sq") or src_match.group("bare") or "").strip()
+                if src.startswith("/static/") and ".." not in src and "\\" not in src:
+                    return f'<script nonce="{nonce}"{attrs}>{body}</script>'
+            elif in_head:
+                return f'<script nonce="{nonce}"{attrs}>{body}</script>'
+            elif any(span_start <= match.start() and match.end() <= span_end for span_start, span_end in hud_spans) or _is_safe_converter_init_script(body):
+                return f'<script nonce="{nonce}"{attrs}>{body}</script>'
+        return f"<script{attrs}>{body}</script>"
 
-    return _SCRIPT_TAG_RE.sub(_tag, html_content)
+    return _SCRIPT_ELEMENT_RE.sub(_tag, html_content)

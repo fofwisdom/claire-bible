@@ -355,6 +355,7 @@ def test_backup_leaves_out_the_fedify_sidecar_files_and_restore_makes_the_direct
         (data / "fedify" / "fedify.db-wal").write_bytes(b"wal")
         (data / "auth" / "fedify_service.key").write_bytes(b"k" * 32)
         (data / "auth" / "media_service.key").write_bytes(b"m" * 32)
+        (data / "auth" / "bot_service.key").write_bytes(b"b" * 32)
 
         with _docker(DockerHarness(running=("api-id",))):
             assert cb.main(["backup", "--format", "directory"], root=root) == 0
@@ -365,7 +366,7 @@ def test_backup_leaves_out_the_fedify_sidecar_files_and_restore_makes_the_direct
     artifact = _visible_artifacts(root)[0]
     names = [path.relative_to(artifact).as_posix() for path in artifact.rglob("*")]
     assert any(name.endswith("data/marker.txt") for name in names)
-    for forbidden in ("federation.sock", "edge.sock", "federation_heartbeat.json", "fedify.db", "fedify_service.key", "media_service.key", "/run", "/fedify"):
+    for forbidden in ("federation.sock", "edge.sock", "federation_heartbeat.json", "fedify.db", "fedify_service.key", "media_service.key", "bot_service.key", "/run", "/fedify"):
         assert not any(name.endswith(forbidden) for name in names), forbidden
     assert "fedify" not in json.dumps(_read_manifest(artifact))
 

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import sys
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import httpx
 import pytest
 
 from claire.core.config import Settings
+from claire.ingest.fetchers import http as http_mod
 from claire.ingest.fetchers.base import FetchError
 from claire.ingest.fetchers.captions import (
     acquire_caption,
@@ -98,13 +99,25 @@ def test_inline_caption_is_used_without_downloader():
     ydl.dl.assert_not_called()
 
 
-def test_url_caption_uses_ytdlp_downloader_and_parent_headers():
+def _mock_guarded_caption_client(monkeypatch: pytest.MonkeyPatch, handler) -> None:
+    real_guarded = http_mod.guarded_client
+    monkeypatch.setattr(
+        http_mod,
+        "guarded_client",
+        lambda **kw: real_guarded(transport=httpx.MockTransport(handler), **kw),
+    )
+
+
+def test_url_caption_uses_guarded_client_and_parent_headers(monkeypatch):
     captured: dict = {}
 
-    class FakeYDL:
-        def dl(self, filename, track, subtitle=False):
-            captured.update({"track": track, "subtitle": subtitle})
-            Path(filename).write_text(VALID_VTT, encoding="utf-8")
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["headers"] = dict(request.headers)
+        return httpx.Response(200, content=VALID_VTT.encode("utf-8"))
+
+    _mock_guarded_caption_client(monkeypatch, handler)
+    ydl = Mock()
 
     info = {
         "http_headers": {"Referer": "https://video.example/"},
@@ -118,18 +131,20 @@ def test_url_caption_uses_ytdlp_downloader_and_parent_headers():
         },
     }
 
-    result = acquire_caption(info, ["en"], FakeYDL())
+    result = acquire_caption(info, ["en"], ydl)
 
     assert result.status == "available"
     assert result.text.startswith("WEBVTT")
-    assert captured["subtitle"] is True
-    assert captured["track"]["http_headers"] == info["http_headers"]
+    assert captured["url"] == "https://cdn.example/text.vtt?fastly_token=secret"
+    assert captured["headers"]["referer"] == "https://video.example/"
+    ydl.dl.assert_not_called()
 
 
-def test_caption_download_failure_exposes_only_error_type():
-    class FailingYDL:
-        def dl(self, *_args, **_kwargs):
-            raise RuntimeError("https://cdn.example/text.vtt?fastly_token=do-not-store")
+def test_caption_download_failure_exposes_only_error_type(monkeypatch):
+    def handler(_request: httpx.Request) -> httpx.Response:
+        raise RuntimeError("https://cdn.example/text.vtt?fastly_token=do-not-store")
+
+    _mock_guarded_caption_client(monkeypatch, handler)
 
     info = {
         "subtitles": {
@@ -142,17 +157,18 @@ def test_caption_download_failure_exposes_only_error_type():
         }
     }
 
-    result = acquire_caption(info, ["en"], FailingYDL())
+    result = acquire_caption(info, ["en"], Mock())
 
     assert result.status == "download_failed"
     assert result.error == "RuntimeError"
     assert "fastly_token" not in (result.error or "")
 
 
-def test_downloaded_invalid_caption_remains_an_stt_fallback():
-    class PartiallyFailingYDL:
-        def dl(self, *_args, **_kwargs):
-            raise TimeoutError("signed URL must not escape")
+def test_downloaded_invalid_caption_remains_an_stt_fallback(monkeypatch):
+    def handler(_request: httpx.Request) -> httpx.Response:
+        raise TimeoutError("signed URL must not escape")
+
+    _mock_guarded_caption_client(monkeypatch, handler)
 
     info = {
         "subtitles": {
@@ -163,7 +179,7 @@ def test_downloaded_invalid_caption_remains_an_stt_fallback():
         }
     }
 
-    result = acquire_caption(info, ["en"], PartiallyFailingYDL())
+    result = acquire_caption(info, ["en"], Mock())
 
     assert result.status == "invalid"
     assert result.error is None
@@ -195,10 +211,10 @@ def test_fetch_video_uses_url_caption_and_never_enters_stt(monkeypatch):
                 },
             }
 
-        def dl(self, filename, _track, subtitle=False):
-            assert subtitle is True
-            Path(filename).write_text(VALID_VTT, encoding="utf-8")
+        def dl(self, *_args, **_kwargs):
+            raise AssertionError("ydl.dl must not be called")
 
+    _mock_guarded_caption_client(monkeypatch, lambda _req: httpx.Response(200, content=VALID_VTT.encode("utf-8")))
     monkeypatch.setitem(sys.modules, "yt_dlp", SimpleNamespace(YoutubeDL=FakeYDL))
     stt_provider = Mock(side_effect=AssertionError("STT must not run when CC is available"))
     ffmpeg_lookup = Mock(side_effect=AssertionError("ffmpeg must not be inspected when CC is available"))
@@ -251,9 +267,10 @@ def test_fetch_video_does_not_hide_advertised_caption_download_failure(monkeypat
                 },
             }
 
-        def dl(self, *_args, **_kwargs):
-            raise TimeoutError("https://cdn.example/text.vtt?fastly_token=secret")
+    def handler(_request: httpx.Request) -> httpx.Response:
+        raise TimeoutError("https://cdn.example/text.vtt?fastly_token=secret")
 
+    _mock_guarded_caption_client(monkeypatch, handler)
     monkeypatch.setitem(sys.modules, "yt_dlp", SimpleNamespace(YoutubeDL=FailingYDL))
     stt_provider = Mock(side_effect=AssertionError("caption failure must remain recoverable"))
     monkeypatch.setattr("claire.ingest.fetchers.video.get_transcript_provider", stt_provider)

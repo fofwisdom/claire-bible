@@ -28,7 +28,7 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, unquote, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit, urlunsplit
 
 import httpx
 from starlette.background import BackgroundTask
@@ -43,7 +43,8 @@ from ...accounts.invites import (
     validate_invite_code_syntax,
 )
 from ...accounts.username_policy import UsernameRejected, validate_username
-from ...api.principal import Principal, request_principal
+from ...api.principal import Principal, has_recent_auth, request_principal
+from ..mastodon_api import scopes as mastodon_scopes
 from ...api.security import read_json_body, read_oauth_tx_cookie
 from ...store import accounts as accounts_store
 from ...store import auth_db
@@ -777,6 +778,42 @@ def routes(ctx: AccountsContext) -> list[Route]:
     async def _begin_authorization(request: Request, provider: IdpProviderMeta, *, purpose: auth_db.OidcPurpose, invitation_id: int | None = None, account_id: int | None = None, extra_params: dict[str, str] | None = None) -> tuple[str, str]:
         return await begin_oidc_authorization(request, ctx, provider, purpose=purpose, invitation_id=invitation_id, account_id=account_id, extra_params=extra_params)
 
+    def _active_cookie_binding(request: Request) -> accounts_store.CredentialBinding | None:
+        session_token = cookie_session_token(request, secure_cookie=ctx.config.secure_cookie)
+        if not session_token:
+            return None
+        db_conn = open_db(ctx, readonly=True)
+        try:
+            binding = accounts_store.validate_session_binding(db_conn, session_token, scopes=("owner", "write", "readonly"), readonly=True)
+            if binding is None:
+                return None
+            try:
+                acc = accounts_store.AccountStore(db_conn).get(binding.account_id)
+            except accounts_store.AccountNotFound:
+                return None
+            return binding if acc.status == "active" else None
+        finally:
+            db_conn.close()
+
+    def _binding_has_recent_auth(binding: accounts_store.CredentialBinding) -> bool:
+        return has_recent_auth(
+            Principal(
+                account_id=binding.account_id,
+                server_role=None,
+                scope="owner" if binding.scope == "owner" else "readonly",
+                channel="cookie",
+                credential_id=binding.credential_id,
+                authenticated_at=binding.authenticated_at,
+            )
+        )
+
+    def _is_fresh_auth_time(identity: ExternalIdentity, state_created_at: float) -> bool:
+        return (
+            identity.auth_time is not None
+            and math.isfinite(identity.auth_time)
+            and state_created_at - REAUTH_AUTH_TIME_LEEWAY <= identity.auth_time <= time.time() + REAUTH_AUTH_TIME_LEEWAY
+        )
+
     async def oidc_start(request: Request) -> Response:
         provider_id = request.path_params.get("id", "")
         provider = await asyncio.to_thread(find_provider, ctx, provider_id, include_secrets=True)
@@ -784,6 +821,10 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return not_found()
 
         raw_invite = request.query_params.get("invite")
+        reauth_requested = request.query_params.get("reauth") == "1"
+        if raw_invite and reauth_requested:
+            return idp_failure(request, 400, "invalid_request", "auth.idp.error.session", next_step=NEXT_LOGIN)
+
         purpose: auth_db.OidcPurpose = "login"
         invitation_id: int | None = None
         # The next step of a failure page: the page where the person started.
@@ -826,30 +867,90 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         tx_param = (request.query_params.get("tx") or request.query_params.get("oauth_tx") or "").strip() if purpose == "login" else ""
         next_path = safe_device_next(request.query_params.get("next")) if (purpose == "login" and not tx_param) else ""
+        pending_tx: dict[str, Any] | None = None
         if tx_param:
             cookie_tx = read_oauth_tx_cookie(request.scope, secure_cookie=ctx.config.secure_cookie)
             if not cookie_tx or not hmac.compare_digest(cookie_tx, tx_param):
                 return idp_failure(request, 400, "invalid_oauth_tx", "auth.login.oauth_tx_invalid", next_step=NEXT_LOGIN)
 
-            def _has_pending_tx() -> bool:
-                db_conn = open_db(ctx)
+            def _load_pending_tx() -> dict[str, Any] | None:
+                db_conn = open_db(ctx, readonly=True)
                 try:
-                    return dbm.get_oauth_pending_request(db_conn, tx_param) is not None
+                    return dbm.get_oauth_pending_request(db_conn, tx_param)
                 finally:
                     db_conn.close()
 
-            if not await asyncio.to_thread(_has_pending_tx):
+            pending_tx = await asyncio.to_thread(_load_pending_tx)
+            if pending_tx is None:
                 return idp_failure(request, 400, "invalid_oauth_tx", "auth.login.oauth_tx_invalid", next_step=NEXT_LOGIN)
         if purpose == "login":
             next_step = login_next_step(tx_id=tx_param, next_path=next_path)
 
+        account_id: int | None = None
+        extra_params: dict[str, str] | None = None
+        if reauth_requested:
+            binding = await asyncio.to_thread(_active_cookie_binding, request)
+            if binding is None or binding.scope != "owner":
+                return idp_failure(request, 403, "step_up_requires_session", "auth.idp.error.reauth_session", next_step=next_step)
+            if pending_tx is not None and pending_tx.get("account_id") is not None and int(pending_tx["account_id"]) != binding.account_id:
+                return idp_failure(request, 403, "access_denied", "auth.idp.error.reauth_identity", next_step=NEXT_LOGIN)
+            if provider.type != "oidc" or provider.reauth_max_age is None or provider.reauth_session is None:
+                return idp_failure(request, 400, "reauth_not_supported", "auth.idp.error.session", next_step=next_step)
+            entry_issuer = auth_db.issuer_key(provider.issuer or "")
+
+            def _load_reauth_link_and_email() -> tuple[bool, str | None]:
+                auth_conn = open_auth_db(ctx)
+                try:
+                    linked = any(auth_db.issuer_key(identity.iss) == entry_issuer for identity in auth_db.list_account_identities(auth_conn, account_id=binding.account_id))
+                    email_rec = auth_db.get_account_email(auth_conn, binding.account_id) if linked else None
+                    return linked, (email_rec.email if email_rec is not None else None)
+                finally:
+                    auth_conn.close()
+
+            has_link, hint_email = await asyncio.to_thread(_load_reauth_link_and_email)
+            if not has_link:
+                return idp_failure(request, 409, "identity_not_linked", "auth.idp.error.reauth_identity", next_step=next_step)
+            purpose = "reauth"
+            account_id = binding.account_id
+            extra_params = {"prompt": "login", "max_age": str(provider.reauth_max_age)}
+            if hint_email:
+                extra_params["login_hint"] = hint_email
+        elif purpose == "login":
+            existing_binding = await asyncio.to_thread(_active_cookie_binding, request)
+            if existing_binding is not None and not _binding_has_recent_auth(existing_binding):
+                origin = ctx.config.public_origin.rstrip("/") if ctx.config.public_origin else str(request.base_url).rstrip("/")
+                tx_needs_step_up = False
+                if pending_tx is not None:
+                    pending_resource = str(pending_tx.get("resource") or "")
+                    pending_scope = str(pending_tx.get("scope") or "")
+                    tx_needs_step_up = ("write" in pending_scope.split()) or (pending_resource == mastodon_scopes.api_resource(origin))
+                next_needs_step_up = False
+                if next_path:
+                    def _device_needs_step_up() -> bool:
+                        user_codes = parse_qs(urlsplit(next_path).query).get("user_code") or []
+                        if not user_codes:
+                            return True
+                        db_conn = open_db(ctx, readonly=True)
+                        try:
+                            cand = dbm.get_oauth_device_code_by_user_code(db_conn, user_codes[0])
+                        finally:
+                            db_conn.close()
+                        return cand is not None and "write" in str(cand.get("scope") or "").split()
+
+                    next_needs_step_up = await asyncio.to_thread(_device_needs_step_up)
+                if tx_needs_step_up or next_needs_step_up:
+                    return idp_failure(request, 403, "reauth_required", "auth.login.reauth_required", next_step=next_step)
+
         try:
-            auth_url, cookie_key = await _begin_authorization(request, provider, purpose=purpose, invitation_id=invitation_id)
+            auth_url, cookie_key = await _begin_authorization(request, provider, purpose=purpose, invitation_id=invitation_id, account_id=account_id, extra_params=extra_params)
         except OidcError as exc:
             log.warning("IdP entry %s: the authorization request could not start: %s", provider.id, log_text(exc))
             return idp_failure(request, 502, "idp_unavailable", "auth.idp.error.unavailable", next_step=next_step)
 
-        next_cookie_val = _encode_oidc_next_cookie(cookie_key, tx_id=tx_param, next_path=next_path)
+        if purpose == "reauth":
+            next_cookie_val = _encode_oidc_next_cookie(cookie_key, tx_id=tx_param, next_path=next_path, return_path="" if (tx_param or next_path) else REAUTH_RETURN_DEFAULT)
+        else:
+            next_cookie_val = _encode_oidc_next_cookie(cookie_key, tx_id=tx_param, next_path=next_path)
         resp = RedirectResponse(auth_url, status_code=302)
         _set_state_cookie(resp, cookie_key)
         if next_cookie_val:
@@ -897,12 +998,15 @@ def routes(ctx: AccountsContext) -> list[Route]:
     def _secret_service() -> Any:
         return get_secret_service((ctx.data_dir or ctx.auth_db_file.parent.parent) / "auth" / "master.key")
 
-    def _issue_idp_session(conn: sqlite3.Connection, auth_conn: sqlite3.Connection, request: Request, *, account_id: int, provider: IdpProviderMeta, iss: str, sub: str, sid: str | None, id_token: str) -> str:
+    def _issue_idp_session(conn: sqlite3.Connection, auth_conn: sqlite3.Connection, request: Request, *, account_id: int, provider: IdpProviderMeta, iss: str, sub: str, sid: str | None, id_token: str, preserve_authenticated_at: bool = False, preserved_authenticated_at: float | None = None) -> str:
         """Make the owner session of a sign-in through an IdP: it has the fixed maximum age of XA5, and auth.db records its IdP side (`idp_sessions`) for the logout in the two directions (XD3)."""
         now = time.time()
         replaced_token = cookie_session_token(request, secure_cookie=ctx.config.secure_cookie)
         replaced_nonce = accounts_store.session_nonce(conn, replaced_token) if replaced_token else None
         session_token = accounts_store.create_account_session(conn, account_id=account_id, scope="owner", replace_token=replaced_token, now=now, max_age_seconds=IDP_SESSION_MAX_AGE_SECONDS)
+        if preserve_authenticated_at:
+            conn.execute("UPDATE auth_sessions SET authenticated_at=? WHERE session_token=?", (preserved_authenticated_at, dbm.hash_session_token(session_token)))
+            conn.commit()
         if replaced_nonce is not None:
             # The session of the cookie is gone now, so its IdP record goes also: a late logout token for the old `sid` must not count a session that does not exist.
             auth_db.delete_idp_session(auth_conn, replaced_nonce)
@@ -1027,8 +1131,11 @@ def routes(ctx: AccountsContext) -> list[Route]:
             if state_record.purpose == "link":
                 next_step = NEXT_SECURITY
             elif state_record.purpose == "reauth":
-                reauth_return = _decode_reauth_return(raw_next_cookie, cookie_key)
-                next_step = (reauth_return, "auth.idp.next.console")
+                if expected_tx or expected_next:
+                    next_step = login_next_step(tx_id=expected_tx, next_path=expected_next)
+                else:
+                    reauth_return = _decode_reauth_return(raw_next_cookie, cookie_key)
+                    next_step = (reauth_return, "auth.idp.next.console")
             elif state_record.purpose == "signup" and state_record.invitation_id is not None:
                 inv_for_next = auth_db.get_invitation_by_id(auth_conn, state_record.invitation_id)
                 if inv_for_next is not None and inv_for_next.code:
@@ -1042,7 +1149,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     if _wants_json(request):
                         return _fail(400, "idp_cancelled", "auth.idp.cancelled", next_step=next_step)
                     # A console page shows the result of a step-up from the `reauth` parameter; the other pages read `notice`.
-                    cancel_param = "reauth=cancelled" if state_record.purpose == "reauth" else "notice=idp_cancelled"
+                    cancel_param = "reauth=cancelled" if (state_record.purpose == "reauth" and not expected_tx and not expected_next) else "notice=idp_cancelled"
                     return _clear_oidc_cookies(RedirectResponse(_with_query(next_step[0], cancel_param), status_code=303))
                 return _fail(400, "idp_error", "auth.idp.error.idp_error", next_step=next_step)
             if not query_code:
@@ -1183,7 +1290,11 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     if existing.created_account and grant_token is not None:
                         # Each sign-in of an account created through this IdP replaces the stored grant (XA14).
                         idp_status.store_grant(ctx, auth_conn, account_id=account.id, provider_id=provider.id, iss=identity.iss, sub=identity.sub, token=grant_token)
-                    session_token = _issue_idp_session(conn, auth_conn, request, account_id=account.id, provider=provider, iss=identity.iss, sub=identity.sub, sid=identity.sid, id_token=id_token)
+                    replaced_token = cookie_session_token(request, secure_cookie=ctx.config.secure_cookie)
+                    replaced_binding = accounts_store.validate_session_binding(conn, replaced_token, scopes=("owner", "write", "readonly"), readonly=True) if replaced_token else None
+                    state_created_at = state_record.expires_at - OIDC_STATE_TTL
+                    preserve_auth_time = replaced_binding is not None and replaced_binding.account_id == account.id and not _is_fresh_auth_time(identity, state_created_at)
+                    session_token = _issue_idp_session(conn, auth_conn, request, account_id=account.id, provider=provider, iss=identity.iss, sub=identity.sub, sid=identity.sid, id_token=id_token, preserve_authenticated_at=preserve_auth_time, preserved_authenticated_at=replaced_binding.authenticated_at if replaced_binding is not None else None)
                 finally:
                     conn.close()
 
@@ -1195,6 +1306,10 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 # Step-up through the IdP (Section 12.3): the same identity, the same account, and a new authentication at the IdP. The entry setting `reauth_session` tells if the browser session stays (`same`) or the callback makes a new one (`new`, XM5).
                 if state_record.account_id is None:
                     return _fail(400, "missing_account_binding", "auth.idp.error.session", next_step=next_step)
+                if expected_tx:
+                    cookie_tx = read_oauth_tx_cookie(request.scope, secure_cookie=ctx.config.secure_cookie)
+                    if not cookie_tx or not hmac.compare_digest(cookie_tx, expected_tx):
+                        return _fail(403, "invalid_oauth_tx", "auth.login.oauth_tx_invalid", next_step=NEXT_LOGIN)
                 if provider.type != "oidc" or provider.reauth_max_age is None or provider.reauth_session is None:
                     # The step-up settings of the entry went away after the start. No setting is no step-up: the callback does not choose a mode.
                     return _fail(400, "reauth_not_supported", "auth.idp.error.session", next_step=next_step)
@@ -1203,16 +1318,28 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     return _fail(403, "reauth_identity_mismatch", "auth.idp.error.reauth_identity", next_step=next_step)
                 state_created_at = state_record.expires_at - OIDC_STATE_TTL
                 # `auth_time` must be a real time between the start of this request and now, with the leeway on the two sides.
-                if identity.auth_time is None or not math.isfinite(identity.auth_time) or identity.auth_time < state_created_at - REAUTH_AUTH_TIME_LEEWAY or identity.auth_time > time.time() + REAUTH_AUTH_TIME_LEEWAY:
+                if not _is_fresh_auth_time(identity, state_created_at):
                     log.warning("IdP entry %s: step-up refused: auth_time %r is not after the start of the request. The IdP did not make the person sign in again.", provider.id, identity.auth_time)
                     return _fail(403, "reauth_not_fresh", "auth.idp.error.reauth_not_fresh", next_step=next_step)
                 session_token = cookie_session_token(request, secure_cookie=ctx.config.secure_cookie)
-                reauth_resp = RedirectResponse(_with_query(reauth_return, "reauth=done"), status_code=303)
+                if expected_tx:
+                    reauth_target = f"/oauth/authorize?tx={quote(expected_tx, safe='')}"
+                elif expected_next:
+                    reauth_target = expected_next
+                else:
+                    reauth_target = _with_query(reauth_return, "reauth=done")
+                reauth_resp = RedirectResponse(reauth_target, status_code=303)
                 conn = open_db(ctx)
                 try:
                     reauth_status = conn.execute("SELECT status FROM accounts WHERE id = ?", (state_record.account_id,)).fetchone()
                     if reauth_status is None or reauth_status[0] != "active":
                         return _fail(403, "account_not_active", "auth.idp.error.account_not_active", next_step=NEXT_LOGIN)
+                    if expected_tx:
+                        pending = dbm.get_oauth_pending_request(conn, expected_tx)
+                        if pending is None or (pending.get("account_id") is not None and int(pending["account_id"]) != state_record.account_id):
+                            return _fail(400, "invalid_oauth_tx", "auth.login.oauth_tx_invalid", next_step=NEXT_LOGIN)
+                        if pending.get("account_id") is None:
+                            dbm.bind_oauth_pending_request_account(conn, expected_tx, state_record.account_id)
                     if provider.reauth_session == "new":
                         # This IdP makes a new IdP session at a re-authentication and sends a logout token for the old one (XM5). Claire applies that token at once, so the session that started the step-up can be gone now. The fresh authentication of the same identity, bound to the account of the state and to the state cookie of this browser, makes a new owner session, as a sign-in does.
                         new_token = _issue_idp_session(conn, auth_conn, request, account_id=state_record.account_id, provider=provider, iss=identity.iss, sub=identity.sub, sid=identity.sid, id_token=id_token)

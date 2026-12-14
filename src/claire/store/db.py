@@ -3745,8 +3745,10 @@ def _migrate_v89_session_token_digests(conn: sqlite3.Connection) -> None:
     2. A session without ``created_at`` gets the time of this step, so ``SESSION_ABSOLUTE_MAX_AGE`` counts from now.
     3. An access token with ``expires_at`` = ``OAUTH_NO_EXPIRY`` (a token of the Mastodon-compatible client API before v89) gets ``created_at + OAUTH_APPLICATION_TOKEN_TTL``.
 
-    The changes are one savepoint. When a database error occurs, nothing changes, the log gets a warning, the start continues, and the next ``init_db`` call tries again.
+    The changes are one savepoint; on any database error the savepoint rolls back and the error propagates so schema_version does not advance.
     """
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
     conn.execute("SAVEPOINT v89_session_token_digests")
     try:
         hashed = hash_stored_session_tokens(conn) if _table_exists(conn, "auth_sessions") else 0
@@ -3755,11 +3757,10 @@ def _migrate_v89_session_token_digests(conn: sqlite3.Connection) -> None:
         ended = 0
         if _table_exists(conn, "oauth_tokens"):
             ended = conn.execute("UPDATE oauth_tokens SET expires_at = created_at + ? WHERE expires_at >= ?", (OAUTH_APPLICATION_TOKEN_TTL, OAUTH_NO_EXPIRY)).rowcount
-    except sqlite3.Error as exc:
+    except sqlite3.Error:
         conn.execute("ROLLBACK TO SAVEPOINT v89_session_token_digests")
         conn.execute("RELEASE SAVEPOINT v89_session_token_digests")
-        logger.warning("schema v89: session tokens are not hashed (%s); the next init_db call tries again", exc)
-        return
+        raise
     conn.execute("RELEASE SAVEPOINT v89_session_token_digests")
     if hashed or ended:
         logger.info("schema v89: hashed %d stored session row(s); gave an end time to %d token(s) of the Mastodon-compatible client API", hashed, ended)
@@ -4648,18 +4649,25 @@ def init_db(conn: sqlite3.Connection) -> None:
         # The renames come before SCHEMA: else SCHEMA makes an empty ``knowledge_bases`` next to the old ``themes``.
         _migrate_v27_kb_names(conn)
     conn.executescript(SCHEMA)
-    _migrate(conn)
-    conn.execute(
-        "INSERT INTO meta(key, value) VALUES ('schema_version', ?) "
-        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        (str(SCHEMA_VERSION),),
-    )
-    conn.execute(
-        "INSERT INTO meta(key, value) VALUES ('schema_lineage', ?) "
-        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        (SCHEMA_LINEAGE,),
-    )
-    conn.commit()
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    try:
+        _migrate(conn)
+        conn.execute(
+            "INSERT INTO meta(key, value) VALUES ('schema_version', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (str(SCHEMA_VERSION),),
+        )
+        conn.execute(
+            "INSERT INTO meta(key, value) VALUES ('schema_lineage', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (SCHEMA_LINEAGE,),
+        )
+        conn.commit()
+    except BaseException:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
     require_current_schema(conn)
 
 
@@ -5337,6 +5345,13 @@ def set_document_hidden(conn: sqlite3.Connection, document_id: str, hidden: bool
         from . import document_merge
 
         document_merge.handle_member_hidden_change(conn, document_id, hidden, kb_id=kb)
+    if cur.rowcount > 0 and hidden and _table_exists(conn, "knowledge_bases"):
+        target_kb = kb
+        if target_kb is None:
+            row = conn.execute("SELECT kb_id FROM documents WHERE id=?", (document_id,)).fetchone()
+            target_kb = int(row[0]) if row is not None and row[0] is not None else None
+        if target_kb is not None:
+            conn.execute("UPDATE knowledge_bases SET visibility_epoch = visibility_epoch + 1, updated_at = ? WHERE id = ?", (time.time(), int(target_kb)))
     conn.commit()
     return cur.rowcount > 0
 
@@ -7251,23 +7266,29 @@ def register_oauth_client(
 OAUTH_UNUSED_CLIENT_TTL: float = 86400.0
 
 
-def count_recent_oauth_client_registrations(conn: sqlite3.Connection, *, since: float) -> int:
-    """The number of clients of ``/oauth/register`` (``api`` = ``'mcp'``) that were registered at ``since`` or later. ``POST /oauth/register`` compares it with its daily cap."""
-    row = conn.execute("SELECT COUNT(*) FROM oauth_clients WHERE api='mcp' AND created_at>=?", (float(since),)).fetchone()
+def count_recent_oauth_client_registrations(conn: sqlite3.Connection, *, since: float, api: str | None = None) -> int:
+    """The number of registered OAuth clients (optionally filtered by ``api``, such as ``'mcp'`` or ``'mastodon'``) created at ``since`` or later."""
+    if api is None:
+        row = conn.execute("SELECT COUNT(*) FROM oauth_clients WHERE created_at>=?", (float(since),)).fetchone()
+    else:
+        row = conn.execute("SELECT COUNT(*) FROM oauth_clients WHERE api=? AND created_at>=?", (api, float(since))).fetchone()
     return int(row[0])
 
 
-def prune_unused_oauth_clients(conn: sqlite3.Connection, *, now: float | None = None, unused_ttl: float = OAUTH_UNUSED_CLIENT_TTL) -> int:
-    """Delete each client of ``/oauth/register`` (``api`` = ``'mcp'``) that is older than ``unused_ttl``, never got a token, and has no open authorization code, browser transaction, or device code. The ended codes, transactions, and device codes of such a client go with it. Return the number of deleted clients. A client with a token row (also a revoked or ended one) stays: an MCP client keeps its registration and uses it again. An application of the Mastodon-compatible client API is not a client of ``/oauth/register`` and stays."""
+def prune_unused_oauth_clients(conn: sqlite3.Connection, *, older_than: float | None = None, now: float | None = None, unused_ttl: float = OAUTH_UNUSED_CLIENT_TTL, api: str | None = None) -> int:
+    """Delete each registered client (optionally filtered by ``api``) created before ``older_than`` (default ``now - unused_ttl``) that never got a token and has no open code, browser transaction, or device code."""
     when = time.time() if now is None else float(now)
+    cutoff = when - float(unused_ttl) if older_than is None else float(older_than)
+    api_filter = "c.api=? AND " if api is not None else ""
+    params: tuple[Any, ...] = (api, cutoff, when, when, when) if api is not None else (cutoff, when, when, when)
     rows = conn.execute(
-        """SELECT c.client_id FROM oauth_clients c
-        WHERE c.api='mcp' AND c.created_at<?
+        f"""SELECT c.client_id FROM oauth_clients c
+        WHERE {api_filter}c.created_at<?
         AND NOT EXISTS (SELECT 1 FROM oauth_tokens t WHERE t.client_id=c.client_id)
         AND NOT EXISTS (SELECT 1 FROM oauth_codes o WHERE o.client_id=c.client_id AND o.expires_at>=?)
         AND NOT EXISTS (SELECT 1 FROM oauth_pending_requests p WHERE p.client_id=c.client_id AND p.expires_at>=? AND p.consumed_at IS NULL)
         AND NOT EXISTS (SELECT 1 FROM oauth_device_codes d WHERE d.client_id=c.client_id AND d.expires_at>=?)""",
-        (when - float(unused_ttl), when, when, when),
+        params,
     ).fetchall()
     client_ids = [str(r[0]) for r in rows]
     for client_id in client_ids:
@@ -7474,19 +7495,32 @@ def consume_oauth_code(
     now = time.time()
     code_hash = hash_oauth_secret(code)
     family_id = oauth_code_family_id(code)
-    row = conn.execute(
-        """SELECT client_id, client_name, redirect_uri, code_challenge, code_challenge_method, scope, granted_scope, resource, expires_at, account_id
-        FROM oauth_codes WHERE code=? AND client_id=? AND redirect_uri=? AND expires_at>=?""",
-        (code_hash, client_id, redirect_uri, now),
-    ).fetchone()
-    if row is None:
-        _revoke_reused_code_family(conn, family_id, now)
-        return None
-    cur = conn.execute("DELETE FROM oauth_codes WHERE code=?", (code_hash,))
-    conn.commit()
-    if cur.rowcount != 1:
-        _revoke_reused_code_family(conn, family_id, now)
-        return None
+    nested = conn.in_transaction
+    if not nested:
+        conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute(
+            """SELECT client_id, client_name, redirect_uri, code_challenge, code_challenge_method, scope, granted_scope, resource, expires_at, account_id
+            FROM oauth_codes WHERE code=? AND client_id=? AND redirect_uri=? AND expires_at>=?""",
+            (code_hash, client_id, redirect_uri, now),
+        ).fetchone()
+        if row is None:
+            _revoke_reused_code_family(conn, family_id, now)
+            if not nested and conn.in_transaction:
+                conn.commit()
+            return None
+        cur = conn.execute("DELETE FROM oauth_codes WHERE code=?", (code_hash,))
+        if cur.rowcount != 1:
+            _revoke_reused_code_family(conn, family_id, now)
+            if not nested and conn.in_transaction:
+                conn.commit()
+            return None
+        if not nested and conn.in_transaction:
+            conn.commit()
+    except BaseException:
+        if not nested and conn.in_transaction:
+            conn.rollback()
+        raise
     data = dict(row)
     data["granted_scope"] = data.get("granted_scope") or data.get("scope") or "readonly"
     data["token_family_id"] = family_id
@@ -7499,8 +7533,10 @@ def oauth_code_family_id(code: str) -> str:
 
 
 def _revoke_reused_code_family(conn: sqlite3.Connection, family_id: str, now: float) -> int:
+    nested = conn.in_transaction
     cur = conn.execute("UPDATE oauth_tokens SET revoked_at=? WHERE token_family_id=? AND revoked_at IS NULL", (now, family_id))
-    conn.commit()
+    if not nested:
+        conn.commit()
     if cur.rowcount:
         logger.warning("oauth code reuse: %d token(s) of the first use revoked", cur.rowcount)
     return int(cur.rowcount)
@@ -7526,13 +7562,15 @@ def create_oauth_token(
     refresh_hash = hash_oauth_secret(refresh_token)
     family_id = token_family_id or secrets.token_urlsafe(24)
     now = time.time()
+    nested = conn.in_transaction
     conn.execute(
         """INSERT INTO oauth_tokens
         (token, refresh_token, client_id, client_name, scope, granted_scope, resource, token_family_id, created_at, expires_at, refresh_expires_at, rotated_at, revoked_at, last_used_at, account_id)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?)""",
         (access_hash, refresh_hash, client_id, client_name, canonical_scope, canonical_scope, resource, family_id, now, now + access_ttl, now + refresh_ttl, int(account_id)),
     )
-    conn.commit()
+    if not nested:
+        conn.commit()
     return access_token, refresh_token
 
 
@@ -7552,13 +7590,15 @@ def create_oauth_application_token(
     """
     access_token = secrets.token_urlsafe(32)
     now = time.time()
+    nested = conn.in_transaction
     conn.execute(
         """INSERT INTO oauth_tokens
         (token, refresh_token, client_id, client_name, scope, granted_scope, resource, token_family_id, created_at, expires_at, refresh_expires_at, rotated_at, revoked_at, last_used_at, account_id)
         VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?)""",
         (hash_oauth_secret(access_token), client_id, client_name, scope, scope, resource, token_family_id, now, now + OAUTH_APPLICATION_TOKEN_TTL, int(account_id)),
     )
-    conn.commit()
+    if not nested:
+        conn.commit()
     return access_token
 
 
@@ -8000,7 +8040,8 @@ def end_account_oauth_access(conn: sqlite3.Connection, account_id: int) -> int:
     """End each OAuth access of an account after a change of its password (security review AUTH-2): revoke all its tokens (MCP and Mastodon-compatible API), and delete its authorization codes that were not exchanged, its device codes, and its browser transactions. Return the number of revoked token rows."""
     revoked = revoke_account_oauth_grants(conn, account_id)
     for table in ("oauth_codes", "oauth_device_codes", "oauth_pending_requests"):
-        conn.execute(f"DELETE FROM {table} WHERE account_id=?", (int(account_id),))
+        if _table_exists(conn, table):
+            conn.execute(f"DELETE FROM {table} WHERE account_id=?", (int(account_id),))
     conn.commit()
     return int(revoked)
 

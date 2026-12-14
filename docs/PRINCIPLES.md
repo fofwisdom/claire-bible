@@ -98,6 +98,7 @@
 **G2. 웹 UI는 Baseline Widely Available을 기준으로 삼고, 외부 폴리필·번들러·`node_modules`를 추가하지 않는다.** Newly/Limited 기능(`input[switch]`, `popover`, `closedby`, `scheduler.yield()`, `AbortSignal.timeout()`/`any()`, `CSS.highlights`, CSS Anchor Positioning 등)은 기능 탐지 기반 경량 폴백이나 점진 향상으로만 쓴다.
 - 스위치: `input[type="checkbox"][switch]`는 순수 CSS(`src/bible/static/css/console_ui.css`)로 그리고, 미지원 브라우저에는 `role="switch"` 점진 향상(`src/bible/static/js/shared_ui.js`)만 붙인다(`input-switch-polyfill` 등 외부 패키지 추가 금지).
 - 비신뢰 HTML: 서버 측 `nh3` 정제(`src/claire/api/usercontent.py`, `src/claire/accounts/user_home.py`, `src/claire/federation/notes.py`)를 우선하고, 클라이언트 DOM 조작은 `textContent`와 `replaceChildren()`을 쓴다(`innerHTML = ""`·`document.write`·`eval` 금지, 선제적 `dompurify` 추가 금지).
+- 현황: `DOMPurify`는 `src/bible/static/vendor/dompurify/`에 자체 호스팅하여 `/static/vendor/`로 제공한다(외부 `unpkg` CDN 스크립트를 제거·대체한 것이며, 무요청 신규 의존성을 추가한 것이 아니다).
 - 색상 및 고대비: `color-scheme`과 `@media (forced-colors: active)`(`src/bible/static/css/theme.css`)를 유지하며 레거시 `var(--error)`나 `color-mix(in oklch, ...)`를 쓰지 않는다.
 - 집행: `biome.json`, `ops/lint/biome/`, `tests/test_biome_lint.py`, `tests/test_frontend_api_contract.py`, `tests/test_console_ui_contract.py`, `e2e/frontend_platform_contracts.spec.js` · 결정 기록: [`DECISIONS.md`](implementation/DECISIONS.md)
 

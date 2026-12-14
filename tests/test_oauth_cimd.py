@@ -288,3 +288,75 @@ def test_claude_connector_metadata_document_is_valid() -> None:
     meta = oauth_cimd._validate_cimd_response(client_id, 200, {"content-type": "application/json"}, json.dumps(body).encode("utf-8"))
     assert oauth_cimd.verify_cimd_redirect_uri(meta, "https://claude.ai/api/mcp/auth_callback") is True
     assert oauth_cimd.loopback_form_action_source("https://claude.ai/api/mcp/auth_callback") is None
+
+
+@pytest.mark.asyncio
+async def test_default_ssrf_safe_fetch_sends_accept_encoding_and_rejects_gzip_bomb(monkeypatch: pytest.MonkeyPatch) -> None:
+    import gzip
+
+    def _fake_getaddrinfo(host: str, port: Any, **kwargs: Any):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
+
+    bomb = gzip.compress(b"{" + (b" " * (oauth_cimd.MAX_CIMD_RESPONSE_BYTES + 1024)) + b"}")
+    seen_headers: dict[str, str] = {}
+
+    class _RawStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield bomb
+
+    class _FakeAsyncClient:
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args: Any) -> bool:
+            return False
+
+        def build_request(self, method: str, url: str, *, headers: dict[str, str], extensions: dict[str, Any]):
+            seen_headers.update(headers)
+            return httpx.Request(method, url, headers=headers, extensions=extensions)
+
+        def stream(self, _method: str, _url: Any, **_kwargs: Any):
+            resp = httpx.Response(200, headers={"content-type": "application/json", "content-encoding": "gzip"}, stream=_RawStream())
+
+            class _Ctx:
+                async def __aenter__(self_inner):
+                    return resp
+
+                async def __aexit__(self_inner, *_args: Any) -> bool:
+                    return False
+
+            return _Ctx()
+
+    monkeypatch.setattr(oauth_cimd.socket, "getaddrinfo", _fake_getaddrinfo)
+    monkeypatch.setattr(oauth_cimd.httpx, "AsyncClient", _FakeAsyncClient)
+    with pytest.raises(oauth_cimd.CimdError, match="64 KiB"):
+        await oauth_cimd._default_ssrf_safe_fetch("https://bomb.example/oauth/meta.json")
+    assert seen_headers.get("Accept-Encoding") == "gzip, deflate"
+
+
+def test_fetch_rate_limit_groups_ipv6_slash_64_and_caps_lru(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Two different addresses in the same IPv6 /64 share one bucket.
+    for idx in range(oauth_cimd.CIMD_RATE_LIMIT_MAX_FETCHES):
+        oauth_cimd._enforce_fetch_rate_limit(f"2001:db8:abcd:1::{idx + 1}", 1000.0)
+    with pytest.raises(oauth_cimd.CimdError) as exc_info:
+        oauth_cimd._enforce_fetch_rate_limit("2001:db8:abcd:1::9999", 1000.0)
+    assert exc_info.value.status_code == 429
+
+    # Expiry sweep and LRU eviction keep _FETCH_RATE_WINDOWS bounded at CIMD_RATE_LIMIT_MAX_KEYS.
+    oauth_cimd.clear_cimd_cache()
+    monkeypatch.setattr(oauth_cimd, "CIMD_RATE_LIMIT_MAX_KEYS", 3)
+    oauth_cimd._enforce_fetch_rate_limit("203.0.113.1", 100.0)
+    oauth_cimd._enforce_fetch_rate_limit("203.0.113.2", 115.0)
+    oauth_cimd._enforce_fetch_rate_limit("203.0.113.3", 115.0)
+    # Expired key (100.0 <= 170.0 - 60.0) is swept when a new key arrives.
+    oauth_cimd._enforce_fetch_rate_limit("203.0.113.4", 170.0)
+    assert "203.0.113.1" not in oauth_cimd._FETCH_RATE_WINDOWS
+    assert len(oauth_cimd._FETCH_RATE_WINDOWS) == 3
+
+    # Touch 203.0.113.2 so 203.0.113.3 becomes oldest LRU, then insert 203.0.113.5 within window.
+    oauth_cimd._enforce_fetch_rate_limit("203.0.113.2", 171.0)
+    oauth_cimd._enforce_fetch_rate_limit("203.0.113.5", 172.0)
+    assert list(oauth_cimd._FETCH_RATE_WINDOWS.keys()) == ["203.0.113.4", "203.0.113.2", "203.0.113.5"]

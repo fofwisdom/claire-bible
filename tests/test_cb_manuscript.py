@@ -1535,6 +1535,20 @@ def test_preflight_reports_empty_trusted_proxies_in_production_without_a_change(
     assert env_path.read_bytes() == before
 
 
+def test_preflight_suppresses_empty_trusted_proxies_warning_when_cloudflare_ips_only_is_true(tmp_path, capsys):
+    _write_layout(tmp_path, dev=False)
+    env_path = tmp_path / ".env"
+    text = env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.com")
+    env_path.write_text(text + "CLAIRE_TRUSTED_PROXIES=\nCLAIRE_CLOUDFLARE_IPS_ONLY=true\n", encoding="utf-8")
+
+    with patch.object(cb.subprocess, "run", side_effect=_fake_success):
+        assert cb.main(["preflight"], root=tmp_path) == 0
+
+    output = capsys.readouterr().out
+    assert "CLAIRE_TRUSTED_PROXIES is empty" not in output
+    assert "preflight: OK" in output
+
+
 def test_dev_preflight_does_not_report_empty_trusted_proxies(tmp_path, capsys):
     _write_layout(tmp_path)
     prod_path = tmp_path / ".env"

@@ -360,7 +360,8 @@ def test_chromium_has_no_network_of_its_own_and_each_request_gets_the_guard(srv:
     flags = seen["kwargs"]["extra_flags"]
     assert f"--proxy-server={web._NO_NETWORK_PROXY}" in flags and "--proxy-bypass-list=<-loopback>" in flags
     assert not any(flag.startswith(("--ignore-certificate-errors", "--ignore-ssl-errors", "--allow-insecure-localhost")) for flag in flags)
-    assert seen["kwargs"]["additional_args"] == {"service_workers": "block"} and seen["kwargs"]["block_webrtc"] is True
+    assert seen["kwargs"]["additional_args"] == {"service_workers": "block", "ignore_https_errors": False} and seen["kwargs"]["block_webrtc"] is True
+    assert "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" in flags
     main, internal, chunked = seen["routes"]
     assert main[0] == "fulfill" and main[1][0] == 200 and main[1][2] == PAGE
     assert "content-length" not in {k.lower() for k in main[1][1]}
@@ -381,3 +382,125 @@ def test_chromium_refusal_of_the_navigation_stops_the_chain(srv: _Server, monkey
     with pytest.raises(BlockedAddressError):
         web.render_html_cdp("http://169.254.169.254/")
     assert seen == {}
+
+
+def test_chromium_registers_context_route_and_caps_final_html_size(srv: _Server, monkeypatch: pytest.MonkeyPatch) -> None:
+    scrapling_fetchers = pytest.importorskip("scrapling.fetchers")
+    monkeypatch.setattr(http_mod, "_policy_from_settings", lambda *_a, **_k: (False, ["127.0.0.1"]))
+    context_routes: list[str] = []
+    page_routes: list[str] = []
+    body_bytes = b"x" * 100
+
+    class _Fetcher:
+        @staticmethod
+        def fetch(url: str, **kwargs: Any) -> Any:
+            ctx = SimpleNamespace(route=lambda pattern, handler: context_routes.append(pattern))
+            page = SimpleNamespace(context=ctx, route=lambda pattern, handler: page_routes.append(pattern))
+            kwargs["page_setup"](page)
+            return SimpleNamespace(body=body_bytes)
+
+    monkeypatch.setattr(scrapling_fetchers, "StealthyFetcher", _Fetcher)
+    assert web.render_html_cdp(f"{srv.base}/page", wait_seconds=0) == "x" * 100
+    assert context_routes == ["**/*"]
+    assert page_routes == ["**/*"]
+
+    monkeypatch.setattr(web, "BROWSER_MAX_TOTAL_BYTES", 50)
+    with pytest.raises(ResponseTooLarge, match="Rendered HTML too large"):
+        web.render_html_cdp(f"{srv.base}/page", wait_seconds=0)
+
+
+def test_curl_get_guarded_encodes_idn_for_curlopt_resolve(monkeypatch: pytest.MonkeyPatch) -> None:
+    curl_requests = pytest.importorskip("curl_cffi.requests")
+    from curl_cffi.const import CurlOpt
+
+    monkeypatch.setattr(http_mod, "_policy_from_settings", lambda *_a, **_k: (False, ["93.184.216.34"]))
+    monkeypatch.setattr(socket, "getaddrinfo", _names({"bücher.example": ["93.184.216.34"]}))
+    recorded: list[dict[Any, Any]] = []
+
+    class _FakeSession:
+        def __init__(self, **_kwargs: Any) -> None:
+            self.curl_options: dict[Any, Any] = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args: Any) -> bool:
+            return False
+
+        def get(self, _url: str, **_kwargs: Any) -> Any:
+            recorded.append(dict(self.curl_options))
+            return SimpleNamespace(status_code=200, headers={"content-type": "text/plain"})
+
+    monkeypatch.setattr(curl_requests, "Session", _FakeSession)
+    status, _headers, _body, _final = web._curl_get_guarded("https://bücher.example/doc")
+    assert status == 200
+    assert recorded == [{CurlOpt.RESOLVE: ["xn--bcher-kva.example:443:93.184.216.34"]}]
+
+    long_label = "a" * 70 + ".example"
+    with pytest.raises(BlockedAddressError, match="invalid IDN hostname"):
+        web._curl_get_guarded(f"https://{long_label}/doc")
+
+
+def test_read_limited_wire_cap_and_multimember_gzip() -> None:
+    class _Stream(httpx.SyncByteStream):
+        def __init__(self, chunks: list[bytes]) -> None:
+            self._chunks = chunks
+
+        def __iter__(self) -> Iterator[bytes]:
+            yield from self._chunks
+
+    # RFC 1952 multi-member gzip across chunks.
+    m1 = gzip.compress(b"hello ")
+    m2 = gzip.compress(b"world")
+    resp = httpx.Response(200, headers={"content-encoding": "gzip"}, stream=_Stream([m1 + m2[:3], m2[3:]]))
+    assert http_mod.read_limited(resp, 1024) == b"hello world"
+
+    # Raw wire byte cap exceeded even when decoded bytes stay tiny.
+    wire_cap = http_mod._raw_wire_limit(64)
+    huge_raw = b"a" * (wire_cap + 1)
+    resp_raw = httpx.Response(200, headers={"content-encoding": "gzip"}, stream=_Stream([huge_raw]))
+    with pytest.raises(ResponseTooLarge, match="raw body exceeds"):
+        http_mod.read_limited(resp_raw, 64)
+
+
+def test_clients_disable_trust_env_and_cap_redirect_and_safe_client_sizes(monkeypatch: pytest.MonkeyPatch) -> None:
+    from claire.feeds.fetch import FeedFetcher
+    from claire.federation.media_proxy import MediaFetcher
+
+    with guarded_client(private_network_allowlist=["127.0.0.1"]) as gc:
+        assert gc.trust_env is False
+
+    seen_trust_env: list[bool] = []
+    real_client = httpx.Client
+
+    class _InspectClient(real_client):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            seen_trust_env.append(kwargs.get("trust_env", True))
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr("claire.feeds.fetch.httpx.Client", _InspectClient)
+    FeedFetcher(resolver=lambda _h: {"93.184.216.34"}, transport=httpx.MockTransport(lambda _r: httpx.Response(200, text="ok"))).fetch("https://feed.example/rss.xml")
+    assert seen_trust_env == [False]
+
+    seen_trust_env.clear()
+    monkeypatch.setattr("claire.federation.media_proxy.httpx.Client", _InspectClient)
+    MediaFetcher(image_max_bytes=1024, av_max_bytes=1024, user_agent="t", resolver=lambda _h: {"93.184.216.34"}, transport=httpx.MockTransport(lambda _r: httpx.Response(200, headers={"content-type": "image/png"}, content=b"png"))).fetch("https://media.example/a.png")
+    assert seen_trust_env == [False]
+
+    # SafeHttpClient.get forwards max_size as max_body_bytes, and redirect body cap is tightly bounded at 64 KiB.
+    captured: dict[str, Any] = {}
+    with guarded_client(private_network_allowlist=["127.0.0.1"], max_body_bytes=1024 * 1024) as gc:
+        redirect_resp = httpx.Response(302, headers={"location": "https://example.com/next"}, stream=httpx.ByteStream(b"x" * (http_mod.MAX_REDIRECT_BODY_BYTES + 1)))
+        with pytest.raises(ResponseTooLarge):
+            getattr(gc, "_limit_redirect_body")(redirect_resp)
+
+    monkeypatch.setattr(socket, "getaddrinfo", _names({"public.example": ["93.184.216.34"]}))
+    real_guarded_client = http_mod.guarded_client
+
+    def _spy_guarded_client(**kwargs: Any):
+        captured.update(kwargs)
+        return real_guarded_client(**kwargs)
+
+    monkeypatch.setattr(http_mod, "guarded_client", _spy_guarded_client)
+    SafeHttpClient(max_size=12345).get("https://public.example/ok", transport=httpx.MockTransport(lambda _r: httpx.Response(200, text="ok")))
+    assert captured["max_body_bytes"] == 12345

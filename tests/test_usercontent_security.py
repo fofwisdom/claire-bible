@@ -223,7 +223,7 @@ async def test_static_profile_rendering_and_csp(tmp_path: Path):
 
     conn = dbm.connect(db_path)
     conn.execute(
-        "INSERT INTO knowledge_bases (id, seq, label, account_id, visibility_epoch, is_public, created_at, updated_at) VALUES (1, 1, 'Public Theme', 1, 1, 1, 1000.0, 1000.0)"
+        "INSERT INTO knowledge_bases (id, seq, label, account_id, visibility_epoch, is_public, presentation_enabled, created_at, updated_at) VALUES (1, 1, 'Public Theme', 1, 1, 1, 1, 1000.0, 1000.0)"
     )
     conn.execute(
         "INSERT INTO documents (id, kb_id, title, detail_html, hidden) VALUES ('10', 1, 'Article 10', '<p>Hello <script>alert(1)</script><img src=x onerror=alert(2)></p>', 0)"
@@ -283,7 +283,7 @@ async def test_deck_profile_rendering_and_nonce_csp(tmp_path: Path):
 
     conn = dbm.connect(db_path)
     conn.execute(
-        "INSERT INTO knowledge_bases (id, seq, label, account_id, visibility_epoch, is_public, created_at, updated_at) VALUES (1, 1, 'Public Theme', 1, 1, 1, 1000.0, 1000.0)"
+        "INSERT INTO knowledge_bases (id, seq, label, account_id, visibility_epoch, is_public, presentation_enabled, created_at, updated_at) VALUES (1, 1, 'Public Theme', 1, 1, 1, 1, 1000.0, 1000.0)"
     )
     conn.execute(
         "INSERT INTO documents (id, kb_id, title, detail_html, hidden) VALUES (?, 1, 'Presentation Title', '<p>Slide content</p>', 0)", (DECK_DOC,)
@@ -316,7 +316,10 @@ async def test_deck_profile_rendering_and_nonce_csp(tmp_path: Path):
     assert "<script>window.pwned = true;</script>" in body_text
     assert '<script src="https://evil.example/x.js">' in body_text
     assert '<script src="https://cdn.example/extra.js">' in body_text
-    assert body_text.count(f'nonce="{nonce}"') == 3
+    # In-memory HUD upgrade injects the favicon script and the HUD script with the nonce alongside the 3 base scripts.
+    assert "<!-- Claire Bible Presentation HUD Toolbar -->" in body_text
+    assert f'<script nonce="{nonce}" src="/static/js/pwa-register.js"' in body_text
+    assert body_text.count(f'nonce="{nonce}"') == 5
 
 
 @pytest.mark.asyncio
@@ -325,7 +328,7 @@ async def test_deck_route_refuses_bad_ids_and_other_files(tmp_path: Path):
     db_path = tmp_path / "claire.db"
     _init_db(db_path)
     conn = dbm.connect(db_path)
-    conn.execute("INSERT INTO knowledge_bases (id, seq, label, account_id, visibility_epoch, is_public, created_at, updated_at) VALUES (1, 1, 'Public Theme', 1, 1, 1, 1000.0, 1000.0)")
+    conn.execute("INSERT INTO knowledge_bases (id, seq, label, account_id, visibility_epoch, is_public, presentation_enabled, created_at, updated_at) VALUES (1, 1, 'Public Theme', 1, 1, 1, 1, 1000.0, 1000.0)")
     conn.execute("INSERT INTO documents (id, kb_id, title, hidden, extraction_status) VALUES ('doc_0100000000e1', 1, 'Pending', 0, 'pending')")
     conn.execute("INSERT INTO documents (id, kb_id, title, hidden) VALUES ('doc_0100000000e2', 1, 'No deck', 0)")
     conn.commit()
@@ -416,7 +419,7 @@ async def test_cookieless_boundary_and_cookie_ignore(tmp_path: Path):
 
     conn = dbm.connect(db_path)
     conn.execute(
-        "INSERT INTO knowledge_bases (id, seq, label, account_id, visibility_epoch, is_public, created_at, updated_at) VALUES (1, 1, 'Public Theme', 1, 1, 1, 1000.0, 1000.0)"
+        "INSERT INTO knowledge_bases (id, seq, label, account_id, visibility_epoch, is_public, presentation_enabled, created_at, updated_at) VALUES (1, 1, 'Public Theme', 1, 1, 1, 1, 1000.0, 1000.0)"
     )
     conn.execute(
         "INSERT INTO documents (id, kb_id, title, detail_html, hidden) VALUES ('40', 1, 'Doc 40', '<p>Body</p>', 0)"
@@ -469,7 +472,7 @@ async def test_opaque_sandbox_origin_null_allowed(tmp_path: Path):
 
     conn = dbm.connect(db_path)
     conn.execute(
-        "INSERT INTO knowledge_bases (id, seq, label, account_id, visibility_epoch, is_public, created_at, updated_at) VALUES (1, 1, 'Public Theme', 1, 1, 1, 1000.0, 1000.0)"
+        "INSERT INTO knowledge_bases (id, seq, label, account_id, visibility_epoch, is_public, presentation_enabled, created_at, updated_at) VALUES (1, 1, 'Public Theme', 1, 1, 1, 1, 1000.0, 1000.0)"
     )
     conn.execute(
         "INSERT INTO documents (id, kb_id, title, detail_html, hidden) VALUES ('50', 1, 'Doc 50', '<p>Body</p>', 0)"
@@ -551,7 +554,7 @@ async def test_e2e_full_lifecycle_rendering_journey(tmp_path: Path):
 
     conn = dbm.connect(db_path)
     conn.execute(
-        "INSERT INTO knowledge_bases (id, seq, label, is_personal, account_id, visibility_epoch, is_public, created_at, updated_at) VALUES (5, 5, 'E2E Private Theme', 1, 2, 1, 0, 1000.0, 1000.0)"
+        "INSERT INTO knowledge_bases (id, seq, label, is_personal, account_id, visibility_epoch, is_public, presentation_enabled, created_at, updated_at) VALUES (5, 5, 'E2E Private Theme', 1, 2, 1, 0, 1, 1000.0, 1000.0)"
     )
     evil_html = (
         "<h1>Project Roadmap</h1>"
@@ -801,3 +804,98 @@ async def test_public_remote_rendition_and_opinion_routes_with_media_proxy(tmp_p
     assert (await _call_asgi(app, f"/render/opinion/{obj_key}/{hidden_key}", host=UC_HOST, query=f"t={hid_tok}"))[0] == 404
     blk_op_tok = create_public_render_token("opinion", blocked_op_key, obj_key, secret_service=sec, now=now)
     assert (await _call_asgi(app, f"/render/opinion/{obj_key}/{blocked_op_key}", host=UC_HOST, query=f"t={blk_op_tok}"))[0] == 404
+
+
+@pytest.mark.asyncio
+async def test_deck_route_returns_404_when_presentation_disabled_or_kb_inactive(tmp_path: Path):
+    """Verify presentation_enabled=0 or inactive KB state denies deck rendering with 404 (SD12)."""
+    from claire.api.usercontent import load_presentation_binding
+
+    db_path = tmp_path / "claire.db"
+    _init_db(db_path)
+
+    conn = dbm.connect(db_path)
+    conn.execute(
+        "INSERT INTO knowledge_bases (id, seq, label, account_id, visibility_epoch, is_public, presentation_enabled, state, created_at, updated_at) "
+        "VALUES (10, 10, 'Disabled Pres KB', 1, 1, 1, 0, 'active', 1000.0, 1000.0)"
+    )
+    conn.execute(
+        "INSERT INTO knowledge_bases (id, seq, label, account_id, visibility_epoch, is_public, presentation_enabled, state, created_at, updated_at) "
+        "VALUES (11, 11, 'Inactive KB', 1, 1, 1, 1, 'deleted', 1000.0, 1000.0)"
+    )
+    conn.execute(
+        "INSERT INTO documents (id, kb_id, title, detail_html, hidden) VALUES ('doc_0100000000f1', 10, 'Disabled', '<p>x</p>', 0)"
+    )
+    conn.execute(
+        "INSERT INTO documents (id, kb_id, title, detail_html, hidden) VALUES ('doc_0100000000f2', 11, 'Inactive', '<p>y</p>', 0)"
+    )
+    conn.commit()
+    conn.close()
+
+    settings = _create_settings(tmp_path)
+    _write_deck(settings.data_dir, 10, "doc_0100000000f1")
+    _write_deck(settings.data_dir, 11, "doc_0100000000f2")
+    app = security.wrap_web_app(Starlette(), settings)
+
+    # Set inactive state after app startup migration so the test checks load_presentation_binding directly.
+    conn = dbm.connect(db_path)
+    conn.execute("UPDATE knowledge_bases SET state = 'suspended' WHERE id = 11")
+    conn.commit()
+    conn.close()
+
+    assert load_presentation_binding(db_path, "doc_0100000000f1") is None
+    assert load_presentation_binding(db_path, "doc_0100000000f2") is None
+    assert (await _call_asgi(app, "/p/presentation", host=UC_HOST, query="id=doc_0100000000f1"))[0] == 404
+    assert (await _call_asgi(app, "/p/presentation", host=UC_HOST, query="id=doc_0100000000f2"))[0] == 404
+
+
+@pytest.mark.asyncio
+async def test_deck_route_upgrades_legacy_hud_in_memory_without_mutating_file(tmp_path: Path):
+    """Verify legacy deck HTML receives an in-memory HUD upgrade and nonce while keeping disk file unchanged (H6)."""
+    db_path = tmp_path / "claire.db"
+    _init_db(db_path)
+    doc_id = "doc_0100000000f3"
+    conn = dbm.connect(db_path)
+    conn.execute(
+        "INSERT INTO knowledge_bases (id, seq, label, account_id, visibility_epoch, is_public, presentation_enabled, state, created_at, updated_at) "
+        "VALUES (12, 12, 'Public Theme', 1, 1, 1, 1, 'active', 1000.0, 1000.0)"
+    )
+    conn.execute(
+        "INSERT INTO documents (id, kb_id, title, detail_html, hidden) VALUES (?, 12, 'Legacy Deck', '<p>x</p>', 0)",
+        (doc_id,),
+    )
+    conn.commit()
+    conn.close()
+
+    legacy_html = (
+        '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Legacy</title>'
+        '<link rel="stylesheet" href="reveal.js/dist/reveal.css"></head>'
+        '<body><div class="reveal"><div class="slides"><section><h2>Legacy</h2>'
+        '<span class="cb-subslide-badge">1.1</span></section></div></div>'
+        '<script src="reveal.js/dist/reveal.js"></script>'
+        '<script>Reveal.initialize({});</script>'
+        '<!-- Claire Bible Presentation HUD Toolbar -->'
+        '<div id="cb-hud"><button onclick="cbReturnToDoc()">문서로</button></div>'
+        '<script>function decorateSubslides(){} function cbReturnToDoc(){}</script>'
+        '<!-- End Claire Bible Presentation HUD Toolbar -->'
+        '</body></html>'
+    )
+    settings = _create_settings(tmp_path)
+    deck_path = settings.data_dir / "presentations" / "12" / f"{doc_id}.html"
+    deck_path.parent.mkdir(parents=True, exist_ok=True)
+    deck_path.write_text(legacy_html, encoding="utf-8")
+
+    app = security.wrap_web_app(Starlette(), settings)
+    status, headers, body = await _call_asgi(app, "/p/presentation", host=UC_HOST, query=f"id={doc_id}")
+    assert status == 200
+    body_text = body.decode("utf-8")
+    csp = headers.get("content-security-policy", "")
+    nonce = csp.split("'nonce-")[1].split("'")[0]
+
+    assert "<!-- Claire Bible HUD Script -->" in body_text
+    assert f'<script nonce="{nonce}">' in body_text
+    assert 'src="/static/vendor/reveal.js/dist/reveal.js"' in body_text
+    assert "data-cb-action=" in body_text
+    assert "cb-subslide-badge" not in body_text
+    assert "cbReturnToDoc" not in body_text
+    assert deck_path.read_text(encoding="utf-8") == legacy_html

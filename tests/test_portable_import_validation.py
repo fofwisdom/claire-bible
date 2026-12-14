@@ -81,6 +81,10 @@ def _beta_did(env: Any) -> str | None:
         ("quote_author_iri", " https://remote.example/users/a"),
         ("attachments", [{"id": "fm_1", "kind": "image", "url": "javascript:alert(1)"}]),
         ("attachments", ["not an object"]),
+        ("mentions", "not-a-list"),
+        ("mentions", ["not-a-dict"]),
+        ("mentions", [{"name": "@x@example.org", "iri": "javascript:alert(1)"}]),
+        ("mentions", [{"name": "@x@example.org", "iri": " https://remote.example/users/x"}]),
     ],
 )
 def test_import_refuses_a_note_with_an_unsafe_iri(env: Any, field: str, value: Any) -> None:
@@ -92,6 +96,42 @@ def test_import_refuses_a_note_with_an_unsafe_iri(env: Any, field: str, value: A
     assert res.status_code == 400 and res.json()["error"] == "invalid_bundle"
     # The refusal comes before the first write: the identity of the account did not change.
     assert _beta_did(env) == before
+
+
+@pytest.mark.parametrize(
+    ("section", "value"),
+    [
+        ("followers", "not-a-list"),
+        ("followers", ["not-a-dict"]),
+        ("followers", [{"actor_iri": "javascript:alert(1)", "inbox_iri": "https://remote.example/inbox"}]),
+        ("followers", [{"actor_iri": "https://remote.example/u/a", "inbox_iri": "file:///etc/passwd"}]),
+        ("followers", [{"actor_iri": "https://remote.example/u/a", "inbox_iri": "https://remote.example/inbox", "shared_inbox_iri": "ftp://remote.example/shared"}]),
+        ("following", "not-a-list"),
+        ("following", ["not-a-dict"]),
+        ("following", [{"actor_iri": "https://remote.example/u/a"}]),
+        ("following", [{"request": "req-1", "actor_iri": "javascript:alert(1)"}]),
+        ("following", [{"request": "req-1", "actor_iri": "https://remote.example/u/a", "inbox_iri": "data:text/html,hi"}]),
+        ("following", [{"request": "req-1", "actor_iri": "https://remote.example/u/a", "inbox_iri": "https://remote.example/inbox", "shared_inbox_iri": " https://remote.example/shared"}]),
+    ],
+)
+def test_import_refuses_unsafe_followers_or_following_before_writes(env: Any, section: str, value: Any) -> None:
+    bundle = _export_alpha_bundle(env)
+    before = _beta_did(env)
+    bad = copy.deepcopy(bundle)
+    bad[section] = value
+    res = _import(env, bad)
+    assert res.status_code == 400 and res.json()["error"] == "invalid_bundle"
+    assert _beta_did(env) == before
+
+
+def test_import_accepts_valid_mentions_followers_and_following(env: Any) -> None:
+    bundle = _export_alpha_bundle(env)
+    bundle["notes"][0]["mentions"] = [{"name": "@bob@remote.example", "iri": "https://remote.example/users/bob"}]
+    bundle["followers"] = [{"actor_iri": "https://remote.example/users/carol", "inbox_iri": "https://remote.example/users/carol/inbox", "shared_inbox_iri": None}]
+    bundle["following"] = [{"request": "req-ok", "actor_iri": "https://remote.example/users/dave", "inbox_iri": "https://remote.example/users/dave/inbox", "shared_inbox_iri": "https://remote.example/inbox", "state": "accepted"}]
+    res = _import(env, bundle)
+    assert res.status_code == 200, res.text
+    assert res.json()["imported"] == {"notes": 1, "followers": 1, "following": 1}
 
 
 def test_import_cleans_note_html(env: Any) -> None:

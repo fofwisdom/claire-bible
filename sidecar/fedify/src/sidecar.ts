@@ -1370,8 +1370,8 @@ export class Sidecar {
       sign: (request: Request, privateKey: CryptoKey, keyId: URL, spec?: HttpMessageSignaturesSpec) => signRequest(request, privateKey, keyId, { currentTime: instant(this.#now()), ...(spec === undefined ? {} : { spec }) }),
       kv: this.#kv,
       checkAddress: privateNetworkAddressCheck(() => this.privateNetworkPolicy(), { onBlockedSubdomain: (host, parentHost, context) => this.recordBlockedSubdomain(host, parentHost, context) }),
-      // The POST of a delivery connects only to the address that it checked (DNS rebinding, KNOWLEDGE_FEDERATION.md Section 14.5). The development switch permits private addresses: then the global fetch is used.
-      fetch: config.allow_private_addresses ? undefined : pinnedFetch(undefined, () => this.privateNetworkPolicy(), (host, parentHost, context) => this.recordBlockedSubdomain(host, parentHost, context)),
+      // The POST of a delivery connects only to the address that it checked (DNS rebinding, KNOWLEDGE_FEDERATION.md Section 14.5).
+      fetch: pinnedFetch(undefined, () => this.privateNetworkPolicy(), (host, parentHost, context) => this.recordBlockedSubdomain(host, parentHost, context)),
       onDelivery: (outcome, task) => {
         if (outcome.result === "delivered") this.#traffic.deliverySucceeded();
         else if (outcome.error === "delivery_timeout") this.#traffic.deliveryFailed("timeout");

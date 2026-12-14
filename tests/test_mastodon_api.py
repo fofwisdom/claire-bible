@@ -489,3 +489,38 @@ def test_schema_steps_of_the_unit(tmp_path: Path) -> None:
         assert [row[0] for row in client.execute("SELECT note FROM mastodon_api_actors_retired_v22")] == ["kept"] and client.execute("SELECT COUNT(*) FROM mastodon_api_actors").fetchone()[0] == 0
     finally:
         client.close()
+
+
+def test_apps_registration_enforces_body_cap_daily_cap_and_unused_prune(tmp_path: Path, monkeypatch) -> None:
+    import json
+    from claire.api import oauth
+
+    settings, _member_id = _prepare(tmp_path)
+    with TestClient(_app(settings), base_url=PUBLIC_URL) as tc:
+        oversized = json.dumps({"client_name": "Big", "redirect_uris": FLARE_REDIRECT, "padding": "x" * oauth.DCR_MAX_BODY_BYTES}).encode("utf-8")
+        too_large = tc.post("/api/v1/apps", content=oversized, headers={"Content-Type": "application/json"})
+        assert too_large.status_code == 413
+
+        monkeypatch.setattr(oauth, "DCR_DAILY_REGISTRATION_CAP", 2)
+        first = _register(tc)
+        second = _register(tc)
+        capped = tc.post("/api/v1/apps", content=urlencode({"client_name": "Third", "redirect_uris": FLARE_REDIRECT}), headers=FORM)
+        assert capped.status_code == 429
+
+        conn = dbm.connect_existing(settings.db_file)
+        try:
+            old = time.time() - dbm.OAUTH_UNUSED_CLIENT_TTL - 60
+            conn.execute("UPDATE oauth_clients SET created_at=? WHERE client_id=?", (old, first["client_id"]))
+            conn.execute("UPDATE oauth_clients SET created_at=? WHERE client_id=?", (old, second["client_id"]))
+            dbm.create_oauth_application_token(conn, second["client_id"], "read", client_name="Flare", resource=f"{PUBLIC_URL}/api/mastodon", account_id=1, token_family_id="fam-keep")
+            conn.commit()
+        finally:
+            conn.close()
+
+        third = _register(tc)
+        conn = dbm.connect_existing(settings.db_file, readonly=True)
+        try:
+            left = {r[0] for r in conn.execute("SELECT client_id FROM oauth_clients WHERE api='mastodon'")}
+            assert left == {second["client_id"], third["client_id"]}
+        finally:
+            conn.close()

@@ -241,7 +241,9 @@ def test_composite_recovery_in_retry_and_recover_failed(tmp_path: Path):
     )
     settings.data_dir.mkdir(parents=True, exist_ok=True)
 
-    pdf_path = tmp_path / "failed_presentation.pdf"
+    raw_dir = settings.data_dir / "raw"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    pdf_path = raw_dir / "failed_presentation.pdf"
     pdf_path.write_bytes(b"%PDF-1.4 sample content")
 
     conn = dbm.connect(settings.db_file)

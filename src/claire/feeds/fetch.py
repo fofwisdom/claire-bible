@@ -111,7 +111,7 @@ class FeedFetcher:
         current = url
         transport = self.transport or PinnedTransport(address_check=address_policy(allow_private=self.allow_private, allowlist=self.allowlist), resolver=self.resolver)
         try:
-            with outbound_deadline(self.deadline), httpx.Client(follow_redirects=False, timeout=self.timeout, transport=transport) as client:
+            with outbound_deadline(self.deadline), httpx.Client(follow_redirects=False, timeout=self.timeout, transport=transport, trust_env=False) as client:
                 for _hop in range(MAX_REDIRECTS + 1):
                     blocked = self.check_address(current)
                     if blocked is not None:

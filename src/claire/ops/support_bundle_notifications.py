@@ -90,7 +90,10 @@ def _live_session_refs(claire: sqlite3.Connection, now: float) -> dict[int, set[
     """For each active account: the credential identifiers of its sessions that are in effect (the rule of the sender, PN3 rule 7)."""
     active = {int(r[0]) for r in claire.execute("SELECT id FROM accounts WHERE status='active'")}
     refs: dict[int, set[str]] = {account_id: set() for account_id in active}
-    for account_id, nonce in claire.execute("SELECT account_id, nonce FROM auth_sessions WHERE approved=1 AND expires_at>=? AND account_id IS NOT NULL", (now,)):
+    for account_id, nonce in claire.execute(
+        "SELECT account_id, nonce FROM auth_sessions WHERE approved=1 AND expires_at>=? AND (created_at IS NULL OR created_at + ? >= ?) AND (max_expires_at IS NULL OR max_expires_at >= ?) AND account_id IS NOT NULL",
+        (now, dbm.SESSION_ABSOLUTE_MAX_AGE, now, now),
+    ):
         if int(account_id) in refs:
             refs[int(account_id)].add(dbm.session_credential_id(str(nonce)))
     return refs

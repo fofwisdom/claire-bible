@@ -556,10 +556,47 @@ def test_settle_success_clears_delay_only_when_back_in_free_range(conn):
     assert tuple(row) == (adb.THROTTLE_FREE_FAILURES, None)
 
     _fail(conn, 2, username="bob", ip=ip)  # 7회: 지연 2초
-    assert adb.begin_login_attempt(conn, username="alice", ip=ip, now=T0 + 10).allowed
-    adb.settle_login_success(conn, username="alice", ip=ip)
+    d = adb.begin_login_attempt(conn, username="alice", ip=ip, now=T0 + 10)
+    assert d.allowed
+    adb.settle_login_success(conn, username="alice", ip=ip, prior_retry_after=d.prior_retry_after)
     row = conn.execute("SELECT failures, retry_after FROM login_throttle WHERE key=?", (ip_key,)).fetchone()
-    assert row[0] == adb.THROTTLE_FREE_FAILURES + 2 and row[1] is not None
+    assert row[0] == adb.THROTTLE_FREE_FAILURES + 2 and row[1] == T0 + 2.0
+
+
+def test_settle_success_restores_expired_prior_retry_after_without_rearming_lockout(conn):
+    ip = "203.0.113.5"
+    _, ip_key, _ = adb._throttle_keys("alice", ip)
+    _fail(conn, adb.THROTTLE_FREE_FAILURES + 3, username="bob", ip=ip)
+    prior_row = conn.execute("SELECT failures, retry_after FROM login_throttle WHERE key=?", (ip_key,)).fetchone()
+    assert prior_row is not None and prior_row[1] is not None
+    prior_retry = float(prior_row[1])
+
+    attempt_at = prior_retry + 5.0
+    decision = adb.begin_login_attempt(conn, username="alice", ip=ip, now=attempt_at)
+    assert decision.allowed
+    assert decision.prior_retry_after[ip_key] == prior_retry
+    adb.settle_login_success(conn, username="alice", ip=ip, prior_retry_after=decision.prior_retry_after)
+    after_row = conn.execute("SELECT failures, retry_after FROM login_throttle WHERE key=?", (ip_key,)).fetchone()
+    assert after_row is not None and int(after_row[0]) == int(prior_row[0])
+    assert float(after_row[1]) == prior_retry
+    assert adb.begin_login_attempt(conn, username="carol", ip=ip, now=attempt_at + 0.1).allowed
+
+
+def test_auth_db_v12_migration_fails_closed_on_sqlite_error(tmp_path):
+    path = adb.auth_db_path(tmp_path)
+    conn = adb.connect_auth_db(path)
+    try:
+        conn.execute("INSERT INTO idp_sessions (session_nonce, account_id, provider_id, iss, sub, sid, id_token, created_at, expires_at) VALUES ('raw-nonce', 1, 'kc', 'https://idp', 'sub', 'sid', '', 100.0, 200.0)")
+        conn.execute("UPDATE meta SET value='11' WHERE key='schema_version'")
+        conn.execute("CREATE TRIGGER fail_v12_nonce BEFORE UPDATE ON idp_sessions BEGIN SELECT RAISE(ABORT, 'forced v12 failure'); END;")
+        conn.commit()
+
+        with pytest.raises(sqlite3.Error, match="forced v12 failure"):
+            adb.init_auth_db(conn)
+        assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "11"
+        assert conn.execute("SELECT session_nonce FROM idp_sessions").fetchone()[0] == "raw-nonce"
+    finally:
+        conn.close()
 
 
 def test_begin_attempt_refuses_an_open_transaction(conn):

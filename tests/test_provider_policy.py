@@ -671,11 +671,9 @@ def test_tier_effort_is_clamped_at_call_time(tmp_path, fake_genai):
     assert cfg["thinking_level"] == "low"
 
 
-def test_vision_hooks_and_member_rejection(tmp_path, fake_genai):
+def test_vision_hooks_and_member_rejection(tmp_path, fake_genai, monkeypatch):
     from claire.extract.vision.factory import get_vision_provider
 
-    img = tmp_path / "card.png"
-    img.write_bytes(b"\x89PNG\r\n")
     s = _member_settings(tmp_path, ctx=_ctx("byok"))
     vlm = get_vision_provider(s)
     hooks = _Hooks()
@@ -684,12 +682,13 @@ def test_vision_hooks_and_member_rejection(tmp_path, fake_genai):
     client.models.generate_content.return_value = SimpleNamespace(
         text="본문", usage_metadata=SimpleNamespace(prompt_token_count=5, candidates_token_count=3,
                                                      thoughts_token_count=None))
-    vlm._get_client = lambda: client
-    assert vlm.transcribe_images([str(img)]).text == "본문"
+    monkeypatch.setattr(vlm, "_get_client", lambda: client)
+    monkeypatch.setattr(vlm, "_download_image", lambda url: (b"\x89PNG\r\n", "image/png"))
+    assert vlm.transcribe_images(["https://example.com/card.png"]).text == "본문"
     assert hooks.events == [("before",), ("after", 5, 3)]
     client.models.generate_content.side_effect = _Err(401, f"bad key {MEMBER_KEY}")
     with pytest.raises(ProviderKeyRejected) as exc:
-        vlm.transcribe_images([str(img)])
+        vlm.transcribe_images(["https://example.com/card.png"])
     assert MEMBER_KEY not in str(exc.value)
 
 

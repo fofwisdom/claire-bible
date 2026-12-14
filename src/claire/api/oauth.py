@@ -1411,63 +1411,91 @@ async def _handle_token(request: Request) -> Response:
             if not _verify_client_secret(resolved_client, req_secret):
                 return JSONResponse({"error": "invalid_client", "error_description": "Client authentication failed"}, status_code=401, headers=no_store)
 
-            code_data = dbm.consume_oauth_code(conn, code, client_id, redirect_uri)
-            if not code_data:
-                return JSONResponse({"error": "invalid_grant", "error_description": "Invalid, expired, or consumed code"}, status_code=400, headers=no_store)
+            in_tx = conn.in_transaction
+            if not in_tx:
+                conn.execute("BEGIN IMMEDIATE")
+            try:
+                code_data = dbm.consume_oauth_code(conn, code, client_id, redirect_uri)
+                if not code_data:
+                    if not in_tx and conn.in_transaction:
+                        conn.commit()
+                    return JSONResponse({"error": "invalid_grant", "error_description": "Invalid, expired, or consumed code"}, status_code=400, headers=no_store)
 
-            stored_resource = code_data.get("resource")
-            # The audience of the code and the API family of the client must agree: a code never gives a token of the other family.
-            if _resource_api(str(stored_resource or canonical_mcp_resource(origin)), origin) != resolved_client.api:
-                return JSONResponse({"error": "invalid_grant", "error_description": "Code does not belong to the API of the client"}, status_code=400, headers=no_store)
-            if submitted_resource is not None and stored_resource and submitted_resource != stored_resource:
-                return JSONResponse({"error": "invalid_target", "error_description": "Resource does not match authorization grant"}, status_code=400, headers=no_store)
+                stored_resource = code_data.get("resource")
+                # The audience of the code and the API family of the client must agree: a code never gives a token of the other family.
+                if _resource_api(str(stored_resource or canonical_mcp_resource(origin)), origin) != resolved_client.api:
+                    if not in_tx and conn.in_transaction:
+                        conn.commit()
+                    return JSONResponse({"error": "invalid_grant", "error_description": "Code does not belong to the API of the client"}, status_code=400, headers=no_store)
+                if submitted_resource is not None and stored_resource and submitted_resource != stored_resource:
+                    if not in_tx and conn.in_transaction:
+                        conn.commit()
+                    return JSONResponse({"error": "invalid_target", "error_description": "Resource does not match authorization grant"}, status_code=400, headers=no_store)
 
-            challenge = str(code_data["code_challenge"])
-            method = str(code_data.get("code_challenge_method") or "")
-            # A code without a challenge exists only for an application of the Mastodon-compatible client API (``_application_request``); its token request must then have no verifier.
-            if resolved_client.api == "mastodon" and not challenge:
-                if code_verifier:
+                challenge = str(code_data["code_challenge"])
+                method = str(code_data.get("code_challenge_method") or "")
+                # A code without a challenge exists only for an application of the Mastodon-compatible client API (``_application_request``); its token request must then have no verifier.
+                if resolved_client.api == "mastodon" and not challenge:
+                    if code_verifier:
+                        if not in_tx and conn.in_transaction:
+                            conn.commit()
+                        return JSONResponse({"error": "invalid_grant", "error_description": "PKCE verification failed"}, status_code=400, headers=no_store)
+                elif not _verify_pkce(code_verifier, challenge, method):
+                    if not in_tx and conn.in_transaction:
+                        conn.commit()
                     return JSONResponse({"error": "invalid_grant", "error_description": "PKCE verification failed"}, status_code=400, headers=no_store)
-            elif not _verify_pkce(code_verifier, challenge, method):
-                return JSONResponse({"error": "invalid_grant", "error_description": "PKCE verification failed"}, status_code=400, headers=no_store)
 
-            code_account_id = code_data.get("account_id")
-            if code_account_id is not None:
-                try:
-                    acc = accounts_store.AccountStore(conn).get(int(code_account_id))
-                    if acc.status not in accounts_store.CREDENTIAL_ACCEPTING_STATUSES:
-                        return JSONResponse({"error": "invalid_grant", "error_description": f"Account is {acc.status}"}, status_code=400, headers=no_store)
-                except accounts_store.AccountNotFound:
-                    return JSONResponse({"error": "invalid_grant", "error_description": "Account not found"}, status_code=400, headers=no_store)
+                code_account_id = code_data.get("account_id")
+                if code_account_id is not None:
+                    try:
+                        acc = accounts_store.AccountStore(conn).get(int(code_account_id))
+                        if acc.status not in accounts_store.CREDENTIAL_ACCEPTING_STATUSES:
+                            if not in_tx and conn.in_transaction:
+                                conn.commit()
+                            return JSONResponse({"error": "invalid_grant", "error_description": f"Account is {acc.status}"}, status_code=400, headers=no_store)
+                    except accounts_store.AccountNotFound:
+                        if not in_tx and conn.in_transaction:
+                            conn.commit()
+                        return JSONResponse({"error": "invalid_grant", "error_description": "Account not found"}, status_code=400, headers=no_store)
 
-            if resolved_client.api == "mastodon":
-                if code_account_id is None:
-                    return JSONResponse({"error": "invalid_grant", "error_description": "Code has no account"}, status_code=400, headers=no_store)
-                app_scope = mastodon_scopes.parse_scope(code_data.get("granted_scope") or code_data.get("scope"))
-                app_token = dbm.create_oauth_application_token(
+                if resolved_client.api == "mastodon":
+                    if code_account_id is None:
+                        if not in_tx and conn.in_transaction:
+                            conn.commit()
+                        return JSONResponse({"error": "invalid_grant", "error_description": "Code has no account"}, status_code=400, headers=no_store)
+                    app_scope = mastodon_scopes.parse_scope(code_data.get("granted_scope") or code_data.get("scope"))
+                    app_token = dbm.create_oauth_application_token(
+                        conn,
+                        client_id=client_id,
+                        scope=app_scope,
+                        client_name=str(code_data.get("client_name") or resolved_client.client_name),
+                        resource=mastodon_scopes.api_resource(origin),
+                        account_id=int(code_account_id),
+                        token_family_id=str(code_data["token_family_id"]),
+                    )
+                    if not in_tx and conn.in_transaction:
+                        conn.commit()
+                    # The token answer of the documentation of the Mastodon API: no refresh token. The token ends after ``dbm.OAUTH_APPLICATION_TOKEN_TTL``; the answer does not name the end, as the documented answer has no ``expires_in``.
+                    return JSONResponse({"access_token": app_token, "token_type": "Bearer", "scope": app_scope, "created_at": int(time.time())}, headers=no_store)
+
+                granted_scope = dbm.parse_oauth_scope(code_data.get("granted_scope") or code_data.get("scope") or "readonly")
+                effective_name = str(code_data.get("client_name") or resolved_client.client_name)
+                effective_resource = str(stored_resource or canonical_mcp_resource(origin))
+                access_token, refresh_token = dbm.create_oauth_token(
                     conn,
                     client_id=client_id,
-                    scope=app_scope,
-                    client_name=str(code_data.get("client_name") or resolved_client.client_name),
-                    resource=mastodon_scopes.api_resource(origin),
-                    account_id=int(code_account_id),
+                    scope=granted_scope,
+                    client_name=effective_name,
+                    resource=effective_resource,
+                    account_id=int(code_account_id) if code_account_id is not None else dbm.ADMIN_ACCOUNT_ID,
                     token_family_id=str(code_data["token_family_id"]),
                 )
-                # The token answer of the documentation of the Mastodon API: no refresh token. The token ends after ``dbm.OAUTH_APPLICATION_TOKEN_TTL``; the answer does not name the end, as the documented answer has no ``expires_in``.
-                return JSONResponse({"access_token": app_token, "token_type": "Bearer", "scope": app_scope, "created_at": int(time.time())}, headers=no_store)
-
-            granted_scope = dbm.parse_oauth_scope(code_data.get("granted_scope") or code_data.get("scope") or "readonly")
-            effective_name = str(code_data.get("client_name") or resolved_client.client_name)
-            effective_resource = str(stored_resource or canonical_mcp_resource(origin))
-            access_token, refresh_token = dbm.create_oauth_token(
-                conn,
-                client_id=client_id,
-                scope=granted_scope,
-                client_name=effective_name,
-                resource=effective_resource,
-                account_id=int(code_account_id) if code_account_id is not None else dbm.ADMIN_ACCOUNT_ID,
-                token_family_id=str(code_data["token_family_id"]),
-            )
+                if not in_tx and conn.in_transaction:
+                    conn.commit()
+            except BaseException:
+                if not in_tx and conn.in_transaction:
+                    conn.rollback()
+                raise
         finally:
             conn.close()
 

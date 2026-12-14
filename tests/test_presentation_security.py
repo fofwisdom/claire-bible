@@ -258,8 +258,10 @@ def test_deck_on_the_app_origin_is_sandboxed_and_only_converter_scripts_have_the
 
 
 def test_deck_with_usercontent_host_redirects_with_a_viewing_token(tmp_path: Path):
-    """XSS-1: with a usercontent host the app origin never sends the deck; it redirects to the usercontent host, which serves the per-knowledge-base file."""
-    e = _build(tmp_path, usercontent=True)
+    """XSS-1 & SD12: with a usercontent host the app origin never sends the deck; public decks redirect without a viewing token and private decks redirect with a viewing token."""
+    from claire.store import permalinks
+
+    e = _build(tmp_path / "pub", usercontent=True)
     kb_param = _kb_path(e, ALICE_KB).rsplit("/", 1)[1]
     with e.client as client:
         r = client.get(f"/p/presentation?id={ALICE_DOC}&kb={kb_param}&embed=true", follow_redirects=False)
@@ -267,12 +269,39 @@ def test_deck_with_usercontent_host_redirects_with_a_viewing_token(tmp_path: Pat
         target = urlsplit(r.headers["location"])
         assert f"{target.scheme}://{target.netloc}" == f"http://{UC_HOST}"
         query = parse_qs(target.query)
-        assert query["id"] == [ALICE_DOC] and query["embed"] == ["true"] and query["token"]
+        assert query["id"] == [ALICE_DOC] and query["embed"] == ["true"] and "token" not in query
         assert "alice-slide" not in r.text
         deck = client.get(f"{target.path}?{target.query}", headers={"host": UC_HOST})
-    assert deck.status_code == 200
-    assert "alice-slide" in deck.text
-    assert "script-src 'nonce-" in deck.headers["content-security-policy"]
+        assert deck.status_code == 200
+        assert "alice-slide" in deck.text
+        assert "script-src 'nonce-" in deck.headers["content-security-policy"]
+
+    # Private KB deck shared via ?s=<share_token> redirects with a viewing token.
+    e_priv = _build(tmp_path / "priv", usercontent=True)
+    conn = dbm.connect_existing(e_priv.db_file)
+    try:
+        conn.execute("UPDATE knowledge_bases SET is_personal = 1, account_id = 2, knowledge_type = NULL, is_public = 0 WHERE id = ?", (ALICE_KB,))
+        share_token = permalinks.ensure_document(conn, ALICE_DOC, ALICE_KB)
+        assert permalinks.set_link_access(conn, "document", ALICE_DOC, True) is True
+        conn.commit()
+    finally:
+        conn.close()
+    KnowledgeBaseManager(e_priv.settings).reload()
+    priv_app = server.create_app(e_priv.settings, SimpleNamespace(provider=SimpleNamespace(name="mock")))
+    with TestClient(priv_app, base_url=PUBLIC_URL, raise_server_exceptions=False) as priv_client:
+        r_priv = priv_client.get(f"/p/presentation?s={share_token}", follow_redirects=False)
+        assert r_priv.status_code == 303
+        priv_target = urlsplit(r_priv.headers["location"])
+        assert f"{priv_target.scheme}://{priv_target.netloc}" == f"http://{UC_HOST}"
+        priv_query = parse_qs(priv_target.query)
+        assert priv_query["id"] == [ALICE_DOC] and priv_query["token"]
+        assert "alice-slide" not in r_priv.text
+        priv_deck = priv_client.get(f"{priv_target.path}?{priv_target.query}", headers={"host": UC_HOST})
+        assert priv_deck.status_code == 200
+        assert "alice-slide" in priv_deck.text
+        assert "script-src 'nonce-" in priv_deck.headers["content-security-policy"]
+        # Without the viewing token, usercontent rejects the private deck with 403.
+        assert priv_client.get(f"{priv_target.path}?id={ALICE_DOC}", headers={"host": UC_HOST}).status_code == 403
 
 
 def test_deck_source_passthrough_is_neutralised():
@@ -401,3 +430,275 @@ def test_server_start_moves_flat_presentation_files(tmp_path: Path):
         pass
     assert not flat_file.exists()
     assert (e.data_dir / "presentations" / str(ADMIN_KB) / f"{ADMIN_DOC}.html").read_text(encoding="utf-8") == "admin deck"
+
+
+def test_preprocessor_blocks_all_xss1_bypasses():
+    """XSS-1 Layer 1: verify all 6 preprocessor bypasses are neutralised."""
+    from bible.slides.preprocessor import prepare_presentation_adoc_for_compile
+
+    source = "\n".join([
+        "= Security Deck",
+        ":author: Alice \\",
+        ":description: Desc \\ \\",
+        "++++",
+        "<script>alert('continuation')</script>",
+        "++++",
+        "",
+        "== Slide 1",
+        ":imagesdir: https://evil.example",
+        ":author: Body Override",
+        "",
+        '[pass,x="]"]',
+        "<script>alert('bracket')</script>",
+        "",
+        '["pass"]',
+        "<script>alert('dq')</script>",
+        "",
+        "['pass']",
+        "<script>alert('sq')</script>",
+        "",
+        "[a=b,pass]",
+        "<script>alert('pos2')</script>",
+        "",
+        '[a="]", \'latexmath\']',
+        "$$x$$",
+        "",
+        '[source, "subs"=none]',
+        "----",
+        "<script>alert('subs')</script>",
+        "----",
+        "",
+        '[title="{evil_ref}"]',
+        "Paragraph",
+        "",
+        '[title="+++<img src=x onerror=alert(1)>+++"]',
+        "Paragraph",
+        "",
+        "|===",
+        "| cell",
+        "----",
+        "|===",
+        "++++",
+        "<script>alert('after-table')</script>",
+        "++++",
+        "",
+        "|===",
+        "a|",
+        "++++",
+        "<script>alert('in-table')</script>",
+        "++++",
+        "|===",
+    ])
+
+    out = prepare_presentation_adoc_for_compile(source)
+    lines = out.splitlines()
+
+    # 1. Trailing line-continuation backslashes stripped on allowed header attributes.
+    assert ":author: Alice" in lines
+    assert ":description: Desc" in lines
+    assert ":author: Alice \\" not in lines
+    assert ":description: Desc \\ \\" not in lines
+
+    # 2. All attribute entries after header_ended are commented out.
+    assert "// [blocked-attr] :imagesdir: https://evil.example" in lines
+    assert "// [blocked-attr] :author: Body Override" in lines
+
+    # 3 & 4. Bracket-inside-quotes, quoted styles, non-first positional styles, subs=, and { refs blocked.
+    assert '// [blocked-attr] [pass,x="]"]' in lines
+    assert '// [blocked-attr] ["pass"]' in lines
+    assert "// [blocked-attr] ['pass']" in lines
+    assert "// [blocked-attr] [a=b,pass]" in lines
+    assert """// [blocked-attr] [a="]", 'latexmath']""" in lines
+    assert '// [blocked-attr] [source, "subs"=none]' in lines
+    assert '// [blocked-attr] [title="{evil_ref}"]' in lines
+
+    # 5. Inline neutralisation applied to allowed block attribute lines.
+    assert '[title="&#43;&#43;&#43;<img src=x onerror=alert(1)>&#43;&#43;&#43;"]' in lines
+
+    # 6. Passthrough delimiters after and inside tables are converted to literal delimiters.
+    assert "++++" not in lines
+    assert "<script>alert('continuation')</script>" in lines
+    assert lines.count("....") >= 6
+
+
+def test_sanitize_compiled_deck_slides_strips_dangerous_markup_and_preserves_reveal():
+    """XSS-1 Layer 2: nh3 cleans only <div class='slides'>...</div> and preserves safe slide markup and tail scripts."""
+    from bible.slides.converter import sanitize_compiled_deck_slides
+
+    raw_html = (
+        '<!DOCTYPE html><html><head><title>Deck</title></head><body>'
+        '<div class="reveal"><div class="slides">'
+        '<section data-transition="fade" data-background-image="/image?p=images/bg.png">'
+        '<h2 class="title">Slide</h2>'
+        '<p><mark>Note</mark> <a href="#/1/2">Next</a> <a href="javascript:alert(1)">Bad</a></p>'
+        '<img src="/image?p=images/pic.png" onerror="alert(1)" alt="pic">'
+        '<pre><code class="language-python" data-trim="">print(1)</code></pre>'
+        '<aside class="notes"><p>Speaker note</p></aside>'
+        '<video src="/static/demo.mp4" controls></video>'
+        '<script>window.evil1=1;</script>'
+        '<iframe src="https://evil.example">fallback</iframe>'
+        '<svg onload="alert(2)"><circle/></svg>'
+        '<math><mi>x</mi></math>'
+        '<form><input type="text"></form>'
+        '<style>body{display:none}</style>'
+        '</div></div><script>window.evilBreakout=1;</script>'
+        '</section></div></div>'
+        '<script src="/static/vendor/reveal.js/dist/reveal.js"></script>'
+        '<script>Reveal.initialize({hash: true});</script>'
+        '</body></html>'
+    )
+
+    cleaned = sanitize_compiled_deck_slides(raw_html)
+    assert "<script>window.evil1=1;</script>" not in cleaned
+    assert "window.evilBreakout" not in cleaned
+    assert "<iframe" not in cleaned
+    assert "<svg" not in cleaned
+    assert "<math" not in cleaned
+    assert "<form" not in cleaned
+    assert "<input" not in cleaned
+    assert "<style>" not in cleaned
+    assert "onerror" not in cleaned
+    assert "javascript:" not in cleaned
+
+    # Safe slide markup, reveal data-* attributes, relative URLs, and tail scripts survive.
+    assert 'data-transition="fade"' in cleaned
+    assert 'data-background-image="/image?p=images/bg.png"' in cleaned
+    assert 'src="/image?p=images/pic.png"' in cleaned
+    assert 'href="#/1/2"' in cleaned
+    assert '<aside class="notes"><p>Speaker note</p></aside>' in cleaned
+    assert '<video src="/static/demo.mp4" controls=""></video>' in cleaned
+    assert '<script src="/static/vendor/reveal.js/dist/reveal.js"></script>' in cleaned
+    assert "<script>Reveal.initialize({hash: true});</script>" in cleaned
+
+
+@pytest.mark.asyncio
+async def test_compile_presentation_html_locks_cli_attributes_and_sanitizes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """XSS-1 & SD11: compile_presentation_html validates theme/transition, locks CLI -a attributes, and runs nh3 + HUD injection."""
+    import asyncio
+    from bible.slides import converter
+
+    captured_cmds: list[list[str]] = []
+
+    class _FakeProc:
+        returncode = 0
+
+        async def communicate(self, input: bytes | None = None) -> tuple[bytes, bytes]:
+            out_idx = captured_cmds[-1].index("-o") + 1
+            Path(captured_cmds[-1][out_idx]).write_text(
+                '<!DOCTYPE html><html><head><title>Compiled</title></head><body>'
+                '<div class="reveal"><div class="slides">'
+                '<section><h2>Safe</h2><script>evil()</script><img src="images/a.png" onerror="x()"></section>'
+                '</div></div>'
+                '<script src="reveal.js/dist/reveal.js"></script>'
+                '<script>Reveal.initialize({hash: true});</script>'
+                '</body></html>',
+                encoding="utf-8",
+            )
+            return b"", b""
+
+    async def _fake_exec(*cmd: str, **_kwargs: Any) -> _FakeProc:
+        captured_cmds.append(list(cmd))
+        return _FakeProc()
+
+    monkeypatch.setattr(converter, "find_asciidoctor_executable", lambda: ["asciidoctor-revealjs"])
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_exec)
+
+    with pytest.raises(ValueError, match="unknown presentation theme"):
+        await converter.compile_presentation_html("= T", tmp_path / "bad.html", theme="evil", transition="slide")
+    assert captured_cmds == []
+
+    output_html = tmp_path / "deck.html"
+    _, _ms = await converter.compile_presentation_html("= T\n\n== S1\nBody", output_html, theme="moon", transition="fade")
+    assert len(captured_cmds) == 1
+    cmd = captured_cmds[0]
+
+    a_values = [cmd[i + 1] for i, tok in enumerate(cmd) if tok == "-a"]
+    for expected in (
+        "revealjsdir=/static/vendor/reveal.js",
+        "customcss=/static/css/reveal-claire.css",
+        "allow-uri-read!",
+        "docinfo!",
+        "docinfosubs!",
+        "stem!",
+        "stylesheet!",
+        "highlightjsdir!",
+        "revealjs_plugins!",
+        "revealjs_plugins_configuration!",
+        "revealjs_customtheme!",
+        "revealjs_autoslide!",
+        "revealjs_width=1280",
+        "revealjs_height=720",
+        "revealjs_margin=0.04",
+        "revealjs_center=false",
+        "revealjs_pdfseparatefragments=false",
+        "revealjs_pdfmaxpagesperslide=1",
+        "revealjs_theme=moon",
+        "revealjs_transition=fade",
+    ):
+        assert expected in a_values
+
+    rendered = output_html.read_text(encoding="utf-8")
+    assert "<script>evil()</script>" not in rendered
+    assert "onerror" not in rendered
+    assert 'src="/image?p=images/a.png"' in rendered
+    assert 'src="/static/vendor/reveal.js/dist/reveal.js"' in rendered
+    assert "<!-- Claire Bible HUD Script -->" in rendered
+
+
+def test_nonce_trusted_deck_scripts_rejects_tail_injections_and_slide_trailing_scripts():
+    """XSS-1 Layer 3: only HUD marker scripts, clean Reveal.initialize(...), and /static/ scripts in tail receive nonces."""
+    from bible.slides.hud import inject_hud_toolbar, needs_hud_upgrade, nonce_trusted_deck_scripts
+
+    base_html = (
+        '<html><head><script>head()</script></head><body>'
+        '<div class="reveal"><div class="slides">'
+        '<section><p>S1</p></section><script>afterSectionInsideSlides()</script>'
+        '</div></div>'
+        '<script src="/static/vendor/reveal.js/dist/reveal.js"></script>'
+        '<script>Reveal.initialize({hash: true});</script>'
+        '<script>Reveal.initialize({}); alert(1);</script>'
+        '<script>arbitraryTail()</script>'
+        '</body></html>'
+    )
+    assert needs_hud_upgrade(base_html) is True
+    upgraded = inject_hud_toolbar(base_html)
+    assert needs_hud_upgrade(upgraded) is False
+
+    out = nonce_trusted_deck_scripts(upgraded, "N0NCE")
+    assert '<script nonce="N0NCE">head()</script>' in out
+    assert "<script>afterSectionInsideSlides()</script>" in out
+    assert '<script nonce="N0NCE" src="/static/vendor/reveal.js/dist/reveal.js"></script>' in out
+    assert '<script nonce="N0NCE">Reveal.initialize({hash: true});</script>' in out
+    assert "<script>Reveal.initialize({}); alert(1);</script>" in out
+    assert "<script>arbitraryTail()</script>" in out
+    assert "<!-- Claire Bible HUD Script -->\n<script nonce=\"N0NCE\">" in out
+
+
+def test_permalink_share_revocation_bumps_visibility_epoch(tmp_path: Path):
+    """SD12: revoking document link access increments knowledge_bases.visibility_epoch in the same transaction."""
+    from claire.api.usercontent import create_viewing_token, verify_viewing_token
+    from claire.store import permalinks
+    from claire.store.secrets import SecretService
+
+    db_file = tmp_path / "claire.db"
+    conn = dbm.connect(db_file)
+    dbm.init_db(conn)
+    _add_account(conn, 2, "alice", "member")
+    _add_kb(conn, db_file, kb_id=ALICE_KB, seq=2, account_id=2, label="Alice Talks")
+    _add_doc(conn, ALICE_DOC, ALICE_KB)
+    permalinks.ensure_document(conn, ALICE_DOC, ALICE_KB)
+    assert permalinks.set_link_access(conn, "document", ALICE_DOC, True) is True
+    conn.commit()
+
+    epoch_before = conn.execute("SELECT visibility_epoch FROM knowledge_bases WHERE id=?", (ALICE_KB,)).fetchone()[0]
+    sec = SecretService(master_key=bytes.fromhex("33" * 32))
+    token = create_viewing_token(2, ALICE_KB, ALICE_DOC, epoch_before, secret_service=sec)
+    assert verify_viewing_token(token, 2, ALICE_KB, ALICE_DOC, epoch_before, secret_service=sec) is True
+
+    assert permalinks.set_link_access(conn, "document", ALICE_DOC, False) is True
+    conn.commit()
+    epoch_after = conn.execute("SELECT visibility_epoch FROM knowledge_bases WHERE id=?", (ALICE_KB,)).fetchone()[0]
+    conn.close()
+
+    assert epoch_after == epoch_before + 1
+    assert verify_viewing_token(token, 2, ALICE_KB, ALICE_DOC, epoch_after, secret_service=sec) is False

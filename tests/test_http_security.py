@@ -191,3 +191,28 @@ def test_safe_http_client_checks_each_redirect_hop(monkeypatch):
     with pytest.raises(FetchError, match="SSRF policy violation"):
         client.get("http://public.example/start", transport=_redirecting_transport(seen, "http://internal.example/secret"))
     assert seen == ["http://public.example/start"]
+
+
+@pytest.mark.parametrize(
+    "prohibited_ip",
+    [
+        "64:ff9b::169.254.169.254",
+        "64:ff9b::127.0.0.1",
+        "64:ff9b:1::1",
+        "::169.254.169.254",
+        "::ffff:0:169.254.169.254",
+        "2002:a9fe:a9fe::1",
+        "2001::1",
+        "fec0::1",
+        "100::1",
+        "198.18.0.1",
+        "2001:2::1",
+        "192.0.0.1",
+        "240.0.0.1",
+        "2001:db8::1",
+    ],
+)
+def test_nat64_and_special_prohibited_networks_blocked(prohibited_ip: str):
+    for allow_private in (False, True):
+        safe, reason = check_ip_safety(prohibited_ip, allow_private=allow_private)
+        assert safe is False and reason is not None and "strictly denied" in reason, (prohibited_ip, allow_private)

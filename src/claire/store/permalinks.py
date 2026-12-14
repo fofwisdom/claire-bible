@@ -240,7 +240,16 @@ def resolve(conn: sqlite3.Connection, token: str) -> Permalink | None:
 def set_link_access(conn: sqlite3.Connection, kind: Kind, target: str | int, value: bool) -> bool:
     """Set link access of an item that has a row. False when it has none. The caller commits."""
     cursor = conn.execute("UPDATE permalinks SET link_access=? WHERE kind=? AND target=? AND alias_of IS NULL", (1 if value else 0, kind, str(target)))
-    return cursor.rowcount > 0
+    changed = cursor.rowcount > 0
+    if not value and changed and kind == "document":
+        row = conn.execute("SELECT kb_id FROM permalinks WHERE kind=? AND target=? AND alias_of IS NULL", (kind, str(target))).fetchone()
+        kb_id = int(row[0]) if row is not None and row[0] is not None else None
+        if kb_id is not None and conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='knowledge_bases'").fetchone() is not None:
+            conn.execute(
+                "UPDATE knowledge_bases SET visibility_epoch = visibility_epoch + 1, updated_at = ? WHERE id = ?",
+                (time.time(), kb_id),
+            )
+    return changed
 
 
 def link_access(conn: sqlite3.Connection, kind: Kind, target: str | int) -> bool:

@@ -233,7 +233,7 @@ export function classifyIpAddress(rawAddress: string): IpClass {
   return "strictly_prohibited";
 }
 
-// True for the addresses that stay blocked also when the development switch permits all private addresses (allowAllPrivate): link-local (with the IMDS address 169.254.169.254), the unspecified address, and the cloud metadata addresses 100.100.100.200 and fd00:ec2::254. Loopback is permitted by the development switch: a development server listens on a loopback address by default (docs/implementation/EXTERNAL_ACCESS.md), and its self-check requests its own public origin. An IPv4-mapped IPv6 address is checked as its IPv4 address; an address that does not parse is blocked.
+// True for the addresses that stay blocked also when the development switch permits all private addresses (allowAllPrivate): link-local (with the IMDS address 169.254.169.254), the unspecified address, multicast, broadcast, NAT64, and the cloud metadata addresses 100.100.100.200 and fd00:ec2::254. Loopback is permitted by the development switch: a development server listens on a loopback address by default (docs/implementation/EXTERNAL_ACCESS.md), and its self-check requests its own public origin. An IPv4-mapped IPv6 address is checked as its IPv4 address; an address that does not parse is blocked.
 export function isAlwaysBlockedAddress(rawAddress: string): boolean {
   const trimmed = rawAddress.trim();
   const unbracketed = trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
@@ -251,14 +251,17 @@ export function isAlwaysBlockedAddress(rawAddress: string): boolean {
     } else {
       const unspecified = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0 && g[6] === 0 && g[7] === 0;
       const linkLocal = (g[0] & 0xffc0) === 0xfe80;
+      const multicast = (g[0] & 0xff00) === 0xff00;
+      const nat64WellKnown = g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0;
+      const nat64Local = g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0x0001;
       const awsMetadata = g[0] === 0xfd00 && g[1] === 0x0ec2 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0 && g[6] === 0 && g[7] === 0x0254;
-      return unspecified || linkLocal || awsMetadata;
+      return unspecified || linkLocal || multicast || nat64WellKnown || nat64Local || awsMetadata;
     }
   } else {
     return true;
   }
   const [a, b, c, d] = octets;
-  return a === 0 || (a === 169 && b === 254) || (a === 100 && b === 100 && c === 100 && d === 200);
+  return a === 0 || (a === 169 && b === 254) || (a === 100 && b === 100 && c === 100 && d === 200) || (a >= 224 && a <= 239) || (a === 255 && b === 255 && c === 255 && d === 255);
 }
 
 // The development switch (allowAllPrivate) permits each address (loopback too) except the ones of isAlwaysBlockedAddress. Throws Fedify's UrlError for such an address of `hostname` (an IP literal, or each address that the resolver gives).

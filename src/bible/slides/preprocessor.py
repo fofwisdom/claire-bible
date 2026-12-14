@@ -16,13 +16,13 @@ _DANGEROUS_DIRECTIVE_RE = re.compile(
     re.IGNORECASE,
 )
 _ATTRIBUTE_ENTRY_RE = re.compile(r"^:!?(?P<name>[A-Za-z0-9_][A-Za-z0-9_-]*)!?:(?P<value>.*)$")
-# Delimiters of the blocks whose content asciidoctor does not substitute (listing, literal, comment) and of the passthrough block.
+# Delimiters of the blocks whose content asciidoctor does not substitute (listing, literal, comment), of the passthrough block, and of tables.
 _VERBATIM_DELIMITER_RE = re.compile(r"^(?:-{4,}|\.{4,}|/{4,})$")
 _PASSTHROUGH_DELIMITER_RE = re.compile(r"^\+{4,}$")
-_BLOCK_ATTRIBUTE_LINE_RE = re.compile(r"^\[(?P<body>[^\]]*)\]$")
+_TABLE_DELIMITER_RE = re.compile(r"^\|={3,}$")
+_BLOCK_ATTRIBUTE_LINE_RE = re.compile(r"^\[(?P<body>.*)\]$")
 # A block style or a substitution change that puts the content into the HTML without escaping it.
-_UNSAFE_BLOCK_STYLE_RE = re.compile(r"^\s*(?:pass|stem|latexmath|asciimath)\b", re.IGNORECASE)
-_UNSAFE_BLOCK_ATTRIBUTE_RE = re.compile(r"\bsubs\s*=|\{", re.IGNORECASE)
+_UNSAFE_BLOCK_STYLE_RE = re.compile(r"^(?:pass|stem|latexmath|asciimath)(?:$|[.#%\s])", re.IGNORECASE)
 _INLINE_RAW_MACRO_RE = re.compile(r"(pass|stem|latexmath|asciimath)(:)(?=[a-z,+-]*\[)", re.IGNORECASE)
 _INLINE_SET_RE = re.compile(r"\{(set:)", re.IGNORECASE)
 # Attributes that a deck may define. Other attributes (for example ``docinfo``, ``stylesheet``, ``highlightjsdir``, ``stem``) change the page around the slides and become comments.
@@ -52,6 +52,90 @@ def _neutralise_inline(text: str) -> str:
     text = text.replace("+++", "&#43;&#43;&#43;")
     text = text.replace("$$", "&#36;&#36;")
     return _INLINE_SET_RE.sub(lambda m: f"&#123;{m.group(1)}", text)
+
+
+def _strip_matching_quotes(value: str) -> str:
+    s = value.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ('"', "'"):
+        return s[1:-1].strip()
+    return s
+
+
+def _split_block_attributes(body: str) -> tuple[list[str], bool]:
+    """Split a block attribute list on commas outside quotes."""
+    items: list[str] = []
+    current: list[str] = []
+    quote: str | None = None
+    escaped = False
+    for ch in body:
+        if escaped:
+            current.append(ch)
+            escaped = False
+            continue
+        if quote is not None:
+            current.append(ch)
+            if ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            current.append(ch)
+        elif ch == ",":
+            items.append("".join(current))
+            current = []
+        else:
+            current.append(ch)
+    items.append("".join(current))
+    return items, quote is None
+
+
+def _find_unquoted_equals(token: str) -> int:
+    quote: str | None = None
+    escaped = False
+    for idx, ch in enumerate(token):
+        if escaped:
+            escaped = False
+            continue
+        if quote is not None:
+            if ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+        elif ch == "=":
+            return idx
+    return -1
+
+
+def _is_unsafe_block_token(token: str) -> bool:
+    eq_idx = _find_unquoted_equals(token)
+    if eq_idx >= 0:
+        key = _strip_matching_quotes(token[:eq_idx]).lower()
+        val = _strip_matching_quotes(token[eq_idx + 1 :])
+        if key == "subs":
+            return True
+        if key == "style" and _UNSAFE_BLOCK_STYLE_RE.match(val):
+            return True
+        return False
+    stripped_token = token.strip()
+    unquoted = _strip_matching_quotes(stripped_token)
+    return bool(_UNSAFE_BLOCK_STYLE_RE.match(unquoted) or _UNSAFE_BLOCK_STYLE_RE.match(stripped_token.lstrip("\"'")))
+
+
+def _has_unsafe_block_attribute(body: str) -> bool:
+    """Return True when a block attribute list requests raw passthrough, math, custom subs, or attribute references."""
+    if "{" in body:
+        return True
+    items, balanced = _split_block_attributes(body)
+    if any(_is_unsafe_block_token(item) for item in items):
+        return True
+    if not balanced:
+        return any(_is_unsafe_block_token(item) for item in body.split(","))
+    return False
 
 
 def _attribute_entry_allowed(name: str, value: str) -> bool:
@@ -107,6 +191,7 @@ def prepare_presentation_adoc_for_compile(
     header_started = False
     header_ended = False
     verbatim_close: str | None = None
+    table_delimiter: str | None = None
 
     def end_header() -> None:
         for k, v in header_attrs.items():
@@ -132,9 +217,12 @@ def prepare_presentation_adoc_for_compile(
 
         entry = _ATTRIBUTE_ENTRY_RE.match(stripped)
         if entry is not None:
+            if header_ended:
+                processed_lines.append(f"// [blocked-attr] {stripped}")
+                continue
             name = entry.group("name").lower()
             if name in header_attrs:
-                if not header_ended and name not in found_keys:
+                if name not in found_keys:
                     processed_lines.append(header_attrs[name])
                     found_keys.add(name)
                 else:
@@ -143,12 +231,11 @@ def prepare_presentation_adoc_for_compile(
                 continue
             if not _attribute_entry_allowed(name, entry.group("value")):
                 processed_lines.append(f"// [blocked-attr] {stripped}")
-                if not header_ended:
-                    header_started = True
-                continue
-            if not header_ended:
                 header_started = True
-            processed_lines.append(_neutralise_inline(line))
+                continue
+            header_started = True
+            clean_attr_line = re.sub(r"(?:\s+\\)+$", "", line.rstrip())
+            processed_lines.append(_neutralise_inline(clean_attr_line))
             continue
 
         if not header_ended and (header_started or stripped.startswith("== ") or stripped.startswith("=== ")) and not stripped.startswith("= ") and not stripped.startswith("//"):
@@ -162,22 +249,33 @@ def prepare_presentation_adoc_for_compile(
             processed_lines.append(_neutralise_inline(line))
             continue
 
+        if table_delimiter is None and _TABLE_DELIMITER_RE.fullmatch(delimiter):
+            table_delimiter = delimiter
+            processed_lines.append(line)
+            continue
+        if table_delimiter is not None and delimiter == table_delimiter:
+            table_delimiter = None
+            processed_lines.append(line)
+            continue
+
         if _PASSTHROUGH_DELIMITER_RE.fullmatch(delimiter):
             processed_lines.append("." * len(delimiter))
-            verbatim_close = delimiter
+            if table_delimiter is None:
+                verbatim_close = delimiter
             continue
         if _VERBATIM_DELIMITER_RE.fullmatch(delimiter):
             processed_lines.append(line)
-            verbatim_close = delimiter
+            if table_delimiter is None:
+                verbatim_close = delimiter
             continue
 
         block_attrs = _BLOCK_ATTRIBUTE_LINE_RE.fullmatch(delimiter)
         if block_attrs is not None:
             body = block_attrs.group("body")
-            if _UNSAFE_BLOCK_STYLE_RE.match(body) or _UNSAFE_BLOCK_ATTRIBUTE_RE.search(body):
+            if _has_unsafe_block_attribute(body):
                 processed_lines.append(f"// [blocked-attr] {stripped}")
                 continue
-            processed_lines.append(line)
+            processed_lines.append(_neutralise_inline(line))
             continue
 
         processed_lines.append(_neutralise_inline(line))

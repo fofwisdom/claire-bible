@@ -19,7 +19,9 @@ from urllib.parse import unquote, urlsplit
 
 import httpx
 
-from ..ingest.fetchers.http import check_ip_safety
+from ..ingest.fetchers.base import FetchError
+from ..ingest.fetchers.http import ACCEPT_ENCODING, ResponseTooLarge, aread_limited, check_ip_safety, outbound_deadline
+from ..store.auth_db import rate_limit_address_group
 
 log = logging.getLogger("claire.api.oauth_cimd")
 
@@ -37,6 +39,7 @@ CIMD_MAX_CLIENT_NAME_LENGTH = 120
 MAX_REDIRECT_URI_LENGTH = 2048
 CIMD_RATE_LIMIT_WINDOW_SECONDS = 60.0
 CIMD_RATE_LIMIT_MAX_FETCHES = 20
+CIMD_RATE_LIMIT_MAX_KEYS = 10_000
 
 FORBIDDEN_SYMMETRIC_AUTH_METHODS = frozenset({"client_secret_basic", "client_secret_post", "client_secret_jwt"})
 DANGEROUS_REDIRECT_SCHEMES = frozenset({"javascript", "data", "vbscript", "file", "blob", "about", "filesystem"})
@@ -86,7 +89,7 @@ class _NegativeCacheEntry:
 _CACHE_LOCK = threading.Lock()
 _POSITIVE_CACHE: OrderedDict[str, _PositiveCacheEntry] = OrderedDict()
 _NEGATIVE_CACHE: OrderedDict[str, _NegativeCacheEntry] = OrderedDict()
-_FETCH_RATE_WINDOWS: dict[str, deque[float]] = {}
+_FETCH_RATE_WINDOWS: OrderedDict[str, deque[float]] = OrderedDict()
 
 
 def clear_cimd_cache() -> None:
@@ -325,32 +328,26 @@ async def _default_ssrf_safe_fetch(url: str) -> tuple[int, dict[str, str], bytes
     headers = {
         "Host": parsed.netloc,
         "Accept": "application/json, application/oauth-client-metadata+json",
+        "Accept-Encoding": ACCEPT_ENCODING,
         "User-Agent": "Claire-OAuth-CIMD/1.0",
     }
     extensions: dict[str, Any] = {"sni_hostname": hostname} if scheme == "https" else {}
 
     timeout = httpx.Timeout(CIMD_FETCH_TIMEOUT_SECONDS)
     try:
-        async with httpx.AsyncClient(follow_redirects=False, timeout=timeout, trust_env=False) as client:
-            req = client.build_request("GET", pinned_url, headers=headers, extensions=extensions)
-            async with client.stream("GET", req.url, headers=req.headers, extensions=req.extensions) as resp:
-                resp_headers = {str(k): str(v) for k, v in resp.headers.items()}
-                content_length = _header_value(resp_headers, "content-length")
-                if content_length:
-                    try:
-                        if int(content_length) > MAX_CIMD_RESPONSE_BYTES:
-                            raise CimdError("invalid_client", "CIMD metadata response exceeds 64 KiB limit")
-                    except ValueError:
-                        pass
-                chunks = bytearray()
-                async for chunk in resp.aiter_bytes():
-                    chunks.extend(chunk)
-                    if len(chunks) > MAX_CIMD_RESPONSE_BYTES:
-                        raise CimdError("invalid_client", "CIMD metadata response exceeds 64 KiB limit")
-                return resp.status_code, resp_headers, bytes(chunks)
+        with outbound_deadline(CIMD_FETCH_TIMEOUT_SECONDS):
+            async with asyncio.timeout(CIMD_FETCH_TIMEOUT_SECONDS):
+                async with httpx.AsyncClient(follow_redirects=False, timeout=timeout, trust_env=False) as client:
+                    req = client.build_request("GET", pinned_url, headers=headers, extensions=extensions)
+                    async with client.stream("GET", req.url, headers=req.headers, extensions=req.extensions) as resp:
+                        resp_headers = {str(k): str(v) for k, v in resp.headers.items()}
+                        body = await aread_limited(resp, MAX_CIMD_RESPONSE_BYTES)
+                        return resp.status_code, resp_headers, body
     except CimdError:
         raise
-    except httpx.HTTPError as exc:
+    except ResponseTooLarge as exc:
+        raise CimdError("invalid_client", "CIMD metadata response exceeds 64 KiB limit") from exc
+    except (FetchError, httpx.HTTPError, TimeoutError) as exc:
         raise CimdError("invalid_client", f"Failed to fetch CIMD metadata: {type(exc).__name__}") from exc
 
 
@@ -448,12 +445,20 @@ def _record_negative_cache(client_id: str, error: CimdError, now: float) -> None
 def _enforce_fetch_rate_limit(client_ip: str, now: float) -> None:
     if not client_ip:
         return
+    key = rate_limit_address_group(client_ip)
     cutoff = now - CIMD_RATE_LIMIT_WINDOW_SECONDS
     with _CACHE_LOCK:
-        window = _FETCH_RATE_WINDOWS.get(client_ip)
+        window = _FETCH_RATE_WINDOWS.get(key)
         if window is None:
+            expired_keys = [k for k, w in _FETCH_RATE_WINDOWS.items() if not w or w[-1] <= cutoff]
+            for k in expired_keys:
+                del _FETCH_RATE_WINDOWS[k]
+            while len(_FETCH_RATE_WINDOWS) >= CIMD_RATE_LIMIT_MAX_KEYS:
+                _FETCH_RATE_WINDOWS.popitem(last=False)
             window = deque()
-            _FETCH_RATE_WINDOWS[client_ip] = window
+            _FETCH_RATE_WINDOWS[key] = window
+        else:
+            _FETCH_RATE_WINDOWS.move_to_end(key)
         while window and window[0] <= cutoff:
             window.popleft()
         if len(window) >= CIMD_RATE_LIMIT_MAX_FETCHES:

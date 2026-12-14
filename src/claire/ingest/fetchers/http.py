@@ -38,9 +38,22 @@ STRICTLY_PROHIBITED_NETWORKS = (
     ipaddress.ip_network("224.0.0.0/4"),        # IPv4 Multicast
     ipaddress.ip_network("0.0.0.0/8"),          # This host on this network
     ipaddress.ip_network("255.255.255.255/32"),  # Broadcast
+    ipaddress.ip_network("192.0.0.0/24"),       # IETF Protocol Assignments
+    ipaddress.ip_network("198.18.0.0/15"),      # Benchmarking
+    ipaddress.ip_network("240.0.0.0/4"),        # Reserved
     ipaddress.ip_network("fe80::/10"),          # IPv6 Link-Local
     ipaddress.ip_network("ff00::/8"),           # IPv6 Multicast
     ipaddress.ip_network("::/128"),             # IPv6 Unspecified
+    ipaddress.ip_network("::/96"),              # IPv4-compatible IPv6 (deprecated)
+    ipaddress.ip_network("::ffff:0:0:0/96"),    # SIIT IPv4-translated
+    ipaddress.ip_network("64:ff9b::/96"),       # NAT64 well-known prefix
+    ipaddress.ip_network("64:ff9b:1::/48"),     # NAT64 local-use prefix
+    ipaddress.ip_network("100::/64"),           # Discard-Only
+    ipaddress.ip_network("2001::/32"),          # Teredo
+    ipaddress.ip_network("2001:2::/48"),        # Benchmarking
+    ipaddress.ip_network("2001:db8::/32"),      # Documentation
+    ipaddress.ip_network("2002::/16"),          # 6to4
+    ipaddress.ip_network("fec0::/10"),          # Deprecated IPv6 site-local
     ipaddress.ip_network("fd00:ec2::254/128"),  # AWS IMDS over IPv6 (inside fc00::/7)
     ipaddress.ip_network("100.100.100.200/32"),  # Alibaba Cloud metadata (inside 100.64.0.0/10)
 )
@@ -56,6 +69,7 @@ MAX_RESPONSE_BYTES = 10 * 1024 * 1024  # decoded body of one answer of ``guarded
 OUTBOUND_DEADLINE_SECONDS = 120.0  # total time of one request with its redirects and its body, when the caller gives no other deadline
 DECODE_STEP_BYTES = 64 * 1024  # largest output of one decompression step
 OUTBOUND_FETCH_WORKERS = 8  # threads of the API for blocking outbound fetches (``run_outbound``)
+MAX_REDIRECT_BODY_BYTES = 64 * 1024  # maximum decoded bytes kept for an intermediate redirect response
 ACCEPT_ENCODING = "gzip, deflate"  # the content codings that ``read_limited`` decodes
 
 # 온프레미스/사내망 사설 IP 대역 (CLAIRE_ALLOW_PRIVATE_NETWORKS=true 시 허용 가능)
@@ -114,6 +128,12 @@ def check_ip_safety(
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
 
+    # Check loopback before STRICTLY_PROHIBITED_NETWORKS because ::1 is inside ::/96; only an explicit allowlist entry permits loopback.
+    if any(ip in net for net in LOOPBACK_NETWORKS):
+        if allowlist and _matches_allowlist(ip, hostname, allowlist):
+            return True, None
+        return False, f"Loopback address {ip} blocked (only an entry of CLAIRE_PRIVATE_NETWORK_ALLOWLIST permits loopback)"
+
     # 1. 클라우드 메타데이터(IMDS) 및 링크로컬/멀티캐스트는 어떤 온프레미스 설정에서도 절대 차단
     for prohibited in STRICTLY_PROHIBITED_NETWORKS:
         if ip in prohibited:
@@ -122,10 +142,6 @@ def check_ip_safety(
     # 2. 화이트리스트에 명시된 IP/CIDR/도메인이면 즉시 허용
     if allowlist and _matches_allowlist(ip, hostname, allowlist):
         return True, None
-
-    # 3. Loopback: CLAIRE_ALLOW_PRIVATE_NETWORKS does not permit it (only an allowlist entry, step 2).
-    if any(ip in net for net in LOOPBACK_NETWORKS):
-        return False, f"Loopback address {ip} blocked (only an entry of CLAIRE_PRIVATE_NETWORK_ALLOWLIST permits loopback)"
 
     # 4. 사설망 대역 검사
     is_private_subnet = any(ip in net for net in PRIVATE_NETWORKS) or ip.is_private or ip.is_loopback
@@ -387,22 +403,34 @@ class _BodyDecoder:
         codings = [c.strip().lower() for c in content_encoding.split(",") if c.strip() and c.strip().lower() != "identity"]
         self._zlib: Any = None
         self._deflate_start = False
+        self._is_gzip = False
         if not codings:
             return
         if len(codings) == 1 and codings[0] in ("gzip", "x-gzip"):
             self._zlib = zlib.decompressobj(zlib.MAX_WBITS | 16)
+            self._is_gzip = True
         elif len(codings) == 1 and codings[0] == "deflate":
             self._zlib = zlib.decompressobj()
             self._deflate_start = True
         else:
             raise FetchError(f"Unsupported content encoding: {content_encoding}")
 
+    @property
+    def is_compressed(self) -> bool:
+        return self._zlib is not None
+
     def feed(self, data: bytes) -> Iterator[bytes]:
         if self._zlib is None:
             if data:
                 yield data
             return
-        while data and not self._zlib.eof:
+        while data:
+            if self._zlib.eof:
+                if not self._is_gzip:
+                    break
+                leftover = self._zlib.unused_data
+                self._zlib = zlib.decompressobj(zlib.MAX_WBITS | 16)
+                data = leftover + data
             try:
                 out = self._zlib.decompress(data, DECODE_STEP_BYTES)
             except zlib.error as exc:
@@ -415,14 +443,34 @@ class _BodyDecoder:
             self._deflate_start = False
             if out:
                 yield out
-            data = self._zlib.unconsumed_tail
+            if self._zlib.eof and self._is_gzip and self._zlib.unused_data:
+                data = self._zlib.unused_data
+                self._zlib = zlib.decompressobj(zlib.MAX_WBITS | 16)
+            else:
+                data = self._zlib.unconsumed_tail
 
     def flush(self) -> bytes:
         return b"" if self._zlib is None else self._zlib.flush(DECODE_STEP_BYTES)
 
 
+def _raw_wire_limit(limit: int) -> int:
+    return max(limit * 2, limit + 1024 * 1024)
+
+
+def _prepare_limited_read(response: httpx.Response, limit: int) -> tuple[_BodyDecoder, int]:
+    encoding = response.headers.get("content-encoding", "")
+    decoder = _BodyDecoder(encoding)
+    raw_limit = _raw_wire_limit(limit)
+    declared = response.headers.get("content-length", "")
+    if declared.isdigit():
+        max_declared = raw_limit if decoder.is_compressed else limit
+        if int(declared) > max_declared:
+            raise ResponseTooLarge(f"Response too large: {declared} bytes > {max_declared}")
+    return decoder, raw_limit
+
+
 def read_limited(response: httpx.Response, limit: int) -> bytes:
-    """Read the body of a streamed ``response``. Raise ``ResponseTooLarge`` when the decoded body is larger than ``limit``.
+    """Read the body of a streamed ``response``. Raise ``ResponseTooLarge`` when the decoded body exceeds ``limit`` or raw wire bytes exceed the wire cap.
 
     The read stops at the limit and at the deadline of the context (``outbound_deadline``). An answer that httpx read already (its body is in memory and decoded) is only checked against the limit.
     """
@@ -430,19 +478,51 @@ def read_limited(response: httpx.Response, limit: int) -> bytes:
         if len(response.content) > limit:
             raise ResponseTooLarge(f"Response too large: more than {limit} bytes")
         return response.content
-    encoding = response.headers.get("content-encoding", "")
-    declared = response.headers.get("content-length", "")
-    if declared.isdigit() and int(declared) > limit:
-        raise ResponseTooLarge(f"Response too large: {declared} bytes > {limit}")
-    decoder = _BodyDecoder(encoding)
+    decoder, raw_limit = _prepare_limited_read(response, limit)
     body = bytearray()
+    raw_bytes = 0
     for raw in response.iter_raw():
+        raw_bytes += len(raw)
+        if raw_bytes > raw_limit:
+            raise ResponseTooLarge(f"Response too large: raw body exceeds {raw_limit} bytes")
         for piece in decoder.feed(raw):
             body.extend(piece)
             if len(body) > limit:
                 raise ResponseTooLarge(f"Response too large: more than {limit} bytes")
-        check_deadline(response.request)
+        check_deadline(getattr(response, "_request", None))
     body.extend(decoder.flush())
+    if len(body) > limit:
+        raise ResponseTooLarge(f"Response too large: more than {limit} bytes")
+    return bytes(body)
+
+
+async def aread_limited(response: httpx.Response, limit: int) -> bytes:
+    """Async counterpart of ``read_limited`` for ``httpx.AsyncClient`` streamed responses."""
+    if hasattr(response, "_content"):
+        if len(response.content) > limit:
+            raise ResponseTooLarge(f"Response too large: more than {limit} bytes")
+        return response.content
+    decoder, raw_limit = _prepare_limited_read(response, limit)
+    body = bytearray()
+    raw_bytes = 0
+    req = getattr(response, "_request", None)
+    if hasattr(response, "aiter_raw"):
+        async for raw in response.aiter_raw():
+            raw_bytes += len(raw)
+            if raw_bytes > raw_limit:
+                raise ResponseTooLarge(f"Response too large: raw body exceeds {raw_limit} bytes")
+            for piece in decoder.feed(raw):
+                body.extend(piece)
+                if len(body) > limit:
+                    raise ResponseTooLarge(f"Response too large: more than {limit} bytes")
+            check_deadline(req)
+        body.extend(decoder.flush())
+    else:
+        async for chunk in response.aiter_bytes():
+            body.extend(chunk)
+            if len(body) > limit:
+                raise ResponseTooLarge(f"Response too large: more than {limit} bytes")
+            check_deadline(req)
     if len(body) > limit:
         raise ResponseTooLarge(f"Response too large: more than {limit} bytes")
     return bytes(body)
@@ -470,6 +550,7 @@ class GuardedClient(httpx.Client):
     def __init__(self, *, max_body_bytes: int, deadline_seconds: float, **kwargs: Any) -> None:
         self._max_body_bytes = int(max_body_bytes)
         self._deadline_seconds = float(deadline_seconds)
+        kwargs["trust_env"] = False
         hooks = dict(kwargs.pop("event_hooks", None) or {})
         hooks["response"] = [self._limit_redirect_body, *hooks.get("response", [])]
         super().__init__(event_hooks=hooks, **kwargs)
@@ -477,7 +558,7 @@ class GuardedClient(httpx.Client):
 
     def _limit_redirect_body(self, response: httpx.Response) -> None:
         if response.has_redirect_location:
-            _buffer_response(response, self._max_body_bytes)
+            _buffer_response(response, min(self._max_body_bytes, MAX_REDIRECT_BODY_BYTES))
 
     def send(self, request: httpx.Request, *, stream: bool = False, **kwargs: Any) -> httpx.Response:  # type: ignore[override]
         with outbound_deadline(self._deadline_seconds):
@@ -552,6 +633,7 @@ class SafeHttpClient:
             "follow_redirects": True,
             "timeout": self.timeout,
             "headers": self.headers,
+            "max_body_bytes": self.max_size,
         }
         client_kwargs.update(kwargs)
         try:

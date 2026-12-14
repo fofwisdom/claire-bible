@@ -364,3 +364,180 @@ def test_extract_tools_refuse_calls_over_the_rate_limit_of_the_grant(tmp_path: P
         assert call(client, second, "extract_read", {"document_id": doc_id})["error"] == "rate_limited"
         assert call(client, first, "extract_submit", {"document_id": doc_id, "claim_token": "x", "expected_content_hash": "x", "payload": {}, "dry_run": True}).get("error") != "rate_limited"
         assert call(client, second, "extract_submit", {"document_id": doc_id, "claim_token": "x", "expected_content_hash": "x", "payload": {}, "dry_run": True})["error"] == "rate_limited"
+
+
+def test_extraction_rate_limiter_enforces_account_ceiling_and_lru_cap() -> None:
+    from claire.api.extraction_rate_limit import ExtractionRateLimiter
+    from claire.api.principal import Principal
+
+    clock = [1000.0]
+    limiter = ExtractionRateLimiter(
+        limits={"stage": 2, "read": 5, "submit": 5},
+        account_limits={"stage": 3, "read": 5, "submit": 5},
+        window_seconds=60,
+        max_tracked_keys=4,
+        clock=lambda: clock[0],
+    )
+    c1 = Principal(account_id=7, server_role="member", scope="write", channel="bearer", credential_id="t1", client_id="client-1")
+    c2 = Principal(account_id=7, server_role="member", scope="write", channel="bearer", credential_id="t2", client_id="client-2")
+    assert limiter.check("stage", c1, oauth_client_id=c1.client_id) is None
+    assert limiter.check("stage", c1, oauth_client_id=c1.client_id) is None
+    assert limiter.check("stage", c2, oauth_client_id=c2.client_id) is None
+    # Fourth call hits the aggregate per-account ceiling across distinct clients.
+    acct_refused = limiter.check("stage", c2, oauth_client_id=c2.client_id)
+    assert acct_refused is not None and acct_refused.limit == 3 and acct_refused.retry_after_seconds == 60
+
+    # LRU cap: inserting more keys never exceeds max_tracked_keys and evicts expired entries first.
+    clock[0] += 61.0
+    for acct_id in range(10, 16):
+        p = Principal(account_id=acct_id, server_role="member", scope="write", channel="bearer", credential_id=f"tok-{acct_id}", client_id=f"cli-{acct_id}")
+        assert limiter.check("stage", p, oauth_client_id=p.client_id) is None
+    assert len(limiter._calls) <= 4
+    assert ("stage", ("account", "7")) not in limiter._calls
+
+
+def test_validate_oauth_token_populates_client_id_without_event_loop_io(tmp_path: Path) -> None:
+    import asyncio
+    from claire.api import extraction_rate_limit, security
+    from claire.api.accounts_routes import prepare_auth_db, prepare_client_db
+    from claire.store import accounts as accounts_store
+    from tests.auth_helpers import bearer_headers
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    s = Settings(_env_file=None, CLAIRE_DB_PATH=str(data_dir / "claire.db"), CLAIRE_ENVIRONMENT="development", CLAIRE_FQDN="http://127.0.0.1:8765", CLAIRE_PROVIDER="mock")
+    conn = dbm.connect(s.db_file)
+    dbm.init_db(conn)
+    accounts_store.AccountStore(conn).complete_setup(1, username="adminuser", display_name="Admin")
+    member = accounts_store.AccountStore(conn).create_member(username="oauthuser", display_name="OAuth User")
+    conn.close()
+    prepare_auth_db(s.data_dir)
+    prepare_client_db(s.db_file)
+
+    hdrs = bearer_headers(s.db_file, account_id=member.id, scope="write", oauth=True, client_id="direct-client-xyz")
+    raw_token = hdrs["Authorization"].removeprefix("Bearer ")
+    cfg = security.WebRuntimeConfig.from_settings(s)
+    cred = asyncio.run(security._validate_oauth_token(cfg, raw_token))
+    assert cred is not None
+    principal = cred.principal("bearer")
+    assert principal.client_id == "direct-client-xyz"
+    # Hits principal.client_id without reading any SQLite DB.
+    assert extraction_rate_limit.oauth_client_of(principal, db_file=tmp_path / "nonexistent.db") == "direct-client-xyz"
+
+
+def test_client_ingest_routes_enforce_extraction_rate_limit(tmp_path: Path, monkeypatch) -> None:
+    from claire.api import extraction_rate_limit, server
+    from claire.api.accounts_routes import prepare_auth_db, prepare_client_db
+    from claire.store import accounts as accounts_store
+    from tests.auth_helpers import bearer_headers
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    s = Settings(_env_file=None, CLAIRE_DB_PATH=str(data_dir / "claire.db"), CLAIRE_ENVIRONMENT="development", CLAIRE_FQDN="http://127.0.0.1:8765", CLAIRE_PROVIDER="mock")
+    conn = dbm.connect(s.db_file)
+    dbm.init_db(conn)
+    accounts_store.AccountStore(conn).complete_setup(1, username="adminuser", display_name="Admin")
+    conn.close()
+    prepare_auth_db(s.data_dir)
+    prepare_client_db(s.db_file)
+    monkeypatch.setattr(extraction_rate_limit, "extraction_rate_limiter", extraction_rate_limit.ExtractionRateLimiter(limits={"stage": 1, "read": 10, "submit": 10}, window_seconds=3600))
+    hdrs = bearer_headers(s.db_file, account_id=1, scope="write", oauth=True, client_id="ingest-client")
+
+    app = server.create_app(s)
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
+        first = client.post("/ingest", headers=hdrs, json={"payload": "First client-mode note.", "extraction_mode": "client", "renditions": []})
+        assert first.status_code == 200, first.text
+        second = client.post("/ingest", headers=hdrs, json={"payload": "Second client-mode note.", "extraction_mode": "client", "renditions": []})
+        assert second.status_code == 429 and second.headers.get("retry-after") is not None
+        assert second.json()["error"] == "rate_limited"
+
+        v1_resp = client.post("/api/v1/kbs/personal/ingest", headers=hdrs, json={"payload": "Third note.", "extraction_mode": "client", "renditions": []})
+        assert v1_resp.status_code == 429 and v1_resp.headers.get("retry-after") is not None
+        assert v1_resp.json()["error"]["code"] == "rate_limited"
+
+        v1_stream = client.post("/api/v1/kbs/personal/ingest/stream", headers=hdrs, json={"payload": "Fourth note.", "extraction_mode": "client", "renditions": []})
+        assert v1_stream.status_code == 429 and v1_stream.headers.get("retry-after") is not None
+        assert v1_stream.json()["error"]["code"] == "rate_limited"
+
+
+def test_presentation_page_redirects_public_without_token_and_private_with_token(tmp_path: Path) -> None:
+    from claire.api import server, usercontent
+    from claire.api.accounts_routes import prepare_auth_db, prepare_client_db
+    from claire.extract.presentation_service import PresentationService
+    from claire.extract.prompts import PRESENTATION_PROMPT_VERSION
+    from claire.store import accounts as accounts_store
+    from tests.auth_helpers import bearer_headers
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    s = Settings(
+        _env_file=None,
+        CLAIRE_DB_PATH=str(data_dir / "claire.db"),
+        CLAIRE_ENVIRONMENT="development",
+        CLAIRE_FQDN="http://127.0.0.1:8765",
+        CLAIRE_USERCONTENT_FQDN="127.0.0.1:8767",
+        CLAIRE_PROVIDER="mock",
+    )
+    conn = dbm.connect(s.db_file)
+    dbm.init_db(conn)
+    accounts_store.AccountStore(conn).complete_setup(1, username="adminuser", display_name="Admin")
+    conn.close()
+    prepare_auth_db(s.data_dir)
+    prepare_client_db(s.db_file)
+    priv_kb_num = kb_number(s, 0)
+
+    tm = KnowledgeBaseManager(s)
+    pub_kb = tm.define_kb("Public Pres", is_public=True, account_id=1, knowledge_type="real", presentation_enabled=True)
+    priv_kb = tm.personal_kb_for(1)
+    tm.update_kb(priv_kb.id, is_public=False, presentation_enabled=True)
+    pub_kb_num = kb_number(s, pub_kb.id)
+    tm.reload()
+
+    pub_doc_id = "doc_111122223333"
+    priv_doc_id = "doc_444455556666"
+    conn = dbm.connect_existing(s.db_file)
+    try:
+        dbm.insert_document(conn, Document(id=pub_doc_id, url="https://example.com/pub", title="Public Deck", raw_text="Pub text", source_type="web", content_hash="hp1"), kb_id=pub_kb.id)
+        dbm.insert_document(conn, Document(id=priv_doc_id, url="https://example.com/priv", title="Private Deck", raw_text="Priv text", source_type="web", content_hash="hp2"), kb_id=priv_kb.id)
+        conn.execute("UPDATE documents SET extraction_status='extracted' WHERE id IN (?, ?)", (pub_doc_id, priv_doc_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+    deck_html = "<!doctype html><html><body><!-- Claire Bible Presentation HUD Toolbar --><div class=\"slides\"><section>Deck</section></div><script data-cb-action=\"x\">/* is-embedded */</script></body></html>"
+    for kb_obj, did in ((pub_kb, pub_doc_id), (priv_kb, priv_doc_id)):
+        kb_s = tm.get_settings_for_kb(kb_obj.id, s)
+        svc = PresentationService(data_dir=kb_s.data_dir, settings=kb_s, kb_id=kb_obj.id)
+        pres_path = svc.get_presentation_file_path(did)
+        pres_path.parent.mkdir(parents=True, exist_ok=True)
+        pres_path.write_text(deck_html, encoding="utf-8")
+        pconn = dbm.connect_existing(kb_s.db_file)
+        try:
+            pconn.execute(
+                "INSERT INTO document_presentations (document_id, kb_id, content_hash, cache_key, file_path, file_size, authoring_provider, prompt_version, presentation_adoc, theme, transition, status, created_at, updated_at) "
+                "VALUES (?, ?, 'h', ?, ?, ?, 'mock', ?, '= Deck', 'night', 'slide', 'ready', 1700000000, 1700000000)",
+                (did, kb_obj.id, f"{did}:night:slide", str(pres_path), len(deck_html), PRESENTATION_PROMPT_VERSION),
+            )
+            pconn.commit()
+        finally:
+            pconn.close()
+
+    hdrs = bearer_headers(s.db_file, account_id=1)
+    app = server.create_app(s)
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
+        pub_resp = client.get(f"/p/presentation?id={pub_doc_id}&kb={pub_kb_num}", follow_redirects=False)
+        assert pub_resp.status_code == 303, pub_resp.text
+        assert pub_resp.headers["location"] == f"http://127.0.0.1:8767/p/presentation?id={pub_doc_id}"
+        assert "&token=" not in pub_resp.headers["location"]
+
+        share_res = client.post("/share", json={"doc_id": priv_doc_id}, headers=hdrs)
+        assert share_res.status_code == 200, share_res.text
+        share_token = share_res.json()["token"]
+        priv_resp = client.get(f"/p/presentation?s={share_token}", follow_redirects=False)
+        assert priv_resp.status_code == 303, priv_resp.text
+        loc = priv_resp.headers["location"]
+        assert loc.startswith(f"http://127.0.0.1:8767/p/presentation?id={priv_doc_id}&token=")
+        token_val = loc.split("&token=", 1)[1]
+        binding = usercontent.load_presentation_binding(s.db_file, priv_doc_id)
+        assert binding is not None and binding["private"] is True
+        assert usercontent.verify_viewing_token(token_val, binding["account_id"], binding["kb_id"], priv_doc_id, binding["visibility_epoch"], secret_service=getattr(s, "secret_service", None))

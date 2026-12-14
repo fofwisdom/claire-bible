@@ -31,16 +31,23 @@ def fetch_composite_components(
     부분 수집에 의한 단독 적재(fallback)를 원천 차단한다.
     """
     from .fetchers.base import FetchError
+    from .fetchers.textfile import MAX_STAGE_FILE_BYTES
+    from .queue_manager import _safe_raw_file_path
 
-    if not file_path.is_file():
-        raise FetchError(f"첨부 파일을 찾을 수 없습니다: {file_path}")
+    cfg = settings or get_settings()
+    safe_path = _safe_raw_file_path(Path(cfg.data_dir), str(file_path))
+    if safe_path is None:
+        raise FetchError(f"첨부 파일을 찾을 수 없거나 허용된 raw 폴더 밖의 경로입니다: {file_path}")
+    size = safe_path.stat().st_size
+    if size > MAX_STAGE_FILE_BYTES:
+        raise FetchError(f"file exceeds size limit ({size} > {MAX_STAGE_FILE_BYTES} bytes)")
 
-    file_bytes = file_path.read_bytes()
+    file_bytes = safe_path.read_bytes()
     if not file_bytes:
         raise FetchError(f"첨부 파일이 비어 있습니다 (0 bytes): {file_name}")
 
     # The attachment is the file that the server kept; parse its bytes (no ``.odt`` sibling rule). The link goes through the network-safe router.
-    file_doc = fetch_file_bytes(file_bytes, filename=file_path.name, full_content=full_content)
+    file_doc = fetch_file_bytes(file_bytes, filename=safe_path.name, full_content=full_content)
     if file_bytes and file_doc.meta is not None:
         file_doc.meta.setdefault("byte_length", len(file_bytes))
 

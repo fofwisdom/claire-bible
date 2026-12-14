@@ -819,7 +819,13 @@ def compose_presentation_prompt_adoc(
             seen_srcs.add(src)
             extracted_images.append({"src": src, "alt": alt})
 
-    metadata_text = f"- 문서 제목: {title}\n- 초록: {summary or '(없음)'}"
+    meta_lines = [f"- 문서 제목: {title_line}"]
+    if author_line:
+        meta_lines.append(f"- {author_line.strip()}")
+    if date_line:
+        meta_lines.append(f"- {date_line.strip()}")
+    meta_lines.append(f"- 초록: {summary or '(없음)'}")
+    metadata_text = "\n".join(meta_lines)
     image_listing = "\n".join(f"- 이미지 {idx}: `image::{item['src']}[{item['alt']}]`" for idx, item in enumerate(extracted_images[:6], 1))
     nonce = content_nonce(metadata_text, image_listing)
     if extracted_images:
@@ -887,11 +893,11 @@ def compose_presentation_prompt_adoc(
         "6. [엄격한 AsciiDoc 표준 및 16:9 와이드스크린 reveal.js 속성 준수]\n"
         "   - 마크다운 문법 (`---`, `**`, `#`, `>`)은 일체 사용하지 마라.\n"
         f"   - {PARENTHESES_RULE_KO}\n"
-        "   - 반드시 문서 시작부에 다음 16:9 reveal.js 헤더 속성을 포함하라:\n"
-        f"     = {title_line}\n"
-        f"     {author_line}"
-        f"     {date_line}"
-        f"     :revealjs_theme: {theme}\n"
+        "   - 반드시 문서 시작부에 다음 16:9 reveal.js 헤더 속성을 포함하라 (제목·`:author:`·`:revdate:` 값은 위 `[원문 정보]` 블록에서 가져온다):\n"
+        "     = <문서 제목>\n"
+        + ("     :author: <저자>\n" if author_line else "")
+        + ("     :revdate: <발행일>\n" if date_line else "")
+        + f"     :revealjs_theme: {theme}\n"
         f"     :revealjs_transition: {transition}\n"
         "     :revealjs_slideNumber: c/t\n"
         "     :revealjs_history: true\n"

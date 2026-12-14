@@ -2385,6 +2385,7 @@ def _build_backup_staging(
                     Path("rauthy"),
                     Path("auth/fedify_service.key"),
                     Path("auth/media_service.key"),
+                    Path("auth/bot_service.key"),
                 }
             )
         _copy_path_safely(
@@ -4154,7 +4155,7 @@ def _validate_trusted_proxies(raw: str) -> None:
 
 def _trusted_proxies_notice(runtime: Runtime) -> str | None:
     """The report of preflight when production has no CLAIRE_TRUSTED_PROXIES. It does not change the configuration (readiness checks report)."""
-    if runtime.dev or runtime.values.get("CLAIRE_TRUSTED_PROXIES", "").strip():
+    if runtime.dev or runtime.values.get("CLAIRE_TRUSTED_PROXIES", "").strip() or _truthy_flag(_effective(runtime.values, "CLAIRE_CLOUDFLARE_IPS_ONLY")):
         return None
     return (
         "CLAIRE_TRUSTED_PROXIES is empty. Behind the edge service, Claire then sees the address of the external reverse proxy for each client. "

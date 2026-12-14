@@ -83,7 +83,7 @@ CLAIRE_TRUSTED_PROXIES=192.168.10.5/32
 ```nginx
 # Paths that carry a secret token (support bundle, graph bundle, invite, Silvercord, entity) are logged with {token}, as Claire's own access log does.
 map $uri $claire_log_path {
-    ~^(?<claire_prefix>(/@[^/]+)?/(support/bundle|support/graph-bundle|invite|silvercord|entity))/[^/]+(?<claire_rest>.*)$ "${claire_prefix}/{token}${claire_rest}";
+    ~^(?<claire_prefix>(?:/@[^/]+)?(?:/kb/[^/]+)?/(support/bundle|support/graph-bundle|invite|silvercord|entity))/[^/]+(?<claire_rest>.*)$ "${claire_prefix}/{token}${claire_rest}";
     default $uri;
 }
 

@@ -30,6 +30,7 @@ from ...store.account_time_zone import stored_account_zone
 from ...store.knowledge_base import KnowledgeBaseInfo, KnowledgeBaseNotFound
 from ...store.queries import DOCUMENTS_MAX_IDS, DOCUMENTS_MAX_LIMIT, document_detail, documents_list, documents_page
 from ...telegram.bot import parse_message_focus
+from ..extraction_rate_limit import check_extraction_rate
 from ._context import (
     V1Context,
     apply_source_rule,
@@ -262,6 +263,26 @@ def _apply_onestop_contribution(
     finally:
         rconn.close()
     return out
+
+
+def _enforce_client_ingest_rate(ctx: V1Context, principal: Any) -> None:
+    """Enforce the per-grant and per-account ``stage`` rate limit for client-mode personal ingest."""
+    if principal.account_id is None:
+        return
+    limited = check_extraction_rate("stage", principal, db_file=ctx.settings.db_file)
+    if limited is not None:
+        raise V1Error(
+            429,
+            "rate_limited",
+            limited.message,
+            details={
+                "bucket": limited.bucket,
+                "limit": limited.limit,
+                "window_seconds": limited.window_seconds,
+                "retry_after_seconds": limited.retry_after_seconds,
+            },
+            headers={"Retry-After": str(limited.retry_after_seconds)},
+        )
 
 
 def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
@@ -809,6 +830,8 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
         target_kb = _resolve_onestop_target_kb(ctx, request, req.target_kb_number)
         target_is_reviewer = (kb_decide(ctx, request, target_kb, "review") == "allow") if target_kb is not None else False
         effort = _validate_effort(kb_svc, kb_settings, raw_effort)
+        if req.extraction_mode == "client":
+            _enforce_client_ingest_rate(ctx, principal)
 
         ingest_kwargs: dict[str, Any] = {
             "source": "api",
@@ -857,6 +880,8 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
         target_kb = _resolve_onestop_target_kb(ctx, request, req.target_kb_number)
         target_is_reviewer = (kb_decide(ctx, request, target_kb, "review") == "allow") if target_kb is not None else False
         effort = _validate_effort(kb_svc, kb_settings, raw_effort)
+        if req.extraction_mode == "client":
+            _enforce_client_ingest_rate(ctx, principal)
 
         if ctx.active_expensive_jobs >= 4:
             raise V1Error(429, "server_busy", "Server is busy; retry later")

@@ -423,7 +423,7 @@ def _is_http_iri(value: Any) -> bool:
 
 
 def _check_note_item(item: dict[str, Any]) -> None:
-    """Refuse a note of a bundle whose IRI fields or attachment URLs are not http(s): 400 ``invalid_bundle``, the same answer as each other malformed note."""
+    """Refuse a note of a bundle whose IRI fields, attachment URLs, or mention IRIs are not http(s): 400 ``invalid_bundle``, the same answer as each other malformed note."""
     for name in _NOTE_IRI_FIELDS:
         value = item.get(name)
         if value is not None and not _is_http_iri(value):
@@ -438,6 +438,47 @@ def _check_note_item(item: dict[str, Any]) -> None:
             value = attachment.get(name)
             if value is not None and not _is_http_iri(value):
                 raise PortableMigrationError(400, "invalid_bundle")
+    mentions = item.get("mentions")
+    if mentions is not None:
+        if not isinstance(mentions, list):
+            raise PortableMigrationError(400, "invalid_bundle")
+        for mention in mentions:
+            if not isinstance(mention, dict):
+                raise PortableMigrationError(400, "invalid_bundle")
+            iri = mention.get("iri")
+            if iri is not None and not _is_http_iri(iri):
+                raise PortableMigrationError(400, "invalid_bundle")
+
+
+def _check_followers(raw_followers: Any) -> list[dict[str, Any]]:
+    """Validate bundle ``followers`` entries before any DB writes."""
+    if raw_followers is None:
+        return []
+    if not isinstance(raw_followers, list):
+        raise PortableMigrationError(400, "invalid_bundle")
+    for entry in raw_followers:
+        if not isinstance(entry, dict) or not _is_http_iri(entry.get("actor_iri")) or not _is_http_iri(entry.get("inbox_iri")):
+            raise PortableMigrationError(400, "invalid_bundle")
+        shared = entry.get("shared_inbox_iri")
+        if shared is not None and not _is_http_iri(shared):
+            raise PortableMigrationError(400, "invalid_bundle")
+    return raw_followers
+
+
+def _check_following(raw_following: Any) -> list[dict[str, Any]]:
+    """Validate bundle ``following`` entries before any DB writes."""
+    if raw_following is None:
+        return []
+    if not isinstance(raw_following, list):
+        raise PortableMigrationError(400, "invalid_bundle")
+    for entry in raw_following:
+        if not isinstance(entry, dict) or not isinstance(entry.get("request"), str):
+            raise PortableMigrationError(400, "invalid_bundle")
+        for field in ("actor_iri", "inbox_iri", "shared_inbox_iri"):
+            value = entry.get(field)
+            if value is not None and not _is_http_iri(value):
+                raise PortableMigrationError(400, "invalid_bundle")
+    return raw_following
 
 
 def _check_notes(notes: Any) -> None:
@@ -549,6 +590,8 @@ def import_portable_bundle(
     gateways = _normalize_gateways_list(bundle.get("gateways") or [], conn=conn, origin=origin)
     raw_aliases = bundle.get("aliases") or []
     aliases = _normalize_aliases_list(raw_aliases, conn=conn, account=account, origin=origin)
+    validated_followers = _check_followers(bundle.get("followers"))
+    validated_following = _check_following(bundle.get("following"))
     if client_conn is not None:
         _check_notes(bundle.get("notes") or [])
 
@@ -558,12 +601,7 @@ def import_portable_bundle(
 
     salt = store.id_salt()
     followers_added = 0
-    raw_followers = bundle.get("followers") or []
-    if not isinstance(raw_followers, list):
-        raise PortableMigrationError(400, "invalid_bundle")
-    for entry in raw_followers:
-        if not isinstance(entry, dict) or not isinstance(entry.get("actor_iri"), str) or not isinstance(entry.get("inbox_iri"), str):
-            raise PortableMigrationError(400, "invalid_bundle")
+    for entry in validated_followers:
         _row, created = federation_store.upsert_follower(conn, account_id=account.id, actor_iri=entry["actor_iri"], inbox_iri=entry["inbox_iri"], shared_inbox_iri=entry.get("shared_inbox_iri"), salt=salt, now=now)
         if created:
             followers_added += 1
@@ -571,12 +609,7 @@ def import_portable_bundle(
     following_added = 0
     notes_added = 0
     if client_conn is not None:
-        raw_following = bundle.get("following") or []
-        if not isinstance(raw_following, list):
-            raise PortableMigrationError(400, "invalid_bundle")
-        for entry in raw_following:
-            if not isinstance(entry, dict) or not isinstance(entry.get("request"), str):
-                raise PortableMigrationError(400, "invalid_bundle")
+        for entry in validated_following:
             actor_iri = entry.get("actor_iri")
             if isinstance(actor_iri, str) and client_conn.execute("SELECT 1 FROM federation_following WHERE account_id=? AND actor_iri=?", (account.id, actor_iri)).fetchone() is not None:
                 continue

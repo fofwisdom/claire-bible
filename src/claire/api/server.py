@@ -4163,6 +4163,16 @@ def create_app(
             rconn.close()
         return out
 
+    def _client_ingest_rate_response(principal: Principal) -> JSONResponse | None:
+        if principal.account_id is None:
+            return None
+        from .extraction_rate_limit import check_extraction_rate
+
+        limited = check_extraction_rate("stage", principal, db_file=s.db_file)
+        if limited is None:
+            return None
+        return JSONResponse(limited.to_dict(), status_code=429, headers={"Retry-After": str(limited.retry_after_seconds)})
+
     async def do_ingest(request: Request) -> JSONResponse:
         body = await _json_object(request)
         theme, theme_settings, theme_svc = _get_personal_kb_ctx(request)
@@ -4181,6 +4191,10 @@ def create_app(
         payload, _sealed_focus = parse_message_focus(payload)
 
         extraction_mode = await _request_extraction_mode(request, body)
+        if extraction_mode == "client":
+            rate_resp = _client_ingest_rate_response(principal)
+            if rate_resp is not None:
+                return rate_resp
         renditions = _request_renditions(body)
         async_renditions = bool(body.get("async_renditions", False))
         full_content = bool(body["full_content"]) if "full_content" in body else (bool(body["no_truncate"]) if "no_truncate" in body else True)
@@ -6705,7 +6719,7 @@ def create_app(
 
         return StreamingResponse(stream(), media_type="application/x-ndjson")
 
-    async def ingest_stream_route(request: Request) -> StreamingResponse:
+    async def ingest_stream_route(request: Request) -> Response:
         from ..extract.provider import set_progress_callback
 
         body = await _json_object(request)
@@ -6725,6 +6739,10 @@ def create_app(
         payload, _sealed_focus = parse_message_focus(payload)
 
         extraction_mode = await _request_extraction_mode(request, body)
+        if extraction_mode == "client":
+            rate_resp = _client_ingest_rate_response(principal)
+            if rate_resp is not None:
+                return rate_resp
         renditions = _request_renditions(body)
         full_content = bool(body["full_content"]) if "full_content" in body else (bool(body["no_truncate"]) if "no_truncate" in body else True)
         effort = _validate_request_effort(theme_svc, theme_settings, str(body.get("effort") or "").strip() or None)
@@ -8768,10 +8786,19 @@ def create_app(
 
         uc_origin = runtime_cfg.host_roles.origin("usercontent") if runtime_cfg.host_roles is not None else None
         if uc_origin is not None:
-            viewing_token = usercontent.presentation_viewing_token(s.db_file, doc_id, secret_service=getattr(s, "secret_service", None))
-            if viewing_token is None:
+            binding = usercontent.load_presentation_binding(active_db, doc_id)
+            if binding is None:
                 return PlainTextResponse("Document not found", status_code=404)
-            target = f"{uc_origin}/p/presentation?id={_quote(doc_id)}&token={_quote(viewing_token)}"
+            target = f"{uc_origin}/p/presentation?id={_quote(doc_id)}"
+            if binding["private"]:
+                viewing_token = usercontent.create_viewing_token(
+                    binding["account_id"],
+                    binding["kb_id"],
+                    doc_id,
+                    binding["visibility_epoch"],
+                    secret_service=getattr(s, "secret_service", None),
+                )
+                target += f"&token={_quote(viewing_token)}"
             if request.query_params.get("embed") == "true":
                 target += "&embed=true"
             if "print-pdf" in request.query_params:

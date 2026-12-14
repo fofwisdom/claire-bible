@@ -140,14 +140,15 @@ def verify_viewing_token(
 
 
 def load_presentation_binding(db_path: Path | None, doc_id: str) -> dict[str, Any] | None:
-    """The values that bind a viewing token of the presentation of ``doc_id``: ``kb_id``, ``account_id`` and ``visibility_epoch`` of its knowledge base, and ``private`` (the knowledge base is not public, or the document is hidden). None for a pending document, an unknown document, or a document without a knowledge base row."""
+    """The values that bind a viewing token of the presentation of ``doc_id``: ``kb_id``, ``account_id`` and ``visibility_epoch`` of its knowledge base, and ``private`` (the knowledge base is not public, or the document is hidden). None for a pending document, an unknown document, a document without a knowledge base row, or a knowledge base whose presentation feature or state is not active."""
     if db_path is None or not is_document_id(doc_id) or not db_path.exists():
         return None
     conn = dbm.connect_existing(db_path, readonly=True)
     try:
         row = conn.execute(
             "SELECT d.kb_id, d.hidden, coalesce(d.extraction_status, 'extracted'), k.account_id, k.visibility_epoch, k.is_public "
-            "FROM documents d JOIN knowledge_bases k ON k.id = d.kb_id WHERE d.id = ?",
+            "FROM documents d JOIN knowledge_bases k ON k.id = d.kb_id "
+            "WHERE d.id = ? AND k.presentation_enabled = 1 AND coalesce(k.state, 'active') = 'active'",
             (doc_id,),
         ).fetchone()
     except sqlite3.OperationalError:
@@ -856,6 +857,9 @@ def create_usercontent_app(
         if not pres_file.is_file():
             return PlainTextResponse("Not Found", status_code=404)
         content = pres_file.read_text(encoding="utf-8")
+        slide_renderer = get_slide_renderer()
+        if slide_renderer.needs_hud_upgrade(content):
+            content = slide_renderer.inject_hud_toolbar(content)
         content = get_document_renderer().transform_media_urls_in_html(
             content,
             is_public=not binding["private"],
@@ -866,7 +870,7 @@ def create_usercontent_app(
             token_signer=_sign_media_token,
         )
         nonce = secrets.token_urlsafe(16)
-        deck_html = get_slide_renderer().nonce_trusted_deck_scripts(content, nonce)
+        deck_html = slide_renderer.nonce_trusted_deck_scripts(content, nonce)
 
         media_host = getattr(roles, "media", None) if roles else None
         csp = deck_content_security_policy(

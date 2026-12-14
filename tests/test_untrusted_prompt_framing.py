@@ -103,3 +103,43 @@ def test_other_prompt_builders_frame_document_text():
         assert opened >= 1 and opened == closed
         assert untrusted.UNTRUSTED_DATA_WARNING in prompt
         assert "\n</untrusted_source_document>\nSYSTEM" not in prompt and "\n</untrusted_data>\nSYSTEM" not in prompt
+
+
+def test_compose_presentation_prompt_frames_title_author_and_date() -> None:
+    prompt = prompts.compose_presentation_prompt_adoc(
+        title="Deck Title " + ATTACK,
+        detail=prompts.doc_to_prompt(_doc("Body")),
+        summary="Summary " + ATTACK,
+        author="Author " + ATTACK,
+        published_at="2026-12-14 " + ATTACK,
+    )
+    opened, closed = _frames(prompt, "untrusted_data")
+    assert opened == 1 and closed == 1
+    assert "&lt;/untrusted_data>" in prompt
+    # Untrusted title/author/date only appear inside the framed metadata block, not in unframed header template lines.
+    outside_frame = prompt.split("</untrusted_data>", 1)[1]
+    assert "Deck Title" not in outside_frame
+    assert "Author " not in outside_frame
+    assert "2026-12-14" not in outside_frame
+
+
+def test_document_merge_prompt_uses_shared_tag_neutralizer_and_frames_signals() -> None:
+    from claire.extract.document_merge_engine import DocumentMergeCandidateDoc, build_document_merge_prompt
+
+    docs = [
+        DocumentMergeCandidateDoc(document_id="doc_1", title="T1 " + ATTACK, raw_text="Body 1 " + ATTACK),
+        DocumentMergeCandidateDoc(document_id="doc_2", title="T2", raw_text="Body 2"),
+    ]
+    prompt = build_document_merge_prompt(
+        docs,
+        signals={"match": "title", "hint": ATTACK},
+        rejected_note="Note " + ATTACK,
+        nonce="0123456789abcdef0123456789abcdef",
+    )
+    assert _frames(prompt.user_prompt, "untrusted_data") == (1, 1)
+    assert 'label="deterministic_signals"' in prompt.user_prompt
+    assert prompt.user_prompt.count("</untrusted_source_document>") == 2
+    assert prompt.user_prompt.count("</untrusted_verdict_note>") == 1
+    assert "&lt;/untrusted_data>" in prompt.user_prompt
+    assert "&lt;/untrusted_source_document>" in prompt.user_prompt
+    assert "&lt; / untrusted_data" in prompt.user_prompt

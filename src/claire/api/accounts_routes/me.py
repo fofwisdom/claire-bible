@@ -372,7 +372,7 @@ def perform_password_change(
                 return PasswordChangeOutcome("throttled", retry_after=decision.retry_after)
             if current_password is None or not auth_db.verify_password(auth, account_id, current_password):
                 return PasswordChangeOutcome("invalid_password")
-            auth_db.settle_login_success(auth, username=key_name, ip=ip)
+            auth_db.settle_login_success(auth, username=key_name, ip=ip, prior_retry_after=decision.prior_retry_after)
         try:
             auth_db.set_password(auth, account_id, new_password, username=account.username)
         except auth_db.PasswordRejected as exc:

@@ -112,7 +112,7 @@ def perform_login(
             ok = auth_db.verify_password(auth, candidate, password)
             if not ok or candidate is None:
                 return LoginOutcome("failed")
-            auth_db.settle_login_success(auth, username=key_name, ip=ip)
+            auth_db.settle_login_success(auth, username=key_name, ip=ip, prior_retry_after=decision.prior_retry_after)
             # XD4: an account that came from a trusted IdP signs in through that IdP only. The text comes only after the correct password, so a wrong password tells nothing about the account.
             managing = auth_db.managing_idp_entry(auth, ctx.data_dir or ctx.auth_db_file.parent.parent, candidate)
             if managing is not None:
@@ -130,17 +130,22 @@ def perform_login(
     return LoginOutcome("ok", session_token=token, redirect_path=redirect_path, account_id=candidate)
 
 
-def _enabled_idp_links_html(ctx: AccountsContext, *, tx_id: str = "", next_path: str = "") -> str:
-    """Render zero-JS sign-in links for enabled external identity providers while keeping tx or device next state."""
+def _enabled_idp_links_html(ctx: AccountsContext, *, tx_id: str = "", next_path: str = "", reauth: bool = False) -> str:
+    """Render zero-JS sign-in links for enabled external identity providers while keeping tx, device next, or step-up state."""
     data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
     providers = [p for p in auth_db.load_idp_providers(data_dir, include_secrets=False) if p.enabled]
+    if reauth:
+        providers = [p for p in providers if p.type == "oidc" and p.reauth_max_age is not None and p.reauth_session is not None]
     if not providers:
         return ""
-    suffix = ""
+    params: list[str] = []
     if tx_id:
-        suffix = f"?tx={quote(tx_id, safe='')}"
+        params.append(f"tx={quote(tx_id, safe='')}")
     elif next_path:
-        suffix = f"?next={quote(next_path, safe='')}"
+        params.append(f"next={quote(next_path, safe='')}")
+    if reauth:
+        params.append("reauth=1")
+    suffix = f"?{'&'.join(params)}" if params else ""
     links = "".join(
         f'<a class="idp-btn" href="/auth/oidc/{quote(p.id, safe="")}/start{suffix}">{escape(t("console.js.admin.idp.continue_with", name=p.display_name))}</a>'
         for p in providers
@@ -148,12 +153,14 @@ def _enabled_idp_links_html(ctx: AccountsContext, *, tx_id: str = "", next_path:
     return f'<div class="card idp-links">{links}</div>'
 
 
-def _local_login_form_html(*, username: str, tx_id: str = "", next_path: str = "") -> str:
+def _local_login_form_html(*, username: str, tx_id: str = "", next_path: str = "", notice: str = "") -> str:
     hidden_parts: list[str] = []
     if tx_id:
         hidden_parts.append(f'<input type="hidden" name="tx" value="{escape(tx_id)}">')
     if next_path:
         hidden_parts.append(f'<input type="hidden" name="next" value="{escape(next_path)}">')
+    if notice == "reauth_required":
+        hidden_parts.append('<input type="hidden" name="notice" value="reauth_required">')
     hidden_html = "".join(hidden_parts)
     return (
         '<form class="card" method="post" action="/login" autocomplete="on">'
@@ -185,7 +192,7 @@ def _login_page(
         banner_html = f'<p class="notice" role="status" data-login-notice="{escape(notice)}">{escape(t(notice_key))}</p>'
     if oauth_client_name:
         banner_html += f'<p class="notice" role="status">{escape(t("auth.login.oauth_banner", client=oauth_client_name))}</p>'
-    local_form = _local_login_form_html(username=username, tx_id=tx_id, next_path=next_path)
+    local_form = _local_login_form_html(username=username, tx_id=tx_id, next_path=next_path, notice=notice)
     return render_template(
         "login.html",
         text={},
@@ -222,7 +229,7 @@ def perform_reauth(
             return ReauthOutcome("throttled", retry_after=decision.retry_after)
         if not auth_db.verify_password(auth, account_id, password):
             return ReauthOutcome("failed")
-        auth_db.settle_login_success(auth, username=key_name, ip=ip)
+        auth_db.settle_login_success(auth, username=key_name, ip=ip, prior_retry_after=decision.prior_retry_after)
         now = time.time()
         if not accounts_store.mark_session_authenticated(conn, token, now=now):
             return ReauthOutcome("no_session")
@@ -266,9 +273,11 @@ def routes(ctx: AccountsContext) -> list[Route]:
     async def login_get(request: Request) -> Response:
         tx = (request.query_params.get("tx") or request.query_params.get("oauth_tx") or "").strip()
         next_path = safe_device_next(request.query_params.get("next"))
+        notice = request.query_params.get("notice", "")
+        is_reauth = notice == "reauth_required" and bool(tx or next_path)
         if not tx:
-            idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx, next_path=next_path)
-            return _login_page(next_path=next_path, idp_links_html=idp_html, notice=request.query_params.get("notice", ""))
+            idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx, next_path=next_path, reauth=is_reauth)
+            return _login_page(next_path=next_path, idp_links_html=idp_html, notice=notice)
         cookie_tx = read_oauth_tx_cookie(request.scope, secure_cookie=ctx.config.secure_cookie)
         if not cookie_tx or not hmac.compare_digest(cookie_tx, tx):
             idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx)
@@ -286,8 +295,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
             idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx)
             return _login_page(message=t("auth.login.oauth_tx_invalid"), status_code=400, idp_links_html=idp_html)
         client_label = str(pending.get("client_name") or pending.get("client_id") or "")
-        idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx, tx_id=tx, next_path=next_path)
-        return _login_page(tx_id=tx, oauth_client_name=client_label, next_path=next_path, idp_links_html=idp_html, notice=request.query_params.get("notice", ""))
+        idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx, tx_id=tx, next_path=next_path, reauth=is_reauth)
+        return _login_page(tx_id=tx, oauth_client_name=client_label, next_path=next_path, idp_links_html=idp_html, notice=notice)
 
     async def login_post(request: Request) -> Response:
         if not same_origin(request):
@@ -299,6 +308,11 @@ def routes(ctx: AccountsContext) -> list[Route]:
         tx = raw_tx.strip() if isinstance(raw_tx, str) else (request.query_params.get("tx") or request.query_params.get("oauth_tx") or "").strip()
         raw_next = form.get("next")
         next_path = safe_device_next(raw_next if isinstance(raw_next, str) else request.query_params.get("next"))
+        raw_notice = form.get("notice")
+        notice = raw_notice.strip() if isinstance(raw_notice, str) else request.query_params.get("notice", "")
+        if notice != "reauth_required":
+            notice = ""
+        is_reauth = notice == "reauth_required" and bool(tx or next_path)
         if tx:
             cookie_tx = read_oauth_tx_cookie(request.scope, secure_cookie=ctx.config.secure_cookie)
             if not cookie_tx or not hmac.compare_digest(cookie_tx, tx):
@@ -306,8 +320,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 return _login_page(username=raw_username if isinstance(raw_username, str) else "", message=t("auth.login.oauth_tx_invalid"), status_code=403, idp_links_html=idp_html)
         if not isinstance(raw_username, str) or not isinstance(password, str):
             client_label = await asyncio.to_thread(_resolve_oauth_client_name, ctx, request, tx)
-            idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx, tx_id=tx, next_path=next_path)
-            return _login_page(message=t(LOGIN_FAILED_KEY), status_code=400, tx_id=tx, oauth_client_name=client_label, next_path=next_path, idp_links_html=idp_html)
+            idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx, tx_id=tx, next_path=next_path, reauth=is_reauth)
+            return _login_page(message=t(LOGIN_FAILED_KEY), status_code=400, tx_id=tx, oauth_client_name=client_label, next_path=next_path, idp_links_html=idp_html, notice=notice)
         outcome = await asyncio.to_thread(
             perform_login,
             ctx,
@@ -318,7 +332,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         )
         if outcome.kind == "throttled":
             client_label = await asyncio.to_thread(_resolve_oauth_client_name, ctx, request, tx)
-            idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx, tx_id=tx, next_path=next_path)
+            idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx, tx_id=tx, next_path=next_path, reauth=is_reauth)
             return _login_page(
                 username=raw_username,
                 message=t(LOGIN_THROTTLED_KEY),
@@ -328,12 +342,13 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 oauth_client_name=client_label,
                 next_path=next_path,
                 idp_links_html=idp_html,
+                notice=notice,
             )
         if outcome.kind in ("failed", "managed"):
             client_label = await asyncio.to_thread(_resolve_oauth_client_name, ctx, request, tx)
-            idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx, tx_id=tx, next_path=next_path)
+            idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx, tx_id=tx, next_path=next_path, reauth=is_reauth)
             message = t(LOGIN_MANAGED_KEY, idp=outcome.idp_name or "") if outcome.kind == "managed" else t(LOGIN_FAILED_KEY)
-            return _login_page(username=raw_username, message=message, status_code=401, tx_id=tx, oauth_client_name=client_label, next_path=next_path, idp_links_html=idp_html)
+            return _login_page(username=raw_username, message=message, status_code=401, tx_id=tx, oauth_client_name=client_label, next_path=next_path, idp_links_html=idp_html, notice=notice)
         if outcome.session_token is None or outcome.account_id is None:
             raise RuntimeError("login succeeded without a session token")
         location = next_path or outcome.redirect_path

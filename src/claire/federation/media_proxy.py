@@ -134,7 +134,7 @@ class MediaFetcher:
                     if blocked is not None:
                         return MediaFetchResult(state="failed", error=blocked)
                     transport = self.transport or PinnedTransport(address_check=self._check_connect_addresses, resolver=self._addresses.resolver)
-                    with httpx.Client(follow_redirects=False, timeout=self.timeout, transport=transport) as client, client.stream("GET", current, headers=headers) as response:
+                    with httpx.Client(follow_redirects=False, timeout=self.timeout, transport=transport, trust_env=False) as client, client.stream("GET", current, headers=headers) as response:
                         if response.status_code in _REDIRECT_STATUSES and response.headers.get("location"):
                             current = urllib.parse.urljoin(current, response.headers["location"])
                             continue

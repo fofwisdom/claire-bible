@@ -5618,7 +5618,7 @@ def cmd_reset_password(args) -> int:
             cur = conn.execute("DELETE FROM auth_sessions WHERE account_id=?", (account.id,))
             conn.commit()
             revoked_sessions = int(cur.rowcount)
-            revoked_oauth_tokens = int(dbm.revoke_account_oauth_grants(conn, account.id))
+            revoked_oauth_tokens = int(dbm.end_account_oauth_access(conn, account.id))
 
         auth_db.record_admin_audit(
             auth_conn,
