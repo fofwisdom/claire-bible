@@ -1,0 +1,501 @@
+<!doctype html>
+<html lang="ko" data-theme="light">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<meta name="robots" content="noindex, nofollow"/>
+<title>Claire Bible — 유저 홈 팔로워·팔로잉·게시물 단추 (시각 프로토타입)</title>
+<!--
+  Prototype for the User Home (/@{username}/) profile card counters.
+  Goal: the counters "팔로워 N", "팔로잉 N", "게시물 N" become buttons that show their information.
+  Three placements: A = timeline slot, B = inside the profile card, C = right column (the slot of the thread view, UHT-2).
+  Constraint at the base commit: RD9 (locked 2026-11-13) — the followers and following collections show totalItems only to others.
+  The owner lists come from GET /api/federation/followers and GET /api/federation/following (owner scope).
+  Mock data only. Third-party names and hosts are fictional (*.example).
+-->
+<style>
+:root {
+  color-scheme: light;
+  --bg: #ffffff; --fg: #1f2328; --muted: #656d76; --border: #d0d7de; --bar-bg: #f6f8fa; --panel-bg: #f6f8fa;
+  --card-bg: #ffffff; --chip-bg: #eaeef2; --hover: #eef1f4; --active: #ddf4ff; --accent: #0969da; --accent2: #1a7f37;
+  --btn-bg: #1f883d; --btn-fg: #ffffff; --remote: #8250df; --remote-bg: #fbefff; --warn: #9a6700; --warn-bg: #fff8c5;
+  --danger: #cf222e; --ok: #1a7f37; --ok-bg: #dafbe1; --shadow: rgba(31, 35, 40, .18);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0e1116; --fg: #d7dbe0; --muted: #8b949e; --border: #2a2f37; --bar-bg: #161b22; --panel-bg: #10151c;
+  --card-bg: #0e1116; --chip-bg: #1f2937; --hover: #161b22; --active: #1f2937; --accent: #58a6ff; --accent2: #7ee787;
+  --btn-bg: #238636; --btn-fg: #ffffff; --remote: #c297ff; --remote-bg: #2a193f; --warn: #d29922; --warn-bg: #332300;
+  --danger: #f85149; --ok: #7ee787; --ok-bg: #0d351d; --shadow: rgba(1, 4, 9, .6);
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: var(--panel-bg); color: var(--fg); font: 14px/1.55 system-ui, -apple-system, "Segoe UI", "Noto Sans KR", Roboto, sans-serif; word-break: keep-all; overflow-wrap: anywhere; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+[hidden] { display: none !important; }
+a { color: var(--accent); }
+
+/* ---------- Prototype frame (not part of the proposal) ---------- */
+.pt-bar { position: sticky; top: 0; z-index: 10; display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; padding: 10px 16px; background: var(--bar-bg); border-bottom: 1px solid var(--border); font-size: 12.5px; }
+.pt-bar b { font-size: 13px; }
+.pt-group { display: inline-flex; align-items: center; gap: 6px; }
+.pt-group > span { color: var(--muted); font-weight: 600; }
+.pt-seg { display: inline-flex; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
+.pt-seg button { border: 0; background: var(--card-bg); padding: 4px 10px; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.pt-seg button + button { border-left: 1px solid var(--border); }
+.pt-seg button[aria-pressed="true"] { background: var(--active); color: var(--accent); }
+.pt-intro { max-width: 1120px; margin: 16px auto 0; padding: 0 16px; }
+.pt-note { background: var(--card-bg); border: 1px solid var(--border); border-left: 4px solid var(--remote); border-radius: 8px; padding: 12px 14px; font-size: 13px; }
+.pt-note h2 { margin: 0 0 6px; font-size: 14.5px; }
+.pt-note p { margin: 4px 0; }
+.pt-note ul { margin: 6px 0 0; padding-left: 18px; }
+.pt-note li { margin: 2px 0; }
+.pt-tag { display: inline-block; font-size: 11px; font-weight: 700; padding: 0 6px; border-radius: 4px; background: var(--remote-bg); color: var(--remote); margin-right: 4px; }
+.pt-tag.rec { background: var(--ok-bg); color: var(--ok); }
+.pt-stage { margin: 16px auto 40px; padding: 0 16px; transition: max-width .3s var(--ease-out); }
+.pt-stage[data-wide="1"] { max-width: 1120px; }
+.pt-stage[data-wide="0"] { max-width: 420px; }
+.pt-questions { max-width: 1120px; margin: 0 auto 48px; padding: 0 16px; }
+
+/* ---------- User Home (copied anatomy of user_home.css) ---------- */
+.home { container-type: inline-size; container-name: home; }
+.uh-profile-card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px; padding: 1rem 1.125rem; display: flex; flex-direction: column; gap: .75rem; margin-bottom: 14px; }
+.uh-profile-top { display: flex; flex-direction: column; gap: .75rem; }
+@container home (min-width: 620px) { .uh-profile-top { flex-direction: row; justify-content: space-between; align-items: flex-start; } }
+.uh-identity { display: flex; gap: .875rem; align-items: flex-start; min-width: 0; }
+.uh-avatar { width: 3rem; height: 3rem; border-radius: 10px; display: grid; place-items: center; flex: none; font-weight: 700; font-size: 1.0625rem; border: 1px solid var(--border); background: linear-gradient(135deg, color-mix(in srgb, var(--remote) 18%, var(--panel-bg)), color-mix(in srgb, var(--accent) 18%, var(--panel-bg))); }
+.uh-avatar.sm { width: 2.25rem; height: 2.25rem; border-radius: 8px; font-size: .875rem; }
+.uh-name-row { display: flex; align-items: center; flex-wrap: wrap; gap: .375rem .5rem; }
+.uh-display-name { margin: 0; font-size: 1.4rem; line-height: 1.25; }
+.uh-handle-row { margin-top: .25rem; display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; font-size: .8125rem; color: var(--muted); }
+.uh-handle-code { font-family: "D2Coding", "SFMono-Regular", Menlo, Consolas, monospace; font-size: .78rem; background: var(--chip-bg); padding: .0625rem .4375rem; border-radius: 5px; color: var(--fg); }
+.uh-profile-actions { display: flex; gap: .375rem; flex-wrap: wrap; }
+.uh-btn { display: inline-flex; align-items: center; justify-content: center; gap: .3125rem; min-block-size: 1.9375rem; padding: .25rem .625rem; border-radius: 6px; border: 1px solid var(--border); background: var(--card-bg); color: var(--fg); font-size: .78125rem; font-weight: 600; text-decoration: none; white-space: nowrap; }
+.uh-btn:hover { background: var(--hover); }
+.uh-btn:active { scale: .98; }
+.uh-btn.sm { min-block-size: 1.625rem; padding: .125rem .4375rem; font-size: .75rem; }
+.uh-btn.pri { background: var(--btn-bg); color: var(--btn-fg); border-color: transparent; }
+.uh-btn.ap { background: var(--remote); color: #fff; border-color: transparent; }
+.uh-btn.danger { color: var(--danger); }
+.uh-chip { display: inline-flex; align-items: center; gap: .25rem; padding: .0625rem .4375rem; border-radius: 999px; font-size: .71875rem; font-weight: 600; background: var(--chip-bg); color: var(--muted); border: 1px solid transparent; white-space: nowrap; }
+.uh-chip.ap { color: var(--remote); background: var(--remote-bg); border-color: color-mix(in srgb, var(--remote) 35%, transparent); }
+.uh-chip.kb { color: var(--accent2); background: color-mix(in srgb, var(--accent2) 10%, transparent); border-color: color-mix(in srgb, var(--accent2) 35%, transparent); }
+.uh-chip.ok { color: var(--ok); background: var(--ok-bg); }
+.uh-bio { margin: 0; font-size: .84375rem; }
+.uh-profile-meta { display: flex; align-items: center; flex-wrap: wrap; gap: .4375rem .875rem; padding-top: .625rem; border-top: 1px solid var(--border); font-size: .78125rem; color: var(--muted); }
+
+/* NEW: the counters as buttons */
+.uh-stats { display: inline-flex; flex-wrap: wrap; gap: .25rem; margin-left: -.4375rem; }
+.uh-stat { display: inline-flex; align-items: baseline; gap: .3125rem; border: 1px solid transparent; background: transparent; border-radius: 6px; padding: .1875rem .4375rem; font-size: .8125rem; color: var(--muted); transition: background-color .15s var(--ease-out), border-color .15s var(--ease-out); }
+.uh-stat strong { color: var(--fg); font-variant-numeric: tabular-nums; font-size: .875rem; }
+.uh-stat:hover { background: var(--hover); color: var(--fg); }
+.uh-stat:hover span { text-decoration: underline; text-underline-offset: 3px; }
+.uh-stat[aria-current="true"], .uh-stat[aria-expanded="true"] { background: var(--active); border-color: color-mix(in srgb, var(--accent) 45%, transparent); color: var(--accent); }
+.uh-stat[aria-current="true"] strong, .uh-stat[aria-expanded="true"] strong { color: var(--accent); }
+.uh-stat.is-static { cursor: default; }
+.uh-stat.is-static:hover { background: transparent; color: var(--muted); }
+.uh-stat.is-static:hover span { text-decoration: none; }
+.uh-stat .lock { font-size: .6875rem; opacity: .75; }
+.uh-joined { margin-left: auto; }
+
+/* Grid: timeline + right column (KB or panel) */
+.home-grid { display: grid; gap: 14px; grid-template-columns: 1fr; }
+@container home (min-width: 820px) { .home-grid { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: start; } }
+.uh-tl-card, .side-card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.uh-tl-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; padding: .5625rem .75rem; border-bottom: 1px solid var(--border); background: var(--bar-bg); min-height: 2.75rem; }
+.uh-tl-title { margin: 0; font-size: .8125rem; font-weight: 700; color: var(--remote); display: inline-flex; align-items: center; gap: .375rem; }
+.uh-tl-filters { display: flex; gap: .25rem; flex-wrap: wrap; }
+.uh-filter-btn { padding: .125rem .5rem; border-radius: 999px; border: 1px solid var(--border); background: var(--card-bg); color: var(--muted); font-size: .75rem; font-weight: 600; }
+.uh-filter-btn[aria-pressed="true"] { background: var(--active); border-color: var(--accent); color: var(--accent); }
+.uh-filter-btn small { font-variant-numeric: tabular-nums; opacity: .8; margin-left: 2px; }
+.uh-post { padding: .8125rem .9375rem; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: .4375rem; }
+.uh-post:last-child { border-bottom: 0; }
+.uh-post-meta { display: flex; gap: .4375rem; align-items: center; font-size: .75rem; color: var(--muted); flex-wrap: wrap; }
+.uh-post-author { font-weight: 700; color: var(--fg); }
+.uh-post-body { font-size: .84375rem; }
+.uh-post-body p { margin: 0; }
+.uh-article { border: 1px solid var(--border); border-radius: 6px; padding: .5rem .625rem; background: var(--panel-bg); }
+.uh-article h3 { margin: 0 0 .25rem; font-size: .875rem; }
+.uh-article p { margin: 0; font-size: .8125rem; color: var(--muted); }
+.uh-post-stats { display: flex; gap: .875rem; font-size: .75rem; color: var(--muted); }
+.back-btn { border: 0; background: transparent; color: var(--accent); font-weight: 700; font-size: .8125rem; padding: .125rem .25rem; border-radius: 5px; }
+.back-btn:hover { background: var(--hover); }
+.side-card { padding: .875rem 1rem; display: flex; flex-direction: column; gap: .5rem; }
+.side-card h2 { margin: 0; font-size: .9375rem; }
+.side-card p { margin: 0; font-size: .8125rem; color: var(--muted); }
+
+/* NEW: connection list (shared by A, B, C) */
+.cx-sort { display: flex; gap: .25rem; align-items: center; }
+.cx-search { border: 1px solid var(--border); background: var(--card-bg); border-radius: 6px; padding: .1875rem .5rem; font-size: .75rem; width: 11rem; max-width: 100%; }
+.cx-list { list-style: none; margin: 0; padding: 0; }
+.cx-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .625rem; align-items: center; padding: .625rem .9375rem; border-bottom: 1px solid var(--border); }
+.cx-row:last-child { border-bottom: 0; }
+.cx-row:hover { background: color-mix(in srgb, var(--hover) 55%, transparent); }
+.cx-row[aria-current="true"] { background: var(--active); box-shadow: inset 3px 0 0 var(--accent); }
+.cx-main { min-width: 0; display: flex; flex-direction: column; gap: .125rem; }
+.cx-name { display: flex; align-items: center; gap: .375rem; flex-wrap: wrap; font-weight: 700; font-size: .84375rem; }
+.cx-sub { display: flex; gap: .375rem; align-items: center; flex-wrap: wrap; font-size: .75rem; color: var(--muted); }
+.cx-sub .uh-handle-code { font-size: .71875rem; }
+.cx-actions { display: flex; gap: .25rem; flex-wrap: wrap; justify-content: flex-end; }
+@container home (max-width: 560px) {
+  .cx-row { grid-template-columns: auto minmax(0, 1fr); }
+  .cx-actions { grid-column: 2; justify-content: flex-start; }
+}
+.cx-more { display: flex; justify-content: center; padding: .5rem; border-top: 1px solid var(--border); background: var(--bar-bg); }
+.cx-foot { padding: .5rem .9375rem; font-size: .71875rem; color: var(--muted); border-top: 1px solid var(--border); background: var(--bar-bg); }
+.cx-empty { padding: 1.5rem .9375rem; text-align: center; color: var(--muted); font-size: .8125rem; }
+.cx-private { padding: 1rem .9375rem; display: flex; gap: .625rem; align-items: flex-start; font-size: .8125rem; color: var(--muted); }
+.cx-private b { color: var(--fg); }
+
+/* NEW: posts summary (B and C) */
+.px { padding: .75rem .9375rem; display: flex; flex-direction: column; gap: .625rem; }
+.px-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; }
+.px-cell { border: 1px solid var(--border); border-radius: 6px; padding: .5rem .625rem; background: var(--panel-bg); display: flex; flex-direction: column; gap: .125rem; text-align: left; }
+button.px-cell:hover { border-color: var(--accent); }
+.px-cell b { font-size: 1.125rem; font-variant-numeric: tabular-nums; }
+.px-cell span { font-size: .71875rem; color: var(--muted); }
+.px-bars { display: grid; grid-template-columns: repeat(12, 1fr); gap: 3px; align-items: end; height: 44px; }
+.px-bars i { display: block; background: color-mix(in srgb, var(--remote) 55%, transparent); border-radius: 2px 2px 0 0; min-height: 2px; }
+.px-axis { display: flex; justify-content: space-between; font-size: .6875rem; color: var(--muted); }
+
+/* B: in-card disclosure */
+.b-panel { border: 1px solid var(--border); border-radius: 6px; overflow: hidden; background: var(--card-bg); }
+.b-panel .uh-tl-head { min-height: 2.375rem; }
+.b-panel .cx-list { max-height: 18rem; overflow-y: auto; overscroll-behavior: contain; }
+
+/* Panel enter motion */
+@media (prefers-reduced-motion: no-preference) {
+  .enter { animation: enter .22s var(--ease-out); }
+  @keyframes enter { from { opacity: 0; translate: 0 6px; } }
+}
+
+/* Open questions */
+.qs { background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px; padding: 12px 16px; font-size: 13px; }
+.qs h2 { margin: 0 0 8px; font-size: 14.5px; }
+.qs ol { margin: 0; padding-left: 20px; }
+.qs li { margin: 6px 0; }
+.qs code { font-size: 12px; background: var(--chip-bg); padding: 0 4px; border-radius: 4px; }
+</style>
+</head>
+<body>
+
+<div class="pt-bar" role="toolbar" aria-label="프로토타입 설정">
+  <b>유저 홈 · 팔로워/팔로잉/게시물 단추</b>
+  <div class="pt-group"><span>안</span><div class="pt-seg" data-pt="opt">
+    <button type="button" data-v="A" aria-pressed="true">A 타임라인 자리</button>
+    <button type="button" data-v="B" aria-pressed="false">B 카드 안 펼침</button>
+    <button type="button" data-v="C" aria-pressed="false">C 오른쪽 열</button>
+  </div></div>
+  <div class="pt-group"><span>보는 사람</span><div class="pt-seg" data-pt="viewer">
+    <button type="button" data-v="owner" aria-pressed="true">소유자</button>
+    <button type="button" data-v="visitor" aria-pressed="false">방문자</button>
+  </div></div>
+  <div class="pt-group"><span>방문자 목록</span><div class="pt-seg" data-pt="disclose">
+    <button type="button" data-v="rd9" aria-pressed="true">V1 숫자만 (현행 RD9)</button>
+    <button type="button" data-v="open" aria-pressed="false">V2 목록 공개</button>
+  </div></div>
+  <div class="pt-group"><span>화면 폭</span><div class="pt-seg" data-pt="wide">
+    <button type="button" data-v="1" aria-pressed="true">넓게</button>
+    <button type="button" data-v="0" aria-pressed="false">좁게 (휴대 전화)</button>
+  </div></div>
+  <div class="pt-group"><span>테마</span><div class="pt-seg" data-pt="theme">
+    <button type="button" data-v="light" aria-pressed="true">밝게</button>
+    <button type="button" data-v="dark" aria-pressed="false">어둡게</button>
+  </div></div>
+</div>
+
+<div class="pt-intro"><div class="pt-note" id="pt-desc"></div></div>
+
+<div class="pt-stage" id="stage" data-wide="1">
+  <div class="home" id="home"></div>
+</div>
+
+<div class="pt-questions">
+  <section class="qs" aria-labelledby="qs-title">
+    <h2 id="qs-title">결정이 필요한 점</h2>
+    <ol>
+      <li><b>안 선택</b> — A, B, C 중 하나. 제안: <b>A</b>. 마스토돈 등 연합우주 프로필은 게시물·팔로잉·팔로워 숫자를 눌러 같은 본문 자리를 목록으로 바꾸고 주소도 <code>/@이름/followers</code>, <code>/@이름/following</code>으로 바뀝니다. A가 그 관례와 같고, “게시물” 단추가 타임라인 자체를 가리키므로 세 단추의 뜻이 하나로 맞습니다.</li>
+      <li><b>방문자에게 목록 공개 여부</b> — 현재 RD9(2026-11-13 확정)는 팔로워·팔로잉 목록을 다른 사람에게 숫자만 줍니다. V1은 RD9를 그대로 두고 방문자에게 두 숫자를 단추가 아닌 글자로 둡니다. V2는 목록을 공개하며, 이것은 RD9를 바꾸는 결정입니다(ActivityPub <code>followers</code>/<code>following</code> 컬렉션의 <code>items</code>와 Mastodon 호환 API <code>account_connections</code>도 함께 바뀜). 마스토돈은 계정마다 “소셜 그래프 숨기기” 설정을 둡니다(<code>hide_collections</code>).</li>
+      <li><b>소유자 동작</b> — 목록 줄의 동작은 기존 API로 됩니다: 팔로워 삭제 <code>DELETE /api/federation/followers</code>, 언팔로우 <code>DELETE /api/federation/following/{id}</code>. “맞팔로우” 단추는 기존 팔로우 요청(<code>POST /api/federation/following</code>)을 씁니다. 수락 대기 중인 팔로우는 이 목록에 넣지 않았습니다(팔로잉 숫자는 수락된 것만 셉니다).</li>
+      <li><b>게시물 요약의 월별 막대 (B, C)</b> — 지금 없는 집계입니다. 넣으려면 서버가 월별 개수를 새로 주어야 합니다. 빼도 B, C는 성립합니다.</li>
+    </ol>
+  </section>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  var S = { opt: "A", viewer: "owner", disclose: "rd9", wide: "1", theme: "light", view: "posts", expanded: null, kind: "all", shown: 6, sel: -1 };
+
+  var ME = { name: "이서윤", handle: "@seoyun@bible.example", bio: "성서 원문과 번역사를 읽고 정리합니다. 지식 베이스는 공개입니다.", joined: "2026-09-04" };
+  var POSTS = { note: 31, article: 6 };
+  var MONTHS = [1, 0, 2, 4, 3, 6, 2, 5, 7, 3, 2, 2];
+  var FOLLOWERS = [
+    { n: "하늘", h: "@haneul@mastodon.example", sw: "Mastodon", since: "2026-12-11", mutual: true },
+    { n: "Ben Ortiz", h: "@ben@social.example", sw: "Mastodon", since: "2026-12-09", mutual: false },
+    { n: "고전 읽기 모임", h: "@classics@forum.example", sw: "Lemmy", since: "2026-12-02", mutual: false, group: true },
+    { n: "Mina", h: "@mina@misskey.example", sw: "Misskey", since: "2026-11-28", mutual: true },
+    { n: "박서연", h: "@seoyeon@bible.example", sw: "Claire", since: "2026-11-20", mutual: true },
+    { n: "Theo Lab", h: "@theo@pixel.example", sw: "Pixelfed", since: "2026-11-17", mutual: false },
+    { n: "Ruth K.", h: "@ruth@akko.example", sw: "Akkoma", since: "2026-11-02", mutual: false },
+    { n: "번역 노트", h: "@notes@write.example", sw: "WriteFreely", since: "2026-10-30", mutual: false },
+    { n: "Jonah", h: "@jonah@gts.example", sw: "GoToSocial", since: "2026-10-12", mutual: false },
+    { n: "Ezra", h: "@ezra@mastodon.example", sw: "Mastodon", since: "2026-10-01", mutual: false },
+    { n: "Sun", h: "@sun@social.example", sw: "Mastodon", since: "2026-09-21", mutual: false },
+    { n: "Ada", h: "@ada@bible.example", sw: "Claire", since: "2026-09-10", mutual: false }
+  ];
+  var FOLLOWING = [
+    { n: "하늘", h: "@haneul@mastodon.example", sw: "Mastodon", since: "2026-12-11", mutual: true },
+    { n: "Mina", h: "@mina@misskey.example", sw: "Misskey", since: "2026-11-29", mutual: true },
+    { n: "박서연", h: "@seoyeon@bible.example", sw: "Claire", since: "2026-11-21", mutual: true },
+    { n: "사본학 소식", h: "@news@manuscript.example", sw: "Mastodon", since: "2026-10-08", mutual: false },
+    { n: "릴리스 알림", h: "@release@notes.example", sw: "GoToSocial", since: "2026-09-12", mutual: false }
+  ];
+  var TL = [
+    { k: "note", t: "2026-12-12 21:04", body: "요한복음 1장 1절의 λόγος 번역을 시대별로 비교한 표를 정리하는 중입니다. 다음 주에 문서로 올립니다.", s: [2, 5, 1] },
+    { k: "article", t: "2026-12-08 10:30", title: "칠십인역 시편 번호 차이 정리", sum: "히브리어 본문과 칠십인역의 시편 번호가 9–147편에서 하나씩 어긋나는 까닭과 대조표.", s: [4, 11, 3] },
+    { k: "note", t: "2026-12-05 08:12", body: "‘말씀’과 ‘道’ 번역의 계보에 대한 좋은 글을 찾았습니다. 지식 베이스에 넣었습니다.", s: [0, 3, 0] },
+    { k: "note", t: "2026-11-30 19:45", body: "사본 이미지 링크 모음을 업데이트했습니다.", s: [1, 2, 1] }
+  ];
+
+  var total = POSTS.note + POSTS.article;
+  function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
+  function initial(n) { return n.trim().charAt(0).toUpperCase(); }
+  function isOwner() { return S.viewer === "owner"; }
+  function listsOpen() { return isOwner() || S.disclose === "open"; }
+  function stage() { return document.getElementById("stage"); }
+
+  // ---------- Profile card ----------
+  function statBtn(key, num, label) {
+    var lock = key !== "posts" && !listsOpen();
+    if (lock) {
+      return '<span class="uh-stat is-static" title="이 계정은 목록을 공개하지 않습니다 (RD9)"><strong>' + num + "</strong><span>" + label + '</span><span class="lock" aria-hidden="true">🔒</span></span>';
+    }
+    var attr;
+    if (S.opt === "A") attr = ' aria-controls="slot-main"' + (S.view === key ? ' aria-current="true"' : "");
+    else attr = ' aria-controls="' + (S.opt === "B" ? "b-panel" : "slot-side") + '" aria-expanded="' + (S.expanded === key ? "true" : "false") + '"';
+    return '<button type="button" class="uh-stat" data-stat="' + key + '"' + attr + "><strong>" + num + "</strong><span>" + label + "</span></button>";
+  }
+
+  function profileHtml() {
+    var actions = isOwner()
+      ? '<button type="button" class="uh-btn pri">✎ 새 노트</button><a class="uh-btn" href="#">⚙ 프로필 편집</a>'
+      : '<button type="button" class="uh-btn ap">＋ 팔로우</button>';
+    // Order follows the fediverse profile convention: posts, following, followers.
+    var stats = '<div class="uh-stats" role="group" aria-label="계정 숫자">'
+      + statBtn("posts", total, "게시물")
+      + statBtn("following", FOLLOWING.length, "팔로잉")
+      + statBtn("followers", FOLLOWERS.length, "팔로워")
+      + "</div>";
+    var bPanel = S.opt === "B" && S.expanded ? bPanelHtml() : "";
+    return '<div class="uh-profile-card">'
+      + '<div class="uh-profile-top"><div class="uh-identity"><div class="uh-avatar" aria-hidden="true">' + initial(ME.name) + "</div><div>"
+      + '<div class="uh-name-row"><h1 class="uh-display-name">' + esc(ME.name) + '</h1><span class="uh-chip ap">ActivityPub</span><span class="uh-chip kb">지식 베이스 공개</span></div>'
+      + '<div class="uh-handle-row"><code class="uh-handle-code">' + esc(ME.handle) + '</code><button type="button" class="uh-btn sm">⧉ 핸들 복사</button></div>'
+      + "</div></div>"
+      + '<div class="uh-profile-actions">' + actions + "</div></div>"
+      + '<p class="uh-bio">' + esc(ME.bio) + "</p>"
+      + '<div class="uh-profile-meta">' + stats + '<span class="uh-joined">' + ME.joined + " 가입</span></div>"
+      + bPanel
+      + "</div>";
+  }
+
+  // ---------- Shared list ----------
+  function rowsHtml(key, limit) {
+    var data = key === "followers" ? FOLLOWERS : FOLLOWING;
+    var items = data.slice(0, limit);
+    var html = '<ul class="cx-list" aria-label="' + (key === "followers" ? "팔로워" : "팔로잉") + ' 목록">';
+    items.forEach(function (p, i) {
+      var chips = (p.group ? '<span class="uh-chip">그룹</span>' : "") + (p.mutual ? '<span class="uh-chip ok">맞팔로우</span>' : "");
+      var sinceLabel = key === "followers" ? "팔로우 받은 날 " : "팔로우한 날 ";
+      var actions = '<a class="uh-btn sm" href="#" title="원래 서버에서 프로필 열기">↗ 프로필</a>';
+      if (isOwner()) {
+        if (key === "followers") {
+          actions = (p.mutual ? "" : '<button type="button" class="uh-btn sm ap">＋ 맞팔로우</button>') + actions
+            + '<button type="button" class="uh-btn sm danger" title="이 팔로워를 목록에서 뺍니다">팔로워 삭제</button>';
+        } else {
+          actions += '<button type="button" class="uh-btn sm danger">언팔로우</button>';
+        }
+      }
+      html += '<li class="cx-row"' + (i === S.sel ? ' aria-current="true"' : "") + ">"
+        + '<div class="uh-avatar sm" aria-hidden="true">' + esc(initial(p.n)) + "</div>"
+        + '<div class="cx-main"><div class="cx-name">' + esc(p.n) + chips + "</div>"
+        + '<div class="cx-sub"><code class="uh-handle-code">' + esc(p.h) + "</code><span>" + esc(p.sw) + "</span>" + (isOwner() ? "<span>· " + sinceLabel + p.since + "</span>" : "") + "</div></div>"
+        + '<div class="cx-actions">' + actions + "</div></li>";
+    });
+    html += "</ul>";
+    if (data.length > limit) html += '<div class="cx-more"><button type="button" class="uh-btn sm" data-more>더 보기 (' + (data.length - limit) + ")</button></div>";
+    if (isOwner()) html += '<div class="cx-foot">' + (S.disclose === "rd9" ? "🔒 이 목록은 나만 봅니다. 방문자에게는 숫자만 보입니다. · j / k 이동" : "🌐 이 목록은 방문자에게도 보입니다. · j / k 이동") + "</div>";
+    return html;
+  }
+
+  function listHeadTools() {
+    return '<div class="cx-sort"><input class="cx-search" type="search" placeholder="이름·핸들·서버 찾기" aria-label="목록에서 찾기"/></div>';
+  }
+
+  function postsSummaryHtml() {
+    var max = Math.max.apply(null, MONTHS);
+    var bars = MONTHS.map(function (m) { return '<i style="height:' + Math.round((m / max) * 100) + '%" title="' + m + '개"></i>'; }).join("");
+    return '<div class="px">'
+      + '<div class="px-row">'
+      + '<button type="button" class="px-cell" data-jump="all"><b>' + total + "</b><span>전체 · 타임라인 보기</span></button>"
+      + '<button type="button" class="px-cell" data-jump="note"><b>' + POSTS.note + "</b><span>노트만 보기</span></button>"
+      + '<button type="button" class="px-cell" data-jump="article"><b>' + POSTS.article + "</b><span>문서만 보기</span></button>"
+      + "</div>"
+      + '<div><div class="px-bars" aria-label="최근 12달 게시 수">' + bars + '</div><div class="px-axis"><span>2026-01</span><span>2026-12</span></div></div>'
+      + '<p style="margin:0;font-size:.75rem;color:var(--muted)">마지막 게시 2026-12-12 21:04 · 공개 문서와 내 노트를 셉니다 (답글 포함).</p>'
+      + "</div>";
+  }
+
+  // ---------- Timeline ----------
+  function timelineHtml(compactHead) {
+    var filters = '<div class="uh-tl-filters">'
+      + filt("all", "전체", total) + filt("note", "노트", POSTS.note) + filt("article", "문서", POSTS.article) + "</div>";
+    var posts = TL.filter(function (p) { return S.kind === "all" || p.k === S.kind; }).map(function (p) {
+      var body = p.k === "article"
+        ? '<div class="uh-article"><h3>' + esc(p.title) + "</h3><p>" + esc(p.sum) + "</p></div>"
+        : '<div class="uh-post-body"><p>' + esc(p.body) + "</p></div>";
+      return '<article class="uh-post"><div class="uh-post-meta"><span class="uh-post-author">' + esc(ME.name) + "</span><span>" + p.t + "</span>" + (p.k === "article" ? '<span class="uh-chip">문서</span>' : "") + "</div>"
+        + body + '<div class="uh-post-stats"><span>💬 ' + p.s[0] + "</span><span>♥ " + p.s[1] + "</span><span>⟲ " + p.s[2] + "</span></div></article>";
+    }).join("");
+    return '<section class="uh-tl-card" aria-label="타임라인"><div class="uh-tl-head"><h2 class="uh-tl-title">◷ 타임라인</h2>' + filters + "</div><div>" + posts + "</div></section>";
+  }
+  function filt(k, label, n) { return '<button type="button" class="uh-filter-btn" data-kind="' + k + '" aria-pressed="' + (S.kind === k) + '">' + label + "<small>" + n + "</small></button>"; }
+
+  function kbHtml() {
+    return '<section class="side-card" aria-label="지식 베이스"><h2>이서윤의 지식 베이스</h2><p>문서 42 · 엔티티 1,284 · 관계 3,906</p><p>마지막 수집 2026-12-12</p></section>'
+      + '<section class="side-card" style="margin-top:14px"><h2>지식 지도</h2><div style="height:120px;border:1px dashed var(--border);border-radius:6px;display:grid;place-items:center;color:var(--muted);font-size:.75rem">미니맵</div></section>';
+  }
+
+  function connectionCard(key, backLabel) {
+    var title = key === "followers" ? "팔로워" : "팔로잉";
+    var n = key === "followers" ? FOLLOWERS.length : FOLLOWING.length;
+    return '<section class="uh-tl-card enter" aria-labelledby="cx-title"><div class="uh-tl-head">'
+      + '<div style="display:flex;align-items:center;gap:.5rem">' + (backLabel ? '<button type="button" class="back-btn" data-back>← ' + backLabel + "</button>" : "")
+      + '<h2 class="uh-tl-title" id="cx-title" tabindex="-1">' + title + " " + n + "</h2></div>" + listHeadTools() + "</div>"
+      + rowsHtml(key, S.shown) + "</section>";
+  }
+
+  // ---------- B ----------
+  function bPanelHtml() {
+    var key = S.expanded;
+    var title = key === "posts" ? "게시물 " + total : (key === "followers" ? "팔로워 " : "팔로잉 ") + (key === "followers" ? FOLLOWERS.length : FOLLOWING.length);
+    var body = key === "posts" ? postsSummaryHtml() : rowsHtml(key, S.shown);
+    return '<div class="b-panel enter" id="b-panel"><div class="uh-tl-head"><h2 class="uh-tl-title" tabindex="-1">' + title + "</h2>"
+      + '<div style="display:flex;gap:.375rem;align-items:center">' + (key === "posts" ? "" : listHeadTools()) + '<button type="button" class="uh-btn sm" data-close aria-label="닫기">✕</button></div></div>' + body + "</div>";
+  }
+
+  // ---------- C ----------
+  function cPanelHtml() {
+    var key = S.expanded;
+    var wide = S.wide === "1";
+    var tabs = '<div class="uh-tl-filters" role="tablist" aria-label="계정 정보">'
+      + ["posts", "following", "followers"].filter(function (k) { return k === "posts" || listsOpen(); }).map(function (k) {
+        var label = { posts: "게시물", following: "팔로잉", followers: "팔로워" }[k];
+        return '<button type="button" role="tab" class="uh-filter-btn" data-ctab="' + k + '" aria-selected="' + (key === k) + '" aria-pressed="' + (key === k) + '">' + label + "</button>";
+      }).join("") + "</div>";
+    var body = key === "posts" ? postsSummaryHtml() : rowsHtml(key, S.shown);
+    return '<section class="uh-tl-card enter" aria-label="계정 정보"><div class="uh-tl-head"><div style="display:flex;align-items:center;gap:.5rem">'
+      + '<button type="button" class="back-btn" data-close>← ' + (wide ? "지식 베이스" : "타임라인") + "</button></div>" + tabs + "</div>" + body + "</section>";
+  }
+
+  // ---------- Render ----------
+  function render() {
+    var home = document.getElementById("home");
+    var wide = S.wide === "1";
+    var main, side;
+    if (S.opt === "A") {
+      main = S.view === "posts" ? timelineHtml() : connectionCard(S.view, "타임라인");
+      side = kbHtml();
+    } else if (S.opt === "B") {
+      main = timelineHtml();
+      side = kbHtml();
+    } else {
+      if (S.expanded && wide) { main = timelineHtml(); side = cPanelHtml(); }
+      else if (S.expanded) { main = cPanelHtml(); side = kbHtml(); }
+      else { main = timelineHtml(); side = kbHtml(); }
+    }
+    home.innerHTML = profileHtml()
+      + '<div class="home-grid"><div id="slot-main">' + main + '</div><div id="slot-side">' + (wide || S.opt !== "A" || S.view === "posts" ? side : "") + "</div></div>";
+    document.getElementById("pt-desc").innerHTML = desc();
+    var url = S.opt === "A" && S.view !== "posts" ? "/@seoyun/" + S.view : "/@seoyun/";
+    document.title = "Claire Bible — 프로토타입 · " + url;
+  }
+
+  function desc() {
+    var D = {
+      A: '<h2><span class="pt-tag rec">제안</span>A · 타임라인 자리를 바꿈</h2>'
+        + "<p>숫자 단추를 누르면 왼쪽 타임라인 카드가 그 목록으로 바뀝니다. “게시물”은 타임라인 자체이므로 평소에 눌린 상태입니다. 오른쪽 지식 베이스 열은 그대로입니다.</p>"
+        + "<ul><li>주소: <code>/@seoyun/followers</code>, <code>/@seoyun/following</code> — 뒤로 가기, 링크 공유가 됩니다. <b>← 타임라인</b>, Esc로 돌아갑니다.</li>"
+        + "<li>연합우주 프로필의 관례(숫자를 누르면 본문 자리가 목록이 됨)와 같습니다.</li><li>목록이 길어도 페이지가 자연스럽게 늘어납니다. j / k 이동은 타임라인과 같습니다.</li></ul>",
+      B: "<h2>B · 프로필 카드 안에서 펼침</h2>"
+        + "<p>숫자 줄 바로 아래에 패널이 열립니다. 같은 단추를 다시 누르면 닫힙니다. 새 노트·팔로우 패널과 같은 인라인 방식입니다.</p>"
+        + "<ul><li>타임라인이 아래로 밀리므로 패널 높이를 18rem으로 제한하고 안에서 스크롤합니다.</li><li>“게시물”은 노트/문서 개수와 최근 12달 막대를 보이고, 누르면 타임라인 필터로 갑니다.</li><li>짧은 목록에 맞고, 수백 명이면 안쪽 스크롤이 불편합니다.</li></ul>",
+      C: "<h2>C · 오른쪽 열 패널 (글타래 보기 자리)</h2>"
+        + "<p>넓은 화면(820px 이상)에서는 지식 베이스 열 자리에 패널이 열리고 타임라인은 왼쪽에 남습니다. 좁은 화면에서는 타임라인 자리를 바꿉니다 — 글타래 보기(UHT-2)와 같은 규칙입니다.</p>"
+        + "<ul><li>패널 안에서 게시물·팔로잉·팔로워를 탭으로 바꿉니다.</li><li>타임라인과 목록을 나란히 볼 수 있지만, 글타래 보기와 같은 자리를 다투므로 하나를 열면 다른 하나가 닫힙니다.</li></ul>"
+    };
+    var v = isOwner() ? "" : (S.disclose === "rd9"
+      ? '<p><span class="pt-tag">방문자 · V1</span>현행 RD9: 팔로워·팔로잉은 숫자만 보이고 단추가 아닙니다(🔒). “게시물”만 단추입니다.</p>'
+      : '<p><span class="pt-tag">방문자 · V2</span>RD9를 바꾸는 경우: 방문자도 목록을 봅니다. 줄 동작은 “프로필” 링크뿐이고 날짜는 보이지 않습니다.</p>');
+    return D[S.opt] + v;
+  }
+
+  // ---------- Events ----------
+  document.addEventListener("click", function (e) {
+    var t = e.target.closest("button, a");
+    if (!t) return;
+    if (t.tagName === "A" && t.getAttribute("href") === "#") e.preventDefault();
+    var seg = t.closest(".pt-seg");
+    if (seg) {
+      var k = seg.dataset.pt;
+      S[k] = t.dataset.v;
+      seg.querySelectorAll("button").forEach(function (b) { b.setAttribute("aria-pressed", String(b === t)); });
+      if (k === "theme") document.documentElement.dataset.theme = S.theme;
+      if (k === "wide") stage().dataset.wide = S.wide;
+      if (k === "opt" || k === "viewer" || k === "disclose") { S.view = "posts"; S.expanded = null; S.shown = 6; S.sel = -1; }
+      render();
+      return;
+    }
+    if (t.dataset.stat) {
+      var key = t.dataset.stat;
+      S.shown = 6; S.sel = -1;
+      if (S.opt === "A") S.view = key;
+      else S.expanded = S.expanded === key ? null : key;
+      render();
+      focusTitle();
+      return;
+    }
+    if (t.dataset.ctab) { S.expanded = t.dataset.ctab; S.shown = 6; render(); return; }
+    if (t.hasAttribute("data-back")) { S.view = "posts"; render(); restoreFocus("posts"); return; }
+    if (t.hasAttribute("data-close")) { var was = S.expanded; S.expanded = null; render(); restoreFocus(was); return; }
+    if (t.hasAttribute("data-more")) { S.shown += 6; render(); return; }
+    if (t.dataset.kind) { S.kind = t.dataset.kind; render(); return; }
+    if (t.dataset.jump) { S.kind = t.dataset.jump; S.expanded = null; render(); document.getElementById("slot-main").scrollIntoView({ behavior: "smooth", block: "start" }); return; }
+  });
+
+  document.addEventListener("keydown", function (e) {
+    if (e.target.matches("input, textarea")) return;
+    if (e.key === "Escape") {
+      if (S.opt === "A" && S.view !== "posts") { S.view = "posts"; render(); restoreFocus("posts"); }
+      else if (S.expanded) { var was = S.expanded; S.expanded = null; render(); restoreFocus(was); }
+      return;
+    }
+    var listOpen = (S.opt === "A" && S.view !== "posts") || (S.expanded && S.expanded !== "posts");
+    if (!listOpen) return;
+    var key = S.opt === "A" ? S.view : S.expanded;
+    var n = Math.min(S.shown, (key === "followers" ? FOLLOWERS : FOLLOWING).length);
+    if (e.key === "j") { S.sel = Math.min(n - 1, S.sel + 1); render(); }
+    if (e.key === "k") { S.sel = Math.max(0, S.sel - 1); render(); }
+  });
+
+  function focusTitle() { var h = document.querySelector("#cx-title, .b-panel .uh-tl-title"); if (h) h.focus({ preventScroll: true }); }
+  function restoreFocus(key) { var b = document.querySelector('[data-stat="' + key + '"]'); if (b) b.focus(); }
+
+  render();
+})();
+</script>
+</body>
+</html>
