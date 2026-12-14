@@ -8,9 +8,11 @@ from typing import Any, Literal
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
+from ...collaboration import worldview as worldview_mod
 from ...collaboration.worldview import Worldview
 from ...extract.provider import _accepts_kwarg
 from ...i18n.context import get_locale
+from ...ontology import wikidata
 from ...ontology.label_language import display_label
 from ...retrieval.query import search as _retrieval_search
 from ...store import db as dbm, layer_bridges, permalinks
@@ -44,6 +46,7 @@ from .schemas import (
     EntityNeighborsResponse,
     EntityRelationSummary,
     EntitySourceDocument,
+    EntityWorldviewResponse,
     GraphBridgeItem,
     GraphEntityItem,
     GraphPathEntityItem,
@@ -59,9 +62,12 @@ from .schemas import (
     NeighborViaItem,
     PropositionEvidenceItem,
     PropositionItem,
+    PropositionWorldviewResponse,
     SearchHitItem,
     SearchRequest,
     SearchResponse,
+    SetWorldviewRequest,
+    WikidataExportResponse,
 )
 
 # Finished bodies of ``GET /kbs/{kb}/graph``, each valid while the change token of its DB file is the same.
@@ -88,6 +94,12 @@ def _can_view_kb_bridges(ctx: V1Context, request: Request, kb: KnowledgeBaseInfo
         and int(principal.account_id) == int(kb.account_id)
         and request_auth_scope(request) != "anonymous"
     )
+
+
+def _can_edit_worldview(ctx: V1Context, request: Request, kb: KnowledgeBaseInfo) -> bool:
+    if kb.state == "archived":
+        return False
+    return kb_decide(ctx, request, kb, "maintain") == "allow" and request_auth_scope(request) == "owner"
 
 
 def _parse_layers_flag(request: Request) -> bool:
@@ -370,10 +382,11 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
         except ValueError as exc:
             raise V1Error(400, "invalid_max_remote_nodes", f"max_remote_nodes must be an integer between 1 and {MAX_REMOTE_NODES_CAP}") from exc
         can_view_bridges = _can_view_kb_bridges(ctx, request, kb)
+        can_edit_wv = _can_edit_worldview(ctx, request, kb)
         viewer_account_id = enforce_v1_auth_policy(request).account_id
         # The answer is a function of the rows of the DB and of these values (``response_cache``). The token comes before the read.
         db_token = dbm.db_change_token(kb_settings.db_file)
-        body_key = ("graph", str(kb_settings.db_file), kb.id, include_hidden, lang_kwargs.get("entity_language"), include_inferred, as_of, include_layers, max_remote_layers, max_remote_nodes, can_view_bridges, viewer_account_id, get_locale())
+        body_key = ("graph", str(kb_settings.db_file), kb.id, include_hidden, lang_kwargs.get("entity_language"), include_inferred, as_of, include_layers, max_remote_layers, max_remote_nodes, can_view_bridges, can_edit_wv, viewer_account_id, get_locale())
         body = _GRAPH_BODIES.get(db_token, body_key)
         if body is not None:
             return Response(body, media_type="application/json")
@@ -392,6 +405,7 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                         created_at=float(n["created_at"]) if n.get("created_at") is not None else None,
                         degree=int(n.get("degree") or 0),
                         worldview=n["worldview"],
+                        worldview_source=n.get("worldview_source"),
                         mixed=bool(n["mixed"]),
                     )
                     for n in (raw.get("nodes") or [])
@@ -399,6 +413,7 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                 relations = [
                     GraphRelationItem(
                         id=str(e["id"]),
+                        proposition_id=e.get("proposition_id"),
                         source_id=str(e["from"]),
                         target_id=str(e["to"]),
                         type=str(e["label"]),
@@ -411,6 +426,8 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                         contradiction_group_id=e.get("contradiction_group_id"),
                         sources=[str(src) for src in (e.get("sources") or []) if src],
                         worldview=e["worldview"],
+                        worldview_source=e.get("worldview_source"),
+                        worldview_disputed=bool(e.get("worldview_disputed", False)),
                     )
                     for e in (raw.get("edges") or [])
                 ]
@@ -442,6 +459,7 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                     entities=entities,
                     relations=relations,
                     stats=stats,
+                    can_edit_worldview=can_edit_wv,
                     layers=layers_out,
                     bridges=bridges_out,
                 )
@@ -476,6 +494,7 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
         as_of = _parse_as_of_query(request)
         include_bridges = _parse_bool_query(request, "include_bridges", default=False)
         can_view_bridges = _can_view_kb_bridges(ctx, request, kb)
+        can_edit_wv = _can_edit_worldview(ctx, request, kb)
         viewer_account_id = enforce_v1_auth_policy(request).account_id
 
         def _load() -> EntityDetailResponse | None:
@@ -556,6 +575,7 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
             relations = [
                 EntityRelationSummary(
                     id=str(n["id"]),
+                    proposition_id=n.get("proposition_id"),
                     name=str(n["name"]),
                     type=str(n["type"]),
                     relation=str(n["rel"]),
@@ -565,6 +585,8 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                     valid_from=n.get("valid_from"),
                     valid_to=n.get("valid_to"),
                     relation_worldview=n["relation_worldview"],
+                    worldview_source=n.get("worldview_source"),
+                    worldview_disputed=bool(n.get("worldview_disputed", False)),
                 )
                 for n in (rep.get("neighbors") or [])
             ]
@@ -590,6 +612,8 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                     ],
                     contradiction_group_id=p.get("contradiction_group_id"),
                     worldview=p["worldview"],
+                    worldview_source=p.get("worldview_source"),
+                    worldview_disputed=bool(p.get("worldview_disputed", False)),
                 )
                 for p in (rep.get("propositions") or [])
             ]
@@ -617,9 +641,15 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                 aliases=[str(a) for a in (rep.get("aliases") or [])],
                 observations=[str(o) for o in (rep.get("observations") or [])],
                 observation_worldviews=list(rep["observation_worldviews"]),
+                observation_proposition_ids=list(rep.get("observation_proposition_ids") or []),
+                observation_worldview_sources=list(rep.get("observation_worldview_sources") or []),
+                observation_worldview_disputed=list(rep.get("observation_worldview_disputed") or []),
                 provisional=bool(rep.get("provisional", False)),
                 worldview=rep["worldview"],
+                worldview_source=rep.get("worldview_source"),
                 mixed=bool(rep["mixed"]),
+                can_edit_worldview=can_edit_wv,
+                wikidata_qid=rep.get("wikidata_qid"),
                 permalink=permalink,
                 link_access=link_access_val,
                 relations=relations,
@@ -782,10 +812,162 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
         payload = await asyncio.to_thread(_load)
         return JSONResponse(payload.model_dump(exclude_none=True))
 
+    @v1_endpoint
+    async def patch_entity_worldview(request: Request) -> JSONResponse:
+        principal = enforce_v1_auth_policy(request)
+        kb = resolve_kb(ctx, request, capability="maintain")
+        if kb.state == "archived":
+            raise V1Error(403, "kb_archived", "Archived knowledge base is read-only")
+        _, kb_settings, _ = kb_runtime_context(ctx, request, kb)
+        entity_id = str(request.path_params.get("entity_id") or "").strip()
+        if not entity_id:
+            raise V1Error(400, "invalid_entity_id", "entity_id is required")
+        body = await read_v1_json(request, SetWorldviewRequest)
+
+        def _update() -> EntityWorldviewResponse:
+            conn = dbm.connect_existing(kb_settings.db_file)
+            try:
+                try:
+                    result = worldview_mod.set_entity_worldview(
+                        conn,
+                        kb_id=kb.id,
+                        entity_id=entity_id,
+                        worldview=body.worldview,
+                        actor_account_id=principal.account_id,
+                        reason=body.reason,
+                    )
+                except LookupError as exc:
+                    conn.rollback()
+                    raise not_found_error(str(exc)) from exc
+                except ValueError as exc:
+                    conn.rollback()
+                    raise V1Error(400, "invalid_worldview", str(exc)) from exc
+                conn.commit()
+            finally:
+                conn.close()
+            _GRAPH_BODIES.clear()
+            return EntityWorldviewResponse(**result)
+
+        payload = await asyncio.to_thread(_update)
+        return JSONResponse(payload.model_dump())
+
+    @v1_endpoint
+    async def patch_proposition_worldview(request: Request) -> JSONResponse:
+        principal = enforce_v1_auth_policy(request)
+        kb = resolve_kb(ctx, request, capability="maintain")
+        if kb.state == "archived":
+            raise V1Error(403, "kb_archived", "Archived knowledge base is read-only")
+        _, kb_settings, _ = kb_runtime_context(ctx, request, kb)
+        proposition_id = str(request.path_params.get("proposition_id") or "").strip()
+        if not proposition_id:
+            raise V1Error(400, "invalid_proposition_id", "proposition_id is required")
+        body = await read_v1_json(request, SetWorldviewRequest)
+
+        def _update() -> PropositionWorldviewResponse:
+            conn = dbm.connect_existing(kb_settings.db_file)
+            try:
+                try:
+                    result = worldview_mod.set_proposition_worldview(
+                        conn,
+                        kb_id=kb.id,
+                        proposition_id=proposition_id,
+                        worldview=body.worldview,
+                        actor_account_id=principal.account_id,
+                        reason=body.reason,
+                    )
+                except LookupError as exc:
+                    conn.rollback()
+                    raise not_found_error(str(exc)) from exc
+                except ValueError as exc:
+                    conn.rollback()
+                    raise V1Error(400, "invalid_worldview", str(exc)) from exc
+                conn.commit()
+            finally:
+                conn.close()
+            _GRAPH_BODIES.clear()
+            return PropositionWorldviewResponse(**result)
+
+        payload = await asyncio.to_thread(_update)
+        return JSONResponse(payload.model_dump(exclude_none=True))
+
+    @v1_endpoint
+    async def export_entity_wikidata(request: Request) -> JSONResponse:
+        kb = resolve_kb(ctx, request, capability="read")
+        _, kb_settings, _ = kb_runtime_context(ctx, request, kb)
+        entity_id = str(request.path_params.get("entity_id") or "").strip()
+        if not entity_id:
+            raise V1Error(400, "invalid_entity_id", "entity_id is required")
+        include_hidden = sees_hidden(ctx, request, kb)
+        mask_sources = hides_sources(ctx, request, kb)
+
+        def _export() -> WikidataExportResponse:
+            conn = dbm.connect_existing(kb_settings.db_file, readonly=True)
+            try:
+                ent = dbm.get_entity(conn, entity_id, kb_id=kb.id)
+                if ent is None:
+                    raise not_found_error("Entity not found")
+                hidden_docs = set() if include_hidden else (dbm.hidden_document_ids(conn, kb_id=kb.id) | dbm.pending_document_ids(conn, kb_id=kb.id))
+                if not include_hidden and hidden_docs and ent.sources and not any(s not in hidden_docs for s in ent.sources):
+                    raise not_found_error("Entity not found")
+                unit_wv = unit_worldview_reader(conn, kb.id)
+                ent_wv = unit_wv(ent.worldview)
+                ent_payload = {"id": ent.id, "worldview": ent_wv, "props": ent.props}
+                qid = wikidata._entity_same_as_qid(ent_payload)
+                raw_props = dbm.list_entity_propositions(conn, entity_id, kb_id=kb.id, include_superseded=False, include_inferred=True)
+                export_props: list[dict[str, Any]] = []
+                ent_cache: dict[str, Any] = {}
+                for p in raw_props:
+                    if str(p.get("subject_entity_id") or "") != entity_id:
+                        continue
+                    obj_id = p.get("object_entity_id")
+                    if not obj_id:
+                        continue
+                    if not include_hidden and hidden_docs:
+                        ev = p.get("evidence") or []
+                        if ev and not any(e.get("document_id") not in hidden_docs for e in ev):
+                            continue
+                    obj_id_str = str(obj_id)
+                    if obj_id_str not in ent_cache:
+                        ent_cache[obj_id_str] = dbm.get_entity(conn, obj_id_str, kb_id=kb.id)
+                    target_ent = ent_cache[obj_id_str]
+                    if target_ent is None:
+                        continue
+                    if not include_hidden and hidden_docs and target_ent.sources and not any(s not in hidden_docs for s in target_ent.sources):
+                        continue
+                    export_props.append({
+                        **p,
+                        "worldview": unit_wv(p.get("worldview")),
+                        "object_entity": {"id": target_ent.id, "worldview": unit_wv(target_ent.worldview), "props": target_ent.props},
+                    })
+                source_url = ""
+                if not mask_sources:
+                    for did in ent.sources or []:
+                        if not include_hidden and did in hidden_docs:
+                            continue
+                        row = dbm.get_document_row(conn, did, kb_id=kb.id)
+                        if row and row["url"] and str(row["url"]).strip().lower().startswith(("http://", "https://")):
+                            source_url = str(row["url"]).strip()
+                            break
+                try:
+                    qs_text = wikidata.export_quickstatements(ent_payload, export_props, source_url=source_url)
+                except ValueError as exc:
+                    raise V1Error(422, "wikidata_export_ineligible", str(exc)) from exc
+                if qid is None:
+                    raise V1Error(422, "wikidata_export_ineligible", "Entity lacks a valid wd:Q... identifier")
+                return WikidataExportResponse(qid=qid, quickstatements=qs_text)
+            finally:
+                conn.close()
+
+        payload = await asyncio.to_thread(_export)
+        return JSONResponse(payload.model_dump())
+
     return {
         "search_kb": search_kb,
         "get_graph": get_graph,
         "get_entity": get_entity,
         "get_entity_neighbors": get_entity_neighbors,
         "get_graph_path": get_graph_path,
+        "patch_entity_worldview": patch_entity_worldview,
+        "patch_proposition_worldview": patch_proposition_worldview,
+        "export_entity_wikidata": export_entity_wikidata,
     }

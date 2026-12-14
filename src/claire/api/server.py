@@ -559,6 +559,11 @@ def create_app(
     def _theme_accessible(request: Request, theme: KnowledgeBaseInfo) -> bool:
         return _kb_decide(request, theme, _request_capability(request)) == "allow"
 
+    def _can_edit_worldview(request: Request, kb: KnowledgeBaseInfo) -> bool:
+        if kb.state == "archived":
+            return False
+        return _kb_decide(request, kb, "maintain") == "allow" and request_auth_scope(request) == "owner"
+
     def _visible_active_jobs(request: Request, data_dir: Path) -> list[dict[str, Any]]:
         """요청자가 접근할 수 있는 테마의 작업만 돌려준다 (단일 DB 이후 작업 디렉터리는 모든 테마 공용)."""
         from ..ingest.active import get_active_jobs
@@ -2284,6 +2289,28 @@ def create_app(
         found = conn.execute("SELECT title FROM documents WHERE id=?", (str(document_id),)).fetchone()
         return None if found is None else found[0]
 
+    def _document_worldview_projection(conn: sqlite3.Connection, document_id: Any) -> dict[str, Any] | None:
+        if not document_id:
+            return None
+        found = conn.execute("SELECT meta FROM documents WHERE id=?", (str(document_id),)).fetchone()
+        if found is None or not found[0]:
+            return None
+        try:
+            meta = json.loads(found[0])
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(meta, dict):
+            return None
+        proj = meta.get("worldview_projection")
+        if not isinstance(proj, dict) or not proj.get("projected"):
+            return None
+        return {
+            "projected": True,
+            "kept_statements": int(proj.get("kept_statements") or 0),
+            "dropped_statements": int(proj.get("dropped_statements") or 0),
+            "requires_text_review": bool(proj.get("requires_text_review", False)),
+        }
+
     def _contribution_view(conn: sqlite3.Connection, row: dict[str, Any], *, full: bool, review_help: bool = False, cache: dict[str, Any] | None = None) -> dict[str, Any]:
         """One contribution for a response. ``full`` (a reviewer, or the contributor): also the reason of a decision and the source document.
 
@@ -2338,7 +2365,10 @@ def create_app(
             if contributor_id not in reputations:
                 reputations[contributor_id] = reputation.compute(conn, contributor_id)
             contributor_reputation = reputations[contributor_id]
-            view["contributor_reputation"] = {"level": contributor_reputation.level, "approval_rate": contributor_reputation.approval_rate}
+            rep_entry: dict[str, Any] = {"level": contributor_reputation.level, "approval_rate": contributor_reputation.approval_rate}
+            if contributor_reputation.worldview_rejections > 0:
+                rep_entry["worldview_rejections"] = int(contributor_reputation.worldview_rejections)
+            view["contributor_reputation"] = rep_entry
         if review_help and row["submission_item_id"] is not None and row["state"] == "pending":
             # Help for the decision of a reviewer (design Section 9.3 rule 2), for a contribution that waits for the decision. The server never decides for a reviewer.
             item = conn.execute("SELECT theme_id, match_score, routed_by FROM kb_submission_items WHERE id=?", (int(row["submission_item_id"]),)).fetchone()
@@ -2361,6 +2391,9 @@ def create_app(
                 kb_keys = {(str(e[0]), str(e[1])) for e in json.loads(signature["entities"] or "[]")}
                 kb_score = matcher.score(keys, kb_keys) if keys else None
             view["review_help"] = {"other_decisions": others, "theme_score": None if item is None else item["match_score"], "routed_by": None if item is None else item["routed_by"], "kb_score": kb_score}
+        proj = _document_worldview_projection(conn, row["document_id"])
+        if proj is not None:
+            view["worldview_projection"] = proj
         return view
 
     def _run_merge_jobs_of(kb: KnowledgeBaseInfo) -> None:
@@ -4656,9 +4689,13 @@ def create_app(
                     edge.setdefault("valid_from", rel["valid_from"] if rel is not None else None)
                     edge.setdefault("valid_to", rel["valid_to"] if rel is not None else None)
                     edge.setdefault("contradiction_group_id", rel["contradiction_group_id"] if rel is not None else None)
+                    edge.setdefault("proposition_id", rel.get("proposition_id") if rel is not None else None)
+                    edge.setdefault("worldview_source", rel.get("worldview_source") if rel is not None else None)
+                    edge.setdefault("worldview_disputed", bool(rel.get("worldview_disputed", False)) if rel is not None else False)
                     edge["sources"] = list(rel.get("sources") or []) if rel is not None else []
                 g["kb_id"] = theme.id
                 g["theme_label"] = theme.label
+                g["can_edit_worldview"] = _can_edit_worldview(request, theme)
                 return g
             finally:
                 conn.close()
@@ -6028,6 +6065,7 @@ def create_app(
                         rep["documents"] = _apply_source_rule(conn, theme, rep["documents"])
                     rep["kb_id"] = theme.id
                     rep["theme_label"] = theme.label
+                    rep["can_edit_worldview"] = _can_edit_worldview(request, theme)
                 return rep
             finally:
                 conn.close()
@@ -6156,6 +6194,7 @@ def create_app(
                 if rep is not None:
                     rep["kb_id"] = t_info.id
                     rep["theme_label"] = t_info.label
+                    rep["can_edit_worldview"] = _can_edit_worldview(request, t_info)
                     if t_info.is_shared:
                         if t_info.number is not None:
                             rep["kb_number"] = ids.format_public_id(t_info.number)
@@ -7477,9 +7516,10 @@ def create_app(
         finally:
             conn.close()
 
-    def _build_silvercord_graph_payload(conn: sqlite3.Connection, *, found: permalinks.Permalink, kb: KnowledgeBaseInfo, doc_title: str, is_member: bool, readable_kb: bool, entity_language: str | None) -> dict[str, Any]:
+    def _build_silvercord_graph_payload(conn: sqlite3.Connection, *, found: permalinks.Permalink, kb: KnowledgeBaseInfo, doc_title: str, is_member: bool, readable_kb: bool, entity_language: str | None, can_edit_worldview: bool = False) -> dict[str, Any]:
         from ..ontology.label_language import display_names
-        from ..store.queries import _excluded_document_ids, _observation_worldviews, active_relations, mixed_ids_for_view, unit_worldview_reader
+        from ..ontology.wikidata import _entity_same_as_qid
+        from ..store.queries import _entity_worldview_sources, _excluded_document_ids, _observation_worldview_details, active_relations, mixed_ids_for_view, unit_worldview_reader
 
         include_hidden = is_member
         scope = "full" if (is_member or readable_kb) else "link_only"
@@ -7529,6 +7569,7 @@ def create_app(
         # The effective worldviews of the units (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md rules U5 and U9, Section 16): the view marks a real, fictional, or mixed entity and each fictional statement.
         unit_wv = unit_worldview_reader(conn, kb.id)
         mixed_ids = mixed_ids_for_view(conn, kb.id, rendered_ids)
+        wv_sources = _entity_worldview_sources(conn, kb.id, rendered_ids) if scope == "full" else {}
         id_map = {eid: f"e{idx}" for idx, eid in enumerate(rendered_ids)} if scope == "link_only" else {eid: eid for eid in rendered_ids}
 
         pair_edges: dict[tuple[str, str], dict[str, Any]] = {}
@@ -7539,7 +7580,18 @@ def create_app(
                 pair_key = (src_id, tgt_id) if src_id < tgt_id else (tgt_id, src_id)
                 existing = pair_edges.get(pair_key)
                 if existing is None or (existing["provisional"] and not bool(rel["provisional"])):
-                    pair_edges[pair_key] = {"from": id_map[src_id], "to": id_map[tgt_id], "rel": str(rel["type"]), "provisional": bool(rel["provisional"]), "worldview": unit_wv(rel.get("worldview"))}
+                    edge_item: dict[str, Any] = {
+                        "from": id_map[src_id],
+                        "to": id_map[tgt_id],
+                        "rel": str(rel["type"]),
+                        "provisional": bool(rel["provisional"]),
+                        "worldview": unit_wv(rel.get("worldview")),
+                        "worldview_disputed": bool(rel.get("worldview_disputed", False)),
+                    }
+                    if scope == "full":
+                        edge_item["proposition_id"] = rel.get("proposition_id")
+                        edge_item["worldview_source"] = rel.get("worldview_source")
+                    pair_edges[pair_key] = edge_item
 
         candidate_doc_ids: set[str] = set()
         for eid in doc_ent_ids:
@@ -7565,7 +7617,7 @@ def create_app(
         def _entity_item(eid: str, *, connected_r1_real_ids: set[str] | None = None) -> dict[str, Any]:
             ent = visible_ents_by_id[eid]
             shown_name, other_names = names_by_id[eid]
-            observation_wv = _observation_worldviews(conn, eid, kb_id=kb.id)
+            obs_details = _observation_worldview_details(conn, eid, kb_id=kb.id)
             seen_other: set[str] = set()
             unique_other_ids: list[str] = []
             for did in visible_sources_by_id.get(eid, []):
@@ -7582,6 +7634,7 @@ def create_app(
                 entity_path = permalinks.entity_path(ent_token) if (ent_token and permalinks.link_access(conn, "entity", eid)) else None
                 other_docs = []
                 hidden_other_docs_count = len(unique_other_ids)
+            ent_worldview = unit_wv(ent.worldview)
             item: dict[str, Any] = {
                 "id": id_map[eid],
                 "label": shown_name,
@@ -7589,13 +7642,19 @@ def create_app(
                 "degree": degrees.get(eid, 0),
                 "aliases": other_names,
                 "observations": list(ent.observations or []),
-                "observation_worldviews": [unit_wv(observation_wv.get(obs)) for obs in ent.observations or []],
-                "worldview": unit_wv(ent.worldview),
+                "observation_worldviews": [unit_wv((obs_details.get(obs) or {}).get("worldview")) for obs in ent.observations or []],
+                "observation_worldview_disputed": [bool((obs_details.get(obs) or {}).get("worldview_disputed", False)) for obs in ent.observations or []],
+                "worldview": ent_worldview,
                 "mixed": eid in mixed_ids,
                 "entity_path": entity_path,
                 "other_docs": other_docs,
                 "hidden_other_docs_count": hidden_other_docs_count,
             }
+            if scope == "full":
+                item["worldview_source"] = wv_sources.get(eid)
+                item["observation_proposition_ids"] = [(obs_details.get(obs) or {}).get("id") for obs in ent.observations or []]
+                item["observation_worldview_sources"] = [(obs_details.get(obs) or {}).get("worldview_source") for obs in ent.observations or []]
+                item["wikidata_qid"] = _entity_same_as_qid({"props": ent.props}) if ent_worldview == "real" else None
             if connected_r1_real_ids is not None:
                 item["connected_r1"] = [id_map[r1_id] for r1_id in ring1_ids if r1_id in connected_r1_real_ids]
             return item
@@ -7622,7 +7681,7 @@ def create_app(
             shared_docs = []
             hidden_shared_docs_count = len(shared_counts)
 
-        return {
+        payload: dict[str, Any] = {
             "scope": scope,
             "document": {"token": found.token, "title": doc_title},
             "ring1": [_entity_item(eid) for eid in ring1_ids],
@@ -7632,7 +7691,11 @@ def create_app(
             "unshown_r2": unshown_r2,
             "shared_docs": shared_docs,
             "hidden_shared_docs_count": hidden_shared_docs_count,
+            "can_edit_worldview": bool(scope == "full" and can_edit_worldview),
         }
+        if scope == "full":
+            payload["kb_number"] = "personal" if kb.is_personal else (ids.format_public_id(kb.number) if kb.number is not None else None)
+        return payload
 
     # The documents of the picker group "같은 출처 · 이 서버" (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.10 rule 10): the newest publications first.
     SAME_SOURCE_DOCUMENTS_MAX = 30
@@ -8409,11 +8472,12 @@ def create_app(
         readable_kb = _kb_decide(request, kb, "read") == "allow"
         if not is_member and not readable_kb and not found.link_access:
             return PlainTextResponse("Not Found", status_code=404)
+        can_edit_wv = _can_edit_worldview(request, kb) if (is_member or readable_kb) else False
 
         def _build() -> dict[str, Any]:
             conn = dbm.connect_existing(s.db_file)
             try:
-                return _build_silvercord_graph_payload(conn, found=found, kb=kb, doc_title=str(doc_meta.get("title") or ""), is_member=is_member, readable_kb=readable_kb, entity_language=entity_language)
+                return _build_silvercord_graph_payload(conn, found=found, kb=kb, doc_title=str(doc_meta.get("title") or ""), is_member=is_member, readable_kb=readable_kb, entity_language=entity_language, can_edit_worldview=can_edit_wv)
             finally:
                 conn.close()
 
@@ -8447,6 +8511,7 @@ def create_app(
         relations_html: list[str] = []
         # The worldview marks (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 16): the entity has the mark 현실, 허구, or 혼합 (no mark when it is not judged), and each fictional statement has a mark.
         fiction_mark = f'<span class="el-wv-mark" data-worldview="fictional" title="{html.escape(_t("worldview.statement.fictional_title"), quote=True)}">{html.escape(_t("worldview.statement.fictional"))}</span>'
+        disputed_mark = f'<span class="el-wv-mark disputed" data-worldview-disputed="1" title="{html.escape(_t("worldview.statement.disputed_title"), quote=True)}">{html.escape(_t("worldview.statement.disputed"))}</span>'
         entity_worldview = "mixed" if detail.get("mixed") else detail.get("worldview")
         entity_mark = ""
         if entity_worldview in ("real", "fictional", "mixed"):
@@ -8459,7 +8524,8 @@ def create_app(
                 nodes.append({"id": node_id, "label": str(neighbor["name"]), "group": str(neighbor["type"]), "degree": 0})
             outgoing = neighbor.get("dir") == "out"
             edges.append({"id": f"r{len(edges)}", "from": "e0" if outgoing else node_id, "to": node_id if outgoing else "e0", "label": str(neighbor["rel"]), "arrows": "to", "dashes": bool(neighbor.get("provisional"))})
-            relations_html.append(f'<li><span class="el-rel">{"→" if outgoing else "←"} {html.escape(str(neighbor["rel"]))}</span>{html.escape(str(neighbor["name"]))} <span class="el-rel">{html.escape(str(neighbor["type"]))}</span>{fiction_mark if neighbor.get("relation_worldview") == "fictional" else ""}</li>')
+            rel_marks = (fiction_mark if neighbor.get("relation_worldview") == "fictional" else "") + (disputed_mark if neighbor.get("worldview_disputed") else "")
+            relations_html.append(f'<li><span class="el-rel">{"→" if outgoing else "←"} {html.escape(str(neighbor["rel"]))}</span>{html.escape(str(neighbor["name"]))} <span class="el-rel">{html.escape(str(neighbor["type"]))}</span>{rel_marks}</li>')
         degrees: dict[str, int] = {}
         for edge in edges:
             degrees[edge["from"]] = degrees.get(edge["from"], 0) + 1
@@ -8473,8 +8539,13 @@ def create_app(
             panel.append(f'<h2>{html.escape(_t("ws.entity_link.aliases"))}</h2><div class="el-chips">' + "".join(f'<span class="el-chip">{html.escape(a)}</span>' for a in aliases) + "</div>")
         observations = [str(o) for o in detail.get("observations") or []]
         observation_worldviews = list(detail.get("observation_worldviews") or [])
+        observation_disputed = list(detail.get("observation_worldview_disputed") or [])
         if observations:
-            panel.append(f'<h2>{html.escape(_t("ws.entity_link.observations"))}</h2><ul>' + "".join(f"<li>{html.escape(o)}{fiction_mark if i < len(observation_worldviews) and observation_worldviews[i] == 'fictional' else ''}</li>" for i, o in enumerate(observations)) + "</ul>")
+            obs_items = []
+            for i, o in enumerate(observations):
+                obs_marks = (fiction_mark if i < len(observation_worldviews) and observation_worldviews[i] == "fictional" else "") + (disputed_mark if i < len(observation_disputed) and observation_disputed[i] else "")
+                obs_items.append(f"<li>{html.escape(o)}{obs_marks}</li>")
+            panel.append(f'<h2>{html.escape(_t("ws.entity_link.observations"))}</h2><ul>' + "".join(obs_items) + "</ul>")
         panel.append(f'<h2>{html.escape(_t("ws.entity_link.relations", count=len(edges)))}</h2><ul id="entity-relations">' + "".join(relations_html) + "</ul>")
         panel.append(f'<h2>{html.escape(_t("ws.entity_link.documents", count=len(open_documents) + closed))}</h2>')
         if open_documents:

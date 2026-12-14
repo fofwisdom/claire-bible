@@ -631,8 +631,27 @@
       return;
     }
     const opts = kbs.map((k) => `<option value="${esc(k.number)}">${esc(k.label)}</option>`).join("");
-    bar.innerHTML = `<strong>${esc(tr("synd.route.batch_label", { count }))}</strong><select id="synd-batch-target" class="tt-search" style="width:auto;min-width:150px">${opts}</select><button type="button" id="synd-batch-route-btn" class="tt-btn tt-btn-pri">${esc(tr("synd.route.batch_submit"))}</button><button type="button" id="synd-batch-clear-btn" class="tt-btn">${esc(tr("synd.route.batch_clear"))}</button>`;
+    const selEl = document.getElementById("synd-batch-target");
+    const chosenNum = (selEl && selEl.value) || kbs[0].number;
+    const chosenKb = kbs.find((k) => String(k.number) === String(chosenNum)) || kbs[0];
+    let batchPreviewHtml = "";
+    if (chosenKb && chosenKb.knowledge_type === "real") {
+      const docs = (curTheme().documents || []).filter((d) => state.checkedIds.has(d.id));
+      const droppedTotal = docs.reduce((acc, d) => acc + (Number((d.statementCounts || {}).fictional) || 0), 0);
+      const realTotal = docs.reduce((acc, d) => acc + (Number((d.statementCounts || {}).real) || 0), 0);
+      if (droppedTotal > 0 && realTotal > 0) {
+        const firstMixed = docs.find((d) => (Number((d.statementCounts || {}).fictional) || 0) > 0 && (Number((d.statementCounts || {}).real) || 0) > 0);
+        const inspectLink = firstMixed ? `<a class="tt-btn synd-mini" href="/?doc=${encodeURIComponent(firstMixed.id)}">${esc(tr("synd.route.inspect_doc"))}</a>` : "";
+        batchPreviewHtml = `<span class="synd-note" data-synd-projection-preview="1">${esc(tr("kb.dlg.preview_projection_notice", { dropped: droppedTotal }))} ${inspectLink}</span>`;
+      }
+    }
+    bar.innerHTML = `<strong>${esc(tr("synd.route.batch_label", { count }))}</strong><select id="synd-batch-target" class="tt-search" style="width:auto;min-width:150px">${opts}</select><button type="button" id="synd-batch-route-btn" class="tt-btn tt-btn-pri">${esc(tr("synd.route.batch_submit"))}</button><button type="button" id="synd-batch-clear-btn" class="tt-btn">${esc(tr("synd.route.batch_clear"))}</button>${batchPreviewHtml}`;
     bar.hidden = false;
+    const newSel = document.getElementById("synd-batch-target");
+    if (newSel) {
+      newSel.value = String(chosenNum);
+      newSel.addEventListener("change", renderBatchBar);
+    }
   }
 
   // A contribution that the firewall refused with ``worldview_unjudged`` (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9): the banner names the target and has the action that judges the documents and sends them again (Section 14).
@@ -715,9 +734,10 @@
     }
     if (okCount > 0) {
       // The counts of the firewall: the statements that went in and the fictional statements that stayed out.
-      const msg = tr("synd.route.sent_ok", { count: okCount, kb: kbLabel || kbNumber }) + " " + tr("kb.dlg.contrib_counts", { kept, dropped });
+      let msg = tr("synd.route.sent_ok", { count: okCount, kb: kbLabel || kbNumber }) + " " + tr("kb.dlg.contrib_counts", { kept, dropped });
+      if (dropped > 0) msg += " " + tr("synd.route.projection_notice", { dropped });
       ticker(msg);
-      if (window.ClaireUi && typeof window.ClaireUi.toast === "function") window.ClaireUi.toast(msg, "ok");
+      if (window.ClaireUi && typeof window.ClaireUi.toast === "function") window.ClaireUi.toast(msg, dropped > 0 ? "warn" : "ok");
       state.checkedIds.clear();
       if (window.ClaireSyndicationMediation && typeof window.ClaireSyndicationMediation.load === "function") window.ClaireSyndicationMediation.load();
     }
@@ -2325,8 +2345,17 @@
             setOneStopStepState({ fetch: "done", extract: "done", contrib: "done" });
             const stLbl = (window.ClaireKbDialogs && typeof window.ClaireKbDialogs.stateLabel === "function") ? window.ClaireKbDialogs.stateLabel(data.contribution_state || "pending") : String(data.contribution_state || "pending");
             // The counts of the firewall of the copy: the statements that went in and the fictional statements that stayed out (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9).
-            const countsTxt = data.contribution_kept_statements != null ? " " + tr("kb.dlg.contrib_counts", { kept: Number(data.contribution_kept_statements) || 0, dropped: Number(data.contribution_dropped_statements) || 0 }) : "";
-            showOneStopStatus(tr("synd.onestop.done_contributed", { state: stLbl }) + countsTxt, "ok");
+            const droppedCount = Number(data.contribution_dropped_statements) || 0;
+            const countsTxt = data.contribution_kept_statements != null ? " " + tr("kb.dlg.contrib_counts", { kept: Number(data.contribution_kept_statements) || 0, dropped: droppedCount }) : "";
+            const projTxt = (droppedCount > 0 || data.projected_from_mixed || data.requires_text_review) ? " " + tr("synd.route.projection_notice", { dropped: droppedCount }) : "";
+            let inspectLink = null;
+            if ((droppedCount > 0 || data.projected_from_mixed || data.requires_text_review) && data.document_id) {
+              inspectLink = document.createElement("a");
+              inspectLink.className = "tt-btn synd-mini";
+              inspectLink.href = "/?doc=" + encodeURIComponent(data.document_id);
+              inspectLink.textContent = tr("synd.route.inspect_doc");
+            }
+            showOneStopStatus(tr("synd.onestop.done_contributed", { state: stLbl }) + countsTxt + projTxt, droppedCount > 0 ? "warn" : "ok", inspectLink);
           } else {
             setOneStopStepState({ fetch: "done", extract: "done", contrib: "" });
             showOneStopStatus(tr("synd.onestop.done", { id: data.document_id || "" }), "ok");

@@ -50,6 +50,7 @@ from .schemas import (
     UpdateMemberRequest,
     UpdateMemberResponse,
     WithdrawContributionResponse,
+    WorldviewProjectionSummary,
 )
 
 _MAX_REASON_LENGTH = 500
@@ -74,6 +75,29 @@ def _document_title(conn: sqlite3.Connection, document_id: Any) -> str | None:
         return None
     found = conn.execute("SELECT title FROM documents WHERE id=?", (str(document_id),)).fetchone()
     return None if found is None else str(found[0]) if found[0] is not None else None
+
+
+def _document_worldview_projection(conn: sqlite3.Connection, document_id: Any) -> WorldviewProjectionSummary | None:
+    if not document_id:
+        return None
+    found = conn.execute("SELECT meta FROM documents WHERE id=?", (str(document_id),)).fetchone()
+    if found is None or not found[0]:
+        return None
+    try:
+        meta = json.loads(found[0])
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(meta, dict):
+        return None
+    proj = meta.get("worldview_projection")
+    if not isinstance(proj, dict) or not proj.get("projected"):
+        return None
+    return WorldviewProjectionSummary(
+        projected=True,
+        kept_statements=int(proj.get("kept_statements") or 0),
+        dropped_statements=int(proj.get("dropped_statements") or 0),
+        requires_text_review=bool(proj.get("requires_text_review", False)),
+    )
 
 
 def _contribution_view(
@@ -154,6 +178,7 @@ def _contribution_view(
         rep_summary = ContributionReputationSummary(
             level=str(rep_obj.level),
             approval_rate=float(rep_obj.approval_rate) if rep_obj.approval_rate is not None else None,
+            worldview_rejections=int(rep_obj.worldview_rejections) if rep_obj.worldview_rejections > 0 else None,
         )
 
     review_help_data: dict[str, Any] | None = None
@@ -215,6 +240,7 @@ def _contribution_view(
         offer=offer,
         contributor_reputation=rep_summary,
         review_help=review_help_data,
+        worldview_projection=_document_worldview_projection(conn, row["document_id"]),
     )
 
 

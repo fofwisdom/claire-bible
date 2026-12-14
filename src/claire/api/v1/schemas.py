@@ -20,6 +20,7 @@ class InputModel(BaseModel):
 
 
 WorldviewLiteral = Literal["real", "fictional"]
+WorldviewSourceLiteral = Literal["extracted", "llm_judged", "human_curated"]
 
 
 class StatementCounts(SealedModel):
@@ -275,6 +276,7 @@ class DocumentEntityItem(SealedModel):
     observations: list[str]
     aliases: list[str]
     worldview: WorldviewLiteral | None = Field(description="Effective worldview of the entity in its knowledge base. Null when it is not judged in a personal knowledge base.")
+    worldview_source: WorldviewSourceLiteral | None = Field(default=None, description="Provenance of the entity's worldview judgement (`extracted`, `llm_judged`, or `human_curated`).")
     mixed: bool = Field(description="True when the entity is real and has one or more active fictional propositions.")
 
 
@@ -308,6 +310,7 @@ class DocumentDetailResponse(SealedModel):
     extraction_model: str | None = None
     extraction_client: str | None = None
     raw_truncated: bool = False
+    can_edit_worldview: bool = False
     meta: dict[str, Any] = Field(default_factory=dict)
     statement_counts: StatementCounts
     member_count: int = 1
@@ -524,6 +527,7 @@ class GraphEntityItem(SealedModel):
     created_at: float | None = None
     degree: int
     worldview: WorldviewLiteral | None = Field(description="Effective worldview of the entity in its knowledge base. Null when it is not judged in a personal knowledge base.")
+    worldview_source: WorldviewSourceLiteral | None = Field(default=None, description="Provenance of the entity's worldview judgement (`extracted`, `llm_judged`, or `human_curated`).")
     mixed: bool = Field(description="True when the entity is real and has one or more active fictional propositions.")
 
 
@@ -531,6 +535,7 @@ class GraphRelationItem(SealedModel):
     """Canonical directed relation in `GET /api/v1/kbs/{kb}/graph`."""
 
     id: str
+    proposition_id: str | None = None
     source_id: str
     target_id: str
     type: str
@@ -543,6 +548,8 @@ class GraphRelationItem(SealedModel):
     contradiction_group_id: str | None = None
     sources: list[str] = Field(default_factory=list)
     worldview: WorldviewLiteral | None = Field(description="Effective worldview of the relation in its knowledge base. Null when it is not judged in a personal knowledge base.")
+    worldview_source: WorldviewSourceLiteral | None = Field(default=None, description="Provenance of the relation's worldview judgement (`extracted`, `llm_judged`, or `human_curated`).")
+    worldview_disputed: bool = False
 
 
 class GraphStats(SealedModel):
@@ -638,6 +645,7 @@ class GraphResponse(SealedModel):
     entities: list[GraphEntityItem]
     relations: list[GraphRelationItem]
     stats: GraphStats
+    can_edit_worldview: bool = False
     layers: list[GraphRemoteLayer] | None = None
     bridges: list[GraphBridgeItem] | None = None
 
@@ -666,12 +674,15 @@ class PropositionItem(SealedModel):
     evidence: list[PropositionEvidenceItem] = Field(default_factory=list)
     contradiction_group_id: str | None = None
     worldview: WorldviewLiteral | None = Field(default=None, description="Effective worldview of the proposition in its knowledge base. Absent when it is not judged in a personal knowledge base.")
+    worldview_source: WorldviewSourceLiteral | None = Field(default=None, description="Provenance of the proposition's worldview judgement (`extracted`, `llm_judged`, or `human_curated`).")
+    worldview_disputed: bool = False
 
 
 class EntityRelationSummary(SealedModel):
     """Adjacent entity and relation descriptor for `GET /api/v1/kbs/{kb}/entities/{entity_id}`."""
 
     id: str
+    proposition_id: str | None = None
     name: str
     type: str
     relation: str
@@ -681,6 +692,8 @@ class EntityRelationSummary(SealedModel):
     valid_from: str | None = None
     valid_to: str | None = None
     relation_worldview: WorldviewLiteral | None = Field(default=None, description="Effective worldview of the relation in its knowledge base. Absent when it is not judged in a personal knowledge base.")
+    worldview_source: WorldviewSourceLiteral | None = Field(default=None, description="Provenance of the relation's worldview judgement (`extracted`, `llm_judged`, or `human_curated`).")
+    worldview_disputed: bool = False
 
 
 class EntitySourceDocument(SealedModel):
@@ -734,9 +747,15 @@ class EntityDetailResponse(SealedModel):
     aliases: list[str]
     observations: list[str]
     observation_worldviews: list[WorldviewLiteral | None] = Field(description="Effective worldview of each item of `observations`, in the same order. Null for an observation that is not judged in a personal knowledge base.")
+    observation_proposition_ids: list[str | None] = Field(default_factory=list, description="Active proposition ID for each item of `observations`, in the same order.")
+    observation_worldview_sources: list[WorldviewSourceLiteral | None] = Field(default_factory=list, description="Provenance of the worldview judgement for each item of `observations`, in the same order.")
+    observation_worldview_disputed: list[bool] = Field(default_factory=list, description="Whether each item of `observations` has conflicting worldview evidence across documents.")
     provisional: bool
     worldview: WorldviewLiteral | None = Field(default=None, description="Effective worldview of the entity in its knowledge base. Absent when it is not judged in a personal knowledge base.")
+    worldview_source: WorldviewSourceLiteral | None = Field(default=None, description="Provenance of the entity's worldview judgement (`extracted`, `llm_judged`, or `human_curated`).")
     mixed: bool = Field(description="True when the entity is real and has one or more active fictional propositions.")
+    can_edit_worldview: bool = False
+    wikidata_qid: str | None = Field(default=None, description="Canonical Wikidata QID (e.g. `Q937`) when this real entity has a Wikidata identifier in `same_as`.")
     permalink: str | None = None
     link_access: bool | None = None
     relations: list[EntityRelationSummary]
@@ -854,6 +873,16 @@ class ContributionReputationSummary(SealedModel):
 
     level: str
     approval_rate: float | None = None
+    worldview_rejections: int | None = None
+
+
+class WorldviewProjectionSummary(SealedModel):
+    """Summary of real-KB worldview projection recorded during document contribution copy."""
+
+    projected: bool = False
+    kept_statements: int = 0
+    dropped_statements: int = 0
+    requires_text_review: bool = False
 
 
 class ContributionSummary(SealedModel):
@@ -877,6 +906,7 @@ class ContributionSummary(SealedModel):
     offer: ContributionOfferSummary | None = None
     contributor_reputation: ContributionReputationSummary | None = None
     review_help: dict[str, Any] | None = None
+    worldview_projection: WorldviewProjectionSummary | None = None
 
 
 class ContributionListResponse(SealedModel):
@@ -1758,3 +1788,40 @@ class ThemeGraphResponse(SealedModel):
     knowledge_bases: list[ThemeMemberKbSummary]
     layers: list[GraphRemoteLayer] | None = None
     bridges: list[GraphBridgeItem] | None = None
+
+
+class SetWorldviewRequest(InputModel):
+    """Request body for `PATCH /api/v1/kbs/{kb}/entities/{entity_id}/worldview` and `PATCH /api/v1/kbs/{kb}/propositions/{proposition_id}/worldview`."""
+
+    worldview: WorldviewLiteral
+    reason: str = Field(default="", max_length=500)
+
+
+class EntityWorldviewResponse(SealedModel):
+    """Response for `PATCH /api/v1/kbs/{kb}/entities/{entity_id}/worldview`."""
+
+    entity_id: str
+    worldview: WorldviewLiteral
+    worldview_source: WorldviewSourceLiteral
+    mixed: bool
+    same_as_stripped: bool = False
+
+
+class PropositionWorldviewResponse(SealedModel):
+    """Response for `PATCH /api/v1/kbs/{kb}/propositions/{proposition_id}/worldview`."""
+
+    proposition_id: str
+    worldview: WorldviewLiteral
+    worldview_source: WorldviewSourceLiteral
+    worldview_disputed: bool = False
+    subject_entity_id: str
+    object_entity_id: str | None = None
+    subject_mixed: bool
+    object_mixed: bool = False
+
+
+class WikidataExportResponse(SealedModel):
+    """Response for `GET /api/v1/kbs/{kb}/entities/{entity_id}/wikidata-export`."""
+
+    qid: str
+    quickstatements: str

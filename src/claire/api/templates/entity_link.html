@@ -28,6 +28,9 @@ body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 system-ui,-appl
 .el-wv.fictional{background:var(--fic-bg);color:var(--fic)}
 .el-wv.mixed{border-color:var(--fic)}
 .el-wv-mark{display:inline-block;margin-left:6px;padding:0 6px;border-radius:999px;font-size:.7rem;font-weight:600;background:var(--fic-bg);color:var(--fic)}
+.el-wv-mark.disputed{border:1px solid currentColor;background:var(--card);color:#b35900}
+@media (prefers-color-scheme: dark){.el-wv-mark.disputed{color:#f0a84b}}
+@media (forced-colors: active){.el-wv,.el-wv-mark{forced-color-adjust:none;border:1px solid CanvasText;background:Canvas;color:CanvasText}}
 @media (max-width: 860px){.el-wrap{grid-template-columns:1fr}.el-graph{min-height:48vh;border-right:0;border-bottom:1px solid var(--line)}}
 </style>
 </head>

@@ -943,3 +943,283 @@ def test_http_e2e_agent_extraction_with_judged_statements_reaches_views_and_real
     assert contributed.status_code == 201, contributed.text
     assert contributed.json()["contribution"]["document"] is not None
     assert (contributed.json()["kept_statements"], contributed.json()["dropped_statements"]) == (1, 1)
+
+
+def test_v1_worldview_curation_endpoints_auth_and_dispute_resolution(wv_world: _World) -> None:
+    w = wv_world
+    bob_fresh = issue_session_token(w.settings, account_id=w.bob_id, scope="owner", authenticated_ago=0.0)
+    db_conn = dbm.connect_existing(w.settings.db_file)
+    try:
+        alice_kb_id = w.alice_personal_id
+        # Seed a real entity with wd:Q937, a target real entity with wd:Q5, and a conflicting cross-doc proposition.
+        db_conn.execute(
+            "INSERT INTO entities (id, kb_id, type, name, norm_name, aliases, props, observations, sources, provisional, created_at, updated_at, worldview, worldview_source) VALUES (?, ?, 'Person', 'Albert Einstein', 'albert einstein', '[]', ?, ?, ?, 0, 1.0, 1.0, 'real', 'extracted')",
+            ("ent_einstein", alice_kb_id, json.dumps({"same_as": ["wd:Q937"]}), json.dumps(["Einstein published relativity."]), json.dumps([w.doc_alice_real_id])),
+        )
+        db_conn.execute(
+            "INSERT INTO entities (id, kb_id, type, name, norm_name, aliases, props, observations, sources, provisional, created_at, updated_at, worldview, worldview_source) VALUES (?, ?, 'Place', 'Ulm', 'ulm', '[]', ?, ?, ?, 0, 1.0, 1.0, 'real', 'extracted')",
+            ("ent_ulm", alice_kb_id, json.dumps({"same_as": ["wd:Q3012"]}), json.dumps(["Ulm is a German city."]), json.dumps([w.doc_alice_real_id])),
+        )
+        obs_prop = dbm.upsert_proposition(
+            db_conn,
+            kb_id=alice_kb_id,
+            subject_entity_id="ent_einstein",
+            predicate="observation",
+            literal_text="Einstein published relativity.",
+            worldview="real",
+            worldview_source="extracted",
+            commit=False,
+        )
+        dbm.add_proposition_evidence(
+            db_conn,
+            proposition_id=obs_prop["id"],
+            kb_id=alice_kb_id,
+            document_id=w.doc_alice_real_id,
+            quote="Einstein published relativity.",
+            worldview="real",
+            worldview_source="extracted",
+            commit=False,
+        )
+        # Disputed relation proposition: real evidence in doc_real vs fictional evidence in doc_mixed.
+        rel_prop = dbm.upsert_proposition(
+            db_conn,
+            kb_id=alice_kb_id,
+            subject_entity_id="ent_einstein",
+            predicate="located_in",
+            object_entity_id="ent_ulm",
+            worldview="real",
+            worldview_source="extracted",
+            commit=False,
+        )
+        dbm.add_proposition_evidence(
+            db_conn,
+            proposition_id=rel_prop["id"],
+            kb_id=alice_kb_id,
+            document_id=w.doc_alice_real_id,
+            quote="Born in Ulm.",
+            worldview="real",
+            worldview_source="extracted",
+            commit=False,
+        )
+        dbm.add_proposition_evidence(
+            db_conn,
+            proposition_id=rel_prop["id"],
+            kb_id=alice_kb_id,
+            document_id=w.doc_alice_mixed_id,
+            quote="Fictional retelling.",
+            worldview="fictional",
+            worldview_source="extracted",
+            commit=False,
+        )
+        dbm.sync_proposition_worldview(db_conn, [obs_prop["id"], rel_prop["id"]], commit=False)
+        db_conn.execute(
+            "INSERT INTO relations (id, kb_id, type, source_id, target_id, props, sources, confidence, provisional, created_at, origin, worldview) VALUES ('rel_einstein_ulm', ?, 'located_in', 'ent_einstein', 'ent_ulm', '{}', ?, 1.0, 0, 1.0, 'asserted', 'real')",
+            (alice_kb_id, json.dumps([w.doc_alice_real_id])),
+        )
+        db_conn.commit()
+    finally:
+        db_conn.close()
+
+    # 1) Auth checks on personal KB: non-owner (Bob) is refused; readonly/write token is refused by access="owner"; owner (Alice) passes.
+    w.client.cookies.clear()
+    r_non_owner = w.client.patch(
+        f"/api/v1/kbs/{w.alice_personal_number}/entities/ent_einstein/worldview",
+        json={"worldview": "fictional"},
+        headers=_cookie(bob_fresh),
+    )
+    assert r_non_owner.status_code in (403, 404)
+
+    r_write_token = w.client.patch(
+        "/api/v1/kbs/personal/entities/ent_einstein/worldview",
+        json={"worldview": "fictional"},
+        headers=_bearer(w.alice_oauth_write),
+    )
+    assert r_write_token.status_code in (403, 404)
+
+    # 2) Enriched GET /entity & GET /graph expose worldview_source, worldview_disputed, can_edit_worldview, proposition_id, and wikidata_qid.
+    w.client.cookies.clear()
+    ent_before = w.client.get("/api/v1/kbs/personal/entities/ent_einstein", headers=_cookie(w.alice_session_fresh))
+    assert ent_before.status_code == 200, ent_before.text
+    eb = ent_before.json()
+    assert eb["can_edit_worldview"] is True
+    assert eb["worldview_source"] == "extracted"
+    assert eb["wikidata_qid"] == "Q937"
+    assert eb["observation_proposition_ids"] == [obs_prop["id"]]
+    assert eb["relations"][0]["proposition_id"] == rel_prop["id"]
+    assert eb["relations"][0]["worldview_disputed"] is True
+    assert eb["propositions"][1]["worldview_disputed"] is True or any(p["id"] == rel_prop["id"] and p["worldview_disputed"] is True for p in eb["propositions"])
+
+    graph_before = w.client.get("/api/v1/kbs/personal/graph", headers=_cookie(w.alice_session_fresh))
+    assert graph_before.status_code == 200, graph_before.text
+    gb = graph_before.json()
+    assert gb["can_edit_worldview"] is True
+    assert any(r.get("proposition_id") == rel_prop["id"] and r.get("worldview_disputed") is True for r in gb["relations"])
+
+    # 3) Wikidata QuickStatements export succeeds for real entity with wd:Q937.
+    qs_resp = w.client.get("/api/v1/kbs/personal/entities/ent_einstein/wikidata-export", headers=_cookie(w.alice_session_fresh))
+    assert qs_resp.status_code == 200, qs_resp.text
+    assert qs_resp.json()["qid"] == "Q937"
+    assert "Q937\tP276\tQ3012" in qs_resp.json()["quickstatements"]
+
+    # 4) Resolve disputed proposition via PATCH -> clears worldview_disputed, sets worldview_source='human_curated', invalidates graph cache.
+    prop_patch = w.client.patch(
+        f"/api/v1/kbs/personal/propositions/{rel_prop['id']}/worldview",
+        json={"worldview": "real", "reason": "Confirmed biography"},
+        headers=_cookie(w.alice_session_fresh),
+    )
+    assert prop_patch.status_code == 200, prop_patch.text
+    assert prop_patch.json() == {
+        "proposition_id": rel_prop["id"],
+        "worldview": "real",
+        "worldview_source": "human_curated",
+        "worldview_disputed": False,
+        "subject_entity_id": "ent_einstein",
+        "object_entity_id": "ent_ulm",
+        "subject_mixed": False,
+        "object_mixed": False,
+    }
+    graph_after_prop = w.client.get("/api/v1/kbs/personal/graph", headers=_cookie(w.alice_session_fresh))
+    assert any(r.get("proposition_id") == rel_prop["id"] and r.get("worldview_disputed") is False and r.get("worldview_source") == "human_curated" for r in graph_after_prop.json()["relations"])
+
+    # 5) Curate entity to fictional -> strips same_as wd:Q937 and Wikidata export returns 422.
+    ent_patch = w.client.patch(
+        "/api/v1/kbs/personal/entities/ent_einstein/worldview",
+        json={"worldview": "fictional", "reason": "Reclassified"},
+        headers=_cookie(w.alice_session_fresh),
+    )
+    assert ent_patch.status_code == 200, ent_patch.text
+    assert ent_patch.json() == {
+        "entity_id": "ent_einstein",
+        "worldview": "fictional",
+        "worldview_source": "human_curated",
+        "mixed": False,
+        "same_as_stripped": True,
+    }
+    qs_refused = w.client.get("/api/v1/kbs/personal/entities/ent_einstein/wikidata-export", headers=_cookie(w.alice_session_fresh))
+    assert qs_refused.status_code == 422
+    assert qs_refused.json()["error"]["code"] == "wikidata_export_ineligible"
+
+    # 6) Shared KB auth check: Bob joins as active regular member (forbidden, 403); Alice (moderator) succeeds (200).
+    w.client.cookies.clear()
+    r_open = w.client.patch(f"/api/v1/kbs/{w.shared_real_number}", json={"join_policy": "open"}, headers=_cookie(w.alice_session_fresh))
+    assert r_open.status_code == 200, r_open.text
+    w.client.cookies.clear()
+    r_bob_join = w.client.post(f"/api/v1/kbs/{w.shared_real_number}/members", headers=_cookie(bob_fresh))
+    assert r_bob_join.status_code == 201, r_bob_join.text
+    assert r_bob_join.json()["membership"]["state"] == "active"
+    w.client.cookies.clear()
+    r_mem_deny = w.client.patch(
+        f"/api/v1/kbs/{w.shared_real_number}/entities/ent_sreal_00001/worldview",
+        json={"worldview": "fictional"},
+        headers=_cookie(bob_fresh),
+    )
+    assert r_mem_deny.status_code == 403
+    r_mod_ok = w.client.patch(
+        f"/api/v1/kbs/{w.shared_real_number}/entities/ent_sreal_00001/worldview",
+        json={"worldview": "real", "reason": "Verified real physics topic"},
+        headers=_cookie(w.alice_session_fresh),
+    )
+    assert r_mod_ok.status_code == 200, r_mod_ok.text
+    assert r_mod_ok.json()["worldview_source"] == "human_curated"
+
+
+def test_moderation_list_exposes_worldview_projection_and_rejections(wv_world: _World) -> None:
+    w = wv_world
+    bob_fresh = issue_session_token(w.settings, account_id=w.bob_id, scope="owner", authenticated_ago=0.0)
+    # Seed two documents in Bob's personal KB: one fictional-only (to get wrong_knowledge_type rejection) and one mixed (to get worldview_projection).
+    db_conn = dbm.connect_existing(w.settings.db_file)
+    try:
+        _seed_doc(
+            db_conn,
+            kb_id=w.bob_personal_id,
+            doc_id="doc_bob_fic_1",
+            title="Bob Pure Fiction",
+            url="https://example.com/bob-fic",
+            entity_id="ent_bob_fic_1",
+            name="Unicorn Lore",
+            worldview="fictional",
+            observations=[],
+            fictional_observations=["Unicorns guard the forest."],
+        )
+        _seed_doc(
+            db_conn,
+            kb_id=w.bob_personal_id,
+            doc_id="doc_bob_mix_1",
+            title="Bob Mixed History",
+            url="https://example.com/bob-mix",
+            entity_id="ent_bob_mix_1",
+            name="Paris",
+            worldview="real",
+            observations=["Paris is the capital of France."],
+            fictional_observations=["A phantom lives beneath Paris."],
+        )
+        db_conn.commit()
+    finally:
+        db_conn.close()
+
+    # Bob contributes to shared_fic first? No, contribute mixed doc to shared_real -> pending with worldview_projection!
+    # Also create a pending contribution from Bob on shared_fic (or another real doc on shared_real) and reject it with wrong_knowledge_type.
+    w.client.cookies.clear()
+    _seed_doc_conn = dbm.connect_existing(w.settings.db_file)
+    try:
+        _seed_doc(
+            _seed_doc_conn,
+            kb_id=w.bob_personal_id,
+            doc_id="doc_bob_real_rej",
+            title="Bob Disputed Submission",
+            url="https://example.com/bob-rej",
+            entity_id="ent_bob_real_rej",
+            name="Lyon",
+            worldview="real",
+            observations=["Lyon is a French city."],
+            fictional_observations=[],
+        )
+        _seed_doc_conn.commit()
+    finally:
+        _seed_doc_conn.close()
+
+    # Bob joins shared_real as an active member so his contributions land in the pending moderation queue.
+    w.client.cookies.clear()
+    r_open = w.client.patch(f"/api/v1/kbs/{w.shared_real_number}", json={"join_policy": "open"}, headers=_cookie(w.alice_session_fresh))
+    assert r_open.status_code == 200, r_open.text
+    w.client.cookies.clear()
+    r_join = w.client.post(f"/api/v1/kbs/{w.shared_real_number}/members", headers=_cookie(bob_fresh))
+    assert r_join.status_code == 201, r_join.text
+    assert r_join.json()["membership"]["state"] == "active"
+
+    # Submit doc_bob_real_rej via theme so the copy lands in the pending moderation queue.
+    w.client.cookies.clear()
+    r_sub_rej = w.client.post("/submissions", json={"documents": ["doc_bob_real_rej"], "theme": w.real_theme_number}, headers=_cookie(bob_fresh))
+    assert r_sub_rej.status_code == 201, r_sub_rej.text
+    rej_targets = r_sub_rej.json()["submission"]["items"][0]["targets"]
+    rej_num = next(t["contribution"] for t in rej_targets if t["knowledge_base"] == w.shared_real_number)
+
+    # Moderator Alice rejects rej_num with wrong_knowledge_type.
+    w.client.cookies.clear()
+    r_reject = w.client.patch(
+        f"/api/v1/kbs/{w.shared_real_number}/contributions/{rej_num}",
+        json={"action": "reject", "reason": "wrong_knowledge_type"},
+        headers=_cookie(w.alice_session_fresh),
+    )
+    assert r_reject.status_code == 200, r_reject.text
+
+    # Bob now submits doc_bob_mix_1 via theme -> pending in shared_real with kept=1, dropped=1 -> worldview_projection.
+    w.client.cookies.clear()
+    r_sub_mix = w.client.post("/submissions", json={"documents": ["doc_bob_mix_1"], "theme": w.real_theme_number}, headers=_cookie(bob_fresh))
+    assert r_sub_mix.status_code == 201, r_sub_mix.text
+    mix_targets = r_sub_mix.json()["submission"]["items"][0]["targets"]
+    mix_num = next(t["contribution"] for t in mix_targets if t["knowledge_base"] == w.shared_real_number)
+
+    # Both v1 moderation list and server /kb/{number}/contributions list expose worldview_projection & worldview_rejections == 1.
+    w.client.cookies.clear()
+    v1_list = w.client.get(f"/api/v1/kbs/{w.shared_real_number}/contributions?include=review_help", headers=_cookie(w.alice_session_fresh))
+    assert v1_list.status_code == 200, v1_list.text
+    mix_item = next(c for c in v1_list.json()["items"] if c["number"] == mix_num)
+    assert mix_item["worldview_projection"] == {"projected": True, "kept_statements": 1, "dropped_statements": 1, "requires_text_review": True}
+    assert mix_item["contributor_reputation"]["worldview_rejections"] == 1
+
+    legacy_list = w.client.get(f"/kb/{w.shared_real_number}/contributions?review_help=1", headers=_cookie(w.alice_session_fresh))
+    assert legacy_list.status_code == 200, legacy_list.text
+    legacy_mix = next(c for c in legacy_list.json()["contributions"] if c["number"] == mix_num)
+    assert legacy_mix["worldview_projection"] == {"projected": True, "kept_statements": 1, "dropped_statements": 1, "requires_text_review": True}
+    assert legacy_mix["contributor_reputation"]["worldview_rejections"] == 1

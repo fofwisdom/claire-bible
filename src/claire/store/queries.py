@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..ontology.label_language import display_label, display_names
+from ..ontology.wikidata import _entity_same_as_qid
 from . import db as dbm
 from . import permalinks
 from .inference import unwitnessed_transitive_proposition_ids
@@ -594,6 +595,14 @@ def active_relations(
 
     prop_map: dict[tuple[int, str, str, str], list[dict[str, Any]]] = {}
     if _table_exists(conn, "propositions"):
+        prop_cols = _table_columns(conn, "propositions")
+        has_prop_wv_src = "worldview_source" in prop_cols
+        has_prop_wv_disputed = "worldview_disputed" in prop_cols
+        extra_prop_cols = ""
+        if has_prop_wv_src:
+            extra_prop_cols += ", worldview_source"
+        if has_prop_wv_disputed:
+            extra_prop_cols += ", worldview_disputed"
         p_where = ["superseded_at IS NULL", "object_entity_id IS NOT NULL", "predicate != 'observation'"]
         p_params: list[Any] = []
         if kb_id is not None:
@@ -603,7 +612,7 @@ def active_relations(
             p_where.append("(subject_entity_id = ? OR object_entity_id = ?)")
             p_params.extend([entity_id, entity_id])
         p_rows = conn.execute(
-            f"SELECT id, kb_id, subject_entity_id, predicate, object_entity_id, origin, rule_id, valid_from, valid_to, contradiction_group_id FROM propositions WHERE {' AND '.join(p_where)} ORDER BY recorded_at ASC, id ASC",
+            f"SELECT id, kb_id, subject_entity_id, predicate, object_entity_id, origin, rule_id, valid_from, valid_to, contradiction_group_id{extra_prop_cols} FROM propositions WHERE {' AND '.join(p_where)} ORDER BY recorded_at ASC, id ASC",
             tuple(p_params),
         ).fetchall()
         ev_docs_by_prop = _load_prop_evidence_docs(conn, [str(pr["id"]) for pr in p_rows], kb_id=kb_id) if (excluded_docs and p_rows) else {}
@@ -635,6 +644,8 @@ def active_relations(
                 "valid_from": try_normalize_utc_instant(pr["valid_from"]),
                 "valid_to": try_normalize_utc_instant(pr["valid_to"]),
                 "contradiction_group_id": pr["contradiction_group_id"],
+                "worldview_source": str(pr["worldview_source"]) if (has_prop_wv_src and pr["worldview_source"] is not None) else None,
+                "worldview_disputed": bool(pr["worldview_disputed"]) if has_prop_wv_disputed else False,
                 "excluded_by_hidden": excluded_by_hidden,
                 "key": key,
             })
@@ -650,11 +661,14 @@ def active_relations(
             if sp["id"] in invalid_trans_ids:
                 sp["excluded_by_hidden"] = True
             prop_map.setdefault(sp["key"], []).append({
+                "id": sp["id"],
                 "origin": sp["origin"],
                 "rule_id": sp["rule_id"],
                 "valid_from": sp["valid_from"],
                 "valid_to": sp["valid_to"],
                 "contradiction_group_id": sp["contradiction_group_id"],
+                "worldview_source": sp["worldview_source"],
+                "worldview_disputed": sp["worldview_disputed"],
                 "excluded_by_hidden": sp["excluded_by_hidden"],
             })
 
@@ -709,6 +723,11 @@ def active_relations(
                 continue
             eff_origin, eff_rule_id, eff_vf, eff_vt = dbm._compute_proposition_envelope(matching)
             cg_id = next((p["contradiction_group_id"] for p in matching if p["contradiction_group_id"]), None)
+            asserted = [p for p in matching if p["origin"] != "rule_inferred"]
+            primary = asserted[0] if asserted else matching[0]
+            prop_id = primary["id"]
+            prop_wv_src = primary["worldview_source"]
+            prop_wv_disputed = bool(primary["worldview_disputed"])
         else:
             if not include_inferred and r_origin == "rule_inferred":
                 continue
@@ -718,9 +737,13 @@ def active_relations(
             eff_rule_id = None if eff_origin in ("asserted", "cross_linked") else r_rule_id
             cg_id = None
             eff_vf, eff_vt = r_vf, r_vt
+            prop_id = None
+            prop_wv_src = None
+            prop_wv_disputed = False
 
         out.append({
             "id": str(r["id"]),
+            "proposition_id": prop_id,
             "kb_id": r_kb_id,
             "type": str(r["type"]),
             "source_id": str(r["source_id"]),
@@ -737,6 +760,8 @@ def active_relations(
             "valid_to": eff_vt,
             "contradiction_group_id": cg_id,
             "worldview": r["worldview"] if has_wv_col else None,
+            "worldview_source": prop_wv_src,
+            "worldview_disputed": prop_wv_disputed,
         })
     return out
 
@@ -766,6 +791,28 @@ def mixed_ids_for_view(conn: sqlite3.Connection, kb_id: int | None, entity_ids: 
     if len(entity_ids) > 500:
         return worldview_mod.mixed_entity_ids(conn, int(kb_id)) & set(entity_ids)
     return worldview_mod.mixed_entity_ids(conn, int(kb_id), entity_ids)
+
+
+def _entity_worldview_sources(conn: sqlite3.Connection, kb_id: int | None, entity_ids: list[str] | None = None) -> dict[str, str | None]:
+    """Return stored ``worldview_source`` values keyed by entity id."""
+    if "worldview_source" not in _table_columns(conn, "entities"):
+        return {}
+    where: list[str] = []
+    params: list[Any] = []
+    if kb_id is not None:
+        where.append("kb_id = ?")
+        params.append(int(kb_id))
+    if entity_ids is not None:
+        ids = [str(eid) for eid in entity_ids if eid]
+        if not ids:
+            return {}
+        if len(ids) <= 500:
+            placeholders = ",".join("?" for _ in ids)
+            where.append(f"id IN ({placeholders})")
+            params.extend(ids)
+    where_sql = f" WHERE {' AND '.join(where)}" if where else ""
+    rows = conn.execute(f"SELECT id, worldview_source FROM entities{where_sql}", tuple(params)).fetchall()
+    return {str(row["id"]): (str(row["worldview_source"]) if row["worldview_source"] is not None else None) for row in rows}
 
 
 def graph_json(
@@ -821,13 +868,16 @@ def graph_json(
             "worldview": unit_wv(e.worldview),
         })
     mixed_ids = mixed_ids_for_view(conn, kb_id, [n["id"] for n in visible_nodes])
+    wv_sources = _entity_worldview_sources(conn, kb_id, [n["id"] for n in visible_nodes])
     for n in visible_nodes:
         n["mixed"] = n["id"] in mixed_ids
+        n["worldview_source"] = wv_sources.get(n["id"])
 
     # 양 끝 노드가 모두 존재하는 관계만(고아 엣지는 vis.js 가 유령 노드를 만들어 깨짐).
     edges = [
         {
             "id": f"e{i}",
+            "proposition_id": r.get("proposition_id"),
             "from": r["source_id"],
             "to": r["target_id"],
             "label": r["type"],
@@ -842,6 +892,8 @@ def graph_json(
             "contradiction_group_id": r["contradiction_group_id"],
             "sources": list(r.get("sources") or []),
             "worldview": unit_wv(r["worldview"]),
+            "worldview_source": r.get("worldview_source"),
+            "worldview_disputed": bool(r.get("worldview_disputed", False)),
         }
         for i, r in enumerate(
             r for r in rels if r["source_id"] in visible_ent_ids and r["target_id"] in visible_ent_ids
@@ -979,6 +1031,7 @@ def node_detail(
                     continue
             neighbors.append({
                 "id": other.id,
+                "proposition_id": r.get("proposition_id"),
                 "name": display_label(other.name, other.aliases, entity_language),
                 "type": other.type,
                 "rel": r["type"],
@@ -991,6 +1044,8 @@ def node_detail(
                 "rule_id": r["rule_id"],
                 "contradiction_group_id": r["contradiction_group_id"],
                 "relation_worldview": unit_wv(r["worldview"]),
+                "worldview_source": r.get("worldview_source"),
+                "worldview_disputed": bool(r.get("worldview_disputed", False)),
             })
 
     excluded_cache: dict[str, bool] = {entity_id: False}
@@ -1055,6 +1110,8 @@ def node_detail(
             "evidence": collapsed_ev,
             "contradiction_group_id": p.get("contradiction_group_id"),
             "worldview": unit_wv(p.get("worldview")),
+            "worldview_source": p.get("worldview_source"),
+            "worldview_disputed": bool(p.get("worldview_disputed", False)),
         })
 
     collapsed_sources = collapse_document_ids(conn, list(ent.sources or []), kb_id=kb_id, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids, doc_map=doc_map)
@@ -1087,41 +1144,67 @@ def node_detail(
             })
 
     shown_name, other_names = display_names(ent.name, ent.aliases, entity_language)
-    observation_wv = _observation_worldviews(conn, ent.id, kb_id=kb_id)
+    obs_details = _observation_worldview_details(conn, ent.id, kb_id=kb_id)
+    ent_worldview = unit_wv(ent.worldview)
+    ent_wv_source = _entity_worldview_sources(conn, kb_id, [ent.id]).get(ent.id)
+    wikidata_qid = _entity_same_as_qid({"props": ent.props}) if ent_worldview == "real" else None
     return {
         "id": ent.id,
         "name": shown_name,
         "type": ent.type,
         "aliases": other_names,
         "observations": ent.observations,
-        "observation_worldviews": [unit_wv(observation_wv.get(obs)) for obs in ent.observations],
+        "observation_worldviews": [unit_wv((obs_details.get(obs) or {}).get("worldview")) for obs in ent.observations],
+        "observation_proposition_ids": [(obs_details.get(obs) or {}).get("id") for obs in ent.observations],
+        "observation_worldview_sources": [(obs_details.get(obs) or {}).get("worldview_source") for obs in ent.observations],
+        "observation_worldview_disputed": [bool((obs_details.get(obs) or {}).get("worldview_disputed", False)) for obs in ent.observations],
         "provisional": ent.provisional,
-        "worldview": unit_wv(ent.worldview),
+        "worldview": ent_worldview,
+        "worldview_source": ent_wv_source,
         "mixed": ent.id in mixed_ids_for_view(conn, kb_id, [ent.id]),
+        "wikidata_qid": wikidata_qid,
         "neighbors": neighbors,
         "propositions": propositions,
         "documents": documents,
     }
 
 
-def _observation_worldviews(conn: sqlite3.Connection, entity_id: str, *, kb_id: int | None) -> dict[str, str | None]:
-    """Return the stored worldview of each active observation proposition of an entity, by its text. When two propositions have the same text, ``real`` comes first, then ``fictional`` (rule U7)."""
-    sql = "SELECT literal_text, worldview FROM propositions WHERE subject_entity_id = ? AND predicate = 'observation' AND superseded_at IS NULL AND literal_text IS NOT NULL"
+def _observation_worldview_details(conn: sqlite3.Connection, entity_id: str, *, kb_id: int | None) -> dict[str, dict[str, Any]]:
+    """Return id, stored worldview, worldview_source, and worldview_disputed of each active observation proposition by text."""
+    if not _table_exists(conn, "propositions"):
+        return {}
+    prop_cols = _table_columns(conn, "propositions")
+    extra_cols = ""
+    if "worldview_source" in prop_cols:
+        extra_cols += ", worldview_source"
+    if "worldview_disputed" in prop_cols:
+        extra_cols += ", worldview_disputed"
+    sql = f"SELECT id, literal_text, worldview{extra_cols} FROM propositions WHERE subject_entity_id = ? AND predicate = 'observation' AND superseded_at IS NULL AND literal_text IS NOT NULL"
     params: list[Any] = [entity_id]
     if kb_id is not None:
         sql += " AND kb_id = ?"
         params.append(int(kb_id))
-    out: dict[str, str | None] = {}
-    for text, wv in conn.execute(sql, tuple(params)).fetchall():
-        key = str(text)
+    sql += " ORDER BY recorded_at ASC, id ASC"
+    out: dict[str, dict[str, Any]] = {}
+    has_src = "worldview_source" in prop_cols
+    has_disp = "worldview_disputed" in prop_cols
+    for row in conn.execute(sql, tuple(params)).fetchall():
+        key = str(row["literal_text"])
+        wv = str(row["worldview"]) if row["worldview"] is not None else None
+        wv_src = str(row["worldview_source"]) if (has_src and row["worldview_source"] is not None) else None
+        wv_disp = bool(row["worldview_disputed"]) if has_disp else False
         prev = out.get(key)
-        if prev == "real":
+        entry = {"id": str(row["id"]), "worldview": wv, "worldview_source": wv_src, "worldview_disputed": wv_disp}
+        if prev is not None and prev.get("worldview") == "real" and wv != "real":
             continue
-        if wv == "real" or (wv == "fictional" and prev is None):
-            out[key] = str(wv)
-        elif key not in out:
-            out[key] = None
+        if prev is None or wv == "real" or (wv == "fictional" and prev.get("worldview") is None):
+            out[key] = entry
     return out
+
+
+def _observation_worldviews(conn: sqlite3.Connection, entity_id: str, *, kb_id: int | None) -> dict[str, str | None]:
+    """Return the stored worldview of each active observation proposition of an entity, by its text. When two propositions have the same text, ``real`` comes first, then ``fictional`` (rule U7)."""
+    return {k: v.get("worldview") for k, v in _observation_worldview_details(conn, entity_id, kb_id=kb_id).items()}
 
 
 def graph_neighbors(
@@ -1330,6 +1413,7 @@ def document_detail(
     unit_wv = unit_worldview_reader(conn, doc_kb_id)
     ents = dbm.document_entities(conn, document_id, kb_id=kb_id)
     mixed_ids = mixed_ids_for_view(conn, doc_kb_id, [e.id for e in ents])
+    wv_sources = _entity_worldview_sources(conn, doc_kb_id, [e.id for e in ents])
     nodes = []
     for e in ents:
         shown_name, other_names = display_names(e.name, e.aliases or [], entity_language)
@@ -1340,6 +1424,7 @@ def document_detail(
             "observations": e.observations or [],
             "aliases": other_names,
             "worldview": unit_wv(e.worldview),
+            "worldview_source": wv_sources.get(e.id),
             "mixed": e.id in mixed_ids,
         })
     raw_meta = None

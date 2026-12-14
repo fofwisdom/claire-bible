@@ -54,6 +54,67 @@
     return ' <span class="sc-wv-mark" data-worldview-mark="fictional" title="' + escFn(rtrFn("worldview.statement.fictional_title")) + '">' + escFn(rtrFn("worldview.statement.fictional")) + "</span>";
   }
 
+  function statementDisputedMark(disputed) {
+    if (!disputed) return "";
+    return ' <span class="sc-wv-mark disputed" data-worldview-disputed="1" title="' + escFn(rtrFn("worldview.statement.disputed_title")) + '">' + escFn(rtrFn("worldview.statement.disputed")) + "</span>";
+  }
+
+  function worldviewSourceHint(source) {
+    if (source !== "human_curated") return "";
+    return ' <span class="sc-wv-mark curated" data-worldview-source="human_curated" title="' + escFn(rtrFn("worldview.unit.source_human_curated_title")) + '">' + escFn(rtrFn("worldview.unit.source_human_curated")) + "</span>";
+  }
+
+  function worldviewSegHtml(opts) {
+    var o = opts || {};
+    var kind = o.kind === "proposition" ? "proposition" : "entity";
+    var id = String(o.id || "");
+    if (!id) return "";
+    var current = o.worldview === "real" || o.worldview === "fictional" ? o.worldview : null;
+    var label = rtrFn(kind === "proposition" ? "worldview.statement.curate_label" : "worldview.unit.curate_label");
+    return ' <span class="sc-wv-seg" role="group" aria-label="' + escFn(label) + '" data-sc-wv-kind="' + escFn(kind) + '" data-sc-wv-id="' + escFn(id) + '">' +
+      '<button type="button" class="sc-wv-seg-btn' + (current === "real" ? " is-active" : "") + '" data-sc-wv-set="real" aria-pressed="' + (current === "real" ? "true" : "false") + '">' + escFn(rtrFn("worldview.unit.real")) + "</button>" +
+      '<button type="button" class="sc-wv-seg-btn' + (current === "fictional" ? " is-active" : "") + '" data-sc-wv-set="fictional" aria-pressed="' + (current === "fictional" ? "true" : "false") + '">' + escFn(rtrFn("worldview.unit.fictional")) + "</button>" +
+      "</span>";
+  }
+
+  function ensureScCurationStyles() {
+    if (document.getElementById("sc-wv-curation-css") || !document.head) return;
+    var st = document.createElement("style");
+    st.id = "sc-wv-curation-css";
+    st.textContent =
+      ".sc-wv-mark.disputed{border:1px solid var(--warn,#9a6700);background:var(--warn-bg,var(--chip-bg));color:var(--warn,#9a6700)}" +
+      ".sc-wv-mark.curated{border:1px solid var(--ok,#1a7f37);background:var(--ok-bg,var(--chip-bg));color:var(--ok,#1a7f37)}" +
+      ".sc-wv-curation-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px}" +
+      ".sc-wv-seg{display:inline-flex;align-items:stretch;border:1px solid var(--border);border-radius:999px;overflow:hidden;background:var(--card-bg);vertical-align:middle}" +
+      ".sc-wv-seg-btn{border:0;background:transparent;color:var(--muted);font:inherit;font-size:10.5px;font-weight:600;padding:1px 7px;min-height:20px;cursor:pointer;line-height:1.2}" +
+      ".sc-wv-seg-btn+.sc-wv-seg-btn{border-left:1px solid var(--border)}" +
+      ".sc-wv-seg-btn:hover:not(:disabled){background:var(--hover);color:var(--fg)}" +
+      ".sc-wv-seg-btn.is-active[data-sc-wv-set=real]{background:var(--active);color:var(--accent)}" +
+      ".sc-wv-seg-btn.is-active[data-sc-wv-set=fictional]{background:var(--fic-bg);color:var(--fic)}" +
+      ".sc-wv-seg-btn:disabled{opacity:.55;cursor:progress}" +
+      ".sc-wv-qs-dlg{margin:auto;padding:0;border:1px solid var(--border);border-radius:10px;background:var(--card-bg);color:var(--fg);width:min(520px,calc(100vw - 24px))}" +
+      ".sc-wv-qs-head,.sc-wv-qs-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px}" +
+      ".sc-wv-qs-head{border-bottom:1px solid var(--border)}.sc-wv-qs-foot{border-top:1px solid var(--border);justify-content:flex-end}" +
+      ".sc-wv-qs-body{padding:12px 14px}.sc-wv-qs-pre{margin:0;padding:10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--fg);font-family:monospace;font-size:12px;white-space:pre-wrap;word-break:break-word;max-height:280px;overflow:auto}" +
+      ".sc-wv-live{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}" +
+      "@media (forced-colors: active){.sc-wv,.sc-wv-mark,.sc-wv-seg{forced-color-adjust:none;border:1px solid CanvasText;background:Canvas;color:CanvasText}.sc-wv-seg-btn.is-active{background:Highlight;color:HighlightText}}";
+    document.head.appendChild(st);
+  }
+
+  function announceSc(msg) {
+    if (!document.body || !msg) return;
+    var el = document.getElementById("sc-wv-live");
+    if (!el) {
+      el = document.createElement("div");
+      el.id = "sc-wv-live";
+      el.className = "sc-wv-live";
+      el.setAttribute("role", "status");
+      el.setAttribute("aria-live", "polite");
+      document.body.appendChild(el);
+    }
+    el.textContent = msg;
+  }
+
   function iconSvg(name, cls) {
     if (window.ClaireIcons && typeof window.ClaireIcons.svg === "function") {
       return window.ClaireIcons.svg(name, cls);
@@ -347,7 +408,10 @@
         rel: String((e && (e.rel || e.label)) || ""),
         provisional: isProv,
         dashes: isProv,
-        worldview: worldviewOf(e && e.worldview)
+        worldview: worldviewOf(e && e.worldview),
+        proposition_id: e && e.proposition_id ? String(e.proposition_id) : null,
+        worldview_source: e && e.worldview_source ? String(e.worldview_source) : null,
+        worldview_disputed: Boolean(e && e.worldview_disputed)
       };
     });
 
@@ -357,6 +421,9 @@
       var otherDocs = Array.isArray(n && n.other_docs) ? n.other_docs : [];
       var r1Conn = Array.isArray(n && n.connectedR1) ? n.connectedR1 : [];
       var obsWorldviews = Array.isArray(n && n.observation_worldviews) ? n.observation_worldviews : [];
+      var obsPropIds = Array.isArray(n && n.observation_proposition_ids) ? n.observation_proposition_ids : [];
+      var obsWvSources = Array.isArray(n && n.observation_worldview_sources) ? n.observation_worldview_sources : [];
+      var obsWvDisputed = Array.isArray(n && n.observation_worldview_disputed) ? n.observation_worldview_disputed : [];
       return {
         id: String((n && n.id) || ""),
         label: String((n && (n.label || n.name)) || (n && n.id) || ""),
@@ -366,8 +433,13 @@
         aliases: aliases.map(String),
         observations: obs.map(String),
         observation_worldviews: obs.map(function (_, i) { return worldviewOf(obsWorldviews[i]); }),
+        observation_proposition_ids: obs.map(function (_, i) { return obsPropIds[i] ? String(obsPropIds[i]) : null; }),
+        observation_worldview_sources: obs.map(function (_, i) { return obsWvSources[i] ? String(obsWvSources[i]) : null; }),
+        observation_worldview_disputed: obs.map(function (_, i) { return Boolean(obsWvDisputed[i]); }),
         worldview: worldviewOf(n && n.worldview),
+        worldview_source: n && n.worldview_source ? String(n.worldview_source) : null,
         mixed: Boolean(n && n.mixed),
+        wikidata_qid: n && n.wikidata_qid ? String(n.wikidata_qid) : null,
         entity_path: n && n.entity_path ? String(n.entity_path) : null,
         other_docs: otherDocs,
         hidden_other_docs_count: Number((n && n.hidden_other_docs_count) || 0),
@@ -399,7 +471,9 @@
       unshown_r1: Number(data.unshown_r1 || 0),
       unshown_r2: Number(data.unshown_r2 || 0),
       shared_docs: Array.isArray(data.shared_docs) ? data.shared_docs : [],
-      hidden_shared_docs_count: Number(data.hidden_shared_docs_count || 0)
+      hidden_shared_docs_count: Number(data.hidden_shared_docs_count || 0),
+      can_edit_worldview: Boolean(data.can_edit_worldview),
+      kb_number: data.kb_number ? String(data.kb_number) : null
     };
   }
 
@@ -620,18 +694,34 @@
         renderPanelBody();
         return;
       }
+      ensureScCurationStyles();
+      var canEditWv = Boolean(data.can_edit_worldview && data.kb_number && !isLinkOnly);
       var rels = data.edges.filter(function (e) { return e.from === ent.id || e.to === ent.id; });
       var color = TYPE_COLORS[ent.group] || "#8b949e";
       var detailHtml = '<button type="button" class="gp-back-btn" id="gp-back-btn">' + escFn(rtrFn("share.sc.back_to_graph")) + "</button>";
       detailHtml += '<div class="gp-detail-card">';
-      detailHtml += '<h3><span class="gp-dot" style="background:' + escFn(color) + '"></span>' + escFn(ent.label) + ' <span class="chip-pill">' + escFn(ent.group) + "</span>" + entityWorldviewMark(ent) + "</h3>";
+      detailHtml += '<h3><span class="gp-dot" style="background:' + escFn(color) + '"></span>' + escFn(ent.label) + ' <span class="chip-pill">' + escFn(ent.group) + "</span>" + entityWorldviewMark(ent) + worldviewSourceHint(ent.worldview_source) + "</h3>";
+      if (canEditWv || (ent.worldview === "real" && ent.wikidata_qid && data.kb_number)) {
+        detailHtml += '<div class="sc-wv-curation-row">';
+        if (canEditWv) detailHtml += worldviewSegHtml({ kind: "entity", id: ent.id, worldview: ent.worldview });
+        if (ent.worldview === "real" && ent.wikidata_qid && data.kb_number) {
+          detailHtml += '<button type="button" class="sc-btn" data-sc-wikidata-export="' + escFn(ent.id) + '" title="' + escFn(rtrFn("worldview.unit.wikidata_export_title")) + '">' + escFn(rtrFn("worldview.unit.wikidata_export")) + "</button>";
+        }
+        detailHtml += "</div>";
+      }
       detailHtml += '<div class="gp-detail-id">' + escFn(rtrFn("share.sc.entity_id_label")) + ": <code>" + escFn(ent.id) + "</code></div>";
 
       if (ent.aliases && ent.aliases.length) {
         detailHtml += '<div><div class="gp-detail-sec">' + escFn(rtrFn("share.sc.entity_aliases")) + '</div><div class="gp-detail-chips">' + ent.aliases.map(function (a) { return '<span class="chip-pill">' + escFn(a) + "</span>"; }).join("") + "</div></div>";
       }
       if (ent.observations && ent.observations.length) {
-        detailHtml += '<div><div class="gp-detail-sec">' + escFn(rtrFn("share.sc.entity_observations")) + '</div><ul class="gp-detail-list">' + ent.observations.map(function (o, i) { return "<li>" + escFn(o) + statementFictionMark(ent.observation_worldviews[i]) + "</li>"; }).join("") + "</ul></div>";
+        detailHtml += '<div><div class="gp-detail-sec">' + escFn(rtrFn("share.sc.entity_observations")) + '</div><ul class="gp-detail-list">' + ent.observations.map(function (o, i) {
+          var propId = ent.observation_proposition_ids ? ent.observation_proposition_ids[i] : null;
+          var obsSrc = ent.observation_worldview_sources ? ent.observation_worldview_sources[i] : null;
+          var obsDisp = ent.observation_worldview_disputed ? ent.observation_worldview_disputed[i] : false;
+          var seg = (canEditWv && propId) ? worldviewSegHtml({ kind: "proposition", id: propId, worldview: ent.observation_worldviews[i] }) : "";
+          return "<li>" + escFn(o) + statementFictionMark(ent.observation_worldviews[i]) + statementDisputedMark(obsDisp) + worldviewSourceHint(obsSrc) + seg + "</li>";
+        }).join("") + "</ul></div>";
       }
 
       detailHtml += '<div><div class="gp-detail-sec">' + escFn(rtrFn("share.sc.entity_relations", { count: rels.length })) + '</div><ul class="gp-detail-list">';
@@ -642,7 +732,8 @@
         var relText = arrow + " " + r.rel + (r.provisional ? (" " + rtrFn("share.sc.rel_provisional")) : "");
         var otherLabel = other ? other.label : otherId;
         var targetHtml = other ? ('<button type="button" class="gp-rel-jump" data-jump-entity="' + escFn(other.id) + '">' + escFn(otherLabel) + "</button>") : escFn(otherLabel);
-        detailHtml += "<li><code>" + escFn(relText) + "</code> " + targetHtml + statementFictionMark(r.worldview) + "</li>";
+        var relSeg = (canEditWv && r.proposition_id) ? worldviewSegHtml({ kind: "proposition", id: r.proposition_id, worldview: r.worldview }) : "";
+        detailHtml += "<li><code>" + escFn(relText) + "</code> " + targetHtml + statementFictionMark(r.worldview) + statementDisputedMark(r.worldview_disputed) + worldviewSourceHint(r.worldview_source) + relSeg + "</li>";
       });
       detailHtml += "</ul></div>";
 
@@ -682,6 +773,94 @@
         btn.addEventListener("click", function () {
           state.selectedEntityId = btn.dataset.jumpEntity;
           renderPanelBody();
+        });
+      });
+      body.querySelectorAll("[data-sc-wv-set]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var grp = btn.closest("[data-sc-wv-id]");
+          if (!grp || !data.kb_number) return;
+          var kind = grp.getAttribute("data-sc-wv-kind");
+          var targetId = grp.getAttribute("data-sc-wv-id");
+          var nextWv = btn.getAttribute("data-sc-wv-set");
+          grp.querySelectorAll("button").forEach(function (b) { b.disabled = true; });
+          var segment = kind === "proposition" ? "propositions" : "entities";
+          fetch("/api/v1/kbs/" + encodeURIComponent(data.kb_number) + "/" + segment + "/" + encodeURIComponent(targetId) + "/worldview", {
+            method: "PATCH",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json", Accept: "application/json" },
+            body: JSON.stringify({ worldview: nextWv })
+          }).then(function (resp) {
+            return resp.json().catch(function () { return null; }).then(function (resData) {
+              if (!resp.ok) {
+                var errMsg = (resData && resData.error && resData.error.message) || ("HTTP " + resp.status);
+                announceSc(rtrFn("worldview.unit.curate_error", { error: errMsg }));
+                grp.querySelectorAll("button").forEach(function (b) { b.disabled = false; });
+                return;
+              }
+              var wvLabel = rtrFn("worldview.unit." + nextWv);
+              announceSc(kind === "proposition" ? rtrFn("worldview.statement.curate_saved", { worldview: wvLabel }) : rtrFn("worldview.unit.curate_saved", { name: ent.label, worldview: wvLabel }));
+              fetchGraphData(true);
+            });
+          }).catch(function () {
+            grp.querySelectorAll("button").forEach(function (b) { b.disabled = false; });
+          });
+        });
+      });
+      body.querySelectorAll("[data-sc-wikidata-export]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          if (!data.kb_number) return;
+          var eid = btn.getAttribute("data-sc-wikidata-export");
+          fetch("/api/v1/kbs/" + encodeURIComponent(data.kb_number) + "/entities/" + encodeURIComponent(eid) + "/wikidata-export", {
+            credentials: "same-origin",
+            headers: { Accept: "application/json" }
+          }).then(function (resp) { return resp.json().catch(function () { return null; }).then(function (d) { return { ok: resp.ok, data: d }; }); })
+            .then(function (res) {
+              if (!res.ok || !res.data) return;
+              var dlg = document.createElement("dialog");
+              dlg.className = "sc-wv-qs-dlg";
+              var head = document.createElement("div");
+              head.className = "sc-wv-qs-head";
+              var titleEl = document.createElement("strong");
+              titleEl.textContent = rtrFn("worldview.unit.wikidata_export_heading", { qid: res.data.qid || "" });
+              head.appendChild(titleEl);
+              var bdy = document.createElement("div");
+              bdy.className = "sc-wv-qs-body";
+              var qsText = res.data.quickstatements || "";
+              if (qsText) {
+                var pre = document.createElement("pre");
+                pre.className = "sc-wv-qs-pre";
+                pre.textContent = qsText;
+                bdy.appendChild(pre);
+              } else {
+                var p = document.createElement("p");
+                p.textContent = rtrFn("worldview.unit.wikidata_export_empty");
+                bdy.appendChild(p);
+              }
+              var foot = document.createElement("div");
+              foot.className = "sc-wv-qs-foot";
+              if (qsText && navigator.clipboard) {
+                var cp = document.createElement("button");
+                cp.type = "button";
+                cp.className = "sc-btn";
+                cp.textContent = rtrFn("worldview.unit.wikidata_export_copy");
+                cp.addEventListener("click", function () {
+                  navigator.clipboard.writeText(qsText).then(function () { announceSc(rtrFn("worldview.unit.wikidata_export_copied")); }).catch(function () {});
+                });
+                foot.appendChild(cp);
+              }
+              var cl = document.createElement("button");
+              cl.type = "button";
+              cl.className = "sc-btn";
+              cl.textContent = rtrFn("worldview.unit.wikidata_export_close");
+              cl.addEventListener("click", function () { dlg.close(); });
+              foot.appendChild(cl);
+              dlg.appendChild(head);
+              dlg.appendChild(bdy);
+              dlg.appendChild(foot);
+              dlg.addEventListener("close", function () { dlg.remove(); });
+              document.body.appendChild(dlg);
+              dlg.showModal();
+            });
         });
       });
       return;
@@ -795,9 +974,9 @@
     if (state.graphLoading) return;
     if (state.graphData && !force) return;
 
-    state.graphLoading = true;
+    if (!force) state.graphLoading = true;
     state.graphError = false;
-    if (state.graphOpen) renderPanelBody();
+    if (state.graphOpen && !force) renderPanelBody();
 
     fetch(graphUrl, { credentials: "same-origin", headers: { Accept: "application/json" } })
       .then(function (resp) {

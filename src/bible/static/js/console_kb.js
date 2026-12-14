@@ -731,6 +731,16 @@
       });
       // A copy whose origin removed the document (federation design Section 10.3): it is hidden and waits here for the decision of a reviewer.
       function originWaits(c) { return !!(c.origin_removed && c.origin_removed.waiting); }
+      function projectionTag(c) {
+        var proj = c && c.worldview_projection;
+        if (!proj || !proj.projected) return "";
+        return ' <span class="claire-tag warn" data-projection-warning="1">' + esc(t("console.js.kb.queue_projection_badge", { kept: Number(proj.kept_statements) || 0, dropped: Number(proj.dropped_statements) || 0 })) + "</span>";
+      }
+      function worldviewRejectionsTag(rep) {
+        var cnt = rep && Number(rep.worldview_rejections) || 0;
+        if (cnt <= 0) return "";
+        return ' <span class="claire-tag danger" data-worldview-rejections="' + esc(cnt) + '">' + esc(t("console.js.kb.queue_worldview_rejections_badge", { count: cnt })) + "</span>";
+      }
       var originQueue = view.contributions.filter(originWaits);
       pending = pending.concat(originQueue);
       var others = view.contributions.filter(function (c) { return c.state !== "pending"; });
@@ -750,7 +760,7 @@
         (pending.length ? pending.map(function (c) {
           var level = (c.contributor_reputation || {}).level;
           return '<button type="button" class="claire-list-item' + (sel && String(c.number) === String(sel.number) ? " active" : "") + '" data-pick-pending="' + esc(c.number) + '">' +
-            '<div class="claire-list-item-row"><strong>' + esc(docTitle(c)) + "</strong>" + (level ? levelTag(level) : "") + (originWaits(c) ? '<span class="claire-tag warn">' + esc(t("console.js.kb.queue_origin_removed")) + "</span>" : "") + "</div>" +
+            '<div class="claire-list-item-row"><strong>' + esc(docTitle(c)) + "</strong>" + (level ? levelTag(level) : "") + projectionTag(c) + worldviewRejectionsTag(c.contributor_reputation) + (originWaits(c) ? '<span class="claire-tag warn">' + esc(t("console.js.kb.queue_origin_removed")) + "</span>" : "") + "</div>" +
             '<div class="claire-list-item-sub"><span>' + esc(contributorName(c)) + "</span>" + (c.offer ? "<span>" + esc(t("console.js.kb.curate_remote_tag", { server: c.offer.server })) + "</span>" : "") + "<span>" + esc(t("kb.origin." + c.origin)) + "</span></div></button>";
         }).join("") : '<div class="console-subcard claire-card"><p class="hint claire-hint">' + esc(t("kb.ui.empty_list")) + "</p></div>") +
         '</div><div class="claire-detail-col">';
@@ -769,11 +779,17 @@
       } else if (sel) {
         var help = sel.review_help || null;
         var rep = sel.contributor_reputation || null;
-        queue += '<div class="console-subcard claire-card"><div class="console-card-head claire-card-head"><h3>' + esc(docTitle(sel)) + "</h3>" +
-          '<div class="console-actions claire-actions"><a class="pref-btn pref-btn-sm claire-btn claire-btn-sm" href="' + esc(kbUrl(currentNum) + "?doc=" + encodeURIComponent(sel.document)) + '">' + esc(t("console.js.kb.queue_open_doc")) + "</a>" +
+        var proj = sel.worldview_projection || null;
+        var docHref = sel.document ? (kbUrl(currentNum) + "?doc=" + encodeURIComponent(sel.document)) : kbUrl(currentNum);
+        queue += '<div class="console-subcard claire-card"><div class="console-card-head claire-card-head"><h3>' + esc(docTitle(sel)) + projectionTag(sel) + "</h3>" +
+          '<div class="console-actions claire-actions"><a class="pref-btn pref-btn-sm claire-btn claire-btn-sm" data-q-inspect-units="1" href="' + esc(docHref) + '">' + esc(t("console.js.kb.queue_open_doc")) + "</a>" +
           // An archived knowledge base is read-only (design Section 10.1): the server refuses review, curation, and removal with 403 kb_archived, so the page does not show their controls.
           (archived ? "" : '<button type="button" class="pref-btn pref-btn-accent pref-btn-sm claire-btn pri claire-btn-sm" data-q-approve="' + esc(sel.number) + '">' + esc(t("console.js.kb.queue_approve")) + "</button>" +
+          '<button type="button" class="pref-btn pref-btn-danger pref-btn-sm claire-btn danger claire-btn-sm" data-q-reject-worldview="' + esc(sel.number) + '">' + esc(t("console.js.kb.queue_reject_wrong_worldview")) + "</button>" +
           '<button type="button" class="pref-btn pref-btn-danger pref-btn-sm claire-btn danger claire-btn-sm" data-q-reject="' + esc(sel.number) + '">' + esc(t("console.js.kb.queue_reject")) + "</button>") + "</div></div>";
+        if (proj && proj.projected) {
+          queue += '<div class="claire-note warn" data-queue-projection-notice="1"><span>' + esc(t("console.js.kb.queue_projection_hint", { kept: Number(proj.kept_statements) || 0, dropped: Number(proj.dropped_statements) || 0 })) + '</span><a class="pref-btn pref-btn-sm claire-btn claire-btn-sm" href="' + esc(docHref) + '">' + esc(t("console.js.kb.queue_inspect_units")) + "</a></div>";
+        }
         queue += '<dl class="console-kv claire-kv">' +
           "<dt>" + esc(t("kb.dlg.col_contributor")) + "</dt><dd>" + esc(contributorName(sel)) + "</dd>" +
           // An offer of an account of another server (federation design Sections 12.1 and 12.2): its server, and if its grant of the role collaborator was in effect when the offer came.
@@ -782,7 +798,7 @@
             esc(t(sel.offer.grant_valid ? "console.js.kb.queue_grant_valid" : (sel.offer.with_grant ? "console.js.kb.queue_grant_invalid" : "console.js.kb.queue_grant_none"))) + "</span>" +
             // A moderator can give the role collaborator to this account from here (capability "people"); the grant goes to the next offers of the account.
             (isMod && sel.offer.actor ? ' <button type="button" class="pref-btn pref-btn-sm claire-btn claire-btn-sm" data-q-remote-grant="' + esc(sel.offer.actor) + '">' + esc(t("console.js.kb.remote_collab_give")) + "</button>" : "") + "</dd>" : "") +
-          (rep ? "<dt>" + esc(t("console.js.kb.queue_reputation")) + "</dt><dd>" + levelTag(rep.level) + " " + esc(t("console.js.kb.queue_approval_rate", { rate: percent(rep.approval_rate) })) + "</dd>" : "") +
+          (rep ? "<dt>" + esc(t("console.js.kb.queue_reputation")) + "</dt><dd>" + levelTag(rep.level) + " " + esc(t("console.js.kb.queue_approval_rate", { rate: percent(rep.approval_rate) })) + worldviewRejectionsTag(rep) + "</dd>" : "") +
           (help ? "<dt>" + esc(t("console.js.kb.queue_route")) + "</dt><dd>" + esc(help.routed_by ? t("kb.routed." + help.routed_by) : "—") + "</dd>" +
             "<dt>" + esc(t("console.js.kb.queue_theme_score")) + "</dt><dd>" + esc(help.theme_score != null ? Number(help.theme_score).toFixed(2) : "—") + "</dd>" +
             "<dt>" + esc(t("console.js.kb.queue_kb_score")) + "</dt><dd>" + esc(help.kb_score != null ? Number(help.kb_score).toFixed(2) : "—") + "</dd>" : "") +
@@ -1075,6 +1091,9 @@
       });
       host.querySelectorAll("[data-q-remote-grant]").forEach(function (btn) {
         btn.addEventListener("click", function () { btn.disabled = true; giveRemoteGrant(btn.getAttribute("data-q-remote-grant")).then(function () { btn.disabled = false; }); });
+      });
+      host.querySelectorAll("[data-q-reject-worldview]").forEach(function (btn) {
+        btn.addEventListener("click", function () { btn.disabled = true; review(btn.getAttribute("data-q-reject-worldview"), { action: "reject", reason: "wrong_knowledge_type" }); });
       });
       host.querySelectorAll("[data-q-reject]").forEach(function (btn) {
         btn.addEventListener("click", function () { dlgs().openRejectContributionDialog({ kbNumber: currentNum, contribNumber: btn.getAttribute("data-q-reject"), onRejected: function () { load(); } }); });

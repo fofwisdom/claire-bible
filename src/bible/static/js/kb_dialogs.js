@@ -20,20 +20,27 @@
     var real = Number(counts.real) || 0;
     var fictional = Number(counts.fictional) || 0;
     var unjudged = Number(counts.unjudged) || 0;
-    if (knowledgeType === "fictional") return { refusal: null, kept: real + fictional + unjudged, dropped: 0 };
-    if (unjudged > 0) return { refusal: "worldview_unjudged", kept: 0, dropped: 0 };
-    if (real === 0) return { refusal: "worldview_no_real_statement", kept: 0, dropped: fictional };
-    return { refusal: null, kept: real, dropped: fictional };
+    if (knowledgeType === "fictional") return { refusal: null, kept: real + fictional + unjudged, dropped: 0, projected_from_mixed: false, requires_text_review: false };
+    if (unjudged > 0) return { refusal: "worldview_unjudged", kept: 0, dropped: 0, projected_from_mixed: false, requires_text_review: false };
+    if (real === 0) return { refusal: "worldview_no_real_statement", kept: 0, dropped: fictional, projected_from_mixed: false, requires_text_review: false };
+    return { refusal: null, kept: real, dropped: fictional, projected_from_mixed: fictional > 0, requires_text_review: fictional > 0 };
   }
 
-  function contributionPreviewHtml(docId, counts, knowledgeType) {
+  function contributionPreviewHtml(docId, counts, knowledgeType, homeHref) {
     var preview = contributionPreview(counts, knowledgeType);
     if (!preview) return "";
     var text;
     if (preview.refusal) text = t("kb.dlg.preview_refused", { reason: errText({ error: preview.refusal }) });
     else if (knowledgeType === "fictional") text = t("kb.dlg.preview_all", { count: preview.kept });
     else text = t("kb.dlg.preview_real", { kept: preview.kept, dropped: preview.dropped });
-    return '<span class="claire-hint" data-contrib-preview="' + esc(docId) + '" data-preview-state="' + (preview.refusal ? "refused" : "go") + '"' + (preview.refusal ? ' data-preview-refusal="' + esc(preview.refusal) + '"' : "") + ">" + esc(text) + "</span>";
+    var html = '<span class="claire-hint" data-contrib-preview="' + esc(docId) + '" data-preview-state="' + (preview.refusal ? "refused" : "go") + '"' + (preview.refusal ? ' data-preview-refusal="' + esc(preview.refusal) + '"' : "") + ">" + esc(text) + "</span>";
+    if (!preview.refusal && preview.dropped > 0) {
+      var openHref = (homeHref || "/") + "?doc=" + encodeURIComponent(docId);
+      html += '<div class="claire-note warn" data-projection-notice="' + esc(docId) + '" style="margin-top:4px">' +
+        '<span>' + esc(t("kb.dlg.preview_projection_notice", { dropped: preview.dropped })) + '</span>' +
+        '<a class="claire-btn sec claire-btn-sm" href="' + esc(openHref) + '">' + esc(t("kb.dlg.preview_open_doc")) + "</a></div>";
+    }
+    return html;
   }
 
   // POST /api/v1/kbs/personal/documents/{id}/worldview-judgement for each document, one after the other (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 14). The result is the list of the texts of the documents that the judgement did not complete.
@@ -79,7 +86,7 @@
 
     function rowHtml(id, title, checked, counts) {
       var countsHtml = ui().statementCountsHtml(counts);
-      var preview = contributionPreviewHtml(id, counts, knowledgeType);
+      var preview = contributionPreviewHtml(id, counts, knowledgeType, homeHref);
       return '<label class="claire-srow" data-doc-row="' + esc(id) + '"><input type="checkbox" name="doc" value="' + esc(id) + '"' + (checked ? " checked" : "") + '/><span class="claire-srow-info"><strong>' + esc(title || id) + "</strong>" + countsHtml + preview + "</span></label>";
     }
 
@@ -345,7 +352,9 @@
           ui().announce(textSpan.textContent);
         }
         if (failures.length < documents.length) {
-          ui().toast(t("kb.dlg.contrib_done") + " " + t("kb.dlg.contrib_counts", { kept: kept, dropped: dropped }), "ok");
+          var doneMsg = t("kb.dlg.contrib_done") + " " + t("kb.dlg.contrib_counts", { kept: kept, dropped: dropped });
+          if (dropped > 0) doneMsg += " " + t("kb.dlg.preview_projection_notice", { dropped: dropped });
+          ui().toast(doneMsg, dropped > 0 ? "warn" : "ok");
           if (opts.onSubmitted) opts.onSubmitted();
           if (!failures.length) dlg.close("submitted");
         }
@@ -405,8 +414,10 @@
           dlg.close("create");
           openCreateKbDialog({ onCreated: function () { if (opts.onSubmitted) opts.onSubmitted(); } });
         });
-        if (opts.documentId) docBox.innerHTML = '<div class="claire-srow"><div class="claire-srow-info"><strong>' + esc(opts.documentTitle || opts.documentId) + "</strong></div></div>";
-        else docChoices = loadDocumentChoices(docBox, opts.homeHref, opts.kbNumber ? opts.knowledgeType : null);
+        if (opts.documentId) {
+          var singlePreview = contributionPreviewHtml(opts.documentId, opts.statementCounts || null, opts.kbNumber ? opts.knowledgeType : null, opts.homeHref);
+          docBox.innerHTML = '<div class="claire-srow"><div class="claire-srow-info"><strong>' + esc(opts.documentTitle || opts.documentId) + "</strong>" + (opts.statementCounts ? ui().statementCountsHtml(opts.statementCounts) : "") + singlePreview + "</div></div>";
+        } else docChoices = loadDocumentChoices(docBox, opts.homeHref, opts.kbNumber ? opts.knowledgeType : null);
         if (opts.kbNumber) return;
         ui().request("/api/kb/remote-grants").then(function (res) { if (res.ok && res.data) drawRemoteTargets(res.data.grants); });
         ui().request("/kb?joined=true").then(function (res) {

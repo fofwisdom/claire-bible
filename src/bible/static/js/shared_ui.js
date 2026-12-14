@@ -428,6 +428,30 @@
     return '<span class="claire-tag fic wv-mark" data-worldview-mark="fictional" title="' + esc(t("worldview.statement.fictional_title")) + '">' + esc(t("worldview.statement.fictional")) + "</span>";
   }
 
+  function worldviewDisputedMark(disputed) {
+    if (!disputed) return "";
+    return '<span class="claire-tag warn wv-mark wv-disputed" data-worldview-disputed="1" title="' + esc(t("worldview.statement.disputed_title")) + '">' + esc(t("worldview.statement.disputed")) + "</span>";
+  }
+
+  function worldviewSourceHint(source) {
+    if (source !== "human_curated") return "";
+    return '<span class="claire-tag ok wv-mark wv-curated" data-worldview-source="human_curated" title="' + esc(t("worldview.unit.source_human_curated_title")) + '">' + esc(t("worldview.unit.source_human_curated")) + "</span>";
+  }
+
+  function worldviewSegmentedHtml(opts) {
+    var o = opts || {};
+    var kind = o.kind === "proposition" ? "proposition" : "entity";
+    var id = String(o.id || "");
+    if (!id) return "";
+    var current = o.worldview === "real" || o.worldview === "fictional" ? o.worldview : null;
+    var label = o.label || t(kind === "proposition" ? "worldview.statement.curate_label" : "worldview.unit.curate_label");
+    var compact = o.compact ? " is-compact" : "";
+    return '<span class="wv-seg' + compact + '" role="group" aria-label="' + esc(label) + '" data-wv-curate-kind="' + esc(kind) + '" data-wv-curate-id="' + esc(id) + '">' +
+      '<button type="button" class="wv-seg-btn' + (current === "real" ? " is-active" : "") + '" data-wv-set="real" aria-pressed="' + (current === "real" ? "true" : "false") + '">' + esc(t("worldview.unit.real")) + "</button>" +
+      '<button type="button" class="wv-seg-btn' + (current === "fictional" ? " is-active" : "") + '" data-wv-set="fictional" aria-pressed="' + (current === "fictional" ? "true" : "false") + '">' + esc(t("worldview.unit.fictional")) + "</button>" +
+      "</span>";
+  }
+
   // The counts of the statements of a document by worldview: {"real", "fictional", "unjudged"} (GET /document, GET /documents). No counts give no text.
   function statementCountsHtml(counts) {
     if (!counts || typeof counts !== "object") return "";
@@ -791,6 +815,9 @@
     worldviewKind: worldviewKind,
     worldviewBadge: worldviewBadge,
     fictionMark: fictionMark,
+    worldviewDisputedMark: worldviewDisputedMark,
+    worldviewSourceHint: worldviewSourceHint,
+    worldviewSegmentedHtml: worldviewSegmentedHtml,
     statementCountsHtml: statementCountsHtml,
     judgementText: judgementText,
     judgementDone: judgementDone,

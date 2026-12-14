@@ -1096,7 +1096,16 @@ def test_tier5_silvercord_graph_excludes_hidden_only_edges_between_visible_entit
     assert member_resp.status_code == 200
     member_data = member_resp.json()
     assert [n["id"] for n in member_data["ring2"]] == ["e2"]
-    assert member_data["edges"] == [{"from": "e1", "to": "e2", "rel": "uses", "provisional": False, "worldview": None}]
+    assert len(member_data["edges"]) == 1
+    assert {k: member_data["edges"][0][k] for k in ("from", "to", "rel", "provisional", "worldview", "worldview_disputed")} == {
+        "from": "e1",
+        "to": "e2",
+        "rel": "uses",
+        "provisional": False,
+        "worldview": None,
+        "worldview_disputed": False,
+    }
+    assert member_data["edges"][0].get("proposition_id")
 
 
 def test_note_silvercord_permalink_shows_opinions_frames_and_actions(tmp_path: Path) -> None:

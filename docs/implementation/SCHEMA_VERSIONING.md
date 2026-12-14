@@ -70,8 +70,9 @@ v13은 사용자 기능을 더하지 않은 version이다. v9의 테이블, 컬�
 | 84 | 직전 version (아래 "v84" 절) | OAuth 클라이언트의 API 계열(`oauth_clients.api`)과 Mastodon 호환 클라이언트 API 애플리케이션의 `website`·`scopes` 열 |
 | 85 | 직전 version (아래 "v85" 절) | 엔티티·명제 단위의 세계관: `entities`·`propositions`·`proposition_evidence`·`relations`의 `worldview` 열, `documents.worldview_hint` 삭제, 개인 지식 베이스의 `effective_knowledge_type` = NULL |
 | 86 | 직전 version (아래 "v86" 절) | `account_reputation`에서 `fiction_share`·`fiction_like_documents`·`campaign_day` 삭제, `server_settings`의 `reputation_fiction_share_limited`·`reputation_fiction_share_low` 삭제 |
-| 87 | 현재 version (아래 "v87" 절) | `kb_signatures`의 키를 `(kb_id, knowledge_type)`으로 변경(개인 지식 베이스는 지식 유형마다 시그니처를 가질 수 있다). 공유 지식 베이스의 행은 남고 개인 지식 베이스의 행은 지운다 |
-| 88 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
+| 87 | 직전 version (아래 "v87" 절) | `kb_signatures`의 키를 `(kb_id, knowledge_type)`으로 변경(개인 지식 베이스는 지식 유형마다 시그니처를 가질 수 있다). 공유 지식 베이스의 행은 남고 개인 지식 베이스의 행은 지운다 |
+| 88 | 현재 version (아래 "v88" 절) | 단위 세계관 출처(`worldview_source`)·판정 충돌(`worldview_disputed`) 열을 추가하고, 기존 충돌 명제를 백필한다 |
+| 89 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
 
 v12는 정본 DB에 진단 테이블을 추가해 관측성 저장소 분리 원칙(PRINCIPLES A4)을 위반했던 version이므로 영구 폐기한다(`RETIRED_SCHEMA_VERSIONS`).
 
@@ -835,10 +836,21 @@ Basis: [`KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md`](../design/KNOWLEDGE_UNIT_WORLDVIEW
 
 Basis: [`KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md`](../design/KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md) Section 10, unit `UW3`. A personal knowledge base can be a member of themes of the two knowledge types: the `real` judgement reads its units that are not `fictional`, and the `fictional` judgement reads its `fictional` units. Thus it can have one signature of each type. The key of `kb_signatures` with two columns is an agent choice; the design does not name a schema. Current state of the themes: [`THEMES.md`](THEMES.md) Section 4.9.
 
-- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `87`. `src/claire/store/db.py::_migrate_v87_signature_per_knowledge_type` runs at each `init_db` call (`PRINCIPLES.md` A3), changes data only while `kb_signatures` has the old key `kb_id`, and needs no operator action:
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` was `87` (now `88`; see "v88" below). `src/claire/store/db.py::_migrate_v87_signature_per_knowledge_type` runs at each `init_db` call (`PRINCIPLES.md` A3), changes data only while `kb_signatures` has the old key `kb_id`, and needs no operator action:
   - `kb_signatures` is built again with the key `(kb_id, knowledge_type)` and `CHECK (knowledge_type IN ('real', 'fictional'))`. A signature is a cache that each theme judgement run computes again. The rows of the shared knowledge bases stay. The rows of the personal knowledge bases go (the old model computed them from the worldview of the whole knowledge base), and so do rows of a knowledge base that does not exist and rows with another knowledge type value.
   - Each computed membership of a personal knowledge base in a `fictional` theme goes (`theme_knowledge_bases` with `pinned = 0` and `excluded = 0`): the old model made it from the worldview of the whole knowledge base, and after v85 no unit of a personal knowledge base is judged. A pinned or an excluded row stays. A computed membership in a `real` theme stays until the next run computes it again (shared knowledge base design Section 8.2 rule 6).
   - The row `theme_judgement_last_run` of `server_settings` goes, thus the next service cycle starts a theme judgement run (`run_theme_judgement_if_due`), which computes the signatures of the personal knowledge bases.
   - The three changes are one savepoint. When a database error occurs, nothing changes, the log gets a warning, the start continues, and the next `init_db` call tries again. Until then the theme judgement run fails at the write of a signature (`ON CONFLICT(kb_id, knowledge_type)` needs the new key).
 - **[code]** The v28 DDL of `kb_signatures` has the new key, thus a new database and a migrated database have the same table. `src/claire/store/themes.py::save_signature` writes one row for each knowledge base and knowledge type; `delete_signature` deletes each row of a knowledge base; `load_signatures` gives one row for each knowledge base and knowledge type (a caller that keys the rows by `kb_id` reads a shared knowledge base, which has one row).
 - **[test]** `tests/test_schema_v87_signature_per_knowledge_type.py` (a version 86 database with signature rows of a shared and a personal knowledge base and computed and pinned memberships; a second start changes nothing; a new database has the same table).
+
+## v88 (worldview provenance and dispute tracking)
+
+Basis: [`WORLDVIEW_INTEGRITY_AND_CURATION_UX_DESIGN.md`](../design/WORLDVIEW_INTEGRITY_AND_CURATION_UX_DESIGN.md). Adds provenance (`worldview_source`) and cross-document dispute flags (`worldview_disputed`) so human curation persists cleanly across re-extractions and surfaces conflicts for review.
+
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `88`. `src/claire/store/db.py::_migrate_v88_worldview_curation_and_dispute` runs idempotently at each `init_db` call (`PRINCIPLES.md` A3):
+  - Adds `worldview_source TEXT CHECK (worldview_source IN ('extracted', 'llm_judged', 'human_curated'))` to `entities`, `propositions`, and `proposition_evidence`.
+  - Adds `worldview_disputed INTEGER NOT NULL DEFAULT 0` to `propositions` and backfills `worldview_disputed = 1` where active evidence rows disagree (`real` vs `fictional`) and `COALESCE(worldview_source, '') != 'human_curated'`.
+  - `src/claire/store/db.py::sync_proposition_worldview` sets `worldview_disputed` and computes `worldview_source` (`human_curated` > `extracted` > `llm_judged`), preserving `human_curated` decisions on `entities`, `propositions`, and `proposition_evidence`.
+- **[code]** `src/claire/collaboration/worldview.py::set_entity_worldview` and `src/claire/collaboration/worldview.py::set_proposition_worldview` persist `worldview_source = 'human_curated'`, clear `worldview_disputed = 0` on curated propositions, strip `wd:Q...` identifiers on `fictional` curation (`I2`), refresh relation worldviews, and revalidate cross-layer bridges (`layer_bridges.on_worldview_changed`).
+- **[test]** `tests/test_worldview_api_mcp.py`.

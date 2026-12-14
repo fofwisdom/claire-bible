@@ -2249,8 +2249,106 @@ function wvBadge(unit){
 function wvFictionMark(worldview){
   return (window.ClaireUi && typeof window.ClaireUi.fictionMark === 'function') ? window.ClaireUi.fictionMark(worldview) : '';
 }
+function wvDisputedMark(disputed){
+  return (window.ClaireUi && typeof window.ClaireUi.worldviewDisputedMark === 'function') ? window.ClaireUi.worldviewDisputedMark(disputed) : '';
+}
+function wvSourceHint(source){
+  return (window.ClaireUi && typeof window.ClaireUi.worldviewSourceHint === 'function') ? window.ClaireUi.worldviewSourceHint(source) : '';
+}
+function wvSegControlHtml(opts){
+  return (window.ClaireUi && typeof window.ClaireUi.worldviewSegmentedHtml === 'function') ? window.ClaireUi.worldviewSegmentedHtml(opts) : '';
+}
 function wvCountsHtml(counts){
   return (window.ClaireUi && typeof window.ClaireUi.statementCountsHtml === 'function') ? window.ClaireUi.statementCountsHtml(counts) : '';
+}
+function currentWorldviewKbRef(detail){
+  if(detail && detail.kb_number) return String(detail.kb_number);
+  const kbNum = typeof currentKbNumber === 'function' ? currentKbNumber() : '';
+  return kbNum || (canMaintain() ? 'personal' : '');
+}
+async function curateWorldviewUnit(kind, targetId, nextWorldview, btn, entityIdForRefresh){
+  if(!targetId || (nextWorldview !== 'real' && nextWorldview !== 'fictional')) return;
+  const group = btn && btn.closest ? btn.closest('[data-wv-curate-id]') : null;
+  const detail = currentNodeData || entDetail;
+  const kbRef = currentWorldviewKbRef(detail);
+  if(!kbRef) return;
+  const buttons = group ? [...group.querySelectorAll('button')] : (btn ? [btn] : []);
+  buttons.forEach(b => { b.disabled = true; });
+  const segment = kind === 'proposition' ? 'propositions' : 'entities';
+  const url = rootUrl('api/v1/kbs/' + encodeURIComponent(kbRef) + '/' + segment + '/' + encodeURIComponent(targetId) + '/worldview');
+  try{
+    const res = window.ClaireUi && typeof window.ClaireUi.request === 'function'
+      ? await window.ClaireUi.request(url, { method: 'PATCH', body: { worldview: nextWorldview } })
+      : await fetch(url, { method: 'PATCH', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ worldview: nextWorldview }) }).then(async r => ({ ok: r.ok, status: r.status, data: await r.json().catch(() => null) }));
+    if(!res || !res.ok){
+      const errMsg = (window.ClaireUi && typeof window.ClaireUi.errorText === 'function') ? window.ClaireUi.errorText(res) : String((res && res.data && res.data.error && res.data.error.message) || (res && res.status) || 'error');
+      const fullErr = tr('worldview.unit.curate_error', { error: errMsg });
+      if(window.ClaireUi && typeof window.ClaireUi.toast === 'function') window.ClaireUi.toast(fullErr, 'danger');
+      if(window.ClaireUi && typeof window.ClaireUi.announce === 'function') window.ClaireUi.announce(fullErr);
+      buttons.forEach(b => { b.disabled = false; });
+      return;
+    }
+    const wvLabel = tr('worldview.unit.' + nextWorldview);
+    const refreshId = entityIdForRefresh || (detail && detail.id) || (kind === 'entity' ? targetId : selectedNodeId);
+    const entName = (detail && detail.name) || refreshId || '';
+    const okMsg = kind === 'proposition' ? tr('worldview.statement.curate_saved', { worldview: wvLabel }) : tr('worldview.unit.curate_saved', { name: entName, worldview: wvLabel });
+    if(window.ClaireUi && typeof window.ClaireUi.announce === 'function') window.ClaireUi.announce(okMsg);
+    if(window.ClaireUi && typeof window.ClaireUi.toast === 'function') window.ClaireUi.toast(okMsg, 'ok');
+    if(typeof refreshGraph === 'function') refreshGraph();
+    if(refreshId) loadNode(refreshId, false, false);
+  }catch(_){
+    buttons.forEach(b => { b.disabled = false; });
+  }
+}
+async function openWikidataExportModal(entityId){
+  const detail = currentNodeData || entDetail;
+  const kbRef = currentWorldviewKbRef(detail);
+  if(!kbRef || !entityId || !window.ClaireUi || typeof window.ClaireUi.openDialog !== 'function') return;
+  const url = rootUrl('api/v1/kbs/' + encodeURIComponent(kbRef) + '/entities/' + encodeURIComponent(entityId) + '/wikidata-export');
+  const res = await window.ClaireUi.request(url);
+  if(!res.ok || !res.data){
+    window.ClaireUi.toast(window.ClaireUi.errorText(res), 'danger');
+    return;
+  }
+  const qid = res.data.qid || '';
+  const qs = res.data.quickstatements || '';
+  const body = document.createElement('div');
+  body.className = 'claire-panel-inner';
+  if(qs){
+    const pre = document.createElement('pre');
+    pre.className = 'wv-qs-pre';
+    pre.setAttribute('data-wikidata-qs-text', '1');
+    pre.textContent = qs;
+    body.appendChild(pre);
+  } else {
+    const emptyNote = document.createElement('p');
+    emptyNote.className = 'claire-hint';
+    emptyNote.textContent = tr('worldview.unit.wikidata_export_empty');
+    body.appendChild(emptyNote);
+  }
+  const copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.className = 'claire-btn pri';
+  copyBtn.textContent = tr('worldview.unit.wikidata_export_copy');
+  copyBtn.disabled = !qs;
+  copyBtn.addEventListener('click', () => {
+    if(!qs) return;
+    const done = () => {
+      const copiedMsg = tr('worldview.unit.wikidata_export_copied');
+      window.ClaireUi.toast(copiedMsg, 'ok');
+      window.ClaireUi.announce(copiedMsg);
+    };
+    if(navigator.clipboard && typeof navigator.clipboard.writeText === 'function'){
+      navigator.clipboard.writeText(qs).then(done).catch(() => {});
+    }
+  });
+  window.ClaireUi.openDialog({
+    title: tr('worldview.unit.wikidata_export_heading', { qid }),
+    icon: 'external',
+    bodyEl: body,
+    extraFooterButtons: qs ? [copyBtn] : [],
+    cancelLabel: tr('worldview.unit.wikidata_export_close')
+  });
 }
 
 let nodeLoadSeq = 0;
@@ -2346,6 +2444,17 @@ panel.addEventListener('click', e => {
   }
   const read = e.target.closest('.srcread');
   if(read){ openReader(read.dataset.readDoc); setCenterView('reader'); return; }
+  const wvBtn = e.target.closest('[data-wv-set]');
+  if(wvBtn){
+    const grp = wvBtn.closest('[data-wv-curate-id]');
+    if(grp) curateWorldviewUnit(grp.dataset.wvCurateKind, grp.dataset.wvCurateId, wvBtn.dataset.wvSet, wvBtn, currentNodeData && currentNodeData.id);
+    return;
+  }
+  const qsBtn = e.target.closest('[data-wikidata-export]');
+  if(qsBtn){
+    openWikidataExportModal(qsBtn.dataset.wikidataExport);
+    return;
+  }
   const t = e.target.closest('.srctitle'); if(!t) return;
   const body = document.getElementById(t.getAttribute('aria-controls')); if(!body) return;
   const open = body.hidden;
@@ -2391,10 +2500,17 @@ function renderPanel(d){
   // The node header (name, type, action buttons) stays in view while the panel scrolls.
   h+='<div class="nodehead">';
   const nodeWv = wvBadge(d);
-  h+='<h2>'+esc(d.name)+(nodeWv ? ' '+nodeWv : '')+' <small>'+esc(d.type)+(d.provisional?' <span data-icon="warning"></span>provisional':'')+'</small></h2>';
+  const nodeSrcHint = wvSourceHint(d.worldview_source);
+  h+='<h2>'+esc(d.name)+(nodeWv ? ' '+nodeWv : '')+(nodeSrcHint ? ' '+nodeSrcHint : '')+' <small>'+esc(d.type)+(d.provisional?' <span data-icon="warning"></span>provisional':'')+'</small></h2>';
   const isIsolated = (isolatedNodeId === d.id);
   const isoBtn = '<button type="button" class="sec node-isolate-btn '+(isIsolated?'active':'')+'" onclick="toggleNodeIsolation('+jsArg(d.id)+')" title="' + tr("ws.node.isolate_title") + '">'+(isIsolated?tr("ws.node.isolate_off"):'<span data-icon="search"></span> ' + tr("ws.node.isolate_on"))+'</button>';
   h+='<div class="node-actions-bar">';
+  if(d.can_edit_worldview && !isThemeWorkspace()){
+    h+=wvSegControlHtml({ kind: 'entity', id: d.id, worldview: d.worldview });
+  }
+  if(d.worldview === 'real' && d.wikidata_qid){
+    h+='<button type="button" class="sec" id="node-wikidata-export-btn" data-wikidata-export="' + esc(d.id) + '" data-wikidata-qid="' + esc(d.wikidata_qid) + '" title="' + esc(tr("worldview.unit.wikidata_export_title")) + '"><span data-icon="external"></span> ' + esc(tr("worldview.unit.wikidata_export")) + '</button>';
+  }
   h+=isoBtn;
   // The address of the entity (/entity/{token}): copy it, and in a knowledge base that is not public, set link access.
   if(d.address && d.address.path){
@@ -4995,9 +5111,22 @@ function entItemHtml(n){
 }
 function entBodyHtml(n){
   const d = entDetail;
-  let h = '<button type="button" class="sec entgo" data-ent-act="go">' + tr("ws.ent.show_in_graph") + '</button>';
+  let h = '<div class="wv-curation-row">';
+  h += '<button type="button" class="sec entgo" data-ent-act="go">' + tr("ws.ent.show_in_graph") + '</button>';
+  if(d && !d.error){
+    const entSrcHint = wvSourceHint(d.worldview_source);
+    if(entSrcHint) h += entSrcHint;
+    if(d.can_edit_worldview && !isThemeWorkspace()){
+      h += wvSegControlHtml({ kind: 'entity', id: d.id, worldview: d.worldview, compact: true });
+    }
+    if(d.worldview === 'real' && d.wikidata_qid){
+      h += '<button type="button" class="sec" data-wikidata-export="' + esc(d.id) + '" data-wikidata-qid="' + esc(d.wikidata_qid) + '" title="' + esc(tr("worldview.unit.wikidata_export_title")) + '">' + esc(tr("worldview.unit.wikidata_export")) + '</button>';
+    }
+  }
+  h += '</div>';
   if(!d) return h + '<p class="hint">' + tr("ws.list.loading") + '</p>';
   if(d.error) return h + '<p class="hint">' + (d.failed ? tr("ws.ent.load_failed") : tr("ws.node.not_found")) + '</p>';
+  const canEditWv = Boolean(d.can_edit_worldview && !isThemeWorkspace());
   const obs = d.observations || [], nb = d.neighbors || [];
   h += '<h4>' + tr("ws.ent.observations") + '</h4>';
   if(!obs.length) h += '<p class="hint">' + tr("ws.ent.no_observations") + '</p>';
@@ -5005,7 +5134,16 @@ function entBodyHtml(n){
     const shownObs = entObsAll ? obs : obs.slice(0, ENT_OBS_PREVIEW);
     // observation_worldviews has one item for each observation, in the same order: a fictional statement has a mark.
     const obsWv = Array.isArray(d.observation_worldviews) ? d.observation_worldviews : [];
-    h += '<ul class="entobs">' + shownObs.map((o, i) => { const mark = wvFictionMark(obsWv[i]); return '<li>' + esc(o) + (mark ? ' ' + mark : '') + '</li>'; }).join('') + '</ul>';
+    const obsPropIds = Array.isArray(d.observation_proposition_ids) ? d.observation_proposition_ids : [];
+    const obsSrc = Array.isArray(d.observation_worldview_sources) ? d.observation_worldview_sources : [];
+    const obsDisp = Array.isArray(d.observation_worldview_disputed) ? d.observation_worldview_disputed : [];
+    h += '<ul class="entobs">' + shownObs.map((o, i) => {
+      const mark = wvFictionMark(obsWv[i]);
+      const disp = wvDisputedMark(obsDisp[i]);
+      const srcH = wvSourceHint(obsSrc[i]);
+      const seg = (canEditWv && obsPropIds[i]) ? ' ' + wvSegControlHtml({ kind: 'proposition', id: obsPropIds[i], worldview: obsWv[i], compact: true }) : '';
+      return '<li>' + esc(o) + (mark ? ' ' + mark : '') + (disp ? ' ' + disp : '') + (srcH ? ' ' + srcH : '') + seg + '</li>';
+    }).join('') + '</ul>';
     if(obs.length > shownObs.length) h += '<button type="button" class="entmore" data-ent-act="more">' + tr('ws.ent.more', { count: obs.length - shownObs.length }) + '</button>';
   }
   h += '<h4>' + tr('ws.ent.connections', { count: nb.length }) + '</h4>';
@@ -5016,7 +5154,14 @@ function entBodyHtml(n){
   [...groups.entries()].sort((a, b) => b[1].length - a[1].length || String(a[0]).localeCompare(String(b[0]))).forEach(g => {
     const relOpen = entRelOpen.has(String(g[0])) ? entRelOpen.get(String(g[0])) : g[1].length <= ENT_REL_GROUP_OPEN_MAX;
     h += '<details class="entrel" data-rel="' + esc(g[0]) + '"' + (relOpen ? ' open' : '') + '><summary><span class="rel">' + esc(g[0]) + '</span> <span class="entrel-count">' + g[1].length + '</span></summary><ul>';
-    h += g[1].map(x => { const mark = wvFictionMark(x.relation_worldview), nbNode = (allNodes && typeof allNodes.get === 'function') ? allNodes.get(x.id) : null; return '<li>' + (x.dir == 'out' ? '→' : '←') + ' <a href="#" data-ent-go="' + esc(x.id) + '">' + esc(x.name) + '</a>' + (nbNode ? entWvBadge(nbNode) : '') + ' <small>' + esc(x.type) + '</small>' + (mark ? ' ' + mark : '') + '</li>'; }).join('') + '</ul></details>';
+    h += g[1].map(x => {
+      const mark = wvFictionMark(x.relation_worldview);
+      const disp = wvDisputedMark(x.worldview_disputed);
+      const srcH = wvSourceHint(x.worldview_source);
+      const seg = (canEditWv && x.proposition_id) ? ' ' + wvSegControlHtml({ kind: 'proposition', id: x.proposition_id, worldview: x.relation_worldview, compact: true }) : '';
+      const nbNode = (allNodes && typeof allNodes.get === 'function') ? allNodes.get(x.id) : null;
+      return '<li>' + (x.dir == 'out' ? '→' : '←') + ' <a href="#" data-ent-go="' + esc(x.id) + '">' + esc(x.name) + '</a>' + (nbNode ? entWvBadge(nbNode) : '') + ' <small>' + esc(x.type) + '</small>' + (mark ? ' ' + mark : '') + (disp ? ' ' + disp : '') + (srcH ? ' ' + srcH : '') + seg + '</li>';
+    }).join('') + '</ul></details>';
   });
   return h;
 }
@@ -5088,7 +5233,7 @@ function renderEntityList(){
   if(entOutId != null) items.unshift(pinNode);
   renderEntityChips(ctx);
   const key = ['ent', entSort, curMinDeg, activeDoc || '', highlightSet ? [...highlightSet].join(',') : '', ctx.isolatedSet ? isolatedNodeId : '', ctx.pathActive ? [...pathNodes].join(',') : ''].join('|');
-  const sig = key + '#' + items.map(n => n.id + ':' + n.degree + ':' + n.label + ':' + n.group).join(';') + '#' + [entOutId, entOpenId, selectedNodeId, entObsAll].join('|');
+  const sig = key + '#' + items.map(n => n.id + ':' + n.degree + ':' + n.label + ':' + n.group + ':' + (n.unitWorldview || '') + ':' + (n.mixed ? '1' : '0')).join(';') + '#' + [entOutId, entOpenId, selectedNodeId, entObsAll].join('|');
   const scrollId = entScrollToId; entScrollToId = null;
   const el = document.getElementById('entlist');
   if(sig !== entLastSig || entDetail !== entLastDetail){
@@ -5161,6 +5306,21 @@ function selectEntity(id){
 function onEntListClick(e){
   const item = e.target.closest('.entitem'); if(!item) return;
   const id = item.dataset.entId;
+  const wvBtn = e.target.closest('[data-wv-set]');
+  if(wvBtn){
+    e.preventDefault();
+    e.stopPropagation();
+    const grp = wvBtn.closest('[data-wv-curate-id]');
+    if(grp) curateWorldviewUnit(grp.dataset.wvCurateKind, grp.dataset.wvCurateId, wvBtn.dataset.wvSet, wvBtn, id);
+    return;
+  }
+  const qsBtn = e.target.closest('[data-wikidata-export]');
+  if(qsBtn){
+    e.preventDefault();
+    e.stopPropagation();
+    openWikidataExportModal(qsBtn.dataset.wikidataExport);
+    return;
+  }
   const go = e.target.closest('[data-ent-go]');
   if(go){ e.preventDefault(); selectEntity(go.dataset.entGo); const nr = entRowEl(go.dataset.entGo); if(nr) nr.querySelector('.entrow').focus({preventScroll: true}); return; }
   const sum = e.target.closest('details.entrel > summary');

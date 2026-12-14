@@ -1557,6 +1557,185 @@ paths:
             type: boolean
             default: false
           description: "Include read-only cross-layer bridge metadata."
+  "/api/v1/kbs/{kb}/entities/{entity_id}/worldview":
+    patch:
+      tags:
+        - "Graph & Search"
+      summary: "Curate entity worldview"
+      description: "Set the worldview of an entity to `real` or `fictional` with `worldview_source='human_curated'`. Setting `fictional` strips any `wd:Q...` identifier in `same_as`."
+      operationId: v1PatchEntityWorldview
+      x-claire-access: owner
+      x-claire-surface: system
+      x-claire-capability: maintain
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Curate entity worldview"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EntityWorldviewResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: "Request payload failed schema validation."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: entity_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Entity identifier (e.g. ent_0123456789ab)."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SetWorldviewRequest"
+  "/api/v1/kbs/{kb}/propositions/{proposition_id}/worldview":
+    patch:
+      tags:
+        - "Graph & Search"
+      summary: "Curate proposition worldview"
+      description: "Set the worldview of a proposition and its evidence rows to `real` or `fictional` with `worldview_source='human_curated'`, clearing any worldview dispute and updating endpoint `mixed` flags."
+      operationId: v1PatchPropositionWorldview
+      x-claire-access: owner
+      x-claire-surface: system
+      x-claire-capability: maintain
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Curate proposition worldview"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/PropositionWorldviewResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: "Request payload failed schema validation."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: proposition_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Canonical proposition ID."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SetWorldviewRequest"
+  "/api/v1/kbs/{kb}/entities/{entity_id}/wikidata-export":
+    get:
+      tags:
+        - "Graph & Search"
+      summary: "Export entity real-world facts as QuickStatements v1"
+      description: "Return Wikidata QuickStatements v1 lines for active `real` TBox relations of a `real` entity that holds a `wd:Q...` identifier in `same_as`."
+      operationId: v1ExportEntityWikidata
+      x-claire-access: read
+      x-claire-surface: system
+      x-claire-capability: read
+      security:
+        - OAuth2:
+            - readonly
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Export entity real-world facts as QuickStatements v1"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WikidataExportResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: "Request payload failed schema validation."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: entity_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Entity identifier (e.g. ent_0123456789ab)."
   "/api/v1/kbs/{kb}/entities/{entity_id}/neighbors":
     get:
       tags:
@@ -5661,6 +5840,12 @@ components:
             - type: "null"
           default: null
           title: "Approval Rate"
+        worldview_rejections:
+          anyOf:
+            - type: integer
+            - type: "null"
+          default: null
+          title: "Worldview Rejections"
       required:
         - level
       title: ContributionReputationSummary
@@ -5776,6 +5961,11 @@ components:
             - type: "null"
           default: null
           title: "Review Help"
+        worldview_projection:
+          anyOf:
+            - "$ref": "#/components/schemas/WorldviewProjectionSummary"
+            - type: "null"
+          default: null
       required:
         - number
         - origin
@@ -6509,6 +6699,10 @@ components:
           default: false
           title: "Raw Truncated"
           type: boolean
+        can_edit_worldview:
+          default: false
+          title: "Can Edit Worldview"
+          type: boolean
         meta:
           additionalProperties: true
           title: Meta
@@ -6573,6 +6767,17 @@ components:
             - type: "null"
           description: "Effective worldview of the entity in its knowledge base. Null when it is not judged in a personal knowledge base."
           title: Worldview
+        worldview_source:
+          anyOf:
+            - enum:
+                - extracted
+                - llm_judged
+                - human_curated
+              type: string
+            - type: "null"
+          default: null
+          description: "Provenance of the entity's worldview judgement (`extracted`, `llm_judged`, or `human_curated`)."
+          title: "Worldview Source"
         mixed:
           description: "True when the entity is real and has one or more active fictional propositions."
           title: Mixed
@@ -7553,6 +7758,32 @@ components:
               - type: "null"
           title: "Observation Worldviews"
           type: array
+        observation_proposition_ids:
+          description: "Active proposition ID for each item of `observations`, in the same order."
+          items:
+            anyOf:
+              - type: string
+              - type: "null"
+          title: "Observation Proposition Ids"
+          type: array
+        observation_worldview_sources:
+          description: "Provenance of the worldview judgement for each item of `observations`, in the same order."
+          items:
+            anyOf:
+              - enum:
+                  - extracted
+                  - llm_judged
+                  - human_curated
+                type: string
+              - type: "null"
+          title: "Observation Worldview Sources"
+          type: array
+        observation_worldview_disputed:
+          description: "Whether each item of `observations` has conflicting worldview evidence across documents."
+          items:
+            type: boolean
+          title: "Observation Worldview Disputed"
+          type: array
         provisional:
           title: Provisional
           type: boolean
@@ -7566,10 +7797,32 @@ components:
           default: null
           description: "Effective worldview of the entity in its knowledge base. Absent when it is not judged in a personal knowledge base."
           title: Worldview
+        worldview_source:
+          anyOf:
+            - enum:
+                - extracted
+                - llm_judged
+                - human_curated
+              type: string
+            - type: "null"
+          default: null
+          description: "Provenance of the entity's worldview judgement (`extracted`, `llm_judged`, or `human_curated`)."
+          title: "Worldview Source"
         mixed:
           description: "True when the entity is real and has one or more active fictional propositions."
           title: Mixed
           type: boolean
+        can_edit_worldview:
+          default: false
+          title: "Can Edit Worldview"
+          type: boolean
+        wikidata_qid:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          description: "Canonical Wikidata QID (e.g. `Q937`) when this real entity has a Wikidata identifier in `same_as`."
+          title: "Wikidata Qid"
         permalink:
           anyOf:
             - type: string
@@ -7657,6 +7910,12 @@ components:
         id:
           title: Id
           type: string
+        proposition_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Proposition Id"
         name:
           title: Name
           type: string
@@ -7701,6 +7960,21 @@ components:
           default: null
           description: "Effective worldview of the relation in its knowledge base. Absent when it is not judged in a personal knowledge base."
           title: "Relation Worldview"
+        worldview_source:
+          anyOf:
+            - enum:
+                - extracted
+                - llm_judged
+                - human_curated
+              type: string
+            - type: "null"
+          default: null
+          description: "Provenance of the relation's worldview judgement (`extracted`, `llm_judged`, or `human_curated`)."
+          title: "Worldview Source"
+        worldview_disputed:
+          default: false
+          title: "Worldview Disputed"
+          type: boolean
       required:
         - id
         - name
@@ -7776,6 +8050,40 @@ components:
         - title
         - summary
       title: EntitySourceDocument
+      type: object
+    EntityWorldviewResponse:
+      additionalProperties: false
+      description: "Response for `PATCH /api/v1/kbs/{kb}/entities/{entity_id}/worldview`."
+      properties:
+        entity_id:
+          title: "Entity Id"
+          type: string
+        worldview:
+          enum:
+            - real
+            - fictional
+          title: Worldview
+          type: string
+        worldview_source:
+          enum:
+            - extracted
+            - llm_judged
+            - human_curated
+          title: "Worldview Source"
+          type: string
+        mixed:
+          title: Mixed
+          type: boolean
+        same_as_stripped:
+          default: false
+          title: "Same As Stripped"
+          type: boolean
+      required:
+        - entity_id
+        - worldview
+        - worldview_source
+        - mixed
+      title: EntityWorldviewResponse
       type: object
     ErrorDetail:
       additionalProperties: false
@@ -9187,6 +9495,17 @@ components:
             - type: "null"
           description: "Effective worldview of the entity in its knowledge base. Null when it is not judged in a personal knowledge base."
           title: Worldview
+        worldview_source:
+          anyOf:
+            - enum:
+                - extracted
+                - llm_judged
+                - human_curated
+              type: string
+            - type: "null"
+          default: null
+          description: "Provenance of the entity's worldview judgement (`extracted`, `llm_judged`, or `human_curated`)."
+          title: "Worldview Source"
         mixed:
           description: "True when the entity is real and has one or more active fictional propositions."
           title: Mixed
@@ -9332,6 +9651,12 @@ components:
         id:
           title: Id
           type: string
+        proposition_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Proposition Id"
         source_id:
           title: "Source Id"
           type: string
@@ -9392,6 +9717,21 @@ components:
             - type: "null"
           description: "Effective worldview of the relation in its knowledge base. Null when it is not judged in a personal knowledge base."
           title: Worldview
+        worldview_source:
+          anyOf:
+            - enum:
+                - extracted
+                - llm_judged
+                - human_curated
+              type: string
+            - type: "null"
+          default: null
+          description: "Provenance of the relation's worldview judgement (`extracted`, `llm_judged`, or `human_curated`)."
+          title: "Worldview Source"
+        worldview_disputed:
+          default: false
+          title: "Worldview Disputed"
+          type: boolean
       required:
         - id
         - source_id
@@ -9584,6 +9924,10 @@ components:
           type: array
         stats:
           "$ref": "#/components/schemas/GraphStats"
+        can_edit_worldview:
+          default: false
+          title: "Can Edit Worldview"
+          type: boolean
         layers:
           anyOf:
             - items:
@@ -10714,12 +11058,75 @@ components:
           default: null
           description: "Effective worldview of the proposition in its knowledge base. Absent when it is not judged in a personal knowledge base."
           title: Worldview
+        worldview_source:
+          anyOf:
+            - enum:
+                - extracted
+                - llm_judged
+                - human_curated
+              type: string
+            - type: "null"
+          default: null
+          description: "Provenance of the proposition's worldview judgement (`extracted`, `llm_judged`, or `human_curated`)."
+          title: "Worldview Source"
+        worldview_disputed:
+          default: false
+          title: "Worldview Disputed"
+          type: boolean
       required:
         - id
         - predicate
         - origin
         - confidence
       title: PropositionItem
+      type: object
+    PropositionWorldviewResponse:
+      additionalProperties: false
+      description: "Response for `PATCH /api/v1/kbs/{kb}/propositions/{proposition_id}/worldview`."
+      properties:
+        proposition_id:
+          title: "Proposition Id"
+          type: string
+        worldview:
+          enum:
+            - real
+            - fictional
+          title: Worldview
+          type: string
+        worldview_source:
+          enum:
+            - extracted
+            - llm_judged
+            - human_curated
+          title: "Worldview Source"
+          type: string
+        worldview_disputed:
+          default: false
+          title: "Worldview Disputed"
+          type: boolean
+        subject_entity_id:
+          title: "Subject Entity Id"
+          type: string
+        object_entity_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Object Entity Id"
+        subject_mixed:
+          title: "Subject Mixed"
+          type: boolean
+        object_mixed:
+          default: false
+          title: "Object Mixed"
+          type: boolean
+      required:
+        - proposition_id
+        - worldview
+        - worldview_source
+        - subject_entity_id
+        - subject_mixed
+      title: PropositionWorldviewResponse
       type: object
     RemoveContributionRequest:
       additionalProperties: false
@@ -10927,6 +11334,25 @@ components:
       required:
         - mode
       title: ServerModeInfo
+      type: object
+    SetWorldviewRequest:
+      additionalProperties: false
+      description: "Request body for `PATCH /api/v1/kbs/{kb}/entities/{entity_id}/worldview` and `PATCH /api/v1/kbs/{kb}/propositions/{proposition_id}/worldview`."
+      properties:
+        worldview:
+          enum:
+            - real
+            - fictional
+          title: Worldview
+          type: string
+        reason:
+          default: ""
+          maxLength: 500
+          title: Reason
+          type: string
+      required:
+        - worldview
+      title: SetWorldviewRequest
       type: object
     StatementCounts:
       additionalProperties: false
@@ -11761,6 +12187,21 @@ components:
           default: null
       title: UpdateMemberResponse
       type: object
+    WikidataExportResponse:
+      additionalProperties: false
+      description: "Response for `GET /api/v1/kbs/{kb}/entities/{entity_id}/wikidata-export`."
+      properties:
+        qid:
+          title: Qid
+          type: string
+        quickstatements:
+          title: Quickstatements
+          type: string
+      required:
+        - qid
+        - quickstatements
+      title: WikidataExportResponse
+      type: object
     WithdrawContributionResponse:
       additionalProperties: false
       description: "Response for `DELETE /api/v1/kbs/{kb}/contributions/{number}`."
@@ -11916,6 +12357,28 @@ components:
         - cancelled
         - stopped_reason
       title: WorldviewJudgementResponse
+      type: object
+    WorldviewProjectionSummary:
+      additionalProperties: false
+      description: "Summary of real-KB worldview projection recorded during document contribution copy."
+      properties:
+        projected:
+          default: false
+          title: Projected
+          type: boolean
+        kept_statements:
+          default: 0
+          title: "Kept Statements"
+          type: integer
+        dropped_statements:
+          default: 0
+          title: "Dropped Statements"
+          type: integer
+        requires_text_review:
+          default: false
+          title: "Requires Text Review"
+          type: boolean
+      title: WorldviewProjectionSummary
       type: object
     claire__api__v1__document_merge__DocumentMergeMemberItem:
       additionalProperties: false
