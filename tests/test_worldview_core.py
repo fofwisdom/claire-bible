@@ -195,9 +195,9 @@ def test_mixed_entities_and_the_statement_counts_of_a_document_are_derived() -> 
         dbm.upsert_relation(conn, Relation(id="r-fic3", type="related_to", source_id="pierre", target_id="paris", sources=[d_novel]), kb_id=PERSONAL, worldview="fictional")
         dbm.upsert_relation(conn, Relation(id="r-none", type="related_to", source_id="unknown", target_id="paris", sources=[d_novel]), kb_id=PERSONAL)
 
-        # A real entity with a fictional statement about it (it is the subject) is mixed. A fictional entity, a real entity that is only the object of a fictional statement (Paris), and an entity that is not judged are not.
-        assert worldview.mixed_entity_ids(conn, PERSONAL) == {"napoleon"}
-        assert worldview.mixed_entity_ids(conn, PERSONAL, ["paris", "pierre", "unknown"]) == set()
+        # A real entity with a fictional statement about it (either as subject or as object) is mixed. A fictional entity and an entity that is not judged are not.
+        assert worldview.mixed_entity_ids(conn, PERSONAL) == {"napoleon", "paris"}
+        assert worldview.mixed_entity_ids(conn, PERSONAL, ["paris", "pierre", "unknown"]) == {"paris"}
         assert worldview.entity_is_mixed(conn, "napoleon", kb_id=PERSONAL) is True
         assert worldview.entity_is_mixed(conn, "pierre", kb_id=PERSONAL) is False
         assert worldview.mixed_entity_ids(conn, SHARED_REAL) == set()

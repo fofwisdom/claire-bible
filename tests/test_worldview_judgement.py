@@ -199,9 +199,9 @@ def test_an_old_document_becomes_judged_with_one_provider_call(tmp_path: Path) -
     # A new extractions row holds the judged content; the texts do not change, and the old row stays.
     new = _latest_extraction(conn, "doc_old_1")
     assert new["id"] == result.extraction_id and new["id"] != old["id"] and result.based_on_extraction_id == old["id"]
-    assert (new["provider"], new["model"], new["prompt_version"]) == ("fake-judge", "fake-judge-model", "worldview-judge-v1")
+    assert (new["provider"], new["model"], new["prompt_version"]) == ("fake-judge", "fake-judge-model", WORLDVIEW_JUDGE_PROMPT_VERSION)
     judged = json.loads(new["raw_response"])
-    assert judged["worldview_judgement"] == {"based_on_extraction_id": old["id"], "prompt_version": "worldview-judge-v1"}
+    assert judged["worldview_judgement"] == {"based_on_extraction_id": old["id"], "prompt_version": WORLDVIEW_JUDGE_PROMPT_VERSION}
     assert judged["summary"] == _OLD_CONTENT["summary"]
     assert judged["entities"][0] == {"name": "런던", "type": "Place", "aliases": [], "worldview": "real", "observations": ["영국의 수도이다"], "fictional_observations": ["불꽃용이 사는 도시이다"]}
     assert judged["entities"][1] == {"name": "불꽃용", "type": "Person", "aliases": [], "worldview": "fictional", "observations": ["소설 연대기의 등장인물이다"], "fictional_observations": []}
@@ -402,7 +402,7 @@ def test_gemini_judge_worldview_sends_the_shared_rules_in_strict_json_mode() -> 
     assert [(e.index, e.worldview) for e in result.entities] == [(0, "real"), (0, "fictional")]
     assert result.relations == []
     assert result.rejected_items == ["entities[2]: worldview: Input should be 'real' or 'fictional'", "relations: missing"]
-    assert (result.model, result.prompt_version) == ("gemini-3.1-flash-lite", "worldview-judge-v1")
+    assert (result.model, result.prompt_version) == ("gemini-3.1-flash-lite", WORLDVIEW_JUDGE_PROMPT_VERSION)
 
     p.client.interactions.create.return_value = SimpleNamespace(output_text="[]")
     with pytest.raises(WorldviewJudgementError):

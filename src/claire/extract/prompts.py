@@ -34,7 +34,8 @@ def _validate_worldview(worldview: str) -> Worldview:
 # v13: 초록(summary)에는 괄호 표현을 쓰지 않고, observations와 key_claims의 설명 괄호는 앞말과 한 칸 띄어 쓴다 (owner, 2026-12-10).
 # v14: exclude bibliography/reference lists, acknowledgements/funding notices, author biographies, boilerplate, and raw timestamp/log dumps from extraction and document summary prompts.
 # v15: one extraction prompt for a personal knowledge base that extracts real and in-universe knowledge together and judges each unit: `worldview` of each entity and relation, `observations` (real) and `fictional_observations`. No `worldview_hint` and no fictional prompt variant (docs/design/KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 5).
-PROMPT_VERSION = "extract-v15"
+# v16: clarify referential/diegetic worldview framing (real-world assertions/claims/hypotheses/reports/metadata vs in-universe narrative statements) and illustrative placeholders (Alice & Bob, synthetic architecture examples -> real).
+PROMPT_VERSION = "extract-v16"
 # 프레젠테이션 저작 프롬프트 버전
 PRESENTATION_PROMPT_VERSION = "pres-v2"
 
@@ -52,12 +53,13 @@ PARENTHESES_RULE_SHORT_KO = "설명 괄호는 앞말과 한 칸 띄어 쓴다"
 PARENTHESES_RULE_SHORT_EN = "one space before an explanatory parenthesis"
 ABSTRACT_NO_PARENTHESES_EN = "Do NOT use parenthetical expressions '( )' in the summary. Do not put an original-language term, an abbreviation, an example, or a number in parentheses; write it as a part of the sentence or leave it out."
 
-# The worldview rules of a knowledge unit (rules U3 and U4 of docs/design/KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md). The extraction prompt (`extract-v15`) and the worldview judgement prompt (`worldview-judge-v1`) use the same text. A change here changes both prompts and needs a new version of both.
+# The worldview rules of a knowledge unit (rules U3 and U4 of docs/design/KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md). The extraction prompt (`extract-v16`) and the worldview judgement prompt (`worldview-judge-v2`) use the same text. A change here changes both prompts and needs a new version of both.
 WORLDVIEW_ENTITY_RULES = (
-    '  * "fictional": the thing exists only in a fiction (a character, an invented place, an invented organization, object, technology, or event).\n'
-    '  * "real": the thing exists or existed in the real world. A real person, place, or organization that a fiction uses is "real". A creative work (a novel, a film, a game) is "real", because the work exists in the real world.'
+    '  * "fictional": the thing exists or is asserted only inside a narrative/fictional universe (a character, an invented place, an invented organization, object, technology, or event).\n'
+    '  * "real": the thing is asserted about or exists in the real world (established facts, real-world claims, hypotheses, reports, and production/publication metadata, even if unverified or disputed). A real person, place, or organization that a fiction uses is "real". A creative work (a novel, a film, a game) is "real", because the work exists in the real world.\n'
+    '  * Technical/academic illustrative placeholders (such as Alice & Bob in cryptography, synthetic architecture examples, or toy examples in documentation/papers) are "real" unless the document is about a fictional narrative work.'
 )
-WORLDVIEW_RELATION_RULE = '"real" when the statement of the relation is true in the real world; "fictional" when it is true only in a fiction. It does not follow from the worldview of the two entities.'
+WORLDVIEW_RELATION_RULE = '"real" when the statement of the relation is asserted about the real world (established facts, real-world claims, hypotheses, reports, production/publication metadata, or technical/academic illustrative examples, even if unverified or disputed); "fictional" when it is true or asserted only inside a narrative/fictional universe. It does not follow from the worldview of the two entities.'
 WORLDVIEW_EXAMPLES = (
     '  * The author and the publication year of a novel are "real" statements: the novel is a "real" entity, and these statements go to its `observations` and to "real" relations.\n'
     '  * A character of the novel is a "fictional" entity.\n'
@@ -65,7 +67,7 @@ WORLDVIEW_EXAMPLES = (
     '  * "Actor A voices character C" is a "real" relation between a "real" entity and a "fictional" entity.'
 )
 # The version of the worldview judgement prompt (`judge_worldview_prompt`). The judgement gives a worldview to the units of a stored extraction that has none (docs/design/KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 14). The new `extractions` row of a judgement has this `prompt_version`.
-WORLDVIEW_JUDGE_PROMPT_VERSION = "worldview-judge-v1"
+WORLDVIEW_JUDGE_PROMPT_VERSION = "worldview-judge-v2"
 
 _SYS = """You extract a knowledge-graph fragment from a single source document for a
 personal knowledge base. The document can state real-world knowledge (tools, research, history, people, organizations, works...), in-universe knowledge of a fiction (stories, games, literature, lore, worldbuilding), or both. Extract the two kinds together, and separate them with the worldview fields below.
@@ -1150,9 +1152,9 @@ def judge_relationship_prompt(rc: RelationCandidate, *, worldview: Worldview = "
 
 
 def judge_worldview_prompt(request: WorldviewJudgementRequest) -> str:
-    """Return the prompt of the worldview judgement (`worldview-judge-v1`, docs/design/KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 14).
+    """Return the prompt of the worldview judgement (`worldview-judge-v2`, docs/design/KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 14).
 
-    The input is the summary and the units of a stored extraction that has no worldview. The model gives the worldview of each entity and each relation, and the indexes of the fictional statements of each entity. The rules are the rules of the extraction prompt (`WORLDVIEW_ENTITY_RULES`, `WORLDVIEW_RELATION_RULE`, `WORLDVIEW_EXAMPLES`).
+    The input is the document metadata/excerpts (when available), summary, and the units of a stored extraction that has no worldview. The model gives the worldview of each entity and each relation, and the indexes of the fictional statements of each entity. The rules are the rules of the extraction prompt (`WORLDVIEW_ENTITY_RULES`, `WORLDVIEW_RELATION_RULE`, `WORLDVIEW_EXAMPLES`).
     """
     import json
 
@@ -1171,26 +1173,36 @@ def judge_worldview_prompt(request: WorldviewJudgementRequest) -> str:
             for relation in request.relations
         ],
     }
+    meta_lines: list[str] = []
+    if request.title.strip():
+        meta_lines.append(f"TITLE: {request.title.strip()}")
+    if request.source_url.strip():
+        meta_lines.append(f"SOURCE_URL: {request.source_url.strip()}")
+    meta_block = ("\n".join(meta_lines) + "\n\n") if meta_lines else ""
+    windows_cleaned = [w.strip() for w in request.context_windows if isinstance(w, str) and w.strip()]
+    windows_block = ("DOCUMENT_EXCERPTS:\n" + "\n---\n".join(windows_cleaned) + "\n\n") if windows_cleaned else ""
     return (
         "You judge the worldview of the units (entities, observations, and relations) that an earlier extraction took from one source document for a personal knowledge base. "
-        "The earlier extraction did not judge the worldview. You get the summary of the document and the units, not the document text. "
+        "The earlier extraction did not judge the worldview. You get the document metadata and bounded excerpts (when available), the summary of the document, and the units. "
         "Do not add, remove, or change a unit, and do not rewrite a statement: give only the worldview of each unit.\n\n"
         "Rules:\n"
-        '- WORLDVIEW OF AN ENTITY (`worldview` of each entity, "real" or "fictional"): where the thing exists.\n'
+        '- WORLDVIEW OF AN ENTITY (`worldview` of each entity, "real" or "fictional"): where the thing exists or is referred to.\n'
         f"{WORLDVIEW_ENTITY_RULES}\n"
         '  * When a fiction only uses a real thing, the entity is "real" and its in-universe statements are fictional statements. An entity that is a fictional version of a real thing, which the document describes as a different being (for example a real emperor as a character with invented traits), is "fictional".\n'
-        "- STATEMENTS OF AN ENTITY: each statement (observation) of an entity has an index. A statement that is true in the real world is a real statement. "
-        "A statement that is true only in a fiction (an in-universe statement) is a fictional statement: put its index in `fictional_observation_indexes` of the entity. "
+        "- STATEMENTS OF AN ENTITY: each statement (observation) of an entity has an index. A statement asserted about the real world (established facts, real-world claims, hypotheses, reports, production/publication metadata, or technical/academic illustrative examples, even if unverified or disputed) is a real statement. "
+        "A statement that is true or asserted only inside a narrative/fictional universe (an in-universe statement) is a fictional statement: put its index in `fictional_observation_indexes` of the entity. "
         "The worldview of a statement does not follow from the worldview of its entity.\n"
         f'- WORLDVIEW OF A RELATION (`worldview` of each relation, "real" or "fictional"): {WORLDVIEW_RELATION_RULE}\n'
         "- WORLDVIEW EXAMPLES (`observations` are the real statements of an entity; `fictional_observations` are the statements whose indexes you put in `fictional_observation_indexes`):\n"
         f"{WORLDVIEW_EXAMPLES}\n"
-        "- FICTIONAL CANON GROUNDING: judge from the summary, the names, the types, and the statements. Do not add facts from external memory.\n"
+        "- FICTIONAL CANON GROUNDING: judge from the document metadata/excerpts, the summary, the names, the types, and the statements. Do not add facts from external memory.\n"
         "- ANSWER: give exactly one answer for each entity index and for each relation index of the input, with the index of the input. "
         "Return ONLY valid JSON of this shape:\n"
         '{"entities":[{"index":int,"worldview":"real"|"fictional","fictional_observation_indexes":[int]}],'
         '"relations":[{"index":int,"worldview":"real"|"fictional"}]}\n\n'
+        f"{meta_block}"
         f"SUMMARY:\n{request.summary.strip() or '(none)'}\n\n"
+        f"{windows_block}"
         f"UNITS:\n{json.dumps(units, ensure_ascii=False, indent=1)}\n"
     )
 

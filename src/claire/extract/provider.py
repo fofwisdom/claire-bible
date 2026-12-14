@@ -71,10 +71,10 @@ class BridgeTargetSpec(BaseModel):
         return self
 
 
-ENTITY_WORLDVIEW_DESCRIPTION = "Where the thing exists. 'fictional': the thing exists only in a fiction (a character, an invented place, organization, object, technology, or event). 'real': the thing exists or existed in the real world. A real person, place, or organization that a fiction uses is 'real'. A creative work (a novel, a film, a game) is 'real'."
-RELATION_WORLDVIEW_DESCRIPTION = "Where the statement is true. 'real': true in the real world. 'fictional': true only in a fiction. It does not follow from the worldview of the two entities: 'actor A voices character C' is 'real', 'the hero lives in London' is 'fictional'."
-OBSERVATIONS_DESCRIPTION = "Statements about the entity that are true in the real world."
-FICTIONAL_OBSERVATIONS_DESCRIPTION = "Statements about the entity that are true only in a fiction (in-universe statements)."
+ENTITY_WORLDVIEW_DESCRIPTION = "Where the thing exists or is referred to. 'fictional': exists or asserted only inside a narrative/fictional universe (a character, invented place, organization, object, technology, or event). 'real': asserted about or exists in the real world (facts, real-world claims, hypotheses, reports, publication metadata, even if unverified/disputed; creative works; technical/academic illustrative placeholders such as Alice & Bob unless the document is about a fictional narrative work)."
+RELATION_WORLDVIEW_DESCRIPTION = "Where the statement is asserted. 'real': asserted about the real world (facts, claims, hypotheses, reports, publication metadata, or technical/academic illustrative examples, even if unverified/disputed). 'fictional': true or asserted only inside a narrative/fictional universe. It does not follow from the worldview of the two entities: 'actor A voices character C' is 'real', 'the hero lives in London' is 'fictional'."
+OBSERVATIONS_DESCRIPTION = "Statements about the entity asserted in real-world discourse (facts, claims, hypotheses, reports, publication metadata, or illustrative examples)."
+FICTIONAL_OBSERVATIONS_DESCRIPTION = "Statements about the entity that are true or asserted only inside a narrative/fictional universe (in-universe statements)."
 
 
 class ExtractedEntity(BaseModel):
@@ -203,9 +203,12 @@ class WorldviewJudgementRelation(BaseModel):
 
 
 class WorldviewJudgementRequest(BaseModel):
-    """The input of ``Provider.judge_worldview``: the summary and the not-judged units of a stored extraction."""
+    """The input of ``Provider.judge_worldview``: the summary, optional document metadata/excerpts, and the not-judged units of a stored extraction."""
 
     summary: str = ""
+    title: str = ""
+    source_url: str = ""
+    context_windows: list[str] = Field(default_factory=list)
     entities: list[WorldviewJudgementEntity] = Field(default_factory=list)
     relations: list[WorldviewJudgementRelation] = Field(default_factory=list)
 
