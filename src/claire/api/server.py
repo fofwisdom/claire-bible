@@ -124,7 +124,8 @@ from .security import (
     request_id,
     resolve_optional_session_principal,
     step_up_response,
-    wrap_web_app,
+    wrap_listeners,
+    wrap_public_web_app,
 )
 
 log = logging.getLogger("claire.api")
@@ -959,12 +960,6 @@ def create_app(
                 raise HTTPException(status_code=404, detail="theme not found") from None
         else:
             answer["kb_kind"] = "personal"
-        if request.scope.get("claire.permalink_dispatch"):
-            # Only for the permalink route (PERMALINK_UNIFICATION_DESIGN.md Section 6 rule 4): ``member`` is true for the account of the personal knowledge base of the path and for an active member of its shared knowledge base.
-            try:
-                answer["member"] = _is_kb_member(request, _get_theme_settings(request)[0])
-            except HTTPException:
-                answer["member"] = False
         return JSONResponse(answer)
 
     async def stats(request: Request) -> JSONResponse:
@@ -7317,18 +7312,26 @@ def create_app(
             return None
         return f"/@{owner.username}/"
 
-    def _is_kb_member(request: Request, kb: KnowledgeBaseInfo) -> bool:
-        """True for the account of a personal knowledge base and for an active member of a shared one (PERMALINK_UNIFICATION_DESIGN.md Section 6 rule 4)."""
-        actor = _kb_actor(request, kb)
-        if actor.account_id is None:
+    def _principal_is_kb_member(principal: Principal | None, kb: KnowledgeBaseInfo) -> bool:
+        """True for the account of a personal knowledge base and for an active member of a shared one (PERMALINK_UNIFICATION_DESIGN.md Section 6 rule 4). ``principal`` is the validated session of the caller (``resolve_optional_session_principal``). A knowledge base without a workspace path has no member (``_workspace_path``)."""
+        if principal is None or principal.account_id is None or principal.scope not in ("owner", "write", "readonly"):
+            return False
+        if _workspace_path(kb) is None:
             return False
         if kb.is_personal:
-            return actor.account_id == kb.account_id
-        return actor.membership is not None and actor.membership[1] == "active"
+            return principal.account_id == kb.account_id
+        if not kb.is_shared:
+            return False
+        conn = dbm.connect_existing(s.db_file, readonly=True)
+        try:
+            row = kb_collab.get_membership(conn, kb.id, principal.account_id)
+        finally:
+            conn.close()
+        return row is not None and str(row["state"]) == "active"
 
     async def _dispatch_workspace(request: Request, path: str, query: str) -> tuple[int, list[tuple[bytes, bytes]], bytes]:
-        """Give the request to the full application again, as a ``GET`` of a workspace path with the credentials of the caller. The result is the status, the headers, and the body. The mark ``claire.permalink_dispatch`` tells the workspace route that the query is not a link from outside."""
-        outer = request.app.state.permalink_outer_app
+        """Give the request to the public application again, as a ``GET`` of a workspace path with the credentials of the caller. The result is the status, the headers, and the body. The mark ``claire.permalink_dispatch`` tells the workspace route that the query is not a link from outside. The inner request does not go through the listener wrappers (``security.wrap_listeners``): the outer request passed them, and its ``client`` is already the peer address."""
+        outer = request.app.state.permalink_public_app
         source = request.scope
         scope = {
             "type": "http", "asgi": source.get("asgi", {"version": "3.0"}), "http_version": source.get("http_version", "1.1"), "method": "GET",
@@ -7361,17 +7364,9 @@ def create_app(
         return response
 
     async def _caller_is_member(request: Request, kb: KnowledgeBaseInfo) -> bool:
-        """True when the caller is a member of the knowledge base. The permalink route is public and has no validated credential; thus the question goes to ``whoami`` of the workspace path, where the full authentication runs."""
-        path = _workspace_path(kb)
-        if path is None:
-            return False
-        status, _, body = await _dispatch_workspace(request, f"{path}whoami", "")
-        if status != 200:
-            return False
-        try:
-            return json.loads(body).get("member") is True
-        except ValueError:
-            return False
+        """True when the caller is a member of the knowledge base. The route is public, thus the authentication layer validates no credential for it: the route validates the session cookie itself."""
+        principal = await resolve_optional_session_principal(runtime_cfg, request.scope)
+        return await asyncio.to_thread(_principal_is_kb_member, principal, kb)
 
     async def _workspace_view(request: Request, kb: KnowledgeBaseInfo, *, token: str, kind: str, target: str, readable: bool) -> Response:
         """The workspace of the knowledge base with the item open, at the address of the item (Section 6 rule 4). An answer that is not the workspace page (sign-in redirect, 404) goes to the caller as it is (rule 7).
@@ -7745,7 +7740,7 @@ def create_app(
             kb = theme_mgr.get_kb(int(found.kb_id or 0))
         except KnowledgeBaseNotFound:
             return PlainTextResponse("Not Found", status_code=404)
-        is_member = await _caller_is_member(request, kb)
+        is_member = await asyncio.to_thread(_principal_is_kb_member, viewer_principal, kb)
         if not is_member and (pending or document.get("hidden")):
             # A document that only its members see (not extracted, or hidden) does not exist for another caller.
             return PlainTextResponse("Not Found", status_code=404)
@@ -8466,7 +8461,7 @@ def create_app(
             kb = theme_mgr.get_kb(int(found.kb_id or 0))
         except KnowledgeBaseNotFound:
             return PlainTextResponse("Not Found", status_code=404)
-        is_member = await _caller_is_member(request, kb)
+        is_member = await asyncio.to_thread(_principal_is_kb_member, viewer_principal, kb)
         if not is_member and (pending or bool(doc_meta.get("hidden"))):
             return PlainTextResponse("Not Found", status_code=404)
         readable_kb = _kb_decide(request, kb, "read") == "allow"
@@ -9536,15 +9531,15 @@ def create_app(
     namespace_directory = SqliteNamespaceDirectory(s.db_file)
 
     # GateMiddleware는 없앴다(§5.1 Rev. 2.3). 정적 자산도 HostRouter와 보안 헤더 안쪽을 지난다.
-    wrapped = wrap_web_app(
+    public_app = wrap_public_web_app(
         app,
         s,
         theme_manager=theme_mgr,
         namespace_directory=namespace_directory,
     )
-    # The permalink route gives a request to the full application again (``_dispatch_workspace``).
-    app.state.permalink_outer_app = wrapped
-    return wrapped
+    # The permalink route gives a request to the public application again (``_dispatch_workspace``). Not to the listener wrappers: the edge listener reads and removes its header from the outer request, so an inner request through it gets 400.
+    app.state.permalink_public_app = public_app
+    return wrap_listeners(public_app, s)
 
 
 def run_api() -> int:

@@ -26,6 +26,7 @@ from claire.api.federation_internal import federation_socket_path, service_key_p
 from claire.api.federation_routes import read_heartbeat
 from claire.store import accounts as accounts_store
 from claire.store import db as dbm
+from claire.store import permalinks
 from ops import cb_manuscript
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -134,6 +135,45 @@ def test_e2e_edge_listener_gives_each_request_the_peer_address_that_the_edge_saw
         with httpx.Client(trust_env=False, timeout=10) as client:
             direct = client.get(f"http://{authority}{METADATA}", headers={EDGE_PEER_HEADER: "9.9.9.9"})
         assert direct.status_code == 200
+    finally:
+        _stop(claire)
+
+
+def test_e2e_silvercord_page_of_a_private_document_on_the_edge_listener(tmp_path):
+    """The Silvercord route gives a request to the workspace path again (``_dispatch_workspace``). On the edge listener that inner request must not go through the edge wrapper, which removed its header from the outer request: else each answer is 400 (support bundle sb_20261214_042935)."""
+    claire_port = _free_port()
+    authority = f"127.0.0.1:{claire_port}"
+    env = _claire_env(tmp_path, claire_port=claire_port, authority=authority)
+    conn = dbm.connect_existing(tmp_path / "data" / "claire.db")
+    try:
+        kb_id = int(conn.execute("SELECT id FROM knowledge_bases WHERE account_id=1 AND is_personal=1").fetchone()[0])
+        conn.execute("UPDATE knowledge_bases SET is_public=0 WHERE id=?", (kb_id,))
+        conn.execute("INSERT INTO documents (id, kb_id, url, title, raw_text, source_type, hidden, extraction_status) VALUES ('doc_private', ?, NULL, 'Private file', 'Text', 'pdf', 0, 'extracted')", (kb_id,))
+        conn.execute("INSERT INTO documents (id, kb_id, url, title, raw_text, source_type, hidden, extraction_status) VALUES ('doc_hidden', ?, NULL, 'Hidden file', 'Text', 'pdf', 1, 'extracted')", (kb_id,))
+        private_token = permalinks.ensure_document(conn, "doc_private", kb_id)
+        hidden_token = permalinks.ensure_document(conn, "doc_hidden", kb_id)
+        owner_session = accounts_store.create_account_session(conn, account_id=1, scope="owner")
+        conn.commit()
+    finally:
+        conn.close()
+    claire = _start_claire(tmp_path, env)
+    sock_path = edge_socket_path(tmp_path / "data")
+    try:
+        with httpx.Client(transport=httpx.HTTPTransport(uds=str(sock_path)), base_url=f"http://{authority}", timeout=10, follow_redirects=False) as edge:
+            peer = {EDGE_PEER_HEADER: "192.168.10.1"}
+            owner = {**peer, "Cookie": f"claire_session={owner_session}"}
+            # The owner gets the page of the owner: the route of 정리본 추가 is only for the owner of a personal knowledge base.
+            page = edge.get(f"/silvercord/{private_token}", headers=owner)
+            assert page.status_code == 200, page.text[:200]
+            docdata = json.loads(page.text.split('<script id="docdata" type="application/json">', 1)[1].split("</script>", 1)[0])
+            assert docdata["silvercord"]["add_rendition_url"] is not None
+            # A hidden document is a document of the owner too.
+            assert edge.get(f"/silvercord/{hidden_token}", headers=owner).status_code == 200
+            # A visitor gets the answer of the workspace path for a visitor (PERMALINKS.md rule 6): here the page of the namespace, without the mark of the item and without the document.
+            visitor = edge.get(f"/silvercord/{private_token}", headers=peer)
+            assert visitor.status_code == 200
+            assert 'name="claire-open-item"' not in visitor.text and "Private file" not in visitor.text
+            assert edge.get(f"/silvercord/{hidden_token}", headers=peer).status_code == 404
     finally:
         _stop(claire)
 

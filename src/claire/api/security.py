@@ -91,6 +91,8 @@ __all__ = [
     "request_origin_kind",
     "resolve_optional_session_principal",
     "set_session_cookie",
+    "wrap_listeners",
+    "wrap_public_web_app",
     "wrap_web_app",
 ]
 
@@ -2892,7 +2894,20 @@ def wrap_web_app(
     namespace_directory: NamespaceDirectory | None = None,
     secret_service: Any | None = None,
 ) -> ASGIApp:
-    """Starlette 앱 바깥에 보안 경계를 조립한다(§6.7).
+    """The full web application: the listener wrappers (``wrap_listeners``) around the public application (``wrap_public_web_app``)."""
+    public = wrap_public_web_app(app, settings, theme_manager=theme_manager, namespace_directory=namespace_directory, secret_service=secret_service)
+    return wrap_listeners(public, settings)
+
+
+def wrap_public_web_app(
+    app: ASGIApp,
+    settings: Any,
+    *,
+    theme_manager: Any | None = None,
+    namespace_directory: NamespaceDirectory | None = None,
+    secret_service: Any | None = None,
+) -> ASGIApp:
+    """Starlette 앱 바깥에 보안 경계를 조립한다(§6.7). The result is the public application, the same for each public listener; ``wrap_listeners`` puts the listener selection around it.
 
     ``SafeAccessLog`` → ``Compression`` → (``CloudflareIPFilter``) → ``HostRouter``. ``HostRouter``의 app 역할만 PrefixParser → CORS → BodyLimit → ErrorBoundary → Authentication → I18n → NamespaceResolver → 라우터를 지난다. usercontent·media 하위 앱은 쿠키를 읽지도 쓰지도 않는다. 역할이 없는 호스트는 421이다.
     ``namespace_directory``가 없으면 ``settings.db_file``로 ``SqliteNamespaceDirectory``를 만든다.
@@ -2962,7 +2977,12 @@ def wrap_web_app(
 
     secured = CompressionMiddleware(secured)
     secured = SafeAccessLogMiddleware(secured, config, theme_manager=theme_manager)
-    secured = ServerMarkerMiddleware(secured)
+    return ServerMarkerMiddleware(secured)
+
+
+def wrap_listeners(public: ASGIApp, settings: Any) -> ASGIApp:
+    """Put the selection by listener around the public application (``wrap_public_web_app``): the edge listener and the internal federation and bot listeners. A request that the application makes itself from a public request (``server._dispatch_workspace``) goes to the public application, not through these wrappers: the outer request passed them already."""
+    secured = public
     # The internal federation API (docs/implementation/FEDERATION.md) is selected by the listener, not by the Host header. It is outside all public middleware.
     data_dir = getattr(settings, "data_dir", None)
     if data_dir is None:

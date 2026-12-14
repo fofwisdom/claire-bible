@@ -48,9 +48,9 @@ The provider context that the pool keeps does not see these changes: the state o
 
 ### 3.3 Compression [code]
 
-`CompressionMiddleware` (`src/claire/api/compression.py`) is in `wrap_web_app` inside the access log, thus `duration_ms` has the time of the compression. The rules (gzip level 4, 1 KB to 16 MiB, text media types, only an answer with `Content-Length`, `Vary: Accept-Encoding`, `ETag` not changed) are in the module text. The edge service sends the answer of Claire without a change (`ops/edge/nginx.conf`), thus the compression is in Claire.
+`CompressionMiddleware` (`src/claire/api/compression.py`) is in `wrap_public_web_app` inside the access log, thus `duration_ms` has the time of the compression. The rules (gzip level 4, 1 KB to 16 MiB, text media types, only an answer with `Content-Length`, `Vary: Accept-Encoding`, `ETag` not changed) are in the module text. The edge service sends the answer of Claire without a change (`ops/edge/nginx.conf`), thus the compression is in Claire.
 
-A route that sends a request through the wrapped application again and reads the body (`_dispatch_workspace` in `src/claire/api/server.py`) must send the inner request without `Accept-Encoding`.
+A route that sends a request through the public application again and reads the body (`_dispatch_workspace` in `src/claire/api/server.py`) must send the inner request without `Accept-Encoding`.
 
 ### 3.4 Connection option [code]
 
