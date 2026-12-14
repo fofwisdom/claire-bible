@@ -914,7 +914,7 @@ V1_ROUTE_SPECS: tuple[V1RouteSpec, ...] = (
         capability="write",
         request_model=ExtractionStageRequest,
         response_model=ExtractionStageResponse,
-        extra_statuses=(400, 401, 403, 404, 409, 413, 422),
+        extra_statuses=(400, 401, 403, 404, 409, 413, 422, 429),
     ),
     V1RouteSpec(
         method="GET",
@@ -954,7 +954,7 @@ V1_ROUTE_SPECS: tuple[V1RouteSpec, ...] = (
             V1ParamSpec("line_limit", "query", False, "Line count limit.", "integer"),
             V1ParamSpec("full_content", "query", False, "Return full content when limit is omitted.", "boolean", default=True),
         ),
-        extra_statuses=(400, 401, 403, 404, 409),
+        extra_statuses=(400, 401, 403, 404, 409, 429),
     ),
     V1RouteSpec(
         method="POST",
@@ -999,7 +999,7 @@ V1_ROUTE_SPECS: tuple[V1RouteSpec, ...] = (
         request_model=ExtractionSubmitRequest,
         response_model=ExtractionSubmitResponse,
         params=(V1ParamSpec("document_id", "path", True, "Staged document identifier."),),
-        extra_statuses=(400, 401, 403, 404, 409, 422, 500, 503),
+        extra_statuses=(400, 401, 403, 404, 409, 422, 429, 500, 503),
     ),
     V1RouteSpec(
         method="GET",

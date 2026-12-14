@@ -10,7 +10,7 @@
 
 1. **[코드] 모든 테마가 한 DB 파일을 쓴다.** v14부터 모든 테마의 데이터는 `data/claire.db` 하나에 있다. 테마 격리는 `kb_id` 컬럼으로만 이루어진다. 테마별 `Settings` 사본도 같은 `db_file`과 `data_dir`을 가리킨다(`KnowledgeBaseManager._settings_for_theme_info`). 따라서 다음은 **모든 테마가 공유한다.**
    - 파일 기반 상태: `data/jobs/*.json` 작업 기록, `providers.json`, `ingest_limits.json`, 텔레메트리
-   - 이런 상태를 응답에 내보낼 때는 테마 권한으로 걸러야 한다. 예: `server.py`의 `_visible_active_jobs`(§4.3)
+   - 이런 상태를 응답에 내보낼 때는 권한으로 걸러야 한다. 예: `server.py`의 `_visible_active_jobs`는 요청자 계정의 작업과, 숨긴 문서를 보는 요청자에게만 선택된 지식 베이스의 다른 작업(`payload`·`account_id`·`inbox_id` 제외)을 준다(`src/claire/ingest/active.py::jobs_for_requester`).
 2. **[코드] 새 쿼리는 반드시 `kb_id`로 범위를 정한다.** `dbm.*` 함수 대부분이 `kb_id` 인자를 받는다. 이 인자를 빠뜨리면 기본값 0이 되거나 모든 테마를 대상으로 하게 된다.
    - 집행: `tests/test_kb_id_explicit.py`가 요청 경로 모듈(`api/`, `telegram/bot.py`, `ingest/`, `expand/`, `retrieval/`, `extract/presentation_service.py`, `src/claire/ops/graph_bundle.py`)에서 `store.db`·`store.queries`의 `kb_id` 함수를 이 인자 없이 부르는 곳을 찾아 실패시킨다. 모든 테마가 대상이면 `kb_id=None`처럼 명시해야 한다.
    - 이 검사 밖: 직접 쓴 SQL, `store.vectors`, `pipeline.ingest`
@@ -36,7 +36,7 @@
 | `src/claire/ingest/service.py` | 테마별 적재 서비스 | `IngestService.kb_id`, `IngestServicePool` |
 | `src/claire/cli.py` | CLI의 테마 결정 | `get_effective_settings`, `cmd_theme`, `cmd_migrate` |
 | `src/claire/telegram/bot.py` | 텔레그램의 테마 선택 | `on_theme`, `parse_message_theme` |
-| `src/claire/ingest/active.py` | 진행 중 작업 기록(전 테마 공용 디렉터리) | `get_active_jobs`, `get_primary_active_job` |
+| `src/claire/ingest/active.py` | 진행 중 작업 기록(전 테마 공용 디렉터리) | `get_active_jobs`, `get_primary_active_job`, `jobs_for_requester` |
 
 ---
 

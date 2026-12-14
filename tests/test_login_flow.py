@@ -128,7 +128,7 @@ def _add_member(settings, username: str, status: str) -> int:
 def _session_exists(settings, token: str) -> bool:
     conn = _db(settings)
     try:
-        return conn.execute("SELECT 1 FROM auth_sessions WHERE session_token=?", (token,)).fetchone() is not None
+        return conn.execute("SELECT 1 FROM auth_sessions WHERE session_token=?", (dbm.hash_session_token(token),)).fetchone() is not None
     finally:
         conn.close()
 
@@ -441,7 +441,7 @@ def test_validate_session_binding_readonly_and_oidc_max_age_no_write(client, set
     try:
         oidc_token = accounts_store.create_account_session(conn, account_id=1, scope="owner", now=now, max_age_seconds=43200.0)
         stale_local_token = accounts_store.create_account_session(conn, account_id=1, scope="owner", now=now)
-        conn.execute("UPDATE auth_sessions SET expires_at=? WHERE session_token=?", (now + 600.0, stale_local_token))
+        conn.execute("UPDATE auth_sessions SET expires_at=? WHERE session_token=?", (now + 600.0, dbm.hash_session_token(stale_local_token)))
         conn.commit()
     finally:
         conn.close()

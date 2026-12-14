@@ -2620,6 +2620,12 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: "Rate or concurrency limit exceeded."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
       requestBody:
         required: true
         content:
@@ -2735,6 +2741,12 @@ paths:
                 "$ref": "#/components/schemas/ErrorEnvelope"
         "409":
           description: "Resource state conflict."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: "Rate or concurrency limit exceeded."
           content:
             application/json:
               schema:
@@ -2980,6 +2992,12 @@ paths:
                 "$ref": "#/components/schemas/ErrorEnvelope"
         "422":
           description: "Request payload failed schema validation."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: "Rate or concurrency limit exceeded."
           content:
             application/json:
               schema:
@@ -4949,7 +4967,7 @@ paths:
       tags:
         - "OAuth 2.1"
       summary: "Register OAuth 2.1 dynamic client"
-      description: "Register a public or confidential OAuth 2.1 client under RFC 7591."
+      description: "Register a public or confidential OAuth 2.1 client under RFC 7591. Limits: a body of at most 16 KiB (else 413), 1 to 16 redirect_uris of at most 2048 characters each, a client_name of at most 120 characters (longer names are cut), and at most 1000 registrations in 24 hours for the server (else 429). A registered client that gets no token in 24 hours is deleted."
       operationId: oauth_register_client
       x-claire-access: public
       x-claire-surface: system
@@ -4980,7 +4998,7 @@ paths:
       tags:
         - "OAuth 2.1"
       summary: "Start OAuth 2.1 PKCE authorization"
-      description: "Validate CIMD or DCR client metadata, PKCE S256 parameters, and optional RFC 8707 resource target, then present explicit user consent."
+      description: "Validate CIMD or DCR client metadata, PKCE S256 parameters, and optional RFC 8707 resource target, then present explicit user consent. Without a session, or when a write grant or a grant of the Mastodon-compatible client API needs a sign-in within the step-up window (15 minutes), the answer is 303 to /login?tx=... (with notice=reauth_required for the step-up); after the sign-in the browser comes back to /oauth/authorize?tx=...."
       operationId: oauth_authorize_start
       x-claire-access: public
       x-claire-surface: system

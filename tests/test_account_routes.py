@@ -117,7 +117,7 @@ def _add_member(settings, username: str = "member_one") -> int:
 def _session_exists(settings, token: str) -> bool:
     conn = _db(settings)
     try:
-        return conn.execute("SELECT 1 FROM auth_sessions WHERE session_token=?", (token,)).fetchone() is not None
+        return conn.execute("SELECT 1 FROM auth_sessions WHERE session_token=?", (dbm.hash_session_token(token),)).fetchone() is not None
     finally:
         conn.close()
 
@@ -442,18 +442,25 @@ def test_password_change_revokes_other_sessions_only(client, settings):
     member_id = _add_member(settings)
     member_session = _session(settings, member_id)
     oauth_ro = issue_oauth_token(settings, account_id=1, scope="readonly")
+    member_oauth = issue_oauth_token(settings, account_id=member_id, scope="readonly")
+    assert client.request("GET", f"/@{USERNAME}/whoami", bearer=oauth_ro).status_code == 200
 
     response = client.request(
         "POST", "/api/me/password", session=current,
         json={"current_password": PASSWORD, "new_password": NEW_PASSWORD},
     )
     assert response.status_code == 200
-    assert response.json() == {"ok": True, "other_sessions_revoked": 2}
+    assert response.json() == {"ok": True, "other_sessions_revoked": 2, "oauth_tokens_revoked": 1}
     assert _session_exists(settings, current)
     assert not any(_session_exists(settings, t) for t in others)
     assert _session_exists(settings, member_session)
-    # OAuth tokens are not password-backed sessions, so they remain active.
-    assert client.request("GET", f"/@{USERNAME}/whoami", bearer=oauth_ro).status_code == 200
+    # A new password also ends the OAuth tokens of the account (security review AUTH-2); the tokens of another account stay.
+    assert client.request("GET", f"/@{USERNAME}/whoami", bearer=oauth_ro).status_code != 200
+    conn = dbm.connect_existing(settings.db_file)
+    try:
+        assert accounts_store.validate_oauth_binding(conn, member_oauth) is not None
+    finally:
+        conn.close()
 
     auth = _auth(settings)
     try:

@@ -57,7 +57,7 @@ def build_candidates(conn: sqlite3.Connection, doc: Document, *, limit: int = PR
 
 def build_parent_context(conn: sqlite3.Connection, doc: Document, kb_id: int | None = None) -> str:
     """선별·판정용 부모 맥락 = 제목 + 추출 요약 + 가독 렌더(detail) 일부."""
-    summary = dbm.latest_extraction_summary(conn, doc.id, kb_id=kb_id) or ""
+    summary = dbm.latest_extraction_summary(conn, doc.id, kb_id=dbm.kb_or_any(kb_id)) or ""
     detail = dbm.get_document_detail(conn, doc.id, kb_id=kb_id) or ""
     parts = [f"제목: {doc.title or '(제목 없음)'}"]
     if summary:

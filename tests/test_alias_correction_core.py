@@ -23,7 +23,7 @@ from claire.store.vectors import VectorStore
 ACTOR = "account:1"
 
 def _entity(conn: sqlite3.Connection, entity_id: str) -> Entity:
-    ent = dbm.get_entity(conn, entity_id)
+    ent = dbm.get_entity(conn, entity_id, kb_id=dbm.ANY_KB)
     assert ent is not None
     return ent
 
@@ -298,7 +298,7 @@ def test_an_action_holds_the_write_lock_from_the_read_to_the_write(conn: sqlite3
         assert res.status == "applied"
         assert blocked and "locked" in blocked[0]
         # After the commit, the other writer reads the new row and its change stays together with the action.
-        ent = dbm.get_entity(other, broadcom.id)
+        ent = dbm.get_entity(other, broadcom.id, kb_id=dbm.ANY_KB)
         assert ent is not None and ent.aliases == []
         ent.observations.append("a later observation")
         dbm.upsert_entity(other, ent)

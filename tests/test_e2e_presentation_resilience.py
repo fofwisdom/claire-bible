@@ -34,7 +34,7 @@ def test_e2e_presentation_full_resilience_lifecycle(tmp_path: Path):
     conn.row_factory = sqlite3.Row
     dbm.init_db(conn)
 
-    doc_id = "doc_e2e_resilience_test"
+    doc_id = "doc_0f0000000001"
     detail_adoc = """= Future Web Architecture
 == Executive Summary
 The website of the future may assemble itself for every visitor.
@@ -103,7 +103,7 @@ The website of the future may assemble itself for every visitor.
 
         with patch("claire.extract.provider.MockProvider.compose_presentation", side_effect=slow_compose):
             with patch.object(get_slide_renderer(), "compile_presentation_html", new_callable=AsyncMock) as mock_compile:
-                target_file = tmp_path / "presentations" / f"{doc_id}.html"
+                target_file = tmp_path / "presentations" / "0" / f"{doc_id}.html"
                 target_file.parent.mkdir(parents=True, exist_ok=True)
                 target_file.write_text("<!DOCTYPE html><html><body><h1>Future Web Slide</h1></body></html>")
                 mock_compile.return_value = (target_file, 80)

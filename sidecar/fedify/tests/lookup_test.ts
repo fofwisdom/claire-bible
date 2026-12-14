@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { getDocumentLoader, MemoryKvStore } from "@fedify/fedify";
 import { createFederation } from "@fedify/testing";
 import { Collection, Image, LanguageString, lookupObject, Note, type Object as ASObject, OrderedCollection, Person, PropertyValue, PUBLIC_COLLECTION, Question } from "@fedify/fedify/vocab";
-import { InternalApi, SIGNATURE_HEADER, signRequest, TIMESTAMP_HEADER } from "../src/internal_api.ts";
+import { AUDIENCE_SIDECAR, InternalApi, signedHeaders } from "../src/internal_api.ts";
 import { fediverseLookup, lookupTarget } from "../src/lookup.ts";
 import { Sidecar } from "../src/sidecar.ts";
 import { CONTENT_MAX_BYTES } from "../src/timeline.ts";
@@ -74,8 +74,7 @@ async function setup() {
   // A request with the signature of Claire, or without it.
   const call = async (target: string, options: { method?: string; signed?: boolean } = {}) => {
     const method = options.method ?? "GET";
-    const timestamp = String(fake.now);
-    const headers: Record<string, string> = options.signed === false ? {} : { [TIMESTAMP_HEADER]: timestamp, [SIGNATURE_HEADER]: await signRequest(KEY, method, target, timestamp, new Uint8Array()) };
+    const headers: Record<string, string> = options.signed === false ? {} : await signedHeaders(KEY, AUDIENCE_SIDECAR, method, target, new Uint8Array(), fake.now);
     const response = await sidecar.handle(new Request(`${LISTEN}${target}`, { method, headers }));
     const text = await response.text();
     return { status: response.status, headers: response.headers, text, json: response.headers.get("content-type")?.startsWith("application/json") ? JSON.parse(text) : null };

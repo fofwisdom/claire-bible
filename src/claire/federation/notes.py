@@ -191,6 +191,10 @@ def render_note(text: str, *, origin: str, mention_iris: dict[str, str | None] |
     if quote_url:
         address = html.escape(quote_url, quote=True)
         paragraphs.append(f'<p class="quote-inline">RE: <a href="{address}" rel="{_URL_REL}" target="_blank">{address}</a></p>')
+    return RenderedNote(html=clean_note_html("".join(paragraphs)), mentions=tuple(mentions), tags=tuple(tags.values()))
+
+
+def clean_note_html(raw_html: str) -> str:
+    """Clean the HTML of a note with the allowlist of ``render_note``. A note import (``portable_migration._restore_notes``) uses it too."""
     # RS10: the allowlist has no element that loads a resource. Explicit rel values stay intact with link_rel=None.
-    cleaned = nh3.clean("".join(paragraphs), tags={"p", "br", "a", "span"}, attributes={"a": {"href", "class", "rel", "target"}, "span": {"class"}, "p": {"class"}}, url_schemes={"http", "https"}, link_rel=None)
-    return RenderedNote(html=cleaned, mentions=tuple(mentions), tags=tuple(tags.values()))
+    return nh3.clean(raw_html, tags={"p", "br", "a", "span"}, attributes={"a": {"href", "class", "rel", "target"}, "span": {"class"}, "p": {"class"}}, url_schemes={"http", "https"}, link_rel=None)

@@ -63,6 +63,8 @@ CB_API_PORT=8765
 CLAIRE_FQDN=claire.example.com
 CLAIRE_SITE_DOMAIN=example.com
 CLAIRE_CORS_ALLOWED_ORIGINS=https://portal.example.com
+# 외부 reverse proxy의 고정 LAN 주소(아래 「로그인 실패 제한의 클라이언트 IP」).
+CLAIRE_TRUSTED_PROXIES=192.168.10.5/32
 ```
 
 배포 계약은 다음과 같다.
@@ -79,8 +81,14 @@ CLAIRE_CORS_ALLOWED_ORIGINS=https://portal.example.com
 다음 server block은 외부 reverse proxy에 병합하는 예시다. proxy의 기존 TLS 인증서 설정과 기본 virtual host 정책은 그대로 사용하며 여기서는 인증서 발급·갱신을 다루지 않는다.
 
 ```nginx
+# Paths that carry a secret token (support bundle, graph bundle, invite, Silvercord, entity) are logged with {token}, as Claire's own access log does.
+map $uri $claire_log_path {
+    ~^(?<claire_prefix>(/@[^/]+)?/(support/bundle|support/graph-bundle|invite|silvercord|entity))/[^/]+(?<claire_rest>.*)$ "${claire_prefix}/{token}${claire_rest}";
+    default $uri;
+}
+
 log_format claire_safe
-    '$remote_addr "$request_method $uri $server_protocol" '
+    '$remote_addr "$request_method $claire_log_path $server_protocol" '
     '$status $body_bytes_sent $request_time';
 
 # http context: 인증 추측과 장시간 worker 고갈을 한 IP가 독점하지 못하게 한다.
@@ -112,12 +120,35 @@ server {
         proxy_set_header Host claire.example.com;
         proxy_set_header Connection "";
         proxy_set_header Forwarded "";
-        proxy_set_header X-Forwarded-For "";
+        # 클라이언트 주소 하나로 바꿔 보낸다. 클라이언트가 보낸 값은 버린다(아래 「로그인 실패 제한의 클라이언트 IP」).
+        proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Host "";
         proxy_set_header X-Forwarded-Proto "";
         proxy_set_header Referer "";
 
         proxy_buffering off;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+    }
+
+    # Media uploads use the body limits of Claire (104 MiB for note and Mastodon API media, 4 MiB for the profile avatar and header), the same as the edge.
+    location ~ ^/api/(federation/media|v1/media|v2/media|account/profile/avatar|account/profile/header)$ {
+        limit_req zone=claire_per_ip burst=20 nodelay;
+        limit_conn claire_conn_per_ip 10;
+        client_max_body_size 104m;
+
+        proxy_pass http://claire_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Host claire.example.com;
+        proxy_set_header Connection "";
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header X-Forwarded-Proto "";
+        proxy_set_header Referer "";
+
+        proxy_request_buffering off;
         proxy_connect_timeout 5s;
         proxy_read_timeout 300s;
         proxy_send_timeout 300s;
@@ -132,7 +163,8 @@ server {
         proxy_set_header Host claire.example.com;
         proxy_set_header Connection "";
         proxy_set_header Forwarded "";
-        proxy_set_header X-Forwarded-For "";
+        # 클라이언트 주소 하나로 바꿔 보낸다. 클라이언트가 보낸 값은 버린다(아래 「로그인 실패 제한의 클라이언트 IP」).
+        proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Host "";
         proxy_set_header X-Forwarded-Proto "";
         proxy_set_header Referer "";
@@ -145,7 +177,7 @@ server {
 }
 ```
 
-같은 proxy의 unmatched/default server는 연결을 거부해야 한다. `$request_uri`는 query를 포함하므로 위 안전 로그에서는 사용하지 않는다.
+같은 proxy의 unmatched/default server는 연결을 거부해야 한다. `$request_uri`는 query를 포함하므로 위 안전 로그에서는 사용하지 않는다. 경로에 비밀 토큰이 있는 라우트는 `$claire_log_path`가 토큰을 `{token}`으로 바꿔 기록한다. 미디어 업로드 location의 104 MiB는 상한이고, 프로필 사진·헤더의 4 MiB 한도는 Claire가 검사한다.
 
 ## edge 서비스 및 Fedify 사이드카 단일 포트 라우팅
 
@@ -163,7 +195,7 @@ The Fedify sidecar runs unconditionally on every server (7-service production Co
 - 사이드카는 URL을 Claire가 알려 준 정규 origin으로 만들고 요청의 `Host`를 쓰지 않는다. `Cookie`, `Authorization`, `Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Forwarded-Port` 헤더는 사이드카가 읽지 않고 지운다.
 - 인박스 경로(`/ap/inbox`, `/ap/actors/{public_id}/inbox`)는 원격 서버의 `POST`를 받는다. 외부 proxy와 WAF는 본문과 `Signature`, `Signature-Input`, `Digest`, `Content-Digest`, `Date`, `Host` 헤더를 바꾸지 않고 전달해야 한다. 서명에 `Host`가 들어가므로 `edge`로 넘기는 `Host`는 원래 호스트(`CLAIRE_FQDN`)여야 한다. 사이드카와 `edge`는 연합 경로 본문을 1 MiB까지만 읽고 넘으면 413을 낸다. 연합 경로에는 캐시를 두지 않는다.
 - **DNS for the names of other servers.** In `production` the sidecar refuses each address that is not public when it reads a document of another server, also the key of a signed inbox request (Fedify `validatePublicUrl`; `allow_private_addresses` is off). If the DNS that the containers use gives a private address for the name of another server (split-horizon DNS, for example a Mastodon server on the same LAN), each signed request of that server gets 401, and each follow of it and each delivery to it fails. The operator must make the DNS of the Claire host give the public addresses of the names of other servers: remove the private record of that name for the Claire host (a DNS view or a client rule of the LAN DNS server), or give Docker another resolver (`dns` in `/etc/docker/daemon.json`; this also changes the address of the own name for the self-checks, see `dns_error` and GF18 below). The sidecar log shows this case with the `WARNING` line `signed inbox request refused: the address check refused the key host {host} (Invalid or private address: {address})`, at most one time per hour for each host, and Fedify writes `Disallowed private URL: {URL}` for each refused request: for a key (`fedify.utils.docloader`) and for a delivery (`fedify.federation.outbox`) ([FEDERATION.md](FEDERATION.md) §4.3). To see the address that the sidecar gets for a name: `docker compose exec fedify getent hosts {name}`. The forwarding rules of the reverse proxy do not cause it.
-- 사이드카와 `edge`에는 요청 속도 제한이 없다. 속도 제한은 외부 proxy에서 건다.
+- 사이드카와 `edge`에는 요청 속도 제한(시간당 요청 수)이 없다. 속도 제한은 외부 proxy에서 건다. `edge`는 느린 클라이언트만 막는다: 헤더와 본문 읽기 시간 제한 15초, 클라이언트(피어 주소와 `X-Forwarded-For`의 마지막 주소)마다 진행 중 요청 32개, 피어 주소마다 256개(넘으면 429), 업로드 경로 다섯 개를 뺀 Claire 경로의 요청 본문은 끝까지 읽은 뒤 Claire로 보낸다([FEDERATION.md](FEDERATION.md) §10.1).
 - 운영 환경에서 `api`와 `fedify`는 호스트 포트를 열지 않는다. Claire host firewall은 `CB_API_PORT`의 source만 reverse proxy의 고정 LAN IP로 허용하면 된다.
 - `CLAIRE_CLOUDFLARE_IPS_ONLY`, `CLAIRE_TRUSTED_PROXIES`는 `edge`가 본 피어 주소(외부 reverse proxy의 주소, `X-Claire-Edge-Peer`)를 기준으로 `api`에서 동작한다.
 - 준비 검사 GF6(사이드카가 공개 origin으로 자기 WebFinger 응답을 받는지)과 GF7(공개 origin의 `/.well-known/oauth-protected-resource`가 Claire의 메타데이터인지)이 이 규칙을 양방향으로 확인한다. GF8은 나머지 연합 경로가 경로와 `Host`가 바뀌지 않은 채 사이드카에 닿는지, GF9와 GF10은 실제 전달과 같은 미디어 타입·서명 형식의 `POST`가 통과하는지 확인한다. `./cb-manuscript app server check --federation --json`으로 실행한다.
@@ -355,13 +387,15 @@ When `CLAIRE_CLOUDFLARE_IPS_ONLY=1` (default `0`), Claire `api` (`src/claire/api
 
 ## 로그인 실패 제한의 클라이언트 IP (`CLAIRE_TRUSTED_PROXIES`)
 
-로그인·재인증·비밀번호 변경의 실패 제한은 `(username, IP)`와 `(IP)`를 키로 쓴다([ACCOUNTS.md](ACCOUNTS.md) §7). reverse proxy 뒤에서는 피어 주소가 모두 proxy 주소라 `(IP)` 키 하나를 모든 사용자가 나눠 쓰게 된다.
+로그인·재인증·비밀번호 변경의 실패 제한은 `(username, IP)`, `(IP)`, `(username)`을 키로 쓴다([ACCOUNTS.md](ACCOUNTS.md) §7). reverse proxy 뒤에서는 피어 주소가 모두 proxy 주소라 `(IP)` 키 하나를 모든 사용자가 나눠 쓰게 된다.
 
 - **[코드] 판정**(`src/claire/api/security.py`의 `client_ip`): 바로 앞 피어가 `CLAIRE_TRUSTED_PROXIES`(쉼표 구분 CIDR)에 있을 때만 `X-Forwarded-For`를 오른쪽부터 읽어 신뢰 목록에 없는 첫 주소를 쓴다. 그보다 왼쪽 값은 클라이언트가 넣을 수 있으므로 보지 않는다. `CLAIRE_CLOUDFLARE_IPS_ONLY=1`이면 Cloudflare 대역도 신뢰 목록에 들어간다.
 - **[코드] 피어 주소를 쓰는 경우**: 목록이 비었을 때(기본값), 피어가 목록 밖일 때, `X-Forwarded-For`가 없거나 여러 줄이거나 항목 하나라도 IP 주소가 아닐 때(포트, 빈 항목, `unknown` 등). 헤더를 추측해 고치지 않는다.
 - **[코드]** 잘못된 CIDR(`10.0.0.1/8`처럼 호스트 비트가 켜진 값 포함)이나 빈 항목은 기동 실패다. 단일 주소는 `/32`·`/128`로 쓴다.
 - **[코드]** 접근 로그의 IP 표기, Host·scheme 판정, `CLAIRE_CLOUDFLARE_IPS_ONLY` 필터는 이 값과 관계없이 피어 주소를 쓴다.
-- 위 Nginx 예시는 `X-Forwarded-For`를 비워 보내므로 그대로 두면 피어 주소(proxy)를 쓴다. 실제 클라이언트 IP로 세려면 proxy에서 `proxy_set_header X-Forwarded-For $remote_addr;`(또는 `$proxy_add_x_forwarded_for`)로 바꾸고 proxy의 고정 LAN IP를 `CLAIRE_TRUSTED_PROXIES`에 넣는다. Claire host firewall이 그 proxy만 upstream port에 닿게 해야 한다(위 Production 절).
+- 위 Nginx 예시는 `proxy_set_header X-Forwarded-For $remote_addr;`로 클라이언트 주소를 보내고, 위 `.env` 예시는 proxy의 고정 LAN IP(`192.168.10.5/32`)를 `CLAIRE_TRUSTED_PROXIES`에 넣는다. `edge`는 `X-Forwarded-For`를 바꾸지 않고 넘기고, 자기가 본 피어 주소(proxy)를 `X-Claire-Edge-Peer`로 준다. Claire host firewall이 그 proxy만 upstream port에 닿게 해야 한다(위 Production 절).
+- **[코드]** `CLAIRE_TRUSTED_PROXIES`가 비면 모든 클라이언트가 proxy 주소 하나를 나눠 쓴다. 이때 한 클라이언트의 실패가 모든 사용자의 로그인을 늦춘다. 그래서 `(IP)` 키의 지연 상한은 30초(`THROTTLE_IP_MAX_DELAY_SECONDS`)로 짧다([ACCOUNTS.md](ACCOUNTS.md) §7). 같은 공유 주소 문제가 초대 코드 제한(최대 60초)과 `/oauth/register`, `/oauth/device_authorization`, `/api/v1/apps`의 분당 한도에도 있다. production에서 이 값이 비면 `./cb-manuscript preflight`가 경고를 출력한다. 설정은 바꾸지 않는다.
+- **[코드]** IP를 키로 쓰는 한도(로그인 실패 제한, 초대 코드 제한, 위 세 경로의 한도)는 IPv6 주소를 /64 망 단위로 묶어 센다(`auth_db.rate_limit_address_group`).
 
 ## Media 호스트와 CDN 캐싱 정책 (P7)
 

@@ -112,6 +112,7 @@ Rules:
 """
 
 
+import hashlib
 import re
 
 from .same_entity_rule import SAME_ENTITY_FALSE, SAME_ENTITY_TRUE
@@ -439,6 +440,7 @@ def clean_plain_summary(text: str | None) -> str:
 
 
 from .table_budget import split_text_segments, slice_text, slice_text_with_table_exemption
+from .untrusted import UNTRUSTED_DATA_WARNING, content_nonce, frame_untrusted_data, frame_untrusted_source
 
 
 def _budgeted_length(text: str, strategy: str) -> int:
@@ -551,7 +553,21 @@ def doc_to_prompt(doc: Document, *, full_content: bool = False) -> str:
     """Document -> LLM 프롬프트 본문.
 
     단일 출처 및 병합 문서의 텍스트 투입 한도를 get_settings()에서 동적으로 결정. full_content=True 또는 doc.meta['full_content']=True 인 경우 글자 수 상한 슬라이싱을 건너뛰고 Safety Cap(기본 100,000자) 한도 내에서 전문을 온전히 보존. 테이블(Markdown/AsciiDoc/HTML 표) 내 문자는 슬라이싱 전략(기본 table-exemption)에 따라 보존.
+
+    The text (title, URL, source type, and content) is untrusted: it is inside the ``untrusted_source_document`` frame of the agent path (``untrusted.frame_untrusted_source``), with a nonce that the text gives (``untrusted.content_nonce``), so the same document gives the same prompt.
     """
+    return _frame_document_text(doc, _document_text(doc, full_content=full_content))
+
+
+def _frame_document_text(doc: Document, text: str) -> str:
+    """Frame the prompt text of one document as untrusted source data."""
+    sha256 = hashlib.sha256((doc.raw_text or "").encode("utf-8")).hexdigest()
+    _nonce, _warning, framed = frame_untrusted_source(raw_text=text, document_id=doc.id, sha256=sha256, nonce=content_nonce(doc.id, sha256, text))
+    return framed
+
+
+def _document_text(doc: Document, *, full_content: bool = False) -> str:
+    """The prompt text of one document before the frame: the head lines, then ``CONTENT:`` and the sliced text."""
     head = []
     if doc.title:
         head.append(f"TITLE: {doc.title}")
@@ -634,6 +650,8 @@ def summarize_search_prompt(query: str, context: str, *, worldview: Worldview | 
         )
     else:
         wv_rule = ""
+    # The context is text of the knowledge base, which comes from ingested documents.
+    nonce = content_nonce(query, context)
     return (
         "You answer the user's query using ONLY the knowledge-base context below. "
         "Do not invent facts beyond it. Cite entities in [brackets]. "
@@ -645,7 +663,8 @@ def summarize_search_prompt(query: str, context: str, *, worldview: Worldview | 
         "Write in pure plain text without any AsciiDoc or Markdown markup syntax. "
         f"{PARENTHESES_RULE_EN} "
         "Be concise.\n\n"
-        f"QUERY: {query}\n\nCONTEXT:\n{context}\n\nANSWER:"
+        f"{UNTRUSTED_DATA_WARNING} Prompt nonce: {nonce}.\n\n"
+        f"QUERY: {query}\n\nCONTEXT:\n{frame_untrusted_data(context, label='context', nonce=nonce)}\n\nANSWER:"
     )
 
 
@@ -688,6 +707,8 @@ def images_block_adoc(images: list[dict]) -> str:
         + (f"\n    caption: {im['caption']}" if im.get("caption") else "")
         for i, im in enumerate(images)
     )
+    # The URLs, alt texts, and captions come from the source document.
+    nonce = content_nonce(listing)
     return (
         "\n[원문에서 수집한 이미지 후보]\n"
         "원칙: **내용 이해에 꼭 필요한 그림만** 넣는다. 구조도·아키텍처 다이어그램, 데이터 차트/그래프, "
@@ -696,7 +717,8 @@ def images_block_adoc(images: list[dict]) -> str:
         "alt 와 title 캡션은 한국어 (문어체 서술)로 달아라.\n"
         "다음은 절대 넣지 마라: 대표/히어로/썸네일/소셜카드 이미지, 장식·분위기 사진, 인물·프로필 사진, "
         "로고·아이콘, 테이블 (표) 내부에 삽입되어 있던 부속 아이콘/미디어, 본문 이해와 무관하거나 그저 '예쁜' 이미지. **애매하면 넣지 마라.** 필요한 설명적 그림이 하나도 없으면 넣지 않는다.\n"
-        f"{listing}\n"
+        f"{UNTRUSTED_DATA_WARNING} Prompt nonce: {nonce}.\n"
+        f"{frame_untrusted_data(listing, label='image_candidates', nonce=nonce)}\n"
     )
 
 
@@ -768,8 +790,10 @@ def compose_presentation_prompt_adoc(
         else ""
     )
 
-    author_line = f":author: {author.strip()}\n" if author and author.strip() else ""
-    date_line = f":revdate: {published_at.strip()}\n" if published_at and published_at.strip() else ""
+    # The title, the author, the date, and the summary come from the source document. A line break in them cannot make a new line of the prompt.
+    title_line = " ".join(str(title).split())
+    author_line = f":author: {' '.join(author.split())}\n" if author and author.strip() else ""
+    date_line = f":revdate: {' '.join(published_at.split())}\n" if published_at and published_at.strip() else ""
 
     min_slides = max(4, slide_budget - 2)
     max_slides = slide_budget + 4
@@ -795,11 +819,13 @@ def compose_presentation_prompt_adoc(
             seen_srcs.add(src)
             extracted_images.append({"src": src, "alt": alt})
 
+    metadata_text = f"- 문서 제목: {title}\n- 초록: {summary or '(없음)'}"
+    image_listing = "\n".join(f"- 이미지 {idx}: `image::{item['src']}[{item['alt']}]`" for idx, item in enumerate(extracted_images[:6], 1))
+    nonce = content_nonce(metadata_text, image_listing)
     if extracted_images:
         img_lines = ["\n[★ 본문에 포함된 시각 자료 (이미지) 목록 - 장표에 적극 배치 필수]"]
         img_lines.append("원문에 아래 시각 자료들이 포함되어 있다. 설명글만 나열하지 말고, 핵심 아키텍처/비교/설명 장표에 `image::{경로}[{설명}, 600, align=\"center\"]` 문법으로 적절히 배치하라:")
-        for idx, item in enumerate(extracted_images[:6], 1):
-            img_lines.append(f"- 이미지 {idx}: `image::{item['src']}[{item['alt']}]`")
+        img_lines.append(frame_untrusted_data(image_listing, label="image_list", nonce=nonce))
         img_lines.append("")
         images_section = "\n".join(img_lines)
     else:
@@ -812,9 +838,9 @@ def compose_presentation_prompt_adoc(
     return (
         "당신은 세계 최고의 기술 컨퍼런스 (QCon, Strange Loop, AWS re:Invent)의 수석 테크니컬 스피커이자 프레젠테이션 디자이너다.\n"
         "제공된 기술 문서 (AsciiDoc)의 핵심 통찰을 바탕으로, 청중을 사로잡을 **Asciidoctor reveal.js 전용 프레젠테이션 슬라이드 덱**을 직접 집필하라.\n\n"
+        f"{UNTRUSTED_DATA_WARNING} Prompt nonce: {nonce}.\n\n"
         f"[원문 정보]\n"
-        f"- 문서 제목: {title}\n"
-        f"- 초록: {summary or '(없음)'}\n"
+        f"{frame_untrusted_data(metadata_text, label='document_metadata', nonce=nonce)}\n"
         f"{focus_section}"
         f"{images_section}"
         "[★ 프레젠테이션 저작 핵심 원칙 (Presenti.ai 가이드라인 반영)]\n\n"
@@ -862,7 +888,7 @@ def compose_presentation_prompt_adoc(
         "   - 마크다운 문법 (`---`, `**`, `#`, `>`)은 일체 사용하지 마라.\n"
         f"   - {PARENTHESES_RULE_KO}\n"
         "   - 반드시 문서 시작부에 다음 16:9 reveal.js 헤더 속성을 포함하라:\n"
-        f"     = {title}\n"
+        f"     = {title_line}\n"
         f"     {author_line}"
         f"     {date_line}"
         f"     :revealjs_theme: {theme}\n"
@@ -922,8 +948,8 @@ WATCH_PROMPT_BODY_MAX = 4000
 
 
 def watch_prompt_body(doc: Document) -> str:
-    """The document body of the watch question: the first ``WATCH_PROMPT_BODY_MAX`` characters of ``doc_to_prompt``. The provider and the watch request of the store use this one function (EXTRACTION_PATH_PARITY_DESIGN.md `D7`)."""
-    return doc_to_prompt(doc)[:WATCH_PROMPT_BODY_MAX]
+    """The document body of the watch question: the first ``WATCH_PROMPT_BODY_MAX`` characters of the prompt text of ``doc_to_prompt``, in the same untrusted frame (the frame is not cut). The provider and the watch request of the store use this one function (EXTRACTION_PATH_PARITY_DESIGN.md `D7`)."""
+    return _frame_document_text(doc, _document_text(doc)[:WATCH_PROMPT_BODY_MAX])
 
 
 def classify_watch_prompt(body: str) -> str:
@@ -960,6 +986,9 @@ def research_prompt(query: str, context: str, *, worldview: Worldview | None) ->
         )
     else:
         fictional_rule = ""
+    # The context is text of an ingested document.
+    context_text = context[:8000]
+    nonce = content_nonce(query, context_text)
     return (
         "당신은 개인 지식그래프를 확장하는 리서처다. 사용자가 아래 [맥락]의 자료를 "
         "읽다가 [조사 대상]에 대해 더 알고 싶어한다.\n\n"
@@ -977,13 +1006,18 @@ def research_prompt(query: str, context: str, *, worldview: Worldview | None) ->
         "4. 핵심 정의 → 맥락과의 관계 → 구체적 사실 (수치·날짜·버전 등) 순으로, "
         "지식그래프에 추출할 가치가 있는 내용 위주로 써라.\n"
         f"{fictional_rule}\n"
-        f"[맥락]\n{context[:8000]}\n\n[조사 대상]\n{query}\n\n[보고서]"
+        f"{UNTRUSTED_DATA_WARNING} Prompt nonce: {nonce}.\n\n"
+        f"[맥락]\n{frame_untrusted_data(context_text, label='context', nonce=nonce)}\n\n[조사 대상]\n{query}\n\n[보고서]"
     )
 
 
 def judge_gate_prompt(query: str, context: str, report: str, *, worldview: Worldview = "real") -> str:
     """조사 보고서 품질 및 맥락 일치도 판정 프롬프트."""
     wv = _validate_worldview(worldview)
+    # The context is text of an ingested document, and the report is the output of a web research call: both are data.
+    context_text = context[:6000]
+    report_text = report[:8000]
+    nonce = content_nonce(query, context_text, report_text)
     worldview_rule = (
         "- worldview_aligned(true/false): [보고서]가 [맥락]과 같은 허구 작품의 문서화된 설정(documented lore)만 다루며 실세계 동명이인·실존 역사·실세계 사실로 새지 않았을 때만 true. 실세계 사실이나 동명이인 혼입이 있으면 false.\n"
         if wv == "fictional"
@@ -1016,7 +1050,8 @@ def judge_gate_prompt(query: str, context: str, report: str, *, worldview: World
         f"{worldview_rule}"
         f"- interpretation: 보고서가 [조사 대상]을 어떤 의미로 해석했는지 한 문장 (한국어 문어체: ~임/~함/~다; {PARENTHESES_RULE_SHORT_KO}).\n"
         f"- reason: 채점 근거 한두 문장 (한국어 문어체: ~임/~함/~다; {PARENTHESES_RULE_SHORT_KO}).\n\n"
-        f"[맥락]\n{context[:6000]}\n\n[조사 대상]\n{query}\n\n[보고서]\n{report[:8000]}"
+        f"{UNTRUSTED_DATA_WARNING} Prompt nonce: {nonce}.\n\n"
+        f"[맥락]\n{frame_untrusted_data(context_text, label='context', nonce=nonce)}\n\n[조사 대상]\n{query}\n\n[보고서]\n{frame_untrusted_data(report_text, label='report', nonce=nonce)}"
     )
 
 
@@ -1026,6 +1061,9 @@ def select_followups_prompt(context: str, candidates: list[dict]) -> str:
         f"[{i}] {c.get('anchor') or '(텍스트 없음)'} — {c.get('url', '')}"
         for i, c in enumerate(candidates)
     )
+    # The parent document and the anchor texts of its links are data of an ingested document.
+    context_text = context[:6000]
+    nonce = content_nonce(context_text, listing)
     return (
         "당신은 개인 지식그래프를 키우는 큐레이터다. 사용자가 [부모 문서]를 읽고 "
         "지식으로 적재했다. 그 문서에서 발견된 [외부 링크 후보] 중, 같은 주제를 더 "
@@ -1038,13 +1076,20 @@ def select_followups_prompt(context: str, candidates: list[dict]) -> str:
         "3. 애매하면 넣지 마라(잘못 적재된 노드가 이후 검색/종합을 오도한다). 가치 "
         "있는 게 하나도 없으면 빈 목록을 반환한다.\n"
         "4. follow 에는 고른 후보의 번호(인덱스)만 담아라.\n\n"
-        f"[부모 문서]\n{context[:6000]}\n\n[외부 링크 후보]\n{listing}"
+        f"{UNTRUSTED_DATA_WARNING} Prompt nonce: {nonce}.\n\n"
+        f"[부모 문서]\n{frame_untrusted_data(context_text, label='parent_document', nonce=nonce)}\n\n[외부 링크 후보]\n{frame_untrusted_data(listing, label='link_candidates', nonce=nonce)}"
     )
 
 
 def judge_same_entity_prompt(mc: MergeCandidate, *, worldview: Worldview = "real") -> str:
-    """두 엔티티의 동일성 판정 프롬프트."""
+    """두 엔티티의 동일성 판정 프롬프트.
+
+    The names, aliases, and notes of the two entries come from ingested documents: each entry is inside an ``untrusted_data`` frame. The nonce comes from the entries, so the same candidate gives the same prompt (the request id of the agent dry run hashes the prompt).
+    """
     wv = _validate_worldview(worldview)
+    entry_a = f"name={mc.new_name!r} type={mc.new_type!r} aliases={mc.new_aliases}\nnotes={' | '.join(mc.new_observations)[:400]}"
+    entry_b = f"name={mc.cand_name!r} type={mc.cand_type!r} aliases={mc.cand_aliases}\nnotes={' | '.join(mc.cand_observations)[:400]}"
+    nonce = content_nonce(entry_a, entry_b)
     fictional_rule = (
         "5. FICTIONAL VS REAL-WORLD MODELING: In a fictional worldview, a fictional character, group, place, or artifact modeled on or named after a real historical figure or real-world person (for example, fictional character '갑' vs a real historical figure) is DIFFERENT. Allow SAME ONLY when the context clearly treats both entries as one and the same character within the same fictional work.\n"
         if wv == "fictional"
@@ -1065,10 +1110,9 @@ def judge_same_entity_prompt(mc: MergeCandidate, *, worldview: Worldview = "real
         f"4. DIFFERENT also means: {SAME_ENTITY_FALSE} "
         "(e.g., 'Windows 11' vs 'Windows', 'Gemini 3.5 Flash-Lite' vs 'Gemini 3.5 Flash', 'NIST AI RMF' vs 'NIST').\n"
         f"{fictional_rule}\n"
-        f"A: name={mc.new_name!r} type={mc.new_type!r} aliases={mc.new_aliases}\n"
-        f"   notes={' | '.join(mc.new_observations)[:400]}\n"
-        f"B: name={mc.cand_name!r} type={mc.cand_type!r} aliases={mc.cand_aliases}\n"
-        f"   notes={' | '.join(mc.cand_observations)[:400]}\n\n"
+        f"{UNTRUSTED_DATA_WARNING} Prompt nonce: {nonce}.\n"
+        f"{frame_untrusted_data(entry_a, label='entry_a', nonce=nonce)}\n"
+        f"{frame_untrusted_data(entry_b, label='entry_b', nonce=nonce)}\n\n"
         "Answer with exactly one word: SAME or DIFFERENT."
     )
 
@@ -1076,11 +1120,16 @@ def judge_same_entity_prompt(mc: MergeCandidate, *, worldview: Worldview = "real
 def judge_relationship_prompt(rc: RelationCandidate, *, worldview: Worldview = "real") -> str:
     """두 지식 그래프 엔티티 간의 유의미한 온톨로지 관계 판정 프롬프트 (Phase 2)."""
     wv = _validate_worldview(worldview)
-    ctx_block = f"[Context / Document]\n{rc.context.strip()}\n\n" if rc.context else ""
     obs_a = "\n".join(f"- {o}" for o in rc.entity_a_observations) or "- (none)"
     obs_b = "\n".join(f"- {o}" for o in rc.entity_b_observations) or "- (none)"
     aliases_a = ", ".join(rc.entity_a_aliases) or "(none)"
     aliases_b = ", ".join(rc.entity_b_aliases) or "(none)"
+    # The context and the two entities come from ingested documents: each is inside an `untrusted_data` frame with a nonce that the content gives (the request id of the agent dry run hashes the prompt).
+    context_text = rc.context.strip() if rc.context else ""
+    entity_a_text = f"Name: {rc.entity_a_name} (Type: {rc.entity_a_type})\nAliases: {aliases_a}\nObservations:\n{obs_a}"
+    entity_b_text = f"Name: {rc.entity_b_name} (Type: {rc.entity_b_type})\nAliases: {aliases_b}\nObservations:\n{obs_b}"
+    nonce = content_nonce(context_text, entity_a_text, entity_b_text)
+    ctx_block = f"[Context / Document]\n{frame_untrusted_data(context_text, label='context', nonce=nonce)}\n\n" if context_text else ""
 
     if wv == "fictional":
         header = (
@@ -1139,15 +1188,12 @@ def judge_relationship_prompt(rc: RelationCandidate, *, worldview: Worldview = "
         f'  "reason": "Clear 1-sentence factual justification in Korean written style (~한다/~이다; {PARENTHESES_RULE_SHORT_EN})",\n'
         '  "confidence": 0.95\n'
         "}\n\n"
+        f"{UNTRUSTED_DATA_WARNING} Prompt nonce: {nonce}.\n\n"
         f"{ctx_block}"
         f"[Entity A]\n"
-        f"Name: {rc.entity_a_name} (Type: {rc.entity_a_type})\n"
-        f"Aliases: {aliases_a}\n"
-        f"Observations:\n{obs_a}\n\n"
+        f"{frame_untrusted_data(entity_a_text, label='entity_a', nonce=nonce)}\n\n"
         f"[Entity B]\n"
-        f"Name: {rc.entity_b_name} (Type: {rc.entity_b_type})\n"
-        f"Aliases: {aliases_b}\n"
-        f"Observations:\n{obs_b}\n"
+        f"{frame_untrusted_data(entity_b_text, label='entity_b', nonce=nonce)}\n"
     )
 
 
@@ -1181,6 +1227,9 @@ def judge_worldview_prompt(request: WorldviewJudgementRequest) -> str:
     meta_block = ("\n".join(meta_lines) + "\n\n") if meta_lines else ""
     windows_cleaned = [w.strip() for w in request.context_windows if isinstance(w, str) and w.strip()]
     windows_block = ("DOCUMENT_EXCERPTS:\n" + "\n---\n".join(windows_cleaned) + "\n\n") if windows_cleaned else ""
+    # The metadata, the summary, the excerpts, and the units come from one ingested document: they are inside one `untrusted_data` frame.
+    data_text = f"{meta_block}SUMMARY:\n{request.summary.strip() or '(none)'}\n\n{windows_block}UNITS:\n{json.dumps(units, ensure_ascii=False, indent=1)}"
+    nonce = content_nonce(data_text)
     return (
         "You judge the worldview of the units (entities, observations, and relations) that an earlier extraction took from one source document for a personal knowledge base. "
         "The earlier extraction did not judge the worldview. You get the document metadata and bounded excerpts (when available), the summary of the document, and the units. "
@@ -1200,16 +1249,18 @@ def judge_worldview_prompt(request: WorldviewJudgementRequest) -> str:
         "Return ONLY valid JSON of this shape:\n"
         '{"entities":[{"index":int,"worldview":"real"|"fictional","fictional_observation_indexes":[int]}],'
         '"relations":[{"index":int,"worldview":"real"|"fictional"}]}\n\n'
-        f"{meta_block}"
-        f"SUMMARY:\n{request.summary.strip() or '(none)'}\n\n"
-        f"{windows_block}"
-        f"UNITS:\n{json.dumps(units, ensure_ascii=False, indent=1)}\n"
+        f"{UNTRUSTED_DATA_WARNING} Prompt nonce: {nonce}.\n"
+        f"{frame_untrusted_data(data_text, label='document_units', nonce=nonce)}\n"
     )
 
 
 def classify_paper_prompt(title: str, text_head: str, author_hint: str | None = None) -> str:
     """학술 논문/연구 보고서 여부 판별 및 저자/제목 검증용 경량 프롬프트."""
-    author_section = f"[메타데이터 저자 힌트]\n{author_hint}\n\n" if author_hint else ""
+    # The title, the author hint, and the text come from the ingested document.
+    title_text = title or "(제목 없음)"
+    head_text = text_head[:3000]
+    nonce = content_nonce(title_text, author_hint or "", head_text)
+    author_section = f"[메타데이터 저자 힌트]\n{frame_untrusted_data(author_hint, label='author_hint', nonce=nonce)}\n\n" if author_hint else ""
     return (
         "당신은 문서 분류 및 서지 정보 분석기다. 주어진 문서의 제목과 도입부(초록/서론/첫 페이지)를 분석하여 "
         "1) 이 문서가 학술 논문/연구 보고서(Research Paper / Working Paper / Conference Paper / Journal Article / Preprint / Technical Report)인지 판별하라.\n"
@@ -1225,7 +1276,8 @@ def classify_paper_prompt(title: str, text_head: str, author_hint: str | None = 
         '  "author": "추출된 실제 저자명(예: 이보미 선임연구위원) 또는 null",\n'
         '  "title": "추출된 실제 논문/보고서 제목 또는 null"\n'
         "}\n\n"
-        f"[제목]\n{title or '(제목 없음)'}\n\n"
+        f"{UNTRUSTED_DATA_WARNING} Prompt nonce: {nonce}.\n\n"
+        f"[제목]\n{frame_untrusted_data(title_text, label='title', nonce=nonce)}\n\n"
         f"{author_section}"
-        f"[도입부 텍스트]\n{text_head[:3000]}"
+        f"[도입부 텍스트]\n{frame_untrusted_data(head_text, label='text_head', nonce=nonce)}"
     )

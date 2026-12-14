@@ -4,7 +4,7 @@ Requirements tested:
 1. Capability viewing tokens (1-hour / 3600s TTL, bound to account_id, kb_id, doc_id, visibility_epoch, exp).
 2. nh3 HTML sanitization (stripping user inline scripts, event handlers onerror/onload/onclick, iframes, etc.).
 3. Static profile (/render/doc/{id}) rendering and CSP (frame-ancestors, sandbox allow-popups...).
-4. Deck profile (/p/presentation) rendering and CSP (script-src {usercontent} 'nonce-{nonce}', frame-ancestors).
+4. Deck profile (/p/presentation) rendering and CSP (script-src 'nonce-{nonce}' only on the scripts of the converter, frame-ancestors).
 5. Access control: private themes/documents require valid viewing token; public content renders without token.
 6. Cookie boundary: no Set-Cookie emitted, incoming Cookie header ignored and stripped.
 7. App-only routes (/admin/accounts, /api/..., /health) blocked with 404 on usercontent host.
@@ -252,9 +252,32 @@ async def test_static_profile_rendering_and_csp(tmp_path: Path):
 # --- 4. Deck 프로필 렌더링 및 Nonce CSP 검증 (I/O & 통합) ------------------------
 
 
+# A compiled deck as asciidoctor-revealjs and the HUD make it: scripts in <head>, the slides, then the reveal.js runtime and the start script. The second slide has a script from the deck source.
+_DECK_HTML = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Deck</title>
+<script>console.log('head script of the server')</script>
+<link rel="stylesheet" href="/static/vendor/reveal.js/dist/reveal.css">
+</head><body><div class="reveal"><div class="slides">
+<section><h2>Slide one</h2><p>Slide content</p></section>
+<section><h2>Slide two</h2><script>window.pwned = true;</script><script src="https://evil.example/x.js"></script></section>
+</div></div>
+<script src="/static/vendor/reveal.js/dist/reveal.js"></script>
+<script src="https://cdn.example/extra.js"></script>
+<script>Reveal.initialize({hash: true});</script>
+</body></html>"""
+DECK_DOC = "doc_0100000000d1"
+
+
+def _write_deck(data_dir: Path, kb_id: int, doc_id: str) -> Path:
+    path = data_dir / "presentations" / str(kb_id) / f"{doc_id}.html"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_DECK_HTML, encoding="utf-8")
+    return path
+
+
 @pytest.mark.asyncio
 async def test_deck_profile_rendering_and_nonce_csp(tmp_path: Path):
-    """Verify deck profile (/p/presentation) renders reveal.js runtime with nonce CSP."""
+    """The deck route serves presentations/<kb_id>/<doc_id>.html; only the scripts of the converter get the nonce (security review XSS-1)."""
     db_path = tmp_path / "claire.db"
     _init_db(db_path)
 
@@ -263,29 +286,61 @@ async def test_deck_profile_rendering_and_nonce_csp(tmp_path: Path):
         "INSERT INTO knowledge_bases (id, seq, label, account_id, visibility_epoch, is_public, created_at, updated_at) VALUES (1, 1, 'Public Theme', 1, 1, 1, 1000.0, 1000.0)"
     )
     conn.execute(
-        "INSERT INTO documents (id, kb_id, title, detail_html, hidden) VALUES ('20', 1, 'Presentation Title', '<p>Slide content</p>', 0)"
+        "INSERT INTO documents (id, kb_id, title, detail_html, hidden) VALUES (?, 1, 'Presentation Title', '<p>Slide content</p>', 0)", (DECK_DOC,)
     )
     conn.commit()
     conn.close()
 
     settings = _create_settings(tmp_path)
+    _write_deck(settings.data_dir, 1, DECK_DOC)
     app = security.wrap_web_app(Starlette(), settings)
 
-    status, headers, body = await _call_asgi(app, "/p/presentation", host=UC_HOST, query="id=20")
+    status, headers, body = await _call_asgi(app, "/p/presentation", host=UC_HOST, query=f"id={DECK_DOC}")
     assert status == 200
     body_text = body.decode("utf-8")
-    assert "class=\"reveal\"" in body_text
-    assert "class=\"slides\"" in body_text
-    assert "reveal.js" in body_text
+    assert "Slide content" in body_text
 
-    # Verify deck CSP
+    # Only the nonce opens a script: no 'self', no other origin.
     csp = headers.get("content-security-policy", "")
-    assert f"script-src {UC_ORIGIN} 'nonce-" in csp
-    assert f"frame-ancestors {APP_ORIGIN}" in csp
+    script_src = next(part.strip() for part in csp.split(";") if part.strip().startswith("script-src"))
+    assert script_src.startswith("script-src 'nonce-") and "'self'" not in script_src and "unsafe" not in script_src
+    assert f"frame-ancestors {APP_ORIGIN} {UC_ORIGIN}" in csp
+    assert "object-src 'none'" in csp
+    assert "access-control-allow-origin" not in headers
 
-    # Verify script tag in body contains the same nonce
-    nonce_part = csp.split("'nonce-")[1].split("'")[0]
-    assert f'nonce="{nonce_part}"' in body_text
+    nonce = csp.split("'nonce-")[1].split("'")[0]
+    assert f"<script nonce=\"{nonce}\">console.log('head script" in body_text
+    assert f'<script nonce="{nonce}" src="/static/vendor/reveal.js/dist/reveal.js">' in body_text
+    assert f"<script nonce=\"{nonce}\">Reveal.initialize" in body_text
+    # The scripts of the deck source and scripts of other origins get no nonce.
+    assert "<script>window.pwned = true;</script>" in body_text
+    assert '<script src="https://evil.example/x.js">' in body_text
+    assert '<script src="https://cdn.example/extra.js">' in body_text
+    assert body_text.count(f'nonce="{nonce}"') == 3
+
+
+@pytest.mark.asyncio
+async def test_deck_route_refuses_bad_ids_and_other_files(tmp_path: Path):
+    """An ID that is not a document ID, a pending document, and a document without a compiled deck give 404. No file outside presentations/<kb_id> is read."""
+    db_path = tmp_path / "claire.db"
+    _init_db(db_path)
+    conn = dbm.connect(db_path)
+    conn.execute("INSERT INTO knowledge_bases (id, seq, label, account_id, visibility_epoch, is_public, created_at, updated_at) VALUES (1, 1, 'Public Theme', 1, 1, 1, 1000.0, 1000.0)")
+    conn.execute("INSERT INTO documents (id, kb_id, title, hidden, extraction_status) VALUES ('doc_0100000000e1', 1, 'Pending', 0, 'pending')")
+    conn.execute("INSERT INTO documents (id, kb_id, title, hidden) VALUES ('doc_0100000000e2', 1, 'No deck', 0)")
+    conn.commit()
+    conn.close()
+    settings = _create_settings(tmp_path)
+    _write_deck(settings.data_dir, 1, "doc_0100000000e1")
+    # A file of the old flat layout and a file outside the data folder are never served.
+    (settings.data_dir / "presentations" / "doc_0100000000e2.html").write_text(_DECK_HTML, encoding="utf-8")
+    (tmp_path / "secret.html").write_text("secret", encoding="utf-8")
+    app = security.wrap_web_app(Starlette(), settings)
+
+    for query in ("id=../../secret", "id=%2E%2E%2F%2E%2E%2Fsecret", "id=/etc/hostname", "id=doc_0100000000e1", "id=doc_0100000000e2", "id=", "id=20"):
+        status, _, body = await _call_asgi(app, "/p/presentation", host=UC_HOST, query=query)
+        assert status == 404, query
+        assert b"secret" not in body
 
 
 # --- 5. 비공개 테마/문서 1시간 열람 capability 토큰 통제 검증 ------------------
@@ -508,10 +563,12 @@ async def test_e2e_full_lifecycle_rendering_journey(tmp_path: Path):
         "INSERT INTO documents (id, kb_id, title, detail_html, hidden) VALUES ('100', 5, 'E2E Roadmap', ?, 0)",
         (evil_html,),
     )
+    conn.execute("INSERT INTO documents (id, kb_id, title, hidden) VALUES (?, 5, 'E2E Deck', 0)", (DECK_DOC,))
     conn.commit()
     conn.close()
 
     settings = _create_settings(tmp_path)
+    _write_deck(settings.data_dir, 5, DECK_DOC)
     inner_app = Starlette(routes=[Route("/health", lambda r: PlainTextResponse("ok"))])
     full_app = security.wrap_web_app(inner_app, settings, secret_service=sec)
 
@@ -555,18 +612,24 @@ async def test_e2e_full_lifecycle_rendering_journey(tmp_path: Path):
     assert render_headers.get("cache-control") == "private, no-store"
     assert "set-cookie" not in render_headers
 
-    # Step 6: Fetch deck profile using capability token
+    # Step 6: Fetch deck profile using capability token. The deck of a private knowledge base needs a token of its own document.
+    deck_no_token, _, _ = await _call_asgi(full_app, "/p/presentation", host=UC_HOST, query=f"id={DECK_DOC}", headers=[("Origin", "null")])
+    assert deck_no_token == 403
+    deck_other_token, _, _ = await _call_asgi(full_app, "/p/presentation", host=UC_HOST, query=f"id={DECK_DOC}&token={token}", headers=[("Origin", "null")])
+    assert deck_other_token == 403
+    deck_token = create_viewing_token(account_id=2, kb_id=5, doc_id=DECK_DOC, visibility_epoch=1, expires_in=3600, secret_service=sec)
     deck_status, deck_headers, deck_body = await _call_asgi(
         full_app,
         "/p/presentation",
         host=UC_HOST,
-        query=f"id=100&token={token}",
+        query=f"id={DECK_DOC}&token={deck_token}",
         headers=[("Origin", "null")],
     )
     assert deck_status == 200
     deck_csp = deck_headers.get("content-security-policy", "")
-    assert f"script-src {UC_ORIGIN} 'nonce-" in deck_csp
+    assert "script-src 'nonce-" in deck_csp
     assert f"frame-ancestors {APP_ORIGIN}" in deck_csp
+    assert deck_headers.get("referrer-policy") == "no-referrer"
     deck_nonce = deck_csp.split("'nonce-")[1].split("'")[0]
     assert f'nonce="{deck_nonce}"' in deck_body.decode("utf-8")
 
@@ -584,6 +647,8 @@ async def test_e2e_full_lifecycle_rendering_journey(tmp_path: Path):
         headers=[("Origin", "null")],
     )
     assert revoked_status == 403
+    revoked_deck, _, _ = await _call_asgi(full_app, "/p/presentation", host=UC_HOST, query=f"id={DECK_DOC}&token={deck_token}", headers=[("Origin", "null")])
+    assert revoked_deck == 403
 
 
 def test_public_render_tokens_isolate_from_private_and_remote_tokens():

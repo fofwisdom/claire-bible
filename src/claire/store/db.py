@@ -32,7 +32,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 88
+SCHEMA_VERSION = 89
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -1413,6 +1413,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v86_reputation_without_fiction(conn)
     _migrate_v87_signature_per_knowledge_type(conn)
     _migrate_v88_worldview_curation_and_dispute(conn)
+    _migrate_v89_session_token_digests(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -3737,6 +3738,33 @@ def _migrate_v87_signature_per_knowledge_type(conn: sqlite3.Connection) -> None:
     logger.info("schema v87: kb_signatures has the key (kb_id, knowledge_type); kept %d signature(s) of shared knowledge bases, removed %d other signature(s) and %d computed membership(s) of personal knowledge bases in fictional themes", kept, before - kept, memberships)
 
 
+def _migrate_v89_session_token_digests(conn: sqlite3.Connection) -> None:
+    """v89 (security review AUTH-4 and AUTH-2): ``auth_sessions`` keeps only digests of session tokens, and a token of the Mastodon-compatible client API gets an end time. Idempotent; runs at each ``init_db`` call and needs no operator action.
+
+    1. ``hash_stored_session_tokens``: each ``session_token`` and ``nonce`` without the ``sha256:`` prefix becomes ``hash_session_token`` of its value. A browser keeps its cookie: the check hashes the cookie value, so each session stays valid. auth.db v12 changes ``idp_sessions.session_nonce`` in the same way, so the link of an IdP session to its browser session stays.
+    2. A session without ``created_at`` gets the time of this step, so ``SESSION_ABSOLUTE_MAX_AGE`` counts from now.
+    3. An access token with ``expires_at`` = ``OAUTH_NO_EXPIRY`` (a token of the Mastodon-compatible client API before v89) gets ``created_at + OAUTH_APPLICATION_TOKEN_TTL``.
+
+    The changes are one savepoint. When a database error occurs, nothing changes, the log gets a warning, the start continues, and the next ``init_db`` call tries again.
+    """
+    conn.execute("SAVEPOINT v89_session_token_digests")
+    try:
+        hashed = hash_stored_session_tokens(conn) if _table_exists(conn, "auth_sessions") else 0
+        if _table_exists(conn, "auth_sessions"):
+            conn.execute("UPDATE auth_sessions SET created_at=? WHERE created_at IS NULL", (time.time(),))
+        ended = 0
+        if _table_exists(conn, "oauth_tokens"):
+            ended = conn.execute("UPDATE oauth_tokens SET expires_at = created_at + ? WHERE expires_at >= ?", (OAUTH_APPLICATION_TOKEN_TTL, OAUTH_NO_EXPIRY)).rowcount
+    except sqlite3.Error as exc:
+        conn.execute("ROLLBACK TO SAVEPOINT v89_session_token_digests")
+        conn.execute("RELEASE SAVEPOINT v89_session_token_digests")
+        logger.warning("schema v89: session tokens are not hashed (%s); the next init_db call tries again", exc)
+        return
+    conn.execute("RELEASE SAVEPOINT v89_session_token_digests")
+    if hashed or ended:
+        logger.info("schema v89: hashed %d stored session row(s); gave an end time to %d token(s) of the Mastodon-compatible client API", hashed, ended)
+
+
 _WORLDVIEW_SOURCE_DECL = "TEXT CHECK (worldview_source IN ('extracted', 'llm_judged', 'human_curated'))"
 _V88_WORLDVIEW_SOURCE_TABLES = ("entities", "propositions", "proposition_evidence")
 
@@ -4988,10 +5016,38 @@ def find_document_by_hash(conn: sqlite3.Connection, content_hash: str, kb_id: in
     return row["id"] if row else None
 
 
-def get_document_row(conn: sqlite3.Connection, document_id: str, kb_id: int | None = None) -> sqlite3.Row | None:
-    if kb_id is not None:
+class AnyKb:
+    """The explicit marker of a store call that reads or changes a row in any knowledge base (security review AUTHZ-3). Only command-line and maintenance code passes it; an HTTP, MCP, or v1 handler passes the ``kb_id`` of the request."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "ANY_KB"
+
+
+ANY_KB = AnyKb()
+KbScope = int | AnyKb
+
+
+def kb_or_any(kb_id: int | None) -> KbScope:
+    """The bridge of a caller whose own ``kb_id`` parameter still takes ``None`` as all knowledge bases (a function that AUTHZ-3 did not convert): ``None`` becomes ``ANY_KB`` at the call, so the wildcard is visible there."""
+    return ANY_KB if kb_id is None else kb_id
+
+
+def _kb_scope(kb_id: KbScope) -> int | None:
+    """The knowledge base filter of a store call: the ``int``, or ``None`` for ``ANY_KB``. ``None`` and other values are refused, so a missing knowledge base is not a wildcard."""
+    if isinstance(kb_id, AnyKb):
+        return None
+    if isinstance(kb_id, bool) or not isinstance(kb_id, int):
+        raise TypeError(f"kb_id must be a knowledge base id (int) or ANY_KB, not {kb_id!r}")
+    return kb_id
+
+
+def get_document_row(conn: sqlite3.Connection, document_id: str, *, kb_id: KbScope) -> sqlite3.Row | None:
+    kb = _kb_scope(kb_id)
+    if kb is not None:
         return conn.execute(
-            "SELECT * FROM documents WHERE id=? AND kb_id=?", (document_id, kb_id)
+            "SELECT * FROM documents WHERE id=? AND kb_id=?", (document_id, kb)
         ).fetchone()
     return conn.execute(
         "SELECT * FROM documents WHERE id=?", (document_id,)
@@ -5031,11 +5087,12 @@ def document_snapshots(
     return conn.execute(q, params).fetchall()
 
 
-def set_document_seen(conn: sqlite3.Connection, document_id: str, seen: bool = True, kb_id: int | None = None) -> None:
+def set_document_seen(conn: sqlite3.Connection, document_id: str, seen: bool = True, *, kb_id: KbScope) -> None:
     """문서 열람 상태 설정(UI 에서 열어보면 seen=1, watch 갱신 시 0=다시 봐야 함)."""
-    if kb_id is not None:
+    kb = _kb_scope(kb_id)
+    if kb is not None:
         conn.execute("UPDATE documents SET seen=? WHERE id=? AND kb_id=?",
-                     (1 if seen else 0, document_id, kb_id))
+                     (1 if seen else 0, document_id, kb))
     else:
         conn.execute("UPDATE documents SET seen=? WHERE id=?",
                      (1 if seen else 0, document_id))
@@ -5223,39 +5280,43 @@ def documents_count(
     since: float | None = None,
     query: str | None = None,
     include_hidden: bool = True,
-    kb_id: int | None = None,
+    kb_id: KbScope,
     **filters: Any,
 ) -> int:
     """documents_timeline과 동일한 필터의 총 개수(잘림 여부 판단용)."""
-    where_sql, params = _documents_filter(since, query, include_hidden=include_hidden, kb_id=kb_id, **filters)
+    kb = _kb_scope(kb_id)
+    where_sql, params = _documents_filter(since, query, include_hidden=include_hidden, kb_id=kb, **filters)
     return conn.execute(
         f"SELECT COUNT(*) c FROM documents {where_sql}", params
     ).fetchone()["c"]
 
 
-def hidden_document_ids(conn: sqlite3.Connection, kb_id: int | None = None) -> set[str]:
+def hidden_document_ids(conn: sqlite3.Connection, *, kb_id: KbScope) -> set[str]:
     """숨김 처리된(hidden=1) 모든 문서의 ID 집합을 반환한다."""
-    if kb_id is not None:
-        rows = conn.execute("SELECT id FROM documents WHERE hidden=1 AND kb_id=?", (kb_id,)).fetchall()
+    kb = _kb_scope(kb_id)
+    if kb is not None:
+        rows = conn.execute("SELECT id FROM documents WHERE hidden=1 AND kb_id=?", (kb,)).fetchall()
     else:
         rows = conn.execute("SELECT id FROM documents WHERE hidden=1").fetchall()
     return {row["id"] for row in rows}
 
 
-def pending_document_ids(conn: sqlite3.Connection, kb_id: int | None = None) -> set[str]:
+def pending_document_ids(conn: sqlite3.Connection, *, kb_id: KbScope) -> set[str]:
     """Return IDs of documents whose extraction_status is pending."""
-    if kb_id is not None:
-        rows = conn.execute("SELECT id FROM documents WHERE extraction_status='pending' AND kb_id=?", (kb_id,)).fetchall()
+    kb = _kb_scope(kb_id)
+    if kb is not None:
+        rows = conn.execute("SELECT id FROM documents WHERE extraction_status='pending' AND kb_id=?", (kb,)).fetchall()
     else:
         rows = conn.execute("SELECT id FROM documents WHERE extraction_status='pending'").fetchall()
     return {row["id"] for row in rows}
 
 
-def set_document_pinned(conn: sqlite3.Connection, document_id: str, pinned: bool, kb_id: int | None = None) -> bool:
+def set_document_pinned(conn: sqlite3.Connection, document_id: str, pinned: bool, *, kb_id: KbScope) -> bool:
     """즐겨찾기 토글. 존재하지 않는 id 면 False."""
-    if kb_id is not None:
+    kb = _kb_scope(kb_id)
+    if kb is not None:
         cur = conn.execute(
-            "UPDATE documents SET pinned=? WHERE id=? AND kb_id=?", (1 if pinned else 0, document_id, kb_id))
+            "UPDATE documents SET pinned=? WHERE id=? AND kb_id=?", (1 if pinned else 0, document_id, kb))
     else:
         cur = conn.execute(
             "UPDATE documents SET pinned=? WHERE id=?", (1 if pinned else 0, document_id))
@@ -5263,28 +5324,30 @@ def set_document_pinned(conn: sqlite3.Connection, document_id: str, pinned: bool
     return cur.rowcount > 0
 
 
-def set_document_hidden(conn: sqlite3.Connection, document_id: str, hidden: bool, kb_id: int | None = None) -> bool:
+def set_document_hidden(conn: sqlite3.Connection, document_id: str, hidden: bool, *, kb_id: KbScope) -> bool:
     """숨기기 토글(목록 전용 — 그래프 엔티티/관계는 안 건드림). 존재하지 않는 id 면 False."""
-    if kb_id is not None:
+    kb = _kb_scope(kb_id)
+    if kb is not None:
         cur = conn.execute(
-            "UPDATE documents SET hidden=? WHERE id=? AND kb_id=?", (1 if hidden else 0, document_id, kb_id))
+            "UPDATE documents SET hidden=? WHERE id=? AND kb_id=?", (1 if hidden else 0, document_id, kb))
     else:
         cur = conn.execute(
             "UPDATE documents SET hidden=? WHERE id=?", (1 if hidden else 0, document_id))
     if cur.rowcount > 0 and _table_exists(conn, "document_merges"):
         from . import document_merge
 
-        document_merge.handle_member_hidden_change(conn, document_id, hidden, kb_id=kb_id)
+        document_merge.handle_member_hidden_change(conn, document_id, hidden, kb_id=kb)
     conn.commit()
     return cur.rowcount > 0
 
 
-def set_document_title(conn: sqlite3.Connection, document_id: str, title: str | None, kb_id: int | None = None) -> bool:
+def set_document_title(conn: sqlite3.Connection, document_id: str, title: str | None, *, kb_id: KbScope) -> bool:
     """문서 제목 갱신 및 MinHash 서명 재계산. 존재하지 않는 id 면 False."""
+    kb = _kb_scope(kb_id)
     from ..ingest.normalize import minhash_signature
 
-    if kb_id is not None:
-        row = conn.execute("SELECT raw_text FROM documents WHERE id=? AND kb_id=?", (document_id, kb_id)).fetchone()
+    if kb is not None:
+        row = conn.execute("SELECT raw_text FROM documents WHERE id=? AND kb_id=?", (document_id, kb)).fetchone()
     else:
         row = conn.execute("SELECT raw_text FROM documents WHERE id=?", (document_id,)).fetchone()
     if row is None:
@@ -5295,10 +5358,10 @@ def set_document_title(conn: sqlite3.Connection, document_id: str, title: str | 
     sig = minhash_signature((clean_title or "") + " " + raw_text)
     sig_json = json.dumps(sig) if sig else None
 
-    if kb_id is not None:
+    if kb is not None:
         cur = conn.execute(
             "UPDATE documents SET title=?, minhash=? WHERE id=? AND kb_id=?",
-            (clean_title, sig_json, document_id, kb_id),
+            (clean_title, sig_json, document_id, kb),
         )
     else:
         cur = conn.execute(
@@ -5309,8 +5372,9 @@ def set_document_title(conn: sqlite3.Connection, document_id: str, title: str | 
     return cur.rowcount > 0
 
 
-def get_document(conn: sqlite3.Connection, document_id: str, kb_id: int | None = None) -> Document | None:
+def get_document(conn: sqlite3.Connection, document_id: str, *, kb_id: KbScope) -> Document | None:
     """documents 행을 Document 모델로 복원(자동복구의 extract 재시도 등에서 사용)."""
+    kb = _kb_scope(kb_id)
     row = get_document_row(conn, document_id, kb_id=kb_id)
     if row is None:
         return None
@@ -5508,7 +5572,7 @@ def get_staged_document(conn: sqlite3.Connection, document_id: str, *, kb_id: in
     scoped_kb_id, impossible = _staging_kb_scope(conn, kb_id=kb_id, account_id=account_id)
     if impossible:
         return None
-    row = get_document_row(conn, document_id, kb_id=scoped_kb_id)
+    row = get_document_row(conn, document_id, kb_id=kb_or_any(scoped_kb_id))
     if row is None:
         return None
     status = str(row["extraction_status"] or "extracted")
@@ -5661,9 +5725,10 @@ def upsert_entity(
         _write()
 
 
-def get_entity(conn: sqlite3.Connection, entity_id: str, kb_id: int | None = None) -> Entity | None:
-    if kb_id is not None:
-        row = conn.execute("SELECT * FROM entities WHERE id=? AND kb_id=?", (entity_id, kb_id)).fetchone()
+def get_entity(conn: sqlite3.Connection, entity_id: str, *, kb_id: KbScope) -> Entity | None:
+    kb = _kb_scope(kb_id)
+    if kb is not None:
+        row = conn.execute("SELECT * FROM entities WHERE id=? AND kb_id=?", (entity_id, kb)).fetchone()
     else:
         row = conn.execute("SELECT * FROM entities WHERE id=?", (entity_id,)).fetchone()
     return _row_to_entity(row) if row else None
@@ -5682,18 +5747,19 @@ def find_entities_by_norm(conn: sqlite3.Connection, norm_name: str, kb_id: int |
 
 
 def find_entities_by_name_or_alias(
-    conn: sqlite3.Connection, norm_name: str, kb_id: int | None = None
+    conn: sqlite3.Connection, norm_name: str, *, kb_id: KbScope
 ) -> list[Entity]:
     """norm_name 정확 매칭(인덱스) + alias 정확 매칭(스캔).
 
     alias 는 JSON 컬럼이라 정규화 비교가 필요해 alias 후보만 LIKE 로 좁힌 뒤 Python 에서 정확 비교한다. 규모가 커지면 alias 테이블로 인덱싱할 것.
     """
+    kb = _kb_scope(kb_id)
     from ..ontology.base import normalize_name
 
     target = normalize_name(norm_name)
     out: dict[str, Entity] = {}
-    if kb_id is not None:
-        norm_rows = conn.execute("SELECT * FROM entities WHERE norm_name=? AND kb_id=?", (target, kb_id)).fetchall()
+    if kb is not None:
+        norm_rows = conn.execute("SELECT * FROM entities WHERE norm_name=? AND kb_id=?", (target, kb)).fetchall()
     else:
         norm_rows = conn.execute("SELECT * FROM entities WHERE norm_name=?", (target,)).fetchall()
     for r in norm_rows:
@@ -5703,10 +5769,10 @@ def find_entities_by_name_or_alias(
     like_raw = f"%{target}%"
     escaped_target = json.dumps(target, ensure_ascii=True)[1:-1]
     if escaped_target != target:
-        if kb_id is not None:
+        if kb is not None:
             rows = conn.execute(
                 "SELECT * FROM entities WHERE (aliases LIKE ? COLLATE NOCASE OR aliases LIKE ? COLLATE NOCASE) AND kb_id=?",
-                (like_raw, f"%{escaped_target}%", kb_id),
+                (like_raw, f"%{escaped_target}%", kb),
             ).fetchall()
         else:
             rows = conn.execute(
@@ -5714,10 +5780,10 @@ def find_entities_by_name_or_alias(
                 (like_raw, f"%{escaped_target}%"),
             ).fetchall()
     else:
-        if kb_id is not None:
+        if kb is not None:
             rows = conn.execute(
                 "SELECT * FROM entities WHERE aliases LIKE ? COLLATE NOCASE AND kb_id=?",
-                (like_raw, kb_id),
+                (like_raw, kb),
             ).fetchall()
         else:
             rows = conn.execute(
@@ -5733,9 +5799,10 @@ def find_entities_by_name_or_alias(
     return list(out.values())
 
 
-def all_entities(conn: sqlite3.Connection, kb_id: int | None = None) -> list[Entity]:
-    if kb_id is not None:
-        rows = conn.execute("SELECT * FROM entities WHERE kb_id=?", (kb_id,)).fetchall()
+def all_entities(conn: sqlite3.Connection, *, kb_id: KbScope) -> list[Entity]:
+    kb = _kb_scope(kb_id)
+    if kb is not None:
+        rows = conn.execute("SELECT * FROM entities WHERE kb_id=?", (kb,)).fetchall()
     else:
         rows = conn.execute("SELECT * FROM entities").fetchall()
     return [_row_to_entity(r) for r in rows]
@@ -5779,7 +5846,8 @@ def select_entity_primary_label(
     conn: sqlite3.Connection,
     entity_id: str,
     new_name: str,
-    kb_id: int | None = None,
+    *,
+    kb_id: KbScope,
 ) -> Entity:
     """기존 별칭(aliases) 중 하나를 선택하여 대표 레이블(name)로 승격/전환.
 
@@ -5787,6 +5855,7 @@ def select_entity_primary_label(
     - 기존 name 은 aliases 목록으로 이동하여 보존된다 (해소 및 참조 오염 방지).
     - entities 및 entities_fts 가 원자적으로 동기화된다.
     """
+    kb = _kb_scope(kb_id)
     from ..ontology.base import normalize_name
 
     ent = get_entity(conn, entity_id, kb_id=kb_id)
@@ -5827,7 +5896,9 @@ def select_entity_primary_label(
 
     ent.name = matched_alias
     ent.aliases = sorted(set(new_aliases))
-    upsert_entity(conn, ent, kb_id=0 if kb_id is None else kb_id)
+    # The entity stays in its own knowledge base (also for ANY_KB): no default knowledge base.
+    owner = conn.execute("SELECT kb_id FROM entities WHERE id=?", (ent.id,)).fetchone()
+    upsert_entity(conn, ent, kb_id=int(owner["kb_id"]) if kb is None else kb)
     return ent
 
 
@@ -5853,9 +5924,9 @@ def batch_select_primary_labels(
             errors.append({"target": target, "chosen": chosen, "error": "빈 문자열은 대표 레이블이 될 수 없습니다."})
             continue
 
-        ent = get_entity(conn, target, kb_id=kb_id)
+        ent = get_entity(conn, target, kb_id=kb_or_any(kb_id))
         if ent is None:
-            cands = find_entities_by_name_or_alias(conn, target, kb_id=kb_id)
+            cands = find_entities_by_name_or_alias(conn, target, kb_id=kb_or_any(kb_id))
             if len(cands) == 1:
                 ent = cands[0]
             elif len(cands) > 1:
@@ -5904,7 +5975,7 @@ def batch_select_primary_labels(
     if not dry_run and plan:
         with conn:
             for item in plan:
-                e = get_entity(conn, item["id"], kb_id=kb_id)
+                e = get_entity(conn, item["id"], kb_id=kb_or_any(kb_id))
                 if e:
                     e.name = item["new_name"]
                     e.aliases = item["aliases_after"]
@@ -6139,8 +6210,9 @@ def sync_proposition_worldview(conn: sqlite3.Connection, proposition_ids: Sequen
         conn.commit()
 
 
-def list_entity_propositions(conn: sqlite3.Connection, entity_id: str, *, kb_id: int | None = None, include_superseded: bool = False, include_inferred: bool = True, as_of: str | None = None, direction: str = "all") -> list[dict[str, Any]]:
+def list_entity_propositions(conn: sqlite3.Connection, entity_id: str, *, kb_id: KbScope, include_superseded: bool = False, include_inferred: bool = True, as_of: str | None = None, direction: str = "all") -> list[dict[str, Any]]:
     """Return propositions for an entity filtered by direction, KB, supersession, inference origin, and half-open [valid_from, valid_to) at as_of."""
+    kb = _kb_scope(kb_id)
     if direction not in ("all", "subject", "object"):
         raise ValueError(f"invalid proposition direction: {direction!r}")
     norm_as_of = normalize_utc_instant(as_of, field="as_of") if as_of is not None else None
@@ -6157,9 +6229,9 @@ def list_entity_propositions(conn: sqlite3.Connection, entity_id: str, *, kb_id:
     else:
         conditions.append("(subject_entity_id = ? OR object_entity_id = ?)")
         params.extend([entity_id, entity_id])
-    if kb_id is not None:
+    if kb is not None:
         conditions.append("kb_id = ?")
-        params.append(int(kb_id))
+        params.append(int(kb))
     if not include_superseded:
         conditions.append("superseded_at IS NULL")
     if not include_inferred:
@@ -6632,10 +6704,11 @@ def inbox_by_statuses(
     return conn.execute(query, tuple(params)).fetchall()
 
 
-def get_inbox(conn: sqlite3.Connection, inbox_id: int, kb_id: int | None = None) -> sqlite3.Row | None:
-    if kb_id is not None:
+def get_inbox(conn: sqlite3.Connection, inbox_id: int, *, kb_id: KbScope) -> sqlite3.Row | None:
+    kb = _kb_scope(kb_id)
+    if kb is not None:
         return conn.execute(
-            "SELECT * FROM raw_inbox WHERE id=? AND kb_id=?", (inbox_id, kb_id)
+            "SELECT * FROM raw_inbox WHERE id=? AND kb_id=?", (inbox_id, kb)
         ).fetchone()
     return conn.execute(
         "SELECT * FROM raw_inbox WHERE id=?", (inbox_id,)
@@ -6791,13 +6864,14 @@ def inbox_status_counts(conn: sqlite3.Connection, kb_id: int | None = None) -> d
     return {r["status"]: r["n"] for r in rows}
 
 
-def entity_type_counts(conn: sqlite3.Connection, limit: int = 12, kb_id: int | None = None) -> list[tuple[str, int]]:
+def entity_type_counts(conn: sqlite3.Connection, limit: int = 12, *, kb_id: KbScope) -> list[tuple[str, int]]:
     """엔티티 타입별 개수(많은 순)."""
+    kb = _kb_scope(kb_id)
     q = "SELECT type, COUNT(*) n FROM entities"
     params: list[Any] = []
-    if kb_id is not None:
+    if kb is not None:
         q += " WHERE kb_id=?"
-        params.append(kb_id)
+        params.append(kb)
     q += " GROUP BY type ORDER BY n DESC LIMIT ?"
     params.append(limit)
     rows = conn.execute(q, tuple(params)).fetchall()
@@ -6817,12 +6891,13 @@ def source_type_counts(conn: sqlite3.Connection, kb_id: int | None = None) -> li
 
 
 def top_connected_entities(
-    conn: sqlite3.Connection, limit: int = 8, kb_id: int | None = None
+    conn: sqlite3.Connection, limit: int = 8, *, kb_id: KbScope
 ) -> list[tuple[str, str, int]]:
     """연결(degree) 많은 엔티티 상위 — (name, type, degree)."""
-    where_e = "WHERE e.kb_id=?" if kb_id is not None else ""
-    on_r = " AND r.kb_id=e.kb_id" if kb_id is not None else ""
-    params: list[Any] = [kb_id, limit] if kb_id is not None else [limit]
+    kb = _kb_scope(kb_id)
+    where_e = "WHERE e.kb_id=?" if kb is not None else ""
+    on_r = " AND r.kb_id=e.kb_id" if kb is not None else ""
+    params: list[Any] = [kb, limit] if kb is not None else [limit]
     rows = conn.execute(
         f"""
         SELECT e.name, e.type, COUNT(r.id) deg
@@ -6901,6 +6976,39 @@ def log_extraction(
 # 웹 세션 슬라이딩 수명(초). 남은 수명이 절반 아래로 내려갔을 때만 갱신해
 # 인증 요청마다 SQLite writer lock을 잡지 않는다.
 SESSION_TTL = 7 * 86400.0
+# The absolute maximum age of a browser session (security review AUTH-4): the sliding renewal never goes past ``created_at + SESSION_ABSOLUTE_MAX_AGE``, and the check refuses an older session. A session from an IdP sign-in has its own shorter maximum (``max_expires_at``, v58).
+SESSION_ABSOLUTE_MAX_AGE = 30 * 86400.0
+# ``auth_sessions.session_token`` and ``auth_sessions.nonce`` hold ``hash_session_token`` of the token, never the token (v89).
+SESSION_TOKEN_DIGEST_PREFIX = "sha256:"
+
+
+def hash_session_token(token: str) -> str:
+    """The stored form of a session token: ``sha256:`` and the SHA-256 hex digest. The lookup of a session hashes the token of the request. A plain digest is enough: the token has 256 random bits."""
+    return SESSION_TOKEN_DIGEST_PREFIX + hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def session_credential_id(stored_nonce: str) -> str:
+    """The audit identifier of a session (``Principal.credential_id``, ``push_subscriptions.session_ref``): the first 16 hex characters of the SHA-256 digest of the original nonce. A stored nonce is that digest (v89), so the identifier is the same as before v89."""
+    if stored_nonce.startswith(SESSION_TOKEN_DIGEST_PREFIX):
+        return stored_nonce[len(SESSION_TOKEN_DIGEST_PREFIX):][:16]
+    return hashlib.sha256(stored_nonce.encode("utf-8")).hexdigest()[:16]
+
+
+def hash_stored_session_tokens(conn: sqlite3.Connection) -> int:
+    """Replace each ``auth_sessions.session_token`` and ``nonce`` that is not a digest with ``hash_session_token`` of its value (v89). Return the number of changed rows. The caller commits."""
+    rows = conn.execute(
+        "SELECT nonce, session_token FROM auth_sessions WHERE nonce NOT LIKE 'sha256:%' OR (session_token IS NOT NULL AND session_token NOT LIKE 'sha256:%')"
+    ).fetchall()
+    for nonce, token in rows:
+        new_nonce = nonce if str(nonce).startswith(SESSION_TOKEN_DIGEST_PREFIX) else hash_session_token(str(nonce))
+        new_token = token if token is None or str(token).startswith(SESSION_TOKEN_DIGEST_PREFIX) else hash_session_token(str(token))
+        conn.execute("UPDATE auth_sessions SET nonce=?, session_token=? WHERE nonce=?", (new_nonce, new_token, nonce))
+    return len(rows)
+
+
+def session_within_absolute_age(created_at: Any, now: float) -> bool:
+    """True when a session row with this ``created_at`` is younger than ``SESSION_ABSOLUTE_MAX_AGE``. A row without ``created_at`` is refused (v89 gives each such row a value)."""
+    return created_at is not None and float(created_at) + SESSION_ABSOLUTE_MAX_AGE >= now
 
 
 # 공유 링크용 토큰 알파벳: 헷갈리는 0/o/1/l 제외.
@@ -6944,10 +7052,11 @@ def create_session(
     conn.execute("DELETE FROM auth_sessions WHERE scope=? AND account_id=?", (scope, account_id))
     token = secrets.token_urlsafe(32)
     now = time.time()
-    # 발급은 사람이 방금 인증한 시점이다(authenticated_at, 단계 인증 §8.5).
+    digest = hash_session_token(token)
+    # 발급은 사람이 방금 인증한 시점이다(authenticated_at, 단계 인증 §8.5). The row keeps only the digest of the token (v89).
     conn.execute(
         "INSERT INTO auth_sessions(nonce,session_token,approved,created_at,expires_at,scope,account_id,authenticated_at) "
-        "VALUES (?,?,1,?,?,?,?,?)", (token, token, now, now + ttl, scope, account_id, now))
+        "VALUES (?,?,1,?,?,?,?,?)", (digest, digest, now, now + ttl, scope, account_id, now))
     conn.commit()
     return token
 
@@ -6969,21 +7078,22 @@ def exchange_session_token(
     placeholders = ",".join("?" for _ in scopes)
     now = time.time()
     # A session with a fixed maximum age (a sign-in through an external IdP, v58) is not a sign-in link: the exchange would give it a new lifetime and a new authentication time with no proof of identity, so the exchange refuses it.
+    digest = hash_session_token(token)
     row = conn.execute(
-        f"SELECT scope FROM auth_sessions WHERE session_token=? "
+        f"SELECT scope, created_at FROM auth_sessions WHERE session_token=? "
         f"AND approved=1 AND expires_at>=? AND max_expires_at IS NULL AND scope IN ({placeholders})",
-        (token, now, *scopes),
+        (digest, now, *scopes),
     ).fetchone()
-    if row is None:
+    if row is None or not session_within_absolute_age(row["created_at"], now):
         return None
 
     rotated = secrets.token_urlsafe(32)
     # 부트스트랩 링크 교환은 사람이 방금 인증한 시점이다. account_id는 발급한 행의 값을 그대로 둔다.
     result = conn.execute(
-        f"UPDATE auth_sessions SET session_token=?, expires_at=?, authenticated_at=? "
+        f"UPDATE auth_sessions SET session_token=?, expires_at=MIN(?, created_at + ?), authenticated_at=? "
         f"WHERE session_token=? AND approved=1 AND expires_at>=? AND max_expires_at IS NULL "
         f"AND scope IN ({placeholders})",
-        (rotated, now + ttl, now, token, now, *scopes),
+        (hash_session_token(rotated), now + ttl, SESSION_ABSOLUTE_MAX_AGE, now, digest, now, *scopes),
     )
     conn.commit()
     if result.rowcount != 1:
@@ -7005,22 +7115,25 @@ def validate_session_scope(
     if not plausible_session_token(token) or not scopes:
         return None
     ph = ",".join("?" for _ in scopes)
+    digest = hash_session_token(token)
     row = conn.execute(
-        f"SELECT expires_at, scope, max_expires_at FROM auth_sessions WHERE session_token=? "
+        f"SELECT expires_at, scope, max_expires_at, created_at FROM auth_sessions WHERE session_token=? "
         f"AND approved=1 AND scope IN ({ph})",
-        (token, *scopes),
+        (digest, *scopes),
     ).fetchone()
     now = time.time()
     if not (row and row["expires_at"] >= now):
         return None
-    # The fixed maximum age ends the session, whatever `expires_at` says (v58).
+    # The fixed maximum age ends the session, whatever `expires_at` says (v58), and so does the absolute maximum age (v89).
     if row["max_expires_at"] is not None and row["max_expires_at"] < now:
         return None
+    if not session_within_absolute_age(row["created_at"], now):
+        return None
     if row["expires_at"] < now + (ttl / 2):
-        # The renewal does not go past the fixed maximum age of a session from an IdP sign-in (v58).
+        # The renewal does not go past the fixed maximum age of a session from an IdP sign-in (v58) or past the absolute maximum age (v89).
         conn.execute(
-            "UPDATE auth_sessions SET expires_at=MIN(?, COALESCE(max_expires_at, ?)) WHERE session_token=?",
-            (now + ttl, now + ttl, token),
+            "UPDATE auth_sessions SET expires_at=MIN(?, COALESCE(max_expires_at, ?), created_at + ?) WHERE session_token=?",
+            (now + ttl, now + ttl, SESSION_ABSOLUTE_MAX_AGE, digest),
         )
         conn.commit()
     return str(row["scope"])
@@ -7045,8 +7158,10 @@ OAUTH_REFRESH_TOKEN_TTL: float = 30 * 86400.0  # 30 days
 OAUTH_SCOPES: tuple[str, ...] = ("readonly", "write")
 # The API families of an OAuth client (``oauth_clients.api``, v84). ``mcp``: the MCP endpoint and the Claire API, scopes ``OAUTH_SCOPES``. ``mastodon``: the Mastodon-compatible client API (unit ``FNU5``), with the scope names of that API.
 OAUTH_CLIENT_APIS: tuple[str, ...] = ("mcp", "mastodon")
-# ``oauth_tokens.expires_at`` of an access token without an end time (9999-12-31T23:59:59Z). A token of the Mastodon-compatible client API has no end time and no refresh token: it is valid until its revocation.
+# ``oauth_tokens.expires_at`` of an access token without an end time (9999-12-31T23:59:59Z). Before claire.db v89 a token of the Mastodon-compatible client API had this value; v89 gives such a token the end ``created_at + OAUTH_APPLICATION_TOKEN_TTL``. No writer uses the value now.
 OAUTH_NO_EXPIRY: float = 253402300799.0
+# The lifetime of an access token of the Mastodon-compatible client API (security review AUTH-2). The token answer of the Mastodon API has no refresh token, so a client cannot renew the token: the person signs in to the application again after this time.
+OAUTH_APPLICATION_TOKEN_TTL: float = 365 * 86400.0
 ScopeParser = Callable[[str | None], str]
 OAUTH_TOKEN_HASH_PREFIX: str = "sha256:"
 _DEVICE_CODE_ALPHABET: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -7130,6 +7245,36 @@ def register_oauth_client(
         "redirect_uris": clean_uris,
         "created_at": now,
     }
+
+
+# A client of ``/oauth/register`` that got no grant (no row of ``oauth_tokens``) in this time after its registration and has no open code, transaction, or device code is deleted by ``prune_unused_oauth_clients`` (security review RATE-3).
+OAUTH_UNUSED_CLIENT_TTL: float = 86400.0
+
+
+def count_recent_oauth_client_registrations(conn: sqlite3.Connection, *, since: float) -> int:
+    """The number of clients of ``/oauth/register`` (``api`` = ``'mcp'``) that were registered at ``since`` or later. ``POST /oauth/register`` compares it with its daily cap."""
+    row = conn.execute("SELECT COUNT(*) FROM oauth_clients WHERE api='mcp' AND created_at>=?", (float(since),)).fetchone()
+    return int(row[0])
+
+
+def prune_unused_oauth_clients(conn: sqlite3.Connection, *, now: float | None = None, unused_ttl: float = OAUTH_UNUSED_CLIENT_TTL) -> int:
+    """Delete each client of ``/oauth/register`` (``api`` = ``'mcp'``) that is older than ``unused_ttl``, never got a token, and has no open authorization code, browser transaction, or device code. The ended codes, transactions, and device codes of such a client go with it. Return the number of deleted clients. A client with a token row (also a revoked or ended one) stays: an MCP client keeps its registration and uses it again. An application of the Mastodon-compatible client API is not a client of ``/oauth/register`` and stays."""
+    when = time.time() if now is None else float(now)
+    rows = conn.execute(
+        """SELECT c.client_id FROM oauth_clients c
+        WHERE c.api='mcp' AND c.created_at<?
+        AND NOT EXISTS (SELECT 1 FROM oauth_tokens t WHERE t.client_id=c.client_id)
+        AND NOT EXISTS (SELECT 1 FROM oauth_codes o WHERE o.client_id=c.client_id AND o.expires_at>=?)
+        AND NOT EXISTS (SELECT 1 FROM oauth_pending_requests p WHERE p.client_id=c.client_id AND p.expires_at>=? AND p.consumed_at IS NULL)
+        AND NOT EXISTS (SELECT 1 FROM oauth_device_codes d WHERE d.client_id=c.client_id AND d.expires_at>=?)""",
+        (when - float(unused_ttl), when, when, when),
+    ).fetchall()
+    client_ids = [str(r[0]) for r in rows]
+    for client_id in client_ids:
+        for table in ("oauth_codes", "oauth_pending_requests", "oauth_device_codes", "oauth_clients"):
+            conn.execute(f"DELETE FROM {table} WHERE client_id=?", (client_id,))
+    conn.commit()
+    return len(client_ids)
 
 
 def register_oauth_application(
@@ -7320,25 +7465,45 @@ def consume_oauth_code(
     client_id: str,
     redirect_uri: str,
 ) -> dict[str, Any] | None:
-    """Atomically consume a single-use OAuth authorization code by its SHA-256 digest."""
+    """Atomically consume a single-use OAuth authorization code by its SHA-256 digest.
+
+    The result has ``token_family_id`` (``oauth_code_family_id``): the caller issues the tokens of the code in that family. A code that is not usable (already used, unknown, ended, or of another client or redirect address) gives ``None``; when tokens of its family exist, the code was used before, and they are revoked (RFC 6749 Section 4.1.2: a second use of a code revokes the tokens of the first use).
+    """
     if not code:
         return None
     now = time.time()
     code_hash = hash_oauth_secret(code)
+    family_id = oauth_code_family_id(code)
     row = conn.execute(
         """SELECT client_id, client_name, redirect_uri, code_challenge, code_challenge_method, scope, granted_scope, resource, expires_at, account_id
         FROM oauth_codes WHERE code=? AND client_id=? AND redirect_uri=? AND expires_at>=?""",
         (code_hash, client_id, redirect_uri, now),
     ).fetchone()
     if row is None:
+        _revoke_reused_code_family(conn, family_id, now)
         return None
     cur = conn.execute("DELETE FROM oauth_codes WHERE code=?", (code_hash,))
     conn.commit()
     if cur.rowcount != 1:
+        _revoke_reused_code_family(conn, family_id, now)
         return None
     data = dict(row)
     data["granted_scope"] = data.get("granted_scope") or data.get("scope") or "readonly"
+    data["token_family_id"] = family_id
     return data
+
+
+def oauth_code_family_id(code: str) -> str:
+    """The ``oauth_tokens.token_family_id`` of the tokens that an authorization code gives. It comes from the code by a one-way function, so a second use of the code finds the tokens of the first use after the code row is gone."""
+    return "code:" + hashlib.sha256(f"oauth-code-family|{code}".encode("utf-8")).hexdigest()[:32]
+
+
+def _revoke_reused_code_family(conn: sqlite3.Connection, family_id: str, now: float) -> int:
+    cur = conn.execute("UPDATE oauth_tokens SET revoked_at=? WHERE token_family_id=? AND revoked_at IS NULL", (now, family_id))
+    conn.commit()
+    if cur.rowcount:
+        logger.warning("oauth code reuse: %d token(s) of the first use revoked", cur.rowcount)
+    return int(cur.rowcount)
 
 
 def create_oauth_token(
@@ -7379,10 +7544,11 @@ def create_oauth_application_token(
     client_name: str | None,
     resource: str,
     account_id: int,
+    token_family_id: str,
 ) -> str:
     """Issue the access token of an application of the Mastodon-compatible client API and store only its SHA-256 digest.
 
-    The token has no end time (``OAUTH_NO_EXPIRY``) and no refresh token: it is valid until its revocation (``revoke_oauth_token``, ``revoke_account_oauth_grants``, or the end of the account). ``scope`` is the checked scope string of that API and is stored as it is. ``resource`` binds the token to that API: ``validate_oauth_binding`` with the MCP resource refuses it.
+    The token ends ``OAUTH_APPLICATION_TOKEN_TTL`` after its issue and has no refresh token (the token answer of the Mastodon API has none): after the end the person signs in to the application again. Before the end it is valid until its revocation (``revoke_oauth_token``, ``revoke_account_oauth_grants``, a password change, or the end of the account). ``scope`` is the checked scope string of that API and is stored as it is. ``resource`` binds the token to that API: ``validate_oauth_binding`` with the MCP resource refuses it. ``token_family_id`` is the family of the authorization code (``oauth_code_family_id``).
     """
     access_token = secrets.token_urlsafe(32)
     now = time.time()
@@ -7390,7 +7556,7 @@ def create_oauth_application_token(
         """INSERT INTO oauth_tokens
         (token, refresh_token, client_id, client_name, scope, granted_scope, resource, token_family_id, created_at, expires_at, refresh_expires_at, rotated_at, revoked_at, last_used_at, account_id)
         VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?)""",
-        (hash_oauth_secret(access_token), client_id, client_name, scope, scope, resource, secrets.token_urlsafe(24), now, OAUTH_NO_EXPIRY, int(account_id)),
+        (hash_oauth_secret(access_token), client_id, client_name, scope, scope, resource, token_family_id, now, now + OAUTH_APPLICATION_TOKEN_TTL, int(account_id)),
     )
     conn.commit()
     return access_token
@@ -7830,6 +7996,15 @@ def approve_oauth_auth_request(
     return code
 
 
+def end_account_oauth_access(conn: sqlite3.Connection, account_id: int) -> int:
+    """End each OAuth access of an account after a change of its password (security review AUTH-2): revoke all its tokens (MCP and Mastodon-compatible API), and delete its authorization codes that were not exchanged, its device codes, and its browser transactions. Return the number of revoked token rows."""
+    revoked = revoke_account_oauth_grants(conn, account_id)
+    for table in ("oauth_codes", "oauth_device_codes", "oauth_pending_requests"):
+        conn.execute(f"DELETE FROM {table} WHERE account_id=?", (int(account_id),))
+    conn.commit()
+    return int(revoked)
+
+
 def revoke_account_oauth_grants(
     conn: sqlite3.Connection,
     account_id: int,
@@ -8195,14 +8370,15 @@ def latest_extraction_model(conn: sqlite3.Connection, document_id: str, kb_id: i
     return provider, model
 
 
-def latest_extraction_summary(conn: sqlite3.Connection, document_id: str, kb_id: int | None = None) -> str | None:
+def latest_extraction_summary(conn: sqlite3.Connection, document_id: str, *, kb_id: KbScope) -> str | None:
     """문서의 최신 추출 결과에서 summary 를 꺼낸다(documents 엔 summary 컬럼이 없고 extractions.raw_response = ExtractionResult JSON 에 들어있다). 노드 상세 패널용."""
+    kb = _kb_scope(kb_id)
     from ..extract.prompts import clean_plain_summary
 
-    if kb_id is not None:
+    if kb is not None:
         row = conn.execute(
             "SELECT raw_response FROM extractions WHERE document_id=? AND kb_id=? ORDER BY id DESC LIMIT 1",
-            (document_id, kb_id),
+            (document_id, kb),
         ).fetchone()
     else:
         row = conn.execute(
@@ -8281,8 +8457,8 @@ def set_document_detail(
     conn.commit()
 
 
-def get_document_presentation(conn: sqlite3.Connection, document_id: str, kb_id: int | None = None) -> dict | None:
-    """문서의 프레젠테이션 메타데이터를 반환. 없으면 None."""
+def get_document_presentation(conn: sqlite3.Connection, document_id: str, *, kb_id: int) -> dict | None:
+    """문서의 프레젠테이션 메타데이터를 반환. 없으면 None. The row of another knowledge base is not returned."""
     query = """
         SELECT document_id, content_hash, adoc_hash, cache_key, theme, transition, slide_count,
                file_path, file_size, status, error_message, presentation_adoc,
@@ -8290,26 +8466,17 @@ def get_document_presentation(conn: sqlite3.Connection, document_id: str, kb_id:
                compose_duration_ms, compile_duration_ms,
                created_at, updated_at
         FROM document_presentations
-        WHERE document_id = ?
+        WHERE document_id = ? AND kb_id = ?
     """
-    params: list[Any] = [document_id]
-    if kb_id is not None:
-        query += " AND kb_id = ?"
-        params.append(kb_id)
-    row = conn.execute(query, tuple(params)).fetchone()
+    row = conn.execute(query, (document_id, int(kb_id))).fetchone()
     if row is None:
         return None
     return dict(row)
 
 
-def get_presentation_adoc(conn: sqlite3.Connection, document_id: str, kb_id: int | None = None) -> str | None:
-    """문서의 프레젠테이션 AsciiDoc 소스코드 반환. 없으면 None."""
-    query = "SELECT presentation_adoc FROM document_presentations WHERE document_id = ?"
-    params: list[Any] = [document_id]
-    if kb_id is not None:
-        query += " AND kb_id = ?"
-        params.append(kb_id)
-    row = conn.execute(query, tuple(params)).fetchone()
+def get_presentation_adoc(conn: sqlite3.Connection, document_id: str, *, kb_id: int) -> str | None:
+    """문서의 프레젠테이션 AsciiDoc 소스코드 반환. 없으면 None. The row of another knowledge base is not returned."""
+    row = conn.execute("SELECT presentation_adoc FROM document_presentations WHERE document_id = ? AND kb_id = ?", (document_id, int(kb_id))).fetchone()
     if row is None or not row["presentation_adoc"]:
         return None
     return str(row["presentation_adoc"])
@@ -8332,7 +8499,7 @@ def save_presentation_adoc(
     cache_key: str = "",
     file_path: str = "",
     status: str = "authored",
-    kb_id: int = 0,
+    kb_id: int,
 ) -> None:
     """LLM이 저작한 프레젠테이션 AsciiDoc 원문 및 메타데이터를 저장하거나 갱신."""
     now = time.time()
@@ -8391,7 +8558,8 @@ def save_document_presentation(
     prompt_version: str = "pres-v2",
     compose_duration_ms: int = 0,
     compile_duration_ms: int = 0,
-    kb_id: int = 0,
+    *,
+    kb_id: int,
 ) -> None:
     """프레젠테이션 메타데이터를 저장하거나 갱신."""
     now = time.time()
@@ -8439,22 +8607,18 @@ def update_document_presentation_status(
     document_id: str,
     status: str,
     error_message: str | None = None,
-    kb_id: int | None = None,
+    *,
+    kb_id: int,
 ) -> None:
-    """프레젠테이션 컴파일 상태만 갱신."""
+    """프레젠테이션 컴파일 상태만 갱신. Only the row of ``kb_id`` changes."""
     now = time.time()
-    where = "WHERE document_id = ?"
-    params: list[Any] = [status, error_message, now, document_id]
-    if kb_id is not None:
-        where += " AND kb_id = ?"
-        params.append(kb_id)
     conn.execute(
-        f"""
+        """
         UPDATE document_presentations
         SET status = ?, error_message = ?, updated_at = ?
-        {where}
+        WHERE document_id = ? AND kb_id = ?
         """,
-        tuple(params),
+        (status, error_message, now, document_id, int(kb_id)),
     )
     conn.commit()
 
@@ -9186,13 +9350,14 @@ def get_document_focus(conn: sqlite3.Connection, doc_id: str, kb_id: int | None 
     return meta.get("focus")
 
 
-def update_document_meta(conn: sqlite3.Connection, doc_id: str, meta: dict, kb_id: int | None = None) -> None:
+def update_document_meta(conn: sqlite3.Connection, doc_id: str, meta: dict, *, kb_id: KbScope) -> None:
     """문서 meta 를 갱신(기존 키 유지하며 meta 내용 병합 반영)."""
+    kb = _kb_scope(kb_id)
     q = "SELECT meta FROM documents WHERE id=?"
     params: list[Any] = [doc_id]
-    if kb_id is not None:
+    if kb is not None:
         q += " AND kb_id=?"
-        params.append(kb_id)
+        params.append(kb)
     row = conn.execute(q, tuple(params)).fetchone()
     if row is None:
         return
@@ -9200,9 +9365,9 @@ def update_document_meta(conn: sqlite3.Connection, doc_id: str, meta: dict, kb_i
     current.update(meta)
     upd = "UPDATE documents SET meta=? WHERE id=?"
     upd_params: list[Any] = [json.dumps(current), doc_id]
-    if kb_id is not None:
+    if kb is not None:
         upd += " AND kb_id=?"
-        upd_params.append(kb_id)
+        upd_params.append(kb)
     conn.execute(upd, tuple(upd_params))
     conn.commit()
 
@@ -9229,13 +9394,14 @@ def replace_document_meta_keys(conn: sqlite3.Connection, doc_id: str, *, set_key
     return True
 
 
-def purge_document_matrix(conn: sqlite3.Connection, doc_id: str, kb_id: int | None = None) -> bool:
+def purge_document_matrix(conn: sqlite3.Connection, doc_id: str, *, kb_id: KbScope) -> bool:
     """문서 meta 에서 heatmap_matrix 키를 물리적으로 삭제(소각)."""
+    kb = _kb_scope(kb_id)
     q = "SELECT meta FROM documents WHERE id=?"
     params: list[Any] = [doc_id]
-    if kb_id is not None:
+    if kb is not None:
         q += " AND kb_id=?"
-        params.append(kb_id)
+        params.append(kb)
     row = conn.execute(q, tuple(params)).fetchone()
     if row is None:
         return False
@@ -9244,9 +9410,9 @@ def purge_document_matrix(conn: sqlite3.Connection, doc_id: str, kb_id: int | No
         del current["heatmap_matrix"]
         upd = "UPDATE documents SET meta=? WHERE id=?"
         upd_params: list[Any] = [json.dumps(current, ensure_ascii=False), doc_id]
-        if kb_id is not None:
+        if kb is not None:
             upd += " AND kb_id=?"
-            upd_params.append(kb_id)
+            upd_params.append(kb)
         conn.execute(upd, tuple(upd_params))
         conn.commit()
     return True
@@ -9334,19 +9500,20 @@ def _fts_query(query: str) -> str:
     return " OR ".join(f'"{t}"' for t in toks)
 
 
-def fts_search(conn: sqlite3.Connection, query: str, limit: int = 20, kb_id: int | None = None) -> list[str]:
+def fts_search(conn: sqlite3.Connection, query: str, limit: int = 20, *, kb_id: KbScope) -> list[str]:
     """Search entity FTS and return list of entity IDs."""
+    kb = _kb_scope(kb_id)
     match = _fts_query(query)
     if not match:
         return []
     try:
-        if kb_id is not None:
+        if kb is not None:
             rows = conn.execute(
                 "SELECT f.entity_id FROM entities_fts f "
                 "JOIN entities e ON f.entity_id = e.id "
                 "WHERE e.kb_id = ? AND entities_fts MATCH ? "
                 "ORDER BY rank LIMIT ?",
-                (kb_id, match, limit),
+                (kb, match, limit),
             ).fetchall()
         else:
             rows = conn.execute(

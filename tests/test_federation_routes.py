@@ -21,7 +21,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from claire.api import federation_routes, server
-from claire.api.federation_internal import INTERNAL_PREFIX, SIGNATURE_HEADER, TIMESTAMP_HEADER, create_internal_federation_app, ensure_service_key, load_service_key, service_key_path, sign_request
+from claire.api.federation_internal import AUDIENCE_FEDERATION_API, INTERNAL_PREFIX, create_internal_federation_app, ensure_service_key, load_service_key, service_key_path, signed_headers
 from claire.federation import known_servers
 from claire.store import accounts as accounts_store
 from claire.store import actor_keys
@@ -140,7 +140,7 @@ class _Internal:
     def call(self, request: dict):
         body = json.dumps(request["body"]).encode() if "body" in request else b""
         ts = str(int(self.now))
-        headers = {TIMESTAMP_HEADER: ts, SIGNATURE_HEADER: sign_request(self.key, request["method"], request["path"], ts, body)}
+        headers = signed_headers(self.key, request["method"], request["path"], body, audience=AUDIENCE_FEDERATION_API, now=float(ts))
         response = self.client.request(request["method"], request["path"], content=body, headers=headers)
         self.bodies.append(response.text)
         return response
@@ -399,7 +399,7 @@ _HEARTBEAT_1_12 = b'{"contract_version": "1.12", "sidecar_version": "0.1.0", "qu
 def test_heartbeat_refuses_a_request_outside_the_model(internal, body):
     path = f"{INTERNAL_PREFIX}/heartbeat"
     ts = str(NOW)
-    response = internal.client.post(path, content=body, headers={TIMESTAMP_HEADER: ts, SIGNATURE_HEADER: sign_request(internal.key, "POST", path, ts, body)})
+    response = internal.client.post(path, content=body, headers=signed_headers(internal.key, "POST", path, body, audience=AUDIENCE_FEDERATION_API, now=float(ts)))
     assert response.status_code == 400
     assert federation_routes.read_heartbeat(internal.settings.data_dir) is None
 
@@ -1310,7 +1310,7 @@ def test_e2e_publish_and_handoff_through_a_real_api_process(tmp_path):
                 target = f"{INTERNAL_PREFIX}{path}"
                 content = b"" if body is None else json.dumps(body).encode()
                 ts = str(int(time.time()))
-                return client.request(method, target, content=content, headers={TIMESTAMP_HEADER: ts, SIGNATURE_HEADER: sign_request(key, method, target, ts, content)})
+                return client.request(method, target, content=content, headers=signed_headers(key, method, target, content, audience=AUDIENCE_FEDERATION_API, now=float(ts)))
 
             assert internal("GET", "/outbox-tasks").json() == {"tasks": []}
             # A readonly credential cannot cause an outbound activity.
@@ -1423,7 +1423,7 @@ def test_e2e_follow_events_through_the_internal_socket(tmp_path):
                 target = f"{INTERNAL_PREFIX}{path}"
                 content = b"" if body is None else json.dumps(body).encode()
                 ts = str(int(time.time()))
-                return client.request(method, target, content=content, headers={TIMESTAMP_HEADER: ts, SIGNATURE_HEADER: sign_request(key, method, target, ts, content)})
+                return client.request(method, target, content=content, headers=signed_headers(key, method, target, content, audience=AUDIENCE_FEDERATION_API, now=float(ts)))
 
             def event(type_: str, user: str, **changes) -> dict:
                 actor = f"{remote}/users/{user}"
@@ -1488,7 +1488,7 @@ def test_route_table_is_wired_into_the_application(tmp_path):
     app = server.create_app(settings, SimpleNamespace(provider=SimpleNamespace(name="stub")))
     path = f"{INTERNAL_PREFIX}/config"
     ts = str(int(time.time()))
-    headers = {TIMESTAMP_HEADER: ts, SIGNATURE_HEADER: sign_request(key, "GET", path, ts, b"")}
+    headers = signed_headers(key, "GET", path, b"", audience=AUDIENCE_FEDERATION_API, now=float(ts))
 
     async def call(server_value):
         messages = []

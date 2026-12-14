@@ -114,7 +114,7 @@ def test_hidden_document_and_entity_isolation_for_anonymous(tmp_path: Path) -> N
         ),
     )
 
-    assert dbm.set_document_hidden(conn, "doc-secret", True)
+    assert dbm.set_document_hidden(conn, "doc-secret", True, kb_id=dbm.ANY_KB)
     conn.close()
 
     settings = _Settings(

@@ -320,7 +320,9 @@ def test_e2e_a_note_has_a_silvercord_address_with_an_item_view(tmp_path: Path, c
         searched = client.get(f"/silvercord/{token}", headers={"Accept": mastodon_accept, "User-Agent": "http.rb/5.3.1 (Mastodon/5.0.1; +https://mastodon.example/)"})
     assert searched.status_code == 303 and searched.headers["location"] == "/ap/objects/900001"
     # The access log tells that a fediverse server asked for ActivityPub, and which server.
-    assert any(f"path=/silvercord/{token} status=303" in r.getMessage() and r.getMessage().endswith("accept=activitypub-first agent_server=mastodon.example") for r in caplog.records)
+    # The token is a secret of the link: the access log writes the route template (docs/implementation/TELEMETRY.md).
+    assert any("path=/silvercord/{token} status=303" in r.getMessage() and r.getMessage().endswith("accept=activitypub-first agent_server=mastodon.example") for r in caplog.records)
+    assert not any(token in r.getMessage() for r in caplog.records)
     browser_accept = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
     assert client.get(f"/silvercord/{token}", headers={"Accept": browser_accept}).status_code == 200
     assert client.get(f"/silvercord/{token}", headers={"Accept": "application/activity+json, text/html"}).status_code == 200

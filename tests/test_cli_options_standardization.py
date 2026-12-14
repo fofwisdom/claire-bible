@@ -123,7 +123,7 @@ def test_purge_option_standardization(tmp_path, monkeypatch, capsys):
     assert "[Dry-Run]" in cap.out
 
     conn2 = dbm.connect(db_file)
-    assert dbm.get_document_row(conn2, doc_id) is not None
+    assert dbm.get_document_row(conn2, doc_id, kb_id=dbm.ANY_KB) is not None
     conn2.close()
 
     # 3. Passing --apply with -y: document is actually purged
@@ -136,7 +136,7 @@ def test_purge_option_standardization(tmp_path, monkeypatch, capsys):
     assert "Documents purged (DB)" in cap.out
 
     conn3 = dbm.connect(db_file)
-    assert dbm.get_document_row(conn3, doc_id) is None
+    assert dbm.get_document_row(conn3, doc_id, kb_id=dbm.ANY_KB) is None
     conn3.close()
 
 

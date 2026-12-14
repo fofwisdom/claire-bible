@@ -422,7 +422,7 @@ def download_images(data_dir: Path, doc_id: str, images: list[dict]) -> list[dic
         url = im.get("url") or ""
         if url:
             try:
-                with guarded_client(follow_redirects=True, timeout=10,
+                with guarded_client(follow_redirects=True, timeout=10, max_body_bytes=_MAX_IMAGE_BYTES,
                                     headers={"User-Agent": BROWSER_USER_AGENT}) as client:
                     resp = client.get(url)
                 ctype = resp.headers.get("content-type", "").split(";")[0].strip().lower()

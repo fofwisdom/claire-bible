@@ -324,7 +324,7 @@ def test_detector_resolves_import_aliases(monkeypatch: pytest.MonkeyPatch) -> No
             "def f(conn, t, kw):\n"
             "    from ..store.db import get_document\n"
             "    dbm.get_document(conn, 1)\n"  # 위반
-            "    dbm.get_document(conn, 1, t)\n"
+            "    dbm.get_document(conn, 1, kb_id=t)\n"
             "    get_document(conn, 1, kb_id=None)\n"
             "    ts(conn, None)\n"  # 위반: 위치 2가 kb_id
             "    ts(conn, None, t)\n"
@@ -335,7 +335,7 @@ def test_detector_resolves_import_aliases(monkeypatch: pytest.MonkeyPatch) -> No
             "    _detail = _resolve_query_func('node_detail', _detail)\n"
             "    _detail(conn, 'e1')\n"  # 위반: 래퍼로 받은 별칭
             "    fn = dbm.get_entity\n"
-            "    fn(conn, 'e1', t)\n"
+            "    fn(conn, 'e1', kb_id=t)\n"
             "    from .._reexport_stub import synthesis_context\n"
             "    synthesis_context(conn, ['e1'])\n"  # 위반: 재수출을 거친 호출
         )

@@ -188,3 +188,18 @@ def test_measurement_needs_the_server_key(tmp_path: Path, monkeypatch: pytest.Mo
         refused = client.post("/api/admin/laboratory/stt-hints", headers=env.admin, json={"url": "https://example.com/v", "hints": ["ko"]})
         assert (refused.status_code, refused.json()["error"]) == (409, "no_api_key")
         assert "data-lab-no-key" in client.get("/laboratory/measurements", headers=env.admin).text
+
+
+def test_download_audio_refuses_a_private_address_before_yt_dlp_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The measurement M0 uses the guard of the ingest media fetcher: yt-dlp never reads a loopback or metadata address."""
+    import yt_dlp
+
+    def _fail(*_args, **_kwargs):
+        raise AssertionError("yt-dlp must not run")
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", _fail)
+    settings = SimpleNamespace(allow_private_networks=False, private_network_allowlist="", video_max_duration_sec=3600, video_max_download_bytes=1024)
+    for url in ("http://127.0.0.1/v.mp4", "http://169.254.169.254/latest/meta-data/", "file:///etc/hostname"):
+        with pytest.raises(stt_hints.LabRunError) as err:
+            stt_hints.download_audio(url, settings, tmp_path)
+        assert err.value.code == "url_refused"

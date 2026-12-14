@@ -69,10 +69,16 @@ def download_audio(url: str, settings: Any, workdir: Path) -> tuple[Path, float]
     import yt_dlp
 
     from ..core.config import find_ffmpeg_executable
-    from ..ingest.fetchers.video import parse_ytdlp_extractor_args
+    from ..ingest.fetchers.base import FetchError
+    from ..ingest.fetchers.video import _MediaDownloadLimits, check_media_url, parse_ytdlp_extractor_args
 
+    # yt-dlp reads only an http(s) URL that the private network policy allows (the guard of the ingest media fetcher).
+    try:
+        check_media_url(url, settings)
+    except FetchError as exc:
+        raise LabRunError("url_refused", str(exc)) from exc
     ext_args = parse_ytdlp_extractor_args(getattr(settings, "ytdlp_extractor_args", "generic:impersonate"))
-    info_opts: dict[str, Any] = {"quiet": True, "no_warnings": True, "skip_download": True}
+    info_opts: dict[str, Any] = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True, "playlistend": 1}
     if ext_args:
         info_opts["extractor_args"] = ext_args
     with yt_dlp.YoutubeDL(info_opts) as ydl:
@@ -95,8 +101,16 @@ def download_audio(url: str, settings: Any, workdir: Path) -> tuple[Path, float]
     }
     if ext_args:
         audio_opts["extractor_args"] = ext_args
-    with yt_dlp.YoutubeDL(audio_opts) as ydl:
-        ydl.download([url])
+    # The size limit, the live stream refusal, and the address check of each format URL of the ingest media fetcher.
+    limits = _MediaDownloadLimits(settings)
+    limits.apply(audio_opts)
+    try:
+        with yt_dlp.YoutubeDL(audio_opts) as ydl:
+            ydl.download([url])
+    except FetchError as exc:
+        raise LabRunError("download_refused", str(exc)) from exc
+    if limits.reason:
+        raise LabRunError("download_refused", limits.reason)
     files = [p for p in workdir.glob("audio.*") if p.is_file() and not p.name.endswith((".part", ".ytdl"))]
     if not files:
         raise LabRunError("download_failed")

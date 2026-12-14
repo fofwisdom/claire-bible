@@ -23,6 +23,8 @@ import httpx
 from starlette.responses import PlainTextResponse, Response
 
 from ..feeds.fetch import FeedFetcher, Resolver
+from ..ingest.fetchers.base import FetchError
+from ..ingest.fetchers.http import ACCEPT_ENCODING, BlockedAddressError, PinnedTransport, ResponseTooLarge, outbound_deadline, read_limited, run_outbound
 from . import private_network
 from ..store import client_db
 from ..store import db as dbm
@@ -36,6 +38,7 @@ log = logging.getLogger(__name__)
 
 MAX_REDIRECTS = 3
 TIMEOUT_SECONDS = 15.0
+TOTAL_DEADLINE_SECONDS = 300.0  # one fetch with its redirects and its body (an audio or video file can be large)
 MEDIA_TOKEN_TTL = 3600
 # A fetch that failed is tried again after this time; a file above the limit after the longer time (the admin can increase the limit).
 RETRY_FAILED_SECONDS = 3600.0
@@ -96,9 +99,9 @@ class MediaFetchResult:
 
 
 class MediaFetcher:
-    """HTTP client for remote media. Each request and redirect hop checks the private network policy."""
+    """HTTP client for remote media. Each request and redirect hop checks the private network policy, and the connection goes only to an address that the same policy permitted (``PinnedTransport``)."""
 
-    def __init__(self, *, image_max_bytes: int, av_max_bytes: int, user_agent: str, allow_private: bool = False, allowlist: Sequence[str] = (), private_allowlist: Sequence[private_network.PrivateAllowlistEntry] = (), on_blocked_subdomain: Callable[[str, str], None] | None = None, timeout: float = TIMEOUT_SECONDS, resolver: Resolver | None = None, transport: httpx.BaseTransport | None = None) -> None:
+    def __init__(self, *, image_max_bytes: int, av_max_bytes: int, user_agent: str, allow_private: bool = False, allowlist: Sequence[str] = (), private_allowlist: Sequence[private_network.PrivateAllowlistEntry] = (), on_blocked_subdomain: Callable[[str, str], None] | None = None, timeout: float = TIMEOUT_SECONDS, deadline: float = TOTAL_DEADLINE_SECONDS, resolver: Resolver | None = None, transport: httpx.BaseTransport | None = None) -> None:
         self.image_max_bytes = image_max_bytes
         self.av_max_bytes = av_max_bytes
         self.user_agent = user_agent
@@ -107,30 +110,42 @@ class MediaFetcher:
         self.private_allowlist = tuple(private_allowlist)
         self.on_blocked_subdomain = on_blocked_subdomain
         self.timeout = timeout
+        self.deadline = deadline
         self.transport = transport
         self._addresses = FeedFetcher(allow_private=allow_private, allowlist=allowlist, resolver=resolver)
 
     def _limit(self, kind: str) -> int:
         return self.image_max_bytes if kind == "image" else self.av_max_bytes
 
+    def _check_connect_addresses(self, hostname: str, addresses: Sequence[str]) -> None:
+        """The address rule of each hop (``check_media_host_addresses``) at connect time (``PinnedTransport``)."""
+        code = private_network.check_media_host_addresses(hostname, addresses, admin_allowlist=self.private_allowlist, env_allow_private=self.allow_private, env_allowlist=self.env_allowlist, on_blocked_subdomain=self.on_blocked_subdomain)
+        if code is not None:
+            raise BlockedAddressError(f"SSRF policy violation: {code} for {hostname}")
+
     def fetch(self, url: str) -> MediaFetchResult:
-        headers = {"User-Agent": self.user_agent, "Accept": "image/*, video/mp4, video/webm, audio/*"}
+        headers = {"User-Agent": self.user_agent, "Accept": "image/*, video/mp4, video/webm, audio/*", "Accept-Encoding": ACCEPT_ENCODING}
         current = url
         try:
             # Each hop has a new client: no cookie of an earlier answer goes to a later request.
-            for _hop in range(MAX_REDIRECTS + 1):
-                blocked = private_network.check_media_address(current, admin_allowlist=self.private_allowlist, env_allow_private=self.allow_private, env_allowlist=self.env_allowlist, resolver=self._addresses.resolver, on_blocked_subdomain=self.on_blocked_subdomain)
-                if blocked is not None:
-                    return MediaFetchResult(state="failed", error=blocked)
-                with httpx.Client(follow_redirects=False, timeout=self.timeout, transport=self.transport) as client, client.stream("GET", current, headers=headers) as response:
-                    if response.status_code in _REDIRECT_STATUSES and response.headers.get("location"):
-                        current = urllib.parse.urljoin(current, response.headers["location"])
-                        continue
-                    return self._result(response)
-            return MediaFetchResult(state="failed", error="too_many_redirects")
+            with outbound_deadline(self.deadline):
+                for _hop in range(MAX_REDIRECTS + 1):
+                    blocked = private_network.check_media_address(current, admin_allowlist=self.private_allowlist, env_allow_private=self.allow_private, env_allowlist=self.env_allowlist, resolver=self._addresses.resolver, on_blocked_subdomain=self.on_blocked_subdomain)
+                    if blocked is not None:
+                        return MediaFetchResult(state="failed", error=blocked)
+                    transport = self.transport or PinnedTransport(address_check=self._check_connect_addresses, resolver=self._addresses.resolver)
+                    with httpx.Client(follow_redirects=False, timeout=self.timeout, transport=transport) as client, client.stream("GET", current, headers=headers) as response:
+                        if response.status_code in _REDIRECT_STATUSES and response.headers.get("location"):
+                            current = urllib.parse.urljoin(current, response.headers["location"])
+                            continue
+                        return self._result(response)
+                return MediaFetchResult(state="failed", error="too_many_redirects")
+        except BlockedAddressError:
+            # The address changed after check_media_address and the new one is refused (PinnedTransport).
+            return MediaFetchResult(state="failed", error="blocked_address")
         except httpx.TimeoutException:
             return MediaFetchResult(state="failed", error="timeout")
-        except (httpx.HTTPError, ValueError) as exc:
+        except (httpx.HTTPError, FetchError, ValueError) as exc:
             return MediaFetchResult(state="failed", error=f"request_failed:{type(exc).__name__}")
 
     def _result(self, response: httpx.Response) -> MediaFetchResult:
@@ -140,16 +155,11 @@ class MediaFetcher:
         kind = media_kind(media_type)
         if kind is None:
             return MediaFetchResult(state="failed", media_type=media_type[:128] or None, error="type_not_allowed")
-        limit = self._limit(kind)
-        declared = response.headers.get("content-length")
-        if declared and declared.isdigit() and int(declared) > limit:
+        try:
+            body = read_limited(response, self._limit(kind))
+        except ResponseTooLarge:
             return MediaFetchResult(state="too_large", media_type=media_type)
-        body = bytearray()
-        for chunk in response.iter_bytes():
-            body.extend(chunk)
-            if len(body) > limit:
-                return MediaFetchResult(state="too_large", media_type=media_type)
-        return MediaFetchResult(state="stored", media_type=media_type, body=bytes(body))
+        return MediaFetchResult(state="stored", media_type=media_type, body=body)
 
 
 # --- Proxy -----------------------------------------------------------------
@@ -262,7 +272,8 @@ class MediaProxy:
         return entry.state == "too_large" and age >= RETRY_TOO_LARGE_SECONDS
 
     async def _fetch_and_store(self, entry: media_records.MediaEntry) -> media_records.MediaEntry | None:
-        result = await asyncio.to_thread(lambda: self._fetcher().fetch(entry.remote_url))
+        # The outbound thread pool, not the default executor: slow media servers cannot fill the default executor (run_outbound).
+        result = await run_outbound(lambda: self._fetcher().fetch(entry.remote_url))
         state = result.state
         if state == "stored":
             assert result.body is not None and result.media_type is not None

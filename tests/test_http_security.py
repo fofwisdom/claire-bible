@@ -35,10 +35,30 @@ def test_private_ips_blocked_by_default():
 
 def test_private_ips_allowed_in_onpremise_mode():
     # 온프레미스 모드 (allow_private=True): 사설 IP 수집 허용
-    for private_ip in ("10.10.20.5", "172.20.1.50", "192.168.0.100", "127.0.0.1", "100.64.1.2"):
+    for private_ip in ("10.10.20.5", "172.20.1.50", "192.168.0.100", "100.64.1.2", "fd00::5"):
         safe, reason = check_ip_safety(private_ip, allow_private=True)
         assert safe is True
         assert reason is None
+
+
+def test_loopback_needs_an_allowlist_entry_also_in_onpremise_mode():
+    # SSRF-5: CLAIRE_ALLOW_PRIVATE_NETWORKS=true does not permit loopback; an explicit allowlist entry does.
+    for loopback in ("127.0.0.1", "127.8.9.10", "::1", "::ffff:127.0.0.1"):
+        safe, reason = check_ip_safety(loopback, allow_private=True)
+        assert safe is False and reason is not None and "Loopback" in reason, loopback
+    assert check_ip_safety("127.0.0.1", allow_private=True, allowlist=["127.0.0.1"]) == (True, None)
+    assert check_ip_safety("127.0.0.1", allow_private=False, allowlist=["localhost"], hostname="localhost") == (True, None)
+
+
+def test_mapped_ipv6_and_cloud_metadata_are_blocked_in_every_mode():
+    # SSRF-5: IPv4-mapped IPv6 is checked as its IPv4 address; metadata addresses stay blocked also with an allowlist entry.
+    for address in ("::ffff:169.254.169.254", "fd00:ec2::254", "100.100.100.200", "::ffff:100.100.100.200"):
+        for allowlist in ([], ["fd00::/8", "100.64.0.0/10", "0.0.0.0/0", "::/0"]):
+            safe, reason = check_ip_safety(address, allow_private=True, allowlist=allowlist)
+            assert safe is False and reason is not None and "strictly denied" in reason, (address, allowlist)
+    safe, reason = check_ip_safety("::ffff:10.0.0.1", allow_private=False)
+    assert safe is False and reason is not None and "blocked" in reason
+    assert check_ip_safety("::ffff:10.0.0.1", allow_private=True) == (True, None)
 
 
 def test_cloud_metadata_imds_strictly_blocked_even_in_onpremise_mode():

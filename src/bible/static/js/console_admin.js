@@ -3079,7 +3079,8 @@
     function score(value) { return value == null ? "—" : Number(value).toFixed(2); }
     function link(title, url, fallback) {
       var text = ui.esc(title || fallback);
-      return url ? '<a href="' + ui.esc(url) + '" target="_blank" rel="noopener noreferrer">' + text + "</a>" : text;
+      var href = ui.webUrl(url);
+      return href ? '<a href="' + ui.esc(href) + '" target="_blank" rel="noopener noreferrer">' + text + "</a>" : text;
     }
 
     function render(data) {
@@ -3260,7 +3261,7 @@
             columns: [
               // A shared knowledge base of another server ("remote" true) has the link to its origin and the domain of its server; its adjustments use "remote_id".
               { label: ui.t("kb.dlg.col_kb"), render: function (k) {
-                if (k.remote) return '<a href="' + ui.esc(k.url) + '" target="_blank" rel="noopener noreferrer">' + ui.esc(k.label) + ' ↗</a> <span class="claire-hint">' + ui.esc(k.server) + "</span>";
+                if (k.remote) return (ui.webUrl(k.url) ? '<a href="' + ui.esc(ui.webUrl(k.url)) + '" target="_blank" rel="noopener noreferrer">' + ui.esc(k.label) + " ↗</a>" : ui.esc(k.label)) + ' <span class="claire-hint">' + ui.esc(k.server) + "</span>";
                 var isCanonical = Boolean(!k.is_personal && curTh.canonical_kb_number && String(k.number) === String(curTh.canonical_kb_number));
                 return '<a href="/kb/' + ui.esc(k.number) + '/" target="_blank" rel="noopener noreferrer">' + ui.esc(k.label) + ' ↗</a> <span class="claire-hint">' + ui.esc(ui.t(k.is_personal ? "themes.kb_personal" : "themes.kb_shared")) + "</span>" + (isCanonical ? ' <span class="claire-tag acc" data-theme-canonical-pill="' + ui.esc(k.number) + '">' + ui.esc(tr("console.js.admin.themes.canonical_pill")) + "</span>" : "");
               } },

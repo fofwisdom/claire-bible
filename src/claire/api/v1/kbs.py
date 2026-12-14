@@ -13,7 +13,7 @@ from ...accounts import provider_policy as policy
 from ...collaboration import auto_contribution, contributions, worldview
 from ...core import ids
 from ...federation.knowledge import remote_kbs
-from ...ingest.active import get_active_jobs, get_primary_active_job
+from ...ingest.active import get_active_jobs, get_primary_active_job, jobs_for_requester
 from ...ingest.extraction_mode import available_extraction_modes
 from ...notifications import events as notification_events
 from ...ops.health import liveness_report
@@ -34,6 +34,7 @@ from ._context import (
     reject_retired_params,
     require_v1_step_up,
     resolve_kb,
+    sees_hidden,
 )
 from .errors import V1Error, v1_endpoint
 from .pagination import decode_number_cursor, encode_number_cursor, paginated_payload, parse_limit
@@ -371,7 +372,8 @@ def build_kb_handlers(ctx: V1Context) -> dict[str, Any]:
                     provider_error=getattr(kb_svc, "provider_error", None),
                 )
                 extraction_modes = ["provider" if m == "provider" else "client" for m in raw_modes if m in ("provider", "client")]
-                jobs = [job for job in get_active_jobs(kb_settings.data_dir) if int(job.get("kb_id") or 0) == kb.id]
+                own_account_id = principal.account_id if scope != "anonymous" else None
+                jobs = [job for job in jobs_for_requester(get_active_jobs(kb_settings.data_dir), account_id=own_account_id, kb_id=kb.id, sees_kb_jobs=sees_hidden(ctx, request, kb)) if int(job.get("kb_id") or 0) == kb.id]
                 primary = get_primary_active_job(kb_settings.data_dir, kb_id=kb.id, jobs=jobs)
                 active_jobs = jobs
                 ingesting = bool(primary.get("active")) if primary else False

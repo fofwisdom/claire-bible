@@ -60,8 +60,8 @@ def _open_mem() -> sqlite3.Connection:
 def test_schema_v88_fresh_ddl_and_idempotent_migration() -> None:
     conn = _open_mem()
     try:
-        assert dbm.SCHEMA_VERSION == 88
-        assert dbm.stored_schema_version(conn) == 88
+        assert dbm.SCHEMA_VERSION >= 88
+        assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION
         for table in ("entities", "propositions", "proposition_evidence"):
             cols = dbm._column_names(conn, table)
             assert "worldview_source" in cols
@@ -86,7 +86,7 @@ def test_schema_v88_fresh_ddl_and_idempotent_migration() -> None:
 
         dbm.init_db(conn)
         dbm.init_db(conn)  # Idempotent second run.
-        assert dbm.stored_schema_version(conn) == 88
+        assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION
         row = conn.execute("SELECT worldview_disputed FROM propositions WHERE id='p1'").fetchone()
         assert row is not None and int(row["worldview_disputed"]) == 1
 

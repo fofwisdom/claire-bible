@@ -8,9 +8,36 @@ from __future__ import annotations
 import html
 import re
 
+import nh3
+
 
 # Increase this number when a change of the converter changes the HTML of stored bodies. At startup, ``_recompile_stale_detail_html`` in ``store/db.py`` renders all stored bodies again when the number in ``meta`` is different.
-RENDERER_REVISION = 2
+# Revision 3: attribute values are quote-escaped, and ``render_to_html`` cleans its output with nh3 (security review 2026-12-14, XSS-2).
+RENDERER_REVISION = 3
+
+# The allow list of ``_sanitize_rendered_html``: only the tags and attributes that this renderer writes. nh3 removes each other tag and attribute, each URL with a scheme that is not http or https, and each CSS property but ``text-align``.
+_RENDERED_TAGS = frozenset({
+    "a", "blockquote", "br", "caption", "code", "div", "em", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "img", "li", "mark", "ol", "p", "pre",
+    "span", "strong", "sub", "sup", "table", "tbody", "td", "th", "thead", "tr", "ul",
+})
+_RENDERED_ATTRIBUTES = {
+    "*": {"class", "id"},
+    "a": {"href", "target", "rel"},
+    "div": {"data-math"},
+    "span": {"data-math"},
+    "img": {"src", "alt"},
+    "td": {"rowspan", "colspan", "style"},
+    "th": {"rowspan", "colspan", "style"},
+}
+_RENDERED_URL_SCHEMES = frozenset({"http", "https"})
+
+# An anchor ID or an xref target: no quote, no angle bracket, no ampersand, no whitespace, so that the value cannot leave its attribute.
+_ANCHOR_CHARS = r"[^\s\[\],<>&\"'`]"
+
+
+def _attr(value: str) -> str:
+    """Escape a value for a double-quoted attribute. ``value`` is already text-escaped (``&``, ``<``, ``>``) by ``_inline_adoc_format``, thus only the quotes are escaped here."""
+    return value.replace('"', "&quot;").replace("'", "&#x27;")
 
 # Subscript ``~text~``: no whitespace in the text, and no tilde with a digit on both sides (a range such as ``2014~19년``).
 _SUBSCRIPT_RE = re.compile(r"(?:(?<!\d)~|~(?!\d))([^\s~]+?)(?:~(?!\d)|(?<!\d)~)")
@@ -78,15 +105,15 @@ def _inline_adoc_format(text: str) -> str:
 
     def _save_explicit_link(m: re.Match) -> str:
         url, label = m.group(1), m.group(2)
-        link_spans.append(f'<a href="{url}" target="_blank" rel="noopener">{label}</a>')
+        link_spans.append(f'<a href="{_attr(url)}" target="_blank" rel="noopener">{label}</a>')
         return f"\x00ADOCLINK{len(link_spans)-1}\x00"
 
-    s = re.sub(r"(https?://[^\s\[\]]+)\[(.*?)\]", _save_explicit_link, s)
+    s = re.sub(r"(https?://[^\s\[\]\"'`]+)\[(.*?)\]", _save_explicit_link, s)
 
     # 4. 자동 URL 링크 (대괄호 없는 단독 URL)
     def _save_auto_link(m: re.Match) -> str:
         url = m.group(1)
-        link_spans.append(f'<a href="{url}" target="_blank" rel="noopener">{url}</a>')
+        link_spans.append(f'<a href="{_attr(url)}" target="_blank" rel="noopener">{url}</a>')
         return f"\x00ADOCLINK{len(link_spans)-1}\x00"
 
     s = re.sub(r'(?<!href=")(https?://[^\s<>"\'\)]+)', _save_auto_link, s)
@@ -95,14 +122,14 @@ def _inline_adoc_format(text: str) -> str:
     def _save_xref(m: re.Match) -> str:
         anchor = m.group(1).strip().lstrip("#")
         label = (m.group(2) if len(m.groups()) >= 2 and m.group(2) else anchor).strip()
-        link_spans.append(f'<a href="#{anchor}" class="xref">{label}</a>')
+        link_spans.append(f'<a href="#{_attr(anchor)}" class="xref">{label}</a>')
         return f"\x00ADOCLINK{len(link_spans)-1}\x00"
 
-    s = re.sub(r"&lt;&lt;([^\s\[\],>&]+)(?:,\s*([^&]+?))?&gt;&gt;", _save_xref, s)
-    s = re.sub(r"xref:([^\s\[\],]+)\[(.*?)\]", _save_xref, s, flags=re.IGNORECASE)
+    s = re.sub(rf"&lt;&lt;({_ANCHOR_CHARS}+)(?:,\s*([^&]+?))?&gt;&gt;", _save_xref, s)
+    s = re.sub(rf"xref:({_ANCHOR_CHARS}+)\[(.*?)\]", _save_xref, s, flags=re.IGNORECASE)
 
     # 6. 인라인 앵커: [[anchor-id]]
-    s = re.sub(r"\[\[([^\s\[\],]+)\]\]", r'<a id="\1" class="anchor"></a>', s)
+    s = re.sub(rf"\[\[({_ANCHOR_CHARS}+)\]\]", lambda m: f'<a id="{_attr(m.group(1))}" class="anchor"></a>', s)
 
     # 7. 줄바꿈: ' +' (공백 + 플러스 기호가 라인 끝에 올 때) -> <br>
     s = re.sub(r"\s+\+\s*$", "<br>", s)
@@ -1011,4 +1038,18 @@ def render_to_html(raw: str, format: str = "adoc") -> str:
     """본문 텍스트를 시맨틱 HTML로 AOT 사전 변환. 본문 형식은 AsciiDoc 하나다(RD25: Markdown 본문과 그 렌더러는 파기됨). ``format``은 호출 호환을 위해 받는다."""
     if not raw or not raw.strip():
         return ""
-    return render_adoc_to_html(raw)
+    return _sanitize_rendered_html(render_adoc_to_html(raw))
+
+
+def _sanitize_rendered_html(rendered: str) -> str:
+    """Clean the rendered body with nh3 (the allow list ``_RENDERED_TAGS`` and ``_RENDERED_ATTRIBUTES``). The renderer escapes its input; this step is the second wall for the stored ``detail_html``, which the browser inserts as HTML."""
+    if not rendered:
+        return ""
+    return nh3.clean(
+        rendered,
+        tags=set(_RENDERED_TAGS),
+        attributes={tag: set(names) for tag, names in _RENDERED_ATTRIBUTES.items()},
+        url_schemes=set(_RENDERED_URL_SCHEMES),
+        filter_style_properties={"text-align"},
+        link_rel=None,
+    )

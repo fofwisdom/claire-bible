@@ -43,7 +43,7 @@ def test_research_pass_gate_ingests_document(monkeypatch, tmp_path):
     assert ing["error"] is None and ing["entities_created"] >= 1
     # 적재된 문서: source_type=research, 본문에 보고서+맥락 헤더 보존
     conn = dbm.connect(s.db_file)
-    row = dbm.get_document_row(conn, ing["document_id"])
+    row = dbm.get_document_row(conn, ing["document_id"], kb_id=dbm.ANY_KB)
     assert row["source_type"] == "research"
     assert row["title"].startswith("조사:")
     assert "[맥락 조사]" in row["raw_text"] and "OpenSkill" in row["raw_text"]

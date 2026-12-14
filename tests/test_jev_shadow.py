@@ -286,7 +286,7 @@ def test_shadow_records_noul_without_changing_decision(monkeypatch):
 
 
 def letta_obs(conn, entity_id: str) -> list[str]:
-    ent = dbm.get_entity(conn, entity_id)
+    ent = dbm.get_entity(conn, entity_id, kb_id=dbm.ANY_KB)
     assert ent is not None
     return ent.observations
 

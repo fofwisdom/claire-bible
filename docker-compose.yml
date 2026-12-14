@@ -60,7 +60,7 @@ services:
       CLAIRE_FEDIFY_URL: "http://fedify:8790"
       CLAIRE_MEDIA_DAEMON_URL: "http://media:8792"
       CLAIRE_MEDIA_STAGING_DIR: "/app/data/media_staging"
-      CLAIRE_MEDIA_KEY_FILE: "/app/data/auth/fedify_service.key"
+      CLAIRE_MEDIA_KEY_FILE: "/app/data/auth/media_service.key"
     networks:
       - default
       - media_internal
@@ -216,7 +216,7 @@ services:
       CLAIRE_MEDIA_HOST: "0.0.0.0"
       CLAIRE_MEDIA_PORT: "8792"
       CLAIRE_MEDIA_STAGING_DIR: "/staging"
-      CLAIRE_MEDIA_KEY_FILE: "/data/auth/fedify_service.key"
+      CLAIRE_MEDIA_KEY_FILE: "/data/auth/media_service.key"
       CLAIRE_MEDIA_LOG_FILE: "/logs/media.log"
     depends_on:
       api:
@@ -229,9 +229,10 @@ services:
         target: /staging
         bind:
           create_host_path: false
+      # The media daemon mounts only the key of the media channel, not the key that opens the internal federation API.
       - type: bind
-        source: "${CB_DATA_DIR:-./data}/auth/fedify_service.key"
-        target: /data/auth/fedify_service.key
+        source: "${CB_DATA_DIR:-./data}/auth/media_service.key"
+        target: /data/auth/media_service.key
         read_only: true
         bind:
           create_host_path: false

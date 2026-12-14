@@ -26,7 +26,7 @@ from claire.api.bot_internal import (
     bot_socket_path,
     create_internal_bot_app,
 )
-from claire.api.federation_internal import SIGNATURE_HEADER, TIMESTAMP_HEADER, ensure_service_key, load_service_key, sign_request
+from claire.api.federation_internal import AUDIENCE_BOT_API, AUDIENCE_FEDERATION_API, SIGNATURE_HEADER, ensure_service_key, load_service_key, signed_headers
 from claire.core.config import Settings
 from claire.store import db as dbm
 from claire.store import kb_collab
@@ -47,14 +47,8 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _signed_headers(key: bytes, method: str, target: str, body: bytes, *, timestamp: int | None = None) -> dict[str, str]:
-    ts = str(int(time.time()) if timestamp is None else timestamp)
-    sig = sign_request(key, method, target, ts, body)
-    return {
-        "Content-Type": "application/json",
-        TIMESTAMP_HEADER: ts,
-        SIGNATURE_HEADER: sig,
-    }
+def _signed_headers(key: bytes, method: str, target: str, body: bytes, *, timestamp: int | None = None, audience: str = AUDIENCE_BOT_API) -> dict[str, str]:
+    return {"Content-Type": "application/json", **signed_headers(key, method, target, body, audience=audience, now=None if timestamp is None else float(timestamp))}
 
 
 def _seed_active_admin_and_members(settings: Settings) -> tuple[int, int, int, int]:
@@ -114,6 +108,9 @@ def test_bot_internal_enforces_hmac_signature_and_account_permissions(tmp_path: 
     assert client.post(sb_target, content=unsigned_body, headers=bad_sig).status_code == 401
     stale = _signed_headers(key, "POST", sb_target, unsigned_body, timestamp=int(time.time()) - 600)
     assert client.post(sb_target, content=unsigned_body, headers=stale).status_code == 401
+    # A request that is signed for the internal federation API (another channel) is not valid on the bot API, also with the bot key.
+    other_channel = _signed_headers(key, "POST", sb_target, unsigned_body, audience=AUDIENCE_FEDERATION_API)
+    assert client.post(sb_target, content=unsigned_body, headers=other_channel).status_code == 401
 
     # Unknown path returns 404 after signature check.
     unk_target = f"{BOT_INTERNAL_PREFIX}/unknown"

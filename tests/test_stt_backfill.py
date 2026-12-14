@@ -99,7 +99,7 @@ def test_backfill_stt_metadata(memory_db):
     res = dbm.backfill_stt_metadata(memory_db)
     assert res["updated_count"] == 1
 
-    row = dbm.get_document_row(memory_db, "doc_unmarked_stt")
+    row = dbm.get_document_row(memory_db, "doc_unmarked_stt", kb_id=dbm.ANY_KB)
     meta = json.loads(row["meta"])
     assert meta["is_stt"] is True
     assert meta["stt"] is True
@@ -144,7 +144,7 @@ def test_cli_stt_backfill_dry_run_and_apply(tmp_path, monkeypatch, capsys):
     # DB 확인: 아직 is_stt 변경 없어야 함
     conn = sqlite3.connect(test_db)
     conn.row_factory = sqlite3.Row
-    row = dbm.get_document_row(conn, "doc_cli_test")
+    row = dbm.get_document_row(conn, "doc_cli_test", kb_id=dbm.ANY_KB)
     meta = json.loads(row["meta"])
     assert "is_stt" not in meta
     conn.close()
@@ -158,7 +158,7 @@ def test_cli_stt_backfill_dry_run_and_apply(tmp_path, monkeypatch, capsys):
     # DB 확인: is_stt가 True로 반영됨
     conn = sqlite3.connect(test_db)
     conn.row_factory = sqlite3.Row
-    row = dbm.get_document_row(conn, "doc_cli_test")
+    row = dbm.get_document_row(conn, "doc_cli_test", kb_id=dbm.ANY_KB)
     meta = json.loads(row["meta"])
     assert meta.get("is_stt") is True
     conn.close()

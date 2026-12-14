@@ -6,6 +6,8 @@ cache invalidation, and orchestration with the Asciidoctor reveal.js compiler.
 
 import asyncio
 import hashlib
+import logging
+import os
 import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -14,14 +16,85 @@ from typing import Any
 
 from ..core.ports import get_slide_renderer
 from .prompts import PRESENTATION_PROMPT_VERSION
-from ..ontology.base import Document
+from ..ontology.base import Document, is_document_id
 from ..store import db as dbm
+
+log = logging.getLogger(__name__)
 
 # Concurrency slot = 1: Dedicated worker pool and semaphore to prevent freezing the server
 _PRES_SEMAPHORE = asyncio.Semaphore(1)
 _PRES_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pres-worker")
 _PRES_IN_FLIGHT: dict[str, asyncio.Future[dict]] = {}
 _PRES_IN_FLIGHT_LOCK = asyncio.Lock()
+
+PRESENTATIONS_DIRNAME = "presentations"
+
+
+def presentation_kb_dir(data_dir: Path | str, kb_id: int) -> Path:
+    """The folder of the presentation files of one knowledge base: ``<data_dir>/presentations/<kb_id>``."""
+    return Path(data_dir) / PRESENTATIONS_DIRNAME / str(int(kb_id))
+
+
+def presentation_file(data_dir: Path | str, kb_id: int, doc_id: str, suffix: str) -> Path:
+    """The file ``<doc_id><suffix>`` of a presentation. ``doc_id`` must have the form of a document ID, so the path stays in the folder of the knowledge base."""
+    if not is_document_id(doc_id):
+        raise ValueError(f"invalid document id: {doc_id!r}")
+    if suffix not in (".html", ".adoc"):
+        raise ValueError(f"invalid presentation file suffix: {suffix!r}")
+    return presentation_kb_dir(data_dir, kb_id) / f"{doc_id}{suffix}"
+
+
+def relocate_flat_presentation_files(data_dir: Path | str, db_file: Path | str) -> dict[str, int]:
+    """Move the presentation files of the old flat layout (``presentations/<doc_id>.html|.adoc``) to the folder of the knowledge base of their document.
+
+    The server calls this at the start. The ``documents`` row of a file gives its knowledge base, and ``document_presentations.file_path`` gets the new path. A file whose name is not a document ID, whose document is not in the database, or whose new path is already in use stays where it is, with a log entry. An error does not stop the start of the server.
+    """
+    stats = {"moved": 0, "kept": 0}
+    flat_dir = Path(data_dir) / PRESENTATIONS_DIRNAME
+    try:
+        if not flat_dir.is_dir():
+            return stats
+        files = sorted(p for p in flat_dir.iterdir() if p.is_file() and p.suffix in (".html", ".adoc"))
+    except OSError as exc:
+        log.warning("presentation files: cannot read %s: %s", flat_dir, type(exc).__name__)
+        return stats
+    if not files:
+        return stats
+    try:
+        conn = dbm.connect_existing(db_file)
+    except Exception as exc:  # noqa: BLE001 - the start of the server continues without the move
+        log.warning("presentation files: %d file(s) of the old layout stay in %s, the database is not available: %s", len(files), flat_dir, type(exc).__name__)
+        stats["kept"] = len(files)
+        return stats
+    try:
+        for path in files:
+            doc_id = path.stem
+            try:
+                row = conn.execute("SELECT kb_id FROM documents WHERE id=?", (doc_id,)).fetchone() if is_document_id(doc_id) else None
+                if row is None:
+                    log.warning("presentation files: %s stays in the old layout, no document of this server has its ID", path.name)
+                    stats["kept"] += 1
+                    continue
+                kb_id = int(row[0])
+                target = presentation_file(data_dir, kb_id, doc_id, path.suffix)
+                if target.exists():
+                    log.warning("presentation files: %s stays in the old layout, %s exists already", path.name, target)
+                    stats["kept"] += 1
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(path, target)
+                if path.suffix == ".html":
+                    conn.execute("UPDATE document_presentations SET file_path=? WHERE document_id=? AND kb_id=?", (str(target), doc_id, kb_id))
+                    conn.commit()
+                stats["moved"] += 1
+            except (OSError, sqlite3.Error, ValueError) as exc:
+                log.warning("presentation files: %s stays in the old layout: %s", path.name, type(exc).__name__)
+                stats["kept"] += 1
+    finally:
+        conn.close()
+    if stats["moved"]:
+        log.info("presentation files: %d file(s) moved to the folders of their knowledge bases", stats["moved"])
+    return stats
 
 
 class PresentationService:
@@ -38,7 +111,7 @@ class PresentationService:
             self.data_dir = Path(settings.data_dir if settings else "data")
         else:
             self.data_dir = Path(data_dir)
-        self.presentations_dir = self.data_dir / "presentations"
+        self.presentations_dir = presentation_kb_dir(self.data_dir, self.kb_id)
         self.presentations_dir.mkdir(parents=True, exist_ok=True)
 
     def _base_settings(self) -> Any:
@@ -101,12 +174,16 @@ class PresentationService:
         return key in _PRES_IN_FLIGHT
 
     def get_presentation_file_path(self, doc_id: str) -> Path:
-        """Get output path for compiled presentation HTML file."""
-        return self.presentations_dir / f"{doc_id}.html"
+        """Get output path for compiled presentation HTML file. ``ValueError`` when ``doc_id`` is not a document ID."""
+        return presentation_file(self.data_dir, self.kb_id, doc_id, ".html")
 
     def get_presentation_adoc_path(self, doc_id: str) -> Path:
-        """Get output path for authored presentation AsciiDoc source file."""
-        return self.presentations_dir / f"{doc_id}.adoc"
+        """Get output path for authored presentation AsciiDoc source file. ``ValueError`` when ``doc_id`` is not a document ID."""
+        return presentation_file(self.data_dir, self.kb_id, doc_id, ".adoc")
+
+    def _in_flight_key(self, doc_id: str, theme: str, transition: str) -> str:
+        """The key of a running job. It has the knowledge base, because each knowledge base has its own files."""
+        return f"{self.kb_id}:{doc_id}:{theme}:{transition}"
 
     def get_presentation_metadata(
         self, conn: sqlite3.Connection, doc_id: str
@@ -136,14 +213,19 @@ class PresentationService:
         transition: str = "slide",
         effort: str | None = None,
     ) -> dict:
-        """원문 기술 지식을 바탕으로 LLM을 호출하여 발표 전용 AsciiDoc 덱과 발표자 노트를 집필한다."""
+        """원문 기술 지식을 바탕으로 LLM을 호출하여 발표 전용 AsciiDoc 덱과 발표자 노트를 집필한다.
+
+        The document must be in the knowledge base of the service (``KeyError`` otherwise), and the theme and the transition must be known values (``ValueError``). Both checks come before the LLM call.
+        """
+        get_slide_renderer().validate_presentation_style(theme, transition)
+        html_file = self.get_presentation_file_path(doc_id)
         row = conn.execute(
             """
             SELECT id, title, author, published_at, detail, detail_format, meta, url, canonical_url, raw_text
             FROM documents
-            WHERE id = ?
+            WHERE id = ? AND kb_id = ?
             """,
-            (doc_id,),
+            (doc_id, self.kb_id),
         ).fetchone()
 
         if not row:
@@ -189,7 +271,6 @@ class PresentationService:
 
         # Hash calculations
         content_hash = hashlib.sha256(detail.encode("utf-8")).hexdigest()
-        html_file = self.get_presentation_file_path(doc_id)
 
         # Mark composing state in DB so clients know work is in progress
         dbm.save_document_presentation(
@@ -245,9 +326,8 @@ class PresentationService:
 
         # Save .adoc to disk
         adoc_file = self.get_presentation_adoc_path(doc_id)
+        adoc_file.parent.mkdir(parents=True, exist_ok=True)
         adoc_file.write_text(deck_adoc, encoding="utf-8")
-
-        html_file = self.get_presentation_file_path(doc_id)
 
         # Save to DB
         provider_name = getattr(provider, "name", "unknown")
@@ -284,7 +364,8 @@ class PresentationService:
         transition: str = "slide",
         force_recompile: bool = False,
     ) -> dict:
-        """저작된 AsciiDoc 프레젠테이션 덱을 asciidoctor-revealjs로 즉시 컴파일한다."""
+        """저작된 AsciiDoc 프레젠테이션 덱을 asciidoctor-revealjs로 즉시 컴파일한다. ``ValueError`` before any work when the theme or the transition is not a known value."""
+        get_slide_renderer().validate_presentation_style(theme, transition)
         target_file = self.get_presentation_file_path(doc_id)
         existing = dbm.get_document_presentation(conn, doc_id, kb_id=self.kb_id)
 
@@ -382,10 +463,11 @@ class PresentationService:
 
         # 4. Execute compilation
         try:
+            # The deduplication key of the compiler has the knowledge base: two knowledge bases do not share a compilation.
             _, duration_ms = await slide_renderer.compile_presentation_html(
                 compiler_adoc,
                 target_file,
-                doc_id=doc_id,
+                doc_id=f"{self.kb_id}:{doc_id}",
             )
             file_size = target_file.stat().st_size
 
@@ -446,12 +528,13 @@ class PresentationService:
         effort: str | None = None,
         allow_compose: bool = True,
     ) -> dict:
-        """저작 및 컴파일을 오케스트레이션하여 유효한 프레젠테이션을 보장한다."""
+        """저작 및 컴파일을 오케스트레이션하여 유효한 프레젠테이션을 보장한다. The document must be in the knowledge base of the service (``KeyError`` otherwise)."""
+        get_slide_renderer().validate_presentation_style(theme, transition)
         target_file = self.get_presentation_file_path(doc_id)
         existing = dbm.get_document_presentation(conn, doc_id, kb_id=self.kb_id)
 
         # Check document detail or raw_text
-        row = conn.execute("SELECT detail, raw_text FROM documents WHERE id = ?", (doc_id,)).fetchone()
+        row = conn.execute("SELECT detail, raw_text FROM documents WHERE id = ? AND kb_id = ?", (doc_id, self.kb_id)).fetchone()
         if not row:
             raise KeyError(f"Document not found: {doc_id}")
         content = (row["detail"] or row["raw_text"] or "").strip()
@@ -482,7 +565,7 @@ class PresentationService:
 
         has_adoc = bool(existing and existing.get("presentation_adoc") and has_valid_authoring)
 
-        cache_key_inflight = f"{doc_id}:{theme}:{transition}"
+        cache_key_inflight = self._in_flight_key(doc_id, theme, transition)
 
         # If composition is disallowed (e.g. from read-only GET routes)
         if not allow_compose:

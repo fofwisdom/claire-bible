@@ -533,7 +533,7 @@ def test_presentation_uses_theme_owner_context(world, admin_built, fake_genai, m
     conn = dbm.connect(world.db_file)
     conn.execute(
         "INSERT INTO documents (id, kb_id, title, raw_text, content_hash, source_type, fetched_at) "
-        "VALUES ('d1', ?, 't', ?, 'h', 'text', 0)",
+        "VALUES ('doc_0c00000000d1', ?, 't', ?, 'h', 'text', 0)",
         (MEMBER_THEME, LONG_TEXT),
     )
     conn.commit()
@@ -541,7 +541,7 @@ def test_presentation_uses_theme_owner_context(world, admin_built, fake_genai, m
         # 서버 등급 none(기능 꺼짐) → 기능 게이트에서 실패, 관리자 프로바이더를 만들지 않는다
         svc = PresentationService(settings=world.settings, kb_id=MEMBER_THEME)
         with pytest.raises(ProviderNotAllowed):
-            asyncio.run(svc.compose_presentation(conn, "d1"))
+            asyncio.run(svc.compose_presentation(conn, "doc_0c00000000d1"))
         _no_admin_secret(fake_genai, admin_built)
 
         # BYOK → 멤버 키의 Gemini, 원장 훅

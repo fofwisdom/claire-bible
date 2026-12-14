@@ -100,11 +100,15 @@ def test_private_address_is_refused_by_default(srv: _Server) -> None:
     assert srv.paths == []
 
 
+# The local test server is on loopback: only an allowlist entry permits loopback (allow_private does not).
+LOCAL = ["127.0.0.1"]
+
+
 def test_each_redirect_hop_gets_the_address_check(srv: _Server) -> None:
-    fetcher = FeedFetcher(allow_private=True)
+    fetcher = FeedFetcher(allowlist=LOCAL)
     ok = fetcher.fetch(f"{srv.base}/to-feed")
     assert (ok.status, ok.final_url, ok.etag, ok.body) == (200, f"{srv.base}/feed", '"e1"', RSS)
-    # The metadata address is refused also with allow_private_networks.
+    # The metadata address is refused also with an allowlist entry.
     blocked = fetcher.fetch(f"{srv.base}/to-metadata")
     assert (blocked.status, blocked.error, blocked.final_url) == (0, "blocked_address", "http://169.254.169.254/latest")
 
@@ -120,12 +124,12 @@ def test_settings_give_the_private_network_rule() -> None:
 
 
 def test_body_above_the_limit_is_refused(srv: _Server) -> None:
-    result = FeedFetcher(allow_private=True, max_bytes=1024).fetch(f"{srv.base}/big")
+    result = FeedFetcher(allowlist=LOCAL, max_bytes=1024).fetch(f"{srv.base}/big")
     assert (result.status, result.error, result.body) == (200, "too_large", None)
 
 
 def test_poll_backoff_on_429_and_5xx_and_reset_on_success(srv: _Server, db_file: Path) -> None:
-    fetcher = FeedFetcher(allow_private=True)
+    fetcher = FeedFetcher(allowlist=LOCAL)
     busy = _add(db_file, f"{srv.base}/busy")
     down = _add(db_file, f"{srv.base}/down")
     page = _add(db_file, f"{srv.base}/page")
@@ -148,7 +152,7 @@ def test_poll_backoff_on_429_and_5xx_and_reset_on_success(srv: _Server, db_file:
 
 
 def test_due_feeds_respect_the_schedule(srv: _Server, db_file: Path) -> None:
-    fetcher = FeedFetcher(allow_private=True)
+    fetcher = FeedFetcher(allowlist=LOCAL)
     feed = _add(db_file, f"{srv.base}/feed")
     claire = db_file.parent / "claire.db"
     assert [o.added for o in poller.poll_due(db_file, claire_db_file=claire, fetcher=fetcher, now=NOW)] == [1]

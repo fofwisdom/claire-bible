@@ -30,9 +30,9 @@ class _Settings:
 def _add(conn, doc_id: str, fetched_at: float, *, hidden: bool = False, pinned: bool = False, title: str | None = None) -> None:
     dbm.insert_document(conn, Document(id=doc_id, url=f"https://example.test/{doc_id}", title=title or f"Title {doc_id}", raw_text="text", source_type="web", content_hash=f"hash-{doc_id}", fetched_at=fetched_at))
     if hidden:
-        dbm.set_document_hidden(conn, doc_id, True)
+        dbm.set_document_hidden(conn, doc_id, True, kb_id=dbm.ANY_KB)
     if pinned:
-        dbm.set_document_pinned(conn, doc_id, True)
+        dbm.set_document_pinned(conn, doc_id, True, kb_id=dbm.ANY_KB)
 
 
 def _seed(tmp_path: Path) -> tuple[_Settings, list[str]]:

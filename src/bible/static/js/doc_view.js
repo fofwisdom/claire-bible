@@ -43,27 +43,15 @@
     return Boolean(u) && /^https?:\/\//i.test(String(u).trim());
   }
 
+  // Clean a stored body for innerHTML. Without a purifier it fails closed: the HTML is parsed in an inert document (DOMParser runs no script and loads nothing) and only its text is shown.
   function sanitizeHtml(rawHtml, opts) {
     if (!rawHtml) return "";
     var purifier = (opts && opts.purifier) || (typeof rootScope !== "undefined" ? rootScope.DOMPurify : null);
     if (purifier && typeof purifier.sanitize === "function") {
       return purifier.sanitize(rawHtml, DOMPURIFY_OPTS);
     }
-    if (typeof DOMParser !== "undefined") {
-      var parsed = new DOMParser().parseFromString(String(rawHtml), "text/html");
-      parsed.querySelectorAll("script, iframe, object, embed, style, form, input, button, link").forEach(function (el) { el.remove(); });
-      parsed.body.querySelectorAll("*").forEach(function (el) {
-        Array.from(el.attributes).forEach(function (attr) {
-          var name = attr.name.toLowerCase();
-          var val = String(attr.value || "").trim().toLowerCase();
-          if (name.indexOf("on") === 0 || val.indexOf("javascript:") === 0) {
-            el.removeAttribute(attr.name);
-          }
-        });
-      });
-      return parsed.body.innerHTML;
-    }
-    return String(rawHtml).replace(/<script[\s\S]*?<\/script>/gi, "").replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
+    if (typeof DOMParser === "undefined") return "<p>" + esc(String(rawHtml)) + "</p>";
+    return renderPlainText(new DOMParser().parseFromString(String(rawHtml), "text/html").body.textContent || "");
   }
 
   /* --- Reading Preferences (claireReadFS & claireReadFont) --- */
@@ -419,7 +407,8 @@
     if (!es.length) return "";
     var o = opts || {};
     return '<div class="doc-sec-label doc-rail-sec rsection">' + esc(translate(o, "reader.merged_sources", { count: es.length })) + '</div><ul class="srclist">' + es.map(function (s) {
-      return '<li><a href="' + esc(s.url || "") + '" target="_blank" rel="noopener">' + esc(s.title || s.url || "") + "</a></li>";
+      if (!isWebUrl(s.url)) return "<li>" + esc(s.title || s.url || "") + "</li>";
+      return '<li><a href="' + esc(String(s.url).trim()) + '" target="_blank" rel="noopener">' + esc(s.title || s.url || "") + "</a></li>";
     }).join("") + "</ul>";
   }
 
@@ -722,7 +711,7 @@
         bodyEl.innerHTML = '<iframe class="doc-rendition-frame sc-rendition-frame"' + hStyle + ' sandbox="allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" title="' + esc(title) + '" src="' + esc(r.frame_url) + '"></iframe>';
         if (infoEl) {
           var info = [renditionLabel(r.template, cfg), renditionVersion(r.version, cfg), r.account || "", String(r.updated || "").slice(0, 10), r.domain].filter(Boolean).join(" · ");
-          infoEl.innerHTML = esc(info) + ' · <a href="' + esc(r.origin_url) + '" target="_blank" rel="noopener noreferrer">' + esc(translate(cfg, "reader.rendition.open_origin")) + "</a>";
+          infoEl.innerHTML = esc(info) + (isWebUrl(r.origin_url) ? ' · <a href="' + esc(String(r.origin_url).trim()) + '" target="_blank" rel="noopener noreferrer">' + esc(translate(cfg, "reader.rendition.open_origin")) + "</a>" : "");
         }
         if (typeof cfg.onAfterBodySwap === "function") cfg.onAfterBodySwap(bodyEl, "remote", r);
       });

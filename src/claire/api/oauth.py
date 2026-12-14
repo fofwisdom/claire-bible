@@ -15,7 +15,7 @@ Supports:
 from __future__ import annotations
 
 import base64
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Sequence
 from dataclasses import dataclass
 import hashlib
@@ -50,7 +50,7 @@ from .mastodon_api import redirects as app_redirects
 from .mastodon_api import scopes as mastodon_scopes
 from .accounts_routes.common import same_origin
 from .oauth_cimd import CimdError, _is_safe_redirect_uri, _redirect_uri_matches, _sanitize_client_name, is_cimd_client_id
-from .principal import request_principal
+from .principal import Principal, has_recent_auth, request_principal
 from .routes import with_deprecation_headers
 from .security import WebRuntimeConfig, client_ip, read_session_cookie
 
@@ -59,11 +59,20 @@ log = logging.getLogger("claire.api.oauth")
 OAUTH_TX_COOKIE_NAME = "__Host-claire_oauth_tx"
 LEGACY_OAUTH_TX_COOKIE_NAME = "claire_oauth_tx"
 _DCR_MAX_REDIRECT_URIS = 16
+# The largest body of an RFC 7591 registration request. The stored metadata is the client name (``oauth_cimd.CIMD_MAX_CLIENT_NAME_LENGTH``) and at most ``_DCR_MAX_REDIRECT_URIS`` addresses of at most ``oauth_cimd.MAX_REDIRECT_URI_LENGTH`` characters; the other metadata fields are not stored. A larger body is refused with 413 before the JSON parse (security review RATE-3).
+DCR_MAX_BODY_BYTES = 16 * 1024
+# The most registrations of ``/oauth/register`` that the server accepts in 24 hours, for all clients together (the IP limit alone does not stop many addresses). The count is the number of ``mcp`` clients that ``oauth_clients`` has from the last 24 hours (``dbm.count_recent_oauth_client_registrations``); a client without a grant goes after ``dbm.OAUTH_UNUSED_CLIENT_TTL`` (``dbm.prune_unused_oauth_clients``).
+DCR_DAILY_REGISTRATION_CAP = 1000
 _DCR_RATE_LIMIT_WINDOW_SECONDS = 60.0
 _DCR_RATE_LIMIT_MAX_REQUESTS = 60
 _DEVICE_RATE_LIMIT_MAX_REQUESTS = 60
 _RATE_LOCK = threading.Lock()
-_PUBLIC_ENDPOINT_WINDOWS: dict[str, deque[float]] = {}
+# The request times of each ``{bucket}:{IP group}`` key, least recently used first. A key without a time in the window is removed (security review RATE-3).
+_PUBLIC_ENDPOINT_WINDOWS: OrderedDict[str, deque[float]] = OrderedDict()
+# The most keys that the map keeps. When a new key comes and the map is full, the least recently used key goes: an attacker with many addresses cannot grow the memory without bound, and the other clients are not refused because the map is full.
+_PUBLIC_ENDPOINT_MAX_KEYS = 10_000
+# The last full sweep of expired keys (``time.monotonic``). The limiter sweeps at most one time in each window.
+_public_endpoint_last_sweep = 0.0
 
 # The Mastodon-compatible client API is the API of an ActivityPub actor. An account without a USERNAME is not an actor (FEDERATION.md Section 3), so it gets no code for an application of that API.
 _NOT_AN_ACTOR = "This account has no USERNAME, so it is not an ActivityPub actor. Set a USERNAME in the account settings, then sign in again."
@@ -201,7 +210,7 @@ def _clear_oauth_tx_cookie(response: Response, config: WebRuntimeConfig) -> None
 def _read_oauth_tx_cookie(request: Request, config: WebRuntimeConfig) -> str | None:
     fn = getattr(security, "read_oauth_tx_cookie", None)
     if fn is not None:
-        return fn(request.scope)
+        return fn(request.scope, secure_cookie=config.secure_cookie)
     raw_headers = [val for key, val in request.scope.get("headers", []) if key.lower() == b"cookie"]
     if not raw_headers:
         return None
@@ -219,18 +228,32 @@ def _read_oauth_tx_cookie(request: Request, config: WebRuntimeConfig) -> str | N
     return None
 
 
+def _sweep_public_rate_windows(cutoff: float) -> None:
+    """Remove each key whose times are all at or before ``cutoff``. The caller holds ``_RATE_LOCK``."""
+    for key in [key for key, window in _PUBLIC_ENDPOINT_WINDOWS.items() if not window or window[-1] <= cutoff]:
+        del _PUBLIC_ENDPOINT_WINDOWS[key]
+
+
 def _check_public_rate_limit(bucket: str, ip: str, limit: int) -> bool:
-    """Return True if the request is within the per-IP rate window, False if throttled."""
+    """Return True if the request is within the rate window of its IP group (``auth_db.rate_limit_address_group``: an IPv6 address counts as its /64), False if throttled."""
+    global _public_endpoint_last_sweep
     if not ip or ip == "-":
         return True
-    key = f"{bucket}:{ip}"
+    key = f"{bucket}:{auth_db.rate_limit_address_group(ip)}"
     now = time.monotonic()
     cutoff = now - _DCR_RATE_LIMIT_WINDOW_SECONDS
     with _RATE_LOCK:
+        if now - _public_endpoint_last_sweep >= _DCR_RATE_LIMIT_WINDOW_SECONDS:
+            _sweep_public_rate_windows(cutoff)
+            _public_endpoint_last_sweep = now
         window = _PUBLIC_ENDPOINT_WINDOWS.get(key)
         if window is None:
+            while len(_PUBLIC_ENDPOINT_WINDOWS) >= _PUBLIC_ENDPOINT_MAX_KEYS:
+                _PUBLIC_ENDPOINT_WINDOWS.popitem(last=False)
             window = deque()
             _PUBLIC_ENDPOINT_WINDOWS[key] = window
+        else:
+            _PUBLIC_ENDPOINT_WINDOWS.move_to_end(key)
         while window and window[0] <= cutoff:
             window.popleft()
         if len(window) >= limit:
@@ -327,6 +350,67 @@ def _resolve_session_account(conn: Any, cookie_token: str | None) -> tuple[accou
     if acc.status not in accounts_store.CREDENTIAL_ACCEPTING_STATUSES:
         return None, None
     return acc, binding
+
+
+# The text name (``LOGIN_NOTICE_KEYS`` of ``accounts_routes.login``) that the sign-in page shows when an approval needs a new sign-in.
+_STEP_UP_LOGIN_NOTICE = "reauth_required"
+
+
+def _approval_needs_step_up(api: str, scope: str) -> bool:
+    """A grant with write access and each grant of the Mastodon-compatible client API need a recent sign-in (security review AUTH-2): a session that a thief took cannot give a client such access without the password or the IdP."""
+    return api == "mastodon" or "write" in scope.split()
+
+
+def _session_recently_authenticated(binding: accounts_store.CredentialBinding) -> bool:
+    """The step-up check of the session of the browser (``principal.has_recent_auth``, ``STEP_UP_WINDOW_SECONDS``)."""
+    return has_recent_auth(
+        Principal(
+            account_id=binding.account_id,
+            server_role=None,
+            scope="owner",
+            channel="cookie",
+            credential_id=binding.credential_id,
+            authenticated_at=binding.authenticated_at,
+        )
+    )
+
+
+def _authorize_step_up_response(
+    conn: Any,
+    config: WebRuntimeConfig,
+    *,
+    tx_id: str,
+    client_id: str,
+    redirect_uri: str,
+    code_challenge: str,
+    scope: str,
+    state: str,
+    client_name: str,
+    resource: str,
+    api: str,
+) -> Response:
+    """Send the browser to the sign-in page with the transaction of this request; after the new sign-in the sign-in page sends it back to the consent page (``/oauth/authorize?tx=``). The transaction stays open."""
+    tx = tx_id or dbm.create_oauth_pending_request(
+        conn,
+        client_id=client_id,
+        redirect_uri=redirect_uri,
+        code_challenge=code_challenge,
+        code_challenge_method="S256",
+        scope=scope,
+        state=state or None,
+        client_name=client_name,
+        resource=resource,
+        scope_parser=_scope_parser(api),
+    )
+    resp = Response(status_code=303, headers={"Location": f"/login?tx={quote(tx, safe='')}&notice={_STEP_UP_LOGIN_NOTICE}", "Referrer-Policy": "same-origin", "Cache-Control": "no-store"})
+    _set_oauth_tx_cookie(resp, config, tx)
+    return resp
+
+
+def _device_step_up_response(user_code: str) -> Response:
+    """Send the browser to the sign-in page; after the new sign-in it comes back to the device page with the same code."""
+    target = "/device" + (f"?user_code={quote(user_code, safe='')}" if user_code else "")
+    return Response(status_code=303, headers={"Location": f"/login?next={quote(target, safe='')}&notice={_STEP_UP_LOGIN_NOTICE}", "Referrer-Policy": "same-origin", "Cache-Control": "no-store"})
 
 
 async def _parse_request_params(request: Request) -> tuple[dict[str, Any], Sequence[str] | str | None]:
@@ -615,8 +699,9 @@ def _render_authorize_page(
     tx_id: str = "",
     account_name: str = "",
     api: str = "mcp",
+    unverified_client: bool,
 ) -> str:
-    """Render zero-JS HTML OAuth 2.1 consent page with monochrome SVG icons and i18n. ``api`` is the API family of the client: an application of the Mastodon-compatible client API gets the text of an ActivityPub account, its scope names, and no write choice."""
+    """Render zero-JS HTML OAuth 2.1 consent page with monochrome SVG icons and i18n. ``api`` is the API family of the client: an application of the Mastodon-compatible client API gets the text of an ActivityPub account, its scope names, and no write choice. ``unverified_client``: the client registered itself (``/oauth/register`` or ``POST /api/v1/apps``), so its name is not verified, and the page shows a warning (security review AUTH-5)."""
     esc_client_name = _h(client_name)
     esc_client_id = _h(client_id)
     esc_badge = _h(t("auth.oauth.app.badge") if api == "mastodon" else client_badge)
@@ -630,6 +715,7 @@ def _render_authorize_page(
     esc_tx = _h(tx_id)
     locale = _h(get_locale())
     error_html = f'<div class="errors" role="alert">{_svg_icon("alert")}<span>{_h(error_msg)}</span></div>' if error_msg else ""
+    unverified_html = f'<div class="callout" role="note" data-oauth-unverified-client>{_svg_icon("alert")}<span>{_h(t("auth.oauth.unverified_client"))}</span></div>' if unverified_client else ""
 
     hidden_tx = f'<input type="hidden" name="tx" value="{esc_tx}">' if tx_id else ""
     subtitle = _h(t("auth.oauth.app.subtitle" if api == "mastodon" else "auth.oauth.subtitle", account=account_name)) if (has_valid_cookie and account_name) else _h(t("auth.oauth.session_required"))
@@ -690,6 +776,7 @@ def _render_authorize_page(
             </div>
             <p class="hint">{subtitle}</p>
             {error_html}
+            {unverified_html}
             <dl class="meta">
                 {account_meta_html}
                 <dt>{_h(t("auth.oauth.client_label"))}</dt>
@@ -720,9 +807,12 @@ def _render_device_page(
     resource: str = "",
     error_msg: str | None = None,
     status_msg: str | None = None,
+    unverified_client: bool = False,
 ) -> str:
-    """Render zero-JS RFC 8628 /device verification and consent HTML."""
+    """Render zero-JS RFC 8628 /device verification and consent HTML. The code form and the consent part tell the person to approve only a code that they started (RFC 8628 Section 5.4, security review AUTH-5). ``unverified_client``: the client of the code registered itself, and the consent part shows the warning of the consent page."""
     locale = _h(get_locale())
+    own_code_html = f'<div class="callout" role="note" data-device-own-code>{_svg_icon("alert")}<span>{_h(t("auth.device.own_code_only"))}</span></div>'
+    unverified_html = f'<div class="callout" role="note" data-oauth-unverified-client>{_svg_icon("alert")}<span>{_h(t("auth.oauth.unverified_client"))}</span></div>' if unverified_client else ""
     error_html = f'<div class="errors" role="alert">{_svg_icon("alert")}<span>{_h(error_msg)}</span></div>' if error_msg else ""
     status_html = f'<div class="callout" style="border-color:var(--accent);color:var(--fg);background:var(--bg);" role="status">{_svg_icon("check")}<span>{_h(status_msg)}</span></div>' if status_msg else ""
 
@@ -739,6 +829,8 @@ def _render_device_page(
         body_inner = f"""
         <p class="hint">{subtitle}</p>
         {error_html}
+        {own_code_html}
+        {unverified_html}
         <dl class="meta">
             {account_meta_html}
             <dt>{_h(t("auth.oauth.client_label"))}</dt>
@@ -767,6 +859,7 @@ def _render_device_page(
         body_inner = f"""
         <p class="hint">{_h(t("auth.device.subtitle"))}</p>
         {error_html}
+        {own_code_html}
         <form method="post" action="/device">
             <input type="hidden" name="action" value="lookup">
             <label for="user_code">{_h(t("auth.device.code_label"))}</label>
@@ -922,8 +1015,13 @@ async def handle_register(request: Request) -> Response:
     if not _check_public_rate_limit("dcr", req_ip, _DCR_RATE_LIMIT_MAX_REQUESTS):
         return JSONResponse({"error": "invalid_client_metadata", "error_description": "Too many client registration requests"}, status_code=429, headers={"Cache-Control": "no-store"})
 
+    raw_body = bytearray()
+    async for chunk in request.stream():
+        raw_body.extend(chunk)
+        if len(raw_body) > DCR_MAX_BODY_BYTES:
+            return JSONResponse({"error": "invalid_client_metadata", "error_description": f"Registration request body is larger than {DCR_MAX_BODY_BYTES} bytes"}, status_code=413, headers={"Cache-Control": "no-store"})
     try:
-        data = await request.json()
+        data = json.loads(bytes(raw_body).decode("utf-8"))
     except Exception:
         return JSONResponse({"error": "invalid_client_metadata", "error_description": "JSON object body is required"}, status_code=400, headers={"Cache-Control": "no-store"})
     if not isinstance(data, dict):
@@ -937,6 +1035,8 @@ async def handle_register(request: Request) -> Response:
 
     redirect_uris: list[str] = []
     for uri in raw_redirects:
+        if isinstance(uri, str) and len(uri) > oauth_cimd.MAX_REDIRECT_URI_LENGTH:
+            return JSONResponse({"error": "invalid_redirect_uri", "error_description": f"Each redirect_uri must have at most {oauth_cimd.MAX_REDIRECT_URI_LENGTH} characters"}, status_code=400, headers={"Cache-Control": "no-store"})
         if not isinstance(uri, str) or not _is_safe_redirect_uri(uri):
             return JSONResponse({"error": "invalid_redirect_uri", "error_description": "redirect_uris must use https or loopback http without fragments"}, status_code=400, headers={"Cache-Control": "no-store"})
         redirect_uris.append(uri)
@@ -952,6 +1052,9 @@ async def handle_register(request: Request) -> Response:
 
     conn = dbm.connect_existing(config.db_file)
     try:
+        if dbm.count_recent_oauth_client_registrations(conn, since=time.time() - 86400.0) >= DCR_DAILY_REGISTRATION_CAP:
+            log.warning("oauth registration refused: the server has %d client registrations in the last 24 hours (DCR_DAILY_REGISTRATION_CAP)", DCR_DAILY_REGISTRATION_CAP)
+            return JSONResponse({"error": "invalid_client_metadata", "error_description": "The server has too many client registrations in the last 24 hours. Try again later."}, status_code=429, headers={"Cache-Control": "no-store", "Retry-After": "3600"})
         reg = dbm.register_oauth_client(conn, client_name, redirect_uris, confidential=confidential)
     finally:
         conn.close()
@@ -991,7 +1094,7 @@ async def _handle_authorize(request: Request) -> Response:
 
         conn = dbm.connect_existing(config.db_file)
         try:
-            authed_acc, _binding = _resolve_session_account(conn, cookie_token)
+            authed_acc, get_binding = _resolve_session_account(conn, cookie_token)
             if tx_param:
                 cookie_tx = _read_oauth_tx_cookie(request, config)
                 if not cookie_tx or not hmac.compare_digest(cookie_tx, tx_param):
@@ -1068,6 +1171,8 @@ async def _handle_authorize(request: Request) -> Response:
 
             if api == "mastodon" and not authed_acc.username:
                 return JSONResponse({"error": "access_denied", "error_description": _NOT_AN_ACTOR}, status_code=403, headers=no_store_headers)
+            if get_binding is not None and _approval_needs_step_up(api, scope) and not _session_recently_authenticated(get_binding):
+                return _authorize_step_up_response(conn, config, tx_id=tx_param, client_id=client_id, redirect_uri=redirect_uri, code_challenge=code_challenge, scope=scope, state=state, client_name=client_name, resource=resource, api=api)
             account_label = authed_acc.username or authed_acc.display_name or f"account:{authed_acc.id}"
             _permit_consent_form_redirect(request, redirect_uri)
             html = _render_authorize_page(
@@ -1084,6 +1189,7 @@ async def _handle_authorize(request: Request) -> Response:
                 tx_id=tx_param,
                 account_name=account_label,
                 api=api,
+                unverified_client=not is_cimd_client_id(client_id, allow_http_for_tests=allow_http),
             )
             return HTMLResponse(html, headers=no_store_headers)
         finally:
@@ -1175,6 +1281,7 @@ async def _handle_authorize(request: Request) -> Response:
                 tx_id=tx_id,
                 error_msg=t("auth.oauth.session_required"),
                 api=api,
+                unverified_client=not is_cimd_client_id(client_id, allow_http_for_tests=allow_http),
             )
             return HTMLResponse(html, status_code=401, headers=no_store_headers)
 
@@ -1205,15 +1312,20 @@ async def _handle_authorize(request: Request) -> Response:
         elif code_challenge_method != "S256" or not code_challenge:
             return JSONResponse({"error": "invalid_request", "error_description": "PKCE S256 code_challenge is required"}, status_code=400, headers=no_store_headers)
 
+        # Scope narrowing (RFC 6749 Section 3.3): the consent form offers the write choice with the marker "write_choice".
+        # A form without the marker keeps the requested scope.
+        requested_scope = scope
+        if api == "mcp" and "write" in scope.split() and str(form.get("write_choice") or "") == "1" and str(form.get("grant_write") or "") != "1":
+            scope = "readonly"
+
+        # The approval of write access or of an application of the Mastodon-compatible client API needs a recent sign-in. The transaction keeps the requested scope, so the consent page offers the same choice after the new sign-in.
+        if _approval_needs_step_up(api, scope) and not _session_recently_authenticated(binding):
+            return _authorize_step_up_response(conn, config, tx_id=tx_id, client_id=client_id, redirect_uri=redirect_uri, code_challenge=code_challenge, scope=requested_scope, state=state, client_name=client_name, resource=resource, api=api)
+
         if tx_id:
             consumed = dbm.consume_oauth_pending_request(conn, tx_id)
             if consumed is None:
                 return JSONResponse({"error": "invalid_request", "error_description": "Transaction already consumed or expired"}, status_code=400, headers=no_store_headers)
-
-        # Scope narrowing (RFC 6749 Section 3.3): the consent form offers the write choice with the marker "write_choice".
-        # A form without the marker keeps the requested scope.
-        if api == "mcp" and "write" in scope.split() and str(form.get("write_choice") or "") == "1" and str(form.get("grant_write") or "") != "1":
-            scope = "readonly"
 
         code = dbm.create_oauth_code(
             conn,
@@ -1339,8 +1451,9 @@ async def _handle_token(request: Request) -> Response:
                     client_name=str(code_data.get("client_name") or resolved_client.client_name),
                     resource=mastodon_scopes.api_resource(origin),
                     account_id=int(code_account_id),
+                    token_family_id=str(code_data["token_family_id"]),
                 )
-                # The token answer of the documentation of the Mastodon API: no end time and no refresh token.
+                # The token answer of the documentation of the Mastodon API: no refresh token. The token ends after ``dbm.OAUTH_APPLICATION_TOKEN_TTL``; the answer does not name the end, as the documented answer has no ``expires_in``.
                 return JSONResponse({"access_token": app_token, "token_type": "Bearer", "scope": app_scope, "created_at": int(time.time())}, headers=no_store)
 
             granted_scope = dbm.parse_oauth_scope(code_data.get("granted_scope") or code_data.get("scope") or "readonly")
@@ -1353,6 +1466,7 @@ async def _handle_token(request: Request) -> Response:
                 client_name=effective_name,
                 resource=effective_resource,
                 account_id=int(code_account_id) if code_account_id is not None else dbm.ADMIN_ACCOUNT_ID,
+                token_family_id=str(code_data["token_family_id"]),
             )
         finally:
             conn.close()
@@ -1642,7 +1756,7 @@ async def handle_device_verification(request: Request) -> Response:
         raw_code = "".join(c for c in request.query_params.get("user_code", "") if c.isalnum() or c == "-")[:16]
         conn = dbm.connect_existing(config.db_file)
         try:
-            authed_acc, _binding = _resolve_session_account(conn, cookie_token)
+            authed_acc, device_binding = _resolve_session_account(conn, cookie_token)
             if authed_acc is None:
                 target = "/device" + (f"?user_code={quote(raw_code, safe='')}" if raw_code else "")
                 return Response(status_code=303, headers={"Location": f"/login?next={quote(target, safe='')}", **no_store_headers})
@@ -1657,6 +1771,8 @@ async def handle_device_verification(request: Request) -> Response:
                 else:
                     record = cand
                     badge = _client_badge_text(str(cand["client_id"]), allow_http=allow_http)
+                    if device_binding is not None and _approval_needs_step_up("mcp", str(cand.get("scope") or "readonly")) and not _session_recently_authenticated(device_binding):
+                        return _device_step_up_response(str(cand["user_code"]))
             account_label = authed_acc.username or authed_acc.display_name or f"account:{authed_acc.id}"
             html = _render_device_page(
                 user_code=raw_code,
@@ -1665,6 +1781,7 @@ async def handle_device_verification(request: Request) -> Response:
                 client_badge=badge,
                 resource=canonical_mcp_resource(origin),
                 error_msg=error_msg,
+                unverified_client=record is not None and not is_cimd_client_id(str(record["client_id"]), allow_http_for_tests=allow_http),
             )
             return HTMLResponse(html, headers=no_store_headers)
         finally:
@@ -1690,6 +1807,9 @@ async def handle_device_verification(request: Request) -> Response:
 
         scope_str = str(cand.get("scope") or "readonly")
         badge = _client_badge_text(str(cand["client_id"]), allow_http=allow_http)
+        # The device flow gives a token of the MCP resource: write access needs a recent sign-in (security review AUTH-2).
+        if action in ("", "lookup", "approve") and _approval_needs_step_up("mcp", scope_str) and not _session_recently_authenticated(binding):
+            return _device_step_up_response(str(cand["user_code"]))
         if action in ("", "lookup"):
             return HTMLResponse(
                 _render_device_page(
@@ -1698,6 +1818,7 @@ async def handle_device_verification(request: Request) -> Response:
                     account_name=account_label,
                     client_badge=badge,
                     resource=canonical_mcp_resource(origin),
+                    unverified_client=not is_cimd_client_id(str(cand["client_id"]), allow_http_for_tests=allow_http),
                 ),
                 headers=no_store_headers,
             )

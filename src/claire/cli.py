@@ -2466,6 +2466,7 @@ def _cli_extraction_mode(args, s) -> str:
 def cmd_ingest(args) -> int:
     from .extract.provider import get_provider
     from .ingest.pipeline import ingest
+    from .ingest.router import local_file_fetcher, local_file_path
     from .store.vectors import make_vector_store
 
     s, theme = get_effective_settings(args)
@@ -2482,8 +2483,12 @@ def cmd_ingest(args) -> int:
     print("(mode=client-staging)" if client_staging else f"(provider={provider.name})")
     effort = getattr(args, "effort", None)
     full_content = getattr(args, "full_content", True)
+    # The operator on the host typed this payload: it may name a local file. Only a CLI path gives the local file fetch function; any other payload goes through the network-safe router.
+    local_path = local_file_path(args.payload)
     report = ingest(
         args.payload, conn=conn, provider=provider, vstore=vstore,
+        fetch_fn=(local_file_fetcher(local_path) if local_path else None),
+        inbox_kind=("file" if local_path else None),
         data_dir=s.data_dir, source="cli",
         expand_max=(0 if args.no_expand else s.expand_max),
         format=getattr(args, "format", None),
@@ -2737,6 +2742,7 @@ def cmd_reingest(args) -> int:
         print("claire reingest: [ingest starts] Collection and build of the knowledge graph...", flush=True)
         from .extract.provider import get_provider
         from .ingest.pipeline import ingest
+        from .ingest.router import local_file_fetcher, local_file_path
         from .store.vectors import make_vector_store
 
         conn2 = dbm.connect(s.db_file)
@@ -2745,11 +2751,15 @@ def cmd_reingest(args) -> int:
         provider = None if client_staging else get_provider(s)
         vstore = None if client_staging else make_vector_store(conn2, "brute", kb_id=target_kb_id)
         try:
+            # The operator on the host typed this payload: it may name a local file.
+            local_path = local_file_path(query_target)
             report = ingest(
                 query_target,
                 conn=conn2,
                 provider=provider,
                 vstore=vstore,
+                fetch_fn=(local_file_fetcher(local_path) if local_path else None),
+                inbox_kind=("file" if local_path else None),
                 data_dir=s.data_dir,
                 source="cli-reingest",
                 expand_max=(0 if args.no_expand else s.expand_max),
@@ -4084,7 +4094,7 @@ def cmd_presentation(args) -> int:
                 return 3
 
             doc_id = doc_info["id"]
-            adoc = dbm.get_presentation_adoc(conn, doc_id)
+            adoc = dbm.get_presentation_adoc(conn, doc_id, kb_id=svc.kb_id)
             if not adoc:
                 adoc_path = svc.get_presentation_adoc_path(doc_id)
                 if adoc_path.exists():
@@ -4374,7 +4384,7 @@ def cmd_video_reprocess(args) -> int:
         try:
             for t in targets:
                 did = t.get("document_id") or ""
-                doc_row = dbm.get_document(conn, did)
+                doc_row = dbm.get_document(conn, did, kb_id=dbm.ANY_KB)
                 if doc_row:
                     stt_err = doc_row.meta.get("stt_error")
                     has_ts = doc_row.meta.get("has_transcript")
@@ -4483,7 +4493,7 @@ def cmd_watch(args) -> int:
     enabled = True if args.on else (False if args.off else None)
     interval = float(args.interval_days) * 86400 if args.interval_days else None
     if enabled is None and interval is None:
-        r = dbm.get_document_row(conn, document_id)
+        r = dbm.get_document_row(conn, document_id, kb_id=dbm.ANY_KB)
         if r is None:
             print(f"Document not found: {raw_target}")
             return 1
@@ -4516,7 +4526,7 @@ def cmd_doc_title(args) -> int:
             return 1
 
         document_id = doc_info["id"]
-        ok = dbm.set_document_title(conn, document_id, args.title)
+        ok = dbm.set_document_title(conn, document_id, args.title, kb_id=dbm.ANY_KB)
         if not ok:
             print(f"Title update failed: {document_id}")
             return 1
@@ -4556,27 +4566,27 @@ def cmd_doc(args) -> int:
         updates = {}
 
         if getattr(args, "pin", False):
-            dbm.set_document_pinned(conn, doc_id, True)
+            dbm.set_document_pinned(conn, doc_id, True, kb_id=dbm.ANY_KB)
             updates["pinned"] = True
         elif getattr(args, "unpin", False):
-            dbm.set_document_pinned(conn, doc_id, False)
+            dbm.set_document_pinned(conn, doc_id, False, kb_id=dbm.ANY_KB)
             updates["pinned"] = False
 
         if getattr(args, "hide", False):
-            dbm.set_document_hidden(conn, doc_id, True)
+            dbm.set_document_hidden(conn, doc_id, True, kb_id=dbm.ANY_KB)
             updates["hidden"] = True
         elif getattr(args, "unhide", False):
-            dbm.set_document_hidden(conn, doc_id, False)
+            dbm.set_document_hidden(conn, doc_id, False, kb_id=dbm.ANY_KB)
             updates["hidden"] = False
 
         if getattr(args, "seen", False):
-            dbm.set_document_seen(conn, doc_id, True)
+            dbm.set_document_seen(conn, doc_id, True, kb_id=dbm.ANY_KB)
             updates["seen"] = True
         elif getattr(args, "unseen", False):
-            dbm.set_document_seen(conn, doc_id, False)
+            dbm.set_document_seen(conn, doc_id, False, kb_id=dbm.ANY_KB)
             updates["seen"] = False
 
-        updated_row = dbm.get_document_row(conn, doc_id)
+        updated_row = dbm.get_document_row(conn, doc_id, kb_id=dbm.ANY_KB)
         # The statements of the document by worldview (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 16): a document has no worldview of its own.
         counts = worldview_mod.document_statement_counts(conn, int(updated_row["kb_id"]), [doc_id])[doc_id] if updated_row else None
         data = {
@@ -5402,12 +5412,13 @@ def cmd_migrate(_args) -> int:
         return 1
     print(f"client_db schema_version={client_db.CLIENT_SCHEMA_VERSION}")
 
-    # Service key of the internal federation API (docs/implementation/FEDERATION.md). An existing key is not changed.
+    # Service keys of the internal channels (docs/implementation/FEDERATION.md): sidecar, media daemon, bot. An existing key is not changed.
     from .api.bot_internal import bot_service_key_path
-    from .api.federation_internal import ServiceKeyError, ensure_service_key, service_key_path
+    from .api.federation_internal import ServiceKeyError, ensure_service_key, media_service_key_path, service_key_path
 
     try:
         ensure_service_key(service_key_path(s.data_dir))
+        ensure_service_key(media_service_key_path(s.data_dir))
         ensure_service_key(bot_service_key_path(s.data_dir))
         (s.data_dir / "media_staging").mkdir(parents=True, exist_ok=True)
     except (OSError, ServiceKeyError) as e:
@@ -5840,7 +5851,7 @@ def cmd_link_relations(args) -> int:
     svc = IngestService(s)
     provider = svc.provider
 
-    ents = dbm.all_entities(conn)
+    ents = dbm.all_entities(conn, kb_id=dbm.ANY_KB)
     if not ents:
         print("No entity to analyze.")
         conn.close()
@@ -5878,7 +5889,7 @@ def cmd_link_relations(args) -> int:
             seen_pairs.add(pair_key)
             if gstore.has_edge(ent.id, cand_id, bidirectional=True):
                 continue
-            cand_ent = dbm.get_entity(conn, cand_id)
+            cand_ent = dbm.get_entity(conn, cand_id, kb_id=dbm.ANY_KB)
             if cand_ent:
                 candidates.append((ent, cand_ent, score))
 
@@ -5989,9 +6000,9 @@ def cmd_entity_select_label(args) -> int:
         return 2
 
     try:
-        ent = dbm.get_entity(conn, target)
+        ent = dbm.get_entity(conn, target, kb_id=dbm.ANY_KB)
         if ent is None:
-            cands = dbm.find_entities_by_name_or_alias(conn, target)
+            cands = dbm.find_entities_by_name_or_alias(conn, target, kb_id=dbm.ANY_KB)
             if len(cands) == 1:
                 ent = cands[0]
             elif len(cands) > 1:
@@ -6031,7 +6042,7 @@ def cmd_entity_select_label(args) -> int:
         }
 
         if apply:
-            updated = dbm.select_entity_primary_label(conn, ent.id, matched_alias)
+            updated = dbm.select_entity_primary_label(conn, ent.id, matched_alias, kb_id=dbm.ANY_KB)
             result_info["applied"] = True
             result_info["aliases_after"] = updated.aliases
 

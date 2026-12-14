@@ -89,7 +89,8 @@ def media_server():
 
 
 def _fetcher(**changes: Any) -> MediaFetcher:
-    values: dict[str, Any] = {"image_max_bytes": 1000, "av_max_bytes": 1800, "user_agent": "ClaireBible-MediaProxy/1.0 (+https://claire.example)", "allow_private": True, **changes}
+    # The media server of the test is on loopback: only an allowlist entry permits loopback (allow_private does not).
+    values: dict[str, Any] = {"image_max_bytes": 1000, "av_max_bytes": 1800, "user_agent": "ClaireBible-MediaProxy/1.0 (+https://claire.example)", "allowlist": ["127.0.0.1"], **changes}
     return MediaFetcher(**values)
 
 
@@ -115,7 +116,8 @@ def test_fetch_rules_types_and_sizes(media_server):
     assert _fetcher().fetch(f"{base}/r0").error == "too_many_redirects"
     # A private address is refused before a request goes out.
     media_server.hits.clear()
-    assert _fetcher(allow_private=False).fetch(f"{base}/a.png").error == "blocked_address" and media_server.hits == []
+    assert _fetcher(allowlist=[]).fetch(f"{base}/a.png").error == "blocked_address" and media_server.hits == []
+    assert _fetcher(allowlist=[], allow_private=True).fetch(f"{base}/a.png").error == "blocked_address" and media_server.hits == []
 
 
 def test_fetch_checks_the_address_of_each_redirect_hop():

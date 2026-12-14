@@ -40,7 +40,8 @@ def remote():
 @pytest.fixture(params=[False, True], ids=["app-origin fallback", "role hosts"])
 def env(tmp_path, request, remote):
     settings, alpha, beta = _prepare(tmp_path)
-    settings.allow_private_networks = True
+    # The remote server of the test is on loopback: only an allowlist entry permits loopback (CLAIRE_ALLOW_PRIVATE_NETWORKS does not).
+    settings.private_network_allowlist = "127.0.0.1"
     if request.param:
         settings.usercontent_fqdn = USERCONTENT
         settings.media_fqdn = MEDIA
@@ -152,12 +153,12 @@ def test_e2e_media_arrives_through_the_proxy(env, monkeypatch, capsys):
         assert env.client.request("GET", f"{hash_path}?t={token}").status_code in (401, 404)
 
     # A private address is refused when private networks are not allowed (production): no request goes out.
-    env.settings.allow_private_networks = False
+    env.settings.private_network_allowlist = ""
     _post(env, 2, f'<p><img src="{base}/later.png" alt="later"></p>')
     later = _proxy_addresses(_body(env, 2))
     env.remote.hits.clear()
     assert len(later) == 1 and _media(env, later[0]).status_code == 502 and env.remote.hits == []
-    env.settings.allow_private_networks = True
+    env.settings.private_network_allowlist = "127.0.0.1"
 
     # Beta has the same post: one cache entry for both accounts. A Delete of the post removes its entries and files; the entry of the other post stays.
     assert len(_proxy_addresses(_body(env, 1, account="beta"))) == 2

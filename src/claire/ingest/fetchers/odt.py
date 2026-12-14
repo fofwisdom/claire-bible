@@ -10,6 +10,7 @@ from typing import Any, BinaryIO
 
 from lxml import etree as ET
 from .adoc_text import adoc_cell, adoc_link_text, adoc_list_item, adoc_table
+from .zip_limits import MAX_ZIP_MARKER_MEMBER_BYTES, MAX_ZIP_XML_MEMBER_BYTES, read_zip_member_limited
 
 logger = logging.getLogger("claire.ingest.odt")
 
@@ -47,7 +48,7 @@ def is_odt_bytes(data: bytes) -> bool:
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
             names = set(zf.namelist())
             if "mimetype" in names:
-                mtype = zf.read("mimetype").decode("utf-8", errors="ignore").strip()
+                mtype = read_zip_member_limited(zf, "mimetype", max_bytes=MAX_ZIP_MARKER_MEMBER_BYTES, label="ODT").decode("utf-8", errors="ignore").strip()
                 if "application/vnd.oasis.opendocument.text" in mtype:
                     return True
             return "content.xml" in names and ("meta.xml" in names or "styles.xml" in names)
@@ -205,8 +206,10 @@ def extract_odt_stream(
     stream: BinaryIO,
     url: str | None = None,
     fallback_title: str | None = None,
+    *,
+    max_xml_bytes: int = MAX_ZIP_XML_MEMBER_BYTES,
 ) -> OdtExtractResult:
-    """ODT 파일 스트림에서 본문 텍스트, 메타데이터, 하이퍼링크 추출."""
+    """ODT 파일 스트림에서 본문 텍스트, 메타데이터, 하이퍼링크 추출. Each ZIP member read stops at ``max_xml_bytes`` decompressed bytes (zip bomb stop)."""
     try:
         zf = zipfile.ZipFile(stream)
     except Exception as e:
@@ -226,14 +229,14 @@ def extract_odt_stream(
         biblio: dict[str, Any] = {}
         if "meta.xml" in namelist:
             try:
-                meta_bytes = zf.read("meta.xml")
+                meta_bytes = read_zip_member_limited(zf, "meta.xml", max_bytes=max_xml_bytes, label="ODT")
                 title, biblio = extract_odt_metadata(meta_bytes)
             except Exception as e:
                 logger.debug("Error reading meta.xml: %s", e)
 
         # 2. content.xml 파싱
         try:
-            content_bytes = zf.read("content.xml")
+            content_bytes = read_zip_member_limited(zf, "content.xml", max_bytes=max_xml_bytes, label="ODT")
             root = ET.fromstring(content_bytes, parser=_SAFE_XML_PARSER)
         except Exception as e:
             return OdtExtractResult(
@@ -316,9 +319,11 @@ def extract_odt_bytes(
     data: bytes,
     url: str | None = None,
     fallback_title: str | None = None,
+    *,
+    max_xml_bytes: int = MAX_ZIP_XML_MEMBER_BYTES,
 ) -> OdtExtractResult:
     """ODT 바이트 버퍼로부터 텍스트, 메타데이터 추출."""
-    return extract_odt_stream(io.BytesIO(data), url=url, fallback_title=fallback_title)
+    return extract_odt_stream(io.BytesIO(data), url=url, fallback_title=fallback_title, max_xml_bytes=max_xml_bytes)
 
 
 def prioritize_odt_links(links: list[str]) -> list[str]:

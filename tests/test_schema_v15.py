@@ -230,7 +230,7 @@ def test_new_credentials_record_admin_account() -> None:
     conn = _memory_database()
     before = time.time()
     tok = dbm.create_session(conn, scope="owner")
-    row = conn.execute("SELECT account_id, authenticated_at FROM auth_sessions WHERE session_token=?", (tok,)).fetchone()
+    row = conn.execute("SELECT account_id, authenticated_at FROM auth_sessions WHERE session_token=?", (dbm.hash_session_token(tok),)).fetchone()
     assert row["account_id"] == 1
     assert row["authenticated_at"] >= before
 
@@ -238,7 +238,7 @@ def test_new_credentials_record_admin_account() -> None:
     exchanged = dbm.exchange_session_token(conn, tok)
     assert exchanged is not None
     row = conn.execute(
-        "SELECT account_id, authenticated_at FROM auth_sessions WHERE session_token=?", (exchanged[1],)
+        "SELECT account_id, authenticated_at FROM auth_sessions WHERE session_token=?", (dbm.hash_session_token(exchanged[1]),)
     ).fetchone()
     assert row["account_id"] == 1
     assert row["authenticated_at"] is not None
@@ -268,7 +268,7 @@ def test_create_session_only_replaces_same_account_same_scope() -> None:
     conn.execute(
         "INSERT INTO auth_sessions (nonce, session_token, approved, created_at, expires_at, scope, account_id) "
         "VALUES (?, ?, 1, ?, ?, 'owner', 2)",
-        (other, other, now, now + 3600),
+        (dbm.hash_session_token(other), dbm.hash_session_token(other), now, now + 3600),
     )
     conn.commit()
     first = dbm.create_session(conn)

@@ -54,7 +54,8 @@ _THROTTLE_NAME_MAX = 64
 # Catalog keys of the login messages (I18N design Section 4.2).
 LOGIN_FAILED_KEY = "auth.login.failed"
 # `GET /login?notice=<name>` shows the text of a name in this list only (external IdP completion design XI4). Another value shows nothing.
-LOGIN_NOTICE_KEYS = {"idp_cancelled": "auth.idp.cancelled"}
+# `reauth_required`: the consent page of an OAuth client or the device page sent the browser here because the approval needs a recent sign-in (security review AUTH-2).
+LOGIN_NOTICE_KEYS = {"idp_cancelled": "auth.idp.cancelled", "reauth_required": "auth.login.reauth_required"}
 LOGIN_THROTTLED_KEY = "auth.login.throttled"
 LOGIN_MANAGED_KEY = "auth.login.managed_by_idp"
 
@@ -248,7 +249,7 @@ def _resolve_oauth_client_name(ctx: AccountsContext, request: Request, tx: str) 
     """Resolve active OAuth client label only when tx matches the browser oauth_tx cookie."""
     if not tx:
         return ""
-    cookie_tx = read_oauth_tx_cookie(request.scope)
+    cookie_tx = read_oauth_tx_cookie(request.scope, secure_cookie=ctx.config.secure_cookie)
     if not cookie_tx or not hmac.compare_digest(cookie_tx, tx):
         return ""
     conn = open_db(ctx)
@@ -268,7 +269,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         if not tx:
             idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx, next_path=next_path)
             return _login_page(next_path=next_path, idp_links_html=idp_html, notice=request.query_params.get("notice", ""))
-        cookie_tx = read_oauth_tx_cookie(request.scope)
+        cookie_tx = read_oauth_tx_cookie(request.scope, secure_cookie=ctx.config.secure_cookie)
         if not cookie_tx or not hmac.compare_digest(cookie_tx, tx):
             idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx)
             return _login_page(message=t("auth.login.oauth_tx_invalid"), status_code=400, idp_links_html=idp_html)
@@ -286,7 +287,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return _login_page(message=t("auth.login.oauth_tx_invalid"), status_code=400, idp_links_html=idp_html)
         client_label = str(pending.get("client_name") or pending.get("client_id") or "")
         idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx, tx_id=tx, next_path=next_path)
-        return _login_page(tx_id=tx, oauth_client_name=client_label, next_path=next_path, idp_links_html=idp_html)
+        return _login_page(tx_id=tx, oauth_client_name=client_label, next_path=next_path, idp_links_html=idp_html, notice=request.query_params.get("notice", ""))
 
     async def login_post(request: Request) -> Response:
         if not same_origin(request):
@@ -299,7 +300,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         raw_next = form.get("next")
         next_path = safe_device_next(raw_next if isinstance(raw_next, str) else request.query_params.get("next"))
         if tx:
-            cookie_tx = read_oauth_tx_cookie(request.scope)
+            cookie_tx = read_oauth_tx_cookie(request.scope, secure_cookie=ctx.config.secure_cookie)
             if not cookie_tx or not hmac.compare_digest(cookie_tx, tx):
                 idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx)
                 return _login_page(username=raw_username if isinstance(raw_username, str) else "", message=t("auth.login.oauth_tx_invalid"), status_code=403, idp_links_html=idp_html)
@@ -337,7 +338,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             raise RuntimeError("login succeeded without a session token")
         location = next_path or outcome.redirect_path
         if tx:
-            cookie_tx = read_oauth_tx_cookie(request.scope)
+            cookie_tx = read_oauth_tx_cookie(request.scope, secure_cookie=ctx.config.secure_cookie)
             if not cookie_tx or not hmac.compare_digest(cookie_tx, tx):
                 idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx)
                 return _login_page(username=raw_username, message=t("auth.login.oauth_tx_invalid"), status_code=403, idp_links_html=idp_html)

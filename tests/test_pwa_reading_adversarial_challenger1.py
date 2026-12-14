@@ -150,7 +150,7 @@ def _setup_adversarial_network_env(tmp_path: Path, *, anonymous_readonly: bool =
     # Ingest documents:
     # Alice public doc in Theme 10:
     alice_pub_doc = Document(
-        id="doc_alice_public_1",
+        id="doc_a11ce0000001",
         url="https://example.com/alice/pub1",
         title="Alice Public Guide",
         raw_text="This is a publicly accessible guide written by Alice.",
@@ -161,7 +161,7 @@ def _setup_adversarial_network_env(tmp_path: Path, *, anonymous_readonly: bool =
 
     # Alice secret doc in Theme 12 (private):
     alice_priv_doc = Document(
-        id="doc_alice_private_1",
+        id="doc_a11ce0000002",
         url="https://example.com/alice/priv1",
         title="Alice Secret Diary",
         raw_text="Confidential: Alice's personal diary entries.",
@@ -382,12 +382,12 @@ def test_reader_document_get_owner_public_and_private(tmp_path: Path):
         _set_session(client, env["alice_session"])
 
         # Public doc
-        res_pub = client.get("/@alice/document?id=doc_alice_public_1")
+        res_pub = client.get("/@alice/document?id=doc_a11ce0000001")
         assert res_pub.status_code == 200
         assert res_pub.json()["title"] == "Alice Public Guide"
 
         # Private doc in theme 12
-        res_priv = client.get(f"/kb/{kb_number(s, 12)}/document?id=doc_alice_private_1")
+        res_priv = client.get(f"/kb/{kb_number(s, 12)}/document?id=doc_a11ce0000002")
         assert res_priv.status_code == 200
         assert res_priv.json()["title"] == "Alice Secret Diary"
 
@@ -401,12 +401,12 @@ def test_reader_document_get_visitor_isolation(tmp_path: Path):
         _set_session(client, env["bob_session"])
 
         # Bob can read Alice's public doc
-        res_pub = client.get("/@alice/document?id=doc_alice_public_1")
+        res_pub = client.get("/@alice/document?id=doc_a11ce0000001")
         assert res_pub.status_code == 200
         assert res_pub.json()["title"] == "Alice Public Guide"
 
         # Bob CANNOT read Alice's private doc
-        res_priv = client.get(f"/kb/{kb_number(s, 12)}/document?id=doc_alice_private_1")
+        res_priv = client.get(f"/kb/{kb_number(s, 12)}/document?id=doc_a11ce0000002")
         assert res_priv.status_code == 200  # knowledge base 12 is a shared knowledge base after version 28: public (CT5, CT6)
 
 
@@ -419,12 +419,12 @@ def test_reader_document_get_anonymous_isolation(tmp_path: Path):
         _set_session(client, None)
 
         # Anonymous can read public doc
-        res_pub = client.get("/@alice/document?id=doc_alice_public_1")
+        res_pub = client.get("/@alice/document?id=doc_a11ce0000001")
         assert res_pub.status_code == 200
         assert res_pub.json()["title"] == "Alice Public Guide"
 
         # Anonymous CANNOT read private doc
-        res_priv = client.get(f"/kb/{kb_number(s, 12)}/document?id=doc_alice_private_1")
+        res_priv = client.get(f"/kb/{kb_number(s, 12)}/document?id=doc_a11ce0000002")
         assert res_priv.status_code == 200  # knowledge base 12 is a shared knowledge base after version 28: public (CT5, CT6)
 
 
@@ -500,7 +500,7 @@ def test_reader_document_seen_owner_and_visitor_and_anonymous(tmp_path: Path):
         _set_session(client, None)
         anon_res = client.post(
             "/@alice/document/seen",
-            json={"id": "doc_alice_public_1"},
+            json={"id": "doc_a11ce0000001"},
             headers=headers,
         )
         assert anon_res.status_code in {401, 403, 404}
@@ -509,7 +509,7 @@ def test_reader_document_seen_owner_and_visitor_and_anonymous(tmp_path: Path):
         _set_session(client, env["bob_session"])
         bob_res = client.post(
             "/@alice/document/seen",
-            json={"id": "doc_alice_public_1"},
+            json={"id": "doc_a11ce0000001"},
             headers=headers,
         )
         assert bob_res.status_code in {401, 403, 404}
@@ -518,7 +518,7 @@ def test_reader_document_seen_owner_and_visitor_and_anonymous(tmp_path: Path):
         _set_session(client, env["alice_session"])
         alice_res = client.post(
             "/@alice/document/seen",
-            json={"id": "doc_alice_public_1"},
+            json={"id": "doc_a11ce0000001"},
             headers=headers,
         )
         assert alice_res.status_code == 200
@@ -544,20 +544,20 @@ def test_reader_document_title_owner_and_visitor(tmp_path: Path):
         _set_session(client, env["bob_session"])
         bob_res = client.post(
             "/@alice/document/title",
-            json={"id": "doc_alice_public_1", "title": "Hacked Title"},
+            json={"id": "doc_a11ce0000001", "title": "Hacked Title"},
             headers=headers,
         )
         assert bob_res.status_code in {401, 403, 404}
 
         # Verify title remains unchanged
         _set_session(client, env["alice_session"])
-        check1 = client.get("/@alice/document?id=doc_alice_public_1")
+        check1 = client.get("/@alice/document?id=doc_a11ce0000001")
         assert check1.json()["title"] == "Alice Public Guide"
 
         # Owner Alice updates title
         alice_res = client.post(
             "/@alice/document/title",
-            json={"id": "doc_alice_public_1", "title": "Updated Alice Guide"},
+            json={"id": "doc_a11ce0000001", "title": "Updated Alice Guide"},
             headers=headers,
         )
         assert alice_res.status_code == 200
@@ -575,7 +575,7 @@ def test_reader_share_owner_and_visitor(tmp_path: Path):
         _set_session(client, None)
         anon_res = client.post(
             "/@alice/share",
-            json={"doc_id": "doc_alice_public_1"},
+            json={"doc_id": "doc_a11ce0000001"},
             headers=headers,
         )
         assert anon_res.status_code in {401, 403, 404}
@@ -584,7 +584,7 @@ def test_reader_share_owner_and_visitor(tmp_path: Path):
         _set_session(client, env["bob_session"])
         bob_res = client.post(
             "/@alice/share",
-            json={"doc_id": "doc_alice_public_1"},
+            json={"doc_id": "doc_a11ce0000001"},
             headers=headers,
         )
         assert bob_res.status_code in {401, 403, 404}
@@ -593,7 +593,7 @@ def test_reader_share_owner_and_visitor(tmp_path: Path):
         _set_session(client, env["alice_session"])
         alice_res = client.post(
             "/@alice/share",
-            json={"doc_id": "doc_alice_public_1"},
+            json={"doc_id": "doc_a11ce0000001"},
             headers=headers,
         )
         assert alice_res.status_code == 200
@@ -656,7 +656,7 @@ def test_reader_csrf_origin_enforcement(tmp_path: Path):
         # Cross-origin POST document/seen rejected with 403 Forbidden
         seen_res = client.post(
             "/@alice/document/seen",
-            json={"id": "doc_alice_public_1"},
+            json={"id": "doc_a11ce0000001"},
             headers=cross_origin_headers,
         )
         assert seen_res.status_code == 403
@@ -664,7 +664,7 @@ def test_reader_csrf_origin_enforcement(tmp_path: Path):
         # Cross-origin POST share rejected with 403 Forbidden
         share_res = client.post(
             "/@alice/share",
-            json={"doc_id": "doc_alice_public_1"},
+            json={"doc_id": "doc_a11ce0000001"},
             headers=cross_origin_headers,
         )
         assert share_res.status_code == 403
@@ -679,20 +679,20 @@ def test_reader_presentation_disabled_and_visitor(tmp_path: Path):
     with TestClient(app, base_url=s.public_url, follow_redirects=False) as client:
         # Theme 10 (Alice Public) has presentation_enabled = 0 by default -> 403
         _set_session(client, env["alice_session"])
-        res_dis = client.get("/@alice/document/presentation?id=doc_alice_public_1")
+        res_dis = client.get("/@alice/document/presentation?id=doc_a11ce0000001")
         assert res_dis.status_code == 403
         assert res_dis.json()["error"] == "presentation_disabled"
 
         # Theme 12 (Alice Private) has presentation_enabled = 1
         # Owner Alice can query metadata (returns 200 with status: not_created)
-        res_en = client.get(f"/kb/{kb_number(s, 12)}/document/presentation?id=doc_alice_private_1")
+        res_en = client.get(f"/kb/{kb_number(s, 12)}/document/presentation?id=doc_a11ce0000002")
         assert res_en.status_code == 200
         assert res_en.json()["status"] == "not_created"
 
         # Visitor Bob attempting to generate presentation on Alice's workspace is rejected
         _set_session(client, env["bob_session"])
         gen_res = client.post(
-            "/@alice/document/presentation/generate?id=doc_alice_public_1",
+            "/@alice/document/presentation/generate?id=doc_a11ce0000001",
             json={},
             headers=headers,
         )

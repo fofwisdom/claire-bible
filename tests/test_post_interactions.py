@@ -268,7 +268,7 @@ def test_intents_route_uses_sidecar_when_configured_and_public_tag_route_renders
         method, url, headers = called[0]
         assert method == "GET" and url == "http://fedify.internal:8790/internal/webfinger?resource=acct%3Aeve%40remote.example.org"
         assert federation_internal.TIMESTAMP_HEADER in headers and federation_internal.SIGNATURE_HEADER in headers
-        expected_sig = federation_internal.sign_request(service_key, "GET", "/internal/webfinger?resource=acct%3Aeve%40remote.example.org", headers[federation_internal.TIMESTAMP_HEADER], b"")
+        expected_sig = federation_internal.sign_request(service_key, "GET", "/internal/webfinger?resource=acct%3Aeve%40remote.example.org", headers[federation_internal.TIMESTAMP_HEADER], b"", audience=federation_internal.AUDIENCE_FEDIFY_INTERNAL, nonce=headers[federation_internal.NONCE_HEADER])
         assert headers[federation_internal.SIGNATURE_HEADER] == expected_sig
 
         tag_html = tc.get("/tags/philosophy")

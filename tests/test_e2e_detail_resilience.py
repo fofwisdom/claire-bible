@@ -131,7 +131,7 @@ def test_e2e_ingest_detail_timeout_to_telegram_and_web(tmp_path: Path):
     # 5. DB 상태 및 웹 공유 페이지 검증
     conn = sqlite3.connect(str(db_file))
     conn.row_factory = sqlite3.Row
-    assert dbm.get_document(conn, doc_id) is not None
+    assert dbm.get_document(conn, doc_id, kb_id=dbm.ANY_KB) is not None
     assert dbm.get_document_detail(conn, doc_id) is None
 
     share_token = dbm.create_doc_share(conn, doc_id)

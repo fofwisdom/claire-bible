@@ -23,6 +23,7 @@ from ..store import federation as federation_store
 from ..store import federation_notes as notes_store
 from ..store.secrets import SecretService
 from . import portable
+from .notes import clean_note_html
 
 __all__ = [
     "BUNDLE_FORMAT",
@@ -408,9 +409,49 @@ def _check_duplicate_did(conn: sqlite3.Connection, portable_did: str, account_id
         raise PortableMigrationError(409, "did_already_registered")
 
 
-def _restore_notes(conn: sqlite3.Connection, client_conn: sqlite3.Connection, *, account: accounts_store.Account, salt: bytes, notes: Any, now: float) -> int:
+# The IRI fields of a note in a bundle. Each one is empty or an http(s) IRI; a page shows ``in_reply_to_iri`` as a link (security review 2026-12-14, XSS-3).
+_NOTE_IRI_FIELDS = ("in_reply_to_iri", "audience_iri", "quote_of_iri", "quote_author_iri")
+# The URL fields of an attachment of a note in a bundle (``_serialize_attached`` in ``api/accounts_routes/federation_notes.py``).
+_ATTACHMENT_URL_FIELDS = ("url", "poster_url")
+
+
+def _is_http_iri(value: Any) -> bool:
+    if not isinstance(value, str) or value != value.strip() or not value:
+        return False
+    parts = urlsplit(value)
+    return parts.scheme in ("http", "https") and bool(parts.netloc)
+
+
+def _check_note_item(item: dict[str, Any]) -> None:
+    """Refuse a note of a bundle whose IRI fields or attachment URLs are not http(s): 400 ``invalid_bundle``, the same answer as each other malformed note."""
+    for name in _NOTE_IRI_FIELDS:
+        value = item.get(name)
+        if value is not None and not _is_http_iri(value):
+            raise PortableMigrationError(400, "invalid_bundle")
+    attachments = item.get("attachments") or []
+    if not isinstance(attachments, list):
+        raise PortableMigrationError(400, "invalid_bundle")
+    for attachment in attachments:
+        if not isinstance(attachment, dict):
+            raise PortableMigrationError(400, "invalid_bundle")
+        for name in _ATTACHMENT_URL_FIELDS:
+            value = attachment.get(name)
+            if value is not None and not _is_http_iri(value):
+                raise PortableMigrationError(400, "invalid_bundle")
+
+
+def _check_notes(notes: Any) -> None:
+    """Check each note of a bundle (``_check_note_item``). ``import_portable_bundle`` calls it before its first write, so that a refused bundle changes nothing."""
     if not isinstance(notes, list):
         raise PortableMigrationError(400, "invalid_bundle")
+    for item in notes:
+        if not isinstance(item, dict) or not isinstance(item.get("content_text"), str) or not isinstance(item.get("content_html"), str):
+            raise PortableMigrationError(400, "invalid_bundle")
+        _check_note_item(item)
+
+
+def _restore_notes(conn: sqlite3.Connection, client_conn: sqlite3.Connection, *, account: accounts_store.Account, salt: bytes, notes: Any, now: float) -> int:
+    _check_notes(notes)
 
     def _taken(number: int) -> bool:
         return conn.execute("SELECT 1 FROM federation_objects WHERE public_id=? UNION ALL SELECT 1 FROM federation_rendition_objects WHERE public_id=? UNION ALL SELECT 1 FROM federation_tombstones WHERE public_id=?", (number, number, number)).fetchone() is not None
@@ -435,7 +476,7 @@ def _restore_notes(conn: sqlite3.Connection, client_conn: sqlite3.Connection, *,
                     item.get("in_reply_to_iri"),
                     item.get("audience_iri"),
                     item["content_text"],
-                    item["content_html"],
+                    clean_note_html(item["content_html"]),
                     json.dumps(item.get("mentions") or [], ensure_ascii=False),
                     item.get("summary"),
                     1 if item.get("sensitive") else 0,
@@ -462,7 +503,7 @@ def _restore_notes(conn: sqlite3.Connection, client_conn: sqlite3.Connection, *,
                 in_reply_to_iri=item.get("in_reply_to_iri"),
                 audience_iri=item.get("audience_iri"),
                 content_text=item["content_text"],
-                content_html=item["content_html"],
+                content_html=clean_note_html(item["content_html"]),
                 mentions=list(item.get("mentions") or []),
                 summary=item.get("summary"),
                 sensitive=bool(item.get("sensitive")),
@@ -508,6 +549,8 @@ def import_portable_bundle(
     gateways = _normalize_gateways_list(bundle.get("gateways") or [], conn=conn, origin=origin)
     raw_aliases = bundle.get("aliases") or []
     aliases = _normalize_aliases_list(raw_aliases, conn=conn, account=account, origin=origin)
+    if client_conn is not None:
+        _check_notes(bundle.get("notes") or [])
 
     actor_keys.import_portable_key(auth_conn, account.id, private_jwk, secret_service, now=now)
     store = accounts_store.AccountStore(conn)

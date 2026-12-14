@@ -1,6 +1,6 @@
-"""One HTTP fetch of a feed: conditional ``GET``, the private address check on each hop, a redirect limit, and a size limit.
+"""One HTTP fetch of a feed: conditional ``GET``, the private address check on each hop, a redirect limit, a size limit, and a total deadline.
 
-The private address check is the check of the other fetchers of Claire (``ingest.fetchers.http.check_ip_safety`` with the settings ``allow_private_networks`` and ``private_network_allowlist``). The fetch follows redirects itself, so that each hop gets the check.
+The private address check is the check of the other fetchers of Claire (``ingest.fetchers.http.check_ip_safety`` with the settings ``allow_private_networks`` and ``private_network_allowlist``). The fetch follows redirects itself, so that each hop gets the check. The connection uses the shared ``PinnedTransport``: it connects only to an address that passed the same check (no DNS rebinding). The body limit counts decoded bytes (``read_limited``).
 """
 
 from __future__ import annotations
@@ -15,13 +15,15 @@ from typing import Any
 
 import httpx
 
-from ..ingest.fetchers.http import check_ip_safety
+from ..ingest.fetchers.base import FetchError
+from ..ingest.fetchers.http import ACCEPT_ENCODING, BlockedAddressError, PinnedTransport, ResponseTooLarge, address_policy, check_ip_safety, outbound_deadline, read_limited
 
 USER_AGENT = "ClaireBible-FeedPoller/1.0"
 ACCEPT = "application/rss+xml, application/atom+xml, application/feed+json, application/json;q=0.9, application/xml;q=0.8, text/xml;q=0.8, */*;q=0.1"
 MAX_BODY_BYTES = 5 * 1024 * 1024
 MAX_REDIRECTS = 5
 TIMEOUT_SECONDS = 20.0
+TOTAL_DEADLINE_SECONDS = 60.0  # one fetch with its redirects and its body
 RETRY_AFTER_MAX_SECONDS = 7 * 24 * 3600
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
@@ -65,11 +67,12 @@ def parse_retry_after(value: str | None, *, now: float) -> float | None:
 class FeedFetcher:
     """HTTP client for feeds. Make one with ``from_settings``; tests can give a resolver and a transport."""
 
-    def __init__(self, *, allow_private: bool = False, allowlist: Sequence[str] = (), timeout: float = TIMEOUT_SECONDS, max_bytes: int = MAX_BODY_BYTES, resolver: Resolver | None = None, transport: httpx.BaseTransport | None = None) -> None:
+    def __init__(self, *, allow_private: bool = False, allowlist: Sequence[str] = (), timeout: float = TIMEOUT_SECONDS, max_bytes: int = MAX_BODY_BYTES, deadline: float = TOTAL_DEADLINE_SECONDS, resolver: Resolver | None = None, transport: httpx.BaseTransport | None = None) -> None:
         self.allow_private = allow_private
         self.allowlist = [item.strip() for item in allowlist if item and item.strip()]
         self.timeout = timeout
         self.max_bytes = max_bytes
+        self.deadline = deadline
         self.resolver = resolver or _system_resolver
         self.transport = transport
 
@@ -100,14 +103,15 @@ class FeedFetcher:
         return None
 
     def fetch(self, url: str, *, etag: str | None = None, last_modified: str | None = None, now: float = 0.0) -> FetchResult:
-        headers = {"User-Agent": USER_AGENT, "Accept": ACCEPT}
+        headers = {"User-Agent": USER_AGENT, "Accept": ACCEPT, "Accept-Encoding": ACCEPT_ENCODING}
         if etag:
             headers["If-None-Match"] = etag
         if last_modified:
             headers["If-Modified-Since"] = last_modified
         current = url
+        transport = self.transport or PinnedTransport(address_check=address_policy(allow_private=self.allow_private, allowlist=self.allowlist), resolver=self.resolver)
         try:
-            with httpx.Client(follow_redirects=False, timeout=self.timeout, transport=self.transport) as client:
+            with outbound_deadline(self.deadline), httpx.Client(follow_redirects=False, timeout=self.timeout, transport=transport) as client:
                 for _hop in range(MAX_REDIRECTS + 1):
                     blocked = self.check_address(current)
                     if blocked is not None:
@@ -121,9 +125,12 @@ class FeedFetcher:
                             continue
                         return self._result(response, current, now=now)
                 return FetchResult(status=0, final_url=current, error="too_many_redirects")
+        except BlockedAddressError:
+            # The address changed after check_address and the new one is refused (PinnedTransport).
+            return FetchResult(status=0, final_url=current, error="blocked_address")
         except httpx.TimeoutException:
             return FetchResult(status=0, final_url=current, error="timeout")
-        except (httpx.HTTPError, ValueError) as exc:
+        except (httpx.HTTPError, FetchError, ValueError) as exc:
             return FetchResult(status=0, final_url=current, error=f"request_failed:{type(exc).__name__}")
 
     def _result(self, response: httpx.Response, url: str, *, now: float) -> FetchResult:
@@ -137,12 +144,8 @@ class FeedFetcher:
         }
         if response.status_code != 200:
             return FetchResult(**common)
-        declared = response.headers.get("content-length")
-        if declared and declared.isdigit() and int(declared) > self.max_bytes:
+        try:
+            body = read_limited(response, self.max_bytes)
+        except ResponseTooLarge:
             return FetchResult(**common, error="too_large")
-        body = bytearray()
-        for chunk in response.iter_bytes():
-            body.extend(chunk)
-            if len(body) > self.max_bytes:
-                return FetchResult(**common, error="too_large")
-        return FetchResult(**common, body=bytes(body))
+        return FetchResult(**common, body=body)

@@ -131,7 +131,7 @@ def _setup_multi_account_network_env(tmp_path: Path):
 
     # Ingest test document into Alice's private theme (12)
     alice_priv_doc = Document(
-        id="doc_alice_private_1",
+        id="doc_a11ce0000002",
         url="https://example.com/alice/secret",
         title="Alice Secret Diary",
         raw_text="Very private notes by Alice.",
@@ -582,7 +582,7 @@ def test_reader_document_visitor_private_fallback_isolation(tmp_path: Path):
         assert res_pub.json()["title"] == "Down the Rabbit-Hole"
 
         # Bob cannot read Alice's private doc
-        res_priv = client.get("/@alice/document?id=doc_alice_private_1")
+        res_priv = client.get("/@alice/document?id=doc_a11ce0000002")
         assert res_priv.status_code == 404
 
 

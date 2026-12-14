@@ -97,7 +97,7 @@ def test_execute_reversible_merge_and_rollback():
     ok = rollback_resolution(conn, decision)
     assert ok is True
 
-    restored = dbm.get_entity(conn, ent.id)
+    restored = dbm.get_entity(conn, ent.id, kb_id=dbm.ANY_KB)
     assert restored is not None
     assert "MemGPT_Alias_New" not in restored.aliases
     assert "MemGPT_Original" in restored.aliases
@@ -179,7 +179,7 @@ def test_resolve_or_create_exact_and_alias_match_with_type_refinement():
     assert res1.decision.stage == "exact_match"
     assert res1.decision.decision == "MERGE"
     assert res1.entity.type == "Person"  # Preserves specific Person over generic Concept
-    assert len(dbm.find_entities_by_name_or_alias(conn, "개척자")) == 1
+    assert len(dbm.find_entities_by_name_or_alias(conn, "개척자", kb_id=dbm.ANY_KB)) == 1
 
     # 2. Alias match with localized name (existing=Person with Aha, new=Concept with name '아하' and alias 'Aha')
     e2 = Entity(type="Person", name="Aha", aliases=["환락의 에이언즈"], observations=["Aeon of Elation"], sources=["doc_1"])
@@ -195,7 +195,7 @@ def test_resolve_or_create_exact_and_alias_match_with_type_refinement():
     assert res2.decision.decision == "MERGE"
     assert "아하" in res2.entity.aliases
     assert "doc_3" in res2.entity.sources
-    assert len(dbm.find_entities_by_name_or_alias(conn, "aha")) == 1
+    assert len(dbm.find_entities_by_name_or_alias(conn, "aha", kb_id=dbm.ANY_KB)) == 1
 
     # 3. Type refinement from generic Concept to specific Person, and rollback verification
     e3 = Entity(type="Concept", name="카프카", aliases=[], observations=["Generic concept"], sources=["doc_1"])
@@ -212,7 +212,7 @@ def test_resolve_or_create_exact_and_alias_match_with_type_refinement():
 
     ok = rollback_resolution(conn, res3.decision)
     assert ok is True
-    restored = dbm.get_entity(conn, e3.id)
+    restored = dbm.get_entity(conn, e3.id, kb_id=dbm.ANY_KB)
     assert restored.type == "Concept"  # Reverted back to Concept
 
 
@@ -250,7 +250,7 @@ def test_pipeline_decision_stream_and_heatmap_integration(tmp_path):
     assert "matrix" in report.heatmap_matrix
 
     # DB에 documents.meta["resolution_log"]가 안전하게 보관되었는지 검증
-    doc_row = dbm.get_document(conn, report.document_id)
+    doc_row = dbm.get_document(conn, report.document_id, kb_id=dbm.ANY_KB)
     assert doc_row is not None
     assert doc_row.meta is not None
     assert doc_row.meta["has_decision_stream"] is True
@@ -343,7 +343,7 @@ def test_rollback_resolution_api_route(tmp_path):
 
     # 3. 롤백 후 엔티티 상태 검증: 추가된 alias 및 observation이 원자적으로 제거되었는지 확인
     with dbm.connect(db_path) as conn:
-        restored = dbm.get_entity(conn, ent.id)
+        restored = dbm.get_entity(conn, ent.id, kb_id=dbm.ANY_KB)
         assert restored is not None
         assert "Claude Code CLI" not in restored.aliases
         assert "Claude-CLI" in restored.aliases
@@ -352,7 +352,7 @@ def test_rollback_resolution_api_route(tmp_path):
         assert "doc_merge_test" not in restored.sources
 
         # doc.meta["resolution_log"]도 ROLLED_BACK으로 갱신되었는지 확인
-        doc_row = dbm.get_document(conn, "doc_merge_test")
+        doc_row = dbm.get_document(conn, "doc_merge_test", kb_id=dbm.ANY_KB)
         assert doc_row is not None
         log_item = doc_row.meta["resolution_log"][0]
         assert log_item["decision"] == "ROLLED_BACK"
@@ -850,7 +850,7 @@ def test_reference_is_the_first_borderline_candidate_with_origin_reference(monke
     assert merged.entity.id == referenced.id
     assert merged.decision is not None and merged.decision.stage == "borderline_llm_judge" and merged.decision.score is None
     assert "reference candidate" in merged.decision.reason
-    stored = dbm.get_entity(conn, referenced.id)
+    stored = dbm.get_entity(conn, referenced.id, kb_id=dbm.ANY_KB)
     assert stored is not None and "AMS" in stored.aliases and "new note" in stored.observations and "doc_3" in stored.sources
 
 
@@ -929,7 +929,7 @@ def test_an_entity_of_the_other_worldview_is_no_candidate_and_same_as_needs_a_re
     merged = resolve_or_create(conn, vstore, name="Gadget Y", etype="Tool", aliases=[], observations=["A device in a novel"], document_id="doc_4", props={"same_as": ["wd:Q8"]}, worldview="fictional")
     assert merged.created is False and merged.entity.id == unjudged.id and merged.entity.worldview == "fictional"
     assert "same_as" not in merged.entity.props
-    stored = dbm.get_entity(conn, unjudged.id)
+    stored = dbm.get_entity(conn, unjudged.id, kb_id=dbm.ANY_KB)
     assert stored is not None and stored.worldview == "fictional" and "same_as" not in stored.props
 
     # A new entity keeps `same_as` only when it is `real`.

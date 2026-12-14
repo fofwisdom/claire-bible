@@ -79,7 +79,7 @@ def test_e2e_no_entry_point_gives_a_focus_to_the_pipeline(seal_env):
             assert dbm.get_document_focus(conn, doc_id) is None
             detail = dbm.get_document_detail(conn, doc_id) or ""
             assert "[focus:" not in detail
-        text = dbm.get_document(conn, doc2).raw_text or ""
+        text = dbm.get_document(conn, doc2, kb_id=dbm.ANY_KB).raw_text or ""  # ty: ignore[missing-union-attribute]
         assert "for beginners" not in text
     finally:
         conn.close()

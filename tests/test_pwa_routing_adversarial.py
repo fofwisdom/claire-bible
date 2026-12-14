@@ -139,7 +139,7 @@ def _setup_network_env(
     conn.execute(
         "INSERT INTO auth_sessions (nonce, session_token, approved, created_at, expires_at, scope, account_id, authenticated_at) "
         "VALUES (?, ?, 1, ?, ?, 'owner', ?, ?)",
-        (expired_token, expired_token, now - 7200, now - 3600, alice_id, now - 7200),
+        (dbm.hash_session_token(expired_token), dbm.hash_session_token(expired_token), now - 7200, now - 3600, alice_id, now - 7200),
     )
 
     # Insert an orphaned session (account_id = 999999)
@@ -147,7 +147,7 @@ def _setup_network_env(
     conn.execute(
         "INSERT INTO auth_sessions (nonce, session_token, approved, created_at, expires_at, scope, account_id, authenticated_at) "
         "VALUES (?, ?, 1, ?, ?, 'owner', 999999, ?)",
-        (orphan_token, orphan_token, now, now + dbm.SESSION_TTL, now),
+        (dbm.hash_session_token(orphan_token), dbm.hash_session_token(orphan_token), now, now + dbm.SESSION_TTL, now),
     )
 
     # Insert a session nearing sliding expiration (< half TTL remaining)
@@ -156,7 +156,7 @@ def _setup_network_env(
     conn.execute(
         "INSERT INTO auth_sessions (nonce, session_token, approved, created_at, expires_at, scope, account_id, authenticated_at) "
         "VALUES (?, ?, 1, ?, ?, 'owner', ?, ?)",
-        (sliding_token, sliding_token, now - 80000, sliding_expires, alice_id, now - 80000),
+        (dbm.hash_session_token(sliding_token), dbm.hash_session_token(sliding_token), now - 80000, sliding_expires, alice_id, now - 80000),
     )
 
     conn.commit()
@@ -620,7 +620,7 @@ def test_sliding_expiration_updates_expires_at_safely(tmp_path: Path):
     # Check updated expires_at in database
     conn = dbm.connect_existing(s.db_file)
     row = conn.execute(
-        "SELECT expires_at FROM auth_sessions WHERE session_token=?", (sliding_token,)
+        "SELECT expires_at FROM auth_sessions WHERE session_token=?", (dbm.hash_session_token(sliding_token),)
     ).fetchone()
     conn.close()
 

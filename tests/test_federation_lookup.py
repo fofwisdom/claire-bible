@@ -101,7 +101,9 @@ def test_sidecar_call_agrees_with_the_fixtures(monkeypatch: pytest.MonkeyPatch) 
         assert answer.model_dump(mode="json") == fixture["response"]
         method, url, headers = sidecar.calls[0]
         assert (method, url) == (fixture["request"]["method"], SIDECAR_URL + fixture["request"]["path"])
-        assert headers == {federation_internal.TIMESTAMP_HEADER: "1800000000", federation_internal.SIGNATURE_HEADER: federation_internal.sign_request(key, "GET", fixture["request"]["path"], "1800000000", b"")}
+        nonce = headers[federation_internal.NONCE_HEADER]
+        expected = federation_internal.sign_request(key, "GET", fixture["request"]["path"], "1800000000", b"", audience=federation_internal.AUDIENCE_FEDIFY_INTERNAL, nonce=nonce)
+        assert headers == {federation_internal.TIMESTAMP_HEADER: "1800000000", federation_internal.NONCE_HEADER: nonce, federation_internal.SIGNATURE_HEADER: expected}
 
 
 def test_sidecar_answers_that_are_not_usable(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -179,7 +181,7 @@ def test_lookup_of_an_actor_and_its_follow_state(tmp_path: Path, monkeypatch: py
         admin_public_id = _public_id(settings, ADMIN_ID)
         path = f"/internal/lookup?target=%40dan%40remote.example&actor={admin_public_id}"
         assert (method, url) == ("GET", SIDECAR_URL + path)
-        assert sent[federation_internal.SIGNATURE_HEADER] == federation_internal.sign_request(service_key, "GET", path, sent[federation_internal.TIMESTAMP_HEADER], b"")
+        assert sent[federation_internal.SIGNATURE_HEADER] == federation_internal.sign_request(service_key, "GET", path, sent[federation_internal.TIMESTAMP_HEADER], b"", audience=federation_internal.AUDIENCE_FEDIFY_INTERNAL, nonce=sent[federation_internal.NONCE_HEADER])
 
         # The same target again comes from the memory of the process.
         assert tc.post("/api/federation/lookup", headers=headers, json={"target": "@dan@remote.example"}).json()["actor"]["name"] == "Dan"

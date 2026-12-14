@@ -135,9 +135,9 @@ def test_kb_overview_includes_stats_when_requested() -> None:
 def test_doc_get_and_entity_get_contracts() -> None:
     conn = _db()
     _seed_graph(conn)
-    dbm.set_document_seen(conn, "d1", seen=False)
+    dbm.set_document_seen(conn, "d1", seen=False, kb_id=dbm.ANY_KB)
     rep = doc_get_impl(conn, "d1", include_hidden=True)
-    doc_row = dbm.get_document_row(conn, "d1")
+    doc_row = dbm.get_document_row(conn, "d1", kb_id=dbm.ANY_KB)
     assert rep["id"] == "d1" and doc_row is not None and doc_row["seen"] == 0
     assert doc_get_impl(conn, "missing", include_hidden=True) == {"error": "not_found"}
     assert entity_get_impl(conn, "missing", include_hidden=True) == {"error": "not_found"}
@@ -292,3 +292,75 @@ def test_extract_stage_duplicate_with_renditions_and_force_false(tmp_path: Path)
         assert forced["ok"] is True
         assert forced["extraction_status"] == "pending"
         assert forced["renditions"] == ["concise"]
+
+
+def test_extraction_rate_limiter_counts_per_grant_in_a_sliding_window() -> None:
+    from claire.api.extraction_rate_limit import EXTRACTION_RATE_LIMITS, ExtractionRateLimiter
+    from claire.api.principal import Principal
+
+    clock = [1000.0]
+    limiter = ExtractionRateLimiter(limits={"stage": 2, "read": 1, "submit": 1}, window_seconds=60, clock=lambda: clock[0])
+    token_a = Principal(account_id=5, server_role="member", scope="write", channel="bearer", credential_id="tok-a")
+    token_b = Principal(account_id=5, server_role="member", scope="write", channel="bearer", credential_id="tok-b")
+    other = Principal(account_id=6, server_role="member", scope="write", channel="bearer", credential_id="tok-c")
+    assert limiter.check("stage", token_a, oauth_client_id="client-1") is None
+    # A new access token of the same grant (refresh) counts in the same bucket.
+    assert limiter.check("stage", token_b, oauth_client_id="client-1") is None
+    refused = limiter.check("stage", token_b, oauth_client_id="client-1")
+    assert refused is not None and refused.to_dict()["error"] == "rate_limited" and refused.retry_after_seconds == 60
+    # Another grant, another account, and another bucket have their own counts.
+    assert limiter.check("stage", token_a, oauth_client_id="client-2") is None
+    assert limiter.check("stage", other, oauth_client_id="client-1") is None
+    assert limiter.check("read", token_a, oauth_client_id="client-1") is None
+    # Without an OAuth client, the credential is the key.
+    assert limiter.check("submit", token_a, oauth_client_id=None) is None
+    assert limiter.check("submit", token_b, oauth_client_id=None) is None
+    assert limiter.check("submit", token_a, oauth_client_id=None) is not None
+    # The window slides: after 60 s the bucket has space again.
+    clock[0] += 60.0
+    assert limiter.check("stage", token_b, oauth_client_id="client-1") is None
+    assert set(EXTRACTION_RATE_LIMITS) == {"stage", "read", "submit"}
+
+
+def test_extract_tools_refuse_calls_over_the_rate_limit_of_the_grant(tmp_path: Path, monkeypatch) -> None:
+    """E2E over /mcp: extract_stage, extract_read, and extract_submit count per OAuth grant and give a clear rate_limited error."""
+    from types import SimpleNamespace
+
+    from claire.api import extraction_rate_limit, server
+    from claire.api.accounts_routes import prepare_auth_db, prepare_client_db
+    from claire.store import accounts as accounts_store
+    from tests.auth_helpers import bearer_headers
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    s = Settings(_env_file=None, CLAIRE_DB_PATH=str(data_dir / "claire.db"), CLAIRE_ENVIRONMENT="development", CLAIRE_FQDN="http://127.0.0.1:8765", CLAIRE_PROVIDER="mock")
+    conn = dbm.connect(s.db_file)
+    dbm.init_db(conn)
+    accounts_store.AccountStore(conn).complete_setup(1, username="adminuser", display_name="Admin")
+    member = accounts_store.AccountStore(conn).create_member(username="rateuser", display_name="Rate User")
+    conn.close()
+    prepare_auth_db(s.data_dir)
+    prepare_client_db(s.db_file)
+    KnowledgeBaseManager(s).define_kb("Personal", is_personal=True, is_public=False, account_id=member.id)
+    monkeypatch.setattr(extraction_rate_limit, "extraction_rate_limiter", extraction_rate_limit.ExtractionRateLimiter(limits={"stage": 1, "read": 1, "submit": 1}, window_seconds=3600))
+    first = bearer_headers(s.db_file, account_id=member.id, scope="write", oauth=True, client_id="rate-client")
+    # A second access token of the same grant (the same account and OAuth client).
+    second = bearer_headers(s.db_file, account_id=member.id, scope="write", oauth=True, client_id="rate-client")
+
+    def call(client: TestClient, headers: dict[str, str], name: str, arguments: dict) -> dict:
+        body = client.post("/mcp", headers=headers, json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}).json()
+        return json.loads(body["result"]["content"][0]["text"])
+
+    app = server.create_app(s, SimpleNamespace(provider=SimpleNamespace(name="mock")))
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
+        staged = call(client, first, "extract_stage", {"text": "Rate limit check text.", "title": "Rate"})
+        assert staged["ok"] is True
+        refused = call(client, second, "extract_stage", {"text": "Another text.", "title": "Rate 2"})
+        assert refused["ok"] is False and refused["error"] == "rate_limited" and refused["bucket"] == "stage"
+        assert refused["limit"] == 1 and refused["window_seconds"] == 3600 and refused["retry_after_seconds"] >= 1
+        assert "Try again after" in refused["message"]
+        doc_id = staged["document_id"]
+        assert call(client, first, "extract_read", {"document_id": doc_id}).get("error") != "rate_limited"
+        assert call(client, second, "extract_read", {"document_id": doc_id})["error"] == "rate_limited"
+        assert call(client, first, "extract_submit", {"document_id": doc_id, "claim_token": "x", "expected_content_hash": "x", "payload": {}, "dry_run": True}).get("error") != "rate_limited"
+        assert call(client, second, "extract_submit", {"document_id": doc_id, "claim_token": "x", "expected_content_hash": "x", "payload": {}, "dry_run": True})["error"] == "rate_limited"

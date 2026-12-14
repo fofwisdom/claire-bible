@@ -25,6 +25,12 @@
     return String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
 
+  // A link target from data: the trimmed URL when its scheme is http or https, else "" (no link).
+  function webUrl(v) {
+    var u = String(v == null ? "" : v).trim();
+    return /^https?:\/\//i.test(u) ? u : "";
+  }
+
   function icon(name) {
     if (root.ClaireIcons && typeof root.ClaireIcons.svg === "function") {
       var s = root.ClaireIcons.svg(name);
@@ -803,6 +809,7 @@
   root.ClaireUi = {
     t: t,
     esc: esc,
+    webUrl: webUrl,
     icon: icon,
     hydrateIcons: hydrateIcons,
     announce: announce,

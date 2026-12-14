@@ -31,9 +31,9 @@ def build_context(conn: sqlite3.Connection, node_id: str | None = None,
             parts.append(ctx)
             focus = names[0]
     if doc_id:
-        row = dbm.get_document_row(conn, doc_id, kb_id=kb_id)
+        row = dbm.get_document_row(conn, doc_id, kb_id=dbm.kb_or_any(kb_id))
         if row:
-            summ = dbm.latest_extraction_summary(conn, doc_id, kb_id=kb_id) or ""
+            summ = dbm.latest_extraction_summary(conn, doc_id, kb_id=dbm.kb_or_any(kb_id)) or ""
             detail = dbm.get_document_detail(conn, doc_id, kb_id=kb_id) or ""
             parts.append(f"읽고 있던 문서: {row['title'] or '(제목 없음)'}\n"
                          f"초록: {summ}\n{detail[:2000]}")

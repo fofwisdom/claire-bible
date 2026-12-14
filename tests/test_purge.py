@@ -134,7 +134,7 @@ def test_purge_cascade_and_tombstones(tmp_path, monkeypatch):
     assert dry_report["purged_count"] == 1
     assert dry_report["disk_files_count"] >= 2
     # DB에 여전히 남아있어야 함
-    assert dbm.get_document(conn, doc_id) is not None
+    assert dbm.get_document(conn, doc_id, kb_id=dbm.ANY_KB) is not None
 
     # 4. 실제 소각 실행 (Cascade Purge)
     purge_report = dbm.purge_document_cascade(
@@ -147,7 +147,7 @@ def test_purge_cascade_and_tombstones(tmp_path, monkeypatch):
     assert not art_file_gz.exists()
 
     # 5. DB 8개 테이블에서 완전 소각되었는지 확인
-    assert dbm.get_document(conn, doc_id) is None
+    assert dbm.get_document(conn, doc_id, kb_id=dbm.ANY_KB) is None
     assert conn.execute("SELECT COUNT(*) FROM raw_inbox WHERE document_id=?", (doc_id,)).fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM extractions WHERE document_id=?", (doc_id,)).fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM document_snapshots WHERE document_id=?", (doc_id,)).fetchone()[0] == 0
@@ -324,7 +324,7 @@ def test_purge_cli_smart_targets(tmp_path, monkeypatch, capsys):
 
     # DB에 소각 및 툼스톤 확인
     conn2 = dbm.connect(db_file)
-    assert dbm.get_document_row(conn2, doc_id) is None
+    assert dbm.get_document_row(conn2, doc_id, kb_id=dbm.ANY_KB) is None
     assert dbm.is_tombstoned(conn2, canonical_url="https://news.example.com/tech/article-123") is True
     conn2.close()
 
@@ -392,7 +392,7 @@ def test_purge_cascade_without_tombstone(tmp_path, monkeypatch):
     )
     assert rep2.error is None
     assert rep2.document_id is not None
-    assert dbm.get_document(conn, rep2.document_id) is not None
+    assert dbm.get_document(conn, rep2.document_id, kb_id=dbm.ANY_KB) is not None
     conn.close()
 
 
@@ -447,7 +447,7 @@ def test_cli_purge_no_tombstone(tmp_path, monkeypatch, capsys):
 
     # 3. 툼스톤 미등록 검증
     conn2 = dbm.connect(db_file)
-    assert dbm.get_document(conn2, doc_id) is None
+    assert dbm.get_document(conn2, doc_id, kb_id=dbm.ANY_KB) is None
     assert dbm.is_tombstoned(conn2, url=url) is False
     conn2.close()
 

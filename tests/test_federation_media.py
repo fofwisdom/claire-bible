@@ -16,7 +16,7 @@ from starlette.testclient import TestClient
 
 from claire.api import federation_routes, server
 from claire.api.accounts_routes import federation_lookup
-from claire.api.federation_internal import INTERNAL_PREFIX, SIGNATURE_HEADER, TIMESTAMP_HEADER, create_internal_federation_app, ensure_service_key, load_service_key, service_key_path, sign_request
+from claire.api.federation_internal import AUDIENCE_FEDERATION_API, AUDIENCE_MEDIA_DAEMON, INTERNAL_PREFIX, NONCE_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, create_internal_federation_app, ensure_service_key, load_service_key, media_service_key_path, service_key_path, sign_request, signed_headers
 from claire.federation import media_daemon, media_images, portable
 from claire.store import accounts as accounts_store
 from claire.store import client_db
@@ -45,7 +45,7 @@ class _Sidecar:
         target = f"{INTERNAL_PREFIX}{path}"
         content = b"" if body is None else json.dumps(body).encode()
         ts = str(int(time.time()))
-        return self.client.request(method, target, content=content, headers={TIMESTAMP_HEADER: ts, SIGNATURE_HEADER: sign_request(self.key, method, target, ts, content)})
+        return self.client.request(method, target, content=content, headers=signed_headers(self.key, method, target, content, audience=AUDIENCE_FEDERATION_API, now=float(ts)))
 
 
 def _make_image_bytes(fmt: str, size: tuple[int, int] = (64, 48), color: tuple[int, int, int] = (40, 120, 200), *, exif_orientation: int | None = None) -> bytes:
@@ -374,7 +374,7 @@ def test_media_daemon_validation_and_staging_interface(tmp_path: Path, monkeypat
     assert (staging / "fm_test1234" / "input.mp4").read_bytes() == b"video-bytes"
     method, url, hdrs, raw_body = captured[0]
     assert method == "POST" and url == "http://media.internal:8792/jobs"
-    assert hdrs[SIGNATURE_HEADER] == sign_request(cfg.key, "POST", "/jobs", hdrs[TIMESTAMP_HEADER], raw_body)
+    assert hdrs[SIGNATURE_HEADER] == sign_request(cfg.key, "POST", "/jobs", hdrs[TIMESTAMP_HEADER], raw_body, audience=AUDIENCE_MEDIA_DAEMON, nonce=hdrs[NONCE_HEADER])
     assert media_daemon.get_job(cfg, "fm_test1234")["status"] == "ready"
     media_daemon.cleanup_staging(cfg, "fm_test1234")
     assert not (staging / "fm_test1234").exists()
@@ -392,7 +392,7 @@ def test_e2e_async_video_audio_media_lifecycle(env, monkeypatch: pytest.MonkeyPa
 
     # Configure daemon URL and reusable staging/key.
     staging = env.settings.data_dir / "media_staging"
-    key_path = service_key_path(env.settings.data_dir)
+    key_path = media_service_key_path(env.settings.data_dir)
     ensure_service_key(key_path)
     monkeypatch.setenv("CLAIRE_MEDIA_DAEMON_URL", "http://media.local:8792")
     monkeypatch.setenv("CLAIRE_MEDIA_KEY_FILE", str(key_path))
@@ -639,11 +639,9 @@ def test_e2e_hashlink_media_digests_and_streaming(env: Any, monkeypatch: pytest.
     assert av_head.status_code == 200 and av_head.headers["content-length"] == str(len(av_get.content)) and av_head.content == b""
 
     target_range = f"{INTERNAL_PREFIX}/hashlink/{av_digest}"
-    ts = str(int(time.time()))
-    sig = sign_request(sc.key, "GET", target_range, ts, b"")
-    ranged = sc.client.request("GET", target_range, headers={TIMESTAMP_HEADER: ts, SIGNATURE_HEADER: sig, "Range": "bytes=0-15"})
+    ranged = sc.client.request("GET", target_range, headers={**signed_headers(sc.key, "GET", target_range, b"", audience=AUDIENCE_FEDERATION_API), "Range": "bytes=0-15"})
     assert ranged.status_code == 206 and ranged.headers["content-range"] == f"bytes 0-15/{len(av_get.content)}" and ranged.content == av_get.content[:16]
-    bad_range = sc.client.request("GET", target_range, headers={TIMESTAMP_HEADER: ts, SIGNATURE_HEADER: sig, "Range": "bytes=999999-1000000"})
+    bad_range = sc.client.request("GET", target_range, headers={**signed_headers(sc.key, "GET", target_range, b"", audience=AUDIENCE_FEDERATION_API), "Range": "bytes=999999-1000000"})
     assert bad_range.status_code == 416
 
     # 2. Unattached note image stays private (404 on /hashlink/{digest}); attaching exposes it; deleting hides it again.
@@ -668,7 +666,7 @@ def test_e2e_hashlink_media_digests_and_streaming(env: Any, monkeypatch: pytest.
 
     # 3. Video + poster completion populates both digest_multibase and poster_digest_multibase and serves both when attached.
     staging = env.settings.data_dir / "media_staging"
-    key_path = service_key_path(env.settings.data_dir)
+    key_path = media_service_key_path(env.settings.data_dir)
     ensure_service_key(key_path)
     monkeypatch.setenv("CLAIRE_MEDIA_DAEMON_URL", "http://media.local:8792")
     monkeypatch.setenv("CLAIRE_MEDIA_KEY_FILE", str(key_path))

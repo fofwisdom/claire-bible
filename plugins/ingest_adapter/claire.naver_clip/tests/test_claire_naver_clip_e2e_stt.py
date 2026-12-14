@@ -168,7 +168,7 @@ def test_e2e_naver_clip_stt_successful_ingest(monkeypatch, tmp_path: Path, mock_
     assert report.detail_rendered is True
 
     # Check stored document in SQLite DB
-    row = dbm.get_document_row(conn, report.document_id)
+    row = dbm.get_document_row(conn, report.document_id, kb_id=dbm.ANY_KB)
     assert row is not None
     assert "[기술밋업]" in row["title"]
     assert "대규모 분산 아키텍처" in row["raw_text"]

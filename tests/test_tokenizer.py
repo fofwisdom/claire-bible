@@ -88,15 +88,15 @@ def test_fts_search_korean_postposition_matching():
     dbm.upsert_entity(conn, ent)
 
     # 1. 단독 명사 '기능'으로 검색 -> 매칭 성공해야 함
-    hits1 = dbm.fts_search(conn, "기능", limit=10)
+    hits1 = dbm.fts_search(conn, "기능", limit=10, kb_id=dbm.ANY_KB)
     assert ent.id in hits1
 
     # 2. 다른 조사가 붙은 질의 '기능에' -> 매칭 성공해야 함
-    hits2 = dbm.fts_search(conn, "기능에", limit=10)
+    hits2 = dbm.fts_search(conn, "기능에", limit=10, kb_id=dbm.ANY_KB)
     assert ent.id in hits2
 
     # 3. '분석기능' 질의 -> 매칭 성공해야 함
-    hits3 = dbm.fts_search(conn, "분석 기능", limit=10)
+    hits3 = dbm.fts_search(conn, "분석 기능", limit=10, kb_id=dbm.ANY_KB)
     assert ent.id in hits3
 
 
@@ -110,7 +110,7 @@ def test_fts_search_korean_verb_stem_matching():
     )
     dbm.upsert_entity(conn, ent)
 
-    hits = dbm.fts_search(conn, "구현", limit=10)
+    hits = dbm.fts_search(conn, "구현", limit=10, kb_id=dbm.ANY_KB)
     assert ent.id in hits
 
 
@@ -126,10 +126,10 @@ def test_fts_search_auto_registered_entity_name():
     dbm.upsert_entity(conn, ent)
 
     # 조사가 결합된 자연어 검색
-    hits = dbm.fts_search(conn, "클레어바이블은 무엇인가", limit=10)
+    hits = dbm.fts_search(conn, "클레어바이블은 무엇인가", limit=10, kb_id=dbm.ANY_KB)
     assert ent.id in hits
 
-    hits_alias = dbm.fts_search(conn, "지식베이스엔진으로 탐색", limit=10)
+    hits_alias = dbm.fts_search(conn, "지식베이스엔진으로 탐색", limit=10, kb_id=dbm.ANY_KB)
     assert ent.id in hits_alias
 
 
@@ -153,7 +153,7 @@ def test_heal_graph_reindexes_fts_with_morphology():
     assert healed["fts_reindexed"] == 1
 
     # 재색인 후에도 형태소 단위 검색이 정상 작동하는지 확인
-    hits = dbm.fts_search(conn, "자연어", limit=10)
+    hits = dbm.fts_search(conn, "자연어", limit=10, kb_id=dbm.ANY_KB)
     assert ent.id in hits
 
 

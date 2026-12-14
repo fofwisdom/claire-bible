@@ -102,6 +102,22 @@ def test_claire_v79_and_client_v19_portable_columns(tmp_path, _isolate):  # noqa
         conn.close()
 
 
+def test_empty_portable_lists_are_stored_as_empty_json_arrays(tmp_path, _isolate):  # noqa: F811
+    """Verify that empty gateway and alias lists are stored as ``[]`` in the NOT NULL columns (an import of a bundle with no aliases gave an IntegrityError)."""
+    conn = dbm.connect(tmp_path / "claire.db")
+    dbm.init_db(conn)
+    try:
+        store = accounts_store.AccountStore(conn)
+        acct_id = _add_account(conn, 916412345678901234, "empty_lists", display_name="Empty Lists")
+        updated = store.set_portable_identity(acct_id, gateways=[], aliases=[])
+        assert updated.portable_gateways == ()
+        assert updated.aliases == ()
+        row = conn.execute("SELECT portable_gateways_json, aliases_json FROM accounts WHERE id=?", (acct_id,)).fetchone()
+        assert tuple(row) == ("[]", "[]")
+    finally:
+        conn.close()
+
+
 def test_portable_uri_parsing_and_gateway_block_normalization(tmp_path):
     """Verify portable URI parsing and canonical ``ap://`` normalization across gateways in ``federation_blocks``."""
     did = "did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV"

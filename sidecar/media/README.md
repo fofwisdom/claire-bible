@@ -5,7 +5,7 @@ Standalone video and audio transcoding daemon for federated ActivityPub attachme
 ## Design Rules
 
 - **Isolated network**: Runs only on an internal Docker network with no external egress and no host ports.
-- **Zero `.env` secrets**: Receives only its operational environment variables and a read-only mount of `fedify_service.key`.
+- **Zero `.env` secrets**: Receives only its operational environment variables and a read-only mount of `media_service.key` (the key of the media channel only; it does not open the internal federation API).
 - **Hardened container**: Non-root user (`CB_UID:CB_GID`), `read_only: true`, `tmpfs: ["/tmp", "/var/tmp"]`, `cap_drop: [ALL]`, `no-new-privileges:true`, `mem_limit`, `cpus`, `pids_limit`, and `create_host_path: false` bind mounts.
 - **Zero PyPI dependencies**: Pure Python standard library (`ThreadingHTTPServer`, `subprocess`, `hmac`, `resource`).
 - **License safety**: Uses LGPL-2.1+ FFmpeg (LGPL-2.1+ default with `--disable-gpl --disable-nonfree --disable-version3 --disable-network`) with `libopenh264` (`BSD-2-Clause`) and FFmpeg built-in `aac` (`LGPL-2.1+`). See [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).
@@ -29,7 +29,7 @@ Authenticated endpoints verify `x-claire-timestamp` (60s window) and `x-claire-s
 - `CLAIRE_MEDIA_HOST`: listen address (default `0.0.0.0`).
 - `CLAIRE_MEDIA_PORT`: listen port (default `8792`).
 - `CLAIRE_MEDIA_STAGING_DIR`: shared staging directory (default `/staging`).
-- `CLAIRE_MEDIA_KEY_FILE`: 32-byte HMAC key path (default `/data/auth/fedify_service.key`).
+- `CLAIRE_MEDIA_KEY_FILE`: 32-byte HMAC key path (default `/data/auth/media_service.key`). Each request carries `x-claire-timestamp`, `x-claire-nonce`, and `x-claire-signature`; the signature input starts with the audience `claire-media-daemon`, and the daemon refuses a nonce that it accepted before.
 - `CLAIRE_MEDIA_LOG_FILE`: UTC daily rotating log path (Compose sets `/logs/media.log`).
 - `CLAIRE_MEDIA_WORKERS`: concurrent transcode workers (`1`–`4`, default `2`).
 - `CLAIRE_MEDIA_FFMPEG_TIMEOUT`: transcode timeout in seconds (default `120`).

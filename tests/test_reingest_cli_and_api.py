@@ -142,7 +142,7 @@ def test_cli_reingest_dry_run_and_apply(tmp_path: Path, monkeypatch, capsys):
         assert "Documents ingested again" in cap_apply.out
 
     conn = dbm.connect(db_file)
-    refetched = dbm.get_document(conn, doc_id)
+    refetched = dbm.get_document(conn, doc_id, kb_id=dbm.ANY_KB)
     conn.close()
     assert refetched is not None
     assert refetched.title == "Updated Document Title"
@@ -230,7 +230,7 @@ def test_api_document_purge_and_reingest_routes(tmp_path: Path, monkeypatch):
 
     # Verify doc is gone from database
     conn = dbm.connect(db_file)
-    assert dbm.get_document(conn, doc_id) is None
+    assert dbm.get_document(conn, doc_id, kb_id=dbm.ANY_KB) is None
     assert dbm.is_tombstoned(conn, url=url) is True
     conn.close()
 

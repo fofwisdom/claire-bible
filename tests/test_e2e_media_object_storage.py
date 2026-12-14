@@ -36,6 +36,8 @@ def s3():
 def env(tmp_path):
     settings, alpha, _beta = _prepare(tmp_path)
     settings.allow_private_networks = True
+    # Loopback needs an allowlist entry (CLAIRE_ALLOW_PRIVATE_NETWORKS does not permit it).
+    settings.private_network_allowlist = "127.0.0.1"
     settings.media_fqdn = "127.0.0.1:8767"
     app = server.create_app(settings, SimpleNamespace(provider=SimpleNamespace(name="stub")))
     with TestClient(app, base_url=PUBLIC_URL) as tc:

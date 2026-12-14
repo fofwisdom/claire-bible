@@ -39,6 +39,7 @@ from ..store.queries import (
 )
 from ..store.telemetry import record_mcp_telemetry
 from ..store.temporal import TemporalValidationError
+from .extraction_rate_limit import ExtractionBucket, check_extraction_rate
 from .principal import PRINCIPAL_STATE_KEY, Principal
 
 CLAIRE_MCP_VERSION = "0.2.0"
@@ -292,6 +293,14 @@ def require_mcp_write_scope(principal: Principal | None = None) -> dict[str, str
     return None
 
 
+def mcp_extraction_rate_error(bucket: ExtractionBucket, principal: Principal | None, *, db_file: Any) -> dict[str, Any] | None:
+    """Count one agent extraction call for the grant of the MCP principal (security review LLM-2). Return the ``rate_limited`` error when the limit of ``bucket`` is reached. ``db_file`` is the main database (``oauth_tokens``)."""
+    if principal is None or principal.account_id is None:
+        return {"error": "account_required"}
+    limited = check_extraction_rate(bucket, principal, db_file=db_file)
+    return None if limited is None else limited.to_dict()
+
+
 def _entity_brief(ent: Any) -> dict[str, Any]:
     return {"id": ent.id, "name": ent.name, "type": ent.type}
 
@@ -326,7 +335,7 @@ def entity_search_impl(
 
     def _get_ent(eid: str) -> Any:
         if eid not in ent_cache:
-            ent_cache[eid] = dbm.get_entity(conn, eid, kb_id=kb_id)
+            ent_cache[eid] = dbm.get_entity(conn, eid, kb_id=dbm.kb_or_any(kb_id))
         return ent_cache[eid]
 
     def _is_excluded_id(eid: str) -> bool:
@@ -358,7 +367,7 @@ def entity_search_impl(
         return True
 
     norm = normalize_name(query)
-    exact_ents = [e for e in dbm.find_entities_by_name_or_alias(conn, norm, kb_id=kb_id) if _matches_filters(e)]
+    exact_ents = [e for e in dbm.find_entities_by_name_or_alias(conn, norm, kb_id=dbm.kb_or_any(kb_id)) if _matches_filters(e)]
 
     capped_limit = max(0, int(limit))
     headroom = max(capped_limit * 4, 20)
@@ -370,7 +379,7 @@ def entity_search_impl(
     else:
         cur_limit = headroom
         max_headroom = max(20000, capped_limit * 10)
-        fts_ids = dbm.fts_search(conn, query, limit=cur_limit, kb_id=kb_id)
+        fts_ids = dbm.fts_search(conn, query, limit=cur_limit, kb_id=dbm.kb_or_any(kb_id))
         fts_ents = [e for e in (_get_ent(eid) for eid in fts_ids) if e and _matches_filters(e)]
         if has_filters:
             target_hits = capped_limit + 1
@@ -379,7 +388,7 @@ def entity_search_impl(
                 if next_limit <= cur_limit:
                     break
                 cur_limit = next_limit
-                fts_ids = dbm.fts_search(conn, query, limit=cur_limit, kb_id=kb_id)
+                fts_ids = dbm.fts_search(conn, query, limit=cur_limit, kb_id=dbm.kb_or_any(kb_id))
                 fts_ents = [e for e in (_get_ent(eid) for eid in fts_ids) if e and _matches_filters(e)]
     total = len(fts_ents)
     capped_hits = fts_ents[:capped_limit]
@@ -500,7 +509,7 @@ def _visible_kb_counts(conn: sqlite3.Connection, *, kb_id: int | None, include_h
     if not excluded:
         return stats
     if visible_ents is None:
-        visible_ents = [ent for ent in dbm.all_entities(conn, kb_id=kb_id) if not _entity_is_excluded(ent, excluded)]
+        visible_ents = [ent for ent in dbm.all_entities(conn, kb_id=dbm.kb_or_any(kb_id)) if not _entity_is_excluded(ent, excluded)]
     if visible_rels is None:
         visible_ent_ids = {ent.id for ent in visible_ents}
         visible_rels = [r for r in active_relations(conn, kb_id=kb_id, include_hidden=False, hidden_doc_ids=hidden_doc_ids) if r["source_id"] in visible_ent_ids and r["target_id"] in visible_ent_ids]
@@ -514,15 +523,15 @@ def kb_overview_impl(conn: sqlite3.Connection, *, include_stats: bool = True, kb
     hidden_doc_ids = _excluded_document_ids(conn, include_hidden=include_hidden, kb_id=kb_id)
     if include_hidden or not hidden_doc_ids:
         out: dict[str, Any] = {
-            "entity_types": [{"type": t, "count": n} for t, n in dbm.entity_type_counts(conn, kb_id=kb_id)],
+            "entity_types": [{"type": t, "count": n} for t, n in dbm.entity_type_counts(conn, kb_id=dbm.kb_or_any(kb_id))],
             "source_types": logical_source_type_counts(conn, include_hidden=include_hidden, kb_id=kb_id),
-            "hubs": [{"name": n, "type": t, "degree": d} for n, t, d in dbm.top_connected_entities(conn, limit=10, kb_id=kb_id)],
+            "hubs": [{"name": n, "type": t, "degree": d} for n, t, d in dbm.top_connected_entities(conn, limit=10, kb_id=dbm.kb_or_any(kb_id))],
             "most_corroborated": logical_corroborated_entities(conn, limit=10, include_hidden=include_hidden, kb_id=kb_id),
         }
         visible_ents: list[Any] | None = None
         visible_rels: list[dict[str, Any]] | None = None
     else:
-        visible_ents = [ent for ent in dbm.all_entities(conn, kb_id=kb_id) if not _entity_is_excluded(ent, hidden_doc_ids)]
+        visible_ents = [ent for ent in dbm.all_entities(conn, kb_id=dbm.kb_or_any(kb_id)) if not _entity_is_excluded(ent, hidden_doc_ids)]
         visible_ent_ids = {ent.id for ent in visible_ents}
         visible_rels = [r for r in active_relations(conn, kb_id=kb_id, include_hidden=False, hidden_doc_ids=hidden_doc_ids) if r["source_id"] in visible_ent_ids and r["target_id"] in visible_ent_ids]
         type_counts = Counter(ent.type for ent in visible_ents)
@@ -1509,6 +1518,9 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
         if isinstance(resolved, dict):
             return resolved
         account_id, personal_id = resolved
+        rate_err = mcp_extraction_rate_error("stage", current_principal.get(), db_file=s.db_file)
+        if rate_err is not None:
+            return rate_err
 
         if not isinstance(force, bool):
             return {"ok": False, "error": "invalid_force", "message": "force must be a boolean."}
@@ -1713,6 +1725,9 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
         if isinstance(resolved, dict):
             return resolved
         account_id, personal_id = resolved
+        rate_err = mcp_extraction_rate_error("read", current_principal.get(), db_file=s.db_file)
+        if rate_err is not None:
+            return rate_err
         from ..ingest import client_extraction as ce
 
         def _work() -> dict[str, Any]:
@@ -1757,6 +1772,9 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
             return resolved
         account_id, personal_id = resolved
         principal = current_principal.get()
+        rate_err = mcp_extraction_rate_error("submit", principal, db_file=s.db_file)
+        if rate_err is not None:
+            return rate_err
         from ..ingest import client_extraction as ce
 
         def _work() -> dict[str, Any]:

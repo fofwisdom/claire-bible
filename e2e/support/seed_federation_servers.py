@@ -83,7 +83,8 @@ def seed(db_path: Path) -> None:
         federation_store.set_moderation_rule(conn, "spam.example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=True, note="자동 가입 스팸 서버", public_comment="스팸", by=ADMIN_ID, now=now - 7 * DAY)
 
         # The session of the spec: the administrator account with a recent sign-in, thus a change needs no step-up during the run.
-        conn.execute("INSERT OR REPLACE INTO auth_sessions(nonce, session_token, approved, created_at, expires_at, scope, authenticated_at, account_id) VALUES (?,?,1,?,?,?,?,?)", (SESSION_NONCE, SESSION_TOKEN, 1700000000, 2500000000.0, "owner", now, ADMIN_ID))
+        # The server keeps only the digest of a session token (claire.db v89); the spec sends the clear token as its cookie.
+        conn.execute("INSERT OR REPLACE INTO auth_sessions(nonce, session_token, approved, created_at, expires_at, scope, authenticated_at, account_id) VALUES (?,?,1,?,?,?,?,?)", (dbm.hash_session_token(SESSION_NONCE), dbm.hash_session_token(SESSION_TOKEN), time.time(), 2500000000.0, "owner", now, ADMIN_ID))
         conn.commit()
     finally:
         conn.close()

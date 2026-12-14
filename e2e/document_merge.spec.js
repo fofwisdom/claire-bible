@@ -103,7 +103,7 @@ try:
     )
     conn.execute(
         "INSERT OR REPLACE INTO auth_sessions(nonce, session_token, approved, created_at, expires_at, scope, authenticated_at, account_id) VALUES (?,?,1,?,?,?,?,1)",
-        ("e2e-docmerge01-nonce", token, 1700000000, 2500000000.0, "owner", now),
+        (dbm.hash_session_token("e2e-docmerge01-nonce"), dbm.hash_session_token(token), time.time(), 2500000000.0, "owner", now),
     )
     conn.commit()
     print(json.dumps({"proposal_id": proposal_id, "rep_token": rep_tok, "copy_token": copy_tok}))

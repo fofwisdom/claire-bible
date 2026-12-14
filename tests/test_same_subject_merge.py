@@ -83,7 +83,7 @@ def test_off_mode_stores_each_child_as_its_own_document(monkeypatch, tmp_path):
     # A same-subject child is a new document, and the parent does not change.
     assert dbm.find_document_by_canonical_url(conn, SAME_SUBJECT) is not None
     assert dbm.get_document_extra_sources(conn, parent.document_id) == []
-    assert "github 저장소 본문" not in dbm.get_document_row(conn, parent.document_id)["raw_text"]
+    assert "github 저장소 본문" not in dbm.get_document_row(conn, parent.document_id, kb_id=dbm.ANY_KB)["raw_text"]  # ty: ignore[not-subscriptable]
     assert dbm.list_same_subject_shadow(conn) == []
     # The children use the new source name and do not go into the queue again (depth 1).
     sources = {r["source"] for r in conn.execute("SELECT source FROM raw_inbox WHERE payload IN (?, ?)", (SAME_SUBJECT, OTHER_SUBJECT))}
@@ -147,7 +147,7 @@ def test_merged_source_url_not_reproposed_as_candidate(monkeypatch, tmp_path):
     parent = svc.ingest(PARENT, source="cli", expand_max=0)
     conn = dbm.connect(s.db_file); dbm.init_db(conn)
     # 예전 병합이 남긴 출처(데이터에 남아 있을 수 있음).
-    row = dbm.get_document_row(conn, parent.document_id)
+    row = dbm.get_document_row(conn, parent.document_id, kb_id=dbm.ANY_KB)
     dbm.update_document_content(
         conn, parent.document_id, title=row["title"], raw_text=row["raw_text"],
         content_hash=row["content_hash"], fetched_at=row["fetched_at"],

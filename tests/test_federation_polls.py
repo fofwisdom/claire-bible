@@ -15,7 +15,7 @@ from starlette.testclient import TestClient
 
 from claire.api import federation_routes, server
 from claire.api.accounts_routes import federation_lookup
-from claire.api.federation_internal import INTERNAL_PREFIX, SIGNATURE_HEADER, TIMESTAMP_HEADER, create_internal_federation_app, ensure_service_key, load_service_key, service_key_path, sign_request
+from claire.api.federation_internal import AUDIENCE_FEDERATION_API, INTERNAL_PREFIX, create_internal_federation_app, ensure_service_key, load_service_key, service_key_path, signed_headers
 from claire.store import accounts as accounts_store
 from claire.store import client_db
 from claire.store import db as dbm
@@ -44,7 +44,7 @@ class _Sidecar:
         target = f"{INTERNAL_PREFIX}{path}"
         content = b"" if body is None else json.dumps(body).encode()
         ts = str(int(time.time()))
-        return self.client.request(method, target, content=content, headers={TIMESTAMP_HEADER: ts, SIGNATURE_HEADER: sign_request(self.key, method, target, ts, content)})
+        return self.client.request(method, target, content=content, headers=signed_headers(self.key, method, target, content, audience=AUDIENCE_FEDERATION_API, now=float(ts)))
 
 
 @pytest.fixture

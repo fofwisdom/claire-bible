@@ -563,7 +563,8 @@
             host.innerHTML = '<div class="claire-note"><span>' + esc(t(res.data.matched ? "kb.dlg.similar_matched" : "kb.dlg.similar_exists")) + "</span></div>" +
               '<div class="claire-tags">' + items.map(function (it) {
                 var cls = "claire-tag " + (it.knowledge_type === "fictional" ? "fic" : "acc");
-                if (it.remote) return '<a class="' + cls + '" data-similar-remote="' + esc(it.server) + '" href="' + esc(it.url) + '" target="_blank" rel="noopener noreferrer">' + esc(it.label) + " · " + esc(it.server) + "</a>";
+                if (it.remote && !ui().webUrl(it.url)) return '<span class="' + cls + '" data-similar-remote="' + esc(it.server) + '">' + esc(it.label) + " · " + esc(it.server) + "</span>";
+                if (it.remote) return '<a class="' + cls + '" data-similar-remote="' + esc(it.server) + '" href="' + esc(ui().webUrl(it.url)) + '" target="_blank" rel="noopener noreferrer">' + esc(it.label) + " · " + esc(it.server) + "</a>";
                 return '<a class="' + cls + '" href="/kb/' + esc(it.number) + '/">' + esc(it.label) + "</a>";
               }).join("") + "</div>";
           });

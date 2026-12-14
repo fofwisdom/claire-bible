@@ -1,7 +1,8 @@
 // Client for the Claire internal federation API (design Sections 6.1 and 6.2).
 //
-// Each request has a timestamp header and a signature header. The signature is HMAC-SHA256 with the service key over:
-//   {METHOD}\n{request target}\n{timestamp}\n{SHA-256 of the body, lowercase hex}
+// Each request has a timestamp header, a nonce header, and a signature header. The signature is HMAC-SHA256 with the service key over:
+//   {audience}\n{METHOD}\n{request target}\n{timestamp}\n{nonce}\n{SHA-256 of the body, lowercase hex}
+// The audience is the label of the direction: AUDIENCE_FEDERATION_API for a request of the sidecar to Claire, AUDIENCE_SIDECAR for a request of Claire to the sidecar. A request that is signed for one direction is not valid in the other. The nonce is 16 random bytes as 32 lowercase hex digits; the verifier accepts each nonce one time while the timestamp is fresh (NonceCache).
 // The Python side is src/claire/api/federation_internal.py. The contract fixtures are in tests/fixtures/federation_contract/.
 //
 // Each response is checked against a sealed shape: an absent field, an extra field, or a wrong type is an error.
@@ -10,6 +11,14 @@ export const CONTRACT_VERSION = "1.39";
 export const INTERNAL_PREFIX = "/internal/federation/v1";
 export const TIMESTAMP_HEADER = "x-claire-timestamp";
 export const SIGNATURE_HEADER = "x-claire-signature";
+export const NONCE_HEADER = "x-claire-nonce";
+// The audience of a request of the sidecar to the Claire internal federation API.
+export const AUDIENCE_FEDERATION_API = "claire-federation-api";
+// The audience of a request of Claire to the /internal/* paths of the sidecar.
+export const AUDIENCE_SIDECAR = "fedify-internal";
+export const MAX_REQUEST_AGE_SECONDS = 60;
+// The verifier keeps each accepted nonce until the timestamp of its request is stale. With this number of fresh nonces, it refuses new requests until some nonces are stale.
+export const MAX_NONCE_CACHE_ENTRIES = 100_000;
 export const SERVER_ACTOR_ID = "server";
 
 // The host name is a placeholder. The transport sends the request to the Unix socket.
@@ -832,27 +841,74 @@ function hex(bytes: ArrayBuffer): string {
   return [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export async function signRequest(key: Uint8Array<ArrayBuffer>, method: string, target: string, timestamp: string, body: Uint8Array<ArrayBuffer>): Promise<string> {
+export function newNonce(): string {
+  return hex(crypto.getRandomValues(new Uint8Array(16)).buffer);
+}
+
+export async function signRequest(key: Uint8Array<ArrayBuffer>, audience: string, method: string, target: string, timestamp: string, nonce: string, body: Uint8Array<ArrayBuffer>): Promise<string> {
   const bodyHash = hex(await crypto.subtle.digest("SHA-256", body));
-  const message = new TextEncoder().encode([method.toUpperCase(), target, timestamp, bodyHash].join("\n"));
+  const message = new TextEncoder().encode([audience, method.toUpperCase(), target, timestamp, nonce, bodyHash].join("\n"));
   const hmacKey = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   return hex(await crypto.subtle.sign("HMAC", hmacKey, message));
 }
 
-export async function verifyInternalRequest(request: Request, key: Uint8Array<ArrayBuffer>, nowSeconds: number, maxAgeSeconds = 60): Promise<boolean> {
+// The timestamp, nonce, and signature headers of one request to `audience`. Each call makes a new nonce.
+export async function signedHeaders(key: Uint8Array<ArrayBuffer>, audience: string, method: string, target: string, body: Uint8Array<ArrayBuffer>, nowSeconds: number): Promise<Record<string, string>> {
+  const timestamp = String(Math.floor(nowSeconds));
+  const nonce = newNonce();
+  return { [TIMESTAMP_HEADER]: timestamp, [NONCE_HEADER]: nonce, [SIGNATURE_HEADER]: await signRequest(key, audience, method, target, timestamp, nonce, body) };
+}
+
+// The nonces of the accepted requests of one verifier, each until the timestamp of its request is stale (a request with timestamp t is fresh while now <= t + maxAge; after that the timestamp check refuses a replay).
+export class NonceCache {
+  readonly #maxAge: number;
+  readonly #capacity: number;
+  readonly #expiry = new Map<string, number>();
+
+  constructor(maxAgeSeconds = MAX_REQUEST_AGE_SECONDS, capacity = MAX_NONCE_CACHE_ENTRIES) {
+    this.#maxAge = maxAgeSeconds;
+    this.#capacity = capacity;
+  }
+
+  get size(): number {
+    return this.#expiry.size;
+  }
+
+  // "replayed": the cache has the nonce. "full": the cache has no space (the caller refuses the request).
+  accept(nonce: string, timestamp: number, nowSeconds: number): "accepted" | "replayed" | "full" {
+    // A Map keeps the order of insertion. The expiry of an entry is not always later than the expiry of the entries before it, so the scan stops at the first fresh entry: a stale entry after it stays longer, which is safe.
+    for (const [old, expiry] of this.#expiry) {
+      if (expiry >= nowSeconds) break;
+      this.#expiry.delete(old);
+    }
+    if (this.#expiry.has(nonce)) return "replayed";
+    if (this.#expiry.size >= this.#capacity) {
+      for (const [old, expiry] of this.#expiry) if (expiry < nowSeconds) this.#expiry.delete(old);
+      if (this.#expiry.size >= this.#capacity) return "full";
+    }
+    this.#expiry.set(nonce, timestamp + this.#maxAge);
+    return "accepted";
+  }
+}
+
+// Verify a request of Claire to the sidecar: a fresh timestamp, a signature for AUDIENCE_SIDECAR, and a nonce that `nonces` did not accept before.
+export async function verifyInternalRequest(request: Request, key: Uint8Array<ArrayBuffer>, nowSeconds: number, nonces: NonceCache, maxAgeSeconds = MAX_REQUEST_AGE_SECONDS): Promise<boolean> {
   const ts = request.headers.get(TIMESTAMP_HEADER);
+  const nonce = request.headers.get(NONCE_HEADER);
   const sig = request.headers.get(SIGNATURE_HEADER);
-  if (ts === null || sig === null || !/^[0-9]+$/.test(ts) || !/^[0-9a-f]{64}$/.test(sig)) return false;
+  if (ts === null || nonce === null || sig === null || !/^[0-9]{1,12}$/.test(ts) || !/^[0-9a-f]{32}$/.test(nonce) || !/^[0-9a-f]{64}$/.test(sig)) return false;
   const age = Math.abs(nowSeconds - Number(ts));
   if (!Number.isFinite(age) || age > maxAgeSeconds) return false;
   const url = new URL(request.url);
   const target = `${url.pathname}${url.search}`;
   const body = new Uint8Array(await request.clone().arrayBuffer());
-  const expected = await signRequest(key, request.method, target, ts, body);
+  const expected = await signRequest(key, AUDIENCE_SIDECAR, request.method, target, ts, nonce, body);
   if (expected.length !== sig.length) return false;
   let diff = 0;
   for (let i = 0; i < expected.length; i += 1) diff |= expected.charCodeAt(i) ^ sig.charCodeAt(i);
-  return diff === 0;
+  if (diff !== 0) return false;
+  // The nonce is recorded only after the signature is valid: only a holder of the key can fill the cache. A full cache refuses the request (fail closed).
+  return nonces.accept(nonce, Number(ts), nowSeconds) === "accepted";
 }
 
 // --- Sealed shapes ---
@@ -1067,8 +1123,7 @@ export class InternalApi {
   async #call(method: "GET" | "POST", path: string, body?: unknown): Promise<unknown | null> {
     const target = `${INTERNAL_PREFIX}${path}`;
     const bytes = body === undefined ? new Uint8Array(0) : new TextEncoder().encode(JSON.stringify(body));
-    const timestamp = String(Math.floor(this.#now()));
-    const headers = new Headers({ [TIMESTAMP_HEADER]: timestamp, [SIGNATURE_HEADER]: await signRequest(this.#key, method, target, timestamp, bytes) });
+    const headers = new Headers(await signedHeaders(this.#key, AUDIENCE_FEDERATION_API, method, target, bytes, this.#now()));
     if (body !== undefined) headers.set("content-type", "application/json");
     const response = await this.#transport(new Request(`${BASE_URL}${target}`, { method, headers, body: body === undefined ? undefined : bytes }));
     const text = await response.text();
@@ -1092,8 +1147,7 @@ export class InternalApi {
   async hashlinkMedia(digest: string, method: "GET" | "HEAD" = "GET", range: string | null = null): Promise<Response | null> {
     const target = `${INTERNAL_PREFIX}/hashlink/${encodeURIComponent(digest)}`;
     const bytes = new Uint8Array(0);
-    const timestamp = String(Math.floor(this.#now()));
-    const headers = new Headers({ [TIMESTAMP_HEADER]: timestamp, [SIGNATURE_HEADER]: await signRequest(this.#key, method, target, timestamp, bytes) });
+    const headers = new Headers(await signedHeaders(this.#key, AUDIENCE_FEDERATION_API, method, target, bytes, this.#now()));
     if (range !== null && range !== "") headers.set("range", range);
     const response = await this.#transport(new Request(`${BASE_URL}${target}`, { method, headers }));
     if (response.status === 404) {

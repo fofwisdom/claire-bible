@@ -206,7 +206,7 @@ def test_feature_routed_provider_decouples_extract_and_summarize_and_records_lin
     assert ("summarize_document", "gemini-4-hydrogen") in calls
     assert report.summary == "요약 모델이 생성한 독립 요약이다."
 
-    stored_doc = dbm.get_document(conn, doc.id)
+    stored_doc = dbm.get_document(conn, doc.id, kb_id=dbm.ANY_KB)
     assert stored_doc is not None and isinstance(stored_doc.meta.get("model_lineage"), dict)
     lineage = stored_doc.meta["model_lineage"]
     assert lineage["final_output_models"]["extract_graph"]["model"] == "gemini-3.8-flash"
@@ -333,7 +333,7 @@ def test_feature_routed_provider_fixed_effort_and_per_document_isolation(monkeyp
     pdf_doc = Document(id="doc_iso_pdf", title="arXiv PDF", raw_text="Abstract\n" + "P" * 400, source_type="pdf", content_hash="h_iso_1")
     rep1 = ingest("dummy-pdf", conn=conn, provider=routed, vstore=vstore, prefetched=pdf_doc, settings=settings, effort="high")
     assert rep1.error is None
-    stored1 = dbm.get_document(conn, pdf_doc.id)
+    stored1 = dbm.get_document(conn, pdf_doc.id, kb_id=dbm.ANY_KB)
     assert stored1 is not None
     stages1 = [ev["stage"] for ev in stored1.meta["model_lineage"]["stages"]]
     assert {"classify", "extract_graph", "render_detail", "classify_watch"} <= set(stages1)
@@ -347,7 +347,7 @@ def test_feature_routed_provider_fixed_effort_and_per_document_isolation(monkeyp
     text_doc = Document(id="doc_iso_text", title="Plain Note", raw_text="Short standalone text document.", source_type="text", content_hash="h_iso_2")
     rep2 = ingest("dummy-text", conn=conn, provider=routed, vstore=vstore, prefetched=text_doc, settings=settings)
     assert rep2.error is None
-    stored2 = dbm.get_document(conn, text_doc.id)
+    stored2 = dbm.get_document(conn, text_doc.id, kb_id=dbm.ANY_KB)
     assert stored2 is not None
     stages2 = [ev["stage"] for ev in stored2.meta["model_lineage"]["stages"]]
     assert "classify" not in stages2
@@ -418,7 +418,7 @@ def test_direct_provider_lineage_completeness_and_gate1_embed_skip(monkeypatch: 
     rep1 = ingest("d1", conn=conn, provider=prov, vstore=vstore, prefetched=doc1, settings=settings)
     assert rep1.error is None
     assert prov.embed_calls == 0
-    stored1 = dbm.get_document(conn, doc1.id)
+    stored1 = dbm.get_document(conn, doc1.id, kb_id=dbm.ANY_KB)
     assert stored1 is not None
     finals1 = stored1.meta["model_lineage"]["final_output_models"]
     assert "embed" not in finals1
@@ -432,7 +432,7 @@ def test_direct_provider_lineage_completeness_and_gate1_embed_skip(monkeypatch: 
     rep2 = ingest("d2", conn=conn, provider=prov, vstore=vstore, prefetched=doc2, settings=settings)
     assert rep2.error is None
     assert prov.embed_calls == 1
-    stored2 = dbm.get_document(conn, doc2.id)
+    stored2 = dbm.get_document(conn, doc2.id, kb_id=dbm.ANY_KB)
     assert stored2 is not None
     finals2 = stored2.meta["model_lineage"]["final_output_models"]
     assert finals2["embed"]["calls"] == 1

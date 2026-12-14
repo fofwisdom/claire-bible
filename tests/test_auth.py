@@ -64,13 +64,13 @@ def test_session_sliding_extends_expiry():
     tok = dbm.create_session(conn, ttl=100)
     # 곧 만료되게 강제
     conn.execute("UPDATE auth_sessions SET expires_at=? WHERE session_token=?",
-                 (time.time() + 1, tok))
+                 (time.time() + 1, dbm.hash_session_token(tok)))
     conn.commit()
     before = conn.execute(
-        "SELECT expires_at FROM auth_sessions WHERE session_token=?", (tok,)).fetchone()[0]
+        "SELECT expires_at FROM auth_sessions WHERE session_token=?", (dbm.hash_session_token(tok),)).fetchone()[0]
     assert dbm.validate_session(conn, tok, ttl=1000) is True   # 접속 → 연장
     after = conn.execute(
-        "SELECT expires_at FROM auth_sessions WHERE session_token=?", (tok,)).fetchone()[0]
+        "SELECT expires_at FROM auth_sessions WHERE session_token=?", (dbm.hash_session_token(tok),)).fetchone()[0]
     assert after > before + 500                                # now+1000 으로 밀림
 
 
@@ -79,7 +79,7 @@ def test_expired_session_not_revived_by_validate():
     conn = _mem()
     tok = dbm.create_session(conn, ttl=100)
     conn.execute("UPDATE auth_sessions SET expires_at=? WHERE session_token=?",
-                 (time.time() - 1, tok))
+                 (time.time() - 1, dbm.hash_session_token(tok)))
     conn.commit()
     assert dbm.validate_session(conn, tok) is False
 

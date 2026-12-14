@@ -1304,7 +1304,7 @@ def _store_doc_attachments_or_report(
             conn,
             inbox_id,
             status="error",
-            document_id=document_id if dbm.get_document_row(conn, document_id, kb_id=kb_id) else None,
+            document_id=document_id if dbm.get_document_row(conn, document_id, kb_id=dbm.kb_or_any(kb_id)) else None,
             error=report.error,
             kb_id=kb_id,
         )

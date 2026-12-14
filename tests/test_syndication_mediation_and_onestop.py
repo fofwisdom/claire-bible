@@ -220,6 +220,54 @@ def test_link_preview_ssrf_blocks_and_safe_plain_text_extraction(med_world: tupl
     assert all("<script>" not in p and "window.__xss" not in p for p in body["paragraphs"])
 
 
+def test_link_preview_refuses_a_dns_rebinding_answer_at_connect_time(med_world: tuple[_MediationWorld, _ConfigurableWorldviewProvider], monkeypatch: pytest.MonkeyPatch) -> None:
+    """SSRF-2 end to end: the checks before the request see a public address; the connection of the shared client (PinnedTransport) sees loopback and refuses it, so no request reaches the local server."""
+    import socket
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    w, _ = med_world
+    hdrs = _cookie(w.alice_session)
+    hits: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+        def do_GET(self) -> None:  # noqa: N802
+            hits.append(self.path)
+            body = b"<html><head><title>Internal</title></head><body><p>internal data</p></body></html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    real = socket.getaddrinfo
+    lookups: list[str] = []
+
+    def rebinding(host: Any, port: Any, *args: Any, **kwargs: Any) -> Any:
+        if host != "rebind.example":
+            return real(host, port, *args, **kwargs)
+        lookups.append(host)
+        # Lookups 1 to 3 are the checks of the route, of SafeHttpClient, and of the request hook; lookup 4 is the connect of PinnedTransport.
+        address = "93.184.216.34" if len(lookups) < 4 else "127.0.0.1"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port or 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", rebinding)
+    try:
+        w.client.cookies.clear()
+        response = w.client.post("/api/syndication/link-preview", json={"url": f"http://rebind.example:{httpd.server_address[1]}/"}, headers=hdrs)
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+    assert response.status_code == 403, response.text
+    assert response.json()["error"] == "url_blocked"
+    assert len(lookups) == 4 and hits == []
+
+
 def test_one_stop_ingest_ct4_auto_contribute_firewall_and_authz(med_world: tuple[_MediationWorld, _ConfigurableWorldviewProvider], monkeypatch: pytest.MonkeyPatch) -> None:
     import claire.extract.provider as provider_mod
 

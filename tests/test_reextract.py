@@ -48,7 +48,7 @@ def test_reextract_rebuild_no_observation_accumulation(monkeypatch, tmp_path):
 
     conn = dbm.connect(s.db_file); dbm.init_db(conn)
     ents_before = dbm.counts(conn)["entities"]
-    obs_before = {e.name: len(e.observations) for e in dbm.all_entities(conn)}
+    obs_before = {e.name: len(e.observations) for e in dbm.all_entities(conn, kb_id=dbm.ANY_KB)}
     conn.close()
     assert ents_before > 0
 
@@ -58,7 +58,7 @@ def test_reextract_rebuild_no_observation_accumulation(monkeypatch, tmp_path):
 
     conn = dbm.connect(s.db_file); dbm.init_db(conn)
     assert dbm.counts(conn)["entities"] == ents_before   # 중복 노드 생기지 않음
-    obs_after = {e.name: len(e.observations) for e in dbm.all_entities(conn)}
+    obs_after = {e.name: len(e.observations) for e in dbm.all_entities(conn, kb_id=dbm.ANY_KB)}
     conn.close()
     assert obs_after == obs_before                        # 관찰 누적 없음(깨끗한 재구축)
 

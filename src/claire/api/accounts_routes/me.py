@@ -23,6 +23,7 @@ from ...i18n import InvalidLocale, LocaleCode, get_locale, parse_explicit_locale
 from ...ontology.label_language import parse_entity_language
 from ...store import accounts as accounts_store
 from ...store import auth_db
+from ...store import db as dbm
 from ..principal import Principal, request_principal
 from ..i18n_middleware import clear_locale_cookie, set_locale_cookie
 from ..security import read_json_body
@@ -343,6 +344,7 @@ class PasswordChangeOutcome:
     reason: str | None = None
     retry_after: float | None = None
     other_sessions_revoked: int = 0
+    oauth_tokens_revoked: int = 0
 
 
 def perform_password_change(
@@ -376,14 +378,16 @@ def perform_password_change(
         except auth_db.PasswordRejected as exc:
             return PasswordChangeOutcome("rejected", reason=exc.reason)
         revoked = accounts_store.revoke_other_sessions(conn, account_id, keep_token=keep_token)
+        # A new password also ends each OAuth access of the account (security review AUTH-2): a token that a thief got with the old password stops here.
+        oauth_revoked = dbm.end_account_oauth_access(conn, account_id)
         auth_db.record_admin_audit(
             auth,
             actor_account_id=account_id,
             action="account.password_change",
             target_account_id=account_id,
-            detail={"other_sessions_revoked": revoked},
+            detail={"other_sessions_revoked": revoked, "oauth_tokens_revoked": oauth_revoked},
         )
-        return PasswordChangeOutcome("ok", other_sessions_revoked=revoked)
+        return PasswordChangeOutcome("ok", other_sessions_revoked=revoked, oauth_tokens_revoked=oauth_revoked)
     finally:
         auth.close()
         conn.close()
@@ -561,7 +565,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return json_error(409, "account_not_active")
         if outcome.kind == "managed":
             return json_error(409, "password_managed_by_idp")
-        return JSONResponse({"ok": True, "other_sessions_revoked": outcome.other_sessions_revoked})
+        return JSONResponse({"ok": True, "other_sessions_revoked": outcome.other_sessions_revoked, "oauth_tokens_revoked": outcome.oauth_tokens_revoked})
 
     async def me_username(request: Request) -> Response:
         principal = request_principal(request)

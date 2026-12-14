@@ -19,7 +19,7 @@ from typing import Any, Callable, cast
 from urllib.parse import urlsplit
 
 try:
-    from .auth import load_service_key, verify_request
+    from .auth import NonceCache, load_service_key, verify_request
     from .log_setup import configure_logging
     from .transcode import (
         DEFAULT_AS_LIMIT_BYTES,
@@ -31,7 +31,7 @@ try:
         process_media_job,
     )
 except ImportError:
-    from auth import load_service_key, verify_request  # type: ignore[no-redef]  # ty: ignore[import-not-found]
+    from auth import NonceCache, load_service_key, verify_request  # type: ignore[no-redef]  # ty: ignore[import-not-found]
     from log_setup import configure_logging  # type: ignore[no-redef]  # ty: ignore[import-not-found]
     from transcode import (  # type: ignore[no-redef]  # ty: ignore[import-not-found]
         DEFAULT_AS_LIMIT_BYTES,
@@ -263,7 +263,7 @@ class JobRegistry:
 
 
 class MediaHttpServer(ThreadingHTTPServer):
-    """Threaded HTTP server carrying the shared registry, key, and logger."""
+    """Threaded HTTP server carrying the shared registry, key, nonce cache, and logger."""
 
     allow_reuse_address = True
     daemon_threads = True
@@ -271,6 +271,7 @@ class MediaHttpServer(ThreadingHTTPServer):
     def __init__(self, server_address: tuple[str, int], *, registry: JobRegistry, service_key: bytes, logger: logging.Logger) -> None:
         self.registry = registry
         self.service_key = service_key
+        self.nonces = NonceCache()
         self.logger = logger
         super().__init__(server_address, _MediaRequestHandler)
 
@@ -310,7 +311,7 @@ class _MediaRequestHandler(BaseHTTPRequestHandler):
         return self.rfile.read(length) if length > 0 else b""
 
     def _authorize(self, method: str, target: str, body: bytes) -> bool:
-        if verify_request(self._media_server.service_key, method=method, target=target, headers=dict(self.headers.items()), body=body):
+        if verify_request(self._media_server.service_key, method=method, target=target, headers=dict(self.headers.items()), body=body, nonces=self._media_server.nonces):
             return True
         self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
         return False
@@ -423,7 +424,7 @@ def main() -> int:
     host = os.environ.get("CLAIRE_MEDIA_HOST", "0.0.0.0").strip() or "0.0.0.0"
     port = int(os.environ.get("CLAIRE_MEDIA_PORT", "8792"))
     staging_dir = Path(os.environ.get("CLAIRE_MEDIA_STAGING_DIR", "/staging"))
-    key_file = Path(os.environ.get("CLAIRE_MEDIA_KEY_FILE", "/data/auth/fedify_service.key"))
+    key_file = Path(os.environ.get("CLAIRE_MEDIA_KEY_FILE", "/data/auth/media_service.key"))
     max_workers = int(os.environ.get("CLAIRE_MEDIA_WORKERS", "2"))
     ffmpeg_bin = os.environ.get("CLAIRE_MEDIA_FFMPEG_BIN", "ffmpeg").strip() or "ffmpeg"
     ffprobe_bin = os.environ.get("CLAIRE_MEDIA_FFPROBE_BIN", "ffprobe").strip() or "ffprobe"

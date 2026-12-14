@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import os
 import re
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from ..ontology.base import Document
 
 _URL_RE = re.compile(r"https?://[^\s)\]\}<>\"']+")
+_LOCAL_DOCUMENT_SUFFIXES = (".pdf", ".odt", ".docx", ".md", ".txt", ".markdown", ".rst", ".adoc", ".asciidoc", ".html", ".htm")
 
 
 def extract_shared_url(payload: str) -> str | None:
@@ -33,7 +35,7 @@ def extract_shared_url(payload: str) -> str | None:
 def classify(payload: str) -> str:
     """payload → 라우팅 종류. telegram_bot.classify_input 과 정합.
 
-    종류: 레지스트리 fetcher 항목 이름(예: video, youtube, share_link) | web | file | text
+    종류: 레지스트리 fetcher 항목 이름(예: video, youtube, share_link) | web | text. A local path or a ``file://`` URL is ``text``: only ``local_file_fetcher`` (the operator CLI) reads a local file.
     """
     from .registry import registry
     return registry.classify(payload)
@@ -54,7 +56,10 @@ def _clean_url(url_candidate: str) -> str:
 
 
 def fetch(payload: str, *, full_content: bool = False, _depth: int = 0) -> Document:
-    """라우팅 + fetch. ``_depth``는 ``claire.plugin_sdk.reroute``의 재라우팅 깊이(최대 2단계)."""
+    """라우팅 + fetch. ``_depth``는 ``claire.plugin_sdk.reroute``의 재라우팅 깊이(최대 2단계).
+
+    This router never reads a local file: a payload that names a local path or a ``file://`` URL becomes a text note (``fetch_text``), and the disk is not examined. Every network entry point (HTTP API, MCP, Telegram, feeds, plugins through ``reroute``) and every refetch uses this function.
+    """
     t = payload.strip()
     # '제목 + 트레일링 링크' 공유 텍스트면 URL 을 실제 자료로 취급해 fetch.
     if not t.lower().startswith(("http://", "https://")):
@@ -82,11 +87,6 @@ def fetch(payload: str, *, full_content: bool = False, _depth: int = 0) -> Docum
 
         return _call_fetcher(fetch_video, t)
 
-    if kind == "file":
-        from .fetchers.textfile import fetch_file
-
-        return _call_fetcher(fetch_file, t.removeprefix("file://"))
-
     if kind == "web":
         from .fetchers.web import fetch_web
 
@@ -95,3 +95,59 @@ def fetch(payload: str, *, full_content: bool = False, _depth: int = 0) -> Docum
     from .fetchers.textfile import fetch_text
 
     return _call_fetcher(fetch_text, t)
+
+
+def local_file_path(payload: str) -> str | None:
+    """The local path that an operator payload names: a ``file://`` URL, or an existing path with a path separator or a document suffix. ``None`` for any other payload."""
+    t = (payload or "").strip()
+    if not t:
+        return None
+    if t.startswith("file://"):
+        return t.removeprefix("file://")
+    if (os.path.sep in t or t.lower().endswith(_LOCAL_DOCUMENT_SUFFIXES)) and os.path.exists(t):
+        return t
+    return None
+
+
+def local_file_fetcher(path: str):
+    """The fetch function of the operator CLI for one local file that the operator named (``local_file_path``).
+
+    Only a CLI command that ingests a payload typed by the operator on the host gives this function to ``pipeline.ingest`` (``fetch_fn``). A network entry point never uses it: ``fetch`` has no local file route.
+    """
+    from .fetchers.textfile import fetch_file
+
+    def _fetch(payload: str, *, full_content: bool = False) -> Document:
+        del payload
+        return fetch_file(path, full_content=full_content)
+
+    return _fetch
+
+
+def require_http_source(payload: str | None) -> str:
+    """Return ``payload`` when it is an http(s) URL. A refetch of a stored source uses this check, so that a stored ``file://`` URL or a stored path is never read. Raise ``FetchError`` for any other value."""
+    from .fetchers.base import FetchError
+
+    t = (payload or "").strip()
+    if not t.lower().startswith(("http://", "https://")):
+        raise FetchError("refetch needs an http(s) source URL; the stored source is not an http(s) URL")
+    return t
+
+
+def kept_file_fetcher(data_dir: Path, file_ref: str):
+    """A fetch function for one inbound file that the server kept in ``data_dir/raw`` (``IngestService.save_inbound_file``), for the first ingest and for a replay of its ``raw_inbox`` row.
+
+    The function reads only ``file_ref``, and only when ``file_ref`` resolves to a regular file inside ``data_dir/raw``. The ``.odt`` sibling rule of ``fetch_file`` does not apply. Raise ``FetchError`` for any other path.
+    """
+    from .fetchers.base import FetchError
+    from .fetchers.textfile import fetch_file_bytes
+    from .queue_manager import _safe_raw_file_path
+
+    def _fetch(payload: str, *, full_content: bool = False) -> Document:
+        if (payload or "").strip() != (file_ref or "").strip():
+            raise FetchError("the payload is not the kept inbound file")
+        path = _safe_raw_file_path(Path(data_dir), file_ref)
+        if path is None:
+            raise FetchError("the kept inbound file is not in the raw folder of the server")
+        return fetch_file_bytes(path.read_bytes(), filename=path.name, full_content=full_content)
+
+    return _fetch

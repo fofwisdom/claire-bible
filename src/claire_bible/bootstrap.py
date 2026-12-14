@@ -52,6 +52,12 @@ class _SlideRendererAdapter:
     def render_unready_presentation_page(self, *, title: str, status: str, back_url: str | None = None, error_message: str | None = None) -> str:
         return slides.render_unready_presentation_page(title=title, status=status, back_url=back_url, error_message=error_message)
 
+    def validate_presentation_style(self, theme: str, transition: str) -> None:
+        slides.validate_presentation_style(theme, transition)
+
+    def nonce_trusted_deck_scripts(self, html_content: str, nonce: str) -> str:
+        return slides.nonce_trusted_deck_scripts(html_content, nonce)
+
 
 class _WebUIRendererAdapter:
     """Adapter from ``bible.web`` and ``claire_bible.web.pages`` to ``WebUIRendererPort``."""

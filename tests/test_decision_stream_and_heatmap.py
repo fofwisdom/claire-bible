@@ -243,7 +243,7 @@ def test_purge_document_matrix_and_active(tmp_path: Path):
     dbm.insert_document(conn, doc)
 
     # 1. 초기 상태 확인: doc.meta에 heatmap_matrix 존재
-    doc_loaded = dbm.get_document(conn, doc_id)
+    doc_loaded = dbm.get_document(conn, doc_id, kb_id=dbm.ANY_KB)
     assert doc_loaded is not None
     assert "heatmap_matrix" in doc_loaded.meta
     assert doc_loaded.meta["heatmap_matrix"]["rows"] == ["Alpha"]
@@ -260,10 +260,10 @@ def test_purge_document_matrix_and_active(tmp_path: Path):
     assert act.get("heatmap_matrix") is not None
 
     # 3. purge_document_matrix 실행
-    purged = dbm.purge_document_matrix(conn, doc_id)
+    purged = dbm.purge_document_matrix(conn, doc_id, kb_id=dbm.ANY_KB)
     assert purged is True
 
-    doc_after = dbm.get_document(conn, doc_id)
+    doc_after = dbm.get_document(conn, doc_id, kb_id=dbm.ANY_KB)
     assert doc_after is not None
     assert "heatmap_matrix" not in doc_after.meta
 
@@ -338,7 +338,7 @@ def test_api_document_matrix_purge_auth_and_persistence(tmp_path: Path):
 
     # 3. 파기 후 DB 확인
     conn2 = dbm.connect(db_file)
-    doc_after = dbm.get_document(conn2, doc_id)
+    doc_after = dbm.get_document(conn2, doc_id, kb_id=dbm.ANY_KB)
     conn2.close()
     assert doc_after is not None
     assert "heatmap_matrix" not in doc_after.meta

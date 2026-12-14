@@ -81,7 +81,7 @@ def test_refresh_updates_in_place(monkeypatch, tmp_path):
     # 같은 id 로 in-place 갱신됐는지(문서 수 안 늘어남)
     conn = dbm.connect(s.db_file); dbm.init_db(conn)
     assert dbm.counts(conn)["documents"] == 1
-    row = dbm.get_document_row(conn, doc_id)
+    row = dbm.get_document_row(conn, doc_id, kb_id=dbm.ANY_KB)
     assert row["content_hash"] == "new" and len(row["raw_text"]) > 100
     conn.close()
 
@@ -128,7 +128,7 @@ def test_refresh_nochange_backfills_images_and_detail(monkeypatch, tmp_path):
     assert res["status"] == "nochange" and res["detail_updated"] is True
 
     conn = dbm.connect(s.db_file); dbm.init_db(conn)
-    row = dbm.get_document_row(conn, did)
+    row = dbm.get_document_row(conn, did, kb_id=dbm.ANY_KB)
     import json
     assert json.loads(row["meta"])["images"] == imgs        # 이미지 보존
     detail = dbm.get_document_detail(conn, did)
@@ -172,7 +172,7 @@ def test_watch_document_refresh_snapshots_and_unseen(monkeypatch, tmp_path):
     # watch 켜고(수동 — ③-3 LLM 자동판단과 무관하게 ③-2 단독 검증), 봤다고 표시
     conn = dbm.connect(s.db_file)
     dbm.set_document_watch(conn, did, enabled=True, interval=1.0)
-    dbm.set_document_seen(conn, did, seen=True)
+    dbm.set_document_seen(conn, did, seen=True, kb_id=dbm.ANY_KB)
     conn.close()
     # 내용이 바뀐 v2 로 재크롤(refresh)
     v2 = Document(url=url, title="Leaderboard", raw_text="순위표 v2: 1위 C 2위 A " * 40,
@@ -184,7 +184,7 @@ def test_watch_document_refresh_snapshots_and_unseen(monkeypatch, tmp_path):
     snaps = dbm.document_snapshots(conn, did)
     assert len(snaps) == 1, snaps                       # 변경 전 상태 1건 보존
     assert "v1" in snaps[0]["raw_text"] and snaps[0]["content_hash"] == "hv1"
-    cur = dbm.get_document_row(conn, did)
+    cur = dbm.get_document_row(conn, did, kb_id=dbm.ANY_KB)
     assert "v2" in cur["raw_text"]                      # 현재 문서는 최신
     assert cur["seen"] == 0                             # 변경됐으니 미열람
     conn.close()
@@ -222,6 +222,6 @@ def test_enqueue_due_watch(monkeypatch, tmp_path):
     conn = dbm.connect(s.db_file)
     pend = dbm.pending_refresh(conn)
     assert len(pend) == 1 and pend[0]["document_id"] == "w1" and pend[0]["reason"] == "watch"
-    assert dbm.get_document_row(conn, "w1")["last_watched_at"] is not None
+    assert dbm.get_document_row(conn, "w1", kb_id=dbm.ANY_KB)["last_watched_at"] is not None  # ty: ignore[not-subscriptable]
     conn.close()
     assert svc.enqueue_due_watch() == 0                 # 방금 watched → interval 안 지나 due 아님

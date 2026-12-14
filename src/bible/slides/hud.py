@@ -7,6 +7,8 @@ Adopts BookStack theme aesthetics (Light/Dark) and decorates vertical subslides 
 
 from __future__ import annotations
 
+import re
+
 HUD_SNIPPET = """
 <!-- Claire Bible Presentation HUD Toolbar -->
 <style>
@@ -251,19 +253,19 @@ html.is-embedded #cb-hud, body.is-embedded #cb-hud {
     <span id="cb-hud-coords">01 / 01</span>
   </div>
   <div class="cb-hud-right">
-    <button class="cb-hud-btn" onclick="cbToggleSpeaker()" title="발표자 모드 (S)">
+    <button class="cb-hud-btn" data-cb-action="speaker" title="발표자 모드 (S)">
       🎙️ <span>발표자</span>
     </button>
-    <button class="cb-hud-btn" onclick="if(window.Reveal) Reveal.toggleOverview();" title="프레젠테이션 개요 (O / ESC)">
+    <button class="cb-hud-btn" data-cb-action="overview" title="프레젠테이션 개요 (O / ESC)">
       🗂️ <span>개요</span>
     </button>
-    <button class="cb-hud-btn" id="cb-hud-download-btn" onclick="cbDownloadPdf()" title="PDF로 저장" aria-label="PDF로 저장">
+    <button class="cb-hud-btn" id="cb-hud-download-btn" data-cb-action="pdf" title="PDF로 저장" aria-label="PDF로 저장">
       📥 <span>PDF로 저장</span>
     </button>
-    <button class="cb-hud-btn" onclick="cbCopySlideLink()" title="현재 프레젠테이션 링크 복사">
+    <button class="cb-hud-btn" data-cb-action="link" title="현재 프레젠테이션 링크 복사">
       🔗 <span>공유</span>
     </button>
-    <button class="cb-hud-btn" onclick="cbToggleFullscreen()" title="전체화면 (F)">
+    <button class="cb-hud-btn" data-cb-action="fullscreen" title="전체화면 (F)">
       ⛶
     </button>
   </div>
@@ -272,8 +274,8 @@ html.is-embedded #cb-hud, body.is-embedded #cb-hud {
 <div id="cb-v-dots" class="cb-v-dots" aria-label="Vertical navigation"></div>
 
 <div id="cb-hud-sharebox" class="cb-hud-sharebox" style="display:none">
-  <input id="cb-hud-shareurl" readonly value="" onclick="this.select()"/>
-  <button id="cb-hud-sharecopybtn" onclick="cbCopyHudShareInput()">✓ 복사됨</button>
+  <input id="cb-hud-shareurl" readonly value=""/>
+  <button id="cb-hud-sharecopybtn" data-cb-action="copy-share">✓ 복사됨</button>
 </div>
 
 <script>
@@ -282,40 +284,58 @@ html.is-embedded #cb-hud, body.is-embedded #cb-hud {
   const titleEl = document.getElementById('cb-hud-title');
   const coordsEl = document.getElementById('cb-hud-coords');
 
-  // Sync theme with parent window (BookStack theme integration)
+  // The deck is on another origin than the workspace (usercontent host or sandbox), so the parent page sends its theme with postMessage ('cb-theme-change'). Before that message the system setting decides.
+  let themeFromParent = false;
+  function applyTheme(theme) {
+    document.documentElement.setAttribute('data-theme', theme);
+    if (theme === 'dark') {
+      document.documentElement.classList.add('theme-dark');
+      document.body.classList.add('theme-dark');
+    } else {
+      document.documentElement.classList.remove('theme-dark');
+      document.body.classList.remove('theme-dark');
+    }
+  }
   function syncTheme() {
+    if (themeFromParent) return;
+    let theme = 'light';
     try {
-      let theme = 'light';
-      if (window.parent && window.parent !== window && window.parent.document) {
-        const pTheme = window.parent.document.documentElement.getAttribute('data-theme');
-        if (pTheme) theme = pTheme;
-      } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
-        theme = 'dark';
-      }
-      document.documentElement.setAttribute('data-theme', theme);
-      if (theme === 'dark') {
-        document.documentElement.classList.add('theme-dark');
-        document.body.classList.add('theme-dark');
-      } else {
-        document.documentElement.classList.remove('theme-dark');
-        document.body.classList.remove('theme-dark');
-      }
+      if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) theme = 'dark';
     } catch (_) {}
+    applyTheme(theme);
   }
   syncTheme();
 
+  // Messages are accepted only from the parent page: the theme and the commands of the workspace toolbar.
   window.addEventListener('message', function(e) {
-    if (e && e.data && e.data.type === 'cb-theme-change' && e.data.theme) {
-      document.documentElement.setAttribute('data-theme', e.data.theme);
-      if (e.data.theme === 'dark') {
-        document.documentElement.classList.add('theme-dark');
-        document.body.classList.add('theme-dark');
-      } else {
-        document.documentElement.classList.remove('theme-dark');
-        document.body.classList.remove('theme-dark');
+    if (!e || e.source !== window.parent || window.parent === window || !e.data) return;
+    if (e.data.type === 'cb-theme-change' && (e.data.theme === 'dark' || e.data.theme === 'light')) {
+      themeFromParent = true;
+      applyTheme(e.data.theme);
+    } else if (e.data.type === 'cb-command') {
+      if (e.data.command === 'overview') {
+        if (window.Reveal) Reveal.toggleOverview();
+      } else if (e.data.command === 'speaker') {
+        window.cbToggleSpeaker();
+      } else if (e.data.command === 'coords') {
+        updateCoords();
+      } else if (e.data.command === 'print') {
+        printWhenReady();
       }
     }
   });
+
+  function printWhenReady() {
+    const doPrint = function() { try { window.focus(); window.print(); } catch (_) {} };
+    if (window.Reveal && typeof Reveal.isReady === 'function' && Reveal.isReady()) {
+      setTimeout(doPrint, 250);
+    } else if (window.Reveal && typeof Reveal.on === 'function') {
+      Reveal.on('pdf-ready', function() { setTimeout(doPrint, 150); });
+      Reveal.on('ready', function() { setTimeout(doPrint, 250); });
+    } else {
+      setTimeout(doPrint, 500);
+    }
+  }
 
   if (window.self !== window.top || new URLSearchParams(window.location.search).get('embed') === 'true') {
     document.documentElement.classList.add('is-embedded');
@@ -585,6 +605,24 @@ html.is-embedded #cb-hud, body.is-embedded #cb-hud {
     }
   };
 
+  // The content security policy of the deck refuses inline event handlers, so the buttons have data-cb-action and this listener.
+  const hudActions = {
+    'speaker': function() { window.cbToggleSpeaker(); },
+    'overview': function() { if (window.Reveal) Reveal.toggleOverview(); },
+    'pdf': function() { window.cbDownloadPdf(); },
+    'link': function() { window.cbCopySlideLink(); },
+    'fullscreen': function() { window.cbToggleFullscreen(); },
+    'copy-share': function() { window.cbCopyHudShareInput(); }
+  };
+  document.addEventListener('click', function(ev) {
+    const target = ev.target && ev.target.closest ? ev.target.closest('[data-cb-action]') : null;
+    if (!target || !hud || !(hud.contains(target) || target.id === 'cb-hud-sharecopybtn')) return;
+    const action = hudActions[target.getAttribute('data-cb-action')];
+    if (action) action();
+  });
+  const shareInput = document.getElementById('cb-hud-shareurl');
+  if (shareInput) shareInput.addEventListener('click', function() { this.select(); });
+
   // Auto-fit code blocks to prevent horizontal overflow and scrollbars
   function fitCodeBlocks() {
     const pres = document.querySelectorAll('.reveal pre');
@@ -669,3 +707,34 @@ def inject_hud_toolbar(html_content: str) -> str:
         return html_content.replace("</html>", f"{HUD_SNIPPET}\n</html>", 1)
     else:
         return html_content + f"\n{HUD_SNIPPET}"
+
+
+_SCRIPT_TAG_RE = re.compile(r"<script\b(?P<attrs>[^>]*)>", re.IGNORECASE)
+_NONCE_ATTR_RE = re.compile(r"""\s+nonce\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.IGNORECASE)
+_SRC_ATTR_RE = re.compile(r"""\bsrc\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)'|(?P<bare>[^\s>]+))""", re.IGNORECASE)
+
+
+def nonce_trusted_deck_scripts(html_content: str, nonce: str) -> str:
+    """Give ``nonce`` only to the scripts that the converter and the HUD put around the slides.
+
+    The trusted scripts are in ``<head>`` and after the last ``</section>`` (the end of the last slide): the reveal.js runtime, its plugins, the script that starts reveal.js, the favicon script, and the HUD. A script inside the slides comes from the deck source and gets no nonce, so the content security policy of the deck refuses it. A trusted script with ``src`` gets the nonce only when its address is a path of this server below ``/static/``. Each ``nonce`` attribute that the file already has is removed first.
+    """
+    lowered = html_content.lower()
+    body_start = lowered.find("<body")
+    head_end = body_start if body_start >= 0 else 0
+    last_section_end = lowered.rfind("</section>")
+    tail_start = last_section_end if last_section_end >= 0 else len(html_content)
+
+    def _tag(match: re.Match[str]) -> str:
+        attrs = _NONCE_ATTR_RE.sub("", match.group("attrs"))
+        trusted = match.start() < head_end or match.start() >= tail_start
+        if trusted:
+            src_match = _SRC_ATTR_RE.search(attrs)
+            if src_match is None:
+                return f'<script nonce="{nonce}"{attrs}>'
+            src = (src_match.group("dq") or src_match.group("sq") or src_match.group("bare") or "").strip()
+            if src.startswith("/static/") and ".." not in src and "\\" not in src:
+                return f'<script nonce="{nonce}"{attrs}>'
+        return f"<script{attrs}>"
+
+    return _SCRIPT_TAG_RE.sub(_tag, html_content)

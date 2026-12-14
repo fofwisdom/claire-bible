@@ -25,6 +25,15 @@ function renderPlainText(src){
   return String(src).split(/\r?\n[ \t]*(?:\r?\n[ \t]*)+/).map(function(block){ return block.trim(); }).filter(Boolean).map(function(block){ return '<p>'+esc(block).replace(/\r?\n/g,'<br>')+'</p>'; }).join('');
 }
 
+// Clean a stored document body (detail_html) for innerHTML. With DOMPurify it cleans the HTML. Without DOMPurify it fails closed: the HTML is parsed in an inert document (DOMParser runs no script and loads nothing) and only its text is shown.
+function sanitizeDocHtml(rawHtml){
+  if(!rawHtml) return '';
+  var purifier = (typeof window !== 'undefined') ? window.DOMPurify : null;
+  if(purifier && typeof purifier.sanitize === 'function') return purifier.sanitize(String(rawHtml), DOMPURIFY_OPTS);
+  if(typeof DOMParser === 'undefined') return '<p>' + esc(String(rawHtml)) + '</p>';
+  return renderPlainText(new DOMParser().parseFromString(String(rawHtml), 'text/html').body.textContent || '');
+}
+
 function applyMathRendering(container){
   if(!container) return;
   if(typeof renderMathInElement === 'function'){
@@ -77,6 +86,7 @@ function applyMathRendering(container){
 const ClaireDocContent = {
   esc,
   renderPlainText,
+  sanitizeDocHtml,
   applyMathRendering,
   DOMPURIFY_OPTS
 };
@@ -85,6 +95,7 @@ if (typeof window !== 'undefined') {
   window.ClaireDocContent = ClaireDocContent;
   window.esc = esc;
   window.renderPlainText = renderPlainText;
+  window.sanitizeDocHtml = sanitizeDocHtml;
   window.applyMathRendering = applyMathRendering;
   window.DOMPURIFY_OPTS = DOMPURIFY_OPTS;
 }

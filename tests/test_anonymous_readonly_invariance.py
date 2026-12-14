@@ -110,7 +110,7 @@ def test_all_anonymous_reads_preserve_database_data_and_vault(tmp_path: Path) ->
             sources=["doc-2"],
         ),
     )
-    assert dbm.set_document_hidden(conn, "doc-1", True)
+    assert dbm.set_document_hidden(conn, "doc-1", True, kb_id=dbm.ANY_KB)
     share_token = dbm.create_doc_share(conn, "doc-2")
     conn.close()
     # Single mode serves the admin namespace at ``/@{username}/`` after the first setup; ``/`` and the root paths redirect to it (KNOWLEDGE_FEDERATION_DESIGN.md Section 15).

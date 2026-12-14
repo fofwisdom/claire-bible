@@ -199,7 +199,17 @@ def test_public_about_content_rules_build_commit_curator_language_sources_and_fo
     monkeypatch.setenv("CLAIRE_BUILD_COMMIT", "7a3f9c2deadbeef")
     env_with_commit = _setup_about_env(tmp_path / "with_sha", monkeypatch, server_langs=["ja", "ko"], github_repository="owner/repo", agent_marketplace_repo="owner/marketplace")
 
-    ko_html = env_with_commit.client.get("/about", headers={"Accept-Language": "ko"}).text
+    # Security review RECON-1: an anonymous visitor does not see the build commit; a signed-in account does.
+    anonymous_html = env_with_commit.client.get("/about", headers={"Accept-Language": "ko"}).text
+    assert "7a3f9c2" not in anonymous_html
+    assert anonymous_html.count('<div class="about-kpi">') == 3
+    conn = dbm.connect(env_with_commit.db_file)
+    try:
+        session_token = accounts_store.create_account_session(conn, account_id=2, scope="readonly")
+        conn.commit()
+    finally:
+        conn.close()
+    ko_html = env_with_commit.client.get("/about", headers={"Accept-Language": "ko", "Cookie": f"claire_session={session_token}"}).text
     assert "build 7a3f9c2" in ko_html
     assert "7a3f9c2deadbeef" not in ko_html
     assert ko_html.count('<div class="about-kpi">') == 4

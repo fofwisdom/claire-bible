@@ -65,7 +65,7 @@ def test_doc_to_prompt_dynamic_budget(monkeypatch):
     prompt_custom = doc_to_prompt(doc)
     assert table in prompt_custom  # 표는 보존됨
     # 프롬프트 본문 중 CONTENT: 부분 추출
-    content_part = prompt_custom.split("CONTENT:\n", 1)[1]
+    content_part = prompt_custom.split("CONTENT:\n", 1)[1].removesuffix("\n</untrusted_source_document>")
     prose_only, tables = extract_tables_from_text(content_part)
     assert len(prose_only) == 3000
     assert len(tables) == 1
@@ -89,7 +89,7 @@ def test_doc_to_prompt_strict_strategy(monkeypatch):
     get_settings.cache_clear()
 
     prompt = doc_to_prompt(doc)
-    content_part = prompt.split("CONTENT:\n", 1)[1]
+    content_part = prompt.split("CONTENT:\n", 1)[1].removesuffix("\n</untrusted_source_document>")
     assert len(content_part) == 1000
     assert content_part == prose_before[:1000]
 

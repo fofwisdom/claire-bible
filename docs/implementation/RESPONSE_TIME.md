@@ -109,7 +109,7 @@ The production data that started the work (Support Bundle of 2026-12-12, 3 CPUs,
 
 - The i18n catalog is in each page (174 KB to 360 KB before compression): `t()` works before all network requests ([`I18N.md`](I18N.md)).
 - A file of `/static/` that is not a page bundle has an address without a version and no `Cache-Control`. The browser decides how long it keeps the file; after a release it asks again for each file of a console page.
-- The pages load KaTeX and DOMPurify from `unpkg.com` and fonts from Google Fonts. Their response times are not under the control of the server.
+- The pages load fonts from Google Fonts. Their response times are not under the control of the server. KaTeX and DOMPurify come from this server (`src/bible/static/vendor/`) since 2026-12-14; before, they came from `unpkg.com`.
 - `get_kb_manager(settings)` makes a new manager for each call (1.2 ms on the development computer); about 40 call sites use it.
 - The three document lists of the home view (`documents` with three queries) and the five count requests of the home stage strip are separate requests.
 - Console pages and `/syndication` ask for `/stats` and get a redirect (308) to the path with the user name: two requests for one answer.

@@ -301,7 +301,8 @@ def test_e2e_api_stats_and_active_jobs_multi_theme(tmp_path: Path):
 
     app = server.create_app(s, MagicMock())
     client = TestClient(app, base_url="http://127.0.0.1:8765")
-    auth_header = bearer_headers(db_file, scope="readonly")
+    # Owner scope: the admin reviews the shared knowledge base 1, thus it sees the job of that knowledge base that has no account (security review 2026-12-14, ``active.jobs_for_requester``).
+    auth_header = bearer_headers(db_file, scope="owner")
 
     # Step 1: Initial state - no active jobs
     r = client.get("/stats", headers=auth_header)
@@ -354,7 +355,8 @@ def test_e2e_api_stats_and_active_jobs_multi_theme(tmp_path: Path):
         assert d0["ingesting"] is True
         assert d0["active_ingest"]["kb_id"] == 0
         assert d0["active_ingest"]["title"] == "Default Theme Job"
-        assert len(d0["active_jobs"]) == 2
+        # Knowledge base 0: only the job of the account of the requester. The job of knowledge base 1 has no account and is not of the selected knowledge base.
+        assert [j["kb_id"] for j in d0["active_jobs"]] == [0]
 
         # GET /stats for Theme 1
         r1 = client.get(kb_url(s, 1, "/stats"), headers=auth_header)
@@ -364,6 +366,7 @@ def test_e2e_api_stats_and_active_jobs_multi_theme(tmp_path: Path):
         assert d1["active_ingest"]["kb_id"] == 1
         assert d1["active_ingest"]["title"] == "Network Theme Job"
         assert d1["active_ingest"]["stage"] == "extract"
+        assert "payload" not in d1["active_ingest"] and "account_id" not in d1["active_ingest"]
 
         # GET /ingest/active for Theme 1
         ra1 = client.get(kb_url(s, 1, "/ingest/active"), headers=auth_header)
@@ -372,6 +375,7 @@ def test_e2e_api_stats_and_active_jobs_multi_theme(tmp_path: Path):
         assert act1["active"] is True
         assert act1["kb_id"] == 1
         assert act1["stage"] == "extract"
+        # Knowledge base 1: the own job of knowledge base 0 and the job of knowledge base 1.
         assert len(act1["active_jobs"]) == 2
     finally:
         done_event.set()
@@ -383,4 +387,4 @@ def test_e2e_api_stats_and_active_jobs_multi_theme(tmp_path: Path):
     assert r_done.status_code == 200
     d_done = r_done.json()
     assert d_done["ingesting"] is False
-    assert len(d_done["active_jobs"]) == 2
+    assert [j["kb_id"] for j in d_done["active_jobs"]] == [0]

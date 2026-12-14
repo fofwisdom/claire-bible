@@ -80,6 +80,84 @@ def parse_ytdlp_extractor_args(args_str: str) -> dict[str, dict[str, list[str]]]
         return {"generic": {"impersonate": [""]}}
 
 
+def _private_network_policy(settings: Any) -> tuple[bool, list[str]]:
+    """The private network policy of the job (``CLAIRE_ALLOW_PRIVATE_NETWORKS``, ``CLAIRE_PRIVATE_NETWORK_ALLOWLIST``)."""
+    allow_private = bool(getattr(settings, "allow_private_networks", False))
+    raw_allowlist = getattr(settings, "private_network_allowlist", "") or ""
+    if isinstance(raw_allowlist, str):
+        allowlist = [item.strip() for item in raw_allowlist.split(",") if item.strip()]
+    else:
+        allowlist = [str(item).strip() for item in raw_allowlist if str(item).strip()]
+    return allow_private, allowlist
+
+
+def check_media_url(url: str, settings: Any) -> None:
+    """Check a URL before yt-dlp reads it, with the shared guard of the HTTP fetchers (``http.check_url_safety``): only http(s), and no address that the private network policy refuses. Raise ``FetchError``."""
+    from . import http as http_module
+
+    allow_private, allowlist = _private_network_policy(settings)
+    http_module.check_url_safety(url, allow_private=allow_private, allowlist=allowlist)
+
+
+class _MediaDownloadLimits:
+    """The limits of one yt-dlp media download for STT: play time, live streams, file size, and the addresses of the format URLs. ``reason`` keeps the first refusal."""
+
+    def __init__(self, settings: Any) -> None:
+        self.settings = settings
+        self.max_duration_sec = int(settings.video_max_duration_sec)
+        self.max_bytes = int(settings.video_max_download_bytes)
+        self.reason: str | None = None
+        self._checked_hosts: set[str] = set()
+
+    def refuse(self, reason: str) -> str:
+        if self.reason is None:
+            self.reason = reason
+        return reason
+
+    def duration_reason(self, duration_sec: float | None, *, is_live: bool = False) -> str | None:
+        if is_live:
+            return "media download refused: the media is a live stream"
+        if duration_sec is not None and duration_sec > self.max_duration_sec:
+            return f"media download refused: play time {duration_sec:.0f} s exceeds CLAIRE_VIDEO_MAX_DURATION_SEC ({self.max_duration_sec} s)"
+        return None
+
+    def match_filter(self, info: dict[str, Any], *, incomplete: bool = False) -> str | None:
+        """yt-dlp ``match_filter``: a text skips the download."""
+        if incomplete:
+            return None
+        duration = info.get("duration")
+        reason = self.duration_reason(float(duration) if isinstance(duration, (int, float)) else None, is_live=bool(info.get("is_live")))
+        if reason:
+            return self.refuse(reason)
+        urls = [info.get("url"), *(f.get("url") for f in (info.get("formats") or []) if isinstance(f, dict))]
+        for media_url in urls:
+            if not isinstance(media_url, str) or not media_url.lower().startswith(("http://", "https://")):
+                continue
+            host = urlsplit(media_url).hostname or ""
+            if host in self._checked_hosts:
+                continue
+            try:
+                check_media_url(media_url, self.settings)
+            except FetchError as exc:
+                return self.refuse(f"media download refused: {exc}")
+            self._checked_hosts.add(host)
+        return None
+
+    def progress_hook(self, status: dict[str, Any]) -> None:
+        """yt-dlp progress hook: stop a download that grows past the size limit (also without ``Content-Length``)."""
+        downloaded = status.get("downloaded_bytes")
+        if isinstance(downloaded, (int, float)) and downloaded > self.max_bytes:
+            raise FetchError(self.refuse(f"media download refused: the file exceeds CLAIRE_VIDEO_MAX_DOWNLOAD_BYTES ({self.max_bytes} bytes)"))
+
+    def apply(self, opts: dict[str, Any]) -> dict[str, Any]:
+        opts["max_filesize"] = self.max_bytes
+        opts["match_filter"] = self.match_filter
+        opts["progress_hooks"] = [*opts.get("progress_hooks", []), self.progress_hook]
+        opts["noplaylist"] = True
+        opts["playlistend"] = 1
+        return opts
+
+
 def fetch_video(
     url: str,
     *,
@@ -101,6 +179,8 @@ def fetch_video(
 
     emit_progress("발행자 CC 확인 및 필요 시 STT 처리 중…")
     resolved_url = media_url or resolve_video_target_url(url)
+    # yt-dlp reads only an http(s) URL that the private network policy allows (SSRF guard of the HTTP fetchers).
+    check_media_url(resolved_url, settings)
 
     ext_args = parse_ytdlp_extractor_args(
         getattr(settings, "ytdlp_extractor_args", "generic:impersonate")
@@ -122,6 +202,8 @@ def fetch_video(
             "writesubtitles": True,
             "writeautomaticsub": True,
             "subtitleslangs": target_langs,
+            "noplaylist": True,
+            "playlistend": 1,
         }
         if ext_args:
             ydl_opts["extractor_args"] = ext_args
@@ -134,6 +216,7 @@ def fetch_video(
                 # 원본 URL로 재시도
                 if resolved_url != url:
                     try:
+                        check_media_url(url, settings)
                         info = ydl.extract_info(url, download=False) or {}
                     except Exception:  # noqa: BLE001
                         pass
@@ -224,10 +307,15 @@ def fetch_video(
                     cached_file = None
 
             # 2. 캐시가 없거나 캐시 STT가 실패한 경우, yt-dlp로 원격 스트림 다운로드 진행
-            if not transcript_text and has_ytdlp:
+            limits = _MediaDownloadLimits(settings)
+            limit_reason = limits.duration_reason(duration_sec or None, is_live=bool(info.get("is_live"))) if not transcript_text and has_ytdlp else None
+            if limit_reason:
+                stt_error_msg = limit_reason
+                logger.info("Audio download skipped for %s: %s", url, limit_reason)
+            elif not transcript_text and has_ytdlp:
                 with tempfile.TemporaryDirectory(prefix="claire_audio_") as tmp_dir:
                     tmp_out = Path(tmp_dir) / "audio.%(ext)s"
-                    audio_opts = {
+                    audio_opts = limits.apply({
                         "format": "ba[protocol!*=dash]/ba/b[height<=360]/b[height<=480]/b",
                         "outtmpl": str(tmp_out),
                         "ffmpeg_location": ffmpeg_exec,
@@ -235,7 +323,7 @@ def fetch_video(
                         "no_warnings": True,
                         "retries": 5,
                         "fragment_retries": 10,
-                    }
+                    })
                     if ext_args:
                         audio_opts["extractor_args"] = ext_args
                     downloaded_file: Path | None = None
@@ -246,11 +334,15 @@ def fetch_video(
                             with yt_dlp.YoutubeDL(audio_opts) as ydl:
                                 ydl.download([resolved_url])
                         except Exception as dl_err:
+                            if limits.reason:
+                                raise FetchError(limits.reason) from dl_err
                             logger.debug("Primary audio format download failed, trying fallback: %s", dl_err)
                             fallback_opts = dict(audio_opts)
                             fallback_opts["format"] = "ba/b[height<=360]/b"
                             with yt_dlp.YoutubeDL(fallback_opts) as ydl:
                                 ydl.download([resolved_url])
+                        if limits.reason:
+                            raise FetchError(limits.reason)
 
                         # 다운로드된 오디오 파일 탐색 (.mp3, .m4a, .mp4 등)
                         audio_candidates = [

@@ -10,8 +10,8 @@
   };
 
   var esc = function (s) {
-    return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) {
-      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c];
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
     });
   };
 
@@ -129,12 +129,13 @@
     return "<time>" + esc(formatDate(ts)) + "</time>";
   }
 
+  // The server cleans post HTML with nh3; DOMPurify is the second wall. Without DOMPurify it fails closed: the HTML is parsed in an inert document (DOMParser runs no script and loads nothing) and only its text is shown.
   function sanitizeHtml(raw) {
     var htmlStr = String(raw || "");
     if (window.DOMPurify && typeof window.DOMPurify.sanitize === "function") {
       return window.DOMPurify.sanitize(htmlStr);
     }
-    return htmlStr;
+    return "<p>" + esc(new DOMParser().parseFromString(htmlStr, "text/html").body.textContent || "") + "</p>";
   }
 
   // A post whose first paragraph starts with mentions shows them as a row of chips above the text (mention_field.js, owner request 2026-12-02). The HTML is sanitized before. Gives {row, body}: the caller puts the row above a content warning too (owner decision 2026-12-02).

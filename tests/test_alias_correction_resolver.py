@@ -17,7 +17,7 @@ from claire.store import db as dbm
 from claire.store.vectors import VectorStore
 
 def _entity(conn: sqlite3.Connection, entity_id: str) -> Entity:
-    ent = dbm.get_entity(conn, entity_id)
+    ent = dbm.get_entity(conn, entity_id, kb_id=dbm.ANY_KB)
     assert ent is not None
     return ent
 
@@ -120,7 +120,7 @@ def test_gate_1b_does_not_match_through_a_collision_alias(conn: sqlite3.Connecti
     broadcom = _put(conn, "Broadcom", "Org", ["VMware"])
     real_find = dbm.find_entities_by_name_or_alias
     # The name holder comes first in the real query and merges first; leave it out, to see that Broadcom is not matched through the alias.
-    monkeypatch.setattr(resolver_mod.dbm, "find_entities_by_name_or_alias", lambda c, norm, kb_id=None: [e for e in real_find(c, norm, kb_id=kb_id) if e.id != vmware.id])
+    monkeypatch.setattr(resolver_mod.dbm, "find_entities_by_name_or_alias", lambda c, norm, *, kb_id: [e for e in real_find(c, norm, kb_id=kb_id) if e.id != vmware.id])
     res = _resolve(conn, "VMW Corp", "Org", ["VMware"])
     assert res.entity.id != broadcom.id
 

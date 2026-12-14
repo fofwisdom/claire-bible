@@ -51,6 +51,16 @@ from .pipeline import (
     ingest,
 )
 from .router import fetch as default_fetch
+from .router import kept_file_fetcher, require_http_source
+
+
+def _refuse_file_without_kept_copy(payload: str, *, full_content: bool = False) -> Document:
+    """The fetch function of a ``file`` inbox row with no kept file: the server does not read a local path again (only the operator CLI reads a local file)."""
+    del payload, full_content
+    from .fetchers.base import FetchError
+
+    raise FetchError("the server keeps no copy of this file; ingest the file again (claire ingest <path> on the host, or a new upload)")
+
 
 # 이 스레드(컨텍스트)가 이미 잡은 BYOK 작업 자리의 계정. 중첩 호출(확장 → 자식 적재, 복구 → 재적재)이 자리를 두 번 잡지 않게 한다.
 _JOB_SLOT_HELD: ContextVar[int | None] = ContextVar("claire_job_slot_account", default=None)
@@ -686,9 +696,16 @@ class IngestService:
                 and not source.startswith(("expand:", "recover", "replay", "refresh")))
         fmt = format or "adoc"
         tid = self.kb_id
+        # The server reads a local file only for the inbound file that it kept itself (``file_ref``, inside ``data_dir/raw``); any other payload goes through the network-safe router. A ``file`` row without a kept file (a local file of the operator CLI, or an agent client upload) has no source that the server can read again.
+        kept_fetch = None
+        if prefetched is None and file_ref and payload.strip() == str(file_ref).strip():
+            kept_fetch = kept_file_fetcher(self.s.data_dir, file_ref)
+        elif prefetched is None and inbox_kind == "file":
+            kept_fetch = _refuse_file_without_kept_copy
         try:
             return ingest(
                 payload, conn=conn, provider=self.provider, vstore=vstore,
+                fetch_fn=kept_fetch,
                 data_dir=self.s.data_dir,
                 expand_max=em, source=source, user_id=user_id, chat_id=chat_id,
                 inbox_kind=inbox_kind, file_ref=file_ref, file_name=file_name,
@@ -985,6 +1002,7 @@ class IngestService:
                 on_progress("원문 재수집 (Refetching from payload)...", payload[:40])
 
             try:
+                require_http_source(payload)
                 if client_staging:
                     with bound_fetch_settings(_fetch_settings_for_staging(self.s)):
                         try:
@@ -2058,6 +2076,7 @@ class IngestService:
                                         from ..store.raw import save_artifact
 
                                         try:
+                                            require_http_source(fetch_payload)
                                             try:
                                                 new_doc = default_fetch(fetch_payload, full_content=bool(refetch_full))
                                             except TypeError:

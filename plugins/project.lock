@@ -13,8 +13,8 @@ digest = "sha256:bc962392017d9321d27f5753219bc0de2c57f8de194a73361d9c708b9461f5d
 
 [[plugin]]
 id = "claire.hoyolab"
-revision = 8
-digest = "sha256:70d6eec5b855128e67db92978b66ffa6a2218a5ca0feab10b72dd60cb7a0c18b"
+revision = 9
+digest = "sha256:ebc1c6074b3b209bc2fb83f67cfbbf910dba89992316e0862ffea8d00778cab6"
 
 [[plugin]]
 id = "claire.law_go_kr"
@@ -23,8 +23,8 @@ digest = "sha256:087db1cf2fc48521f48a6c5c67b135b0c6261bf2df0c5b0a99e59b0b9afc9c1
 
 [[plugin]]
 id = "claire.naver_clip"
-revision = 3
-digest = "sha256:569375191b09a9df2b67a35f6da6acaaec394cb4c8b813c16b174235552e982d"
+revision = 4
+digest = "sha256:5736f650a3eab41364fcacc6ea4db5c743c2304e73c162fcc8be94a6ead0476b"
 
 [[plugin]]
 id = "claire.share_link"
@@ -33,13 +33,13 @@ digest = "sha256:dd539589ba72a783ccd6e8738cff05527b3a4f1391574401df9de5253613b7d
 
 [[plugin]]
 id = "claire.uttu"
-revision = 4
-digest = "sha256:44d3b3ff09c86c73f06cd292dea4da2d405e32ddd9e0829fdc2497648ab985ed"
+revision = 5
+digest = "sha256:e30ba3de242197a57655fb1bedc0d2b1ad90e0872ff8c076688dc1624c91f505"
 
 [[plugin]]
 id = "claire.vmware_explore"
-revision = 3
-digest = "sha256:a472eaaa67f8d17670afe766e74f79431a9a0855a5912dd709974fd07bdaeee5"
+revision = 4
+digest = "sha256:3f2896338940695c37e16d0ae247d9a0a6a05c2642a77f8ae34e96a57845922e"
 
 [[plugin]]
 id = "claire.xcom"

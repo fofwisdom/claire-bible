@@ -15,6 +15,12 @@ from claire.ingest.fetchers.video import (
 from claire.ontology.base import Document
 
 
+@pytest.fixture(autouse=True)
+def _media_guard_without_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The media URL guard (``video.check_media_url``) resolves host names. These tests use fake hosts and no network: the guard has its own tests in ``tests/test_ingest_local_file_and_media_limits.py``."""
+    monkeypatch.setattr("claire.ingest.fetchers.http.check_url_safety", lambda *_args, **_kwargs: None)
+
+
 
 def test_parse_ytdlp_extractor_args():
     parsed = parse_ytdlp_extractor_args("generic:impersonate")

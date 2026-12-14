@@ -24,6 +24,15 @@ def new_id(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:12]}"
 
 
+# The form of a document ID that ``new_id("doc")`` makes. A path or a request that names a document checks it with ``is_document_id``.
+DOCUMENT_ID_RE = re.compile(r"doc_[0-9a-f]{12}")
+
+
+def is_document_id(value: object) -> bool:
+    """True when ``value`` has the form of a document ID (``doc_`` and 12 lowercase hexadecimal digits)."""
+    return isinstance(value, str) and DOCUMENT_ID_RE.fullmatch(value) is not None
+
+
 def normalize_name(name: str) -> str:
     """엔티티 해소용 정규화 키. 대소문자/공백 차이 + 양끝 구두점 노이즈를 흡수.
 

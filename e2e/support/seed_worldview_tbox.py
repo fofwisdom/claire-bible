@@ -45,7 +45,8 @@ def _settings_from_env() -> Settings:
 
 
 def _insert_session(conn: sqlite3.Connection, *, nonce: str, token: str, account_id: int, authenticated_at: float) -> None:
-    conn.execute("INSERT OR REPLACE INTO auth_sessions(nonce, session_token, approved, created_at, expires_at, scope, authenticated_at, account_id) VALUES (?, ?, 1, ?, ?, 'owner', ?, ?)", (nonce, token, 1700000000.0, 2500000000.0, authenticated_at, int(account_id)))
+    # The server keeps only the digest of a session token (claire.db v89) and refuses a session older than SESSION_ABSOLUTE_MAX_AGE.
+    conn.execute("INSERT OR REPLACE INTO auth_sessions(nonce, session_token, approved, created_at, expires_at, scope, authenticated_at, account_id) VALUES (?, ?, 1, ?, ?, 'owner', ?, ?)", (dbm.hash_session_token(nonce), dbm.hash_session_token(token), time.time(), 2500000000.0, authenticated_at, int(account_id)))
 
 
 def _insert_oauth_token(conn: sqlite3.Connection, *, account_id: int, scope: str, client_id: str, client_name: str, raw_token: str, resource: str) -> None:
@@ -146,7 +147,7 @@ def cmd_fresh_sessions() -> None:
     s = _settings_from_env()
     conn = dbm.connect_existing(s.db_file)
     try:
-        conn.execute("UPDATE auth_sessions SET authenticated_at = ? WHERE approved = 1 AND session_token != ?", (time.time(), STALE_ADMIN_COOKIE_TOKEN))
+        conn.execute("UPDATE auth_sessions SET authenticated_at = ? WHERE approved = 1 AND session_token != ?", (time.time(), dbm.hash_session_token(STALE_ADMIN_COOKIE_TOKEN)))
         conn.commit()
     finally:
         conn.close()
@@ -492,6 +493,32 @@ def cmd_repack_v4_bundle(src_path_str: str, dst_path_str: str) -> None:
     print(json.dumps({"ok": True, "bundle_path": str(dst_path)}))
 
 
+def cmd_seed_presentation_doc(kb_ref: str, doc_id: str) -> None:
+    """A document with a compiled presentation in one knowledge base (e2e/presentation_isolation.spec.js): the document row, the deck row, and presentations/<kb_id>/<doc_id>.html with a script inside a slide."""
+    s = _settings_from_env()
+    conn = dbm.connect_existing(Path(s.db_file))
+    try:
+        kb_id = _resolve_kb_id(conn, kb_ref)
+        conn.execute(
+            "INSERT INTO documents (id, kb_id, title, url, raw_text, detail, detail_format, hidden, fetched_at) VALUES (?, ?, 'Owner deck document', ?, 'body', ?, 'adoc', 0, ?)",
+            (doc_id, kb_id, f"https://example.com/{doc_id}", "= Owner deck document\n\n== Slide\nBody", time.time()),
+        )
+        html_file = Path(s.data_dir) / "presentations" / str(kb_id) / f"{doc_id}.html"
+        html_file.parent.mkdir(parents=True, exist_ok=True)
+        html_file.write_text(
+            '<!DOCTYPE html><html><head><title>Owner deck</title></head><body><div class="reveal"><div class="slides">'
+            '<section><h2>owner-slide-text</h2><script>window.deckBodyScriptRan = true;</script></section></div></div>'
+            '<script>window.converterScriptRan = true;</script></body></html>',
+            encoding="utf-8",
+        )
+        adoc = "= Owner deck\n\n== Owner slide\nowner-deck-source"
+        dbm.save_document_presentation(conn, document_id=doc_id, kb_id=kb_id, content_hash="h", cache_key="k", file_path=str(html_file), file_size=html_file.stat().st_size, status="ready", presentation_adoc=adoc, adoc_hash="a", authoring_provider="manual", authoring_model="user-edit", prompt_version="pres-v2")
+        conn.commit()
+    finally:
+        conn.close()
+    print(json.dumps({"document_id": doc_id, "kb_id": kb_id, "html_path": str(html_file), "presentation_adoc": adoc}))
+
+
 if __name__ == "__main__":
     action = sys.argv[1]
     if action == "seed-default":
@@ -518,5 +545,7 @@ if __name__ == "__main__":
         cmd_unjudge_document(sys.argv[2])
     elif action == "repack-v4-bundle":
         cmd_repack_v4_bundle(sys.argv[2], sys.argv[3])
+    elif action == "seed-presentation-doc":
+        cmd_seed_presentation_doc(sys.argv[2], sys.argv[3])
     else:
         raise SystemExit(f"Unknown action: {action}")

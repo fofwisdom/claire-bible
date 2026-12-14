@@ -5,7 +5,7 @@
 import { lookup as dnsLookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import type { PrivateBlockedContext } from "./internal_api.ts";
-import { evaluateHostAddresses, normalizeAllowlistHost, type PrivateNetworkPolicy } from "./private_network.ts";
+import { evaluateHostAddresses, isAlwaysBlockedAddress, normalizeAllowlistHost, type PrivateNetworkPolicy } from "./private_network.ts";
 
 // A connection: Deno.Conn and Deno.TlsConn have these functions.
 export interface ByteConn {
@@ -56,6 +56,9 @@ export async function allowedAddresses(
     const found = literalFamily !== 0 ? [{ address: literal, family: literalFamily }] : await transport.lookup(literal);
     const addresses = found.filter((entry) => isIP(entry.address) !== 0).map((entry) => entry.address);
     if (addresses.length === 0) throw new PrivateAddressError(`${literal} has no address`);
+    // The development switch permits private and loopback addresses, but link-local and the metadata addresses stay blocked.
+    const blocked = addresses.find((address) => isAlwaysBlockedAddress(address));
+    if (blocked !== undefined) throw new PrivateAddressError(`the address ${blocked} of ${literal} is not permitted`);
     return addresses;
   }
   const verdict = await evaluateHostAddresses(literal, policy.allowlist, { resolve: (host) => transport.lookup(host) });

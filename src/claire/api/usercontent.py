@@ -11,7 +11,7 @@ Key security features:
    completely stripping user scripts and inline event handlers (onerror, onload, onclick, etc.).
 3. Strict Content Security Policy (CSP):
    - Static profile: frame-ancestors {scheme}://{app_host}; sandbox allow-popups allow-popups-to-escape-sandbox
-   - Deck profile: script-src {scheme}://{usercontent_host} 'nonce-{nonce}'; frame-ancestors {scheme}://{app_host};
+   - Deck profile (``deck_content_security_policy``): script-src 'nonce-{nonce}' only, the nonce only on the scripts of the converter and the HUD; frame-ancestors {app origin} {usercontent origin}.
 4. Cookie boundary: No cookies are read or set; incoming Cookie headers are ignored and Set-Cookie is blocked.
 5. Opaque sandbox Origin: null requests are allowed for subresources (fonts, styles, scripts).
 """
@@ -38,7 +38,9 @@ from starlette.responses import FileResponse, HTMLResponse, PlainTextResponse, R
 from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from ..core.ports import get_document_renderer, get_web_ui_renderer
+from ..core.ports import get_document_renderer, get_slide_renderer, get_web_ui_renderer
+from ..extract.presentation_service import presentation_file
+from ..ontology.base import is_document_id
 from ..federation.lead_mentions import lead_mentions_html, split_lead_mentions
 from ..i18n.catalog import t as catalog_text
 from ..store import db as dbm
@@ -70,7 +72,7 @@ DISALLOWED_STATIC_PREFIXES = ("js/",)
 def create_viewing_token(
     account_id: int,
     kb_id: int,
-    doc_id: int,
+    doc_id: int | str,
     visibility_epoch: int,
     expires_in: int = DEFAULT_VIEWING_TOKEN_TTL,
     *,
@@ -82,16 +84,25 @@ def create_viewing_token(
     exp = current_time + int(expires_in)
     svc = secret_service or get_secret_service()
     derived_key = svc.derive_hmac_key("viewing_token")
-    message = f"{int(account_id)}:{int(kb_id)}:{int(doc_id)}:{int(visibility_epoch)}:{exp}"
+    message = f"{int(account_id)}:{int(kb_id)}:{_token_doc_id(doc_id)}:{int(visibility_epoch)}:{exp}"
     sig = hmac.new(derived_key, message.encode("utf-8"), hashlib.sha256).hexdigest()
     return f"{exp}.{sig}"
+
+
+def _token_doc_id(doc_id: int | str) -> str:
+    """The document part of a viewing token: an integer, or a document ID (``doc_`` and hexadecimal digits). Other text is refused, so a separator cannot be in it."""
+    if isinstance(doc_id, int):
+        return str(int(doc_id))
+    if isinstance(doc_id, str) and is_document_id(doc_id):
+        return doc_id
+    raise ValueError("invalid document id for a viewing token")
 
 
 def verify_viewing_token(
     token: str,
     account_id: int,
     kb_id: int,
-    doc_id: int,
+    doc_id: int | str,
     visibility_epoch: int,
     *,
     secret_service: SecretService | None = None,
@@ -117,11 +128,75 @@ def verify_viewing_token(
     current_time = int(now if now is not None else time.time())
     if current_time > exp:
         return False
+    try:
+        doc_part = _token_doc_id(doc_id)
+    except ValueError:
+        return False
     svc = secret_service or get_secret_service()
     derived_key = svc.derive_hmac_key("viewing_token")
-    message = f"{int(account_id)}:{int(kb_id)}:{int(doc_id)}:{int(visibility_epoch)}:{exp}"
+    message = f"{int(account_id)}:{int(kb_id)}:{doc_part}:{int(visibility_epoch)}:{exp}"
     expected_sig = hmac.new(derived_key, message.encode("utf-8"), hashlib.sha256).hexdigest()
     return hmac.compare_digest(sig, expected_sig)
+
+
+def load_presentation_binding(db_path: Path | None, doc_id: str) -> dict[str, Any] | None:
+    """The values that bind a viewing token of the presentation of ``doc_id``: ``kb_id``, ``account_id`` and ``visibility_epoch`` of its knowledge base, and ``private`` (the knowledge base is not public, or the document is hidden). None for a pending document, an unknown document, or a document without a knowledge base row."""
+    if db_path is None or not is_document_id(doc_id) or not db_path.exists():
+        return None
+    conn = dbm.connect_existing(db_path, readonly=True)
+    try:
+        row = conn.execute(
+            "SELECT d.kb_id, d.hidden, coalesce(d.extraction_status, 'extracted'), k.account_id, k.visibility_epoch, k.is_public "
+            "FROM documents d JOIN knowledge_bases k ON k.id = d.kb_id WHERE d.id = ?",
+            (doc_id,),
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    finally:
+        conn.close()
+    if row is None or str(row[2] or "extracted") == "pending":
+        return None
+    return {
+        "kb_id": int(row[0]),
+        "account_id": int(row[3] or 0),
+        "visibility_epoch": int(row[4] or 0),
+        "private": bool(row[1]) or not bool(row[5]),
+    }
+
+
+def presentation_viewing_token(db_path: Path | None, doc_id: str, *, secret_service: SecretService | None = None, now: float | None = None, expires_in: int = DEFAULT_VIEWING_TOKEN_TTL) -> str | None:
+    """A viewing token for the deck of ``doc_id`` on the usercontent host. The app makes it after its own access check (``presentation_page``). None when ``load_presentation_binding`` finds nothing."""
+    binding = load_presentation_binding(db_path, doc_id)
+    if binding is None:
+        return None
+    return create_viewing_token(binding["account_id"], binding["kb_id"], doc_id, binding["visibility_epoch"], expires_in, secret_service=secret_service, now=now)
+
+
+def deck_content_security_policy(nonce: str, *, extra_sources: str = "", media_source: str | None = None, frame_ancestors: str, sandbox: bool) -> str:
+    """The content security policy of a compiled deck (security review XSS-1).
+
+    Only a script with ``nonce`` runs: ``nonce_trusted_deck_scripts`` gives it to the scripts of the converter and the HUD, never to a script inside the slides. Inline event handlers and ``javascript:`` addresses do not run. ``sandbox`` gives the deck an opaque origin; the app origin uses it when there is no usercontent host. ``extra_sources`` is the origin of the deck files when ``'self'`` does not name it (a sandboxed page).
+    """
+    sources = f"'self' {extra_sources}".strip()
+    media_part = f" {media_source}" if media_source else ""
+    policy = (
+        "default-src 'none'; "
+        f"script-src 'nonce-{nonce}'; "
+        f"style-src {sources} 'unsafe-inline' https://fonts.googleapis.com; "
+        f"font-src {sources} data: https://fonts.gstatic.com; "
+        f"img-src {sources} data: https:{media_part}; "
+        f"media-src {sources} data: https:{media_part}; "
+        f"connect-src {sources}; "
+        f"frame-src {sources}; "
+        f"manifest-src {sources}; "
+        f"base-uri {sources}; "
+        "form-action 'none'; "
+        "object-src 'none'; "
+        f"frame-ancestors {frame_ancestors}"
+    )
+    if sandbox:
+        policy += "; sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox allow-modals"
+    return policy
 
 
 def sanitize_usercontent_html(raw_html: str) -> str:
@@ -571,20 +646,6 @@ def create_usercontent_app(
     def _sign_media_token(*, account_id: int, kb_id: int, visibility_epoch: int, key: str, expires_in: int) -> str:
         return create_media_capability_token(account_id=account_id, kb_id=kb_id, visibility_epoch=visibility_epoch, key=key, expires_in=expires_in, secret_service=secret_service)
 
-    def _is_document_pending(doc_id_val: int | str) -> bool:
-        if not db_path or not db_path.exists():
-            return False
-        conn = dbm.connect_existing(db_path, readonly=True)
-        try:
-            row = conn.execute("SELECT COALESCE(extraction_status, 'extracted') FROM documents WHERE id = ?", (str(doc_id_val),)).fetchone()
-            if row is None and isinstance(doc_id_val, int):
-                row = conn.execute("SELECT COALESCE(extraction_status, 'extracted') FROM documents WHERE id = ?", (doc_id_val,)).fetchone()
-            return row is not None and str(row[0] or "extracted") == "pending"
-        except sqlite3.OperationalError:
-            return False
-        finally:
-            conn.close()
-
     def _resolve_document_and_theme(doc_id_val: int | str) -> tuple[dict[str, Any], dict[str, Any]] | None:
         if not db_path or not db_path.exists():
             return None
@@ -774,114 +835,52 @@ def create_usercontent_app(
         return remote_item_response(content_html=item["content_html"], attachments=item["attachments"], language=item["language"], frame_ancestors=app_origin, extra_headers={"x-robots-tag": "noindex, nofollow"}, media_url=media_url, media_source=media_origin)
 
     async def presentation_route(request: Any) -> Response:
-        doc_id_param = request.query_params.get("id", "").strip()
-        doc_dict: dict[str, Any] | None = None
-        theme_dict: dict[str, Any] | None = None
-        doc_id: int | None = None
+        """``GET /p/presentation?id={document ID}[&token={viewing token}]``: the compiled deck of a document (security review XSS-1).
 
-        if doc_id_param:
-            if _is_document_pending(doc_id_param):
-                return PlainTextResponse("Document not found", status_code=404)
-            try:
-                doc_id = int(doc_id_param)
-            except ValueError:
-                doc_id = None
-            resolved = _resolve_document_and_theme(doc_id if doc_id is not None else doc_id_param)
-            if resolved is not None:
-                doc_dict, theme_dict = resolved
-                if doc_id is None:
-                    doc_id = doc_dict.get("id")
+        The document must have the form of a document ID and a knowledge base row; a pending document is not found. A document of a private knowledge base, and a hidden document, need a valid viewing token (``presentation_viewing_token``, made by the app after its access check). The file is ``presentations/<kb_id>/<doc_id>.html``. Only the scripts of the converter and the HUD get the nonce (``nonce_trusted_deck_scripts``).
+        """
+        doc_id = request.query_params.get("id", "").strip()
+        if not is_document_id(doc_id):
+            return PlainTextResponse("Not Found", status_code=404)
+        binding = load_presentation_binding(db_path, doc_id)
+        if binding is None:
+            return PlainTextResponse("Not Found", status_code=404)
+        if binding["private"]:
+            token = request.query_params.get("token", "")
+            if not token:
+                return PlainTextResponse("Forbidden: viewing token required for private presentation", status_code=403)
+            if not verify_viewing_token(token=token, account_id=binding["account_id"], kb_id=binding["kb_id"], doc_id=doc_id, visibility_epoch=binding["visibility_epoch"], secret_service=secret_service, now=now() if now is not None else None):
+                return PlainTextResponse("Forbidden: invalid or expired viewing token", status_code=403)
 
-        if doc_dict is not None and theme_dict is not None and doc_id is not None:
-            account_id = theme_dict.get("account_id") or 1
-            kb_id = theme_dict.get("id") or 0
-            visibility_epoch = theme_dict.get("visibility_epoch") or 1
-            is_theme_public = bool(theme_dict.get("is_public", 1))
-            is_hidden = bool(doc_dict.get("hidden", 0))
-            is_private = (not is_theme_public) or is_hidden
-
-            if is_private:
-                token = request.query_params.get("token") or request.query_params.get("s")
-                if not token and "sig" in request.query_params and "exp" in request.query_params:
-                    token = f"{request.query_params['exp']}.{request.query_params['sig']}"
-                if not token:
-                    return PlainTextResponse("Forbidden: viewing token required for private presentation", status_code=403)
-                cur_now = now() if now is not None else None
-                is_valid = verify_viewing_token(
-                    token=token,
-                    account_id=account_id,
-                    kb_id=kb_id,
-                    doc_id=doc_id,
-                    visibility_epoch=visibility_epoch,
-                    secret_service=secret_service,
-                    now=cur_now,
-                )
-                if not is_valid:
-                    return PlainTextResponse("Forbidden: invalid or expired viewing token", status_code=403)
-
+        pres_file = presentation_file(Path(getattr(settings, "data_dir", "data")), binding["kb_id"], doc_id, ".html")
+        if not pres_file.is_file():
+            return PlainTextResponse("Not Found", status_code=404)
+        content = pres_file.read_text(encoding="utf-8")
+        content = get_document_renderer().transform_media_urls_in_html(
+            content,
+            is_public=not binding["private"],
+            account_id=binding["account_id"],
+            kb_id=binding["kb_id"],
+            visibility_epoch=binding["visibility_epoch"],
+            roles=roles,
+            token_signer=_sign_media_token,
+        )
         nonce = secrets.token_urlsafe(16)
-        slide_theme = request.query_params.get("slide_theme") or request.query_params.get("presentation_theme") or "night"
-
-        # Check compiled presentation on disk
-        data_dir_path = Path(getattr(settings, "data_dir", "data"))
-        pres_file = data_dir_path / "presentations" / f"{doc_id_param}.html" if doc_id_param else None
-
-        if pres_file and pres_file.is_file():
-            content = pres_file.read_text(encoding="utf-8")
-            content = get_document_renderer().transform_media_urls_in_html(
-                content,
-                is_public=not is_private,
-                account_id=account_id if doc_dict else 1,
-                kb_id=kb_id if doc_dict else 0,
-                visibility_epoch=visibility_epoch if doc_dict else 1,
-                roles=roles,
-                token_signer=_sign_media_token,
-            )
-            deck_html = re.sub(r"<script(?![^>]*\bnonce=)", f'<script nonce="{nonce}"', content)
-        else:
-            title = html.escape(doc_dict.get("title") if doc_dict else "Presentation")
-            deck_html = f"""<!DOCTYPE html>
-<html lang="ko">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>{title}</title>
-<link rel="stylesheet" href="/static/vendor/reveal.js/dist/reset.css">
-<link rel="stylesheet" href="/static/vendor/reveal.js/dist/reveal.css">
-<link rel="stylesheet" href="/static/vendor/reveal.js/dist/theme/{html.escape(slide_theme)}.css">
-</head>
-<body>
-<div class="reveal">
-  <div class="slides">
-    <section>
-      <h2>{title}</h2>
-      <p>Presentation deck</p>
-    </section>
-  </div>
-</div>
-<script src="/static/vendor/reveal.js/dist/reveal.js"></script>
-<script nonce="{nonce}">
-Reveal.initialize({{ hash: true, slideNumber: true }});
-</script>
-</body>
-</html>"""
+        deck_html = get_slide_renderer().nonce_trusted_deck_scripts(content, nonce)
 
         media_host = getattr(roles, "media", None) if roles else None
-        media_part = f" {scheme}://{media_host}" if media_host else ""
-        csp = (
-            "default-src 'self'; "
-            f"script-src {usercontent_origin} 'nonce-{nonce}'; "
-            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-            "font-src 'self' data: https://fonts.gstatic.com; "
-            f"img-src 'self' data: https:{media_part}; "
-            f"media-src 'self' data: https:{media_part}; "
-            f"frame-ancestors {app_origin};"
+        csp = deck_content_security_policy(
+            nonce,
+            media_source=f"{scheme}://{media_host}" if media_host else None,
+            # The HUD prints the deck in a frame of the deck itself.
+            frame_ancestors=f"{app_origin} {usercontent_origin}",
+            sandbox=False,
         )
         headers = {
             "content-security-policy": csp,
             "x-content-type-options": "nosniff",
-            "cache-control": "no-cache",
-            "access-control-allow-origin": "*",
+            "cache-control": "private, no-store",
+            "referrer-policy": "no-referrer",
         }
         return HTMLResponse(deck_html, headers=headers)
 

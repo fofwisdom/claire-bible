@@ -171,7 +171,7 @@ def test_presentation_endpoints_gated_by_theme_flag(tmp_path: Path):
     )
     conn = dbm.connect(s.db_file)
     dbm.init_db(conn)
-    doc_id = "doc-gate-test"
+    doc_id = "doc_0d0000000001"
     doc = Document(id=doc_id, url="https://example.com/gate", title="Gate Test Document")
     dbm.insert_document(conn, doc)
     dbm.set_document_detail(conn, doc_id, detail="= Slide One\n== Title\nHello world", format="adoc")

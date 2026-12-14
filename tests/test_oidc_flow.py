@@ -1618,7 +1618,7 @@ def _reauth_member(env, username: str, sub: str) -> tuple[int, TestClient]:
     conn = dbm.connect_existing(env.settings.db_file)
     try:
         token = accounts_store.create_account_session(conn, account_id=member_id, scope="owner")
-        conn.execute("UPDATE auth_sessions SET authenticated_at = authenticated_at - 3600 WHERE session_token = ?", (token,))
+        conn.execute("UPDATE auth_sessions SET authenticated_at = authenticated_at - 3600 WHERE session_token = ?", (dbm.hash_session_token(token),))
         conn.commit()
     finally:
         conn.close()
@@ -1996,7 +1996,7 @@ def _idp_sign_in(env, sub: str, *, sid: str | None, entry: str = "google") -> tu
 def _session_alive(env, token: str) -> bool:
     conn = dbm.connect_existing(env.settings.db_file)
     try:
-        return conn.execute("SELECT 1 FROM auth_sessions WHERE session_token = ?", (token,)).fetchone() is not None
+        return conn.execute("SELECT 1 FROM auth_sessions WHERE session_token = ?", (dbm.hash_session_token(token),)).fetchone() is not None
     finally:
         conn.close()
 
@@ -2018,14 +2018,14 @@ def test_idp_session_has_a_maximum_age_and_an_idp_record(test_env):
     admin_token = _login_admin(test_env)
     conn = dbm.connect_existing(test_env.settings.db_file)
     try:
-        row = conn.execute("SELECT created_at, expires_at, max_expires_at FROM auth_sessions WHERE session_token = ?", (token,)).fetchone()
+        row = conn.execute("SELECT created_at, expires_at, max_expires_at FROM auth_sessions WHERE session_token = ?", (dbm.hash_session_token(token),)).fetchone()
         assert row["max_expires_at"] == row["created_at"] + 43200 == row["expires_at"]
-        assert conn.execute("SELECT max_expires_at FROM auth_sessions WHERE session_token = ?", (admin_token,)).fetchone()[0] is None
+        assert conn.execute("SELECT max_expires_at FROM auth_sessions WHERE session_token = ?", (dbm.hash_session_token(admin_token),)).fetchone()[0] is None
     finally:
         conn.close()
     auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
     try:
-        record = auth_conn.execute("SELECT account_id, provider_id, iss, sub, sid, id_token, expires_at FROM idp_sessions WHERE session_nonce = ?", (token,)).fetchone()
+        record = auth_conn.execute("SELECT account_id, provider_id, iss, sub, sid, id_token, expires_at FROM idp_sessions WHERE session_nonce = ?", (dbm.hash_session_token(token),)).fetchone()
     finally:
         auth_conn.close()
     assert tuple(record)[:6] == (member_id, "google", "https://accounts.google.com", "max-age-sub", "sid-1", "id-token-of-max-age-sub-sid-1")
@@ -2077,7 +2077,7 @@ def test_backchannel_logout_by_sid_and_by_sub(test_env):
         conn.close()
     auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
     try:
-        assert [r[0] for r in auth_conn.execute("SELECT session_nonce FROM idp_sessions ORDER BY session_nonce")] == [session_other]
+        assert [r[0] for r in auth_conn.execute("SELECT session_nonce FROM idp_sessions ORDER BY session_nonce")] == [dbm.hash_session_token(session_other)]
     finally:
         auth_conn.close()
 
@@ -2478,7 +2478,7 @@ def test_session_end_review_points(test_env, monkeypatch):
     token = str(person.cookies.get("claire_session"))
     conn = dbm.connect_existing(test_env.settings.db_file)
     try:
-        row = conn.execute("SELECT created_at, max_expires_at FROM auth_sessions WHERE session_token = ?", (token,)).fetchone()
+        row = conn.execute("SELECT created_at, max_expires_at FROM auth_sessions WHERE session_token = ?", (dbm.hash_session_token(token),)).fetchone()
         assert row["max_expires_at"] == row["created_at"] + 43200
         # The token exchange of a sign-in link refuses this session.
         assert dbm.exchange_session_token(conn, token) is None
@@ -2486,7 +2486,7 @@ def test_session_end_review_points(test_env, monkeypatch):
         conn.close()
     auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
     try:
-        assert tuple(auth_conn.execute("SELECT sub, sid, id_token FROM idp_sessions WHERE session_nonce = ?", (token,)).fetchone()) == ("signup-session-sub", "sid-signup", "id-token-of-the-signup")
+        assert tuple(auth_conn.execute("SELECT sub, sid, id_token FROM idp_sessions WHERE session_nonce = ?", (dbm.hash_session_token(token),)).fetchone()) == ("signup-session-sub", "sid-signup", "id-token-of-the-signup")
         assert auth_conn.execute("SELECT COUNT(*) FROM idp_pending_signups").fetchone()[0] == 0
         # 2. The person has no link now (the trust is off and the link is removed): a logout by `sub` still finds the session by its IdP record.
         auth_conn.execute("DELETE FROM account_identities WHERE sub = 'signup-session-sub'")
@@ -2571,7 +2571,7 @@ def test_step_up_settings_of_the_idp_entry(test_env):
     member, old_token = _idp_sign_in(test_env, "reauth-new-sub", sid="sid-old")
     conn = dbm.connect_existing(test_env.settings.db_file)
     try:
-        conn.execute("UPDATE auth_sessions SET authenticated_at = authenticated_at - 3600 WHERE session_token = ?", (old_token,))
+        conn.execute("UPDATE auth_sessions SET authenticated_at = authenticated_at - 3600 WHERE session_token = ?", (dbm.hash_session_token(old_token),))
         conn.commit()
     finally:
         conn.close()
@@ -2590,7 +2590,7 @@ def test_step_up_settings_of_the_idp_entry(test_env):
     assert new_token != old_token and _session_alive(test_env, new_token)
     auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
     try:
-        assert tuple(auth_conn.execute("SELECT account_id, sid, id_token FROM idp_sessions WHERE session_nonce = ?", (new_token,)).fetchone()) == (member_id, "sid-new", "id-token-after-reauth")
+        assert tuple(auth_conn.execute("SELECT account_id, sid, id_token FROM idp_sessions WHERE session_nonce = ?", (dbm.hash_session_token(new_token),)).fetchone()) == (member_id, "sid-new", "id-token-after-reauth")
     finally:
         auth_conn.close()
     assert member.post("/api/me/username", json={"username": "reauth_new_name"}, headers=_SAME_ORIGIN).status_code == 200

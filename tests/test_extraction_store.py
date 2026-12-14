@@ -15,7 +15,7 @@ import pytest
 
 from claire.core.config import Settings
 from claire.extract.frame import format_entity_frame
-from claire.extract.prompts import classify_watch_prompt, doc_to_prompt, judge_relationship_prompt, judge_same_entity_prompt
+from claire.extract.prompts import classify_watch_prompt, doc_to_prompt, judge_relationship_prompt, judge_same_entity_prompt, watch_prompt_body
 from claire.extract.provider import BridgeTargetSpec, ExtractedEntity, ExtractedRelation, ExtractionContent, MergeCandidate, RelationJudgement, WatchClassification
 from claire.ingest import extraction_store as es
 from claire.ontology.base import Document, Entity, Relation
@@ -576,8 +576,9 @@ def test_builders_give_the_api_inputs_and_the_server_prompts(conn: sqlite3.Conne
     assert relation.request_id == es.relation_request_id("ent_seed_acme", "ent_seed_tool", relation.prompt)
     doc = Document(id=DOC.id, title=DOC.title, raw_text="순위표 " * 2000, source_type="text", content_hash=DOC.content_hash)
     watch = es.build_watch_request(doc)
-    # The body of the watch prompt is the body that the Gemini provider used before PP3.
-    assert watch.prompt == classify_watch_prompt(doc_to_prompt(doc)[:4000])
+    # The body of the watch prompt is the body of the Gemini provider: the first 4000 characters of the document text, inside the untrusted frame of doc_to_prompt (security review LLM-1).
+    assert watch.prompt == classify_watch_prompt(watch_prompt_body(doc))
+    assert watch.prompt.endswith("\n</untrusted_source_document>") and doc_to_prompt(doc).split("CONTENT:\n", 1)[1].startswith(watch_prompt_body(doc).split("CONTENT:\n", 1)[1].removesuffix("\n</untrusted_source_document>"))
     assert (watch.request_id, watch.document_id) == (es.watch_request_id(DOC.id, DOC.content_hash, watch.prompt), DOC.id)
     # A personal knowledge base has no knowledge type (U1).
     assert plan.knowledge_type is None

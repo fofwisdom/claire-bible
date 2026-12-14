@@ -33,7 +33,7 @@ def _memory_db() -> sqlite3.Connection:
 async def test_unauthored_presentation_compile_strictly_fails(tmp_path: Path):
     """Fallback has been completely removed. Compiling unauthored doc strictly raises ValueError and sets failed."""
     conn = _memory_db()
-    doc_id = "doc_unauthored_test"
+    doc_id = "doc_0a0000000001"
     conn.execute(
         """
         INSERT INTO documents (id, title, url, detail, detail_format)
@@ -47,7 +47,7 @@ async def test_unauthored_presentation_compile_strictly_fails(tmp_path: Path):
     with pytest.raises(ValueError, match="no authored presentation source"):
         await svc.compile_presentation(conn, doc_id)
 
-    record = dbm.get_document_presentation(conn, doc_id)
+    record = dbm.get_document_presentation(conn, doc_id, kb_id=0)
     assert record is not None
     assert record["status"] == "failed"
     assert "LLM 생성을 먼저 실행해야 합니다" in (record["error_message"] or "")
@@ -115,7 +115,7 @@ def test_presentation_db_lifecycle():
     conn = _memory_db()
 
     # 1. Insert dummy document
-    doc_id = "doc_test123"
+    doc_id = "doc_0a0000000002"
     conn.execute(
         """
         INSERT INTO documents (id, title, url, detail, detail_format)
@@ -129,6 +129,7 @@ def test_presentation_db_lifecycle():
     dbm.save_document_presentation(
         conn,
         document_id=doc_id,
+        kb_id=0,
         content_hash="hash123",
         cache_key="cache123",
         file_path="/tmp/test123.html",
@@ -140,7 +141,7 @@ def test_presentation_db_lifecycle():
         compile_duration_ms=250,
     )
 
-    record = dbm.get_document_presentation(conn, doc_id)
+    record = dbm.get_document_presentation(conn, doc_id, kb_id=0)
     assert record is not None
     assert record["document_id"] == doc_id
     assert record["content_hash"] == "hash123"
@@ -150,18 +151,18 @@ def test_presentation_db_lifecycle():
     assert record["compile_duration_ms"] == 250
 
     # 3. Test status update
-    dbm.update_document_presentation_status(conn, doc_id, "compiling")
-    updated = dbm.get_document_presentation(conn, doc_id)
+    dbm.update_document_presentation_status(conn, doc_id, "compiling", kb_id=0)
+    updated = dbm.get_document_presentation(conn, doc_id, kb_id=0)
     assert updated["status"] == "compiling"
 
     # 4. Invalidate when set_document_detail is called
     dbm.set_document_detail(conn, doc_id, "New Detail Text", format="adoc")
-    after_detail_update = dbm.get_document_presentation(conn, doc_id)
+    after_detail_update = dbm.get_document_presentation(conn, doc_id, kb_id=0)
     assert after_detail_update["status"] == "stale"
 
     # 5. Delete
     assert dbm.delete_document_presentation(conn, doc_id) is True
-    assert dbm.get_document_presentation(conn, doc_id) is None
+    assert dbm.get_document_presentation(conn, doc_id, kb_id=0) is None
 
 
 @pytest.mark.asyncio
@@ -170,7 +171,7 @@ async def test_presentation_service_with_real_or_mock_compiler(tmp_path: Path):
     conn = dbm.connect(db_file)
     try:
         dbm.init_db(conn)
-        doc_id = "doc_presentation_service"
+        doc_id = "doc_0a0000000003"
 
         detail_adoc = """= Service Test
 == Chapter 1: Introduction
@@ -228,7 +229,7 @@ def test_api_presentation_endpoints(tmp_path: Path):
     conn.row_factory = sqlite3.Row
     dbm.init_db(conn)
 
-    doc_id = "doc_api_test"
+    doc_id = "doc_0a0000000004"
     detail_adoc = """= API Test
 == Overview
 A test slide for API routes.
@@ -264,7 +265,7 @@ A test slide for API routes.
 
         # 2. Trigger generation
         with patch.object(get_slide_renderer(), "compile_presentation_html", new_callable=AsyncMock) as mock_compile:
-            target_file = tmp_path / "presentations" / f"{doc_id}.html"
+            target_file = tmp_path / "presentations" / "0" / f"{doc_id}.html"
             target_file.parent.mkdir(parents=True, exist_ok=True)
             target_file.write_text("<!DOCTYPE html><html><body><h1>Slide Test</h1></body></html>")
             mock_compile.return_value = (target_file, 150)
@@ -305,7 +306,7 @@ def test_presentation_cli_generate_and_status(tmp_path: Path):
     db_file = tmp_path / "test_cli.db"
     conn = dbm.connect(db_file)
     dbm.init_db(conn)
-    doc_id = "doc_cli_pres"
+    doc_id = "doc_0a0000000005"
     conn.execute(
         "INSERT INTO documents (id, title, url, canonical_url, detail, fetched_at) VALUES (?, ?, ?, ?, ?, ?)",
         (doc_id, "CLI Presentation Title", "https://example.com/pres", "https://example.com/pres", "= Sample Title\n== Section 1\nContent", 1700000000),
@@ -318,7 +319,7 @@ def test_presentation_cli_generate_and_status(tmp_path: Path):
         mock_settings.return_value = (s, None)
 
         with patch.object(get_slide_renderer(), "compile_presentation_html", new_callable=AsyncMock) as mock_compile:
-            target_file = tmp_path / "presentations" / f"{doc_id}.html"
+            target_file = tmp_path / "presentations" / "0" / f"{doc_id}.html"
             target_file.parent.mkdir(parents=True, exist_ok=True)
             target_file.write_text("<!DOCTYPE html><html><body><h1>Slide Test</h1></body></html>")
             mock_compile.return_value = (target_file, 120)
@@ -419,7 +420,7 @@ def test_mock_provider_compose_presentation():
 
 def test_presentation_db_authoring_lifecycle():
     conn = _memory_db()
-    doc_id = "doc_authoring_1"
+    doc_id = "doc_0a0000000006"
     conn.execute(
         "INSERT INTO documents (id, title, url, detail, fetched_at) VALUES (?, ?, ?, ?, ?)",
         (doc_id, "Authoring Test", "https://example.com/auth", "= Doc Detail\nContent", 1700000000),
@@ -431,6 +432,7 @@ def test_presentation_db_authoring_lifecycle():
     dbm.save_presentation_adoc(
         conn,
         document_id=doc_id,
+        kb_id=0,
         presentation_adoc=test_adoc,
         content_hash="content_hash_123",
         adoc_hash="adoc_hash_abc",
@@ -447,10 +449,10 @@ def test_presentation_db_authoring_lifecycle():
     )
 
     # 2. Verify retrieval of presentation adoc and metadata
-    adoc_retrieved = dbm.get_presentation_adoc(conn, doc_id)
+    adoc_retrieved = dbm.get_presentation_adoc(conn, doc_id, kb_id=0)
     assert adoc_retrieved == test_adoc
 
-    meta = dbm.get_document_presentation(conn, doc_id)
+    meta = dbm.get_document_presentation(conn, doc_id, kb_id=0)
     assert meta is not None
     assert meta["presentation_adoc"] == test_adoc
     assert meta["adoc_hash"] == "adoc_hash_abc"
@@ -463,6 +465,7 @@ def test_presentation_db_authoring_lifecycle():
     dbm.save_document_presentation(
         conn,
         document_id=doc_id,
+        kb_id=0,
         content_hash="content_hash_123",
         cache_key="key123",
         file_path="/tmp/test_pres.html",
@@ -474,7 +477,7 @@ def test_presentation_db_authoring_lifecycle():
         compile_duration_ms=120,
     )
 
-    meta_compiled = dbm.get_document_presentation(conn, doc_id)
+    meta_compiled = dbm.get_document_presentation(conn, doc_id, kb_id=0)
     assert meta_compiled is not None
     assert meta_compiled["status"] == "ready"
     assert meta_compiled["file_size"] == 2048
@@ -492,7 +495,7 @@ def test_presentation_cli_compose_and_compile(tmp_path: Path):
     db_file = tmp_path / "test_cli2.db"
     conn = dbm.connect(db_file)
     dbm.init_db(conn)
-    doc_id = "doc_cli_compose"
+    doc_id = "doc_0a0000000007"
     conn.execute(
         "INSERT INTO documents (id, title, url, canonical_url, detail, fetched_at) VALUES (?, ?, ?, ?, ?, ?)",
         (doc_id, "CLI Compose Title", "https://example.com/comp", "https://example.com/comp", "= Doc Title\n== Chapter 1\nDetail content", 1700000000),
@@ -505,7 +508,7 @@ def test_presentation_cli_compose_and_compile(tmp_path: Path):
         mock_settings.return_value = (s, None)
 
         with patch.object(get_slide_renderer(), "compile_presentation_html", new_callable=AsyncMock) as mock_compile:
-            target_file = tmp_path / "presentations" / f"{doc_id}.html"
+            target_file = tmp_path / "presentations" / "0" / f"{doc_id}.html"
             target_file.parent.mkdir(parents=True, exist_ok=True)
             target_file.write_text("<!DOCTYPE html><html><body><h1>Slide Deck</h1></body></html>")
             mock_compile.return_value = (target_file, 110)
@@ -526,7 +529,7 @@ def test_presentation_cli_compose_and_compile(tmp_path: Path):
             assert ret_comp == 0
 
             # 2. Check adoc file exists on disk
-            adoc_file = tmp_path / "presentations" / f"{doc_id}.adoc"
+            adoc_file = tmp_path / "presentations" / "0" / f"{doc_id}.adoc"
             assert adoc_file.exists()
             assert "= CLI Compose Title" in adoc_file.read_text(encoding="utf-8")
 
@@ -549,7 +552,7 @@ def test_api_presentation_compose_and_adoc(tmp_path: Path):
     conn.row_factory = sqlite3.Row
     dbm.init_db(conn)
 
-    doc_id = "doc_api_compose"
+    doc_id = "doc_0a0000000008"
     detail_adoc = "= API Compose Test\n== Section 1\nContent for API presentation."
     conn.execute(
         "INSERT INTO documents (id, title, url, detail, detail_format) VALUES (?, ?, ?, ?, 'adoc')",
@@ -573,7 +576,7 @@ def test_api_presentation_compose_and_adoc(tmp_path: Path):
     app = create_app(s)
     with TestClient(app, base_url=s.public_url, raise_server_exceptions=False) as client:
         with patch.object(get_slide_renderer(), "compile_presentation_html", new_callable=AsyncMock) as mock_compile:
-            target_file = tmp_path / "presentations" / f"{doc_id}.html"
+            target_file = tmp_path / "presentations" / "0" / f"{doc_id}.html"
             target_file.parent.mkdir(parents=True, exist_ok=True)
             target_file.write_text("<!DOCTYPE html><html><body><h1>API Slide</h1></body></html>")
             mock_compile.return_value = (target_file, 130)
@@ -615,7 +618,7 @@ def test_document_detail_has_presentation(tmp_path):
     from claire.store import queries
 
     conn = _memory_db()
-    doc_id = "doc_presentation_check"
+    doc_id = "doc_0a0000000009"
     conn.execute(
         """
         INSERT INTO documents (id, title, url, detail, detail_format)
@@ -635,6 +638,7 @@ def test_document_detail_has_presentation(tmp_path):
     dbm.save_document_presentation(
         conn,
         document_id=doc_id,
+        kb_id=0,
         content_hash="h1",
         cache_key="k1",
         file_path=str(fake_path),
@@ -752,7 +756,7 @@ def test_presentation_option_a_and_async_generation(tmp_path: Path):
     conn.row_factory = sqlite3.Row
     dbm.init_db(conn)
 
-    doc_id = "doc_option_a_test"
+    doc_id = "doc_0a000000000a"
     detail_adoc = "= Option A Test\n== Section 1\nContent for slide.\n"
     conn.execute(
         """
@@ -777,7 +781,7 @@ def test_presentation_option_a_and_async_generation(tmp_path: Path):
     KnowledgeBaseManager(s).update_kb(0, presentation_enabled=True)
     app = create_app(s)
     # The patch stays active until the client closes: the request with wait=false starts the generation as a background task, and the client waits for that task at exit. A patch that ends earlier lets the task call the real compiler, and the test then waits without end.
-    target_file = tmp_path / "presentations" / f"{doc_id}.html"
+    target_file = tmp_path / "presentations" / "0" / f"{doc_id}.html"
     target_file.parent.mkdir(parents=True, exist_ok=True)
     target_file.write_text("<!DOCTYPE html><html><body><h1>Async Option A</h1></body></html>")
     with patch.object(get_slide_renderer(), "compile_presentation_html", new_callable=AsyncMock) as mock_compile, TestClient(app, base_url=s.public_url, raise_server_exceptions=False) as client:
@@ -843,7 +847,7 @@ def test_prepare_presentation_adoc_header_attributes():
 def test_presentation_metadata_is_ready(tmp_path: Path):
     """Verify get_presentation_metadata populates is_ready properly."""
     conn = _memory_db()
-    doc_id = "doc_meta_test"
+    doc_id = "doc_0a000000000b"
     conn.execute(
         "INSERT INTO documents (id, title, url, detail, detail_format) VALUES (?, 'T', 'U', 'D', 'adoc')",
         (doc_id,),
@@ -859,6 +863,7 @@ def test_presentation_metadata_is_ready(tmp_path: Path):
     dbm.save_document_presentation(
         conn,
         document_id=doc_id,
+        kb_id=0,
         content_hash="h",
         cache_key="k",
         file_path="/tmp/f.html",
@@ -873,6 +878,7 @@ def test_presentation_metadata_is_ready(tmp_path: Path):
     dbm.save_document_presentation(
         conn,
         document_id=doc_id,
+        kb_id=0,
         content_hash="h",
         cache_key="k",
         file_path="/tmp/f.html",
@@ -887,6 +893,7 @@ def test_presentation_metadata_is_ready(tmp_path: Path):
     dbm.save_document_presentation(
         conn,
         document_id=doc_id,
+        kb_id=0,
         content_hash="h",
         cache_key="k",
         file_path="/tmp/f.html",

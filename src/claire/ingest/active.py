@@ -272,6 +272,40 @@ def get_active_jobs(data_dir: Path | str | None = None, account_id: int | None =
     return jobs[:_MAX_EXPENSIVE_JOBS]
 
 
+# Fields of a job that only the account of the job gets: the raw payload (a URL, a file path, or the text of a note) and the internal account and inbox IDs.
+_OWNER_ONLY_JOB_FIELDS = ("payload", "account_id", "inbox_id")
+
+
+def jobs_for_requester(
+    jobs: list[dict[str, Any]],
+    *,
+    account_id: int | None,
+    kb_id: int,
+    sees_kb_jobs: bool,
+) -> list[dict[str, Any]]:
+    """Return the jobs that one requester may see, in the order of ``jobs``.
+
+    - A job of the requester's account (``_job_matches_account``): the full job.
+    - When ``sees_kb_jobs`` is true, another job of the knowledge base ``kb_id``: a copy without ``_OWNER_ONLY_JOB_FIELDS``. The caller sets ``sees_kb_jobs`` only for a requester who sees the hidden documents of that knowledge base.
+    - Each other job is not returned. ``account_id`` None (an anonymous requester) has no own jobs.
+    """
+    visible: list[dict[str, Any]] = []
+    for job in jobs:
+        if account_id is not None and _job_matches_account(job, account_id):
+            visible.append(job)
+            continue
+        if not sees_kb_jobs:
+            continue
+        try:
+            job_kb_id = int(job.get("kb_id") or 0)
+        except (TypeError, ValueError):
+            continue
+        if job_kb_id != kb_id:
+            continue
+        visible.append({key: value for key, value in job.items() if key not in _OWNER_ONLY_JOB_FIELDS})
+    return visible
+
+
 def get_active_jobs_for_account(
     account_id: int,
     data_dir: Path | str | None = None,

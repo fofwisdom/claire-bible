@@ -37,6 +37,7 @@ from ...feeds import discover as discover_mod
 from ...feeds import opml as opml_mod
 from ...feeds import poller
 from ...feeds.fetch import FeedFetcher
+from ...ingest.fetchers.http import run_outbound
 from ...store import feeds as feeds_store
 from .. import usercontent
 from ..principal import request_principal
@@ -197,7 +198,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
             if feed_id is None:
                 return json_error(400, "invalid_request", fields=["feed_id"])
         fetcher = FeedFetcher.from_settings(_settings(ctx))
-        result = await asyncio.to_thread(poller.poll_account, ctx.client_db_file, account_id, fetcher=fetcher, feed_id=feed_id)
+        # Feed fetches run in the outbound thread pool (run_outbound), not in the default executor.
+        result = await run_outbound(poller.poll_account, ctx.client_db_file, account_id, fetcher=fetcher, feed_id=feed_id)
         if not result["found"]:
             return json_error(404, "feed_not_found")
         result.pop("found")
@@ -364,7 +366,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         except ValueError:
             return json_error(400, "invalid_url")
         fetcher = FeedFetcher.from_settings(_settings(ctx))
-        result = await asyncio.to_thread(discover_mod.discover, fetcher, url, now=time.time())
+        result = await run_outbound(discover_mod.discover, fetcher, url, now=time.time())
         known = {feed["url"] for feed in await _run(lambda conn: feeds_store.list_feeds(conn, account_id))}
         for feed in result["feeds"]:
             try:

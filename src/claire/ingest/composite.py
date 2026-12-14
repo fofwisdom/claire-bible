@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from ..core.config import Settings, get_settings
 from ..ontology.base import Document, SourceAttachment
-from .fetchers.textfile import fetch_file
+from .fetchers.textfile import fetch_file_bytes
 from .normalize import content_hash
 from .router import fetch as router_fetch
 
@@ -39,7 +39,8 @@ def fetch_composite_components(
     if not file_bytes:
         raise FetchError(f"첨부 파일이 비어 있습니다 (0 bytes): {file_name}")
 
-    file_doc = fetch_file(str(file_path), full_content=full_content)
+    # The attachment is the file that the server kept; parse its bytes (no ``.odt`` sibling rule). The link goes through the network-safe router.
+    file_doc = fetch_file_bytes(file_bytes, filename=file_path.name, full_content=full_content)
     if file_bytes and file_doc.meta is not None:
         file_doc.meta.setdefault("byte_length", len(file_bytes))
 

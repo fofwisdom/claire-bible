@@ -193,6 +193,15 @@ def is_valid_speech_vtt(text: str) -> bool:
     return letters >= 20
 
 
+def _check_caption_url(url: Any) -> None:
+    """Check the URL of a caption track before yt-dlp downloads it, with the guard of the media fetcher (``video.check_media_url``) and the settings of the job. Raise ``FetchError``."""
+    from ...core.config import get_settings
+    from .base import fetch_settings
+    from .video import check_media_url
+
+    check_media_url(str(url or ""), fetch_settings(None, get_settings))
+
+
 def _read_caption(candidate: CaptionCandidate, ydl: Any, info: dict[str, Any]) -> str:
     data = candidate.track.get("data")
     if data is not None:
@@ -208,6 +217,7 @@ def _read_caption(candidate: CaptionCandidate, ydl: Any, info: dict[str, Any]) -
     known_size = track.get("filesize") or track.get("filesize_approx")
     if isinstance(known_size, (int, float)) and known_size > MAX_CAPTION_BYTES:
         raise ValueError("caption exceeds size limit")
+    _check_caption_url(track.get("url"))
 
     ext = candidate.format if _SAFE_EXT_RE.fullmatch(candidate.format) else "vtt"
     with tempfile.TemporaryDirectory(prefix="claire_caption_") as temp_dir:

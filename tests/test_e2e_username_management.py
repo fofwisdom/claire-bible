@@ -15,7 +15,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from claire.api import federation_routes, server
-from claire.api.federation_internal import INTERNAL_PREFIX, SIGNATURE_HEADER, TIMESTAMP_HEADER, create_internal_federation_app, ensure_service_key, load_service_key, service_key_path, sign_request
+from claire.api.federation_internal import AUDIENCE_FEDERATION_API, INTERNAL_PREFIX, create_internal_federation_app, ensure_service_key, load_service_key, service_key_path, signed_headers
 from claire.store import accounts as accounts_store
 from claire.store import auth_db
 from claire.store import db as dbm
@@ -67,9 +67,7 @@ def _cookie_session(response) -> str:
 def _sign_internal_call(settings: _Settings, internal_client: TestClient, path: str, now_ts: float):
     ensure_service_key(service_key_path(settings.data_dir))
     key = load_service_key(service_key_path(settings.data_dir))
-    ts = str(int(now_ts))
-    sig = sign_request(key, "GET", path, ts, b"")
-    return internal_client.get(path, headers={TIMESTAMP_HEADER: ts, SIGNATURE_HEADER: sig})
+    return internal_client.get(path, headers=signed_headers(key, "GET", path, b"", audience=AUDIENCE_FEDERATION_API, now=now_ts))
 
 
 @pytest.fixture(autouse=True)
@@ -170,7 +168,7 @@ def test_e2e_case_preserving_usernames_and_rename_lifecycle(tmp_path: Path) -> N
         # 6. Stale step-up cannot change username until POST /api/auth/reauth runs.
         conn = dbm.connect_existing(settings.db_file)
         try:
-            conn.execute("UPDATE auth_sessions SET authenticated_at=? WHERE session_token=?", (time.time() - 3600.0, nasa_session))
+            conn.execute("UPDATE auth_sessions SET authenticated_at=? WHERE session_token=?", (time.time() - 3600.0, dbm.hash_session_token(nasa_session)))
             conn.commit()
         finally:
             conn.close()

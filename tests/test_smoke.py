@@ -100,7 +100,7 @@ def test_entity_roundtrip_and_dedup_lookup():
     conn = _mem_db()
     ent = Entity(type="Tool", name="Claude Code", observations=["cli agent"])
     dbm.upsert_entity(conn, ent)
-    got = dbm.get_entity(conn, ent.id)
+    got = dbm.get_entity(conn, ent.id, kb_id=dbm.ANY_KB)
     assert got is not None and got.name == "Claude Code"
     # 정규화 이름으로 재발견 (해소의 기반)
     found = dbm.find_entities_by_norm(conn, normalize_name("claude code"))
@@ -126,7 +126,7 @@ def test_fts_search():
     conn = _mem_db()
     e = Entity(type="Framework", name="Scrapling", observations=["adaptive web scraping framework"])
     dbm.upsert_entity(conn, e)
-    hits = dbm.fts_search(conn, "scraping")
+    hits = dbm.fts_search(conn, "scraping", kb_id=dbm.ANY_KB)
     assert e.id in hits
 
 

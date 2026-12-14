@@ -395,6 +395,13 @@ class Settings(BaseSettings):
     video_cache_ttl_sec: int = Field(
         default=259200, alias="CLAIRE_VIDEO_CACHE_TTL_SEC"
     )  # 3 days (사흘)
+    # Limits of a yt-dlp media download for STT: the largest play time and the largest size of the downloaded file.
+    video_max_duration_sec: int = Field(
+        default=14400, ge=1, alias="CLAIRE_VIDEO_MAX_DURATION_SEC"
+    )  # 4 hours
+    video_max_download_bytes: int = Field(
+        default=1073741824, ge=1, alias="CLAIRE_VIDEO_MAX_DOWNLOAD_BYTES"
+    )  # 1 GiB
 
     # --- Vision & Infographic Transcription (VLM) ---
     enable_vlm_transcription: bool = Field(

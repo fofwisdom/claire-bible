@@ -109,6 +109,8 @@ _URL_SECRET_RE = re.compile(
     r"signature|sig|session|password|share)=)[^&#\s]+",
     re.IGNORECASE,
 )
+# A capability in a request path (security.SECRET_PATH_TEMPLATES): the token of a support bundle or a graph bundle, an invitation code, a Silvercord token, an entity address token. The access log writes the route template for these paths since the security review AUTH-3; a log line from before that change still has the value, so the log tail of a bundle hides it. tests/test_access_log_path_redaction.py checks that each such route of ROUTE_POLICY is hidden.
+_PATH_TOKEN_RE = re.compile(r"(/(?:support/bundle|support/graph-bundle|invite|silvercord|entity)/)(?!\{)[^/?#\s\"'<>]+")
 BUNDLE_FORMAT_VERSION = 3
 _BUNDLE_REGISTRY_DIRNAME = ".registry"
 _BUNDLE_REGISTRY_FORMAT_VERSION = 1
@@ -365,6 +367,11 @@ def sanitize_sensitive_data(obj: Any) -> Any:
     return obj
 
 
+def redact_path_tokens(text: str) -> str:
+    """``text`` with ``***REDACTED***`` in place of each capability token in a request path (``_PATH_TOKEN_RE``)."""
+    return _PATH_TOKEN_RE.sub(r"\1***REDACTED***", text)
+
+
 def _iso_utc(timestamp: float | int | None) -> str | None:
     if timestamp is None:
         return None
@@ -408,7 +415,7 @@ def _tail_of_log(directory: Path, base_name: str, max_lines: int) -> list[str]:
 def collect_log_files(log_dir: Path, *, max_lines: int = LOG_TAIL_LINES) -> list[tuple[str, str]]:
     """``(<subdirectory>/<file>, text)`` for each log of the subdirectories of ``log_dir`` (``claire``, ``fedify``, ``edge``).
 
-    The text has the last ``max_lines`` lines without terminal color codes and with the masking of ``sanitize_sensitive_data``. The nginx time at the start of an ``edge`` line becomes the TR1 text.
+    The text has the last ``max_lines`` lines without terminal color codes, without the capability tokens of request paths (``redact_path_tokens``), and with the masking of ``sanitize_sensitive_data``. The nginx time at the start of an ``edge`` line becomes the TR1 text.
     A log whose file cannot be read is left out with a log message.
     """
     out: list[tuple[str, str]] = []
@@ -433,7 +440,7 @@ def collect_log_files(log_dir: Path, *, max_lines: int = LOG_TAIL_LINES) -> list
             lines = [_ANSI_ESCAPE_RE.sub("", line) for line in lines]
             if subdir == "edge":
                 lines = [_nginx_line_to_utc(line) for line in lines]
-            out.append((f"{subdir}/{base_name}", sanitize_sensitive_data("\n".join(lines))))
+            out.append((f"{subdir}/{base_name}", sanitize_sensitive_data(redact_path_tokens("\n".join(lines)))))
     return out
 
 
@@ -1860,7 +1867,7 @@ def create_support_bundle(
                                 "SELECT * FROM extractions WHERE document_id = ? ORDER BY id DESC",
                                 (target_doc_id,),
                             ).fetchall()
-                            latest_summary = dbm.latest_extraction_summary(conn, target_doc_id)
+                            latest_summary = dbm.latest_extraction_summary(conn, target_doc_id, kb_id=dbm.ANY_KB)
                             doc_entities = dbm.document_entities(conn, target_doc_id)
                             doc_relations = dbm.document_relations(conn, target_doc_id)
                             doc_proposals = dbm.document_proposals(conn, target_doc_id)

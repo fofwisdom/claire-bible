@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { MemoryKvStore } from "@fedify/fedify";
-import { InternalApi, signRequest as signInternalRequest } from "../src/internal_api.ts";
+import { AUDIENCE_FEDERATION_API, AUDIENCE_SIDECAR, InternalApi, NONCE_HEADER, signedHeaders, signRequest as signInternalRequest } from "../src/internal_api.ts";
 import { ACTIVITY_ACCEPT, CONFIG_CACHE_SECONDS, KEY_CACHE_SECONDS, KNOWLEDGE_SELF_CHECK_PATHS, SELF_CHECK_PATH, SELF_CHECK_TTL_SECONDS, Sidecar, SIDECAR_HEADER } from "../src/sidecar.ts";
 import { CLAIRE_HEADER, SELF_CHECK_HEADER } from "../src/probes.ts";
 import { fakeClaire, fixture, KEY } from "./fixtures.ts";
@@ -685,13 +685,23 @@ Deno.test("GET /internal/webfinger requires HMAC signature and resolves via ctx.
     return Promise.resolve(new Response("Not Found", { status: 404 }));
   };
   try {
-    const ts = String(fake.now);
-    const sig = await signInternalRequest(KEY, "GET", target, ts, new Uint8Array());
-    const ok = await sidecar.handle(new Request(`${LISTEN}${target}`, { headers: { "x-claire-timestamp": ts, "x-claire-signature": sig } }));
+    const headers = await signedHeaders(KEY, AUDIENCE_SIDECAR, "GET", target, new Uint8Array(), fake.now);
+    const ok = await sidecar.handle(new Request(`${LISTEN}${target}`, { headers }));
     assert.equal(ok.status, 200);
     const body = await ok.json();
     assert.equal(body.subject, "acct:alice@remote.example");
     assert.equal(body.links[0].template, "https://remote.example/authorize_interaction?uri={uri}");
+    // The same request again: the nonce was accepted before, so the sidecar refuses the replay.
+    assert.equal((await sidecar.handle(new Request(`${LISTEN}${target}`, { headers }))).status, 401);
+    // A request that is signed for the other direction (the audience of the Claire internal federation API) is refused.
+    const ts = String(fake.now);
+    const nonce = "0123456789abcdef0123456789abcdef";
+    const wrongAudience = await signInternalRequest(KEY, AUDIENCE_FEDERATION_API, "GET", target, ts, nonce, new Uint8Array());
+    assert.equal((await sidecar.handle(new Request(`${LISTEN}${target}`, { headers: { "x-claire-timestamp": ts, [NONCE_HEADER]: nonce, "x-claire-signature": wrongAudience } }))).status, 401);
+    // A request without a nonce is refused.
+    const noNonce = await signedHeaders(KEY, AUDIENCE_SIDECAR, "GET", target, new Uint8Array(), fake.now);
+    delete noNonce[NONCE_HEADER];
+    assert.equal((await sidecar.handle(new Request(`${LISTEN}${target}`, { headers: noNonce }))).status, 401);
   } finally {
     globalThis.fetch = realFetch;
   }

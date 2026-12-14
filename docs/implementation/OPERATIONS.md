@@ -76,7 +76,7 @@ Backfill and convergence details:
   - A new server starts in network mode: the first `claire migrate` writes the mode ([ACCOUNTS.md](ACCOUNTS.md) §2.1), and a new production server needs `CLAIRE_USERCONTENT_FQDN`. The reverse proxy checklist of `_print_install_summary` lists the app host and each role host.
   - On fresh `ops/cb_manuscript.py::command_install`, `_print_install_summary` prints the one-time setup link of the first administrator. The operator opens the link in a browser and finishes the administrator setup on `/setup`. The link operates one time and is valid for one hour; `./cb-manuscript app setup-link` makes a new link ([ACCOUNTS.md](ACCOUNTS.md) §5.1).
 
-`./cb-manuscript preflight` prints and verifies `CLAIRE_FQDN`, role hosts, `CLAIRE_TRUSTED_PROXIES` CIDRs, Docker Compose syntax, and `data/` permissions.
+`./cb-manuscript preflight` prints and verifies `CLAIRE_FQDN`, role hosts, `CLAIRE_TRUSTED_PROXIES` CIDRs, Docker Compose syntax, and `data/` permissions. In production it prints a warning when `CLAIRE_TRUSTED_PROXIES` is empty: behind the edge, all clients then share the address of the external reverse proxy for the sign-in failure limit and the other IP-keyed limits ([EXTERNAL_ACCESS.md](EXTERNAL_ACCESS.md)). The warning does not stop preflight and does not change `.env`.
 
 ### Log directory (`CB_LOG_DIR`)
 
@@ -269,6 +269,7 @@ Telegram의 Support Bundle 생성은 Compose 내부 owner 인증 API로 위임�
 | `data/run/federation.sock` | `api` 프로세스 (기동할 때마다) | 내부 연합 API의 Unix 소켓, 권한 0660. 정상 종료 때 지우고, 남아 있던 소켓 파일은 다음 기동 때 교체한다 |
 | `data/run/federation_heartbeat.json` | `api` 프로세스 | 사이드카가 마지막으로 보낸 heartbeat와 받은 시각. GF2·GF6이 읽는다. 120초보다 오래되면 검사 실패 |
 | `data/auth/fedify_service.key` | `claire migrate` | 내부 연합 API 서명용 서비스 키, 32바이트, 권한 0600. `fedify` 컨테이너에는 이 파일 하나만 읽기 전용으로 마운트된다 |
+| `data/auth/media_service.key` | `claire migrate` (`install`·`update`의 한 단계이므로 이전 버전 서버에도 자동으로 생긴다) | 미디어 데몬 요청 서명용 키, 32바이트, 권한 0600. `media` 컨테이너에는 이 파일 하나만 읽기 전용으로 마운트되며, 이 키로는 내부 연합 API에 서명할 수 없다 |
 | `data/fedify/fedify.db` (`-wal`, `-shm`) | 사이드카 | Fedify 캐시와 메시지 큐, 권한 0600. Claire는 이 파일을 읽지 않는다 |
 | `data/auth/auth.db`의 `actor_keys` | `api` 프로세스 (사이드카가 키를 처음 요청할 때) | 액터 키. 개인 키는 `master.key`로 암호화되어 있다 |
 | `data/auth/master.key` | The first process that needs it (`SecretService`), when `CLAIRE_SECRET_KEY` is empty. `claire migrate` does not make it | 32 bytes, mode 0600. The api and the workers can start at the same time on a new data folder: the new key goes to a temporary file, and a hard link puts it at the path only when no file is there; a process that loses reads the key of the winner (fix of 2026-11-26: before it, two processes could each write a key, and then the actor keys of one of them could not be decrypted, GF12 `actor_keys_decrypt_failed`). |
@@ -279,7 +280,7 @@ Telegram의 Support Bundle 생성은 Compose 내부 owner 인증 API로 위임�
 
 코드에서 확인한 현재 동작이다. 연합 파일을 위한 전용 규칙은 없다.
 
-- **서버 `backup`의 `data` component**: 제외 목록에 `run`, `fedify`, `auth/fedify_service.key`가 들어 있다. 따라서 소켓과 하트비트 파일, `data/fedify/fedify.db`(대기 중인 전달의 개인 키가 들어 있는 비밀 저장소), 서비스 키는 backup에 들어가지 않는다. restore 뒤에는 `claire migrate`가 새 서비스 키를 만들고, `cb-manuscript`가 `data/run/`과 `data/fedify/`를 다시 만들며, 사이드카는 빈 DB로 시작한다. 큐에서 기다리던 전달은 사라진다.
+- **서버 `backup`의 `data` component**: 제외 목록에 `run`, `fedify`, `auth/fedify_service.key`, `auth/media_service.key`가 들어 있다. 따라서 소켓과 하트비트 파일, `data/fedify/fedify.db`(대기 중인 전달의 개인 키가 들어 있는 비밀 저장소), 서비스 키는 backup에 들어가지 않는다. restore 뒤에는 `claire migrate`가 새 서비스 키를 만들고, `cb-manuscript`가 `data/run/`과 `data/fedify/`를 다시 만들며, 사이드카는 빈 DB로 시작한다. 큐에서 기다리던 전달은 사라진다.
 - **사이드카 DB 유실 뒤 복구**: `data/fedify/fedify.db`가 없어지면 대기 중이던 전달이 사라진다. `./cb-manuscript app federation requeue --max-age-hours 72`로 대상 작업 수를 확인하고, `--apply`를 붙여 다시 전달하게 한다. 같은 활동 ID로 다시 보내므로 이미 받은 원격 서버에는 중복 객체가 생기지 않는다. 자동으로 실행되지 않는다([FEDERATION.md](FEDERATION.md) §7.4).
 - **소켓 파일**: `data/run/`이 제외 목록에 있으므로 남아 있는 `federation.sock`은 backup을 막지 않는다.
 - **Support Bundle**: 저장소 진단은 `data/` 아래에서 `auth`, `fedify`, `run` 디렉터리를 건너뛴다. 그래서 `fedify.db`와 서비스 키는 이 진단에 나오지 않는다.

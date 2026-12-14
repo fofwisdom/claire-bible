@@ -60,23 +60,23 @@ def test_requeue_stale_received_transitions_stale_and_preserves_fresh() -> None:
     requeued = dbm.requeue_stale_received_inbox(conn, stale_before=stale_before)
     assert requeued == [stale_id]
 
-    stale_row = dbm.get_inbox(conn, stale_id)
+    stale_row = dbm.get_inbox(conn, stale_id, kb_id=dbm.ANY_KB)
     assert stale_row is not None
     assert stale_row["status"] == "error"
     assert stale_row["error"] == "interrupted_by_restart"
     assert stale_row["next_retry_at"] is None
     assert stale_row["attempts"] == 0
 
-    fresh_row = dbm.get_inbox(conn, fresh_id)
+    fresh_row = dbm.get_inbox(conn, fresh_id, kb_id=dbm.ANY_KB)
     assert fresh_row is not None
     assert fresh_row["status"] == "received"
     assert fresh_row["error"] is None
 
-    done_row = dbm.get_inbox(conn, done_id)
+    done_row = dbm.get_inbox(conn, done_id, kb_id=dbm.ANY_KB)
     assert done_row is not None
     assert done_row["status"] == "done"
 
-    staged_row = dbm.get_inbox(conn, staged_id)
+    staged_row = dbm.get_inbox(conn, staged_id, kb_id=dbm.ANY_KB)
     assert staged_row is not None
     assert staged_row["status"] == "staged"
 
@@ -118,11 +118,11 @@ def test_requeue_stale_received_skips_active_payloads() -> None:
     assert requeued == [abandoned_id]
 
     for row_id in (active_url_id, active_file_id, active_multiline_id, active_composite_id):
-        row = dbm.get_inbox(conn, row_id)
+        row = dbm.get_inbox(conn, row_id, kb_id=dbm.ANY_KB)
         assert row is not None
         assert row["status"] == "received"
 
-    abandoned_row = dbm.get_inbox(conn, abandoned_id)
+    abandoned_row = dbm.get_inbox(conn, abandoned_id, kb_id=dbm.ANY_KB)
     assert abandoned_row is not None
     assert abandoned_row["status"] == "error"
     assert abandoned_row["error"] == "interrupted_by_restart"
@@ -181,8 +181,8 @@ def test_recover_failed_skips_fresh_and_active_received_rows(monkeypatch, tmp_pa
 
     conn2 = dbm.connect(s.db_file)
     try:
-        fresh_row = dbm.get_inbox(conn2, fresh_id)
-        active_row = dbm.get_inbox(conn2, active_id)
+        fresh_row = dbm.get_inbox(conn2, fresh_id, kb_id=dbm.ANY_KB)
+        active_row = dbm.get_inbox(conn2, active_id, kb_id=dbm.ANY_KB)
         assert fresh_row is not None and fresh_row["status"] == "received"
         assert active_row is not None and active_row["status"] == "received"
     finally:
@@ -238,13 +238,13 @@ def test_e2e_crashed_ingest_stale_received_recovers_to_done(monkeypatch, tmp_pat
 
     conn2 = dbm.connect(s.db_file)
     try:
-        row = dbm.get_inbox(conn2, crashed_inbox_id)
+        row = dbm.get_inbox(conn2, crashed_inbox_id, kb_id=dbm.ANY_KB)
         assert row is not None
         assert row["status"] == "done"
         assert row["document_id"] is not None
         assert row["error"] is None
 
-        stored_doc = dbm.get_document(conn2, row["document_id"])
+        stored_doc = dbm.get_document(conn2, row["document_id"], kb_id=dbm.ANY_KB)
         assert stored_doc is not None
         assert stored_doc.title == "Claire Recovery Demo"
         assert dbm.counts(conn2)["documents"] == 1

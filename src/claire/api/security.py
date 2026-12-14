@@ -103,6 +103,7 @@ _AUTH_SCOPE_KEY = "claire_auth_scope"
 _REQUEST_ID_KEY = "claire_request_id"
 # A handler puts one more CSP ``form-action`` source here for its own answer (the OAuth consent page: the ``http`` loopback redirect target of a native client).
 FORM_ACTION_SOURCE_STATE_KEY = "claire_form_action_source"
+# ``https:``: browsers apply ``form-action`` to the redirects after a form post too. ``POST /logout`` can redirect to the end-session endpoint of an IdP entry (read from its discovery document at run time), and the OAuth consent form redirects to the ``redirect_uri`` of the client. A page with a logout form cannot know these origins when it is sent.
 _FORM_ACTION_DIRECTIVE = b"form-action 'self' https:"
 _ORIGIN_KIND_KEY = "claire_origin_kind"
 # 쿠키 채널에서 동일 origin(``Origin``이 공개 origin)을 요구하는 메서드. 쿠키는 브라우저가 자동으로 싣기 때문이다.
@@ -124,7 +125,8 @@ def _build_content_security_policy(
     usercontent_origin: str = "",
     media_origin: str = "",
 ) -> str:
-    script_src = "'self' 'unsafe-inline' 'unsafe-eval' https://unpkg.com"
+    # The pages load DOMPurify and KaTeX from ``/static/vendor/`` (no CDN), and no page code needs ``eval`` (security review 2026-12-14, XSS-4). ``'unsafe-inline'`` stays: the templates and the HTML builders still have inline scripts and ``on*`` attributes.
+    script_src = "'self' 'unsafe-inline'"
     connect_src = "'self'"
     if ga_measurement_id:
         script_src += (
@@ -144,11 +146,11 @@ def _build_content_security_policy(
     return (
         "default-src 'self'; "
         f"script-src {script_src}; "
-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
         f"img-src 'self' data: https:{media_origin_part}; "
         f"media-src 'self' data: https:{media_origin_part}; "
         f"connect-src {connect_src}; "
-        "font-src 'self' data: https://fonts.gstatic.com https://unpkg.com; "
+        "font-src 'self' data: https://fonts.gstatic.com; "
         "worker-src 'self' blob:; "
         "object-src 'none'; "
         "base-uri 'none'; "
@@ -1352,6 +1354,25 @@ _PARAM_ROUTE_POLICY: tuple[tuple[str, re.Pattern[str], RouteRule], ...] = tuple(
 # The template text of each item of ``_PARAM_ROUTE_POLICY``, in the same order (``lookup_route_key``).
 _PARAM_ROUTE_TEMPLATES: tuple[str, ...] = tuple(path for (_method, path) in ROUTE_POLICY if "{" in path)
 
+# A path parameter with one of these names is a capability: who has the path can open what it gives (``/support/bundle/{token}``, ``/invite/{code}``, ``/silvercord/{token}``, ``/entity/{token}``). The access log does not write its value (security review AUTH-3).
+SECRET_PATH_PARAMETERS: frozenset[str] = frozenset({"token", "code"})
+_SECRET_PATH_PARAMETER_RE = re.compile(r"\{(?:" + "|".join(sorted(SECRET_PATH_PARAMETERS)) + r")(?::[a-z]+)?\}")
+# The route templates of ``ROUTE_POLICY`` that have a secret path parameter, in the order of ``ROUTE_POLICY``, one item for each path.
+SECRET_PATH_TEMPLATES: tuple[str, ...] = tuple(dict.fromkeys(path for (_method, path) in ROUTE_POLICY if _SECRET_PATH_PARAMETER_RE.search(path)))
+# ``(regex, head)`` for each template part up to its first secret parameter (``/silvercord/{token}``). The regex matches the start of a path for any method and any rest, so that a request that no route takes (another method, a wrong rest) also does not put its token in the log.
+def _secret_path_head(template: str) -> str:
+    """The part of ``template`` up to the end of its first secret path parameter."""
+    match = _SECRET_PATH_PARAMETER_RE.search(template)
+    if match is None:
+        raise ValueError(f"no secret path parameter in {template!r}")
+    return template[: match.end()]
+
+
+_SECRET_PATH_HEADS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
+    (re.compile(compile_path(head)[0].pattern.removesuffix("$") + r"(?=/|$)"), head)
+    for head in dict.fromkeys(_secret_path_head(template) for template in SECRET_PATH_TEMPLATES)
+)
+
 
 class InvalidJSONBody(HTTPException):
     def __init__(self, detail: str = "invalid json") -> None:
@@ -1679,8 +1700,8 @@ def clear_oauth_tx_cookie(response: Response, config: WebRuntimeConfig) -> None:
         _delete_cookie(response, LEGACY_OAUTH_TX_COOKIE_NAME, config)
 
 
-def read_oauth_tx_cookie(scope: Scope) -> str | None:
-    """Read the opaque OAuth login transaction cookie with __Host- priority and single-occurrence enforcement."""
+def read_oauth_tx_cookie(scope: Scope, *, secure_cookie: bool) -> str | None:
+    """Read the opaque OAuth login transaction cookie with __Host- priority and single-occurrence enforcement. With ``secure_cookie`` (production) only the ``__Host-`` name counts, as for the session cookie (``_read_session_cookies``): a cookie with the old name can come from a subdomain (cookie tossing)."""
     values = _raw_headers(scope, b"cookie")
     if not values:
         return None
@@ -1689,6 +1710,8 @@ def read_oauth_tx_cookie(scope: Scope) -> str | None:
     if host_count == 1:
         return _cookie_value(decoded, OAUTH_TX_COOKIE_NAME)
     if host_count > 1:
+        return None
+    if secure_cookie:
         return None
     legacy_count = _cookie_occurrences(decoded, LEGACY_OAUTH_TX_COOKIE_NAME)
     if legacy_count != 1:
@@ -2724,9 +2747,26 @@ class AuthenticationMiddleware:
         await self.app(scope, receive, send)
 
 
-def _safe_log_path(path: str) -> str:
+def _redact_secret_path(method: str, path: str, inner_path: str | None) -> str:
+    """``path`` without the value of a secret path parameter (``SECRET_PATH_PARAMETERS``).
+
+    ``inner_path`` is the path without the namespace prefix (``ParsedPrefix.inner_path``), or ``None`` when no prefix was parsed. A path of a route with a secret parameter becomes the namespace prefix and the route template of ``lookup_route_key`` (``/silvercord/{token}/graph``). A path that no route takes but that starts with such a route part (another method, another rest) gets only that part as a template (``/support/bundle/{token}/x``).
+    """
+    inner = path if inner_path is None or not path.endswith(inner_path) else inner_path
+    prefix = path[: len(path) - len(inner)]
+    for regex, head in _SECRET_PATH_HEADS:
+        match = regex.match(inner)
+        if match is not None:
+            template = lookup_route_key(method, inner)
+            if template is not None and _SECRET_PATH_PARAMETER_RE.search(template):
+                return prefix + template
+            return prefix + head + inner[match.end():]
+    return path
+
+
+def _safe_log_path(path: str, *, method: str, inner_path: str | None) -> str:
     safe = "".join(
-        char if ord(char) >= 32 and ord(char) != 127 else "?" for char in path
+        char if ord(char) >= 32 and ord(char) != 127 else "?" for char in _redact_secret_path(method, path, inner_path)
     )
     return safe[:512]
 
@@ -2830,7 +2870,7 @@ class SafeAccessLogMiddleware:
                 "request id=%s method=%s path=%s status=%d duration_ms=%.1f%s",
                 request_id,
                 scope.get("method", "-"),
-                _safe_log_path(scope.get("path", "")),
+                _safe_log_path(str(scope.get("path", "")), method=str(scope.get("method", "")), inner_path=getattr(state.get(PARSED_PREFIX_STATE_KEY), "inner_path", None)),
                 status,
                 elapsed_ms,
                 _activitypub_log_suffix(scope),

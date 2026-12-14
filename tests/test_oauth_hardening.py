@@ -1,0 +1,372 @@
+"""OAuth hardening of the security review of 2026-12-14 (items RATE-3, AUTH-2, AUTH-5, AUTH-6).
+
+- RATE-3: the limits of ``POST /oauth/register`` (redirect address length, body size, daily cap) and the sweep of registered clients without a grant.
+- AUTH-2: a grant with write access needs a recent sign-in (the consent page and the device page send the browser to ``/login`` and back), a password change ends the OAuth access of the account, and a token of the Mastodon-compatible client API has an end time.
+- AUTH-5: the consent page warns about a client that registered itself, and the device page tells the person to approve only a code that they started.
+- AUTH-6: a second use of an authorization code revokes the tokens of the first use; in production the OAuth transaction cookie has only the ``__Host-`` name.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import time
+from dataclasses import dataclass
+from http.cookies import SimpleCookie
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
+
+import pytest
+from starlette.testclient import TestClient
+
+from claire.api import server  # noqa: I001 - first: `claire.api.oauth` alone has a circular import through `accounts_routes`
+from claire.api import oauth, oauth_cimd, security
+from claire.store import accounts as accounts_store
+from claire.store import auth_db
+from claire.store import db as dbm
+
+PUBLIC_URL = "http://127.0.0.1:8765"
+USERNAME = "oauth_owner"
+PASSWORD = "correct-horse-battery-77"
+REGISTERED_REDIRECT = "http://127.0.0.1/callback"
+REDIRECT = "http://127.0.0.1:9911/callback"
+VERIFIER = "track-f-verifier-0123456789-abcdefghijklmnopqrstuv"
+CHALLENGE = base64.urlsafe_b64encode(hashlib.sha256(VERIFIER.encode("ascii")).digest()).decode("ascii").rstrip("=")
+STALE = 3600.0
+
+
+@dataclass
+class _Settings:
+    db_file: Path
+    data_dir: Path
+    environment: str = "development"
+    public_url: str = PUBLIC_URL
+    cors_allowed_origins: str = ""
+    telegram_bot_token: str = ""
+    telegram_owner_chat_id: int = 0
+    allowed_user_ids: tuple[int, ...] = ()
+
+
+@pytest.fixture
+def settings(tmp_path: Path) -> _Settings:
+    return _Settings(db_file=tmp_path / "claire.db", data_dir=tmp_path)
+
+
+@pytest.fixture
+def client(settings: _Settings):
+    app = server.create_app(cast(Any, settings), SimpleNamespace(provider=SimpleNamespace(name="stub")))
+    with TestClient(app, base_url=PUBLIC_URL) as tc:
+        yield tc
+
+
+def _request(tc: TestClient, method: str, path: str, *, cookies: dict[str, str] | None = None, **kwargs: Any):
+    headers = dict(kwargs.pop("headers", {}) or {})
+    if cookies:
+        headers["Cookie"] = "; ".join(f"{name}={value}" for name, value in cookies.items())
+    if method not in {"GET", "HEAD"}:
+        headers.setdefault("Origin", PUBLIC_URL)
+    tc.cookies.clear()
+    response = tc.request(method, path, headers=headers, follow_redirects=False, **kwargs)
+    tc.cookies.clear()
+    return response
+
+
+def _set_cookie(response, name: str) -> str | None:
+    for raw in response.headers.get_list("set-cookie"):
+        cookie = SimpleCookie()
+        cookie.load(raw)
+        morsel = cookie.get(name)
+        if morsel is not None and morsel.value:
+            return morsel.value
+    return None
+
+
+def _activate_owner(settings: _Settings) -> None:
+    conn = dbm.connect_existing(settings.db_file)
+    auth = auth_db.connect_auth_db(auth_db.auth_db_path(settings.data_dir))
+    try:
+        accounts_store.AccountStore(conn).complete_setup(1, username=USERNAME, display_name="Owner")
+        auth_db.set_password(auth, 1, PASSWORD, username=USERNAME)
+    finally:
+        auth.close()
+        conn.close()
+
+
+def _session(settings: _Settings, *, authenticated_ago: float = 0.0, account_id: int = 1) -> str:
+    conn = dbm.connect_existing(settings.db_file)
+    try:
+        return accounts_store.create_account_session(conn, account_id=account_id, scope="owner", now=time.time() - authenticated_ago)
+    finally:
+        conn.close()
+
+
+def _register(tc: TestClient, **extra: Any) -> str:
+    response = _request(tc, "POST", "/oauth/register", json={"client_name": "Track F client", "redirect_uris": [REGISTERED_REDIRECT], "token_endpoint_auth_method": "none", **extra})
+    assert response.status_code == 201, response.text
+    return str(response.json()["client_id"])
+
+
+def _authorize_query(client_id: str, scope: str) -> str:
+    return "/oauth/authorize?" + urlencode({"response_type": "code", "client_id": client_id, "redirect_uri": REDIRECT, "code_challenge": CHALLENGE, "code_challenge_method": "S256", "scope": scope, "state": "s1"})
+
+
+def _tx_from_login_location(location: str) -> str:
+    parts = urlsplit(location)
+    assert parts.path == "/login"
+    query = parse_qs(parts.query)
+    assert query["notice"] == ["reauth_required"]
+    return query["tx"][0]
+
+
+# --- RATE-3: registration limits and the sweep ---------------------------------------------------
+
+
+def test_registration_refuses_a_long_redirect_uri_and_a_large_body(client) -> None:
+    long_uri = "https://client.example/" + "a" * oauth_cimd.MAX_REDIRECT_URI_LENGTH
+    refused = _request(client, "POST", "/oauth/register", json={"client_name": "Long", "redirect_uris": [long_uri]})
+    assert refused.status_code == 400 and refused.json()["error"] == "invalid_redirect_uri"
+    at_limit = "https://client.example/" + "a" * (oauth_cimd.MAX_REDIRECT_URI_LENGTH - len("https://client.example/"))
+    assert _request(client, "POST", "/oauth/register", json={"client_name": "At limit", "redirect_uris": [at_limit]}).status_code == 201
+
+    body = json.dumps({"client_name": "Big", "redirect_uris": [REGISTERED_REDIRECT], "padding": "x" * oauth.DCR_MAX_BODY_BYTES}).encode("utf-8")
+    too_large = _request(client, "POST", "/oauth/register", content=body, headers={"Content-Type": "application/json"})
+    assert too_large.status_code == 413 and too_large.json()["error"] == "invalid_client_metadata"
+
+
+def test_registration_stops_at_the_daily_cap(client, settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(oauth, "DCR_DAILY_REGISTRATION_CAP", 2)
+    _register(client)
+    _register(client)
+    refused = _request(client, "POST", "/oauth/register", json={"client_name": "Third", "redirect_uris": [REGISTERED_REDIRECT]})
+    assert refused.status_code == 429 and refused.json()["error"] == "invalid_client_metadata"
+    conn = dbm.connect_existing(settings.db_file)
+    try:
+        # A registration older than 24 hours does not count.
+        conn.execute("UPDATE oauth_clients SET created_at = created_at - 90000")
+        conn.commit()
+    finally:
+        conn.close()
+    assert _request(client, "POST", "/oauth/register", json={"client_name": "Next day", "redirect_uris": [REGISTERED_REDIRECT]}).status_code == 201
+
+
+def test_sweep_deletes_only_old_registered_clients_without_a_grant(tmp_path: Path) -> None:
+    conn = dbm.connect(tmp_path / "claire.db")
+    dbm.init_db(conn)
+    try:
+        now = time.time()
+        old = now - dbm.OAUTH_UNUSED_CLIENT_TTL - 60
+        unused = dbm.register_oauth_client(conn, "Unused", [REGISTERED_REDIRECT])["client_id"]
+        granted = dbm.register_oauth_client(conn, "Granted", [REGISTERED_REDIRECT])["client_id"]
+        open_tx = dbm.register_oauth_client(conn, "Open transaction", [REGISTERED_REDIRECT])["client_id"]
+        ended_tx = dbm.register_oauth_client(conn, "Ended transaction", [REGISTERED_REDIRECT])["client_id"]
+        recent = dbm.register_oauth_client(conn, "Recent", [REGISTERED_REDIRECT])["client_id"]
+        application = dbm.register_oauth_application(conn, "Mastodon app", ["https://app.example/cb"], scopes="read", website=None)["client_id"]
+        conn.execute("UPDATE oauth_clients SET created_at=? WHERE client_id<>?", (old, recent))
+        dbm.create_oauth_token(conn, granted, account_id=1)
+        dbm.revoke_account_oauth_grants(conn, 1)
+        dbm.create_oauth_pending_request(conn, client_id=open_tx, redirect_uri=REDIRECT, code_challenge=CHALLENGE)
+        dbm.create_oauth_pending_request(conn, client_id=ended_tx, redirect_uri=REDIRECT, code_challenge=CHALLENGE, ttl=-1.0)
+        conn.commit()
+
+        assert dbm.prune_unused_oauth_clients(conn) == 2
+        left = {r[0] for r in conn.execute("SELECT client_id FROM oauth_clients")}
+        assert left == {granted, open_tx, recent, application}
+        assert unused not in left and ended_tx not in left
+        assert conn.execute("SELECT COUNT(*) FROM oauth_pending_requests WHERE client_id=?", (ended_tx,)).fetchone()[0] == 0
+        assert dbm.prune_unused_oauth_clients(conn) == 0
+    finally:
+        conn.close()
+
+
+# --- AUTH-2: step-up for an approval with write access (end-to-end through the sign-in page) ------
+
+
+def test_e2e_write_approval_with_an_old_sign_in_goes_through_the_sign_in_page_and_back(client, settings) -> None:
+    _activate_owner(settings)
+    client_id = _register(client)
+    stale = _session(settings, authenticated_ago=STALE)
+
+    # A read-only request needs no new sign-in.
+    readonly = _request(client, "GET", _authorize_query(client_id, "readonly"), cookies={"claire_session": stale})
+    assert readonly.status_code == 200 and 'name="action" value="approve"' in readonly.text
+
+    # A write request sends the browser to the sign-in page with a transaction.
+    first = _request(client, "GET", _authorize_query(client_id, "readonly write"), cookies={"claire_session": stale})
+    assert first.status_code == 303
+    tx = _tx_from_login_location(first.headers["location"])
+    assert _set_cookie(first, "claire_oauth_tx") == tx
+
+    login_page = _request(client, "GET", first.headers["location"], cookies={"claire_session": stale, "claire_oauth_tx": tx})
+    assert login_page.status_code == 200 and 'data-login-notice="reauth_required"' in login_page.text
+
+    signed_in = _request(client, "POST", "/login", cookies={"claire_session": stale, "claire_oauth_tx": tx}, data={"username": USERNAME, "password": PASSWORD, "tx": tx})
+    assert signed_in.status_code == 303 and signed_in.headers["location"] == f"/oauth/authorize?tx={quote(tx, safe='')}"
+    fresh = _set_cookie(signed_in, "claire_session")
+    assert fresh and fresh != stale
+
+    consent = _request(client, "GET", signed_in.headers["location"], cookies={"claire_session": fresh, "claire_oauth_tx": tx})
+    assert consent.status_code == 200
+    # AUTH-5: the client registered itself, so the page warns.
+    assert "data-oauth-unverified-client" in consent.text and 'name="grant_write"' in consent.text
+
+    approved = _request(client, "POST", "/oauth/authorize", cookies={"claire_session": fresh, "claire_oauth_tx": tx}, data={"tx": tx, "action": "approve", "write_choice": "1", "grant_write": "1"})
+    assert approved.status_code == 302, approved.text
+    code = parse_qs(urlsplit(approved.headers["location"]).query)["code"][0]
+
+    token_form = {"grant_type": "authorization_code", "code": code, "client_id": client_id, "redirect_uri": REDIRECT, "code_verifier": VERIFIER}
+    issued = _request(client, "POST", "/oauth/token", data=token_form)
+    assert issued.status_code == 200 and issued.json()["scope"] == "readonly write"
+    access = issued.json()["access_token"]
+    conn = dbm.connect_existing(settings.db_file)
+    try:
+        assert accounts_store.validate_oauth_binding(conn, access) is not None
+    finally:
+        conn.close()
+
+    # AUTH-6: the second use of the code fails and revokes the tokens of the first use.
+    reused = _request(client, "POST", "/oauth/token", data=token_form)
+    assert reused.status_code == 400 and reused.json()["error"] == "invalid_grant"
+    conn = dbm.connect_existing(settings.db_file)
+    try:
+        assert accounts_store.validate_oauth_binding(conn, access) is None
+        assert dbm.refresh_oauth_token(conn, issued.json()["refresh_token"], client_id) is None
+    finally:
+        conn.close()
+
+
+def test_write_approval_post_with_an_old_sign_in_is_sent_to_the_sign_in_page(client, settings) -> None:
+    _activate_owner(settings)
+    client_id = _register(client)
+    stale = _session(settings, authenticated_ago=STALE)
+    form = {"client_id": client_id, "redirect_uri": REDIRECT, "resource": f"{PUBLIC_URL}/mcp", "state": "s1", "code_challenge": CHALLENGE, "code_challenge_method": "S256", "scope": "readonly write", "action": "approve", "write_choice": "1", "grant_write": "1"}
+    response = _request(client, "POST", "/oauth/authorize", cookies={"claire_session": stale}, data=form)
+    assert response.status_code == 303
+    tx = _tx_from_login_location(response.headers["location"])
+    conn = dbm.connect_existing(settings.db_file)
+    try:
+        pending = dbm.get_oauth_pending_request(conn, tx)
+        assert pending is not None and pending["scope"] == "readonly write"
+        assert conn.execute("SELECT COUNT(*) FROM oauth_codes").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+    # With the write box cleared the grant is read-only: no new sign-in is necessary.
+    readonly_form = {key: value for key, value in form.items() if key != "grant_write"}
+    narrowed = _request(client, "POST", "/oauth/authorize", cookies={"claire_session": stale}, data=readonly_form)
+    assert narrowed.status_code == 302 and "code=" in narrowed.headers["location"]
+
+
+def test_device_approval_with_write_scope_needs_a_recent_sign_in(client, settings) -> None:
+    _activate_owner(settings)
+    client_id = _register(client)
+    started = _request(client, "POST", "/oauth/device_authorization", data={"client_id": client_id, "scope": "readonly write"})
+    assert started.status_code == 200, started.text
+    user_code = started.json()["user_code"]
+
+    stale = _session(settings, authenticated_ago=STALE)
+    sent = _request(client, "GET", f"/device?user_code={quote(user_code)}", cookies={"claire_session": stale})
+    assert sent.status_code == 303
+    location = urlsplit(sent.headers["location"])
+    assert location.path == "/login" and parse_qs(location.query)["next"] == [f"/device?user_code={user_code}"] and parse_qs(location.query)["notice"] == ["reauth_required"]
+    approve = _request(client, "POST", "/device", cookies={"claire_session": stale}, data={"user_code": user_code, "action": "approve"})
+    assert approve.status_code == 303
+    conn = dbm.connect_existing(settings.db_file)
+    try:
+        record = dbm.get_oauth_device_code_by_user_code(conn, user_code)
+        assert record is not None and record["status"] == "pending"
+    finally:
+        conn.close()
+
+    fresh = _session(settings)
+    page = _request(client, "GET", f"/device?user_code={quote(user_code)}", cookies={"claire_session": fresh})
+    assert page.status_code == 200
+    # AUTH-5: the notice against a code that someone else sent, and the warning for a client that registered itself.
+    assert "data-device-own-code" in page.text and "data-oauth-unverified-client" in page.text
+    assert "data-device-own-code" in _request(client, "GET", "/device", cookies={"claire_session": fresh}).text
+    done = _request(client, "POST", "/device", cookies={"claire_session": fresh}, data={"user_code": user_code, "action": "approve"})
+    assert done.status_code == 200
+
+
+# --- AUTH-2: the end of the OAuth access at a password change, and the end time of a token of the Mastodon-compatible client API
+
+
+def test_end_account_oauth_access_revokes_tokens_and_deletes_open_codes(tmp_path: Path) -> None:
+    conn = dbm.connect(tmp_path / "claire.db")
+    dbm.init_db(conn)
+    try:
+        now = time.time()
+        conn.execute("INSERT INTO accounts (id, public_id, username, role, status, created_at, updated_at) VALUES (2, ?, 'other_one', 'member', 'active', ?, ?)", ((1 << 57) + 2, now, now))
+        conn.commit()
+        mine, _refresh = dbm.create_oauth_token(conn, "cb_dcr_a", scope="write", account_id=1)
+        app_token = dbm.create_oauth_application_token(conn, "cb_app_a", "read", client_name="App", resource=f"{PUBLIC_URL}/api/mastodon", account_id=1, token_family_id="fam-app")
+        other, _ = dbm.create_oauth_token(conn, "cb_dcr_b", scope="readonly", account_id=2)
+        dbm.create_oauth_code(conn, client_id="cb_dcr_a", redirect_uri=REDIRECT, code_challenge=CHALLENGE, account_id=1)
+        device = dbm.create_oauth_device_code(conn, client_id="cb_dcr_a", scope="write")
+        dbm.approve_oauth_device_code(conn, device["user_code"], 1)
+        tx = dbm.create_oauth_pending_request(conn, client_id="cb_dcr_a", redirect_uri=REDIRECT, code_challenge=CHALLENGE, account_id=1)
+
+        assert dbm.end_account_oauth_access(conn, 1) == 2
+        assert accounts_store.validate_oauth_binding(conn, mine) is None
+        assert dbm.read_oauth_access_token(conn, app_token, resource=f"{PUBLIC_URL}/api/mastodon") is None
+        assert accounts_store.validate_oauth_binding(conn, other) is not None
+        assert conn.execute("SELECT COUNT(*) FROM oauth_codes WHERE account_id=1").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM oauth_device_codes WHERE account_id=1").fetchone()[0] == 0
+        assert dbm.get_oauth_pending_request(conn, tx) is None
+    finally:
+        conn.close()
+
+
+def test_password_change_ends_the_oauth_access_of_the_account(client, settings) -> None:
+    _activate_owner(settings)
+    current = _session(settings)
+    conn = dbm.connect_existing(settings.db_file)
+    try:
+        access, _refresh = dbm.create_oauth_token(conn, "cb_dcr_x", scope="write", account_id=1)
+    finally:
+        conn.close()
+    changed = _request(client, "POST", "/api/me/password", cookies={"claire_session": current}, json={"current_password": PASSWORD, "new_password": "another-good-passphrase-9"})
+    assert changed.status_code == 200 and changed.json()["oauth_tokens_revoked"] == 1
+    conn = dbm.connect_existing(settings.db_file)
+    try:
+        assert accounts_store.validate_oauth_binding(conn, access) is None
+    finally:
+        conn.close()
+    auth = auth_db.connect_auth_db(auth_db.auth_db_path(settings.data_dir))
+    try:
+        entry = next(e for e in auth_db.list_admin_audit(auth) if e["action"] == "account.password_change")
+    finally:
+        auth.close()
+    assert entry["detail"]["oauth_tokens_revoked"] == 1
+
+
+def test_a_token_of_the_mastodon_compatible_api_has_an_end_time(tmp_path: Path) -> None:
+    conn = dbm.connect(tmp_path / "claire.db")
+    dbm.init_db(conn)
+    try:
+        resource = f"{PUBLIC_URL}/api/mastodon"
+        before = time.time()
+        token = dbm.create_oauth_application_token(conn, "cb_app_x", "read", client_name="App", resource=resource, account_id=1, token_family_id="fam-x")
+        row = conn.execute("SELECT expires_at, refresh_token, token_family_id FROM oauth_tokens WHERE token=?", (dbm.hash_oauth_secret(token),)).fetchone()
+        assert before + dbm.OAUTH_APPLICATION_TOKEN_TTL <= row["expires_at"] <= time.time() + dbm.OAUTH_APPLICATION_TOKEN_TTL
+        assert row["expires_at"] < dbm.OAUTH_NO_EXPIRY and row["refresh_token"] is None and row["token_family_id"] == "fam-x"
+        assert dbm.read_oauth_access_token(conn, token, resource=resource) is not None
+        conn.execute("UPDATE oauth_tokens SET expires_at=? WHERE token=?", (time.time() - 1, dbm.hash_oauth_secret(token)))
+        conn.commit()
+        assert dbm.read_oauth_access_token(conn, token, resource=resource) is None
+    finally:
+        conn.close()
+
+
+# --- AUTH-6: the transaction cookie in production ------------------------------------------------
+
+
+def test_production_reads_only_the_host_prefixed_transaction_cookie() -> None:
+    legacy = {"type": "http", "headers": [(b"cookie", f"{security.LEGACY_OAUTH_TX_COOKIE_NAME}=tx-legacy".encode("latin-1"))]}
+    host = {"type": "http", "headers": [(b"cookie", f"{security.OAUTH_TX_COOKIE_NAME}=tx-host".encode("latin-1"))]}
+    assert security.read_oauth_tx_cookie(legacy, secure_cookie=True) is None
+    assert security.read_oauth_tx_cookie(legacy, secure_cookie=False) == "tx-legacy"
+    assert security.read_oauth_tx_cookie(host, secure_cookie=True) == "tx-host"
+    assert security.read_oauth_tx_cookie(host, secure_cookie=False) == "tx-host"

@@ -11,6 +11,7 @@ import zipfile
 from lxml import etree as ET
 
 from .adoc_text import adoc_cell, adoc_link_text, adoc_list_item, adoc_table
+from .zip_limits import MAX_ZIP_XML_MEMBER_BYTES, read_zip_member_limited
 
 logger = logging.getLogger("claire.ingest.docx")
 
@@ -19,7 +20,7 @@ R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 DC_NS = "http://purl.org/dc/elements/1.1/"
 
-MAX_DOCX_XML_BYTES = 25 * 1024 * 1024
+MAX_DOCX_XML_BYTES = MAX_ZIP_XML_MEMBER_BYTES
 
 _URL_RE = re.compile(r"https?://[^\s)\[\]\}<>\"']+")
 _HEADING_STYLE_RE = re.compile(r"^(?:heading\s*|h)([1-6])$", re.IGNORECASE)
@@ -38,22 +39,8 @@ class DocxExtractResult(tuple):
 
 
 def _read_zip_member_limited(zf: zipfile.ZipFile, member_name: str, *, max_bytes: int = MAX_DOCX_XML_BYTES) -> bytes:
-    """Read one ZIP member with a strict decompressed byte limit to stop zip bombs."""
-    info = zf.getinfo(member_name)
-    if info.file_size > max_bytes:
-        raise ValueError(f"DOCX entry {member_name!r} exceeds size limit ({info.file_size} > {max_bytes})")
-    chunks: list[bytes] = []
-    total = 0
-    with zf.open(info, "r") as stream:
-        while True:
-            chunk = stream.read(65536)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > max_bytes:
-                raise ValueError(f"DOCX entry {member_name!r} exceeds decompressed size limit ({max_bytes} bytes)")
-            chunks.append(chunk)
-    return b"".join(chunks)
+    """Read one ZIP member with a strict decompressed byte limit to stop zip bombs (``zip_limits.read_zip_member_limited``)."""
+    return read_zip_member_limited(zf, member_name, max_bytes=max_bytes, label="DOCX")
 
 
 def is_docx_bytes(data: bytes) -> bool:

@@ -176,7 +176,7 @@ def test_doc_to_prompt_no_biblio_header_injection(monkeypatch: pytest.MonkeyPatc
     assert "SOURCE_TYPE: pdf" in prompt
 
     assert "CONTENT:\n" in prompt
-    body_part = prompt.split("CONTENT:\n", 1)[1]
+    body_part = prompt.split("CONTENT:\n", 1)[1].removesuffix("\n</untrusted_source_document>")
     assert len(body_part) <= 20000
 
 

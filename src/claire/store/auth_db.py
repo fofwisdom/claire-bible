@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import os
@@ -45,9 +46,10 @@ from .secrets import SecretDecryptionError, SecretError, SecretService, get_secr
 # v9 (Rauthy cutover email storage): adds ``account_emails`` table for canonical account email addresses.
 # v10 (Rauthy JIT admin gate): adds ``rauthy_admin_gates`` table for temporary Rauthy admin console access.
 # v11 (FNU3a FEP-ef61 portable identity): rebuilds ``actor_keys`` to permit ``portable_ed25519``.
+# v12 (security review AUTH-4): ``idp_sessions.session_nonce`` and ``rauthy_admin_gates.session_nonce`` hold the digest of the session nonce, as ``auth_sessions.nonce`` in claire.db v89.
 log = logging.getLogger("claire.store.auth_db")
 
-AUTH_DB_SCHEMA_VERSION = 11
+AUTH_DB_SCHEMA_VERSION = 12
 AUTH_DB_RELATIVE_PATH = Path("auth") / "auth.db"
 
 # §8.5 scrypt 매개변수. n=2^15, r=8이면 128·n·r = 32MiB이므로 hashlib 기본 maxmem(32MiB)으로는
@@ -68,11 +70,17 @@ _SCRYPT_SLOTS = threading.BoundedSemaphore(SCRYPT_MAX_CONCURRENCY)
 
 MIN_PASSWORD_LENGTH = 12
 
-# 실패 제한(§8.5): (username, IP)와 (IP) 두 키로 지수 백오프. 고정 잠금은 없다.
+# Failure throttle (§8.5): exponential backoff on three keys, (username, IP group), (IP group), and (username). There is no fixed lock. An IP group is an IPv4 address or an IPv6 /64 network (`rate_limit_address_group`).
 THROTTLE_WINDOW_SECONDS = 15 * 60
 THROTTLE_FREE_FAILURES = 5          # 창 안에서 이만큼은 지연 없이 허용
+# The delay cap of the (username, IP group) key: only one client guesses one name there.
 THROTTLE_MAX_DELAY_SECONDS = 15 * 60
-# 무료 실패를 넘긴 첫 실패의 지연. 이후 실패마다 두 배(1, 2, 4, ... 초, 상한 THROTTLE_MAX_DELAY_SECONDS).
+# The delay cap of the (IP group) key. Many clients can share one address (a reverse proxy without CLAIRE_TRUSTED_PROXIES, a NAT, a mobile network), so this key slows guessing across names but never blocks the sign-in of the others for long (security review RATE-1).
+THROTTLE_IP_MAX_DELAY_SECONDS = 30
+# The (username) key counts the failures of one name from all addresses. It has a higher free count than the other keys, so that it does not slow the owner of the name in normal use, and a short delay cap, so that an attacker cannot lock a known account out for long (security review AUTH-1a).
+THROTTLE_USER_FREE_FAILURES = 20
+THROTTLE_USER_MAX_DELAY_SECONDS = 30
+# 무료 실패를 넘긴 첫 실패의 지연. 이후 실패마다 두 배(1, 2, 4, ... 초, 상한은 키의 상한).
 _THROTTLE_BASE_DELAY_SECONDS = 1.0
 
 PasswordRejectReason = Literal["invalid_characters", "too_short", "contains_username"]
@@ -150,6 +158,7 @@ def init_auth_db(conn: sqlite3.Connection) -> None:
         _migrate_v9_account_emails(conn)
         _migrate_v10_rauthy_admin_gates(conn)
         _migrate_v11_portable_actor_keys(conn)
+        _migrate_v12_session_nonce_digests(conn)
         conn.execute(
             "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)",
             (str(AUTH_DB_SCHEMA_VERSION),),
@@ -278,6 +287,34 @@ def _migrate_v11_portable_actor_keys(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE actor_keys_v11_new RENAME TO actor_keys")
 
 
+# The stored form of a session nonce: ``store.db.hash_session_token`` (claire.db v89). auth.db does not import ``store.db``, so the format is written here again; ``tests/test_session_token_digest.py`` checks that the two agree.
+_SESSION_NONCE_DIGEST_PREFIX = "sha256:"
+
+
+def session_nonce_digest(nonce: str) -> str:
+    """The digest form of a session nonce, as ``store.db.hash_session_token`` makes it."""
+    return _SESSION_NONCE_DIGEST_PREFIX + hashlib.sha256(nonce.encode("utf-8")).hexdigest()
+
+
+def _migrate_v12_session_nonce_digests(conn: sqlite3.Connection) -> None:
+    """Replace each ``session_nonce`` of ``idp_sessions`` and ``rauthy_admin_gates`` that is not a digest with its digest (version 12). Before claire.db v89 the nonce of a browser session was its token, so these rows held live tokens. claire.db v89 changes ``auth_sessions.nonce`` with the same function, so the link of each IdP session to its browser session stays. The step is idempotent and needs no operator action."""
+    conn.execute("SAVEPOINT auth_v12_session_nonce_digests")
+    try:
+        for table in ("idp_sessions", "rauthy_admin_gates"):
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is None:
+                continue
+            rows = conn.execute(f"SELECT session_nonce FROM {table} WHERE session_nonce NOT LIKE 'sha256:%'").fetchall()
+            for (nonce,) in rows:
+                conn.execute(f"UPDATE {table} SET session_nonce=? WHERE session_nonce=?", (session_nonce_digest(str(nonce)), nonce))
+    except sqlite3.Error as exc:
+        # The start continues: an IdP session that keeps the old form is not found by its browser session, so its logout token ends nothing, and the next start tries again.
+        conn.execute("ROLLBACK TO SAVEPOINT auth_v12_session_nonce_digests")
+        conn.execute("RELEASE SAVEPOINT auth_v12_session_nonce_digests")
+        log.warning("auth.db v12: session nonces are not hashed (%s); the next start tries again", exc)
+        return
+    conn.execute("RELEASE SAVEPOINT auth_v12_session_nonce_digests")
+
+
 # --- 로컬 비밀번호 ----------------------------------------------------------------
 
 
@@ -358,7 +395,7 @@ def begin_login_attempt(
 ) -> ThrottleDecision:
     """비밀번호를 검증하기 **전에** 부른다. 한 트랜잭션(``BEGIN IMMEDIATE``) 안에서 판정과 기록을 함께 한다.
 
-    - 두 키 중 하나라도 ``retry_after``가 미래면 아무것도 기록하지 않고 거부를 반환한다(거부한 시도는 세지 않는다).
+    - 세 키 중 하나라도 ``retry_after``가 미래면 아무것도 기록하지 않고 거부를 반환한다(거부한 시도는 세지 않는다).
     - 허용이면 이 시도를 실패로 미리 센다. 검증이 실패하면 더 할 일이 없고, 성공하면 `settle_login_success`를 부른다.
 
     확인과 기록 사이에 틈이 있으면(확인 → scrypt 수십 ms → 실패 기록) 동시 요청이 모두 확인을 통과해 무료 실패 수를 넘겨 검증에 닿는다. 그래서 둘을 한 쓰기 트랜잭션으로 묶는다.
@@ -381,33 +418,35 @@ def begin_login_attempt(
 def settle_login_success(conn: sqlite3.Connection, *, username: str, ip: str) -> None:
     """`begin_login_attempt`로 미리 센 시도가 성공했을 때 부른다.
 
-    ``(username, IP)`` 키는 지운다. ``(IP)`` 키에서는 미리 센 이 시도 하나만 되돌린다. 성공은 실패가 아니므로 같은 IP의 정상 로그인이 백오프를 쌓지 않게 하고, 그 IP의 다른 실패는 그대로 남긴다. 되돌린 뒤 실패 수가 무료 범위면 ``retry_after``를 지우고, 아니면 그대로 둔다(보수적).
+    ``(username, IP)`` 키는 지운다. ``(IP)`` 키와 ``(username)`` 키에서는 미리 센 이 시도 하나만 되돌린다. 성공은 실패가 아니므로 같은 IP의 정상 로그인이 백오프를 쌓지 않게 하고, 그 IP나 그 이름의 다른 실패는 그대로 남긴다. 되돌린 뒤 실패 수가 무료 범위면 ``retry_after``를 지우고, 아니면 그대로 둔다(보수적).
     """
-    user_ip_key, ip_key = _throttle_keys(username, ip)
+    (user_ip_key, _free, _cap), *shared_rules = _throttle_key_rules(username, ip)
     with conn:
         if not conn.in_transaction:
             conn.execute("BEGIN IMMEDIATE")
         conn.execute("DELETE FROM login_throttle WHERE key=?", (user_ip_key,))
-        row = conn.execute(
-            "SELECT failures FROM login_throttle WHERE key=?", (ip_key,)
-        ).fetchone()
-        if row is not None:
+        for key, free, cap in shared_rules:
+            row = conn.execute(
+                "SELECT failures FROM login_throttle WHERE key=?", (key,)
+            ).fetchone()
+            if row is None:
+                continue
             failures = max(0, int(row[0]) - 1)
-            if _throttle_delay(failures) > 0:
+            if _throttle_delay(failures, free=free, cap=cap) > 0:
                 conn.execute(
-                    "UPDATE login_throttle SET failures=? WHERE key=?", (failures, ip_key)
+                    "UPDATE login_throttle SET failures=? WHERE key=?", (failures, key)
                 )
             else:
                 conn.execute(
                     "UPDATE login_throttle SET failures=?, retry_after=NULL WHERE key=?",
-                    (failures, ip_key),
+                    (failures, key),
                 )
 
 
 def check_login_throttle(
     conn: sqlite3.Connection, *, username: str, ip: str, now: float | None = None
 ) -> ThrottleDecision:
-    """두 키 중 하나라도 ``retry_after``가 미래면 거부한다. 계정이 없는 이름도 똑같이 센다. 읽기만 한다.
+    """세 키 중 하나라도 ``retry_after``가 미래면 거부한다. 계정이 없는 이름도 똑같이 센다. 읽기만 한다.
 
     라우트는 이 함수와 `record_login_failure`를 따로 부르지 않고 `begin_login_attempt`를 쓴다(둘 사이 틈이 TOCTOU다).
     ``login_throttle.key``에는 USERNAME 원문을 넣지 않는다(해시한 값을 쓴다).
@@ -426,7 +465,7 @@ def check_login_throttle(
 def record_login_failure(
     conn: sqlite3.Connection, *, username: str, ip: str, now: float | None = None
 ) -> ThrottleDecision:
-    """두 키의 실패 수를 올리고 갱신된 결정을 반환한다. 창이 지난 키는 새로 센다."""
+    """세 키의 실패 수를 올리고 갱신된 결정을 반환한다. 창이 지난 키는 새로 센다."""
     ts = time.time() if now is None else now
     with conn:
         if not conn.in_transaction:
@@ -438,9 +477,9 @@ def record_login_failure(
 def _increment_failures(
     conn: sqlite3.Connection, *, username: str, ip: str, ts: float
 ) -> ThrottleDecision:
-    """열린 쓰기 트랜잭션 안에서 두 키의 실패 수를 하나씩 올린다."""
+    """열린 쓰기 트랜잭션 안에서 세 키의 실패 수를 하나씩 올린다. 각 키는 자기 무료 실패 수와 지연 상한을 쓴다."""
     retry: float | None = None
-    for key in _throttle_keys(username, ip):
+    for key, free, cap in _throttle_key_rules(username, ip):
         row = conn.execute(
             "SELECT failures, window_start, retry_after FROM login_throttle WHERE key=?",
             (key,),
@@ -449,7 +488,7 @@ def _increment_failures(
             failures, window_start = 1, ts
         else:
             failures, window_start = int(row[0]) + 1, float(row[1])
-        delay = _throttle_delay(failures)
+        delay = _throttle_delay(failures, free=free, cap=cap)
         key_retry = ts + delay if delay > 0 else None
         conn.execute(
             """
@@ -485,8 +524,8 @@ def prune_login_throttle(conn: sqlite3.Connection, *, now: float | None = None) 
 
 
 def record_login_success(conn: sqlite3.Connection, *, username: str, ip: str) -> None:
-    """(username, IP) 키만 지운다. (IP) 키는 남긴다(한 IP의 여러 이름 대입을 계속 센다)."""
-    user_ip_key, _ip_key = _throttle_keys(username, ip)
+    """(username, IP) 키만 지운다. (IP) 키와 (username) 키는 남긴다(한 IP의 여러 이름 대입과 여러 IP의 한 이름 대입을 계속 센다)."""
+    user_ip_key = _throttle_keys(username, ip)[0]
     with conn:
         conn.execute("DELETE FROM login_throttle WHERE key=?", (user_ip_key,))
 
@@ -807,14 +846,44 @@ _DUMMY_SALT = os.urandom(SALT_BYTES)
 _DUMMY_HASH = _scrypt(secrets.token_urlsafe(32), _DUMMY_SALT, _DUMMY_PARAMS)
 
 
-def _throttle_keys(username: str, ip: str) -> tuple[str, str]:
-    """``(username, IP)``·``(IP)`` 키. USERNAME 원문이 남지 않게 SHA-256으로 줄인다."""
-    pair = json.dumps([username.lower(), ip], ensure_ascii=False).encode("utf-8")
+def rate_limit_address_group(ip: str) -> str:
+    """The address group that an IP-keyed limit counts: an IPv4 address as it is, an IPv6 address as its /64 network (``2001:db8:1:2::/64``), and an IPv4-mapped IPv6 address as its IPv4 address.
+
+    One IPv6 subscriber usually gets a whole /64, so a limit for each IPv6 address does not limit one client. A value that is not an IP address (``-`` when the request has no peer) is the group of itself.
+    """
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped is not None:
+            return str(address.ipv4_mapped)
+        return str(ipaddress.IPv6Network((int(address) >> 64 << 64, 64)))
+    return str(address)
+
+
+def _throttle_key_rules(username: str, ip: str) -> tuple[tuple[str, int, float], ...]:
+    """``(key, free failures, delay cap)`` of the three keys, in the order ``(username, IP group)``, ``(IP group)``, ``(username)``. USERNAME 원문이 남지 않게 SHA-256으로 줄인다."""
+    group = rate_limit_address_group(ip)
+    pair = json.dumps([username.lower(), group], ensure_ascii=False).encode("utf-8")
     user_ip = "user_ip:" + hashlib.sha256(b"claire-login-throttle-v1\0" + pair).hexdigest()
     ip_only = "ip:" + hashlib.sha256(
-        b"claire-login-throttle-v1\0" + ip.encode("utf-8")
+        b"claire-login-throttle-v1\0" + group.encode("utf-8")
     ).hexdigest()
-    return user_ip, ip_only
+    user_only = "user:" + hashlib.sha256(
+        b"claire-login-throttle-user-v1\0" + username.lower().encode("utf-8")
+    ).hexdigest()
+    return (
+        (user_ip, THROTTLE_FREE_FAILURES, float(THROTTLE_MAX_DELAY_SECONDS)),
+        (ip_only, THROTTLE_FREE_FAILURES, float(THROTTLE_IP_MAX_DELAY_SECONDS)),
+        (user_only, THROTTLE_USER_FREE_FAILURES, float(THROTTLE_USER_MAX_DELAY_SECONDS)),
+    )
+
+
+def _throttle_keys(username: str, ip: str) -> tuple[str, str, str]:
+    """``(username, IP group)``·``(IP group)``·``(username)`` 키."""
+    user_ip, ip_only, user_only = (key for key, _free, _cap in _throttle_key_rules(username, ip))
+    return user_ip, ip_only, user_only
 
 
 def _window_expired(window_start: float, retry_after: float | None, now: float) -> bool:
@@ -827,12 +896,12 @@ def _window_expired(window_start: float, retry_after: float | None, now: float) 
     return retry_after is None or now - retry_after >= THROTTLE_WINDOW_SECONDS
 
 
-def _throttle_delay(failures: int) -> float:
-    over = failures - THROTTLE_FREE_FAILURES
+def _throttle_delay(failures: int, *, free: int, cap: float) -> float:
+    over = failures - free
     if over <= 0:
         return 0.0
     exponent = min(over - 1, 62)
-    return float(min(THROTTLE_MAX_DELAY_SECONDS, _THROTTLE_BASE_DELAY_SECONDS * (2**exponent)))
+    return float(min(cap, _THROTTLE_BASE_DELAY_SECONDS * (2**exponent)))
 
 
 def _reject_username_keys(value: Any) -> None:
@@ -854,7 +923,9 @@ INVITATION_RATE_LIMIT_MAX_FAILURES = 10
 
 
 def _invite_throttle_key(ip: str) -> str:
-    return "invite_fail_ip:" + hashlib.sha256(b"claire-invite-throttle-v1\0" + ip.encode("utf-8")).hexdigest()
+    """The key of the IP group (`rate_limit_address_group`). The block of this key ends at the end of its window (at most ``INVITATION_RATE_LIMIT_WINDOW_SECONDS``), so a shared address cannot block the invitations of the others for long."""
+    group = rate_limit_address_group(ip)
+    return "invite_fail_ip:" + hashlib.sha256(b"claire-invite-throttle-v1\0" + group.encode("utf-8")).hexdigest()
 
 
 def check_invite_throttle(conn: sqlite3.Connection, *, ip: str, now: float | None = None) -> ThrottleDecision:

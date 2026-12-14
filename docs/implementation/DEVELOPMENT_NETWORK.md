@@ -112,7 +112,7 @@ Memory (`docker stats`): idle, each server about 450 MiB (api about 115 MiB, eac
 | Item | State |
 | :--- | :--- |
 | Named volumes (Section 6.8 rule 1) | Not taken: the data folders are bind mounts in `.dev/devnet/`, as in production, so the overlay does not replace the mounts of `docker-compose.yml`. The reason of the design (Docker Desktop) is not verified here: only Linux ran |
-| Copy job of the service key (Section 6.6) | Not needed with bind mounts: the sidecar mounts `data/auth/fedify_service.key` as in production |
+| Copy job of the service key (Section 6.6) | Not needed with bind mounts: the sidecar mounts `data/auth/fedify_service.key` and the media daemon mounts `data/auth/media_service.key` as in production (`claire migrate` of `devnet up` makes both) |
 | Gateway path rules and the Nginx example of EXTERNAL_ACCESS.md from one file (Section 6.5 rule 1) | The edge service (unit GL3) has the rules in production now; the gateway has only TLS and the server selection. EXTERNAL_ACCESS.md is not made from `gateway.conf` |
 | Fault profiles of the gateway (Section 6.5 rule 4, phase DE5) | **Implemented** (`ops/dev/devnet/faults.py`, `devnet fault`, `tests/test_devnet.py`) |
 | Full toolbox of phase DE1 (Deno, Node.js, Playwright, multi-architecture builds, `scripts/ci.sh` in the toolbox) and phase DE3 | **Implemented** (`ops/dev/toolbox.Dockerfile`, `ops/toolbox.py`, `scripts/e2e.sh` `CLAIRE_E2E_RUNNER=docker`; see [`DEVELOPMENT_ENVIRONMENT.md`](DEVELOPMENT_ENVIRONMENT.md)) |

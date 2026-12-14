@@ -136,9 +136,9 @@ def test_cli_watch_and_doc_title_smart_targets(tmp_path, monkeypatch, capsys):
 
     # DB 반영 확인
     conn2 = dbm.connect(db_file)
-    r1 = dbm.get_document_row(conn2, "doc-sha-11111111")
+    r1 = dbm.get_document_row(conn2, "doc-sha-11111111", kb_id=dbm.ANY_KB)
     assert r1["title"] == "New Architecture 2027"
-    r2 = dbm.get_document_row(conn2, "doc-sha-22222222")
+    r2 = dbm.get_document_row(conn2, "doc-sha-22222222", kb_id=dbm.ANY_KB)
     assert r2["watch_enabled"] == 1
     assert r2["watch_interval"] == 7 * 86400
     conn2.close()

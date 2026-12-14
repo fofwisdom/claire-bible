@@ -565,20 +565,13 @@ def create_app(
             return False
         return _kb_decide(request, kb, "maintain") == "allow" and request_auth_scope(request) == "owner"
 
-    def _visible_active_jobs(request: Request, data_dir: Path) -> list[dict[str, Any]]:
-        """요청자가 접근할 수 있는 테마의 작업만 돌려준다 (단일 DB 이후 작업 디렉터리는 모든 테마 공용)."""
-        from ..ingest.active import get_active_jobs
+    def _visible_active_jobs(request: Request, data_dir: Path, kb: KnowledgeBaseInfo) -> list[dict[str, Any]]:
+        """The jobs of the requester's account, and the other jobs of ``kb`` (without payload and account) for a requester who sees the hidden documents of ``kb`` (``active.jobs_for_requester``). The job folder is common to all knowledge bases; a reader of a public or shared knowledge base does not get the jobs of other accounts."""
+        from ..ingest.active import get_active_jobs, jobs_for_requester
 
-        jobs = get_active_jobs(data_dir)
-        visible = []
-        for job in jobs:
-            try:
-                job_theme = theme_mgr.get_kb(int(job.get("kb_id") or 0))
-            except Exception:  # noqa: BLE001
-                continue
-            if _theme_accessible(request, job_theme):
-                visible.append(job)
-        return visible
+        principal = request_principal(request)
+        account_id = principal.account_id if request_auth_scope(request) != "anonymous" else None
+        return jobs_for_requester(get_active_jobs(data_dir), account_id=account_id, kb_id=kb.id, sees_kb_jobs=_sees_hidden(request, kb))
 
     def _job_kb_id(request: Request, theme: KnowledgeBaseInfo) -> int:
         """작업 조회 대상 지식 베이스: 선택 규칙(``_get_theme_ctx``)이 정한 것이다."""
@@ -991,7 +984,7 @@ def create_app(
             )
         from ..ingest.active import get_primary_active_job
 
-        jobs = _visible_active_jobs(request, theme_settings.data_dir)
+        jobs = _visible_active_jobs(request, theme_settings.data_dir, theme)
         primary = get_primary_active_job(
             theme_settings.data_dir, kb_id=_job_kb_id(request, theme), jobs=jobs
         )
@@ -1009,7 +1002,7 @@ def create_app(
         theme, theme_settings = _get_theme_settings(request)
         from ..ingest.active import get_primary_active_job
 
-        jobs = _visible_active_jobs(request, theme_settings.data_dir)
+        jobs = _visible_active_jobs(request, theme_settings.data_dir, theme)
         primary = get_primary_active_job(
             theme_settings.data_dir, kb_id=_job_kb_id(request, theme), jobs=jobs
         )
@@ -5617,7 +5610,8 @@ def create_app(
                     return JSONResponse({"ok": False, "error": "invalid_url", "detail": msg}, status_code=400)
                 return JSONResponse({"ok": False, "error": "preview_fetch_failed", "detail": msg}, status_code=502)
 
-            client = SafeHttpClient(timeout=10.0, max_size=2 * 1024 * 1024, allow_private_networks=False, private_network_allowlist=())
+            # deadline: the total time of the preview fetch with its redirects and its body (SSRF-3).
+            client = SafeHttpClient(timeout=10.0, max_size=2 * 1024 * 1024, allow_private_networks=False, private_network_allowlist=(), deadline=20.0)
             try:
                 resp = client.get(url)
             except MediaResponseDetected:
@@ -5680,7 +5674,10 @@ def create_app(
                 headers={"Cache-Control": "private, no-store"},
             )
 
-        return await asyncio.to_thread(_fetch_preview)
+        from ..ingest.fetchers.http import run_outbound
+
+        # The outbound thread pool, not the default executor: slow servers cannot fill the default executor.
+        return await run_outbound(_fetch_preview)
 
     def _doc_entities_preview(conn: sqlite3.Connection, kb_id: int, document_id: str, *, limit: int = 8) -> list[str]:
         """Return up to ``limit`` entity names for a document, falling back to extraction JSON for unmerged pending copies."""
@@ -7438,7 +7435,11 @@ def create_app(
         body = row + body
         reply = ""
         if note.in_reply_to_iri:
-            reply = f'<div class="ni-reply">{html.escape(_t("home.note_page.reply_to"))}: <a href="{html.escape(note.in_reply_to_iri, quote=True)}" rel="nofollow noopener noreferrer">{html.escape(note.in_reply_to_iri)}</a></div>'
+            # Only an http(s) IRI becomes a link; another value shows as text (security review 2026-12-14, XSS-3).
+            reply_target = html.escape(note.in_reply_to_iri)
+            if urlsplit(note.in_reply_to_iri.strip()).scheme.lower() in ("http", "https"):
+                reply_target = f'<a href="{html.escape(note.in_reply_to_iri.strip(), quote=True)}" rel="nofollow noopener noreferrer">{reply_target}</a>'
+            reply = f'<div class="ni-reply">{html.escape(_t("home.note_page.reply_to"))}: {reply_target}</div>'
         from ..i18n import browser_catalog_json
 
         locale = get_locale()
@@ -7496,7 +7497,7 @@ def create_app(
             found = permalinks.resolve(conn, token)
             if found is None or found.kind != "document":
                 return found, None, False, False
-            row = dbm.get_document_row(conn, found.target, kb_id=found.kb_id)
+            row = dbm.get_document_row(conn, found.target, kb_id=dbm.kb_or_any(found.kb_id))
             if row is None:
                 if found.gone_at is None:
                     permalinks.mark_gone(conn, "document", found.target)
@@ -8616,13 +8617,29 @@ def create_app(
             return PlainTextResponse("Not Found", status_code=404)
         return RedirectResponse(permalinks.permalink_path(target), status_code=308)
 
+    def _presentation_document_title(kb: KnowledgeBaseInfo, db_file: Path, doc_id: str, *, include_hidden: bool) -> str:
+        """The title of ``doc_id`` when it is a document of ``kb`` that the requester may see. Else 404, also for a document of another knowledge base. The rule is the rule of ``GET /document``: hidden and pending documents only with ``include_hidden``."""
+        conn = dbm.connect_existing(db_file, readonly=True)
+        try:
+            row = dbm.get_document_row(conn, doc_id, kb_id=kb.id)
+        finally:
+            conn.close()
+        if row is None:
+            raise HTTPException(status_code=404, detail="document not found")
+        status = str(row["extraction_status"] or "extracted") if "extraction_status" in row.keys() else "extracted"
+        if not include_hidden and (bool(row["hidden"]) or status == "pending"):
+            raise HTTPException(status_code=404, detail="document not found")
+        return str(row["title"] or "")
+
     def _resolve_presentation_target(
         request: Request, doc_id: str = "", token: str = ""
     ) -> tuple[KnowledgeBaseInfo, Settings, Path, Path, str, str]:
-        """The knowledge base of a presentation request.
+        """The knowledge base and the document of a presentation request (security review AUTHZ-1, AUTHZ-2).
 
-        A share token selects its own knowledge base (the token is the capability). Else the selection rules apply (design Section 5.2): the path, or ``kb`` on a route without a namespace. There is no search in other knowledge bases.
+        A share token selects its own knowledge base (the token is the capability) and never a hidden or pending document. Else the selection rules apply (design Section 5.2): the path, or ``kb`` on a route without a namespace. There is no search in other knowledge bases. The ID must have the form of a document ID (400), and the document must be a document of the selected knowledge base that the requester may see (404). Each presentation route calls this before any file or LLM work.
         """
+        from ..ontology.base import is_document_id
+
         if token:
             resolved = theme_mgr.resolve_share_token(token, include_hidden=False)
             if resolved is None:
@@ -8634,21 +8651,44 @@ def create_app(
                 raise HTTPException(status_code=404, detail="not found") from None
             theme_settings = theme_mgr.get_settings_for_kb(target_theme.id, s)
             doc_obj = resolved[2]
-            if doc_obj.get("hidden"):
+            token_doc_id = str(doc_obj.get("id", ""))
+            if doc_obj.get("hidden") or not is_document_id(token_doc_id):
                 raise HTTPException(status_code=404, detail="not found")
-            return (
-                target_theme,
-                theme_settings,
-                theme_settings.db_file,
-                theme_settings.data_dir,
-                doc_obj.get("id", ""),
-                doc_obj.get("title", ""),
-            )
+            title = _presentation_document_title(target_theme, theme_settings.db_file, token_doc_id, include_hidden=False)
+            return target_theme, theme_settings, theme_settings.db_file, theme_settings.data_dir, token_doc_id, title
+        if not is_document_id(doc_id):
+            raise HTTPException(status_code=400, detail="invalid document id")
         target_theme, theme_settings = _get_theme_settings(request)
-        return target_theme, theme_settings, theme_settings.db_file, theme_settings.data_dir, doc_id, ""
+        title = _presentation_document_title(target_theme, theme_settings.db_file, doc_id, include_hidden=_sees_hidden(request, target_theme))
+        return target_theme, theme_settings, theme_settings.db_file, theme_settings.data_dir, doc_id, title
+
+    def _presentation_style_error(theme: Any, transition: Any) -> str | None:
+        """The error text when the reveal.js theme or transition of a request is not a known value (security review XSS-1). The values go into the attribute lines of the deck."""
+        if not isinstance(theme, str) or not isinstance(transition, str):
+            return "theme and transition must be strings"
+        try:
+            get_slide_renderer().validate_presentation_style(theme, transition)
+        except ValueError as exc:
+            return str(exc)
+        return None
+
+    def _presentation_style_response(theme: Any, transition: Any) -> JSONResponse | None:
+        error = _presentation_style_error(theme, transition)
+        return None if error is None else JSONResponse({"error": "invalid_presentation_style", "detail": error}, status_code=400)
+
+    def _presentation_record(record: dict[str, Any]) -> dict[str, Any]:
+        """A presentation record for a JSON response. The path of the file on the server is not sent (security review AUTHZ-2)."""
+        return {k: v for k, v in record.items() if k != "file_path"}
 
     async def presentation_page(request: Request) -> Response:
-        from starlette.responses import FileResponse, HTMLResponse
+        """``GET /p/presentation?id=`` or ``?s=``: the deck of a document (security review XSS-1).
+
+        The compiled deck never runs on the app origin with its rights. With a usercontent host, the route redirects to the deck there, with a viewing token. Without a usercontent host, the route sends the deck with a ``sandbox`` policy, so the deck has an opaque origin. In both cases only the scripts of the converter and the HUD have the script nonce.
+        """
+        from starlette.responses import HTMLResponse
+        from urllib.parse import quote as _quote
+
+        from . import usercontent
         from ..extract.presentation_service import PresentationService
 
         token = request.query_params.get("s", "").strip()
@@ -8656,13 +8696,12 @@ def create_app(
 
         if token and not dbm.plausible_share_token(token):
             return PlainTextResponse("Not Found", status_code=404)
+        if not token and not doc_id:
+            return PlainTextResponse("Missing document id or share token", status_code=400)
 
         target_theme, theme_settings, active_db, active_data_dir, doc_id, doc_title = (
             _resolve_presentation_target(request, doc_id=doc_id, token=token)
         )
-
-        if not doc_id:
-            return PlainTextResponse("Not Found" if token else "Missing document id or share token", status_code=404 if token else 400)
 
         if not getattr(target_theme, "presentation_enabled", False):
             back_url = permalinks.permalink_path(token) if token else f"/?id={doc_id}"
@@ -8675,14 +8714,13 @@ def create_app(
 
         slide_theme = request.query_params.get("slide_theme") or request.query_params.get("presentation_theme") or "night"
         transition = request.query_params.get("transition", "slide")
+        style_error = _presentation_style_error(slide_theme, transition)
+        if style_error is not None:
+            return PlainTextResponse(style_error, status_code=400)
 
         svc = PresentationService(data_dir=active_data_dir, settings=theme_settings, kb_id=target_theme.id)
         conn = dbm.connect_existing(active_db)
         try:
-            if not doc_title:
-                d_obj = dbm.get_document(conn, doc_id, kb_id=target_theme.id)
-                if d_obj:
-                    doc_title = d_obj.title or ""
             # Option A: allow_compose=False -> Never trigger heavy LLM generation on GET
             res = await svc.get_or_create_presentation(
                 conn, doc_id, theme=slide_theme, transition=transition, allow_compose=False
@@ -8694,7 +8732,7 @@ def create_app(
         finally:
             conn.close()
 
-        file_path = Path(res["file_path"])
+        file_path = svc.get_presentation_file_path(doc_id)
         is_ready = bool(res.get("is_ready") or res.get("status") == "ready") and file_path.is_file()
 
         if not is_ready:
@@ -8712,6 +8750,7 @@ def create_app(
             content_str = file_path.read_text(encoding="utf-8")
             if (
                 "<!-- Claire Bible Presentation HUD Toolbar -->" not in content_str
+                or "data-cb-action=" not in content_str
                 or "cb-subslide-badge" in content_str
                 or "cb-down-hint" in content_str
                 or "decorateSubslides" in content_str
@@ -8722,15 +8761,39 @@ def create_app(
                 or "reveal.js/dist/" in content_str
                 or "reveal.js/plugin/" in content_str
             ):
-                cleaned_str = get_slide_renderer().inject_hud_toolbar(content_str)
-                file_path.write_text(cleaned_str, encoding="utf-8")
-        except Exception:
-            pass
+                content_str = get_slide_renderer().inject_hud_toolbar(content_str)
+                file_path.write_text(content_str, encoding="utf-8")
+        except OSError:
+            return PlainTextResponse("Presentation not readable", status_code=500)
 
-        return FileResponse(
-            file_path,
-            media_type="text/html",
-            headers={"Cache-Control": "no-cache"},
+        uc_origin = runtime_cfg.host_roles.origin("usercontent") if runtime_cfg.host_roles is not None else None
+        if uc_origin is not None:
+            viewing_token = usercontent.presentation_viewing_token(s.db_file, doc_id, secret_service=getattr(s, "secret_service", None))
+            if viewing_token is None:
+                return PlainTextResponse("Document not found", status_code=404)
+            target = f"{uc_origin}/p/presentation?id={_quote(doc_id)}&token={_quote(viewing_token)}"
+            if request.query_params.get("embed") == "true":
+                target += "&embed=true"
+            if "print-pdf" in request.query_params:
+                target += "&print-pdf"
+            return RedirectResponse(target, status_code=303, headers={"cache-control": "private, no-store", "referrer-policy": "no-referrer"})
+
+        # No usercontent host (one host): the deck gets an opaque origin from the sandbox policy. It cannot read the cookies or the pages of the app origin.
+        import secrets
+
+        nonce = secrets.token_urlsafe(16)
+        deck_html = get_slide_renderer().nonce_trusted_deck_scripts(content_str, nonce)
+        media_origin = runtime_cfg.host_roles.origin("media") if runtime_cfg.host_roles is not None else None
+        csp = usercontent.deck_content_security_policy(
+            nonce,
+            extra_sources=_public_origin(request),
+            media_source=media_origin,
+            frame_ancestors="'self'",
+            sandbox=True,
+        )
+        return HTMLResponse(
+            deck_html,
+            headers={"content-security-policy": csp, "cache-control": "private, no-store", "referrer-policy": "no-referrer"},
         )
 
     async def document_presentation_get_route(request: Request) -> JSONResponse:
@@ -8760,7 +8823,7 @@ def create_app(
             meta = svc.get_presentation_metadata(conn, doc_id)
             if not meta:
                 return JSONResponse({"status": "not_created", "document_id": doc_id, "is_ready": False}, status_code=200)
-            return JSONResponse(meta, status_code=200)
+            return JSONResponse(_presentation_record(meta), status_code=200)
         finally:
             conn.close()
 
@@ -8788,6 +8851,9 @@ def create_app(
 
         if not doc_id:
             return JSONResponse({"error": "id parameter required"}, status_code=400)
+        style_response = _presentation_style_response(slide_theme, transition)
+        if style_response is not None:
+            return style_response
 
         wait_for_completion = True
         if wait_param is not None and str(wait_param).lower() in ("false", "0", "no"):
@@ -8814,11 +8880,9 @@ def create_app(
         if not wait_for_completion:
             conn = dbm.connect_existing(active_db, readonly=True)
             try:
-                if dbm.get_document_row(conn, doc_id, kb_id=target_theme.id) is None:
-                    return JSONResponse({"error": "document not found"}, status_code=404)
                 meta = svc.get_presentation_metadata(conn, doc_id)
                 if not force and meta and meta.get("is_ready") and meta.get("status") == "ready":
-                    return JSONResponse(meta, status_code=200)
+                    return JSONResponse(_presentation_record(meta), status_code=200)
             finally:
                 conn.close()
 
@@ -8855,7 +8919,7 @@ def create_app(
             res = await svc.get_or_create_presentation(
                 conn, doc_id, theme=slide_theme, transition=transition, force_recompile=force
             )
-            return JSONResponse(res, status_code=200)
+            return JSONResponse(_presentation_record(res), status_code=200)
         except KeyError:
             return JSONResponse({"error": "document not found"}, status_code=404)
         except Exception as exc:
@@ -8887,6 +8951,9 @@ def create_app(
 
         if not doc_id:
             return JSONResponse({"error": "id parameter required"}, status_code=400)
+        style_response = _presentation_style_response(theme_val, trans_val)
+        if style_response is not None:
+            return style_response
 
         target_theme, theme_settings, active_db, active_data_dir, _, _ = (
             _resolve_presentation_target(request, doc_id=doc_id)
@@ -8919,7 +8986,7 @@ def create_app(
                 res = await svc.compile_presentation(
                     conn, doc_id, theme=theme_val, transition=trans_val, force_recompile=True
                 )
-            return JSONResponse(res, status_code=200)
+            return JSONResponse(_presentation_record(res), status_code=200)
         except KeyError:
             return JSONResponse({"error": "document not found"}, status_code=404)
         except Exception as exc:
@@ -8947,6 +9014,9 @@ def create_app(
 
         if not doc_id:
             return JSONResponse({"error": "id parameter required"}, status_code=400)
+        style_response = _presentation_style_response(theme_val, trans_val)
+        if style_response is not None:
+            return style_response
 
         target_theme, theme_settings, active_db, active_data_dir, _, _ = (
             _resolve_presentation_target(request, doc_id=doc_id)
@@ -8970,7 +9040,7 @@ def create_app(
             res = await svc.compile_presentation(
                 conn, doc_id, theme=theme_val, transition=trans_val, force_recompile=force
             )
-            return JSONResponse(res, status_code=200)
+            return JSONResponse(_presentation_record(res), status_code=200)
         except KeyError:
             return JSONResponse({"error": "document not found"}, status_code=404)
         except Exception as exc:
@@ -8993,6 +9063,7 @@ def create_app(
         if not doc_id:
             return JSONResponse({"error": "id parameter required"}, status_code=400)
 
+        # The document must be a document of the selected knowledge base before the deck is read or written (security review AUTHZ-1).
         target_theme, theme_settings, active_db, active_data_dir, _, _ = (
             _resolve_presentation_target(request, doc_id=doc_id)
         )
@@ -9009,16 +9080,11 @@ def create_app(
         if request.method == "PUT":
             await _require_theme_feature(target_theme, None, "presentation")
 
-        svc = PresentationService(data_dir=active_data_dir, settings=theme_settings, kb_id=target_theme.id)
-
         if request.method == "GET":
+            # Only the row of this knowledge base. There is no read of a file on the disk.
             conn = dbm.connect_existing(active_db, readonly=True)
             try:
                 adoc = dbm.get_presentation_adoc(conn, doc_id, kb_id=target_theme.id)
-                if not adoc:
-                    adoc_path = svc.get_presentation_adoc_path(doc_id)
-                    if adoc_path.exists():
-                        adoc = adoc_path.read_text(encoding="utf-8")
                 if not adoc:
                     return JSONResponse({"error": "presentation adoc not found"}, status_code=404)
                 return JSONResponse({"document_id": doc_id, "presentation_adoc": adoc}, status_code=200)
@@ -9033,11 +9099,16 @@ def create_app(
             recompile = bool(body.get("recompile", True))
             theme_val = body.get("theme", "night")
             trans_val = body.get("transition", "slide")
+            style_response = _presentation_style_response(theme_val, trans_val)
+            if style_response is not None:
+                return style_response
 
+            svc = PresentationService(data_dir=active_data_dir, settings=theme_settings, kb_id=target_theme.id)
             conn = dbm.connect_existing(active_db)
             try:
                 # Save adoc file
                 adoc_path = svc.get_presentation_adoc_path(doc_id)
+                adoc_path.parent.mkdir(parents=True, exist_ok=True)
                 adoc_path.write_text(adoc_content, encoding="utf-8")
 
                 content_hash = hashlib.sha256(adoc_content.encode("utf-8")).hexdigest()
@@ -9067,7 +9138,7 @@ def create_app(
                     res = await svc.compile_presentation(
                         conn, doc_id, presentation_adoc=adoc_content, theme=theme_val, transition=trans_val, force_recompile=True
                     )
-                    return JSONResponse(res, status_code=200)
+                    return JSONResponse(_presentation_record(res), status_code=200)
                 return JSONResponse({"status": "authored", "document_id": doc_id, "slide_count": slide_count}, status_code=200)
             finally:
                 conn.close()
@@ -9279,6 +9350,10 @@ def create_app(
         set_api_loop(asyncio.get_running_loop())
         await asyncio.to_thread(purge_expired_bundles, s.data_dir)
         await asyncio.to_thread(purge_expired_graph_bundles, s.data_dir)
+        # Presentation files of the old flat layout go to the folder of the knowledge base of their document (security review PATH-1). The move never stops the start.
+        from ..extract.presentation_service import relocate_flat_presentation_files
+
+        await asyncio.to_thread(relocate_flat_presentation_files, s.data_dir, s.db_file)
         backup_task = asyncio.create_task(_account_backup_scheduler())
         from ..feeds.poller import run_scheduler as _feed_poll_scheduler
 
@@ -9303,7 +9378,21 @@ def create_app(
                 client.close()
                 conn.close()
 
-        media_cleanup_task = asyncio.create_task(_media_cleanup_scheduler(s, after_retention=_stored_translation_sweep))
+        def _daily_data_sweeps() -> None:
+            # The clients of /oauth/register that got no grant (security review RATE-3). An error here does not stop the sweep of the stored translations.
+            try:
+                oauth_conn = dbm.connect_existing(s.db_file)
+                try:
+                    pruned = dbm.prune_unused_oauth_clients(oauth_conn)
+                finally:
+                    oauth_conn.close()
+                if pruned:
+                    log.info("oauth clients: %d registered client(s) without a grant deleted", pruned)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("oauth client sweep failed: %s", type(exc).__name__)
+            _stored_translation_sweep()
+
+        media_cleanup_task = asyncio.create_task(_media_cleanup_scheduler(s, after_retention=_daily_data_sweeps))
         from ..notifications.sender import run_scheduler as _web_push_scheduler
 
         web_push_task = asyncio.create_task(_web_push_scheduler(s))

@@ -116,12 +116,12 @@ def _setup_challenger1_network_env(
 
     # Expired session for Alice (expired 1 hour ago)
     expired_token = accounts_store.create_account_session(conn, account_id=alice_id, scope="owner", now=now - 7200)
-    conn.execute("UPDATE auth_sessions SET expires_at=? WHERE session_token=?", (now - 3600, expired_token))
+    conn.execute("UPDATE auth_sessions SET expires_at=? WHERE session_token=?", (now - 3600, dbm.hash_session_token(expired_token)))
 
     # Session in sliding window (< half TTL remaining)
     sliding_token = accounts_store.create_account_session(conn, account_id=alice_id, scope="owner", now=now - 40000)
     sliding_initial_expires = now + 1000.0  # < half of 12hr TTL
-    conn.execute("UPDATE auth_sessions SET expires_at=? WHERE session_token=?", (sliding_initial_expires, sliding_token))
+    conn.execute("UPDATE auth_sessions SET expires_at=? WHERE session_token=?", (sliding_initial_expires, dbm.hash_session_token(sliding_token)))
 
     conn.commit()
     conn.close()
@@ -351,7 +351,7 @@ def test_challenger1_sliding_session_expiration(tmp_path: Path):
 
     # Verify expires_at was updated in sqlite
     conn = dbm.connect_existing(db_file, readonly=True)
-    row = conn.execute("SELECT expires_at FROM auth_sessions WHERE session_token=?", (sliding_token,)).fetchone()
+    row = conn.execute("SELECT expires_at FROM auth_sessions WHERE session_token=?", (dbm.hash_session_token(sliding_token),)).fetchone()
     conn.close()
     assert row is not None
     assert row[0] > initial_expires, f"Expected expires_at > {initial_expires}, got {row[0]}"

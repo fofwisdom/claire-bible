@@ -46,6 +46,8 @@
   const UI_LOCALE = document.documentElement.lang || "en";
   function i18n(key) { return tr(key); }
   function esc(s) { return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
+  // A link target from data: the trimmed URL when its scheme is http or https, else "" (no link).
+  function webUrl(v) { const u = String(v == null ? "" : v).trim(); return /^https?:\/\//i.test(u) ? u : ""; }
 
   const cfg = window.__CLAIRE_CONFIG || {};
   const RAW_THEMES = Array.isArray(cfg.themes) && cfg.themes.length
@@ -1138,8 +1140,8 @@
       ? `<button type="button" class="tt-btn" data-open-dispatch="${esc(doc.id)}" title="${esc(tr("synd.kb.dispatch.action_title"))}">${ic("folder-arrow")} ${esc(tr("synd.kb.dispatch.action"))}</button>`
       : "";
 
-    const titleHtml = doc.url
-      ? `<a href="${esc(doc.url)}" target="_blank" rel="noopener noreferrer">${esc(doc.title)}</a>`
+    const titleHtml = webUrl(doc.url)
+      ? `<a href="${esc(webUrl(doc.url))}" target="_blank" rel="noopener noreferrer">${esc(doc.title)}</a>`
       : esc(doc.title);
 
     // The statement counts of the document; in the personal knowledge base of the owner, a document with statements that are not judged has the action of the judgement (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 14).
@@ -1409,7 +1411,7 @@
               <div class="tt-card-actions">
                 ${quickRouteBtn}
                 ${hasOtherTheme() ? `<button type="button" data-quick-dispatch="${esc(doc.id)}" class="tt-btn" style="height:23px;padding:0 7px;font-size:11px" title="${esc(tr("synd.kb.dispatch.action"))}">${ic("folder-arrow")} ${esc(tr("synd.kb.row.dispatch_short"))}</button>` : ""}
-                <a class="tt-ext-link" href="${esc(doc.url)}" target="_blank" rel="noopener noreferrer" title="${esc(tr("synd.kb.row.open_new_tab"))}">↗</a>
+                ${webUrl(doc.url) ? `<a class="tt-ext-link" href="${esc(webUrl(doc.url))}" target="_blank" rel="noopener noreferrer" title="${esc(tr("synd.kb.row.open_new_tab"))}">↗</a>` : ""}
               </div>
             </div>
           </article>`;
@@ -1435,7 +1437,7 @@
               ${quickRouteFlat}
               <span class="tt-feed-pill proto-rss">${esc(srcLabel)}</span>
               <span class="tt-flat-time">${esc(doc.timeAgo)}</span>
-              <a class="tt-ext-link" href="${esc(doc.url)}" target="_blank" rel="noopener noreferrer" title="${esc(tr("synd.kb.row.open_source"))}">→</a>
+              ${webUrl(doc.url) ? `<a class="tt-ext-link" href="${esc(webUrl(doc.url))}" target="_blank" rel="noopener noreferrer" title="${esc(tr("synd.kb.row.open_source"))}">→</a>` : ""}
             </div>
           </div>
         </div>`;
@@ -1713,7 +1715,7 @@
   }
 
   function previewOtherHtml(p) {
-    const link = p.url ? `<p><a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${esc(p.url.replace(/^https?:\/\//, ""))}</a></p>` : `<p class="synd-pv-muted">${esc(tr("synd.kb.publish.preview.url_pending"))}</p>`;
+    const link = webUrl(p.url) ? `<p><a href="${esc(webUrl(p.url))}" target="_blank" rel="noopener noreferrer">${esc(webUrl(p.url).replace(/^https?:\/\//, ""))}</a></p>` : `<p class="synd-pv-muted">${esc(tr("synd.kb.publish.preview.url_pending"))}</p>`;
     const host = p.url ? new URL(p.url).host : window.location.host;
     return `      <article class="synd-pv-post synd-pv-other" data-preview-post="other">
         ${previewMetaHtml(p.published)}
@@ -1726,7 +1728,7 @@
   function previewClaireHtml(p) {
     const cut = p.summary && p.summary.endsWith("…") ? `<p class="synd-pv-caption">${esc(tr("synd.kb.publish.preview.cut"))}</p>` : "";
     // The list of the client view shows the plain text of the content in one block of three lines at most (usercontent.remote_item_text): the preview has the same form.
-    const link = p.url ? ` <a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${esc(p.url)}</a>` : "";
+    const link = webUrl(p.url) ? ` <a href="${esc(webUrl(p.url))}" target="_blank" rel="noopener noreferrer">${esc(webUrl(p.url))}</a>` : "";
     return `      <article class="synd-post synd-pv-post" data-preview-post="claire">
         <div class="synd-post-meta"><span class="synd-post-author">${esc(actorStatus.handle.replace(/^@/, "").split("@")[0])}</span><span class="synd-post-handle">${esc(actorStatus.handle)}</span><span class="synd-post-time">${esc(tr(p.published ? "synd.kb.publish.published_badge" : "synd.kb.publish.preview.now"))}</span></div>
         <div class="synd-post-title" data-preview-name>${esc(p.name)}</div>

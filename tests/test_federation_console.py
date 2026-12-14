@@ -47,6 +47,8 @@ class _Settings:
     fqdn: str = "127.0.0.1:8765"
     multi_theme: bool = True
     telemetry_retention_days: int = 30
+    allow_private_networks: bool = False
+    private_network_allowlist: str = ""
 
 
 @pytest.fixture(autouse=True)

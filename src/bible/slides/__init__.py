@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 from .converter import compile_presentation_html, find_asciidoctor_executable
-from .hud import inject_hud_toolbar, sanitize_presentation_assets
-from .preprocessor import prepare_presentation_adoc_for_compile
+from .hud import inject_hud_toolbar, nonce_trusted_deck_scripts, sanitize_presentation_assets
+from .preprocessor import PRESENTATION_THEMES, PRESENTATION_TRANSITIONS, prepare_presentation_adoc_for_compile, validate_presentation_style
 from .views import render_unready_presentation_page
 
 __all__ = [
+    "PRESENTATION_THEMES",
+    "PRESENTATION_TRANSITIONS",
     "compile_presentation_html",
     "find_asciidoctor_executable",
     "inject_hud_toolbar",
+    "nonce_trusted_deck_scripts",
     "prepare_presentation_adoc_for_compile",
     "render_unready_presentation_page",
     "sanitize_presentation_assets",
+    "validate_presentation_style",
 ]

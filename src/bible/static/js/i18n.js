@@ -23,6 +23,38 @@
     });
   }
 
+  var HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+
+  function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, function (c) { return HTML_ESCAPES[c]; });
+  }
+
+  function hasParam(params, name) {
+    return !!params && Object.prototype.hasOwnProperty.call(params, name) && params[name] != null;
+  }
+
+  // t() for an HTML string: the catalog text stays markup, each parameter value is HTML-escaped. Use it only where the result goes into innerHTML; prefer t() with textContent, or tNodes().
+  function tHtml(key, params) {
+    var template = Object.prototype.hasOwnProperty.call(catalog, key) ? catalog[key] : key;
+    return String(template).replace(PLACEHOLDER, function (match, name) {
+      return hasParam(params, name) ? escapeHtml(params[name]) : match;
+    });
+  }
+
+  // t() as DOM: returns a DocumentFragment for append() or replaceChildren(). The catalog text stays markup; a parameter that is a Node goes in as that Node, each other value as a text node. A placeholder inside an attribute of the catalog text is not supported.
+  function tNodes(key, params) {
+    var template = Object.prototype.hasOwnProperty.call(catalog, key) ? catalog[key] : key;
+    var holder = document.createElement('template');
+    holder.innerHTML = String(template).replace(PLACEHOLDER, function (match, name) {
+      return hasParam(params, name) ? '<i data-claire-i18n-slot="' + name + '"></i>' : escapeHtml(match);
+    });
+    holder.content.querySelectorAll('[data-claire-i18n-slot]').forEach(function (marker) {
+      var value = params[marker.getAttribute('data-claire-i18n-slot')];
+      marker.replaceWith(value instanceof Node ? value : String(value));
+    });
+    return holder.content;
+  }
+
   // Plural form: <baseKey>.one when count is 1 and the key exists, else <baseKey>.other. Same rule as tn() in Python.
   function tn(baseKey, count, params) {
     var all = { count: count };
@@ -71,6 +103,9 @@
 
   global.ClaireI18n = {
     t: t,
+    tHtml: tHtml,
+    tNodes: tNodes,
+    escapeHtml: escapeHtml,
     tn: tn,
     applyDom: applyDom,
     setLocale: setLocale,

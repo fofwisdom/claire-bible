@@ -71,7 +71,7 @@ def test_e2e_tombstone_lifecycle_untombstone_and_cli_guard(tmp_path: Path, monke
 
         # Verify document is removed from database
         conn = dbm.connect(db_file)
-        assert dbm.get_document(conn, doc_id) is None
+        assert dbm.get_document(conn, doc_id, kb_id=dbm.ANY_KB) is None
         # Verify tombstone is recorded
         assert dbm.is_tombstoned(conn, url=article_url) is True
         conn.close()
@@ -126,5 +126,5 @@ def test_e2e_tombstone_lifecycle_untombstone_and_cli_guard(tmp_path: Path, monke
 
         # Verify document was NOT purged
         conn = dbm.connect(db_file)
-        assert dbm.get_document(conn, new_doc_id) is not None
+        assert dbm.get_document(conn, new_doc_id, kb_id=dbm.ANY_KB) is not None
         conn.close()

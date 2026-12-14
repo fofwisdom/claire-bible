@@ -1,6 +1,6 @@
 """일반 웹 fetcher — 명시적 fallback 체인.
 
-  1) static   : httpx + lxml 정적 추출 (가장 싸고 빠름, 브라우저 불필요) 2) law      : 국가법령정보센터(law.go.kr) iframe/AJAX 2중 구조 역추적 및 조문 정적 확보 3) discourse : 본문 빈약 + Discourse 토픽이면 `.json` API 로 본문 확보 (싸고 결정적) 4) scrapling : Scrapling Fetcher (curl-cffi + browserforge 스텔스 헤더). 브라우저 불필요. 정적 UA 를 403 으로 막는 봇차단(예: openai.com) 우회용. 5) cdp       : Scrapling StealthyFetcher로 시스템 Chromium을 제어해 실제 렌더링. JS로만 그려지는 SPA(해시 라우팅 등)는 static/scrapling 정적 경로가 빈 셸만 받아오므로 진짜 브라우저 실행이 필요. Python 패키지와 브라우저 바이너리를 분리하여 이미지에는 시스템 Chromium만 설치한다.
+  1) static   : httpx + lxml 정적 추출 (가장 싸고 빠름, 브라우저 불필요) 2) law      : 국가법령정보센터(law.go.kr) iframe/AJAX 2중 구조 역추적 및 조문 정적 확보 3) discourse : 본문 빈약 + Discourse 토픽이면 `.json` API 로 본문 확보 (싸고 결정적) 4) scrapling : curl-cffi (Scrapling Fetcher 와 같은 브라우저 TLS 지문·헤더; 각 리다이렉트 홉에 사설망 검사와 주소 고정). 브라우저 불필요. 정적 UA 를 403 으로 막는 봇차단(예: openai.com) 우회용. 5) cdp       : Scrapling StealthyFetcher로 시스템 Chromium을 제어해 실제 렌더링. JS로만 그려지는 SPA(해시 라우팅 등)는 static/scrapling 정적 경로가 빈 셸만 받아오므로 진짜 브라우저 실행이 필요. Python 패키지와 브라우저 바이너리를 분리하여 이미지에는 시스템 Chromium만 설치한다.
 
 체인을 다 돌고도 본문이 MIN_CONTENT 미만이면 FetchError 로 *실패 처리* — 제목만 적재되는 빈약 스크랩을 막고 raw_inbox 에 error 로 남겨 replay-failed 로 재적재. 임계 300 은 측정 기준: 정상 페이지 최소 ~1300자, 실패 페이지 73~111자 → 깔끔히 분리.
 """
@@ -73,7 +73,12 @@ class FetchScraplingResult(tuple):
 
 
 def fetch_web(url: str, *, full_content: bool = False) -> Document:
+    """Run the fallback chain for ``url``.
+
+    Each step checks the URL with the private network guard before it connects: the static step (``SafeHttpClient``), the scrapling step on each redirect hop (``_fetch_scrapling``), and Chromium on each request of the page (``render_html_cdp``). A refusal of the guard (``BlockedAddressError``), also on a redirect hop of a step, stops the chain with that error; no later step tries the URL.
+    """
     from ..registry import registry, report_entry_error
+    from .http import BlockedAddressError
 
     via = "static"
     title: str | None = None
@@ -118,6 +123,8 @@ def fetch_web(url: str, *, full_content: bool = False) -> Document:
                     doc_type = getattr(res_ad, "doc_type", None) or ("pdf" if is_pdf else "web")
                     if getattr(res_ad, "parser_info", None):
                         parser_info = res_ad.parser_info
+        except BlockedAddressError:
+            raise
         except Exception as exc:  # noqa: BLE001 - the next step of the chain runs (§7.3 item 4)
             report_entry_error(adapter_entry, exc)
 
@@ -162,6 +169,8 @@ def fetch_web(url: str, *, full_content: bool = False) -> Document:
                         usable, guard_err, is_pdf = r_usable, r_guard_err, getattr(res, "is_pdf", False)
                         if getattr(res, "parser_info", None):
                             parser_info = res.parser_info
+            except BlockedAddressError:
+                raise
             except Exception as exc:  # noqa: BLE001 - the next step of the chain runs (§7.3 item 4)
                 report_entry_error(adapter_entry, exc)
 
@@ -320,7 +329,7 @@ def _fetch_static(
 
     effective_url 은 httpx 의 follow_redirects 가 따라간 최종 URL(resp.url) — dedup 의 canonical 기준. 실패하면 None. 실패해도 예외 대신 빈 결과를 돌려준다. images 는 본문 이미지 후보(상대경로는 effective_url 기준으로 절대경로화).
     """
-    from .http import SafeHttpClient, MediaResponseDetected, is_media_content_type, has_media_disposition
+    from .http import BlockedAddressError, SafeHttpClient, MediaResponseDetected, is_media_content_type, has_media_disposition
     from .base import FetchError
 
     try:
@@ -329,6 +338,9 @@ def _fetch_static(
             resp = client.get(url)
         except MediaResponseDetected as e:
             return FetchStaticResult(None, "", [], {}, None, e.url, [], False, {}, doc_type="video")
+        except BlockedAddressError:
+            # A refusal of the private network guard (also on a redirect hop) stops the chain (fetch_web).
+            raise
         except FetchError as e:
             return FetchStaticResult(None, "", [], {}, str(e), None, [], False, {})
         if resp.status_code >= 400:
@@ -397,6 +409,8 @@ def _fetch_static(
         title, text, links, anchors, perr, images = _extract_html(
             resp.text, base_url=str(resp.url))
         return FetchStaticResult(title, text, links, anchors, perr, str(resp.url), images, False, {}, doc_type="web")
+    except BlockedAddressError:
+        raise
     except Exception as e:  # noqa: BLE001
         return FetchStaticResult(None, "", [], {}, f"fetch failed: {e}", None, [], False, {})
 
@@ -592,43 +606,121 @@ def _collect_images(tree, og_image: str | None) -> list[dict]:
     return out[:_MAX_IMAGES]
 
 
+# Limits of the scrapling step (curl-cffi). The guard checks each redirect hop; the body limit counts decoded bytes.
+SCRAPLING_MAX_REDIRECTS = 10
+SCRAPLING_TIMEOUT_SECONDS = 30.0
+
+
+def _curl_get_guarded(url: str) -> tuple[int, dict[str, str], bytes, str]:
+    """GET ``url`` with curl-cffi (browser TLS fingerprint and headers) under the private network guard.
+
+    curl does not follow redirects: this function follows them and checks each hop (``http.check_url_safety`` policy). For each hop it resolves the host one time, checks all addresses, and pins curl to a checked address (``CURLOPT_RESOLVE``), so curl does not resolve the name again. The body stops at ``MAX_RESPONSE_BYTES`` decoded bytes; the whole fetch stops at ``SCRAPLING_TIMEOUT_SECONDS``. Returns ``(status, headers, body, final_url)``.
+    """
+    import ipaddress
+    import time
+    import urllib.parse
+
+    from curl_cffi import CurlError, requests as curl_requests
+    from curl_cffi.const import CurlOpt
+    from curl_cffi.curl import CURL_WRITEFUNC_ERROR
+
+    from .http import MAX_RESPONSE_BYTES, BlockedAddressError, ResponseTooLarge, _policy_from_settings, address_policy, system_resolver
+
+    allow_private, allowlist = _policy_from_settings()
+    check = address_policy(allow_private=allow_private, allowlist=allowlist)
+    deadline = time.monotonic() + SCRAPLING_TIMEOUT_SECONDS
+    current = url
+    with curl_requests.Session(trust_env=False) as session:
+        for _hop in range(SCRAPLING_MAX_REDIRECTS + 1):
+            parts = urllib.parse.urlsplit(current)
+            host = parts.hostname
+            if parts.scheme not in ("http", "https") or not host:
+                raise BlockedAddressError(f"SSRF policy violation: the URL {current!r} is not an http(s) URL with a host")
+            port = parts.port or (443 if parts.scheme == "https" else 80)
+            try:
+                ipaddress.ip_address(host)
+                is_literal = True
+            except ValueError:
+                is_literal = False
+            try:
+                addresses = system_resolver(host)
+            except OSError as exc:
+                raise FetchError(f"Failed to resolve host {host}: {exc}") from exc
+            if not addresses:
+                raise FetchError(f"No IP address resolved for {host}")
+            check(host, addresses)
+            pinned = addresses[0]
+            # curl uses this address for the host and does not resolve it again (no DNS rebinding).
+            session.curl_options = {} if is_literal else {CurlOpt.RESOLVE: [f"{host}:{port}:{'[' + pinned + ']' if ':' in pinned else pinned}"]}
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise FetchError(f"The scrapling fetch passed its deadline of {SCRAPLING_TIMEOUT_SECONDS} seconds")
+            body = bytearray()
+            too_large = False
+
+            def _collect(chunk: bytes) -> int:
+                nonlocal too_large
+                body.extend(chunk)
+                if len(body) > MAX_RESPONSE_BYTES:
+                    too_large = True
+                    return CURL_WRITEFUNC_ERROR
+                return len(chunk)
+
+            try:
+                response = session.get(current, impersonate="chrome", allow_redirects=False, timeout=remaining, referer="https://www.google.com/", content_callback=_collect)
+            except CurlError as exc:
+                if too_large:
+                    raise ResponseTooLarge(f"Response too large: more than {MAX_RESPONSE_BYTES} bytes") from exc
+                raise FetchError(f"HTTP request failed: {exc}") from exc
+            headers = {str(k).lower(): str(v) for k, v in response.headers.items()}
+            location = headers.get("location")
+            if response.status_code in (301, 302, 303, 307, 308) and location:
+                current = urllib.parse.urljoin(current, location)
+                continue
+            return response.status_code, headers, bytes(body), current
+    raise FetchError(f"Too many redirects (more than {SCRAPLING_MAX_REDIRECTS}) for {url}")
+
+
+def _decode_html(body: bytes, content_type: str) -> str:
+    """The text of an HTML body: the charset of ``Content-Type``, else UTF-8 (bytes that do not decode are replaced)."""
+    match = re.search(r"charset=[\"']?([A-Za-z0-9._:-]+)", content_type or "")
+    if match:
+        try:
+            return body.decode(match.group(1), errors="replace")
+        except LookupError:
+            pass
+    return body.decode("utf-8", errors="replace")
+
+
 def _fetch_scrapling(
     url: str,
 ) -> tuple[str | None, str, list[str], dict[str, str], list[dict], bool]:
-    """Scrapling Fetcher (curl-cffi + browserforge 스텔스 헤더). 브라우저 불필요.
+    """Scrapling 단계: curl-cffi 의 브라우저 TLS 지문과 헤더(scrapling Fetcher 와 같은 ``impersonate="chrome"``). 브라우저 불필요.
 
-    정적 httpx UA 를 403 으로 막는 봇차단(예: openai.com)을, 브라우저 지문에 가까운 헤더/TLS 로 우회. raw HTML 은 _extract_html 로 동일하게 파싱 → title/본문/링크(확장 후보)/앵커/이미지 추출 일관성 유지. 미설치/실패 시 빈 결과.
+    정적 httpx UA 를 403 으로 막는 봇차단(예: openai.com)을, 브라우저 지문에 가까운 헤더/TLS 로 우회. raw HTML 은 _extract_html 로 동일하게 파싱 → title/본문/링크(확장 후보)/앵커/이미지 추출 일관성 유지. 미설치/실패 시 빈 결과. The private network guard checks each redirect hop (``_curl_get_guarded``); a refusal raises ``BlockedAddressError`` and stops the chain.
     """
-    try:
-        from scrapling.fetchers import Fetcher
+    from .http import BlockedAddressError
 
-        page = Fetcher.get(url, stealthy_headers=True, timeout=30)
-        status = getattr(page, "status", 200)
+    try:
+        status, headers, body, _final_url = _curl_get_guarded(url)
         if status and status >= 400:
             return None, "", [], {}, [], False
 
-        body = getattr(page, "body", None)
-        ctype = str(
-            getattr(page, "content_type", "")
-            or (getattr(page, "headers", {}) or {}).get("content-type", "")
-        ).lower()
-        cdisp = str(
-            (getattr(page, "headers", {}) or {}).get("content-disposition", "")
-        ).lower()
+        ctype = headers.get("content-type", "").lower()
+        cdisp = headers.get("content-disposition", "").lower()
         from .odt import is_odt_bytes
 
         if (
             "application/vnd.oasis.opendocument.text" in ctype
             or "application/x-vnd.oasis.opendocument.text" in ctype
             or ".odt" in cdisp
-            or (body and isinstance(body, bytes) and is_odt_bytes(body))
+            or (body and is_odt_bytes(body))
             or url.lower().split("?", 1)[0].endswith(".odt")
         ):
             from .odt import extract_odt_bytes
 
-            raw_bytes = body if isinstance(body, bytes) else str(body).encode("latin1", errors="ignore")
             odt_res = extract_odt_bytes(
-                raw_bytes, url=url, fallback_title=url.split("/")[-1].split("?")[0]
+                body, url=url, fallback_title=url.split("/")[-1].split("?")[0]
             )
             title, text, links, anchors, _, images = odt_res[:6]
             parser_info = {"odt_parser_used": "odt"}
@@ -641,14 +733,13 @@ def _fetch_scrapling(
             or "application/acrobat" in ctype
             or "text/pdf" in ctype
             or ".pdf" in cdisp
-            or (body and isinstance(body, bytes) and body.startswith(b"%PDF-"))
+            or (body and body.startswith(b"%PDF-"))
             or url.lower().split("?", 1)[0].endswith(".pdf")
         ):
             from .pdf import extract_pdf_bytes
 
-            raw_bytes = body if isinstance(body, bytes) else str(body).encode("latin1", errors="ignore")
             pdf_res = extract_pdf_bytes(
-                raw_bytes, url=url, fallback_title=url.split("/")[-1].split("?")[0]
+                body, url=url, fallback_title=url.split("/")[-1].split("?")[0]
             )
             title, text, links, anchors, _, images = pdf_res[:6]
             parser_info = {
@@ -665,11 +756,76 @@ def _fetch_scrapling(
                 parser_info["pdf_metadata"] = getattr(pdf_res, "pdf_metadata")
             return FetchScraplingResult(title, text, links, anchors, images, True, {}, parser_info=parser_info, doc_type="pdf")
 
-        html = getattr(page, "html_content", "") or ""
-        title, text, links, anchors, _, images = _extract_html(str(html), base_url=url)
+        html = _decode_html(body, ctype)
+        title, text, links, anchors, _, images = _extract_html(html, base_url=url)
         return FetchScraplingResult(title, text, links, anchors, images, False, {}, doc_type="web")
+    except BlockedAddressError:
+        raise
     except Exception:  # noqa: BLE001
         return FetchScraplingResult(None, "", [], {}, [], False, {})
+
+
+# Chromium has no network of its own: every request goes to this proxy address, where nothing answers. Only requests that ``_BrowserRequestGuard`` fulfills reach the page.
+_NO_NETWORK_PROXY = "http://127.0.0.1:1"
+# Limits of one rendering: the decoded bytes of all requests of the page together.
+BROWSER_MAX_TOTAL_BYTES = 50 * 1024 * 1024
+# Request headers that the guard does not copy from Chromium (the guarded client sets them, or they belong to one connection).
+_BROWSER_DROP_REQUEST_HEADERS = frozenset({"host", "content-length", "connection", "accept-encoding", "transfer-encoding", "keep-alive", "upgrade", "proxy-connection", "proxy-authorization"})
+# Answer headers that the guard does not give to Chromium (the body is decoded and complete).
+_BROWSER_DROP_RESPONSE_HEADERS = frozenset({"content-encoding", "content-length", "transfer-encoding", "connection", "keep-alive"})
+
+
+class _BrowserRequestGuard:
+    """The route handler of Chromium (``page.route("**/*")``): it fetches each request of the page with ``guarded_client`` and gives the answer to Chromium (``route.fulfill``).
+
+    So each request of the page (the navigation, frames, scripts, XHR, images) gets the private network guard, DNS pinning, the redirect check on each hop, a decoded size limit (``MAX_RESPONSE_BYTES`` each, ``BROWSER_MAX_TOTAL_BYTES`` together), and the total deadline of the rendering. The guard follows redirects itself, because Chromium does not give the request of a redirect hop to the route handler. A request that the guard refuses is aborted; the guard keeps the refusal of a navigation of the main frame.
+    """
+
+    def __init__(self, *, allow_private: bool, allowlist: list[str], deadline_seconds: float) -> None:
+        import time
+
+        self.allow_private = allow_private
+        self.allowlist = allowlist
+        self.deadline_at = time.monotonic() + deadline_seconds
+        self.total_bytes = 0
+        self.refusal: Exception | None = None
+
+    def __call__(self, route: Any, request: Any) -> None:
+        import time
+
+        import httpx
+
+        from .http import MAX_RESPONSE_BYTES, BlockedAddressError, guarded_client
+
+        url = str(request.url)
+        remaining = self.deadline_at - time.monotonic()
+        if not url.lower().startswith(("http://", "https://")) or remaining <= 0 or self.total_bytes >= BROWSER_MAX_TOTAL_BYTES:
+            route.abort("blockedbyclient")
+            return
+        headers = {str(k): str(v) for k, v in (request.headers or {}).items() if str(k).lower() not in _BROWSER_DROP_REQUEST_HEADERS}
+        try:
+            with guarded_client(allow_private_networks=self.allow_private, private_network_allowlist=self.allowlist, follow_redirects=True, timeout=remaining, deadline_seconds=remaining, max_body_bytes=min(MAX_RESPONSE_BYTES, BROWSER_MAX_TOTAL_BYTES - self.total_bytes)) as client:
+                response = client.request(str(request.method), url, headers=headers, content=request.post_data_buffer)
+        except BlockedAddressError as exc:
+            # A refused navigation of the main frame (the URL or a redirect hop of it) stops the chain; a refused subresource or frame is only aborted, as a browser does.
+            if self.refusal is None and _is_main_navigation(request):
+                self.refusal = exc
+            route.abort("blockedbyclient")
+            return
+        except (FetchError, httpx.HTTPError):
+            route.abort("failed")
+            return
+        body = response.content
+        self.total_bytes += len(body)
+        answer_headers = {k: v for k, v in response.headers.items() if k.lower() not in _BROWSER_DROP_RESPONSE_HEADERS}
+        route.fulfill(status=response.status_code, headers=answer_headers, body=body)
+
+
+def _is_main_navigation(request: Any) -> bool:
+    try:
+        return bool(request.is_navigation_request()) and request.frame.parent_frame is None
+    except Exception:  # noqa: BLE001 - a request without a frame (for example of a worker) is not the navigation of the page
+        return False
 
 
 def render_html_cdp(
@@ -683,12 +839,24 @@ def render_html_cdp(
     """Scrapling과 시스템 Chromium으로 렌더링된 최종 HTML을 반환한다.
 
     일반 웹 fallback과 사이트별 구조 탐색이 같은 브라우저 경계를 공유하도록 HTML 획득만 담당한다. ``click_tab_label``이 있으면 렌더링된 ``role=tab`` 요소 중 텍스트가 정확히 일치하는 탭을 선택한 뒤 최종 DOM을 반환한다. 브라우저 미설치·렌더링 실패는 빈 문자열로 반환하며, 호출자가 성공/실패 정책을 결정한다.
+
+    Network boundary: Chromium sends every request through ``_NO_NETWORK_PROXY`` (nothing answers there; loopback is not bypassed), and the route handler ``_BrowserRequestGuard`` fetches each request with the guarded client and fulfills it. WebSocket and service workers cannot use the network; WebRTC uses only the (dead) proxy. TLS is checked by the guarded client, so Chromium needs no certificate flags. The URL gets the private network check before Chromium starts: a refusal raises ``BlockedAddressError``, as a refusal of a request of the page does after the rendering.
     """
+    from .http import _policy_from_settings, check_url_safety
+
+    allow_private, allowlist = _policy_from_settings()
+    check_url_safety(url, allow_private=allow_private, allowlist=allowlist)
+    timeout_ms = max(30_000, int((wait_seconds + interaction_timeout_seconds + post_click_wait_seconds) * 1000))
+    guard = _BrowserRequestGuard(allow_private=allow_private, allowlist=allowlist, deadline_seconds=timeout_ms / 1000)
+    html = ""
     try:
         # scrapling 0.5 removed DynamicFetcher; StealthyFetcher is its browser fetcher and takes the same options.
         from scrapling.fetchers import StealthyFetcher
 
         interaction_failed = False
+
+        def _page_setup(page) -> None:
+            page.route("**/*", guard)
 
         def _page_action(page) -> None:
             nonlocal interaction_failed
@@ -717,34 +885,34 @@ def render_html_cdp(
         kwargs = {
             "headless": True,
             "useragent": BROWSER_USER_AGENT,
-            "timeout": max(
-                30_000,
-                int(
-                    (wait_seconds + interaction_timeout_seconds + post_click_wait_seconds)
-                    * 1000
-                ),
-            ),
+            "timeout": timeout_ms,
+            "page_setup": _page_setup,
             "page_action": _page_action,
             "retries": 1,
             "google_search": False,
+            "block_webrtc": True,
+            "additional_args": {"service_workers": "block"},
             "extra_flags": [
+                # The api container runs with the default seccomp profile of Docker, which refuses the user namespaces that the Chromium sandbox needs; Playwright adds this flag also by default. The network boundary above does not depend on the sandbox.
                 "--no-sandbox",
                 "--disable-gpu",
                 "--disable-dev-shm-usage",
-                "--ignore-certificate-errors",
-                "--ignore-ssl-errors",
-                "--allow-insecure-localhost",
+                f"--proxy-server={_NO_NETWORK_PROXY}",
+                "--proxy-bypass-list=<-loopback>",
+                "--dns-prefetch-disable",
             ],
         }
         executable = _system_chromium_executable()
         if executable:
             kwargs["executable_path"] = executable
         response = StealthyFetcher.fetch(url, **kwargs)
-        if interaction_failed:
-            return ""
-        return response.body.decode("utf-8", errors="replace")
+        if not interaction_failed:
+            html = response.body.decode("utf-8", errors="replace")
     except Exception:  # noqa: BLE001
-        return ""
+        html = ""
+    if guard.refusal is not None:
+        raise guard.refusal
+    return html
 
 
 def _system_chromium_executable() -> str | None:
@@ -769,11 +937,15 @@ def _fetch_cdp(url: str) -> tuple[str | None, str, list[str], dict[str, str], li
 
     JS SPA(해시 라우팅 등, 예: uniclawbench.github.io)는 static/scrapling(curl-cffi, 무JS) 으로는 빈 셸만 받아온다 — 진짜 브라우저 실행이 필요한 최후수단으로 ``scrapling[fetchers]``와 컨테이너/시스템 chromium 바이너리를 재사용한다. 미설치/실패 시 빈 결과(체인의 다음 단계 없음 → thin-guard 가 최종 실패 처리).
     """
+    from .http import BlockedAddressError
+
     try:
         html = render_html_cdp(url)
         if not html:
             return None, "", [], {}, []
         title, text, links, anchors, _, images = _extract_html(str(html), base_url=url)
         return title, text, links, anchors, images
+    except BlockedAddressError:
+        raise
     except Exception:  # noqa: BLE001
         return None, "", [], {}, []

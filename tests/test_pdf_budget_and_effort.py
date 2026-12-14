@@ -372,7 +372,7 @@ def test_fixed_effort_gemini_model_clamps_adaptive_and_explicit_effort(monkeypat
     assert extract_efforts == ["medium"]
     assert detail_efforts == ["medium"]
 
-    stored = dbm.get_document(conn, doc_paper.id)
+    stored = dbm.get_document(conn, doc_paper.id, kb_id=dbm.ANY_KB)
     assert stored is not None and stored.meta["applied_effort"] == "medium"
 
     assert ensure_document_detail(conn, prov, doc_paper, force=True, effort="high") is True

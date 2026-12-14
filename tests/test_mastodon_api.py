@@ -179,9 +179,10 @@ def test_sign_in_of_an_application_and_the_first_screens(tmp_path: Path) -> None
         assert tc.get(f"/api/v1/statuses/{boost['reblog']['id']}", headers=_bearer(token)).json()["reblog"] is None
         assert tc.get("/api/v1/statuses/424242", headers=_bearer(token)).status_code == 404
 
-        # The grant is in the list of the account, without an end time, and a revocation ends the token at once.
+        # The grant is in the list of the account, with an end time OAUTH_APPLICATION_TOKEN_TTL after its issue (security review AUTH-2), and a revocation ends the token at once.
         grants = tc.get("/api/v1/me/oauth/grants", headers={"Cookie": f"claire_session={_session(settings, member_id)}"}).json()["grants"]
-        assert [(g["client_name"], g["scope"], g["resource"], g["expires_at"]) for g in grants] == [("Flare", FLARE_SCOPES, f"{PUBLIC_URL}/api/mastodon", None)]
+        assert [(g["client_name"], g["scope"], g["resource"]) for g in grants] == [("Flare", FLARE_SCOPES, f"{PUBLIC_URL}/api/mastodon")]
+        assert abs(grants[0]["expires_at"] - (grants[0]["created_at"] + dbm.OAUTH_APPLICATION_TOKEN_TTL)) < 1.0
         revoked = tc.post("/oauth/revoke", content=urlencode({"client_id": application["client_id"], "client_secret": application["client_secret"], "token": token}), headers=FORM)
         assert revoked.status_code == 200
         assert tc.get("/api/v1/accounts/verify_credentials", headers=_bearer(token)).status_code == 401

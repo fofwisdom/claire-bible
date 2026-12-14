@@ -157,10 +157,15 @@ def fetch_file_bytes(raw_bytes: bytes, *, filename: str, full_content: bool = Tr
 
 
 def fetch_file(path: str, *, full_content: bool = False) -> Document:
-    """Load a local document file (.md/.txt/.rst/.adoc/.html/.pdf/.odt/.docx)."""
+    """Load a local document file (.md/.txt/.rst/.adoc/.html/.pdf/.odt/.docx).
+
+    Only the operator CLI reaches this function with a path that a person gave (``router.local_file_fetcher``); a network entry point never does. The ``.odt`` sibling of a ``.pdf`` path is used only when it is a regular file in the same folder.
+    """
     p = Path(path)
     if not p.exists():
         raise FetchError(f"file not found: {path}")
+    if not p.is_file():
+        raise FetchError(f"not a regular file: {path}")
 
     format_preference = None
     orig_requested_path = None
@@ -171,6 +176,9 @@ def fetch_file(path: str, *, full_content: bool = False) -> Document:
             p = odt_sibling
             format_preference = "odt_over_pdf"
 
+    size = p.stat().st_size
+    if size > MAX_STAGE_FILE_BYTES:
+        raise FetchError(f"file exceeds size limit ({size} > {MAX_STAGE_FILE_BYTES} bytes)")
     raw_bytes = p.read_bytes()
     doc = fetch_file_bytes(raw_bytes, filename=p.name, full_content=full_content)
     if doc.meta is None:

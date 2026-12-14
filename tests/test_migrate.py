@@ -438,7 +438,7 @@ def test_doc_title_cli_updates_title_and_recomputes_minhash(
 
     conn = dbm.connect(s.db_file)
     try:
-        row = dbm.get_document_row(conn, "doc-test-1")
+        row = dbm.get_document_row(conn, "doc-test-1", kb_id=dbm.ANY_KB)
         assert row["title"] == "New Updated Title"
         assert row["minhash"] is not None
     finally:

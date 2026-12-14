@@ -457,7 +457,7 @@ def test_resolver_creates_distinct_entities_across_gates_for_disjoint_homonyms()
     res_t = resolve_or_create(conn, vstore, name="Mercury", etype="Tool", aliases=[], observations=["Logic programming language"], document_id="doc_2")
     assert res_p.created is True and res_t.created is True
     assert res_p.entity.id != res_t.entity.id
-    assert len(dbm.find_entities_by_name_or_alias(conn, "mercury")) == 2
+    assert len(dbm.find_entities_by_name_or_alias(conn, "mercury", kb_id=dbm.ANY_KB)) == 2
 
     # 2. Gate 1a exact norm_name: Atlas (Org) vs Atlas (Tool)
     res_org = resolve_or_create(conn, vstore, name="Atlas", etype="Org", aliases=[], observations=["Research org"], document_id="doc_3")
@@ -505,7 +505,7 @@ def test_resolver_type_refinement_and_prev_type_rollback_with_non_overwrite_guar
     assert res_ref.decision is not None and res_ref.decision.rollback_payload is not None
     assert res_ref.decision.rollback_payload["prev_type"] == "Concept"
     assert rollback_resolution(conn, res_ref.decision) is True
-    restored = dbm.get_entity(conn, e_concept.id)
+    restored = dbm.get_entity(conn, e_concept.id, kb_id=dbm.ANY_KB)
     assert restored is not None and restored.type == "Concept"
 
     # 2. Abstract Work -> Tool refines to Tool and restores Work on rollback
@@ -517,7 +517,7 @@ def test_resolver_type_refinement_and_prev_type_rollback_with_non_overwrite_guar
     assert res_work.decision is not None and res_work.decision.rollback_payload is not None
     assert res_work.decision.rollback_payload["prev_type"] == "Work"
     assert rollback_resolution(conn, res_work.decision) is True
-    restored_work = dbm.get_entity(conn, e_work.id)
+    restored_work = dbm.get_entity(conn, e_work.id, kb_id=dbm.ANY_KB)
     assert restored_work is not None and restored_work.type == "Work"
 
     # 3. Tool -> Concept, Tool -> Framework, and Concept -> Work (abstract) MUST NOT overwrite existing type
@@ -556,7 +556,7 @@ def test_resolver_provisional_or_unknown_type_does_not_overwrite_generic_seed() 
     e_concept = Entity(type="Concept", name="QuantumGadget", observations=["generic"], sources=["doc1"], provisional=False)
     dbm.upsert_entity(conn, e_concept)
     res_c = resolve_or_create(conn, vstore, name="QuantumGadget", etype="quantum_device", aliases=[], observations=["custom"], document_id="doc2", provisional=True)
-    persisted_c = dbm.get_entity(conn, e_concept.id)
+    persisted_c = dbm.get_entity(conn, e_concept.id, kb_id=dbm.ANY_KB)
     assert res_c.created is False
     assert persisted_c is not None
     assert persisted_c.type == "Concept"
@@ -569,7 +569,7 @@ def test_resolver_provisional_or_unknown_type_does_not_overwrite_generic_seed() 
     e_note = Entity(type="Note", name="FieldMemo", observations=["initial note"], sources=["doc1"], provisional=False)
     dbm.upsert_entity(conn, e_note)
     res_n = resolve_or_create(conn, vstore, name="FieldMemo", etype="custom_field_note", aliases=[], observations=["provisional note"], document_id="doc2", provisional=True)
-    persisted_n = dbm.get_entity(conn, e_note.id)
+    persisted_n = dbm.get_entity(conn, e_note.id, kb_id=dbm.ANY_KB)
     assert res_n.created is False
     assert persisted_n is not None
     assert persisted_n.type == "Note"
@@ -582,7 +582,7 @@ def test_resolver_provisional_or_unknown_type_does_not_overwrite_generic_seed() 
     e_case = Entity(type="tool", name="CaseCli", observations=["lower type"], sources=["doc1"], provisional=False)
     dbm.upsert_entity(conn, e_case)
     res_case = resolve_or_create(conn, vstore, name="CaseCli", etype="Tool", aliases=[], observations=["canonical type"], document_id="doc2")
-    persisted_case = dbm.get_entity(conn, e_case.id)
+    persisted_case = dbm.get_entity(conn, e_case.id, kb_id=dbm.ANY_KB)
     assert res_case.created is False
     assert persisted_case is not None
     assert persisted_case.type == "tool"

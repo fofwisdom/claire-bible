@@ -55,7 +55,7 @@ class LoadedTestPlugin:
         from ..ingest.fetchers import http as http_module
 
         def _factory(**kwargs: Any) -> httpx.Client:
-            for key in ("allow_private_networks", "private_network_allowlist", "transport"):
+            for key in ("allow_private_networks", "private_network_allowlist", "transport", "max_body_bytes", "deadline_seconds"):
                 kwargs.pop(key, None)
             return httpx.Client(transport=httpx.MockTransport(handler), **kwargs)
 

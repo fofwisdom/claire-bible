@@ -14,8 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from claire.api.federation_internal import SIGNATURE_HEADER, TIMESTAMP_HEADER, sign_request
-from sidecar.media.auth import load_service_key, verify_request
+from claire.api.federation_internal import AUDIENCE_BOT_API, AUDIENCE_FEDERATION_API, AUDIENCE_FEDIFY_INTERNAL, AUDIENCE_MEDIA_DAEMON, NONCE_HEADER, signed_headers
+from sidecar.media.auth import NonceCache, load_service_key, verify_request
 from sidecar.media.log_setup import configure_logging
 from sidecar.media.server import create_server
 from sidecar.media.transcode import AUDIO_MAX_BYTES, VIDEO_MAX_BYTES, MediaProcessingError, TranscodeResult, process_media_job
@@ -33,17 +33,12 @@ def _request_json(url: str, *, method: str = "GET", headers: dict[str, str] | No
         return exc.code, json.loads(exc.read().decode("utf-8"))
 
 
-def _signed_headers(key: bytes, method: str, target: str, body: bytes = b"", *, ts: str | None = None) -> dict[str, str]:
-    stamp = ts if ts is not None else str(int(time.time()))
-    return {
-        TIMESTAMP_HEADER: stamp,
-        SIGNATURE_HEADER: sign_request(key, method, target, stamp, body),
-        "Content-Type": "application/json",
-    }
+def _signed_headers(key: bytes, method: str, target: str, body: bytes = b"", *, ts: str | None = None, audience: str = AUDIENCE_MEDIA_DAEMON) -> dict[str, str]:
+    return {**signed_headers(key, method, target, body, audience=audience, now=None if ts is None else float(ts)), "Content-Type": "application/json"}
 
 
 def test_hmac_auth_matches_claire_federation_internal_signer(tmp_path: Path) -> None:
-    key_path = tmp_path / "fedify_service.key"
+    key_path = tmp_path / "media_service.key"
     raw_key = secrets.token_bytes(32)
     key_path.write_bytes(raw_key)
     loaded = load_service_key(key_path)
@@ -52,9 +47,36 @@ def test_hmac_auth_matches_claire_federation_internal_signer(tmp_path: Path) -> 
     now = 1_760_000_000.0
     body = b'{"job_id":"job1","kind":"video","input_name":"clip.mp4"}'
     headers = _signed_headers(loaded, "POST", "/jobs", body, ts=str(int(now)))
-    assert verify_request(loaded, method="POST", target="/jobs", headers=headers, body=body, now=now)
-    assert not verify_request(loaded, method="POST", target="/jobs", headers=headers, body=body + b" ", now=now)
-    assert not verify_request(loaded, method="POST", target="/jobs", headers=headers, body=body, now=now + 120.0)
+    assert not verify_request(loaded, method="POST", target="/jobs", headers=headers, body=body + b" ", nonces=NonceCache(), now=now)
+    assert not verify_request(loaded, method="POST", target="/jobs", headers=headers, body=body, nonces=NonceCache(), now=now + 120.0)
+    nonces = NonceCache()
+    assert verify_request(loaded, method="POST", target="/jobs", headers=headers, body=body, nonces=nonces, now=now)
+    # The same request again is a replay.
+    assert not verify_request(loaded, method="POST", target="/jobs", headers=headers, body=body, nonces=nonces, now=now + 1.0)
+    # A request without a nonce is refused.
+    without = {name: value for name, value in headers.items() if name != NONCE_HEADER}
+    assert not verify_request(loaded, method="POST", target="/jobs", headers=without, body=body, nonces=NonceCache(), now=now)
+
+
+def test_media_daemon_refuses_requests_signed_for_other_channels_or_with_other_keys(tmp_path: Path) -> None:
+    media_key = secrets.token_bytes(32)
+    federation_key = secrets.token_bytes(32)
+    now = 1_760_000_000.0
+    body = b'{"job_id":"job1","kind":"video","input_name":"clip.mp4"}'
+    for audience in (AUDIENCE_FEDERATION_API, AUDIENCE_FEDIFY_INTERNAL, AUDIENCE_BOT_API):
+        headers = _signed_headers(media_key, "POST", "/jobs", body, ts=str(int(now)), audience=audience)
+        assert not verify_request(media_key, method="POST", target="/jobs", headers=headers, body=body, nonces=NonceCache(), now=now)
+    # The key of the internal federation API does not open the media daemon.
+    headers = _signed_headers(federation_key, "POST", "/jobs", body, ts=str(int(now)))
+    assert not verify_request(media_key, method="POST", target="/jobs", headers=headers, body=body, nonces=NonceCache(), now=now)
+
+
+def test_media_nonce_cache_forgets_stale_nonces_and_refuses_when_full() -> None:
+    cache = NonceCache(max_age_seconds=60, capacity=1)
+    assert cache.accept("a" * 32, 1000, 1000.0) == "accepted"
+    assert cache.accept("a" * 32, 1000, 1060.0) == "replayed"
+    assert cache.accept("b" * 32, 1000, 1000.0) == "full"
+    assert cache.accept("b" * 32, 1061, 1061.0) == "accepted"
 
 
 def test_media_daemon_http_lifecycle_and_security_guards(tmp_path: Path) -> None:
@@ -97,6 +119,11 @@ def test_media_daemon_http_lifecycle_and_security_guards(tmp_path: Path) -> None
         req_body = json.dumps({"job_id": "job1", "kind": "video", "input_name": "clip.mp4"}).encode("utf-8")
         st_post, post_json = _request_json(f"{base}/jobs", method="POST", headers=_signed_headers(key, "POST", "/jobs", req_body), body=req_body)
         assert st_post == 202 and post_json == {"job_id": "job1", "status": "queued"}
+
+        # The same signed request again is a replay and is refused.
+        replay_headers = _signed_headers(key, "GET", "/jobs/job1")
+        assert _request_json(f"{base}/jobs/job1", headers=replay_headers)[0] == 200
+        assert _request_json(f"{base}/jobs/job1", headers=replay_headers) == (401, {"error": "unauthorized"})
 
         job_state: dict = {}
         for _ in range(40):

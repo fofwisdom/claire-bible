@@ -10,7 +10,7 @@ from claire.store import db as dbm
 
 
 def _session_row(conn: sqlite3.Connection, token: str) -> sqlite3.Row:
-    return conn.execute("SELECT created_at, expires_at, max_expires_at FROM auth_sessions WHERE session_token = ?", (token,)).fetchone()
+    return conn.execute("SELECT created_at, expires_at, max_expires_at FROM auth_sessions WHERE session_token = ?", (dbm.hash_session_token(token),)).fetchone()
 
 
 def test_v58_adds_the_column_to_a_database_of_version_57_and_keeps_the_sessions(tmp_path: Path) -> None:
@@ -49,7 +49,7 @@ def test_renewal_stops_at_the_maximum_age(tmp_path: Path) -> None:
 
     # A session near its expiry gets a renewal. With a maximum, the renewal stops there; with no maximum, it goes to now + SESSION_TTL.
     for token in (capped, free):
-        conn.execute("UPDATE auth_sessions SET expires_at = created_at + 60 WHERE session_token = ?", (token,))
+        conn.execute("UPDATE auth_sessions SET expires_at = created_at + 60 WHERE session_token = ?", (dbm.hash_session_token(token),))
     conn.commit()
     assert accounts_store.validate_session_binding(conn, capped) is not None
     assert accounts_store.validate_session_binding(conn, free) is not None
@@ -58,13 +58,13 @@ def test_renewal_stops_at_the_maximum_age(tmp_path: Path) -> None:
     assert free_row["expires_at"] > free_row["created_at"] + dbm.SESSION_TTL - 60
 
     # The older scope check renews in the same way.
-    conn.execute("UPDATE auth_sessions SET expires_at = created_at + 60 WHERE session_token = ?", (capped,))
+    conn.execute("UPDATE auth_sessions SET expires_at = created_at + 60 WHERE session_token = ?", (dbm.hash_session_token(capped),))
     conn.commit()
     assert dbm.validate_session_scope(conn, capped) == "owner"
     assert _session_row(conn, capped)["expires_at"] == capped_row["max_expires_at"]
 
     # After the maximum age the session is not valid.
-    conn.execute("UPDATE auth_sessions SET expires_at = ?, max_expires_at = ? WHERE session_token = ?", (capped_row["created_at"] - 1, capped_row["created_at"] - 1, capped))
+    conn.execute("UPDATE auth_sessions SET expires_at = ?, max_expires_at = ? WHERE session_token = ?", (capped_row["created_at"] - 1, capped_row["created_at"] - 1, dbm.hash_session_token(capped)))
     conn.commit()
     assert accounts_store.validate_session_binding(conn, capped) is None
     conn.close()
@@ -84,7 +84,7 @@ def test_a_session_with_a_maximum_age_cannot_use_the_token_exchange(tmp_path: Pa
     assert exchanged is not None and exchanged[0] == "owner"
 
     # A writer that moves `expires_at` past the maximum does not make the session live longer.
-    conn.execute("UPDATE auth_sessions SET expires_at = created_at + 7 * 86400, max_expires_at = created_at - 1 WHERE session_token = ?", (capped,))
+    conn.execute("UPDATE auth_sessions SET expires_at = created_at + 7 * 86400, max_expires_at = created_at - 1 WHERE session_token = ?", (dbm.hash_session_token(capped),))
     conn.commit()
     assert accounts_store.validate_session_binding(conn, capped) is None
     assert dbm.validate_session_scope(conn, capped) is None

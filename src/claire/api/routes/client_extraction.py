@@ -16,7 +16,8 @@ from ...core.config import Settings
 from ...ingest.service import IngestService
 from ...store import db as dbm
 from ...store.knowledge_base import KnowledgeBaseInfo, KnowledgeBaseManager
-from ..principal import request_principal
+from ..extraction_rate_limit import ExtractionBucket, check_extraction_rate
+from ..principal import Principal, request_principal
 from . import read_json_object
 
 
@@ -41,6 +42,14 @@ def _parse_bool_flag(raw: Any, default: bool = True) -> bool | None:
         if low in ("0", "false", "no", "off"):
             return False
     return None
+
+
+def _extraction_rate_response(bucket: ExtractionBucket, principal: Principal, *, db_file: Any) -> JSONResponse | None:
+    """Count one agent extraction call for the grant of ``principal`` (security review LLM-2). Return the 429 answer when the limit of ``bucket`` is reached. ``db_file`` is the main database (``oauth_tokens``)."""
+    limited = check_extraction_rate(bucket, principal, db_file=db_file)
+    if limited is None:
+        return None
+    return JSONResponse(limited.to_dict(), status_code=429, headers={"Retry-After": str(limited.retry_after_seconds)})
 
 
 async def _optional_json_object(request: Request) -> dict[str, Any]:
@@ -95,6 +104,9 @@ def build_client_extraction_routes(
         principal = request_principal(request)
         assert principal.account_id is not None
         account_id = int(principal.account_id)
+        limited = _extraction_rate_response("stage", principal, db_file=get_settings_fn().db_file)
+        if limited is not None:
+            return limited
         ctype = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         root_settings = get_settings_fn()
 
@@ -298,6 +310,9 @@ def build_client_extraction_routes(
         principal = request_principal(request)
         assert principal.account_id is not None
         account_id = int(principal.account_id)
+        limited = _extraction_rate_response("read", principal, db_file=get_settings_fn().db_file)
+        if limited is not None:
+            return limited
         doc_id = request.path_params.get("document_id", "")
         claim_token = request.query_params.get("claim_token")
         offset = _parse_optional_int(request.query_params.get("offset"), "offset") or 0
@@ -341,6 +356,9 @@ def build_client_extraction_routes(
         principal = request_principal(request)
         assert principal.account_id is not None
         account_id = int(principal.account_id)
+        limited = _extraction_rate_response("submit", principal, db_file=get_settings_fn().db_file)
+        if limited is not None:
+            return limited
         doc_id = request.path_params.get("document_id", "")
         claim_token = str(body.get("claim_token") or "")
         expected_hash = str(body.get("expected_content_hash") or body.get("content_hash") or "")

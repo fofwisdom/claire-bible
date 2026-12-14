@@ -84,7 +84,7 @@ def test_e2e_hoyolab_article_vlm_ingestion(tmp_path: Path):
         # 2. Database persistence verification
         conn = dbm.connect(str(db_file))
         try:
-            doc = dbm.get_document(conn, report.document_id)
+            doc = dbm.get_document(conn, report.document_id, kb_id=dbm.ANY_KB)
             assert doc is not None
             assert doc.source_type == "hoyolab"
             assert doc.canonical_url == "https://hoyolab.com/article/46898605"
@@ -242,14 +242,14 @@ def test_e2e_hoyolab_vlm_ingest_merges_with_existing_entities(tmp_path: Path):
         conn = dbm.connect(str(db_file))
         try:
             # 개척자 node is unique and merged
-            tb_nodes = dbm.find_entities_by_name_or_alias(conn, "개척자")
+            tb_nodes = dbm.find_entities_by_name_or_alias(conn, "개척자", kb_id=dbm.ANY_KB)
             assert len(tb_nodes) == 1
             assert tb_nodes[0].id == "ent_trailblazer_001"
             assert report.document_id in tb_nodes[0].sources
             assert "아하에게 아키비리에 대해 질문한 개척자" in tb_nodes[0].observations
 
             # Aha node is unique and merged via alias match
-            aha_nodes = dbm.find_entities_by_name_or_alias(conn, "aha")
+            aha_nodes = dbm.find_entities_by_name_or_alias(conn, "aha", kb_id=dbm.ANY_KB)
             assert len(aha_nodes) == 1
             assert aha_nodes[0].id == "ent_aha_001"
             assert report.document_id in aha_nodes[0].sources

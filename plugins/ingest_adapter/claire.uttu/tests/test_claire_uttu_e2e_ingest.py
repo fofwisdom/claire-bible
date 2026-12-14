@@ -94,7 +94,7 @@ def test_e2e_uttu_story_ingestion(tmp_path: Path):
         # 2. Database persistence verification
         conn = dbm.connect(str(db_file))
         try:
-            doc = dbm.get_document(conn, report.document_id)
+            doc = dbm.get_document(conn, report.document_id, kb_id=dbm.ANY_KB)
             assert doc is not None
             assert doc.title == "야외 실험 - 1. 야외 실험 | Reverse: 1999"
             assert doc.meta.get("fetch_via") == "uttu"
@@ -211,7 +211,7 @@ def test_e2e_uttu_event_trail_ingestion(tmp_path: Path):
         # 2. Database persistence verification
         conn = dbm.connect(str(db_file))
         try:
-            doc = dbm.get_document(conn, report.document_id)
+            doc = dbm.get_document(conn, report.document_id, kb_id=dbm.ANY_KB)
             assert doc is not None
             assert doc.title == "한밤의 기적소리 - <UTTU> 편집부 수신 | Reverse: 1999"
             assert doc.meta.get("fetch_via") == "uttu"

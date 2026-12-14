@@ -234,11 +234,13 @@ async function startIsolatedServer(options = {}) {
     const key = fs.readFileSync(keyPath);
     const bodyBuf = bodyObj === null ? Buffer.alloc(0) : Buffer.from(JSON.stringify(bodyObj), 'utf8');
     const ts = String(Math.floor(Date.now() / 1000));
+    const nonce = crypto.randomBytes(16).toString('hex');
     const bodyHash = crypto.createHash('sha256').update(bodyBuf).digest('hex');
-    const sigInput = `${method.toUpperCase()}\n${internalPath}\n${ts}\n${bodyHash}`;
+    // Audience of the sidecar-to-Claire channel (src/claire/api/federation_internal.py AUDIENCE_FEDERATION_API).
+    const sigInput = `claire-federation-api\n${method.toUpperCase()}\n${internalPath}\n${ts}\n${nonce}\n${bodyHash}`;
     const sig = crypto.createHmac('sha256', key).update(sigInput, 'utf8').digest('hex');
     return new Promise((resolve, reject) => {
-      const req = http.request({ socketPath, path: internalPath, method: method.toUpperCase(), headers: { 'X-Claire-Timestamp': ts, 'X-Claire-Signature': sig, 'Content-Type': 'application/json', 'Content-Length': String(bodyBuf.length) } }, (res) => {
+      const req = http.request({ socketPath, path: internalPath, method: method.toUpperCase(), headers: { 'X-Claire-Timestamp': ts, 'X-Claire-Nonce': nonce, 'X-Claire-Signature': sig, 'Content-Type': 'application/json', 'Content-Length': String(bodyBuf.length) } }, (res) => {
         const chunks = [];
         res.on('data', (c) => chunks.push(c));
         res.on('end', () => {

@@ -84,6 +84,7 @@ def browser():
 
 
 def _live_sessions(settings: _Settings) -> set[str]:
+    """The stored digests (claire.db v89) of the approved sessions."""
     conn = dbm.connect_existing(settings.db_file)
     try:
         return {r[0] for r in conn.execute("SELECT session_token FROM auth_sessions WHERE approved=1")}
@@ -122,8 +123,8 @@ def test_setup_login_logout_forms_submit_from_real_chromium(live_server, browser
     assert page.url == f"{base}/@{USERNAME}/", page.url
     after_setup = session_cookie()
     live = _live_sessions(settings)
-    assert after_setup and after_setup != first and after_setup in live
-    assert first not in live
+    assert after_setup and after_setup != first and dbm.hash_session_token(after_setup) in live
+    assert dbm.hash_session_token(first) not in live
     assert page.goto(f"{base}/me").status == 200
 
     # 로그아웃 양식 → /login, 세션 삭제
@@ -132,7 +133,7 @@ def test_setup_login_logout_forms_submit_from_real_chromium(live_server, browser
     with page.expect_navigation():
         page.click("form[action='/logout'] button")
     assert page.url == f"{base}/login"
-    assert after_setup not in _live_sessions(settings)
+    assert dbm.hash_session_token(after_setup) not in _live_sessions(settings)
     assert page.goto(f"{base}/me").status == 404
 
     # 로그인 양식 → / → /@{username}/, 새 세션
@@ -142,7 +143,8 @@ def test_setup_login_logout_forms_submit_from_real_chromium(live_server, browser
     with page.expect_navigation():
         page.click("button[type=submit]")
     assert page.url == f"{base}/@{USERNAME}/", page.url
-    assert session_cookie() in _live_sessions(settings)
+    signed_in = session_cookie()
+    assert signed_in is not None and dbm.hash_session_token(signed_in) in _live_sessions(settings)
     assert page.goto(f"{base}/me").status == 200
 
     # 세 양식 제출 모두 실제 origin을 실었다(Origin: null이 아니다).

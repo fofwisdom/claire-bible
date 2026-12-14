@@ -208,7 +208,10 @@ def test_edge_files_have_the_rules_of_the_reverse_proxy():
         assert [line for line in text.splitlines() if line.startswith("proxy_pass ")] in (["proxy_pass http://$claire_federation_upstream;"], ["proxy_pass http://$claire_api_upstream;"])
         assert "proxy_cache" not in text and "sub_filter" not in text
     assert "client_max_body_size 1m;" in federation
-    assert "proxy_buffering off;" in api and "client_max_body_size 0;" in api
+    # Answers are not buffered (NDJSON, event streams). Each location of routes.conf sets the body limit and the request buffering (security review EDGE-1).
+    assert "proxy_buffering off;" in api
+    directives = [line for line in api.splitlines() if not line.startswith("#")]
+    assert not [line for line in directives if line.startswith(("client_max_body_size", "proxy_request_buffering"))]
     dockerfile = (ROOT / "ops" / "edge" / "Dockerfile").read_text(encoding="utf-8")
     assert "FROM nginx:1.30.7-alpine" in dockerfile
     assert 'NGINX_ENVSUBST_FILTER="^CLAIRE_EDGE_"' in dockerfile
@@ -224,6 +227,47 @@ def test_edge_files_have_the_rules_of_the_reverse_proxy():
     assert not (ROOT / "ops" / "edge" / "claire" / "rauthy_location.conf").exists()
     assert not (ROOT / "ops" / "edge" / "claire" / "cloudflare_ips.conf").exists()
     assert not (ROOT / "ops" / "edge" / "rauthy_vhost.conf.example").exists()
+
+
+def _nginx_size_bytes(value: str) -> int:
+    units = {"k": 1024, "m": 1024 * 1024}
+    return int(value[:-1]) * units[value[-1]] if value[-1] in units else int(value)
+
+
+def test_edge_body_limits_and_request_buffering_follow_the_limits_of_claire():
+    """Security review EDGE-1: the edge reads the whole body before Claire gets the request, except on the upload paths, and its body limit on each path of Claire is the limit of Claire."""
+    import re
+
+    from claire.api import security
+
+    routes = (ROOT / "ops" / "edge" / "claire" / "routes.conf").read_text(encoding="utf-8")
+    blocks = dict(re.findall(r"location (?:= )?(\S+) \{\n(.*?)\n\}", routes, re.S))
+    api_blocks = {path: body for path, body in blocks.items() if "include claire/api_location.conf;" in body}
+    upload_limits = {
+        "/api/federation/media": security.BodyLimitMiddleware._MEDIA_UPLOAD_MAX_BYTES,
+        "/api/v1/media": security.BodyLimitMiddleware._MEDIA_UPLOAD_MAX_BYTES,
+        "/api/v2/media": security.BodyLimitMiddleware._MEDIA_UPLOAD_MAX_BYTES,
+        "/api/account/profile/avatar": security.BodyLimitMiddleware._PROFILE_MEDIA_MAX_BYTES,
+        "/api/account/profile/header": security.BodyLimitMiddleware._PROFILE_MEDIA_MAX_BYTES,
+    }
+    assert set(api_blocks) == {*upload_limits, "/"}
+    for path, body in api_blocks.items():
+        size = re.search(r"client_max_body_size (\S+);", body)
+        assert size is not None, path
+        if path == "/":
+            assert _nginx_size_bytes(size.group(1)) == security.MAX_REQUEST_BODY
+            assert "proxy_request_buffering" not in body  # nginx default: on
+        else:
+            assert _nginx_size_bytes(size.group(1)) == upload_limits[path], path
+            assert "proxy_request_buffering off;" in body, path
+
+    edge_tmpl = (ROOT / "ops" / "edge" / "templates" / "edge.conf.template").read_text(encoding="utf-8")
+    for line in ("client_header_timeout 15s;", "client_body_timeout 15s;", "limit_conn claire_edge_client 32;", "limit_conn claire_edge_peer 256;", "limit_conn_status 429;"):
+        assert line in edge_tmpl
+    assert "limit_conn_zone $claire_edge_client zone=claire_edge_client:10m;" in edge_tmpl
+    assert "limit_conn_zone $binary_remote_addr zone=claire_edge_peer:10m;" in edge_tmpl
+    # envsubst replaces only CLAIRE_EDGE_* variables (Dockerfile): the nginx variables of the template have no such name.
+    assert not re.findall(r"\$\{?CLAIRE_EDGE_(?!PORT|APP_HOST|HANDLE_HOST|API_SOCKET|FEDIFY|RESOLVER)", edge_tmpl)
 
 
 @pytest.mark.skipif(DOCKER is None, reason="docker is not installed")

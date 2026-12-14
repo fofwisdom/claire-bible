@@ -18,7 +18,7 @@ async def test_support_bundle_delivery_is_created_by_api_service(tmp_path):
 
     import httpx
     from claire.api.bot_internal import BOT_INTERNAL_PREFIX, bot_service_key_path
-    from claire.api.federation_internal import SIGNATURE_HEADER, TIMESTAMP_HEADER, ensure_service_key, load_service_key, sign_request
+    from claire.api.federation_internal import AUDIENCE_BOT_API, NONCE_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, ensure_service_key, load_service_key, sign_request
     from claire.core.config import Settings
     from claire.store import db as dbm
     from claire.telegram.bot import _create_support_bundle_for_delivery
@@ -48,7 +48,7 @@ async def test_support_bundle_delivery_is_created_by_api_service(tmp_path):
         assert "X-Session" not in request.headers
         ts = request.headers[TIMESTAMP_HEADER]
         sig = request.headers[SIGNATURE_HEADER]
-        expected_sig = sign_request(key, "POST", f"{BOT_INTERNAL_PREFIX}/support/bundle", ts, request.content)
+        expected_sig = sign_request(key, "POST", f"{BOT_INTERNAL_PREFIX}/support/bundle", ts, request.content, audience=AUDIENCE_BOT_API, nonce=request.headers[NONCE_HEADER])
         assert sig == expected_sig
         seen_calls.append(ts)
         assert json.loads(request.content) == {
@@ -96,7 +96,7 @@ async def test_graph_bundle_delivery_raises_on_internal_api_error_without_sessio
 
     import httpx
     from claire.api.bot_internal import BOT_INTERNAL_PREFIX, bot_service_key_path
-    from claire.api.federation_internal import SIGNATURE_HEADER, TIMESTAMP_HEADER, ensure_service_key, load_service_key, sign_request
+    from claire.api.federation_internal import AUDIENCE_BOT_API, NONCE_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, ensure_service_key, load_service_key, sign_request
     from claire.core.config import Settings
     from claire.store import db as dbm
     from claire.telegram.bot import _create_graph_bundle_for_delivery
@@ -123,7 +123,7 @@ async def test_graph_bundle_delivery_raises_on_internal_api_error_without_sessio
         assert "X-Session" not in request.headers
         ts = request.headers[TIMESTAMP_HEADER]
         sig = request.headers[SIGNATURE_HEADER]
-        assert sig == sign_request(key, "POST", f"{BOT_INTERNAL_PREFIX}/support/graph-bundle", ts, request.content)
+        assert sig == sign_request(key, "POST", f"{BOT_INTERNAL_PREFIX}/support/graph-bundle", ts, request.content, audience=AUDIENCE_BOT_API, nonce=request.headers[NONCE_HEADER])
         seen_calls.append(ts)
         assert json.loads(request.content) == {"account_id": dbm.ADMIN_ACCOUNT_ID, "kb_id": 0, "source_channel": "telegram_command"}
         return httpx.Response(500, json={"error": "boom"})

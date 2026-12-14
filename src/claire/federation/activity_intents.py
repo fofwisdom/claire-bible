@@ -101,19 +101,15 @@ def _fetch(url: str) -> bytes:
     import httpx
 
     from ..ingest.fetchers.base import FetchError
-    from ..ingest.fetchers.http import guarded_client
+    from ..ingest.fetchers.http import OUTBOUND_DEADLINE_SECONDS, guarded_client, outbound_deadline, read_limited
 
     try:
-        with guarded_client(follow_redirects=True, max_redirects=3, timeout=LOOKUP_TIMEOUT_SECONDS, headers={"Accept": "application/jrd+json, application/json", "User-Agent": "Claire (WebFinger)"}) as client:
+        with outbound_deadline(OUTBOUND_DEADLINE_SECONDS), guarded_client(follow_redirects=True, max_redirects=3, timeout=LOOKUP_TIMEOUT_SECONDS, headers={"Accept": "application/jrd+json, application/json", "User-Agent": "Claire (WebFinger)"}) as client:
             with client.stream("GET", url) as response:
                 if response.status_code != 200:
                     raise IntentLookupError("account_not_found")
-                body = b""
-                for chunk in response.iter_bytes():
-                    body += chunk
-                    if len(body) > MAX_DOCUMENT_BYTES:
-                        raise IntentLookupError("account_not_found")
-                return body
+                # The decoded body stops at MAX_DOCUMENT_BYTES (ResponseTooLarge is a FetchError).
+                return read_limited(response, MAX_DOCUMENT_BYTES)
     except (FetchError, httpx.HTTPError) as exc:
         raise IntentLookupError("account_not_found") from exc
 

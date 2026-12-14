@@ -38,7 +38,7 @@ def test_internal_checkpoint_snapshot_is_restorable(tmp_path):
     snap = dbm.connect(dest)
     snap_counts = dbm.counts(snap)
     # 스냅샷이 정상 DB 로서 쿼리 가능한지(엔티티 실제 조회)
-    ent = dbm.get_entity(snap, "e1")
+    ent = dbm.get_entity(snap, "e1", kb_id=dbm.ANY_KB)
     snap.close()
     assert snap_counts == live_counts
     assert snap_counts["documents"] == 1 and snap_counts["entities"] == 2

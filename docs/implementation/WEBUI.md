@@ -259,7 +259,7 @@ Each row calls a function that exists. `/syndication` loads the same module with
 
 ## 8. Ingest Cockpit and Active Jobs
 
-**[code]** Server: each ingest, re-ingest, and regenerate runs in `active_job()` (`src/claire/ingest/active.py`; kinds `ingest` in `ingest/pipeline.py`, `reingest` and `regenerate` in `ingest/service.py`). Each job has a file `data/active_jobs/<job_id>.json`; `active_ingest.json` is a copy of the primary job for older clients. Limits: 4 slots (`_MAX_EXPENSIVE_JOBS`), a job without an update for 600s is stale, a completed job stays for 30s. `GET /stats` gives `active_jobs` and `active_ingest`, filtered by theme access ([`THEMES.md`](THEMES.md) §4.3).
+**[code]** Server: each ingest, re-ingest, and regenerate runs in `active_job()` (`src/claire/ingest/active.py`; kinds `ingest` in `ingest/pipeline.py`, `reingest` and `regenerate` in `ingest/service.py`). Each job has a file `data/active_jobs/<job_id>.json`; `active_ingest.json` is a copy of the primary job for older clients. Limits: 4 slots (`_MAX_EXPENSIVE_JOBS`), a job without an update for 600s is stale, a completed job stays for 30s. `GET /stats` and `GET /ingest/active` give `active_jobs` and `active_ingest`: each job of the requester's account in full, and the other jobs of the selected knowledge base without `payload`, `account_id`, and `inbox_id` only to a requester who sees its hidden documents (`src/claire/ingest/active.py::jobs_for_requester`; `GET /api/v1/kbs/{kb}` uses the same rule). An anonymous requester gets no job. The status banner (`ClaireStatusBanner.show` in `app.js`) writes its message as text or as DOM nodes, never as an HTML string. `ClaireI18n.tNodes` and `ClaireI18n.tHtml` (`i18n.js`) interpolate parameters as text nodes or as escaped HTML.
 
 **[code]** Regenerate: the dialog `#modal-regen` has one run button, `#btn-submit-regen` in the footer; the dry run result (`POST /regenerate` with `dry_run`) only shows the targets. A target with `error` in the result is a failure: when all targets failed, the job ends with stage `error` and the panel shows `ws.regen.failed_title` and the errors; when some failed, the job message counts them and the panel shows `ws.regen.partial_failed`. `/syndication` keeps the dialog open with the error.
 
@@ -281,7 +281,7 @@ Each row calls a function that exists. `/syndication` loads the same module with
 | Markers and runtime | `tests/test_graphview.py`, `tests/test_graphview_runtime.py`, `tests/test_silvercord_rendering.py` |
 | Frontend static lint & platform contracts | `tests/test_biome_lint.py` (`biome.json` and `ops/lint/biome/` GritQL rules over `src/bible/static/js` and `src/bible/static/css`, invoked in `scripts/ci.sh` via `scripts/install_biome.sh`), `tests/test_frontend_api_contract.py` (`ClaireApi` route registry against `src/claire/api/server.py::create_app`, `ClaireUi.yieldToMain`, `timeoutMs`/`TimeoutError`, template and `src/bible/web/pages.py` bundle order) |
 | Console UI contract | `tests/test_console_ui_contract.py` (Python builder unit tests, route-level shell and non-nested card contract checks, non-admin CL11 isolation, static JS and partial guardrails) |
-| Active jobs | `tests/test_active_job_slots.py`, `tests/test_active_jobs_theme_isolation.py` |
+| Active jobs | `tests/test_active_job_slots.py`, `tests/test_active_jobs_theme_isolation.py`, `tests/test_active_jobs_requester_scope.py`, `e2e/status_banner_text.spec.js` |
 
 Tests that fail before a change: [`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STATUS.md) §3.
 

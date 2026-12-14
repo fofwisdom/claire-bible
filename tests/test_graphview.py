@@ -390,22 +390,23 @@ def test_favorite_and_hide_ui_markers():
 
 
 def test_browser_dependencies_are_pinned_with_sri():
+    # Self-hosted copies of DOMPurify 3.5.1 and KaTeX 0.19.1 (src/bible/static/vendor/, security review 2026-12-14, XSS-4).
     expected = (
         (
-            "https://unpkg.com/dompurify@3.1.6/dist/purify.min.js",
-            "sha384-+VfUPEb0PdtChMwmBcBmykRMDd+v6D/oFmB3rZM/puCMDYcIvF968OimRh4KQY9a",
+            "/static/vendor/dompurify/purify.min.js",
+            "sha384-0wW2WsM7JTc/TTsxe+kNSzU+dvZH64ADzDeTAofsegjyZ0zHFqR13c2PNlRYidAV",
         ),
         (
-            "https://unpkg.com/katex@0.16.11/dist/katex.min.css",
-            "sha384-nB0miv6/jRmo5UMMR1wu3Gz6NLsoTkbqJghGIsx//Rlm+ZU03BU6SQNC66uf4l5+",
+            "/static/vendor/katex/katex.min.css",
+            "sha384-WwGtaC6ywCHxA5cstpj/3+xIZvTez8dq2IcBQaXRkenHZ7FVVq1ZROtURwfbtTlG",
         ),
         (
-            "https://unpkg.com/katex@0.16.11/dist/katex.min.js",
-            "sha384-7zkQWkzuo3B5mTepMUcHkMB5jZaolc2xDwL6VFqjFALcbeS9Ggm/Yr2r3Dy4lfFg",
+            "/static/vendor/katex/katex.min.js",
+            "sha384-a1WQdjRj162i159OYq041X6I4K8NenkrI09LlPmiHg0YOb7CR+wJOraXwK9abpnE",
         ),
         (
-            "https://unpkg.com/katex@0.16.11/dist/contrib/auto-render.min.js",
-            "sha384-43gviWU0YVjaDtb/GhzOouOXtZMP/7XUzwPTstBeZFe/+rCMvRwr4yROQP43s0Xk",
+            "/static/vendor/katex/contrib/auto-render.min.js",
+            "sha384-bjyGPfbij8/NDKJhSGZNP/khQVgtHUE5exjm4Ydllo42FwIgYsdLO2lXGmRBf5Mz",
         ),
     )
     shared_page = shared_html({"title": "x"})
@@ -416,7 +417,7 @@ def test_browser_dependencies_are_pinned_with_sri():
         assert integrity in GRAPH_HTML
         assert url in shared_page
         assert integrity in shared_page
-    assert 'crossorigin="anonymous"' in GRAPH_HTML
+    assert "unpkg.com" not in GRAPH_HTML and "unpkg.com" not in shared_page
     # 그래프 렌더러는 외부 CDN 없이 static/js/graph/ 엔진을 번들에 인라인한다.
     assert "unpkg.com/vis-network" not in GRAPH_HTML
     for page in (GRAPH_HTML, shared):

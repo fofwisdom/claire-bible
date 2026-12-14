@@ -181,7 +181,7 @@ def _live_session_refs(claire_conn: sqlite3.Connection, account_id: int, now: fl
     if row is None or str(row[0]) != "active":
         return None
     rows = claire_conn.execute("SELECT nonce FROM auth_sessions WHERE account_id=? AND approved=1 AND expires_at>=?", (account_id, now)).fetchall()
-    return {accounts_store._credential_id(str(r[0])) for r in rows}
+    return {dbm.session_credential_id(str(r[0])) for r in rows}
 
 
 def _payload(notification: store.Notification, *, locale: Any, unread: int) -> bytes:

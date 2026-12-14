@@ -2664,7 +2664,7 @@ function renderResearchResult(d, backId){
   if(d.interpretation) h+='<p class=al>' + tr("ws.research.interpretation") + ' '+esc(d.interpretation)+'</p>';
   if(d.report) h+='<div class=synth>'+esc(d.report)+'</div>';
   if((d.sources||[]).length){ h+='<h3>' + tr("ws.research.sources") + '</h3><ul>'+d.sources.map(s=>
-    '<li><a href="'+esc(s.url)+'" target=_blank>'+esc(s.title||s.url)+'</a></li>').join('')+'</ul>'; }
+    (isWebUrl(s.url) ? '<li><a href="'+esc(String(s.url).trim())+'" target=_blank rel=noopener>'+esc(s.title||s.url)+'</a></li>' : '<li>'+esc(s.title||s.url)+'</li>')).join('')+'</ul>'; }
   if(d.added && d.ingest){
     h+='<p class=al>'+tr('ws.research.graph_result', { created: d.ingest.entities_created, linked: d.ingest.entities_linked, relations: d.ingest.relations_added })+'</p>';
     refreshGraph();
@@ -6658,7 +6658,26 @@ async function semanticSearch(q){
 }
 
 // --- 고유 상태 및 안내 배너 시스템 (ClaireStatusBanner) ---
+// A preset render() returns text (a string) or DOM nodes. show() never parses a string as HTML, thus data in a message stays text.
 const ClaireStatusBanner = (function(){
+  function bannerDocLink(doc){
+    const link = document.createElement('a');
+    link.href = '#';
+    link.style.color = 'var(--accent)';
+    link.style.textDecoration = 'underline';
+    link.textContent = doc.title || doc.id;
+    link.addEventListener('click', function(ev){
+      ev.preventDefault();
+      selectDoc(doc.id);
+      setCenterView('reader');
+    });
+    return link;
+  }
+  function bannerCode(text){
+    const code = document.createElement('code');
+    code.textContent = text;
+    return code;
+  }
   const presets = {
     format_mismatch: {
       level: 'warning',
@@ -6670,11 +6689,11 @@ const ClaireStatusBanner = (function(){
         const count = data.mismatched || data.mismatched_docs || 0;
         const samples = data.mismatched_docs_sample || [];
         if (count === 1 && samples.length > 0) {
-          const doc = samples[0];
-          const safeTitle = esc(doc.title || doc.id);
-          return tr('ws.banner.format_one', { configured: cfg, other: other, doc: `<b><a href="javascript:void(0)" onclick="selectDoc(${jsArg(doc.id)});setCenterView('reader')" style="color:var(--accent);text-decoration:underline;">${safeTitle}</a></b>` });
+          const bold = document.createElement('b');
+          bold.append(bannerDocLink(samples[0]));
+          return ClaireI18n.tNodes('ws.banner.format_one', { configured: cfg, other: other, doc: bold });
         }
-        return tr('ws.banner.format_many', { configured: cfg, count: count, other: other, command: '<code>./cb-manuscript app format-migrate --apply</code>' });
+        return ClaireI18n.tNodes('ws.banner.format_many', { configured: cfg, count: count, other: other, command: bannerCode('./cb-manuscript app format-migrate --apply') });
       },
       actionLabel: function(data){
         const count = (data && (data.mismatched || data.mismatched_docs)) || 0;
@@ -6699,11 +6718,13 @@ const ClaireStatusBanner = (function(){
         const count = data.missing_detail_docs || 0;
         const samples = data.missing_docs_sample || [];
         if (count === 1 && samples.length > 0) {
-          const doc = samples[0];
-          const safeTitle = esc(doc.title || doc.id);
-          return tr('ws.banner.detail_one') + ` <a href="javascript:void(0)" onclick="selectDoc(${jsArg(doc.id)});setCenterView('reader')" style="color:var(--accent);font-weight:600;text-decoration:underline;">${safeTitle}</a>`;
+          const link = bannerDocLink(samples[0]);
+          link.style.fontWeight = '600';
+          const nodes = ClaireI18n.tNodes('ws.banner.detail_one');
+          nodes.append(' ', link);
+          return nodes;
         }
-        return tr('ws.banner.detail_many', { count: count, command: '<code>./cb-manuscript app format-migrate --apply</code>' });
+        return ClaireI18n.tNodes('ws.banner.detail_many', { count: count, command: bannerCode('./cb-manuscript app format-migrate --apply') });
       },
       actionLabel: function(data){
         const count = (data && data.missing_detail_docs) || 0;
@@ -6801,8 +6822,8 @@ const ClaireStatusBanner = (function(){
       if (badge && opts.title === '') badge.style.display = 'none';
       else if (badge) badge.style.display = 'inline-flex';
 
-      const html = typeof opts.render === 'function' ? opts.render(pData) : (opts.message || '');
-      text.innerHTML = html;
+      const content = typeof opts.render === 'function' ? opts.render(pData) : (opts.message || '');
+      text.replaceChildren(content instanceof Node ? content : String(content));
 
       if (actBtn) {
         const rawLabel = typeof opts.actionLabel === 'function' ? opts.actionLabel(pData) : opts.actionLabel;

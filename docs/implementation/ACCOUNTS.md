@@ -88,7 +88,7 @@
 | 자격증명 | 저장 위치 | `account_id` 결정 | `credential_id` | `authenticated_at` |
 | :--- | :--- | :--- | :--- | :--- |
 | OAuth 2.1 액세스 토큰 (`BO2`–`BO3`) | `claire.db::oauth_tokens` (`sha256:` 다이제스트, `resource` 바인딩) | 행 값(`account_id`). NULL·비활성·폐기 시 거부 | 토큰 SHA-256 hex 앞 16자 | None |
-| 세션(쿠키·Bearer로 보낸 세션 토큰) | `auth_sessions.account_id`, `authenticated_at` | 행 값. NULL이면 거부 | `nonce` SHA-256 hex 앞 16자(토큰 회전에도 유지) | cookie 채널에서만 행 값. Bearer로 보낸 세션은 None |
+| 세션(쿠키·Bearer로 보낸 세션 토큰) | `auth_sessions.account_id`, `authenticated_at` (토큰은 `sha256:` 다이제스트만, v89) | 행 값. NULL이면 거부 | 원래 `nonce`의 SHA-256 hex 앞 16자(토큰 회전에도 유지, `src/claire/store/db.py::session_credential_id`) | cookie 채널에서만 행 값. Bearer로 보낸 세션은 None |
 | 내부 봇 유닉스 소켓 (`T1`, `RC5`) | `data/auth/bot_service.key` (HMAC) + `data/run/bot.sock` | 요청 본문 명시 `account_id` (`status == 'active'` + 권한 매트릭스) | — | — |
 
 - **[코드] 검증 순서(Bearer)**: OAuth 토큰 → 세션 토큰(cross-origin이 아닐 때). 그다음 계정 행을 읽고 상태를 확인한다(`_bind_account`). 수동 정적 토큰(`api_tokens.json` 및 환경변수)은 퇴역했다.
@@ -125,16 +125,18 @@
 ### 5.2 `/login`, `/logout`
 
 - **[코드] `GET /login`**: public. 로그인 화면(`autocomplete="username"` / `autocorrect="off"` / `autocomplete="current-password"`). OAuth 인가 흐름에서 진입할 때 `?oauth_tx=` / `?tx=` 및 `oauth_tx` 쿠키를 보존한다.
-- **[코드] `GET /login?notice=`**: 허용 목록 `LOGIN_NOTICE_KEYS`의 이름(`idp_cancelled`: 외부 IdP에서 취소함, §10)만 안내문(`data-login-notice`)을 그린다. 목록에 없는 값은 아무것도 그리지 않는다.
+- **[코드] `GET /login?notice=`**: 허용 목록 `LOGIN_NOTICE_KEYS`의 이름(`idp_cancelled`: 외부 IdP에서 취소함, §10. `reauth_required`: OAuth 동의 화면이나 `/device`가 최근 로그인을 요구해 보냄, `tx`가 있어도 그린다)만 안내문(`data-login-notice`)을 그린다. 목록에 없는 값은 아무것도 그리지 않는다.
 - **[코드] `POST /login`**: public. 핸들러가 동일 origin을 확인한다(`common.same_origin`): `Sec-Fetch-Site`가 있으면 `same-origin` 또는 일치하는 `Origin`과의 `none`이어야 하고(`same-site`·`cross-site` 거부), `Origin`이 있으면 같은 origin이어야 하며, 둘 다 없으면 403.
 - **[코드] 처리 순서**(`perform_login`): 정규화 → 실패 제한 확인과 시도 기록(`begin_login_attempt`, 한 트랜잭션) → 계정 조회 → 상태가 `active`인지 → 비밀번호 검증 → 성공이면 `settle_login_success` → 새 owner 세션(브라우저가 보낸 기존 세션은 지운다).
 - **[코드] 응답**: 성공 303 `Location: /`(네트워크 모드는 `/@{username}/`; 유효한 OAuth 트랜잭션이 있으면 `/oauth/authorize?tx=<tx_id>`)와 새 세션 쿠키. 실패 401, 같은 문구 하나. 계정 없음, `setup_required`, 정지, 비밀번호 행 없음을 구분하지 않고, 이때도 `verify_password(None, ...)`이 같은 비용의 더미 scrypt를 계산한다. 실패 제한 중이면 429와 `Retry-After`(초). 양식 값이 문자열이 아니면 400.
 - **[코드] IdP가 관리하는 계정 (XI11, 소유자 결정 XD4)**: 신뢰 IdP 가입이 만든 계정(`created_account = 1` 연결)은 그 연결의 issuer를 맡는 IdP 항목이 `trusted_signup`인 동안 IdP로만 로그인한다(`auth_db.managing_idp_entry`). `POST /login`은 비밀번호가 맞은 뒤에 이 계정이면 세션 없이 401과 "이 계정은 {IdP}(으)로 로그인합니다" 문구(`auth.login.managed_by_idp`)를 낸다. 비밀번호가 틀리면 다른 계정과 같은 실패 문구 하나다(계정 열거 없음). 상세는 §10.
 - **[코드] `POST /logout`**: public, 동일 origin 필수. 쿠키의 세션 행 하나를 지운 뒤 `Clear-Site-Data: "cookies", "storage", "cache"` 헤더와 함께 303 `Location: /login`. 세션이 외부 IdP 로그인에서 왔고(auth.db `idp_sessions`에 행이 있고) 그 IdP 항목의 discovery에 `end_session_endpoint`가 있으면 `Location`은 그 endpoint다(RP-initiated logout, §10): `id_token_hint`(그 로그인의 ID 토큰), `post_logout_redirect_uri={origin}/login`, `client_id`를 붙인다. Claire 세션을 먼저 지우고 그 뒤에 `idp_sessions` 행을 지운다. endpoint는 인쇄 가능한 ASCII의 `http(s)` URL일 때만 쓴다. endpoint가 없거나 discovery를 읽지 못하면 보통의 `/login`이다.
 - **[코드] 세션 쿠키**: 이름 `claire_session`, `HttpOnly`, `SameSite=Lax`, `Path=/`, `Max-Age`는 `SESSION_TTL`(7일), `Secure`는 `CLAIRE_ENVIRONMENT=production`일 때만.
+- **[코드] 세션 저장과 절대 수명 (claire.db v89, 보안 검토 AUTH-4)**: `auth_sessions.session_token`과 `nonce`에는 토큰의 `sha256:` 다이제스트(`src/claire/store/db.py::hash_session_token`)만 있고, 조회는 요청 토큰의 다이제스트로 한다. 슬라이딩 연장은 `created_at + SESSION_ABSOLUTE_MAX_AGE`(30일)를 넘지 않고, 그보다 오래된 세션은 `expires_at`과 관계없이 거부한다(`src/claire/store/db.py::session_within_absolute_age`). IdP 세션의 12시간 최대 수명(§10)은 그대로다. auth.db `idp_sessions.session_nonce`도 같은 다이제스트다(auth.db v12).
 
 ### 5.3 단계 인증과 `/api/auth/reauth`
 
+- **[코드] OAuth 승인 (보안 검토 AUTH-2)**: `/oauth/authorize`에서 `write` 범위나 Mastodon 호환 클라이언트 API 애플리케이션을 승인하는 것, `/device`에서 `write` 범위를 승인하는 것도 이 창 안의 로그인이 필요하다. 창 밖이면 JSON 401 대신 303으로 `/login?tx=…&notice=reauth_required`(또는 `/login?next=/device?user_code=…&notice=reauth_required`)에 보내고, 다시 로그인하면 동의 화면으로 돌아온다(`src/claire/api/oauth.py::_approval_needs_step_up`).
 - **[코드] 창**: `STEP_UP_WINDOW_SECONDS = 900`(15분). `has_recent_auth`는 채널이 `cookie`이고 `0 ≤ now − authenticated_at ≤ 900`일 때만 True다. `authenticated_at`이 미래면 False.
 - **[코드] `authenticated_at`을 기록하는 시점**: 로그인·`/setup` 확정(`create_account_session`), 세션 발급(`create_session`), 비밀번호 또는 IdP 재인증 성공(`mark_session_authenticated`) (`claire auth`·텔레그램 `/web`/`/webro`·HTTP `/?t=` 매직 링크 교환은 `RC0`에서 퇴역).
 - **[코드] 적용 대상**: `require_recent_auth`를 호출하는 경로는 `me.py`(`POST /api/me/password`, `POST /api/me/username`, `POST /api/me/email`), `keys.py`(BYOK 키 변경), `admin.py`(계정 수명주기·계정 이메일 설정 `POST /api/admin/accounts/email`·퇴역 USERNAME 정리), `server.py`(모드 전환 등 서버 변경), `idp.py`(외부 신원 연결 시작·해제, IdP 항목 목록을 바꾸는 `PUT /api/admin/idp`: §10), `federation.py`(`PUT /api/admin/federation/reading` 등), `federation_servers.py`(`/api/admin/federation/servers` 아래의 모든 변경: 서버 추가, 중재 규칙, 전달 재개, 읽기 요청, 퍼지), `federation_migration.py`(`POST /api/account/federation/portable/export`, `POST /api/account/federation/portable/import`, `POST /api/account/federation/portable/move`)다. `me.py`의 `PATCH /api/me`는 `require_recent_auth`를 호출하지 않으므로 `profile_public`을 어느 방향으로 바꾸든 최근 단계 인증이 필요하지 않다([FEDERATION_GO_LIVE_DESIGN.md](../design/FEDERATION_GO_LIVE_DESIGN.md) 결정 GD6, §5.5). 정확한 동작 목록은 각 파일의 호출 위치가 기준이다.
@@ -214,7 +216,7 @@
   - **브라우저 런타임**(`src/bible/static/js/i18n.js`): `window.ClaireI18n`의 `t(key, params)`, `tn(baseKey, count, params)`, `applyDom(root)`(`data-i18n`, `data-i18n-title`, `data-i18n-placeholder`, `data-i18n-aria-label`), `setLocale(locale)`(`POST /api/locale`), `reload()`, `getLocale()`. 치환 규칙은 파이썬과 같다(`{name}`, 없는 키는 키 그대로).
   - **Telegram bot and push notifications** (unit IP3-1, design §7, 2026-11-15): `telegram.bot.build_app` registers each handler through a locale wrapper. For each update, `resolve_update_locale` selects the locale in this order: the `accounts.locale` of the bot owner account (the administrator account for the server bot, the member account for an account bot), the `language_code` of the Telegram user when it is a supported locale, `CLAIRE_LANG`, then `en`. The handler runs in `use_locale(...)`, thus replies, button labels, callback notices and progress labels come from the catalog keys `bot.*`. The command menu (`set_my_commands`) is set for the default scope and for each supported Telegram language. `ops.notify.push_locale` gives the locale of a push: the `accounts.locale` of the target account, `CLAIRE_LANG`, then `en`. The approval button of `src/claire/ops/notify.py` uses the keys `notify.*` (OAuth client approval push `POST /oauth/authorize/telegram-push` was retired in `RC0`). Text that other modules make is not localized in this unit: the ingest report summary (`telegram_summary`), the search result (`telegram_text`), `/status` (`build_status_text`), the pipeline progress steps, and the OAuth consent page.
   - **[테스트]** `tests/test_i18n_api.py`, `tests/test_i18n_resolver.py`, `tests/test_i18n_catalog.py`, `tests/test_i18n_browser.py`(실제 Chromium), `tests/test_i18n_bot.py`.
-- **[코드] `POST /api/me/password`**: 단계 인증 → 본문 `{current_password?, new_password}` → 비밀번호가 이미 있으면 실패 제한 확인과 현재 비밀번호 검증, 없으면 생략 → 정책 검사(실패 400 `password_rejected`, `reason`, `message`) → 저장 → 이 세션을 뺀 그 계정의 모든 승인 세션 삭제 → 감사 기록. 성공 200 `{"ok": true, "other_sessions_revoked": n}`. API·MCP 토큰과 OAuth 토큰은 지우지 않는다.
+- **[코드] `POST /api/me/password`**: 단계 인증 → 본문 `{current_password?, new_password}` → 비밀번호가 이미 있으면 실패 제한 확인과 현재 비밀번호 검증, 없으면 생략 → 정책 검사(실패 400 `password_rejected`, `reason`, `message`) → 저장 → 이 세션을 뺀 그 계정의 모든 승인 세션 삭제 → 그 계정의 모든 OAuth 토큰 취소와 교환하지 않은 인가 코드·기기 코드·대기 중 인가 요청 삭제(`src/claire/store/db.py::end_account_oauth_access`, 보안 검토 AUTH-2) → 감사 기록. 성공 200 `{"ok": true, "other_sessions_revoked": n, "oauth_tokens_revoked": m}`.
 
 ### 5.6 초대 파이프라인 (Invitation Pipeline)
 
@@ -479,14 +481,15 @@
 
 | 항목 | 값·동작 |
 | :--- | :--- |
-| 키 | `(username, IP)`와 `(IP)` 두 개. 둘 다 SHA-256으로 줄여 저장하고 USERNAME 원문을 남기지 않는다. 계정이 없는 이름도 똑같이 센다. 재인증·비밀번호 변경은 USERNAME이 없으면 `#account:<id>`를 이름 자리에 쓴다 |
-| IP | `common.client_ip` → `security.client_ip`. 기본은 피어 주소(`request.client.host`). 바로 앞 피어가 `CLAIRE_TRUSTED_PROXIES`(와 `CLAIRE_CLOUDFLARE_IPS_ONLY=1`이면 Cloudflare 대역)에 있을 때만 `X-Forwarded-For`를 오른쪽부터 읽는다([EXTERNAL_ACCESS.md](EXTERNAL_ACCESS.md)) |
-| 무료 실패 | 창(`THROTTLE_WINDOW_SECONDS` = 900초) 안에서 5회(`THROTTLE_FREE_FAILURES`)까지 지연 없음 |
-| 지연 | 6번째 실패부터 1초, 이후 실패마다 두 배, 상한 900초(`THROTTLE_MAX_DELAY_SECONDS`). 고정 잠금은 없다 |
-| 판정 | 두 키 중 하나라도 `retry_after`가 미래면 거부한다. 거부한 시도는 실패로 세지 않는다 |
+| 키 | `(username, IP)`, `(IP)`, `(username)` 세 개. 모두 SHA-256으로 줄여 저장하고 USERNAME 원문을 남기지 않는다. 계정이 없는 이름도 똑같이 센다. 재인증·비밀번호 변경은 USERNAME이 없으면 `#account:<id>`를 이름 자리에 쓴다 |
+| IP | `common.client_ip` → `security.client_ip`. 기본은 피어 주소(`request.client.host`). 바로 앞 피어가 `CLAIRE_TRUSTED_PROXIES`(와 `CLAIRE_CLOUDFLARE_IPS_ONLY=1`이면 Cloudflare 대역)에 있을 때만 `X-Forwarded-For`를 오른쪽부터 읽는다([EXTERNAL_ACCESS.md](EXTERNAL_ACCESS.md)). 키에는 주소 묶음(`rate_limit_address_group`)을 쓴다: IPv4는 주소 그대로, IPv6는 /64 망(가입자 하나가 보통 /64 하나를 받는다), IPv4-mapped IPv6는 IPv4 주소. 초대 코드 제한과 `/oauth/register`·`/oauth/device_authorization`·`/api/v1/apps`의 한도도 같은 묶음을 쓴다 |
+| 무료 실패 | 창(`THROTTLE_WINDOW_SECONDS` = 900초) 안에서 `(username, IP)`·`(IP)` 키는 5회(`THROTTLE_FREE_FAILURES`), `(username)` 키는 20회(`THROTTLE_USER_FREE_FAILURES`)까지 지연 없음 |
+| 지연 | 무료 실패 다음 실패부터 1초, 이후 실패마다 두 배. 상한은 키마다 다르다: `(username, IP)` 900초(`THROTTLE_MAX_DELAY_SECONDS`), `(IP)` 30초(`THROTTLE_IP_MAX_DELAY_SECONDS`), `(username)` 30초(`THROTTLE_USER_MAX_DELAY_SECONDS`). 고정 잠금은 없다 |
+| 상한의 근거 | `(username, IP)`는 한 클라이언트가 한 이름을 추측하는 키라 긴 상한이 다른 사용자를 막지 않는다. 단, `CLAIRE_TRUSTED_PROXIES`가 빈 reverse proxy 뒤에서는 그 이름으로 로그인하는 모든 클라이언트가 이 키를 나눠 쓴다. 이 경우 `./cb-manuscript preflight`가 경고한다. `(IP)`는 여러 클라이언트가 나눠 쓸 수 있다(`CLAIRE_TRUSTED_PROXIES`가 빈 reverse proxy 뒤, NAT, 모바일망). 상한이 900초이면 익명 사용자가 요청 몇십 건으로 서버 전체의 비밀번호 로그인을 15분씩 막는다(보안 검토 RATE-1). 30초 상한이면 한 주소에서 여러 이름을 추측하는 속도는 상한에 닿은 뒤 30초에 1회 정도이고, 같은 주소의 다른 사용자는 한 번에 최대 30초만 기다린다. `(username)`은 여러 주소에서 한 이름을 추측하는 공격을 늦춘다(보안 검토 AUTH-1a): 창 안 20회 뒤에는 30초에 1회 정도(하루 약 2,900회)다. 무료 20회는 정상 사용자의 오타가 닿지 않을 만큼 크고, 30초 상한은 이름을 아는 공격자가 그 계정을 오래 막지 못할 만큼 짧다 |
+| 판정 | 세 키 중 하나라도 `retry_after`가 미래면 거부한다. 거부한 시도는 실패로 세지 않는다 |
 | 원자성 | `begin_login_attempt`가 비밀번호 검증 **전에** `BEGIN IMMEDIATE` 한 트랜잭션에서 판정하고, 허용이면 이 시도를 실패로 미리 센다. 확인과 기록 사이 틈이 없으므로 동시 요청 중 검증에 닿는 수는 무료 5회 + 첫 지연을 만드는 1회 = 6을 넘지 않는다 |
 | 창 리셋 | `now − window_start ≥ 900`이고, **지연이 붙은 키는 `retry_after` 뒤로도 창 길이(900초)만큼 조용해야** 새로 센다(`_window_expired`). `window_start`만 보면 누적 대기가 창보다 길어 상한 전에 매번 초기화되기 때문이다 |
-| 성공 | `settle_login_success`: `(username, IP)` 키를 지우고, `(IP)` 키에서는 미리 센 이 시도 하나만 되돌린다(성공은 실패가 아니다). 그 IP의 다른 실패는 남아 여러 이름 대입을 계속 센다. 되돌린 뒤 무료 범위면 `retry_after`도 지운다 |
+| 성공 | `settle_login_success`: `(username, IP)` 키를 지우고, `(IP)`·`(username)` 키에서는 미리 센 이 시도 하나만 되돌린다(성공은 실패가 아니다). 그 IP나 그 이름의 다른 실패는 남아 여러 이름 대입과 여러 주소 대입을 계속 센다. 되돌린 뒤 무료 범위면 `retry_after`도 지운다 |
 | 정리 | 서비스 기동 시 `prepare_auth_db`가 `prune_login_throttle`을 부른다. 지우는 조건은 창 리셋 조건과 같다 |
 
 근거 테스트: `tests/test_auth_db.py`(`test_blocked_key_needs_a_quiet_window_after_its_wait` 등), `tests/test_login_flow.py`.
@@ -518,7 +521,7 @@
 | `account.email_update` | `POST /api/me/email` 또는 `POST /api/admin/accounts/email` 성공 | `source` |
 | `migration.rauthy_retire.recovery_password` | `retire_rauthy_auth_state`가 복구 비밀번호 발급 (`BO8`) | `reason` |
 | `cli.reset_password` | `claire reset-password` 성공 (`BO8`) | `source`, `generated`, `kept_sessions`, `revoked_sessions`, `revoked_oauth_tokens` |
-| `account.password_change` | `/api/me/password` 성공 | `other_sessions_revoked` |
+| `account.password_change` | `/api/me/password` 성공 | `other_sessions_revoked`, `oauth_tokens_revoked` |
 | `account.provider_key_put` | `PUT /api/me/provider-keys` 성공 | `provider` |
 | `account.provider_key_delete` | `DELETE /api/me/provider-keys` 성공 | `provider`, `deleted` |
 | `identity.link` | `GET /auth/oidc/{id}/callback` 신원 연결 확정 | `iss`, `provider` |

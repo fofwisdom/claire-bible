@@ -827,7 +827,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         tx_param = (request.query_params.get("tx") or request.query_params.get("oauth_tx") or "").strip() if purpose == "login" else ""
         next_path = safe_device_next(request.query_params.get("next")) if (purpose == "login" and not tx_param) else ""
         if tx_param:
-            cookie_tx = read_oauth_tx_cookie(request.scope)
+            cookie_tx = read_oauth_tx_cookie(request.scope, secure_cookie=ctx.config.secure_cookie)
             if not cookie_tx or not hmac.compare_digest(cookie_tx, tx_param):
                 return idp_failure(request, 400, "invalid_oauth_tx", "auth.login.oauth_tx_invalid", next_step=NEXT_LOGIN)
 
@@ -906,7 +906,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
         if replaced_nonce is not None:
             # The session of the cookie is gone now, so its IdP record goes also: a late logout token for the old `sid` must not count a session that does not exist.
             auth_db.delete_idp_session(auth_conn, replaced_nonce)
-        auth_db.record_idp_session(auth_conn, session_nonce=session_token, account_id=account_id, provider_id=provider.id, iss=iss, sub=sub, sid=sid, id_token=id_token, expires_at=now + IDP_SESSION_MAX_AGE_SECONDS, now=now)
+        # The link is the nonce of the new row (a digest of the token, v89), never the token.
+        auth_db.record_idp_session(auth_conn, session_nonce=dbm.hash_session_token(session_token), account_id=account_id, provider_id=provider.id, iss=iss, sub=sub, sid=sid, id_token=id_token, expires_at=now + IDP_SESSION_MAX_AGE_SECONDS, now=now)
         return session_token
 
     def _signup_redirect(auth_conn: sqlite3.Connection, provider: IdpProviderMeta, identity: ExternalIdentity, *, invitation_id: int | None, id_token: str, grant_token: str | None) -> Response:
@@ -1135,7 +1136,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     return _clear_oidc_cookies(_signup_redirect(auth_conn, provider, identity, invitation_id=None, id_token=id_token, grant_token=grant_token))
 
                 if expected_tx:
-                    cookie_tx = read_oauth_tx_cookie(request.scope)
+                    cookie_tx = read_oauth_tx_cookie(request.scope, secure_cookie=ctx.config.secure_cookie)
                     if not cookie_tx or not hmac.compare_digest(cookie_tx, expected_tx):
                         return _fail(403, "invalid_oauth_tx", "auth.login.oauth_tx_invalid", next_step=NEXT_LOGIN)
 

@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 import httpx
 
-from ..api.federation_internal import SIGNATURE_HEADER, TIMESTAMP_HEADER, load_service_key, service_key_path, sign_request
+from ..api.federation_internal import AUDIENCE_MEDIA_DAEMON, load_service_key, media_service_key_path, signed_headers
 
 __all__ = [
     "AUDIO_MAX_BYTES",
@@ -140,7 +140,7 @@ def media_daemon_config(data_dir: str | Path) -> MediaDaemonConfig:
     if not raw_url:
         raise MediaDaemonUnavailable("CLAIRE_MEDIA_DAEMON_URL is not configured")
     raw_key_file = os.environ.get("CLAIRE_MEDIA_KEY_FILE", "").strip()
-    key_path = Path(raw_key_file) if raw_key_file else service_key_path(data_dir)
+    key_path = Path(raw_key_file) if raw_key_file else media_service_key_path(data_dir)
     try:
         key = load_service_key(key_path)
     except Exception as exc:
@@ -163,10 +163,7 @@ def _job_dir(config: MediaDaemonConfig, job_id: str) -> Path:
 
 
 def _signed_headers(key: bytes, method: str, target: str, body: bytes) -> dict[str, str]:
-    import time
-
-    ts = str(int(time.time()))
-    headers = {TIMESTAMP_HEADER: ts, SIGNATURE_HEADER: sign_request(key, method, target, ts, body)}
+    headers = signed_headers(key, method, target, body, audience=AUDIENCE_MEDIA_DAEMON)
     if body:
         headers["Content-Type"] = "application/json"
     return headers

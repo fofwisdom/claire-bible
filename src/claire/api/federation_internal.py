@@ -5,13 +5,15 @@ Current behavior: ``docs/implementation/FEDERATION.md`` (unit FP1-1).
 - The ``api`` process opens a second listener on a Unix domain socket (``data/run/federation.sock``, mode 0660).
 - ``ListenerRouter`` selects the internal sub-application from the listener that accepted the connection (ASGI ``scope["server"]``). It does not read the ``Host`` header.
 - The internal sub-application has its own route table. It does not use ``ROUTE_POLICY`` and it does not read a ``Principal`` credential.
-- Each request must have a timestamp header and a signature header. The signature is HMAC-SHA256 with the service key (``data/auth/fedify_service.key``).
+- Each request must have a timestamp header, a nonce header, and a signature header. The signature is HMAC-SHA256 with the service key of the channel (``data/auth/fedify_service.key`` for the sidecar).
 
 Signature input (UTF-8, lines divided by ``\\n``)::
 
-    {METHOD}\\n{request target}\\n{timestamp}\\n{SHA-256 of the body, lowercase hex}
+    {audience}\\n{METHOD}\\n{request target}\\n{timestamp}\\n{nonce}\\n{SHA-256 of the body, lowercase hex}
 
-The request target is the path as sent on the wire. If the request has a query string, the target also contains ``?`` and the query string. The timestamp is Unix time in seconds as decimal digits. The signature header value is lowercase hex.
+The audience is the label of the channel and the direction (``AUDIENCE_*``): a request that is signed for one channel or direction is not valid on another one, also when the two channels use the same key. The request target is the path as sent on the wire. If the request has a query string, the target also contains ``?`` and the query string. The timestamp is Unix time in seconds as decimal digits. The nonce is 16 random bytes as 32 lowercase hex digits; the verifier refuses a nonce that it accepted before while the timestamp of that request is fresh (``NonceCache``). The signature header value is lowercase hex.
+
+Each channel has its own key file: ``fedify_service.key`` (sidecar and Claire, both directions), ``media_service.key`` (Claire to the media daemon), ``bot_service.key`` (bot runner to the internal bot API). ``claire migrate`` makes each file if it does not exist.
 
 The other direction (``FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`` ``FN6``): Claire asks the sidecar for a lookup that Fedify makes (``GET /internal/webfinger``, ``GET /internal/lookup``). ``sidecar_endpoint`` gives the address and the key, and ``sidecar_get`` sends the request with the same signature. Each caller of the sidecar uses these two functions.
 """
@@ -19,16 +21,19 @@ The other direction (``FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`` ``FN6``
 from __future__ import annotations
 
 import hashlib
+import heapq
 import hmac
 import logging
 import os
+import re
 import secrets
 import socket
 import stat
+import threading
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import unquote, urlsplit
 
 from starlette.applications import Starlette
@@ -39,13 +44,20 @@ from starlette.routing import BaseRoute, Mount
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 __all__ = [
+    "AUDIENCE_BOT_API",
+    "AUDIENCE_FEDERATION_API",
+    "AUDIENCE_FEDIFY_INTERNAL",
+    "AUDIENCE_MEDIA_DAEMON",
     "INTERNAL_PREFIX",
     "MAX_BODY_BYTES",
+    "MAX_NONCE_CACHE_ENTRIES",
     "MAX_REQUEST_AGE_SECONDS",
+    "NONCE_HEADER",
     "SERVICE_KEY_BYTES",
     "SIGNATURE_HEADER",
     "TIMESTAMP_HEADER",
     "ListenerRouter",
+    "NonceCache",
     "ServiceKeyError",
     "SidecarUnavailable",
     "SignedRequestMiddleware",
@@ -53,20 +65,33 @@ __all__ = [
     "ensure_service_key",
     "federation_socket_path",
     "load_service_key",
+    "media_service_key_path",
+    "new_nonce",
     "open_federation_socket",
     "service_key_path",
     "sidecar_endpoint",
     "sidecar_get",
     "sign_request",
+    "signed_headers",
 ]
 
 INTERNAL_PREFIX = "/internal/federation/v1"
 TIMESTAMP_HEADER = "x-claire-timestamp"
 SIGNATURE_HEADER = "x-claire-signature"
+NONCE_HEADER = "x-claire-nonce"
 MAX_REQUEST_AGE_SECONDS = 60
+# The verifier keeps each accepted nonce until the timestamp of its request is stale. A verifier with this number of fresh nonces refuses new requests (503) until some nonces are stale.
+MAX_NONCE_CACHE_ENTRIES = 100_000
 MAX_BODY_BYTES = 1024 * 1024
 SERVICE_KEY_BYTES = 32
 SOCKET_MODE = 0o660
+_NONCE_RE = re.compile(r"[0-9a-f]{32}")
+
+# Audience labels: one for each channel and direction. The signature input starts with the label.
+AUDIENCE_FEDERATION_API = "claire-federation-api"  # sidecar -> Claire internal federation API
+AUDIENCE_FEDIFY_INTERNAL = "fedify-internal"  # Claire -> sidecar /internal/*
+AUDIENCE_MEDIA_DAEMON = "claire-media-daemon"  # Claire -> media daemon
+AUDIENCE_BOT_API = "claire-bot-api"  # bot runner -> Claire internal bot API
 
 _log = logging.getLogger("claire.federation.internal")
 
@@ -88,7 +113,13 @@ def federation_socket_path(data_dir: str | Path) -> Path:
 
 
 def service_key_path(data_dir: str | Path) -> Path:
+    """Key of the channel between Claire and the Fedify sidecar (both directions)."""
     return Path(data_dir) / "auth" / "fedify_service.key"
+
+
+def media_service_key_path(data_dir: str | Path) -> Path:
+    """Key of the channel from Claire to the media daemon. The media container mounts only this key."""
+    return Path(data_dir) / "auth" / "media_service.key"
 
 
 # --- Service key -------------------------------------------------------------
@@ -125,10 +156,55 @@ def load_service_key(path: Path) -> bytes:
 # --- Signature ---------------------------------------------------------------
 
 
-def sign_request(key: bytes, method: str, target: str, timestamp: str, body: bytes) -> str:
-    """Return the signature header value for one request."""
-    message = "\n".join((method.upper(), target, timestamp, hashlib.sha256(body).hexdigest()))
+def new_nonce() -> str:
+    """Return a new nonce: 16 random bytes as 32 lowercase hex digits."""
+    return secrets.token_hex(16)
+
+
+def sign_request(key: bytes, method: str, target: str, timestamp: str, body: bytes, *, audience: str, nonce: str) -> str:
+    """Return the signature header value for one request to the channel ``audience``."""
+    message = "\n".join((audience, method.upper(), target, timestamp, nonce, hashlib.sha256(body).hexdigest()))
     return hmac.new(key, message.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def signed_headers(key: bytes, method: str, target: str, body: bytes, *, audience: str, now: float | None = None) -> dict[str, str]:
+    """Return the timestamp, nonce, and signature headers for one request to the channel ``audience``. Each call makes a new nonce."""
+    timestamp = str(int(time.time() if now is None else now))
+    nonce = new_nonce()
+    return {TIMESTAMP_HEADER: timestamp, NONCE_HEADER: nonce, SIGNATURE_HEADER: sign_request(key, method, target, timestamp, body, audience=audience, nonce=nonce)}
+
+
+class NonceCache:
+    """The nonces of the accepted requests of one verifier, each until the timestamp of its request is stale.
+
+    A request with timestamp ``t`` is fresh while ``now <= t + max_age``. After that time the timestamp check refuses a replay, so the cache can forget the nonce.
+    """
+
+    def __init__(self, *, max_age_seconds: int = MAX_REQUEST_AGE_SECONDS, capacity: int = MAX_NONCE_CACHE_ENTRIES) -> None:
+        self._max_age = max_age_seconds
+        self._capacity = capacity
+        self._expiry: dict[str, int] = {}
+        self._heap: list[tuple[int, str]] = []
+        self._lock = threading.Lock()
+
+    def __len__(self) -> int:
+        return len(self._expiry)
+
+    def accept(self, nonce: str, timestamp: int, now: float) -> Literal["accepted", "replayed", "full"]:
+        """Record ``nonce``. Return ``replayed`` when the cache has the nonce, and ``full`` when the cache has no space."""
+        with self._lock:
+            while self._heap and self._heap[0][0] < now:
+                _expiry, old = heapq.heappop(self._heap)
+                if self._expiry.get(old, -1) < now:
+                    self._expiry.pop(old, None)
+            if nonce in self._expiry:
+                return "replayed"
+            if len(self._expiry) >= self._capacity:
+                return "full"
+            expiry = timestamp + self._max_age
+            self._expiry[nonce] = expiry
+            heapq.heappush(self._heap, (expiry, nonce))
+            return "accepted"
 
 
 # --- Requests of Claire to the sidecar ---------------------------------------
@@ -147,8 +223,7 @@ def sidecar_get(target: str, *, sidecar_url: str, service_key: bytes, timeout: f
     """Send one signed ``GET`` to the Fedify sidecar. ``target`` is the path with the query string. Return the status and the body; the body of a status other than 200 is not read (empty). Raise ``SidecarUnavailable``."""
     import httpx
 
-    timestamp = str(int(time.time() if now is None else now))
-    headers = {TIMESTAMP_HEADER: timestamp, SIGNATURE_HEADER: sign_request(service_key, "GET", target, timestamp, b"")}
+    headers = signed_headers(service_key, "GET", target, b"", audience=AUDIENCE_FEDIFY_INTERNAL, now=now)
     try:
         with httpx.Client(timeout=timeout, follow_redirects=False) as client:
             with client.stream("GET", f"{sidecar_url.rstrip('/')}{target}", headers=headers) as response:
@@ -200,13 +275,15 @@ def _error(status: int, code: str) -> JSONResponse:
 
 
 class SignedRequestMiddleware:
-    """Refuse a request that has no valid service signature. The check occurs before routing."""
+    """Refuse a request that has no valid service signature for ``audience``, or whose nonce was accepted before. The check occurs before routing."""
 
-    def __init__(self, app: ASGIApp, key_path: Path, *, now: Callable[[], float] = time.time) -> None:
+    def __init__(self, app: ASGIApp, key_path: Path, *, audience: str, now: Callable[[], float] = time.time) -> None:
         self.app = app
         self._key_path = key_path
+        self._audience = audience
         self._now = now
         self._key: bytes | None = None
+        self._nonces = NonceCache()
 
     def _load_key(self) -> bytes:
         if self._key is None:
@@ -227,14 +304,19 @@ class SignedRequestMiddleware:
             return
 
         timestamp = _header(scope, TIMESTAMP_HEADER)
+        nonce = _header(scope, NONCE_HEADER)
         signature = _header(scope, SIGNATURE_HEADER)
-        if timestamp is None or signature is None:
+        if timestamp is None or nonce is None or signature is None:
             await self._refuse(scope, receive, send, "missing_signature")
             return
         if not (timestamp.isascii() and timestamp.isdigit() and len(timestamp) <= 12):
             await self._refuse(scope, receive, send, "invalid_timestamp")
             return
-        if abs(self._now() - int(timestamp)) > MAX_REQUEST_AGE_SECONDS:
+        if not _NONCE_RE.fullmatch(nonce):
+            await self._refuse(scope, receive, send, "invalid_nonce")
+            return
+        now = self._now()
+        if abs(now - int(timestamp)) > MAX_REQUEST_AGE_SECONDS:
             await self._refuse(scope, receive, send, "stale_timestamp")
             return
 
@@ -258,9 +340,18 @@ class SignedRequestMiddleware:
                 break
         body = b"".join(chunks)
 
-        expected = sign_request(key, str(scope["method"]), _request_target(scope), timestamp, body)
+        expected = sign_request(key, str(scope["method"]), _request_target(scope), timestamp, body, audience=self._audience, nonce=nonce)
         if not hmac.compare_digest(expected.encode("ascii"), signature.encode("latin-1")):
             await self._refuse(scope, receive, send, "invalid_signature")
+            return
+        # The nonce is recorded only after the signature is valid: only a holder of the key can fill the cache.
+        verdict = self._nonces.accept(nonce, int(timestamp), now)
+        if verdict == "replayed":
+            await self._refuse(scope, receive, send, "replayed_nonce")
+            return
+        if verdict == "full":
+            _log.error("internal request refused: the nonce cache is full (%s entries)", MAX_NONCE_CACHE_ENTRIES)
+            await _error(503, "replay_cache_full")(scope, receive, send)
             return
 
         sent = False
@@ -308,7 +399,7 @@ def create_internal_federation_app(
         routes=[Mount(INTERNAL_PREFIX, routes=list(routes))],
         exception_handlers={HTTPException: _http_error, Exception: _server_error},
     )
-    return SignedRequestMiddleware(app, service_key_path(settings.data_dir), now=now)
+    return SignedRequestMiddleware(app, service_key_path(settings.data_dir), audience=AUDIENCE_FEDERATION_API, now=now)
 
 
 # --- Listener ----------------------------------------------------------------

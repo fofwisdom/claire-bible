@@ -65,7 +65,7 @@ def _case(conn: sqlite3.Connection, case_id: int) -> dict:
 
 
 def _ent(conn: sqlite3.Connection, entity_id: str) -> Entity:
-    ent = dbm.get_entity(conn, entity_id)
+    ent = dbm.get_entity(conn, entity_id, kb_id=dbm.ANY_KB)
     assert ent is not None
     return ent
 

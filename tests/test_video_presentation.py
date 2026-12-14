@@ -363,7 +363,7 @@ def test_pipeline_stores_attachment_before_document_and_reports_it(tmp_path: Pat
     )
     assert report.error is None
     assert report.presentation_pdfs == 1
-    stored = dbm.get_document(conn, report.document_id)
+    stored = dbm.get_document(conn, report.document_id, kb_id=dbm.ANY_KB)
     rel_path = stored.meta["presentation_pdf"]["artifact_path"]
     assert rel_path.startswith("raw/attachments/")
     assert (tmp_path / rel_path).read_bytes() == PDF_BYTES
@@ -454,7 +454,7 @@ def test_same_text_new_pdf_binary_preserves_version_history(tmp_path: Path):
         data_dir=tmp_path,
         source="test",
     )
-    first_stored = dbm.get_document(conn, first.document_id)
+    first_stored = dbm.get_document(conn, first.document_id, kb_id=dbm.ANY_KB)
     first_meta = first_stored.meta["presentation_pdf"]
 
     changed_bytes = b"%PDF-new-binary-with-same-text"
@@ -474,7 +474,7 @@ def test_same_text_new_pdf_binary_preserves_version_history(tmp_path: Path):
     assert second.updated is True
     assert second.duplicate is False
 
-    stored = dbm.get_document(conn, first.document_id)
+    stored = dbm.get_document(conn, first.document_id, kb_id=dbm.ANY_KB)
     current = stored.meta["presentation_pdf"]
     assert current["content_sha256"] != first_meta["content_sha256"]
     assert stored.meta["presentation_history"][0]["content_sha256"] == first_meta["content_sha256"]
@@ -500,7 +500,7 @@ def test_prompt_budget_preserves_transcript_and_pdf(monkeypatch):
         },
     )
     prompt = doc_to_prompt(doc)
-    content = prompt.split("CONTENT:\n", 1)[1]
+    content = prompt.split("CONTENT:\n", 1)[1].removesuffix("\n</untrusted_source_document>")
     assert content.count("A") >= 10
     assert content.count("B") >= 10
     assert len(content.replace("\n", "")) <= 30
@@ -516,7 +516,7 @@ def test_prompt_invalid_component_metadata_falls_back_to_normal_slicing(monkeypa
         source_type="video",
         meta={"content_components": [{"kind": "bad"}, "not-a-dict"]},
     )
-    content = doc_to_prompt(doc).split("CONTENT:\n", 1)[1]
+    content = doc_to_prompt(doc).split("CONTENT:\n", 1)[1].removesuffix("\n</untrusted_source_document>")
     assert content == "abcdefghijkl"
     get_settings.cache_clear()
 
@@ -618,7 +618,7 @@ def test_purge_removes_presentation_attachment(tmp_path: Path):
         data_dir=tmp_path,
         source="test",
     )
-    stored = dbm.get_document(conn, report.document_id)
+    stored = dbm.get_document(conn, report.document_id, kb_id=dbm.ANY_KB)
     attachment_path = tmp_path / stored.meta["presentation_pdf"]["artifact_path"]
     assert attachment_path.exists()
     purged = dbm.purge_document_cascade(

@@ -33,6 +33,8 @@ CIMD_CACHE_DEFAULT_TTL_SECONDS = 300
 CIMD_NEGATIVE_CACHE_TTL_SECONDS = 30.0
 CIMD_MAX_REDIRECT_URIS = 16
 CIMD_MAX_CLIENT_NAME_LENGTH = 120
+# The longest redirect_uri that a client can register or use (CIMD document, RFC 7591 registration, authorization request). A real callback address is far shorter; the limit stops a registration that fills the disk with long addresses (security review RATE-3).
+MAX_REDIRECT_URI_LENGTH = 2048
 CIMD_RATE_LIMIT_WINDOW_SECONDS = 60.0
 CIMD_RATE_LIMIT_MAX_FETCHES = 20
 
@@ -165,7 +167,7 @@ def validate_cimd_url(client_id: str, *, allow_http_for_tests: bool = False) -> 
 
 def _is_safe_redirect_uri(uri: str) -> bool:
     """Verify that redirect_uri uses https or loopback http without dangerous schemes or fragments."""
-    if not isinstance(uri, str) or not uri or uri != uri.strip():
+    if not isinstance(uri, str) or not uri or uri != uri.strip() or len(uri) > MAX_REDIRECT_URI_LENGTH:
         return False
     if any(ord(ch) <= 0x20 or ord(ch) >= 0x7F for ch in uri) or "#" in uri or "\\" in uri:
         return False

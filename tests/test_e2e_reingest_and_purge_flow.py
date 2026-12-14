@@ -75,7 +75,7 @@ def test_e2e_reingest_and_purge_lifecycle(tmp_path: Path, monkeypatch):
     assert rc_purge == 0
 
     conn = dbm.connect(db_file)
-    assert dbm.get_document(conn, doc_id) is None
+    assert dbm.get_document(conn, doc_id, kb_id=dbm.ANY_KB) is None
     assert dbm.is_tombstoned(conn, url=test_url) is True
     conn.close()
 
@@ -101,7 +101,7 @@ def test_e2e_reingest_and_purge_lifecycle(tmp_path: Path, monkeypatch):
     conn = dbm.connect(db_file)
     reingested_row = dbm.find_document_by_canonical_url(conn, test_url)
     assert reingested_row is not None
-    reingested_doc = dbm.get_document(conn, reingested_row)
+    reingested_doc = dbm.get_document(conn, reingested_row, kb_id=dbm.ANY_KB)
     assert reingested_doc is not None
     assert reingested_doc.title == "E2E Article (Reingested)"
     conn.close()

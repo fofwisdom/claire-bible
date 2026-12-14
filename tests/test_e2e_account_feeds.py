@@ -1,6 +1,6 @@
 """End-to-end test of the account feeds (FEDERATION_REMOTE_READING_DESIGN.md Section 1.3 rule 7, units FP4-F1 and FP4-F2).
 
-The real ``server.create_app`` and real ``Settings``. A local HTTP server serves an RSS 2.0 feed (with ``ETag``) and an Atom 1.0 feed (with ``Last-Modified``) and answers conditional requests with ``304``. All servers are local; the test sets ``CLAIRE_ALLOW_PRIVATE_NETWORKS`` so that the private address check allows the loopback address.
+The real ``server.create_app`` and real ``Settings``. A local HTTP server serves an RSS 2.0 feed (with ``ETag``) and an Atom 1.0 feed (with ``Last-Modified``) and answers conditional requests with ``304``. All servers are local; the test sets ``CLAIRE_PRIVATE_NETWORK_ALLOWLIST=127.0.0.1`` so that the private address check allows the loopback address (``CLAIRE_ALLOW_PRIVATE_NETWORKS`` does not permit loopback).
 """
 
 from __future__ import annotations
@@ -148,6 +148,7 @@ def _make_env(tmp_path: Path, *, network: bool):
         CLAIRE_ENVIRONMENT="development",
         CLAIRE_FQDN=PUBLIC_URL,
         CLAIRE_ALLOW_PRIVATE_NETWORKS=True,
+        CLAIRE_PRIVATE_NETWORK_ALLOWLIST="127.0.0.1",
     )
     conn = dbm.connect(settings.db_file)
     try:

@@ -14,7 +14,7 @@ from starlette.testclient import TestClient
 
 from claire.accounts import federation_readiness
 from claire.api import federation_routes, server
-from claire.api.federation_internal import INTERNAL_PREFIX, SIGNATURE_HEADER, TIMESTAMP_HEADER, create_internal_federation_app, ensure_service_key, load_service_key, service_key_path, sign_request
+from claire.api.federation_internal import AUDIENCE_FEDERATION_API, INTERNAL_PREFIX, create_internal_federation_app, ensure_service_key, load_service_key, service_key_path, signed_headers
 from claire.api.security import WebRuntimeConfig
 from claire.core.config import Settings
 from claire.ops import support_bundle_federation
@@ -144,7 +144,7 @@ def test_split_domain_internal_config_and_api_handles(tmp_path: Path) -> None:
     itc = TestClient(create_internal_federation_app(settings, routes=internal_routes))
     ts = str(int(time.time()))
     cfg_path = f"{INTERNAL_PREFIX}/config"
-    cfg_res = itc.get(cfg_path, headers={TIMESTAMP_HEADER: ts, SIGNATURE_HEADER: sign_request(key, "GET", cfg_path, ts, b"")})
+    cfg_res = itc.get(cfg_path, headers=signed_headers(key, "GET", cfg_path, b"", audience=AUDIENCE_FEDERATION_API, now=float(ts)))
     assert cfg_res.status_code == 200
     assert cfg_res.json()["canonical_origin"] == WEB_ORIGIN
     assert cfg_res.json()["handle_host"] == HANDLE_DOMAIN

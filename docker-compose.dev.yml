@@ -95,8 +95,8 @@ services:
         bind:
           create_host_path: false
       - type: bind
-        source: "${CB_DATA_DIR:-./.dev/data}/auth/fedify_service.key"
-        target: /data/auth/fedify_service.key
+        source: "${CB_DATA_DIR:-./.dev/data}/auth/media_service.key"
+        target: /data/auth/media_service.key
         read_only: true
         bind:
           create_host_path: false

@@ -2384,6 +2384,7 @@ def _build_backup_staging(
                     Path("media_staging"),
                     Path("rauthy"),
                     Path("auth/fedify_service.key"),
+                    Path("auth/media_service.key"),
                 }
             )
         _copy_path_safely(
@@ -4151,6 +4152,18 @@ def _validate_trusted_proxies(raw: str) -> None:
             raise ManuscriptError(f"CLAIRE_TRUSTED_PROXIES has an invalid CIDR: {cidr!r}") from exc
 
 
+def _trusted_proxies_notice(runtime: Runtime) -> str | None:
+    """The report of preflight when production has no CLAIRE_TRUSTED_PROXIES. It does not change the configuration (readiness checks report)."""
+    if runtime.dev or runtime.values.get("CLAIRE_TRUSTED_PROXIES", "").strip():
+        return None
+    return (
+        "CLAIRE_TRUSTED_PROXIES is empty. Behind the edge service, Claire then sees the address of the external reverse proxy for each client. "
+        "All clients share one address for the sign-in failure limit, the invitation code limit, and the limits of /oauth/register, /oauth/device_authorization, and /api/v1/apps. "
+        "One client can then slow the sign-in of all clients. "
+        "Set the reverse proxy so that it sends the client address in X-Forwarded-For, and set CLAIRE_TRUSTED_PROXIES to the address of the reverse proxy (see docs/implementation/EXTERNAL_ACCESS.md)."
+    )
+
+
 def command_preflight(runtime: Runtime) -> int:
     run_command(("docker", "--version"), cwd=runtime.layout.root)
     run_command(("docker", "compose", "version"), cwd=runtime.layout.root)
@@ -4168,6 +4181,9 @@ def command_preflight(runtime: Runtime) -> int:
     _validate_trusted_proxies(runtime.values.get("CLAIRE_TRUSTED_PROXIES", ""))
     _require_new_server_hosts(runtime)
     _notice_retired_rauthy_env(runtime)
+    trusted_proxies_notice = _trusted_proxies_notice(runtime)
+    if trusted_proxies_notice is not None:
+        print(f"cb-manuscript: Warning: {trusted_proxies_notice}")
 
     print(f"root: {runtime.layout.root}")
     print(f"profile: {runtime.environment}")
@@ -4834,7 +4850,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  - Environment files (.env / .env.dev) existence and syntax\n"
             "  - CB_API_BIND (IPv4), CB_API_PORT, and CLAIRE_FQDN consistency (rejects placeholder in production)\n"
             "  - Role hosts CLAIRE_USERCONTENT_FQDN / CLAIRE_MEDIA_FQDN\n"
-            "  - CLAIRE_TRUSTED_PROXIES CIDRs\n"
+            "  - CLAIRE_TRUSTED_PROXIES CIDRs (a warning in production when it is empty)\n"
             "  - Fedify sidecar host port CB_FEDIFY_PORT in development\n"
             "  - Edge service public authority in production (from CLAIRE_FQDN)\n"
             "  - Docker compose config syntax and legacy container conflicts\n"

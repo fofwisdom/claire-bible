@@ -32,7 +32,7 @@ def test_entity_and_source_type_counts():
         dbm.upsert_entity(conn, Entity(type=t, name=f"{t}-{id(object())}"))
     dbm.insert_document(conn, Document(source_type="web", content_hash="h1", raw_text="x"))
     dbm.insert_document(conn, Document(source_type="pdf", content_hash="h2", raw_text="y"))
-    et = dict(dbm.entity_type_counts(conn))
+    et = dict(dbm.entity_type_counts(conn, kb_id=dbm.ANY_KB))
     assert et["Tool"] == 2 and et["Framework"] == 1
     st = dict(dbm.source_type_counts(conn))
     assert st["web"] == 1 and st["pdf"] == 1
@@ -51,7 +51,7 @@ def test_most_merged_and_top_connected():
     # Anthropic 은 sources 1개라 수렴 목록에서 제외
     assert all(name != "Anthropic" for name, _, _ in merged)
 
-    top = dbm.top_connected_entities(conn)
+    top = dbm.top_connected_entities(conn, kb_id=dbm.ANY_KB)
     degs = {name: deg for name, _, deg in top}
     assert degs["Claude Code"] == 1 and degs["Anthropic"] == 1
 

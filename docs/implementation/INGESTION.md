@@ -71,8 +71,16 @@ SQLite has one writer, and a provider call can wait for a long time: the Gemini 
 1. If the payload does not start with `http://` or `https://`, `extract_shared_url` takes the last token when it is a URL ("title + link" share text). A URL in the middle of a note does not change the note.
 2. `classify` gives the kind. `_clean_url` removes trailing text after the first URL token for URL kinds.
 3. `registry.get_fetcher(payload)` returns the first registered `BaseFetcher` whose `can_handle` is true. If one matches, the router calls its `fetch`.
-4. Else the router dispatches on the kind: `video`, `file` (`fetch_file`), `web` (`fetch_web`), else `text` (`fetch_text`). Site kinds come only from plugin entries (step 3). `claire.plugin_sdk.reroute` routes a resolved URL again, at most two levels.
+4. Else the router dispatches on the kind: `video`, `web` (`fetch_web`), else `text` (`fetch_text`). Site kinds come only from plugin entries (step 3). `claire.plugin_sdk.reroute` routes a resolved URL again, at most two levels.
 5. `_call_fetcher` passes `full_content`. If the fetcher does not accept it (`TypeError`), the router calls it without the argument.
+
+Local files: `router.fetch` has no local file route and does not look at the disk. A payload that names a local path or a `file://` URL becomes a text note with that text, from every network entry point (`POST /ingest`, `/api/v1/kbs/personal/ingest`, MCP `stage_source`, the Telegram bot, feeds, plugins through `reroute`). Only three fetch functions read a file: [code]
+
+- `src/claire/ingest/router.py::local_file_fetcher`: `claire ingest` and the new-payload path of `claire reingest` give it to `pipeline.ingest` (`fetch_fn`, `inbox_kind="file"`) when `src/claire/ingest/router.py::local_file_path` finds a `file://` URL or an existing path in the payload that the operator typed.
+- `src/claire/ingest/router.py::kept_file_fetcher`: `IngestService._ingest_now` uses it when `file_ref` is the payload (the Telegram file that `save_inbound_file` kept, and a replay of its row). It reads only a regular file inside `data_dir/raw` (`queue_manager._safe_raw_file_path`).
+- `fetch_composite_components` parses the bytes of the kept attachment (§11).
+
+A replay of a `raw_inbox` row with `kind="file"` and no kept file fails with `FetchError`: the server does not read a local path again. A refetch of a stored source (`IngestService.refresh_document`, the refetch of `IngestService.regenerate_components`) goes only to an http(s) URL (`src/claire/ingest/router.py::require_http_source`). [code]
 
 ### 2.2 `FetcherRegistry` and plugins
 
@@ -80,7 +88,7 @@ SQLite has one writer, and a provider call can wait for a long time: the Gemini 
 
 - An entry (`RegisteredEntry` in `src/claire/plugin_host/context.py`) has a kind (`fetcher` or `web_adapter`), a name, a priority, host patterns, a class, and a plugin id (`None` for a core entry). The entries come from `_core_entries()` and from the enabled plugins (`plugin_host.runtime`). Order: priority (higher first), then plugin id, then name.
 - Host rules use exact patterns from `src/claire/ingest/hosts.py`: `example.com` matches only that host, `*.example.com` matches only its subdomains, `*` matches every host, and there is no substring match (`dropbox.com` is not an x.com host). The registry calls `can_handle` only for a URL whose host matches the entry. An exception from `can_handle` is "no match" and is logged with the entry.
-- `classify(payload)` is the single classifier. The router and `classify_input` in `src/claire/telegram/bot.py` both call it. It returns the name of the first fetcher entry that takes the payload (the Naver Clip fetcher gives `naver_clip`), else `web` for a URL, then local file rules, else `text`. A share link gives `share_link` (project plugin `claire.share_link`).
+- `classify(payload)` is the single classifier. The router and `classify_input` in `src/claire/telegram/bot.py` both call it. It returns the name of the first fetcher entry that takes the payload (the Naver Clip fetcher gives `naver_clip`), else `web` for a URL, else `text` (also for a local path or a `file://` URL, §2.1). A share link gives `share_link` (project plugin `claire.share_link`).
 - `web_adapter_entries(url, domain_only)` returns web adapter entries whose hosts match. An entry with `*` is general and comes only when `domain_only` is false.
 - The old drop-in loader (`load_plugins_from_dir`, `load_entrypoints`, `plugins/fetchers/`) and the decorators `register_fetcher` and `register_web_adapter` are removed.
 
@@ -146,8 +154,10 @@ Project plugins (`plugins/ingest_adapter/<id>/`, enabled at the first start of t
    - PDF (content type, disposition, `.pdf` path, or `%PDF-` bytes): `extract_pdf_bytes` (§5) and the parser fields in `parser_info`;
    - else HTML: `_extract_html`.
 3. Other web adapters (adapters with no domain list, such as `discourse`).
-4. `_fetch_scrapling`: Scrapling `Fetcher` with stealth headers, no browser.
+4. `_fetch_scrapling`: curl-cffi with the browser TLS fingerprint and headers of Scrapling `Fetcher` (`impersonate="chrome"`), no browser. `_curl_get_guarded` follows redirects itself (at most `SCRAPLING_MAX_REDIRECTS`, 10): for each hop it checks all addresses of the host (§4) and pins curl to a checked address (`CURLOPT_RESOLVE`). The body stops at `MAX_RESPONSE_BYTES` decoded bytes, the whole fetch at `SCRAPLING_TIMEOUT_SECONDS` (30).
 5. `_fetch_cdp`: `render_html_cdp` with the system Chromium (§10.3). A media URL does not go to this step.
+
+A refusal of the private network guard (`BlockedAddressError`) in a step, also on a redirect hop or on the navigation of Chromium, stops the chain with that error; no later step tries the URL. Other errors of a step pass control to the next step. [code]
 6. VLM step: when no text step is usable, the page has content images, and `enable_vlm_transcription` is on, `get_vision_provider(...).transcribe_images` adds the image text. `parser_info` records `vlm_transcribed`, `vlm_images_count`, `vlm_model`, `vlm_language`.
 
 After a usable step, `fetch_web` decides `doc_type` (`odt`, `pdf`, or `web`), cuts the text to the budget (§7.1), and sets `meta` keys: `links` (at most 50), `link_anchors`, `fetch_via`, `effective_url`, `images`, `raw_truncated`, `appendix_truncated`, `references_truncated`, `orig_chars`, `raw_chars`, plus `parser_info`. The canonical URL comes from the URL after redirects. [code]
@@ -186,19 +196,24 @@ Run of 2026-12-07 on stored copies of 272 pages of 107 hosts (home pages and art
 
 `src/claire/ingest/fetchers/http.py`: [code]
 
-- `check_ip_safety(ip_str, *, allow_private, allowlist, hostname) -> (is_safe, reason)`:
-  1. `STRICTLY_PROHIBITED_NETWORKS` are always refused: `169.254.0.0/16` (cloud metadata), `224.0.0.0/4`, `0.0.0.0/8`, `255.255.255.255/32`, `fe80::/10`, `ff00::/8`, `::/128`.
+- `check_ip_safety(ip_str, *, allow_private, allowlist, hostname) -> (is_safe, reason)` checks an IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) as its IPv4 address:
+  1. `STRICTLY_PROHIBITED_NETWORKS` are always refused, also when an allowlist entry matches: `169.254.0.0/16` (cloud metadata), `224.0.0.0/4`, `0.0.0.0/8`, `255.255.255.255/32`, `fe80::/10`, `ff00::/8`, `::/128`, and the metadata addresses `fd00:ec2::254` (AWS, IPv6) and `100.100.100.200` (Alibaba Cloud).
   2. An address or host name that matches the allowlist is accepted. An allowlist entry is a CIDR or IP, a host name, or a `*.domain` pattern.
-  3. Private addresses (`PRIVATE_NETWORKS`: RFC 1918, `127.0.0.0/8`, `100.64.0.0/10`, `fc00::/7`, `::1/128`, and any address that Python marks private or loopback) are accepted only when `allow_private` is true.
-  4. Other addresses are accepted.
-- `check_url_safety(url, *, allow_private, allowlist)` accepts only `http` and `https`, resolves the host with `socket.getaddrinfo`, and checks every returned address with `check_ip_safety`. A refused address raises `FetchError` (`SSRF policy violation: …`).
-- `guarded_client(**kwargs)` returns an `httpx.Client` with a `request` event hook that calls `check_url_safety` before each request. httpx calls this hook for each redirect hop too, so a redirect to a refused address stops before the request is sent. The policy (`allow_private_networks`, `private_network_allowlist`, comma-separated) comes from the fetch settings unless the caller gives it.
-- `SafeHttpClient(timeout=30.0, max_size=10 MiB, ...)` uses the same policy. `get(url)` checks the URL, then sends the request through `guarded_client` with `follow_redirects=True`, raises `MediaResponseDetected` for media responses, and raises `FetchError` when `Content-Length` is larger than `max_size`.
+  3. Loopback (`127.0.0.0/8`, `::1`) is refused also when `allow_private` is true: only an allowlist entry (step 2) permits it.
+  4. Private addresses (`PRIVATE_NETWORKS`: RFC 1918, `100.64.0.0/10`, `fc00::/7`, and any address that Python marks private) are accepted only when `allow_private` is true.
+  5. Other addresses are accepted.
+- `check_url_safety(url, *, allow_private, allowlist)` accepts only `http` and `https`, resolves the host with `socket.getaddrinfo`, and checks every returned address with `check_ip_safety`. A refused address raises `BlockedAddressError` (a `FetchError`, `SSRF policy violation: …`).
+- `PinnedTransport(address_check=..., resolver=...)` is the `httpx` transport of all guarded clients: at connect time it resolves the host one time, checks all addresses (`address_policy`, or the rule of the caller), and connects only to a checked address. TLS keeps the host name for SNI and the certificate check, and the `Host` header stays. So a second DNS answer (DNS rebinding) cannot change the address. It uses no proxy and no Unix socket.
+- `read_limited(response, limit)` reads a streamed body and raises `ResponseTooLarge` when the decoded body is larger than `limit`, also without `Content-Length` (chunked). It decodes `gzip` and `deflate` in steps of `DECODE_STEP_BYTES` (64 KiB), so a compressed bomb cannot expand in one step; the guarded clients send `Accept-Encoding: gzip, deflate`, and another content coding is refused.
+- `outbound_deadline(seconds)` sets a total deadline for the requests in its block: each connect, read, and write of `PinnedTransport` gets only the time that remains, and `read_limited` checks it after each chunk. A passed deadline raises `httpx.ReadTimeout` (`the total deadline of the request passed`).
+- `guarded_client(**kwargs)` returns a `GuardedClient` (`httpx.Client`) with a `request` event hook that calls `check_url_safety` before each request (httpx calls it for each redirect hop too) and with `PinnedTransport`. A request without `stream` reads its body with `read_limited` (`max_body_bytes`, default `MAX_RESPONSE_BYTES` = 10 MiB) in a total deadline (`deadline_seconds`, default `OUTBOUND_DEADLINE_SECONDS` = 120); the body of a redirect answer has the same limit. A streamed request has the deadline until the head arrives; the caller reads the body with `read_limited`. The policy (`allow_private_networks`, `private_network_allowlist`, comma-separated) comes from the fetch settings unless the caller gives it. `proxy` and `mounts` are refused.
+- `SafeHttpClient(timeout=30.0, max_size=10 MiB, ..., deadline=120)` uses the same policy. `get(url)` checks the URL, then streams the request through `guarded_client` with `follow_redirects=True`, raises `MediaResponseDetected` for media responses before it reads the body, and raises `ResponseTooLarge` when the decoded body is larger than `max_size`. The whole `get` has the total deadline `deadline`.
+- `run_outbound(fn, ...)` runs a blocking outbound fetch of an API route in its own thread pool of `OUTBOUND_FETCH_WORKERS` (8) threads, not in the default executor of the event loop. Users: the link preview (`POST /api/syndication/link-preview`, deadline 20 seconds), the feed poll and the feed discovery of the account routes, and the media proxy.
 - Settings: `CLAIRE_ALLOW_PRIVATE_NETWORKS` (default off, boolean or 0/1) and `CLAIRE_PRIVATE_NETWORK_ALLOWLIST` (default empty) in `src/claire/core/config.py`.
 
-Users of the guard: `_fetch_static` in `web.py`; the project plugins through `ctx.http_client()` and `ctx.safe_get()`, which add the host list of the plugin (§2.2); the YouTube page requests, the share link resolver (project plugin `claire.share_link`), the page image download (`store/raw.py` `download_images`), and the Gemini VLM image download (through `guarded_client`); the feed fetcher in `src/claire/feeds/fetch.py` and the media proxy in `src/claire/federation/media_proxy.py` (through `check_ip_safety` on each hop, with the same two settings). The VMware Explore presentation download checks its allowed host on each redirect hop in addition (§10.2). [code] A new fetcher that sends HTTP requests uses `guarded_client`, `SafeHttpClient`, or `check_ip_safety` on each hop.
+Users of the guard: `_fetch_static`, `_fetch_scrapling`, and `render_html_cdp` in `web.py`; the project plugins through `ctx.http_client()` and `ctx.safe_get()`, which add the host list of the plugin (§2.2); the YouTube page requests, the share link resolver (project plugin `claire.share_link`), the page image download (`store/raw.py` `download_images`), and the Gemini VLM image download (through `guarded_client`); the feed fetcher in `src/claire/feeds/fetch.py` (`check_ip_safety` on each hop, `PinnedTransport`, `read_limited`, total deadline `TOTAL_DEADLINE_SECONDS` = 60) and the media proxy in `src/claire/federation/media_proxy.py` (`check_media_address` on each hop, `PinnedTransport` with the same rule, `read_limited`, total deadline `TOTAL_DEADLINE_SECONDS` = 300), with the same two settings; the WebFinger fallback of `federation/activity_intents.py` (`read_limited`). The VMware Explore presentation download checks its allowed host on each redirect hop in addition (§10.2). [code] A new fetcher that sends HTTP requests uses `guarded_client`, `SafeHttpClient`, or `check_ip_safety` on each hop.
 
-Tests: `tests/test_http_security.py` (also the redirect hop checks). Tests that replace the network use the fixture `mock_guarded_client` in `tests/conftest.py`. [code]
+Tests: `tests/test_http_security.py` (also the redirect hop checks) and `tests/test_outbound_http_guard.py` (DNS pinning, decoded limit, deadline, the outbound pool, the guard of the scrapling and Chromium steps). Tests that replace the network use the fixture `mock_guarded_client` in `tests/conftest.py`. [code]
 
 ## 5. PDF parsing
 
@@ -230,7 +245,9 @@ These keys go to `IngestReport` (CLI and Telegram summary), to the Telegram comp
 
 ### 5.4 ODT preference and local files
 
-`fetch_file(path, *, full_content)` in `src/claire/ingest/fetchers/textfile.py` reads `.pdf`, `.odt`, `.md`, `.txt`, `.markdown`, `.rst`, files with no suffix, and ODT bytes with another suffix. Other suffixes raise `FetchError("unsupported file type (M1): …")`. When a `.pdf` path has an `.odt` file with the same stem, the ODT is used and `meta.format_preference="odt_over_pdf"`. [code]
+`fetch_file(path, *, full_content)` in `src/claire/ingest/fetchers/textfile.py` reads `.pdf`, `.odt`, `.md`, `.txt`, `.markdown`, `.rst`, files with no suffix, and ODT bytes with another suffix. Other suffixes raise `FetchError("unsupported file type (M1): …")`. When a `.pdf` path has an `.odt` file with the same stem, the ODT is used and `meta.format_preference="odt_over_pdf"`. Only the operator CLI calls it (§2.1); it refuses a path that is not a regular file and a file larger than `MAX_STAGE_FILE_BYTES` (20 MiB) before it reads. [code]
+
+ODT and DOCX members: `src/claire/ingest/fetchers/zip_limits.py::read_zip_member_limited` reads each ZIP member (`mimetype` up to 1 KiB, `meta.xml`, `content.xml`, and the DOCX XML parts up to 25 MiB each) and stops at the limit also when the member header gives a false size (zip bomb). [code]
 
 ## 6. PDF metadata reconciliation and paper classification
 
@@ -324,7 +341,12 @@ The selected value goes to `meta.applied_effort` and `IngestReport.effort`. [cod
 5. The text has these blocks: play time, `[영상 챕터]`, `[영상 자막]` or `[영상 음성 전사 (STT)]`, `[영상 설명]`, `[태그]`. With no transcript, the caption block has a notice text.
 6. Meta keys include `has_transcript`, `transcript_segments`, `transcript_source` (`manual_caption`, `automatic_caption`, or `stt`), `caption_status`, `caption_language`, `caption_format`, `caption_content_hash`, `caption_error`, `is_stt`, `stt_error`, `stt_truncated` (budget cut, or more than 120 seconds between the last segment and the end), `video_cached`, `video_cache_used`.
 
-`is_video_or_audio_url` sends Brightcove, Vimeo, TikTok, Chzzk, Instagram reels, media file suffixes, and query values with media suffixes to the `video` fetcher. A local file path with a media suffix also matches; there is no separate local media fetcher. [code] Whether `yt-dlp` reads such a local path is [unverified].
+Guard and limits of `yt-dlp`: [code]
+
+- `src/claire/ingest/fetchers/video.py::check_media_url` checks each URL before `yt-dlp` reads it (the media URL, the original URL of the retry, and each caption track URL in `captions._read_caption`) with `http.check_url_safety` and the private network policy of the job. A URL that is not http(s), or whose host resolves to a refused address, raises `FetchError`.
+- The STT download takes `CLAIRE_VIDEO_MAX_DURATION_SEC` and `CLAIRE_VIDEO_MAX_DOWNLOAD_BYTES` (`_MediaDownloadLimits`): a play time above the limit or a live stream skips the download and sets `stt_error`; the `yt-dlp` options get `max_filesize`, a `match_filter` (play time, live stream, the address of each format URL), a progress hook that stops a download past the size limit, `noplaylist`, and `playlistend=1`. A refused download does not try the fallback format.
+
+`is_video_or_audio_url` sends Brightcove, Vimeo, TikTok, Chzzk, Instagram reels, media file suffixes, and query values with media suffixes to the `video` fetcher. A local file path has no host, so the registry does not give it to the `video` fetcher, and `check_media_url` refuses a URL that is not http(s). [code]
 
 YouTube has its own fetcher in the project plugin `claire.youtube` (`fetch_youtube`): `youtube-transcript-api` first, then `yt-dlp` captions, then STT. [code]
 
@@ -380,7 +402,16 @@ The project plugin `claire.vmware_explore` (`plugins/ingest_adapter/claire.vmwar
 
 ### 10.3 Rendering with active waiting
 
-`render_html_cdp(url, *, wait_seconds=2.5, click_tab_label=None, interaction_timeout_seconds=12.0, post_click_wait_seconds=1.5)` in `web.py` uses Scrapling `StealthyFetcher` with the system Chromium (`_system_chromium_executable`). With `click_tab_label`, after the first wait it looks for the `role=tab` element with that exact name. If the tab is not there yet, it waits for `state="attached"` for at most 4 seconds, then clicks it and waits `post_click_wait_seconds`. If the tab does not appear, it returns the DOM without a click, so that the caller can decide `absent`. A failed click or a render error returns an empty string. [code]
+`render_html_cdp(url, *, wait_seconds=2.5, click_tab_label=None, interaction_timeout_seconds=12.0, post_click_wait_seconds=1.5)` in `web.py` uses Scrapling `StealthyFetcher` with the system Chromium (`_system_chromium_executable`).
+
+Network boundary of Chromium: [code]
+
+- The URL gets `check_url_safety` before Chromium starts.
+- Chromium has no network of its own: it sends every request to `_NO_NETWORK_PROXY` (`127.0.0.1:1`, nothing answers; `--proxy-bypass-list=<-loopback>`), with service workers blocked, WebRTC limited to the proxy, and DNS prefetch off.
+- The route handler `_BrowserRequestGuard` (`page.route("**/*")`) fetches each request of the page (navigation, frames, scripts, XHR, images) with `guarded_client` (§4) and gives the answer to Chromium with `route.fulfill`. It follows redirects itself, because Chromium does not give the request of a redirect hop to the route handler. Each answer has the limit `MAX_RESPONSE_BYTES`, all answers together `BROWSER_MAX_TOTAL_BYTES` (50 MiB), and all requests share the timeout of the rendering.
+- A refused subresource or frame is aborted. A refused navigation of the main frame raises `BlockedAddressError` after the rendering.
+- TLS is checked by the guarded client, so Chromium has no certificate flags. `--no-sandbox` stays: the `api` container runs with the default seccomp profile of Docker, which refuses the user namespaces of the Chromium sandbox (Playwright also adds this flag by default).
+ With `click_tab_label`, after the first wait it looks for the `role=tab` element with that exact name. If the tab is not there yet, it waits for `state="attached"` for at most 4 seconds, then clicks it and waits `post_click_wait_seconds`. If the tab does not appear, it returns the DOM without a click, so that the caller can decide `absent`. A failed click or a render error returns an empty string. [code]
 
 ### 10.4 Composition and storage
 
@@ -398,7 +429,7 @@ The project plugin `claire.vmware_explore` (`plugins/ingest_adapter/claire.vmwar
 ### 11.2 Service and composer
 
 - `IngestService.ingest_composite(file_path, file_name, url, …)` writes a `raw_inbox` row with `kind="composite"`, `file_ref`, `file_name`, and a JSON payload (`url`, `attachment_name`, `effort`, `full_content`, `kb_id`). The replay of failed rows reads this payload. [code]
-- `fetch_composite_components` in `src/claire/ingest/composite.py` reads the file with `fetch_file` and the URL with `router.fetch`. A missing file, a zero-byte file, an empty file text, a URL fetch error, or an empty URL text raises `FetchError`. Then the row gets `status="error"` and no document is written. [code]
+- `fetch_composite_components` in `src/claire/ingest/composite.py` reads the kept file and parses its bytes with `fetch_file_bytes` (no `.odt` sibling rule), and reads the URL with `router.fetch`. A missing file, a zero-byte file, an empty file text, a URL fetch error, or an empty URL text raises `FetchError`. Then the row gets `status="error"` and no document is written. [code]
 - `compose_composite_document(file_doc, url_doc, file_name, …)` always uses the URL document as the primary document. [code]
   - Video or YouTube URL plus PDF: the PDF block follows the transcript; meta gets `presentation_pdf`, `presentation_pdfs`, and `content_components`.
   - Other URL plus PDF: the PDF block and `presentation_pdf` meta, no `content_components`.
@@ -406,7 +437,7 @@ The project plugin `claire.vmware_explore` (`plugins/ingest_adapter/claire.vmwar
   - Always: `extra_sources` (primary and file), `composite_ingest=True`, `composite_kind="attachment_with_link"`, combined counts and hash.
   - The PDF binary goes to `attachments` with `required=False`, so the pre-write store (§10.4) does not save it; the inbound copy from `save_inbound_file` stays. [code]
 - The composed document goes to `IngestService.ingest(..., prefetched=composite_doc)`: one extraction for both sources. [code]
-- A media file is not read by `fetch_file`, so an attached MP4 or audio file with a link in the caption fails in `fetch_composite_components`. [code]
+- A media file is not parsed by `fetch_file_bytes`, so an attached MP4 or audio file with a link in the caption fails in `fetch_composite_components`. [code]
 
 ## 12. Validation before extraction
 

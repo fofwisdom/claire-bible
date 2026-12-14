@@ -26,9 +26,25 @@ map "$http_host$uri" $claire_federation_upstream {
     "${CLAIRE_EDGE_HANDLE_HOST}/.well-known/webfinger" "${CLAIRE_EDGE_FEDIFY}";
 }
 
+# The connection limits (security review EDGE-1). The key of a client is the peer address of the edge and the last address of X-Forwarded-For: the external reverse proxy writes the client address there (docs/implementation/EXTERNAL_ACCESS.md). Without that header the key is the peer address alone. A client that connects to the edge directly can change the header, so the peer key has a limit of its own.
+map $http_x_forwarded_for $claire_edge_client {
+    default $binary_remote_addr;
+    "~(?<claire_forwarded_last>[^, ]{1,64}) *$" "$binary_remote_addr $claire_forwarded_last";
+}
+limit_conn_zone $claire_edge_client zone=claire_edge_client:10m;
+limit_conn_zone $binary_remote_addr zone=claire_edge_peer:10m;
+
 server {
     listen ${CLAIRE_EDGE_PORT};
     set $claire_api_upstream claire_api;
+
+    # A client that sends nothing for this time loses its connection: a slow request cannot hold the edge or Claire for long.
+    client_header_timeout 15s;
+    client_body_timeout 15s;
+    # The requests in progress of one client, and of one peer of the edge (behind one external reverse proxy, all clients together).
+    limit_conn claire_edge_client 32;
+    limit_conn claire_edge_peer 256;
+    limit_conn_status 429;
 
     include claire/routes.conf;
 }

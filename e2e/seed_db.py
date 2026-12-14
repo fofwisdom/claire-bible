@@ -133,13 +133,13 @@ def seed(db_path: Path) -> None:
         for i in range(1, 16):
             hid_id = f"doc-hidden-{i}"
             dbm.insert_document(conn, Document(id=hid_id, url=f"https://example.com/hidden/{i}", title=f"숨긴 문서 {i:02d} (스크롤 테스트)", fetched_at=1699990000 - i * 10))
-            dbm.set_document_hidden(conn, hid_id, True)
+            dbm.set_document_hidden(conn, hid_id, True, kb_id=0)
         # The regenerate test starts a real regeneration, which removes the graph components of its target document. This hidden document has no entity and no relation, thus the other tests keep their data.
         dbm.insert_document(conn, Document(id="doc-regen-1", url="https://example.com/regen/1", title="재생성 대상 문서", fetched_at=1699980000))
-        dbm.set_document_hidden(conn, "doc-regen-1", True)
+        dbm.set_document_hidden(conn, "doc-regen-1", True, kb_id=0)
         # Dedicated hidden document with no shared entities for the WebUI purge E2E test.
         dbm.insert_document(conn, Document(id="doc-purge-1", url="https://example.com/purge/1", title="소각 대상 테스트 문서", fetched_at=1699970000))
-        dbm.set_document_hidden(conn, "doc-purge-1", True)
+        dbm.set_document_hidden(conn, "doc-purge-1", True, kb_id=0)
         # The address token of the entity "ent-hub" (the address /entity/{token}). The entity row comes later in this seed.
         conn.execute(
             "INSERT OR REPLACE INTO permalinks(token, kind, kb_id, target, link_access, created_at) VALUES (?, 'entity', 0, ?, 0, ?)",
@@ -218,7 +218,7 @@ def seed(db_path: Path) -> None:
         for n in (1, 2, 3):
             conn.execute("INSERT OR REPLACE INTO auth_sessions(nonce, session_token, approved, created_at, expires_at, scope) VALUES (?,?,1,?,?,?)", (f"e2e-sharedkb{n}-nonce", f"e2e-sharedkb{n}-token-0123456789abc", 1700000000, 2500000000.0, "owner"))
         # Specs of the federation admin and of the shared knowledge base pages (e2e/federation_admin.spec.js, e2e/kb_manage.spec.js, e2e/kb_contribute_dialogs.spec.js, e2e/admin_themes_kb.spec.js, e2e/kb_workspace.spec.js, e2e/kb_public_pages.spec.js, e2e/admin_limits.spec.js, e2e/support_bundles.spec.js, e2e/admin_plugins.spec.js, e2e/public_directory.spec.js, e2e/notifications.spec.js, e2e/ingest_extraction_mode.spec.js, e2e/provider_settings.spec.js, e2e/support_pipeline.spec.js, e2e/preferred_languages.spec.js, e2e/laboratory.spec.js, e2e/federation_client.spec.js, e2e/syndication_publish.spec.js, e2e/time_zone.spec.js, e2e/personal_kb_name.spec.js, e2e/interaction_timing.spec.js): one token for each test.
-        for name in ("fedadmin1", "fedadmin2", "fedadmin3", "fedadmin4", "fedadmin5", "fedadmin6", "fedadmin7", "fedadmin8", "kbmanage1", "kbmanage2", "kbmanage3", "kbmanage4", "kbmanage5", "kbdialog1", "kbdialog2", "admthemes1", "admthemes2", "kbwspace1", "kbwspace2", "kbwspace3", "kbwspace4", "kbpublic1", "kbpublic2", "admlimits1", "admlimits2", "bundlelinks", "adminplug1", "pubdirect1", "mcpgui001", "mcpgui002", "mcpclaude001", "mcpclaude002", "mcpchatgpt001", "mcpchatgpt002", "oauthwrite1", "notifybell1", "notifytab01", "notifypush1", "acctarea01", "acctarea02", "auditadm1", "purgedoc1", "ingestmode1", "ingestmode2", "renditions1", "provsettings1", "provsettings2", "pipeline01", "pipeline02", "languages01", "laboratory1", "laboratory2", "doclisthide1", "fillview1", "homeinteract", "homethrd01", "homethrd02", "homethrd03", "homethrd04", "homethrd05", "mentionfld01", "mentionfld02", "syndpub001", "syndpub002", "syndpub003", "timezone01", "timezone02", "timezone03", "kbname0001", "kbname0002", "fedlookup1", "oauthloop001", "oauthloop002", "streamthread1", "streamthread2", "streamthread3", "homethrd06", "interact01", "interact02", "trstream01", "trsilver01", "flaresign01"):
+        for name in ("fedadmin1", "fedadmin2", "fedadmin3", "fedadmin4", "fedadmin5", "fedadmin6", "fedadmin7", "fedadmin8", "kbmanage1", "kbmanage2", "kbmanage3", "kbmanage4", "kbmanage5", "kbdialog1", "kbdialog2", "admthemes1", "admthemes2", "kbwspace1", "kbwspace2", "kbwspace3", "kbwspace4", "kbpublic1", "kbpublic2", "admlimits1", "admlimits2", "bundlelinks", "adminplug1", "pubdirect1", "mcpgui001", "mcpgui002", "mcpclaude001", "mcpclaude002", "mcpchatgpt001", "mcpchatgpt002", "oauthwrite1", "notifybell1", "notifytab01", "notifypush1", "acctarea01", "acctarea02", "auditadm1", "purgedoc1", "ingestmode1", "ingestmode2", "renditions1", "provsettings1", "provsettings2", "pipeline01", "pipeline02", "languages01", "laboratory1", "laboratory2", "doclisthide1", "fillview1", "homeinteract", "homethrd01", "homethrd02", "homethrd03", "homethrd04", "homethrd05", "mentionfld01", "mentionfld02", "syndpub001", "syndpub002", "syndpub003", "timezone01", "timezone02", "timezone03", "kbname0001", "kbname0002", "fedlookup1", "oauthloop001", "oauthloop002", "streamthread1", "streamthread2", "streamthread3", "homethrd06", "interact01", "interact02", "trstream01", "trsilver01", "flaresign01", "localpath01"):
             conn.execute("INSERT OR REPLACE INTO auth_sessions(nonce, session_token, approved, created_at, expires_at, scope) VALUES (?,?,1,?,?,?)", (f"e2e-{name}-nonce", f"e2e-{name}-token-0123456789abc", 1700000000, 2500000000.0, "owner"))
         # The log retention spec (e2e/log_retention.spec.js): one admin token, and one member account with its own token. The member is not public, thus the public pages do not show it.
         conn.execute("INSERT OR REPLACE INTO auth_sessions(nonce, session_token, approved, created_at, expires_at, scope) VALUES (?,?,1,?,?,?)", ("e2e-logretadm1-nonce", "e2e-logretadm1-token-0123456789abc", 1700000000, 2500000000.0, "owner"))
@@ -285,6 +285,9 @@ def seed(db_path: Path) -> None:
         )
         conn.execute("INSERT INTO kb_memberships (kb_id, account_id, public_id, role, state, requested_at, decided_at) VALUES (101, 1, 101001, 'moderator', 'active', ?, ?)", (now, now))
 
+        # The server keeps only digests of session tokens (claire.db v89) and refuses a session older than SESSION_ABSOLUTE_MAX_AGE: the seed stores the digests, and the sessions start now. The specs send the clear tokens above as cookies.
+        conn.execute("UPDATE auth_sessions SET created_at = ?", (time.time(),))
+        dbm.hash_stored_session_tokens(conn)
         conn.commit()
     finally:
         conn.close()
@@ -370,7 +373,8 @@ def admin_graph_state(db_path: Path) -> None:
         ):
             dbm.upsert_entity(conn, ent, kb_id=ADMIN_GRAPH_KB_ID)
         # The server is running: the schema step that gives the old session rows the administrator account ran before, thus the row names its account.
-        conn.execute("INSERT OR REPLACE INTO auth_sessions(nonce, session_token, approved, created_at, expires_at, scope, authenticated_at, account_id) VALUES (?,?,1,?,?,?,?,1)", ("e2e-admgraph01-nonce", "e2e-admgraph01-token-0123456789abc", 1700000000, 2500000000.0, "owner", now))
+        # The server keeps only the digest of a session token (claire.db v89); the spec sends the clear token as its cookie.
+        conn.execute("INSERT OR REPLACE INTO auth_sessions(nonce, session_token, approved, created_at, expires_at, scope, authenticated_at, account_id) VALUES (?,?,1,?,?,?,?,1)", (dbm.hash_session_token("e2e-admgraph01-nonce"), dbm.hash_session_token("e2e-admgraph01-token-0123456789abc"), time.time(), 2500000000.0, "owner", now))
         conn.commit()
     finally:
         conn.close()

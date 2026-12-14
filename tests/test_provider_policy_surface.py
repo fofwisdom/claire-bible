@@ -119,6 +119,20 @@ def _setup_theme(tm: KnowledgeBaseManager, db_file: Path, *, kb_id: int, seq: in
     return tm.get_kb(kb_id)
 
 
+# Documents for the presentation routes: each route checks that the document is in the selected knowledge base before the feature check.
+ADMIN_DOC = "doc_0b0000000010"
+ALICE_PUB_DOC = "doc_0b0000000021"
+
+
+def _add_document(db_file: Path, doc_id: str, kb_id: int) -> None:
+    conn = dbm.connect(db_file)
+    try:
+        conn.execute("INSERT INTO documents (id, kb_id, title, url, raw_text, fetched_at) VALUES (?, ?, 'Talk', ?, 'body', 0)", (doc_id, kb_id, f"https://example.com/{doc_id}"))
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def _build_env(tmp_path: Path, *, gemini_key: str = "") -> SimpleNamespace:
     data_dir = tmp_path / "data"
     data_dir.mkdir(parents=True)
@@ -146,6 +160,8 @@ def _build_env(tmp_path: Path, *, gemini_key: str = "") -> SimpleNamespace:
     alice_def = _setup_theme(tm, db_file, kb_id=20, seq=2, label="Alice Default", account_id=2, is_personal=True)
     alice_pub = _setup_theme(tm, db_file, kb_id=21, seq=3, label="Alice Talks", account_id=2, presentation=True)
     bob_def = _setup_theme(tm, db_file, kb_id=30, seq=4, label="Bob Default", account_id=3, is_personal=True)
+    _add_document(db_file, ADMIN_DOC, 10)
+    _add_document(db_file, ALICE_PUB_DOC, 21)
 
     admin_tok = issue_session_token(db_file, account_id=1, scope="owner")
     alice_tok = issue_session_token(db_file, account_id=2, scope="owner")
@@ -284,7 +300,7 @@ def test_synthesize_allowed_when_tier_feature_on(tmp_path, synth_calls):
         r = _post(e, f"/kb/{ids.format_public_id(e.alice_pub.number)}/synthesize", e.alice, json={"node_ids": ["e1"]})
         assert r.status_code == 200, r.text
         # 같은 등급에서 presentation은 꺼져 있다.
-        r = _post(e, f"/kb/{ids.format_public_id(e.alice_pub.number)}/document/presentation/compose", e.alice, json={"id": "doc_x"})
+        r = _post(e, f"/kb/{ids.format_public_id(e.alice_pub.number)}/document/presentation/compose", e.alice, json={"id": ALICE_PUB_DOC})
         _assert_policy(r, 403, "provider_not_allowed")
         assert SERVER_KEY not in "".join(x.text for x in e.responses)
 
@@ -299,10 +315,10 @@ def test_presentation_authoring_denied_for_member_without_feature(env, monkeypat
     monkeypatch.setattr(PresentationService, "compile_presentation", _never)
     monkeypatch.setattr(PresentationService, "get_or_create_presentation", _never)
     for route in ("generate", "compose", "compile"):
-        r = _post(env, f"/kb/{ids.format_public_id(env.alice_pub.number)}/document/presentation/{route}", env.alice, json={"id": "doc_x"})
+        r = _post(env, f"/kb/{ids.format_public_id(env.alice_pub.number)}/document/presentation/{route}", env.alice, json={"id": ALICE_PUB_DOC})
         _assert_policy(r, 403, "provider_not_allowed")
     r = env.client.put(
-        f"/kb/{ids.format_public_id(env.alice_pub.number)}/document/presentation/adoc?id=doc_x",
+        f"/kb/{ids.format_public_id(env.alice_pub.number)}/document/presentation/adoc?id={ALICE_PUB_DOC}",
         headers=_h(env.alice), json={"presentation_adoc": "= x"},
     )
     _assert_policy(r, 403, "provider_not_allowed")
@@ -358,7 +374,7 @@ def test_error_responses_and_logs_never_carry_keys(env, monkeypatch, caplog):
     monkeypatch.setattr(PresentationService, "compile_presentation", _boom)
     monkeypatch.setattr(PresentationService, "get_or_create_presentation", _boom)
     for route in ("generate", "compose", "compile"):
-        r = _post(env, f"/kb/{ids.format_public_id(env.admin_theme.number)}/document/presentation/{route}", env.admin, json={"id": "doc_x"})
+        r = _post(env, f"/kb/{ids.format_public_id(env.admin_theme.number)}/document/presentation/{route}", env.admin, json={"id": ADMIN_DOC})
         assert r.status_code == 500
         assert "[REDACTED]" in r.text
 

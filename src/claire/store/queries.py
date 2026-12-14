@@ -131,7 +131,7 @@ def _excluded_document_ids(conn: sqlite3.Connection, *, include_hidden: bool, kb
     """Return hidden and pending document IDs that non-owner views must exclude."""
     if include_hidden:
         return set()
-    return dbm.hidden_document_ids(conn, kb_id=kb_id) | dbm.pending_document_ids(conn, kb_id=kb_id)
+    return dbm.hidden_document_ids(conn, kb_id=dbm.kb_or_any(kb_id)) | dbm.pending_document_ids(conn, kb_id=dbm.kb_or_any(kb_id))
 
 
 def _entity_is_excluded(ent: Any, hidden_doc_ids: set[str]) -> bool:
@@ -198,7 +198,7 @@ def collapse_document_ids(conn: sqlite3.Connection, doc_ids: list[str], *, kb_id
 
 def entity_support_count(conn: sqlite3.Connection, entity_id: str, *, include_hidden: bool = True, kb_id: int | None = None) -> int:
     """Return the logical source support count for one entity with open merge members collapsed."""
-    ent = dbm.get_entity(conn, entity_id, kb_id=kb_id)
+    ent = dbm.get_entity(conn, entity_id, kb_id=dbm.kb_or_any(kb_id))
     if ent is None:
         return 0
     return len(collapse_document_ids(conn, list(ent.sources or []), kb_id=kb_id, include_hidden=include_hidden))
@@ -254,7 +254,7 @@ def logical_corroborated_entities(conn: sqlite3.Connection, *, limit: int = 10, 
     excluded = _excluded_document_ids(conn, include_hidden=include_hidden, kb_id=kb_id)
     mapping = _logical_doc_map(conn, kb_id=kb_id, include_hidden=include_hidden, hidden_doc_ids=excluded)
     corroborated: list[tuple[str, str, int]] = []
-    for ent in dbm.all_entities(conn, kb_id=kb_id):
+    for ent in dbm.all_entities(conn, kb_id=dbm.kb_or_any(kb_id)):
         if not include_hidden and _entity_is_excluded(ent, excluded):
             continue
         logical_sources = collapse_document_ids(conn, list(ent.sources or []), kb_id=kb_id, include_hidden=include_hidden, hidden_doc_ids=excluded, doc_map=mapping)
@@ -832,7 +832,7 @@ def graph_json(
 
     Each node has ``worldview`` (the effective worldview of the entity, rule U9; ``None`` = not judged) and ``mixed`` (rule U5). Each edge has ``worldview`` (the effective worldview of the relation).
     """
-    ents = dbm.all_entities(conn, kb_id=kb_id)
+    ents = dbm.all_entities(conn, kb_id=dbm.kb_or_any(kb_id))
     hidden_doc_ids = _excluded_document_ids(conn, include_hidden=include_hidden, kb_id=kb_id)
     doc_map = _logical_doc_map(conn, kb_id=kb_id, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids)
     rels = active_relations(conn, kb_id=kb_id, include_inferred=include_inferred, as_of=as_of, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids)
@@ -1010,7 +1010,7 @@ def node_detail(
     The worldviews are effective worldviews (rule U9; ``None`` = not judged): ``worldview`` and ``mixed`` (rule U5) of the entity, ``observation_worldviews`` (one item for each item of ``observations``, in the same order), ``relation_worldview`` of each neighbor, and ``worldview`` of each proposition.
     """
     norm_as_of = normalize_utc_instant(as_of, field="as_of") if as_of is not None else None
-    ent = dbm.get_entity(conn, entity_id, kb_id=kb_id)
+    ent = dbm.get_entity(conn, entity_id, kb_id=dbm.kb_or_any(kb_id))
     if ent is None:
         return None
 
@@ -1024,7 +1024,7 @@ def node_detail(
     neighbors = []
     for r in active_relations(conn, kb_id=kb_id, entity_id=entity_id, include_inferred=include_inferred, as_of=norm_as_of, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids):
         out = r["source_id"] == entity_id
-        other = dbm.get_entity(conn, r["target_id"] if out else r["source_id"], kb_id=kb_id)
+        other = dbm.get_entity(conn, r["target_id"] if out else r["source_id"], kb_id=dbm.kb_or_any(kb_id))
         if other:
             if not include_hidden and hidden_doc_ids and other.sources:
                 if not any(s not in hidden_doc_ids for s in other.sources):
@@ -1054,11 +1054,11 @@ def node_detail(
         if not eid or include_hidden or not hidden_doc_ids:
             return False
         if eid not in excluded_cache:
-            endpoint_ent = dbm.get_entity(conn, eid, kb_id=kb_id)
+            endpoint_ent = dbm.get_entity(conn, eid, kb_id=dbm.kb_or_any(kb_id))
             excluded_cache[eid] = bool(endpoint_ent and endpoint_ent.sources and not any(s not in hidden_doc_ids for s in endpoint_ent.sources))
         return excluded_cache[eid]
 
-    raw_props = dbm.list_entity_propositions(conn, entity_id, kb_id=kb_id, include_superseded=False, include_inferred=include_inferred, as_of=norm_as_of)
+    raw_props = dbm.list_entity_propositions(conn, entity_id, kb_id=dbm.kb_or_any(kb_id), include_superseded=False, include_inferred=include_inferred, as_of=norm_as_of)
     invalid_trans_ids: set[str] = set()
     if not include_hidden and hidden_doc_ids and include_inferred and any(str(p.get("origin") or "") == "rule_inferred" and p.get("rule_id") in ("RULE_TRANSITIVE_2HOP", "RULE_TRANSITIVE_3HOP") for p in raw_props):
         invalid_trans_ids = _unwitnessed_transitive_ids_for_kb(conn, kb_id=kb_id, excluded_docs=hidden_doc_ids)
@@ -1117,13 +1117,13 @@ def node_detail(
     collapsed_sources = collapse_document_ids(conn, list(ent.sources or []), kb_id=kb_id, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids, doc_map=doc_map)
     documents = []
     for did in collapsed_sources:
-        row = dbm.get_document_row(conn, did, kb_id=kb_id)
+        row = dbm.get_document_row(conn, did, kb_id=dbm.kb_or_any(kb_id))
         if row and docs_brief:
             documents.append({
                 "id": did,
                 "title": row["title"] or "(제목 없음)",
                 "url": row["url"] if _is_web_url(row["url"]) else None,
-                "summary": dbm.latest_extraction_summary(conn, did, kb_id=kb_id) or "",
+                "summary": dbm.latest_extraction_summary(conn, did, kb_id=dbm.kb_or_any(kb_id)) or "",
                 "fetched_at": row["fetched_at"],
                 "has_detail": bool(row["detail"]),
                 "source_type": row["source_type"],
@@ -1134,7 +1134,7 @@ def node_detail(
                 "id": did,
                 "title": row["title"] or "(제목 없음)",
                 "url": row["url"] if _is_web_url(row["url"]) else None,
-                "summary": dbm.latest_extraction_summary(conn, did, kb_id=kb_id) or "",
+                "summary": dbm.latest_extraction_summary(conn, did, kb_id=dbm.kb_or_any(kb_id)) or "",
                 # 가독 렌더(여러 단락) — 패널에서 '상세'로 펼친다.
                 "detail": dbm.get_document_detail(conn, did, kb_id=kb_id) or "",
                 "detail_format": dbm.get_document_detail_format(conn, did, kb_id=kb_id),
@@ -1230,7 +1230,7 @@ def graph_neighbors(
 
     def _get_ent(eid: str) -> Any:
         if eid not in ent_cache:
-            ent_cache[eid] = dbm.get_entity(conn, eid, kb_id=kb_id)
+            ent_cache[eid] = dbm.get_entity(conn, eid, kb_id=dbm.kb_or_any(kb_id))
         return ent_cache[eid]
 
     def _is_excluded_id(eid: str) -> bool:
@@ -1310,7 +1310,7 @@ def graph_path(
 
     def _get_ent(eid: str) -> Any:
         if eid not in ent_cache:
-            ent_cache[eid] = dbm.get_entity(conn, eid, kb_id=kb_id)
+            ent_cache[eid] = dbm.get_entity(conn, eid, kb_id=dbm.kb_or_any(kb_id))
         return ent_cache[eid]
 
     def _is_excluded_id(eid: str) -> bool:
@@ -1403,7 +1403,7 @@ def document_detail(
     """
     from ..collaboration import worldview as worldview_mod
 
-    row = dbm.get_document_row(conn, document_id, kb_id=kb_id)
+    row = dbm.get_document_row(conn, document_id, kb_id=dbm.kb_or_any(kb_id))
     if row is None:
         return None
     doc_status = str(row["extraction_status"] or "extracted") if "extraction_status" in row.keys() else "extracted"
@@ -1466,7 +1466,8 @@ def document_detail(
     stt_segments = stt_data["segments"] if stt_data else []
     stt_truncated = bool(stt_data["stt_truncated"]) if stt_data else False
 
-    pres = dbm.get_document_presentation(conn, document_id, kb_id=kb_id)
+    # The presentation of the knowledge base of the document. Its file is ``file_path`` (``presentations/<kb_id>/<document_id>.html``).
+    pres = dbm.get_document_presentation(conn, document_id, kb_id=doc_kb_id)
     has_presentation = False
     presentation_status = None
     if pres:
@@ -1475,12 +1476,6 @@ def document_detail(
             fp = pres.get("file_path")
             if fp and Path(fp).is_file():
                 has_presentation = True
-            elif (Path("data/presentations") / f"{document_id}.html").is_file():
-                has_presentation = True
-    else:
-        if (Path("data/presentations") / f"{document_id}.html").is_file():
-            has_presentation = True
-            presentation_status = "ready"
 
     has_raw_file, raw_file_name = _document_raw_file(conn, document_id, meta_dict, kb_id=kb_id)
     extraction_provider, extraction_model = dbm.latest_extraction_model(conn, document_id, kb_id=kb_id)
@@ -1512,7 +1507,7 @@ def document_detail(
         "title": row["title"] or "(제목 없음)",
         "url": row["url"] if _is_web_url(row["url"]) else None,
         "source_type": row["source_type"],
-        "summary": dbm.latest_extraction_summary(conn, document_id, kb_id=kb_id) or "",
+        "summary": dbm.latest_extraction_summary(conn, document_id, kb_id=dbm.kb_or_any(kb_id)) or "",
         "detail": dbm.get_document_detail(conn, document_id, kb_id=kb_id) or "",
         "detail_format": dbm.get_document_detail_format(conn, document_id, kb_id=kb_id),
         "detail_html": dbm.get_document_detail_html(conn, document_id, kb_id=kb_id) or "",
@@ -1582,7 +1577,7 @@ def dedup_clusters(conn: sqlite3.Connection, scan: dict, kb_id: int | None = Non
     for c in scan.get("clusters", []):
         docs = []
         for did in c["ids"]:
-            row = dbm.get_document_row(conn, did, kb_id=kb_id)
+            row = dbm.get_document_row(conn, did, kb_id=dbm.kb_or_any(kb_id))
             if row is None:
                 continue
             docs.append({
@@ -1812,7 +1807,8 @@ def documents_list(
     out = []
     for r in rows:
         doc_id = r["id"]
-        has_pres = (doc_id in ready_presentations) or (Path("data/presentations") / f"{doc_id}.html").is_file()
+        # A ready row of the knowledge base of the list (``presentations/<kb_id>/``). A file of the old flat layout does not count.
+        has_pres = doc_id in ready_presentations
         merge_info = merge_by_id.get(str(doc_id))
         out.append({
             "id": doc_id,
@@ -1824,7 +1820,7 @@ def documents_list(
             "watch": r["watch_enabled"],        # 1=주기 재확인 대상 → UI 아이콘
             "pinned": r["pinned"],              # 1=즐겨찾기 → 목록 상단 고정 섹션
             "hidden": r["hidden"],               # 1=숨김 → 기본 목록에서 제외
-            "summary": dbm.latest_extraction_summary(conn, doc_id, kb_id=kb_id) or "",
+            "summary": dbm.latest_extraction_summary(conn, doc_id, kb_id=dbm.kb_or_any(kb_id)) or "",
             "has_presentation": bool(has_pres),
             "has_detail": bool(r["has_detail"]) if "has_detail" in r.keys() else False,
             "detail_format": r["detail_format"] if "detail_format" in r.keys() else "adoc",
@@ -1881,7 +1877,7 @@ def synthesis_context(
         return f"{FICTION_MARK} " if mark_units and unit_worldview == "fictional" else ""
 
     for eid in entity_ids:
-        ent = dbm.get_entity(conn, eid, kb_id=kb_id)
+        ent = dbm.get_entity(conn, eid, kb_id=dbm.kb_or_any(kb_id))
         if ent is None:
             continue
         if not include_hidden and hidden_doc_ids and ent.sources:
@@ -1898,7 +1894,7 @@ def synthesis_context(
         rels = []
         for r in active_relations(conn, kb_id=kb_id, entity_id=eid, include_inferred=include_inferred, as_of=norm_as_of, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids):
             out = r["source_id"] == eid
-            other = dbm.get_entity(conn, r["target_id"] if out else r["source_id"], kb_id=kb_id)
+            other = dbm.get_entity(conn, r["target_id"] if out else r["source_id"], kb_id=dbm.kb_or_any(kb_id))
             if other:
                 if not include_hidden and hidden_doc_ids and other.sources:
                     if not any(s not in hidden_doc_ids for s in other.sources):
@@ -1917,7 +1913,7 @@ def synthesis_context(
         if not compact:
             doc_map = _logical_doc_map(conn, kb_id=kb_id, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids)
             for did in collapse_document_ids(conn, list(ent.sources or []), kb_id=kb_id, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids, doc_map=doc_map):
-                summ = dbm.latest_extraction_summary(conn, did, kb_id=kb_id)
+                summ = dbm.latest_extraction_summary(conn, did, kb_id=dbm.kb_or_any(kb_id))
                 if summ:
                     parts.append(f"출처 초록: {summ}")
         blocks.append("\n".join(parts))

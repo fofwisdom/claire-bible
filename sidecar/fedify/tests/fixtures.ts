@@ -1,7 +1,7 @@
 // Shared test code: the contract fixtures of the Claire internal federation API as a transport.
 // The Python tests read the same files (tests/test_federation_routes.py).
 
-import { SIGNATURE_HEADER, signRequest, TIMESTAMP_HEADER, type Transport } from "../src/internal_api.ts";
+import { AUDIENCE_FEDERATION_API, NONCE_HEADER, NonceCache, SIGNATURE_HEADER, signRequest, TIMESTAMP_HEADER, type Transport } from "../src/internal_api.ts";
 
 export const FIXTURE_DIR = new URL("../../../tests/fixtures/", import.meta.url);
 export const NOW = 1_800_000_400;
@@ -96,6 +96,8 @@ export interface FakeClaire {
 // A transport that answers from the fixtures. It refuses a request with a bad signature, the same as Claire.
 export function fakeClaire(): FakeClaire {
   const fixtures = [...fixtureNames().map(fixture), ...knowledgeFixtureNames().map(knowledgeFixture)];
+  // Claire refuses a nonce that it accepted before, and so does the fake.
+  const nonces = new NonceCache();
   const fake: FakeClaire = {
     calls: [],
     config: {},
@@ -122,8 +124,10 @@ export function fakeClaire(): FakeClaire {
       const body = new Uint8Array(await request.arrayBuffer());
       fake.calls.push(`${request.method} ${target}`);
       const timestamp = request.headers.get(TIMESTAMP_HEADER) ?? "";
-      const expected = await signRequest(KEY, request.method, target, timestamp, body);
-      if (request.headers.get(SIGNATURE_HEADER) !== expected || Math.abs(fake.now - Number(timestamp)) > 60) return Response.json({ error: "invalid_signature" }, { status: 401 });
+      const nonce = request.headers.get(NONCE_HEADER) ?? "";
+      const expected = await signRequest(KEY, AUDIENCE_FEDERATION_API, request.method, target, timestamp, nonce, body);
+      if (!/^[0-9a-f]{32}$/.test(nonce) || request.headers.get(SIGNATURE_HEADER) !== expected || Math.abs(fake.now - Number(timestamp)) > 60) return Response.json({ error: "invalid_signature" }, { status: 401 });
+      if (nonces.accept(nonce, Number(timestamp), fake.now) !== "accepted") return Response.json({ error: "invalid_signature" }, { status: 401 });
       if (fake.failStatus !== null) return Response.json({ error: "internal_error" }, { status: fake.failStatus });
       const text = new TextDecoder().decode(body);
       if (request.method === "POST" && target.endsWith("/inbox-events")) {

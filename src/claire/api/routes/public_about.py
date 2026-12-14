@@ -26,7 +26,8 @@ from ..accounts_routes.pipeline import (
     resolve_primary_language_info,
 )
 from ..public_kb_routes import public_appbar_html
-from ..security import WebRuntimeConfig
+from ..principal import request_principal
+from ..security import WebRuntimeConfig, resolve_optional_session_principal
 
 _SOURCE_ROW_KEYS: tuple[str, ...] = ("web", "docs", "video", "adapters", "vmware", "feeds")
 _EMBEDDED_BUILD_COMMIT_PATH = Path("/app/src/claire/BUILD_COMMIT")
@@ -119,7 +120,6 @@ def _collect_public_snapshot(settings: Any) -> dict[str, Any]:
         "public_entities": public_entities,
         "curator_name": curator_name,
         "curator_handle": curator_handle,
-        "build_commit_short": _resolve_build_commit_short(),
     }
 
 
@@ -155,6 +155,7 @@ def _build_footer_links_html(settings: Any, *, locale: LocaleCode) -> str:
 
 
 def _build_kpi_build_html(settings: Any, *, short_sha: str, locale: LocaleCode) -> str:
+    """The build box of ``/about``. The route shows it only to a signed-in account: the build commit tells an anonymous visitor which fixes of the public repository the server has (security review RECON-1)."""
     if not short_sha:
         return ""
     value_text = escape(t("about.kpi.build_val", locale=locale, sha=short_sha))
@@ -206,7 +207,6 @@ def build_public_hero_context(settings: Any, *, locale: LocaleCode) -> dict[str,
             entities=f"{snap['public_entities']:,}",
         ),
         "kpi_content_sub": t("about.kpi.docs_entities_sub", locale=locale),
-        "kpi_build_html": _build_kpi_build_html(settings, short_sha=snap["build_commit_short"], locale=locale),
         "curator_strip_html": _build_curator_strip_html(curator_name=snap["curator_name"], curator_handle=snap["curator_handle"], locale=locale),
         "footer_links_html": _build_footer_links_html(settings, locale=locale),
     }
@@ -217,10 +217,15 @@ def build_public_about_routes(*, settings: Any, ctx: AccountsContext) -> list[Ro
 
     async def public_about_route(request: Request) -> Response:
         locale = get_locale()
+        principal = request_principal(request)
+        if principal.account_id is None:
+            principal = await resolve_optional_session_principal(ctx.config, request.scope) or principal
+        signed_in = principal.account_id is not None and principal.scope in {"owner", "write", "readonly"}
 
         def _render() -> Response:
             live_settings = ctx.current_settings() or settings
             hero = build_public_hero_context(live_settings, locale=locale)
+            kpi_build_html = _build_kpi_build_html(live_settings, short_sha=_resolve_build_commit_short(), locale=locale) if signed_in else ""
             pipeline_data = build_pipeline_view_data(
                 viewer="public",
                 settings=live_settings,
@@ -242,7 +247,7 @@ def build_public_about_routes(*, settings: Any, ctx: AccountsContext) -> list[Ro
                 },
                 markup={
                     "common_appbar_html": appbar_html,
-                    "kpi_build_html": hero["kpi_build_html"],
+                    "kpi_build_html": kpi_build_html,
                     "curator_strip_html": hero["curator_strip_html"],
                     "pipeline_mount_html": render_pipeline_mount_html(pipeline_data),
                     "sources_rows_html": _build_sources_rows_html(locale),

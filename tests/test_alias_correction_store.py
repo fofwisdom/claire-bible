@@ -15,7 +15,7 @@ from claire.store import db as dbm
 TABLES = ("alias_correction_cases", "alias_correction_queries", "alias_correction_verdicts", "alias_correction_actions", "alias_exclusions", "alias_correction_sweeps")
 
 def _entity(conn: sqlite3.Connection, entity_id: str) -> Entity:
-    ent = dbm.get_entity(conn, entity_id)
+    ent = dbm.get_entity(conn, entity_id, kb_id=dbm.ANY_KB)
     assert ent is not None
     return ent
 

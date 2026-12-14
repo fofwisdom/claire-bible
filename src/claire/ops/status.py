@@ -57,7 +57,7 @@ def build_status_text(settings: Settings, *, full: bool = True) -> str:
     if src:
         lines.append("  소스 : " + ", ".join(f"{t}={n}" for t, n in src))
     if full:
-        etypes = dbm.entity_type_counts(conn)
+        etypes = dbm.entity_type_counts(conn, kb_id=dbm.ANY_KB)
         if etypes:
             lines.append("  타입 : " + ", ".join(f"{t}={n}" for t, n in etypes))
 
@@ -99,7 +99,7 @@ def build_status_text(settings: Settings, *, full: bool = True) -> str:
     else:
         lines.append("  수렴 노드 없음")
     if full:
-        top = dbm.top_connected_entities(conn)
+        top = dbm.top_connected_entities(conn, kb_id=dbm.ANY_KB)
         if top and any(d > 0 for _, _, d in top):
             lines.append("  허브 노드(연결 많은 순):")
             for name, typ, deg in top:

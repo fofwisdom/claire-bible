@@ -63,7 +63,9 @@
 
   // A link to a page of another server: a new tab, and no data of this page goes to that server.
   function remoteLink(url, label) {
-    return '<a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + esc(label) + "</a>";
+    var href = ui().webUrl(url);
+    if (!href) return esc(label);
+    return '<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">' + esc(label) + "</a>";
   }
 
   // One item of the recent activity across servers. "remote_knowledge_base": a new shared knowledge base of another server. "accepted_contribution": another server approved a contribution of an account of this server ("account" is null when the account must not be named). "curation": a shared knowledge base of this server ("knowledge_base") copied documents of a knowledge base of another server. "label" and "url" are null when this server has no record of the knowledge base of the other server: then the item shows the server only.

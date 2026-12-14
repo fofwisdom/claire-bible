@@ -33,7 +33,7 @@ import { AlwaysOnSampler, BasicTracerProvider, SimpleSpanProcessor } from "@open
 import { Accept, Activity, Add, type Actor, Announce, Application, Article, Block, Create, CryptographicKey, Delete, Flag, Follow, getTypeId, isActor, LanguageString, Mention, Move, Note, PUBLIC_COLLECTION, type Recipient, Reject, Remove, Tombstone, Undo, Update } from "@fedify/fedify/vocab";
 import { getUserAgent, preloadedContexts } from "@fedify/vocab-runtime";
 import "./claire_contexts.ts";
-import { type ClientTask, type HeartbeatLoops, type InboxDecision, type InboxEvent, InternalApiError, type KnowledgeActivityResult, type KnowledgeSelfCheck, type ProbeAnswer, type PublicSelfCheck, SERVER_ACTOR_ID, type ServerConfig, type InternalApi, type OutboxTask, type ResolvedActor, type Traffic, type TimelineEvent, type TimelineNotice, type TimelineObject, verifyInternalRequest } from "./internal_api.ts";
+import { type ClientTask, type HeartbeatLoops, type InboxDecision, type InboxEvent, InternalApiError, type KnowledgeActivityResult, type KnowledgeSelfCheck, type ProbeAnswer, type PublicSelfCheck, SERVER_ACTOR_ID, type ServerConfig, type InternalApi, type OutboxTask, type ResolvedActor, type Traffic, type TimelineEvent, type TimelineNotice, type TimelineObject, NonceCache, verifyInternalRequest } from "./internal_api.ts";
 import { buildPerson, instant, PUBLIC_ID, SERVER_ACTOR_USERNAME } from "./actors.ts";
 import { articleUri, buildArticle } from "./objects.ts";
 import { OUTBOX_PAGE_SIZE } from "./collections.ts";
@@ -271,6 +271,8 @@ export class Sidecar {
   readonly #kv: KvStore;
   readonly #queue: MessageQueue | FederationQueueOptions | undefined;
   readonly #serviceKey: Uint8Array<ArrayBuffer> | null;
+  // The nonces of the accepted requests of Claire to /internal/* (replay protection).
+  readonly #internalNonces = new NonceCache();
   readonly #debug: boolean;
   readonly #ssrfGuardInstalled: boolean;
   readonly #discoveryFetch: typeof fetch | undefined;
@@ -410,7 +412,7 @@ export class Sidecar {
 
   async #handleInternalWebFinger(request: Request): Promise<Response> {
     if (request.method !== "GET") return text(405, "Method Not Allowed", { allow: "GET" });
-    if (this.#serviceKey === null || !(await verifyInternalRequest(request, this.#serviceKey, this.#now()))) {
+    if (this.#serviceKey === null || !(await verifyInternalRequest(request, this.#serviceKey, this.#now(), this.#internalNonces))) {
       return text(401, "Unauthorized");
     }
     const resource = new URL(request.url).searchParams.get("resource")?.trim() ?? "";
@@ -431,7 +433,7 @@ export class Sidecar {
   // Fediverse lookup for Claire (FEDERATION.md Section 30): `target` is a handle or an address, `actor` is the public ID of the account whose key signs the reads. The work is in lookup.ts.
   async #handleInternalLookup(request: Request): Promise<Response> {
     if (request.method !== "GET") return text(405, "Method Not Allowed", { allow: "GET" });
-    if (this.#serviceKey === null || !(await verifyInternalRequest(request, this.#serviceKey, this.#now()))) {
+    if (this.#serviceKey === null || !(await verifyInternalRequest(request, this.#serviceKey, this.#now(), this.#internalNonces))) {
       return text(401, "Unauthorized");
     }
     const params = new URL(request.url).searchParams;
@@ -456,7 +458,7 @@ export class Sidecar {
   // Bounded Related Host Discovery for Claire (PRIVATE_NETWORK_FEDERATION_DESIGN.md Section 5.3).
   async #handleInternalDiscoverHosts(request: Request): Promise<Response> {
     if (request.method !== "GET") return text(405, "Method Not Allowed", { allow: "GET" });
-    if (this.#serviceKey === null || !(await verifyInternalRequest(request, this.#serviceKey, this.#now()))) {
+    if (this.#serviceKey === null || !(await verifyInternalRequest(request, this.#serviceKey, this.#now(), this.#internalNonces))) {
       return text(401, "Unauthorized");
     }
     let config: ServerConfig;

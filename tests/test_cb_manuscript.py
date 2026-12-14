@@ -1515,6 +1515,35 @@ def test_preflight_succeeds_without_anonymous_readonly_line(tmp_path, capsys):
     assert "profile: production" in output
 
 
+@pytest.mark.parametrize("trusted", ("", "192.168.10.5/32"))
+def test_preflight_reports_empty_trusted_proxies_in_production_without_a_change(tmp_path, capsys, trusted):
+    """Security review RATE-1: behind the edge, an empty CLAIRE_TRUSTED_PROXIES makes all clients share one address for the sign-in limit. Preflight reports it and does not change the env file."""
+    _write_layout(tmp_path, dev=False)
+    env_path = tmp_path / ".env"
+    text = env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.com")
+    text = "".join(line for line in text.splitlines(keepends=True) if not line.startswith("CLAIRE_TRUSTED_PROXIES="))
+    env_path.write_text(text + f"CLAIRE_TRUSTED_PROXIES={trusted}\n", encoding="utf-8")
+    before = env_path.read_bytes()
+
+    with patch.object(cb.subprocess, "run", side_effect=_fake_success):
+        assert cb.main(["preflight"], root=tmp_path) == 0
+
+    output = capsys.readouterr().out
+    warned = "cb-manuscript: Warning: CLAIRE_TRUSTED_PROXIES is empty." in output
+    assert warned is (trusted == "")
+    assert "preflight: OK" in output
+    assert env_path.read_bytes() == before
+
+
+def test_dev_preflight_does_not_report_empty_trusted_proxies(tmp_path, capsys):
+    _write_layout(tmp_path)
+    prod_path = tmp_path / ".env"
+    prod_path.write_text(prod_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.com"), encoding="utf-8")
+    with patch.object(cb.subprocess, "run", side_effect=_fake_success):
+        assert cb.main(["dev", "preflight"], root=tmp_path) == 0
+    assert "CLAIRE_TRUSTED_PROXIES is empty" not in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("argv,env_file", ((["preflight"], ".env"), (["dev", "preflight"], ".env.dev")))
 def test_preflight_does_not_stop_on_a_retired_provider_name(tmp_path, capsys, argv, env_file):
     """The host-cli providers are retired (AED8). An old CLAIRE_PROVIDER=codex in the environment file does not stop the preflight."""

@@ -231,9 +231,8 @@ def test_e2e_sidecar_resolves_a_handle_through_a_real_claire(tmp_path):
 
         assert httpx.get(f"{base}/internal/webfinger", params={"resource": f"acct:alice@127.0.0.1:{claire_port}"}, timeout=10).status_code == 401
         wf_target = f"/internal/webfinger?resource=acct%3Aalice%40127.0.0.1%3A{claire_port}"
-        wf_ts = str(int(time.time()))
-        wf_sig = federation_internal.sign_request(service_key_path(data_dir).read_bytes(), "GET", wf_target, wf_ts, b"")
-        wf_internal = httpx.get(f"{base}{wf_target}", headers={federation_internal.TIMESTAMP_HEADER: wf_ts, federation_internal.SIGNATURE_HEADER: wf_sig}, timeout=10)
+        wf_headers = federation_internal.signed_headers(service_key_path(data_dir).read_bytes(), "GET", wf_target, b"", audience=federation_internal.AUDIENCE_FEDIFY_INTERNAL)
+        wf_internal = httpx.get(f"{base}{wf_target}", headers=wf_headers, timeout=10)
         assert wf_internal.status_code == 404
 
         admin_finger = httpx.get(finger_url, params={"resource": f"acct:admin_kim@127.0.0.1:{claire_port}"}, timeout=10)

@@ -27,7 +27,7 @@ def test_select_entity_primary_label_success(tmp_path: Path):
     dbm.upsert_entity(conn, ent)
 
     # 대표 레이블을 기존 별칭인 '비애의 연극인'으로 전환
-    updated = dbm.select_entity_primary_label(conn, "ent_test_1", "비애의 연극인")
+    updated = dbm.select_entity_primary_label(conn, "ent_test_1", "비애의 연극인", kb_id=dbm.ANY_KB)
 
     assert updated.name == "비애의 연극인"
     assert updated.norm_name == "비애의 연극인"
@@ -38,7 +38,7 @@ def test_select_entity_primary_label_success(tmp_path: Path):
     assert "비애의 연극인" not in updated.aliases
 
     # DB에서 다시 조회하여 영속화 확인
-    reloaded = dbm.get_entity(conn, "ent_test_1")
+    reloaded = dbm.get_entity(conn, "ent_test_1", kb_id=dbm.ANY_KB)
     assert reloaded is not None
     assert reloaded.name == "비애의 연극인"
     assert "비련의 애도자" in reloaded.aliases
@@ -66,7 +66,7 @@ def test_select_entity_primary_label_by_name(tmp_path: Path):
     dbm.upsert_entity(conn, ent)
 
     # ID 대신 현재 이름으로 호출해도 성공
-    updated = dbm.select_entity_primary_label(conn, "FA2", "FlashAttention-2")
+    updated = dbm.select_entity_primary_label(conn, "FA2", "FlashAttention-2", kb_id=dbm.ANY_KB)
     assert updated.name == "FlashAttention-2"
     assert "FA2" in updated.aliases
     assert "FlashAttention2" in updated.aliases
@@ -89,10 +89,10 @@ def test_select_entity_primary_label_rejects_non_existing_alias(tmp_path: Path):
 
     # 존재하지 않는 임의 별칭은 거부 (ValueError)
     with pytest.raises(ValueError, match="기존 별칭 목록에 존재하지 않습니다"):
-        dbm.select_entity_primary_label(conn, "ent_test_3", "임의의_새_이름")
+        dbm.select_entity_primary_label(conn, "ent_test_3", "임의의_새_이름", kb_id=dbm.ANY_KB)
 
     # DB의 원래 상태가 유지되는지 확인
-    reloaded = dbm.get_entity(conn, "ent_test_3")
+    reloaded = dbm.get_entity(conn, "ent_test_3", kb_id=dbm.ANY_KB)
     assert reloaded.name == "정의"
     assert reloaded.aliases == ["별칭A", "별칭B"]
 
@@ -124,8 +124,8 @@ def test_batch_select_primary_labels(tmp_path: Path):
     assert sim["failed"] == 2
 
     # DB는 여전히 변경되지 않았어야 함
-    assert dbm.get_entity(conn, "ent_b1").name == "구이름1"
-    assert dbm.get_entity(conn, "ent_b2").name == "구이름2"
+    assert dbm.get_entity(conn, "ent_b1", kb_id=dbm.ANY_KB).name == "구이름1"  # ty: ignore[missing-union-attribute]
+    assert dbm.get_entity(conn, "ent_b2", kb_id=dbm.ANY_KB).name == "구이름2"  # ty: ignore[missing-union-attribute]
 
     # 2. Actual Apply 테스트
     res = dbm.batch_select_primary_labels(conn, mappings, dry_run=False)
@@ -133,10 +133,10 @@ def test_batch_select_primary_labels(tmp_path: Path):
     assert res["planned"] == 2
 
     # DB에 정상 적용 확인
-    assert dbm.get_entity(conn, "ent_b1").name == "신이름1"
-    assert "구이름1" in dbm.get_entity(conn, "ent_b1").aliases
-    assert dbm.get_entity(conn, "ent_b2").name == "신이름2"
-    assert "구이름2" in dbm.get_entity(conn, "ent_b2").aliases
+    assert dbm.get_entity(conn, "ent_b1", kb_id=dbm.ANY_KB).name == "신이름1"  # ty: ignore[missing-union-attribute]
+    assert "구이름1" in dbm.get_entity(conn, "ent_b1", kb_id=dbm.ANY_KB).aliases  # ty: ignore[missing-union-attribute]
+    assert dbm.get_entity(conn, "ent_b2", kb_id=dbm.ANY_KB).name == "신이름2"  # ty: ignore[missing-union-attribute]
+    assert "구이름2" in dbm.get_entity(conn, "ent_b2", kb_id=dbm.ANY_KB).aliases  # ty: ignore[missing-union-attribute]
 
     conn.close()
 
@@ -241,7 +241,7 @@ def test_cli_entity_select_and_batch(tmp_path: Path, monkeypatch, capsys):
 
     # DB 확인
     conn = dbm.connect(db_file)
-    check_ent = dbm.get_entity(conn, "ent_cli_1")
+    check_ent = dbm.get_entity(conn, "ent_cli_1", kb_id=dbm.ANY_KB)
     assert check_ent.name == "NewTool"
     assert "OldTool" in check_ent.aliases
     conn.close()
@@ -254,7 +254,7 @@ def test_cli_entity_select_and_batch(tmp_path: Path, monkeypatch, capsys):
     assert rc == 0
 
     conn = dbm.connect(db_file)
-    check_ent2 = dbm.get_entity(conn, "ent_cli_1")
+    check_ent2 = dbm.get_entity(conn, "ent_cli_1", kb_id=dbm.ANY_KB)
     assert check_ent2.name == "AltTool"
     assert "NewTool" in check_ent2.aliases
     conn.close()

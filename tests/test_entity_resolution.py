@@ -36,7 +36,7 @@ def test_find_entities_by_name_or_alias_unicode_and_legacy_escaped():
     assert "마커스" in raw_row["aliases"]
     assert "\\u" not in raw_row["aliases"]
 
-    matched_utf8 = dbm.find_entities_by_name_or_alias(conn, "마커스")
+    matched_utf8 = dbm.find_entities_by_name_or_alias(conn, "마커스", kb_id=dbm.ANY_KB)
     assert [e.id for e in matched_utf8] == [ent_utf8.id]
 
     ent_legacy = Entity(type="Org", name="Laplace Scientific Computing Center", aliases=["라플라스"], observations=["Research center"], sources=["doc_seed"])
@@ -46,7 +46,7 @@ def test_find_entities_by_name_or_alias_unicode_and_legacy_escaped():
     conn.execute("UPDATE entities SET aliases=? WHERE id=?", (legacy_aliases_json, ent_legacy.id))
     conn.commit()
 
-    matched_legacy = dbm.find_entities_by_name_or_alias(conn, "라플라스")
+    matched_legacy = dbm.find_entities_by_name_or_alias(conn, "라플라스", kb_id=dbm.ANY_KB)
     assert [e.id for e in matched_legacy] == [ent_legacy.id]
 
 
@@ -67,7 +67,7 @@ def test_resolver_passes_new_aliases_to_judge_and_prompt():
         captured_calls.append((nm, et, obs, candidate.name, alias_list))
         mc = MergeCandidate(new_name=nm, new_type=et, new_aliases=alias_list, new_observations=obs, cand_name=candidate.name, cand_type=candidate.type, cand_aliases=candidate.aliases, cand_observations=candidate.observations)
         prompt_text = judge_same_entity_prompt(mc)
-        assert "A: name='라플라스' type='Org' aliases=['Laplace', '라플라스 연구 센터']" in prompt_text
+        assert "label=\"entry_a\">\nname='라플라스' type='Org' aliases=['Laplace', '라플라스 연구 센터']" in prompt_text
         return any(a.lower() in candidate.name.lower() for a in alias_list)
 
     resolved_ent, created = resolve_or_create(conn, vstore, name="라플라스", etype="Org", aliases=["Laplace", "라플라스 연구 센터"], observations=["라플라스 계측 설비"], document_id="doc_2", embed_fn=lambda: [0.82, 0.57, 0.0, 0.0], judge_fn=judge_fn)
@@ -191,13 +191,13 @@ def test_e2e_uttu_story_entity_resolution_purge_reingest_and_regenerate_recovery
     assert purge_stats["deleted_documents"] == 1
     assert purge_stats["graph_rollback"]["rolled_back_merges"] == 1
 
-    ulrich_after_purge = dbm.get_entity(conn, ulrich.id)
+    ulrich_after_purge = dbm.get_entity(conn, ulrich.id, kb_id=dbm.ANY_KB)
     assert ulrich_after_purge is not None
     assert ulrich_after_purge.observations == ["기존 울리히 설명"]
     assert "오염별칭" not in ulrich_after_purge.aliases
     assert polluted_doc_id not in ulrich_after_purge.sources
-    assert dbm.get_entity(conn, dup_marcus.id) is None
-    assert dbm.get_entity(conn, dup_laplace.id) is None
+    assert dbm.get_entity(conn, dup_marcus.id, kb_id=dbm.ANY_KB) is None
+    assert dbm.get_entity(conn, dup_laplace.id, kb_id=dbm.ANY_KB) is None
     assert dbm.counts(conn)["entities"] == 3
     conn.close()
 
@@ -211,9 +211,9 @@ def test_e2e_uttu_story_entity_resolution_purge_reingest_and_regenerate_recovery
 
     conn = dbm.connect(str(db_file))
     assert dbm.counts(conn)["entities"] == 3
-    marcus_reingested = dbm.get_entity(conn, marcus.id)
-    laplace_reingested = dbm.get_entity(conn, laplace.id)
-    ulrich_reingested = dbm.get_entity(conn, ulrich.id)
+    marcus_reingested = dbm.get_entity(conn, marcus.id, kb_id=dbm.ANY_KB)
+    laplace_reingested = dbm.get_entity(conn, laplace.id, kb_id=dbm.ANY_KB)
+    ulrich_reingested = dbm.get_entity(conn, ulrich.id, kb_id=dbm.ANY_KB)
     assert marcus_reingested is not None and new_doc_id in marcus_reingested.sources
     assert laplace_reingested is not None and new_doc_id in laplace_reingested.sources
     assert "라플라스" in laplace_reingested.aliases
@@ -234,9 +234,9 @@ def test_e2e_uttu_story_entity_resolution_purge_reingest_and_regenerate_recovery
 
     conn = dbm.connect(str(db_file))
     try:
-        assert dbm.get_entity(conn, stale_dup.id) is None
+        assert dbm.get_entity(conn, stale_dup.id, kb_id=dbm.ANY_KB) is None
         assert dbm.counts(conn)["entities"] == 3
-        laplace_after_regen = dbm.get_entity(conn, laplace.id)
+        laplace_after_regen = dbm.get_entity(conn, laplace.id, kb_id=dbm.ANY_KB)
         assert laplace_after_regen is not None
         assert new_doc_id in laplace_after_regen.sources
         assert "라플라스" in laplace_after_regen.aliases

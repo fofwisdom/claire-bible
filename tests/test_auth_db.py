@@ -64,7 +64,7 @@ def test_schema_creates_all_tables_and_is_idempotent(conn):
     adb.init_auth_db(conn)
     assert [tuple(r) for r in _schema_snapshot(conn)] == before
     rows = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchall()
-    assert [r[0] for r in rows] == [str(adb.AUTH_DB_SCHEMA_VERSION)] == ["11"]
+    assert [r[0] for r in rows] == [str(adb.AUTH_DB_SCHEMA_VERSION)] == ["12"]
 
 
 def test_reconnect_keeps_data(tmp_path, fast_scrypt):
@@ -322,7 +322,7 @@ def test_window_expiry_resets_count(conn):
     d = adb.record_login_failure(conn, username="alice", ip="203.0.113.5", now=later)
     assert d.allowed is True
     rows = conn.execute("SELECT failures, window_start FROM login_throttle").fetchall()
-    assert [tuple(r) for r in rows] == [(1, later), (1, later)]
+    assert [tuple(r) for r in rows] == [(1, later)] * 3
 
 
 def test_blocked_key_needs_a_quiet_window_after_its_wait(conn):
@@ -350,7 +350,7 @@ def test_ip_key_accumulates_across_usernames(conn):
 def test_success_clears_user_ip_key_only(conn):
     _fail(conn, adb.THROTTLE_FREE_FAILURES + 1)
     adb.record_login_success(conn, username="alice", ip="203.0.113.5")
-    assert conn.execute("SELECT COUNT(*) FROM login_throttle").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM login_throttle").fetchone()[0] == 2  # (IP) and (username)
     # IP 키는 남아 있으므로 같은 IP에서는 여전히 기다려야 한다.
     assert not adb.check_login_throttle(conn, username="alice", ip="203.0.113.5", now=T0).allowed
     d = adb.record_login_failure(conn, username="bob", ip="203.0.113.5", now=T0 + 1.0)
@@ -368,11 +368,92 @@ def test_throttle_key_does_not_contain_username(conn):
     _fail(conn, 1, username="secretname", ip="203.0.113.5")
     _fail(conn, 1, username="SecretName", ip="203.0.113.5")
     keys = [r[0] for r in conn.execute("SELECT key FROM login_throttle")]
-    assert len(keys) == 2  # 대소문자만 다른 이름은 같은 (username, IP) 키
+    assert len(keys) == 3  # 대소문자만 다른 이름은 같은 (username, IP) 키와 같은 (username) 키
     for k in keys:
         assert "secretname" not in k.lower()
     dump = "\n".join(conn.iterdump()).lower()
     assert "secretname" not in dump
+
+
+def test_shared_ip_key_cannot_block_another_user_longer_than_the_ip_cap(conn):
+    """Security review RATE-1: behind a reverse proxy without CLAIRE_TRUSTED_PROXIES all clients have one address. An attacker who fails without end on that address slows the others for at most THROTTLE_IP_MAX_DELAY_SECONDS."""
+    shared = "192.168.10.5"
+    cap = float(adb.THROTTLE_IP_MAX_DELAY_SECONDS)
+    now = T0
+    delays = []
+    for i in range(60):
+        # One name again and again, and new names: the (IP) key counts both.
+        name = "alice" if i % 2 else f"guess{i}"
+        decision = adb.check_login_throttle(conn, username=name, ip=shared, now=now)
+        if not decision.allowed:
+            assert decision.retry_after is not None
+            now = decision.retry_after
+        d = adb.record_login_failure(conn, username=name, ip=shared, now=now)
+        if d.retry_after is not None:
+            delays.append(d.retry_after - now)
+    _, ip_key, _ = adb._throttle_keys("victim", shared)
+    ip_retry = conn.execute("SELECT retry_after FROM login_throttle WHERE key=?", (ip_key,)).fetchone()[0]
+    assert ip_retry - now == cap
+    blocked = adb.check_login_throttle(conn, username="victim", ip=shared, now=now)
+    assert blocked.allowed is False and blocked.retry_after is not None and blocked.retry_after - now <= cap
+    assert adb.check_login_throttle(conn, username="victim", ip=shared, now=now + cap).allowed
+    # The (username, IP) key of the repeated name keeps its long cap: it stops only that pair.
+    user_ip_alice = adb._throttle_keys("alice", shared)[0]
+    assert conn.execute("SELECT retry_after FROM login_throttle WHERE key=?", (user_ip_alice,)).fetchone()[0] - now > cap
+
+
+def test_rate_limit_address_group_groups_ipv6_by_64():
+    assert adb.rate_limit_address_group("203.0.113.5") == "203.0.113.5"
+    assert adb.rate_limit_address_group("::ffff:203.0.113.5") == "203.0.113.5"
+    assert adb.rate_limit_address_group("2001:db8:1:2:aaaa:bbbb:cccc:dddd") == "2001:db8:1:2::/64"
+    assert adb.rate_limit_address_group("2001:DB8:1:2::1") == "2001:db8:1:2::/64"
+    assert adb.rate_limit_address_group("-") == "-"
+
+
+def test_ipv6_addresses_of_one_64_share_the_throttle_keys(conn):
+    one = adb._throttle_keys("alice", "2001:db8:1:2::1")
+    assert one == adb._throttle_keys("alice", "2001:db8:1:2:ffff:ffff:ffff:9")
+    other = adb._throttle_keys("alice", "2001:db8:1:3::1")
+    assert one[:2] != other[:2] and one[2] == other[2]
+    assert adb._throttle_keys("alice", "::ffff:203.0.113.5") == adb._throttle_keys("alice", "203.0.113.5")
+    # Each address of a /64 counts on the same (IP) key.
+    for i in range(adb.THROTTLE_FREE_FAILURES):
+        assert adb.record_login_failure(conn, username=f"user{i}", ip=f"2001:db8:1:2::{i + 1:x}", now=T0).allowed
+    assert not adb.record_login_failure(conn, username="fresh", ip="2001:db8:1:2::abcd", now=T0).allowed
+    assert adb.check_login_throttle(conn, username="another", ip="2001:db8:1:3::1", now=T0).allowed
+
+
+def test_username_key_slows_guessing_from_many_addresses_with_a_short_cap(conn):
+    """Security review AUTH-1a: an attacker who changes the address for each guess still meets the (username) key. Its cap is short, so the attacker cannot lock the owner out for long."""
+    free = adb.THROTTLE_USER_FREE_FAILURES
+    for i in range(free):
+        assert adb.record_login_failure(conn, username="Alice", ip=f"198.51.100.{i + 1}", now=T0).allowed
+    d = adb.record_login_failure(conn, username="alice", ip="198.51.100.200", now=T0)
+    assert d == adb.ThrottleDecision(allowed=False, retry_after=T0 + 1.0)
+    # Another name and the owner on a new address after the wait are not stopped by this key.
+    assert adb.check_login_throttle(conn, username="bob", ip="198.51.100.201", now=T0).allowed
+    assert not adb.check_login_throttle(conn, username="alice", ip="198.51.100.201", now=T0).allowed
+    now = T0
+    delays = []
+    for i in range(12):
+        assert d.retry_after is not None
+        now = d.retry_after
+        d = adb.record_login_failure(conn, username="alice", ip=f"192.0.2.{i + 1}", now=now)
+        assert d.retry_after is not None
+        delays.append(d.retry_after - now)
+    assert delays[:5] == [2.0, 4.0, 8.0, 16.0, 30.0]
+    assert max(delays) == float(adb.THROTTLE_USER_MAX_DELAY_SECONDS)
+    assert adb.check_login_throttle(conn, username="alice", ip="192.0.2.200", now=now + adb.THROTTLE_USER_MAX_DELAY_SECONDS).allowed
+
+
+def test_invite_throttle_groups_ipv6_by_64_and_ends_with_its_window(conn):
+    for i in range(adb.INVITATION_RATE_LIMIT_MAX_FAILURES):
+        assert adb.record_invite_failure(conn, ip=f"2001:db8:7:7::{i + 1:x}", now=T0).allowed
+    d = adb.record_invite_failure(conn, ip="2001:db8:7:7::ffff", now=T0)
+    assert d.allowed is False and d.retry_after == T0 + adb.INVITATION_RATE_LIMIT_WINDOW_SECONDS
+    assert not adb.check_invite_throttle(conn, ip="2001:db8:7:7::1234", now=T0).allowed
+    assert adb.check_invite_throttle(conn, ip="2001:db8:7:8::1", now=T0).allowed
+    assert adb.check_invite_throttle(conn, ip="2001:db8:7:7::1234", now=T0 + adb.INVITATION_RATE_LIMIT_WINDOW_SECONDS).allowed
 
 
 # --- 관리자 감사 기록 -----------------------------------------------------------
@@ -459,14 +540,15 @@ def test_settle_success_deletes_user_ip_key_and_refunds_only_this_attempt(conn):
     assert adb.begin_login_attempt(conn, username="alice", ip=ip, now=T0).allowed
     adb.settle_login_success(conn, username="alice", ip=ip)
     rows = {r[0]: r[1] for r in conn.execute("SELECT key, failures FROM login_throttle")}
-    user_ip_alice, ip_key = adb._throttle_keys("alice", ip)
+    user_ip_alice, ip_key, user_alice = adb._throttle_keys("alice", ip)
     assert user_ip_alice not in rows
     assert rows[ip_key] == 2  # bob의 실패 2회만 남는다
+    assert rows[user_alice] == 0  # the attempt of alice is refunded
 
 
 def test_settle_success_clears_delay_only_when_back_in_free_range(conn):
     ip = "203.0.113.5"
-    _, ip_key = adb._throttle_keys("alice", ip)
+    _, ip_key, _ = adb._throttle_keys("alice", ip)
     _fail(conn, adb.THROTTLE_FREE_FAILURES, username="bob", ip=ip)
     assert adb.begin_login_attempt(conn, username="alice", ip=ip, now=T0).allowed  # 6번째: 1초 지연
     adb.settle_login_success(conn, username="alice", ip=ip)
@@ -688,7 +770,7 @@ def test_v8_migration_from_v7_data_flags_the_link_of_an_idp_signup(tmp_path):
 
     conn = adb.connect_auth_db(path)
     try:
-        assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "11"
+        assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "12"
         flags = {r[0]: r[1] for r in conn.execute("SELECT sub, created_account FROM account_identities")}
         assert flags == {"a2-first": 1, "a2-second": 0, "a3": 1, "a4": 0, "a5": 0}
         names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}

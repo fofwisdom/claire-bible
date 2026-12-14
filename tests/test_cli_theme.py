@@ -259,7 +259,7 @@ def test_cli_theme_dispatch_commands(cli_theme_env, capsys, monkeypatch):
     out = capsys.readouterr().out
     assert "Title updated" in out
     conn1 = dbm.connect(t1_settings.db_file)
-    updated_doc = dbm.get_document(conn1, "doc_theme_test")
+    updated_doc = dbm.get_document(conn1, "doc_theme_test", kb_id=dbm.ANY_KB)
     conn1.close()
     assert updated_doc.title == "Updated Theme Title"
 
@@ -331,7 +331,7 @@ def test_cli_theme_reset(cli_theme_env, capsys, monkeypatch):
     assert "Dry-Run" in out
     assert "Documents to purge     : 1" in out
     conn = dbm.connect(t1_settings.db_file)
-    assert dbm.get_document(conn, "doc_reset_cli") is not None
+    assert dbm.get_document(conn, "doc_reset_cli", kb_id=dbm.ANY_KB) is not None
     conn.close()
 
     ret = cli.main(["kb", "reset", "1", "--json"])
@@ -366,8 +366,8 @@ def test_cli_theme_reset(cli_theme_env, capsys, monkeypatch):
 
     # 데이터가 비워졌는지 DB 검증
     conn = dbm.connect(t1_settings.db_file)
-    assert dbm.get_document(conn, "doc_reset_cli") is None
-    assert dbm.get_entity(conn, "ent_reset_cli") is None
+    assert dbm.get_document(conn, "doc_reset_cli", kb_id=dbm.ANY_KB) is None
+    assert dbm.get_entity(conn, "ent_reset_cli", kb_id=dbm.ANY_KB) is None
     c = dbm.counts(conn)
     assert c.get("documents", 0) == 0
     assert c.get("entities", 0) == 0

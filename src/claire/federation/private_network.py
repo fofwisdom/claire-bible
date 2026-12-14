@@ -46,6 +46,7 @@ __all__ = [
     "PrivateHostError",
     "add_private_allowlist_entries",
     "check_media_address",
+    "check_media_host_addresses",
     "classify_ip",
     "dismiss_private_blocked",
     "evaluate_host_addresses",
@@ -125,6 +126,11 @@ _STRICTLY_PROHIBITED_V6: tuple[ipaddress.IPv6Network, ...] = (
     ipaddress.IPv6Network("64:ff9b:1::/48"),
     ipaddress.IPv6Network("2002::/16"),
     ipaddress.IPv6Network("2001::/32"),
+)
+# Cloud metadata addresses inside permitted ranges (100.64.0.0/10, fc00::/7): Alibaba Cloud and AWS IMDS over IPv6. They are strictly prohibited.
+_CLOUD_METADATA: tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, ...] = (
+    ipaddress.IPv4Address("100.100.100.200"),
+    ipaddress.IPv6Address("fd00:ec2::254"),
 )
 _LOOPBACK_V4 = ipaddress.IPv4Network("127.0.0.0/8")
 _LOOPBACK_V6 = ipaddress.IPv6Network("::1/128")
@@ -413,6 +419,8 @@ def classify_ip(ip_str: str) -> IPClass:
     """Classify one IP address into ``strictly_prohibited``, ``permitted_private``, or ``public``."""
     ip, has_zone = _parse_unwrapped_ip(ip_str)
     if has_zone or ip is None:
+        return "strictly_prohibited"
+    if ip in _CLOUD_METADATA:
         return "strictly_prohibited"
     if isinstance(ip, ipaddress.IPv4Address):
         if any(ip in net for net in _PERMITTED_PRIVATE_V4):
@@ -816,7 +824,7 @@ def check_media_address(
     """Validate one media proxy URL or redirect hop against the 3-way IP policy and allowlists.
 
     Returns ``None`` when the address is permitted, else an error code (``invalid_url``, ``dns_failure``, or ``blocked_address``).
-    Admin-configured allowlist entries never permit loopback, IMDS, link-local, multicast, unspecified, or reserved addresses.
+    Admin-configured allowlist entries never permit loopback, IMDS, link-local, multicast, unspecified, or reserved addresses. The address rule is ``check_media_host_addresses``.
     """
     try:
         parts = urllib.parse.urlsplit(url)
@@ -832,23 +840,35 @@ def check_media_address(
         return "dns_failure"
     if not addresses:
         return "dns_failure"
+    return check_media_host_addresses(hostname, list(addresses), admin_allowlist=admin_allowlist, env_allow_private=env_allow_private, env_allowlist=env_allowlist, on_blocked_subdomain=on_blocked_subdomain)
 
+
+def check_media_host_addresses(
+    hostname: str,
+    addresses: Sequence[str],
+    *,
+    admin_allowlist: Sequence[PrivateAllowlistEntry] = (),
+    env_allow_private: bool = False,
+    env_allowlist: Sequence[str] = (),
+    on_blocked_subdomain: Callable[[str, str], None] | None = None,
+) -> str | None:
+    """The address rule of ``check_media_address`` for the resolved ``addresses`` of ``hostname``: ``None`` or ``blocked_address``.
+
+    The media proxy also uses it at connect time (``ingest.fetchers.http.PinnedTransport``), so that the connection goes only to an address that this rule permitted.
+    """
     classified = [(addr, classify_ip(addr)) for addr in addresses]
     if all(cls == "public" for _, cls in classified):
         return None
 
-    # Check strictly prohibited addresses first. Only legacy environment overrides may permit loopback.
+    # Check strictly prohibited addresses first. Only an entry of CLAIRE_PRIVATE_NETWORK_ALLOWLIST may permit loopback; CLAIRE_ALLOW_PRIVATE_NETWORKS does not.
     for addr, cls in classified:
         if cls != "strictly_prohibited":
             continue
-        if not is_loopback_ip(addr):
+        if not is_loopback_ip(addr) or not env_allowlist:
             return "blocked_address"
-        if not env_allow_private:
-            if not env_allowlist:
-                return "blocked_address"
-            safe, _reason = check_ip_safety(addr, allow_private=False, allowlist=env_allowlist, hostname=hostname)
-            if not safe:
-                return "blocked_address"
+        safe, _reason = check_ip_safety(addr, allow_private=False, allowlist=env_allowlist, hostname=hostname)
+        if not safe:
+            return "blocked_address"
 
     private_addrs = [addr for addr, cls in classified if cls == "permitted_private"]
     if not private_addrs:

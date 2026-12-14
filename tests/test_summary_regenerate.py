@@ -154,7 +154,7 @@ def test_regenerate_force_overwrites_summary_and_preserves_graph(populated_servi
     # Verify DB was updated
     conn = dbm.connect(svc.s.db_file)
     try:
-        updated_summary = dbm.latest_extraction_summary(conn, doc_id)
+        updated_summary = dbm.latest_extraction_summary(conn, doc_id, kb_id=dbm.ANY_KB)
         assert updated_summary == clean_summary
 
         # Verify entities and relations were preserved in raw_response
@@ -298,7 +298,7 @@ def test_regenerate_with_refetch(populated_service, monkeypatch):
 
     # Verify DB was updated with fresh document content AND extracted entity nodes
     conn = dbm.connect(svc.s.db_file)
-    updated_doc = dbm.get_document(conn, doc_id)
+    updated_doc = dbm.get_document(conn, doc_id, kb_id=dbm.ANY_KB)
     assert updated_doc.title == "[vSphere] vCenter 잃고 vSAN 고치기"
     assert "vCenter 장애 상황에서" in updated_doc.raw_text
 
@@ -414,7 +414,7 @@ def test_latest_extraction_summary_returns_none_when_no_extraction(temp_db):
     dbm.set_document_detail(conn, doc_id, doc_detail, format="adoc")
 
     # detail 이 있더라도 extraction summary 가 없으면 None 반환
-    summary = dbm.latest_extraction_summary(conn, doc_id)
+    summary = dbm.latest_extraction_summary(conn, doc_id, kb_id=dbm.ANY_KB)
     assert summary is None
 
     # clean_plain_summary 로 직접 정제 시 헤더 제거 검증
@@ -433,7 +433,7 @@ def test_backfill_summary_repairs_corrupted_extractions(populated_service):
 
     assert res["filled"] >= 1
     conn = dbm.connect(svc.s.db_file)
-    summary = dbm.latest_extraction_summary(conn, doc_id)
+    summary = dbm.latest_extraction_summary(conn, doc_id, kb_id=dbm.ANY_KB)
     assert "= Section Header" not in summary
     assert "[NOTE]" not in summary
     assert "|===" not in summary
@@ -500,7 +500,7 @@ def test_latest_extraction_summary_with_biblio_header_detail_fallback(temp_db):
     dbm.set_document_detail(conn, doc_id, doc_detail, format="adoc")
 
     # extraction 이 없으면 detail 이 있더라도 None 반환
-    summary = dbm.latest_extraction_summary(conn, doc_id)
+    summary = dbm.latest_extraction_summary(conn, doc_id, kb_id=dbm.ANY_KB)
     assert summary is None
 
     # clean_plain_summary 직접 호출 시 서지 정보 대신 본문 추출 검증
@@ -587,7 +587,7 @@ def test_latest_extraction_summary_returns_none_when_summary_empty_without_detai
     )
 
     # summary 가 비어있으므로 detail 개요를 훔쳐오지 않고 None 반환
-    summary = dbm.latest_extraction_summary(conn, doc_id)
+    summary = dbm.latest_extraction_summary(conn, doc_id, kb_id=dbm.ANY_KB)
     assert summary is None
 
     # 정상 summary 로 갱신 시 정상 반환 확인
@@ -608,7 +608,7 @@ def test_latest_extraction_summary_returns_none_when_summary_empty_without_detai
         prompt_version=1,
         raw_response=ext_payload_ok,
     )
-    summary_ok = dbm.latest_extraction_summary(conn, doc_id)
+    summary_ok = dbm.latest_extraction_summary(conn, doc_id, kb_id=dbm.ANY_KB)
     assert summary_ok == "Scion은 일일 머지 건수 폭증에 따른 Git 병목을 해결하기 위해 개발된 시스템이다."
     conn.close()
 
@@ -652,7 +652,7 @@ def test_latest_extraction_summary_recovers_plain_text_raw_response(temp_db):
         raw_response=plain_summary,
     )
 
-    summary = dbm.latest_extraction_summary(conn, doc_id)
+    summary = dbm.latest_extraction_summary(conn, doc_id, kb_id=dbm.ANY_KB)
     assert summary is not None
     assert "인공지능 전환(AX)" in summary
     assert "계통 접속 병목이 심각한 제약 요인" in summary
@@ -698,7 +698,7 @@ def test_backfill_summaries_normalizes_plain_text_raw_response(tmp_path):
     raw_data = json.loads(row["raw_response"])
     assert isinstance(raw_data, dict)
     assert raw_data["summary"] == plain_summary
-    assert dbm.latest_extraction_summary(conn, doc_id) == plain_summary
+    assert dbm.latest_extraction_summary(conn, doc_id, kb_id=dbm.ANY_KB) == plain_summary
     conn.close()
 
 

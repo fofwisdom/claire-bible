@@ -205,8 +205,9 @@ def test_format_entry_to_adoc():
 def test_client_methods_mocked():
     client = HoYoWikiClient()
 
-    with patch("httpx.Client") as mock_client_cls:
-        with patch("httpx.Client") as mock_client_cls:
+    # ctx.http_client() makes its client with guarded_client: the test replaces it, so no request leaves the process.
+    with patch("claire.ingest.fetchers.http.guarded_client") as mock_client_cls:
+        with patch("claire.ingest.fetchers.http.guarded_client") as mock_client_cls:
             mock_ctx = MagicMock()
             mock_client_cls.return_value.__enter__.return_value = mock_ctx
 

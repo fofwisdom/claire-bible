@@ -19,6 +19,9 @@ __all__ = [
     "HEADER_MAX_BYTES",
     "HEADER_MAX_HEIGHT",
     "HEADER_MAX_WIDTH",
+    "MAX_ANIMATED_FRAMES",
+    "MAX_ANIMATED_INPUT_PIXELS",
+    "MAX_ANIMATED_OUTPUT_PIXELS",
     "MAX_IMAGE_PIXELS",
     "NOTE_IMAGE_MAX_BYTES",
     "ImageValidationError",
@@ -36,6 +39,10 @@ AVATAR_MAX_HEIGHT = 400
 HEADER_MAX_WIDTH = 1500
 HEADER_MAX_HEIGHT = 500
 MAX_IMAGE_PIXELS = 25_000_000
+# Animated images: the largest frame count, the largest sum of decoded canvas pixels over all frames (decode work), and the largest sum of kept output pixels over all frames (memory of the re-encoded frames).
+MAX_ANIMATED_FRAMES = 500
+MAX_ANIMATED_INPUT_PIXELS = 100_000_000
+MAX_ANIMATED_OUTPUT_PIXELS = MAX_IMAGE_PIXELS
 
 _FORMAT_MIME: dict[str, str] = {
     "PNG": "image/png",
@@ -195,23 +202,43 @@ def _encode_single(img: Image.Image, fmt: str) -> bytes:
     return buf.getvalue()
 
 
+def _check_animation_budget(img: Image.Image) -> None:
+    """Refuse an animation before decoding its frames when its frame count or its decode work is too large."""
+    n_frames = int(getattr(img, "n_frames", 1) or 1)
+    if n_frames > MAX_ANIMATED_FRAMES:
+        raise ImageValidationError("invalid_image", f"Animated image has too many frames ({n_frames} > {MAX_ANIMATED_FRAMES})")
+    w, h = img.size
+    if n_frames * w * h > MAX_ANIMATED_INPUT_PIXELS:
+        raise ImageValidationError("invalid_image", f"Animated image exceeds the frame pixel limit ({n_frames} frames x {w}x{h} > {MAX_ANIMATED_INPUT_PIXELS} pixels)")
+
+
 def _encode_animated(img: Image.Image, fmt: str, max_dims: tuple[int, int] | None) -> tuple[bytes, int, int, str]:
+    """Re-encode an animation frame by frame: each decoded canvas becomes its output frame at once (a palette frame for GIF), so that only the output frames stay in memory."""
+    _check_animation_budget(img)
     frames: list[Image.Image] = []
     durations: list[int] = []
-    for frame in ImageSequence.Iterator(img):
+    kept_pixels = 0
+    bh = ""
+    width = height = 0
+    for index, frame in enumerate(ImageSequence.Iterator(img)):
+        if index >= MAX_ANIMATED_FRAMES:
+            raise ImageValidationError("invalid_image", f"Animated image has too many frames (> {MAX_ANIMATED_FRAMES})")
         copied = frame.convert("RGBA")
         if max_dims is not None:
             copied.thumbnail(max_dims, Image.Resampling.LANCZOS)
-        frames.append(copied)
+        kept_pixels += copied.width * copied.height
+        if kept_pixels > MAX_ANIMATED_OUTPUT_PIXELS:
+            raise ImageValidationError("invalid_image", f"Animated image exceeds the output pixel limit ({MAX_ANIMATED_OUTPUT_PIXELS} pixels over all frames)")
+        if index == 0:
+            width, height = copied.size
+            bh = blurhash_encode(copied)
+        frames.append(copied.convert("P", palette=Image.Palette.ADAPTIVE) if fmt == "GIF" else copied)
         durations.append(int(frame.info.get("duration", img.info.get("duration", 100))))
     if not frames:
         raise ImageValidationError("invalid_image", "Image has no frames")
-    width, height = frames[0].size
-    bh = blurhash_encode(frames[0])
     buf = io.BytesIO()
     if fmt == "GIF":
-        pal = [f.convert("P", palette=Image.Palette.ADAPTIVE) for f in frames]
-        pal[0].save(buf, format="GIF", save_all=True, append_images=pal[1:], duration=durations, loop=int(img.info.get("loop", 0)), optimize=True)
+        frames[0].save(buf, format="GIF", save_all=True, append_images=frames[1:], duration=durations, loop=int(img.info.get("loop", 0)), optimize=True)
     else:
         frames[0].save(buf, format="WEBP", save_all=True, append_images=frames[1:], duration=durations, loop=int(img.info.get("loop", 0)), quality=85)
     return buf.getvalue(), width, height, bh

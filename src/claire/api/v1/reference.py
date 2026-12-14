@@ -100,7 +100,7 @@ _OAUTH_PROTOCOL_SPECS: tuple[_ProtocolRouteSpec, ...] = (
         path="/oauth/register",
         operation_id="oauth_register_client",
         summary="Register OAuth 2.1 dynamic client",
-        description="Register a public or confidential OAuth 2.1 client under RFC 7591.",
+        description="Register a public or confidential OAuth 2.1 client under RFC 7591. Limits: a body of at most 16 KiB (else 413), 1 to 16 redirect_uris of at most 2048 characters each, a client_name of at most 120 characters (longer names are cut), and at most 1000 registrations in 24 hours for the server (else 429). A registered client that gets no token in 24 hours is deleted.",
         request_content_type="application/json",
         request_description="Dynamic client registration metadata including client_name and redirect_uris.",
         response_status=201,
@@ -110,7 +110,7 @@ _OAUTH_PROTOCOL_SPECS: tuple[_ProtocolRouteSpec, ...] = (
         path="/oauth/authorize",
         operation_id="oauth_authorize_start",
         summary="Start OAuth 2.1 PKCE authorization",
-        description="Validate CIMD or DCR client metadata, PKCE S256 parameters, and optional RFC 8707 resource target, then present explicit user consent.",
+        description="Validate CIMD or DCR client metadata, PKCE S256 parameters, and optional RFC 8707 resource target, then present explicit user consent. Without a session, or when a write grant or a grant of the Mastodon-compatible client API needs a sign-in within the step-up window (15 minutes), the answer is 303 to /login?tx=... (with notice=reauth_required for the step-up); after the sign-in the browser comes back to /oauth/authorize?tx=....",
         query_params=(
             ("response_type", True, "Must be 'code'."),
             ("client_id", True, "HTTPS CIMD metadata URL or registered DCR client identifier."),

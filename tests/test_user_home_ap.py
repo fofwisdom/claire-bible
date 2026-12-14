@@ -16,7 +16,7 @@ from starlette.testclient import TestClient
 
 from claire.accounts.user_home import build_user_home_profile, build_user_home_timeline
 from claire.api import federation_routes, server
-from claire.api.federation_internal import INTERNAL_PREFIX, SIGNATURE_HEADER, TIMESTAMP_HEADER, create_internal_federation_app, ensure_service_key, load_service_key, service_key_path, sign_request
+from claire.api.federation_internal import AUDIENCE_FEDERATION_API, INTERNAL_PREFIX, create_internal_federation_app, ensure_service_key, load_service_key, service_key_path, signed_headers
 from claire.core.config import Settings
 from claire.store import accounts as accounts_store
 from claire.store import auth_db, client_db
@@ -183,7 +183,7 @@ def test_patch_me_validates_and_updates_summary_and_internal_actor(tmp_path: Pat
     itc = TestClient(create_internal_federation_app(settings, routes=routes))
     path = f"{INTERNAL_PREFIX}/actors/{MEMBER_PUBLIC_ID}"
     ts = str(int(time.time()))
-    hdrs = {TIMESTAMP_HEADER: ts, SIGNATURE_HEADER: sign_request(key, "GET", path, ts, b"")}
+    hdrs = signed_headers(key, "GET", path, b"", audience=AUDIENCE_FEDERATION_API, now=float(ts))
     res = itc.get(path, headers=hdrs)
     assert res.status_code == 200
     actor_payload = res.json()

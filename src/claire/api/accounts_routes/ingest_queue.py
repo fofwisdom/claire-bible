@@ -914,7 +914,7 @@ def _prepare_retry(ctx: AccountsContext, principal: Principal, inbox_id: int) ->
     def _update_row() -> tuple[Literal["ok"], Any, KnowledgeBaseInfo] | tuple[Literal["not_found"], int, None] | tuple[Literal["conflict"], int, str | None]:
         conn = open_db(ctx)
         try:
-            row = dbm.get_inbox(conn, inbox_id)
+            row = dbm.get_inbox(conn, inbox_id, kb_id=dbm.ANY_KB)  # The row gives its knowledge base; the owner check below uses it.
             if row is None:
                 return ("not_found", 404, None)
             kb_id = int(row["kb_id"])
@@ -973,7 +973,7 @@ def _execute_inbox_cancel_dry_run(ctx: AccountsContext, principal: Principal, in
     coordinator = get_queue_coordinator(getattr(settings, "data_dir", None))
     conn = open_db(ctx, readonly=True)
     try:
-        row = dbm.get_inbox(conn, inbox_id)
+        row = dbm.get_inbox(conn, inbox_id, kb_id=dbm.ANY_KB)  # The row gives its knowledge base; the owner check below uses it.
         if row is None:
             return 404, None
         kb_id = int(row["kb_id"])
@@ -1092,7 +1092,7 @@ def _execute_inbox_cancel(ctx: AccountsContext, principal: Principal, inbox_id: 
     def _write() -> tuple[int, dict[str, Any] | None]:
         conn = open_db(ctx)
         try:
-            row = dbm.get_inbox(conn, inbox_id)
+            row = dbm.get_inbox(conn, inbox_id, kb_id=dbm.ANY_KB)  # The row gives its knowledge base; the owner check below uses it.
             if row is None:
                 return 404, None
             kb_id = int(row["kb_id"])

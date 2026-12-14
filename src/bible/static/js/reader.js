@@ -1055,8 +1055,7 @@ function renderReader(dc){
         (canFallbackRegen ? '<div style="margin-top:6px"><button type="button" class="sec doc-regen-btn" style="font-size:12px;padding:3px 8px;cursor:pointer"'+fallbackDisAttr+' onclick="openRegen('+jsArg(dc.id)+', \'summary\')"><span data-icon="repeat"></span> ' + rtr("reader.regen_summary") + '</button></div>' : '')+'</div>';
     }
     if(dc.detail_html){
-      const purifier=window.DOMPurify;
-      const cleanHtml=(purifier && typeof purifier.sanitize==='function')?purifier.sanitize(dc.detail_html, DOMPURIFY_OPTS):dc.detail_html;
+      const cleanHtml=sanitizeDocHtml(dc.detail_html);
       h+='<div class="doc-content">'+cleanHtml+'</div>';
     }else if(dc.summary){
       h+='<div class="doc-content stt-trunc-banner" style="margin-top:.5em"><span data-icon="warning"></span> '+rtr('reader.banner.no_detail', { command: '<code>./cb-manuscript app regenerate '+esc(dc.id||'')+' --detail --apply</code>' })+
@@ -1398,8 +1397,9 @@ function extraSourcesHtml(dc){
   const es=dc.extra_sources||[];
   if(!es.length) return '';
   return '<div class=rsection>'+rtr('reader.merged_sources', { count: es.length })+'</div><ul class=srclist>'+
-    es.map(s=>'<li><a href="'+esc(s.url||'')+'" target=_blank rel=noopener>'+
-      esc(s.title||s.url||'')+'</a></li>').join('')+'</ul>';
+    es.map(s=>(/^https?:\/\//i.test(String(s.url||'').trim())
+      ? '<li><a href="'+esc(String(s.url).trim())+'" target=_blank rel=noopener>'+esc(s.title||s.url||'')+'</a></li>'
+      : '<li>'+esc(s.title||s.url||'')+'</li>')).join('')+'</ul>';
 }
 function closeReader(focus=false){
   if(typeof window !== 'undefined' && window.history && window.history.state && window.history.state.modal === 'reader' && !isPoppingHistory){
@@ -1610,70 +1610,31 @@ function updatePresentationView(docId){
     frame.setAttribute('data-doc-id', targetId);
     frame.src = targetUrl;
     frame.onload = function(){
+      // The deck is on another origin (usercontent host or sandbox, security review XSS-1): the workspace talks to it only with postMessage.
+      postPresentationMessage(frame, {type: 'cb-theme-change', theme: document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light'});
       syncPresentationCoords();
-      try {
-        if(frame.contentWindow && frame.contentWindow.Reveal){
-          frame.contentWindow.Reveal.on('slidechanged', syncPresentationCoords);
-          frame.contentWindow.Reveal.on('ready', syncPresentationCoords);
-        }
-      }catch(_){}
     };
   } else {
     syncPresentationCoords();
   }
 }
 
+function postPresentationMessage(frame, message){
+  if(!frame || !frame.contentWindow) return;
+  try { frame.contentWindow.postMessage(message, '*'); }catch(_){}
+}
+
 function syncPresentationCoords(){
-  const frame = document.getElementById('presentation-frame');
-  const coordsEl = document.getElementById('presentation-coords');
-  if(!frame || !frame.contentWindow || !coordsEl) return;
-  try {
-    const R = frame.contentWindow.Reveal;
-    if(R && typeof R.getIndices === 'function'){
-      const indices = R.getIndices();
-      const total = typeof R.getTotalSlides === 'function' ? R.getTotalSlides() : '?';
-      const h = String(indices.h + 1).padStart(2, '0');
-      const v = indices.v > 0 ? '.' + String(indices.v + 1) : '';
-      coordsEl.textContent = h + v + ' / ' + total;
-    }
-  }catch(_){}
+  // The HUD of the deck answers with 'cb-slidechanged' (listener below).
+  postPresentationMessage(document.getElementById('presentation-frame'), {type: 'cb-command', command: 'coords'});
 }
 
 function presentationSpeaker(){
-  const frame = document.getElementById('presentation-frame');
-  if(!frame || !frame.contentWindow) return;
-  try {
-    if(typeof frame.contentWindow.cbToggleSpeaker === 'function'){
-      frame.contentWindow.cbToggleSpeaker();
-    } else if(frame.contentWindow.Reveal){
-      const notesPlugin = frame.contentWindow.Reveal.getPlugin('notes');
-      if(notesPlugin && typeof notesPlugin.open === 'function'){
-        notesPlugin.open();
-      } else {
-        const notesUrl = '/static/vendor/reveal.js/plugin/notes/speaker-view.html';
-        window.open(notesUrl, 'reveal.js - Notes', 'width=1100,height=700');
-      }
-    }
-  }catch(_){
-    const notesUrl = '/static/vendor/reveal.js/plugin/notes/speaker-view.html';
-    window.open(notesUrl, 'reveal.js - Notes', 'width=1100,height=700');
-  }
+  postPresentationMessage(document.getElementById('presentation-frame'), {type: 'cb-command', command: 'speaker'});
 }
 
 function presentationOverview(){
-  const frame = document.getElementById('presentation-frame');
-  if(frame && frame.contentWindow && frame.contentWindow.Reveal){
-    try {
-      const R = frame.contentWindow.Reveal;
-      if(typeof R.toggleOverview === 'function'){
-        if(typeof R.isOverview === 'function'){
-          R.toggleOverview(!R.isOverview());
-        } else {
-          R.toggleOverview();
-        }
-      }
-    }catch(_){}
-  }
+  postPresentationMessage(document.getElementById('presentation-frame'), {type: 'cb-command', command: 'overview'});
 }
 
 function presentationDownloadPdf(){
@@ -1706,36 +1667,10 @@ function presentationDownloadPdf(){
   const printUrl = '/p/presentation?id=' + encodeURIComponent(targetId) + readerKbQuery() + '&print-pdf&embed=true';
   printFrame.src = printUrl;
 
-  const doPrint = () => {
-    try {
-      printFrame.contentWindow.focus();
-      printFrame.contentWindow.print();
-    } catch(e) {
-      console.warn('iframe print fallback:', e);
-    } finally {
-      if(btn) btn.disabled = false;
-    }
-  };
-
+  // The deck is on another origin: the HUD of the deck prints itself when reveal.js is ready.
   printFrame.onload = () => {
-    try {
-      const cw = printFrame.contentWindow;
-      const R = cw && cw.Reveal;
-      if(R){
-        if(typeof R.isReady === 'function' && R.isReady()){
-          setTimeout(doPrint, 250);
-        } else if(typeof R.on === 'function'){
-          R.on('pdf-ready', () => setTimeout(doPrint, 150));
-          R.on('ready', () => setTimeout(doPrint, 250));
-        } else {
-          setTimeout(doPrint, 500);
-        }
-      } else {
-        setTimeout(doPrint, 600);
-      }
-    } catch(_) {
-      setTimeout(doPrint, 600);
-    }
+    postPresentationMessage(printFrame, {type: 'cb-command', command: 'print'});
+    if(btn) btn.disabled = false;
   };
 }
 
@@ -1821,7 +1756,8 @@ function presentationFullscreen(){
 
 if(typeof window !== 'undefined'){
   window.addEventListener('message', function(e) {
-    if (e.data && e.data.type === 'cb-slidechanged') {
+    const presFrame = document.getElementById('presentation-frame');
+    if (presFrame && e.source === presFrame.contentWindow && e.data && e.data.type === 'cb-slidechanged') {
       const coordsEl = document.getElementById('presentation-coords');
       if (coordsEl && e.data.coords) {
         coordsEl.textContent = e.data.coords;

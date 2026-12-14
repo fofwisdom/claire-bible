@@ -7,8 +7,6 @@ import sqlite3
 from pathlib import Path
 from unittest.mock import patch
 
-import httpx
-
 from claire.extract.provider import MockProvider
 from claire.ingest.pipeline import _guess_kind, ingest
 from claire.ontology.base import Document
@@ -325,7 +323,8 @@ class _FakeHttpxClient:
 def test_download_images_saves_local_copy(monkeypatch, tmp_path: Path):
     """정상 이미지 응답 → 로컬 파일 저장 + local 경로 부여(사용자 요구 — 외부링크 유실 대비)."""
     responses = {"https://x/a.png": _FakeResp(content=b"PNGBYTES", content_type="image/png")}
-    monkeypatch.setattr(httpx, "Client", lambda *a, **kw: _FakeHttpxClient(responses))
+    # guarded_client is the network boundary of download_images: no DNS lookup and no connection in this test.
+    monkeypatch.setattr("claire.ingest.fetchers.http.guarded_client", lambda *a, **kw: _FakeHttpxClient(responses))
     out = download_images(tmp_path, "doc_1", [{"url": "https://x/a.png", "alt": "a"}])
     assert out[0]["local"] == "images/doc_1_0.png"
     assert (tmp_path / "images" / "doc_1_0.png").read_bytes() == b"PNGBYTES"
@@ -341,7 +340,8 @@ def test_download_images_failure_modes_fall_back_to_url(monkeypatch, tmp_path: P
         "https://x/notimg.png": _FakeResp(content=b"<html>", content_type="text/html"),
         "https://x/big.png": _FakeResp(content=big, content_type="image/png"),
     }
-    monkeypatch.setattr(httpx, "Client", lambda *a, **kw: _FakeHttpxClient(responses))
+    # guarded_client is the network boundary of download_images: no DNS lookup and no connection in this test.
+    monkeypatch.setattr("claire.ingest.fetchers.http.guarded_client", lambda *a, **kw: _FakeHttpxClient(responses))
     images = [
         {"url": "https://x/404.png"},
         {"url": "https://x/notimg.png"},
@@ -360,7 +360,7 @@ def test_download_images_network_error_is_caught(monkeypatch, tmp_path: Path):
         def __exit__(self, *a): return False
         def get(self, url): raise OSError("network unreachable")
 
-    monkeypatch.setattr(httpx, "Client", lambda *a, **kw: _BoomClient())
+    monkeypatch.setattr("claire.ingest.fetchers.http.guarded_client", lambda *a, **kw: _BoomClient())
     out = download_images(tmp_path, "doc_1", [{"url": "https://dead/x.png"}])
     assert "local" not in out[0]
     assert out[0]["url"] == "https://dead/x.png"

@@ -385,9 +385,15 @@ def _gc_account_disk_artifacts(conn: sqlite3.Connection, account_id: int, data_d
                 if att_dir.exists():
                     shutil.rmtree(att_dir, ignore_errors=True)
                     stats["attachments"] += 1
-                pres_file = ddir / "presentations" / f"{did}.html"
-                if pres_file.exists():
-                    pres_file.unlink(missing_ok=True)
+                # A file of the old flat presentation layout that the start of the server did not move.
+                for pres_file in (ddir / "presentations" / f"{did}.html", ddir / "presentations" / f"{did}.adoc"):
+                    if pres_file.is_file():
+                        pres_file.unlink(missing_ok=True)
+            for tid in owned_kb_ids:
+                # The presentation files of each knowledge base are in presentations/<kb_id> (security review PATH-1).
+                kb_pres_dir = ddir / "presentations" / str(int(tid))
+                if kb_pres_dir.is_dir():
+                    shutil.rmtree(kb_pres_dir, ignore_errors=True)
 
             for fref in orphan_files:
                 fpath = Path(fref) if Path(fref).is_absolute() else (ddir / fref)
@@ -532,11 +538,12 @@ class AccountStore:
         if gateways is not _PORTABLE_UNSET:
             cleaned_gateways = [str(item).strip() for item in gateways if isinstance(item, str) and item.strip()] if isinstance(gateways, (list, tuple)) else []
             assignments.append("portable_gateways_json=?")
-            params.append(json.dumps(list(dict.fromkeys(cleaned_gateways))) if cleaned_gateways else None)
+            # The column is NOT NULL with the default '[]': an empty list is stored as '[]'.
+            params.append(json.dumps(list(dict.fromkeys(cleaned_gateways))))
         if aliases is not _PORTABLE_UNSET:
             cleaned_aliases = [str(item).strip() for item in aliases if isinstance(item, str) and item.strip()] if isinstance(aliases, (list, tuple)) else []
             assignments.append("aliases_json=?")
-            params.append(json.dumps(list(dict.fromkeys(cleaned_aliases))) if cleaned_aliases else None)
+            params.append(json.dumps(list(dict.fromkeys(cleaned_aliases))))
         if moved_to_iri is not _PORTABLE_UNSET:
             assignments.append("moved_to_iri=?")
             params.append(None if moved_to_iri is None else str(moved_to_iri))
@@ -1333,7 +1340,7 @@ def create_account_session(
 
     ``replace_token``이 있으면 그 세션을 지운다(세션 고정 방지, §8.4-5). 기존 ``create_session``과 달리 같은 scope의 **다른 계정** 세션은 건드리지 않는다.
 
-    ``max_age_seconds`` is the fixed maximum age of the session (a sign-in through an external IdP, completion design XA5): ``max_expires_at = now + max_age_seconds``, and the sliding renewal does not go past it. None means no maximum. The returned token is also the ``nonce`` of the new row, which stays the same when the token rotates.
+    ``max_age_seconds`` is the fixed maximum age of the session (a sign-in through an external IdP, completion design XA5): ``max_expires_at = now + max_age_seconds``, and the sliding renewal does not go past it. None means no maximum other than ``dbm.SESSION_ABSOLUTE_MAX_AGE``. The row keeps only ``dbm.hash_session_token`` of the returned token, as ``session_token`` and as ``nonce`` (v89); the ``nonce`` stays the same when the token rotates (``session_nonce`` gives it).
     """
     if scope not in SESSION_SCOPES:
         raise ValueError(f"unknown session scope: {scope!r}")
@@ -1342,14 +1349,15 @@ def create_account_session(
     when = time.time() if now is None else now
     ttl = dbm.SESSION_TTL if ttl_seconds is None else float(ttl_seconds)
     max_expires_at = None if max_age_seconds is None else when + float(max_age_seconds)
-    expires_at = when + ttl if max_expires_at is None else min(when + ttl, max_expires_at)
+    expires_at = min(when + ttl, when + dbm.SESSION_ABSOLUTE_MAX_AGE) if max_expires_at is None else min(when + ttl, max_expires_at)
     token = secrets.token_urlsafe(32)
+    digest = dbm.hash_session_token(token)
     try:
         if replace_token:
-            conn.execute("DELETE FROM auth_sessions WHERE session_token=?", (replace_token,))
+            conn.execute("DELETE FROM auth_sessions WHERE session_token=?", (dbm.hash_session_token(replace_token),))
         conn.execute(
             "INSERT INTO auth_sessions (nonce, session_token, approved, created_at, expires_at, scope, account_id, authenticated_at, max_expires_at) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?)",
-            (token, token, when, expires_at, scope, account_id, when, max_expires_at),
+            (digest, digest, when, expires_at, scope, account_id, when, max_expires_at),
         )
     except BaseException:
         conn.rollback()
@@ -1372,10 +1380,11 @@ def validate_session_binding(
     if not dbm.plausible_session_token(token) or not scopes:
         return None
     ph = ",".join("?" for _ in scopes)
+    digest = dbm.hash_session_token(token)
     row = conn.execute(
-        f"SELECT nonce, expires_at, scope, account_id, authenticated_at, max_expires_at FROM auth_sessions "
+        f"SELECT nonce, expires_at, scope, account_id, authenticated_at, max_expires_at, created_at FROM auth_sessions "
         f"WHERE session_token=? AND approved=1 AND scope IN ({ph})",
-        (token, *scopes),
+        (digest, *scopes),
     ).fetchone()
     now = time.time()
     if row is None or row["expires_at"] is None or row["expires_at"] < now:
@@ -1383,14 +1392,18 @@ def validate_session_binding(
     # The fixed maximum age of a session from an IdP sign-in ends it, whatever `expires_at` says: no writer of `expires_at` can pass the maximum.
     if row["max_expires_at"] is not None and row["max_expires_at"] < now:
         return None
+    # The absolute maximum age of each session (v89, security review AUTH-4).
+    if not dbm.session_within_absolute_age(row["created_at"], now):
+        return None
     if row["account_id"] is None:
         return None
     ttl = dbm.SESSION_TTL
     current_expires = float(row["expires_at"])
-    target_expires = min(now + ttl, float(row["max_expires_at"])) if row["max_expires_at"] is not None else now + ttl
+    absolute_end = float(row["created_at"]) + dbm.SESSION_ABSOLUTE_MAX_AGE
+    target_expires = min(now + ttl, absolute_end, float(row["max_expires_at"])) if row["max_expires_at"] is not None else min(now + ttl, absolute_end)
     if not readonly and current_expires < now + (ttl / 2) and target_expires > current_expires:
-        # The renewal goes to min(now + SESSION_TTL, max_expires_at): a session from an IdP sign-in ends at its fixed maximum age.
-        conn.execute("UPDATE auth_sessions SET expires_at=? WHERE session_token=?", (target_expires, token))
+        # The renewal goes to min(now + SESSION_TTL, created_at + SESSION_ABSOLUTE_MAX_AGE, max_expires_at): no session lives past its absolute maximum age, and a session from an IdP sign-in ends at its fixed maximum age.
+        conn.execute("UPDATE auth_sessions SET expires_at=? WHERE session_token=?", (target_expires, digest))
         conn.commit()
     authenticated_at = row["authenticated_at"]
     return CredentialBinding(
@@ -1398,7 +1411,7 @@ def validate_session_binding(
         account_id=int(row["account_id"]),
         authenticated_at=None if authenticated_at is None else float(authenticated_at),
         # nonce는 세션 행의 고정 키다. 교환·회전으로 session_token이 바뀌어도 같은 식별자가 남는다.
-        credential_id=_credential_id(str(row["nonce"])),
+        credential_id=dbm.session_credential_id(str(row["nonce"])),
     )
 
 
@@ -1448,18 +1461,18 @@ def mark_session_authenticated(conn: sqlite3.Connection, token: str, *, now: flo
     when = time.time() if now is None else now
     cur = conn.execute(
         "UPDATE auth_sessions SET authenticated_at=? "
-        "WHERE session_token=? AND approved=1 AND expires_at>=? AND account_id IS NOT NULL",
-        (when, token, when),
+        "WHERE session_token=? AND approved=1 AND expires_at>=? AND account_id IS NOT NULL AND created_at + ? >= ?",
+        (when, dbm.hash_session_token(token), when, dbm.SESSION_ABSOLUTE_MAX_AGE, when),
     )
     conn.commit()
     return cur.rowcount == 1
 
 
 def session_nonce(conn: sqlite3.Connection, token: str) -> str | None:
-    """The ``nonce`` of the session row of a token: the fixed key of the row. None when no row has the token."""
+    """The ``nonce`` of the session row of a token: the fixed key of the row (a digest, v89), which ``idp_sessions.session_nonce`` in auth.db holds. None when no row has the token."""
     if not dbm.plausible_session_token(token):
         return None
-    row = conn.execute("SELECT nonce FROM auth_sessions WHERE session_token=?", (token,)).fetchone()
+    row = conn.execute("SELECT nonce FROM auth_sessions WHERE session_token=?", (dbm.hash_session_token(token),)).fetchone()
     return None if row is None else str(row[0])
 
 
@@ -1476,7 +1489,7 @@ def delete_session(conn: sqlite3.Connection, token: str) -> int:
     """세션 행 하나를 지운다(로그아웃). 형식이 맞지 않는 값은 DB에 묻지 않는다."""
     if not dbm.plausible_session_token(token):
         return 0
-    cur = conn.execute("DELETE FROM auth_sessions WHERE session_token=?", (token,))
+    cur = conn.execute("DELETE FROM auth_sessions WHERE session_token=?", (dbm.hash_session_token(token),))
     conn.commit()
     return int(cur.rowcount)
 
@@ -1485,7 +1498,7 @@ def revoke_other_sessions(conn: sqlite3.Connection, account_id: int, *, keep_tok
     """그 계정의 승인된 세션(부트스트랩 링크 포함) 중 ``keep_token``을 뺀 나머지를 지운다. OAuth·API 토큰은 건드리지 않는다."""
     cur = conn.execute(
         "DELETE FROM auth_sessions WHERE account_id=? AND approved=1 AND session_token IS NOT ?",
-        (account_id, keep_token),
+        (account_id, None if keep_token is None else dbm.hash_session_token(keep_token)),
     )
     conn.commit()
     return int(cur.rowcount)

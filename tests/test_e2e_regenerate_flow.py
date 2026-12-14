@@ -81,7 +81,7 @@ def test_e2e_regenerate_lifecycle(tmp_path: Path, monkeypatch):
     assert rc_detail == 0
 
     conn = dbm.connect(db_file)
-    doc_after_detail = dbm.get_document(conn, doc_id)
+    doc_after_detail = dbm.get_document(conn, doc_id, kb_id=dbm.ANY_KB)
     assert doc_after_detail is not None
     assert dbm.get_document_focus(conn, doc_id) is None
     detail_content = dbm.get_document_detail(conn, doc_id)

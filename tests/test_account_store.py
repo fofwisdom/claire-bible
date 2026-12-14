@@ -210,7 +210,7 @@ def test_account_session_rejects_unknown_scope_and_account(conn: sqlite3.Connect
 
 def test_null_account_id_is_rejected(conn: sqlite3.Connection) -> None:
     tok = acc.create_account_session(conn, account_id=1)
-    conn.execute("UPDATE auth_sessions SET account_id=NULL WHERE session_token=?", (tok,))
+    conn.execute("UPDATE auth_sessions SET account_id=NULL WHERE session_token=?", (dbm.hash_session_token(tok),))
     conn.commit()
     assert acc.validate_session_binding(conn, tok) is None
     assert acc.mark_session_authenticated(conn, tok) is False

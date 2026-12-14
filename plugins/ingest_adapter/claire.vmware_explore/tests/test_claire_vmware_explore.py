@@ -303,6 +303,8 @@ def test_download_enforces_streaming_limit_without_content_length():
 
 
 def test_fetch_video_uses_caption_and_presentation_without_stt(monkeypatch):
+    # The media URL guard of fetch_media resolves host names; this test has no network.
+    monkeypatch.setattr("claire.ingest.fetchers.http.check_url_safety", lambda *_args, **_kwargs: None)
     valid_vtt = (
         "WEBVTT\n\n00:00.000 --> 00:02.000\n"
         "Publisher caption contains enough spoken words"
@@ -360,6 +362,8 @@ def test_fetch_video_uses_caption_and_presentation_without_stt(monkeypatch):
 
 
 def test_fetch_video_combines_stt_and_presentation_when_caption_absent(monkeypatch):
+    # The media URL guard of fetch_media resolves host names; this test has no network.
+    monkeypatch.setattr("claire.ingest.fetchers.http.check_url_safety", lambda *_args, **_kwargs: None)
     from claire.extract.transcript.base import TranscriptResult, TranscriptSegment
 
     class CaptionlessYDL:

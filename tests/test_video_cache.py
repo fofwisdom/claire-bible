@@ -20,6 +20,12 @@ from claire.store.video_cache import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _media_guard_without_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The media URL guard (``video.check_media_url``) resolves host names. These tests use fake hosts and no network: the guard has its own tests in ``tests/test_ingest_local_file_and_media_limits.py``."""
+    monkeypatch.setattr("claire.ingest.fetchers.http.check_url_safety", lambda *_args, **_kwargs: None)
+
+
 
 def test_video_cache_id_extraction():
     url_bc = "https://www.vmware.com/explore/video/6403821842112"

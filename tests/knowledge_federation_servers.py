@@ -17,7 +17,7 @@ from starlette.testclient import TestClient
 
 from claire.collaboration import theme_judgement
 from claire.api import federation_routes, server
-from claire.api.federation_internal import INTERNAL_PREFIX, SIGNATURE_HEADER, TIMESTAMP_HEADER, create_internal_federation_app, ensure_service_key, load_service_key, service_key_path, sign_request
+from claire.api.federation_internal import AUDIENCE_FEDERATION_API, INTERNAL_PREFIX, create_internal_federation_app, ensure_service_key, load_service_key, service_key_path, signed_headers
 from claire.ontology.base import normalize_name
 from claire.store import accounts as accounts_store
 from claire.store import db as dbm
@@ -155,7 +155,7 @@ class KfServer:
         raw = b"" if body is None else json.dumps(body).encode()
         target = f"{INTERNAL_PREFIX}{path}"
         stamp = str(int(self.now))
-        headers = {TIMESTAMP_HEADER: stamp, SIGNATURE_HEADER: sign_request(self._key, method, target, stamp, raw)}
+        headers = signed_headers(self._key, method, target, raw, audience=AUDIENCE_FEDERATION_API, now=float(stamp))
         if body is not None:
             headers["Content-Type"] = "application/json"
         return self.internal_client.request(method, target, content=raw, headers=headers)

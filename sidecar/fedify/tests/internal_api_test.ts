@@ -1,7 +1,7 @@
 // Internal API client against the shared contract fixtures (module interface between the sidecar and Claire).
 
 import assert from "node:assert/strict";
-import { type DeliveryGone, type DeliveryResult, type OpinionObject, type PrivateBlockedItem, type ServerContact, type TimelineObject, CONTRACT_VERSION, ContractError, type InboxEvent, InternalApi, InternalApiError, type QuoteEvent, signRequest, type TimelineEvent } from "../src/internal_api.ts";
+import { type DeliveryGone, type DeliveryResult, type OpinionObject, type PrivateBlockedItem, type ServerContact, type TimelineObject, AUDIENCE_FEDERATION_API, AUDIENCE_SIDECAR, CONTRACT_VERSION, ContractError, type InboxEvent, InternalApi, InternalApiError, NONCE_HEADER, NonceCache, type QuoteEvent, signRequest, type TimelineEvent } from "../src/internal_api.ts";
 import { fakeClaire, fixture, FIXTURE_DIR, fixtureNames, KEY, NOW } from "./fixtures.ts";
 
 function client(fake = fakeClaire(), now = NOW) {
@@ -11,7 +11,39 @@ function client(fake = fakeClaire(), now = NOW) {
 Deno.test("the signature agrees with the vector that the Python code made", async () => {
   const vector = JSON.parse(Deno.readTextFileSync(new URL("federation_signature_vector.json", FIXTURE_DIR)));
   const key = Uint8Array.from(vector.key_hex.match(/../g).map((h: string) => parseInt(h, 16)));
-  assert.equal(await signRequest(key, vector.method, vector.target, vector.timestamp, new TextEncoder().encode(vector.body)), vector.signature);
+  assert.equal(await signRequest(key, vector.audience, vector.method, vector.target, vector.timestamp, vector.nonce, new TextEncoder().encode(vector.body)), vector.signature);
+});
+
+Deno.test("the signature depends on the audience and the nonce", async () => {
+  const body = new TextEncoder().encode("{}");
+  const base = await signRequest(KEY, AUDIENCE_FEDERATION_API, "POST", "/internal/federation/v1/heartbeat", "1800000400", "00".repeat(16), body);
+  assert.notEqual(await signRequest(KEY, AUDIENCE_SIDECAR, "POST", "/internal/federation/v1/heartbeat", "1800000400", "00".repeat(16), body), base);
+  assert.notEqual(await signRequest(KEY, AUDIENCE_FEDERATION_API, "POST", "/internal/federation/v1/heartbeat", "1800000400", "01".repeat(16), body), base);
+});
+
+Deno.test("each call of the client has a new nonce, and the fake Claire refuses a replayed nonce", async () => {
+  const seen: Request[] = [];
+  const fake = fakeClaire();
+  const api = new InternalApi({ key: KEY, transport: (request) => (seen.push(request.clone()), fake.transport(request)), now: () => NOW });
+  await api.config();
+  await api.config();
+  const nonces = seen.map((r) => r.headers.get(NONCE_HEADER));
+  assert.equal(nonces.length, 2);
+  assert.match(nonces[0]!, /^[0-9a-f]{32}$/);
+  assert.notEqual(nonces[0], nonces[1]);
+  const replay = await fake.transport(seen[0]);
+  assert.equal(replay.status, 401);
+});
+
+Deno.test("the nonce cache refuses a replay, forgets a stale nonce, and refuses when it is full", () => {
+  const cache = new NonceCache(60, 2);
+  assert.equal(cache.accept("a".repeat(32), 1000, 1000), "accepted");
+  assert.equal(cache.accept("a".repeat(32), 1000, 1030), "replayed");
+  assert.equal(cache.accept("b".repeat(32), 1000, 1030), "accepted");
+  assert.equal(cache.accept("c".repeat(32), 1000, 1030), "full");
+  // After the timestamp is stale (1000 + 60 < 1061), the entries go away.
+  assert.equal(cache.accept("c".repeat(32), 1061, 1061), "accepted");
+  assert.equal(cache.size, 1);
 });
 
 Deno.test("each fixture has a test in this file", () => {

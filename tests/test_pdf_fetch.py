@@ -153,17 +153,8 @@ def test_fetch_static_detects_pdf_content_type(monkeypatch):
         content = fake_pdf
         text = ""
 
-    class FakeClient:
-        def __init__(self, *args, **kwargs):
-            pass
-        def __enter__(self):
-            return self
-        def __exit__(self, *args):
-            pass
-        def get(self, url):
-            return FakeResponse()
-
-    monkeypatch.setattr("httpx.Client", FakeClient)
+    # SafeHttpClient.get is the network boundary of the static step: no DNS lookup and no connection in this test.
+    monkeypatch.setattr("claire.ingest.fetchers.http.SafeHttpClient.get", lambda self, url, **kwargs: FakeResponse())
 
     title, text, links, anchors, err, eff_url, imgs, is_pdf = _fetch_static(
         "https://file.kdb.co.kr/fileView?groupId=F5A76F50&fileId=4E3E5F35"

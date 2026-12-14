@@ -167,7 +167,7 @@ def test_regenerate_components_refetch_and_refetch_full(clean_db, monkeypatch: p
     assert t_budget["new_len"] == 100
 
     conn = dbm.connect(db_file)
-    saved_budget = dbm.get_document(conn, doc_id)
+    saved_budget = dbm.get_document(conn, doc_id, kb_id=dbm.ANY_KB)
     assert len(saved_budget.raw_text) == 100
     conn.close()
 
@@ -185,7 +185,7 @@ def test_regenerate_components_refetch_and_refetch_full(clean_db, monkeypatch: p
     assert t_full["new_len"] == 500
 
     conn = dbm.connect(db_file)
-    saved_full = dbm.get_document(conn, doc_id)
+    saved_full = dbm.get_document(conn, doc_id, kb_id=dbm.ANY_KB)
     assert len(saved_full.raw_text) == 500
     conn.close()
 

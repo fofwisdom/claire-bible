@@ -71,6 +71,14 @@ class SlideRendererPort(Protocol):
         """Render the guidance HTML page when a presentation is not ready."""
         ...
 
+    def validate_presentation_style(self, theme: str, transition: str) -> None:
+        """Raise ``ValueError`` when the reveal.js theme or transition is not a known value."""
+        ...
+
+    def nonce_trusted_deck_scripts(self, html_content: str, nonce: str) -> str:
+        """Give the script nonce only to the scripts of the converter and the HUD, never to a script inside the slides."""
+        ...
+
 
 @runtime_checkable
 class WebUIRendererPort(Protocol):

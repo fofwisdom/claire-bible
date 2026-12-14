@@ -22,6 +22,7 @@ from ._context import (
     reject_retired_params,
     resolve_personal_kb_context,
 )
+from ..extraction_rate_limit import ExtractionBucket, check_extraction_rate
 from .errors import V1Error, v1_endpoint
 from .pagination import decode_number_cursor, encode_number_cursor, paginated_payload, parse_limit
 from .schemas import (
@@ -72,6 +73,13 @@ def _parse_optional_int(raw: str | None, name: str) -> int | None:
         raise V1Error(400, f"invalid_{name}", f"{name} must be an integer") from exc
 
 
+def _enforce_extraction_rate(ctx: V1Context, bucket: ExtractionBucket, principal: Any) -> None:
+    """Count one agent extraction call for the grant of ``principal`` (security review LLM-2); raise 429 ``rate_limited`` when the limit of ``bucket`` is reached."""
+    limited = check_extraction_rate(bucket, principal, db_file=ctx.settings.db_file)
+    if limited is not None:
+        raise V1Error(429, "rate_limited", limited.message, details={"bucket": limited.bucket, "limit": limited.limit, "window_seconds": limited.window_seconds, "retry_after_seconds": limited.retry_after_seconds}, headers={"Retry-After": str(limited.retry_after_seconds)})
+
+
 def build_extraction_handlers(ctx: V1Context) -> dict[str, Any]:
     """Build Starlette handlers for v1 client-extraction endpoints."""
 
@@ -88,6 +96,7 @@ def build_extraction_handlers(ctx: V1Context) -> dict[str, Any]:
         kb, kb_settings, _ = resolve_personal_kb_context(ctx, request)
         principal = request.state.claire_principal
         assert principal.account_id is not None
+        _enforce_extraction_rate(ctx, "stage", principal)
         ctype = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
 
         raw_bytes: bytes | None = None
@@ -265,6 +274,7 @@ def build_extraction_handlers(ctx: V1Context) -> dict[str, Any]:
         reject_foreign_kb_input(ctx, request, kb)
         principal = request.state.claire_principal
         assert principal.account_id is not None
+        _enforce_extraction_rate(ctx, "read", principal)
         doc_id = str(request.path_params.get("document_id") or "")
         params = request.query_params
         claim_token = params.get("claim_token")
@@ -417,6 +427,7 @@ def build_extraction_handlers(ctx: V1Context) -> dict[str, Any]:
         req = ExtractionSubmitRequest.model_validate(raw_body)
         principal = request.state.claire_principal
         assert principal.account_id is not None
+        _enforce_extraction_rate(ctx, "submit", principal)
         doc_id = str(request.path_params.get("document_id") or "")
         expected_hash = (req.expected_content_hash or req.content_hash or "").strip()
         account_id = int(principal.account_id)

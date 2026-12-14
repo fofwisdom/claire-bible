@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import httpx
 import pytest
 from starlette.testclient import TestClient
 
@@ -15,7 +16,7 @@ from claire.store import db as dbm
 from tests.auth_helpers import bearer_headers
 
 
-def test_e2e_ingest_limits_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_e2e_ingest_limits_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mock_guarded_client):
     """E2E test: update limits via API and verify the ingestion pipeline respects new limits."""
     data_dir = tmp_path / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -38,6 +39,17 @@ def test_e2e_ingest_limits_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyP
         provider="mock",
     )
 
+    # The API fetches the documents from a web address (a network payload never names a local file, docs/implementation/INGESTION.md §2.1). The body of each page is one paragraph of 10,000 characters.
+    bodies = {"/doc1": "A" * 10000, "/doc2": "B" * 10000}
+
+    def _serve(request: httpx.Request) -> httpx.Response:
+        page = f"<html><head><title>Limits</title></head><body><article><p>{bodies[request.url.path]}</p></article></body></html>"
+        return httpx.Response(200, headers={"content-type": "text/html; charset=utf-8"}, text=page)
+
+    mock_guarded_client("claire.ingest.fetchers.http", _serve)
+    # The test address has no DNS record: the address check of the guard does not run here (tests/test_outbound_http_guard.py tests it).
+    monkeypatch.setattr("claire.ingest.fetchers.http.check_url_safety", lambda *args, **kwargs: None)
+
     app = create_app(settings)
     client = TestClient(app, base_url="http://127.0.0.1:8765")
     headers = bearer_headers(db_file, scope="owner")
@@ -49,19 +61,17 @@ def test_e2e_ingest_limits_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert cfg["limits"]["raw_char_budget"] == 20000
 
     # Step 2: Ingest a 10,000 character file under default 20,000 budget
-    sample_file1 = tmp_path / "doc1.txt"
-    sample_file1.write_text("A" * 10000, encoding="utf-8")
 
     ingest_resp1 = client.post(
         "/ingest",
         headers=headers,
-        json={"payload": str(sample_file1), "extraction_mode": "provider", "renditions": []},
+        json={"payload": "https://docs.example/doc1", "extraction_mode": "provider", "renditions": []},
     )
     assert ingest_resp1.status_code == 200
     doc_id1 = ingest_resp1.json()["document_id"]
 
     conn = dbm.connect(db_file)
-    doc1 = dbm.get_document(conn, doc_id1)
+    doc1 = dbm.get_document(conn, doc_id1, kb_id=dbm.ANY_KB)
     conn.close()
 
     assert doc1 is not None
@@ -90,19 +100,17 @@ def test_e2e_ingest_limits_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert saved["limits"]["raw_char_budget"] == 4000
 
     # Step 4: Ingest another 10,000 character file under the new 4,000 budget. The budget applies only when the request sets full_content to false (the default is the full content).
-    sample_file2 = tmp_path / "doc2.txt"
-    sample_file2.write_text("B" * 10000, encoding="utf-8")
 
     ingest_resp2 = client.post(
         "/ingest",
         headers=headers,
-        json={"payload": str(sample_file2), "extraction_mode": "provider", "renditions": [], "full_content": False},
+        json={"payload": "https://docs.example/doc2", "extraction_mode": "provider", "renditions": [], "full_content": False},
     )
     assert ingest_resp2.status_code == 200
     doc_id2 = ingest_resp2.json()["document_id"]
 
     conn = dbm.connect(db_file)
-    doc2 = dbm.get_document(conn, doc_id2)
+    doc2 = dbm.get_document(conn, doc_id2, kb_id=dbm.ANY_KB)
     conn.close()
 
     assert doc2 is not None

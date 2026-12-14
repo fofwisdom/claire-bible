@@ -16,6 +16,12 @@ from claire.ontology.base import Document
 from claire.telegram.bot import classify_input
 
 
+@pytest.fixture(autouse=True)
+def _media_guard_without_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The media URL guard (``video.check_media_url``) resolves host names. These tests use fake hosts and no network: the guard has its own tests in ``tests/test_ingest_local_file_and_media_limits.py``."""
+    monkeypatch.setattr("claire.ingest.fetchers.http.check_url_safety", lambda *_args, **_kwargs: None)
+
+
 MINIO_VIDEO_URL = (
     "https://orb.etevers.tech/minio/api/v1/buckets/asset/objects/download"
     "?prefix=files/snsPost/c25871c7-6c0a-4930-a5a9-f8eff59b5008/a938aae0-943a-4f50-bdb8-ffbf6688aee3.mp4"

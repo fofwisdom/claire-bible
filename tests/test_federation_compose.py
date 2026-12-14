@@ -231,11 +231,11 @@ def _service_block(name: str, service: str) -> str:
 def test_media_service_text_has_only_permitted_mounts_and_no_env_file(name):
     block = _service_block(name, "media")
     sources = re.findall(r'source:\s*"?([^"\n]+)"?', block)
-    assert [source.rsplit("}", 1)[-1] for source in sources] == ["/media_staging", "/auth/fedify_service.key", "/media"]
+    assert [source.rsplit("}", 1)[-1] for source in sources] == ["/media_staging", "/auth/media_service.key", "/media"]
     assert sources[2].startswith("${CB_LOG_DIR:?")
     assert block.count("create_host_path: false") == 3
     assert "read_only: true" in block
-    for forbidden in ("claire.db", "/app/data", "/app/vault", "env_file", "ports:", ".gemini", ".codex", "/host-bin"):
+    for forbidden in ("claire.db", "/app/data", "/app/vault", "env_file", "ports:", ".gemini", ".codex", "/host-bin", "fedify_service.key", "bot_service.key"):
         assert forbidden not in block
 
 
@@ -271,11 +271,11 @@ def test_compose_model_hardens_media_daemon_and_isolates_network(dev, data_dir):
     mounts = {volume["target"]: volume for volume in media["volumes"]}
     assert {target: volume["source"] for target, volume in mounts.items()} == {
         "/staging": str(data / "media_staging"),
-        "/data/auth/fedify_service.key": str(data / "auth" / "fedify_service.key"),
+        "/data/auth/media_service.key": str(data / "auth" / "media_service.key"),
         "/logs": str(log / "media"),
     }
     assert all(volume["type"] == "bind" and volume["bind"]["create_host_path"] is False for volume in mounts.values())
-    assert mounts["/data/auth/fedify_service.key"]["read_only"] is True
+    assert mounts["/data/auth/media_service.key"]["read_only"] is True
 
     assert media["user"] == "1000:1000"
     assert "env_file" not in media
@@ -287,12 +287,12 @@ def test_compose_model_hardens_media_daemon_and_isolates_network(dev, data_dir):
     assert media["mem_limit"] and media["cpus"] and media["pids_limit"]
     assert set(media["networks"]) == {"media_internal"}
     assert model["networks"]["media_internal"]["internal"] is True
-    assert media["environment"]["CLAIRE_MEDIA_KEY_FILE"] == "/data/auth/fedify_service.key"
+    assert media["environment"]["CLAIRE_MEDIA_KEY_FILE"] == "/data/auth/media_service.key"
     assert media["environment"]["CLAIRE_MEDIA_LOG_FILE"] == "/logs/media.log"
     assert media["depends_on"]["api"]["condition"] == "service_healthy"
     assert api["environment"]["CLAIRE_MEDIA_DAEMON_URL"] == "http://media:8792"
     assert api["environment"]["CLAIRE_MEDIA_STAGING_DIR"] == "/app/data/media_staging"
-    assert api["environment"]["CLAIRE_MEDIA_KEY_FILE"] == "/app/data/auth/fedify_service.key"
+    assert api["environment"]["CLAIRE_MEDIA_KEY_FILE"] == "/app/data/auth/media_service.key"
 
 
 @pytest.mark.skipif(DOCKER is None, reason="docker is not installed")

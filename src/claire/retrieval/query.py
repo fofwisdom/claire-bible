@@ -94,7 +94,7 @@ def search(
 
     def _get_ent(eid: str) -> Entity | None:
         if eid not in ent_cache:
-            ent_cache[eid] = dbm.get_entity(conn, eid, kb_id=kb_id)
+            ent_cache[eid] = dbm.get_entity(conn, eid, kb_id=dbm.kb_or_any(kb_id))
         return ent_cache[eid]
 
     def _is_visible_ent(ent: Entity | None) -> bool:
@@ -103,7 +103,7 @@ def search(
     # 1) FTS 후보
     fts_limit = max(20, limit)
     max_fts_limit = max(20000, limit * 10)
-    fts_ids = dbm.fts_search(conn, query, limit=fts_limit, kb_id=kb_id)
+    fts_ids = dbm.fts_search(conn, query, limit=fts_limit, kb_id=dbm.kb_or_any(kb_id))
     if not include_hidden and hidden_doc_ids and limit > 0:
         while len(fts_ids) >= fts_limit and fts_limit < max_fts_limit:
             if sum(1 for eid in fts_ids if _is_visible_ent(_get_ent(eid))) >= limit:
@@ -112,7 +112,7 @@ def search(
             if next_limit <= fts_limit:
                 break
             fts_limit = next_limit
-            fts_ids = dbm.fts_search(conn, query, limit=fts_limit, kb_id=kb_id)
+            fts_ids = dbm.fts_search(conn, query, limit=fts_limit, kb_id=dbm.kb_or_any(kb_id))
 
     # 2) 벡터 후보 (embed_provider 가 임베딩 가능하고 active space가 EOS 퇴역이 아닐 때만)
     vec_ranked: list[tuple[str, float]] = []
@@ -233,7 +233,7 @@ def _build_context(
         lines.append(f"{_mark(e.worldview)}[{e.name}] (type={e.type})")
         if _has_observation_propositions(conn, e.id, kb_id):
             obs_props = []
-            for p in dbm.list_entity_propositions(conn, e.id, kb_id=kb_id, include_superseded=False, include_inferred=include_inferred, as_of=norm_as_of, direction="subject"):
+            for p in dbm.list_entity_propositions(conn, e.id, kb_id=dbm.kb_or_any(kb_id), include_superseded=False, include_inferred=include_inferred, as_of=norm_as_of, direction="subject"):
                 if p.get("predicate") != "observation" or not p.get("literal_text"):
                     continue
                 raw_ev = p.get("evidence") or []
@@ -257,7 +257,7 @@ def _build_context(
         rel_emitted = 0
         for r in active_relations(conn, kb_id=kb_id, entity_id=e.id, include_inferred=include_inferred, as_of=norm_as_of, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids):
             other_id = r["target_id"] if r["source_id"] == e.id else r["source_id"]
-            other = dbm.get_entity(conn, other_id, kb_id=kb_id)
+            other = dbm.get_entity(conn, other_id, kb_id=dbm.kb_or_any(kb_id))
             if other:
                 if not include_hidden and hidden_doc_ids and other.sources:
                     if not any(s not in hidden_doc_ids for s in other.sources):

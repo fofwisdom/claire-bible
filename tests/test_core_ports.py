@@ -57,6 +57,12 @@ class _FakeSlideRenderer:
     def render_unready_presentation_page(self, *, title: str, status: str, back_url: str | None = None, error_message: str | None = None) -> str:
         return f"<html>{title}:{status}</html>"
 
+    def validate_presentation_style(self, theme: str, transition: str) -> None:
+        return None
+
+    def nonce_trusted_deck_scripts(self, html_content: str, nonce: str) -> str:
+        return html_content
+
 
 class _FakeWebUIRenderer:
     def __init__(self, root: Path) -> None:
@@ -166,6 +172,8 @@ def test_real_render_modules_satisfy_port_protocols() -> None:
         find_asciidoctor_executable = staticmethod(converter.find_asciidoctor_executable)
         inject_hud_toolbar = staticmethod(hud.inject_hud_toolbar)
         render_unready_presentation_page = staticmethod(views.render_unready_presentation_page)
+        validate_presentation_style = staticmethod(preprocessor.validate_presentation_style)
+        nonce_trusted_deck_scripts = staticmethod(hud.nonce_trusted_deck_scripts)
 
     class _RealWebUIAdapter:
         static_dir = bible.STATIC_DIR

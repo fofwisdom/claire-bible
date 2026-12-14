@@ -464,7 +464,7 @@ def test_ingest_queue_retry_auth_conflict_and_background_dispatch(tmp_path: Path
 
     conn = dbm.connect_existing(world.db_file, readonly=True)
     try:
-        row = dbm.get_inbox(conn, alice_err_id)
+        row = dbm.get_inbox(conn, alice_err_id, kb_id=dbm.ANY_KB)
         assert row is not None
         assert row["status"] == "received"
         assert row["error"] is None
@@ -505,7 +505,7 @@ def test_ingest_queue_retry_records_error_when_background_task_raises(tmp_path: 
         while time.monotonic() < deadline:
             conn = dbm.connect_existing(world.db_file, readonly=True)
             try:
-                row = dbm.get_inbox(conn, inbox_id)
+                row = dbm.get_inbox(conn, inbox_id, kb_id=dbm.ANY_KB)
                 assert row is not None
                 status_now = str(row["status"])
                 err_now = row["error"]
@@ -669,10 +669,10 @@ def test_ingest_queue_cancel_inbox_and_purge_document_flow(tmp_path: Path) -> No
 
     conn = dbm.connect_existing(world.db_file, readonly=True)
     try:
-        assert dbm.get_inbox(conn, q_id) is None
-        assert dbm.get_inbox(conn, err_id) is None
-        assert dbm.get_inbox(conn, staged_id) is None
-        assert dbm.get_inbox(conn, done_id) is None
+        assert dbm.get_inbox(conn, q_id, kb_id=dbm.ANY_KB) is None
+        assert dbm.get_inbox(conn, err_id, kb_id=dbm.ANY_KB) is None
+        assert dbm.get_inbox(conn, staged_id, kb_id=dbm.ANY_KB) is None
+        assert dbm.get_inbox(conn, done_id, kb_id=dbm.ANY_KB) is None
         assert conn.execute("SELECT 1 FROM documents WHERE id IN ('doc-staged', 'doc-done')").fetchone() is None
         assert conn.execute("SELECT 1 FROM purged_tombstones WHERE id=?", (f"inbox:{err_id}",)).fetchone() is not None
         assert conn.execute("SELECT 1 FROM purged_tombstones WHERE id='doc-done'").fetchone() is not None
@@ -798,7 +798,7 @@ def test_ingest_queue_cancel_queues_when_active_job_running_and_drains_after(tmp
     after_conn = dbm.connect_existing(world.db_file, readonly=True)
     try:
         assert dbm.get_document(after_conn, "doc-err-partial", kb_id=world.alice_kb_id) is None
-        assert dbm.get_inbox(after_conn, err_doc_inbox_id) is None
+        assert dbm.get_inbox(after_conn, err_doc_inbox_id, kb_id=dbm.ANY_KB) is None
     finally:
         after_conn.close()
 

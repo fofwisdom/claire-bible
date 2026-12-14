@@ -24,7 +24,7 @@ from ..store import accounts as accounts_store
 from ..store import db as dbm
 from ..store import kb_collab
 from ..store.knowledge_base import KnowledgeBaseNotFound, get_kb_manager
-from .federation_internal import SignedRequestMiddleware
+from .federation_internal import AUDIENCE_BOT_API, SignedRequestMiddleware
 
 __all__ = [
     "BOT_INTERNAL_PREFIX",
@@ -226,4 +226,4 @@ def create_internal_bot_app(settings: Any, *, now: Callable[[], float] = time.ti
         routes=[Mount(BOT_INTERNAL_PREFIX, routes=_bot_internal_routes(settings))],
         exception_handlers={HTTPException: _http_error, Exception: _server_error},
     )
-    return SignedRequestMiddleware(starlette_app, bot_service_key_path(settings.data_dir), now=now)
+    return SignedRequestMiddleware(starlette_app, bot_service_key_path(settings.data_dir), audience=AUDIENCE_BOT_API, now=now)

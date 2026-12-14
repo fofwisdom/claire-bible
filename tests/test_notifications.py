@@ -279,10 +279,10 @@ def _session_of(world, name: str) -> tuple[dict[str, str], str]:
     token = headers["Cookie"].split("=", 1)[1]
     conn = dbm.connect_existing(world.db_file, readonly=True)
     try:
-        nonce = conn.execute("SELECT nonce FROM auth_sessions WHERE session_token=?", (token,)).fetchone()[0]
+        nonce = conn.execute("SELECT nonce FROM auth_sessions WHERE session_token=?", (dbm.hash_session_token(token),)).fetchone()[0]
     finally:
         conn.close()
-    return headers, accounts_store._credential_id(str(nonce))
+    return headers, dbm.session_credential_id(str(nonce))
 
 
 def _request(world, headers: dict[str, str], method: str, path: str, **kwargs: Any):

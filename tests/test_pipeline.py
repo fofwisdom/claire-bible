@@ -204,7 +204,7 @@ def test_same_canonical_url_updates_in_place(tmp_path: Path):
     assert r2.updated is True and not r2.duplicate
     assert r2.document_id == doc_id                  # 같은 문서 in-place
     assert dbm.counts(conn)["documents"] == 1         # 중복 노드 안 생김
-    row = dbm.get_document_row(conn, doc_id)
+    row = dbm.get_document_row(conn, doc_id, kb_id=dbm.ANY_KB)
     assert row["content_hash"] == "h2" and row["title"] == "v2"
 
 
@@ -303,7 +303,7 @@ def test_existing_node_gets_linked_across_documents():
     assert r2.entities_linked == 1
     assert r2.entities_created == 0
     assert dbm.counts(conn)["entities"] == 1  # 수렴
-    ent = dbm.all_entities(conn)[0]
+    ent = dbm.all_entities(conn, kb_id=dbm.ANY_KB)[0]
     assert "from doc1" in ent.observations and "from doc2" in ent.observations
     assert len(ent.sources) == 2
 
@@ -337,7 +337,7 @@ def test_relation_domain_range_rejection_and_proposal():
     assert rep.relations_added >= 1      # forks_from(provisional) 적재
     assert rep.proposals >= 1            # gadget + forks_from 제안 기록
     # provisional 엔티티 플래그
-    gz = [e for e in dbm.all_entities(conn) if e.name == "ThingZ"][0]
+    gz = [e for e in dbm.all_entities(conn, kb_id=dbm.ANY_KB) if e.name == "ThingZ"][0]
     assert gz.provisional
 
 
@@ -384,7 +384,7 @@ def test_ingest_detail_failure_recorded():
     assert "Detail rendering timed out" in summary
 
     # DB에 문서는 저장되었지만 detail 은 비어있어야 함
-    stored = dbm.get_document(conn, rep.document_id)
+    stored = dbm.get_document(conn, rep.document_id, kb_id=dbm.ANY_KB)
     assert stored is not None
     assert dbm.get_document_detail(conn, rep.document_id) is None
 
@@ -426,7 +426,7 @@ def _watch_columns(conn: sqlite3.Connection, doc_id: str | None) -> tuple:
 
 def _lineage_stages(conn: sqlite3.Connection, doc_id: str | None) -> list[str]:
     assert doc_id is not None
-    doc = dbm.get_document(conn, doc_id)
+    doc = dbm.get_document(conn, doc_id, kb_id=dbm.ANY_KB)
     assert doc is not None
     return [ev["stage"] for ev in doc.meta["model_lineage"]["stages"]]
 
@@ -443,7 +443,7 @@ def test_api_watch_step_writes_with_the_one_writer_and_records_the_lineage_stage
     stages = _lineage_stages(conn, rep.document_id)
     assert stages.count("classify_watch") == 1
     assert rep.document_id is not None
-    stored = dbm.get_document(conn, rep.document_id)
+    stored = dbm.get_document(conn, rep.document_id, kb_id=dbm.ANY_KB)
     assert stored is not None and rep.model_lineage == stored.meta["model_lineage"]
     conn.close()
 
@@ -523,7 +523,7 @@ def test_provider_port_gives_the_provider_the_request_of_the_one_builder(tmp_pat
     assert (port.calls_provider, port.no_answer_status, port.judgement_record()) == (True, "error", None)
     content = es.ExtractionContent(summary="s", entities=[ExtractedEntity(name="Acme Holdings", type="Org", worldview="fictional", observations=["A holding"])], relations=[])
     plan = es.plan_extraction(conn, content, kb_id=0, document=es.DocumentRef(id=doc.id, title=doc.title, content_hash=doc.content_hash))
-    cand = dbm.get_entity(conn, "ent_cand")
+    cand = dbm.get_entity(conn, "ent_cand", kb_id=dbm.ANY_KB)
     assert cand is not None
     judge = port.same_entity_fn(plan, plan.entities[0], {})
     assert judge is not None and judge("Acme Holdings", "Org", ["A holding"], cand, ["AH"]) is False

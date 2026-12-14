@@ -92,7 +92,7 @@ def mock_guarded_client(monkeypatch: pytest.MonkeyPatch):
 
     def _install(module_path: str, handler) -> None:
         def _factory(**kwargs):
-            for key in ("allow_private_networks", "private_network_allowlist", "transport"):
+            for key in ("allow_private_networks", "private_network_allowlist", "transport", "max_body_bytes", "deadline_seconds"):
                 kwargs.pop(key, None)
             return httpx.Client(transport=httpx.MockTransport(handler), **kwargs)
 

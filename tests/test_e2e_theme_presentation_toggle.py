@@ -47,9 +47,9 @@ def test_e2e_theme_presentation_toggle_lifecycle(tmp_path: Path, monkeypatch):
     # 1. Initialize Theme 0 database (default)
     conn0 = dbm.connect(s.db_file)
     dbm.init_db(conn0)
-    doc0 = Document(id="doc-0", url="https://example.com/doc0", title="Theme 0 Doc")
+    doc0 = Document(id="doc_0e0000000000", url="https://example.com/doc0", title="Theme 0 Doc")
     dbm.insert_document(conn0, doc0)
-    dbm.set_document_detail(conn0, "doc-0", detail="= Title 0\n== Slide\nBody 0", format="adoc")
+    dbm.set_document_detail(conn0, "doc_0e0000000000", detail="= Title 0\n== Slide\nBody 0", format="adoc")
     conn0.commit()
     conn0.close()
     owner_headers = bearer_headers(s, scope="owner")
@@ -61,17 +61,17 @@ def test_e2e_theme_presentation_toggle_lifecycle(tmp_path: Path, monkeypatch):
 
     conn1 = dbm.connect(t1.db_path)
     dbm.init_db(conn1)
-    doc1 = Document(id="doc-1", url="https://example.com/doc1", title="Theme 1 Doc")
+    doc1 = Document(id="doc_0e0000000001", url="https://example.com/doc1", title="Theme 1 Doc")
     dbm.insert_document(conn1, doc1, kb_id=t1.id)
-    dbm.set_document_detail(conn1, "doc-1", detail="= Title 1\n== Slide\nBody 1", format="adoc", kb_id=t1.id)
+    dbm.set_document_detail(conn1, "doc_0e0000000001", detail="= Title 1\n== Slide\nBody 1", format="adoc", kb_id=t1.id)
     conn1.commit()
     conn1.close()
 
     conn2 = dbm.connect(t2.db_path)
     dbm.init_db(conn2)
-    doc2 = Document(id="doc-2", url="https://example.com/doc2", title="Theme 2 Doc")
+    doc2 = Document(id="doc_0e0000000002", url="https://example.com/doc2", title="Theme 2 Doc")
     dbm.insert_document(conn2, doc2, kb_id=t2.id)
-    dbm.set_document_detail(conn2, "doc-2", detail="= Title 2\n== Slide\nBody 2", format="adoc", kb_id=t2.id)
+    dbm.set_document_detail(conn2, "doc_0e0000000002", detail="= Title 2\n== Slide\nBody 2", format="adoc", kb_id=t2.id)
     conn2.commit()
     conn2.close()
 
@@ -79,35 +79,36 @@ def test_e2e_theme_presentation_toggle_lifecycle(tmp_path: Path, monkeypatch):
     with TestClient(app, base_url=s.public_url, raise_server_exceptions=False) as client:
         # Step 3: Verify initial presentation gating per theme
         # Theme 0 -> 403 Forbidden
-        res0 = client.get("/document/presentation?id=doc-0", headers=owner_headers)
+        res0 = client.get("/document/presentation?id=doc_0e0000000000", headers=owner_headers)
         assert res0.status_code == 403
         assert "비활성화" in res0.json()["detail"]
 
         # Theme 1 -> 200 OK (auto-resolved to Theme 1 database)
-        res1 = client.get(kb_url(s, 1, "/document/presentation") + "?id=doc-1", headers=owner_headers)
+        res1 = client.get(kb_url(s, 1, "/document/presentation") + "?id=doc_0e0000000001", headers=owner_headers)
         assert res1.status_code == 200
         assert res1.json()["status"] == "not_created"
 
-        # Theme 2 -> 403 Forbidden (auto-resolved to Theme 2 database)
-        res2 = client.get("/document/presentation?id=doc-2", headers=owner_headers)
+        # Theme 2 -> 403 Forbidden (the path selects Theme 2; a document of another knowledge base is not found)
+        assert client.get("/document/presentation?id=doc_0e0000000002", headers=owner_headers).status_code == 404
+        res2 = client.get(kb_url(s, t2.id, "/document/presentation") + "?id=doc_0e0000000002", headers=owner_headers)
         assert res2.status_code == 403
         assert "비활성화" in res2.json()["detail"]
 
         # Step 4: Verify HTML guidance pages (/p/presentation)
-        page0 = client.get(f"/p/presentation?id=doc-0&kb={kb_number(s, 0)}")
+        page0 = client.get(f"/p/presentation?id=doc_0e0000000000&kb={kb_number(s, 0)}")
         assert page0.status_code == 403
         assert "기능 비활성" in page0.text
 
-        page1 = client.get(f"/p/presentation?id=doc-1&kb={kb_number(s, 1)}")
+        page1 = client.get(f"/p/presentation?id=doc_0e0000000001&kb={kb_number(s, 1)}")
         assert page1.status_code == 404
         assert "프레젠테이션이 아직 생성되지 않았습니다" in page1.text
 
         # Step 5: Test share tokens and presentation gating
-        share_res0 = client.post("/share", json={"doc_id": "doc-0"}, headers=owner_headers)
+        share_res0 = client.post("/share", json={"doc_id": "doc_0e0000000000"}, headers=owner_headers)
         assert share_res0.status_code == 200
         token0 = share_res0.json()["token"]
 
-        share_res1 = client.post(kb_url(s, 1, "/share"), json={"doc_id": "doc-1"}, headers=owner_headers)
+        share_res1 = client.post(kb_url(s, 1, "/share"), json={"doc_id": "doc_0e0000000001"}, headers=owner_headers)
         assert share_res1.status_code == 200
         token1 = share_res1.json()["token"]
 
@@ -141,11 +142,11 @@ def test_e2e_theme_presentation_toggle_lifecycle(tmp_path: Path, monkeypatch):
         assert patch1.json()["knowledge_base"]["presentation_enabled"] is False
 
         # Verify inverted access
-        res0_after = client.get("/document/presentation?id=doc-0", headers=owner_headers)
+        res0_after = client.get("/document/presentation?id=doc_0e0000000000", headers=owner_headers)
         assert res0_after.status_code == 200
         assert res0_after.json()["status"] == "not_created"
 
-        res1_after = client.get(kb_url(s, 1, "/document/presentation") + "?id=doc-1", headers=owner_headers)
+        res1_after = client.get(kb_url(s, 1, "/document/presentation") + "?id=doc_0e0000000001", headers=owner_headers)
         assert res1_after.status_code == 403
 
         share_page1_after = client.get(f"/p/presentation?s={token1}")
@@ -159,6 +160,6 @@ def test_e2e_theme_presentation_toggle_lifecycle(tmp_path: Path, monkeypatch):
         assert rc == 0
 
         # Verify access restored via client
-        res1_restored = client.get(kb_url(s, 1, "/document/presentation") + "?id=doc-1", headers=owner_headers)
+        res1_restored = client.get(kb_url(s, 1, "/document/presentation") + "?id=doc_0e0000000001", headers=owner_headers)
         assert res1_restored.status_code == 200
         assert res1_restored.json()["status"] == "not_created"

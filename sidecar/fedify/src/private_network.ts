@@ -140,7 +140,7 @@ function parseIpv4Octets(address: string): [number, number, number, number] | nu
   return [octets[0], octets[1], octets[2], octets[3]];
 }
 
-function classifyIpv4Octets(a: number, b: number, c: number, _d: number): IpClass {
+function classifyIpv4Octets(a: number, b: number, c: number, d: number): IpClass {
   // Strictly prohibited IPv4 ranges (Section 3.3).
   if (a === 0) return "strictly_prohibited"; // 0.0.0.0/8 Unspecified
   if (a === 127) return "strictly_prohibited"; // 127.0.0.0/8 Loopback
@@ -151,6 +151,7 @@ function classifyIpv4Octets(a: number, b: number, c: number, _d: number): IpClas
   if (a === 198 && b === 51 && c === 100) return "strictly_prohibited"; // 198.51.100.0/24 Documentation
   if (a === 203 && b === 0 && c === 113) return "strictly_prohibited"; // 203.0.113.0/24 Documentation
   if (a >= 224) return "strictly_prohibited"; // 224.0.0.0/4 Multicast and 240.0.0.0/4 Reserved + Broadcast
+  if (a === 100 && b === 100 && c === 100 && d === 200) return "strictly_prohibited"; // 100.100.100.200 Alibaba Cloud metadata (inside 100.64.0.0/10)
 
   // Permitted private IPv4 ranges (Section 3.3).
   if (a === 10) return "permitted_private"; // 10.0.0.0/8 RFC 1918
@@ -215,6 +216,8 @@ export function classifyIpAddress(rawAddress: string): IpClass {
     if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff) {
       return classifyIpv4Octets(g[6] >> 8, g[6] & 0xff, g[7] >> 8, g[7] & 0xff);
     }
+    // fd00:ec2::254 is the AWS metadata service over IPv6 (inside fc00::/7).
+    if (g[0] === 0xfd00 && g[1] === 0x0ec2 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0 && g[6] === 0 && g[7] === 0x0254) return "strictly_prohibited";
     // IPv6 Unique Local Address (fc00::/7) is permitted_private.
     if ((g[0] & 0xfe00) === 0xfc00) return "permitted_private";
     // All remaining non-global ranges outside 2000::/3 (including ::1, ::, fe80::/10, ff00::/8, 100::/64, fec0::/10, ::/96, 64:ff9b::/96, 64:ff9b:1::/48) are strictly_prohibited.
@@ -228,6 +231,55 @@ export function classifyIpAddress(rawAddress: string): IpClass {
     return "public";
   }
   return "strictly_prohibited";
+}
+
+// True for the addresses that stay blocked also when the development switch permits all private addresses (allowAllPrivate): link-local (with the IMDS address 169.254.169.254), the unspecified address, and the cloud metadata addresses 100.100.100.200 and fd00:ec2::254. Loopback is permitted by the development switch: a development server listens on a loopback address by default (docs/implementation/EXTERNAL_ACCESS.md), and its self-check requests its own public origin. An IPv4-mapped IPv6 address is checked as its IPv4 address; an address that does not parse is blocked.
+export function isAlwaysBlockedAddress(rawAddress: string): boolean {
+  const trimmed = rawAddress.trim();
+  const unbracketed = trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
+  if (unbracketed.includes("%")) return true;
+  let octets: [number, number, number, number] | null = null;
+  const family = isIP(unbracketed);
+  if (family === 4) {
+    octets = parseIpv4Octets(unbracketed);
+    if (octets === null) return true;
+  } else if (family === 6) {
+    const g = parseIpv6Groups(unbracketed);
+    if (g === null) return true;
+    if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff) {
+      octets = [g[6] >> 8, g[6] & 0xff, g[7] >> 8, g[7] & 0xff];
+    } else {
+      const unspecified = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0 && g[6] === 0 && g[7] === 0;
+      const linkLocal = (g[0] & 0xffc0) === 0xfe80;
+      const awsMetadata = g[0] === 0xfd00 && g[1] === 0x0ec2 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0 && g[6] === 0 && g[7] === 0x0254;
+      return unspecified || linkLocal || awsMetadata;
+    }
+  } else {
+    return true;
+  }
+  const [a, b, c, d] = octets;
+  return a === 0 || (a === 169 && b === 254) || (a === 100 && b === 100 && c === 100 && d === 200);
+}
+
+// The development switch (allowAllPrivate) permits each address (loopback too) except the ones of isAlwaysBlockedAddress. Throws Fedify's UrlError for such an address of `hostname` (an IP literal, or each address that the resolver gives).
+async function checkDevelopmentAddresses(hostname: string, resolve: DnsResolver, canResolve: () => boolean): Promise<HostAddressVerdict> {
+  const literal = hostname.startsWith("[") && hostname.endsWith("]") ? hostname.slice(1, -1) : hostname;
+  if (isIP(literal) !== 0) {
+    if (isAlwaysBlockedAddress(literal)) throw new UrlError(`Disallowed link-local or metadata address ${literal}`, { reason: "disallowed" });
+    return { ok: true, addresses: [literal], ipClass: "private" };
+  }
+  if (!canResolve()) return { ok: true, addresses: [], ipClass: "private" };
+  let found: readonly DnsAddress[];
+  try {
+    found = await resolve(literal);
+  } catch {
+    throw new UrlError(`DNS lookup failed for ${literal}`, { reason: "dns" });
+  }
+  const addresses = found.map((entry) => entry.address.trim()).filter((address) => address !== "");
+  if (addresses.length === 0) throw new UrlError(`DNS lookup failed for ${literal}`, { reason: "dns" });
+  const blocked = addresses.find((address) => isAlwaysBlockedAddress(address));
+  if (blocked !== undefined) throw new UrlError(`Disallowed link-local or metadata address ${blocked} for ${literal}`, { reason: "disallowed" });
+  return { ok: true, addresses, ipClass: "private" };
 }
 
 // Summarizes DNS lookup results for Related Host Discovery.
@@ -380,9 +432,10 @@ export async function validatePolicyUrl(
   if ((url.protocol !== "https:" && url.protocol !== "http:") || url.hostname === "") {
     throw new UrlError(`Disallowed URL scheme or host: ${url.href}`, { reason: "disallowed" });
   }
-  if (policy.allowAllPrivate) return { ok: true, addresses: [], ipClass: "public" };
   const literal = url.hostname.startsWith("[") && url.hostname.endsWith("]") ? url.hostname.slice(1, -1) : url.hostname;
   const canResolve = options.canResolve ?? (options.resolve !== undefined ? () => true : canResolveNetwork);
+  // The development switch permits private and loopback addresses, but link-local and the metadata addresses stay blocked.
+  if (policy.allowAllPrivate) return await checkDevelopmentAddresses(url.hostname, options.resolve ?? defaultDnsResolver, canResolve);
   if (isIP(literal) === 0 && !canResolve()) {
     return { ok: true, addresses: [], ipClass: "public" };
   }
@@ -433,8 +486,8 @@ export function ssrfGuardFetch(innerFetch: typeof fetch, options: SsrfGuardOptio
       throw new UrlError(`Disallowed URL scheme or host: ${currentUrl.href}`, { reason: "disallowed" });
     }
 
+    // The development switch (allowAllPrivate) does not skip the guard: validatePolicyUrl still blocks link-local and the metadata addresses on each hop.
     const policy = await options.policy();
-    if (policy.allowAllPrivate) return await innerFetch(input, init);
 
     const method = requestMethod(input, init);
     const checkUrl = async (target: URL, targetMethod: string) => {

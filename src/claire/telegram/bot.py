@@ -876,12 +876,11 @@ def _is_allowed(user_id: int | None, settings: Settings | None = None) -> bool:
 async def _post_internal_bot_api(settings, *, path: str, json_body: dict[str, Any], api_label: str, transport=None) -> dict[str, Any]:
     """Call the internal bot API over its HMAC-signed Unix domain socket."""
     import json
-    import time
 
     import httpx
 
     from ..api.bot_internal import bot_service_key_path, bot_socket_path
-    from ..api.federation_internal import SIGNATURE_HEADER, TIMESTAMP_HEADER, ServiceKeyError, load_service_key, sign_request
+    from ..api.federation_internal import AUDIENCE_BOT_API, ServiceKeyError, load_service_key, signed_headers
 
     try:
         key = load_service_key(bot_service_key_path(settings.data_dir))
@@ -889,8 +888,6 @@ async def _post_internal_bot_api(settings, *, path: str, json_body: dict[str, An
         raise RuntimeError(f"Internal {api_label} API service key is unavailable") from exc
 
     raw_body = json.dumps(json_body).encode("utf-8")
-    timestamp = str(int(time.time()))
-    signature = sign_request(key, "POST", path, timestamp, raw_body)
     client_transport = transport if transport is not None else httpx.AsyncHTTPTransport(uds=str(bot_socket_path(settings.data_dir)))
 
     async with httpx.AsyncClient(timeout=300.0, transport=client_transport) as client:
@@ -899,8 +896,7 @@ async def _post_internal_bot_api(settings, *, path: str, json_body: dict[str, An
             content=raw_body,
             headers={
                 "Content-Type": "application/json",
-                TIMESTAMP_HEADER: timestamp,
-                SIGNATURE_HEADER: signature,
+                **signed_headers(key, "POST", path, raw_body, audience=AUDIENCE_BOT_API),
             },
         )
     if response.status_code != 200:

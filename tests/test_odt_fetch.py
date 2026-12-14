@@ -17,7 +17,7 @@ from claire.ingest.fetchers.odt import (
 )
 from claire.ingest.fetchers.textfile import fetch_file
 from claire.ingest.fetchers.web import _fetch_static, fetch_web
-from claire.ingest.router import classify
+from claire.ingest.router import classify, local_file_path
 from claire.ontology.base import Document
 from claire.store import db as dbm
 
@@ -215,20 +215,8 @@ def test_fetch_static_detects_odt(monkeypatch):
         content = odt_data
         text = ""
 
-    class FakeClient:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            pass
-
-        def get(self, url):
-            return FakeResponse()
-
-    monkeypatch.setattr("httpx.Client", FakeClient)
+    # SafeHttpClient.get is the network boundary of the static step: no DNS lookup and no connection in this test.
+    monkeypatch.setattr("claire.ingest.fetchers.http.SafeHttpClient.get", lambda self, url, **kwargs: FakeResponse())
 
     res = _fetch_static("https://example.org/downloads/doc?id=123")
     title, text, links, anchors, err, eff_url, imgs, is_pdf = res[:8]
@@ -267,8 +255,11 @@ def test_fetch_web_odt_url(monkeypatch):
 def test_router_classify_odt(tmp_path: Path):
     odt_file = tmp_path / "test_classify.odt"
     odt_file.write_bytes(_create_sample_odt())
-    assert classify(str(odt_file)) == "file"
-    assert classify(f"file://{odt_file.resolve()}") == "file"
+    # The classifier never looks at the local disk: a local path is text. Only the operator CLI reads it (router.local_file_path).
+    assert classify(str(odt_file)) == "text"
+    assert classify(f"file://{odt_file.resolve()}") == "text"
+    assert local_file_path(str(odt_file)) == str(odt_file)
+    assert local_file_path(f"file://{odt_file.resolve()}") == str(odt_file.resolve())
 
 
 def test_find_candidates_prioritizes_odt():

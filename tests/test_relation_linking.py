@@ -247,8 +247,8 @@ def test_pipeline_cross_document_relation_linking(tmp_path):
 
     # DB 및 GraphStore에 실제 엣지가 저장되었는지 검증
     gstore = GraphStore(conn)
-    vllm_ent = dbm.find_entities_by_name_or_alias(conn, "vLLM")[0]
-    pa_ent = dbm.find_entities_by_name_or_alias(conn, "PagedAttention")[0]
+    vllm_ent = dbm.find_entities_by_name_or_alias(conn, "vLLM", kb_id=dbm.ANY_KB)[0]
+    pa_ent = dbm.find_entities_by_name_or_alias(conn, "PagedAttention", kb_id=dbm.ANY_KB)[0]
 
     assert gstore.has_edge(vllm_ent.id, pa_ent.id, "uses") is True
 

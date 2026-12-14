@@ -16,6 +16,8 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import json
+
 import httpx
 import pytest
 from starlette.responses import JSONResponse
@@ -23,19 +25,28 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from claire import cli
+from claire.api.bot_internal import bot_service_key_path
 from claire.api.federation_internal import (
+    AUDIENCE_BOT_API,
+    AUDIENCE_FEDERATION_API,
+    AUDIENCE_FEDIFY_INTERNAL,
+    AUDIENCE_MEDIA_DAEMON,
     INTERNAL_PREFIX,
     MAX_BODY_BYTES,
+    NONCE_HEADER,
     SIGNATURE_HEADER,
     TIMESTAMP_HEADER,
     ListenerRouter,
+    NonceCache,
     create_internal_federation_app,
     ensure_service_key,
     federation_socket_path,
     load_service_key,
+    media_service_key_path,
     open_federation_socket,
     service_key_path,
     sign_request,
+    signed_headers,
 )
 
 NOW = 1_800_000_000
@@ -52,9 +63,8 @@ def _mode(path: Path) -> int:
     return stat.S_IMODE(os.lstat(path).st_mode)
 
 
-def _signed(key: bytes, method: str, target: str, body: bytes = b"", *, timestamp: int = NOW) -> dict[str, str]:
-    ts = str(timestamp)
-    return {TIMESTAMP_HEADER: ts, SIGNATURE_HEADER: sign_request(key, method, target, ts, body)}
+def _signed(key: bytes, method: str, target: str, body: bytes = b"", *, timestamp: int = NOW, audience: str = AUDIENCE_FEDERATION_API) -> dict[str, str]:
+    return signed_headers(key, method, target, body, audience=audience, now=float(timestamp))
 
 
 # --- Service key file (I/O) ---
@@ -84,11 +94,20 @@ def test_migrate_makes_the_service_key(monkeypatch, tmp_path):
     get_settings.cache_clear()
     try:
         assert cli.main(["migrate"]) == 0
-        path = service_key_path(tmp_path / "data")
-        key = path.read_bytes()
-        assert len(key) == 32 and _mode(path) == 0o600
+        data = tmp_path / "data"
+        # One key for each channel: sidecar, media daemon, bot. The update command (`claire migrate`) makes each key that is absent and does not change an existing key.
+        paths = [service_key_path(data), media_service_key_path(data), bot_service_key_path(data)]
+        keys = [path.read_bytes() for path in paths]
+        assert all(len(key) == 32 and _mode(path) == 0o600 for key, path in zip(keys, paths, strict=True))
+        assert len(set(keys)) == 3
         assert cli.main(["migrate"]) == 0
-        assert path.read_bytes() == key
+        assert [path.read_bytes() for path in paths] == keys
+        # A data directory of an earlier version has no media key: the next migrate makes it and keeps the other keys.
+        media_service_key_path(data).unlink()
+        assert cli.main(["migrate"]) == 0
+        assert service_key_path(data).read_bytes() == keys[0] and bot_service_key_path(data).read_bytes() == keys[2]
+        new_media = media_service_key_path(data).read_bytes()
+        assert len(new_media) == 32 and new_media not in keys and _mode(media_service_key_path(data)) == 0o600
     finally:
         get_settings.cache_clear()
 
@@ -185,6 +204,78 @@ def test_bad_signatures_are_refused(internal):
     assert client.post(f"{target}?max_id=5", content=b"payload", headers=good).status_code == 401
     # A timestamp that is not decimal digits.
     assert client.post(target, content=b"payload", headers={**good, TIMESTAMP_HEADER: f" {NOW}"}).status_code == 401
+
+
+def test_signature_agrees_with_the_shared_vector():
+    # The Deno sidecar test (sidecar/fedify/tests/internal_api_test.ts) checks the same vector.
+    vector = json.loads((Path(__file__).parent / "fixtures" / "federation_signature_vector.json").read_text(encoding="utf-8"))
+    assert vector["audience"] == AUDIENCE_FEDERATION_API
+    signature = sign_request(bytes.fromhex(vector["key_hex"]), vector["method"], vector["target"], vector["timestamp"], vector["body"].encode("utf-8"), audience=vector["audience"], nonce=vector["nonce"])
+    assert signature == vector["signature"]
+
+
+@pytest.mark.parametrize("audience", [AUDIENCE_FEDIFY_INTERNAL, AUDIENCE_MEDIA_DAEMON, AUDIENCE_BOT_API])
+def test_request_signed_for_another_channel_is_refused(internal, audience):
+    # The same key and request, signed for another channel or direction, is not valid on the internal federation API.
+    client, key = internal
+    target = f"{INTERNAL_PREFIX}/echo"
+    assert client.post(target, content=b"payload", headers=_signed(key, "POST", target, b"payload", audience=audience)).status_code == 401
+    assert client.post(target, content=b"payload", headers=_signed(key, "POST", target, b"payload")).status_code == 200
+
+
+def test_replayed_nonce_is_refused(internal):
+    client, key = internal
+    target = f"{INTERNAL_PREFIX}/echo"
+    headers = _signed(key, "POST", target, b"payload")
+    assert client.post(target, content=b"payload", headers=headers).status_code == 200
+    replay = client.post(target, content=b"payload", headers=headers)
+    assert replay.status_code == 401
+    assert replay.json() == {"error": "invalid_signature"}
+    # A new nonce for the same request is accepted.
+    assert client.post(target, content=b"payload", headers=_signed(key, "POST", target, b"payload")).status_code == 200
+
+
+def test_missing_or_malformed_nonce_is_refused(internal):
+    client, key = internal
+    target = f"{INTERNAL_PREFIX}/echo"
+    good = _signed(key, "GET", target)
+    without = {name: value for name, value in good.items() if name != NONCE_HEADER}
+    assert client.get(target, headers=without).status_code == 401
+    for bad in ("", "0" * 31, "0" * 33, "G" * 32, "A" * 32):
+        ts = good[TIMESTAMP_HEADER]
+        headers = {TIMESTAMP_HEADER: ts, NONCE_HEADER: bad, SIGNATURE_HEADER: sign_request(key, "GET", target, ts, b"", audience=AUDIENCE_FEDERATION_API, nonce=bad)}
+        assert client.get(target, headers=headers).status_code == 401
+    # The signature covers the nonce: another nonce with the same signature is not valid.
+    assert client.get(target, headers={**good, NONCE_HEADER: "f" * 32}).status_code == 401
+    assert client.get(target, headers=good).status_code == 200
+
+
+def test_nonce_cache_forgets_stale_nonces_and_refuses_when_full():
+    cache = NonceCache(max_age_seconds=60, capacity=2)
+    assert cache.accept("a" * 32, NOW, NOW) == "accepted"
+    assert cache.accept("a" * 32, NOW, NOW + 60) == "replayed"
+    assert cache.accept("b" * 32, NOW, NOW) == "accepted"
+    assert cache.accept("c" * 32, NOW, NOW) == "full"
+    # After NOW + 60 the timestamp check refuses a replay, so the cache forgets the nonces.
+    assert cache.accept("c" * 32, NOW + 61, NOW + 61) == "accepted"
+    assert len(cache) == 1
+
+
+def test_full_nonce_cache_refuses_new_requests(tmp_path):
+    async def echo(request):
+        return JSONResponse({})
+
+    key_file = service_key_path(tmp_path)
+    ensure_service_key(key_file)
+    key = load_service_key(key_file)
+    app = create_internal_federation_app(SimpleNamespace(data_dir=tmp_path), routes=[Route("/echo", echo)], now=lambda: float(NOW))
+    # The middleware of the app gets a cache with space for one nonce.
+    setattr(app, "_nonces", NonceCache(capacity=1))
+    client = TestClient(app)
+    target = f"{INTERNAL_PREFIX}/echo"
+    assert client.get(target, headers=_signed(key, "GET", target)).status_code == 200
+    full = client.get(target, headers=_signed(key, "GET", target))
+    assert full.status_code == 503 and full.json() == {"error": "replay_cache_full"}
 
 
 def test_principal_credentials_are_not_valid(internal):

@@ -6,7 +6,6 @@ The entries come from two places: the core (format routes) and the enabled plugi
 from __future__ import annotations
 
 import logging
-import os
 import re
 from collections.abc import Callable, Iterable
 
@@ -83,7 +82,10 @@ class FetcherRegistry:
         return None
 
     def classify(self, payload: str) -> str:
-        """Payload → routing kind: the name of a fetcher entry, ``web``, ``file``, or ``text``."""
+        """Payload → routing kind: the name of a fetcher entry, ``web``, or ``text``.
+
+        The classifier never looks at the local disk: a payload that names a local path or a ``file://`` URL is ``text``. Only the operator CLI reads a local file, through ``router.local_file_fetcher`` (docs/implementation/INGESTION.md §2.1).
+        """
         t = (payload or "").strip()
         if not t:
             return "text"
@@ -106,11 +108,6 @@ class FetcherRegistry:
 
         if t_lower.startswith(("http://", "https://")):
             return "web"
-
-        if (os.path.sep in t or t.lower().endswith((".pdf", ".odt", ".docx", ".md", ".txt", ".markdown", ".rst", ".adoc", ".asciidoc", ".html", ".htm"))) and os.path.exists(t):
-            return "file"
-        if t.startswith("file://"):
-            return "file"
         return "text"
 
     def get_fetcher(self, payload: str) -> type | None:

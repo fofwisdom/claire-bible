@@ -334,7 +334,7 @@ def _ingest_one(monkeypatch: pytest.MonkeyPatch, provider: Any, *, enabled: bool
     doc = Document(id="doc_full", title="Text Note", raw_text="Body text: the AlphaTool Variant comes after AlphaTool.", source_type="text", content_hash="h_d2")
     report = ingest("d2", conn=conn, provider=provider, vstore=vstore, prefetched=doc, settings=_member_settings())
     assert report.error is None
-    stored = dbm.get_document(conn, doc.id)
+    stored = dbm.get_document(conn, doc.id, kb_id=dbm.ANY_KB)
     assert stored is not None
     return conn, stored, calls, keys
 

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { MemoryKvStore, type MessageQueue } from "@fedify/fedify";
 import { UrlError } from "@fedify/vocab-runtime";
 import { discoverHosts, parseDiscoverTarget } from "../src/discover.ts";
-import { InternalApi, type PrivateAllowlistRule, type PrivateBlockedContext, SIGNATURE_HEADER, signRequest, TIMESTAMP_HEADER } from "../src/internal_api.ts";
+import { AUDIENCE_SIDECAR, InternalApi, type PrivateAllowlistRule, type PrivateBlockedContext, signedHeaders } from "../src/internal_api.ts";
 import { createKeyAddressCheck, KeyAddressNotice } from "../src/key_address.ts";
 import { privateNetworkAddressCheck } from "../src/knowledge.ts";
 import { type ByteConn, pinnedFetch, type PinnedTransport, PrivateAddressError } from "../src/pinned_fetch.ts";
@@ -496,9 +496,7 @@ Deno.test("Sidecar #federationFor interlock, /internal/discover-hosts auth, and 
 
   const signedGet = async (targetQuery: string) => {
     const path = `/internal/discover-hosts?target=${encodeURIComponent(targetQuery)}`;
-    const ts = String(Math.floor(fake.now));
-    const sig = await signRequest(KEY, "GET", path, ts, new Uint8Array(0));
-    return await guarded.handle(new Request(`http://127.0.0.1:8790${path}`, { headers: { [TIMESTAMP_HEADER]: ts, [SIGNATURE_HEADER]: sig } }));
+    return await guarded.handle(new Request(`http://127.0.0.1:8790${path}`, { headers: await signedHeaders(KEY, AUDIENCE_SIDECAR, "GET", path, new Uint8Array(0), fake.now) }));
   };
   assert.equal((await signedGet("claire.example.com")).status, 400);
   const okResp = await signedGet("ap.internal.example");

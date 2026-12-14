@@ -252,6 +252,10 @@ def test_disk_gc_on_account_purge(conn: sqlite3.Connection, tmp_path: Path):
     pres_dir = tmp_path / "presentations"
     pres_dir.mkdir(parents=True, exist_ok=True)
     (pres_dir / "doc_gc_orphan.html").write_text("html content", encoding="utf-8")
+    (pres_dir / "20").mkdir()
+    (pres_dir / "20" / "doc_gc_orphan.html").write_text("html content", encoding="utf-8")
+    (pres_dir / "0").mkdir()
+    (pres_dir / "0" / "doc_admin_keep.html").write_text("admin html", encoding="utf-8")
 
     files_dir = tmp_path / "raw" / "files"
     files_dir.mkdir(parents=True, exist_ok=True)
@@ -280,6 +284,8 @@ def test_disk_gc_on_account_purge(conn: sqlite3.Connection, tmp_path: Path):
     assert not orphan_img.exists()
     assert not att_dir.exists()
     assert not (pres_dir / "doc_gc_orphan.html").exists()
+    assert not (pres_dir / "20").exists()
+    assert (pres_dir / "0" / "doc_admin_keep.html").exists()
     assert not orphan_raw.exists()
     assert admin_art.exists()
     assert shared_raw.exists()

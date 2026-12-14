@@ -216,14 +216,14 @@ def test_ingest_composite_service_end_to_end(tmp_path: Path):
     # DB 저장 상태 검증
     conn = dbm.connect(settings.db_file)
     try:
-        doc = dbm.get_document(conn, report.document_id)
+        doc = dbm.get_document(conn, report.document_id, kb_id=dbm.ANY_KB)
         assert doc is not None
         assert doc.meta.get("composite_ingest") is True
         assert len(doc.meta.get("extra_sources", [])) == 2
         assert doc.meta.get("presentation_pdf") is not None
 
         # raw_inbox 검증
-        inbox_row = dbm.get_inbox(conn, report.inbox_id)
+        inbox_row = dbm.get_inbox(conn, report.inbox_id, kb_id=dbm.ANY_KB)
         assert inbox_row is not None
         assert inbox_row["kind"] == "composite"
         assert inbox_row["status"] == "done"
@@ -297,7 +297,7 @@ def test_composite_recovery_in_retry_and_recover_failed(tmp_path: Path):
 
     conn = dbm.connect(settings.db_file)
     try:
-        row = dbm.get_inbox(conn, inbox_id)
+        row = dbm.get_inbox(conn, inbox_id, kb_id=dbm.ANY_KB)
         assert row["status"] == "done"
         assert row["document_id"] is not None
     finally:
@@ -489,7 +489,7 @@ def test_partial_failure_blocks_single_ingest_when_url_fails(tmp_path: Path):
         assert dbm.find_document_by_canonical_url(conn, "https://example.com/broken-link-404") is None
 
         # 3. raw_inbox에는 상태가 error로 기록되어야 함 (원터치 재시도/원인 보존)
-        inbox = dbm.get_inbox(conn, report.inbox_id)
+        inbox = dbm.get_inbox(conn, report.inbox_id, kb_id=dbm.ANY_KB)
         assert inbox["status"] == "error"
         assert inbox["kind"] == "composite"
     finally:
@@ -538,7 +538,7 @@ def test_partial_failure_blocks_single_ingest_when_file_fails(tmp_path: Path):
         rows = conn.execute("SELECT COUNT(*) as cnt FROM documents").fetchone()
         assert rows["cnt"] == initial_cnt
         assert dbm.find_document_by_canonical_url(conn, "https://example.com/valid") is None
-        inbox = dbm.get_inbox(conn, report.inbox_id)
+        inbox = dbm.get_inbox(conn, report.inbox_id, kb_id=dbm.ANY_KB)
         assert inbox["status"] == "error"
     finally:
         conn.close()

@@ -15,7 +15,7 @@ from starlette.testclient import TestClient
 
 from claire.api import federation_internal, federation_routes, server
 from claire.api.accounts_routes import federation_private_allowlist
-from claire.api.federation_internal import INTERNAL_PREFIX, SIGNATURE_HEADER, TIMESTAMP_HEADER, create_internal_federation_app, ensure_service_key, load_service_key, service_key_path, sign_request
+from claire.api.federation_internal import AUDIENCE_FEDERATION_API, INTERNAL_PREFIX, create_internal_federation_app, ensure_service_key, load_service_key, service_key_path, signed_headers
 from claire.federation import media_proxy, private_network
 from claire.federation.media_proxy import MediaFetcher
 from claire.store import auth_db, client_db
@@ -85,7 +85,7 @@ class _InternalSidecarClient:
         target = f"{INTERNAL_PREFIX}{path}"
         content = b"" if body is None else json.dumps(body).encode("utf-8")
         ts = str(int(self.now))
-        headers = {TIMESTAMP_HEADER: ts, SIGNATURE_HEADER: sign_request(self.key, method, target, ts, content)}
+        headers = signed_headers(self.key, method, target, content, audience=AUDIENCE_FEDERATION_API, now=float(ts))
         return self.client.request(method, target, content=content, headers=headers)
 
 
@@ -257,6 +257,9 @@ def test_classify_ip_permitted_private(ip: str) -> None:
         "64:ff9b:1::1",
         "2002:0a00:0001::1",
         "2001::1",
+        "100.100.100.200",
+        "::ffff:100.100.100.200",
+        "fd00:ec2::254",
         "not-an-ip",
         "",
     ],
@@ -712,17 +715,14 @@ def test_media_fetcher_private_allowlist_and_strict_no_loopback_or_imds() -> Non
     assert fetcher.fetch("https://ap.internal.example/redir-private").error == "blocked_address"
     assert fetcher.fetch("https://ap.internal.example/redir-imds").error == "blocked_address"
 
-    # Legacy env_allow_private=True permits loopback for local dev tests, but STILL blocks IMDS.
-    dev_fetcher = MediaFetcher(
-        image_max_bytes=1024,
-        av_max_bytes=2048,
-        user_agent="ClaireBible-MediaProxy/1.0",
-        allow_private=True,
-        resolver=lambda host: dns_map[host],
-        transport=httpx.MockTransport(handler),
-    )
-    assert dev_fetcher.fetch("https://loop.zone.internal.example/a.png").state == "stored"
-    assert dev_fetcher.fetch("https://imds.zone.internal.example/a.png").error == "blocked_address"
+    # env_allow_private=True (CLAIRE_ALLOW_PRIVATE_NETWORKS) does not permit loopback (SSRF-5); an explicit CLAIRE_PRIVATE_NETWORK_ALLOWLIST entry does. IMDS stays blocked.
+    def env_fetcher(**changes):
+        return MediaFetcher(image_max_bytes=1024, av_max_bytes=2048, user_agent="ClaireBible-MediaProxy/1.0", resolver=lambda host: dns_map[host], transport=httpx.MockTransport(handler), **changes)
+
+    assert env_fetcher(allow_private=True).fetch("https://loop.ap.internal.example/a.png").error == "blocked_address"
+    assert env_fetcher(allow_private=True).fetch("https://mapped-priv.ap.internal.example/a.png").state == "stored"
+    assert env_fetcher(allowlist=["127.0.0.1"]).fetch("https://loop.ap.internal.example/a.png").state == "stored"
+    assert env_fetcher(allow_private=True, allowlist=["127.0.0.1"]).fetch("https://imds.zone.internal.example/a.png").error == "blocked_address"
 
 
 def test_media_proxy_loads_private_allowlist_from_db_and_records_blocked_subdomain(tmp_path: Path) -> None:

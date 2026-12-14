@@ -570,7 +570,7 @@ def test_queue_coordinator_defers_purge_while_active_and_caps_retries(tmp_path: 
         after_conn = dbm.connect_existing(db_file, readonly=True)
         try:
             assert dbm.get_document(after_conn, "doc_defer", kb_id=0) is None
-            assert dbm.get_inbox(after_conn, cancel_inbox_id) is None
+            assert dbm.get_inbox(after_conn, cancel_inbox_id, kb_id=dbm.ANY_KB) is None
         finally:
             after_conn.close()
     finally:

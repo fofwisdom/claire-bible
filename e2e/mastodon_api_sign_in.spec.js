@@ -68,9 +68,10 @@ test('an application registers, the person approves in the browser, and the toke
   const timeline = await page.request.get('/api/federation/timeline?limit=40');
   expect((await timeline.json()).items.some((item) => item.id === status.id && item.text.includes('Posted by the sign-in test'))).toBe(true);
 
-  // The grant is in the list of the account. After its revocation the token is not valid.
+  // The grant is in the list of the account, with an end time about one year after now (OAUTH_APPLICATION_TOKEN_TTL). After its revocation the token is not valid.
   const grants = (await (await page.request.get('/api/v1/me/oauth/grants')).json()).grants;
-  expect(grants.some((grant) => grant.client_id === application.client_id && grant.resource === `${origin}/api/mastodon` && grant.expires_at === null)).toBe(true);
+  const nowSeconds = Date.now() / 1000;
+  expect(grants.some((grant) => grant.client_id === application.client_id && grant.resource === `${origin}/api/mastodon` && typeof grant.expires_at === 'number' && grant.expires_at > nowSeconds + 300 * 86400 && grant.expires_at < nowSeconds + 366 * 86400)).toBe(true);
   const removed = await request.delete(`/api/v1/statuses/${status.id}`, { headers: auth });
   expect(removed.status()).toBe(200);
   const revoked = await page.request.post('/api/v1/me/oauth/grants', { headers: { Origin: origin }, data: { client_id: application.client_id } });

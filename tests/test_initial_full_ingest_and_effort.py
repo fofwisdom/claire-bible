@@ -102,7 +102,7 @@ def test_prompts_doc_to_prompt_full_content_bypass(monkeypatch: pytest.MonkeyPat
     )
     prompt_normal = doc_to_prompt(doc_normal)
     # 헤더 제외 본문이 약 20,000자로 슬라이싱됨
-    content_part = prompt_normal.split("CONTENT:\n", 1)[1]
+    content_part = prompt_normal.split("CONTENT:\n", 1)[1].removesuffix("\n</untrusted_source_document>")
     assert len(content_part) <= 20000
 
 
@@ -156,7 +156,7 @@ def test_pipeline_ingest_with_full_content_and_effort(tmp_path: Path):
     assert "초점: 벌칙 규정 중심" in summary_text
 
     # DB에 저장된 문서의 raw_text 및 메타데이터 검증
-    saved_doc = dbm.get_document(conn, report.document_id)
+    saved_doc = dbm.get_document(conn, report.document_id, kb_id=dbm.ANY_KB)
     assert saved_doc is not None
     assert len(saved_doc.raw_text) == len(long_text)
     assert saved_doc.meta.get("full_content") is True
@@ -218,7 +218,7 @@ def test_pipeline_ingest_defaults_full_content_true_and_honors_false(tmp_path: P
     assert rep_default.document_id is not None
     assert rep_default.full_content is True
     assert seen_full_flags[-1] is True
-    saved_default = dbm.get_document(conn, rep_default.document_id)
+    saved_default = dbm.get_document(conn, rep_default.document_id, kb_id=dbm.ANY_KB)
     assert saved_default is not None
     assert saved_default.meta.get("full_content") is True
 
@@ -226,7 +226,7 @@ def test_pipeline_ingest_defaults_full_content_true_and_honors_false(tmp_path: P
     assert rep_standard.error is None
     assert rep_standard.full_content is False
     assert seen_full_flags[-1] is False
-    saved_standard = dbm.get_document(conn, rep_standard.document_id)
+    saved_standard = dbm.get_document(conn, rep_standard.document_id, kb_id=dbm.ANY_KB)
     assert saved_standard is not None
     assert saved_standard.meta.get("full_content") is not True
     conn.close()
