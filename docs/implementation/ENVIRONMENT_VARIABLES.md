@@ -177,7 +177,7 @@ VMware Explore 숫자형 영상 상세 페이지가 Presentation PDF를 명시�
 | `CLAIRE_STT_LANGUAGE` | `auto` | `auto` 또는 언어 태그 하나 (예: `ja`) | `providers.json`이 없을 때의 STT 언어(한 번 이전된 뒤에는 `/admin/providers`가 정한다). `auto`는 작업 계정의 선호 언어를 힌트(`language_codes`)로 보내고, 언어 태그 하나는 그 언어만 보낸다. 예전 값 `ko`는 자동 판별을 뜻했으므로 이전할 때 `auto`가 된다([ACCOUNT_PREFERRED_LANGUAGES_DESIGN.md](../design/ACCOUNT_PREFERRED_LANGUAGES_DESIGN.md) P2). |
 | `CLAIRE_STT_TIMEOUT` | `600.0` | 부동소수점 (초) | STT 호출 제한 시간. |
 | `CLAIRE_STT_CUSTOM_VOCABULARY` | *(빈 목록)* | 쉼표 또는 줄바꿈 구분 문자열 | STT 프롬프트에 추가할 사용자 지정 용어 목록 (예: `vSAN,vCenter,Tanzu`). |
-| `CLAIRE_VIDEO_CHUNK_DURATION_SEC` | `240` | 정수 (초) | 단일 오디오 분할 청크 길이. `gemini-3.5-transcribe`의 10K TPM 한도 보호를 위해 기본 240초(4분, 약 6,000 토큰)로 제한. |
+| `CLAIRE_VIDEO_CHUNK_DURATION_SEC` | `240` | 정수 (초) | 단일 오디오 분할 청크 길이. `gemini-3.5-transcribe`는 10K TPM 한도 때문에 240초 이하, `gemini-transcribe-live-1`은 Live API 연결이 10분에 끊기므로 540초 이하로 줄여 쓴다. |
 | `CLAIRE_VIDEO_CACHE_TTL_SEC` | `259200` | 정수 (초) | 비디오 오디오 스트림 처리/적재 실패 시 로컬 보존 기간 (기본 3일 = 259,200초). 재적재 시 원격 다운로드를 건너뛰고 캐시 재사용. |
 | `CLAIRE_PRESENTATION_PDF_MAX_BYTES` | `67108864` | 양의 정수 (bytes) | 지원되는 영상 상세 페이지에서 내려받는 Presentation PDF 원본 1개의 최대 크기. 기본값은 64 MiB이며 `Content-Length`와 실제 스트림 누적 크기를 모두 검사한다.[^video-presentation-settings] |
 | `CLAIRE_FFMPEG_BIN` | `ffmpeg` | 실행 파일명 또는 경로 | 오디오 추출 및 다운샘플링에 사용할 `ffmpeg` 바이너리 경로. |

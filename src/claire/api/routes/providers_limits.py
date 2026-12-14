@@ -85,7 +85,7 @@ def build_providers_limits_routes(
             raise HTTPException(status_code=400, detail="mock_not_allowed_in_production")
         providers_in = body.get("providers")
         if isinstance(providers_in, dict) and isinstance(providers_in.get("stt"), dict):
-            providers_in["stt"] = {k: v for k, v in providers_in["stt"].items() if k in ("enabled", "language")} | {"provider": "gemini"}
+            providers_in["stt"] = {k: v for k, v in providers_in["stt"].items() if k in ("enabled", "model", "language")} | {"provider": "gemini"}
         body.pop("server_tier", None)
         pm = get_provider_manager(curr_settings.data_dir)
         try:

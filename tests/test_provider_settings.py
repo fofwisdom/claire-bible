@@ -130,10 +130,10 @@ def test_account_view_source_models_and_limits_follow_the_key_and_the_tier(tmp_p
     assert admin["source"] == "server" and admin["limits"] == {"exempt": True}
 
 
-def test_server_view_shows_fixed_stt_and_the_problem_of_a_missing_key(tmp_path: Path) -> None:
+def test_server_view_shows_the_default_stt_model_and_the_problem_of_a_missing_key(tmp_path: Path) -> None:
     world = _world(tmp_path)
     view = describe_server_providers(world.settings)
-    assert view["stt"]["model"] == "gemini-3.5-transcribe"
+    assert view["stt"]["model"] == "gemini-transcribe-live-1"
     assert "no_api_key" in view["problems"]
     assert [row["slot"] for row in view["slots"]] == ["extract_graph", "summarize", "render_detail", "entity_judge", "relation_judge", "classify", "research"]
 
@@ -156,12 +156,19 @@ def test_providers_patch_saves_each_part_and_refuses_what_does_not_apply(tmp_pat
         cleared = client.patch("/providers", headers=owner, json={"providers": {"gemini": {"api_key": "", "clear_api_key": True}}})
         assert cleared.status_code == 200, cleared.text
         assert cleared.json()["config"]["providers"]["gemini"]["has_api_key"] is False
-        # STT keeps one provider and no model choice.
-        stt = client.patch("/providers", headers=owner, json={"providers": {"stt": {"enabled": True, "language": "en", "provider": "mock", "model": "other"}}})
+        # STT keeps one provider; the model is one of the listed transcription models, and the default model shows when none is saved.
+        stt = client.patch("/providers", headers=owner, json={"providers": {"stt": {"enabled": True, "language": "en", "provider": "mock"}}})
         assert stt.status_code == 200, stt.text
         cfg = stt.json()["config"]
         assert cfg["providers"]["stt"]["provider"] == "gemini" and cfg["providers"]["stt"]["language"] == "en"
-        assert cfg["providers"]["stt"].get("model", "") == ""
+        assert cfg["providers"]["stt"]["model"] == "gemini-transcribe-live-1"
+        assert cfg["providers"]["stt"]["available_models"] == ["gemini-transcribe-live-1", "gemini-transcribe-1", "gemini-3.5-transcribe"]
+        unknown = client.patch("/providers", headers=owner, json={"providers": {"stt": {"model": "other"}}})
+        assert unknown.status_code == 400, unknown.text
+        chosen = client.patch("/providers", headers=owner, json={"providers": {"stt": {"model": "gemini-transcribe-1"}}})
+        assert chosen.status_code == 200, chosen.text
+        assert chosen.json()["config"]["providers"]["stt"]["model"] == "gemini-transcribe-1"
+        assert chosen.json()["config"]["effective"]["stt"]["model"] == "gemini-transcribe-1"
         # The server tier is not saved here: /admin/server edits it.
         tier = client.patch("/providers", headers=owner, json={"server_tier": {"provider": "gemini"}})
         assert tier.status_code == 200 and tier.json()["config"]["server_tier"]["provider"] == "none"

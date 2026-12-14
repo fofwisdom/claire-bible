@@ -80,14 +80,14 @@
         kindLabel: tr("pipeline.neon.kind.rule_full", "결정론적 규칙 (실선)"),
         pillText: tr("pipeline.neon.beat1.pill", "원문 불변 · raw_text"),
         input: tr("pipeline.neon.beat1.input", "URL, PDF/ODT/DOCX/TXT, 자유 메모, 첨부+링크 복합 입력"),
-        apiAction: tr("pipeline.neon.beat1.api", "어디서 들어오든 사설망(SSRF) 차단 후 파일(PDFium → pypdf · ODT · DOCX) 또는 웹 체인(도메인 어댑터 → 정적 HTTP → 일반 어댑터 → Scrapling → CDP → VLM)으로 본문을 얻습니다. 영상은 제작자 자막 → 자동 자막 → STT(gemini-3.5-transcribe) 우선순위이며, PDF/ODT는 classify 슬롯으로 서지를 보정해 raw_text에 불변 보관합니다."),
+        apiAction: tr("pipeline.neon.beat1.api", "어디서 들어오든 사설망(SSRF) 차단 후 파일(PDFium → pypdf · ODT · DOCX) 또는 웹 체인(도메인 어댑터 → 정적 HTTP → 일반 어댑터 → Scrapling → CDP → VLM)으로 본문을 얻습니다. 영상은 제작자 자막 → 자동 자막 → STT(서버의 음성 전사 모델) 우선순위이며, PDF/ODT는 classify 슬롯으로 서지를 보정해 raw_text에 불변 보관합니다."),
         clientAction: tr("pipeline.neon.beat1.client", "stage_raw(full_content=True)가 서버 STT·VLM·논문 분류를 끈 채 원문 전체와 SHA-256 해시를 수집해 pending 상태로 격리 저장합니다(검색·연합 미노출, agent_source_staged 알림 생략)."),
         output: tr("pipeline.neon.beat1.output", "raw_inbox 상태 행 · 불변 raw_text · content_hash"),
         failClosed: tr("pipeline.neon.beat1.fail", "사설망 IP, 빈 PDF, 선호 자막 내려받기 실패, 300자 미만 차단 페이지는 오류로 기록하고 수집을 중단합니다."),
         accSummary: tr("pipeline.neon.beat1.acc_title", "세부 참조: 입력 경로 통합 원칙 · 동영상 자막→STT 우선순위"),
         accLines: [
           tr("pipeline.neon.beat1.acc_1", "입력 경로는 달라도 관문은 하나: 웹 UI, REST API, CLI, 텔레그램 봇(단일·복합 2배 예산), 피드·연합(/syndication), MCP 스테이징이 모두 동일한 사설망 가드와 raw_text 불변 관문을 통과합니다."),
-          tr("pipeline.neon.beat1.acc_2", "동영상 4단계 우선순위: (1) 제작자 자막 → (2) 자동 생성 자막 → (3) 자막 없을 때만 gemini-3.5-transcribe(전사 실패 시 내려받은 미디어만 3일간 로컬 캐시해 재시도에 재사용) → (4) 모두 없으면 제목·설명·챕터만 남깁니다.")
+          tr("pipeline.neon.beat1.acc_2", "동영상 4단계 우선순위: (1) 제작자 자막 → (2) 자동 생성 자막 → (3) 자막 없을 때만 서버의 음성 전사 모델(전사 실패 시 내려받은 미디어만 3일간 로컬 캐시해 재시도에 재사용) → (4) 모두 없으면 제목·설명·챕터만 남깁니다.")
         ]
       },
       {

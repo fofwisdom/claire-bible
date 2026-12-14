@@ -367,7 +367,7 @@
     const rows = [
       ['text', trKey('console.js.panels.providers.view.feature.text') + ' · ' + slotLabel('research'), `${esc(providerName)}${code(eff.model)}${textSub}`, statePill(textState)],
       ['embed', trKey('console.js.panels.providers.eff.embed'), `${code(eff.embed_model)} ${uiPill(trKey('console.js.panels.providers.fixed'), 'neutral')}<div class="hint">${esc(trKey('console.js.panels.providers.eff.embed_sub'))}</div>`, statePill(eff.api_key_set || effProv === 'mock' ? 'ok' : 'broken')],
-      ['stt', trKey('console.js.panels.providers.view.feature.stt'), `Google AI Studio ${code(stt.model)} ${uiPill(trKey('console.js.panels.providers.fixed'), 'neutral')}<div class="hint">${esc(trKey('console.js.panels.providers.eff.stt_sub', { language: sttLanguageText(stt.order) }))}</div>`, statePill(sttState)],
+      ['stt', trKey('console.js.panels.providers.view.feature.stt'), `Google AI Studio ${code(stt.model)}<div class="hint">${esc(trKey('console.js.panels.providers.eff.stt_sub', { language: sttLanguageText(stt.order) }))}</div>`, statePill(sttState)],
       ['vlm', trKey('console.js.panels.providers.view.feature.vlm'), `${code(vlm.model)}<div class="hint">${esc(trKey('console.js.panels.providers.eff.vlm_sub'))}</div>`, statePill(vlmState)],
       ['jev', trKey('console.js.panels.providers.eff.jev'), esc(trKey('console.js.panels.providers.eff.jev_sub')), statePill(eff.jev_enabled ? 'on' : 'off')],
       ['members', trKey('console.js.panels.providers.eff.members'), esc(tierText), `<a href="/admin/server#server-tier">${esc(trKey('console.js.panels.providers.eff.members_edit'))}</a>`]
@@ -452,13 +452,29 @@
       + `<p class="hint">${esc(trKey('console.js.admin.providers.stt_order_hint'))} <a href="/support/pipeline#pipeline-stt-order">${esc(trKey('console.js.panels.providers.stt.order_more'))}</a></p></div>`;
   }
 
+  // The description of each STT model (core/stt_models.py).
+  const STT_MODEL_NOTES = {
+    'gemini-transcribe-live-1': 'console.js.panels.providers.stt.model_note_live',
+    'gemini-transcribe-1': 'console.js.panels.providers.stt.model_note_file',
+    'gemini-3.5-transcribe': 'console.js.panels.providers.stt.model_note_35',
+  };
+
+  // The STT models that the server gives (the first is the default model), each with its description.
+  function renderSttModelHtml(stt) {
+    const models = Array.isArray(stt.available_models) ? stt.available_models.map(String) : [];
+    const current = String(stt.model || models[0] || '');
+    const notes = models.filter(m => STT_MODEL_NOTES[m]).map(m => `<li data-stt-model-note="${esc(m)}"><code class="pref-mono">${esc(m)}</code> — ${esc(trKey(STT_MODEL_NOTES[m]))}</li>`).join('');
+    return uiField({ id: 'prov-stt-model', label: trKey('console.js.panels.providers.stt.model'), controlHtml: modelSelectHtml('prov-stt-model', models, current, null), hint: trKey('console.js.panels.providers.stt.model_hint') })
+      + `<ul class="hint" id="prov-stt-model-notes">${notes}</ul>`;
+  }
+
   function renderSttFormHtml(cfg) {
     const stt = ((cfg.providers || {}).stt) || {};
-    const model = ((cfg.effective || {}).stt || {}).model || 'gemini-3.5-transcribe';
-    const fixed = `<p class="pref-desc" id="prov-stt-fixed">Google AI Studio · <code class="pref-mono">${esc(model)}</code> — ${esc(trKey('console.js.panels.providers.stt.fixed'))}</p>`;
+    const provider = `<p class="pref-desc" id="prov-stt-provider">Google AI Studio — ${esc(trKey('console.js.panels.providers.stt.provider_fixed'))}</p>`;
     return uiCard({
       tag: 'form', id: 'prov-stt-form', icon: 'mic', title: trKey('console.js.panels.providers.view.feature.stt'), split: false, attrs: { 'data-prov-form': 'stt' },
-      bodyHtml: fixed
+      bodyHtml: provider
+        + renderSttModelHtml(stt)
         + renderSttOrderHtml(cfg)
         + uiToggleRow({ id: 'prov-stt-enabled', label: trKey('console.js.panels.providers.stt.enabled'), desc: trKey('console.js.panels.providers.stt.enabled_hint'), checked: stt.enabled !== false })
         + uiField({ id: 'prov-stt-lang', label: trKey('console.js.panels.providers.stt.language'), controlHtml: `<input id="prov-stt-lang" name="prov-stt-lang" class="pref-input" value="${esc(stt.language || 'ko')}" maxlength="16" required/>`, hint: trKey('console.js.panels.providers.stt.language_hint') })
@@ -576,7 +592,7 @@
       }
       return { providers: { gemini: { model: val('prov-gemini-model') } }, feature_routing: routing };
     }
-    if (kind === 'stt') return { providers: { stt: { enabled: checked('prov-stt-enabled'), language: val('prov-stt-lang').trim() } } };
+    if (kind === 'stt') return { providers: { stt: { enabled: checked('prov-stt-enabled'), model: val('prov-stt-model'), language: val('prov-stt-lang').trim() } } };
     if (kind === 'advanced') {
       const payload = {
         providers: {

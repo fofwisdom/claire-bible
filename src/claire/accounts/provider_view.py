@@ -24,8 +24,6 @@ from .provider_policy import (
 
 # The text slots of the routing, in the order of the screen. ``embed`` has its own row.
 LLM_SLOTS: Final[tuple[str, ...]] = tuple(slot for slot in FEATURE_SLOTS if slot != "embed")
-# The only STT model (``extract/transcript/gemini_stt.py``). STT has no provider or model choice.
-STT_MODEL: Final = "gemini-3.5-transcribe"
 # Stands for the key in a display context. It is never sent to a provider.
 _DISPLAY_KEY: Final = "display-only"
 _USABLE_ACCOUNT_STATUSES: Final = frozenset({"active", "setup_required"})
@@ -44,13 +42,24 @@ def _slot_rows(settings: Any) -> list[dict[str, Any]]:
     return rows
 
 
+def _stt_model_text(settings: Any) -> str:
+    """The STT model that the server administrator selected (``core/stt_models.py``). A stored value that is not supported is shown as it is: a transcription with it fails."""
+    from ..core.stt_models import effective_stt_model
+
+    raw = str(getattr(settings, "stt_model", "") or "").strip()
+    try:
+        return effective_stt_model(raw)
+    except ValueError:
+        return raw
+
+
 def _media_row(settings: Any, kind: str) -> dict[str, Any]:
     """STT (``kind="stt"``) or VLM: on or off, the provider that a job uses, and the reason when it cannot work."""
     enabled = bool(getattr(settings, "enable_video_transcription" if kind == "stt" else "enable_vlm_transcription", False))
     reason = settings.provider_unavailable_reason(kind) if enabled else None
     provider = settings.effective_stt_provider if kind == "stt" else settings.effective_vlm_provider
     if kind == "stt":
-        model = str(getattr(settings, "stt_model", "") or "").strip() or STT_MODEL
+        model = _stt_model_text(settings)
     else:
         raw_model = str(getattr(settings, "vlm_model", "") or "").strip() or str(getattr(settings, "gemini_model", "") or "").strip()
         api_model, _ = split_gemini_model_and_effort(raw_model)
@@ -204,7 +213,7 @@ def describe_account_providers(
         else:
             reason = None
         if kind == "stt" and server_on:
-            row["model"] = str(getattr(settings, "stt_model", "") or "").strip() or STT_MODEL
+            row["model"] = _stt_model_text(settings)
         if kind == "stt":
             row["order"] = media_language_order(msettings)
         return {**row, "available": reason is None, "reason": reason}

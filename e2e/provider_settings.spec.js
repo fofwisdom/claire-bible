@@ -1,4 +1,4 @@
-// The AI provider pages (PROVIDER_SETTINGS_SIMPLIFICATION_DESIGN.md) against the real E2E server: /admin/providers shows what applies now and one form for each part, each result next to its own buttons; STT has no provider choice; /account/providers shows what applies to the jobs of the account and one card for the key.
+// The AI provider pages (PROVIDER_SETTINGS_SIMPLIFICATION_DESIGN.md) against the real E2E server: /admin/providers shows what applies now and one form for each part, each result next to its own buttons; STT has no provider choice, and the administrator selects its model; /account/providers shows what applies to the jobs of the account and one card for the key.
 // The E2E server keeps data/providers.json of the repository: each test restores the values that it saves.
 const { test, expect } = require('@playwright/test');
 const { authenticateOwner, authenticateWithCookie } = require('./support/console_pages');
@@ -15,7 +15,7 @@ async function expectStatusNextToButton(form, button, text) {
   await expect(status).toBeInViewport();
 }
 
-test('admin providers: what applies now, fixed STT and embedding model, and a result next to the button of each form', async ({ page }) => {
+test('admin providers: what applies now, the STT model selection, the fixed embedding model, and a result next to the button of each form', async ({ page }) => {
   test.setTimeout(60_000);
   const pageErrors = [];
   page.on('pageerror', err => pageErrors.push(err.message));
@@ -37,8 +37,9 @@ test('admin providers: what applies now, fixed STT and embedding model, and a re
 
   const effective = page.locator('#prov-effective-card');
   await expect(effective).toBeVisible();
-  await expect(effective.locator('[data-prov-effective="stt"]')).toContainText('gemini-3.5-transcribe');
-  await expect(effective.locator('[data-prov-effective="stt"]')).toContainText('고정');
+  const sttRow = effective.locator('[data-prov-effective="stt"]');
+  await expect(sttRow).toContainText('Google AI Studio');
+  await expect(sttRow).not.toContainText('고정');
   await expect(effective.locator('[data-prov-effective="members"] a[href="/admin/server#server-tier"]')).toBeVisible();
   // The embedding model is fixed (owner decision EMD1): the status card shows it with the mark "fixed", and no form has a control for it.
   await expect(effective.locator('[data-prov-effective="embed"]')).toContainText('gemini-embedding-001');
@@ -49,14 +50,32 @@ test('admin providers: what applies now, fixed STT and embedding model, and a re
     await expect(page.locator(gone)).toHaveCount(0);
   }
   await openTab('stt');
-  await expect(page.locator('#prov-stt-fixed')).toContainText('바꿀 수 없습니다');
+  await expect(page.locator('#prov-stt-fixed')).toHaveCount(0);
+  await expect(page.locator('#prov-stt-provider')).toContainText('Google AI Studio');
+
+  // STT model: the three models of the server in their order (the first is the default model), each with its description. A selection is saved and shows in the status card; then the test restores it.
+  const sttForm = page.locator('#prov-stt-form');
+  const sttModel = page.locator('#prov-stt-model');
+  const sttSave = sttForm.locator('button[type="submit"]');
+  expect(await sttModel.locator('option').evaluateAll(els => els.map(el => el.value).filter(Boolean))).toEqual(['gemini-transcribe-live-1', 'gemini-transcribe-1', 'gemini-3.5-transcribe']);
+  await expect(page.locator('#prov-stt-model-notes [data-stt-model-note]')).toHaveCount(3);
+  await expect(page.locator('#prov-stt-model-notes [data-stt-model-note="gemini-transcribe-live-1"]')).toContainText('Live API');
+  const originalModel = await sttModel.inputValue();
+  await expect(sttRow).toContainText(originalModel);
+  const otherModel = originalModel === 'gemini-transcribe-1' ? 'gemini-transcribe-live-1' : 'gemini-transcribe-1';
+  await sttModel.selectOption(otherModel);
+  await sttSave.click();
+  await expectStatusNextToButton(sttForm, sttSave, '저장했습니다');
+  await expect(sttRow).toContainText(otherModel);
+  await sttModel.selectOption(originalModel);
+  await sttSave.click();
+  await expectStatusNextToButton(sttForm, sttSave, '저장했습니다');
+  await expect(sttRow).toContainText(originalModel);
 
   // STT: save a language; the result is next to the button and the status card shows the new value. Then restore it.
-  const sttForm = page.locator('#prov-stt-form');
   const sttLang = page.locator('#prov-stt-lang');
   const originalLang = await sttLang.inputValue();
   await sttLang.fill('en');
-  const sttSave = sttForm.locator('button[type="submit"]');
   await sttSave.click();
   await expectStatusNextToButton(sttForm, sttSave, '저장했습니다');
   await expect(effective.locator('[data-prov-effective="stt"]')).toContainText('en');

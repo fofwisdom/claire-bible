@@ -145,10 +145,10 @@ def test_e2e_admin_routing_lineage_and_member_byok_baseline_flow(tmp_path: Path)
         assert cfg["lineage_summary"]["jev"]["role"] == "shadow"
         assert cfg["feature_routing"]["summarize"]["model"] == "gemini-4-argon"
         assert cfg["server_tier"]["provider"] == "none"
-        # What applies now (provider_view): the default model, the summarize override, STT fixed to Google AI Studio.
+        # What applies now (provider_view): the default model, the summarize override, STT on Google AI Studio with the default transcription model.
         assert cfg["effective"]["model"] == "gemini-3.8-flash"
         assert {r["slot"]: r["overridden"] for r in cfg["effective"]["slots"]}["summarize"] is True
-        assert cfg["effective"]["stt"]["model"] == "gemini-3.5-transcribe"
+        assert cfg["effective"]["stt"]["model"] == "gemini-transcribe-live-1"
         assert "stt" not in cfg["feature_routing"] and "vlm" not in cfg["feature_routing"]
         tier_resp = client.put(
             "/api/admin/server-tier",

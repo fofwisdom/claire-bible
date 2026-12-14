@@ -419,6 +419,17 @@ class ProviderManager:
             if gem_disc.get("error"):
                 g["models_error"] = gem_disc["error"]
 
+        # STT: the models that the server administrator can select; the first is the default model.
+        if "stt" in providers:
+            from .stt_models import STT_MODELS, effective_stt_model
+
+            stt = providers["stt"]
+            stt["available_models"] = list(STT_MODELS)
+            try:
+                stt["model"] = effective_stt_model(stt.get("model"))
+            except ValueError:
+                stt["model"] = str(stt.get("model") or "").strip()
+
         # Jev
         if "jev" in providers:
             jev = providers["jev"]
@@ -586,6 +597,10 @@ class ProviderManager:
                             _validate_provider_model("gemini", "모델", str(inc_data["model"]).strip(), allowed_gem)
                         if "embed_task_type" in inc_data:
                             _validate_provider_model("gemini", "임베딩 task_type", str(inc_data["embed_task_type"]).strip(), set(ALLOWED_EMBED_TASK_TYPES))
+                    if name == "stt" and "model" in inc_data:
+                        from .stt_models import STT_MODELS
+
+                        _validate_provider_model("stt", "모델", str(inc_data["model"]).strip(), set(STT_MODELS))
 
                 for k, v in inc_data.items():
                     # "embed_model" is ignored: the embedding model is fixed (EMD1).

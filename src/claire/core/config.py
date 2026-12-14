@@ -758,6 +758,12 @@ class Settings(BaseSettings):
         return f"CLAIRE_PROVIDER={self.provider}: 알 수 없는 프로바이더"
 
     def _stt_unavailable_reason(self) -> str | None:
+        from .stt_models import effective_stt_model
+
+        try:
+            effective_stt_model(self.stt_model)
+        except ValueError as exc:
+            return f"STT: {exc}"
         ctx = self._member_context()
         if ctx is not None:
             raw = "gemini" if (ctx.provider == "gemini" and ctx.feature_allowed("stt")) else "none"

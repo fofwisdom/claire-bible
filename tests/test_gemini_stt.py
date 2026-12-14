@@ -258,3 +258,204 @@ def test_gemini_stt_client_uses_v1beta_api_version(monkeypatch):
     assert captured["http_options"] == {"api_version": "v1beta"}
 
 
+
+
+class _FakeLiveSession:
+    """A Live API session of the SDK (``client.aio.live.connect``): it records the frames, and after ``audio_stream_end`` it gives the messages, then a normal close (code 1000)."""
+
+    setup_complete = object()
+
+    def __init__(self, messages):
+        self.messages = messages
+        self.frames: list[types.Blob] = []
+        self.ended = None
+
+    async def send_realtime_input(self, *, audio=None, audio_stream_end=None):
+        import asyncio
+
+        if audio is not None:
+            self.frames.append(audio)
+        if audio_stream_end:
+            self.ended = asyncio.Event()
+            self.ended.set()
+
+    async def receive(self):
+        import asyncio
+
+        from google.genai import errors
+
+        while self.ended is None:
+            await asyncio.sleep(0.01)
+        if not self.messages:
+            raise errors.APIError(1000, {"message": "closed"}, None)
+        while self.messages:
+            yield self.messages.pop(0)
+
+
+class _FakeLiveConnect:
+    def __init__(self, sessions):
+        self.sessions = sessions
+        self.calls: list[dict] = []
+
+    def connect(self, *, model, config):
+        import contextlib
+
+        self.calls.append({"model": model, "config": config})
+        session = self.sessions.pop(0)
+
+        @contextlib.asynccontextmanager
+        async def _cm():
+            if isinstance(session, BaseException):
+                raise session
+            yield session
+
+        return _cm()
+
+
+def _live_message(text=None, *, start=None, end=None, turn_complete=None, prompt=0, response=0):
+    content = types.LiveServerContent(input_transcription=types.Transcription(text=text, start_offset=start, end_offset=end) if text else None, turn_complete=turn_complete)
+    usage = types.UsageMetadata(prompt_token_count=prompt, response_token_count=response) if prompt or response else None
+    return types.LiveServerMessage(server_content=content, usage_metadata=usage)
+
+
+def _live_client(sessions):
+    client = MagicMock()
+    client.aio.live = _FakeLiveConnect(sessions)
+    return client
+
+
+@pytest.fixture
+def fast_live(monkeypatch):
+    import claire.extract.transcript.gemini_stt as stt
+
+    monkeypatch.setattr(stt, "LIVE_DRAIN_AFTER_TURN_SEC", 0.5)
+    monkeypatch.setattr(stt, "LIVE_DRAIN_SEC", 1.0)
+    return stt
+
+
+def test_the_default_stt_model_is_the_live_model_and_an_unknown_model_is_refused():
+    from claire.core.stt_models import STT_MODELS, effective_stt_model
+
+    assert STT_MODELS == ("gemini-transcribe-live-1", "gemini-transcribe-1", "gemini-3.5-transcribe")
+    assert effective_stt_model("") == "gemini-transcribe-live-1"
+    assert GeminiTranscriptProvider(Settings(gemini_api_key="fake-key")).model == "gemini-transcribe-live-1"
+    with pytest.raises(ValueError, match="unsupported STT model 'gemini-2.5-flash'"):
+        GeminiTranscriptProvider(Settings(gemini_api_key="fake-key", stt_model="gemini-2.5-flash"))
+    # The status of the server shows the cause; the factory gives no provider that would use another model.
+    bad = Settings(enable_video_transcription=True, gemini_api_key="fake-key", stt_model="gemini-2.5-flash")
+    assert "unsupported STT model" in (bad.provider_unavailable_reason("stt") or "")
+    assert not isinstance(get_transcript_provider(bad), GeminiTranscriptProvider)
+
+
+def test_live_model_streams_pcm_frames_and_makes_segments_from_the_input_transcription(tmp_path, fast_live):
+    """gemini-transcribe-live-1: 16 kHz mono PCM in frames of 100 ms with the MIME type of the rate, then ``audio_stream_end``; each final ``input_transcription`` is one segment at its offsets plus the offset of the chunk; the token use goes to the budget hooks."""
+    fake_audio = tmp_path / "talk.mp3"
+    fake_audio.write_bytes(b"\xFF\xFB\x90\x00" * 100)
+    s = Settings(enable_video_transcription=True, stt_model="gemini-transcribe-live-1", gemini_api_key="fake-key", preferred_languages="ko,en")
+    provider = GeminiTranscriptProvider(s)
+    hooks = MagicMock()
+    provider.usage_hooks = hooks
+    session = _FakeLiveSession([
+        _live_message("First sentence about VCF 9.1.", start="0.2s", end="1.5s", prompt=40, response=10),
+        _live_message("Second sentence.", start="1.6s", end="2.9s", prompt=80, response=20),
+        _live_message(turn_complete=True),
+    ])
+    client = _live_client([session])
+    pcm = b"\x00\x01" * 4000  # 0.25 s of audio: three frames
+    with (
+        patch.object(provider, "_get_genai_client", return_value=client),
+        patch("claire.extract.transcript.gemini_stt.get_audio_duration_sec", return_value=0.25),
+        patch("claire.extract.transcript.gemini_stt.pcm_of_audio", return_value=pcm),
+    ):
+        result = provider.transcribe(fake_audio, language="auto")
+    assert result.model == "gemini-transcribe-live-1"
+    assert [(seg.start_sec, seg.end_sec, seg.text) for seg in result.segments] == [(0.2, 1.5, "First sentence about VCF 9.1."), (1.6, 2.9, "Second sentence.")]
+    assert result.full_text == "[00:00] First sentence about VCF 9.1.\n[00:01] Second sentence."
+    assert [len(f.data or b"") for f in session.frames] == [3200, 3200, 1600]
+    assert {f.mime_type for f in session.frames} == {"audio/pcm;rate=16000"}
+    call = client.aio.live.calls[0]
+    assert call["model"] == "gemini-transcribe-live-1"
+    assert call["config"].response_modalities == [types.Modality.TEXT]
+    assert call["config"].input_audio_transcription.language_codes == ["ko", "en"]
+    assert "VCF 9.1" in call["config"].input_audio_transcription.custom_vocabulary
+    hooks.before_call.assert_called_once()
+    hooks.after_call.assert_called_once_with(80, 20)
+    # The Live model sends no file to the Files API.
+    assert not client.files.upload.called
+
+
+def test_live_model_retries_a_quota_error_and_adds_the_chunk_offset(tmp_path, fast_live, monkeypatch):
+    fake_audio = tmp_path / "talk.mp3"
+    fake_audio.write_bytes(b"dummy")
+    provider = GeminiTranscriptProvider(Settings(enable_video_transcription=True, gemini_api_key="fake-key"))
+    waits: list[float] = []
+    real_sleep = fast_live.asyncio.sleep
+
+    async def _sleep(delay, *args, **kwargs):
+        if delay > 1:
+            waits.append(delay)
+            return None
+        return await real_sleep(delay, *args, **kwargs)
+
+    monkeypatch.setattr(fast_live.asyncio, "sleep", _sleep)
+    quota = Exception("429 RESOURCE_EXHAUSTED. Please retry in 3s.")
+    session = _FakeLiveSession([_live_message("Text without offsets."), _live_message(turn_complete=True)])
+    client = _live_client([quota, session])
+    with (
+        patch.object(provider, "_get_genai_client", return_value=client),
+        patch("claire.extract.transcript.gemini_stt.split_audio_into_chunks", return_value=[(fake_audio, 540.0)]),
+        patch("claire.extract.transcript.gemini_stt.get_audio_duration_sec", return_value=541.0),
+        patch("claire.extract.transcript.gemini_stt.pcm_of_audio", return_value=b"\x00\x00" * 1600),
+    ):
+        result = provider.transcribe(fake_audio)
+    assert waits == [5.0]
+    assert len(client.aio.live.calls) == 2
+    # Without offsets in the message: from the end of the last segment to the audio that was sent.
+    assert [(seg.start_sec, seg.end_sec, seg.text) for seg in result.segments] == [(540.0, 540.1, "Text without offsets.")]
+
+
+def test_live_model_raises_an_abnormal_close(tmp_path, fast_live):
+    from google.genai import errors
+
+    fake_audio = tmp_path / "talk.mp3"
+    fake_audio.write_bytes(b"dummy")
+    provider = GeminiTranscriptProvider(Settings(enable_video_transcription=True, gemini_api_key="fake-key"))
+
+    class _Broken(_FakeLiveSession):
+        async def receive(self):
+            raise errors.APIError(1011, {"message": "internal error"}, None)
+            yield  # pragma: no cover
+
+    client = _live_client([_Broken([])])
+    with (
+        patch.object(provider, "_get_genai_client", return_value=client),
+        patch("claire.extract.transcript.gemini_stt.get_audio_duration_sec", return_value=0.1),
+        patch("claire.extract.transcript.gemini_stt.pcm_of_audio", return_value=b"\x00\x00" * 1600),
+        pytest.raises(errors.APIError, match="internal error"),
+    ):
+        provider.transcribe(fake_audio)
+
+
+def test_transcribe_1_uses_the_interactions_request_of_an_uploaded_file(tmp_path):
+    fake_audio = tmp_path / "talk.mp3"
+    fake_audio.write_bytes(b"dummy")
+    provider = GeminiTranscriptProvider(Settings(enable_video_transcription=True, stt_model="gemini-transcribe-1", gemini_api_key="fake-key"))
+    client = MagicMock()
+    uploaded = MagicMock()
+    uploaded.name = "files/talk"
+    uploaded.state = types.FileState.ACTIVE
+    client.files.upload.return_value = uploaded
+    client.files.get.return_value = uploaded
+    resp = MagicMock()
+    resp.output_text = "[00:03] Hello from the file model."
+    resp.text = resp.output_text
+    resp.steps = []
+    client.interactions.create.return_value = resp
+    with (
+        patch.object(provider, "_get_genai_client", return_value=client),
+        patch("claire.extract.transcript.gemini_stt.get_audio_duration_sec", return_value=30.0),
+    ):
+        result = provider.transcribe(fake_audio)
+    assert client.interactions.create.call_args.kwargs["model"] == "gemini-transcribe-1"
+    assert result.model == "gemini-transcribe-1" and result.segments[0].start_sec == 3.0
+    assert not client.aio.live.connect.called
