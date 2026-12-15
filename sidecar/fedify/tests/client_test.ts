@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { MemoryKvStore } from "@fedify/fedify";
 import { Endpoints, Person } from "@fedify/fedify/vocab";
+import { COLLECTION_PAGE_SIZE } from "../src/collections.ts";
 import { InternalApi, SERVER_ACTOR_ID } from "../src/internal_api.ts";
 import { Sidecar } from "../src/sidecar.ts";
 import { fakeClaire, fixture, KEY } from "./fixtures.ts";
@@ -117,14 +118,42 @@ Deno.test("a follow of an actor on a blocked domain is rejected and sends nothin
   }
 });
 
-Deno.test("the following collection shows the total only", async () => {
-  const { sidecar, restore } = setup();
+Deno.test("the following collection paginates when public and shows total only when hide_collections is true", async () => {
+  const { fake, sidecar, restore } = setup();
   try {
-    const response = await sidecar.handle(new Request(`${ALICE_URL}/following`, { headers: { accept: AS2 } }));
-    assert.equal(response.status, 200);
-    const collection = await response.json();
-    assert.equal(collection.totalItems, 1);
-    assert.ok(!JSON.stringify(collection).includes("remote.example"));
+    fake.overrides.set(`GET ${PREFIX}/actors/${ALICE}/following?limit=1`, {
+      status: 200,
+      response: fixture("following").response,
+    });
+    fake.overrides.set(`GET ${PREFIX}/actors/${ALICE}/following?limit=${COLLECTION_PAGE_SIZE}`, {
+      status: 200,
+      response: fixture("following").response,
+    });
+
+    // Default (hide_collections: false) exposes paginated first link and items.
+    const publicRoot = await sidecar.handle(new Request(`${ALICE_URL}/following`, { headers: { accept: AS2 } }));
+    assert.equal(publicRoot.status, 200);
+    const publicJson = await publicRoot.json();
+    assert.equal(publicJson.totalItems, 1);
+    assert.equal(publicJson.first, `${ALICE_URL}/following?cursor=`);
+
+    const firstPage = await sidecar.handle(new Request(publicJson.first, { headers: { accept: AS2 } }));
+    assert.equal(firstPage.status, 200);
+    const pageJson = await firstPage.json();
+    assert.deepEqual(pageJson.orderedItems, ["https://remote.example/users/dan"]);
+
+    // When hide_collections is true, only totalItems is exposed.
+    fake.overrides.set(`GET ${PREFIX}/actors/${ALICE}`, {
+      status: 200,
+      response: { ...fixture("actor").response, hide_collections: true },
+    });
+    const hiddenRoot = await sidecar.handle(new Request(`${ALICE_URL}/following`, { headers: { accept: AS2 } }));
+    assert.equal(hiddenRoot.status, 200);
+    const hiddenJson = await hiddenRoot.json();
+    assert.equal(hiddenJson.totalItems, 1);
+    assert.equal(hiddenJson.first, undefined);
+    assert.equal(hiddenJson.orderedItems, undefined);
+    assert.ok(!JSON.stringify(hiddenJson).includes("remote.example"));
   } finally {
     restore();
   }

@@ -94,6 +94,8 @@ __all__ = [
     "DeliveryResultsRequest",
     "DeliveryResultsResponse",
     "FollowersResponse",
+    "FollowingItem",
+    "FollowingResponse",
     "HeartbeatLoops",
     "HeartbeatRequest",
     "HeartbeatResponse",
@@ -124,7 +126,7 @@ __all__ = [
 ]
 
 # ``major.minor``. Claire refuses a sidecar that has a different major version.
-CONTRACT_VERSION = "1.39"
+CONTRACT_VERSION = "1.40"
 SOFTWARE_NAME = "claire-bible"
 HEARTBEAT_FILE = Path("run") / "federation_heartbeat.json"
 SERVER_ACTOR_ID = "server"
@@ -434,6 +436,7 @@ class ActorRecord(_Sealed):
     gateways: list[str] = Field(default_factory=list)
     aliases: list[str] = Field(default_factory=list)
     moved_to: str | None = None
+    hide_collections: bool = False
 
 
 class ActorKey(_Sealed):
@@ -668,10 +671,17 @@ class ClientAckRequest(_Sealed):
     actor: ResolvedActor | None
 
 
+class FollowingItem(_Sealed):
+    id: str
+    actor_iri: str
+
+
 class FollowingResponse(_Sealed):
     public_id: str
-    # Accepted follows only. The public collection shows the total only (RD9).
+    # Accepted follows only.
     total: int
+    items: list[FollowingItem]
+    next_max_id: str | None
 
 
 class TimelineActor(_Sealed):
@@ -1334,6 +1344,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             gateways=gateways,
             aliases=list(account.aliases),
             moved_to=account.moved_to_iri,
+            hide_collections=bool(getattr(account, "hide_collections", False)),
         )
 
     def _own_host() -> str | None:
@@ -2354,6 +2365,10 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         return _json(result)
 
     def following(request: Request) -> Response:
+        try:
+            query = parse_collection_query(request.query_params)
+        except HTTPException:
+            return _error(400, "invalid_request")
         store = _open_store()
         try:
             account = _find_actor(store, public_id=request.path_params["public_id"])
@@ -2364,9 +2379,26 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         client = _client()
         try:
             total = client_store.count_accepted_following(client, account.id)
+            rows = client_store.list_following(
+                client,
+                account.id,
+                limit=query.limit + 1,
+                max_id=query.max_id,
+                state="accepted",
+                resolved_only=True,
+            )
         finally:
             client.close()
-        return _json(FollowingResponse(public_id=str(account.public_id), total=total))
+        has_more = len(rows) > query.limit
+        page_rows = rows[:query.limit]
+        return _json(
+            FollowingResponse(
+                public_id=str(account.public_id),
+                total=total,
+                items=[FollowingItem(id=str(row.id), actor_iri=str(row.actor_iri)) for row in page_rows],
+                next_max_id=str(page_rows[-1].id) if has_more and page_rows else None,
+            )
+        )
 
     def published_object(request: Request) -> Response:
         raw_id = request.path_params["object_public_id"]

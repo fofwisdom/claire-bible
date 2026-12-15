@@ -6,6 +6,13 @@
   "status": 200,
   "response": {
     "public_id": "116412345678901234",
-    "total": 1
+    "total": 1,
+    "items": [
+      {
+        "id": "3",
+        "actor_iri": "https://remote.example/users/dan"
+      }
+    ],
+    "next_max_id": null
   }
 }

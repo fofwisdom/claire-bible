@@ -80,7 +80,7 @@ _ACCOUNT_COLUMNS = (
     "COALESCE(preferred_languages, (SELECT value FROM server_settings WHERE key='default_languages')), "
     "entity_language, personal_source_public, summary, time_zone, time_zone_seen, "
     "avatar_media_key, header_media_key, profile_fields_json, indexable, "
-    "portable_did, portable_actor_path, portable_gateways_json, aliases_json, moved_to_iri"
+    "portable_did, portable_actor_path, portable_gateways_json, aliases_json, moved_to_iri, hide_collections"
 )
 
 _PORTABLE_UNSET = object()
@@ -134,6 +134,7 @@ class Account:
     portable_gateways: tuple[str, ...] = ()
     aliases: tuple[str, ...] = ()
     moved_to_iri: str | None = None
+    hide_collections: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -292,7 +293,7 @@ def _row_to_account(row: sqlite3.Row | tuple) -> Account:
         account_id, public_id, username, role, status, display_name, profile_public,
         created_at, activated_at, delete_after, updated_at, own_languages, applied_languages, entity_language, personal_source_public, summary, time_zone, time_zone_seen,
         avatar_media_key, header_media_key, profile_fields_json, indexable,
-        portable_did, portable_actor_path, portable_gateways_json, aliases_json, moved_to_iri,
+        portable_did, portable_actor_path, portable_gateways_json, aliases_json, moved_to_iri, hide_collections,
     ) = tuple(row)
     own = parse_stored(None if own_languages is None else str(own_languages))
     applied = parse_stored(None if applied_languages is None else str(applied_languages)) or ()
@@ -325,6 +326,7 @@ def _row_to_account(row: sqlite3.Row | tuple) -> Account:
         portable_gateways=_parse_string_tuple(portable_gateways_json),
         aliases=_parse_string_tuple(aliases_json),
         moved_to_iri=None if moved_to_iri is None else str(moved_to_iri),
+        hide_collections=bool(hide_collections) if hide_collections is not None else False,
     )
 
 
@@ -829,6 +831,18 @@ class AccountStore:
         self.conn.execute("UPDATE accounts SET indexable=?, updated_at=? WHERE id=?", (flag, when, account_id))
         if int(before[0]) != flag:
             self._queue_actor_update_if_active(account_id, now=when)
+        self.conn.commit()
+        return self.get(account_id)
+
+    def update_hide_collections(self, account_id: int, value: bool, *, now: float | None = None) -> Account:
+        """Persist whether follower and following lists are hidden from visitors."""
+        if not isinstance(value, bool):
+            raise ValueError("invalid_hide_collections")
+        when = time.time() if now is None else now
+        cur = self.conn.execute("UPDATE accounts SET hide_collections=?, updated_at=? WHERE id=?", (1 if value else 0, when, account_id))
+        if cur.rowcount != 1:
+            self.conn.rollback()
+            raise AccountNotFound(account_id)
         self.conn.commit()
         return self.get(account_id)
 

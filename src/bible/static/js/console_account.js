@@ -502,6 +502,34 @@
       });
     }
 
+    var hideCollectionsToggle = document.querySelector("input[data-settings-toggle='hide-collections']");
+    if (hideCollectionsToggle) {
+      request("GET", "/api/account/profile").then(function (r) {
+        if (r.ok && r.body && typeof r.body.hide_collections === "boolean") {
+          hideCollectionsToggle.checked = r.body.hide_collections;
+        }
+      }).catch(function () {});
+      hideCollectionsToggle.addEventListener("change", function () {
+        var section = hideCollectionsToggle.closest("[data-federation-hide-collections]") || hideCollectionsToggle.parentElement;
+        var checked = hideCollectionsToggle.checked;
+        hideCollectionsToggle.disabled = true;
+        request("PATCH", "/api/account/profile", { hide_collections: checked }).then(function (r) {
+          if (r.ok && r.body) {
+            hideCollectionsToggle.checked = Boolean(r.body.hide_collections);
+            show(section, tr("console.js.account.hide_collections_saved"), false);
+          } else {
+            hideCollectionsToggle.checked = !checked;
+            show(section, errorText(r.status, r.body), true);
+          }
+        }).catch(function () {
+          hideCollectionsToggle.checked = !checked;
+          show(section, tr("console.js.common.network_error"), true);
+        }).then(function () {
+          hideCollectionsToggle.disabled = false;
+        });
+      });
+    }
+
     loadPage(null).catch(function () {
       show(box, tr("console.js.common.network_error"), true);
     });

@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { generateCryptoKeyPair, getDocumentLoader, MemoryKvStore, signObject, signRequest, verifyRequest } from "@fedify/fedify";
 import { type Activity, Add, Announce, Block, Create, CryptographicKey, Delete, Endpoints, Flag, Follow, Like, Move, Multikey, Note, Person, PUBLIC_COLLECTION, Remove, Undo } from "@fedify/fedify/vocab";
+import { COLLECTION_PAGE_SIZE } from "../src/collections.ts";
 import { InternalApi } from "../src/internal_api.ts";
 import { didKeyMaterialFromPair } from "../src/portable.ts";
 import { Sidecar } from "../src/sidecar.ts";
@@ -297,13 +298,38 @@ Deno.test("inbox paths accept POST only, and are 404 when federation is not acti
   }
 });
 
-Deno.test("the followers collection shows the total and no follower", async () => {
+Deno.test("the followers collection paginates publicly and hides items when hide_collections is true", async () => {
   const { fake, sidecar, restore } = await setup();
   try {
     fake.overrides.set(`GET /internal/federation/v1/actors/${ALICE}/followers?limit=1`, { status: 200, response: { ...fixture("followers").response, items: [(fixture("followers").response.items as unknown[])[0]] } });
+    fake.overrides.set(`GET /internal/federation/v1/actors/${ALICE}/followers?limit=${COLLECTION_PAGE_SIZE}`, {
+      status: 200,
+      response: {
+        public_id: ALICE,
+        total: 3,
+        items: [...(fixture("followers").response.items as unknown[]), ...(fixture("followers_next").response.items as unknown[])],
+        next_max_id: null,
+      },
+    });
     const actor = await (await sidecar.handle(new Request(ALICE_URL, { headers: { accept: AS2 } }))).json();
     assert.equal(actor.followers, `${ALICE_URL}/followers`);
 
+    const publicRes = await sidecar.handle(new Request(`${ALICE_URL}/followers`, { headers: { accept: AS2 } }));
+    assert.equal(publicRes.status, 200);
+    const publicCollection = await publicRes.json();
+    assert.equal(publicCollection.id, `${ALICE_URL}/followers`);
+    assert.equal(publicCollection.type, "OrderedCollection");
+    assert.equal(publicCollection.totalItems, 3);
+    assert.equal(publicCollection.first, `${ALICE_URL}/followers?cursor=`);
+
+    const firstPage = await (await sidecar.handle(new Request(publicCollection.first, { headers: { accept: AS2 } }))).json();
+    assert.deepEqual(firstPage.orderedItems, [
+      "https://remote.example/users/u3",
+      "https://remote.example/users/u2",
+      "https://remote.example/users/u1",
+    ]);
+
+    fake.overrides.set(`GET /internal/federation/v1/actors/${ALICE}`, { status: 200, response: { ...fixture("actor").response, hide_collections: true } });
     const response = await sidecar.handle(new Request(`${ALICE_URL}/followers`, { headers: { accept: AS2 } }));
     assert.equal(response.status, 200);
     const text = await response.text();
@@ -311,8 +337,9 @@ Deno.test("the followers collection shows the total and no follower", async () =
     assert.equal(collection.id, `${ALICE_URL}/followers`);
     assert.equal(collection.type, "OrderedCollection");
     assert.equal(collection.totalItems, 3);
+    assert.equal(collection.first, undefined);
     assert.ok(collection.orderedItems === undefined || collection.orderedItems.length === 0);
-    assert.ok(!text.includes("remote.example"), "no follower is in the public collection");
+    assert.ok(!text.includes("remote.example"), "no follower is in the hidden public collection");
 
     // An account that is not an actor, and the server actor, have no collection.
     for (const id of ["316412345678901234", "server"]) {

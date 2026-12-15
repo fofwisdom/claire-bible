@@ -162,7 +162,7 @@ class Builder:
             "id": str(self.actor_number(iri)), "username": str(account.username), "acct": str(account.username), "display_name": account.display_name or str(account.username), "locked": False, "bot": False, "group": False,
             "discoverable": bool(account.profile_public), "indexable": bool(account.indexable), "noindex": not account.indexable, "created_at": iso_time(account.created_at), "note": _paragraphs(account.summary or ""),
             "url": f"{self.origin}/@{account.username}", "uri": iri, "avatar": avatar, "avatar_static": avatar, "header": header, "header_static": header,
-            "followers_count": federation_store.count_followers(self.conn, account.id), "following_count": client_store.count_accepted_following(self.client, account.id), "statuses_count": statuses, "last_status_at": None, "hide_collections": False, "emojis": [],
+            "followers_count": federation_store.count_followers(self.conn, account.id), "following_count": client_store.count_accepted_following(self.client, account.id), "statuses_count": statuses, "last_status_at": None, "hide_collections": bool(getattr(account, "hide_collections", False)), "emojis": [],
             "fields": [{"name": str(field.get("name") or ""), "value": html.escape(str(field.get("value") or ""), quote=False), "verified_at": None} for field in account.profile_fields],
         }
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import UTC, datetime
 import html
 import sqlite3
 import time
@@ -164,6 +165,62 @@ def _article_excerpt(raw: str | None) -> str:
     return (cut or collapsed[:_ARTICLE_SUMMARY_MAX_CHARS]) + "…"
 
 
+def _monthly_post_window(now: float) -> tuple[list[str], float, float]:
+    """Return the 12 UTC ``YYYY-MM`` month labels (oldest to newest) and half-open Unix bounds ``[start, end)``."""
+    dt = datetime.fromtimestamp(now, UTC)
+    cur_index = dt.year * 12 + (dt.month - 1)
+    months: list[str] = []
+    for offset in range(11, -1, -1):
+        year, month0 = divmod(cur_index - offset, 12)
+        months.append(f"{year:04d}-{month0 + 1:02d}")
+    start_year, start_month0 = divmod(cur_index - 11, 12)
+    end_year, end_month0 = divmod(cur_index + 1, 12)
+    start_ts = datetime(start_year, start_month0 + 1, 1, tzinfo=UTC).timestamp()
+    end_ts = datetime(end_year, end_month0 + 1, 1, tzinfo=UTC).timestamp()
+    return months, start_ts, end_ts
+
+
+def _article_stats(conn: sqlite3.Connection, account_id: int, *, has_dms: bool, start_ts: float, end_ts: float) -> tuple[int, float | None, dict[str, int]]:
+    dms_join = " LEFT JOIN document_merge_state dms ON dms.document_id = fo.document_id" if has_dms else ""
+    dms_filter = " AND (dms.role IS NULL OR dms.role NOT IN ('copy', 'part', 'retired'))" if has_dms else ""
+    base_where = (
+        f"FROM federation_objects fo "
+        f"JOIN knowledge_bases kb ON kb.id = fo.kb_id "
+        f"JOIN documents d ON d.id = fo.document_id AND d.kb_id = fo.kb_id{dms_join} "
+        f"WHERE fo.account_id = ? AND fo.withdrawn_at IS NULL AND kb.is_public = 1 AND COALESCE(d.hidden, 0) = 0{dms_filter}"
+    )
+    total_row = conn.execute(f"SELECT COUNT(*), MAX(fo.published_at) {base_where}", (int(account_id),)).fetchone()
+    total = int(total_row[0]) if total_row and total_row[0] is not None else 0
+    last_at = float(total_row[1]) if total_row and total_row[1] is not None else None
+    monthly: dict[str, int] = {}
+    for ym, cnt in conn.execute(
+        f"SELECT strftime('%Y-%m', fo.published_at, 'unixepoch') AS ym, COUNT(*) {base_where} AND fo.published_at >= ? AND fo.published_at < ? GROUP BY ym",
+        (int(account_id), start_ts, end_ts),
+    ).fetchall():
+        if ym:
+            monthly[str(ym)] = int(cnt)
+    return total, last_at, monthly
+
+
+def _note_stats(client_conn: sqlite3.Connection | None, account_id: int, *, start_ts: float, end_ts: float) -> tuple[int, float | None, dict[str, int]]:
+    if client_conn is None:
+        return 0, None, {}
+    total_row = client_conn.execute(
+        "SELECT COUNT(*), MAX(published_at) FROM federation_notes WHERE account_id = ? AND deleted_at IS NULL",
+        (int(account_id),),
+    ).fetchone()
+    total = int(total_row[0]) if total_row and total_row[0] is not None else 0
+    last_at = float(total_row[1]) if total_row and total_row[1] is not None else None
+    monthly: dict[str, int] = {}
+    for ym, cnt in client_conn.execute(
+        "SELECT strftime('%Y-%m', published_at, 'unixepoch') AS ym, COUNT(*) FROM federation_notes WHERE account_id = ? AND deleted_at IS NULL AND published_at >= ? AND published_at < ? GROUP BY ym",
+        (int(account_id), start_ts, end_ts),
+    ).fetchall():
+        if ym:
+            monthly[str(ym)] = int(cnt)
+    return total, last_at, monthly
+
+
 def build_user_home_profile(
     conn: sqlite3.Connection,
     client_conn: sqlite3.Connection | None,
@@ -172,15 +229,30 @@ def build_user_home_profile(
     personal_kb: KnowledgeBaseInfo | None,
     origin: str,
     handle_host: str,
+    now: float | None = None,
 ) -> dict[str, Any]:
     """Build the public ActivityPub actor profile and always-public personal KB summary."""
+    has_dms = _has_merge_state_table(conn)
     actor: dict[str, Any] | None = None
     if _is_actor(account):
         username = str(account.username)
+        now_ts = time.time() if now is None else float(now)
+        months, start_ts, end_ts = _monthly_post_window(now_ts)
         followers_count = federation_store.count_followers(conn, account.id)
         following_count = client_store.count_accepted_following(client_conn, account.id) if client_conn is not None else 0
-        public_articles = federation_store.count_objects(conn, account.id, public_themes_only=True)
-        own_notes = notes_store.count_notes(client_conn, account.id) if client_conn is not None else 0
+        public_articles, last_article_at, article_months = _article_stats(conn, account.id, has_dms=has_dms, start_ts=start_ts, end_ts=end_ts)
+        own_notes, last_note_at, note_months = _note_stats(client_conn, account.id, start_ts=start_ts, end_ts=end_ts)
+        last_candidates = [ts for ts in (last_article_at, last_note_at) if ts is not None]
+        last_post_at = max(last_candidates) if last_candidates else None
+        monthly_posts = [
+            {
+                "month": month,
+                "count": note_months.get(month, 0) + article_months.get(month, 0),
+                "notes": note_months.get(month, 0),
+                "articles": article_months.get(month, 0),
+            }
+            for month in months
+        ]
         actor = {
             "public_id": str(account.public_id),
             "username": username,
@@ -191,17 +263,21 @@ def build_user_home_profile(
             "summary": account.summary or "",
             "activated_at": account.activated_at,
             "discoverable": bool(account.profile_public),
+            "hide_collections": bool(getattr(account, "hide_collections", False)),
             "manually_approves_followers": False,
             "followers_count": followers_count,
             "following_count": following_count,
+            "notes_count": own_notes,
+            "articles_count": public_articles,
             "outbox_count": public_articles + own_notes,
+            "last_post_at": last_post_at,
+            "monthly_posts": monthly_posts,
         }
 
     kb_summary: dict[str, Any] | None = None
     if personal_kb is not None:
         counts = dbm.counts(conn, include_hidden=False, kb_id=personal_kb.id)
         logical_docs = documents_count(conn, include_hidden=False, kb_id=personal_kb.id)
-        has_dms = _has_merge_state_table(conn)
         dms_join = " LEFT JOIN document_merge_state dms ON dms.document_id = d.id" if has_dms else ""
         dms_filter = " AND (dms.role IS NULL OR dms.role NOT IN ('copy', 'part', 'retired'))" if has_dms else ""
         last_row = conn.execute(

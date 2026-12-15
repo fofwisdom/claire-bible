@@ -104,9 +104,21 @@ def settings_federation_body(ctx: AccountsContext, *, account: accounts_store.Ac
         ("followers_total", t("console.federation.actor.followers"), f"{status['followers']['total']:,}"),
     )
     info_html = console_kv([{"label": label, "value": value, "attrs": {"data-federation-field": key}} for key, label, value in rows])
+    hide_collections_html = (
+        '<div data-federation-hide-collections>'
+        + console_toggle_row(
+            t("console.federation.hide_collections.label"),
+            "pref-federation-hide-collections",
+            desc_html=escape(t("console.federation.hide_collections.hint")),
+            checked=bool(getattr(account, "hide_collections", False)),
+            attrs={"data-settings-toggle": "hide-collections", "aria-label": t("console.federation.hide_collections.label")},
+        )
+        + console_result(attrs={"data-settings-result": True})
+        + "</div>"
+    )
     status_card = console_card(
         escape(t("console.federation.actor.title")),
-        f'<p class="hint">{escape(t("console.federation.actor.hint"))} <a href="/account/profile">{escape(t("console.federation.actor.hint_link"))}</a></p>' + info_html,
+        f'<p class="hint">{escape(t("console.federation.actor.hint"))} <a href="/account/profile">{escape(t("console.federation.actor.hint_link"))}</a></p>' + info_html + hide_collections_html,
         id="settings-federation-status",
         icon="globe",
         aria_label=t("console.federation.actor.label"),

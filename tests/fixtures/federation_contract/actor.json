@@ -23,6 +23,7 @@
       "https://claire.example.com"
     ],
     "aliases": [],
-    "moved_to": null
+    "moved_to": null,
+    "hide_collections": false
   }
 }

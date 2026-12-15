@@ -68,3 +68,5 @@ Contract 1.37 (`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md` `FNU3b`) update
 Contract 1.38 (`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md` `FNU3c`) updates `config.json` and `heartbeat.json` to `"1.38"` and adds `"move"` to `OutboxTaskItem.kind` (outbound DID-signed `Move` using `ActorRecord.moved_to`, matched with inbound `Move` inbox events).
 
 Contract 1.39 (`PRIVATE_NETWORK_FEDERATION_DESIGN.md` Section 5) updates `config.json` and `heartbeat.json` to `"1.39"`, adds `private_allowlist` (`[]` in `server_rules.json`) to `ServerRulesResponse` and rotates `config.json` `server_rules_etag`, and adds `private_blocked.json` (`POST /internal/federation/v1/private-blocked`) for sidecar blocked-subdomain reports.
+
+Contract 1.40 (`USER_HOME_CONNECTIONS_DESIGN.md` V2) updates `config.json` and `heartbeat.json` to `"1.40"`, adds `hide_collections` (`false`) to `ActorRecord` (`actor.json`, `actor_by_username.json`), and extends `FollowingResponse` (`following.json`) with cursor-paginated `items` (`[{"id", "actor_iri"}]`) and `next_max_id`.

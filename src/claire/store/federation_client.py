@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -28,12 +28,16 @@ __all__ = [
     "READING_SETTING_KEY",
     "Following",
     "ReadingSettingsError",
+    "active_following_for_target",
     "add_following",
     "count_following",
     "expired_item_ids",
+    "following_by_actor_iris",
     "get_following",
     "get_reading_settings",
     "list_following",
+    "stored_actor_profile",
+    "stored_actor_profiles",
     "CONTRACT_CLIENT_KINDS",
     "ClientTask",
     "ack_client_task",
@@ -149,14 +153,26 @@ def _following(row: sqlite3.Row | tuple) -> Following:
 # --- Follows ---------------------------------------------------------------
 
 
+def active_following_for_target(conn: sqlite3.Connection, account_id: int, target: str) -> Following | None:
+    """Return the newest pending or accepted follow matching ``target`` by ``actor_iri`` or ``request``, or ``None``."""
+    text = (target or "").strip()
+    if not text:
+        return None
+    row = conn.execute(
+        f"SELECT {_FOLLOWING_COLUMNS} FROM federation_following WHERE account_id=? AND state IN ('pending', 'accepted') AND (actor_iri=? OR request=?) ORDER BY id DESC LIMIT 1",
+        (account_id, text, text),
+    ).fetchone()
+    return None if row is None else _following(row)
+
+
 def add_following(conn: sqlite3.Connection, *, account_id: int, request: str, now: float) -> tuple[Following, bool]:
-    """Add a ``pending`` follow for the handle or IRI ``request``. Return the follow and ``True`` when it is new. A follow of the same account with the same request that is not resolved yet is returned again (``False``)."""
+    """Add a ``pending`` follow for the handle or IRI ``request``. Return the follow and ``True`` when it is new. A pending or accepted follow of the same account matching ``request`` or ``actor_iri`` is returned again (``False``)."""
     text = (request or "").strip()
     if not text or len(text) > _MAX_REQUEST_LENGTH or any(ord(c) < 32 for c in text):
         raise ValueError("request must be a handle or an IRI without control characters")
-    row = conn.execute(f"SELECT {_FOLLOWING_COLUMNS} FROM federation_following WHERE account_id=? AND request=? AND actor_iri IS NULL", (account_id, text)).fetchone()
-    if row is not None:
-        return _following(row), False
+    existing = active_following_for_target(conn, account_id, text)
+    if existing is not None:
+        return existing, False
     cur = conn.execute("INSERT INTO federation_following (account_id, request, state, created_at, updated_at) VALUES (?, ?, 'pending', ?, ?)", (account_id, text, now, now))
     found = get_following(conn, account_id, int(cur.lastrowid))
     assert found is not None
@@ -168,20 +184,34 @@ def get_following(conn: sqlite3.Connection, account_id: int, following_id: int) 
     return None if row is None else _following(row)
 
 
-def count_following(conn: sqlite3.Connection, account_id: int) -> int:
-    """All follows of the account that are not ``rejected``. The following limit (Section 10 rule 3) counts these."""
+def count_following(conn: sqlite3.Connection, account_id: int, *, state: FollowingState | None = None) -> int:
+    """Count follows of the account. Without ``state``, counts all follows that are not ``rejected`` (the following limit, Section 10 rule 3)."""
+    if state is not None:
+        if state not in FOLLOWING_STATES:
+            raise ValueError(f"unknown following state: {state!r}")
+        return int(conn.execute("SELECT COUNT(*) FROM federation_following WHERE account_id=? AND state=?", (account_id, state)).fetchone()[0])
     return int(conn.execute("SELECT COUNT(*) FROM federation_following WHERE account_id=? AND state!='rejected'", (account_id,)).fetchone()[0])
 
 
-def list_following(conn: sqlite3.Connection, account_id: int, *, limit: int, max_id: int | None = None) -> list[Following]:
+def list_following(conn: sqlite3.Connection, account_id: int, *, limit: int, max_id: int | None = None, state: FollowingState | None = None, resolved_only: bool = False) -> list[Following]:
     """Follows of the account, newest first. ``max_id`` gives the follows with a lower ID (cursor)."""
     if limit < 1:
         raise ValueError("limit must be more than 0")
-    if max_id is None:
-        rows = conn.execute(f"SELECT {_FOLLOWING_COLUMNS} FROM federation_following WHERE account_id=? ORDER BY id DESC LIMIT ?", (account_id, limit)).fetchall()
-    else:
-        rows = conn.execute(f"SELECT {_FOLLOWING_COLUMNS} FROM federation_following WHERE account_id=? AND id<? ORDER BY id DESC LIMIT ?", (account_id, max_id, limit)).fetchall()
-    return [_following(r) for r in rows]
+    if state is not None and state not in FOLLOWING_STATES:
+        raise ValueError(f"unknown following state: {state!r}")
+    sql = f"SELECT {_FOLLOWING_COLUMNS} FROM federation_following WHERE account_id=?"
+    params: list[Any] = [account_id]
+    if state is not None:
+        sql += " AND state=?"
+        params.append(state)
+    if resolved_only:
+        sql += " AND actor_iri IS NOT NULL"
+    if max_id is not None:
+        sql += " AND id<?"
+        params.append(max_id)
+    sql += " ORDER BY id DESC LIMIT ?"
+    params.append(limit)
+    return [_following(r) for r in conn.execute(sql, params).fetchall()]
 
 
 def set_following_state(conn: sqlite3.Connection, following_id: int, state: FollowingState, *, now: float) -> bool:
@@ -452,6 +482,78 @@ def following_of_actor(conn: sqlite3.Connection, account_id: int, actor_iri: str
     pending = f" OR (actor_iri IS NULL AND request IN ({', '.join('?' for _ in requests)}))" if requests else ""
     row = conn.execute(f"SELECT {_FOLLOWING_COLUMNS} FROM federation_following WHERE account_id=? AND (actor_iri=?{pending}) ORDER BY id DESC LIMIT 1", (account_id, actor_iri, *requests)).fetchone()
     return None if row is None else _following(row)
+
+
+def following_by_actor_iris(conn: sqlite3.Connection | None, account_id: int, actor_iris: Sequence[str]) -> dict[str, Following]:
+    """Return the newest follow row per resolved ``actor_iri`` for ``account_id`` in batched queries."""
+    if conn is None or not actor_iris:
+        return {}
+    wanted = sorted({str(iri) for iri in actor_iris if iri})
+    out: dict[str, Following] = {}
+    for start in range(0, len(wanted), 500):
+        part = wanted[start : start + 500]
+        marks = ",".join("?" for _ in part)
+        rows = conn.execute(
+            f"SELECT {_FOLLOWING_COLUMNS} FROM federation_following WHERE id IN (SELECT MAX(id) FROM federation_following WHERE account_id=? AND actor_iri IN ({marks}) GROUP BY actor_iri)",
+            (account_id, *part),
+        ).fetchall()
+        for row in rows:
+            follow = _following(row)
+            if follow.actor_iri is not None:
+                out[follow.actor_iri] = follow
+    return out
+
+
+def stored_actor_profiles(conn: sqlite3.Connection | None, account_id: int, actor_iris: Sequence[str], *, include_follows: bool = True) -> dict[str, dict[str, Any]]:
+    """Return the newest stored actor profiles from ``federation_timeline_items`` (author, then announcer) and optionally ``federation_following`` in batched queries."""
+    if conn is None or not actor_iris:
+        return {}
+    wanted = sorted({str(iri) for iri in actor_iris if iri})
+    found: dict[str, dict[str, Any]] = {}
+    for start in range(0, len(wanted), 500):
+        part = wanted[start : start + 500]
+        marks = ",".join("?" for _ in part)
+        for actor_iri, raw_json, _max_id in conn.execute(
+            f"SELECT author_iri, author_json, MAX(id) FROM federation_timeline_items WHERE account_id=? AND author_iri IN ({marks}) GROUP BY author_iri",
+            (account_id, *part),
+        ).fetchall():
+            if raw_json:
+                try:
+                    parsed = json.loads(raw_json)
+                except ValueError:
+                    continue
+                if isinstance(parsed, dict):
+                    found[str(actor_iri)] = parsed
+    missing = [iri for iri in wanted if iri not in found]
+    for start in range(0, len(missing), 500):
+        part = missing[start : start + 500]
+        marks = ",".join("?" for _ in part)
+        for announcer_iri, raw_json, _max_id in conn.execute(
+            f"SELECT announced_by_iri, announced_by_json, MAX(id) FROM federation_timeline_items WHERE account_id=? AND announced_by_iri IN ({marks}) GROUP BY announced_by_iri",
+            (account_id, *part),
+        ).fetchall():
+            if announcer_iri and raw_json:
+                try:
+                    parsed = json.loads(raw_json)
+                except ValueError:
+                    continue
+                if isinstance(parsed, dict):
+                    found[str(announcer_iri)] = parsed
+    if include_follows:
+        still_missing = [iri for iri in wanted if iri not in found]
+        if still_missing:
+            for iri, follow in following_by_actor_iris(conn, account_id, still_missing).items():
+                found[iri] = {
+                    "iri": iri,
+                    "name": follow.display_name,
+                    "handle": follow.request if follow.request.startswith("@") else None,
+                }
+    return found
+
+
+def stored_actor_profile(conn: sqlite3.Connection | None, account_id: int, actor_iri: str, *, include_follows: bool = True) -> dict[str, Any] | None:
+    """Return the newest stored profile for one actor IRI, or ``None``."""
+    return stored_actor_profiles(conn, account_id, [actor_iri], include_follows=include_follows).get(actor_iri)
 
 
 def timeline_item_author(conn: sqlite3.Connection, account_id: int, object_iri: str) -> str | None:

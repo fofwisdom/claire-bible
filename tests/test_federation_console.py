@@ -245,13 +245,14 @@ def test_follower_list_has_cursor_pages_of_the_caller_only(env):
     page = first.json()
     second = env.client.request("GET", f"{FOLLOWERS_PATH}?limit=2&max_id={page['next_max_id']}", session=env.alpha_session).json()
 
+    expected_meta = {"name": None, "handle": None, "type": None, "software": None, "mutual": False, "following_state": None}
     assert page["total"] == 3
     assert page["items"] == [
-        {"id": str(numbers[2]), "actor_iri": DAVE, "created_at": 102.0},
-        {"id": str(numbers[1]), "actor_iri": CAROL, "created_at": 101.0},
+        {"id": str(numbers[2]), "actor_iri": DAVE, "created_at": 102.0, "host": "third.example", **expected_meta},
+        {"id": str(numbers[1]), "actor_iri": CAROL, "created_at": 101.0, "host": "other.example", **expected_meta},
     ]
     assert page["next_max_id"] == str(numbers[1])
-    assert second["items"] == [{"id": str(numbers[0]), "actor_iri": BOB, "created_at": 100.0}]
+    assert second["items"] == [{"id": str(numbers[0]), "actor_iri": BOB, "created_at": 100.0, "host": "remote.example", **expected_meta}]
     assert second["next_max_id"] is None
 
 

@@ -7,7 +7,7 @@
 //
 // Each response is checked against a sealed shape: an absent field, an extra field, or a wrong type is an error.
 
-export const CONTRACT_VERSION = "1.39";
+export const CONTRACT_VERSION = "1.40";
 export const INTERNAL_PREFIX = "/internal/federation/v1";
 export const TIMESTAMP_HEADER = "x-claire-timestamp";
 export const SIGNATURE_HEADER = "x-claire-signature";
@@ -76,6 +76,8 @@ export interface ActorRecord {
   gateways: string[];
   aliases: string[];
   moved_to: string | null;
+  // Contract 1.40: when true, public AP followers/following collections expose totalItems only.
+  hide_collections: boolean;
 }
 
 export interface ActorKey {
@@ -281,6 +283,19 @@ export interface FollowersPage {
   public_id: string;
   total: number;
   items: FollowerItem[];
+  next_max_id: string | null;
+}
+
+export interface FollowingItem {
+  id: string;
+  actor_iri: string;
+}
+
+// items are newest first. next_max_id is the cursor of the next page, or null when this page is not full.
+export interface FollowingPage {
+  public_id: string;
+  total: number;
+  items: FollowingItem[];
   next_max_id: string | null;
 }
 
@@ -981,7 +996,7 @@ const configShape = sealed({
   allow_private_addresses: bool,
 });
 const actorMediaShape = sealed({ url: str, media_type: str, width: nullable(int), height: nullable(int), blurhash: nullable(str), digest_multibase: nullable(str) });
-const actorShape = sealed({ public_id: str, username: str, display_name: str, activated_at: nullable(num), updated_at: num, profile_url: str, discoverable: bool, indexable: bool, summary: nullable(str), icon: nullable(actorMediaShape), image: nullable(actorMediaShape), fields: list(sealed({ name: str, value: str })), portable_did: nullable(str), portable_actor_path: nullable(str), gateways: list(str), aliases: list(str), moved_to: nullable(str) });
+const actorShape = sealed({ public_id: str, username: str, display_name: str, activated_at: nullable(num), updated_at: num, profile_url: str, discoverable: bool, indexable: bool, summary: nullable(str), icon: nullable(actorMediaShape), image: nullable(actorMediaShape), fields: list(sealed({ name: str, value: str })), portable_did: nullable(str), portable_actor_path: nullable(str), gateways: list(str), aliases: list(str), moved_to: nullable(str), hide_collections: bool });
 const keysShape = sealed({ public_id: str, keys: list(sealed({ alg: oneOf("rsa2048", "ed25519", "portable_ed25519"), public_jwk: stringMap, private_jwk: stringMap })) });
 const decisionShape = sealed({
   decision: oneOf("accepted", "rejected", "ignored"),
@@ -1068,7 +1083,7 @@ const quoteDecisionShape = sealed({
   state: nullable(oneOf("pending", "approved", "refused", "revoked")),
 });
 const quoteAuthorizationShape = sealed({ id: str, actor_public_id: str, object_public_id: str, quoting_object_iri: str });
-const followingShape = sealed({ public_id: str, total: int });
+const followingShape = sealed({ public_id: str, total: int, items: list(sealed({ id: str, actor_iri: str })), next_max_id: nullable(str) });
 const timelineDecisionShape = sealed({
   decision: oneOf("accepted", "rejected", "ignored"),
   reason: nullable(oneOf("invalid_actor", "blocked_domain", "invalid_object", "too_large", "not_public", "not_followed", "no_item", "rate_limited")),
@@ -1339,11 +1354,14 @@ export class InternalApi {
     return (value as { status: "pending" | "handed_off" | "rejected" }).status;
   }
 
-  // The number of accepted follows of an actor, or null when the account is not an actor.
-  async following(publicId: string): Promise<{ public_id: string; total: number } | null> {
-    const value = await this.#call("GET", `/actors/${encodeURIComponent(publicId)}/following`);
+  // One cursor page of the accepted follows of an actor, or null when the account is not an actor.
+  async following(publicId: string, page: { limit?: number; maxId?: string } = {}): Promise<FollowingPage | null> {
+    const query = new URLSearchParams();
+    if (page.limit !== undefined) query.set("limit", String(page.limit));
+    if (page.maxId !== undefined) query.set("max_id", page.maxId);
+    const value = await this.#call("GET", `/actors/${encodeURIComponent(publicId)}/following${query.size > 0 ? `?${query}` : ""}`);
     if (value !== null) followingShape(value, "following");
-    return value as { public_id: string; total: number } | null;
+    return value as FollowingPage | null;
   }
 
   // Takes the oldest ready thread fetch tasks of the client outbox (contract 1.5). The acknowledgement is ackClientTask.

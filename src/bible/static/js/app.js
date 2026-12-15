@@ -131,6 +131,7 @@ function shouldDefaultToReader(stats) {
   var urlView = requestedUrlView();
   if (urlView === 'reader') return true;
   if (urlView === 'graph' || urlView === 'home' || urlView === 'presentation') return false;
+  if (/^\/@[^/]+\/(followers|following)\/?$/.test(window.location.pathname || '')) return false;
   if (OPEN_ITEM.kind === 'entity') return false;
   var hasActiveIngest = false;
   if (stats && Array.isArray(stats.jobs)) {
@@ -5729,7 +5730,14 @@ async function enterHome({reason = 'brand'} = {}){
   const url = new URL(window.location.href);
   url.search = '';
   url.hash = '';
-  window.history.replaceState({ pane: 'graph', modal: null, view: 'home' }, HOME_TITLE, url.pathname);
+  if (window.ClaireUserHome && typeof window.ClaireUserHome.closeConnections === 'function') {
+    window.ClaireUserHome.closeConnections({ history: 'none', restoreFocus: false });
+  }
+  if (window.ClaireUserHome && typeof window.ClaireUserHome.closeThread === 'function') {
+    window.ClaireUserHome.closeThread({ history: 'none', restoreFocus: false });
+  }
+  const homePath = /^\/@[^/]+\/(followers|following)\/?$/.test(url.pathname) ? kbHomePath(activeThemeId) : url.pathname;
+  window.history.replaceState({ pane: 'graph', modal: null, view: 'home' }, HOME_TITLE, homePath);
 
   const brandLink = document.querySelector('a.brand');
   if(brandLink){

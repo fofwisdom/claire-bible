@@ -173,6 +173,7 @@ def _profile_payload(ctx: AccountsContext, account_id: int) -> dict[str, Any] | 
             "summary": account.summary,
             "profile_public": bool(account.profile_public),
             "indexable": bool(account.indexable),
+            "hide_collections": bool(account.hide_collections),
             "avatar": _profile_media_view(origin, media_map.get("avatar")),
             "header": _profile_media_view(origin, media_map.get("header")),
             "fields": [dict(f) for f in account.profile_fields],
@@ -200,7 +201,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         if account_id is None:
             return not_found()
         body = await read_json_body(request)
-        allowed = {"display_name", "summary", "profile_public", "indexable", "fields"}
+        allowed = {"display_name", "summary", "profile_public", "indexable", "hide_collections", "fields"}
         if not body or not (set(body) <= allowed):
             return json_error(400, "invalid_request", fields=sorted(allowed))
         display_name: str | None = None
@@ -223,6 +224,11 @@ def routes(ctx: AccountsContext) -> list[Route]:
             if not isinstance(body["indexable"], bool):
                 return json_error(400, "invalid_indexable")
             indexable = body["indexable"]
+        hide_collections: bool | None = None
+        if "hide_collections" in body:
+            if not isinstance(body["hide_collections"], bool):
+                return json_error(400, "invalid_hide_collections")
+            hide_collections = body["hide_collections"]
         fields: list[dict[str, str]] | None = None
         if "fields" in body:
             fields, err = _validate_profile_fields(body["fields"])
@@ -241,6 +247,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     store.update_profile_public(account_id, profile_public)
                 if indexable is not None:
                     store.update_indexable(account_id, indexable)
+                if hide_collections is not None:
+                    store.update_hide_collections(account_id, hide_collections)
                 if fields is not None:
                     store.update_profile_fields(account_id, fields)
             except accounts_store.AccountNotFound:

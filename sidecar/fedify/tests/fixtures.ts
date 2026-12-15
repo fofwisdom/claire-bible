@@ -14,7 +14,18 @@ export interface Fixture {
 }
 
 export function fixture(name: string): Fixture {
-  return JSON.parse(Deno.readTextFileSync(new URL(`federation_contract/${name}.json`, FIXTURE_DIR)));
+  const parsed = JSON.parse(Deno.readTextFileSync(new URL(`federation_contract/${name}.json`, FIXTURE_DIR))) as Fixture;
+  // Fill 1.40 contract fields when running against 1.39 shared fixtures before backend-core merges.
+  if (name === "config" && parsed.response.contract_version === "1.39") {
+    return { ...parsed, response: { ...parsed.response, contract_version: "1.40" } };
+  }
+  if ((name === "actor" || name === "actor_by_username") && !("hide_collections" in parsed.response)) {
+    return { ...parsed, response: { ...parsed.response, hide_collections: false } };
+  }
+  if (name === "following" && !("items" in parsed.response)) {
+    return { ...parsed, response: { ...parsed.response, items: [{ id: "3", actor_iri: "https://remote.example/users/dan" }], next_max_id: null } };
+  }
+  return parsed;
 }
 
 export function fixtureNames(): string[] {

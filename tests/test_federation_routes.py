@@ -257,7 +257,7 @@ def _store_fixture_keys(internal: _Internal, account_id: int, name: str) -> None
 
 @pytest.mark.parametrize("name", ["config", "actor_by_username", "actor_by_username_not_found", "actor", "actor_not_found", "actor_keys_not_found", "portable", "heartbeat_version_mismatch", *FP2_FIXTURES, *FP3_FIXTURES, *FP4_FIXTURES])
 def test_endpoint_agrees_with_fixture(internal, name):
-    assert federation_routes.CONTRACT_VERSION == "1.39"
+    assert federation_routes.CONTRACT_VERSION == "1.40"
     if name in ("actor", "actor_by_username", "object", "portable"):
         _store_fixture_keys(internal, internal.alice, "actor_keys")
         internal.get(f"/actors/{ALICE_PUBLIC_ID}")
@@ -341,7 +341,7 @@ def test_fixture_files_all_have_a_test(internal):
 
 
 def test_response_models_are_sealed():
-    models = {"config": federation_routes.ConfigResponse, "actor": federation_routes.ActorRecord, "actor_featured": federation_routes.ActorFeaturedResponse, "actor_featured_tags": federation_routes.ActorFeaturedTagsResponse, "heartbeat": federation_routes.HeartbeatResponse, "actor_keys": federation_routes.ActorKeysResponse, "portable": federation_routes.PortableResolveResponse, "followers": federation_routes.FollowersResponse, "server_rules": federation_routes.ServerRulesResponse, "private_blocked": federation_routes.PrivateBlockedResponse, "server_contacts": federation_routes.ServerContactsResponse, "delivery_results": federation_routes.DeliveryResultsResponse, "delivery_gone": federation_routes.DeliveryGoneResponse, "inbox_event_follow": federation_routes.InboxEventResponse, "outbox_tasks": federation_routes.OutboxTasksResponse, "outbox_task_ack": federation_routes.OutboxAckResponse, "object": federation_routes.ObjectRecord, "actor_outbox": federation_routes.ActorOutboxResponse, "timeline_event_create": federation_routes.TimelineEventResponse, "timeline_interest": federation_routes.TimelineInterestResponse}
+    models = {"config": federation_routes.ConfigResponse, "actor": federation_routes.ActorRecord, "actor_featured": federation_routes.ActorFeaturedResponse, "actor_featured_tags": federation_routes.ActorFeaturedTagsResponse, "heartbeat": federation_routes.HeartbeatResponse, "actor_keys": federation_routes.ActorKeysResponse, "portable": federation_routes.PortableResolveResponse, "followers": federation_routes.FollowersResponse, "following": federation_routes.FollowingResponse, "server_rules": federation_routes.ServerRulesResponse, "private_blocked": federation_routes.PrivateBlockedResponse, "server_contacts": federation_routes.ServerContactsResponse, "delivery_results": federation_routes.DeliveryResultsResponse, "delivery_gone": federation_routes.DeliveryGoneResponse, "inbox_event_follow": federation_routes.InboxEventResponse, "outbox_tasks": federation_routes.OutboxTasksResponse, "outbox_task_ack": federation_routes.OutboxAckResponse, "object": federation_routes.ObjectRecord, "actor_outbox": federation_routes.ActorOutboxResponse, "timeline_event_create": federation_routes.TimelineEventResponse, "timeline_interest": federation_routes.TimelineInterestResponse}
     for name, model in models.items():
         body = fixture(name)["response"]
         model.model_validate(body)
@@ -486,7 +486,7 @@ def test_no_identity_field_in_any_response(internal):
     for canary in (CANARY_ISS, CANARY_SUB, CANARY_PROVIDER, "idp-canary"):
         assert canary not in blob
     record = internal.get(f"/actors/{ALICE_PUBLIC_ID}").json()
-    assert set(record) == {"public_id", "username", "display_name", "activated_at", "updated_at", "profile_url", "discoverable", "summary", "icon", "image", "fields", "indexable", "portable_did", "portable_actor_path", "gateways", "aliases", "moved_to"}
+    assert set(record) == {"public_id", "username", "display_name", "activated_at", "updated_at", "profile_url", "discoverable", "summary", "icon", "image", "fields", "indexable", "portable_did", "portable_actor_path", "gateways", "aliases", "moved_to", "hide_collections"}
     # The internal account ID and the server role are not in the record.
     assert internal.alice not in record.values() and "member" not in record.values()
 

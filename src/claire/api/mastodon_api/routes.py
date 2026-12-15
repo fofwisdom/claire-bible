@@ -491,16 +491,6 @@ def routes(ctx: AccountsContext) -> list[Route]:
             raise _Refused(404, "Record not found")
         return iri
 
-    def _stored_profile(builder: Builder, iri: str) -> dict[str, Any] | None:
-        """The newest stored profile of an actor of another server among the items of the caller (author or announcer), or the name of a follow."""
-        row = builder.client.execute("SELECT author_json FROM federation_timeline_items WHERE account_id=? AND author_iri=? ORDER BY id DESC LIMIT 1", (builder.account.id, iri)).fetchone()
-        if row is None:
-            row = builder.client.execute("SELECT announced_by_json FROM federation_timeline_items WHERE account_id=? AND announced_by_iri=? ORDER BY id DESC LIMIT 1", (builder.account.id, iri)).fetchone()
-        if row is not None and row[0]:
-            return json.loads(row[0])
-        follow = client_store.following_of_actor(builder.client, builder.account.id, iri)
-        return None if follow is None else {"iri": iri, "name": follow.display_name, "handle": follow.request if follow.request.startswith("@") else None}
-
     async def verify_credentials(request: Request) -> Response:
         caller = await _caller(request, "profile", "read:accounts")
         if actor_state(caller.account) != "active":
@@ -521,7 +511,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 found = None
         if found is not None and found.get("kind") == "actor" and isinstance(found.get("actor"), dict) and str(found["actor"].get("iri")) == iri:
             return JSONResponse(await _read(caller, lambda builder: _looked_up_account(builder, found["actor"])), headers=_NO_STORE)
-        return JSONResponse(await _read(caller, lambda builder: builder.account_entity(iri, _stored_profile(builder, iri))), headers=_NO_STORE)
+        return JSONResponse(await _read(caller, lambda builder: builder.account_entity(iri, client_store.stored_actor_profile(builder.client, builder.account.id, iri))), headers=_NO_STORE)
 
     async def account_statuses(request: Request) -> Response:
         caller = await _caller(request, "read:statuses")
@@ -562,25 +552,51 @@ def routes(ctx: AccountsContext) -> list[Route]:
         return JSONResponse(await _read(caller, _work), headers=_NO_STORE)
 
     async def account_connections(request: Request) -> Response:
-        """``followers`` and ``following`` of an account: only the lists of the caller itself (the lists of another actor are not stored, and the followers collection of an actor of this server is not public, RD9)."""
+        """``followers`` and ``following`` of a local actor, respecting ``hide_collections`` for callers other than the account itself."""
         caller = await _caller(request, "read:accounts")
         raw_id = request.path_params["account_id"]
         which = request.url.path.rsplit("/", 1)[-1]
         limit = _limit(request.query_params.get("limit"))
         raw_max = request.query_params.get("max_id")
-        if raw_max is not None and not (raw_max.isascii() and raw_max.isdigit() and len(raw_max) <= 18):
+        if raw_max is not None and not (raw_max.isascii() and raw_max.isdigit() and len(raw_max) <= 19):
             raise _Refused(400, "invalid_cursor")
         max_id = None if raw_max is None else int(raw_max)
 
         def _work(builder: Builder) -> tuple[list[dict[str, Any]], int | None]:
             iri = _actor_of(builder, raw_id)
-            if builder.canonical_actor(iri) != builder.own_actor:
+            target = builder.local_account(iri)
+            if target is None or (target.id != builder.account.id and bool(getattr(target, "hide_collections", False))):
                 return [], None
+            is_self = target.id == builder.account.id
             if which == "followers":
-                rows = federation_store.list_followers(builder.conn, builder.account.id, limit=limit, max_id=max_id)
-                return [builder.account_entity(row.actor_iri, _stored_profile(builder, row.actor_iri)) for row in rows], (rows[-1].public_id if len(rows) == limit else None)
-            follows = [f for f in client_store.list_following(builder.client, builder.account.id, limit=limit, max_id=max_id)]
-            return [builder.account_entity(f.actor_iri, {"iri": f.actor_iri, "name": f.display_name, "handle": f.request if f.request.startswith("@") else None}) for f in follows if f.actor_iri and f.state == "accepted"], (follows[-1].id if len(follows) == limit else None)
+                rows = federation_store.list_followers(builder.conn, target.id, limit=limit + 1, max_id=max_id)
+                has_more = len(rows) > limit
+                page_rows = rows[:limit]
+                profiles = client_store.stored_actor_profiles(builder.client, builder.account.id, [row.actor_iri for row in page_rows], include_follows=is_self)
+                builder.actor_numbers([row.actor_iri for row in page_rows])
+                return [builder.account_entity(row.actor_iri, profiles.get(row.actor_iri)) for row in page_rows], (page_rows[-1].public_id if has_more and page_rows else None)
+            follows = client_store.list_following(builder.client, target.id, limit=limit + 1, max_id=max_id, state="accepted", resolved_only=True)
+            has_more = len(follows) > limit
+            page_follows = follows[:limit]
+            if is_self:
+                profiles = {
+                    f.actor_iri: {"iri": f.actor_iri, "name": f.display_name, "handle": f.request if f.request.startswith("@") else None}
+                    for f in page_follows
+                    if f.actor_iri
+                }
+            else:
+                cached = client_store.stored_actor_profiles(builder.client, builder.account.id, [f.actor_iri for f in page_follows if f.actor_iri], include_follows=False)
+                profiles = {}
+                for f in page_follows:
+                    if f.actor_iri:
+                        entry = cached.get(f.actor_iri)
+                        profiles[f.actor_iri] = {
+                            "iri": f.actor_iri,
+                            "name": (entry.get("name") if entry else None) or f.display_name,
+                            "handle": entry.get("handle") if entry else None,
+                        }
+            builder.actor_numbers([f.actor_iri for f in page_follows if f.actor_iri])
+            return [builder.account_entity(f.actor_iri, profiles.get(f.actor_iri)) for f in page_follows if f.actor_iri], (page_follows[-1].id if has_more and page_follows else None)
 
         entities, next_max = await _read(caller, _work)
         headers = dict(_NO_STORE)

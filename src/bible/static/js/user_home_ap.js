@@ -53,7 +53,15 @@
     // The author edits or deletes the own note of the open thread (the plain text comes in actions.note of the thread).
     noteEditing: false,
     noteDeleteArmed: false,
-    noteBusy: false
+    noteBusy: false,
+    connectionsTab: null,
+    connectionsOriginStat: null,
+    connectionsSearch: "",
+    connectionsSel: -1,
+    connectionsArmed: null,
+    connectionsBusy: {},
+    connectionsStatus: null,
+    connectionsLists: { followers: null, following: null }
   };
 
   function apiBaseUrl(path) {
@@ -462,6 +470,44 @@
     if (contentEl) contentEl.focus();
   }
 
+  function isOwnerHome() {
+    return state.mode === "workspace" && currentAuthScope() === "owner";
+  }
+
+  function canViewCollections() {
+    return isOwnerHome() || !Boolean(state.actor && state.actor.hide_collections);
+  }
+
+  function statCounterHtml(key, count) {
+    var i18nKey = key === "posts" ? "home.profile.posts" : (key === "following" ? "home.profile.following" : "home.profile.followers");
+    var marker = "\u0000";
+    var parts = esc(tr(i18nKey, { count: marker })).split(marker);
+    var before = (parts[0] || "").trim();
+    var after = (parts[1] || "").trim();
+    var inner = (before ? '<span class="uh-stat-label">' + before + "</span>" : "")
+      + "<strong>" + esc(String(count)) + "</strong>"
+      + (after ? '<span class="uh-stat-label">' + after + "</span>" : "");
+    if (key !== "posts" && !canViewCollections()) {
+      return '<span class="uh-stat is-static" data-uh-stat-static="' + key + '">' + inner + '<span class="uh-stat-lock" aria-hidden="true">' + icon("lock") + '</span><span class="sr-only">' + esc(tr("home.connections.private_list")) + "</span></span>";
+    }
+    var expanded = state.connectionsTab === key ? "true" : "false";
+    return '<button type="button" class="uh-stat" data-uh-stat="' + key + '" aria-expanded="' + expanded + '" aria-controls="home-ap-connections">' + inner + "</button>";
+  }
+
+  function statsRowInnerHtml(actor) {
+    var joinedText = actor && actor.activated_at ? tr("home.profile.joined", { date: formatDate(actor.activated_at) }) : "";
+    return statCounterHtml("posts", (actor && actor.outbox_count) || 0)
+      + statCounterHtml("following", (actor && actor.following_count) || 0)
+      + statCounterHtml("followers", (actor && actor.followers_count) || 0)
+      + (joinedText ? '<span class="uh-joined">' + esc(joinedText) + "</span>" : "");
+  }
+
+  function syncProfileCounters() {
+    var el = document.querySelector("#home-ap-profile .uh-stats-inline");
+    if (!el || !state.actor) return;
+    el.innerHTML = statsRowInnerHtml(state.actor);
+  }
+
   function renderProfileCard() {
     var host = document.getElementById("home-ap-profile");
     if (!host) return;
@@ -473,7 +519,7 @@
       return;
     }
     host.hidden = false;
-    var isOwner = state.mode === "workspace" && currentAuthScope() === "owner";
+    var isOwner = isOwnerHome();
     var discoverChip = actor.discoverable
       ? '<span class="uh-chip kb">' + icon("globe") + esc(tr("home.profile.discoverable")) + "</span>"
       : '<span class="uh-chip warn">' + icon("lock") + esc(tr("home.profile.private_discovery")) + "</span>";
@@ -489,7 +535,6 @@
     var bioHtml = actor.summary
       ? '<p class="uh-bio">' + esc(actor.summary) + "</p>"
       : (isOwner ? '<p class="uh-bio-empty">' + esc(tr("home.profile.bio_empty")) + "</p>" : "");
-    var joinedText = actor.activated_at ? tr("home.profile.joined", { date: formatDate(actor.activated_at) }) : "";
 
     host.innerHTML =
       '<div class="uh-profile-card">'
@@ -514,10 +559,7 @@
       + bioHtml
       + '<div class="uh-profile-meta">'
       + '<div class="uh-stats-inline">'
-      + "<span>" + esc(tr("home.profile.followers", { count: actor.followers_count || 0 })) + "</span>"
-      + "<span>" + esc(tr("home.profile.following", { count: actor.following_count || 0 })) + "</span>"
-      + "<span>" + esc(tr("home.profile.posts", { count: actor.outbox_count || 0 })) + "</span>"
-      + (joinedText ? "<span>" + esc(joinedText) + "</span>" : "")
+      + statsRowInnerHtml(actor)
       + "</div>"
       + "</div>"
       + "</div>";
@@ -900,6 +942,27 @@
     }
   }
 
+  function profileBasePath() {
+    var meta = document.querySelector('meta[name="claire-api-base"]');
+    var base = (meta && meta.getAttribute("content")) || "";
+    if (base && base !== "__CLAIRE_API_BASE__" && base !== "/") {
+      return base.replace(/\/+$/, "") + "/";
+    }
+    if (state.actor && state.actor.username) {
+      return "/@" + encodeURIComponent(String(state.actor.username)) + "/";
+    }
+    return "";
+  }
+
+  function urlConnectionsView() {
+    var base = profileBasePath();
+    if (!base) return null;
+    var path = window.location.pathname || "/";
+    if (path === base + "followers" || path === base + "followers/") return "followers";
+    if (path === base + "following" || path === base + "following/") return "following";
+    return null;
+  }
+
   function urlPostId() {
     try {
       var val = new URLSearchParams(window.location.search).get("post");
@@ -909,17 +972,22 @@
     }
   }
 
-  function syncUrlPost(postId, mode) {
+  function syncUserHomeUrl(opts, mode) {
     if (!window.history || mode === "none") return;
     try {
       var u = new URL(window.location.href);
-      if (postId) u.searchParams.set("post", String(postId));
+      var base = profileBasePath();
+      var conn = opts && (opts.connections === "followers" || opts.connections === "following") ? opts.connections : null;
+      var postId = opts && opts.post ? String(opts.post) : null;
+      if (base) u.pathname = conn ? (base + conn) : base;
+      if (postId) u.searchParams.set("post", postId);
       else u.searchParams.delete("post");
       var next = u.pathname + u.search + u.hash;
       var current = window.location.pathname + window.location.search + window.location.hash;
       if (next === current) return;
-      if (mode === "replace") window.history.replaceState({ uhPost: postId || null }, "", next);
-      else if (mode === "push") window.history.pushState({ uhPost: postId || null }, "", next);
+      var historyState = { uhPost: postId || null, uhConn: conn || null };
+      if (mode === "replace") window.history.replaceState(historyState, "", next);
+      else window.history.pushState(historyState, "", next);
     } catch (_) {}
   }
 
@@ -1441,6 +1509,9 @@
     var host = document.getElementById("home-ap-thread");
     var scope = document.querySelector(".home-b-scope");
     if (!host || !scope) return;
+    if (state.connectionsTab) {
+      closeConnections({ history: "none", restoreFocus: false });
+    }
     clearThreadTimer();
     if (state.threadPostId !== id) {
       state.threadOpenFrames = {};
@@ -1462,7 +1533,7 @@
     }
     syncTimelineCurrent();
     renderThreadLoading();
-    if (o.history !== "none") syncUrlPost(id, o.history || "push");
+    if (o.history !== "none") syncUserHomeUrl({ post: id, connections: null }, o.history || "push");
     if (o.focusTitle !== false) {
       var titleEl = document.getElementById("uh-thread-title");
       if (titleEl) titleEl.focus();
@@ -1492,12 +1563,665 @@
       host.replaceChildren();
     }
     syncTimelineCurrent();
-    if (o.history !== "none") syncUrlPost(null, o.history || "push");
+    if (o.history !== "none") syncUserHomeUrl({ post: null, connections: state.connectionsTab }, o.history || "push");
     if (o.restoreFocus !== false && originId) {
       if (state.mobileTab !== "timeline") setMobileTab("timeline", false);
       var postEl = findTimelinePostEl(originId);
       if (postEl) postEl.focus();
     }
+  }
+
+  // --- Option C Connections & Posts Summary Panel ---
+
+  var CONNECTION_TABS = ["posts", "following", "followers"];
+
+  function ensureConnectionList(tab) {
+    if (!state.connectionsLists[tab]) {
+      state.connectionsLists[tab] = {
+        items: [],
+        total: null,
+        nextMaxId: null,
+        loading: false,
+        error: false,
+        loaded: false,
+        hidden: false,
+        reqSeq: 0
+      };
+    }
+    return state.connectionsLists[tab];
+  }
+
+  function connectionTabLabel(tab) {
+    if (tab === "posts") return tr("home.connections.tab_posts");
+    if (tab === "following") return tr("home.connections.tab_following");
+    return tr("home.connections.tab_followers");
+  }
+
+  function connectionTitleText(tab) {
+    var actor = state.actor || {};
+    if (tab === "posts") {
+      return tr("home.connections.posts_title", { count: typeof actor.outbox_count === "number" ? actor.outbox_count : (state.total || 0) });
+    }
+    var list = state.connectionsLists[tab];
+    var count = list && typeof list.total === "number" ? list.total : (tab === "followers" ? (actor.followers_count || 0) : (actor.following_count || 0));
+    if (tab === "followers") return tr("home.connections.followers_title", { count: count });
+    return tr("home.connections.following_title", { count: count });
+  }
+
+  function connectionDisplayInfo(item) {
+    var rawName = item && (item.name || item.display_name);
+    var handle = item && item.handle ? String(item.handle) : "";
+    var host = item && item.host ? String(item.host) : "";
+    var iri = item && item.actor_iri ? String(item.actor_iri) : "";
+    var name = rawName ? String(rawName) : (handle || host || iri || "?");
+    var initialSrc = (rawName || handle || host || "").replace(/^@+/, "").trim();
+    var initial = initialSrc ? initialSrc.slice(0, 1).toUpperCase() : "?";
+    return { name: name, handle: handle, host: host, iri: iri, initial: initial };
+  }
+
+  function actorTypeChipHtml(item) {
+    var raw = String((item && (item.type || item.actor_type)) || "").trim();
+    if (!raw || raw === "Person") return "";
+    var key = raw.toLowerCase();
+    if (["group", "service", "application", "organization"].indexOf(key) === -1) return "";
+    return '<span class="uh-chip">' + esc(tr("home.connections.type." + key)) + "</span>";
+  }
+
+  function filteredConnectionItems(tab) {
+    var list = ensureConnectionList(tab);
+    var q = (state.connectionsSearch || "").trim().toLowerCase();
+    if (!q) return list.items.slice();
+    return list.items.filter(function (item) {
+      var fields = [item.name, item.display_name, item.handle, item.host, item.actor_iri, item.software];
+      return fields.some(function (val) { return val && String(val).toLowerCase().indexOf(q) !== -1; });
+    });
+  }
+
+  function connectionRowKey(tab, item) {
+    return tab === "followers" ? String(item.actor_iri || "") : String(item.id || "");
+  }
+
+  function connectionStatusHtml() {
+    if (!state.connectionsStatus || !state.connectionsStatus.message) return "";
+    var tone = state.connectionsStatus.tone ? ' data-tone="' + esc(state.connectionsStatus.tone) + '"' : "";
+    return '<div class="uh-cx-status-msg"' + tone + ">" + esc(state.connectionsStatus.message) + "</div>";
+  }
+
+  function syncConnectionsStatus() {
+    var slot = document.querySelector("#home-ap-connections .uh-cx-status-slot");
+    if (slot) slot.innerHTML = connectionStatusHtml();
+  }
+
+  function postsSummaryHtml() {
+    var actor = state.actor || {};
+    var showArticle = Boolean(state.kbSummary && state.kbSummary.is_public);
+    var outboxCount = typeof actor.outbox_count === "number" ? actor.outbox_count : (state.total || 0);
+    var notesCount = typeof actor.notes_count === "number" ? actor.notes_count : 0;
+    var articlesCount = typeof actor.articles_count === "number" ? actor.articles_count : 0;
+    var cells = [
+      { kind: "all", count: outboxCount, key: "home.connections.posts_all" },
+      { kind: "note", count: notesCount, key: "home.connections.posts_notes" }
+    ];
+    if (showArticle) cells.push({ kind: "article", count: articlesCount, key: "home.connections.posts_articles" });
+    var cellsHtml = '<div class="uh-px-cells' + (showArticle ? "" : " two-col") + '">'
+      + cells.map(function (c) {
+        return '<button type="button" class="px-cell" data-uh-px-kind="' + c.kind + '" aria-pressed="' + (state.kind === c.kind ? "true" : "false") + '">'
+          + "<strong>" + esc(String(c.count)) + "</strong>"
+          + "<span>" + esc(tr(c.key)) + "</span>"
+          + "</button>";
+      }).join("")
+      + "</div>";
+
+    var months = Array.isArray(actor.monthly_posts) ? actor.monthly_posts : [];
+    var chartHtml = "";
+    if (months.length) {
+      var maxCount = months.reduce(function (m, row) {
+        var c = Number(row && row.count) || 0;
+        return c > m ? c : m;
+      }, 1);
+      var barsHtml = months.map(function (row) {
+        var ym = String((row && row.month) || "");
+        var cnt = Number(row && row.count) || 0;
+        var pct = Math.round((cnt / maxCount) * 100);
+        var label = tr("home.connections.monthly_item", { month: ym, count: cnt });
+        return '<li class="uh-px-bar-item" title="' + esc(label) + '">'
+          + '<span class="uh-px-bar" style="--pct:' + pct + '%" aria-hidden="true"></span>'
+          + '<span class="sr-only">' + esc(label) + "</span>"
+          + "</li>";
+      }).join("");
+      var firstMonth = String((months[0] && months[0].month) || "");
+      var lastMonth = String((months[months.length - 1] && months[months.length - 1].month) || "");
+      chartHtml = '<figure class="uh-px-chart">'
+        + '<div class="uh-px-chart-head"><figcaption>' + esc(tr("home.connections.monthly_title")) + "</figcaption><span>" + esc(tr("home.connections.monthly_max", { max: maxCount })) + "</span></div>"
+        + '<ol class="uh-px-bars" role="list">' + barsHtml + "</ol>"
+        + '<div class="uh-px-axis"><span>' + esc(firstMonth) + "</span><span>" + esc(lastMonth) + "</span></div>"
+        + "</figure>";
+    }
+
+    var lastPostHtml = "";
+    if (typeof actor.last_post_at === "number" && isFinite(actor.last_post_at)) {
+      var marker = "\u0000";
+      var timeEl = formatTimeHtml(actor.last_post_at, "dateTime");
+      lastPostHtml = '<p class="uh-px-last">' + esc(tr("home.connections.last_post", { time: marker })).split(marker).join(timeEl) + "</p>";
+    } else {
+      lastPostHtml = '<p class="uh-px-last">' + esc(tr("home.connections.no_posts_yet")) + "</p>";
+    }
+
+    return '<div class="uh-px">' + cellsHtml + chartHtml + lastPostHtml + "</div>";
+  }
+
+  function connectionRowActionsHtml(tab, item, displayName, isOwner) {
+    var rowKey = connectionRowKey(tab, item);
+    var isBusy = Boolean(state.connectionsBusy[tab + ":" + rowKey]);
+    var profileHtml = "";
+    if (isOwner) {
+      var target = item.handle || item.actor_iri || "";
+      if (target) {
+        profileHtml = '<a class="uh-btn sm" href="/syndication?stage=collect&amp;lookup=' + esc(encodeURIComponent(target)) + '" aria-label="' + esc(tr("home.connections.profile_aria", { name: displayName })) + '">' + icon("external") + esc(tr("home.connections.profile")) + "</a>";
+      }
+    } else if (item.url) {
+      var safeHref = safeFrameUrl(item.url);
+      if (safeHref) {
+        var extAttrs = /^https?:\/\//i.test(safeHref) ? ' target="_blank" rel="noopener noreferrer nofollow"' : "";
+        profileHtml = '<a class="uh-btn sm" href="' + esc(safeHref) + '"' + extAttrs + ' aria-label="' + esc(tr("home.connections.profile_aria", { name: displayName })) + '">' + icon("external") + esc(tr("home.connections.profile")) + "</a>";
+      }
+    }
+    if (!isOwner) return profileHtml;
+
+    var followBackHtml = "";
+    if (tab === "followers" && !item.mutual) {
+      if (item.following_state === "pending") {
+        followBackHtml = '<span class="uh-chip">' + esc(tr("home.connections.follow_requested")) + "</span>";
+      } else {
+        followBackHtml = '<button type="button" class="uh-btn sm ap" data-uh-cx-follow="' + esc(item.actor_iri) + '"' + (isBusy ? " disabled" : "") + ">" + icon("user-plus") + esc(tr("home.connections.follow_back")) + "</button>";
+      }
+    }
+
+    var isArmed = Boolean(state.connectionsArmed && state.connectionsArmed.tab === tab && state.connectionsArmed.key === rowKey);
+    var removeHtml;
+    if (isArmed) {
+      var confirmPrompt = tab === "followers" ? tr("home.connections.confirm_remove") : tr("home.connections.confirm_unfollow");
+      removeHtml = '<span class="cx-confirm" role="group">'
+        + '<span class="cx-confirm-label">' + esc(confirmPrompt) + "</span>"
+        + '<button type="button" class="uh-btn sm danger" data-uh-cx-confirm="' + esc(rowKey) + '"' + (isBusy ? " disabled" : "") + ">" + esc(tr("home.connections.confirm_action")) + "</button>"
+        + '<button type="button" class="uh-btn sm" data-uh-cx-cancel' + (isBusy ? " disabled" : "") + ">" + esc(tr("home.connections.cancel_action")) + "</button>"
+        + "</span>";
+    } else {
+      var removeLabel = tab === "followers" ? tr("home.connections.remove_follower") : tr("home.connections.unfollow");
+      removeHtml = '<button type="button" class="uh-btn sm danger" data-uh-cx-arm="' + esc(rowKey) + '"' + (isBusy ? " disabled" : "") + ">" + esc(removeLabel) + "</button>";
+    }
+
+    return followBackHtml + profileHtml + removeHtml;
+  }
+
+  function connectionsListRegionHtml(tab) {
+    var list = ensureConnectionList(tab);
+    var isOwner = isOwnerHome();
+    if (!canViewCollections() || list.hidden) {
+      return '<div class="cx-private"><span aria-hidden="true">' + icon("lock") + "</span><div><strong>" + esc(tr("home.connections.private_title")) + "</strong><p style=\"margin:0.25rem 0 0\">" + esc(tr("home.connections.private_list")) + "</p></div></div>";
+    }
+    if (list.loading && !list.loaded) {
+      return '<div class="cx-empty" role="status">' + esc(tr("home.timeline.loading")) + "</div>";
+    }
+    if (list.error && !list.loaded) {
+      return '<div class="cx-error"><p style="margin:0">' + esc(tr("home.connections.load_failed")) + '</p><button type="button" class="uh-btn sm" data-uh-cx-retry>' + esc(tr("home.connections.retry")) + "</button></div>";
+    }
+
+    var filtered = filteredConnectionItems(tab);
+    var bodyHtml = "";
+    if (!list.items.length) {
+      bodyHtml = '<div class="cx-empty">' + esc(tr(tab === "followers" ? "home.connections.followers_empty" : "home.connections.following_empty")) + "</div>";
+    } else if (!filtered.length) {
+      bodyHtml = '<div class="cx-empty">' + esc(tr("home.connections.search_empty")) + "</div>";
+    } else {
+      var rowsHtml = filtered.map(function (item, idx) {
+        var info = connectionDisplayInfo(item);
+        var rowKey = connectionRowKey(tab, item);
+        var isCurrent = idx === state.connectionsSel;
+        var chips = actorTypeChipHtml(item) + (isOwner && item.mutual ? '<span class="uh-chip ok">' + esc(tr("home.connections.mutual")) + "</span>" : "");
+        var subParts = [];
+        if (info.handle) subParts.push('<code class="uh-handle-code">' + esc(info.handle) + "</code>");
+        else if (info.host) subParts.push("<span>" + esc(info.host) + "</span>");
+        if (!info.handle && info.iri) subParts.push('<code class="uh-handle-code">' + esc(info.iri) + "</code>");
+        if (item.software) subParts.push("<span>" + esc(item.software) + "</span>");
+        if (isOwner && typeof item.created_at === "number" && isFinite(item.created_at)) {
+          var marker = "\u0000";
+          var sinceKey = tab === "followers" ? "home.connections.since_follower" : "home.connections.since_following";
+          subParts.push("<span>" + esc(tr(sinceKey, { date: marker })).split(marker).join(formatTimeHtml(item.created_at, "date")) + "</span>");
+        }
+        var actionsHtml = connectionRowActionsHtml(tab, item, info.name, isOwner);
+        return '<li class="cx-row" tabindex="-1" data-uh-cx-key="' + esc(rowKey) + '"' + (isCurrent ? ' aria-current="true"' : "") + ">"
+          + '<div class="uh-avatar sm" aria-hidden="true">' + esc(info.initial) + "</div>"
+          + '<div class="cx-main"><div class="cx-name">' + esc(info.name) + chips + "</div>"
+          + '<div class="cx-sub">' + subParts.join("") + "</div></div>"
+          + (actionsHtml ? '<div class="cx-actions">' + actionsHtml + "</div>" : "")
+          + "</li>";
+      }).join("");
+      bodyHtml = '<ul class="cx-list" aria-label="' + esc(connectionTabLabel(tab)) + '" role="list">' + rowsHtml + "</ul>";
+    }
+
+    var moreHtml = list.nextMaxId
+      ? '<div class="cx-more"><button type="button" class="uh-btn sm" data-uh-cx-more' + (list.loading ? " disabled" : "") + ">" + esc(list.loading ? tr("home.timeline.loading") : tr("home.connections.more")) + "</button></div>"
+      : "";
+    var errMoreHtml = list.error && list.loaded
+      ? '<div class="cx-error"><p style="margin:0">' + esc(tr("home.connections.load_failed")) + '</p><button type="button" class="uh-btn sm" data-uh-cx-retry>' + esc(tr("home.connections.retry")) + "</button></div>"
+      : "";
+    var footerHtml = "";
+    if (isOwner) {
+      var isHidden = Boolean(state.actor && state.actor.hide_collections);
+      var footIcon = icon(isHidden ? "lock" : "globe");
+      var footText = tr(isHidden ? "home.connections.owner_only_footer" : "home.connections.public_footer");
+      footerHtml = '<div class="cx-foot"><span aria-hidden="true">' + footIcon + "</span><span>" + esc(footText) + '</span><a href="/account/federation#pref-federation-hide-collections">' + esc(tr("home.connections.visibility_settings")) + "</a></div>";
+    }
+    return bodyHtml + errMoreHtml + moreHtml + footerHtml;
+  }
+
+  function connectionCountHintText(tab) {
+    var list = ensureConnectionList(tab);
+    if (!list.loaded || list.hidden) return "";
+    var q = (state.connectionsSearch || "").trim();
+    var filtered = filteredConnectionItems(tab);
+    var loadedCount = list.items.length;
+    var totalCount = typeof list.total === "number" ? list.total : loadedCount;
+    if (q && loadedCount < totalCount) {
+      return tr("home.connections.search_partial", { shown: filtered.length, loaded: loadedCount, total: totalCount });
+    }
+    if (loadedCount < totalCount) {
+      return tr("home.connections.loaded_count", { loaded: loadedCount, total: totalCount });
+    }
+    return "";
+  }
+
+  function syncConnectionsCountHint() {
+    var hintEl = document.querySelector("#home-ap-connections .uh-cx-count-hint");
+    if (hintEl && state.connectionsTab) hintEl.textContent = connectionCountHintText(state.connectionsTab);
+  }
+
+  function syncConnectionsListRegion() {
+    var tab = state.connectionsTab;
+    if (!tab || tab === "posts") return;
+    var region = document.querySelector("#home-ap-connections .uh-cx-list-region");
+    if (!region) {
+      renderConnectionsPanel();
+      return;
+    }
+    region.innerHTML = connectionsListRegionHtml(tab);
+    syncConnectionsCountHint();
+    var titleEl = document.getElementById("uh-cx-title");
+    if (titleEl) titleEl.textContent = connectionTitleText(tab);
+  }
+
+  function renderConnectionsPanel() {
+    var host = document.getElementById("home-ap-connections");
+    var tab = state.connectionsTab;
+    if (!host || !tab || !state.actor) return;
+    var showTabs = canViewCollections();
+    var titleText = connectionTitleText(tab);
+    var backBtn = '<button type="button" class="uh-btn sm uh-cx-back" data-uh-cx-close>← <span class="uh-cx-back-kb">' + esc(tr("home.connections.back_kb")) + '</span><span class="uh-cx-back-tl">' + esc(tr("home.connections.back_timeline")) + "</span></button>";
+    var tabsHtml = "";
+    if (showTabs) {
+      tabsHtml = '<div class="uh-cx-tablist" role="tablist" focusgroup="tablist nomemory" aria-label="' + esc(tr("home.connections.tabs_aria")) + '">'
+        + CONNECTION_TABS.map(function (k) {
+          var isSel = tab === k;
+          return '<button type="button" role="tab" class="uh-cx-tab" id="uh-cx-tab-' + k + '" data-uh-cx-tab="' + k + '" aria-selected="' + (isSel ? "true" : "false") + '" tabindex="' + (isSel ? "0" : "-1") + '"' + (isSel ? " focusgroupstart" : "") + ">" + esc(connectionTabLabel(k)) + "</button>";
+        }).join("")
+        + "</div>";
+    }
+
+    var bodyHtml;
+    if (tab === "posts") {
+      bodyHtml = postsSummaryHtml();
+    } else {
+      var list = ensureConnectionList(tab);
+      var showSearch = canViewCollections() && !list.hidden;
+      var toolsHtml = showSearch
+        ? '<div class="uh-cx-tools">'
+          + '<div class="uh-cx-search-wrap"><label class="sr-only" for="uh-cx-search">' + esc(tr("home.connections.search_label")) + '</label><input id="uh-cx-search" class="cx-search" type="search" value="' + esc(state.connectionsSearch) + '" placeholder="' + esc(tr("home.connections.search")) + '" autocomplete="off"/></div>'
+          + '<span class="uh-cx-count-hint">' + esc(connectionCountHintText(tab)) + "</span>"
+          + "</div>"
+        : "";
+      bodyHtml = toolsHtml
+        + '<div class="uh-cx-status-slot" role="status" aria-live="polite">' + connectionStatusHtml() + "</div>"
+        + '<div class="uh-cx-list-region">' + connectionsListRegionHtml(tab) + "</div>";
+    }
+
+    var panelOpen = showTabs
+      ? '<div class="uh-cx-tabpanel" role="tabpanel" id="uh-cx-panel" aria-labelledby="uh-cx-tab-' + esc(tab) + '">'
+      : '<div class="uh-cx-tabpanel" id="uh-cx-panel">';
+
+    host.innerHTML =
+      '<section class="uh-cx-card" aria-labelledby="uh-cx-title">'
+      + '<div class="uh-cx-head">'
+      + '<div class="uh-cx-head-left">' + backBtn + '<h2 id="uh-cx-title" class="uh-cx-title" tabindex="-1">' + esc(titleText) + "</h2></div>"
+      + tabsHtml
+      + "</div>"
+      + panelOpen
+      + bodyHtml
+      + "</div>"
+      + "</section>";
+  }
+
+  function fetchConnectionsList(tab, append) {
+    if (tab !== "followers" && tab !== "following") return;
+    if (!canViewCollections()) {
+      var blockedList = ensureConnectionList(tab);
+      blockedList.hidden = true;
+      blockedList.loaded = true;
+      blockedList.loading = false;
+      syncConnectionsListRegion();
+      return;
+    }
+    var list = ensureConnectionList(tab);
+    if (list.loading) return;
+    if (append && !list.nextMaxId) return;
+    list.loading = true;
+    list.error = false;
+    var reqSeq = ++list.reqSeq;
+    syncConnectionsListRegion();
+
+    var isOwner = isOwnerHome();
+    var params = new URLSearchParams();
+    params.set("limit", "40");
+    if (isOwner && tab === "following") params.set("state", "accepted");
+    if (append && list.nextMaxId) params.set("max_id", list.nextMaxId);
+    var url = isOwner
+      ? ("/api/federation/" + tab + "?" + params.toString())
+      : apiBaseUrl("home-" + tab + "?" + params.toString());
+
+    fetch(url, { cache: "no-store", credentials: "same-origin", headers: { Accept: "application/json" } })
+      .then(function (r) {
+        return r.json().catch(function () { return null; }).then(function (body) {
+          return { ok: r.ok, status: r.status, body: body };
+        });
+      })
+      .then(function (res) {
+        if (reqSeq !== list.reqSeq) return;
+        list.loading = false;
+        if (res.status === 403 && res.body && res.body.error === "collections_hidden") {
+          list.hidden = true;
+          list.loaded = true;
+          list.items = [];
+          list.nextMaxId = null;
+          if (state.actor) state.actor.hide_collections = true;
+          syncProfileCounters();
+          if (state.connectionsTab === tab) renderConnectionsPanel();
+          return;
+        }
+        if (!res.ok || !res.body || !Array.isArray(res.body.items)) {
+          list.error = true;
+          if (state.connectionsTab === tab) syncConnectionsListRegion();
+          return;
+        }
+        list.hidden = false;
+        list.loaded = true;
+        list.error = false;
+        list.items = append ? list.items.concat(res.body.items) : res.body.items.slice();
+        list.total = typeof res.body.total === "number" ? res.body.total : list.items.length;
+        list.nextMaxId = typeof res.body.next_max_id === "string" && res.body.next_max_id ? res.body.next_max_id : null;
+        if (isOwner && !append && state.actor && typeof res.body.total === "number") {
+          if (tab === "followers") state.actor.followers_count = res.body.total;
+          else state.actor.following_count = res.body.total;
+          syncProfileCounters();
+        }
+        if (state.connectionsTab === tab) syncConnectionsListRegion();
+      })
+      .catch(function () {
+        if (reqSeq !== list.reqSeq) return;
+        list.loading = false;
+        list.error = true;
+        if (state.connectionsTab === tab) syncConnectionsListRegion();
+      });
+  }
+
+  function openConnections(tab, opts) {
+    if (!state.actor) return;
+    var targetTab = CONNECTION_TABS.indexOf(tab) >= 0 ? tab : "posts";
+    var o = opts || {};
+    var host = document.getElementById("home-ap-connections");
+    var scope = document.querySelector(".home-b-scope");
+    if (!host || !scope) return;
+    if (state.threadPostId !== null) {
+      closeThread({ history: "none", restoreFocus: false });
+    }
+    var tabChanged = state.connectionsTab !== targetTab;
+    state.connectionsTab = targetTab;
+    state.connectionsOriginStat = o.originStat || state.connectionsOriginStat || targetTab;
+    if (tabChanged) {
+      state.connectionsSearch = "";
+      state.connectionsSel = -1;
+      state.connectionsArmed = null;
+      state.connectionsStatus = null;
+    }
+
+    scope.setAttribute("data-connections-open", "1");
+    host.hidden = false;
+    if (state.mode === "workspace" && typeof window.setCenterView === "function") {
+      window.setCenterView("home");
+    }
+    syncProfileCounters();
+    renderConnectionsPanel();
+    if (o.history !== "none") {
+      syncUserHomeUrl({ post: null, connections: targetTab }, o.history || "push");
+    }
+    if (o.focusTab) {
+      var tabEl = document.getElementById("uh-cx-tab-" + targetTab);
+      if (tabEl) tabEl.focus({ preventScroll: true });
+    } else if (o.focusTitle !== false) {
+      var titleEl = document.getElementById("uh-cx-title");
+      if (titleEl) titleEl.focus({ preventScroll: true });
+    }
+    if (targetTab === "followers" || targetTab === "following") {
+      var list = ensureConnectionList(targetTab);
+      if (!canViewCollections()) {
+        list.hidden = true;
+        list.loaded = true;
+        renderConnectionsPanel();
+      } else if (!list.loaded && !list.loading) {
+        fetchConnectionsList(targetTab, false);
+      }
+    }
+  }
+
+  function closeConnections(opts) {
+    var o = opts || {};
+    var originStat = state.connectionsOriginStat || state.connectionsTab;
+    state.connectionsTab = null;
+    state.connectionsOriginStat = null;
+    state.connectionsSearch = "";
+    state.connectionsSel = -1;
+    state.connectionsArmed = null;
+    state.connectionsStatus = null;
+
+    var host = document.getElementById("home-ap-connections");
+    var scope = document.querySelector(".home-b-scope");
+    if (scope) scope.setAttribute("data-connections-open", "0");
+    if (host) {
+      host.hidden = true;
+      host.replaceChildren();
+    }
+    syncProfileCounters();
+    if (o.history !== "none") {
+      syncUserHomeUrl({ post: state.threadPostId, connections: null }, o.history || "push");
+    }
+    if (o.restoreFocus !== false && originStat) {
+      var btn = document.querySelector('#home-ap-profile [data-uh-stat="' + originStat + '"]') || document.querySelector('#home-ap-profile [data-uh-stat="posts"]');
+      if (btn) btn.focus();
+    }
+  }
+
+  function followBackActor(actorIri) {
+    if (!actorIri || !isOwnerHome()) return;
+    var busyKey = "followers:" + actorIri;
+    if (state.connectionsBusy[busyKey]) return;
+    state.connectionsBusy[busyKey] = true;
+    state.connectionsStatus = null;
+    syncConnectionsListRegion();
+    syncConnectionsStatus();
+
+    fetch("/api/federation/following", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ target: actorIri })
+    })
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (body) { return { ok: r.ok, status: r.status, body: body || {} }; });
+      })
+      .then(function (res) {
+        delete state.connectionsBusy[busyKey];
+        if (!res.ok) {
+          var code = res.body && res.body.error;
+          var errMsg = ["not_actor", "blocked_domain", "following_limit", "invalid_target"].indexOf(code) >= 0
+            ? tr("home.connections.follow_error." + code)
+            : tr("home.connections.action_failed");
+          state.connectionsStatus = { message: errMsg, tone: "danger" };
+          if (state.connectionsTab === "followers") {
+            syncConnectionsListRegion();
+            syncConnectionsStatus();
+          }
+          return;
+        }
+        var followState = (res.body && res.body.following && res.body.following.state) || "pending";
+        var list = ensureConnectionList("followers");
+        list.items.forEach(function (item) {
+          if (item.actor_iri === actorIri) {
+            item.following_state = followState;
+            if (followState === "accepted") item.mutual = true;
+          }
+        });
+        if (followState === "accepted" && state.actor && res.body.created) {
+          state.actor.following_count = (state.actor.following_count || 0) + 1;
+          syncProfileCounters();
+        }
+        state.connectionsLists.following = null;
+        state.connectionsStatus = {
+          message: tr(followState === "accepted" ? "home.connections.follow_accepted" : "home.connections.follow_sent"),
+          tone: "ok"
+        };
+        if (state.connectionsTab === "followers") {
+          syncConnectionsListRegion();
+          syncConnectionsStatus();
+        }
+      })
+      .catch(function () {
+        delete state.connectionsBusy[busyKey];
+        state.connectionsStatus = { message: tr("home.connections.action_failed"), tone: "danger" };
+        if (state.connectionsTab === "followers") {
+          syncConnectionsListRegion();
+          syncConnectionsStatus();
+        }
+      });
+  }
+
+  function focusConnectionRowAfterRemoval(tab, removedIndex) {
+    var rows = Array.prototype.slice.call(document.querySelectorAll("#home-ap-connections .cx-row"));
+    if (rows.length) {
+      var targetIdx = Math.min(removedIndex, rows.length - 1);
+      state.connectionsSel = targetIdx;
+      rows.forEach(function (r, idx) {
+        if (idx === targetIdx) r.setAttribute("aria-current", "true");
+        else r.removeAttribute("aria-current");
+      });
+      rows[targetIdx].focus({ preventScroll: true });
+      revealNearest(rows[targetIdx]);
+      return;
+    }
+    state.connectionsSel = -1;
+    var titleEl = document.getElementById("uh-cx-title");
+    if (titleEl) titleEl.focus({ preventScroll: true });
+  }
+
+  function confirmConnectionRemoval(tab, rowKey) {
+    if (!isOwnerHome() || !rowKey) return;
+    var busyKey = tab + ":" + rowKey;
+    if (state.connectionsBusy[busyKey]) return;
+    state.connectionsBusy[busyKey] = true;
+    state.connectionsStatus = null;
+    var prevRows = Array.prototype.slice.call(document.querySelectorAll("#home-ap-connections .cx-row"));
+    var removedIndex = prevRows.findIndex(function (el) { return el.getAttribute("data-uh-cx-key") === rowKey; });
+    syncConnectionsListRegion();
+    syncConnectionsStatus();
+
+    var url = tab === "followers" ? "/api/federation/followers" : ("/api/federation/following/" + encodeURIComponent(rowKey));
+    var fetchOpts = tab === "followers"
+      ? { method: "DELETE", credentials: "same-origin", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ actor_iri: rowKey }) }
+      : { method: "DELETE", credentials: "same-origin", headers: { Accept: "application/json" } };
+
+    fetch(url, fetchOpts)
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (body) { return { ok: r.ok, status: r.status, body: body || {} }; });
+      })
+      .then(function (res) {
+        delete state.connectionsBusy[busyKey];
+        var notFound = res.status === 404 && res.body && (res.body.error === "follower_not_found" || res.body.error === "following_not_found");
+        if (!res.ok && !notFound) {
+          state.connectionsStatus = { message: tr("home.connections.action_failed"), tone: "danger" };
+          if (state.connectionsTab === tab) {
+            syncConnectionsListRegion();
+            syncConnectionsStatus();
+          }
+          return;
+        }
+        state.connectionsArmed = null;
+        var list = ensureConnectionList(tab);
+        var beforeLen = list.items.length;
+        list.items = list.items.filter(function (item) { return connectionRowKey(tab, item) !== rowKey; });
+        var removedCount = beforeLen - list.items.length;
+        if (tab === "followers") {
+          var nextTotal = res.body && res.body.followers && typeof res.body.followers.total === "number"
+            ? res.body.followers.total
+            : Math.max(0, (typeof list.total === "number" ? list.total : beforeLen) - removedCount);
+          list.total = nextTotal;
+          if (state.actor) state.actor.followers_count = nextTotal;
+          state.connectionsLists.following = null;
+          state.connectionsStatus = { message: tr("home.connections.removed_follower"), tone: "ok" };
+        } else {
+          var nextFollowingTotal = Math.max(0, (typeof list.total === "number" ? list.total : beforeLen) - removedCount);
+          list.total = nextFollowingTotal;
+          if (state.actor) state.actor.following_count = Math.max(0, (state.actor.following_count || 0) - removedCount);
+          state.connectionsLists.followers = null;
+          state.connectionsStatus = { message: tr("home.connections.unfollowed"), tone: "ok" };
+        }
+        syncProfileCounters();
+        if (state.connectionsTab === tab) {
+          syncConnectionsListRegion();
+          syncConnectionsStatus();
+          focusConnectionRowAfterRemoval(tab, Math.max(0, removedIndex));
+        }
+      })
+      .catch(function () {
+        delete state.connectionsBusy[busyKey];
+        state.connectionsStatus = { message: tr("home.connections.action_failed"), tone: "danger" };
+        if (state.connectionsTab === tab) {
+          syncConnectionsListRegion();
+          syncConnectionsStatus();
+        }
+      });
+  }
+
+  function moveInConnections(step, e) {
+    var target = e && e.target;
+    if (target && (target.isContentEditable || (target.matches && target.matches("input, textarea, select")))) return false;
+    if (document.querySelector("dialog[open]") || state.noteEditing || !state.actor) return false;
+    if (window.ClaireApInteractions && typeof window.ClaireApInteractions.hasOpenPanel === "function" && window.ClaireApInteractions.hasOpenPanel()) return false;
+    if (state.connectionsTab !== "followers" && state.connectionsTab !== "following") return false;
+    var host = document.getElementById("home-ap-connections");
+    if (!host || host.hidden || !host.getClientRects().length) return false;
+    var rows = Array.prototype.slice.call(host.querySelectorAll(".cx-row"));
+    if (!rows.length) return false;
+    var idx = state.connectionsSel;
+    if (document.activeElement && rows.indexOf(document.activeElement.closest(".cx-row")) >= 0) {
+      idx = rows.indexOf(document.activeElement.closest(".cx-row"));
+    }
+    var nextIdx = idx < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, idx + step));
+    state.connectionsSel = nextIdx;
+    rows.forEach(function (row, i) {
+      if (i === nextIdx) row.setAttribute("aria-current", "true");
+      else row.removeAttribute("aria-current");
+    });
+    rows[nextIdx].focus({ preventScroll: true });
+    revealNearest(rows[nextIdx]);
+    return true;
   }
 
   // j and k: the next or the previous post of the timeline opens in the thread view (as in stage 1 of /syndication). The history gets no new entry, and a key has no animation.
@@ -1538,6 +2262,106 @@
       if (window.ClaireApInteractions && window.ClaireApInteractions.handleClick(e)) return;
       if (e.target.closest("[data-uh-thread-close]")) {
         closeThread({ history: "push", restoreFocus: true });
+        return;
+      }
+
+      if (e.target.closest("[data-uh-cx-close]")) {
+        closeConnections({ history: "push", restoreFocus: true });
+        return;
+      }
+
+      var statBtn = e.target.closest("#home-ap-profile [data-uh-stat]");
+      if (statBtn) {
+        var statKey = statBtn.getAttribute("data-uh-stat");
+        if (state.connectionsTab === statKey) {
+          closeConnections({ history: "push", restoreFocus: true });
+        } else {
+          openConnections(statKey, { history: "push", focusTitle: true, originStat: statKey });
+        }
+        return;
+      }
+
+      var cxTabBtn = e.target.closest("#home-ap-connections [data-uh-cx-tab]");
+      if (cxTabBtn) {
+        var cxKey = cxTabBtn.getAttribute("data-uh-cx-tab");
+        if (cxKey && cxKey !== state.connectionsTab) {
+          openConnections(cxKey, { history: "push", focusTab: true });
+        }
+        return;
+      }
+
+      var pxKindBtn = e.target.closest("#home-ap-connections [data-uh-px-kind]");
+      if (pxKindBtn) {
+        state.kind = pxKindBtn.getAttribute("data-uh-px-kind") || "all";
+        state.nextMaxId = null;
+        fetchTimeline(false);
+        var tlHost = document.getElementById("home-ap-timeline");
+        var tlVisible = Boolean(tlHost && tlHost.getClientRects().length);
+        if (!tlVisible) {
+          closeConnections({ history: "push", restoreFocus: false });
+          setMobileTab("timeline", false);
+          if (tlHost) revealNearest(tlHost);
+        } else {
+          renderConnectionsPanel();
+          if (tlHost) revealNearest(tlHost);
+        }
+        return;
+      }
+
+      if (e.target.closest("#home-ap-connections [data-uh-cx-more]")) {
+        if (state.connectionsTab === "followers" || state.connectionsTab === "following") {
+          fetchConnectionsList(state.connectionsTab, true);
+        }
+        return;
+      }
+
+      if (e.target.closest("#home-ap-connections [data-uh-cx-retry]")) {
+        if (state.connectionsTab === "followers" || state.connectionsTab === "following") {
+          var retryList = ensureConnectionList(state.connectionsTab);
+          fetchConnectionsList(state.connectionsTab, retryList.loaded);
+        }
+        return;
+      }
+
+      var followBackBtn = e.target.closest("#home-ap-connections [data-uh-cx-follow]");
+      if (followBackBtn) {
+        followBackActor(followBackBtn.getAttribute("data-uh-cx-follow"));
+        return;
+      }
+
+      var armRemoveBtn = e.target.closest("#home-ap-connections [data-uh-cx-arm]");
+      if (armRemoveBtn) {
+        var armKey = armRemoveBtn.getAttribute("data-uh-cx-arm");
+        if (state.connectionsTab === "followers" || state.connectionsTab === "following") {
+          state.connectionsArmed = { tab: state.connectionsTab, key: armKey };
+          syncConnectionsListRegion();
+          var confBtn = document.querySelector("#home-ap-connections [data-uh-cx-confirm]");
+          if (confBtn) confBtn.focus({ preventScroll: true });
+        }
+        return;
+      }
+
+      if (e.target.closest("#home-ap-connections [data-uh-cx-cancel]")) {
+        var prevArmedKey = state.connectionsArmed && state.connectionsArmed.key;
+        state.connectionsArmed = null;
+        syncConnectionsListRegion();
+        if (prevArmedKey) {
+          var arms = document.querySelectorAll("#home-ap-connections [data-uh-cx-arm]");
+          for (var ai = 0; ai < arms.length; ai++) {
+            if (arms[ai].getAttribute("data-uh-cx-arm") === prevArmedKey) {
+              arms[ai].focus({ preventScroll: true });
+              break;
+            }
+          }
+        }
+        return;
+      }
+
+      var confirmRemoveBtn = e.target.closest("#home-ap-connections [data-uh-cx-confirm]");
+      if (confirmRemoveBtn) {
+        if (state.connectionsTab === "followers" || state.connectionsTab === "following") {
+          confirmConnectionRemoval(state.connectionsTab, confirmRemoveBtn.getAttribute("data-uh-cx-confirm"));
+        }
         return;
       }
 
@@ -1728,6 +2552,7 @@
         state.kind = kindBtn.getAttribute("data-uh-kind") || "all";
         state.nextMaxId = null;
         fetchTimeline(false);
+        if (state.connectionsTab === "posts") renderConnectionsPanel();
         return;
       }
 
@@ -1806,6 +2631,24 @@
     });
 
     document.addEventListener("keydown", function (e) {
+      if (e.target && e.target.matches && e.target.matches("#home-ap-connections .uh-cx-tab[role='tab']")) {
+        var tablist = e.target.closest(".uh-cx-tablist");
+        if (tablist && !Object.hasOwn(HTMLElement.prototype, "focusGroup")) {
+          var cxTabs = Array.prototype.slice.call(tablist.querySelectorAll(".uh-cx-tab[role='tab']"));
+          var curIdx = cxTabs.indexOf(e.target);
+          var nextIdx = -1;
+          if (e.key === "ArrowRight") nextIdx = (curIdx + 1) % cxTabs.length;
+          else if (e.key === "ArrowLeft") nextIdx = (curIdx - 1 + cxTabs.length) % cxTabs.length;
+          else if (e.key === "Home") nextIdx = 0;
+          else if (e.key === "End") nextIdx = cxTabs.length - 1;
+          if (nextIdx !== -1 && cxTabs[nextIdx]) {
+            e.preventDefault();
+            cxTabs.forEach(function (t, i) { t.tabIndex = i === nextIdx ? 0 : -1; });
+            cxTabs[nextIdx].focus();
+            return;
+          }
+        }
+      }
       if (e.key === "Enter" && e.target && e.target.matches && e.target.matches("#home-ap-timeline .uh-post.is-clickable[data-uh-post-id]")) {
         e.preventDefault();
         var pid = e.target.getAttribute("data-uh-post-id");
@@ -1813,12 +2656,21 @@
         return;
       }
       if ((e.key === "j" || e.key === "k") && !e.ctrlKey && !e.metaKey && !e.altKey && !e.defaultPrevented) {
-        if (moveInTimeline(e.key === "j" ? 1 : -1, e)) e.preventDefault();
+        var step = e.key === "j" ? 1 : -1;
+        var inTimeline = Boolean(document.activeElement && document.activeElement.closest && document.activeElement.closest("#home-ap-timeline"));
+        if (!inTimeline && (state.connectionsTab === "followers" || state.connectionsTab === "following")) {
+          if (moveInConnections(step, e)) {
+            e.preventDefault();
+            return;
+          }
+        }
+        if (moveInTimeline(step, e)) e.preventDefault();
         return;
       }
       if (e.key === "Escape") {
         if (window.ClaireApInteractions && typeof window.ClaireApInteractions.hasOpenPanel === "function" && window.ClaireApInteractions.hasOpenPanel()) return;
-        if (state.noteEditing && !document.querySelector("dialog[open]")) {
+        if (document.querySelector("dialog[open]")) return;
+        if (state.noteEditing) {
           e.preventDefault();
           state.noteEditing = false;
           editMentionField = null;
@@ -1831,7 +2683,35 @@
           e.preventDefault();
           return;
         }
-        if (state.threadPostId && !document.querySelector("dialog[open]")) {
+        if (state.connectionsArmed) {
+          e.preventDefault();
+          var armedKey = state.connectionsArmed.key;
+          state.connectionsArmed = null;
+          syncConnectionsListRegion();
+          var armedBtns = document.querySelectorAll("#home-ap-connections [data-uh-cx-arm]");
+          for (var bi = 0; bi < armedBtns.length; bi++) {
+            if (armedBtns[bi].getAttribute("data-uh-cx-arm") === armedKey) {
+              armedBtns[bi].focus({ preventScroll: true });
+              break;
+            }
+          }
+          return;
+        }
+        var searchInput = document.getElementById("uh-cx-search");
+        if (searchInput && document.activeElement === searchInput && searchInput.value) {
+          e.preventDefault();
+          searchInput.value = "";
+          state.connectionsSearch = "";
+          state.connectionsSel = -1;
+          syncConnectionsListRegion();
+          return;
+        }
+        if (state.connectionsTab) {
+          e.preventDefault();
+          closeConnections({ history: "push", restoreFocus: true });
+          return;
+        }
+        if (state.threadPostId) {
           e.preventDefault();
           closeThread({ history: "push", restoreFocus: true });
         }
@@ -1841,10 +2721,16 @@
     window.addEventListener("popstate", function () {
       if (!state.actor) return;
       var pid = urlPostId();
+      var conn = urlConnectionsView();
       if (pid) {
+        if (state.connectionsTab) closeConnections({ history: "none", restoreFocus: false });
         if (state.threadPostId !== pid) openThread(pid, { history: "none", focusTitle: true, originId: pid });
-      } else if (state.threadPostId) {
-        closeThread({ history: "none", restoreFocus: true });
+      } else if (conn) {
+        if (state.threadPostId) closeThread({ history: "none", restoreFocus: false });
+        if (state.connectionsTab !== conn) openConnections(conn, { history: "none", focusTitle: true, originStat: conn });
+      } else {
+        if (state.threadPostId) closeThread({ history: "none", restoreFocus: true });
+        if (state.connectionsTab) closeConnections({ history: "none", restoreFocus: true });
       }
     });
 
@@ -1865,6 +2751,12 @@
 
     document.addEventListener("input", function (e) {
       if (e.target && e.target.id === "uh-remote-domain") syncFollowDialog();
+      if (e.target && e.target.id === "uh-cx-search") {
+        state.connectionsSearch = e.target.value || "";
+        state.connectionsSel = -1;
+        state.connectionsArmed = null;
+        syncConnectionsListRegion();
+      }
     });
 
     document.addEventListener("submit", function (e) {
@@ -1944,10 +2836,14 @@
     if (!active) {
       if (window.ClaireApInteractions && typeof window.ClaireApInteractions.closePanel === "function") window.ClaireApInteractions.closePanel(false);
       closeThread({ history: "none", restoreFocus: false });
+      closeConnections({ history: "none", restoreFocus: false });
+      state.connectionsLists = { followers: null, following: null };
       var p = document.getElementById("home-ap-profile");
       var t = document.getElementById("home-ap-timeline");
+      var c = document.getElementById("home-ap-connections");
       if (p) { p.hidden = true; p.replaceChildren(); }
       if (t) { t.hidden = true; t.replaceChildren(); }
+      if (c) { c.hidden = true; c.replaceChildren(); }
     }
   }
 
@@ -1995,11 +2891,15 @@
       setMobileTab(state.mobileTab, false);
       renderProfileCard();
       renderTimeline();
+      if (state.connectionsTab === "posts") renderConnectionsPanel();
       loadInteractionStates(state.items);
       syncFollowDialog();
       var initialPost = urlPostId();
+      var initialConn = urlConnectionsView();
       if (initialPost && state.threadPostId !== initialPost) {
         openThread(initialPost, { history: "none", focusTitle: true, originId: initialPost });
+      } else if (initialConn && state.connectionsTab !== initialConn) {
+        openConnections(initialConn, { history: "none", focusTitle: true, originStat: initialConn });
       }
     });
   }
@@ -2040,8 +2940,11 @@
       loadInteractionStates(state.items);
       syncFollowDialog();
       var initialPost = urlPostId();
+      var initialConn = urlConnectionsView();
       if (initialPost && state.actor && state.threadPostId !== initialPost) {
         openThread(initialPost, { history: "none", focusTitle: true, originId: initialPost });
+      } else if (initialConn && state.actor && state.connectionsTab !== initialConn) {
+        openConnections(initialConn, { history: "none", focusTitle: true, originStat: initialConn });
       }
     } catch (_) {}
   }
@@ -2051,7 +2954,9 @@
     bootStandalone: bootStandalone,
     setMobileTab: setMobileTab,
     openThread: openThread,
-    closeThread: closeThread
+    closeThread: closeThread,
+    openConnections: openConnections,
+    closeConnections: closeConnections
   };
 
   if (document.readyState === "loading") {

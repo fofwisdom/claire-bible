@@ -114,7 +114,7 @@ def test_v89_hashes_the_stored_sessions_and_keeps_them_valid(tmp_path: Path) -> 
         conn.commit()
 
         dbm.init_db(conn)
-        assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION == 89
+        assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION >= 89
         assert clear not in _row_values(conn) and pending_nonce not in _row_values(conn)
         binding = accounts_store.validate_session_binding(conn, clear)
         assert binding is not None and binding.account_id == 1

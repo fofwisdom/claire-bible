@@ -1,149 +1,65 @@
 # User Home Counter Buttons: Followers, Following, and Posts (`USER_HOME_CONNECTIONS_DESIGN`)
 
 - **Document Identifier**: `DESIGN-USER-HOME-CONNECTIONS-20261214`
-- **Status**: Proposal. Not implemented. The implementation waits for the owner decisions `UC-D1` to `UC-D5` (Section 3). No item of this document is an owner decision yet.
-- **Date**: 2026-12-14 · Base Commit `e969cbbb`
+- **Status**: Implemented (owner decisions `UC-D1`–`UC-D5` locked 2026-12-15: Option C + 12-month bars, V2 `hide_collections`, path URLs `/@{username}/followers` & `/@{username}/following`, accepted-only Following + `following_state` on Followers).
+- **Date**: 2026-12-14 · Updated 2026-12-15
 - **Owner request (2026-12-14)**: On the User Home, the texts "팔로워 N", "팔로잉 N", and "게시물 N" become buttons. Each button shows its information. The owner asked for visual prototypes for three placements: the timeline space, the card that holds the texts, or a new placement.
-- **Visual prototype**: [`prototypes/user_home_connections_prototype.html`](prototypes/user_home_connections_prototype.html) (mock data; options A, B, C; owner and visitor; V1 and V2; wide and narrow; light and dark).
+- **Visual prototype**: [`prototypes/user_home_connections_prototype.html`](prototypes/user_home_connections_prototype.html) (historical exploration of options A, B, C; owner and visitor; V1 and V2; wide and narrow; light and dark).
 - **Parent designs**: [`USER_HOME_ACTIVITYPUB_DESIGN.md`](USER_HOME_ACTIVITYPUB_DESIGN.md), [`USER_HOME_THREADS_DESIGN.md`](USER_HOME_THREADS_DESIGN.md) (`UHT-2` right column rule).
-- **Related**: [`FEDERATION_REMOTE_READING_DESIGN.md`](FEDERATION_REMOTE_READING_DESIGN.md) (`RD9`, Section 5.1 rule 7), [`FEDERATION.md`](../implementation/FEDERATION.md) Section 30 (Fediverse lookup).
+- **Related**: [`FEDERATION_REMOTE_READING_DESIGN.md`](FEDERATION_REMOTE_READING_DESIGN.md) (`RD9` amended for V2 `hide_collections`), [`FEDERATION.md`](../implementation/FEDERATION.md) Sections 17, 28.7, and 30, [`WEBUI.md`](../implementation/WEBUI.md) Section 4.3.
 
 ---
 
 ## 1. Purpose
 
-1. Make the three counters of the profile card into buttons.
-2. A button shows the list or the summary that its number counts.
-3. Keep the timeline, the thread view, and the knowledge base column usable.
-4. Keep the visibility rules of the lists (`RD9`) unless the owner changes them (`UC-D2`).
+1. Make the three counters of the profile card into buttons (`게시물`, `팔로잉`, `팔로워`).
+2. Each button opens a panel showing the posts summary (including 12-month publishing bars and timeline filter cells) or the followers/following list.
+3. Keep the timeline, the thread view, and the knowledge base column usable via the `UHT-2` right-column rule.
+4. Support V2 public collection visibility with an account-level `hide_collections` toggle (`claire.db` v91, default `False`) across User Home, ActivityPub collections, and the Mastodon-compatible API.
 
-## 2. Facts at the Base Commit
+## 2. Locked Owner Decisions (`UC-D1`–`UC-D5`, 2026-12-15)
 
-| Item | Fact | Source |
-| :--- | :--- | :--- |
-| Counters | `renderProfileCard()` writes three `<span>` elements in `.uh-stats-inline`: followers, following, posts, then the join date. They are not controls. | `src/bible/static/js/user_home_ap.js` (`renderProfileCard`) |
-| Numbers | `followers_count` = `count_followers`. `following_count` = `count_accepted_following` (accepted follows only). `outbox_count` = public documents (`count_objects(public_themes_only=True)`) + own notes (`count_notes`). | `src/claire/accounts/user_home.py` (`build_user_home_profile`) |
-| Catalog keys | `home.profile.followers`, `home.profile.following`, `home.profile.posts` (en and ko). | `src/claire/i18n/locales/*.json` |
-| Page modes | `workspace` (`index.html`, the owner in the workspace) and `standalone` (`private_profile.html`, server-rendered with the `uh-bootstrap` JSON). The owner state is `state.mode === "workspace" && currentAuthScope() === "owner"`. | `user_home_ap.js`, `src/claire/api/server.py` |
-| Timeline filters | The timeline head has the filters all, note, and article (`data-uh-kind`). | `user_home_ap.js` |
-| Thread view | `UHT-2`: at container width `>= 820px` the thread view replaces the knowledge base column; below `820px` it replaces the timeline. `?post={id}` keeps the URL in sync. | `USER_HOME_THREADS_DESIGN.md` |
-| Owner followers API | `GET /api/federation/followers` (owner): `{"total", "items": [{"id", "actor_iri", "created_at"}], "next_max_id"}`. No name, no handle. `DELETE /api/federation/followers` with `{"actor_iri"}` removes one follower and queues `Reject(Follow)`; the answer has `followers.total`. | `src/claire/api/accounts_routes/federation.py` |
-| Owner following API | `GET /api/federation/following` (owner): all states (`pending`, `accepted`, `rejected`, …); `total` is `count_following` (all states), not the accepted number of the counter. `DELETE /api/federation/following/{id}` queues `Undo(Follow)`. `POST /api/federation/following` with `{"target"}` starts a follow. | same file |
-| Stored profile of an actor | `_stored_profile` in the Mastodon-compatible API reads the newest `author_json` or `announced_by_json` of `federation_timeline_items`, else the name of a follow. It is a closure inside `src/claire/api/mastodon_api/routes.py`. | `routes.py` |
-| Server software | `federation_known_servers.software_name` by domain. | `src/claire/store/federation.py` (`follower_servers`) |
-| Visibility to others | `RD9` (locked 2026-11-13): the `following` collection gives `totalItems` only. The `followers` collection gives `totalItems` only to a general GET (`FN6` adds origin-filtered items for signed `?base-url=` requests). `account_connections` of the Mastodon-compatible API gives the lists to the caller for its own account only. | `sidecar/fedify/src/collections.ts`, `routes.py` (`account_connections`) |
-| Profile of another actor | The Fediverse lookup (`POST /api/federation/lookup`, owner session, rate limit) reads one actor now. Nothing is stored. | `FEDERATION.md` Section 30 |
-
-## 3. Open Owner Decisions
-
-The agent recommendation is marked "Agent proposal". It is not a decision.
-
-| ID | Question | Options | Agent proposal |
+| ID | Question | Locked Decision | Implementation Notes |
 | :--- | :--- | :--- | :--- |
-| **UC-D1** | Placement | **A** timeline slot: the list replaces the timeline card; "게시물" is the timeline itself. **B** in the profile card: a panel opens below the counter row. **C** right column: the panel uses the slot of the thread view (`UHT-2` rule). | A. Fediverse profiles (Mastodon and others) change the main column to the list when the user selects a counter, and the posts counter selects the posts. The three buttons then have one meaning. |
-| **UC-D2** | Lists for a visitor | **V1** keep `RD9`: for a visitor, followers and following stay text (with a lock mark); only "게시물" is a button. **V2** show the lists to visitors: this changes `RD9`, and then also the ActivityPub collections and `account_connections`. | V1 for this work. V2 is a separate decision with its own design (Mastodon has a per-account setting `hide_collections`). |
-| **UC-D3** | URL of a list (option A) | Path `/@{username}/followers` and `/@{username}/following` (fediverse form; needs new namespaced page routes, `ROUTE_POLICY` entries, and `v1/reference.py`), or query `?view=followers` (same form as `?post={id}`; no new route). | Query, because `?post=` is the existing form of the User Home. The prototype shows the path form; the visible behaviour is the same. |
-| **UC-D4** | Monthly bars in the posts summary (options B and C) | Keep (needs a new monthly count from the server) or remove. | Remove for the first version. |
-| **UC-D5** | Follows that wait for an answer | The following list shows accepted follows only (same as the counter), or also pending follows with a state chip. | Accepted only. A pending remote follow is a declared bug, not a normal state. |
+| **UC-D1** | Placement | **Option C (right column panel, `UHT-2` rule)** | `#home-ap-connections` sits in `.home-b-grid` alongside `#home-ap-thread` (`data-connections-open="1"`): at `>= 820px` it replaces the right Knowledge Base column while keeping `#home-ap-timeline` visible on the left; below `820px` it replaces the timeline and mobile tabs. Opening connections closes an open thread, and opening a thread closes connections. |
+| **UC-D2** | Lists for a visitor | **V2 (public by default, per-account `hide_collections` toggle)** | Amends `RD9`. `accounts.hide_collections` (`claire.db` v91, default `0`) is configurable via native switch on `/account/federation` (`PATCH /api/account/profile`). When `hide_collections` is `false`, visitors see clickable `팔로잉`/`팔로워` buttons, `GET /@{u}/home-followers` & `/home-following`, ActivityPub `followers`/`following` collection items, and Mastodon `account_connections`. When `true`, visitor counters become static text with a lock icon, visitor list routes return `403 collections_hidden`, AP `followers`/`following` return `totalItems` only (while signed `?base-url=` `FN6` and outbound delivery keep working), and Mastodon `account_connections` returns empty for non-owners. |
+| **UC-D3** | URL of a list | **Path URLs (`/@{username}/followers`, `/@{username}/following`)** | Mounted in `server.py`, `security.py` (`_namespaced("public", "none")`), and `v1/reference.py` (`_ACCOUNT_HTML_PATHS`), serving the same workspace/standalone HTML branch as `/@{username}/` so reloads and direct visits work. `user_home_ap.js` keeps `?post={id}` and `/followers|following` synchronized atomically via `syncUserHomeUrl()`. |
+| **UC-D4** | Monthly bars in posts summary | **Include 12-month bars** | `build_user_home_profile` reconciles `outbox_count` with `_count_visible_articles` and adds `notes_count`, `articles_count`, `last_post_at`, `monthly_posts` (12 zero-filled UTC `YYYY-MM` buckets), and `hide_collections`. Rendered as an accessible `<figure>` + `<ol role="list">` bar chart with `.sr-only` per-month values. |
+| **UC-D5** | Pending follows | **Following shows `accepted` only + Followers exposes `following_state`** | `GET /api/federation/following?state=accepted` aligns the list and `total` with `following_count`. `GET /api/federation/followers` returns `following_state` (`accepted \| pending \| rejected \| null`) alongside `mutual`, and `add_following` deduplicates existing `pending`/`accepted` follows. Clicking `맞팔로우하기` transitions the row to `팔로우 요청됨` without prematurely incrementing `following_count`. |
 
-## 4. Behaviour for All Options
+## 3. Implemented Architecture
 
-### 4.1 Counter Buttons
+### 3.1 Backend & Protocol (`claire.db` v91, Contract `1.40`)
 
-1. Order: posts, following, followers (fediverse order). The join date stays at the end of the row.
-2. Each counter is a `<button type="button">` with the number in `<strong>` and the label after it. One new catalog key per label is not necessary: the existing keys keep the number in the text. If the design needs the number and the label as two elements, add new keys `home.profile.posts_label`, `home.profile.following_label`, `home.profile.followers_label` (en and ko) and do not split a translated string in code.
-3. Selected state: `aria-current="true"` (option A) or `aria-expanded="true"` with `aria-controls` (options B and C). The selected button has the accent colour (`--active` background, accent border).
-4. A counter that the viewer cannot open (V1, visitor) is a `<span>`, not a disabled button. It has a lock mark and a `title` that says that the account does not show the list.
+- **Profile & Posts Summary (`src/claire/accounts/user_home.py`)**: `build_user_home_profile` returns `notes_count`, `articles_count`, `outbox_count` (`articles_count + notes_count`), `last_post_at`, `monthly_posts` (12 UTC months), and `hide_collections` for both `GET /@{username}/home-profile` and `private_profile.html` `#uh-bootstrap`.
+- **Batched Actor Enrichment (`src/claire/store/federation_client.py`)**: `stored_actor_profiles` resolves actor metadata in batched queries (`federation_timeline_items`, `federation_following`, `federation_known_servers` with `own_host -> "claire-bible"`, and local `accounts` lookup) without N+1 queries.
+- **Owner Routes (`src/claire/api/accounts_routes/federation.py`)**:
+  - `GET /api/federation/followers`: `limit + 1` lookahead pagination, enriched with `name`, `handle`, `type`, `host`, `software`, `mutual`, `following_state`.
+  - `GET /api/federation/following`: optional `state` filter (`accepted`), hardened `max_id` validation, `limit + 1` lookahead, enriched with `name`, `handle`, `host`, `software`, `mutual`.
+  - `POST /api/federation/following`: deduplicates existing `pending`/`accepted` targets (`200 {created: false}`).
+- **Visitor Routes (`src/claire/api/server.py`, `security.py`, `v1/reference.py`)**:
+  - HTML pages: `GET`/`HEAD /@{username}/followers` and `/@{username}/following`.
+  - JSON feeds: `GET`/`HEAD /@{username}/home-followers` and `/@{username}/home-following` (`limit` 1–80 default 40, `max_id`, `403 collections_hidden` when `hide_collections` is `True`, strict field stripping omitting `created_at`, `request`, `mutual`, `following_state`, and validated `url`).
+- **ActivityPub Sidecar & Mastodon API**: Contract `1.40` adds `hide_collections` on `ActorRecord` and paginates `GET /internal/federation/v1/actors/{public_id}/following`. `sidecar/fedify/src/collections.ts` paginates public `followers` and `following` collections when `hide_collections` is `false`, while preserving `FN6` signed `?base-url=` and outbound delivery when `true`. `src/claire/api/mastodon_api/` exposes `hide_collections` on account entities and respects it in `account_connections`.
 
-### 4.2 List Rows (Followers and Following)
+### 3.2 Frontend, Console UI, i18n, and Accessibility
 
-1. Row content: initial avatar, name, chips, handle, server software, date. Chips: "맞팔로우" when the follow goes in both directions; "그룹" when the actor type is `Group`.
-2. Date: followers show the date of the follow (`created_at`); following shows the date of the follow request. Only the owner sees dates.
-3. Owner actions:
-   - Follower: "맞팔로우" when the owner does not follow the actor (`POST /api/federation/following` with the actor IRI), "프로필", "팔로워 삭제" (`DELETE /api/federation/followers`).
-   - Following: "프로필", "언팔로우" (`DELETE /api/federation/following/{id}`).
-   - "팔로워 삭제" and "언팔로우" send an activity to another server. Agent proposal: a two-step inline confirm on the same button (first select changes the text to the confirm text; a second select within a short time does the action). No dialog.
-4. After a removal, the row goes away and the counter takes the new total from the answer (`followers.total`) or decreases by one (following).
-5. "프로필": opens the Fediverse lookup of that actor (Section 30 of `FEDERATION.md`) for the owner. For a visitor (only with V2) it is a plain link to the actor `url`.
-6. Pages: 40 rows per page, "더 보기" loads the next page with `max_id`. Keys `j` and `k` move the current row, as in the timeline (`aria-current="true"` on the row).
-7. A search field filters the loaded rows by name, handle, and host (client side). It does not query the server.
-8. Empty list: one line of text (new keys `home.connections.followers_empty`, `home.connections.following_empty`).
-9. Owner footer: one line that tells who can see the list (V1: "only you"; V2: "visitors too").
+- **DOM & CSS (`src/bible/templates/index.html`, `src/claire/api/templates/private_profile.html`, `src/bible/static/css/user_home.css`)**:
+  - `#home-ap-connections` mounts in `.home-b-grid` with its own container context (`container-name: connections`) so `.cx-row` switches cleanly between 2-row compact cards (`< 480px`, including the `minmax(280px, 0.95fr)` right column) and 3-column rows (`>= 480px`).
+  - CSS container queries swap the close button label (`← 지식 베이스` wide vs `← 타임라인` narrow) without resize listeners.
+- **Controller (`src/bible/static/js/user_home_ap.js`, `src/bible/static/js/app.js`)**:
+  - Profile counters use locale-native `{count}` placeholder injection (`\u0000` marker) and update in place on mutations without clobbering open inline panels.
+  - WAI-ARIA `role="tablist"` (`focusgroup="tablist nomemory"`, manual activation, roving `tabindex` fallback) + `role="tabpanel"`; omitted when a visitor views an account with `hide_collections: true`.
+  - Owner row actions: `"프로필"` links to `/syndication?stage=collect&lookup=...` with disambiguated `aria-label`; `"맞팔로우하기"` handles async `pending` state (`팔로우 요청됨`); `"팔로워 제거"` / `"언팔로우"` use inline `[확인]` (auto-focused) + `[취소]` without timeouts, moving focus to the next row or heading after removal.
+  - Client-side search input stays outside the re-rendered `<ul class="cx-list">` to preserve IME composition, shows partial-search hints when `next_max_id` remains, and handles `j`/`k` and `Esc` cleanly.
+  - `app.js` `shouldDefaultToReader` and `enterHome` handle `/@{username}/followers` and `/@{username}/following` directly.
+- **Console UI (`src/claire/api/accounts_routes/console_federation_panels.py`, `src/bible/static/js/console_account.js`)**:
+  - Native `input[type="checkbox"][switch]` (`#pref-federation-hide-collections`) inside `#settings-federation-status` on `/account/federation`, calling `PATCH /api/account/profile` with `{"hide_collections": boolean}`.
+- **i18n (`src/claire/i18n/locales/en.json`, `ko.json`)**:
+  - All User Home keys live under `home.connections.*` (`PRIVATE_PROFILE_KEY_PREFIXES` compatible) and Console keys under `console.federation.hide_collections.*` and `console.js.account.hide_collections_saved`.
 
-### 4.3 Posts Summary (Options B and C Only)
+## 4. Verification
 
-Three cells: all, notes, documents, with their numbers. A cell selects the timeline filter (`all`, `note`, `article`) and scrolls to the timeline. The line below the cells gives the time of the last post. Monthly bars depend on `UC-D4`.
-
-The split of `outbox_count` into notes and documents needs two numbers in the profile data: add `notes_count` and `articles_count` next to `outbox_count` in `build_user_home_profile` (the two values are already computed there).
-
-### 4.4 Close and Focus
-
-- `Esc` closes the list or the panel. A close control is always visible ("← 타임라인", "✕", or "← 지식 베이스").
-- When a list opens, focus goes to its heading (`tabindex="-1"`). When it closes, focus goes back to the counter button.
-- Opening a list closes an open thread view, and opening a thread view closes the list (options A and C use the same slots).
-
-## 5. Behaviour per Option
-
-### 5.1 Option A: Timeline Slot
-
-- The list replaces the content of `#home-ap-timeline`. The knowledge base column stays.
-- "게시물" is selected while the timeline shows. Selecting it again does nothing.
-- The head of the list card: "← 타임라인", the title with the number, the search field.
-- URL: see `UC-D3`. Browser back closes the list.
-- Narrow container: the same; the mobile tab "타임라인" shows the list while it is open.
-
-### 5.2 Option B: Inside the Profile Card
-
-- A panel opens below the counter row inside `.uh-profile-card`. The same button closes it.
-- The list area has a maximum height of 18rem and scrolls inside (`overscroll-behavior: contain`).
-- "게시물" shows the posts summary (Section 4.3).
-
-### 5.3 Option C: Right Column
-
-- Container width `>= 820px`: the panel replaces the knowledge base column; the timeline stays on the left. Below `820px`: the panel replaces the timeline. This is the `UHT-2` rule.
-- The panel head has the close control and three tabs (posts, following, followers). With V1, a visitor sees the posts tab only.
-
-## 6. Data and API Changes
-
-1. **Follower rows need names and handles.** Move `_stored_profile` from `mastodon_api/routes.py` to a store function (for example `federation_client.stored_actor_profile(client, account_id, actor_iri)`), and use it from `account_connections` and from `GET /api/federation/followers`. Do not write a second lookup path.
-2. Add to each item of `GET /api/federation/followers`: `name`, `handle`, `type`, `host`, `software`, `mutual`. `host` comes from the actor IRI; `software` from `federation_known_servers`; `mutual` from `accepted_following_iris` (one query per page, not one per row). When the stored profile has no name or handle, the fields are `null` and the row shows the host and the actor IRI. This is a display of missing data, not a default that drives behaviour.
-3. `GET /api/federation/following`: add a `state` query parameter (`state=accepted`) so that the pages are full and `total` matches the counter (`UC-D5`). Add `host`, `software`, and `mutual` (from `get_follower`) to each item.
-4. `build_user_home_profile`: add `notes_count` and `articles_count` (Section 4.3).
-5. With V2 only (`UC-D2`): a public read of the lists, the sidecar collections, and `account_connections` change. This is out of scope until the owner decides V2.
-
-No database schema change is necessary for V1.
-
-## 7. Text (Catalog Keys)
-
-All new text goes to `en.json` and `ko.json` from the start. Proposed keys (final names at implementation):
-
-`home.connections.back_timeline`, `home.connections.followers_title`, `home.connections.following_title`, `home.connections.search`, `home.connections.more`, `home.connections.mutual`, `home.connections.group`, `home.connections.follow_back`, `home.connections.profile`, `home.connections.remove_follower`, `home.connections.unfollow`, `home.connections.confirm_remove`, `home.connections.confirm_unfollow`, `home.connections.followers_empty`, `home.connections.following_empty`, `home.connections.private_list`, `home.connections.owner_only_footer`, `home.connections.since_follower`, `home.connections.since_following`, and for B and C `home.connections.posts_summary`, `home.connections.show_notes`, `home.connections.show_articles`, `home.connections.last_post`.
-
-## 8. Tests
-
-- Unit (interface and I/O only): the new fields of `GET /api/federation/followers` and `GET /api/federation/following?state=accepted`; the moved stored-profile function used by both routes (`account_connections` answer stays the same).
-- E2E (one new spec, run one file through `CLAIRE_E2E_RUNNER=systemd scripts/e2e.sh`): owner opens followers, sees a row with name and handle, removes the follower with the two-step confirm, the counter decreases; `Esc` closes and focus returns to the counter; a visitor sees the followers and following counters as text (V1) and the posts button works.
-- Keep `e2e/user_home_threads.spec.js` and `e2e/user_home_interactions.spec.js` passing (shared slots and keys).
-
-## 9. Work Units (after the owner decisions)
-
-| Unit | Work |
-| :--- | :--- |
-| UC1 | Store function for the stored actor profile; use it in `account_connections`. |
-| UC2 | New fields of the two owner list routes; `state` parameter; unit tests. |
-| UC3 | `notes_count` and `articles_count` in the profile data (only for B or C). |
-| UC4 | Counter buttons and the chosen placement in `user_home_ap.js` and `user_home.css`; catalog keys. |
-| UC5 | Row actions with the two-step confirm; counter update; `j`/`k`; search filter. |
-| UC6 | E2E spec; update `FEDERATION.md` or `WEBUI.md` (implemented state) and the status of this document. |
-
-## 10. Files
-
-- `src/bible/static/js/user_home_ap.js` (`renderProfileCard`, global events, thread view interaction)
-- `src/bible/static/css/user_home.css`
-- `src/bible/templates/index.html`, `src/claire/api/templates/private_profile.html` (only if the placement needs a new host element)
-- `src/claire/accounts/user_home.py` (`build_user_home_profile`)
-- `src/claire/api/accounts_routes/federation.py` (`federation_followers_get`, `federation_following_get`)
-- `src/claire/api/mastodon_api/routes.py` (`_stored_profile`, `account_connections`)
-- `src/claire/store/federation_client.py`, `src/claire/store/federation.py`
-- `src/claire/i18n/locales/en.json`, `src/claire/i18n/locales/ko.json`
-- With path URLs (`UC-D3`): `src/claire/api/server.py`, `src/claire/api/security.py`, `src/claire/api/v1/reference.py`
+- Backend unit tests: `tests/test_user_home_connections.py`, `tests/test_console_ui_contract.py`, `tests/test_federation_routes.py`, `tests/test_federation_console.py`, `tests/test_e2e_federation_following.py`.
+- Sidecar checks: `cd sidecar/fedify && deno task check && deno task test`.
+- End-to-end tests: `e2e/user_home_connections.spec.js`, `e2e/user_home_threads.spec.js`, `e2e/user_home_interactions.spec.js`, `e2e/console_ui_consistency.spec.js`.

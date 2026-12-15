@@ -45,7 +45,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from ...core import ids
-from ...accounts import federation_readiness
+from ...accounts import connections, federation_readiness
 from ...extract.rendition_templates import PRIMARY_RENDITION_TEMPLATE
 from ...federation import moderation as federation_moderation
 from ...federation.lead_mentions import split_lead_mentions
@@ -231,17 +231,31 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         def _fetch() -> dict[str, Any] | None:
             conn = open_db(ctx)
+            client = open_client_db(ctx) if ctx.client_db_file.exists() else None
             try:
                 total = federation_store.count_followers(conn, account_id)
-                rows = federation_store.list_followers(conn, account_id, limit=query.limit, max_id=query.max_id, min_id=query.min_id, since_id=query.since_id)
+                rows = federation_store.list_followers(conn, account_id, limit=query.limit + 1, max_id=query.max_id, min_id=query.min_id, since_id=query.since_id)
+                has_more = len(rows) > query.limit
+                page_rows = (rows[-query.limit:] if has_more else rows) if query.min_id is not None else rows[:query.limit]
+                items = connections.follower_items(
+                    conn,
+                    client,
+                    account_id=account_id,
+                    rows=page_rows,
+                    origin=ctx.config.public_origin,
+                    handle_host=ctx.config.handle_host,
+                    visitor=False,
+                )
             finally:
+                if client is not None:
+                    client.close()
                 conn.close()
             return {
                 "total": total,
                 # Newest first. The inbox addresses are not in the result: the owner does not need them.
-                "items": [{"id": str(row.public_id), "actor_iri": row.actor_iri, "created_at": row.created_at} for row in rows],
-                # The ``max_id`` of the next page, or ``None`` when this page is not full.
-                "next_max_id": str(rows[-1].public_id) if len(rows) == query.limit else None,
+                "items": items,
+                # The ``max_id`` of the next page, or ``None`` when there are no older rows.
+                "next_max_id": str(page_rows[-1].public_id) if has_more and page_rows else None,
             }
 
         data = await asyncio.to_thread(_fetch)
@@ -296,23 +310,36 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return not_found()
         raw_max = request.query_params.get("max_id")
         raw_limit = request.query_params.get("limit", "40")
-        if (raw_max is not None and not (raw_max.isascii() and raw_max.isdigit())) or not (raw_limit.isascii() and raw_limit.isdigit() and 1 <= int(raw_limit) <= FOLLOWING_PAGE_MAX):
+        if (raw_max is not None and not (raw_max.isascii() and raw_max.isdigit() and raw_max[0] != "0" and len(raw_max) <= 18)) or not (raw_limit.isascii() and raw_limit.isdigit() and 1 <= int(raw_limit) <= FOLLOWING_PAGE_MAX):
             return json_error(400, "invalid_request")
+        raw_state = request.query_params.get("state")
+        if "state" in request.query_params and raw_state not in federation_client_store.FOLLOWING_STATES:
+            return json_error(400, "invalid_request")
+        state_filter: federation_client_store.FollowingState | None = raw_state if raw_state in federation_client_store.FOLLOWING_STATES else None  # type: ignore[assignment]
         limit = int(raw_limit)
 
         def _fetch() -> dict[str, Any] | None:
             conn = open_db(ctx)
-            try:
-                following_limit = int(federation_client_store.get_reading_settings(conn)["following_limit"])
-            finally:
-                conn.close()
             client = open_client_db(ctx)
             try:
-                rows = federation_client_store.list_following(client, account_id, limit=limit, max_id=None if raw_max is None else int(raw_max))
-                total = federation_client_store.count_following(client, account_id)
+                following_limit = int(federation_client_store.get_reading_settings(conn)["following_limit"])
+                rows = federation_client_store.list_following(client, account_id, limit=limit + 1, max_id=None if raw_max is None else int(raw_max), state=state_filter)
+                has_more = len(rows) > limit
+                page_rows = rows[:limit]
+                total = federation_client_store.count_following(client, account_id, state=state_filter)
+                items = connections.following_items(
+                    conn,
+                    client,
+                    account_id=account_id,
+                    rows=page_rows,
+                    origin=ctx.config.public_origin,
+                    handle_host=ctx.config.handle_host,
+                    visitor=False,
+                )
             finally:
                 client.close()
-            return {"total": total, "limit": following_limit, "items": [_following_view(f) for f in rows], "next_max_id": str(rows[-1].id) if len(rows) == limit else None}
+                conn.close()
+            return {"total": total, "limit": following_limit, "items": items, "next_max_id": str(page_rows[-1].id) if has_more and page_rows else None}
 
         data = await asyncio.to_thread(_fetch)
         return not_found() if data is None else JSONResponse(data, headers=_NO_STORE)
@@ -345,6 +372,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 conn.close()
             client = open_client_db(ctx)
             try:
+                existing = federation_client_store.active_following_for_target(client, account_id, target)
+                if existing is not None:
+                    return 200, {"following": _following_view(existing), "created": False}
                 if federation_client_store.count_following(client, account_id) >= following_limit:
                     return 409, {"error": "following_limit", "limit": following_limit}
                 when = time.time()

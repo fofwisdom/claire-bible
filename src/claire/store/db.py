@@ -32,7 +32,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 90
+SCHEMA_VERSION = 91
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -1441,6 +1441,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v88_worldview_curation_and_dispute(conn)
     _migrate_v89_session_token_digests(conn)
     _migrate_v90_bilateral_seed_auto_contribution(conn)
+    _migrate_v91_hide_collections(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -3837,6 +3838,15 @@ def _migrate_v90_bilateral_seed_auto_contribution(conn: sqlite3.Connection) -> N
             conn.execute("UPDATE kb_auto_rules SET state = 'paused'")
         if _table_exists(conn, "server_settings"):
             conn.execute("DELETE FROM server_settings WHERE key = 'seed_match_threshold'")
+
+
+def _migrate_v91_hide_collections(conn: sqlite3.Connection) -> None:
+    """v91: add accounts.hide_collections column (0 = collections visible to visitors, 1 = hidden). Idempotent."""
+    if not _table_exists(conn, "accounts"):
+        return
+    cols = _column_names(conn, "accounts")
+    if "hide_collections" not in cols:
+        conn.execute("ALTER TABLE accounts ADD COLUMN hide_collections INTEGER NOT NULL DEFAULT 0")
 
 
 _WORLDVIEW_SOURCE_DECL = "TEXT CHECK (worldview_source IN ('extracted', 'llm_judged', 'human_curated'))"

@@ -67,6 +67,7 @@ from ..store import document_renditions as renditions_store
 from ..federation import remote_renditions
 from ..federation.notes import normalize_handle as note_handle
 from ..extract.rendition_templates import ADDITIONAL_RENDITION_TEMPLATES, PRIMARY_RENDITION_TEMPLATE, RENDITION_TEMPLATE_IDS
+from ..accounts import connections as home_connections_mod
 from ..accounts import user_home as user_home_mod
 from ..store import accounts as accounts_store
 from ..store import auth_db
@@ -86,6 +87,7 @@ from ..store import client_db
 from ..store import kb_collab
 from ..store import themes as themes_store
 from ..store import federation as federation_store
+from ..store import federation_client as federation_client_store
 from ..store import federation_notes as notes_store
 from ..federation import known_servers
 from ..federation import portable
@@ -5397,6 +5399,115 @@ def create_app(
             return PlainTextResponse("Not Found", status_code=404)
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
+    async def home_connections_page_route(request: Request) -> Response:
+        ns = request_namespace(request)
+        if ns is None or ns.account_id is None or ns.pinned_kb_id is not None or not ns.via_prefix:
+            return PlainTextResponse("Not Found", status_code=404)
+        actor_url, _is_public = await asyncio.to_thread(_profile_actor_info, ns.account_id)
+        if actor_url is None:
+            return PlainTextResponse("Not Found", status_code=404)
+        return await graph_ui(request)
+
+    def _parse_connections_query(request: Request, *, max_len: int) -> tuple[int, int | None] | Response:
+        raw_limit = request.query_params.get("limit", "40")
+        if not (raw_limit.isascii() and raw_limit.isdigit()):
+            return JSONResponse({"error": "invalid_limit"}, status_code=400, headers={"Cache-Control": "no-store"})
+        limit = int(raw_limit)
+        if not (1 <= limit <= 80):
+            return JSONResponse({"error": "invalid_limit"}, status_code=400, headers={"Cache-Control": "no-store"})
+        raw_max_id = request.query_params.get("max_id")
+        max_id: int | None = None
+        if raw_max_id is not None and raw_max_id != "":
+            if not (raw_max_id.isascii() and raw_max_id.isdigit() and raw_max_id[0] != "0" and len(raw_max_id) <= max_len):
+                return JSONResponse({"error": "invalid_max_id"}, status_code=400, headers={"Cache-Control": "no-store"})
+            max_id = int(raw_max_id)
+        return limit, max_id
+
+    async def _home_connections_json(request: Request, *, which: str) -> Response:
+        ns = request_namespace(request)
+        if ns is None or ns.account_id is None or ns.pinned_kb_id is not None:
+            return PlainTextResponse("Not Found", status_code=404)
+        parsed = _parse_connections_query(request, max_len=19 if which == "followers" else 18)
+        if isinstance(parsed, Response):
+            return parsed
+        limit, max_id = parsed
+        account_id = ns.account_id
+
+        def _load() -> tuple[str, dict[str, Any]] | None:
+            conn = dbm.connect_existing(s.db_file, readonly=True)
+            client_conn = _open_optional_client_readonly()
+            try:
+                try:
+                    account = accounts_store.AccountStore(conn).get(account_id)
+                except accounts_store.AccountNotFound:
+                    return None
+                if account.status != "active" or not account.username:
+                    return None
+                if bool(getattr(account, "hide_collections", False)):
+                    return "hidden", {"error": "collections_hidden", "hidden": True}
+                runtime = WebRuntimeConfig.from_settings(s)
+                if which == "followers":
+                    total = federation_store.count_followers(conn, account.id)
+                    rows = federation_store.list_followers(conn, account.id, limit=limit + 1, max_id=max_id)
+                    has_more = len(rows) > limit
+                    page_rows = rows[:limit]
+                    items = home_connections_mod.follower_items(
+                        conn,
+                        client_conn,
+                        account_id=account.id,
+                        rows=page_rows,
+                        origin=runtime.public_origin,
+                        handle_host=runtime.handle_host,
+                        visitor=True,
+                    )
+                    next_max_id = str(page_rows[-1].public_id) if has_more and page_rows else None
+                else:
+                    if client_conn is None:
+                        total = 0
+                        items = []
+                        next_max_id = None
+                    else:
+                        total = federation_client_store.count_accepted_following(client_conn, account.id)
+                        rows = federation_client_store.list_following(
+                            client_conn,
+                            account.id,
+                            limit=limit + 1,
+                            max_id=max_id,
+                            state="accepted",
+                            resolved_only=True,
+                        )
+                        has_more = len(rows) > limit
+                        page_rows = rows[:limit]
+                        items = home_connections_mod.following_items(
+                            conn,
+                            client_conn,
+                            account_id=account.id,
+                            rows=page_rows,
+                            origin=runtime.public_origin,
+                            handle_host=runtime.handle_host,
+                            visitor=True,
+                        )
+                        next_max_id = str(page_rows[-1].id) if has_more and page_rows else None
+                return "ok", {"total": total, "items": items, "next_max_id": next_max_id}
+            finally:
+                if client_conn is not None:
+                    client_conn.close()
+                conn.close()
+
+        loaded = await asyncio.to_thread(_load)
+        if loaded is None:
+            return PlainTextResponse("Not Found", status_code=404)
+        status_kind, payload = loaded
+        if status_kind == "hidden":
+            return JSONResponse(payload, status_code=403, headers={"Cache-Control": "no-store"})
+        return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+    async def home_followers_route(request: Request) -> Response:
+        return await _home_connections_json(request, which="followers")
+
+    async def home_following_route(request: Request) -> Response:
+        return await _home_connections_json(request, which="following")
+
     async def home_thread_route(request: Request) -> Response:
         ns = request_namespace(request)
         if ns is None or ns.account_id is None or ns.pinned_kb_id is not None:
@@ -9234,6 +9345,10 @@ def create_app(
         Route("/whoami", whoami, methods=["GET"]),
         Route("/home-profile", home_profile_route, methods=["GET"]),
         Route("/home-timeline", home_timeline_route, methods=["GET"]),
+        Route("/home-followers", home_followers_route, methods=["GET", "HEAD"]),
+        Route("/home-following", home_following_route, methods=["GET", "HEAD"]),
+        Route("/followers", home_connections_page_route, methods=["GET", "HEAD"]),
+        Route("/following", home_connections_page_route, methods=["GET", "HEAD"]),
         Route("/posts/{post_id}/thread", home_thread_route, methods=["GET", "HEAD"]),
         Route("/posts/{post_id}/thread/{key}", home_thread_frame_route, methods=["GET", "HEAD"]),
         Route("/stats", stats, methods=["GET"]),

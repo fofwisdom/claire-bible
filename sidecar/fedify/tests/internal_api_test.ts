@@ -150,13 +150,25 @@ Deno.test("an inbox event without a decision is an error", async () => {
   await assert.rejects(api.inboxEvent(event), (error: InternalApiError) => error.status === 503);
 });
 
-Deno.test("client tasks, their acknowledgement, and the following total agree with the fixtures (contract 1.3)", async () => {
+Deno.test("client tasks, their acknowledgement, and the following pages agree with the fixtures (contract 1.40)", async () => {
   const { api, fake } = client();
   assert.deepEqual(await api.clientTasks(10), (fixture("client_tasks").response as { tasks: unknown }).tasks);
   const body = fixture("client_task_ack").request.body as { actor: Parameters<typeof api.ackClientTask>[3] };
   assert.equal(await api.ackClientTask(1, "handed_off", null, body.actor), "handed_off");
   assert.equal(await api.ackClientTask(999, "rejected", "actor_not_found"), null);
   assert.deepEqual(await api.following("116412345678901234"), fixture("following").response);
+  fake.overrides.set("GET /internal/federation/v1/actors/116412345678901234/following?limit=2&max_id=5", {
+    status: 200,
+    response: { public_id: "116412345678901234", total: 3, items: [{ id: "4", actor_iri: "https://remote.example/users/erin" }, { id: "3", actor_iri: "https://remote.example/users/dan" }], next_max_id: "3" },
+  });
+  assert.deepEqual(await api.following("116412345678901234", { limit: 2, maxId: "5" }), {
+    public_id: "116412345678901234",
+    total: 3,
+    items: [{ id: "4", actor_iri: "https://remote.example/users/erin" }, { id: "3", actor_iri: "https://remote.example/users/dan" }],
+    next_max_id: "3",
+  });
+  fake.overrides.set("GET /internal/federation/v1/actors/116412345678901234/following?limit=1", { status: 200, response: { public_id: "116412345678901234", total: 1 } });
+  await assert.rejects(api.following("116412345678901234", { limit: 1 }), ContractError);
   assert.equal(await api.following("316412345678901234"), null);
   assert.equal(fake.calls[0], `GET ${fixture("client_tasks").request.path}`);
 });
@@ -314,9 +326,15 @@ Deno.test("quote tasks, the quoting note, authorizations, and quote events agree
 
 Deno.test("a server error is an error, not an absent actor", async () => {
   const { api, fake } = client();
-  assert.equal(CONTRACT_VERSION, "1.39");
+  assert.equal(CONTRACT_VERSION, "1.40");
   const badActor = { ...fixture("actor").response, fields: [{ name: "Site", value: 123 }] };
   fake.overrides.set(`GET ${fixture("actor").request.path}`, { status: 200, response: badActor });
+  await assert.rejects(api.actor("116412345678901234"), ContractError);
+  fake.overrides.set(`GET ${fixture("actor").request.path}`, { status: 200, response: { ...fixture("actor").response, hide_collections: "no" } });
+  await assert.rejects(api.actor("116412345678901234"), ContractError);
+  const withoutHide = { ...(fixture("actor").response as Record<string, unknown>) };
+  delete withoutHide.hide_collections;
+  fake.overrides.set(`GET ${fixture("actor").request.path}`, { status: 200, response: withoutHide });
   await assert.rejects(api.actor("116412345678901234"), ContractError);
   fake.overrides.delete(`GET ${fixture("actor").request.path}`);
   const badNote = { ...fixture("note").response, attachments: [{ kind: "image", url: "https://claire.example.com/media/1.png", media_type: "image/png", name: null, width: 100, height: 100, blurhash: null, focal_point: [0.5], poster_url: null, duration: null, digest_multibase: null, poster_digest_multibase: null }] };
