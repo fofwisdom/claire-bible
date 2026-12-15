@@ -109,6 +109,9 @@
     var homeHref = account.username ? "/@" + encodeURIComponent(account.username) + "/" : "/";
     var state = { personal: null, joined: [], memberships: [], subs: [], rule: null, matches: { edges: [], matched_kbs: [], candidates: [] }, serverSwitch: false, rep: null, mutual: [], autos: [], mine: [], blocks: [], themes: [], grants: [], selectedFilter: null, excludedKbs: {}, ruleActive: false, draftIncludeUploads: false, draftSeeds: [] };
     var ruleSeedPicker = null;
+    var candDisclosureCtrl = null;
+    var histDisclosureCtrl = null;
+    var blocksDisclosureCtrl = null;
     var dryRunSeq = 0;
 
     function loadAll() {
@@ -430,18 +433,23 @@
         });
       }
       if (state.blocks.length > 5 && cui && typeof cui.renderPagedDisclosure === "function") {
-        cui.renderPagedDisclosure(blocksHost, {
-          id: "kb-rule-blocks-disclosure",
-          summary: t("console.js.kb.blocks_summary"),
-          count: state.blocks.length,
-          open: false,
-          pageSize: 5,
-          items: state.blocks,
-          renderItems: makeBlocksTable,
-          emptyHtml: '<p class="hint claire-hint">' + esc(t("kb.ui.empty_list")) + "</p>",
-          moreLabel: function (remaining, step) { return t("console.js.kb.paged_more", { remaining: remaining, step: step }); }
-        });
+        if (blocksDisclosureCtrl && blocksHost.querySelector("#kb-rule-blocks-disclosure")) {
+          blocksDisclosureCtrl.update({ count: state.blocks.length, items: state.blocks });
+        } else {
+          blocksDisclosureCtrl = cui.renderPagedDisclosure(blocksHost, {
+            id: "kb-rule-blocks-disclosure",
+            summary: t("console.js.kb.blocks_summary"),
+            count: state.blocks.length,
+            open: false,
+            pageSize: 5,
+            items: state.blocks,
+            renderItems: makeBlocksTable,
+            emptyHtml: '<p class="hint claire-hint">' + esc(t("kb.ui.empty_list")) + "</p>",
+            moreLabel: function (remaining, step) { return t("console.js.kb.paged_more", { remaining: remaining, step: step }); }
+          });
+        }
       } else {
+        blocksDisclosureCtrl = null;
         blocksHost.innerHTML = makeBlocksTable(state.blocks);
         ui().enhance(blocksHost);
       }
@@ -465,18 +473,23 @@
         });
       }
       if (cui && typeof cui.renderPagedDisclosure === "function") {
-        cui.renderPagedDisclosure(histHost, {
-          id: "kb-rule-history-disclosure",
-          summary: t("console.js.kb.auto_history_summary"),
-          count: state.autos.length,
-          open: false,
-          pageSize: 5,
-          items: state.autos,
-          renderItems: makeAutoTable,
-          emptyHtml: '<p class="hint claire-hint">' + esc(t("console.js.kb.auto_history_empty")) + "</p>",
-          moreLabel: function (remaining, step) { return t("console.js.kb.paged_more", { remaining: remaining, step: step }); }
-        });
+        if (histDisclosureCtrl && histHost.querySelector("#kb-rule-history-disclosure")) {
+          histDisclosureCtrl.update({ count: state.autos.length, items: state.autos });
+        } else {
+          histDisclosureCtrl = cui.renderPagedDisclosure(histHost, {
+            id: "kb-rule-history-disclosure",
+            summary: t("console.js.kb.auto_history_summary"),
+            count: state.autos.length,
+            open: false,
+            pageSize: 5,
+            items: state.autos,
+            renderItems: makeAutoTable,
+            emptyHtml: '<p class="hint claire-hint">' + esc(t("console.js.kb.auto_history_empty")) + "</p>",
+            moreLabel: function (remaining, step) { return t("console.js.kb.paged_more", { remaining: remaining, step: step }); }
+          });
+        }
       } else {
+        histDisclosureCtrl = null;
         histHost.innerHTML = makeAutoTable(state.autos);
         ui().enhance(histHost);
       }
@@ -564,19 +577,23 @@
           });
         };
         if (cui && typeof cui.renderPagedDisclosure === "function") {
-          var existingCandDisc = candHost.querySelector("#kb-rule-candidates-disclosure");
-          cui.renderPagedDisclosure(candHost, {
-            id: "kb-rule-candidates-disclosure",
-            summary: t("console.js.kb.candidates_summary"),
-            count: filtered.length,
-            open: existingCandDisc ? !!existingCandDisc.open : false,
-            pageSize: 5,
-            items: filtered,
-            renderItems: makeCandTable,
-            emptyHtml: '<p class="hint claire-hint">' + esc(t("console.js.kb.candidates_empty")) + "</p>",
-            moreLabel: function (remaining, step) { return t("console.js.kb.paged_more", { remaining: remaining, step: step }); }
-          });
+          if (candDisclosureCtrl && candHost.querySelector("#kb-rule-candidates-disclosure")) {
+            candDisclosureCtrl.update({ count: filtered.length, items: filtered });
+          } else {
+            candDisclosureCtrl = cui.renderPagedDisclosure(candHost, {
+              id: "kb-rule-candidates-disclosure",
+              summary: t("console.js.kb.candidates_summary"),
+              count: filtered.length,
+              open: false,
+              pageSize: 5,
+              items: filtered,
+              renderItems: makeCandTable,
+              emptyHtml: '<p class="hint claire-hint">' + esc(t("console.js.kb.candidates_empty")) + "</p>",
+              moreLabel: function (remaining, step) { return t("console.js.kb.paged_more", { remaining: remaining, step: step }); }
+            });
+          }
         } else {
+          candDisclosureCtrl = null;
           candHost.innerHTML = filtered.length ? makeCandTable(filtered) : '<p class="hint claire-hint">' + esc(t("console.js.kb.candidates_empty")) + "</p>";
           ui().enhance(candHost);
         }
@@ -616,6 +633,9 @@
       parkAliasPanel(ALIAS_PERSONAL);
       parkDmPanel(DM_PERSONAL);
       parkLayersPanel(LAYERS_PERSONAL);
+      candDisclosureCtrl = null;
+      histDisclosureCtrl = null;
+      blocksDisclosureCtrl = null;
       host.innerHTML = ui().renderTabs({
         id: "settings-kb-tabs",
         ariaLabel: t("console.js.kb.title"),
