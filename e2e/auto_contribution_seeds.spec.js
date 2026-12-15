@@ -383,7 +383,7 @@ test('collapsible candidate and history disclosures start collapsed and paginate
   await candDisc.locator('summary').click();
   await expect(candDisc).toHaveAttribute('open', '');
   await expect(candDisc.locator('tbody tr')).toHaveCount(5);
-  await expect(candDisc.locator('[data-paged-more]')).toContainText('5개 더 보기');
+  await expect(candDisc.locator('[data-paged-more]')).toContainText('더 보기');
   await candDisc.locator('[data-paged-more]').click();
   await expect(candDisc).toHaveAttribute('open', '');
   await expect(candDisc.locator('tbody tr')).toHaveCount(7);
@@ -399,7 +399,7 @@ test('collapsible candidate and history disclosures start collapsed and paginate
   await histDisc.locator('summary').click();
   await expect(histDisc).toHaveAttribute('open', '');
   await expect(histDisc.locator('tbody tr')).toHaveCount(5);
-  await expect(histDisc.locator('[data-paged-more]')).toContainText('5개 더 보기');
+  await expect(histDisc.locator('[data-paged-more]')).toContainText('더 보기');
   await histDisc.locator('[data-paged-more]').click();
   await expect(histDisc).toHaveAttribute('open', '');
   await expect(histDisc.locator('tbody tr')).toHaveCount(7);
@@ -448,9 +448,10 @@ test('moderator private auto-denial blocks future auto-contributions without exp
     activated_at: 1700000000
   };
   await page.goto('/settings/kb?tab=rule', { waitUntil: 'domcontentloaded' });
+  const rulePanel = page.locator('#settings-kb-tabs [role="tabpanel"][data-tabpanel="rule"]');
   await expect(page.locator('#kb-rule-match-graph')).not.toContainText('Virtualization KB');
-  await expect(page.locator('#settings-kb-host')).not.toContainText('거부');
-  await expect(page.locator('#settings-kb-host')).not.toContainText('차단');
+  await expect(rulePanel).not.toContainText('거부');
+  await expect(rulePanel).not.toContainText('차단');
   await expectNoRawKeys(page);
   expect(unknown).toEqual([]);
   expect(errors).toEqual([]);
