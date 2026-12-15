@@ -12,6 +12,8 @@ from .common import escape, icon_html
 __all__ = [
     "console_actions",
     "console_card",
+    "console_disclosure",
+    "console_entity_picker",
     "console_field",
     "console_flow",
     "console_form_card",
@@ -287,6 +289,37 @@ def console_pill(
     classes = _join_classes("pref-pill", extra_class)
     tone_attr = f' data-tone="{escape(tone)}"' if tone else ""
     return f'<span class="{escape(classes)}"{tone_attr}{_attrs_html(attrs)}>{escape(text)}</span>'
+
+
+def console_disclosure(
+    summary_html: str,
+    body_html: str,
+    *,
+    id: str = "",
+    open: bool = False,
+    count: int | str | None = None,
+    extra_class: str = "",
+    attrs: Mapping[str, Any] | None = None,
+) -> str:
+    """Build a native ``<details class="pref-disclosure">`` element with an optional count pill."""
+    classes = _join_classes("pref-disclosure", extra_class)
+    id_attr = f' id="{escape(id)}"' if id else ""
+    open_attr = " open" if open else ""
+    count_part = f' {console_pill(str(count), extra_class="pref-disclosure-count")}' if count is not None else ""
+    return f'<details class="{escape(classes)}"{id_attr}{open_attr}{_attrs_html(attrs)}><summary>{summary_html}{count_part}</summary><div class="pref-disclosure-body">{body_html}</div></details>'
+
+
+def console_entity_picker(
+    host_id: str,
+    *,
+    extra_class: str = "",
+    attrs: Mapping[str, Any] | None = None,
+) -> str:
+    """Build a host container for ``ClaireConsoleUI.mountEntityPicker``."""
+    classes = _join_classes("console-entity-picker-host", extra_class)
+    merged_attrs: dict[str, Any] = dict(attrs) if attrs else {}
+    merged_attrs.setdefault("data-entity-picker-host", host_id)
+    return f'<div class="{escape(classes)}" id="{escape(host_id)}"{_attrs_html(merged_attrs)}></div>'
 
 
 def console_tabs(

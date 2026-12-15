@@ -248,6 +248,34 @@ def test_console_ui_host_and_control_builders() -> None:
     assert console_ui.console_pill("Active <Now>", tone="ok") == '<span class="pref-pill" data-tone="ok">Active &lt;Now&gt;</span>'
 
 
+def test_console_ui_disclosure_and_entity_picker_builders() -> None:
+    assert "console_disclosure" in console_ui.__all__
+    assert "console_entity_picker" in console_ui.__all__
+
+    closed_disc = console_ui.console_disclosure(
+        "Candidate <em>List</em>",
+        "<p>Row 1</p>",
+        id='disc"1',
+        count=5,
+        extra_class="extra-disc",
+        attrs={"data-kind": 'a"b', "data-flag": True, "data-skip": False},
+    )
+    assert '<details class="pref-disclosure extra-disc" id="disc&quot;1" data-kind="a&quot;b" data-flag>' in closed_disc
+    assert " open" not in closed_disc
+    assert '<summary>Candidate <em>List</em> <span class="pref-pill pref-disclosure-count" data-tone="neutral">5</span></summary>' in closed_disc
+    assert '<div class="pref-disclosure-body"><p>Row 1</p></div></details>' in closed_disc
+
+    open_disc = console_ui.console_disclosure("Recent", "<p>Item</p>", open=True)
+    assert '<details class="pref-disclosure" open><summary>Recent</summary><div class="pref-disclosure-body"><p>Item</p></div></details>' == open_disc
+
+    with pytest.raises(ValueError, match="Invalid HTML attribute name"):
+        console_ui.console_disclosure("Bad", "<p>x</p>", attrs={"bad attr": "1"})
+
+    picker_host = console_ui.console_entity_picker('seed"picker', extra_class="kb-seeds", attrs={"data-scope": 'personal"x'})
+    assert picker_host == '<div class="console-entity-picker-host kb-seeds" id="seed&quot;picker" data-scope="personal&quot;x" data-entity-picker-host="seed&quot;picker"></div>'
+    assert "console-subcard" not in picker_host
+
+
 def test_all_console_html_routes_match_shell_contract_and_isolation(console_env) -> None:
     routes = _find_starlette_routes(console_env.app)
     get_paths = sorted({r.path for r in routes if "GET" in (r.methods or set()) and _is_console_route_path(r.path)})
@@ -312,6 +340,7 @@ def test_all_console_html_routes_match_shell_contract_and_isolation(console_env)
 
 def test_console_static_sources_have_no_legacy_switch_error_var_or_fake_cards() -> None:
     js_files = [
+        ROOT / "src" / "bible" / "static" / "js" / "console_ui.js",
         ROOT / "src" / "bible" / "static" / "js" / "console_kb.js",
         ROOT / "src" / "bible" / "static" / "js" / "console_admin.js",
         ROOT / "src" / "bible" / "static" / "js" / "console_account.js",

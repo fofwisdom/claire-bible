@@ -264,8 +264,12 @@ rect.pg-node-shadow, .pg-node-shadow > rect { fill: var(--proto-bg); stroke: var
 .pg-edge-dashed { fill: none; stroke: var(--muted); stroke-width: 1.35; stroke-dasharray: 5 4; stroke-linecap: round; stroke-linejoin: round; }
 .pg-edge-label { fill: var(--muted); font-size: 10px; font-weight: 600; }
 .pipeline-graph-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 0.625rem 1rem; margin-top: 0.625rem; font-size: 0.75rem; color: var(--muted); }
-details.pref-disclosure { border: 1px solid var(--border); border-radius: 0.375rem; background: var(--panel-bg); padding: 0.5rem 0.75rem; }
+details.pref-disclosure { border: 1px solid var(--border); border-radius: 0.375rem; background: var(--panel-bg); padding: 0.5rem 0.75rem; min-width: 0; }
 details.pref-disclosure summary { cursor: pointer; font-size: 0.78125rem; font-weight: 700; color: var(--fg); }
+details.pref-disclosure summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 0.25rem; }
+.pref-disclosure-count { margin-left: 0.375rem; vertical-align: middle; }
+.pref-disclosure-body { margin-top: 0.625rem; display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
+.pref-disclosure-footer { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; padding-top: 0.25rem; }
 
 /* Section-specific controls and modals */
 .pref-panel { display: flex; flex-direction: column; gap: 0.875rem; }
@@ -439,7 +443,81 @@ body[data-active-area] dialog.console-step-up .console-actions { display: flex; 
 .console-portable-group[hidden], [data-portable-move-confirm-wrap][hidden], [data-portable-copy][hidden] { display: none; }
 @container cmain (max-width: 35rem) {
   .console-profile-field-row { grid-template-columns: minmax(0, 1fr); }
+  .console-picker-option { flex-direction: column; align-items: flex-start; }
+  .console-match-graph-svg { min-width: 480px; }
 }
+
+/* Search-only seed entity picker */
+.console-entity-picker { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
+.console-picker-search { display: flex; flex-direction: column; gap: 0.375rem; min-width: 0; }
+.console-picker-wrap { position: relative; display: flex; flex-direction: column; gap: 0.25rem; min-width: 0; }
+.console-picker-input { width: 100%; }
+.console-picker-input[aria-invalid="true"] { border-color: var(--danger); background: var(--danger-bg); }
+.console-picker-listbox { list-style: none; margin: 0; padding: 0.25rem; border: 1px solid var(--border); border-radius: 0.375rem; background: var(--card-bg, var(--bg)); max-height: 14rem; overflow-y: auto; display: flex; flex-direction: column; gap: 0.125rem; }
+.console-picker-listbox[hidden] { display: none; }
+.console-picker-option { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.4375rem 0.625rem; border-radius: 0.3125rem; border: 1px solid transparent; font-size: 0.78125rem; color: var(--fg); cursor: pointer; }
+.console-picker-option:hover, .console-picker-option.is-active { background: var(--active); border-color: var(--accent); }
+.console-picker-option[aria-disabled="true"] { opacity: 0.55; cursor: default; }
+.console-picker-option[aria-disabled="true"]:hover { background: transparent; border-color: transparent; }
+.console-picker-option-main { display: flex; align-items: center; gap: 0.4375rem; min-width: 0; flex-wrap: wrap; }
+.console-picker-name { font-weight: 600; overflow-wrap: anywhere; }
+.console-picker-aliases { font-size: 0.75rem; color: var(--muted); overflow-wrap: anywhere; }
+.console-picker-badge { flex-shrink: 0; font-size: 0.75rem; color: var(--muted); }
+.console-picker-empty-opt { padding: 0.5rem 0.625rem; font-size: 0.78125rem; color: var(--muted); }
+.console-picker-status-row { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; min-width: 0; }
+.console-picker-status { margin: 0; }
+.console-picker-count { font-size: 0.75rem; color: var(--muted); font-variant-numeric: tabular-nums; margin-left: auto; }
+.console-picker-empty { margin: 0; }
+.console-seed-chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.375rem; min-width: 0; }
+.console-seed-chip { display: inline-flex; align-items: center; gap: 0.375rem; padding: 0.1875rem 0.375rem 0.1875rem 0.5rem; border-radius: 999px; border: 1px solid var(--border); background: var(--panel-bg); color: var(--fg); font-size: 0.75rem; font-weight: 600; max-width: 100%; white-space: normal; }
+.console-seed-chip-type { font-size: 0.6875rem; font-weight: 700; color: var(--muted); }
+.console-seed-chip-name { overflow-wrap: anywhere; }
+.console-seed-chip-meta { display: inline-flex; align-items: center; gap: 0.25rem; font-size: 0.6875rem; color: var(--muted); }
+.console-seed-chip-remove { display: inline-flex; align-items: center; justify-content: center; width: 1.25rem; height: 1.25rem; padding: 0; border: 0; border-radius: 999px; background: transparent; color: var(--muted); font-size: 0.875rem; line-height: 1; cursor: pointer; flex-shrink: 0; }
+.console-seed-chip-remove:hover { background: var(--danger-bg); color: var(--danger); }
+.console-seed-chip-remove:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* Bilateral seed-to-KB match graph */
+.console-match-graph { margin: 0; display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
+.console-match-graph-wrap { overflow-x: auto; max-width: 100%; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--panel-bg); padding: 0.5rem; }
+.console-match-graph-wrap:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.console-match-graph-svg { display: block; width: 100%; min-width: 540px; height: auto; font-family: inherit; }
+.cmg-col-title { fill: var(--muted); font-size: 12px; font-weight: 700; }
+.cmg-empty-text { fill: var(--muted); font-size: 12.5px; font-weight: 500; }
+.cmg-node { cursor: pointer; }
+.cmg-node-box { fill: var(--card-bg, var(--bg)); stroke: var(--border); stroke-width: 1.5; transition: stroke 0.15s ease, fill 0.15s ease, opacity 0.15s ease; }
+.cmg-node:hover .cmg-node-box, .cmg-node:focus-visible .cmg-node-box { stroke: var(--accent); fill: var(--active); }
+.cmg-node:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.cmg-node.is-selected .cmg-node-box { stroke: var(--accent); stroke-width: 2.25; fill: var(--active); }
+.cmg-node.is-excluded { opacity: 0.55; }
+.cmg-node.is-excluded .cmg-node-box { stroke-dasharray: 4 3; fill: var(--panel-bg); }
+.cmg-node.is-dimmed { opacity: 0.45; }
+.cmg-node-title { fill: var(--fg); font-size: 13px; font-weight: 700; }
+.cmg-node-sub { fill: var(--muted); font-size: 12px; font-weight: 500; }
+.cmg-node-badge { fill: var(--warn); font-size: 12px; font-weight: 700; }
+.cmg-edge { fill: none; stroke-width: 2; stroke-linecap: round; transition: opacity 0.15s ease, stroke-width 0.15s ease; }
+.cmg-edge-exact { stroke: var(--accent); }
+.cmg-edge-alias { stroke: var(--remote); stroke-dasharray: 6 4; }
+.cmg-edge.is-excluded { opacity: 0.35; }
+.cmg-edge.is-dimmed { opacity: 0.2; }
+.cmg-edge.is-selected { stroke-width: 3; opacity: 1; }
+.console-match-graph-caption { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1rem; font-size: 0.75rem; color: var(--muted); }
+.cmg-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; }
+.cmg-legend-item { display: inline-flex; align-items: center; gap: 0.375rem; }
+.cmg-swatch { display: inline-block; width: 1.5rem; height: 0; border-top: 2px solid var(--accent); }
+.cmg-swatch-alias { border-top-color: var(--remote); border-top-style: dashed; }
+.cmg-filter-bar { display: inline-flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+
+@media (prefers-reduced-motion: reduce) {
+  .cmg-node-box, .cmg-edge { transition: none; }
+}
+
 @media (forced-colors: active) {
-  .console-shell .claire-tag, .console-shell .claire-note { forced-color-adjust: none; border: 1px solid CanvasText; background: Canvas; color: CanvasText; }
+  .console-shell .claire-tag, .console-shell .claire-note, .console-picker-listbox, .console-seed-chip, .console-match-graph-wrap { forced-color-adjust: none; border: 1px solid CanvasText; background: Canvas; color: CanvasText; }
+  .console-picker-option.is-active, .console-picker-option:hover { border-color: Highlight; background: Highlight; color: HighlightText; }
+  .cmg-node-box { stroke: CanvasText; fill: Canvas; }
+  .cmg-node.is-selected .cmg-node-box, .cmg-node:hover .cmg-node-box { stroke: Highlight; }
+  .cmg-node-title, .cmg-node-sub, .cmg-node-badge, .cmg-col-title, .cmg-empty-text { fill: CanvasText; }
+  .cmg-edge-exact { stroke: Highlight; }
+  .cmg-edge-alias { stroke: CanvasText; }
 }
