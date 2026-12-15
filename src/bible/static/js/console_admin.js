@@ -3213,7 +3213,6 @@
           '<form id="adm-th-thresh-form" class="console-form-grid">' +
           numberField("th-tm", tr("console.js.admin.themes.th_theme_match"), cfg.theme_match_threshold, "0.01") +
           numberField("th-dm", tr("console.js.admin.themes.th_doc_match"), cfg.document_match_threshold, "0.01") +
-          numberField("th-sm", tr("console.js.admin.themes.th_seed_match"), cfg.seed_match_threshold, "0.01") +
           numberField("th-am", tr("console.js.admin.themes.th_auto_min"), autoSettings.auto_match_threshold, "0.01") +
           numberField("th-ar", tr("console.js.admin.themes.th_auto_run_documents"), autoSettings.auto_run_documents, "1") +
           // The keys of contributions.LIMITS are integers of 1 or more; "remote_revision_min_seconds" is 0 or more (contributions._LIMIT_MINIMUM).
@@ -3343,7 +3342,7 @@
         var tForm = host.querySelector("#adm-th-thresh-form");
         if (tForm) tForm.addEventListener("submit", function (ev) {
           ev.preventDefault();
-          // The three thresholds of the judgement and each key of contributions.LIMITS are keys of PUT /api/admin/themes/settings; "auto_match_threshold" and "auto_run_documents" are keys of PUT /api/admin/auto-contribution. An empty field is not sent: the server keeps its value.
+          // The two thresholds of the judgement and each key of contributions.LIMITS are keys of PUT /api/admin/themes/settings; "auto_match_threshold" and "auto_run_documents" are keys of PUT /api/admin/auto-contribution. An empty field is not sent: the server keeps its value.
           var put = function (body, id, key) {
             var raw = host.querySelector(id).value;
             if (raw !== "") body[key] = Number(raw);
@@ -3351,7 +3350,6 @@
           var themeBody = {}, autoBody = {};
           put(themeBody, "#th-tm", "theme_match_threshold");
           put(themeBody, "#th-dm", "document_match_threshold");
-          put(themeBody, "#th-sm", "seed_match_threshold");
           put(themeBody, "#th-sx", "submission_max_documents");
           put(themeBody, "#th-ra", "remote_account_pending_limit");
           put(themeBody, "#th-rd", "remote_domain_pending_limit");

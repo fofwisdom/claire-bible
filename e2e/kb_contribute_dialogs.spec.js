@@ -30,7 +30,7 @@ async function installApi(page, opts) {
     if (path === '/kb' && method === 'GET') return [{ type: 'OrderedCollection', totalItems: 1, knowledge_bases: [joined], personal_kb: personal, multi_theme: true }];
     if (path === '/themes') return [{ type: 'OrderedCollection', totalItems: 0, themes: [] }];
     if (path === '/submissions' && method === 'GET') return [{ submissions: [] }];
-    if (path === '/api/auto-rule') return [{ server_switch: true, rule: null }];
+    if (path === '/api/auto-rule') return [{ server_switch: true, rule: null, matches: { edges: [], matched_kbs: [], candidates: [] } }];
     if (path === '/api/reputation') return [{ level: 'good', approval_rate: null, decisions: 0, limits: { pending: 5, auto_documents: null } }];
     if (path === '/api/contributions') return [{ contributions: [] }];
     if (path === '/api/mutual-collaborations') return [{ mutual_collaborations: [] }];

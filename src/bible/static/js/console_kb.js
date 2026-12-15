@@ -89,6 +89,16 @@
     if (btn && btn.getAttribute("aria-selected") !== "true") btn.click();
   }
 
+  function seedPickerLabels() {
+    return {
+      empty: t("kb.dlg.seed_picker_empty"),
+      freeTextBlocked: t("kb.dlg.seed_picker_free_text_blocked"),
+      maxReached: t("kb.dlg.seed_picker_max_reached"),
+      remove: function (item) { return t("kb.dlg.seed_picker_remove", { name: (item && item.name) || "" }); },
+      countFormat: function (count, max) { return t("kb.dlg.seed_picker_count", { count: count, max: max }); }
+    };
+  }
+
   function renderSettingsKb(host, bs) {
     // ?tab=<id> or #layers selects the initial tab (docs/design/PWA_NOTIFICATION_DESIGN.md PN4 rule 5).
     var personalTabs = ["personal", "subs", "rule", "rep", "mem", "layers"];
@@ -97,7 +107,9 @@
     var account = (bs && bs.account) || {};
     // The path of the personal knowledge base of the account: "/@user/" in both server modes (KNOWLEDGE_FEDERATION_DESIGN.md Section 15 rule 2); "/" only for an account without a USERNAME.
     var homeHref = account.username ? "/@" + encodeURIComponent(account.username) + "/" : "/";
-    var state = { personal: null, joined: [], memberships: [], subs: [], rule: null, serverSwitch: false, rep: null, mutual: [], autos: [], mine: [], blocks: [], themes: [], grants: [] };
+    var state = { personal: null, joined: [], memberships: [], subs: [], rule: null, matches: { edges: [], matched_kbs: [], candidates: [] }, serverSwitch: false, rep: null, mutual: [], autos: [], mine: [], blocks: [], themes: [], grants: [], selectedFilter: null, excludedKbs: {}, ruleActive: false, draftIncludeUploads: false, draftSeeds: [] };
+    var ruleSeedPicker = null;
+    var dryRunSeq = 0;
 
     function loadAll() {
       return Promise.all([
@@ -116,12 +128,23 @@
         ui().request("/api/kb/remote-grants")
       ]).then(function (all) {
         var data = function (i) { return (all[i].ok && all[i].data) || {}; };
+        var autoData = data(2);
         state.personal = data(0).personal_kb || null;
         state.memberships = (data(0).knowledge_bases || []).filter(function (k) { return !!k.membership_state; });
         state.joined = state.memberships.filter(function (k) { return k.membership_state === "active"; });
         state.subs = data(1).submissions || [];
-        state.rule = data(2).rule || null;
-        state.serverSwitch = !!data(2).server_switch;
+        state.rule = autoData.rule || null;
+        state.matches = autoData.matches || { edges: [], matched_kbs: [], candidates: [] };
+        state.serverSwitch = !!autoData.server_switch;
+        state.ruleActive = !!(state.rule && state.rule.state === "active");
+        state.draftIncludeUploads = !!(state.rule && state.rule.include_uploads);
+        state.draftSeeds = Array.isArray(state.rule && state.rule.seed_entities) ? state.rule.seed_entities.slice() : [];
+        state.excludedKbs = {};
+        ((state.rule && state.rule.excluded_kbs) || []).forEach(function (k) {
+          var num = typeof k === "object" && k ? k.number : k;
+          if (num != null && String(num) !== "") state.excludedKbs[String(num)] = true;
+        });
+        state.selectedFilter = null;
         state.rep = all[3].ok ? all[3].data : null;
         state.mutual = data(4).mutual_collaborations || [];
         state.autos = data(5).contributions || [];
@@ -238,56 +261,30 @@
     }
 
     function buildRuleTab() {
-      var rule = state.rule || { state: "paused", memberships: false, mutual: false, include_uploads: false, themes: [] };
-      var active = rule.state === "active";
-      var selected = {};
-      (rule.themes || []).forEach(function (th) { selected[String(th.number)] = true; });
+      var active = !!state.ruleActive;
       var h = "";
-      if (!state.serverSwitch) h += '<div class="claire-note warn"><span>' + esc(t("console.js.kb.rule_server_off")) + "</span></div>";
-      h += '<section class="console-subcard claire-card"><div class="console-card-head claire-card-head"><h2>' + ui().icon("bolt") + " " + esc(t("console.js.kb.rule_card")) + ' <span class="claire-tag ' + (active ? "ok" : "warn") + '">' + esc(t(active ? "console.js.kb.rule_active_badge" : "console.js.kb.rule_paused_badge")) + "</span></h2>" +
-        '<div class="console-actions claire-actions">' +
-        (active
-          ? '<button type="button" class="pref-btn pref-btn-danger pref-btn-sm claire-btn danger claire-btn-sm" id="kb-rule-pause">' + esc(t("console.js.kb.rule_pause")) + "</button>"
-          : '<button type="button" class="pref-btn pref-btn-accent pref-btn-sm claire-btn pri claire-btn-sm" id="kb-rule-activate">' + esc(t("console.js.kb.rule_activate")) + "</button>") +
-        "</div></div>";
+      h += '<section class="console-subcard claire-card no-split" id="kb-rule-control-card"><div class="console-card-head claire-card-head"><h2>' + ui().icon("bolt") + " " + esc(t("console.js.kb.rule_card")) + ' <span id="kb-rule-state-badge" class="pref-pill" data-tone="' + (active ? "ok" : "warn") + '">' + esc(t(active ? "console.js.kb.rule_active_badge" : "console.js.kb.rule_paused_badge")) + "</span></h2>" +
+        '<div class="console-actions claire-actions"><button type="button" class="pref-btn pref-btn-accent pref-btn-sm" id="kb-rule-save">' + esc(t("console.js.kb.rule_save")) + "</button></div></div>";
       h += '<p class="hint claire-hint">' + esc(t("console.js.kb.rule_hint")) + "</p>";
-      h += '<div class="pref-row"><div class="pref-row-label"><label for="rule-memberships"><strong>' + esc(t("console.js.kb.rule_memberships")) + '</strong></label></div><input id="rule-memberships" type="checkbox" switch' + (rule.memberships ? " checked" : "") + "/></div>";
-      h += '<div class="pref-row"><div class="pref-row-label"><label for="rule-mutual"><strong>' + esc(t("console.js.kb.rule_mutual")) + '</strong></label></div><input id="rule-mutual" type="checkbox" switch' + (rule.mutual ? " checked" : "") + "/></div>";
-      h += '<div class="pref-row"><div class="pref-row-label"><label for="rule-uploads"><strong>' + esc(t("console.js.kb.rule_include_uploads")) + '</strong></label></div><input id="rule-uploads" type="checkbox" switch' + (rule.include_uploads ? " checked" : "") + "/></div>";
-      h += '<fieldset class="console-field claire-field" style="border:0;padding:0;margin:0"><legend class="claire-field-label">' + esc(t("console.js.kb.rule_themes")) + "</legend>";
-      h += state.themes.length ? '<div class="claire-chips">' + state.themes.map(function (th) {
-        return '<label class="claire-chip"><input type="checkbox" name="rule-theme" value="' + esc(th.number) + '"' + (selected[String(th.number)] ? " checked" : "") + "/><span>" + esc(th.label) + "</span></label>";
-      }).join("") + "</div>" : '<p class="hint claire-hint">' + esc(t("kb.ui.empty_list")) + "</p>";
-      h += "</fieldset>";
-      h += '<div class="console-actions claire-actions"><button type="button" class="pref-btn claire-btn sec" id="kb-rule-dry">' + esc(t("console.js.kb.rule_dry_run")) + "</button>" +
-        '<button type="button" class="pref-btn pref-btn-accent claire-btn pri" id="kb-rule-save">' + esc(t("console.js.kb.rule_save")) + "</button></div></section>";
+      h += '<div class="pref-row"><div class="pref-row-label"><label for="rule-active"><strong>' + esc(t("console.js.kb.rule_seed_enable")) + "</strong></label><span>" + esc(t("console.js.kb.rule_seed_enable_desc")) + '</span></div><input id="rule-active" type="checkbox" switch' + (active ? " checked" : "") + "/></div>";
+      h += '<div class="pref-row"><div class="pref-row-label"><label for="rule-uploads"><strong>' + esc(t("console.js.kb.rule_include_uploads")) + "</strong></label><span>" + esc(t("console.js.kb.rule_include_uploads_desc")) + '</span></div><input id="rule-uploads" type="checkbox" switch' + (state.draftIncludeUploads ? " checked" : "") + "/></div>";
+      h += '<div id="kb-rule-seeds-picker"></div>';
+      h += '<p class="result" id="kb-rule-preview-status" role="status" aria-live="polite"></p></section>';
 
-      h += '<section class="console-subcard claire-card"><h2>' + esc(t("console.js.kb.auto_card")) + "</h2>";
+      h += '<section class="console-subcard claire-card no-split" id="kb-rule-graph-card"><h2>' + ui().icon("merge") + " " + esc(t("console.js.kb.match_graph_card")) + "</h2>";
+      h += '<div id="kb-rule-match-graph"></div>';
+      h += '<div id="kb-rule-matched-kbs"></div></section>';
+
+      h += '<section class="console-subcard claire-card no-split" id="kb-rule-candidates-card"><h2>' + ui().icon("doc") + " " + esc(t("console.js.kb.candidates_summary")) + "</h2>";
+      h += '<div id="kb-rule-candidates-host"></div></section>';
+
+      h += '<section class="console-subcard claire-card no-split" id="kb-rule-history-card"><h2>' + ui().icon("list") + " " + esc(t("console.js.kb.auto_card")) + "</h2>";
       h += '<p class="hint claire-hint">' + esc(t("console.js.kb.auto_remote_hint")) + "</p>";
-      h += ui().renderTable({
-        caption: t("console.js.kb.auto_card"),
-        columns: [
-          { label: t("kb.dlg.col_document"), render: function (c) { return esc(c.title || c.document || "—"); } },
-          { label: t("kb.dlg.col_kb"), render: kbLink },
-          { label: t("kb.dlg.col_state"), render: function (c) { return stateTag(c.state) + contribReason(c); } },
-          // A target on another server has no withdrawal: the vocabulary has no Undo of an Offer. The flag "never contribute" keeps the document from the next runs.
-          { label: t("kb.pub.col_actions"), actions: true, render: function (c) { return c.knowledge_base && canWithdraw(c) ? withdrawBtn(c.knowledge_base, c.number) : "—"; } }
-        ],
-        rows: state.autos
-      });
-      h += "</section>";
+      h += '<div id="kb-rule-history-host"></div></section>';
 
-      h += '<section class="console-subcard claire-card"><h2>' + esc(t("console.js.kb.blocks_card")) + "</h2>";
+      h += '<section class="console-subcard claire-card no-split" id="kb-rule-blocks-card"><h2>' + ui().icon("block") + " " + esc(t("console.js.kb.blocks_card")) + "</h2>";
       h += '<p class="hint claire-hint">' + esc(t("console.js.kb.blocks_hint")) + "</p>";
-      h += ui().renderTable({
-        caption: t("console.js.kb.blocks_card"),
-        columns: [
-          { label: t("kb.dlg.col_document"), render: function (id) { return '<a href="' + esc(homeHref + "?doc=" + encodeURIComponent(id)) + '"><code class="pref-mono">' + esc(id) + "</code></a>"; } },
-          { label: t("kb.pub.col_actions"), actions: true, render: function (id) { return '<button type="button" class="pref-btn pref-btn-sm claire-btn claire-btn-sm" data-unblock-doc="' + esc(id) + '">' + esc(t("ws.kb.allow_contribute")) + "</button>"; } }
-        ],
-        rows: state.blocks
-      });
-      h += "</section>";
+      h += '<div id="kb-rule-blocks-host"></div></section>';
       return h;
     }
 
@@ -370,14 +367,14 @@
       return h;
     }
 
-    // The body of PUT /api/auto-rule and of the dry run: each field is required (there is no default for a rule that sends documents).
-    function collectRule(newState) {
+    function collectRule() {
+      var seeds = ruleSeedPicker ? ruleSeedPicker.getItems() : state.draftSeeds;
+      var excluded = Object.keys(state.excludedKbs).filter(function (k) { return !!state.excludedKbs[k]; });
       return {
-        state: newState || (state.rule && state.rule.state) || "paused",
-        memberships: !!host.querySelector("#rule-memberships").checked,
-        mutual: !!host.querySelector("#rule-mutual").checked,
-        include_uploads: !!host.querySelector("#rule-uploads").checked,
-        themes: Array.prototype.slice.call(host.querySelectorAll('input[name="rule-theme"]:checked')).map(function (x) { return x.value; })
+        state: state.ruleActive ? "active" : "paused",
+        include_uploads: !!state.draftIncludeUploads,
+        seed_entities: seeds.map(function (s) { return { type: s.type, name: s.name }; }),
+        excluded_kbs: excluded
       };
     }
 
@@ -386,6 +383,228 @@
         if (!r.ok) { fail(r); return; }
         ui().toast(t("console.js.kb.rule_saved", { count: (r.data && r.data.contributions) || 0 }), "ok");
         loadAll();
+      });
+    }
+
+    function filterCandidates(candidates, edges, filter) {
+      if (!filter) return candidates;
+      if (filter.kind === "kb") {
+        return candidates.filter(function (c) { return String(c.kb_number) === String(filter.number); });
+      }
+      if (filter.kind === "seed") {
+        var matchingKbSeeds = {};
+        (edges || []).forEach(function (edge) {
+          if (edge.user_type === filter.type && edge.user_norm_name === filter.norm_name) {
+            matchingKbSeeds[String(edge.kb_number) + "::" + String(edge.kb_seed_type) + "::" + String(edge.kb_seed_norm_name)] = true;
+          }
+        });
+        return candidates.filter(function (c) {
+          return (c.matched_seeds || []).some(function (ms) {
+            if (ms.type === filter.type && (ms.norm_name === filter.norm_name || ms.name === filter.name)) return true;
+            return !!matchingKbSeeds[String(c.kb_number) + "::" + String(ms.type) + "::" + String(ms.norm_name)];
+          });
+        });
+      }
+      return candidates;
+    }
+
+    function syncRuleBadge() {
+      var badge = host.querySelector("#kb-rule-state-badge");
+      if (!badge) return;
+      badge.setAttribute("data-tone", state.ruleActive ? "ok" : "warn");
+      badge.textContent = t(state.ruleActive ? "console.js.kb.rule_active_badge" : "console.js.kb.rule_paused_badge");
+    }
+
+    function renderBlocksList() {
+      var blocksHost = host.querySelector("#kb-rule-blocks-host");
+      if (!blocksHost) return;
+      var cui = root.ClaireConsoleUI;
+      function makeBlocksTable(rows) {
+        return ui().renderTable({
+          caption: t("console.js.kb.blocks_card"),
+          columns: [
+            { label: t("kb.dlg.col_document"), render: function (id) { return '<a href="' + esc(homeHref + "?doc=" + encodeURIComponent(id)) + '"><code class="pref-mono">' + esc(id) + "</code></a>"; } },
+            { label: t("kb.pub.col_actions"), actions: true, render: function (id) { return '<button type="button" class="pref-btn pref-btn-sm" data-unblock-doc="' + esc(id) + '">' + esc(t("ws.kb.allow_contribute")) + "</button>"; } }
+          ],
+          rows: rows
+        });
+      }
+      if (state.blocks.length > 5 && cui && typeof cui.renderPagedDisclosure === "function") {
+        cui.renderPagedDisclosure(blocksHost, {
+          id: "kb-rule-blocks-disclosure",
+          summary: t("console.js.kb.blocks_summary"),
+          count: state.blocks.length,
+          open: false,
+          pageSize: 5,
+          items: state.blocks,
+          renderItems: makeBlocksTable,
+          emptyHtml: '<p class="hint claire-hint">' + esc(t("kb.ui.empty_list")) + "</p>",
+          moreLabel: function (remaining, step) { return t("console.js.kb.paged_more", { remaining: remaining, step: step }); }
+        });
+      } else {
+        blocksHost.innerHTML = makeBlocksTable(state.blocks);
+        ui().enhance(blocksHost);
+      }
+    }
+
+    function renderAutoHistory() {
+      var histHost = host.querySelector("#kb-rule-history-host");
+      if (!histHost) return;
+      var cui = root.ClaireConsoleUI;
+      function makeAutoTable(rows) {
+        return ui().renderTable({
+          caption: t("console.js.kb.auto_card"),
+          columns: [
+            { label: t("kb.dlg.col_document"), render: function (c) { return esc(c.title || c.document || "—"); } },
+            { label: t("kb.dlg.col_kb"), render: kbLink },
+            { label: t("kb.dlg.col_state"), render: function (c) { return stateTag(c.state) + contribReason(c); } },
+            // A target on another server has no withdrawal: the vocabulary has no Undo of an Offer. The flag "never contribute" keeps the document from the next runs.
+            { label: t("kb.pub.col_actions"), actions: true, render: function (c) { return c.knowledge_base && canWithdraw(c) ? withdrawBtn(c.knowledge_base, c.number) : "—"; } }
+          ],
+          rows: rows
+        });
+      }
+      if (cui && typeof cui.renderPagedDisclosure === "function") {
+        cui.renderPagedDisclosure(histHost, {
+          id: "kb-rule-history-disclosure",
+          summary: t("console.js.kb.auto_history_summary"),
+          count: state.autos.length,
+          open: false,
+          pageSize: 5,
+          items: state.autos,
+          renderItems: makeAutoTable,
+          emptyHtml: '<p class="hint claire-hint">' + esc(t("console.js.kb.auto_history_empty")) + "</p>",
+          moreLabel: function (remaining, step) { return t("console.js.kb.paged_more", { remaining: remaining, step: step }); }
+        });
+      } else {
+        histHost.innerHTML = makeAutoTable(state.autos);
+        ui().enhance(histHost);
+      }
+    }
+
+    function renderRuleLiveViews() {
+      var cui = root.ClaireConsoleUI;
+      var matches = state.matches || { edges: [], matched_kbs: [], candidates: [] };
+      var edges = matches.edges || [];
+      var matchedKbs = matches.matched_kbs || [];
+      var candidates = matches.candidates || [];
+      var currentSeeds = ruleSeedPicker ? ruleSeedPicker.getItems() : state.draftSeeds;
+
+      var graphHost = host.querySelector("#kb-rule-match-graph");
+      if (graphHost && cui && typeof cui.renderMatchGraph === "function") {
+        cui.renderMatchGraph(graphHost, {
+          userSeeds: currentSeeds,
+          edges: edges,
+          matchedKbs: matchedKbs,
+          selectedFilter: state.selectedFilter,
+          onSelectFilter: function (nextFilter) {
+            state.selectedFilter = nextFilter || null;
+            renderRuleLiveViews();
+          },
+          labels: {
+            title: t("console.js.kb.match_graph_card"),
+            desc: t("console.js.kb.match_graph_desc"),
+            leftTitle: t("console.js.kb.match_graph_left"),
+            rightTitle: t("console.js.kb.match_graph_right"),
+            exactLegend: t("console.js.kb.match_graph_exact"),
+            aliasLegend: t("console.js.kb.match_graph_alias"),
+            emptySeeds: t("console.js.kb.match_graph_empty_seeds"),
+            emptyMatches: t("console.js.kb.match_graph_empty_matches"),
+            filterActive: function (f) {
+              var lbl = f && (f.label || f.name || f.number) ? (f.label || f.name || f.number) : "";
+              return t("console.js.kb.match_graph_filter_active", { label: lbl });
+            },
+            clearFilter: t("console.js.kb.match_graph_clear_filter")
+          }
+        });
+      }
+
+      var kbsHost = host.querySelector("#kb-rule-matched-kbs");
+      if (kbsHost) {
+        if (!matchedKbs.length) {
+          kbsHost.innerHTML = "";
+        } else {
+          kbsHost.innerHTML = '<div class="console-field"><span class="claire-field-label">' + esc(t("console.js.kb.excluded_kbs_heading")) + "</span></div>" + matchedKbs.map(function (kb) {
+            var num = String(kb.number);
+            var isExcluded = Object.prototype.hasOwnProperty.call(state.excludedKbs, num) ? !!state.excludedKbs[num] : !!kb.excluded;
+            var modeText = kb.mode ? t("kb.dlg.mode_" + kb.mode) : "";
+            var meta = t("console.js.kb.excluded_kb_meta", { mode: modeText, count: Number(kb.candidate_count) || 0 });
+            return '<div class="pref-row"><div class="pref-row-label"><label for="rule-kb-include-' + esc(num) + '"><strong>' + esc(kb.label || num) + "</strong> " + dlgs().knowledgeTypeTag(kb.knowledge_type) +
+              (isExcluded ? ' <span class="pref-pill" data-tone="warn">' + esc(t("console.js.kb.excluded_kb_excluded")) + "</span>" : "") +
+              "</label><span>" + esc(meta) + '</span></div><input id="rule-kb-include-' + esc(num) + '" type="checkbox" switch data-rule-kb-include="' + esc(num) + '"' + (isExcluded ? "" : " checked") + "/></div>";
+          }).join("");
+        }
+      }
+
+      var candHost = host.querySelector("#kb-rule-candidates-host");
+      if (candHost) {
+        var filtered = filterCandidates(candidates, edges, state.selectedFilter);
+        var makeCandTable = function (rows) {
+          return ui().renderTable({
+            caption: t("console.js.kb.candidates_summary"),
+            columns: [
+              { label: t("kb.dlg.col_document"), render: function (c) { return "<strong>" + esc(c.title || c.document || "—") + "</strong>"; } },
+              { label: t("kb.dlg.col_kb"), render: function (c) {
+                return '<a href="' + esc(kbUrl(c.kb_number)) + '">' + esc(c.kb_label || c.kb_number) + "</a> " + dlgs().knowledgeTypeTag(c.knowledge_type) +
+                  (c.mode ? ' <span class="pref-pill">' + esc(t("kb.dlg.mode_" + c.mode)) + "</span>" : "");
+              } },
+              { label: t("console.js.kb.candidate_seeds_col"), render: function (c) {
+                return (c.matched_seeds || []).map(function (s) {
+                  return '<span class="pref-pill" data-tone="' + (s.match_kind === "alias" ? "accent" : "ok") + '">' + esc(s.type) + ": " + esc(s.name) + "</span>";
+                }).join(" ");
+              } },
+              { label: t("kb.dlg.col_state"), render: function (c) {
+                return c.kept_statements != null ? '<span class="claire-hint">' + esc(t("kb.dlg.preview_kept_dropped", { kept: Number(c.kept_statements) || 0, dropped: Number(c.dropped_statements) || 0 })) + "</span>" : "—";
+              } },
+              { label: t("kb.pub.col_actions"), actions: true, render: function (c) {
+                return '<button type="button" class="pref-btn pref-btn-sm" data-block-candidate="' + esc(c.document) + '">' + esc(t("console.js.kb.candidate_block_btn")) + "</button>";
+              } }
+            ],
+            rows: rows
+          });
+        };
+        if (cui && typeof cui.renderPagedDisclosure === "function") {
+          var existingCandDisc = candHost.querySelector("#kb-rule-candidates-disclosure");
+          cui.renderPagedDisclosure(candHost, {
+            id: "kb-rule-candidates-disclosure",
+            summary: t("console.js.kb.candidates_summary"),
+            count: filtered.length,
+            open: existingCandDisc ? !!existingCandDisc.open : false,
+            pageSize: 5,
+            items: filtered,
+            renderItems: makeCandTable,
+            emptyHtml: '<p class="hint claire-hint">' + esc(t("console.js.kb.candidates_empty")) + "</p>",
+            moreLabel: function (remaining, step) { return t("console.js.kb.paged_more", { remaining: remaining, step: step }); }
+          });
+        } else {
+          candHost.innerHTML = filtered.length ? makeCandTable(filtered) : '<p class="hint claire-hint">' + esc(t("console.js.kb.candidates_empty")) + "</p>";
+          ui().enhance(candHost);
+        }
+      }
+    }
+
+    function refreshDryRun() {
+      var seq = ++dryRunSeq;
+      var statusEl = host.querySelector("#kb-rule-preview-status");
+      if (statusEl) {
+        statusEl.textContent = t("console.js.kb.rule_preview_loading");
+        statusEl.setAttribute("data-state", "busy");
+      }
+      return ui().request("/api/auto-rule/dry-run", { method: "POST", body: collectRule() }).then(function (res) {
+        if (seq !== dryRunSeq) return;
+        if (!res.ok || !res.data) {
+          if (statusEl) {
+            statusEl.textContent = ui().errorText(res);
+            statusEl.setAttribute("data-state", "error");
+          }
+          return;
+        }
+        if (statusEl) {
+          statusEl.textContent = "";
+          statusEl.removeAttribute("data-state");
+        }
+        state.matches = res.data.matches || { edges: [], matched_kbs: [], candidates: [] };
+        renderRuleLiveViews();
       });
     }
 
@@ -456,7 +675,7 @@
         }).then(function (rv) { if (rv !== "confirm") toggle.checked = false; });
       });
 
-      on("[data-withdraw-kb]", "click", function (btn) {
+      on('[data-tabpanel="subs"] [data-withdraw-kb]', "click", function (btn) {
         btn.disabled = true;
         ui().request(kbUrl(btn.getAttribute("data-withdraw-kb"), "contributions/" + encodeURIComponent(btn.getAttribute("data-withdraw-c"))), { method: "DELETE" }).then(function (res) {
           if (!res.ok) { btn.disabled = false; fail(res); return; }
@@ -465,24 +684,109 @@
         });
       });
 
-      // Design Section 9.9 rule 6: the person sees the dry run before the rule turns on.
-      on("#kb-rule-activate", "click", function () {
-        var body = collectRule("active");
-        dlgs().openAutoRuleDryRunDialog({ payload: body, onActivate: function () { saveRule(body); } });
-      });
-      on("#kb-rule-dry", "click", function () { dlgs().openAutoRuleDryRunDialog({ payload: collectRule() }); });
-      on("#kb-rule-pause", "click", function () { saveRule(collectRule("paused")); });
-      on("#kb-rule-save", "click", function () {
-        var body = collectRule();
-        if (body.state === "active") dlgs().openAutoRuleDryRunDialog({ payload: body, onActivate: function () { saveRule(body); } });
-        else saveRule(body);
-      });
-      on("[data-unblock-doc]", "click", function (btn) {
-        ui().request("/api/contribution-blocks/" + encodeURIComponent(btn.getAttribute("data-unblock-doc")), { method: "DELETE" }).then(function (res) {
-          if (!res.ok) { fail(res); return; }
-          loadAll();
+      var cui = root.ClaireConsoleUI;
+      var seedsHost = host.querySelector("#kb-rule-seeds-picker");
+      ruleSeedPicker = null;
+      if (seedsHost && cui && typeof cui.mountEntityPicker === "function") {
+        ruleSeedPicker = cui.mountEntityPicker(seedsHost, {
+          idPrefix: "rule-seeds",
+          label: t("kb.dlg.field_seeds"),
+          hint: t("console.js.kb.seed_picker_personal_hint"),
+          placeholder: t("kb.dlg.seed_picker_placeholder"),
+          maxItems: 20,
+          initialItems: state.draftSeeds,
+          fetchOptions: function (q) {
+            return ui().request("/api/seed-entities/search?scope=personal&q=" + encodeURIComponent(String(q || "").trim()) + "&limit=25").then(function (res) {
+              return (res.ok && res.data && Array.isArray(res.data.entities)) ? res.data.entities : [];
+            });
+          },
+          formatOptionBadge: function (item) {
+            return item && item.matching_kb_count != null ? t("console.js.kb.seed_matching_kbs_badge", { count: item.matching_kb_count }) : "";
+          },
+          formatChipMeta: function (item) {
+            return item && item.matching_kb_count != null ? t("console.js.kb.seed_matching_kbs_badge", { count: item.matching_kb_count }) : "";
+          },
+          onChange: function (items) {
+            state.draftSeeds = items.slice();
+            state.selectedFilter = null;
+            refreshDryRun();
+          },
+          labels: seedPickerLabels()
         });
+      }
+      renderRuleLiveViews();
+      renderAutoHistory();
+      renderBlocksList();
+
+      on("#rule-active", "change", function (el) {
+        state.ruleActive = !!el.checked;
+        syncRuleBadge();
+        refreshDryRun();
       });
+      on("#rule-uploads", "change", function (el) {
+        state.draftIncludeUploads = !!el.checked;
+        refreshDryRun();
+      });
+      on("#kb-rule-save", "click", function () { saveRule(collectRule()); });
+
+      var matchedKbsHost = host.querySelector("#kb-rule-matched-kbs");
+      if (matchedKbsHost) {
+        matchedKbsHost.addEventListener("change", function (ev) {
+          var toggle = ev.target && ev.target.closest ? ev.target.closest("[data-rule-kb-include]") : null;
+          if (!toggle) return;
+          var num = toggle.getAttribute("data-rule-kb-include");
+          if (toggle.checked) delete state.excludedKbs[num];
+          else state.excludedKbs[num] = true;
+          refreshDryRun();
+        });
+      }
+
+      var candHost = host.querySelector("#kb-rule-candidates-host");
+      if (candHost) {
+        candHost.addEventListener("click", function (ev) {
+          var btn = ev.target && ev.target.closest ? ev.target.closest("[data-block-candidate]") : null;
+          if (!btn) return;
+          var docId = btn.getAttribute("data-block-candidate");
+          btn.disabled = true;
+          ui().request("/api/contribution-blocks/" + encodeURIComponent(docId), { method: "PUT", body: {} }).then(function (res) {
+            if (!res.ok) { btn.disabled = false; fail(res); return; }
+            ui().toast(t("console.js.kb.candidate_block_done"), "ok");
+            if (state.blocks.indexOf(docId) === -1) state.blocks = state.blocks.concat([docId]);
+            renderBlocksList();
+            refreshDryRun();
+          });
+        });
+      }
+
+      var histHost = host.querySelector("#kb-rule-history-host");
+      if (histHost) {
+        histHost.addEventListener("click", function (ev) {
+          var btn = ev.target && ev.target.closest ? ev.target.closest("[data-withdraw-kb]") : null;
+          if (!btn) return;
+          btn.disabled = true;
+          ui().request(kbUrl(btn.getAttribute("data-withdraw-kb"), "contributions/" + encodeURIComponent(btn.getAttribute("data-withdraw-c"))), { method: "DELETE" }).then(function (res) {
+            if (!res.ok) { btn.disabled = false; fail(res); return; }
+            ui().toast(t("console.js.kb.withdraw_done"), "ok");
+            loadAll();
+          });
+        });
+      }
+
+      var blocksHost = host.querySelector("#kb-rule-blocks-host");
+      if (blocksHost) {
+        blocksHost.addEventListener("click", function (ev) {
+          var btn = ev.target && ev.target.closest ? ev.target.closest("[data-unblock-doc]") : null;
+          if (!btn) return;
+          var docId = btn.getAttribute("data-unblock-doc");
+          btn.disabled = true;
+          ui().request("/api/contribution-blocks/" + encodeURIComponent(docId), { method: "DELETE" }).then(function (res) {
+            if (!res.ok) { btn.disabled = false; fail(res); return; }
+            state.blocks = state.blocks.filter(function (id) { return String(id) !== String(docId); });
+            renderBlocksList();
+            refreshDryRun();
+          });
+        });
+      }
 
       on("[data-leave-kb]", "click", function (btn) {
         ui().request(kbUrl(btn.getAttribute("data-leave-kb"), "membership"), { method: "DELETE" }).then(function (res) {
@@ -539,6 +843,7 @@
     var hashBound = false;
     var view = null;
     var managedList = null;
+    var msetSeedPicker = null;
 
     function canReview(k) { return isAdmin || k.role === "moderator" || k.role === "collaborator"; }
 
@@ -584,11 +889,12 @@
             members: (sub[2].ok && sub[2].data && sub[2].data.members) || [],
             themes: ((sub[3].ok && sub[3].data && sub[3].data.themes) || []).filter(function (th) { return th.state === "active"; }),
             sources: null,
-            log: null
+            log: null,
+            autoDenials: null
           };
           draw();
           loadSources();
-          if (isAdmin || kb.role === "moderator") { loadLog(); loadRemoteGrants(); }
+          if (isAdmin || kb.role === "moderator") { loadLog(); loadRemoteGrants(); loadAutoDenials(); }
         });
       });
     }
@@ -786,7 +1092,8 @@
           // An archived knowledge base is read-only (design Section 10.1): the server refuses review, curation, and removal with 403 kb_archived, so the page does not show their controls.
           (archived ? "" : '<button type="button" class="pref-btn pref-btn-accent pref-btn-sm claire-btn pri claire-btn-sm" data-q-approve="' + esc(sel.number) + '">' + esc(t("console.js.kb.queue_approve")) + "</button>" +
           '<button type="button" class="pref-btn pref-btn-danger pref-btn-sm claire-btn danger claire-btn-sm" data-q-reject-worldview="' + esc(sel.number) + '">' + esc(t("console.js.kb.queue_reject_wrong_worldview")) + "</button>" +
-          '<button type="button" class="pref-btn pref-btn-danger pref-btn-sm claire-btn danger claire-btn-sm" data-q-reject="' + esc(sel.number) + '">' + esc(t("console.js.kb.queue_reject")) + "</button>") + "</div></div>";
+          '<button type="button" class="pref-btn pref-btn-danger pref-btn-sm claire-btn danger claire-btn-sm" data-q-reject="' + esc(sel.number) + '">' + esc(t("console.js.kb.queue_reject")) + "</button>" +
+          (isMod && sel.origin === "auto" && sel.contributor && sel.contributor.account ? '<button type="button" class="pref-btn pref-btn-danger pref-btn-sm" data-q-auto-deny="' + esc(sel.contributor.account) + '">' + esc(t("console.js.kb.auto_deny_btn")) + "</button>" : "")) + "</div></div>";
         if (proj && proj.projected) {
           queue += '<div class="claire-note warn" data-queue-projection-notice="1"><span>' + esc(t("console.js.kb.queue_projection_hint", { kept: Number(proj.kept_statements) || 0, dropped: Number(proj.dropped_statements) || 0 })) + '</span><a class="pref-btn pref-btn-sm claire-btn claire-btn-sm" href="' + esc(docHref) + '">' + esc(t("console.js.kb.queue_inspect_units")) + "</a></div>";
         }
@@ -878,14 +1185,13 @@
           rows: view.members
         }) + "</section>";
 
-        var seeds = Array.isArray(kb.seed_entities) ? kb.seed_entities.join(", ") : "";
         var settings = '<form class="console-subcard claire-card no-split" id="kb-manage-settings-form">' +
           "<h2>" + ui().icon("settings") + " " + esc(t("console.js.kb.tab_settings")) + "</h2>" +
           '<label class="console-field claire-field" for="mset-label">' + esc(t("kb.dlg.field_name")) + '<input id="mset-label" class="pref-input claire-input" maxlength="80" value="' + esc(kb.label || "") + '" required/></label>' +
           '<label class="console-field claire-field" for="mset-desc">' + esc(t("kb.dlg.field_desc")) + '<textarea id="mset-desc" class="console-textarea claire-textarea">' + esc(kb.description || "") + "</textarea></label>" +
           '<div class="console-field claire-field"><span class="claire-field-label">' + esc(t("kb.knowledge_type.label")) + '</span><div class="console-actions claire-actions">' + dlgs().knowledgeTypeTag(kb.knowledge_type) +
           ' <button type="button" class="pref-btn claire-btn sec" id="kb-type-btn">' + esc(t("kb.knowledge_type.change_apply")) + "</button></div></div>" +
-          '<label class="console-field claire-field" for="mset-seeds">' + esc(t("kb.dlg.field_seeds")) + '<input id="mset-seeds" class="pref-input claire-input" value="' + esc(seeds) + '"/></label>' +
+          '<div id="mset-seeds-host"></div>' +
           '<label class="console-field claire-field" for="mset-policy">' + esc(t("kb.pub.col_policy")) + '<select id="mset-policy" class="pref-select claire-select">' +
           '<option value="open"' + (kb.join_policy === "open" ? " selected" : "") + ">" + esc(t("console.js.kb.settings_join_open")) + "</option>" +
           '<option value="approval"' + (kb.join_policy === "approval" ? " selected" : "") + ">" + esc(t("console.js.kb.settings_join_approval")) + "</option></select></label>" +
@@ -893,6 +1199,9 @@
           '<button type="button" class="pref-btn claire-btn sec" id="kb-archive-btn">' + esc(t(archived ? "console.js.kb.settings_unarchive" : "console.js.kb.settings_archive")) + "</button>" +
           (isAdmin ? '<button type="button" class="pref-btn pref-btn-danger claire-btn danger" id="kb-delete-btn">' + esc(t("console.js.kb.settings_delete")) + "</button>" : "") +
           "</div></form>";
+        settings += '<section class="console-subcard claire-card no-split" id="kb-auto-denials-card"><div class="console-card-head claire-card-head"><h2>' + ui().icon("users") + " " + esc(t("console.js.kb.auto_denials_card")) + "</h2></div>" +
+          '<p class="hint claire-hint">' + esc(t("console.js.kb.auto_denials_hint")) + "</p>" +
+          '<div id="kb-auto-denials-list"><p class="hint claire-hint">' + esc(t("kb.ui.loading")) + "</p></div></section>";
         // The data bundle of the knowledge base (design Section 13.2) is for its moderators and the admin: POST /kb/{number}/support/graph-bundle (capability "settings"). The bundle has the visible documents, their graph, and the contributions with the public number of the account with the credit. The link has a token and is valid for 24 hours.
         settings += '<section class="console-subcard claire-card" id="kb-bundle-card"><div class="console-card-head claire-card-head"><h3>' + ui().icon("download") + " " + esc(t("console.js.kb.bundle_card")) + "</h3></div>" +
           '<p class="hint claire-hint">' + esc(t("console.js.kb.bundle_hint")) + "</p>" +
@@ -934,7 +1243,74 @@
       if (view.sources) drawCuration();
       drawLog();
       drawRemoteGrants();
+      drawAutoDenials();
       bind();
+    }
+
+    function loadAutoDenials() {
+      var current = view;
+      ui().request(kbUrl(currentNum, "auto-denials")).then(function (res) {
+        if (view !== current) return;
+        view.autoDenials = res.ok ? (res.data || { denials: [], contributors: [] }) : res;
+        drawAutoDenials();
+      });
+    }
+
+    function setAutoDenial(account, deny, btn) {
+      if (btn) btn.disabled = true;
+      return ui().request(kbUrl(currentNum, "auto-denials/" + encodeURIComponent(account)), { method: deny ? "PUT" : "DELETE" }).then(function (res) {
+        if (!res.ok) { if (btn) btn.disabled = false; fail(res); return; }
+        ui().toast(t(deny ? "console.js.kb.auto_denied_toast" : "console.js.kb.auto_allowed_toast"), "ok");
+        loadAutoDenials();
+        loadLog();
+      });
+    }
+
+    function drawAutoDenials() {
+      var box = host.querySelector("#kb-auto-denials-list");
+      if (!box || view.autoDenials == null) return;
+      if (view.autoDenials && view.autoDenials.ok === false) {
+        box.innerHTML = '<div class="claire-note warn"><span>' + esc(ui().errorText(view.autoDenials)) + "</span></div>";
+        return;
+      }
+      var contributors = Array.isArray(view.autoDenials.contributors) ? view.autoDenials.contributors.slice() : [];
+      var seen = {};
+      contributors.forEach(function (c) { seen[String(c.account)] = true; });
+      (Array.isArray(view.autoDenials.denials) ? view.autoDenials.denials : []).forEach(function (d) {
+        if (seen[String(d.account)]) return;
+        seen[String(d.account)] = true;
+        contributors.push({ account: d.account, username: d.username || null, display_name: d.display_name || d.account, role: null, auto_count: 0, last_auto_at: null, denied: true });
+      });
+      if (!contributors.length) {
+        box.innerHTML = '<p class="hint claire-hint">' + esc(t("console.js.kb.auto_denials_empty")) + "</p>";
+        return;
+      }
+      box.innerHTML = ui().renderTable({
+        caption: t("console.js.kb.auto_denials_card"),
+        columns: [
+          { label: t("kb.dlg.col_account"), render: function (c) {
+            return "<strong>" + esc(c.display_name || c.account) + "</strong>" + (c.username ? ' <span class="claire-hint">@' + esc(c.username) + "</span>" : "") + ' <span class="claire-hint">' + esc(c.account) + "</span>";
+          } },
+          { label: t("console.js.kb.auto_denials_col_count"), render: function (c) { return esc(Number(c.auto_count) || 0); } },
+          { label: t("console.js.kb.auto_denials_col_last"), render: function (c) { return esc(dateText(c.last_auto_at)); } },
+          { label: t("kb.dlg.col_state"), render: function (c) {
+            return '<span class="pref-pill" data-tone="' + (c.denied ? "danger" : "ok") + '">' + esc(t(c.denied ? "console.js.kb.auto_denials_status_denied" : "console.js.kb.auto_denials_status_allowed")) + "</span>";
+          } },
+          { label: t("kb.pub.col_actions"), actions: true, render: function (c) {
+            return c.denied
+              ? '<button type="button" class="pref-btn pref-btn-sm" data-auto-allow="' + esc(c.account) + '">' + esc(t("console.js.kb.auto_allow_btn")) + "</button>"
+              : '<button type="button" class="pref-btn pref-btn-danger pref-btn-sm" data-auto-deny="' + esc(c.account) + '">' + esc(t("console.js.kb.auto_deny_btn")) + "</button>";
+          } }
+        ],
+        rows: contributors
+      });
+      ui().enhance(box);
+      box.querySelectorAll("[data-auto-deny]").forEach(function (btn) {
+        btn.addEventListener("click", function () { setAutoDenial(btn.getAttribute("data-auto-deny"), true, btn); });
+      });
+      box.querySelectorAll("[data-auto-allow]").forEach(function (btn) {
+        btn.addEventListener("click", function () { setAutoDenial(btn.getAttribute("data-auto-allow"), false, btn); });
+      });
     }
 
     // GET /kb/{number}/remote-collaborators (a moderator or the admin): the grants of this knowledge base, the newest first.
@@ -1098,6 +1474,9 @@
       host.querySelectorAll("[data-q-reject]").forEach(function (btn) {
         btn.addEventListener("click", function () { dlgs().openRejectContributionDialog({ kbNumber: currentNum, contribNumber: btn.getAttribute("data-q-reject"), onRejected: function () { load(); } }); });
       });
+      host.querySelectorAll("[data-q-auto-deny]").forEach(function (btn) {
+        btn.addEventListener("click", function () { setAutoDenial(btn.getAttribute("data-q-auto-deny"), true, btn); });
+      });
 
       var grantForm = host.querySelector("#kb-remote-collab-form");
       if (grantForm) grantForm.addEventListener("submit", function (ev) {
@@ -1107,13 +1486,41 @@
         giveRemoteGrant(input.value.trim()).then(function (ok) { if (ok) input.value = ""; });
       });
 
+      var msetSeedsHost = host.querySelector("#mset-seeds-host");
+      var initialMsetSeeds = Array.isArray(view.kb && view.kb.seed_entities)
+        ? view.kb.seed_entities.filter(function (s) { return s && typeof s === "object" && s.type && s.name; })
+        : [];
+      msetSeedPicker = null;
+      if (msetSeedsHost && root.ClaireConsoleUI && typeof root.ClaireConsoleUI.mountEntityPicker === "function") {
+        msetSeedPicker = root.ClaireConsoleUI.mountEntityPicker(msetSeedsHost, {
+          idPrefix: "mset-seeds",
+          label: t("kb.dlg.field_seeds"),
+          hint: t("kb.dlg.seed_picker_hint"),
+          placeholder: t("kb.dlg.seed_picker_placeholder"),
+          maxItems: 20,
+          initialItems: initialMsetSeeds,
+          fetchOptions: function (q) {
+            return ui().request("/api/seed-entities/search?scope=shared&kb=" + encodeURIComponent(currentNum) + "&q=" + encodeURIComponent(String(q || "").trim()) + "&limit=25").then(function (res) {
+              return (res.ok && res.data && Array.isArray(res.data.entities)) ? res.data.entities : [];
+            });
+          },
+          formatOptionBadge: function (item) {
+            return item && item.source ? t("kb.dlg.seed_source." + item.source) : "";
+          },
+          formatChipMeta: function (item) {
+            return item && Array.isArray(item.aliases) && item.aliases.length ? t("kb.dlg.seed_aliases_meta", { aliases: item.aliases.slice(0, 3).join(", ") }) : "";
+          },
+          labels: seedPickerLabels()
+        });
+      }
+
       var form = host.querySelector("#kb-manage-settings-form");
       if (form) form.addEventListener("submit", function (ev) {
         ev.preventDefault();
-        var seedsEl = host.querySelector("#mset-seeds");
-        var seeds = dlgs().seedList(seedsEl.value);
-        seedsEl.setCustomValidity(seeds.length > 20 ? t("kb.dlg.err_seeds_max") : "");
         if (!form.reportValidity()) return;
+        var picked = msetSeedPicker ? msetSeedPicker.getItems() : initialMsetSeeds;
+        var seeds = picked.map(function (x) { return { type: x.type, name: x.name }; });
+        if (seeds.length > 20) return;
         var body = { label: host.querySelector("#mset-label").value.trim(), description: host.querySelector("#mset-desc").value.trim(), seed_entities: seeds, join_policy: host.querySelector("#mset-policy").value };
         ui().request(kbUrl(currentNum), { method: "PATCH", body: body }).then(function (r) {
           if (!r.ok) { fail(r); return; }

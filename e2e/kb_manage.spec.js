@@ -10,7 +10,7 @@ const REMOTE_DOC_2 = 'https://b.example/kb/901/documents/station-list';
 
 function makeState(over) {
   return {
-    kb: kbItem(101, { label: 'Modern History', description: 'History of the 19th century', seed_entities: ['Railway'], role: 'moderator', membership_state: 'active', stats: { documents: 30, entities: 120, relations: 80 } }),
+    kb: kbItem(101, { label: 'Modern History', description: 'History of the 19th century', seed_entities: [{ type: 'Concept', name: 'Railway', norm_name: 'railway', aliases: [] }], role: 'moderator', membership_state: 'active', stats: { documents: 30, entities: 120, relations: 80 } }),
     contributions: [],
     members: [
       { number: '101001', account: '1000001', display_name: 'E2E Admin', role: 'moderator', state: 'active', requested_at: 1700000000, decided_at: 1700000000 },
@@ -41,6 +41,7 @@ async function installApi(page, state) {
     if (path === '/kb/101/moderation-log') return [{ type: 'OrderedCollection', totalItems: state.log.length, log: state.log }];
     // The collaborators of other servers (unit KF4, "kb_remote_collaborators_route"): {"grants": [...]}. This spec does not test them; the list is empty.
     if (path === '/kb/101/remote-collaborators' && method === 'GET') return [{ grants: [] }];
+    if (path === '/kb/101/auto-denials' && method === 'GET') return [{ denials: state.autoDenials || [], contributors: state.autoContributors || [] }];
     if (path === '/themes') return [{ type: 'OrderedCollection', totalItems: 1, themes }];
     // GET /themes/201/ as JSON: "_theme_view". The members: this knowledge base, one other shared knowledge base of this server, and one of the server b.example (it has no number).
     if (path === '/themes/201/') return [{ number: '201', url: 'http://127.0.0.1:8766/themes/201/', label: 'Railway · Steam', description: 'Railway, Steam', knowledge_type: 'real', state: 'active', top_entities: ['Railway', 'Steam'], shared_knowledge_bases: 2, remote_knowledge_bases: 1, visible_contributions: 3, last_activity_at: 1700000000, knowledge_bases: [

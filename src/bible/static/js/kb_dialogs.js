@@ -64,8 +64,183 @@
     return text === key ? String(state || "") : text;
   }
 
-  function seedList(text) {
-    return String(text || "").split(",").map(function (s) { return s.trim(); }).filter(Boolean);
+  function seedPickerLabels() {
+    return {
+      empty: t("kb.dlg.seed_picker_empty"),
+      freeTextBlocked: t("kb.dlg.seed_picker_free_text_blocked"),
+      maxReached: t("kb.dlg.seed_picker_max_reached"),
+      remove: function (item) { return t("kb.dlg.seed_picker_remove", { name: (item && item.name) || "" }); },
+      countFormat: function (count, max) { return t("kb.dlg.seed_picker_count", { count: count, max: max }); }
+    };
+  }
+
+  // Delegate to ClaireConsoleUI.mountEntityPicker when console_ui.js is loaded; keep a search-only fallback for non-console pages (/themes, /kbs, workspace).
+  function mountSeedPicker(containerEl, opts) {
+    if (root.ClaireConsoleUI && typeof root.ClaireConsoleUI.mountEntityPicker === "function") {
+      return root.ClaireConsoleUI.mountEntityPicker(containerEl, opts);
+    }
+    var o = opts || {};
+    var idPrefix = o.idPrefix || "seed-picker";
+    var maxItems = Number(o.maxItems) > 0 ? Number(o.maxItems) : 20;
+    var items = Array.isArray(o.initialItems) ? o.initialItems.slice() : [];
+    var options = [];
+    var activeIdx = -1;
+    var timer = null;
+    var reqSeq = 0;
+
+    containerEl.innerHTML =
+      '<div class="claire-field console-entity-picker" data-entity-picker="' + esc(idPrefix) + '">' +
+      '  <div class="console-card-head"><label class="claire-field-label" for="' + esc(idPrefix) + '-input">' + esc(o.label || "") + '</label><span class="claire-hint console-picker-count" data-picker-count></span></div>' +
+      (o.hint ? '  <p class="claire-hint">' + esc(o.hint) + "</p>" : "") +
+      '  <div class="console-picker-wrap">' +
+      '    <input id="' + esc(idPrefix) + '-input" type="search" class="claire-input console-picker-input" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="' + esc(idPrefix) + '-listbox" aria-activedescendant="" aria-invalid="false" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="' + esc(o.placeholder || "") + '"/>' +
+      '    <ul id="' + esc(idPrefix) + '-listbox" class="console-picker-listbox" role="listbox" hidden></ul>' +
+      "  </div>" +
+      '  <p id="' + esc(idPrefix) + '-status" class="claire-hint console-picker-status" role="status" aria-live="polite" data-picker-status></p>' +
+      '  <ul class="claire-tags console-seed-chips" role="list"></ul>' +
+      "</div>";
+
+    var input = containerEl.querySelector("#" + idPrefix + "-input");
+    var listbox = containerEl.querySelector("#" + idPrefix + "-listbox");
+    var statusEl = containerEl.querySelector("#" + idPrefix + "-status");
+    var countEl = containerEl.querySelector("[data-picker-count]");
+    var chipsEl = containerEl.querySelector(".console-seed-chips");
+
+    function itemKey(it) {
+      return String((it && it.type) || "") + "::" + String((it && (it.norm_name || it.name)) || "").toLowerCase();
+    }
+    function setStatus(msg, isErr) {
+      statusEl.textContent = msg || "";
+      if (isErr) {
+        statusEl.setAttribute("data-state", "error");
+        input.setAttribute("aria-invalid", "true");
+      } else {
+        statusEl.removeAttribute("data-state");
+        input.setAttribute("aria-invalid", "false");
+      }
+    }
+    function renderChips() {
+      var lbls = o.labels || {};
+      if (countEl) countEl.textContent = typeof lbls.countFormat === "function" ? lbls.countFormat(items.length, maxItems) : (items.length + "/" + maxItems);
+      chipsEl.innerHTML = items.map(function (it, idx) {
+        var meta = typeof o.formatChipMeta === "function" ? o.formatChipMeta(it) : "";
+        var rmLabel = typeof lbls.remove === "function" ? lbls.remove(it) : ("Remove " + (it.name || ""));
+        return '<li class="claire-tag console-seed-chip" data-seed-type="' + esc(it.type) + '" data-seed-name="' + esc(it.name) + '">' +
+          '<span class="claire-tag">' + esc(it.type) + "</span> <strong>" + esc(it.name) + "</strong>" +
+          (meta ? ' <span class="claire-hint">' + esc(meta) + "</span>" : "") +
+          ' <button type="button" class="console-seed-chip-remove" data-seed-remove="' + idx + '" aria-label="' + esc(rmLabel) + '">×</button></li>';
+      }).join("");
+    }
+    function renderOptions() {
+      var lbls = o.labels || {};
+      if (!options.length) {
+        listbox.innerHTML = '<li class="console-picker-option" aria-disabled="true">' + esc(lbls.empty || "") + "</li>";
+        activeIdx = -1;
+        input.setAttribute("aria-activedescendant", "");
+        return;
+      }
+      listbox.innerHTML = options.map(function (it, idx) {
+        var badge = typeof o.formatOptionBadge === "function" ? o.formatOptionBadge(it) : "";
+        var selected = idx === activeIdx;
+        return '<li id="' + esc(idPrefix) + '-opt-' + idx + '" class="console-picker-option" role="option" data-opt-idx="' + idx + '" data-seed-type="' + esc(it.type) + '" data-seed-name="' + esc(it.name) + '" aria-selected="' + (selected ? "true" : "false") + '">' +
+          '<span class="claire-tag">' + esc(it.type) + "</span> <strong>" + esc(it.name) + "</strong>" +
+          (badge ? ' <span class="claire-tag">' + esc(badge) + "</span>" : "") + "</li>";
+      }).join("");
+      input.setAttribute("aria-activedescendant", activeIdx >= 0 ? (idPrefix + "-opt-" + activeIdx) : "");
+    }
+    function closeList() {
+      listbox.hidden = true;
+      input.setAttribute("aria-expanded", "false");
+      input.setAttribute("aria-activedescendant", "");
+      activeIdx = -1;
+    }
+    function loadOptions(q) {
+      if (typeof o.fetchOptions !== "function") return;
+      var mySeq = ++reqSeq;
+      Promise.resolve(o.fetchOptions(q)).then(function (list) {
+        if (mySeq !== reqSeq) return;
+        options = Array.isArray(list) ? list : [];
+        activeIdx = options.length ? 0 : -1;
+        renderOptions();
+        listbox.hidden = false;
+        input.setAttribute("aria-expanded", "true");
+      });
+    }
+    function pickOption(idx) {
+      var it = options[idx];
+      if (!it) return;
+      var lbls = o.labels || {};
+      var key = itemKey(it);
+      if (items.some(function (x) { return itemKey(x) === key; })) {
+        input.value = "";
+        closeList();
+        return;
+      }
+      if (items.length >= maxItems) {
+        setStatus(lbls.maxReached || "Max reached", true);
+        closeList();
+        return;
+      }
+      items = items.concat([it]);
+      setStatus("", false);
+      input.value = "";
+      closeList();
+      renderChips();
+      if (typeof o.onChange === "function") o.onChange(items.slice());
+    }
+
+    input.addEventListener("input", function () {
+      setStatus("", false);
+      if (timer) clearTimeout(timer);
+      var q = input.value.trim();
+      if (!q) { options = []; closeList(); return; }
+      timer = setTimeout(function () { loadOptions(q); }, 180);
+    });
+    input.addEventListener("keydown", function (ev) {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === "ArrowDown" && options.length) {
+        ev.preventDefault();
+        activeIdx = activeIdx < options.length - 1 ? activeIdx + 1 : 0;
+        renderOptions();
+      } else if (ev.key === "ArrowUp" && options.length) {
+        ev.preventDefault();
+        activeIdx = activeIdx > 0 ? activeIdx - 1 : options.length - 1;
+        renderOptions();
+      } else if (ev.key === "Escape") {
+        closeList();
+      } else if (ev.key === "Enter") {
+        ev.preventDefault();
+        if (!listbox.hidden && activeIdx >= 0 && options[activeIdx]) {
+          pickOption(activeIdx);
+        } else {
+          var lbls = o.labels || {};
+          setStatus(lbls.freeTextBlocked || "Select from search results", true);
+        }
+      }
+    });
+    listbox.addEventListener("mousedown", function (ev) {
+      var opt = ev.target && ev.target.closest ? ev.target.closest("[data-opt-idx]") : null;
+      if (!opt) return;
+      ev.preventDefault();
+      pickOption(Number(opt.getAttribute("data-opt-idx")));
+    });
+    chipsEl.addEventListener("click", function (ev) {
+      var btn = ev.target && ev.target.closest ? ev.target.closest("[data-seed-remove]") : null;
+      if (!btn) return;
+      var idx = Number(btn.getAttribute("data-seed-remove"));
+      if (idx >= 0 && idx < items.length) {
+        items.splice(idx, 1);
+        setStatus("", false);
+        renderChips();
+        if (typeof o.onChange === "function") o.onChange(items.slice());
+      }
+    });
+    renderChips();
+    return {
+      getItems: function () { return items.slice(); },
+      setItems: function (next) { items = Array.isArray(next) ? next.slice(0, maxItems) : []; renderChips(); },
+      refresh: function () { renderChips(); }
+    };
   }
 
   // The documents of the personal knowledge base of the requester, as a list with check boxes. ``homeHref`` is the path of that knowledge base ("/" or "/@user/"). Each row has the statement counts of the document by worldview; with ``knowledgeType`` (the knowledge type of the one target), each row also has the preview of the transfer (``contributionPreview``).
@@ -200,64 +375,6 @@
         { label: t("kb.dlg.col_state"), key: "state" }
       ],
       rows: rows
-    });
-  }
-
-  // Dry run of the automatic rule (design Section 9.9 rule 6): POST /api/auto-rule/dry-run with the body of the rule. ``opts.onActivate`` turns the rule on after the person saw the plan.
-  function openAutoRuleDryRunDialog(opts) {
-    var payload = (opts && opts.payload) || {};
-    var box = document.createElement("div");
-    box.className = "claire-panel-inner";
-    box.innerHTML = '<p class="claire-hint">' + esc(t("kb.dlg.dry_run_loading")) + "</p>";
-    var canActivate = !!(opts && typeof opts.onActivate === "function");
-
-    return ui().openDialog({
-      title: t("kb.dlg.dry_run_title"),
-      icon: "bolt",
-      bodyEl: box,
-      submitLabel: canActivate ? t("kb.dlg.dry_run_activate") : null,
-      cancelLabel: t("common.action.close"),
-      onOpen: function (_dlg, _b, submitBtn) {
-        if (submitBtn) submitBtn.disabled = true;
-        ui().request("/api/auto-rule/dry-run", { method: "POST", body: payload }).then(function (res) {
-          if (!res.ok || !res.data) {
-            box.innerHTML = '<div class="claire-note warn">' + esc(errText(res)) + "</div>";
-            return;
-          }
-          if (submitBtn) submitBtn.disabled = false;
-          var targets = res.data.targets || [];
-          var count = targets.reduce(function (sum, target) { return sum + (target.documents || []).length; }, 0);
-          var h = "";
-          if (!res.data.server_switch) h += '<div class="claire-note warn"><span>' + esc(t("kb.dlg.dry_run_server_off")) + "</span></div>";
-          // Targets on other servers (federation design Section 12.3): "remote_state" is "on", or the reason that the rule has none now.
-          if (res.data.remote_state && res.data.remote_state !== "on") h += '<div class="claire-note"><span>' + esc(t("kb.dlg.dry_run_remote_" + res.data.remote_state)) + "</span></div>";
-          var sending = targets.filter(function (target) { return target.mode !== "closed"; });
-          h += '<div class="claire-note ok"><span>' + esc(t("kb.dlg.dry_run_summary", { count: count, targets: sending.length })) + "</span></div>";
-          h += ui().renderTable({
-            caption: t("kb.dlg.dry_run_title"),
-            columns: [
-              { label: t("kb.dlg.col_kb"), render: function (r) {
-                // A shared knowledge base of another server: its label with a link to its page on that server, and its server.
-                if (r.remote) return (/^https?:\/\//.test(String(r.url || "")) ? '<a href="' + esc(r.url) + '" target="_blank" rel="noopener noreferrer">' + esc(t("kb.dlg.remote_kb_label", { label: r.label || r.actor, server: r.server })) + "</a>" : esc(t("kb.dlg.remote_kb_label", { label: r.label || r.actor, server: r.server })));
-                return '<a href="/kb/' + esc(r.knowledge_base) + '/">' + esc(r.label || r.knowledge_base) + "</a>";
-              } },
-              { label: t("kb.dlg.col_mode"), render: function (r) {
-                // "closed": the server of the target accepts no automatic contributions now; nothing goes there.
-                return '<span class="claire-tag ' + (r.mode === "closed" ? "warn" : "acc") + '">' + esc(t("kb.dlg.mode_" + r.mode)) + "</span>" + (r.mode === "closed" ? ' <span class="claire-hint">' + esc(t("kb.dlg.mode_closed_hint")) + "</span>" : "");
-              } },
-              // Each document with its score and the counts of the firewall for this target: the statements that go in and the fictional statements that stay out (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9).
-              { label: t("kb.dlg.col_docs"), render: function (r) { return (r.documents || []).map(function (d) { return esc(d.title || d.document) + (d.score != null ? ' <span class="claire-hint">(' + esc(Number(d.score).toFixed(2)) + ")</span>" : "") + (d.kept_statements != null ? ' <span class="claire-hint" data-dry-run-counts>' + esc(t("kb.dlg.preview_kept_dropped", { kept: Number(d.kept_statements) || 0, dropped: Number(d.dropped_statements) || 0 })) + "</span>" : ""); }).join("<br>"); } }
-            ],
-            rows: targets
-          });
-          box.innerHTML = h;
-          ui().enhance(box);
-        });
-      },
-      onSubmit: function () {
-        if (canActivate) opts.onActivate();
-        return true;
-      }
     });
   }
 
@@ -531,13 +648,10 @@
       '  <label class="claire-field-label" for="newkb-desc">' + esc(t("kb.dlg.field_desc")) + "</label>" +
       '  <textarea id="newkb-desc" name="description" class="claire-textarea" maxlength="400"></textarea>' +
       "</div>" +
-      '<div class="claire-field">' +
-      '  <label class="claire-field-label" for="newkb-seeds">' + esc(t("kb.dlg.field_seeds")) + "</label>" +
-      '  <input id="newkb-seeds" name="seed_entities" class="claire-input" data-validate data-error-id="newkb-seeds-err" aria-invalid="false"/>' +
-      '  <span id="newkb-seeds-err" class="claire-error" hidden></span>' +
-      "</div>" +
+      '<div id="newkb-seeds-host"></div>' +
       '<div id="newkb-form-err" class="claire-note warn" hidden></div>';
 
+    var seedPicker = null;
     return ui().openDialog({
       title: t("kb.dlg.create_title"),
       icon: "plus",
@@ -550,7 +664,10 @@
         function loadExisting() {
           var knowledgeType = (box.querySelector('input[name="knowledge_type"]:checked') || {}).value || defaultKnowledgeType;
           var query = "knowledge_type=" + encodeURIComponent(knowledgeType) + "&label=" + encodeURIComponent(box.querySelector("#newkb-label").value.trim().slice(0, 200));
-          seedList(box.querySelector("#newkb-seeds").value).slice(0, 20).forEach(function (seed) { query += "&seed=" + encodeURIComponent(seed.slice(0, 200)); });
+          var pickedSeeds = seedPicker ? seedPicker.getItems() : [];
+          pickedSeeds.slice(0, 20).forEach(function (seed) {
+            if (seed && seed.name) query += "&seed=" + encodeURIComponent(String(seed.name).slice(0, 200));
+          });
           var seq = ++similarSeq;
           ui().request("/api/kb/similar?" + query).then(function (res) {
             if (seq !== similarSeq) return;
@@ -573,14 +690,32 @@
           if (similarTimer) clearTimeout(similarTimer);
           similarTimer = setTimeout(loadExisting, 300);
         }
+        seedPicker = mountSeedPicker(box.querySelector("#newkb-seeds-host"), {
+          idPrefix: "newkb-seeds",
+          label: t("kb.dlg.field_seeds"),
+          hint: t("kb.dlg.seed_picker_hint"),
+          placeholder: t("kb.dlg.seed_picker_placeholder"),
+          maxItems: 20,
+          initialItems: [],
+          fetchOptions: function (q) {
+            return ui().request("/api/seed-entities/search?scope=shared&q=" + encodeURIComponent(String(q || "").trim()) + "&limit=25").then(function (res) {
+              return (res.ok && res.data && Array.isArray(res.data.entities)) ? res.data.entities : [];
+            });
+          },
+          formatOptionBadge: function (item) {
+            return item && item.source ? t("kb.dlg.seed_source." + item.source) : "";
+          },
+          formatChipMeta: function (item) {
+            return item && Array.isArray(item.aliases) && item.aliases.length ? t("kb.dlg.seed_aliases_meta", { aliases: item.aliases.slice(0, 3).join(", ") }) : "";
+          },
+          onChange: function () {
+            loadExistingSoon();
+          },
+          labels: seedPickerLabels()
+        });
         loadExisting();
         box.querySelectorAll('input[name="knowledge_type"]').forEach(function (input) { input.addEventListener("change", loadExisting); });
         box.querySelector("#newkb-label").addEventListener("input", loadExistingSoon);
-        box.querySelector("#newkb-seeds").addEventListener("input", loadExistingSoon);
-        var seedsEl = box.querySelector("#newkb-seeds");
-        seedsEl.addEventListener("input", function () {
-          seedsEl.setCustomValidity(seedList(seedsEl.value).length > 20 ? t("kb.dlg.err_seeds_max") : "");
-        });
         box.addEventListener("submit", function (ev) {
           ev.preventDefault();
           if (submitBtn) submitBtn.click();
@@ -588,10 +723,9 @@
       },
       onSubmit: function (_dlg, _b, submitBtn) {
         var labelEl = box.querySelector("#newkb-label");
-        var seedsEl = box.querySelector("#newkb-seeds");
-        var seeds = seedList(seedsEl.value);
-        seedsEl.setCustomValidity(seeds.length > 20 ? t("kb.dlg.err_seeds_max") : "");
         if (!box.reportValidity()) return false;
+        var seeds = (seedPicker ? seedPicker.getItems() : []).map(function (s) { return { type: s.type, name: s.name }; });
+        if (seeds.length > 20) return false;
         if (submitBtn) submitBtn.disabled = true;
         var payload = {
           label: labelEl.value.trim(),
@@ -937,12 +1071,10 @@
     knowledgeTypeTag: knowledgeTypeTag,
     contributionPreview: contributionPreview,
     stateLabel: stateLabel,
-    seedList: seedList,
     membershipOf: membershipOf,
     kbActionsHtml: kbActionsHtml,
     kbMembershipNoteHtml: kbMembershipNoteHtml,
     bindKbActions: bindKbActions,
-    openAutoRuleDryRunDialog: openAutoRuleDryRunDialog,
     openNoThemePicker: openNoThemePicker,
     openContribPreview: openContribPreview,
     openCreateKbDialog: openCreateKbDialog,

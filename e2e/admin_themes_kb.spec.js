@@ -8,7 +8,7 @@ test.use({ serviceWorkers: 'block' });
 const REP_SETTINGS = { reputation_approval_rate_limited: 0.5, reputation_approval_rate_low: 0.2, reputation_window_days: 180, reputation_min_decisions: 10, pending_limit_good: 100, pending_limit_limited: 20, pending_limit_low: 5, auto_contribution_limited_documents: 10 };
 
 // "settings" of GET /api/admin/themes: theme_judgement.SETTINGS and contributions.LIMITS (the defaults).
-const THEME_SETTINGS = { theme_match_threshold: 0.25, document_match_threshold: 0.5, seed_match_threshold: 0.5, submission_max_documents: 20, remote_account_pending_limit: 20, remote_domain_pending_limit: 200, remote_domain_daily_offers: 500, remote_domain_daily_activities: 10000, remote_domain_daily_bytes: 104857600, kb_followers_limit: 1000, remote_domain_followers_limit: 1000, remote_revision_min_seconds: 300, remote_domain_daily_revisions: 200 };
+const THEME_SETTINGS = { theme_match_threshold: 0.25, document_match_threshold: 0.5, submission_max_documents: 20, remote_account_pending_limit: 20, remote_domain_pending_limit: 200, remote_domain_daily_offers: 500, remote_domain_daily_activities: 10000, remote_domain_daily_bytes: 104857600, kb_followers_limit: 1000, remote_domain_followers_limit: 1000, remote_revision_min_seconds: 300, remote_domain_daily_revisions: 200 };
 
 function adminTheme(number, label, over) {
   return { number: String(number), url: 'http://127.0.0.1:8766/themes/' + number + '/', label, description: '', knowledge_type: 'real', state: 'active', top_entities: [], shared_knowledge_bases: 0, remote_knowledge_bases: 0, visible_contributions: 0, last_activity_at: 1700000000, knowledge_bases: [], label_locked: false, computed_at: 1700000000, ...over };
@@ -62,7 +62,7 @@ test('/moderation/themes: the reputation settings form with its labels, the labe
 
   // The judgement tab: the labels of the number fields ("theme_judgement.SETTINGS", "contributions.LIMITS", and the two settings of the automatic contribution), and "Judge now". The report shows each field with its label, not with its key.
   const judge = page.locator('#admin-themes-tabs [role="tabpanel"][data-tabpanel="judge"]');
-  await expect(judge.locator('#adm-th-thresh-form label')).toHaveCount(15);
+  await expect(judge.locator('#adm-th-thresh-form label')).toHaveCount(14);
   await expect(judge.locator('#th-rd')).toHaveValue('200');
   for (const label of await judge.locator('#adm-th-thresh-form label').allTextContents()) expect(label.trim().length).toBeGreaterThan(3);
   // Each key of contributions.LIMITS has a field with its label (the key in brackets at the end), its value, and the lowest value that the server takes.

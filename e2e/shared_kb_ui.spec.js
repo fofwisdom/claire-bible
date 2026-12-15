@@ -17,7 +17,7 @@ function json(route, body, status) {
 async function installApi(page) {
   const calls = [];
   const shared = [
-    { number: '101', label: 'Modern History', description: 'History of the 19th century', knowledge_type: 'real', join_policy: 'approval', state: 'active', seed_entities: ['Railway'], is_personal: false, is_public: true, role: 'moderator', membership_state: 'active', url: 'http://127.0.0.1:8766/kb/101/', stats: { documents: 30, entities: 120, relations: 80 }, active_moderators: 1, reembed_required: false, embed_provider: 'gemini', embed_model: 'gemini-embedding-001' },
+    { number: '101', label: 'Modern History', description: 'History of the 19th century', knowledge_type: 'real', join_policy: 'approval', state: 'active', seed_entities: [{ type: 'Concept', name: 'Railway', norm_name: 'railway', aliases: [] }], is_personal: false, is_public: true, role: 'moderator', membership_state: 'active', url: 'http://127.0.0.1:8766/kb/101/', stats: { documents: 30, entities: 120, relations: 80 }, active_moderators: 1, reembed_required: false, embed_provider: 'gemini', embed_model: 'gemini-embedding-001' },
     { number: '102', label: 'Fantasy Lore', description: '', knowledge_type: 'fictional', join_policy: 'open', state: 'active', seed_entities: [], is_personal: false, is_public: true, role: null, membership_state: 'pending', url: 'http://127.0.0.1:8766/kb/102/', stats: { documents: 4, entities: 9, relations: 3 }, active_moderators: 0, reembed_required: false, embed_provider: '', embed_model: '' }
   ];
   const personal = { number: '10', label: 'Personal Research', is_personal: true, is_public: false, knowledge_type: null, stats: { documents: 12, entities: 44, relations: 30 } };
@@ -27,7 +27,7 @@ async function installApi(page) {
   ];
   let rule = null;
 
-  await page.route((u) => ['/kb', '/themes', '/submissions', '/documents'].includes(u.pathname) || /^\/kb\/\d+\//.test(u.pathname) || u.pathname.startsWith('/api/auto-') || ['/api/reputation', '/api/contributions', '/api/mutual-collaborations', '/api/contribution-blocks', '/api/admin/themes', '/api/admin/reputations', '/api/admin/auto-contribution', '/api/kb/similar'].includes(u.pathname), async (route) => {
+  await page.route((u) => ['/kb', '/themes', '/submissions', '/documents'].includes(u.pathname) || /^\/kb\/\d+\//.test(u.pathname) || u.pathname.startsWith('/api/auto-') || ['/api/seed-entities/search', '/api/reputation', '/api/contributions', '/api/mutual-collaborations', '/api/contribution-blocks', '/api/admin/themes', '/api/admin/reputations', '/api/admin/auto-contribution', '/api/kb/similar'].includes(u.pathname), async (route) => {
     const req = route.request();
     if (req.resourceType() === 'document') return route.fallback();
     // The workspace reads its own document list from the server; only the console pages get the fixed list.
@@ -61,6 +61,16 @@ async function installApi(page) {
       return kb ? json(route, { knowledge_base: kb }) : json(route, { error: 'kb_not_found' }, 404);
     }
     if (path === '/kb/101/moderation-log') return json(route, { log: [{ number: '2', action: 'contribution_reject', actor: { account: '5550001', display_name: 'Bob' }, target: '9004', reason: 'off_subject', created_at: 1700000100 }, { number: '1', action: 'settings', actor: null, target: 'label', reason: '', created_at: 1700000000 }] });
+    if (path === '/kb/101/auto-denials') return json(route, { denials: [], contributors: [] });
+    if (path === '/api/seed-entities/search') {
+      const q = (url.searchParams.get('q') || '').toLowerCase();
+      const scope = url.searchParams.get('scope') || 'personal';
+      const pool = [
+        { type: 'Concept', name: 'Railway', norm_name: 'railway', aliases: ['Rail'], source: scope === 'shared' ? 'shared_kb' : 'personal_kb', matching_kb_count: scope === 'personal' ? 1 : null }
+      ];
+      const entities = pool.filter((e) => !q || e.name.toLowerCase().includes(q) || e.aliases.some((a) => a.toLowerCase().includes(q)));
+      return json(route, { entities });
+    }
     // GET /api/contributions: the contributions with the credit of the requester; "?origin=auto" gives the automatic ones.
     // An automatic contribution to a shared knowledge base of another server (KNOWLEDGE_FEDERATION_DESIGN.md Section 12.3) has "remote_target"; this one got a Reject because that server accepts no automatic contributions now.
     const remoteAuto = { knowledge_base: null, label: 'Railway Archive', number: null, document: 'doc-3', title: 'Steam Engine Notes', origin: 'auto', state: 'rejected', approved: false, reason: 'automatic_not_accepted', contributed_at: 1700000200, remote_target: { remote_id: 5, server: 'b.example', url: 'https://b.example/kb/901/', actor: 'https://b.example/ap/kb/901', result: null, with_grant: false, delivery: 'delivered', decided_at: 1700000300 } };
@@ -69,23 +79,38 @@ async function installApi(page) {
     if (path === '/themes') return json(route, { type: 'OrderedCollection', totalItems: themes.length, themes });
     if (path === '/submissions') return json(route, { submissions: [{ number: '7001', created_at: 1, items: [{ document: 'doc-1', title: 'Railway Timetable 1851', theme: '201', theme_label: 'Railway · Steam', routed_by: 'server', score: 0.71, targets: [{ knowledge_base: '101', label: 'Modern History', state: 'pending', contribution: '9002', approved: false }] }] }] });
     if (path === '/documents') return json(route, { documents: [{ id: 'doc-1', title: 'Railway Timetable 1851' }, { id: 'doc-2', title: 'Space Opera Draft' }] });
-    if (path === '/api/auto-rule' && method === 'GET') return json(route, { server_switch: true, rule });
+    const buildMatches = (seeds, excluded) => {
+      const hasRail = Array.isArray(seeds) && seeds.some((s) => String(s.name || '').toLowerCase() === 'railway');
+      if (!hasRail) return { edges: [], matched_kbs: [], candidates: [] };
+      const isExcluded = Array.isArray(excluded) && excluded.map(String).includes('101');
+      return {
+        edges: [{ user_type: 'Concept', user_name: 'Railway', user_norm_name: 'railway', kb_number: '101', kb_label: 'Modern History', kb_seed_type: 'Concept', kb_seed_name: 'Railway', kb_seed_norm_name: 'railway', match_kind: 'exact', excluded: isExcluded }],
+        matched_kbs: [{ number: '101', label: 'Modern History', knowledge_type: 'real', mode: 'approved', excluded: isExcluded, candidate_count: isExcluded ? 0 : 1, matched_seeds: [{ type: 'Concept', name: 'Railway', norm_name: 'railway', match_kind: 'exact' }] }],
+        candidates: isExcluded ? [] : [{ document: 'doc-1', title: 'Railway Timetable 1851', kb_number: '101', kb_label: 'Modern History', knowledge_type: 'real', mode: 'approved', matched_seeds: [{ type: 'Concept', name: 'Railway', norm_name: 'railway', match_kind: 'exact' }], kept_statements: 4, dropped_statements: 0 }]
+      };
+    };
+    if (path === '/api/auto-rule' && method === 'GET') return json(route, { server_switch: true, rule, matches: buildMatches(rule && rule.seed_entities, rule && rule.excluded_kbs) });
     if (path === '/api/auto-rule' && method === 'PUT') {
       const body = JSON.parse(req.postData());
-      rule = { state: body.state, memberships: body.memberships, mutual: body.mutual, include_uploads: body.include_uploads, themes: themes.filter((t) => body.themes.includes(t.number)).map((t) => ({ number: t.number, label: t.label })), activated_at: 1 };
-      return json(route, { ok: true, server_switch: true, rule, contributions: 1 });
+      const seeds = (body.seed_entities || []).map((s) => ({ type: s.type, name: s.name, norm_name: String(s.name).toLowerCase(), aliases: [] }));
+      const excluded = (body.excluded_kbs || []).map((n) => ({ number: String(n), label: 'Modern History' }));
+      rule = { state: body.state, include_uploads: !!body.include_uploads, seed_entities: seeds, excluded_kbs: excluded, memberships: false, mutual: false, themes: [], activated_at: 1 };
+      return json(route, { ok: true, server_switch: true, rule, matches: buildMatches(seeds, body.excluded_kbs), contributions: 1 });
     }
-    // The dry run: a target of this server, a target of another server, and a target of a server that accepts no automatic contributions now ("closed").
-    if (path === '/api/auto-rule/dry-run') return json(route, { server_switch: true, remote_state: 'on', targets: [
-      { knowledge_base: '101', label: 'Modern History', remote: false, mode: 'approved', documents: [{ document: 'doc-1', title: 'Railway Timetable 1851', score: 0.71 }] },
-      { knowledge_base: null, label: 'Railway Archive', remote: true, remote_id: 5, server: 'b.example', url: 'https://b.example/kb/901/', actor: 'https://b.example/ap/kb/901', mode: 'pending', documents: [{ document: 'doc-4', title: 'Steam Locomotive Log', score: 0.66 }] },
-      { knowledge_base: null, label: 'Canal Archive', remote: true, remote_id: 6, server: 'c.example', url: 'https://c.example/kb/902/', actor: 'https://c.example/ap/kb/902', mode: 'closed', documents: [] }
-    ] });
+    if (path === '/api/auto-rule/dry-run') {
+      const body = JSON.parse(req.postData() || '{}');
+      return json(route, {
+        server_switch: true,
+        remote_state: 'on',
+        targets: [],
+        matches: buildMatches(body.seed_entities || [], body.excluded_kbs || [])
+      });
+    }
     if (path === '/api/contribution-blocks') return json(route, { documents: [] });
     if (path === '/api/reputation') return json(route, { level: 'low', approval_rate: 0.15, decisions: 20, limits: { pending: 5, auto_documents: 0 } });
     if (path === '/api/mutual-collaborations') return json(route, { mutual_collaborations: [{ account: '5550001', display_name: 'Bob', state: 'pending', requested_by_me: false, created_at: 1, decided_at: null }] });
     if (path === '/api/admin/themes') return json(route, {
-      settings: { theme_match_threshold: 0.25, document_match_threshold: 0.5, seed_match_threshold: 0.5, submission_max_documents: 20 },
+      settings: { theme_match_threshold: 0.25, document_match_threshold: 0.5, submission_max_documents: 20 },
       last_run_at: 1700000000,
       themes: themes.concat([{ number: '203', label: 'Canals', knowledge_type: 'real', state: 'active' }]).map((t) => ({ ...t, label_locked: false, knowledge_bases: t.number === '201' ? [{ number: '101', label: 'Modern History', is_personal: false, knowledge_type: 'real', remote: false, server: null, pinned: false, excluded: false, source: 'computed', score: 0.6 }, { number: null, label: 'Railway Archive', is_personal: false, knowledge_type: 'real', url: 'https://b.example/kb/901/', remote: true, server: 'b.example', remote_id: 5, pinned: false, excluded: false, source: 'computed', score: 0.4 }] : [] })),
       decision_agreement: [{ knowledge_base: '101', label: 'Modern History', decisions: 12, agreement: 0.75 }]
@@ -125,13 +150,19 @@ test('ingest dialog: no focus input, no knowledge base selector, and no note abo
   await expect(remoteKb).toHaveAttribute('href', 'https://b.example/kb/900/');
   await expect(dlg.locator('#newkb-model')).toHaveCount(0);
 
-  // More than 20 seed entities: the field is not valid and no request goes out.
+  // Search-only seed entity picker blocks free text and accepts search results.
   await dlg.locator('#newkb-label').fill('Validation Test');
   // The text of the form goes to the server, which gives the knowledge bases near the subject.
   await expect.poll(() => calls.some((c) => c.path.startsWith('/api/kb/similar?knowledge_type=fictional&label=Validation%20Test'))).toBe(true);
-  await dlg.locator('#newkb-seeds').fill(Array.from({ length: 21 }, (_, i) => 'seed' + i).join(', '));
-  await dlg.locator('.claire-dlg-foot .claire-btn.pri').click();
-  await expect(dlg.locator('#newkb-seeds')).toHaveAttribute('aria-invalid', 'true');
+  await dlg.locator('#newkb-seeds-input').fill('AdHocFreeText');
+  await dlg.locator('#newkb-seeds-input').press('Enter');
+  await expect(dlg.locator('#newkb-seeds-input')).toHaveAttribute('aria-invalid', 'true');
+  await expect(dlg.locator('.console-seed-chip')).toHaveCount(0);
+  await dlg.locator('#newkb-seeds-input').fill('Railway');
+  await expect(dlg.locator('#newkb-seeds-listbox [role="option"]')).toHaveCount(1);
+  await dlg.locator('#newkb-seeds-listbox [role="option"]').first().click();
+  await expect(dlg.locator('.console-seed-chip')).toHaveCount(1);
+  await expect.poll(() => calls.some((c) => c.path.includes('seed=Railway'))).toBe(true);
   await expect(dlg).toBeVisible();
 });
 
@@ -155,31 +186,28 @@ test('/settings/kb: six tabs, the dry run before the rule turns on, reputation, 
   await expect(page.locator('#settings-kb-host [data-withdraw-c="9005"]')).toHaveCount(0);
   expect(calls.some((c) => c.path === '/api/contributions?origin=auto')).toBe(true);
 
-  // Automatic rule (design Section 9.9 rule 6): the dry run shows first; the rule turns on after the confirmation, with each field of the body.
+  // Automatic rule: collapsible history disclosure, search-only seed picker, live dry-run preview, and save/run.
   await tabs.nth(2).click();
+  const histDisc = page.locator('#kb-rule-history-disclosure');
+  await expect(histDisc).not.toHaveAttribute('open', '');
+  await histDisc.locator('summary').click();
   // The list of automatic contributions has the target on another server with its server, its state, and the reason of the other server; it has no withdrawal (federation design Section 12.3).
-  const autoRow = page.locator('#settings-kb-host tr', { hasText: 'Steam Engine Notes' });
+  const autoRow = histDisc.locator('tr', { hasText: 'Steam Engine Notes' });
   await expect(autoRow).toContainText('Railway Archive');
   await expect(autoRow).toContainText('b.example');
   await expect(autoRow).toContainText('다른 서버가 지금 자동 기여를 받지 않음');
   await expect(autoRow.locator('a[href="https://b.example/kb/901/"]')).toBeVisible();
   await expect(autoRow.locator('[data-withdraw-c]')).toHaveCount(0);
-  await page.locator('#rule-memberships').check();
-  await page.locator('input[name="rule-theme"][value="201"]').check();
-  await page.locator('#kb-rule-activate').click();
-  const dryDlg = page.locator('dialog.claire-dlg[open]');
-  await expect(dryDlg).toContainText('Modern History');
-  await expect(dryDlg).toContainText('Railway Timetable 1851');
-  // The targets on other servers: the label with the server and a link to the page on that server; a "closed" target has its note and no document.
-  await expect(dryDlg.locator('a[href="https://b.example/kb/901/"]')).toContainText('Railway Archive (b.example)');
-  await expect(dryDlg).toContainText('Steam Locomotive Log');
-  const closedRow = dryDlg.locator('tr', { hasText: 'Canal Archive (c.example)' });
-  await expect(closedRow).toContainText('닫힘');
-  await expect(closedRow).toContainText('자동 기여를 받지 않습니다');
+  await page.locator('#rule-active').check();
+  await page.locator('#rule-seeds-input').fill('Railway');
+  await expect(page.locator('#rule-seeds-listbox [role="option"]')).toHaveCount(1);
+  await page.locator('#rule-seeds-listbox [role="option"]').first().click();
+  await expect.poll(() => calls.some((c) => c.method === 'POST' && c.path === '/api/auto-rule/dry-run')).toBe(true);
+  await expect(page.locator('#kb-rule-match-graph')).toContainText('Modern History');
   expect(calls.some((c) => c.method === 'PUT' && c.path === '/api/auto-rule')).toBe(false);
-  await dryDlg.locator('.claire-dlg-foot .claire-btn.pri').click();
-  await expect.poll(() => calls.find((c) => c.method === 'PUT' && c.path === '/api/auto-rule')?.body).toEqual({ state: 'active', memberships: true, mutual: false, include_uploads: false, themes: ['201'] });
-  await expect(page.locator('#kb-rule-pause')).toBeVisible();
+  await page.locator('#kb-rule-save').click();
+  await expect.poll(() => calls.find((c) => c.method === 'PUT' && c.path === '/api/auto-rule')?.body).toEqual({ state: 'active', include_uploads: false, seed_entities: [{ type: 'Concept', name: 'Railway' }], excluded_kbs: [] });
+  await expect(page.locator('#kb-rule-state-badge')).toHaveText('켜짐');
 
   // Reputation: the approval rate and the limits. The tab has no list of documents (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 11).
   await page.locator('#settings-kb-tabs [role="tab"]').nth(3).click();
