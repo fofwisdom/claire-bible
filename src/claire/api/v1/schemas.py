@@ -77,6 +77,24 @@ class KnowledgeBaseStats(SealedModel):
     relations: int
 
 
+class SeedEntity(SealedModel):
+    """Canonical structured seed entity stored on a shared knowledge base."""
+
+    type: str
+    name: str
+    norm_name: str
+    aliases: list[str] = Field(default_factory=list)
+
+
+class SeedEntityInput(InputModel):
+    """Structured seed entity reference (`type` and `name`) for write requests."""
+
+    type: str = Field(min_length=1, max_length=200)
+    name: str = Field(min_length=1, max_length=200)
+    norm_name: str | None = None
+    aliases: list[str] | None = None
+
+
 class KnowledgeBaseSummary(SealedModel):
     """Public or settings-enriched representation of a knowledge base."""
 
@@ -91,7 +109,7 @@ class KnowledgeBaseSummary(SealedModel):
     join_policy: str
     state: str
     presentation_enabled: bool
-    seed_entities: list[str] = Field(default_factory=list)
+    seed_entities: list[SeedEntity] = Field(default_factory=list)
     url: str | None = None
     role: str | None = None
     membership_state: str | None = None
@@ -124,7 +142,7 @@ class CreateKnowledgeBaseRequest(InputModel):
     is_public: bool = True
     ga_measurement_id: str = ""
     presentation_enabled: bool = False
-    seed_entities: list[str] | None = None
+    seed_entities: list[SeedEntityInput] | None = None
 
 
 class UpdateKnowledgeBaseRequest(InputModel):
@@ -138,7 +156,7 @@ class UpdateKnowledgeBaseRequest(InputModel):
     join_policy: str | None = None
     knowledge_type: Literal["real", "fictional"] | None = None
     state: str | None = None
-    seed_entities: list[str] | None = None
+    seed_entities: list[SeedEntityInput] | None = None
     reason: str | None = None
     worldview_override: bool = False
 

@@ -6137,7 +6137,7 @@ components:
         seed_entities:
           anyOf:
             - items:
-                type: string
+                "$ref": "#/components/schemas/SeedEntityInput"
               type: array
             - type: "null"
           default: null
@@ -10546,7 +10546,7 @@ components:
           type: boolean
         seed_entities:
           items:
-            type: string
+            "$ref": "#/components/schemas/SeedEntity"
           title: "Seed Entities"
           type: array
         url:
@@ -11339,6 +11339,63 @@ components:
         - hits
       title: SearchResponse
       type: object
+    SeedEntity:
+      additionalProperties: false
+      description: "Canonical structured seed entity stored on a shared knowledge base."
+      properties:
+        type:
+          title: Type
+          type: string
+        name:
+          title: Name
+          type: string
+        norm_name:
+          title: "Norm Name"
+          type: string
+        aliases:
+          items:
+            type: string
+          title: Aliases
+          type: array
+      required:
+        - type
+        - name
+        - norm_name
+      title: SeedEntity
+      type: object
+    SeedEntityInput:
+      additionalProperties: false
+      description: "Structured seed entity reference (`type` and `name`) for write requests."
+      properties:
+        type:
+          maxLength: 200
+          minLength: 1
+          title: Type
+          type: string
+        name:
+          maxLength: 200
+          minLength: 1
+          title: Name
+          type: string
+        norm_name:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Norm Name"
+        aliases:
+          anyOf:
+            - items:
+                type: string
+              type: array
+            - type: "null"
+          default: null
+          title: Aliases
+      required:
+        - type
+        - name
+      title: SeedEntityInput
+      type: object
     ServerModeInfo:
       additionalProperties: false
       description: "Server operating mode descriptor."
@@ -12121,7 +12178,7 @@ components:
         seed_entities:
           anyOf:
             - items:
-                type: string
+                "$ref": "#/components/schemas/SeedEntityInput"
               type: array
             - type: "null"
           default: null

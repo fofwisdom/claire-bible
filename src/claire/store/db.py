@@ -32,7 +32,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 89
+SCHEMA_VERSION = 90
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -759,6 +759,32 @@ CREATE INDEX IF NOT EXISTS idx_proposition_evidence_prop
     ON proposition_evidence(proposition_id);
 CREATE INDEX IF NOT EXISTS idx_proposition_evidence_doc
     ON proposition_evidence(kb_id, document_id);
+
+CREATE TABLE IF NOT EXISTS kb_auto_rule_seeds (
+    account_id INTEGER NOT NULL REFERENCES kb_auto_rules(account_id) ON DELETE CASCADE,
+    entity_type TEXT NOT NULL,
+    entity_name TEXT NOT NULL,
+    norm_name TEXT NOT NULL,
+    aliases TEXT NOT NULL DEFAULT '[]',
+    PRIMARY KEY (account_id, entity_type, norm_name)
+);
+
+CREATE TABLE IF NOT EXISTS kb_auto_rule_excluded_kbs (
+    account_id INTEGER NOT NULL REFERENCES kb_auto_rules(account_id) ON DELETE CASCADE,
+    kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    created_at REAL NOT NULL,
+    PRIMARY KEY (account_id, kb_id)
+);
+
+CREATE TABLE IF NOT EXISTS kb_auto_contribution_denials (
+    kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    denied_by_account_id INTEGER,
+    created_at REAL NOT NULL,
+    PRIMARY KEY (kb_id, account_id)
+);
+CREATE INDEX IF NOT EXISTS idx_kb_auto_contribution_denials_account
+    ON kb_auto_contribution_denials(account_id);
 """ + "\n" + PROPOSITION_EVIDENCE_DOCUMENT_DELETE_TRIGGER + "\n" + PROPOSITION_EVIDENCE_EXTRACTION_DELETE_TRIGGER + "\n"
 
 
@@ -1414,6 +1440,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v87_signature_per_knowledge_type(conn)
     _migrate_v88_worldview_curation_and_dispute(conn)
     _migrate_v89_session_token_digests(conn)
+    _migrate_v90_bilateral_seed_auto_contribution(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -3764,6 +3791,52 @@ def _migrate_v89_session_token_digests(conn: sqlite3.Connection) -> None:
     conn.execute("RELEASE SAVEPOINT v89_session_token_digests")
     if hashed or ended:
         logger.info("schema v89: hashed %d stored session row(s); gave an end time to %d token(s) of the Mastodon-compatible client API", hashed, ended)
+
+
+def _migrate_v90_bilateral_seed_auto_contribution(conn: sqlite3.Connection) -> None:
+    """v90: bilateral seed auto-contribution tables and one-time upgrade reset when upgrading from < 90."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS kb_auto_rule_seeds (
+            account_id INTEGER NOT NULL REFERENCES kb_auto_rules(account_id) ON DELETE CASCADE,
+            entity_type TEXT NOT NULL,
+            entity_name TEXT NOT NULL,
+            norm_name TEXT NOT NULL,
+            aliases TEXT NOT NULL DEFAULT '[]',
+            PRIMARY KEY (account_id, entity_type, norm_name)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS kb_auto_rule_excluded_kbs (
+            account_id INTEGER NOT NULL REFERENCES kb_auto_rules(account_id) ON DELETE CASCADE,
+            kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+            created_at REAL NOT NULL,
+            PRIMARY KEY (account_id, kb_id)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS kb_auto_contribution_denials (
+            kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+            account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            denied_by_account_id INTEGER,
+            created_at REAL NOT NULL,
+            PRIMARY KEY (kb_id, account_id)
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_kb_auto_contribution_denials_account ON kb_auto_contribution_denials(account_id)")
+    existing_ver = stored_schema_version(conn)
+    if existing_ver is not None and existing_ver < 90:
+        if _table_exists(conn, "knowledge_bases") and "seed_entities" in _column_names(conn, "knowledge_bases"):
+            conn.execute("UPDATE knowledge_bases SET seed_entities = '[]'")
+        if _table_exists(conn, "kb_auto_rules"):
+            conn.execute("UPDATE kb_auto_rules SET state = 'paused'")
+        if _table_exists(conn, "server_settings"):
+            conn.execute("DELETE FROM server_settings WHERE key = 'seed_match_threshold'")
 
 
 _WORLDVIEW_SOURCE_DECL = "TEXT CHECK (worldview_source IN ('extracted', 'llm_judged', 'human_curated'))"

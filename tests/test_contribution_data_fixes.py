@@ -333,12 +333,21 @@ def test_automatic_rule_reads_the_personal_knowledge_base_one_time_and_follows_m
     client, kb_id, data_dir = world.client, world.kb["id"], Path(world.settings.data_dir)
     web = _document(world, BEN, "web", KOREA)
     _document(world, BEN, "space", SPACE)
+    # Seed entities into Ann's personal KB so Ann can select them from the DB pool for Cities and Towns.
+    _document(world, ANN, "ann_korea", KOREA)
     # Two targets: ben is a member of Cities and of Towns. The two have seed entities.
-    assert client.patch(f"{world.base}/", json={"seed_entities": ["Korea", "Seoul"]}, headers=world.ann).status_code == 200
-    towns = client.post("/kb", json={"label": "Towns", "knowledge_type": "real", "seed_entities": ["Korea", "Busan"]}, headers=world.ann).json()["knowledge_base"]
+    assert client.patch(f"{world.base}/", json={"seed_entities": [{"type": "Concept", "name": "Korea"}, {"type": "Concept", "name": "Seoul"}]}, headers=world.ann).status_code == 200
+    towns = client.post("/kb", json={"label": "Towns", "knowledge_type": "real", "seed_entities": [{"type": "Concept", "name": "Korea"}, {"type": "Concept", "name": "Busan"}]}, headers=world.ann).json()["knowledge_base"]
     assert client.patch(f"/kb/{towns['number']}/", json={"join_policy": "open"}, headers=world.ann).status_code == 200
     assert client.post(f"/kb/{towns['number']}/membership", headers=world.ben).status_code == 201
-    rule = {"to_memberships": 1, "to_mutual": 0, "include_uploads": 0, "theme_ids": []}
+    rule = {
+        "to_memberships": 0,
+        "to_mutual": 0,
+        "include_uploads": 0,
+        "theme_ids": [],
+        "seed_entities": [{"type": "Concept", "name": "Korea", "norm_name": "korea", "aliases": []}],
+        "excluded_kb_ids": [],
+    }
     conn = dbm.connect(world.settings.db_file)
     try:
         reads: list[int] = []
@@ -353,7 +362,7 @@ def test_automatic_rule_reads_the_personal_knowledge_base_one_time_and_follows_m
         monkeypatch.setattr(contributions, "find_duplicate", lambda c, kb, **kwargs: checked.append(kwargs["canonical_url"]) or real_duplicate(c, kb, **kwargs))
         planned = auto_contribution.plan(conn, BEN, rule, origin=None)
         assert [(t["kb_id"], [d["document"] for d in t["documents"]]) for t in planned] == [(kb_id, [web]), (int(towns["id"]), [web])]
-        # One read of the entities for the two targets; the checks of one document run only for the document over the threshold.
+        # One read of the entities for the two targets; the checks of one document run only for the document that matched.
         assert reads == [world.manager.personal_kb_for(BEN).id] and checked == ["https://example.org/web"] * 2
 
         # A merged theme of the rule is replaced by its target; a loop of merges gives no target and does not hang (finding 14).

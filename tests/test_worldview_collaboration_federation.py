@@ -39,7 +39,7 @@ def _isolate_env(monkeypatch: pytest.MonkeyPatch):
     reset_secret_service()
 
 
-def _create_shared_kb(world_obj: Any, *, label: str, knowledge_type: str, headers: dict[str, str] | None = None, seed_entities: list[str] | None = None) -> dict[str, Any]:
+def _create_shared_kb(world_obj: Any, *, label: str, knowledge_type: str, headers: dict[str, str] | None = None, seed_entities: list[dict[str, str]] | None = None) -> dict[str, Any]:
     payload: dict[str, Any] = {"label": label, "knowledge_type": knowledge_type}
     if seed_entities is not None:
         payload["seed_entities"] = seed_entities
@@ -352,8 +352,19 @@ def test_start_revisions_freezes_incompatible_real_kb_contributions(world, no_ll
 
 
 def test_auto_contribution_and_reputation_worldview_guards(world) -> None:
-    real_kb = _create_shared_kb(world, label="Real Auto", knowledge_type="real", seed_entities=["Korea", "Seoul", "Busan"])
-    fic_kb = _create_shared_kb(world, label="Fic Auto", knowledge_type="fictional", seed_entities=["Dragon", "Castle", "Wizard"])
+    ann_personal = world.manager.personal_kb_for(ANN).id
+    conn_seed = dbm.connect(world.settings.db_file)
+    try:
+        for idx, name in enumerate(("Korea", "Seoul", "Busan", "Dragon", "Castle", "Wizard")):
+            conn_seed.execute(
+                "INSERT INTO entities (id, kb_id, type, name, norm_name, aliases, sources, created_at, updated_at) VALUES (?, ?, 'Concept', ?, ?, '[]', '[]', 1.0, 1.0) ON CONFLICT(id) DO NOTHING",
+                (f"ent_seed_ann_{idx}", ann_personal, name, normalize_name(name)),
+            )
+        conn_seed.commit()
+    finally:
+        conn_seed.close()
+    real_kb = _create_shared_kb(world, label="Real Auto", knowledge_type="real", seed_entities=[{"type": "Concept", "name": n} for n in ("Korea", "Seoul", "Busan")])
+    fic_kb = _create_shared_kb(world, label="Fic Auto", knowledge_type="fictional", seed_entities=[{"type": "Concept", "name": n} for n in ("Dragon", "Castle", "Wizard")])
     real_id, fic_id = int(real_kb["id"]), int(fic_kb["id"])
     ben_personal = world.manager.personal_kb_for(BEN).id
     names = ("Korea", "Seoul", "Busan")

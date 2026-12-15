@@ -871,3 +871,15 @@ Basis: security review of 2026-12-14, items AUTH-4 (a session token was stored i
 - **[code]** The absolute maximum age: `src/claire/store/accounts.py::validate_session_binding` and `src/claire/store/db.py::validate_session_scope` refuse a session older than `created_at + SESSION_ABSOLUTE_MAX_AGE`, and their sliding renewal does not go past that time. A row without `created_at` is refused. The maximum age of a session from an IdP sign-in (v58) stays.
 - **[code]** Graph bundles do not export `auth_sessions` (v64, `src/claire/ops/graph_bundle.py`). The support bundle reads only `nonce` to count live push subscriptions (`src/claire/ops/support_bundle_notifications.py`).
 - **[test]** `tests/test_session_token_digest.py`, `tests/test_oauth_hardening.py`.
+
+## v90 (bilateral seed auto-contribution, excluded KBs, and moderator auto-denials)
+
+Basis: bilateral seed-entity auto-contribution redesign. Replaces legacy string-only `seed_entities` and cosine `seed_match_threshold` with canonical structured seed entities (`{"type", "name", "norm_name", "aliases"}`) resolved from the entity pool in DB, user seed selections, per-KB exclusions, and moderator private auto-contribution denials.
+
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `90`. `src/claire/store/db.py::_migrate_v90_bilateral_seed_auto_contribution` runs idempotently at each `init_db` call (`PRINCIPLES.md` A3):
+  - Creates `kb_auto_rule_seeds (account_id, entity_type, entity_name, norm_name, aliases, PRIMARY KEY (account_id, entity_type, norm_name))` with cascade delete from `kb_auto_rules(account_id)`.
+  - Creates `kb_auto_rule_excluded_kbs (account_id, kb_id, created_at, PRIMARY KEY (account_id, kb_id))` with cascade deletes from `kb_auto_rules(account_id)` and `knowledge_bases(id)`.
+  - Creates `kb_auto_contribution_denials (kb_id, account_id, denied_by_account_id, created_at, PRIMARY KEY (kb_id, account_id))` with cascade deletes from `knowledge_bases(id)` and `accounts(id)` and index `idx_kb_auto_contribution_denials_account(account_id)`.
+  - When upgrading an existing database (`existing_ver is not None and existing_ver < 90`), clears legacy string `knowledge_bases.seed_entities = '[]'`, pauses existing rules (`kb_auto_rules.state = 'paused'`), and removes `server_settings.key = 'seed_match_threshold'`.
+- **[test]** `tests/test_auto_contribution.py`, `tests/test_schema_v28.py`.
+

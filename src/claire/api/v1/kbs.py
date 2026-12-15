@@ -18,7 +18,7 @@ from ...ingest.extraction_mode import available_extraction_modes
 from ...notifications import events as notification_events
 from ...ops.health import liveness_report
 from ...store import auth_db, db as dbm, kb_collab, themes as themes_store
-from ...store.knowledge_base import KnowledgeBaseInfo, embed_mismatch
+from ...store.knowledge_base import KnowledgeBaseInfo, allowed_seed_kb_ids, embed_mismatch, resolve_seed_entities
 from ...store.queries import theme_documents_list, theme_graph_payload, theme_summary
 from ...store.vectors import resolve_embed_identity
 from ..namespace import kb_base_path, request_namespace
@@ -48,6 +48,7 @@ from .schemas import (
     KnowledgeBaseStats,
     KnowledgeBaseSummary,
     MeResponse,
+    SeedEntity,
     ServerModeInfo,
     ThemeDocumentItem,
     ThemeDocumentListResponse,
@@ -154,7 +155,7 @@ def _kb_summary(
         join_policy=kb.join_policy,
         state=kb.state,
         presentation_enabled=bool(kb.presentation_enabled),
-        seed_entities=list(kb.seed_entities),
+        seed_entities=[SeedEntity(**item) for item in kb.seed_entities],
         url=url,
         role=role,
         membership_state=membership_state,
@@ -317,6 +318,23 @@ def build_kb_handlers(ctx: V1Context) -> dict[str, Any]:
         label = body.label.strip()
         if not label:
             raise V1Error(400, "invalid_label", "label is required")
+        resolved_seeds: list[dict[str, Any]] | None = None
+        if body.seed_entities is not None:
+            raw_seeds = [item.model_dump(exclude_none=True) for item in body.seed_entities]
+
+            def _resolve_create_seeds() -> list[dict[str, Any]]:
+                conn = dbm.connect_existing(ctx.settings.db_file, readonly=True)
+                try:
+                    pool = allowed_seed_kb_ids(conn, account_id=principal.account_id)
+                    return list(resolve_seed_entities(conn, raw_seeds, allowed_kb_ids=pool))
+                finally:
+                    conn.close()
+
+            try:
+                resolved_seeds = await asyncio.to_thread(_resolve_create_seeds)
+            except ValueError as exc:
+                code = str(exc) if str(exc) in ("seed_entities_invalid", "seed_entities_too_many", "seed_entity_not_found") else "invalid_request"
+                raise V1Error(400, code, code) from exc
         try:
             kb = await asyncio.to_thread(
                 ctx.theme_mgr.define_kb,
@@ -327,10 +345,11 @@ def build_kb_handlers(ctx: V1Context) -> dict[str, Any]:
                 presentation_enabled=body.presentation_enabled,
                 account_id=principal.account_id,
                 knowledge_type=body.knowledge_type,
-                seed_entities=body.seed_entities,
+                seed_entities=resolved_seeds,
             )
         except ValueError as exc:
-            raise V1Error(400, "invalid_request", str(exc)) from exc
+            code = str(exc) if str(exc) in ("seed_entities_invalid", "seed_entities_too_many", "seed_entity_not_found") else "invalid_request"
+            raise V1Error(400, code, str(exc)) from exc
         await asyncio.to_thread(_after_kb_founded, ctx, kb.id, int(principal.account_id))
         origin = public_origin(ctx, request)
         summary = await asyncio.to_thread(_kb_summary, ctx, request, kb, origin=origin)
@@ -470,6 +489,25 @@ def build_kb_handlers(ctx: V1Context) -> dict[str, Any]:
                     "operation": "update_kb",
                 }
             )
+        if "seed_entities" in updates and updates["seed_entities"] is not None:
+            if kb.is_personal:
+                raise V1Error(400, "kb_shared_only", "seed_entities is only supported on shared knowledge bases")
+            assert body.seed_entities is not None
+            raw_patch_seeds = [item.model_dump(exclude_none=True) for item in body.seed_entities]
+
+            def _resolve_patch_seeds() -> list[dict[str, Any]]:
+                conn = dbm.connect_existing(ctx.settings.db_file, readonly=True)
+                try:
+                    pool = allowed_seed_kb_ids(conn, account_id=principal.account_id, target_kb_id=kb.id)
+                    return list(resolve_seed_entities(conn, raw_patch_seeds, allowed_kb_ids=pool))
+                finally:
+                    conn.close()
+
+            try:
+                update_kwargs["seed_entities"] = await asyncio.to_thread(_resolve_patch_seeds)
+            except ValueError as exc:
+                code = str(exc) if str(exc) in ("seed_entities_invalid", "seed_entities_too_many", "seed_entity_not_found") else "invalid_request"
+                raise V1Error(400, code, code) from exc
         try:
             updated = await asyncio.to_thread(ctx.theme_mgr.update_kb, kb.id, **update_kwargs)
         except worldview.WorldviewFirewallError as exc:
@@ -477,7 +515,8 @@ def build_kb_handlers(ctx: V1Context) -> dict[str, Any]:
         except KeyError as exc:
             raise V1Error(404, "not_found", "Knowledge base not found") from exc
         except ValueError as exc:
-            raise V1Error(400, "invalid_request", str(exc)) from exc
+            code = str(exc) if str(exc) in ("seed_entities_invalid", "seed_entities_too_many", "seed_entity_not_found") else "invalid_request"
+            raise V1Error(400, code, str(exc)) from exc
         if updated.is_shared:
             def _log_mod() -> None:
                 conn = dbm.connect_existing(ctx.settings.db_file)

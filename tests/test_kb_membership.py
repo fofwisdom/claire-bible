@@ -17,6 +17,7 @@ from tests.kb_paths import step_up_headers
 from claire.core import ids
 from claire.api.server import create_app
 from claire.core.config import Settings
+from claire.ontology.base import normalize_name
 from claire.store import accounts as accounts_store
 from claire.store import auth_db
 from claire.store import db as dbm
@@ -54,8 +55,20 @@ def world(tmp_path: Path):
         conn.close()
     bearer = {name: bearer_headers(settings, account_id=account_id, scope="owner") for name, account_id in ACCOUNTS.items()}
     public = {name: ids.format_public_id((1 << 57) + account_id) for name, account_id in ACCOUNTS.items()}
+    manager = KnowledgeBaseManager(settings)
+    ann_personal = manager.define_kb("Ann home", account_id=2, is_personal=True)
+    conn = dbm.connect_existing(settings.db_file)
+    try:
+        for idx, name in enumerate(("Seoul", "Busan", "Tokyo")):
+            conn.execute(
+                "INSERT INTO entities (id, kb_id, type, name, norm_name, aliases, sources, created_at, updated_at) VALUES (?, ?, 'Concept', ?, ?, '[]', '[]', ?, ?)",
+                (f"ent_seed_{idx}", ann_personal.id, name, normalize_name(name), time.time(), time.time()),
+            )
+        conn.commit()
+    finally:
+        conn.close()
     with TestClient(create_app(settings=settings), base_url=PUBLIC_URL, follow_redirects=False) as client:
-        made = client.post("/kb", json={"label": "Cities", "knowledge_type": "real", "seed_entities": ["Seoul", "Busan"]}, headers=bearer["ann"])
+        made = client.post("/kb", json={"label": "Cities", "knowledge_type": "real", "seed_entities": [{"type": "Concept", "name": "Seoul"}, {"type": "Concept", "name": "Busan"}]}, headers=bearer["ann"])
         assert made.status_code == 201, made.text
         kb = made.json()["knowledge_base"]
 
@@ -97,14 +110,20 @@ def _set(world, **values) -> None:
 
 def test_create_and_settings_of_a_shared_knowledge_base(world) -> None:
     client, kb = world.client, world.kb
-    assert (kb["account_id"], kb["created_by_account_id"], kb["knowledge_type"], kb["join_policy"], kb["state"], kb["seed_entities"]) == (None, 2, "real", "approval", "active", ["Seoul", "Busan"])
+    expected_initial_seeds = [
+        {"type": "Concept", "name": "Seoul", "norm_name": "seoul", "aliases": []},
+        {"type": "Concept", "name": "Busan", "norm_name": "busan", "aliases": []},
+    ]
+    assert (kb["account_id"], kb["created_by_account_id"], kb["knowledge_type"], kb["join_policy"], kb["state"], kb["seed_entities"]) == (None, 2, "real", "approval", "active", expected_initial_seeds)
     assert _membership(world, "ann") == ("moderator", "active")
-    # The body of a create: the knowledge type is required; the join policy and the state are not for a create; at most 20 seed entities.
+    # The body of a create: the knowledge type is required; the join policy and the state are not for a create; at most 20 structured seed entities from DB pool.
     for body, error in (
         ({"label": "x"}, "knowledge_type_required"),
         ({"label": "x", "knowledge_type": "real", "join_policy": "open"}, "join_policy_not_at_create"),
-        ({"label": "x", "knowledge_type": "real", "seed_entities": [f"e{i}" for i in range(21)]}, "seed_entities_too_many"),
+        ({"label": "x", "knowledge_type": "real", "seed_entities": [{"type": "Concept", "name": f"e{i}"} for i in range(21)]}, "seed_entities_too_many"),
         ({"label": "x", "knowledge_type": "real", "seed_entities": "Seoul"}, "seed_entities_invalid"),
+        ({"label": "x", "knowledge_type": "real", "seed_entities": ["Seoul"]}, "seed_entities_invalid"),
+        ({"label": "x", "knowledge_type": "real", "seed_entities": [{"type": "Concept", "name": "NotInDbPool"}]}, "seed_entity_not_found"),
         ({"label": "x", "knowledge_type": "real", "is_public": False}, "a shared knowledge base is always public"),
         ({"label": 5, "knowledge_type": "real"}, "label_invalid"),
     ):
@@ -116,16 +135,14 @@ def test_create_and_settings_of_a_shared_knowledge_base(world) -> None:
 
     # Settings: the capability ``settings`` (moderator or admin).
     assert client.patch(f"{world.base}/", json={"label": "x"}, headers=world.bearer["ben"]).json() == {"error": "kb_capability_required"}
-    changed = client.patch(f"{world.base}/", json={"label": "World cities", "join_policy": "open", "seed_entities": ["Tokyo"], "knowledge_type": "fictional"}, headers=world.bearer["ann"])
+    changed = client.patch(f"{world.base}/", json={"label": "World cities", "join_policy": "open", "seed_entities": [{"type": "Concept", "name": "Tokyo"}], "knowledge_type": "fictional"}, headers=world.bearer["ann"])
     assert changed.status_code == 200, changed.text
     updated = changed.json()["knowledge_base"]
-    assert (updated["label"], updated["join_policy"], updated["seed_entities"], updated["knowledge_type"]) == ("World cities", "open", ["Tokyo"], "fictional")
+    assert (updated["label"], updated["join_policy"], updated["seed_entities"], updated["knowledge_type"]) == ("World cities", "open", [{"type": "Concept", "name": "Tokyo", "norm_name": "tokyo", "aliases": []}], "fictional")
     for body, error in (({"join_policy": "closed"}, "join_policy_invalid"), ({"knowledge_type": "x"}, "knowledge_type_invalid"), ({"state": "gone"}, "state_invalid"), ({"is_public": False}, "a shared knowledge base is always public"), ({"is_public": "no"}, "is_public_invalid")):
         refused = client.patch(f"{world.base}/", json=body, headers=world.bearer["ann"])
         assert (refused.status_code, refused.json()) == (400, {"error": error}), body
     # A setting of a shared knowledge base is not for a personal one.
-    manager = KnowledgeBaseManager(world.settings)
-    manager.define_kb("Ann home", account_id=2, is_personal=True)
     personal = client.patch("/@ann/", json={"join_policy": "open"}, headers=world.bearer["ann"])
     assert (personal.status_code, personal.json()) == (400, {"error": "kb_shared_only"})
     # The name of a personal knowledge base is interface text and does not change (2026-12-04).
@@ -136,8 +153,11 @@ def test_create_and_settings_of_a_shared_knowledge_base(world) -> None:
 
 
 def test_seed_entities_validation() -> None:
-    assert validate_seed_entities([" Seoul ", "Busan", "Seoul"]) == ("Seoul", "Busan")
-    for bad in (["", "x"], [1], "Seoul", ["x" * 201]):
+    assert validate_seed_entities([{"type": "Concept", "name": " Seoul "}, {"type": "Concept", "name": "Busan"}, {"type": "Concept", "name": "Seoul"}]) == (
+        {"type": "Concept", "name": "Seoul", "norm_name": "seoul", "aliases": []},
+        {"type": "Concept", "name": "Busan", "norm_name": "busan", "aliases": []},
+    )
+    for bad in ([""], ["Seoul"], [{"type": "", "name": "x"}], [{"type": "Concept", "name": ""}], [1], "Seoul", [{"type": "Concept", "name": "x" * 201}]):
         with pytest.raises(ValueError, match="seed_entities_invalid"):
             validate_seed_entities(bad)
 

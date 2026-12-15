@@ -154,25 +154,24 @@ def test_direct_contribution_list_and_withdraw(cli_world, capsys) -> None:
 
 def test_rule_dry_run_apply_and_never_contribute_flag(cli_world, capsys) -> None:
     world = cli_world
-    assert world.client.put("/api/admin/auto-contribution", json={"state": "on"}, headers=world.admin).status_code == 200
-    korea = world.client.post("/kb", json={"label": "Korea", "knowledge_type": "real", "seed_entities": ["Korea", "Seoul"]}, headers=world.admin).json()["knowledge_base"]
     match, blocked = _document(world, ADMIN, "match", KOREA), _document(world, ADMIN, "blocked", KOREA)
+    korea = world.client.post("/kb", json={"label": "Korea", "knowledge_type": "real", "seed_entities": [{"type": "Concept", "name": "Korea"}, {"type": "Concept", "name": "Seoul"}]}, headers=world.admin).json()["knowledge_base"]
     assert cli.main(["contribute", "block", blocked]) == 0
     assert "never contribute" in capsys.readouterr().out
     assert cli.main(["contribute", "blocks", "--json"]) == 0
     assert _json(capsys)["documents"] == [blocked]
-    rule = ["contribute", "rule", "set", "--state", "active", "--memberships", "on", "--mutual", "off", "--uploads", "off", "--no-themes"]
-    # Each field of the rule is necessary.
+    rule = ["contribute", "rule", "set", "--state", "active", "--seed", "Concept:Korea"]
+    # --state is required.
     with pytest.raises(SystemExit):
-        cli.main(rule[:-1])
+        cli.main(["contribute", "rule", "set"])
     # The dry run prints the plan and changes nothing.
     assert cli.main(rule) == 0
     dry = capsys.readouterr().out
     assert "Dry run: the rule sends 1 documents to 1 shared knowledge bases now." in dry and f"{korea['number']}  Korea (approved): 1 documents" in dry and match in dry and blocked not in dry
     assert "No change was made." in dry
     assert cli.main(["contribute", "rule", "show", "--json"]) == 0
-    assert _json(capsys) == {"server_switch": True, "rule": None}
-    # With --apply the rule is set and runs.
+    assert _json(capsys) == {"server_switch": False, "rule": None}
+    # With --apply the rule is set and runs even with remote server_switch off.
     assert cli.main([*rule, "--apply"]) == 0
     assert "The rule is set. The run made 1 contributions." in capsys.readouterr().out
     assert cli.main(["contribute", "rule", "show"]) == 0
@@ -185,3 +184,13 @@ def test_rule_dry_run_apply_and_never_contribute_flag(cli_world, capsys) -> None
     assert cli.main([*rule, "--apply", "--json"]) == 0
     applied = _json(capsys)
     assert (applied["applied"], applied["contributions"], [d["document"] for t in applied["targets"] for d in t["documents"]]) == (True, 1, [blocked])
+    # Excluded shared KBs and invalid seed/exclude options are handled cleanly.
+    assert cli.main(["contribute", "rule", "set", "--state", "active", "--seed", "badformat"]) == 1
+    assert "expected TYPE:NAME" in capsys.readouterr().err
+    assert cli.main(["contribute", "rule", "set", "--state", "active", "--seed", "Concept:Korea", "--exclude", "999999"]) == 1
+    assert "shared knowledge base not found" in capsys.readouterr().err
+    assert cli.main([*rule, "--exclude", korea["number"], "--apply", "--json"]) == 0
+    excluded_applied = _json(capsys)
+    assert excluded_applied["rule"]["excluded_kbs"] == [{"number": korea["number"], "label": "Korea"}]
+    assert cli.main(["contribute", "rule", "show", "--json"]) == 0
+    assert _json(capsys)["rule"]["excluded_kbs"] == [{"number": korea["number"], "label": "Korea"}]

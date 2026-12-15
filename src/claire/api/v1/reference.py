@@ -363,7 +363,7 @@ def _tag_for_account_route(path: str) -> str:
         return "Syndication"
     if path.startswith("/api/support/") or path == "/support/graph-bundle":
         return "Support"
-    if path.startswith(("/api/auto-rule", "/api/contributions", "/api/contribution-blocks", "/api/mutual-collaborations", "/api/reputation")):
+    if path.startswith(("/api/auto-rule", "/api/seed-entities", "/api/contributions", "/api/contribution-blocks", "/api/mutual-collaborations", "/api/reputation")):
         return "Collaboration"
     return "Workspace"
 

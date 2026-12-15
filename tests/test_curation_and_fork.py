@@ -27,7 +27,7 @@ def _number(world, account_id: int) -> str:  # noqa: F811
 @pytest.fixture
 def theme(world):  # noqa: F811
     """The theme ``Places`` holds ``Cities`` (of ann), ``Towns`` (of cho), and the public personal knowledge base of ben."""
-    towns = world.client.post("/kb", json={"label": "Towns", "knowledge_type": "real", "seed_entities": ["Seoul"]}, headers=world.cho).json()["knowledge_base"]
+    towns = world.client.post("/kb", json={"label": "Towns", "knowledge_type": "real"}, headers=world.cho).json()["knowledge_base"]
     members = (world.kb["id"], towns["id"], world.manager.personal_kb_for(BEN).id)
     conn = dbm.connect(world.settings.db_file)
     try:

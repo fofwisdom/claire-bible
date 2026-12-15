@@ -503,11 +503,17 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("PATCH", "/members/{account}"): _namespaced("owner", "people"),
     ("GET", "/moderation-log"): _namespaced("owner", "people"),
     ("HEAD", "/moderation-log"): _namespaced("owner", "people"),
+    ("GET", "/auto-denials"): _namespaced("owner", "people"),
+    ("HEAD", "/auto-denials"): _namespaced("owner", "people"),
+    ("PUT", "/auto-denials/{account}"): _namespaced("owner", "people"),
+    ("DELETE", "/auto-denials/{account}"): _namespaced("owner", "people"),
     # Themes (design Sections 8.2 and 8.3): the admin sees each theme, sets the thresholds, starts a run, and makes the adjustments.
     # Automatic contribution and mutual collaboration (design Sections 9.9, 9.10): the decisions of the person, so the scope is ``owner``. The handlers ask for a recent sign-in to turn the rule on, to make it wider, and to request or accept a mutual collaboration.
     # KNOWLEDGE_FEDERATION_DESIGN.md Section 8.3 rule 4: the shared knowledge bases of this server and of other servers near a subject, before an account makes a new one.
     ("GET", "/api/kb/similar"): _system("read", "none"),
     ("HEAD", "/api/kb/similar"): _system("read", "none"),
+    ("GET", "/api/seed-entities/search"): _system("read", "none"),
+    ("HEAD", "/api/seed-entities/search"): _system("read", "none"),
     ("GET", "/api/auto-rule"): _system("read", "none"),
     ("HEAD", "/api/auto-rule"): _system("read", "none"),
     ("PUT", "/api/auto-rule"): _system("owner", "none"),

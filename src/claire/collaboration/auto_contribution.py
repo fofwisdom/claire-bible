@@ -17,14 +17,17 @@ A candidate for a remote target has a score with the signature of the record (el
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 import time
+from collections.abc import Mapping
 from typing import Any
 
 from . import contributions, reputation, theme_judgement, worldview
 from .worldview import Worldview
 from ..core import ids
+from ..ontology.base import normalize_name
 from ..store import db as dbm
 from ..store import kb_collab
 from ..store import themes as themes_store
@@ -115,7 +118,9 @@ def targets(conn: sqlite3.Connection, account_id: int, rule: dict[str, Any]) -> 
     for theme_id in {_live_theme(conn, int(t)) for t in rule["theme_ids"]} - {None}:
         found.update(int(m["kb_id"]) for m in themes_store.theme_members(conn, theme_id))
     banned = set(kb_collab.account_memberships(conn, account_id, state="banned"))
-    return sorted(kb_id for kb_id in found if kb_id not in banned and _shared_kb(conn, kb_id) is not None)
+    denied = kb_collab.denied_kb_ids_for_account(conn, account_id)
+    excluded = {int(x) for x in (rule.get("excluded_kb_ids") or ())}
+    return sorted(kb_id for kb_id in found if kb_id not in banned and kb_id not in denied and kb_id not in excluded and _shared_kb(conn, kb_id) is not None)
 
 
 def _live_theme(conn: sqlite3.Connection, theme_id: int) -> int | None:
@@ -161,13 +166,254 @@ def _scorer(conn: sqlite3.Connection, matcher: theme_judgement.DocumentMatcher, 
 
 
 def _seed_names(raw: Any) -> list[str]:
-    import json
-
     try:
-        names = json.loads(raw or "[]")
+        items = json.loads(raw or "[]")
     except (TypeError, ValueError):
         return []
-    return [str(n) for n in names if isinstance(n, str) and n.strip()] if isinstance(names, list) else []
+    if not isinstance(items, list):
+        return []
+    out: list[str] = []
+    for item in items:
+        if isinstance(item, str) and item.strip():
+            out.append(item.strip())
+        elif isinstance(item, Mapping):
+            name = str(item.get("name") or "").strip()
+            if name:
+                out.append(name)
+    return out
+
+
+def _stored_seed_dicts(raw: Any) -> list[dict[str, Any]]:
+    try:
+        items = json.loads(raw or "[]") if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(items, list):
+        return []
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in items:
+        if not isinstance(item, Mapping):
+            continue
+        etype = str(item.get("type") or "").strip()
+        name = str(item.get("name") or "").strip()
+        norm = normalize_name(str(item.get("norm_name") or name))
+        if not etype or not name or not norm:
+            continue
+        key = (etype, norm)
+        if key in seen:
+            continue
+        seen.add(key)
+        aliases = [str(a).strip() for a in (item.get("aliases") or ()) if isinstance(a, str) and str(a).strip()]
+        out.append({"type": etype, "name": name, "norm_name": norm, "aliases": aliases})
+    return out
+
+
+def seed_terms(seed: Mapping[str, Any]) -> set[str]:
+    """Return all normalized lookup terms for a seed entity (name, norm_name, and aliases)."""
+    terms: set[str] = set()
+    name_norm = normalize_name(str(seed.get("name") or ""))
+    if name_norm:
+        terms.add(name_norm)
+    norm = normalize_name(str(seed.get("norm_name") or ""))
+    if norm:
+        terms.add(norm)
+    for alias in seed.get("aliases") or ():
+        anorm = normalize_name(str(alias))
+        if anorm:
+            terms.add(anorm)
+    return terms
+
+
+def seed_match_kind(user_seed: Mapping[str, Any], kb_seed: Mapping[str, Any]) -> str | None:
+    """Return ``'exact'`` or ``'alias'`` when two structured seed entities match under same-type bilateral matching, else None."""
+    if str(user_seed.get("type") or "") != str(kb_seed.get("type") or ""):
+        return None
+    u_norm = normalize_name(str(user_seed.get("norm_name") or user_seed.get("name") or ""))
+    k_norm = normalize_name(str(kb_seed.get("norm_name") or kb_seed.get("name") or ""))
+    if not u_norm or not k_norm:
+        return None
+    if u_norm == k_norm:
+        return "exact"
+    if seed_terms(user_seed) & seed_terms(kb_seed):
+        return "alias"
+    return None
+
+
+def _parse_aliases_json(raw: Any) -> list[str]:
+    try:
+        items = json.loads(raw or "[]")
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(items, list):
+        return []
+    return [str(a).strip() for a in items if isinstance(a, str) and str(a).strip()]
+
+
+def _merge_aliases(existing: list[str], extra: list[str], *, canonical_norm: str) -> list[str]:
+    out = list(existing)
+    seen = {canonical_norm} | {normalize_name(a) for a in out if normalize_name(a)}
+    for alias in extra:
+        anorm = normalize_name(alias)
+        if anorm and anorm not in seen:
+            seen.add(anorm)
+            out.append(alias)
+    return out
+
+
+def _matches_entity_query(entity: Mapping[str, Any], q_lower: str, q_norm: str) -> bool:
+    if not q_lower and not q_norm:
+        return True
+    name = str(entity.get("name") or "")
+    norm = str(entity.get("norm_name") or "")
+    if q_lower and q_lower in name.casefold():
+        return True
+    if q_norm and q_norm in norm:
+        return True
+    for alias in entity.get("aliases") or ():
+        if q_lower and q_lower in alias.casefold():
+            return True
+        anorm = normalize_name(alias)
+        if q_norm and anorm and q_norm in anorm:
+            return True
+    return False
+
+
+def _entity_match_rank(entity: Mapping[str, Any], q_lower: str, q_norm: str) -> int:
+    if not q_lower and not q_norm:
+        return 0
+    name_cf = str(entity.get("name") or "").casefold()
+    norm = str(entity.get("norm_name") or "")
+    if (q_lower and name_cf == q_lower) or (q_norm and norm == q_norm):
+        return 0
+    if (q_lower and name_cf.startswith(q_lower)) or (q_norm and norm.startswith(q_norm)):
+        return 1
+    if (q_lower and q_lower in name_cf) or (q_norm and q_norm in norm):
+        return 2
+    return 3
+
+
+def search_seed_entities(
+    conn: sqlite3.Connection,
+    *,
+    account_id: int,
+    scope: str,
+    query: str = "",
+    kb_id: int | None = None,
+    limit: int = 25,
+) -> list[dict[str, Any]]:
+    """Search canonical entities in the allowed DB pool for ``scope`` (``personal`` or ``shared``).
+
+    When ``scope == 'personal'``, ``matching_kb_count`` counts active, non-banned, non-denied shared KBs with a same-type exact or alias seed match (denied KBs are silently skipped).
+    """
+    if scope not in ("personal", "shared"):
+        raise ValueError("scope_invalid")
+    q_stripped = str(query or "").strip()
+    q_lower = q_stripped.casefold()
+    q_norm = normalize_name(q_stripped)
+    cap = max(1, min(50, int(limit)))
+
+    personal_row = conn.execute("SELECT id FROM knowledge_bases WHERE is_personal=1 AND account_id=?", (int(account_id),)).fetchone()
+    personal_kb_id = None if personal_row is None else int(personal_row[0])
+
+    if scope == "personal":
+        if personal_kb_id is None:
+            return []
+        merged: dict[tuple[str, str], dict[str, Any]] = {}
+        doc_counts: dict[tuple[str, str], int] = {}
+        for row in conn.execute("SELECT type, name, norm_name, aliases, sources FROM entities WHERE kb_id=?", (personal_kb_id,)).fetchall():
+            etype = str(row["type"] or "").strip()
+            name = str(row["name"] or "").strip()
+            norm = str(row["norm_name"] or "").strip() or normalize_name(name)
+            if not etype or not name or not norm:
+                continue
+            aliases = _parse_aliases_json(row["aliases"])
+            try:
+                src_list = json.loads(row["sources"] or "[]")
+                src_count = len(src_list) if isinstance(src_list, list) else 0
+            except (TypeError, ValueError):
+                src_count = 0
+            key = (etype, norm)
+            if key not in merged:
+                merged[key] = {"type": etype, "name": name, "norm_name": norm, "aliases": _merge_aliases([], aliases, canonical_norm=norm), "source": "personal_kb"}
+                doc_counts[key] = src_count
+            else:
+                merged[key]["aliases"] = _merge_aliases(merged[key]["aliases"], aliases, canonical_norm=norm)
+                doc_counts[key] = max(doc_counts[key], src_count)
+
+        filtered = [(key, item) for key, item in merged.items() if _matches_entity_query(item, q_lower, q_norm)]
+        if not filtered:
+            return []
+
+        banned = set(kb_collab.account_memberships(conn, account_id, state="banned"))
+        denied = kb_collab.denied_kb_ids_for_account(conn, account_id)
+        shared_seed_lists: list[list[dict[str, Any]]] = []
+        for kb_row in conn.execute("SELECT id, seed_entities FROM knowledge_bases WHERE COALESCE(is_personal, 0)=0 AND account_id IS NULL AND is_public=1 AND state='active' ORDER BY id").fetchall():
+            kid = int(kb_row["id"])
+            if kid in banned or kid in denied:
+                continue
+            seeds = _stored_seed_dicts(kb_row["seed_entities"])
+            if seeds:
+                shared_seed_lists.append(seeds)
+
+        results: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+        for key, item in filtered:
+            match_count = sum(1 for kb_seeds in shared_seed_lists if any(seed_match_kind(item, kb_seed) is not None for kb_seed in kb_seeds))
+            rank = (_entity_match_rank(item, q_lower, q_norm), -match_count, -doc_counts[key], item["name"].casefold(), item["type"], item["norm_name"])
+            results.append((rank, {**item, "matching_kb_count": match_count}))
+        results.sort(key=lambda pair: pair[0])
+        return [entry for _, entry in results[:cap]]
+
+    # scope == "shared"
+    pools: list[tuple[int, str, int]] = []  # (kb_id, source_label, priority)
+    seen_kbs: set[int] = set()
+    if kb_id is not None:
+        valid_shared = conn.execute("SELECT id FROM knowledge_bases WHERE id=? AND COALESCE(is_personal, 0)=0 AND account_id IS NULL", (int(kb_id),)).fetchone()
+        if valid_shared is not None:
+            pools.append((int(kb_id), "shared_kb", 0))
+            seen_kbs.add(int(kb_id))
+    if personal_kb_id is not None and personal_kb_id not in seen_kbs:
+        pools.append((personal_kb_id, "personal_kb", 1))
+        seen_kbs.add(personal_kb_id)
+    for row in conn.execute("SELECT id FROM knowledge_bases WHERE COALESCE(is_personal, 0)=0 AND account_id IS NULL AND is_public=1 AND state='active' ORDER BY id").fetchall():
+        kid = int(row[0])
+        if kid not in seen_kbs:
+            pools.append((kid, "public_kb", 2))
+            seen_kbs.add(kid)
+
+    merged_shared: dict[tuple[str, str], dict[str, Any]] = {}
+    priorities: dict[tuple[str, str], int] = {}
+    doc_counts_shared: dict[tuple[str, str], int] = {}
+    for kid, source_label, prio in pools:
+        for row in conn.execute("SELECT type, name, norm_name, aliases, sources FROM entities WHERE kb_id=?", (kid,)).fetchall():
+            etype = str(row["type"] or "").strip()
+            name = str(row["name"] or "").strip()
+            norm = str(row["norm_name"] or "").strip() or normalize_name(name)
+            if not etype or not name or not norm:
+                continue
+            aliases = _parse_aliases_json(row["aliases"])
+            try:
+                src_list = json.loads(row["sources"] or "[]")
+                src_count = len(src_list) if isinstance(src_list, list) else 0
+            except (TypeError, ValueError):
+                src_count = 0
+            key = (etype, norm)
+            if key not in merged_shared:
+                merged_shared[key] = {"type": etype, "name": name, "norm_name": norm, "aliases": _merge_aliases([], aliases, canonical_norm=norm), "source": source_label, "matching_kb_count": None}
+                priorities[key] = prio
+                doc_counts_shared[key] = src_count
+            else:
+                merged_shared[key]["aliases"] = _merge_aliases(merged_shared[key]["aliases"], aliases, canonical_norm=norm)
+                doc_counts_shared[key] = max(doc_counts_shared[key], src_count)
+
+    results_shared: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    for key, item in merged_shared.items():
+        if not _matches_entity_query(item, q_lower, q_norm):
+            continue
+        rank = (_entity_match_rank(item, q_lower, q_norm), priorities[key], -doc_counts_shared[key], item["name"].casefold(), item["type"], item["norm_name"])
+        results_shared.append((rank, item))
+    results_shared.sort(key=lambda pair: pair[0])
+    return [entry for _, entry in results_shared[:cap]]
 
 
 def personal_document_keys(conn: sqlite3.Connection, personal_kb_id: int) -> DocumentKeys:
@@ -326,12 +572,275 @@ def _any_document_passes(conn: sqlite3.Connection, personal_kb_id: int, target_t
     return False
 
 
+def _personal_entity_aliases(conn: sqlite3.Connection, personal_kb_id: int) -> dict[tuple[str, str], set[str]]:
+    """Map ``(entity_type, norm_name)`` of entities in the personal KB to normalized alias terms."""
+    out: dict[tuple[str, str], set[str]] = {}
+    for row in conn.execute("SELECT type, norm_name, aliases FROM entities WHERE kb_id=?", (int(personal_kb_id),)).fetchall():
+        key = (str(row["type"]), str(row["norm_name"]))
+        terms = out.setdefault(key, set())
+        for alias in _parse_aliases_json(row["aliases"]):
+            anorm = normalize_name(alias)
+            if anorm:
+                terms.add(anorm)
+    return out
+
+
+def _normalize_user_seeds(raw_seeds: Any) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in raw_seeds or ():
+        if not isinstance(item, Mapping):
+            continue
+        etype = str(item.get("type") or "").strip()
+        name = str(item.get("name") or "").strip()
+        norm = normalize_name(str(item.get("norm_name") or name))
+        if not etype or not name or not norm:
+            continue
+        key = (etype, norm)
+        if key in seen:
+            continue
+        seen.add(key)
+        aliases = [str(a).strip() for a in (item.get("aliases") or ()) if isinstance(a, str) and str(a).strip()]
+        out.append({"type": etype, "name": name, "norm_name": norm, "aliases": aliases})
+    return out
+
+
+def _bilateral_plan(
+    conn: sqlite3.Connection,
+    account_id: int,
+    rule: Mapping[str, Any],
+    *,
+    documents: list[str] | None = None,
+    now: float | None = None,
+    document_keys: DocumentKeys | None = None,
+) -> dict[str, Any]:
+    """Compute bilateral seed matching graph, matched KBs, eligible candidates, and executable local plan targets."""
+    user_seeds = _normalize_user_seeds(rule.get("seed_entities"))
+    if not user_seeds:
+        return {"edges": [], "matched_kbs": [], "candidates": [], "plan_targets": []}
+
+    personal = conn.execute("SELECT id FROM knowledge_bases WHERE is_personal=1 AND account_id=?", (int(account_id),)).fetchone()
+    personal_kb_id = None if personal is None else int(personal[0])
+    excluded_kb_ids = {int(x) for x in (rule.get("excluded_kb_ids") or ())}
+    denied_kb_ids = kb_collab.denied_kb_ids_for_account(conn, account_id)
+    banned_kb_ids = set(kb_collab.account_memberships(conn, account_id, state="banned"))
+    include_uploads = bool(rule.get("include_uploads"))
+
+    edges: list[dict[str, Any]] = []
+    matched_kb_entries: list[dict[str, Any]] = []
+    kb_meta: dict[int, dict[str, Any]] = {}
+
+    kb_rows = conn.execute(
+        "SELECT id, number, label, knowledge_type, effective_knowledge_type, seed_entities FROM knowledge_bases "
+        "WHERE COALESCE(is_personal, 0)=0 AND account_id IS NULL AND is_public=1 AND state='active' ORDER BY id"
+    ).fetchall()
+    for kb_row in kb_rows:
+        kb_id = int(kb_row["id"])
+        if kb_id in banned_kb_ids or kb_id in denied_kb_ids or kb_row["number"] is None:
+            continue
+        target_type = kb_row["effective_knowledge_type"] if kb_row["effective_knowledge_type"] in ("real", "fictional") else kb_row["knowledge_type"]
+        if target_type not in ("real", "fictional"):
+            continue
+        kb_seeds = _stored_seed_dicts(kb_row["seed_entities"])
+        if not kb_seeds:
+            continue
+        kb_number = ids.format_public_id(int(kb_row["number"]))
+        kb_label = str(kb_row["label"])
+        is_excluded = kb_id in excluded_kb_ids
+
+        matched_user_pairs: list[tuple[dict[str, Any], str]] = []
+        matched_kb_seeds_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+        for u_seed in user_seeds:
+            for k_seed in kb_seeds:
+                kind = seed_match_kind(u_seed, k_seed)
+                if kind is None:
+                    continue
+                edges.append(
+                    {
+                        "user_type": u_seed["type"],
+                        "user_name": u_seed["name"],
+                        "user_norm_name": u_seed["norm_name"],
+                        "kb_number": kb_number,
+                        "kb_label": kb_label,
+                        "kb_seed_type": k_seed["type"],
+                        "kb_seed_name": k_seed["name"],
+                        "kb_seed_norm_name": k_seed["norm_name"],
+                        "match_kind": kind,
+                        "excluded": is_excluded,
+                    }
+                )
+                matched_user_pairs.append((u_seed, kind))
+                k_key = (k_seed["type"], k_seed["norm_name"])
+                prev = matched_kb_seeds_by_key.get(k_key)
+                if prev is None or (prev["match_kind"] != "exact" and kind == "exact"):
+                    matched_kb_seeds_by_key[k_key] = {
+                        "type": k_seed["type"],
+                        "name": k_seed["name"],
+                        "norm_name": k_seed["norm_name"],
+                        "match_kind": kind,
+                    }
+
+        if not matched_user_pairs:
+            continue
+
+        membership = kb_collab.get_membership(conn, kb_id, account_id)
+        active_mem = membership is not None and membership["state"] == "active"
+        mode = "approved" if active_mem and membership["role"] in ("collaborator", "moderator") else ("direct" if active_mem else "pending")
+        entry = {
+            "number": kb_number,
+            "label": kb_label,
+            "knowledge_type": str(target_type),
+            "mode": mode,
+            "excluded": is_excluded,
+            "candidate_count": 0,
+            "matched_seeds": list(matched_kb_seeds_by_key.values()),
+        }
+        matched_kb_entries.append(entry)
+        if not is_excluded:
+            kb_meta[kb_id] = {
+                "entry": entry,
+                "kb_number": kb_number,
+                "kb_label": kb_label,
+                "target_type": str(target_type),
+                "mode": mode,
+                "matched_user_pairs": matched_user_pairs,
+            }
+
+    all_candidates: list[dict[str, Any]] = []
+    plan_targets: list[dict[str, Any]] = []
+    if not kb_meta or personal_kb_id is None:
+        return {"edges": edges, "matched_kbs": matched_kb_entries, "candidates": all_candidates, "plan_targets": plan_targets}
+
+    level = reputation.level(conn, account_id, now=now)
+    reputation_settings = reputation.read_settings(conn)
+    limit = reputation.auto_contribution_limit(reputation_settings, level)
+    settings = read_settings(conn)
+    run_limit = int(settings["auto_run_documents"]) if limit is None else min(int(settings["auto_run_documents"]), limit)
+    if run_limit <= 0:
+        return {"edges": edges, "matched_kbs": matched_kb_entries, "candidates": all_candidates, "plan_targets": plan_targets}
+
+    if document_keys is None:
+        document_keys = personal_document_keys(conn, personal_kb_id)
+    entity_aliases = _personal_entity_aliases(conn, personal_kb_id)
+    blocked = kb_collab.contribution_blocks(conn, account_id)
+
+    sql = "SELECT id, title, url, canonical_url, content_hash, source_type FROM documents WHERE kb_id=? AND hidden=0 AND coalesce(extraction_status, 'extracted') != 'pending'"
+    args: list[Any] = [personal_kb_id]
+    if documents is not None:
+        if not documents:
+            return {"edges": edges, "matched_kbs": matched_kb_entries, "candidates": all_candidates, "plan_targets": plan_targets}
+        sql += f" AND id IN ({', '.join('?' for _ in documents)})"
+        args.extend(documents)
+    doc_rows = conn.execute(sql, args).fetchall()
+
+    eligible_rows: list[sqlite3.Row] = []
+    for row in doc_rows:
+        doc_id = str(row["id"])
+        if doc_id in blocked or row["source_type"] == PASTED_TEXT:
+            continue
+        if not str(row["url"] or "").strip() and not include_uploads:
+            continue
+        eligible_rows.append(row)
+
+    for kb_id, meta in kb_meta.items():
+        target_type = meta["target_type"]
+        done = kb_collab.documents_contributed_to(conn, kb_id, account_id)
+        matched_user_pairs = meta["matched_user_pairs"]
+        user_seed_terms = [(u_seed, kind, seed_terms(u_seed)) for u_seed, kind in matched_user_pairs]
+
+        kb_docs: list[tuple[tuple[int, str], dict[str, Any], dict[str, Any]]] = []
+        for row in eligible_rows:
+            doc_id = str(row["id"])
+            if doc_id in done:
+                continue
+            doc_keys = document_keys.get(doc_id, {}).get(target_type, set())
+            if not doc_keys:
+                continue
+            doc_matched_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+            for u_seed, kind, u_terms in user_seed_terms:
+                u_type = u_seed["type"]
+                u_norm = u_seed["norm_name"]
+                hit_kind: str | None = None
+                for etype, enorm in doc_keys:
+                    if etype != u_type:
+                        continue
+                    if enorm == u_norm:
+                        hit_kind = kind
+                        break
+                    eterms = {enorm} | entity_aliases.get((etype, enorm), set())
+                    if eterms & u_terms:
+                        hit_kind = "alias"
+                if hit_kind is not None:
+                    u_key = (u_type, u_norm)
+                    prev = doc_matched_by_key.get(u_key)
+                    if prev is None or (prev["match_kind"] != "exact" and hit_kind == "exact"):
+                        doc_matched_by_key[u_key] = {
+                            "type": u_type,
+                            "name": u_seed["name"],
+                            "norm_name": u_norm,
+                            "match_kind": hit_kind,
+                        }
+            if not doc_matched_by_key:
+                continue
+            if contributions.find_duplicate(conn, kb_id, canonical_url=row["canonical_url"], content_hash=row["content_hash"]) is not None:
+                continue
+            by_url = bool(row["canonical_url"])
+            if dbm.is_tombstoned(conn, canonical_url=row["canonical_url"] if by_url else None, content_hash=None if by_url else row["content_hash"], kb_id=kb_id):
+                continue
+            try:
+                preview = contributions.transfer_preview(conn, source_kb_id=personal_kb_id, source_document_id=doc_id, target_type=target_type)
+            except contributions.ContributionError:
+                continue
+            if preview["refusal"] is not None:
+                continue
+            has_exact = any(m["match_kind"] == "exact" for m in doc_matched_by_key.values())
+            score_val = 1.0 if has_exact else 0.5
+            plan_doc = {"document": doc_id, "title": row["title"], "score": score_val, **preview}
+            cand_doc = {
+                "document": doc_id,
+                "title": row["title"],
+                "kb_number": meta["kb_number"],
+                "kb_label": meta["kb_label"],
+                "knowledge_type": target_type,
+                "mode": meta["mode"],
+                "matched_seeds": list(doc_matched_by_key.values()),
+                "kept_statements": int(preview["kept_statements"]),
+                "dropped_statements": int(preview["dropped_statements"]),
+            }
+            kb_docs.append(((0 if has_exact else 1, doc_id), plan_doc, cand_doc))
+
+        kb_docs.sort(key=lambda item: item[0])
+        selected = kb_docs[:run_limit]
+        if meta["mode"] == "pending":
+            room = reputation.pending_limit(reputation_settings, level) - kb_collab.pending_count(conn, kb_id=kb_id, account_id=account_id)
+            selected = selected[: max(room, 0)]
+        meta["entry"]["candidate_count"] = len(selected)
+        if selected:
+            plan_targets.append({"kb_id": kb_id, "mode": meta["mode"], "documents": [p for _, p, _ in selected]})
+            all_candidates.extend(c for _, _, c in selected)
+
+    return {"edges": edges, "matched_kbs": matched_kb_entries, "candidates": all_candidates, "plan_targets": plan_targets}
+
+
+def bilateral_matches(
+    conn: sqlite3.Connection,
+    account_id: int,
+    rule: Mapping[str, Any] | None,
+    *,
+    documents: list[str] | None = None,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """Return ``{"edges", "matched_kbs", "candidates"}`` for bilateral seed matching of ``account_id``."""
+    if rule is None:
+        return {"edges": [], "matched_kbs": [], "candidates": []}
+    result = _bilateral_plan(conn, account_id, rule, documents=documents, now=now)
+    return {"edges": result["edges"], "matched_kbs": result["matched_kbs"], "candidates": result["candidates"]}
+
+
 def plan(conn: sqlite3.Connection, account_id: int, rule: dict[str, Any], *, origin: str | None, documents: list[str] | None = None, now: float | None = None) -> list[dict[str, Any]]:
     """What a run of the rule sends now (also the dry run of Section 9.9 rule 6). It writes nothing.
 
-    A target of this server: ``{"kb_id", "mode", "documents": [...]}``. A target on another server (federation design Section 12.3): ``{"remote_id", "kb_iri", "server", "label", "url", "mode", "documents": [...]}``; ``origin`` is the canonical origin of this server, or None when it has none (then no remote target).
-    ``mode`` (rule 3): ``approved`` for a collaborator or a moderator (on another server: a grant in its term), ``direct`` for a member, ``pending`` for each other account, and ``closed`` for a remote target whose server accepts no automatic contributions now (a ``closed`` target is in the result with no documents, so that the dry run shows it). The reputation applies (Section 8.6): with ``low`` the rule is paused, and with ``limited`` a run sends fewer documents. The pending limit of the level also limits a ``pending`` target.
-    A candidate that the firewall refuses (``refusal`` of ``candidates``, KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9) is not in ``documents``, thus it does not take the place of a document that can go.
+    Local targets use bilateral seed matching (and do NOT check ``server_settings.kb_auto_contribution``). Remote targets on other servers (federation design Section 12.3) still use theme/membership rules.
     """
     personal = conn.execute("SELECT id FROM knowledge_bases WHERE is_personal=1 AND account_id=?", (int(account_id),)).fetchone()
     if personal is None:
@@ -343,32 +852,36 @@ def plan(conn: sqlite3.Connection, account_id: int, rule: dict[str, Any], *, ori
     run_limit = int(settings["auto_run_documents"]) if limit is None else min(int(settings["auto_run_documents"]), limit)
     if run_limit <= 0:
         return []
-    matcher = theme_judgement.DocumentMatcher.load(conn)
     document_keys: DocumentKeys | None = None
-    out = []
-    for kb_id in targets(conn, account_id, rule):
-        if document_keys is None:
-            document_keys = personal_document_keys(conn, int(personal[0]))  # one read for all targets of the run
-        membership = kb_collab.get_membership(conn, kb_id, account_id)
-        active = membership is not None and membership["state"] == "active"
-        mode = "approved" if active and membership["role"] in ("collaborator", "moderator") else ("direct" if active else "pending")
-        found = _passing(candidates(conn, account_id=account_id, personal_kb_id=int(personal[0]), kb_id=kb_id, include_uploads=bool(rule["include_uploads"]), documents=documents, matcher=matcher, settings=settings, document_keys=document_keys))[:run_limit]
-        if mode == "pending":
-            room = reputation.pending_limit(reputation_settings, level) - kb_collab.pending_count(conn, kb_id=kb_id, account_id=account_id)
-            found = found[: max(room, 0)]
-        if found:
-            out.append({"kb_id": kb_id, "mode": mode, "documents": found})
+    out: list[dict[str, Any]] = []
+    if _normalize_user_seeds(rule.get("seed_entities")):
+        document_keys = personal_document_keys(conn, int(personal[0]))
+        out.extend(_bilateral_plan(conn, account_id, rule, documents=documents, now=now, document_keys=document_keys)["plan_targets"])
+    elif switch_on(conn) and (rule.get("to_memberships") or rule.get("to_mutual") or rule.get("theme_ids")):
+        matcher = theme_judgement.DocumentMatcher.load(conn)
+        for kb_id in targets(conn, account_id, rule):
+            if document_keys is None:
+                document_keys = personal_document_keys(conn, int(personal[0]))
+            membership = kb_collab.get_membership(conn, kb_id, account_id)
+            active = membership is not None and membership["state"] == "active"
+            mode = "approved" if active and membership["role"] in ("collaborator", "moderator") else ("direct" if active else "pending")
+            found = _passing(candidates(conn, account_id=account_id, personal_kb_id=int(personal[0]), kb_id=kb_id, include_uploads=bool(rule["include_uploads"]), documents=documents, matcher=matcher, settings=settings, document_keys=document_keys))[:run_limit]
+            if mode == "pending":
+                room = reputation.pending_limit(reputation_settings, level) - kb_collab.pending_count(conn, kb_id=kb_id, account_id=account_id)
+                found = found[: max(room, 0)]
+            if found:
+                out.append({"kb_id": kb_id, "mode": mode, "documents": found})
     if remote_state(conn, account_id, origin) != "on":
         return out
     from ..federation.knowledge import grants, offers, remote_kbs
 
+    matcher = theme_judgement.DocumentMatcher.load(conn)
     ts = time.time() if now is None else now
     for record in remote_targets(conn, account_id, rule, now=ts):
         if getattr(record, "firewall_blocked", False):
             continue
         target = {"remote_id": record.id, "kb_iri": record.iri, "server": record.domain, "label": record.label, "url": record.url}
         if remote_kbs.accepts_automatic(record) is False:
-            # The dry run shows a closed target only when a document could go to it: for a ``real`` target, a minimum of one visible document passes the projection (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9).
             if record.knowledge_type == "real" and not _any_document_passes(conn, int(personal[0]), "real"):
                 continue
             out.append({**target, "mode": "closed", "documents": []})
@@ -378,7 +891,6 @@ def plan(conn: sqlite3.Connection, account_id: int, rule: dict[str, Any], *, ori
         mode = "approved" if grants.capability_for(conn, account_id=account_id, kb_iri=record.iri, now=ts) is not None else "pending"
         found = _passing(remote_candidates(conn, account_id=account_id, personal_kb_id=int(personal[0]), record=record, include_uploads=bool(rule["include_uploads"]), documents=documents, matcher=matcher, settings=settings, document_keys=document_keys))[:run_limit]
         if mode == "pending":
-            # The pending limit of the sender counts the offers to that knowledge base that wait for an answer (federation implementation Section 13.8 item 4).
             room = reputation.pending_limit(reputation_settings, level) - offers.pending_outbound(conn, account_id=account_id, kb_iri=record.iri)
             found = found[: max(room, 0)]
         if found:
@@ -387,12 +899,10 @@ def plan(conn: sqlite3.Connection, account_id: int, rule: dict[str, Any], *, ori
 
 
 def run_account(conn: sqlite3.Connection, account_id: int, *, origin: str | None, documents: list[str] | None = None, now: float | None = None) -> int:
-    """One run of the rule of an account. Return the count of new contributions and of the offers that went to other servers. Each contribution and each offer is its own transaction (a commit after each one); the caller runs the merge jobs.
+    """One run of the rule of an account. Return the count of new contributions and of the offers that went to other servers.
 
-    Nothing runs while the server switch is off, without an active rule, or for an account that is not active. ``origin``: the canonical origin of this server (``contributions.canonical_origin``), or None when it has none; then the run has no target on another server. A remote target gets one ``Offer`` with ``claire:automatic`` for each candidate (``offers.send`` with no submission item); a ``closed`` target gets none.
+    Local bilateral seed auto-contribution runs regardless of ``server_settings.kb_auto_contribution``. Remote federated offers still require ``switch_on(conn)``.
     """
-    if not switch_on(conn):
-        return 0
     rule = kb_collab.get_auto_rule(conn, account_id)
     if rule is None or rule["state"] != "active":
         return 0
@@ -401,10 +911,12 @@ def run_account(conn: sqlite3.Connection, account_id: int, *, origin: str | None
         return 0
     ts = time.time() if now is None else now
     personal = conn.execute("SELECT id FROM knowledge_bases WHERE is_personal=1 AND account_id=?", (int(account_id),)).fetchone()
+    remote_enabled = switch_on(conn)
     made = 0
     for target in plan(conn, account_id, rule, origin=origin, documents=documents, now=ts):
         if "remote_id" in target:
-            made += _send_remote(conn, account_id=int(account_id), personal_kb_id=int(personal[0]), target=target, origin=origin, now=ts)
+            if remote_enabled:
+                made += _send_remote(conn, account_id=int(account_id), personal_kb_id=int(personal[0]), target=target, origin=origin, now=ts)
             continue
         for candidate in target["documents"]:
             try:
@@ -446,9 +958,7 @@ def _send_remote(conn: sqlite3.Connection, *, account_id: int, personal_kb_id: i
 
 
 def run_all(conn: sqlite3.Connection, *, origin: str | None, now: float | None = None) -> int:
-    """A run for each account with an active rule (after a judgement run, and when a shared knowledge base gets a signature or seed entities). A failure of one account does not stop the others. ``origin`` as in ``run_account``."""
-    if not switch_on(conn):
-        return 0
+    """A run for each account with an active rule (after a judgement run, and when a shared knowledge base gets seed entities). A failure of one account does not stop the others. ``origin`` as in ``run_account``."""
     made = 0
     for account_id in kb_collab.accounts_with_active_rule(conn):
         try:

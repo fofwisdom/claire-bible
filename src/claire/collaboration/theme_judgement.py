@@ -43,7 +43,7 @@ RUN_INTERVAL_SECONDS = 24 * 60 * 60
 RUN_NEW_DOCUMENTS = 20
 
 # Admin settings in ``server_settings`` (CT25). The defaults are not calibrated: see the module text.
-SETTINGS = {"theme_match_threshold": 0.25, "document_match_threshold": 0.5, "seed_match_threshold": 0.5}
+SETTINGS = {"theme_match_threshold": 0.25, "document_match_threshold": 0.5}
 LAST_RUN_KEY = "theme_judgement_last_run"
 
 

@@ -13,13 +13,14 @@ import sqlite3
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
 from ..core import ids
 from ..core.config import ROOT, Settings, get_settings
+from ..ontology.base import normalize_name
 from . import db as dbm
 from . import permalinks
 from . import themes as _themes_store
@@ -144,8 +145,8 @@ class KnowledgeBaseInfo:
     join_policy: str = "approval"
     state: str = "active"
     archived_at: float | None = None
-    # Seed entities (design Section 8.5): names, at most ``MAX_SEED_ENTITIES``.
-    seed_entities: tuple[str, ...] = ()
+    # Seed entities (bilateral auto-contribution): canonical dicts {"type", "name", "norm_name", "aliases"}, at most MAX_SEED_ENTITIES.
+    seed_entities: tuple[dict[str, Any], ...] = ()
     # v16(§13.2). 외부 번호(항상 >= 2^56, §7.2). 내부 ``id``는 내부 키로 남는다(K9).
     number: int | None = None
     # 공개 상태 변경·문서 purge 때 올린다. 열람 capability URL을 즉시 무효화한다(§5.2).
@@ -272,33 +273,160 @@ MAX_SEED_ENTITIES = 20
 MAX_SEED_ENTITY_LENGTH = 200
 
 
-def validate_seed_entities(value: Any) -> tuple[str, ...]:
-    """Seed entities of a shared knowledge base (design Sections 8.5 and 10.1): a list of names, at most 20, without duplicates. Else ``ValueError`` with a code."""
+def _clean_seed_aliases(raw_aliases: Any, *, canonical_norm: str) -> list[str]:
+    if raw_aliases is None:
+        return []
+    if not isinstance(raw_aliases, (list, tuple)):
+        raise ValueError("seed_entities_invalid")
+    aliases: list[str] = []
+    seen_norms: set[str] = {canonical_norm}
+    for raw in raw_aliases:
+        if not isinstance(raw, str):
+            raise ValueError("seed_entities_invalid")
+        cleaned = raw.strip()
+        if not cleaned or len(cleaned) > MAX_SEED_ENTITY_LENGTH:
+            continue
+        anorm = normalize_name(cleaned)
+        if not anorm or anorm in seen_norms:
+            continue
+        seen_norms.add(anorm)
+        aliases.append(cleaned)
+    return aliases
+
+
+def validate_seed_entities(value: Any) -> tuple[dict[str, Any], ...]:
+    """Validate structured seed entities: list of ``{"type", "name", ...}`` dicts, at most 20, deduplicated by ``(type, norm_name)``."""
     if not isinstance(value, (list, tuple)):
         raise ValueError("seed_entities_invalid")
-    names: list[str] = []
+    seeds: list[dict[str, Any]] = []
+    seen_keys: set[tuple[str, str]] = set()
     for item in value:
-        if not isinstance(item, str):
+        if not isinstance(item, Mapping):
             raise ValueError("seed_entities_invalid")
-        name = item.strip()
-        if not name or len(name) > MAX_SEED_ENTITY_LENGTH:
+        raw_type = item.get("type")
+        raw_name = item.get("name")
+        if not isinstance(raw_type, str) or not isinstance(raw_name, str):
             raise ValueError("seed_entities_invalid")
-        if name not in names:
-            names.append(name)
-    if len(names) > MAX_SEED_ENTITIES:
+        etype = raw_type.strip()
+        name = raw_name.strip()
+        if not etype or len(etype) > MAX_SEED_ENTITY_LENGTH or not name or len(name) > MAX_SEED_ENTITY_LENGTH:
+            raise ValueError("seed_entities_invalid")
+        norm = normalize_name(name)
+        if not norm:
+            raise ValueError("seed_entities_invalid")
+        if "norm_name" in item and item["norm_name"] is not None:
+            if not isinstance(item["norm_name"], str) or not normalize_name(item["norm_name"]):
+                raise ValueError("seed_entities_invalid")
+        aliases = _clean_seed_aliases(item.get("aliases"), canonical_norm=norm)
+        key = (etype, norm)
+        if key not in seen_keys:
+            seen_keys.add(key)
+            seeds.append({"type": etype, "name": name, "norm_name": norm, "aliases": aliases})
+    if len(seeds) > MAX_SEED_ENTITIES:
         raise ValueError("seed_entities_too_many")
-    return tuple(names)
+    return tuple(seeds)
 
 
-def _stored_seed_entities(raw: Any) -> tuple[str, ...]:
-    """The stored JSON list. A value that is not a list of strings is a defect of the data: it reads as no seed entity and the log gets a warning."""
+def allowed_seed_kb_ids(
+    conn: sqlite3.Connection,
+    *,
+    account_id: int | None,
+    target_kb_id: int | None = None,
+    personal_only: bool = False,
+) -> list[int]:
+    """Return allowed KB IDs (in priority order) for resolving seed entities from DB."""
+    kb_ids: list[int] = []
+    if not personal_only and target_kb_id is not None:
+        kb_ids.append(int(target_kb_id))
+    if account_id is not None:
+        row = conn.execute("SELECT id FROM knowledge_bases WHERE is_personal=1 AND account_id=?", (int(account_id),)).fetchone()
+        if row is not None and int(row[0]) not in kb_ids:
+            kb_ids.append(int(row[0]))
+    if personal_only:
+        return kb_ids
+    for row in conn.execute("SELECT id FROM knowledge_bases WHERE COALESCE(is_personal, 0)=0 AND account_id IS NULL AND is_public=1 AND state='active' ORDER BY id").fetchall():
+        kid = int(row[0])
+        if kid not in kb_ids:
+            kb_ids.append(kid)
+    return kb_ids
+
+
+def resolve_seed_entities(conn: sqlite3.Connection, value: Any, *, allowed_kb_ids: Sequence[int]) -> tuple[dict[str, Any], ...]:
+    """Validate seed entity inputs and resolve canonical ``{"type", "name", "norm_name", "aliases"}`` strictly from the allowed DB entity pool."""
+    validated = validate_seed_entities(value)
+    if not validated:
+        return ()
+    pool = list(dict.fromkeys(int(k) for k in allowed_kb_ids))
+    if not pool:
+        raise ValueError("seed_entity_not_found")
+    priority = {kb_id: idx for idx, kb_id in enumerate(pool)}
+    marks = ", ".join("?" for _ in pool)
+    resolved: list[dict[str, Any]] = []
+    for seed in validated:
+        rows = conn.execute(
+            f"SELECT kb_id, type, name, norm_name, aliases FROM entities WHERE kb_id IN ({marks}) AND type=? AND norm_name=?",
+            (*pool, seed["type"], seed["norm_name"]),
+        ).fetchall()
+        if not rows:
+            raise ValueError("seed_entity_not_found")
+        rows.sort(key=lambda r: (priority[int(r["kb_id"])], str(r["name"])))
+        primary = rows[0]
+        canonical_type = str(primary["type"]).strip()
+        canonical_name = str(primary["name"]).strip()
+        canonical_norm = str(primary["norm_name"]).strip() or seed["norm_name"]
+        merged_aliases: list[str] = []
+        seen_norms: set[str] = {canonical_norm}
+        for row in rows:
+            try:
+                raw_list = json.loads(row["aliases"] or "[]")
+            except (TypeError, ValueError):
+                raw_list = []
+            if not isinstance(raw_list, list):
+                continue
+            for raw_alias in raw_list:
+                if not isinstance(raw_alias, str):
+                    continue
+                cleaned = raw_alias.strip()
+                anorm = normalize_name(cleaned)
+                if cleaned and len(cleaned) <= MAX_SEED_ENTITY_LENGTH and anorm and anorm not in seen_norms:
+                    seen_norms.add(anorm)
+                    merged_aliases.append(cleaned)
+        resolved.append({"type": canonical_type, "name": canonical_name, "norm_name": canonical_norm, "aliases": merged_aliases})
+    return tuple(resolved)
+
+
+def _stored_seed_entities(raw: Any) -> tuple[dict[str, Any], ...]:
+    """Read stored structured seed entities from JSON; ignore legacy bare strings cleanly."""
     if raw in (None, "", "[]"):
         return ()
     try:
-        return validate_seed_entities(json.loads(raw))
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
     except (ValueError, TypeError):
-        log.warning("knowledge_bases.seed_entities has a value that is not a list of names; it reads as empty")
+        log.warning("knowledge_bases.seed_entities has invalid JSON; it reads as empty")
         return ()
+    if not isinstance(parsed, list):
+        log.warning("knowledge_bases.seed_entities has a value that is not a list; it reads as empty")
+        return ()
+    dict_items = [item for item in parsed if isinstance(item, Mapping)]
+    if not dict_items:
+        return ()
+    out: list[dict[str, Any]] = []
+    seen_keys: set[tuple[str, str]] = set()
+    for item in dict_items:
+        try:
+            validated = validate_seed_entities([item])
+        except ValueError:
+            continue
+        if not validated:
+            continue
+        entry = validated[0]
+        key = (entry["type"], entry["norm_name"])
+        if key not in seen_keys:
+            seen_keys.add(key)
+            out.append(entry)
+        if len(out) >= MAX_SEED_ENTITIES:
+            break
+    return tuple(out)
 
 
 def _row_to_theme(row: Any, default_db_path: str) -> KnowledgeBaseInfo:
@@ -890,7 +1018,7 @@ class KnowledgeBaseManager:
         - ``is_personal=True``: the one personal knowledge base of ``account_id`` (CT1). It has no knowledge type.
         - Else a shared knowledge base (CT2, CT3): it has no owner, is public, and needs ``knowledge_type`` (``real`` or ``fictional``, CT12; there is no default). ``account_id`` is the founder: it becomes ``created_by_account_id`` and the first moderator (CT8). Labels need not be unique.
         """
-        seeds: tuple[str, ...] = ()
+        seeds: tuple[dict[str, Any], ...] = ()
         if is_personal:
             if knowledge_type is not None:
                 raise ValueError("a personal knowledge base has no knowledge type")

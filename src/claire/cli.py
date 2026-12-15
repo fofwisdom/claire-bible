@@ -1009,28 +1009,42 @@ def cmd_contribute(args) -> int:
             return 0
 
         if action == "rule":
+            from .store.knowledge_base import allowed_seed_kb_ids, resolve_seed_entities
+
             def _rule_view(rule: dict | None) -> dict | None:
                 if rule is None:
                     return None
                 rule_themes = [themes_store.get_theme(conn, theme_id) for theme_id in rule["theme_ids"]]
+                excluded_kbs = []
+                for kid in rule.get("excluded_kb_ids") or ():
+                    try:
+                        kb = manager.get_kb(int(kid))
+                    except Exception:
+                        continue
+                    if kb.is_shared and kb.number is not None:
+                        excluded_kbs.append({"number": ids.format_public_id(kb.number), "label": kb.label})
                 return {
                     "state": rule["state"],
+                    "include_uploads": bool(rule["include_uploads"]),
+                    "seed_entities": list(rule.get("seed_entities") or ()),
+                    "excluded_kbs": excluded_kbs,
                     "memberships": bool(rule["to_memberships"]),
                     "mutual": bool(rule["to_mutual"]),
-                    "include_uploads": bool(rule["include_uploads"]),
                     "themes": [{"number": ids.format_public_id(int(t["number"])), "label": t["label"]} for t in rule_themes if t is not None],
                     "activated_at": rule.get("activated_at"),
                 }
 
             def _print_rule(view: dict | None, switch: bool) -> None:
-                print(f"Automatic contribution of this server: {'on' if switch else 'off (no run starts while it is off)'}")
+                print(f"Remote federated auto-contribution switch: {'on' if switch else 'off'}")
                 if view is None:
                     print("The admin account has no automatic rule.")
                     return
                 print(f"State:       {view['state']}")
+                print(f"Seeds:       " + (", ".join(f"{s_item['type']}:{s_item['name']}" for s_item in view["seed_entities"]) or "none"))
+                print(f"Excluded:    " + (", ".join(f"{k['number']} ({k['label']})" for k in view["excluded_kbs"]) or "none"))
+                print(f"Uploads:     {'on' if view['include_uploads'] else 'off'}")
                 print(f"Memberships: {'on' if view['memberships'] else 'off'}")
                 print(f"Mutual:      {'on' if view['mutual'] else 'off'}")
-                print(f"Uploads:     {'on' if view['include_uploads'] else 'off'}")
                 print("Themes:      " + (", ".join(f"{t['number']} ({t['label']})" for t in view["themes"]) or "none"))
 
             switch = auto_contribution.switch_on(conn)
@@ -1042,13 +1056,42 @@ def cmd_contribute(args) -> int:
                     _print_rule(view, switch)
                 return 0
             # set
+            raw_seeds = []
+            for spec in args.seed or []:
+                if ":" not in spec:
+                    return _fail(f"invalid seed specification {spec!r}; expected TYPE:NAME")
+                etype, ename = spec.split(":", 1)
+                raw_seeds.append({"type": etype.strip(), "name": ename.strip()})
+            try:
+                pool = allowed_seed_kb_ids(conn, account_id=account_id, personal_only=True)
+                resolved_seeds = list(resolve_seed_entities(conn, raw_seeds, allowed_kb_ids=pool))
+            except ValueError as exc:
+                return _fail(str(exc))
+            excluded_kb_ids: list[int] = []
+            for ref in args.exclude or []:
+                try:
+                    ex_kb = manager.get_kb_by_reference(ref)
+                except Exception:
+                    return _fail(f"shared knowledge base not found: {ref}")
+                if not ex_kb.is_shared:
+                    return _fail(f"shared knowledge base not found: {ref}")
+                if ex_kb.id not in excluded_kb_ids:
+                    excluded_kb_ids.append(ex_kb.id)
             theme_ids = []
             for reference in args.theme or []:
                 theme = _active_theme(reference)
                 if theme is None:
                     return 1
                 theme_ids.append(int(theme["id"]))
-            rule = {"state": args.state, "to_memberships": args.memberships == "on", "to_mutual": args.mutual == "on", "include_uploads": args.uploads == "on", "theme_ids": sorted(set(theme_ids))}
+            rule = {
+                "state": args.state,
+                "to_memberships": args.memberships == "on",
+                "to_mutual": args.mutual == "on",
+                "include_uploads": args.uploads == "on",
+                "theme_ids": sorted(set(theme_ids)),
+                "seed_entities": resolved_seeds,
+                "excluded_kb_ids": excluded_kb_ids,
+            }
             # The dry run (design Section 9.9 rule 6): the documents that the rule sends now to each target. A paused rule sends nothing.
             # A target on another server (federation design Section 12.3) has the address of its actor and its server in place of the number of a knowledge base of this server.
             from .collaboration.contributions import canonical_origin
@@ -1082,8 +1125,6 @@ def cmd_contribute(args) -> int:
                         print(f"    {doc['document']}  score {doc['score']:.2f}  {doc['title'] or ''}")
             if not args.apply:
                 print("No change was made. To set the rule, run the command again with the option --apply.")
-                if not switch:
-                    print("The automatic contribution of this server is off. No run starts while it is off.")
                 return 0
             _print_rule(view, switch)
             print(f"The rule is set. The run made {made} contributions.")
@@ -6249,12 +6290,14 @@ def build_parser() -> argparse.ArgumentParser:
     pct_rule_sub = pct_rule.add_subparsers(dest="rule_action", required=True)
     pct_rule_show = pct_rule_sub.add_parser("show", help="show the automatic rule", description="Show the automatic rule and the switch of the server.")
     pct_rule_show.add_argument("--json", action="store_true", help="output in JSON format")
-    pct_rule_set = pct_rule_sub.add_parser("set", help="set the automatic rule (default: dry run)", description="Set the automatic rule. Each field is necessary. Without the option --apply, the command prints the documents that the rule sends now to each target and changes nothing.")
+    pct_rule_set = pct_rule_sub.add_parser("set", help="set the automatic rule (default: dry run)", description="Set the automatic rule. Without the option --apply, the command prints the documents that the rule sends now to each target and changes nothing.")
     pct_rule_set.add_argument("--state", required=True, choices=("active", "paused"), help="state of the rule")
-    pct_rule_set.add_argument("--memberships", required=True, choices=("on", "off"), help="send to the shared knowledge bases where the account is an active member")
-    pct_rule_set.add_argument("--mutual", required=True, choices=("on", "off"), help="send to the shared knowledge bases that a mutual collaborator founded")
-    pct_rule_set.add_argument("--uploads", required=True, choices=("on", "off"), help="include the documents from uploaded files")
-    pct_rule_themes = pct_rule_set.add_mutually_exclusive_group(required=True)
+    pct_rule_set.add_argument("--seed", action="append", help="seed entity in TYPE:NAME form from the personal knowledge base (repeatable)")
+    pct_rule_set.add_argument("--exclude", action="append", help="shared knowledge base number to exclude (repeatable)")
+    pct_rule_set.add_argument("--memberships", default="off", choices=("on", "off"), help="send to the shared knowledge bases where the account is an active member")
+    pct_rule_set.add_argument("--mutual", default="off", choices=("on", "off"), help="send to the shared knowledge bases that a mutual collaborator founded")
+    pct_rule_set.add_argument("--uploads", default="off", choices=("on", "off"), help="include the documents from uploaded files")
+    pct_rule_themes = pct_rule_set.add_mutually_exclusive_group(required=False)
     pct_rule_themes.add_argument("--theme", action="append", help="number of a theme whose shared knowledge bases are targets (give the option again for each theme)")
     pct_rule_themes.add_argument("--no-themes", action="store_true", help="the rule follows no theme")
     pct_rule_set.add_argument("--apply", action="store_true", help="set the rule and run it (default: dry run)")

@@ -165,8 +165,22 @@ def wv_world(tmp_path: Path) -> Iterator[_World]:
 
         alice_kb = mgr.define_kb("Alice Personal", is_personal=True, is_public=False, account_id=alice.id)
         bob_kb = mgr.define_kb("Bob Personal", is_personal=True, is_public=False, account_id=bob.id)
-        shared_real = mgr.define_kb("Real Science KB", description="Real KB", knowledge_type="real", is_public=True, account_id=alice.id, seed_entities=["Physics", "Quantum", "London", "Optics"])
-        shared_fic = mgr.define_kb("Fictional Lore KB", description="Fic KB", knowledge_type="fictional", is_public=True, account_id=alice.id, seed_entities=["Eldoria", "갑"])
+        shared_real = mgr.define_kb(
+            "Real Science KB",
+            description="Real KB",
+            knowledge_type="real",
+            is_public=True,
+            account_id=alice.id,
+            seed_entities=[{"type": "Concept", "name": name} for name in ("Physics", "Quantum", "London", "Optics")],
+        )
+        shared_fic = mgr.define_kb(
+            "Fictional Lore KB",
+            description="Fic KB",
+            knowledge_type="fictional",
+            is_public=True,
+            account_id=alice.id,
+            seed_entities=[{"type": "Concept", "name": name} for name in ("Eldoria", "갑")],
+        )
 
         real_theme = themes_store.create_theme(conn, label="Real Theme", description="Real", knowledge_type="real")
         themes_store.update_theme(conn, int(real_theme["id"]), state="active")

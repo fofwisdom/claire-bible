@@ -1,6 +1,6 @@
 """Store of the collaboration in shared knowledge bases (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 11.2, unit CT-1).
 
-Only this module reads and writes the tables ``kb_memberships``, ``kb_contributions``, ``kb_contribution_revisions``, ``kb_submissions``, ``kb_submission_items``, ``kb_auto_rules``, ``kb_auto_rule_themes``, ``kb_contribution_blocks``, ``kb_mutual_collaborations``, ``kb_moderation_log``, ``kb_worldview_overrides``, and ``account_reputation`` (store boundary RD27 R2).
+Only this module reads and writes the tables ``kb_memberships``, ``kb_contributions``, ``kb_contribution_revisions``, ``kb_submissions``, ``kb_submission_items``, ``kb_auto_rules``, ``kb_auto_rule_themes``, ``kb_auto_rule_seeds``, ``kb_auto_rule_excluded_kbs``, ``kb_auto_contribution_denials``, ``kb_contribution_blocks``, ``kb_mutual_collaborations``, ``kb_moderation_log``, ``kb_worldview_overrides``, and ``account_reputation`` (store boundary RD27 R2).
 
 The functions do not commit: the caller sets the transaction boundary.
 """
@@ -575,17 +575,48 @@ def pending_count(conn: sqlite3.Connection, *, kb_id: int, account_id: int) -> i
 
 
 def get_auto_rule(conn: sqlite3.Connection, account_id: int) -> dict[str, Any] | None:
-    """The automatic rule of an account, with the IDs of its themes, or None."""
+    """The automatic rule of an account, with its theme IDs, structured seed entities, and excluded shared KB IDs, or None."""
     keys = ("account_id", "state", "to_memberships", "to_mutual", "include_uploads", "activated_at", "updated_at")
     row = conn.execute(f"SELECT {', '.join(keys)} FROM kb_auto_rules WHERE account_id=?", (int(account_id),)).fetchone()
     if row is None:
         return None
     rule = dict(zip(keys, tuple(row)))
     rule["theme_ids"] = [int(r[0]) for r in conn.execute("SELECT theme_id FROM kb_auto_rule_themes WHERE account_id=? ORDER BY theme_id", (int(account_id),))]
+    seed_rows = conn.execute("SELECT entity_type, entity_name, norm_name, aliases FROM kb_auto_rule_seeds WHERE account_id=? ORDER BY rowid", (int(account_id),)).fetchall()
+    seeds: list[dict[str, Any]] = []
+    for srow in seed_rows:
+        try:
+            aliases = json.loads(srow["aliases"] or "[]")
+        except (TypeError, ValueError):
+            aliases = []
+        if not isinstance(aliases, list):
+            aliases = []
+        seeds.append(
+            {
+                "type": str(srow["entity_type"]),
+                "name": str(srow["entity_name"]),
+                "norm_name": str(srow["norm_name"]),
+                "aliases": [str(a) for a in aliases if isinstance(a, str) and a.strip()],
+            }
+        )
+    rule["seed_entities"] = seeds
+    rule["excluded_kb_ids"] = [int(r[0]) for r in conn.execute("SELECT kb_id FROM kb_auto_rule_excluded_kbs WHERE account_id=? ORDER BY created_at, kb_id", (int(account_id),))]
     return rule
 
 
-def save_auto_rule(conn: sqlite3.Connection, *, account_id: int, state: str, to_memberships: bool, to_mutual: bool, include_uploads: bool, theme_ids: list[int], now: float | None = None) -> None:
+def save_auto_rule(
+    conn: sqlite3.Connection,
+    *,
+    account_id: int,
+    state: str,
+    to_memberships: bool = False,
+    to_mutual: bool = False,
+    include_uploads: bool = False,
+    theme_ids: list[int] | tuple[int, ...] = (),
+    seed_entities: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+    excluded_kb_ids: list[int] | tuple[int, ...] = (),
+    now: float | None = None,
+) -> None:
     """Set the one automatic rule of an account (CT31). ``activated_at`` is the time of the last change to ``active``. No commit."""
     if state not in ("active", "paused"):
         raise ValueError(f"invalid rule state: {state!r}")
@@ -598,7 +629,73 @@ def save_auto_rule(conn: sqlite3.Connection, *, account_id: int, state: str, to_
         (int(account_id), state, 1 if to_memberships else 0, 1 if to_mutual else 0, 1 if include_uploads else 0, activated_at, ts),
     )
     conn.execute("DELETE FROM kb_auto_rule_themes WHERE account_id=?", (int(account_id),))
-    conn.executemany("INSERT INTO kb_auto_rule_themes (account_id, theme_id) VALUES (?, ?)", [(int(account_id), int(t)) for t in sorted(set(theme_ids))])
+    conn.executemany("INSERT INTO kb_auto_rule_themes (account_id, theme_id) VALUES (?, ?)", [(int(account_id), int(t)) for t in sorted({int(x) for x in theme_ids})])
+    conn.execute("DELETE FROM kb_auto_rule_seeds WHERE account_id=?", (int(account_id),))
+    seen_seeds: set[tuple[str, str]] = set()
+    seed_rows: list[tuple[int, str, str, str, str]] = []
+    for seed in seed_entities:
+        etype = str(seed["type"]).strip()
+        ename = str(seed["name"]).strip()
+        norm = str(seed["norm_name"]).strip()
+        aliases = [str(a).strip() for a in (seed.get("aliases") or []) if isinstance(a, str) and str(a).strip()]
+        key = (etype, norm)
+        if not etype or not ename or not norm or key in seen_seeds:
+            continue
+        seen_seeds.add(key)
+        seed_rows.append((int(account_id), etype, ename, norm, json.dumps(aliases, ensure_ascii=False)))
+    if seed_rows:
+        conn.executemany(
+            "INSERT INTO kb_auto_rule_seeds (account_id, entity_type, entity_name, norm_name, aliases) VALUES (?, ?, ?, ?, ?)",
+            seed_rows,
+        )
+    conn.execute("DELETE FROM kb_auto_rule_excluded_kbs WHERE account_id=?", (int(account_id),))
+    excl_ids = list(dict.fromkeys(int(k) for k in excluded_kb_ids))
+    if excl_ids:
+        conn.executemany(
+            "INSERT INTO kb_auto_rule_excluded_kbs (account_id, kb_id, created_at) VALUES (?, ?, ?)",
+            [(int(account_id), kid, ts) for kid in excl_ids],
+        )
+
+
+def is_auto_contribution_denied(conn: sqlite3.Connection, kb_id: int, account_id: int) -> bool:
+    row = conn.execute("SELECT 1 FROM kb_auto_contribution_denials WHERE kb_id=? AND account_id=?", (int(kb_id), int(account_id))).fetchone()
+    return row is not None
+
+
+def denied_kb_ids_for_account(conn: sqlite3.Connection, account_id: int) -> set[int]:
+    return {int(r[0]) for r in conn.execute("SELECT kb_id FROM kb_auto_contribution_denials WHERE account_id=?", (int(account_id),)).fetchall()}
+
+
+def list_auto_denials(conn: sqlite3.Connection, kb_id: int) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT kb_id, account_id, denied_by_account_id, created_at FROM kb_auto_contribution_denials WHERE kb_id=? ORDER BY created_at DESC, account_id",
+        (int(kb_id),),
+    ).fetchall()
+    return [
+        {
+            "kb_id": int(r["kb_id"]),
+            "account_id": int(r["account_id"]),
+            "denied_by_account_id": None if r["denied_by_account_id"] is None else int(r["denied_by_account_id"]),
+            "created_at": float(r["created_at"]),
+        }
+        for r in rows
+    ]
+
+
+def set_auto_denial(conn: sqlite3.Connection, *, kb_id: int, account_id: int, denied_by_account_id: int | None, now: float | None = None) -> bool:
+    """Deny future auto-contributions from ``account_id`` into ``kb_id``. Returns True if newly added."""
+    ts = time.time() if now is None else now
+    cur = conn.execute(
+        "INSERT INTO kb_auto_contribution_denials (kb_id, account_id, denied_by_account_id, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(kb_id, account_id) DO NOTHING",
+        (int(kb_id), int(account_id), None if denied_by_account_id is None else int(denied_by_account_id), ts),
+    )
+    return cur.rowcount == 1
+
+
+def remove_auto_denial(conn: sqlite3.Connection, *, kb_id: int, account_id: int) -> bool:
+    """Remove a private auto-contribution denial. Returns True if a denial was removed."""
+    cur = conn.execute("DELETE FROM kb_auto_contribution_denials WHERE kb_id=? AND account_id=?", (int(kb_id), int(account_id)))
+    return cur.rowcount > 0
 
 
 def accounts_with_active_rule(conn: sqlite3.Connection) -> list[int]:
@@ -713,8 +810,12 @@ def purge_account(conn: sqlite3.Connection, account_id: int, *, delete_activity_
     conn.execute("UPDATE kb_contributions SET approved_by_account_id=NULL WHERE approved_by_account_id=?", (account_id,))
     conn.execute("DELETE FROM kb_memberships WHERE account_id=?", (account_id,))
     conn.execute("UPDATE kb_memberships SET decided_by_account_id=NULL WHERE decided_by_account_id=?", (account_id,))
+    conn.execute("DELETE FROM kb_auto_rule_excluded_kbs WHERE account_id=?", (account_id,))
+    conn.execute("DELETE FROM kb_auto_rule_seeds WHERE account_id=?", (account_id,))
     conn.execute("DELETE FROM kb_auto_rule_themes WHERE account_id=?", (account_id,))
     conn.execute("DELETE FROM kb_auto_rules WHERE account_id=?", (account_id,))
+    conn.execute("DELETE FROM kb_auto_contribution_denials WHERE account_id=?", (account_id,))
+    conn.execute("UPDATE kb_auto_contribution_denials SET denied_by_account_id=NULL WHERE denied_by_account_id=?", (account_id,))
     conn.execute("DELETE FROM kb_contribution_blocks WHERE account_id=?", (account_id,))
     conn.execute("DELETE FROM kb_mutual_collaborations WHERE account_low=? OR account_high=?", (account_id, account_id))
     conn.execute("DELETE FROM account_reputation WHERE account_id=?", (account_id,))

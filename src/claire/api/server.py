@@ -97,7 +97,7 @@ from ..store.public_index import SqlitePublicIndexStore
 from ..store.temporal import TemporalValidationError, normalize_utc_instant
 from ..store.queries import theme_summary
 from ..store import layer_bridges
-from ..store.knowledge_base import KnowledgeBaseInfo, KnowledgeBaseManager, KnowledgeBaseNotFound, get_kb_manager
+from ..store.knowledge_base import KnowledgeBaseInfo, KnowledgeBaseManager, KnowledgeBaseNotFound, allowed_seed_kb_ids, get_kb_manager, resolve_seed_entities
 from .accounts_routes import build_account_routes, clean_purged_account_sign_in_rows, import_idp_client_secrets, prepare_auth_db, prepare_client_db
 from .accounts_routes.idp_status import end_sessions_of_accounts_without_grant as end_idp_sessions_without_grant
 from .accounts_routes.idp_status import run_scheduler as _idp_status_scheduler
@@ -1692,6 +1692,19 @@ def create_app(
             if name in values:
                 # A new shared knowledge base is ``active`` with the join policy ``approval`` (design Section 10.1). The settings route changes them.
                 raise HTTPException(status_code=400, detail=f"{name}_not_at_create")
+        if "seed_entities" in values and values["seed_entities"] is not None:
+            def _resolve_create_seeds() -> list[dict[str, Any]]:
+                conn = dbm.connect_existing(s.db_file, readonly=True)
+                try:
+                    pool = allowed_seed_kb_ids(conn, account_id=principal.account_id)
+                    return list(resolve_seed_entities(conn, values["seed_entities"], allowed_kb_ids=pool))
+                finally:
+                    conn.close()
+
+            try:
+                values["seed_entities"] = await asyncio.to_thread(_resolve_create_seeds)
+            except ValueError as val_err:
+                raise HTTPException(status_code=400, detail=str(val_err)) from val_err
         try:
             kb = await asyncio.to_thread(
                 theme_mgr.define_kb,
@@ -1772,6 +1785,21 @@ def create_app(
         override_used = False
         cleaned_reason: str | None = None
         update_kwargs = dict(values)
+        if kb.is_shared and "seed_entities" in values and values["seed_entities"] is not None:
+            def _resolve_patch_seeds() -> list[dict[str, Any]]:
+                conn = dbm.connect_existing(s.db_file, readonly=True)
+                try:
+                    pool = allowed_seed_kb_ids(conn, account_id=principal.account_id, target_kb_id=kb.id)
+                    return list(resolve_seed_entities(conn, values["seed_entities"], allowed_kb_ids=pool))
+                finally:
+                    conn.close()
+
+            try:
+                resolved_patch_seeds = await asyncio.to_thread(_resolve_patch_seeds)
+            except ValueError as v_err:
+                raise HTTPException(status_code=400, detail=str(v_err)) from v_err
+            values["seed_entities"] = resolved_patch_seeds
+            update_kwargs["seed_entities"] = resolved_patch_seeds
         is_fictional_to_real = kb.is_shared and "knowledge_type" in values and old_effective == "fictional" and values["knowledge_type"] == "real"
         if is_fictional_to_real:
             if principal.server_role != "admin":
@@ -2061,6 +2089,110 @@ def create_app(
 
         items = await asyncio.to_thread(_log)
         return _collection_response(request, collection_url=f"{_public_origin(request)}{kb_base_path(kb.number)}moderation-log", items=items, extra={"log": items})
+
+    async def kb_auto_denials_route(request: Request) -> JSONResponse:
+        """``GET /kb/{number}/auto-denials`` (capability ``people``): private list of accounts denied future auto-contributions and auto-contributors."""
+        kb = _shared_kb_of_path(request)
+
+        def _load() -> dict[str, Any]:
+            conn = dbm.connect_existing(s.db_file, readonly=True)
+            try:
+                store = accounts_store.AccountStore(conn)
+                denial_rows = kb_collab.list_auto_denials(conn, kb.id)
+                denied_map = {row["account_id"]: row for row in denial_rows}
+                stats_rows = conn.execute(
+                    "SELECT contributor_account_id, SUM(CASE WHEN origin='auto' THEN 1 ELSE 0 END) AS auto_count, "
+                    "MAX(CASE WHEN origin='auto' THEN contributed_at ELSE NULL END) AS last_auto_at "
+                    "FROM kb_contributions WHERE kb_id=? AND contributor_account_id IS NOT NULL GROUP BY contributor_account_id",
+                    (kb.id,),
+                ).fetchall()
+                stats_by_account = {
+                    int(r["contributor_account_id"]): {
+                        "auto_count": int(r["auto_count"] or 0),
+                        "last_auto_at": None if r["last_auto_at"] is None else float(r["last_auto_at"]),
+                    }
+                    for r in stats_rows
+                }
+                roles_by_account = {
+                    int(m["account_id"]): str(m["role"])
+                    for m in kb_collab.list_memberships(conn, kb.id, state="active")
+                }
+                account_ids = set(denied_map) | {aid for aid, st in stats_by_account.items() if int(st["auto_count"] or 0) > 0}
+                account_cache: dict[int, accounts_store.Account] = {}
+                for aid in account_ids:
+                    try:
+                        account_cache[aid] = store.get(aid)
+                    except accounts_store.AccountNotFound:
+                        continue
+                denials = []
+                for row in denial_rows:
+                    acc = account_cache.get(row["account_id"])
+                    if acc is None:
+                        continue
+                    denials.append(
+                        {
+                            "account": ids.format_public_id(acc.public_id),
+                            "username": acc.username,
+                            "display_name": acc.display_name,
+                            "denied_at": row["created_at"],
+                        }
+                    )
+                contributors = []
+                for aid, acc in account_cache.items():
+                    st = stats_by_account.get(aid, {"auto_count": 0, "last_auto_at": None})
+                    contributors.append(
+                        {
+                            "account": ids.format_public_id(acc.public_id),
+                            "username": acc.username,
+                            "display_name": acc.display_name,
+                            "role": roles_by_account.get(aid),
+                            "auto_count": st["auto_count"],
+                            "last_auto_at": st["last_auto_at"],
+                            "denied": aid in denied_map,
+                        }
+                    )
+                def _contrib_sort_key(item: dict[str, Any]) -> tuple[bool, float, str, str]:
+                    last_at = item["last_auto_at"]
+                    return (
+                        not bool(item["denied"]),
+                        -float(last_at) if isinstance(last_at, (int, float)) else 0.0,
+                        str(item["display_name"] or "").casefold(),
+                        str(item["account"]),
+                    )
+
+                contributors.sort(key=_contrib_sort_key)
+                return {"denials": denials, "contributors": contributors}
+            finally:
+                conn.close()
+
+        return JSONResponse(await asyncio.to_thread(_load))
+
+    async def kb_auto_denial_route(request: Request) -> JSONResponse:
+        """``PUT`` / ``DELETE /kb/{number}/auto-denials/{account}`` (capability ``people``, no step-up): privately deny or re-allow future auto-contributions."""
+        kb = _shared_kb_of_path(request)
+        principal = request_principal(request)
+        deny = request.method == "PUT"
+
+        def _update() -> dict[str, Any]:
+            conn = dbm.connect_existing(s.db_file)
+            try:
+                actor_id = int(principal.account_id) if principal.account_id is not None else None
+                target = _account_of_path(conn, request)
+                if deny and actor_id is not None and target.id == actor_id:
+                    raise HTTPException(status_code=400, detail="self_not_allowed")
+                target_number = ids.format_public_id(target.public_id)
+                if deny:
+                    if kb_collab.set_auto_denial(conn, kb_id=kb.id, account_id=target.id, denied_by_account_id=actor_id):
+                        kb_collab.log_moderation(conn, kb_id=kb.id, actor_account_id=actor_id, action="auto_deny", target=target_number)
+                else:
+                    if kb_collab.remove_auto_denial(conn, kb_id=kb.id, account_id=target.id):
+                        kb_collab.log_moderation(conn, kb_id=kb.id, actor_account_id=actor_id, action="auto_allow", target=target_number)
+                conn.commit()
+                return {"ok": True, "denied": deny}
+            finally:
+                conn.close()
+
+        return JSONResponse(await asyncio.to_thread(_update))
 
     async def kb_member_change_route(request: Request) -> Response:
         """``PATCH /kb/{number}/members/{account}`` (capability ``people``): ``{"action": "approve" | "ban" | "remove"}``, or ``{"role": "collaborator" | "member"}``. A role change needs a recent sign-in in a session (design Section 6.8). A moderator cannot change another moderator."""
@@ -3271,7 +3403,7 @@ def create_app(
         return await asyncio.to_thread(_work)
 
     async def admin_themes_settings_route(request: Request) -> JSONResponse:
-        """``PUT /api/admin/themes/settings``: the thresholds of the judgement (CT25): ``theme_match_threshold``, ``document_match_threshold``, ``seed_match_threshold``, each from 0 to 1; and the limit ``submission_max_documents``, an integer of 1 or more."""
+        """``PUT /api/admin/themes/settings``: the thresholds of the judgement (CT25): ``theme_match_threshold``, ``document_match_threshold``, each from 0 to 1; and the limit ``submission_max_documents``, an integer of 1 or more."""
         body = await _json_object(request)
         principal = request_principal(request)
         unknown = set(body) - set(theme_judgement.SETTINGS) - set(contributions.LIMITS)
@@ -3331,23 +3463,59 @@ def create_app(
         if rule is None:
             return None
         themes = [themes_store.get_theme(conn, theme_id) for theme_id in rule["theme_ids"]]
+        excluded_kbs: list[dict[str, Any]] = []
+        for kid in rule.get("excluded_kb_ids") or ():
+            try:
+                kb = theme_mgr.get_kb(int(kid))
+            except KnowledgeBaseNotFound:
+                continue
+            if kb.is_shared and kb.number is not None:
+                excluded_kbs.append({"number": ids.format_public_id(kb.number), "label": kb.label})
         return {
             "state": rule["state"],
+            "include_uploads": bool(rule["include_uploads"]),
+            "seed_entities": list(rule.get("seed_entities") or ()),
+            "excluded_kbs": excluded_kbs,
             "memberships": bool(rule["to_memberships"]),
             "mutual": bool(rule["to_mutual"]),
-            "include_uploads": bool(rule["include_uploads"]),
             "themes": [{"number": ids.format_public_id(int(t["number"])), "label": t["label"]} for t in themes if t is not None],
             "activated_at": rule["activated_at"],
         }
 
-    def _rule_from_body(conn: sqlite3.Connection, body: dict[str, Any]) -> dict[str, Any]:
-        """The rule that a body gives: ``{"state": "active" | "paused", "memberships", "mutual", "include_uploads": bool, "themes": ["<number>", ...]}``. Each field is required: there is no default for a rule that sends documents."""
-        if set(body) != {"state", "memberships", "mutual", "include_uploads", "themes"} or body["state"] not in ("active", "paused"):
+    def _rule_from_body(conn: sqlite3.Connection, body: dict[str, Any], *, account_id: int) -> dict[str, Any]:
+        """Parse and validate ``PUT /api/auto-rule`` or ``POST /api/auto-rule/dry-run`` body."""
+        allowed = {"state", "include_uploads", "seed_entities", "excluded_kbs", "memberships", "mutual", "themes"}
+        if set(body) - allowed or body.get("state") not in ("active", "paused"):
             raise HTTPException(status_code=400, detail="rule_invalid")
-        if not all(isinstance(body[name], bool) for name in ("memberships", "mutual", "include_uploads")) or not isinstance(body["themes"], list):
+        include_uploads = body.get("include_uploads", False)
+        memberships = body.get("memberships", False)
+        mutual = body.get("mutual", False)
+        themes_raw = body.get("themes", [])
+        excluded_raw = body.get("excluded_kbs", [])
+        if not all(isinstance(flag, bool) for flag in (include_uploads, memberships, mutual)) or not isinstance(themes_raw, list) or not isinstance(excluded_raw, list):
             raise HTTPException(status_code=400, detail="rule_invalid")
+        if "seed_entities" in body:
+            try:
+                pool = allowed_seed_kb_ids(conn, account_id=account_id, personal_only=True)
+                resolved_seeds = list(resolve_seed_entities(conn, body["seed_entities"], allowed_kb_ids=pool))
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        else:
+            resolved_seeds = []
+        excluded_kb_ids: list[int] = []
+        for raw_kb in excluded_raw:
+            if isinstance(raw_kb, bool) or not isinstance(raw_kb, (str, int)) or not str(raw_kb).strip():
+                raise HTTPException(status_code=400, detail="rule_invalid")
+            try:
+                target = theme_mgr.get_kb_by_reference(str(raw_kb).strip())
+            except KnowledgeBaseNotFound:
+                raise HTTPException(status_code=404, detail="kb_not_found") from None
+            if not target.is_shared:
+                raise HTTPException(status_code=404, detail="kb_not_found")
+            if target.id not in excluded_kb_ids:
+                excluded_kb_ids.append(target.id)
         theme_ids = []
-        for number in body["themes"]:
+        for number in themes_raw:
             try:
                 theme = themes_store.get_theme_by_number(conn, ids.parse_public_id(str(number)))
             except ValueError:
@@ -3355,49 +3523,85 @@ def create_app(
             if theme is None or theme["state"] != "active":
                 raise HTTPException(status_code=404, detail="theme_not_found")
             theme_ids.append(int(theme["id"]))
-        return {"state": body["state"], "to_memberships": body["memberships"], "to_mutual": body["mutual"], "include_uploads": body["include_uploads"], "theme_ids": sorted(set(theme_ids))}
+        return {
+            "state": body["state"],
+            "to_memberships": memberships,
+            "to_mutual": mutual,
+            "include_uploads": include_uploads,
+            "theme_ids": sorted(set(theme_ids)),
+            "seed_entities": resolved_seeds,
+            "excluded_kb_ids": excluded_kb_ids,
+        }
 
-    def _is_wider(new: dict[str, Any], old: dict[str, Any] | None) -> bool:
-        """True when the new rule turns on, or sends to more targets or more documents than the old rule (design Section 9.9 rule 6)."""
-        if new["state"] != "active":
-            return False
-        if old is None or old["state"] != "active":
-            return True
-        return any(new[name] and not old[name] for name in ("to_memberships", "to_mutual", "include_uploads")) or bool(set(new["theme_ids"]) - set(old["theme_ids"]))
+    async def seed_entities_search_route(request: Request) -> JSONResponse:
+        """``GET /api/seed-entities/search?scope=personal|shared&kb=<kb_number>&q=<query>&limit=25``: search canonical entities in DB."""
+        account_id = _account_id_of(request)
+        scope = request.query_params.get("scope", "personal")
+        if scope not in ("personal", "shared"):
+            raise HTTPException(status_code=400, detail="scope_invalid")
+        query = request.query_params.get("q", "")
+        if len(query) > 200:
+            raise HTTPException(status_code=400, detail="invalid_request")
+        raw_limit = request.query_params.get("limit", "25")
+        try:
+            limit = int(raw_limit)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="limit_invalid") from None
+        kb_param = request.query_params.get("kb")
+        target_kb_id: int | None = None
+        if kb_param and kb_param.strip():
+            try:
+                target_kb = theme_mgr.get_kb_by_reference(kb_param.strip())
+                if target_kb.is_shared:
+                    target_kb_id = target_kb.id
+            except KnowledgeBaseNotFound:
+                target_kb_id = None
+
+        def _search() -> dict[str, Any]:
+            conn = dbm.connect_existing(s.db_file, readonly=True)
+            try:
+                entities = auto_contribution.search_seed_entities(conn, account_id=account_id, scope=scope, query=query, kb_id=target_kb_id, limit=limit)
+                return {"entities": entities}
+            finally:
+                conn.close()
+
+        return JSONResponse(await asyncio.to_thread(_search), headers={"Cache-Control": "no-store"})
 
     async def auto_rule_route(request: Request) -> Response:
-        """``GET /api/auto-rule``: the automatic rule of the requester and the server switch. ``PUT``: set the rule. To turn the rule on or to make it wider needs an ``owner`` session with a recent sign-in."""
+        """``GET /api/auto-rule``: the automatic rule, server switch, and bilateral matches. ``PUT``: save rule without step-up and run."""
         account_id = _account_id_of(request)
         if request.method != "PUT":
             def _load() -> dict[str, Any]:
                 conn = dbm.connect_existing(s.db_file, readonly=True)
                 try:
-                    return {"server_switch": auto_contribution.switch_on(conn), "rule": _rule_view(conn, kb_collab.get_auto_rule(conn, account_id))}
+                    rule = kb_collab.get_auto_rule(conn, account_id)
+                    return {
+                        "server_switch": auto_contribution.switch_on(conn),
+                        "rule": _rule_view(conn, rule),
+                        "matches": auto_contribution.bilateral_matches(conn, account_id, rule),
+                    }
                 finally:
                     conn.close()
 
             return JSONResponse(await asyncio.to_thread(_load))
         body = await _json_object(request)
-        principal = request_principal(request)
 
         def _save() -> Response:
             conn = dbm.connect_existing(s.db_file)
             try:
-                rule = _rule_from_body(conn, body)
-                if _is_wider(rule, kb_collab.get_auto_rule(conn, account_id)):
-                    refused = step_up_response(principal)
-                    if refused is not None:
-                        return refused
+                rule = _rule_from_body(conn, body, account_id=account_id)
                 kb_collab.save_auto_rule(conn, account_id=account_id, **rule)
                 conn.commit()
-                made = auto_contribution.run_account(conn, account_id, origin=_auto_origin())  # rule 4: when the rule is turned on
-                view = _rule_view(conn, kb_collab.get_auto_rule(conn, account_id))
+                made = auto_contribution.run_account(conn, account_id, origin=_auto_origin())
+                saved_rule = kb_collab.get_auto_rule(conn, account_id)
+                view = _rule_view(conn, saved_rule)
+                matches = auto_contribution.bilateral_matches(conn, account_id, saved_rule)
                 switch = auto_contribution.switch_on(conn)
             finally:
                 conn.close()
             if made:
                 _run_all_merge_jobs()
-            return JSONResponse({"ok": True, "server_switch": switch, "rule": view, "contributions": made})
+            return JSONResponse({"ok": True, "server_switch": switch, "rule": view, "matches": matches, "contributions": made})
 
         return await asyncio.to_thread(_save)
 
@@ -3408,20 +3612,18 @@ def create_app(
         return {**_kb_ref(target["kb_id"]), "remote": False, "mode": target["mode"], "documents": target["documents"]}
 
     async def auto_rule_dry_run_route(request: Request) -> JSONResponse:
-        """``POST /api/auto-rule/dry-run`` with the body of a rule: the documents that the rule would send now to each target (design Section 9.9 rule 6). It writes nothing.
-
-        The targets on other servers (federation design Section 12.3) are in ``targets`` with ``remote`` true; ``remote_state`` is ``on``, or the reason that the rule has no target on another server now (``auto_contribution.REMOTE_STATES``).
-        """
+        """``POST /api/auto-rule/dry-run`` with the body of a rule: the documents and live bilateral matches that the rule would send now. Writes nothing."""
         account_id = _account_id_of(request)
         body = await _json_object(request)
 
         def _plan() -> dict[str, Any]:
             conn = dbm.connect_existing(s.db_file, readonly=True)
             try:
-                rule = _rule_from_body(conn, body)
+                rule = _rule_from_body(conn, body, account_id=account_id)
                 origin = _auto_origin()
                 targets = [_plan_target_view(t) for t in auto_contribution.plan(conn, account_id, rule, origin=origin)]
-                return {"server_switch": auto_contribution.switch_on(conn), "remote_state": auto_contribution.remote_state(conn, account_id, origin), "targets": targets}
+                matches = auto_contribution.bilateral_matches(conn, account_id, rule)
+                return {"server_switch": auto_contribution.switch_on(conn), "remote_state": auto_contribution.remote_state(conn, account_id, origin), "targets": targets, "matches": matches}
             finally:
                 conn.close()
 
@@ -9044,6 +9246,9 @@ def create_app(
         Route("/members", kb_members_route, methods=["GET", "HEAD"]),
         Route("/members/{account}", kb_member_change_route, methods=["PATCH"]),
         Route("/moderation-log", kb_moderation_log_route, methods=["GET", "HEAD"]),
+        Route("/auto-denials", kb_auto_denials_route, methods=["GET", "HEAD"]),
+        Route("/auto-denials/{account}", kb_auto_denial_route, methods=["PUT", "DELETE"]),
+        Route("/api/seed-entities/search", seed_entities_search_route, methods=["GET", "HEAD"]),
         Route("/api/auto-rule", auto_rule_route, methods=["GET", "HEAD", "PUT"]),
         Route("/api/auto-rule/dry-run", auto_rule_dry_run_route, methods=["POST"]),
         Route("/api/contributions", account_contributions_route, methods=["GET", "HEAD"]),

@@ -242,7 +242,7 @@ def _make_world(tmp_path: Path):
     bearer = {name: bearer_headers(settings.db_file, account_id=account_id, scope="owner") for name, account_id in ACCOUNTS.items()}
     public = {name: ids.format_public_id((1 << 57) + account_id) for name, account_id in ACCOUNTS.items()}
     with TestClient(create_app(settings=settings), base_url=PUBLIC_URL, follow_redirects=False) as client:
-        made = client.post("/kb", json={"label": "Cities", "knowledge_type": "real", "seed_entities": ["Seoul", "Busan"]}, headers=bearer["ann"])
+        made = client.post("/kb", json={"label": "Cities", "knowledge_type": "real"}, headers=bearer["ann"])
         assert made.status_code == 201, made.text
         kb = made.json()["knowledge_base"]
 
