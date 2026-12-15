@@ -42,7 +42,7 @@ This document tells what the code does now. Anchors are file paths and symbol na
 2. Candidate collection: one embedding, vector search (limit 16) and FTS (limit 8). Vector hits at or above the borderline threshold are candidates. Lower hits go to the relational or multi-hop candidate lists. FTS hits have no cosine score.
 3. Gate 2: `passes_hard_invariants` rejects a candidate (outcome `invariant_reject`).
 4. Gate 3: score at or above the auto threshold merges (outcome `auto_merge`, stage `high_confidence_vector`).
-5. Gate 4: the System 2 judge, at most `MAX_JUDGE = 3` calls for each entity. `judge_same` merges (stage `borderline_llm_judge`). `judge_different` keeps the candidate as a relational candidate. Over the limit, the outcome is `judge_cap`. Without a judge function, the outcome is `no_judge`. The judge calls of one entity run at the same time on worker threads (`judge_workers`, the `max_concurrency` of the provider, else `MAX_JUDGE`; owner decision 2026-12-07). The decision and its record are those of the calls in sequence: the first `judge_same` in candidate order merges, the candidates after it are `not_reached`, and an error of a call after it is not raised. With `judge_workers=1` the calls are in sequence and stop at the merge.
+5. Gate 4: the System 2 judge, at most `MAX_JUDGE = 3` calls for each entity. `judge_same` merges (stage `borderline_llm_judge`). `judge_different` keeps the candidate as a relational candidate. Over the limit, the outcome is `judge_cap`. Without a judge function, the outcome is `no_judge`. The judge calls of one entity run at the same time on worker threads (`judge_workers`, the `max_concurrency` of the provider, else `MAX_JUDGE`). The decision and its record are those of the calls in sequence: the first `judge_same` in candidate order merges, the candidates after it are `not_reached`, and an error of a call after it is not raised. With `judge_workers=1` the calls are in sequence and stop at the merge.
 6. No merge: a new entity, stage `no_match`, decision `CREATE_NEW`.
 
 Thresholds come from settings `sim_tier_auto_merge` (0.93), `sim_tier_borderline` (0.72), `sim_tier_relational` (0.70), `sim_tier_multihop` (0.55), and `vector_adaptive_centering` (`_get_tier_thresholds`). Values in parentheses are the defaults in `src/claire/core/config.py`.
@@ -126,7 +126,7 @@ When the candidate loop starts, `_finish` writes:
 
 ### 5.4 Removed filter and hybrid modes [decision]
 
-- Owner decision 2026-11-20: Jev has no decision role, whatever the administrator selects. The filter and hybrid modes (2026-11-15) are removed from the code and from the console. Reason: the evaluation of 2026-11-20 ([`JEV_EVALUATION.md`](JEV_EVALUATION.md)) did not show the precision for a decision role.
+- Jev has no decision role, whatever the administrator selects. The filter and hybrid modes (2026-11-15) are removed from the code and from the console. Reason: the evaluation of 2026-11-20 ([`JEV_EVALUATION.md`](JEV_EVALUATION.md)) did not show the precision for a decision role.
 - [measured] The filter mode was used in production from 2026-11-16 to 2026-11-18. Records of that time keep the outcome `jev_filtered`; their `shadow` record has no `role`. The bundle gives them `jev_role = "filter"` (§6.2).
 
 ### 5.5 Entity pair review (schema v38, v72) [code]

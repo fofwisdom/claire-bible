@@ -44,7 +44,7 @@
   - **경계 원칙**: `docmeta`는 외부 미가공 메타데이터(`rawmeta`)가 아니며, 원 저작물의 서지 정보(저자, 발행기관 등)는 `docmeta`에 혼입하지 않고 오직 온톨로지 지식 그래프의 전유물로 환원하여 관리한다.
 
 ### 1.3. 초록 (Summary / `documents.summary`, `ExtractionResult.summary`)
-- **옛 이름**: 2026-11-25 전에는 "요약"이라고 불렀다(소유자 결정). 문서의 이 항목을 "요약"이라고 쓰지 않는다. 검색 답변의 요약(`/search`, AI 지식 요약), 내용 경고의 요약, 화면이나 정책의 요약은 다른 개념이며 "요약"으로 남는다. 영어 이름과 코드 식별자는 `summary`이다. 카탈로그와 프롬프트는 바뀌었고(`extract-v13`, `src/claire/extract/prompts.py::PROMPT_VERSION`), 다른 문서의 본문에는 옛 이름이 남아 있다.
+- **옛 이름**: 2026-11-25 전에는 "요약"이라고 불렀다. 문서의 이 항목을 "요약"이라고 쓰지 않는다. 검색 답변의 요약(`/search`, AI 지식 요약), 내용 경고의 요약, 화면이나 정책의 요약은 다른 개념이며 "요약"으로 남는다. 영어 이름과 코드 식별자는 `summary`이다. 카탈로그와 프롬프트는 바뀌었고(`extract-v13`, `src/claire/extract/prompts.py::PROMPT_VERSION`), 다른 문서의 본문에는 옛 이름이 남아 있다.
 - **정의**: LLM이 원문의 핵심 명제, 주장, 결론을 간결하게 압축하여 추출한 에그제큐티브 서머리(Executive Summary).
 - **작성 규칙**:
   - **순수 평문(Plain Text)**: AsciiDoc이나 마크다운 서식(`==`, `**`, `[NOTE]`, 표 등)이 일체 배제되어야 한다.
@@ -61,8 +61,8 @@
 1. **가독 상세 본문 (Rendered Detail / `documents.detail`)**:
    - **정의**: 사용자가 긴 원문을 직접 읽지 않아도 문서의 핵심 맥락, 배경, 세부 논리를 완전하게 파악할 수 있도록 LLM이 가독성 높게 문어체로 재구성한 본문.
    - **분량 및 형식**: 단순 요약이 아닌 여러 단락(A4 1~4장 분량)으로 구성되며, 마크다운(`md`) 또는 AsciiDoc(`adoc`) 포맷으로 영속화된다.
-   - **핵심 특징**: 본문은 정리본 템플릿 하나로 만든다(설계 단계 E3a부터). `documents.detail`은 대표 정리본(템플릿 `standard`, 기본)의 본문이며, 원문 표를 쓰지 않고 핵심 수치만 문장으로 쓴다. 원문 표는 학술 정리본(`academic`)이 보존한다(§1.13). E3 이전에 만든 본문은 템플릿 이전 프롬프트(학술과 같은 문안)로 만들었고, 정리본 기본으로 기록한다(템플릿 판 `pre-template`, 소유자 결정 2026-11-26).
-   - **화면 이름**: 코드와 저장소에서 "상세"는 저장된 본문(`documents.detail`)의 이름이다. 정리본 적재(E3)부터 화면의 본문 절 이름은 "정리본"이다. 정리본 템플릿의 이름으로 "상세"는 쓰지 않는다: 본문 자체가 상세이기 때문이다(소유자 결정 2026-11-25).
+   - **핵심 특징**: 본문은 정리본 템플릿 하나로 만든다(설계 단계 E3a부터). `documents.detail`은 대표 정리본(템플릿 `standard`, 기본)의 본문이며, 원문 표를 쓰지 않고 핵심 수치만 문장으로 쓴다. 원문 표는 학술 정리본(`academic`)이 보존한다(§1.13). E3 이전에 만든 본문은 템플릿 이전 프롬프트(학술과 같은 문안)로 만들었고, 정리본 기본으로 기록한다(템플릿 판 `pre-template`).
+   - **화면 이름**: 코드와 저장소에서 "상세"는 저장된 본문(`documents.detail`)의 이름이다. 정리본 적재(E3)부터 화면의 본문 절 이름은 "정리본"이다. 정리본 템플릿의 이름으로 "상세"는 쓰지 않는다: 본문 자체가 상세이기 때문이다.
    - **절단 섹션 작성 배제 원칙**: 원문이 수집 과정에서 절단된 경우, 잘려나간 불완전한 문단이나 조항에 대한 환각(Hallucination) 생성을 방지하기 위해 온전히 보존된 섹션까지만 상세 본문으로 작성한다.
 2. **사전 컴파일 상세 (Compiled Detail HTML / `documents.detail_html`)**:
    - **정의**: 클라이언트의 실시간 파싱 부하를 없애고 일관된 뷰를 즉각 렌더링하기 위해, `documents.detail` 텍스트를 AOT(Ahead-of-Time) 방식으로 사전 컴파일한 안전한 HTML 코드.
@@ -77,7 +77,7 @@
 - **노드 (Node / Graph Node)**:
   - **정의**: 엔티티가 지식 그래프(Knowledge Graph)의 위상 공간(Topology) 상에서 시각화된 정점(Vertex).
   - **속성**: 노드 크기, 색상, 좌표, 중심성(Centrality), 사용자 클릭 시 펼쳐지는 지식 패널 인터랙션을 담당.
-- **사용 규칙** (소유자 결정 2026-11-23):
+- **사용 규칙**:
   - 지식 항목 자체를 말할 때는 항상 **엔티티**라고 쓴다: 관리, 대표 레이블 변경, 종합, 조사, 공유, 찾지 못함, 문서에서 추출된 항목.
   - **노드**는 그래프 화면의 점을 조작하는 말에만 쓴다: 노드를 클릭한다, 두 노드 사이 경로, 표시할 노드의 최소 관계 수.
   - **그래프**는 한 지식 베이스의 엔티티와 관계 전체이며, 그것을 그려 보여 주는 화면의 이름이다.
@@ -90,7 +90,7 @@
   - **정본 명제 투영**: 다중 출처·시간 구간을 가진 유향 관계는 `propositions`와 `proposition_evidence`가 정본이며, `relations`는 활성 요약 간선 투영을 유지한다(§1.16).
 - **링크 / 엣지 (Link / Edge)**:
   - **정의**: 지식 그래프 상에서 두 노드를 시각적으로 연결하는 선이자 그래프 네트워크의 간선. 단언 명제는 실선, 규칙 추론(`rule_inferred`) 또는 임시 관계(`provisional`)는 점선(`dashes`)으로 그린다.
-- **사용 규칙** (소유자 결정 2026-11-23): 엔티티 사이의 서술은 항상 **관계**라고 쓴다(관계 수, 관계순, 관계 없음). **링크**는 그래프 화면의 선에만 쓴다. 이 뜻으로 "연결"은 쓰지 않는다.
+- **사용 규칙**: 엔티티 사이의 서술은 항상 **관계**라고 쓴다(관계 수, 관계순, 관계 없음). **링크**는 그래프 화면의 선에만 쓴다. 이 뜻으로 "연결"은 쓰지 않는다.
 
 ### 1.7. 지식 베이스 (Knowledge Base / `kb_id`)
 - **정의**: 상이한 도메인의 지식이 단일 지식 베이스에 혼합되어 RAG 검색 정밀도가 저하되거나 그래프가 오염되는 것을 방지하기 위한 논리적 완전 격리 단위. 계정마다 하나인 **개인 지식 베이스**와 소유자가 없는 **공유 지식 베이스**가 있다.
@@ -132,7 +132,7 @@
 - **쓰지 않는 이름**: "타임존", "표준 시간대"(화면 이름으로). 서버나 컨테이너의 시간대 설정은 없다(TD1).
 
 ### 1.13. 정리본 (Rendition)과 정리본 템플릿 (Rendition Template)
-- 설계: [`DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md`](../design/DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md) (소유자 결정 2026-11-25). **상태**: 정리본 템플릿의 문안만 구현되었다(`src/claire/extract/rendition_templates.py`, [EXTRACTION.md](EXTRACTION.md) §2.2). 나머지는 설계 확정이며 아직 구현되지 않았다. 아래 정의는 용어 계약이며 구현(E3 이후)은 이 이름을 쓴다.
+- 설계: [`DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md`](../design/DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md). **상태**: 정리본 템플릿의 문안만 구현되었다(`src/claire/extract/rendition_templates.py`, [EXTRACTION.md](EXTRACTION.md) §2.2). 나머지는 설계 확정이며 아직 구현되지 않았다. 아래 정의는 용어 계약이며 구현(E3 이후)은 이 이름을 쓴다.
 - **정리본 (Rendition)**: 문서의 가독 본문(상세) 하나를 정리본 템플릿 하나로 만든 것. 문서 하나는 템플릿마다 정리본을 하나까지, 모두 세 개까지 가진다. 같은 템플릿의 정리본을 다른 이용자, 다른 모델, 다른 서버가 따로 만들 수 있다. 초록, 엔티티, 관계는 문서에 속하고 정리본에 속하지 않는다.
   - 쓰지 않는 이름: "에디션"(옛 설계 이름), "판", "버전", "리비전"(리비전은 시간에 따른 변경이고 정리본은 나란히 있는 본문이다).
 - **정리본 템플릿 (Rendition Template)**: 본문 프롬프트의 고정 지시문. 코드가 정하며 계정은 만들 수 없다. 템플릿마다 식별자와 버전이 있다.
@@ -141,7 +141,7 @@
   | :--- | :--- | :--- |
   | `standard` | **기본** | 지금의 본문 프롬프트에서 두 가지를 바꾼 것: 원문 표를 쓰지 않고 핵심 수치는 문장으로 쓴다, 수식은 대표 공식만 쓴다. 대표 정리본이 이 템플릿을 쓴다. |
   | `concise` | **간결** | A4 1장 안팎의 짧은 본문. 섹션 순서는 핵심, 내용, 결과와 수치, 한계이다. 결과와 수치 섹션에서만 핵심 수치를 간추려 표로 쓰고, 그 밖의 원문 표는 쓰지 않으며 수식은 대표 공식만 쓴다. |
-  | `academic` | **학술** | 지금의 본문 프롬프트와 같은 문안(표와 수식 모두). 소유자가 나중에 고친다. |
+  | `academic` | **학술** | 지금의 본문 프롬프트와 같은 문안(표와 수식 모두). |
 
   - 쓰지 않는 이름: 템플릿 이름으로 "상세"(본문 자체가 상세), "학문 특화"와 "수학 제외"(옛 이름), 단독 "프롬프트", "초점"(`focus`는 봉인된 데이터), 자리표시자 값 `default`(`prompt_template`).
 - **템플릿의 구성**: 모든 템플릿은 공통 원칙(지금의 본문 프롬프트의 규칙 17개)을 받고, 자기 특성만 바꾼다. 공통 원칙 가운데 AsciiDoc만 쓰기, 문어체, 인용 규칙, 강조, 고유명사, 약어 표기, 원문에 없는 내용 금지, 절단 섹션 제외, 저자 줄 금지, 요약 작성 배제(문서에 초록이 따로 있다), 괄호 표기(설명 괄호는 앞말과 한 칸 띄어 쓴다)는 어느 템플릿도 바꾸거나 빼지 못하고 줄만 더할 수 있다. 여러 템플릿이 함께 쓰는 특성(원문 표 미사용, 대표 공식만)은 한 곳에 둔다.
@@ -151,8 +151,8 @@
 - **정리본 묶음 (Rendition Set)**: 같은 출처 식별자를 가진, 발행된 정리본 전체(이 서버와 다른 Claire 서버)와 읽는 이 자신의 정리본. 선택기는 묶음을 출처별(이 문서, 같은 출처 · 이 서버, 같은 출처 · 다른 서버)로 나누고, 그 안에서 기본, 간결, 학술 순서로, 같은 템플릿은 최신순으로 보인다.
 - **+1 (Plus One)**: Claire 서버의 계정이 정리본 하나에 주는 표시: "같은 출처의 정리본 가운데 이 정리본을 추천한다". Claire 서버끼리만 주고받는다(활동 `claire:PlusOne`). 한 계정은 정리본 하나에 한 번 주고, 자기 정리본에는 주지 못하며, 언제든 거둘 수 있다. 점수에서 한 서버의 +1은 1,000개까지만 센다(지금 한 서버 단위가 받을 수 있는 계정 수의 추정). +1은 정렬에 쓰지 않는다.
   - 쓰지 않는 이름: 이 뜻으로 "좋아요", 별도 이름으로 "추천", "투표".
-- **좋아요 (Like)**: 게시물에 대한 ActivityPub `Like`. 원격 게시물, 자기 노트, 발행한 문서(그 객체는 대표 정리본의 객체)에 준다. 연합우주의 모든 서버가 보낼 수 있다. +1과 다르다.
-- **북마크 (Bookmark)**: 계정이 게시물이나 피드 항목에 붙이는 비공개 표시. 활동을 보내지 않고, 다른 계정과 다른 서버는 볼 수 없다. 북마크한 항목은 보존 기간이 지나도 남는다. 코드 식별자는 `starred`다(소유자 결정 2026-12-01: 유저 홈 명세의 용어를 따른다).
+- **좋아요 (Like)**: 게시물에 대한 ActivityPub `Like`. 원격 게시물, 자기 노트, 발행한 문서(그 객체는 대표 정리본의 객체)에 준다. 페디버스의 모든 서버가 보낼 수 있다. +1과 다르다.
+- **북마크 (Bookmark)**: 계정이 게시물이나 피드 항목에 붙이는 비공개 표시. 활동을 보내지 않고, 다른 계정과 다른 서버는 볼 수 없다. 북마크한 항목은 보존 기간이 지나도 남는다. 코드 식별자는 `starred`다.
   - 쓰지 않는 이름: 이 뜻으로 "별표". 지식 베이스 보기의 문서 "별표(고정)"는 다른 기록이다.
 - **의견 (Opinion)**: 이 서버의 발행 객체에 달린 답글 글타래(답글의 답글 포함)에 있는, 모든 서버의 공개 게시물. 유효한 승인 증표가 있는 인용 게시물도 의견이다. 고유 주소 화면의 `의견` 탭이 보여 준다.
   - 쓰지 않는 이름: "댓글"(페이지의 기능 이름), "스레드"(글타래를 쓴다).
@@ -163,7 +163,7 @@
 
 ### 1.14. 발행 (Publication / Publish)
 - 설계: [`DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md`](../design/DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md) §5.9. **상태**: 구현됨(단계 E0, 2026-11-26; 노트까지 통일 2026-12-13): 카탈로그 값과 키.
-- **발행 (Publication / Publish)**: 게시물(노트 또는 문서, §1.11)을 공개 ActivityPub 객체로 내보내는 동작. 소유자 결정(2026-12-13)으로 노트에도 같은 낱말을 쓴다.
+- **발행 (Publication / Publish)**: 게시물(노트 또는 문서, §1.11)을 공개 ActivityPub 객체로 내보내는 동작. 노트와 문서 모두에 같은 낱말을 쓴다.
   - **문서의 발행**: 공개 개인 지식 베이스의 문서를 공개 ActivityPub 객체(수신 범위 공개, 팔로워의 서버에도 전달)로 내보내고, 그 정리본을 Claire 서버에 내주는 동작. 흐름 "교류 · 적재 · 발행"의 3단계다. 코드 식별자는 `publish`다.
   - **노트의 발행**: 노트(답글과 인용 포함)를 보내는 동작. 한국어 화면은 "발행", 영어 화면은 "Publish"다. 카탈로그 키는 `home.note_dlg.publish*`이고, 글타래의 시각 표시는 노트와 문서가 같은 키 `home.thread.published`를 쓴다.
   - 쓰지 않는 이름: 노트나 문서를 보내는 동작에 "게시", 영어 동사 "post". 게시물(Post)은 타임라인 항목의 이름으로 남는다(§1.11).
@@ -245,6 +245,7 @@ HTTP API 및 시스템 접근 제어에 적용되는 역할과 자격 증명 용
 | 판정되지 않은 단위의 세계관 | **미판정** | Not Judged | `worldview = NULL`, `statement_counts.unjudged` | 세계관이 없는 엔티티, 관찰, 관계, 명제. 공유 지식 베이스에서는 지식 베이스의 지식 유형을 유효 세계관으로 가진다 (§1.10) |
 | 허구 명제를 가진 현실 엔티티 | **혼합** | Mixed | `mixed`, `mixed_entity_ids` | 세계관이 `real`이고 활성 명제 하나 이상이 `fictional`인 엔티티. 저장 값이 아니고 보기마다 계산하는 API 필드다 (§1.10) |
 | 운영 단위 | **서버** | Server | `ServerMode`, `server_mode()`, `claire server check`, 서버 액터 `/ap/actors/server` | `server_settings` 테이블 (v25 전 이름 `instance_settings`). Claire 설치 하나를 Mastodon 문서([Mastodon 101](https://github.com/mastodon/blog/blob/master/content/posts/2018-08-21_Mastodon-101/index.md))처럼 "서버"라고 부른다. "인스턴스"는 쓰지 않는다 |
+| ActivityPub 연합망 | **페디버스** | Fediverse | `nav.palette.group_fediverse`, `claire.fediverse_id` | ActivityPub 등으로 연결된 서버들의 네트워크 |
 | 파일 투영 | **볼트 (폐기됨)** | Vault (Retired) | `vault_path` (legacy default "") | 제거됨 (영구 폐기) |
 | 추출 지향성 | **초점** | Extraction Focus | `focus` | `documents.meta["focus"]` (데이터만 남음. 수집 초점은 봉인됨, CT28) |
 | 국소 그래프 | **로컬 그래프** | Local Graph | `renderLocalGraphHtml()`, `ctx-local-graph` | 문서 문맥 패널 연결 탭의 인라인 SVG 그래프 (링 1 문서 엔티티 최대 24, 링 2 타 문서 연결 엔티티 최대 12) |
@@ -264,7 +265,7 @@ HTTP API 및 시스템 접근 제어에 적용되는 역할과 자격 증명 용
 | 릴리스에 포함된 플러그인 | **프로젝트 플러그인** | Project Plugin | `ORIGIN_PROJECT`, 발행자 `claire` | 프로젝트 플러그인 폴더 `<app root>/plugins`와 `plugins/project.lock`에 있다. 출처 값 `project`(플러그인 폴더의 것은 `plugin_folder`) |
 | 출처 하나의 플러그인 유형 | **적재 어댑터** | Ingest Adapter | 플러그인 유형 `ingest_adapter` | 레지스트리 항목(fetcher, 웹 어댑터)을 준다. "웹 어댑터"는 레지스트리 항목의 한 종류이고, 적재 어댑터 안에 들어갈 수 있다 |
 | 처리할 요청을 알리는 기록 | **알림** | Notification | `notifications`, `claire.notifications`, `/api/me/notifications` | 계정 하나에게 연계 요청 하나(또는 한 묶음)를 알리는 `client.db`의 기록. 종류와 매개변수만 저장하고 문구는 카탈로그 `notify.<kind>.*`에서 만든다. 텔레그램 메시지(`src/claire/ops/notify.py`의 "push")나 외부 Mastodon 계정의 알림과 다르다 ([NOTIFICATIONS.md](NOTIFICATIONS.md)) |
-| 다른 주체가 건 요청과 그 응답 | **연계 요청** | Linkage Request | 알림 종류 `KINDS` (분류 `request`·`answer`·`notice`) | 이 서버의 계정(플랫폼), 에이전트 클라이언트(에이전트), 다른 서버의 액터(ActivityPub)가 만들어 계정의 결정을 기다리는 항목, 또는 계정이 건 요청에 온 응답. 소유자 용어다. `/settings/connections`의 "연결", 공유 지식 베이스의 "상호 협력"과 다르다 |
+| 다른 주체가 건 요청과 그 응답 | **연계 요청** | Linkage Request | 알림 종류 `KINDS` (분류 `request`·`answer`·`notice`) | 이 서버의 계정(플랫폼), 에이전트 클라이언트(에이전트), 다른 서버의 액터(ActivityPub)가 만들어 계정의 결정을 기다리는 항목, 또는 계정이 건 요청에 온 응답. `/settings/connections`의 "연결", 공유 지식 베이스의 "상호 협력"과 다르다 |
 | 알림을 받는 브라우저 | **웹 푸시 구독** | Web Push Subscription | `push_subscriptions`, `/api/me/push/subscriptions` | 계정의 브라우저 하나가 브라우저 제조사의 푸시 서비스로 알림을 받는 등록(RFC 8030). 화면에서는 "기기"라고 쓴다. 등록한 로그인 세션이 끝나면 지운다 |
 | 알림이 여는 화면 | **진입 주소** | Entry Address | `notifications.target_path` | 계정이 그 항목을 보거나 결정하는 화면의 이 서버 경로(탭 포함). 예: `/moderation/kb/{번호}?tab=queue` |
 | 정적 에이전트 번들 | **에이전트 클라이언트** | Agent Client | `agent_clients/`, `fofwisdom/claire-agents` (`v0.0.23`), `plugins/antigravity/claire`, `plugins/claude/claire`, `plugins/codex/claire` | 전역 MCP 서버(`"claire"`)와 분리해 각 `client.toml` `[adapter]` 선언으로 통합 `claire` + 3종 하위 명령(`claire ingest`·`claire regenerate`·`claire query` / `$claire ...` / `/claire:ingest`·`/claire:regenerate`·`/claire:query`)·격리 추출 서브에이전트·규칙/가드(`hooks/hooks.json`, 숨겨진 `extract-runner` 포크 러너, Codex `agents/claire-extractor.toml` `sandbox_mode = "read-only"`, Antigravity 최대 3개 `suggestedPrompts`)를 담아 전용 마켓플레이스 저장소로 배포하는 정적 에이전트 플러그인. 서버 런타임(`plugin_host`)에 적재하지 않으며 Python 실행 진입점·비밀키·실행 비트를 금지한다 ([EXTRACTION.md](EXTRACTION.md) §9, [API_AND_MCP_GUIDE.md](API_AND_MCP_GUIDE.md) §3.4, [AGENT_CLIENT_COMMON_SPEC.md](../design/AGENT_CLIENT_COMMON_SPEC.md)) |

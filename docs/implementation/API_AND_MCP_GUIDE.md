@@ -300,7 +300,7 @@ Claire `api` embeds the OAuth 2.1 Authorization Server (`src/claire/api/oauth.py
 
 ### 2.7 연합 발행 API (`/api/federation/*`)
 
-네이티브 연합 액터로 개인 지식 베이스 문서를 발행하거나 발행을 취소한다. 세 경로 모두 싱글 모드와 네트워크 모드에서 동일하게 동작한다(`ALL_MODES`). `active` 상태이고 USERNAME이 있는 계정은 `profile_public`과 무관하게 모두 연합 액터이며(결정 GD5), 서버 전체 연합 스위치는 없다(결정 GD4). 결정 GD8(규칙 N1 철회)에 따라 노트 작성·편집·삭제, 좋아요, 부스트, 인용뿐 아니라 개인 지식 베이스 문서 발행(`POST /api/federation/publish`)도 `profile_public`에 구애받지 않고 활성 액터 상태와 대상 개인 지식 베이스·문서의 공개 여부(`theme.is_public`, `not document.hidden`)만으로 허용된다(`409 profile_private` 없음, [`FEDERATION.md`](FEDERATION.md) 3.1절). `/api/federation/status`의 `discoverable` 필드는 액터의 `Person.discoverable` 불리언(`bool(account.profile_public)`)을 나타낸다. 전체 규칙은 [`FEDERATION.md`](FEDERATION.md) 7.5–7.7절, 스키마는 [`openapi.yaml`](openapi.yaml)에 있다.
+네이티브 연합 액터로 개인 지식 베이스 문서를 발행하거나 발행을 취소한다. 세 경로 모두 싱글 모드와 네트워크 모드에서 동일하게 동작한다(`ALL_MODES`). `active` 상태이고 USERNAME이 있는 계정은 `profile_public`과 무관하게 모두 연합 액터이며, 서버 전체 연합 스위치는 없다. 노트 작성·편집·삭제, 좋아요, 부스트, 인용뿐 아니라 개인 지식 베이스 문서 발행(`POST /api/federation/publish`)도 `profile_public`에 구애받지 않고 활성 액터 상태와 대상 개인 지식 베이스·문서의 공개 여부(`theme.is_public`, `not document.hidden`)만으로 허용된다(`409 profile_private` 없음, [`FEDERATION.md`](FEDERATION.md) 3.1절). `/api/federation/status`의 `discoverable` 필드는 액터의 `Person.discoverable` 불리언(`bool(account.profile_public)`)을 나타낸다. 전체 규칙은 [`FEDERATION.md`](FEDERATION.md) 7.5–7.7절, 스키마는 [`openapi.yaml`](openapi.yaml)에 있다.
 
 | 메서드 | 경로 | 스코프 | 기능 |
 | :--- | :--- | :--- | :--- |

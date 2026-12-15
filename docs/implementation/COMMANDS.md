@@ -517,7 +517,7 @@ FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이�
   * `--no-rebuild`: 그래프 초기화(reset_graph) 없이 기존 그래프에 누적 추출. (`reset_graph` 및 `purge_document_cascade`는 `propositions`·`proposition_evidence`와 무효화된 `rule_inferred` 명제도 함께 정리한다.)
 
 #### `re-embed`
-저장된 지식그래프 엔티티의 벡터 임베딩을 서버의 고정 임베딩 모델(`gemini-embedding-001`, `3072d`, owner decision `EMD1`)과 온톨로지 구조화 프레임(`format_entity_frame`)으로 재계산하거나, EOS 마이그레이션을 위한 그림자 백필(`--target-space`, `--mode batch`), 임계값 교정(`--calibrate`), 무중단 원자 전환(`--cutover`)을 실행한다. (`reembed` 별칭 지원, [EXTRACTION.md](EXTRACTION.md) §6 및 [PROVIDERS.md](PROVIDERS.md) §4.2 참조) `--target-space`와 `--cutover`는 후속 모델 변경 검토([`EMBEDDING_MODEL_CHANGE_DESIGN.md`](../design/EMBEDDING_MODEL_CHANGE_DESIGN.md) §7)의 도구이며 운영 절차가 아니다.
+저장된 지식그래프 엔티티의 벡터 임베딩을 서버의 고정 임베딩 모델(`gemini-embedding-001`, `3072d`)과 온톨로지 구조화 프레임(`format_entity_frame`)으로 재계산하거나, EOS 마이그레이션을 위한 그림자 백필(`--target-space`, `--mode batch`), 임계값 교정(`--calibrate`), 무중단 원자 전환(`--cutover`)을 실행한다. (`reembed` 별칭 지원, [EXTRACTION.md](EXTRACTION.md) §6 및 [PROVIDERS.md](PROVIDERS.md) §4.2 참조) `--target-space`와 `--cutover`는 후속 모델 변경 검토([`EMBEDDING_MODEL_CHANGE_DESIGN.md`](../design/EMBEDDING_MODEL_CHANGE_DESIGN.md) §7)의 도구이며 운영 절차가 아니다.
 * **사용법**:
   ```bash
   ./cb-manuscript app re-embed --dry-run          # 대상 노드 수와 계획만 출력 (DB 변경 없음)

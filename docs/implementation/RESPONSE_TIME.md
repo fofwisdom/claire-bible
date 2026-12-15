@@ -6,7 +6,7 @@ This document tells what the code does now to keep the response of each control 
 
 ## 1. Target
 
-- **[decision] (owner, 2026-12-12)** Each function control (button) of the website responds within 250 ms.
+- **[decision]** Each function control (button) of the website responds within 250 ms.
 - **[code] Reading of the target in the implementation.** A control whose work the server does alone (a read, a small write, a change of page) shows its result within 250 ms. A control whose work needs a language model, a fetch from another server, or a media conversion cannot end in 250 ms: it shows a visible acknowledgement within 250 ms (§6). The budget value 250 ms is `DEFAULT_BUDGET_MS` in `src/claire/ops/request_latency.py`.
 
 ## 2. Measurement

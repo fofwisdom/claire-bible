@@ -43,7 +43,7 @@ This document records the result of each run of the Jev evaluation process. Evid
 | 3.8 Flash → Gemini 3.8 Flash | 0.79 | `judge_same` (merged) | SAME |
 | Data Center Investment → Data Center | 0.65 | `judge_different` | DIFFERENT |
 | atenet-egress → Agent Gateway | 0.62 | `judge_different` | DIFFERENT |
-| Astra (Tool, alias "GPT 아스트라") → GPT-6 Astra (Model) | 0.09 | `invariant_reject` | UNSURE (owner check) |
+| Astra (Tool, alias "GPT 아스트라") → GPT-6 Astra (Model) | 0.09 | `invariant_reject` | UNSURE |
 
 - Known suspect merges: the bundle has 21 merge decisions by the judge or by the vector gate. Only 2 of them have a Jev probability (the 2 rows `judge_same` above). Section 1.6 lists the others.
 
@@ -100,7 +100,7 @@ The lowest Jev probability of a positive is 0.79. Thus 0.20 keeps a large margin
 ### 1.7 Other findings
 
 1. **Jev finds false invariant rejects.** Antrea CNI (Tool) and Antrea (Framework) are one thing (Jev 0.97), but the type check rejected the pair before the judge. In filter and hybrid modes the resolver does not ask Jev about invariant rejects, so this signal is lost there (design decision 3 is true only in shadow mode).
-2. **The judge rule and the Jev rule are not the same.** The Jev criteria say that versions, editions, and broad and narrow concepts are DIFFERENT. The judge prompt (`judge_same_entity_prompt` in `src/claire/extract/prompts.py`) has no such rule. Under the Jev rule, these merges are suspect (owner check):
+2. **The judge rule and the Jev rule are not the same.** The Jev criteria say that versions, editions, and broad and narrow concepts are DIFFERENT. The judge prompt (`judge_same_entity_prompt` in `src/claire/extract/prompts.py`) has no such rule. Under the Jev rule, these merges are suspect:
    - a different product: Gorgon Halo → Strix Halo; VMware Telco Cloud Infrastructure → VMware Telco Cloud Platform (vector gate, 0.932, 2026-11-19);
    - an edition or a narrower concept: Microsoft Outlook → Outlook for Windows; Modern Authentication → AD FS Modern Authentication;
    - a version into its family: Claude Mythos 5.1 → Mythos, Claude Mythos Preview → Mythos, Kimodo-SOMA-RP-v1.1 → Kimodo, CWE-bench v1 → CWE-Bench, Bones Rigplay 1 → Bones Rigplay.
@@ -159,7 +159,7 @@ The lowest Jev probability of a positive is 0.79. Thus 0.20 keeps a large margin
 | :--- | :--- | :--- | :--- |
 | AWS Bedrock → Amazon Bedrock | 0.94 | `judge_same` (merged) | SAME |
 | Theo → Theo Browne | 0.82 | `judge_same` (merged) | SAME |
-| AI services in VCF → Private AI Services | 0.82 | `judge_different` | UNSURE (owner check) |
+| AI services in VCF → Private AI Services | 0.82 | `judge_different` | UNSURE |
 | vSAN Witness Appliance → vSAN Witness | 0.78 | `judge_same` (merged) | SAME |
 | Jetpack Compose → Compose | 0.75 | `judge_same` (merged) | SAME |
 | VMware Telco Cloud Infrastructure → VMware Telco Cloud Platform | 0.64 | `auto_merge` (merged, vector 0.939) | DIFFERENT (two products) |
@@ -167,7 +167,7 @@ The lowest Jev probability of a positive is 0.79. Thus 0.20 keeps a large margin
 | Distributed Intrusion Detection and Prevention System → VMware vDefend IDPS | 0.54 | `judge_same` (merged) | SAME |
 | AI Automation Exposure → AI Exposure Score | 0.51 | `judge_different` | DIFFERENT |
 | Greg → Greg Heinrich | 0.49 | `judge_different` | DIFFERENT |
-| Integrated Lifecycle Management → LCM | 0.39 | `judge_different` | UNSURE (owner check) |
+| Integrated Lifecycle Management → LCM | 0.39 | `judge_different` | UNSURE |
 | GenAI SDK → Google Gen AI SDK | 0.32 | `judge_same` (merged) | SAME |
 
 ### 2.4 Step 3: measurements [measured]
@@ -239,7 +239,7 @@ The lowest Jev probability of a positive is 0.32 now (0.79 in §1.6). The eviden
 ### 2.8 Open items for the owner
 
 - Confirm the labels: the two UNSURE pairs of §2.3, and the false merge VMware Telco Cloud Infrastructure → VMware Telco Cloud Platform (document of 2026-11-30).
-- Roles (b) and (c) need a new owner decision (design section "Decision role").
+- Roles (b) and (c) are not enabled (design section "Decision role").
 - The gate of 150 positives is not possible with the current collection (items 1 and 2 of §2.7).
 
 ---

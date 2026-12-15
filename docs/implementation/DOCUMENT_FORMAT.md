@@ -2,7 +2,7 @@
 
 Basis: commit d15ae8e0 (2026-11-16). Readers: agents that change the body of a document, its rendering, or its export. Design principles: [`ASCIIDOC_ENHANCEMENT_DESIGN.md`](../design/ASCIIDOC_ENHANCEMENT_DESIGN.md) (the AsciiDoc body) and [`MARKDOWN_RETIREMENT_DESIGN.md`](../design/MARKDOWN_RETIREMENT_DESIGN.md) (RD22 to RD25, MX1 to MX4).
 
-This document tells what the code does now. Use file paths and function names as anchors; find them with `grep -n "<name>" <file>`. Evidence tags: **[code]** (examined in the source at the basis commit), **[decision]** (owner decision), **[unverified]**.
+This document tells what the code does now. Use file paths and function names as anchors; find them with `grep -n "<name>" <file>`. Evidence tags: **[code]** (examined in the source at the basis commit), **[decision]** (settled policy), **[unverified]**.
 
 ## 1. One Body Format: AsciiDoc
 

@@ -60,7 +60,7 @@ Result of `expand_document`: `{document_id, candidates, selected, stored, shadow
 
 ### 3.1 Same-subject source merge: off, shadow records only
 
-Owner decision (2026-11-18): the merge is off by default, and only the shadow mode can be enabled, to collect data about its value. No setting value merges: `same_subject_merge` accepts `"off"` and `"shadow"` only (`IngestLimitManager.update_config`, the validator of `Settings`). [code]
+The merge is off by default, and only the shadow mode can be enabled, to collect data about its value. No setting value merges: `same_subject_merge` accepts `"off"` and `"shadow"` only (`IngestLimitManager.update_config`, the validator of `Settings`). [code]
 
 A verdict is the decision of a person, so only the WebUI gives it. The server administrator reviews the records in the card "동일 주제 출처 병합 검토" on `/laboratory/shadows` (`initExpansionReview` in `src/bible/static/js/console_admin.js`): each record shows the parent and the child (titles and links), the model judgement with its scores and reason, and the current verdict, with the buttons "같은 주제", "다른 주제", and "판정 삭제" and an optional note. The card also shows the report. It uses `GET /api/admin/expansion/shadow` and `PUT /api/admin/expansion/shadow/{record_id}/verdict` ([API_HTTP_CONTRACT.md](API_HTTP_CONTRACT.md)). The admin sees and judges only the records of the knowledge bases of the admin account; member knowledge bases are private. The verdict keeps the account that gave it (`verdict_by`). [code]
 
@@ -75,7 +75,7 @@ The records follow the documents: a purge (`purge_document_cascade`) deletes the
 
 ### 3.2 Merged sources of earlier merges
 
-The merge function is removed (owner request 2026-11-21). The idea of a document merge is in [REVERSIBLE_MERGE_IDEAS.md](../ideas/REVERSIBLE_MERGE_IDEAS.md). [code]
+The merge function is removed. The idea of a document merge is in [REVERSIBLE_MERGE_IDEAS.md](../ideas/REVERSIBLE_MERGE_IDEAS.md). [code]
 
 Documents that earlier merges made keep their `extra_sources`. A document with `extra_sources` gets the merged extraction budget (`effective_merged_extract_char_budget`, [INGESTION.md](INGESTION.md) §7.2) and the longer detail prompt with retries (`_MERGED_DETAIL_MIN_CHARS`, 1000). [code]
 

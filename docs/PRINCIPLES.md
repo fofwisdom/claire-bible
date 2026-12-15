@@ -45,8 +45,8 @@
 - 집행(테마 조회): `tests/test_theme_strict_lookup.py`
 
 **C2. 숨은 폴백을 두지 않는다.** 외부 서비스 연동이 실패하면 빈 데이터나 mock 결과로 파이프라인을 채우지 않고 실패로 처리한다.
-- 운영 환경(`CLAIRE_ENVIRONMENT=production`)에서는 설정한 LLM·STT·VLM·임베딩 프로바이더를 쓸 수 없을 때 mock이나 의사 벡터로 대체하지 않는다. 키·자격이 없거나 모델이 EOS로 만료되었거나 값이 알 수 없는 경우가 여기에 해당한다. 서비스 기동과 상태 조회는 계속되고(상태 표시는 `unavailable`), 실제 호출은 `ProviderUnavailableError`로 실패한다. 개발 환경의 mock 대체는 허용한다. 명시적으로 `mock`을 지정한 것은 폴백이 아니다. (결정 2026-11-02)
-- 호스트 CLI 프로바이더 폐기 (결정 2026-11-20 `AED8`, 2026-11-25 보완): 서버 호스트 CLI 실행(`AntigravityProvider`, `CodexProvider`)과 구식 stdio 연결 지침은 원칙·설계·구현에서 모두 폐기한다(레거시 코드 제거는 [`design/AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md`](design/AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md) `AE8`). Antigravity·Claude·ChatGPT(Codex)는 OAuth 2.1 기반 외부 `agent_client`로만 지원한다. 운영 서버 프로바이더는 HTTPS `api-key` 방식(현재 구현·설계 기준선: Google `gemini`)으로 확장·운영하며 미등록 프로바이더나 EOS 모델은 무언 폴백 없이 실패한다.
+- 운영 환경(`CLAIRE_ENVIRONMENT=production`)에서는 설정한 LLM·STT·VLM·임베딩 프로바이더를 쓸 수 없을 때 mock이나 의사 벡터로 대체하지 않는다. 키·자격이 없거나 모델이 EOS로 만료되었거나 값이 알 수 없는 경우가 여기에 해당한다. 서비스 기동과 상태 조회는 계속되고(상태 표시는 `unavailable`), 실제 호출은 `ProviderUnavailableError`로 실패한다. 개발 환경의 mock 대체는 허용한다. 명시적으로 `mock`을 지정한 것은 폴백이 아니다.
+- 호스트 CLI 프로바이더 폐기: 서버 호스트 CLI 실행(`AntigravityProvider`, `CodexProvider`)과 구식 stdio 연결 지침은 원칙·설계·구현에서 모두 폐기한다(레거시 코드 제거는 [`design/AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md`](design/AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md) `AE8`). Antigravity·Claude·ChatGPT(Codex)는 OAuth 2.1 기반 외부 `agent_client`로만 지원한다. 운영 서버 프로바이더는 HTTPS `api-key` 방식(현재 구현·설계 기준선: Google `gemini`)으로 확장·운영하며 미등록 프로바이더나 EOS 모델은 무언 폴백 없이 실패한다.
 - 집행: `Settings.provider_unavailable_reason`, `extract/provider.py`·`transcript/factory.py`·`vision/factory.py`의 `Unavailable*Provider`, `tests/test_provider_unavailable.py`
 
 **C3. 에이전트용 CLI 계약을 지킨다.** `--json` 모드에서는 다음이 성립한다.
@@ -104,7 +104,7 @@
 
 ## F. 문서
 
-**F1. 현재 상태를 말하는 문장은 검증할 수 있는 문서에만 쓴다.** 현재 구현은 `implementation/` 문서에 쓰고 확인 기준 커밋을 적는다. 근거는 `[코드]`(소스 확인), `[실측]`(측정, 조건 포함), `[결정]`(소유자 방침), `[미검증]`으로 구분한다. 견본: [`GRAPH_ENGINE.md`](implementation/GRAPH_ENGINE.md)
+**F1. 현재 상태를 말하는 문장은 검증할 수 있는 문서에만 쓴다.** 현재 구현은 `implementation/` 문서에 쓰고 확인 기준 커밋을 적는다. 근거는 `[코드]`(소스 확인), `[실측]`(측정, 조건 포함), `[결정]`(확정 정책), `[미검증]`으로 구분한다. 용어·원칙·구현 문서에는 `(소유자 결정 ...)`, `(owner decision ...)`, `(결정 YYYY-MM-DD)` 같은 의사결정 출처·날짜 괄호를 붙이지 않고 현재 상태의 정의로 적는다. 견본: [`GRAPH_ENGINE.md`](implementation/GRAPH_ENGINE.md)
 - 집행: `tests/test_docs_consistency.py`(링크, 코드 경로, 환경변수 집합과 기본값)
 
 **F2. `design/`은 의도와 이유, `implementation/`은 지금 있는 것을 말한다.** 기준은 [`AGENTS.md`](../AGENTS.md)다. 구현 상태가 바뀌면 설계 문서의 상태 줄도 함께 고치고, 구현된 아키텍처는 `implementation/`에 둔다. 구조를 바꾸는 커밋은 해당 구현 문서도 함께 고친다.
@@ -116,7 +116,7 @@
 
 ---
 
-## 원칙 간 충돌과 알려진 위반 (소유자 결정 필요)
+## 원칙 간 충돌과 알려진 위반
 
 새로 발견하면 여기에 적고 소유자에게 결정을 요청한다.
 
@@ -129,7 +129,7 @@
 - 2026-11-02 `theme delete`/`theme reset`이 기본으로 실행되던 문제: dry-run 기본, `--apply`로 실행하도록 고쳤다 (D2·D3).
 - 2026-11-02 테마 공용 작업 기록이 `/stats`·`/ingest/active`로 비공개 테마 밖에 노출되던 문제: 테마 접근 권한으로 거르도록 고쳤다 (B1).
 - 2026-11-02 CLI `--theme`에 없는 테마를 주면 테마 0으로 진행하던 문제: 종료 코드 2로 실패하도록 고쳤다 (C1).
-- 2026-11-02 위반 2(존재하지 않는 테마를 지정하면 테마 0에서 처리): `get_theme`의 대체 분기를 없앴다. 이제 HTTP·MCP·서비스 풀·텔레그램 모두 거부한다. 레이블 부분 일치는 CLI와 텔레그램의 사람 입력에만 남겼다 (C1, 결정 D7). [`implementation/THEMES.md`](implementation/THEMES.md) §3 참고.
+- 2026-11-02 위반 2(존재하지 않는 테마를 지정하면 테마 0에서 처리): `get_theme`의 대체 분기를 없앴다. 이제 HTTP·MCP·서비스 풀·텔레그램 모두 거부한다. 레이블 부분 일치는 CLI와 텔레그램의 사람 입력에만 남겼다 (C1). [`implementation/THEMES.md`](implementation/THEMES.md) §3 참고.
 
 ---
 

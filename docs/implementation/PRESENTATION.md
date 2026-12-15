@@ -4,7 +4,7 @@
 
 Basis: commit d15ae8e0 (2026-11-16). Readers: agents that change the slide presentations of documents. Design principles: [`LLM_PRESENTATION_AUTHORING_AND_COMPOSITION_DESIGN.md`](../design/LLM_PRESENTATION_AUTHORING_AND_COMPOSITION_DESIGN.md). Commands: [`COMMANDS.md`](COMMANDS.md) §3.11.
 
-This document tells what the code does now. Use file paths and function names as anchors; find them with `grep -n "<name>" <file>`. Evidence tags: **[code]** (examined in the source at the basis commit), **[decision]** (owner decision), **[unverified]**.
+This document tells what the code does now. Use file paths and function names as anchors; find them with `grep -n "<name>" <file>`. Evidence tags: **[code]** (examined in the source at the basis commit), **[decision]** (settled policy), **[unverified]**.
 
 ## 1. Overview
 

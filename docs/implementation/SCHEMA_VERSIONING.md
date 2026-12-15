@@ -241,7 +241,7 @@ v14는 물리적으로 분리되어 있던 멀티 데이터베이스(`themes/*/c
   - **v5 (FP4-9)**: `federation_notes`(계정이 쓴 노트, 키 `public_id`, 게시 문서와 같은 번호 공간, 설계 §5.4·§7.1)와 인덱스 `idx_federation_notes_account`. 삭제한 노트는 행을 두고 `deleted_at`만 채운다(객체 경로 410). 인용 열(`quote_of_iri`, `quote_state`, `quote_policy`)은 FP4-9Q에서 `ALTER TABLE ... ADD COLUMN`으로 더한다. 테이블 추가만 하며, 이관은 기동 때 스스로 끝난다.
   - **v6 (FP4-9Q)**: `federation_notes`에 인용 열 `quote_of_iri`, `quote_author_iri`, `quote_state`(`pending`, `approved`, `refused`, `revoked` 또는 NULL), `quote_authorization_iri`, `quote_policy`(기본값 `public`)를 `ALTER TABLE ... ADD COLUMN`으로 더한다(열이 없을 때만, 재구성 없음). v5의 행은 인용이 없고 정책은 `public`이다. 새 테이블 `federation_quote_authorizations`(자기 객체에 대한 원격 인용 요청과 그 결과, 키 `id`, 유일 `(object_public_id, quoting_object_iri)`, 객체 소유 계정 `account_id`, 요청 활동 ID `request_iri`)와 인덱스 `idx_federation_quote_authorizations_account`. 설계 §5.4 규칙 5·6, §6.6 규칙 5, §7.1. 이관은 기동 때 스스로 끝나며, 모르는 테이블과 행은 그대로 둔다. 테스트: `tests/test_federation_quotes.py`.
   - **v7 (CT-0)**: 열 `linked_theme_id`를 값과 함께 `linked_kb_id`로 바꾼다(`_migrate_v7_linked_kb_id`, `ALTER TABLE ... RENAME COLUMN`). 다른 단계가 새 이름을 쓰므로 이 단계를 맨 먼저 실행한다. 멱등이다. 테스트: `tests/test_schema_v27.py`.
-  - **v8 (2026-11-18)**: `federation_account_settings`를 지운다(`_migrate_v8_drop_account_settings`). 받은 게시물 보존 기간은 서버 관리자의 고유 권한이므로(소유자 결정) 계정 값이 없고, 보존 실행은 모든 계정에 서버 값을 쓴다. 지운 계정 값의 개수를 경고 로그로 남긴다. 멱등이다. 테스트: `tests/test_client_db.py`.
+  - **v8 (2026-11-18)**: `federation_account_settings`를 지운다(`_migrate_v8_drop_account_settings`). 받은 게시물 보존 기간은 서버 관리자의 고유 권한이므로 계정 값이 없고, 보존 실행은 모든 계정에 서버 값을 쓴다. 지운 계정 값의 개수를 경고 로그로 남긴다. 멱등이다. 테스트: `tests/test_client_db.py`.
   - **v9 (PN1, 2026-11-22)**: 알림과 웹 푸시 테이블 `notifications`(부분 유일 인덱스 `idx_notifications_group`: 읽지 않은 행의 `(account_id, kind, group_key)`), `push_subscriptions`(유일 `endpoint`), `push_queue`(키 `(notification_id, subscription_id)`), `notification_push_off`(키 `(account_id, kind)`), `notification_scan_seen`(키 `(scope, item_id)`)을 더한다(`_migrate_v9`). 테이블 추가만 하며, 이관은 기동 때 스스로 끝난다. 계정 퍼지가 앞의 네 테이블에서 그 계정 행을 지운다([NOTIFICATIONS.md](NOTIFICATIONS.md) §3). 테스트: `tests/test_notifications.py`.
   - **v10 (E6, 2026-11-26)**: 자기 객체의 `replies` 컬렉션이 답글 대상으로 읽는 인덱스 두 개: `idx_federation_timeline_reply`(`federation_timeline_items.in_reply_to_iri`), `idx_federation_notes_reply`(`federation_notes.in_reply_to_iri`). 테이블은 바뀌지 않는다([FEDERATION.md](FEDERATION.md) §4.5).
   - **v11 (E7a, 2026-11-26)**: 의견 테이블 `federation_opinion_fetches`(객체 하나에 가져오기 한 행, 사이드카의 대기열과 페이지의 새로 고침 상태)와 `federation_opinions`(키 `(object_iri, opinion_iri)`, 계정이 아니라 서버의 행), 인덱스 `idx_federation_opinions_parent`. 테이블 추가만 한다(`_migrate_v11`, `federation_opinions.ensure_schema`). [FEDERATION.md](FEDERATION.md) §4.7.
@@ -249,7 +249,7 @@ v14는 물리적으로 분리되어 있던 멀티 데이터베이스(`themes/*/c
   - **v13 (E10, 2026-11-26)**: 팔로우 뒤 최근 글 채우기의 테이블 `federation_fills`(계정과 액터마다 한 행, 사이드카의 대기열)와 인덱스 두 개, `federation_timeline_items`의 열 `filled`(기본값 0)를 더한다(`_migrate_v13`, `federation_fills.ensure_schema`, `add_filled_column`, 멱등). [FEDERATION.md](FEDERATION.md) §17.1.
   - **v21 (FNU4, 2026-12-13)**: 번역 테이블 두 개를 더한다(`_migrate_v21`, `src/claire/store/translations.py::ensure_schema`, 멱등, 테이블 추가만 한다). `translation_usage`(계정이 UTC 하루에 서비스로 보낸 요청 수와 글자 수, 키 `(day, account_id, provider)`, 90일 뒤 삭제), `translation_account_settings`(계정의 자동 번역 `off`·`unlisted`·`not_first`, 키 `account_id`). 계정 퍼지는 그 계정의 사용 기록과 설정을 지운다. 이 버전에 있던 `translation_cache`는 더 만들지 않는다(v23이 대체). [FEDERATION.md](FEDERATION.md) §40. 테스트: `tests/test_translation.py`.
   - **v22 (FNU5, 2026-12-13)**: Mastodon 호환 클라이언트 API의 테이블 두 개를 더한다(`_migrate_v22`, `src/claire/store/mastodon_api.py::ensure_schema`, 멱등, 테이블 추가만 한다). `mastodon_api_actors`(그 API가 계정 `id`로 쓰는 번호, 그 번호를 받은 이 서버 계정, 액터 주소의 짝. 액터의 내용은 담지 않는다. 번호는 받은 계정에만 유효하고 다시 쓰지 않는다. 계정 열이 없는 첫 형태는 FNU5 작업일의 개발 DB에만 있었고, 이 단계가 지운다. 다른 열을 가진 같은 이름의 테이블은 `mastodon_api_actors_retired_v22`로 이름을 바꿔 남긴다), `mastodon_api_markers`(클라이언트 애플리케이션이 저장한 타임라인 읽은 위치, 키 `(account_id, timeline)`). 계정 퍼지는 그 계정의 번호와 읽은 위치를, 서버 퍼지는 그 서버 액터의 번호를 지운다. [FEDERATION.md](FEDERATION.md) §41. 테스트: `tests/test_mastodon_api.py`.
-  - **v23 (FNU4, 소유자 지시 2026-12-13)**: 저장 번역 테이블 `stored_translations`를 더하고 v21의 `translation_cache`를 지운다(`_migrate_v23`, `src/claire/store/translations.py::ensure_stored_schema`, 멱등). 키는 `(object_iri, part, target_language)`이고, 원문 텍스트들의 해시 `source_hash`, 원문 언어, 서비스, 번역문 `texts_json`을 가진다. 원문과 계정은 담지 않는다. 기한이 없으며, 객체가 이 서버에서 사라질 때 함께 지운다([FEDERATION.md](FEDERATION.md) §40.5의 4). `translation_cache`는 발행되지 않은 개발 판에만 있었고 객체 주소가 없는 답이라 옮길 수 없으므로 지운다(독자는 새 번역을 받는다). 테스트: `tests/test_translation.py`.
+  - **v23 (FNU4)**: 저장 번역 테이블 `stored_translations`를 더하고 v21의 `translation_cache`를 지운다(`_migrate_v23`, `src/claire/store/translations.py::ensure_stored_schema`, 멱등). 키는 `(object_iri, part, target_language)`이고, 원문 텍스트들의 해시 `source_hash`, 원문 언어, 서비스, 번역문 `texts_json`을 가진다. 원문과 계정은 담지 않는다. 기한이 없으며, 객체가 이 서버에서 사라질 때 함께 지운다([FEDERATION.md](FEDERATION.md) §40.5의 4). `translation_cache`는 발행되지 않은 개발 판에만 있었고 객체 주소가 없는 답이라 옮길 수 없으므로 지운다(독자는 새 번역을 받는다). 테스트: `tests/test_translation.py`.
 - **[코드]** 파일을 건너는 트랜잭션은 없다. 계정 퍼지는 `client.db`의 그 계정 행을 따로 지우고 커밋한다(`purge_account_of_claire_db`).
 - **[코드]** 저장된 값이 `CLIENT_SCHEMA_VERSION`보다 크면 `RuntimeError`(다운그레이드 거부). `claire migrate`와 서비스 기동이 파일을 만들거나 맞춘다. `cb-manuscript backup`은 `claire.db`·`auth.db`처럼 스냅샷으로 복사한다.
 
@@ -270,7 +270,7 @@ v14는 물리적으로 분리되어 있던 멀티 데이터베이스(`themes/*/c
   - **v12 (session nonce digests, security review AUTH-4, 2026-12-14)**: `src/claire/store/auth_db.py::_migrate_v12_session_nonce_digests` replaces each `session_nonce` of `idp_sessions` and `rauthy_admin_gates` that has no `sha256:` prefix with `src/claire/store/auth_db.py::session_nonce_digest` of its value (the same function as `src/claire/store/db.py::hash_session_token`). Before claire.db v89 the nonce of a browser session was its token, so these rows held live tokens; after both steps each IdP session still finds its browser session. It runs at each start, changes only rows without the prefix, and needs no operator action. A database error rolls back the step, writes a warning, and the start continues; the next start tries again.
 - **[코드]** 저장된 값이 `AUTH_DB_SCHEMA_VERSION`보다 크면 다운그레이드로 보고 `RuntimeError`, 1보다 작거나 정수가 아니면 `RuntimeError`다. lineage 표식은 없다.
 - **[코드]** `claire migrate`가 지식 DB보다 먼저 auth.db를 만들거나 맞추고, 서비스 기동도 같은 일을 한다.
-- **[코드]** 예전 연합 스위치 `server_settings.federation`(Fedify 사이드카 FP1-3)은 기존 `server_settings` 테이블의 키 하나라서 claire.db 버전을 올리지 않았다. 2026-11-22에 스위치를 없앴다(연합은 끌 수 없는 고유 기능, 결정 GD4). 스키마는 바뀌지 않았고, 남아 있는 `federation` 행은 읽지 않는다([FEDERATION.md](FEDERATION.md) §7.1).
+- **[코드]** 예전 연합 스위치 `server_settings.federation`(Fedify 사이드카 FP1-3)은 기존 `server_settings` 테이블의 키 하나라서 claire.db 버전을 올리지 않았다. 2026-11-22에 스위치를 없앴다(연합은 끌 수 없는 고유 기능). 스키마는 바뀌지 않았고, 남아 있는 `federation` 행은 읽지 않는다([FEDERATION.md](FEDERATION.md) §7.1).
 
 ## 운영 경계
 
@@ -392,7 +392,7 @@ The retired v12 recovery is described above. Other stores have their own version
 ## v37 (sources of a personal knowledge base for other readers)
 
 - **[코드] 버전 상수**: v37 도입 당시 `SCHEMA_VERSION`은 37이었다(현재 값은 아래 "v38" 절).
-- **[코드]** The step `_migrate_v37_personal_source_public` runs at each start, after the step v36, and is idempotent (`_ensure_column`). It adds `accounts.personal_source_public` (`INTEGER NOT NULL DEFAULT 1`, 0 or 1). Each account of v36 and each new account gets 1: each reader sees the sources, as before v37 (owner decision 2026-11-18). With 0 only the account sees them. No other row changes. The rule of the responses is in [`ACCOUNTS.md`](ACCOUNTS.md) ("출처 공개").
+- **[코드]** The step `_migrate_v37_personal_source_public` runs at each start, after the step v36, and is idempotent (`_ensure_column`). It adds `accounts.personal_source_public` (`INTEGER NOT NULL DEFAULT 1`, 0 or 1). Each account of v36 and each new account gets 1: each reader sees the sources, as before v37. With 0 only the account sees them. No other row changes. The rule of the responses is in [`ACCOUNTS.md`](ACCOUNTS.md) ("출처 공개").
 - **[테스트]** `tests/test_schema_v37.py`.
 
 ## v38 (entity pair review)
@@ -451,7 +451,7 @@ Design: [`PERMALINK_UNIFICATION_DESIGN.md`](../design/PERMALINK_UNIFICATION_DESI
 
 ## v44 (an account has a USERNAME)
 
-- **[decision]** An account without a USERNAME must not exist, except the administrator row before the setup (owner, 2026-11-23). The production database had no such row on 2026-11-23 (owner, read-only query).
+- **[decision]** An account without a USERNAME must not exist, except the administrator row before the setup. The production database had no such row on 2026-11-23 (read-only query).
 - **[code]** `_migrate_v44_username_required` makes two triggers on `accounts`: `accounts_username_required_insert` (before insert) and `accounts_username_required_update` (before update). Each refuses a row whose `username` is NULL and whose `status` is not `setup_required`, with the error `username required`. The trigger `accounts_username_not_null` of v41 stops the removal of a USERNAME.
 - **[code]** The step runs at each start, is idempotent, and does not read or change a row. A row that broke the rule before the step stays; an update of that row is refused until it has a USERNAME.
 
@@ -459,14 +459,14 @@ Design: [`PERMALINK_UNIFICATION_DESIGN.md`](../design/PERMALINK_UNIFICATION_DESI
 
 Design: [`AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md`](../design/AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md) decision `AED4-rev`. Current behavior: [`INGESTION.md`](INGESTION.md) §1 step 6.
 
-- **[decision]** The agent client and the API are both usable; each ingest request selects its extraction mode (owner, 2026-11-24). The account setting of v40 has no function.
+- **[decision]** The agent client and the API are both usable; each ingest request selects its extraction mode. The account setting of v40 has no function.
 - **[code]** `_migrate_v45_retire_account_extraction_mode` drops the column `accounts.extraction_mode` (`ALTER TABLE ... DROP COLUMN`; the stored values are not used again) and adds the column `raw_inbox.extraction_mode` (`TEXT`, `NULL` or `'provider'` or `'client'`). The step runs at each start and is idempotent.
 - **[code]** `log_inbox` writes the mode of the request. A retry (`recover-loop`, `replay-failed`, manual retry) takes the same mode; a row from before v45 has NULL and takes the default mode of the account.
 - **[test]** `tests/test_schema_v45.py`, `tests/test_client_staging_ae4.py`.
 
 ## v46 (preferred languages)
 
-Design: [`ACCOUNT_PREFERRED_LANGUAGES_DESIGN.md`](../design/ACCOUNT_PREFERRED_LANGUAGES_DESIGN.md) (owner decisions P1–P4, 2026-11-24).
+Design: [`ACCOUNT_PREFERRED_LANGUAGES_DESIGN.md`](../design/ACCOUNT_PREFERRED_LANGUAGES_DESIGN.md).
 
 - **[code]** `_migrate_v46_preferred_languages` (runs at each start, idempotent): adds `accounts.preferred_languages` (`TEXT`, NULL: the account follows the server default language); one time (marker `server_settings.languages_v46`) it writes `server_settings.default_languages` from `CLAIRE_PREFERRED_LANGUAGES` (else `ko` for a database from before v46; a new database gets no row unless the variable is set), then `en`; an account with `accounts.locale` gets an own list (that locale, then the server default language) when it differs from the server default language; then the step drops `accounts.locale`. The step v19 no longer adds `accounts.locale`.
 - **[test]** `tests/test_i18n_api.py` (`test_v45_database_migrates_the_locale_to_the_preferred_languages_and_the_migration_is_idempotent`, `test_new_database_has_no_server_default_language_unless_the_variable_is_set`).
@@ -500,7 +500,7 @@ Basis: phase E3a of [`DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md`](../design/
 
 - **[code]** `SCHEMA_VERSION` is 50. `_migrate_v50_document_renditions` (`src/claire/store/db.py`) runs at each start and makes `document_renditions`: (`document_id`, `template`) is the key, with `kb_id`, `template_version`, `detail`, `detail_html`, `model_lineage` (JSON: `provider`, `model`), `created_at`, `updated_at`. The rows go away with the document and with the knowledge base (foreign keys with `ON DELETE CASCADE`, and the lists of the account and knowledge base deletion).
 - **[code]** The body of the 대표 정리본 (template `standard`) stays in `documents.detail`; its row has no body. The rows of `concise` and `academic` have their bodies.
-- **[code] [decision]** When the step makes the table, each AsciiDoc body that exists gets a row `standard` with the version `pre-template` (owner decision O21: a body of before the templates is the rendition 기본). Later starts add no such row; each body run writes its row (`document_renditions.record_primary`).
+- **[code] [decision]** When the step makes the table, each AsciiDoc body that exists gets a row `standard` with the version `pre-template` (a pre-template body is recorded as the `standard` rendition). Later starts add no such row; each body run writes its row (`document_renditions.record_primary`).
 - **[code]** `_recompile_stale_detail_html` renders the bodies of the renditions again too.
 - **[test]** `tests/test_document_renditions.py`.
 
@@ -564,7 +564,7 @@ Basis: lifecycle and rate-limit hardening for `+1` marks (2026-11-26).
 
 ## v58 (maximum age of a session from an IdP sign-in)
 
-Basis: [`EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md`](../design/EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md) Section 12.1, owner decision XD3, design choice XA5 (2026-11-28).
+Basis: [`EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md`](../design/EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md) Section 12.1 (XD3, XA5).
 
 - **[code]** `SCHEMA_VERSION` is 58. `_migrate_v58_session_max_expires` adds the nullable column `auth_sessions.max_expires_at REAL` when absent. It runs at each start and changes no row.
 - **[code]** `NULL` means no maximum (each session that existed before, and each session from a password sign-in). `accounts.create_account_session(max_age_seconds=...)` sets `max_expires_at = now + max_age_seconds` and the first `expires_at = min(now + SESSION_TTL, max_expires_at)`. The sliding renewal in `accounts.validate_session_binding` and `db.validate_session_scope` writes `min(now + SESSION_TTL, max_expires_at)`. The two functions also refuse a session whose `max_expires_at` is in the past, whatever `expires_at` says, and legacy `db.exchange_session_token` does not take a session that has a maximum (HTTP `GET /?t=` sign-in link exchange was retired in `RC0`). So the session ends at its maximum age.
@@ -654,7 +654,7 @@ Basis: [`DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md`](../design/DECLARATIVE_T
 
 ## v67 (withdraw of a publication)
 
-Basis: [`PUBLISH_VIEW_AND_PREVIEW_DESIGN.md`](../design/PUBLISH_VIEW_AND_PREVIEW_DESIGN.md) PV7 (owner decision 2026-12-02).
+Basis: [`PUBLISH_VIEW_AND_PREVIEW_DESIGN.md`](../design/PUBLISH_VIEW_AND_PREVIEW_DESIGN.md) PV7.
 
 - **[code]** `src/claire/store/db.py::SCHEMA_VERSION` was `67` (now `68`; see "v68" below). `src/claire/store/db.py::_migrate_v67_object_withdrawn_at` adds the nullable column `federation_objects.withdrawn_at REAL` when it is absent. It runs at each start and changes no row: each object from before this version is published (`NULL`). The operator does nothing.
 - **[code]** `withdrawn_at` is the time of the withdraw of a published object (the 발행 취소 of the owner), or `NULL` for an object that is published now. `src/claire/store/federation.py::withdraw_object` sets it, `publish_document` clears it, and `FederationObject.withdrawn_at` has it. A withdrawn object keeps its row, its rendition objects, its +1 marks, and its opinions; `list_objects` and `count_objects` leave it out. `retract_object` (the privacy triggers) deletes the row as before ([`FEDERATION.md`](FEDERATION.md) Sections 4.4, 7.6, and 8.5).
@@ -670,7 +670,7 @@ Basis: [`PUBLISH_VIEW_AND_PREVIEW_DESIGN.md`](../design/PUBLISH_VIEW_AND_PREVIEW
 ## v69 (no stored name and description for a personal knowledge base)
 
 - **[code]** `src/claire/store/db.py::SCHEMA_VERSION` was `69` (now `70`; see "v70" below). `src/claire/store/db.py::_migrate_v69_personal_kb_label` runs idempotently at each start: it sets `label` and `description` to `''` for each row with `is_personal=1`. The operator does nothing.
-- **[code]** Owner decision 2026-12-04: the name of a personal knowledge base is interface text (catalog key `kb.personal.label`) and does not change. Before this version the rows had the Korean name of the first versions (theme 0), "General" (each member signup), or a name that the owner gave. The step clears each of them; a shared knowledge base keeps its name. Owner decision 2026-12-05: the description of a personal knowledge base is interface text too (catalog key `kb.personal.description`), and the step clears it the same way. Details: [`THEMES.md`](THEMES.md) Section 4 (the two kinds of knowledge bases).
+- **[code]** The name of a personal knowledge base is interface text (catalog key `kb.personal.label`) and does not change. Before this version the rows had the Korean name of the first versions (theme 0), "General" (each member signup), or a name that the owner gave. The step clears each of them; a shared knowledge base keeps its name. The description of a personal knowledge base is interface text too (catalog key `kb.personal.description`), and the step clears it the same way. Details: [`THEMES.md`](THEMES.md) Section 4 (the two kinds of knowledge bases).
 - **[test]** `tests/test_personal_kb_label.py`.
 
 ## v70 (document merge, split, LSH band index, and sweep runs)
@@ -729,7 +729,7 @@ Basis: [`CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md`](../desig
 
 ## v74 (global public real auto-reference, theme-shared zero-duplication bridges, and 1-time reset)
 
-Basis: owner decision (`2026-12-08`), [`CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md`](../design/CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md).
+Basis: [`CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md`](../design/CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md).
 
 - **[code]** `src/claire/store/db.py::SCHEMA_VERSION` was `74` (now `75`; see "v75" below). `src/claire/store/db.py::_migrate_v74_global_real_and_theme_bridges` runs idempotently on startup (`PRINCIPLES.md` A3):
   - **One-time production bridge reset**: strictly when `stored_schema_version(conn) < 74`, clears pre-existing rows in `cross_layer_bridge_suggestions`, `cross_layer_bridges`, and `kb_layer_subscriptions`, and resets `themes.canonical_kb_id = NULL` while preserving all `documents`, `entities`, `relations`, `propositions`, `extractions`, `contributions`, `knowledge_bases`, and `themes` rows (`PRINCIPLES.md` A1).
@@ -740,7 +740,7 @@ Basis: owner decision (`2026-12-08`), [`CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VIS
 
 ## v75 (removal of the legacy host redirect and its sunset clock)
 
-Basis: owner decision (`2026-12-08`) to remove the sunset clock, because the old theme FQDN services do not exist any more. Without the sunset clock the redirect would not end, so the redirect is removed with it.
+Basis: removal of the sunset clock, because the old theme FQDN services do not exist any more. Without the sunset clock the redirect would not end, so the redirect is removed with it.
 
 - **[code]** `src/claire/store/db.py::SCHEMA_VERSION` was `75` (now `76`; see "v76" below). `src/claire/store/db.py::_migrate_v75_retire_legacy_hosts` runs idempotently on startup (`PRINCIPLES.md` A3):
   - Drops the v16 table `legacy_hosts` (`DROP TABLE IF EXISTS`).
@@ -752,7 +752,7 @@ Basis: owner decision (`2026-12-08`) to remove the sunset clock, because the old
 
 ## v76 (federated servers: known servers, moderation rules, purge records)
 
-Basis: [`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](../design/FEDERATED_SERVER_MANAGEMENT_DESIGN.md) Sections 6.3, 6.5, 8.2, and 14.2 (owner decisions SD1 to SD6, 2026-12-08), unit FS1.
+Basis: [`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](../design/FEDERATED_SERVER_MANAGEMENT_DESIGN.md) Sections 6.3, 6.5, 8.2, and 14.2, unit FS1.
 
 - **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `76`. `src/claire/store/db.py::_migrate_v76_federated_servers` runs idempotently at each start (`PRINCIPLES.md` A3), keeps each row, and needs no operator action:
   - **Known servers.** The v29 table `kf_known_servers` gets the name `federation_known_servers` with all its rows (`ALTER TABLE ... RENAME TO`). Before the change of the name, each row gets `verified_at = created_at`: the code before this version made a row only from a verified contact or an admin entry. A database with none of the two tables gets an empty `federation_known_servers`. `src/claire/federation/known_servers.py` owns the table (`SCHEMA`, `ensure_schema`); the module moved from the package `claire.federation.knowledge`.
@@ -769,7 +769,7 @@ Basis: [`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](../design/FEDERATED_SERVER_MANA
 
 ## v82 (confidence of the relations that only the agent path stored)
 
-Basis: [`EXTRACTION_PATH_PARITY_DESIGN.md`](../design/EXTRACTION_PATH_PARITY_DESIGN.md) Section 9.6 (`PX6`), owner decision `PO2` (2026-12-11), unit `PP5`. Versions 77 to 81 have their sections in [`FEDERATION.md`](FEDERATION.md).
+Basis: [`EXTRACTION_PATH_PARITY_DESIGN.md`](../design/EXTRACTION_PATH_PARITY_DESIGN.md) Section 9.6 (`PX6`), unit `PP5`. Versions 77 to 81 have their sections in [`FEDERATION.md`](FEDERATION.md).
 
 - **[code]** `src/claire/store/db.py::SCHEMA_VERSION` was `82` (now `83`; see "v83" below). `src/claire/store/db.py::_migrate_v82_agent_relation_confidence` runs idempotently at each `init_db` call (server start, ingest service, and CLI commands open the database through `init_db`) (`PRINCIPLES.md` A3) and needs no operator action. It changes no table and no column; it changes only the value `confidence` of these rows from `0.9` to `1.0`:
   - **Relations.** A `relations` row with `origin = 'asserted'`, `confidence = 0.9`, and `sources` that is a JSON list with one or more entries, where each entry is the ID of a document with `documents.meta.extraction_origin = 'agent_client'` (`_v82_agent_only_sources`).
@@ -784,7 +784,7 @@ Basis: [`EXTRACTION_PATH_PARITY_DESIGN.md`](../design/EXTRACTION_PATH_PARITY_DES
 
 ## v83 (issued judgement request ids of an agent client claim)
 
-Basis: [`EXTRACTION_PATH_PARITY_DESIGN.md`](../design/EXTRACTION_PATH_PARITY_DESIGN.md) Section 11.1, owner decision `PO9` option C (2026-12-11), unit `PP3`. The dry run of `extract_submit` issues judgement requests; the commit refuses an answer with an id that the server never issued for the claim (`422 unknown_judgement_request`).
+Basis: [`EXTRACTION_PATH_PARITY_DESIGN.md`](../design/EXTRACTION_PATH_PARITY_DESIGN.md) Section 11.1, unit `PP3`. The dry run of `extract_submit` issues judgement requests; the commit refuses an answer with an id that the server never issued for the claim (`422 unknown_judgement_request`).
 
 - **[code]** `src/claire/store/db.py::SCHEMA_VERSION` was `83` (now `84`; see "v84" below). `src/claire/store/db.py::_migrate_v83_client_judgement_requests` runs idempotently at each `init_db` call (`PRINCIPLES.md` A3) and needs no operator action. It makes the table `client_judgement_requests (document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE, claim_token TEXT NOT NULL, request_id TEXT NOT NULL, kind TEXT NOT NULL, issued_at REAL NOT NULL, kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE, PRIMARY KEY (document_id, claim_token, request_id))`. The primary key is also the index for the lookup of the ids of one claim. `kind` is one of `CLIENT_JUDGEMENT_REQUEST_KINDS` (`same_entity`, `relationship`, `watch`); the helper checks it, the table has no `CHECK`. `kb_id` is the knowledge base of the document: the account restore (`account_backup._restore_theme`) deletes and restores each table with a `kb_id` column under `PRAGMA foreign_keys=OFF`, thus it also deletes the rows of the documents that it deletes, and its `foreign_key_check` finds no row without its document.
   - **The first form of the table** (the columns of v83 without `kb_id`; it was only on development databases before the account restore audit of `PP3`): the step copies each row whose document exists, with the `kb_id` of the document, into the new table and deletes the old table. A row without its document is a row that the cascade deletes; the log gets their number. While it copies, the old table has the name `client_judgement_requests_v83_first_form` (or `_v83_first_form_<n>` when that name is in use).
@@ -796,7 +796,7 @@ Basis: [`EXTRACTION_PATH_PARITY_DESIGN.md`](../design/EXTRACTION_PATH_PARITY_DES
 
 ## v84 (API family of an OAuth client)
 
-Basis: [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](../design/FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) unit `FNU5` (owner request 2026-12-13: the sign-in of the Flare application). The built-in OAuth server gives tokens for two API families: the MCP resource (`mcp`) and the Mastodon-compatible client API (`mastodon`). Current state: [`FEDERATION.md`](FEDERATION.md) Section 41.
+Basis: [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](../design/FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) unit `FNU5` (sign-in of the Flare application). The built-in OAuth server gives tokens for two API families: the MCP resource (`mcp`) and the Mastodon-compatible client API (`mastodon`). Current state: [`FEDERATION.md`](FEDERATION.md) Section 41.
 
 - **[code]** `src/claire/store/db.py::SCHEMA_VERSION` was `84` (now `87`; see "v85" to "v87" below). `src/claire/store/db.py::_migrate_v84_oauth_client_api` runs idempotently at each `init_db` call (`PRINCIPLES.md` A3) and needs no operator action. It adds three columns to `oauth_clients`: `api TEXT NOT NULL DEFAULT 'mcp'` (`src/claire/store/db.py::OAUTH_CLIENT_APIS`), `website TEXT`, and `scopes TEXT`. Each row that exists is a client of `/oauth/register` and gets `api` = `mcp`. No row and no other column changes.
 - **[code] No change of `oauth_codes` and `oauth_tokens`.** The audience of a code and of a token is the column `resource` of v64: `{origin}/mcp`, or `{origin}/api/mastodon` (`src/claire/api/mastodon_api/scopes.py::api_resource`). The columns `scope` and `granted_scope` of a token of the second audience have the scope names of that API. Such a token has `expires_at` = `src/claire/store/db.py::OAUTH_NO_EXPIRY` and no `refresh_token` (`src/claire/store/db.py::create_oauth_application_token`). A code of an application without PKCE has an empty `code_challenge`.
@@ -805,7 +805,7 @@ Basis: [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](../design/FEDIFY_NATI
 
 ## v85 (worldview of entities and propositions)
 
-Basis: [`KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md`](../design/KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md) Sections 4, 6, and 15 (owner decisions `OD1` to `OD4`, 2026-12-13), unit `UW1`. Only an entity and a proposition have a worldview (`real`, `fictional`, or not judged). A document and a personal knowledge base have none.
+Basis: [`KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md`](../design/KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md) Sections 4, 6, and 15, unit `UW1`. Only an entity and a proposition have a worldview (`real`, `fictional`, or not judged). A document and a personal knowledge base have none.
 
 - **[code]** `src/claire/store/db.py::SCHEMA_VERSION` was `85` (now `87`; see "v86" and "v87" below). `src/claire/store/db.py::_migrate_v85_unit_worldview` runs idempotently at each `init_db` call (`PRINCIPLES.md` A3) and needs no operator action:
   - **Worldview columns.** `entities`, `propositions`, `proposition_evidence`, and `relations` get `worldview TEXT CHECK (worldview IN ('real', 'fictional'))`. `NULL` is "not judged". Each row that exists is not judged after the step. The value `mixed` is refused by the check.
@@ -827,7 +827,7 @@ Basis: [`KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md`](../design/KNOWLEDGE_UNIT_WORLDVIEW
 
 ## v86 (reputation without the fiction share)
 
-Basis: [`KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md`](../design/KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md) Section 11 (owner decision `OD5`, 2026-12-13), units `UW1` and `UW3`. The level of an account reads only the approval rate; the campaign is removed.
+Basis: [`KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md`](../design/KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md) Section 11, units `UW1` and `UW3`. The level of an account reads only the approval rate; the campaign is removed.
 
 - **[code]** `src/claire/store/db.py::SCHEMA_VERSION` was `86` (now `87`; see "v87" below). `src/claire/store/db.py::_migrate_v86_reputation_without_fiction` runs idempotently at each `init_db` call (`PRINCIPLES.md` A3) and needs no operator action:
   - `account_reputation` loses `fiction_share`, `fiction_like_documents`, and `campaign_day` (the day of the last standing message of the campaign). SQLite builds the table again for each `DROP COLUMN`: each row and each other column stays. The drop has the same error rule as the drop of v85.

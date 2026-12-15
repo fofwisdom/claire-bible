@@ -1,6 +1,6 @@
 # Knowledge Federation Implementation Reference
 
-Basis: 2026-12-02 (`337c0b39` working tree; initial 2026-11-22 units KF0 to KF6, GL1 to GL3, owner decisions GD4 to GD8, contract 1.15; Phase 1/2 worldview `/ns/v3`, `firewall_blocked`, and proposition sync). Readers: agents who work on the federation of shared knowledge.
+Basis: 2026-12-02 (`337c0b39` working tree; initial 2026-11-22 units KF0 to KF6, GL1 to GL3, contract 1.15; Phase 1/2 worldview `/ns/v3`, `firewall_blocked`, and proposition sync). Readers: agents who work on the federation of shared knowledge.
 
 Design: [`KNOWLEDGE_FEDERATION_DESIGN.md`](../design/KNOWLEDGE_FEDERATION_DESIGN.md). This document tells what the code has now. The general federation (actors of accounts, publishing, remote reading) is in [`FEDERATION.md`](FEDERATION.md). The local shared knowledge bases are in [`THEMES.md`](THEMES.md) Sections 4.7 to 4.12.
 
@@ -28,7 +28,7 @@ Units KF0 to KF6 are implemented. KF0: the vocabulary, the JSON-LD context, the 
 | Knowledge readiness checks GF8 to GF17 and contract 1.12 (KF6) | Implemented (Section 17). Units GL1 and GL2 (2026-11-22, contract 1.13) changed the self-checks and added the answer attribution and GF18 to GF20: [`FEDERATION.md`](FEDERATION.md) Section 7.2. Acceptance path: KA1, KA2, and KA3 pass on the development network of two servers with real sidecars, real TLS, real DNS, and the edge service (2026-11-26, `tests/test_devnet.py`, [`DEVELOPMENT_NETWORK.md`](DEVELOPMENT_NETWORK.md)); the fault profiles of KF6 (phase DE5) are not implemented. KA4 (the owner parts) and KA5 wait for the owner. |
 | Registration on `w3id.org` | Owner task, after `claire.bible` serves the two paths |
 
-Since 2026-11-22 federation has no switch (owner decision GD4 of [`FEDERATION_GO_LIVE_DESIGN.md`](../design/FEDERATION_GO_LIVE_DESIGN.md); [`FEDERATION.md`](FEDERATION.md) Section 7.1): the server setting `federation` and the reason `federation_off` do not exist, and the knowledge federation works on each server. The switch `kb_auto_contribution` stays. Under owner decisions GD5, GD7, and GD8, every `active` account with a USERNAME is a federation actor: Knowledge Federation outbound offers, auto-contribution, contributor credit (`attributedTo`) on public documents, shared KB member views, and account names in network-mode root-page recent activity (`recent.py`) include every `active` account with a USERNAME regardless of `profile_public`.
+Federation has no switch ([`FEDERATION_GO_LIVE_DESIGN.md`](../design/FEDERATION_GO_LIVE_DESIGN.md); [`FEDERATION.md`](FEDERATION.md) Section 7.1): the server setting `federation` and the reason `federation_off` do not exist, and the knowledge federation works on each server. The switch `kb_auto_contribution` stays. Every `active` account with a USERNAME is a federation actor: Knowledge Federation outbound offers, auto-contribution, contributor credit (`attributedTo`) on public documents, shared KB member views, and account names in network-mode root-page recent activity (`recent.py`) include every `active` account with a USERNAME regardless of `profile_public`.
 
 ## 2. Files
 
@@ -446,7 +446,7 @@ The sidecar reads the root, then each page (`first`, then `next`): at most 60 pa
 ### 11.6 Root Page and the Dialog for a New Shared Knowledge Base
 
 - The root page of network mode (`public_directory_route` with `root_page`) has the themes first, each with the two counts and with the remote members (the origin link and the domain). Then it has the recent activity across servers (Section 16.1) in the JSON element `#public-home-recent-data`; `public_kb.js` renders it in `#public-home-recent`. The JSON text has `<`, `>`, and `&` as `\u003c`, `\u003e`, and `\u0026`, so that a label of another server cannot end the element. Then it has the first accounts of the public account directory with a link to `/directory` (ACCOUNTS.md Section 5.11).
-- The owner decision of 2026-11-19 (no public list of the federated servers) changed with the KD15 update of 2026-11-27: the root page shows the Claire servers among the known servers that have no rule `limit` or `suspend` (owner decision SD3; [`PUBLIC_SITE.md`](PUBLIC_SITE.md) Section 7.2). No public route has the complete list. The admin sees the known servers in `/admin/federation`. A Claire server has no name setting; the domain is its name.
+- The root page shows the Claire servers among the known servers that have no rule `limit` or `suspend` ([`PUBLIC_SITE.md`](PUBLIC_SITE.md) Section 7.2). No public route has the complete list. The admin sees the known servers in `/admin/federation`. A Claire server has no name setting; the domain is its name.
 - The data route `GET /explore/federation` is removed (404 in both modes). The counts of the themes are in `GET /themes`.
 - `GET /api/kb/similar` gives the shared knowledge bases of this server and of other servers near the label and the seed entities that the account typed (`theme_judgement.subject_score`: the part of the terms that are a name in the signature or the label of the candidate, or the Jaccard of the words of the two labels). The dialog of `kb_dialogs.js` shows them before the account makes a new one.
 - The other kinds of recent activity of design Section 8.3 rule 3 (contributions that other servers approved, curations) are in Section 16.1.
@@ -876,7 +876,7 @@ A read for a curation that gets `origin_removed` is `failed` with that code. A h
 
 ### 14.4 Admin Route to Remove a Known Server
 
-The removal of a known server is a purge (owner decision SD4): `POST /api/admin/federation/servers/{domain}/purge` with `{"confirm": "<domain>"}` deletes all data that this server keeps about that server, also the copies of its documents, and keeps its moderation rule ([`FEDERATION.md`](FEDERATION.md) Sections 29.6 and 29.7). The route `DELETE /api/admin/federation/known-servers` and its audit action `federation.known_server_remove` are removed. The server becomes known again at its next contact. The tab "알려진 서버" of `/admin/federation` has the subcard "purge" with the numbers of what is deleted and a dialog in which the admin types the domain (`console_admin.js`).
+The removal of a known server is a purge: `POST /api/admin/federation/servers/{domain}/purge` with `{"confirm": "<domain>"}` deletes all data that this server keeps about that server, also the copies of its documents, and keeps its moderation rule ([`FEDERATION.md`](FEDERATION.md) Sections 29.6 and 29.7). The route `DELETE /api/admin/federation/known-servers` and its audit action `federation.known_server_remove` are removed. The server becomes known again at its next contact. The tab "알려진 서버" of `/admin/federation` has the subcard "purge" with the numbers of what is deleted and a dialog in which the admin types the domain (`console_admin.js`).
 
 ### 14.5 Sidecar
 
@@ -999,7 +999,7 @@ Design: Sections 8.3 rule 3, 9.2 rule 2, 9.3, 12.3, and 14; [`SHARED_KNOWLEDGE_B
 | `accepted_contribution` | `offers.recent_accepted`: the rows `accepted` of `kf_outbound_offers`, one for each pair of account and knowledge base (the newest `decided_at`) | `label`, `url` (the record; null without one), `account` |
 | `curation` | `kb_collab.recent_remote_curations`: the `visible` copies with the origin `curation` and a remote source whose origin did not remove them, one for each pair of knowledge base and source (the newest approval) | `label`, `url` (the source), `knowledge_base` (`number`, `label`, `url` of the shared knowledge base of this server) |
 
-Privacy: `account` is `{"username", "display_name"}` for any account that is `active` with a USERNAME now regardless of `profile_public` (decision GD8), else null; no item has a document or a title (a document of an offer is in a personal knowledge base, KD3, KS5); a domain that a block applies to is not in the list. `public_kb.js` (`recentItemHtml`) shows each kind with the catalog keys `kb.pub.recent_accepted`, `kb.pub.recent_by`, `kb.pub.recent_curation`.
+Privacy: `account` is `{"username", "display_name"}` for any account that is `active` with a USERNAME now regardless of `profile_public`, else null; no item has a document or a title (a document of an offer is in a personal knowledge base, KD3, KS5); a domain that a block applies to is not in the list. `public_kb.js` (`recentItemHtml`) shows each kind with the catalog keys `kb.pub.recent_accepted`, `kb.pub.recent_by`, `kb.pub.recent_curation`.
 
 ### 16.2 Follow State on the Public Theme Page and MCP Targets of Other Servers
 
