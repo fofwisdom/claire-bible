@@ -1,4 +1,4 @@
-"""The shared outbound HTTP guard (``claire.ingest.fetchers.http``): DNS pinning, decoded body limit, total deadline, the outbound thread pool, and the guard of the web fallback chain (scrapling, Chromium).
+"""The shared outbound HTTP guard (``claire.ingest.fetchers.http``): DNS pinning, decoded body limit, total deadline, the outbound thread pool, and the guard of the web fallback chain (curl-cffi scrapling step, patchright Chromium).
 
 All servers are local (127.0.0.1). A test that needs a name uses a patched ``socket.getaddrinfo``; no request leaves the host.
 """
@@ -332,36 +332,91 @@ class _FakeRoute:
         self.result = ("fulfill", (status, headers, body))
 
 
-def _fake_stealthy_fetcher(monkeypatch: pytest.MonkeyPatch, requests: list[_FakeRequest], seen: dict[str, Any]) -> None:
-    scrapling_fetchers = pytest.importorskip("scrapling.fetchers")
+def _fake_sync_playwright(monkeypatch: pytest.MonkeyPatch, requests: list[_FakeRequest], seen: dict[str, Any], *, html: str = "<html><body>rendered</body></html>") -> None:
+    patchright_sync = pytest.importorskip("patchright.sync_api")
 
-    class _Fetcher:
-        @staticmethod
-        def fetch(url: str, **kwargs: Any) -> Any:
-            seen["kwargs"] = kwargs
-            routes: list[Any] = []
-            kwargs["page_setup"](SimpleNamespace(route=lambda pattern, handler: routes.append((pattern, handler))))
+    class _FakePage:
+        def __init__(self) -> None:
+            self.routes: list[tuple[str, Any]] = []
+
+        def route(self, pattern: str, handler: Any) -> None:
+            self.routes.append((pattern, handler))
+            seen.setdefault("page_routes", []).append(pattern)
+
+        def goto(self, url: str, **kwargs: Any) -> None:
+            seen["goto"] = (url, kwargs)
             seen["routes"] = []
+            handler = seen["context_handlers"][0]
             for request in requests:
                 route = _FakeRoute()
-                routes[0][1](route, request)
+                handler(route, request)
                 seen["routes"].append(route.result)
-            return SimpleNamespace(body=b"<html><body>rendered</body></html>")
 
-    monkeypatch.setattr(scrapling_fetchers, "StealthyFetcher", _Fetcher)
+        def wait_for_timeout(self, _ms: int) -> None:
+            return None
+
+        def content(self) -> str:
+            return html
+
+    class _FakeContext:
+        def route(self, pattern: str, handler: Any) -> None:
+            seen.setdefault("context_routes", []).append(pattern)
+            seen.setdefault("context_handlers", []).append(handler)
+
+        def new_page(self) -> _FakePage:
+            return _FakePage()
+
+        def close(self) -> None:
+            seen["context_closed"] = True
+
+    class _FakeBrowser:
+        def new_context(self, **kwargs: Any) -> _FakeContext:
+            seen["context_kwargs"] = kwargs
+            return _FakeContext()
+
+        def close(self) -> None:
+            seen["browser_closed"] = True
+
+    class _FakeChromium:
+        def launch(self, **kwargs: Any) -> _FakeBrowser:
+            seen["launch_kwargs"] = kwargs
+            return _FakeBrowser()
+
+    class _FakePlaywrightCtx:
+        def __enter__(self) -> Any:
+            return SimpleNamespace(chromium=_FakeChromium())
+
+        def __exit__(self, *_args: Any) -> bool:
+            return False
+
+    monkeypatch.setattr(patchright_sync, "sync_playwright", lambda: _FakePlaywrightCtx())
 
 
 def test_chromium_has_no_network_of_its_own_and_each_request_gets_the_guard(srv: _Server, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(http_mod, "_policy_from_settings", lambda *_a, **_k: (False, ["127.0.0.1"]))
+    monkeypatch.setattr(web, "_system_chromium_executable", lambda: None)
     requests = [_FakeRequest(f"{srv.base}/page", navigation=True), _FakeRequest("http://10.1.2.3/x.png", navigation=False), _FakeRequest(f"{srv.base}/chunked", navigation=False)]
     seen: dict[str, Any] = {}
-    _fake_stealthy_fetcher(monkeypatch, requests, seen)
+    _fake_sync_playwright(monkeypatch, requests, seen)
     assert web.render_html_cdp(f"{srv.base}/page", wait_seconds=0) == "<html><body>rendered</body></html>"
-    flags = seen["kwargs"]["extra_flags"]
-    assert f"--proxy-server={web._NO_NETWORK_PROXY}" in flags and "--proxy-bypass-list=<-loopback>" in flags
+    launch_kwargs = seen["launch_kwargs"]
+    assert launch_kwargs["headless"] is True and "executable_path" not in launch_kwargs
+    flags = launch_kwargs["args"]
+    expected_flags = {
+        "--no-sandbox",
+        "--disable-gpu",
+        "--disable-dev-shm-usage",
+        f"--proxy-server={web._NO_NETWORK_PROXY}",
+        "--proxy-bypass-list=<-loopback>",
+        "--dns-prefetch-disable",
+        "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+        "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+        "--force-webrtc-ip-handling-policy",
+    }
+    assert expected_flags.issubset(set(flags))
     assert not any(flag.startswith(("--ignore-certificate-errors", "--ignore-ssl-errors", "--allow-insecure-localhost")) for flag in flags)
-    assert seen["kwargs"]["additional_args"] == {"service_workers": "block", "ignore_https_errors": False} and seen["kwargs"]["block_webrtc"] is True
-    assert "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" in flags
+    assert seen["context_kwargs"] == {"user_agent": web.BROWSER_USER_AGENT, "service_workers": "block", "ignore_https_errors": False}
+    assert seen["context_closed"] is True and seen["browser_closed"] is True
     main, internal, chunked = seen["routes"]
     assert main[0] == "fulfill" and main[1][0] == 200 and main[1][2] == PAGE
     assert "content-length" not in {k.lower() for k in main[1][1]}
@@ -373,10 +428,11 @@ def test_chromium_has_no_network_of_its_own_and_each_request_gets_the_guard(srv:
 def test_chromium_refusal_of_the_navigation_stops_the_chain(srv: _Server, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(http_mod, "_policy_from_settings", lambda *_a, **_k: (False, ["127.0.0.1"]))
     seen: dict[str, Any] = {}
-    _fake_stealthy_fetcher(monkeypatch, [_FakeRequest(f"{srv.base}/to-metadata", navigation=True)], seen)
+    _fake_sync_playwright(monkeypatch, [_FakeRequest(f"{srv.base}/to-metadata", navigation=True)], seen)
     with pytest.raises(BlockedAddressError, match="strictly denied"):
         web._fetch_cdp(f"{srv.base}/to-metadata")
     assert seen["routes"] == [("abort", "blockedbyclient")]
+    assert seen["context_closed"] is True and seen["browser_closed"] is True
     # The URL itself is checked before Chromium starts.
     seen.clear()
     with pytest.raises(BlockedAddressError):
@@ -384,29 +440,24 @@ def test_chromium_refusal_of_the_navigation_stops_the_chain(srv: _Server, monkey
     assert seen == {}
 
 
-def test_chromium_registers_context_route_and_caps_final_html_size(srv: _Server, monkeypatch: pytest.MonkeyPatch) -> None:
-    scrapling_fetchers = pytest.importorskip("scrapling.fetchers")
+def test_chromium_registers_context_route_and_caps_final_html_size_and_import_fallback(srv: _Server, monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
     monkeypatch.setattr(http_mod, "_policy_from_settings", lambda *_a, **_k: (False, ["127.0.0.1"]))
-    context_routes: list[str] = []
-    page_routes: list[str] = []
-    body_bytes = b"x" * 100
-
-    class _Fetcher:
-        @staticmethod
-        def fetch(url: str, **kwargs: Any) -> Any:
-            ctx = SimpleNamespace(route=lambda pattern, handler: context_routes.append(pattern))
-            page = SimpleNamespace(context=ctx, route=lambda pattern, handler: page_routes.append(pattern))
-            kwargs["page_setup"](page)
-            return SimpleNamespace(body=body_bytes)
-
-    monkeypatch.setattr(scrapling_fetchers, "StealthyFetcher", _Fetcher)
+    monkeypatch.setattr(web, "_system_chromium_executable", lambda: "/usr/bin/chromium")
+    seen: dict[str, Any] = {}
+    _fake_sync_playwright(monkeypatch, [], seen, html="x" * 100)
     assert web.render_html_cdp(f"{srv.base}/page", wait_seconds=0) == "x" * 100
-    assert context_routes == ["**/*"]
-    assert page_routes == ["**/*"]
+    assert seen["launch_kwargs"]["executable_path"] == "/usr/bin/chromium"
+    assert seen["context_routes"] == ["**/*"]
+    assert seen["page_routes"] == ["**/*"]
 
     monkeypatch.setattr(web, "BROWSER_MAX_TOTAL_BYTES", 50)
     with pytest.raises(ResponseTooLarge, match="Rendered HTML too large"):
         web.render_html_cdp(f"{srv.base}/page", wait_seconds=0)
+
+    monkeypatch.setitem(sys.modules, "patchright.sync_api", None)
+    assert web.render_html_cdp(f"{srv.base}/page", wait_seconds=0) == ""
 
 
 def test_curl_get_guarded_encodes_idn_for_curlopt_resolve(monkeypatch: pytest.MonkeyPatch) -> None:

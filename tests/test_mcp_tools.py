@@ -526,18 +526,16 @@ def test_presentation_page_redirects_public_without_token_and_private_with_token
     app = server.create_app(s)
     with TestClient(app, base_url="http://127.0.0.1:8765") as client:
         pub_resp = client.get(f"/p/presentation?id={pub_doc_id}&kb={pub_kb_num}", follow_redirects=False)
-        assert pub_resp.status_code == 303, pub_resp.text
-        assert pub_resp.headers["location"] == f"http://127.0.0.1:8767/p/presentation?id={pub_doc_id}"
-        assert "&token=" not in pub_resp.headers["location"]
+        assert pub_resp.status_code == 410, pub_resp.text
+        assert pub_resp.headers.get("cache-control") == "no-store"
+        assert "location" not in pub_resp.headers
 
         share_res = client.post("/share", json={"doc_id": priv_doc_id}, headers=hdrs)
         assert share_res.status_code == 200, share_res.text
         share_token = share_res.json()["token"]
         priv_resp = client.get(f"/p/presentation?s={share_token}", follow_redirects=False)
-        assert priv_resp.status_code == 303, priv_resp.text
-        loc = priv_resp.headers["location"]
-        assert loc.startswith(f"http://127.0.0.1:8767/p/presentation?id={priv_doc_id}&token=")
-        token_val = loc.split("&token=", 1)[1]
-        binding = usercontent.load_presentation_binding(s.db_file, priv_doc_id)
-        assert binding is not None and binding["private"] is True
-        assert usercontent.verify_viewing_token(token_val, binding["account_id"], binding["kb_id"], priv_doc_id, binding["visibility_epoch"], secret_service=getattr(s, "secret_service", None))
+        assert priv_resp.status_code == 410, priv_resp.text
+        assert priv_resp.headers.get("cache-control") == "no-store"
+        assert "location" not in priv_resp.headers
+        assert usercontent.load_presentation_binding(s.db_file, priv_doc_id) is None
+        assert usercontent.presentation_viewing_token(s.db_file, priv_doc_id) is None

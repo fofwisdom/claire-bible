@@ -67,91 +67,22 @@ The website of the future may assemble itself for every visitor.
     app = create_app(s)
 
     with TestClient(app, base_url=s.public_url, raise_server_exceptions=False) as client:
-        # Step 1: Health check baseline
         h_res = client.get("/health")
         assert h_res.status_code == 200
 
-        # Step 2: Option A Verification - GET /p/presentation via share token before generation
-        # Must return 404 guidance HTML without calling LLM authoring
-        t_start = time.perf_counter()
-        page_res = client.get(f"/p/presentation?s={share_token}")
-        duration_ms = (time.perf_counter() - t_start) * 1000
+        with patch("claire.extract.provider.MockProvider.compose_presentation") as mock_compose, patch.object(get_slide_renderer(), "compile_presentation_html", new_callable=AsyncMock) as mock_compile:
+            page_res = client.get(f"/p/presentation?s={share_token}")
+            assert page_res.status_code == 410
+            assert page_res.headers.get("cache-control") == "no-store"
 
-        assert page_res.status_code == 404
-        assert duration_ms < 200, f"Option A GET must be fast (<200ms), took {duration_ms}ms"
-        assert "Future Web Architecture" in page_res.text
-        assert "프레젠테이션이 아직 생성되지 않았습니다" in page_res.text
-        assert f"/silvercord/{share_token}" in page_res.text  # Link back to document reader
+            status_res = client.get(f"/document/presentation?id={doc_id}", headers=owner_headers)
+            assert status_res.status_code == 410
+            assert status_res.json()["error"] == "presentation_sealed"
 
-        # Step 3: Check status is still not_created
-        status_res = client.get(f"/document/presentation?id={doc_id}", headers=owner_headers)
-        assert status_res.status_code == 200
-        assert status_res.json()["status"] == "not_created"
+            gen_res = client.post(f"/document/presentation/generate?id={doc_id}&wait=false", headers=owner_headers)
+            assert gen_res.status_code == 410
+            assert gen_res.headers.get("cache-control") == "no-store"
+            assert gen_res.json()["error"] == "presentation_sealed"
 
-        # Step 4: Non-blocking asynchronous authoring (wait=false)
-        # We simulate a slow LLM composition (e.g. 500ms blocking operation in worker thread)
-        def slow_compose(*args, **kwargs):
-            time.sleep(0.5)
-            return """= Future Web Architecture
-:revealjs_theme: night
-:revealjs_transition: slide
-
-== 1. Future Web
-* Point 1
-* Point 2
-"""
-
-        with patch("claire.extract.provider.MockProvider.compose_presentation", side_effect=slow_compose):
-            with patch.object(get_slide_renderer(), "compile_presentation_html", new_callable=AsyncMock) as mock_compile:
-                target_file = tmp_path / "presentations" / "0" / f"{doc_id}.html"
-                target_file.parent.mkdir(parents=True, exist_ok=True)
-                target_file.write_text("<!DOCTYPE html><html><body><h1>Future Web Slide</h1></body></html>")
-                mock_compile.return_value = (target_file, 80)
-
-                # Trigger generation with wait=false
-                t_gen_start = time.perf_counter()
-                gen_res = client.post(
-                    f"/document/presentation/generate?id={doc_id}&wait=false",
-                    headers=owner_headers,
-                )
-                gen_time_ms = (time.perf_counter() - t_gen_start) * 1000
-
-                # Must return 202 Accepted immediately without waiting for slow_compose (500ms)
-                assert gen_res.status_code == 202
-                assert gen_time_ms < 350, f"Async generate must return immediately (<350ms), took {gen_time_ms}ms"
-                assert gen_res.json()["status"] == "composing"
-
-                # Step 5: Zero-Freezing Invariant Check
-                # While slow_compose is actively running on the worker thread,
-                # the server event loop must NOT freeze. We send multiple concurrent requests.
-                for _ in range(5):
-                    t_req = time.perf_counter()
-                    resp = client.get("/health")
-                    req_duration_ms = (time.perf_counter() - t_req) * 1000
-                    assert resp.status_code == 200
-                    assert req_duration_ms < 350, f"Event loop froze! /health took {req_duration_ms}ms"
-
-                # Concurrent request coalescing check: second call while composing returns 202
-                dup_res = client.post(
-                    f"/document/presentation/generate?id={doc_id}&wait=false",
-                    headers=owner_headers,
-                )
-                assert dup_res.status_code == 202
-
-                # Step 6: Poll until ready
-                ready = False
-                for _ in range(30):
-                    time.sleep(0.05)
-                    poll_res = client.get(f"/document/presentation?id={doc_id}", headers=owner_headers)
-                    if poll_res.status_code == 200 and poll_res.json().get("status") == "ready":
-                        ready = True
-                        break
-
-                assert ready, "Presentation authoring job did not complete within timeout"
-
-        # Step 7: Access presentation via share token after ready
-        final_page_res = client.get(f"/p/presentation?s={share_token}")
-        assert final_page_res.status_code == 200
-        assert "Future Web Slide" in final_page_res.text
-        # Verify HUD toolbar injection
-        assert "is-embedded" in final_page_res.text
+            mock_compose.assert_not_called()
+            mock_compile.assert_not_called()

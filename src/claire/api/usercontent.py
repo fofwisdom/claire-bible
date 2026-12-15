@@ -140,37 +140,13 @@ def verify_viewing_token(
 
 
 def load_presentation_binding(db_path: Path | None, doc_id: str) -> dict[str, Any] | None:
-    """The values that bind a viewing token of the presentation of ``doc_id``: ``kb_id``, ``account_id`` and ``visibility_epoch`` of its knowledge base, and ``private`` (the knowledge base is not public, or the document is hidden). None for a pending document, an unknown document, a document without a knowledge base row, or a knowledge base whose presentation feature or state is not active."""
-    if db_path is None or not is_document_id(doc_id) or not db_path.exists():
-        return None
-    conn = dbm.connect_existing(db_path, readonly=True)
-    try:
-        row = conn.execute(
-            "SELECT d.kb_id, d.hidden, coalesce(d.extraction_status, 'extracted'), k.account_id, k.visibility_epoch, k.is_public "
-            "FROM documents d JOIN knowledge_bases k ON k.id = d.kb_id "
-            "WHERE d.id = ? AND k.presentation_enabled = 1 AND coalesce(k.state, 'active') = 'active'",
-            (doc_id,),
-        ).fetchone()
-    except sqlite3.OperationalError:
-        return None
-    finally:
-        conn.close()
-    if row is None or str(row[2] or "extracted") == "pending":
-        return None
-    return {
-        "kb_id": int(row[0]),
-        "account_id": int(row[3] or 0),
-        "visibility_epoch": int(row[4] or 0),
-        "private": bool(row[1]) or not bool(row[5]),
-    }
+    """Presentations are sealed for redesign; return None so no presentation viewing binding is issued."""
+    return None
 
 
 def presentation_viewing_token(db_path: Path | None, doc_id: str, *, secret_service: SecretService | None = None, now: float | None = None, expires_in: int = DEFAULT_VIEWING_TOKEN_TTL) -> str | None:
-    """A viewing token for the deck of ``doc_id`` on the usercontent host. The app makes it after its own access check (``presentation_page``). None when ``load_presentation_binding`` finds nothing."""
-    binding = load_presentation_binding(db_path, doc_id)
-    if binding is None:
-        return None
-    return create_viewing_token(binding["account_id"], binding["kb_id"], doc_id, binding["visibility_epoch"], expires_in, secret_service=secret_service, now=now)
+    """Presentations are sealed for redesign; return None without issuing a viewing token."""
+    return None
 
 
 def deck_content_security_policy(nonce: str, *, extra_sources: str = "", media_source: str | None = None, frame_ancestors: str, sandbox: bool) -> str:
@@ -836,57 +812,8 @@ def create_usercontent_app(
         return remote_item_response(content_html=item["content_html"], attachments=item["attachments"], language=item["language"], frame_ancestors=app_origin, extra_headers={"x-robots-tag": "noindex, nofollow"}, media_url=media_url, media_source=media_origin)
 
     async def presentation_route(request: Any) -> Response:
-        """``GET /p/presentation?id={document ID}[&token={viewing token}]``: the compiled deck of a document (security review XSS-1).
-
-        The document must have the form of a document ID and a knowledge base row; a pending document is not found. A document of a private knowledge base, and a hidden document, need a valid viewing token (``presentation_viewing_token``, made by the app after its access check). The file is ``presentations/<kb_id>/<doc_id>.html``. Only the scripts of the converter and the HUD get the nonce (``nonce_trusted_deck_scripts``).
-        """
-        doc_id = request.query_params.get("id", "").strip()
-        if not is_document_id(doc_id):
-            return PlainTextResponse("Not Found", status_code=404)
-        binding = load_presentation_binding(db_path, doc_id)
-        if binding is None:
-            return PlainTextResponse("Not Found", status_code=404)
-        if binding["private"]:
-            token = request.query_params.get("token", "")
-            if not token:
-                return PlainTextResponse("Forbidden: viewing token required for private presentation", status_code=403)
-            if not verify_viewing_token(token=token, account_id=binding["account_id"], kb_id=binding["kb_id"], doc_id=doc_id, visibility_epoch=binding["visibility_epoch"], secret_service=secret_service, now=now() if now is not None else None):
-                return PlainTextResponse("Forbidden: invalid or expired viewing token", status_code=403)
-
-        pres_file = presentation_file(Path(getattr(settings, "data_dir", "data")), binding["kb_id"], doc_id, ".html")
-        if not pres_file.is_file():
-            return PlainTextResponse("Not Found", status_code=404)
-        content = pres_file.read_text(encoding="utf-8")
-        slide_renderer = get_slide_renderer()
-        if slide_renderer.needs_hud_upgrade(content):
-            content = slide_renderer.inject_hud_toolbar(content)
-        content = get_document_renderer().transform_media_urls_in_html(
-            content,
-            is_public=not binding["private"],
-            account_id=binding["account_id"],
-            kb_id=binding["kb_id"],
-            visibility_epoch=binding["visibility_epoch"],
-            roles=roles,
-            token_signer=_sign_media_token,
-        )
-        nonce = secrets.token_urlsafe(16)
-        deck_html = slide_renderer.nonce_trusted_deck_scripts(content, nonce)
-
-        media_host = getattr(roles, "media", None) if roles else None
-        csp = deck_content_security_policy(
-            nonce,
-            media_source=f"{scheme}://{media_host}" if media_host else None,
-            # The HUD prints the deck in a frame of the deck itself.
-            frame_ancestors=f"{app_origin} {usercontent_origin}",
-            sandbox=False,
-        )
-        headers = {
-            "content-security-policy": csp,
-            "x-content-type-options": "nosniff",
-            "cache-control": "private, no-store",
-            "referrer-policy": "no-referrer",
-        }
-        return HTMLResponse(deck_html, headers=headers)
+        """``GET /p/presentation``: sealed for redesign (returns 404 Not Found)."""
+        return PlainTextResponse("Not Found", status_code=404, headers={"cache-control": "no-store"})
 
     app = Starlette(
         routes=[

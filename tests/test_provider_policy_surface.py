@@ -299,9 +299,11 @@ def test_synthesize_allowed_when_tier_feature_on(tmp_path, synth_calls):
         _set_tier(e, provider="gemini", model="gemini-x", monthly_tokens=1000, features=frozenset({"synthesize"}))
         r = _post(e, f"/kb/{ids.format_public_id(e.alice_pub.number)}/synthesize", e.alice, json={"node_ids": ["e1"]})
         assert r.status_code == 200, r.text
-        # 같은 등급에서 presentation은 꺼져 있다.
-        r = _post(e, f"/kb/{ids.format_public_id(e.alice_pub.number)}/document/presentation/compose", e.alice, json={"id": ALICE_PUB_DOC})
-        _assert_policy(r, 403, "provider_not_allowed")
+        # Another disabled tier feature (research) still returns 403 provider_not_allowed, while presentation returns 410 presentation_sealed.
+        r_research = _post(e, f"/kb/{ids.format_public_id(e.alice_pub.number)}/research", e.alice, json={"query": "test"})
+        _assert_policy(r_research, 403, "provider_not_allowed")
+        r_pres = _post(e, f"/kb/{ids.format_public_id(e.alice_pub.number)}/document/presentation/compose", e.alice, json={"id": ALICE_PUB_DOC})
+        assert r_pres.status_code == 410 and r_pres.json()["error"] == "presentation_sealed"
         assert SERVER_KEY not in "".join(x.text for x in e.responses)
 
 
@@ -316,12 +318,12 @@ def test_presentation_authoring_denied_for_member_without_feature(env, monkeypat
     monkeypatch.setattr(PresentationService, "get_or_create_presentation", _never)
     for route in ("generate", "compose", "compile"):
         r = _post(env, f"/kb/{ids.format_public_id(env.alice_pub.number)}/document/presentation/{route}", env.alice, json={"id": ALICE_PUB_DOC})
-        _assert_policy(r, 403, "provider_not_allowed")
+        assert r.status_code == 410 and r.json()["error"] == "presentation_sealed"
     r = env.client.put(
         f"/kb/{ids.format_public_id(env.alice_pub.number)}/document/presentation/adoc?id={ALICE_PUB_DOC}",
         headers=_h(env.alice), json={"presentation_adoc": "= x"},
     )
-    _assert_policy(r, 403, "provider_not_allowed")
+    assert r.status_code == 410 and r.json()["error"] == "presentation_sealed"
 
 
 # --- 테마 한도 (§10.3) --------------------------------------------------------------
@@ -365,18 +367,6 @@ def test_policy_error_response_format(exc_type, status):
 def test_error_responses_and_logs_never_carry_keys(env, monkeypatch, caplog):
     caplog.set_level(logging.DEBUG)
     secret_scrub.register_secret(CANARY)
-    from claire.extract.presentation_service import PresentationService
-
-    async def _boom(*_a: Any, **_k: Any) -> dict:
-        raise RuntimeError(f"upstream rejected key {CANARY} and {CANARY_SHAPED}")
-
-    monkeypatch.setattr(PresentationService, "compose_presentation", _boom)
-    monkeypatch.setattr(PresentationService, "compile_presentation", _boom)
-    monkeypatch.setattr(PresentationService, "get_or_create_presentation", _boom)
-    for route in ("generate", "compose", "compile"):
-        r = _post(env, f"/kb/{ids.format_public_id(env.admin_theme.number)}/document/presentation/{route}", env.admin, json={"id": ADMIN_DOC})
-        assert r.status_code == 500
-        assert "[REDACTED]" in r.text
 
     def _ingest_boom(*_a: Any, **_k: Any):
         raise RuntimeError(f"bad key {CANARY}")

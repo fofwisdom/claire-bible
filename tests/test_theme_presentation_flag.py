@@ -100,7 +100,7 @@ def test_theme_manager_presentation_flag_persistence_io(tmp_path: Path):
 
 
 def test_theme_api_presentation_flag_contract(tmp_path: Path):
-    """Verify GET, POST, and PATCH /themes routes expose and update presentation_enabled."""
+    """Sealed: POST /kb and PATCH reject presentation_enabled=True with 400 presentation_sealed, and API responses always expose presentation_enabled=False."""
     data_dir = tmp_path / "data"
     vault_dir = tmp_path / "vault"
     data_dir.mkdir(parents=True)
@@ -114,50 +114,60 @@ def test_theme_api_presentation_flag_contract(tmp_path: Path):
     )
     conn = dbm.connect(s.db_file)
     dbm.init_db(conn)
+    # Simulate a legacy row with presentation_enabled=1 in DB.
+    conn.execute("UPDATE knowledge_bases SET presentation_enabled=1 WHERE id=0")
+    conn.commit()
     conn.close()
     owner_headers = bearer_headers(s, scope="owner")
 
     app = create_app(s)
     with TestClient(app, base_url=s.public_url, raise_server_exceptions=False) as client:
-        # 1. GET /kb: the personal knowledge base has presentation_enabled=False
+        # 1. GET /kb forces presentation_enabled=False even for legacy DB rows with 1.
         themes = kb_list(client, headers=owner_headers)
         assert len(themes) == 1
         assert themes[0]["presentation_enabled"] is False
 
-        # 2. POST /themes with presentation_enabled=True
-        post_res = client.post(
+        # 2. POST /kb with presentation_enabled=True is rejected with 400 presentation_sealed.
+        post_sealed = client.post(
             "/kb",
             json={"knowledge_type": "real", "label": "Pitch Decks", "presentation_enabled": True},
             headers=owner_headers,
         )
+        assert post_sealed.status_code == 400
+        assert post_sealed.json()["error"] == "presentation_sealed"
+
+        # 3. POST /kb without presentation_enabled (or False) succeeds with presentation_enabled=False.
+        post_res = client.post(
+            "/kb",
+            json={"knowledge_type": "real", "label": "Pitch Decks", "presentation_enabled": False},
+            headers=owner_headers,
+        )
         assert post_res.status_code == 201
         new_theme = post_res.json()["knowledge_base"]
-        assert new_theme["presentation_enabled"] is True
+        assert new_theme["presentation_enabled"] is False
         kb_id = new_theme["id"]
 
-        # 3. PATCH /themes: toggle presentation_enabled to False
+        # 4. PATCH /kb/{number}/ with presentation_enabled=False succeeds.
         patch_res = client.patch(
             f"/kb/{kb_number(s, kb_id)}/",
             json={"presentation_enabled": False},
             headers=owner_headers,
         )
         assert patch_res.status_code == 200
-        updated = patch_res.json()["knowledge_base"]
-        assert updated["presentation_enabled"] is False
+        assert patch_res.json()["knowledge_base"]["presentation_enabled"] is False
 
-        # 4. PATCH /themes: toggle presentation_enabled back to True
+        # 5. PATCH /kb/{number}/ with presentation_enabled=True is rejected with 400 presentation_sealed.
         patch_res2 = client.patch(
             f"/kb/{kb_number(s, kb_id)}/",
             json={"presentation_enabled": True},
             headers=owner_headers,
         )
-        assert patch_res2.status_code == 200
-        updated2 = patch_res2.json()["knowledge_base"]
-        assert updated2["presentation_enabled"] is True
+        assert patch_res2.status_code == 400
+        assert patch_res2.json()["error"] == "presentation_sealed"
 
 
 def test_presentation_endpoints_gated_by_theme_flag(tmp_path: Path):
-    """Verify presentation API endpoints return 403 Forbidden when presentation_enabled is False."""
+    """Sealed: presentation API endpoints return 410 Gone and PATCH / rejects presentation_enabled=True with 400."""
     data_dir = tmp_path / "data"
     vault_dir = tmp_path / "vault"
     data_dir.mkdir(parents=True)
@@ -180,49 +190,23 @@ def test_presentation_endpoints_gated_by_theme_flag(tmp_path: Path):
 
     app = create_app(s)
     with TestClient(app, base_url=s.public_url, raise_server_exceptions=False) as client:
-        # 1. When presentation_enabled is False (Theme 0)
-        # GET /p/presentation?id=...
         res_page = client.get(f"/p/presentation?id={doc_id}&kb={kb_number(s, 0)}")
-        assert res_page.status_code == 403
-        assert "기능 비활성" in res_page.text
-        assert "프레젠테이션 기능이 비활성화" in res_page.text
+        assert res_page.status_code == 410
+        assert res_page.headers.get("cache-control") == "no-store"
+        assert res_page.text == "Presentations are temporarily unavailable."
 
-        # GET /document/presentation?id=...
-        res_get = client.get(f"/document/presentation?id={doc_id}", headers=owner_headers)
-        assert res_get.status_code == 403
-        assert "비활성화" in res_get.json()["detail"]
+        for method, path, body in (
+            ("GET", f"/document/presentation?id={doc_id}", None),
+            ("POST", f"/document/presentation/generate?id={doc_id}", None),
+            ("POST", "/document/presentation/compose", {"id": doc_id}),
+            ("POST", "/document/presentation/compile", {"id": doc_id}),
+            ("GET", f"/document/presentation/adoc?id={doc_id}", None),
+        ):
+            res = client.request(method, path, json=body, headers=owner_headers)
+            assert res.status_code == 410, (method, path)
+            assert res.headers.get("cache-control") == "no-store"
+            assert res.json()["error"] == "presentation_sealed"
 
-        # POST /document/presentation/generate?id=...
-        res_gen = client.post(f"/document/presentation/generate?id={doc_id}", headers=owner_headers)
-        assert res_gen.status_code == 403
-
-        # POST /document/presentation/compose
-        res_comp = client.post(
-            "/document/presentation/compose",
-            json={"id": doc_id},
-            headers=owner_headers,
-        )
-        assert res_comp.status_code == 403
-
-        # GET /document/presentation/adoc?id=...
-        res_adoc = client.get(f"/document/presentation/adoc?id={doc_id}", headers=owner_headers)
-        assert res_adoc.status_code == 403
-
-        # 2. Enable presentation on Theme 0 via PATCH /themes
-        patch_res = client.patch(
-            "/",
-            json={"presentation_enabled": True},
-            headers=owner_headers,
-        )
-        assert patch_res.status_code == 200
-        assert patch_res.json()["knowledge_base"]["presentation_enabled"] is True
-
-        # Now presentation endpoints are no longer 403
-        res_get_enabled = client.get(f"/document/presentation?id={doc_id}", headers=owner_headers)
-        assert res_get_enabled.status_code == 200
-        assert res_get_enabled.json()["status"] == "not_created"
-
-        res_page_enabled = client.get(f"/p/presentation?id={doc_id}&kb={kb_number(s, 0)}")
-        # Uncreated presentation returns 404 guidance HTML (Option A) rather than 403
-        assert res_page_enabled.status_code == 404
-        assert "프레젠테이션이 아직 생성되지 않았습니다" in res_page_enabled.text
+        patch_res = client.patch("/", json={"presentation_enabled": True}, headers=owner_headers)
+        assert patch_res.status_code == 400
+        assert patch_res.json()["error"] == "presentation_sealed"

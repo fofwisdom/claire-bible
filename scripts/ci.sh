@@ -116,7 +116,7 @@ fi
 echo "[ci] 3/5 uv.lock 일관성 검사 (pyproject 와 동기인지)"
 uv lock --check
 
-# The type check and the tests use the Python version and the extras of the container image (Dockerfile: FROM python:X.Y.Z-slim, uv sync --extra stealth --extra audio --extra ko). Some modules exist only with these extras (scrapling, numpy from kiwipiepy). --exact removes packages that the lock file does not have, so a package that was installed by hand cannot make a test pass. A local .venv with a different Python hides errors that only the Python of the image has.
+# The type check and the tests use the Python version and the extras of the container image (Dockerfile: FROM python:X.Y.Z-slim, uv sync --extra stealth --extra audio --extra ko). Some modules exist only with these extras (curl-cffi, patchright, numpy from kiwipiepy). --exact removes packages that the lock file does not have, so a package that was installed by hand cannot make a test pass. A local .venv with a different Python hides errors that only the Python of the image has.
 ci_env=(uv run --exact --python "$image_python" --extra dev --extra stealth --extra audio --extra ko)
 
 echo "[ci] 4/5 타입 검사 (ty)"

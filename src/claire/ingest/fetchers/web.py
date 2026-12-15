@@ -1,6 +1,6 @@
 """일반 웹 fetcher — 명시적 fallback 체인.
 
-  1) static   : httpx + lxml 정적 추출 (가장 싸고 빠름, 브라우저 불필요) 2) law      : 국가법령정보센터(law.go.kr) iframe/AJAX 2중 구조 역추적 및 조문 정적 확보 3) discourse : 본문 빈약 + Discourse 토픽이면 `.json` API 로 본문 확보 (싸고 결정적) 4) scrapling : curl-cffi (Scrapling Fetcher 와 같은 브라우저 TLS 지문·헤더; 각 리다이렉트 홉에 사설망 검사와 주소 고정). 브라우저 불필요. 정적 UA 를 403 으로 막는 봇차단(예: openai.com) 우회용. 5) cdp       : Scrapling StealthyFetcher로 시스템 Chromium을 제어해 실제 렌더링. JS로만 그려지는 SPA(해시 라우팅 등)는 static/scrapling 정적 경로가 빈 셸만 받아오므로 진짜 브라우저 실행이 필요. Python 패키지와 브라우저 바이너리를 분리하여 이미지에는 시스템 Chromium만 설치한다.
+  1) static   : httpx + lxml 정적 추출 (가장 싸고 빠름, 브라우저 불필요) 2) law      : 국가법령정보센터(law.go.kr) iframe/AJAX 2중 구조 역추적 및 조문 정적 확보 3) discourse : 본문 빈약 + Discourse 토픽이면 `.json` API 로 본문 확보 (싸고 결정적) 4) scrapling : curl-cffi (browser TLS fingerprint and headers; private network check and DNS pinning on each redirect hop). No browser required. Used to bypass bot blocks that return 403 for static UAs (e.g., openai.com). 5) cdp       : patchright controls system Chromium for real rendering. JS-only SPAs (hash routing, etc.) receive only an empty shell from static/curl-cffi, so real browser execution is required. Python packages and browser binaries are separated so the image installs only system Chromium.
 
 체인을 다 돌고도 본문이 MIN_CONTENT 미만이면 FetchError 로 *실패 처리* — 제목만 적재되는 빈약 스크랩을 막고 raw_inbox 에 error 로 남겨 replay-failed 로 재적재. 임계 300 은 측정 기준: 정상 페이지 최소 ~1300자, 실패 페이지 73~111자 → 깔끔히 분리.
 """
@@ -174,8 +174,7 @@ def fetch_web(url: str, *, full_content: bool = False) -> Document:
             except Exception as exc:  # noqa: BLE001 - the next step of the chain runs (§7.3 item 4)
                 report_entry_error(adapter_entry, exc)
 
-    # 4) Scrapling Fetcher 에스컬레이션 — curl-cffi + browserforge 헤더 위장.
-    #    브라우저 불필요. 정적 UA 를 막는 봇차단(예: openai.com 403)을 우회.
+    # 4) curl-cffi escalation (scrapling step) — browser TLS fingerprint impersonation without a browser.
     if not usable:
         c_res = _fetch_scrapling(url)
         c_title, c_text, c_links, c_anchors, c_images = c_res[:5]
@@ -198,7 +197,7 @@ def fetch_web(url: str, *, full_content: bool = False) -> Document:
             if c_parser_info:
                 parser_info = c_parser_info
 
-    # 4) CDP(nodriver) 에스컬레이션 — 실제 Chromium 렌더링. 최후수단(느림, 브라우저 필요).
+    # 5) CDP (patchright) escalation — real Chromium rendering as a last resort (slow, requires a browser).
     if not usable:
         from .video import is_video_or_audio_url
         if is_video_or_audio_url(url) or (effective_url and is_video_or_audio_url(effective_url)):
@@ -701,7 +700,7 @@ def _decode_html(body: bytes, content_type: str) -> str:
 def _fetch_scrapling(
     url: str,
 ) -> tuple[str | None, str, list[str], dict[str, str], list[dict], bool]:
-    """Scrapling 단계: curl-cffi 의 브라우저 TLS 지문과 헤더(scrapling Fetcher 와 같은 ``impersonate="chrome"``). 브라우저 불필요.
+    """Scrapling step: curl-cffi with browser TLS fingerprint and headers (``impersonate="chrome"``), without a browser.
 
     정적 httpx UA 를 403 으로 막는 봇차단(예: openai.com)을, 브라우저 지문에 가까운 헤더/TLS 로 우회. raw HTML 은 _extract_html 로 동일하게 파싱 → title/본문/링크(확장 후보)/앵커/이미지 추출 일관성 유지. 미설치/실패 시 빈 결과. The private network guard checks each redirect hop (``_curl_get_guarded``); a refusal raises ``BlockedAddressError`` and stops the chain.
     """
@@ -842,37 +841,52 @@ def render_html_cdp(
     interaction_timeout_seconds: float = 12.0,
     post_click_wait_seconds: float = 1.5,
 ) -> str:
-    """Scrapling과 시스템 Chromium으로 렌더링된 최종 HTML을 반환한다.
+    """Return final HTML rendered by patchright and system Chromium.
 
-    일반 웹 fallback과 사이트별 구조 탐색이 같은 브라우저 경계를 공유하도록 HTML 획득만 담당한다. ``click_tab_label``이 있으면 렌더링된 ``role=tab`` 요소 중 텍스트가 정확히 일치하는 탭을 선택한 뒤 최종 DOM을 반환한다. 브라우저 미설치·렌더링 실패는 빈 문자열로 반환하며, 호출자가 성공/실패 정책을 결정한다.
+    Handles only HTML acquisition so general web fallback and site-specific structure exploration share the same browser boundary. If ``click_tab_label`` is given, clicks the rendered ``role=tab`` element whose text matches it exactly, then returns the final DOM. Returns an empty string if the browser is missing or rendering fails; the caller decides the success or failure policy.
 
     Network boundary: Chromium sends every request through ``_NO_NETWORK_PROXY`` (nothing answers there; loopback is not bypassed), and the route handler ``_BrowserRequestGuard`` fetches each request with the guarded client and fulfills it. WebSocket and service workers cannot use the network; WebRTC uses only the (dead) proxy. TLS is checked by the guarded client, so Chromium needs no certificate flags. The URL gets the private network check before Chromium starts: a refusal raises ``BlockedAddressError``, as a refusal of a request of the page does after the rendering.
     """
-    from .http import _policy_from_settings, check_url_safety
+    from .http import BlockedAddressError, ResponseTooLarge, _policy_from_settings, check_url_safety
 
     allow_private, allowlist = _policy_from_settings()
     check_url_safety(url, allow_private=allow_private, allowlist=allowlist)
     timeout_ms = max(30_000, int((wait_seconds + interaction_timeout_seconds + post_click_wait_seconds) * 1000))
     guard = _BrowserRequestGuard(allow_private=allow_private, allowlist=allowlist, deadline_seconds=timeout_ms / 1000)
     html = ""
+    rendered_html: str | None = None
     try:
-        # scrapling 0.5 removed DynamicFetcher; StealthyFetcher is its browser fetcher and takes the same options.
-        from scrapling.fetchers import StealthyFetcher
+        from patchright.sync_api import sync_playwright
 
-        interaction_failed = False
-
-        def _page_setup(page) -> None:
-            ctx = getattr(page, "context", None)
-            if ctx is not None and hasattr(ctx, "route"):
-                ctx.route("**/*", guard)
-            page.route("**/*", guard)
-
-        def _page_action(page) -> None:
-            nonlocal interaction_failed
-            if wait_seconds > 0:
-                page.wait_for_timeout(int(wait_seconds * 1000))
-            if click_tab_label:
-                try:
+        launch_args = [
+            # The api container runs with the default seccomp profile of Docker, which refuses the user namespaces that the Chromium sandbox needs; Playwright adds this flag also by default. The network boundary above does not depend on the sandbox.
+            "--no-sandbox",
+            "--disable-gpu",
+            "--disable-dev-shm-usage",
+            f"--proxy-server={_NO_NETWORK_PROXY}",
+            "--proxy-bypass-list=<-loopback>",
+            "--dns-prefetch-disable",
+            "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+            "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+            "--force-webrtc-ip-handling-policy",
+        ]
+        executable = _system_chromium_executable()
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True, executable_path=executable, args=launch_args) if executable else p.chromium.launch(headless=True, args=launch_args)
+            context = None
+            try:
+                context = browser.new_context(
+                    user_agent=BROWSER_USER_AGENT,
+                    service_workers="block",
+                    ignore_https_errors=False,
+                )
+                context.route("**/*", guard)
+                page = context.new_page()
+                page.route("**/*", guard)
+                page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+                if wait_seconds > 0:
+                    page.wait_for_timeout(int(wait_seconds * 1000))
+                if click_tab_label:
                     target = page.get_by_role("tab", name=click_tab_label, exact=True)
                     if target.count() == 0 and hasattr(target, "wait_for"):
                         try:
@@ -880,55 +894,34 @@ def render_html_cdp(
                                 state="attached",
                                 timeout=int(min(interaction_timeout_seconds, 4.0) * 1000),
                             )
-                        except Exception:
+                        except Exception:  # noqa: BLE001
                             pass
-                    if target.count() == 0:
-                        return
-                    target.click(timeout=int(interaction_timeout_seconds * 1000))
-                except Exception:
-                    interaction_failed = True
-                    raise
-                if post_click_wait_seconds > 0:
-                    page.wait_for_timeout(int(post_click_wait_seconds * 1000))
-
-        kwargs = {
-            "headless": True,
-            "useragent": BROWSER_USER_AGENT,
-            "timeout": timeout_ms,
-            "page_setup": _page_setup,
-            "page_action": _page_action,
-            "retries": 1,
-            "google_search": False,
-            "block_webrtc": True,
-            "additional_args": {"service_workers": "block", "ignore_https_errors": False},
-            "extra_flags": [
-                # The api container runs with the default seccomp profile of Docker, which refuses the user namespaces that the Chromium sandbox needs; Playwright adds this flag also by default. The network boundary above does not depend on the sandbox.
-                "--no-sandbox",
-                "--disable-gpu",
-                "--disable-dev-shm-usage",
-                f"--proxy-server={_NO_NETWORK_PROXY}",
-                "--proxy-bypass-list=<-loopback>",
-                "--dns-prefetch-disable",
-                "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
-            ],
-        }
-        executable = _system_chromium_executable()
-        if executable:
-            kwargs["executable_path"] = executable
-        raw_body: bytes | None = None
-        response = StealthyFetcher.fetch(url, **kwargs)
-        if not interaction_failed:
-            raw_body = response.body
+                    if target.count() > 0:
+                        target.click(timeout=int(interaction_timeout_seconds * 1000))
+                        if post_click_wait_seconds > 0:
+                            page.wait_for_timeout(int(post_click_wait_seconds * 1000))
+                rendered_html = page.content()
+            finally:
+                if context is not None:
+                    try:
+                        context.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+                try:
+                    browser.close()
+                except Exception:  # noqa: BLE001
+                    pass
+    except (BlockedAddressError, ResponseTooLarge):
+        raise
     except Exception:  # noqa: BLE001
-        raw_body = None
+        rendered_html = None
     if guard.refusal is not None:
         raise guard.refusal
-    if raw_body is not None:
-        if len(raw_body) > BROWSER_MAX_TOTAL_BYTES:
-            from .http import ResponseTooLarge
-
-            raise ResponseTooLarge(f"Rendered HTML too large: {len(raw_body)} > {BROWSER_MAX_TOTAL_BYTES} bytes")
-        html = raw_body.decode("utf-8", errors="replace")
+    if rendered_html is not None:
+        rendered_bytes = len(rendered_html.encode("utf-8"))
+        if rendered_bytes > BROWSER_MAX_TOTAL_BYTES:
+            raise ResponseTooLarge(f"Rendered HTML too large: {rendered_bytes} > {BROWSER_MAX_TOTAL_BYTES} bytes")
+        html = rendered_html
     return html
 
 
@@ -950,9 +943,9 @@ def _system_chromium_executable() -> str | None:
 
 
 def _fetch_cdp(url: str) -> tuple[str | None, str, list[str], dict[str, str], list[dict]]:
-    """Scrapling으로 시스템 Chromium을 제어해 실제 렌더링(브라우저 필요).
+    """Control system Chromium with patchright for real rendering (browser required).
 
-    JS SPA(해시 라우팅 등, 예: uniclawbench.github.io)는 static/scrapling(curl-cffi, 무JS) 으로는 빈 셸만 받아온다 — 진짜 브라우저 실행이 필요한 최후수단으로 ``scrapling[fetchers]``와 컨테이너/시스템 chromium 바이너리를 재사용한다. 미설치/실패 시 빈 결과(체인의 다음 단계 없음 → thin-guard 가 최종 실패 처리).
+    JS SPAs (hash routing, etc., e.g. uniclawbench.github.io) get only an empty shell from static/curl-cffi (no JS). As a last resort that requires real browser execution, this reuses ``patchright`` and the container/system Chromium binary. Returns an empty result if not installed or on failure (no next step in the chain -> thin-guard handles final failure).
     """
     from .http import BlockedAddressError
 

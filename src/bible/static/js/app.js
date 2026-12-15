@@ -348,10 +348,8 @@ function renderThemeSelector(){
 }
 
 function isPresentationEnabledForActiveTheme(){
-  if(THEME_WORKSPACE) return false;
-  if(!availableThemes || !availableThemes.length) return false;
-  const current = findTheme(activeThemeId) || availableThemes[0];
-  return Boolean(current && current.presentation_enabled === true);
+  // Presentations are temporarily sealed for redesign.
+  return false;
 }
 
 function syncPresentationFeatureUI(){

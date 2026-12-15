@@ -7,6 +7,7 @@ import sqlite3
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -116,6 +117,49 @@ def _db() -> sqlite3.Connection:
     return conn
 
 
+def _patch_sync_playwright(monkeypatch: pytest.MonkeyPatch, page: Any, *, expected_url: str = VIDEO_URL) -> None:
+    patchright_sync = pytest.importorskip("patchright.sync_api")
+
+    if not hasattr(page, "route"):
+        page.route = lambda _pattern, _handler: None
+    if not hasattr(page, "goto"):
+        def _goto(url: str, **_kwargs: Any) -> None:
+            assert url == expected_url
+
+        page.goto = _goto
+
+    class _FakeContext:
+        def route(self, _pattern: str, _handler: Any) -> None:
+            return None
+
+        def new_page(self) -> Any:
+            return page
+
+        def close(self) -> None:
+            return None
+
+    class _FakeBrowser:
+        def new_context(self, **_kwargs: Any) -> _FakeContext:
+            return _FakeContext()
+
+        def close(self) -> None:
+            return None
+
+    class _FakeChromium:
+        def launch(self, **kwargs: Any) -> _FakeBrowser:
+            assert kwargs["headless"] is True
+            return _FakeBrowser()
+
+    class _FakePlaywrightCtx:
+        def __enter__(self) -> Any:
+            return SimpleNamespace(chromium=_FakeChromium())
+
+        def __exit__(self, *_args: Any) -> bool:
+            return False
+
+    monkeypatch.setattr(patchright_sync, "sync_playwright", lambda: _FakePlaywrightCtx())
+
+
 def test_shared_renderer_clicks_exact_role_tab(monkeypatch):
     clicked = []
 
@@ -135,17 +179,10 @@ def test_shared_renderer_clicks_exact_role_tab(monkeypatch):
             assert (role, name, exact) == ("tab", "Presentation", True)
             return FakeLocator()
 
-    class FakeStealthyFetcher:
-        @classmethod
-        def fetch(cls, url, **kwargs):
-            assert url == VIDEO_URL
-            assert kwargs["headless"] is True
-            kwargs["page_action"](FakePage())
-            return SimpleNamespace(
-                body=_rendered_html(with_presentation=True).encode("utf-8")
-            )
+        def content(self):
+            return _rendered_html(with_presentation=True)
 
-    monkeypatch.setattr("scrapling.fetchers.StealthyFetcher", FakeStealthyFetcher)
+    _patch_sync_playwright(monkeypatch, FakePage())
     rendered = render_html_cdp(
         VIDEO_URL,
         wait_seconds=0,
@@ -173,15 +210,10 @@ def test_shared_renderer_keeps_ready_dom_when_tab_is_absent(monkeypatch):
             assert (role, name, exact) == ("tab", "Presentation", True)
             return MissingLocator()
 
-    class FakeStealthyFetcher:
-        @classmethod
-        def fetch(cls, _url, **kwargs):
-            kwargs["page_action"](FakePage())
-            return SimpleNamespace(
-                body=_rendered_html(with_presentation=False).encode("utf-8")
-            )
+        def content(self):
+            return _rendered_html(with_presentation=False)
 
-    monkeypatch.setattr("scrapling.fetchers.StealthyFetcher", FakeStealthyFetcher)
+    _patch_sync_playwright(monkeypatch, FakePage())
     rendered = render_html_cdp(VIDEO_URL, click_tab_label="Presentation")
     assert "6403820644112" in rendered and "VMware Explore Session" in rendered  # the renderer returns the ready DOM
 
@@ -215,15 +247,10 @@ def test_shared_renderer_waits_for_delayed_tab_mount(monkeypatch):
             assert (role, name, exact) == ("tab", "Presentation", True)
             return DelayedLocator()
 
-    class FakeStealthyFetcher:
-        @classmethod
-        def fetch(cls, _url, **kwargs):
-            kwargs["page_action"](FakePage())
-            return SimpleNamespace(
-                body=_rendered_html(with_presentation=True).encode("utf-8")
-            )
+        def content(self):
+            return _rendered_html(with_presentation=True)
 
-    monkeypatch.setattr("scrapling.fetchers.StealthyFetcher", FakeStealthyFetcher)
+    _patch_sync_playwright(monkeypatch, FakePage())
     rendered = render_html_cdp(VIDEO_URL, click_tab_label="Presentation")
     assert waited == [4000]
     assert clicked == ["Presentation"]
@@ -253,15 +280,10 @@ def test_shared_renderer_handles_timeout_when_tab_never_mounts(monkeypatch):
             assert (role, name, exact) == ("tab", "Presentation", True)
             return NeverMountingLocator()
 
-    class FakeStealthyFetcher:
-        @classmethod
-        def fetch(cls, _url, **kwargs):
-            kwargs["page_action"](FakePage())
-            return SimpleNamespace(
-                body=_rendered_html(with_presentation=False).encode("utf-8")
-            )
+        def content(self):
+            return _rendered_html(with_presentation=False)
 
-    monkeypatch.setattr("scrapling.fetchers.StealthyFetcher", FakeStealthyFetcher)
+    _patch_sync_playwright(monkeypatch, FakePage())
     rendered = render_html_cdp(VIDEO_URL, click_tab_label="Presentation")
     assert waited == [4000]
     assert "6403820644112" in rendered and "VMware Explore Session" in rendered  # the renderer returns the ready DOM
@@ -283,20 +305,10 @@ def test_shared_renderer_rejects_failed_visible_tab_interaction(monkeypatch):
             assert (name, exact) == ("Presentation", True)
             return BrokenLocator()
 
-    class SwallowingStealthyFetcher:
-        @classmethod
-        def fetch(cls, _url, **kwargs):
-            try:
-                kwargs["page_action"](FakePage())
-            except RuntimeError:
-                pass
-            return SimpleNamespace(
-                body=_rendered_html(with_presentation=False).encode("utf-8")
-            )
+        def content(self):
+            return _rendered_html(with_presentation=False)
 
-    monkeypatch.setattr(
-        "scrapling.fetchers.StealthyFetcher", SwallowingStealthyFetcher
-    )
+    _patch_sync_playwright(monkeypatch, FakePage())
     assert render_html_cdp(VIDEO_URL, click_tab_label="Presentation") == ""
 
 

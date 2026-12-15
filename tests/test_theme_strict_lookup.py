@@ -171,12 +171,10 @@ def test_http_dispatch_unknown_target_or_source_theme_is_404(strict_env):
 
 
 def test_http_doc_in_deleted_theme_is_not_served_as_theme_zero(strict_env):
-    """DB에서 읽은 문서의 kb_id가 삭제된 테마면 그 후보를 테마 0으로 다루지 않는다 (`_resolve_presentation_target`)."""
+    """DB에서 읽은 문서의 kb_id가 삭제된 테마면 그 후보를 테마 0으로 다루지 않는다."""
     client, settings, tm, t1 = strict_env
     owner_headers = bearer_headers(settings, scope="owner")
-    t2 = tm.define_kb("Beta Live", presentation_enabled=True, knowledge_type="real")
-    # 예전 폴백이면 삭제된 테마의 문서가 테마 0 설정(프레젠테이션 활성)으로 200을 받았다
-    tm.update_kb(0, presentation_enabled=True)
+    t2 = tm.define_kb("Beta Live", knowledge_type="real")
 
     doc_t1 = _seed(client, settings, tm, t1, f"{t1.label} 문서 본문")
     doc_t2 = _seed(client, settings, tm, t2, f"{t2.label} 문서 본문")
@@ -185,11 +183,11 @@ def test_http_doc_in_deleted_theme_is_not_served_as_theme_zero(strict_env):
     # The HTTP delete purges (design Section 10.1). This test needs the rows of the documents to stay, so it deletes with the store.
     tm.delete_kb(t1.id, purge=False)
 
-    live = client.get(f"/kb/{_num(t2)}/document/presentation?id={doc_t2}", headers=owner_headers)
+    live = client.get(f"/kb/{_num(t2)}/document?id={doc_t2}", headers=owner_headers)
     assert live.status_code == 200
 
     # 삭제된 지식 베이스의 경로는 404다 (지식 베이스 0으로 다루지 않는다)
-    assert client.get(f"/kb/{_num(t1)}/document/presentation?id={doc_t1}", headers=owner_headers).status_code == 404
+    assert client.get(f"/kb/{_num(t1)}/document?id={doc_t1}", headers=owner_headers).status_code == 404
     assert client.get(f"/kb/{_num(t1)}/stats", headers=owner_headers).status_code == 404
 
 

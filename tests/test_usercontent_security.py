@@ -277,7 +277,7 @@ def _write_deck(data_dir: Path, kb_id: int, doc_id: str) -> Path:
 
 @pytest.mark.asyncio
 async def test_deck_profile_rendering_and_nonce_csp(tmp_path: Path):
-    """The deck route serves presentations/<kb_id>/<doc_id>.html; only the scripts of the converter get the nonce (security review XSS-1)."""
+    """Sealed: usercontent /p/presentation returns 404 no-store and does not serve deck HTML."""
     db_path = tmp_path / "claire.db"
     _init_db(db_path)
 
@@ -296,35 +296,16 @@ async def test_deck_profile_rendering_and_nonce_csp(tmp_path: Path):
     app = security.wrap_web_app(Starlette(), settings)
 
     status, headers, body = await _call_asgi(app, "/p/presentation", host=UC_HOST, query=f"id={DECK_DOC}")
-    assert status == 200
+    assert status == 404
+    assert headers.get("cache-control") == "no-store"
     body_text = body.decode("utf-8")
-    assert "Slide content" in body_text
-
-    # Only the nonce opens a script: no 'self', no other origin.
-    csp = headers.get("content-security-policy", "")
-    script_src = next(part.strip() for part in csp.split(";") if part.strip().startswith("script-src"))
-    assert script_src.startswith("script-src 'nonce-") and "'self'" not in script_src and "unsafe" not in script_src
-    assert f"frame-ancestors {APP_ORIGIN} {UC_ORIGIN}" in csp
-    assert "object-src 'none'" in csp
-    assert "access-control-allow-origin" not in headers
-
-    nonce = csp.split("'nonce-")[1].split("'")[0]
-    assert f"<script nonce=\"{nonce}\">console.log('head script" in body_text
-    assert f'<script nonce="{nonce}" src="/static/vendor/reveal.js/dist/reveal.js">' in body_text
-    assert f"<script nonce=\"{nonce}\">Reveal.initialize" in body_text
-    # The scripts of the deck source and scripts of other origins get no nonce.
-    assert "<script>window.pwned = true;</script>" in body_text
-    assert '<script src="https://evil.example/x.js">' in body_text
-    assert '<script src="https://cdn.example/extra.js">' in body_text
-    # In-memory HUD upgrade injects the favicon script and the HUD script with the nonce alongside the 3 base scripts.
-    assert "<!-- Claire Bible Presentation HUD Toolbar -->" in body_text
-    assert f'<script nonce="{nonce}" src="/static/js/pwa-register.js"' in body_text
-    assert body_text.count(f'nonce="{nonce}"') == 5
+    assert body_text == "Not Found"
+    assert "Slide content" not in body_text
 
 
 @pytest.mark.asyncio
 async def test_deck_route_refuses_bad_ids_and_other_files(tmp_path: Path):
-    """An ID that is not a document ID, a pending document, and a document without a compiled deck give 404. No file outside presentations/<kb_id> is read."""
+    """Sealed: any /p/presentation request on usercontent returns 404 without reading deck or other files."""
     db_path = tmp_path / "claire.db"
     _init_db(db_path)
     conn = dbm.connect(db_path)
@@ -335,14 +316,14 @@ async def test_deck_route_refuses_bad_ids_and_other_files(tmp_path: Path):
     conn.close()
     settings = _create_settings(tmp_path)
     _write_deck(settings.data_dir, 1, "doc_0100000000e1")
-    # A file of the old flat layout and a file outside the data folder are never served.
     (settings.data_dir / "presentations" / "doc_0100000000e2.html").write_text(_DECK_HTML, encoding="utf-8")
     (tmp_path / "secret.html").write_text("secret", encoding="utf-8")
     app = security.wrap_web_app(Starlette(), settings)
 
     for query in ("id=../../secret", "id=%2E%2E%2F%2E%2E%2Fsecret", "id=/etc/hostname", "id=doc_0100000000e1", "id=doc_0100000000e2", "id=", "id=20"):
-        status, _, body = await _call_asgi(app, "/p/presentation", host=UC_HOST, query=query)
+        status, headers, body = await _call_asgi(app, "/p/presentation", host=UC_HOST, query=query)
         assert status == 404, query
+        assert headers.get("cache-control") == "no-store"
         assert b"secret" not in body
 
 
@@ -615,11 +596,10 @@ async def test_e2e_full_lifecycle_rendering_journey(tmp_path: Path):
     assert render_headers.get("cache-control") == "private, no-store"
     assert "set-cookie" not in render_headers
 
-    # Step 6: Fetch deck profile using capability token. The deck of a private knowledge base needs a token of its own document.
-    deck_no_token, _, _ = await _call_asgi(full_app, "/p/presentation", host=UC_HOST, query=f"id={DECK_DOC}", headers=[("Origin", "null")])
-    assert deck_no_token == 403
-    deck_other_token, _, _ = await _call_asgi(full_app, "/p/presentation", host=UC_HOST, query=f"id={DECK_DOC}&token={token}", headers=[("Origin", "null")])
-    assert deck_other_token == 403
+    # Step 6: Deck profile is sealed on usercontent (404 no-store) even with a capability token.
+    deck_no_token, deck_h0, _ = await _call_asgi(full_app, "/p/presentation", host=UC_HOST, query=f"id={DECK_DOC}", headers=[("Origin", "null")])
+    assert deck_no_token == 404
+    assert deck_h0.get("cache-control") == "no-store"
     deck_token = create_viewing_token(account_id=2, kb_id=5, doc_id=DECK_DOC, visibility_epoch=1, expires_in=3600, secret_service=sec)
     deck_status, deck_headers, deck_body = await _call_asgi(
         full_app,
@@ -628,15 +608,11 @@ async def test_e2e_full_lifecycle_rendering_journey(tmp_path: Path):
         query=f"id={DECK_DOC}&token={deck_token}",
         headers=[("Origin", "null")],
     )
-    assert deck_status == 200
-    deck_csp = deck_headers.get("content-security-policy", "")
-    assert "script-src 'nonce-" in deck_csp
-    assert f"frame-ancestors {APP_ORIGIN}" in deck_csp
-    assert deck_headers.get("referrer-policy") == "no-referrer"
-    deck_nonce = deck_csp.split("'nonce-")[1].split("'")[0]
-    assert f'nonce="{deck_nonce}"' in deck_body.decode("utf-8")
+    assert deck_status == 404
+    assert deck_headers.get("cache-control") == "no-store"
+    assert deck_body == b"Not Found"
 
-    # Step 7: Bump visibility epoch and verify instant invalidation
+    # Step 7: Bump visibility epoch and verify instant invalidation for /render/doc/100
     conn = dbm.connect(db_path)
     conn.execute("UPDATE knowledge_bases SET visibility_epoch = 2 WHERE id = 5")
     conn.commit()
@@ -651,7 +627,7 @@ async def test_e2e_full_lifecycle_rendering_journey(tmp_path: Path):
     )
     assert revoked_status == 403
     revoked_deck, _, _ = await _call_asgi(full_app, "/p/presentation", host=UC_HOST, query=f"id={DECK_DOC}&token={deck_token}", headers=[("Origin", "null")])
-    assert revoked_deck == 403
+    assert revoked_deck == 404
 
 
 def test_public_render_tokens_isolate_from_private_and_remote_tokens():
@@ -808,8 +784,8 @@ async def test_public_remote_rendition_and_opinion_routes_with_media_proxy(tmp_p
 
 @pytest.mark.asyncio
 async def test_deck_route_returns_404_when_presentation_disabled_or_kb_inactive(tmp_path: Path):
-    """Verify presentation_enabled=0 or inactive KB state denies deck rendering with 404 (SD12)."""
-    from claire.api.usercontent import load_presentation_binding
+    """Sealed: load_presentation_binding and presentation_viewing_token return None and /p/presentation returns 404."""
+    from claire.api.usercontent import load_presentation_binding, presentation_viewing_token
 
     db_path = tmp_path / "claire.db"
     _init_db(db_path)
@@ -821,13 +797,13 @@ async def test_deck_route_returns_404_when_presentation_disabled_or_kb_inactive(
     )
     conn.execute(
         "INSERT INTO knowledge_bases (id, seq, label, account_id, visibility_epoch, is_public, presentation_enabled, state, created_at, updated_at) "
-        "VALUES (11, 11, 'Inactive KB', 1, 1, 1, 1, 'deleted', 1000.0, 1000.0)"
+        "VALUES (11, 11, 'Inactive KB', 1, 1, 1, 1, 'active', 1000.0, 1000.0)"
     )
     conn.execute(
         "INSERT INTO documents (id, kb_id, title, detail_html, hidden) VALUES ('doc_0100000000f1', 10, 'Disabled', '<p>x</p>', 0)"
     )
     conn.execute(
-        "INSERT INTO documents (id, kb_id, title, detail_html, hidden) VALUES ('doc_0100000000f2', 11, 'Inactive', '<p>y</p>', 0)"
+        "INSERT INTO documents (id, kb_id, title, detail_html, hidden) VALUES ('doc_0100000000f2', 11, 'Active Pres', '<p>y</p>', 0)"
     )
     conn.commit()
     conn.close()
@@ -837,21 +813,16 @@ async def test_deck_route_returns_404_when_presentation_disabled_or_kb_inactive(
     _write_deck(settings.data_dir, 11, "doc_0100000000f2")
     app = security.wrap_web_app(Starlette(), settings)
 
-    # Set inactive state after app startup migration so the test checks load_presentation_binding directly.
-    conn = dbm.connect(db_path)
-    conn.execute("UPDATE knowledge_bases SET state = 'suspended' WHERE id = 11")
-    conn.commit()
-    conn.close()
-
     assert load_presentation_binding(db_path, "doc_0100000000f1") is None
     assert load_presentation_binding(db_path, "doc_0100000000f2") is None
+    assert presentation_viewing_token(db_path, "doc_0100000000f2") is None
     assert (await _call_asgi(app, "/p/presentation", host=UC_HOST, query="id=doc_0100000000f1"))[0] == 404
     assert (await _call_asgi(app, "/p/presentation", host=UC_HOST, query="id=doc_0100000000f2"))[0] == 404
 
 
 @pytest.mark.asyncio
 async def test_deck_route_upgrades_legacy_hud_in_memory_without_mutating_file(tmp_path: Path):
-    """Verify legacy deck HTML receives an in-memory HUD upgrade and nonce while keeping disk file unchanged (H6)."""
+    """Sealed: /p/presentation returns 404 no-store and leaves legacy deck files untouched on disk."""
     db_path = tmp_path / "claire.db"
     _init_db(db_path)
     doc_id = "doc_0100000000f3"
@@ -887,15 +858,7 @@ async def test_deck_route_upgrades_legacy_hud_in_memory_without_mutating_file(tm
 
     app = security.wrap_web_app(Starlette(), settings)
     status, headers, body = await _call_asgi(app, "/p/presentation", host=UC_HOST, query=f"id={doc_id}")
-    assert status == 200
-    body_text = body.decode("utf-8")
-    csp = headers.get("content-security-policy", "")
-    nonce = csp.split("'nonce-")[1].split("'")[0]
-
-    assert "<!-- Claire Bible HUD Script -->" in body_text
-    assert f'<script nonce="{nonce}">' in body_text
-    assert 'src="/static/vendor/reveal.js/dist/reveal.js"' in body_text
-    assert "data-cb-action=" in body_text
-    assert "cb-subslide-badge" not in body_text
-    assert "cbReturnToDoc" not in body_text
+    assert status == 404
+    assert headers.get("cache-control") == "no-store"
+    assert body == b"Not Found"
     assert deck_path.read_text(encoding="utf-8") == legacy_html

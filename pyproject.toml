@@ -28,10 +28,8 @@ dependencies = [
 
 [project.optional-dependencies]
 vec = ["sqlite-vec>=0.1.9"]
-# 반봇/JS 페이지 스텔스 스크래핑(에스컬레이션 경로).
-# scrapling[fetchers] = 정적 Fetcher의 curl-cffi/browserforge 헤더 위장과
-# DynamicFetcher의 시스템 Chromium 제어를 한 경계에서 제공한다.
-stealth = ["scrapling[fetchers]>=0.5.1"]
+# Stealth scraping for anti-bot and JS pages (escalation path): curl-cffi gives browser TLS fingerprints, and patchright controls system Chromium.
+stealth = ["curl-cffi>=0.17.0", "patchright>=1.64.4"]
 audio = ["yt-dlp[curl-cffi]>=2024.8.0"]
 # 한국어 형태소 분석 검색 (Apache 2.0 라이선스 보장 버전 고정)
 ko = ["kiwipiepy>=0.25.1"]

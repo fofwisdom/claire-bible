@@ -152,23 +152,24 @@ def never_compose_or_compile(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_account_cannot_use_the_presentation_of_a_document_of_another_knowledge_base(tmp_path: Path, never_compose_or_compile: None):
-    """AUTHZ-1: Bob selects his own knowledge base and names Alice's document. Each route gives 404, no file changes, and Alice's deck does not leak."""
+    """AUTHZ-1 + Sealed: all presentation routes return 410 without leaking data or touching files/DB."""
     e = _build(tmp_path)
     before = _files(tmp_path)
     bob_kb = _kb_path(e, BOB_KB)
     with e.client as client:
-        assert client.get(f"{bob_kb}/document/presentation?id={ALICE_DOC}", headers=_h(e.bob)).status_code == 404
+        r_get = client.get(f"{bob_kb}/document/presentation?id={ALICE_DOC}", headers=_h(e.bob))
+        assert r_get.status_code == 410 and r_get.headers.get("cache-control") == "no-store" and r_get.json()["error"] == "presentation_sealed"
         r = client.get(f"{bob_kb}/document/presentation/adoc?id={ALICE_DOC}", headers=_h(e.bob))
-        assert r.status_code == 404 and "confidential-plan" not in r.text
+        assert r.status_code == 410 and r.headers.get("cache-control") == "no-store" and "confidential-plan" not in r.text
         r = client.put(f"{bob_kb}/document/presentation/adoc", json={"id": ALICE_DOC, "presentation_adoc": "= Owned\n\n++++\n<script>alert(1)</script>\n++++"}, headers=_h(e.bob))
-        assert r.status_code == 404
+        assert r.status_code == 410 and r.json()["error"] == "presentation_sealed"
         for route in ("compose", "compile", "generate"):
-            assert client.post(f"{bob_kb}/document/presentation/{route}", json={"id": ALICE_DOC}, headers=_h(e.bob)).status_code == 404, route
+            r_post = client.post(f"{bob_kb}/document/presentation/{route}", json={"id": ALICE_DOC}, headers=_h(e.bob))
+            assert r_post.status_code == 410 and r_post.json()["error"] == "presentation_sealed", route
         r = client.get(f"/p/presentation?id={ALICE_DOC}&kb={ids.format_public_id((3 << 56) | 3)}")
-        assert r.status_code == 404 and "alice-slide" not in r.text
-        # Bob cannot write through the path of Alice's knowledge base either.
+        assert r.status_code == 410 and r.headers.get("cache-control") == "no-store" and "alice-slide" not in r.text
         r = client.put(f"{_kb_path(e, ALICE_KB)}/document/presentation/adoc", json={"id": ALICE_DOC, "presentation_adoc": "= Owned"}, headers=_h(e.bob))
-        assert r.status_code in (403, 404)
+        assert r.status_code == 410
     assert _files(tmp_path) == before
     conn = dbm.connect_existing(e.db_file)
     try:
@@ -179,7 +180,7 @@ def test_account_cannot_use_the_presentation_of_a_document_of_another_knowledge_
 
 
 def test_get_adoc_does_not_read_files_on_the_disk(tmp_path: Path):
-    """AUTHZ-1: the knowledge base has no row for the document, and a file of the old flat layout exists. GET gives 404 and does not send the file."""
+    """AUTHZ-1 + Sealed: GET /document/presentation/adoc returns 410 and does not read files on disk."""
     e = _build(tmp_path)
     flat = e.data_dir / "presentations" / f"{ADMIN_DOC}.adoc"
     flat.write_text("= flat file secret", encoding="utf-8")
@@ -188,95 +189,93 @@ def test_get_adoc_does_not_read_files_on_the_disk(tmp_path: Path):
     kb_file.write_text("= per kb file secret", encoding="utf-8")
     with e.client as client:
         r = client.get(f"{_kb_path(e, ADMIN_KB)}/document/presentation/adoc?id={ADMIN_DOC}", headers=_h(e.admin))
-    assert r.status_code == 404
+    assert r.status_code == 410
+    assert r.headers.get("cache-control") == "no-store"
+    assert r.json()["error"] == "presentation_sealed"
     assert "secret" not in r.text
 
 
 @pytest.mark.parametrize("bad_id", ["../../evil", "../presentations/x", "/tmp/evil", "doc_ZZ0000000000", "doc_0000000000001", "doc_a11ce0000001/../x", "evil"])
 def test_bad_document_ids_are_refused_before_any_file_is_written(tmp_path: Path, bad_id: str, never_compose_or_compile: None):
-    """PATH-1: a path or an ID of another form gives 400 on each route, before a file is written."""
+    """PATH-1 + Sealed: all presentation routes return 410 before any file is written."""
     e = _build(tmp_path)
     before = _files(tmp_path)
     admin_kb = _kb_path(e, ADMIN_KB)
     with e.client as client:
         r = client.put(f"{admin_kb}/document/presentation/adoc", json={"id": bad_id, "presentation_adoc": "= Evil"}, headers=_h(e.admin))
-        assert r.status_code == 400, r.text
-        assert client.get(f"{admin_kb}/document/presentation/adoc", params={"id": bad_id}, headers=_h(e.admin)).status_code == 400
-        assert client.get(f"{admin_kb}/document/presentation", params={"id": bad_id}, headers=_h(e.admin)).status_code == 400
+        assert r.status_code == 410, r.text
+        assert client.get(f"{admin_kb}/document/presentation/adoc", params={"id": bad_id}, headers=_h(e.admin)).status_code == 410
+        assert client.get(f"{admin_kb}/document/presentation", params={"id": bad_id}, headers=_h(e.admin)).status_code == 410
         for route in ("compose", "compile", "generate"):
-            assert client.post(f"{admin_kb}/document/presentation/{route}", json={"id": bad_id}, headers=_h(e.admin)).status_code == 400, route
-        assert client.get("/p/presentation", params={"id": bad_id, "kb": admin_kb.rsplit("/", 1)[1]}).status_code == 400
+            assert client.post(f"{admin_kb}/document/presentation/{route}", json={"id": bad_id}, headers=_h(e.admin)).status_code == 410, route
+        assert client.get("/p/presentation", params={"id": bad_id, "kb": admin_kb.rsplit("/", 1)[1]}).status_code == 410
     assert _files(tmp_path) == before
     assert not list(tmp_path.parent.glob("evil*"))
 
 
 def test_unknown_theme_or_transition_is_refused(tmp_path: Path, never_compose_or_compile: None):
-    """XSS-1: the theme and the transition go into attribute lines of the deck, so only known values pass."""
+    """XSS-1 + Sealed: sealed routes return 410 without writing files, and validator still refuses bad styles."""
+    from bible.slides.converter import validate_presentation_style
+
+    with pytest.raises(ValueError):
+        validate_presentation_style("night\n++++\n<script>x</script>", "slide")
     e = _build(tmp_path)
     admin_kb = _kb_path(e, ADMIN_KB)
     with e.client as client:
         r = client.put(f"{admin_kb}/document/presentation/adoc", json={"id": ADMIN_DOC, "presentation_adoc": "= T", "theme": "night\n++++\n<script>x</script>"}, headers=_h(e.admin))
-        assert r.status_code == 400 and r.json()["error"] == "invalid_presentation_style"
+        assert r.status_code == 410 and r.json()["error"] == "presentation_sealed"
         r = client.post(f"{admin_kb}/document/presentation/compile", json={"id": ADMIN_DOC, "transition": "slide;alert(1)"}, headers=_h(e.admin))
-        assert r.status_code == 400
+        assert r.status_code == 410 and r.json()["error"] == "presentation_sealed"
     assert not (e.data_dir / "presentations" / str(ADMIN_KB) / f"{ADMIN_DOC}.adoc").exists()
 
 
 def test_hidden_document_gives_404_to_anonymous_reader(tmp_path: Path):
-    """AUTHZ-2: an anonymous reader of a public knowledge base does not see the presentation of a hidden document; the record has no server path."""
+    """AUTHZ-2 + Sealed: sealed routes return 410 without leaking presentation metadata or server paths."""
     e = _build(tmp_path)
     alice_kb = _kb_path(e, ALICE_KB)
     kb_param = alice_kb.rsplit("/", 1)[1]
     with e.client as client:
         visible = client.get(f"{alice_kb}/document/presentation?id={ALICE_DOC}")
-        assert visible.status_code == 200 and visible.json()["status"] == "ready"
-        assert "file_path" not in visible.json()
+        assert visible.status_code == 410 and visible.json()["error"] == "presentation_sealed"
         assert str(e.data_dir) not in visible.text
-        assert client.get(f"{alice_kb}/document/presentation?id={ALICE_HIDDEN_DOC}").status_code == 404
-        assert client.get(f"{alice_kb}/document/presentation/adoc?id={ALICE_HIDDEN_DOC}").status_code == 404
+        assert client.get(f"{alice_kb}/document/presentation?id={ALICE_HIDDEN_DOC}").status_code == 410
+        assert client.get(f"{alice_kb}/document/presentation/adoc?id={ALICE_HIDDEN_DOC}").status_code == 410
         page = client.get(f"/p/presentation?id={ALICE_HIDDEN_DOC}&kb={kb_param}")
-        assert page.status_code == 404 and "alice-slide" not in page.text
-        # The account of the knowledge base sees its hidden document.
-        assert client.get(f"{alice_kb}/document/presentation?id={ALICE_HIDDEN_DOC}", headers=_h(e.alice)).status_code == 200
+        assert page.status_code == 410 and "alice-slide" not in page.text
+        assert client.get(f"{alice_kb}/document/presentation?id={ALICE_HIDDEN_DOC}", headers=_h(e.alice)).status_code == 410
 
 
 def test_deck_on_the_app_origin_is_sandboxed_and_only_converter_scripts_have_the_nonce(tmp_path: Path):
-    """XSS-1: without a usercontent host the deck has a sandbox policy (opaque origin) and a strict script policy."""
+    """Sealed: app origin /p/presentation returns 410 no-store and never serves deck HTML."""
     e = _build(tmp_path)
     kb_param = _kb_path(e, ALICE_KB).rsplit("/", 1)[1]
     with e.client as client:
         r = client.get(f"/p/presentation?id={ALICE_DOC}&kb={kb_param}")
-    assert r.status_code == 200
-    csp = r.headers["content-security-policy"]
-    assert "sandbox allow-scripts" in csp and "allow-same-origin" not in csp
-    script_src = next(part.strip() for part in csp.split(";") if part.strip().startswith("script-src"))
-    assert script_src.startswith("script-src 'nonce-") and "unsafe-inline" not in script_src and "'self'" not in script_src
-    nonce = script_src.split("'nonce-")[1].split("'")[0]
-    assert "<script>window.pwned=1</script>" in r.text
-    assert f'<script nonce="{nonce}" src="/static/vendor/reveal.js/dist/reveal.js">' in r.text
-    assert f'<script nonce="{nonce}">Reveal.initialize' in r.text
+    assert r.status_code == 410
+    assert r.headers.get("cache-control") == "no-store"
+    assert r.text == "Presentations are temporarily unavailable."
+    assert "alice-slide" not in r.text
+    assert "window.pwned" not in r.text
 
 
 def test_deck_with_usercontent_host_redirects_with_a_viewing_token(tmp_path: Path):
-    """XSS-1 & SD12: with a usercontent host the app origin never sends the deck; public decks redirect without a viewing token and private decks redirect with a viewing token."""
+    """Sealed: app origin /p/presentation returns 410 without redirecting, and usercontent /p/presentation returns 404."""
+    from claire.api import usercontent
     from claire.store import permalinks
 
     e = _build(tmp_path / "pub", usercontent=True)
     kb_param = _kb_path(e, ALICE_KB).rsplit("/", 1)[1]
     with e.client as client:
         r = client.get(f"/p/presentation?id={ALICE_DOC}&kb={kb_param}&embed=true", follow_redirects=False)
-        assert r.status_code == 303
-        target = urlsplit(r.headers["location"])
-        assert f"{target.scheme}://{target.netloc}" == f"http://{UC_HOST}"
-        query = parse_qs(target.query)
-        assert query["id"] == [ALICE_DOC] and query["embed"] == ["true"] and "token" not in query
+        assert r.status_code == 410
+        assert r.headers.get("cache-control") == "no-store"
+        assert "location" not in r.headers
         assert "alice-slide" not in r.text
-        deck = client.get(f"{target.path}?{target.query}", headers={"host": UC_HOST})
-        assert deck.status_code == 200
-        assert "alice-slide" in deck.text
-        assert "script-src 'nonce-" in deck.headers["content-security-policy"]
+        deck = client.get(f"/p/presentation?id={ALICE_DOC}", headers={"host": UC_HOST})
+        assert deck.status_code == 404
+        assert deck.headers.get("cache-control") == "no-store"
+        assert "alice-slide" not in deck.text
 
-    # Private KB deck shared via ?s=<share_token> redirects with a viewing token.
     e_priv = _build(tmp_path / "priv", usercontent=True)
     conn = dbm.connect_existing(e_priv.db_file)
     try:
@@ -287,21 +286,15 @@ def test_deck_with_usercontent_host_redirects_with_a_viewing_token(tmp_path: Pat
     finally:
         conn.close()
     KnowledgeBaseManager(e_priv.settings).reload()
+    assert usercontent.load_presentation_binding(e_priv.db_file, ALICE_DOC) is None
+    assert usercontent.presentation_viewing_token(e_priv.db_file, ALICE_DOC) is None
     priv_app = server.create_app(e_priv.settings, SimpleNamespace(provider=SimpleNamespace(name="mock")))
     with TestClient(priv_app, base_url=PUBLIC_URL, raise_server_exceptions=False) as priv_client:
         r_priv = priv_client.get(f"/p/presentation?s={share_token}", follow_redirects=False)
-        assert r_priv.status_code == 303
-        priv_target = urlsplit(r_priv.headers["location"])
-        assert f"{priv_target.scheme}://{priv_target.netloc}" == f"http://{UC_HOST}"
-        priv_query = parse_qs(priv_target.query)
-        assert priv_query["id"] == [ALICE_DOC] and priv_query["token"]
+        assert r_priv.status_code == 410
+        assert "location" not in r_priv.headers
         assert "alice-slide" not in r_priv.text
-        priv_deck = priv_client.get(f"{priv_target.path}?{priv_target.query}", headers={"host": UC_HOST})
-        assert priv_deck.status_code == 200
-        assert "alice-slide" in priv_deck.text
-        assert "script-src 'nonce-" in priv_deck.headers["content-security-policy"]
-        # Without the viewing token, usercontent rejects the private deck with 403.
-        assert priv_client.get(f"{priv_target.path}?id={ALICE_DOC}", headers={"host": UC_HOST}).status_code == 403
+        assert priv_client.get(f"/p/presentation?id={ALICE_DOC}", headers={"host": UC_HOST}).status_code == 404
 
 
 def test_deck_source_passthrough_is_neutralised():
@@ -422,14 +415,14 @@ def test_flat_presentation_files_move_to_the_folder_of_their_knowledge_base(tmp_
 
 
 def test_server_start_moves_flat_presentation_files(tmp_path: Path):
-    """PATH-1: the lifespan of the app runs the move, so an update needs no operator step."""
+    """Sealed: app lifespan skips relocating flat presentation files while presentations are sealed."""
     e = _build(tmp_path)
     flat_file = e.data_dir / "presentations" / f"{ADMIN_DOC}.html"
     flat_file.write_text("admin deck", encoding="utf-8")
     with e.client:
         pass
-    assert not flat_file.exists()
-    assert (e.data_dir / "presentations" / str(ADMIN_KB) / f"{ADMIN_DOC}.html").read_text(encoding="utf-8") == "admin deck"
+    assert flat_file.exists()
+    assert not (e.data_dir / "presentations" / str(ADMIN_KB) / f"{ADMIN_DOC}.html").exists()
 
 
 def test_preprocessor_blocks_all_xss1_bypasses():

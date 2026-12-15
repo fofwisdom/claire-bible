@@ -677,26 +677,32 @@ def test_reader_presentation_disabled_and_visitor(tmp_path: Path):
 
     headers = {"Origin": s.public_url.rstrip("/"), "Sec-Fetch-Site": "same-origin"}
     with TestClient(app, base_url=s.public_url, follow_redirects=False) as client:
-        # Theme 10 (Alice Public) has presentation_enabled = 0 by default -> 403
+        # Presentation routes are sealed for redesign and return 410 presentation_sealed for authorized callers.
         _set_session(client, env["alice_session"])
         res_dis = client.get("/@alice/document/presentation?id=doc_a11ce0000001")
-        assert res_dis.status_code == 403
-        assert res_dis.json()["error"] == "presentation_disabled"
+        assert res_dis.status_code == 410
+        assert res_dis.json()["error"] == "presentation_sealed"
 
-        # Theme 12 (Alice Private) has presentation_enabled = 1
-        # Owner Alice can query metadata (returns 200 with status: not_created)
         res_en = client.get(f"/kb/{kb_number(s, 12)}/document/presentation?id=doc_a11ce0000002")
-        assert res_en.status_code == 200
-        assert res_en.json()["status"] == "not_created"
+        assert res_en.status_code == 410
+        assert res_en.json()["error"] == "presentation_sealed"
 
-        # Visitor Bob attempting to generate presentation on Alice's workspace is rejected
+        # Visitor Bob attempting to generate presentation on Alice's workspace is rejected (410 sealed before KB lookup; anonymous gets 404 from AuthMiddleware).
         _set_session(client, env["bob_session"])
         gen_res = client.post(
             "/@alice/document/presentation/generate?id=doc_a11ce0000001",
             json={},
             headers=headers,
         )
-        assert gen_res.status_code in {401, 403, 404}
+        assert gen_res.status_code == 410
+        assert gen_res.json()["error"] == "presentation_sealed"
+        client.cookies.clear()
+        anon_res = client.post(
+            "/@alice/document/presentation/generate?id=doc_a11ce0000001",
+            json={},
+            headers=headers,
+        )
+        assert anon_res.status_code in {401, 403, 404}
 
 
 # =========================================================================

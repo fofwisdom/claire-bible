@@ -1178,6 +1178,13 @@ def cmd_theme(args) -> int:
         if is_public is None:
             is_public = True
         pres_enabled = bool(getattr(args, "presentation_enabled", False))
+        if pres_enabled:
+            msg = "Presentations are temporarily sealed for redesign."
+            if getattr(args, "json", False):
+                print(json.dumps({"status": "error", "error": msg}, ensure_ascii=False))
+            else:
+                print(f"[error] {msg}", file=sys.stderr)
+            return 4
         try:
             theme = tm.define_kb(
                 label,
@@ -1210,6 +1217,13 @@ def cmd_theme(args) -> int:
         desc = getattr(args, "desc", None) or getattr(args, "description", None)
         is_public = getattr(args, "is_public", None)
         pres_enabled = getattr(args, "presentation_enabled", None)
+        if pres_enabled is True:
+            msg = "Presentations are temporarily sealed for redesign."
+            if getattr(args, "json", False):
+                print(json.dumps({"status": "error", "error": msg}, ensure_ascii=False))
+            else:
+                print(f"[error] {msg}", file=sys.stderr)
+            return 4
         try:
             theme = tm.update_kb(
                 kb_id,
@@ -3906,401 +3920,16 @@ def cmd_recompile_html(args) -> int:
 
 
 def cmd_presentation(args) -> int:
-    """Asciidoctor reveal.js 프레젠테이션 생성, 상태 조회 및 일괄 재컴파일."""
-    import asyncio
+    """Fail closed while presentations are sealed for redesign."""
     import json
     import sys
-    from .core.ports import get_slide_renderer
-    from .extract.presentation_service import PresentationService
 
-    action = getattr(args, "action", "generate")
-    s, theme = get_effective_settings(args)
-
-    if action == "doctor":
-        exe = get_slide_renderer().find_asciidoctor_executable()
-        if exe:
-            if getattr(args, "json", False):
-                print(json.dumps({"status": "ok", "executable": exe}, ensure_ascii=False))
-            else:
-                print(f"✅ Asciidoctor reveal.js compiler is ready: {' '.join(exe)}")
-            return 0
-        else:
-            if getattr(args, "json", False):
-                print(json.dumps({"status": "error", "error": "Compiler not found"}, ensure_ascii=False))
-            else:
-                print("❌ Asciidoctor reveal.js compiler is not installed (run gem install asciidoctor asciidoctor-revealjs)")
-            return 1
-
-    conn = dbm.connect(s.db_file)
-    dbm.init_db(conn)
-    conn = dbm.connect(s.db_file)
-    dbm.init_db(conn)
-    svc = PresentationService(data_dir=s.data_dir, settings=s)
-
-    try:
-        if action == "compose":
-            target = getattr(args, "target", "") or getattr(args, "doc_id_flag", "") or getattr(args, "doc_id", "")
-            target = (target or "").strip()
-            if not target:
-                if getattr(args, "json", False):
-                    print(json.dumps({"status": "error", "error": "Target document ID, URL, or title query is required"}, ensure_ascii=False))
-                else:
-                    print("[!] Give the document for the presentation (ID, URL, or title).", file=sys.stderr)
-                    print("Usage: claire presentation compose <target> [--focus <focus>] [--slide-budget <n>]", file=sys.stderr)
-                return 2
-
-            doc_info = dbm.resolve_single_document_target(conn, target)
-            if not doc_info:
-                if getattr(args, "json", False):
-                    print(json.dumps({"status": "error", "error": f"Target document not found: {target}"}, ensure_ascii=False))
-                else:
-                    print(f"[!] The target is not found: {target}", file=sys.stderr)
-                return 3
-
-            doc_id = doc_info["id"]
-            focus_val = getattr(args, "focus", None)
-            slide_budget_val = getattr(args, "slide_budget", 10)
-            theme_val = getattr(args, "theme", "night")
-            trans_val = getattr(args, "transition", "slide")
-            no_compile = getattr(args, "no_compile", False)
-
-            if not getattr(args, "json", False):
-                print(f"Presentation authoring starts: {doc_id} ('{doc_info.get('title', '')[:30]}')...")
-
-            try:
-                res = asyncio.run(svc.compose_presentation(
-                    conn,
-                    doc_id,
-                    focus=focus_val,
-                    slide_budget=slide_budget_val,
-                    theme=theme_val,
-                    transition=trans_val,
-                ))
-
-                if not no_compile:
-                    res = asyncio.run(svc.compile_presentation(
-                        conn, doc_id, theme=theme_val, transition=trans_val, force_recompile=True
-                    ))
-
-                base_url = s.public_url.rstrip("/") if s.public_url else "http://localhost:8000"
-                presentation_url = f"{base_url}/p/presentation?id={doc_id}{_presentation_kb_query(s)}"
-                data = {
-                    "status": res.get("status", "ready"),
-                    "document_id": doc_id,
-                    "title": doc_info.get("title", ""),
-                    "slide_count": res.get("slide_count", 0),
-                    "authoring_provider": res.get("authoring_provider"),
-                    "authoring_model": res.get("authoring_model"),
-                    "compose_duration_ms": res.get("compose_duration_ms", 0),
-                    "compile_duration_ms": res.get("compile_duration_ms", 0),
-                    "adoc_file": str(svc.get_presentation_adoc_path(doc_id)),
-                    "file_path": res.get("file_path"),
-                    "presentation_url": presentation_url,
-                }
-                if getattr(args, "json", False):
-                    print(json.dumps(data, ensure_ascii=False, indent=2))
-                    return 0
-
-                print("claire presentation: The presentation is complete")
-                print("=" * 60)
-                print(f"• Title    : {data['title']}")
-                print(f"• Document : {doc_id}")
-                print(f"• Slides   : {data['slide_count']}")
-                print(f"• Authoring engine: {data.get('authoring_provider')} ({data.get('compose_duration_ms')}ms)")
-                print(f"• AsciiDoc  : {data['adoc_file']}")
-                if not no_compile:
-                    print(f"• File path: {data['file_path']}")
-                    print(f"• Viewer URL: {presentation_url}")
-                print("=" * 60)
-                return 0
-            except Exception as e:
-                if getattr(args, "json", False):
-                    print(json.dumps({"status": "error", "error": str(e), "document_id": doc_id}, ensure_ascii=False))
-                else:
-                    print(f"❌ Presentation authoring failed: {e}", file=sys.stderr)
-                return 1
-
-        elif action == "compile":
-            target = getattr(args, "target", "") or getattr(args, "doc_id_flag", "") or getattr(args, "doc_id", "")
-            target = (target or "").strip()
-            if not target:
-                if getattr(args, "json", False):
-                    print(json.dumps({"status": "error", "error": "Target document ID, URL, or title query is required"}, ensure_ascii=False))
-                else:
-                    print("[!] Give the document to compile (ID, URL, or title).", file=sys.stderr)
-                return 2
-
-            doc_info = dbm.resolve_single_document_target(conn, target)
-            if not doc_info:
-                if getattr(args, "json", False):
-                    print(json.dumps({"status": "error", "error": f"Target document not found: {target}"}, ensure_ascii=False))
-                else:
-                    print(f"[!] The target is not found: {target}", file=sys.stderr)
-                return 3
-
-            doc_id = doc_info["id"]
-            theme_val = getattr(args, "theme", "night")
-            trans_val = getattr(args, "transition", "slide")
-            force_val = getattr(args, "force", True)
-
-            try:
-                res = asyncio.run(svc.compile_presentation(
-                    conn, doc_id, theme=theme_val, transition=trans_val, force_recompile=force_val
-                ))
-                base_url = s.public_url.rstrip("/") if s.public_url else "http://localhost:8000"
-                presentation_url = f"{base_url}/p/presentation?id={doc_id}{_presentation_kb_query(s)}"
-                data = {
-                    "status": res.get("status", "ready"),
-                    "document_id": doc_id,
-                    "title": doc_info.get("title", ""),
-                    "slide_count": res.get("slide_count", 0),
-                    "theme": theme_val,
-                    "transition": trans_val,
-                    "file_path": res.get("file_path"),
-                    "presentation_url": presentation_url,
-                    "compile_duration_ms": res.get("compile_duration_ms", 0),
-                }
-                if getattr(args, "json", False):
-                    print(json.dumps(data, ensure_ascii=False, indent=2))
-                    return 0
-
-                print(f"[{doc_id}] Presentation compile done ({data['compile_duration_ms']}ms, {data['slide_count']} slides)")
-                print(f"  • File: {data['file_path']}")
-                print(f"  • URL : {presentation_url}")
-                return 0
-            except Exception as e:
-                if getattr(args, "json", False):
-                    print(json.dumps({"status": "error", "error": str(e), "document_id": doc_id}, ensure_ascii=False))
-                else:
-                    print(f"❌ Presentation compile failed: {e}", file=sys.stderr)
-                return 1
-
-        elif action in ("show-adoc", "view-adoc"):
-            target = getattr(args, "target", "") or getattr(args, "doc_id_flag", "") or getattr(args, "doc_id", "")
-            target = (target or "").strip()
-            if not target:
-                if getattr(args, "json", False):
-                    print(json.dumps({"status": "error", "error": "Target document ID, URL, or title query is required"}, ensure_ascii=False))
-                else:
-                    print("[!] Give the document to show (ID or URL).", file=sys.stderr)
-                return 2
-
-            doc_info = dbm.resolve_single_document_target(conn, target)
-            if not doc_info:
-                if getattr(args, "json", False):
-                    print(json.dumps({"status": "error", "error": f"Target document not found: {target}"}, ensure_ascii=False))
-                else:
-                    print(f"[!] The target is not found: {target}", file=sys.stderr)
-                return 3
-
-            doc_id = doc_info["id"]
-            adoc = dbm.get_presentation_adoc(conn, doc_id, kb_id=svc.kb_id)
-            if not adoc:
-                adoc_path = svc.get_presentation_adoc_path(doc_id)
-                if adoc_path.exists():
-                    adoc = adoc_path.read_text(encoding="utf-8")
-
-            if not adoc:
-                if getattr(args, "json", False):
-                    print(json.dumps({"status": "not_authored", "document_id": doc_id}, ensure_ascii=False))
-                else:
-                    print(f"[{doc_id}] The document has no presentation AsciiDoc. (make it with claire presentation compose)")
-                return 0
-
-            if getattr(args, "json", False):
-                print(json.dumps({"status": "ok", "document_id": doc_id, "presentation_adoc": adoc}, ensure_ascii=False))
-            else:
-                print(adoc)
-            return 0
-
-        elif action in ("generate", "render"):
-            is_all = getattr(args, "all", False)
-            theme_val = getattr(args, "theme", "night")
-            trans_val = getattr(args, "transition", "slide")
-            force_val = getattr(args, "force", False)
-            focus_val = getattr(args, "focus", None)
-            slide_budget_val = getattr(args, "slide_budget", 10)
-
-            if is_all:
-                limit = getattr(args, "limit", 0)
-                q = "SELECT id, title FROM documents WHERE detail IS NOT NULL AND trim(detail) != ''"
-                if limit:
-                    q += f" LIMIT {int(limit)}"
-                docs = conn.execute(q).fetchall()
-                if not getattr(args, "json", False):
-                    print(f"Presentations to make: {len(docs)}")
-                results = []
-                success = 0
-                failed = 0
-                for r in docs:
-                    try:
-                        res = asyncio.run(svc.get_or_create_presentation(
-                            conn, r["id"], theme=theme_val, force_recompile=force_val, focus=focus_val, slide_budget=slide_budget_val
-                        ))
-                        success += 1
-                        results.append({
-                            "document_id": r["id"],
-                            "title": r["title"],
-                            "status": "ready",
-                            "slide_count": res.get("slide_count", 0),
-                        })
-                        if not getattr(args, "json", False):
-                            print(f"  [{success}/{len(docs)}] ✅ {r['id']} ({r['title'][:30]})")
-                    except Exception as e:
-                        failed += 1
-                        results.append({
-                            "document_id": r["id"],
-                            "title": r["title"],
-                            "status": "failed",
-                            "error": str(e),
-                        })
-                        if not getattr(args, "json", False):
-                            print(f"  [error] ❌ {r['id']}: {e}")
-
-                if getattr(args, "json", False):
-                    print(json.dumps({
-                        "status": "ok" if failed == 0 else "partial",
-                        "total": len(docs),
-                        "success": success,
-                        "failed": failed,
-                        "items": results,
-                    }, ensure_ascii=False, indent=2))
-                else:
-                    print(f"Batch done: {success} succeeded, {failed} failed")
-                return 0 if failed == 0 else 1
-
-            target = getattr(args, "target", "") or getattr(args, "doc_id_flag", "") or getattr(args, "doc_id", "")
-            target = (target or "").strip()
-            if not target:
-                if getattr(args, "json", False):
-                    print(json.dumps({"status": "error", "error": "Target document ID, URL, or title query is required"}, ensure_ascii=False))
-                else:
-                    print("[!] Give the document for the presentation (ID, URL, or title).", file=sys.stderr)
-                    print("Usage: claire presentation generate <target> [--theme <theme>] [--force]", file=sys.stderr)
-                return 2
-
-            doc_info = dbm.resolve_single_document_target(conn, target)
-            if not doc_info:
-                if getattr(args, "json", False):
-                    print(json.dumps({"status": "error", "error": f"Target document not found: {target}"}, ensure_ascii=False))
-                else:
-                    print(f"[!] The target is not found: {target}", file=sys.stderr)
-                return 3
-
-            doc_id = doc_info["id"]
-            doc_row = conn.execute("SELECT id, title, detail FROM documents WHERE id=?", (doc_id,)).fetchone()
-            if not doc_row or not (doc_row["detail"] or "").strip():
-                if getattr(args, "json", False):
-                    print(json.dumps({"status": "error", "error": f"Document has no detail content to generate presentation: {doc_id}"}, ensure_ascii=False))
-                else:
-                    print(f"[!] The document has no body (detail) for a presentation: {doc_id}", file=sys.stderr)
-                return 4
-
-            if not getattr(args, "json", False):
-                print(f"Presentation generation starts: {doc_id} ('{doc_info.get('title', '')[:30]}')...")
-
-            try:
-                res = asyncio.run(svc.get_or_create_presentation(
-                    conn, doc_id, theme=theme_val, transition=trans_val, force_recompile=force_val, focus=focus_val, slide_budget=slide_budget_val
-                ))
-                base_url = s.public_url.rstrip("/") if s.public_url else "http://localhost:8000"
-                presentation_url = f"{base_url}/p/presentation?id={doc_id}{_presentation_kb_query(s)}"
-                data = {
-                    "status": res.get("status", "ready"),
-                    "document_id": doc_id,
-                    "title": doc_info.get("title", ""),
-                    "slide_count": res.get("slide_count", 0),
-                    "theme": theme_val,
-                    "transition": trans_val,
-                    "file_path": res.get("file_path"),
-                    "presentation_url": presentation_url,
-                    "compile_duration_ms": res.get("compile_duration_ms", 0),
-                    "compose_duration_ms": res.get("compose_duration_ms", 0),
-                    "authoring_provider": res.get("authoring_provider"),
-                }
-                if getattr(args, "json", False):
-                    print(json.dumps(data, ensure_ascii=False, indent=2))
-                    return 0
-
-                print("claire presentation: The presentation is complete")
-                print("=" * 60)
-                print(f"• Title    : {data['title']}")
-                print(f"• Document : {doc_id}")
-                print(f"• Slides   : {data['slide_count']}")
-                print(f"• Theme / transition: {theme_val} / {trans_val}")
-                if data.get("authoring_provider"):
-                    print(f"• Authoring engine: {data['authoring_provider']} ({data.get('compose_duration_ms')}ms)")
-                print(f"• File path: {data['file_path']}")
-                print(f"• Viewer URL: {presentation_url}")
-                print("=" * 60)
-                return 0
-            except Exception as e:
-                if getattr(args, "json", False):
-                    print(json.dumps({"status": "error", "error": str(e), "document_id": doc_id}, ensure_ascii=False))
-                else:
-                    print(f"❌ Presentation generation failed: {e}", file=sys.stderr)
-                return 1
-
-        elif action == "status":
-            target = getattr(args, "target", "") or getattr(args, "doc_id_flag", "") or getattr(args, "doc_id", "")
-            target = (target or "").strip()
-            if not target:
-                if getattr(args, "json", False):
-                    print(json.dumps({"status": "error", "error": "Target document ID, URL, or title query is required"}, ensure_ascii=False))
-                else:
-                    print("[!] Give the document whose presentation status to show (ID or URL).", file=sys.stderr)
-                return 2
-
-            doc_info = dbm.resolve_single_document_target(conn, target)
-            if not doc_info:
-                if getattr(args, "json", False):
-                    print(json.dumps({"status": "error", "error": f"Target document not found: {target}"}, ensure_ascii=False))
-                else:
-                    print(f"[!] The target is not found: {target}", file=sys.stderr)
-                return 3
-
-            doc_id = doc_info["id"]
-            meta = svc.get_presentation_metadata(conn, doc_id)
-            if not meta:
-                if getattr(args, "json", False):
-                    print(json.dumps({
-                        "status": "not_created",
-                        "document_id": doc_id,
-                        "title": doc_info.get("title", ""),
-                    }, ensure_ascii=False, indent=2))
-                else:
-                    print(f"[{doc_id}] Presentation status: not made (not_created)")
-                return 0
-
-            base_url = s.public_url.rstrip("/") if s.public_url else "http://localhost:8000"
-            meta["presentation_url"] = f"{base_url}/p/presentation?id={doc_id}{_presentation_kb_query(s)}"
-            meta["title"] = doc_info.get("title", "")
-            adoc_path = svc.get_presentation_adoc_path(doc_id)
-            meta["has_adoc"] = bool(meta.get("presentation_adoc") or adoc_path.exists())
-            if getattr(args, "json", False):
-                print(json.dumps(meta, ensure_ascii=False, indent=2))
-            else:
-                print(f"[{doc_id}] Presentation:")
-                print(f"  • Status: {meta.get('status')}")
-                print(f"  • Title: {meta.get('title')}")
-                print(f"  • Slides: {meta.get('slide_count')}")
-                if meta.get("authoring_provider"):
-                    print(f"  • Authoring engine: {meta.get('authoring_provider')} ({meta.get('compose_duration_ms')}ms)")
-                print(f"  • Theme / transition: {meta.get('theme')} / {meta.get('transition')}")
-                print(f"  • File path: {meta.get('file_path')} ({meta.get('file_size')} bytes)")
-                print(f"  • Compile time: {meta.get('compile_duration_ms')}ms")
-                print(f"  • Viewer URL: {meta.get('presentation_url')}")
-            return 0
-
-        elif action == "recompile":
-            args.all = True
-            args.force = True
-            args.action = "generate"
-            return cmd_presentation(args)
-
-        return 0
-    finally:
-        conn.close()
+    msg = "Presentations are temporarily sealed for redesign."
+    if getattr(args, "json", False):
+        print(json.dumps({"status": "error", "error": msg}, ensure_ascii=False))
+    else:
+        print(f"[error] {msg}", file=sys.stderr)
+    return 4
 
 
 def cmd_video_reprocess(args) -> int:

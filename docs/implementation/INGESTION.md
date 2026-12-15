@@ -154,7 +154,7 @@ Project plugins (`plugins/ingest_adapter/<id>/`, enabled at the first start of t
    - PDF (content type, disposition, `.pdf` path, or `%PDF-` bytes): `extract_pdf_bytes` (§5) and the parser fields in `parser_info`;
    - else HTML: `_extract_html`.
 3. Other web adapters (adapters with no domain list, such as `discourse`).
-4. `_fetch_scrapling`: curl-cffi with the browser TLS fingerprint and headers of Scrapling `Fetcher` (`impersonate="chrome"`), no browser. `_curl_get_guarded` follows redirects itself (at most `SCRAPLING_MAX_REDIRECTS`, 10): for each hop it checks all addresses of the host (§4) and pins curl to a checked address (`CURLOPT_RESOLVE`). The body stops at `MAX_RESPONSE_BYTES` decoded bytes, the whole fetch at `SCRAPLING_TIMEOUT_SECONDS` (30).
+4. `_fetch_scrapling`: `curl-cffi` (`stealth` extra) with a browser TLS fingerprint and headers (`impersonate="chrome"`), no browser. `_curl_get_guarded` follows redirects itself (at most `SCRAPLING_MAX_REDIRECTS`, 10): for each hop it checks all addresses of the host (§4) and pins curl to a checked address (`CURLOPT_RESOLVE`). The body stops at `MAX_RESPONSE_BYTES` decoded bytes, the whole fetch at `SCRAPLING_TIMEOUT_SECONDS` (30).
 5. `_fetch_cdp`: `render_html_cdp` with the system Chromium (§10.3). A media URL does not go to this step.
 
 A refusal of the private network guard (`BlockedAddressError`) in a step, also on a redirect hop or on the navigation of Chromium, stops the chain with that error; no later step tries the URL. Other errors of a step pass control to the next step. [code]
@@ -402,13 +402,13 @@ The project plugin `claire.vmware_explore` (`plugins/ingest_adapter/claire.vmwar
 
 ### 10.3 Rendering with active waiting
 
-`render_html_cdp(url, *, wait_seconds=2.5, click_tab_label=None, interaction_timeout_seconds=12.0, post_click_wait_seconds=1.5)` in `web.py` uses Scrapling `StealthyFetcher` with the system Chromium (`_system_chromium_executable`).
+`render_html_cdp(url, *, wait_seconds=2.5, click_tab_label=None, interaction_timeout_seconds=12.0, post_click_wait_seconds=1.5)` in `web.py` uses `patchright` (`stealth` extra, alongside `curl-cffi`) with the system Chromium (`_system_chromium_executable`).
 
 Network boundary of Chromium: [code]
 
 - The URL gets `check_url_safety` before Chromium starts.
 - Chromium has no network of its own: it sends every request to `_NO_NETWORK_PROXY` (`127.0.0.1:1`, nothing answers; `--proxy-bypass-list=<-loopback>`), with service workers blocked, WebRTC limited to the proxy, and DNS prefetch off.
-- The route handler `_BrowserRequestGuard` (`page.route("**/*")`) fetches each request of the page (navigation, frames, scripts, XHR, images) with `guarded_client` (§4) and gives the answer to Chromium with `route.fulfill`. It follows redirects itself, because Chromium does not give the request of a redirect hop to the route handler. Each answer has the limit `MAX_RESPONSE_BYTES`, all answers together `BROWSER_MAX_TOTAL_BYTES` (50 MiB), and all requests share the timeout of the rendering.
+- The route handler `_BrowserRequestGuard` (`context.route("**/*")` and `page.route("**/*")`) fetches each request of the page (navigation, frames, scripts, XHR, images) with `guarded_client` (§4) and gives the answer to Chromium with `route.fulfill`. It follows redirects itself, because Chromium does not give the request of a redirect hop to the route handler. Each answer has the limit `MAX_RESPONSE_BYTES`, all answers together `BROWSER_MAX_TOTAL_BYTES` (50 MiB), and all requests share the timeout of the rendering.
 - A refused subresource or frame is aborted. A refused navigation of the main frame raises `BlockedAddressError` after the rendering.
 - TLS is checked by the guarded client, so Chromium has no certificate flags. `--no-sandbox` stays: the `api` container runs with the default seccomp profile of Docker, which refuses the user namespaces of the Chromium sandbox (Playwright also adds this flag by default).
  With `click_tab_label`, after the first wait it looks for the `role=tab` element with that exact name. If the tab is not there yet, it waits for `state="attached"` for at most 4 seconds, then clicks it and waits `post_click_wait_seconds`. If the tab does not appear, it returns the DOM without a click, so that the caller can decide `absent`. A failed click or a render error returns an empty string. [code]

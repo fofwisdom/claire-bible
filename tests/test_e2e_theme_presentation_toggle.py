@@ -77,33 +77,27 @@ def test_e2e_theme_presentation_toggle_lifecycle(tmp_path: Path, monkeypatch):
 
     app = create_app(s)
     with TestClient(app, base_url=s.public_url, raise_server_exceptions=False) as client:
-        # Step 3: Verify initial presentation gating per theme
-        # Theme 0 -> 403 Forbidden
-        res0 = client.get("/document/presentation?id=doc_0e0000000000", headers=owner_headers)
-        assert res0.status_code == 403
-        assert "비활성화" in res0.json()["detail"]
+        # Step 3: Verify all presentation endpoints return 410 regardless of KB presentation_enabled state.
+        for path in (
+            "/document/presentation?id=doc_0e0000000000",
+            kb_url(s, 1, "/document/presentation") + "?id=doc_0e0000000001",
+            kb_url(s, t2.id, "/document/presentation") + "?id=doc_0e0000000002",
+        ):
+            res = client.get(path, headers=owner_headers)
+            assert res.status_code == 410, path
+            assert res.headers.get("cache-control") == "no-store"
+            assert res.json()["error"] == "presentation_sealed"
 
-        # Theme 1 -> 200 OK (auto-resolved to Theme 1 database)
-        res1 = client.get(kb_url(s, 1, "/document/presentation") + "?id=doc_0e0000000001", headers=owner_headers)
-        assert res1.status_code == 200
-        assert res1.json()["status"] == "not_created"
+        # Step 4: Verify HTML /p/presentation returns 410 across themes.
+        for path in (
+            f"/p/presentation?id=doc_0e0000000000&kb={kb_number(s, 0)}",
+            f"/p/presentation?id=doc_0e0000000001&kb={kb_number(s, 1)}",
+        ):
+            page = client.get(path)
+            assert page.status_code == 410
+            assert page.headers.get("cache-control") == "no-store"
 
-        # Theme 2 -> 403 Forbidden (the path selects Theme 2; a document of another knowledge base is not found)
-        assert client.get("/document/presentation?id=doc_0e0000000002", headers=owner_headers).status_code == 404
-        res2 = client.get(kb_url(s, t2.id, "/document/presentation") + "?id=doc_0e0000000002", headers=owner_headers)
-        assert res2.status_code == 403
-        assert "비활성화" in res2.json()["detail"]
-
-        # Step 4: Verify HTML guidance pages (/p/presentation)
-        page0 = client.get(f"/p/presentation?id=doc_0e0000000000&kb={kb_number(s, 0)}")
-        assert page0.status_code == 403
-        assert "기능 비활성" in page0.text
-
-        page1 = client.get(f"/p/presentation?id=doc_0e0000000001&kb={kb_number(s, 1)}")
-        assert page1.status_code == 404
-        assert "프레젠테이션이 아직 생성되지 않았습니다" in page1.text
-
-        # Step 5: Test share tokens and presentation gating
+        # Step 5: Test share tokens on /p/presentation also return 410.
         share_res0 = client.post("/share", json={"doc_id": "doc_0e0000000000"}, headers=owner_headers)
         assert share_res0.status_code == 200
         token0 = share_res0.json()["token"]
@@ -112,54 +106,27 @@ def test_e2e_theme_presentation_toggle_lifecycle(tmp_path: Path, monkeypatch):
         assert share_res1.status_code == 200
         token1 = share_res1.json()["token"]
 
-        # Token 0 is for Theme 0 -> disabled -> 403
-        share_page0 = client.get(f"/p/presentation?s={token0}")
-        assert share_page0.status_code == 403
-        assert "기능 비활성" in share_page0.text
+        for token in (token0, token1):
+            share_page = client.get(f"/p/presentation?s={token}")
+            assert share_page.status_code == 410
+            assert share_page.headers.get("cache-control") == "no-store"
 
-        # Token 1 is for Theme 1 -> enabled -> 404 (unready guidance)
-        share_page1 = client.get(f"/p/presentation?s={token1}")
-        assert share_page1.status_code == 404
-        assert "프레젠테이션이 아직 생성되지 않았습니다" in share_page1.text
+        # Step 6: Runtime toggle via API rejects presentation_enabled=True with 400 presentation_sealed.
+        patch0 = client.patch("/", json={"presentation_enabled": True}, headers=owner_headers)
+        assert patch0.status_code == 400
+        assert patch0.json()["error"] == "presentation_sealed"
 
-        # Step 6: Runtime toggle via API
-        # Enable Theme 0
-        patch0 = client.patch(
-            "/",
-            json={"presentation_enabled": True},
-            headers=owner_headers,
-        )
-        assert patch0.status_code == 200
-        assert patch0.json()["knowledge_base"]["presentation_enabled"] is True
+        patch1_on = client.patch(f"/kb/{kb_number(s, t1.id)}/", json={"presentation_enabled": True}, headers=owner_headers)
+        assert patch1_on.status_code == 400
+        assert patch1_on.json()["error"] == "presentation_sealed"
 
-        # Disable Theme 1
-        patch1 = client.patch(
-            f"/kb/{kb_number(s, t1.id)}/",
-            json={"presentation_enabled": False},
-            headers=owner_headers,
-        )
-        assert patch1.status_code == 200
-        assert patch1.json()["knowledge_base"]["presentation_enabled"] is False
+        patch1_off = client.patch(f"/kb/{kb_number(s, t1.id)}/", json={"presentation_enabled": False}, headers=owner_headers)
+        assert patch1_off.status_code == 200
+        assert patch1_off.json()["knowledge_base"]["presentation_enabled"] is False
 
-        # Verify inverted access
-        res0_after = client.get("/document/presentation?id=doc_0e0000000000", headers=owner_headers)
-        assert res0_after.status_code == 200
-        assert res0_after.json()["status"] == "not_created"
-
-        res1_after = client.get(kb_url(s, 1, "/document/presentation") + "?id=doc_0e0000000001", headers=owner_headers)
-        assert res1_after.status_code == 403
-
-        share_page1_after = client.get(f"/p/presentation?s={token1}")
-        assert share_page1_after.status_code == 403
-
-        # Step 7: CLI command verification
-        # Re-enable Theme 1 via CLI
+        # Step 7: CLI command verification: --presentation fails with exit 4, --no-presentation succeeds.
         monkeypatch.setattr("claire.cli.get_settings", lambda: s)
         monkeypatch.setattr("claire.store.knowledge_base.get_kb_manager", lambda _s=None: mgr)
-        rc = cli.main(["kb", "update", str(t1.id), "--presentation"])
-        assert rc == 0
-
-        # Verify access restored via client
-        res1_restored = client.get(kb_url(s, 1, "/document/presentation") + "?id=doc_0e0000000001", headers=owner_headers)
-        assert res1_restored.status_code == 200
-        assert res1_restored.json()["status"] == "not_created"
+        assert cli.main(["kb", "update", str(t1.id), "--presentation"]) == 4
+        assert cli.main(["kb", "define", "--label", "Sealed Pres", "--type", "real", "--presentation"]) == 4
+        assert cli.main(["kb", "update", str(t1.id), "--no-presentation"]) == 0

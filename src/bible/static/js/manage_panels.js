@@ -999,7 +999,6 @@
     const labelEl = document.getElementById('editthemep-label-' + themeId);
     const descEl = document.getElementById('editthemep-desc-' + themeId);
     const pubEl = document.getElementById('editthemep-pub-' + themeId);
-    const presEl = document.getElementById('editthemep-pres-' + themeId);
     const gaEl = document.getElementById('editthemep-ga-' + themeId);
 
     // A personal knowledge base has no name field (its name is interface text); only a shared one sends a label.
@@ -1013,9 +1012,6 @@
     const payload = { is_public };
     if (label !== null) payload.label = label;
     if (descEl) payload.description = description;
-    if (presEl) {
-      payload.presentation_enabled = presEl.checked;
-    }
     if (gaEl) {
       payload.ga_measurement_id = gaEl.value.trim();
     }
@@ -1089,18 +1085,16 @@
   async function createThemeFromUI() {
     const labelEl = document.getElementById('newthemep-label');
     const descEl = document.getElementById('newthemep-desc');
-    const presEl = document.getElementById('newthemep-pres');
     const gaEl = document.getElementById('newthemep-ga');
 
     const label = ((labelEl || {}).value || '').trim();
     if (!label) { alert(trKey("console.js.panels.themes.name_needed")); return; }
     const description = ((descEl || {}).value || '').trim();
-    const presentation_enabled = presEl ? presEl.checked : false;
     const ga_measurement_id = ((gaEl || {}).value || '').trim() || null;
 
     // A shared knowledge base is always public and needs a knowledge type (CT5, CT12).
     const knowledge_type = ((document.getElementById('newthemep-knowledge-type') || {}).value || '').trim();
-    const payload = { label, description, knowledge_type, presentation_enabled };
+    const payload = { label, description, knowledge_type };
     if (ga_measurement_id) payload.ga_measurement_id = ga_measurement_id;
 
     try {
@@ -1178,9 +1172,6 @@
       const isPub = t.is_public !== false;
       const pubBadge = uiPill(isPub ? trKey("console.js.panels.themes.public") : trKey("console.js.panels.themes.private"), isPub ? 'ok' : 'warn');
       const toggleBtn = uiBtn(isPub ? trKey("console.js.panels.themes.make_private") : trKey("console.js.panels.themes.make_public"), { sm: true, attrs: { onclick: `toggleThemeVisibility(${jsArg(themeKey)}, ${!isPub})` } });
-      const isPres = t.presentation_enabled === true;
-      const presBadge = `<span class="pref-pill" data-tone="${isPres ? 'accent' : 'neutral'}" title="${esc(trKey(isPres ? 'console.js.panels.themes.presentation_on_title' : 'console.js.panels.themes.presentation_off_title'))}"><span data-icon="${isPres ? 'screen' : 'block'}"></span> ${esc(trKey(isPres ? 'console.js.panels.themes.presentation_on' : 'console.js.panels.themes.presentation_off'))}</span>`;
-      const togglePresBtn = uiBtn(isPres ? trKey("console.js.panels.themes.presentation_turn_off") : trKey("console.js.panels.themes.presentation_turn_on"), { sm: true, attrs: { onclick: `toggleThemePresentation(${jsArg(themeKey)}, ${!isPres})` } });
       const idLabel = themeKey === '0' ? trKey("console.js.panels.themes.id_default") : trKey("console.js.panels.themes.id_label", { id: t.number ? t.number : '#' + t.id });
 
       let actions = '';
@@ -1189,8 +1180,6 @@
       }
       actions += pubBadge;
       if (isOwner) actions += toggleBtn;
-      actions += presBadge;
-      if (isOwner) actions += togglePresBtn;
       if (isOwner) actions += uiBtn('', { sm: true, labelHtml: `<span data-icon="edit"></span> ${esc(trKey("console.js.panels.themes.edit"))}`, attrs: { onclick: `showThemeEditForm(${jsArg(themeKey)})` } });
       actions += uiBtn('', { sm: true, labelHtml: `<span data-icon="settings"></span> ${esc(trKey("console.js.panels.themes.show_options"))}`, attrs: { onclick: `toggleThemeOptionsView(${jsArg(themeKey)})` } });
       if (isAdmin && themeKey !== '0') {
@@ -1210,7 +1199,6 @@
       listHtml += `<div>• <b>${esc(trKey("console.js.panels.col_description"))}</b>: ${esc(t.description || trKey("console.js.panels.themes.no_description"))}</div>`;
       listHtml += `<div>• <b>${esc(trKey("console.js.panels.themes.opt_ga"))}</b>: ${esc(t.ga_measurement_id || trKey("console.js.panels.themes.ga_unset"))}</div>`;
       listHtml += `<div>• <b>${esc(trKey("console.js.panels.themes.opt_visibility"))}</b>: ${isPub ? esc(trKey("console.js.panels.themes.visibility_public")) : esc(trKey("console.js.panels.themes.private"))}</div>`;
-      listHtml += `<div>• <b>${esc(trKey("console.js.panels.themes.opt_presentation"))}</b>: ${uiPill(trKey(isPres ? "console.js.panels.themes.presentation_enabled" : "console.js.panels.themes.presentation_disabled"), isPres ? 'accent' : 'neutral')}</div>`;
       if (t.stats) listHtml += `<div>• <b>${esc(trKey("console.js.panels.themes.opt_stats"))}</b>: ${esc(trKey("console.js.panels.themes.stats", { documents: t.stats.documents || 0, entities: t.stats.entities || 0, relations: t.stats.relations || 0 }))}</div>`;
       listHtml += '</div>';
 
@@ -1225,7 +1213,6 @@
         }
         listHtml += uiField({ id: `editthemep-ga-${themeKey}`, label: trKey("console.js.panels.themes.ga_label"), controlHtml: `<input id="editthemep-ga-${themeKey}" class="pref-input" placeholder="${esc(trKey("console.js.panels.themes.ga_placeholder"))}" value="${esc(t.ga_measurement_id || '')}"/>` });
         listHtml += uiToggleRow({ id: `editthemep-pub-${themeKey}`, label: trKey("console.js.panels.themes.public_checkbox"), checked: isPub });
-        listHtml += uiToggleRow({ id: `editthemep-pres-${themeKey}`, label: trKey("console.js.panels.themes.presentation_checkbox"), checked: isPres });
         let formBtns = uiBtn(trKey("common.action.save"), { variant: 'accent', sm: true, attrs: { onclick: `updateThemeFromUI(${jsArg(themeKey)})` } });
         formBtns += uiBtn(trKey("common.action.cancel"), { sm: true, attrs: { onclick: `hideThemeEditForm(${jsArg(themeKey)})` } });
         if (isAdmin && themeKey !== '0') {
@@ -1259,7 +1246,6 @@
       addForm += uiField({ id: 'newthemep-desc', label: trKey("console.js.panels.col_description"), controlHtml: `<input id="newthemep-desc" class="pref-input" placeholder="${esc(trKey("console.js.panels.themes.desc_placeholder"))}"/>` });
       addForm += uiField({ id: 'newthemep-ga', label: trKey("console.js.panels.themes.ga_label"), controlHtml: `<input id="newthemep-ga" class="pref-input" placeholder="${esc(trKey("console.js.panels.themes.ga_placeholder"))}"/>` });
       addForm += '</div>';
-      addForm += uiToggleRow({ id: 'newthemep-pres', label: trKey("console.js.panels.themes.presentation_checkbox"), checked: false });
       addForm += uiActions(uiBtn(trKey("console.js.panels.themes.create"), { variant: 'accent', attrs: { onclick: 'createThemeFromUI()' } }));
       addForm += '</div></details>';
       h += uiCard({

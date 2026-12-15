@@ -1022,8 +1022,14 @@ def create_app(
     # Fields of ``KnowledgeBaseInfo.to_dict`` that are internal: the file path of the database, internal account IDs, and settings of the operator. Only a requester with the capability ``settings`` gets them.
     _KB_INTERNAL_FIELDS = ("db_path", "seq", "account_id", "created_by_account_id", "visibility_epoch", "fqdn", "ga_measurement_id", "default_focus", "active_space_id", "target_space_id")
 
-    def _kb_public_dict(kb: KnowledgeBaseInfo, *, settings_view: bool) -> dict[str, Any]:
+    def _kb_dict(kb: KnowledgeBaseInfo) -> dict[str, Any]:
         item = kb.to_dict()
+        # Keep presentation_enabled false in API responses while presentations are sealed for redesign.
+        item["presentation_enabled"] = False
+        return item
+
+    def _kb_public_dict(kb: KnowledgeBaseInfo, *, settings_view: bool) -> dict[str, Any]:
+        item = _kb_dict(kb)
         if not settings_view:
             for name in _KB_INTERNAL_FIELDS:
                 item.pop(name, None)
@@ -1675,6 +1681,8 @@ def create_app(
         if principal.account_id is None:
             raise HTTPException(status_code=401, detail="authentication required")
         values = _kb_settings_from_body(await _json_object(request))
+        if values.get("presentation_enabled") is True:
+            raise HTTPException(status_code=400, detail="presentation_sealed")
         label = str(values.get("label") or "").strip()
         if not label:
             raise HTTPException(status_code=400, detail="label is required")
@@ -1691,7 +1699,7 @@ def create_app(
                 description=str(values.get("description") or "").strip(),
                 is_public=values.get("is_public", True),
                 ga_measurement_id=str(values.get("ga_measurement_id") or "").strip(),
-                presentation_enabled=values.get("presentation_enabled", False),
+                presentation_enabled=False,
                 account_id=principal.account_id,
                 knowledge_type=values["knowledge_type"],
                 seed_entities=values.get("seed_entities"),
@@ -1702,7 +1710,7 @@ def create_app(
             _log_operation_failure(request, "kb create", exc)
             raise HTTPException(status_code=500, detail="failed to make the knowledge base") from exc
         await asyncio.to_thread(_after_kb_founded, kb.id, int(principal.account_id))
-        return JSONResponse({"ok": True, "knowledge_base": kb.to_dict()}, status_code=201)
+        return JSONResponse({"ok": True, "knowledge_base": _kb_dict(kb)}, status_code=201)
 
     def _after_kb_founded(kb_id: int, founder_account_id: int) -> None:
         """A new shared knowledge base: each mutual collaborator of the founder becomes a collaborator at once (design Section 9.10 rule 2), then the automatic rules run (Section 9.9 rule 4: a new shared knowledge base with seed entities)."""
@@ -1733,6 +1741,8 @@ def create_app(
             refused = sorted(set(values) & {"ga_measurement_id", "presentation_enabled"})
             if refused:
                 raise HTTPException(status_code=403, detail=f"{refused[0]}_admin_only")
+        if values.get("presentation_enabled") is True:
+            raise HTTPException(status_code=400, detail="presentation_sealed")
 
         def _read_old_effective() -> str | None:
             """The knowledge type before the change. None for a personal knowledge base, which has no knowledge type (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md rule U1)."""
@@ -1857,7 +1867,7 @@ def create_app(
             await asyncio.to_thread(_log)
             if "seed_entities" in values:
                 await asyncio.to_thread(_auto_run_all)  # design Section 9.9 rule 4: a shared knowledge base gets seed entities
-        return JSONResponse({"ok": True, "knowledge_base": updated.to_dict()})
+        return JSONResponse({"ok": True, "knowledge_base": _kb_dict(updated)})
 
     async def kb_delete_route(request: Request) -> JSONResponse:
         """``DELETE /kb/{number}/``: delete a shared knowledge base with its documents and graph (design Section 10.1: admin only, step-up). Without ``?apply=true`` the answer is the plan only (PRINCIPLES D3)."""
@@ -1880,7 +1890,7 @@ def create_app(
 
         plan = await asyncio.to_thread(_plan)
         if raw_apply != "true":
-            return JSONResponse({"ok": True, "applied": False, "knowledge_base": kb.to_dict(), "would_delete": plan})
+            return JSONResponse({"ok": True, "applied": False, "knowledge_base": _kb_dict(kb), "would_delete": plan})
         try:
             deleted = await asyncio.to_thread(theme_mgr.delete_kb, kb.id, purge=True)
         except ValueError as v_err:
@@ -1900,7 +1910,7 @@ def create_app(
                     auth_conn.close()
 
             await asyncio.to_thread(_audit)
-        return JSONResponse({"ok": True, "applied": True, "deleted": deleted.to_dict(), "would_delete": plan})
+        return JSONResponse({"ok": True, "applied": True, "deleted": _kb_dict(deleted), "would_delete": plan})
 
     # --- Membership and moderation (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 10.2) ---
 
@@ -2246,7 +2256,7 @@ def create_app(
                 auth_conn.close()
 
         await asyncio.to_thread(_audit)
-        return JSONResponse({"ok": True, "knowledge_base": updated.to_dict()})
+        return JSONResponse({"ok": True, "knowledge_base": _kb_dict(updated)})
 
     # --- Contributions (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Sections 9.1, 9.4 to 9.6) ---
 
@@ -8698,479 +8708,31 @@ def create_app(
         """A presentation record for a JSON response. The path of the file on the server is not sent (security review AUTHZ-2)."""
         return {k: v for k, v in record.items() if k != "file_path"}
 
+    def _presentation_sealed_json() -> JSONResponse:
+        return JSONResponse(
+            {"error": "presentation_sealed", "detail": "Presentations are temporarily sealed for redesign."},
+            status_code=410,
+            headers={"cache-control": "no-store"},
+        )
+
     async def presentation_page(request: Request) -> Response:
-        """``GET /p/presentation?id=`` or ``?s=``: the deck of a document (security review XSS-1).
-
-        The compiled deck never runs on the app origin with its rights. With a usercontent host, the route redirects to the deck there, with a viewing token. Without a usercontent host, the route sends the deck with a ``sandbox`` policy, so the deck has an opaque origin. In both cases only the scripts of the converter and the HUD have the script nonce.
-        """
-        from starlette.responses import HTMLResponse
-        from urllib.parse import quote as _quote
-
-        from . import usercontent
-        from ..extract.presentation_service import PresentationService
-
-        token = request.query_params.get("s", "").strip()
-        doc_id = request.query_params.get("id", "").strip()
-
-        if token and not dbm.plausible_share_token(token):
-            return PlainTextResponse("Not Found", status_code=404)
-        if not token and not doc_id:
-            return PlainTextResponse("Missing document id or share token", status_code=400)
-
-        target_theme, theme_settings, active_db, active_data_dir, doc_id, doc_title = (
-            _resolve_presentation_target(request, doc_id=doc_id, token=token)
-        )
-
-        if not getattr(target_theme, "presentation_enabled", False):
-            back_url = permalinks.permalink_path(token) if token else f"/?id={doc_id}"
-            html_content = get_slide_renderer().render_unready_presentation_page(
-                title=doc_title or "프레젠테이션",
-                status="disabled",
-                back_url=back_url,
-            )
-            return HTMLResponse(html_content, status_code=403)
-
-        slide_theme = request.query_params.get("slide_theme") or request.query_params.get("presentation_theme") or "night"
-        transition = request.query_params.get("transition", "slide")
-        style_error = _presentation_style_error(slide_theme, transition)
-        if style_error is not None:
-            return PlainTextResponse(style_error, status_code=400)
-
-        svc = PresentationService(data_dir=active_data_dir, settings=theme_settings, kb_id=target_theme.id)
-        conn = dbm.connect_existing(active_db)
-        try:
-            # Option A: allow_compose=False -> Never trigger heavy LLM generation on GET
-            res = await svc.get_or_create_presentation(
-                conn, doc_id, theme=slide_theme, transition=transition, allow_compose=False
-            )
-        except KeyError:
-            return PlainTextResponse("Document not found", status_code=404)
-        except Exception as exc:
-            return PlainTextResponse(f"Presentation generation failed: {scrub_exception(exc)}", status_code=500)
-        finally:
-            conn.close()
-
-        file_path = svc.get_presentation_file_path(doc_id)
-        is_ready = bool(res.get("is_ready") or res.get("status") == "ready") and file_path.is_file()
-
-        if not is_ready:
-            back_url = permalinks.permalink_path(token) if token else f"/?id={doc_id}"
-            status = res.get("status", "not_created")
-            html_content = get_slide_renderer().render_unready_presentation_page(
-                title=doc_title or "프레젠테이션",
-                status=status,
-                back_url=back_url,
-            )
-            resp_status = 200 if status in ("composing", "compiling", "authored") else 404
-            return HTMLResponse(html_content, status_code=resp_status)
-
-        try:
-            content_str = file_path.read_text(encoding="utf-8")
-            if (
-                "<!-- Claire Bible Presentation HUD Toolbar -->" not in content_str
-                or "data-cb-action=" not in content_str
-                or "cb-subslide-badge" in content_str
-                or "cb-down-hint" in content_str
-                or "decorateSubslides" in content_str
-                or "하위 슬라이드로 계속" in content_str
-                or "is-embedded" not in content_str
-                or "문서로" in content_str
-                or "cbReturnToDoc" in content_str
-                or "reveal.js/dist/" in content_str
-                or "reveal.js/plugin/" in content_str
-            ):
-                content_str = get_slide_renderer().inject_hud_toolbar(content_str)
-                file_path.write_text(content_str, encoding="utf-8")
-        except OSError:
-            return PlainTextResponse("Presentation not readable", status_code=500)
-
-        uc_origin = runtime_cfg.host_roles.origin("usercontent") if runtime_cfg.host_roles is not None else None
-        if uc_origin is not None:
-            binding = usercontent.load_presentation_binding(active_db, doc_id)
-            if binding is None:
-                return PlainTextResponse("Document not found", status_code=404)
-            target = f"{uc_origin}/p/presentation?id={_quote(doc_id)}"
-            if binding["private"]:
-                viewing_token = usercontent.create_viewing_token(
-                    binding["account_id"],
-                    binding["kb_id"],
-                    doc_id,
-                    binding["visibility_epoch"],
-                    secret_service=getattr(s, "secret_service", None),
-                )
-                target += f"&token={_quote(viewing_token)}"
-            if request.query_params.get("embed") == "true":
-                target += "&embed=true"
-            if "print-pdf" in request.query_params:
-                target += "&print-pdf"
-            return RedirectResponse(target, status_code=303, headers={"cache-control": "private, no-store", "referrer-policy": "no-referrer"})
-
-        # No usercontent host (one host): the deck gets an opaque origin from the sandbox policy. It cannot read the cookies or the pages of the app origin.
-        import secrets
-
-        nonce = secrets.token_urlsafe(16)
-        deck_html = get_slide_renderer().nonce_trusted_deck_scripts(content_str, nonce)
-        media_origin = runtime_cfg.host_roles.origin("media") if runtime_cfg.host_roles is not None else None
-        csp = usercontent.deck_content_security_policy(
-            nonce,
-            extra_sources=_public_origin(request),
-            media_source=media_origin,
-            frame_ancestors="'self'",
-            sandbox=True,
-        )
-        return HTMLResponse(
-            deck_html,
-            headers={"content-security-policy": csp, "cache-control": "private, no-store", "referrer-policy": "no-referrer"},
-        )
+        """``GET /p/presentation?id=`` or ``?s=``: sealed for redesign (returns 410 Gone)."""
+        return PlainTextResponse("Presentations are temporarily unavailable.", status_code=410, headers={"cache-control": "no-store"})
 
     async def document_presentation_get_route(request: Request) -> JSONResponse:
-        from ..extract.presentation_service import PresentationService
-
-        doc_id = request.query_params.get("id", "").strip()
-        if not doc_id:
-            return JSONResponse({"error": "id parameter required"}, status_code=400)
-
-        target_theme, theme_settings, active_db, active_data_dir, _, _ = (
-            _resolve_presentation_target(request, doc_id=doc_id)
-        )
-
-        if not getattr(target_theme, "presentation_enabled", False):
-            return JSONResponse(
-                {
-                    "error": "presentation_disabled",
-                    "detail": "이 데이터베이스에서는 프레젠테이션 기능이 비활성화되어 있습니다.",
-                    "presentation_enabled": False,
-                },
-                status_code=403,
-            )
-
-        svc = PresentationService(data_dir=active_data_dir, settings=theme_settings, kb_id=target_theme.id)
-        conn = dbm.connect_existing(active_db, readonly=True)
-        try:
-            meta = svc.get_presentation_metadata(conn, doc_id)
-            if not meta:
-                return JSONResponse({"status": "not_created", "document_id": doc_id, "is_ready": False}, status_code=200)
-            return JSONResponse(_presentation_record(meta), status_code=200)
-        finally:
-            conn.close()
+        return _presentation_sealed_json()
 
     async def document_presentation_generate_route(request: Request) -> JSONResponse:
-        from ..extract.presentation_service import PresentationService
-
-        doc_id = request.query_params.get("id", "").strip()
-        slide_theme = request.query_params.get("slide_theme") or request.query_params.get("presentation_theme") or "night"
-        transition = request.query_params.get("transition", "slide")
-        force = request.query_params.get("force", "false").lower() in ("true", "1", "yes")
-        wait_param = request.query_params.get("wait")
-
-        if not doc_id:
-            try:
-                body = await request.json()
-                if isinstance(body, dict):
-                    doc_id = body.get("id", "").strip()
-                    slide_theme = body.get("slide_theme") or body.get("presentation_theme") or body.get("theme", slide_theme)
-                    transition = body.get("transition", transition)
-                    force = bool(body.get("force", force))
-                    if wait_param is None and "wait" in body:
-                        wait_param = str(body["wait"])
-            except Exception:
-                pass
-
-        if not doc_id:
-            return JSONResponse({"error": "id parameter required"}, status_code=400)
-        style_response = _presentation_style_response(slide_theme, transition)
-        if style_response is not None:
-            return style_response
-
-        wait_for_completion = True
-        if wait_param is not None and str(wait_param).lower() in ("false", "0", "no"):
-            wait_for_completion = False
-
-        target_theme, theme_settings, active_db, active_data_dir, _, _ = (
-            _resolve_presentation_target(request, doc_id=doc_id)
-        )
-
-        if not getattr(target_theme, "presentation_enabled", False):
-            return JSONResponse(
-                {
-                    "error": "presentation_disabled",
-                    "detail": "이 데이터베이스에서는 프레젠테이션 기능이 비활성화되어 있습니다.",
-                    "presentation_enabled": False,
-                },
-                status_code=403,
-            )
-        # 프레젠테이션 저작은 LLM을 쓴다. 멤버 테마는 등급 기능(또는 BYOK)일 때만 허용한다(§10.3).
-        await _require_theme_feature(target_theme, None, "presentation")
-
-        svc = PresentationService(data_dir=active_data_dir, settings=theme_settings, kb_id=target_theme.id)
-
-        if not wait_for_completion:
-            conn = dbm.connect_existing(active_db, readonly=True)
-            try:
-                meta = svc.get_presentation_metadata(conn, doc_id)
-                if not force and meta and meta.get("is_ready") and meta.get("status") == "ready":
-                    return JSONResponse(_presentation_record(meta), status_code=200)
-            finally:
-                conn.close()
-
-            async def _bg_generate():
-                bg_conn = dbm.connect_existing(active_db)
-                try:
-                    await svc.get_or_create_presentation(
-                        bg_conn,
-                        doc_id,
-                        theme=slide_theme,
-                        transition=transition,
-                        force_recompile=force,
-                    )
-                except Exception as exc:
-                    log.warning(
-                        "Background presentation generation error for %s: %s", doc_id, scrub_exception(exc)
-                    )
-                finally:
-                    bg_conn.close()
-
-            asyncio.create_task(_bg_generate())
-            return JSONResponse(
-                {
-                    "document_id": doc_id,
-                    "status": "composing",
-                    "message": "Presentation generation started in background",
-                    "retry_after": 2.5,
-                },
-                status_code=202,
-            )
-
-        conn = dbm.connect_existing(active_db)
-        try:
-            res = await svc.get_or_create_presentation(
-                conn, doc_id, theme=slide_theme, transition=transition, force_recompile=force
-            )
-            return JSONResponse(_presentation_record(res), status_code=200)
-        except KeyError:
-            return JSONResponse({"error": "document not found"}, status_code=404)
-        except Exception as exc:
-            return JSONResponse({"error": scrub_exception(exc)}, status_code=500)
-        finally:
-            conn.close()
+        return _presentation_sealed_json()
 
     async def document_presentation_compose_route(request: Request) -> JSONResponse:
-        from ..extract.presentation_service import PresentationService
-
-        doc_id = request.query_params.get("id", "").strip()
-        focus = request.query_params.get("focus")
-        slide_budget = int(request.query_params.get("slide_budget", 10))
-        theme_val = request.query_params.get("theme", "night")
-        trans_val = request.query_params.get("transition", "slide")
-        no_compile = request.query_params.get("no_compile", "false").lower() in ("true", "1", "yes")
-
-        try:
-            body = await request.json()
-            if isinstance(body, dict):
-                doc_id = body.get("id", doc_id).strip()
-                focus = body.get("focus", focus)
-                slide_budget = int(body.get("slide_budget", slide_budget))
-                theme_val = body.get("theme", theme_val)
-                trans_val = body.get("transition", trans_val)
-                no_compile = bool(body.get("no_compile", no_compile))
-        except Exception:
-            pass
-
-        if not doc_id:
-            return JSONResponse({"error": "id parameter required"}, status_code=400)
-        style_response = _presentation_style_response(theme_val, trans_val)
-        if style_response is not None:
-            return style_response
-
-        target_theme, theme_settings, active_db, active_data_dir, _, _ = (
-            _resolve_presentation_target(request, doc_id=doc_id)
-        )
-
-        if not getattr(target_theme, "presentation_enabled", False):
-            return JSONResponse(
-                {
-                    "error": "presentation_disabled",
-                    "detail": "이 데이터베이스에서는 프레젠테이션 기능이 비활성화되어 있습니다.",
-                    "presentation_enabled": False,
-                },
-                status_code=403,
-            )
-        # 프레젠테이션 저작은 LLM을 쓴다. 멤버 테마는 등급 기능(또는 BYOK)일 때만 허용한다(§10.3).
-        await _require_theme_feature(target_theme, None, "presentation")
-
-        svc = PresentationService(data_dir=active_data_dir, settings=theme_settings, kb_id=target_theme.id)
-        conn = dbm.connect_existing(active_db)
-        try:
-            res = await svc.compose_presentation(
-                conn,
-                doc_id,
-                focus=focus,
-                slide_budget=slide_budget,
-                theme=theme_val,
-                transition=trans_val,
-            )
-            if not no_compile:
-                res = await svc.compile_presentation(
-                    conn, doc_id, theme=theme_val, transition=trans_val, force_recompile=True
-                )
-            return JSONResponse(_presentation_record(res), status_code=200)
-        except KeyError:
-            return JSONResponse({"error": "document not found"}, status_code=404)
-        except Exception as exc:
-            return JSONResponse({"error": scrub_exception(exc)}, status_code=500)
-        finally:
-            conn.close()
+        return _presentation_sealed_json()
 
     async def document_presentation_compile_route(request: Request) -> JSONResponse:
-        from ..extract.presentation_service import PresentationService
-
-        doc_id = request.query_params.get("id", "").strip()
-        theme_val = request.query_params.get("theme", "night")
-        trans_val = request.query_params.get("transition", "slide")
-        force = request.query_params.get("force", "true").lower() in ("true", "1", "yes")
-
-        try:
-            body = await request.json()
-            if isinstance(body, dict):
-                doc_id = body.get("id", doc_id).strip()
-                theme_val = body.get("theme", theme_val)
-                trans_val = body.get("transition", trans_val)
-                force = bool(body.get("force", force))
-        except Exception:
-            pass
-
-        if not doc_id:
-            return JSONResponse({"error": "id parameter required"}, status_code=400)
-        style_response = _presentation_style_response(theme_val, trans_val)
-        if style_response is not None:
-            return style_response
-
-        target_theme, theme_settings, active_db, active_data_dir, _, _ = (
-            _resolve_presentation_target(request, doc_id=doc_id)
-        )
-
-        if not getattr(target_theme, "presentation_enabled", False):
-            return JSONResponse(
-                {
-                    "error": "presentation_disabled",
-                    "detail": "이 데이터베이스에서는 프레젠테이션 기능이 비활성화되어 있습니다.",
-                    "presentation_enabled": False,
-                },
-                status_code=403,
-            )
-        # 프레젠테이션 저작은 LLM을 쓴다. 멤버 테마는 등급 기능(또는 BYOK)일 때만 허용한다(§10.3).
-        await _require_theme_feature(target_theme, None, "presentation")
-
-        svc = PresentationService(data_dir=active_data_dir, settings=theme_settings, kb_id=target_theme.id)
-        conn = dbm.connect_existing(active_db)
-        try:
-            res = await svc.compile_presentation(
-                conn, doc_id, theme=theme_val, transition=trans_val, force_recompile=force
-            )
-            return JSONResponse(_presentation_record(res), status_code=200)
-        except KeyError:
-            return JSONResponse({"error": "document not found"}, status_code=404)
-        except Exception as exc:
-            return JSONResponse({"error": scrub_exception(exc)}, status_code=500)
-        finally:
-            conn.close()
+        return _presentation_sealed_json()
 
     async def document_presentation_adoc_route(request: Request) -> Response:
-        from ..extract.presentation_service import PresentationService
-
-        doc_id = request.query_params.get("id", "").strip()
-        if not doc_id:
-            try:
-                body = await request.json()
-                if isinstance(body, dict):
-                    doc_id = body.get("id", "").strip()
-            except Exception:
-                pass
-
-        if not doc_id:
-            return JSONResponse({"error": "id parameter required"}, status_code=400)
-
-        # The document must be a document of the selected knowledge base before the deck is read or written (security review AUTHZ-1).
-        target_theme, theme_settings, active_db, active_data_dir, _, _ = (
-            _resolve_presentation_target(request, doc_id=doc_id)
-        )
-
-        if not getattr(target_theme, "presentation_enabled", False):
-            return JSONResponse(
-                {
-                    "error": "presentation_disabled",
-                    "detail": "이 데이터베이스에서는 프레젠테이션 기능이 비활성화되어 있습니다.",
-                    "presentation_enabled": False,
-                },
-                status_code=403,
-            )
-        if request.method == "PUT":
-            await _require_theme_feature(target_theme, None, "presentation")
-
-        if request.method == "GET":
-            # Only the row of this knowledge base. There is no read of a file on the disk.
-            conn = dbm.connect_existing(active_db, readonly=True)
-            try:
-                adoc = dbm.get_presentation_adoc(conn, doc_id, kb_id=target_theme.id)
-                if not adoc:
-                    return JSONResponse({"error": "presentation adoc not found"}, status_code=404)
-                return JSONResponse({"document_id": doc_id, "presentation_adoc": adoc}, status_code=200)
-            finally:
-                conn.close()
-
-        elif request.method == "PUT":
-            body = await request.json()
-            if not isinstance(body, dict) or "presentation_adoc" not in body:
-                return JSONResponse({"error": "presentation_adoc field required"}, status_code=400)
-            adoc_content = str(body["presentation_adoc"])
-            recompile = bool(body.get("recompile", True))
-            theme_val = body.get("theme", "night")
-            trans_val = body.get("transition", "slide")
-            style_response = _presentation_style_response(theme_val, trans_val)
-            if style_response is not None:
-                return style_response
-
-            svc = PresentationService(data_dir=active_data_dir, settings=theme_settings, kb_id=target_theme.id)
-            conn = dbm.connect_existing(active_db)
-            try:
-                # Save adoc file
-                adoc_path = svc.get_presentation_adoc_path(doc_id)
-                adoc_path.parent.mkdir(parents=True, exist_ok=True)
-                adoc_path.write_text(adoc_content, encoding="utf-8")
-
-                content_hash = hashlib.sha256(adoc_content.encode("utf-8")).hexdigest()
-                adoc_hash = content_hash
-                cache_key = hashlib.sha256(f"{adoc_hash}:{theme_val}:{trans_val}".encode("utf-8")).hexdigest()
-                slide_count = adoc_content.count("\n== ") + adoc_content.count("\n=== ") + 1
-
-                html_file = svc.get_presentation_file_path(doc_id)
-                dbm.save_presentation_adoc(
-                    conn,
-                    document_id=doc_id,
-                    kb_id=target_theme.id,
-                    presentation_adoc=adoc_content,
-                    content_hash=content_hash,
-                    adoc_hash=adoc_hash,
-                    authoring_provider="manual",
-                    authoring_model="user-edit",
-                    slide_count=slide_count,
-                    theme=theme_val,
-                    transition=trans_val,
-                    cache_key=cache_key,
-                    file_path=str(html_file),
-                    status="authored",
-                )
-
-                if recompile:
-                    res = await svc.compile_presentation(
-                        conn, doc_id, presentation_adoc=adoc_content, theme=theme_val, transition=trans_val, force_recompile=True
-                    )
-                    return JSONResponse(_presentation_record(res), status_code=200)
-                return JSONResponse({"status": "authored", "document_id": doc_id, "slide_count": slide_count}, status_code=200)
-            finally:
-                conn.close()
-
-        return JSONResponse({"error": "method not allowed"}, status_code=405)
+        return _presentation_sealed_json()
 
     mcp_app = build_mcp_app(s, theme_mgr=theme_mgr, svc=svc, service_pool=service_pool)
 
@@ -9377,10 +8939,7 @@ def create_app(
         set_api_loop(asyncio.get_running_loop())
         await asyncio.to_thread(purge_expired_bundles, s.data_dir)
         await asyncio.to_thread(purge_expired_graph_bundles, s.data_dir)
-        # Presentation files of the old flat layout go to the folder of the knowledge base of their document (security review PATH-1). The move never stops the start.
-        from ..extract.presentation_service import relocate_flat_presentation_files
-
-        await asyncio.to_thread(relocate_flat_presentation_files, s.data_dir, s.db_file)
+        # Skip flat presentation file relocation while presentations are sealed for redesign.
         backup_task = asyncio.create_task(_account_backup_scheduler())
         from ..feeds.poller import run_scheduler as _feed_poll_scheduler
 

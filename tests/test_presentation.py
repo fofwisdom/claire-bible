@@ -223,17 +223,13 @@ Welcome to Claire Bible Presentation.
 def test_api_presentation_endpoints(tmp_path: Path):
     from claire.api.server import create_app
 
-    # Create temporary database with test document
     db_file = tmp_path / "claire_test.db"
     conn = sqlite3.connect(str(db_file))
     conn.row_factory = sqlite3.Row
     dbm.init_db(conn)
 
     doc_id = "doc_0a0000000004"
-    detail_adoc = """= API Test
-== Overview
-A test slide for API routes.
-"""
+    detail_adoc = "= API Test\n== Overview\nA test slide for API routes.\n"
     conn.execute(
         """
         INSERT INTO documents (id, title, url, detail, detail_format)
@@ -247,7 +243,6 @@ A test slide for API routes.
     from tests.auth_helpers import bearer_headers
 
     owner_headers = bearer_headers(db_file, scope="owner")
-
     s = Settings(
         db_path=str(db_file),
         environment="development",
@@ -255,89 +250,57 @@ A test slide for API routes.
     )
     from claire.store.knowledge_base import KnowledgeBaseManager
 
+    # Even with legacy presentation_enabled=1 in DB, all routes return 410 no-store.
     KnowledgeBaseManager(s).update_kb(0, presentation_enabled=True)
     app = create_app(s)
     with TestClient(app, base_url=s.public_url, raise_server_exceptions=False) as client:
-        # 1. Check status before creation
-        res = client.get(f"/document/presentation?id={doc_id}", headers=owner_headers)
-        assert res.status_code == 200
-        assert res.json()["status"] == "not_created"
+        for method, path, body in (
+            ("GET", f"/document/presentation?id={doc_id}", None),
+            ("POST", f"/document/presentation/generate?id={doc_id}", None),
+            ("POST", "/document/presentation/compose", {"id": doc_id}),
+            ("POST", "/document/presentation/compile", {"id": doc_id}),
+            ("GET", f"/document/presentation/adoc?id={doc_id}", None),
+            ("PUT", "/document/presentation/adoc", {"id": doc_id, "presentation_adoc": "= T"}),
+        ):
+            res = client.request(method, path, json=body, headers=owner_headers)
+            assert res.status_code == 410, (method, path)
+            assert res.headers.get("cache-control") == "no-store"
+            assert res.json()["error"] == "presentation_sealed"
 
-        # 2. Trigger generation
-        with patch.object(get_slide_renderer(), "compile_presentation_html", new_callable=AsyncMock) as mock_compile:
-            target_file = tmp_path / "presentations" / "0" / f"{doc_id}.html"
-            target_file.parent.mkdir(parents=True, exist_ok=True)
-            target_file.write_text("<!DOCTYPE html><html><body><h1>Slide Test</h1></body></html>")
-            mock_compile.return_value = (target_file, 150)
+        page_res = client.get(f"/p/presentation?id={doc_id}&kb={kb_number(s, 0)}")
+        assert page_res.status_code == 410
+        assert page_res.headers.get("cache-control") == "no-store"
+        assert page_res.text == "Presentations are temporarily unavailable."
 
-            gen_res = client.post(
-                f"/document/presentation/generate?id={doc_id}",
-                headers=owner_headers,
-            )
-            assert gen_res.status_code == 200
-            assert gen_res.json()["status"] == "ready"
-
-            # 3. Check status after creation
-            status_res = client.get(
-                f"/document/presentation?id={doc_id}",
-                headers=owner_headers,
-            )
-            assert status_res.status_code == 200
-            assert status_res.json()["status"] == "ready"
-
-            # 4. Access presentation page (public route)
-            page_res = client.get(f"/p/presentation?id={doc_id}&kb={kb_number(s, 0)}")
-            assert page_res.status_code == 200
-            assert "Slide Test" in page_res.text
-
-            # 5. Access presentation page via share token
-            share_res = client.post("/share", json={"doc_id": doc_id}, headers=owner_headers)
-            assert share_res.status_code == 200
-            share_token = share_res.json()["token"]
-            token_page_res = client.get(f"/p/presentation?s={share_token}")
-            assert token_page_res.status_code == 200
-            assert "Slide Test" in token_page_res.text
+        share_res = client.post("/share", json={"doc_id": doc_id}, headers=owner_headers)
+        assert share_res.status_code == 200
+        share_token = share_res.json()["token"]
+        token_page_res = client.get(f"/p/presentation?s={share_token}")
+        assert token_page_res.status_code == 410
+        assert token_page_res.headers.get("cache-control") == "no-store"
 
 
-def test_presentation_cli_generate_and_status(tmp_path: Path):
-    from claire.cli import cmd_presentation
+def test_presentation_cli_generate_and_status(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    import json
     from argparse import Namespace
+    from claire import cli
+    from claire.cli import cmd_presentation
 
-    db_file = tmp_path / "test_cli.db"
-    conn = dbm.connect(db_file)
-    dbm.init_db(conn)
-    doc_id = "doc_0a0000000005"
-    conn.execute(
-        "INSERT INTO documents (id, title, url, canonical_url, detail, fetched_at) VALUES (?, ?, ?, ?, ?, ?)",
-        (doc_id, "CLI Presentation Title", "https://example.com/pres", "https://example.com/pres", "= Sample Title\n== Section 1\nContent", 1700000000),
-    )
-    conn.commit()
-    conn.close()
+    for action in ("generate", "status", "doctor"):
+        args = Namespace(action=action, target="doc_0a0000000005", doc_id_flag="", all=False, theme="night", transition="slide", force=False, json=True)
+        rc = cmd_presentation(args)
+        assert rc == 4
+        payload = json.loads(capsys.readouterr().out.strip())
+        assert payload["status"] == "error"
+        assert payload["error"] == "Presentations are temporarily sealed for redesign."
 
-    with patch("claire.cli.get_effective_settings") as mock_settings:
-        s = Settings(db_path=str(db_file))
-        mock_settings.return_value = (s, None)
-
-        with patch.object(get_slide_renderer(), "compile_presentation_html", new_callable=AsyncMock) as mock_compile:
-            target_file = tmp_path / "presentations" / "0" / f"{doc_id}.html"
-            target_file.parent.mkdir(parents=True, exist_ok=True)
-            target_file.write_text("<!DOCTYPE html><html><body><h1>Slide Test</h1></body></html>")
-            mock_compile.return_value = (target_file, 120)
-
-            # 1. Generate via doc_id
-            args_gen = Namespace(action="generate", target=doc_id, doc_id_flag="", all=False, theme="night", transition="slide", force=False, json=True)
-            ret_gen = cmd_presentation(args_gen)
-            assert ret_gen == 0
-
-            # 2. Check status via status subcommand
-            args_status = Namespace(action="status", target=doc_id, doc_id_flag="", json=True)
-            ret_status = cmd_presentation(args_status)
-            assert ret_status == 0
-
-            # 3. Generate via keyword search
-            args_kw = Namespace(action="generate", target="CLI Presentation", doc_id_flag="", all=False, theme="night", transition="slide", force=False, json=True)
-            ret_kw = cmd_presentation(args_kw)
-            assert ret_kw == 0
+    # Verify AgentOutput contract through cli.main.
+    rc_main = cli.main(["presentation", "status", "doc_0a0000000005", "--json"])
+    assert rc_main == 4
+    agent_out = json.loads(capsys.readouterr().out.strip())
+    assert agent_out["status"] == "error"
+    assert agent_out["exit_code"] == 4
+    assert agent_out["error"] == "Presentations are temporarily sealed for redesign."
 
 
 def test_compose_presentation_prompt_adoc():
@@ -488,64 +451,26 @@ def test_presentation_db_authoring_lifecycle():
     assert meta_compiled["compose_duration_ms"] == 1850
 
 
-def test_presentation_cli_compose_and_compile(tmp_path: Path):
-    from claire.cli import cmd_presentation
+def test_presentation_cli_compose_and_compile(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
     from argparse import Namespace
+    from claire.cli import cmd_presentation
 
-    db_file = tmp_path / "test_cli2.db"
-    conn = dbm.connect(db_file)
-    dbm.init_db(conn)
     doc_id = "doc_0a0000000007"
-    conn.execute(
-        "INSERT INTO documents (id, title, url, canonical_url, detail, fetched_at) VALUES (?, ?, ?, ?, ?, ?)",
-        (doc_id, "CLI Compose Title", "https://example.com/comp", "https://example.com/comp", "= Doc Title\n== Chapter 1\nDetail content", 1700000000),
-    )
-    conn.commit()
-    conn.close()
-
-    with patch("claire.cli.get_effective_settings") as mock_settings:
-        s = Settings(db_path=str(db_file))
-        mock_settings.return_value = (s, None)
-
-        with patch.object(get_slide_renderer(), "compile_presentation_html", new_callable=AsyncMock) as mock_compile:
-            target_file = tmp_path / "presentations" / "0" / f"{doc_id}.html"
-            target_file.parent.mkdir(parents=True, exist_ok=True)
-            target_file.write_text("<!DOCTYPE html><html><body><h1>Slide Deck</h1></body></html>")
-            mock_compile.return_value = (target_file, 110)
-
-            # 1. Compose presentation
-            args_comp = Namespace(
-                action="compose",
-                target=doc_id,
-                doc_id_flag="",
-                focus="Speed optimization",
-                slide_budget=8,
-                theme="night",
-                transition="slide",
-                no_compile=False,
-                json=True,
-            )
-            ret_comp = cmd_presentation(args_comp)
-            assert ret_comp == 0
-
-            # 2. Check adoc file exists on disk
-            adoc_file = tmp_path / "presentations" / "0" / f"{doc_id}.adoc"
-            assert adoc_file.exists()
-            assert "= CLI Compose Title" in adoc_file.read_text(encoding="utf-8")
-
-            # 3. View adoc via show-adoc command
-            args_show = Namespace(action="show-adoc", target=doc_id, doc_id_flag="", json=True)
-            ret_show = cmd_presentation(args_show)
-            assert ret_show == 0
-
-            # 4. Compile again with different theme
-            args_compile = Namespace(action="compile", target=doc_id, doc_id_flag="", theme="white", transition="fade", force=True, json=True)
-            ret_compile = cmd_presentation(args_compile)
-            assert ret_compile == 0
+    for args in (
+        Namespace(action="compose", target=doc_id, doc_id_flag="", focus="Speed optimization", slide_budget=8, theme="night", transition="slide", no_compile=False, json=True),
+        Namespace(action="show-adoc", target=doc_id, doc_id_flag="", json=True),
+        Namespace(action="compile", target=doc_id, doc_id_flag="", theme="white", transition="fade", force=True, json=True),
+        Namespace(action="recompile", all=True, theme="night", limit=0, json=False),
+    ):
+        assert cmd_presentation(args) == 4
+        _captured = capsys.readouterr()
+    assert not (tmp_path / "presentations" / "0" / f"{doc_id}.adoc").exists()
 
 
 def test_api_presentation_compose_and_adoc(tmp_path: Path):
     from claire.api.server import create_app
+    from claire.store.knowledge_base import KnowledgeBaseManager
+    from tests.auth_helpers import bearer_headers
 
     db_file = tmp_path / "claire_api2.db"
     conn = sqlite3.connect(str(db_file))
@@ -561,57 +486,21 @@ def test_api_presentation_compose_and_adoc(tmp_path: Path):
     conn.commit()
     conn.close()
 
-    from tests.auth_helpers import bearer_headers
-
     owner_headers = bearer_headers(db_file, scope="owner")
-
-    s = Settings(
-        db_path=str(db_file),
-        environment="development",
-        fqdn="127.0.0.1:8765",
-    )
-    from claire.store.knowledge_base import KnowledgeBaseManager
-
+    s = Settings(db_path=str(db_file), environment="development", fqdn="127.0.0.1:8765")
     KnowledgeBaseManager(s).update_kb(0, presentation_enabled=True)
     app = create_app(s)
     with TestClient(app, base_url=s.public_url, raise_server_exceptions=False) as client:
-        with patch.object(get_slide_renderer(), "compile_presentation_html", new_callable=AsyncMock) as mock_compile:
-            target_file = tmp_path / "presentations" / "0" / f"{doc_id}.html"
-            target_file.parent.mkdir(parents=True, exist_ok=True)
-            target_file.write_text("<!DOCTYPE html><html><body><h1>API Slide</h1></body></html>")
-            mock_compile.return_value = (target_file, 130)
+        res_comp = client.post("/document/presentation/compose", json={"id": doc_id, "focus": "Latency", "slide_budget": 6}, headers=owner_headers)
+        assert res_comp.status_code == 410 and res_comp.json()["error"] == "presentation_sealed"
+        assert res_comp.headers.get("cache-control") == "no-store"
 
-            # 1. Compose via POST /document/presentation/compose
-            res = client.post(
-                "/document/presentation/compose",
-                json={"id": doc_id, "focus": "Latency", "slide_budget": 6},
-                headers=owner_headers,
-            )
-            assert res.status_code == 200
-            data = res.json()
-            assert data["status"] == "ready"
-            assert data["document_id"] == doc_id
+        res_adoc = client.get(f"/document/presentation/adoc?id={doc_id}", headers=owner_headers)
+        assert res_adoc.status_code == 410 and res_adoc.json()["error"] == "presentation_sealed"
 
-            # 2. Get adoc via GET /document/presentation/adoc
-            res_adoc = client.get(f"/document/presentation/adoc?id={doc_id}", headers=owner_headers)
-            assert res_adoc.status_code == 200
-            adoc_json = res_adoc.json()
-            assert "presentation_adoc" in adoc_json
-            assert "= API Compose Test" in adoc_json["presentation_adoc"]
-
-            # 3. Update adoc via PUT /document/presentation/adoc
-            new_adoc = "= Edited Title\n:revealjs_theme: league\n\n== New Slide\n* New Point\n\n[.notes]\n--\n* Edited note\n--"
-            res_put = client.put(
-                "/document/presentation/adoc",
-                json={"id": doc_id, "presentation_adoc": new_adoc, "recompile": True},
-                headers=owner_headers,
-            )
-            assert res_put.status_code == 200
-            assert res_put.json()["status"] == "ready"
-
-            # 4. Verify updated adoc is returned
-            res_adoc_updated = client.get(f"/document/presentation/adoc?id={doc_id}", headers=owner_headers)
-            assert "= Edited Title" in res_adoc_updated.json()["presentation_adoc"]
+        res_put = client.put("/document/presentation/adoc", json={"id": doc_id, "presentation_adoc": "= Edited", "recompile": True}, headers=owner_headers)
+        assert res_put.status_code == 410 and res_put.json()["error"] == "presentation_sealed"
+    assert not (tmp_path / "presentations" / "0" / f"{doc_id}.adoc").exists()
 
 
 def test_document_detail_has_presentation(tmp_path):
@@ -628,13 +517,13 @@ def test_document_detail_has_presentation(tmp_path):
     )
     conn.commit()
 
-    # 1. No presentation yet -> has_presentation must be False
     detail = queries.document_detail(conn, doc_id)
     assert detail["has_presentation"] is False
     assert detail["presentation_status"] is None
 
-    # 2. Presentation saved with non-existent file -> has_presentation must be False
-    fake_path = tmp_path / "non_existent.html"
+    # Even with a ready DB row and compiled HTML file on disk, queries return False / None while sealed.
+    fake_path = tmp_path / "ready.html"
+    fake_path.write_text("<html>slide</html>")
     dbm.save_document_presentation(
         conn,
         document_id=doc_id,
@@ -650,13 +539,10 @@ def test_document_detail_has_presentation(tmp_path):
     )
     detail2 = queries.document_detail(conn, doc_id)
     assert detail2["has_presentation"] is False
-    assert detail2["presentation_status"] == "ready"
-
-    # 3. File actually created on disk -> has_presentation must be True
-    fake_path.write_text("<html>slide</html>")
-    detail3 = queries.document_detail(conn, doc_id)
-    assert detail3["has_presentation"] is True
-    assert detail3["presentation_status"] == "ready"
+    assert detail2["presentation_status"] is None
+    listed = queries.documents_list(conn, limit=10)
+    assert len(listed) == 1
+    assert listed[0]["has_presentation"] is False
 
 
 def test_presentation_hud_and_layout():
@@ -748,8 +634,10 @@ def test_presentation_hud_and_layout():
 
 
 def test_presentation_option_a_and_async_generation(tmp_path: Path):
-    """Test Option A (no LLM generation on GET, returns guidance HTML) and async wait=false generation."""
+    """Sealed: GET /p/presentation, GET /document/presentation, and POST /document/presentation/generate return 410 no-store without triggering authoring."""
     from claire.api.server import create_app
+    from claire.store.knowledge_base import KnowledgeBaseManager
+    from tests.auth_helpers import bearer_headers
 
     db_file = tmp_path / "claire_option_a.db"
     conn = sqlite3.connect(str(db_file))
@@ -768,45 +656,23 @@ def test_presentation_option_a_and_async_generation(tmp_path: Path):
     conn.commit()
     conn.close()
 
-    from tests.auth_helpers import bearer_headers
-
     owner_headers = bearer_headers(db_file, scope="owner")
-    s = Settings(
-        db_path=str(db_file),
-        environment="development",
-        fqdn="127.0.0.1:8765",
-    )
-    from claire.store.knowledge_base import KnowledgeBaseManager
-
+    s = Settings(db_path=str(db_file), environment="development", fqdn="127.0.0.1:8765")
     KnowledgeBaseManager(s).update_kb(0, presentation_enabled=True)
     app = create_app(s)
-    # The patch stays active until the client closes: the request with wait=false starts the generation as a background task, and the client waits for that task at exit. A patch that ends earlier lets the task call the real compiler, and the test then waits without end.
-    target_file = tmp_path / "presentations" / "0" / f"{doc_id}.html"
-    target_file.parent.mkdir(parents=True, exist_ok=True)
-    target_file.write_text("<!DOCTYPE html><html><body><h1>Async Option A</h1></body></html>")
     with patch.object(get_slide_renderer(), "compile_presentation_html", new_callable=AsyncMock) as mock_compile, TestClient(app, base_url=s.public_url, raise_server_exceptions=False) as client:
-        mock_compile.return_value = (target_file, 120)
-        # 1. Option A: GET /p/presentation on ungenerated document MUST return 404 guidance HTML
-        # and MUST NOT trigger LLM authoring or file generation
         page_res = client.get(f"/p/presentation?id={doc_id}&kb={kb_number(s, 0)}")
-        assert page_res.status_code == 404
-        assert "프레젠테이션이 아직 생성되지 않았습니다" in page_res.text
-        assert "Option A Test Doc" in page_res.text
-        assert "문서 본문 보기" in page_res.text
+        assert page_res.status_code == 410
+        assert page_res.headers.get("cache-control") == "no-store"
 
-        # 2. Check metadata: status should be not_created
         status_res = client.get(f"/document/presentation?id={doc_id}", headers=owner_headers)
-        assert status_res.status_code == 200
-        assert status_res.json()["status"] == "not_created"
+        assert status_res.status_code == 410
+        assert status_res.json()["error"] == "presentation_sealed"
 
-        # 3. Test async generation: POST /document/presentation/generate?wait=false
-        async_res = client.post(
-            f"/document/presentation/generate?id={doc_id}&wait=false",
-            headers=owner_headers,
-        )
-        assert async_res.status_code == 202
-        assert async_res.json()["status"] == "composing"
-        assert async_res.json()["document_id"] == doc_id
+        async_res = client.post(f"/document/presentation/generate?id={doc_id}&wait=false", headers=owner_headers)
+        assert async_res.status_code == 410
+        assert async_res.json()["error"] == "presentation_sealed"
+        mock_compile.assert_not_called()
 
 
 def test_prepare_presentation_adoc_header_attributes():

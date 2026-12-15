@@ -1466,16 +1466,9 @@ def document_detail(
     stt_segments = stt_data["segments"] if stt_data else []
     stt_truncated = bool(stt_data["stt_truncated"]) if stt_data else False
 
-    # The presentation of the knowledge base of the document. Its file is ``file_path`` (``presentations/<kb_id>/<document_id>.html``).
-    pres = dbm.get_document_presentation(conn, document_id, kb_id=doc_kb_id)
+    # Presentations are sealed for redesign; do not expose presentation state.
     has_presentation = False
     presentation_status = None
-    if pres:
-        presentation_status = pres.get("status")
-        if presentation_status == "ready":
-            fp = pres.get("file_path")
-            if fp and Path(fp).is_file():
-                has_presentation = True
 
     has_raw_file, raw_file_name = _document_raw_file(conn, document_id, meta_dict, kb_id=kb_id)
     extraction_provider, extraction_model = dbm.latest_extraction_model(conn, document_id, kb_id=kb_id)
@@ -1780,18 +1773,6 @@ def documents_list(
     since_filter = None if (since is None or since == 0) else since
     query_filter = query if query else None
 
-    ready_presentations = set()
-    try:
-        pres_sql = "SELECT document_id FROM document_presentations WHERE status = 'ready'"
-        pres_params: list[Any] = []
-        if kb_id is not None:
-            pres_sql += " AND kb_id = ?"
-            pres_params.append(kb_id)
-        cur = conn.execute(pres_sql, pres_params)
-        ready_presentations = {r[0] for r in cur.fetchall()}
-    except Exception:
-        pass
-
     rows = documents_timeline(
         conn,
         limit,
@@ -1807,8 +1788,6 @@ def documents_list(
     out = []
     for r in rows:
         doc_id = r["id"]
-        # A ready row of the knowledge base of the list (``presentations/<kb_id>/``). A file of the old flat layout does not count.
-        has_pres = doc_id in ready_presentations
         merge_info = merge_by_id.get(str(doc_id))
         out.append({
             "id": doc_id,
@@ -1821,7 +1800,7 @@ def documents_list(
             "pinned": r["pinned"],              # 1=즐겨찾기 → 목록 상단 고정 섹션
             "hidden": r["hidden"],               # 1=숨김 → 기본 목록에서 제외
             "summary": dbm.latest_extraction_summary(conn, doc_id, kb_id=dbm.kb_or_any(kb_id)) or "",
-            "has_presentation": bool(has_pres),
+            "has_presentation": False,
             "has_detail": bool(r["has_detail"]) if "has_detail" in r.keys() else False,
             "detail_format": r["detail_format"] if "detail_format" in r.keys() else "adoc",
             "statement_counts": counts_by_id[(int(r["kb_id"]), str(doc_id))],
