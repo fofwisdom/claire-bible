@@ -4919,7 +4919,7 @@ def cmd_request_latency(args) -> int:
     """Print the summary of the HTTP response times from the API access log (docs/implementation/TELEMETRY.md Section 3.9)."""
     import time
 
-    from .ops.request_latency import collect_request_latency
+    from .ops.request_latency import collect_request_latency, latest_api_start_at
 
     days = args.days
     budget_ms = float(args.budget_ms)
@@ -4931,7 +4931,12 @@ def cmd_request_latency(args) -> int:
         return 2
 
     s = get_settings()
-    report = collect_request_latency(s.log_dir, cutoff_timestamp=time.time() - days * 86400.0, budget_ms=budget_ms)
+    report = collect_request_latency(
+        s.log_dir,
+        cutoff_timestamp=time.time() - days * 86400.0,
+        budget_ms=budget_ms,
+        since_restart_at=latest_api_start_at(s.log_dir),
+    )
 
     if report["state"] == "absent":
         if report["reason"] == "log_dir_not_set":
@@ -4949,6 +4954,10 @@ def cmd_request_latency(args) -> int:
 
     period = report["period"]
     requests = report["requests"]
+    excl_health = report.get("requests_excl_health")
+    recent_24h = report.get("recent_24h")
+    since_restart = report.get("since_restart")
+    by_day = report.get("by_day") or []
     bursts = report["bursts"]
     interactions = report["interactions"]
     files = report["files"]
@@ -4964,9 +4973,30 @@ def cmd_request_latency(args) -> int:
         print(f"• Read failed  : {', '.join(files['unreadable'])}")
     print(f"• Budget       : {report['budget_ms']:.1f} ms")
     print(f"• Requests     : {requests['count']}, over budget {requests['over_budget']}, p50 {_latency_ms(requests['p50_ms'])} ms, p95 {_latency_ms(requests['p95_ms'])} ms, p99 {_latency_ms(requests['p99_ms'])} ms, max {_latency_ms(requests['max_ms'])} ms")
+    if excl_health is not None:
+        print(f"• Excl. health : {excl_health['count']}, over budget {excl_health['over_budget']}, p50 {_latency_ms(excl_health['p50_ms'])} ms, p95 {_latency_ms(excl_health['p95_ms'])} ms, p99 {_latency_ms(excl_health['p99_ms'])} ms, max {_latency_ms(excl_health['max_ms'])} ms")
+    if recent_24h is not None:
+        r24 = recent_24h["requests"]
+        r24_excl = recent_24h.get("requests_excl_health")
+        excl_note = f", excl. health p50 {_latency_ms(r24_excl['p50_ms'])} ms" if r24_excl is not None else ""
+        i24 = recent_24h["interactions"]
+        print(f"• Last 24h     : {r24['count']} requests, over budget {r24['over_budget']}, p50 {_latency_ms(r24['p50_ms'])} ms, p95 {_latency_ms(r24['p95_ms'])} ms, max {_latency_ms(r24['max_ms'])} ms{excl_note}; {i24['count']} interactions (over {i24['over_budget']})")
+    if since_restart is not None:
+        rs_req = since_restart["requests"]
+        print(f"• Since restart: {rs_req['count']} requests since {since_restart.get('started_at') or '-'}, over budget {rs_req['over_budget']}, p50 {_latency_ms(rs_req['p50_ms'])} ms, p95 {_latency_ms(rs_req['p95_ms'])} ms, max {_latency_ms(rs_req['max_ms'])} ms")
     burst_walls = f", wall time p50 {_latency_ms(bursts['wall_ms']['p50_ms'])} ms, p95 {_latency_ms(bursts['wall_ms']['p95_ms'])} ms, max {_latency_ms(bursts['wall_ms']['max_ms'])} ms" if bursts["count"] else ""
     print(f"• Bursts       : {bursts['count']} with {bursts['min_requests']} or more requests{burst_walls}")
     print(f"• Interactions : {interactions['count']}, over budget {interactions['over_budget']}, first visible change over budget {interactions['ack_over_budget']}")
+
+    if by_day:
+        print("\n[Daily trend]")
+        print(f"{'Date':<10} | {'Requests':>8} | {'Over':>6} | {'p50(ms)':>9} | {'p95(ms)':>9} | {'p99(ms)':>9} | {'max(ms)':>9} | {'Excl.p50':>9} | {'Interact':>8} | {'Int.Over':>8}")
+        print("-" * width)
+        for day in by_day:
+            d_req = day["requests"]
+            d_excl = day.get("requests_excl_health") or {}
+            d_int = day["interactions"]
+            print(f"{day['date']:<10} | {d_req['count']:>8} | {d_req['over_budget']:>6} | {_latency_ms(d_req['p50_ms']):>9} | {_latency_ms(d_req['p95_ms']):>9} | {_latency_ms(d_req['p99_ms']):>9} | {_latency_ms(d_req['max_ms']):>9} | {_latency_ms(d_excl.get('p50_ms')):>9} | {d_int['count']:>8} | {d_int['over_budget']:>8}")
 
     over_routes = [item for item in report["routes"] if item["over_budget"] > 0]
     if over_routes:

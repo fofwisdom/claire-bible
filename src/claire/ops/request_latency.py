@@ -8,6 +8,7 @@ The time at the start of an access line is the end of the request. The start of 
 from __future__ import annotations
 
 import heapq
+import json
 import math
 import re
 from array import array
@@ -30,6 +31,7 @@ __all__ = [
     "AccessRecord",
     "InteractionRecord",
     "collect_request_latency",
+    "latest_api_start_at",
     "parse_access_line",
     "parse_interaction_line",
     "route_label",
@@ -48,9 +50,14 @@ BURST_MIN_REQUESTS = 5
 
 _MAX_ROUTES = 200
 _MAX_CONTROLS = 200
+_MAX_WINDOW_ROUTES = 20
+_MAX_WINDOW_CONTROLS = 20
 _MAX_SLOWEST_BURSTS = 10
 _MAX_BURST_REQUESTS = 5
 _MAX_REPEATED_ROUTES = 30
+_DAY_SECONDS = 86400.0
+_HOST_API_LOG_NAME = "host-api.log"
+_HEALTH_ROUTES = frozenset({"/health", "/metrics"})
 # The route label of each ``(method, path)`` of one summary is kept up to this number of paths. A path with a token is different for each item, thus the table has a limit.
 _MAX_LABEL_CACHE = 50_000
 
@@ -229,65 +236,72 @@ def _summarize_bursts(ends: Any, durations: Any, keys: Any, key_names: list[tupl
     }
 
 
-def summarize(records: Iterable[AccessRecord | InteractionRecord], *, budget_ms: float) -> dict[str, Any]:
-    """The summary of access records and interaction records, as a value that ``json.dumps`` accepts.
+def _requests_summary(durations: Any, budget_ms: float) -> dict[str, Any]:
+    ordered = sorted(durations)
+    return {
+        "count": len(ordered),
+        "over_budget": _over(ordered, budget_ms),
+        "p50_ms": _percentile(ordered, 50),
+        "p95_ms": _percentile(ordered, 95),
+        "p99_ms": _percentile(ordered, 99),
+        "max_ms": _percentile(ordered, 100),
+    }
 
-    ``records`` is read one time, in any order. A value is over the budget when it is more than ``budget_ms``. A percentile is the nearest-rank value of the sorted list, rounded to 0.1 ms; it is ``None`` when there is no record.
-    """
-    ends = array("d")
-    durations = array("d")
-    keys = array("I")
-    key_index: dict[tuple[str, str], int] = {}
-    key_names: list[tuple[str, str]] = []
-    label_cache: dict[tuple[str, str], int] = {}
-    # For each ``(kind, page, control)``: the durations, the times to the first visible change, and the ``slowest`` texts of the records over the budget.
-    controls: dict[tuple[str, str, str], tuple[Any, Any, Counter[str]]] = {}
-    interaction_count = 0
-    first: float | None = None
-    last: float | None = None
 
-    for record in records:
-        if first is None or record.at < first:
-            first = record.at
-        if last is None or record.at > last:
-            last = record.at
-        if isinstance(record, AccessRecord):
-            cache_key = (record.method, record.path)
-            key = label_cache.get(cache_key)
-            if key is None:
-                name = (record.method.upper(), route_label(record.method, record.path))
-                key = key_index.get(name)
-                if key is None:
-                    key = key_index[name] = len(key_names)
-                    key_names.append(name)
-                if len(label_cache) >= _MAX_LABEL_CACHE:
-                    label_cache.clear()
-                label_cache[cache_key] = key
-            ends.append(record.at)
-            durations.append(record.duration_ms)
-            keys.append(key)
-        else:
-            interaction_count += 1
-            group = controls.get((record.kind, record.page, record.control))
-            if group is None:
-                group = controls[(record.kind, record.page, record.control)] = (array("d"), array("d"), Counter())
-            group[0].append(record.duration_ms)
-            group[1].append(record.ack_ms)
-            if record.duration_ms > budget_ms:
-                group[2][record.slowest] += 1
-
-    sorted_durations = sorted(durations)
-    route_durations: list[Any] = [array("d") for _ in key_names]
-    for key, duration in zip(keys, durations):
-        route_durations[key].append(duration)
+def _summarize_routes(
+    indices: Iterable[int],
+    durations: Any,
+    keys: Any,
+    key_names: list[tuple[str, str]],
+    *,
+    budget_ms: float,
+    limit: int,
+) -> tuple[list[dict[str, Any]], int]:
+    route_durations: dict[int, Any] = {}
+    for index in indices:
+        key = keys[index]
+        bucket = route_durations.get(key)
+        if bucket is None:
+            bucket = route_durations[key] = array("d")
+        bucket.append(durations[index])
     routes: list[dict[str, Any]] = []
-    for (method, route), values in zip(key_names, route_durations):
+    for key, values in route_durations.items():
+        method, route = key_names[key]
         ordered = sorted(values)
         routes.append({"method": method, "route": route, "count": len(ordered), "p50_ms": _percentile(ordered, 50), "p95_ms": _percentile(ordered, 95), "max_ms": _percentile(ordered, 100), "over_budget": _over(ordered, budget_ms)})
     routes.sort(key=lambda item: (-item["over_budget"], -item["p95_ms"], item["method"], item["route"]))
+    return routes[:limit], max(0, len(routes) - limit)
+
+
+def _summarize_interactions(
+    indices: Iterable[int],
+    interaction_durations: Any,
+    interaction_acks: Any,
+    interaction_controls: Any,
+    control_names: list[tuple[str, str, str]],
+    interaction_slowest: list[str],
+    *,
+    budget_ms: float,
+    limit: int,
+) -> dict[str, Any]:
+    # For each ``(kind, page, control)``: the durations, the times to the first visible change, and the ``slowest`` texts of the records over the budget.
+    controls: dict[int, tuple[Any, Any, Counter[str]]] = {}
+    count = 0
+    for index in indices:
+        count += 1
+        control_key = interaction_controls[index]
+        group = controls.get(control_key)
+        if group is None:
+            group = controls[control_key] = (array("d"), array("d"), Counter())
+        duration = interaction_durations[index]
+        group[0].append(duration)
+        group[1].append(interaction_acks[index])
+        if duration > budget_ms:
+            group[2][interaction_slowest[index]] += 1
 
     control_items: list[dict[str, Any]] = []
-    for (kind, page, control), (control_durations, acks, slowest) in controls.items():
+    for control_key, (control_durations, acks, slowest) in controls.items():
+        kind, page, control = control_names[control_key]
         ordered = sorted(control_durations)
         control_items.append({
             "kind": kind,
@@ -303,22 +317,308 @@ def summarize(records: Iterable[AccessRecord | InteractionRecord], *, budget_ms:
             "slowest_request": min(slowest, key=lambda text: (-slowest[text], text)) if slowest else None,
         })
     control_items.sort(key=lambda item: (-item["over_budget"], -item["p95_ms"], item["kind"], item["page"], item["control"]))
-
     return {
-        "budget_ms": float(budget_ms),
-        "period": {"from": None if first is None else utc_text(first), "to": None if last is None else utc_text(last), "access_lines": len(durations), "interaction_lines": interaction_count},
-        "requests": {"count": len(sorted_durations), "over_budget": _over(sorted_durations, budget_ms), "p50_ms": _percentile(sorted_durations, 50), "p95_ms": _percentile(sorted_durations, 95), "p99_ms": _percentile(sorted_durations, 99), "max_ms": _percentile(sorted_durations, 100)},
-        "routes": routes[:_MAX_ROUTES],
-        "routes_omitted": max(0, len(routes) - _MAX_ROUTES),
-        "bursts": _summarize_bursts(ends, durations, keys, key_names),
-        "interactions": {
-            "count": interaction_count,
-            "over_budget": sum(item["over_budget"] for item in control_items),
-            "ack_over_budget": sum(_over(group[1], budget_ms) for group in controls.values()),
-            "controls": control_items[:_MAX_CONTROLS],
-            "controls_omitted": max(0, len(control_items) - _MAX_CONTROLS),
-        },
+        "count": count,
+        "over_budget": sum(item["over_budget"] for item in control_items),
+        "ack_over_budget": sum(_over(group[1], budget_ms) for group in controls.values()),
+        "controls": control_items[:limit],
+        "controls_omitted": max(0, len(control_items) - limit),
     }
+
+
+def _summarize_window(
+    access_indices: list[int],
+    interaction_indices: list[int],
+    *,
+    ends: Any,
+    durations: Any,
+    keys: Any,
+    key_names: list[tuple[str, str]],
+    is_health: Any,
+    interaction_ats: Any,
+    interaction_durations: Any,
+    interaction_acks: Any,
+    interaction_controls: Any,
+    control_names: list[tuple[str, str, str]],
+    interaction_slowest: list[str],
+    budget_ms: float,
+    cutoff: float | None,
+) -> dict[str, Any]:
+    first: float | None = None
+    last: float | None = None
+    window_durations = array("d")
+    window_excl_health = array("d")
+    for index in access_indices:
+        at = ends[index]
+        if first is None or at < first:
+            first = at
+        if last is None or at > last:
+            last = at
+        duration = durations[index]
+        window_durations.append(duration)
+        if not is_health[index]:
+            window_excl_health.append(duration)
+    for index in interaction_indices:
+        at = interaction_ats[index]
+        if first is None or at < first:
+            first = at
+        if last is None or at > last:
+            last = at
+    routes, routes_omitted = _summarize_routes(access_indices, durations, keys, key_names, budget_ms=budget_ms, limit=_MAX_WINDOW_ROUTES)
+    interactions = _summarize_interactions(
+        interaction_indices,
+        interaction_durations,
+        interaction_acks,
+        interaction_controls,
+        control_names,
+        interaction_slowest,
+        budget_ms=budget_ms,
+        limit=_MAX_WINDOW_CONTROLS,
+    )
+    return {
+        "period": {
+            "from": None if first is None else utc_text(first),
+            "to": None if last is None else utc_text(last),
+            "access_lines": len(access_indices),
+            "interaction_lines": len(interaction_indices),
+            "cutoff": None if cutoff is None else utc_text(cutoff),
+        },
+        "requests": _requests_summary(window_durations, budget_ms),
+        "requests_excl_health": _requests_summary(window_excl_health, budget_ms),
+        "routes": routes,
+        "routes_omitted": routes_omitted,
+        "interactions": interactions,
+    }
+
+
+def _summarize_by_day(
+    *,
+    ends: Any,
+    durations: Any,
+    is_health: Any,
+    interaction_ats: Any,
+    interaction_durations: Any,
+    interaction_acks: Any,
+    budget_ms: float,
+) -> list[dict[str, Any]]:
+    days_requests: dict[str, tuple[Any, Any]] = {}
+    days_interactions: dict[str, tuple[Any, Any]] = {}
+    for at, duration, health in zip(ends, durations, is_health):
+        day = datetime.fromtimestamp(at, tz=timezone.utc).date().isoformat()
+        bucket = days_requests.get(day)
+        if bucket is None:
+            bucket = days_requests[day] = (array("d"), array("d"))
+        bucket[0].append(duration)
+        if not health:
+            bucket[1].append(duration)
+    for at, duration, ack in zip(interaction_ats, interaction_durations, interaction_acks):
+        day = datetime.fromtimestamp(at, tz=timezone.utc).date().isoformat()
+        bucket = days_interactions.get(day)
+        if bucket is None:
+            bucket = days_interactions[day] = (array("d"), array("d"))
+        bucket[0].append(duration)
+        bucket[1].append(ack)
+
+    out: list[dict[str, Any]] = []
+    for day in sorted(set(days_requests) | set(days_interactions)):
+        req_all, req_excl = days_requests.get(day, ((), ()))
+        int_dur, int_ack = days_interactions.get(day, ((), ()))
+        out.append({
+            "date": day,
+            "requests": _requests_summary(req_all, budget_ms),
+            "requests_excl_health": _requests_summary(req_excl, budget_ms),
+            "interactions": {
+                "count": len(int_dur),
+                "over_budget": _over(int_dur, budget_ms),
+                "ack_over_budget": _over(int_ack, budget_ms),
+            },
+        })
+    return out
+
+
+def summarize(
+    records: Iterable[AccessRecord | InteractionRecord],
+    *,
+    budget_ms: float,
+    now: float | None = None,
+    since_restart_at: float | None = None,
+) -> dict[str, Any]:
+    """The summary of access records and interaction records, as a value that ``json.dumps`` accepts.
+
+    ``records`` is read one time, in any order. A value is over the budget when it is more than ``budget_ms``. A percentile is the nearest-rank value of the sorted list, rounded to 0.1 ms; it is ``None`` when there is no record.
+    """
+    ends = array("d")
+    durations = array("d")
+    keys = array("I")
+    is_health = array("B")
+    key_index: dict[tuple[str, str], int] = {}
+    key_names: list[tuple[str, str]] = []
+    label_cache: dict[tuple[str, str], tuple[int, bool]] = {}
+
+    interaction_ats = array("d")
+    interaction_durations = array("d")
+    interaction_acks = array("d")
+    interaction_controls = array("I")
+    control_index: dict[tuple[str, str, str], int] = {}
+    control_names: list[tuple[str, str, str]] = []
+    interaction_slowest: list[str] = []
+
+    first: float | None = None
+    last: float | None = None
+
+    for record in records:
+        if first is None or record.at < first:
+            first = record.at
+        if last is None or record.at > last:
+            last = record.at
+        if isinstance(record, AccessRecord):
+            cache_key = (record.method, record.path)
+            cached = label_cache.get(cache_key)
+            if cached is None:
+                route = route_label(record.method, record.path)
+                name = (record.method.upper(), route)
+                key = key_index.get(name)
+                if key is None:
+                    key = key_index[name] = len(key_names)
+                    key_names.append(name)
+                health = route in _HEALTH_ROUTES or record.path in _HEALTH_ROUTES
+                if len(label_cache) >= _MAX_LABEL_CACHE:
+                    label_cache.clear()
+                cached = label_cache[cache_key] = (key, health)
+            else:
+                key, health = cached
+            ends.append(record.at)
+            durations.append(record.duration_ms)
+            keys.append(key)
+            is_health.append(1 if health else 0)
+        else:
+            control_key_tuple = (record.kind, record.page, record.control)
+            control_key = control_index.get(control_key_tuple)
+            if control_key is None:
+                control_key = control_index[control_key_tuple] = len(control_names)
+                control_names.append(control_key_tuple)
+            interaction_ats.append(record.at)
+            interaction_durations.append(record.duration_ms)
+            interaction_acks.append(record.ack_ms)
+            interaction_controls.append(control_key)
+            interaction_slowest.append(record.slowest)
+
+    excl_health_durations = array("d", (duration for duration, health in zip(durations, is_health) if not health))
+    routes, routes_omitted = _summarize_routes(range(len(durations)), durations, keys, key_names, budget_ms=budget_ms, limit=_MAX_ROUTES)
+    interactions = _summarize_interactions(
+        range(len(interaction_durations)),
+        interaction_durations,
+        interaction_acks,
+        interaction_controls,
+        control_names,
+        interaction_slowest,
+        budget_ms=budget_ms,
+        limit=_MAX_CONTROLS,
+    )
+
+    recent_anchor = float(now) if now is not None else last
+    recent_cutoff = None if recent_anchor is None else recent_anchor - _DAY_SECONDS
+    recent_access = [i for i, at in enumerate(ends) if recent_cutoff is not None and at >= recent_cutoff]
+    recent_interactions = [i for i, at in enumerate(interaction_ats) if recent_cutoff is not None and at >= recent_cutoff]
+    recent_24h = _summarize_window(
+        recent_access,
+        recent_interactions,
+        ends=ends,
+        durations=durations,
+        keys=keys,
+        key_names=key_names,
+        is_health=is_health,
+        interaction_ats=interaction_ats,
+        interaction_durations=interaction_durations,
+        interaction_acks=interaction_acks,
+        interaction_controls=interaction_controls,
+        control_names=control_names,
+        interaction_slowest=interaction_slowest,
+        budget_ms=budget_ms,
+        cutoff=recent_cutoff,
+    )
+
+    result: dict[str, Any] = {
+        "budget_ms": float(budget_ms),
+        "period": {"from": None if first is None else utc_text(first), "to": None if last is None else utc_text(last), "access_lines": len(durations), "interaction_lines": len(interaction_durations)},
+        "requests": _requests_summary(durations, budget_ms),
+        "requests_excl_health": _requests_summary(excl_health_durations, budget_ms),
+        "by_day": _summarize_by_day(
+            ends=ends,
+            durations=durations,
+            is_health=is_health,
+            interaction_ats=interaction_ats,
+            interaction_durations=interaction_durations,
+            interaction_acks=interaction_acks,
+            budget_ms=budget_ms,
+        ),
+        "recent_24h": recent_24h,
+        "routes": routes,
+        "routes_omitted": routes_omitted,
+        "bursts": _summarize_bursts(ends, durations, keys, key_names),
+        "interactions": interactions,
+    }
+    if since_restart_at is not None:
+        restart_cutoff = float(since_restart_at)
+        restart_access = [i for i, at in enumerate(ends) if at >= restart_cutoff]
+        restart_interactions = [i for i, at in enumerate(interaction_ats) if at >= restart_cutoff]
+        since_restart = _summarize_window(
+            restart_access,
+            restart_interactions,
+            ends=ends,
+            durations=durations,
+            keys=keys,
+            key_names=key_names,
+            is_health=is_health,
+            interaction_ats=interaction_ats,
+            interaction_durations=interaction_durations,
+            interaction_acks=interaction_acks,
+            interaction_controls=interaction_controls,
+            control_names=control_names,
+            interaction_slowest=interaction_slowest,
+            budget_ms=budget_ms,
+            cutoff=restart_cutoff,
+        )
+        result["since_restart"] = {"started_at": utc_text(restart_cutoff), **since_restart}
+    return result
+
+
+def latest_api_start_at(log_dir: Path | None) -> float | None:
+    """The timestamp of the latest ``start`` event in ``claire/host-api.log`` (or its newest dated file), else ``None``."""
+    directory = claire_log_dir(log_dir)
+    if directory is None or not directory.is_dir():
+        return None
+    candidates: list[Path] = []
+    current = directory / _HOST_API_LOG_NAME
+    if current.is_file():
+        candidates.append(current)
+    for dated in dated_log_files(directory, _HOST_API_LOG_NAME):
+        if not dated.name.endswith(".gz"):
+            candidates.append(dated)
+    for path in candidates:
+        latest: float | None = None
+        try:
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    try:
+                        record = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(record, dict) or record.get("event") != "start":
+                        continue
+                    service = record.get("service")
+                    if service is not None and service != "api":
+                        continue
+                    at = record.get("at")
+                    if isinstance(at, (int, float)) and not isinstance(at, bool):
+                        value = float(at)
+                        if latest is None or value > latest:
+                            latest = value
+        except OSError:
+            continue
+        if latest is not None:
+            return latest
+    return None
 
 
 def _read_records(paths: list[Path], cutoff_timestamp: float, unreadable: list[str]) -> Iterator[AccessRecord | InteractionRecord]:
@@ -336,7 +636,14 @@ def _read_records(paths: list[Path], cutoff_timestamp: float, unreadable: list[s
             unreadable.append(path.name)
 
 
-def collect_request_latency(log_dir: Path | None, *, cutoff_timestamp: float, budget_ms: float) -> dict[str, Any]:
+def collect_request_latency(
+    log_dir: Path | None,
+    *,
+    cutoff_timestamp: float,
+    budget_ms: float,
+    now: float | None = None,
+    since_restart_at: float | None = None,
+) -> dict[str, Any]:
     """The summary of the API log files of ``log_dir`` for the records at or after ``cutoff_timestamp`` (Unix seconds).
 
     The function reads ``claire/api.log`` and each dated file ``api.log.<YYYY-MM-DD>`` whose day is not before the UTC day of the cutoff. It does not read a ``.gz`` file. It guesses no path: without a log directory the result is ``{"state": "absent", "reason": "log_dir_not_set"}``, and when the ``claire`` subdirectory has no ``api.log`` file and no dated ``api.log`` file the result is ``{"state": "absent", "reason": "no_api_log_file"}``. Each other result has ``"state": "present"``, the keys of ``summarize``, and ``files`` (the names of the files that were read, of the ``.gz`` files of the period that were not read, and of the files that could not be read).
@@ -362,7 +669,14 @@ def collect_request_latency(log_dir: Path | None, *, cutoff_timestamp: float, bu
     if current.is_file():
         paths.append(current)
     unreadable: list[str] = []
-    summary = summarize(_read_records(paths, float(cutoff_timestamp), unreadable), budget_ms=budget_ms)
+    summary = summarize(
+        _read_records(paths, float(cutoff_timestamp), unreadable),
+        budget_ms=budget_ms,
+        now=now,
+        since_restart_at=since_restart_at,
+    )
     summary["period"]["cutoff"] = utc_text(cutoff_timestamp)
+    if "since_restart" in summary and since_restart_at is not None:
+        summary["since_restart"]["truncated_by_cutoff"] = float(since_restart_at) < float(cutoff_timestamp)
     files = {"read": [path.name for path in paths if path.name not in unreadable], "compressed_not_read": compressed, "unreadable": unreadable}
     return {"state": "present", **summary, "files": files}

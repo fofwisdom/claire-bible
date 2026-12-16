@@ -1777,7 +1777,7 @@ def create_support_bundle(
                     ("diagnostics/auth_idp.json", "AUTH_IDP", lambda: services.collect_auth_idp(s, now=now)),
                     ("diagnostics/host.json", "HOST", lambda: host_runtime.collect_host(s, now=now, since=cutoff_epoch)),
                     # The response times of the period from the API access log (docs/implementation/TELEMETRY.md §3.9). The collector gives no warning list: without a log directory the member is {"state": "absent"}, and the warning LOG_DIR_NOT_SET below tells the cause.
-                    ("diagnostics/request_latency.json", "REQUEST_LATENCY", lambda: (request_latency.collect_request_latency(s.log_dir, cutoff_timestamp=cutoff_epoch, budget_ms=request_latency.DEFAULT_BUDGET_MS), [])),
+                    ("diagnostics/request_latency.json", "REQUEST_LATENCY", lambda: (request_latency.collect_request_latency(s.log_dir, cutoff_timestamp=cutoff_epoch, budget_ms=request_latency.DEFAULT_BUDGET_MS, now=now, since_restart_at=request_latency.latest_api_start_at(s.log_dir)), [])),
                     ("diagnostics/runtime_config.json", "RUNTIME_CONFIG", lambda: services.collect_runtime_config(s)),
                     ("federation/server_queues.json", "SERVER_FEDERATION", lambda: services.collect_server_federation(s, now=now, since=cutoff_epoch)),
                     ("federation/client_db.json", "CLIENT_DB", lambda: services.collect_client_db(s, now=now, since=cutoff_epoch)),

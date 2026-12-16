@@ -15,7 +15,7 @@ This document tells what the code does now to keep the response of each control 
 | :--- | :--- | :--- |
 | Access line | The time of each request in the API process | `SafeAccessLogMiddleware` (`src/claire/api/security.py`), logger `claire.api.access`, file `<log directory>/claire/api.log` |
 | Interaction line | The time of each control response in the browser: first visible change and complete response | `src/bible/static/js/interaction_timing.js`, logger `claire.web.interaction`, same file (§6) |
-| Summary | Totals, each route, bursts of requests (page views), repeated routes in a burst, each control, all against the budget | `claire request-latency [--days N] [--budget-ms <ms>] [--json]`; member `diagnostics/request_latency.json` of the server-wide Support Bundle |
+| Summary | Totals (including excluding `/health` and `/metrics`), daily trend, last 24 hours, since latest API start, each route, bursts of requests (page views), repeated routes in a burst, each control, all against the budget | `claire request-latency [--days N] [--budget-ms <ms>] [--json]`; member `diagnostics/request_latency.json` of the server-wide Support Bundle |
 | Event loop and host | Loop lag, memory, load | `claire/host-api.log` (`src/claire/ops/host_runtime.py`) |
 
 The format of the lines, the route labels, the burst rule, and the keys of the summary are in [`TELEMETRY.md`](TELEMETRY.md) §3.9. The access line does not have the time of the edge service, of the network, and of the browser; the interaction line has them.

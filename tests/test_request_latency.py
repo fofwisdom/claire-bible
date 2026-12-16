@@ -100,6 +100,26 @@ def test_collect_reads_the_log_files_of_the_period_and_summarizes_them(tmp_path:
     assert report["period"] == {"from": "2026-12-10T20:00:00.050Z", "to": "2026-12-12T10:02:20.000Z", "access_lines": 8, "interaction_lines": 5, "cutoff": "2026-12-10T12:00:00.000Z"}
     # The durations 5, 10, 20, 30, 50, 100, 300, 400: the lines of 9999 (file before the period), 8888 (before the cutoff), 7777 (.gz), and 6666 (other log) are not in them.
     assert report["requests"] == {"count": 8, "over_budget": 2, "p50_ms": 30.0, "p95_ms": 400.0, "p99_ms": 400.0, "max_ms": 400.0}
+    assert report["requests_excl_health"] == report["requests"]
+    assert report["by_day"] == [
+        {
+            "date": "2026-12-10",
+            "requests": {"count": 6, "over_budget": 2, "p50_ms": 30.0, "p95_ms": 400.0, "p99_ms": 400.0, "max_ms": 400.0},
+            "requests_excl_health": {"count": 6, "over_budget": 2, "p50_ms": 30.0, "p95_ms": 400.0, "p99_ms": 400.0, "max_ms": 400.0},
+            "interactions": {"count": 0, "over_budget": 0, "ack_over_budget": 0},
+        },
+        {
+            "date": "2026-12-12",
+            "requests": {"count": 2, "over_budget": 0, "p50_ms": 5.0, "p95_ms": 100.0, "p99_ms": 100.0, "max_ms": 100.0},
+            "requests_excl_health": {"count": 2, "over_budget": 0, "p50_ms": 5.0, "p95_ms": 100.0, "p99_ms": 100.0, "max_ms": 100.0},
+            "interactions": {"count": 5, "over_budget": 3, "ack_over_budget": 1},
+        },
+    ]
+    assert report["recent_24h"]["period"] == {"from": "2026-12-12T10:00:00.000Z", "to": "2026-12-12T10:02:20.000Z", "access_lines": 2, "interaction_lines": 5, "cutoff": "2026-12-11T10:02:20.000Z"}
+    assert report["recent_24h"]["requests"] == {"count": 2, "over_budget": 0, "p50_ms": 5.0, "p95_ms": 100.0, "p99_ms": 100.0, "max_ms": 100.0}
+    assert [(item["method"], item["route"]) for item in report["recent_24h"]["routes"]] == [("GET", "/api/v1/kbs/{kb}/graph"), ("GET", "(no route)")]
+    assert report["recent_24h"]["interactions"]["count"] == 5 and report["recent_24h"]["interactions"]["over_budget"] == 3
+    assert "since_restart" not in report
 
     # User prefix, knowledge base prefix, token route, path parameter, and unknown path; the order is over_budget, then p95.
     assert [(item["method"], item["route"], item["count"], item["over_budget"], item["p95_ms"]) for item in report["routes"]] == [
@@ -302,3 +322,126 @@ def test_cli_request_latency_reports_a_log_directory_that_is_not_set(tmp_path: P
     get_settings.cache_clear()
     assert cli.main(["request-latency"]) == 1
     assert "has no file claire/api.log" in capsys.readouterr().err
+
+
+def test_summarize_excludes_health_and_metrics_and_tracks_recent_and_by_day():
+    day1 = parse_instant("2026-12-10T10:00:00.000Z")
+    day2 = parse_instant("2026-12-11T10:00:00.000Z")
+    day3 = parse_instant("2026-12-12T10:00:00.000Z")
+    records: list[request_latency.AccessRecord | request_latency.InteractionRecord] = [
+        # Heavy /health and /metrics traffic on day1 should not lower requests_excl_health p50.
+        *[request_latency.AccessRecord(day1 + i, "GET", "/health", 200, 1.0) for i in range(10)],
+        request_latency.AccessRecord(day1 + 11, "HEAD", "/health", 200, 1.5),
+        request_latency.AccessRecord(day1 + 12, "GET", "/metrics", 200, 2.0),
+        request_latency.AccessRecord(day1 + 13, "GET", "/nope", 404, 150.0),
+        request_latency.AccessRecord(day1 + 14, "GET", "/@alice/", 200, 300.0),
+        # Day2 has only an interaction record (within 24h of day3 + 100s).
+        request_latency.InteractionRecord(day2 + 3600, "click", "/@{username}/", "button#refresh", 300.0, 400.0, 1, "GET:/@{username}/", 350.0),
+    ]
+    # Day3 has 25 requests so recent_24h sees all 25; a separate check below covers the top-20 route cap.
+    for idx in range(25):
+        records.append(request_latency.AccessRecord(day3 + idx, "GET", f"/@user{idx}/" if idx == 0 else f"/unknown-{idx}", 200, 10.0 + idx * 15.0))
+
+    summary = request_latency.summarize(records, budget_ms=250.0, now=day3 + 100.0, since_restart_at=day3 + 10.0)
+    assert summary["requests"]["count"] == 39
+    assert summary["requests"]["p50_ms"] == 115.0
+    assert summary["requests_excl_health"]["count"] == 27
+    assert summary["requests_excl_health"]["p50_ms"] == 190.0
+    assert [item["date"] for item in summary["by_day"]] == ["2026-12-10", "2026-12-11", "2026-12-12"]
+    assert summary["by_day"][0]["requests"]["count"] == 14
+    assert summary["by_day"][0]["requests_excl_health"]["count"] == 2
+    assert summary["by_day"][0]["requests_excl_health"]["p50_ms"] == 150.0
+    assert summary["by_day"][1]["requests"]["count"] == 0
+    assert summary["by_day"][1]["interactions"] == {"count": 1, "over_budget": 1, "ack_over_budget": 1}
+
+    recent = summary["recent_24h"]
+    assert recent["requests"]["count"] == 25
+    assert recent["interactions"]["count"] == 1
+    assert len(recent["routes"]) == 2
+    assert recent["routes_omitted"] == 0
+
+    # Verify top-20 route cap explicitly with 22 distinct route keys.
+    distinct_paths = [
+        "/@alice/", "/@alice/documents", "/@alice/stats", "/@alice/home-profile", "/@alice/home-timeline",
+        "/api/v1/kbs/1/graph", "/api/me/ingest-queue", "/silvercord/abc123", "/static/js/a.js", "/login",
+        "/setup", "/about", "/directory", "/syndication", "/settings", "/admin/server", "/support/bundles",
+        "/support/pipeline", "/api/interaction-timing", "/api/contributions", "/health", "/nope",
+    ]
+    cap_records = [request_latency.AccessRecord(day3 + i, "GET", p, 200, 10.0 + i * 20.0) for i, p in enumerate(distinct_paths)]
+    cap_summary = request_latency.summarize(cap_records, budget_ms=250.0)
+    assert len(cap_summary["recent_24h"]["routes"]) == 20
+    assert cap_summary["recent_24h"]["routes_omitted"] >= 1
+
+    since_restart = summary["since_restart"]
+    assert since_restart["started_at"] == "2026-12-12T10:00:10.000Z"
+    assert since_restart["requests"]["count"] == 15
+
+
+def test_latest_api_start_at_reads_host_api_logs_and_bundle_wires_since_restart(tmp_path: Path):
+    assert request_latency.latest_api_start_at(None) is None
+    assert request_latency.latest_api_start_at(tmp_path) is None
+
+    claire_dir = tmp_path / "logs" / "claire"
+    claire_dir.mkdir(parents=True)
+    host_log = claire_dir / "host-api.log"
+    host_log.write_text('{"event":"sample","service":"api","at":1000.0}\n{broken json\n', encoding="utf-8")
+    assert request_latency.latest_api_start_at(tmp_path / "logs") is None
+
+    # Falls back to newest dated non-.gz file when current file has no start event.
+    (claire_dir / "host-api.log.2026-12-10.gz").write_text('{"event":"start","service":"api","at":9999.0}\n', encoding="utf-8")
+    (claire_dir / "host-api.log.2026-12-11").write_text('{"event":"start","service":"api","at":800.0}\n', encoding="utf-8")
+    assert request_latency.latest_api_start_at(tmp_path / "logs") == 800.0
+
+    # Current file takes precedence and selects the latest start event.
+    host_log.write_text(
+        '{"event":"start","service":"api","at":1100.0}\n'
+        '{"event":"sample","service":"api","at":1200.0}\n'
+        '{"event":"start","service":"api","at":1500.0}\n',
+        encoding="utf-8",
+    )
+    assert request_latency.latest_api_start_at(tmp_path / "logs") == 1500.0
+
+    # End-to-end support bundle wiring with host-api.log start event.
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    db_file = data_dir / "claire.db"
+    conn = dbm.connect(db_file)
+    dbm.init_db(conn)
+    conn.close()
+
+    now = _noon_today()
+    bundle_logs = tmp_path / "bundle_logs"
+    _write_logs(bundle_logs, now)
+    restart_at = now - 7195.0
+    (bundle_logs / "claire" / "host-api.log").write_text(
+        json.dumps({"event": "start", "service": "api", "at": restart_at}) + "\n",
+        encoding="utf-8",
+    )
+    members = _bundle_members(StubSettings(db_file=db_file, data_dir=data_dir, log_dir=bundle_logs), now)
+    report = json.loads(members["diagnostics/request_latency.json"])
+    assert report["since_restart"]["requests"]["count"] == 1
+    assert report["since_restart"]["interactions"]["count"] == 5
+    assert report["since_restart"]["truncated_by_cutoff"] is False
+
+
+def test_cli_request_latency_prints_daily_trend_excl_health_recent_and_since_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
+    log_dir = tmp_path / "logs"
+    noon = _noon_today()
+    _write_logs(log_dir, noon)
+    (log_dir / "claire" / "host-api.log").write_text(
+        json.dumps({"event": "start", "service": "api", "at": noon - 7195.0}) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("CLAIRE_LOG_DIR", str(log_dir))
+    get_settings.cache_clear()
+
+    assert cli.main(["request-latency", "--days", "4", "--budget-ms", "250"]) == 0
+    out = capsys.readouterr().out
+    assert "• Excl. health :" in out
+    assert "• Last 24h     :" in out
+    assert "• Since restart:" in out
+    assert "[Daily trend]" in out
+    day_earlier = time.strftime("%Y-%m-%d", time.gmtime(noon - 2 * 86400.0))
+    day_latest = time.strftime("%Y-%m-%d", time.gmtime(noon))
+    trend_section = out.split("[Daily trend]")[1].split("[Routes with requests over budget]")[0]
+    assert day_earlier in trend_section and day_latest in trend_section
