@@ -300,19 +300,38 @@ function handleReaderKey(e){
 
   return false;
 }
+const seenRequestsInFlight = new Map();
+function drainUnusedReaderBody(r){
+  try{
+    if(r && r.body && !r.bodyUsed && typeof r.body.cancel === 'function'){
+      const p = r.body.cancel();
+      if(p && typeof p.catch === 'function') p.catch(() => {});
+    }
+  }catch(_){}
+}
 async function markDocumentSeen(docId){
   if(!canWrite()) return;
+  if(!docId) return;
   if(typeof canReview === 'function' && !canReview()) return;
-  try{
-    const priority = (typeof window !== 'undefined' && window.ClaireApi && typeof window.ClaireApi.priorityOf === 'function') ? window.ClaireApi.priorityOf('kb.documentSeen') : 'low';
-    const fetchOpts = {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:docId})};
-    if(priority) fetchOpts.priority = priority;
-    const r=await fetch(readerApiEndpoint('kb.documentSeen'),fetchOpts);
-    if(r.status===401||r.status===404){ expireWriteAccess(); return; }
-    if(!r.ok) return;
-    const dc=allDocs && allDocs.find(d=>d.id===docId);
-    if(dc && dc.seen!==1){ dc.seen=1; renderDocs(document.getElementById('docq').value); }
-  }catch(_){}
+  const active = seenRequestsInFlight.get(docId);
+  if(active) return active;
+  const req = (async () => {
+    try{
+      const priority = (typeof window !== 'undefined' && window.ClaireApi && typeof window.ClaireApi.priorityOf === 'function') ? window.ClaireApi.priorityOf('kb.documentSeen') : 'low';
+      const fetchOpts = {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:docId})};
+      if(priority) fetchOpts.priority = priority;
+      const r=await fetch(readerApiEndpoint('kb.documentSeen'),fetchOpts);
+      drainUnusedReaderBody(r);
+      if(r.status===401||r.status===404){ expireWriteAccess(); return; }
+      if(!r.ok) return;
+      const dc=allDocs && allDocs.find(d=>d.id===docId);
+      if(dc && dc.seen!==1){ dc.seen=1; renderDocs(document.getElementById('docq').value); }
+    }catch(_){}
+  })().finally(() => {
+    if(seenRequestsInFlight.get(docId) === req) seenRequestsInFlight.delete(docId);
+  });
+  seenRequestsInFlight.set(docId, req);
+  return req;
 }
 // The list filter (#q) filters the list below it. Its text and its function follow the list (documents or entities), not the center view.
 function updateCenterSearchMode(){

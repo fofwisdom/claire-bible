@@ -51,6 +51,7 @@
   var METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"];
   // The Resource Timing entry of a request starts at the call of fetch or a short time after it. This is the tolerance for the rounding of the clock.
   var ENTRY_START_TOLERANCE_MS = 50;
+  var BODY_GRACE_MS = 25;
   var NAVIGATION_KEY = "claireInteractionNavigation";
   var NAVIGATION_TOLERANCE_MS = 50;
 
@@ -274,6 +275,7 @@
     clearTimeout(it.busyTimer);
     clearTimeout(it.noChangeTimer);
     clearTimeout(it.hardTimer);
+    for (var i = 0; i < it.requests.length; i += 1) cancelDrain(it.requests[i]);
     var index = open.indexOf(it);
     if (index >= 0) open.splice(index, 1);
     if (it.busy) {
@@ -446,7 +448,7 @@
     var url = new URL(address, document.baseURI);
     if (url.origin !== location.origin || METHODS.indexOf(method) < 0) return null;
     url.hash = "";
-    var request = { it: it, method: method, path: url.pathname, href: url.href, start: now(), settledAt: null, bodyEnd: null, inBody: false, done: false };
+    var request = { it: it, method: method, path: url.pathname, href: url.href, start: now(), settledAt: null, bodyEnd: null, inBody: false, done: false, bodyTimer: null, drainReader: null };
     it.requests.push(request);
     it.count += 1;
     it.pending += 1;
@@ -455,10 +457,26 @@
     return request;
   }
 
+  function cancelDrain(request) {
+    if (request.bodyTimer !== null) {
+      clearTimeout(request.bodyTimer);
+      request.bodyTimer = null;
+    }
+    if (request.drainReader !== null) {
+      var reader = request.drainReader;
+      request.drainReader = null;
+      guard(function () {
+        var cancelled = reader.cancel();
+        if (cancelled && typeof cancelled.catch === "function") cancelled.catch(function () {});
+      })();
+    }
+  }
+
   function endRequest(request, end, fromPage) {
     var it = request.it;
     if (request.done) return;
     request.done = true;
+    cancelDrain(request);
     if (request.inBody) {
       request.inBody = false;
       it.inBody -= 1;
@@ -477,7 +495,78 @@
     });
   }
 
-  function settleRequest(request, fulfilled) {
+  function isStreamingResponse(response) {
+    try {
+      if (!response || !response.headers || typeof response.headers.get !== "function") return false;
+      var ct = String(response.headers.get("content-type") || "").toLowerCase();
+      var semi = ct.indexOf(";");
+      if (semi >= 0) ct = ct.slice(0, semi);
+      ct = ct.trim();
+      return ct === "text/event-stream" || ct === "application/x-ndjson";
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function finishBody(request, endAt) {
+    if (request.done || request.it.closed) return;
+    if (request.bodyEnd !== null) {
+      endRequest(request, Math.max(request.settledAt, request.bodyEnd), true);
+      return;
+    }
+    if (request.bodyTimer !== null) clearTimeout(request.bodyTimer);
+    request.bodyTimer = setTimeout(guard(function () {
+      request.bodyTimer = null;
+      if (request.done || request.it.closed) return;
+      var t = request.bodyEnd !== null ? request.bodyEnd : endAt;
+      endRequest(request, Math.max(request.settledAt, t), true);
+    }), BODY_GRACE_MS);
+  }
+
+  // Drain a clone of a non-streaming response so callers that inspect only r.ok or r.status do not leave the body unconsumed and stall Resource Timing for 30 s.
+  function drainResponse(request, response) {
+    if (isStreamingResponse(response)) return;
+    if (!response || typeof response.clone !== "function") {
+      finishBody(request, request.settledAt);
+      return;
+    }
+    if (response.bodyUsed) return;
+    var cloned;
+    try {
+      cloned = response.clone();
+    } catch (_) {
+      return;
+    }
+    if (!cloned || !cloned.body || typeof cloned.body.getReader !== "function") {
+      finishBody(request, request.settledAt);
+      return;
+    }
+    var reader = cloned.body.getReader();
+    request.drainReader = reader;
+    var pump = function () {
+      if (request.done || request.it.closed || request.drainReader !== reader) {
+        guard(function () {
+          var cancelled = reader.cancel();
+          if (cancelled && typeof cancelled.catch === "function") cancelled.catch(function () {});
+        })();
+        return;
+      }
+      reader.read().then(guard(function (chunk) {
+        if (chunk && !chunk.done) {
+          pump();
+          return;
+        }
+        if (request.drainReader === reader) request.drainReader = null;
+        finishBody(request, now());
+      }), guard(function () {
+        if (request.drainReader === reader) request.drainReader = null;
+        finishBody(request, now());
+      }));
+    };
+    pump();
+  }
+
+  function settleRequest(request, fulfilled, response) {
     if (request.done || request.it.closed) return;
     request.settledAt = now();
     if (!fulfilled) {
@@ -485,9 +574,10 @@
     } else if (request.bodyEnd !== null) {
       endRequest(request, Math.max(request.settledAt, request.bodyEnd), true);
     } else {
-      // The body is in transfer. The Resource Timing entry gives its end.
+      // The body is in transfer. The Resource Timing entry gives its end; non-streaming bodies also drain via a clone so unread responses do not wait for HARD_LIMIT_MS.
       request.inBody = true;
       request.it.inBody += 1;
+      drainResponse(request, response);
     }
   }
 
@@ -525,14 +615,14 @@
     try {
       promise = nativeFetch.apply(this, arguments);
     } catch (error) {
-      if (request !== null) guard(settleRequest)(request, false);
+      if (request !== null) guard(settleRequest)(request, false, null);
       throw error;
     }
     if (request !== null) {
       try {
-        promise.then(guard(function () { settleRequest(request, true); }), guard(function () { settleRequest(request, false); }));
+        promise.then(guard(function (response) { settleRequest(request, true, response); }), guard(function () { settleRequest(request, false, null); }));
       } catch (_) {
-        guard(settleRequest)(request, false);
+        guard(settleRequest)(request, false, null);
       }
     }
     return promise;

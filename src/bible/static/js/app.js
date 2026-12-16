@@ -51,6 +51,39 @@ function sharedDocJson(key, load){
   return req;
 }
 
+const graphPayloadInFlight = new Map();
+const docListInFlight = new Map();
+const matrixPurgeInFlight = new Map();
+let graphInitPromise = null;
+let refreshGraphInFlight = null;
+let refreshGraphStartedAt = 0;
+let refreshGraphQueued = false;
+let lastGraphRefreshAt = 0;
+let lastDocPanelGraphRefreshId = null;
+let skipDocPanelMissingGraphRefresh = false;
+let refreshDocsInFlight = null;
+let refreshDocsStartedAt = 0;
+let refreshDocsQueued = false;
+const REFRESH_COOLDOWN_MS = 1000;
+
+function sharedInFlight(map, key, load){
+  let req = map.get(key);
+  if(!req){
+    req = load().finally(() => { if(map.get(key) === req) map.delete(key); });
+    map.set(key, req);
+  }
+  return req;
+}
+
+function drainUnusedResponseBody(r){
+  try{
+    if(r && r.body && !r.bodyUsed && typeof r.body.cancel === 'function'){
+      const p = r.body.cancel();
+      if(p && typeof p.catch === 'function') p.catch(() => {});
+    }
+  }catch(_){}
+}
+
 function rootUrl(path) {
   const p = (path || '').startsWith('/') ? path.slice(1) : (path || '');
   return ROOT_BASE + p;
@@ -1778,13 +1811,18 @@ function initGraph(onComplete){
     if(onComplete) onComplete();
     return;
   }
+  if(graphInitPromise){
+    if(onComplete) graphInitPromise.then(() => onComplete());
+    return;
+  }
   ensureLayer25DControls();
   ensureInferredFilterBar();
   // fetch('graph')
-  fetchGraphPayload().then(rawPayload=>{
+  graphInitPromise = fetchGraphPayload().then(rawPayload=>{
     const d = normalizeGraphPayload(rawPayload);
     syncAuto25DState(d);
     graphInitialized = true;
+    lastGraphRefreshAt = Date.now();
   const G = window.ClaireGraph;
   if(G && G.DataSet && G.Network){
     const rawNodes = ((d && d.nodes) || []).map(n => ({
@@ -2065,10 +2103,13 @@ function initGraph(onComplete){
   if(centerView === 'graph' && !selectedNodeId && typeof renderGraphInsights === 'function'){
     renderGraphInsights();
   } else if(centerView === 'reader' && activeDoc && !selectedNodeId){
-    if(curReaderDocData && curReaderDocData.id===activeDoc) renderDocPanel(curReaderDocData);
-    else loadDocPanel(activeDoc);
+    if(curReaderDocData && curReaderDocData.id===activeDoc){
+      skipDocPanelMissingGraphRefresh = true;
+      try{ renderDocPanel(curReaderDocData); }finally{ skipDocPanelMissingGraphRefresh = false; }
+    } else loadDocPanel(activeDoc);
   } else if(centerView === 'reader' && curDocPanelData && activeDocCtxTab === 'links'){
-    renderDocPanel(curDocPanelData);
+    skipDocPanelMissingGraphRefresh = true;
+    try{ renderDocPanel(curDocPanelData); }finally{ skipDocPanelMissingGraphRefresh = false; }
   }
   // The entity address (/entity/{token}) opens the graph with its entity selected, one time.
   if(OPEN_ITEM.kind === 'entity' && !openItemDone){
@@ -2087,12 +2128,20 @@ function initGraph(onComplete){
   const st=document.getElementById('stat');
   if(st && st.textContent === tr('ws.list.loading')) st.textContent=tr("ws.graph.ready");
   if(onComplete) onComplete();
+}).finally(() => {
+  graphInitPromise = null;
+  if(refreshGraphQueued && !graphSuspended){
+    refreshGraphQueued = false;
+    refreshGraph({ force: true });
+  }
 });
 }
 
 function suspendGraphForIngest(){
   graphSuspended = true;
   netBusy = true;
+  lastGraphRefreshAt = 0;
+  lastDocPanelGraphRefreshId = null;
   if(net){
     try { net.stopSimulation(); } catch(_) {}
   }
@@ -2723,7 +2772,7 @@ function renderResearchResult(d, backId){
     (isWebUrl(s.url) ? '<li><a href="'+esc(String(s.url).trim())+'" target=_blank rel=noopener>'+esc(s.title||s.url)+'</a></li>' : '<li>'+esc(s.title||s.url)+'</li>')).join('')+'</ul>'; }
   if(d.added && d.ingest){
     h+='<p class=al>'+tr('ws.research.graph_result', { created: d.ingest.entities_created, linked: d.ingest.entities_linked, relations: d.ingest.relations_added })+'</p>';
-    refreshGraph();
+    refreshGraph({ force: true });
   } else if(d.reason){ h+='<p class=al>' + tr("ws.research.decision") + ' '+esc(d.reason)+'</p>'; }
   if(backId) h+='<p><a href="#" onclick="loadNode('+jsArg(backId)+');return false">' + tr("ws.research.back_to_node") + '</a></p>';
   panel.innerHTML=h;
@@ -3027,7 +3076,8 @@ function renderIngestResult(d){
     // The counts of the firewall of the copy: the statements that went in and the fictional statements that stayed out (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9).
     const countsTxt = d.contribution_kept_statements != null ? ' ' + tr('kb.dlg.contrib_counts', { kept: Number(d.contribution_kept_statements) || 0, dropped: Number(d.contribution_dropped_statements) || 0 }) : '';
     h+='<div class="claire-note ok" style="margin-top:8px"><span data-onestop-contrib-done>'+esc(tr('ws.ingest.shared_contrib_done', { state: stateLbl }) + countsTxt)+'</span></div>';
-    if(isSharedWorkspace()) refreshGraph();
+    lastDocPanelGraphRefreshId = null;
+    if(isSharedWorkspace()) refreshGraph({ force: true });
   } else if(d.contribution_error){
     // A refusal of the firewall (worldview_unjudged, worldview_no_real_statement) has its remedy in the catalog text of its code.
     const reasonMsg = (window.ClaireUi && typeof window.ClaireUi.errorText === 'function') ? window.ClaireUi.errorText({ error: d.contribution_error }) : String(d.contribution_error);
@@ -3038,7 +3088,8 @@ function renderIngestResult(d){
     h+='<p style="margin-top:12px"><a class="sec" href="'+esc(kbHomePath('0'))+'">'+esc(tr('ws.ingest.open_personal'))+'</a></p>';
   } else {
     if(d.document_id) h+='<p><a href="#" onclick="selectDoc('+jsArg(d.document_id)+');setCenterView(\'reader\');return false">' + tr("ws.ingest.open_doc") + '</a></p>';
-    refreshGraph();
+    lastDocPanelGraphRefreshId = null;
+    refreshGraph({ force: true });
   }
   panel.innerHTML=h;
   if(window.ClaireAppBar && typeof window.ClaireAppBar.refreshIngestQueue === 'function') window.ClaireAppBar.refreshIngestQueue();
@@ -3700,7 +3751,8 @@ async function runPurgeCheck(isDryRun){
           panel.innerHTML = defaultHint();
         }
       }
-      refreshGraph();
+      lastDocPanelGraphRefreshId = null;
+      refreshGraph({ force: true });
       if(typeof loadHomeStats === 'function') loadHomeStats();
     }
   } catch(e) {
@@ -3712,12 +3764,26 @@ async function runPurgeCheck(isDryRun){
 // 조사로 그래프가 늘어난 뒤 새로고침 없이 신규 노드/엣지·문서목록을 반영.
 // 엣지 id 는 rowid 순 enumerate(append-only)라 기존 id 는 안정 — 신규만 add.
 let refreshGraphSeq = 0;
-function refreshGraph(){
-  if(graphSuspended) return;
+function refreshGraph(opts){
+  if(graphSuspended) return Promise.resolve();
+  const force = Boolean(opts && opts.force);
+  if(!graphInitialized && graphInitPromise){
+    if(force) refreshGraphQueued = true;
+    return graphInitPromise;
+  }
+  if(refreshGraphInFlight){
+    if(force && (Date.now() - refreshGraphStartedAt) >= 50) refreshGraphQueued = true;
+    return refreshGraphInFlight;
+  }
+  if(!force && (Date.now() - lastGraphRefreshAt) < REFRESH_COOLDOWN_MS){
+    return Promise.resolve();
+  }
+  refreshGraphStartedAt = Date.now();
   const seq = ++refreshGraphSeq;
   // fetch('graph')
-  fetchGraphPayload().then(rawPayload=>{
+  const p = fetchGraphPayload().then(rawPayload=>{
     if(seq !== refreshGraphSeq) return;
+    lastGraphRefreshAt = Date.now();
     const d = normalizeGraphPayload(rawPayload);
     syncAuto25DState(d);
     if(net){
@@ -3762,11 +3828,22 @@ function refreshGraph(){
     } else if(centerView === 'home' && typeof renderHomeMap === 'function'){
       renderHomeMap();
     } else if(centerView === 'reader' && activeDoc && curReaderDocData && curReaderDocData.id === activeDoc){
-      renderDocPanel(curReaderDocData);
+      skipDocPanelMissingGraphRefresh = true;
+      try{ renderDocPanel(curReaderDocData); }finally{ skipDocPanelMissingGraphRefresh = false; }
+    }
+  }).catch(err => {
+    console.warn('graph refresh error:', err);
+  }).finally(() => {
+    if(refreshGraphInFlight === p) refreshGraphInFlight = null;
+    if(refreshGraphQueued && !graphSuspended){
+      refreshGraphQueued = false;
+      refreshGraph({ force: true });
     }
   });
+  refreshGraphInFlight = p;
   // fetch('documents'): only the first page and the pinned and hidden lists. The pages that the user loaded stay.
-  refreshDocs();
+  refreshDocs(opts);
+  return p;
 }
 
 // 전체 리로드 없이 새 글/엔티티/관계 반영 및 적재 상태 추적 폴링
@@ -3818,6 +3895,8 @@ function handleActiveIngestState(activeInfo){
 
 function handleActiveIngestCompleted(activeInfo){
   activeMatrixInitialized = false;
+  lastGraphRefreshAt = 0;
+  lastDocPanelGraphRefreshId = null;
   stopFastIngestPolling();
   const spin = document.getElementById('matrix-progress-spinner');
   if(spin) spin.style.display = 'none';
@@ -4886,22 +4965,28 @@ async function fetchDocuments(sp){
       if(sp.get('limit')) tsp.set('limit', sp.get('limit'));
     }
     const qs = tsp.toString();
-    const r = await fetch(rootUrl('api/v1/themes/' + encodeURIComponent(THEME_WORKSPACE.number) + '/documents' + (qs ? '?' + qs : '')));
-    if(!r.ok) throw new Error('theme documents fetch failed: HTTP ' + r.status);
-    const data = await r.json();
-    if(data && Array.isArray(data.knowledge_bases)){
-      themeMemberKbs = data.knowledge_bases;
-      loadThemeWorkspaceBar();
-    }
-    if(reqIds.length && data && Array.isArray(data.documents)){
-      const wanted = new Set(reqIds);
-      return Object.assign({}, data, { documents: data.documents.filter(d => d && wanted.has(d.id)) });
-    }
-    return data;
+    const key = 'theme:' + THEME_WORKSPACE.number + ':' + (themeKbFilter || '') + ':' + (reqIds.length ? ('ids:' + [...reqIds].sort().join(',')) : qs);
+    return sharedInFlight(docListInFlight, key, async () => {
+      const r = await fetch(rootUrl('api/v1/themes/' + encodeURIComponent(THEME_WORKSPACE.number) + '/documents' + (qs ? '?' + qs : '')));
+      if(!r.ok) throw new Error('theme documents fetch failed: HTTP ' + r.status);
+      const data = await r.json();
+      if(data && Array.isArray(data.knowledge_bases)){
+        themeMemberKbs = data.knowledge_bases;
+        loadThemeWorkspaceBar();
+      }
+      if(reqIds.length && data && Array.isArray(data.documents)){
+        const wanted = new Set(reqIds);
+        return Object.assign({}, data, { documents: data.documents.filter(d => d && wanted.has(d.id)) });
+      }
+      return data;
+    });
   }
-  const r = await fetch(apiUrl('documents?' + sp.toString()));
-  if(!r.ok) throw new Error('documents fetch failed: HTTP ' + r.status);
-  return r.json();
+  const url = apiUrl('documents?' + sp.toString());
+  return sharedInFlight(docListInFlight, 'kb:' + url, async () => {
+    const r = await fetch(url);
+    if(!r.ok) throw new Error('documents fetch failed: HTTP ' + r.status);
+    return r.json();
+  });
 }
 function applyDocPage(p, d){
   const have = new Set(p.items.map(x => x.id));
@@ -4969,17 +5054,34 @@ async function refreshDocPagerHead(p, seq){
   p.error = false;
 }
 let docRefreshSeq = 0;
-async function refreshDocs(){
-  const main = docMainPager, seq = ++docRefreshSeq;
+async function refreshDocs(opts){
+  const main = docMainPager;
   // The first page did not load (an error): the background refresh sends the request again.
   if(!main.loaded){ if(main.error && !main.loading) loadDocPage(main); return; }
-  const jobs = [refreshDocPagerHead(main, seq), loadDocSideLists(seq)];
-  if(docFilterPager && docFilterPager.loaded) jobs.push(refreshDocPagerHead(docFilterPager, seq));
-  await Promise.allSettled(jobs);
-  if(main !== docMainPager || seq !== docRefreshSeq) return;
-  rebuildAllDocs();
-  const docq = document.getElementById('docq');
-  renderDocs(docq ? docq.value : '');
+  const force = Boolean(opts && opts.force);
+  if(refreshDocsInFlight){
+    if(force && (Date.now() - refreshDocsStartedAt) >= 50) refreshDocsQueued = true;
+    return refreshDocsInFlight;
+  }
+  refreshDocsStartedAt = Date.now();
+  const seq = ++docRefreshSeq;
+  const p = (async () => {
+    const jobs = [refreshDocPagerHead(main, seq), loadDocSideLists(seq)];
+    if(docFilterPager && docFilterPager.loaded) jobs.push(refreshDocPagerHead(docFilterPager, seq));
+    await Promise.allSettled(jobs);
+    if(main !== docMainPager || seq !== docRefreshSeq) return;
+    rebuildAllDocs();
+    const docq = document.getElementById('docq');
+    renderDocs(docq ? docq.value : '');
+  })().finally(() => {
+    if(refreshDocsInFlight === p) refreshDocsInFlight = null;
+    if(refreshDocsQueued){
+      refreshDocsQueued = false;
+      refreshDocs({ force: true });
+    }
+  });
+  refreshDocsInFlight = p;
+  return p;
 }
 // Makes a document known to the client and, when it is in the list order after the loaded pages, loads the pages up to it (one request, a maximum of DOC_DEEP_LINK_LIMIT documents). False when the server does not give the document to this session.
 async function ensureDocLoaded(id){
@@ -5518,6 +5620,7 @@ async function togglePin(id, val){
   try{
     const r=await fetch(apiUrl('document/pin'),{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({id:id, pinned:val})});
+    drainUnusedResponseBody(r);
     if(r.status===401||r.status===404) expireWriteAccess();
     if(!r.ok && d){ d.pinned = val?0:1; docListPlace(d); renderDocs(document.getElementById('docq').value); }
   }catch(e){ if(d){ d.pinned = val?0:1; docListPlace(d); renderDocs(document.getElementById('docq').value); } }
@@ -5546,6 +5649,7 @@ async function toggleHide(id, val){
   try{
     const r=await fetch(apiUrl('document/hide'),{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({id:id, hidden:val})});
+    drainUnusedResponseBody(r);
     if(r.status===401||r.status===404) expireWriteAccess();
     if(!r.ok){ if(d){ d.hidden = val?0:1; docListPlace(d); } syncPanelHideState(id, !val); renderDocs(document.getElementById('docq').value); }
   }catch(e){ if(d){ d.hidden = val?0:1; docListPlace(d); } syncPanelHideState(id, !val); renderDocs(document.getElementById('docq').value); }
@@ -5593,7 +5697,7 @@ async function judgeDocWorldview(docId){
   }catch(_){}
   if(curDocPanelData && curDocPanelData.id === docId) renderDocPanel(curDocPanelData);
   else if(btn && btn.isConnected){ btn.disabled = false; btn.removeAttribute('aria-busy'); btn.textContent = tr('worldview.judge.button'); }
-  if(typeof refreshGraph === 'function') refreshGraph();
+  if(typeof refreshGraph === 'function') refreshGraph({ force: true });
 }
 window.judgeDocWorldview = judgeDocWorldview;
 function resetWorkspaceState(){
@@ -6311,9 +6415,10 @@ function renderDocPanel(dc){
   panel.innerHTML=h;
 
   if(tab==='links') scheduleSharedDocTitles(dc);
-  if(dc && Array.isArray(dc.nodes) && dc.nodes.length > 0){
+  if(!skipDocPanelMissingGraphRefresh && dc && Array.isArray(dc.nodes) && dc.nodes.length > 0){
     const missing = allNodes && typeof allNodes.get === 'function' && dc.nodes.some(n => !allNodes.get(n.id));
-    if(missing && typeof refreshGraph === 'function'){
+    if(missing && !refreshGraphInFlight && !graphInitPromise && typeof refreshGraph === 'function' && lastDocPanelGraphRefreshId !== dc.id){
+      lastDocPanelGraphRefreshId = dc.id;
       refreshGraph();
     }
   }
@@ -8385,44 +8490,48 @@ function renderMiniMatrixBannerHtml(docId, mat){
 
 async function confirmPurgeMatrix(docId){
   if(!docId) return;
-  if(typeof canWrite === 'function' && canWrite()){
-    try {
-      const res = await fetch(apiUrl('document/matrix/purge'), {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({id: docId})
-      });
-      if(!res.ok){
-        console.warn('Matrix purge request failed with status:', res.status);
+  return sharedInFlight(matrixPurgeInFlight, String(docId), async () => {
+    lastDocPanelGraphRefreshId = null;
+    if(typeof canWrite === 'function' && canWrite()){
+      try {
+        const res = await fetch(apiUrl('document/matrix/purge'), {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({id: docId})
+        });
+        drainUnusedResponseBody(res);
+        if(!res.ok){
+          console.warn('Matrix purge request failed with status:', res.status);
+        }
+      } catch(e) {
+        console.warn('Matrix purge fetch error:', e);
       }
-    } catch(e) {
-      console.warn('Matrix purge fetch error:', e);
     }
-  }
 
-  try {
-    sessionStorage.removeItem('doc_matrix_' + docId);
-    sessionStorage.setItem('doc_matrix_confirmed_' + docId, '1');
-    setAccountStorage('doc_matrix_confirmed_' + docId, '1');
-    localStorage.setItem('doc_matrix_confirmed_' + docId, '1');
-  } catch(_) {}
+    try {
+      sessionStorage.removeItem('doc_matrix_' + docId);
+      sessionStorage.setItem('doc_matrix_confirmed_' + docId, '1');
+      setAccountStorage('doc_matrix_confirmed_' + docId, '1');
+      localStorage.setItem('doc_matrix_confirmed_' + docId, '1');
+    } catch(_) {}
 
-  if(window.latestHeatmapDocId === docId){
-    window.latestHeatmapMatrix = null;
-    window.latestHeatmapDocId = null;
-    window.latestHeatmapDocTitle = '';
-  }
-  if(curReaderDocData && curReaderDocData.id === docId){
-    curReaderDocData.heatmap_matrix = null;
-    if(curReaderDocData.meta) delete curReaderDocData.meta.heatmap_matrix;
-  }
+    if(window.latestHeatmapDocId === docId){
+      window.latestHeatmapMatrix = null;
+      window.latestHeatmapDocId = null;
+      window.latestHeatmapDocTitle = '';
+    }
+    if(curReaderDocData && curReaderDocData.id === docId){
+      curReaderDocData.heatmap_matrix = null;
+      if(curReaderDocData.meta) delete curReaderDocData.meta.heatmap_matrix;
+    }
 
-  const el = document.getElementById('doc-matrix-banner-' + docId);
-  if(el){
-    el.style.opacity = '0';
-    el.style.transform = 'scaleY(0)';
-    setTimeout(() => { if(el.parentNode) el.parentNode.removeChild(el); }, 200);
-  }
+    const el = document.getElementById('doc-matrix-banner-' + docId);
+    if(el){
+      el.style.opacity = '0';
+      el.style.transform = 'scaleY(0)';
+      setTimeout(() => { if(el.parentNode) el.parentNode.removeChild(el); }, 200);
+    }
+  });
 }
 
 // Global Exports
@@ -8700,20 +8809,24 @@ async function fetchGraphPayload(){
     if(themeKbFilter) q.set('kb', themeKbFilter);
     if(layerMode25DUserOverride !== false) q.set('layers', '1');
     const qs = q.toString();
-    const url = rootUrl('api/v1/themes/' + encodeURIComponent(THEME_WORKSPACE.number) + '/graph' + (qs ? '?' + qs : ''));
-    const r = await fetch(url);
-    if(!r.ok) throw new Error('theme graph fetch HTTP ' + r.status);
-    const data = await r.json();
-    if(data && Array.isArray(data.knowledge_bases)){
-      themeMemberKbs = data.knowledge_bases;
-      loadThemeWorkspaceBar();
-    }
-    return data;
+    const key = 'theme:' + THEME_WORKSPACE.number + ':' + qs;
+    return sharedInFlight(graphPayloadInFlight, key, async () => {
+      const url = rootUrl('api/v1/themes/' + encodeURIComponent(THEME_WORKSPACE.number) + '/graph' + (qs ? '?' + qs : ''));
+      const r = await fetch(url);
+      if(!r.ok) throw new Error('theme graph fetch HTTP ' + r.status);
+      const data = await r.json();
+      if(data && Array.isArray(data.knowledge_bases)){
+        themeMemberKbs = data.knowledge_bases;
+        loadThemeWorkspaceBar();
+      }
+      return data;
+    });
   }
-  if(layerMode25DUserOverride !== false){
-    const kbNum = typeof currentKbNumber === 'function' ? currentKbNumber() : '';
-    const kbRef = kbNum || ((AUTH_SCOPE !== 'anonymous' && AUTH_SCOPE !== 'unknown') ? 'personal' : '');
-    if(kbRef){
+  const kbNum = typeof currentKbNumber === 'function' ? currentKbNumber() : '';
+  const kbRef = kbNum || ((AUTH_SCOPE !== 'anonymous' && AUTH_SCOPE !== 'unknown') ? 'personal' : '');
+  const key = 'kb:' + API_BASE + ':' + (layerMode25DUserOverride !== false ? ('1:' + kbRef) : '0');
+  return sharedInFlight(graphPayloadInFlight, key, async () => {
+    if(layerMode25DUserOverride !== false && kbRef){
       const v1Url = rootUrl('api/v1/kbs/' + encodeURIComponent(kbRef) + '/graph?layers=1&max_remote_layers=3&max_remote_nodes=48');
       try{
         const vr = await fetch(v1Url);
@@ -8723,10 +8836,10 @@ async function fetchGraphPayload(){
         }
       }catch(_){}
     }
-  }
-  const r = await fetch(apiUrl('graph'));
-  if(!r.ok) throw new Error('graph fetch HTTP ' + r.status);
-  return await r.json();
+    const r = await fetch(apiUrl('graph'));
+    if(!r.ok) throw new Error('graph fetch HTTP ' + r.status);
+    return await r.json();
+  });
 }
 
 function normalizeGraphPayload(d){
@@ -9107,7 +9220,7 @@ function toggle25DMode(){
   renderLayerStackLegend();
   if(graphInitialized){
     if(isThemeWorkspace()) reloadThemeData(false);
-    else refreshGraph();
+    else refreshGraph({ force: true });
   }
 }
 
@@ -9122,7 +9235,7 @@ async function rejectCrossLayerBridge(bridgeId){
     if(res.ok){
       if(window.ClaireUi && typeof window.ClaireUi.toast === 'function') window.ClaireUi.toast(tr('ws.graph.bridge_hidden_done'), 'ok');
       closeEdgeProofCard();
-      refreshGraph();
+      refreshGraph({ force: true });
     }else if(window.ClaireUi && typeof window.ClaireUi.toast === 'function'){
       window.ClaireUi.toast(tr('ws.graph.bridge_hide_failed'), 'danger');
     }

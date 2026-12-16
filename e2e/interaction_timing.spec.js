@@ -4,7 +4,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
-const { authenticateOwner, watchErrors } = require('./support/console_pages');
+const { authenticateOwner, authenticateWithCookie, watchErrors } = require('./support/console_pages');
 
 test.use({ serviceWorkers: 'block' });
 
@@ -161,6 +161,126 @@ test('a request that is slow shows the progress bar in 250 ms and hides it after
   expect(click.ack_ms).toBeLessThanOrEqual(250);
   expect(click.slowest_ms).toBeGreaterThanOrEqual(600);
   expect(click.duration_ms).toBeGreaterThanOrEqual(click.slowest_ms);
+  expect(statuses.every((status) => status === 200)).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test('a click that triggers fetch() without reading the response body finishes quickly without sticking the progress bar', async ({ page }) => {
+  const errors = watchErrors(page);
+  const statuses = await collectBeacons(page);
+  await authenticateWithCookie(page, 'e2e-owner-token-0123456789abcdef', '/');
+  await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
+  await openMcpTab(page);
+
+  const bar = page.locator('.claire-interaction-progress');
+  await expect(bar).toBeHidden();
+
+  await page.evaluate((url) => {
+    const fastBtn = document.createElement('button');
+    fastBtn.id = 'test-unread-body-btn';
+    fastBtn.type = 'button';
+    fastBtn.textContent = 'Unread fetch';
+    fastBtn.addEventListener('click', async () => {
+      const r = await fetch(url);
+      fastBtn.dataset.status = String(r.status);
+    });
+    document.body.appendChild(fastBtn);
+
+    const slowBtn = document.createElement('button');
+    slowBtn.id = 'test-slow-unread-body-btn';
+    slowBtn.type = 'button';
+    slowBtn.textContent = 'Slow unread fetch';
+    slowBtn.addEventListener('click', async () => {
+      const r = await fetch(url);
+      slowBtn.dataset.status = String(r.status);
+    });
+    document.body.appendChild(slowBtn);
+  }, TELEMETRY_PATH);
+
+  const fastBtn = page.locator('#test-unread-body-btn');
+  const fastAnswer = page.waitForResponse((r) => new URL(r.url()).pathname === TELEMETRY_PATH);
+  await fastBtn.click();
+  await fastAnswer;
+  await expect(fastBtn).toHaveAttribute('data-status', '200');
+  await expect(bar).toBeHidden();
+  expect(await fastBtn.getAttribute('aria-busy')).toBeNull();
+
+  const fastClick = await waitForRecord(page, (r) => r.kind === 'click' && r.control === 'button#test-unread-body-btn');
+  expect(fastClick).toMatchObject({ page: '/admin/audit', slowest_method: 'GET', slowest_path: TELEMETRY_PATH });
+  expect(fastClick.requests).toBeGreaterThanOrEqual(1);
+  expect(fastClick.duration_ms).toBeGreaterThanOrEqual(fastClick.ack_ms);
+  expect(fastClick.duration_ms).toBeLessThan(250);
+
+  await page.route((u) => u.pathname === TELEMETRY_PATH, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    await route.continue();
+  });
+
+  const slowBtn = page.locator('#test-slow-unread-body-btn');
+  const slowAnswer = page.waitForResponse((r) => new URL(r.url()).pathname === TELEMETRY_PATH);
+  await slowBtn.click();
+  await expect(bar).toBeVisible();
+  await expect(slowBtn).toHaveAttribute('aria-busy', 'true');
+  await slowAnswer;
+  await expect(slowBtn).toHaveAttribute('data-status', '200');
+  await expect(bar).toBeHidden();
+  expect(await slowBtn.getAttribute('aria-busy')).toBeNull();
+
+  const slowClick = await waitForRecord(page, (r) => r.kind === 'click' && r.control === 'button#test-slow-unread-body-btn');
+  expect(slowClick.slowest_ms).toBeGreaterThanOrEqual(200);
+  expect(slowClick.duration_ms).toBeGreaterThanOrEqual(slowClick.slowest_ms);
+  expect(slowClick.duration_ms).toBeLessThan(1500);
+  expect(statuses.every((status) => status === 200)).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test('workspace docitem click and confirmMatrixView finish without 30s stall or duplicate graph/documents burst', async ({ page }) => {
+  const errors = watchErrors(page);
+  const statuses = await collectBeacons(page);
+  await authenticateWithCookie(page, 'e2e-owner-token-0123456789abcdef', '/');
+  await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
+  const firstDoc = page.locator('#doclist .docitem').first();
+  await expect(firstDoc).toBeVisible();
+
+  const bar = page.locator('.claire-interaction-progress');
+  const seenPromise = page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith('/document/seen'));
+  await firstDoc.click();
+  await seenPromise;
+  await expect(bar).toBeHidden();
+  const docClick = await waitForRecord(page, (r) => r.kind === 'click' && r.control === 'div.docitem');
+  expect(docClick.duration_ms).toBeLessThan(1500);
+
+  // Simulate returning from ingest matrix view and confirming via #matrix-confirm-btn.
+  await page.evaluate(() => {
+    suspendGraphForIngest();
+    setCenterView('matrix', { pushHistory: false });
+  });
+  const confirmBtn = page.locator('#matrix-confirm-btn');
+  await expect(confirmBtn).toBeVisible();
+
+  const burst = { purge: 0, docs: 0, graph: 0 };
+  page.on('request', (req) => {
+    const p = new URL(req.url()).pathname;
+    if (p.endsWith('/document/matrix/purge')) burst.purge += 1;
+    else if (p.endsWith('/documents')) burst.docs += 1;
+    else if (p.endsWith('/graph')) burst.graph += 1;
+  });
+
+  const purgePromise = page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith('/document/matrix/purge'));
+  await confirmBtn.click();
+  await purgePromise;
+  await expect(bar).toBeHidden();
+  expect(await confirmBtn.getAttribute('aria-busy')).toBeNull();
+  // Triggering concurrent/burst unforced refreshGraph() calls in the same window must coalesce rather than burst.
+  await page.evaluate(() => { refreshGraph(); refreshGraph(); });
+  await page.waitForTimeout(300);
+
+  expect(burst.purge).toBe(1);
+  expect(burst.graph).toBeLessThanOrEqual(1);
+  expect(burst.docs).toBeLessThanOrEqual(3);
+
+  const confirmClick = await waitForRecord(page, (r) => r.kind === 'click' && r.control === 'button#matrix-confirm-btn');
+  expect(confirmClick.duration_ms).toBeLessThan(1500);
   expect(statuses.every((status) => status === 200)).toBe(true);
   expect(errors).toEqual([]);
 });
