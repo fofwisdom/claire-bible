@@ -999,3 +999,20 @@ dialog:modal { overscroll-behavior: contain; }
   .synd-mediate-compare, .synd-wv-control-row { grid-template-columns: 1fr; }
   .synd-wv-unjudged-row, .synd-wv-row-item { flex-direction: column; align-items: stretch; }
 }
+/* Syndication audience selector, visibility filter pills, and visibility badges (Wave 2) */
+.synd-vis-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 12px; border-bottom: 1px solid var(--border); background: var(--panel-bg); }
+.synd-vis-filters[hidden] { display: none; }
+.synd-vis-pill { padding: 3px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--card-bg); color: var(--muted); font: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.synd-vis-pill:hover { color: var(--fg); background: var(--hover); }
+.synd-vis-pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.synd-vis-pill.is-active { border-color: var(--accent); background: var(--active); color: var(--accent); }
+.synd-vis-badge { font-weight: 600; }
+.synd-vis-badge.is-followers { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.synd-vis-badge.is-direct { border-color: color-mix(in srgb, var(--warn, #9a6700) 45%, var(--border)); color: var(--warn, #9a6700); background: color-mix(in srgb, var(--warn, #9a6700) 12%, transparent); }
+.synd-vis-badge.is-kb { border-color: color-mix(in srgb, var(--accent2) 45%, var(--border)); color: var(--accent2); background: color-mix(in srgb, var(--accent2) 12%, transparent); }
+.synd-compose-kb-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; font-size: 11.5px; }
+.synd-compose-ceiling-hint { margin-top: 4px; color: var(--accent); font-weight: 600; }
+.synd-direct-field { position: relative; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+@media (forced-colors: active) {
+  .synd-vis-pill.is-active, .synd-vis-badge { forced-color-adjust: none; border-color: Highlight; background: Canvas; color: CanvasText; }
+}

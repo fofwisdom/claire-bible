@@ -38,7 +38,11 @@ export function assembleFederationBuilder(deps: FederationAssemblyDeps): Federat
       const value = upstream.headers.get(name);
       if (value !== null) headers.set(name, value);
     }
-    headers.set("cache-control", "public, max-age=31536000, immutable");
+    if (upstream.status === 200) {
+      headers.set("cache-control", "public, max-age=31536000, immutable");
+    } else {
+      headers.set("cache-control", "private, no-store");
+    }
     headers.set("x-content-type-options", "nosniff");
     return new Response(method === "HEAD" ? null : upstream.body, { status: upstream.status, headers });
   });

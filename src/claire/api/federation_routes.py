@@ -64,12 +64,17 @@ from ..store import federation_notes as notes_store
 from ..store import federation_opinions as opinions_store
 from ..store import federation_polls as polls_store
 from ..store import federation_quotes as quotes_store
+from ..store import kb_collab
+from ..store import translations as translations_store
 from ..store.media import MediaStoreError, RangeParseError, get_media_store
 from ..store.secrets import get_secret_service
+from ..translation import published as published_translations
+from ..translation import scripts as translation_scripts
 from ..i18n import catalog as i18n_catalog
 from ..i18n.resolver import resolve_bot_locale
 from ..i18n.locales import LocaleCode
 from ..notifications import events as notification_events
+from . import usercontent
 from .collections import parse_collection_query
 
 __all__ = [
@@ -80,8 +85,12 @@ __all__ = [
     "ActorFeaturedResponse",
     "ActorFeaturedTagsResponse",
     "ActorOutboxResponse",
+    "AuthorizeObjectRequest",
+    "AuthorizeObjectResponse",
     "FeaturedItem",
     "FeaturedTagItem",
+    "KbInboxEventRequest",
+    "KbInboxEventResponse",
     "ObjectRecord",
     "OutboxAckRequest",
     "OutboxAckResponse",
@@ -111,7 +120,9 @@ __all__ = [
     "PrivateBlockedItem",
     "PrivateBlockedRequest",
     "PrivateBlockedResponse",
+    "PublishedTranslation",
     "REPORT_ITEMS_MAX",
+    "ReceivedTranslation",
     "SERVER_UNAVAILABLE",
     "ServerContactsRequest",
     "ServerContactsResponse",
@@ -127,7 +138,7 @@ __all__ = [
 ]
 
 # ``major.minor``. Claire refuses a sidecar that has a different major version.
-CONTRACT_VERSION = "1.40"
+CONTRACT_VERSION = "1.41"
 SOFTWARE_NAME = "claire-bible"
 HEARTBEAT_FILE = Path("run") / "federation_heartbeat.json"
 SERVER_ACTOR_ID = "server"
@@ -750,6 +761,34 @@ class TimelineAttachment(_Sealed):
     duration: float | None = Field(default=None, ge=0.0)
 
 
+class PublishedTranslation(_Sealed):
+    """One FEP-22cd translation attached to a public ``NoteRecord`` or ``ObjectRecord`` (contract 1.41)."""
+
+    language: str = Field(min_length=2, max_length=64)
+    name: str | None = Field(default=None, max_length=4096)
+    summary: str | None = Field(default=None, max_length=16384)
+    content_html: str = Field(default="", max_length=2 * 1024 * 1024)
+    poll_options: list[str] = Field(default_factory=list, max_length=32)
+    attachment_names: list[str | None] = Field(default_factory=list, max_length=64)
+    translator_iri: str = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
+    source_updated: str = Field(min_length=1, max_length=64)
+    url: str | None = Field(default=None, max_length=_MAX_IRI_LENGTH)
+
+
+class ReceivedTranslation(_Sealed):
+    """One inbound FEP-22cd or language-map translation on a ``TimelineObject`` (contract 1.41)."""
+
+    language: str = Field(min_length=2, max_length=64)
+    origin: Literal["fep22cd", "langmap"]
+    translator_iri: str | None = Field(default=None, max_length=_MAX_IRI_LENGTH)
+    source_updated: str | None = Field(default=None, max_length=64)
+    name: str | None = Field(default=None, max_length=4096)
+    summary: str | None = Field(default=None, max_length=16384)
+    content_html: str = Field(default="", max_length=2 * 1024 * 1024)
+    poll_options: list[str] = Field(default_factory=list, max_length=32)
+    attachment_names: list[str | None] = Field(default_factory=list, max_length=64)
+
+
 class TimelineObject(_Sealed):
     """The normal form of one remote object (FEDERATION_REMOTE_READING_DESIGN.md Section 6.3). The times are Unix seconds, as in the other shapes of this contract. ``content_html`` is the raw HTML of the remote server."""
 
@@ -774,6 +813,11 @@ class TimelineObject(_Sealed):
     quote_authorized: bool | None
     # Contract 1.35 (unit FNU2d): Question poll data, or ``None`` for non-poll objects.
     poll: PollData | None = None
+    # Contract 1.41 (unit FNU6): audience visibility and inbound FEP-22cd / langmap translations.
+    visibility: Literal["public", "followers", "direct", "kb"] = "public"
+    target_kb_iri: str | None = Field(default=None, max_length=_MAX_IRI_LENGTH)
+    direct_recipients: list[Annotated[str, Field(min_length=1, max_length=_MAX_IRI_LENGTH)]] = Field(default_factory=list, max_length=64)
+    translations: list[ReceivedTranslation] = Field(default_factory=list, max_length=16)
 
 
 class TimelineEventRequest(_Sealed):
@@ -781,7 +825,7 @@ class TimelineEventRequest(_Sealed):
 
     ``Create`` and ``Update``: ``object`` is the object of the activity, and its author is ``actor``. ``Announce``: ``object`` is the object that the sidecar fetched, and ``announced_by`` is the profile of ``actor``. ``Delete``: ``object_iri`` is the deleted object. ``Undo``: an ``Undo(Announce)``, and ``object_iri`` is the object of the ``Announce``.
 
-    ``public`` is ``False`` for an object without the public collection in ``to`` or ``cc``; then ``object`` is ``None``, because Claire stores no such object. ``public`` is ``None`` for ``Delete`` and ``Undo``. ``parents`` is the reply chain of ``object``, nearest parent first (Section 6.5 rule 2).
+    ``public`` is ``False`` for an object without the public collection in ``to`` or ``cc``. ``public`` is ``None`` for ``Delete`` and ``Undo``. ``parents`` is the reply chain of ``object``, nearest parent first (Section 6.5 rule 2).
 
     Contract 1.4 (unit FP4-8): ``actor_type`` is the type of ``actor`` (``None`` for a type outside the list). ``mentioned`` has the actors of this server that the object of a ``Create`` mentions (a ``Mention`` tag) or addresses (``to``, ``cc``). ``in_reply_to`` is the reply target of the object; it is also given when ``object`` is ``None``.
     """
@@ -798,7 +842,38 @@ class TimelineEventRequest(_Sealed):
     actor_type: Literal["Person", "Group", "Service", "Application", "Organization"] | None
     mentioned: list[Annotated[str, Field(min_length=1, max_length=_MAX_IRI_LENGTH)]] = Field(max_length=MENTIONED_MAX)
     in_reply_to: str | None = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
+    relayed_by_kb_iri: str | None = Field(default=None, min_length=1, max_length=_MAX_IRI_LENGTH)
     verified_by: Literal["http-signature", "ld-signature", "object-integrity-proof"]
+
+
+class AuthorizeObjectRequest(_Sealed):
+    """Authorization check for an ActivityPub object or note GET (contract 1.41)."""
+
+    object_public_id: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
+    signer_actor_iri: str | None = Field(default=None, min_length=1, max_length=_MAX_IRI_LENGTH)
+
+
+class AuthorizeObjectResponse(_Sealed):
+    allowed: bool
+    public: bool
+
+
+class KbInboxEventRequest(_Sealed):
+    """One non-KF note activity delivered to a local shared KB actor inbox (Decision 2B, contract 1.41)."""
+
+    kb_number: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
+    activity_type: Literal["Create", "Update", "Delete"]
+    activity_id: str = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
+    signer_actor_iri: str = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
+    object: TimelineObject | None = None
+    deleted_iri: str | None = Field(default=None, min_length=1, max_length=_MAX_IRI_LENGTH)
+    verified_oip: bool = False
+
+
+class KbInboxEventResponse(_Sealed):
+    accepted: bool
+    reason: Literal["kb_not_found", "invalid_actor", "blocked_domain", "not_member", "invalid_object", "too_large"] | None = None
+    relay_recipients: list[str] = Field(default_factory=list)
 
 
 class TimelineNotice(_Sealed):
@@ -863,6 +938,7 @@ class ObjectRecord(_Sealed):
     plus_one_score: int = Field(ge=0)
     portable_did: str | None = None
     portable_path: str | None = None
+    translations: list[PublishedTranslation] = Field(default_factory=list)
 
 
 class PortableResolveResponse(_Sealed):
@@ -1264,11 +1340,21 @@ def _document_language(document: Any) -> str | None:
     return None
 
 
+def _verified_text_language(text: str | None, doc_lang: str | None) -> str | None:
+    """Verify ``doc_lang`` (or Korean fallback) against ``text`` using ``translation.scripts``; return ``None`` when uncertain."""
+    plain = re.sub(r"<[^>]+>", " ", text or "").strip()
+    if not plain or not translation_scripts.has_letters(plain):
+        return doc_lang
+    candidates = ([doc_lang] if doc_lang else []) + ["ko"]
+    return translation_scripts.first_possible(plain, candidates)
+
+
 def published_text_languages(document: Any, *, body: str | None, summary: str | None) -> tuple[str | None, str | None]:
     """Return ``(name_language, content_language)`` for the text of a published object that is not withdrawn (contract 1.27). ``body`` is the rendition body that gives the title, and ``summary`` is the summary of the object, or ``None`` when the document has none. The function has no I/O: the cards of User Home call it with the document row that they have."""
     doc_lang = _document_language(document)
-    name_language = "ko" if renditions_store.body_title(body) else doc_lang
-    content_language = "ko" if summary is not None else name_language
+    body_title = renditions_store.body_title(body)
+    name_language = _verified_text_language(body_title, doc_lang) if body_title else doc_lang
+    content_language = _verified_text_language(summary, doc_lang) if summary is not None else name_language
     return name_language, content_language
 
 
@@ -1423,8 +1509,8 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             client = _client()
             try:
                 placeholders = ",".join("?" * len(actor_ids))
-                top_notes = client.execute(f"SELECT COUNT(*) FROM federation_notes WHERE account_id IN ({placeholders}) AND deleted_at IS NULL AND in_reply_to_iri IS NULL", tuple(actor_ids)).fetchone()[0]
-                reply_notes = client.execute(f"SELECT COUNT(*) FROM federation_notes WHERE account_id IN ({placeholders}) AND deleted_at IS NULL AND in_reply_to_iri IS NOT NULL", tuple(actor_ids)).fetchone()[0]
+                top_notes = client.execute(f"SELECT COUNT(*) FROM federation_notes WHERE account_id IN ({placeholders}) AND deleted_at IS NULL AND visibility='public' AND in_reply_to_iri IS NULL", tuple(actor_ids)).fetchone()[0]
+                reply_notes = client.execute(f"SELECT COUNT(*) FROM federation_notes WHERE account_id IN ({placeholders}) AND deleted_at IS NULL AND visibility='public' AND in_reply_to_iri IS NOT NULL", tuple(actor_ids)).fetchone()[0]
                 local_posts += int(top_notes)
                 local_comments = int(reply_notes)
             finally:
@@ -1800,6 +1886,17 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             client.close()
         return None if note is None or note.deleted_at is not None else note.account_id
 
+    def _public_note_owner(public_id: int | None) -> int | None:
+        """The account of an own public note that is not deleted, or ``None``."""
+        if public_id is None:
+            return None
+        client = client_db.connect_client_existing(client_db.client_db_path(settings.db_file), readonly=True)
+        try:
+            note = notes_store.get_note(client, public_id)
+        finally:
+            client.close()
+        return None if note is None or note.deleted_at is not None or note.visibility != "public" else note.account_id
+
     async def inbox_event(request: Request) -> Response:
         try:
             event = InboxEventRequest.model_validate_json(await request.body())
@@ -1928,7 +2025,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
 
     def _timeline_reply_forwards(store: accounts_store.AccountStore, client: Any, origin: str, event: TimelineEventRequest, obj: TimelineObject, actor_ids: list[int]) -> list[str]:
         """Return active local actor public IDs that should forward this public reply ``Create`` to followers (FN7c)."""
-        if event.type != "Create" or not obj.in_reply_to:
+        if event.type != "Create" or not obj.in_reply_to or obj.visibility != "public":
             return []
 
         def _public_local_owner(object_iri: str) -> int | None:
@@ -1941,7 +2038,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                 theme = store.conn.execute("SELECT is_public FROM knowledge_bases WHERE id=?", (obj_row.kb_id,)).fetchone()
                 doc = dbm.get_document_row(store.conn, obj_row.document_id, kb_id=obj_row.kb_id)
                 return int(obj_row.account_id) if theme is not None and theme["is_public"] and doc is not None and not doc["hidden"] else None
-            return _note_owner(public_id)
+            return _public_note_owner(public_id)
 
         targets: set[int] = set()
         direct_owner = _public_local_owner(obj.in_reply_to)
@@ -1970,65 +2067,168 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             forwards.append(public_id)
         return forwards
 
+    def _sanitize_received_translations(translations: list[ReceivedTranslation]) -> list[dict[str, Any]]:
+        cleaned: list[dict[str, Any]] = []
+        for tr in translations[:16]:
+            if len((tr.content_html or "").encode("utf-8")) > 64 * 1024:
+                continue
+            cleaned.append(
+                {
+                    "language": tr.language,
+                    "origin": tr.origin,
+                    "translator_iri": tr.translator_iri,
+                    "source_updated": tr.source_updated,
+                    "name": tr.name,
+                    "summary": tr.summary,
+                    "content_html": usercontent.sanitize_remote_html(tr.content_html or ""),
+                    "poll_options": list(tr.poll_options),
+                    "attachment_names": list(tr.attachment_names),
+                }
+            )
+        return cleaned
+
     def _decide_timeline(store: accounts_store.AccountStore, client: Any, origin: str, event: TimelineEventRequest) -> TimelineEventResponse:
-        """Apply one timeline event to ``client.db`` and return the decision (Sections 6.1 to 6.5). The caller commits ``client``."""
+        """Apply one timeline event to ``client.db`` and return the decision (Sections 6.1 to 6.5 and contract 1.41). The caller commits ``client``."""
 
         def answer(decision: Any, reason: Any, items: int = 0, notices: list[TimelineNotice] | None = None, forwards: list[str] | None = None) -> TimelineEventResponse:
             return TimelineEventResponse(decision=decision, reason=reason, items=items, notices=notices or [], forward_actor_public_ids=forwards or [])
 
         conn = store.conn
-        refusal = inbound_peer_refusal(conn, settings.db_file, origin, event.actor, now=now())
+        when = now()
+        refusal = inbound_peer_refusal(conn, settings.db_file, origin, event.actor, now=when)
         if refusal is not None:
             return answer("rejected", refusal)
         actor_iri = event.actor.iri
         if event.type == "Delete":
             # Fedify verified that the activity comes from ``actor``. Only the author deletes an item.
             removed = client_store.delete_timeline_items(client, event.object_iri, actor_iri)
-            # Quotes (unit FP4-9Q, RT9). The author of a quoted object deleted its QuoteAuthorization: the quote of each own note with that authorization becomes ``revoked``. This is the only way to that state: Claire never reads it from a lookup.
-            revoked = quotes_store.revoke_note_quotes(client, event.object_iri, actor_iri, now=now())
-            # The quoting actor deleted its object: its requests for own objects go.
+            if removed == 0 and event.relayed_by_kb_iri:
+                rows = client.execute("SELECT id, target_kb_iri FROM federation_timeline_items WHERE object_iri=? AND visibility='kb'", (event.object_iri,)).fetchall()
+                relay_row_ids = [int(r[0]) for r in rows if r[1] and portable.same_actor_id(str(r[1]), event.relayed_by_kb_iri, conn=conn, origin=origin) and portable.same_actor_id(actor_iri, event.relayed_by_kb_iri, conn=conn, origin=origin)]
+                if relay_row_ids:
+                    placeholders = ",".join("?" * len(relay_row_ids))
+                    client.execute(f"DELETE FROM federation_timeline_items WHERE id IN ({placeholders})", tuple(relay_row_ids))
+                    removed = len(relay_row_ids)
+                    if client.execute("SELECT 1 FROM federation_timeline_items WHERE object_iri=? LIMIT 1", (event.object_iri,)).fetchone() is None:
+                        translations_store.delete_remote(client, event.object_iri)
+                        translations_store.delete_private_note(client, event.object_iri)
+            revoked = quotes_store.revoke_note_quotes(client, event.object_iri, actor_iri, now=when)
             quotes_store.remove_requests_of_object(client, event.object_iri, actor_iri)
-            # The author deleted a post that is an opinion of an own object (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.11 C4).
             removed += opinions_store.delete_opinion(client, event.object_iri, actor_iri)
             return answer("accepted", None, removed) if removed or revoked else answer("ignored", "no_item")
         if event.type == "Undo":
             removed = client_store.delete_announced_items(client, event.object_iri, actor_iri)
             return answer("accepted", None, removed) if removed else answer("ignored", "no_item")
-        if event.public is not True:
-            # Claire has no visibility model for an object that is not public (Section 6.2 rule 2). An item that the author changed to not public goes.
-            removed = (client_store.delete_timeline_items(client, event.object_iri, actor_iri) + opinions_store.delete_opinion(client, event.object_iri, actor_iri)) if event.type == "Update" else 0
-            return answer("ignored", "not_public", removed, _private_notices(store, client, origin, event) if event.type == "Create" else None)
+
         obj = event.object
-        if obj is None or obj.object_iri != event.object_iri:
+        if event.type == "Announce" and (event.public is not True or (obj is not None and obj.visibility != "public")):
+            return answer("ignored", "not_public")
+        if obj is None:
+            if event.public is not True:
+                removed = (client_store.delete_timeline_items(client, event.object_iri, actor_iri) + opinions_store.delete_opinion(client, event.object_iri, actor_iri)) if event.type == "Update" else 0
+                return answer("ignored", "not_public", removed)
             return answer("rejected", "invalid_object")
-        if event.type != "Announce" and obj.author.iri != actor_iri:
+        if obj.object_iri != event.object_iri:
             return answer("rejected", "invalid_object")
+        if event.public is True and obj.visibility != "public":
+            return answer("rejected", "invalid_object")
+        if event.public is False and obj.visibility == "public":
+            removed = (client_store.delete_timeline_items(client, event.object_iri, actor_iri) + opinions_store.delete_opinion(client, event.object_iri, actor_iri)) if event.type == "Update" else 0
+            return answer("ignored", "not_public", removed)
+
+        is_kb_relay = obj.visibility == "kb" and bool(event.relayed_by_kb_iri)
+        if is_kb_relay:
+            assert event.relayed_by_kb_iri is not None
+            if not obj.target_kb_iri or not portable.same_actor_id(obj.target_kb_iri, event.relayed_by_kb_iri, conn=conn, origin=origin) or not portable.same_actor_id(actor_iri, event.relayed_by_kb_iri, conn=conn, origin=origin):
+                return answer("rejected", "invalid_object")
+        elif event.type != "Announce" and not portable.same_actor_id(obj.author.iri, actor_iri, conn=conn, origin=origin):
+            return answer("rejected", "invalid_object")
+
         refusal = _object_refusal(conn, origin, obj)
         if refusal is not None:
             return answer("rejected", refusal)
+
         item = obj.model_dump(mode="json")
+        actor_ids = _actor_account_ids(store)
+        blocked_accounts = blocks_store.blocked_account_ids(client, [actor_iri, obj.author.iri], actor_ids)
+        is_public = obj.visibility == "public"
+
+        if is_public:
+            eligible_set = set(client_store.accounts_following_actor(client, actor_iri, actor_ids))
+            mentioned = _mentioned_accounts(store, origin, event, obj, actor_ids) if event.type == "Create" else set()
+            eligible_set |= mentioned
+        elif obj.visibility == "followers":
+            eligible_set = set(client_store.accounts_following_actor(client, obj.author.iri, actor_ids))
+            mentioned = _mentioned_accounts(store, origin, event, obj, actor_ids) if event.type == "Create" else set()
+            eligible_set |= mentioned
+        elif obj.visibility == "direct":
+            mentioned = set()
+            eligible_set = set()
+            for account_id in actor_ids:
+                try:
+                    account = store.get(account_id)
+                except accounts_store.AccountNotFound:
+                    continue
+                aliases = portable.actor_iri_aliases(origin, account.public_id, portable_did=account.portable_did, portable_actor_path=account.portable_actor_path, gateways=account.portable_gateways)
+                if any(portable.same_actor_id(r, alias, conn=conn, origin=origin) for r in obj.direct_recipients for alias in aliases):
+                    eligible_set.add(account_id)
+        else:  # obj.visibility == "kb"
+            mentioned = set()
+            eligible_set = set()
+            if obj.target_kb_iri and (is_kb_relay or portable.same_actor_id(obj.author.iri, obj.target_kb_iri, conn=conn, origin=origin)):
+                grant_rows = conn.execute("SELECT DISTINCT account_id, kb_iri FROM kf_received_grants WHERE revoked_at IS NULL AND published_at<=? AND end_time>?", (when, when)).fetchall()
+                for row in grant_rows:
+                    aid = int(row["account_id"])
+                    if aid in actor_ids and portable.same_actor_id(str(row["kb_iri"]), obj.target_kb_iri, conn=conn, origin=origin):
+                        eligible_set.add(aid)
+
+        accounts = [account_id for account_id in sorted(eligible_set - blocked_accounts) if not moderation.limit_hides(conn, client, account_id=account_id, author_iri=obj.author.iri)]
+
+        sanitized_translations = _sanitize_received_translations(obj.translations)
+
         if event.type == "Update":
-            timeline_changed = client_store.update_timeline_items(client, item=item, now=now())
-            opinion_changed = opinions_store.update_opinion(client, item=item, now=now())
+            if not is_public:
+                opinions_store.delete_opinion(client, event.object_iri, obj.author.iri)
+                translations_store.delete_remote(client, event.object_iri, scope_key="public")
+                if not accounts:
+                    removed = client_store.delete_timeline_items(client, event.object_iri, obj.author.iri)
+                    translations_store.delete_remote(client, event.object_iri)
+                    translations_store.delete_private_note(client, event.object_iri)
+                    return answer("ignored", "not_public", removed)
+                placeholders = ",".join("?" * len(accounts))
+                client.execute(f"DELETE FROM federation_timeline_items WHERE object_iri=? AND author_iri=? AND account_id NOT IN ({placeholders})", (event.object_iri, obj.author.iri, *accounts))
+                client.execute(f"DELETE FROM private_translations WHERE object_iri=? AND account_id NOT IN ({placeholders})", (event.object_iri, *accounts))
+                scope_marks = ",".join("?" * len(accounts))
+                client.execute(
+                    f"DELETE FROM remote_object_translations WHERE object_iri=? AND scope_key LIKE 'account:%' AND scope_key NOT IN ({scope_marks})",
+                    (event.object_iri, *(translations_store.scope_key_for(is_public=False, account_id=aid) for aid in accounts)),
+                )
+            timeline_changed = client_store.update_timeline_items(client, item=item, now=when)
+            opinion_changed = opinions_store.update_opinion(client, item=item, now=when) if is_public else 0
             changed = timeline_changed or opinion_changed
             if changed:
-                _upsert_timeline_actor(client, obj.author, now_ts=now())
+                _upsert_timeline_actor(client, obj.author, now_ts=when)
+                if is_public:
+                    translations_store.put_remote_batch(client, "public", obj.object_iri, sanitized_translations, now=when, prune=True)
+                else:
+                    for aid in accounts:
+                        translations_store.put_remote_batch(
+                            client,
+                            translations_store.scope_key_for(is_public=False, account_id=aid),
+                            obj.object_iri,
+                            sanitized_translations,
+                            now=when,
+                            prune=True,
+                        )
             return answer("accepted", None, timeline_changed or (1 if opinion_changed else 0)) if changed else answer("ignored", "no_item")
 
-        delivered_opinions = _record_delivered_opinions(store, client, origin, obj, item, now()) if event.type == "Create" else 0
-        # ``Create`` and ``Announce``: one item for each account that is an actor and follows the author or the announcer (Section 6.4).
-        actor_ids = _actor_account_ids(store)
-        followers = set(client_store.accounts_following_actor(client, actor_iri, actor_ids))
-        # Section 6.6 rule 1: a public ``Create`` that mentions an account, or that is a reply to an object of an account, is an item for that account, also when the author is not followed.
-        mentioned = _mentioned_accounts(store, origin, event, obj, actor_ids) if event.type == "Create" else set()
-        # The severity ``limit`` (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.3): a post of an author on a limited domain makes no item and no notification for an account that does not follow the author. This applies to a mention, to a reply, and to a boost by a followed account.
-        blocked_accounts = blocks_store.blocked_account_ids(client, [actor_iri, obj.author.iri], actor_ids)
-        accounts = [account_id for account_id in sorted((followers | mentioned) - blocked_accounts) if not moderation.limit_hides(conn, client, account_id=account_id, author_iri=obj.author.iri)]
+        delivered_opinions = _record_delivered_opinions(store, client, origin, obj, item, when) if (is_public and event.type == "Create") else 0
         if not accounts:
             if delivered_opinions:
-                _upsert_timeline_actor(client, obj.author, now_ts=now())
+                _upsert_timeline_actor(client, obj.author, now_ts=when)
+                translations_store.put_remote_batch(client, "public", obj.object_iri, sanitized_translations, now=when, prune=True)
                 return answer("accepted", None, delivered_opinions, forwards=_timeline_reply_forwards(store, client, origin, event, obj, actor_ids))
-            return answer("ignored", "not_followed")
+            return answer("ignored", "not_followed" if obj.visibility in ("public", "followers") else "not_public")
         rate = int(client_store.get_reading_settings(conn)["mention_rate_per_hour"])
         author_host = _peer_host(conn, obj.author.iri, origin)
         announced_by = None
@@ -2041,48 +2241,76 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         for parent in event.parents:
             if parent.object_iri != expected or _object_refusal(conn, origin, parent) is not None:
                 break
+            if parent.visibility != "public" and not (obj.visibility == "kb" and parent.visibility == "kb" and parent.target_kb_iri and obj.target_kb_iri and portable.same_actor_id(parent.target_kb_iri, obj.target_kb_iri, conn=conn, origin=origin)):
+                break
             parents.append(parent)
             expected = parent.in_reply_to
+        followers = set(client_store.accounts_following_actor(client, obj.author.iri, actor_ids))
         made = 0
         limited = 0
         new_mentions: list[int] = []
+        new_directs: list[int] = []
+        stored_accounts: list[int] = []
         for account_id in accounts:
-            mention = account_id in mentioned
-            if mention and account_id not in followers:
+            mention = account_id in mentioned or obj.visibility == "direct"
+            if mention and obj.visibility in ("public", "followers") and account_id not in followers:
                 # Section 6.6 rule 6: the limit applies to the items that only the mention brings, for each remote domain and account.
-                recent = client_store.recent_mention_authors(client, account_id, since=now() - MENTION_RATE_WINDOW_SECONDS)
+                recent = client_store.recent_mention_authors(client, account_id, since=when - MENTION_RATE_WINDOW_SECONDS)
                 if sum(1 for author in recent if _peer_host(conn, author, origin) == author_host) >= rate:
                     limited += 1
                     continue
             in_timeline = True
-            if obj.in_reply_to is not None and not mention:
+            if obj.in_reply_to is not None and not mention and obj.visibility != "kb":
                 # Timeline rule (Section 6.5 rule 3): the parent author is the author, the account itself, or a followed actor.
                 parent_author = parents[0].author.iri if parents else client_store.timeline_item_author(client, account_id, obj.in_reply_to)
                 own_account = store.get(account_id)
                 own_aliases = portable.actor_iri_aliases(origin, own_account.public_id, portable_did=own_account.portable_did, portable_actor_path=own_account.portable_actor_path, gateways=own_account.portable_gateways)
                 in_timeline = _own_object(store, origin, account_id, obj.in_reply_to) or (parent_author is not None and (parent_author == obj.author.iri or parent_author in own_aliases or client_store.is_following(client, account_id, parent_author)))
-            new_item = client_store.upsert_timeline_item(client, account_id=account_id, item=item, announced_by=announced_by, in_timeline=in_timeline, now=now(), mention=mention)
+            new_item = client_store.upsert_timeline_item(client, account_id=account_id, item=item, announced_by=announced_by, in_timeline=in_timeline, now=when, mention=mention)
+            stored_accounts.append(account_id)
             made += new_item
-            if new_item and mention:
-                new_mentions.append(account_id)
+            if new_item:
+                if obj.visibility == "direct":
+                    new_directs.append(account_id)
+                elif account_id in mentioned:
+                    new_mentions.append(account_id)
             for parent in parents:
                 # The chain of this account stops at the first parent that the severity ``limit`` or a personal block hides from it.
                 if moderation.limit_hides(conn, client, account_id=account_id, author_iri=parent.author.iri) or blocks_store.is_actor_blocked(client, account_id, parent.author.iri):
                     break
-                client_store.upsert_timeline_item(client, account_id=account_id, item=parent.model_dump(mode="json"), announced_by=None, in_timeline=False, now=now())
-                _upsert_timeline_actor(client, parent.author, now_ts=now())
+                client_store.upsert_timeline_item(client, account_id=account_id, item=parent.model_dump(mode="json"), announced_by=None, in_timeline=False, now=when)
+                _upsert_timeline_actor(client, parent.author, now_ts=when)
+                if parent.translations:
+                    p_scope = translations_store.scope_key_for(is_public=(parent.visibility == "public"), account_id=account_id)
+                    translations_store.put_remote_batch(client, p_scope, parent.object_iri, _sanitize_received_translations(parent.translations), now=when, prune=True)
+        if stored_accounts or delivered_opinions:
+            if is_public:
+                translations_store.put_remote_batch(client, "public", obj.object_iri, sanitized_translations, now=when, prune=True)
+            else:
+                for aid in stored_accounts:
+                    translations_store.put_remote_batch(
+                        client,
+                        translations_store.scope_key_for(is_public=False, account_id=aid),
+                        obj.object_iri,
+                        sanitized_translations,
+                        now=when,
+                        prune=True,
+                    )
         if made or delivered_opinions:
-            _upsert_timeline_actor(client, obj.author, now_ts=now())
+            _upsert_timeline_actor(client, obj.author, now_ts=when)
             if event.announced_by is not None:
-                _upsert_timeline_actor(client, event.announced_by, now_ts=now())
+                _upsert_timeline_actor(client, event.announced_by, now_ts=when)
         if new_mentions:
             # The label is the handle of the author when the object gives it: an actor of this server (RD30) has a number in its address, not a name.
             notification_events.ap_mention(settings.db_file, account_ids=new_mentions, actor_iri=obj.author.iri, actor_label=(obj.author.handle or "").lstrip("@") or None)
+        if new_directs:
+            notification_events.ap_private_message(settings.db_file, account_ids=new_directs, actor_iri=obj.author.iri)
         if limited == len(accounts):
             if delivered_opinions:
                 return answer("accepted", None, delivered_opinions, forwards=_timeline_reply_forwards(store, client, origin, event, obj, actor_ids))
             return answer("ignored", "rate_limited")
-        return answer("accepted", None, made or delivered_opinions, forwards=_timeline_reply_forwards(store, client, origin, event, obj, actor_ids))
+        forwards = _timeline_reply_forwards(store, client, origin, event, obj, actor_ids) if is_public else []
+        return answer("accepted", None, made or delivered_opinions, forwards=forwards)
 
     async def timeline_event(request: Request) -> Response:
         try:
@@ -2485,7 +2713,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                     return refuse("context_fetch_off")
                 # The same rules as for a ``Create`` (Section 6.2): a permitted remote address, no blocked domain for the author and the object host, and the size limits. The limit of one task applies to each request.
                 # The severity ``limit``: a context item of an author that the account does not follow is not stored (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.3).
-                permitted_objs = [obj for obj in body.objects[: int(reading["context_max_items"])] if _object_refusal(store.conn, origin, obj) is None and not moderation.limit_hides(store.conn, client, account_id=task.account_id, author_iri=obj.author.iri)]
+                permitted_objs = [obj for obj in body.objects[: int(reading["context_max_items"])] if obj.visibility == "public" and _object_refusal(store.conn, origin, obj) is None and not moderation.limit_hides(store.conn, client, account_id=task.account_id, author_iri=obj.author.iri)]
                 permitted = [obj.model_dump(mode="json") for obj in permitted_objs]
                 stored, linked = client_store.store_context_objects(client, account_id=task.account_id, item_id=task.ref_id, objects=permitted, now=now())
                 for obj in permitted_objs:
@@ -2572,11 +2800,15 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             settings_lang = getattr(settings, "ui_lang", None)
             name, summary, html = published_object_text(conn, obj, template=template, share_url=share_url, settings_lang=settings_lang)
             name_language, content_language = _published_object_languages(conn, obj, document=document, body=body, summary=summary, settings_lang=settings_lang)
-            withdrawn = obj.withdrawn_at is not None
             account = _ensure_portable_identity(account)
+            withdrawn = obj.withdrawn_at is not None
             client = _client()
             try:
                 reactions = client_store.count_object_reactions(client, [public_id])[public_id]
+                translations = [] if withdrawn else [
+                    PublishedTranslation.model_validate(item)
+                    for item in published_translations.published_object_translations(conn, client, origin=origin, public_id=public_id, part="post", settings_lang=settings_lang)
+                ]
             finally:
                 client.close()
             source_key = document["source_key"] if "source_key" in document.keys() else None
@@ -2607,6 +2839,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                 plus_one_score=marks["score"],
                 portable_did=account.portable_did,
                 portable_path=(obj.portable_path if rendition_object is None else None) or (portable.default_portable_object_path(public_id) if account.portable_did else None),
+                translations=translations,
             )
         finally:
             store.conn.close()
@@ -2629,8 +2862,8 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         # The outbox collection is the union of the published documents and the own notes, in the sequence of the object number (RT7, unit FP4-9).
         client = _client()
         try:
-            total += notes_store.count_notes(client, account.id)
-            notes = notes_store.list_notes(client, account.id, limit=query.limit, max_id=query.max_id, min_id=query.min_id, since_id=query.since_id)
+            total += notes_store.count_notes(client, account.id, public_only=True)
+            notes = notes_store.list_notes(client, account.id, limit=query.limit, max_id=query.max_id, min_id=query.min_id, since_id=query.since_id, public_only=True)
         finally:
             client.close()
         # With min_id the two pages are the oldest objects above the cursor; if not, they are the newest ones.
@@ -2674,7 +2907,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         if client_db.client_db_path(settings.db_file).is_file():
             client = _client()
             try:
-                rows = client.execute("SELECT tags_json FROM federation_notes WHERE account_id=? AND deleted_at IS NULL", (account.id,)).fetchall()
+                rows = client.execute("SELECT tags_json FROM federation_notes WHERE account_id=? AND deleted_at IS NULL AND visibility='public'", (account.id,)).fetchall()
             finally:
                 client.close()
             for (raw_tags,) in rows:
@@ -2942,6 +3175,174 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                 client.close()
             conn.close()
 
+    async def authorize_object(request: Request) -> Response:
+        try:
+            body = AuthorizeObjectRequest.model_validate_json(await request.body())
+        except ValidationError:
+            return _error(400, "invalid_request")
+        origin = _runtime().public_origin
+
+        def _check() -> AuthorizeObjectResponse:
+            try:
+                public_id = ids.parse_public_id(body.object_public_id)
+            except ValueError:
+                return AuthorizeObjectResponse(allowed=False, public=False)
+            store = _open_store()
+            client = _client() if client_db.client_db_path(settings.db_file).is_file() else None
+            try:
+                actor_ids = set(_actor_account_ids(store))
+                owning = federation_store.owning_object(store.conn, public_id)
+                if owning is not None:
+                    obj_row, rend_row = owning
+                    if obj_row.account_id not in actor_ids:
+                        return AuthorizeObjectResponse(allowed=False, public=False)
+                    theme = store.conn.execute("SELECT is_public FROM knowledge_bases WHERE id=?", (obj_row.kb_id,)).fetchone()
+                    doc = dbm.get_document_row(store.conn, obj_row.document_id, kb_id=obj_row.kb_id)
+                    if theme is None or not theme["is_public"] or doc is None or doc["hidden"]:
+                        return AuthorizeObjectResponse(allowed=False, public=False)
+                    if rend_row is not None and renditions_store.get_rendition(store.conn, obj_row.document_id, obj_row.kb_id, rend_row.template) is None:
+                        return AuthorizeObjectResponse(allowed=False, public=False)
+                    return AuthorizeObjectResponse(allowed=True, public=True)
+                if client is None:
+                    return AuthorizeObjectResponse(allowed=False, public=False)
+                note = notes_store.get_note(client, public_id)
+                if note is None or note.deleted_at is not None or note.account_id not in actor_ids:
+                    return AuthorizeObjectResponse(allowed=False, public=False)
+                if note.visibility == "public":
+                    return AuthorizeObjectResponse(allowed=True, public=True)
+                signer = body.signer_actor_iri
+                if not signer:
+                    return AuthorizeObjectResponse(allowed=False, public=False)
+                try:
+                    author_acc = store.get(note.account_id)
+                except accounts_store.AccountNotFound:
+                    return AuthorizeObjectResponse(allowed=False, public=False)
+                author_aliases = portable.actor_iri_aliases(origin, author_acc.public_id, portable_did=author_acc.portable_did, portable_actor_path=author_acc.portable_actor_path, gateways=author_acc.portable_gateways)
+                if any(portable.same_actor_id(signer, alias, conn=store.conn, origin=origin) for alias in author_aliases):
+                    return AuthorizeObjectResponse(allowed=True, public=False)
+                if blocks_store.is_actor_blocked(client, note.account_id, signer):
+                    return AuthorizeObjectResponse(allowed=False, public=False)
+                if note.visibility == "followers":
+                    for (follower_iri,) in store.conn.execute("SELECT actor_iri FROM federation_followers WHERE account_id=?", (note.account_id,)).fetchall():
+                        if portable.same_actor_id(signer, str(follower_iri), conn=store.conn, origin=origin):
+                            return AuthorizeObjectResponse(allowed=True, public=False)
+                    for m in note.mentions:
+                        miri = m.get("iri") if isinstance(m, dict) else None
+                        if miri and portable.same_actor_id(signer, str(miri), conn=store.conn, origin=origin):
+                            return AuthorizeObjectResponse(allowed=True, public=False)
+                    return AuthorizeObjectResponse(allowed=False, public=False)
+                if note.visibility == "direct":
+                    if any(portable.same_actor_id(signer, r, conn=store.conn, origin=origin) for r in note.direct_recipients):
+                        return AuthorizeObjectResponse(allowed=True, public=False)
+                    return AuthorizeObjectResponse(allowed=False, public=False)
+                when = now()
+                if note.target_kb_id is not None:
+                    kb_row = store.conn.execute("SELECT number FROM knowledge_bases WHERE id=? AND is_personal=0", (note.target_kb_id,)).fetchone()
+                    if kb_row is None or kb_row["number"] is None:
+                        return AuthorizeObjectResponse(allowed=False, public=False)
+                    kb_num = int(kb_row["number"])
+                    if portable.same_actor_id(signer, f"{origin.rstrip('/')}/ap/kb/{kb_num}", conn=store.conn, origin=origin):
+                        return AuthorizeObjectResponse(allowed=True, public=False)
+                    for (member_aid,) in store.conn.execute("SELECT account_id FROM kb_memberships WHERE kb_id=? AND state='active'", (note.target_kb_id,)).fetchall():
+                        try:
+                            m_acc = store.get(int(member_aid))
+                        except accounts_store.AccountNotFound:
+                            continue
+                        m_aliases = portable.actor_iri_aliases(origin, m_acc.public_id, portable_did=m_acc.portable_did, portable_actor_path=m_acc.portable_actor_path, gateways=m_acc.portable_gateways)
+                        if any(portable.same_actor_id(signer, alias, conn=store.conn, origin=origin) for alias in m_aliases):
+                            return AuthorizeObjectResponse(allowed=True, public=False)
+                    for (grant_iri,) in store.conn.execute("SELECT actor_iri FROM kf_grants WHERE kb_number=? AND revoked_at IS NULL AND published_at<=? AND end_time>?", (kb_num, when, when)).fetchall():
+                        if portable.same_actor_id(signer, str(grant_iri), conn=store.conn, origin=origin):
+                            return AuthorizeObjectResponse(allowed=True, public=False)
+                    return AuthorizeObjectResponse(allowed=False, public=False)
+                if note.target_kb_iri:
+                    has_grant = any(portable.same_actor_id(str(r[0]), note.target_kb_iri, conn=store.conn, origin=origin) for r in store.conn.execute("SELECT kb_iri FROM kf_received_grants WHERE account_id=? AND revoked_at IS NULL AND published_at<=? AND end_time>?", (note.account_id, when, when)).fetchall())
+                    if has_grant and portable.same_actor_id(signer, note.target_kb_iri, conn=store.conn, origin=origin):
+                        return AuthorizeObjectResponse(allowed=True, public=False)
+                return AuthorizeObjectResponse(allowed=False, public=False)
+            finally:
+                if client is not None:
+                    client.close()
+                store.conn.close()
+
+        return _json(await run_in_threadpool(_check))
+
+    async def kb_inbox_events(request: Request) -> Response:
+        try:
+            body = KbInboxEventRequest.model_validate_json(await request.body())
+        except ValidationError:
+            return _error(400, "invalid_request")
+        origin = _runtime().public_origin
+
+        def _apply() -> KbInboxEventResponse:
+            when = now()
+            store = _open_store()
+            client = _client()
+            try:
+                kb_row = store.conn.execute("SELECT id, number FROM knowledge_bases WHERE number=? AND is_personal=0 AND account_id IS NULL AND is_public=1 AND knowledge_type IN ('real', 'fictional')", (int(body.kb_number),)).fetchone()
+                if kb_row is None:
+                    return KbInboxEventResponse(accepted=False, reason="kb_not_found")
+                refusal = inbound_peer_refusal(store.conn, settings.db_file, origin, InboxActor(iri=body.signer_actor_iri, inbox=body.signer_actor_iri, shared_inbox=None), now=when)
+                if refusal is not None:
+                    return KbInboxEventResponse(accepted=False, reason=refusal)
+                kb_id = int(kb_row["id"])
+                kb_num = int(kb_row["number"])
+                expected_kb_iri = f"{origin.rstrip('/')}/ap/kb/{kb_num}"
+                actor_ids = set(_actor_account_ids(store))
+                local_members = [int(r[0]) for r in store.conn.execute("SELECT account_id FROM kb_memberships WHERE kb_id=? AND state='active'", (kb_id,)).fetchall() if int(r[0]) in actor_ids]
+                remote_grantees = [str(r[0]) for r in store.conn.execute("SELECT DISTINCT actor_iri FROM kf_grants WHERE kb_number=? AND revoked_at IS NULL AND published_at<=? AND end_time>?", (kb_num, when, when)).fetchall()]
+                is_member = False
+                for member_aid in local_members:
+                    try:
+                        m_acc = store.get(member_aid)
+                    except accounts_store.AccountNotFound:
+                        continue
+                    aliases = portable.actor_iri_aliases(origin, m_acc.public_id, portable_did=m_acc.portable_did, portable_actor_path=m_acc.portable_actor_path, gateways=m_acc.portable_gateways)
+                    if any(portable.same_actor_id(body.signer_actor_iri, alias, conn=store.conn, origin=origin) for alias in aliases):
+                        is_member = True
+                        break
+                if not is_member:
+                    is_member = any(portable.same_actor_id(body.signer_actor_iri, grantee, conn=store.conn, origin=origin) for grantee in remote_grantees)
+                if not is_member:
+                    return KbInboxEventResponse(accepted=False, reason="not_member")
+                relay_recipients = [grantee for grantee in remote_grantees if not portable.same_actor_id(grantee, body.signer_actor_iri, conn=store.conn, origin=origin)]
+                if body.activity_type == "Delete":
+                    deleted_iri = body.deleted_iri or (body.object.object_iri if body.object is not None else None)
+                    if not deleted_iri:
+                        return KbInboxEventResponse(accepted=False, reason="invalid_object")
+                    rows = client.execute("SELECT id, author_iri, target_kb_iri FROM federation_timeline_items WHERE object_iri=? AND visibility='kb'", (deleted_iri,)).fetchall()
+                    delete_ids = [int(r["id"]) for r in rows if r["target_kb_iri"] and portable.same_actor_id(str(r["target_kb_iri"]), expected_kb_iri, conn=store.conn, origin=origin) and portable.same_actor_id(str(r["author_iri"]), body.signer_actor_iri, conn=store.conn, origin=origin)]
+                    if delete_ids:
+                        placeholders = ",".join("?" * len(delete_ids))
+                        client.execute(f"DELETE FROM federation_timeline_items WHERE id IN ({placeholders})", tuple(delete_ids))
+                        client.commit()
+                    return KbInboxEventResponse(accepted=True, relay_recipients=relay_recipients)
+                obj = body.object
+                if obj is None or obj.visibility != "kb" or not obj.target_kb_iri:
+                    return KbInboxEventResponse(accepted=False, reason="invalid_object")
+                if not portable.same_actor_id(obj.target_kb_iri, expected_kb_iri, conn=store.conn, origin=origin) or not portable.same_actor_id(obj.author.iri, body.signer_actor_iri, conn=store.conn, origin=origin):
+                    return KbInboxEventResponse(accepted=False, reason="invalid_object")
+                obj_refusal = _object_refusal(store.conn, origin, obj)
+                if obj_refusal is not None:
+                    return KbInboxEventResponse(accepted=False, reason=obj_refusal)
+                item = obj.model_dump(mode="json")
+                blocked_members = blocks_store.blocked_account_ids(client, [body.signer_actor_iri, obj.author.iri], local_members)
+                target_accounts = [aid for aid in local_members if aid not in blocked_members]
+                if body.activity_type == "Update":
+                    client_store.update_timeline_items(client, item=item, now=when)
+                else:
+                    for aid in target_accounts:
+                        client_store.upsert_timeline_item(client, account_id=aid, item=item, announced_by=None, in_timeline=True, now=when)
+                if target_accounts:
+                    _upsert_timeline_actor(client, obj.author, now_ts=when)
+                client.commit()
+                return KbInboxEventResponse(accepted=True, relay_recipients=relay_recipients)
+            finally:
+                client.close()
+                store.conn.close()
+
+        return _json(await run_in_threadpool(_apply))
+
     return [
         Route("/config", config, methods=["GET"]),
         Route("/heartbeat", heartbeat, methods=["POST"]),
@@ -2958,6 +3359,8 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         Route("/context-objects", context_objects, methods=["POST"]),
         Route("/inbox-events", inbox_event, methods=["POST"]),
         Route("/timeline-events", timeline_event, methods=["POST"]),
+        Route("/authorize-object", authorize_object, methods=["POST"]),
+        Route("/kb-inbox-events", kb_inbox_events, methods=["POST"]),
         Route("/timeline-interest", timeline_interest, methods=["GET"]),
         Route("/server-rules", server_rules, methods=["GET"]),
         Route("/private-blocked", private_blocked, methods=["POST"]),

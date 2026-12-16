@@ -3208,7 +3208,8 @@
         var text = textEl ? textEl.value : "";
         var payload = {
           content: mentionField ? window.ClaireMentionField.composeContent(mentionField.handles(), text) : text,
-          quote_policy: qpEl ? qpEl.value : "public"
+          quote_policy: qpEl ? qpEl.value : "public",
+          visibility: "public"
         };
         // Without a selected language (the option "Automatic"), the request has no language: the server selects a preferred language of the account that the text can have.
         if (langEl && langEl.value) payload.language = langEl.value;

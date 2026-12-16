@@ -1562,7 +1562,7 @@ def create_app(
             if actors and cpath.is_file():
                 client = client_db.connect_client_existing(cpath, readonly=True)
                 try:
-                    rows = client.execute("SELECT public_id, account_id, content_html, tags_json, published_at FROM federation_notes WHERE deleted_at IS NULL ORDER BY public_id DESC LIMIT 200").fetchall()
+                    rows = client.execute("SELECT public_id, account_id, content_html, tags_json, published_at FROM federation_notes WHERE deleted_at IS NULL AND visibility='public' ORDER BY public_id DESC LIMIT 200").fetchall()
                 finally:
                     client.close()
                 for public_id, aid, content_html_raw, tags_raw, published_at in rows:
@@ -7780,6 +7780,8 @@ def create_app(
             return PlainTextResponse("Not Found", status_code=404)
         if note.deleted_at is not None:
             return PlainTextResponse("Gone", status_code=410)
+        if note.visibility != "public":
+            return PlainTextResponse("Not Found", status_code=404)
         try:
             author = namespace_directory.account(int(note.account_id))
         except accounts_store.AccountNotFound:
@@ -7840,7 +7842,7 @@ def create_app(
             return HTMLResponse(page, headers={"Referrer-Policy": "strict-origin-when-cross-origin", "Vary": "Accept, Cookie", "Cache-Control": "private, no-store"})
         return HTMLResponse(page, headers={"Referrer-Policy": "strict-origin-when-cross-origin", "Vary": "Accept"})
 
-    def _note_object_path(public_id: int) -> str:
+    def _note_object_path(public_id: int) -> str | None:
         from ..store import federation_notes as notes_store
 
         client = _open_optional_client_readonly()
@@ -7852,6 +7854,8 @@ def create_app(
             client.close()
         if note is None:
             return portable.default_portable_object_path(public_id)
+        if note.visibility != "public":
+            return None
         try:
             author = namespace_directory.account(int(note.account_id))
         except accounts_store.AccountNotFound:
@@ -8101,6 +8105,8 @@ def create_app(
             if _wants_activitypub_only(request):
                 # An ActivityPub client at the permalink goes to the object ID (design U11). 303: the permalink did not move.
                 target_path = await asyncio.to_thread(_note_object_path, int(found.target))
+                if target_path is None:
+                    return PlainTextResponse("Not Found", status_code=404)
                 return RedirectResponse(target_path, status_code=303, headers={"Vary": "Accept"})
             return await asyncio.to_thread(lambda: _note_item_page(found, viewer_account=_viewer_has_account(viewer_principal)))
         if found.kind != "document" or document is None:
@@ -8150,10 +8156,13 @@ def create_app(
 
         object_id, published_at, owner_username, owner_name, rendition_object_id, doc_object_path, rendition_object_path = await asyncio.to_thread(_publication) if (is_member or readable_kb) else (None, None, "", "", None, None, None)
 
-        def _renditions() -> list[Any]:
+        def _renditions() -> tuple[list[Any], str | None]:
+            from .federation_routes import _document_language
+
             conn = dbm.connect_existing(s.db_file, readonly=True)
             try:
-                return renditions_store.list_renditions(conn, found.target, kb.id)
+                doc_row = dbm.get_document_row(conn, found.target, kb_id=kb.id)
+                return renditions_store.list_renditions(conn, found.target, kb.id), _document_language(doc_row)
             finally:
                 conn.close()
 
@@ -8188,7 +8197,7 @@ def create_app(
                 conn.close()
 
         # The renditions are parts of the document: each reader of the page sees them (Section 5.8 rule 1).
-        renditions = await asyncio.to_thread(_renditions)
+        renditions, doc_lang = await asyncio.to_thread(_renditions)
         same_source = await asyncio.to_thread(_same_source) if renditions else []
 
         def _ask_other_servers() -> None:
@@ -8249,7 +8258,23 @@ def create_app(
                     plain_len = len(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", r.body_html or "")).strip())
                     heading_count = len(re.findall(r"<h[1-6]\b", r.body_html or "", re.IGNORECASE))
                     estimated_height = max(360, min(900, 180 + int(plain_len * 0.35) + heading_count * 48))
-                    out.append({"key": r.key, "template": r.template, "version": r.template_version, "updated": r.updated, "account": r.account_handle or r.account_name or r.domain, "domain": r.domain, "origin_url": r.url or r.iri, "frame_url": frame_url, "estimated_height": estimated_height, "opinions_url": f"{permalinks.permalink_path(found.token)}/renditions/remote/{r.key}/opinions", "plus": {"score": score, "mine": mine, "own": False}})
+                    entry: dict[str, Any] = {
+                        "key": r.key,
+                        "template": r.template,
+                        "version": r.template_version,
+                        "updated": r.updated,
+                        "account": r.account_handle or r.account_name or r.domain,
+                        "domain": r.domain,
+                        "origin_url": r.url or r.iri,
+                        "frame_url": frame_url,
+                        "estimated_height": estimated_height,
+                        "opinions_url": f"{permalinks.permalink_path(found.token)}/renditions/remote/{r.key}/opinions",
+                        "plus": {"score": score, "mine": mine, "own": False},
+                    }
+                    if _viewer_has_account(viewer_principal) and (is_member or readable_kb):
+                        entry["body_iri"] = r.body_iri
+                        entry["language"] = r.language
+                    out.append(entry)
                 return out
             finally:
                 conn.close()
@@ -8321,8 +8346,15 @@ def create_app(
         if selected is not None:
             doc_for_page["detail"] = selected.detail or ""
             doc_for_page["detail_html"] = selected.detail_html or ""
-        # The text of a document is Korean (EXTRACTION.md Section 2.2). The body element of the page and the citation tags name this language.
-        text_language = "ko"
+        from ..translation import scripts as translation_scripts
+        from .federation_routes import _verified_text_language
+
+        body_for_lang = (selected.detail if selected is not None else active_rendition.detail if active_rendition is not None else None) or document.get("detail") or document.get("raw_text") or ""
+        plain_for_lang = re.sub(r"<[^>]+>", " ", str(body_for_lang)).strip()
+        if plain_for_lang and translation_scripts.has_letters(plain_for_lang):
+            text_language = _verified_text_language(plain_for_lang, doc_lang)
+        else:
+            text_language = doc_lang
         doc_for_page["content_language"] = text_language
 
         def _translation_source() -> dict[str, Any] | None:
@@ -8394,7 +8426,7 @@ def create_app(
             title=str(document.get("title") or ""),
             author_name=owner_name or (f"@{owner_username}" if owner_username else ""),
             publication_date=datetime.fromtimestamp(float(cited_at), tz=timezone.utc).strftime("%Y/%m/%d") if cited_at else "",
-            language=text_language,
+            language=text_language or "",
             creator_handle=f"@{owner_username}@{handle_host}" if (object_id is not None and owner_username) else "",
             indexable=readable_kb,
         )
@@ -8502,6 +8534,8 @@ def create_app(
                         return 404, None
                     if note.deleted_at is not None:
                         return 410, None
+                    if note.visibility != "public":
+                        return 404, None
                     author_row = conn.execute("SELECT status, username, portable_did FROM accounts WHERE id=?", (int(note.account_id),)).fetchone()
                     if author_row is None or str(author_row[0]) != "active" or not author_row[1]:
                         return 404, None
@@ -8615,6 +8649,8 @@ def create_app(
                         return 404, None
                     if note.deleted_at is not None:
                         return 410, None
+                    if note.visibility != "public":
+                        return 404, None
                     author_row = conn.execute("SELECT status, username FROM accounts WHERE id=?", (int(note.account_id),)).fetchone()
                     if author_row is None or str(author_row[0]) != "active" or not author_row[1]:
                         return 404, None
@@ -8774,13 +8810,26 @@ def create_app(
         return usercontent.remote_item_response(content_html=opinion.content_html, attachments=opinion.attachments, language=opinion.language, frame_ancestors="'self'", extra_headers={"x-frame-options": "SAMEORIGIN", "x-robots-tag": "noindex, nofollow"})
 
     async def permalink_remote_rendition_route(request: Request) -> Response:
-        """``GET /silvercord/{token}/renditions/remote/{key}``: the body of one rendition of another Claire server, as a page for the sandbox frame of the document page (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Sections 5.5 and 5.8 rule 4, phase E5c). The access rules are the ones of the document; the page has no script and an opaque origin (``usercontent.remote_item_response``)."""
+        """``GET /silvercord/{token}/renditions/remote/{key}``: the body of one rendition of another Claire server, as a page for the sandbox frame of the document page (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Sections 5.5 and 5.8 rule 4, phase E5c). The access rules are the ones of the document; the page has no script and an opaque origin (``usercontent.remote_item_response``). When ``?lang=`` is passed, requires a signed-in viewer and serves the translated body from ``remote_rendition_translations`` or ``stored_translations``."""
+        from ..store import translations as translations_store
+        from ..translation import scripts as translation_scripts
+        from ..translation import service as translation_service
+        from ..translation import sources as translation_sources
         from . import usercontent
 
         token = str(request.path_params.get("token", ""))
         key = str(request.path_params.get("key", ""))
         if not permalinks.plausible_token(token) or not re.fullmatch(r"[0-9a-f]{16}", key):
             return PlainTextResponse("Not Found", status_code=404)
+        raw_lang = request.query_params.get("lang")
+        req_lang: str | None = None
+        if raw_lang is not None:
+            viewer_principal = await resolve_optional_session_principal(runtime_cfg, request.scope)
+            if not _viewer_has_account(viewer_principal):
+                return PlainTextResponse("Not Found", status_code=404)
+            req_lang = raw_lang.strip()
+            if not re.fullmatch(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8}){0,3}", req_lang):
+                return PlainTextResponse("Not Found", status_code=404)
         found, doc_meta, gone, pending = await asyncio.to_thread(_load_document_permalink, token, with_detail=False)
         if found is None or found.kind != "document":
             return PlainTextResponse("Not Found", status_code=404)
@@ -8798,20 +8847,63 @@ def create_app(
         if not is_member and _kb_decide(request, kb, "read") != "allow" and not found.link_access:
             return PlainTextResponse("Not Found", status_code=404)
 
-        def _body() -> str | None:
+        def _body() -> tuple[str, str | None] | None:
             conn = dbm.connect_existing(s.db_file, readonly=True)
             try:
                 row = conn.execute("SELECT source_key FROM documents WHERE id=? AND kb_id=?", (found.target, kb.id)).fetchone()
                 if row is None or not row[0]:
                     return None
-                return next((r.body_html for r in remote_renditions.renditions_of(conn, str(row[0]), now=time.time()) if r.key == key), None)
+                rendition = next((r for r in remote_renditions.renditions_of(conn, str(row[0]), now=time.time()) if r.key == key), None)
+                if rendition is None:
+                    return None
+                if req_lang is None:
+                    plain = re.sub(r"<[^>]+>", " ", rendition.body_html or "").strip()
+                    lang = rendition.language or ("ko" if plain and translation_scripts.can_be(plain, "ko") is True else None)
+                    return rendition.body_html, lang
+                pub_tr = remote_renditions.get_translation(conn, rendition.iri, req_lang, body_hash=rendition.body_hash)
+                if pub_tr is not None:
+                    return translation_service.clean_document_html(pub_tr.body_html), pub_tr.target_language
             finally:
                 conn.close()
+            assert req_lang is not None
+            client_path = client_db.client_db_path(s.db_file)
+            if not client_path.is_file():
+                return None
+            source = translation_sources.Source(
+                iri=rendition.iri,
+                object_type="Article",
+                part=translation_sources.PART_BODY,
+                language=rendition.language,
+                content_html=rendition.body_html,
+                name=rendition.name or None,
+                summary=None,
+                long=True,
+            )
+            made = translation_service.plan(source)
+            if not made.texts:
+                return None
+            client = client_db.connect_client_existing(client_path)
+            try:
+                for candidate_iri in dict.fromkeys((rendition.iri, rendition.body_iri)):
+                    if not candidate_iri:
+                        continue
+                    valid_rows = translations_store.list_valid(client, candidate_iri, translation_sources.PART_BODY, texts=made.texts)
+                    if not valid_rows:
+                        continue
+                    matched_lang = translations_store.match_language_tag(req_lang, [st.target_language for st in valid_rows])
+                    if matched_lang is not None:
+                        st = next(item for item in valid_rows if item.target_language == matched_lang)
+                        fields = translation_service.build_fields(source, made, st.texts)
+                        return str(fields["content_html"]), st.target_language
+            finally:
+                client.close()
+            return None
 
-        body = await asyncio.to_thread(_body)
-        if body is None:
+        result = await asyncio.to_thread(_body)
+        if result is None:
             return PlainTextResponse("Not Found", status_code=404)
-        return usercontent.remote_item_response(content_html=body, attachments=[], language="ko", frame_ancestors="'self'", extra_headers={"x-frame-options": "SAMEORIGIN", "x-robots-tag": "noindex, nofollow"})
+        body_html, body_lang = result
+        return usercontent.remote_item_response(content_html=body_html, attachments=[], language=body_lang, frame_ancestors="'self'", extra_headers={"x-frame-options": "SAMEORIGIN", "x-robots-tag": "noindex, nofollow"})
 
     async def permalink_graph_route(request: Request) -> Response:
         """``GET /silvercord/{token}/graph``: document-scoped Ring 1 + Ring 2 local graph JSON (SILVERCORD_RENDERING_DESIGN.md SD2)."""

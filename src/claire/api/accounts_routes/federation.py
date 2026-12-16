@@ -682,7 +682,34 @@ def routes(ctx: AccountsContext) -> list[Route]:
             })
         return out
 
-    def _item_view(item: Any, *, detail: bool = False, extras: dict[int, dict[str, Any]] | None = None, own_votes_map: dict[str, list[int]] | None = None, parents: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _kb_labels(conn: Any, items: list[Any]) -> dict[str, str]:
+        iris = sorted({item.target_kb_iri for item in items if getattr(item, "target_kb_iri", None)})
+        if not iris:
+            return {}
+        labels: dict[str, str] = {}
+        local_prefix = f"{ctx.config.public_origin.rstrip('/')}/ap/kb/"
+        local_nums: dict[int, str] = {}
+        remote_iris: list[str] = []
+        for iri in iris:
+            if iri.startswith(local_prefix):
+                tail = iri[len(local_prefix):].rstrip("/")
+                if tail.isascii() and tail.isdigit():
+                    local_nums[int(tail)] = iri
+                    continue
+            remote_iris.append(iri)
+        if local_nums:
+            marks = ",".join("?" for _ in local_nums)
+            for num, label in conn.execute(f"SELECT number, label FROM knowledge_bases WHERE is_personal=0 AND number IN ({marks})", tuple(local_nums)).fetchall():
+                if int(num) in local_nums:
+                    labels[local_nums[int(num)]] = str(label)
+        if remote_iris:
+            marks = ",".join("?" for _ in remote_iris)
+            for iri, label in conn.execute(f"SELECT iri, label FROM kf_remote_knowledge_bases WHERE iri IN ({marks})", tuple(remote_iris)).fetchall():
+                if label:
+                    labels[str(iri)] = str(label)
+        return labels
+
+    def _item_view(item: Any, *, detail: bool = False, extras: dict[int, dict[str, Any]] | None = None, own_votes_map: dict[str, list[int]] | None = None, parents: dict[str, Any] | None = None, kb_labels: dict[str, str] | None = None) -> dict[str, Any]:
         # Section 8 rule 4: an item with a content warning shows the summary first. Its text is not in the list. The summary of an ``Article`` is its abstract, not a warning (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV4).
         warned = item.sensitive or (bool(item.summary) and item.object_type != "Article")
         view = {
@@ -698,6 +725,10 @@ def routes(ctx: AccountsContext) -> list[Route]:
             # Plain text: the tags are removed on the server (Section 8 rule 1). The mentions at the start of the first paragraph are ``lead_mentions``, and ``text`` starts after them (FEDERATION.md Section 25.7). A warned item has no text, but its ``lead_mentions``: the row shows above the closed warning (owner decision 2026-12-02).
             **({"text": "", "lead_mentions": usercontent.remote_item_list_fields(item.content_html)["lead_mentions"]} if warned else usercontent.remote_item_list_fields(item.content_html)),
             "language": item.language,
+            "visibility": item.visibility,
+            "target_kb_iri": item.target_kb_iri,
+            "target_kb_label": (kb_labels or {}).get(item.target_kb_iri) if item.target_kb_iri else None,
+            "direct_recipients": list(item.direct_recipients),
             "attachments": len(item.attachments),
             "media": _media_views(item.account_id, item.attachments),
             "poll": polls_store.normalize_poll_view(getattr(item, "poll", None), own_votes=(own_votes_map or {}).get(item.object_iri)),
@@ -772,25 +803,29 @@ def routes(ctx: AccountsContext) -> list[Route]:
         author = params.get("author")
         if author is not None and (filters or raw_max is not None or len(author) > 2048 or not author.startswith(("https://", "http://"))):
             return json_error(400, "invalid_request")
+        visibility = params.get("visibility")
+        if visibility is not None and visibility not in ("public", "followers", "direct", "kb"):
+            return json_error(400, "invalid_request")
 
         def _fetch() -> dict[str, Any] | None:
             conn = open_db(ctx)
+            client = open_client_db(ctx)
             try:
                 # The count of stage 3 of the stage bar: the published documents of the account.
                 published = federation_store.count_objects(conn, account_id)
-            finally:
-                conn.close()
-            client = open_client_db(ctx)
-            try:
-                rows = federation_client_store.list_author_items(client, account_id, author, limit=limit) if author is not None else federation_client_store.list_timeline(client, account_id, limit=limit, max_id=None if raw_max is None else int(raw_max), filters=filters)
+                rows = federation_client_store.list_author_items(client, account_id, author, limit=limit) if author is not None else federation_client_store.list_timeline(client, account_id, limit=limit, max_id=None if raw_max is None else int(raw_max), filters=filters, visibility=visibility)
+                if author is not None and visibility is not None:
+                    rows = [row for row in rows if row.visibility == visibility]
+                kb_labels = _kb_labels(conn, rows)
                 counts = federation_client_store.count_timeline(client, account_id)
                 extras = _extras(client, account_id, rows)
                 votes_map = _own_votes(client, account_id, rows)
                 parents = _parents(client, account_id, rows)
             finally:
                 client.close()
+                conn.close()
             # The cursor is the ID of the last item (RD18): a later request with ``max_id`` gives the older items.
-            return {"items": [_item_view(item, extras=extras, own_votes_map=votes_map, parents=parents) for item in rows], "next_max_id": str(rows[-1].id) if len(rows) == limit and author is None else None, "counts": {**counts, "published": published}}
+            return {"items": [_item_view(item, extras=extras, own_votes_map=votes_map, parents=parents, kb_labels=kb_labels) for item in rows], "next_max_id": str(rows[-1].id) if len(rows) == limit and author is None else None, "counts": {**counts, "published": published}}
 
         data = await asyncio.to_thread(_fetch)
         return not_found() if data is None else JSONResponse(data, headers=_NO_STORE)
@@ -804,6 +839,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return json_error(404, "item_not_found")
 
         def _fetch() -> dict[str, Any] | None | bool:
+            conn = open_db(ctx)
             client = open_client_db(ctx)
             try:
                 item = federation_client_store.get_timeline_item(client, account_id, item_id)
@@ -811,12 +847,14 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     return False
                 thread = federation_client_store.timeline_thread(client, account_id, item_id)
                 all_items = [item, *thread]
+                kb_labels = _kb_labels(conn, all_items)
                 extras = _extras(client, account_id, all_items)
                 votes_map = _own_votes(client, account_id, all_items)
                 parents = _parents(client, account_id, [item])
             finally:
                 client.close()
-            return {"item": _item_view(item, detail=True, extras=extras, own_votes_map=votes_map, parents=parents), "thread": [_item_view(entry, detail=True, extras=extras, own_votes_map=votes_map) for entry in thread]}
+                conn.close()
+            return {"item": _item_view(item, detail=True, extras=extras, own_votes_map=votes_map, parents=parents, kb_labels=kb_labels), "thread": [_item_view(entry, detail=True, extras=extras, own_votes_map=votes_map, kb_labels=kb_labels) for entry in thread]}
 
         data = await asyncio.to_thread(_fetch)
         if data is None:

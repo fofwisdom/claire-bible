@@ -7,7 +7,7 @@
 //
 // Each response is checked against a sealed shape: an absent field, an extra field, or a wrong type is an error.
 
-export const CONTRACT_VERSION = "1.40";
+export const CONTRACT_VERSION = "1.41";
 export const INTERNAL_PREFIX = "/internal/federation/v1";
 export const TIMESTAMP_HEADER = "x-claire-timestamp";
 export const SIGNATURE_HEADER = "x-claire-signature";
@@ -478,6 +478,53 @@ export interface PollData {
   closed: boolean;
 }
 
+export type Visibility = "public" | "followers" | "direct" | "kb";
+
+export interface PublishedTranslation {
+  language: string;
+  name: string | null;
+  summary: string | null;
+  content_html: string;
+  poll_options: string[];
+  attachment_names: (string | null)[];
+  translator_iri: string;
+  source_updated: string;
+  url: string | null;
+}
+
+export interface ReceivedTranslation {
+  language: string;
+  origin: "fep22cd" | "langmap";
+  translator_iri: string | null;
+  source_updated: string | null;
+  name: string | null;
+  summary: string | null;
+  content_html: string;
+  poll_options: string[];
+  attachment_names: (string | null)[];
+}
+
+export interface AuthorizeObjectResponse {
+  allowed: boolean;
+  public: boolean;
+}
+
+export interface KbInboxEventRequest {
+  kb_number: string;
+  activity_type: "Create" | "Update" | "Delete";
+  activity_id: string;
+  signer_actor_iri: string;
+  object: TimelineObject | null;
+  deleted_iri: string | null;
+  verified_oip: boolean;
+}
+
+export interface KbInboxEventResponse {
+  accepted: boolean;
+  reason: string | null;
+  relay_recipients: string[];
+}
+
 // The normal form of one remote object (FEDERATION_REMOTE_READING_DESIGN.md Section 6.3, unit FP4-4). The times are Unix seconds. content_html is the raw HTML of the remote server.
 export interface TimelineObject {
   object_iri: string;
@@ -499,10 +546,14 @@ export interface TimelineObject {
   quote: string | null;
   // Contract 1.31 (FNU2a): true when remote QuoteAuthorization verifies, false when unverified or missing, null when quote is null.
   quote_authorized: boolean | null;
+  visibility: Visibility;
+  target_kb_iri: string | null;
+  direct_recipients: string[];
+  translations: ReceivedTranslation[];
 }
 
 // One inbound activity for the timelines of the accounts (unit FP4-4). Undo is an Undo(Announce): object_iri is the object of the Announce.
-// public is false for an object that is not public; then object is null. public is null for Delete and Undo. parents is the reply chain of object, nearest parent first.
+// public is false for an object that is not public; then object has the normal form with visibility !== "public". public is null for Delete and Undo. parents is the reply chain of object, nearest parent first.
 // Contract 1.4 (unit FP4-8): actor_type is the type of the actor (null for a type outside the list). mentioned has the actors of this server that the object of a Create mentions (a Mention tag) or addresses (to, cc), MAX_MENTIONED at most. in_reply_to is the reply target of the object, also when object is null.
 export interface TimelineEvent {
   event_id: string;
@@ -518,6 +569,7 @@ export interface TimelineEvent {
   mentioned: string[];
   in_reply_to: string | null;
   verified_by: "http-signature" | "ld-signature" | "object-integrity-proof";
+  relayed_by_kb_iri: string | null;
 }
 
 // One automatic notice for a non-public message (unit FP4-8): the sidecar sends a Note of the actor actor_public_id to the sender of the event only. content is HTML that Claire made; language is the locale of the account.
@@ -531,7 +583,7 @@ export interface TimelineNotice {
 // forward_actor_public_ids lists the local actors whose followers should receive a forwarded reply Create (contract 1.31).
 export interface TimelineDecision {
   decision: "accepted" | "rejected" | "ignored";
-  reason: "invalid_actor" | "blocked_domain" | "invalid_object" | "too_large" | "not_public" | "not_followed" | "no_item" | "rate_limited" | null;
+  reason: "invalid_actor" | "blocked_domain" | "invalid_object" | "too_large" | "not_public" | "not_followed" | "no_item" | "rate_limited" | string | null;
   items: number;
   notices: TimelineNotice[];
   forward_actor_public_ids: string[];
@@ -624,6 +676,7 @@ export interface ObjectRecord {
   // Contract 1.36 (FNU3a): FEP-ef61 portable DID identity and path.
   portable_did: string | null;
   portable_path: string | null;
+  translations: PublishedTranslation[];
 }
 
 // The quote policy of an own object (FEDERATION_REMOTE_READING_DESIGN.md Section 5.4 rule 6).
@@ -679,6 +732,13 @@ export interface NoteRecord {
   // Contract 1.36 (FNU3a): FEP-ef61 portable DID identity and path.
   portable_did: string | null;
   portable_path: string | null;
+  // Contract 1.41 (FNU6): non-public audience and FEP-22cd published translations.
+  visibility: Visibility;
+  target_kb_iri: string | null;
+  direct_recipients: string[];
+  kb_recipients: string[];
+  kb_relay_inbox: string | null;
+  translations: PublishedTranslation[];
 }
 
 // The result of a note read: the record, the time of removal of a deleted note (410), or null (404).
@@ -1048,7 +1108,21 @@ const outboxTasksShape = sealed({
 });
 const ackShape = sealed({ id: int, status: oneOf("pending", "handed_off", "rejected") });
 const quotePolicy = oneOf("public", "followers", "manual", "nobody");
-const objectShape = sealed({ public_id: str, actor_public_id: str, type: oneOf("Article"), name: str, summary: nullable(str), content: str, name_language: nullable(str), content_language: nullable(str), url: nullable(str), published_at: num, updated_at: num, likes: int, shares: int, rendition_of: nullable(str), template: nullable(oneOf("standard", "concise", "academic")), template_version: nullable(str), body_hash: nullable(str), source_key: nullable(str), source_id_version: nullable(int), plus_ones: int, plus_one_servers: int, plus_one_score: int, portable_did: nullable(str), portable_path: nullable(str) });
+const visibilityCheck = oneOf("public", "followers", "direct", "kb");
+const publishedTranslationShape = sealed({
+  language: str,
+  name: nullable(str),
+  summary: nullable(str),
+  content_html: str,
+  poll_options: list(str),
+  attachment_names: list(nullable(str)),
+  translator_iri: str,
+  source_updated: str,
+  url: nullable(str),
+});
+const authorizeObjectShape = sealed({ allowed: bool, public: bool });
+const kbInboxEventShape = sealed({ accepted: bool, reason: nullable(str), relay_recipients: list(str) });
+const objectShape = sealed({ public_id: str, actor_public_id: str, type: oneOf("Article"), name: str, summary: nullable(str), content: str, name_language: nullable(str), content_language: nullable(str), url: nullable(str), published_at: num, updated_at: num, likes: int, shares: int, rendition_of: nullable(str), template: nullable(oneOf("standard", "concise", "academic")), template_version: nullable(str), body_hash: nullable(str), source_key: nullable(str), source_id_version: nullable(int), plus_ones: int, plus_one_servers: int, plus_one_score: int, portable_did: nullable(str), portable_path: nullable(str), translations: list(publishedTranslationShape) });
 const portableFoundShape = sealed({ kind: oneOf("actor", "note", "object"), public_id: str, actor_public_id: str });
 const objectCollectionShape = sealed({ document: jsonObject });
 const structuredObjectCollectionShape = sealed({ items: list(str), total: int, prev_cursor: nullable(str), next_cursor: nullable(str) });
@@ -1091,6 +1165,12 @@ const noteShape = sealed({
   poll: nullable(pollShape),
   portable_did: nullable(str),
   portable_path: nullable(str),
+  visibility: visibilityCheck,
+  target_kb_iri: nullable(str),
+  direct_recipients: list(str),
+  kb_recipients: list(str),
+  kb_relay_inbox: nullable(str),
+  translations: list(publishedTranslationShape),
 });
 const interactionTasksShape = sealed({
   tasks: list(sealed({
@@ -1114,7 +1194,7 @@ const quoteAuthorizationShape = sealed({ id: str, actor_public_id: str, object_p
 const followingShape = sealed({ public_id: str, total: int, items: list(sealed({ id: str, actor_iri: str })), next_max_id: nullable(str) });
 const timelineDecisionShape = sealed({
   decision: oneOf("accepted", "rejected", "ignored"),
-  reason: nullable(oneOf("invalid_actor", "blocked_domain", "invalid_object", "too_large", "not_public", "not_followed", "no_item", "rate_limited")),
+  reason: nullable(str),
   items: int,
   notices: list(sealed({ actor_public_id: str, content: str, language: oneOf("en", "ko") })),
   forward_actor_public_ids: list(str),
@@ -1481,6 +1561,31 @@ export class InternalApi {
     if (value === null) return null;
     objectCollectionShape(value, "rendition_body");
     return (value as { document: Record<string, unknown> }).document;
+  }
+
+  // A translated rendition body for another server (contract 1.41, FNU6).
+  async renditionBodyTranslation(publicId: string, lang: string, signer: string | undefined): Promise<Record<string, unknown> | null> {
+    const query = signer === undefined ? "" : `?${new URLSearchParams({ signer })}`;
+    const value = await this.#call("GET", `/objects/${encodeURIComponent(publicId)}/body/translations/${encodeURIComponent(lang)}${query}`);
+    if (value === null) return null;
+    objectCollectionShape(value, "rendition_body_translation");
+    return (value as { document: Record<string, unknown> }).document;
+  }
+
+  // Verifies whether a signed remote actor may fetch a non-public object (contract 1.41, FNU6).
+  async authorizeObject(objectPublicId: string, signerActorIri: string): Promise<AuthorizeObjectResponse> {
+    const value = await this.#call("POST", "/authorize-object", { object_public_id: objectPublicId, signer_actor_iri: signerActorIri });
+    if (value === null) return { allowed: false, public: false };
+    authorizeObjectShape(value, "authorize_object");
+    return value as AuthorizeObjectResponse;
+  }
+
+  // Submits a verified KB-actor inbox activity for local delivery and remote collaborator relay fanout (contract 1.41, Decision 2B).
+  async kbInboxEvents(event: KbInboxEventRequest): Promise<KbInboxEventResponse> {
+    const value = await this.#call("POST", "/kb-inbox-events", event);
+    if (value === null) return { accepted: false, reason: "kb_not_found", relay_recipients: [] };
+    kbInboxEventShape(value, "kb_inbox_event");
+    return value as KbInboxEventResponse;
   }
 
   // The source index of this server for another server (contract 1.21, phase E5a). signer as for renditionBody. null: no answer for this reader (404).

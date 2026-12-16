@@ -17,10 +17,12 @@ import sqlite3
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Final
 
+from ..federation import remote_renditions
 from ..store import translations as translations_store
-from . import markup, scripts
+from . import markup, scripts, sources
 from .providers import ProviderConfig, Translated, TranslationClient, TranslationError
 from .sources import Source
 
@@ -46,6 +48,10 @@ class TranslationRefused(RuntimeError):
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
+
+
+class TranslationNotConfigured(RuntimeError):
+    """No external translation provider is configured and neither Tier 1 nor Tier 2 matched."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,10 +209,135 @@ class Outcome:
     detected: bool
     cached: bool
     fields: dict[str, Any] | None
+    origin: str = "provider"
 
 
 # One request to the service for one object and one target language at a time: a second reader of the same post waits for the first answer.
 _in_flight: dict[str, asyncio.Lock] = {}
+COALESCE_UPDATE_DELAY_SECONDS: Final = 60.0
+
+
+def _remote_post_fields(source: Source, made: _Plan, rem_tr: translations_store.RemoteObjectTranslation) -> dict[str, Any]:
+    from ..api import usercontent
+    from ..federation.lead_mentions import split_lead_mentions
+    from ..federation.opinions import text_segments
+
+    mentions, body = split_lead_mentions(rem_tr.content_html or "")
+    content_html = "" if not (body or rem_tr.content_html) else usercontent.sanitize_remote_html(body or rem_tr.content_html)
+    lead = list(mentions) if mentions else list(made.lead_mentions)
+    poll_options = list(rem_tr.poll_options) if len(rem_tr.poll_options) == len(source.poll_options) else list(source.poll_options)
+    if len(rem_tr.attachment_names) == len(source.attachment_names):
+        attachment_names = [t if t is not None else orig for t, orig in zip(rem_tr.attachment_names, source.attachment_names, strict=True)]
+    else:
+        attachment_names = list(source.attachment_names)
+    return {
+        "name": rem_tr.name if rem_tr.name is not None else source.name,
+        "summary": rem_tr.summary if rem_tr.summary is not None else source.summary,
+        "content_html": content_html,
+        "plain_text": usercontent.remote_item_text(content_html),
+        "segments": text_segments(content_html),
+        "lead_mentions": lead,
+        "poll_options": poll_options,
+        "attachment_names": attachment_names,
+    }
+
+
+def _enqueue_coalesced_note_update(client: sqlite3.Connection, *, account_id: int, note_public_id: int, now: float) -> None:
+    pending = client.execute(
+        "SELECT id FROM federation_client_outbox WHERE kind='update_note' AND ref_id=? AND status='pending' LIMIT 1",
+        (int(note_public_id),),
+    ).fetchone()
+    if pending is not None:
+        return
+    client.execute(
+        "INSERT INTO federation_client_outbox (account_id, kind, target_iri, ref_id, status, lease_until, created_at, payload_json) VALUES (?, 'update_note', NULL, ?, 'pending', ?, ?, NULL)",
+        (int(account_id), int(note_public_id), now + COALESCE_UPDATE_DELAY_SECONDS, now),
+    )
+
+
+def _enqueue_coalesced_object_update(conn: sqlite3.Connection, *, account_id: int, object_public_id: int, now: float) -> None:
+    pending = conn.execute(
+        "SELECT id FROM federation_outbox WHERE object_public_id=? AND kind='update' AND status='pending' LIMIT 1",
+        (int(object_public_id),),
+    ).fetchone()
+    if pending is not None:
+        return
+    conn.execute(
+        "INSERT INTO federation_outbox (account_id, kind, object_public_id, status, lease_until, created_at) VALUES (?, 'update', ?, 'pending', ?, ?)",
+        (int(account_id), int(object_public_id), now + COALESCE_UPDATE_DELAY_SECONDS, now),
+    )
+
+
+def _tier1_remote_post(
+    source: Source,
+    *,
+    account_id: int,
+    target: str,
+    open_client_db: Callable[[], sqlite3.Connection],
+) -> translations_store.RemoteObjectTranslation | None:
+    if source.local_public_id is not None or source.part != sources.PART_POST:
+        return None
+    scope_key = translations_store.scope_key_for(is_public=(source.visibility == "public"), account_id=account_id)
+    conn = open_client_db()
+    try:
+        return translations_store.get_remote(conn, scope_key, source.iri, target)
+    finally:
+        conn.close()
+
+
+def _tier1_remote_rendition_cached(
+    source: Source,
+    *,
+    target: str,
+    open_db: Callable[[], sqlite3.Connection] | None,
+) -> remote_renditions.RemoteRenditionTranslation | None:
+    if open_db is None or source.remote_body_iri is None or not source.remote_body_hash or source.part != sources.PART_BODY:
+        return None
+    conn = open_db()
+    try:
+        return remote_renditions.get_translation(conn, source.iri, target, body_hash=source.remote_body_hash)
+    finally:
+        conn.close()
+
+
+def _store_tier1_remote_rendition(
+    source: Source,
+    *,
+    target_language: str,
+    probe_tr: dict[str, Any],
+    open_db: Callable[[], sqlite3.Connection] | None,
+    now: float,
+) -> remote_renditions.RemoteRenditionTranslation | None:
+    if open_db is None or not source.remote_body_hash:
+        return None
+    if probe_tr.get("body_hash") != source.remote_body_hash:
+        return None
+    raw_html = probe_tr.get("content_html")
+    if not isinstance(raw_html, str):
+        return None
+    cleaned_html = clean_document_html(raw_html)
+    name = probe_tr.get("name")
+    summary = probe_tr.get("summary")
+    source_updated = probe_tr.get("source_updated")
+    translator_iri = probe_tr.get("translator_iri")
+    conn = open_db()
+    try:
+        saved = remote_renditions.put_translation(
+            conn,
+            iri=source.iri,
+            target_language=target_language,
+            body_hash=source.remote_body_hash,
+            source_updated=str(source_updated) if isinstance(source_updated, str) else None,
+            translator_iri=str(translator_iri) if isinstance(translator_iri, str) else None,
+            name=str(name) if isinstance(name, str) else None,
+            summary=str(summary) if isinstance(summary, str) else None,
+            body_html=cleaned_html,
+            fetched_at=now,
+        )
+        conn.commit()
+        return saved
+    finally:
+        conn.close()
 
 
 async def translate_source(
@@ -216,23 +347,33 @@ async def translate_source(
     languages: Sequence[str],
     auto_mode: str,
     request_mode: str,
-    config: ProviderConfig,
+    config: ProviderConfig | None,
     open_client_db: Callable[[], sqlite3.Connection],
     daily_characters: int,
     limiter: RateLimiter,
     transport: Any = None,
     now: Callable[[], float] = time.time,
+    open_db: Callable[[], sqlite3.Connection] | None = None,
+    data_dir: str | Path | None = None,
+    remote_body_probe: Callable[[str, str], dict[str, Any] | None] | None = None,
 ) -> Outcome:
-    """Translate ``source`` into the first language of ``languages`` for the account, or tell why not. ``TranslationRefused`` for a limit of the account; ``providers.TranslationError`` for a failure of the service.
+    """Translate ``source`` into the first language of ``languages`` for the account, or tell why not.
 
-    An automatic request of a reader without the automatic translation (``off``), or for an object without a known language, sends nothing to the service. It still gives the stored translation of the object, when another reader got one and the reader does not read its source language.
+    Lookup order:
+    1. Tier 1 (``origin="publisher"``): ``remote_object_translations`` or ``remote_rendition_translations`` (+ single signed Lane B probe). Zero provider cost, rate-limit, or usage.
+    2. Tier 2 (``origin="cache"``): ``stored_translations`` (public) or ``private_translations`` (non-public, per-account).
+    3. Tier 3 (``origin="provider"``): local DeepL/Google/Azure/LibreTranslate fallback (refuses ``mode="auto"`` on non-public items; stores non-public in ``private_translations``, public in ``stored_translations`` + 60s coalesced ``Update``).
     """
     target = languages[0]
-    decision = decide(source, languages=languages, auto_mode=auto_mode, request_mode=request_mode)
 
     def not_translated(reason: str | None, *, source_language: str | None = None, cached: bool = False) -> Outcome:
         return Outcome(False, reason, None, source_language if source_language is not None else source.language, target, False, cached, None)
 
+    # Decision 4A: automatic translation is disabled on non-public items.
+    if source.visibility != "public" and request_mode == MODE_AUTO:
+        return not_translated(REASON_AUTO_OFF)
+
+    decision = decide(source, languages=languages, auto_mode=auto_mode, request_mode=request_mode)
     stored_only = not decision.translate and request_mode == MODE_AUTO and decision.reason in (REASON_AUTO_OFF, REASON_LANGUAGE_UNKNOWN)
     if not decision.translate and not stored_only:
         return not_translated(decision.reason)
@@ -240,56 +381,173 @@ async def translate_source(
     if not made.texts:
         return not_translated(REASON_NO_TEXT)
     named = named_language(source)
+
+    def _language_gate(found_lang: str | None, *, cached: bool) -> Outcome | None:
+        if found_lang is None:
+            if stored_only:
+                return not_translated(decision.reason, cached=cached)
+            return None
+        detected = named is None
+        if detected and scripts.can_be(source_text(source), found_lang) is False:
+            return not_translated(REASON_LANGUAGE_UNKNOWN, cached=cached)
+        if detected or stored_only:
+            read = [target] if request_mode == MODE_MANUAL or auto_mode == translations_store.AUTO_NOT_FIRST else list(languages)
+            if primary(found_lang) in {primary(language) for language in read}:
+                return not_translated(REASON_SAME_LANGUAGE if request_mode == MODE_MANUAL else REASON_READER_LANGUAGE, source_language=found_lang, cached=cached)
+        return None
+
+    # --- Tier 1: Publisher-supplied translations (0 provider cost / rate-limit / usage) ---
+    rem_post = await asyncio.to_thread(_tier1_remote_post, source, account_id=account_id, target=target, open_client_db=open_client_db)
+    if rem_post is not None:
+        gated = _language_gate(named, cached=True)
+        if gated is not None:
+            return gated
+        return Outcome(
+            True,
+            None,
+            rem_post.origin,
+            named,
+            rem_post.target_language,
+            False,
+            True,
+            _remote_post_fields(source, made, rem_post),
+            origin="publisher",
+        )
+
+    if source.remote_body_iri is not None and source.part == sources.PART_BODY:
+        rem_rend = await asyncio.to_thread(_tier1_remote_rendition_cached, source, target=target, open_db=open_db)
+        from_cache = rem_rend is not None
+        if rem_rend is None and source.remote_body_hash:
+            manifest = remote_renditions.parse_translations_manifest(source.remote_translations_manifest)
+            matched_lang = translations_store.match_language_tag(target, [str(entry["inLanguage"]) for entry in manifest])
+            if matched_lang is not None:
+                probe_fn = remote_body_probe
+                if probe_fn is None and data_dir is not None:
+                    from ..api import federation_internal
+
+                    def _default_probe(body_iri: str, lang: str) -> dict[str, Any] | None:
+                        return federation_internal.remote_body_translation(body_iri, lang, data_dir=data_dir)
+
+                    probe_fn = _default_probe
+                if probe_fn is not None:
+                    probe = await asyncio.to_thread(probe_fn, source.remote_body_iri, matched_lang)
+                    if isinstance(probe, dict) and probe.get("status") == "found" and isinstance(probe.get("translation"), dict):
+                        rem_rend = await asyncio.to_thread(
+                            _store_tier1_remote_rendition,
+                            source,
+                            target_language=str(probe["translation"].get("language") or matched_lang),
+                            probe_tr=probe["translation"],
+                            open_db=open_db,
+                            now=now(),
+                        )
+        if rem_rend is not None:
+            gated = _language_gate(named, cached=from_cache)
+            if gated is not None:
+                return gated
+            return Outcome(
+                True,
+                None,
+                "fep22cd",
+                named,
+                rem_rend.target_language,
+                False,
+                from_cache,
+                {
+                    "name": rem_rend.name if rem_rend.name is not None else source.name,
+                    "summary": rem_rend.summary,
+                    "content_html": clean_document_html(rem_rend.body_html),
+                    "plain_text": "",
+                    "segments": [],
+                    "lead_mentions": [],
+                    "poll_options": [],
+                    "attachment_names": [],
+                },
+                origin="publisher",
+            )
+
+    # --- Tier 2 (cache) and Tier 3 (provider) ---
     if stored_only:
-        stored = await asyncio.to_thread(_stored, source, target, made.texts, open_client_db, now)
+        stored = await asyncio.to_thread(_stored, source, target, made.texts, account_id, open_client_db, now)
         if stored is None:
             return not_translated(decision.reason)
-        answer, cached = stored, True
+        answer, cached, origin = stored, True, "cache"
     else:
-        key = f"{source.part}\n{target.lower()}\n{source.iri}"
+        scope_tag = "public" if source.visibility == "public" else str(account_id)
+        key = f"{scope_tag}\n{source.part}\n{target.lower()}\n{source.iri}"
         lock = _in_flight.setdefault(key, asyncio.Lock())
         try:
             async with lock:
-                answer, cached = await _answer(source, made.texts, target=target, named=decision.source, account_id=account_id, config=config, open_client_db=open_client_db, daily_characters=daily_characters, limiter=limiter, transport=transport, now=now)
+                answer, cached, origin = await _answer(
+                    source,
+                    made.texts,
+                    target=target,
+                    named=decision.source,
+                    account_id=account_id,
+                    config=config,
+                    open_client_db=open_client_db,
+                    open_db=open_db,
+                    daily_characters=daily_characters,
+                    limiter=limiter,
+                    transport=transport,
+                    now=now,
+                )
         finally:
             if not lock.locked():
                 _in_flight.pop(key, None)
+
     found = answer.source_language or named
-    if found is None:
-        if stored_only:
-            # A stored translation without a source language: the server cannot tell that the reader needs it. The button gives it.
-            return not_translated(decision.reason, cached=cached)
-        return Outcome(True, None, answer.provider, None, target, False, cached, build_fields(source, made, answer.texts))
-    detected = named is None
-    if detected and scripts.can_be(source_text(source), found) is False:
-        # A detected language that the text cannot have (the script rule) is an error of the detection: its translation is not usable.
-        return not_translated(REASON_LANGUAGE_UNKNOWN, cached=cached)
-    if detected or stored_only:
-        # A text in a language that the reader reads needs no translation. With ``off`` a stored translation shows as with ``unlisted``.
-        read = [target] if request_mode == MODE_MANUAL or auto_mode == translations_store.AUTO_NOT_FIRST else list(languages)
-        if primary(found) in {primary(language) for language in read}:
-            return not_translated(REASON_SAME_LANGUAGE if request_mode == MODE_MANUAL else REASON_READER_LANGUAGE, source_language=found, cached=cached)
-    return Outcome(True, None, answer.provider, found, target, detected, cached, build_fields(source, made, answer.texts))
+    gated = _language_gate(found, cached=cached)
+    if gated is not None:
+        return gated
+    detected = found is not None and named is None
+    return Outcome(True, None, answer.provider, found, target, detected, cached, build_fields(source, made, answer.texts), origin=origin)
 
 
-def _stored(source: Source, target: str, texts: Sequence[str], open_client_db: Callable[[], sqlite3.Connection], now: Callable[[], float]) -> translations_store.StoredTranslation | None:
+def _stored(
+    source: Source,
+    target: str,
+    texts: Sequence[str],
+    account_id: int,
+    open_client_db: Callable[[], sqlite3.Connection],
+    now: Callable[[], float],
+) -> translations_store.StoredTranslation | None:
     conn = open_client_db()
     try:
-        found = translations_store.get(conn, source.iri, source.part, target, texts=texts, now=now())
+        if source.visibility == "public":
+            found = translations_store.get(conn, source.iri, source.part, target, texts=texts, now=now())
+        else:
+            found = translations_store.get_private(conn, account_id, source.iri, source.part, target, texts=texts, now=now())
         conn.commit()
         return found
     finally:
         conn.close()
 
 
-async def _answer(source: Source, texts: Sequence[str], *, target: str, named: str | None, account_id: int, config: ProviderConfig, open_client_db: Callable[[], sqlite3.Connection], daily_characters: int, limiter: RateLimiter, transport: Any, now: Callable[[], float]) -> tuple[translations_store.StoredTranslation, bool]:
-    """The stored translation of the object, or a new one from the service (then stored). The second value is true for a stored one."""
+async def _answer(
+    source: Source,
+    texts: Sequence[str],
+    *,
+    target: str,
+    named: str | None,
+    account_id: int,
+    config: ProviderConfig | None,
+    open_client_db: Callable[[], sqlite3.Connection],
+    open_db: Callable[[], sqlite3.Connection] | None,
+    daily_characters: int,
+    limiter: RateLimiter,
+    transport: Any,
+    now: Callable[[], float],
+) -> tuple[translations_store.StoredTranslation, bool, str]:
+    """The stored translation of the object, or a new one from the service (then stored). Returns ``(stored, cached, origin)``."""
     characters = sum(len(text) for text in texts)
 
     def read() -> tuple[translations_store.StoredTranslation | None, int]:
         conn = open_client_db()
         try:
-            found = translations_store.get(conn, source.iri, source.part, target, texts=texts, now=now())
+            if source.visibility == "public":
+                found = translations_store.get(conn, source.iri, source.part, target, texts=texts, now=now())
+            else:
+                found = translations_store.get_private(conn, account_id, source.iri, source.part, target, texts=texts, now=now())
             used = 0 if found is not None else translations_store.characters_today(conn, account_id, now=now())
             conn.commit()
             return found, used
@@ -298,7 +556,9 @@ async def _answer(source: Source, texts: Sequence[str], *, target: str, named: s
 
     found, used = await asyncio.to_thread(read)
     if found is not None:
-        return found, True
+        return found, True, "cache"
+    if config is None:
+        raise TranslationNotConfigured("translation_not_configured")
     if daily_characters > 0 and used + characters > daily_characters:
         raise TranslationRefused("daily_limit")
     if not limiter.allow(account_id):
@@ -308,32 +568,69 @@ async def _answer(source: Source, texts: Sequence[str], *, target: str, named: s
     reported = next((item.source_language for item in result if item.source_language), None) or named
 
     def write() -> translations_store.StoredTranslation:
+        stamp = now()
         conn = open_client_db()
         try:
-            stored = translations_store.put(conn, source.iri, source.part, target, source_texts=texts, provider=config.provider, source_language=reported, texts=[item.text for item in result], characters=characters, now=now())
-            translations_store.record_use(conn, account_id=account_id, provider=config.provider, characters=characters, now=now())
+            if source.visibility != "public":
+                stored = translations_store.put_private(
+                    conn,
+                    account_id,
+                    source.iri,
+                    source.part,
+                    target,
+                    source_texts=texts,
+                    provider=config.provider,
+                    source_language=reported,
+                    texts=[item.text for item in result],
+                    characters=characters,
+                    now=stamp,
+                )
+            else:
+                stored = translations_store.put(
+                    conn,
+                    source.iri,
+                    source.part,
+                    target,
+                    source_texts=texts,
+                    provider=config.provider,
+                    source_language=reported,
+                    texts=[item.text for item in result],
+                    characters=characters,
+                    now=stamp,
+                    source_updated_at=stamp,
+                )
+                if source.local_kind == "note" and source.local_public_id is not None and source.local_account_id is not None:
+                    _enqueue_coalesced_note_update(conn, account_id=source.local_account_id, note_public_id=source.local_public_id, now=stamp)
+            translations_store.record_use(conn, account_id=account_id, provider=config.provider, characters=characters, now=stamp)
             conn.commit()
-            return stored
         finally:
             conn.close()
+        if source.visibility == "public" and source.local_kind == "object" and source.local_public_id is not None and source.local_account_id is not None and open_db is not None:
+            main_conn = open_db()
+            try:
+                _enqueue_coalesced_object_update(main_conn, account_id=source.local_account_id, object_public_id=source.local_public_id, now=stamp)
+                main_conn.commit()
+            finally:
+                main_conn.close()
+        return stored
 
-    return await asyncio.to_thread(write), False
+    return await asyncio.to_thread(write), False, "provider"
 
 
 def sweep_stored(conn: sqlite3.Connection, client: sqlite3.Connection, *, origin: str, settings_lang: str | None) -> int:
     """Delete the stored translations whose object is not on this server now, and commit ``client``: a post of another server without a timeline item or an opinion, and an object of this server that is deleted, withdrawn, or not public (``sources.object_source`` gives nothing for it). A translation is kept while its object is here; it has no time limit."""
-    from . import sources
-
     prefix = origin.rstrip("/") + "/"
     removed = translations_store.delete_without_remote_object(client, local_prefix=prefix)
     for iri, part in translations_store.local_objects(client, local_prefix=prefix):
         if sources.object_source(conn, client, origin=origin, iri=iri, part=part, reader_account_id=0, settings_lang=settings_lang) is None:
             removed += translations_store.delete_object(client, iri)
+    removed += translations_store.sweep_remote(client, local_prefix=prefix)
     client.commit()
     return removed
 
 
 __all__ = [
+    "COALESCE_UPDATE_DELAY_SECONDS",
     "MODE_AUTO",
     "MODE_MANUAL",
     "REQUEST_MODES",
@@ -341,6 +638,7 @@ __all__ = [
     "Outcome",
     "RateLimiter",
     "TranslationError",
+    "TranslationNotConfigured",
     "TranslationRefused",
     "build_fields",
     "decide",

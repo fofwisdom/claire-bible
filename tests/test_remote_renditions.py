@@ -172,3 +172,53 @@ def test_a_known_server_that_is_not_a_claire_server_gets_no_request(conn) -> Non
     known_servers.note_contact(conn, "new.example", source="remote_activity", now=T0, inbound=True)
     assert remote_renditions.request_set(conn, KEY, origin=A, now=T0) == 1
     assert [tuple(r) for r in conn.execute("SELECT domain FROM remote_rendition_indexes")] == [("b.example",)]
+
+
+def test_rendition_body_parses_in_language_manifest_and_invalidates_on_body_hash_change(conn) -> None:
+    import json
+
+    docs = _documents()
+    docs[f"{PRIMARY}/body"] = {
+        **docs[f"{PRIMARY}/body"],
+        "@context": ["https://www.w3.org/ns/activitystreams", "https://w3id.org/claire-bible/ns/v2", "https://w3id.org/fep/22cd"],
+        "inLanguage": "ko",
+        "translations": [
+            {
+                "type": "Translation",
+                "inLanguage": "en",
+                "translator": [f"{B}/ap/actors/server"],
+                "sourceUpdated": "2026-12-16T00:00:00Z",
+                "url": f"{PRIMARY}/body/translations/en",
+            }
+        ],
+    }
+    remote_renditions.request_set(conn, KEY, origin=A, now=T0)
+    _answer(conn, docs, now=T0 + 10)
+    shown = remote_renditions.renditions_of(conn, KEY, now=T0 + 20)
+    primary = next(r for r in shown if r.iri == PRIMARY)
+    assert primary.language == "ko"
+    assert primary.body_iri == f"{PRIMARY}/body"
+    manifest = json.loads(primary.translations_manifest_json)
+    assert len(manifest) == 1 and manifest[0]["inLanguage"] == "en"
+
+    remote_renditions.put_translation(
+        conn,
+        iri=PRIMARY,
+        target_language="en",
+        body_hash=primary.body_hash,
+        source_updated="2026-12-16T00:00:00Z",
+        translator_iri=f"{B}/ap/actors/server",
+        name="Basic",
+        summary=None,
+        body_html="<p>English body.</p>",
+        fetched_at=T0 + 30,
+    )
+    assert remote_renditions.get_translation(conn, PRIMARY, "en", body_hash=primary.body_hash) is not None
+
+    # Origin updates the body -> body_hash changes -> stale remote_rendition_translations row is invalidated!
+    later = T0 + remote_renditions.LIFETIME_SECONDS + 100
+    docs[PRIMARY] = _object(PRIMARY, "standard", body="= 기본\n\n변경된 본문.")
+    docs[f"{PRIMARY}/body"] = _body(PRIMARY, "= 기본\n\n변경된 본문.")
+    remote_renditions.request_set(conn, KEY, origin=A, now=later)
+    _answer(conn, docs, now=later + 1)
+    assert conn.execute("SELECT COUNT(*) FROM remote_rendition_translations WHERE iri=?", (PRIMARY,)).fetchone()[0] == 0

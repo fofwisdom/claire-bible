@@ -215,25 +215,49 @@
     });
   }
 
-  /* --- Translation of the document (translation.js, FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md unit FNU4) --- */
-  // dc.translation names the published object of the page and its content language; the server gives it only to a reader with an account. The control is below the metadata of the document (share.html). While the translation shows, the title has the translated name and the body area has the translated body. The translated body goes through the render path of the original body (ClaireDocView.renderBodyHtml and enhanceDocumentBody).
+  /* --- Translation of the document (translation.js, FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md unit FNU4 & FNU6) --- */
+  // dc.translation names the published object of the page and its content language; the server gives it only to a reader with an account. Remote renditions with dc.silvercord.remote_renditions[].body_iri are also translatable via their sandboxed iframe (?lang=), never injecting remote HTML into the parent DOM.
   var trSource = dc.translation && typeof dc.translation === "object" && dc.translation.object ? dc.translation : null;
+  var trRemoteList = Array.isArray(sc.remote_renditions) ? sc.remote_renditions : (Array.isArray(dc.remote_renditions) ? dc.remote_renditions : []);
+  var trHasRemoteSources = trRemoteList.some(function (r) { return Boolean(r && r.body_iri); });
   var trHost = document.getElementById("sc-translate");
   var trHub = window.ClaireSilvercordOpinions ? window.ClaireSilvercordOpinions.translation : null;
   var trDocView = window.ClaireDocView;
-  if (trSource && trHost && trHub && trDocView) {
-    var trObject = String(trSource.object);
-    var trLanguage = trSource.language ? String(trSource.language) : null;
+  if ((trSource || trHasRemoteSources) && trHost && trHub && trDocView) {
+    var trObject = trSource ? String(trSource.object) : "";
+    var trLanguage = trSource && trSource.language ? String(trSource.language) : null;
     var trTitle = document.getElementById("sc-doc-title-text");
     var trOriginalTitle = trTitle ? trTitle.textContent : "";
     var trApi = null;
     // The fields of the translation that the body area shows now, or null for the original body.
     var trShown = null;
 
-    // True while the body area shows a rendition of another server (a sandbox frame): the object of the page is not the text on the screen.
-    var trRemoteShown = function () {
+    var trActiveRemote = function () {
       var select = document.getElementById("sc-rendition-select");
-      return Boolean(select && String(select.value || "").indexOf("remote:") === 0);
+      var val = select ? String(select.value || "") : "";
+      if (val.indexOf("remote:") !== 0) return null;
+      var key = val.slice(7);
+      return trRemoteList.find(function (r) { return r && String(r.key) === key; }) || { key: key };
+    };
+
+    var trSyncRemoteFrameLang = function (remoteEntry, fields) {
+      var bodyEl = document.getElementById("sc-rendition-body");
+      var iframe = bodyEl ? bodyEl.querySelector("iframe.sc-rendition-frame, iframe.doc-rendition-frame") : null;
+      if (!iframe) return;
+      var baseSrc = iframe.getAttribute("data-base-src") || (remoteEntry && remoteEntry.frame_url) || "";
+      if (!baseSrc) {
+        var curSrc = iframe.getAttribute("src") || "";
+        baseSrc = curSrc.replace(/([?&])lang=[^&]*(&?)/, function (_m, sep, rest) { return rest ? sep : ""; }).replace(/[?&]$/, "");
+      }
+      if (!baseSrc) return;
+      if (!iframe.hasAttribute("data-base-src")) iframe.setAttribute("data-base-src", baseSrc);
+      var targetLang = fields && fields.target_language ? String(fields.target_language) : "";
+      var nextSrc = targetLang
+        ? (baseSrc + (baseSrc.indexOf("?") >= 0 ? "&" : "?") + "lang=" + encodeURIComponent(targetLang))
+        : baseSrc;
+      if (iframe.getAttribute("src") !== nextSrc) {
+        iframe.setAttribute("src", nextSrc);
+      }
     };
 
     var trRenderBody = function (fields) {
@@ -266,9 +290,13 @@
     var trSync = function (bodyReplaced) {
       if (!trApi) return;
       if (bodyReplaced) trShown = null;
-      var remote = trRemoteShown();
-      var fields = remote ? null : trApi.fieldsFor(trObject, "body");
-      if (!remote && fields !== trShown) {
+      var remoteEntry = trActiveRemote();
+      var targetObject = remoteEntry ? (remoteEntry.body_iri ? String(remoteEntry.body_iri) : "") : trObject;
+      var targetLanguage = remoteEntry ? (remoteEntry.language ? String(remoteEntry.language) : null) : trLanguage;
+      var fields = targetObject ? trApi.fieldsFor(targetObject, "body") : null;
+      if (remoteEntry) {
+        trSyncRemoteFrameLang(remoteEntry, fields);
+      } else if (fields !== trShown) {
         trRenderBody(fields);
         trShown = fields;
       }
@@ -278,14 +306,19 @@
         if (fields && fields.name && fields.target_language) trTitle.setAttribute("lang", String(fields.target_language));
         else trTitle.removeAttribute("lang");
       }
-      trHub.show(trHost, remote ? "" : trApi.controlHtml({ object: trObject, part: "body", language: trLanguage }));
+      var hasPublisher = Boolean(remoteEntry && (remoteEntry.has_publisher_translations || (Array.isArray(remoteEntry.translations) && remoteEntry.translations.length)));
+      var control = targetObject ? trApi.controlHtml({ object: targetObject, part: "body", language: targetLanguage, hasPublisher: hasPublisher }) : "";
+      trHub.show(trHost, control);
       trApi.observe(trHost);
     };
 
     // share.html calls this function after each change of the body area by the rendition bar.
     window.syncSilvercordTranslation = function () { trSync(true); };
     trHub.connect(function (object, part) {
-      if (object === trObject && part === "body") trSync(false);
+      if (part !== "body") return;
+      var remoteEntry = trActiveRemote();
+      var activeObj = remoteEntry ? (remoteEntry.body_iri ? String(remoteEntry.body_iri) : "") : trObject;
+      if (object === activeObj || (trObject && object === trObject)) trSync(false);
     }).then(function (api) {
       trApi = api;
       trSync(false);

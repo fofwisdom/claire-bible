@@ -202,6 +202,10 @@ def _client_account_federation(client: sqlite3.Connection, match: HostMatch, res
     deleted["opinions"] += _opinions(client, match, objects_too=purge, apply=apply)
     if apply and _has_table(client, "stored_translations"):
         _delete_rowids(client, "stored_translations", _rowids(client, "stored_translations", ("object_iri",), match), apply=True)
+    if apply and _has_table(client, "private_translations"):
+        _delete_rowids(client, "private_translations", _rowids(client, "private_translations", ("object_iri",), match), apply=True)
+    if apply and _has_table(client, "remote_object_translations"):
+        _delete_rowids(client, "remote_object_translations", _rowids(client, "remote_object_translations", ("object_iri", "translator_iri"), match), apply=True)
     deleted["reactions"] += _client_reactions(client, match, apply=apply)
     deleted["quote_authorizations"] += _quote_authorizations(client, match, apply=apply)
     deleted["notifications"] += _notifications(client, match, apply=apply)

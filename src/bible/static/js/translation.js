@@ -72,9 +72,10 @@
   }
 
   // What the reader gets for a post in `language` (a tag, or null when the post names none): "none" (no control), "manual" (the button), or "auto" (the button, and the request starts when the post comes into view).
-  function wants(language) {
+  function wants(language, options) {
     var state = S.state;
-    if (!state || !state.available || !Array.isArray(state.languages) || !state.languages.length) return "none";
+    var hasPublisher = Boolean(options && options.hasPublisher);
+    if (!state || state.signed_in === false || (!state.available && !hasPublisher) || !Array.isArray(state.languages) || !state.languages.length) return "none";
     var target = primary(state.target_language || state.languages[0]);
     if (language && primary(language) === target) return "none";
     // The server decides for a post without a language (the script rule, or the language of a stored translation).
@@ -97,7 +98,7 @@
     if (!object) return "";
     var part = (options && options.part) || "post";
     var entry = S.entries[keyOf(object, part)];
-    var want = wants(options.language || null);
+    var want = wants(options.language || null, options);
     if (want === "none" && (!entry || entry.status === "idle")) return "";
     var attrs = ' data-tr-object="' + esc(object) + '" data-tr-part="' + esc(part) + '"';
     var status = entry ? entry.status : "idle";
@@ -106,12 +107,24 @@
     }
     if (status === "done") {
       var meta = entry.meta || {};
+      var isPublisher = meta.origin === "publisher";
       var provider = PROVIDER_NAMES[meta.provider] || String(meta.provider || "");
-      var line = meta.source_language
-        ? tr("post.translate.done", { source: languageName(meta.source_language), provider: provider })
-        : tr("post.translate.done_unknown", { provider: provider });
-      return '<span class="tr-control" data-tr-state="' + (entry.shown ? "shown" : "hidden") + '"' + attrs + ">"
-        + (entry.shown ? '<span class="tr-status">' + esc(line) + "</span>" : "")
+      var line = "";
+      if (isPublisher) {
+        line = meta.source_language
+          ? tr("post.translate.done_source", { source: languageName(meta.source_language) })
+          : "";
+      } else {
+        line = meta.source_language
+          ? tr("post.translate.done", { source: languageName(meta.source_language), provider: provider })
+          : tr("post.translate.done_unknown", { provider: provider });
+      }
+      var badge = isPublisher
+        ? '<span class="tr-origin-badge" data-tr-origin="publisher">' + esc(tr("post.translate.origin_publisher")) + "</span>"
+        : "";
+      return '<span class="tr-control" data-tr-state="' + (entry.shown ? "shown" : "hidden") + '"' + (meta.origin ? ' data-tr-origin="' + esc(meta.origin) + '"' : "") + attrs + ">"
+        + (entry.shown && line ? '<span class="tr-status">' + esc(line) + "</span>" : "")
+        + (entry.shown ? badge : "")
         + '<button type="button" class="tr-btn" data-tr-toggle="1">' + esc(tr(entry.shown ? "post.translate.show_original" : "post.translate.show_translation")) + "</button></span>";
     }
     var message = entry && entry.message ? '<span class="tr-status" role="status">' + esc(entry.message) + "</span>" : "";
@@ -147,7 +160,7 @@
           entry.status = "done";
           entry.shown = true;
           entry.fields = body;
-          entry.meta = { provider: body.provider, source_language: body.source_language, target_language: body.target_language };
+          entry.meta = { provider: body.provider, source_language: body.source_language, target_language: body.target_language, origin: body.origin || "provider" };
         } else if (res.ok) {
           // No translation. An automatic request leaves the button; a manual request tells the reason.
           entry.status = mode === "manual" && REASON_KEYS[body.reason] ? "none" : "idle";

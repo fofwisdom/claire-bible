@@ -1,0 +1,49 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/internal/federation/v1/kb-inbox-events",
+    "body": {
+      "kb_number": "616412345678901234",
+      "activity_type": "Create",
+      "activity_id": "https://remote.example/activities/kb-1",
+      "signer_actor_iri": "https://remote.example/users/carol",
+      "object": {
+        "object_iri": "https://remote.example/notes/kb-1",
+        "url": "https://remote.example/@carol/kb-1",
+        "type": "Note",
+        "author": {
+          "iri": "https://remote.example/users/carol",
+          "name": "Carol",
+          "handle": "@carol@remote.example"
+        },
+        "name": null,
+        "summary": null,
+        "sensitive": false,
+        "content_html": "<p>KB note from Carol</p>",
+        "language": "en",
+        "published_at": 1800000393,
+        "updated_at": null,
+        "attachments": [],
+        "context": null,
+        "in_reply_to": null,
+        "quote": null,
+        "quote_authorized": null,
+        "poll": null,
+        "visibility": "kb",
+        "target_kb_iri": "https://claire.example.com/ap/kb/616412345678901234",
+        "direct_recipients": [],
+        "translations": []
+      },
+      "deleted_iri": null,
+      "verified_oip": true
+    }
+  },
+  "status": 200,
+  "response": {
+    "accepted": true,
+    "reason": null,
+    "relay_recipients": [
+      "https://remote.example/users/dan"
+    ]
+  }
+}

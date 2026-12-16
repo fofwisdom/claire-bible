@@ -1,7 +1,7 @@
 # Fedify-Native ActivityPub Convergence Design (`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN`)
 
 - **Document Identifier**: `DESIGN-FEDIFY-NATIVE-AP-20261208`
-- **Status**: Approved design (owner decisions `FN1`–`FN10` locked 2026-12-08; **Phase 0 (`FNU0`) implemented 2026-12-09; Phase 1 (`FNU1`) implemented 2026-12-09; Phase 1 addition `FNU1a` (fediverse lookup, owner request 2026-12-09) implemented 2026-12-09**; **addition `FNU4` (language data and reader translation, owner request 2026-12-13) implemented 2026-12-13 with owner instruction `TO1` (stored translations) and agent decisions `TQ1`–`TQ12` that wait for the owner**; **addition `FNU5` (sign-in of client applications through a Mastodon-compatible client API, owner request 2026-12-13 for the Flare application) implemented 2026-12-13 with agent decisions `FQ1`–`FQ16` that wait for the owner**; Phase 2 unimplemented; Phase 3 officially deferred). Current implemented state remains in [`../implementation/FEDERATION.md`](../implementation/FEDERATION.md) and [`../implementation/KNOWLEDGE_FEDERATION.md`](../implementation/KNOWLEDGE_FEDERATION.md).
+- **Status**: Approved design (owner decisions `FN1`–`FN10` locked 2026-12-08; **Phase 0 (`FNU0`) implemented 2026-12-09; Phase 1 (`FNU1`) implemented 2026-12-09; Phase 1 addition `FNU1a` (fediverse lookup, owner request 2026-12-09) implemented 2026-12-09**; **addition `FNU4` (language data and reader translation, owner request 2026-12-13) implemented 2026-12-13 with owner instruction `TO1` (stored translations) and agent decisions `TQ1`–`TQ12` that wait for the owner**; **addition `FNU5` (sign-in of client applications through a Mastodon-compatible client API, owner request 2026-12-13 for the Flare application) implemented 2026-12-13 with agent decisions `FQ1`–`FQ16` that wait for the owner**; **addition `FNU6` (Syndication non-public audience and FEP-22cd translations, Contract `1.41`, `claire.db` v92, `client.db` v25, owner decisions locked 2026-12-16) implemented 2026-12-16**; Phase 2 unimplemented; Phase 3 officially deferred). Current implemented state remains in [`../implementation/FEDERATION.md`](../implementation/FEDERATION.md) and [`../implementation/KNOWLEDGE_FEDERATION.md`](../implementation/KNOWLEDGE_FEDERATION.md).
 - **Date**: 2026-12-08 · Base Commit `345f28bd`
 - **Related Documents**: [`../PRINCIPLES.md`](../PRINCIPLES.md), [`ACCOUNT_IDP_AND_FEDIFY_SIDECAR_INTEGRATION_DESIGN.md`](ACCOUNT_IDP_AND_FEDIFY_SIDECAR_INTEGRATION_DESIGN.md), [`FEDERATION_GO_LIVE_DESIGN.md`](FEDERATION_GO_LIVE_DESIGN.md), [`FEDERATION_REMOTE_READING_DESIGN.md`](FEDERATION_REMOTE_READING_DESIGN.md), [`DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md`](DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md), [`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](FEDERATED_SERVER_MANAGEMENT_DESIGN.md), [`KNOWLEDGE_FEDERATION_DESIGN.md`](KNOWLEDGE_FEDERATION_DESIGN.md), [`USER_HOME_ACTIVITYPUB_DESIGN.md`](USER_HOME_ACTIVITYPUB_DESIGN.md), [`USER_HOME_THREADS_DESIGN.md`](USER_HOME_THREADS_DESIGN.md), [`PUBLIC_DOMAIN_BLOCK_LIST_DESIGN.md`](PUBLIC_DOMAIN_BLOCK_LIST_DESIGN.md), [`DATA_STORE_LAYOUT_DESIGN.md`](DATA_STORE_LAYOUT_DESIGN.md), [`CONSOLE_LAYOUT_DESIGN.md`](CONSOLE_LAYOUT_DESIGN.md), [`../implementation/FEDERATION.md`](../implementation/FEDERATION.md), [`../implementation/KNOWLEDGE_FEDERATION.md`](../implementation/KNOWLEDGE_FEDERATION.md)
 
@@ -227,8 +227,8 @@ The following rules remain unchanged across all phases:
 | `Note`/`Article` media (`Image`/`Video`/`Audio`, `blurhash`, `sensitive`) | Partial (`blurhash: null` inbound) | `sidecar/fedify/src/timeline.ts` | `P2` (`FN7a`) |
 | Remote `QuoteAuthorization` verification + `Add`/`Remove` | Partial (outbound/incoming request only) | `sidecar/fedify/src/quotes.ts` | `P2` (`FN7c`) |
 | `Question` polls (`oneOf`/`anyOf`/`closed`/`voters`) | Partial (text-only storage) | `sidecar/fedify/src/timeline.ts` | `P2` (`FN7d`) |
-| `Move`, `EmojiReact`, `FeaturedCollection` (FEP-7aa9), `Translation` (FEP-22cd) | Unwired | — | `P3` |
-| Private / DM / followers-only `audience` | Unwired | — | `Exclude` (`RD11`) |
+| `Move`, `EmojiReact`, `FeaturedCollection` (FEP-7aa9), `Translation` (FEP-22cd) | Unwired | — | `P3` *(FEP-22cd enabled for public objects in `FNU6`)* |
+| Private / DM / followers-only `audience` | Unwired | — | `Exclude` (`RD11`) *(Amended by `FNU6` for Syndication & Flare)* |
 
 #### Group H — Official `@fedify/*` Ecosystem, Testing, and Operations
 
@@ -243,7 +243,7 @@ The following rules remain unchanged across all phases:
 
 ---
 
-## 3. Implementation Plan, Contract, and Schema Impact (`FNU0`–`FNU3`)
+## 3. Implementation Plan, Contract, and Schema Impact (`FNU0`–`FNU6`)
 
 ### `FNU0`: Phase 0 — Sidecar Stability and Native Core Cleanup (Implemented 2026-12-09)
 - **Sidecar files**: `sidecar/fedify/deno.json`, `deno.lock`, `README.md`, `src/claire_contexts.ts`, `src/queues.ts`, `src/main.ts`, `src/sidecar.ts`, `src/diagnostics.ts`, `src/probes.ts`, `src/server_reports.ts`, `src/pinned_fetch.ts`, `src/key_address.ts`, `src/knowledge.ts`, `src/renditions.ts`, plus `tests/{claire_context,diagnostics,mastodon_signature,notes,outbox,probes,queues,quotes,server_reports}_test.ts`, `e2e/availability_e2e.ts`, and `tests/test_drfed_docker.py`.
@@ -621,6 +621,104 @@ flowchart TD
 - **Verification**: `.venv/bin/pytest tests/test_mastodon_api.py tests/test_builtin_oauth21.py tests/test_oauth_flow.py tests/test_oauth_cimd.py tests/test_token_oauth_mcp_isolation.py tests/test_route_surface_contract.py tests/test_api_security.py tests/test_schema_v83_client_judgement_requests.py tests/test_client_db.py`, the browser test `e2e/mastodon_api_sign_in.spec.js`, and the live run with the released Flare 1.8.0 binary against two servers of the development network (`FEDERATION.md` Section 41.9: sign-in, home timeline, a like that the other server got, a post, a mention as a notification, a search by handle, and a profile).
 - **Quality steps of this unit**: the observation of the real application before the design (no source code), the data graph and the workflow graphs above, tests at the interfaces, the browser test (it found that the consent form sent a PKCE method without a challenge), one independent review of the change (it found no critical or high defect; its medium and low findings are fixed: a query parameter name was cut, so `?visibility=direct` did not stop a post; the account numbers were the same for all accounts; the deny form of a narrow scope; the ID of an own boost; a time outside the calendar; the audience of a token request; two 500 answers; the `prev` link of the favourites; the write-grant step of the agent guide), and the live run.
 
+### FNU6: Syndication Non-Public Audience & FEP-22cd Translations (Implemented 2026-12-16)
+
+- **Origin and Scope**: Locked owner decisions (2026-12-16) extending Claire Bible with non-public note audiences (`followers`, `direct`, and designated shared KB `kb`) and FEP-22cd multilingual translation publication and ingestion. Targets Internal Federation Contract `1.41`, `claire.db` v92, and `client.db` v25. Amends `FN8` (FEP-22cd `Translation` deferral) and `FN9` (`RD11` public-only scope and `RD16` non-public auto-reply).
+
+#### Locked Owner Decisions (2026-12-16)
+
+1. **Decision 1 (Option A — Coalesced Lane A + On-Demand Lane B FEP-22cd Publication)**: Lane A (`Article` and public `Note`/`Question`) exposes stored `source_hash`-valid translations on `GET` and triggers a 60s coalesced `Update` activity (`lease_until` delay `now + 60.0`) when a new translation is stored for a public document or note. Lane B (`claire:RenditionBody` at `/ap/objects/{id}/body`) exposes `inLanguage` plus a FEP-22cd `translations` manifest and serves `/ap/objects/{id}/body/translations/{lang}` (`claire:RenditionBodyTranslation`) for on-demand probing by signed server actors. Publishing paths make zero outbound translation API calls.
+2. **Decision 2 (Option B — Local + Cross-Server Designated Shared KB Authoring)**: Designated Shared KB (`visibility="kb"`) supports both local shared KB authoring (local active `kb_memberships` and active `kf_grants`, refusing `@mention` of non-members on local KBs with `422 non_member_mention`) and cross-server remote collaborator authoring via `/ap/kb/{number}/inbox` with HTTP Signature and OIP (`verifyPortableObject`) verification plus KB `#main-key` relay fanout (`POST /internal/federation/v1/kb-inbox-events`, deduplicated in sidecar KV per `(kb_number, activity_id)`) to remote `kf_grants` collaborators.
+3. **Decision 3 (Syndication-Only Frontend Boundary + Mastodon/Flare Visibility Mapping)**: "Syndication-only" applies to Claire Bible's frontend: User Home (`/@username`), `/tags/{tag}`, Silvercord permalinks and opinions, and public ActivityPub collections remain strictly `public`-only. The backend Mastodon/Flare client API maps `public` <-> `public`, `followers` <-> `private`, and `direct` <-> `direct`, explicitly refuses `unlisted` with `422`, and excludes `kb` from all Flare read and write endpoints.
+4. **Decision 4 (Option A — Non-Public Isolation & Auto-Reply Retirement)**: Non-public notes (`direct`, `followers`, `kb`) never publish FEP-22cd translations, use account-isolated `private_translations` with manual-click-only translation (no automatic translation), exclude media from `hl:` hashlink (`404` on `/internal/federation/v1/hashlink/{digest}`) while serving authorized `/media/federation/{media_id}` with `Cache-Control: private, no-store`, and retire `federation.auto_reply.text` (`_private_notices` / `auto_reply`) for accepted non-public posts (silent drop only for unauthorized or blocked senders).
+
+#### FEP-22cd Priority Order
+
+1. **Priority 1 — Claire Bible documents**: Publish Lane A `Article` `nameMap`/`contentMap` plus `fep-22cd:translations`, publish Lane B `claire:RenditionBody` `inLanguage` plus `translations` manifest and `/ap/objects/{id}/body/translations/{lang}`, and reuse `part="body"` translations at zero cost for `part="post"` summaries and titles on remote rendition ingest.
+2. **Priority 2 — Claire Bible notes**: Publish `contentMap`/`summaryMap` plus `fep-22cd:translations` for public `Note` and `Question` objects, including poll option `oneOf`/`anyOf` `nameMap` and attachment `nameMap` alt text when already translated in `stored_translations`.
+3. **Priority 3 — Other ActivityPub servers**: Parse plain `content`/`summary`/`name` fallback, `contentMap`/`summaryMap`/`nameMap` (`langmap`), and `fep-22cd:translations` into `remote_object_translations`, enforcing DoS caps of at most 16 languages per object and 64 KiB per `content_html`.
+
+#### Data Graph: Audience Visibility, KB Relay, and Translation Isolation
+
+```mermaid
+flowchart LR
+  subgraph AUTHOR["Authoring (Claire / Flare)"]
+    SYND["/syndication Compose (public, followers, direct, kb)"]
+    FLARE["Mastodon / Flare API (public, private->followers, direct; no kb)"]
+    KBDB["claire.db: kb_memberships, kf_grants, kf_received_grants"]
+  end
+  subgraph CLIENTDB["client.db v25"]
+    NOTES["federation_notes (visibility, target_kb_id, target_kb_iri, direct_recipients_json)"]
+    ITEMS["federation_timeline_items (visibility, target_kb_iri, direct_recipients_json)"]
+    PUBTR["stored_translations (public only, source_updated_at)"]
+    PRIVTR["private_translations (account_id-scoped, manual only)"]
+    REMTR["remote_object_translations (fep22cd / langmap)"]
+  end
+  subgraph SIDECAR["Fedify Sidecar (Lane A & Lane B)"]
+    LANEA["Lane A Objects & Notes (to/cc/audience; NO bto/bcc; public FEP-22cd)"]
+    KBINBOX["/ap/kb/{number}/inbox (HTTP Sig + OIP verify, #main-key relay)"]
+    LANEB["Lane B /ap/objects/{id}/body (inLanguage, translations, /body/translations/{lang})"]
+  end
+  SYND --> NOTES
+  FLARE --> NOTES
+  KBDB -->|"local + remote grants"| NOTES
+  NOTES --> LANEA
+  LANEA -->|"public only + public FEP-22cd"| REMOTE["Remote AP Servers"]
+  LANEA -->|"non-public (followers, direct, kb)"| REMOTE
+  REMOTE -->|"non-public / kb"| KBINBOX
+  KBINBOX -->|"kb-inbox-events + relay"| ITEMS
+  REMOTE -->|"Create / Update / langmap / FEP-22cd"| ITEMS
+  REMOTE -->|"FEP-22cd / langmap (<=16 langs, <=64KiB)"| REMTR
+  PUBTR -->|"public only, 0 API calls"| LANEA
+  PUBTR -->|"public only, inLanguage + manifest"| LANEB
+  ITEMS -->|"non-public manual click only"| PRIVTR
+```
+
+#### Workflow Graph: Authorization, KB Relay, and Coalesced FEP-22cd Updates
+
+```mermaid
+flowchart TD
+  REQ["Inbound GET /ap/objects/{id} or /.well-known/apgateway/{did}/ap/objects/{id}"] --> PUBCHECK{"Public Article or visibility=public?"}
+  PUBCHECK -->|"yes"| SERVE_PUB["Return object + stored FEP-22cd translations"]
+  PUBCHECK -->|"no"| SIGCHECK{"Signed HTTP request (getSignedKeyOwner)?"}
+  SIGCHECK -->|"no"| R401["401 Unauthorized (onNotAcceptable -> 406, no 303)"]
+  SIGCHECK -->|"yes"| AUTHZ{"isSignedByAudience AND authorize-object?"}
+  AUTHZ -->|"denied"| R404["404 Stealth-Deny (Cache-Control: private, no-store; Vary: Accept, Signature)"]
+  AUTHZ -->|"allowed"| R200["200 Object without FEP-22cd (Cache-Control: private, no-store)"]
+
+  KBIN["Inbound POST /ap/kb/{number}/inbox"] --> DIGEST["Verify RFC 9421 content-digest + HTTP Sig + OIP"]
+  DIGEST --> KBAPI["POST /internal/federation/v1/kb-inbox-events"]
+  KBAPI -->|"accepted"| FANOUT["Write local kb_memberships timelines + #main-key relay to remote kf_grants"]
+  KBAPI -->|"unauthorized or blocked"| DROP["Silent drop (no auto_reply)"]
+
+  TRANS["Reader stores new public translation (stored_translations)"] --> COALESCE["Enqueue Update with 60s lease_until coalesce"]
+  COALESCE -->|"after 60s"| SENDUPD["Lane A Update with source_hash-valid LanguageString + Translation[]"]
+  READ_BODY["Remote Claire server probes Lane B /body"] -->|"if translations manifest has lang"| PROBE["Signed GET /ap/objects/{id}/body/translations/{lang} -> reuse part=post"]
+```
+
+#### Contract `1.41` and Schema Summary (`claire.db` v92, `client.db` v25)
+
+- **Internal Contract `1.41`**: Adds `PublishedTranslation` and `ReceivedTranslation`; extends `NoteRecord` (`visibility`, `target_kb_iri`, `direct_recipients`, `kb_recipients`, `kb_relay_inbox`, `translations`), `ObjectRecord` (`translations`), `TimelineObject` (`visibility`, `target_kb_iri`, `direct_recipients`, `translations`), and `TimelineEventRequest` (`relayed_by_kb_iri`); adds `POST /internal/federation/v1/authorize-object`, `POST /internal/federation/v1/kb-inbox-events`, `GET /internal/federation/v1/objects/{id}/body/translations/{lang}?signer=...`, and sidecar `GET /internal/remote-body-translation?body_iri=...&lang=...`.
+- **`claire.db` v92**: Adds `language` and `translations_manifest_json` to `remote_renditions` and creates `remote_rendition_translations` (with `AFTER DELETE` cleanup trigger and `body_hash`-change invalidation). Public documents schedule 60s coalesced `Update` broadcasts via `federation_outbox.lease_until` when new `stored_translations` arrive.
+- **`client.db` v25**: Adds `visibility`, `target_kb_id`, `target_kb_iri`, and `direct_recipients_json` to `federation_notes` and `federation_timeline_items` (with `(account_id, visibility, id DESC)` and `(account_id, target_kb_iri, id DESC)` indexes); public notes schedule 60s coalesced `update_note` broadcasts via `federation_client_outbox.lease_until`; adds `stored_translations.source_updated_at`; creates `private_translations` and `remote_object_translations`.
+
+#### 14 Leakage Vectors to Seal
+
+1. **Anonymous AP & Gateway Object Fetch**: Replace `.authorize(() => true)` on `ASObject` and `QuoteAuthorization` with per-request audience authorization (`getSignedKeyOwner`, `isSignedByAudience`, `POST /internal/federation/v1/authorize-object`); return `401` if unsigned, `404` stealth-deny with `Cache-Control: private, no-store` and `Vary: Accept, Signature` if forbidden, and `406` in `onNotAcceptable` when no permalink exists (no `303` redirect).
+2. **Public Actor Collections**: Filter `/ap/actors/{id}/outbox`, `/featured`, and `/featured-tags` strictly to `visibility='public'`.
+3. **Public Object Collections & Quote Objects**: Restrict `/ap/objects/{id}/replies`, `/likes`, `/shares`, and `quoted_object` to `visibility='public'` and forbid quoting non-public items (`422`).
+4. **Wire Addressing (`bto`/`bcc`) & Outbound Actions**: Never emit `bto` or `bcc` on wire activities or objects; forbid boosting (`Announce`, `403`) non-public items; restrict non-public poll votes strictly to the poll author (`preferSharedInbox: false`).
+5. **User Home Profile, Timeline, Thread, & Parent Resolution**: Filter `user_home.py` (`_note_stats`, `_local_reply_entries`, `_resolve_parent_post` for both `federation_notes` and `federation_timeline_items`, `build_user_home_timeline`, `_resolve_own_post`) to `visibility='public'` so a public reply never exposes a non-public parent.
+6. **Public Hashtag Pages (`/tags/{tag}`)**: Filter `federation_notes` queries in `server.py` to `visibility='public'`.
+7. **Silvercord Note Permalinks (`/silvercord/{token}`)**: Refuse permalink creation (`permalinks.ensure_note_token`) and rendering (`_note_item_page` -> `404`) for non-public notes.
+8. **Silvercord Opinions & Opinion Delivery**: Exclude non-public items from public opinions (`opinions.py`, `_record_delivered_opinions`, `opinion_actions.py`, `post_interactions.py`, and `/opinions` routes).
+9. **Reply Forwarding (`FN7c`)**: Only execute `_timeline_reply_forwards` and sidecar `#forwardReply` when both the reply and its parent are `visibility='public'`.
+10. **Hashlink Media (`hl:` / `setHashlinkMediaDispatcher`)**: Return `404` on `/internal/federation/v1/hashlink/{digest}` for non-public note media and omit `hl:` URLs from non-public notes.
+11. **Media Proxy (`/media/federation/{media_id}`)**: Require an authorized viewer for non-public note media and return `Cache-Control: private, no-store` instead of public immutable caching.
+12. **Translation Cache & External Provider Leakage**: Isolate non-public translations per account in `private_translations`, disable automatic translation on non-public items, never write non-public text to global `stored_translations` or publish it via FEP-22cd, and remove cross-account fallback in `_remote_source`.
+13. **Cross-Account Fill Copy, Lookup, & Public Thread Walks**: Keep `federation_fills.py::_copy`, sidecar `fills.ts`, `lookup.ts` (`not_public`), and `context.ts` ancestor/descendant walks strictly `visibility='public'`.
+14. **NodeInfo Counts, Portable Export, & Mastodon/Flare `kb` Boundary**: Exclude non-public notes from public NodeInfo `localPosts`/`localComments` and public `statuses_count`, preserve visibility safely in `portable_migration.py` without exposing non-public items publicly, and exclude `kb` from all Mastodon/Flare client API reads and writes.
+
 ---
 
 ## 4. Conflicting Document Disposition Ledger (2026-12-08)
@@ -633,8 +731,8 @@ Every federation, ActivityPub, Fedify, User Home, Threads, Renditions, Domain Bl
 | **Deprecated ("폐기")** | `docs/design/PUBLIC_DOMAIN_BLOCK_LIST_DESIGN.md` | Targets retired `federation_domain_blocks` table and deleted console tab; `D1`/`BQ6` resolved by `FN7b`. Kept with supersession header for historical `BQ2`/`BQ4`/`BQ5` context. |
 | **Amended (`KEEP_WITH_AMENDMENT`)** | `docs/design/ACCOUNT_IDP_AND_FEDIFY_SIDECAR_INTEGRATION_DESIGN.md` | Retains `FD*`/`FK*` invariants; amended for 2.4.6 baseline, split queues, and `FN7b` moderation. |
 | **Amended (`KEEP_WITH_AMENDMENT`)** | `docs/design/FEDERATION_GO_LIVE_DESIGN.md` | Retains `GD1`–`GD8`/`GF1`–`GF20`; §9.1 `diagnostics.ts` traffic superseded by `FN4`, `GD7`/`GD8` extended with `Person.indexable` (`FN7a`), §13 aligned to Lane A/B. |
-| **Amended (`KEEP_WITH_AMENDMENT`)** | `docs/design/FEDERATION_REMOTE_READING_DESIGN.md` | Retains `RD1`–`RD30` core; `RD11` outbound media/poll bans superseded by `FN7a`/`FN7d`, `D1` superseded by `FN7b`, `RD9`/`RS6` amended by `FN6` `syncCollection`, `RT9` superseded by `FN3` `Tombstone`. |
-| **Amended (`KEEP_WITH_AMENDMENT`)** | `docs/design/DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md` | Retains `ED*`/`O*`; `ED11` `replies`/`likes`/`shares` JSON-LD superseded by `FN5`, §7 reply forwarding rejection superseded by `FN7c`, `ED13` extended by `FN6`. |
+| **Amended (`KEEP_WITH_AMENDMENT`)** | `docs/design/FEDERATION_REMOTE_READING_DESIGN.md` | Retains `RD1`–`RD30` core; `RD11` outbound media/poll bans superseded by `FN7a`/`FN7d`, `RD11` public-only and `RD16` auto-reply amended by `FNU6` (Syndication `followers`/`direct`/`kb` and Mastodon/Flare `private`/`direct`), `D1` superseded by `FN7b`, `RD9`/`RS6` amended by `FN6` `syncCollection`, `RT9` superseded by `FN3` `Tombstone`. |
+| **Amended (`KEEP_WITH_AMENDMENT`)** | `docs/design/DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md` | Retains `ED*`/`O*`; `ED11` `replies`/`likes`/`shares` JSON-LD superseded by `FN5`, §7 reply forwarding rejection superseded by `FN7c`, `ED13` extended by `FN6`, `ED5` Lane B `claire:RenditionBody` extended by `FNU6` (`inLanguage`, FEP-22cd `translations`, `/body/translations/{lang}`). |
 | **Amended (`KEEP_WITH_AMENDMENT`)** | `docs/design/FEDERATED_SERVER_MANAGEMENT_DESIGN.md` | Retains `SD1`–`SD6`/`A1`–`A8`; §6.2/§7.2 `diagnostics.ts` superseded by `FN4`, §8.4/`OP4` `Flag` gap superseded by `FN7b`. |
 | **Amended (`KEEP_WITH_AMENDMENT`)** | `docs/design/KNOWLEDGE_FEDERATION_DESIGN.md` | Retains `KD1`–`KD15`/`KS1`–`KS10`; aligned to Lane B + `FN6` KF `doubleKnock` + `FN8` relay exclusion. |
 | **Amended (`KEEP_WITH_AMENDMENT`)** | `docs/design/USER_HOME_ACTIVITYPUB_DESIGN.md` | Retains Proposal B & `PI1`–`PI11`; profile/activities extended by `FN6`/`FN7`, §5.8 rules 2 & 7 converged via `FN6`. |

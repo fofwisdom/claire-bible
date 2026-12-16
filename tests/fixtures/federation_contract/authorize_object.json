@@ -1,0 +1,15 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/internal/federation/v1/authorize-object",
+    "body": {
+      "object_public_id": "816412345678901234",
+      "signer_actor_iri": "https://remote.example/users/dan"
+    }
+  },
+  "status": 200,
+  "response": {
+    "allowed": true,
+    "public": true
+  }
+}

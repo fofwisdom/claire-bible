@@ -80,3 +80,63 @@ def test_lane_b_collection_helpers_build_plus_ones_and_source_index():
     assert (plus_ones["type"], plus_ones["totalItems"]) == ("Collection", 4)
     index = object_collections.source_index(f"{ORIGIN}/ap/sources/{'a' * 64}", [f"{OBJECT}"])
     assert index["totalItems"] == 1 and index["orderedItems"] == [OBJECT]
+
+
+def test_lane_b_body_manifest_and_body_translation_endpoint(internal):  # noqa: F811
+    from claire.store import translations as translations_store
+    from claire.translation import service as translation_service
+    from claire.translation import sources as translation_sources
+
+    conn = dbm.connect_existing(internal.settings.db_file)
+    client = client_db.connect_client_existing(client_db.client_db_path(internal.settings.db_file))
+    try:
+        conn.execute("UPDATE documents SET lang='en', detail='= English Doc\n\nBody text.', detail_html='<p>Body text.</p>' WHERE id='doc-published'")
+        conn.commit()
+        src = translation_sources.object_source(conn, client, origin=ORIGIN, iri=OBJECT, part="body", reader_account_id=internal.alice, settings_lang=None)
+        assert src is not None
+        made = translation_service.plan(src)
+        translations_store.put(
+            client,
+            OBJECT,
+            "body",
+            "ko",
+            source_texts=made.texts,
+            provider="deepl",
+            source_language="en",
+            texts=["<p>본문 텍스트.</p>", "한국어 제목"],
+            characters=20,
+            now=1800000400.0,
+            source_updated_at=1800000400.0,
+        )
+        client.commit()
+    finally:
+        client.close()
+        conn.close()
+
+    from tests.test_federation_routes import _store_fixture_keys
+
+    _store_fixture_keys(internal, internal.alice, "actor_keys")
+    signer = "https://remote.example/ap/actors/server"
+    body_res = internal.get(f"/objects/{OBJECT_ID}/body?signer={signer}")
+    assert body_res.status_code == 200
+    body_doc = body_res.json()["document"]
+    assert "https://w3id.org/fep/22cd" in body_doc["@context"]
+    assert body_doc["inLanguage"] == "en"
+    assert len(body_doc["translations"]) == 1
+    assert body_doc["translations"][0]["inLanguage"] == "ko"
+    assert body_doc["translations"][0]["url"].endswith(f"/ap/objects/{OBJECT_ID}/body/translations/ko")
+
+    # Unsigned or unknown signer -> 404; missing language -> 404 (NEVER translates on demand).
+    assert internal.get(f"/objects/{OBJECT_ID}/body/translations/ko").status_code == 404
+    assert internal.get(f"/objects/{OBJECT_ID}/body/translations/ko?signer=https://remote.example/users/dan").status_code == 404
+    assert internal.get(f"/objects/{OBJECT_ID}/body/translations/fr?signer={signer}").status_code == 404
+
+    tr_res = internal.get(f"/objects/{OBJECT_ID}/body/translations/ko?signer={signer}")
+    assert tr_res.status_code == 200
+    tr_doc = tr_res.json()["document"]
+    assert tr_doc["type"] == "claire:RenditionBodyTranslation"
+    assert tr_doc["inLanguage"] == "ko"
+    assert tr_doc["name"] == "한국어 제목"
+    assert tr_doc["content"] == "<p>본문 텍스트.</p>"
+    assert tr_doc["translator"] == [f"{ORIGIN}/ap/actors/server"]
+    assert tr_doc["claire:bodyHash"] == body_doc["claire:bodyHash"]

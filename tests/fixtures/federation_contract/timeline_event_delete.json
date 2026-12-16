@@ -19,6 +19,7 @@
       "actor_type": "Person",
       "mentioned": [],
       "in_reply_to": null,
+      "relayed_by_kb_iri": null,
       "verified_by": "http-signature"
     }
   },

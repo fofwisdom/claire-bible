@@ -353,10 +353,10 @@ def test_changes_go_through_the_routes_of_the_federation_client(tmp_path: Path) 
         assert (saved["last_read_id"], saved["version"]) == ("9", 1)
         assert list(tc.get("/api/v1/markers", params={"timeline[]": ["home", "notifications"]}, headers=auth).json()) == ["notifications"]
 
-        # RD11: only a public note. Another visibility is refused, and nothing is published.
+        # Decision 3: Mastodon API refuses unlisted, kb, or direct without recipients; accepts private -> followers and direct with recipients.
+        assert tc.post("/api/v1/statuses", headers=auth, json={"status": "secret", "visibility": "unlisted"}).status_code == 422
+        assert tc.post("/api/v1/statuses", headers=auth, json={"status": "secret", "visibility": "kb"}).status_code == 422
         assert tc.post("/api/v1/statuses", headers=auth, json={"status": "secret", "visibility": "direct"}).status_code == 422
-        # A parameter of the query has the same effect as a parameter of the body.
-        assert tc.post("/api/v1/statuses", params={"visibility": "private"}, headers=auth, json={"status": "secret"}).status_code == 422
         assert tc.post("/api/v1/statuses", params={"scheduled_at": "2030-01-01T00:00:00Z"}, headers=auth, json={"status": "later"}).status_code == 422
         assert tc.post("/api/v1/statuses", headers=auth, json={"status": "x" * 5001}).json() == {"error": "content_too_long"}
         assert [kind for kind, _target in _tasks(settings, member_id)[5:]] == ["note", "delete_note"]
@@ -379,6 +379,12 @@ def test_changes_go_through_the_routes_of_the_federation_client(tmp_path: Path) 
         assert unfollowed.status_code == 200 and unfollowed.json()["requested"] is False
         assert tc.get("/api/federation/following", headers={"Cookie": f"claire_session={_session(settings, member_id)}"}).json()["items"] == []
         assert [kind for kind, _target in _tasks(settings, member_id)[9:]] == ["follow"]
+
+        # Decision 3: private -> followers and direct with recipients succeed via Mastodon API.
+        priv = tc.post("/api/v1/statuses", headers=auth, json={"status": "For followers", "visibility": "private"})
+        assert priv.status_code == 200 and priv.json()["visibility"] == "private"
+        dm = tc.post("/api/v1/statuses", headers=auth, json={"status": "@bob@remote.example Hi directly", "visibility": "direct"})
+        assert dm.status_code == 200 and dm.json()["visibility"] == "direct"
 
 
 def test_media_upload_goes_to_the_upload_route_of_claire(tmp_path: Path) -> None:

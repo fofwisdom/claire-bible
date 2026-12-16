@@ -18,7 +18,7 @@ import json
 import sqlite3
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 __all__ = [
@@ -625,6 +625,9 @@ def _item_values(item: dict[str, Any]) -> dict[str, Any]:
         "published_at": item.get("published_at"),
         "updated_at": item.get("updated_at"),
         "poll_json": None if item.get("poll") is None else json.dumps(item["poll"], ensure_ascii=False, sort_keys=True),
+        "visibility": item.get("visibility") if item.get("visibility") in ("public", "followers", "direct", "kb") else "public",
+        "target_kb_iri": item.get("target_kb_iri"),
+        "direct_recipients_json": json.dumps(list(item.get("direct_recipients") or []), ensure_ascii=False),
     }
 
 
@@ -666,6 +669,10 @@ def delete_timeline_items(conn: sqlite3.Connection, object_iri: str, author_iri:
     removed = conn.execute("DELETE FROM federation_timeline_items WHERE object_iri=? AND author_iri=?", (object_iri, author_iri)).rowcount
     if removed:
         translations.delete_object(conn, object_iri)
+        for tbl in ("private_translations", "remote_object_translations"):
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (tbl,)).fetchone() is not None:
+                if conn.execute("SELECT 1 FROM federation_timeline_items WHERE object_iri=? LIMIT 1", (object_iri,)).fetchone() is None:
+                    conn.execute(f"DELETE FROM {tbl} WHERE object_iri=?", (object_iri,))
     return removed
 
 
@@ -697,9 +704,10 @@ def remove_object_reaction(conn: sqlite3.Connection, *, object_public_id: int, k
     return conn.execute("DELETE FROM federation_object_reactions WHERE object_public_id=? AND kind=? AND actor_iri=?", (object_public_id, kind, actor_iri)).rowcount == 1
 
 
-def received_reply_iris(conn: sqlite3.Connection, object_iri: str) -> list[str]:
+def received_reply_iris(conn: sqlite3.Connection, object_iri: str, *, public_only: bool = True) -> list[str]:
     """The addresses of the received posts that are replies to ``object_iri``, each one time, in the order of receipt (phase E6, the ``replies`` collection of an own object). Each stored post is public (Section 6.2); more than one account can have the same post."""
-    return [str(row[0]) for row in conn.execute("SELECT object_iri FROM federation_timeline_items WHERE in_reply_to_iri=? GROUP BY object_iri ORDER BY MIN(id)", (object_iri,)).fetchall()]
+    vis = " AND visibility='public'" if public_only else ""
+    return [str(row[0]) for row in conn.execute(f"SELECT object_iri FROM federation_timeline_items WHERE in_reply_to_iri=?{vis} GROUP BY object_iri ORDER BY MIN(id)", (object_iri,)).fetchall()]
 
 
 def count_object_reactions(conn: sqlite3.Connection, object_public_ids: list[int]) -> dict[int, dict[str, int]]:
@@ -731,7 +739,7 @@ def count_private_messages(conn: sqlite3.Connection, account_id: int) -> int:
 
 # --- Timeline of the owner (Sections 5.3 and 8, unit FP4-5) ----------------
 
-_TIMELINE_COLUMNS = "id, account_id, object_iri, url, object_type, author_iri, author_json, announced_by_iri, announced_by_json, name, summary, sensitive, content_html, language, attachments_json, context_iri, in_reply_to_iri, in_timeline, published_at, updated_at, received_at, unread, starred, linked_kb_id, linked_doc_id, mention, quote_of_iri, filled, quote_authorized, poll_json"
+_TIMELINE_COLUMNS = "id, account_id, object_iri, url, object_type, author_iri, author_json, announced_by_iri, announced_by_json, name, summary, sensitive, content_html, language, attachments_json, context_iri, in_reply_to_iri, in_timeline, published_at, updated_at, received_at, unread, starred, linked_kb_id, linked_doc_id, mention, quote_of_iri, filled, quote_authorized, poll_json, visibility, target_kb_iri, direct_recipients_json"
 TimelineFilter = Literal["unread", "starred", "mention"]
 # The thread view shows this number of items at most. The thread fetch of FP4-6 has its own limit (``context_max_items``).
 TIMELINE_THREAD_MAX = 200
@@ -772,15 +780,26 @@ class TimelineItem:
     quote_authorized: bool | None = None
     # Question poll payload (FNU2d, client.db version 18).
     poll: dict[str, Any] | None = None
+    # Audience visibility (FNU6, client.db version 25).
+    visibility: str = "public"
+    target_kb_iri: str | None = None
+    direct_recipients: list[str] = field(default_factory=list)
 
 
 def _timeline_item(row: sqlite3.Row | tuple) -> TimelineItem:
     v = tuple(row)
+    raw_vis = v[30] if len(v) > 30 else "public"
+    vis = str(raw_vis) if raw_vis in ("public", "followers", "direct", "kb") else "public"
+    raw_kb_iri = v[31] if len(v) > 31 else None
+    raw_direct = v[32] if len(v) > 32 else None
     return TimelineItem(
         id=int(v[0]), account_id=int(v[1]), object_iri=str(v[2]), url=v[3], object_type=str(v[4]), author_iri=str(v[5]), author=json.loads(v[6]), announced_by_iri=v[7], announced_by=None if v[8] is None else json.loads(v[8]),
         name=v[9], summary=v[10], sensitive=bool(v[11]), content_html=str(v[12]), language=v[13], attachments=json.loads(v[14]), context_iri=v[15], in_reply_to_iri=v[16], in_timeline=bool(v[17]),
         published_at=v[18], updated_at=v[19], received_at=float(v[20]), unread=bool(v[21]), starred=bool(v[22]), linked_kb_id=v[23], linked_doc_id=v[24], mention=bool(v[25]), quote_of_iri=v[26], filled=bool(v[27]), quote_authorized=None if v[28] is None else bool(v[28]),
         poll=json.loads(v[29]) if len(v) > 29 and v[29] else None,
+        visibility=vis,
+        target_kb_iri=None if raw_kb_iri is None else str(raw_kb_iri),
+        direct_recipients=json.loads(raw_direct) if raw_direct else [],
     )
 
 
@@ -791,7 +810,7 @@ def _filter_sql(filters: tuple[str, ...]) -> str:
     return "".join(f" AND {name}=1" for name in filters)
 
 
-def list_timeline(conn: sqlite3.Connection, account_id: int, *, limit: int, max_id: int | None = None, filters: tuple[str, ...] = (), min_id: int | None = None, since_id: int | None = None) -> list[TimelineItem]:
+def list_timeline(conn: sqlite3.Connection, account_id: int, *, limit: int, max_id: int | None = None, filters: tuple[str, ...] = (), min_id: int | None = None, since_id: int | None = None, visibility: str | None = None, exclude_kb: bool = False, target_kb_iri: str | None = None) -> list[TimelineItem]:
     """The items of the timeline of the account (``in_timeline`` = 1), newest first by ID. ``max_id`` gives the items with a lower ID (cursor, RD18).
 
     ``since_id`` gives only the items with a higher ID, the newest of them first. ``min_id`` gives the items with a higher ID that are nearest to it (the page directly above the cursor), also newest first in the result. These two are the cursors of the Mastodon-compatible client API (unit FNU5); the pages of Claire use ``max_id`` only.
@@ -800,8 +819,18 @@ def list_timeline(conn: sqlite3.Connection, account_id: int, *, limit: int, max_
     """
     if limit < 1:
         raise ValueError("limit must be more than 0")
+    if visibility is not None and visibility not in ("public", "followers", "direct", "kb"):
+        raise ValueError(f"unknown visibility filter: {visibility!r}")
     cursor = ""
     params: list[Any] = [account_id]
+    if visibility is not None:
+        cursor += " AND visibility=?"
+        params.append(visibility)
+    elif exclude_kb:
+        cursor += " AND visibility!='kb'"
+    if target_kb_iri is not None:
+        cursor += " AND target_kb_iri=?"
+        params.append(target_kb_iri)
     for clause, value in ((" AND id<?", max_id), (" AND id>?", since_id), (" AND id>?", min_id)):
         if value is not None:
             cursor += clause
@@ -813,11 +842,12 @@ def list_timeline(conn: sqlite3.Connection, account_id: int, *, limit: int, max_
     return items[::-1] if min_id is not None else items
 
 
-def list_author_items(conn: sqlite3.Connection, account_id: int, author_iri: str, *, limit: int) -> list[TimelineItem]:
+def list_author_items(conn: sqlite3.Connection, account_id: int, author_iri: str, *, limit: int, public_only: bool = False, exclude_kb: bool = False) -> list[TimelineItem]:
     """The items of one author for the account, also the items outside the home stream (the posts of the fill after a follow, DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.13 rule 6), newest first by ``published``."""
     if limit < 1:
         raise ValueError("limit must be more than 0")
-    rows = conn.execute(f"SELECT {_TIMELINE_COLUMNS} FROM federation_timeline_items WHERE account_id=? AND author_iri=? AND announced_by_iri IS NULL ORDER BY COALESCE(published_at, received_at) DESC, id DESC LIMIT ?", (account_id, author_iri, limit)).fetchall()
+    vis = " AND visibility='public'" if public_only else (" AND visibility!='kb'" if exclude_kb else "")
+    rows = conn.execute(f"SELECT {_TIMELINE_COLUMNS} FROM federation_timeline_items WHERE account_id=? AND author_iri=? AND announced_by_iri IS NULL{vis} ORDER BY COALESCE(published_at, received_at) DESC, id DESC LIMIT ?", (account_id, author_iri, limit)).fetchall()
     return [_timeline_item(r) for r in rows]
 
 

@@ -29,6 +29,7 @@ from ...federation.media_daemon import (
 )
 from ...federation.media_images import ImageValidationError, blurhash_from_bytes, process_uploaded_image
 from ...store import accounts as accounts_store
+from ...store import federation_blocks as blocks_store
 from ...store import federation_media_uploads as uploads_store
 from ...store import federation_notes as notes_store
 from ...store import federation_profile_media as profile_media_store
@@ -689,11 +690,50 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     return None
                 is_owner = principal.account_id == up.account_id and principal.scope == "owner"
                 is_public = False
+                is_authorized = False
                 if up.note_public_id is not None:
                     note = notes_store.get_note(client, up.note_public_id)
                     if note is not None and note.deleted_at is None:
-                        is_public = True
-                if not is_public and not is_owner:
+                        if note.visibility == "public":
+                            is_public = True
+                        elif not is_owner and principal.account_id is not None and principal.scope == "owner":
+                            conn = open_db(ctx)
+                            try:
+                                viewer = accounts_store.AccountStore(conn).get(principal.account_id)
+                            except accounts_store.AccountNotFound:
+                                viewer = None
+                            if viewer is not None and viewer.status == "active" and viewer.username:
+                                origin = ctx.config.public_origin
+                                viewer_aliases = portable.actor_iri_aliases(origin, viewer.public_id, portable_did=viewer.portable_did, portable_actor_path=viewer.portable_actor_path, gateways=viewer.portable_gateways)
+                                blocked = any(blocks_store.is_actor_blocked(client, note.account_id, alias) for alias in viewer_aliases)
+                                if not blocked:
+                                    if note.visibility == "followers":
+                                        is_authorized = any(
+                                            portable.same_actor_id(str(r[0]), alias, conn=conn, origin=origin)
+                                            for r in conn.execute("SELECT actor_iri FROM federation_followers WHERE account_id=?", (note.account_id,)).fetchall()
+                                            for alias in viewer_aliases
+                                        ) or any(
+                                            isinstance(m, dict) and m.get("iri") and portable.same_actor_id(str(m["iri"]), alias, conn=conn, origin=origin)
+                                            for m in note.mentions
+                                            for alias in viewer_aliases
+                                        )
+                                    elif note.visibility == "direct":
+                                        is_authorized = any(
+                                            portable.same_actor_id(rec, alias, conn=conn, origin=origin)
+                                            for rec in note.direct_recipients
+                                            for alias in viewer_aliases
+                                        )
+                                    elif note.visibility == "kb":
+                                        when = time.time()
+                                        if note.target_kb_id is not None:
+                                            is_authorized = conn.execute("SELECT 1 FROM kb_memberships WHERE kb_id=? AND account_id=? AND state='active'", (note.target_kb_id, viewer.id)).fetchone() is not None
+                                        elif note.target_kb_iri:
+                                            is_authorized = any(
+                                                portable.same_actor_id(str(r[0]), note.target_kb_iri, conn=conn, origin=origin)
+                                                for r in conn.execute("SELECT kb_iri FROM kf_received_grants WHERE account_id=? AND revoked_at IS NULL AND published_at<=? AND end_time>?", (viewer.id, when, when)).fetchall()
+                                            )
+                            conn.close()
+                if not is_public and not is_owner and not is_authorized:
                     return None
                 return key, mime, is_public
             finally:

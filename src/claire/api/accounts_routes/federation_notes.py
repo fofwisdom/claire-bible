@@ -46,14 +46,15 @@ from .console_federation_panels import actor_state
 FEDERATION_NOTES_API_PATH = "/api/federation/notes"
 FEDERATION_TIMELINE_API_PATH = "/api/federation/timeline"
 FEDERATION_MENTION_SUGGESTIONS_API_PATH = "/api/federation/mention-suggestions"
+FEDERATION_KB_TARGETS_API_PATH = "/api/federation/kb-targets"
 # The mention field asks for a few suggestions for each typed text.
 _SUGGESTIONS_DEFAULT = 8
 _SUGGESTIONS_MAX = 20
 _SUGGESTION_QUERY_MAX = 256
 _NO_STORE = {"Cache-Control": "no-store"}
-_NOTE_FIELDS = {"content", "in_reply_to", "in_reply_to_object", "summary", "sensitive", "language", "quote_of", "quote_policy", "media_ids", "media_alts", "poll"}
+_NOTE_FIELDS = {"content", "in_reply_to", "in_reply_to_object", "summary", "sensitive", "language", "quote_of", "quote_policy", "media_ids", "media_alts", "poll", "visibility", "target_kb_iri", "target_kb_number", "direct_recipients"}
 # The fields that only a new note can have.
-_CREATE_ONLY_FIELDS = {"in_reply_to", "in_reply_to_object", "quote_of", "poll"}
+_CREATE_ONLY_FIELDS = {"in_reply_to", "in_reply_to_object", "quote_of", "poll", "visibility", "target_kb_iri", "target_kb_number", "direct_recipients"}
 # Route name: the item column, the task kind, and the task kind of the Undo (Section 5.4 rule 4).
 _INTERACTIONS = {"favourite": ("favourited", "like", "undo_like"), "boost": ("boosted", "announce", "undo_announce")}
 
@@ -85,7 +86,7 @@ def _new_note_language(content: str, candidates: tuple[str, ...]) -> str | None:
     return None if scripts.outside_all(text, candidates) else candidates[0]
 
 
-def note_view(note: notes_store.Note, *, origin: str, reactions: dict[str, int] | None = None, quotes: int = 0, poll_override: dict[str, Any] | None = None, own_votes: list[int] | None = None) -> dict[str, Any]:
+def note_view(note: notes_store.Note, *, origin: str, reactions: dict[str, int] | None = None, quotes: int = 0, poll_override: dict[str, Any] | None = None, own_votes: list[int] | None = None, target_kb_label: str | None = None) -> dict[str, Any]:
     """The view of an own note. ``quote_policy`` is the quote policy of the note, ``quotes`` is the number of approved quotes of it, and ``quote`` is the object that the note quotes with the state of the quote (``pending``, ``approved``, ``refused``, ``revoked``), or ``None`` (unit FP4-9Q)."""
     counters = reactions or {"like": 0, "announce": 0}
     media = [
@@ -109,6 +110,7 @@ def note_view(note: notes_store.Note, *, origin: str, reactions: dict[str, int] 
     return {
         "quote_policy": note.quote_policy, "quotes": quotes, "quote": None if note.quote_of_iri is None else {"iri": note.quote_of_iri, "state": note.quote_state},
         "id": str(note.public_id), "url": f"{origin}/ap/objects/{note.public_id}", "in_reply_to": note.in_reply_to_iri, "content": note.content_text, "summary": note.summary, "sensitive": note.sensitive, "language": note.language,
+        "visibility": note.visibility, "target_kb_iri": note.target_kb_iri, "target_kb_label": target_kb_label, "direct_recipients": list(note.direct_recipients),
         "tags": note.tags, "mentions": [m.get("handle") or m.get("iri") for m in note.mentions], "media": media, "poll": poll, "published_at": note.published_at, "updated_at": note.updated_at, "edited_at": note.edited_at, "likes": counters["like"], "announces": counters["announce"],
     }
 
@@ -350,11 +352,21 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     return None
                 store, account = found
                 fields = _fields(body, conn=conn, account=account, current=None)
+                visibility = body.get("visibility", "public")
+                if not isinstance(visibility, str) or visibility not in notes_store.NOTE_VISIBILITIES:
+                    raise _Refused(422, "invalid_visibility")
+                if visibility != "kb" and (body.get("target_kb_iri") is not None or body.get("target_kb_number") is not None):
+                    raise _Refused(400, "invalid_request", fields=["target_kb_iri", "target_kb_number"])
+                if visibility != "direct" and body.get("direct_recipients"):
+                    raise _Refused(400, "invalid_request", fields=["direct_recipients"])
+
                 # Section 5.4 rule 5: a note can quote one object, an item of the timeline of the account.
                 quoted = None if quoted_id is None else client_store.get_timeline_item(client, account_id, quoted_id)
                 if quoted_id is not None and quoted is None:
                     raise _Refused(404, "item_not_found")
                 if quoted is not None:
+                    if quoted.visibility != "public":
+                        raise _Refused(422, "quote_not_public")
                     if _blocked(conn, federation_store.iri_host(quoted.object_iri)) or _blocked(conn, federation_store.iri_host(quoted.author_iri)):
                         raise _Refused(400, "blocked_domain")
                 parent = None if parent_id is None else client_store.get_timeline_item(client, account_id, parent_id)
@@ -365,6 +377,72 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     raise _Refused(404, "object_not_found")
                 if parent is not None and (_blocked(conn, federation_store.iri_host(parent.object_iri)) or _blocked(conn, federation_store.iri_host(parent.author_iri))):
                     raise _Refused(400, "blocked_domain")
+
+                when = time.time()
+                target_kb_id: int | None = None
+                target_kb_iri: str | None = None
+                target_kb_label: str | None = None
+                local_kb_number: int | None = None
+                if visibility == "kb":
+                    raw_num = body.get("target_kb_number")
+                    raw_iri = body.get("target_kb_iri")
+                    kb_prefix = f"{origin.rstrip('/')}/ap/kb/"
+                    if raw_num is not None:
+                        if isinstance(raw_num, int) and raw_num > 0:
+                            local_kb_number = raw_num
+                        elif isinstance(raw_num, str) and raw_num.isascii() and raw_num.isdigit() and int(raw_num) > 0:
+                            local_kb_number = int(raw_num)
+                        else:
+                            raise _Refused(422, "invalid_kb_target")
+                    elif isinstance(raw_iri, str) and raw_iri.strip().startswith(kb_prefix):
+                        tail = raw_iri.strip()[len(kb_prefix):].rstrip("/")
+                        if tail.isascii() and tail.isdigit() and int(tail) > 0:
+                            local_kb_number = int(tail)
+                        else:
+                            raise _Refused(422, "invalid_kb_target")
+                    if local_kb_number is not None:
+                        kb_row = conn.execute("SELECT id, number, label FROM knowledge_bases WHERE number=? AND is_personal=0 AND account_id IS NULL AND is_public=1 AND knowledge_type IN ('real', 'fictional')", (local_kb_number,)).fetchone()
+                        if kb_row is None:
+                            raise _Refused(403, "kb_access_denied")
+                        member_row = conn.execute("SELECT 1 FROM kb_memberships WHERE kb_id=? AND account_id=? AND state='active'", (int(kb_row["id"]), account_id)).fetchone()
+                        if member_row is None:
+                            raise _Refused(403, "kb_access_denied")
+                        target_kb_id = int(kb_row["id"])
+                        target_kb_iri = f"{origin.rstrip('/')}/ap/kb/{int(kb_row['number'])}"
+                        target_kb_label = str(kb_row["label"])
+                    elif isinstance(raw_iri, str) and raw_iri.strip().startswith(("http://", "https://")):
+                        candidate_iri = raw_iri.strip()
+                        grant_rows = conn.execute("SELECT DISTINCT g.kb_iri, r.label FROM kf_received_grants g LEFT JOIN kf_remote_knowledge_bases r ON r.iri=g.kb_iri WHERE g.account_id=? AND g.revoked_at IS NULL AND g.published_at<=? AND g.end_time>?", (account_id, when, when)).fetchall()
+                        matched_grant = next((r for r in grant_rows if portable.same_actor_id(str(r["kb_iri"]), candidate_iri, conn=conn, origin=origin)), None)
+                        if matched_grant is None:
+                            raise _Refused(403, "kb_access_denied")
+                        target_kb_iri = str(matched_grant["kb_iri"])
+                        target_kb_label = str(matched_grant["label"]) if matched_grant["label"] else None
+                    else:
+                        raise _Refused(422, "invalid_kb_target")
+
+                # Reply visibility ceiling (contract 1.41).
+                if parent is not None or own_parent is not None:
+                    parent_vis = "public"
+                    parent_kb_iri: str | None = None
+                    if parent is not None:
+                        parent_vis = parent.visibility
+                        parent_kb_iri = parent.target_kb_iri
+                    else:
+                        own_num = portable.local_object_public_id(conn, origin, own_parent, client_conn=client)
+                        owning = None if own_num is None else federation_store.owning_object(conn, int(own_num))
+                        if owning is None and own_num is not None:
+                            p_note = notes_store.get_note(client, int(own_num))
+                            if p_note is not None:
+                                parent_vis = p_note.visibility
+                                parent_kb_iri = p_note.target_kb_iri
+                    if parent_vis == "direct" and visibility != "direct":
+                        raise _Refused(422, "visibility_ceiling")
+                    if parent_vis == "followers" and visibility not in ("followers", "direct"):
+                        raise _Refused(422, "visibility_ceiling")
+                    if parent_vis == "kb" and (visibility != "kb" or not target_kb_iri or not parent_kb_iri or not portable.same_actor_id(target_kb_iri, parent_kb_iri, conn=conn, origin=origin)):
+                        raise _Refused(422, "visibility_ceiling")
+
                 # The author of the parent is a mention of a reply only when the text has its handle (the first chip of the compose dialogs; owner decision 2026-12-02). The note goes to the inbox of the author in all cases, also for a reply to an object of this server (``in_reply_to_object``): the author gets the item and the notification as from another server (RD30, decision O22; ``federation_note_routes``).
                 parent_author = None if parent is None else (parent.author_iri, parent.author.get("handle"))
                 owner_id = None if own_parent is None else _local_owner(conn, client, own_parent)
@@ -372,7 +450,55 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     owner_account = store.get(owner_id)
                     parent_author = (portable.account_portable_actor_iri(owner_account, origin), f"@{owner_account.username}@{ctx.config.handle_host}")
                 rendered, mentions = _compose(conn, client, account, text=fields["content"], parent_author=parent_author, old_mentions=[], quote_url=None if quoted is None else quoted.object_iri)
-                when = time.time()
+
+                if visibility == "kb" and target_kb_id is not None and local_kb_number is not None and mentions:
+                    member_aliases: list[str] = []
+                    for (member_aid,) in conn.execute("SELECT account_id FROM kb_memberships WHERE kb_id=? AND state='active'", (target_kb_id,)).fetchall():
+                        try:
+                            m_acc = store.get(int(member_aid))
+                        except accounts_store.AccountNotFound:
+                            continue
+                        member_aliases.extend(portable.actor_iri_aliases(origin, m_acc.public_id, portable_did=m_acc.portable_did, portable_actor_path=m_acc.portable_actor_path, gateways=m_acc.portable_gateways))
+                    grant_iris = [str(r[0]) for r in conn.execute("SELECT DISTINCT actor_iri FROM kf_grants WHERE kb_number=? AND revoked_at IS NULL AND published_at<=? AND end_time>?", (local_kb_number, when, when)).fetchall()]
+                    allowed_actors = [*member_aliases, *grant_iris]
+                    for m in mentions:
+                        miri = m.get("iri")
+                        if not miri or not any(portable.same_actor_id(str(miri), allowed, conn=conn, origin=origin) for allowed in allowed_actors):
+                            raise _Refused(422, "non_member_mention", handle=m.get("handle"))
+
+                direct_recipients: list[str] = []
+                if visibility == "direct":
+                    raw_recips = body.get("direct_recipients")
+                    if not isinstance(raw_recips, list) or not raw_recips or not all(isinstance(r, str) and r.strip() for r in raw_recips):
+                        raise _Refused(422, "direct_recipients_required")
+                    mention_by_handle = {str(m["handle"]).lower(): str(m["iri"]) for m in mentions if m.get("handle") and m.get("iri")}
+                    for raw_rec in raw_recips:
+                        candidate = raw_rec.strip()
+                        resolved_iri: str | None = None
+                        if candidate.startswith(("http://", "https://")):
+                            if _blocked(conn, federation_store.iri_host(candidate)):
+                                raise _Refused(400, "blocked_domain")
+                            resolved_iri = candidate
+                        else:
+                            norm_h = note_text.normalize_handle(candidate)
+                            if norm_h is None:
+                                raise _Refused(422, "invalid_recipient", recipient=candidate)
+                            uname, uhost = norm_h.lstrip("@").rsplit("@", 1)
+                            if _blocked(conn, uhost):
+                                raise _Refused(400, "blocked_domain")
+                            if uhost.lower() in {ctx.config.handle_host.lower(), ctx.config.expected_authority.lower()}:
+                                row = conn.execute("SELECT id FROM accounts WHERE lower(username)=lower(?) AND status='active'", (uname,)).fetchone()
+                                if row is not None:
+                                    resolved_iri = portable.account_portable_actor_iri(store.get(int(row[0])), origin)
+                            if resolved_iri is None:
+                                resolved_iri = mention_by_handle.get(norm_h.lower()) or notes_store.known_actor_iris(client, account_id, [norm_h]).get(norm_h)
+                            if resolved_iri is None:
+                                raise _Refused(422, "invalid_recipient", recipient=candidate)
+                        if resolved_iri not in direct_recipients:
+                            direct_recipients.append(resolved_iri)
+                    if not direct_recipients:
+                        raise _Refused(422, "direct_recipients_required")
+
                 validated_poll: dict[str, Any] | None = None
                 if body.get("poll") is not None:
                     if media_ids:
@@ -392,6 +518,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     audience_iri=None if parent is None else notes_store.group_audience(client, account_id, parent.announced_by_iri),
                     content_text=fields["content"], content_html=rendered.html, mentions=mentions, summary=fields["summary"], sensitive=fields["sensitive"], language=fields["language"], tags=list(rendered.tags), now=when,
                     quote_of_iri=None if quoted is None else quoted.object_iri, quote_author_iri=None if quoted is None else quoted.author_iri, quote_policy=fields["quote_policy"], poll=validated_poll,
+                    visibility=visibility, target_kb_id=target_kb_id, target_kb_iri=target_kb_iri, direct_recipients=direct_recipients,
                 )
                 if media_ids:
                     try:
@@ -405,10 +532,11 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     refreshed = notes_store.get_note(client, note.public_id)
                     assert refreshed is not None
                     note = refreshed
-                # The address token of the note (the permalink registry of claire.db): the ``url`` of the note comes from it.
-                main_db_file = permalinks.database_file(conn)
-                if main_db_file is not None:
-                    permalinks.ensure_note_token(main_db_file, note.public_id, account_id)
+                # The address token of the note (the permalink registry of claire.db): the ``url`` of the note comes from it (public notes only).
+                if note.visibility == "public":
+                    main_db_file = permalinks.database_file(conn)
+                    if main_db_file is not None:
+                        permalinks.ensure_note_token(main_db_file, note.public_id, account_id)
                 # Section 5.4 rule 9: the own note is an item of the own timeline, so that the thread view shows it. It is read.
                 object_iri = f"{origin}/ap/objects/{note.public_id}"
                 client_store.upsert_timeline_item(client, account_id=account_id, item=notes_store.note_timeline_item(note, object_iri=object_iri, author=_author_profile(account), context_iri=None if parent is None else parent.context_iri), announced_by=None, in_timeline=True, now=when)
@@ -418,7 +546,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 # A note with a quote has the task ``quote_request``: the sidecar sends QuoteRequest to the author of the quoted object and then Create(Note) (Section 5.2).
                 client_store.add_client_task(client, account_id=account_id, kind="note" if quoted is None else "quote_request", target_iri=None if quoted is None else quoted.object_iri, ref_id=note.public_id, now=when)
                 client.commit()
-                return 201, {"note": note_view(note, origin=origin), "item_id": str(item_id)}
+                return 201, {"note": note_view(note, origin=origin, target_kb_label=target_kb_label), "item_id": str(item_id)}
             finally:
                 client.close()
                 conn.close()
@@ -482,6 +610,24 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 parent_iri = None if note.in_reply_to_iri is None else client_store.timeline_item_author(client, account_id, note.in_reply_to_iri)
                 parent_author = None if parent_iri is None else (parent_iri, next((m.get("handle") for m in note.mentions if m.get("iri") == parent_iri), None))
                 rendered, mentions = _compose(conn, client, account, text=fields["content"], parent_author=parent_author, old_mentions=note.mentions, quote_url=note.quote_of_iri)
+                if note.visibility == "kb" and note.target_kb_id is not None and mentions:
+                    kb_num_row = conn.execute("SELECT number FROM knowledge_bases WHERE id=? AND is_personal=0", (note.target_kb_id,)).fetchone()
+                    if kb_num_row is not None and kb_num_row["number"] is not None:
+                        kb_num = int(kb_num_row["number"])
+                        member_aliases: list[str] = []
+                        store = accounts_store.AccountStore(conn)
+                        for (member_aid,) in conn.execute("SELECT account_id FROM kb_memberships WHERE kb_id=? AND state='active'", (note.target_kb_id,)).fetchall():
+                            try:
+                                m_acc = store.get(int(member_aid))
+                            except accounts_store.AccountNotFound:
+                                continue
+                            member_aliases.extend(portable.actor_iri_aliases(origin, m_acc.public_id, portable_did=m_acc.portable_did, portable_actor_path=m_acc.portable_actor_path, gateways=m_acc.portable_gateways))
+                        grant_iris = [str(r[0]) for r in conn.execute("SELECT DISTINCT actor_iri FROM kf_grants WHERE kb_number=? AND revoked_at IS NULL AND published_at<=? AND end_time>?", (kb_num, when, when)).fetchall()]
+                        allowed_actors = [*member_aliases, *grant_iris]
+                        for m in mentions:
+                            miri = m.get("iri")
+                            if not miri or not any(portable.same_actor_id(str(miri), allowed, conn=conn, origin=origin) for allowed in allowed_actors):
+                                raise _Refused(422, "non_member_mention", handle=m.get("handle"))
                 changed = notes_store.update_note(client, note.public_id, content_text=fields["content"], content_html=rendered.html, mentions=mentions, summary=fields["summary"], sensitive=fields["sensitive"], language=fields["language"], tags=list(rendered.tags), now=when, attachments=next_attachments)
                 assert changed is not None
                 object_iri = f"{origin}/ap/objects/{note.public_id}"
@@ -568,6 +714,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     item = notes_store.item_flags(client, account_id, [item_id]).get(item_id)
                     if item is None:
                         raise _Refused(404, "item_not_found")
+                    if name == "boost" and value and item["visibility"] != "public":
+                        raise _Refused(403, "boost_not_public")
                     if value and (_blocked(conn, federation_store.iri_host(item["object_iri"])) or _blocked(conn, federation_store.iri_host(item["author_iri"]))):
                         raise _Refused(400, "blocked_domain")
                     # Section 5.4 rule 4: the item records the state, and the task refers to the object. A repeated request changes nothing and makes no task.
@@ -707,8 +855,56 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         return await _run(_execute)
 
+    async def kb_targets_get(request: Request) -> Response:
+        account_id = _owner_account_id(request)
+        if account_id is None:
+            return not_found()
+
+        def _execute() -> tuple[int, dict[str, Any]] | None:
+            conn = open_db(ctx)
+            try:
+                found = _actor(conn, account_id, need_actor=False)
+                if found is None:
+                    return None
+                when = time.time()
+                targets: list[dict[str, Any]] = []
+                local_rows = conn.execute(
+                    "SELECT kb.number, kb.label, kb.knowledge_type FROM kb_memberships m JOIN knowledge_bases kb ON kb.id = m.kb_id WHERE m.account_id=? AND m.state='active' AND kb.is_personal=0 AND kb.account_id IS NULL AND kb.is_public=1 AND kb.knowledge_type IN ('real', 'fictional') AND kb.number IS NOT NULL ORDER BY kb.label, kb.number",
+                    (account_id,),
+                ).fetchall()
+                for row in local_rows:
+                    num = int(row["number"])
+                    targets.append({
+                        "iri": f"{origin.rstrip('/')}/ap/kb/{num}",
+                        "number": str(num),
+                        "label": str(row["label"]),
+                        "domain": ctx.config.handle_host,
+                        "is_local": True,
+                        "knowledge_type": row["knowledge_type"],
+                    })
+                remote_rows = conn.execute(
+                    "SELECT DISTINCT g.kb_iri, g.domain, r.label, r.knowledge_type FROM kf_received_grants g LEFT JOIN kf_remote_knowledge_bases r ON r.iri = g.kb_iri WHERE g.account_id=? AND g.revoked_at IS NULL AND g.published_at<=? AND g.end_time>? ORDER BY COALESCE(r.label, g.kb_iri)",
+                    (account_id, when, when),
+                ).fetchall()
+                for row in remote_rows:
+                    kb_iri = str(row["kb_iri"])
+                    targets.append({
+                        "iri": kb_iri,
+                        "number": None,
+                        "label": str(row["label"] or kb_iri),
+                        "domain": str(row["domain"] or federation_store.iri_host(kb_iri) or ""),
+                        "is_local": False,
+                        "knowledge_type": row["knowledge_type"],
+                    })
+                return 200, {"targets": targets}
+            finally:
+                conn.close()
+
+        return await _run(_execute)
+
     return [
         Route(FEDERATION_MENTION_SUGGESTIONS_API_PATH, mention_suggestions, methods=["GET"]),
+        Route(FEDERATION_KB_TARGETS_API_PATH, kb_targets_get, methods=["GET"]),
         Route(FEDERATION_NOTES_API_PATH, notes_post, methods=["POST"]),
         Route(FEDERATION_NOTES_API_PATH + "/{note_id}", notes_patch, methods=["PATCH"]),
         Route(FEDERATION_NOTES_API_PATH + "/{note_id}", notes_delete, methods=["DELETE"]),

@@ -26,7 +26,11 @@
           "in_reply_to": null,
           "quote": null,
           "quote_authorized": null,
-          "poll": null
+          "poll": null,
+          "visibility": "public",
+          "target_kb_iri": null,
+          "direct_recipients": [],
+          "translations": []
         },
         {
           "object_iri": "https://remote.example/users/dan/statuses/2",
@@ -49,7 +53,11 @@
           "in_reply_to": "https://remote.example/users/dan/statuses/1",
           "quote": null,
           "quote_authorized": null,
-          "poll": null
+          "poll": null,
+          "visibility": "public",
+          "target_kb_iri": null,
+          "direct_recipients": [],
+          "translations": []
         },
         {
           "object_iri": "https://remote.example/users/dan/statuses/3",
@@ -72,7 +80,11 @@
           "in_reply_to": "https://other.example/users/zoe/statuses/9",
           "quote": null,
           "quote_authorized": null,
-          "poll": null
+          "poll": null,
+          "visibility": "public",
+          "target_kb_iri": null,
+          "direct_recipients": [],
+          "translations": []
         },
         {
           "object_iri": "https://other.example/users/zoe/statuses/9",
@@ -95,7 +107,11 @@
           "in_reply_to": null,
           "quote": null,
           "quote_authorized": null,
-          "poll": null
+          "poll": null,
+          "visibility": "public",
+          "target_kb_iri": null,
+          "direct_recipients": [],
+          "translations": []
         }
       ],
       "done": true

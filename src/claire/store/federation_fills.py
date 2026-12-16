@@ -107,14 +107,14 @@ def _copy(conn: sqlite3.Connection, *, account_id: int, actor_iri: str, followed
     if source is None:
         return None
     copied = 0
-    for object_iri, in_reply_to_iri, published_at in conn.execute("SELECT object_iri, in_reply_to_iri, published_at FROM federation_timeline_items WHERE account_id=? AND author_iri=? AND filled=1", (int(source[0]), actor_iri)).fetchall():
+    for object_iri, in_reply_to_iri, published_at in conn.execute("SELECT object_iri, in_reply_to_iri, published_at FROM federation_timeline_items WHERE account_id=? AND author_iri=? AND filled=1 AND visibility='public'", (int(source[0]), actor_iri)).fetchall():
         if retention_days > 0 and (published_at is None or float(published_at) < now - retention_days * 86400.0):
             continue
         if followed is not None and isinstance(in_reply_to_iri, str) and not _reply_kept(conn, account_id, actor_iri, in_reply_to_iri, followed):
             continue
         made = conn.execute(
-            "INSERT OR IGNORE INTO federation_timeline_items (account_id, object_iri, url, object_type, author_iri, author_json, name, summary, sensitive, content_html, language, attachments_json, context_iri, in_reply_to_iri, quote_of_iri, quote_authorized, published_at, updated_at, in_timeline, mention, received_at, unread, filled) "
-            "SELECT ?, object_iri, url, object_type, author_iri, author_json, name, summary, sensitive, content_html, language, attachments_json, context_iri, in_reply_to_iri, quote_of_iri, quote_authorized, published_at, updated_at, 0, 0, ?, 0, 1 FROM federation_timeline_items WHERE account_id=? AND object_iri=?",
+            "INSERT OR IGNORE INTO federation_timeline_items (account_id, object_iri, url, object_type, author_iri, author_json, name, summary, sensitive, content_html, language, attachments_json, context_iri, in_reply_to_iri, quote_of_iri, quote_authorized, published_at, updated_at, in_timeline, mention, received_at, unread, filled, visibility, target_kb_iri, direct_recipients_json) "
+            "SELECT ?, object_iri, url, object_type, author_iri, author_json, name, summary, sensitive, content_html, language, attachments_json, context_iri, in_reply_to_iri, quote_of_iri, quote_authorized, published_at, updated_at, 0, 0, ?, 0, 1, 'public', NULL, '[]' FROM federation_timeline_items WHERE account_id=? AND object_iri=? AND visibility='public'",
             (account_id, now, int(source[0]), str(object_iri)),
         ).rowcount
         copied += int(bool(made))
@@ -184,6 +184,8 @@ def store_objects(conn: sqlite3.Connection, fill: Fill, objects: list[dict[str, 
     for obj in objects:
         if stored + new >= MAX_POSTS:
             break
+        if (obj.get("visibility") or "public") != "public":
+            continue
         author = obj.get("author") or {}
         if author.get("iri") != fill.actor_iri:
             continue

@@ -1,0 +1,60 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/internal/federation/v1/timeline-events",
+    "body": {
+      "event_id": "https://remote.example/activities/kb-relay-1",
+      "type": "Create",
+      "recipient_public_id": null,
+      "actor": {
+        "iri": "https://remote.example/ap/kb/1",
+        "inbox": "https://remote.example/ap/kb/1/inbox",
+        "shared_inbox": "https://remote.example/inbox"
+      },
+      "announced_by": null,
+      "object_iri": "https://other.example/notes/kb-9",
+      "public": false,
+      "object": {
+        "object_iri": "https://other.example/notes/kb-9",
+        "url": "https://other.example/@erin/kb-9",
+        "type": "Note",
+        "author": {
+          "iri": "https://other.example/users/erin",
+          "name": "Erin",
+          "handle": "@erin@other.example"
+        },
+        "name": null,
+        "summary": null,
+        "sensitive": false,
+        "content_html": "<p>Relayed KB note from Erin</p>",
+        "language": "en",
+        "published_at": 1800000394,
+        "updated_at": null,
+        "attachments": [],
+        "context": null,
+        "in_reply_to": null,
+        "quote": null,
+        "quote_authorized": null,
+        "poll": null,
+        "visibility": "kb",
+        "target_kb_iri": "https://remote.example/ap/kb/1",
+        "direct_recipients": [],
+        "translations": []
+      },
+      "parents": [],
+      "actor_type": "Organization",
+      "mentioned": [],
+      "in_reply_to": null,
+      "relayed_by_kb_iri": "https://remote.example/ap/kb/1",
+      "verified_by": "http-signature"
+    }
+  },
+  "status": 200,
+  "response": {
+    "decision": "accepted",
+    "reason": null,
+    "items": 1,
+    "notices": [],
+    "forward_actor_public_ids": []
+  }
+}

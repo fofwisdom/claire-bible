@@ -11,15 +11,17 @@
 // - The language of a post comes from the language tags of the object only (`contentMap`, `summaryMap`, `nameMap`, or `@language`). No language is detected from the text.
 
 import type { Context, DocumentLoader } from "@fedify/fedify";
-import { type Actor, Article, Audio, Document, getTypeId, isActor, LanguageString, Link, Mention, Note, type Object as ASObject, Page, PUBLIC_COLLECTION, Question, Video } from "@fedify/fedify/vocab";
-import type { MediaKind, PollData, PollOption, TimelineActor, TimelineEvent, TimelineObject } from "./internal_api.ts";
-import { httpHostOf, isSupportedApUrl, parseGatewayPath, samePortableOrHttpId } from "./portable.ts";
+import { type Activity, type Actor, Article, Audio, Document, getTypeId, isActor, LanguageString, Link, Mention, Note, type Object as ASObject, Page, PUBLIC_COLLECTION, Question, Video } from "@fedify/fedify/vocab";
+import type { MediaKind, PollData, PollOption, ReceivedTranslation, TimelineActor, TimelineEvent, TimelineObject, Visibility } from "./internal_api.ts";
+import { haveSameAuthority, httpHostOf, isSupportedApUrl, parseGatewayPath, samePortableOrHttpId } from "./portable.ts";
 import { verifyQuoteAuthorization } from "./quotes.ts";
 
 export const CONTENT_MAX_BYTES = 64 * 1024;
 export const MAX_ATTACHMENTS = 8;
 // The largest number of actors of this server in `mentioned` of one event. Claire refuses a longer list.
 export const MAX_MENTIONED = 16;
+export const MAX_TRANSLATION_LANGUAGES = 16;
+export const MAX_DIRECT_RECIPIENTS = 64;
 export const URL_MAX = 2048;
 
 export type Post = Note | Article | Page | Question;
@@ -73,6 +75,21 @@ export interface LoadOptions {
   rawObject?: Record<string, unknown> | null;
   // Current Unix time in seconds for deterministic poll closure checks.
   nowSeconds?: number;
+  // Originating activity and resolved author actor for visibility classification.
+  activity?: Activity | null;
+  authorActor?: Actor | null;
+}
+
+export interface ClassifiedVisibility {
+  visibility: Visibility;
+  target_kb_iri: string | null;
+  direct_recipients: string[];
+}
+
+const KB_ACTOR_PATH_RE = /^\/ap\/kb\/[1-9][0-9]{0,18}$/;
+
+export function isKbActorIri(url: URL): boolean {
+  return (url.protocol === "https:" || url.protocol === "http:") && KB_ACTOR_PATH_RE.test(url.pathname) && url.search === "" && url.hash === "" && url.href.length <= URL_MAX;
 }
 
 // The post types of Section 6.1. Page is the post type of FEP-1b12 forums. A Question is stored as text without votes.
@@ -80,8 +97,43 @@ export function isPost(value: unknown): value is Post {
   return value instanceof Note || value instanceof Article || value instanceof Page || value instanceof Question;
 }
 
+export function classifyVisibility(object: ASObject, activity: Activity | null = null, authorActor: Actor | null = null): ClassifiedVisibility {
+  const objectRecipients = [...object.toIds, ...object.ccIds];
+  if (objectRecipients.some((id) => id.href === PUBLIC_COLLECTION.href)) {
+    return { visibility: "public", target_kb_iri: null, direct_recipients: [] };
+  }
+  const kbCandidates = [...object.audienceIds, ...object.toIds, ...(activity !== null ? [...activity.audienceIds, ...activity.toIds] : [])];
+  const kbTarget = kbCandidates.find(isKbActorIri);
+  if (kbTarget !== undefined) {
+    return { visibility: "kb", target_kb_iri: kbTarget.href, direct_recipients: [] };
+  }
+  const allRecipients = [...objectRecipients, ...(activity !== null ? [...activity.toIds, ...activity.ccIds] : [])];
+  if (authorActor?.followersId != null && allRecipients.some((id) => samePortableOrHttpId(id, authorActor.followersId!))) {
+    return { visibility: "followers", target_kb_iri: null, direct_recipients: [] };
+  }
+  const attribution = object.attributionId ?? activity?.actorId ?? null;
+  if (attribution !== null && authorActor?.followersId == null) {
+    const followersMatch = allRecipients.find((id) => id.pathname.endsWith("/followers") && id.href.length <= URL_MAX && haveSameAuthority(id, attribution));
+    if (followersMatch !== undefined) {
+      return { visibility: "followers", target_kb_iri: null, direct_recipients: [] };
+    }
+  }
+  const rawDirect = objectRecipients.length > 0 ? objectRecipients : (activity !== null ? [...activity.toIds, ...activity.ccIds] : []);
+  const seen = new Set<string>();
+  const directRecipients: string[] = [];
+  for (const id of rawDirect) {
+    if (id.href === PUBLIC_COLLECTION.href || !isSupportedApUrl(id) || id.href.length > URL_MAX) continue;
+    if (authorActor?.followersId != null && samePortableOrHttpId(id, authorActor.followersId)) continue;
+    if (seen.has(id.href)) continue;
+    seen.add(id.href);
+    directRecipients.push(id.href);
+    if (directRecipients.length >= MAX_DIRECT_RECIPIENTS) break;
+  }
+  return { visibility: "direct", target_kb_iri: null, direct_recipients: directRecipients };
+}
+
 export function isPublic(object: ASObject): boolean {
-  return [...object.toIds, ...object.ccIds].some((id) => id.href === PUBLIC_COLLECTION.href);
+  return classifyVisibility(object).visibility === "public";
 }
 
 function plain(value: string | LanguageString | null, limit: number): string | null {
@@ -327,11 +379,12 @@ async function attachmentPosterUrl(attachment: Document, contextLoader?: Documen
 const MAX_POLL_OPTIONS = 32;
 const POLL_OPTION_MAX = 512;
 
-async function extractPoll(post: Post, options: LoadOptions): Promise<PollData | null> {
-  if (!(post instanceof Question)) return null;
+async function extractPoll(post: Post, options: LoadOptions): Promise<{ poll: PollData | null; optionNames: (readonly (string | LanguageString)[])[] }> {
+  if (!(post instanceof Question)) return { poll: null, optionNames: [] };
   const load = { documentLoader: noFetch, contextLoader: options.contextLoader, suppressError: true as const };
-  const readOptions = async (stream: AsyncIterable<ASObject>): Promise<PollOption[]> => {
+  const readOptions = async (stream: AsyncIterable<ASObject>): Promise<{ items: PollOption[]; names: (readonly (string | LanguageString)[])[] }> => {
     const items: PollOption[] = [];
+    const names: (readonly (string | LanguageString)[])[] = [];
     for await (const option of stream) {
       if (items.length >= MAX_POLL_OPTIONS) break;
       const title = plain(option.name, POLL_OPTION_MAX)?.trim() ?? "";
@@ -342,19 +395,23 @@ async function extractPoll(post: Post, options: LoadOptions): Promise<PollData |
         votesCount = replies.totalItems;
       }
       items.push({ title, votes_count: votesCount });
+      names.push(option.names);
     }
-    return items;
+    return { items, names };
   };
   const exclusive = await readOptions(post.getExclusiveOptions(load));
-  const multiple = exclusive.length === 0;
-  const pollOptions = multiple ? await readOptions(post.getInclusiveOptions(load)) : exclusive;
-  if (pollOptions.length === 0) return null;
+  const multiple = exclusive.items.length === 0;
+  const chosen = multiple ? await readOptions(post.getInclusiveOptions(load)) : exclusive;
+  if (chosen.items.length === 0) return { poll: null, optionNames: [] };
   const votersCount = post.voters !== null && Number.isSafeInteger(post.voters) && post.voters >= 0 ? post.voters : null;
   const closedInstant = post.closed instanceof Temporal.Instant ? post.closed : null;
   const closedAt = seconds(closedInstant ?? post.endTime ?? null);
   const nowSec = options.nowSeconds ?? Date.now() / 1000;
   const closed = post.closed === true || closedInstant !== null || (closedAt !== null && closedAt <= nowSec);
-  return { multiple, options: pollOptions, voters_count: votersCount, closed_at: closedAt, closed };
+  return {
+    poll: { multiple, options: chosen.items, voters_count: votersCount, closed_at: closedAt, closed },
+    optionNames: chosen.names,
+  };
 }
 
 // The language of a post, or null when the object gives none. The language is the first language tag of the content that is not `und` (undetermined); without one, the same of the summary, and then of the name. An object with `content` and `contentMap` has a plain text first and the text with the language after it, thus each value is read, not only the first one.
@@ -367,6 +424,94 @@ export function postLanguage(post: Post): string | null {
   return null;
 }
 
+function localizedText(values: readonly (string | LanguageString)[], targetLower: string, limit: number): string | null {
+  for (const value of values) {
+    if (value instanceof LanguageString && value.locale.language !== "und" && value.locale.baseName.toLowerCase() === targetLower) {
+      return value.toString().slice(0, limit);
+    }
+  }
+  return null;
+}
+
+function extractReceivedTranslations(
+  post: Post,
+  primaryLanguage: string | null,
+  poll: PollData | null,
+  pollOptionNames: (readonly (string | LanguageString)[])[],
+  attachmentNamesList: (readonly (string | LanguageString)[])[],
+): ReceivedTranslation[] {
+  const fepMeta = new Map<string, { language: string; translatorIri: string | null; sourceUpdated: string | null }>();
+  for (const tr of post.translations) {
+    if (tr.language === null || tr.language.language === "und") continue;
+    const tag = tr.language.baseName.slice(0, 64);
+    const key = tag.toLowerCase();
+    if (fepMeta.has(key)) continue;
+    const translatorUrl = tr.translatorId ?? tr.translatorIds[0] ?? null;
+    const translatorIri = translatorUrl !== null && isSupportedApUrl(translatorUrl) && translatorUrl.href.length <= URL_MAX ? translatorUrl.href : null;
+    const sourceUpdated = tr.sourceUpdated !== null ? tr.sourceUpdated.toString() : null;
+    fepMeta.set(key, { language: tag, translatorIri, sourceUpdated });
+  }
+  const primaryLower = primaryLanguage?.toLowerCase() ?? null;
+  const candidateTags = new Map<string, string>();
+  for (const [key, meta] of fepMeta) {
+    if (key !== primaryLower) candidateTags.set(key, meta.language);
+  }
+  const collect = (values: readonly (string | LanguageString)[]) => {
+    for (const value of values) {
+      if (!(value instanceof LanguageString) || value.locale.language === "und") continue;
+      const tag = value.locale.baseName.slice(0, 64);
+      const key = tag.toLowerCase();
+      if (key === primaryLower || candidateTags.has(key)) continue;
+      candidateTags.set(key, tag);
+    }
+  };
+  collect(post.contents);
+  collect(post.summaries);
+  collect(post.names);
+  for (const optNames of pollOptionNames) collect(optNames);
+  for (const attNames of attachmentNamesList) collect(attNames);
+
+  const encoder = new TextEncoder();
+  const results: ReceivedTranslation[] = [];
+  for (const [key, displayLang] of candidateTags) {
+    if (results.length >= MAX_TRANSLATION_LANGUAGES) break;
+    const name = localizedText(post.names, key, 4096);
+    const summary = localizedText(post.summaries, key, 16384);
+    const rawContent = localizedText(post.contents, key, CONTENT_MAX_BYTES * 2) ?? "";
+    if (encoder.encode(rawContent).byteLength > CONTENT_MAX_BYTES) continue;
+    let pollOptions: string[] = [];
+    if (poll !== null && pollOptionNames.length === poll.options.length) {
+      const translatedOpts = pollOptionNames.map((optNames) => localizedText(optNames, key, POLL_OPTION_MAX));
+      if (translatedOpts.some((v) => v !== null)) {
+        pollOptions = translatedOpts.map((v, i) => v ?? poll.options[i].title);
+      }
+    }
+    let attachmentNames: (string | null)[] = [];
+    if (attachmentNamesList.length > 0) {
+      const translatedAtts = attachmentNamesList.map((attNames) => localizedText(attNames, key, 4096));
+      if (translatedAtts.some((v) => v !== null)) {
+        attachmentNames = translatedAtts;
+      }
+    }
+    if (name === null && summary === null && rawContent === "" && pollOptions.length === 0 && attachmentNames.length === 0) {
+      continue;
+    }
+    const meta = fepMeta.get(key) ?? null;
+    results.push({
+      language: meta?.language ?? displayLang,
+      origin: meta !== null ? "fep22cd" : "langmap",
+      translator_iri: meta?.translatorIri ?? null,
+      source_updated: meta?.sourceUpdated ?? null,
+      name,
+      summary,
+      content_html: rawContent,
+      poll_options: pollOptions,
+      attachment_names: attachmentNames,
+    });
+  }
+  return results;
+}
+
 // The normal form of a post with the given author, or the reason why it has none.
 export async function normalObject(post: Post, author: TimelineActor, options: LoadOptions): Promise<TimelineObject | "no_id" | "too_large"> {
   if (post.id === null) return "no_id";
@@ -374,6 +519,7 @@ export async function normalObject(post: Post, author: TimelineActor, options: L
   if (new TextEncoder().encode(content).byteLength > CONTENT_MAX_BYTES) return "too_large";
   const blurhashes = await attachmentBlurhashes(post, options);
   const attachments: TimelineObject["attachments"] = [];
+  const attachmentNamesList: (readonly (string | LanguageString)[])[] = [];
   // The loader refuses each request: only an attachment that is in the document is read.
   for await (const attachment of post.getAttachments({ documentLoader: noFetch, contextLoader: options.contextLoader, suppressError: true })) {
     if (attachments.length >= MAX_ATTACHMENTS) break;
@@ -384,11 +530,15 @@ export async function normalObject(post: Post, author: TimelineActor, options: L
     const posterUrl = await attachmentPosterUrl(attachment, options.contextLoader);
     const duration = attachmentDuration(attachment);
     attachments.push({ kind, url, media_type: attachment.mediaType?.slice(0, 128) ?? null, name: plain(attachment.name, 4096), width: attachment.width, height: attachment.height, blurhash: blurhashes.get(url) ?? null, poster_url: posterUrl, duration });
+    attachmentNamesList.push(attachment.names);
   }
-  const poll = await extractPoll(post, options);
+  const { poll, optionNames } = await extractPoll(post, options);
   const quote = quotedObject(post);
   const quoteAuthorized = quote === null ? null : await verifyQuoteAuthorization(post, quote, options);
   const typeId = getTypeId(post);
+  const primaryLang = postLanguage(post);
+  const vis = classifyVisibility(post, options.activity ?? null, options.authorActor ?? null);
+  const translations = extractReceivedTranslations(post, primaryLang, poll, optionNames, attachmentNamesList);
   return {
     object_iri: post.id.href,
     url: href(post.url),
@@ -398,7 +548,7 @@ export async function normalObject(post: Post, author: TimelineActor, options: L
     summary: plain(post.summary, 16384),
     sensitive: post.sensitive ?? false,
     content_html: content,
-    language: postLanguage(post),
+    language: primaryLang,
     published_at: seconds(post.published),
     updated_at: seconds(post.updated),
     attachments,
@@ -407,5 +557,9 @@ export async function normalObject(post: Post, author: TimelineActor, options: L
     in_reply_to: post.replyTargetId?.href ?? null,
     quote,
     quote_authorized: quoteAuthorized,
+    visibility: vis.visibility,
+    target_kb_iri: vis.target_kb_iri,
+    direct_recipients: vis.direct_recipients,
+    translations,
   };
 }

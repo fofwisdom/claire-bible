@@ -293,7 +293,7 @@ def test_translation_of_a_note_for_a_reader_end_to_end(tmp_path: Path) -> None:
             done = tc.post("/api/translations", headers=admin, json={"object": japanese, "part": "post", "mode": "manual"})
             assert done.status_code == 200 and done.headers["cache-control"] == "no-store"
             assert done.json() == {
-                "translated": True, "provider": "deepl", "source_language": "ja", "target_language": "ko", "detected": False, "cached": False,
+                "translated": True, "origin": "provider", "provider": "deepl", "source_language": "ja", "target_language": "ko", "detected": False, "cached": False,
                 "name": None, "summary": "스포일러", "content_html": "<p>안녕하세요, 세계. 오늘은 날씨가 좋네요.</p>", "plain_text": "안녕하세요, 세계. 오늘은 날씨가 좋네요.", "segments": [[{"text": "안녕하세요, 세계. 오늘은 날씨가 좋네요."}]], "lead_mentions": [], "poll_options": [], "attachment_names": [],
             }
             sent = json.loads(service.requests[0].content)

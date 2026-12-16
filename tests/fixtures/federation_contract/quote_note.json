@@ -28,6 +28,12 @@
     "attachments": [],
     "poll": null,
     "portable_did": "did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV",
-    "portable_path": "/ap/objects/816412345678901242"
+    "portable_path": "/ap/objects/816412345678901242",
+    "visibility": "public",
+    "target_kb_iri": null,
+    "direct_recipients": [],
+    "kb_recipients": [],
+    "kb_relay_inbox": null,
+    "translations": []
   }
 }

@@ -252,7 +252,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return json_error(400, "invalid_request", fields=["object", "part", "mode"])
         iri = body["object"].strip()
 
-        def _prepare() -> tuple[int, dict[str, Any]] | tuple[translation_sources.Source, tuple[str, ...], str, ProviderConfig, int]:
+        def _prepare() -> tuple[int, dict[str, Any]] | tuple[translation_sources.Source, tuple[str, ...], str, ProviderConfig | None, int]:
             conn = open_db(ctx)
             try:
                 try:
@@ -262,9 +262,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 try:
                     config = translation_settings.active_config(conn, secret_service=_secret_service())
                 except (RuntimeError, SecretError, ValueError, KeyError):
-                    return 409, {"error": "translation_not_configured"}
-                if config is None:
-                    return 409, {"error": "translation_not_configured"}
+                    config = None
                 daily = translation_settings.daily_characters(conn)
                 client = open_client_db(ctx)
                 try:
@@ -294,7 +292,11 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 daily_characters=daily,
                 limiter=limiter,
                 transport=_transport[0],
+                open_db=lambda: open_db(ctx),
+                data_dir=ctx.data_dir if ctx.data_dir is not None else ctx.db_file.parent,
             )
+        except translation_service.TranslationNotConfigured:
+            return JSONResponse({"error": "translation_not_configured"}, status_code=409, headers=_NO_STORE)
         except translation_service.TranslationRefused as exc:
             headers = dict(_NO_STORE)
             if exc.code == "rate_limited":
@@ -306,7 +308,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         if not outcome.translated:
             return JSONResponse({"translated": False, "reason": outcome.reason, "source_language": outcome.source_language, "target_language": outcome.target_language}, headers=_NO_STORE)
         return JSONResponse(
-            {"translated": True, "provider": outcome.provider, "source_language": outcome.source_language, "target_language": outcome.target_language, "detected": outcome.detected, "cached": outcome.cached, **(outcome.fields or {})},
+            {"translated": True, "origin": outcome.origin, "provider": outcome.provider, "source_language": outcome.source_language, "target_language": outcome.target_language, "detected": outcome.detected, "cached": outcome.cached, **(outcome.fields or {})},
             headers=_NO_STORE,
         )
 

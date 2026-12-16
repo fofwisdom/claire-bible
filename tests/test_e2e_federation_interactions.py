@@ -11,8 +11,6 @@ import pytest
 from starlette.testclient import TestClient
 
 from claire.api import server
-from claire.i18n import catalog
-from claire.store import accounts as accounts_store
 from claire.store import client_db
 from tests.test_e2e_federation_following import _client_rows, _Sidecar
 from tests.test_e2e_federation_timeline import CAROL, STRANGER, _actor, _event, _object
@@ -183,61 +181,38 @@ def test_e2e_like_and_announce_of_a_published_document_with_undo(env):
     assert _counters(env) == (0, 0)
 
 
-def test_e2e_automatic_notice_for_a_non_public_message(env):
-    def private(actor: str, n: int, **changes) -> dict:
-        return _timeline(env, _event("Create", actor, None, object_iri=f"{actor}/notes/private-{n}", public=False, **{"mentioned": [ALPHA_ACTOR], **changes}))
+def test_e2e_non_public_messages_deliver_without_automatic_notice(env):
+    """Decision 4A: accepted direct/followers messages store timeline items (and DM notifications) without returning automatic reply notices; unauthorized/blocked non-public messages drop silently."""
 
-    def rows() -> list[tuple]:
-        return _client_rows(env.settings, "SELECT account_id, sender_iri, count FROM federation_auto_replies ORDER BY account_id, sender_iri")
+    def private_obj(actor: str, n: int, *, visibility: str = "direct", direct_recipients: list[str] | None = None) -> dict:
+        return {
+            **_object(f"{actor}/notes/private-{n}", actor),
+            "visibility": visibility,
+            "target_kb_iri": None,
+            "direct_recipients": direct_recipients if direct_recipients is not None else [],
+            "translations": [],
+        }
 
-    english = f"<p>{catalog.t('federation.auto_reply.text', locale='en')}</p>"
-    korean = f"<p>{catalog.t('federation.auto_reply.text', locale='ko')}</p>"
-    assert english != korean
-    # The first non-public message of a sender gets one notice from the account, in the locale of the account. No item and no content is stored.
-    assert private(ZED, 1) == {"decision": "ignored", "reason": "not_public", "items": 0, "notices": [{"actor_public_id": str(ALPHA_PUBLIC_ID), "content": english, "language": "en"}], "forward_actor_public_ids": []}
-    assert _client_rows(env.settings, "SELECT COUNT(*) FROM federation_timeline_items") == [(0,)]
-    # The account gets a notification for the message that got a notice (PWA_NOTIFICATION_DESIGN.md kind ap_private_message).
+    # Accepted direct message delivers item to direct recipient, emits ap_private_message notification, and produces no automatic notice or auto_reply row.
+    assert _timeline(env, _event("Create", ZED, private_obj(ZED, 1, direct_recipients=[ALPHA_ACTOR]), public=False, mentioned=[ALPHA_ACTOR])) == {"decision": "accepted", "reason": None, "items": 1, "notices": [], "forward_actor_public_ids": []}
+    assert _client_rows(env.settings, "SELECT account_id, visibility FROM federation_timeline_items ORDER BY id") == [(env.alpha, "direct")]
     told = "SELECT account_id, kind, count FROM notifications ORDER BY id"
     assert _client_rows(env.settings, told) == [(env.alpha, "ap_private_message", 1)]
-    # The second message in auto_reply_hours gets no notice. Claire counts it.
-    assert private(ZED, 2)["notices"] == []
-    assert rows() == [(env.alpha, ZED, 2)]
-    assert _client_rows(env.settings, told) == [(env.alpha, "ap_private_message", 1)]
-    # Another sender gets its own notice. The account has the Korean locale now.
-    _db(env.settings, lambda conn: accounts_store.AccountStore(conn).update_preferred_languages(env.alpha, ["ko"]))
-    assert private(YURI, 1)["notices"] == [{"actor_public_id": str(ALPHA_PUBLIC_ID), "content": korean, "language": "ko"}]
-    # A message to two accounts gets one notice from each account that is an actor. Beta has no locale: the notice is English.
+    assert _client_rows(env.settings, "SELECT COUNT(*) FROM federation_auto_replies") == [(0,)]
+
+    # Direct message to suspended account or unrelated actor drops silently with no item and no notice.
     _db(env.settings, lambda conn: conn.execute("UPDATE accounts SET status='suspended' WHERE id=?", (env.beta,)))
-    assert private(WALT, 1, mentioned=[ALPHA_ACTOR, BETA_ACTOR])["notices"] == [{"actor_public_id": str(ALPHA_PUBLIC_ID), "content": korean, "language": "ko"}]
+    assert _timeline(env, _event("Create", WALT, private_obj(WALT, 1, direct_recipients=[BETA_ACTOR]), public=False, mentioned=[BETA_ACTOR])) == {"decision": "ignored", "reason": "not_public", "items": 0, "notices": [], "forward_actor_public_ids": []}
     _db(env.settings, lambda conn: conn.execute("UPDATE accounts SET status='active' WHERE id=?", (env.beta,)))
-    assert private(WALT, 2, mentioned=[ALPHA_ACTOR, BETA_ACTOR])["notices"] == [{"actor_public_id": str(BETA_PUBLIC_ID), "content": english, "language": "en"}]
+    assert _timeline(env, _event("Create", YURI, private_obj(YURI, 1, direct_recipients=["https://other.example/users/stranger"]), public=False, mentioned=[])) == {"decision": "ignored", "reason": "not_public", "items": 0, "notices": [], "forward_actor_public_ids": []}
 
-    # Rules that stop a loop: no notice to a Service, an Application, or an actor of an unknown type, and no notice for a reply to an automatic notice.
-    bot = "https://bots.example/users/bot"
-    for actor_type in ("Service", "Application", None):
-        assert private(bot, 1, actor_type=actor_type)["notices"] == []
-    assert private(bot, 2, in_reply_to=f"{ALPHA_ACTOR}#auto-replies/0123456789abcdef0123456789abcdef")["notices"] == []
-    assert not [row for row in rows() if row[1] == bot]
-    # A message without an account in it, an Update, and a blocked domain get no notice.
-    assert private(bot, 3, mentioned=[])["notices"] == []
-    assert _timeline(env, _event("Update", bot, None, object_iri=f"{bot}/notes/private-4", public=False, mentioned=[ALPHA_ACTOR]))["notices"] == []
+    # Followers-only message delivers to followers (Carol -> Alpha) and drops silently for non-followers (Zed -> nobody).
+    assert _timeline(env, _event("Create", CAROL, private_obj(CAROL, 2, visibility="followers"), public=False, mentioned=[])) == {"decision": "accepted", "reason": None, "items": 1, "notices": [], "forward_actor_public_ids": []}
+    assert _timeline(env, _event("Create", ZED, private_obj(ZED, 2, visibility="followers"), public=False, mentioned=[])) == {"decision": "ignored", "reason": "not_followed", "items": 0, "notices": [], "forward_actor_public_ids": []}
+
+    # Legacy/no-object non-public event and Update drop silently with no notices; blocked domain rejects.
+    assert _timeline(env, _event("Create", ZED, None, object_iri=f"{ZED}/notes/private-3", public=False, mentioned=[ALPHA_ACTOR])) == {"decision": "ignored", "reason": "not_public", "items": 0, "notices": [], "forward_actor_public_ids": []}
+    assert _timeline(env, _event("Update", ZED, None, object_iri=f"{ZED}/notes/private-4", public=False, mentioned=[ALPHA_ACTOR]))["notices"] == []
     env.client.request("PUT", "/api/admin/federation/servers/bots.example/moderation", session=env.admin, json={"severity": "suspend", "reject_media": False, "reject_reports": False, "obfuscate": False, "note": "", "public_comment": ""})
-    assert private(bot, 5) == {"decision": "rejected", "reason": "blocked_domain", "items": 0, "notices": [], "forward_actor_public_ids": []}
-
-    # The client shows the number of the messages only.
-    assert env.client.request("GET", TIMELINE, session=env.alpha_session).json()["counts"]["private_messages"] == 5
-    assert env.client.request("GET", TIMELINE, session=env.beta_session).json()["counts"]["private_messages"] == 1
-
-    # After auto_reply_hours (the admin value) the sender gets a notice again.
-    assert env.client.request("PUT", "/api/admin/federation/reading", session=env.admin, json={"auto_reply_hours": 2}).status_code == 200
-    client = client_db.connect_client_existing(client_db.client_db_path(env.settings.db_file))
-    try:
-        client.execute("UPDATE federation_auto_replies SET last_sent_at=last_sent_at-3600 WHERE sender_iri=?", (ZED,))
-        client.commit()
-        assert private(ZED, 3)["notices"] == []
-        client.execute("UPDATE federation_auto_replies SET last_sent_at=last_sent_at-3700 WHERE sender_iri=?", (ZED,))
-        client.commit()
-    finally:
-        client.close()
-    assert len(private(ZED, 4)["notices"]) == 1
-    assert (env.alpha, ZED, 4) in rows()
+    bot = "https://bots.example/users/bot"
+    assert _timeline(env, _event("Create", bot, private_obj(bot, 5, direct_recipients=[ALPHA_ACTOR]), public=False, mentioned=[ALPHA_ACTOR])) == {"decision": "rejected", "reason": "blocked_domain", "items": 0, "notices": [], "forward_actor_public_ids": []}

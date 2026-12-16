@@ -31,6 +31,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Match, Route
 
 from ...federation import media_daemon, media_images
+from ...federation import notes as note_text
 from ...store import accounts as accounts_store
 from ...store import db as dbm
 from ...store import federation as federation_store
@@ -330,7 +331,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         """The item of a status ID of a path and the form of the ID (``entities.item_id_of``). The form ``inner`` exists only for an item that a boost brought, and the form ``own_boost`` only for an item that the caller boosted."""
         parsed = item_id_of(raw_id)
         item = None if parsed is None else client_store.get_timeline_item(builder.client, builder.account.id, parsed[0])
-        if item is None or parsed is None:
+        if item is None or parsed is None or item.visibility == "kb":
             raise _Refused(404, "Record not found")
         if parsed[1] == "inner" and item.announced_by_iri is None:
             raise _Refused(404, "Record not found")
@@ -524,8 +525,10 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         def _work(builder: Builder) -> list[dict[str, Any]]:
             iri = _actor_of(builder, raw_id)
+            target = builder.local_account(iri)
+            public_only = target is None or target.id != builder.account.id
             # An item of an account of this server can have one of the other addresses of that actor as its author.
-            found = [item for address in builder.actor_addresses(iri) for item in client_store.list_author_items(builder.client, builder.account.id, address, limit=limit)]
+            found = [item for address in builder.actor_addresses(iri) for item in client_store.list_author_items(builder.client, builder.account.id, address, limit=limit, public_only=public_only, exclude_kb=True)]
             items = sorted(found, key=lambda item: (item.published_at if item.published_at is not None else item.received_at, item.id), reverse=True)[:limit]
             if _flag(params.get("exclude_replies")):
                 items = [item for item in items if item.in_reply_to_iri is None]
@@ -660,7 +663,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return [_looked_up_account(builder, found["actor"])], []
         if found.get("kind") == "post" and found.get("item_id"):
             item = client_store.get_timeline_item(builder.client, builder.account.id, int(found["item_id"]))
-            return [], ([] if item is None else [builder.status(item, plain=True)])
+            return [], ([] if item is None or item.visibility == "kb" else [builder.status(item, plain=True)])
         return [], []
 
     def _local_accounts(builder: Builder, query: str, limit: int) -> list[dict[str, Any]]:
@@ -718,7 +721,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         caller = await _caller(request, scope)
         params = request.query_params
         limit, max_id, since_id, min_id = _limit(params.get("limit")), _cursor(params.get("max_id")), _cursor(params.get("since_id")), _cursor(params.get("min_id"))
-        entities = await _read(caller, lambda builder: builder.statuses(client_store.list_timeline(builder.client, builder.account.id, limit=limit, max_id=max_id, since_id=since_id, min_id=min_id, filters=filters)))
+        entities = await _read(caller, lambda builder: builder.statuses(client_store.list_timeline(builder.client, builder.account.id, limit=limit, max_id=max_id, since_id=since_id, min_id=min_id, filters=filters, exclude_kb=True)))
         return _page(request, entities)
 
     async def timeline_home(request: Request) -> Response:
@@ -739,7 +742,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 if value is not None:
                     clauses += clause
                     values.append(value)
-            rows = builder.client.execute(f"SELECT id FROM federation_timeline_items WHERE account_id=? AND favourited=1{clauses} ORDER BY id {'ASC' if min_id is not None else 'DESC'} LIMIT ?", (builder.account.id, *values, limit)).fetchall()
+            rows = builder.client.execute(f"SELECT id FROM federation_timeline_items WHERE account_id=? AND favourited=1 AND visibility!='kb'{clauses} ORDER BY id {'ASC' if min_id is not None else 'DESC'} LIMIT ?", (builder.account.id, *values, limit)).fetchall()
             items = [client_store.get_timeline_item(builder.client, builder.account.id, int(row[0])) for row in (rows[::-1] if min_id is not None else rows)]
             return builder.statuses([item for item in items if item is not None])
 
@@ -758,7 +761,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         def _work(builder: Builder) -> tuple[int, dict[str, Any]]:
             item, _form = _item(builder, raw_id)
-            thread = client_store.timeline_thread(builder.client, builder.account.id, item.id)
+            thread = [entry for entry in client_store.timeline_thread(builder.client, builder.account.id, item.id) if entry.visibility != "kb"]
             by_iri = {entry.object_iri: entry for entry in thread}
             ancestors: list[client_store.TimelineItem] = []
             cursor, seen = item, {item.object_iri}
@@ -785,7 +788,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         def _work(builder: Builder) -> dict[str, Any]:
             item = client_store.get_timeline_item(builder.client, builder.account.id, item_id)
-            if item is None:
+            if item is None or item.visibility == "kb":
                 raise _Refused(404, "Record not found")
             return _status_of(builder, item, form)
 
@@ -794,6 +797,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
     def _interaction(scope: str, method: str, suffix: str | None, *, body: dict[str, Any] | None = None) -> Any:
         async def handler(request: Request) -> Response:
             caller = await _caller(request, scope)
+            await _read(caller, lambda builder: _item(builder, request.path_params["status_id"]))
             parsed = item_id_of(request.path_params["status_id"])
             if parsed is None:
                 raise _Refused(404, "Record not found")
@@ -807,17 +811,29 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
     def _note_body(params: dict[str, Any], *, create: bool) -> dict[str, Any]:
         """The body of ``POST`` or ``PATCH /api/federation/notes`` from the parameters of a status request of the Mastodon API."""
-        visibility = params.get("visibility")
-        if visibility not in (None, "", "public"):
-            # RD11: a note of this server is public. A request for another visibility is refused, so that a text for a small audience never becomes public.
-            raise _Refused(422, "Validation failed: this server publishes public posts only")
+        _MASTODON_VISIBILITY_MAP = {"public": "public", "private": "followers", "direct": "direct"}
+        raw_visibility = params.get("visibility")
+        if raw_visibility in (None, ""):
+            mapped_visibility = "public"
+        elif isinstance(raw_visibility, str) and raw_visibility in _MASTODON_VISIBILITY_MAP:
+            mapped_visibility = _MASTODON_VISIBILITY_MAP[raw_visibility]
+        else:
+            # Decision 3: Mastodon API maps public/private/direct and refuses unlisted or any other visibility (never exposes kb).
+            raise _Refused(422, "Validation failed: Visibility is not valid")
         if params.get("scheduled_at"):
             raise _Refused(422, "Validation failed: this server has no scheduled posts")
         body: dict[str, Any] = {}
+        if create:
+            body["visibility"] = mapped_visibility
         if "status" in params or create:
             if not isinstance(params.get("status", ""), str):
                 raise _Refused(422, "Validation failed: Text is not valid")
             body["content"] = params.get("status", "")
+        if create and mapped_visibility == "direct":
+            try:
+                body["direct_recipients"] = list(note_text.render_note(str(body.get("content") or ""), origin=origin).mentions)
+            except note_text.NoteTextError as exc:
+                raise _Refused(422, f"Validation failed: {exc.code}") from exc
         if "spoiler_text" in params:
             body["summary"] = str(params.get("spoiler_text") or "") or None
         if "sensitive" in params:
@@ -911,6 +927,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
     async def poll_vote(request: Request) -> Response:
         caller = await _caller(request, "write:statuses")
         params = await _params(request)
+        await _read(caller, lambda builder: _item(builder, request.path_params["status_id"]))
         parsed = item_id_of(request.path_params["status_id"])
         if parsed is None:
             raise _Refused(404, "Record not found")
@@ -933,7 +950,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return JSONResponse([], headers=_NO_STORE)
 
         def _work(builder: Builder) -> list[dict[str, Any]]:
-            items = client_store.list_timeline(builder.client, builder.account.id, limit=limit, max_id=max_id, since_id=since_id, min_id=min_id, filters=("mention",))
+            items = client_store.list_timeline(builder.client, builder.account.id, limit=limit, max_id=max_id, since_id=since_id, min_id=min_id, filters=("mention",), exclude_kb=True)
             statuses = builder.statuses(items, plain_ids={item.id for item in items})
             return [{"id": str(item.id), "type": "mention", "created_at": iso_time(item.received_at), "account": status["account"], "status": status} for item, status in zip(items, statuses)]
 

@@ -29,7 +29,11 @@
       "in_reply_to": null,
       "quote": null,
       "quote_authorized": null,
-      "poll": null
+      "poll": null,
+      "visibility": "public",
+      "target_kb_iri": null,
+      "direct_recipients": [],
+      "translations": []
     }
   }
 }

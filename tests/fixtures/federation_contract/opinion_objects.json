@@ -27,7 +27,11 @@
           "quote": null,
           "quote_authorized": null,
           "role": "opinion",
-          "poll": null
+          "poll": null,
+          "visibility": "public",
+          "target_kb_iri": null,
+          "direct_recipients": [],
+          "translations": []
         },
         {
           "object_iri": "https://other.example/users/erin/notes/3",
@@ -51,7 +55,11 @@
           "quote": null,
           "quote_authorized": null,
           "role": "opinion",
-          "poll": null
+          "poll": null,
+          "visibility": "public",
+          "target_kb_iri": null,
+          "direct_recipients": [],
+          "translations": []
         },
         {
           "object_iri": "https://other.example/users/erin/notes/4",
@@ -75,7 +83,11 @@
           "quote": null,
           "quote_authorized": null,
           "role": "opinion",
-          "poll": null
+          "poll": null,
+          "visibility": "public",
+          "target_kb_iri": null,
+          "direct_recipients": [],
+          "translations": []
         },
         {
           "object_iri": "https://remote.example/users/dan/notes/5",
@@ -99,7 +111,11 @@
           "quote": "https://claire.example.com/ap/objects/816412345678901234",
           "quote_authorized": true,
           "role": "opinion",
-          "poll": null
+          "poll": null,
+          "visibility": "public",
+          "target_kb_iri": null,
+          "direct_recipients": [],
+          "translations": []
         }
       ],
       "gone": [],

@@ -108,6 +108,25 @@ def canonical_actor_block_iri(iri: str) -> str:
     return canonical_ap_uri(parts.did, parts.path)
 
 
+def same_actor_id(first: str | None, second: str | None, *, conn: sqlite3.Connection | None = None, origin: str | None = None) -> bool:
+    """Return True when two actor IRIs identify the same ActivityPub actor (exact, canonical ``ap://``, or same local actor)."""
+    if not isinstance(first, str) or not isinstance(second, str):
+        return False
+    a, b = first.strip(), second.strip()
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    if canonical_actor_block_iri(a) == canonical_actor_block_iri(b):
+        return True
+    if conn is not None and origin is not None:
+        pid_a = local_actor_public_id(conn, origin, a)
+        if pid_a is not None:
+            pid_b = local_actor_public_id(conn, origin, b)
+            return pid_b is not None and pid_a == pid_b
+    return False
+
+
 def compatible_uri(origin: str, did: str, path: str | None) -> str:
     """Build an HTTPS Compatible Identifier ``https://{origin}/.well-known/apgateway/{did}{path}``."""
     return f"{origin.rstrip('/')}{AP_GATEWAY_PREFIX}{did}{_normalize_path(path)}"

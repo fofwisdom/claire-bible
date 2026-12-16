@@ -198,7 +198,7 @@ class Builder:
         media = profile_media_store.list_account_profile_media(self.conn, account.id)
         avatar = self._media_address(f"/media/federation/{media['avatar'].media_id}" if "avatar" in media else _AVATAR_PATH)
         header = self._media_address(f"/media/federation/{media['header'].media_id}" if "header" in media else _HEADER_PATH)
-        statuses = notes_store.count_notes(self.client, account.id) + federation_store.count_objects(self.conn, account.id, public_themes_only=True)
+        statuses = notes_store.count_notes(self.client, account.id, public_only=True) + federation_store.count_objects(self.conn, account.id, public_themes_only=True)
         return {
             "id": str(self.actor_number(iri)), "username": str(account.username), "acct": str(account.username), "display_name": account.display_name or str(account.username), "locked": False, "bot": False, "group": False,
             "discoverable": bool(account.profile_public), "indexable": bool(account.indexable), "noindex": not account.indexable, "created_at": iso_time(account.created_at), "note": _paragraphs(account.summary or ""),
@@ -306,6 +306,7 @@ class Builder:
         poll_iris = [item.object_iri for item in items if item.poll is not None]
         votes = polls_store.own_votes_map(self.client, account_id, poll_iris, self.own_actor) if poll_iris else {}
         self.actor_numbers([iri for item in items for iri in (item.author_iri, item.announced_by_iri) if iri] + [parent.author_iri for parent in parents.values()])
+        _VISIBILITY_MAP = {"public": "public", "followers": "private", "direct": "direct"}
         out: list[dict[str, Any]] = []
         for item in items:
             extra = extras.get(item.id, {})
@@ -316,9 +317,10 @@ class Builder:
             content, spoiler = self._content(item)
             published = item.published_at if item.published_at is not None else item.received_at
             edited = item.updated_at if item.updated_at is not None and item.published_at is not None and item.updated_at > item.published_at + 1.0 else None
+            mastodon_visibility = _VISIBILITY_MAP.get(getattr(item, "visibility", "public"), "private")
             post = {
                 "id": status_id, "uri": item.object_iri, "url": item.url or item.object_iri, "created_at": iso_time(published) or iso_time(item.received_at), "edited_at": iso_time(edited), "account": self.account_entity(item.author_iri, item.author),
-                "content": content, "visibility": "public", "sensitive": bool(item.sensitive), "spoiler_text": spoiler, "media_attachments": self._media_entities(item), "application": None, "mentions": [], "tags": [], "emojis": [],
+                "content": content, "visibility": mastodon_visibility, "sensitive": bool(item.sensitive), "spoiler_text": spoiler, "media_attachments": self._media_entities(item), "application": None, "mentions": [], "tags": [], "emojis": [],
                 "reblogs_count": int(note_view["announces"]) if note_view else 0, "favourites_count": int(note_view["likes"]) if note_view else 0, "replies_count": 0,
                 "in_reply_to_id": None if parent is None else str(parent.id + BOOST_INNER_OFFSET if parent.announced_by_iri is not None else parent.id), "in_reply_to_account_id": None if parent is None else str(self.actor_number(parent.author_iri)),
                 "reblog": None, "poll": self._poll_entity(status_id, item, note_view, votes.get(item.object_iri)), "card": None, "language": item.language, "text": None,

@@ -14,19 +14,46 @@
       "announced_by": null,
       "object_iri": "https://remote.example/notes/3",
       "public": false,
-      "object": null,
+      "object": {
+        "object_iri": "https://remote.example/notes/3",
+        "url": "https://remote.example/@dan/3",
+        "type": "Note",
+        "author": {
+          "iri": "https://remote.example/users/dan",
+          "name": null,
+          "handle": "@dan@remote.example"
+        },
+        "name": null,
+        "summary": null,
+        "sensitive": false,
+        "content_html": "<p>Followers-only from Dan</p>",
+        "language": "en",
+        "published_at": 1800000391,
+        "updated_at": null,
+        "attachments": [],
+        "context": null,
+        "in_reply_to": null,
+        "quote": null,
+        "quote_authorized": null,
+        "poll": null,
+        "visibility": "followers",
+        "target_kb_iri": null,
+        "direct_recipients": [],
+        "translations": []
+      },
       "parents": [],
       "actor_type": "Person",
       "mentioned": [],
       "in_reply_to": null,
+      "relayed_by_kb_iri": null,
       "verified_by": "http-signature"
     }
   },
   "status": 200,
   "response": {
-    "decision": "ignored",
-    "reason": "not_public",
-    "items": 0,
+    "decision": "accepted",
+    "reason": null,
+    "items": 1,
     "notices": [],
     "forward_actor_public_ids": []
   }

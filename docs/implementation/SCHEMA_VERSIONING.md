@@ -72,7 +72,10 @@ v13은 사용자 기능을 더하지 않은 version이다. v9의 테이블, 컬�
 | 86 | 직전 version (아래 "v86" 절) | `account_reputation`에서 `fiction_share`·`fiction_like_documents`·`campaign_day` 삭제, `server_settings`의 `reputation_fiction_share_limited`·`reputation_fiction_share_low` 삭제 |
 | 87 | 직전 version (아래 "v87" 절) | `kb_signatures`의 키를 `(kb_id, knowledge_type)`으로 변경(개인 지식 베이스는 지식 유형마다 시그니처를 가질 수 있다). 공유 지식 베이스의 행은 남고 개인 지식 베이스의 행은 지운다 |
 | 88 | 직전 version (아래 "v88" 절) | 단위 세계관 출처(`worldview_source`)·판정 충돌(`worldview_disputed`) 열을 추가하고, 기존 충돌 명제를 백필한다 |
-| 89 | 현재 version (아래 "v89" 절) | `auth_sessions`의 세션 토큰과 `nonce`를 `sha256:` 다이제스트로 바꾸고, 끝이 없던 Mastodon 호환 클라이언트 API 토큰에 끝 시각을 준다. 테이블과 열은 바뀌지 않는다 |
+| 89 | 직전 version (아래 "v89" 절) | `auth_sessions`의 세션 토큰과 `nonce`를 `sha256:` 다이제스트로 바꾸고, 끝이 없던 Mastodon 호환 클라이언트 API 토큰에 끝 시각을 준다. 테이블과 열은 바뀌지 않는다 |
+| 90 | 직전 version (아래 "v90" 절) | 양방향 시드 엔티티 자동 기여 테이블(`kb_auto_rule_seeds`, `kb_auto_rule_excluded_kbs`, `kb_auto_contribution_denials`) 및 업그레이드 1회 초기화 |
+| 91 | 직전 version (아래 "v91" 절) | 계정 공개 컬렉션 표시 설정(`accounts.hide_collections`) |
+| 92 | 현재 version (아래 "v92" 절) | 원격 정리본 FEP-22cd 번역(`remote_renditions.language`, `remote_renditions.translations_manifest_json`, `remote_rendition_translations`) |
 | 90 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
 
 v12는 정본 DB에 진단 테이블을 추가해 관측성 저장소 분리 원칙(PRINCIPLES A4)을 위반했던 version이므로 영구 폐기한다(`RETIRED_SCHEMA_VERSIONS`).
@@ -233,7 +236,7 @@ v14는 물리적으로 분리되어 있던 멀티 데이터베이스(`themes/*/c
 
 ### 별도 저장소: `client.db` (`claire.db` 옆)
 
-- **[코드]** 계정의 소통 데이터(피드, 팔로잉, 받은 게시물, 클라이언트 아웃박스)는 `claire.db`와 같은 폴더의 `client.db`에 있다(`src/claire/store/client_db.py`). 자체 `client_meta.schema_version`을 쓰며 현재 값은 `CLIENT_SCHEMA_VERSION = 13`, lineage는 `claire-client`다. 이 번호는 `claire.db` version과 무관하다.
+- **[코드]** 계정의 소통 데이터(피드, 팔로잉, 받은 게시물, 클라이언트 아웃박스)는 `claire.db`와 같은 폴더의 `client.db`에 있다(`src/claire/store/client_db.py`). 자체 `client_meta.schema_version`을 쓰며 현재 값은 `src/claire/store/client_db.py::CLIENT_SCHEMA_VERSION` (`25`), lineage는 `claire-client`다. 이 번호는 `claire.db` version과 무관하다.
   - **v1 (FP4-2)**: `feed_subscriptions`, `feed_items`(v21과 같은 열, `account_id`는 외래키 없는 값), `federation_following`, `federation_account_settings`(v8에서 제거), `federation_client_outbox`(설계 §5.2의 클라이언트 작업 종류, `target_iri`, `ref_id`).
   - **v2 (FP4-4)**: `federation_timeline_items`(계정이 받은 원격 게시물, 키 `(account_id, object_iri)`, 설계 §7.1). 테이블 추가만 한다.
   - **v3 (FP4-7)**: `federation_media_cache`(원격 미디어 캐시 기록, 키 `url_hash`, 설계 §7.2). 계정 열이 없고 모든 계정이 함께 쓴다. 테이블 추가만 하며, 이관은 기동 때 스스로 끝난다.
@@ -250,6 +253,8 @@ v14는 물리적으로 분리되어 있던 멀티 데이터베이스(`themes/*/c
   - **v21 (FNU4, 2026-12-13)**: 번역 테이블 두 개를 더한다(`_migrate_v21`, `src/claire/store/translations.py::ensure_schema`, 멱등, 테이블 추가만 한다). `translation_usage`(계정이 UTC 하루에 서비스로 보낸 요청 수와 글자 수, 키 `(day, account_id, provider)`, 90일 뒤 삭제), `translation_account_settings`(계정의 자동 번역 `off`·`unlisted`·`not_first`, 키 `account_id`). 계정 퍼지는 그 계정의 사용 기록과 설정을 지운다. 이 버전에 있던 `translation_cache`는 더 만들지 않는다(v23이 대체). [FEDERATION.md](FEDERATION.md) §40. 테스트: `tests/test_translation.py`.
   - **v22 (FNU5, 2026-12-13)**: Mastodon 호환 클라이언트 API의 테이블 두 개를 더한다(`_migrate_v22`, `src/claire/store/mastodon_api.py::ensure_schema`, 멱등, 테이블 추가만 한다). `mastodon_api_actors`(그 API가 계정 `id`로 쓰는 번호, 그 번호를 받은 이 서버 계정, 액터 주소의 짝. 액터의 내용은 담지 않는다. 번호는 받은 계정에만 유효하고 다시 쓰지 않는다. 계정 열이 없는 첫 형태는 FNU5 작업일의 개발 DB에만 있었고, 이 단계가 지운다. 다른 열을 가진 같은 이름의 테이블은 `mastodon_api_actors_retired_v22`로 이름을 바꿔 남긴다), `mastodon_api_markers`(클라이언트 애플리케이션이 저장한 타임라인 읽은 위치, 키 `(account_id, timeline)`). 계정 퍼지는 그 계정의 번호와 읽은 위치를, 서버 퍼지는 그 서버 액터의 번호를 지운다. [FEDERATION.md](FEDERATION.md) §41. 테스트: `tests/test_mastodon_api.py`.
   - **v23 (FNU4)**: 저장 번역 테이블 `stored_translations`를 더하고 v21의 `translation_cache`를 지운다(`_migrate_v23`, `src/claire/store/translations.py::ensure_stored_schema`, 멱등). 키는 `(object_iri, part, target_language)`이고, 원문 텍스트들의 해시 `source_hash`, 원문 언어, 서비스, 번역문 `texts_json`을 가진다. 원문과 계정은 담지 않는다. 기한이 없으며, 객체가 이 서버에서 사라질 때 함께 지운다([FEDERATION.md](FEDERATION.md) §40.5의 4). `translation_cache`는 발행되지 않은 개발 판에만 있었고 객체 주소가 없는 답이라 옮길 수 없으므로 지운다(독자는 새 번역을 받는다). 테스트: `tests/test_translation.py`.
+  - **v24**: 원격 액터 프로필 캐시 테이블 `federation_remote_actors`를 더한다(`src/claire/store/client_db.py::_migrate_v24`, `src/claire/store/federation_actors.py::ensure_schema`, 멱등).
+  - **v25 (FNU6, 2026-12-16)**: 신디케이션 비공개 수신 범위(`followers`, `direct`, `kb`)와 FEP-22cd 번역 스키마를 더한다(`src/claire/store/client_db.py::_migrate_v25`, 멱등). `federation_notes`에 `visibility TEXT NOT NULL DEFAULT 'public' CHECK (visibility IN ('public','followers','direct','kb'))`, `target_kb_id INTEGER`, `target_kb_iri TEXT`, `direct_recipients_json TEXT NOT NULL DEFAULT '[]'`를 추가하고, `federation_timeline_items`에 `visibility`, `target_kb_iri`, `direct_recipients_json`과 인덱스 `idx_federation_timeline_visibility (account_id, visibility, id DESC)`·`idx_federation_timeline_kb (account_id, target_kb_iri, id DESC)`를 추가한다. 번역은 `stored_translations.source_updated_at REAL`을 추가하고, 계정 격리 수동 번역 테이블 `private_translations (account_id, object_iri, part, target_language, source_hash, source_language, provider, texts_json, characters, created_at, last_used_at, PRIMARY KEY (account_id, object_iri, part, target_language))`와 수신 원격 번역 테이블 `remote_object_translations (scope_key, object_iri, target_language, origin CHECK (origin IN ('fep22cd','langmap')), source_updated, translator_iri, name, summary, content_html, poll_options_json, attachment_names_json, updated_at, PRIMARY KEY (scope_key, object_iri, target_language))`를 만든다. 계정 퍼지(`src/claire/store/client_db.py::purge_account`)와 서버 퍼지(`src/claire/federation/server_purge.py`)가 비공개·범위별 번역 행을 함께 지운다. 테스트: `tests/test_client_db.py`, `tests/test_syndication_audience_leaks.py`, `tests/test_fep22cd_translations.py`.
 - **[코드]** 파일을 건너는 트랜잭션은 없다. 계정 퍼지는 `client.db`의 그 계정 행을 따로 지우고 커밋한다(`purge_account_of_claire_db`).
 - **[코드]** 저장된 값이 `CLIENT_SCHEMA_VERSION`보다 크면 `RuntimeError`(다운그레이드 거부). `claire migrate`와 서비스 기동이 파일을 만들거나 맞춘다. `cb-manuscript backup`은 `claire.db`·`auth.db`처럼 스냅샷으로 복사한다.
 
@@ -882,4 +887,19 @@ Basis: bilateral seed-entity auto-contribution redesign. Replaces legacy string-
   - Creates `kb_auto_contribution_denials (kb_id, account_id, denied_by_account_id, created_at, PRIMARY KEY (kb_id, account_id))` with cascade deletes from `knowledge_bases(id)` and `accounts(id)` and index `idx_kb_auto_contribution_denials_account(account_id)`.
   - When upgrading an existing database (`existing_ver is not None and existing_ver < 90`), clears legacy string `knowledge_bases.seed_entities = '[]'`, pauses existing rules (`kb_auto_rules.state = 'paused'`), and removes `server_settings.key = 'seed_match_threshold'`.
 - **[test]** `tests/test_auto_contribution.py`, `tests/test_schema_v28.py`.
+
+## v91 (`accounts.hide_collections`)
+
+Basis: [`USER_HOME_CONNECTIONS_DESIGN.md`](../design/USER_HOME_CONNECTIONS_DESIGN.md) `UC-D2`. Replaces unconditional `RD9` collection hiding with per-account `accounts.hide_collections` (`0` = visible, `1` = `totalItems`-only).
+
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` was `91` (now `92`; see "v92" below). `src/claire/store/db.py::_migrate_v91_hide_collections` runs idempotently on `init_db` (`PRINCIPLES.md` A3) and adds `accounts.hide_collections INTEGER NOT NULL DEFAULT 0`.
+
+## v92 (FEP-22cd remote rendition translations)
+
+Basis: [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](../design/FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) unit `FNU6` (`2026-12-16`). Stores language metadata, FEP-22cd translation manifests, and probed `claire:RenditionBodyTranslation` copies for cached remote renditions.
+
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `92`. `src/claire/store/db.py::_migrate_v92_fep22cd_remote_renditions` invokes `src/claire/federation/remote_renditions.py::ensure_schema` idempotently on `init_db` (`PRINCIPLES.md` A3):
+  - Adds `language TEXT` and `translations_manifest_json TEXT NOT NULL DEFAULT '[]'` to `remote_renditions`.
+  - Creates `remote_rendition_translations (iri, target_language, body_hash, source_updated, translator_iri, name, summary, body_html, fetched_at, PRIMARY KEY (iri, target_language))` and trigger `remote_renditions_delete_translations` (`AFTER DELETE ON remote_renditions`) so cached translations are deleted whenever the parent `remote_renditions` row is removed (and invalidated in `src/claire/federation/remote_renditions.py::record_result` / `src/claire/federation/remote_renditions.py::get_translation` when `body_hash` changes).
+- **[test]** `tests/test_schema_v92_fep22cd.py`, `tests/test_remote_renditions.py`, `tests/test_fep22cd_translations.py`.
 

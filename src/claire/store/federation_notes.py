@@ -22,7 +22,9 @@ from . import federation_client as client_store
 
 __all__ = [
     "INTERACTION_KINDS",
+    "NOTE_VISIBILITIES",
     "Note",
+    "NoteVisibility",
     "add_note",
     "count_notes",
     "delete_note",
@@ -47,7 +49,9 @@ __all__ = [
 INTERACTION_KINDS: tuple[str, ...] = ("note", "update_note", "delete_note", "like", "undo_like", "announce", "undo_announce", "quote_request", "quote_authorize", "quote_reject", "quote_revoke")
 # The HMAC label of a note number. The label of a published document is ``federation_objects``: two numbers of the same millisecond differ, except for one case in 65536, and ``taken`` finds that case.
 _NUMBER_LABEL = "federation_notes"
-_NOTE_COLUMNS = "public_id, account_id, in_reply_to_iri, audience_iri, content_text, content_html, mentions_json, summary, sensitive, language, tags_json, edited_at, published_at, updated_at, deleted_at, quote_of_iri, quote_author_iri, quote_state, quote_authorization_iri, quote_policy, attachments_json, poll_json, portable_path"
+NOTE_VISIBILITIES: tuple[str, ...] = ("public", "followers", "direct", "kb")
+NoteVisibility = Literal["public", "followers", "direct", "kb"]
+_NOTE_COLUMNS = "public_id, account_id, in_reply_to_iri, audience_iri, content_text, content_html, mentions_json, summary, sensitive, language, tags_json, edited_at, published_at, updated_at, deleted_at, quote_of_iri, quote_author_iri, quote_state, quote_authorization_iri, quote_policy, attachments_json, poll_json, portable_path, visibility, target_kb_id, target_kb_iri, direct_recipients_json"
 ItemFlag = Literal["favourited", "boosted"]
 
 
@@ -79,10 +83,19 @@ class Note:
     attachments: list[dict[str, Any]] = field(default_factory=list)
     poll: dict[str, Any] | None = None
     portable_path: str | None = None
+    visibility: NoteVisibility = "public"
+    target_kb_id: int | None = None
+    target_kb_iri: str | None = None
+    direct_recipients: list[str] = field(default_factory=list)
 
 
 def _note(row: sqlite3.Row | tuple) -> Note:
     v = tuple(row)
+    raw_vis = v[23] if len(v) > 23 else "public"
+    vis: NoteVisibility = raw_vis if raw_vis in NOTE_VISIBILITIES else "public"  # type: ignore[assignment]
+    raw_kb_id = v[24] if len(v) > 24 else None
+    raw_kb_iri = v[25] if len(v) > 25 else None
+    raw_direct = v[26] if len(v) > 26 else None
     return Note(
         public_id=int(v[0]), account_id=int(v[1]), in_reply_to_iri=v[2], audience_iri=v[3], content_text=str(v[4]), content_html=str(v[5]), mentions=json.loads(v[6]), summary=v[7], sensitive=bool(v[8]), language=v[9],
         tags=json.loads(v[10]), edited_at=None if v[11] is None else float(v[11]), published_at=float(v[12]), updated_at=float(v[13]), deleted_at=None if v[14] is None else float(v[14]),
@@ -90,12 +103,17 @@ def _note(row: sqlite3.Row | tuple) -> Note:
         attachments=json.loads(v[20]) if len(v) > 20 and v[20] else [],
         poll=json.loads(v[21]) if len(v) > 21 and v[21] else None,
         portable_path=None if len(v) < 23 or v[22] is None else str(v[22]),
+        visibility=vis,
+        target_kb_id=None if raw_kb_id is None else int(raw_kb_id),
+        target_kb_iri=None if raw_kb_iri is None else str(raw_kb_iri),
+        direct_recipients=json.loads(raw_direct) if raw_direct else [],
     )
 
 
-def reply_notes(conn: sqlite3.Connection, object_iri: str) -> list[tuple[int, int]]:
+def reply_notes(conn: sqlite3.Connection, object_iri: str, *, public_only: bool = True) -> list[tuple[int, int]]:
     """The notes that are replies to ``object_iri`` and are not deleted: ``(public_id, account_id)``, oldest first (phase E6, the ``replies`` collection of an own object)."""
-    return [(int(row[0]), int(row[1])) for row in conn.execute("SELECT public_id, account_id FROM federation_notes WHERE in_reply_to_iri=? AND deleted_at IS NULL ORDER BY public_id", (object_iri,)).fetchall()]
+    vis = " AND visibility='public'" if public_only else ""
+    return [(int(row[0]), int(row[1])) for row in conn.execute(f"SELECT public_id, account_id FROM federation_notes WHERE in_reply_to_iri=? AND deleted_at IS NULL{vis} ORDER BY public_id", (object_iri,)).fetchall()]
 
 
 def get_note(conn: sqlite3.Connection, public_id: int) -> Note | None:
@@ -104,18 +122,21 @@ def get_note(conn: sqlite3.Connection, public_id: int) -> Note | None:
     return None if row is None else _note(row)
 
 
-def add_note(conn: sqlite3.Connection, *, account_id: int, salt: bytes, taken: Callable[[int], bool], in_reply_to_iri: str | None, audience_iri: str | None, content_text: str, content_html: str, mentions: list[dict[str, Any]], summary: str | None, sensitive: bool, language: str | None, tags: list[str], now: float, quote_of_iri: str | None = None, quote_author_iri: str | None = None, quote_policy: str = "public", attachments: list[dict[str, Any]] | None = None, poll: dict[str, Any] | None = None, portable_path: str | None = None) -> Note:
+def add_note(conn: sqlite3.Connection, *, account_id: int, salt: bytes, taken: Callable[[int], bool], in_reply_to_iri: str | None, audience_iri: str | None, content_text: str, content_html: str, mentions: list[dict[str, Any]], summary: str | None, sensitive: bool, language: str | None, tags: list[str], now: float, quote_of_iri: str | None = None, quote_author_iri: str | None = None, quote_policy: str = "public", attachments: list[dict[str, Any]] | None = None, poll: dict[str, Any] | None = None, portable_path: str | None = None, visibility: NoteVisibility = "public", target_kb_id: int | None = None, target_kb_iri: str | None = None, direct_recipients: list[str] | None = None) -> Note:
     """Store a new note and return it. A note with ``quote_of_iri`` starts with the quote state ``pending`` (Section 5.4 rule 5). ``taken(number)`` is true when a published document or a tombstone of ``claire.db`` has the number (RT7); then the next number of the same millisecond is tried."""
+    if visibility not in NOTE_VISIBILITIES:
+        raise ValueError(f"invalid visibility: {visibility!r}")
     unix_ms = int(now * 1000)
     encoded_attachments = json.dumps(attachments or [], ensure_ascii=False)
     encoded_poll = None if poll is None else json.dumps(poll, ensure_ascii=False, sort_keys=True)
+    encoded_direct = json.dumps(list(direct_recipients or []), ensure_ascii=False)
     for seq in range(ids.MAX_INSERT_ATTEMPTS):
         number = ids.timestamp_id(_NUMBER_LABEL, salt=salt, unix_ms=unix_ms, seq=seq)
         if taken(number) or conn.execute("SELECT 1 FROM federation_notes WHERE public_id=?", (number,)).fetchone() is not None:
             continue
         conn.execute(
-            "INSERT INTO federation_notes (public_id, account_id, in_reply_to_iri, audience_iri, content_text, content_html, mentions_json, summary, sensitive, language, tags_json, published_at, updated_at, quote_of_iri, quote_author_iri, quote_state, quote_policy, attachments_json, poll_json, portable_path) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (number, account_id, in_reply_to_iri, audience_iri, content_text, content_html, json.dumps(mentions, ensure_ascii=False), summary, 1 if sensitive else 0, language, json.dumps(tags, ensure_ascii=False), now, now, quote_of_iri, quote_author_iri, None if quote_of_iri is None else "pending", quote_policy, encoded_attachments, encoded_poll, portable_path),
+            "INSERT INTO federation_notes (public_id, account_id, in_reply_to_iri, audience_iri, content_text, content_html, mentions_json, summary, sensitive, language, tags_json, published_at, updated_at, quote_of_iri, quote_author_iri, quote_state, quote_policy, attachments_json, poll_json, portable_path, visibility, target_kb_id, target_kb_iri, direct_recipients_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (number, account_id, in_reply_to_iri, audience_iri, content_text, content_html, json.dumps(mentions, ensure_ascii=False), summary, 1 if sensitive else 0, language, json.dumps(tags, ensure_ascii=False), now, now, quote_of_iri, quote_author_iri, None if quote_of_iri is None else "pending", quote_policy, encoded_attachments, encoded_poll, portable_path, visibility, target_kb_id, target_kb_iri, encoded_direct),
         )
         made = get_note(conn, number)
         assert made is not None
@@ -150,6 +171,9 @@ def mark_note_deleted(conn: sqlite3.Connection, public_id: int, *, now: float, o
     deleted = conn.execute("UPDATE federation_notes SET content_text='', content_html='', summary=NULL, sensitive=0, tags_json='[]', attachments_json='[]', poll_json=NULL, deleted_at=?, updated_at=? WHERE public_id=? AND deleted_at IS NULL", (now, now, public_id)).rowcount == 1
     if deleted and object_iri:
         translations.delete_object(conn, object_iri)
+        for tbl in ("private_translations", "remote_object_translations"):
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (tbl,)).fetchone() is not None:
+                conn.execute(f"DELETE FROM {tbl} WHERE object_iri=?", (object_iri,))
     return deleted
 
 
@@ -160,16 +184,18 @@ def delete_note(conn: sqlite3.Connection, note: Note, *, actor_iri: str, object_
     return client_store.add_client_task(conn, account_id=note.account_id, kind="delete_note", target_iri=None, ref_id=note.public_id, now=now)
 
 
-def count_notes(conn: sqlite3.Connection, account_id: int) -> int:
+def count_notes(conn: sqlite3.Connection, account_id: int, *, public_only: bool = False) -> int:
     """The notes of the account that are not deleted (the outbox collection counts them)."""
-    return int(conn.execute("SELECT COUNT(*) FROM federation_notes WHERE account_id=? AND deleted_at IS NULL", (account_id,)).fetchone()[0])
+    vis = " AND visibility='public'" if public_only else ""
+    return int(conn.execute(f"SELECT COUNT(*) FROM federation_notes WHERE account_id=? AND deleted_at IS NULL{vis}", (account_id,)).fetchone()[0])
 
 
-def list_notes(conn: sqlite3.Connection, account_id: int, *, limit: int, max_id: int | None = None, min_id: int | None = None, since_id: int | None = None) -> list[Note]:
+def list_notes(conn: sqlite3.Connection, account_id: int, *, limit: int, max_id: int | None = None, min_id: int | None = None, since_id: int | None = None, public_only: bool = False) -> list[Note]:
     """One cursor page of the notes of an account that are not deleted, newest first. The cursors are those of ``federation.list_objects``."""
     if limit < 1:
         raise ValueError("limit must be 1 or more")
-    sql = f"SELECT {_NOTE_COLUMNS} FROM federation_notes WHERE account_id=? AND deleted_at IS NULL"
+    vis = " AND visibility='public'" if public_only else ""
+    sql = f"SELECT {_NOTE_COLUMNS} FROM federation_notes WHERE account_id=? AND deleted_at IS NULL{vis}"
     params: list[object] = [account_id]
     if max_id is not None:
         sql += " AND public_id < ?"
@@ -194,6 +220,7 @@ def note_timeline_item(note: Note, *, object_iri: str, author: dict[str, Any], c
     return {
         "object_iri": object_iri, "url": object_iri, "type": "Question" if note.poll is not None else "Note", "author": author, "name": None, "summary": note.summary, "sensitive": note.sensitive, "content_html": note.content_html, "language": note.language,
         "attachments": note.attachments, "context": context_iri, "in_reply_to": note.in_reply_to_iri, "quote": note.quote_of_iri, "quote_authorized": None if note.quote_of_iri is None else (note.quote_state == "approved"), "published_at": note.published_at, "updated_at": note.edited_at, "poll": note.poll,
+        "visibility": note.visibility, "target_kb_iri": note.target_kb_iri, "direct_recipients": list(note.direct_recipients),
     }
 
 
@@ -273,12 +300,12 @@ def group_audience(conn: sqlite3.Connection, account_id: int, announced_by_iri: 
 
 
 def item_flags(conn: sqlite3.Connection, account_id: int, item_ids: list[int]) -> dict[int, dict[str, Any]]:
-    """``favourited``, ``boosted``, the object IRI, and the author IRI of the given items of the account."""
+    """``favourited``, ``boosted``, the object IRI, the author IRI, and ``visibility`` of the given items of the account."""
     if not item_ids:
         return {}
     marks = ",".join("?" for _ in item_ids)
-    rows = conn.execute(f"SELECT id, favourited, boosted, object_iri, author_iri FROM federation_timeline_items WHERE account_id=? AND id IN ({marks})", (account_id, *item_ids)).fetchall()
-    return {int(r[0]): {"favourited": bool(r[1]), "boosted": bool(r[2]), "object_iri": str(r[3]), "author_iri": str(r[4])} for r in rows}
+    rows = conn.execute(f"SELECT id, favourited, boosted, object_iri, author_iri, visibility FROM federation_timeline_items WHERE account_id=? AND id IN ({marks})", (account_id, *item_ids)).fetchall()
+    return {int(r[0]): {"favourited": bool(r[1]), "boosted": bool(r[2]), "object_iri": str(r[3]), "author_iri": str(r[4]), "visibility": str(r[5] or "public")} for r in rows}
 
 
 def set_item_flag(conn: sqlite3.Connection, account_id: int, item_id: int, flag: ItemFlag, value: bool) -> bool:

@@ -14,28 +14,51 @@
       "announced_by": null,
       "object_iri": "https://remote.example/notes/61",
       "public": false,
-      "object": null,
+      "object": {
+        "object_iri": "https://remote.example/notes/61",
+        "url": "https://remote.example/@bob/61",
+        "type": "Note",
+        "author": {
+          "iri": "https://remote.example/users/bob",
+          "name": null,
+          "handle": "@bob@remote.example"
+        },
+        "name": null,
+        "summary": null,
+        "sensitive": false,
+        "content_html": "<p>Direct message to Alice</p>",
+        "language": "en",
+        "published_at": 1800000392,
+        "updated_at": null,
+        "attachments": [],
+        "context": null,
+        "in_reply_to": null,
+        "quote": null,
+        "quote_authorized": null,
+        "poll": null,
+        "visibility": "direct",
+        "target_kb_iri": null,
+        "direct_recipients": [
+          "https://claire.example.com/ap/actors/116412345678901234"
+        ],
+        "translations": []
+      },
       "parents": [],
       "actor_type": "Person",
       "mentioned": [
         "https://claire.example.com/ap/actors/116412345678901234"
       ],
       "in_reply_to": null,
+      "relayed_by_kb_iri": null,
       "verified_by": "http-signature"
     }
   },
   "status": 200,
   "response": {
-    "decision": "ignored",
-    "reason": "not_public",
-    "items": 0,
-    "notices": [
-      {
-        "actor_public_id": "116412345678901234",
-        "content": "<p>This is an automatic notice. This account cannot receive non-public messages. Please send a public mention.</p>",
-        "language": "en"
-      }
-    ],
+    "decision": "accepted",
+    "reason": null,
+    "items": 1,
+    "notices": [],
     "forward_actor_public_ids": []
   }
 }

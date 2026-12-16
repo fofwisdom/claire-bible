@@ -21,6 +21,7 @@ Rules:
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import sqlite3
 from dataclasses import dataclass
@@ -30,6 +31,7 @@ import nh3
 
 from ..store import federation as federation_store
 from . import known_servers
+from . import notes as notes_text
 from .knowledge import access, vocabulary
 
 __all__ = [
@@ -37,9 +39,14 @@ __all__ = [
     "KINDS",
     "LIFETIME_SECONDS",
     "RemoteRendition",
+    "RemoteRenditionTranslation",
+    "by_body_iri",
     "ensure_schema",
     "forget",
+    "get_translation",
+    "parse_translations_manifest",
     "purge",
+    "put_translation",
     "record_result",
     "renditions_of",
     "request_set",
@@ -80,7 +87,9 @@ CREATE TABLE IF NOT EXISTS remote_renditions (
     fetched_at REAL NOT NULL,
     expires_at REAL NOT NULL,
     plus_total INTEGER NOT NULL DEFAULT 0,
-    plus_score INTEGER NOT NULL DEFAULT 0
+    plus_score INTEGER NOT NULL DEFAULT 0,
+    language TEXT,
+    translations_manifest_json TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS idx_remote_renditions_key ON remote_renditions(source_key, domain);
 CREATE TABLE IF NOT EXISTS remote_rendition_indexes (
@@ -90,10 +99,26 @@ CREATE TABLE IF NOT EXISTS remote_rendition_indexes (
     status TEXT NOT NULL,
     error_code TEXT,
     PRIMARY KEY (domain, source_key)
+);
+CREATE TABLE IF NOT EXISTS remote_rendition_translations (
+    iri TEXT NOT NULL,
+    target_language TEXT NOT NULL,
+    body_hash TEXT NOT NULL,
+    source_updated TEXT,
+    translator_iri TEXT,
+    name TEXT,
+    summary TEXT,
+    body_html TEXT NOT NULL,
+    fetched_at REAL NOT NULL,
+    PRIMARY KEY (iri, target_language)
 )
 """
 
-_COLUMNS = "iri, domain, source_key, template, template_version, rendition_of, account_iri, account_handle, account_name, name, url, updated, body_hash, body_html, body_source, fetched_at, expires_at, plus_total, plus_score"
+_DELETE_TRANSLATIONS_TRIGGER = """CREATE TRIGGER IF NOT EXISTS remote_renditions_delete_translations AFTER DELETE ON remote_renditions BEGIN
+    DELETE FROM remote_rendition_translations WHERE iri = OLD.iri;
+END"""
+
+_COLUMNS = "iri, domain, source_key, template, template_version, rendition_of, account_iri, account_handle, account_name, name, url, updated, body_hash, body_html, body_source, fetched_at, expires_at, plus_total, plus_score, body_iri, language, translations_manifest_json"
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,6 +145,9 @@ class RemoteRendition:
     # The +1 counts that the origin gave at the last read of the object (Section 5.12 rules 10 and 11). The reader shows them as they are.
     plus_total: int
     plus_score: int
+    body_iri: str = ""
+    language: str | None = None
+    translations_manifest_json: str = "[]"
 
     @property
     def key(self) -> str:
@@ -127,11 +155,32 @@ class RemoteRendition:
         return hashlib.sha256(self.iri.encode("utf-8")).hexdigest()[:16]
 
 
+@dataclass(frozen=True, slots=True)
+class RemoteRenditionTranslation:
+    """One cached FEP-22cd translated body of a remote rendition."""
+
+    iri: str
+    target_language: str
+    body_hash: str
+    source_updated: str | None
+    translator_iri: str | None
+    name: str | None
+    summary: str | None
+    body_html: str
+    fetched_at: float
+
+
 def ensure_schema(conn: sqlite3.Connection) -> None:
     """Make the tables when they are not there. Idempotent; the migration of ``store.db`` calls it at each start."""
     for statement in SCHEMA.split(";"):
         if statement.strip():
             conn.execute(statement)
+    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(remote_renditions)")}
+    if "language" not in cols:
+        conn.execute("ALTER TABLE remote_renditions ADD COLUMN language TEXT")
+    if "translations_manifest_json" not in cols:
+        conn.execute("ALTER TABLE remote_renditions ADD COLUMN translations_manifest_json TEXT NOT NULL DEFAULT '[]'")
+    conn.execute(_DELETE_TRANSLATIONS_TRIGGER)
 
 
 def _add_read(conn: sqlite3.Connection, kind: str, *, domain: str, url: str, target: str, now: float) -> bool:
@@ -175,6 +224,7 @@ def _on_server(iri: Any, read: dict[str, Any], origin: str) -> bool:
 
 def forget(conn: sqlite3.Connection, iri: str) -> bool:
     """Delete the copy of one rendition. True when a row was deleted."""
+    conn.execute("DELETE FROM remote_rendition_translations WHERE iri=?", (iri,))
     return conn.execute("DELETE FROM remote_renditions WHERE iri=?", (iri,)).rowcount > 0
 
 
@@ -202,6 +252,58 @@ def _text(value: Any, limit: int) -> str | None:
     return value.strip()[:limit] if isinstance(value, str) and value.strip() else None
 
 
+def _extract_translator_iri(value: Any) -> str | None:
+    if isinstance(value, str):
+        return value[:vocabulary.MAX_IRI_LENGTH] if value.startswith(("https://", "http://")) else None
+    if isinstance(value, list):
+        for item in value:
+            found = _extract_translator_iri(item)
+            if found is not None:
+                return found
+        return None
+    if isinstance(value, dict):
+        for key in ("id", "@id"):
+            if isinstance(value.get(key), str) and str(value[key]).startswith(("https://", "http://")):
+                return str(value[key])[:vocabulary.MAX_IRI_LENGTH]
+    return None
+
+
+def _parse_body_translations(document: dict[str, Any], *, read: dict[str, Any], origin: str) -> list[dict[str, Any]]:
+    raw = document.get("translations")
+    entries = [raw] if isinstance(raw, dict) else raw if isinstance(raw, list) else []
+    manifest: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        raw_lang = item.get("inLanguage") or item.get("language")
+        lang = notes_text.normalize_language(raw_lang) if isinstance(raw_lang, str) else None
+        if lang is None or lang.lower() in seen:
+            continue
+        seen.add(lang.lower())
+        raw_url = item.get("url")
+        url = str(raw_url) if _on_server(raw_url, read, origin) else None
+        source_updated = _text(item.get("sourceUpdated") or item.get("source_updated"), 64)
+        translator_iri = _extract_translator_iri(item.get("translator") or item.get("translator_iri"))
+        manifest.append({"inLanguage": lang, "translator": translator_iri, "sourceUpdated": source_updated, "url": url})
+        if len(manifest) >= 16:
+            break
+    return manifest
+
+
+def parse_translations_manifest(manifest_json: str) -> list[dict[str, Any]]:
+    """Parse ``remote_renditions.translations_manifest_json`` safely."""
+    if not manifest_json:
+        return []
+    try:
+        parsed = json.loads(manifest_json)
+    except ValueError:
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [entry for entry in parsed if isinstance(entry, dict) and isinstance(entry.get("inLanguage"), str)]
+
+
 def _record_object(conn: sqlite3.Connection, read: dict[str, Any], document: dict[str, Any], *, origin: str, now: float) -> str | None:
     iri, key = str(read["url"]), str(read["target_iri"])
     template = document.get(vocabulary.TEMPLATE)
@@ -222,11 +324,16 @@ def _record_object(conn: sqlite3.Connection, read: dict[str, Any], document: dic
         forget(conn, iri)
         return "document_invalid"
     url = document.get("url")
+    prev = conn.execute("SELECT body_hash FROM remote_renditions WHERE iri=?", (iri,)).fetchone()
+    hash_changed = prev is not None and str(prev[0]) != body_hash
     conn.execute(
         "INSERT INTO remote_renditions (iri, domain, source_key, template, template_version, rendition_of, account_iri, name, url, updated, body_iri, body_hash, fetched_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(iri) DO UPDATE SET template=excluded.template, template_version=excluded.template_version, rendition_of=excluded.rendition_of, account_iri=excluded.account_iri, name=excluded.name, url=excluded.url, updated=excluded.updated, body_iri=excluded.body_iri, body_hash=excluded.body_hash, fetched_at=excluded.fetched_at, expires_at=excluded.expires_at",
         (iri, read["domain"], key, template, _text(document.get(vocabulary.TEMPLATE_VERSION), 64), rendition_of, account_iri, _text(document.get("name"), _TITLE_MAX) or "", url if _on_server(url, read, origin) else None, _text(document.get("updated") or document.get("published"), 40), body_iri, body_hash, now, now + LIFETIME_SECONDS),
     )
+    if hash_changed:
+        conn.execute("UPDATE remote_renditions SET translations_manifest_json='[]' WHERE iri=?", (iri,))
+        conn.execute("DELETE FROM remote_rendition_translations WHERE iri=? AND body_hash!=?", (iri, body_hash))
     marks = document.get(vocabulary.PLUS_ONES)
     total, score = (marks.get("totalItems"), marks.get(vocabulary.SCORE)) if isinstance(marks, dict) else (0, 0)
     conn.execute("UPDATE remote_renditions SET plus_total=?, plus_score=? WHERE iri=?", (_count(total), _count(score), iri))
@@ -241,7 +348,7 @@ def _record_object(conn: sqlite3.Connection, read: dict[str, Any], document: dic
     return None
 
 
-def _record_body(conn: sqlite3.Connection, read: dict[str, Any], document: dict[str, Any], *, now: float) -> str | None:
+def _record_body(conn: sqlite3.Connection, read: dict[str, Any], document: dict[str, Any], *, origin: str, now: float) -> str | None:
     iri = str(read["target_iri"])
     row = conn.execute("SELECT body_hash FROM remote_renditions WHERE iri=? AND body_iri=?", (iri, read["url"])).fetchone()
     if row is None:
@@ -254,7 +361,14 @@ def _record_body(conn: sqlite3.Connection, read: dict[str, Any], document: dict[
     # The hash of the body must be the hash that the object names: another body is a body of another version, and the next read of the object asks again.
     if hashlib.sha256(text.encode("utf-8")).hexdigest() != row[0] or document.get(vocabulary.BODY_HASH) != row[0]:
         return "hash_mismatch"
-    conn.execute("UPDATE remote_renditions SET body_html=?, body_source=?, cached_body_hash=? WHERE iri=?", (nh3.clean(html), text, row[0], iri))
+    raw_lang = document.get("inLanguage") or document.get("language")
+    body_lang = notes_text.normalize_language(raw_lang) if isinstance(raw_lang, str) else None
+    manifest = _parse_body_translations(document, read=read, origin=origin)
+    conn.execute(
+        "UPDATE remote_renditions SET body_html=?, body_source=?, cached_body_hash=?, language=?, translations_manifest_json=? WHERE iri=?",
+        (nh3.clean(html), text, row[0], body_lang, json.dumps(manifest, ensure_ascii=False), iri),
+    )
+    conn.execute("DELETE FROM remote_rendition_translations WHERE iri=? AND body_hash!=?", (iri, row[0]))
     return None
 
 
@@ -277,7 +391,7 @@ def record_result(conn: sqlite3.Connection, read: dict[str, Any], *, document: d
         elif kind == "rendition_object":
             error = _record_object(conn, read, document, origin=origin, now=now)
         elif kind == "rendition_body":
-            error = _record_body(conn, read, document, now=now)
+            error = _record_body(conn, read, document, origin=origin, now=now)
         else:
             error = _record_actor(conn, read, document)
     elif error == "origin_removed" and kind == "rendition_object":
@@ -306,7 +420,84 @@ def renditions_of(conn: sqlite3.Connection, source_key: str, *, now: float) -> l
     return out
 
 
+def by_body_iri(conn: sqlite3.Connection, iri_or_body_iri: str, *, now: float) -> RemoteRendition | None:
+    """Look up an active, non-blocked cached remote rendition by either its rendition ``iri`` or its ``body_iri``."""
+    row = conn.execute(
+        f"SELECT {_COLUMNS} FROM remote_renditions WHERE (iri=? OR body_iri=?) AND expires_at>? AND body_html IS NOT NULL AND cached_body_hash=body_hash LIMIT 1",
+        (iri_or_body_iri, iri_or_body_iri, now),
+    ).fetchone()
+    if row is None:
+        return None
+    rendition = RemoteRendition(*tuple(row))
+    if federation_store.blocking_domain(conn, rendition.domain) is not None or rendition.template not in vocabulary.TEMPLATES:
+        return None
+    return rendition
+
+
+def get_translation(conn: sqlite3.Connection, iri: str, target_language: str, *, body_hash: str) -> RemoteRenditionTranslation | None:
+    """Return a cached FEP-22cd translation for ``iri`` matching ``target_language`` and ``body_hash``, or ``None``."""
+    from ..store import translations as translations_store
+
+    rows = conn.execute(
+        "SELECT iri, target_language, body_hash, source_updated, translator_iri, name, summary, body_html, fetched_at FROM remote_rendition_translations WHERE iri=? AND body_hash=?",
+        (iri, body_hash),
+    ).fetchall()
+    if not rows:
+        return None
+    matched = translations_store.match_language_tag(target_language, [str(r[1]) for r in rows])
+    if matched is None:
+        return None
+    row = next(r for r in rows if str(r[1]) == matched)
+    return RemoteRenditionTranslation(
+        iri=str(row[0]),
+        target_language=str(row[1]),
+        body_hash=str(row[2]),
+        source_updated=None if row[3] is None else str(row[3]),
+        translator_iri=None if row[4] is None else str(row[4]),
+        name=None if row[5] is None else str(row[5]),
+        summary=None if row[6] is None else str(row[6]),
+        body_html=str(row[7]),
+        fetched_at=float(row[8]),
+    )
+
+
+def put_translation(
+    conn: sqlite3.Connection,
+    *,
+    iri: str,
+    target_language: str,
+    body_hash: str,
+    source_updated: str | None,
+    translator_iri: str | None,
+    name: str | None,
+    summary: str | None,
+    body_html: str,
+    fetched_at: float,
+) -> RemoteRenditionTranslation:
+    """Store one FEP-22cd translated body for a cached remote rendition. The caller commits."""
+    lang = target_language.strip().lower().replace("_", "-")
+    conn.execute(
+        "INSERT INTO remote_rendition_translations (iri, target_language, body_hash, source_updated, translator_iri, name, summary, body_html, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(iri, target_language) DO UPDATE SET body_hash=excluded.body_hash, source_updated=excluded.source_updated, translator_iri=excluded.translator_iri, name=excluded.name, summary=excluded.summary, body_html=excluded.body_html, fetched_at=excluded.fetched_at",
+        (iri, lang, body_hash, source_updated, translator_iri, name, summary, body_html, fetched_at),
+    )
+    return RemoteRenditionTranslation(
+        iri=iri,
+        target_language=lang,
+        body_hash=body_hash,
+        source_updated=source_updated,
+        translator_iri=translator_iri,
+        name=name,
+        summary=summary,
+        body_html=body_html,
+        fetched_at=fetched_at,
+    )
+
+
 def purge(conn: sqlite3.Connection, *, now: float) -> int:
     """Delete the copies and the index answers that no request refreshed for a long time. Return the number of deleted copies."""
     conn.execute("DELETE FROM remote_rendition_indexes WHERE asked_at<?", (now - _PURGE_SECONDS,))
-    return conn.execute("DELETE FROM remote_renditions WHERE expires_at<?", (now - _PURGE_SECONDS,)).rowcount
+    conn.execute("DELETE FROM remote_rendition_translations WHERE iri IN (SELECT iri FROM remote_renditions WHERE expires_at<?)", (now - _PURGE_SECONDS,))
+    removed = conn.execute("DELETE FROM remote_renditions WHERE expires_at<?", (now - _PURGE_SECONDS,)).rowcount
+    conn.execute("DELETE FROM remote_rendition_translations WHERE NOT EXISTS (SELECT 1 FROM remote_renditions r WHERE r.iri = remote_rendition_translations.iri)")
+    return removed

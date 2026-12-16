@@ -150,7 +150,7 @@ def find_public_upload_by_digest(conn: sqlite3.Connection, digest_multibase: str
     """Return a ready upload attached to a non-deleted note matching a SHA-256 multibase digest, or None."""
     prefixed = ", ".join(f"u.{col.strip()}" for col in _COLUMNS.split(","))
     rows = conn.execute(
-        f"SELECT {prefixed} FROM federation_media_uploads u JOIN federation_notes n ON n.public_id = u.note_public_id WHERE u.digest_multibase=? AND u.status='ready' AND u.store_key IS NOT NULL AND u.media_type IS NOT NULL AND u.note_public_id IS NOT NULL AND n.deleted_at IS NULL",
+        f"SELECT {prefixed} FROM federation_media_uploads u JOIN federation_notes n ON n.public_id = u.note_public_id WHERE u.digest_multibase=? AND u.status='ready' AND u.store_key IS NOT NULL AND u.media_type IS NOT NULL AND u.note_public_id IS NOT NULL AND n.deleted_at IS NULL AND n.visibility='public'",
         (digest_multibase,),
     ).fetchall()
     for row in rows:
@@ -164,7 +164,7 @@ def find_public_upload_by_poster_digest(conn: sqlite3.Connection, digest_multiba
     """Return a ready upload attached to a non-deleted note whose poster matches a SHA-256 multibase digest, or None."""
     prefixed = ", ".join(f"u.{col.strip()}" for col in _COLUMNS.split(","))
     rows = conn.execute(
-        f"SELECT {prefixed} FROM federation_media_uploads u JOIN federation_notes n ON n.public_id = u.note_public_id WHERE u.poster_digest_multibase=? AND u.status='ready' AND u.poster_key IS NOT NULL AND u.note_public_id IS NOT NULL AND n.deleted_at IS NULL",
+        f"SELECT {prefixed} FROM federation_media_uploads u JOIN federation_notes n ON n.public_id = u.note_public_id WHERE u.poster_digest_multibase=? AND u.status='ready' AND u.poster_key IS NOT NULL AND u.note_public_id IS NOT NULL AND n.deleted_at IS NULL AND n.visibility='public'",
         (digest_multibase,),
     ).fetchall()
     for row in rows:

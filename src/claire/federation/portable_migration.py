@@ -7,7 +7,7 @@ import json
 import os
 import sqlite3
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 from cryptography.exceptions import InvalidTag
@@ -375,6 +375,9 @@ def export_portable_bundle(
                     "quote_of_iri": row.quote_of_iri,
                     "quote_author_iri": row.quote_author_iri,
                     "quote_policy": row.quote_policy,
+                    "visibility": row.visibility,
+                    "target_kb_iri": row.target_kb_iri,
+                    "direct_recipients": list(row.direct_recipients),
                     "published_at": row.published_at,
                     "updated_at": row.updated_at,
                     "edited_at": row.edited_at,
@@ -448,6 +451,16 @@ def _check_note_item(item: dict[str, Any]) -> None:
             iri = mention.get("iri")
             if iri is not None and not _is_http_iri(iri):
                 raise PortableMigrationError(400, "invalid_bundle")
+    vis = item.get("visibility")
+    if vis is not None and (not isinstance(vis, str) or vis not in notes_store.NOTE_VISIBILITIES):
+        raise PortableMigrationError(400, "invalid_bundle")
+    kb_iri = item.get("target_kb_iri")
+    if kb_iri is not None and not _is_http_iri(kb_iri):
+        raise PortableMigrationError(400, "invalid_bundle")
+    direct_recipients = item.get("direct_recipients")
+    if direct_recipients is not None:
+        if not isinstance(direct_recipients, list) or any(not _is_http_iri(r) for r in direct_recipients):
+            raise PortableMigrationError(400, "invalid_bundle")
 
 
 def _check_followers(raw_followers: Any) -> list[dict[str, Any]]:
@@ -508,9 +521,12 @@ def _restore_notes(conn: sqlite3.Connection, client_conn: sqlite3.Connection, *,
         raw_pid = item.get("public_id")
         desired_pid = int(raw_pid) if isinstance(raw_pid, str) and raw_pid.isascii() and raw_pid.isdigit() and raw_pid[0] != "0" else None
         can_keep_pid = desired_pid is not None and not _taken(desired_pid) and client_conn.execute("SELECT 1 FROM federation_notes WHERE public_id=?", (desired_pid,)).fetchone() is None
+        note_visibility = str(item.get("visibility") or "public")
+        note_kb_iri = item.get("target_kb_iri")
+        note_direct = list(item.get("direct_recipients") or [])
         if can_keep_pid and desired_pid is not None:
             client_conn.execute(
-                "INSERT INTO federation_notes (public_id, account_id, in_reply_to_iri, audience_iri, content_text, content_html, mentions_json, summary, sensitive, language, tags_json, edited_at, published_at, updated_at, quote_of_iri, quote_author_iri, quote_state, quote_policy, attachments_json, poll_json, portable_path) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO federation_notes (public_id, account_id, in_reply_to_iri, audience_iri, content_text, content_html, mentions_json, summary, sensitive, language, tags_json, edited_at, published_at, updated_at, quote_of_iri, quote_author_iri, quote_state, quote_policy, attachments_json, poll_json, portable_path, visibility, target_kb_iri, direct_recipients_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     desired_pid,
                     account.id,
@@ -533,6 +549,9 @@ def _restore_notes(conn: sqlite3.Connection, client_conn: sqlite3.Connection, *,
                     json.dumps(item.get("attachments") or [], ensure_ascii=False),
                     None if item.get("poll") is None else json.dumps(item.get("poll"), ensure_ascii=False, sort_keys=True),
                     clean_path or portable.default_portable_object_path(desired_pid),
+                    note_visibility,
+                    note_kb_iri,
+                    json.dumps(note_direct, ensure_ascii=False),
                 ),
             )
         else:
@@ -557,6 +576,9 @@ def _restore_notes(conn: sqlite3.Connection, client_conn: sqlite3.Connection, *,
                 attachments=list(item.get("attachments") or []),
                 poll=item.get("poll"),
                 portable_path=clean_path,
+                visibility=cast(notes_store.NoteVisibility, note_visibility),
+                target_kb_iri=note_kb_iri,
+                direct_recipients=note_direct,
             )
         imported += 1
     return imported

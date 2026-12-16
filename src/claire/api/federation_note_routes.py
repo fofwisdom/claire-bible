@@ -12,6 +12,7 @@ The models are sealed, as in ``federation_routes``. The store functions are in `
 from __future__ import annotations
 
 import dataclasses
+import json
 import logging
 from collections.abc import Callable
 from typing import Any, Literal, cast
@@ -27,12 +28,14 @@ from ..federation import portable
 from ..core import ids
 from ..store import accounts as accounts_store
 from ..store import federation as federation_store
+from ..store import federation_blocks as blocks_store
 from ..store import federation_client as client_store
 from ..store import federation_notes as notes_store
 from ..store import federation_polls as polls_store
 from ..store import federation_quotes as quotes_store
 from ..store import permalinks
-from .federation_routes import _MAX_IRI_LENGTH, _NO_STORE, OUTBOX_LEASE_SECONDS, OUTBOX_TASKS_DEFAULT, OUTBOX_TASKS_MAX, SERVER_UNAVAILABLE, OutboxAckResponse, PollData, _error, _json, _not_found, _remote_host, _Sealed, _unavailable
+from ..translation import published as published_translations
+from .federation_routes import _MAX_IRI_LENGTH, _NO_STORE, OUTBOX_LEASE_SECONDS, OUTBOX_TASKS_DEFAULT, OUTBOX_TASKS_MAX, SERVER_UNAVAILABLE, OutboxAckResponse, PollData, PublishedTranslation, _error, _json, _not_found, _remote_host, _Sealed, _unavailable
 
 __all__ = ["InteractionAckRequest", "InteractionTasksResponse", "NoteAttachment", "NoteRecord", "note_internal_routes", "note_record", "rendered_note_html"]
 
@@ -101,6 +104,12 @@ class NoteRecord(_Sealed):
     poll: PollData | None = None
     portable_did: str | None = None
     portable_path: str | None = None
+    visibility: Literal["public", "followers", "direct", "kb"] = "public"
+    target_kb_iri: str | None = Field(default=None, max_length=_MAX_IRI_LENGTH)
+    direct_recipients: list[str] = Field(default_factory=list)
+    kb_recipients: list[str] = Field(default_factory=list)
+    kb_relay_inbox: str | None = Field(default=None, max_length=_MAX_IRI_LENGTH)
+    translations: list[PublishedTranslation] = Field(default_factory=list, max_length=16)
 
 
 class InteractionQuote(_Sealed):
@@ -147,7 +156,7 @@ class InteractionAckRequest(_Sealed):
     mentions: list[ResolvedMention] = Field(max_length=note_text.NOTE_MAX_MENTIONS)
 
 
-def note_record(note: notes_store.Note, *, actor_public_id: str, origin: str, url: str | None, likes: int, shares: int, poll_override: dict[str, Any] | None = None, portable_did: str | None = None, portable_path: str | None = None) -> NoteRecord:
+def note_record(note: notes_store.Note, *, actor_public_id: str, origin: str, url: str | None, likes: int, shares: int, poll_override: dict[str, Any] | None = None, portable_did: str | None = None, portable_path: str | None = None, visibility: Literal["public", "followers", "direct", "kb"] | None = None, target_kb_iri: str | None = None, direct_recipients: list[str] | tuple[str, ...] | None = None, kb_recipients: list[str] | tuple[str, ...] = (), kb_relay_inbox: str | None = None, translations: list[PublishedTranslation] | tuple[PublishedTranslation, ...] = ()) -> NoteRecord:
     attachments = [
         NoteAttachment(
             url=str(a["url"]),
@@ -168,12 +177,16 @@ def note_record(note: notes_store.Note, *, actor_public_id: str, origin: str, ur
     ]
     poll_source = poll_override if poll_override is not None else note.poll
     poll = None if poll_source is None else PollData.model_validate(poll_source)
+    resolved_visibility = visibility if visibility is not None else note.visibility
+    resolved_kb_iri = target_kb_iri if target_kb_iri is not None else note.target_kb_iri
+    resolved_direct = list(direct_recipients) if direct_recipients is not None else list(note.direct_recipients)
     return NoteRecord(
         public_id=str(note.public_id), actor_public_id=actor_public_id, type="Note", content=note.content_html, summary=note.summary, sensitive=note.sensitive, language=note.language, in_reply_to=note.in_reply_to_iri, audience=note.audience_iri,
         mentions=[NoteMention(handle=m.get("handle"), iri=m.get("iri")) for m in note.mentions], tags=[NoteTag(name=f"#{tag}", href=note_text.hashtag_href(origin, tag)) for tag in note.tags],
         published_at=note.published_at, updated_at=note.updated_at, edited_at=note.edited_at,
         quote_policy=note.quote_policy, quote=note.quote_of_iri if note.quote_state in ("pending", "approved") else None, quote_authorization=note.quote_authorization_iri if note.quote_state == "approved" else None,
         url=url, attachments=attachments, poll=poll, likes=likes, shares=shares, portable_did=portable_did, portable_path=portable_path,
+        visibility=resolved_visibility, target_kb_iri=resolved_kb_iri, direct_recipients=resolved_direct, kb_recipients=list(kb_recipients), kb_relay_inbox=kb_relay_inbox, translations=list(translations),
     )
 
 
@@ -204,6 +217,49 @@ def note_internal_routes(settings: Any, *, now: Callable[[], float], origin: Cal
             store.conn.close()
         return account if ensure_portable_identity is None else ensure_portable_identity(account)
 
+    def _kb_delivery_targets(conn: Any, client: Any, *, base_origin: str, note_row: notes_store.Note, now_ts: float) -> tuple[list[str], str | None]:
+        if note_row.visibility != "kb":
+            return [], None
+        if note_row.target_kb_id is not None:
+            kb_row = conn.execute("SELECT number FROM knowledge_bases WHERE id=? AND is_personal=0", (note_row.target_kb_id,)).fetchone()
+            if kb_row is None or kb_row["number"] is None:
+                return [], None
+            kb_num = int(kb_row["number"])
+            recipients: list[str] = []
+            acct_store = accounts_store.AccountStore(conn)
+            for (member_aid,) in conn.execute("SELECT account_id FROM kb_memberships WHERE kb_id=? AND state='active'", (note_row.target_kb_id,)).fetchall():
+                aid = int(member_aid)
+                if aid == note_row.account_id:
+                    continue
+                try:
+                    m_acc = acct_store.get(aid)
+                except accounts_store.AccountNotFound:
+                    continue
+                if m_acc.status != "active" or not m_acc.username:
+                    continue
+                iri = portable.account_portable_actor_iri(m_acc, base_origin)
+                if not blocks_store.is_actor_blocked(client, note_row.account_id, iri):
+                    recipients.append(iri)
+            for (grant_iri,) in conn.execute("SELECT DISTINCT actor_iri FROM kf_grants WHERE kb_number=? AND revoked_at IS NULL AND published_at<=? AND end_time>?", (kb_num, now_ts, now_ts)).fetchall():
+                iri = str(grant_iri)
+                if not _blocked(conn, iri) and not _no_delivery(conn, iri) and not blocks_store.is_actor_blocked(client, note_row.account_id, iri):
+                    recipients.append(iri)
+            return list(dict.fromkeys(recipients)), None
+        if note_row.target_kb_iri:
+            row = conn.execute("SELECT payload FROM kf_remote_knowledge_bases WHERE iri=?", (note_row.target_kb_iri,)).fetchone()
+            relay_inbox = None
+            if row is not None and row["payload"]:
+                try:
+                    payload = json.loads(str(row["payload"]))
+                    if isinstance(payload, dict) and isinstance(payload.get("inbox"), str) and payload["inbox"].startswith(("http://", "https://")):
+                        relay_inbox = str(payload["inbox"])
+                except ValueError:
+                    pass
+            if relay_inbox is None:
+                relay_inbox = f"{note_row.target_kb_iri.rstrip('/')}/inbox"
+            return [], relay_inbox
+        return [], None
+
     def note(request: Request) -> Response:
         try:
             public_id = ids.parse_public_id(request.path_params["public_id"])
@@ -228,8 +284,26 @@ def note_internal_routes(settings: Any, *, now: Callable[[], float], origin: Cal
         actor_public_id = str(actor_account.public_id)
         portable_did = actor_account.portable_did
         portable_path = (found.portable_path or portable.default_portable_object_path(found.public_id)) if portable_did else None
-        token = permalinks.ensure_note_token(settings.db_file, found.public_id, found.account_id)
-        return _json(note_record(found, actor_public_id=actor_public_id, origin=origin(), url=None if token is None else permalinks.permalink_url(origin(), token), likes=reactions["like"], shares=reactions["announce"], poll_override=live_poll, portable_did=portable_did, portable_path=portable_path))
+        token = permalinks.ensure_note_token(settings.db_file, found.public_id, found.account_id) if found.visibility == "public" else None
+        kb_recipients: list[str] = []
+        kb_relay_inbox: str | None = None
+        translations: list[PublishedTranslation] = []
+        canonical_origin = origin()
+        if found.visibility in ("kb", "public"):
+            store = open_store()
+            client2 = open_client()
+            try:
+                if found.visibility == "kb":
+                    kb_recipients, kb_relay_inbox = _kb_delivery_targets(store.conn, client2, base_origin=canonical_origin, note_row=found, now_ts=now())
+                else:
+                    translations = [
+                        PublishedTranslation.model_validate(item)
+                        for item in published_translations.published_object_translations(store.conn, client2, origin=canonical_origin, public_id=found.public_id, part="post")
+                    ]
+            finally:
+                client2.close()
+                store.conn.close()
+        return _json(note_record(found, actor_public_id=actor_public_id, origin=canonical_origin, url=None if token is None else permalinks.permalink_url(canonical_origin, token), likes=reactions["like"], shares=reactions["announce"], poll_override=live_poll, portable_did=portable_did, portable_path=portable_path, kb_recipients=kb_recipients, kb_relay_inbox=kb_relay_inbox, translations=translations))
 
     def _blocked(conn: Any, iri: str) -> bool:
         # RD30: an address of this server is a peer as an address of another server; this server is never a blocked domain.
@@ -247,6 +321,8 @@ def note_internal_routes(settings: Any, *, now: Callable[[], float], origin: Cal
 
         The author is the author of the item of the account, else the account of this server that owns the published object or the note (a reply from the 의견 tab). The own actor and an actor on a blocked domain are not given.
         """
+        if note.visibility in ("direct", "kb"):
+            return None
         parent = note.in_reply_to_iri
         if parent is None:
             return None
@@ -264,6 +340,12 @@ def note_internal_routes(settings: Any, *, now: Callable[[], float], origin: Cal
         own_aliases = set() if own_acct is None else portable.actor_iri_aliases(origin(), own_acct.public_id, portable_did=own_acct.portable_did, portable_actor_path=own_acct.portable_actor_path, gateways=own_acct.portable_gateways)
         if author is None or author in own_aliases or _blocked(conn, author):
             return None
+        if note.visibility == "followers":
+            base = origin()
+            is_follower = any(portable.same_actor_id(author, str(r[0]), conn=conn, origin=base) for r in conn.execute("SELECT actor_iri FROM federation_followers WHERE account_id=?", (note.account_id,)).fetchall())
+            is_mentioned = any(isinstance(m, dict) and m.get("iri") and portable.same_actor_id(author, str(m["iri"]), conn=conn, origin=base) for m in note.mentions)
+            if not (is_follower or is_mentioned):
+                return None
         return author
 
     def interaction_tasks(request: Request) -> Response:
@@ -317,8 +399,17 @@ def note_internal_routes(settings: Any, *, now: Callable[[], float], origin: Cal
                         # An edit, a delete, and a quote request go to the other recipients: an actor on that server is no recipient.
                         reply_author = None
                     if task.kind == "delete_note":
-                        # The author of a quoted object and the author of the parent got the note too.
-                        recipients = list(dict.fromkeys(iri for iri in [*(m.get("iri") for m in found.mentions), found.audience_iri, found.quote_author_iri, reply_author] if iri and not _blocked(store.conn, iri) and not _no_delivery(store.conn, iri)))
+                        if found.visibility == "direct":
+                            recipients = list(dict.fromkeys(iri for iri in found.direct_recipients if iri and not _blocked(store.conn, iri) and not _no_delivery(store.conn, iri)))
+                        elif found.visibility == "kb":
+                            kb_recips, _kb_inbox = _kb_delivery_targets(store.conn, client, base_origin=origin(), note_row=found, now_ts=now())
+                            if found.target_kb_id is not None:
+                                recipients = [iri for iri in kb_recips if not _blocked(store.conn, iri) and not _no_delivery(store.conn, iri)]
+                            elif found.target_kb_iri:
+                                recipients = [found.target_kb_iri] if not _blocked(store.conn, found.target_kb_iri) and not _no_delivery(store.conn, found.target_kb_iri) else []
+                        else:
+                            # The author of a quoted object and the author of the parent got the note too.
+                            recipients = list(dict.fromkeys(iri for iri in [*(m.get("iri") for m in found.mentions), found.audience_iri, found.quote_author_iri, reply_author] if iri and not _blocked(store.conn, iri) and not _no_delivery(store.conn, iri)))
                     elif reply_author is not None:
                         recipients = [reply_author]
                     if task.kind == "quote_request":

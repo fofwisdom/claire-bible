@@ -32,7 +32,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 91
+SCHEMA_VERSION = 92
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -1442,6 +1442,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v89_session_token_digests(conn)
     _migrate_v90_bilateral_seed_auto_contribution(conn)
     _migrate_v91_hide_collections(conn)
+    _migrate_v92_fep22cd_remote_renditions(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -3847,6 +3848,13 @@ def _migrate_v91_hide_collections(conn: sqlite3.Connection) -> None:
     cols = _column_names(conn, "accounts")
     if "hide_collections" not in cols:
         conn.execute("ALTER TABLE accounts ADD COLUMN hide_collections INTEGER NOT NULL DEFAULT 0")
+
+
+def _migrate_v92_fep22cd_remote_renditions(conn: sqlite3.Connection) -> None:
+    """v92 (FNU6 Wave 3): add language and translations_manifest_json to remote_renditions and create remote_rendition_translations. Idempotent."""
+    from ..federation import remote_renditions
+
+    remote_renditions.ensure_schema(conn)
 
 
 _WORLDVIEW_SOURCE_DECL = "TEXT CHECK (worldview_source IN ('extracted', 'llm_judged', 'human_curated'))"

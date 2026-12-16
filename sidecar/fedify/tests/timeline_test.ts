@@ -130,14 +130,20 @@ Deno.test("an Announce from a followed actor fetches the object and its author, 
   }
 });
 
-Deno.test("an object that is not public goes to Claire without its content", async () => {
+Deno.test("an object that is not public goes to Claire with its classified visibility", async () => {
   const { fake, sidecar, post, restore } = setup();
   try {
-    const secret = new Note({ id: new URL("https://remote.example/notes/3"), attribution: new URL(DAN), content: "<p>for followers only</p>", to: new URL(`${DAN}/followers`) });
+    const secret = new Note({
+      id: new URL("https://remote.example/notes/3"),
+      url: new URL("https://remote.example/@dan/3"),
+      attribution: new URL(DAN),
+      content: new LanguageString("<p>Followers-only from Dan</p>", "en"),
+      published: Temporal.Instant.fromEpochMilliseconds(1_800_000_391_000),
+      to: new URL(`${DAN}/followers`),
+    });
     await post(new Create({ id: new URL("https://remote.example/activities/203"), actor: new URL(DAN), object: secret, to: new URL(`${DAN}/followers`) }));
     assert.deepEqual(fake.timelineEvents, [withTimelineProfiles(fixture("timeline_event_not_public").request.body as Record<string, unknown>, "@dan@remote.example")]);
-    assert.ok(!JSON.stringify(fake.timelineEvents).includes("for followers only"));
-    assert.equal(sidecar.counters.ignored, 1);
+    assert.equal(sidecar.counters.accepted, 1);
   } finally {
     restore();
   }
@@ -258,19 +264,31 @@ Deno.test("a public reply with a mention from an actor that no account follows i
   }
 });
 
-Deno.test("a non-public message to an account goes to Claire without content, and the notice of Claire goes to the sender only", async () => {
+Deno.test("a direct message to an account goes to Claire with classified visibility, and any notice goes to the sender only", async () => {
   const { fake, post, deliveries, restore } = setup();
   try {
-    const direct = new Note({ id: new URL("https://remote.example/notes/61"), attribution: new URL(BOB), content: "<p>a secret for Alice</p>", to: new URL(ALICE_ACTOR), tags: [new Mention({ href: new URL(ALICE_ACTOR), name: "@alice@claire.example.com" })] });
-    const create = () => new Create({ id: new URL("https://remote.example/activities/261"), actor: new URL(BOB), object: direct, to: new URL(ALICE_ACTOR) });
+    const direct = new Note({
+      id: new URL("https://remote.example/notes/61"),
+      url: new URL("https://remote.example/@bob/61"),
+      attribution: new URL(BOB),
+      content: new LanguageString("<p>Direct message to Alice</p>", "en"),
+      published: Temporal.Instant.fromEpochMilliseconds(1_800_000_392_000),
+      to: new URL(ALICE_ACTOR),
+      tags: [new Mention({ href: new URL(ALICE_ACTOR), name: "@alice@claire.example.com" })],
+    });
+    const create = (id = "https://remote.example/activities/261") => new Create({ id: new URL(id), actor: new URL(BOB), object: direct, to: new URL(ALICE_ACTOR) });
     await post(create());
     assert.deepEqual(fake.timelineEvents, [withTimelineProfiles(fixture("timeline_event_private_notice").request.body as Record<string, unknown>, "@bob@remote.example")]);
-    assert.ok(!JSON.stringify(fake.timelineEvents).includes("a secret"));
+    assert.equal(deliveries.length, 0);
+
+    // When Claire returns an automatic notice in the decision, the sidecar still delivers it to the sender only.
+    const text = "Automatic notice";
+    fake.timelineDecision = { decision: "ignored", reason: "not_public", items: 0, notices: [{ actor_public_id: "116412345678901234", content: text, language: "en" }], forward_actor_public_ids: [] };
+    await post(create("https://remote.example/activities/261-notice"));
     assert.equal(deliveries.length, 1);
     const [delivery] = deliveries;
     assert.equal(delivery.url, `${BOB}/inbox`);
     const notice = delivery.body.object as Record<string, unknown>;
-    const text = (fixture("timeline_event_private_notice").response.notices as { content: string }[])[0].content;
     assert.equal(delivery.body.type, "Create");
     assert.equal(delivery.body.actor, ALICE_COMPAT);
     assert.equal(delivery.body.to, BOB);
@@ -286,7 +304,6 @@ Deno.test("a non-public message to an account goes to Claire without content, an
     assert.equal((notice.tag as Record<string, unknown>).type, "Mention");
     assert.equal((notice.tag as Record<string, unknown>).href, BOB);
     assert.ok(!JSON.stringify(delivery.body).includes("Public"));
-    // The ID has a digest of the object ID: a second run of the same activity makes the same Note.
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("https://remote.example/notes/61")));
     assert.equal(notice.id, `${ALICE_COMPAT}#auto-replies/${[...digest.slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("")}`);
   } finally {

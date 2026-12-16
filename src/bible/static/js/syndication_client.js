@@ -41,6 +41,13 @@
     { key: "mentions", icon: "＠", label: "synd.client.stream.mentions", filter: "mention=1" },
     { key: "starred", icon: ic("bookmark"), label: "synd.client.stream.starred", filter: "starred=1" }
   ];
+  const VISIBILITY_FILTERS = [
+    { key: "", label: "synd.client.vis_filter.all" },
+    { key: "public", label: "synd.client.vis_filter.public" },
+    { key: "followers", label: "synd.client.vis_filter.followers" },
+    { key: "direct", label: "synd.client.vis_filter.direct" },
+    { key: "kb", label: "synd.client.vis_filter.kb" }
+  ];
   const POLL_MS = 30000;
   const PAGE = 40;
   const LANG_TAG = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$/;
@@ -48,6 +55,7 @@
   const C = {
     stage: "ingest",
     stream: "home",
+    visibilityFilter: "",
     items: [],
     nextMaxId: null,
     counts: null,
@@ -250,8 +258,9 @@
     if (reset) { C.items = []; C.nextMaxId = null; }
     renderList();
     const filter = C.stream === "actor" && C.actorView ? `author=${encodeURIComponent(C.actorView.iri)}` : streamOf(C.stream).filter;
+    const vis = C.visibilityFilter ? `&visibility=${encodeURIComponent(C.visibilityFilter)}` : "";
     const cursor = !reset && C.nextMaxId ? `&max_id=${encodeURIComponent(C.nextMaxId)}` : "";
-    const result = await api("GET", `/api/federation/timeline?limit=${PAGE}${filter ? `&${filter}` : ""}${cursor}`);
+    const result = await api("GET", `/api/federation/timeline?limit=${PAGE}${filter ? `&${filter}` : ""}${vis}${cursor}`);
     if (seq !== C.seq) return;
     C.loading = false;
     C.loaded = true;
@@ -272,8 +281,9 @@
   async function pollTimeline(firstLoad) {
     if (!IS_OWNER || document.hidden || C.loading || C.stream === "actor") return;
     const filter = streamOf(C.stream).filter;
+    const vis = C.visibilityFilter ? `&visibility=${encodeURIComponent(C.visibilityFilter)}` : "";
     const seq = C.seq;
-    const result = await api("GET", `/api/federation/timeline?limit=${PAGE}${filter ? `&${filter}` : ""}`);
+    const result = await api("GET", `/api/federation/timeline?limit=${PAGE}${filter ? `&${filter}` : ""}${vis}`);
     if (seq !== C.seq || !result.ok) return;
     C.counts = result.data.counts;
     // The quote requests of remote actors (FP4-9Q) come with the same poll.
@@ -301,8 +311,38 @@
     if (title && !(Feeds && Feeds.active)) title.textContent = C.stream === "actor" && C.actorView ? tr("synd.client.stream.actor", { name: C.actorView.name }) : tr(streamOf(C.stream).label);
   }
 
+  function renderVisibilityFilters() {
+    const el = $("client-vis-filters");
+    if (!el) return;
+    const hide = !IS_OWNER || Boolean(Feeds && Feeds.active);
+    el.hidden = hide;
+    if (hide) { el.replaceChildren(); return; }
+    el.innerHTML = VISIBILITY_FILTERS.map((f) => {
+      const on = C.visibilityFilter === f.key;
+      return `<button type="button" class="synd-vis-pill${on ? " is-active" : ""}" data-vis-filter="${esc(f.key)}" aria-pressed="${on ? "true" : "false"}">${esc(tr(f.label))}</button>`;
+    }).join("");
+  }
+
+  function iriHost(iri) {
+    return String(iri || "").replace(/^https?:\/\//i, "").replace(/[/?#].*$/, "");
+  }
+
+  function visibilityOf(item) {
+    const vis = (item && item.visibility) || (item && item.note && item.note.visibility) || "public";
+    return vis;
+  }
+
   function itemBadges(item) {
     const badges = [];
+    const vis = visibilityOf(item);
+    if (vis === "followers") {
+      badges.push(`<span class="tt-link-dot synd-vis-badge is-followers" data-vis-badge="followers">${ic("users")} ${esc(tr("synd.client.badge.followers"))}</span>`);
+    } else if (vis === "direct") {
+      badges.push(`<span class="tt-link-dot synd-vis-badge is-direct" data-vis-badge="direct">${ic("lock")} ${esc(tr("synd.client.badge.direct"))}</span>`);
+    } else if (vis === "kb") {
+      const kbName = item.target_kb_label || (item.note && item.note.target_kb_label) || iriHost(item.target_kb_iri || (item.note && item.note.target_kb_iri)) || "";
+      badges.push(`<span class="tt-link-dot synd-vis-badge is-kb" data-vis-badge="kb">${ic("book")} ${esc(tr("synd.client.badge.kb", { kb: kbName }))}</span>`);
+    }
     if (item.mention) badges.push(`<span class="tt-link-dot cl-inbox">${esc(tr("synd.client.badge.mention"))}</span>`);
     if (item.quote) badges.push(`<span class="tt-link-dot unlinked">${ic("quote")} ${esc(tr("synd.quote.badge"))}</span>`);
     if (item.filled) badges.push(`<span class="tt-link-dot unlinked synd-badge-filled">${esc(tr("synd.client.badge.filled"))}</span>`);
@@ -421,7 +461,39 @@
   function barHtml(item) {
     if (!API || !IS_OWNER || !item || !item.object_iri) return "";
     const note = item.note;
-    return API.barHtml({ object_iri: item.object_iri, likes: note ? note.likes || 0 : undefined, announces: note ? note.announces || 0 : undefined, quotes: note ? note.quotes || 0 : undefined, author: authorName(item.author), author_handle: (item.author && item.author.handle) || "" });
+    const nonPublic = visibilityOf(item) !== "public";
+    return API.barHtml({
+      object_iri: item.object_iri,
+      likes: note ? note.likes || 0 : undefined,
+      announces: note ? note.announces || 0 : undefined,
+      quotes: note ? note.quotes || 0 : undefined,
+      quote_policy: nonPublic ? "nobody" : (note ? note.quote_policy : undefined),
+      author: authorName(item.author),
+      author_handle: (item.author && item.author.handle) || ""
+    });
+  }
+
+  function disableNonPublicBarActions() {
+    const panel = $("panel-client");
+    if (!panel) return;
+    const all = C.items.concat(C.detail ? [C.detail.item].concat(C.detail.thread) : []);
+    const nonPublicObjects = new Set(all.filter((x) => x && x.object_iri && visibilityOf(x) !== "public").map((x) => x.object_iri));
+    panel.querySelectorAll(".api-bar").forEach((bar) => {
+      const obj = bar.getAttribute("data-api-object");
+      if (!obj || !nonPublicObjects.has(obj)) return;
+      const boostBtn = bar.querySelector('[data-api-action="boost"]');
+      if (boostBtn) {
+        boostBtn.disabled = true;
+        boostBtn.title = tr("synd.client.non_public_no_boost");
+        boostBtn.setAttribute("aria-label", tr("synd.client.non_public_no_boost"));
+      }
+      const quoteBtn = bar.querySelector('[data-api-action="quote"]');
+      if (quoteBtn) {
+        quoteBtn.disabled = true;
+        quoteBtn.title = tr("synd.client.non_public_no_quote");
+        quoteBtn.setAttribute("aria-label", tr("synd.client.non_public_no_quote"));
+      }
+    });
   }
 
   // The states of the bars come from the items: no request is necessary (ap_interactions.js seed).
@@ -432,6 +504,7 @@
     C.items.forEach(add);
     if (C.detail) { add(C.detail.item); C.detail.thread.forEach(add); }
     API.seed(states, C.actor ? { actor: Boolean(C.actor.is_actor) } : null);
+    disableNonPublicBarActions();
   }
 
   function ingestButtonHtml(item, primary) {
@@ -987,7 +1060,8 @@
     const others = parts.others.length
       ? `<details class="synd-th-others"${C.othersOpen ? " open" : ""}><summary>${ic("chev")} ${esc(tr("synd.client.thread.others", { count: parts.others.length }))}</summary>${parts.others.map((entry) => threadNodeHtml(entry)).join("")}</details>`
       : "";
-    el.innerHTML = `<section class="synd-thread" aria-labelledby="client-thread-title">${head}<div class="synd-th-body-wrap">${missing}${parts.ancestors.map((entry) => threadNodeHtml(entry, { line: true })).join("")}${threadFocusHtml(item)}<div class="synd-th-sec-head"><b>${esc(tr("home.thread.replies", { count: parts.replies.length }))}</b><span>${esc(tr("home.thread.public_only"))}</span></div>${replies}${others}</div></section>`;
+    const repliesScope = visibilityOf(item) !== "public" ? tr("synd.client.thread.scoped_replies") : tr("home.thread.public_only");
+    el.innerHTML = `<section class="synd-thread" aria-labelledby="client-thread-title">${head}<div class="synd-th-body-wrap">${missing}${parts.ancestors.map((entry) => threadNodeHtml(entry, { line: true })).join("")}${threadFocusHtml(item)}<div class="synd-th-sec-head"><b>${esc(tr("home.thread.replies", { count: parts.replies.length }))}</b><span>${esc(repliesScope)}</span></div>${replies}${others}</div></section>`;
     syncBars();
     refocus(el, focusKey);
     if (TR) TR.observe(el);
@@ -1140,6 +1214,7 @@
 
   function renderClient() {
     renderStreams();
+    renderVisibilityFilters();
     renderFollowing();
     renderList();
     renderReader();
@@ -1693,6 +1768,17 @@
       renderReader();
       return;
     }
+    const visFilter = pick("data-vis-filter");
+    if (visFilter !== null) {
+      if (Feeds) Feeds.deactivate();
+      C.visibilityFilter = visFilter;
+      C.selectedId = null;
+      C.detail = null;
+      C.pollDraftChoices.clear();
+      renderVisibilityFilters();
+      loadTimeline(true);
+      return;
+    }
     const stream = pick("data-client-stream") || pick("data-actor-home");
     if (stream) { if (Feeds) Feeds.deactivate(); C.stream = stream; C.lookupTarget = null; C.lookupError = ""; C.selectedId = null; C.detail = null; C.pollDraftChoices.clear(); loadTimeline(true); return; }
     if (pick("data-profile-follow")) { followProfile(); return; }
@@ -1899,6 +1985,7 @@
       findItem,
       applyItem,
       renderClient,
+      ownActor: () => C.actor,
       ticker: bridge.ticker,
       // The quoted post of a post, when the account has it as an item.
       selectItem: (id) => selectItem(id),
@@ -1917,7 +2004,9 @@
     API.configure({
       compose: (target) => {
         const item = Compose && Compose.available ? findItem(target.item_id) : null;
-        return item ? Compose.open({ mode: target.mode, item, opener: document.activeElement }) : false;
+        if (!item) return false;
+        if (target.mode === "quote" && visibilityOf(item) !== "public") return true;
+        return Compose.open({ mode: target.mode, item, opener: document.activeElement });
       }
     });
     // The bar changed a state on the server: the items get it, thus the next render shows the same state and counters.
@@ -1944,6 +2033,7 @@
         C.counts = Object.assign({}, C.counts, { starred: Math.max(0, (C.counts.starred || 0) + (state.starred ? 1 : -1)) });
         renderStreams();
       }
+      disableNonPublicBarActions();
     });
   }
   if (TR && IS_OWNER) {

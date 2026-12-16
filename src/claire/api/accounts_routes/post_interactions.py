@@ -81,7 +81,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             language = published_object_content_language(conn, obj, template=template, summary=summary, settings_lang=settings_lang)
             return {"object_iri": object_iri, "url": url, "type": "Article", "author": _author(author), "name": title, "summary": summary, "sensitive": False, "content_html": content_html, "language": language, "attachments": [], "context": None, "in_reply_to": None, "quote": None, "quote_authorized": None, "published_at": published_at, "updated_at": updated_at}
         note = notes_store.get_note(client, number)
-        if note is None or note.deleted_at is not None:
+        if note is None or note.deleted_at is not None or note.visibility != "public":
             return None
         author = _account(conn, note.account_id)
         if author is None or actor_state(author) != "active":

@@ -34,7 +34,7 @@ import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urlencode, urlsplit
 
 from starlette.applications import Starlette
 from starlette.exceptions import HTTPException
@@ -68,6 +68,7 @@ __all__ = [
     "media_service_key_path",
     "new_nonce",
     "open_federation_socket",
+    "remote_body_translation",
     "service_key_path",
     "sidecar_endpoint",
     "sidecar_get",
@@ -237,6 +238,41 @@ def sidecar_get(target: str, *, sidecar_url: str, service_key: bytes, timeout: f
                 return 200, body
     except httpx.HTTPError as exc:
         raise SidecarUnavailable(str(exc)) from exc
+
+
+def remote_body_translation(
+    body_iri: str,
+    lang: str,
+    *,
+    data_dir: str | Path | None = None,
+    sidecar_url: str | None = None,
+    service_key: bytes | None = None,
+    timeout: float = 10.0,
+    max_bytes: int = 2 * 1024 * 1024,
+    now: float | None = None,
+) -> dict[str, Any] | None:
+    """Ask the Fedify sidecar to fetch a translated rendition body via signed ``GET /internal/remote-body-translation``."""
+    import json
+
+    if sidecar_url is None or service_key is None:
+        if data_dir is None:
+            return None
+        endpoint = sidecar_endpoint(data_dir)
+        if endpoint is None:
+            return None
+        sidecar_url, service_key = endpoint
+    target = f"/internal/remote-body-translation?{urlencode({'body_iri': body_iri, 'lang': lang})}"
+    try:
+        status, body = sidecar_get(target, sidecar_url=sidecar_url, service_key=service_key, timeout=timeout, max_bytes=max_bytes, now=now)
+    except SidecarUnavailable:
+        return None
+    if status != 200 or not body:
+        return None
+    try:
+        parsed = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
 
 
 def _request_target(scope: Scope) -> str:

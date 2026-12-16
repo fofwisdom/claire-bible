@@ -144,6 +144,7 @@
       </aside>
       <div class="tt-main-area">
         <section id="client-list-pane" class="synd-column tt-stream" data-i18n-aria-label="synd.client.list_label">
+          <div id="client-vis-filters" class="synd-vis-filters" role="group" data-i18n-aria-label="synd.client.vis_filter.label"></div>
           <div id="client-notice" class="synd-notice" role="status" hidden></div>
           <div id="client-list" class="tt-headlines"></div>
         </section>
@@ -156,6 +157,24 @@
                 <button type="button" data-close-compose="1" class="tt-btn" data-i18n-aria-label="common.action.cancel"><span data-icon="close"></span></button>
               </div>
               <p id="note-compose-context" class="synd-note" hidden></p>
+              <div id="note-compose-visibility-wrap">
+                <label for="note-compose-visibility" data-i18n="synd.compose.visibility_label">Visibility</label>
+                <select id="note-compose-visibility" class="tt-search">
+                  <option value="public" data-i18n="synd.compose.visibility.public">Public</option>
+                  <option value="followers" data-i18n="synd.compose.visibility.followers">Followers only</option>
+                  <option value="direct" data-i18n="synd.compose.visibility.direct">Direct message (DM)</option>
+                  <option value="kb" data-i18n="synd.compose.visibility.kb">Knowledge base only</option>
+                </select>
+                <p id="note-compose-ceiling-hint" class="synd-note synd-compose-ceiling-hint" hidden></p>
+              </div>
+              <div id="note-compose-direct-wrap" hidden>
+                <div id="note-compose-direct-mentions"></div>
+              </div>
+              <div id="note-compose-kb-wrap" hidden>
+                <label for="note-compose-kb" data-i18n="synd.compose.kb_target_label">Target knowledge base</label>
+                <select id="note-compose-kb" class="tt-search"></select>
+                <div id="note-compose-kb-meta" class="synd-compose-kb-meta"></div>
+              </div>
               <div id="note-compose-mentions"></div>
               <div>
                 <label for="note-compose-text" data-i18n="synd.compose.text_label">Text</label>
@@ -170,7 +189,7 @@
                 <label for="note-compose-language" data-i18n="synd.compose.language_label">Language (optional)</label>
                 <input id="note-compose-language" type="text" class="tt-search" maxlength="35" autocomplete="off" spellcheck="false" data-i18n-placeholder="synd.compose.language_placeholder"/>
               </div>
-              <div>
+              <div id="note-compose-quote-policy-wrap">
                 <label for="note-compose-quote-policy" data-i18n="synd.quote.policy_label">Who can quote this note</label>
                 <select id="note-compose-quote-policy" class="tt-search">
                   <option value="public" data-i18n="synd.quote.policy.public">All (automatic approval)</option>
@@ -179,7 +198,7 @@
                   <option value="nobody" data-i18n="synd.quote.policy.nobody">Nobody</option>
                 </select>
               </div>
-              <p class="synd-note" data-i18n="synd.compose.note">A note is public. Your followers and the accounts that you mention get it.</p>
+              <p id="note-compose-audience-note" class="synd-note" data-i18n="synd.compose.note.public">Public post. Delivered to your followers and mentioned accounts, and shown on your profile.</p>
               <div id="note-compose-msg" class="synd-note" role="status"></div>
               <div class="synd-dialog-foot">
                 <button type="button" data-close-compose="1" class="tt-btn" data-i18n="common.action.cancel">Cancel</button>

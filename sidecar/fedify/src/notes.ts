@@ -11,8 +11,8 @@
 // - Quotes (contract 1.7, unit FP4-9Q, quotes.ts): a Note has canQuote from its quote policy, `quote` (with `quoteUrl`) while its quote waits or is approved, and `quoteAuthorization` for an approved quote. A quote_request task sends QuoteRequest to the author of the quoted object and then Create of the note. The tasks quote_authorize, quote_reject, and quote_revoke answer the request of a remote actor.
 
 import type { Context, DocumentLoader } from "@fedify/fedify";
-import { type Activity, type Actor, Announce, Audio, Collection, Create, Delete, Hashtag, Image, isActor, LanguageString, Like, Mention, Note, Object as ASObject, PUBLIC_COLLECTION, Question, type Recipient, Tombstone, Undo, Update, Video } from "@fedify/fedify/vocab";
-import type { InteractionTask, InternalApi, NoteAttachment, NoteRecord, ResolvedMention } from "./internal_api.ts";
+import { type Activity, type Actor, Announce, Audio, Collection, Create, Delete, Hashtag, Image, isActor, LanguageString, Like, Mention, Note, Object as ASObject, PUBLIC_COLLECTION, Question, type Recipient, Tombstone, Translation, Undo, Update, Video } from "@fedify/fedify/vocab";
+import type { InteractionTask, InternalApi, NoteAttachment, NoteRecord, PublishedTranslation, ResolvedMention } from "./internal_api.ts";
 import { type ActorIdentity, buildQuoteAnswer, buildQuoteRequest, quoteInteractionPolicy } from "./quotes.ts";
 import { objectCollections } from "./object_collections.ts";
 import { compatibleActorId, compatibleActorSubId, compatibleHashlinkUrl, compatibleObjectId, type DidKeyMaterial, httpHostOf, signIfPortable } from "./portable.ts";
@@ -72,24 +72,46 @@ function mediaDuration(seconds: number | null): Temporal.Duration | null {
   return Temporal.Duration.from({ milliseconds: Math.round(seconds * 1000) });
 }
 
-function attachmentObject(attachment: NoteAttachment, portableDid: string | null, gateways: readonly string[]): Image | Video | Audio {
-  const hashlinkUrl = compatibleHashlinkUrl(portableDid, attachment.digest_multibase, gateways);
+export function buildFep22cdTranslations(translations: readonly PublishedTranslation[]): Translation[] {
+  return translations.map((t) => new Translation({
+    language: new Intl.Locale(t.language),
+    translator: new URL(t.translator_iri),
+    sourceUpdated: Temporal.Instant.from(t.source_updated),
+    ...(t.url ? { url: new URL(t.url) } : {}),
+  }));
+}
+
+function attachmentObject(attachment: NoteAttachment, index: number, portableDid: string | null, gateways: readonly string[], record: Pick<NoteRecord, "visibility" | "language" | "translations">): Image | Video | Audio {
+  const isPublic = record.visibility === "public";
+  const hashlinkUrl = isPublic ? compatibleHashlinkUrl(portableDid, attachment.digest_multibase, gateways) : null;
   const url = hashlinkUrl ?? new URL(attachment.url);
-  const digest = hashlinkUrl !== null && attachment.digest_multibase !== null ? { digestMultibase: attachment.digest_multibase } : {};
+  const digest = isPublic && hashlinkUrl !== null && attachment.digest_multibase !== null ? { digestMultibase: attachment.digest_multibase } : {};
   const duration = mediaDuration(attachment.duration);
-  const posterHashlink = attachment.poster_url === null ? null : compatibleHashlinkUrl(portableDid, attachment.poster_digest_multibase, gateways);
+  const posterHashlink = isPublic && attachment.poster_url !== null ? compatibleHashlinkUrl(portableDid, attachment.poster_digest_multibase, gateways) : null;
   const icon = attachment.poster_url === null ? null : new Image({
     url: posterHashlink ?? new URL(attachment.poster_url),
     mediaType: "image/jpeg",
-    ...(posterHashlink !== null && attachment.poster_digest_multibase !== null ? { digestMultibase: attachment.poster_digest_multibase } : {}),
+    ...(isPublic && posterHashlink !== null && attachment.poster_digest_multibase !== null ? { digestMultibase: attachment.poster_digest_multibase } : {}),
   });
+  let nameField: { name: string | null } | { names: (string | LanguageString)[] } = { name: attachment.name };
+  if (isPublic && record.translations.length > 0 && attachment.name !== null) {
+    const names: (string | LanguageString)[] = [attachment.name];
+    if (record.language !== null) names.push(new LanguageString(attachment.name, record.language));
+    for (const tr of record.translations) {
+      const trName = tr.attachment_names[index];
+      if (trName !== undefined && trName !== null && trName.trim() !== "" && tr.language !== record.language) {
+        names.push(new LanguageString(trName, tr.language));
+      }
+    }
+    nameField = { names };
+  }
   if (attachment.kind === "video") {
-    return new Video({ url, mediaType: attachment.media_type, name: attachment.name, width: attachment.width, height: attachment.height, duration, icon, ...digest });
+    return new Video({ url, mediaType: attachment.media_type, ...nameField, width: attachment.width, height: attachment.height, duration, icon, ...digest });
   }
   if (attachment.kind === "audio") {
-    return new Audio({ url, mediaType: attachment.media_type, name: attachment.name, duration, icon, ...digest });
+    return new Audio({ url, mediaType: attachment.media_type, ...nameField, duration, icon, ...digest });
   }
-  return new Image({ url, mediaType: attachment.media_type, name: attachment.name, width: attachment.width, height: attachment.height, ...digest });
+  return new Image({ url, mediaType: attachment.media_type, ...nameField, width: attachment.width, height: attachment.height, ...digest });
 }
 
 // The Note or Question of an own note. The same form is in the delivery and at the object path.
@@ -97,35 +119,94 @@ export function buildNote(ctx: Context<void>, record: NoteRecord, mentions: Note
   const id = noteUri(ctx, record, actor);
   const attribution = actor ? compatibleActorId(actor, () => ctx.getActorUri(record.actor_public_id)) : ctx.getActorUri(record.actor_public_id);
   const followers = actor ? compatibleActorSubId(actor, "/followers", () => ctx.getFollowersUri(record.actor_public_id)) : ctx.getFollowersUri(record.actor_public_id);
-  const ccs = [followers, ...mentions.map((m) => new URL(m.iri))];
-  if (record.audience !== null) ccs.push(new URL(record.audience));
+  const isPublic = record.visibility === "public";
+  const publishTranslations = isPublic && record.translations.length > 0;
+  const mentionUrls = mentions.map((m) => new URL(m.iri));
+  const addressing = (() => {
+    if (record.visibility === "public") {
+      const ccs = [followers, ...mentionUrls];
+      if (record.audience !== null) ccs.push(new URL(record.audience));
+      return { to: PUBLIC_COLLECTION, ccs, audience: record.audience === null ? null : new URL(record.audience) };
+    }
+    if (record.visibility === "followers") {
+      const ccs = [...mentionUrls];
+      if (record.audience !== null) ccs.push(new URL(record.audience));
+      return { to: followers, ccs, audience: record.audience === null ? null : new URL(record.audience) };
+    }
+    if (record.visibility === "direct") {
+      return { tos: record.direct_recipients.map((iri) => new URL(iri)), ccs: [] as URL[], audience: null };
+    }
+    const kbUrl = record.target_kb_iri !== null ? new URL(record.target_kb_iri) : null;
+    return { tos: kbUrl !== null ? [kbUrl] : [], ccs: [] as URL[], audience: kbUrl };
+  })();
+  const contents: (string | LanguageString)[] = record.language === null ? [record.content] : [record.content, new LanguageString(record.content, record.language)];
+  if (publishTranslations) {
+    for (const tr of record.translations) {
+      if (tr.content_html !== "" && tr.language !== record.language) {
+        contents.push(new LanguageString(tr.content_html, tr.language));
+      }
+    }
+  }
+  const summaryProps = (() => {
+    if (record.summary === null || (record.language === null && !publishTranslations)) {
+      return { summary: record.summary };
+    }
+    const summaries: (string | LanguageString)[] = [record.summary];
+    if (record.language !== null) summaries.push(new LanguageString(record.summary, record.language));
+    if (publishTranslations) {
+      for (const tr of record.translations) {
+        if (tr.summary !== null && tr.summary !== "" && tr.language !== record.language) {
+          summaries.push(new LanguageString(tr.summary, tr.language));
+        }
+      }
+    }
+    return { summaries };
+  })();
   const common = {
     id,
     // replies, likes, and shares (phase E6).
     ...objectCollections(id, record, referenceCollections),
     attribution,
-    contents: record.language === null ? [record.content] : [record.content, new LanguageString(record.content, record.language)],
-    // The content warning has the language of the note.
-    ...(record.summary !== null && record.language !== null ? { summaries: [record.summary, new LanguageString(record.summary, record.language)] } : { summary: record.summary }),
+    contents,
+    ...summaryProps,
     sensitive: record.sensitive,
     replyTarget: record.in_reply_to === null ? null : new URL(record.in_reply_to),
-    audience: record.audience === null ? null : new URL(record.audience),
     tags: [...mentions.map((m) => new Mention({ href: new URL(m.iri), name: m.handle ?? m.iri })), ...record.tags.map((t) => new Hashtag({ href: new URL(t.href), name: t.name }))],
     // The permalink of the note (contract 1.17). Without it, the object ID.
     url: record.url === null ? id : new URL(record.url),
     published: instant(record.published_at),
     // Only an edited note has `updated` (Section 5.4 rule 12).
     updated: record.edited_at === null ? null : instant(record.edited_at),
-    to: PUBLIC_COLLECTION,
-    ccs,
+    ...addressing,
     // Quotes (unit FP4-9Q). Fedify writes `quote` (FEP-044f), and `quoteUrl` with the keys of other servers (RT9).
-    interactionPolicy: quoteInteractionPolicy(ctx, record.actor_public_id, record.quote_policy, actor),
+    interactionPolicy: quoteInteractionPolicy(ctx, record.actor_public_id, isPublic ? record.quote_policy : "nobody", actor),
     quote: record.quote === null ? null : new URL(record.quote),
     quoteUrl: record.quote === null ? null : new URL(record.quote),
     quoteAuthorization: record.quote_authorization === null ? null : new URL(record.quote_authorization),
+    ...(publishTranslations ? { translations: buildFep22cdTranslations(record.translations) } : {}),
   };
   if (record.poll !== null) {
-    const optionNotes = record.poll.options.map((opt) => new Note({ name: opt.title, to: PUBLIC_COLLECTION, replies: new Collection({ totalItems: opt.votes_count }) }));
+    const optionAddressing = record.visibility === "public"
+      ? { to: PUBLIC_COLLECTION }
+      : record.visibility === "followers"
+      ? { to: followers }
+      : record.visibility === "direct"
+      ? { tos: record.direct_recipients.map((iri) => new URL(iri)) }
+      : { tos: record.target_kb_iri !== null ? [new URL(record.target_kb_iri)] : [] };
+    const optionNotes = record.poll.options.map((opt, index) => {
+      if (publishTranslations) {
+        const names: (string | LanguageString)[] = [opt.title];
+        if (record.language !== null) names.push(new LanguageString(opt.title, record.language));
+        for (const tr of record.translations) {
+          const trOpt = tr.poll_options[index];
+          if (trOpt !== undefined && trOpt.trim() !== "" && tr.language !== record.language) {
+            names.push(new LanguageString(trOpt, tr.language));
+          }
+        }
+        return new Note({ names, ...optionAddressing, replies: new Collection({ totalItems: opt.votes_count }) });
+      }
+      return new Note({ name: opt.title, ...optionAddressing, replies: new Collection({ totalItems: opt.votes_count }) });
+    });
     const endTime = record.poll.closed_at === null ? null : instant(record.poll.closed_at);
     const closed = record.poll.closed ? (endTime ?? instant(record.updated_at)) : null;
     return new Question({
@@ -136,9 +217,9 @@ export function buildNote(ctx: Context<void>, record: NoteRecord, mentions: Note
       closed,
     });
   }
-  const portableDid = record.portable_did ?? actor?.portable_did ?? null;
+  const portableDid = isPublic ? (record.portable_did ?? actor?.portable_did ?? null) : null;
   const gateways = actor?.gateways ?? [];
-  const attachments = record.attachments.slice(0, MAX_NOTE_ATTACHMENTS).map((attachment) => attachmentObject(attachment, portableDid, gateways));
+  const attachments = record.attachments.slice(0, MAX_NOTE_ATTACHMENTS).map((attachment, index) => attachmentObject(attachment, index, portableDid, gateways, record));
   return new Note({
     ...common,
     ...(attachments.length > 0 ? { attachments } : {}),
@@ -205,10 +286,10 @@ export async function handOffInteraction(deps: InteractionDeps, ctx: Context<voi
     return found === SERVER_UNAVAILABLE ? null : found;
   };
   // One delivery for each actor, also when an actor is a follower and a mention.
-  const send = async (recipients: (Recipient | Actor)[], activity: Activity, orderingKey: string): Promise<void> => {
+  const send = async (recipients: (Recipient | Actor)[], activity: Activity, orderingKey: string, preferSharedInbox = true): Promise<void> => {
     const seen = new Set<string>();
     const unique = recipients.filter((r) => r.id !== null && !seen.has(r.id.href) && seen.add(r.id.href) !== undefined);
-    if (unique.length > 0) await ctx.sendActivity(sender, unique, activity, { preferSharedInbox: true, orderingKey });
+    if (unique.length > 0) await ctx.sendActivity(sender, unique, activity, { preferSharedInbox, orderingKey });
   };
   const sendToFollowersAndDirect = async (direct: Actor[], activity: Activity, orderingKey: string): Promise<void> => {
     await ctx.sendActivity(sender, "followers", activity, { preferSharedInbox: true, syncCollection: true, orderingKey });
@@ -273,14 +354,62 @@ export async function handOffInteraction(deps: InteractionDeps, ctx: Context<voi
         }
       }
     }
-    // A reply to a thread of a group also goes to the group (FEP-1b12).
-    const group = record.audience === null ? null : await lookup(record.audience);
+    // A reply to a thread of a group also goes to the group (FEP-1b12) when public/followers.
+    const group = (record.visibility === "public" || record.visibility === "followers") && record.audience !== null ? await lookup(record.audience) : null;
     if (group !== null) direct.push(group);
     const note = await signIfPortable(buildNote(ctx, record, mentions, actorRecord, didKey !== null), didKey, ctx.contextLoader);
     const objectUri = noteUri(ctx, record, actorRecord);
-    const addressing = { actor: actorUri, to: PUBLIC_COLLECTION, ccs: note.ccIds };
+    if (record.visibility === "direct") {
+      const explicitRecipients: Actor[] = [];
+      for (const iri of record.direct_recipients) {
+        const target = await lookup(iri);
+        if (target !== null) explicitRecipients.push(target);
+      }
+      const addressing = { actor: actorUri, tos: note.toIds, ccs: [] as URL[] };
+      const rawActivity = task.kind !== "update_note" ? new Create({ id: new URL("#create", objectUri), object: note, published: instant(record.published_at), ...addressing }) : new Update({ id: new URL(`#updates/${Math.round(record.updated_at * 1000)}`, objectUri), object: note, published: instant(record.updated_at), ...addressing });
+      const activity = await signIfPortable(rawActivity, didKey, ctx.contextLoader);
+      await send(explicitRecipients, activity, objectUri.href, false);
+      await deps.api.ackInteractionTask(task.id, "handed_off", null, resolved);
+      return "handed_off";
+    }
+    if (record.visibility === "kb") {
+      const kbUrl = record.target_kb_iri !== null ? new URL(record.target_kb_iri) : null;
+      const addressing = { actor: actorUri, tos: note.toIds, ccs: [] as URL[], ...(kbUrl !== null ? { audience: kbUrl } : {}) };
+      const rawActivity = task.kind !== "update_note" ? new Create({ id: new URL("#create", objectUri), object: note, published: instant(record.published_at), ...addressing }) : new Update({ id: new URL(`#updates/${Math.round(record.updated_at * 1000)}`, objectUri), object: note, published: instant(record.updated_at), ...addressing });
+      const activity = await signIfPortable(rawActivity, didKey, ctx.contextLoader);
+      if (record.kb_relay_inbox !== null) {
+        let relayUrl: URL;
+        try {
+          relayUrl = new URL(record.kb_relay_inbox);
+        } catch {
+          return await reject("invalid_kb_relay");
+        }
+        const relayHost = httpHostOf(relayUrl);
+        const kbHost = kbUrl !== null ? httpHostOf(kbUrl) : null;
+        if ((relayHost !== null && await deps.isBlocked(relayHost)) || (kbHost !== null && await deps.isBlocked(kbHost))) {
+          return await reject("blocked_domain");
+        }
+        if (task.kind === "note" && ((relayHost !== null && await deps.isUnavailable(relayHost)) || (kbHost !== null && await deps.isUnavailable(kbHost)))) {
+          return await reject(SERVER_UNAVAILABLE);
+        }
+        const kbRecipient: Recipient = { id: kbUrl ?? relayUrl, inboxId: relayUrl, endpoints: null };
+        await send([kbRecipient], activity, objectUri.href, false);
+      } else {
+        const explicitRecipients: Actor[] = [];
+        for (const iri of record.kb_recipients) {
+          const target = await lookup(iri);
+          if (target !== null) explicitRecipients.push(target);
+        }
+        await send(explicitRecipients, activity, objectUri.href, false);
+      }
+      await deps.api.ackInteractionTask(task.id, "handed_off", null, resolved);
+      return "handed_off";
+    }
+    const addressing = record.visibility === "public"
+      ? { actor: actorUri, to: PUBLIC_COLLECTION, ccs: note.ccIds }
+      : { actor: actorUri, to: followersUri, ccs: note.ccIds };
     // The ID of an Update has the time of the change: each edit is one activity.
-    if (task.kind === "quote_request" && task.object_iri !== null && task.recipients.length > 0 && record.quote !== null) {
+    if (record.visibility === "public" && task.kind === "quote_request" && task.object_iri !== null && task.recipients.length > 0 && record.quote !== null) {
       // Section 5.4 rule 5: QuoteRequest to the author of the quoted object, then Create of the note with the quote. An author that is not available gets no request: the quote stays pending, and the note has the link.
       const author = await lookup(task.recipients[0]);
       if (author !== null) {

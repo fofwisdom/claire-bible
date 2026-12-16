@@ -277,7 +277,7 @@ def store_objects(conn: sqlite3.Connection, object_iri: str, objects: list[dict[
     known = {str(row[0]) for row in rows}
     replies = {str(row[0]) for row in rows if row[1] == "reply"}
     count = sum(1 for row in rows if row[1] != "ancestor")
-    pending = {str(obj["object_iri"]): obj for obj in objects}
+    pending = {str(obj["object_iri"]): obj for obj in objects if (obj.get("visibility") or "public") == "public"}
     new = 0
     changed = True
     while changed and pending:
@@ -360,6 +360,10 @@ def delete_opinion(conn: sqlite3.Connection, opinion_iri: str, author_iri: str) 
     if removed:
         # The stored translations of the post go with it.
         translations.delete_object(conn, opinion_iri)
+        for tbl in ("private_translations", "remote_object_translations"):
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (tbl,)).fetchone() is not None:
+                if conn.execute("SELECT 1 FROM federation_timeline_items WHERE object_iri=? LIMIT 1", (opinion_iri,)).fetchone() is None:
+                    conn.execute(f"DELETE FROM {tbl} WHERE object_iri=?", (opinion_iri,))
     return removed
 
 

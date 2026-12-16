@@ -148,10 +148,10 @@ def test_silvercord_html_headers_and_docdata_across_callers(tmp_path: Path) -> N
         '<meta name="citation_author" content="Alice In Wonderland"/>',
         '<meta name="citation_publication_date" content="1970/01/01"/>',
         f'<meta name="citation_public_url" content="{origin}/silvercord/{tok_doc1}"/>',
-        '<meta name="citation_language" content="ko"/>',
         f'<meta name="fediverse:creator" content="@alice@{host}"/>',
     ):
         assert tag in r_anon.text, tag
+    assert '<meta name="citation_language"' not in r_anon.text
     assert '"isBasedOn": {"@type": "CreativeWork", "url": "http://example.com/1"}' in r_anon.text
     ap_redir = test_client.get(f"/silvercord/{tok_doc1}", headers={"Accept": "application/activity+json"})
     assert ap_redir.status_code == 303 and ap_redir.headers["location"] == "/ap/objects/50123"

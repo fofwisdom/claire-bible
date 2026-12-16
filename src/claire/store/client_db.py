@@ -47,7 +47,7 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 CLIENT_DB_FILENAME = "client.db"
-CLIENT_SCHEMA_VERSION = 24
+CLIENT_SCHEMA_VERSION = 25
 CLIENT_SCHEMA_LINEAGE = "claire-client"
 # FEDERATION_REMOTE_READING_DESIGN.md Section 5.2: the kinds of the client outbox. The publish kinds (create, update, delete, update_actor, delete_actor) stay in the publish outbox of claire.db.
 CLIENT_OUTBOX_KINDS: tuple[str, ...] = (
@@ -135,6 +135,7 @@ def init_client_db(conn: sqlite3.Connection) -> None:
     _migrate_v22(conn)
     _migrate_v23(conn)
     _migrate_v24(conn)
+    _migrate_v25(conn)
     conn.execute("INSERT INTO client_meta (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(CLIENT_SCHEMA_VERSION),))
     conn.execute("INSERT INTO client_meta (key, value) VALUES ('schema_lineage', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (CLIENT_SCHEMA_LINEAGE,))
     conn.commit()
@@ -609,6 +610,72 @@ def _migrate_v24(conn: sqlite3.Connection) -> None:
     federation_actors.ensure_schema(conn)
 
 
+def _migrate_v25(conn: sqlite3.Connection) -> None:
+    """v25 (FNU6): add audience/visibility columns to ``federation_notes`` and ``federation_timeline_items``, and add Wave 3 translation schema (``stored_translations.source_updated_at``, ``private_translations``, ``remote_object_translations``). Idempotent."""
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='federation_notes'").fetchone() is not None:
+        note_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(federation_notes)")}
+        for column, definition in (
+            ("visibility", "TEXT NOT NULL DEFAULT 'public' CHECK (visibility IN ('public','followers','direct','kb'))"),
+            ("target_kb_id", "INTEGER"),
+            ("target_kb_iri", "TEXT"),
+            ("direct_recipients_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ):
+            if column not in note_cols:
+                conn.execute(f"ALTER TABLE federation_notes ADD COLUMN {column} {definition}")
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='federation_timeline_items'").fetchone() is not None:
+        tl_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(federation_timeline_items)")}
+        for column, definition in (
+            ("visibility", "TEXT NOT NULL DEFAULT 'public' CHECK (visibility IN ('public','followers','direct','kb'))"),
+            ("target_kb_iri", "TEXT"),
+            ("direct_recipients_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ):
+            if column not in tl_cols:
+                conn.execute(f"ALTER TABLE federation_timeline_items ADD COLUMN {column} {definition}")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_timeline_visibility ON federation_timeline_items(account_id, visibility, id DESC)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_timeline_kb ON federation_timeline_items(account_id, target_kb_iri, id DESC)")
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='stored_translations'").fetchone() is not None:
+        st_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(stored_translations)")}
+        if "source_updated_at" not in st_cols:
+            conn.execute("ALTER TABLE stored_translations ADD COLUMN source_updated_at REAL")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS private_translations (
+            account_id INTEGER NOT NULL,
+            object_iri TEXT NOT NULL,
+            part TEXT NOT NULL,
+            target_language TEXT NOT NULL,
+            source_hash TEXT NOT NULL,
+            source_language TEXT,
+            provider TEXT,
+            texts_json TEXT NOT NULL,
+            characters INTEGER NOT NULL,
+            created_at REAL NOT NULL,
+            last_used_at REAL NOT NULL,
+            PRIMARY KEY (account_id, object_iri, part, target_language)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS remote_object_translations (
+            scope_key TEXT NOT NULL,
+            object_iri TEXT NOT NULL,
+            target_language TEXT NOT NULL,
+            origin TEXT NOT NULL CHECK (origin IN ('fep22cd','langmap')),
+            source_updated TEXT,
+            translator_iri TEXT,
+            name TEXT,
+            summary TEXT,
+            content_html TEXT NOT NULL DEFAULT '',
+            poll_options_json TEXT NOT NULL DEFAULT '[]',
+            attachment_names_json TEXT NOT NULL DEFAULT '[]',
+            updated_at REAL NOT NULL,
+            PRIMARY KEY (scope_key, object_iri, target_language)
+        )
+        """
+    )
+
+
 def _migrate_v14(conn: sqlite3.Connection) -> None:
     """v14 (USER_HOME_THREADS_DESIGN.md Section 3.1): add ``ancestor`` to ``federation_opinions.kind``. Idempotent."""
     row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='federation_opinions'").fetchone()
@@ -766,6 +833,8 @@ def purge_account(conn: sqlite3.Connection, account_id: int) -> None:
     conn.execute("DELETE FROM notification_push_off WHERE account_id=?", (account_id,))
     conn.execute("DELETE FROM translation_usage WHERE account_id=?", (account_id,))
     conn.execute("DELETE FROM translation_account_settings WHERE account_id=?", (account_id,))
+    conn.execute("DELETE FROM private_translations WHERE account_id=?", (account_id,))
+    conn.execute("DELETE FROM remote_object_translations WHERE scope_key IN (?, ?)", (str(account_id), f"account:{account_id}"))
     conn.execute("DELETE FROM mastodon_api_markers WHERE account_id=?", (account_id,))
     conn.execute("DELETE FROM mastodon_api_actors WHERE account_id=?", (account_id,))
 

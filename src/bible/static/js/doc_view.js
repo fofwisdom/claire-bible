@@ -540,7 +540,7 @@
     if (remote.length) {
       x += '<optgroup label="' + esc(translate(cfg, "reader.rendition.group_other_servers")) + '">';
       remote.forEach(function (r) {
-        x += '<option value="remote:' + esc(r.key) + '" data-template="' + esc(r.template) + '" data-group="other-servers"><span class="ro-title">' + esc(renditionLabel(r.template, cfg)) + '<span class="sr-only">.</span></span>' +
+        x += '<option value="remote:' + esc(r.key) + '" data-template="' + esc(r.template) + '" data-group="other-servers"' + (r.body_iri ? ' data-body-iri="' + esc(r.body_iri) + '"' : "") + (r.language ? ' data-language="' + esc(r.language) + '"' : "") + '><span class="ro-title">' + esc(renditionLabel(r.template, cfg)) + '<span class="sr-only">.</span></span>' +
           ' <span class="ro-account">' + esc(r.account || "") + '<span class="sr-only">.</span></span>' +
           plusOptionHtml(r.plus, cfg) +
           ' <span class="ro-meta">' + esc(String(r.updated || "").slice(0, 10)) + "</span></option>";
@@ -708,7 +708,7 @@
         var title = translate(cfg, "reader.rendition.remote_frame_title", { account: r.account || r.domain, label: renditionLabel(r.template, cfg) });
         var est = Number(r.estimated_height);
         var hStyle = isFinite(est) && est > 0 ? ' style="height:' + Math.max(360, Math.min(900, Math.round(est))) + 'px"' : "";
-        bodyEl.innerHTML = '<iframe class="doc-rendition-frame sc-rendition-frame"' + hStyle + ' sandbox="allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" title="' + esc(title) + '" src="' + esc(r.frame_url) + '"></iframe>';
+        bodyEl.innerHTML = '<iframe class="doc-rendition-frame sc-rendition-frame"' + hStyle + ' sandbox="allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" title="' + esc(title) + '" data-base-src="' + esc(r.frame_url) + '" src="' + esc(r.frame_url) + '"></iframe>';
         if (infoEl) {
           var info = [renditionLabel(r.template, cfg), renditionVersion(r.version, cfg), r.account || "", String(r.updated || "").slice(0, 10), r.domain].filter(Boolean).join(" · ");
           infoEl.innerHTML = esc(info) + (isWebUrl(r.origin_url) ? ' · <a href="' + esc(String(r.origin_url).trim()) + '" target="_blank" rel="noopener noreferrer">' + esc(translate(cfg, "reader.rendition.open_origin")) + "</a>" : "");

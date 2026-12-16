@@ -38,6 +38,7 @@ BOB_IRI = "https://remote.example/users/bob"
 INBOX_EVENT_FIXTURES = ["inbox_event_follow", "inbox_event_accept_follow", "inbox_event_undo_follow", "inbox_event_delete_actor", "inbox_event_update_actor", "inbox_event_blocked_domain", "inbox_event_not_an_actor", "inbox_event_ignored", "inbox_event_flag", "inbox_event_like", "inbox_event_undo_like", "inbox_event_no_object", "inbox_event_reports_rejected"]
 FP2_FIXTURES = ["followers", "followers_next", "followers_not_found", "server_rules", *INBOX_EVENT_FIXTURES]
 FP4_FIXTURES = ["client_tasks", "client_task_ack", "following", "timeline_interest", "timeline_event_create", "timeline_event_announce", "timeline_event_not_public", "timeline_event_delete", "timeline_event_mention", "timeline_event_private_notice"]
+CONTRACT_141_FIXTURES = ["authorize_object", "kb_inbox_event", "timeline_event_kb_relay"]
 # Contract 1.5 (unit FP4-6): the thread fetch. The test of these fixtures stores its own rows.
 FP46_FIXTURES = ["context_tasks", "context_objects"]
 FP3_FIXTURES = ["outbox_tasks", "outbox_task_ack", "outbox_task_ack_rejected", "outbox_task_ack_not_found", "object", "object_gone", "object_not_found", "actor_outbox", "actor_outbox_not_found", "actor_gone"]
@@ -257,7 +258,7 @@ def _store_fixture_keys(internal: _Internal, account_id: int, name: str) -> None
 
 @pytest.mark.parametrize("name", ["config", "actor_by_username", "actor_by_username_not_found", "actor", "actor_not_found", "actor_keys_not_found", "portable", "heartbeat_version_mismatch", *FP2_FIXTURES, *FP3_FIXTURES, *FP4_FIXTURES])
 def test_endpoint_agrees_with_fixture(internal, name):
-    assert federation_routes.CONTRACT_VERSION == "1.40"
+    assert federation_routes.CONTRACT_VERSION == "1.41"
     if name in ("actor", "actor_by_username", "object", "portable"):
         _store_fixture_keys(internal, internal.alice, "actor_keys")
         internal.get(f"/actors/{ALICE_PUBLIC_ID}")
@@ -334,14 +335,14 @@ def test_actor_featured_and_tags_agree_with_fixtures(internal):
 
 
 def test_fixture_files_all_have_a_test(internal):
-    covered = {"config", "heartbeat", "heartbeat_version_mismatch", "actor_by_username", "actor_by_username_not_found", "actor", "actor_not_found", "actor_featured", "actor_featured_tags", "actor_keys", "actor_keys_not_found", "server_actor_keys", "portable", *FP2_FIXTURES, *FP3_FIXTURES, *FP4_FIXTURES, *FP46_FIXTURES, *FP49_FIXTURES, *FP49Q_FIXTURES, *E6_FIXTURES, *E4B_FIXTURES, *E5A_FIXTURES, *E9A_FIXTURES, *E7A_FIXTURES, *E10A_FIXTURES, *FS_FIXTURES, *PRIVATE_FIXTURES}
+    covered = {"config", "heartbeat", "heartbeat_version_mismatch", "actor_by_username", "actor_by_username_not_found", "actor", "actor_not_found", "actor_featured", "actor_featured_tags", "actor_keys", "actor_keys_not_found", "server_actor_keys", "portable", *FP2_FIXTURES, *FP3_FIXTURES, *FP4_FIXTURES, *CONTRACT_141_FIXTURES, *FP46_FIXTURES, *FP49_FIXTURES, *FP49Q_FIXTURES, *E6_FIXTURES, *E4B_FIXTURES, *E5A_FIXTURES, *E9A_FIXTURES, *E7A_FIXTURES, *E10A_FIXTURES, *FS_FIXTURES, *PRIVATE_FIXTURES}
     assert {p.stem for p in FIXTURES.glob("*.json")} == covered
     for path in FIXTURES.glob("*.json"):
         assert set(json.loads(path.read_text())) == {"request", "status", "response"}
 
 
 def test_response_models_are_sealed():
-    models = {"config": federation_routes.ConfigResponse, "actor": federation_routes.ActorRecord, "actor_featured": federation_routes.ActorFeaturedResponse, "actor_featured_tags": federation_routes.ActorFeaturedTagsResponse, "heartbeat": federation_routes.HeartbeatResponse, "actor_keys": federation_routes.ActorKeysResponse, "portable": federation_routes.PortableResolveResponse, "followers": federation_routes.FollowersResponse, "following": federation_routes.FollowingResponse, "server_rules": federation_routes.ServerRulesResponse, "private_blocked": federation_routes.PrivateBlockedResponse, "server_contacts": federation_routes.ServerContactsResponse, "delivery_results": federation_routes.DeliveryResultsResponse, "delivery_gone": federation_routes.DeliveryGoneResponse, "inbox_event_follow": federation_routes.InboxEventResponse, "outbox_tasks": federation_routes.OutboxTasksResponse, "outbox_task_ack": federation_routes.OutboxAckResponse, "object": federation_routes.ObjectRecord, "actor_outbox": federation_routes.ActorOutboxResponse, "timeline_event_create": federation_routes.TimelineEventResponse, "timeline_interest": federation_routes.TimelineInterestResponse}
+    models = {"config": federation_routes.ConfigResponse, "actor": federation_routes.ActorRecord, "actor_featured": federation_routes.ActorFeaturedResponse, "actor_featured_tags": federation_routes.ActorFeaturedTagsResponse, "heartbeat": federation_routes.HeartbeatResponse, "actor_keys": federation_routes.ActorKeysResponse, "portable": federation_routes.PortableResolveResponse, "followers": federation_routes.FollowersResponse, "following": federation_routes.FollowingResponse, "server_rules": federation_routes.ServerRulesResponse, "private_blocked": federation_routes.PrivateBlockedResponse, "server_contacts": federation_routes.ServerContactsResponse, "delivery_results": federation_routes.DeliveryResultsResponse, "delivery_gone": federation_routes.DeliveryGoneResponse, "inbox_event_follow": federation_routes.InboxEventResponse, "outbox_tasks": federation_routes.OutboxTasksResponse, "outbox_task_ack": federation_routes.OutboxAckResponse, "object": federation_routes.ObjectRecord, "actor_outbox": federation_routes.ActorOutboxResponse, "timeline_event_create": federation_routes.TimelineEventResponse, "timeline_interest": federation_routes.TimelineInterestResponse, "authorize_object": federation_routes.AuthorizeObjectResponse, "kb_inbox_event": federation_routes.KbInboxEventResponse}
     for name, model in models.items():
         body = fixture(name)["response"]
         model.model_validate(body)
@@ -1072,7 +1073,7 @@ def test_object_content_is_sanitized_and_a_document_without_compiled_html_is_ren
     assert (second["name"], second["url"]) == ("Second", None)
     # RD21: the object has the summary (here the title, because the document has no extraction) and the share link, never the body. The second document has no share, so it has no link.
     assert second["content"] == "<p>Second</p>" and "body" not in second["content"]
-    assert set(second) == {"public_id", "actor_public_id", "type", "name", "summary", "content", "name_language", "content_language", "url", "published_at", "updated_at", "likes", "shares", "rendition_of", "template", "template_version", "body_hash", "source_key", "source_id_version", "plus_ones", "plus_one_servers", "plus_one_score", "portable_did", "portable_path"}
+    assert set(second) == {"public_id", "actor_public_id", "type", "name", "summary", "content", "name_language", "content_language", "url", "published_at", "updated_at", "likes", "shares", "rendition_of", "template", "template_version", "body_hash", "source_key", "source_id_version", "plus_ones", "plus_one_servers", "plus_one_score", "portable_did", "portable_path", "translations"}
 
 
 def test_object_name_is_the_title_of_the_rendition_body_and_summary_is_the_escaped_abstract(internal):
@@ -1087,7 +1088,7 @@ def test_object_name_is_the_title_of_the_rendition_body_and_summary_is_the_escap
         conn.close()
     record = internal.get(f"/objects/{SECOND_OBJECT_ID}").json()
     assert record["name"] == "Rendition Title of Second"
-    assert (record["name_language"], record["content_language"]) == ("ko", "ko")
+    assert (record["name_language"], record["content_language"]) == (None, None)
     assert record["summary"].startswith("<p>Skill &lt;demand&gt; &amp; supply word") and record["summary"].endswith("word…</p>")
     assert len(record["summary"].removeprefix("<p>").removesuffix("</p>").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")) <= 501
     # The content has the same abstract as its first paragraph.
@@ -1594,3 +1595,33 @@ def test_client_db_v15_persists_and_copies_quote_authorized(tmp_path: Path, monk
         assert copied_item.quote_authorized is False
     finally:
         conn.close()
+
+
+def test_contract_141_authorize_and_kb_fixtures(internal) -> None:
+    """Contract 1.41: authorize-object, kb-inbox-events (Decision 2B), and timeline KB relay agree with fixtures."""
+    from claire.store import client_db, kb_collab
+
+    kb_num = 616412345678901234
+    conn = dbm.connect_existing(internal.settings.db_file)
+    try:
+        conn.execute("INSERT INTO knowledge_bases (id, seq, label, is_personal, is_public, knowledge_type, created_at, updated_at, account_id, number) VALUES (60, 60, 'Shared KB', 0, 1, 'real', 1, 1, NULL, ?)", (kb_num,))
+        kb_collab.add_membership(conn, kb_id=60, account_id=internal.alice, role="member", state="active", now=1.0)
+        conn.execute("INSERT INTO kf_grants (grant_iri, kb_number, actor_iri, domain, published_at, end_time) VALUES ('https://claire.example.com/kf/grants/1', ?, 'https://remote.example/users/carol', 'remote.example', 1.0, 2_000_000_000.0)", (kb_num,))
+        conn.execute("INSERT INTO kf_grants (grant_iri, kb_number, actor_iri, domain, published_at, end_time) VALUES ('https://claire.example.com/kf/grants/2', ?, 'https://remote.example/users/dan', 'remote.example', 1.0, 2_000_000_000.0)", (kb_num,))
+        conn.execute("INSERT INTO kf_received_grants (grant_iri, kb_iri, domain, account_id, published_at, end_time, received_at) VALUES ('https://remote.example/kf/grants/9', 'https://remote.example/ap/kb/1', 'remote.example', ?, 1.0, 2_000_000_000.0, 1.0)", (internal.alice,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    for name in CONTRACT_141_FIXTURES:
+        internal.assert_fixture(name)
+
+    client = client_db.connect_client_existing(client_db.client_db_path(internal.settings.db_file), readonly=True)
+    try:
+        kb_items = client.execute("SELECT object_iri, visibility, target_kb_iri FROM federation_timeline_items WHERE account_id=? AND visibility='kb' ORDER BY id", (internal.alice,)).fetchall()
+        assert [(str(r[0]), str(r[1]), str(r[2])) for r in kb_items] == [
+            ("https://remote.example/notes/kb-1", "kb", f"https://claire.example.com/ap/kb/{kb_num}"),
+            ("https://other.example/notes/kb-9", "kb", "https://remote.example/ap/kb/1"),
+        ]
+    finally:
+        client.close()

@@ -31,13 +31,15 @@ from ..store import plus_ones as plus_ones_store
 from ..store import federation as federation_store
 from ..store import federation_client as client_store
 from ..store import federation_notes as notes_store
+from ..translation import published as published_translations
 from .federation_quote_routes import quoted_object
-from .federation_routes import _error, _json, _not_found, _remote_host, _Sealed, rendition_body_text
+from .federation_routes import _document_language, _error, _json, _not_found, _remote_host, _Sealed, _verified_text_language, rendition_body_text
 
 __all__ = ["ObjectCollectionResponse", "StructuredObjectCollectionResponse", "collection_internal_routes", "known_replies"]
 
 # The source index (Section 5.4 rule 3): a source key, and the documents of one answer (the newest publications first).
 _SOURCE_KEY_RE = re.compile(r"[0-9a-f]{64}")
+_LANG_TAG_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$")
 SOURCE_INDEX_DOCUMENTS_MAX = 50
 
 # The largest cursor of a page: the offset of replies before the page.
@@ -233,6 +235,18 @@ def collection_internal_routes(
             if document is None or not source:
                 return _not_found()
             compiled = (document["detail_html"] if rendition is None or rendition.primary else rendition.detail_html) or ""
+            body_lang = _verified_text_language(source, _document_language(document))
+            body_translations = published_translations.published_object_translations(store.conn, client, origin=canonical, public_id=public_id, part="body")
+            manifest = [
+                {
+                    "type": "Translation",
+                    "inLanguage": tr["language"],
+                    "translator": [tr["translator_iri"]],
+                    "sourceUpdated": tr["source_updated"],
+                    "url": tr["url"],
+                }
+                for tr in body_translations
+            ]
         finally:
             client.close()
             store.conn.close()
@@ -244,8 +258,70 @@ def collection_internal_routes(
             writer.commit()
         finally:
             writer.close()
-        body = object_collections.rendition_body_document(f"{object_iri}/body", object_iri, html=nh3.clean(compiled), source=source, body_hash=hashlib.sha256(source.encode("utf-8")).hexdigest())
+        body = object_collections.rendition_body_document(
+            f"{object_iri}/body",
+            object_iri,
+            html=nh3.clean(compiled),
+            source=source,
+            body_hash=hashlib.sha256(source.encode("utf-8")).hexdigest(),
+            language=body_lang,
+            translations=manifest,
+        )
         return _json(ObjectCollectionResponse(document=body))
+
+    def rendition_body_translation(request: Request) -> Response:
+        """``GET /objects/{public_id}/body/translations/{lang}?signer=...``: a stored translated rendition body for another Claire server (FNU6 Lane B, contract 1.41). Never translates on demand."""
+        try:
+            public_id = ids.parse_public_id(request.path_params["public_id"])
+        except ValueError:
+            return _not_found()
+        raw_lang = str(request.path_params.get("lang", ""))
+        if not _LANG_TAG_RE.fullmatch(raw_lang):
+            return _not_found()
+        query = request.query_params
+        signer = query.get("signer")
+        if set(query) - {"signer"} or (signer is not None and not 0 < len(signer) <= 2048):
+            return _error(400, "invalid_request")
+        canonical = origin()
+        store = open_store()
+        client = open_client()
+        try:
+            if not knowledge_access.collection_access(store.conn, signer=signer, origin=canonical).allowed:
+                return _not_found()
+            if quoted_object(store.conn, client, public_id, actor_ids=actor_account_ids(store)) is None:
+                return _not_found()
+            owning = federation_store.owning_object(store.conn, public_id)
+            if owning is None or owning[0].withdrawn_at is not None:
+                return _not_found()
+            obj, rendition_object = owning
+            owner = _owner_account(store, obj.account_id)
+            rendition_path = obj.portable_path if rendition_object is None else None
+            object_iri = portable.object_portable_iri(canonical, public_id, portable_did=owner.portable_did, portable_path=rendition_path)
+            template = PRIMARY_RENDITION_TEMPLATE if rendition_object is None else rendition_object.template
+            rendition = renditions_store.get_rendition(store.conn, obj.document_id, obj.kb_id, template)
+            document = dbm.get_document_row(store.conn, obj.document_id, kb_id=obj.kb_id)
+            source = rendition_body_text(document, rendition)
+            if document is None or not source:
+                return _not_found()
+            found_tr = published_translations.published_body_translation(store.conn, client, origin=canonical, public_id=public_id, target_language=raw_lang)
+            if found_tr is None:
+                return _not_found()
+            body_hash = hashlib.sha256(source.encode("utf-8")).hexdigest()
+            doc = object_collections.rendition_body_translation_document(
+                f"{object_iri}/body/translations/{found_tr['language']}",
+                object_iri,
+                language=str(found_tr["language"]),
+                body_hash=body_hash,
+                translator_iri=str(found_tr["translator_iri"]),
+                source_updated=str(found_tr["source_updated"]),
+                html=str(found_tr["content_html"]),
+                name=found_tr["name"],
+                summary=found_tr["summary"],
+            )
+            return _json(ObjectCollectionResponse(document=doc))
+        finally:
+            client.close()
+            store.conn.close()
 
     def source_index(request: Request) -> Response:
         """``GET /sources/{source_key}?signer=...``: the source index of this server for the server actor of another Claire server (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.4 rule 3, KS1): an ``OrderedCollection`` of the published rendition objects (document objects and rendition objects) of the documents with this source key. A withdrawn object is not published and is not in the index. Each refusal is the same 404."""
@@ -284,4 +360,9 @@ def collection_internal_routes(
             store.conn.close()
         return _json(ObjectCollectionResponse(document=object_collections.source_index(f"{canonical}/ap/sources/{key}", items)))
 
-    return [Route("/objects/{public_id}/collections/{name}", object_collection, methods=["GET"]), Route("/objects/{public_id}/body", rendition_body, methods=["GET"]), Route("/sources/{source_key}", source_index, methods=["GET"])]
+    return [
+        Route("/objects/{public_id}/collections/{name}", object_collection, methods=["GET"]),
+        Route("/objects/{public_id}/body", rendition_body, methods=["GET"]),
+        Route("/objects/{public_id}/body/translations/{lang}", rendition_body_translation, methods=["GET"]),
+        Route("/sources/{source_key}", source_index, methods=["GET"]),
+    ]

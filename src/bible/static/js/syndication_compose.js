@@ -19,19 +19,21 @@
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const $ = (id) => document.getElementById(id);
   const MF = window.ClaireMentionField || null;
-  // The mention field of the dialog (made in init).
+  // The mention field of the dialog (made in init), and the DM recipient field.
   let mentionField = null;
+  let directField = null;
 
   const AVAILABLE = cfg.authScope === "owner";
   const MAX_MEDIA = 4;
-  const KNOWN_ERRORS = ["not_actor", "empty_content", "content_too_long", "summary_too_long", "too_many_mentions", "too_many_tags", "invalid_language", "invalid_mention", "blocked_domain", "item_not_found", "note_not_found", "invalid_quote_policy", "unsupported_media_type", "invalid_image", "invalid_media_file", "file_too_large", "invalid_alt_text", "too_many_attachments", "mixed_media_kinds", "media_not_ready", "media_not_found", "media_processor_unavailable", "transcode_failed", "media_processing_timeout", "media_processing_failed", "poll_with_media", "invalid_poll", "invalid_poll_options", "invalid_poll_expiry"];
+  const KNOWN_ERRORS = ["not_actor", "empty_content", "content_too_long", "summary_too_long", "too_many_mentions", "too_many_tags", "invalid_language", "invalid_mention", "blocked_domain", "item_not_found", "note_not_found", "invalid_quote_policy", "invalid_visibility", "invalid_kb_target", "kb_access_denied", "visibility_ceiling", "non_member_mention", "direct_recipients_required", "invalid_recipient", "quote_not_public", "boost_not_public", "unsupported_media_type", "invalid_image", "invalid_media_file", "file_too_large", "invalid_alt_text", "too_many_attachments", "mixed_media_kinds", "media_not_ready", "media_not_found", "media_processor_unavailable", "transcode_failed", "media_processing_timeout", "media_processing_failed", "poll_with_media", "invalid_poll", "invalid_poll_options", "invalid_poll_expiry"];
   const QUOTE_ERRORS = ["quote_not_found", "invalid_state", "object_not_found", "quote_always_permitted"];
   const QUOTE_STATES = ["pending", "approved", "refused", "revoked"];
+  const VISIBILITIES = ["public", "followers", "direct", "kb"];
   // mode: "new", "reply", "quote", or "edit". item: the item of a reply, of a quote, or of an edit.
-  const S = { mode: "new", item: null, busy: false, uploading: false, media: [], pollTimer: null, pollGen: 0, pollActive: false, pollOptions: ["", ""], pollExpiry: 86400, pollMultiple: false, opener: null, confirmDeleteId: null };
+  const S = { mode: "new", item: null, busy: false, uploading: false, media: [], pollTimer: null, pollGen: 0, pollActive: false, pollOptions: ["", ""], pollExpiry: 86400, pollMultiple: false, opener: null, confirmDeleteId: null, kbTargets: [], kbLoaded: false, kbLoading: false, lockedKbIri: null, lockedKbLabel: null };
   // The quote requests of remote actors: requests wait for the owner, authorizations are approved.
   const Q = { requests: [], authorizations: [], pending: 0, busy: false, confirmRevokeId: null };
-  let hooks = { findItem: () => null, applyItem: () => {}, renderClient: () => {}, refresh: () => {}, removed: () => {}, ticker: () => {}, selectItem: () => {} };
+  let hooks = { findItem: () => null, applyItem: () => {}, renderClient: () => {}, refresh: () => {}, removed: () => {}, ticker: () => {}, selectItem: () => {}, ownActor: () => null };
 
   async function api(method, path, body) {
     const init = { method, headers: { Accept: "application/json" }, credentials: "same-origin" };
@@ -47,8 +49,186 @@
   function errorText(result) {
     const code = result.data && result.data.error;
     if (QUOTE_ERRORS.includes(code)) return tr(`synd.quote.error.${code}`);
-    if (KNOWN_ERRORS.includes(code)) return tr(`synd.compose.error.${code}`, { limit: (result.data && result.data.limit) || "" });
+    if (KNOWN_ERRORS.includes(code)) {
+      return tr(`synd.compose.error.${code}`, {
+        limit: (result.data && result.data.limit) || "",
+        handle: (result.data && result.data.handle) || "",
+        recipient: (result.data && result.data.recipient) || ""
+      });
+    }
     return tr("synd.error.request", { error: String(code || `HTTP ${result.status}`) });
+  }
+
+  function iriHost(iri) {
+    return String(iri || "").replace(/^https?:\/\//i, "").replace(/[/?#].*$/, "");
+  }
+
+  function isOwnActorHandle(handle) {
+    const actor = hooks.ownActor && hooks.ownActor();
+    if (!actor || !actor.handle || !handle) return false;
+    return String(actor.handle).toLowerCase() === String(handle).toLowerCase();
+  }
+
+  function worldviewLabel(kind) {
+    if (kind === "real") return tr("synd.compose.kb_worldview_real");
+    if (kind === "fictional") return tr("synd.compose.kb_worldview_fictional");
+    return "";
+  }
+
+  function renderKbTargets() {
+    const select = $("note-compose-kb");
+    const meta = $("note-compose-kb-meta");
+    if (!select) return;
+    if (S.kbLoading) {
+      select.innerHTML = `<option value="" disabled selected>${esc(tr("synd.compose.kb_loading"))}</option>`;
+      select.disabled = true;
+      if (meta) meta.replaceChildren();
+      return;
+    }
+    const items = Array.isArray(S.kbTargets) ? S.kbTargets.slice() : [];
+    if (S.lockedKbIri && !items.some((t) => String(t.iri) === String(S.lockedKbIri))) {
+      items.unshift({
+        iri: S.lockedKbIri,
+        label: S.lockedKbLabel || iriHost(S.lockedKbIri) || S.lockedKbIri,
+        domain: iriHost(S.lockedKbIri),
+        is_local: iriHost(S.lockedKbIri) === window.location.host,
+        knowledge_type: null
+      });
+    }
+    if (!items.length) {
+      select.innerHTML = `<option value="" disabled selected>${esc(tr("synd.compose.kb_empty"))}</option>`;
+      select.disabled = true;
+      if (meta) meta.innerHTML = `<span class="synd-note">${esc(tr("synd.compose.kb_empty"))}</span>`;
+      return;
+    }
+    const prev = S.lockedKbIri || select.value;
+    select.innerHTML = items.map((t) => {
+      const scope = t.is_local ? tr("synd.compose.kb_scope_local") : tr("synd.compose.kb_scope_remote");
+      const wv = worldviewLabel(t.knowledge_type);
+      const suffix = [scope, t.domain || "", wv].filter(Boolean).join(" · ");
+      return `<option value="${esc(t.iri)}">${esc(t.label)}${suffix ? ` (${esc(suffix)})` : ""}</option>`;
+    }).join("");
+    if (prev && items.some((t) => String(t.iri) === String(prev))) {
+      select.value = prev;
+    }
+    select.disabled = S.mode === "edit" || Boolean(S.lockedKbIri);
+    renderSelectedKbMeta();
+  }
+
+  function renderSelectedKbMeta() {
+    const select = $("note-compose-kb");
+    const meta = $("note-compose-kb-meta");
+    if (!select || !meta) return;
+    const chosen = (S.kbTargets || []).find((t) => String(t.iri) === String(select.value))
+      || (S.lockedKbIri && String(select.value) === String(S.lockedKbIri)
+        ? { iri: S.lockedKbIri, domain: iriHost(S.lockedKbIri), is_local: iriHost(S.lockedKbIri) === window.location.host, knowledge_type: null }
+        : null);
+    if (!chosen) { meta.replaceChildren(); return; }
+    const scope = chosen.is_local ? tr("synd.compose.kb_scope_local") : tr("synd.compose.kb_scope_remote");
+    const wv = worldviewLabel(chosen.knowledge_type);
+    const domainPart = chosen.domain ? `${scope} · ${chosen.domain}` : scope;
+    meta.innerHTML = `<span class="tt-link-dot ${chosen.is_local ? "linked" : "unlinked"}">${esc(domainPart)}</span>`
+      + (wv ? `<span class="tt-link-dot unlinked">${esc(wv)}</span>` : "");
+  }
+
+  async function loadKbTargets(force) {
+    if (!AVAILABLE || S.kbLoading || (S.kbLoaded && !force)) return;
+    S.kbLoading = true;
+    renderKbTargets();
+    const result = await api("GET", "/api/federation/kb-targets").catch(() => ({ ok: false, data: {} }));
+    S.kbLoading = false;
+    if (result.ok && result.data && Array.isArray(result.data.targets)) {
+      S.kbTargets = result.data.targets;
+      S.kbLoaded = true;
+    }
+    renderKbTargets();
+  }
+
+  function syncVisibilityUi() {
+    const visSelect = $("note-compose-visibility");
+    const vis = VISIBILITIES.includes(visSelect && visSelect.value) ? visSelect.value : "public";
+    const directWrap = $("note-compose-direct-wrap");
+    const kbWrap = $("note-compose-kb-wrap");
+    const qpWrap = $("note-compose-quote-policy-wrap");
+    const qpSelect = $("note-compose-quote-policy");
+    const audienceNote = $("note-compose-audience-note");
+    if (directWrap) directWrap.hidden = vis !== "direct" || S.mode === "edit";
+    if (kbWrap) kbWrap.hidden = vis !== "kb";
+    if (qpWrap) qpWrap.hidden = vis !== "public";
+    if (qpSelect) qpSelect.disabled = vis !== "public";
+    if (audienceNote) audienceNote.textContent = tr(`synd.compose.note.${vis}`);
+    if (vis === "kb") {
+      if (!S.kbLoaded && !S.kbLoading) loadKbTargets(false);
+      else renderKbTargets();
+    }
+  }
+
+  function applyAudienceDefaults(mode, item, note) {
+    const visSelect = $("note-compose-visibility");
+    const ceilingHint = $("note-compose-ceiling-hint");
+    S.lockedKbIri = null;
+    S.lockedKbLabel = null;
+    if (directField) directField.clear();
+    if (!visSelect) return;
+    Array.from(visSelect.options).forEach((opt) => { opt.disabled = false; });
+    visSelect.disabled = false;
+    if (ceilingHint) { ceilingHint.hidden = true; ceilingHint.textContent = ""; }
+    if (mode === "edit" && note) {
+      const vis = VISIBILITIES.includes(note.visibility) ? note.visibility : "public";
+      visSelect.value = vis;
+      visSelect.disabled = true;
+      if (vis === "kb") {
+        S.lockedKbIri = note.target_kb_iri || null;
+        S.lockedKbLabel = note.target_kb_label || null;
+      }
+      if (vis !== "public" && ceilingHint) {
+        ceilingHint.textContent = tr("synd.compose.ceiling.edit");
+        ceilingHint.hidden = false;
+      }
+    } else if (mode === "reply" && item) {
+      const parentVis = VISIBILITIES.includes(item.visibility) ? item.visibility : "public";
+      if (parentVis === "direct") {
+        visSelect.value = "direct";
+        Array.from(visSelect.options).forEach((opt) => { opt.disabled = opt.value !== "direct"; });
+        visSelect.disabled = true;
+        if (ceilingHint) {
+          ceilingHint.textContent = tr("synd.compose.ceiling.direct");
+          ceilingHint.hidden = false;
+        }
+        if (directField) {
+          if (item.author && item.author.handle && !isOwnActorHandle(item.author.handle)) directField.add(item.author.handle);
+          if (item.note && Array.isArray(item.note.mentions)) {
+            item.note.mentions.forEach((h) => { if (h && !isOwnActorHandle(h)) directField.add(h); });
+          }
+          if (Array.isArray(item.lead_mentions)) {
+            item.lead_mentions.forEach((m) => { if (m && m.label && !isOwnActorHandle(m.label)) directField.add(m.label); });
+          }
+        }
+      } else if (parentVis === "kb") {
+        visSelect.value = "kb";
+        Array.from(visSelect.options).forEach((opt) => { opt.disabled = opt.value !== "kb"; });
+        visSelect.disabled = true;
+        S.lockedKbIri = item.target_kb_iri || (item.note && item.note.target_kb_iri) || null;
+        S.lockedKbLabel = item.target_kb_label || (item.note && item.note.target_kb_label) || null;
+        if (ceilingHint) {
+          ceilingHint.textContent = tr("synd.compose.ceiling.kb", { kb: S.lockedKbLabel || iriHost(S.lockedKbIri) || "" });
+          ceilingHint.hidden = false;
+        }
+        loadKbTargets(true);
+      } else if (parentVis === "followers") {
+        visSelect.value = "followers";
+        Array.from(visSelect.options).forEach((opt) => { opt.disabled = opt.value !== "followers" && opt.value !== "direct"; });
+        if (ceilingHint) {
+          ceilingHint.textContent = tr("synd.compose.ceiling.followers");
+          ceilingHint.hidden = false;
+        }
+      } else {
+        visSelect.value = "public";
+      }
+    } else {
+      visSelect.value = "public";
+    }
+    syncVisibilityUi();
   }
 
   // --- Controls of one own note ---------------------------------------------
@@ -241,6 +421,7 @@
     // The quote policy of the note (design Section 5.4 rule 6): the default of a note is "public".
     const policy = $("note-compose-quote-policy");
     if (policy) policy.value = note && note.quote_policy ? note.quote_policy : "public";
+    applyAudienceDefaults(mode, item, note);
     const sens = $("note-compose-sensitive");
     if (sens) sens.checked = Boolean(note && note.sensitive);
     stopMediaPolling();
@@ -565,6 +746,29 @@
       return;
     }
     if (mentionField && !mentionField.commit()) return;
+    const visSelect = $("note-compose-visibility");
+    const vis = VISIBILITIES.includes(visSelect && visSelect.value) ? visSelect.value : "public";
+    let directRecipients = [];
+    let targetKbIri = "";
+    if (S.mode !== "edit") {
+      if (vis === "direct") {
+        if (directField && !directField.commit()) return;
+        directRecipients = directField ? directField.handles() : [];
+        if (!directRecipients.length) {
+          const msgEl = $("note-compose-msg");
+          if (msgEl) msgEl.textContent = tr("synd.compose.error.direct_recipients_required");
+          if (directField) directField.focus();
+          return;
+        }
+      } else if (vis === "kb") {
+        targetKbIri = ($("note-compose-kb") && $("note-compose-kb").value) || S.lockedKbIri || "";
+        if (!targetKbIri) {
+          const msgEl = $("note-compose-msg");
+          if (msgEl) msgEl.textContent = tr("synd.compose.error.invalid_kb_target");
+          return;
+        }
+      }
+    }
     const content = composedContent();
     const summary = $("note-compose-summary").value.trim();
     const language = $("note-compose-language").value.trim();
@@ -587,7 +791,7 @@
       const note = S.item.note;
       const body = { content, summary: summary || null };
       if (language) body.language = language;
-      if (policy) body.quote_policy = policy;
+      if (policy && (!note.visibility || note.visibility === "public")) body.quote_policy = policy;
       if (sensitive || note.sensitive) body.sensitive = sensitive;
       if (mediaIds.length || (Array.isArray(note.media) && note.media.length)) {
         body.media_ids = mediaIds;
@@ -598,7 +802,10 @@
       const body = { content };
       if (summary) body.summary = summary;
       if (language) body.language = language;
-      if (policy) body.quote_policy = policy;
+      if (policy && vis === "public") body.quote_policy = policy;
+      if (vis !== "public") body.visibility = vis;
+      if (vis === "direct") body.direct_recipients = directRecipients;
+      if (vis === "kb") body.target_kb_iri = targetKbIri;
       if (sensitive) body.sensitive = true;
       if (mediaIds.length) {
         body.media_ids = mediaIds;
@@ -668,6 +875,18 @@
     ensureComposeMediaControls();
     const mentionHost = $("note-compose-mentions");
     if (MF && mentionHost && AVAILABLE && !mentionField) mentionField = MF.create({ host: mentionHost, t: tr, onChange: () => { updateCount(); $("note-compose-msg").textContent = ""; } });
+    const directHost = $("note-compose-direct-mentions");
+    if (MF && directHost && AVAILABLE && !directField) {
+      directField = MF.create({ host: directHost, t: tr, onChange: () => { $("note-compose-msg").textContent = ""; } });
+      directField.element.className = "synd-direct-field";
+      const labelEl = directField.element.querySelector(".mention-field-label");
+      if (labelEl) labelEl.textContent = tr("synd.compose.direct_recipients_label");
+      directField.input.placeholder = tr("synd.compose.direct_recipients_placeholder");
+    }
+    const visSelect = $("note-compose-visibility");
+    if (visSelect) visSelect.addEventListener("change", () => { $("note-compose-msg").textContent = ""; syncVisibilityUi(); });
+    const kbSelect = $("note-compose-kb");
+    if (kbSelect) kbSelect.addEventListener("change", () => { $("note-compose-msg").textContent = ""; renderSelectedKbMeta(); });
     const button = $("btn-note-new");
     if (button) {
       button.hidden = !AVAILABLE;

@@ -35,7 +35,11 @@
         "in_reply_to": "https://claire.example.com/ap/objects/816412345678901234",
         "quote": null,
         "quote_authorized": null,
-        "poll": null
+        "poll": null,
+        "visibility": "public",
+        "target_kb_iri": null,
+        "direct_recipients": [],
+        "translations": []
       },
       "parents": [],
       "actor_type": "Person",
@@ -43,6 +47,7 @@
         "https://claire.example.com/ap/actors/116412345678901234"
       ],
       "in_reply_to": "https://claire.example.com/ap/objects/816412345678901234",
+      "relayed_by_kb_iri": null,
       "verified_by": "http-signature"
     }
   },

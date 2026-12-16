@@ -11,6 +11,9 @@ export const OBJECT_COLLECTION_PATH = /^\/ap\/objects\/([1-9][0-9]{0,18})\/(rend
 // The body of a rendition (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.5, phase E4b): only for the server actor of another Claire server, with a valid HTTP signature.
 export const RENDITION_BODY_PATH = /^\/ap\/objects\/([1-9][0-9]{0,18})\/body$/;
 
+// A translated rendition body (FNU6 Lane B, contract 1.41): only for the server actor of another Claire server, with a valid HTTP signature.
+export const RENDITION_BODY_TRANSLATION_PATH = /^\/ap\/objects\/([1-9][0-9]{0,18})\/body\/translations\/([A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3})$/;
+
 // The source index (Section 5.4 rule 3, phase E5a): the published rendition objects of this server for one source key, only for the server actor of another Claire server.
 export const SOURCE_INDEX_PATH = /^\/ap\/sources\/([0-9a-f]{64})$/;
 

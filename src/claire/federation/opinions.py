@@ -112,7 +112,7 @@ def _local_replies(client: sqlite3.Connection, conn: sqlite3.Connection, parents
     host = handle_host or urlsplit(origin).netloc
     for start in range(0, len(parents), 500):
         part = parents[start:start + 500]
-        rows = client.execute(f"SELECT public_id, account_id, in_reply_to_iri FROM federation_notes WHERE in_reply_to_iri IN ({', '.join('?' for _ in part)}) AND deleted_at IS NULL ORDER BY public_id", part).fetchall()
+        rows = client.execute(f"SELECT public_id, account_id, in_reply_to_iri FROM federation_notes WHERE in_reply_to_iri IN ({', '.join('?' for _ in part)}) AND deleted_at IS NULL AND visibility='public' ORDER BY public_id", part).fetchall()
         for public_id, account_id, parent in rows:
             if int(account_id) not in actor_ids:
                 continue
@@ -142,7 +142,7 @@ def own_post(conn: sqlite3.Connection, client: sqlite3.Connection, public_id: in
             return ("rendition", int(obj.account_id), float(rendition.created_at))
         return ("document", int(obj.account_id), float(obj.published_at))
     note = notes_store.get_note(client, public_id)
-    if note is not None and note.deleted_at is None:
+    if note is not None and note.deleted_at is None and note.visibility == "public":
         return ("note", int(note.account_id), float(note.published_at))
     return None
 
@@ -228,7 +228,7 @@ def active_objects(conn: sqlite3.Connection, client: sqlite3.Connection, *, orig
     def seen(number: int, at: float) -> None:
         last[number] = max(at, last.get(number, at))
 
-    for iri, at in client.execute("SELECT in_reply_to_iri, MAX(received_at) FROM federation_timeline_items WHERE (substr(in_reply_to_iri, 1, ?)=? OR substr(in_reply_to_iri, 1, ?)=?) AND received_at>=? GROUP BY in_reply_to_iri", (len(prefix), prefix, len(gw_prefix), gw_prefix, since)).fetchall():
+    for iri, at in client.execute("SELECT in_reply_to_iri, MAX(received_at) FROM federation_timeline_items WHERE visibility='public' AND (substr(in_reply_to_iri, 1, ?)=? OR substr(in_reply_to_iri, 1, ?)=?) AND received_at>=? GROUP BY in_reply_to_iri", (len(prefix), prefix, len(gw_prefix), gw_prefix, since)).fetchall():
         local_pid = portable.local_object_public_id(conn, origin, str(iri), client_conn=client)
         if local_pid is not None:
             seen(local_pid, float(at))

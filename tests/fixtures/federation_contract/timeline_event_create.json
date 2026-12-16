@@ -47,12 +47,17 @@
         "in_reply_to": null,
         "quote": null,
         "quote_authorized": null,
-        "poll": null
+        "poll": null,
+        "visibility": "public",
+        "target_kb_iri": null,
+        "direct_recipients": [],
+        "translations": []
       },
       "parents": [],
       "actor_type": "Person",
       "mentioned": [],
       "in_reply_to": null,
+      "relayed_by_kb_iri": null,
       "verified_by": "http-signature"
     }
   },

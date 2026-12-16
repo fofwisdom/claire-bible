@@ -79,7 +79,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
     def _public_note_object(conn: Any, client: Any, number: int) -> tuple[notes_store.Note, accounts_store.Account] | None:
         """Return a non-deleted public note and its active actor author, or ``None``."""
         note = notes_store.get_note(client, number)
-        if note is None or note.deleted_at is not None:
+        if note is None or note.deleted_at is not None or note.visibility != "public":
             return None
         author = _actor(conn, note.account_id)
         return None if author is None else (note, author)
@@ -100,7 +100,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             if parent_num is None:
                 return False
             parent_note = notes_store.get_note(client, parent_num)
-            if parent_note is None or parent_note.deleted_at is not None:
+            if parent_note is None or parent_note.deleted_at is not None or parent_note.visibility != "public":
                 return False
             parent_iri = parent_note.in_reply_to_iri
         return False
@@ -152,7 +152,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 return None
         else:
             note = notes_store.get_note(client, number)
-            if note is None or note.deleted_at is not None:
+            if note is None or note.deleted_at is not None or note.visibility != "public":
                 return None
             author = _actor(conn, note.account_id)
             if author is None or not _note_in_thread(conn, client, note, iri, visible_targets={object_iri, *visible_opinions}, hidden_targets=hidden_targets):

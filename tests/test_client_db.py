@@ -147,3 +147,53 @@ def test_v8_removes_the_account_retention_table_and_keeps_the_other_rows(tmp_pat
     assert "removed 1 account retention values" in caplog.text
     # A second open changes nothing (A3).
     client_db.connect_client_db(path).close()
+
+
+def test_v25_migration_adds_visibility_and_translation_tables_and_purges(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Version 25 adds visibility/KB columns, timeline indexes, and Wave 3 translation tables, and purge cleans them."""
+    db_path = tmp_path / "claire.db"
+    conn = dbm.connect(db_path)
+    dbm.init_db(conn)
+    path = client_db.client_db_path(db_path)
+    with monkeypatch.context() as m:
+        m.setattr(client_db, "CLIENT_SCHEMA_VERSION", 24)
+        m.setattr(client_db, "_migrate_v25", lambda c: None)
+        c = client_db.connect_client_db(path)
+        c.execute("INSERT INTO federation_notes (public_id, account_id, content_text, content_html, published_at, updated_at) VALUES (1001, 1, 'hi', '<p>hi</p>', 1.0, 1.0)")
+        c.execute("INSERT INTO federation_timeline_items (account_id, object_iri, object_type, author_iri, author_json, content_html, received_at) VALUES (1, 'https://r.example/n/1', 'Note', 'https://r.example/u/a', '{}', '<p>hi</p>', 1.0)")
+        c.commit()
+        c.close()
+
+    for _ in range(2):
+        c = client_db.connect_client_db(path)
+        try:
+            assert client_db.stored_client_version(c) == 25
+            note_cols = {r[1] for r in c.execute("PRAGMA table_info(federation_notes)")}
+            assert {"visibility", "target_kb_id", "target_kb_iri", "direct_recipients_json"} <= note_cols
+            tl_cols = {r[1] for r in c.execute("PRAGMA table_info(federation_timeline_items)")}
+            assert {"visibility", "target_kb_iri", "direct_recipients_json"} <= tl_cols
+            st_cols = {r[1] for r in c.execute("PRAGMA table_info(stored_translations)")}
+            assert "source_updated_at" in st_cols
+            assert {"private_translations", "remote_object_translations"} <= _tables(c)
+            idx_names = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+            assert {"idx_federation_timeline_visibility", "idx_federation_timeline_kb"} <= idx_names
+            assert tuple(c.execute("SELECT visibility, direct_recipients_json FROM federation_notes WHERE public_id=1001").fetchone()) == ("public", "[]")
+        finally:
+            c.close()
+
+    c = client_db.connect_client_existing(path)
+    try:
+        for aid, scope in ((1, "account:1"), (2, "account:2")):
+            c.execute("INSERT INTO private_translations (account_id, object_iri, part, target_language, source_hash, texts_json, characters, created_at, last_used_at) VALUES (?, 'https://r.example/n/1', 'body', 'en', 'h', '[]', 2, 1.0, 1.0)", (aid,))
+            c.execute("INSERT INTO remote_object_translations (scope_key, object_iri, target_language, origin, updated_at) VALUES (?, 'https://r.example/n/1', 'en', 'fep22cd', 1.0)", (scope,))
+        c.commit()
+    finally:
+        c.close()
+    assert client_db.purge_account_of_claire_db(conn, 2) is True
+    conn.close()
+    c = client_db.connect_client_existing(path, readonly=True)
+    try:
+        assert [r[0] for r in c.execute("SELECT account_id FROM private_translations")] == [1]
+        assert [r[0] for r in c.execute("SELECT scope_key FROM remote_object_translations")] == ["account:1"]
+    finally:
+        c.close()
