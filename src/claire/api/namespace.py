@@ -17,7 +17,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
-from urllib.parse import parse_qs, quote
+from urllib.parse import quote
 
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse, Response
@@ -145,8 +145,6 @@ _KB_SEGMENT = "/kb/"
 # Location에 다시 실을 때 인코딩하지 않는 문자. ``%``는 넣지 않는다(디코딩된 경로를 다시 인코딩하므로 ``%25``가 되어야 한다).
 _PATH_SAFE = "/:@!$&'()*+,;=-._~"
 _QUERY_SAFE = _PATH_SAFE + "%?"
-# 네트워크 모드 루트 ``GET /``에서 관리자 네임스페이스로 옮길 SPA 상태 쿼리(O8, §6.2)
-_SPA_QUERY_KEYS = frozenset({"doc", "node", "theme"})
 
 
 def _valid_username(name: str) -> bool:
@@ -305,11 +303,6 @@ class PrefixParserMiddleware:
 # --- 2단계: 계정·테마 판정 (§6.3) -----------------------------------------
 
 
-def _spa_query(query_string: bytes) -> bool:
-    query = parse_qs(query_string.decode("latin-1"), keep_blank_values=True)
-    return any(key in query for key in _SPA_QUERY_KEYS)
-
-
 @dataclass(frozen=True, slots=True)
 class _Outcome:
     namespace: ResolvedNamespace
@@ -421,17 +414,8 @@ class NamespaceResolverMiddleware:
                 ResolvedNamespace(mode, accounts_store.ADMIN_ACCOUNT_ID, None, None, "", False),
                 public_id=self._admin_public_id(),
             )
-        # 네트워크 모드: 디렉터리 화면은 P3(O8). SPA 상태 쿼리가 있으면 관리자 네임스페이스로 옮긴다(§4.3-2).
-        query_string = scope.get("query_string", b"") or b""
-        if not _spa_query(query_string):
-            return _not_found()
-        try:
-            admin = self.directory.admin()
-        except accounts_store.AccountNotFound:
-            return _not_found()
-        if admin.username is None:
-            return _not_found()
-        return _redirect(_location(f"/@{admin.username}/", query_string))
+        # 네트워크 모드: 디렉터리 화면은 P3(O8).
+        return _not_found()
 
     def _namespaced(
         self,
@@ -460,8 +444,7 @@ class NamespaceResolverMiddleware:
                 return _not_found()
             # Decision GD8: each active account with a USERNAME opens ``/@{username}/...`` in network mode regardless of ``profile_public``; ``profile_public`` controls only directory listing, ActivityPub ``discoverable``, and search indexing.
         elif parsed.theme_number is not None:
-            # Old link ``/themes/{number}/…`` with the number of a knowledge base (design Section 7): 308 only.
-            return self._old_theme_link(mode, parsed, principal, query_string)
+            return self._theme_page(mode, parsed, query_string)
         elif mode == "network" and not any_surface:
             # N3: 접두 없는 namespaced는 자격증명 계정. 익명은 CLAIRE_ANONYMOUS_READONLY=1이어도 404.
             if principal.account_id is None:
@@ -474,8 +457,7 @@ class NamespaceResolverMiddleware:
                 return _not_found()
 
         if parsed.theme_number is not None:
-            # Old link ``/@{u}/themes/{number}/…`` (design Section 7): 308 only.
-            return self._old_theme_link(mode, parsed, principal, query_string)
+            return _not_found()
         if any_surface:
             # 접두를 검증한 뒤 무시한다(존재를 숨기는 404는 위에서 같다).
             return self._any_outcome(mode, principal, has_prefix=bool(parsed.prefix))
@@ -535,26 +517,26 @@ class NamespaceResolverMiddleware:
             ga_measurement_id=str(getattr(kb, "ga_measurement_id", "") or ""),
         )
 
-    def _old_theme_link(self, mode: ServerMode, parsed: ParsedPrefix, principal: Principal, query_string: bytes) -> Response:
-        """Old links ``/themes/{number}/…`` and ``/@{u}/themes/{number}/…``: shared → 308 ``/kb/{number}/…``; personal → 308 to its path when readable, else 404."""
-        kb = self.directory.theme_by_number(int(parsed.theme_number or 0))
-        if kb is None:
-            return self._theme_page(mode, parsed, query_string)
-        if kb.is_personal:
-            return self._personal_path(mode, kb, principal, parsed.inner_path, query_string)
-        return _redirect(_location(f"{_KB_SEGMENT}{parsed.theme_number}{parsed.inner_path}", query_string))
+    def _valid_theme_inner_path(self, inner_path: str) -> bool:
+        if inner_path in ("/", "/read", "/graph"):
+            return True
+        for prefix in ("/read/", "/graph/"):
+            if inner_path.startswith(prefix):
+                seg = inner_path[len(prefix):]
+                return bool(seg) and "/" not in seg
+        return False
 
     def _theme_page(self, mode: ServerMode, parsed: ParsedPrefix, query_string: bytes) -> _Outcome | Response:
-        """``/themes/{number}/`` with the number of a theme (design Section 7): the page of the theme, without a namespace account. A merged theme gets 308 to the theme it was merged into; an empty or unknown number gets 404. A theme is not a partition: it has no inner paths, and no ``/@{u}/`` form."""
+        """``/themes/{number}/...``: the theme detail page and fixed workspace paths (``/read``, ``/read/{doc}``, ``/graph``, ``/graph/{entity}``). A merged theme gets 308 preserving the inner path; an unknown or invalid path gets 404."""
         lookup = getattr(self.directory, "theme_route", None)
-        if lookup is None or parsed.username is not None or parsed.inner_path != "/":
+        if lookup is None or parsed.username is not None or not self._valid_theme_inner_path(parsed.inner_path):
             return _not_found()
         route = lookup(int(parsed.theme_number or 0))
         if route is None:
             return _not_found()
         state, merged_into = route
         if state == "merged" and merged_into is not None:
-            return _redirect(_location(f"{_THEMES_SEGMENT}{merged_into}/", query_string))
+            return _redirect(_location(f"{_THEMES_SEGMENT}{merged_into}{parsed.inner_path}", query_string))
         if state != "active":
             return _not_found()
         return _Outcome(ResolvedNamespace(mode, None, None, None, parsed.prefix, True))

@@ -66,7 +66,20 @@ Deno.test("a follow task resolves the handle, sends Follow with the follow ID, a
     // The tasks of the contract fixture: a follow of @carol@remote.example and a reject_follow of erin.
     setAck(2);
     assert.equal(await sidecar.processClientTasks(), 2);
-    assert.deepEqual(fake.clientAcks[0], { id: 1, ...(fixture("client_task_ack").request.body as object) });
+    const ackFixture = fixture("client_task_ack").request.body as { result: string; error_code: string | null; actor: Record<string, unknown> };
+    assert.deepEqual(fake.clientAcks[0], {
+      id: 1,
+      ...ackFixture,
+      actor: {
+        ...ackFixture.actor,
+        handle: "@carol@remote.example",
+        url: null,
+        icon: null,
+        image: null,
+        locked: false,
+        indexable: false,
+      },
+    });
     assert.deepEqual(fake.clientAcks[1], { id: 2, result: "handed_off", error_code: null, actor: null });
 
     const follow = deliveries.find((d) => d.body.type === "Follow");
@@ -176,6 +189,12 @@ Deno.test("block and unblock client tasks send Block with ResolvedActor ack and 
       inbox: "https://remote.example/users/mallory/inbox",
       shared_inbox: "https://remote.example/inbox",
       name: "Mallory",
+      handle: "@mallory@remote.example",
+      url: null,
+      icon: null,
+      image: null,
+      locked: false,
+      indexable: false,
     });
     assert.deepEqual(fake.clientAcks[1], { id: 11, result: "handed_off", error_code: null, actor: null });
 
@@ -275,6 +294,35 @@ Deno.test("vote client task sends Create(Note) with name and inReplyTo to poll a
     assert.equal(voteNote.name, "Red");
     assert.equal(voteNote.inReplyTo, "https://remote.example/notes/poll-1");
     assert.equal(voteNote.to, "https://remote.example/users/carol");
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("follow ackClientTask runs before sending Follow and skips delivery when Claire rejects", async () => {
+  const { fake, sidecar, deliveries, setTasks, restore } = setup();
+  try {
+    let ackCountWhenFollowSent = -1;
+    const baseFetch = globalThis.fetch;
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (request.method === "POST") {
+        ackCountWhenFollowSent = fake.clientAcks.length;
+      }
+      return await baseFetch(request);
+    };
+    setTasks([task(20, "follow", "@carol@remote.example", "20")]);
+    fake.overrides.set(`POST ${PREFIX}/client-tasks/20/ack`, { status: 200, response: { id: 20, status: "handed_off" } });
+    assert.equal(await sidecar.processClientTasks(), 1);
+    assert.equal(ackCountWhenFollowSent, 1);
+    assert.equal(deliveries.length, 1);
+
+    // If Claire rejects the follow ack (e.g. already_following), no Follow is sent.
+    setTasks([task(21, "follow", "@dan@remote.example", "21")]);
+    fake.overrides.set(`POST ${PREFIX}/client-tasks/21/ack`, { status: 200, response: { id: 21, status: "rejected" } });
+    assert.equal(await sidecar.processClientTasks(), 1);
+    assert.equal(deliveries.length, 1);
+    assert.equal(sidecar.outboxCounters.rejected, 1);
   } finally {
     restore();
   }

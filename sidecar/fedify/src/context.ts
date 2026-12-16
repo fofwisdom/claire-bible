@@ -11,7 +11,7 @@ import { backfill, type BackfillStrategy } from "@fedify/backfill";
 import type { Context, DocumentLoader } from "@fedify/fedify";
 import { Object as ASObject } from "@fedify/fedify/vocab";
 import type { ContextTask, InternalApi, TimelineActor, TimelineObject } from "./internal_api.ts";
-import { authorProfile, captureFetchedDocuments, isPost, isPublic, normalObject } from "./timeline.ts";
+import { captureFetchedDocuments, isPost, isPublic, normalObject, timelineAuthorProfile } from "./timeline.ts";
 import { haveSameAuthority, httpHostOf, isSupportedApUrl, portableDidOf } from "./portable.ts";
 import { logError, logWarn } from "./log.ts";
 
@@ -59,10 +59,10 @@ function parseUrl(raw: string): URL | null {
   }
 }
 
-async function resolveAuthor(authorId: URL, authors: Map<string, TimelineActor>, fetchActor: (id: URL) => Promise<ASObject | null>): Promise<TimelineActor> {
+async function resolveAuthor(authorId: URL, authors: Map<string, TimelineActor>, fetchActor: (id: URL) => Promise<ASObject | null>, contextLoader?: DocumentLoader): Promise<TimelineActor> {
   const cached = authors.get(authorId.href);
   if (cached !== undefined) return cached;
-  const author = authorProfile(await fetchActor(authorId), authorId);
+  const author = await timelineAuthorProfile(await fetchActor(authorId), authorId, contextLoader);
   authors.set(authorId.href, author);
   return author;
 }
@@ -151,7 +151,7 @@ export async function walkPosts(startIris: string[], options: ThreadFetchOptions
     const authorId = post.attributionId;
     // The object and its author must share the same authority (origin or DID).
     if (authorId === null || !haveSameAuthority(authorId, id)) continue;
-    const author = await resolveAuthor(authorId, authors, (target) => Promise.resolve(direct.get(target.href) ?? null).then((cached) => cached ?? load(target)));
+    const author = await resolveAuthor(authorId, authors, (target) => Promise.resolve(direct.get(target.href) ?? null).then((cached) => cached ?? load(target)), options.contextLoader);
     const normal = await normalObject(post, author, { documentLoader: boundedLoader, contextLoader: options.contextLoader, verifyPortableObject: options.verifyPortableObject, isBlocked: options.isBlocked, rawObject: capture.rawObjectFor(post) });
     if (typeof normal !== "string") objects.push(normal);
   }
@@ -199,7 +199,7 @@ export async function walkAncestors(startIri: string, options: ThreadFetchOption
     const authorId = post.attributionId;
     const authorHost = authorId !== null ? httpHostOf(authorId) : null;
     if (authorId === null || !haveSameAuthority(authorId, post.id) || (authorHost !== null && await options.isBlocked(authorHost))) break;
-    const author = await resolveAuthor(authorId, authors, load);
+    const author = await resolveAuthor(authorId, authors, load, options.contextLoader);
     const normal = await normalObject(post, author, { documentLoader: boundedLoader, contextLoader: options.contextLoader, verifyPortableObject: options.verifyPortableObject, isBlocked: options.isBlocked, rawObject: capture.rawObjectFor(post) });
     if (typeof normal === "string") break;
     ancestors.push(normal);

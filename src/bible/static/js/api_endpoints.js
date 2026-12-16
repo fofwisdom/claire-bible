@@ -32,7 +32,7 @@
     "me.profile": "/api/me",
     "me.username": "/api/me/username",
     "me.email": "/api/me/email",
-    "me.oauthGrants": "/api/me/oauth/grants",
+    "me.oauthGrants": "/api/v1/me/oauth/grants",
     "admin.accounts": "/api/admin/accounts",
     "admin.accountsEmail": "/api/admin/accounts/email",
     "admin.mcpTelemetry": "/api/admin/mcp/telemetry",

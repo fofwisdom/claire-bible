@@ -28,9 +28,9 @@ SURFACE_HELPERS = {"_root": "root", "_system": "system", "_namespaced": "namespa
 COLLECTION_KEYS = {("GET", "/kb"), ("HEAD", "/kb"), ("GET", "/themes"), ("HEAD", "/themes")}
 
 ROOT = {"/"}
-ANY = {"/providers", "/providers/test", "/providers/check", "/limits", "/ingest-limits",
-       "/me", "/api/me", "/api/me/password", "/api/me/username", "/api/me/email", "/api/invites", "/api/me/provider-keys", "/api/me/provider-keys/verify",
-       "/api/me/identities", "/api/me/identities/oidc/{id}/start", "/api/me/identities/oidc/{id}", "/api/me/oauth/grants",
+ANY = {"/providers", "/providers/test", "/providers/check", "/limits",
+       "/api/me", "/api/me/password", "/api/me/username", "/api/me/email", "/api/invites", "/api/me/provider-keys", "/api/me/provider-keys/verify",
+       "/api/me/identities", "/api/me/identities/oidc/{id}/start", "/api/me/identities/oidc/{id}",
        # 유저 단위 기능(텔레그램 봇·서포트 번들·데이터 번들·백업)
        "/api/me/telegram", "/api/support/bundles", "/api/support/bundles/{bundle_id}",
        "/api/me/data-bundles",
@@ -68,7 +68,7 @@ SYSTEM = {
     "/sw.js",
     "/icon", "/font", "/fonts/NotoSansKR-Regular.woff2", "/fonts/NotoSansKR-Bold.woff2",
     "/fonts/NotoSerifKR-Regular.woff2", "/fonts/NotoSerifKR-Bold.woff2", "/fonts/D2Coding.woff2",
-    "/fonts/D2CodingBold.woff2", "/p", "/silvercord/{token}", "/silvercord/{token}/graph", "/silvercord/{token}/workspace", "/silvercord/{token}/renditions/{template}", "/silvercord/{token}/renditions/remote/{key}", "/silvercord/{token}/opinions", "/silvercord/{token}/renditions/{template}/opinions", "/silvercord/{token}/opinions/{key}", "/silvercord/{token}/renditions/{template}/opinions/{key}", "/silvercord/{token}/renditions/remote/{key}/opinions", "/silvercord/{token}/renditions/remote/{rkey}/opinions/{key}", "/entity/{token}", "/p/presentation", "/image", "/images/{filename:path}",
+    "/fonts/D2CodingBold.woff2", "/silvercord/{token}", "/silvercord/{token}/graph", "/silvercord/{token}/workspace", "/silvercord/{token}/renditions/{template}", "/silvercord/{token}/renditions/remote/{key}", "/silvercord/{token}/opinions", "/silvercord/{token}/renditions/{template}/opinions", "/silvercord/{token}/opinions/{key}", "/silvercord/{token}/renditions/{template}/opinions/{key}", "/silvercord/{token}/renditions/remote/{key}/opinions", "/silvercord/{token}/renditions/remote/{rkey}/opinions/{key}", "/entity/{token}", "/p/presentation", "/image", "/images/{filename:path}",
     "/p/images/{filename:path}", "/media/federation/{media_id}", "/media/federation/{media_id}/poster", "/static/locales/{path:path}", "/static/{path:path}", "/reference", "/openapi/v1.json", "/openapi/account.json", "/openapi/admin.json", "/openapi.yaml",
     *(spec.path for spec in V1_ROUTE_SPECS),
     # The Mastodon-compatible client API (unit FNU5): system routes, the token check is in the handler.
@@ -76,14 +76,14 @@ SYSTEM = {
     "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp",
     "/.well-known/oauth-authorization-server", "/oauth/register", "/oauth/authorize", "/oauth/token", "/oauth/revoke",
     "/oauth/device_authorization", "/device", "/api/v1/me/oauth/grants",
-    "/mcp", "/support/bundle", "/support/bundle/{token}", "/support/graph-bundle/{token}", "/setup", "/setup/link", "/login", "/logout", "/api/auth/reauth", "/api/locale", "/api/interaction-timing",
+    "/mcp", "/support/bundle/{token}", "/support/graph-bundle/{token}", "/setup", "/setup/link", "/login", "/logout", "/api/auth/reauth", "/api/locale", "/api/interaction-timing",
     "/admin/accounts", "/api/admin/accounts", "/api/admin/accounts/email", "/api/admin/accounts/signup-trace",
     "/api/admin/usernames/retired", "/api/admin/usernames/release",
     "/invite/{code}",
     # The public account directory, in both modes (KNOWLEDGE_FEDERATION_DESIGN.md Section 8.3 rule 2)
-    "/directory", "/tags/{tag}", "/accounts", "/about",
+    "/directory", "/tags/{tag}", "/about",
     "/admin/server", "/api/admin/server", "/api/admin/server/mode", "/api/admin/server/invites", "/api/admin/server/languages", "/api/admin/server/log-retention",
-    "/api/admin/server-tier", "/api/admin/federation", "/api/admin/federation/reading", "/admin/federation", "/admin/kb",
+    "/api/admin/server-tier", "/api/admin/federation", "/api/admin/federation/reading", "/admin/federation",
     # The known servers and their moderation rules (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 10, unit FS7)
     "/api/admin/federation/servers", "/api/admin/federation/servers/{domain}", "/api/admin/federation/servers/{domain}/moderation", "/api/admin/federation/servers/{domain}/delivery-restart", "/api/admin/federation/servers/{domain}/read", "/api/admin/federation/servers/{domain}/purge",
     # Private network federation allowlist (PRIVATE_NETWORK_FEDERATION_DESIGN.md Section 6.1)
@@ -92,7 +92,7 @@ SYSTEM = {
     # Knowledge federation (KNOWLEDGE_FEDERATION_DESIGN.md Section 13, unit KF1)
     "/api/admin/federation/journal", "/api/admin/federation/journal/{entry_id}", "/api/admin/federation/journal/{entry_id}/replay",
     "/auth/oidc/{id}/start", "/auth/oidc/{id}/callback", "/auth/oidc/{id}/backchannel-logout", "/auth/oidc/signup", "/api/auth/reauth/oidc/{id}/start", "/admin/idp", "/api/admin/idp", "/api/admin/idp/{id}/secret", "/api/admin/idp/{id}/check",
-    "/admin", "/admin/providers", "/admin/limits", "/admin/themes", "/admin/audit", "/admin/mcp", "/admin/webmcp",
+    "/admin", "/admin/providers", "/admin/limits", "/admin/audit", "/admin/mcp", "/admin/webmcp",
     "/api/admin/mcp/telemetry",
     "/admin/backups", "/api/admin/account-backups", "/api/admin/account-backups/restore",
     "/admin/storage", "/api/admin/storage", "/api/admin/storage/test",
@@ -106,20 +106,16 @@ SYSTEM = {
     # The laboratory (LABORATORY_DESIGN.md): the server administrator only.
     "/laboratory", "/laboratory/measurements", "/laboratory/shadows", "/api/admin/laboratory/runs", "/api/admin/laboratory/runs/{run_id}", "/api/admin/laboratory/stt-hints", "/api/admin/laboratory/decisions-shadow",
     "/admin/plugins", "/api/admin/plugins", "/api/admin/plugins/{id}",
-    "/account/telegram", "/account/notifications", "/account/bundles", "/account/backups", "/account/federation",
-    # One page for the bundles of each account and of the server (the old /account/bundles is a 308 to it).
+    "/account/telegram", "/account/notifications", "/account/backups", "/account/federation",
     "/support/bundles",
     # The steps of one document and the AI of each step, for each account.
     "/support/pipeline",
-    # The old /settings/* paths of the /account/* pages: 308 redirects.
-    "/settings/account", "/settings/keys", "/settings/invites", "/settings/federation", "/settings/telegram", "/settings/notifications", "/settings/bundles", "/settings/backups", "/settings/mcp", "/settings/webmcp",
-    "/settings", "/account", "/account/profile", "/account/security", "/account/invites", "/account/providers", "/settings/kb", "/settings/kb/manage", "/settings/kb/{kb_number:int}", "/settings/themes",
-    "/moderation", "/moderation/kb", "/moderation/kb/{kb_number:int}", "/moderation/oversight", "/moderation/themes",
+    "/settings", "/account", "/account/profile", "/account/security", "/account/invites", "/account/providers", "/settings/kb",
     "/settings/reader", "/settings/feeds", "/settings/tags", "/settings/rules",
     "/settings/opml", "/account/mcp", "/account/webmcp",
-    "/syndication", "/syndication/preferences",
-    "/api/syndication/dispatch", "/syndication/dispatch",
-    "/api/syndication/dispatches", "/syndication/dispatches",
+    "/syndication",
+    "/api/syndication/dispatch",
+    "/api/syndication/dispatches",
     "/api/syndication/link-preview", "/api/syndication/mediation",
     # Reputation of the account of the credential (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 8.6)
     "/api/reputation",
@@ -132,10 +128,9 @@ SYSTEM = {
 SYSTEM_KEYS = {*((m, "/api/admin/reputations") for m in ("GET", "HEAD")), ("PUT", "/api/admin/reputations/settings"), *((m, "/api/admin/expansion/shadow") for m in ("GET", "HEAD")), ("PUT", "/api/admin/expansion/shadow/{record_id}/verdict"), *((m, "/api/admin/pair-review/report") for m in ("GET", "HEAD")), ("PUT", "/api/admin/kb/{number}/moderators/{account}"), ("DELETE", "/api/admin/kb/{number}/moderators/{account}"), ("POST", "/api/admin/kb/{number}/worldview-override"), *((m, "/api/admin/themes") for m in ("GET", "HEAD", "POST")), ("PUT", "/api/admin/themes/settings"), ("POST", "/api/admin/themes/judge"), ("PATCH", "/api/admin/themes/{number}"), ("DELETE", "/api/admin/themes/{number}"), ("PUT", "/api/admin/themes/{number}/knowledge-bases/{kb}"), ("PUT", "/api/admin/themes/{number}/remote-knowledge-bases/{remote_id}"), ("POST", "/api/admin/themes/{number}/merge")}
 ADMIN_KEYS = {
     *((m, "/api/admin/auto-contribution") for m in ("GET", "HEAD", "PUT")),
-    *((m, p) for p in ("/providers", "/limits", "/ingest-limits") for m in ("GET", "HEAD", "POST", "PATCH")),
+    *((m, p) for p in ("/providers", "/limits") for m in ("GET", "HEAD", "POST", "PATCH")),
     ("POST", "/providers/test"),
     ("POST", "/providers/check"),
-    ("POST", "/support/bundle"),
     *SYSTEM_KEYS,
     *((m, p) for p in ("/admin/accounts", "/api/admin/accounts", "/api/admin/accounts/signup-trace", "/admin/server", "/api/admin/server") for m in ("GET", "HEAD")),
     ("PATCH", "/api/admin/accounts"),
@@ -170,14 +165,11 @@ ADMIN_KEYS = {
     *((m, p) for p in ("/api/admin/federation/journal", "/api/admin/federation/journal/{entry_id}") for m in ("GET", "HEAD")),
     ("POST", "/api/admin/federation/journal/{entry_id}/replay"),
     *((m, "/admin/federation") for m in ("GET", "HEAD")),
-    *((m, "/admin/kb") for m in ("GET", "HEAD")),
-    *((m, "/moderation/oversight") for m in ("GET", "HEAD")),
-    *((m, "/moderation/themes") for m in ("GET", "HEAD")),
     *((m, "/admin/idp") for m in ("GET", "HEAD")),
     *((m, "/api/admin/idp") for m in ("GET", "HEAD", "PUT")),
     *((m, "/api/admin/idp/{id}/secret") for m in ("PUT", "DELETE")),
     ("POST", "/api/admin/idp/{id}/check"),
-    *((m, p) for p in ("/admin", "/admin/providers", "/admin/limits", "/admin/themes", "/admin/audit", "/admin/mcp", "/admin/webmcp", "/api/admin/mcp/telemetry") for m in ("GET", "HEAD")),
+    *((m, p) for p in ("/admin", "/admin/providers", "/admin/limits", "/admin/audit", "/admin/mcp", "/admin/webmcp", "/api/admin/mcp/telemetry") for m in ("GET", "HEAD")),
     *((m, p) for p in ("/admin/backups", "/api/admin/account-backups") for m in ("GET", "HEAD")),
     ("POST", "/api/admin/account-backups/restore"),
     *((m, p) for p in ("/admin/storage", "/api/admin/storage") for m in ("GET", "HEAD")),
@@ -296,10 +288,6 @@ def test_built_in_oauth_and_retired_routes_in_policy():
         ("GET", "/device"),
         ("HEAD", "/device"),
         ("POST", "/device"),
-        ("GET", "/api/me/oauth/grants"),
-        ("HEAD", "/api/me/oauth/grants"),
-        ("POST", "/api/me/oauth/grants"),
-        ("DELETE", "/api/me/oauth/grants"),
         ("GET", "/api/v1/me/oauth/grants"),
         ("HEAD", "/api/v1/me/oauth/grants"),
         ("POST", "/api/v1/me/oauth/grants"),
@@ -307,6 +295,10 @@ def test_built_in_oauth_and_retired_routes_in_policy():
     ):
         assert security.lookup_route_rule(builtin_method, builtin_path) is not None
     for retired_method, retired_path in (
+        ("GET", "/api/me/oauth/grants"),
+        ("HEAD", "/api/me/oauth/grants"),
+        ("POST", "/api/me/oauth/grants"),
+        ("DELETE", "/api/me/oauth/grants"),
         ("GET", "/_claire_gate/enter"),
         ("GET", "/_claire_gate/check"),
         ("GET", "/api/admin/rauthy-gate"),

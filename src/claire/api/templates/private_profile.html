@@ -8,6 +8,7 @@
     <meta name="robots" content="$robots_meta">
     <meta name="claire-api-base" content="$api_base">
     <link rel="alternate" type="application/activity+json" href="$actor_url">
+    $rel_me_links
     <title>$title · Claire</title>
     <link rel="stylesheet" href="/static/css/theme.css">
     <link rel="stylesheet" href="/static/css/user_home.css">
@@ -28,25 +29,29 @@
       </nav>
 
       <div id="home-ap-profile" class="uh-profile-shell" aria-label="$profile_aria">
-        <div class="uh-profile-card">
-          <div class="uh-profile-top">
-            <div class="uh-identity">
-              <div class="uh-avatar" aria-hidden="true">$avatar_initial</div>
-              <div class="uh-id-main">
-                <div class="uh-name-row">
-                  <h1 class="uh-display-name">$display_name</h1>
-                  <span class="uh-chip ap">ActivityPub</span>
-                </div>
-                <div class="uh-handle-row">
-                  <code class="uh-handle-code profile-handle">$handle</code>
+        <div class="uh-profile-card$card_banner_class">
+          $header_block
+          <div class="uh-profile-body">
+            <div class="uh-profile-top">
+              <div class="uh-identity">
+                $avatar_block
+                <div class="uh-id-main">
+                  <div class="uh-name-row">
+                    <h1 class="uh-display-name">$display_name</h1>
+                    <span class="uh-chip ap">ActivityPub</span>
+                  </div>
+                  <div class="uh-handle-row">
+                    <code class="uh-handle-code profile-handle">$handle</code>
+                  </div>
                 </div>
               </div>
+              <div class="uh-profile-actions">
+                <button type="button" class="uh-btn ap" id="uh-follow-btn" aria-expanded="false" aria-controls="uh-inline-follow-panel">$follow_label</button>
+              </div>
             </div>
-            <div class="uh-profile-actions">
-              <button type="button" class="uh-btn ap" id="uh-follow-btn" aria-expanded="false" aria-controls="uh-inline-follow-panel">$follow_label</button>
-            </div>
+            $summary_block
+            $fields_block
           </div>
-          $summary_block
         </div>
       </div>
 

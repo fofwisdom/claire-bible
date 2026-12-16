@@ -578,23 +578,17 @@ def routes(ctx: AccountsContext) -> list[Route]:
             follows = client_store.list_following(builder.client, target.id, limit=limit + 1, max_id=max_id, state="accepted", resolved_only=True)
             has_more = len(follows) > limit
             page_follows = follows[:limit]
-            if is_self:
-                profiles = {
-                    f.actor_iri: {"iri": f.actor_iri, "name": f.display_name, "handle": f.request if f.request.startswith("@") else None}
-                    for f in page_follows
-                    if f.actor_iri
-                }
-            else:
-                cached = client_store.stored_actor_profiles(builder.client, builder.account.id, [f.actor_iri for f in page_follows if f.actor_iri], include_follows=False)
-                profiles = {}
-                for f in page_follows:
-                    if f.actor_iri:
-                        entry = cached.get(f.actor_iri)
-                        profiles[f.actor_iri] = {
-                            "iri": f.actor_iri,
-                            "name": (entry.get("name") if entry else None) or f.display_name,
-                            "handle": entry.get("handle") if entry else None,
-                        }
+            cached = client_store.stored_actor_profiles(builder.client, builder.account.id, [f.actor_iri for f in page_follows if f.actor_iri], include_follows=is_self)
+            profiles: dict[str, dict[str, Any]] = {}
+            for f in page_follows:
+                if f.actor_iri:
+                    entry = dict(cached.get(f.actor_iri) or {})
+                    if not entry.get("name") and f.display_name:
+                        entry["name"] = f.display_name
+                    if is_self and not entry.get("handle") and f.request.startswith("@"):
+                        entry["handle"] = f.request
+                    entry.setdefault("iri", f.actor_iri)
+                    profiles[f.actor_iri] = entry
             builder.actor_numbers([f.actor_iri for f in page_follows if f.actor_iri])
             return [builder.account_entity(f.actor_iri, profiles.get(f.actor_iri)) for f in page_follows if f.actor_iri], (page_follows[-1].id if has_more and page_follows else None)
 

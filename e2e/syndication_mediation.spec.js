@@ -1,7 +1,7 @@
 // End-to-end Playwright test for the 3-Stage Syndication Workflow:
 // Stage 1 (Interaction): In-App Link Reader (plain text, zero XSS) -> "적재하기" -> Stage 2 One-Stop Ingest auto-fill.
-// Stage 2 (Ingestion & Publication): Direct KB Reference Layer (+ 직접 연결, Reverse: 1999 -> 제과 with zero themes), One-Stop Ingest, inline worldview judgement guardrail, and ?stage=publish backward compatibility.
-// Stage 3 (Mediation Hub): Inline contribution approval and direct-KB based_on_real bridge suggestion acceptance without leaving /syndication. The hub has no worldview queue: a document has no worldview of its own.
+// Stage 2 (Ingestion & Publication): Direct KB Reference Layer (+ 직접 연결, Reverse: 1999 -> 제과 with zero themes), One-Stop Ingest, inline worldview judgement guardrail, and published stream.
+// Stage 3 (Contribution / Mediation Hub): Inline contribution approval, direct-KB based_on_real bridge suggestion acceptance, and Reality/Fiction classification workbench without leaving /syndication.
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -191,6 +191,8 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
       await authenticateWithCookie(page, adminCookie, '/syndication?stage=collect', { origin: srv.origin });
       await expect(page.locator('[data-stage-btn]')).toHaveCount(3);
       await expect(page.locator('[data-stage-btn="publish"]')).toHaveCount(0);
+      await expect(page.locator('[data-stage-btn="mediate"]')).toContainText('3. 기여/중재');
+      await expect(page.locator('#stage-mediate-counts')).toContainText('3');
       await expect(page.locator('#panel-client')).toBeVisible();
 
       await page.locator('.synd-post').first().click();
@@ -210,7 +212,7 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
       await expect(page.locator('[data-stage-btn="ingest"]')).toHaveAttribute('aria-current', 'page');
       await expect(page.locator('#synd-onestop-url')).toHaveValue('https://vienna.example/sachertorte');
 
-      // ── (b) Stage 2: Direct KB Reference Layer (Reverse: 1999 -> 제과, zero themes), One-Stop Ingest, Click-Route Judgement Guardrail, ?stage=publish compat ──
+      // ── (b) Stage 2: Direct KB Reference Layer (Reverse: 1999 -> 제과, zero themes), One-Stop Ingest, Click-Route Judgement Guardrail ──
       // First test click-route + inline worldview judgement guardrail on admin's personal KB for docStage2Unjudged -> 제과.
       await expect(page.locator(`#synd-onestop-target option[value="${pastryNum}"]`)).toBeAttached({ timeout: 15_000 });
       await page.locator('#synd-onestop-target').selectOption(pastryNum);
@@ -262,8 +264,8 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
       expect(revSubRes.json.subscription.target_kind).toBe('kb');
       expect(revSubRes.json.subscription.target_kb_number).toBe(pastryNum);
 
-      // Backward compatibility: ?stage=publish opens Stage 2 with published stream active.
-      await page.goto('/syndication?stage=publish', { waitUntil: 'domcontentloaded' });
+      // Published stream filter inside Stage 2 opens cleanly.
+      await page.locator('[data-tree-kind="virtual"][data-tree-val="published"]').click();
       await expect(page.locator('[data-stage-btn="ingest"]')).toHaveAttribute('aria-current', 'page');
       await expect(page.locator('#panel-kb')).toBeVisible();
       await expect(page.locator('[data-tree-kind="virtual"][data-tree-val="published"]')).toHaveClass(/active/);
@@ -272,9 +274,17 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
       await page.locator('[data-stage-btn="mediate"]').click();
       await expect(page.locator('#panel-mediate')).toBeVisible();
       await expectNoRawKeys(page, '#panel-mediate');
-      // The hub has the filters all, contributions, and bridges. It has no worldview filter.
-      await expect(page.locator('[data-mediate-filter]')).toHaveCount(3);
-      await expect(page.locator('[data-mediate-filter="worldview"]')).toHaveCount(0);
+      // Workflow graph renders Reality/Fiction -> Queue -> Shared KB Manage (and admin views).
+      const workflow = page.locator('.synd-mediate-workflow[role="tablist"]');
+      await expect(workflow).toBeVisible();
+      await expect(workflow.locator('[data-mediate-view="worldview"]')).toBeVisible();
+      await expect(workflow.locator('[data-mediate-view="queue"]')).toHaveAttribute('aria-selected', 'true');
+      await expect(workflow.locator('[data-mediate-view="kb_manage"]')).toBeVisible();
+      // The queue sub-filter bar has 5 filters: all, contributions, bridges, unjudged, and worldview (현실/허구 구분).
+      await expect(page.locator('[data-mediate-filter]')).toHaveCount(5);
+      await expect(page.locator('[data-mediate-filter="unjudged"]')).toBeVisible();
+      const wvFilterTab = page.locator('[data-mediate-filter="worldview"]');
+      await expect(wvFilterTab).toBeVisible();
 
       // 1) Approve pending contribution inline.
       await page.locator('[data-mediate-filter="contributions"]').click();
@@ -295,7 +305,8 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
       const acceptedBanner = page.locator('[data-mediate-accepted-banner="1"]');
       await expect(acceptedBanner).toBeVisible();
       const acceptedGraphHref = await acceptedBanner.locator('[data-mediate-open-accepted-graph="1"]').getAttribute('href');
-      expect(acceptedGraphHref).toContain(`/kb/${revNum}/?view=graph&layers=1`);
+      expect(acceptedGraphHref).toContain(`/kb/${revNum}/graph`);
+      expect(acceptedGraphHref).toContain('layers=1');
       await page.locator('#btn-mediate-manual-toggle').click();
       await expect(page.locator('#mediate-manual-panel')).toBeVisible();
       await expect(page.locator('#mediate-manual-form')).toBeVisible();
@@ -304,8 +315,45 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
       await page.locator('#mediate-manual-panel [data-mediate-manual-close="1"]').click();
       await expect(page.locator('#mediate-manual-panel')).toBeHidden();
 
-      // Stayed inside /syndication throughout with zero JS errors.
+      // 3) Unjudged document appears in Stage 3 count & "전체"/"미판정 문서" queue and can be judged inline.
+      srv.runSeeder(['unjudge-document', docStage2Unjudged.documentId]);
+      await page.locator('#btn-mediate-refresh').click();
+      await expect(page.locator('#stage-mediate-counts')).toContainText('1');
+      await page.locator('[data-mediate-filter="unjudged"]').click();
+      const unjudgedQueueItem = page.locator(`#mediate-queue [data-mediate-key="unjudged:${docStage2Unjudged.documentId}"]`);
+      await expect(unjudgedQueueItem).toBeVisible({ timeout: 15_000 });
+      await unjudgedQueueItem.click();
+      const inlineJudgeBtn = page.locator(`#mediate-detail [data-wv-judge-doc="${docStage2Unjudged.documentId}"]`);
+      await expect(inlineJudgeBtn).toBeVisible();
+      await Promise.all([
+        page.waitForResponse((res) => res.url().includes(`/api/v1/kbs/personal/documents/${docStage2Unjudged.documentId}/worldview-judgement`) && res.request().method() === 'POST' && res.status() === 200),
+        inlineJudgeBtn.click(),
+      ]);
+      await expect(page.locator('#stage-mediate-counts')).toContainText('대기 없음');
+
+      // 4) Open embedded Shared KB Manage workflow tab without leaving /syndication.
+      await workflow.locator('[data-mediate-view="kb_manage"]').click();
+      await expect(page.locator('#mediate-kb-manage-panel')).toBeVisible();
+      await expect(page.locator('#settings-kb-manage-host')).toBeVisible();
+      await expectNoRawKeys(page, '#panel-mediate');
+
+      // 5) Open Reality/Fiction workbench tab, verify entities load and entity detail renders cleanly.
+      await workflow.locator('[data-mediate-view="worldview"]').click();
+      await expect(page.locator('#mediate-wv-controls')).toBeVisible();
+      const firstWvEntity = page.locator('#mediate-queue [data-mediate-wv-entity]').first();
+      await expect(firstWvEntity).toBeVisible({ timeout: 15_000 });
+      await firstWvEntity.click();
+      const wvDetail = page.locator('#mediate-detail [data-mediate-detail="worldview"]');
+      await expect(wvDetail).toBeVisible({ timeout: 15_000 });
+      await expect(wvDetail.locator('h2')).toBeVisible();
+      await expectNoRawKeys(page, '#panel-mediate');
+
+      // Stayed inside /syndication throughout with zero JS errors; also verify ?stage=contribute alias.
       await expect(page).toHaveURL(/\/syndication\?stage=mediate/);
+      await page.goto('/syndication?stage=contribute', { waitUntil: 'domcontentloaded' });
+      await expect(page.locator('[data-stage-btn="mediate"]')).toHaveAttribute('aria-current', 'page');
+      await expect(page.locator('#panel-mediate')).toBeVisible();
+      await expect(page).toHaveURL(/\/syndication\?stage=contribute/);
       expect(pageErrors).toEqual([]);
     } finally {
       await ctx.close();
@@ -351,8 +399,8 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
     });
 
     try {
-      // Open /kb/{loreNum}/?view=graph WITHOUT ?layers=1: auto-2.5D turns ON automatically.
-      await authenticateWithCookie(page, adminCookie, `/kb/${loreNum}/?view=graph`, { origin: srv.origin });
+      // Open /kb/{loreNum}/graph WITHOUT ?layers=1: auto-2.5D turns ON automatically.
+      await authenticateWithCookie(page, adminCookie, `/kb/${loreNum}/graph`, { origin: srv.origin });
       await expect(page.locator('#netwrap')).toBeVisible();
       await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
       await expect(page.locator('#layer25d-btn')).toHaveAttribute('aria-pressed', 'true');

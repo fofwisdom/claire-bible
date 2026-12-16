@@ -32,17 +32,13 @@ OTHER_USERNAME = "bob_member"
 
 NEW_ADMIN_PATHS: tuple[str, ...] = (
     "/admin",
-    "/admin/kb",
     "/admin/providers",
     "/admin/limits",
-    "/admin/themes",
     "/admin/audit",
     "/admin/mcp",
     "/admin/webmcp",
     "/api/admin/mcp/telemetry",
     "/admin/federation",
-    "/moderation/oversight",
-    "/moderation/themes",
 )
 
 ALL_SETTINGS_SECTION_PATHS: tuple[str, ...] = (
@@ -60,8 +56,6 @@ ALL_SETTINGS_SECTION_PATHS: tuple[str, ...] = (
     "/account/mcp",
     "/account/webmcp",
 )
-
-MODERATION_OWNER_SECTION_PATHS: tuple[str, ...] = ("/moderation/kb",)
 
 
 @pytest.fixture(autouse=True)
@@ -171,7 +165,7 @@ def test_non_admin_callers_get_404_on_all_admin_console_routes(console_env):
 def test_non_owner_callers_get_404_on_settings_routes(console_env):
     _set_mode(console_env.db_file, "network")
     client = console_env.client
-    for path in ("/settings", "/moderation", "/settings/kb/manage", "/settings/themes", *ALL_SETTINGS_SECTION_PATHS, *MODERATION_OWNER_SECTION_PATHS):
+    for path in ("/settings", *ALL_SETTINGS_SECTION_PATHS):
         anon = client.get(path, follow_redirects=False)
         assert anon.status_code == 404, path
         for headers in (console_env.admin_ro, console_env.admin_collab, console_env.alice_collab):
@@ -204,7 +198,7 @@ def test_prefixed_paths_return_404_for_settings_and_admin(console_env):
             assert resp.status_code == 404, (path, resp.status_code)
 
 
-def test_index_redirects_and_d3_admin_theme_token_redirects(console_env):
+def test_index_redirects_and_retired_routes_return_404(console_env):
     _set_mode(console_env.db_file, "network")
     client = console_env.client
 
@@ -221,71 +215,64 @@ def test_index_redirects_and_d3_admin_theme_token_redirects(console_env):
     assert r_settings.status_code == 302
     assert r_settings.headers["location"] == "/settings/reader"
 
-    r_moderation = client.get("/moderation", headers=console_env.alice_owner, follow_redirects=False)
-    assert (r_moderation.status_code, r_moderation.headers["location"]) == (302, "/moderation/kb")
-    r_moderation_kb = client.get(f"/moderation?kb={console_env.alice_def.number}", headers=console_env.alice_owner, follow_redirects=False)
-    assert (r_moderation_kb.status_code, r_moderation_kb.headers["location"]) == (302, f"/moderation/kb?kb={console_env.alice_def.number}")
-    r_moderation_shared = client.get(f"/moderation?kb={console_env.admin_extra.number}", headers=console_env.alice_owner, follow_redirects=False)
-    assert (r_moderation_shared.status_code, r_moderation_shared.headers["location"]) == (302, f"/moderation/kb/{console_env.admin_extra.number}")
-    assert client.head("/moderation", headers=console_env.alice_owner, follow_redirects=False).status_code == 302
-
     r_settings_kb = client.get(f"/settings?kb={console_env.alice_def.number}", headers=console_env.alice_owner, follow_redirects=False)
     assert r_settings_kb.status_code == 302
     assert r_settings_kb.headers["location"] == f"/settings/reader?kb={console_env.alice_def.number}"
 
-    # Legacy /settings/themes redirects admin 308 to /moderation/themes; retired token routes return 404.
-    for path, status, target in (
-        ("/settings/themes", 308, "/moderation/themes"),
-        ("/admin/kb", 308, "/moderation/oversight"),
-        ("/admin/themes", 308, "/moderation/themes"),
+    for retired in (
+        "/moderation",
+        f"/moderation?kb={console_env.alice_def.number}",
+        "/moderation/kb",
+        f"/moderation/kb/{console_env.admin_extra.number}",
+        "/moderation/oversight",
+        "/moderation/themes",
+        "/settings/themes",
+        "/settings/kb/manage",
+        f"/settings/kb/{console_env.admin_extra.number}",
+        "/admin/kb",
+        "/admin/themes",
+        "/account/tokens",
+        "/admin/tokens",
+        "/settings/tokens",
     ):
-        adm_redirect = client.get(path, headers=console_env.admin_owner, follow_redirects=False)
-        assert (adm_redirect.status_code, adm_redirect.headers["location"]) == (status, target), path
-        assert client.head(path, headers=console_env.admin_owner, follow_redirects=False).status_code == status, path
+        for method in ("GET", "HEAD"):
+            assert client.request(method, retired, headers=console_env.admin_owner, follow_redirects=False).status_code == 404, (method, retired)
+            assert client.request(method, retired, headers=console_env.alice_owner, follow_redirects=False).status_code == 404, (method, retired)
+
+    for target in ("/syndication?stage=contribute&tab=oversight", "/syndication?stage=contribute&tab=themes"):
         adm_page = client.get(target, headers=console_env.admin_owner, follow_redirects=False)
         assert adm_page.status_code == 200, target
         assert adm_page.headers["referrer-policy"] == "same-origin"
 
-    for retired in ("/account/tokens", "/admin/tokens", "/settings/tokens"):
-        assert client.get(retired, headers=console_env.admin_owner, follow_redirects=False).status_code == 404, retired
-        assert client.get(retired, headers=console_env.alice_owner, follow_redirects=False).status_code == 404, retired
-
-    # Legacy /settings/themes redirects regular member to /settings/kb, while /settings/kb and /moderation/kb return 200.
-    mem_themes_redirect = client.get("/settings/themes", headers=console_env.alice_owner, follow_redirects=False)
-    assert (mem_themes_redirect.status_code, mem_themes_redirect.headers["location"]) == (308, "/settings/kb")
-    for legacy_path, target in (("/settings/kb/manage", "/moderation/kb"), (f"/settings/kb/{console_env.admin_extra.number}", f"/moderation/kb/{console_env.admin_extra.number}")):
-        for method in ("GET", "HEAD"):
-            redir = client.request(method, legacy_path, headers=console_env.alice_owner, follow_redirects=False)
-            assert (redir.status_code, redir.headers["location"]) == (308, target), (method, legacy_path)
-    assert client.get(f"/settings/kb/{console_env.alice_def.number}", headers=console_env.alice_owner, follow_redirects=False).status_code == 404
-    assert client.get("/settings/kb/999999", headers=console_env.alice_owner, follow_redirects=False).status_code == 404
-    assert client.get(f"/moderation/kb/{console_env.alice_def.number}", headers=console_env.alice_owner, follow_redirects=False).status_code == 404
-    assert client.get("/moderation/kb/999999", headers=console_env.alice_owner, follow_redirects=False).status_code == 404
-    for path in ("/settings/kb", "/moderation/kb", f"/moderation/kb/{console_env.admin_extra.number}"):
-        mem_page = client.get(path, headers=console_env.alice_owner, follow_redirects=False)
-        assert mem_page.status_code == 200, path
-        assert mem_page.headers["referrer-policy"] == "same-origin"
+    mem_page = client.get("/settings/kb", headers=console_env.alice_owner, follow_redirects=False)
+    assert mem_page.status_code == 200
+    assert mem_page.headers["referrer-policy"] == "same-origin"
+    mem_synd = client.get("/syndication?stage=contribute&tab=kb_manage", headers=console_env.alice_owner, follow_redirects=False)
+    assert mem_synd.status_code == 200
+    assert mem_synd.headers["referrer-policy"] == "same-origin"
 
 
-def test_old_settings_paths_of_the_account_pages_redirect_with_308(console_env):
-    """The old ``/settings/*`` path of each ``/account/*`` page answers an owner with a 308 redirect and keeps the query; a caller that is not an owner gets 404."""
-    from claire.api.accounts_routes import console as console_routes
-
+def test_retired_settings_account_redirects_return_404(console_env):
+    """Retired legacy ``/settings/*`` and ``/account/bundles`` paths return 404 cleanly."""
     _set_mode(console_env.db_file, "network")
     client = console_env.client
-    redirects = console_routes.LEGACY_SETTINGS_ACCOUNT_REDIRECTS
-    assert redirects["/settings/account"] == "/account/profile" and redirects["/settings/keys"] == "/account/providers" and len(redirects) == 11
-    # The bundles page moved to /support/bundles: its two old paths go there.
-    assert redirects["/settings/bundles"] == redirects["/account/bundles"] == "/support/bundles"
-    assert set(redirects.values()) <= {spec.path for spec in (*console_routes.ALL_ACCOUNT_SPECS, *console_routes.SUPPORT_SPECS)}
-    for old, new in redirects.items():
+    for retired in (
+        "/settings/account",
+        "/settings/keys",
+        "/settings/invites",
+        "/settings/federation",
+        "/settings/telegram",
+        "/settings/notifications",
+        "/settings/bundles",
+        "/settings/backups",
+        "/settings/mcp",
+        "/settings/webmcp",
+        "/account/bundles",
+        "/settings/tokens",
+    ):
         for method in ("GET", "HEAD"):
-            redir = client.request(method, old, headers=console_env.alice_owner, follow_redirects=False)
-            assert (redir.status_code, redir.headers["location"]) == (308, new), (method, old)
-        assert client.get(old, headers=console_env.alice_collab, follow_redirects=False).status_code == 404, old
-    with_query = client.get(f"/settings/mcp?kb={console_env.alice_def.number}", headers=console_env.alice_owner, follow_redirects=False)
-    assert (with_query.status_code, with_query.headers["location"]) == (308, f"/account/mcp?kb={console_env.alice_def.number}")
-    assert client.get("/settings/tokens", headers=console_env.admin_owner, follow_redirects=False).status_code == 404
+            assert client.request(method, retired, headers=console_env.alice_owner, follow_redirects=False).status_code == 404, (method, retired)
+            assert client.request(method, retired, headers=console_env.admin_owner, follow_redirects=False).status_code == 404, (method, retired)
 
 
 def test_sidebar_groups_put_the_account_pages_before_the_knowledge_base_pages(console_env):
@@ -332,7 +319,7 @@ def test_unified_sidebar_and_strict_server_side_admin_dom_stripping(console_env)
     _set_mode(console_env.db_file, "network")
     client = console_env.client
 
-    # Member response on /settings/reader keeps settings sidebar without /moderation/* links; /moderation/kb keeps only moderation sidebar.
+    # Member response on /settings/reader keeps settings sidebar without /moderation/* links; embedded /syndication strips admin DOM/scripts/keys.
     member_settings = client.get("/settings/reader", headers=console_env.alice_owner)
     assert member_settings.status_code == 200
     assert 'href="/account/profile"' in member_settings.text
@@ -346,41 +333,30 @@ def test_unified_sidebar_and_strict_server_side_admin_dom_stripping(console_env)
     assert "console_admin.js" not in member_settings.text
     assert "console.js.admin." not in member_settings.text
 
-    member_mod = client.get("/moderation/kb", headers=console_env.alice_owner)
-    assert member_mod.status_code == 200
-    mod_sidebar = member_mod.text.split('<nav class="console-sidebar"', 1)[1].split("</nav>", 1)[0]
-    assert 'href="/moderation/kb"' in mod_sidebar
-    assert 'href="/account/profile"' not in mod_sidebar
-    assert 'href="/settings/kb"' not in mod_sidebar
-    assert "/admin/" not in member_mod.text
-    assert 'href="/moderation/oversight"' not in member_mod.text
-    assert 'href="/moderation/themes"' not in member_mod.text
-    assert 'href="/settings/kb/manage"' not in member_mod.text
-    assert "console_admin.js" not in member_mod.text
-    assert "console.js.admin." not in member_mod.text
-    assert "System administration and settings (administrator)" not in member_mod.text
-    assert "Server · Accounts · Authentication (administrator)" not in member_mod.text
+    member_synd = client.get("/syndication", headers=console_env.alice_owner)
+    assert member_synd.status_code == 200
+    assert 'id="settings-kb-manage-host"' in member_synd.text
+    assert 'id="mediate-oversight-panel"' not in member_synd.text
+    assert 'id="mediate-themes-panel"' not in member_synd.text
+    assert 'id="admin-kb-host"' not in member_synd.text
+    assert 'id="admin-themes-host"' not in member_synd.text
+    assert "/admin/" not in member_synd.text
+    assert "console_admin.js" not in member_synd.text
+    assert "console.js.admin." not in member_synd.text
+    assert "isAdmin: false" in member_synd.text
 
-    # Active highlighting for /moderation/kb and /moderation/kb/{kb_number}
-    for active_mod_path in ("/moderation/kb", f"/moderation/kb/{console_env.admin_extra.number}"):
-        mod_html = client.get(active_mod_path, headers=console_env.alice_owner).text
-        assert 'data-active-area="moderation"' in mod_html
-        assert 'data-active-section="kb_manage"' in mod_html
-        assert 'id="settings-kb-manage-host"' in mod_html
-        assert 'data-nav-section="kb_manage" aria-current="page"' in mod_html
-
-    # Common bottom hamburger section order across workspace, syndication, settings, admin, and moderation.
-    for path in ("/settings/reader", "/admin/providers", "/moderation/kb", "/moderation/oversight"):
+    # Common bottom hamburger section order across workspace, syndication, settings, and admin (without #moderationlinkbtn).
+    for path in ("/settings/reader", "/admin/providers", "/syndication"):
         resp = client.get(path, headers=console_env.admin_owner)
         assert resp.status_code == 200, path
         html = resp.text
         pos_synd = html.index('id="menusyndlink"')
-        pos_mod = html.index('id="moderationlinkbtn"')
         pos_con = html.index('id="consolelinkbtn"')
         pos_out = html.index('id="menu-logout-form"')
-        assert pos_synd < pos_mod < pos_con < pos_out, path
+        assert pos_synd < pos_con < pos_out, path
+        assert 'id="moderationlinkbtn"' not in html, path
 
-    # Admin response separates /settings/* & /admin/* console sidebar from /moderation/* moderation sidebar.
+    # Admin response separates /settings/* & /admin/* console sidebar from retired /moderation/* links and embeds oversight/themes in /syndication.
     for path in ("/settings/reader", "/admin/providers", "/admin/limits", "/admin/mcp"):
         admin_resp = client.get(path, headers=console_env.admin_owner)
         assert admin_resp.status_code == 200, path
@@ -405,18 +381,15 @@ def test_unified_sidebar_and_strict_server_side_admin_dom_stripping(console_env)
         assert 'href="/settings/themes"' not in admin_resp.text
         assert 'href="/account/tokens"' not in admin_resp.text
 
-    for path in ("/moderation/kb", "/moderation/oversight", "/moderation/themes"):
-        admin_mod = client.get(path, headers=console_env.admin_owner)
-        assert admin_mod.status_code == 200, path
-        mod_sb = admin_mod.text.split('<nav class="console-sidebar"', 1)[1].split("</nav>", 1)[0]
-        assert 'href="/moderation/kb"' in mod_sb
-        assert 'href="/moderation/oversight"' in mod_sb
-        assert 'href="/moderation/themes"' in mod_sb
-        assert 'href="/account/profile"' not in mod_sb
-        assert 'href="/admin/server"' not in mod_sb
-        if path == "/moderation/kb":
-            assert "console_admin.js" not in admin_mod.text
-            assert "console.js.admin." not in admin_mod.text
+    admin_synd = client.get("/syndication", headers=console_env.admin_owner)
+    assert admin_synd.status_code == 200
+    assert 'id="mediate-oversight-panel"' in admin_synd.text
+    assert 'id="mediate-themes-panel"' in admin_synd.text
+    assert 'id="admin-kb-host"' in admin_synd.text
+    assert 'id="admin-themes-host"' in admin_synd.text
+    assert "console_admin.js" in admin_synd.text
+    assert "console.js.admin." in admin_synd.text
+    assert "isAdmin: true" in admin_synd.text
 
 
 def test_single_mode_shows_the_admin_username_only_on_the_account_page_and_not_in_whoami(console_env):
@@ -428,7 +401,7 @@ def test_single_mode_shows_the_admin_username_only_on_the_account_page_and_not_i
     assert account_page.status_code == 200
     assert f"@{SECRET_ADMIN_USERNAME}" in account_page.text
 
-    for path in ("/admin/providers", "/moderation/themes", "/moderation/oversight", "/settings/reader"):
+    for path in ("/admin/providers", "/settings/reader", "/syndication"):
         resp = client.get(path, headers=console_env.admin_owner, follow_redirects=False)
         assert resp.status_code == 200, path
         assert SECRET_ADMIN_USERNAME not in resp.text
@@ -536,8 +509,6 @@ def test_all_eight_admin_sections_render_unified_shell_and_preserve_member_theme
         "idp": ("admin", "/admin/idp", 'id="admin-idp-host"', 'data-admin-panel-host="idp"'),
         "providers": ("admin", "/admin/providers", 'id="admin-providers-host"', 'data-admin-panel-host="providers"'),
         "limits": ("admin", "/admin/limits", 'id="admin-limits-host"', 'data-admin-panel-host="limits"'),
-        "kb": ("moderation", "/moderation/oversight", 'id="admin-kb-host"', 'id="admin-kb-card"'),
-        "themes": ("moderation", "/moderation/themes", 'id="admin-themes-host"', 'data-admin-panel-host="themes"'),
         "audit": ("admin", "/admin/audit", 'id="admin-audit-actions-tbody"', 'id="pref-mcp-audit-tbody"'),
         "mcp": ("admin", "/admin/mcp", 'id="pref-mcp-rbac-tbody"', 'id="admin-mcp-rbac-card"'),
         "webmcp": ("admin", "/admin/webmcp", 'id="admin-webmcp-policy-card"', 'id="admin-webmcp-enabled"'),
@@ -554,10 +525,6 @@ def test_all_eight_admin_sections_render_unified_shell_and_preserve_member_theme
         assert '<script src="/static/js/console_admin.js" defer></script>' in body, path
         assert anchor_a in body, (path, anchor_a)
         assert anchor_b in body, (path, anchor_b)
-        if slug == "themes":
-            # D5/K5: /moderation/themes 요약 카드는 집계 COUNT(*)만 표시하며 멤버 테마 라벨을 절대 노출하지 않는다.
-            assert "Alice Default" not in body
-            assert "Bob Default" not in body
         if slug == "mcp":
             # The WebMCP server policy is on /admin/webmcp only. The MCP call audit records are on /admin/audit only.
             assert "admin-webmcp" not in body
@@ -567,6 +534,13 @@ def test_all_eight_admin_sections_render_unified_shell_and_preserve_member_theme
         if slug == "webmcp":
             # The page has only the server policy. The account settings of WebMCP (id pref-webmcp-*) are on /account/webmcp.
             assert "pref-webmcp-" not in body and "/account/webmcp" in body
+
+    # Oversight and themes panels now embed inside /syndication for admins only (D5/K5 privacy preserved).
+    synd_admin = client.get("/syndication", headers=console_env.admin_owner)
+    assert synd_admin.status_code == 200
+    assert 'id="admin-kb-host"' in synd_admin.text and 'id="admin-kb-card"' in synd_admin.text
+    assert 'id="admin-themes-host"' in synd_admin.text and 'data-admin-panel-host="themes"' in synd_admin.text
+    assert "Alice Default" not in synd_admin.text and "Bob Default" not in synd_admin.text
 
 
 
@@ -595,9 +569,9 @@ def test_admin_prototype_elements_carry_visible_server_rendered_labels(console_e
             else:
                 assert f'data-prototype-note="{marker}"' in body, (path, marker)
     # 실제로 동작하는 화면에는 표식을 달지 않는다.
-    for path in ("/admin/server", "/admin/providers", "/admin/limits", "/admin/idp", "/moderation/themes", "/moderation/oversight"):
+    for path in ("/admin/server", "/admin/providers", "/admin/limits", "/admin/idp"):
         assert "data-prototype=" not in client.get(path, headers=console_env.admin_owner).text, path
-    for path in (*ALL_SETTINGS_SECTION_PATHS, *MODERATION_OWNER_SECTION_PATHS):
+    for path in ALL_SETTINGS_SECTION_PATHS:
         resp = client.get(path, headers=console_env.alice_owner, follow_redirects=False)
         assert resp.status_code == 200, path
         assert "data-prototype" not in resp.text, path
@@ -620,11 +594,9 @@ def test_each_console_page_follows_the_interface_locale(console_env):
     permitted = {"한국어", "기본", "지식베이스"}
     admin_paths = (
         [spec.path for spec in console_routes.ALL_ADMIN_SPECS]
-        + [spec.path for spec in console_routes.MODERATION_ADMIN_SPECS]
-        + [spec.path for spec in console_routes.MODERATION_OWNER_SPECS]
-        + [spec.path for spec in (*console_routes.ALL_ACCOUNT_SPECS, *console_routes.ALL_SETTINGS_SPECS) if spec.slug not in {"themes", "tokens"}]
+        + [spec.path for spec in (*console_routes.ALL_ACCOUNT_SPECS, *console_routes.ALL_SETTINGS_SPECS)]
     )
-    member_paths = [spec.path for spec in (*console_routes.ALL_ACCOUNT_SPECS, *console_routes.ALL_SETTINGS_SPECS)] + [spec.path for spec in console_routes.MODERATION_OWNER_SPECS]
+    member_paths = [spec.path for spec in (*console_routes.ALL_ACCOUNT_SPECS, *console_routes.ALL_SETTINGS_SPECS)]
     assert len(admin_paths) >= 20 and len(member_paths) >= 15
     for headers, paths in ((console_env.admin_owner, admin_paths), (console_env.alice_owner, member_paths)):
         for path in paths:
@@ -659,8 +631,9 @@ def test_modern_console_shell_markup_and_security_boundaries(console_env):
     assert 'id="centertab-syndication"' in member_html
     assert member_html.index('id="notifybtn"') < member_html.index('id="queuebtn"') < member_html.index('id="hamburger-btn"')
     assert 'data-icon="layers"' in member_html[member_html.index('id="queuebtn"'):member_html.index('id="hamburger-btn"')]
-    assert member_html.index('id="pop-hamburger-menu"') < member_html.index('id="themebtn"') < member_html.index('id="menusyndlink"') < member_html.index('id="moderationlinkbtn"') < member_html.index('id="consolelinkbtn"') < member_html.index('action="/logout"')
-    assert 'data-icon="rss"' in member_html[member_html.index('id="menusyndlink"'):member_html.index('id="moderationlinkbtn"')]
+    assert member_html.index('id="pop-hamburger-menu"') < member_html.index('id="themebtn"') < member_html.index('id="menusyndlink"') < member_html.index('id="consolelinkbtn"') < member_html.index('action="/logout"')
+    assert 'data-icon="rss"' in member_html[member_html.index('id="menusyndlink"'):member_html.index('id="consolelinkbtn"')]
+    assert 'id="moderationlinkbtn"' not in member_html
     assert '/admin/' not in member_html
     assert 'data-nav-group="admin_server"' not in member_html
     assert 'console_admin.js' not in member_html
@@ -675,7 +648,8 @@ def test_modern_console_shell_markup_and_security_boundaries(console_env):
     assert admin_html.index('id="notifybtn"') < admin_html.index('id="queuebtn"') < admin_html.index('id="hamburger-btn"')
     assert 'data-icon="layers"' in admin_html[admin_html.index('id="queuebtn"'):admin_html.index('id="hamburger-btn"')]
     assert admin_html.index('id="pop-hamburger-menu"') < admin_html.index('id="themebtn"') < admin_html.index('id="menusyndlink"')
-    assert 'data-icon="rss"' in admin_html[admin_html.index('id="menusyndlink"'):admin_html.index('id="moderationlinkbtn"')]
+    assert 'data-icon="rss"' in admin_html[admin_html.index('id="menusyndlink"'):admin_html.index('id="consolelinkbtn"')]
+    assert 'id="moderationlinkbtn"' not in admin_html
 
 
 def test_settings_invites_bootstrap_isolation_and_bottom_list(console_env):

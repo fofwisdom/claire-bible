@@ -231,7 +231,7 @@ def test_e2e_direct_contribution_builds_the_graph_without_an_llm_call(world, no_
 
     # A duplicate (the same canonical URL or the same content) gets 409 with the URL of the document that K has.
     again = _contribute(world, world.ben, document)
-    assert (again.status_code, again.json()) == (409, {"error": "contribution_duplicate", "url": f"{PUBLIC_URL}{world.base}/?doc={copy_id}"})
+    assert (again.status_code, again.json()) == (409, {"error": "contribution_duplicate", "url": f"{PUBLIC_URL}{world.base}/read/{copy_id}"})
     other = _personal_document(world.settings, world.manager, 2, "Another text about the same page. " * 3, url="https://example.org/cities")
     assert _contribute(world, world.ann, other).json()["error"] == "contribution_duplicate"
 

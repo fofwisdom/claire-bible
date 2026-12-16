@@ -139,8 +139,8 @@ def test_all_anonymous_reads_preserve_database_data_and_vault(tmp_path: Path) ->
         requests = [
             ("GET", "/health", None),
             ("HEAD", "/health", None),
-            ("GET", "/p", {"s": share_token}),
-            ("HEAD", "/p", {"s": share_token}),
+            ("GET", f"/silvercord/{share_token}", None),
+            ("HEAD", f"/silvercord/{share_token}", None),
             ("GET", "/image", {"p": "images/sample.png"}),
             ("HEAD", "/image", {"p": "images/sample.png"}),
             ("GET", "/", None),

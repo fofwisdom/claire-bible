@@ -1,4 +1,4 @@
-/* Canonical Console UI HTML helpers for /account/*, /settings/*, /admin/*, and /moderation/*. */
+/* Canonical Console UI HTML helpers for /account/*, /settings/*, /admin/*, and embedded /syndication consoles. */
 (function (root) {
   "use strict";
 

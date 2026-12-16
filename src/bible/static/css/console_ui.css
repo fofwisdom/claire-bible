@@ -1,4 +1,4 @@
-/* Canonical Console UI design system and layout rules for /settings/*, /admin/*, and /moderation/*. */
+/* Canonical Console UI design system and layout rules for /settings/*, /admin/*, and embedded /syndication consoles. */
 
 *, *::before, *::after { box-sizing: border-box; }
 @media (prefers-reduced-motion: no-preference) { @view-transition { navigation: auto; } }

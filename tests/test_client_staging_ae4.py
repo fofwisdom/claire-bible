@@ -577,7 +577,8 @@ def test_e2e_pending_document_isolation_across_reads_publish_and_contributions(t
             conn3.close()
 
         assert client.get("/@alice/document", params={"id": pending_id}, headers=env.bob_headers).status_code == 200
-        assert client.get("/p", params={"s": share_tok}).status_code == 200
+        assert client.get("/p", params={"s": share_tok}).status_code == 404
+        assert client.get(f"/silvercord/{share_tok}").status_code == 200
         pub_ok = client.post("/api/federation/publish", json={"kb": alice_kb_number, "document_id": pending_id}, headers=env.alice_headers)
         assert pub_ok.status_code == 202
 

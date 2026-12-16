@@ -79,7 +79,6 @@ from .routes import (
     build_public_about_routes,
     build_public_site_routes,
     build_reference_routes,
-    with_deprecation_headers,
 )
 from .v1 import build_v1_routes
 from .v1._context import V1Context
@@ -145,22 +144,6 @@ _MAX_ANONYMOUS_SEARCH_RESULTS = 20
 _MAX_EXPENSIVE_JOBS = 4
 _MAX_ANONYMOUS_SEARCH_JOBS = 4
 _PROGRESS_QUEUE_SIZE = 64
-
-# D4: 옛 /syndication/preferences?tab= → /settings/*, /account/* 대응표 (설계 §2.2). 지식 베이스별 화면이라 ?kb=를 넘긴다.
-_LEGACY_PREFS_SETTINGS_TABS = {
-    "reader": "/settings/reader",
-    "feeds": "/settings/feeds",
-    "tags": "/settings/tags",
-    "rules": "/settings/rules",
-    "opml": "/settings/opml",
-    "mcp": "/account/mcp",
-    "webmcp": "/account/webmcp",
-}
-# 관리자 대상 탭. 관리자가 아니면 /account/profile로 보낸다.
-_LEGACY_PREFS_ACCOUNT_TABS = {
-    "idp": "/admin/idp",
-    "userdb": "/admin/accounts",
-}
 
 _sitemap_cache: dict[str, tuple[float, str, bytes]] = {}
 
@@ -1148,7 +1131,7 @@ def create_app(
                 )
                 headers: dict[str, str] = {"Referrer-Policy": accounts_common.FORM_PAGE_REFERRER_POLICY}
                 if ns.mode == "network" and ns.account_id is not None:
-                    _, is_profile_public = await asyncio.to_thread(_profile_actor_info, ns.account_id)
+                    _, is_profile_public, _ = await asyncio.to_thread(_profile_actor_info, ns.account_id)
                     if not is_profile_public:
                         html_text = html_text.replace('<meta name="robots" content="index, follow"/>', '<meta name="robots" content="noindex, nofollow"/>', 1)
                         headers["X-Robots-Tag"] = "noindex, nofollow"
@@ -1187,13 +1170,10 @@ def create_app(
         )
 
     async def themes_collection_route(request: Request) -> Response:
-        """``/themes``: the collection of themes (design Section 7). The old ``/@{u}/themes`` gets 308 to ``/@{u}/kb``."""
+        """``/themes``: the collection of themes (design Section 7)."""
         ns = request_namespace(request)
         if ns.account_id is not None:
-            location = f"{ns.prefix}/kb"
-            if request.url.query:
-                location += f"?{request.url.query}"
-            return Response(status_code=308, headers={"Location": location})
+            return PlainTextResponse("Not Found", status_code=404)
         knowledge_type = _collection_filter(request, "knowledge_type", ("real", "fictional"))
         origin = _public_origin(request)
         if collections.wants_html(request):
@@ -1321,7 +1301,7 @@ def create_app(
             except Exception:
                 pass
         if viewer_id is not None:
-            home_url = f"/@{viewer_username}/" if viewer_username else "/me"
+            home_url = f"/@{viewer_username}/" if viewer_username else "/account/profile"
             nav_auth = (
                 f'<a href="{html.escape(home_url)}">{html.escape(_t("directory.my_workspace"))}</a>'
                 f'<form method="post" action="/logout"><button type="submit" class="link">{html.escape(_t("common.action.logout"))}</button></form>'
@@ -1329,11 +1309,6 @@ def create_app(
         else:
             nav_auth = f'<a href="/login">{html.escape(_t("directory.login"))}</a>'
         return viewer_id, viewer_username, nav_auth
-
-    async def legacy_accounts_directory_redirect(request: Request) -> Response:
-        """Redirect the old path ``/accounts`` of the public account directory to ``/directory`` with status 308. The query stays as it is."""
-        query = request.url.query
-        return Response(status_code=308, headers={"Location": f"/directory?{query}" if query else "/directory"})
 
     async def public_directory_route(request: Request, *, root_page: bool = False) -> Response:
         """``GET /directory``: the public account directory, in both server modes (HTML or JSON with the collection contract). With ``root_page``, the root page of network mode: the themes, the recent activity across servers, and the first accounts."""
@@ -1369,7 +1344,7 @@ def create_app(
                 live_settings = account_routes.context.current_settings() or s
                 hero = build_public_hero_context(live_settings, locale=locale)
                 appbar_html = public_kb_routes.public_appbar_html(request, account_routes.context, active="home")
-                workspace_href = (f"/@{username}/" if username else "/me") if account_id is not None else None
+                workspace_href = (f"/@{username}/" if username else "/account/profile") if account_id is not None else None
                 theme_views = _active_theme_views(origin=base_origin)
                 recent = _recent_activity(base_origin)
                 obs_snap = build_federation_observatory_snapshot(s.db_file, settings=live_settings, origin=base_origin, theme_views=theme_views, recent=recent)
@@ -1415,7 +1390,7 @@ def create_app(
                 )
 
                 if account_id is not None:
-                    workspace_href = f"/@{username}/" if username else "/me"
+                    workspace_href = f"/@{username}/" if username else "/account/profile"
                     page_actions_html = (
                         f'<a class="claire-btn pri" href="{html.escape(workspace_href)}"><span data-icon="home"></span><span>{html.escape(_t("directory.my_workspace"))}</span></a>'
                         f'<form method="post" action="/logout"><button type="submit" class="claire-btn sec">{html.escape(_t("common.action.logout"))}</button></form>'
@@ -1425,7 +1400,7 @@ def create_app(
 
                 if not accounts:
                     if account_id is not None:
-                        btn_html = f'<a class="claire-btn pri" href="{html.escape(f"/@{username}/" if username else "/me")}">{html.escape(_t("directory.go_workspace"))}</a>'
+                        btn_html = f'<a class="claire-btn pri" href="{html.escape(f"/@{username}/" if username else "/account/profile")}">{html.escape(_t("directory.go_workspace"))}</a>'
                     else:
                         btn_html = f'<a class="claire-btn pri" href="/login">{html.escape(_t("directory.login"))}</a>'
                     content_html = (
@@ -2405,7 +2380,7 @@ def create_app(
                     body[key] = exc.extra[key]
         if "document" in exc.extra and exc.extra.get("visible"):
             # Design Section 9.1: a duplicate gets 409 with the URL of the document that K has. A duplicate that is hidden (a pending or hidden contribution, Section 9.4) gives only the code.
-            body["url"] = f"{origin}{kb_base_path(kb.number)}?doc={exc.extra['document']}"
+            body["url"] = f"{origin}{kb_base_path(kb.number)}read/{quote(str(exc.extra['document']), safe='')}"
         return JSONResponse(body, status_code=exc.status)
 
     def _contribution_number(request: Request) -> int:
@@ -3272,7 +3247,7 @@ def create_app(
         finally:
             conn.close()
 
-    async def theme_page_route(request: Request, number: int) -> Response:
+    async def theme_page_route(request: Request, number: int, *, force_workspace: bool = False) -> Response:
         """``/themes/{number}/``: one theme, as JSON or as the HTML page that shows this JSON (content negotiation of the namespace design Section 6.5).
 
         ``follows`` is true for a reviewer (capability ``review``) of a shared knowledge base of this server that is a member of the theme, and for the admin: then each shared knowledge base of another server has ``follow``, the state of the follow of this server (``pending``, ``accepted``, or null; KNOWLEDGE_FEDERATION_DESIGN.md Section 9.2 rule 2), and the answer has ``Cache-Control: private, no-store``. Each other reader gets ``follows`` false and no follow state: the design gives the follow state to no public page.
@@ -3320,8 +3295,10 @@ def create_app(
         if view is None:
             raise HTTPException(status_code=404, detail="theme not found")
         if not collections.wants_html(request):
+            if force_workspace:
+                return PlainTextResponse("Not Found", status_code=404)
             return JSONResponse(view, headers={"Cache-Control": "private, no-store"} if view["follows"] else None)
-        if request.query_params.get("view", "").strip().lower() in ("reader", "graph"):
+        if force_workspace:
             def _render_theme_workspace() -> str:
                 caller = public_kb_routes._caller_context(request, account_routes.context)
                 storage_key = str(caller.get("storage_key") or "anon")
@@ -4879,7 +4856,18 @@ def create_app(
             }
         )
 
-    async def graph_data(request: Request) -> JSONResponse:
+    async def graph_data(request: Request) -> Response:
+        try:
+            ns = request_namespace(request)
+        except Exception:
+            ns = None
+        is_theme_ws = ns is not None and ns.account_id is None and ns.pinned_kb_id is None and ns.prefix.startswith("/themes/")
+        if collections.wants_html(request):
+            resp = await graph_ui(request)
+            resp.headers["Vary"] = "Cookie, Authorization, Sec-Fetch-Dest, Accept"
+            return resp
+        if is_theme_ws:
+            return PlainTextResponse("Not Found", status_code=404)
         from ..store.queries import active_relations, graph_json
 
         theme, theme_settings = _get_theme_settings(request)
@@ -4925,7 +4913,7 @@ def create_app(
         return response
 
     async def _shared_kb_root(request: Request) -> Response | None:
-        """``GET /kb/{number}/``: return ``{"knowledge_base": ...}`` for JSON requests, or ``None`` so ``graph_ui`` renders the workspace home or redirects ``?doc=``/``?node=``."""
+        """``GET /kb/{number}/``: return ``{"knowledge_base": ...}`` for JSON requests, or ``None`` so ``graph_ui`` renders the workspace home."""
         kb, _ = _get_theme_settings(request)
         wants_html = collections.wants_html(request)
         if not wants_html and "application/json" in request.headers.get("accept", "").lower():
@@ -4963,10 +4951,10 @@ def create_app(
             return HTMLResponse(page, status_code=503, headers={"Cache-Control": "no-store", "Retry-After": "3600"})
 
         if ns is not None and ns.account_id is None and ns.pinned_kb_id is None and ns.prefix.startswith("/themes/"):
-            # ``/themes/{number}/``: the page of a theme. The namespace middleware checked that the number is an active theme.
-            return await theme_page_route(request, int(ns.prefix[len("/themes/"):]))
+            # ``/themes/{number}/``: the theme detail page; fixed workspace paths (``/read*``, ``/graph*``) render the theme workspace.
+            return await theme_page_route(request, int(ns.prefix[len("/themes/"):]), force_workspace=(request.url.path != "/"))
 
-        if ns is not None and ns.account_id is None and ns.pinned_kb_id is not None:
+        if ns is not None and ns.account_id is None and ns.pinned_kb_id is not None and request.url.path == "/":
             kb_root = await _shared_kb_root(request)
             if kb_root is not None:
                 return kb_root
@@ -5022,18 +5010,6 @@ def create_app(
 
                 return RedirectResponse("/login", status_code=302, headers={"Cache-Control": "no-store"})
 
-            if any(k in params for k in ("doc", "node", "theme")):
-                admin_username = None
-                try:
-                    admin = namespace_directory.admin()
-                    admin_username = admin.username
-                except Exception:
-                    pass
-                if admin_username:
-                    qs = str(request.url.query)
-                    target = f"/@{admin_username}/" + (f"?{qs}" if qs else "")
-                    return RedirectResponse(target, status_code=308)
-                return PlainTextResponse("Not Found", status_code=404)
             return await public_directory_route(request, root_page=True)
 
         scope = request_auth_scope(request)
@@ -5062,38 +5038,6 @@ def create_app(
             raise
         except Exception:
             pass
-        if not request.scope.get("claire.permalink_dispatch") and any(k in request.query_params for k in ("doc", "node")):
-            # An old link into the content (``?doc=``, ``?node=``): 308 to the permalink of the item, or 404 (PERMALINK_UNIFICATION_DESIGN.md U5). No fallback to the workspace.
-            old_kind = "document" if "doc" in request.query_params else "entity"
-            old_target = request.query_params.get("doc" if old_kind == "document" else "node", "").strip()
-            kb_for_link = theme
-            if kb_for_link is None:
-                try:
-                    kb_for_link, _ = _get_theme_settings(request)
-                except Exception:
-                    kb_for_link = None
-
-            def _old_link_token() -> str | None:
-                if not old_target or kb_for_link is None:
-                    return None
-                conn = dbm.connect_existing(s.db_file)
-                try:
-                    if old_kind == "document":
-                        if dbm.get_document_row(conn, old_target, kb_id=kb_for_link.id) is None:
-                            return None
-                        found_token = permalinks.ensure_document(conn, old_target, kb_for_link.id)
-                    else:
-                        row = conn.execute("SELECT 1 FROM entities WHERE id=? AND kb_id=?", (old_target, kb_for_link.id)).fetchone()
-                        found_token = permalinks.ensure_entity(conn, old_target) if row is not None else None
-                    conn.commit()
-                    return found_token
-                finally:
-                    conn.close()
-
-            old_token = await asyncio.to_thread(_old_link_token)
-            if old_token is None:
-                return PlainTextResponse("Not Found", status_code=404)
-            return RedirectResponse(permalinks.path_of(old_kind, old_token), status_code=308)
         html_text = get_web_ui_renderer().render_graph_html(
             s,
             include_private=include_private,
@@ -5107,11 +5051,15 @@ def create_app(
         if ns is not None and ns.account_id is None and ns.pinned_kb_id is not None:
             headers["Vary"] = "Cookie, Authorization, Sec-Fetch-Dest, Accept"
         if ns is not None and ns.username is not None and ns.pinned_kb_id is None:
-            actor_url, is_profile_public = await asyncio.to_thread(_profile_actor_info, account_id)
+            actor_url, is_profile_public, field_urls = await asyncio.to_thread(_profile_actor_info, account_id)
+            head_tags: list[str] = []
             if actor_url is not None:
-                link_tag = f'<link rel="alternate" type="application/activity+json" href="{html.escape(actor_url, quote=True)}">'
-                html_text = html_text.replace("</head>", f"{link_tag}\n</head>", 1)
+                head_tags.append(f'<link rel="alternate" type="application/activity+json" href="{html.escape(actor_url, quote=True)}">')
                 headers["Link"] = f'<{actor_url}>; rel="alternate"; type="application/activity+json"'
+            for rel_url in field_urls:
+                head_tags.append(f'<link rel="me" href="{html.escape(rel_url, quote=True)}">')
+            if head_tags:
+                html_text = html_text.replace("</head>", "\n".join(head_tags) + "\n</head>", 1)
             if ns.mode == "network" and not is_profile_public:
                 html_text = html_text.replace('<meta name="robots" content="index, follow"/>', '<meta name="robots" content="noindex, nofollow"/>', 1)
                 headers["X-Robots-Tag"] = "noindex, nofollow"
@@ -5198,6 +5146,41 @@ def create_app(
         else:
             ssr_timeline_html = f'<div class="uh-tl-empty">{html.escape(_t("home.timeline.empty"))}</div>'
 
+        actor_info = profile_data.get("actor") or {}
+        avatar_meta = actor_info.get("avatar") if isinstance(actor_info, dict) else None
+        header_meta = actor_info.get("header") if isinstance(actor_info, dict) else None
+        avatar_initial_html = html.escape(display_name[:2])
+        if isinstance(header_meta, dict) and header_meta.get("url"):
+            card_banner_class = " has-banner"
+            header_block = f'<div class="uh-profile-banner"><img src="{html.escape(str(header_meta["url"]), quote=True)}" alt="" loading="lazy" decoding="async" data-uh-banner-img></div>'
+        else:
+            card_banner_class = ""
+            header_block = ""
+        if isinstance(avatar_meta, dict) and avatar_meta.get("url"):
+            avatar_block = (
+                f'<div class="uh-avatar has-img" aria-hidden="true">'
+                f'<img src="{html.escape(str(avatar_meta["url"]), quote=True)}" alt="" loading="lazy" decoding="async" data-uh-avatar-img>'
+                f'<span class="uh-avatar-fallback" hidden>{avatar_initial_html}</span>'
+                f'</div>'
+            )
+        else:
+            avatar_block = f'<div class="uh-avatar" aria-hidden="true">{avatar_initial_html}</div>'
+
+        actor_fields = actor_info.get("fields") if isinstance(actor_info, dict) else None
+        raw_links_label = _t("home.profile.links_label")
+        links_label = "Profile links and metadata" if raw_links_label == "home.profile.links_label" else raw_links_label
+        field_rows_html = "".join(
+            f'<div class="uh-pf-row"><dt class="uh-pf-name">{html.escape(str(entry["name"]))}</dt>'
+            f'<dd class="uh-pf-val">{user_home_mod.format_field_value_html(str(entry.get("value") or ""))}</dd></div>'
+            for entry in (actor_fields or [])[:4]
+            if isinstance(entry, dict) and str(entry.get("name") or "").strip()
+        )
+        fields_block = f'<dl class="uh-profile-fields" aria-label="{html.escape(links_label, quote=True)}">{field_rows_html}</dl>' if field_rows_html else ""
+        rel_me_links = "\n    ".join(
+            f'<link rel="me" href="{html.escape(u, quote=True)}">'
+            for u in user_home_mod.extract_field_urls(actor_fields if isinstance(actor_fields, list) else account.profile_fields)
+        )
+
         summary_block = f'<p class="uh-bio">{html.escape(account.summary)}</p>' if account.summary else ""
         bootstrap_json = (
             json.dumps({**profile_data, "viewer": _home_viewer(request), "timeline": timeline_data}, ensure_ascii=False)
@@ -5211,6 +5194,7 @@ def create_app(
             robots_meta=robots_meta,
             api_base=html.escape(f"/@{account.username}", quote=True),
             actor_url=html.escape(actor_url, quote=True),
+            rel_me_links=rel_me_links,
             title=html.escape(display_name),
             i18n_bootstrap_html=i18n_html,
             nav_label=html.escape(_t("directory.nav_label"), quote=True),
@@ -5218,11 +5202,15 @@ def create_app(
             about_label=html.escape(_t("nav.about")),
             nav_auth=nav_auth,
             profile_aria=html.escape(_t("home.profile.aria"), quote=True),
-            avatar_initial=html.escape(display_name[:2]),
+            card_banner_class=card_banner_class,
+            header_block=header_block,
+            avatar_block=avatar_block,
+            avatar_initial=avatar_initial_html,
             display_name=html.escape(display_name),
             handle=html.escape(handle),
             follow_label=html.escape(_t("home.profile.follow")),
             summary_block=summary_block,
+            fields_block=fields_block,
             tabs_aria=html.escape(_t("home.tabs.aria"), quote=True),
             tab_timeline=html.escape(_t("home.tab.timeline")),
             tab_kb=html.escape(_t("home.tab.kb")),
@@ -5259,20 +5247,21 @@ def create_app(
             return Response(status_code=200, headers=headers, media_type="text/html; charset=utf-8")
         return HTMLResponse(rendered, status_code=200, headers=headers)
 
-    def _profile_actor_info(account_id: int) -> tuple[str | None, bool]:
-        """Return ``(actor_url, profile_public)`` for the profile head and robots metadata (FK4, GD8)."""
+    def _profile_actor_info(account_id: int) -> tuple[str | None, bool, list[str]]:
+        """Return ``(actor_url, profile_public, rel_me_urls)`` for the profile head and robots metadata (FK4, GD8)."""
         conn = dbm.connect_existing(s.db_file, readonly=True)
         try:
             store = accounts_store.AccountStore(conn)
             try:
                 account = store.get(account_id)
             except accounts_store.AccountNotFound:
-                return None, False
+                return None, False, []
         finally:
             conn.close()
         is_actor = account.status == "active" and bool(account.username)
         actor_url = portable.account_portable_actor_iri(account, WebRuntimeConfig.from_settings(s).public_origin) if is_actor else None
-        return actor_url, bool(account.profile_public)
+        rel_me_urls = user_home_mod.extract_field_urls(account.profile_fields) if is_actor else []
+        return actor_url, bool(account.profile_public), rel_me_urls
 
     def _open_optional_client_readonly() -> sqlite3.Connection | None:
         cpath = client_db.client_db_path(s.db_file)
@@ -5403,7 +5392,7 @@ def create_app(
         ns = request_namespace(request)
         if ns is None or ns.account_id is None or ns.pinned_kb_id is not None or not ns.via_prefix:
             return PlainTextResponse("Not Found", status_code=404)
-        actor_url, _is_public = await asyncio.to_thread(_profile_actor_info, ns.account_id)
+        actor_url, _is_public, _field_urls = await asyncio.to_thread(_profile_actor_info, ns.account_id)
         if actor_url is None:
             return PlainTextResponse("Not Found", status_code=404)
         return await graph_ui(request)
@@ -5433,7 +5422,9 @@ def create_app(
         limit, max_id = parsed
         account_id = ns.account_id
 
-        def _load() -> tuple[str, dict[str, Any]] | None:
+        def _load() -> tuple[str, dict[str, Any], list[str], str] | None:
+            from ..federation import actor_hydrate
+
             conn = dbm.connect_existing(s.db_file, readonly=True)
             client_conn = _open_optional_client_readonly()
             try:
@@ -5444,8 +5435,13 @@ def create_app(
                 if account.status != "active" or not account.username:
                     return None
                 if bool(getattr(account, "hide_collections", False)):
-                    return "hidden", {"error": "collections_hidden", "hidden": True}
+                    return "hidden", {"error": "collections_hidden", "hidden": True}, [], "server"
                 runtime = WebRuntimeConfig.from_settings(s)
+                roles = runtime.host_roles
+                media_base = (None if roles is None else roles.origin("media")) or ""
+                secret_service = getattr(s, "secret_service", None)
+                norm_origin = runtime.public_origin.rstrip("/")
+                to_hydrate: list[str] = []
                 if which == "followers":
                     total = federation_store.count_followers(conn, account.id)
                     rows = federation_store.list_followers(conn, account.id, limit=limit + 1, max_id=max_id)
@@ -5459,8 +5455,13 @@ def create_app(
                         origin=runtime.public_origin,
                         handle_host=runtime.handle_host,
                         visitor=True,
+                        media_base=media_base,
+                        secret_service=secret_service,
+                        db_file=s.db_file,
                     )
                     next_max_id = str(page_rows[-1].public_id) if has_more and page_rows else None
+                    remote_iris = [row.actor_iri for row in page_rows if portable.local_actor_public_id(conn, norm_origin, row.actor_iri) is None]
+                    to_hydrate = actor_hydrate.unhydrated_iris(client_conn, remote_iris)
                 else:
                     if client_conn is None:
                         total = 0
@@ -5486,9 +5487,14 @@ def create_app(
                             origin=runtime.public_origin,
                             handle_host=runtime.handle_host,
                             visitor=True,
+                            media_base=media_base,
+                            secret_service=secret_service,
+                            db_file=s.db_file,
                         )
                         next_max_id = str(page_rows[-1].id) if has_more and page_rows else None
-                return "ok", {"total": total, "items": items, "next_max_id": next_max_id}
+                        remote_iris = [f.actor_iri for f in page_rows if f.actor_iri and portable.local_actor_public_id(conn, norm_origin, f.actor_iri) is None]
+                        to_hydrate = actor_hydrate.unhydrated_iris(client_conn, remote_iris)
+                return "ok", {"total": total, "items": items, "next_max_id": next_max_id}, to_hydrate, str(account.public_id)
             finally:
                 if client_conn is not None:
                     client_conn.close()
@@ -5497,9 +5503,12 @@ def create_app(
         loaded = await asyncio.to_thread(_load)
         if loaded is None:
             return PlainTextResponse("Not Found", status_code=404)
-        status_kind, payload = loaded
+        status_kind, payload, to_hydrate, actor_pid = loaded
         if status_kind == "hidden":
             return JSONResponse(payload, status_code=403, headers={"Cache-Control": "no-store"})
+        from ..federation import actor_hydrate
+
+        payload["hydrating"] = actor_hydrate.schedule_hydration(db_file=s.db_file, data_dir=s.data_dir, iris=to_hydrate, actor_public_id=actor_pid) if to_hydrate else False
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
     async def home_followers_route(request: Request) -> Response:
@@ -5666,38 +5675,6 @@ def create_app(
                 request=request,
             ),
             headers={"Referrer-Policy": accounts_common.FORM_PAGE_REFERRER_POLICY},
-        )
-
-    async def syndication_preferences_ui_route(request: Request) -> Response:
-        """D4 호환 302: 옛 ``/syndication/preferences?tab=``를 ``/settings/*``(또는 관리자의 ``/admin/*``)로 보낸다 (설계 §2.2).
-
-        ``?kb=``(번호)가 있으면 먼저 엄격히 검증한다(없거나 접근할 수 없으면 404, C1). 모르는 ``?tab=``도 404다. ``/settings/*``는 루트 경로라 위치에 ``/@USERNAME``을 붙이지 않는다(D1, S9).
-        """
-        theme_query: str | None = None
-        raw_kb = request.query_params.get("kb")
-        if raw_kb is not None:
-            theme, _ = _get_theme_settings(request)
-            # The settings are of the account of the caller: a knowledge base of another account is 404 (C1).
-            if theme.account_id != request_principal(request).account_id:
-                raise HTTPException(status_code=404, detail="theme not found")
-            theme_query = ids.format_public_id(theme.number) if theme.number is not None else str(theme.id)
-        tab = request.query_params.get("tab") if "tab" in request.query_params else None
-        principal = request_principal(request)
-        caller_is_admin = principal.server_role == "admin" and principal.scope == "owner" and principal.account_id is not None
-        if tab is None:
-            target = "/settings/reader"
-        elif tab in _LEGACY_PREFS_SETTINGS_TABS:
-            target = _LEGACY_PREFS_SETTINGS_TABS[tab]
-        elif tab in _LEGACY_PREFS_ACCOUNT_TABS:
-            # 관리자 화면은 테마와 무관하다. ?kb=를 넘기지 않는다.
-            target = _LEGACY_PREFS_ACCOUNT_TABS[tab] if caller_is_admin else "/account/profile"
-            theme_query = None
-        else:
-            raise HTTPException(status_code=404, detail="unknown preferences tab")
-        location = f"{target}?{urlencode({'kb': theme_query})}" if theme_query else target
-        return Response(
-            status_code=302,
-            headers={"Location": location, "Cache-Control": "no-store", "Referrer-Policy": "same-origin"},
         )
 
     async def syndication_dispatch_route(request: Request) -> JSONResponse:
@@ -6229,16 +6206,61 @@ def create_app(
                     for kb in routable_kbs_info
                     if kb.number is not None
                 ]
+                curatable_kbs_payload: list[dict[str, Any]] = []
+                if personal_kb is not None:
+                    curatable_kbs_payload.append(
+                        {
+                            "number": "personal",
+                            "label": resolve_kb_label(personal_kb.label, is_personal=True),
+                            "knowledge_type": None,
+                        }
+                    )
+                for kb in curatable_kbs:
+                    if kb.number is not None:
+                        curatable_kbs_payload.append(
+                            {
+                                "number": ids.format_public_id(int(kb.number)),
+                                "label": kb.label,
+                                "knowledge_type": layer_bridges.layer_kb_worldview(conn, kb.id),
+                            }
+                        )
+                unjudged_docs: list[dict[str, Any]] = []
+                if personal_kb is not None:
+                    p_rows = conn.execute(
+                        "SELECT id, title FROM documents WHERE kb_id=? AND COALESCE(hidden, 0)=0 ORDER BY fetched_at DESC, rowid DESC",
+                        (personal_kb.id,),
+                    ).fetchall()
+                    p_keys = [(personal_kb.id, str(r["id"])) for r in p_rows]
+                    p_counts = statement_counts_by_document(conn, p_keys) if p_keys else {}
+                    for r in p_rows:
+                        doc_id = str(r["id"])
+                        doc_counts = p_counts.get((personal_kb.id, doc_id)) or {"real": 0, "fictional": 0, "unjudged": 0}
+                        if int(doc_counts.get("unjudged", 0)) > 0:
+                            unjudged_docs.append(
+                                {
+                                    "id": doc_id,
+                                    "title": str(r["title"] or ""),
+                                    "statement_counts": doc_counts,
+                                }
+                            )
+                personal_worldview_summary = {
+                    "unjudged_documents": len(unjudged_docs),
+                    "documents": unjudged_docs[:50],
+                }
+                unjudged_count = int(personal_worldview_summary["unjudged_documents"])
                 counts = {
-                    "total": len(contrib_items) + len(bridge_items),
+                    "total": len(contrib_items) + len(bridge_items) + unjudged_count,
                     "contributions": len(contrib_items),
                     "bridges": len(bridge_items),
+                    "unjudged_documents": unjudged_count,
                 }
                 return {
                     "contributions": contrib_items,
                     "bridges": bridge_items,
                     "counts": counts,
                     "routable_kbs": routable_kbs,
+                    "curatable_kbs": curatable_kbs_payload,
+                    "personal_worldview_summary": personal_worldview_summary,
                 }
             finally:
                 conn.close()
@@ -6361,6 +6383,12 @@ def create_app(
                 conn.close()
 
         return JSONResponse(await asyncio.to_thread(_documents))
+
+    async def workspace_view_page_route(request: Request) -> Response:
+        ns = request_namespace(request)
+        if ns is None or (ns.mode == "network" and not ns.via_prefix):
+            return PlainTextResponse("Not Found", status_code=404)
+        return await graph_ui(request)
 
     async def node_detail(request: Request) -> JSONResponse:
         from ..store.queries import node_detail as _detail
@@ -8846,13 +8874,6 @@ def create_app(
         nodes: list[dict[str, Any]] = [{"id": "e0", "label": name, "group": entity_type, "degree": 0}]
         edges: list[dict[str, Any]] = []
         relations_html: list[str] = []
-        # The worldview marks (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 16): the entity has the mark 현실, 허구, or 혼합 (no mark when it is not judged), and each fictional statement has a mark.
-        fiction_mark = f'<span class="el-wv-mark" data-worldview="fictional" title="{html.escape(_t("worldview.statement.fictional_title"), quote=True)}">{html.escape(_t("worldview.statement.fictional"))}</span>'
-        disputed_mark = f'<span class="el-wv-mark disputed" data-worldview-disputed="1" title="{html.escape(_t("worldview.statement.disputed_title"), quote=True)}">{html.escape(_t("worldview.statement.disputed"))}</span>'
-        entity_worldview = "mixed" if detail.get("mixed") else detail.get("worldview")
-        entity_mark = ""
-        if entity_worldview in ("real", "fictional", "mixed"):
-            entity_mark = f'<span class="el-wv {entity_worldview}" data-worldview="{entity_worldview}" title="{html.escape(_t(f"worldview.unit.{entity_worldview}_title"), quote=True)}">{html.escape(_t(f"worldview.unit.{entity_worldview}"))}</span>'
         for neighbor in detail.get("neighbors") or []:
             node_id = index.get(str(neighbor["id"]))
             if node_id is None:
@@ -8861,8 +8882,7 @@ def create_app(
                 nodes.append({"id": node_id, "label": str(neighbor["name"]), "group": str(neighbor["type"]), "degree": 0})
             outgoing = neighbor.get("dir") == "out"
             edges.append({"id": f"r{len(edges)}", "from": "e0" if outgoing else node_id, "to": node_id if outgoing else "e0", "label": str(neighbor["rel"]), "arrows": "to", "dashes": bool(neighbor.get("provisional"))})
-            rel_marks = (fiction_mark if neighbor.get("relation_worldview") == "fictional" else "") + (disputed_mark if neighbor.get("worldview_disputed") else "")
-            relations_html.append(f'<li><span class="el-rel">{"→" if outgoing else "←"} {html.escape(str(neighbor["rel"]))}</span>{html.escape(str(neighbor["name"]))} <span class="el-rel">{html.escape(str(neighbor["type"]))}</span>{rel_marks}</li>')
+            relations_html.append(f'<li><span class="el-rel">{"→" if outgoing else "←"} {html.escape(str(neighbor["rel"]))}</span>{html.escape(str(neighbor["name"]))} <span class="el-rel">{html.escape(str(neighbor["type"]))}</span></li>')
         degrees: dict[str, int] = {}
         for edge in edges:
             degrees[edge["from"]] = degrees.get(edge["from"], 0) + 1
@@ -8870,19 +8890,13 @@ def create_app(
         for node in nodes:
             node["degree"] = degrees.get(node["id"], 0)
 
-        panel = [f'<h1>{html.escape(name)}<small>{html.escape(entity_type)}</small>{entity_mark}</h1>']
+        panel = [f'<h1>{html.escape(name)}<small>{html.escape(entity_type)}</small></h1>']
         aliases = [str(a) for a in detail.get("aliases") or []]
         if aliases:
             panel.append(f'<h2>{html.escape(_t("ws.entity_link.aliases"))}</h2><div class="el-chips">' + "".join(f'<span class="el-chip">{html.escape(a)}</span>' for a in aliases) + "</div>")
         observations = [str(o) for o in detail.get("observations") or []]
-        observation_worldviews = list(detail.get("observation_worldviews") or [])
-        observation_disputed = list(detail.get("observation_worldview_disputed") or [])
         if observations:
-            obs_items = []
-            for i, o in enumerate(observations):
-                obs_marks = (fiction_mark if i < len(observation_worldviews) and observation_worldviews[i] == "fictional" else "") + (disputed_mark if i < len(observation_disputed) and observation_disputed[i] else "")
-                obs_items.append(f"<li>{html.escape(o)}{obs_marks}</li>")
-            panel.append(f'<h2>{html.escape(_t("ws.entity_link.observations"))}</h2><ul>' + "".join(obs_items) + "</ul>")
+            panel.append(f'<h2>{html.escape(_t("ws.entity_link.observations"))}</h2><ul>' + "".join(f"<li>{html.escape(o)}</li>" for o in observations) + "</ul>")
         panel.append(f'<h2>{html.escape(_t("ws.entity_link.relations", count=len(edges)))}</h2><ul id="entity-relations">' + "".join(relations_html) + "</ul>")
         panel.append(f'<h2>{html.escape(_t("ws.entity_link.documents", count=len(open_documents) + closed))}</h2>')
         if open_documents:
@@ -8938,25 +8952,6 @@ def create_app(
                 return PlainTextResponse("Not Found", status_code=404)
             return HTMLResponse(page, headers={"X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "strict-origin-when-cross-origin", "Cache-Control": "no-store"})
         return await _workspace_view(request, kb, token=found.token, kind="entity", target=found.target, readable=readable)
-
-    async def shared_doc_page(request: Request) -> Response:
-        """``GET /p?s={token}``: an old share link. It redirects to the permalink of its document (PERMALINK_UNIFICATION_DESIGN.md U5). No page is at this path now."""
-        token = request.query_params.get("s", "")
-        if not permalinks.plausible_token(token):
-            return PlainTextResponse("Not Found", status_code=404)
-
-        def _target() -> str | None:
-            conn = dbm.connect_existing(s.db_file, readonly=True)
-            try:
-                found = permalinks.resolve(conn, token)
-                return None if found is None or found.kind != "document" else found.token
-            finally:
-                conn.close()
-
-        target = await asyncio.to_thread(_target)
-        if target is None:
-            return PlainTextResponse("Not Found", status_code=404)
-        return RedirectResponse(permalinks.permalink_path(target), status_code=308)
 
     def _presentation_document_title(kb: KnowledgeBaseInfo, db_file: Path, doc_id: str, *, include_hidden: bool) -> str:
         """The title of ``doc_id`` when it is a document of ``kb`` that the requester may see. Else 404, also for a document of another knowledge base. The rule is the rule of ``GET /document``: hidden and pending documents only with ``include_hidden``."""
@@ -9091,53 +9086,6 @@ def create_app(
             )
 
         return resp
-
-    async def create_support_bundle_route(request: Request) -> JSONResponse:
-        from ..ops.support_bundle import (
-            DEFAULT_SUPPORT_BUNDLE_DAYS,
-            create_support_bundle,
-            validate_bundle_days,
-        )
-
-        content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-        if content_type in ("application/json", "application/problem+json"):
-            body = await _json_object(request)
-        else:
-            body = {}
-
-        raw_days = body.get("days", DEFAULT_SUPPORT_BUNDLE_DAYS)
-        try:
-            days = int(raw_days)
-        except (ValueError, TypeError):
-            raise HTTPException(status_code=400, detail="days must be an integer")
-
-        target = body.get("target") or body.get("share") or body.get("doc_id")
-        if target is not None:
-            target = str(target).strip() or None
-        source_channel = str(body.get("source_channel") or "api")
-        if source_channel not in {"api", "telegram_command", "telegram_callback"}:
-            source_channel = "api"
-
-        max_ret = getattr(s, "telemetry_retention_days", 30)
-        try:
-            validate_bundle_days(days, max_ret)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=scrub_exception(exc))
-
-        def _generate() -> dict[str, Any]:
-            info = create_support_bundle(
-                s,
-                days=days,
-                target=target,
-                request_context={"channel": source_channel},
-            )
-            return info.to_dict()
-
-        try:
-            bundle_dict = await asyncio.to_thread(_generate)
-        except ValueError as exc:
-            raise HTTPException(status_code=404, detail=scrub_exception(exc))
-        return JSONResponse(bundle_dict)
 
     async def download_support_bundle_route(request: Request) -> Response:
         from ..ops.support_bundle import get_support_bundle, lookup_support_bundle_by_token
@@ -9304,11 +9252,14 @@ def create_app(
         from ..ops.log_retention import run_scheduler as _log_retention_scheduler
 
         log_retention_task = asyncio.create_task(_log_retention_scheduler(s))
+        from ..federation.actor_hydrate import run_backfill_scheduler as _actor_hydrate_scheduler
+
+        actor_hydrate_task = asyncio.create_task(_actor_hydrate_scheduler(s))
         try:
             async with mcp_app.router.lifespan_context(mcp_app):
                 yield
         finally:
-            for task in (backup_task, feed_task, media_cleanup_task, web_push_task, opinion_task, idp_status_task, log_retention_task):
+            for task in (backup_task, feed_task, media_cleanup_task, web_push_task, opinion_task, idp_status_task, log_retention_task, actor_hydrate_task):
                 task.cancel()
                 try:
                     await task
@@ -9418,23 +9369,21 @@ def create_app(
         Route("/reingest-stream", reingest_stream_route, methods=["POST"]),
         Route("/regenerate", do_regenerate, methods=["POST"]),
         Route("/regenerate-stream", regenerate_stream_route, methods=["POST"]),
-        Route("/document/regenerate", with_deprecation_headers(do_regenerate, "/regenerate"), methods=["POST"]),
         Route("/ingest/active", active_ingest_route, methods=["GET"]),
         Route("/search", do_search, methods=["POST"]),
         Route("/directory", public_directory_route, methods=["GET", "HEAD"]),
         Route("/tags/{tag}", public_tag_route, methods=["GET", "HEAD"]),
         *build_public_about_routes(settings=s, ctx=account_routes.context),
-        Route("/accounts", legacy_accounts_directory_redirect, methods=["GET", "HEAD"]),
         Route("/", graph_ui, methods=["GET"]),
         Route("/syndication", syndication_ui_route, methods=["GET", "HEAD"]),
-        Route("/syndication/preferences", syndication_preferences_ui_route, methods=["GET", "HEAD"]),
         Route("/api/syndication/dispatch", syndication_dispatch_route, methods=["POST"]),
-        Route("/syndication/dispatch", with_deprecation_headers(syndication_dispatch_route, "/api/syndication/dispatch"), methods=["POST"]),
         Route("/api/syndication/dispatches", syndication_dispatches_route, methods=["GET"]),
-        Route("/syndication/dispatches", with_deprecation_headers(syndication_dispatches_route, "/api/syndication/dispatches"), methods=["GET"]),
         Route("/api/syndication/link-preview", syndication_link_preview_route, methods=["POST"]),
         Route("/api/syndication/mediation", syndication_mediation_route, methods=["GET", "HEAD"]),
         Route("/graph", graph_data, methods=["GET"]),
+        Route("/read", workspace_view_page_route, methods=["GET", "HEAD"]),
+        Route("/read/{doc_id}", workspace_view_page_route, methods=["GET", "HEAD"]),
+        Route("/graph/{entity_id}", workspace_view_page_route, methods=["GET", "HEAD"]),
         Route("/node", node_detail, methods=["GET"]),
         Route("/documents", documents_list_route, methods=["GET"]),
         Route("/image", image_route, methods=["GET"]),
@@ -9448,7 +9397,6 @@ def create_app(
         Route("/document/hide", document_hide_route, methods=["POST"]),
         Route("/document/title", document_title_route, methods=["POST"]),
         Route("/document/purge", document_purge_route, methods=["POST"]),
-        Route("/purge", with_deprecation_headers(document_purge_route, "/api/v1/kbs/personal/documents"), methods=["POST"]),
         Route("/document/matrix/purge", document_matrix_purge_route, methods=["POST"]),
         Route("/document/presentation", document_presentation_get_route, methods=["GET", "HEAD"]),
         Route("/document/presentation/generate", document_presentation_generate_route, methods=["POST"]),
@@ -9475,9 +9423,7 @@ def create_app(
         Route("/silvercord/{token}/renditions/{template}/opinions/{key}", permalink_opinion_frame_route, methods=["GET", "HEAD"]),
         Route("/entity/{token}", entity_address_route, methods=["GET", "HEAD"]),
         Route("/entities/{entity_id}/share", entity_share_route, methods=["POST", "DELETE"]),
-        Route("/p", shared_doc_page, methods=["GET"]),
         Route("/p/presentation", presentation_page, methods=["GET", "HEAD"]),
-        Route("/support/bundle", with_deprecation_headers(create_support_bundle_route, "/api/v1/support/bundles"), methods=["POST"]),
         Route("/support/bundle/{token}", download_support_bundle_route, methods=["GET"]),
         Route("/support/graph-bundle", create_graph_bundle_route, methods=["POST"]),
         Route("/support/graph-bundle/{token}", download_graph_bundle_route, methods=["GET"]),

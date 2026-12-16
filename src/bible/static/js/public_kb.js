@@ -196,7 +196,7 @@
         columns: [
           { label: t("kb.pub.col_name"), render: function (k) { return '<a href="' + esc(kbHref(k.number)) + '"><strong>' + esc(k.label) + "</strong></a>"; } },
           { label: t("kb.pub.col_actions"), actions: true, render: function (k) {
-            return '<a class="claire-btn claire-btn-sm" href="' + esc(kbHref(k.number) + "?view=graph&layers=1") + '">' + esc(t("kb.pub.view_graph")) + "</a>";
+            return '<a class="claire-btn claire-btn-sm" href="' + esc(kbHref(k.number) + "graph?layers=1") + '">' + esc(t("kb.pub.view_graph")) + "</a>";
           } }
         ],
         rows: sharedKbs

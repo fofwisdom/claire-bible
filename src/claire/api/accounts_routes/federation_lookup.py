@@ -24,9 +24,10 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from ...federation import moderation
+from ...federation import moderation, portable
 from ...store import accounts as accounts_store
 from ...store import federation as federation_store
+from ...store import federation_actors as actors_store
 from ...store import federation_blocks as blocks_store
 from ...store import federation_client as client_store
 from ...store import federation_notes as notes_store
@@ -105,9 +106,11 @@ class LookupUnavailable(Exception):
         self.code = code
 
 
-def fetch_lookup(target: str, actor_public_id: str, *, sidecar_url: str, service_key: bytes, now: float | None = None) -> LookupAnswer:
+def fetch_lookup(target: str, actor_public_id: str, *, sidecar_url: str, service_key: bytes, skip_counts: bool = False, now: float | None = None) -> LookupAnswer:
     """Ask the Fedify sidecar for one lookup (``ctx.lookupObject`` with the key of the actor) over the HMAC-signed ``GET /internal/lookup``. Raises ``LookupUnavailable``. The sidecar decides if the text is a target (status 400: ``invalid_target``)."""
     path = f"{SIDECAR_LOOKUP_PATH}?target={urllib.parse.quote(target, safe='')}&actor={urllib.parse.quote(actor_public_id, safe='')}"
+    if skip_counts:
+        path += "&skip_counts=1"
     try:
         status, body = federation_internal.sidecar_get(path, sidecar_url=sidecar_url, service_key=service_key, timeout=LOOKUP_TIMEOUT_SECONDS, max_bytes=MAX_ANSWER_BYTES, now=now)
     except federation_internal.SidecarUnavailable as exc:
@@ -162,7 +165,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         local_prefix = f"{origin}/media/federation/"
         remote_atts = [{"url": u, "media_type": mt} for u, mt in items if u and not u.startswith(local_prefix)]
         roles = ctx.config.host_roles
-        media_base = "" if roles is None else (roles.origin("usercontent") or "")
+        media_base = "" if roles is None else (roles.origin("media") or "")
         fn = usercontent.remote_media_urls(ctx.db_file, account_id=account_id, content_html="", attachments=remote_atts, media_base=media_base, secret_service=getattr(ctx.settings, "secret_service", None)) if remote_atts else (lambda _u: None)
         return {u: (u if u.startswith(local_prefix) else fn(u)) for u, _mt in items if u}
 
@@ -216,6 +219,19 @@ def routes(ctx: AccountsContext) -> list[Route]:
             if moderation.limit_hides(conn, client, account_id=account.id, author_iri=obj.author.iri):
                 return 404, {"error": "limited_domain"}
             client_store.upsert_timeline_item(client, account_id=account.id, item=obj.model_dump(mode="json"), announced_by=None, in_timeline=False, now=time.time())
+            if portable.local_actor_public_id(conn, origin, obj.author.iri) is None:
+                actors_store.upsert_remote_actor(
+                    client,
+                    obj.author.iri,
+                    handle=obj.author.handle,
+                    name=obj.author.name,
+                    actor_type=obj.author.type,
+                    url=obj.author.url,
+                    icon_url=obj.author.icon,
+                    locked=obj.author.locked,
+                    full_fetch=False,
+                    now=time.time(),
+                )
             # The caller reads the post in the view that opens it.
             client.execute("UPDATE federation_timeline_items SET unread=0 WHERE account_id=? AND object_iri=?", (account.id, obj.object_iri))
             row = client.execute(query, (account.id, obj.object_iri)).fetchone()
@@ -329,6 +345,35 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     if blocks_store.is_actor_blocked(client, account_id, resolved_actor_iri):
                         return 403, {"error": "blocked_actor"}
                     if answer.actor is not None:
+                        if portable.local_actor_public_id(conn, origin, answer.actor.iri) is None:
+                            stored_fields = []
+                            for entry in answer.actor.fields[:4]:
+                                links = usercontent.extract_external_links(entry.value_html or "")
+                                stored_fields.append(
+                                    {
+                                        "name": entry.name[:128],
+                                        "value": usercontent.remote_item_text(entry.value_html or "", 512),
+                                        "value_html": entry.value_html or "",
+                                        "url": links[0]["url"] if links else None,
+                                    }
+                                )
+                            actors_store.upsert_remote_actor(
+                                client,
+                                answer.actor.iri,
+                                handle=answer.actor.handle,
+                                name=answer.actor.name,
+                                actor_type=answer.actor.type,
+                                url=answer.actor.url,
+                                icon_url=answer.actor.icon,
+                                image_url=answer.actor.image,
+                                summary_html=answer.actor.summary_html,
+                                fields=stored_fields,
+                                locked=answer.actor.locked,
+                                indexable=answer.actor.indexable,
+                                full_fetch=True,
+                                now=now,
+                            )
+                            client.commit()
                         return _actor_answer(client, account, target, answer.actor)
                     assert answer.object is not None
                     return _post_answer(conn, client, account, answer.object)

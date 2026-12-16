@@ -4,18 +4,20 @@ const { authenticateOwner, watchErrors } = require('./support/console_pages');
 
 test.use({ serviceWorkers: 'block' });
 
-test('old settings paths open the account pages, and the provider and MCP pages have no account extraction mode', async ({ page, request }) => {
+test('retired compatibility paths return 404, and the provider and MCP pages have no account extraction mode', async ({ page, request }) => {
   const errors = watchErrors(page);
 
-  // The old path of the public account directory redirects with 308 and keeps the query.
+  // The retired public account directory path returns 404 while /directory serves it.
   const oldDirectory = await request.get('/accounts?page=true', { maxRedirects: 0, headers: { Accept: 'application/json' } });
-  expect(oldDirectory.status()).toBe(308);
-  expect(oldDirectory.headers()['location']).toBe('/directory?page=true');
+  expect(oldDirectory.status()).toBe(404);
+  const directory = await request.get('/directory?page=true', { maxRedirects: 0, headers: { Accept: 'application/json' } });
+  expect(directory.status()).toBe(200);
 
   await authenticateOwner(page, 'acctarea01');
 
-  // The old key page opens the provider page of the account area.
-  await page.goto('/settings/keys', { waitUntil: 'domcontentloaded' });
+  // Retired /settings/keys returns 404; /account/providers opens the provider page.
+  expect((await request.get('/settings/keys', { maxRedirects: 0 })).status()).toBe(404);
+  await page.goto('/account/providers', { waitUntil: 'domcontentloaded' });
   await expect(page).toHaveURL(/\/account\/providers$/);
   await expect(page.locator('body')).toHaveAttribute('data-active-area', 'account');
   await expect(page.locator('#console-sidebar a[href="/account/providers"]')).toHaveAttribute('aria-current', 'page');
@@ -34,8 +36,9 @@ test('old settings paths open the account pages, and the provider and MCP pages 
   await expect(page.locator('#pref-mcp-extraction-mode')).toHaveCount(0);
   await expect(page.locator('#pref-mcp-agent-guide ol.pref-flow > li')).toHaveCount(2);
 
-  // The old account page opens the profile page. The password form is on the security page only.
-  await page.goto('/settings/account', { waitUntil: 'domcontentloaded' });
+  // Retired /settings/account returns 404; /account/profile opens the profile page. The password form is on the security page only.
+  expect((await request.get('/settings/account', { maxRedirects: 0 })).status()).toBe(404);
+  await page.goto('/account/profile', { waitUntil: 'domcontentloaded' });
   await expect(page).toHaveURL(/\/account\/profile$/);
   await expect(page.locator('#settings-account-info')).toBeVisible();
   await expect(page.locator('#settings-password')).toHaveCount(0);

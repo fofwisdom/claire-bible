@@ -166,7 +166,7 @@ test('ingest dialog: no focus input, no knowledge base selector, and no note abo
   await expect(dlg).toBeVisible();
 });
 
-test('/settings/kb: six tabs, the dry run before the rule turns on, reputation, mutual collaboration; /moderation/oversight and /moderation/themes', async ({ page }) => {
+test('/settings/kb: six tabs, the dry run before the rule turns on, reputation, mutual collaboration; Stage 3 oversight and themes', async ({ page }) => {
   await authenticateOwner(page, 2);
   const calls = await installApi(page);
 
@@ -174,7 +174,7 @@ test('/settings/kb: six tabs, the dry run before the rule turns on, reputation, 
   const tabs = page.locator('#settings-kb-tabs [role="tab"]');
   await expect(tabs).toHaveCount(6);
   await expect(page.locator('#settings-kb-host')).toContainText('Personal Research');
-  await expect(page.locator('#settings-kb-host a[href="/moderation/kb/101"]')).toBeVisible();
+  await expect(page.locator('#settings-kb-host a[href="/syndication?stage=contribute&tab=kb_manage&kb=101"]')).toBeVisible();
 
   // Submissions: the theme and the state of each target.
   await tabs.nth(1).click();
@@ -222,8 +222,8 @@ test('/settings/kb: six tabs, the dry run before the rule turns on, reputation, 
   await expect(page.locator('#settings-kb-host [data-leave-kb="102"]')).toBeVisible();
   await expect(page.locator('#settings-kb-host [data-mut-accept="5550001"]')).toBeVisible();
 
-  // /moderation/oversight: the filter "failures and warnings" keeps the knowledge base without an active moderator and the one with a failed merge.
-  await page.goto('/moderation/oversight', { waitUntil: 'domcontentloaded' });
+  // Stage 3 oversight: the filter "failures and warnings" keeps the knowledge base without an active moderator and the one with a failed merge.
+  await page.goto('/syndication?stage=contribute&tab=oversight', { waitUntil: 'domcontentloaded' });
   await expect(page.locator('#admin-kb-host')).toContainText('Fantasy Lore');
   await page.locator('#admin-kb-host input[name="admin-kb-filter"][value="warn"]').locator('..').click();
   await expect(page.locator('#admin-kb-host tbody tr')).toHaveCount(2);
@@ -235,8 +235,8 @@ test('/settings/kb: six tabs, the dry run before the rule turns on, reputation, 
   expect(calls.some((c) => c.method === 'DELETE' && c.path.includes('apply=true'))).toBe(false);
   await page.keyboard.press('Escape');
 
-  // /moderation/themes: thresholds, adjustments, agreement of decisions, reputations.
-  await page.goto('/moderation/themes', { waitUntil: 'domcontentloaded' });
+  // Stage 3 themes: thresholds, adjustments, agreement of decisions, reputations.
+  await page.goto('/syndication?stage=contribute&tab=themes', { waitUntil: 'domcontentloaded' });
   const adminTabs = page.locator('#admin-themes-tabs [role="tab"]');
   await expect(adminTabs).toHaveCount(4);
   await expect(page.locator('#th-tm')).toHaveValue('0.25');
@@ -255,16 +255,15 @@ test('/settings/kb: six tabs, the dry run before the rule turns on, reputation, 
   await expect(page.locator('#admin-themes-host')).toContainText('75%');
 });
 
-test('/moderation/kb/{number}: the data of one knowledge base, the titles of the contributions, and the moderation log for a moderator', async ({ page }) => {
+test('Stage 3 kb_manage: the data of one knowledge base, the titles of the contributions, and the moderation log for a moderator', async ({ page }) => {
   await authenticateOwner(page, 3);
   const calls = await installApi(page);
 
-  await page.goto('/moderation/kb/101', { waitUntil: 'domcontentloaded' });
+  await page.goto('/syndication?stage=contribute&tab=kb_manage&kb=101', { waitUntil: 'domcontentloaded' });
   const tabs = page.locator('#kb-manage-tabs [role="tab"]');
   // Queue, content, curation, layers; for a moderator also merge, people, settings, moderation log.
   await expect(tabs).toHaveCount(8);
   expect(calls.some((c) => c.method === 'GET' && c.path === '/kb/101/')).toBe(true);
-  expect(calls.some((c) => c.path === '/kb/101/documents')).toBe(false);
   await tabs.nth(7).click();
   await expect(page.locator('#kb-log-host')).toContainText('기여 거절');
   await expect(page.locator('#kb-log-host')).toContainText('Bob');

@@ -30,8 +30,14 @@ from claire.store import federation as federation_store
 from claire.store import themes as themes_store
 from claire.store.secrets import reset_secret_service
 from tests.knowledge_federation_servers import KfWorld, root_recent, server_actor
-from tests.test_auto_contribution import KOREA, _document, _mcp
+from tests.test_auto_contribution import KOREA, _document
 from tests.test_contributions import no_llm, world  # noqa: F401 (fixtures)
+
+
+def _mcp(world, headers: dict, name: str, arguments: dict) -> dict:
+    response = world.client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}, headers=headers)
+    assert response.status_code == 200, response.text
+    return json.loads(response.json()["result"]["content"][0]["text"])
 
 A = "https://a.example"
 C = "https://c.example"

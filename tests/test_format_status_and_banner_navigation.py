@@ -78,7 +78,7 @@ def test_format_status_samples_unit(tmp_path: Path):
 
 
 def test_e2e_format_status_banner_navigation_and_healing(tmp_path: Path, monkeypatch):
-    """E2E test: Verify /documents exposes format status samples for UI navigation and healing via /document/regenerate."""
+    """E2E test: Verify /documents exposes format status samples for UI navigation and healing via /regenerate."""
     data_dir = tmp_path / "data"
     data_dir.mkdir(parents=True)
     db_file = data_dir / "claire.db"
@@ -144,9 +144,9 @@ def test_e2e_format_status_banner_navigation_and_healing(tmp_path: Path, monkeyp
     assert doc_map["doc_target"]["has_detail"] is False
     assert doc_map["doc_ready"]["has_detail"] is True
 
-    # 2. Trigger in-place detail healing via /document/regenerate (simulates user clicking '가독 렌더링 생성')
+    # 2. Trigger in-place detail healing via /regenerate (simulates user clicking '가독 렌더링 생성')
     regen_res = client.post(
-        "/document/regenerate",
+        "/regenerate",
         json={"target": "doc_target", "component": "detail", "renditions": ["standard"], "dry_run": False},
         headers=owner_headers,
     )

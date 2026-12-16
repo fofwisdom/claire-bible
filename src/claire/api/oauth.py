@@ -51,7 +51,6 @@ from .mastodon_api import scopes as mastodon_scopes
 from .accounts_routes.common import same_origin
 from .oauth_cimd import CimdError, _is_safe_redirect_uri, _redirect_uri_matches, _sanitize_client_name, is_cimd_client_id
 from .principal import Principal, has_recent_auth, request_principal
-from .routes import with_deprecation_headers
 from .security import WebRuntimeConfig, client_ip, read_session_cookie
 
 log = logging.getLogger("claire.api.oauth")
@@ -1926,8 +1925,6 @@ def build_oauth_routes() -> list[Route]:
         Route("/oauth/revoke", handle_revoke, methods=["POST"]),
         Route("/oauth/device_authorization", handle_device_authorization, methods=["POST"]),
         Route("/device", handle_device_verification, methods=["GET", "HEAD", "POST"]),
-        Route("/api/me/oauth/grants", with_deprecation_headers(handle_list_oauth_grants, "/api/v1/me/oauth/grants"), methods=["GET", "HEAD"]),
-        Route("/api/me/oauth/grants", with_deprecation_headers(handle_revoke_oauth_grants, "/api/v1/me/oauth/grants"), methods=["POST", "DELETE"]),
         Route("/api/v1/me/oauth/grants", handle_list_oauth_grants, methods=["GET", "HEAD"]),
         Route("/api/v1/me/oauth/grants", handle_revoke_oauth_grants, methods=["POST", "DELETE"]),
     ]

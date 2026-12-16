@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -56,9 +57,14 @@ def test_syndication_e2e_workflow(syndication_e2e_env) -> None:
         assert 'data-list-style="list"' in r_pub.text
         assert 'id="btn-toggle-list-style"' in r_pub.text
         assert 'id="btn-toggle-layout"' in r_pub.text
-        # The text of the reader comes from the catalogs (static/locales/{en,ko}.json).
+        # The text of the reader comes from the catalogs (static/locales/{en,ko}.json) via the bundled syndication JS.
+        bundle_match = re.search(r'<script[^>]+src="(/static/bundle/syndication\.[^"]+\.js)"', r_pub.text)
+        assert bundle_match, "missing syndication JS bundle script in HTML"
+        r_bundle = client.get(bundle_match.group(1), headers=owner)
+        assert r_bundle.status_code == 200
         for key in ("synd.kb.reader.entities_label", "synd.kb.publish.published_badge", "synd.kb.dispatch.action"):
-            assert f'tr("{key}")' in r_pub.text, key
+            assert f'"{key}"' in r_pub.text, key
+            assert f'tr("{key}")' in r_bundle.text, key
         assert "/prototype/syndication" not in r_pub.text
         assert "CLAIRE_SYND_SEEDS" not in r_pub.text
 
@@ -68,18 +74,13 @@ def test_syndication_e2e_workflow(syndication_e2e_env) -> None:
         # Entry links go straight to the root-mounted /settings/* console (P4).
         assert 'data-settings-path="/settings/reader"' in r_pub.text
         assert "/syndication/preferences" not in r_pub.text
-        # Legacy preferences URL needs the owner (anonymous readonly callers get no redirect target).
-        r_prefs_anon = client.get("/syndication/preferences", follow_redirects=False)
-        assert r_prefs_anon.status_code in (401, 403, 404)
-        assert "location" not in r_prefs_anon.headers
-        r_prefs = client.get("/syndication/preferences?tab=feeds", headers=owner, follow_redirects=False)
-        assert r_prefs.status_code == 302
-        assert r_prefs.headers["location"] == "/settings/feeds"
-        r_console = client.get(r_prefs.headers["location"], headers=owner)
+        # Retired /syndication/preferences returns 404 for anonymous and owner callers.
+        assert client.get("/syndication/preferences", follow_redirects=False).status_code == 404
+        assert client.get("/syndication/preferences?tab=feeds", headers=owner, follow_redirects=False).status_code == 404
+        assert client.get("/syndication/preferences?tab=accounts", headers=owner, follow_redirects=False).status_code == 404
+        r_console = client.get("/settings/feeds", headers=owner)
         assert r_console.status_code == 200
         assert 'id="pref-feeds-tbody"' in r_console.text
-        # The tab of the retired connected-account model has no target now.
-        assert client.get("/syndication/preferences?tab=accounts", headers=owner, follow_redirects=False).status_code == 404
 
         r_robots = client.get("/robots.txt")
         assert r_robots.status_code == 200

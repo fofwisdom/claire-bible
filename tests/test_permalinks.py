@@ -134,11 +134,9 @@ def test_e2e_one_permalink_for_an_anonymous_caller_and_a_member(tmp_path: Path) 
     assert "x-robots-tag" not in anon.headers
     assert client.get(f"/silvercord/{hidden_token}").status_code == 404
     assert client.get("/silvercord/2222222222222222").status_code == 404
-    # Old links redirect to the permalink.
-    old_share = client.get(f"/p?s={token}")
-    assert old_share.status_code == 308 and old_share.headers["location"] == address
-    old_doc = client.get("/@alice/?doc=doc1")
-    assert old_doc.status_code == 308 and old_doc.headers["location"] == address
+    # Retired old links (/p?s= and /@alice/?doc=) no longer 308 redirect.
+    assert client.get(f"/p?s={token}").status_code == 404
+    assert client.get("/@alice/?doc=doc1").status_code == 200
 
     # A private knowledge base without link access: no item view for an anonymous caller.
     conn = dbm.connect_existing(env["db_file"])
@@ -197,10 +195,9 @@ def test_e2e_the_entity_address_opens_the_graph_with_the_entity(tmp_path: Path) 
     assert opened.status_code == 200 and "Knowledge graph" in opened.text
     assert '<meta name="claire-open-item" content="entity:ent-vsan"/>' in opened.text
     assert f'<link rel="canonical" href="{address}"/>' in opened.text
-    # An old link redirects to the entity address. Silvercord is only for documents and notes.
-    old_node = client.get("/@alice/?node=ent-vsan")
-    assert old_node.status_code == 308 and old_node.headers["location"] == address
-    assert client.get("/@alice/?node=ent-missing").status_code == 404
+    # Retired ?node= query no longer 308 redirects; Silvercord is only for documents and notes.
+    assert client.get("/@alice/?node=ent-vsan").status_code == 200
+    assert client.get("/@alice/?node=ent-missing").status_code == 200
     assert client.get(f"/silvercord/{token}").status_code == 404
 
     # A private knowledge base: a caller that is not a member does not get the graph.
@@ -263,11 +260,11 @@ def test_e2e_link_access_of_an_entity_gives_its_graph_to_a_caller_outside_the_kn
     page = call("GET", address, member=False)
     assert page.status_code == 200 and 'class="entity-link-page"' in page.text
     assert page.headers["x-robots-tag"] == "noindex, nofollow"
-    # The page has the entity, its direct relation, and the one source document that has link access. It has no internal ID.
-    assert "<h1>vSAN<small>Tool</small><span class=\"el-wv mixed\" data-worldview=\"mixed\"" in page.text and "Virtual SAN" in page.text
-    # Only the fictional statements have the mark: the fictional observation and the fictional relation.
-    assert "<li>A storage tool.</li>" in page.text and "<li>A tool of the space fleet.<span class=\"el-wv-mark\" data-worldview=\"fictional\"" in page.text
-    assert "→ uses</span>ESX <span class=\"el-rel\">Tool</span><span class=\"el-wv-mark\" data-worldview=\"fictional\"" in page.text and '"label": "ESX"' in page.text
+    # The page has the entity, its direct relation, and the one source document that has link access. It has no internal ID and no worldview badges/marks.
+    assert "<h1>vSAN<small>Tool</small></h1>" in page.text and "Virtual SAN" in page.text
+    assert "<li>A storage tool.</li>" in page.text and "<li>A tool of the space fleet.</li>" in page.text
+    assert '→ uses</span>ESX <span class="el-rel">Tool</span></li>' in page.text and '"label": "ESX"' in page.text
+    assert "el-wv" not in page.text and "el-wv-mark" not in page.text
     assert 'href="/silvercord/' in page.text and "Doc 1" in page.text and "Doc 2" not in page.text
     assert "ent-vsan" not in page.text and "ent-esx" not in page.text and "doc1" not in page.text
 

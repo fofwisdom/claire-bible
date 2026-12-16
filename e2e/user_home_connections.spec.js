@@ -4,6 +4,7 @@ const { authenticateOwner, expectNoRawKeys, watchErrors } = require('./support/c
 
 const ORIGIN = 'http://127.0.0.1:8766';
 const NOW = Math.floor(Date.now() / 1000);
+const TINY_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
 
 const MONTHS = [
   '2026-01', '2026-02', '2026-03', '2026-04', '2026-05', '2026-06',
@@ -190,7 +191,7 @@ async function setupRoutes(page, options) {
       const body = route.request().postDataJSON();
       calls.push({ method: 'POST', path: '/api/federation/following', body });
       followers.forEach(f => {
-        if (f.actor_iri === body.target) f.following_state = 'pending';
+        if (f.actor_iri === body.target || f.handle === body.target) f.following_state = 'pending';
       });
       return route.fulfill(json({
         following: { id: '99', request: body.target, actor_iri: body.target, actor_type: null, display_name: null, state: 'pending', created_at: NOW, updated_at: NOW },
@@ -256,9 +257,9 @@ test.describe('User Home connections, posts summary, and visibility controls', (
     await expect(rows.nth(1)).toContainText('그룹');
     await expect(rows.nth(0).locator('a[href*="/syndication?stage=collect&lookup="]')).toBeVisible();
 
-    // Follow back transitions asynchronously to pending ("팔로우 요청됨") without incrementing following_count
+    // Follow back transitions asynchronously to pending ("팔로우 요청함") without incrementing following_count
     await rows.nth(1).locator('[data-uh-cx-follow]').click();
-    await expect(rows.nth(1)).toContainText('팔로우 요청됨');
+    await expect(rows.nth(1)).toContainText('팔로우 요청함');
     await expect(stats.nth(1).locator('strong')).toHaveText('1');
 
     // Search filters client-side while preserving input focus
@@ -290,7 +291,7 @@ test.describe('User Home connections, posts summary, and visibility controls', (
     await expect(stats.nth(2)).toBeFocused();
 
     await expectNoRawKeys(page);
-    expect(calls.some(c => c.method === 'POST' && c.path === '/api/federation/following')).toBe(true);
+    expect(calls.some(c => c.method === 'POST' && c.path === '/api/federation/following' && c.body && c.body.target === '@classics@forum.example')).toBe(true);
     expect(calls.some(c => c.method === 'DELETE' && c.path === '/api/federation/followers')).toBe(true);
     expect(errors).toEqual([]);
   });
@@ -402,6 +403,195 @@ test.describe('User Home connections, posts summary, and visibility controls', (
     await expect.poll(() => savedPayloads.length).toBe(1);
     expect(savedPayloads[0]).toEqual({ hide_collections: true });
     await expect(page.locator('[data-federation-hide-collections] [data-settings-result]')).toHaveAttribute('data-state', 'ok');
+    await expectNoRawKeys(page, '.console-host');
+    expect(errors).toEqual([]);
+  });
+
+  test('follow-back polls pending state to auto-accept, syncing counter and 1 · 교류 strip', async ({ page }) => {
+    const errors = watchErrors(page);
+    await page.setViewportSize({ width: 1400, height: 900 });
+    let pendingTarget = null;
+    let followerPollCount = 0;
+    const followerList = [
+      {
+        id: '11',
+        actor_iri: 'https://mastodon.example/users/haneul',
+        created_at: NOW - 5000,
+        name: '하늘',
+        handle: '@haneul@mastodon.example',
+        type: 'Person',
+        host: 'mastodon.example',
+        software: 'Mastodon',
+        mutual: true,
+        following_state: 'accepted',
+      },
+      {
+        id: '12',
+        actor_iri: 'https://netsphere.one/users/FoW',
+        created_at: NOW - 2000,
+        name: 'FoW',
+        handle: '@FoW@netsphere.one',
+        type: 'Person',
+        host: 'netsphere.one',
+        software: 'Mastodon',
+        mutual: false,
+        following_state: null,
+      },
+    ];
+    const actor = makeActor({ followers_count: 2, following_count: 1 });
+    await page.route('**/api/feeds', route => route.fulfill(json({ feeds: [], folders: [], limit: 1000 })));
+    await page.route('**/api/federation/status', route => route.fulfill(json({ handle: actor.handle, actor_id: actor.actor_url, is_actor: true, actor_state: 'active', discoverable: true, followers: { total: 2 }, pending_tasks: 0 })));
+    await page.route('**/api/federation/timeline?limit=1', route => route.fulfill(json({ items: [], next_max_id: null, counts: { total: 0, unread: 0, unread_mentions: 0, published: 0 } })));
+    await page.route('**/api/syndication/mediation', route => route.fulfill(json({ contributions: [], bridges: [], counts: { total: 0, contributions: 0, bridges: 0 }, routable_kbs: [] })));
+    await page.route('**/home-profile', route => route.fulfill(json({ actor, viewer: { account: true }, kb_summary: { label: 'KB', is_public: true, documents: 1, entities: 2, relations: 1, last_ingest_at: NOW - 100 } })));
+    await page.route('**/home-timeline?**', route => route.fulfill(json({ items: [POST_1], total: 1, next_max_id: null })));
+    await page.route('**/api/federation/posts/states', route => route.fulfill(json({ actor: true, states: {} })));
+    await page.route('**/api/federation/followers**', route => {
+      followerPollCount += 1;
+      if (pendingTarget && followerPollCount >= 2) {
+        followerList[1].mutual = true;
+        followerList[1].following_state = 'accepted';
+      }
+      return route.fulfill(json({ total: followerList.length, items: followerList, next_max_id: null, hydrating: false }));
+    });
+    await page.route('**/api/federation/following**', route => {
+      if (route.request().method() === 'POST') {
+        const body = route.request().postDataJSON();
+        pendingTarget = body.target;
+        followerList[1].following_state = 'pending';
+        return route.fulfill(json({ following: { id: '99', request: body.target, actor_iri: null, actor_type: null, display_name: null, state: 'pending', created_at: NOW, updated_at: NOW }, created: true }, 202));
+      }
+      return route.fulfill(json({ total: 1, limit: 1, items: [], next_max_id: null }));
+    });
+
+    await authenticateOwner(page, 'homeconn03');
+    await expect(page.locator('#home-flow-collect-counts')).toContainText('팔로잉 1');
+
+    const followingStat = page.locator('#home-ap-profile [data-uh-stat="following"] strong');
+    await expect(followingStat).toHaveText('1');
+    await page.locator('#home-ap-profile [data-uh-stat="followers"]').click();
+
+    const rows = page.locator('#home-ap-connections .cx-row');
+    await expect(rows).toHaveCount(2);
+    await rows.nth(1).locator('[data-uh-cx-follow]').click();
+    expect(pendingTarget).toBe('@FoW@netsphere.one');
+    await expect(rows.nth(1)).toContainText('팔로우 요청함');
+
+    // Polling detects accepted auto-follow, transitions to 맞팔로우, and increments both counters
+    await expect(rows.nth(1)).toContainText('맞팔로우', { timeout: 8000 });
+    await expect(followingStat).toHaveText('2');
+    await expect(page.locator('#home-flow-collect-counts')).toContainText('팔로잉 2');
+    await expectNoRawKeys(page);
+    expect(errors).toEqual([]);
+  });
+
+  test('User Home renders avatar, header banner, rel=me fields, canonical handles, and hydrates background updates without losing search focus', async ({ page }) => {
+    const errors = watchErrors(page);
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await page.route('**/media/**', route => route.fulfill({ status: 200, contentType: 'image/png', body: TINY_PNG }));
+    const actor = makeActor({
+      avatar: { url: '/media/federation/ava-1.png', media_type: 'image/png', width: 400, height: 400, blurhash: null },
+      header: { url: '/media/federation/hdr-1.png', media_type: 'image/png', width: 1500, height: 500, blurhash: null },
+      fields: [
+        { name: 'Blog', value: 'https://blog.example' },
+        { name: 'Note', value: 'Hello (paren) https://mastodon.example/@e2e.' },
+      ],
+    });
+    let followerCalls = 0;
+    const initialFollowers = [
+      {
+        id: '11',
+        actor_iri: 'https://netsphere.one/users/FoW',
+        created_at: NOW - 5000,
+        name: 'FoW',
+        handle: '@FoW@netsphere.one',
+        avatar_url: '/media/remote/fow.png',
+        type: 'Person',
+        host: 'netsphere.one',
+        software: 'Mastodon',
+        mutual: true,
+        following_state: 'accepted',
+      },
+      {
+        id: '12',
+        actor_iri: 'https://mastodon.social/users/barami',
+        created_at: NOW - 3000,
+        name: null,
+        handle: '@barami@mastodon.social',
+        avatar_url: null,
+        type: 'Person',
+        host: 'mastodon.social',
+        software: 'Mastodon',
+        mutual: false,
+        following_state: null,
+      },
+      {
+        id: '13',
+        actor_iri: 'https://misskey.kyu.sh/users/anu2z8jxn3uu000c',
+        created_at: NOW - 1000,
+        name: null,
+        handle: null,
+        avatar_url: null,
+        type: 'Person',
+        host: 'misskey.kyu.sh',
+        software: 'Misskey',
+        mutual: false,
+        following_state: null,
+      },
+    ];
+
+    await setupRoutes(page, { actor, followers: initialFollowers });
+    await page.unroute('**/api/federation/followers**');
+    await page.route('**/api/federation/followers**', route => {
+      followerCalls += 1;
+      if (followerCalls >= 2) {
+        const hydrated = initialFollowers.map(item => Object.assign({}, item));
+        hydrated[2] = Object.assign({}, hydrated[2], { name: 'Kyu', handle: '@kyu@misskey.kyu.sh', avatar_url: '/media/remote/kyu.png' });
+        return route.fulfill(json({ total: hydrated.length, items: hydrated, next_max_id: null, hydrating: false }));
+      }
+      return route.fulfill(json({ total: initialFollowers.length, items: initialFollowers, next_max_id: null, hydrating: true }));
+    });
+
+    await authenticateOwner(page, 'homeconn04');
+
+    // Profile card renders header banner, avatar image, timeline xs avatar, and rel="me" fields
+    const card = page.locator('#home-ap-profile .uh-profile-card');
+    await expect(card).toHaveClass(/has-banner/);
+    await expect(card.locator('.uh-profile-banner img[data-uh-banner-img]')).toHaveAttribute('src', '/media/federation/hdr-1.png');
+    await expect(card.locator('.uh-avatar.has-img img[data-uh-avatar-img]')).toHaveAttribute('src', '/media/federation/ava-1.png');
+    await expect(page.locator('#home-ap-timeline .uh-post .uh-ava.xs img[data-uh-avatar-img]').first()).toHaveAttribute('src', '/media/federation/ava-1.png');
+
+    const fieldsDl = card.locator('dl.uh-profile-fields');
+    await expect(fieldsDl.locator('.uh-pf-row')).toHaveCount(2);
+    await expect(fieldsDl.locator('a[href="https://blog.example/"]')).toHaveAttribute('rel', 'nofollow noopener noreferrer me');
+    await expect(fieldsDl.locator('a[href="https://blog.example/"]')).toHaveAttribute('translate', 'no');
+    await expect(fieldsDl.locator('a[href="https://mastodon.example/@e2e"]')).toHaveText('https://mastodon.example/@e2e');
+
+    // Connections rows never show host as display name or raw opaque URL inside .uh-handle-code
+    await page.locator('#home-ap-profile [data-uh-stat="followers"]').click();
+    const rows = page.locator('#home-ap-connections .cx-row');
+    await expect(rows).toHaveCount(3);
+    await expect(rows.nth(0).locator('.uh-avatar.has-img img[data-uh-avatar-img]')).toHaveAttribute('src', '/media/remote/fow.png');
+    await expect(rows.nth(1).locator('.cx-name')).toContainText('@barami');
+    await expect(rows.nth(1).locator('.cx-name')).not.toContainText('mastodon.social');
+    await expect(rows.nth(1).locator('.uh-handle-code')).toHaveText('@barami@mastodon.social');
+    await expect(rows.nth(2).locator('.cx-name')).toContainText('알 수 없는 계정');
+    await expect(rows.nth(2).locator('.cx-name')).not.toContainText('misskey.kyu.sh');
+    await expect(rows.nth(2).locator('.cx-sub .uh-handle-code')).toHaveCount(0);
+    await expect(rows.nth(2).locator('.cx-sub')).toContainText('misskey.kyu.sh');
+
+    // Background hydration refresh updates row 2 while preserving #uh-cx-search focus and value
+    const search = page.locator('#uh-cx-search');
+    await search.click();
+    await search.fill('fow');
+    await expect.poll(() => followerCalls, { timeout: 6000 }).toBeGreaterThanOrEqual(2);
+    await expect(search).toBeFocused();
+    await expect(search).toHaveValue('fow');
+    await page.keyboard.press('Escape');
+    await expect(rows.nth(2).locator('.cx-name')).toContainText('Kyu');
+    await expect(rows.nth(2).locator('.uh-handle-code')).toHaveText('@kyu@misskey.kyu.sh');
+    await expect(rows.nth(2).locator('.uh-avatar.has-img img[data-uh-avatar-img]')).toHaveAttribute('src', '/media/remote/kyu.png');
+
     await expectNoRawKeys(page);
     expect(errors).toEqual([]);
   });

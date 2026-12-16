@@ -55,7 +55,8 @@ test('/moderation/themes: the reputation settings form with its labels, the labe
     if (/^\/api\/admin\/themes\/201\/(remote-)?knowledge-bases\/\d+$/.test(path) && method === 'PUT') return [{ ok: true, theme: themes[0] }];
     return null;
   });
-  await page.goto('/moderation/themes', { waitUntil: 'domcontentloaded' });
+  await page.goto('/syndication?stage=contribute&tab=themes', { waitUntil: 'domcontentloaded' });
+  await expect(page).toHaveURL(/\/syndication\?stage=contribute&tab=themes/);
   const host = page.locator('#admin-themes-host');
   const tabs = page.locator('#admin-themes-tabs [role="tab"]');
   await expect(tabs).toHaveText(['판정과 임계값', '조정', '결정 일치도', '평판']);
@@ -216,7 +217,8 @@ test('/moderation/oversight: a knowledge base without an active moderator is fir
     }
     return null;
   });
-  await page.goto('/moderation/oversight', { waitUntil: 'domcontentloaded' });
+  await page.goto('/syndication?stage=contribute&tab=oversight', { waitUntil: 'domcontentloaded' });
+  await expect(page).toHaveURL(/\/syndication\?stage=contribute&tab=oversight/);
   const host = page.locator('#admin-kb-host');
   const rows = host.locator('tbody tr');
   await expect(rows).toHaveCount(4);

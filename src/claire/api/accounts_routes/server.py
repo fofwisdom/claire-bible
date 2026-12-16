@@ -242,7 +242,7 @@ def _render_server_html(
                 f'<strong>{escape(t("console.admin.server.to_network.title"))}</strong>'
                 "<ul>"
                 f'<li>{t_code("console.admin.server.to_network.home", path="/@{admin_username}/")}</li>'
-                f'<li>{t_code("console.admin.server.to_network.redirect", doc="/?doc=…", theme="/themes/{number}/…")}</li>'
+                f'<li>{t_code("console.admin.server.to_network.redirect", doc="/read/…", theme="/graph/…")}</li>'
                 "</ul>",
                 tone="info",
             )

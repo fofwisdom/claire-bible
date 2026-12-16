@@ -122,9 +122,10 @@ const vm = require('vm');
 const code = fs.readFileSync('{APP_JS_PATH.as_posix()}', 'utf8');
 
 const context = {{
+  API_BASE: '/',
   window: {{
     matchMedia: (q) => ({{ matches: false }}),
-    location: {{ search: '' }},
+    location: {{ pathname: '/', search: '' }},
     navigator: {{ standalone: false }}
   }},
   document: {{

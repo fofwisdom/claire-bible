@@ -81,7 +81,7 @@ def _inner_app() -> Starlette:
         routes=[
             Route("/", _endpoint, methods=["GET"]),
             Route("/health", _endpoint, methods=["GET"]),
-            Route("/p", _endpoint, methods=["GET"]),
+            Route("/p/presentation", _endpoint, methods=["GET"]),
             Route("/image", _endpoint, methods=["GET"]),
             Route("/reference", _endpoint, methods=["GET"]),
             Route("/openapi.yaml", _endpoint, methods=["GET"]),
@@ -261,6 +261,7 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/api/federation/intents",
         "/media/federation/{media_id}",
         "/media/federation/{media_id}/poster",
+        "/media/remote/{url_hash}",
         "/favicon.ico",
         "/favicon.svg",
         "/apple-touch-icon.png",
@@ -277,7 +278,6 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/fonts/NotoSerifKR-Bold.woff2",
         "/fonts/D2Coding.woff2",
         "/fonts/D2CodingBold.woff2",
-        "/p",
         "/silvercord/{token}",
         "/silvercord/{token}/graph",
         "/silvercord/{token}/renditions/{template}",
@@ -309,7 +309,6 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/invite/{code}",
         "/directory",
         "/tags/{tag}",
-        "/accounts",
         "/about",
         "/home-profile",
         "/home-timeline",
@@ -342,6 +341,9 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/whoami",
         "/stats",
         "/graph",
+        "/read",
+        "/read/{doc_id}",
+        "/graph/{entity_id}",
         "/node",
         "/documents",
         "/document",
@@ -368,7 +370,6 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/contributions",
         "/themes",
         "/api/syndication/dispatches",
-        "/syndication/dispatches",
         "/api/client-extraction/spec",
         "/reference",
     }
@@ -384,9 +385,7 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/reingest-stream",
         "/regenerate",
         "/regenerate-stream",
-        "/document/regenerate",
         "/api/syndication/dispatch",
-        "/syndication/dispatch",
         "/api/federation/publish",
         "/api/federation/withdraw",
         "/api/client-extraction/stage",
@@ -419,7 +418,6 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/document/hide",
         "/document/title",
         "/document/purge",
-        "/purge",
         "/synthesize",
         "/research",
         "/entity/primary-label",
@@ -436,7 +434,6 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/api/me/password",
         "/api/me/username",
         "/api/me/email",
-        "/api/me/oauth/grants",
         "/api/v1/me/oauth/grants",
     }
     owner_methods = {
@@ -467,7 +464,7 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         ("PATCH", "/contributions/{number}"),
         *(
             (method, path)
-            for path in ("/setup", "/me", "/api/me", "/syndication", "/syndication/preferences", "/api/syndication/mediation")
+            for path in ("/setup", "/api/me", "/syndication", "/api/syndication/mediation")
             for method in ("GET", "HEAD")
         ),
         ("POST", "/api/syndication/link-preview"),
@@ -478,7 +475,6 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         ("GET", "/api/me/identities"),
         ("HEAD", "/api/me/identities"),
         ("DELETE", "/api/me/identities/oidc/{id}"),
-        *((method, "/api/me/oauth/grants") for method in ("GET", "HEAD", "POST", "DELETE")),
         *((method, "/api/v1/me/oauth/grants") for method in ("GET", "HEAD", "POST", "DELETE")),
         *((method, "/api/invites") for method in ("GET", "HEAD", "POST", "PATCH")),
         # 통합 콘솔 settings/ 영역 (D1–D3)
@@ -489,26 +485,9 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
                 "/account",
                 "/account/profile",
                 "/account/security",
-                # The old /settings/* paths of the /account/* pages: 308 redirects.
-                "/settings/account",
-                "/settings/keys",
-                "/settings/invites",
-                "/settings/federation",
-                "/settings/telegram",
-                "/settings/notifications",
-                "/settings/bundles",
-                "/settings/backups",
-                "/settings/mcp",
-                "/settings/webmcp",
                 "/account/invites",
                 "/account/providers",
                 "/settings/kb",
-                "/settings/kb/manage",
-                "/settings/kb/{kb_number:int}",
-                "/settings/themes",
-                "/moderation",
-                "/moderation/kb",
-                "/moderation/kb/{kb_number:int}",
                 "/settings/reader",
                 "/settings/feeds",
                 "/settings/tags",
@@ -518,7 +497,6 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
                 "/account/webmcp",
                 "/account/telegram",
                 "/account/notifications",
-                "/account/bundles",
                 "/support/bundles",
                 "/support/pipeline",
                 "/account/backups",
@@ -537,7 +515,6 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         ("POST", "/api/federation/timeline/{item_id}/ingest"),
         ("POST", "/api/federation/timeline/{item_id}/context"),
         *((m, "/render/remote/{item_id}") for m in ("GET", "HEAD")),
-        *((m, "/media/remote/{url_hash}") for m in ("GET", "HEAD")),
         *((m, "/api/federation/objects") for m in ("GET", "HEAD")),
         # Outbound interactions (FP4-9)
         ("POST", "/api/federation/notes"),
@@ -617,12 +594,11 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
     admin_methods = {
         *(
             (method, path)
-            for path in ("/providers", "/limits", "/ingest-limits")
+            for path in ("/providers", "/limits")
             for method in ("GET", "HEAD", "POST", "PATCH")
         ),
         ("POST", "/providers/test"),
         ("POST", "/providers/check"),
-        ("POST", "/support/bundle"),
         *((method, "/api/admin/kb/{number}/moderators/{account}") for method in ("PUT", "DELETE")),
         ("POST", "/api/admin/kb/{number}/worldview-override"),
         *((m, "/api/admin/reputations") for m in ("GET", "HEAD")), ("PUT", "/api/admin/reputations/settings"),
@@ -689,10 +665,6 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
                 "/admin",
                 "/admin/providers",
                 "/admin/limits",
-                "/admin/kb",
-                "/admin/themes",
-                "/moderation/oversight",
-                "/moderation/themes",
                 "/admin/audit",
                 "/admin/mcp",
                 "/admin/webmcp",
@@ -1584,7 +1556,7 @@ async def test_access_log_and_security_headers_never_include_secrets(
 
     response = await _call(
         app,
-        "/p",
+        "/p/presentation",
         query=f"s={query_secret}",
         headers=[
             ("Referer", f"https://outside.example/?t={referer_secret}"),
@@ -1593,7 +1565,7 @@ async def test_access_log_and_security_headers_never_include_secrets(
     )
     assert response.status == 200
     text = caplog.text
-    assert "path=/p" in text
+    assert "path=/p/presentation" in text
     assert query_secret not in text
     assert referer_secret not in text
     assert bearer_secret not in text

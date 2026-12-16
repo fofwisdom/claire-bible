@@ -249,12 +249,30 @@ export interface HeartbeatReply {
 // target_iri is the target collection ID for Add/Remove, poll IRI for votes, or target actor IRI for Move (null otherwise).
 // object_iris and report_content hold Flag report targets and comment (contract 1.32), and are [] / null for other activities.
 // recipient_public_id is the actor of the inbox that got the activity, or null for the shared inbox.
+export interface ActorProfileSummary {
+  handle?: string | null;
+  name?: string | null;
+  actor_type?: "Person" | "Group" | "Service" | "Application" | "Organization" | null;
+  url?: string | null;
+  icon?: string | null;
+  image?: string | null;
+  locked?: boolean;
+  indexable?: boolean;
+}
+
+export interface InboxActor {
+  iri: string;
+  inbox: string;
+  shared_inbox: string | null;
+  profile?: ActorProfileSummary | null;
+}
+
 export interface InboxEvent {
   event_id: string;
   type: string;
   object_type: string | null;
   recipient_public_id: string | null;
-  actor: { iri: string; inbox: string; shared_inbox: string | null };
+  actor: InboxActor;
   object_iri: string | null;
   target_iri: string | null;
   object_iris: string[];
@@ -407,13 +425,19 @@ export interface ClientTask {
   lease_until: number;
 }
 
-// The actor of a follow task that the sidecar resolved.
+// The actor of a follow or block task that the sidecar resolved.
 export interface ResolvedActor {
   iri: string;
   type: "Person" | "Group" | "Service" | "Application" | "Organization";
   inbox: string;
   shared_inbox: string | null;
   name: string | null;
+  handle?: string | null;
+  url?: string | null;
+  icon?: string | null;
+  image?: string | null;
+  locked?: boolean;
+  indexable?: boolean;
 }
 
 // The author or the announcer of a remote object. handle is @name@host from the actor document.
@@ -421,6 +445,10 @@ export interface TimelineActor {
   iri: string;
   name: string | null;
   handle: string | null;
+  icon?: string | null;
+  url?: string | null;
+  type?: "Person" | "Group" | "Service" | "Application" | "Organization" | null;
+  locked?: boolean;
 }
 
 export type MediaKind = "image" | "video" | "audio";
@@ -480,7 +508,7 @@ export interface TimelineEvent {
   event_id: string;
   type: "Create" | "Update" | "Delete" | "Announce" | "Undo";
   recipient_public_id: string | null;
-  actor: { iri: string; inbox: string; shared_inbox: string | null };
+  actor: InboxActor;
   announced_by: TimelineActor | null;
   object_iri: string;
   public: boolean | null;
@@ -681,7 +709,7 @@ export interface QuoteEvent {
   event_id: string;
   type: "QuoteRequest" | "Accept" | "Reject";
   recipient_public_id: string | null;
-  actor: { iri: string; inbox: string; shared_inbox: string | null };
+  actor: InboxActor;
   object_iri: string;
   instrument_iri: string | null;
   authorization: { iri: string; interacting_object: string | null; interaction_target: string | null; attributed_to: string | null } | null;

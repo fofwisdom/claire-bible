@@ -166,11 +166,15 @@ def test_e2e_syndication_cross_theme_dispatch(e2e_dispatch_client):
     assert len(matched) == 1
     assert matched[0]["target_kb_id"] == theme2_id
 
-    # 10. Alternate path POST /syndication/dispatch: no source means no default (CT23) -> 400; with the source -> 200
-    no_source = client.post("/syndication/dispatch", json={"doc_id": doc_id, "target_theme": theme2_id}, headers=owner_headers)
+    # 10. Retired legacy paths /syndication/dispatch and /syndication/dispatches return 404.
+    assert client.post("/syndication/dispatch", json={"doc_id": doc_id, "source_theme": theme1_id, "target_theme": theme2_id}, headers=owner_headers).status_code == 404
+    assert client.get(f"/syndication/dispatches?target_kb_id={theme2_id}", headers=owner_headers).status_code == 404
+
+    # 11. Canonical /api/syndication/dispatch with explicit source_theme/target_theme works and lists via /api/syndication/dispatches.
+    no_source = client.post("/api/syndication/dispatch", json={"doc_id": doc_id, "target_theme": theme2_id}, headers=owner_headers)
     assert no_source.status_code == 400
     dispatch2_resp = client.post(
-        "/syndication/dispatch",
+        "/api/syndication/dispatch",
         json={
             "doc_id": doc_id,
             "source_theme": theme1_id,
@@ -184,9 +188,8 @@ def test_e2e_syndication_cross_theme_dispatch(e2e_dispatch_client):
     assert d2_data["source_kb_id"] == theme1_id
     assert d2_data["target_kb_id"] == theme2_id
 
-    # Verify alternate paths: GET /syndication/dispatches
     list2_resp = client.get(
-        f"/syndication/dispatches?target_kb_id={theme2_id}",
+        f"/api/syndication/dispatches?target_kb_id={theme2_id}",
         headers=owner_headers,
     )
     assert list2_resp.status_code == 200

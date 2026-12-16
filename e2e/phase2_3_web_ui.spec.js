@@ -143,11 +143,11 @@ test.describe.serial('Phase 2/3 Web UI E2E Workflows', () => {
     if (srv) await srv.stop();
   });
 
-  test('Workflow 1: /moderation/themes canonical shared KB set, pill, reload persistence, and clear', async ({ page }) => {
+  test('Workflow 1: Stage 3 themes canonical shared KB set, pill, reload persistence, and clear', async ({ page }) => {
     const errors = watchErrors(page);
     const adminCookie = srv.manifest.accounts.admin.cookie_token;
     await page.setViewportSize({ width: 1360, height: 960 });
-    await authenticateWithCookie(page, adminCookie, `${srv.origin}/moderation/themes`, { origin: srv.origin });
+    await authenticateWithCookie(page, adminCookie, `${srv.origin}/syndication?stage=contribute&tab=themes`, { origin: srv.origin });
 
     await page.locator('#admin-themes-tabs [role="tab"][data-tab="adj"]').click();
     const thBtn = page.locator(`[data-pick-th="${ctxData.realThemeNum}"]`);
@@ -182,7 +182,7 @@ test.describe.serial('Phase 2/3 Web UI E2E Workflows', () => {
     expect(errors).toEqual([]);
   });
 
-  test('Workflow 2: /settings/kb#layers & /moderation/kb/{n}#layers subscriptions, suggestions, manual bridges, and 422 guards', async ({ page }) => {
+  test('Workflow 2: /settings/kb#layers & Stage 3 kb_manage layers subscriptions, suggestions, manual bridges, and 422 guards', async ({ page }) => {
     const errors = watchErrors(page);
     const memberCookie = srv.manifest.accounts.member.cookie_token;
     const adminCookie = srv.manifest.accounts.admin.cookie_token;
@@ -282,8 +282,8 @@ test.describe.serial('Phase 2/3 Web UI E2E Workflows', () => {
     await expect(manualRow).toHaveCount(0);
     await expectNoRawKeys(page);
 
-    // Verify shared KB moderation layers host mounts on /moderation/kb/{number}#layers.
-    await authenticateWithCookie(page, adminCookie, `${srv.origin}/moderation/kb/${ctxData.realCanonNum}#layers`, { origin: srv.origin });
+    // Verify shared KB moderation layers host mounts on Stage 3 kb_manage subtab=layers.
+    await authenticateWithCookie(page, adminCookie, `${srv.origin}/syndication?stage=contribute&tab=kb_manage&kb=${ctxData.realCanonNum}&subtab=layers`, { origin: srv.origin });
     await expect(page.locator('#kb-manage-tabs [role="tab"][data-tab="layers"]')).toHaveAttribute('aria-selected', 'true');
     await expect(page.locator('#kb-manage-tabs [data-tabpanel="layers"] #settings-kb-manage-layers-host #layers-subscriptions-card')).toBeVisible();
     await expectNoRawKeys(page);
@@ -320,7 +320,7 @@ test.describe.serial('Phase 2/3 Web UI E2E Workflows', () => {
     // Contradictions card displays both groups with evidence quotes and clickable document links.
     const groups = contraCard.locator(`tr[data-contradiction-group][data-contradiction-kb="${ctxData.realCanonNum}"]`);
     await expect(groups).toHaveCount(2);
-    await expect(groups.first().locator('a[href*="/silvercord/"][target="_blank"], a[href*="?doc="][target="_blank"]').first()).toBeVisible();
+    await expect(groups.first().locator('a[href*="/silvercord/"][target="_blank"], a[href*="/read/"][target="_blank"]').first()).toBeVisible();
 
     // Resolve first group via non-overlapping temporal intervals and wait for DOM replacement after each overview reload.
     const firstGroupId = await groups.nth(0).getAttribute('data-contradiction-group');
@@ -378,14 +378,14 @@ test.describe.serial('Phase 2/3 Web UI E2E Workflows', () => {
     expect(errors).toEqual([]);
   });
 
-  test('Workflow 4: Workspace ?view=graph inferred edge filter, edge proof inspector, and 2.5D layer legend links', async ({ page }) => {
+  test('Workflow 4: Workspace /graph inferred edge filter, edge proof inspector, and 2.5D layer legend links', async ({ page }) => {
     const errors = watchErrors(page);
     const adminCookie = srv.manifest.accounts.admin.cookie_token;
     const memberCookie = srv.manifest.accounts.member.cookie_token;
     const memberPkbNum = srv.manifest.accounts.member.personal_kb_number;
 
     await page.setViewportSize({ width: 1360, height: 900 });
-    await authenticateWithCookie(page, adminCookie, `${srv.origin}/kb/${ctxData.realCanonNum}/?view=graph`, { origin: srv.origin });
+    await authenticateWithCookie(page, adminCookie, `${srv.origin}/kb/${ctxData.realCanonNum}/graph`, { origin: srv.origin });
     await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
 
     // Inferred filter bar is visible and toggle/chips filter primary edges.
@@ -439,7 +439,7 @@ test.describe.serial('Phase 2/3 Web UI E2E Workflows', () => {
     await expectNoRawKeys(page);
 
     // Switch to member personal workspace graph and verify 2.5D Layer Legend links + Manage link.
-    await authenticateWithCookie(page, memberCookie, `${srv.origin}/kb/${memberPkbNum}/?view=graph`, { origin: srv.origin });
+    await authenticateWithCookie(page, memberCookie, `${srv.origin}/kb/${memberPkbNum}/graph`, { origin: srv.origin });
     await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
     await expect(page.locator('#layer25d-btn')).toHaveAttribute('aria-pressed', 'true');
     const stack = page.locator('#layerstack');

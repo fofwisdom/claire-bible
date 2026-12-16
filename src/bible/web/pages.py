@@ -167,8 +167,6 @@ def _build_graph_html(*, linked: bool) -> str:
         synd_href="/syndication",
         synd_hidden=True,
         hamburger_extra_html=ws_hamburger_extra,
-        moderation_href="/moderation",
-        moderation_hidden=True,
         console_href="/account",
         console_label_key="ws.bar.my_settings",
         console_icon="settings",
@@ -269,6 +267,7 @@ def _build_syndication_html(*, linked: bool) -> str:
     """The syndication page from templates/syndication.html: standalone, or linked to its page bundles."""
     theme_css = (_STATIC_DIR / "css" / "theme.css").read_text(encoding="utf-8")
     synd_css = (_STATIC_DIR / "css" / "syndication.css").read_text(encoding="utf-8")
+    console_ui_css = (_STATIC_DIR / "css" / "console_ui.css").read_text(encoding="utf-8")
     doc_view_css = (_STATIC_DIR / "css" / "doc_view.css").read_text(encoding="utf-8")
     doc_content_js = (_STATIC_DIR / "js" / "renderers" / "doc_content.js").read_text(encoding="utf-8")
     doc_view_js = (_STATIC_DIR / "js" / "doc_view.js").read_text(encoding="utf-8")
@@ -321,8 +320,6 @@ def _build_syndication_html(*, linked: bool) -> str:
         synd_href="/syndication",
         synd_hidden=False,
         hamburger_extra_html=synd_hamburger_extra,
-        moderation_href="/moderation",
-        moderation_hidden=False,
         console_href="/settings/reader",
         console_label_key="nav.topbar.console",
         console_icon="settings",
@@ -340,7 +337,7 @@ def _build_syndication_html(*, linked: bool) -> str:
     synd_mention_css = (_STATIC_DIR / "css" / "mention_field.css").read_text(encoding="utf-8")
     ap_interactions_css = (_STATIC_DIR / "css" / "ap_interactions.css").read_text(encoding="utf-8")
     translation_css = (_STATIC_DIR / "css" / "translation.css").read_text(encoding="utf-8")
-    css_bundle = _style_tag("syndication", f"\n{theme_css}\n{appbar_css}\n{shared_ui_css}\n{synd_css}\n{doc_view_css}\n{synd_mention_css}\n{ap_interactions_css}\n{translation_css}\n", linked)
+    css_bundle = _style_tag("syndication", f"\n{theme_css}\n{appbar_css}\n{shared_ui_css}\n{console_ui_css}\n{synd_css}\n{doc_view_css}\n{synd_mention_css}\n{ap_interactions_css}\n{translation_css}\n", linked)
     html = re.sub(r'<link rel="stylesheet" href="/static/css/[^>]+>\s*', "", syndication_tmpl)
     html = html.replace("</head>", f"{css_bundle}\n</head>", 1)
     i18n_js = (_STATIC_DIR / "js" / "i18n.js").read_text(encoding="utf-8")
@@ -349,6 +346,11 @@ def _build_syndication_html(*, linked: bool) -> str:
     appbar_js = (_STATIC_DIR / "js" / "appbar.js").read_text(encoding="utf-8")
     ingest_dialogs_js = (_STATIC_DIR / "js" / "ingest_dialogs.js").read_text(encoding="utf-8")
     command_palette_js = (_STATIC_DIR / "js" / "command_palette.js").read_text(encoding="utf-8")
+    console_ui_js = (_STATIC_DIR / "js" / "console_ui.js").read_text(encoding="utf-8")
+    console_kb_js = (_STATIC_DIR / "js" / "console_kb.js").read_text(encoding="utf-8")
+    console_alias_correction_js = (_STATIC_DIR / "js" / "console_alias_correction.js").read_text(encoding="utf-8")
+    console_document_merge_js = (_STATIC_DIR / "js" / "console_document_merge.js").read_text(encoding="utf-8")
+    console_layers_js = (_STATIC_DIR / "js" / "console_layers.js").read_text(encoding="utf-8")
     synd_client_js = (_STATIC_DIR / "js" / "syndication_client.js").read_text(encoding="utf-8")
     synd_feeds_js = (_STATIC_DIR / "js" / "syndication_feeds.js").read_text(encoding="utf-8")
     synd_mediation_js = (_STATIC_DIR / "js" / "syndication_mediation.js").read_text(encoding="utf-8")
@@ -359,7 +361,7 @@ def _build_syndication_html(*, linked: bool) -> str:
     icons_js = (_STATIC_DIR / "js" / "icons.js").read_text(encoding="utf-8")
     interaction_timing_js = (_STATIC_DIR / "js" / "interaction_timing.js").read_text(encoding="utf-8")
     html = re.sub(r'<script src="/static/js/[^"]+"></script>\s*', "", html)
-    js_bundle = _script_tag("syndication", f"\n{interaction_timing_js}\n{i18n_js}\n{time_js}\n{api_endpoints_js}\n{icons_js}\n{appbar_js}\n{shared_ui_js}\n{kb_dialogs_js}\n{ingest_dialogs_js}\n{command_palette_js}\n{doc_content_js}\n{doc_view_js}\n{synd_live_js}\n{synd_mention_js}\n{synd_compose_js}\n{ap_interactions_js}\n{translation_js}\n{synd_feeds_js}\n{synd_mediation_js}\n{synd_client_js}\n", linked)
+    js_bundle = _script_tag("syndication", f"\n{interaction_timing_js}\n{i18n_js}\n{time_js}\n{api_endpoints_js}\n{icons_js}\n{appbar_js}\n{shared_ui_js}\n{kb_dialogs_js}\n{ingest_dialogs_js}\n{command_palette_js}\n{console_ui_js}\n{console_kb_js}\n{console_alias_correction_js}\n{console_document_merge_js}\n{console_layers_js}\n{doc_content_js}\n{doc_view_js}\n{synd_live_js}\n{synd_mention_js}\n{synd_compose_js}\n{ap_interactions_js}\n{translation_js}\n{synd_feeds_js}\n{synd_mediation_js}\n{synd_client_js}\n", linked)
     html = html.replace("</body>", f"{js_bundle}\n</body>", 1)
     return html
 
@@ -467,7 +469,25 @@ def render_graph_page(bundle_html: str, *, base_url: str, repo: str, ga_tag: str
     return res
 
 
-def render_syndication_page(bundle_html: str, *, base_url: str, repo: str, ga_tag: str, theme_mode: str, active_kb_id: str, safe_scope: str, themes_json_safe: str, storage_key: str, catalog_json: str, home_url: str | None = None, is_admin_viewer: bool = False, api_provider_available: bool = True) -> str:
+def render_syndication_page(
+    bundle_html: str,
+    *,
+    base_url: str,
+    repo: str,
+    ga_tag: str,
+    theme_mode: str,
+    active_kb_id: str,
+    safe_scope: str,
+    themes_json_safe: str,
+    storage_key: str,
+    catalog_json: str,
+    home_url: str | None = None,
+    is_admin_viewer: bool = False,
+    api_provider_available: bool = True,
+    console_bootstrap_json: str = "{}",
+    admin_panels_html: str = "",
+    admin_scripts_html: str = "",
+) -> str:
     """Fill slots in a localized syndication bundle from plain DTO values."""
     rendered = (
         bundle_html.replace("__SOURCE_BASE_URL__", base_url)
@@ -477,11 +497,17 @@ def render_syndication_page(bundle_html: str, *, base_url: str, repo: str, ga_ta
         .replace("__ACTIVE_THEME_ID__", active_kb_id)
         .replace("__AUTH_SCOPE__", safe_scope)
         .replace("__API_PROVIDER_AVAILABLE__", "true" if api_provider_available else "false")
+        .replace("__IS_ADMIN_VIEWER__", "true" if is_admin_viewer else "false")
         .replace("__THEMES_JSON__", themes_json_safe)
         .replace("__CLAIRE_STORAGE_KEY__", storage_key)
+        .replace("<!-- __CONSOLE_BOOTSTRAP__ -->", f'<script id="console-bootstrap" type="application/json">{console_bootstrap_json}</script>')
         .replace("<!-- __I18N_CATALOG__ -->", f'<script id="claire-i18n-catalog" type="application/json">{catalog_json}</script>')
+        .replace("<!-- __SYNDICATION_ADMIN_PANELS__ -->", admin_panels_html if is_admin_viewer else "")
+        .replace("<!-- __SYNDICATION_ADMIN_SCRIPTS__ -->", admin_scripts_html if is_admin_viewer else "")
     )
-    rendered = rendered.replace("__SYND_WORKSPACE_HOME__", home_url or "/")
+    resolved_home = home_url or "/"
+    resolved_home_slash = resolved_home if resolved_home.endswith("/") else f"{resolved_home}/"
+    rendered = rendered.replace("__SYND_WORKSPACE_HOME__/", resolved_home_slash).replace("__SYND_WORKSPACE_HOME__", resolved_home)
     if is_admin_viewer:
         rendered = rendered.replace(
             '<a id="consolelinkbtn" class="app-menu-item" href="/settings/reader"',

@@ -184,13 +184,12 @@ test('desktop pull-out graph panel lazily fetches Ring 1 + Ring 2, highlights bo
   await expect(detailCard.locator('h3')).toContainText('엔티티 A');
   await expect(detailCard.locator('.gp-detail-id code')).toHaveText('ent-1');
   await expect(page.locator('#gp-back-btn')).toBeVisible();
-  // The entity has the mark 혼합, and only the fictional observation and the fictional relation have the mark 허구.
-  const entityMark = detailCard.locator('h3 .sc-wv[data-worldview="mixed"]');
-  await expect(entityMark).toBeVisible();
-  expect(await entityMark.evaluate((el) => getComputedStyle(el).borderTopStyle)).toBe('solid');
-  await expect(detailCard.locator('.sc-wv-mark[data-worldview-mark="fictional"]')).toHaveCount(2);
-  await expect(detailCard.locator('li', { hasText: '허구 속 함대의 도구' }).locator('.sc-wv-mark')).toBeVisible();
-  await expect(detailCard.locator('li', { hasText: 'depends_on' }).locator('.sc-wv-mark')).toBeVisible();
+  // Detail card renders observations and relations cleanly with zero worldview pill badges or segmented toggles.
+  await expect(detailCard.locator('li', { hasText: '허구 속 함대의 도구' })).toBeVisible();
+  await expect(detailCard.locator('li', { hasText: 'depends_on' })).toBeVisible();
+  await expect(detailCard.locator('.sc-wv')).toHaveCount(0);
+  await expect(detailCard.locator('.sc-wv-mark')).toHaveCount(0);
+  await expect(detailCard.locator('.sc-wv-seg')).toHaveCount(0);
 
   await page.locator('#gp-back-btn').click();
   await expect(detailCard).toHaveCount(0);

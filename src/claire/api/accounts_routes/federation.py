@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any
+from typing import Any, cast
 
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
@@ -64,7 +64,7 @@ from .. import federation_routes
 from .. import usercontent
 from ..collections import parse_collection_query
 from ..principal import Principal, request_principal
-from ..security import read_json_body
+from ..security import read_json_body, resolve_optional_session_principal
 from .admin import is_admin
 from .common import AccountsContext, json_error, not_found, open_auth_db, open_client_db, open_db, require_recent_auth, same_origin
 from .console import ADMIN_SPEC_BY_SLUG, _render_console_section
@@ -229,7 +229,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
         except HTTPException as exc:
             return json_error(400, "invalid_request", detail=str(exc.detail))
 
-        def _fetch() -> dict[str, Any] | None:
+        def _fetch() -> tuple[dict[str, Any], list[str], str] | None:
+            from ...federation import actor_hydrate, portable
+
             conn = open_db(ctx)
             client = open_client_db(ctx) if ctx.client_db_file.exists() else None
             try:
@@ -245,21 +247,41 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     origin=ctx.config.public_origin,
                     handle_host=ctx.config.handle_host,
                     visitor=False,
+                    media_base=_media_origin() or "",
+                    secret_service=getattr(ctx.settings, "secret_service", None),
+                    db_file=ctx.db_file,
                 )
+                norm_origin = ctx.config.public_origin.rstrip("/")
+                remote_iris = [row.actor_iri for row in page_rows if portable.local_actor_public_id(conn, norm_origin, row.actor_iri) is None]
+                to_hydrate = actor_hydrate.unhydrated_iris(client, remote_iris)
+                acc = accounts_store.AccountStore(conn).find_by_id(account_id) if hasattr(accounts_store.AccountStore, "find_by_id") else None
+                if acc is None:
+                    row_pid = conn.execute("SELECT public_id, status, username FROM accounts WHERE id=?", (account_id,)).fetchone()
+                    actor_pid = str(row_pid[0]) if row_pid is not None and row_pid[1] == "active" and row_pid[2] else "server"
+                else:
+                    actor_pid = str(acc.public_id) if actor_state(acc) == "active" else "server"
             finally:
                 if client is not None:
                     client.close()
                 conn.close()
-            return {
+            payload = {
                 "total": total,
                 # Newest first. The inbox addresses are not in the result: the owner does not need them.
                 "items": items,
                 # The ``max_id`` of the next page, or ``None`` when there are no older rows.
                 "next_max_id": str(page_rows[-1].public_id) if has_more and page_rows else None,
             }
+            return payload, to_hydrate, actor_pid
 
-        data = await asyncio.to_thread(_fetch)
-        return not_found() if data is None else JSONResponse(data, headers=_NO_STORE)
+        fetched = await asyncio.to_thread(_fetch)
+        if fetched is None:
+            return not_found()
+        data, to_hydrate, actor_pid = fetched
+        from ...federation import actor_hydrate
+
+        data_dir = ctx.data_dir if ctx.data_dir is not None else ctx.db_file.parent
+        data["hydrating"] = actor_hydrate.schedule_hydration(db_file=ctx.db_file, data_dir=data_dir, iris=to_hydrate, actor_public_id=actor_pid) if to_hydrate else False
+        return JSONResponse(data, headers=_NO_STORE)
 
     async def federation_followers_delete(request: Request) -> Response:
         # The same-origin rule for a cookie request is in ``AuthenticationMiddleware``, as for the other account routes (``PATCH /api/me``). The handler adds no second rule.
@@ -315,10 +337,12 @@ def routes(ctx: AccountsContext) -> list[Route]:
         raw_state = request.query_params.get("state")
         if "state" in request.query_params and raw_state not in federation_client_store.FOLLOWING_STATES:
             return json_error(400, "invalid_request")
-        state_filter: federation_client_store.FollowingState | None = raw_state if raw_state in federation_client_store.FOLLOWING_STATES else None  # type: ignore[assignment]
+        state_filter: federation_client_store.FollowingState | None = cast(federation_client_store.FollowingState, raw_state) if raw_state in federation_client_store.FOLLOWING_STATES else None
         limit = int(raw_limit)
 
-        def _fetch() -> dict[str, Any] | None:
+        def _fetch() -> tuple[dict[str, Any], list[str], str] | None:
+            from ...federation import actor_hydrate, portable
+
             conn = open_db(ctx)
             client = open_client_db(ctx)
             try:
@@ -335,14 +359,30 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     origin=ctx.config.public_origin,
                     handle_host=ctx.config.handle_host,
                     visitor=False,
+                    media_base=_media_origin() or "",
+                    secret_service=getattr(ctx.settings, "secret_service", None),
+                    db_file=ctx.db_file,
                 )
+                norm_origin = ctx.config.public_origin.rstrip("/")
+                remote_iris = [f.actor_iri for f in page_rows if f.actor_iri and portable.local_actor_public_id(conn, norm_origin, f.actor_iri) is None]
+                to_hydrate = actor_hydrate.unhydrated_iris(client, remote_iris)
+                row_pid = conn.execute("SELECT public_id, status, username FROM accounts WHERE id=?", (account_id,)).fetchone()
+                actor_pid = str(row_pid[0]) if row_pid is not None and row_pid[1] == "active" and row_pid[2] else "server"
             finally:
                 client.close()
                 conn.close()
-            return {"total": total, "limit": following_limit, "items": items, "next_max_id": str(page_rows[-1].id) if has_more and page_rows else None}
+            payload = {"total": total, "limit": following_limit, "items": items, "next_max_id": str(page_rows[-1].id) if has_more and page_rows else None}
+            return payload, to_hydrate, actor_pid
 
-        data = await asyncio.to_thread(_fetch)
-        return not_found() if data is None else JSONResponse(data, headers=_NO_STORE)
+        fetched = await asyncio.to_thread(_fetch)
+        if fetched is None:
+            return not_found()
+        data, to_hydrate, actor_pid = fetched
+        from ...federation import actor_hydrate
+
+        data_dir = ctx.data_dir if ctx.data_dir is not None else ctx.db_file.parent
+        data["hydrating"] = actor_hydrate.schedule_hydration(db_file=ctx.db_file, data_dir=data_dir, iris=to_hydrate, actor_public_id=actor_pid) if to_hydrate else False
+        return JSONResponse(data, headers=_NO_STORE)
 
     async def federation_following_post(request: Request) -> Response:
         # Same-origin rule for a cookie request: ``AuthenticationMiddleware``.
@@ -617,7 +657,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             raw_poster = att.get("poster_url")
             if isinstance(raw_poster, str) and raw_poster and not raw_poster.startswith(local_prefix):
                 remote_atts.append({"url": raw_poster, "media_type": "image/jpeg"})
-        media_url = usercontent.remote_media_urls(ctx.db_file, account_id=item_account_id, content_html="", attachments=remote_atts, media_base=_usercontent_origin() or "", secret_service=getattr(ctx.settings, "secret_service", None)) if remote_atts else (lambda _u: None)
+        media_url = usercontent.remote_media_urls(ctx.db_file, account_id=item_account_id, content_html="", attachments=remote_atts, media_base=_media_origin() or "", secret_service=getattr(ctx.settings, "secret_service", None)) if remote_atts else (lambda _u: None)
         out: list[dict[str, Any]] = []
         for att in attachments:
             if not isinstance(att, dict):
@@ -927,15 +967,19 @@ def routes(ctx: AccountsContext) -> list[Route]:
         return _proxy_holder[0]
 
     async def remote_media_fallback(request: Request) -> Response:
-        """Remote media on the app origin (Section 9.1), only for a server without a media host. With a media host this path does not exist here. The caller is the owner of the account of the token."""
+        """Remote media on the app origin (Section 9.1), only for a server without a media host. With a media host this path does not exist here. Public capability tokens (account_id=0) are allowed publicly; account-scoped tokens require the matching owner session."""
         from ...federation.media_proxy import proxy_response, verify_media_token
 
-        account_id = _owner_account_id(request)
         url_hash = request.path_params.get("url_hash", "")
-        if account_id is None or _media_origin() is not None:
+        if _media_origin() is not None:
             return not_found()
-        if verify_media_token(request.query_params.get("t", ""), url_hash, secret_service=getattr(ctx.settings, "secret_service", None)) != account_id:
+        token_acct = verify_media_token(request.query_params.get("t", ""), url_hash, secret_service=getattr(ctx.settings, "secret_service", None))
+        if token_acct is None:
             return not_found()
+        if token_acct > 0:
+            owner_principal = await resolve_optional_session_principal(ctx.config, request.scope)
+            if owner_principal is None or owner_principal.scope != "owner" or owner_principal.account_id != token_acct:
+                return not_found()
         return proxy_response(await _media_proxy().serve(url_hash, request.headers.get("range")))
 
     return [
@@ -945,7 +989,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         Route(FEDERATION_TIMELINE_API_PATH + "/{item_id}/context", federation_timeline_context_post, methods=["POST"]),
         Route(FEDERATION_OBJECTS_API_PATH, federation_objects_get, methods=["GET"]),
         Route(REMOTE_RENDER_PATH + "/{item_id}", remote_render_fallback, methods=["GET"]),
-        Route(REMOTE_MEDIA_PATH + "/{url_hash}", remote_media_fallback, methods=["GET"]),
+        Route(REMOTE_MEDIA_PATH + "/{url_hash}", remote_media_fallback, methods=["GET", "HEAD"]),
         Route(FEDERATION_PUBLISH_API_PATH, federation_publish_post, methods=["POST"]),
         Route(FEDERATION_PUBLISH_PREVIEW_API_PATH, federation_publish_preview_get, methods=["GET"]),
         Route(FEDERATION_WITHDRAW_API_PATH, federation_withdraw_post, methods=["POST"]),

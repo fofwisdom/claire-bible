@@ -8,7 +8,6 @@
   const ST = {
     PREFS_SLOT_PREFIX: "claire_synd_prefs_v2:",
     LIST_STYLES: ["list", "compact", "card", "roomy"],
-    LEGACY_LIST_STYLES: { flat: "list" },
     DEFAULT_PREFS: {
       appTab: "kb",
       layoutMode: "three-panel",
@@ -71,9 +70,14 @@
     };
   });
 
+  function personalWorkspaceBase() {
+    const el = document.getElementById("centertab-home");
+    const raw = el ? (el.getAttribute("href") || "/") : "/";
+    return raw.endsWith("/") ? raw : `${raw}/`;
+  }
+
   function normalizeListStyle(v) {
-    const mapped = (ST.LEGACY_LIST_STYLES || {})[v] || v;
-    return ST.LIST_STYLES.includes(mapped) ? mapped : ST.DEFAULT_PREFS.listStyle;
+    return ST.LIST_STYLES.includes(v) ? v : ST.DEFAULT_PREFS.listStyle;
   }
 
   function normalizePrefs(p) {
@@ -288,11 +292,6 @@
 
   function isPublished(theme, doc) {
     return !!(theme && doc && state.publishedKeys.has(`${theme.id}:${doc.id}`));
-  }
-
-  // The statement counts of a document by worldview (GET /documents and GET /document: statement_counts; KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 16). No counts give no text.
-  function docCountsHtml(doc) {
-    return (window.ClaireUi && typeof window.ClaireUi.statementCountsHtml === "function") ? window.ClaireUi.statementCountsHtml(doc && doc.statementCounts) : "";
   }
 
   function currentKbApiRef() {
@@ -643,7 +642,7 @@
       const realTotal = docs.reduce((acc, d) => acc + (Number((d.statementCounts || {}).real) || 0), 0);
       if (droppedTotal > 0 && realTotal > 0) {
         const firstMixed = docs.find((d) => (Number((d.statementCounts || {}).fictional) || 0) > 0 && (Number((d.statementCounts || {}).real) || 0) > 0);
-        const inspectLink = firstMixed ? `<a class="tt-btn synd-mini" href="/?doc=${encodeURIComponent(firstMixed.id)}">${esc(tr("synd.route.inspect_doc"))}</a>` : "";
+        const inspectLink = firstMixed ? `<a class="tt-btn synd-mini" href="${esc(personalWorkspaceBase() + "read/" + encodeURIComponent(firstMixed.id))}">${esc(tr("synd.route.inspect_doc"))}</a>` : "";
         batchPreviewHtml = `<span class="synd-note" data-synd-projection-preview="1">${esc(tr("kb.dlg.preview_projection_notice", { dropped: droppedTotal }))} ${inspectLink}</span>`;
       }
     }
@@ -1144,12 +1143,6 @@
       ? `<a href="${esc(webUrl(doc.url))}" target="_blank" rel="noopener noreferrer">${esc(doc.title)}</a>`
       : esc(doc.title);
 
-    // The statement counts of the document; in the personal knowledge base of the owner, a document with statements that are not judged has the action of the judgement (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 14).
-    const unjudgedCnt = doc.statementCounts ? (Number(doc.statementCounts.unjudged) || 0) : 0;
-    const judgeBtnHtml = (theme.isPersonal && cfg.authScope === "owner" && unjudgedCnt > 0)
-      ? `<button type="button" class="tt-btn" data-reader-judge-worldview="${esc(doc.id)}" title="${esc(tr("worldview.judge.tokens_note"))}">${esc(tr("worldview.judge.button"))}</button>`
-      : "";
-    const statementsHtml = docCountsHtml(doc) ? `<span class="synd-reader-statements" id="synd-reader-statements">${docCountsHtml(doc)}${judgeBtnHtml}</span>` : "";
     const flowHasShared = state.routedDocIds.has(String(doc.id)) || !theme.isPersonal;
     const flowHasBridge = ((state.layersData && state.layersData.subscriptions) || []).length > 0;
     const flowHasPub = isPublished(theme, doc);
@@ -1175,7 +1168,6 @@
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <span class="doc-pill-id">${ic("link")} ${esc(doc.id)}</span>
             ${publishedBadgeHtml(theme, doc)}
-            ${statementsHtml}
           </div>
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
             ${dispatchBtn}
@@ -1394,7 +1386,6 @@
                 <input type="checkbox" class="tt-row-check" data-check-id="${esc(doc.id)}" ${checked} aria-label="${esc(tr("synd.kb.row.select", { title: doc.title }))}"/>
                 <button type="button" class="tt-icon-btn ${doc.starred ? "starred" : ""}" data-star-id="${esc(doc.id)}" title="${esc(tr("synd.kb.row.star"))}">${doc.starred ? "★" : "☆"}</button>
                 <span class="tt-feed-pill proto-rss">${esc(srcLabel)}</span>
-                ${docCountsHtml(doc)}
                 <span class="tt-card-feed-title">${esc(doc.author)}</span>
               </div>
               <div class="tt-card-meta-right">
@@ -1962,26 +1953,6 @@
       });
     });
 
-    // The worldview judgement of the document in the reader (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 14). After it, the reader reads the document again for the new statement counts.
-    document.querySelectorAll("[data-reader-judge-worldview]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const docId = btn.getAttribute("data-reader-judge-worldview");
-        const doc = (curTheme().documents || []).find((x) => x.id === docId);
-        const ui = window.ClaireUi;
-        if (!doc || !ui || typeof ui.request !== "function") return;
-        btn.disabled = true;
-        btn.setAttribute("aria-busy", "true");
-        btn.textContent = tr("worldview.judge.running");
-        const res = await ui.request(`/api/v1/kbs/personal/documents/${encodeURIComponent(docId)}/worldview-judgement`, { method: "POST" });
-        const first = res.ok && res.data && res.data.documents ? res.data.documents[0] : null;
-        const text = ui.judgementText(res);
-        ticker(text);
-        ui.toast(text, ui.judgementDone(first) ? "ok" : "warn");
-        await hydrateLiveDocument(doc, { force: true });
-        renderAll();
-      });
-    });
-
     document.querySelectorAll("[data-star-id]").forEach((btn) => {
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -2354,7 +2325,7 @@
             if ((droppedCount > 0 || data.projected_from_mixed || data.requires_text_review) && data.document_id) {
               inspectLink = document.createElement("a");
               inspectLink.className = "tt-btn synd-mini";
-              inspectLink.href = "/?doc=" + encodeURIComponent(data.document_id);
+              inspectLink.href = personalWorkspaceBase() + "read/" + encodeURIComponent(data.document_id);
               inspectLink.textContent = tr("synd.route.inspect_doc");
             }
             showOneStopStatus(tr("synd.onestop.done_contributed", { state: stLbl }) + countsTxt + projTxt, droppedCount > 0 ? "warn" : "ok", inspectLink);

@@ -21,7 +21,7 @@ function entityLinkPage() {
   };
   const values = {
     lang: 'ko', title: 'vSAN · Claire Bible', canonical: '/entity/45678923abcdefgh', graph_label: 'vSAN와(과) 직접 관계의 그래프',
-    panel: '<h1>vSAN<small>Tool</small><span class="el-wv mixed" data-worldview="mixed">혼합</span></h1><h2>관계 (3)</h2><ul id="entity-relations"><li>→ uses ESX<span class="el-wv-mark" data-worldview="fictional">허구</span></li></ul>', note: '이 페이지는 엔티티 하나와 직접 관계만 보여 줍니다.',
+    panel: '<h1>vSAN<small>Tool</small></h1><h2>관계 (3)</h2><ul id="entity-relations"><li><span class="el-rel">→ uses</span>ESX <span class="el-rel">Tool</span></li></ul>', note: '이 페이지는 엔티티 하나와 직접 관계만 보여 줍니다.',
     data: JSON.stringify(data),
   };
   return template.replace(/\$([a-z_]+)/g, (whole, name) => (name in values ? values[name] : whole));
@@ -34,14 +34,10 @@ test('the link access page of an entity draws the entity and its direct relation
   await page.route('**/entity/45678923abcdefgh', route => route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: entityLinkPage() }));
   await page.goto('/entity/45678923abcdefgh', { waitUntil: 'load' });
   await expect(page.locator('#entity-panel h1')).toContainText('vSAN');
+  await expect(page.locator('#entity-panel h1 small')).toHaveText('Tool');
   await expect(page.locator('#entity-relations li')).toHaveCount(1);
-  // The worldview marks (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 16): the mark of the mixed entity has a border in the colour of fiction, and the mark of the fictional relation has the background of fiction.
-  const entityMark = page.locator('#entity-panel h1 .el-wv[data-worldview="mixed"]');
-  await expect(entityMark).toBeVisible();
-  expect(await entityMark.evaluate(el => getComputedStyle(el).borderTopStyle)).toBe('solid');
-  const relationMark = page.locator('#entity-relations .el-wv-mark[data-worldview="fictional"]');
-  await expect(relationMark).toBeVisible();
-  expect(await relationMark.evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe('rgba(0, 0, 0, 0)');
+  await expect(page.locator('#entity-relations li').first()).toContainText('ESX');
+  await expect(page.locator('#entity-panel .el-wv, #entity-panel .el-wv-mark')).toHaveCount(0);
   // The graph engine made the network with the four entities, and it drew on a canvas.
   await expect.poll(() => page.evaluate(() => Boolean(window.claireEntityNet))).toBe(true);
   await expect(page.locator('#entity-net canvas').first()).toBeVisible();

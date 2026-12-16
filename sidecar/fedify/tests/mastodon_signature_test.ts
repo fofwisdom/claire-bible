@@ -246,3 +246,164 @@ Deno.test("the key address notice ignores a failed DNS lookup and writes a refus
   now += 1;
   assert.notEqual(await notice.notice(headers("netsphere.example")), null);
 });
+
+Deno.test("Mastodon Accept(Follow) and Reject(Follow) with unsigned embedded portable Follow succeed on all 3 inbox paths for draft-cavage and RFC 9421", async () => {
+  const { fake, sidecar, date, restore } = await setup();
+  try {
+    fake.decision = { decision: "accepted", reply: null, reason: null };
+    const paths = [`/.well-known/apgateway/${ALICE_DID}/ap/actors/${ALICE}/inbox`, `/ap/actors/${ALICE}/inbox`, "/ap/inbox"];
+    const followId = `${ALICE_URL}#follows/1`;
+    let seq = 0;
+    for (const path of paths) {
+      for (const kind of ["Accept", "Reject"] as const) {
+        for (const sigForm of ["cavage", "rfc9421"] as const) {
+          seq += 1;
+          const payload = {
+            "@context": "https://www.w3.org/ns/activitystreams",
+            id: `${REMOTE}/users/FoW#${kind.toLowerCase()}s/${seq}`,
+            type: kind,
+            actor: `${REMOTE}/users/FoW`,
+            object: { id: followId, type: "Follow", actor: ALICE_URL, object: `${REMOTE}/users/FoW` },
+          };
+          const body = new TextEncoder().encode(JSON.stringify(payload));
+          const hdrs = sigForm === "cavage" ? await cavageHeaders(path, body, date) : await rfc9421Headers(path, body, date, fake.now);
+          const response = await sidecar.handle(throughEdge(path, hdrs, body));
+          assert.equal(response.status, 202, `${path} ${kind} ${sigForm}: ${await response.text()}`);
+        }
+      }
+    }
+    assert.equal(fake.events.length, 12);
+    for (const [index, event] of fake.events.entries()) {
+      assert.equal(event.object_iri, followId);
+      assert.equal(event.verified_by, "http-signature");
+      const actor = event.actor as Record<string, unknown>;
+      assert.equal(actor.iri, `${REMOTE}/users/FoW`);
+      assert.deepEqual(actor.profile, {
+        handle: "@FoW@mastodon.example",
+        name: "FoW",
+        actor_type: "Person",
+        url: `${REMOTE}/@FoW`,
+        icon: null,
+        image: null,
+        locked: false,
+        indexable: true,
+      });
+      const expectedRecipient = index < 8 ? ALICE : null;
+      assert.equal(event.recipient_public_id, expectedRecipient);
+    }
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("Mastodon Accept(QuoteRequest) with unsigned embedded portable QuoteRequest preserves result and dispatches quote event", async () => {
+  const { fake, sidecar, date, restore } = await setup();
+  try {
+    const authUrl = `${REMOTE}/users/FoW/quote_authorizations/9`;
+    const localNote = `${ORIGIN}/.well-known/apgateway/${ALICE_DID}/ap/objects/816412345678901242`;
+    const quoteRequestId = `${localNote}#quote-request`;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input, init);
+      if (req.method === "GET" && req.url === authUrl) {
+        return new Response(
+          JSON.stringify({
+            "@context": [
+              "https://www.w3.org/ns/activitystreams",
+              {
+                gts: "https://gotosocial.org/ns#",
+                QuoteAuthorization: "https://w3id.org/fep/044f#QuoteAuthorization",
+                interactingObject: { "@id": "gts:interactingObject", "@type": "@id" },
+                interactionTarget: { "@id": "gts:interactionTarget", "@type": "@id" },
+              },
+            ],
+            id: authUrl,
+            type: "QuoteAuthorization",
+            attributedTo: `${REMOTE}/users/FoW`,
+            interactingObject: localNote,
+            interactionTarget: `${REMOTE}/users/FoW/statuses/1`,
+          }),
+          { headers: { "content-type": `${AS2}; charset=utf-8` } },
+        );
+      }
+      return await realFetch(input, init);
+    };
+    fake.quoteDecision = { decision: "accepted", reason: null, state: "approved" };
+    const path = `/ap/actors/${ALICE}/inbox`;
+    const body = new TextEncoder().encode(JSON.stringify({
+      "@context": "https://www.w3.org/ns/activitystreams",
+      id: `${REMOTE}/users/FoW#accepts/quotes/9`,
+      type: "Accept",
+      actor: `${REMOTE}/users/FoW`,
+      object: { id: quoteRequestId, type: "QuoteRequest", actor: ALICE_URL, object: `${REMOTE}/users/FoW/statuses/1`, instrument: localNote },
+      result: authUrl,
+    }));
+    const response = await sidecar.handle(throughEdge(path, await cavageHeaders(path, body, date), body));
+    assert.equal(response.status, 202, await response.text());
+    assert.equal(fake.quoteEvents.length, 1);
+    assert.equal(fake.quoteEvents[0].type, "Accept");
+    assert.equal(fake.quoteEvents[0].object_iri, quoteRequestId);
+    assert.deepEqual(fake.quoteEvents[0].authorization, {
+      iri: authUrl,
+      interacting_object: localNote,
+      interaction_target: `${REMOTE}/users/FoW/statuses/1`,
+      attributed_to: `${REMOTE}/users/FoW`,
+    });
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("Mastodon Accept(Follow) enforces signature, actor match, blocked domain (403 after sig), 404 actor check, and local ownership", async () => {
+  const { fake, sidecar, date, restore } = await setup();
+  try {
+    const path = `/ap/actors/${ALICE}/inbox`;
+    const payload = {
+      "@context": "https://www.w3.org/ns/activitystreams",
+      id: `${REMOTE}/users/FoW#accepts/sec`,
+      type: "Accept",
+      actor: `${REMOTE}/users/FoW`,
+      object: { id: `${ALICE_URL}#follows/1`, type: "Follow", actor: ALICE_URL, object: `${REMOTE}/users/FoW` },
+    };
+    const body = new TextEncoder().encode(JSON.stringify(payload));
+
+    // Unsigned request gets 401.
+    const unsigned = await sidecar.handle(throughEdge(path, new Headers(commonHeaders(date)), body));
+    assert.equal(unsigned.status, 401);
+
+    // Signed by a different actor gets 401.
+    const spoofed = new TextEncoder().encode(JSON.stringify({ ...payload, id: "https://other.example/users/eve#accepts/1", actor: "https://other.example/users/eve" }));
+    const mismatch = await sidecar.handle(throughEdge(path, await cavageHeaders(path, spoofed, date), spoofed));
+    assert.equal(mismatch.status, 401);
+
+    // Blocked domain: unsigned still gets 401, signed gets 403 after signature check.
+    const blockedBody = new TextEncoder().encode(JSON.stringify({
+      "@context": "https://www.w3.org/ns/activitystreams",
+      id: "https://blocked.example/users/FoW#accepts/1",
+      type: "Accept",
+      actor: "https://blocked.example/users/FoW",
+      object: { id: `${ALICE_URL}#follows/1`, type: "Follow", actor: ALICE_URL, object: "https://blocked.example/users/FoW" },
+    }));
+    const blockedUnsigned = await sidecar.handle(throughEdge(path, new Headers(commonHeaders(date)), blockedBody));
+    assert.equal(blockedUnsigned.status, 401);
+    const blockedSigned = await sidecar.handle(throughEdge(path, await cavageHeaders(path, blockedBody, date, "https://blocked.example"), blockedBody));
+    assert.equal(blockedSigned.status, 403);
+
+    // Non-existent personal inbox actor gets 404.
+    const missingPath = "/ap/actors/316412345678901234/inbox";
+    const missingActorRes = await sidecar.handle(throughEdge(missingPath, await cavageHeaders(missingPath, body, date), body));
+    assert.equal(missingActorRes.status, 404);
+
+    // Foreign portable object ID not owned by this server is not bypassed and fails Fedify verification with 401.
+    const foreignBody = new TextEncoder().encode(JSON.stringify({
+      ...payload,
+      object: { id: "https://other.example/.well-known/apgateway/did:key:z6MkOtherDid/ap/actors/1#follows/1", type: "Follow", actor: "https://other.example/.well-known/apgateway/did:key:z6MkOtherDid/ap/actors/1", object: `${REMOTE}/users/FoW` },
+    }));
+    const foreignRes = await sidecar.handle(throughEdge(path, await cavageHeaders(path, foreignBody, date), foreignBody));
+    assert.equal(foreignRes.status, 401);
+
+    assert.equal(fake.events.length, 0);
+  } finally {
+    restore();
+  }
+});

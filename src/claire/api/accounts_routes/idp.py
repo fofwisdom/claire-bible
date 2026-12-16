@@ -120,7 +120,7 @@ def _encode_oidc_next_cookie(cookie_key: str, *, tx_id: str = "", next_path: str
 
 
 # A step-up through the IdP returns only to a console page (completion design Section 12.3).
-REAUTH_RETURN_PREFIXES = ("/account/", "/admin/", "/settings/", "/moderation/", "/laboratory/", "/support/")
+REAUTH_RETURN_PREFIXES = ("/account/", "/admin/", "/settings/", "/syndication", "/laboratory/", "/support/")
 REAUTH_RETURN_DEFAULT = "/account/security"
 
 

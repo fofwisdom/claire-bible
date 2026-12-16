@@ -231,21 +231,11 @@ def test_network_mode_root_routing(tmp_path: Path):
     assert "text/html" in res_root.headers.get("content-type", "")
     assert "Public directory" in res_root.text
 
-    res_doc = client.get("/?doc=doc123&x=1")
-    assert res_doc.status_code == 308
-    assert res_doc.headers.get("location") == "/@adminuser/?doc=doc123&x=1"
-
-    res_node = client.get("/?node=node456")
-    assert res_node.status_code == 308
-    assert res_node.headers.get("location") == "/@adminuser/?node=node456"
-
-    res_theme = client.get("/?theme=theme789")
-    assert res_theme.status_code == 308
-    assert res_theme.headers.get("location") == "/@adminuser/?theme=theme789"
-
-    res_other = client.get("/?filter=alpha")
-    assert res_other.status_code == 200
-    assert "Public directory" in res_other.text
+    for legacy_url in ("/?doc=doc123&x=1", "/?node=node456", "/?theme=theme789", "/?filter=alpha"):
+        res = client.get(legacy_url)
+        assert res.status_code == 200, legacy_url
+        assert "location" not in res.headers, legacy_url
+        assert "Public directory" in res.text, legacy_url
 
 
 def test_single_mode_serves_the_account_directory_and_the_old_path_is_gone(tmp_path: Path):
@@ -364,10 +354,18 @@ def test_public_directory_authenticated_user_navigation_e2e(tmp_path: Path):
     assert "Knowledge graph" in ws_res.text
     assert "Public directory" not in ws_res.text
 
-    # An old link to a document gives 308 to its permalink; the permalink reading page points to /silvercord/{token}/workspace, which opens the workspace for the member (PERMALINK_UNIFICATION_DESIGN.md U5, Section 6 rule 4).
-    ws_doc_res = client.get("/@alice/?doc=doc1", follow_redirects=False)
-    assert ws_doc_res.status_code == 308 and ws_doc_res.headers["location"].startswith("/silvercord/")
-    permalink_url = ws_doc_res.headers["location"]
+    # Fixed workspace /@alice/read/doc1 opens directly, /@alice/?doc=doc1 no longer 308 redirects, and /silvercord/{token}/workspace opens the shared permalink workspace.
+    from claire.store import permalinks
+
+    assert client.get("/@alice/read/doc1", follow_redirects=False).status_code == 200
+    assert client.get("/@alice/?doc=doc1", follow_redirects=False).status_code == 200
+    conn = dbm.connect_existing(ids_dict["db_file"])
+    try:
+        tok = permalinks.ensure_document(conn, "doc1", 10)
+        conn.commit()
+    finally:
+        conn.close()
+    permalink_url = permalinks.path_of("document", tok)
     permalink_res = client.get(permalink_url, follow_redirects=False)
     assert permalink_res.status_code == 200
     assert f"{permalink_url}/workspace" in permalink_res.text

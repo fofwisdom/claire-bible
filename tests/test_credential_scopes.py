@@ -69,12 +69,10 @@ KB_ROUTES = [
     ("POST", "/document/presentation/generate", "owner", "maintain"),
     ("POST", "/entity/primary-label", "owner", "maintain"),
     ("POST", "/resolution/rollback", "owner", "maintain"),
-    ("POST", "/document/regenerate", "write", "maintain"),
     ("POST", "/regenerate", "write", "maintain"),
     ("POST", "/regenerate-stream", "write", "maintain"),
     ("GET|HEAD", "/p/presentation", "none", "read"),
     ("POST", "/research", "owner", "read"),
-    ("GET|HEAD", "/syndication/preferences", "owner", "read"),
     ("POST", "/synthesize", "owner", "read"),
     ("GET|HEAD", "/", "readonly", "read"),
     ("GET|HEAD", "/document", "readonly", "read"),
@@ -83,9 +81,12 @@ KB_ROUTES = [
     ("GET|HEAD", "/document/presentation/adoc", "readonly", "read"),
     ("GET|HEAD", "/documents", "readonly", "read"),
     ("GET|HEAD", "/graph", "readonly", "read"),
+    ("GET|HEAD", "/graph/{entity_id}", "readonly", "read"),
     ("GET|HEAD", "/ingest/active", "readonly", "read"),
     ("GET|HEAD|POST", "/mcp", "readonly", "read"),
     ("GET|HEAD", "/node", "readonly", "read"),
+    ("GET|HEAD", "/read", "readonly", "read"),
+    ("GET|HEAD", "/read/{doc_id}", "readonly", "read"),
     ("GET|HEAD", "/resolution/decisions", "readonly", "read"),
     ("POST", "/search", "readonly", "read"),
     ("GET|HEAD", "/stats", "readonly", "read"),
@@ -93,7 +94,6 @@ KB_ROUTES = [
     ("GET|HEAD", "/document/raw", "write", "read"),
     ("POST", "/document/matrix/purge", "owner", "remove"),
     ("POST", "/document/purge", "owner", "remove"),
-    ("POST", "/purge", "owner", "remove"),
     ("POST", "/document/hide", "owner", "review"),
     ("POST", "/document/seen", "owner", "review"),
     ("PATCH", "/", "owner", "settings"),
@@ -113,6 +113,8 @@ KB_ROUTES = [
     ("GET|HEAD", "/members", "readonly", "read"),
     ("PATCH", "/members/{account}", "owner", "people"),
     ("GET|HEAD", "/moderation-log", "owner", "people"),
+    ("GET|HEAD", "/auto-denials", "owner", "people"),
+    ("DELETE|PUT", "/auto-denials/{account}", "owner", "people"),
     ("DELETE|PUT", "/api/admin/kb/{number}/moderators/{account}", "owner", "moderators"),
     ("POST", "/api/admin/kb/{number}/worldview-override", "owner", "settings"),
     ("POST", "/share", "readonly", "share"),
@@ -128,7 +130,6 @@ KB_ROUTES = [
     ("POST", "/ingest-stream", "write", "write"),
     ("POST", "/reingest", "write", "write"),
     ("POST", "/reingest-stream", "write", "write"),
-    ("POST", "/syndication/dispatch", "write", "write"),
     ("POST", "/api/client-extraction/stage", "write", "write"),
     ("GET|HEAD", "/api/client-extraction/sources", "write", "write"),
     ("POST", "/api/client-extraction/sources/{document_id}/claim", "write", "write"),
@@ -239,7 +240,7 @@ def test_route_review_of_the_old_collaborator_level() -> None:
     assert not any(rule.access == "collaborator" for rule in policy.values())
     for path in ("/ingest", "/ingest-stream", "/reingest", "/reingest-stream"):
         assert (policy[("POST", path)].access, policy[("POST", path)].capability) == ("write", "write"), path
-    for path in ("/regenerate", "/regenerate-stream", "/document/regenerate"):
+    for path in ("/regenerate", "/regenerate-stream"):
         assert (policy[("POST", path)].access, policy[("POST", path)].capability) == ("write", "maintain"), path
     for key in (("POST", "/document/presentation/generate"), ("POST", "/document/presentation/compose"), ("POST", "/document/presentation/compile"), ("PUT", "/document/presentation/adoc")):
         assert (policy[key].access, policy[key].capability) == ("owner", "maintain"), key
@@ -477,9 +478,8 @@ def test_kb_and_themes_collections_in_single_mode(tmp_path: Path) -> None:
         assert (item["label"], item["knowledge_type"], item["knowledge_bases"], item["url"]) == ("Geography", "real", 1, f"{PUBLIC_URL}/themes/{item['number']}")
         assert client.get("/themes?knowledge_type=fictional").json()["themes"] == []
 
-        # Old links: /themes/{number}/… with the number of a shared knowledge base gets 308 to /kb/{number}/….
-        old = client.get(f"/themes/{real['number']}/documents?x=1")
-        assert (old.status_code, old.headers["location"]) == (308, f"/kb/{real['number']}/documents?x=1")
+        # Retired /themes/{kb_num}/... links return 404.
+        assert client.get(f"/themes/{real['number']}/documents?x=1").status_code == 404
         # A pinned knowledge base has no collection.
         assert client.get(f"/kb/{real['number']}/kb").status_code == 404
 
@@ -541,8 +541,7 @@ def test_account_kb_collection_and_old_account_themes_link_in_network_mode(tmp_p
         carol_kb = client.get("/@carol/kb", headers={**bob, "Accept": "application/json"})
         assert carol_kb.status_code == 200
         assert carol_kb.json()["knowledge_bases"] == [] and carol_kb.json()["personal_kb"] is None
-        # Old link /@{u}/themes: 308 to /@{u}/kb, with the query.
-        old = client.get("/@alice/themes?page=true", headers=bob)
-        assert (old.status_code, old.headers["location"]) == (308, "/@alice/kb?page=true")
+        # Retired /@{u}/themes link returns 404.
+        assert client.get("/@alice/themes?page=true", headers=bob).status_code == 404
         # /themes at the root is the collection of themes, also for an anonymous reader.
         assert client.get("/themes").json()["type"] == "OrderedCollection"

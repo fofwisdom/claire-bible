@@ -154,7 +154,6 @@ def test_appbar_html_structural_parity_across_surfaces(tmp_path: Path) -> None:
         "/account/profile",
         "/settings/reader",
         "/admin/server",
-        "/moderation/kb",
     )
     for path in signed_in_paths:
         env.client.cookies.clear()
@@ -170,6 +169,7 @@ def test_appbar_html_structural_parity_across_surfaces(tmp_path: Path) -> None:
         assert insp.pub_nav_hrefs == ["/themes", "/directory", "/about"], (path, insp.pub_nav_hrefs)
         assert "homelinkbtn" not in insp.ids, path
         assert "syndlink" not in insp.ids, path
+        assert "moderationlinkbtn" not in insp.ids, path
         assert "netsearch" not in insp.ids, path
         for req_id in ("palettetrigger", "centertabs", "centertab-home", "centertab-reader", "centertab-graph", "centertab-syndication", "addbtn", "notifybtn", "queuebtn", "hamburger-btn", "menusyndlink"):
             assert req_id in insp.ids, (path, req_id)
@@ -250,7 +250,7 @@ def test_ingest_controls_disabled_when_account_lacks_api_provider(tmp_path: Path
     # Production server with no server API key -> admin without BYOK key gets disabled #addbtn and apiProviderAvailable: false.
     prod_env = _setup_app(tmp_path / "prod_no_key", mode="network", environment="production", provider="gemini", gemini_api_key="", fqdn="https://claire.example")
     admin_headers = {"Cookie": f"__Host-claire_session={prod_env.owner_token}", "Accept": "text/html"}
-    for path in ("/account/profile", "/settings/reader", "/moderation/kb", "/", "/themes", "/directory", "/about"):
+    for path in ("/account/profile", "/settings/reader", "/settings/kb", "/", "/themes", "/directory", "/about"):
         prod_env.client.cookies.clear()
         resp = prod_env.client.get(path, headers=admin_headers)
         assert resp.status_code == 200, (path, resp.status_code)

@@ -273,6 +273,10 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     const contribJson = await contribRes.json();
     expect(contribJson.kept_statements).toBe(2);
     expect(contribJson.dropped_statements).toBe(4);
+    if (contribJson.contribution && contribJson.contribution.state === 'pending') {
+      const approveRes = await srv.cookieRequest('PATCH', `/api/v1/kbs/${realKbNum}/contributions/${contribJson.contribution.number}`, modCookie, { action: 'approve' });
+      expect(approveRes.status).toBe(200);
+    }
 
     const audit = srv.runSeeder(['inspect-audit', realKbNum]);
     const names = audit.entities.map((e) => e.name);
@@ -1223,7 +1227,7 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     expect(pkb.knowledge_base.effective_knowledge_type ?? null).toBeNull();
   });
 
-  test('T4-02: Admin Emergency Rescue & Console Governance across /moderation/kb/{n}, /moderation/oversight, and /admin/audit', async ({ browser, request }) => {
+  test('T4-02: Admin Emergency Rescue & Console Governance across Stage 3 kb_manage, oversight, and /admin/audit', async ({ browser, request }) => {
     test.setTimeout(90_000);
     const modCookie = srv.manifest.accounts.mod.cookie_token;
     const adminCookie = srv.manifest.accounts.admin.cookie_token;
@@ -1232,14 +1236,14 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     expect(folkloreKb.status).toBe(201);
     const kbNum = folkloreKb.json.knowledge_base.number;
 
-    // Step 1-2: Moderator opens /moderation/kb/{number} in Playwright and attempts switching fictional -> real (blocked 403).
+    // Step 1-2: Moderator opens Stage 3 kb_manage in Playwright and attempts switching fictional -> real (blocked 403).
     const modCtx = await browser.newContext({ baseURL: srv.baseUrl, serviceWorkers: 'block', locale: 'en-US' });
     const modPage = await modCtx.newPage();
     const modErrors = watchErrors(modPage);
     try {
-      await authenticateWithCookie(modPage, modCookie, `/moderation/kb/${kbNum}`, { origin: srv.origin });
-      await expect(modPage.locator('#console-main')).toBeVisible();
-      await expectNoRawKeys(modPage, '#console-main');
+      await authenticateWithCookie(modPage, modCookie, `/syndication?stage=contribute&tab=kb_manage&kb=${kbNum}`, { origin: srv.origin });
+      await expect(modPage.locator('#mediate-kb-manage-panel')).toBeVisible();
+      await expectNoRawKeys(modPage, '#panel-mediate');
       const settingsTab = modPage.locator('#kb-manage-tabs [role="tab"][data-tab="settings"]');
       await settingsTab.click();
       const blockedResp = modPage.evaluate(async (num) => {
@@ -1262,15 +1266,15 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     expect(bearerAttempt.status()).toBe(403);
     expect((await bearerAttempt.json()).error.code).toBe('step_up_requires_session');
 
-    // Admin navigates /moderation/oversight, performs cookie-authenticated step-up override, exports v5 bundle, and inspects /admin/audit.
+    // Admin navigates Stage 3 oversight, performs cookie-authenticated step-up override, exports v5 bundle, and inspects /admin/audit.
     const admCtx = await browser.newContext({ baseURL: srv.baseUrl, serviceWorkers: 'block', locale: 'en-US' });
     const admPage = await admCtx.newPage();
     const admErrors = watchErrors(admPage);
     try {
-      await authenticateWithCookie(admPage, adminCookie, '/moderation/oversight', { origin: srv.origin });
-      await expect(admPage.locator('#console-main')).toBeVisible();
-      await expectNoRawKeys(admPage, '#console-main');
-      expect(await admPage.locator('#console-section-body .console-subcard .console-subcard').count()).toBe(0);
+      await authenticateWithCookie(admPage, adminCookie, '/syndication?stage=contribute&tab=oversight', { origin: srv.origin });
+      await expect(admPage.locator('#mediate-oversight-panel')).toBeVisible();
+      await expectNoRawKeys(admPage, '#panel-mediate');
+      expect(await admPage.locator('#mediate-oversight-panel .console-subcard .console-subcard').count()).toBe(0);
 
       const overrideResult = await admPage.evaluate(async (num) => {
         const res = await fetch(`/api/admin/kb/${num}/worldview-override`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target_worldview: 'real', reason: 'Archive contains verified documentary records' }) });
@@ -1507,7 +1511,7 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     expect(pkbAfter.knowledge_base.effective_knowledge_type ?? null).toBeNull();
   });
 
-  test('T4-05: /moderation/themes displays top-level principles card, core top_entities in list & detail, and deletes theme via #adm-th-delete dialog', async ({ browser, request }) => {
+  test('T4-05: Stage 3 themes displays top-level principles card, core top_entities in list & detail, and deletes theme via #adm-th-delete dialog', async ({ browser, request }) => {
     test.setTimeout(90_000);
     const adminCookie = srv.manifest.accounts.admin.cookie_token;
     const adminWrite = srv.manifest.accounts.admin.oauth_write;
@@ -1540,15 +1544,15 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     const page = await ctx.newPage();
     const errors = watchErrors(page);
     try {
-      await authenticateWithCookie(page, adminCookie, '/moderation/themes', { origin: srv.origin });
-      await expect(page.locator('#console-main')).toBeVisible();
+      await authenticateWithCookie(page, adminCookie, '/syndication?stage=contribute&tab=themes', { origin: srv.origin });
+      await expect(page.locator('#mediate-themes-panel')).toBeVisible();
 
       // 1. Principles card renders as a top-level .console-subcard with zero nested cards.
       const principlesCard = page.locator('#adm-th-principles');
       await expect(principlesCard).toBeVisible({ timeout: 15_000 });
       await expect(principlesCard.locator('ol.console-theme-principles > li')).toHaveCount(4);
-      expect(await page.locator('#console-section-body .console-subcard .console-subcard, #console-section-body .claire-card .claire-card').count()).toBe(0);
-      await expectNoRawKeys(page, '#console-main');
+      expect(await page.locator('#mediate-themes-panel .console-subcard .console-subcard, #mediate-themes-panel .claire-card .claire-card').count()).toBe(0);
+      await expectNoRawKeys(page, '#panel-mediate');
 
       // 2. Switch to adjustment tab and verify core entities in both left list preview and right detail chips.
       await page.locator('#admin-themes-tabs [role="tab"][data-tab="adj"]').click();
@@ -1562,7 +1566,7 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
       await expect(topEntitiesBox).toContainText('Hydrophone Array');
       await expect(topEntitiesBox).toContainText('Sonar Beacon');
       expect(await topEntitiesBox.locator('.claire-tag').count()).toBeGreaterThanOrEqual(2);
-      await expectNoRawKeys(page, '#console-main');
+      await expectNoRawKeys(page, '#panel-mediate');
 
       // 3. Delete theme via #adm-th-delete confirmation dialog -> DELETE 200 -> gone after reload.
       await page.locator('#adm-th-delete').click();

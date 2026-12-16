@@ -59,6 +59,49 @@ function parsed(text: string): unknown {
   }
 }
 
+function stripTimelineActor(actor: unknown): unknown {
+  if (typeof actor !== "object" || actor === null || Array.isArray(actor)) return actor;
+  const { icon: _icon, url: _url, type: _type, locked: _locked, ...rest } = actor as Record<string, unknown>;
+  return rest;
+}
+
+function stripInboxActor(actor: unknown): unknown {
+  if (typeof actor !== "object" || actor === null || Array.isArray(actor)) return actor;
+  const { profile: _profile, ...rest } = actor as Record<string, unknown>;
+  return rest;
+}
+
+function stripTimelineObject(obj: unknown): unknown {
+  if (typeof obj !== "object" || obj === null || Array.isArray(obj)) return obj;
+  const record = obj as Record<string, unknown>;
+  return "author" in record ? { ...record, author: stripTimelineActor(record.author) } : record;
+}
+
+function stripOptionalActorProfile(pathname: string, body: unknown): unknown {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return body;
+  const record = body as Record<string, unknown>;
+  if (pathname.endsWith("/inbox-events") || pathname.endsWith("/quote-events")) {
+    return "actor" in record ? { ...record, actor: stripInboxActor(record.actor) } : record;
+  }
+  if (pathname.endsWith("/timeline-events")) {
+    return {
+      ...record,
+      ...("actor" in record ? { actor: stripInboxActor(record.actor) } : {}),
+      ...("announced_by" in record && record.announced_by !== null ? { announced_by: stripTimelineActor(record.announced_by) } : {}),
+      ...("object" in record && record.object !== null ? { object: stripTimelineObject(record.object) } : {}),
+      ...(Array.isArray(record.parents) ? { parents: record.parents.map(stripTimelineObject) } : {}),
+    };
+  }
+  if (/\/client-tasks\/[0-9]+\/ack$/.test(pathname) && typeof record.actor === "object" && record.actor !== null && !Array.isArray(record.actor)) {
+    const { handle: _handle, url: _url, icon: _icon, image: _image, locked: _locked, indexable: _indexable, ...rest } = record.actor as Record<string, unknown>;
+    return { ...record, actor: rest };
+  }
+  if ((pathname.endsWith("/context-objects") || pathname.endsWith("/fill-objects") || pathname.endsWith("/opinion-objects")) && Array.isArray(record.objects)) {
+    return { ...record, objects: record.objects.map(stripTimelineObject) };
+  }
+  return body;
+}
+
 // The routes of the reports about other servers (contract 1.29, extended in contract 1.39).
 const SERVER_REPORT_PATHS = ["/server-contacts", "/delivery-results", "/delivery-gone", "/private-blocked"];
 
@@ -171,8 +214,10 @@ export function fakeClaire(): FakeClaire {
       const override = fake.overrides.get(`${request.method} ${target}`);
       if (override !== undefined) return Response.json(override.response, { status: override.status });
       // The body selects the fixture. The order of the fields of a body has no effect.
-      const sent = canonical(parsed(text));
-      const match = fixtures.find((f) => f.request.method === request.method && f.request.path === target && (f.request.body === undefined || canonical(f.request.body) === sent));
+      const parsedBody = parsed(text);
+      const sent = canonical(parsedBody);
+      const normalizedSent = canonical(stripOptionalActorProfile(url.pathname, parsedBody));
+      const match = fixtures.find((f) => f.request.method === request.method && f.request.path === target && (f.request.body === undefined || canonical(f.request.body) === sent || canonical(f.request.body) === normalizedSent));
       // An actor without a fixture: followed only when the test says so.
       if (match === undefined && request.method === "GET" && url.pathname.endsWith("/timeline-interest")) return Response.json({ followed: fake.followed.has(url.searchParams.get("actor") ?? ""), ...fake.context });
       if (match === undefined) return Response.json({ error: "not_found" }, { status: 404 });

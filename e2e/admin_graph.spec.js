@@ -101,7 +101,7 @@ test('/admin/graph: thresholds and N, a sweep with a fake engine, apply and roll
   expect(errors).toEqual([]);
 });
 
-test('the alias correction panel shows in one tab only: the personal tab of /settings/kb and the settings tab of /moderation/kb/{n}', async ({ page }) => {
+test('the alias correction panel shows in one tab only: the personal tab of /settings/kb and the settings tab of Stage 3 kb_manage', async ({ page }) => {
   test.setTimeout(60_000);
   const errors = watchErrors(page);
   await authenticateWithCookie(page, TOKEN, '/settings/kb');
@@ -113,7 +113,8 @@ test('the alias correction panel shows in one tab only: the personal tab of /set
   await page.locator('#settings-kb-tabs [role="tab"][data-tab="personal"]').click();
   await expect(personal.locator('[data-ac-list="personal"]')).toBeVisible();
 
-  await page.goto(`/moderation/kb/${KB_NUMBER}`, { waitUntil: 'domcontentloaded' });
+  await page.goto(`/syndication?stage=contribute&tab=kb_manage&kb=${KB_NUMBER}`, { waitUntil: 'domcontentloaded' });
+  await expect(page).toHaveURL(new RegExp(`/syndication\\?stage=contribute&tab=kb_manage&kb=${KB_NUMBER}`));
   const shared = page.locator('#settings-kb-manage-alias-host');
   await expect(page.locator('#kb-manage-tabs [role="tabpanel"][data-tabpanel="settings"] #settings-kb-manage-alias-host')).toHaveCount(1);
   await expect(shared).toBeHidden();

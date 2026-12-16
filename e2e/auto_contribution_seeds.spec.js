@@ -205,6 +205,8 @@ async function installApi(page, state) {
       return [{ ok: true, server_switch: true, rule: state.rule, matches, contributions: count }];
     }
     if (path === '/kb/101/' && method === 'GET') return [{ knowledge_base: state.kb101 }];
+    if (path === '/kb/101/graph' && method === 'GET') return [{ nodes: [], edges: [], entities: [], relations: [] }];
+    if (path === '/kb/101/documents' && method === 'GET') return [{ documents: [], next_before: null, total: 0 }];
     if (path === '/kb/101/' && method === 'PATCH') {
       const updatedSeeds = (body.seed_entities || []).map((s) => ({ type: s.type, name: s.name, norm_name: String(s.name).toLowerCase(), aliases: [] }));
       Object.assign(state.kb101, body, body.seed_entities ? { seed_entities: updatedSeeds } : {});
@@ -242,8 +244,9 @@ test('search-only seed picker blocks free text in /moderation/kb and /settings/k
   const state = makeSharedState();
   const { calls, unknown } = await installApi(page, state);
 
-  // Moderator /moderation/kb/101 settings tab
-  await page.goto('/moderation/kb/101', { waitUntil: 'domcontentloaded' });
+  // Moderator Stage 3 kb_manage settings tab for KB 101
+  await page.goto('/syndication?stage=contribute&tab=kb_manage&kb=101', { waitUntil: 'domcontentloaded' });
+  await expect(page).toHaveURL(/\/syndication\?stage=contribute&tab=kb_manage&kb=101/);
   await page.locator('#kb-manage-tabs [role="tab"][data-tab="settings"]').click();
   const modInput = page.locator('#mset-seeds-input');
   await expect(modInput).toBeVisible();
@@ -417,7 +420,8 @@ test('moderator private auto-denial blocks future auto-contributions without exp
   const { calls, unknown } = await installApi(page, state);
 
   // Moderator denies from settings card and verifies queue quick action on origin === 'auto'
-  await page.goto('/moderation/kb/101', { waitUntil: 'domcontentloaded' });
+  await page.goto('/syndication?stage=contribute&tab=kb_manage&kb=101', { waitUntil: 'domcontentloaded' });
+  await expect(page).toHaveURL(/\/syndication\?stage=contribute&tab=kb_manage&kb=101/);
   await expect(page.locator('[data-q-auto-deny="5550002"]')).toBeVisible();
 
   await page.locator('#kb-manage-tabs [role="tab"][data-tab="settings"]').click();

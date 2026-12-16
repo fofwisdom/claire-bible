@@ -383,7 +383,20 @@ def test_mediation_hub_api_aggregates_and_enforces_owner_scoping(med_world: tupl
 
         # Personal documents without a contribution or a bridge.
         dbm.insert_document(conn, Document(id="doc_alice_note", title="Alice Note", raw_text="Unclassified note", source_type="text", content_hash="h_au", fetched_at=101.0), kb_id=w.alice_personal_id)
+        dbm.insert_document(conn, Document(id="doc_alice_unjudged", title="Alice Unjudged", raw_text="Unjudged note", source_type="text", content_hash="h_au2", fetched_at=102.0), kb_id=w.alice_personal_id)
+        dbm.upsert_entity(conn, Entity(id="ent_alice_unjudged", type="Concept", name="Stollen", observations=["Holiday bread"], sources=["doc_alice_unjudged"]), kb_id=w.alice_personal_id, commit=False)
+        p_alice_u = dbm.upsert_proposition(conn, kb_id=w.alice_personal_id, subject_entity_id="ent_alice_unjudged", predicate="observation", literal_text="Holiday bread", commit=False)
+        dbm.add_proposition_evidence(conn, proposition_id=p_alice_u["id"], kb_id=w.alice_personal_id, document_id="doc_alice_unjudged", worldview=None, commit=False)
+        dbm.insert_document(conn, Document(id="doc_alice_hidden", title="Alice Hidden", raw_text="Hidden unjudged note", source_type="text", content_hash="h_au_hid", fetched_at=103.0), kb_id=w.alice_personal_id)
+        conn.execute("UPDATE documents SET hidden=1 WHERE id='doc_alice_hidden'")
+        p_alice_h = dbm.upsert_proposition(conn, kb_id=w.alice_personal_id, subject_entity_id="ent_alice_unjudged", predicate="observation", literal_text="Hidden claim", commit=False)
+        dbm.add_proposition_evidence(conn, proposition_id=p_alice_h["id"], kb_id=w.alice_personal_id, document_id="doc_alice_hidden", worldview=None, commit=False)
+
         dbm.insert_document(conn, Document(id="doc_bob_note", title="Bob Note", raw_text="Bob unclassified", source_type="text", content_hash="h_bu", fetched_at=101.0), kb_id=w.bob_personal_id)
+        dbm.insert_document(conn, Document(id="doc_bob_unjudged", title="Bob Unjudged", raw_text="Bob unjudged note", source_type="text", content_hash="h_bu2", fetched_at=102.0), kb_id=w.bob_personal_id)
+        dbm.upsert_entity(conn, Entity(id="ent_bob_unjudged", type="Concept", name="Kouign-amann", observations=["Breton pastry"], sources=["doc_bob_unjudged"]), kb_id=w.bob_personal_id, commit=False)
+        p_bob_u = dbm.upsert_proposition(conn, kb_id=w.bob_personal_id, subject_entity_id="ent_bob_unjudged", predicate="observation", literal_text="Breton pastry", commit=False)
+        dbm.add_proposition_evidence(conn, proposition_id=p_bob_u["id"], kb_id=w.bob_personal_id, document_id="doc_bob_unjudged", worldview=None, commit=False)
         conn.commit()
     finally:
         conn.close()
@@ -393,7 +406,7 @@ def test_mediation_hub_api_aggregates_and_enforces_owner_scoping(med_world: tupl
     r_alice = w.client.get("/api/syndication/mediation", headers=_cookie(w.alice_session))
     assert r_alice.status_code == 200, r_alice.text
     a_body = r_alice.json()
-    assert a_body["counts"] == {"total": 2, "contributions": 1, "bridges": 1}
+    assert a_body["counts"] == {"total": 3, "contributions": 1, "bridges": 1, "unjudged_documents": 1}
     assert "worldview_unverified" not in a_body
     [contribution] = a_body["contributions"]
     assert contribution["kb_number"] == w.shared_real_number
@@ -412,10 +425,42 @@ def test_mediation_hub_api_aggregates_and_enforces_owner_scoping(med_world: tupl
     assert w.shared_real_number in routable and w.bob_shared_real_number not in routable
     assert routable[w.shared_real_number]["knowledge_type"] == "real"
 
+    a_curatable = a_body["curatable_kbs"]
+    assert a_curatable[0]["number"] == "personal" and a_curatable[0]["knowledge_type"] is None
+    a_cur_map = {kb["number"]: kb for kb in a_curatable}
+    assert w.shared_real_number in a_cur_map and a_cur_map[w.shared_real_number]["knowledge_type"] == "real"
+    assert w.shared_fic_number in a_cur_map and a_cur_map[w.shared_fic_number]["knowledge_type"] == "fictional"
+    assert w.bob_shared_real_number not in a_cur_map
+    assert a_body["personal_worldview_summary"] == {
+        "unjudged_documents": 1,
+        "documents": [
+            {
+                "id": "doc_alice_unjudged",
+                "title": "Alice Unjudged",
+                "statement_counts": {"real": 0, "fictional": 0, "unjudged": 1},
+            }
+        ],
+    }
+
     # Bob's Mediation Hub has no item (never Alice's pending contribution review or Alice's bridges or Alice's personal docs).
     w.client.cookies.clear()
     r_bob = w.client.get("/api/syndication/mediation", headers=_cookie(w.bob_session))
     assert r_bob.status_code == 200, r_bob.text
     b_body = r_bob.json()
-    assert b_body["counts"] == {"total": 0, "contributions": 0, "bridges": 0}
+    assert b_body["counts"] == {"total": 1, "contributions": 0, "bridges": 0, "unjudged_documents": 1}
     assert b_body["contributions"] == [] and b_body["bridges"] == []
+    b_curatable = b_body["curatable_kbs"]
+    assert b_curatable[0]["number"] == "personal" and b_curatable[0]["knowledge_type"] is None
+    b_cur_map = {kb["number"]: kb for kb in b_curatable}
+    assert w.bob_shared_real_number in b_cur_map and b_cur_map[w.bob_shared_real_number]["knowledge_type"] == "real"
+    assert w.shared_real_number not in b_cur_map and w.shared_fic_number not in b_cur_map
+    assert b_body["personal_worldview_summary"] == {
+        "unjudged_documents": 1,
+        "documents": [
+            {
+                "id": "doc_bob_unjudged",
+                "title": "Bob Unjudged",
+                "statement_counts": {"real": 0, "fictional": 0, "unjudged": 1},
+            }
+        ],
+    }

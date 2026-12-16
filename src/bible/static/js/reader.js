@@ -330,7 +330,7 @@ function updateCenterSearchMode(){
 }
 window.updateCenterSearchMode = updateCenterSearchMode;
 
-function setCenterView(mode){
+function setCenterView(mode, opts = {}){
   if(mode === 'graph'){
     if(typeof resumeGraphAfterIngest === 'function'){
       resumeGraphAfterIngest();
@@ -348,25 +348,28 @@ function setCenterView(mode){
     if(centerView === 'reader' && mobileMQ.matches){
       const docId = curReaderDoc || activeDoc || (allDocs && allDocs.length ? allDocs[0].id : null);
       if(docId && curReaderDoc !== docId && typeof openReader === 'function'){
-        openReader(docId);
+        openReader(docId, opts.pushHistory !== false);
       }
     }
     return;
   }
   centerView = nextView;
   document.body.dataset.centerView = centerView;
-  if(typeof window !== 'undefined' && window.history && typeof window.history.replaceState === 'function'){
-    const isThemeOrKbRoute = (typeof isThemeWorkspace === 'function' && isThemeWorkspace()) || (typeof KB_PIN_RE !== 'undefined' && KB_PIN_RE.test(API_BASE));
-    if(isThemeOrKbRoute){
-      try{
-        const curUrl = new URL(window.location.href);
-        if(centerView === 'graph' || centerView === 'reader' || centerView === 'presentation'){
-          curUrl.searchParams.set('view', centerView);
-        } else {
-          curUrl.searchParams.delete('view');
-        }
-        window.history.replaceState(window.history.state, document.title, curUrl.pathname + (curUrl.search ? curUrl.search : '') + curUrl.hash);
-      }catch(_){}
+  if(opts.pushHistory !== false){
+    if(typeof pushAppHistory === 'function'){
+      pushAppHistory({
+        centerView: centerView,
+        docId: (typeof curReaderDoc !== 'undefined' && curReaderDoc) || (typeof activeDoc !== 'undefined' && activeDoc) || null,
+        nodeId: (typeof selectedNodeId !== 'undefined' && selectedNodeId) || null,
+      });
+    }
+  } else if(opts.replaceHistory === true){
+    if(typeof replaceAppHistory === 'function'){
+      replaceAppHistory({
+        centerView: centerView,
+        docId: (typeof curReaderDoc !== 'undefined' && curReaderDoc) || (typeof activeDoc !== 'undefined' && activeDoc) || null,
+        nodeId: (typeof selectedNodeId !== 'undefined' && selectedNodeId) || null,
+      });
     }
   }
   // The list goes back to the list of the view. A selection of the user stays only until the next change of the view.
@@ -387,6 +390,20 @@ function setCenterView(mode){
     document.title = typeof HOME_TITLE !== 'undefined' ? HOME_TITLE : rtr('home.title');
     if(typeof renderHome === 'function') renderHome();
     if(typeof loadHomeStats === 'function') loadHomeStats();
+  } else if(centerView === 'reader'){
+    if(typeof curReaderDocData !== 'undefined' && curReaderDocData && curReaderDocData.title && (!curReaderDoc || curReaderDocData.id === curReaderDoc)){
+      document.title = curReaderDocData.title + ' — Claire Bible';
+    } else {
+      document.title = rtr('ws.view.reader') + ' — Claire Bible';
+    }
+  } else if(centerView === 'graph'){
+    if(typeof currentNodeData !== 'undefined' && currentNodeData && typeof selectedNodeId !== 'undefined' && selectedNodeId && currentNodeData.id === selectedNodeId && currentNodeData.name){
+      document.title = currentNodeData.name + ' — Claire Bible';
+    } else {
+      document.title = rtr('nav.graph') + ' — Claire Bible';
+    }
+  } else if(centerView === 'presentation'){
+    document.title = rtr('ws.view.presentation') + ' — Claire Bible';
   }
   if(typeof syncWorkspaceLayout === 'function') syncWorkspaceLayout();
   // Update entity detail panel when an entity is selected and center view changes.
@@ -411,7 +428,7 @@ function setCenterView(mode){
     if(mobileMQ.matches){
       const docId = curReaderDoc || activeDoc || (allDocs && allDocs.length ? allDocs[0].id : null);
       if(docId && curReaderDoc !== docId && typeof openReader === 'function'){
-        openReader(docId);
+        openReader(docId, false);
       }
     }
     if(typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function'){
@@ -490,7 +507,16 @@ function openReader(docId, pushHist=true){
   if(centerView === 'presentation'){
     updatePresentationView(docId);
   } else {
-    setCenterView('reader');
+    setCenterView('reader', { pushHistory: false });
+  }
+  if(pushHist && typeof pushAppHistory === 'function'){
+    pushAppHistory({
+      centerView: centerView === 'presentation' ? 'presentation' : 'reader',
+      pane: 'graph',
+      modal: mobileMQ.matches ? 'reader' : null,
+      docId: docId,
+      nodeId: null,
+    });
   }
   if(typeof syncWorkspaceLayout === 'function') syncWorkspaceLayout();
   renderDocs(document.getElementById('docq') ? document.getElementById('docq').value : '');
@@ -922,7 +948,7 @@ function renderReader(dc){
   }
   let h='';
   if(typeof isThemeWorkspace === 'function' && isThemeWorkspace() && dc.kb_number && typeof themeSourceKbBannerHtml === 'function'){
-    h += themeSourceKbBannerHtml(dc.kb_number, dc.kb_label, '?doc=' + encodeURIComponent(dc.id));
+    h += themeSourceKbBannerHtml(dc.kb_number, dc.kb_label, 'read/' + encodeURIComponent(dc.id));
   }
   let matrixBannerHtml='';
 
@@ -1901,7 +1927,7 @@ function openDocPresentation(docId){
 // --- Reader Text Entity Marks (HW-5) ---
 function isEntityMarksExcluded(){
   if(typeof window === 'undefined') return true;
-  if(window.location && window.location.search && (window.location.search.includes('s=') || window.location.pathname.startsWith('/p'))) return true;
+  if(window.location && window.location.search && (window.location.search.includes('s=') || window.location.pathname.startsWith('/p/'))) return true;
   if(document.body && document.body.classList && document.body.classList.contains('shared-page')) return true;
   return false;
 }

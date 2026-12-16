@@ -206,9 +206,9 @@ def test_setup_success_rotates_session_and_closes_setup(client, settings):
     finally:
         auth.close()
 
-    # 옛 토큰은 지워졌다(세션 고정 방지).
+    # 옛 토큰은 지워졌다(세션 고정 방지). Retired /me returns 404 for every session.
     assert client.request("GET", "/me", session=old).status_code == 404
-    assert client.request("GET", "/me", session=new).status_code == 302
+    assert client.request("GET", "/me", session=new).status_code == 404
     assert client.request("GET", "/account/profile", session=old).status_code == 404
     assert client.request("GET", "/account/profile", session=new).status_code == 200
     # 확정 뒤에는 / 가 /@{username}/ 으로 302(KNOWLEDGE_FEDERATION_DESIGN.md Section 15 rule 2)하고 /setup은 다시 열리지 않는다.
@@ -369,10 +369,8 @@ def test_password_store_failure_keeps_setup_and_points_to_me(client, settings, m
     unknown = client.request("GET", "/account/security?notice=<script>", session=new)
     assert unknown.status_code == 200
     assert "data-account-notice" not in unknown.text
-    # D4: /me는 /account/profile로 가는 호환용 302다.
-    legacy = client.request("GET", "/me", session=new)
-    assert legacy.status_code == 302
-    assert legacy.headers["location"] == "/account/profile"
+    # Retired /me returns 404.
+    assert client.request("GET", "/me", session=new).status_code == 404
 
 
 # --- The one-time setup link of the first administrator (ACCOUNTS.md Section 5.1) ---

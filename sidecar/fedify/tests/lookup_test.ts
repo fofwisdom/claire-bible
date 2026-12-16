@@ -98,7 +98,24 @@ for (const name of ["actor", "object", "none"]) {
       assert.equal(answer.status, expected.status);
       assert.equal(answer.headers.get("content-type"), "application/json; charset=utf-8");
       assert.equal(answer.headers.get("cache-control"), "no-store");
-      assert.deepEqual(answer.json, expected.response);
+      if (name === "object") {
+        const expectedObj = expected.response.object as Record<string, unknown>;
+        assert.deepEqual(answer.json, {
+          ...expected.response,
+          object: {
+            ...expectedObj,
+            author: {
+              ...(expectedObj.author as Record<string, unknown>),
+              icon: null,
+              url: "https://remote.example/@dan",
+              type: "Person",
+              locked: false,
+            },
+          },
+        });
+      } else {
+        assert.deepEqual(answer.json, expected.response);
+      }
     } finally {
       restore();
     }
@@ -142,7 +159,8 @@ Deno.test("the lookup route refuses a request without the signature of Claire, a
       assert.ok(answer.headers.get("content-type")?.startsWith("text/plain"));
     }
     assert.equal((await call("/internal/lookup?actor=" + ALICE)).status, 400);
-    for (const actor of [null, "", "alice", "server", "0"]) assert.equal((await call(path("@dan@remote.example", actor))).status, 400, String(actor));
+    assert.equal((await call(`${path("@dan@remote.example")}&skip_counts=bad`)).status, 400);
+    for (const actor of [null, "", "alice", "0"]) assert.equal((await call(path("@dan@remote.example", actor))).status, 400, String(actor));
 
     // An account that has no key is not an actor: 404, and no request with a loader that has no signature.
     const noKey = await call(path("@dan@remote.example", "316412345678901234"));
@@ -306,4 +324,21 @@ Deno.test("fediverseLookup with @fedify/testing resolves Question polls and refu
   assert.equal(lookupTarget("ap://did:web:remote.example/notes/1", "https://claire.example"), "ap://did:web:remote.example/notes/1");
   const apRes = await fediverseLookup({ ctx: mockCtx, documentLoader, contextLoader, isBlocked: () => Promise.resolve(false), isUnavailable: () => Promise.resolve(false) }, "ap://did:web:remote.example/notes/1");
   assert.deepEqual(apRes, { result: "none", reason: "not_found", actor: null, object: null });
+});
+
+Deno.test("GET /internal/lookup supports skip_counts=1 and actor=server fallback", async () => {
+  const { call, fetched, restore } = await setup();
+  try {
+    const skipped = await call(`${path(DAN, "server")}&skip_counts=1`);
+    assert.equal(skipped.status, 200);
+    assert.equal(skipped.json.result, "actor");
+    assert.equal(skipped.json.actor.iri, DAN);
+    assert.equal(skipped.json.actor.handle, "@dan@remote.example");
+    assert.equal(skipped.json.actor.followers, null);
+    assert.equal(skipped.json.actor.following, null);
+    assert.equal(skipped.json.actor.posts, null);
+    assert.deepEqual(fetched, [{ url: DAN, keyId: "https://claire.example.com/ap/actors/server#main-key" }]);
+  } finally {
+    restore();
+  }
 });

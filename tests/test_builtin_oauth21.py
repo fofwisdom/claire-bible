@@ -729,19 +729,16 @@ def test_cimd_end_to_end_with_loopback_port_and_grant_revocation(oauth_env: dict
     assert tok.status_code == 200
     access_token = tok.json()["access_token"]
 
-    # List grants via /api/me/oauth/grants and /api/v1/me/oauth/grants
-    grants_resp = client.get("/api/me/oauth/grants", headers=oauth_env["cookie_hdr"])
-    assert grants_resp.status_code == 200
-    assert grants_resp.headers.get("Deprecation") == "true"
-    grants = grants_resp.json()["grants"]
+    # Retired /api/me/oauth/grants returns 404; list and revoke via /api/v1/me/oauth/grants.
+    assert client.get("/api/me/oauth/grants", headers=oauth_env["cookie_hdr"]).status_code == 404
+
+    v1_grants = client.get("/api/v1/me/oauth/grants", headers=oauth_env["cookie_hdr"])
+    assert v1_grants.status_code == 200
+    grants = v1_grants.json()["grants"]
     assert len(grants) == 1
     assert grants[0]["client_id"] == cimd_id
     assert grants[0]["client_name"] == "Claude Remote MCP"
     assert grants[0]["resource"] == f"{PUBLIC_ORIGIN}/mcp"
-
-    v1_grants = client.get("/api/v1/me/oauth/grants", headers=oauth_env["cookie_hdr"])
-    assert v1_grants.status_code == 200
-    assert len(v1_grants.json()["grants"]) == 1
 
     # Revoke via /api/v1/me/oauth/grants
     del_resp = client.delete(f"/api/v1/me/oauth/grants?grant_id={grants[0]['grant_id']}", headers=oauth_env["same_origin"])
@@ -895,10 +892,10 @@ def test_authorize_deny_basic_auth_tx_handoff_and_suspended_account(oauth_env: d
     refresh_tok = ok_tok.json()["refresh_token"]
 
     # Cross-origin cookie grant revoke is 403; revoke_all succeeds
-    cross_rev = client.post("/api/me/oauth/grants", json={"revoke_all": True}, headers={"Origin": "https://evil.example", **oauth_env["cookie_hdr"]})
+    cross_rev = client.post("/api/v1/me/oauth/grants", json={"revoke_all": True}, headers={"Origin": "https://evil.example", **oauth_env["cookie_hdr"]})
     assert cross_rev.status_code == 403
 
-    all_rev = client.post("/api/me/oauth/grants", json={"revoke_all": True}, headers=oauth_env["same_origin"])
+    all_rev = client.post("/api/v1/me/oauth/grants", json={"revoke_all": True}, headers=oauth_env["same_origin"])
     assert all_rev.status_code == 200
     assert all_rev.json() == {"ok": True, "revoked": 1}
 

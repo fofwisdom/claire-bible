@@ -465,7 +465,7 @@
       var n = Number(counts[key]) || 0;
       return '<span data-statement-count="' + key + '" data-count="' + n + '">' + esc(t("worldview.counts." + key, { count: n })) + "</span>";
     });
-    return '<span class="wv-counts" data-statement-counts title="' + esc(t("worldview.counts.title")) + '">' + parts.join(' <span aria-hidden="true">·</span> ') + "</span>";
+    return '<span class="wv-counts" data-statement-counts title="' + esc(t("worldview.counts.title")) + '">' + parts.join(" ") + "</span>";
   }
 
   // The text of a response of the worldview judgement routes (POST /api/v1/kbs/personal/documents/{id}/worldview-judgement and POST /api/v1/kbs/personal/worldview-judgement). ``res`` is the result of ``request``.

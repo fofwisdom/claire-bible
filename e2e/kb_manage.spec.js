@@ -3,7 +3,7 @@ const { authenticateOwner, watchErrors, expectNoRawKeys, kbItem, contribution, i
 
 test.use({ serviceWorkers: 'block' });
 
-// /moderation/kb/101 (the review and manage page of one shared knowledge base) against answers in the shapes of api/server.py: "_kb_collection_item", "_contribution_view", "_member_view", "_theme_view", "kb_remote_sources_route", "_remote_read_view", "kb_curations_route", "_curate_remote", and "kb_moderation_log_route". The seed database has the shared knowledge base 101 with the admin as its moderator; the page itself comes from the E2E server.
+// Stage 3 kb_manage (the review and manage page of one shared knowledge base) against answers in the shapes of api/server.py: "_kb_collection_item", "_contribution_view", "_member_view", "_theme_view", "kb_remote_sources_route", "_remote_read_view", "kb_curations_route", "_curate_remote", and "kb_moderation_log_route". The seed database has the shared knowledge base 101 with the admin as its moderator; the page itself comes from the E2E server.
 
 const REMOTE_DOC_1 = 'https://b.example/kb/901/documents/rail-map';
 const REMOTE_DOC_2 = 'https://b.example/kb/901/documents/station-list';
@@ -32,6 +32,8 @@ async function installApi(page, state) {
   return installJsonApi(page, (u) => u.pathname === '/kb' || u.pathname === '/themes' || /^\/(kb|themes)\/\d+\//.test(u.pathname), ({ path, method, query, body }) => {
     if (path === '/kb' && method === 'GET') return [{ type: 'OrderedCollection', totalItems: 1, knowledge_bases: [state.kb], personal_kb: null, multi_theme: true }];
     if (path === '/kb/101/' && method === 'GET') return [{ knowledge_base: state.kb }];
+    if (path === '/kb/101/graph' && method === 'GET') return [{ nodes: [], edges: [], entities: [], relations: [] }];
+    if (path === '/kb/101/documents' && method === 'GET') return [{ documents: [], next_before: null, total: 0 }];
     if (path === '/kb/101/' && method === 'PATCH') {
       Object.assign(state.kb, body);
       return [{ ok: true, knowledge_base: state.kb }];
@@ -92,13 +94,14 @@ function tab(page, id) {
   return page.locator('#kb-manage-tabs [role="tab"][data-tab="' + id + '"]');
 }
 
-test('/moderation/kb/101 curation: a source of this server and a source of another server, the copy requests and their results', async ({ page }) => {
+test('Stage 3 kb_manage (101) curation: a source of this server and a source of another server, the copy requests and their results', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 900 });
   const errors = watchErrors(page);
   await authenticateOwner(page, 'kbmanage1');
   const state = makeState();
   const { calls, unknown } = await installApi(page, state);
-  await page.goto('/moderation/kb/101', { waitUntil: 'domcontentloaded' });
+  await page.goto('/syndication?stage=contribute&tab=kb_manage&kb=101', { waitUntil: 'domcontentloaded' });
+  await expect(page).toHaveURL(/\/syndication\?stage=contribute&tab=kb_manage&kb=101/);
   await expect(page.locator('#kb-manage-tabs [role="tab"]')).toHaveText([/심사 대기열/, '기여', '선별', '계층 · 브리지', '문서 병합', '구성원과 역할', '설정', '중재 기록']);
   await tab(page, 'curate').click();
   const host = page.locator('#kb-curate-host');
@@ -172,13 +175,14 @@ test('/moderation/kb/101 curation: a source of this server and a source of anoth
   expect(errors).toEqual([]);
 });
 
-test('/moderation/kb/101 curation: a list that the server reads, and a read that failed', async ({ page }) => {
+test('Stage 3 kb_manage (101) curation: a list that the server reads, and a read that failed', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 900 });
   const errors = watchErrors(page);
   await authenticateOwner(page, 'kbmanage4');
   const state = makeState({ listing: { state: 'reading', error: null, read_at: null }, remoteReads: [] });
   await installApi(page, state);
-  await page.goto('/moderation/kb/101', { waitUntil: 'domcontentloaded' });
+  await page.goto('/syndication?stage=contribute&tab=kb_manage&kb=101', { waitUntil: 'domcontentloaded' });
+  await expect(page).toHaveURL(/\/syndication\?stage=contribute&tab=kb_manage&kb=101/);
   await tab(page, 'curate').click();
   const host = page.locator('#kb-curate-host');
   await host.locator('[data-curate-src="remote:5"]').click();
@@ -194,7 +198,7 @@ test('/moderation/kb/101 curation: a list that the server reads, and a read that
   expect(errors).toEqual([]);
 });
 
-test('/moderation/kb/101 review queue: a copy whose origin was removed has two decisions; the moderation log shows a role name and the reason of the mutual collaboration as text', async ({ page }) => {
+test('Stage 3 kb_manage (101) review queue: a copy whose origin was removed has two decisions; the moderation log shows a role name and the reason of the mutual collaboration as text', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 900 });
   const errors = watchErrors(page);
   await authenticateOwner(page, 'kbmanage2');
@@ -214,7 +218,8 @@ test('/moderation/kb/101 review queue: a copy whose origin was removed has two d
     ]
   });
   const { calls, unknown } = await installApi(page, state);
-  await page.goto('/moderation/kb/101', { waitUntil: 'domcontentloaded' });
+  await page.goto('/syndication?stage=contribute&tab=kb_manage&kb=101', { waitUntil: 'domcontentloaded' });
+  await expect(page).toHaveURL(/\/syndication\?stage=contribute&tab=kb_manage&kb=101/);
 
   // The queue: the pending contribution, then the two copies that wait for a decision. The badge of the tab counts the three.
   const queue = page.locator('#kb-manage-tabs [role="tabpanel"][data-tabpanel="queue"]');
@@ -244,7 +249,7 @@ test('/moderation/kb/101 review queue: a copy whose origin was removed has two d
   await expect(detail.locator('[data-q-origin-keep="9010"]')).toHaveText('다시 표시');
   await expect(detail.locator('[data-q-origin-remove="9010"]')).toBeVisible();
   await expect(detail.locator('[data-q-approve], [data-q-reject]')).toHaveCount(0);
-  await expect(detail.locator('a.claire-btn')).toHaveAttribute('href', '/kb/101/?doc=copy-9010');
+  await expect(detail.locator('a.claire-btn')).toHaveAttribute('href', '/kb/101/read/copy-9010');
   await expectNoRawKeys(page);
 
   // Decision 1, show the copy again: PATCH with the action "unhide". The row leaves the queue.
@@ -304,7 +309,7 @@ test('/moderation/kb/101 review queue: a copy whose origin was removed has two d
   expect(errors).toEqual([]);
 });
 
-test('/moderation/kb/101 archived: no approve, reject, hide, or remove control, no decision on a removed origin, and no curation tab', async ({ page }) => {
+test('Stage 3 kb_manage (101) archived: no approve, reject, hide, or remove control, no decision on a removed origin, and no curation tab', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 900 });
   const errors = watchErrors(page);
   await authenticateOwner(page, 'kbmanage3');
@@ -319,7 +324,8 @@ test('/moderation/kb/101 archived: no approve, reject, hide, or remove control, 
   });
   state.kb.state = 'archived';
   const { calls, unknown } = await installApi(page, state);
-  await page.goto('/moderation/kb/101', { waitUntil: 'domcontentloaded' });
+  await page.goto('/syndication?stage=contribute&tab=kb_manage&kb=101', { waitUntil: 'domcontentloaded' });
+  await expect(page).toHaveURL(/\/syndication\?stage=contribute&tab=kb_manage&kb=101/);
   const host = page.locator('#settings-kb-manage-host');
   // The head tells that the knowledge base is archived and read-only.
   await expect(host.locator('.claire-card').first()).toContainText('보관됨');
@@ -368,13 +374,14 @@ test('/moderation/kb/101 archived: no approve, reject, hide, or remove control, 
   expect(errors).toEqual([]);
 });
 
-test('/moderation/kb/101 settings: a moderator makes the data bundle of the knowledge base and gets the download link, and corrects the knowledge type', async ({ page }) => {
+test('Stage 3 kb_manage (101) settings: a moderator makes the data bundle of the knowledge base and gets the download link, and corrects the knowledge type', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 900 });
   const errors = watchErrors(page);
   await authenticateOwner(page, 'kbmanage5');
   const state = makeState();
   const { calls, unknown } = await installApi(page, state);
-  await page.goto('/moderation/kb/101', { waitUntil: 'domcontentloaded' });
+  await page.goto('/syndication?stage=contribute&tab=kb_manage&kb=101', { waitUntil: 'domcontentloaded' });
+  await expect(page).toHaveURL(/\/syndication\?stage=contribute&tab=kb_manage&kb=101/);
   await tab(page, 'settings').click();
   const card = page.locator('#kb-bundle-card');
   await expect(card).toBeVisible();

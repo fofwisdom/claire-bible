@@ -5,7 +5,7 @@ Connects to the production site and captures all 6 core UI views in high resolut
 import os
 import sys
 import time
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright  # ty: ignore[import-not-found]
 
 PROD_URL = "https://cb.netspheres.org/?t=LOin0NO1Caz6XuMmgkEcMjYhKOnxfvcO7SBE-L5qaIg"
 OUTPUT_DIR = "docs/screenshots"

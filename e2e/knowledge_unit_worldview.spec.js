@@ -140,7 +140,7 @@ test.describe.serial('Worldview of entities and propositions: marks, statement c
     expect(await statementCounts(request, state.docA)).toEqual({ real: 3, fictional: 3, unjudged: 0 });
   });
 
-  test('the workspace shows the worldview marks of entities and statements and the statement counts of a document', async ({ page }) => {
+  test('workspace omits worldview pills and Stage 3 worldview workbench shows entity and statement marks', async ({ page }) => {
     const errors = watchErrors(page);
     const owner = srv.manifest.accounts.admin;
     await page.setViewportSize({ width: 1280, height: 820 });
@@ -148,35 +148,42 @@ test.describe.serial('Worldview of entities and propositions: marks, statement c
     const tr = await textOf(page);
     await page.locator('#centertab-graph').click();
 
-    // The entity list: one mark for each judged entity.
-    const row = (id) => page.locator(`#entlist .entitem[data-ent-id="${id}"]`);
+    // Workspace entity list, entity inspector, and document panel render zero worldview badges, toggles, or statement counts.
+    await expect(page.locator(`#entlist .entitem[data-ent-id="${state.ids.london}"]`)).toBeVisible();
+    await page.evaluate((id) => window.showNodeInList(id), state.ids.london);
+    await expect(page.locator('#panel h2')).toContainText('London');
+    await expect(page.locator('#entlist [data-worldview], #panel [data-worldview], #entbody [data-worldview]')).toHaveCount(0);
+    await expect(page.locator('#panel [data-wv-curate-id], #entbody [data-wv-curate-id]')).toHaveCount(0);
+    await expect(page.locator('#entbody [data-worldview-mark]')).toHaveCount(0);
+
+    await page.evaluate((id) => window.selectDoc(id), state.docA);
+    await expect(page.locator('#panel .ctx-doc-head h2')).toContainText('Holmes in London');
+    await expect(page.locator('#panel #ctx-doc-statements')).toHaveCount(0);
+    await expect(page.locator('#ctx-judge-worldview-btn')).toHaveCount(0);
+    await expectNoRawKeys(page, '#panel');
+
+    // Stage 3 Contribution / Mediation Hub -> Reality / Fictional workbench displays all worldview classifications and statement marks.
+    await page.goto(`${srv.origin}/syndication?stage=mediate`, { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('#panel-mediate')).toBeVisible();
+    await page.locator('[data-mediate-filter="worldview"]').click();
+
+    const row = (id) => page.locator(`#mediate-queue [data-mediate-wv-entity="${id}"]`);
     await expect(row(state.ids.london).locator('[data-worldview="mixed"]')).toHaveText(tr('worldview.unit.mixed'));
     await expect(row(state.ids.holmes).locator('[data-worldview="fictional"]')).toHaveText(tr('worldview.unit.fictional'));
     await expect(row(state.ids.study).locator('[data-worldview="real"]')).toHaveText(tr('worldview.unit.real'));
 
-    // The entity panel and the open row of the list: the mark of the entity, the mark of the fictional observation, and the marks of the fictional relation and of its fictional neighbor.
-    await page.evaluate((id) => window.showNodeInList(id), state.ids.london);
-    await expect(page.locator('#panel h2 [data-worldview="mixed"]')).toHaveAttribute('title', tr('worldview.unit.mixed_title'));
-    const body = page.locator('#entbody');
-    await expect(body.locator('.entobs li')).toHaveCount(2);
-    await expect(body.locator('.entobs [data-worldview-mark="fictional"]')).toHaveCount(1);
-    await expect(body.locator('.entobs li', { has: page.locator('[data-worldview-mark="fictional"]') })).toContainText(LONDON_FICTIONAL);
-    await expect(body.locator('.entobs li', { hasText: LONDON_REAL }).locator('[data-worldview-mark]')).toHaveCount(0);
-    const fictionalRelation = body.locator('details.entrel[data-rel="located_in"] li');
+    await row(state.ids.london).click();
+    const detail = page.locator('#mediate-detail [data-mediate-detail="worldview"]');
+    await expect(detail).toBeVisible({ timeout: 15_000 });
+    await expect(detail.locator('h2 [data-worldview="mixed"]')).toHaveAttribute('title', tr('worldview.unit.mixed_title'));
+    await expect(detail.locator('.synd-wv-obs-list li')).toHaveCount(2);
+    await expect(detail.locator('.synd-wv-obs-list [data-worldview-mark="fictional"]')).toHaveCount(1);
+    await expect(detail.locator('.synd-wv-obs-list li', { has: page.locator('[data-worldview-mark="fictional"]') })).toContainText(LONDON_FICTIONAL);
+    await expect(detail.locator('.synd-wv-obs-list li', { hasText: LONDON_REAL }).locator('[data-worldview-mark]')).toHaveCount(0);
+    const fictionalRelation = detail.locator('.synd-wv-rel-list li[data-rel="located_in"]');
     await expect(fictionalRelation).toHaveCount(1);
     await expect(fictionalRelation.locator('[data-worldview-mark="fictional"]')).toHaveText(tr('worldview.statement.fictional'));
-    await expect(fictionalRelation.locator('[data-worldview="fictional"]')).toHaveCount(1);
-    await expectNoRawKeys(page, '#panel');
-
-    // The document panel: the statement counts by worldview. All statements are judged, thus there is no judgement action. selectDoc is the action of a click on the document in the list: it makes the document active, and the panel shows only the active document.
-    await page.evaluate((id) => window.selectDoc(id), state.docA);
-    const counts = page.locator('#panel #ctx-doc-statements');
-    await expect(counts.locator('[data-statement-count="real"]')).toHaveAttribute('data-count', '3');
-    await expect(counts.locator('[data-statement-count="fictional"]')).toHaveAttribute('data-count', '3');
-    await expect(counts.locator('[data-statement-count="unjudged"]')).toHaveAttribute('data-count', '0');
-    await expect(counts.locator('[data-statement-count="real"]')).toHaveText(tr('worldview.counts.real', { count: 3 }));
-    await expect(page.locator('#ctx-judge-worldview-btn')).toHaveCount(0);
-    await expectNoRawKeys(page, '#panel');
+    await expectNoRawKeys(page, '#panel-mediate');
     expect(errors).toEqual([]);
   });
 
@@ -277,28 +284,36 @@ test.describe.serial('Worldview of entities and propositions: marks, statement c
     expect(errors).toEqual([]);
   });
 
-  test('the document panel and the settings page start the judgement of documents that are not judged', async ({ page, request }) => {
+  test('Stage 3 worldview workbench and the settings page start the judgement of documents that are not judged', async ({ page, request }) => {
     const errors = watchErrors(page);
-    const owner = srv.manifest.accounts.admin;
     srv.runSeeder(['unjudge-document', state.docB]);
     expect(await statementCounts(request, state.docB)).toEqual({ real: 0, fictional: 0, unjudged: 3 });
 
-    // The document panel of the personal knowledge base: the judgement action, with the note about provider tokens.
+    // Stage 3 Contribution / Mediation Hub -> Reality / Fictional workbench: single-document judgement action with provider token note.
     await page.setViewportSize({ width: 1280, height: 820 });
-    await openWorkspace(page, owner.personal_kb_number);
+    await authenticateWithCookie(page, srv.manifest.accounts.admin.cookie_token, `${srv.origin}/syndication?stage=mediate`, { origin: srv.origin });
     const tr = await textOf(page);
-    await page.evaluate((id) => window.selectDoc(id), state.docB);
-    const counts = page.locator('#panel #ctx-doc-statements');
-    await expect(counts.locator('[data-statement-count="unjudged"]')).toHaveAttribute('data-count', '3');
-    const judgeBtn = page.locator('#ctx-judge-worldview-btn');
-    await expect(judgeBtn).toHaveText(tr('worldview.judge.button'));
-    await expect(judgeBtn).toHaveAttribute('title', tr('worldview.judge.tokens_note'));
-    await judgeBtn.click();
-    await expect(page.locator('#ctx-judge-worldview-msg')).toHaveText(tr('worldview.judge.status.judged'));
-    await expect(counts.locator('[data-statement-count="real"]')).toHaveAttribute('data-count', '3');
-    await expect(counts.locator('[data-statement-count="unjudged"]')).toHaveAttribute('data-count', '0');
-    await expect(judgeBtn).toHaveCount(0);
-    await expectNoRawKeys(page, '#panel');
+    await expect(page.locator('[data-stage-btn="mediate"]')).toContainText(tr('home.flow.mediate'));
+    const wvTab = page.locator('[data-mediate-filter="worldview"]');
+    await expect(wvTab).toContainText(tr('synd.mediate.filter_worldview'));
+    await wvTab.click();
+
+    const unjudgedBar = page.locator('#mediate-wv-unjudged-bar');
+    await expect(unjudgedBar).toBeVisible({ timeout: 15_000 });
+    const docRow = unjudgedBar.locator(`[data-wv-unjudged-doc="${state.docB}"]`);
+    await expect(docRow).toBeVisible();
+    await expect(docRow.locator('[data-statement-count="unjudged"]')).toHaveAttribute('data-count', '3');
+    const judgeDocBtn = docRow.locator(`[data-wv-judge-doc="${state.docB}"]`);
+    await expect(judgeDocBtn).toHaveText(tr('synd.mediate.wv.judge_doc_btn'));
+    await expect(judgeDocBtn).toHaveAttribute('title', tr('worldview.judge.tokens_note'));
+
+    await Promise.all([
+      page.waitForResponse((res) => res.request().method() === 'POST' && new URL(res.url()).pathname === `/api/v1/kbs/personal/documents/${state.docB}/worldview-judgement` && res.status() === 200),
+      judgeDocBtn.click(),
+    ]);
+    await expect(unjudgedBar).toHaveCount(0);
+    expect(await statementCounts(request, state.docB)).toEqual({ real: 3, fictional: 0, unjudged: 0 });
+    await expectNoRawKeys(page, '#panel-mediate');
 
     // The settings page of the knowledge bases: the judgement of all documents that are not judged.
     srv.runSeeder(['unjudge-document', state.docB]);

@@ -183,15 +183,16 @@ test.describe('publication and cross-theme dispatch of /syndication', () => {
     expect(errors).toEqual([]);
   });
 
-  test('?stage=publish compat opens stage 2 published stream, empty state leads to all documents, and two-panel reader keeps one column', async ({ page }) => {
+  test('stage 2 published stream empty state leads to all documents, and two-panel reader keeps one column', async ({ page }) => {
     const errors = watchErrors(page);
     await page.setViewportSize({ width: 1600, height: 900 });
     await mockFederation(page, { items: [] }, []);
     await authenticateOwner(page, 'syndpub002');
 
-    await page.goto('/syndication?stage=publish', { waitUntil: 'domcontentloaded' });
+    await page.goto('/syndication?stage=ingest', { waitUntil: 'domcontentloaded' });
     await expect(page.locator('[data-stage-btn="ingest"]')).toHaveAttribute('aria-current', 'page');
     await expect(page.locator('#panel-kb')).toBeVisible();
+    await page.locator('[data-tree-kind="virtual"][data-tree-val="published"]').click();
     const empty = page.locator('#headlines-container [data-publish-empty]');
     await expect(empty).toContainText('아직 발행한 문서가 없습니다');
     await empty.locator('[data-goto-stage="ingest"]').click();

@@ -116,20 +116,45 @@ test.describe.serial('Worldview integrity & curation UX', () => {
     await page.setViewportSize({ width: 1360, height: 860 });
     await openWorkspace(page, owner.personal_kb_number);
     const tr = await textOf(page);
+
+    // Workspace graph and document views must NOT render worldview badges, toggles, or statement counts.
     await page.locator('#centertab-graph').click();
-
-    // Mixed badge renders for Paris.
-    await expect(page.locator(`#entlist .entitem[data-ent-id="${state.parisId}"] [data-worldview="mixed"]`)).toHaveText(tr('worldview.unit.mixed'));
-
-    // Open Paris in entity list and verify inline curation controls render.
+    await expect(page.locator(`#entlist .entitem[data-ent-id="${state.parisId}"]`)).toBeVisible();
     await page.evaluate((id) => window.showNodeInList(id), state.parisId);
-    const panelEntSeg = page.locator(`#panel [data-wv-curate-kind="entity"][data-wv-curate-id="${state.parisId}"]`);
-    await expect(panelEntSeg).toBeVisible();
+    await expect(page.locator('#panel h2')).toContainText('Paris');
+    await expect(page.locator('[data-worldview]')).toHaveCount(0);
+    await expect(page.locator('[data-worldview-mark]')).toHaveCount(0);
+    await expect(page.locator('[data-wv-curate-id]')).toHaveCount(0);
 
-    const body = page.locator('#entbody');
-    const obsFicSeg = body.locator('.entobs li', { has: page.locator('[data-worldview-mark="fictional"]') }).locator('[data-wv-curate-kind="proposition"]');
+    await page.evaluate((id) => window.selectDoc(id), doc.documentId);
+    await expect(page.locator('#panel .ctx-doc-head h2')).toContainText('Paris and Phantom Opera');
+    await expect(page.locator('#ctx-doc-statements')).toHaveCount(0);
+    await expect(page.locator('[data-worldview]')).toHaveCount(0);
+    await expect(page.locator('[data-worldview-mark]')).toHaveCount(0);
+    await expect(page.locator('[data-wv-curate-id]')).toHaveCount(0);
+
+    // Navigate to Syndication Stage 3 -> Reality/Fiction workbench.
+    await page.goto(`${srv.origin}/syndication?stage=mediate`, { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('#panel-mediate')).toBeVisible();
+    await page.locator('[data-mediate-filter="worldview"]').click();
+    await expect(page.locator('#mediate-wv-controls')).toBeVisible();
+
+    // Mixed badge renders for Paris in left list and detail header.
+    const parisBtn = page.locator(`#mediate-queue [data-mediate-wv-entity="${state.parisId}"]`);
+    await expect(parisBtn).toBeVisible({ timeout: 15_000 });
+    await expect(parisBtn.locator('[data-worldview="mixed"]')).toHaveText(tr('worldview.unit.mixed'));
+
+    await parisBtn.click();
+    const detail = page.locator('#mediate-detail [data-mediate-detail="worldview"]');
+    await expect(detail).toBeVisible({ timeout: 15_000 });
+    await expect(detail.locator('h2 [data-worldview="mixed"]')).toHaveText(tr('worldview.unit.mixed'));
+
+    const entSeg = detail.locator(`[data-wv-curate-kind="entity"][data-wv-curate-id="${state.parisId}"]`);
+    await expect(entSeg).toBeVisible();
+
+    const obsFicSeg = detail.locator('.synd-wv-obs-list li', { has: page.locator('[data-worldview-mark="fictional"]') }).locator('[data-wv-curate-kind="proposition"]');
     await expect(obsFicSeg).toBeVisible();
-    const relFicSeg = body.locator('details.entrel[data-rel="located_in"] li [data-wv-curate-kind="proposition"]');
+    const relFicSeg = detail.locator('.synd-wv-rel-list li[data-rel="located_in"] [data-wv-curate-kind="proposition"]');
     await expect(relFicSeg).toBeVisible();
 
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'curation_entity_ux.png'), fullPage: false });
@@ -139,34 +164,33 @@ test.describe.serial('Worldview integrity & curation UX', () => {
       page.waitForResponse((res) => res.url().includes('/propositions/') && res.request().method() === 'PATCH' && res.status() === 200),
       obsFicSeg.locator('[data-wv-set="real"]').click(),
     ]);
-    await expect(body.locator('.entobs [data-worldview-source="human_curated"]')).toHaveCount(1);
+    await expect(detail.locator('.synd-wv-obs-list [data-worldview-source="human_curated"]')).toHaveCount(1);
 
     await Promise.all([
       page.waitForResponse((res) => res.url().includes('/propositions/') && res.request().method() === 'PATCH' && res.status() === 200),
-      body.locator('details.entrel[data-rel="located_in"] li [data-wv-curate-kind="proposition"] [data-wv-set="real"]').click(),
+      detail.locator('.synd-wv-rel-list li[data-rel="located_in"] [data-wv-curate-kind="proposition"] [data-wv-set="real"]').click(),
     ]);
 
-    // Paris badge immediately refreshes from mixed to real.
-    await expect(page.locator(`#entlist .entitem[data-ent-id="${state.parisId}"] [data-worldview="real"]`)).toHaveText(tr('worldview.unit.real'));
-    await expect(page.locator('#panel h2 [data-worldview="real"]')).toHaveText(tr('worldview.unit.real'));
+    // Paris badge immediately refreshes from mixed to real in both left list and detail header.
+    await expect(page.locator(`#mediate-queue [data-mediate-wv-entity="${state.parisId}"] [data-worldview="real"]`)).toHaveText(tr('worldview.unit.real'));
+    await expect(detail.locator('h2 [data-worldview="real"]')).toHaveText(tr('worldview.unit.real'));
 
     // Also 1-click curate Palais Garnier entity from fictional to real and verify persistence after reload.
-    await page.evaluate((id) => window.showNodeInList(id), state.garnierId);
-    const garnierSeg = page.locator(`#panel [data-wv-curate-kind="entity"][data-wv-curate-id="${state.garnierId}"]`);
-    await expect(garnierSeg).toBeVisible();
+    await page.locator(`#mediate-queue [data-mediate-wv-entity="${state.garnierId}"]`).click();
+    const garnierSeg = detail.locator(`[data-wv-curate-kind="entity"][data-wv-curate-id="${state.garnierId}"]`);
+    await expect(garnierSeg).toBeVisible({ timeout: 15_000 });
     await Promise.all([
       page.waitForResponse((res) => res.url().includes(`/entities/${encodeURIComponent(state.garnierId)}/worldview`) && res.request().method() === 'PATCH' && res.status() === 200),
       garnierSeg.locator('[data-wv-set="real"]').click(),
     ]);
-    await expect(page.locator('#panel h2 [data-worldview-source="human_curated"]')).toHaveText(tr('worldview.unit.source_human_curated'));
+    await expect(detail.locator('h2 [data-worldview-source="human_curated"]')).toHaveText(tr('worldview.unit.source_human_curated'));
 
-    await page.reload();
-    await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBeTruthy();
-    await page.locator('#centertab-graph').click();
-    await expect(page.locator(`#entlist .entitem[data-ent-id="${state.parisId}"] [data-worldview="real"]`)).toHaveText(tr('worldview.unit.real'));
-    await page.evaluate((id) => window.showNodeInList(id), state.garnierId);
-    await expect(page.locator('#panel h2 [data-worldview-source="human_curated"]')).toHaveText(tr('worldview.unit.source_human_curated'));
-    await expectNoRawKeys(page, '#panel');
+    await page.goto(`${srv.origin}/syndication?stage=mediate&tab=worldview`, { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('#panel-mediate')).toBeVisible();
+    await expect(page.locator(`#mediate-queue [data-mediate-wv-entity="${state.parisId}"] [data-worldview="real"]`)).toHaveText(tr('worldview.unit.real'));
+    await page.locator(`#mediate-queue [data-mediate-wv-entity="${state.garnierId}"]`).click();
+    await expect(page.locator('#mediate-detail h2 [data-worldview-source="human_curated"]')).toHaveText(tr('worldview.unit.source_human_curated'));
+    await expectNoRawKeys(page, '#panel-mediate');
     expect(errors).toEqual([]);
   });
 
@@ -218,7 +242,7 @@ test.describe.serial('Worldview integrity & curation UX', () => {
     await expect(rowMix.locator(`[data-contrib-preview="${state.adminMix}"]`)).toHaveText(tr('kb.dlg.preview_real', { kept: 1, dropped: 1 }));
     const projNotice = rowMix.locator(`[data-projection-notice="${state.adminMix}"]`);
     await expect(projNotice).toContainText(tr('kb.dlg.preview_projection_notice', { dropped: 1 }));
-    await expect(projNotice.locator('a[href*="doc="]')).toHaveText(tr('kb.dlg.preview_open_doc'));
+    await expect(projNotice.locator('a[href*="/read/"]')).toHaveText(tr('kb.dlg.preview_open_doc'));
     await expectNoRawKeys(page);
     await dlg.locator('button[data-dlg-cancel], .claire-dlg-foot button:not([type="submit"])').first().click();
 
@@ -270,9 +294,12 @@ test.describe.serial('Worldview integrity & curation UX', () => {
     const sub2 = await srv.cookieRequest('POST', '/submissions', member.cookie_token, { documents: [docMix.documentId], theme: themeNum });
     expect(sub2.status).toBe(201);
 
-    // Switch to moderator account and inspect /moderation/kb/{realKb}.
+    // Switch to moderator account and open Stage 3 Shared KB Manage directly.
     const mod = srv.manifest.accounts.mod;
-    await authenticateWithCookie(page, mod.cookie_token, `${srv.origin}/moderation/kb/${state.realKb}`, { origin: srv.origin });
+    await authenticateWithCookie(page, mod.cookie_token, `${srv.origin}/syndication?stage=contribute&tab=kb_manage&kb=${state.realKb}`, { origin: srv.origin });
+    await expect(page).toHaveURL(new RegExp(`/syndication\\?stage=contribute&tab=kb_manage&kb=${state.realKb}`));
+    await expect(page.locator('#panel-mediate')).toBeVisible();
+    await expect(page.locator('#mediate-kb-manage-panel')).toBeVisible();
     await expect(page.locator('#settings-kb-manage-host .console-subcard').first()).toBeVisible();
     const modTr = await textOf(page);
 

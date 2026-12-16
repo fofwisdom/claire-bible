@@ -68,6 +68,31 @@ function note(id: string, author: string, values: Record<string, unknown> = {}):
   return new Note({ id: new URL(id), attribution: new URL(author), content: "<p>text</p>", to: PUBLIC_COLLECTION, cc: new URL(`${author}/followers`), ...values });
 }
 
+function withActorProfile(event: Record<string, unknown>, handle: string): Record<string, unknown> {
+  const actor = event.actor as Record<string, unknown>;
+  return {
+    ...event,
+    actor: {
+      ...actor,
+      profile: { handle, name: null, actor_type: "Person", url: null, icon: null, image: null, locked: false, indexable: false },
+    },
+  };
+}
+
+function withTimelineActorDefaults(actor: unknown): unknown {
+  if (typeof actor !== "object" || actor === null) return actor;
+  return { ...(actor as Record<string, unknown>), icon: null, url: null, type: "Person", locked: false };
+}
+
+function withTimelineProfiles(event: Record<string, unknown>, handle: string): Record<string, unknown> {
+  const obj = event.object as Record<string, unknown> | null;
+  return {
+    ...withActorProfile(event, handle),
+    announced_by: event.announced_by === null ? null : withTimelineActorDefaults(event.announced_by),
+    object: obj === null ? null : { ...obj, author: withTimelineActorDefaults(obj.author) },
+  };
+}
+
 // The Note of the timeline_event_create fixture.
 function fixtureNote(): Note {
   return note("https://remote.example/notes/1", DAN, {
@@ -83,7 +108,7 @@ Deno.test("a public Create from a followed actor goes to Claire as the timeline 
   const { fake, sidecar, post, fetched, restore } = setup();
   try {
     await post(new Create({ id: new URL("https://remote.example/activities/201"), actor: new URL(DAN), object: fixtureNote(), to: PUBLIC_COLLECTION }));
-    assert.deepEqual(fake.timelineEvents, [fixture("timeline_event_create").request.body]);
+    assert.deepEqual(fake.timelineEvents, [withTimelineProfiles(fixture("timeline_event_create").request.body as Record<string, unknown>, "@dan@remote.example")]);
     assert.deepEqual(fake.events, []);
     assert.deepEqual(sidecar.counters, { accepted: 1, rejected: 0, ignored: 0, blocked: 0, dropped: 0 });
     // The attachment is not fetched: the viewer gets media through the proxy of Claire only.
@@ -98,7 +123,7 @@ Deno.test("an Announce from a followed actor fetches the object and its author, 
   try {
     await add(new Page({ id: new URL("https://forum.example/post/42"), url: new URL("https://forum.example/post/42"), attribution: new URL(ERIN), name: "Forum post", content: "<p>A forum post</p>", published: PUBLISHED, to: PUBLIC_COLLECTION }));
     await post(new Announce({ id: new URL("https://remote.example/activities/202"), actor: new URL(DAN), object: new URL("https://forum.example/post/42"), to: PUBLIC_COLLECTION }));
-    assert.deepEqual(fake.timelineEvents, [fixture("timeline_event_announce").request.body]);
+    assert.deepEqual(fake.timelineEvents, [withTimelineProfiles(fixture("timeline_event_announce").request.body as Record<string, unknown>, "@dan@remote.example")]);
     assert.ok(fetched.includes("https://forum.example/post/42") && fetched.includes(ERIN));
   } finally {
     restore();
@@ -110,7 +135,7 @@ Deno.test("an object that is not public goes to Claire without its content", asy
   try {
     const secret = new Note({ id: new URL("https://remote.example/notes/3"), attribution: new URL(DAN), content: "<p>for followers only</p>", to: new URL(`${DAN}/followers`) });
     await post(new Create({ id: new URL("https://remote.example/activities/203"), actor: new URL(DAN), object: secret, to: new URL(`${DAN}/followers`) }));
-    assert.deepEqual(fake.timelineEvents, [fixture("timeline_event_not_public").request.body]);
+    assert.deepEqual(fake.timelineEvents, [withTimelineProfiles(fixture("timeline_event_not_public").request.body as Record<string, unknown>, "@dan@remote.example")]);
     assert.ok(!JSON.stringify(fake.timelineEvents).includes("for followers only"));
     assert.equal(sidecar.counters.ignored, 1);
   } finally {
@@ -122,7 +147,7 @@ Deno.test("a Delete of an object and an Undo(Announce) are timeline events witho
   const { fake, post, restore } = setup();
   try {
     await post(new Delete({ id: new URL("https://remote.example/activities/204"), actor: new URL(DAN), object: new URL("https://remote.example/notes/4") }));
-    assert.deepEqual(fake.timelineEvents, [fixture("timeline_event_delete").request.body]);
+    assert.deepEqual(fake.timelineEvents, [withTimelineProfiles(fixture("timeline_event_delete").request.body as Record<string, unknown>, "@dan@remote.example")]);
     fake.timelineDecision = { decision: "accepted", reason: null, items: 1, notices: [], forward_actor_public_ids: [] };
     const announce = new Announce({ id: new URL("https://remote.example/activities/202"), actor: new URL(DAN), object: new URL("https://forum.example/post/42") });
     await post(new Undo({ id: new URL("https://remote.example/activities/205"), actor: new URL(DAN), object: announce }));
@@ -223,7 +248,7 @@ Deno.test("a public reply with a mention from an actor that no account follows i
   try {
     const reply = new Note({ id: new URL("https://remote.example/notes/60"), attribution: new URL(BOB), content: "<p>A public reply to Alice</p>", published: PUBLISHED, to: PUBLIC_COLLECTION, cc: new URL(ALICE_ACTOR), replyTarget: new URL(ALICE_OBJECT), tags: [new Mention({ href: new URL(ALICE_ACTOR), name: "@alice@claire.example.com" })] });
     await post(new Create({ id: new URL("https://remote.example/activities/260"), actor: new URL(BOB), object: reply, to: PUBLIC_COLLECTION }));
-    assert.deepEqual(fake.timelineEvents, [fixture("timeline_event_mention").request.body]);
+    assert.deepEqual(fake.timelineEvents, [withTimelineProfiles(fixture("timeline_event_mention").request.body as Record<string, unknown>, "@bob@remote.example")]);
     assert.deepEqual(fake.events, []);
     assert.equal(sidecar.counters.accepted, 1);
     // Only the actor document is fetched (the signature check). The object of this server and the parents are not.
@@ -239,7 +264,7 @@ Deno.test("a non-public message to an account goes to Claire without content, an
     const direct = new Note({ id: new URL("https://remote.example/notes/61"), attribution: new URL(BOB), content: "<p>a secret for Alice</p>", to: new URL(ALICE_ACTOR), tags: [new Mention({ href: new URL(ALICE_ACTOR), name: "@alice@claire.example.com" })] });
     const create = () => new Create({ id: new URL("https://remote.example/activities/261"), actor: new URL(BOB), object: direct, to: new URL(ALICE_ACTOR) });
     await post(create());
-    assert.deepEqual(fake.timelineEvents, [fixture("timeline_event_private_notice").request.body]);
+    assert.deepEqual(fake.timelineEvents, [withTimelineProfiles(fixture("timeline_event_private_notice").request.body as Record<string, unknown>, "@bob@remote.example")]);
     assert.ok(!JSON.stringify(fake.timelineEvents).includes("a secret"));
     assert.equal(deliveries.length, 1);
     const [delivery] = deliveries;
@@ -292,7 +317,10 @@ Deno.test("a Like and an Announce of an object of this server and their Undo are
     const like = new Like({ id: new URL("https://remote.example/activities/250"), actor: new URL(BOB), object: new URL(ALICE_OBJECT) });
     await post(like);
     await post(new Undo({ id: new URL("https://remote.example/activities/251"), actor: new URL(BOB), object: like }));
-    assert.deepEqual(fake.events, [fixture("inbox_event_like").request.body, fixture("inbox_event_undo_like").request.body]);
+    assert.deepEqual(fake.events, [
+      withActorProfile(fixture("inbox_event_like").request.body as Record<string, unknown>, "@bob@remote.example"),
+      withActorProfile(fixture("inbox_event_undo_like").request.body as Record<string, unknown>, "@bob@remote.example"),
+    ]);
     fake.decision = { decision: "accepted", reply: null, reason: null };
     const announce = new Announce({ id: new URL("https://remote.example/activities/253"), actor: new URL(DAN), object: new URL(ALICE_OBJECT), to: PUBLIC_COLLECTION });
     await post(announce);
@@ -506,7 +534,12 @@ Deno.test("inbound Create(Note) poll votes target local Question and route to /i
       type: "Create",
       object_type: "Note",
       recipient_public_id: null,
-      actor: { iri: BOB, inbox: `${BOB}/inbox`, shared_inbox: "https://remote.example/inbox" },
+      actor: {
+        iri: BOB,
+        inbox: `${BOB}/inbox`,
+        shared_inbox: "https://remote.example/inbox",
+        profile: { handle: "@bob@remote.example", name: null, actor_type: "Person", url: null, icon: null, image: null, locked: false, indexable: false },
+      },
       object_iri: "https://remote.example/votes/bob-1",
       target_iri: localPoll,
       object_iris: [],
@@ -622,5 +655,42 @@ Deno.test("the language of a remote object comes from contentMap also with a pla
     const normal = await normalObject(post, { iri: DAN, name: null, handle: null }, {});
     assert.ok(typeof normal === "object", label);
     assert.equal(normal.language, expected, label);
+  }
+});
+
+Deno.test("rich actor metadata (icon, url, type, locked) is extracted onto TimelineActor on Create and Announce", async () => {
+  const { fake, sidecar, add, objects, restore } = setup();
+  try {
+    const richDan = await new Person({
+      id: new URL(DAN),
+      preferredUsername: "dan",
+      name: "Dan Rich",
+      url: new URL("https://remote.example/@dan"),
+      icon: new Image({ url: new URL("https://remote.example/media/dan.png"), mediaType: "image/png" }),
+      manuallyApprovesFollowers: true,
+      indexable: true,
+      inbox: new URL(`${DAN}/inbox`),
+      endpoints: new Endpoints({ sharedInbox: new URL("https://remote.example/inbox") }),
+      publicKey: new CryptographicKey({ id: new URL(`${DAN}#main-key`), owner: new URL(DAN), publicKey: remoteKeys.publicKey }),
+    }).toJsonLd();
+    objects.set(DAN, richDan);
+    fake.timelineDecision = { decision: "accepted", reason: null, items: 1, notices: [], forward_actor_public_ids: [] };
+    await add(new Note({ id: new URL("https://forum.example/notes/99"), attribution: new URL(ERIN), content: "<p>Post</p>", to: PUBLIC_COLLECTION }));
+    const announce = new Announce({ id: new URL("https://remote.example/activities/rich-announce"), actor: new URL(DAN), object: new URL("https://forum.example/notes/99"), to: PUBLIC_COLLECTION });
+    const req = await signRequest(new Request(`${ORIGIN}/ap/inbox`, { method: "POST", headers: { "content-type": AS2 }, body: JSON.stringify(await announce.toJsonLd()) }), remoteKeys.privateKey, new URL(`${DAN}#main-key`));
+    const res = await sidecar.handle(req);
+    assert.equal(res.status, 202);
+    assert.equal(fake.timelineEvents.length, 1);
+    assert.deepEqual(fake.timelineEvents[0].announced_by, {
+      iri: DAN,
+      name: "Dan Rich",
+      handle: "@dan@remote.example",
+      icon: "https://remote.example/media/dan.png",
+      url: "https://remote.example/@dan",
+      type: "Person",
+      locked: true,
+    });
+  } finally {
+    restore();
   }
 });

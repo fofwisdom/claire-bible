@@ -148,7 +148,7 @@ def test_settings_loads_from_ingest_limits_json(tmp_path: Path):
 
 
 def test_api_limits_endpoints(tmp_path: Path):
-    """Test /limits and /ingest-limits GET and PATCH endpoints."""
+    """Test /limits GET and PATCH endpoints (and confirm retired /ingest-limits returns 404)."""
     db_file = tmp_path / "claire.db"
     settings = Settings(
         CLAIRE_ENVIRONMENT="development",
@@ -204,10 +204,8 @@ def test_api_limits_endpoints(tmp_path: Path):
     saved_raw = json.loads(limits_file.read_text(encoding="utf-8"))
     assert saved_raw["limits"]["raw_char_budget"] == 45000
 
-    # 5. Verify alias endpoint /ingest-limits also returns updated config
-    resp_alias = client.get("/ingest-limits", headers=headers)
-    assert resp_alias.status_code == 200
-    assert resp_alias.json()["limits"]["raw_char_budget"] == 45000
+    # 5. Retired alias endpoint /ingest-limits returns 404
+    assert client.get("/ingest-limits", headers=headers).status_code == 404
 
 
 def test_ingest_limit_manager_adds_new_keys_to_existing_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

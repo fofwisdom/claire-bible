@@ -160,12 +160,12 @@ def _find_starlette_routes(app: object) -> list[Route]:
     return [route for route in cur.routes if isinstance(route, Route)]
 
 
-# The console pages outside the four console prefixes (the token links under /support/ are archives, not pages).
+# The console pages outside the three console prefixes (the token links under /support/ are archives, not pages).
 CONSOLE_PAGES_OUTSIDE_PREFIXES = ("/support/bundles", "/support/pipeline")
 
 
 def _is_console_route_path(path: str) -> bool:
-    return path in ("/account", "/settings", "/admin", "/moderation", "/laboratory", *CONSOLE_PAGES_OUTSIDE_PREFIXES) or path.startswith(("/account/", "/settings/", "/admin/", "/moderation/", "/laboratory/"))
+    return path in ("/account", "/settings", "/admin", "/laboratory", *CONSOLE_PAGES_OUTSIDE_PREFIXES) or path.startswith(("/account/", "/settings/", "/admin/", "/laboratory/"))
 
 
 def _inspect_html(html_text: str) -> _ConsoleHtmlInspector:
@@ -279,7 +279,7 @@ def test_console_ui_disclosure_and_entity_picker_builders() -> None:
 def test_all_console_html_routes_match_shell_contract_and_isolation(console_env) -> None:
     routes = _find_starlette_routes(console_env.app)
     get_paths = sorted({r.path for r in routes if "GET" in (r.methods or set()) and _is_console_route_path(r.path)})
-    assert "/moderation/kb/{kb_number:int}" in get_paths
+    assert "/settings/kb" in get_paths
 
     shared_number = str(console_env.shared_kb.number)
     resolved_paths = [p.replace("{kb_number:int}", shared_number) for p in get_paths]
@@ -302,17 +302,32 @@ def test_all_console_html_routes_match_shell_contract_and_isolation(console_env)
         assert inspector.nested_cards == [], (path, inspector.nested_cards)
 
     assert len(rendered_admin_pages) >= 24
-    assert f"/moderation/kb/{shared_number}" in rendered_admin_pages
     assert "/admin/server" in rendered_admin_pages
     # ALIAS_CORRECTION_DESIGN.md Section 11.1: the graph maintenance renders in the console shell.
     assert "/admin/graph" in rendered_admin_pages
     assert "/account/profile" in rendered_admin_pages
 
+    # Retired /moderation/* and legacy console redirect routes return 404 cleanly.
+    for retired_path in (
+        "/moderation",
+        "/moderation/kb",
+        f"/moderation/kb/{shared_number}",
+        "/moderation/oversight",
+        "/moderation/themes",
+        "/settings/account",
+        "/settings/keys",
+        "/settings/themes",
+        "/admin/kb",
+        "/admin/themes",
+    ):
+        r_retired = console_env.client.get(retired_path, headers=console_env.admin_owner, follow_redirects=False)
+        assert r_retired.status_code == 404, retired_path
+
     css_resp = console_env.client.get("/static/css/console_ui.css")
     assert css_resp.status_code == 200
     assert "var(--error)" not in css_resp.text
 
-    non_admin_paths = [p for p in resolved_paths if p in ("/account", "/settings", "/moderation", *CONSOLE_PAGES_OUTSIDE_PREFIXES) or p.startswith(("/account/", "/settings/", "/moderation/kb"))]
+    non_admin_paths = [p for p in resolved_paths if p in ("/account", "/settings", *CONSOLE_PAGES_OUTSIDE_PREFIXES) or p.startswith(("/account/", "/settings/"))]
     rendered_member_pages: list[str] = []
     for path in non_admin_paths:
         resp = console_env.client.get(path, headers=console_env.alice_owner, follow_redirects=False)
@@ -335,7 +350,7 @@ def test_all_console_html_routes_match_shell_contract_and_isolation(console_env)
     assert "/account/mcp" in rendered_member_pages and "/support/bundles" in rendered_member_pages and "/support/pipeline" in rendered_member_pages
     assert "/account/tokens" not in rendered_member_pages
     assert "/admin/tokens" not in rendered_admin_pages
-    assert f"/moderation/kb/{shared_number}" in rendered_member_pages
+    assert "/settings/kb" in rendered_member_pages
 
 
 def test_console_static_sources_have_no_legacy_switch_error_var_or_fake_cards() -> None:

@@ -359,7 +359,7 @@
     });
     // /admin/graph: a finished sweep loads the list again (console_graph.js sends the event).
     document.addEventListener("claire:alias-correction-changed", function () { self.load(); });
-    // /moderation/kb: the selector of console_kb.js changed the knowledge base of the page.
+    // Shared KB manage: the selector of console_kb.js changed the knowledge base of the view.
     if (this.scope === "shared") {
       document.addEventListener("claire:alias-correction-kb", function (ev) {
         var kb = ev.detail && ev.detail.kb ? String(ev.detail.kb) : "";

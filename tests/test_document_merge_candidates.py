@@ -578,10 +578,10 @@ def test_sweep_followup_subset_split_proposal_non_merge_and_notifications(tmp_pa
         finally:
             cconn.close()
 
-        assert all("/moderation/kb/" in n.target_path for n in admin_notes)
+        assert all("/syndication?stage=contribute&tab=kb_manage" in n.target_path for n in admin_notes)
         assert all("/settings/kb?tab=personal" not in n.target_path for n in admin_notes)
         assert any(n.kind == "document_merge_proposed" and "/settings/kb?tab=personal&proposal=" in n.target_path for n in alice_notes)
-        assert any(n.kind == "document_merge_proposed" and "/moderation/kb/" in n.target_path for n in mod_notes)
+        assert any(n.kind == "document_merge_proposed" and "/syndication?stage=contribute&tab=kb_manage" in n.target_path for n in mod_notes)
 
         # Verify DM8 label report
         rep = dm_sweep.report(conn)

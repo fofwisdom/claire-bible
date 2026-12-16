@@ -145,7 +145,7 @@ test.describe.serial('Built-in OAuth 2.1 grant management on /account/mcp', () =
       await expect(dcrRow).toContainText('Local CLI');
       await expect(dcrRow).toContainText('readonly');
 
-      const revokeOnePromise = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/me/oauth/grants' && r.request().method() === 'DELETE');
+      const revokeOnePromise = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/me/oauth/grants' && r.request().method() === 'DELETE');
       await cimdRow.locator('[data-oauth-revoke-grant]').click();
       expect((await revokeOnePromise).status()).toBe(200);
       await expect(cimdRow).toHaveCount(0);
@@ -158,7 +158,7 @@ test.describe.serial('Built-in OAuth 2.1 grant management on /account/mcp', () =
 
       const revokeAllBtn = page.locator('#pref-mcp-revoke-all');
       await expect(revokeAllBtn).toBeEnabled();
-      const revokeAllPromise = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/me/oauth/grants' && r.request().method() === 'DELETE');
+      const revokeAllPromise = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/me/oauth/grants' && r.request().method() === 'DELETE');
       await revokeAllBtn.click();
       expect((await revokeAllPromise).status()).toBe(200);
       await expect(page.locator('#pref-mcp-grants-tbody tr[data-oauth-grant-row]')).toHaveCount(0);

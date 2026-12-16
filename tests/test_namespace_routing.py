@@ -186,9 +186,12 @@ def _inner(static_dir: Path) -> Starlette:
         routes=[
             Route("/", _echo, methods=["GET"]),
             Route("/whoami", _echo, methods=["GET"]),
+            Route("/read", _echo, methods=["GET"]),
+            Route("/read/{doc_id}", _echo, methods=["GET"]),
             Route("/graph", _echo, methods=["GET"]),
+            Route("/graph/{entity_id}", _echo, methods=["GET"]),
             Route("/themes", _echo, methods=["GET"]),
-            Route("/me", _echo, methods=["GET"]),
+            Route("/api/me", _echo, methods=["GET"]),
             Route("/health", _echo, methods=["GET"]),
             Route("/syndication", _echo, methods=["GET"]),
             Route("/admin/accounts", _echo, methods=["GET"]),
@@ -436,17 +439,17 @@ async def test_single_mode_account_prefix_is_404_for_other_names(app_factory, wo
 
 
 @pytest.mark.asyncio
-async def test_single_mode_old_admin_theme_link_goes_to_username(app_factory, world):
-    """An old link ``/@{admin}/themes/{number}/…`` of the personal knowledge base of the admin gets 308 to ``/@{admin}/…``. The old O15 redirect to ``/…`` is withdrawn with S9."""
+async def test_single_mode_old_admin_theme_link_is_404(app_factory, world):
+    """Legacy ``/@{admin}/themes/{number}/…`` paths are retired and return 404."""
     app = app_factory()
     res = await _call(app, f"/@{ADMIN_NAME}/themes/{N_ADMIN_DEFAULT}/graph", query="a=1")
-    assert res.status == 308 and res.headers["location"] == f"/@{ADMIN_NAME}/graph?a=1"
+    assert res.status == 404
     assert (await _call(app, "/@alice/")).status == 404
 
 
 @pytest.mark.asyncio
 async def test_single_mode_kb_path_pins_a_shared_knowledge_base(app_factory, world):
-    """Design Section 7: ``/kb/{number}/`` pins a shared knowledge base with no namespace account. Old ``/themes/{number}/`` links get 308."""
+    """Design Section 7: ``/kb/{number}/`` pins a shared knowledge base with no namespace account. Legacy ``/themes/{number}/`` KB redirects are retired (404)."""
     app = app_factory()
     res = await _call(app, f"/kb/{N_ADMIN_PRIVATE}/graph", token=world.owner_token)
     assert res.status == 200
@@ -457,11 +460,9 @@ async def test_single_mode_kb_path_pins_a_shared_knowledge_base(app_factory, wor
     assert body["link"] == f"{DEV_ORIGIN}/kb/{N_ADMIN_PRIVATE}/graph"
     # A shared knowledge base that another account made has the same path.
     assert (await _call(app, f"/kb/{N_ALICE_PRIVATE}/graph", token=world.owner_token)).status == 200
-    # Old links: shared -> 308 /kb/{number}/…; the personal knowledge base of the admin -> 308 /@{username}/… (single mode, KNOWLEDGE_FEDERATION_DESIGN.md Section 15).
-    old = await _call(app, f"/themes/{N_ADMIN_PRIVATE}/graph", token=world.owner_token, query="a=1")
-    assert old.status == 308 and old.headers["location"] == f"/kb/{N_ADMIN_PRIVATE}/graph?a=1"
-    personal = await _call(app, f"/themes/{N_ADMIN_DEFAULT}/graph", token=world.owner_token)
-    assert personal.status == 308 and personal.headers["location"] == f"/@{ADMIN_NAME}/graph"
+    # /kb/{personal_number}/ still redirects 308 to /@{username}/... in single mode; retired /themes/{kb_num}/ redirects return 404.
+    assert (await _call(app, f"/themes/{N_ADMIN_PRIVATE}/graph", token=world.owner_token, query="a=1")).status == 404
+    assert (await _call(app, f"/themes/{N_ADMIN_DEFAULT}/graph", token=world.owner_token)).status == 404
     assert (await _call(app, f"/kb/{N_ADMIN_DEFAULT}/graph", token=world.owner_token)).headers["location"] == f"/@{ADMIN_NAME}/graph"
     # The personal knowledge base of another account has no path in single mode; an unknown number is 404.
     assert (await _call(app, f"/kb/{N_ALICE_PUBLIC}/graph", token=world.owner_token)).status == 404
@@ -490,24 +491,24 @@ async def test_admin_access_requires_owner_scope_of_admin_account(app_factory, w
     assert (await _call(app, "/providers", token=world.alice_owner)).status == 404
     assert (await _call(app, "/admin/accounts", token=world.alice_owner)).status == 404
     assert (await _call(app, "/providers", token=world.admin_collab)).status == 404
-    # any 표면: 접두를 무시하고 자격증명 계정을 쓴다.
-    me = await _call(app, "/me", token=world.alice_owner)
-    assert me.status == 200 and me.json()["ns"]["account_id"] == world.alice
+    # any 표면: 접두를 무시하고 자격증명 계정을 쓴다 (retired /me returns 404).
+    assert (await _call(app, "/me", token=world.alice_owner)).status == 404
+    api_me = await _call(app, "/api/me", token=world.alice_owner)
+    assert api_me.status == 200 and api_me.json()["ns"]["account_id"] == world.alice
 
 
 # --- 네트워크 모드 -------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_network_root_redirects_spa_query_or_directory(app_factory, world):
+async def test_network_root_serves_directory_without_legacy_spa_redirects(app_factory, world):
     world.set_mode("network")
     app = app_factory()
-    # P3 D4: SPA 쿼리가 없으면 공개 디렉터리 렌더링(200)
+    # P3 D4: network root renders directory (200); retired ?doc=/?node= no longer trigger 308 redirects.
     assert (await _call(app, "/")).status == 200
     assert (await _call(app, "/", token=world.owner_token)).status == 200
-    res = await _call(app, "/", query="doc=abc&x=1")
-    assert res.status == 308 and res.headers["location"] == f"/@{ADMIN_NAME}/?doc=abc&x=1"
-    assert (await _call(app, "/", query="node=n1")).headers["location"] == f"/@{ADMIN_NAME}/?node=n1"
+    assert (await _call(app, "/", query="doc=abc&x=1")).status == 200
+    assert (await _call(app, "/", query="node=n1")).status == 200
 
 
 @pytest.mark.asyncio
@@ -525,14 +526,11 @@ async def test_network_account_prefix_resolution(app_factory, world):
     assert body["ns"]["prefix"] == "/@alice" and body["ns"]["username"] == "alice"
     assert body["bootstrap"] == {"api-base": "/@alice/", "root-base": "/", "storage-key": f"a{world.alice_public_id}"}
     assert body["link"] == f"{DEV_ORIGIN}/@alice/graph"
-    # Old links under an account (design Section 7): a shared knowledge base -> 308 /kb/{number}/…
-    old = await _call(app, f"/@alice/themes/{N_ALICE_PRIVATE}/", token=world.alice_owner)
-    assert old.status == 308 and old.headers["location"] == f"/kb/{N_ALICE_PRIVATE}/"
+    # Legacy /@{u}/themes/... redirects are retired (404); /kb/{number}/ serves shared KBs directly.
+    assert (await _call(app, f"/@alice/themes/{N_ALICE_PRIVATE}/", token=world.alice_owner)).status == 404
+    assert (await _call(app, f"/@alice/themes/{N_CAROL_PUBLIC}/", token=world.alice_owner)).status == 404
     pinned = await _call(app, f"/kb/{N_ALICE_PRIVATE}/", token=world.alice_owner)
     assert pinned.status == 200 and pinned.json()["ns"]["pinned_kb_id"] == 11 and pinned.json()["ns"]["account_id"] is None
-    # Personal knowledge base redirect depends solely on KB ``is_public`` (decision GD8), not ``profile_public``.
-    carol_link = await _call(app, f"/@alice/themes/{N_CAROL_PUBLIC}/", token=world.alice_owner)
-    assert carol_link.status == 308 and carol_link.headers["location"] == "/@carol/"
 
 
 @pytest.mark.asyncio
@@ -590,25 +588,37 @@ async def test_network_n3_unprefixed_uses_principal_and_anonymous_is_404(app_fac
 
 
 @pytest.mark.asyncio
-async def test_network_root_theme_resolver(app_factory, world):
+async def test_network_root_theme_and_kb_resolver(app_factory, world):
     world.set_mode("network")
     app = app_factory()
-    # A public personal knowledge base: each requester (also anonymous) gets 308 to the path of the owner (query kept).
-    res = await _call(app, f"/themes/{N_ALICE_PUBLIC}/graph", query="doc=1")
-    assert res.status == 308
-    assert res.headers["location"] == "/@alice/graph?doc=1"
+    # A public personal knowledge base via /kb/{number}/: each requester gets 308 to the owner's path (query kept); retired /themes/{kb_num}/ redirects are 404.
+    assert (await _call(app, f"/themes/{N_ALICE_PUBLIC}/graph", query="doc=1")).status == 404
     assert (await _call(app, f"/kb/{N_ALICE_PUBLIC}/graph", query="doc=1")).headers["location"] == "/@alice/graph?doc=1"
-    # A shared knowledge base: each requester gets 308 to /kb/{number}/ from the old link, and the /kb path serves it.
+    # A shared knowledge base is served at /kb/{number}/; retired /themes/{kb_num}/ redirects return 404.
     for token in (world.alice_owner, world.carol_owner, world.owner_token):
-        old = await _call(app, f"/themes/{N_ALICE_PRIVATE}/", token=token)
-        assert old.status == 308 and old.headers["location"] == f"/kb/{N_ALICE_PRIVATE}/"
+        assert (await _call(app, f"/themes/{N_ALICE_PRIVATE}/", token=token)).status == 404
     assert (await _call(app, f"/kb/{N_ALICE_PRIVATE}/graph", token=world.carol_owner)).status == 200
-    # Decision GD8: personal KB redirect depends solely on KB ``is_public``, not ``profile_public``.
-    carol_old = await _call(app, f"/themes/{N_CAROL_PUBLIC}/", token=world.alice_owner)
-    assert carol_old.status == 308 and carol_old.headers["location"] == "/@carol/"
-    world.execute("UPDATE knowledge_bases SET is_public=0 WHERE number=?", (N_CAROL_PUBLIC,))
     assert (await _call(app, f"/themes/{N_CAROL_PUBLIC}/", token=world.alice_owner)).status == 404
     assert (await _call(app, f"/themes/{BASE + 999}/")).status == 404
+
+    # Active theme fixed workspace paths and merged-theme 308 preserving inner_path and query.
+    world.execute(
+        "INSERT INTO themes (id, number, label, description, knowledge_type, state, merged_into_theme_id, created_at, updated_at) VALUES "
+        "(1, ?, 'Physics', 'Physics theme', 'real', 'active', NULL, 1.0, 1.0), "
+        "(2, ?, 'Old Physics', 'Merged theme', 'real', 'merged', 1, 1.0, 1.0)",
+        (BASE + 101, BASE + 102),
+    )
+    t_active = BASE + 101
+    t_merged = BASE + 102
+    for inner in ("/", "/read", "/read/doc_1", "/graph", "/graph/ent_1"):
+        res = await _call(app, f"/themes/{t_active}{inner}")
+        assert res.status == 200, inner
+        assert res.json()["ns"]["prefix"] == f"/themes/{t_active}", inner
+        merged_res = await _call(app, f"/themes/{t_merged}{inner}", query="layers=1")
+        assert merged_res.status == 308, inner
+        assert merged_res.headers["location"] == f"/themes/{t_active}{inner}?layers=1", inner
+    assert (await _call(app, f"/themes/{t_active}/unknown")).status == 404
+    assert (await _call(app, f"/themes/{t_active}/read/a/b")).status == 404
 
 
 @pytest.mark.asyncio

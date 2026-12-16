@@ -432,7 +432,16 @@ def resolve_following(conn: sqlite3.Connection, following_id: int, *, actor_iri:
 def following_for_response(conn: sqlite3.Connection, account_id: int, following_id: int, actor_iri: str) -> Following | None:
     """The follow that an ``Accept`` or a ``Reject`` refers to: the account, the number, and the remote actor must agree."""
     found = get_following(conn, account_id, following_id)
-    return found if found is not None and found.actor_iri == actor_iri else None
+    if found is None:
+        return None
+    if found.actor_iri == actor_iri:
+        return found
+    if found.actor_iri is None and found.request == actor_iri:
+        if conn.execute("SELECT 1 FROM federation_following WHERE account_id=? AND actor_iri=? AND id!=?", (account_id, actor_iri, following_id)).fetchone() is not None:
+            return None
+        conn.execute("UPDATE federation_following SET actor_iri=? WHERE id=?", (actor_iri, following_id))
+        return get_following(conn, account_id, following_id)
+    return None
 
 
 def count_accepted_following(conn: sqlite3.Connection, account_id: int) -> int:
@@ -485,7 +494,7 @@ def following_of_actor(conn: sqlite3.Connection, account_id: int, actor_iri: str
 
 
 def following_by_actor_iris(conn: sqlite3.Connection | None, account_id: int, actor_iris: Sequence[str]) -> dict[str, Following]:
-    """Return the newest follow row per resolved ``actor_iri`` for ``account_id`` in batched queries."""
+    """Return the newest follow row per resolved ``actor_iri`` (or unresolved matching ``request``) for ``account_id`` in batched queries."""
     if conn is None or not actor_iris:
         return {}
     wanted = sorted({str(iri) for iri in actor_iris if iri})
@@ -501,17 +510,46 @@ def following_by_actor_iris(conn: sqlite3.Connection | None, account_id: int, ac
             follow = _following(row)
             if follow.actor_iri is not None:
                 out[follow.actor_iri] = follow
+    unresolved_targets = [iri for iri in wanted if iri not in out]
+    for start in range(0, len(unresolved_targets), 500):
+        part = unresolved_targets[start : start + 500]
+        marks = ",".join("?" for _ in part)
+        rows = conn.execute(
+            f"SELECT {_FOLLOWING_COLUMNS} FROM federation_following WHERE id IN (SELECT MAX(id) FROM federation_following WHERE account_id=? AND actor_iri IS NULL AND request IN ({marks}) GROUP BY request)",
+            (account_id, *part),
+        ).fetchall()
+        for row in rows:
+            follow = _following(row)
+            if follow.request and follow.request not in out:
+                out[follow.request] = follow
     return out
 
 
+def _merge_profile(base: dict[str, Any] | None, extra: dict[str, Any]) -> dict[str, Any]:
+    if base is None:
+        return dict(extra)
+    merged = dict(base)
+    for key, value in extra.items():
+        if merged.get(key) is None and value is not None:
+            merged[key] = value
+    return merged
+
+
 def stored_actor_profiles(conn: sqlite3.Connection | None, account_id: int, actor_iris: Sequence[str], *, include_follows: bool = True) -> dict[str, dict[str, Any]]:
-    """Return the newest stored actor profiles from ``federation_timeline_items`` (author, then announcer) and optionally ``federation_following`` in batched queries."""
+    """Return stored actor profiles from ``federation_remote_actors`` first, falling back to ``federation_timeline_items`` and optionally ``federation_following``."""
     if conn is None or not actor_iris:
         return {}
     wanted = sorted({str(iri) for iri in actor_iris if iri})
     found: dict[str, dict[str, Any]] = {}
-    for start in range(0, len(wanted), 500):
-        part = wanted[start : start + 500]
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='federation_remote_actors'").fetchone() is not None:
+        from . import federation_actors
+
+        for iri, actor in federation_actors.get_remote_actors(conn, wanted).items():
+            found[iri] = actor.to_profile_dict()
+
+    need_timeline = [iri for iri in wanted if iri not in found or not found[iri].get("name") or not found[iri].get("handle") or not found[iri].get("icon")]
+    for start in range(0, len(need_timeline), 500):
+        part = need_timeline[start : start + 500]
         marks = ",".join("?" for _ in part)
         for actor_iri, raw_json, _max_id in conn.execute(
             f"SELECT author_iri, author_json, MAX(id) FROM federation_timeline_items WHERE account_id=? AND author_iri IN ({marks}) GROUP BY author_iri",
@@ -523,10 +561,11 @@ def stored_actor_profiles(conn: sqlite3.Connection | None, account_id: int, acto
                 except ValueError:
                     continue
                 if isinstance(parsed, dict):
-                    found[str(actor_iri)] = parsed
-    missing = [iri for iri in wanted if iri not in found]
-    for start in range(0, len(missing), 500):
-        part = missing[start : start + 500]
+                    key = str(actor_iri)
+                    found[key] = _merge_profile(found.get(key), parsed)
+    need_announcer = [iri for iri in need_timeline if iri not in found or not found[iri].get("name") or not found[iri].get("handle") or not found[iri].get("icon")]
+    for start in range(0, len(need_announcer), 500):
+        part = need_announcer[start : start + 500]
         marks = ",".join("?" for _ in part)
         for announcer_iri, raw_json, _max_id in conn.execute(
             f"SELECT announced_by_iri, announced_by_json, MAX(id) FROM federation_timeline_items WHERE account_id=? AND announced_by_iri IN ({marks}) GROUP BY announced_by_iri",
@@ -538,16 +577,20 @@ def stored_actor_profiles(conn: sqlite3.Connection | None, account_id: int, acto
                 except ValueError:
                     continue
                 if isinstance(parsed, dict):
-                    found[str(announcer_iri)] = parsed
+                    key = str(announcer_iri)
+                    found[key] = _merge_profile(found.get(key), parsed)
     if include_follows:
-        still_missing = [iri for iri in wanted if iri not in found]
+        still_missing = [iri for iri in wanted if iri not in found or not found[iri].get("name") or not found[iri].get("handle")]
         if still_missing:
             for iri, follow in following_by_actor_iris(conn, account_id, still_missing).items():
-                found[iri] = {
+                if follow.actor_iri is None:
+                    continue
+                follow_profile = {
                     "iri": iri,
                     "name": follow.display_name,
                     "handle": follow.request if follow.request.startswith("@") else None,
                 }
+                found[iri] = _merge_profile(found.get(iri), follow_profile)
     return found
 
 

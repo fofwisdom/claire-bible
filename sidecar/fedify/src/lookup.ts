@@ -11,10 +11,10 @@
 // - Time limits: LOOKUP_SECONDS for the lookup with the read of the author, and LOOKUP_COUNT_SECONDS for the collections inside that limit.
 
 import type { Context, DocumentLoader } from "@fedify/fedify";
-import { type Actor, type Collection, isActor, Link, type Object as ASObject, PropertyValue } from "@fedify/fedify/vocab";
+import { type Actor, type Collection, isActor, type Object as ASObject, PropertyValue } from "@fedify/fedify/vocab";
 import type { TimelineEvent, TimelineObject } from "./internal_api.ts";
 import { actorAddressHost } from "./notes.ts";
-import { actorProfile, actorType, authorProfile, captureFetchedDocuments, isPost, isPublic, noFetch, normalObject, type Post } from "./timeline.ts";
+import { actorSummary, captureFetchedDocuments, isPost, isPublic, noFetch, normalObject, type Post, timelineAuthorProfile } from "./timeline.ts";
 import { haveSameAuthority, httpHostOf, isSupportedApUrl, parseApUrl, portableDidOf } from "./portable.ts";
 
 // The largest number of characters of a target.
@@ -25,7 +25,6 @@ export const LOOKUP_SUMMARY_MAX = 16384;
 const LOOKUP_FIELDS_MAX = 4;
 const LOOKUP_FIELD_NAME_MAX = 512;
 const LOOKUP_FIELD_VALUE_MAX = 4096;
-const URL_MAX = 2048;
 
 export type LookupReason = "not_found" | "blocked_domain" | "server_unavailable" | "not_public" | "unsupported_type" | "too_large";
 
@@ -89,31 +88,12 @@ function withSignal(loader: DocumentLoader, signal: AbortSignal): DocumentLoader
   return (url, options) => loader(url, { ...options, signal: options?.signal ?? signal });
 }
 
+export interface LookupOptions {
+  skipCounts?: boolean;
+}
+
 function none(reason: LookupReason): LookupResult {
   return { result: "none", reason, actor: null, object: null };
-}
-
-// The first `url` of an actor as an address, or null. Claire makes a link from it, so only an `http:` or `https:` address of URL_MAX characters at most is given.
-function safeHttpUrl(url: URL | Link | null): string | null {
-  const value = url instanceof Link ? url.href : url;
-  return value === null || (value.protocol !== "https:" && value.protocol !== "http:") || value.href.length > URL_MAX ? null : value.href;
-}
-
-function profileUrl(actor: Actor): string | null {
-  return safeHttpUrl(actor.url);
-}
-
-async function actorMediaUrl(embedded: () => Promise<ASObject | null>, directId: URL | null): Promise<string | null> {
-  try {
-    const media = await embedded();
-    if (media !== null) {
-      const fromMedia = safeHttpUrl(media.url);
-      if (fromMedia !== null) return fromMedia;
-    }
-  } catch {
-    // Embedded object read only: fall back to the direct URL reference when present.
-  }
-  return safeHttpUrl(directId);
 }
 
 async function actorFields(actor: Actor, contextLoader: DocumentLoader): Promise<LookupField[]> {
@@ -160,7 +140,7 @@ async function readAuthor(post: Post, load: { documentLoader: DocumentLoader; co
 }
 
 // Looks up a handle or an address (a result of `lookupTarget`) and gives the answer for Claire. An error of `isBlocked` or `isUnavailable` (the internal API is not available) goes to the caller; an error of the lookup is the answer `not_found`.
-export async function fediverseLookup(deps: LookupDeps, target: string): Promise<LookupResult> {
+export async function fediverseLookup(deps: LookupDeps, target: string, options: LookupOptions = {}): Promise<LookupResult> {
   const targetHost = actorAddressHost(target);
   const parsedTarget = parseApUrl(target);
   const portableTarget = parsedTarget !== null && (parsedTarget.protocol === "ap:" || parsedTarget.protocol === "ap+ef61:") && portableDidOf(parsedTarget) !== null ? parsedTarget : null;
@@ -200,17 +180,13 @@ export async function fediverseLookup(deps: LookupDeps, target: string): Promise
     if (isActor(found)) {
       const gwHost = found.gateway ? httpHostOf(found.gateway) : null;
       if (gwHost !== null && await deps.isBlocked(gwHost)) return none("blocked_domain");
-      const type = actorType(found);
-      const profile = actorProfile(found);
-      if (type === null || profile === null) return none("unsupported_type");
-      const mediaLoad = { documentLoader: noFetch, contextLoader: deps.contextLoader, suppressError: true as const };
-      const [[followers, following, posts], icon, image, fields] = await Promise.all([
-        collectionTotals(found, id, deps, limit.signal),
-        actorMediaUrl(() => found.getIcon(mediaLoad), found.iconId),
-        actorMediaUrl(() => found.getImage(mediaLoad), found.imageId),
+      const summary = await actorSummary(found, deps.contextLoader);
+      if (summary === null || summary.type === null) return none("unsupported_type");
+      const [[followers, following, posts], fields] = await Promise.all([
+        options.skipCounts ? Promise.resolve([null, null, null] as [null, null, null]) : collectionTotals(found, id, deps, limit.signal),
         actorFields(found, deps.contextLoader),
       ]);
-      const actor: LookupActor = { iri: profile.iri, type, name: profile.name, handle: profile.handle, url: profileUrl(found), summary_html: found.summary?.toString().slice(0, LOOKUP_SUMMARY_MAX) ?? null, icon, image, fields, locked: found.manuallyApprovesFollowers ?? false, indexable: found.indexable ?? false, followers, following, posts };
+      const actor: LookupActor = { iri: summary.iri, type: summary.type, name: summary.name, handle: summary.handle, url: summary.url, summary_html: found.summary?.toString().slice(0, LOOKUP_SUMMARY_MAX) ?? null, icon: summary.icon, image: summary.image, fields, locked: summary.locked, indexable: summary.indexable, followers, following, posts };
       return { result: "actor", reason: null, actor, object: null };
     }
     if (!isPost(found)) return none("unsupported_type");
@@ -220,7 +196,7 @@ export async function fediverseLookup(deps: LookupDeps, target: string): Promise
     if (authorId === null || !haveSameAuthority(authorId, id)) return none("unsupported_type");
     const authorHost = httpHostOf(authorId);
     if (authorHost !== null && await deps.isBlocked(authorHost)) return none("blocked_domain");
-    const normal = await normalObject(found, authorProfile(await readAuthor(found, load), authorId), { documentLoader, contextLoader: deps.contextLoader, verifyPortableObject: deps.ctx.verifyPortableObject, isBlocked: deps.isBlocked, rawObject: capture.rawObjectFor(found) });
+    const normal = await normalObject(found, await timelineAuthorProfile(await readAuthor(found, load), authorId, deps.contextLoader), { documentLoader, contextLoader: deps.contextLoader, verifyPortableObject: deps.ctx.verifyPortableObject, isBlocked: deps.isBlocked, rawObject: capture.rawObjectFor(found) });
     if (normal === "too_large") return none("too_large");
     if (normal === "no_id") return none("not_found");
     return { result: "object", reason: null, actor: null, object: normal };

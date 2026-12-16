@@ -28,7 +28,7 @@ from urllib.parse import urlsplit
 import html as _html
 
 import nh3
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, ValidationError, model_serializer
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
@@ -53,6 +53,7 @@ from ..federation import portable
 from ..federation import private_network
 from ..store import client_db
 from ..store import federation as federation_store
+from ..store import federation_actors as actors_store
 from ..store import federation_blocks as blocks_store
 from ..store import federation_client as client_store
 from ..store import federation_fills as fills_store
@@ -450,10 +451,24 @@ class ActorKeysResponse(_Sealed):
     keys: list[ActorKey]
 
 
+class InboxActorProfile(_Sealed):
+    """Optional actor metadata captured by the sidecar alongside an inbox activity."""
+
+    handle: str | None = Field(default=None, max_length=512)
+    name: str | None = Field(default=None, max_length=512)
+    actor_type: Literal["Person", "Group", "Service", "Application", "Organization"] | None = None
+    url: str | None = Field(default=None, min_length=1, max_length=_MAX_IRI_LENGTH)
+    icon: str | None = Field(default=None, min_length=1, max_length=_MAX_IRI_LENGTH)
+    image: str | None = Field(default=None, min_length=1, max_length=_MAX_IRI_LENGTH)
+    locked: bool | None = None
+    indexable: bool | None = None
+
+
 class InboxActor(_Sealed):
     iri: str = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
     inbox: str = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
     shared_inbox: str | None = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
+    profile: InboxActorProfile | None = None
 
 
 class InboxEventRequest(_Sealed):
@@ -662,6 +677,12 @@ class ResolvedActor(_Sealed):
     inbox: str = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
     shared_inbox: str | None = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
     name: str | None = Field(max_length=512)
+    handle: str | None = Field(default=None, max_length=512)
+    url: str | None = Field(default=None, min_length=1, max_length=_MAX_IRI_LENGTH)
+    icon: str | None = Field(default=None, min_length=1, max_length=_MAX_IRI_LENGTH)
+    image: str | None = Field(default=None, min_length=1, max_length=_MAX_IRI_LENGTH)
+    locked: bool | None = None
+    indexable: bool | None = None
 
 
 class ClientAckRequest(_Sealed):
@@ -690,6 +711,18 @@ class TimelineActor(_Sealed):
     iri: str = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
     name: str | None = Field(max_length=512)
     handle: str | None = Field(max_length=512)
+    icon: str | None = Field(default=None, min_length=1, max_length=_MAX_IRI_LENGTH)
+    url: str | None = Field(default=None, min_length=1, max_length=_MAX_IRI_LENGTH)
+    type: Literal["Person", "Group", "Service", "Application", "Organization"] | None = None
+    locked: bool | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize_compact(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        for opt in ("icon", "url", "type", "locked"):
+            if data.get(opt) is None:
+                data.pop(opt, None)
+        return data
 
 
 class PollOption(_Sealed):
@@ -1597,6 +1630,10 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                     is_blocked=lambda aid, iri: blocks_store.is_actor_blocked(client, aid, iri),
                     now=when,
                 )
+                if _has_remote_actors_table(client):
+                    actors_store.delete_remote_actor(client, event.object_iri)
+                    if event.actor.iri != event.object_iri and event.actor.iri == event.target_iri:
+                        _upsert_inbox_actor(client, event.actor, now_ts=when)
                 client.commit()
             finally:
                 client.close()
@@ -1692,6 +1729,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             # The fill of recent posts of the actor (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.13 rule 1): one for each follow that becomes accepted.
             if answer_state == "accepted" and found.state != "accepted":
                 fills_store.request_fill(client, account.id, event.actor.iri, followed=set(client_store.accepted_following_iris(client, account.id)), retention_days=int(client_store.get_reading_settings(store.conn)["retention_days"]), now=now())
+            _upsert_inbox_actor(client, event.actor, now_ts=now())
             client.commit()
             if found.state != answer_state:
                 notification_events.ap_follow_answered(settings.db_file, account_id=account.id, actor_iri=event.actor.iri, accepted=event.type == "Accept")
@@ -1728,6 +1766,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                 client_store.remove_object_reaction(client, object_public_id=int(public_id), kind=kind, actor_iri=event.actor.iri)
             else:
                 client_store.add_object_reaction(client, object_public_id=int(public_id), account_id=obj.account_id, kind=kind, actor_iri=event.actor.iri, activity_iri=event.event_id, now=now())
+                _upsert_inbox_actor(client, event.actor, now_ts=now())
             client.commit()
         finally:
             client.close()
@@ -1744,6 +1783,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                 client_store.remove_object_reaction(client, object_public_id=public_id, kind=kind, actor_iri=event.actor.iri)
             else:
                 client_store.add_object_reaction(client, object_public_id=public_id, account_id=note.account_id, kind=kind, actor_iri=event.actor.iri, activity_iri=event.event_id, now=now())
+                _upsert_inbox_actor(client, event.actor, now_ts=now())
             client.commit()
         finally:
             client.close()
@@ -1774,9 +1814,22 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                 with notification_events.after_commit():
                     decision = _decide(store, origin, event)
                     store.conn.commit()
-                return decision
             finally:
                 store.conn.close()
+            if decision.decision == "accepted" and client_db.client_db_path(settings.db_file).is_file():
+                event_kind = _event_kind(event)
+                if event_kind in ("follow", "update_actor", "delete_actor"):
+                    client = _client()
+                    try:
+                        if event_kind == "delete_actor":
+                            if _has_remote_actors_table(client):
+                                actors_store.delete_remote_actor(client, event.actor.iri)
+                        else:
+                            _upsert_inbox_actor(client, event.actor, now_ts=now())
+                        client.commit()
+                    finally:
+                        client.close()
+            return decision
 
         decision = await run_in_threadpool(_apply)
         _log.info("inbox event %s: %s%s", event.type, decision.decision, "" if decision.reason is None else f" ({decision.reason})")
@@ -1958,6 +2011,8 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             timeline_changed = client_store.update_timeline_items(client, item=item, now=now())
             opinion_changed = opinions_store.update_opinion(client, item=item, now=now())
             changed = timeline_changed or opinion_changed
+            if changed:
+                _upsert_timeline_actor(client, obj.author, now_ts=now())
             return answer("accepted", None, timeline_changed or (1 if opinion_changed else 0)) if changed else answer("ignored", "no_item")
 
         delivered_opinions = _record_delivered_opinions(store, client, origin, obj, item, now()) if event.type == "Create" else 0
@@ -1971,6 +2026,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         accounts = [account_id for account_id in sorted((followers | mentioned) - blocked_accounts) if not moderation.limit_hides(conn, client, account_id=account_id, author_iri=obj.author.iri)]
         if not accounts:
             if delivered_opinions:
+                _upsert_timeline_actor(client, obj.author, now_ts=now())
                 return answer("accepted", None, delivered_opinions, forwards=_timeline_reply_forwards(store, client, origin, event, obj, actor_ids))
             return answer("ignored", "not_followed")
         rate = int(client_store.get_reading_settings(conn)["mention_rate_per_hour"])
@@ -2014,6 +2070,11 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                 if moderation.limit_hides(conn, client, account_id=account_id, author_iri=parent.author.iri) or blocks_store.is_actor_blocked(client, account_id, parent.author.iri):
                     break
                 client_store.upsert_timeline_item(client, account_id=account_id, item=parent.model_dump(mode="json"), announced_by=None, in_timeline=False, now=now())
+                _upsert_timeline_actor(client, parent.author, now_ts=now())
+        if made or delivered_opinions:
+            _upsert_timeline_actor(client, obj.author, now_ts=now())
+            if event.announced_by is not None:
+                _upsert_timeline_actor(client, event.announced_by, now_ts=now())
         if new_mentions:
             # The label is the handle of the author when the object gives it: an actor of this server (RD30) has a number in its address, not a name.
             notification_events.ap_mention(settings.db_file, account_ids=new_mentions, actor_iri=obj.author.iri, actor_label=(obj.author.handle or "").lstrip("@") or None)
@@ -2154,6 +2215,46 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         _log.info("outbox task %s (%s): %s%s", task.id, task.kind, task.status, "" if task.error_code is None else f" ({task.error_code})")
         return _json(OutboxAckResponse(id=task.id, status=task.status))
 
+    def _has_remote_actors_table(client: Any) -> bool:
+        return client.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='federation_remote_actors'").fetchone() is not None
+
+    def _upsert_inbox_actor(client: Any, actor: InboxActor, *, now_ts: float) -> None:
+        if not _has_remote_actors_table(client):
+            return
+        prof = actor.profile
+        actors_store.upsert_remote_actor(
+            client,
+            actor.iri,
+            handle=prof.handle if prof is not None else None,
+            name=prof.name if prof is not None else None,
+            actor_type=prof.actor_type if prof is not None else None,
+            url=prof.url if prof is not None else None,
+            icon_url=prof.icon if prof is not None else None,
+            image_url=prof.image if prof is not None else None,
+            locked=prof.locked if prof is not None else None,
+            indexable=prof.indexable if prof is not None else None,
+            inbox_iri=actor.inbox,
+            shared_inbox_iri=actor.shared_inbox,
+            full_fetch=False,
+            now=now_ts,
+        )
+
+    def _upsert_timeline_actor(client: Any, actor: TimelineActor, *, now_ts: float) -> None:
+        if not _has_remote_actors_table(client):
+            return
+        actors_store.upsert_remote_actor(
+            client,
+            actor.iri,
+            handle=actor.handle,
+            name=actor.name,
+            actor_type=actor.type,
+            url=actor.url,
+            icon_url=actor.icon,
+            locked=actor.locked,
+            full_fetch=False,
+            now=now_ts,
+        )
+
     def _client() -> Any:
         return client_db.connect_client_existing(client_db.client_db_path(settings.db_file))
 
@@ -2253,6 +2354,23 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                         a = body.actor
                         if client_store.resolve_following(client, task.ref_id, actor_iri=a.iri, actor_type=a.type, inbox_iri=a.inbox, shared_inbox_iri=a.shared_inbox, display_name=a.name, now=now()):
                             followed_host = federation_store.iri_host(a.iri)
+                            if _has_remote_actors_table(client):
+                                actors_store.upsert_remote_actor(
+                                    client,
+                                    a.iri,
+                                    handle=a.handle,
+                                    name=a.name,
+                                    actor_type=a.type,
+                                    url=a.url,
+                                    icon_url=a.icon,
+                                    image_url=a.image,
+                                    locked=a.locked,
+                                    indexable=a.indexable,
+                                    inbox_iri=a.inbox,
+                                    shared_inbox_iri=a.shared_inbox,
+                                    full_fetch=False,
+                                    now=now(),
+                                )
                         else:
                             result, code = "rejected", "already_following"
                     elif result == "handed_off":
@@ -2265,6 +2383,23 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                     blocks_store.resolve_block(client, task.ref_id, actor_iri=a.iri, display_name=a.name)
                     blocks_store.cleanup_blocked_following(client, account_id=task.account_id, actor_iri=a.iri, now=now(), enqueue_undo=True)
                     block_actor_iri = a.iri
+                    if _has_remote_actors_table(client):
+                        actors_store.upsert_remote_actor(
+                            client,
+                            a.iri,
+                            handle=a.handle,
+                            name=a.name,
+                            actor_type=a.type,
+                            url=a.url,
+                            icon_url=a.icon,
+                            image_url=a.image,
+                            locked=a.locked,
+                            indexable=a.indexable,
+                            inbox_iri=a.inbox,
+                            shared_inbox_iri=a.shared_inbox,
+                            full_fetch=False,
+                            now=now(),
+                        )
                 task = client_store.ack_client_task(client, task.id, result=result, error_code=code, now=now())
                 client.commit()
             finally:
@@ -2350,8 +2485,11 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                     return refuse("context_fetch_off")
                 # The same rules as for a ``Create`` (Section 6.2): a permitted remote address, no blocked domain for the author and the object host, and the size limits. The limit of one task applies to each request.
                 # The severity ``limit``: a context item of an author that the account does not follow is not stored (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.3).
-                permitted = [obj.model_dump(mode="json") for obj in body.objects[: int(reading["context_max_items"])] if _object_refusal(store.conn, origin, obj) is None and not moderation.limit_hides(store.conn, client, account_id=task.account_id, author_iri=obj.author.iri)]
+                permitted_objs = [obj for obj in body.objects[: int(reading["context_max_items"])] if _object_refusal(store.conn, origin, obj) is None and not moderation.limit_hides(store.conn, client, account_id=task.account_id, author_iri=obj.author.iri)]
+                permitted = [obj.model_dump(mode="json") for obj in permitted_objs]
                 stored, linked = client_store.store_context_objects(client, account_id=task.account_id, item_id=task.ref_id, objects=permitted, now=now())
+                for obj in permitted_objs:
+                    _upsert_timeline_actor(client, obj.author, now_ts=now())
                 client.commit()
                 return ContextObjectsResponse(decision="accepted", reason=None, stored=stored, refused=len(body.objects) - linked)
             finally:

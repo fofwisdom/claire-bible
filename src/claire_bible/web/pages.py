@@ -369,6 +369,43 @@ def _render_syndication_bundle(bundle_html: str, settings: Any = None, *, includ
     else:
         api_provider_available = False
 
+    kb_number: str | None = None
+    if theme is not None and getattr(theme, "is_shared", False) and getattr(theme, "number", None) is not None:
+        from claire.core import ids
+
+        kb_number = ids.format_public_id(int(theme.number))
+    console_bootstrap = {
+        "area": "syndication",
+        "section": "syndication",
+        "is_admin": bool(is_admin_viewer),
+        "embedded_in_syndication": True,
+        "kb_number": kb_number,
+    }
+    console_bootstrap_json = _json.dumps(console_bootstrap, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    admin_panels_html = ""
+    admin_scripts_html = ""
+    if is_admin_viewer:
+        from claire.api.accounts_routes.console_ui import console_host
+
+        oversight_host = console_host(
+            "admin-kb-host",
+            panel_host="admin:kb",
+            outer_id="admin-kb-card",
+            attrs={"aria-label": t("console.section.moderation.kb.title")},
+        )
+        themes_host = console_host(
+            "admin-themes-host",
+            loading_text=t("console.common.loading"),
+            panel_host="admin:themes",
+            outer_id="admin-themes-card",
+            attrs={"aria-label": t("console.section.moderation.themes.title")},
+        )
+        admin_panels_html = (
+            f'<section id="mediate-oversight-panel" class="synd-embedded-console console-shell" hidden>{oversight_host}</section>'
+            f'<section id="mediate-themes-panel" class="synd-embedded-console console-shell" hidden>{themes_host}</section>'
+        )
+        admin_scripts_html = '<script src="/static/js/console_admin.js" defer></script>'
+
     return with_root_time_zone(_bible_pages.render_syndication_page(
         bundle_html,
         base_url=base_url,
@@ -379,10 +416,13 @@ def _render_syndication_bundle(bundle_html: str, settings: Any = None, *, includ
         safe_scope=safe_scope,
         themes_json_safe=themes_json_safe,
         storage_key=storage_key,
-        catalog_json=browser_catalog_json(),
+        catalog_json=browser_catalog_json(scope="console_admin" if is_admin_viewer else "console"),
         home_url=home_url,
         is_admin_viewer=is_admin_viewer,
         api_provider_available=api_provider_available,
+        console_bootstrap_json=console_bootstrap_json,
+        admin_panels_html=admin_panels_html,
+        admin_scripts_html=admin_scripts_html,
     ))
 
 

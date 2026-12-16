@@ -205,6 +205,8 @@ def _client_account_federation(client: sqlite3.Connection, match: HostMatch, res
     deleted["reactions"] += _client_reactions(client, match, apply=apply)
     deleted["quote_authorizations"] += _quote_authorizations(client, match, apply=apply)
     deleted["notifications"] += _notifications(client, match, apply=apply)
+    if apply and _has_table(client, "federation_remote_actors"):
+        _delete_rowids(client, "federation_remote_actors", _rowids(client, "federation_remote_actors", ("actor_iri",), match), apply=True)
     count, keys, size = _media(client, match, item_media, apply=apply)
     deleted["media_entries"] += count
     result.media_store_keys.extend(keys)

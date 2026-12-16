@@ -89,13 +89,14 @@ def test_e2e_regenerate_lifecycle(tmp_path: Path, monkeypatch):
     assert "[focus:" not in detail_content
     conn.close()
 
-    # Step 3: WebUI API endpoint /document/regenerate (Summary component only)
+    # Step 3: WebUI API endpoint /regenerate (Summary component only; retired /document/regenerate returns 404)
     owner_headers = bearer_headers(db_file, scope="owner")
     app = create_app(settings)
     client = TestClient(app, base_url=settings.public_url)
 
+    assert client.post("/document/regenerate", json={"target": doc_id, "component": "summary", "dry_run": False}, headers=owner_headers).status_code == 404
     res_summ = client.post(
-        "/document/regenerate",
+        "/regenerate",
         json={"target": doc_id, "component": "summary", "dry_run": False},
         headers=owner_headers,
     )

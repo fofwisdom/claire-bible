@@ -214,7 +214,7 @@ def test_single_mode_hides_member_key_routes_and_keeps_admin_routes(settings: _S
         assert client.request("POST", "/api/me/provider-keys/verify", session=sess, json={"provider": "gemini"}).status_code == 404
         assert client.request("DELETE", "/api/me/provider-keys", session=sess).status_code == 404
         legacy = client.request("GET", "/me", session=_session(settings, member))
-        assert legacy.status_code == 302 and legacy.headers["location"] == "/account/profile"
+        assert legacy.status_code == 404
         page = client.request("GET", "/account/providers", session=_session(settings, member))
         assert page.status_code == 200 and 'data-keys-mode="unavailable"' in page.text
         assert "My API keys" not in page.text and "/admin/" not in page.text
@@ -260,7 +260,7 @@ def test_admin_registers_personal_key_and_anonymous_gets_404(env, verify_calls):
     # readonly 세션은 owner 경로에 닿지 않는다.
     for ro in (_session(env.settings, env.a, scope="readonly"), _session(env.settings, 1, scope="readonly")):
         assert c.request("GET", "/api/me/provider-keys", session=ro).status_code in {401, 403, 404}
-    assert c.request("GET", "/me", session=admin).headers["location"] == "/account/profile"
+    assert c.request("GET", "/me", session=admin).status_code == 404
     c.assert_never_leaked(CANARY)
 
 

@@ -125,7 +125,7 @@ def test_cli_regenerate_dry_run_and_apply(tmp_path: Path, monkeypatch, capsys):
 
 
 def test_api_regenerate_and_stream(tmp_path: Path, monkeypatch):
-    """Test API endpoints /regenerate, /document/regenerate, and /regenerate-stream."""
+    """Test API endpoints /regenerate and /regenerate-stream (and confirm retired /document/regenerate returns 404)."""
     db_file = tmp_path / "claire_api.db"
     vault_dir = tmp_path / "vault"
     data_dir = tmp_path / "data"
@@ -192,9 +192,14 @@ def test_api_regenerate_and_stream(tmp_path: Path, monkeypatch):
     assert d_dry.get("dry_run") is True
     assert d_dry.get("count") == 1
 
-    # 3. Owner apply via /document/regenerate
-    res_app = client.post(
+    # 3. Owner apply via /regenerate (retired /document/regenerate returns 404)
+    assert client.post(
         "/document/regenerate",
+        json={"target": doc_id, "component": "summary", "dry_run": False},
+        headers=owner_headers,
+    ).status_code == 404
+    res_app = client.post(
+        "/regenerate",
         json={"target": doc_id, "component": "summary", "dry_run": False},
         headers=owner_headers,
     )

@@ -33,7 +33,7 @@ import { AlwaysOnSampler, BasicTracerProvider, SimpleSpanProcessor } from "@open
 import { Accept, Activity, Add, type Actor, Announce, Application, Article, Block, Create, CryptographicKey, Delete, Flag, Follow, getTypeId, isActor, LanguageString, Mention, Move, Note, PUBLIC_COLLECTION, type Recipient, Reject, Remove, Tombstone, Undo, Update } from "@fedify/fedify/vocab";
 import { getUserAgent, preloadedContexts } from "@fedify/vocab-runtime";
 import "./claire_contexts.ts";
-import { type ClientTask, type HeartbeatLoops, type InboxDecision, type InboxEvent, InternalApiError, type KnowledgeActivityResult, type KnowledgeSelfCheck, type ProbeAnswer, type PublicSelfCheck, SERVER_ACTOR_ID, type ServerConfig, type InternalApi, type OutboxTask, type ResolvedActor, type Traffic, type TimelineEvent, type TimelineNotice, type TimelineObject, NonceCache, verifyInternalRequest } from "./internal_api.ts";
+import { type ActorProfileSummary, type ClientTask, type HeartbeatLoops, type InboxActor, type InboxDecision, type InboxEvent, InternalApiError, type KnowledgeActivityResult, type KnowledgeSelfCheck, type ProbeAnswer, type PublicSelfCheck, SERVER_ACTOR_ID, type ServerConfig, type InternalApi, type OutboxTask, type ResolvedActor, type Traffic, type TimelineActor, type TimelineEvent, type TimelineNotice, type TimelineObject, NonceCache, verifyInternalRequest } from "./internal_api.ts";
 import { buildPerson, instant, PUBLIC_ID, SERVER_ACTOR_USERNAME } from "./actors.ts";
 import { articleUri, buildArticle } from "./objects.ts";
 import { OUTBOX_PAGE_SIZE } from "./collections.ts";
@@ -47,11 +47,11 @@ import { createKeyAddressCheck, KeyAddressNotice } from "./key_address.ts";
 import { ACCOUNT_SIGNER_PREFIX, KB_ACTOR_PATH, KNOWLEDGE_COLLECTION_PATHS, type KnowledgeDeliveryCounters, type KnowledgeDeliveryDeps, knowledgeDocumentOf, KNOWLEDGE_OUTBOX_BATCH, KNOWLEDGE_READ_BATCH, type KnowledgeReadCounters, privateNetworkAddressCheck, processKnowledgeOutbox, processKnowledgeReads, processRemoteReads, SERVER_SIGNER } from "./knowledge.ts";
 import { discoverHosts, parseDiscoverTarget } from "./discover.ts";
 import { type DnsResolver, PRIVATE_BLOCKED_FLUSH_MS, PrivateBlockedCollector, type PrivateNetworkPolicy } from "./private_network.ts";
-import { actorProfile, actorType, captureFetchedDocuments, isPost, isPublic, type LoadOptions, localMentions, noFetch, normalObject, type Post } from "./timeline.ts";
+import { actorProfile, actorSummary, actorType, captureFetchedDocuments, isPost, isPublic, type LoadOptions, localMentions, noFetch, normalObject, type Post, timelineActorProfile } from "./timeline.ts";
 // Outbound interactions (contract 1.6, unit FP4-9).
 import { Object as ASObject } from "@fedify/fedify/vocab";
 import { actorAddressHost, buildNote, handOffInteraction, knownMentions, SERVER_UNAVAILABLE, withNoteAttachmentMetadata } from "./notes.ts";
-import { compatibleActorId, compatibleActorSubId, compatibleObjectId, type DidKeyMaterial, didKeyMaterialFromPair, haveSameAuthority, httpHostOf, isSupportedApUrl, parseGatewayPath, portableDidOf, samePortableOrHttpId, signIfPortable, signJsonLdMap, signWithExtensionJsonLd } from "./portable.ts";
+import { compatibleActorId, compatibleActorSubId, compatibleObjectId, type DidKeyMaterial, didKeyMaterialFromPair, haveSameAuthority, httpHostOf, isSupportedApUrl, parseApUrl, parseGatewayPath, portableDidOf, samePortableOrHttpId, signIfPortable, signJsonLdMap, signWithExtensionJsonLd } from "./portable.ts";
 // Quotes (contract 1.7, unit FP4-9Q).
 import { quoteEventOf } from "./quotes.ts";
 import { renditionFields, withRenditionFields } from "./renditions.ts";
@@ -266,6 +266,23 @@ function extractEmbeddedBlurhashObject(body: Uint8Array): { key: string; rawObje
   }
 }
 
+interface PortableObjectReplyTarget {
+  type: "Accept" | "Reject";
+  document: Record<string, unknown>;
+  idUrl: URL;
+  actorUrl: URL;
+  objUrl: URL;
+  recipient: string | null;
+  gatewayDid: string | null;
+}
+
+function parseNonPortableHttpUrl(raw: unknown): URL | null {
+  if (typeof raw !== "string" || !URL.canParse(raw)) return null;
+  const url = new URL(raw);
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  return portableDidOf(url) === null ? url : null;
+}
+
 export class Sidecar {
   readonly #api: InternalApi;
   readonly #kv: KvStore;
@@ -438,7 +455,10 @@ export class Sidecar {
     }
     const params = new URL(request.url).searchParams;
     const actor = params.get("actor") ?? "";
-    if (!PUBLIC_ID.test(actor)) return text(400, "Missing or bad actor parameter");
+    if (actor !== SERVER_ACTOR_ID && !PUBLIC_ID.test(actor)) return text(400, "Missing or bad actor parameter");
+    const skipCountsParam = params.get("skip_counts");
+    if (skipCountsParam !== null && skipCountsParam !== "0" && skipCountsParam !== "1") return text(400, "Missing or bad skip_counts parameter");
+    const skipCounts = skipCountsParam === "1";
     try {
       const config = await this.config();
       const target = lookupTarget(params.get("target") ?? "", config.canonical_origin);
@@ -447,7 +467,7 @@ export class Sidecar {
       // An account without a key is not an actor. Fedify gives a loader without a signature for it (`getDocumentLoader` does not throw), so the keys are checked here.
       if ((await ctx.getActorKeyPairs(actor)).length === 0) return notFound();
       const deps = { ctx, documentLoader: await ctx.getDocumentLoader({ identifier: actor }), contextLoader: ctx.contextLoader, isBlocked: (host: string) => this.isBlocked(host), isUnavailable: (host: string) => this.isUnavailable(host) };
-      return new Response(JSON.stringify(await fediverseLookup(deps, target)), { status: 200, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+      return new Response(JSON.stringify(await fediverseLookup(deps, target, { skipCounts })), { status: 200, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
     } catch (error) {
       // The config, the keys, or the rules for other servers did not come from Claire.
       logError(`internal federation API is not available: ${(error as Error).name}: ${(error as Error).message}`);
@@ -571,6 +591,14 @@ export class Sidecar {
     if (inbox && body !== null) {
       const activity = knowledgeDocumentOf(body);
       if (activity !== null) return await this.#knowledgeInbox(clean, config, path, activity, blocked, body);
+      let portableReply: PortableObjectReplyTarget | null = null;
+      try {
+        portableReply = await this.#portableObjectReplyTarget(clean, config, body);
+      } catch (error) {
+        logError(`internal federation API is not available: ${(error as Error).name}: ${(error as Error).message}`);
+        return text(503, "Service Unavailable", { "retry-after": "5" });
+      }
+      if (portableReply !== null) return await this.#portableObjectReplyInbox(clean, config, path, portableReply, blocked, body);
       if (hasUnsignedRfc9421Digest(request.method, headers)) {
         this.#traffic.inboundRejected();
         const fields = activityFields(body);
@@ -1242,6 +1270,83 @@ export class Sidecar {
     }
   }
 
+  // Detects HTTP-signed Accept/Reject responses (such as Mastodon replies to Follow or QuoteRequest) whose embedded object is an unsigned JSON map with a local portable ID, which Fedify 2.4.6 rejects with 401 compound proof failure.
+  async #portableObjectReplyTarget(request: Request, config: ServerConfig, body: Uint8Array): Promise<PortableObjectReplyTarget | null> {
+    const cleanPath = new URL(request.url).pathname;
+    let recipient: string | null = null;
+    let gatewayDid: string | null = null;
+    if (cleanPath !== "/ap/inbox") {
+      const gateway = parseGatewayPath(cleanPath);
+      const innerPath = gateway !== null ? gateway.path : cleanPath;
+      const actorMatch = /^\/ap\/actors\/([^/]+)\/inbox$/.exec(innerPath);
+      if (actorMatch === null) return null;
+      try {
+        recipient = decodeURIComponent(actorMatch[1]);
+      } catch {
+        return null;
+      }
+      gatewayDid = gateway?.did ?? null;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(new TextDecoder().decode(body));
+    } catch {
+      return null;
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
+    const document = parsed as Record<string, unknown>;
+    if (document.type !== "Accept" && document.type !== "Reject") return null;
+    const idUrl = parseNonPortableHttpUrl(document.id);
+    const actorUrl = parseNonPortableHttpUrl(document.actor);
+    if (idUrl === null || actorUrl === null) return null;
+    const obj = document.object;
+    if (typeof obj !== "object" || obj === null || Array.isArray(obj)) return null;
+    const objRecord = obj as Record<string, unknown>;
+    if ("proof" in objRecord || typeof objRecord.id !== "string") return null;
+    const objUrl = parseApUrl(objRecord.id);
+    if (objUrl === null || portableDidOf(objUrl) === null) return null;
+    if (!(await this.#ownsObjectIri(objUrl, config.canonical_origin))) return null;
+    return { type: document.type, document, idUrl, actorUrl, objUrl, recipient, gatewayDid };
+  }
+
+  async #portableObjectReplyInbox(request: Request, config: ServerConfig, path: string, target: PortableObjectReplyTarget, blocked: boolean, body: Uint8Array): Promise<Response> {
+    const signer = await this.#requestSigner(request, config, { inbox: inboxKindOf(path), type: target.type, body });
+    if (signer === null) return text(401, "Failed to verify the request signature.");
+    if (!samePortableOrHttpId(new URL(signer), target.actorUrl)) {
+      this.#traffic.inboundRejected();
+      this.diagnostics.inboundRejected({ host: keyIdHost(request.headers) ?? actorHost(body), inbox: inboxKindOf(path), type: target.type, reason: "signer_actor_mismatch", signature: signatureForm(request.headers) }, target.idUrl.href.slice(0, 512));
+      return text(401, "Failed to verify the request signature.");
+    }
+    try {
+      if (blocked || await this.isBlocked(new URL(signer).hostname)) {
+        this.counters.blocked += 1;
+        this.#recordDecision({ host: new URL(signer).hostname, inbox: inboxKindOf(path), type: target.type, decision: "blocked", reason: "blocked_domain", recipient: target.recipient }, target.objUrl.href);
+        return text(403, "Forbidden");
+      }
+      if (target.recipient !== null) {
+        if (target.recipient === SERVER_ACTOR_ID) {
+          if (target.gatewayDid !== null) return notFound();
+        } else {
+          if (!PUBLIC_ID.test(target.recipient)) return notFound();
+          const actorRecord = await this.#api.actor(target.recipient);
+          if (actorRecord === null || (target.gatewayDid !== null && actorRecord.portable_did !== target.gatewayDid)) return notFound();
+        }
+      }
+      const fed = await this.#federationFor(config);
+      const baseCtx = fed.createContext(new URL(config.canonical_origin), undefined);
+      const normalized = { "@context": target.document["@context"] ?? AS2_CONTEXT, ...target.document, object: target.objUrl.href };
+      const parsedActivity = await (target.type === "Accept" ? Accept : Reject).fromJsonLd(normalized, { contextLoader: baseCtx.contextLoader }).catch(() => null);
+      if (parsedActivity === null) return text(400, "Invalid activity");
+      const documentLoader = await baseCtx.getDocumentLoader({ identifier: target.recipient ?? SERVER_ACTOR_ID });
+      const inboxCtx = Object.assign(baseCtx, { recipient: target.recipient, documentLoader, forwardActivity: () => Promise.resolve() }) as unknown as InboxContext<void>;
+      await this.#onActivity(inboxCtx, parsedActivity);
+      return new Response(null, { status: 202 });
+    } catch (error) {
+      logError(`portable reply inbox failed: ${(error as Error).name}: ${(error as Error).message}`);
+      return text(503, "Service Unavailable", { "retry-after": "5" });
+    }
+  }
+
   // The body of a rendition (contract 1.20, phase E4b): the sidecar verifies the HTTP signature, and Claire answers only the server actor of another Claire server (KS1). Each refusal is the same 404.
   async #renditionBody(request: Request, config: ServerConfig, publicId: string): Promise<Response> {
     return await this.#signedDocument(request, config, (signer) => this.#api.renditionBody(publicId, signer));
@@ -1625,29 +1730,42 @@ export class Sidecar {
     const hosts = [remote.id, remote.inboxId, remote.endpoints?.sharedInbox ?? null].filter((url): url is URL => url !== null).map((url) => httpHostOf(url)).filter((host): host is string => host !== null);
     for (const host of hosts) if (await this.isBlocked(host)) return await reject("blocked_domain");
     if (await this.#inboxUnavailable(remote)) return await reject(SERVER_UNAVAILABLE);
-    const resolveActor = (): ResolvedActor | null => {
-      const typeId = getTypeId(remote);
-      const type = typeId.hash.slice(1) || typeId.href.split("#").pop() || "";
-      if (!["Person", "Group", "Service", "Application", "Organization"].includes(type)) return null;
-      const name = remote.name?.toString() ?? null;
-      return { iri: remote.id!.href, type: type as ResolvedActor["type"], inbox: remote.inboxId!.href, shared_inbox: remote.endpoints?.sharedInbox?.href ?? null, name: name === null ? null : name.slice(0, 512) };
+    const resolveActor = async (): Promise<ResolvedActor | null> => {
+      const summary = await actorSummary(remote, ctx.contextLoader);
+      if (summary === null || summary.type === null) return null;
+      return {
+        iri: summary.iri,
+        type: summary.type,
+        inbox: remote.inboxId!.href,
+        shared_inbox: remote.endpoints?.sharedInbox?.href ?? null,
+        name: summary.name,
+        handle: summary.handle,
+        url: summary.url,
+        icon: summary.icon,
+        image: summary.image,
+        locked: summary.locked,
+        indexable: summary.indexable,
+      };
     };
     if (task.kind === "follow") {
       if (task.following_id === null) return await reject("no_following_id");
-      const resolved = resolveActor();
+      const resolved = await resolveActor();
       if (resolved === null) return await reject("unsupported_actor_type");
       const follow = await signIfPortable(new Follow({ id: new URL(`#follows/${task.following_id}`, actorUri), actor: actorUri, object: remote.id }), didKey, ctx.contextLoader);
+      // Persist actor_iri and check already_following/blocked_domain in Claire before sending so an immediate remote Accept cannot race ahead of ackClientTask.
+      const ackStatus = await this.#api.ackClientTask(task.id, "handed_off", null, resolved);
+      if (ackStatus !== "handed_off") return "rejected";
       await ctx.sendActivity(sender, remote, follow);
-      await this.#api.ackClientTask(task.id, "handed_off", null, resolved);
       return "handed_off";
     }
     if (task.kind === "block") {
-      const resolved = resolveActor();
+      const resolved = await resolveActor();
       if (resolved === null) return await reject("unsupported_actor_type");
       const blockId = new URL(task.following_id === null ? `#client-tasks/${task.id}/block` : `#blocks/${task.following_id}`, actorUri);
       const block = await signIfPortable(new Block({ id: blockId, actor: actorUri, to: remote.id, object: remote.id }), didKey, ctx.contextLoader);
+      const ackStatus = await this.#api.ackClientTask(task.id, "handed_off", null, resolved);
+      if (ackStatus !== "handed_off") return "rejected";
       await ctx.sendActivity(sender, remote, block);
-      await this.#api.ackClientTask(task.id, "handed_off", null, resolved);
       return "handed_off";
     }
     let activity: Activity;
@@ -1770,7 +1888,18 @@ export class Sidecar {
       }
     }
     const recipient = ctx.recipient !== null && PUBLIC_ID.test(ctx.recipient) ? ctx.recipient : null;
-    const remote = { iri: actor.id.href, inbox: actor.inboxId.href, shared_inbox: actor.endpoints?.sharedInbox?.href ?? null };
+    const summary = await actorSummary(actor, ctx.contextLoader);
+    const profile: ActorProfileSummary | null = summary === null ? null : {
+      handle: summary.handle,
+      name: summary.name,
+      actor_type: summary.type,
+      url: summary.url,
+      icon: summary.icon,
+      image: summary.image,
+      locked: summary.locked,
+      indexable: summary.indexable,
+    };
+    const remote: InboxActor = { iri: actor.id.href, inbox: actor.inboxId.href, shared_inbox: actor.endpoints?.sharedInbox?.href ?? null, profile };
     this.diagnostics.noteSharedInbox(remote.shared_inbox);
     // Fedify verified the activity with one of the mechanisms that the activity has. The value names the strongest one that is present.
     const verifiedBy = "proof" in document ? "object-integrity-proof" : "signature" in document ? "ld-signature" : "http-signature";
@@ -1995,7 +2124,7 @@ export class Sidecar {
       return "dropped";
     }
     if (!isPublic(object)) return { ...without(type, false), object_iri: object.id.href, mentioned, in_reply_to: inReplyTo };
-    const selfProfile = actorProfile(actor);
+    const selfProfile = await timelineActorProfile(actor, ctx.contextLoader);
     if (selfProfile === null) return drop("the actor has no ID");
     let author = selfProfile;
     if (type === "Announce") {
@@ -2023,9 +2152,9 @@ export class Sidecar {
   }
 
   // The profile of the author of an object. When the actor document is not available, the profile has the ID only.
-  async #authorProfile(object: Post, load: LoadOptions & { suppressError: true }): Promise<{ iri: string; name: string | null; handle: string | null }> {
+  async #authorProfile(object: Post, load: LoadOptions & { suppressError: true }): Promise<TimelineActor> {
     const fetched = await object.getAttribution(load);
-    const profile = fetched !== null && fetched.id !== null && object.attributionId !== null && samePortableOrHttpId(fetched.id, object.attributionId) ? actorProfile(fetched) : null;
+    const profile = fetched !== null && fetched.id !== null && object.attributionId !== null && samePortableOrHttpId(fetched.id, object.attributionId) ? await timelineActorProfile(fetched, load.contextLoader) : null;
     return profile ?? { iri: object.attributionId!.href, name: null, handle: null };
   }
 

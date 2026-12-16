@@ -308,8 +308,8 @@ test('network-mode / renders workspace CTA and matches workspace header bar geom
     await expect(page.locator('#syndlink')).toHaveCount(0);
     await expect(page.locator('header.appbar a[href="/login"]')).toHaveCount(0);
     await expect(page.locator('#centertab-home')).toHaveAttribute('href', '/@curator_ada/');
-    await expect(page.locator('#centertab-reader')).toHaveAttribute('href', '/@curator_ada/?view=reader');
-    await expect(page.locator('#centertab-graph')).toHaveAttribute('href', '/@curator_ada/?view=graph');
+    await expect(page.locator('#centertab-reader')).toHaveAttribute('href', '/@curator_ada/read');
+    await expect(page.locator('#centertab-graph')).toHaveAttribute('href', '/@curator_ada/graph');
     await expect(page.locator('#centertab-syndication')).toHaveAttribute('href', '/syndication');
     await expect(page.locator('#addbtn')).toBeVisible();
     await expect(page.locator('#pop-hamburger-menu #menu-logout-form[action="/logout"]')).toBeAttached();
@@ -337,7 +337,7 @@ test('network-mode / renders workspace CTA and matches workspace header bar geom
 
     // Clicking #centertab-graph from / opens workspace directly in graph view.
     await page.locator('#centertab-graph').click();
-    await expect(page).toHaveURL(/\/@curator_ada\/\?view=graph$/);
+    await expect(page).toHaveURL(/\/@curator_ada\/graph$/);
     await expect(page.locator('body')).toHaveAttribute('data-center-view', 'graph');
     await expect(page.locator('header.appbar a.brand')).toHaveAttribute('href', '/');
     const wsBarMetrics = await measureHeader();

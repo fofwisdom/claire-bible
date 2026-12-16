@@ -35,7 +35,8 @@
     else text = t("kb.dlg.preview_real", { kept: preview.kept, dropped: preview.dropped });
     var html = '<span class="claire-hint" data-contrib-preview="' + esc(docId) + '" data-preview-state="' + (preview.refusal ? "refused" : "go") + '"' + (preview.refusal ? ' data-preview-refusal="' + esc(preview.refusal) + '"' : "") + ">" + esc(text) + "</span>";
     if (!preview.refusal && preview.dropped > 0) {
-      var openHref = (homeHref || "/") + "?doc=" + encodeURIComponent(docId);
+      var baseHome = String(homeHref || "/").replace(/\/+$/, "") + "/";
+      var openHref = baseHome + "read/" + encodeURIComponent(docId);
       html += '<div class="claire-note warn" data-projection-notice="' + esc(docId) + '" style="margin-top:4px">' +
         '<span>' + esc(t("kb.dlg.preview_projection_notice", { dropped: preview.dropped })) + '</span>' +
         '<a class="claire-btn sec claire-btn-sm" href="' + esc(openHref) + '">' + esc(t("kb.dlg.preview_open_doc")) + "</a></div>";
@@ -1031,7 +1032,7 @@
     } else if (!archived && membership.state !== "banned") {
       h += '<button type="button" class="claire-btn pri' + small + '" data-kb-act="join">' + esc(t(kb.join_policy === "open" ? "kb.pub.kb_join" : "kb.pub.kb_join_request")) + "</button>";
     }
-    if ((opts && opts.isAdmin) || membership.role === "moderator" || membership.role === "collaborator") h += '<a class="claire-btn sec' + small + '" href="/moderation/kb/' + esc(encodeURIComponent(kb.number)) + '">' + esc(t("kb.pub.kb_review_manage")) + "</a>";
+    if ((opts && opts.isAdmin) || membership.role === "moderator" || membership.role === "collaborator") h += '<a class="claire-btn sec' + small + '" href="' + esc("/syndication?stage=contribute&tab=kb_manage&kb=" + encodeURIComponent(kb.number)) + '">' + esc(t("kb.pub.kb_review_manage")) + "</a>";
     return h;
   }
 

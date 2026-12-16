@@ -329,7 +329,7 @@ def test_platform_events_through_the_routes(world):
     # Join request: the people managers of the knowledge base (the moderator ann and the admin), not the requester.
     assert client.post(f"{world.base}/membership", headers=world.bearer["ben"]).status_code == 201
     assert client.post(f"{world.base}/membership", headers=world.bearer["cho"]).status_code == 201
-    expected = [("kb_join_request", f"/moderation/kb/{number}?tab=people", 2)]
+    expected = [("kb_join_request", f"/syndication?stage=contribute&tab=kb_manage&kb={number}&subtab=people", 2)]
     assert _kinds(world, "ann") == expected and _kinds(world, "admin") == expected and _kinds(world, "ben") == []
     assert notifications.render(_rows(world, "ann")[0], "en")[1] == "2 join requests wait in Cities."
     # Approval: the requester.
@@ -371,7 +371,7 @@ def test_contribution_scan_and_decision_events(world):
     add(103, ACCOUNTS["cho"])
     add(104, None, "https://other.example/users/dana")
     assert events.scan_pending_contributions(world.db_file) == 3
-    queue = f"/moderation/kb/{number}?tab=queue"
+    queue = f"/syndication?stage=contribute&tab=kb_manage&kb={number}&subtab=queue"
     assert sorted(_kinds(world, "ann")) == [("kb_contribution_pending", queue, 2), ("kf_contribution_pending", queue, 1)]
     assert sorted(_kinds(world, "admin")) == sorted(_kinds(world, "ann")) and _kinds(world, "ben") == []
     remote = next(n for n in _rows(world, "ann") if n.kind == "kf_contribution_pending")
@@ -422,7 +422,7 @@ def test_alias_correction_auto_goes_to_the_editors_of_the_knowledge_base(world):
     events.alias_correction_auto(world.db_file, kb_id=personal, case_id=8)
     assert _kinds(world, "ben") == [("alias_correction_auto", "/settings/kb?tab=personal&case=8", 2)]
     events.alias_correction_auto(world.db_file, kb_id=world.kb["id"], case_id=9)
-    shared = ("alias_correction_auto", f"/moderation/kb/{world.kb['number']}?tab=settings&case=9", 1)
+    shared = ("alias_correction_auto", f"/syndication?stage=contribute&tab=kb_manage&kb={world.kb['number']}&subtab=settings&case=9", 1)
     assert _kinds(world, "ann") == [shared] and _kinds(world, "admin") == [shared] and _kinds(world, "cho") == []
     assert notifications.render(_rows(world, "ann")[0], "ko")[1] == "Cities에서 자동 교정이 별칭을 바꿨습니다."
     events.alias_correction_auto(world.db_file, kb_id=999999, case_id=1)  # no such knowledge base: logged, no exception
@@ -693,7 +693,8 @@ def test_settings_page_and_tab_query_pages_render(world):
     for kind in notifications.KINDS.values():
         assert (f'data-notify-kind="{kind.name}"' in html) == (kind.channel in notifications.CHANNELS)
     assert _request(world, headers, "GET", "/settings/kb?tab=subs").status_code == 200
-    assert _request(world, _session_of(world, "ann")[0], "GET", f"/moderation/kb/{world.kb['number']}?tab=people").status_code == 200
+    assert _request(world, _session_of(world, "ann")[0], "GET", f"/syndication?stage=contribute&tab=kb_manage&kb={world.kb['number']}&subtab=people").status_code == 200
+    assert _request(world, _session_of(world, "ann")[0], "GET", f"/moderation/kb/{world.kb['number']}?tab=people").status_code == 404
     worker = world.client.get("/sw.js").text
     assert "addEventListener('push'" in worker and "addEventListener('notificationclick'" in worker and "showNotification" in worker
 

@@ -82,13 +82,24 @@ function fixtureFollow(): Follow {
   return new Follow({ id: new URL(body.event_id), actor: new URL(body.actor.iri), object: new URL(body.object_iri) });
 }
 
+function withBobProfile(event: Record<string, unknown>): Record<string, unknown> {
+  const actor = event.actor as Record<string, unknown>;
+  return {
+    ...event,
+    actor: {
+      ...actor,
+      profile: { handle: "@bob@remote.example", name: null, actor_type: "Person", url: null, icon: null, image: null, locked: false, indexable: false },
+    },
+  };
+}
+
 Deno.test("a signed Follow gives an Accept that is signed with the key of the followed actor", async () => {
   const { fake, post, deliveries, loader, sidecar, restore } = await setup();
   try {
     const response = await post(`/ap/actors/${ALICE}/inbox`, fixtureFollow());
     assert.ok(response.status === 202 || response.status === 200, `status ${response.status}: ${response.text}`);
-    // The event is the request of the contract fixture, and the decision came from Claire.
-    assert.deepEqual(fake.events, [fixture("inbox_event_follow").request.body]);
+    // The event is the request of the contract fixture plus extracted actor profile metadata, and the decision came from Claire.
+    assert.deepEqual(fake.events, [withBobProfile(fixture("inbox_event_follow").request.body as Record<string, unknown>)]);
     assert.deepEqual(sidecar.counters, { accepted: 1, rejected: 0, ignored: 0, blocked: 0, dropped: 0 });
 
     assert.equal(deliveries.length, 1);
@@ -205,11 +216,11 @@ Deno.test("Undo(Follow) and Delete of the actor go to Claire with the fields of 
     const bob = new URL("https://remote.example/users/bob");
     const undo = new Undo({ id: new URL("https://remote.example/activities/124"), actor: bob, object: new Follow({ id: new URL("https://remote.example/activities/123"), actor: bob, object: new URL(`${ORIGIN}/ap/actors/${ALICE}`) }) });
     await post(`/ap/actors/${ALICE}/inbox`, undo);
-    assert.deepEqual(fake.events[0], fixture("inbox_event_undo_follow").request.body);
+    assert.deepEqual(fake.events[0], withBobProfile(fixture("inbox_event_undo_follow").request.body as Record<string, unknown>));
 
     // The shared inbox has no recipient.
     await post("/ap/inbox", new Delete({ id: new URL("https://remote.example/activities/125"), actor: bob, object: bob }));
-    assert.deepEqual(fake.events[1], fixture("inbox_event_delete_actor").request.body);
+    assert.deepEqual(fake.events[1], withBobProfile(fixture("inbox_event_delete_actor").request.body as Record<string, unknown>));
     assert.deepEqual(deliveries, []);
   } finally {
     restore();
@@ -381,7 +392,7 @@ Deno.test("an RFC 9421 signed Follow passes when TLS terminates at a proxy forwa
     const proxied = new Request(signed.url.replace(/^https:/, "http:"), { method: "POST", headers: signed.headers, body: await signed.arrayBuffer() });
     const response = await sidecar.handle(proxied);
     assert.equal(response.status, 202);
-    assert.deepEqual(fake.events, [fixture("inbox_event_follow").request.body]);
+    assert.deepEqual(fake.events, [withBobProfile(fixture("inbox_event_follow").request.body as Record<string, unknown>)]);
     assert.equal(deliveries.length, 1);
     assert.equal(deliveries[0].body.type, "Accept");
   } finally {

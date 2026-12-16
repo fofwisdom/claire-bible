@@ -144,22 +144,12 @@ def test_e2e_syndication_single_mode(p6_env):
         assert "authScope: 'owner'" in res_auth.text
         assert "Claire Bible — Syndication" in res_auth.text
 
-        # 3. Legacy preferences URLs are 302 redirects into the console (D4, §2.2)
+        # 3. Direct console routes work while retired /syndication/preferences and /me return 404.
         assert 'data-settings-path="/settings/reader"' in res_auth.text
-        res_prefs = client.get("/syndication/preferences", headers=headers, follow_redirects=False)
-        assert res_prefs.status_code == 302
-        assert res_prefs.headers["location"] == "/settings/reader"
-        for tab, target in (("idp", "/admin/idp"), ("userdb", "/admin/accounts"), ("feeds", "/settings/feeds")):
-            res_tab = client.get(f"/syndication/preferences?tab={tab}", headers=headers, follow_redirects=False)
-            assert res_tab.status_code == 302, tab
-            assert res_tab.headers["location"] == target, tab
-        for target in ("/settings/reader", "/admin/idp", "/admin/accounts"):
+        for retired in ("/syndication/preferences", "/syndication/preferences?tab=idp", "/syndication/preferences?tab=feeds", "/me"):
+            assert client.get(retired, headers=headers, follow_redirects=False).status_code == 404, retired
+        for target in ("/settings/reader", "/admin/idp", "/admin/accounts", "/account/profile"):
             assert client.get(target, headers=headers, follow_redirects=False).status_code == 200, target
-        res_me = client.get("/me", headers=headers, follow_redirects=False)
-        assert res_me.status_code == 302
-        assert res_me.headers["location"] == "/account/profile"
-        # Single mode: no @username anywhere in redirect targets (S9).
-        assert "@" not in res_prefs.headers["location"] + res_me.headers["location"]
 
         # 4. Readiness gate G8 in single mode
         conn = dbm.connect(settings.db_file)
@@ -241,47 +231,20 @@ def test_e2e_syndication_network_mode_isolation(p6_env):
         assert client.get("/syndication").status_code in (401, 404)
         assert client.get("/prototype/syndication").status_code in (401, 404)
 
-        # Entry links and legacy preferences redirects target root-mounted /settings/* (D1), never /@alice/settings.
+        # Entry links target root-mounted /settings/* (D1), never /@alice/settings; retired /syndication/preferences and /me return 404.
         assert 'data-settings-path="/settings/reader"' in res_root.text
         assert "/@alice/settings" not in res_root.text
         assert "/@alice/syndication" not in res_root.text
         alice_ref = str(alice_theme.number)
-        for tab, target in (
-            (None, "/settings/reader"),
-            ("reader", "/settings/reader"),
-            ("feeds", "/settings/feeds"),
-            ("tags", "/settings/tags"),
-            ("rules", "/settings/rules"),
-            ("opml", "/settings/opml"),
-            ("mcp", "/account/mcp"),
-            ("webmcp", "/account/webmcp"),
-            ("idp", "/account/profile"),
-            ("userdb", "/account/profile"),
-        ):
-            query = f"?tab={tab}" if tab is not None else ""
-            res_tab = client.get(f"/syndication/preferences{query}", headers=alice_headers, follow_redirects=False)
-            assert res_tab.status_code == 302, tab
-            assert res_tab.headers["location"] == target, tab
-            sep = "&" if query else "?"
-            res_theme = client.get(f"/syndication/preferences{query}{sep}kb={alice_ref}", headers=alice_headers, follow_redirects=False)
-            assert res_theme.status_code == 302, tab
-            expected = target if target == "/account/profile" else f"{target}?kb={alice_ref}"
-            assert res_theme.headers["location"] == expected, tab
         res_member_settings = client.get(f"/settings/feeds?kb={alice_ref}", headers=alice_headers, follow_redirects=False)
         assert res_member_settings.status_code == 200
         assert "/admin/" not in res_member_settings.text
         assert "/@alice/syndication" not in res_member_settings.text
         assert 'href="/syndication?kb=' in res_member_settings.text
-        # Unknown tab and a theme of another account fail closed with 404 (C1).
-        assert client.get("/syndication/preferences?tab=nope", headers=alice_headers, follow_redirects=False).status_code == 404
-        assert client.get(f"/syndication/preferences?kb={bob_theme.number}", headers=alice_headers, follow_redirects=False).status_code == 404
-        # A collaborator (Bob) and anonymous callers never see a redirect target.
-        bob_prefs = client.get("/syndication/preferences", headers={"Authorization": f"Bearer {bob_token}"}, follow_redirects=False)
-        assert bob_prefs.status_code in (401, 403, 404)
-        assert "location" not in bob_prefs.headers
-        assert client.get("/syndication/preferences", follow_redirects=False).status_code in (401, 404)
-        res_me = client.get("/me", headers=alice_headers, follow_redirects=False)
-        assert res_me.status_code == 302 and res_me.headers["location"] == "/account/profile"
+        for retired in ("/syndication/preferences", "/syndication/preferences?tab=feeds", "/me"):
+            assert client.get(retired, headers=alice_headers, follow_redirects=False).status_code == 404, retired
+            assert client.get(retired, headers={"Authorization": f"Bearer {bob_token}"}, follow_redirects=False).status_code == 404, retired
+            assert client.get(retired, follow_redirects=False).status_code == 404, retired
 
         # 2. Alice dispatches within her own theme at root /api/syndication/dispatch -> records dispatched_by_account_id=2
         dispatch_payload = {

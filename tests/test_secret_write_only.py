@@ -214,8 +214,7 @@ def test_canary_key_not_in_http_responses_and_headers(tmp_path: Path, mock_verif
         assert res_verify.status_code == 200
 
         res_me = tc.get("/me", headers=headers_member, follow_redirects=False)
-        assert res_me.status_code == 302
-        assert res_me.headers["location"] == "/account/profile"
+        assert res_me.status_code == 404
 
         res_account = tc.get("/account/profile", headers=headers_member, follow_redirects=False)
         assert res_account.status_code == 200

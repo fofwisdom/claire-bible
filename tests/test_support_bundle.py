@@ -534,19 +534,18 @@ def test_support_bundle_api_endpoints(tmp_path: Path):
 
     app = server.create_app(s)
     with TestClient(app, base_url=s.public_url) as client:
-        # 1. 인증 없는 POST /support/bundle -> 404 (Claire의 fail-closed 보안 설계)
-        res = client.post("/support/bundle", json={"days": 1})
-        assert res.status_code == 404
+        # 1. Retired POST /support/bundle returns 404; /api/support/bundles without auth also returns 404
+        assert client.post("/support/bundle", json={"days": 1}).status_code == 404
+        assert client.post("/support/bundle", headers=owner_headers, json={"days": 1}).status_code == 404
+        assert client.post("/api/support/bundles", json={"scope": "server", "days": 1}).status_code == 404
 
-
-        # 2. 정상 생성 POST /support/bundle (Owner 헤더)
-        res = client.post("/support/bundle", headers=owner_headers, json={"days": 1})
-        assert res.status_code == 200
-        data = res.json()
+        # 2. 정상 생성 POST /api/support/bundles (Owner 헤더)
+        res = client.post("/api/support/bundles", headers=owner_headers, json={"scope": "server", "days": 1})
+        assert res.status_code == 200, res.text
+        data = res.json()["bundle"]
         assert "bundle_id" in data
-        assert "token" in data
-        assert "download_url" in data
-        token = data["token"]
+        assert "link" in data
+        token = str(data["link"]).rsplit("/", 1)[-1]
 
         # telemetry.db의 단일 레코드가 유실되어도 SHA-256 sidecar로 다운로드한다.
         telemetry_conn = connect_telemetry(s.data_dir / "telemetry.db")
@@ -557,9 +556,9 @@ def test_support_bundle_api_endpoints(tmp_path: Path):
         telemetry_conn.close()
 
         # 3. 보관 기한 초과 days 요청 -> 400 Bad Request
-        res = client.post("/support/bundle", headers=owner_headers, json={"days": 40})
+        res = client.post("/api/support/bundles", headers=owner_headers, json={"scope": "server", "days": 40})
         assert res.status_code == 400
-        assert "cannot exceed telemetry retention limit" in res.json()["error"]
+        assert res.json()["error"] == "invalid_days"
 
         # 4. GET /support/bundle/{token} 정상 다운로드 (Public/Token 기반)
         res = client.get(f"/support/bundle/{token}")

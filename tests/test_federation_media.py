@@ -17,12 +17,15 @@ from starlette.testclient import TestClient
 from claire.api import federation_routes, server
 from claire.api.accounts_routes import federation_lookup
 from claire.api.federation_internal import AUDIENCE_FEDERATION_API, AUDIENCE_MEDIA_DAEMON, INTERNAL_PREFIX, NONCE_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, create_internal_federation_app, ensure_service_key, load_service_key, media_service_key_path, service_key_path, sign_request, signed_headers
-from claire.federation import media_daemon, media_images, portable
+from claire.federation import media_daemon, media_images, media_proxy, portable
 from claire.store import accounts as accounts_store
 from claire.store import client_db
 from claire.store import db as dbm
+from claire.store import federation_actors as actors_store
+from claire.store import federation_media as media_records
 from claire.store import federation_media_uploads as uploads_store
 from claire.store import federation_profile_media as profile_media_store
+from claire.store.media import get_media_store
 from tests.test_federation_console import ALPHA_PUBLIC_ID, PUBLIC_URL, _Client, _db, _isolate, _prepare, _session  # noqa: F401
 
 PROFILE_PATH = "/api/account/profile"
@@ -693,3 +696,65 @@ def test_e2e_hashlink_media_digests_and_streaming(env: Any, monkeypatch: pytest.
     assert poster_hl.status_code == 200 and poster_hl.headers["content-type"] == "image/jpeg" and poster_hl.content == poster_jpeg
     assert sc.call("GET", "/hashlink/not-a-valid-digest").status_code == 404
     assert sc.call("GET", f"/hashlink/{portable.sha256_multibase(b'missing')}").status_code == 404
+
+
+def test_orphan_hashes_keeps_remote_actor_icon_and_image_urls(tmp_path: Path) -> None:
+    """Verify federation_media.orphan_hashes preserves media referenced by cached remote actor icon_url and image_url."""
+    cpath = tmp_path / "client.db"
+    conn = client_db.connect_client_db(cpath)
+    try:
+        icon_url = "https://remote.example/media/avatar.png"
+        image_url = "https://remote.example/media/banner.png"
+        unused_url = "https://remote.example/media/unused.png"
+        media_records.register_urls(conn, [icon_url, image_url, unused_url], now=NOW)
+        actors_store.upsert_remote_actor(
+            conn,
+            "https://remote.example/users/carol",
+            icon_url=icon_url,
+            image_url=image_url,
+            full_fetch=True,
+            now=NOW,
+        )
+        conn.commit()
+        assert media_records.orphan_hashes(conn) == [media_records.url_hash(unused_url)]
+    finally:
+        conn.close()
+
+
+def test_remote_media_fallback_public_vs_owner_tokens(env: Any) -> None:
+    """Verify /media/remote/{url_hash} allows account_id=0 public tokens without a session while rejecting anonymous or mismatched owner tokens."""
+    import asyncio
+
+    raw = env.raw
+    remote_url = "https://remote.example/media/avatar-public.png"
+    url_hash = media_records.url_hash(remote_url)
+    img_bytes = _make_image_bytes("PNG", (32, 32), (10, 100, 200))
+
+    cpath = client_db.client_db_path(env.settings.db_file)
+    conn = client_db.connect_client_db(cpath)
+    try:
+        media_records.register_urls(conn, [remote_url], now=NOW)
+        media_records.set_result(conn, url_hash, state="stored", media_type="image/png", byte_size=len(img_bytes), now=NOW)
+        conn.commit()
+    finally:
+        conn.close()
+
+    asyncio.run(get_media_store(env.settings).put(media_records.store_key(url_hash), img_bytes, "image/png"))
+    sec_svc = getattr(env.settings, "secret_service", None)
+    public_tok = media_proxy.create_media_token(0, url_hash, secret_service=sec_svc)
+    alpha_tok = media_proxy.create_media_token(env.alpha, url_hash, secret_service=sec_svc)
+    beta_session = _session(env.settings, env.beta)
+
+    raw.cookies.clear()
+    # Public capability token (account_id=0) succeeds anonymously on GET and HEAD.
+    pub_get = raw.get(f"/media/remote/{url_hash}?t={public_tok}")
+    assert pub_get.status_code == 200 and pub_get.content == img_bytes
+    pub_head = raw.head(f"/media/remote/{url_hash}?t={public_tok}")
+    assert pub_head.status_code == 200
+
+    # Missing token fails closed.
+    assert raw.get(f"/media/remote/{url_hash}").status_code == 404
+    # Owner-scoped token (token_acct > 0) fails anonymously or with a mismatched session, succeeds with matching owner session.
+    assert raw.get(f"/media/remote/{url_hash}?t={alpha_tok}").status_code == 404
+    assert raw.get(f"/media/remote/{url_hash}?t={alpha_tok}", headers={"Cookie": f"claire_session={beta_session}"}).status_code == 404
+    assert raw.get(f"/media/remote/{url_hash}?t={alpha_tok}", headers={"Cookie": f"claire_session={env.alpha_session}"}).status_code == 200

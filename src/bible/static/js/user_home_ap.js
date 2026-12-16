@@ -21,6 +21,10 @@
 
   var LANG_RE = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$/;
   var MAX_THREAD_POLLS = 10;
+  var MAX_PROFILE_FIELDS = 4;
+  var FIELD_URL_RE = /https?:\/\/[^\s<>"']+/g;
+  var FOLLOW_POLL_DELAYS = [2000, 5000, 8000, 13000];
+  var HYDRATE_POLL_DELAYS = [2500, 6000];
 
   var state = {
     mode: "workspace",
@@ -61,7 +65,12 @@
     connectionsArmed: null,
     connectionsBusy: {},
     connectionsStatus: null,
-    connectionsLists: { followers: null, following: null }
+    connectionsLists: { followers: null, following: null },
+    followPollTimer: null,
+    followPollStep: 0,
+    pendingFollowIris: {},
+    hydratePollTimer: null,
+    hydratePollStep: 0
   };
 
   function apiBaseUrl(path) {
@@ -80,6 +89,102 @@
   function safeFrameUrl(value) {
     var text = String(value || "");
     return /^(\/|https?:\/\/)/i.test(text) ? text : null;
+  }
+
+  function safeMediaUrl(value) {
+    var text = String(value || "").trim();
+    return /^(\/|https?:\/\/)/i.test(text) ? text : null;
+  }
+
+  function actorAvatarUrl(actor) {
+    if (!actor) return null;
+    return safeMediaUrl(actor.avatar && typeof actor.avatar === "object" ? actor.avatar.url : actor.avatar_url);
+  }
+
+  function actorHeaderUrl(actor) {
+    if (!actor) return null;
+    return safeMediaUrl(actor.header && typeof actor.header === "object" ? actor.header.url : actor.header_url);
+  }
+
+  function avatarHtml(opts) {
+    var o = opts || {};
+    var tag = o.tag === "span" ? "span" : "div";
+    var cls = esc(o.className || "uh-avatar");
+    var initial = esc(o.initial || "C");
+    var url = safeMediaUrl(o.url);
+    if (url) {
+      return "<" + tag + ' class="' + cls + ' has-img" aria-hidden="true">'
+        + '<img src="' + esc(url) + '" alt="" loading="lazy" decoding="async" data-uh-avatar-img/>'
+        + '<span class="uh-avatar-fallback" hidden>' + initial + "</span>"
+        + "</" + tag + ">";
+    }
+    return "<" + tag + ' class="' + cls + '" aria-hidden="true">' + initial + "</" + tag + ">";
+  }
+
+  function handleMediaError(img) {
+    if (!img || img.tagName !== "IMG") return;
+    if (img.hasAttribute("data-uh-avatar-img")) {
+      var box = img.parentElement;
+      img.remove();
+      if (box) {
+        box.classList.remove("has-img");
+        var fallback = box.querySelector(".uh-avatar-fallback");
+        if (fallback) fallback.hidden = false;
+      }
+    } else if (img.hasAttribute("data-uh-banner-img")) {
+      var banner = img.closest(".uh-profile-banner");
+      var card = img.closest(".uh-profile-card");
+      if (banner) banner.remove();
+      if (card) card.classList.remove("has-banner");
+    }
+  }
+
+  function formatFieldValueHtml(value) {
+    var text = String(value == null ? "" : value);
+    var out = "";
+    var cursor = 0;
+    FIELD_URL_RE.lastIndex = 0;
+    var match;
+    while ((match = FIELD_URL_RE.exec(text)) !== null) {
+      var index = match.index;
+      var raw = match[0];
+      var trailing = "";
+      while (raw.length > 0 && /[.,;:!?)]$/.test(raw)) {
+        if (raw.charAt(raw.length - 1) === ")" && ((raw.match(/\(/g) || []).length >= (raw.match(/\)/g) || []).length)) {
+          break;
+        }
+        trailing = raw.slice(-1) + trailing;
+        raw = raw.slice(0, -1);
+      }
+      out += esc(text.slice(cursor, index));
+      var linked = false;
+      try {
+        var parsed = new URL(raw);
+        if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+          out += '<a href="' + esc(parsed.href) + '" target="_blank" rel="nofollow noopener noreferrer me" translate="no">' + esc(raw) + "</a>" + esc(trailing);
+          linked = true;
+        }
+      } catch (_) {}
+      if (!linked) {
+        out += esc(match[0]);
+      }
+      cursor = index + match[0].length;
+    }
+    return out + esc(text.slice(cursor));
+  }
+
+  function profileFieldsHtml(actor) {
+    var raw = actor && Array.isArray(actor.fields) ? actor.fields.slice(0, MAX_PROFILE_FIELDS) : [];
+    var rows = raw.filter(function (f) {
+      return f && typeof f.name === "string" && f.name.trim();
+    }).map(function (f) {
+      return '<div class="uh-pf-row">'
+        + '<dt class="uh-pf-name">' + esc(f.name.trim()) + "</dt>"
+        + '<dd class="uh-pf-val">' + formatFieldValueHtml(f.value || "") + "</dd>"
+        + "</div>";
+    }).join("");
+    if (!rows) return "";
+    return '<dl class="uh-profile-fields" aria-label="' + esc(tr("home.profile.links_label")) + '">' + rows + "</dl>";
   }
 
   function nameInitial(person) {
@@ -536,11 +641,20 @@
       ? '<p class="uh-bio">' + esc(actor.summary) + "</p>"
       : (isOwner ? '<p class="uh-bio-empty">' + esc(tr("home.profile.bio_empty")) + "</p>" : "");
 
+    var bannerUrl = actorHeaderUrl(actor);
+    var bannerHtml = bannerUrl
+      ? '<div class="uh-profile-banner"><img src="' + esc(bannerUrl) + '" alt="" loading="lazy" decoding="async" data-uh-banner-img/></div>'
+      : "";
+    var fieldsHtml = profileFieldsHtml(actor);
+    var cardClass = "uh-profile-card" + (bannerHtml ? " has-banner" : "");
+
     host.innerHTML =
-      '<div class="uh-profile-card">'
+      '<div class="' + cardClass + '">'
+      + bannerHtml
+      + '<div class="uh-profile-body">'
       + '<div class="uh-profile-top">'
       + '<div class="uh-identity">'
-      + '<div class="uh-avatar" aria-hidden="true">' + esc(avatarInitial(actor)) + "</div>"
+      + avatarHtml({ tag: "div", className: "uh-avatar", url: actorAvatarUrl(actor), initial: avatarInitial(actor) })
       + '<div class="uh-id-main">'
       + '<div class="uh-name-row">'
       + '<h1 class="uh-display-name">' + esc(actor.display_name) + "</h1>"
@@ -557,9 +671,11 @@
       + '<div class="uh-profile-actions">' + actions + "</div>"
       + "</div>"
       + bioHtml
+      + fieldsHtml
       + '<div class="uh-profile-meta">'
       + '<div class="uh-stats-inline">'
       + statsRowInnerHtml(actor)
+      + "</div>"
       + "</div>"
       + "</div>"
       + "</div>";
@@ -674,11 +790,12 @@
     if (!list.length) return "";
     var minis = list.slice(0, 2).map(function (r) {
       var author = r.author || {};
+      var authorAvatar = safeMediaUrl(author.avatar_url) || (state.actor && author.iri === state.actor.actor_url ? actorAvatarUrl(state.actor) : null);
       var timeHtml = formatTimeHtml(r.published, "relative");
       var previewText = r.sensitive ? (r.summary ? tr("home.timeline.cw_prefix", { summary: r.summary }) : tr("home.timeline.cw_prefix", { summary: "" })) : segmentsPlainText(r.text);
       return (
         '<div class="uh-rp-mini">'
-        + '<span class="uh-ava sm" aria-hidden="true">' + esc(nameInitial(author)) + "</span>"
+        + avatarHtml({ tag: "span", className: "uh-ava sm", url: authorAvatar, initial: nameInitial(author) })
         + '<div class="uh-rp-mini-body">'
         + "<b>" + esc(author.name || author.handle || "") + "</b>"
         + (author.handle || timeHtml ? " <span>" + esc(author.handle || "") + (author.handle && timeHtml ? " · " : "") + timeHtml + "</span>" : "")
@@ -719,6 +836,7 @@
     return (
       '<article class="uh-post is-clickable' + (isCurrent ? " is-current" : "") + '" data-uh-post-id="' + esc(item.id) + '" tabindex="0"' + (isCurrent ? ' aria-current="true"' : "") + ">"
       + '<div class="uh-post-meta">'
+      + avatarHtml({ tag: "span", className: "uh-ava xs", url: actorAvatarUrl(actor), initial: avatarInitial(actor) })
       + '<span class="uh-post-author">' + esc(actor.display_name || "") + "</span>"
       + "<span>" + esc(actor.handle || "") + "</span>"
       + "<span>·</span>"
@@ -972,8 +1090,18 @@
     }
   }
 
+  function isWorkspaceSubroutePath() {
+    var base = profileBasePath();
+    var path = window.location.pathname || "/";
+    if (!base || !path.startsWith(base)) return false;
+    var rel = path.slice(base.length).replace(/\/+$/, "");
+    return rel === "read" || rel.startsWith("read/") || rel === "graph" || rel.startsWith("graph/");
+  }
+
   function syncUserHomeUrl(opts, mode) {
     if (!window.history || mode === "none") return;
+    if (isWorkspaceSubroutePath()) return;
+    if (document.body && document.body.dataset && document.body.dataset.centerView && document.body.dataset.centerView !== "home") return;
     try {
       var u = new URL(window.location.href);
       var base = profileBasePath();
@@ -1090,9 +1218,10 @@
       : "";
     var footItems = frameBtn || rightFoot ? '<div class="uh-post-foot"><span>' + frameBtn + '</span><span class="uh-th-mod-group">' + rightFoot + "</span></div>" : "";
 
+    var authorAvatar = safeMediaUrl(author.avatar_url) || (state.actor && author.iri === state.actor.actor_url ? actorAvatarUrl(state.actor) : null);
     return (
       '<div class="uh-th-node' + (o.line ? " has-line" : "") + '">'
-      + '<span class="uh-ava sm" aria-hidden="true">' + esc(nameInitial(author)) + "</span>"
+      + avatarHtml({ tag: "span", className: "uh-ava sm", url: authorAvatar, initial: nameInitial(author) })
       + '<div class="uh-post-meta">'
       + authorEl
       + (author.handle ? "<span>" + esc(author.handle) + "</span>" : "")
@@ -1170,7 +1299,7 @@
     return (
       '<div class="uh-th-focus">'
       + '<div class="uh-th-focus-meta">'
-      + '<span class="uh-ava" aria-hidden="true">' + esc(avatarInitial(actor)) + "</span>"
+      + avatarHtml({ tag: "span", className: "uh-ava", url: actorAvatarUrl(actor), initial: avatarInitial(actor) })
       + '<div><div class="uh-post-author">' + esc(actor.display_name || "") + '</div><div class="uh-th-focus-sub">' + esc(actor.handle || "") + "</div></div>"
       + kindChip + editedChip + langChip
       + "</div>"
@@ -1608,13 +1737,20 @@
     return tr("home.connections.following_title", { count: count });
   }
 
+  function handleShortName(handle) {
+    var clean = String(handle || "").trim().replace(/^@+/, "");
+    var atIdx = clean.indexOf("@");
+    return atIdx > 0 ? ("@" + clean.slice(0, atIdx)) : "";
+  }
+
   function connectionDisplayInfo(item) {
     var rawName = item && (item.name || item.display_name);
     var handle = item && item.handle ? String(item.handle) : "";
     var host = item && item.host ? String(item.host) : "";
     var iri = item && item.actor_iri ? String(item.actor_iri) : "";
-    var name = rawName ? String(rawName) : (handle || host || iri || "?");
-    var initialSrc = (rawName || handle || host || "").replace(/^@+/, "").trim();
+    var shortHandle = handleShortName(handle);
+    var name = rawName ? String(rawName) : (shortHandle || tr("home.connections.unknown_account"));
+    var initialSrc = (rawName || handle || "").replace(/^@+/, "").trim();
     var initial = initialSrc ? initialSrc.slice(0, 1).toUpperCase() : "?";
     return { name: name, handle: handle, host: host, iri: iri, initial: initial };
   }
@@ -1719,8 +1855,8 @@
       if (target) {
         profileHtml = '<a class="uh-btn sm" href="/syndication?stage=collect&amp;lookup=' + esc(encodeURIComponent(target)) + '" aria-label="' + esc(tr("home.connections.profile_aria", { name: displayName })) + '">' + icon("external") + esc(tr("home.connections.profile")) + "</a>";
       }
-    } else if (item.url) {
-      var safeHref = safeFrameUrl(item.url);
+    } else if (item.url || item.actor_iri) {
+      var safeHref = safeFrameUrl(item.url || item.actor_iri);
       if (safeHref) {
         var extAttrs = /^https?:\/\//i.test(safeHref) ? ' target="_blank" rel="noopener noreferrer nofollow"' : "";
         profileHtml = '<a class="uh-btn sm" href="' + esc(safeHref) + '"' + extAttrs + ' aria-label="' + esc(tr("home.connections.profile_aria", { name: displayName })) + '">' + icon("external") + esc(tr("home.connections.profile")) + "</a>";
@@ -1782,7 +1918,6 @@
         var subParts = [];
         if (info.handle) subParts.push('<code class="uh-handle-code">' + esc(info.handle) + "</code>");
         else if (info.host) subParts.push("<span>" + esc(info.host) + "</span>");
-        if (!info.handle && info.iri) subParts.push('<code class="uh-handle-code">' + esc(info.iri) + "</code>");
         if (item.software) subParts.push("<span>" + esc(item.software) + "</span>");
         if (isOwner && typeof item.created_at === "number" && isFinite(item.created_at)) {
           var marker = "\u0000";
@@ -1791,7 +1926,7 @@
         }
         var actionsHtml = connectionRowActionsHtml(tab, item, info.name, isOwner);
         return '<li class="cx-row" tabindex="-1" data-uh-cx-key="' + esc(rowKey) + '"' + (isCurrent ? ' aria-current="true"' : "") + ">"
-          + '<div class="uh-avatar sm" aria-hidden="true">' + esc(info.initial) + "</div>"
+          + avatarHtml({ tag: "div", className: "uh-avatar sm", url: item && item.avatar_url, initial: info.initial })
           + '<div class="cx-main"><div class="cx-name">' + esc(info.name) + chips + "</div>"
           + '<div class="cx-sub">' + subParts.join("") + "</div></div>"
           + (actionsHtml ? '<div class="cx-actions">' + actionsHtml + "</div>" : "")
@@ -1837,18 +1972,265 @@
     if (hintEl && state.connectionsTab) hintEl.textContent = connectionCountHintText(state.connectionsTab);
   }
 
-  function syncConnectionsListRegion() {
+  function captureConnectionsFocus(host) {
+    var active = document.activeElement;
+    if (!host || !active || !host.contains(active)) return null;
+    if (active.id === "uh-cx-search") {
+      return {
+        kind: "search",
+        start: typeof active.selectionStart === "number" ? active.selectionStart : null,
+        end: typeof active.selectionEnd === "number" ? active.selectionEnd : null
+      };
+    }
+    var row = active.closest(".cx-row[data-uh-cx-key]");
+    if (row) {
+      var key = row.getAttribute("data-uh-cx-key");
+      var attr = null;
+      if (active === row) attr = "row";
+      else if (active.hasAttribute("data-uh-cx-follow")) attr = "follow";
+      else if (active.hasAttribute("data-uh-cx-arm")) attr = "arm";
+      else if (active.hasAttribute("data-uh-cx-confirm")) attr = "confirm";
+      else if (active.hasAttribute("data-uh-cx-cancel")) attr = "cancel";
+      else if (active.matches("a[href]")) attr = "profile";
+      return { kind: "row", key: key, target: attr };
+    }
+    return null;
+  }
+
+  function restoreConnectionsFocus(host, snap) {
+    if (!host || !snap) return;
+    if (snap.kind === "search") {
+      var input = document.getElementById("uh-cx-search");
+      if (input) {
+        if (document.activeElement !== input) input.focus({ preventScroll: true });
+        if (typeof snap.start === "number" && typeof snap.end === "number") {
+          try { input.setSelectionRange(snap.start, snap.end); } catch (_) {}
+        }
+      }
+      return;
+    }
+    if (snap.kind === "row" && snap.key) {
+      var rows = host.querySelectorAll(".cx-row[data-uh-cx-key]");
+      var matchedRow = null;
+      for (var i = 0; i < rows.length; i++) {
+        if (rows[i].getAttribute("data-uh-cx-key") === snap.key) {
+          matchedRow = rows[i];
+          break;
+        }
+      }
+      if (!matchedRow) return;
+      var targetEl = matchedRow;
+      if (snap.target === "follow") targetEl = matchedRow.querySelector("[data-uh-cx-follow]") || matchedRow;
+      else if (snap.target === "arm") targetEl = matchedRow.querySelector("[data-uh-cx-arm]") || matchedRow;
+      else if (snap.target === "confirm") targetEl = matchedRow.querySelector("[data-uh-cx-confirm]") || matchedRow;
+      else if (snap.target === "cancel") targetEl = matchedRow.querySelector("[data-uh-cx-cancel]") || matchedRow;
+      else if (snap.target === "profile") targetEl = matchedRow.querySelector("a[href]") || matchedRow;
+      if (targetEl && typeof targetEl.focus === "function") targetEl.focus({ preventScroll: true });
+    }
+  }
+
+  function syncConnectionsListRegion(preserveFocus) {
     var tab = state.connectionsTab;
     if (!tab || tab === "posts") return;
-    var region = document.querySelector("#home-ap-connections .uh-cx-list-region");
+    var host = document.getElementById("home-ap-connections");
+    var region = host && host.querySelector(".uh-cx-list-region");
     if (!region) {
       renderConnectionsPanel();
       return;
     }
+    var focusSnap = preserveFocus ? captureConnectionsFocus(host) : null;
     region.innerHTML = connectionsListRegionHtml(tab);
     syncConnectionsCountHint();
     var titleEl = document.getElementById("uh-cx-title");
     if (titleEl) titleEl.textContent = connectionTitleText(tab);
+    if (focusSnap) restoreConnectionsFocus(host, focusSnap);
+  }
+
+  function dispatchFollowingCount(count) {
+    if (typeof count !== "number") return;
+    document.dispatchEvent(new CustomEvent("claire:following-count-changed", { detail: { count: count } }));
+  }
+
+  function clearFollowPoll() {
+    if (state.followPollTimer !== null) {
+      window.clearTimeout(state.followPollTimer);
+      state.followPollTimer = null;
+    }
+    state.followPollStep = 0;
+  }
+
+  function clearHydratePoll() {
+    if (state.hydratePollTimer !== null) {
+      window.clearTimeout(state.hydratePollTimer);
+      state.hydratePollTimer = null;
+    }
+    state.hydratePollStep = 0;
+  }
+
+  function hasPendingFollowBack(items) {
+    return Array.isArray(items) && items.some(function (it) {
+      return it && it.following_state === "pending" && !it.mutual;
+    });
+  }
+
+  function mergeConnectionItems(tab, list, incomingItems) {
+    if (!list || !Array.isArray(incomingItems)) return;
+    if (list.items.length <= 40 && !list.nextMaxId) {
+      list.items = incomingItems.slice();
+      return;
+    }
+    var byKey = {};
+    incomingItems.forEach(function (it) {
+      var k = connectionRowKey(tab, it);
+      if (k) byKey[k] = it;
+    });
+    list.items = list.items.map(function (it) {
+      var k = connectionRowKey(tab, it);
+      return (k && byKey[k]) ? Object.assign({}, it, byKey[k]) : it;
+    });
+  }
+
+  function scheduleFollowPoll() {
+    if (state.followPollTimer !== null) {
+      window.clearTimeout(state.followPollTimer);
+      state.followPollTimer = null;
+    }
+    if (!isOwnerHome() || state.connectionsTab !== "followers") {
+      clearFollowPoll();
+      return;
+    }
+    if (state.followPollStep >= FOLLOW_POLL_DELAYS.length) {
+      clearFollowPoll();
+      return;
+    }
+    var delay = FOLLOW_POLL_DELAYS[state.followPollStep++];
+    state.followPollTimer = window.setTimeout(function () {
+      state.followPollTimer = null;
+      pollFollowersForFollowBack();
+    }, delay);
+  }
+
+  function pollFollowersForFollowBack() {
+    if (!isOwnerHome() || state.connectionsTab !== "followers") {
+      clearFollowPoll();
+      return;
+    }
+    var list = ensureConnectionList("followers");
+    var limit = Math.min(80, Math.max(40, list.items.length || 40));
+    var prevPending = {};
+    list.items.forEach(function (it) {
+      if (it && it.actor_iri && it.following_state === "pending" && !it.mutual) {
+        prevPending[it.actor_iri] = true;
+      }
+    });
+    fetch("/api/federation/followers?limit=" + limit, { cache: "no-store", credentials: "same-origin", headers: { Accept: "application/json" } })
+      .then(function (r) {
+        return r.json().catch(function () { return null; }).then(function (body) {
+          return { ok: r.ok, status: r.status, body: body };
+        });
+      })
+      .then(function (res) {
+        if (!isOwnerHome() || state.connectionsTab !== "followers") {
+          clearFollowPoll();
+          return;
+        }
+        if (!res.ok || !res.body || !Array.isArray(res.body.items)) {
+          if (hasPendingFollowBack(list.items)) scheduleFollowPoll();
+          else clearFollowPoll();
+          return;
+        }
+        mergeConnectionItems("followers", list, res.body.items);
+        if (typeof res.body.total === "number") {
+          list.total = res.body.total;
+          if (state.actor) state.actor.followers_count = res.body.total;
+        }
+        var newlyAccepted = 0;
+        list.items.forEach(function (it) {
+          if (!it || !it.actor_iri) return;
+          var wasPending = Boolean(prevPending[it.actor_iri] || state.pendingFollowIris[it.actor_iri]);
+          if (wasPending && (it.mutual === true || it.following_state === "accepted")) {
+            newlyAccepted += 1;
+            delete state.pendingFollowIris[it.actor_iri];
+          } else if (state.pendingFollowIris[it.actor_iri] && it.following_state !== "pending") {
+            delete state.pendingFollowIris[it.actor_iri];
+          }
+        });
+        if (newlyAccepted > 0) {
+          if (state.actor) {
+            state.actor.following_count = (state.actor.following_count || 0) + newlyAccepted;
+            dispatchFollowingCount(state.actor.following_count);
+          }
+          syncProfileCounters();
+          state.connectionsLists.following = null;
+          state.connectionsStatus = { message: tr("home.connections.follow_accepted"), tone: "ok" };
+          syncConnectionsStatus();
+        }
+        syncConnectionsListRegion(true);
+        if (hasPendingFollowBack(list.items)) scheduleFollowPoll();
+        else clearFollowPoll();
+      })
+      .catch(function () {
+        if (hasPendingFollowBack(list.items)) scheduleFollowPoll();
+        else clearFollowPoll();
+      });
+  }
+
+  function scheduleHydratePoll(tab) {
+    if (state.hydratePollTimer !== null) {
+      window.clearTimeout(state.hydratePollTimer);
+      state.hydratePollTimer = null;
+    }
+    if (state.connectionsTab !== tab || (tab !== "followers" && tab !== "following")) {
+      clearHydratePoll();
+      return;
+    }
+    if (state.hydratePollStep >= HYDRATE_POLL_DELAYS.length) {
+      clearHydratePoll();
+      return;
+    }
+    var delay = HYDRATE_POLL_DELAYS[state.hydratePollStep++];
+    state.hydratePollTimer = window.setTimeout(function () {
+      state.hydratePollTimer = null;
+      refreshConnectionsInBackground(tab);
+    }, delay);
+  }
+
+  function refreshConnectionsInBackground(tab) {
+    if (state.connectionsTab !== tab || (tab !== "followers" && tab !== "following") || !canViewCollections()) {
+      clearHydratePoll();
+      return;
+    }
+    var list = ensureConnectionList(tab);
+    if (list.loading) return;
+    var isOwner = isOwnerHome();
+    var limit = Math.min(80, Math.max(40, list.items.length || 40));
+    var params = new URLSearchParams();
+    params.set("limit", String(limit));
+    if (isOwner && tab === "following") params.set("state", "accepted");
+    var url = isOwner ? ("/api/federation/" + tab + "?" + params.toString()) : apiBaseUrl("home-" + tab + "?" + params.toString());
+    var reqSeq = list.reqSeq;
+
+    fetch(url, { cache: "no-store", credentials: "same-origin", headers: { Accept: "application/json" } })
+      .then(function (r) {
+        return r.json().catch(function () { return null; }).then(function (body) {
+          return { ok: r.ok, status: r.status, body: body };
+        });
+      })
+      .then(function (res) {
+        if (state.connectionsTab !== tab || reqSeq !== list.reqSeq) return;
+        if (!res.ok || !res.body || !Array.isArray(res.body.items)) {
+          clearHydratePoll();
+          return;
+        }
+        mergeConnectionItems(tab, list, res.body.items);
+        if (typeof res.body.total === "number") list.total = res.body.total;
+        syncConnectionsListRegion(true);
+        if (res.body.hydrating === true) scheduleHydratePoll(tab);
+        else clearHydratePoll();
+      })
+      .catch(function () {
+        clearHydratePoll();
+      });
   }
 
   function renderConnectionsPanel() {
@@ -1960,10 +2342,21 @@
         list.nextMaxId = typeof res.body.next_max_id === "string" && res.body.next_max_id ? res.body.next_max_id : null;
         if (isOwner && !append && state.actor && typeof res.body.total === "number") {
           if (tab === "followers") state.actor.followers_count = res.body.total;
-          else state.actor.following_count = res.body.total;
+          else {
+            state.actor.following_count = res.body.total;
+            dispatchFollowingCount(res.body.total);
+          }
           syncProfileCounters();
         }
-        if (state.connectionsTab === tab) syncConnectionsListRegion();
+        if (state.connectionsTab === tab) {
+          syncConnectionsListRegion(true);
+          if (res.body.hydrating === true) {
+            clearHydratePoll();
+            scheduleHydratePoll(tab);
+          } else {
+            clearHydratePoll();
+          }
+        }
       })
       .catch(function () {
         if (reqSeq !== list.reqSeq) return;
@@ -1987,6 +2380,8 @@
     state.connectionsTab = targetTab;
     state.connectionsOriginStat = o.originStat || state.connectionsOriginStat || targetTab;
     if (tabChanged) {
+      clearFollowPoll();
+      clearHydratePoll();
       state.connectionsSearch = "";
       state.connectionsSel = -1;
       state.connectionsArmed = null;
@@ -2025,6 +2420,9 @@
   function closeConnections(opts) {
     var o = opts || {};
     var originStat = state.connectionsOriginStat || state.connectionsTab;
+    clearFollowPoll();
+    clearHydratePoll();
+    state.pendingFollowIris = {};
     state.connectionsTab = null;
     state.connectionsOriginStat = null;
     state.connectionsSearch = "";
@@ -2053,16 +2451,19 @@
     if (!actorIri || !isOwnerHome()) return;
     var busyKey = "followers:" + actorIri;
     if (state.connectionsBusy[busyKey]) return;
+    var list = ensureConnectionList("followers");
+    var matched = list.items.find(function (it) { return it && it.actor_iri === actorIri; });
+    var target = (matched && matched.handle) || actorIri;
     state.connectionsBusy[busyKey] = true;
     state.connectionsStatus = null;
-    syncConnectionsListRegion();
+    syncConnectionsListRegion(true);
     syncConnectionsStatus();
 
     fetch("/api/federation/following", {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ target: actorIri })
+      body: JSON.stringify({ target: target })
     })
       .then(function (r) {
         return r.json().catch(function () { return {}; }).then(function (body) { return { ok: r.ok, status: r.status, body: body || {} }; });
@@ -2076,14 +2477,14 @@
             : tr("home.connections.action_failed");
           state.connectionsStatus = { message: errMsg, tone: "danger" };
           if (state.connectionsTab === "followers") {
-            syncConnectionsListRegion();
+            syncConnectionsListRegion(true);
             syncConnectionsStatus();
           }
           return;
         }
         var followState = (res.body && res.body.following && res.body.following.state) || "pending";
-        var list = ensureConnectionList("followers");
-        list.items.forEach(function (item) {
+        var followersList = ensureConnectionList("followers");
+        followersList.items.forEach(function (item) {
           if (item.actor_iri === actorIri) {
             item.following_state = followState;
             if (followState === "accepted") item.mutual = true;
@@ -2091,6 +2492,7 @@
         });
         if (followState === "accepted" && state.actor && res.body.created) {
           state.actor.following_count = (state.actor.following_count || 0) + 1;
+          dispatchFollowingCount(state.actor.following_count);
           syncProfileCounters();
         }
         state.connectionsLists.following = null;
@@ -2099,15 +2501,20 @@
           tone: "ok"
         };
         if (state.connectionsTab === "followers") {
-          syncConnectionsListRegion();
+          syncConnectionsListRegion(true);
           syncConnectionsStatus();
+        }
+        if (followState === "pending") {
+          state.pendingFollowIris[actorIri] = true;
+          clearFollowPoll();
+          scheduleFollowPoll();
         }
       })
       .catch(function () {
         delete state.connectionsBusy[busyKey];
         state.connectionsStatus = { message: tr("home.connections.action_failed"), tone: "danger" };
         if (state.connectionsTab === "followers") {
-          syncConnectionsListRegion();
+          syncConnectionsListRegion(true);
           syncConnectionsStatus();
         }
       });
@@ -2178,7 +2585,10 @@
         } else {
           var nextFollowingTotal = Math.max(0, (typeof list.total === "number" ? list.total : beforeLen) - removedCount);
           list.total = nextFollowingTotal;
-          if (state.actor) state.actor.following_count = Math.max(0, (state.actor.following_count || 0) - removedCount);
+          if (state.actor) {
+            state.actor.following_count = Math.max(0, (state.actor.following_count || 0) - removedCount);
+            dispatchFollowingCount(state.actor.following_count);
+          }
           state.connectionsLists.followers = null;
           state.connectionsStatus = { message: tr("home.connections.unfollowed"), tone: "ok" };
         }
@@ -2255,6 +2665,17 @@
   function bindGlobalEvents() {
     if (document.body.dataset.uhEventsBound === "1") return;
     document.body.dataset.uhEventsBound = "1";
+
+    document.addEventListener("error", function (e) {
+      handleMediaError(e && e.target);
+    }, true);
+    document.querySelectorAll("[data-uh-avatar-img], [data-uh-banner-img]").forEach(function (img) {
+      if (img.complete && img.naturalWidth === 0) handleMediaError(img);
+    });
+    window.addEventListener("pagehide", function () {
+      clearFollowPoll();
+      clearHydratePoll();
+    });
 
     document.addEventListener("click", function (e) {
       // A click on a translation control does not open the thread of its post.
@@ -2720,6 +3141,11 @@
 
     window.addEventListener("popstate", function () {
       if (!state.actor) return;
+      if (isWorkspaceSubroutePath() || (document.body && document.body.dataset && document.body.dataset.centerView && document.body.dataset.centerView !== "home")) {
+        if (state.threadPostId) closeThread({ history: "none", restoreFocus: false });
+        if (state.connectionsTab) closeConnections({ history: "none", restoreFocus: false });
+        return;
+      }
       var pid = urlPostId();
       var conn = urlConnectionsView();
       if (pid) {

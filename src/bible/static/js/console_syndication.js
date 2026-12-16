@@ -604,7 +604,7 @@
         actionsHtml +
         tableHtml +
         ui.result("pref-mcp-grants-result") +
-        '<p class="hint" style="margin-top:6px"><code class="pref-mono">GET / POST / DELETE /api/me/oauth/grants</code> · <code class="pref-mono">POST /oauth/revoke</code> · <code class="pref-mono">/device</code></p>';
+        '<p class="hint" style="margin-top:6px"><code class="pref-mono">GET / POST / DELETE /api/v1/me/oauth/grants</code> · <code class="pref-mono">POST /oauth/revoke</code> · <code class="pref-mono">/device</code></p>';
       var cardHtml = ui.card({
         id: "pref-mcp-grants-card",
         icon: "shield",
@@ -724,7 +724,7 @@
         init.headers["Content-Type"] = "application/json";
         init.body = JSON.stringify(payload);
       }
-      return fetch("/api/me/oauth/grants", init).then(function (res) {
+      return fetch("/api/v1/me/oauth/grants", init).then(function (res) {
         return res.json().catch(function () { return null; }).then(function (data) {
           return { ok: res.ok, status: res.status, data: data };
         });

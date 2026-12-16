@@ -47,7 +47,7 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 CLIENT_DB_FILENAME = "client.db"
-CLIENT_SCHEMA_VERSION = 23
+CLIENT_SCHEMA_VERSION = 24
 CLIENT_SCHEMA_LINEAGE = "claire-client"
 # FEDERATION_REMOTE_READING_DESIGN.md Section 5.2: the kinds of the client outbox. The publish kinds (create, update, delete, update_actor, delete_actor) stay in the publish outbox of claire.db.
 CLIENT_OUTBOX_KINDS: tuple[str, ...] = (
@@ -134,6 +134,7 @@ def init_client_db(conn: sqlite3.Connection) -> None:
     _migrate_v21(conn)
     _migrate_v22(conn)
     _migrate_v23(conn)
+    _migrate_v24(conn)
     conn.execute("INSERT INTO client_meta (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(CLIENT_SCHEMA_VERSION),))
     conn.execute("INSERT INTO client_meta (key, value) VALUES ('schema_lineage', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (CLIENT_SCHEMA_LINEAGE,))
     conn.commit()
@@ -599,6 +600,13 @@ def _migrate_v23(conn: sqlite3.Connection) -> None:
     from . import translations
 
     translations.ensure_stored_schema(conn)
+
+
+def _migrate_v24(conn: sqlite3.Connection) -> None:
+    """v24: add ``federation_remote_actors`` canonical remote actor profile cache (``store.federation_actors.ensure_schema``). Idempotent."""
+    from . import federation_actors
+
+    federation_actors.ensure_schema(conn)
 
 
 def _migrate_v14(conn: sqlite3.Connection) -> None:

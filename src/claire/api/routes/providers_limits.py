@@ -1,4 +1,4 @@
-"""Admin `/providers*`, `/limits`, and `/ingest-limits` routes extracted from `claire.api.server`."""
+"""Admin `/providers*` and `/limits` routes extracted from `claire.api.server`."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from ...store import db as dbm
 from ..accounts_routes.common import same_origin
 from ..principal import request_principal
 from ..security import request_auth_scope
-from . import log_operation_failure, read_json_object, with_deprecation_headers
+from . import log_operation_failure, read_json_object
 
 log = logging.getLogger("claire.api")
 
@@ -32,7 +32,7 @@ def build_providers_limits_routes(
     update_settings_fn: Callable[[Settings], None],
     service_pool: IngestServicePool,
 ) -> list[Route]:
-    """Build `/providers*`, `/limits`, and `/ingest-limits` Starlette routes."""
+    """Build `/providers*` and `/limits` Starlette routes."""
 
     def _load_server_tier_payload(curr_settings: Settings) -> dict[str, Any]:
         """Read current ServerTier configuration for /providers responses."""
@@ -182,6 +182,4 @@ def build_providers_limits_routes(
         Route("/providers/check", providers_check_route, methods=["POST"]),
         Route("/limits", limits_get_route, methods=["GET", "HEAD"]),
         Route("/limits", limits_update_route, methods=["PATCH", "POST"]),
-        Route("/ingest-limits", with_deprecation_headers(limits_get_route, "/limits"), methods=["GET", "HEAD"]),
-        Route("/ingest-limits", with_deprecation_headers(limits_update_route, "/limits"), methods=["PATCH", "POST"]),
     ]

@@ -554,11 +554,13 @@ test('the entity address opens the graph with the entity selected, and the old n
   await expect(page.locator('#node-copy-link-btn')).toHaveAttribute('data-entity-path', '/entity/45678923abcdefgh');
   await expect(page.locator('#node-copy-link-btn')).toContainText('링크 복사');
   await expect(page.locator('#node-link-access-btn')).toHaveCount(0);
-  // An old link with the entity ID gives the same address.
+  // The retired /?node= query parameter no longer redirects to an entity/graph URL; direct /graph/{id} opens the entity in graph view.
   const old = await page.request.get('/?node=ent-hub', { maxRedirects: 0 });
-  expect([302, 308]).toContain(old.status());
-  await page.goto('/?node=ent-hub', { waitUntil: 'domcontentloaded' });
-  await expect(page).toHaveURL(/\/entity\/45678923abcdefgh$/);
+  const oldLoc = old.headers()['location'] || '';
+  expect(oldLoc).not.toContain('/entity/');
+  expect(oldLoc).not.toContain('/graph/');
+  await page.goto('/graph/ent-hub', { waitUntil: 'domcontentloaded' });
+  await expect(page).toHaveURL(/\/graph\/ent-hub$/);
   await expect(page.locator('#panel')).toContainText('허브 엔티티');
   expect(pageErrors).toEqual([]);
 });
@@ -1815,15 +1817,12 @@ test.describe('document list with server pages', () => {
     page.on('pageerror', error => pageErrors.push(error.message));
     const requests = docRequests(page);
     await page.setViewportSize({ width: 1400, height: 500 });
-    // A member opens the old link of a document: 308 to its permalink (PERMALINK_UNIFICATION_DESIGN.md U5), which shows the unified Silvercord view (SILVERCORD_RENDERING_DESIGN.md SQ1: B); clicking #sc-ws-link opens Workspace with the document open.
+    // Open /read/doc-page-35 directly: the workspace loads paging up to the document and highlights its row.
     await authenticateWithCookie(page, 'e2e-deeplink-token-0123456789abcdef', '/');
     await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
     requests.length = 0;
-    await page.goto('/?doc=doc-page-35', { waitUntil: 'domcontentloaded' });
-    await expect(page).toHaveURL(/\/silvercord\/[2-9a-z]{16}$/);
-    await page.locator('#sc-ws-link').click();
-    await expect(page).toHaveURL(/\/silvercord\/[2-9a-z]{16}\/workspace$/);
-    await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
+    await page.goto('/read/doc-page-35', { waitUntil: 'domcontentloaded' });
+    await expect(page).toHaveURL(/\/read\/doc-page-35$/);
     await expect(page.locator('#reader')).toContainText('페이징 자료 35');
     await expect(page.locator('#docs')).toHaveAttribute('data-list', 'docs');
     // The document is row 38 of the list (3 + 35), thus the rendered window has two pages.
@@ -3513,7 +3512,7 @@ test.describe('stage strip (HW-8)', () => {
     // The timeline route works in both modes; here it fails, so the unread count is that of the feeds.
     await page.route('**/api/federation/timeline?limit=1', route => route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"not_found"}' }));
     await page.route('**/api/syndication/mediation', route => route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"not_found"}' }));
-    await page.route('**/api/federation/following?limit=1', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ total: 3, limit: 1, items: [], next_max_id: null }) }));
+    await page.route('**/api/federation/following?limit=1&state=accepted', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ total: 3, limit: 1, items: [], next_max_id: null }) }));
     await page.route('**/api/feeds', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ feeds: [{ id: 1, unread: 4 }, { id: 2, unread: 1 }], folders: [], limit: 1000 }) }));
     // A login token of the seed database is for one login. This test has its own token.
     await authenticateWithCookie(page, 'e2e-flow-token-0123456789abcdef012', '/');
@@ -3593,7 +3592,10 @@ test('WebUI purge menu and command palette dry-run and purge a document for owne
   page.once('dialog', dialog => dialog.accept());
   await modal.locator('#purgeresult button').filter({ hasText: '소각 실행' }).click();
   await expect(modal.locator('#purgeresult')).toContainText('영구 소각 완료');
-  const docsResp = await page.evaluate(() => fetch('documents?id=doc-purge-1').then(r => r.json()));
+  const docsResp = await page.evaluate(() => {
+    const base = document.querySelector('meta[name="claire-api-base"]')?.content || '/';
+    return fetch(base + 'documents?id=doc-purge-1').then(r => r.json());
+  });
   expect(docsResp.documents).toEqual([]);
 
   // 6. Close modal and open purge again via the command palette (Ctrl+K).

@@ -23,6 +23,7 @@ from claire.store import auth_db, client_db
 from claire.store import db as dbm
 from claire.store import federation as federation_store
 from claire.store import federation_notes as notes_store
+from claire.store import federation_profile_media as profile_media_store
 from claire.store.knowledge_base import get_kb_manager
 from claire.store.secrets import reset_secret_service
 
@@ -245,6 +246,94 @@ def test_user_home_routes_and_private_kb_always_public_summary(tmp_path: Path) -
         assert "Knowledge graph" not in visitor_html.text
         assert tc.get("/@alice_home/graph").status_code == 404
         assert tc.get("/@alice_home/documents").status_code == 404
+
+
+def test_user_home_profile_media_fields_indexable_and_rel_me_ssr(tmp_path: Path) -> None:
+    """Verify build_user_home_profile, /@user/home-profile, and SSR pages return avatar, header, fields, indexable, and <link rel='me'>."""
+    settings, member_id = _prepare(tmp_path, is_public=True)
+    fields = [
+        {"name": "Website", "value": "https://alice.example/site"},
+        {"name": "Fediverse", "value": "Visit https://social.example/@alice for updates."},
+    ]
+    conn = dbm.connect_existing(settings.db_file)
+    try:
+        store = accounts_store.AccountStore(conn)
+        store.update_profile_fields(member_id, fields, now=1700001000.0)
+        store.update_indexable(member_id, True, now=1700001000.0)
+        av, _ = profile_media_store.set_profile_media(
+            conn,
+            account_id=member_id,
+            slot="avatar",
+            store_key="profile/avatar.png",
+            media_type="image/png",
+            byte_size=120,
+            width=200,
+            height=200,
+            blurhash="L00000fQfQfQfQfQfQfQ",
+            now=1700001000.0,
+        )
+        hd, _ = profile_media_store.set_profile_media(
+            conn,
+            account_id=member_id,
+            slot="header",
+            store_key="profile/header.png",
+            media_type="image/png",
+            byte_size=340,
+            width=1200,
+            height=400,
+            blurhash="L00000fQfQfQfQfQfQfQ",
+            now=1700001000.0,
+        )
+        conn.commit()
+        account = store.get(member_id)
+        personal_kb = get_kb_manager(settings).personal_kb_for(member_id)
+        client_conn = client_db.connect_client_existing(client_db.client_db_path(settings.db_file), readonly=True)
+        try:
+            prof = build_user_home_profile(conn, client_conn, account=account, personal_kb=personal_kb, origin=PUBLIC_URL, handle_host=HANDLE_HOST)
+        finally:
+            client_conn.close()
+    finally:
+        conn.close()
+
+    actor = prof["actor"]
+    assert actor is not None
+    assert actor["avatar"]["url"] == f"{PUBLIC_URL}/media/federation/{av.media_id}"
+    assert actor["header"]["url"] == f"{PUBLIC_URL}/media/federation/{hd.media_id}"
+    assert actor["fields"] == fields
+    assert actor["indexable"] is True
+
+    app = server.create_app(settings, SimpleNamespace(provider=SimpleNamespace(name="stub")))
+    with TestClient(app, base_url=PUBLIC_URL) as tc:
+        api_prof = tc.get("/@alice_home/home-profile")
+        assert api_prof.status_code == 200
+        api_actor = api_prof.json()["actor"]
+        assert api_actor["avatar"]["url"] == actor["avatar"]["url"]
+        assert api_actor["header"]["url"] == actor["header"]["url"]
+        assert api_actor["fields"] == fields
+        assert api_actor["indexable"] is True
+
+        # Public personal KB workspace SSR injects <link rel="me">.
+        public_html = tc.get("/@alice_home/")
+        assert public_html.status_code == 200
+        assert '<link rel="me" href="https://alice.example/site">' in public_html.text
+        assert '<link rel="me" href="https://social.example/@alice">' in public_html.text
+
+        # Private personal KB standalone private_profile.html SSR renders avatar, header, fields, and <link rel="me">.
+        conn_priv = dbm.connect_existing(settings.db_file)
+        try:
+            kb = get_kb_manager(settings).personal_kb_for(member_id)
+            conn_priv.execute("UPDATE knowledge_bases SET is_public=0 WHERE id=?", (kb.id,))
+            conn_priv.commit()
+        finally:
+            conn_priv.close()
+
+        priv_html = tc.get("/@alice_home/")
+        assert priv_html.status_code == 200
+        assert '<link rel="me" href="https://alice.example/site">' in priv_html.text
+        assert '<link rel="me" href="https://social.example/@alice">' in priv_html.text
+        assert "uh-profile-banner" in priv_html.text
+        assert "data-uh-avatar-img" in priv_html.text
+        assert "uh-profile-fields" in priv_html.text
 
 
 # --- E2E browser test ---

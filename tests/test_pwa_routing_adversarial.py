@@ -253,8 +253,8 @@ def test_single_mode_pwa_with_complex_query_params(tmp_path: Path):
     app = create_app(s)
     client = TestClient(app, base_url=s.public_url, follow_redirects=False)
 
-    # An old link to a document that does not exist gives 404, with no fallback to the workspace (PERMALINK_UNIFICATION_DESIGN.md U5).
-    assert _single_mode_root(client, "pwa=1&theme=2&doc=doc-abc").status_code == 404
+    # Single mode /?pwa=1&theme=2&doc=doc-abc preserves the query across 302 and renders the workspace (200) without ?doc= 308/404 handling.
+    assert _single_mode_root(client, "pwa=1&theme=2&doc=doc-abc").status_code == 200
 
     res = _single_mode_root(client, "pwa=1&theme=2")
     assert res.status_code == 200
@@ -382,23 +382,16 @@ def test_network_mode_non_pwa1_query_parameter_matrix(tmp_path: Path):
         assert "text/html" in res.headers.get("content-type", "")
 
 
-def test_network_mode_legacy_spa_query_preservation(tmp_path: Path):
-    """Verify legacy SPA queries (doc, node, theme) without pwa=1 continue to trigger 308 permanent redirect."""
+def test_network_mode_legacy_spa_query_no_longer_redirects(tmp_path: Path):
+    """Verify retired legacy SPA queries (doc, node, theme) without pwa=1 serve the network-mode root page (200) instead of 308."""
     s, _ = _setup_network_env(tmp_path)
     app = create_app(s)
     client = TestClient(app, base_url=s.public_url, follow_redirects=False)
 
-    res_doc = client.get("/?doc=doc-abc")
-    assert res_doc.status_code == 308
-    assert res_doc.headers.get("location") == "/@adminuser/?doc=doc-abc"
-
-    res_node = client.get("/?node=node-xyz")
-    assert res_node.status_code == 308
-    assert res_node.headers.get("location") == "/@adminuser/?node=node-xyz"
-
-    res_theme = client.get("/?theme=2")
-    assert res_theme.status_code == 308
-    assert res_theme.headers.get("location") == "/@adminuser/?theme=2"
+    for url in ("/?doc=doc-abc", "/?node=node-xyz", "/?theme=2"):
+        res = client.get(url)
+        assert res.status_code == 200, url
+        assert "location" not in res.headers, url
 
 
 # ==============================================================================
@@ -485,16 +478,16 @@ def test_query_param_ordering_and_encoding_preservation(tmp_path: Path):
 
 
 def test_pwa_takes_precedence_over_legacy_spa_redirect(tmp_path: Path):
-    """Verify that pwa=1 combined with legacy parameters (doc, node, theme) does 302 PWA redirect, not 308."""
+    """Verify that pwa=1 redirects to the caller workspace even with legacy params, while without pwa=1 there is no 308 redirect."""
     s, ids_dict = _setup_network_env(tmp_path)
     app = create_app(s)
     client = TestClient(app, base_url=s.public_url, follow_redirects=False)
     client.cookies.set("claire_session", ids_dict["bob_session"])
 
-    # Without pwa=1, ?doc=doc1 gives 308 to /@adminuser/?doc=doc1
+    # Without pwa=1, ?doc=doc1 serves 200 (retired legacy 308 removed)
     res_no_pwa = client.get("/?doc=doc1")
-    assert res_no_pwa.status_code == 308
-    assert res_no_pwa.headers["location"] == "/@adminuser/?doc=doc1"
+    assert res_no_pwa.status_code == 200
+    assert "location" not in res_no_pwa.headers
 
     # WITH pwa=1, logged in member Bob gets 302 to /@bob/?pwa=1&doc=doc1
     res_with_pwa = client.get("/?pwa=1&doc=doc1")

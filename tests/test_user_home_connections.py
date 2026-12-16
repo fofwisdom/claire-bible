@@ -8,6 +8,7 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from starlette.testclient import TestClient
@@ -15,12 +16,13 @@ from starlette.testclient import TestClient
 from claire.accounts.user_home import build_user_home_profile, build_user_home_timeline
 from claire.api import federation_routes, server
 from claire.api.federation_internal import AUDIENCE_FEDERATION_API, INTERNAL_PREFIX, create_internal_federation_app, ensure_service_key, load_service_key, service_key_path, signed_headers
-from claire.api.accounts_routes import prepare_client_db
-from claire.federation import known_servers, portable
+from claire.api.accounts_routes import federation_lookup, prepare_client_db
+from claire.federation import actor_hydrate, known_servers, portable, server_purge
 from claire.store import accounts as accounts_store
 from claire.store import client_db
 from claire.store import db as dbm
 from claire.store import federation as federation_store
+from claire.store import federation_actors as actors_store
 from claire.store import federation_client as client_store
 from claire.store import federation_notes as notes_store
 from claire.store.knowledge_base import KnowledgeBaseManager
@@ -28,7 +30,7 @@ from claire.core.config import Settings
 from tests.test_federation_console import ALPHA_PUBLIC_ID, BETA_PUBLIC_ID, PUBLIC_URL, _Client, _db, _isolate, _prepare, _session  # noqa: F401
 
 
-def _client_exec(settings: Settings, fn):
+def _client_exec(settings: Any, fn):
     prepare_client_db(settings.db_file)
     conn = client_db.connect_client_existing(client_db.client_db_path(settings.db_file))
     try:
@@ -39,7 +41,7 @@ def _client_exec(settings: Settings, fn):
         conn.close()
 
 
-def _oauth_bearer(tc: TestClient, settings: Settings, account_id: int, scope: str = "read write") -> dict[str, str]:
+def _oauth_bearer(tc: TestClient, settings: Any, account_id: int, scope: str = "read write") -> dict[str, str]:
     conn = dbm.connect_existing(settings.db_file)
     try:
         client = dbm.register_oauth_application(conn, "Test Mastodon App", ["urn:ietf:wg:oauth:2.0:oob"], scopes=scope, website=None)
@@ -110,12 +112,12 @@ def test_build_user_home_profile_counts_monthly_bars_and_visibility(tmp_path: Pa
         )
 
     _db(settings, _seed_claire)
-    kb = KnowledgeBaseManager(settings).personal_kb_for(alpha)
+    kb = KnowledgeBaseManager(cast(Any, settings)).personal_kb_for(alpha)
 
     salt = _db(settings, lambda conn: accounts_store.AccountStore(conn).id_salt())
 
     def _seed_notes(client):
-        kw = dict(account_id=alpha, salt=salt, taken=lambda _n: False, in_reply_to_iri=None, audience_iri=None, mentions=[], summary=None, sensitive=False, language="en", tags=[])
+        kw: dict[str, Any] = dict(account_id=alpha, salt=salt, taken=lambda _n: False, in_reply_to_iri=None, audience_iri=None, mentions=[], summary=None, sensitive=False, language="en", tags=[])
         notes_store.add_note(client, content_text="dec note", content_html="<p>dec note</p>", now=now_ts + 60.0, **kw)
         notes_store.add_note(client, content_text="old note", content_html="<p>old note</p>", now=old_ts, **kw)
         n_del = notes_store.add_note(client, content_text="gone", content_html="<p>gone</p>", now=now_ts + 120.0, **kw)
@@ -228,7 +230,7 @@ def test_owner_connections_api_enrichment_dedup_and_pagination(tmp_path: Path) -
 
     _client_exec(settings, _seed_client)
 
-    app = server.create_app(settings, SimpleNamespace(provider=SimpleNamespace(name="stub")))
+    app = server.create_app(cast(Any, settings), SimpleNamespace(provider=SimpleNamespace(name="stub")))
     with TestClient(app, base_url=PUBLIC_URL) as tc:
         c = _Client(tc)
         sess = _session(settings, alpha)
@@ -322,7 +324,7 @@ def test_visitor_v2_routes_hide_collections_field_stripping_and_mastodon_api(tmp
 
     _client_exec(settings, _seed_client)
 
-    app = server.create_app(settings, SimpleNamespace(provider=SimpleNamespace(name="stub")))
+    app = server.create_app(cast(Any, settings), SimpleNamespace(provider=SimpleNamespace(name="stub")))
     with TestClient(app, base_url=PUBLIC_URL) as tc:
         c = _Client(tc)
         alpha_sess = _session(settings, alpha)
@@ -334,7 +336,7 @@ def test_visitor_v2_routes_hide_collections_field_stripping_and_mastodon_api(tmp
         assert tc.head("/@member_alpha/following").status_code == 200
         assert tc.get("/followers").status_code == 404
         assert tc.get("/@nonexistent/followers").status_code == 404
-        kb = KnowledgeBaseManager(settings).define_kb("Shared", account_id=1, is_personal=False, knowledge_type="real")
+        kb = KnowledgeBaseManager(cast(Any, settings)).define_kb("Shared", account_id=1, is_personal=False, knowledge_type="real")
         assert tc.get(f"/kb/{kb.number}/followers").status_code == 404
         assert tc.get(f"/kb/{kb.number}/home-followers").status_code == 404
 
@@ -344,7 +346,7 @@ def test_visitor_v2_routes_hide_collections_field_stripping_and_mastodon_api(tmp
         assert vf.headers["cache-control"] == "no-store"
         vf_json = vf.json()
         assert vf_json["total"] == 3
-        expected_keys = {"id", "actor_iri", "name", "handle", "type", "host", "software", "url"}
+        expected_keys = {"id", "actor_iri", "name", "handle", "type", "host", "software", "url", "avatar_url", "locked"}
         for item in vf_json["items"]:
             assert set(item) == expected_keys
         by_iri = {item["actor_iri"]: item for item in vf_json["items"]}
@@ -406,3 +408,205 @@ def test_visitor_v2_routes_hide_collections_field_stripping_and_mastodon_api(tmp
                 assert resp.json() == {"public_id": str(ALPHA_PUBLIC_ID), "total": 1, "items": [{"id": "1", "actor_iri": carol}], "next_max_id": None}
             else:
                 assert resp.json()["hide_collections"] is True
+
+
+def test_remote_actors_v24_migration_sparse_upsert_and_server_purge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify client.db v24 migration, sparse actor upsert preservation, and server_purge cleanup."""
+    settings, _alpha, _beta = _prepare(tmp_path)
+    cpath = client_db.client_db_path(settings.db_file)
+    with monkeypatch.context() as m:
+        m.setattr(client_db, "CLIENT_SCHEMA_VERSION", 23)
+        m.setattr(client_db, "_migrate_v24", lambda conn: None)
+        old_conn = client_db.connect_client_db(cpath)
+        assert client_db.stored_client_version(old_conn) == 23
+        assert old_conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='federation_remote_actors'").fetchone() is None
+        old_conn.close()
+
+    conn_v24 = client_db.connect_client_db(cpath)
+    try:
+        assert client_db.stored_client_version(conn_v24) == client_db.CLIENT_SCHEMA_VERSION >= 24
+        # Idempotent re-run at v24 keeps existing schema intact.
+        client_db.init_client_db(conn_v24)
+        assert conn_v24.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='federation_remote_actors'").fetchone() is not None
+
+        evil_iri = "https://evil.example/users/mallory"
+        good_iri = "https://good.example/users/alice"
+        actors_store.upsert_remote_actor(
+            conn_v24,
+            evil_iri,
+            handle="@mallory@evil.example",
+            name="Mallory",
+            actor_type="Person",
+            url="https://evil.example/@mallory",
+            icon_url="https://evil.example/avatar.png",
+            image_url="https://evil.example/header.png",
+            summary_html="<p>Rich bio</p>",
+            fields=[{"name": "Site", "value": "evil.example", "url": "https://evil.example"}],
+            locked=True,
+            indexable=True,
+            inbox_iri="https://evil.example/inbox",
+            shared_inbox_iri="https://evil.example/shared",
+            full_fetch=True,
+            now=100.0,
+        )
+        # Sparser non-full update preserves rich fields and fetched_at while updating non-null attributes.
+        sparse = actors_store.upsert_remote_actor(
+            conn_v24,
+            evil_iri,
+            name="Mallory Updated",
+            fields=[],
+            full_fetch=False,
+            now=200.0,
+        )
+        assert sparse.name == "Mallory Updated"
+        assert sparse.icon_url == "https://evil.example/avatar.png"
+        assert sparse.image_url == "https://evil.example/header.png"
+        assert sparse.summary_html == "<p>Rich bio</p>"
+        assert sparse.fields == ({"name": "Site", "value": "evil.example", "url": "https://evil.example"},)
+        assert sparse.locked is True
+        assert sparse.indexable is True
+        assert sparse.fetched_at == 100.0
+
+        actors_store.upsert_remote_actor(conn_v24, good_iri, handle="@alice@good.example", name="Alice", full_fetch=True, now=150.0)
+        conn_v24.commit()
+
+        claire_conn = dbm.connect_existing(settings.db_file)
+        try:
+            server_purge.purge_server(claire_conn, conn_v24, "evil.example", now=300.0)
+            claire_conn.commit()
+            conn_v24.commit()
+        finally:
+            claire_conn.close()
+
+        assert actors_store.get_remote_actor(conn_v24, evil_iri) is None
+        kept = actors_store.get_remote_actor(conn_v24, good_iri)
+        assert kept is not None and kept.name == "Alice"
+    finally:
+        conn_v24.close()
+
+
+def test_following_for_response_and_following_by_actor_iris_unresolved_pending(tmp_path: Path) -> None:
+    """Verify portable unresolved pending follow matching in following_for_response and following_by_actor_iris."""
+    settings, alpha, _beta = _prepare(tmp_path)
+    portable_iri = "https://remote.example/users/portable_dan"
+    other_iri = "https://remote.example/users/other_erin"
+    resolved_iri = "https://remote.example/users/resolved_bob"
+
+    def _seed_and_check(client: sqlite3.Connection) -> None:
+        pend, _ = client_store.add_following(client, account_id=alpha, request=portable_iri, now=10.0)
+        assert pend.actor_iri is None
+        client_store.add_following(client, account_id=alpha, request="@erin@remote.example", now=11.0)
+        res_row, _ = client_store.add_following(client, account_id=alpha, request=resolved_iri, now=12.0)
+        client_store.resolve_following(client, res_row.id, actor_iri=resolved_iri, actor_type="Person", inbox_iri=f"{resolved_iri}/inbox", shared_inbox_iri=None, display_name="Bob", now=13.0)
+
+        # Unresolved pending match by request before following_for_response populates actor_iri.
+        batched = client_store.following_by_actor_iris(client, alpha, [portable_iri, other_iri, resolved_iri])
+        assert batched[portable_iri].id == pend.id and batched[portable_iri].state == "pending"
+        assert batched[resolved_iri].id == res_row.id and batched[resolved_iri].actor_iri == resolved_iri
+        assert other_iri not in batched
+
+        # Mismatched request/IRI is rejected; matching unresolved request populates actor_iri.
+        assert client_store.following_for_response(client, alpha, pend.id, other_iri) is None
+        matched = client_store.following_for_response(client, alpha, pend.id, portable_iri)
+        assert matched is not None and matched.actor_iri == portable_iri
+
+        # Duplicate actor_iri guard refuses claiming a second unresolved row for the same actor_iri.
+        cur = client.execute("INSERT INTO federation_following (account_id, request, state, created_at, updated_at) VALUES (?, ?, 'pending', 14.0, 14.0)", (alpha, portable_iri))
+        dup_id = int(cur.lastrowid)
+        assert client_store.following_for_response(client, alpha, dup_id, portable_iri) is None
+
+    _client_exec(settings, _seed_and_check)
+
+
+def test_actor_hydrate_unit_behaviors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify needs_hydration, unhydrated_iris, in-flight dedupe, negative cooldown, and blocked-domain guard."""
+    import asyncio
+    from claire.api.accounts_routes import federation_lookup as lookup_mod
+    from claire.store.federation_actors import RemoteActor
+
+    settings, _alpha, _beta = _prepare(tmp_path)
+    prepare_client_db(settings.db_file)
+    ensure_service_key(service_key_path(settings.data_dir))
+    monkeypatch.setenv("CLAIRE_FEDIFY_URL", "http://sidecar.local")
+    actor_hydrate.reset_state()
+
+    try:
+        now_ts = 2_000_000.0
+        assert actor_hydrate.needs_hydration(None, now=now_ts) is True
+        sparse_actor = RemoteActor("https://r.example/u/1", None, None, None, None, None, None, None, (), False, False, None, None, fetched_at=0.0, updated_at=now_ts)
+        fresh_actor = RemoteActor("https://r.example/u/2", None, None, None, None, None, None, None, (), False, False, None, None, fetched_at=now_ts - 60.0, updated_at=now_ts)
+        stale_actor = RemoteActor("https://r.example/u/3", None, None, None, None, None, None, None, (), False, False, None, None, fetched_at=now_ts - actor_hydrate.STALE_TTL_SECONDS, updated_at=now_ts)
+        assert actor_hydrate.needs_hydration(sparse_actor, now=now_ts) is True
+        assert actor_hydrate.needs_hydration(fresh_actor, now=now_ts) is False
+        assert actor_hydrate.needs_hydration(stale_actor, now=now_ts) is True
+
+        fresh_iri = "https://remote.example/users/fresh"
+        stale_iri = "https://remote.example/users/stale"
+        missing_iri = "https://remote.example/users/missing"
+        blocked_iri = "https://blocked.example/users/eve"
+
+        def _seed_actors(client: sqlite3.Connection) -> None:
+            actors_store.upsert_remote_actor(client, fresh_iri, name="Fresh", full_fetch=True, now=now_ts - 10.0)
+            actors_store.upsert_remote_actor(client, stale_iri, name="Stale", full_fetch=True, now=now_ts - actor_hydrate.STALE_TTL_SECONDS - 1.0)
+
+        _client_exec(settings, _seed_actors)
+        _db(settings, lambda conn: federation_store.set_moderation_rule(conn, "blocked.example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=now_ts))
+
+        ro_client = client_db.connect_client_existing(client_db.client_db_path(settings.db_file), readonly=True)
+        try:
+            assert actor_hydrate.unhydrated_iris(None, [fresh_iri, "not-http"]) == [fresh_iri]
+            todo = actor_hydrate.unhydrated_iris(ro_client, [fresh_iri, stale_iri, missing_iri, "ftp://bad.example/x", stale_iri], now=now_ts)
+            assert todo == [stale_iri, missing_iri]
+        finally:
+            ro_client.close()
+
+        calls: list[str] = []
+
+        def _fake_fetch(target: str, actor_public_id: str, *, sidecar_url: str, service_key: bytes, skip_counts: bool = False, now: float | None = None):
+            calls.append(target)
+            if "fail" in target:
+                raise federation_lookup.LookupUnavailable("lookup_unavailable")
+            time.sleep(0.05)
+            actor = lookup_mod.LookupActor(
+                iri=target,
+                type="Person",
+                name="Hydrated",
+                handle="@hydrated@remote.example",
+                url=target,
+                summary_html=None,
+                locked=False,
+                followers=None,
+                following=None,
+                posts=None,
+                icon="https://remote.example/icon.png",
+                image=None,
+                fields=[],
+                indexable=True,
+            )
+            return lookup_mod.LookupAnswer(result="actor", reason=None, actor=actor, object=None)
+
+        monkeypatch.setattr(lookup_mod, "fetch_lookup", _fake_fetch)
+
+        async def _run_checks() -> None:
+            # Blocked domain never reaches fetch_lookup.
+            assert await actor_hydrate.hydrate_iris(db_file=settings.db_file, data_dir=settings.data_dir, iris=[blocked_iri], now=now_ts) == 0
+            assert calls == []
+
+            # Concurrent hydration of the same IRI deduplicates in-flight fetches.
+            r1, r2 = await asyncio.gather(
+                actor_hydrate.hydrate_iris(db_file=settings.db_file, data_dir=settings.data_dir, iris=[missing_iri], now=now_ts),
+                actor_hydrate.hydrate_iris(db_file=settings.db_file, data_dir=settings.data_dir, iris=[missing_iri], now=now_ts),
+            )
+            assert r1 + r2 == 1
+            assert calls == [missing_iri]
+
+            # Failed lookup enters negative cooldown so immediate retry skips fetch_lookup.
+            fail_iri = "https://remote.example/users/fail"
+            assert await actor_hydrate.hydrate_iris(db_file=settings.db_file, data_dir=settings.data_dir, iris=[fail_iri], now=now_ts) == 0
+            assert calls == [missing_iri, fail_iri]
+            assert await actor_hydrate.hydrate_iris(db_file=settings.db_file, data_dir=settings.data_dir, iris=[fail_iri], now=now_ts) == 0
+            assert calls == [missing_iri, fail_iri]
+
+        asyncio.run(_run_checks())
+    finally:
+        actor_hydrate.reset_state()

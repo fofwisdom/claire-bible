@@ -9,7 +9,7 @@ import type { Context, DocumentLoader } from "@fedify/fedify";
 import { type Collection, CollectionPage, Create, isActor, Object as ASObject, type OrderedCollection, OrderedCollectionPage, traverseCollection } from "@fedify/fedify/vocab";
 import { objectBatches } from "./context.ts";
 import type { FillTask, InternalApi, TimelineObject } from "./internal_api.ts";
-import { actorProfile, captureFetchedDocuments, isPost, isPublic, normalObject, type Post } from "./timeline.ts";
+import { captureFetchedDocuments, isPost, isPublic, normalObject, type Post, timelineActorProfile } from "./timeline.ts";
 import { haveSameAuthority, httpHostOf, isSupportedApUrl, portableDidOf, samePortableOrHttpId } from "./portable.ts";
 import { logError, logWarn } from "./log.ts";
 
@@ -161,7 +161,7 @@ export async function readActorPosts(actorIri: string, options: FillReadOptions)
     return [];
   }
   if (!isActor(actor) || actor.id === null || !samePortableOrHttpId(actor.id, homeUrl)) return [];
-  const author = actorProfile(actor) ?? { iri: actorIri, name: null, handle: null };
+  const author = await timelineActorProfile(actor, options.contextLoader) ?? { iri: actorIri, name: null, handle: null };
   const posts = new Map<string, Post>();
   const take = (object: unknown) => {
     if (isPost(object) && object.id !== null && haveSameAuthority(object.id, homeUrl) && !posts.has(object.id.href)) posts.set(object.id.href, object);

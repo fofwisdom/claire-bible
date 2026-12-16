@@ -156,7 +156,6 @@ def test_build_account_openapi_spec_matches_route_policy_and_excludes_html_and_t
     paths = set(spec["paths"].keys())
     expected_included = {
         "/api/me",
-        "/api/me/oauth/grants",
         "/api/me/provider-keys",
         "/api/feeds",
         "/api/feeds/items",
@@ -184,7 +183,8 @@ def test_build_account_openapi_spec_matches_route_policy_and_excludes_html_and_t
     assert spec["paths"]["/"]["delete"]["x-claire-step-up"] is True
 
     for path in paths:
-        assert not path.startswith(("/api/v1/", "/api/admin/", "/account", "/settings", "/admin", "/moderation", "/laboratory", "/tokens"))
+        assert not path.startswith(("/api/v1/", "/api/admin/", "/account", "/settings", "/admin", "/laboratory", "/tokens"))
+        assert path != "/moderation" and not path.startswith("/moderation/")
         assert path not in {"/me", "/setup", "/login", "/logout", "/support/bundles", "/support/pipeline", "/syndication", "/syndication/preferences"}
 
 
@@ -203,8 +203,6 @@ def test_build_admin_openapi_spec_matches_route_policy_and_excludes_ssr_html() -
         "/providers",
         "/providers/test",
         "/limits",
-        "/ingest-limits",
-        "/support/bundle",
     }
     assert expected_admin_paths.issubset(paths)
     assert spec["paths"]["/api/admin/kb/{number}/moderators/{account}"]["put"]["x-claire-step-up"] is True
@@ -348,7 +346,7 @@ def test_e2e_reference_and_openapi_endpoints_in_live_app(tmp_path: Path) -> None
     assert security.ROUTE_POLICY[("GET", "/reference")].access == "read"
 
 
-def test_legacy_alias_routes_emit_deprecation_and_successor_headers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_legacy_alias_routes_return_404(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(IngestService, "regenerate_components", lambda self, **kw: {"ok": True, "dry_run": True})
     data_dir = tmp_path / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -385,7 +383,7 @@ def test_legacy_alias_routes_emit_deprecation_and_successor_headers(tmp_path: Pa
             id="doc_alias_src",
             url="https://example.com/alias-src",
             title="Alias Source Doc",
-            raw_text="Sample content for regeneration and syndication alias header tests.",
+            raw_text="Sample content for regeneration and syndication alias tests.",
         )
         dbm.insert_document(conn, doc, kb_id=shared_src.id)
         doc_personal = Document(
@@ -405,50 +403,21 @@ def test_legacy_alias_routes_emit_deprecation_and_successor_headers(tmp_path: Pa
     admin_hdrs = {"Cookie": f"claire_session={admin_session}", "Origin": "http://127.0.0.1:8765"}
     alice_hdrs = {"Cookie": f"claire_session={alice_session}", "Origin": "http://127.0.0.1:8765"}
 
-    def _assert_deprecated(resp: Any, successor: str) -> None:
-        assert resp.status_code < 400, f"unexpected {resp.status_code}: {resp.text}"
-        assert resp.headers.get("Deprecation") == "true"
-        assert resp.headers.get("Link") == f'<{successor}>; rel="successor-version"'
-
-    _assert_deprecated(client.get("/ingest-limits", headers=admin_hdrs), "/limits")
-    _assert_deprecated(client.head("/ingest-limits", headers=admin_hdrs), "/limits")
-    _assert_deprecated(client.patch("/ingest-limits", headers=admin_hdrs, json={}), "/limits")
-    _assert_deprecated(client.post("/ingest-limits", headers=admin_hdrs, json={}), "/limits")
-
-    _assert_deprecated(client.get("/syndication/dispatches", headers=alice_hdrs), "/api/syndication/dispatches")
-    _assert_deprecated(client.head("/syndication/dispatches", headers=alice_hdrs), "/api/syndication/dispatches")
-    _assert_deprecated(
-        client.post(
-            "/syndication/dispatch",
-            headers=alice_hdrs,
-                json={
-                    "document_id": "doc_alias_src",
-                    "source_kb_id": shared_src.id,
-                    "target_kb_id": alice_personal.id,
-                },
-            ),
-            "/api/syndication/dispatch",
-        )
-
-    _assert_deprecated(
-        client.post(
-            "/document/regenerate",
-            headers=alice_hdrs,
-            json={"doc_id": "doc_alias_personal", "kb_id": alice_personal.id, "dry_run": True, "renditions": ["standard"]},
-        ),
-        "/regenerate",
-    )
-
-    _assert_deprecated(
-        client.post(
-            "/purge",
-            headers=alice_hdrs,
-            json={"target": "doc_alias_personal", "kb_id": alice_personal.id, "dry_run": True},
-        ),
-        "/api/v1/kbs/personal/documents",
-    )
-
-    _assert_deprecated(client.post("/support/bundle", headers=admin_hdrs, json={}), "/api/v1/support/bundles")
+    for method, path, hdrs, kwargs in (
+        ("GET", "/ingest-limits", admin_hdrs, {}),
+        ("HEAD", "/ingest-limits", admin_hdrs, {}),
+        ("PATCH", "/ingest-limits", admin_hdrs, {"json": {}}),
+        ("POST", "/ingest-limits", admin_hdrs, {"json": {}}),
+        ("GET", "/syndication/dispatches", alice_hdrs, {}),
+        ("HEAD", "/syndication/dispatches", alice_hdrs, {}),
+        ("POST", "/syndication/dispatch", alice_hdrs, {"json": {"document_id": "doc_alias_src", "source_kb_id": shared_src.id, "target_kb_id": alice_personal.id}}),
+        ("POST", "/document/regenerate", alice_hdrs, {"json": {"doc_id": "doc_alias_personal", "kb_id": alice_personal.id, "dry_run": True, "renditions": ["standard"]}}),
+        ("POST", "/purge", alice_hdrs, {"json": {"target": "doc_alias_personal", "kb_id": alice_personal.id, "dry_run": True}}),
+        ("POST", "/support/bundle", admin_hdrs, {"json": {}}),
+        ("GET", "/api/me/oauth/grants", alice_hdrs, {}),
+    ):
+        resp = client.request(method, path, headers=hdrs, **kwargs)
+        assert resp.status_code == 404, f"expected 404 for {method} {path}, got {resp.status_code}"
 
 
 def test_v1_ingest_request_defaults_full_content_true_and_honors_false(tmp_path: Path) -> None:

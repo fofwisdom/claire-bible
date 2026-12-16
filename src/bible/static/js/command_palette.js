@@ -173,8 +173,6 @@
     return matched.map(n => ({
       icon: '●',
       label: n.label || n.id,
-      // The worldview mark of the entity (normalizeGraphPayload in app.js: unitWorldview, mixed). A unit that is not judged has no mark.
-      badgeHtml: (window.ClaireUi && typeof window.ClaireUi.worldviewBadge === 'function') ? window.ClaireUi.worldviewBadge({worldview: n.unitWorldview || null, mixed: !!n.mixed}) : '',
       meta: n.group || '',
       run: () => { if(config && typeof config.onSelectEntity === 'function') config.onSelectEntity(n); }
     }));

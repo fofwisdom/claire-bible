@@ -133,14 +133,25 @@ Deno.test("a quote_request task sends QuoteRequest to the author and then Create
   }
 });
 
+function withDefaultProfile(event: Record<string, unknown>, handle: string): Record<string, unknown> {
+  const actor = event.actor as Record<string, unknown>;
+  return {
+    ...event,
+    actor: {
+      ...actor,
+      profile: { handle, name: null, actor_type: "Person", url: null, icon: null, image: null, locked: false, indexable: false },
+    },
+  };
+}
+
 Deno.test("a request for a `nobody` object goes to Claire as the event of the fixture, and the quote_reject task sends Reject", async () => {
   const { fake, sidecar, deliveries, fetched, setTasks, setAck, post, restore } = setup();
   try {
-    const body = fixture("quote_event_nobody").request.body as { event_id: string; instrument_iri: string };
+    const body = fixture("quote_event_nobody").request.body as Record<string, unknown> & { event_id: string; instrument_iri: string };
     const quoting = new Note({ id: new URL(body.instrument_iri), attribution: new URL(BOB), content: "<p>A quote</p>", quote: new URL(CLOSED_URL) });
     assert.equal(await post("/ap/inbox", new QuoteRequest({ id: new URL(body.event_id), actor: new URL(BOB), object: new URL(CLOSED_URL), instrument: quoting })), 202);
     // The event has the quoting object as an address only. The sidecar does not fetch it.
-    assert.deepEqual([...fake.quoteEvents], [body]);
+    assert.deepEqual([...fake.quoteEvents], [withDefaultProfile(body, "@bob@remote.example")]);
     assert.equal(fake.events.length, 0);
     assert.deepEqual(sidecar.counters, { accepted: 0, rejected: 1, ignored: 0, blocked: 0, dropped: 0 });
     assert.ok(!fetched.includes(body.instrument_iri));
@@ -163,9 +174,9 @@ Deno.test("a request for a `nobody` object goes to Claire as the event of the fi
 Deno.test("a QuoteRequest to the inbox of an actor has the recipient, and a QuoteRequest for an object of another server stays an inbox event", async () => {
   const { fake, post, restore } = setup();
   try {
-    const body = fixture("quote_event_request").request.body as { event_id: string; object_iri: string; instrument_iri: string };
+    const body = fixture("quote_event_request").request.body as Record<string, unknown> & { event_id: string; object_iri: string; instrument_iri: string };
     assert.equal(await post(`/ap/actors/${ALICE}/inbox`, new QuoteRequest({ id: new URL(body.event_id), actor: new URL(BOB), object: new URL(body.object_iri), instrument: new URL(body.instrument_iri) })), 202);
-    assert.deepEqual([...fake.quoteEvents], [body]);
+    assert.deepEqual([...fake.quoteEvents], [withDefaultProfile(body, "@bob@remote.example")]);
     fake.decision = { decision: "ignored", reply: null, reason: "unsupported_type" };
     await post("/ap/inbox", new QuoteRequest({ id: new URL(`${BOB}#quote-requests/12`), actor: new URL(BOB), object: new URL(PARENT), instrument: new URL("https://remote.example/notes/12") }));
     assert.equal(fake.quoteEvents.length, 1);
@@ -178,10 +189,11 @@ Deno.test("a QuoteRequest to the inbox of an actor has the recipient, and a Quot
 Deno.test("an Accept with a QuoteAuthorization is the quote event of the fixture, matched by objectId without a fetch of the request", async () => {
   const { fake, sidecar, fetched, documents, post, restore } = setup();
   try {
-    const body = fixture("quote_event_accept").request.body as { event_id: string; object_iri: string };
+    const body = fixture("quote_event_accept").request.body as Record<string, unknown> & { event_id: string; object_iri: string };
     // The authorization is in the activity, on the origin of the author.
     assert.equal(await post(`/ap/actors/${ALICE}/inbox`, new Accept({ id: new URL(body.event_id), actor: new URL(CAROL), object: new URL(body.object_iri), result: carolAuthorization() })), 202);
-    assert.deepEqual([...fake.quoteEvents], [body]);
+    const expectedCarol = withDefaultProfile(body, "@carol@remote.example");
+    assert.deepEqual([...fake.quoteEvents], [expectedCarol]);
     assert.deepEqual(sidecar.counters, { accepted: 1, rejected: 0, ignored: 0, blocked: 0, dropped: 0 });
     // RT9: the request is matched by its ID. No document of this server and no authorization is fetched.
     assert.ok(!fetched.some((url) => url.startsWith(ORIGIN) || url === AUTHORIZATION));
@@ -189,7 +201,7 @@ Deno.test("an Accept with a QuoteAuthorization is the quote event of the fixture
     // The authorization as an address only: the sidecar reads it from the server of the author.
     documents.set(AUTHORIZATION, await carolAuthorization().toJsonLd());
     await post(`/ap/actors/${ALICE}/inbox`, new Accept({ id: new URL(`${CAROL}#accepts/quotes/1b`), actor: new URL(CAROL), object: new URL(body.object_iri), result: new URL(AUTHORIZATION) }));
-    assert.deepEqual(fake.quoteEvents[1], { ...body, event_id: `${CAROL}#accepts/quotes/1b` });
+    assert.deepEqual(fake.quoteEvents[1], { ...expectedCarol, event_id: `${CAROL}#accepts/quotes/1b` });
     assert.ok(fetched.includes(AUTHORIZATION));
 
     // Untrusted input: an embedded authorization of another origin is not used as it is. Fedify reads the document of its own origin, and that one names another note.

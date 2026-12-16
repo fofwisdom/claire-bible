@@ -60,15 +60,7 @@ function rootUrl(path) {
 function getAccountStorage(key) {
   try {
     const prefKey = `${STORAGE_KEY}:${key}`;
-    const val = localStorage.getItem(prefKey);
-    if (val !== null) return val;
-    // Migrate old un-prefixed key on first read
-    const oldVal = localStorage.getItem(key);
-    if (oldVal !== null) {
-      localStorage.setItem(prefKey, oldVal);
-      localStorage.removeItem(key);
-      return oldVal;
-    }
+    return localStorage.getItem(prefKey);
   } catch (_) {}
   return null;
 }
@@ -118,17 +110,46 @@ function isPwaOrMobileLaunch() {
   }
 }
 
-function requestedUrlView() {
+function safeDecodeRouteSeg(seg) {
   try {
-    var v = (new URLSearchParams(window.location.search).get('view') || '').trim().toLowerCase();
+    return decodeURIComponent(seg);
+  } catch (_) {
+    return seg;
+  }
+}
+
+function requestedUrlView(search = window.location.search) {
+  try {
+    var v = (new URLSearchParams(search || '').get('view') || '').trim().toLowerCase();
     return (v === 'home' || v === 'reader' || v === 'graph' || v === 'presentation') ? v : '';
   } catch (_) {
     return '';
   }
 }
 
+function parseWorkspaceRoute(pathname = window.location.pathname, search = window.location.search) {
+  const base = API_BASE.endsWith('/') ? API_BASE : (API_BASE + '/');
+  const p = String(pathname || '/');
+  if (p.startsWith(base)) {
+    const rel = p.slice(base.length).replace(/\/+$/, '');
+    if (rel === 'read') return { view: 'reader', docId: null, nodeId: null };
+    if (rel.startsWith('read/')) {
+      const seg = rel.slice(5);
+      if (seg) return { view: 'reader', docId: safeDecodeRouteSeg(seg), nodeId: null };
+    }
+    if (rel === 'graph') return { view: 'graph', docId: null, nodeId: null };
+    if (rel.startsWith('graph/')) {
+      const seg = rel.slice(6);
+      if (seg) return { view: 'graph', docId: null, nodeId: safeDecodeRouteSeg(seg) };
+    }
+  }
+  return { view: requestedUrlView(search), docId: null, nodeId: null };
+}
+
+const INITIAL_ROUTE = parseWorkspaceRoute(window.location.pathname, window.location.search);
+
 function shouldDefaultToReader(stats) {
-  var urlView = requestedUrlView();
+  var urlView = parseWorkspaceRoute(window.location.pathname, window.location.search).view;
   if (urlView === 'reader') return true;
   if (urlView === 'graph' || urlView === 'home' || urlView === 'presentation') return false;
   if (/^\/@[^/]+\/(followers|following)\/?$/.test(window.location.pathname || '')) return false;
@@ -154,9 +175,9 @@ function switchView(mode) {
 }
 
 var initialDefaultToReader = shouldDefaultToReader(null);
-// The first view is the home overview (design HD1). An explicit ?view= query takes precedence, followed by a narrow/installed reader default or a link to a node.
+// The first view is the home overview (design HD1). An explicit route or ?view= query takes precedence, followed by a narrow/installed reader default or a link to a node.
 function initialCenterView(){
-  var urlView = requestedUrlView();
+  var urlView = INITIAL_ROUTE.view;
   if(urlView) return urlView;
   if(initialDefaultToReader) return 'reader';
   if(OPEN_ITEM.kind === 'entity') return 'graph';
@@ -407,8 +428,9 @@ async function loadThemeDocuments(){
     }
     if(allDocs && allDocs.length > 0){
       let docFromUrl = null;
+      const routeDocId = (!initialRouteDocDone && INITIAL_ROUTE.docId) ? INITIAL_ROUTE.docId : null;
       try{
-        const p = OPEN_ITEM.kind === 'document' ? OPEN_ITEM.id : null;
+        const p = OPEN_ITEM.kind === 'document' ? OPEN_ITEM.id : routeDocId;
         // A deep link to a document that is not on the first page loads the pages up to that document.
         if(p && await ensureDocLoaded(p)){ docFromUrl = p; docScrollToActive = true; }
       }catch(_){}
@@ -419,19 +441,33 @@ async function loadThemeDocuments(){
       const hasDocOpen = Boolean(currentDoc || isReaderElementOpen);
       if(docFromUrl){
         if(!currentDoc || currentDoc !== docFromUrl){
-          if(typeof selectDoc === 'function'){
+          if(routeDocId && docFromUrl === routeDocId){
+            initialRouteDocDone = true;
+            if(centerView === 'reader' && !hasDocOpen && typeof openReader === 'function'){
+              openReader(routeDocId, false);
+            }
+          } else if(typeof selectDoc === 'function'){
             selectDoc(docFromUrl);
           } else if(typeof openReader === 'function'){
             openReader(docFromUrl, false);
           }
         }
+      } else if(routeDocId){
+        initialRouteDocDone = true;
+        if(centerView === 'reader' && !hasDocOpen && typeof openReader === 'function'){
+          openReader(routeDocId, false);
+        }
       } else if(typeof centerView !== 'undefined' && centerView === 'reader' && !hasDocOpen){
         const firstDocId = allDocs[0].id;
-        if(typeof selectDoc === 'function'){
-          selectDoc(firstDocId);
-        } else if(typeof openReader === 'function'){
+        if(typeof openReader === 'function'){
           openReader(firstDocId, false);
         }
+      }
+    } else if(!initialRouteDocDone && INITIAL_ROUTE.docId){
+      initialRouteDocDone = true;
+      const currentDoc = (typeof curReaderDoc !== 'undefined' && curReaderDoc) || activeDoc;
+      if(centerView === 'reader' && !currentDoc && typeof openReader === 'function'){
+        openReader(INITIAL_ROUTE.docId, false);
       }
     }
   }catch(e){
@@ -527,11 +563,43 @@ function getActiveModalName(){
   return null;
 }
 
+function workspaceUrlForState(st){
+  if(typeof window === 'undefined') return null;
+  const p = window.location.pathname || '/';
+  if(p.startsWith('/silvercord/') || p.startsWith('/entity/') || p.startsWith('/p/')){
+    return null;
+  }
+  const sp = new URLSearchParams(window.location.search || '');
+  sp.delete('view');
+  if(st.centerView !== 'graph') sp.delete('layers');
+  if(st.centerView !== 'home') sp.delete('post');
+  const base = API_BASE.endsWith('/') ? API_BASE : (API_BASE + '/');
+  let targetPath = null;
+  if(st.centerView === 'reader'){
+    targetPath = base + 'read' + (st.docId ? ('/' + encodeURIComponent(st.docId)) : '');
+  } else if(st.centerView === 'graph'){
+    targetPath = base + 'graph' + (st.nodeId ? ('/' + encodeURIComponent(st.nodeId)) : '');
+  } else if(st.centerView === 'presentation'){
+    targetPath = base;
+    sp.set('view', 'presentation');
+  } else if(st.centerView === 'home'){
+    if(/^\/@[^/]+\/(followers|following)\/?$/.test(p) || new URLSearchParams(window.location.search || '').has('post')){
+      return null;
+    }
+    targetPath = base;
+  } else {
+    return null;
+  }
+  const qs = sp.toString();
+  return targetPath + (qs ? '?' + qs : '');
+}
+
 function getAppHistorySnapshot(){
   return {
+    centerView: centerView || 'home',
     pane: activePane || 'docs',
     modal: getActiveModalName(),
-    docId: curReaderDoc || activeDoc || null,
+    docId: (typeof curReaderDoc !== 'undefined' && curReaderDoc) || activeDoc || null,
     nodeId: selectedNodeId || null,
   };
 }
@@ -539,9 +607,13 @@ function getAppHistorySnapshot(){
 function pushAppHistory(patch = {}){
   if(isPoppingHistory) return;
   if(typeof window === 'undefined' || !window.history || typeof window.history.pushState !== 'function') return;
+  const keepUrl = Boolean(patch && patch.keepUrl);
+  const cleanPatch = Object.assign({}, patch);
+  delete cleanPatch.keepUrl;
   const base = getAppHistorySnapshot();
-  const next = Object.assign({}, base, patch);
+  const next = Object.assign({}, base, cleanPatch);
   if(lastPushedHistory &&
+     lastPushedHistory.centerView === next.centerView &&
      lastPushedHistory.pane === next.pane &&
      lastPushedHistory.modal === next.modal &&
      lastPushedHistory.docId === next.docId &&
@@ -549,7 +621,11 @@ function pushAppHistory(patch = {}){
     return;
   }
   lastPushedHistory = next;
-  try{ window.history.pushState(next, ''); }catch(_){}
+  const nextUrl = keepUrl ? null : workspaceUrlForState(next);
+  try{
+    if(nextUrl) window.history.pushState(next, '', nextUrl);
+    else window.history.pushState(next, '');
+  }catch(_){}
   if(typeof window.gtag === 'function'){
     try{
       let virtPath = '/';
@@ -571,10 +647,17 @@ function pushAppHistory(patch = {}){
 function replaceAppHistory(patch = {}){
   if(isPoppingHistory) return;
   if(typeof window === 'undefined' || !window.history || typeof window.history.replaceState !== 'function') return;
+  const keepUrl = Boolean(patch && patch.keepUrl);
+  const cleanPatch = Object.assign({}, patch);
+  delete cleanPatch.keepUrl;
   const base = getAppHistorySnapshot();
-  const next = Object.assign({}, base, patch);
+  const next = Object.assign({}, base, cleanPatch);
   lastPushedHistory = next;
-  try{ window.history.replaceState(next, ''); }catch(_){}
+  const nextUrl = keepUrl ? null : workspaceUrlForState(next);
+  try{
+    if(nextUrl) window.history.replaceState(next, '', nextUrl);
+    else window.history.replaceState(next, '');
+  }catch(_){}
 }
 
 function docWithMostNodes(){
@@ -1177,16 +1260,16 @@ function syncWorkspaceLayout(){
     requestAnimationFrame(()=>{ relayoutPreservingCamera(); applyTouchMode(); });
   }
 }
-function revealWorkspace(name, focusTab=false){
+function revealWorkspace(name, focusTab=false, pushHist=true){
   hideNodePop();
   if(!paneNames.includes(name)) return;
   if(activePane==='graph' && !netBusy) rememberGraphCamera();
-  if(activePane !== name) pushAppHistory({ pane: name, modal: null });
+  if(pushHist && activePane !== name) pushAppHistory({ centerView: name === 'graph' ? 'graph' : centerView, pane: name, modal: null });
   activePane=name;
   const r=document.getElementById('reader');
   if(r && r.classList.contains('open') && typeof closeReader==='function') closeReader();
   if(name==='graph'){
-    setCenterView('graph');
+    setCenterView('graph', { pushHistory: pushHist });
     if(!graphCamera && !activeDoc){
       fitGraphContext();
     }
@@ -1502,6 +1585,17 @@ document.addEventListener('pointerdown',e=>{
 // Remove entity selection and restore panel state for the active center view.
 function deselectEntity(){
   if(!selectedNodeId) return;
+  const shouldBackFromMobileDrawer = Boolean(
+    centerView !== 'home' &&
+    (compactMQ.matches || mobileMQ.matches) &&
+    drawerOpen &&
+    !isPoppingHistory &&
+    typeof window !== 'undefined' &&
+    window.history &&
+    window.history.state &&
+    window.history.state.modal === 'drawer' &&
+    window.history.state.nodeId
+  );
   selectedNodeId = null;
   currentNodeData = null;
   contextPinned = false;
@@ -1536,6 +1630,11 @@ function deselectEntity(){
   }
   applyView();
   if(typeof drawHomeMiniMap === 'function' && centerView === 'home') drawHomeMiniMap();
+  if(shouldBackFromMobileDrawer){
+    window.history.back();
+  } else if(centerView !== 'home' && !isPoppingHistory){
+    pushAppHistory({ centerView, pane: activePane || 'graph', modal: getActiveModalName(), nodeId: null });
+  }
 }
 window.deselectEntity = deselectEntity;
 
@@ -1673,6 +1772,7 @@ let graphInitialized = false;
 let graphSuspended = false;
 
 let openItemDone = false;
+let initialRouteDocDone = false;
 function initGraph(onComplete){
   if(graphInitialized){
     if(onComplete) onComplete();
@@ -1811,13 +1911,15 @@ function initGraph(onComplete){
           currentNodeData=null;
           nodeLoadSeq++;
           if(isolatedNodeId) isolatedNodeId = null;
-          if(typeof closeEntityRow === 'function') closeEntityRow();
+          if(isolatedNodeId) isolatedNodeId = null;
+        if(typeof closeEntityRow === 'function') closeEntityRow();
           applyView();
           syncWorkspaceLayout();
           return;
         }
         // 빈 캔버스 클릭: inspect 만 해제하고 검색(라벨/의미) 강조 선택은 유지(이슈4).
         // vis 가 내부적으로 선택을 비우므로 그 뒤에 검색 선택을 다시 적용한다.
+        const hadNode = selectedNodeId !== null;
         selectedNodeId=null;
         currentNodeData=null;
         selectedEdgeIds.clear();
@@ -1826,7 +1928,9 @@ function initGraph(onComplete){
         if(isolatedNodeId){
           isolatedNodeId = null;
         }
+        if(isolatedNodeId) isolatedNodeId = null;
         if(typeof closeEntityRow === 'function') closeEntityRow();
+        if(hadNode) pushAppHistory({ centerView, pane: activePane || 'graph', modal: getActiveModalName(), nodeId: null });
         applyView();
         if(centerView === 'graph' && typeof renderGraphInsights === 'function') renderGraphInsights();
         syncWorkspaceLayout();
@@ -1970,6 +2074,12 @@ function initGraph(onComplete){
   if(OPEN_ITEM.kind === 'entity' && !openItemDone){
     openItemDone = true;
     if(allNodes && allNodes.get(OPEN_ITEM.id)) focusNode(OPEN_ITEM.id, false);
+  } else if(INITIAL_ROUTE.nodeId && !openItemDone){
+    openItemDone = true;
+    if(centerView === 'graph' && !selectedNodeId && allNodes && allNodes.get(INITIAL_ROUTE.nodeId)){
+      loadNode(INITIAL_ROUTE.nodeId, true, true, false);
+      if(typeof focusOnNode === 'function') focusOnNode(INITIAL_ROUTE.nodeId);
+    }
   }
   if(onComplete) onComplete();
 }).catch(err => {
@@ -2010,7 +2120,7 @@ let bootStatsRequest = null;
 if(isThemeWorkspace()){
   initGraph();
   if(shouldDefaultToReader(null)){
-    setCenterView('reader');
+    setCenterView('reader', { pushHistory: false });
   }
 } else {
   bootStatsRequest = fetch(apiUrl('stats')).then(r => r.ok ? r.json() : null);
@@ -2030,14 +2140,14 @@ if(isThemeWorkspace()){
     const view = resolveHomeView(d, activeThemeId);
     if(view === 'job'){
       suspendGraphForIngest();
-      setCenterView('matrix');
+      setCenterView('matrix', { pushHistory: false });
       processActiveJobsStats(d);
       startFastIngestPolling();
     } else if(view === 'home+banner'){
       homeStats = d || homeStats;
       initGraph();
       if(shouldDefaultToReader(d)){
-        setCenterView('reader');
+        setCenterView('reader', { pushHistory: false });
       }
       renderHome();
       showOtherThemeJobBanner(d);
@@ -2045,14 +2155,14 @@ if(isThemeWorkspace()){
       homeStats = d || homeStats;
       initGraph();
       if(shouldDefaultToReader(d)){
-        setCenterView('reader');
+        setCenterView('reader', { pushHistory: false });
       }
       renderHome();
     }
   }).catch(() => {
     initGraph();
     if(shouldDefaultToReader(null)){
-      setCenterView('reader');
+      setCenterView('reader', { pushHistory: false });
     }
   });
 }
@@ -2241,63 +2351,10 @@ function clearNodeIsolation(){
 window.toggleNodeIsolation = toggleNodeIsolation;
 window.clearNodeIsolation = clearNodeIsolation;
 
-// Worldview marks of entities and propositions (shared_ui.js): the mark 현실, 허구, or 혼합 of an entity, the mark of a fictional statement, and the statement counts of a document. A unit that is not judged gets no mark.
-function wvBadge(unit){
-  return (window.ClaireUi && typeof window.ClaireUi.worldviewBadge === 'function') ? window.ClaireUi.worldviewBadge(unit) : '';
-}
-function wvFictionMark(worldview){
-  return (window.ClaireUi && typeof window.ClaireUi.fictionMark === 'function') ? window.ClaireUi.fictionMark(worldview) : '';
-}
-function wvDisputedMark(disputed){
-  return (window.ClaireUi && typeof window.ClaireUi.worldviewDisputedMark === 'function') ? window.ClaireUi.worldviewDisputedMark(disputed) : '';
-}
-function wvSourceHint(source){
-  return (window.ClaireUi && typeof window.ClaireUi.worldviewSourceHint === 'function') ? window.ClaireUi.worldviewSourceHint(source) : '';
-}
-function wvSegControlHtml(opts){
-  return (window.ClaireUi && typeof window.ClaireUi.worldviewSegmentedHtml === 'function') ? window.ClaireUi.worldviewSegmentedHtml(opts) : '';
-}
-function wvCountsHtml(counts){
-  return (window.ClaireUi && typeof window.ClaireUi.statementCountsHtml === 'function') ? window.ClaireUi.statementCountsHtml(counts) : '';
-}
 function currentWorldviewKbRef(detail){
   if(detail && detail.kb_number) return String(detail.kb_number);
   const kbNum = typeof currentKbNumber === 'function' ? currentKbNumber() : '';
   return kbNum || (canMaintain() ? 'personal' : '');
-}
-async function curateWorldviewUnit(kind, targetId, nextWorldview, btn, entityIdForRefresh){
-  if(!targetId || (nextWorldview !== 'real' && nextWorldview !== 'fictional')) return;
-  const group = btn && btn.closest ? btn.closest('[data-wv-curate-id]') : null;
-  const detail = currentNodeData || entDetail;
-  const kbRef = currentWorldviewKbRef(detail);
-  if(!kbRef) return;
-  const buttons = group ? [...group.querySelectorAll('button')] : (btn ? [btn] : []);
-  buttons.forEach(b => { b.disabled = true; });
-  const segment = kind === 'proposition' ? 'propositions' : 'entities';
-  const url = rootUrl('api/v1/kbs/' + encodeURIComponent(kbRef) + '/' + segment + '/' + encodeURIComponent(targetId) + '/worldview');
-  try{
-    const res = window.ClaireUi && typeof window.ClaireUi.request === 'function'
-      ? await window.ClaireUi.request(url, { method: 'PATCH', body: { worldview: nextWorldview } })
-      : await fetch(url, { method: 'PATCH', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ worldview: nextWorldview }) }).then(async r => ({ ok: r.ok, status: r.status, data: await r.json().catch(() => null) }));
-    if(!res || !res.ok){
-      const errMsg = (window.ClaireUi && typeof window.ClaireUi.errorText === 'function') ? window.ClaireUi.errorText(res) : String((res && res.data && res.data.error && res.data.error.message) || (res && res.status) || 'error');
-      const fullErr = tr('worldview.unit.curate_error', { error: errMsg });
-      if(window.ClaireUi && typeof window.ClaireUi.toast === 'function') window.ClaireUi.toast(fullErr, 'danger');
-      if(window.ClaireUi && typeof window.ClaireUi.announce === 'function') window.ClaireUi.announce(fullErr);
-      buttons.forEach(b => { b.disabled = false; });
-      return;
-    }
-    const wvLabel = tr('worldview.unit.' + nextWorldview);
-    const refreshId = entityIdForRefresh || (detail && detail.id) || (kind === 'entity' ? targetId : selectedNodeId);
-    const entName = (detail && detail.name) || refreshId || '';
-    const okMsg = kind === 'proposition' ? tr('worldview.statement.curate_saved', { worldview: wvLabel }) : tr('worldview.unit.curate_saved', { name: entName, worldview: wvLabel });
-    if(window.ClaireUi && typeof window.ClaireUi.announce === 'function') window.ClaireUi.announce(okMsg);
-    if(window.ClaireUi && typeof window.ClaireUi.toast === 'function') window.ClaireUi.toast(okMsg, 'ok');
-    if(typeof refreshGraph === 'function') refreshGraph();
-    if(refreshId) loadNode(refreshId, false, false);
-  }catch(_){
-    buttons.forEach(b => { b.disabled = false; });
-  }
 }
 async function openWikidataExportModal(entityId){
   const detail = currentNodeData || entDetail;
@@ -2351,10 +2408,18 @@ async function openWikidataExportModal(entityId){
 }
 
 let nodeLoadSeq = 0;
-function loadNode(id, hidePop=true){
-  const focusCamera = arguments.length > 2 ? arguments[2] : true;
+function loadNode(id, hidePop=true, focusCamera=true, pushHist=true){
   if(hidePop) hideNodePop();
   selectedNodeId = id;
+  if(pushHist){
+    pushAppHistory({
+      centerView,
+      pane: 'graph',
+      modal: (compactMQ.matches || mobileMQ.matches) ? 'drawer' : null,
+      nodeId: id,
+      docId: activeDoc || (typeof curReaderDoc !== 'undefined' ? curReaderDoc : null) || null,
+    });
+  }
   setContextUserOpen(true);
   // Narrow screens: the selection opens the context sheet, but not from the list drawer. A row of the entity list shows its detail in the row, and the list stays open.
   if((compactMQ.matches || mobileMQ.matches) && !drawerOpen && !detailOpen && !docDrawerOpen){
@@ -2392,6 +2457,9 @@ function loadNode(id, hidePop=true){
           }
         });
       }
+    }
+    if(d && !d.error && d.name && selectedNodeId === id){
+      document.title = d.name + ' — Claire Bible';
     }
     renderPanel(d); setEntityRowDetail(id, d);
   }).catch(()=>{
@@ -2443,12 +2511,6 @@ panel.addEventListener('click', e => {
   }
   const read = e.target.closest('.srcread');
   if(read){ openReader(read.dataset.readDoc); setCenterView('reader'); return; }
-  const wvBtn = e.target.closest('[data-wv-set]');
-  if(wvBtn){
-    const grp = wvBtn.closest('[data-wv-curate-id]');
-    if(grp) curateWorldviewUnit(grp.dataset.wvCurateKind, grp.dataset.wvCurateId, wvBtn.dataset.wvSet, wvBtn, currentNodeData && currentNodeData.id);
-    return;
-  }
   const qsBtn = e.target.closest('[data-wikidata-export]');
   if(qsBtn){
     openWikidataExportModal(qsBtn.dataset.wikidataExport);
@@ -2492,21 +2554,16 @@ function renderPanel(d){
   // Provide a back link to document context when a document is open in reader view.
   const returnDocId = (centerView === 'reader') ? ((typeof curReaderDoc !== 'undefined' && curReaderDoc) || activeDoc) : null;
   const showBackLink = Boolean(returnDocId);
-  let h = showBackLink ? ('<button type="button" class="backlink" onclick="loadDocPanel(' + jsArg(returnDocId) + ', true)" aria-label="' + tr("ws.node.back_to_doc_label") + '">' + tr("ws.node.back_to_doc") + '</button>') : '';
+  let h = showBackLink ? ('<button type="button" class="backlink" onclick="loadDocPanel(' + jsArg(returnDocId) + ', true, true)" aria-label="' + tr("ws.node.back_to_doc_label") + '">' + tr("ws.node.back_to_doc") + '</button>') : '';
   if(isThemeWorkspace() && d.kb_number){
-    h += themeSourceKbBannerHtml(d.kb_number, d.kb_label, '?view=graph');
+    h += themeSourceKbBannerHtml(d.kb_number, d.kb_label, d && d.id ? ('graph/' + encodeURIComponent(d.id)) : 'graph');
   }
   // The node header (name, type, action buttons) stays in view while the panel scrolls.
   h+='<div class="nodehead">';
-  const nodeWv = wvBadge(d);
-  const nodeSrcHint = wvSourceHint(d.worldview_source);
-  h+='<h2>'+esc(d.name)+(nodeWv ? ' '+nodeWv : '')+(nodeSrcHint ? ' '+nodeSrcHint : '')+' <small>'+esc(d.type)+(d.provisional?' <span data-icon="warning"></span>provisional':'')+'</small></h2>';
+  h+='<h2>'+esc(d.name)+' <small>'+esc(d.type)+(d.provisional?' <span data-icon="warning"></span>provisional':'')+'</small></h2>';
   const isIsolated = (isolatedNodeId === d.id);
   const isoBtn = '<button type="button" class="sec node-isolate-btn '+(isIsolated?'active':'')+'" onclick="toggleNodeIsolation('+jsArg(d.id)+')" title="' + tr("ws.node.isolate_title") + '">'+(isIsolated?tr("ws.node.isolate_off"):'<span data-icon="search"></span> ' + tr("ws.node.isolate_on"))+'</button>';
   h+='<div class="node-actions-bar">';
-  if(d.can_edit_worldview && !isThemeWorkspace()){
-    h+=wvSegControlHtml({ kind: 'entity', id: d.id, worldview: d.worldview });
-  }
   if(d.worldview === 'real' && d.wikidata_qid){
     h+='<button type="button" class="sec" id="node-wikidata-export-btn" data-wikidata-export="' + esc(d.id) + '" data-wikidata-qid="' + esc(d.wikidata_qid) + '" title="' + esc(tr("worldview.unit.wikidata_export_title")) + '"><span data-icon="external"></span> ' + esc(tr("worldview.unit.wikidata_export")) + '</button>';
   }
@@ -3654,10 +3711,13 @@ async function runPurgeCheck(isDryRun){
 
 // 조사로 그래프가 늘어난 뒤 새로고침 없이 신규 노드/엣지·문서목록을 반영.
 // 엣지 id 는 rowid 순 enumerate(append-only)라 기존 id 는 안정 — 신규만 add.
+let refreshGraphSeq = 0;
 function refreshGraph(){
   if(graphSuspended) return;
+  const seq = ++refreshGraphSeq;
   // fetch('graph')
   fetchGraphPayload().then(rawPayload=>{
+    if(seq !== refreshGraphSeq) return;
     const d = normalizeGraphPayload(rawPayload);
     syncAuto25DState(d);
     if(net){
@@ -4431,10 +4491,10 @@ function sharedKbQuickLinksHtml(kb, membership, small){
   const sizeCls = small ? ' claire-btn-sm' : '';
   const idPrefix = small ? 'shared-kb-' : 'home-shared-';
   if(canDocumentMerge()){
-    return '<a class="claire-btn' + sizeCls + ' sec" id="' + idPrefix + 'docmerge-link" href="' + esc(rootUrl('moderation/kb/' + encodeURIComponent(kb.number) + '#merge')) + '">' + ui.icon('merge') + ' ' + esc(tr('ws.kb.doc_merge_link')) + '</a>';
+    return '<a class="claire-btn' + sizeCls + ' sec" id="' + idPrefix + 'docmerge-link" href="' + esc(rootUrl('syndication?stage=contribute&tab=kb_manage&kb=' + encodeURIComponent(kb.number) + '&subtab=merge')) + '">' + ui.icon('merge') + ' ' + esc(tr('ws.kb.doc_merge_link')) + '</a>';
   }
   if(KB_CAPS.has('people') && !IS_ADMIN && membership.role !== 'moderator' && membership.role !== 'collaborator'){
-    return '<a class="claire-btn' + sizeCls + ' sec" id="' + idPrefix + 'moderation-link" href="' + esc(rootUrl('moderation/kb/' + encodeURIComponent(kb.number))) + '">' + esc(tr('ws.kb.moderation_link')) + '</a>';
+    return '<a class="claire-btn' + sizeCls + ' sec" id="' + idPrefix + 'moderation-link" href="' + esc(rootUrl('syndication?stage=contribute&tab=kb_manage&kb=' + encodeURIComponent(kb.number))) + '">' + esc(tr('ws.kb.moderation_link')) + '</a>';
   }
   return '';
 }
@@ -5091,17 +5151,12 @@ function setEntitySort(mode){
   document.querySelectorAll('.entsort-btn').forEach(b => { const on = b.dataset.sort === entSort; b.classList.toggle('active', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); });
   renderEntityList();
 }
-// The worldview mark of a graph node of the primary layer (normalizeGraphPayload: unitWorldview and mixed). A node of a reference layer has no unit worldview.
-function entWvBadge(n){
-  const b = wvBadge({ worldview: n.unitWorldview || null, mixed: !!n.mixed });
-  return b ? ' ' + b : '';
-}
 function entItemHtml(n){
   const open = (n.id === entOpenId), out = (n.id === entOutId), deg = n.degree || 0;
   const c = TYPE_COLORS[n.group] || '#8b949e';
   let h = '<div class="entitem' + (open ? ' open' : '') + ((open || n.id === selectedNodeId) ? ' active' : '') + '" role="listitem" data-ent-id="' + esc(n.id) + '" onmouseenter="setEntityHoverHighlight(' + jsArg(n.id) + ')" onmouseleave="clearEntityHoverHighlight()">';
   h += '<button type="button" class="entrow" aria-expanded="' + (open ? 'true' : 'false') + '"' + (open ? ' aria-controls="entbody"' : '') + '>';
-  h += '<span class="entline"><i class="entdot" style="background:' + c + '"></i><span class="entname">' + esc(n.label) + '</span>' + entWvBadge(n);
+  h += '<span class="entline"><i class="entdot" style="background:' + c + '"></i><span class="entname">' + esc(n.label) + '</span>';
   if(out) h += '<span class="entout" title="' + tr("ws.ent.outside_title") + '">' + tr("ws.ent.outside") + '</span>';
   h += '<small class="enttype">' + esc(n.group || '') + '</small><span class="entdeg" title="' + esc(tr('ws.node.connections', { count: deg })) + '">' + deg + '</span></span>';
   h += '<span class="entbar" aria-hidden="true"><i style="width:' + Math.round(100 * deg / entMaxDeg) + '%"></i></span></button>';
@@ -5113,11 +5168,6 @@ function entBodyHtml(n){
   let h = '<div class="wv-curation-row">';
   h += '<button type="button" class="sec entgo" data-ent-act="go">' + tr("ws.ent.show_in_graph") + '</button>';
   if(d && !d.error){
-    const entSrcHint = wvSourceHint(d.worldview_source);
-    if(entSrcHint) h += entSrcHint;
-    if(d.can_edit_worldview && !isThemeWorkspace()){
-      h += wvSegControlHtml({ kind: 'entity', id: d.id, worldview: d.worldview, compact: true });
-    }
     if(d.worldview === 'real' && d.wikidata_qid){
       h += '<button type="button" class="sec" data-wikidata-export="' + esc(d.id) + '" data-wikidata-qid="' + esc(d.wikidata_qid) + '" title="' + esc(tr("worldview.unit.wikidata_export_title")) + '">' + esc(tr("worldview.unit.wikidata_export")) + '</button>';
     }
@@ -5125,24 +5175,12 @@ function entBodyHtml(n){
   h += '</div>';
   if(!d) return h + '<p class="hint">' + tr("ws.list.loading") + '</p>';
   if(d.error) return h + '<p class="hint">' + (d.failed ? tr("ws.ent.load_failed") : tr("ws.node.not_found")) + '</p>';
-  const canEditWv = Boolean(d.can_edit_worldview && !isThemeWorkspace());
   const obs = d.observations || [], nb = d.neighbors || [];
   h += '<h4>' + tr("ws.ent.observations") + '</h4>';
   if(!obs.length) h += '<p class="hint">' + tr("ws.ent.no_observations") + '</p>';
   else {
     const shownObs = entObsAll ? obs : obs.slice(0, ENT_OBS_PREVIEW);
-    // observation_worldviews has one item for each observation, in the same order: a fictional statement has a mark.
-    const obsWv = Array.isArray(d.observation_worldviews) ? d.observation_worldviews : [];
-    const obsPropIds = Array.isArray(d.observation_proposition_ids) ? d.observation_proposition_ids : [];
-    const obsSrc = Array.isArray(d.observation_worldview_sources) ? d.observation_worldview_sources : [];
-    const obsDisp = Array.isArray(d.observation_worldview_disputed) ? d.observation_worldview_disputed : [];
-    h += '<ul class="entobs">' + shownObs.map((o, i) => {
-      const mark = wvFictionMark(obsWv[i]);
-      const disp = wvDisputedMark(obsDisp[i]);
-      const srcH = wvSourceHint(obsSrc[i]);
-      const seg = (canEditWv && obsPropIds[i]) ? ' ' + wvSegControlHtml({ kind: 'proposition', id: obsPropIds[i], worldview: obsWv[i], compact: true }) : '';
-      return '<li>' + esc(o) + (mark ? ' ' + mark : '') + (disp ? ' ' + disp : '') + (srcH ? ' ' + srcH : '') + seg + '</li>';
-    }).join('') + '</ul>';
+    h += '<ul class="entobs">' + shownObs.map(o => '<li>' + esc(o) + '</li>').join('') + '</ul>';
     if(obs.length > shownObs.length) h += '<button type="button" class="entmore" data-ent-act="more">' + tr('ws.ent.more', { count: obs.length - shownObs.length }) + '</button>';
   }
   h += '<h4>' + tr('ws.ent.connections', { count: nb.length }) + '</h4>';
@@ -5154,12 +5192,7 @@ function entBodyHtml(n){
     const relOpen = entRelOpen.has(String(g[0])) ? entRelOpen.get(String(g[0])) : g[1].length <= ENT_REL_GROUP_OPEN_MAX;
     h += '<details class="entrel" data-rel="' + esc(g[0]) + '"' + (relOpen ? ' open' : '') + '><summary><span class="rel">' + esc(g[0]) + '</span> <span class="entrel-count">' + g[1].length + '</span></summary><ul>';
     h += g[1].map(x => {
-      const mark = wvFictionMark(x.relation_worldview);
-      const disp = wvDisputedMark(x.worldview_disputed);
-      const srcH = wvSourceHint(x.worldview_source);
-      const seg = (canEditWv && x.proposition_id) ? ' ' + wvSegControlHtml({ kind: 'proposition', id: x.proposition_id, worldview: x.relation_worldview, compact: true }) : '';
-      const nbNode = (allNodes && typeof allNodes.get === 'function') ? allNodes.get(x.id) : null;
-      return '<li>' + (x.dir == 'out' ? '→' : '←') + ' <a href="#" data-ent-go="' + esc(x.id) + '">' + esc(x.name) + '</a>' + (nbNode ? entWvBadge(nbNode) : '') + ' <small>' + esc(x.type) + '</small>' + (mark ? ' ' + mark : '') + (disp ? ' ' + disp : '') + (srcH ? ' ' + srcH : '') + seg + '</li>';
+      return '<li>' + (x.dir == 'out' ? '→' : '←') + ' <a href="#" data-ent-go="' + esc(x.id) + '">' + esc(x.name) + '</a> <small>' + esc(x.type) + '</small></li>';
     }).join('') + '</ul></details>';
   });
   return h;
@@ -5305,14 +5338,6 @@ function selectEntity(id){
 function onEntListClick(e){
   const item = e.target.closest('.entitem'); if(!item) return;
   const id = item.dataset.entId;
-  const wvBtn = e.target.closest('[data-wv-set]');
-  if(wvBtn){
-    e.preventDefault();
-    e.stopPropagation();
-    const grp = wvBtn.closest('[data-wv-curate-id]');
-    if(grp) curateWorldviewUnit(grp.dataset.wvCurateKind, grp.dataset.wvCurateId, wvBtn.dataset.wvSet, wvBtn, id);
-    return;
-  }
   const qsBtn = e.target.closest('[data-wikidata-export]');
   if(qsBtn){
     e.preventDefault();
@@ -5727,17 +5752,19 @@ async function enterHome({reason = 'brand'} = {}){
   document.title = HOME_TITLE;
 
   // URL / History: the path selects the knowledge base; replaceState without pushing
-  const url = new URL(window.location.href);
-  url.search = '';
-  url.hash = '';
   if (window.ClaireUserHome && typeof window.ClaireUserHome.closeConnections === 'function') {
     window.ClaireUserHome.closeConnections({ history: 'none', restoreFocus: false });
   }
   if (window.ClaireUserHome && typeof window.ClaireUserHome.closeThread === 'function') {
     window.ClaireUserHome.closeThread({ history: 'none', restoreFocus: false });
   }
-  const homePath = /^\/@[^/]+\/(followers|following)\/?$/.test(url.pathname) ? kbHomePath(activeThemeId) : url.pathname;
-  window.history.replaceState({ pane: 'graph', modal: null, view: 'home' }, HOME_TITLE, homePath);
+  replaceAppHistory({ centerView: 'home', pane: 'graph', modal: null, docId: null, nodeId: null, keepUrl: true });
+  if(!isThemeWorkspace() && typeof window !== 'undefined' && window.history && typeof window.history.replaceState === 'function'){
+    const homePath = kbHomePath(activeThemeId);
+    if(window.location.pathname !== homePath || window.location.search || window.location.hash){
+      try{ window.history.replaceState(lastPushedHistory, HOME_TITLE, homePath); }catch(_){}
+    }
+  }
 
   const brandLink = document.querySelector('a.brand');
   if(brandLink){
@@ -5830,12 +5857,15 @@ function setActiveDoc(id){
 }
 
 // 좌측 문서 선택 시 우측 패널: 문서 요약 + 상세 + '이 문서의 노드' 버튼.
-async function loadDocPanel(id, focusTab = false){
+async function loadDocPanel(id, focusTab = false, pushHist = false){
   selectedNodeId = null;
   currentNodeData = null;
   if(isolatedNodeId) clearNodeIsolation();
   if(net) net.unselectAll();
   if(typeof closeEntityRow === 'function') closeEntityRow();
+  if(pushHist){
+    pushAppHistory({ centerView: 'reader', pane: activePane || 'graph', modal: getActiveModalName(), docId: id, nodeId: null });
+  }
   applyView();
   function restoreTabFocus(){
     if(!focusTab) return;
@@ -5845,6 +5875,9 @@ async function loadDocPanel(id, focusTab = false){
     });
   }
   if(curReaderDocData && curReaderDocData.id===id){
+    if(centerView === 'reader' && !selectedNodeId){
+      document.title = curReaderDocData.title ? (curReaderDocData.title + ' — Claire Bible') : tr('reader.doc_title');
+    }
     renderDocPanel(curReaderDocData);
     markDocumentSeen(id);
     restoreTabFocus();
@@ -6077,7 +6110,7 @@ function renderDocEntitiesTab(dc, ns){
       const c = TYPE_COLORS[n.group] || '#8b949e';
       const firstObs = Array.isArray(n.obs) ? (n.obs[0] || '') : (n.obs || '');
       h += '<button type="button" class="ctx-entity-row nodebtn" role="listitem" data-entity-id="' + esc(n.id) + '" title="' + esc(n.group || '') + '" onmouseenter="peekNode(event,' + jsArg(n.id) + ');setEntityHoverHighlight(' + jsArg(n.id) + ')" onmouseleave="leaveNode();clearEntityHoverHighlight()" onclick="selectDocEntity(' + jsArg(n.id) + ')">';
-      h += '<span class="ctx-row-top"><span class="ctx-row-title"><i class="home-map-dot" style="background:' + c + '"></i>' + esc(n.label) + entWvBadge(n) + ' <small style="color:var(--muted);font-weight:400">' + esc(n.group || '') + '</small></span><span class="prov det">' + esc(tr('context.doc.degree_unit', {count: n.degree || 0})) + '</span></span>';
+      h += '<span class="ctx-row-top"><span class="ctx-row-title"><i class="home-map-dot" style="background:' + c + '"></i>' + esc(n.label) + ' <small style="color:var(--muted);font-weight:400">' + esc(n.group || '') + '</small></span><span class="prov det">' + esc(tr('context.doc.degree_unit', {count: n.degree || 0})) + '</span></span>';
       if(firstObs) h += '<span class="ctx-row-obs">' + esc(firstObs) + '</span>';
       h += '</button>';
     });
@@ -6225,7 +6258,7 @@ function renderDocPanel(dc){
   activeDocCtxTab=tab;
   let h='';
   if(isThemeWorkspace() && dc.kb_number){
-    h+=themeSourceKbBannerHtml(dc.kb_number, dc.kb_label, '?doc=' + encodeURIComponent(dc.id));
+    h+=themeSourceKbBannerHtml(dc.kb_number, dc.kb_label, 'read/' + encodeURIComponent(dc.id));
   }
   h+='<div class="ctx-doc-head"><h2>'+esc(dc.title)+' <small>'+esc(dc.source_type||'')+'</small></h2>';
   if(canReview()){
@@ -6235,16 +6268,6 @@ function renderDocPanel(dc){
       '<span id="panelhidelabel">'+(dc.hidden===1?tr("ws.list.hidden_done"):tr("ws.list.hide"))+'</span>'+
       '</label></div>';
   }
-  // The statement counts of the document by worldview (GET /document: statement_counts). In the personal knowledge base, a document with statements that are not judged has the action of the judgement (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 14).
-  const countsHtml = wvCountsHtml(dc.statement_counts);
-  if(countsHtml){
-    h+='<div class="dochide-row doc-statements-row" id="ctx-doc-statements">'+countsHtml;
-    if((Number(dc.statement_counts.unjudged)||0) > 0 && !isSharedWorkspace() && !isThemeWorkspace() && canCurate()){
-      h+='<button type="button" class="claire-btn claire-btn-sm sec" id="ctx-judge-worldview-btn" onclick="judgeDocWorldview('+jsArg(dc.id)+')" title="'+esc(tr('worldview.judge.tokens_note'))+'">'+esc(tr('worldview.judge.button'))+'</button>';
-    }
-    if(docJudgeState && docJudgeState.docId === dc.id) h+='<span class="hint" id="ctx-judge-worldview-msg">'+esc(docJudgeState.text)+'</span>';
-    h+='</div>';
-  }
   if(isSharedWorkspace() && (canRemove() || canDocumentMerge() || KB_CAPS.has('people'))){
     const kbNum = currentKbNumber();
     h+='<div class="claire-actions" style="margin:.4em 0">';
@@ -6252,9 +6275,9 @@ function renderDocPanel(dc){
       h+='<button type="button" class="claire-btn claire-btn-sm danger" id="ctx-remove-contrib-btn" onclick="openSharedDocRemove(' + jsArg(dc.id) + ')"><span data-icon="trash"></span> ' + esc(tr('ws.kb.remove_contrib')) + '</button>';
     }
     if(kbNum && canDocumentMerge()){
-      h+='<a class="claire-btn claire-btn-sm sec" href="' + esc(rootUrl('moderation/kb/' + encodeURIComponent(kbNum) + '#merge')) + '"><span data-icon="merge"></span> ' + esc(tr('ws.kb.doc_merge_link')) + '</a>';
+      h+='<a class="claire-btn claire-btn-sm sec" href="' + esc(rootUrl('syndication?stage=contribute&tab=kb_manage&kb=' + encodeURIComponent(kbNum) + '&subtab=merge')) + '"><span data-icon="merge"></span> ' + esc(tr('ws.kb.doc_merge_link')) + '</a>';
     } else if(kbNum && KB_CAPS.has('people')){
-      h+='<a class="claire-btn claire-btn-sm sec" href="' + esc(rootUrl('moderation/kb/' + encodeURIComponent(kbNum))) + '">' + esc(tr('ws.kb.moderation_link')) + '</a>';
+      h+='<a class="claire-btn claire-btn-sm sec" href="' + esc(rootUrl('syndication?stage=contribute&tab=kb_manage&kb=' + encodeURIComponent(kbNum))) + '">' + esc(tr('ws.kb.moderation_link')) + '</a>';
     }
     h+='</div>';
   }
@@ -6299,10 +6322,10 @@ function renderDocPanel(dc){
 // activeDoc 은 유지 → 노드 상세 상단의 '← 문서로' 로 문서 패널에 즉시 복귀 가능.
 function focusNode(id, pushHist=true){
   selectedNodeId=id;
-  loadNode(id);
-  setCenterView('graph');
-  revealWorkspace('graph', false, pushHist);
-  if(pushHist) pushAppHistory({ pane: 'graph', nodeId: id, modal: (compactMQ.matches || mobileMQ.matches) ? 'drawer' : null });
+  loadNode(id, true, true, false);
+  setCenterView('graph', { pushHistory: false });
+  revealWorkspace('graph', false, false);
+  if(pushHist) pushAppHistory({ centerView: 'graph', pane: 'graph', docId: activeDoc || (typeof curReaderDoc !== 'undefined' ? curReaderDoc : null) || null, nodeId: id, modal: (compactMQ.matches || mobileMQ.matches) ? 'drawer' : null });
   // 선택이 생기면 엔진이 궤도 회전을 멈추고, focus 애니메이션은 노드의 현재 위치를 따라간다.
   requestAnimationFrame(()=>{
     if(net){
@@ -6869,7 +6892,7 @@ fetchThemes();    // 지식 관리자가 정의한 테마 목록을 조회하여
 const bootView = initialCenterView();
 if(bootView !== 'home' && typeof setCenterView === 'function'){
   centerView = 'home';
-  setCenterView(bootView);
+  setCenterView(bootView, { pushHistory: false });
 }
 loadThemeDocuments();
 if(isThemeWorkspace()){
@@ -6912,10 +6935,38 @@ if(isThemeWorkspace()){
 window.addEventListener('popstate', e => {
   isPoppingHistory = true;
   try{
-    const state = e.state || { pane: 'graph', modal: null, docId: null, nodeId: null };
-    lastPushedHistory = state;
+    const p = window.location.pathname || '/';
+    const search = window.location.search || '';
+    const base = API_BASE.endsWith('/') ? API_BASE : (API_BASE + '/');
+    const rel = p.startsWith(base) ? p.slice(base.length).replace(/\/+$/, '') : '';
+    const isUhConn = rel === 'followers' || rel === 'following';
+    const isUhPost = new URLSearchParams(search).has('post');
     const r = document.getElementById('reader');
     const gdm = document.getElementById('graphdocmenu');
+
+    if(isUhConn || isUhPost){
+      if(typeof docDrawerOpen !== 'undefined' && docDrawerOpen) closeDocDrawer(false);
+      if(r && r.classList.contains('open')) closeReader(false, false);
+      if(drawerOpen || detailOpen) closeDrawer(false, false);
+      if(gdm && !gdm.hidden) closeGraphDocPicker(true, false);
+      if(typeof setCenterView === 'function') setCenterView('home', { pushHistory: false });
+      lastPushedHistory = getAppHistorySnapshot();
+      return;
+    }
+
+    const route = parseWorkspaceRoute(p, search);
+    const rawState = e.state || {};
+    const targetView = route.view || rawState.centerView || rawState.view || 'home';
+    const targetDocId = (route.view === 'reader') ? route.docId : (rawState.docId || null);
+    const targetNodeId = (route.view === 'graph') ? route.nodeId : (rawState.nodeId || null);
+    const state = {
+      centerView: targetView,
+      pane: rawState.pane || 'graph',
+      modal: rawState.modal || null,
+      docId: targetDocId,
+      nodeId: targetNodeId,
+    };
+    lastPushedHistory = state;
 
     // 1. 모달 닫기
     if(state.modal !== 'docdrawer' && typeof docDrawerOpen !== 'undefined' && docDrawerOpen){
@@ -6931,9 +6982,12 @@ window.addEventListener('popstate', e => {
       closeGraphDocPicker(true, false);
     }
 
-    // 2. 작업 영역(pane) 전환
+    // 2. 작업 영역(pane) 및 centerView 전환
     if(state.pane && state.pane !== activePane){
       revealWorkspace(state.pane, false, false);
+    }
+    if(typeof setCenterView === 'function'){
+      setCenterView(targetView, { pushHistory: false });
     }
 
     // 3. 모달 열기
@@ -6955,9 +7009,36 @@ window.addEventListener('popstate', e => {
       }
     }
 
-    // 4. 노드 포커스
-    if(state.pane === 'graph' && state.nodeId && state.nodeId !== selectedNodeId){
-      focusNode(state.nodeId, false);
+    // 4. centerView별 상태 복원
+    if(targetView === 'reader'){
+      if(state.nodeId){
+        loadNode(state.nodeId, true, false, false);
+      } else if(state.docId){
+        if(curReaderDoc !== state.docId || activeDoc !== state.docId || selectedNodeId || !curReaderDocData || curReaderDocData.id !== state.docId){
+          openReader(state.docId, false);
+        } else {
+          renderDocPanel(curReaderDocData);
+          document.title = curReaderDocData.title ? (curReaderDocData.title + ' — Claire Bible') : tr('reader.doc_title');
+        }
+      } else {
+        selectedNodeId = null;
+        currentNodeData = null;
+      }
+    } else if(targetView === 'graph'){
+      if(state.nodeId){
+        loadNode(state.nodeId, true, true, false);
+        if(typeof focusOnNode === 'function') focusOnNode(state.nodeId);
+      } else {
+        selectedNodeId = null;
+        currentNodeData = null;
+        nodeLoadSeq++;
+        if(isolatedNodeId) isolatedNodeId = null;
+        if(typeof closeEntityRow === 'function') closeEntityRow();
+        if(net) net.unselectAll();
+        applyView();
+        if(typeof renderGraphInsights === 'function') renderGraphInsights();
+        syncWorkspaceLayout();
+      }
     }
   }finally{
     isPoppingHistory = false;
@@ -6967,7 +7048,14 @@ window.addEventListener('popstate', e => {
 syncListPane();
 syncManageButton();
 // 초기 베이스 히스토리 엔트리 등록
-replaceAppHistory({ pane: activePane || 'graph', modal: getActiveModalName() });
+replaceAppHistory({
+  centerView: centerView || 'home',
+  pane: activePane || 'graph',
+  modal: getActiveModalName(),
+  docId: INITIAL_ROUTE.docId || (typeof curReaderDoc !== 'undefined' ? curReaderDoc : null) || activeDoc || null,
+  nodeId: INITIAL_ROUTE.nodeId || selectedNodeId || null,
+  keepUrl: true,
+});
 
 // 읽기전용 디버그 핸들(테스트/Playwright 검증용 — closure 상태 관찰). 부작용 없음.
 
@@ -7132,7 +7220,7 @@ function renderMapRowsHtml(items, unitKey, valueFn, extraClass = ''){
     const color = TYPE_COLORS[n.group] || '#8b949e';
     const val = tr(unitKey, {count: valueFn(n)});
     const cls = 'home-map-row' + (extraClass ? (' ' + extraClass) : '');
-    return '<button type="button" class="' + cls + '" role="listitem" data-home-ent="' + esc(n.id) + '" data-insight-ent="' + esc(n.id) + '" onmouseenter="setEntityHoverHighlight(' + jsArg(n.id) + ')" onmouseleave="clearEntityHoverHighlight()" onfocus="setEntityHoverHighlight(' + jsArg(n.id) + ')" onblur="clearEntityHoverHighlight()"><span class="home-map-dot" style="background:' + esc(color) + '"></span><span class="home-map-name">' + esc(n.label || n.id) + '</span>' + entWvBadge(n) + '<span class="home-map-val">' + esc(val) + '</span></button>';
+    return '<button type="button" class="' + cls + '" role="listitem" data-home-ent="' + esc(n.id) + '" data-insight-ent="' + esc(n.id) + '" onmouseenter="setEntityHoverHighlight(' + jsArg(n.id) + ')" onmouseleave="clearEntityHoverHighlight()" onfocus="setEntityHoverHighlight(' + jsArg(n.id) + ')" onblur="clearEntityHoverHighlight()"><span class="home-map-dot" style="background:' + esc(color) + '"></span><span class="home-map-name">' + esc(n.label || n.id) + '</span><span class="home-map-val">' + esc(val) + '</span></button>';
   }).join('');
 }
 function renderHomeMapRows(el, items, unitKey, valueFn){
@@ -7442,7 +7530,7 @@ function renderHomeFlow(){
   homeFlowKey = key;
   const seq = ++homeFlowSeq;
   const getJson = url => fetch(url, {cache: 'no-store', credentials: 'same-origin'}).then(r => r.ok ? r.json() : null).catch(() => null);
-  Promise.all([getJson('/api/feeds'), getJson('/api/federation/following?limit=1'), getJson('/api/federation/status'), getJson('/api/federation/timeline?limit=1'), getJson('/api/syndication/mediation')]).then(([feeds, following, status, timeline, mediation]) => {
+  Promise.all([getJson('/api/feeds'), getJson('/api/federation/following?limit=1&state=accepted'), getJson('/api/federation/status'), getJson('/api/federation/timeline?limit=1'), getJson('/api/syndication/mediation')]).then(([feeds, following, status, timeline, mediation]) => {
     if(seq !== homeFlowSeq) return;
     const data = {};
     if(feeds && Array.isArray(feeds.feeds)) data.feeds = {count: feeds.feeds.length, unread: feeds.feeds.reduce((n, f) => n + (Number(f.unread) || 0), 0)};
@@ -7455,6 +7543,12 @@ function renderHomeFlow(){
     if(centerView === 'home') paintHomeFlow();
   });
 }
+document.addEventListener('claire:following-count-changed', e => {
+  const count = e && e.detail && typeof e.detail.count === 'number' ? e.detail.count : null;
+  if(count === null || !homeFlowData) return;
+  homeFlowData.following = count;
+  if(centerView === 'home') paintHomeFlow();
+});
 function loadHomeStats(){
   const seq = ++homeStatsSeq;
   // homeStatsRequest: the request while it is in flight. enterHome() reads it when its own change of the view started this load.
@@ -8895,7 +8989,7 @@ function canManageLayersShortcut(){
 function layersManageHref(){
   if(isSharedWorkspace()){
     const kbNum = currentSharedKbNumber() || (typeof currentKbNumber === 'function' ? currentKbNumber() : '');
-    return /^[1-9]\d*$/.test(String(kbNum || '')) ? rootUrl('moderation/kb/' + encodeURIComponent(kbNum) + '#layers') : '';
+    return /^[1-9]\d*$/.test(String(kbNum || '')) ? rootUrl('syndication?stage=contribute&tab=kb_manage&kb=' + encodeURIComponent(kbNum) + '&subtab=layers') : '';
   }
   return rootUrl('settings/kb#layers');
 }
@@ -9085,14 +9179,14 @@ function resolveEdgeProofDocEntry(src){
     const cached = docId ? docById.get(docId) : null;
     const title = String(src.title || (cached && cached.title) || tr('home.recent.untitled'));
     const kbNum = src.kb_number || (cached && cached.kb_number) || currentSharedKbNumber() || (typeof currentKbNumber === 'function' ? currentKbNumber() : '');
-    const href = src.permalink_url || src.document_url || src.permalink || (kbNum && docId ? rootUrl('kb/' + encodeURIComponent(kbNum) + '/?doc=' + encodeURIComponent(docId)) : (docId ? apiUrl('?doc=' + encodeURIComponent(docId)) : ''));
+    const href = src.permalink_url || src.document_url || src.permalink || (kbNum && docId ? rootUrl('kb/' + encodeURIComponent(kbNum) + '/read/' + encodeURIComponent(docId)) : (docId ? apiUrl('read/' + encodeURIComponent(docId)) : ''));
     return { id: docId, title, href };
   }
   const docId = String(src || '');
   const cached = docId ? docById.get(docId) : null;
   const title = (cached && cached.title) ? String(cached.title) : tr('home.recent.untitled');
   const kbNum = (cached && cached.kb_number) || currentSharedKbNumber() || (typeof currentKbNumber === 'function' ? currentKbNumber() : '');
-  const href = (cached && cached.permalink) || (kbNum && docId ? rootUrl('kb/' + encodeURIComponent(kbNum) + '/?doc=' + encodeURIComponent(docId)) : (docId ? apiUrl('?doc=' + encodeURIComponent(docId)) : ''));
+  const href = (cached && cached.permalink) || (kbNum && docId ? rootUrl('kb/' + encodeURIComponent(kbNum) + '/read/' + encodeURIComponent(docId)) : (docId ? apiUrl('read/' + encodeURIComponent(docId)) : ''));
   return { id: docId, title, href };
 }
 

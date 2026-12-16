@@ -209,10 +209,8 @@ def test_me_read_and_display_name_update(client, settings):
 
     updated = client.request("PATCH", "/api/me", session=token, json={"display_name": "<b>김</b>"})
     assert updated.status_code == 200 and updated.json()["display_name"] == "<b>김</b>"
-    # D4: /me는 /account/profile로 가는 호환용 302다. 화면은 콘솔이 그린다.
-    legacy = client.request("GET", "/me", session=token)
-    assert legacy.status_code == 302
-    assert legacy.headers["location"] == "/account/profile"
+    # Retired /me returns 404; /account/profile renders the console page.
+    assert client.request("GET", "/me", session=token).status_code == 404
     page = client.request("GET", "/account/profile", session=token)
     assert page.status_code == 200
     assert "&lt;b&gt;김&lt;/b&gt;" in page.text and "<b>김</b>" not in page.text
@@ -516,10 +514,7 @@ def test_account_form_pages_send_same_origin_referrer_policy(client, settings):
         assert page.status_code == 200, path
         assert page.headers["referrer-policy"] == "same-origin", path
         assert 'action="/logout"' in page.text
-    legacy = client.request("GET", "/me", session=token)
-    assert legacy.status_code == 302
-    assert legacy.headers["location"] == "/account/profile"
-    assert legacy.headers["referrer-policy"] == "same-origin"
+    assert client.request("GET", "/me", session=token).status_code == 404
     assert client.request("GET", "/login").headers["referrer-policy"] == "same-origin"
     # JSON API와 404는 전역 정책 그대로다.
     assert client.request("GET", "/api/me", session=token).headers["referrer-policy"] == "no-referrer"
@@ -531,7 +526,6 @@ def test_cookie_routes_emit_exactly_one_session_cookie(client, settings):
     token = _session(settings)
     # 핸들러가 쿠키를 건드리지 않는 응답: 미들웨어의 갱신 쿠키 하나.
     for method, path, kwargs, status in (
-        ("GET", "/me", {}, 302),
         ("GET", "/account/profile", {}, 200),
         ("PATCH", "/api/me", {"json": {"display_name": "a"}}, 200),
         ("POST", "/api/me/password", {"json": {"current_password": PASSWORD, "new_password": NEW_PASSWORD}}, 200),

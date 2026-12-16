@@ -190,8 +190,9 @@ test('document merge proposal in /moderation/kb/{n}, apply hides copy with badge
   expect(beforeCopy.detail).toContain('Copy document body that must remain identical before merge and after split.');
   await expect(page.locator('.sc-merge-banner')).toHaveCount(0);
 
-  // Open /moderation/kb/{n} merge tab and check console UI consistency and proposal details.
-  await page.goto(`/moderation/kb/${KB_NUMBER}?tab=merge`, { waitUntil: 'networkidle' });
+  // Open Stage 3 Shared KB Manage merge tab and check console UI consistency and proposal details.
+  await page.goto(`/syndication?stage=contribute&tab=kb_manage&kb=${KB_NUMBER}&subtab=merge`, { waitUntil: 'networkidle' });
+  await expect(page).toHaveURL(new RegExp(`/syndication\\?stage=contribute&tab=kb_manage&kb=${KB_NUMBER}&subtab=merge`));
   const mergeTab = page.locator('#kb-manage-tabs [role="tab"][data-tab="merge"]');
   await expect(mergeTab).toBeVisible();
   await expect(mergeTab).toHaveAttribute('aria-selected', 'true');
@@ -218,7 +219,7 @@ test('document merge proposal in /moderation/kb/{n}, apply hides copy with badge
   const applyBtn = proposalView.locator('[data-dm-verdict="apply"]');
   await expect(applyBtn).toHaveClass(/pref-btn-accent/);
   await expect(applyBtn).toHaveText('적용');
-  await expectNoRawKeys(page, '#console-main');
+  await expectNoRawKeys(page, '#panel-mediate');
 
   // Apply the merge proposal.
   await applyBtn.click();
@@ -245,7 +246,8 @@ test('document merge proposal in /moderation/kb/{n}, apply hides copy with badge
   await expect(page.locator('aside.sc-merge-banner[data-merge-role="copy"]')).toContainText(REP_TITLE);
 
   // Split the merge with a reason.
-  await page.goto(`/moderation/kb/${KB_NUMBER}?tab=merge&merge=${mergeId}`, { waitUntil: 'networkidle' });
+  await page.goto(`/syndication?stage=contribute&tab=kb_manage&kb=${KB_NUMBER}&subtab=merge&merge=${mergeId}`, { waitUntil: 'networkidle' });
+  await expect(page).toHaveURL(new RegExp(`/syndication\\?stage=contribute&tab=kb_manage&kb=${KB_NUMBER}&subtab=merge&merge=${mergeId}`));
   const mergeView = dmHost.locator(`[data-dm-merge-view="${mergeId}"]`);
   await expect(mergeView).toBeVisible();
   await assertNoNestedConsoleCards(page);
@@ -253,7 +255,7 @@ test('document merge proposal in /moderation/kb/{n}, apply hides copy with badge
   const splitBtn = mergeView.locator(`[data-dm-split="${mergeId}"]`);
   await expect(splitBtn).toHaveClass(/pref-btn-danger/);
   await expect(splitBtn).toHaveText('분리');
-  await expectNoRawKeys(page, '#console-main');
+  await expectNoRawKeys(page, '#panel-mediate');
 
   await splitBtn.click();
   await expect(dmHost.locator('[data-dm-message="ok"]')).toBeVisible();

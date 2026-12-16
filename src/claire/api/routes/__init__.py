@@ -2,34 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
-from functools import wraps
+from collections.abc import Callable
 import logging
 from typing import Any
 
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from starlette.responses import Response
 
 from ..security import read_json_body, request_id
-
-
-def with_deprecation_headers(
-    handler: Callable[[Request], Awaitable[Response]],
-    successor: str,
-) -> Callable[[Request], Awaitable[Response]]:
-    """Wrap a legacy alias handler to emit RFC 8594 `Deprecation: true` and `Link` successor headers."""
-    link_value = f'<{successor}>; rel="successor-version"'
-
-    @wraps(handler)
-    async def _wrapped(request: Request) -> Response:
-        response = await handler(request)
-        response.headers["Deprecation"] = "true"
-        existing_link = response.headers.get("Link")
-        response.headers["Link"] = f"{existing_link}, {link_value}" if existing_link else link_value
-        return response
-
-    return _wrapped
 
 
 async def read_json_object(request: Request) -> dict[str, Any]:
@@ -67,5 +47,4 @@ __all__ = [
     "build_reference_routes",
     "log_operation_failure",
     "read_json_object",
-    "with_deprecation_headers",
 ]

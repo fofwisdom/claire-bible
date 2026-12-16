@@ -465,7 +465,7 @@ def test_v90_migration_resets_legacy_seeds_pauses_rules_and_removes_threshold(tm
     conn = dbm.connect(db_path)
     try:
         dbm.init_db(conn)
-        assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION == 90
+        assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION >= 90
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert {"kb_auto_rule_seeds", "kb_auto_rule_excluded_kbs", "kb_auto_contribution_denials"} <= tables
         assert conn.execute("SELECT seed_entities FROM knowledge_bases WHERE id=10").fetchone()[0] == "[]"

@@ -37,27 +37,30 @@
 .claire-tag.fic { background: var(--fic-bg); color: var(--fic); border-color: transparent; }
 .claire-tag.danger { background: var(--danger-bg); color: var(--danger); border-color: transparent; }
 .claire-tag.proto { background: var(--proto-bg); color: var(--proto); border-color: transparent; }
-/* Worldview marks of entities and propositions: a mixed entity is real (accent text) with a fictional border; a fictional statement has a small mark. */
-.claire-tag.mix { background: var(--active); color: var(--accent); border-color: var(--fic); }
-.claire-tag.wv-mark { padding: 0 6px; font-size: 10.5px; vertical-align: 1px; }
-.claire-tag.wv-disputed { border-color: var(--warn); }
-.claire-tag.wv-curated { border-color: var(--ok); }
+/* Worldview marks of entities and propositions: calm rectangular moderation tags with hairline borders and muted tints. */
+.claire-tag.wv-badge, .claire-tag.wv-mark { border-radius: 4px; border: 1px solid var(--border); padding: 1px 6px; font-size: 11px; font-weight: 600; line-height: 1.35; }
+.claire-tag.wv-badge.acc { background: color-mix(in srgb, var(--active) 65%, var(--panel-bg)); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 28%, var(--border)); }
+.claire-tag.wv-badge.fic, .claire-tag.wv-mark.fic { background: color-mix(in srgb, var(--fic-bg) 65%, var(--panel-bg)); color: var(--fic); border-color: color-mix(in srgb, var(--fic) 30%, var(--border)); }
+.claire-tag.wv-badge.mix { background: color-mix(in srgb, var(--active) 55%, var(--panel-bg)); color: var(--accent); border-color: color-mix(in srgb, var(--fic) 55%, var(--border)); }
+.claire-tag.wv-mark { padding: 0 5px; font-size: 10.5px; vertical-align: 1px; }
+.claire-tag.wv-mark.wv-disputed { background: color-mix(in srgb, var(--warn-bg) 65%, var(--panel-bg)); color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, var(--border)); }
+.claire-tag.wv-mark.wv-curated { background: color-mix(in srgb, var(--ok-bg) 65%, var(--panel-bg)); color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, var(--border)); }
 .wv-curation-row { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.wv-seg { display: inline-flex; align-items: stretch; border: 1px solid var(--border); border-radius: 999px; overflow: hidden; background: var(--card-bg); vertical-align: middle; }
+.wv-seg { display: inline-flex; align-items: stretch; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; background: var(--card-bg); vertical-align: middle; }
 .wv-seg-btn { border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 11.5px; font-weight: 600; padding: 2px 9px; min-height: 24px; cursor: pointer; line-height: 1.2; }
 .wv-seg.is-compact .wv-seg-btn { font-size: 10.5px; padding: 1px 7px; min-height: 20px; }
 .wv-seg-btn + .wv-seg-btn { border-left: 1px solid var(--border); }
 .wv-seg-btn:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
-.wv-seg-btn.is-active[data-wv-set="real"] { background: var(--active); color: var(--accent); }
-.wv-seg-btn.is-active[data-wv-set="fictional"] { background: var(--fic-bg); color: var(--fic); }
+.wv-seg-btn.is-active[data-wv-set="real"] { background: color-mix(in srgb, var(--active) 75%, var(--panel-bg)); color: var(--accent); }
+.wv-seg-btn.is-active[data-wv-set="fictional"] { background: color-mix(in srgb, var(--fic-bg) 75%, var(--panel-bg)); color: var(--fic); }
 .wv-seg-btn:disabled { opacity: 0.55; cursor: progress; }
 .wv-seg-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .wv-qs-pre { margin: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); font-family: 'D2Coding', ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow: auto; }
 @media (forced-colors: active) {
-  .claire-tag, .wv-seg { forced-color-adjust: none; border: 1px solid CanvasText; background: Canvas; color: CanvasText; }
+  .claire-tag, .claire-tag.wv-badge, .claire-tag.wv-mark, .wv-seg { forced-color-adjust: none; border: 1px solid CanvasText; background: Canvas; color: CanvasText; }
   .wv-seg-btn.is-active[data-wv-set="real"], .wv-seg-btn.is-active[data-wv-set="fictional"] { background: Highlight; color: HighlightText; }
 }
-.wv-counts { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.wv-counts { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .claire-tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 
 .claire-note { border: 1px solid var(--border); border-left-width: 3px; border-radius: 6px; padding: 9px 12px; font-size: 12.5px; background: var(--panel-bg); display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; justify-content: space-between; }

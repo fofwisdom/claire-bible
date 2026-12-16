@@ -6,6 +6,7 @@ import asyncio
 import json
 import sqlite3
 from typing import Any
+from urllib.parse import quote
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -284,7 +285,7 @@ def _contribution_v1_error(exc: contributions.ContributionError, *, kb: Knowledg
     if "document" in exc.extra and exc.extra.get("visible") and kb.number is not None:
         details = {
             "document_id": str(exc.extra["document"]),
-            "url": f"{origin}{kb_base_path(kb.number)}?doc={exc.extra['document']}",
+            "url": f"{origin}{kb_base_path(kb.number)}read/{quote(str(exc.extra['document']), safe='')}",
         }
     elif any(k in exc.extra for k in ("source_worldview", "target_worldview", "operation")):
         details = {k: exc.extra[k] for k in ("source_worldview", "target_worldview", "operation") if k in exc.extra}

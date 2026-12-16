@@ -268,12 +268,13 @@ def test_external_oidc_user_cimd_mcp_grants_and_xd3_cutoff(tmp_path: Path) -> No
         assert kb_payload["personal_kb"] is not None
         assert any(kb["kb"] == kb_payload["personal_kb"] for kb in kb_payload["knowledge_bases"])
 
-        # 6. Manage and revoke grant on /api/me/oauth/grants, then re-issue a fresh token for XD3 check.
-        grants_list = mcp_browser.get("/api/me/oauth/grants")
+        # 6. Manage and revoke grant on /api/v1/me/oauth/grants (retired /api/me/oauth/grants is 404), then re-issue a fresh token for XD3 check.
+        assert mcp_browser.get("/api/me/oauth/grants").status_code == 404
+        grants_list = mcp_browser.get("/api/v1/me/oauth/grants")
         assert grants_list.status_code == 200
         assert len(grants_list.json()["grants"]) == 1
         grant_id = grants_list.json()["grants"][0]["grant_id"]
-        revoke_resp = mcp_browser.delete(f"/api/me/oauth/grants?grant_id={grant_id}", headers=SAME_ORIGIN)
+        revoke_resp = mcp_browser.delete(f"/api/v1/me/oauth/grants?grant_id={grant_id}", headers=SAME_ORIGIN)
         assert revoke_resp.status_code == 200 and revoke_resp.json() == {"ok": True, "revoked": 1}
         assert _mcp_call(mcp_client, access_tok, "tools/list", req_id=3).status_code == 401
         assert mcp_client.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": refresh_tok, "client_id": cimd_client_id}).status_code == 400

@@ -146,7 +146,7 @@ def evictable_hashes(conn: sqlite3.Connection, *, before: float) -> list[str]:
 
 
 def orphan_hashes(conn: sqlite3.Connection) -> list[str]:
-    """The entries that no timeline item uses. The function reads all items one time."""
+    """The entries that no timeline item or cached remote actor profile uses. The function reads all items one time."""
     cached = {str(row[0]) for row in conn.execute("SELECT url_hash FROM federation_media_cache").fetchall()}
     if not cached:
         return []
@@ -154,6 +154,11 @@ def orphan_hashes(conn: sqlite3.Connection) -> list[str]:
     for content_html, attachments_json in conn.execute("SELECT content_html, attachments_json FROM federation_timeline_items"):
         for url in item_row_urls(content_html, attachments_json):
             used.add(url_hash(url))
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='federation_remote_actors'").fetchone() is not None:
+        for icon_url, image_url in conn.execute("SELECT icon_url, image_url FROM federation_remote_actors WHERE icon_url IS NOT NULL OR image_url IS NOT NULL"):
+            for url in (icon_url, image_url):
+                if is_media_url(url):
+                    used.add(url_hash(url))
     return sorted(cached - used)
 
 

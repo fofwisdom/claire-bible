@@ -1,4 +1,4 @@
-/* Console pages /settings/kb, /moderation/kb, and /moderation/kb/{number} (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 10.3). Each request goes to a route of docs/implementation/API_HTTP_CONTRACT.md. */
+/* Console pages /settings/kb and /syndication?stage=contribute&tab=kb_manage (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 10.3). Each request goes to a route of docs/implementation/API_HTTP_CONTRACT.md. */
 (function (root) {
   "use strict";
 
@@ -8,6 +8,11 @@
   function esc(v) { return ui().esc(v); }
   function fail(res) { ui().toast(ui().errorText(res), "danger"); }
   function kbUrl(number, route) { return "/kb/" + encodeURIComponent(number) + "/" + (route || ""); }
+  function docReadHref(baseHref, docId) {
+    var base = String(baseHref || "/");
+    if (base.charAt(base.length - 1) !== "/") base += "/";
+    return docId ? base + "read/" + encodeURIComponent(docId) : base;
+  }
   function roleLabel(role) { return role ? t("kb.role." + role) : "—"; }
   function levelTag(level) { return '<span class="claire-tag ' + (level === "good" ? "ok" : (level === "limited" ? "warn" : "danger")) + '">' + esc(t("kb.level." + level)) + "</span>"; }
   function percent(value) { return value == null ? "—" : Math.round(Number(value) * 100) + "%"; }
@@ -201,7 +206,7 @@
           { label: t("kb.dlg.col_kb"), render: function (r) { return '<a href="' + esc(kbUrl(r.number)) + '"><strong>' + esc(r.label) + "</strong></a> " + dlgs().knowledgeTypeTag(r.knowledge_type) + (r.state === "archived" ? " " + stateTag("archived") : ""); } },
           { label: t("kb.pub.col_role"), render: function (r) { return '<span class="claire-tag ok">' + esc(roleLabel(r.role)) + "</span>"; } },
           { label: t("kb.dlg.col_docs"), render: function (r) { return esc((r.stats && r.stats.documents) || 0); } },
-          { label: t("kb.pub.col_actions"), actions: true, render: function (r) { return '<a class="pref-btn pref-btn-sm claire-btn claire-btn-sm" href="/moderation/kb/' + esc(r.number) + '">' + esc(t("kb.pub.kb_review_manage")) + "</a>"; } }
+          { label: t("kb.pub.col_actions"), actions: true, render: function (r) { return '<a class="pref-btn pref-btn-sm claire-btn claire-btn-sm" href="/syndication?stage=contribute&amp;tab=kb_manage&amp;kb=' + esc(r.number) + '">' + esc(t("kb.pub.kb_review_manage")) + "</a>"; } }
         ],
         rows: reviewed
       });
@@ -426,7 +431,7 @@
         return ui().renderTable({
           caption: t("console.js.kb.blocks_card"),
           columns: [
-            { label: t("kb.dlg.col_document"), render: function (id) { return '<a href="' + esc(homeHref + "?doc=" + encodeURIComponent(id)) + '"><code class="pref-mono">' + esc(id) + "</code></a>"; } },
+            { label: t("kb.dlg.col_document"), render: function (id) { return '<a href="' + esc(docReadHref(homeHref, id)) + '"><code class="pref-mono">' + esc(id) + "</code></a>"; } },
             { label: t("kb.pub.col_actions"), actions: true, render: function (id) { return '<button type="button" class="pref-btn pref-btn-sm" data-unblock-doc="' + esc(id) + '">' + esc(t("ws.kb.allow_contribute")) + "</button>"; } }
           ],
           rows: rows
@@ -535,7 +540,7 @@
       var kbsHost = host.querySelector("#kb-rule-matched-kbs");
       if (kbsHost) {
         if (!matchedKbs.length) {
-          kbsHost.innerHTML = "";
+          kbsHost.replaceChildren();
         } else {
           kbsHost.innerHTML = '<div class="console-field"><span class="claire-field-label">' + esc(t("console.js.kb.excluded_kbs_heading")) + "</span></div>" + matchedKbs.map(function (kb) {
             var num = String(kb.number);
@@ -852,16 +857,49 @@
     return "queue";
   }
 
+  function normalizeManageTab(wanted) {
+    var w = String(wanted || "").trim();
+    if (w === "contributions") return "queue";
+    if (w === "curation") return "curate";
+    return w;
+  }
+
+  function resolveInitialManageTab(manageTabs, bs) {
+    var fromBs = normalizeManageTab(bs && bs.subtab);
+    if (fromBs && manageTabs.indexOf(fromBs) !== -1) return fromBs;
+    try {
+      var q = new URLSearchParams(root.location.search);
+      var fromSubtab = normalizeManageTab(q.get("subtab"));
+      if (fromSubtab && manageTabs.indexOf(fromSubtab) !== -1) return fromSubtab;
+      if (!(bs && bs.embedded_in_syndication)) {
+        var fromTab = normalizeManageTab(q.get("tab"));
+        if (fromTab && manageTabs.indexOf(fromTab) !== -1) return fromTab;
+      }
+    } catch (_) {}
+    if (root.location.hash) {
+      var fromHash = normalizeManageTab(String(root.location.hash).replace(/^#/, ""));
+      if (fromHash && manageTabs.indexOf(fromHash) !== -1) return fromHash;
+    }
+    return defaultManageTab();
+  }
+
   function renderSettingsKbManage(host, bs) {
+    if (!host) return;
+    if (host._kbManageCtrl && typeof host._kbManageCtrl.update === "function") {
+      host._kbManageCtrl.update(bs || {});
+      return;
+    }
+    var embedded = !!(bs && bs.embedded_in_syndication);
     var currentNum = String((bs && bs.kb_number) || "");
     var isAdmin = !!(bs && bs.is_admin);
     var manageTabs = ["queue", "content", "curate", "layers", "merge", "people", "settings", "log"];
-    var activeTab = tabFromQuery(manageTabs, defaultManageTab());
+    var activeTab = resolveInitialManageTab(manageTabs, bs);
     var selectedPending = null;
     var selectedSource = "";
     var bound = false;
     var hashBound = false;
     var view = null;
+    var loading = false;
     var managedList = null;
     var msetSeedPicker = null;
 
@@ -885,10 +923,11 @@
     }
 
     function load() {
+      loading = true;
       loadManaged().then(function (listRes) {
         var managed = managedList || [];
         if (!currentNum && managed.length) currentNum = String(managed[0].number);
-        if (!currentNum) { showNone(listRes); return; }
+        if (!currentNum) { loading = false; showNone(listRes); return; }
         // GET /kb/{number}/ with "Accept: application/json" gives {"knowledge_base": {...}}: the item of this knowledge base with "role" and "membership_state" of the requester.
         Promise.all([
           ui().request(kbUrl(currentNum)),
@@ -896,6 +935,7 @@
           ui().request(kbUrl(currentNum, "members")),
           ui().request("/themes")
         ]).then(function (sub) {
+          loading = false;
           var kb = sub[0].ok && sub[0].data ? sub[0].data.knowledge_base : null;
           if (!kb || kb.is_personal || !canReview(kb)) { showNone(sub[0]); return; }
           // The selector shows the current data of the knowledge base of the page, also when the list does not have it.
@@ -1093,7 +1133,7 @@
       if (sel && originWaits(sel)) {
         // The two decisions: show the copy again, or remove it (a moderator or the admin). A removal here never changes the origin.
         queue += '<div class="console-subcard claire-card"><div class="console-card-head claire-card-head"><h3>' + esc(docTitle(sel)) + "</h3>" +
-          '<div class="console-actions claire-actions"><a class="pref-btn pref-btn-sm claire-btn claire-btn-sm" href="' + esc(kbUrl(currentNum) + "?doc=" + encodeURIComponent(sel.document)) + '">' + esc(t("console.js.kb.queue_open_doc")) + "</a>" +
+          '<div class="console-actions claire-actions"><a class="pref-btn pref-btn-sm claire-btn claire-btn-sm" href="' + esc(docReadHref(kbUrl(currentNum), sel.document)) + '">' + esc(t("console.js.kb.queue_open_doc")) + "</a>" +
           // An archived knowledge base is read-only: the server refuses the two decisions with 403 kb_archived, so the page does not show their controls.
           (archived ? "" : '<button type="button" class="pref-btn pref-btn-accent pref-btn-sm claire-btn pri claire-btn-sm" data-q-origin-keep="' + esc(sel.number) + '">' + esc(t("console.js.kb.queue_origin_keep")) + "</button>") +
           (isMod && !archived ? '<button type="button" class="pref-btn pref-btn-danger pref-btn-sm claire-btn danger claire-btn-sm" data-q-origin-remove="' + esc(sel.number) + '">' + esc(t("console.js.kb.content_remove")) + "</button>" : "") + "</div></div>" +
@@ -1106,7 +1146,7 @@
         var help = sel.review_help || null;
         var rep = sel.contributor_reputation || null;
         var proj = sel.worldview_projection || null;
-        var docHref = sel.document ? (kbUrl(currentNum) + "?doc=" + encodeURIComponent(sel.document)) : kbUrl(currentNum);
+        var docHref = sel.document ? docReadHref(kbUrl(currentNum), sel.document) : kbUrl(currentNum);
         queue += '<div class="console-subcard claire-card"><div class="console-card-head claire-card-head"><h3>' + esc(docTitle(sel)) + projectionTag(sel) + "</h3>" +
           '<div class="console-actions claire-actions"><a class="pref-btn pref-btn-sm claire-btn claire-btn-sm" data-q-inspect-units="1" href="' + esc(docHref) + '">' + esc(t("console.js.kb.queue_open_doc")) + "</a>" +
           // An archived knowledge base is read-only (design Section 10.1): the server refuses review, curation, and removal with 403 kb_archived, so the page does not show their controls.
@@ -1464,13 +1504,32 @@
 
     function bind() {
       var tabRoot = host.querySelector("#kb-manage-tabs");
-      if (tabRoot) tabRoot.addEventListener("claire:tabchange", function (ev) { activeTab = ev.detail.tab; });
+      if (tabRoot) tabRoot.addEventListener("claire:tabchange", function (ev) {
+        activeTab = ev.detail.tab;
+        if (embedded && window.history && window.history.replaceState) {
+          var tabUrl = new URL(root.location.href);
+          if (activeTab && activeTab !== "queue") tabUrl.searchParams.set("subtab", activeTab);
+          else tabUrl.searchParams.delete("subtab");
+          window.history.replaceState(null, "", tabUrl);
+        }
+      });
       var switcher = host.querySelector("#rkb");
       if (switcher) switcher.addEventListener("change", function () {
         currentNum = switcher.value;
         selectedPending = null;
         selectedSource = "";
-        if (window.history && window.history.replaceState) window.history.replaceState(null, "", currentNum ? "/moderation/kb/" + encodeURIComponent(currentNum) : "/moderation/kb");
+        if (window.history && window.history.pushState) {
+          var nextUrl = embedded ? new URL(root.location.href) : new URL("/syndication", root.location.origin);
+          if (!embedded) {
+            nextUrl.searchParams.set("stage", "contribute");
+            nextUrl.searchParams.set("tab", "kb_manage");
+          }
+          if (currentNum) nextUrl.searchParams.set("kb", currentNum);
+          else nextUrl.searchParams.delete("kb");
+          if (activeTab && activeTab !== "queue") nextUrl.searchParams.set("subtab", activeTab);
+          else nextUrl.searchParams.delete("subtab");
+          window.history.pushState(null, "", nextUrl);
+        }
         load();
       });
       host.querySelectorAll("[data-pick-pending]").forEach(function (btn) {
@@ -1562,7 +1621,17 @@
       });
       var deleteBtn = host.querySelector("#kb-delete-btn");
       if (deleteBtn) deleteBtn.addEventListener("click", function () {
-        dlgs().openDeleteKbDialog({ kbNumber: currentNum, kbLabel: view.kb.label, onDeleted: function () { window.location.assign("/moderation/oversight"); } });
+        dlgs().openDeleteKbDialog({
+          kbNumber: currentNum,
+          kbLabel: view.kb.label,
+          onDeleted: function () {
+            if (embedded && isAdmin && root.ClaireSyndicationMediation && typeof root.ClaireSyndicationMediation.openOversight === "function") {
+              root.ClaireSyndicationMediation.openOversight();
+            } else {
+              window.location.assign(isAdmin ? "/syndication?stage=contribute&tab=oversight" : "/settings/kb");
+            }
+          }
+        });
       });
       var bundleBtn = host.querySelector("#kb-bundle-btn");
       if (bundleBtn) bundleBtn.addEventListener("click", function () {
@@ -1608,8 +1677,35 @@
       });
     }
 
+    host._kbManageCtrl = {
+      update: function (nextBs) {
+        embedded = !!(nextBs && nextBs.embedded_in_syndication);
+        isAdmin = !!(nextBs && nextBs.is_admin);
+        var nextNum = String((nextBs && nextBs.kb_number) || "");
+        var nextTab = resolveInitialManageTab(manageTabs, nextBs);
+        var tabChanged = nextTab && nextTab !== activeTab;
+        if (tabChanged) activeTab = nextTab;
+        if ((nextNum && nextNum !== currentNum) || (!view && !loading)) {
+          if (nextNum) currentNum = nextNum;
+          selectedPending = null;
+          selectedSource = "";
+          load();
+          return;
+        }
+        if (tabChanged) {
+          var tabBtn = host.querySelector('#kb-manage-tabs [role="tab"][data-tab="' + activeTab + '"]');
+          if (tabBtn && tabBtn.getAttribute("aria-selected") !== "true") tabBtn.click();
+          else draw();
+        }
+      }
+    };
+
     load();
   }
+
+  root.ClaireConsoleKb = {
+    mountManage: renderSettingsKbManage
+  };
 
   function parseBootstrap() {
     var el = document.getElementById("console-bootstrap");

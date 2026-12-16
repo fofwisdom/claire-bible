@@ -1,5 +1,5 @@
 /* Document Merge and Split console panel (DOCUMENT_MERGE_AND_SPLIT_DESIGN.md Section 11).
- * Mounts in /settings/kb (personal tab) and /moderation/kb/{n}?tab=merge (for moderators and server admin only).
+ * Mounts in /settings/kb (personal tab) and /syndication?stage=contribute&tab=kb_manage&subtab=merge (for moderators and server admin only).
  * Supports deep-links ?proposal=<id> and ?merge=<id>. Every visible text string comes from the i18n catalog.
  */
 (function (root) {

@@ -114,13 +114,20 @@
 
   function setStage(stage, options) {
     let wantPublished = Boolean(options && options.published);
-    if (stage === "publish") {
-      stage = "ingest";
-      wantPublished = true;
+    let urlStage = stage;
+    if (stage === "contribute") {
+      stage = "mediate";
+      urlStage = "contribute";
+    } else if (stage === "mediate" && C.stage === "mediate" && new URLSearchParams(window.location.search).get("stage") === "contribute") {
+      urlStage = "contribute";
     }
-    if (!STAGES.includes(stage)) stage = "ingest";
+    if (!STAGES.includes(stage)) {
+      stage = "ingest";
+      urlStage = "ingest";
+    }
     // A change of the stage closes the publish view (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV1).
     if (stage !== C.stage && bridge.state.publishView) bridge.closePublishView({ replace: true });
+    const prevStage = C.stage;
     C.stage = stage;
     document.body.setAttribute("data-stage", stage);
     const client = stage === "collect";
@@ -135,20 +142,29 @@
     });
     if (!(options && options.keepUrl)) {
       const url = new URL(window.location.href);
-      url.searchParams.set("stage", stage);
+      url.searchParams.set("stage", urlStage);
       if (!client) url.searchParams.delete("item");
-      window.history.replaceState(null, "", url);
+      if (!mediate) {
+        ["tab", "kb", "subtab", "merge"].forEach((k) => url.searchParams.delete(k));
+      }
+      if (options && options.pushHistory && prevStage !== stage) {
+        window.history.pushState({ stage: urlStage }, "", url);
+      } else {
+        window.history.replaceState({ stage: urlStage }, "", url);
+      }
     }
     // The footer shows the keys of the view until a message replaces them.
     const ticker = $("activity-ticker");
     if (ticker && [tr("synd.kb.keys_hint"), tr("synd.client.keys_hint"), ""].includes(ticker.textContent.trim())) ticker.textContent = tr(client ? "synd.client.keys_hint" : "synd.kb.keys_hint");
-    if (stage === "ingest" && wantPublished) {
-      if (typeof bridge.selectPublishedStream === "function") bridge.selectPublishedStream();
-      else bridge.setPublishFilter("published");
-      loadPublished();
-    } else if (stage === "ingest" && bridge.state.pubFilter !== "all") {
-      if (typeof bridge.selectAllStream === "function") bridge.selectAllStream();
-      else bridge.setPublishFilter("all");
+    if (!(options && options.fromPopstate)) {
+      if (stage === "ingest" && wantPublished) {
+        if (typeof bridge.selectPublishedStream === "function") bridge.selectPublishedStream();
+        else bridge.setPublishFilter("published");
+        loadPublished();
+      } else if (stage === "ingest" && bridge.state.pubFilter !== "all") {
+        if (typeof bridge.selectAllStream === "function") bridge.selectAllStream();
+        else bridge.setPublishFilter("all");
+      }
     }
     if (client) {
       renderClient();
@@ -156,7 +172,10 @@
       if (!C.loaded) loadTimeline(true);
       if (C.following === null) loadFollowing();
     }
-    if (mediate && Mediation) Mediation.open();
+    if (mediate && Mediation) {
+      if (options && options.fromPopstate && typeof Mediation.syncFromUrl === "function") Mediation.syncFromUrl();
+      else Mediation.open();
+    }
     renderStageBar();
   }
 
@@ -1347,6 +1366,40 @@
     loadTimeline(true);
   }
 
+  const FOLLOW_POLL_DELAYS = [2500, 6500, 11000];
+  let followPollTimer = null;
+
+  function clearFollowPoll() {
+    if (followPollTimer !== null) {
+      clearTimeout(followPollTimer);
+      followPollTimer = null;
+    }
+  }
+
+  function hasPendingFollow(followId) {
+    if (followId != null && C.following && Array.isArray(C.following.items)) {
+      const row = C.following.items.find((f) => String(f.id) === String(followId));
+      if (row) return row.state === "pending";
+    }
+    if (C.actorView && C.actorView.profile && C.actorView.profile.following) {
+      if (followId == null || String(C.actorView.profile.following.id) === String(followId)) {
+        return C.actorView.profile.following.state === "pending";
+      }
+    }
+    return Boolean(C.following && Array.isArray(C.following.items) && C.following.items.some((f) => f.state === "pending"));
+  }
+
+  function scheduleFollowingPoll(followId, step) {
+    clearFollowPoll();
+    const idx = typeof step === "number" ? step : 0;
+    if (!IS_OWNER || idx >= FOLLOW_POLL_DELAYS.length) return;
+    followPollTimer = setTimeout(async () => {
+      followPollTimer = null;
+      await loadFollowing();
+      if (hasPendingFollow(followId)) scheduleFollowingPoll(followId, idx + 1);
+    }, FOLLOW_POLL_DELAYS[idx]);
+  }
+
   // The follow of the profile that shows. The routes are those of the follow list.
   async function followProfile() {
     const view = C.actorView;
@@ -1359,8 +1412,8 @@
     } else {
       view.profile.following = { id: result.data.following.id, state: result.data.following.state };
       view.profile.msg = tr("synd.client.follow_sent");
-      // The other server answers after the sidecar sent the follow: read the state again a short time later.
-      setTimeout(loadFollowing, 4000);
+      // Poll past the sidecar interval until the remote server responds.
+      if (result.data.following.state === "pending") scheduleFollowingPoll(result.data.following.id, 0);
     }
     await loadFollowing();
   }
@@ -1368,6 +1421,7 @@
   async function unfollowProfile(id) {
     const view = C.actorView;
     if (!view || !view.profile) return;
+    clearFollowPoll();
     const result = await api("DELETE", `/api/federation/following/${encodeURIComponent(id)}`);
     if (C.actorView !== view) return;
     if (result.ok) { view.profile.following = null; view.profile.msg = ""; } else view.profile.msg = tr("synd.error.request", { error: errorText(result) });
@@ -1526,10 +1580,12 @@
     }
     msg.textContent = tr("synd.client.follow_sent");
     $("client-follow-target").value = "";
+    if (result.data && result.data.following && result.data.following.state === "pending") scheduleFollowingPoll(result.data.following.id, 0);
     await loadFollowing();
   }
 
   async function unfollow(id) {
+    clearFollowPoll();
     const result = await api("DELETE", `/api/federation/following/${encodeURIComponent(id)}`);
     if (!result.ok) { $("client-follow-msg").textContent = tr("synd.error.request", { error: errorText(result) }); return; }
     await loadFollowing();
@@ -1601,7 +1657,14 @@
 
   // --- Events --------------------------------------------------------------
 
-  document.querySelectorAll("[data-stage-btn]").forEach((btn) => btn.addEventListener("click", () => setStage(btn.getAttribute("data-stage-btn"))));
+  document.querySelectorAll("[data-stage-btn]").forEach((btn) => btn.addEventListener("click", () => setStage(btn.getAttribute("data-stage-btn"), { pushHistory: true })));
+  window.addEventListener("popstate", () => {
+    if (!IS_OWNER) return;
+    const sp = new URLSearchParams(window.location.search);
+    const req = sp.get("stage");
+    const next = (STAGES.includes(req) || req === "contribute") ? req : "ingest";
+    setStage(next, { keepUrl: true, fromPopstate: true });
+  });
 
   $("panel-client").addEventListener("click", (e) => {
     const pick = (name) => { const el = e.target.closest(`[${name}]`); return el ? el.getAttribute(name) : null; };
@@ -1895,13 +1958,14 @@
   bridge.requestStage = (stage, opts) => setStage(stage, opts);
   bridge.onPublished = () => loadPublished().then(renderStageBar);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) pollTimeline(); });
+  window.addEventListener("pagehide", clearFollowPoll);
   setInterval(pollTimeline, POLL_MS);
 
   const pageParams = new URLSearchParams(window.location.search);
   const requested = pageParams.get("stage");
   // A target of the Fediverse lookup in the address: `lookup` (the command palette of another page), or the names of the Activity Intents and of the subscribe template that the WebFinger document of this server gives (`object`, `uri`, `inReplyTo`; actors.ts). Each one opens the profile or the post, and the account does the action there.
   const lookupParam = ["lookup", "object", "uri", "inReplyTo"].map((name) => pageParams.get(name)).find((value) => value) || "";
-  setStage(IS_OWNER && lookupParam ? "collect" : IS_OWNER && (STAGES.includes(requested) || requested === "publish") ? requested : "ingest", { keepUrl: true });
+  setStage(IS_OWNER && lookupParam ? "collect" : IS_OWNER && (STAGES.includes(requested) || requested === "contribute") ? requested : "ingest", { keepUrl: true });
   if (IS_OWNER && lookupParam) {
     // The target leaves the address: a reload of the page does not look up again.
     const url = new URL(window.location.href);

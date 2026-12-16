@@ -80,46 +80,46 @@ def ui_env(tmp_path: Path):
 def test_shared_kb_console_routes_and_admin_isolation(ui_env):
     client, admin_hdr, alice_hdr, numbers = ui_env
 
-    # Settings KB and moderation KB routes work for active owners and isolate admin bundles, scripts, catalog keys, and links.
-    for path, marker, area, section in (
-        ("/settings/kb", 'id="settings-kb-host"', "settings", "kb"),
-        ("/moderation/kb", 'id="settings-kb-manage-host"', "moderation", "kb_manage"),
-        (f"/moderation/kb/{numbers.kb}", 'id="settings-kb-manage-host"', "moderation", "kb_manage"),
-    ):
-        resp = client.get(path, headers=alice_hdr)
-        assert resp.status_code == 200, path
-        assert marker in resp.text
-        assert f'data-active-area="{area}"' in resp.text
-        assert f'data-active-section="{section}"' in resp.text
-        assert "console_kb.js" in resp.text
-        assert "console_admin.js" not in resp.text
-        assert "/admin/" not in resp.text
-        assert "console.js.admin." not in resp.text
-        assert 'href="/moderation/oversight"' not in resp.text
-        assert 'href="/moderation/themes"' not in resp.text
-        assert client.get(path).status_code == 404
+    # Settings KB works for active owners and isolates admin bundles, scripts, catalog keys, and links.
+    resp = client.get("/settings/kb", headers=alice_hdr)
+    assert resp.status_code == 200
+    assert 'id="settings-kb-host"' in resp.text
+    assert 'data-active-area="settings"' in resp.text
+    assert 'data-active-section="kb"' in resp.text
+    assert "console_kb.js" in resp.text
+    assert "console_admin.js" not in resp.text
+    assert "/admin/" not in resp.text
+    assert "console.js.admin." not in resp.text
+    assert 'href="/moderation/oversight"' not in resp.text
+    assert 'href="/moderation/themes"' not in resp.text
+    assert 'id="moderationlinkbtn"' not in resp.text
+    assert client.get("/settings/kb").status_code == 404
 
-    # /moderation redirects owners to /moderation/kb (preserving valid personal ?kb=), and maps shared ?kb= to /moderation/kb/{number}.
-    mod_index = client.get("/moderation", headers=alice_hdr)
-    assert (mod_index.status_code, mod_index.headers["location"]) == (302, "/moderation/kb")
-    mod_index_kb = client.get(f"/moderation?kb={numbers.personal}", headers=alice_hdr)
-    assert (mod_index_kb.status_code, mod_index_kb.headers["location"]) == (302, f"/moderation/kb?kb={numbers.personal}")
-    mod_index_shared = client.get(f"/moderation?kb={numbers.kb}", headers=alice_hdr)
-    assert (mod_index_shared.status_code, mod_index_shared.headers["location"]) == (302, f"/moderation/kb/{numbers.kb}")
-    mod_kb_shared = client.get(f"/moderation/kb?kb={numbers.kb}", headers=alice_hdr)
-    assert mod_kb_shared.status_code == 200
-    assert f'"kb_number": "{numbers.kb}"' in mod_kb_shared.text or f'"kb_number":"{numbers.kb}"' in mod_kb_shared.text.replace(" ", "")
-    assert client.get("/moderation?kb=nonexistent", headers=alice_hdr).status_code == 404
-    assert client.get("/moderation").status_code == 404
+    # Embedded syndication Stage 3 includes KB management for owners while strictly stripping admin DOM/scripts/keys.
+    synd_alice = client.get("/syndication", headers=alice_hdr)
+    assert synd_alice.status_code == 200
+    assert 'id="settings-kb-manage-host"' in synd_alice.text
+    assert 'id="mediate-oversight-panel"' not in synd_alice.text
+    assert 'id="mediate-themes-panel"' not in synd_alice.text
+    assert "console_admin.js" not in synd_alice.text
+    assert "console.js.admin." not in synd_alice.text
+    assert "/admin/" not in synd_alice.text
+    assert "isAdmin: false" in synd_alice.text
 
-    # The page of a reviewer is for a shared knowledge base only: an unknown number and the number of a personal knowledge base get 404.
-    assert client.get("/moderation/kb/42", headers=alice_hdr).status_code == 404
-    assert client.get(f"/moderation/kb/{numbers.personal}", headers=alice_hdr).status_code == 404
-    assert client.get("/settings/kb/42", headers=alice_hdr).status_code == 404
-    assert client.get(f"/settings/kb/{numbers.personal}", headers=alice_hdr).status_code == 404
-
-    # Prefixed bypasses must stay 404.
-    for path in (
+    # Retired /moderation* and /settings/kb/{n} routes return 404 for owners, admins, and anonymous callers.
+    for retired in (
+        "/moderation",
+        f"/moderation?kb={numbers.personal}",
+        f"/moderation?kb={numbers.kb}",
+        "/moderation/kb",
+        f"/moderation/kb?kb={numbers.kb}&tab=merge&merge=5",
+        f"/moderation/kb/{numbers.kb}?tab=layers",
+        "/moderation?kb=nonexistent",
+        "/moderation/kb?kb=nonexistent",
+        "/moderation/kb/42",
+        f"/moderation/kb/{numbers.personal}",
+        "/settings/kb/42",
+        f"/settings/kb/{numbers.personal}",
         "/@alice/settings/kb",
         "/@alice/admin/kb",
         "/@alice/moderation",
@@ -127,43 +127,36 @@ def test_shared_kb_console_routes_and_admin_isolation(ui_env):
         "/@alice/moderation/oversight",
         "/@alice/moderation/themes",
         f"/kb/{numbers.kb}/moderation/oversight",
+        "/moderation/oversight",
+        "/moderation/themes",
     ):
-        assert client.get(path, headers=admin_hdr).status_code == 404, path
-        assert client.get(path, headers=alice_hdr).status_code == 404, path
+        assert client.get(retired, headers=admin_hdr).status_code == 404, retired
+        assert client.get(retired, headers=alice_hdr).status_code == 404, retired
+        assert client.get(retired).status_code == 404, retired
 
-    # /moderation/oversight and /moderation/themes are admin-only.
-    for path, host_marker, section in (
-        ("/moderation/oversight", 'id="admin-kb-host"', "kb"),
-        ("/moderation/themes", 'id="admin-themes-host"', "themes"),
-    ):
-        assert client.get(path, headers=alice_hdr).status_code == 404, path
-        assert client.get(path).status_code == 404, path
-        adm = client.get(path, headers=admin_hdr)
-        assert adm.status_code == 200, path
-        assert 'data-active-area="moderation"' in adm.text, path
-        assert f'data-active-section="{section}"' in adm.text, path
-        assert host_marker in adm.text, path
-        assert "console_admin.js" in adm.text, path
+    synd_adm = client.get("/syndication", headers=admin_hdr)
+    assert synd_adm.status_code == 200
+    assert 'id="mediate-oversight-panel"' in synd_adm.text and 'id="admin-kb-host"' in synd_adm.text
+    assert 'id="mediate-themes-panel"' in synd_adm.text and 'id="admin-themes-host"' in synd_adm.text
+    assert "console_admin.js" in synd_adm.text
+    assert "console.js.admin." in synd_adm.text
+    assert "isAdmin: true" in synd_adm.text
 
-    # Legacy 308 compatibility redirects preserve owner/admin gates before redirect.
+    # Legacy console paths (/settings/kb/manage, /settings/kb/{n}, /settings/themes, /admin/kb, /admin/themes, /moderation/*) are retired and return 404.
     for method in ("GET", "HEAD"):
-        legacy_manage = client.request(method, "/settings/kb/manage", headers=alice_hdr)
-        assert (legacy_manage.status_code, legacy_manage.headers["location"]) == (308, "/moderation/kb")
-        legacy_kb = client.request(method, f"/settings/kb/{numbers.kb}", headers=alice_hdr)
-        assert (legacy_kb.status_code, legacy_kb.headers["location"]) == (308, f"/moderation/kb/{numbers.kb}")
-        assert client.request(method, "/settings/kb/manage").status_code == 404
-        assert client.request(method, "/admin/kb", headers=alice_hdr).status_code == 404
-        assert client.request(method, "/admin/kb").status_code == 404
-        assert client.request(method, "/admin/themes", headers=alice_hdr).status_code == 404
-        assert client.request(method, "/admin/themes").status_code == 404
-        adm_kb = client.request(method, "/admin/kb", headers=admin_hdr)
-        assert (adm_kb.status_code, adm_kb.headers["location"]) == (308, "/moderation/oversight")
-        adm_themes = client.request(method, "/admin/themes", headers=admin_hdr)
-        assert (adm_themes.status_code, adm_themes.headers["location"]) == (308, "/moderation/themes")
-        set_themes_adm = client.request(method, "/settings/themes", headers=admin_hdr)
-        assert (set_themes_adm.status_code, set_themes_adm.headers["location"]) == (308, "/moderation/themes")
-        set_themes_mem = client.request(method, "/settings/themes", headers=alice_hdr)
-        assert (set_themes_mem.status_code, set_themes_mem.headers["location"]) == (308, "/settings/kb")
+        for hdrs in ({}, alice_hdr, admin_hdr):
+            for legacy_path in (
+                "/settings/kb/manage",
+                f"/settings/kb/{numbers.kb}",
+                "/settings/themes",
+                "/admin/kb",
+                "/admin/themes",
+                "/moderation",
+                "/moderation/kb",
+                "/moderation/oversight",
+                "/moderation/themes",
+            ):
+                assert client.request(method, legacy_path, headers=hdrs).status_code == 404, (method, legacy_path)
 
 
 def test_public_kb_and_themes_paths_give_html_to_a_browser_and_json_to_an_api_client(ui_env):
@@ -208,12 +201,10 @@ def test_public_kb_and_themes_paths_give_html_to_a_browser_and_json_to_an_api_cl
     assert [t["number"] for t in client.get("/themes", headers=json_hdr).json()["themes"]] == [numbers.theme]
     assert client.get(f"/themes/{numbers.theme}/", headers=json_hdr).json()["label"] == "Korean geography"
 
-    # A link into the content of the shared knowledge base redirects to its permalink workspace, and a missing document returns 404.
-    link_res = client.get(f"/kb/{numbers.kb}/?doc=doc_1", headers=html_hdr)
-    assert link_res.status_code == 308 and link_res.headers["location"].startswith("/silvercord/")
-    workspace = client.get(link_res.headers["location"], headers=html_hdr)
-    assert workspace.status_code == 200 and "data-public-view" not in workspace.text
-    assert client.get(f"/kb/{numbers.kb}/?doc=doc_missing", headers=html_hdr).status_code == 404
+    # Fixed workspace paths replace legacy ?doc=/?node= redirects on /kb/{number}/.
+    kb_read = client.get(f"/kb/{numbers.kb}/read/doc_1", headers=html_hdr)
+    assert kb_read.status_code == 200 and "data-public-view" not in kb_read.text
+    assert client.get(f"/kb/{numbers.kb}/?doc=doc_1", headers=html_hdr, follow_redirects=False).status_code == 200
 
     # The path without the last slash, an unknown number, and the paths that are not mounted any more.
     redir = client.get(f"/kb/{numbers.kb}", headers=html_hdr)
@@ -278,3 +269,61 @@ def test_admin_accounts_html_renders_reputation_mod_count_and_sole_moderator_war
     assert "limited" in html
     assert "Suspended sole moderator" in html
     assert ">2<" in html
+
+
+def test_workspace_fixed_paths_and_graph_html_vs_json_content_negotiation(ui_env):
+    """User Home and Shared KB fixed paths (/read, /read/{doc_id}, /graph, /graph/{entity_id}) serve workspace HTML while /graph returns JSON for API clients."""
+    client, admin_hdr, alice_hdr, numbers = ui_env
+    html_hdr = {"Accept": "text/html"}
+    json_hdr = {"Accept": "application/json"}
+
+    # Signed-in owner on private personal KB gets workspace HTML for /read, /read/{doc_id}, /graph, /graph/{entity_id}.
+    for path in ("/@alice/read", "/@alice/read/doc_1", "/@alice/graph", "/@alice/graph/ent_1"):
+        resp = client.get(path, headers={**alice_hdr, **html_hdr})
+        assert resp.status_code == 200, path
+        assert resp.headers["content-type"].startswith("text/html"), path
+        assert 'id="homewrap"' in resp.text, path
+        assert "console_admin.js" not in resp.text, path
+
+    # /@alice/graph with HTML Accept sets Vary header; with JSON Accept returns graph JSON.
+    graph_html = client.get("/@alice/graph", headers={**alice_hdr, **html_hdr})
+    assert graph_html.status_code == 200 and "Accept" in graph_html.headers["vary"]
+    graph_json = client.get("/@alice/graph", headers={**alice_hdr, **json_hdr})
+    assert graph_json.status_code == 200 and graph_json.headers["content-type"].startswith("application/json")
+    g_data = graph_json.json()
+    assert "nodes" in g_data and "edges" in g_data
+
+    # Anonymous visitor on private personal KB gets the private profile page (no workspace #homewrap) and 404 on JSON /graph.
+    for path in ("/@alice/read", "/@alice/read/doc_1", "/@alice/graph/ent_1"):
+        anon = client.get(path, headers=html_hdr)
+        assert anon.status_code == 200 and 'id="homewrap"' not in anon.text, path
+    assert client.get("/@alice/graph", headers=json_hdr).status_code == 404
+
+    # Network mode without namespace prefix returns 404 on /read, /read/{doc_id}, /graph/{entity_id}.
+    for root_path in ("/read", "/read/doc_1", "/graph/ent_1"):
+        assert client.get(root_path, headers={**alice_hdr, **html_hdr}).status_code == 404, root_path
+        assert client.get(root_path, headers={**admin_hdr, **html_hdr}).status_code == 404, root_path
+
+    # Shared KB fixed paths work for HTML and /kb/{number}/graph returns JSON for API clients.
+    for path in (f"/kb/{numbers.kb}/read", f"/kb/{numbers.kb}/read/doc_1", f"/kb/{numbers.kb}/graph", f"/kb/{numbers.kb}/graph/ent_1"):
+        resp = client.get(path, headers={**alice_hdr, **html_hdr})
+        assert resp.status_code == 200, path
+        assert 'id="homewrap"' in resp.text, path
+    kb_graph_json = client.get(f"/kb/{numbers.kb}/graph", headers={**alice_hdr, **json_hdr})
+    assert kb_graph_json.status_code == 200 and "nodes" in kb_graph_json.json()
+
+    # Theme workspace fixed paths render theme workspace HTML with meta tag, return 404 on non-HTML, and bare /themes/{number}/ ignores ?view=.
+    for path in (
+        f"/themes/{numbers.theme}/read",
+        f"/themes/{numbers.theme}/read/doc_1",
+        f"/themes/{numbers.theme}/graph",
+        f"/themes/{numbers.theme}/graph/ent_1",
+    ):
+        ws_resp = client.get(path, headers=html_hdr)
+        assert ws_resp.status_code == 200, path
+        assert ws_resp.headers["content-type"].startswith("text/html"), path
+        assert 'name="claire-theme-workspace"' in ws_resp.text, path
+        assert client.get(path, headers=json_hdr).status_code == 404, path
+    bare_view = client.get(f"/themes/{numbers.theme}/?view=reader", headers=html_hdr)
+    assert bare_view.status_code == 200 and 'data-public-view="theme_detail"' in bare_view.text
+    assert client.get(f"/themes/{numbers.theme}/?view=graph", headers=json_hdr).status_code == 200

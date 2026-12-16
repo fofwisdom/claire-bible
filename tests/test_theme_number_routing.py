@@ -330,34 +330,17 @@ def test_cross_account_theme_number_returns_404(tmp_path: Path) -> None:
 def test_root_resolver_308_with_legacy_spa_query(tmp_path: Path) -> None:
     client, _, _ = _create_network_mode_client(tmp_path)
 
-    # SPA 쿼리가 있는 경우 /@{admin}/?... 로 308 리다이렉트
-    r_doc = client.get("/?doc=42")
-    assert r_doc.status_code == 308
-    assert r_doc.headers.get("location") == "/@adminuser/?doc=42"
+    # Retired legacy SPA queries (?doc, ?node, ?theme) no longer trigger 308 redirects; network mode root renders the public directory (200).
+    for url in ("/?doc=42", "/?node=abc", "/?theme=123", "/?doc=42&theme=123", "/", "/?other=param"):
+        resp = client.get(url)
+        assert resp.status_code == 200, url
 
-    r_node = client.get("/?node=abc")
-    assert r_node.status_code == 308
-    assert r_node.headers.get("location") == "/@adminuser/?node=abc"
-
-    r_theme = client.get("/?theme=123")
-    assert r_theme.status_code == 308
-    assert r_theme.headers.get("location") == "/@adminuser/?theme=123"
-
-    r_multi = client.get("/?doc=42&theme=123")
-    assert r_multi.status_code == 308
-    assert r_multi.headers.get("location") == "/@adminuser/?doc=42&theme=123"
-
-    # SPA 쿼리가 없는 루트 GET / 는 네트워크 모드에서 공개 디렉터리 렌더링 (200, P3 D4)
-    assert client.get("/").status_code == 200
-    assert client.get("/?other=param").status_code == 200
-
-    # In single mode, GET /?doc=42 gives 302 to /@adminuser/?doc=42 with the same query (KNOWLEDGE_FEDERATION_DESIGN.md Section 15 rule 2), and the target gives 200.
+    # In single mode, GET /?doc=42 gives 302 to /@adminuser/?doc=42 with the same query (KNOWLEDGE_FEDERATION_DESIGN.md Section 15 rule 2), and the target renders the workspace (200) without ?doc= 308 redirects.
     single_client, _, _ = _create_single_theme_client(tmp_path / "single")
     single_root = single_client.get("/?doc=42")
     assert single_root.status_code == 302
     assert single_root.headers["location"] == "/@adminuser/?doc=42"
-    # The document does not exist: 404, with no fallback to the workspace (PERMALINK_UNIFICATION_DESIGN.md U5).
-    assert single_client.get("/@adminuser/?doc=42").status_code == 404
+    assert single_client.get("/@adminuser/?doc=42").status_code == 200
 
 
 def test_root_theme_resolver_in_network_mode(tmp_path: Path) -> None:

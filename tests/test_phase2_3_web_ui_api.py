@@ -330,9 +330,13 @@ def test_console_layers_host_markup_wired_on_personal_and_shared_pages(api_env: 
     assert 'data-layers-scope="personal"' in personal_html.text
     assert '/static/js/console_layers.js' in personal_html.text
 
-    shared_html = c.get(f"/moderation/kb/{SHARED_REAL_NUM}", headers=api_env.admin)
+    from bible.web.pages import inline_bundles
+
+    assert c.get(f"/moderation/kb/{SHARED_REAL_NUM}", headers=api_env.admin).status_code == 404
+    shared_html = c.get(f"/syndication?stage=contribute&tab=kb_manage&kb={SHARED_REAL_NUM}", headers=api_env.admin)
     assert shared_html.status_code == 200
     assert 'data-layers-park="settings-kb-manage-layers-host"' in shared_html.text
     assert 'id="settings-kb-manage-layers-host"' in shared_html.text
     assert 'data-layers-scope="shared"' in shared_html.text
-    assert '/static/js/console_layers.js' in shared_html.text
+    assert 'data-console-host="layers-bridges"' in shared_html.text
+    assert "claire:layers-kb" in inline_bundles(shared_html.text)

@@ -326,8 +326,8 @@ def test_network_mode_non_pwa_query_params(tmp_path: Path):
     assert "text/html" in res_filter.headers.get("content-type", "")
 
     res_doc = client.get("/?doc=doc1")
-    assert res_doc.status_code == 308
-    assert res_doc.headers.get("location") == "/@adminuser/?doc=doc1"
+    assert res_doc.status_code == 200
+    assert "text/html" in res_doc.headers.get("content-type", "")
 
 
 # ------------------------------------------------------------------------------

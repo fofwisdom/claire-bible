@@ -419,7 +419,7 @@ def test_administrator_makes_and_lists_server_bundles_on_the_same_page(env):
     assert member_page.status_code == admin_page.status_code == 200
     assert 'name="target"' in member_page.text and 'value="server"' not in member_page.text and "/admin/" not in member_page.text
     assert 'value="server"' in admin_page.text and "console_admin.js" not in admin_page.text
-    assert c.request("GET", "/account/bundles", session=env.sa).headers["location"] == "/support/bundles"
+    assert c.request("GET", "/account/bundles", session=env.sa).status_code == 404
 
 
 # --- 데이터 번들 -----------------------------------------------------------------------------------

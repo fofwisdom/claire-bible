@@ -143,7 +143,7 @@ def notify_proposals_created(conn: sqlite3.Connection, *, kb_id: int, proposal_i
                 return
             number = ids.format_public_id(int(row["number"]))
             recipients = notifications.kb_people_managers(conn, int(kb_id))
-            target = f"/moderation/kb/{number}?tab=merge&proposal={latest_pid}"
+            target = f"/syndication?stage=contribute&tab=kb_manage&kb={number}&subtab=merge&proposal={latest_pid}"
 
         notifications.emit(
             db_file,

@@ -363,7 +363,7 @@ def _after_merge_change(
         SqlitePublicIndexStore(conn).refresh_counters_for_account(int(kb.account_id))
     if kb.is_shared:
         recipients = notifications.kb_people_managers(conn, kb.id)
-        target = f"/moderation/kb/{kb_number}?tab=merge&merge={int(merge_id)}"
+        target = f"/syndication?stage=contribute&tab=kb_manage&kb={kb_number}&subtab=merge&merge={int(merge_id)}"
     else:
         recipients = [int(kb.account_id)] if kb.account_id is not None else []
         target = f"/settings/kb?tab=personal&merge={int(merge_id)}"

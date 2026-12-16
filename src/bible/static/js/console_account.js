@@ -321,10 +321,84 @@
     var row = document.createElement("tr");
     row.setAttribute("data-follower", String(item.id));
     var tdActor = document.createElement("td");
-    var code = document.createElement("code");
-    code.className = "pref-mono";
-    code.textContent = String(item.actor_iri);
-    tdActor.appendChild(code);
+    var wrap = document.createElement("div");
+    wrap.style.display = "flex";
+    wrap.style.alignItems = "center";
+    wrap.style.gap = "0.5rem";
+    wrap.style.minWidth = "0";
+
+    var rawName = item && (item.name || item.display_name);
+    var handle = item && item.handle ? String(item.handle) : "";
+    var cleanHandle = handle.replace(/^@+/, "").trim();
+    var atIdx = cleanHandle.indexOf("@");
+    var shortHandle = atIdx > 0 ? ("@" + cleanHandle.slice(0, atIdx)) : "";
+    var displayName = rawName ? String(rawName) : (shortHandle || tr("home.connections.unknown_account"));
+    var initialSrc = (rawName || handle || "").replace(/^@+/, "").trim();
+    var initial = initialSrc ? initialSrc.slice(0, 1).toUpperCase() : "?";
+
+    var ava = document.createElement("span");
+    ava.setAttribute("aria-hidden", "true");
+    ava.style.width = "2rem";
+    ava.style.height = "2rem";
+    ava.style.borderRadius = "0.375rem";
+    ava.style.border = "1px solid var(--border)";
+    ava.style.background = "var(--panel-bg)";
+    ava.style.display = "inline-grid";
+    ava.style.placeItems = "center";
+    ava.style.flex = "none";
+    ava.style.overflow = "hidden";
+    ava.style.fontSize = "0.75rem";
+    ava.style.fontWeight = "700";
+
+    var avatarUrl = typeof item.avatar_url === "string" && /^(\/|https?:\/\/)/i.test(item.avatar_url.trim()) ? item.avatar_url.trim() : "";
+    if (avatarUrl) {
+      var img = document.createElement("img");
+      img.src = avatarUrl;
+      img.alt = "";
+      img.loading = "lazy";
+      img.decoding = "async";
+      img.style.width = "100%";
+      img.style.height = "100%";
+      img.style.objectFit = "cover";
+      img.style.display = "block";
+      img.addEventListener("error", function () {
+        img.remove();
+        ava.textContent = initial;
+      });
+      ava.appendChild(img);
+    } else {
+      ava.textContent = initial;
+    }
+
+    var textCol = document.createElement("div");
+    textCol.style.display = "flex";
+    textCol.style.flexDirection = "column";
+    textCol.style.gap = "0.125rem";
+    textCol.style.minWidth = "0";
+    var strong = document.createElement("strong");
+    strong.style.overflowWrap = "anywhere";
+    strong.textContent = displayName;
+    textCol.appendChild(strong);
+    if (handle) {
+      var code = document.createElement("code");
+      code.className = "pref-mono";
+      code.textContent = handle;
+      textCol.appendChild(code);
+    } else if (item && item.host) {
+      var hostSpan = document.createElement("span");
+      hostSpan.className = "hint";
+      hostSpan.textContent = String(item.host);
+      textCol.appendChild(hostSpan);
+    } else {
+      var iriCode = document.createElement("code");
+      iriCode.className = "pref-mono";
+      iriCode.textContent = String(item.actor_iri || "");
+      textCol.appendChild(iriCode);
+    }
+
+    wrap.appendChild(ava);
+    wrap.appendChild(textCol);
+    tdActor.appendChild(wrap);
     var tdTime = document.createElement("td");
     tdTime.append(timeNode(item.created_at));
     var tdBtn = document.createElement("td");

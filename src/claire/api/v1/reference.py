@@ -195,16 +195,13 @@ _OAUTH_PROTOCOL_SPECS: tuple[_ProtocolRouteSpec, ...] = (
 
 _ACCOUNT_HTML_PATHS: frozenset[str] = frozenset(
     {
-        "/me",
         "/setup",
         "/login",
         "/logout",
         "/syndication",
-        "/syndication/preferences",
         "/support/bundles",
         "/support/pipeline",
         "/directory",
-        "/accounts",
         "/device",
         "/reference",
         "/openapi.yaml",
@@ -223,7 +220,6 @@ _ACCOUNT_HTML_PATHS: frozenset[str] = frozenset(
         "/sw.js",
         "/icon",
         "/font",
-        "/p",
         "/p/presentation",
         "/image",
         "/home-profile",
@@ -232,6 +228,9 @@ _ACCOUNT_HTML_PATHS: frozenset[str] = frozenset(
         "/home-following",
         "/followers",
         "/following",
+        "/read",
+        "/read/{doc_id}",
+        "/graph/{entity_id}",
         "/posts/{post_id}/thread",
         "/posts/{post_id}/thread/{key}",
         "/api/locale",
@@ -246,13 +245,11 @@ _ACCOUNT_EXCLUDED_PREFIXES: tuple[str, ...] = (
     "/api/client-extraction/",
     "/account",
     "/settings",
-    "/moderation",
     "/admin",
     "/laboratory",
     "/tokens",
     "/providers",
     "/limits",
-    "/ingest-limits",
     "/render/",
     "/media/",
     "/static/",
@@ -261,7 +258,6 @@ _ACCOUNT_EXCLUDED_PREFIXES: tuple[str, ...] = (
     "/p/images/",
     "/silvercord/",
     "/entity/",
-    "/support/bundle",
     "/support/graph-bundle/",
     "/invite/",
     "/auth/",
@@ -275,12 +271,7 @@ _ADMIN_EXCLUDED_PREFIXES: tuple[str, ...] = (
     "/laboratory",
 )
 
-_ADMIN_EXCLUDED_EXACT: frozenset[str] = frozenset(
-    {
-        "/moderation/oversight",
-        "/moderation/themes",
-    }
-)
+_ADMIN_EXCLUDED_EXACT: frozenset[str] = frozenset()
 
 
 def _normalize_openapi_path(path: str) -> str:
@@ -363,7 +354,7 @@ def _tag_for_account_route(path: str) -> str:
         return "Federation"
     if path in {"/api/invites", "/api/auth/reauth"}:
         return "Invites" if path == "/api/invites" else "Account"
-    if path.startswith("/api/syndication") or path.startswith("/syndication/dispatch"):
+    if path.startswith("/api/syndication"):
         return "Syndication"
     if path.startswith("/api/support/") or path == "/support/graph-bundle":
         return "Support"
@@ -387,10 +378,8 @@ def _tag_for_admin_route(path: str) -> str:
         return "Admin Moderation"
     if path.startswith("/api/admin/expansion") or path.startswith("/api/admin/pair-review") or path.startswith("/api/admin/reputations") or path == "/api/admin/auto-contribution":
         return "Admin Moderation"
-    if path.startswith(("/providers", "/limits", "/ingest-limits")):
+    if path.startswith(("/providers", "/limits")):
         return "Providers & Limits"
-    if path == "/support/bundle":
-        return "Support"
     return "Admin Server"
 
 
@@ -637,7 +626,7 @@ def build_admin_openapi_spec(
     effective_policy = _security.ROUTE_POLICY if route_policy is None else route_policy
     return _build_policy_spec(
         title=f"{API_TITLE} - Admin & Operations",
-        description="Server administrator API endpoints (`/api/admin/*`, `/providers*`, `/limits`, `/ingest-limits`, `/support/bundle`). SSR HTML pages under `/admin/*`, `/laboratory/*`, and `/moderation/*` are excluded.",
+        description="Server administrator API endpoints (`/api/admin/*`, `/providers*`, `/limits`). SSR HTML pages under `/admin/*` and `/laboratory/*` are excluded.",
         route_policy=effective_policy,
         include_fn=_is_admin_api_route,
         tag_fn=_tag_for_admin_route,

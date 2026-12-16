@@ -41,13 +41,13 @@ const ADMIN_ROUTES = [
   '/laboratory/shadows',
 ];
 
-const MODERATION_ROUTES = [
-  '/moderation/kb',
-  '/moderation/oversight',
-  '/moderation/themes',
+const EMBEDDED_MODERATION_ROUTES = [
+  { path: '/syndication?stage=contribute&tab=kb_manage', urlRe: /\/syndication\?stage=contribute&tab=kb_manage/, panelSel: '#mediate-kb-manage-panel', hostSel: '#settings-kb-manage-host' },
+  { path: '/syndication?stage=contribute&tab=oversight', urlRe: /\/syndication\?stage=contribute&tab=oversight/, panelSel: '#mediate-oversight-panel', hostSel: '#admin-kb-host' },
+  { path: '/syndication?stage=contribute&tab=themes', urlRe: /\/syndication\?stage=contribute&tab=themes/, panelSel: '#mediate-themes-panel', hostSel: '#admin-themes-host' },
 ];
 
-const ALL_DESKTOP_ROUTES = [...SETTINGS_ROUTES, ...ADMIN_ROUTES, ...MODERATION_ROUTES];
+const ALL_DESKTOP_ROUTES = [...SETTINGS_ROUTES, ...ADMIN_ROUTES];
 
 const MOBILE_REPRESENTATIVE_ROUTES = [
   '/account/profile',
@@ -57,9 +57,6 @@ const MOBILE_REPRESENTATIVE_ROUTES = [
   '/admin/server',
   '/admin/providers',
   '/admin/accounts',
-  '/moderation/kb',
-  '/moderation/oversight',
-  '/moderation/themes',
 ];
 
 // /admin/providers has tabs (owner selection Q1 of PROVIDER_SETTINGS_SIMPLIFICATION_DESIGN.md): the tabs replace the list of the page. /support/pipeline uses data-toc-tabs="1" for simultaneous tabs and ToC.
@@ -247,6 +244,69 @@ async function assertRouteUiConsistency(page, routePath, baseline, opts) {
   await expectNoRawKeys(page, '#console-main');
 }
 
+async function assertEmbeddedModerationConsistency(page, entry, baseline) {
+  await page.goto(entry.path, { waitUntil: 'networkidle' });
+  await expect(page).toHaveURL(entry.urlRe);
+  await expect(page.locator('#panel-mediate')).toBeVisible();
+  await expect(page.locator(entry.panelSel)).toBeVisible();
+  await expect.poll(async () => page.evaluate((sel) => {
+    const host = document.querySelector(sel);
+    if (!host) return false;
+    const children = Array.from(host.children);
+    return children.length > 0 && !(children.length === 1 && children[0].matches('p.hint'));
+  }, entry.hostSel), { timeout: 10_000 }).toBe(true);
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+  await expect(page.locator(`${entry.panelSel} .claire-switch`)).toHaveCount(0);
+
+  const report = await page.evaluate(({ base, panelSel }) => {
+    const isVisible = (el) => {
+      if (!el) return false;
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden') return false;
+      if (el.closest('[hidden], dialog:not([open])')) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    const body = document.querySelector(panelSel);
+    const cardSelector = '.console-subcard, .card, .pref-card, .claire-card';
+    const allCards = body ? Array.from(body.querySelectorAll(cardSelector)).filter(isVisible) : [];
+    const topLevelCards = [];
+    const nestedCards = [];
+    for (const card of allCards) {
+      const parentCard = card.parentElement ? card.parentElement.closest(cardSelector) : null;
+      if (parentCard && body.contains(parentCard)) {
+        nestedCards.push({ outer: parentCard.id || parentCard.className, inner: card.id || card.className });
+      } else {
+        topLevelCards.push(card);
+      }
+    }
+    const cardMismatches = [];
+    for (const card of topLevelCards) {
+      const st = getComputedStyle(card);
+      if (st.borderRadius !== base.borderRadius || st.borderColor !== base.borderColor || st.backgroundColor !== base.backgroundColor) {
+        cardMismatches.push({ id: card.id || card.className, borderRadius: st.borderRadius, borderColor: st.borderColor, backgroundColor: st.backgroundColor });
+      }
+    }
+    const primaryBtns = body ? Array.from(body.querySelectorAll('.pref-btn-accent, .claire-btn.pri')).filter(isVisible) : [];
+    const btnMismatches = [];
+    for (const btn of primaryBtns) {
+      const st = getComputedStyle(btn);
+      if (st.backgroundColor !== base.accentBackgroundColor) {
+        btnMismatches.push({ text: (btn.textContent || '').trim(), backgroundColor: st.backgroundColor, expected: base.accentBackgroundColor });
+      }
+    }
+    const html = document.documentElement;
+    return { nestedCards, cardMismatches, btnMismatches, clientWidth: html.clientWidth, scrollWidth: html.scrollWidth };
+  }, { base: baseline, panelSel: entry.panelSel });
+
+  expect(report.nestedCards, `${entry.path} nested cards`).toEqual([]);
+  expect(report.cardMismatches, `${entry.path} card border consistency`).toEqual([]);
+  expect(report.btnMismatches, `${entry.path} primary button color`).toEqual([]);
+  expect(report.scrollWidth, `${entry.path} horizontal overflow`).toBeLessThanOrEqual(report.clientWidth);
+  await expectNoRawKeys(page, '#panel-mediate');
+}
+
 test('desktop routes across settings, admin, and moderation share unified console UI baseline', async ({ browser }) => {
   test.setTimeout(180_000);
   const storageState = await ensureOwnerState(browser);
@@ -257,6 +317,9 @@ test('desktop routes across settings, admin, and moderation share unified consol
   const baseline = await captureAccountBaseline(page);
   for (const routePath of ALL_DESKTOP_ROUTES) {
     await assertRouteUiConsistency(page, routePath, baseline, { mobile: false });
+  }
+  for (const entry of EMBEDDED_MODERATION_ROUTES) {
+    await assertEmbeddedModerationConsistency(page, entry, baseline);
   }
 
   expect(errors).toEqual([]);
@@ -276,6 +339,9 @@ test('mobile routes across settings, admin, and moderation render responsive she
 
   for (const routePath of MOBILE_REPRESENTATIVE_ROUTES) {
     await assertRouteUiConsistency(page, routePath, baseline, { mobile: true });
+  }
+  for (const entry of EMBEDDED_MODERATION_ROUTES) {
+    await assertEmbeddedModerationConsistency(page, entry, baseline);
   }
 
   expect(errors).toEqual([]);

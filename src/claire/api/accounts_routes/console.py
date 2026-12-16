@@ -1,9 +1,7 @@
-"""Unified console routes: ``/admin``, ``/admin/*``, ``/account``, ``/account/*``, ``/settings``, ``/settings/*``, ``/moderation``, ``/moderation/*``, ``/support/bundles``, and ``/api/admin/mcp/telemetry``.
+"""Unified console routes: ``/admin``, ``/admin/*``, ``/account``, ``/account/*``, ``/settings``, ``/settings/*``, ``/support/bundles``, ``/support/pipeline``, and ``/api/admin/mcp/telemetry``.
 
-- ``/admin``, ``/admin/*``, ``/moderation/oversight``, and ``/moderation/themes`` are for administrators only (``server_role == "admin"``, ``scope == "owner"``); other callers get 404.
-- ``/account``, ``/account/*``, ``/settings``, ``/settings/*``, ``/moderation``, ``/moderation/kb``, and ``/support/bundles`` are ``_system("owner")`` surfaces for account owners (``scope == "owner"``). ``/account/*`` has the pages of the account of the caller; ``/settings/*`` has the pages of a knowledge base (shared knowledge, syndication).
-- Legacy routes (the old ``/settings/*`` paths of the ``/account/*`` pages, ``/account/bundles``, ``/settings/kb/manage``, ``/settings/kb/{number}``, ``/settings/themes``, ``/admin/kb``, ``/admin/themes``) return 308 redirects after stealth authorization checks.
-- Non-admin HTML responses never contain ``/admin/*`` links, ``/moderation/oversight``, ``/moderation/themes``, or administrator script bundles.
+- ``/admin`` and ``/admin/*`` are for administrators only (``server_role == "admin"``, ``scope == "owner"``); other callers get 404.
+- ``/account``, ``/account/*``, ``/settings``, ``/settings/*``, ``/support/bundles``, and ``/support/pipeline`` are ``_system("owner")`` surfaces for account owners (``scope == "owner"``). ``/account/*`` has the pages of the account of the caller; ``/settings/*`` has the pages of a knowledge base (shared knowledge, syndication).
 """
 
 from __future__ import annotations
@@ -84,7 +82,6 @@ FEATURE_SETTINGS_SLUGS: frozenset[str] = frozenset({"telegram", "bundles", "back
 ADMIN_INDEX_PATH = "/admin"
 ACCOUNT_INDEX_PATH = "/account"
 SETTINGS_INDEX_PATH = "/settings"
-MODERATION_INDEX_PATH = "/moderation"
 ADMIN_MCP_TELEMETRY_API_PATH = "/api/admin/mcp/telemetry"
 
 
@@ -234,16 +231,6 @@ ALL_ACCOUNT_SPECS: tuple[ConsoleSectionSpec, ...] = (
     *ACCOUNT_AI_SPECS,
 )
 
-# The old /settings/* paths of the pages that are now in /account/*. Each route answers with a 308 redirect and keeps the query.
-LEGACY_SETTINGS_ACCOUNT_REDIRECTS: dict[str, str] = {
-    "/settings/account": "/account/profile",
-    "/settings/keys": "/account/providers",
-    **{f"/settings/{slug}": f"/account/{slug}" for slug in ("invites", "federation", "telegram", "notifications", "backups", "mcp", "webmcp")},
-    # The bundles page moved from /account/bundles (and before that /settings/bundles) to /support/bundles.
-    "/settings/bundles": SUPPORT_BUNDLES_SPEC.path,
-    "/account/bundles": SUPPORT_BUNDLES_SPEC.path,
-}
-
 SETTINGS_KB_SPECS: tuple[ConsoleSectionSpec, ...] = (
     ConsoleSectionSpec(
         slug="kb",
@@ -253,39 +240,6 @@ SETTINGS_KB_SPECS: tuple[ConsoleSectionSpec, ...] = (
         icon="folder",
     ),
 )
-
-MODERATION_KB_MANAGE_SPEC = ConsoleSectionSpec(
-    slug="kb_manage",
-    path="/moderation/kb",
-    area="moderation",
-    group_id="moderation",
-    icon="check-circle",
-)
-
-MODERATION_ADMIN_KB_SPEC = ConsoleSectionSpec(
-    slug="kb",
-    path="/moderation/oversight",
-    area="moderation",
-    group_id="moderation",
-    icon="folder",
-)
-
-MODERATION_ADMIN_THEMES_SPEC = ConsoleSectionSpec(
-    slug="themes",
-    path="/moderation/themes",
-    area="moderation",
-    group_id="moderation",
-    icon="folder",
-)
-
-MODERATION_OWNER_SPECS: tuple[ConsoleSectionSpec, ...] = (MODERATION_KB_MANAGE_SPEC,)
-MODERATION_ADMIN_SPECS: tuple[ConsoleSectionSpec, ...] = (
-    MODERATION_ADMIN_KB_SPEC,
-    MODERATION_ADMIN_THEMES_SPEC,
-)
-MODERATION_BY_PATH: dict[str, ConsoleSectionSpec] = {
-    spec.path: spec for spec in (*MODERATION_OWNER_SPECS, *MODERATION_ADMIN_SPECS)
-}
 
 SETTINGS_GROUP_2_SPECS: tuple[ConsoleSectionSpec, ...] = (
     ConsoleSectionSpec(
@@ -482,7 +436,6 @@ def _resolve_caller_theme_and_list(
     *,
     account_id: int,
     raw_theme: str | None,
-    allow_shared_fallback: bool = False,
 ) -> tuple[KnowledgeBaseInfo | None, list[KnowledgeBaseInfo], str | None] | None:
     """``?kb=``(번호)가 주어졌으면 호출자 계정의 지식 베이스인지 엄격히 검증한다(C1, CT23). 없으면 콘솔의 주인인 계정의 개인 지식 베이스다: ``/account/*``와 ``/settings/*``는 그 계정의 콘솔이다.
 
@@ -500,18 +453,9 @@ def _resolve_caller_theme_and_list(
         except KnowledgeBaseNotFound:
             return None
         if resolved.account_id != account_id:
-            if allow_shared_fallback and resolved.is_shared:
-                return default_theme, owned, None
             return None
         return resolved, owned, cleaned
     return default_theme, owned, None
-
-
-def _is_shared_kb_number(ctx: AccountsContext, number: int) -> bool:
-    try:
-        return _kb_manager(ctx).get_kb_by_number(number).is_shared
-    except KnowledgeBaseNotFound:
-        return False
 
 
 def _account_context_info(ctx: AccountsContext, account_id: int) -> tuple[accounts_store.ServerMode, accounts_store.Account]:
@@ -524,8 +468,8 @@ def _account_context_info(ctx: AccountsContext, account_id: int) -> tuple[accoun
 
 
 def _is_active_sidebar_spec(spec: ConsoleSectionSpec, active_path: str) -> bool:
-    """Return True when the sidebar item matches the active path or a shared KB review subpage."""
-    return spec.path == active_path or (spec.slug == "kb_manage" and active_path.startswith("/moderation/kb/"))
+    """Return True when the sidebar item matches the active path."""
+    return spec.path == active_path
 
 
 def _build_sidebar_html(
@@ -535,27 +479,17 @@ def _build_sidebar_html(
     theme_query: str | None,
     area: str = "settings",
 ) -> str:
-    if area == "moderation":
-        moderation_specs = (
-            [*MODERATION_OWNER_SPECS, *MODERATION_ADMIN_SPECS]
-            if admin_viewer
-            else list(MODERATION_OWNER_SPECS)
-        )
-        groups: list[tuple[str, str, list[ConsoleSectionSpec]]] = [
-            ("moderation", t("console.group.moderation"), moderation_specs),
-        ]
-    else:
-        groups = [
-            ("workspace", t("console.group.workspace"), list(ACCOUNT_WORKSPACE_SPECS)),
-            ("ai", t("console.group.ai"), list(ACCOUNT_AI_SPECS)),
-            ("kb", t("console.group.kb"), list(SETTINGS_KB_SPECS)),
-            ("syndication", t("console.group.syndication"), list(SETTINGS_GROUP_2_SPECS)),
-            ("support", t("console.group.support"), list(SUPPORT_SPECS)),
-        ]
-        if admin_viewer:
-            groups.append(("admin_server", t("console.group.admin_server"), list(ADMIN_SIDEBAR_GROUP_4_SPECS)))
-            groups.append(("admin_system", t("console.group.admin_system"), list(ADMIN_CONSOLE_GROUP_5_SPECS)))
-            groups.append(("laboratory", t("console.group.laboratory"), list(LABORATORY_SPECS)))
+    groups: list[tuple[str, str, list[ConsoleSectionSpec]]] = [
+        ("workspace", t("console.group.workspace"), list(ACCOUNT_WORKSPACE_SPECS)),
+        ("ai", t("console.group.ai"), list(ACCOUNT_AI_SPECS)),
+        ("kb", t("console.group.kb"), list(SETTINGS_KB_SPECS)),
+        ("syndication", t("console.group.syndication"), list(SETTINGS_GROUP_2_SPECS)),
+        ("support", t("console.group.support"), list(SUPPORT_SPECS)),
+    ]
+    if admin_viewer:
+        groups.append(("admin_server", t("console.group.admin_server"), list(ADMIN_SIDEBAR_GROUP_4_SPECS)))
+        groups.append(("admin_system", t("console.group.admin_system"), list(ADMIN_CONSOLE_GROUP_5_SPECS)))
+        groups.append(("laboratory", t("console.group.laboratory"), list(LABORATORY_SPECS)))
 
     parts: list[str] = []
     for group_id, group_label, specs in groups:
@@ -1790,20 +1724,10 @@ def _render_console_section(
         ctx,
         account_id=principal.account_id,
         raw_theme=raw_theme,
-        allow_shared_fallback=(spec.area == "moderation"),
     )
     if theme_lookup is None:
         return not_found()
     selected_theme, owned_themes, validated_theme_query = theme_lookup
-    if spec == MODERATION_KB_MANAGE_SPEC and extra_bootstrap is None and raw_theme is not None:
-        cleaned_raw = raw_theme.strip()
-        if cleaned_raw:
-            try:
-                resolved_shared = _kb_manager(ctx).get_kb_by_reference(cleaned_raw)
-            except KnowledgeBaseNotFound:
-                resolved_shared = None
-            if resolved_shared is not None and resolved_shared.is_shared and resolved_shared.number is not None:
-                extra_bootstrap = {"kb_number": ids.format_public_id(resolved_shared.number)}
     mode, account = _account_context_info(ctx, principal.account_id)
     admin_viewer = is_admin(principal)
 
@@ -1825,7 +1749,7 @@ def _render_console_section(
         owned_themes=owned_themes,
         selected_theme=selected_theme,
     )
-    is_admin_section = spec.area in ("admin", "laboratory") or spec in MODERATION_ADMIN_SPECS
+    is_admin_section = spec.area in ("admin", "laboratory")
     if is_admin_section and not admin_viewer:
         raise RuntimeError("admin section requires an administrator principal")
     built_extra: dict[str, Any] = {}
@@ -1894,9 +1818,8 @@ def _render_console_section(
     from ...accounts.provider_view import account_has_api_provider
 
     has_api = account_has_api_provider(ctx.settings, account_id=principal.account_id, db_path=ctx.settings.db_file)
-    is_moderation_area = spec.area == "moderation"
-    brand_icon = "shield" if is_moderation_area else "settings"
-    brand_title_key = "nav.topbar.moderation" if is_moderation_area else "nav.topbar.console"
+    brand_icon = "settings"
+    brand_title_key = "nav.topbar.console"
     kb_picker_items = [] if theme_selector_html else selectable_kb_nav_items(ctx, account_id=principal.account_id, home_href=graph_href)
     common_appbar_html = get_web_ui_renderer().render_appbar_html(
         bar_id="console-bar",
@@ -1913,11 +1836,9 @@ def _render_console_section(
         ingest_enabled=True,
         ingest_disabled=not has_api,
         synd_href=syndication_href,
-        moderation_href="/moderation",
-        moderation_current=is_moderation_area,
         console_href="/admin" if admin_viewer else ACCOUNT_INDEX_PATH,
         console_icon="wrench" if admin_viewer else "settings",
-        console_current=not is_moderation_area,
+        console_current=True,
         show_logout=True,
     )
     return render_template(
@@ -1945,7 +1866,7 @@ def _render_console_section(
             "bootstrap_json": json.dumps(bootstrap_payload, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026"),
             "extra_styles_html": '<link rel="stylesheet" href="/static/css/pipeline_flow.css"/>' if spec.slug == "pipeline" else "",
             "extra_scripts_html": extra_scripts_html,
-            # Non-admin /account/*, /settings/* and /moderation/kb responses never include the administrator script bundle.
+            # Non-admin /account/* and /settings/* responses never include the administrator script bundle.
             "admin_scripts_html": '<script src="/static/js/console_admin.js" defer></script>' if is_admin_section else "",
         },
     )
@@ -1992,49 +1913,6 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return not_found()
         return _redirect(_append_theme_query("/settings/reader", validated_theme))
 
-    async def legacy_settings_account_redirect(request: Request) -> Response:
-        """Redirect an old ``/settings/*`` path of an account page to its ``/account/*`` path with status 308. The query stays as it is; the target page checks it."""
-        principal = request_principal(request)
-        if not _is_owner(principal):
-            return not_found()
-        target = LEGACY_SETTINGS_ACCOUNT_REDIRECTS[request.url.path]
-        query = request.url.query
-        return _redirect(f"{target}?{query}" if query else target, status_code=308)
-
-    async def moderation_index(request: Request) -> Response:
-        """Redirect an owner from ``/moderation`` to ``/moderation/kb`` and keep a valid ``?kb=`` query."""
-        principal = request_principal(request)
-        if not _is_owner(principal):
-            return not_found()
-        if "kb" in request.query_params:
-            raw_kb = request.query_params.get("kb") or ""
-
-            def _resolve_mod_target() -> str | None:
-                assert principal.account_id is not None
-                resolved_personal = _resolve_caller_theme_and_list(
-                    ctx,
-                    account_id=principal.account_id,
-                    raw_theme=raw_kb,
-                )
-                if resolved_personal is not None:
-                    return _append_theme_query(MODERATION_KB_MANAGE_SPEC.path, resolved_personal[2])
-                cleaned = raw_kb.strip()
-                if not cleaned:
-                    return None
-                try:
-                    kb_info = _kb_manager(ctx).get_kb_by_reference(cleaned)
-                except KnowledgeBaseNotFound:
-                    return None
-                if kb_info.is_shared and kb_info.number is not None:
-                    return f"{MODERATION_KB_MANAGE_SPEC.path}/{ids.format_public_id(kb_info.number)}"
-                return None
-
-            target = await asyncio.to_thread(_resolve_mod_target)
-            if target is None:
-                return not_found()
-            return _redirect(target)
-        return _redirect(MODERATION_KB_MANAGE_SPEC.path)
-
     async def admin_section_page(request: Request) -> Response:
         principal = request_principal(request)
         if not is_admin(principal):
@@ -2050,100 +1928,6 @@ def routes(ctx: AccountsContext) -> list[Route]:
             principal=principal,
             raw_theme=raw_theme,
         )
-
-    async def moderation_section_page(request: Request) -> Response:
-        """Render an owner or administrator moderation section."""
-        principal = request_principal(request)
-        spec = MODERATION_BY_PATH.get(request.url.path)
-        if spec is None:
-            return not_found()
-        if spec in MODERATION_ADMIN_SPECS:
-            if not is_admin(principal):
-                return not_found()
-        elif not _is_owner(principal):
-            return not_found()
-        raw_theme = request.query_params.get("kb") if "kb" in request.query_params else None
-        return await asyncio.to_thread(
-            _render_console_section,
-            ctx,
-            spec=spec,
-            principal=principal,
-            raw_theme=raw_theme,
-            settings=getattr(request.app.state, "settings", None),
-        )
-
-    async def moderation_kb_manage_page(request: Request) -> Response:
-        """Render the reviewer page for one shared knowledge base at ``/moderation/kb/{kb_number}``."""
-        principal = request_principal(request)
-        if not _is_owner(principal):
-            return not_found()
-        raw_theme = request.query_params.get("kb") if "kb" in request.query_params else None
-        kb_number = int(request.path_params["kb_number"])
-
-        def _render() -> Response:
-            if not _is_shared_kb_number(ctx, kb_number):
-                return not_found()
-            return _render_console_section(
-                ctx,
-                spec=MODERATION_KB_MANAGE_SPEC,
-                principal=principal,
-                raw_theme=raw_theme,
-                extra_bootstrap={"kb_number": ids.format_public_id(kb_number)},
-            )
-
-        return await asyncio.to_thread(_render)
-
-    async def settings_old_themes_page(request: Request) -> Response:
-        """Redirect legacy ``/settings/themes`` to ``/moderation/themes`` for administrators or ``/settings/kb`` for owners with status 308."""
-        principal = request_principal(request)
-        if not _is_owner(principal):
-            return not_found()
-        ok, validated_theme = await asyncio.to_thread(_validated_theme_query, request, principal)
-        if not ok:
-            return not_found()
-        if is_admin(principal):
-            return _redirect(_append_theme_query(MODERATION_ADMIN_THEMES_SPEC.path, validated_theme), status_code=308)
-        return _redirect("/settings/kb", status_code=308)
-
-    async def legacy_settings_kb_manage_redirect(request: Request) -> Response:
-        """Redirect legacy ``/settings/kb/manage`` to ``/moderation/kb`` for owners with status 308."""
-        principal = request_principal(request)
-        if not _is_owner(principal):
-            return not_found()
-        ok, validated_theme = await asyncio.to_thread(_validated_theme_query, request, principal)
-        if not ok:
-            return not_found()
-        return _redirect(_append_theme_query(MODERATION_KB_MANAGE_SPEC.path, validated_theme), status_code=308)
-
-    async def legacy_settings_kb_number_redirect(request: Request) -> Response:
-        """Redirect legacy ``/settings/kb/{kb_number}`` to ``/moderation/kb/{kb_number}`` for owners with status 308."""
-        principal = request_principal(request)
-        if not _is_owner(principal):
-            return not_found()
-        kb_number = int(request.path_params["kb_number"])
-
-        def _resolve() -> Response:
-            if not _is_shared_kb_number(ctx, kb_number):
-                return not_found()
-            ok, validated_theme = _validated_theme_query(request, principal)
-            if not ok:
-                return not_found()
-            target = f"{MODERATION_KB_MANAGE_SPEC.path}/{ids.format_public_id(kb_number)}"
-            return _redirect(_append_theme_query(target, validated_theme), status_code=308)
-
-        return await asyncio.to_thread(_resolve)
-
-    def _legacy_admin_redirect(target_path: str):
-        async def _handler(request: Request) -> Response:
-            principal = request_principal(request)
-            if not is_admin(principal):
-                return not_found()
-            ok, validated_theme = await asyncio.to_thread(_validated_theme_query, request, principal)
-            if not ok:
-                return not_found()
-            return _redirect(_append_theme_query(target_path, validated_theme), status_code=308)
-
-        return _handler
 
     async def owner_section_page(request: Request) -> Response:
         principal = request_principal(request)
@@ -2198,21 +1982,10 @@ def routes(ctx: AccountsContext) -> list[Route]:
         Route(ADMIN_INDEX_PATH, admin_index, methods=["GET", "HEAD"]),
         Route(ACCOUNT_INDEX_PATH, account_index, methods=["GET", "HEAD"]),
         Route(SETTINGS_INDEX_PATH, settings_index, methods=["GET", "HEAD"]),
-        Route(MODERATION_INDEX_PATH, moderation_index, methods=["GET", "HEAD"]),
         Route(ADMIN_MCP_TELEMETRY_API_PATH, admin_mcp_telemetry_api, methods=["GET", "HEAD"]),
-        Route("/settings/themes", settings_old_themes_page, methods=["GET", "HEAD"]),
-        Route("/settings/kb/manage", legacy_settings_kb_manage_redirect, methods=["GET", "HEAD"]),
-        Route("/settings/kb/{kb_number:int}", legacy_settings_kb_number_redirect, methods=["GET", "HEAD"]),
-        Route("/admin/kb", _legacy_admin_redirect(MODERATION_ADMIN_KB_SPEC.path), methods=["GET", "HEAD"]),
-        Route("/admin/themes", _legacy_admin_redirect(MODERATION_ADMIN_THEMES_SPEC.path), methods=["GET", "HEAD"]),
     ]
-    for spec in (*MODERATION_OWNER_SPECS, *MODERATION_ADMIN_SPECS):
-        mounted.append(Route(spec.path, moderation_section_page, methods=["GET", "HEAD"]))
-    mounted.append(Route("/moderation/kb/{kb_number:int}", moderation_kb_manage_page, methods=["GET", "HEAD"]))
     for spec in ADMIN_CONSOLE_GROUP_5_SPECS:
         mounted.append(Route(spec.path, admin_section_page, methods=["GET", "HEAD"]))
     for spec in (*ALL_ACCOUNT_SPECS, *ALL_SETTINGS_SPECS, *SUPPORT_SPECS):
         mounted.append(Route(spec.path, owner_section_page, methods=["GET", "HEAD"]))
-    for legacy_path in LEGACY_SETTINGS_ACCOUNT_REDIRECTS:
-        mounted.append(Route(legacy_path, legacy_settings_account_redirect, methods=["GET", "HEAD"]))
     return mounted

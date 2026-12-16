@@ -293,12 +293,12 @@ def test_tokens_page_lists_only_callers_own_oauth_clients(env):
     issue_oauth_token(env.db_file, account_id=3, scope="readonly", client_id="https://bob.example/client.json", client_name="Bob Private Agent")
 
     assert env.client.get("/account/tokens", headers=env.alice, follow_redirects=False).status_code == 404
-    for grants_path in ("/api/me/oauth/grants", "/api/v1/me/oauth/grants"):
-        grants_resp = env.client.get(grants_path, headers=env.alice, follow_redirects=False)
-        assert grants_resp.status_code == 200
-        grants = grants_resp.json()["grants"]
-        assert [g["client_id"] for g in grants] == ["https://alice.example/client.json"]
-        assert grants[0]["client_name"] == "Alice Desktop Agent"
+    assert env.client.get("/api/me/oauth/grants", headers=env.alice, follow_redirects=False).status_code == 404
+    grants_resp = env.client.get("/api/v1/me/oauth/grants", headers=env.alice, follow_redirects=False)
+    assert grants_resp.status_code == 200
+    grants = grants_resp.json()["grants"]
+    assert [g["client_id"] for g in grants] == ["https://alice.example/client.json"]
+    assert grants[0]["client_name"] == "Alice Desktop Agent"
     html = _get(env, "/account/mcp", env.alice).text
     assert 'id="pref-mcp-oauth-grants-host"' in html
     assert 'data-console-host="mcp-oauth-grants"' in html
@@ -308,10 +308,9 @@ def test_tokens_page_lists_only_callers_own_oauth_clients(env):
 
 
 def test_kb_page_member_hosts_kb_console_without_admin_markup(env):
-    """``/settings/kb`` has the function of the old ``/settings/themes`` (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 10.3)."""
+    """``/settings/kb`` has the function of personal KB and submissions management."""
     _set_mode(env.db_file, "network")
-    old = env.client.get("/settings/themes", headers=env.alice, follow_redirects=False)
-    assert (old.status_code, old.headers["location"]) == (308, "/settings/kb")
+    assert env.client.get("/settings/themes", headers=env.alice, follow_redirects=False).status_code == 404
     html = _get(env, "/settings/kb", env.alice).text
     assert 'id="settings-kb-host"' in html
     # No slot count: an account has one personal knowledge base and makes shared ones without a limit (design Section 10.1).
@@ -320,65 +319,55 @@ def test_kb_page_member_hosts_kb_console_without_admin_markup(env):
     assert 'href="/moderation/oversight"' not in html
     assert 'href="/moderation/themes"' not in html
     assert 'href="/moderation/kb"' not in html
-    assert 'href="/moderation"' in html
+    assert 'id="moderationlinkbtn"' not in html
     assert "admin-themes-summary" not in html
     assert "Bob Secret Lab" not in html
     bootstrap = _bootstrap(html)
     assert "theme_slots" not in bootstrap and bootstrap["personal_kb_number"].isdigit()
 
 
-def test_admin_theme_and_token_settings_still_redirect(env):
+def test_retired_theme_and_token_settings_return_404(env):
     _set_mode(env.db_file, "network")
-    # The retired page ``/settings/themes`` is an old web link: 308 to ``/moderation/themes``. Retired token pages return 404.
-    resp = env.client.get("/settings/themes", headers=env.admin, follow_redirects=False)
-    assert resp.status_code == 308
-    assert resp.headers["location"] == "/moderation/themes"
-    for retired in ("/account/tokens", "/admin/tokens", "/settings/tokens"):
+    for retired in ("/settings/themes", "/account/tokens", "/admin/tokens", "/settings/tokens"):
         assert env.client.get(retired, headers=env.admin, follow_redirects=False).status_code == 404
         assert env.client.get(retired, headers=env.alice, follow_redirects=False).status_code == 404
 
 
-def test_moderation_routes_and_legacy_redirects(env):
+def test_moderation_routes_and_legacy_redirects_return_404(env):
     _set_mode(env.db_file, "network")
-    mod_index = env.client.get("/moderation", headers=env.alice, follow_redirects=False)
-    assert (mod_index.status_code, mod_index.headers["location"]) == (302, "/moderation/kb")
-    mod_index_kb = env.client.get(f"/moderation?kb={env.alice_theme.number}", headers=env.alice, follow_redirects=False)
-    assert (mod_index_kb.status_code, mod_index_kb.headers["location"]) == (302, f"/moderation/kb?kb={env.alice_theme.number}")
-    assert env.client.get("/moderation?kb=nonexistent", headers=env.alice, follow_redirects=False).status_code == 404
-    assert env.client.get("/moderation", follow_redirects=False).status_code == 404
+    for path in (
+        "/moderation",
+        f"/moderation?kb={env.alice_theme.number}",
+        "/moderation?kb=nonexistent",
+        "/moderation/kb",
+        f"/moderation/kb/{env.admin_theme.number}",
+        f"/moderation/kb/{env.alice_theme.number}",
+        "/moderation/kb/999999",
+        "/moderation/oversight",
+        "/moderation/themes",
+        "/settings/kb/manage",
+        f"/settings/kb/{env.admin_theme.number}",
+        f"/settings/kb/{env.alice_theme.number}",
+        "/admin/kb",
+        "/admin/themes",
+    ):
+        assert env.client.get(path, headers=env.alice, follow_redirects=False).status_code == 404, path
+        assert env.client.get(path, headers=env.admin, follow_redirects=False).status_code == 404, path
+        assert env.client.get(path, follow_redirects=False).status_code == 404, path
 
-    for path in ("/moderation/kb", f"/moderation/kb/{env.admin_theme.number}"):
-        html = _get(env, path, env.alice).text
-        assert 'id="settings-kb-manage-host"' in html
-        assert 'data-active-area="moderation"' in html
-        assert 'data-active-section="kb_manage"' in html
-        assert "/admin/" not in html
-        assert "console_admin.js" not in html
-        assert "console.js.admin." not in html
-        assert 'href="/moderation/oversight"' not in html
-        assert 'href="/moderation/themes"' not in html
+    # Embedded /syndication isolates admin oversight/themes and console_admin.js strictly to admins.
+    alice_synd = _get(env, "/syndication", env.alice).text
+    assert 'id="settings-kb-manage-host"' in alice_synd
+    assert 'id="mediate-oversight-panel"' not in alice_synd
+    assert 'id="mediate-themes-panel"' not in alice_synd
+    assert "/admin/" not in alice_synd
+    assert "console_admin.js" not in alice_synd
+    assert "console.js.admin." not in alice_synd
 
-    assert env.client.get(f"/moderation/kb/{env.alice_theme.number}", headers=env.alice, follow_redirects=False).status_code == 404
-    assert env.client.get("/moderation/kb/999999", headers=env.alice, follow_redirects=False).status_code == 404
-
-    for path, marker, section in (("/moderation/oversight", 'id="admin-kb-host"', "kb"), ("/moderation/themes", 'id="admin-themes-host"', "themes")):
-        assert env.client.get(path, headers=env.alice, follow_redirects=False).status_code == 404
-        assert env.client.get(path, follow_redirects=False).status_code == 404
-        adm_html = _get(env, path, env.admin).text
-        assert marker in adm_html
-        assert 'data-active-area="moderation"' in adm_html
-        assert f'data-active-section="{section}"' in adm_html
-        assert "console_admin.js" in adm_html
-
-    for legacy_path, target in (("/settings/kb/manage", "/moderation/kb"), (f"/settings/kb/{env.admin_theme.number}", f"/moderation/kb/{env.admin_theme.number}")):
-        redir = env.client.get(legacy_path, headers=env.alice, follow_redirects=False)
-        assert (redir.status_code, redir.headers["location"]) == (308, target)
-    assert env.client.get(f"/settings/kb/{env.alice_theme.number}", headers=env.alice, follow_redirects=False).status_code == 404
-
-    for legacy_path, target in (("/admin/kb", "/moderation/oversight"), ("/admin/themes", "/moderation/themes")):
-        assert env.client.get(legacy_path, headers=env.alice, follow_redirects=False).status_code == 404
-        redir = env.client.get(legacy_path, headers=env.admin, follow_redirects=False)
-        assert (redir.status_code, redir.headers["location"]) == (308, target)
+    admin_synd = _get(env, "/syndication", env.admin).text
+    assert 'id="mediate-oversight-panel"' in admin_synd and 'id="admin-kb-host"' in admin_synd
+    assert 'id="mediate-themes-panel"' in admin_synd and 'id="admin-themes-host"' in admin_synd
+    assert "console_admin.js" in admin_synd
 
 
 def test_providers_page_and_mcp_guide_have_no_account_extraction_mode(env):

@@ -5,7 +5,7 @@
 1. 관리자 E2E: `/` '관리 및 설정' 드로어(⚡ 프로바이더 · 📏 적재 제한 · 🛠️ 관리자 콘솔) → `/admin` 진입 → 통합 사이드바로 모든 `/admin/*`·`/settings/*` 섹션 이동 → D3 리다이렉트 → 텔레메트리 API.
 2. 멤버 격리 E2E(network): `is_admin` false, `/settings/*`에 관리자 링크·DOM·번들 없음, `/account/providers` BYOK 쓰기 전용 흐름, 모든 `/admin*`이 404(403·302 아님).
 3. single mode: rule S9 is withdrawn (KNOWLEDGE_FEDERATION_DESIGN.md Section 15 rule 4). `/whoami` has no USERNAME; `/account/profile` shows it in both modes.
-4. 레거시 `/me`·`/syndication/preferences?tab=` 302 호환 리다이렉트(D4).
+4. retired `/me`·`/syndication/preferences`·`/moderation*` 등이 404를 반환한다.
 
 모든 상태는 tmp_path에만 기록하고 CLAIRE_*·GEMINI_* 환경변수를 격리한다. 외부 네트워크 호출은 없다(BYOK 시험 호출은 monkeypatch).
 """
@@ -43,7 +43,6 @@ BYOK_CANARY = "canary-console-e2e-key-4d5e6f708192a3b4"
 MODES = ("single", "network")
 
 ADMIN_SECTIONS: tuple[str, ...] = ("server", "federation", "accounts", "idp", "providers", "limits", "mcp", "webmcp")
-MODERATION_ADMIN_SECTIONS: tuple[tuple[str, str], ...] = (("kb", "/moderation/oversight"), ("themes", "/moderation/themes"))
 # The owner sections as (slug, path): the account pages are in /account/*, the knowledge base pages are in /settings/*.
 OWNER_SECTIONS: tuple[tuple[str, str], ...] = (
     *((slug, f"/account/{slug}") for slug in ("profile", "security", "invites", "federation", "providers", "mcp", "webmcp")),
@@ -177,7 +176,8 @@ def _assert_admin_sidebar(body: str, path: str) -> None:
     assert 'href="/moderation/kb"' not in sidebar, path
     assert 'href="/moderation/oversight"' not in sidebar, path
     assert 'href="/moderation/themes"' not in sidebar, path
-    assert 'id="moderationlinkbtn"' in body and 'href="/moderation"' in body, path
+    assert 'id="moderationlinkbtn"' not in body, path
+    assert 'href="/moderation"' not in body, path
     assert 'href="/admin/kb"' not in body, path
     assert 'href="/admin/themes"' not in body, path
     assert 'href="/settings/kb/manage"' not in body, path
@@ -242,10 +242,15 @@ def test_admin_root_topbar_console_icon_and_no_drawer_manage_panels(console_e2e,
     assert who.json()["scope"] == "owner"
     assert who.json()["server"] == {"mode": mode}
 
-    # 인라인된 app.js가 is_admin=true일 때 ClaireAppBar.setConsoleLink로 햄버거 내 #consolelinkbtn을 /admin + wrench 아이콘으로 승격한다.
-    assert "IS_ADMIN = d.is_admin === true" in html
-    assert "href: IS_ADMIN ? '/admin' : '/account'" in html
-    assert "icon: IS_ADMIN ? 'wrench' : 'settings'" in html
+    # 워크스페이스 번들(app.js)이 is_admin=true일 때 ClaireAppBar.setConsoleLink로 햄버거 내 #consolelinkbtn을 /admin + wrench 아이콘으로 승격한다.
+    bundle_match = re.search(r'<script[^>]+src="(/static/bundle/workspace\.[^"]+\.js)"', html)
+    assert bundle_match, "missing workspace JS bundle script in HTML"
+    bundle_resp = _get(env, bundle_match.group(1), env.admin)
+    assert bundle_resp.status_code == 200
+    bundle_js = bundle_resp.text
+    assert "IS_ADMIN = d.is_admin === true" in bundle_js
+    assert "href: IS_ADMIN ? '/admin' : '/account'" in bundle_js
+    assert "icon: IS_ADMIN ? 'wrench' : 'settings'" in bundle_js
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -273,49 +278,47 @@ def test_admin_console_navigation_across_all_sections(console_e2e, mode: str):
         assert "Alice Console Garden" not in body, path
         assert "Bob Console Secret" not in body, path
 
-    assert 'href="/moderation"' in landing
-    for slug, path in MODERATION_ADMIN_SECTIONS:
-        body = _assert_console_page(_get(env, path, env.admin), path)
-        _assert_moderation_sidebar(body, path, is_admin=True)
-        assert 'data-active-area="moderation"' in body, path
-        assert f'data-active-section="{slug}"' in body, path
-        assert '<script src="/static/js/console_admin.js" defer></script>' in body, path
-        assert "Alice Console Garden" not in body, path
-        assert "Bob Console Secret" not in body, path
+    assert 'href="/moderation"' not in landing
+    assert 'id="moderationlinkbtn"' not in landing
 
-    mod_kb_body = _assert_console_page(_get(env, "/moderation/kb", env.admin), "/moderation/kb")
-    _assert_moderation_sidebar(mod_kb_body, "/moderation/kb", is_admin=True)
-    assert 'href="/moderation/oversight"' in mod_kb_body
-    assert 'href="/moderation/themes"' in mod_kb_body
-    assert 'data-active-area="moderation"' in mod_kb_body
-    assert 'data-active-section="kb_manage"' in mod_kb_body
-    assert 'id="settings-kb-manage-host"' in mod_kb_body
-    assert "console_admin.js" not in mod_kb_body
-    assert "console.js.admin." not in mod_kb_body
+    # Retired /moderation/*, /settings/themes, /settings/kb/manage, /settings/kb/{n}, /admin/kb, /admin/themes, and token routes return 404.
+    for retired in (
+        "/moderation",
+        "/moderation/kb",
+        f"/moderation/kb/{env.admin_theme.number}",
+        f"/moderation/kb/{env.alice_theme.number}",
+        "/moderation/oversight",
+        "/moderation/themes",
+        "/settings/themes",
+        "/settings/kb/manage",
+        f"/settings/kb/{env.admin_theme.number}",
+        "/admin/kb",
+        "/admin/themes",
+        "/account/tokens",
+        "/admin/tokens",
+        "/settings/tokens",
+    ):
+        resp = _get(env, retired, env.admin)
+        assert resp.status_code == 404, (retired, resp.status_code)
+        assert "location" not in resp.headers, retired
 
-    _assert_console_page(_get(env, f"/moderation/kb/{env.admin_theme.number}", env.admin), f"/moderation/kb/{env.admin_theme.number}")
-    assert _get(env, f"/moderation/kb/{env.alice_theme.number}", env.admin).status_code == 404
+    synd_admin = _get(env, "/syndication?stage=contribute&tab=oversight", env.admin)
+    assert synd_admin.status_code == 200
+    synd_body = synd_admin.text
+    assert 'id="mediate-kb-manage-panel"' in synd_body
+    assert 'id="settings-kb-manage-host"' in synd_body
+    assert 'id="mediate-oversight-panel"' in synd_body
+    assert 'id="admin-kb-host"' in synd_body
+    assert 'id="mediate-themes-panel"' in synd_body
+    assert 'id="admin-themes-host"' in synd_body
+    assert '<script src="/static/js/console_admin.js" defer></script>' in synd_body
+    assert "Alice Console Garden" not in synd_body
+    assert "Bob Console Secret" not in synd_body
 
     for slug, path in OWNER_SECTIONS:
         body = _assert_console_page(_get(env, path, env.admin), path)
         _assert_admin_sidebar(body, path)
         assert f'data-active-section="{slug}"' in body, path
-
-    # Legacy compatibility redirects: /moderation -> 302 /moderation/kb; legacy /settings/themes, /settings/kb/manage, /settings/kb/{n}, /admin/kb, /admin/themes -> 308; retired token routes return 404.
-    for path, status, target in (
-        ("/moderation", 302, "/moderation/kb"),
-        ("/settings/themes", 308, "/moderation/themes"),
-        ("/settings/kb/manage", 308, "/moderation/kb"),
-        (f"/settings/kb/{env.admin_theme.number}", 308, f"/moderation/kb/{env.admin_theme.number}"),
-        ("/admin/kb", 308, "/moderation/oversight"),
-        ("/admin/themes", 308, "/moderation/themes"),
-    ):
-        resp = _get(env, path, env.admin)
-        assert resp.status_code == status, path
-        assert resp.headers["location"] == target, path
-        _assert_console_page(_get(env, resp.headers["location"], env.admin), target)
-    for retired in ("/account/tokens", "/admin/tokens", "/settings/tokens"):
-        assert _get(env, retired, env.admin).status_code == 404, retired
 
     telemetry = _get(env, "/api/admin/mcp/telemetry", env.admin)
     assert telemetry.status_code == 200
@@ -348,12 +351,14 @@ def test_member_isolation_in_network_mode(console_e2e):
     assert entry.headers["location"] == "/account/profile"
     settings_entry = _get(env, "/settings", env.alice)
     assert (settings_entry.status_code, settings_entry.headers["location"]) == (302, "/settings/reader")
-    # The old path of an account page goes to the new path with 308.
+    # Retired /settings/keys returns 404 (canonical path is /account/providers).
     old_keys = _get(env, "/settings/keys", env.alice)
-    assert (old_keys.status_code, old_keys.headers["location"]) == (308, "/account/providers")
+    assert old_keys.status_code == 404 and "location" not in old_keys.headers
 
-    for path in (*(section_path for _slug, section_path in MEMBER_OWNER_SECTIONS), "/moderation/kb"):
-        body = _assert_console_page(_get(env, path, env.alice), path)
+    for path in (*(section_path for _slug, section_path in MEMBER_OWNER_SECTIONS), "/syndication?stage=contribute&tab=kb_manage"):
+        resp = _get(env, path, env.alice)
+        assert resp.status_code == 200, (path, resp.status_code)
+        body = resp.text
         # 불변식 3: 서버 측에서 관리자 링크·섹션·번들을 제거한다.
         assert "/admin" not in body, path
         assert "console_admin.js" not in body, path
@@ -363,30 +368,38 @@ def test_member_isolation_in_network_mode(console_e2e):
         assert "admin-themes-summary" not in body, path
         assert "pref-mcp-audit-tbody" not in body, path
         assert "admin-idp-host" not in body, path
+        assert 'id="mediate-oversight-panel"' not in body, path
+        assert 'id="mediate-themes-panel"' not in body, path
+        assert 'id="admin-kb-host"' not in body, path
+        assert 'id="admin-themes-host"' not in body, path
         assert 'href="/moderation/oversight"' not in body, path
         assert 'href="/moderation/themes"' not in body, path
+        assert 'id="moderationlinkbtn"' not in body, path
+        assert 'href="/moderation"' not in body, path
         assert "System administration and settings (administrator)" not in body, path
         assert "Server · Accounts · Authentication (administrator)" not in body, path
-        if path == "/moderation/kb":
-            _assert_moderation_sidebar(body, path, is_admin=False)
+        if path.startswith("/syndication"):
+            assert 'id="mediate-kb-manage-panel"' in body, path
+            assert 'id="settings-kb-manage-host"' in body, path
         else:
             sidebar = _sidebar_html(body)
             assert 'href="/moderation/kb"' not in sidebar, path
-            assert 'id="moderationlinkbtn"' in body and 'href="/moderation"' in body, path
             for slug2, section_path in MEMBER_OWNER_SECTIONS:
                 assert f'href="{section_path}"' in sidebar, (path, slug2)
         assert "Bob Console Secret" not in body, path
         assert "Admin Console Vault" not in body.split("</header>", 1)[1], path
 
-    for path, status, target in (
-        ("/moderation", 302, "/moderation/kb"),
-        ("/settings/kb/manage", 308, "/moderation/kb"),
-        (f"/settings/kb/{env.admin_theme.number}", 308, f"/moderation/kb/{env.admin_theme.number}"),
-        ("/settings/themes", 308, "/settings/kb"),
+    for retired in (
+        "/moderation",
+        "/moderation/kb",
+        "/settings/kb/manage",
+        f"/settings/kb/{env.admin_theme.number}",
+        f"/settings/kb/{env.alice_theme.number}",
+        "/settings/themes",
     ):
-        redir = _get(env, path, env.alice)
-        assert (redir.status_code, redir.headers["location"]) == (status, target), path
-    assert _get(env, f"/settings/kb/{env.alice_theme.number}", env.alice).status_code == 404
+        resp = _get(env, retired, env.alice)
+        assert resp.status_code == 404, (retired, resp.status_code)
+        assert "location" not in resp.headers, retired
 
     for prefixed in (f"/@{MEMBER_USERNAME}/moderation", f"/@{MEMBER_USERNAME}/moderation/kb", f"/kb/{env.admin_theme.number}/moderation/oversight"):
         assert _get(env, prefixed, env.alice).status_code == 404, prefixed
@@ -461,19 +474,19 @@ def test_single_mode_whoami_has_no_username_and_the_account_page_shows_it(consol
     assert who.json() == {"scope": "owner", "server": {"mode": "single"}, "relation": "owner", "is_admin": True, "kb_kind": "personal"}
     _assert_no_username_leak(who, "/whoami")
 
-    for path, status in (("/admin", 302), ("/account", 302), ("/settings", 302), ("/moderation", 302), ("/settings/themes", 308), ("/settings/kb/manage", 308), ("/admin/kb", 308), ("/admin/themes", 308)):
+    for path, status in (("/admin", 302), ("/account", 302), ("/settings", 302)):
         resp = _get(env, path, env.admin)
         assert resp.status_code == status, path
-    for retired in ("/account/tokens", "/admin/tokens", "/settings/tokens"):
-        assert _get(env, retired, env.admin).status_code == 404, retired
+    for retired in ("/moderation", "/moderation/kb", "/moderation/oversight", "/moderation/themes", "/settings/themes", "/settings/kb/manage", "/admin/kb", "/admin/themes", "/account/tokens", "/admin/tokens", "/settings/tokens"):
+        resp = _get(env, retired, env.admin)
+        assert resp.status_code == 404, (retired, resp.status_code)
+        assert "location" not in resp.headers, retired
 
     for slug in ADMIN_SECTIONS:
         path = f"/admin/{slug}"
         _assert_console_page(_get(env, path, env.admin), path)
 
-    for _slug, path in MODERATION_ADMIN_SECTIONS:
-        _assert_console_page(_get(env, path, env.admin), path)
-    _assert_console_page(_get(env, "/moderation/kb", env.admin), "/moderation/kb")
+    assert _get(env, "/syndication?stage=contribute&tab=oversight", env.admin).status_code == 200
 
     for _slug, path in OWNER_SECTIONS:
         _assert_console_page(_get(env, path, env.admin), path)
@@ -488,81 +501,40 @@ def test_single_mode_whoami_has_no_username_and_the_account_page_shows_it(consol
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_legacy_me_redirects_to_settings_account(console_e2e, mode: str):
+def test_retired_me_returns_404_and_canonical_account_profile_works(console_e2e, mode: str):
     _set_mode(console_e2e.db_file, mode)
     env = console_e2e
 
     resp = _get(env, "/me", env.admin)
-    assert resp.status_code == 302, resp.status_code
-    assert resp.headers["location"] == "/account/profile"
-    _assert_console_page(_get(env, resp.headers["location"], env.admin), "/account/profile")
-    if mode == "single":
-        _assert_no_username_leak(resp, "/me")
-    else:
+    assert resp.status_code == 404, resp.status_code
+    assert "location" not in resp.headers
+    _assert_console_page(_get(env, "/account/profile", env.admin), "/account/profile")
+    if mode != "single":
         member = _get(env, "/me", env.alice)
-        assert member.status_code == 302, member.status_code
-        assert member.headers["location"] == "/account/profile"
+        assert member.status_code == 404, member.status_code
+        assert "location" not in member.headers
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_legacy_syndication_preferences_redirects_for_admin(console_e2e, mode: str):
+def test_retired_syndication_preferences_returns_404_for_admin(console_e2e, mode: str):
     _set_mode(console_e2e.db_file, mode)
     env = console_e2e
     base = "/syndication/preferences"
 
-    expected = {
-        "": "/settings/reader",
-        "?tab=reader": "/settings/reader",
-        "?tab=feeds": "/settings/feeds",
-        "?tab=tags": "/settings/tags",
-        "?tab=rules": "/settings/rules",
-        "?tab=opml": "/settings/opml",
-        "?tab=mcp": "/account/mcp",
-        "?tab=webmcp": "/account/webmcp",
-        "?tab=idp": "/admin/idp",
-        "?tab=userdb": "/admin/accounts",
-    }
-    for query, target in expected.items():
+    for query in ("", "?tab=reader", "?tab=feeds", "?tab=idp", "?tab=userdb", "?tab=does-not-exist"):
         resp = _get(env, base + query, env.admin)
-        assert resp.status_code == 302, (query, resp.status_code)
-        assert resp.headers["location"] == target, (query, resp.headers.get("location"))
-        if mode == "single":
-            _assert_no_username_leak(resp, base + query)
-
-    unknown = _get(env, base + "?tab=does-not-exist", env.admin)
-    assert unknown.status_code == 404
-
-    # ``?kb=`` of the settings takes only the personal knowledge base of the caller (a shared knowledge base gets 404).
-    theme_num = KnowledgeBaseManager(env.settings).personal_kb_for(1).number
-    with_theme = _get(env, f"{base}?tab=feeds&kb={theme_num}", env.admin)
-    assert with_theme.status_code == 302
-    assert with_theme.headers["location"] == f"/settings/feeds?kb={theme_num}"
-
-    # 잘못된 ?kb=는 리다이렉트 전에 404(C1).
-    assert _get(env, f"{base}?tab=feeds&kb=nonexistent", env.admin).status_code == 404
+        assert resp.status_code == 404, (query, resp.status_code)
+        assert "location" not in resp.headers
 
 
-def test_legacy_syndication_preferences_redirects_for_member_in_network_mode(console_e2e):
+def test_retired_syndication_preferences_returns_404_for_member_in_network_mode(console_e2e):
     _set_mode(console_e2e.db_file, "network")
     env = console_e2e
     base = "/syndication/preferences"
 
-    # Prefixed path under /@username is rejected with 404 (rule N5).
     assert _get(env, f"/@{MEMBER_USERNAME}/syndication/preferences?tab=feeds", env.alice).status_code == 404
-
-    feeds = _get(env, base + "?tab=feeds", env.alice)
-    assert feeds.status_code == 302, feeds.status_code
-    assert feeds.headers["location"] == "/settings/feeds"
-
-    for tab in ("idp", "userdb"):
-        resp = _get(env, f"{base}?tab={tab}", env.alice)
-        assert resp.status_code == 302, (tab, resp.status_code)
-        assert resp.headers["location"] == "/account/profile", tab
-
-    assert _get(env, base + "?tab=does-not-exist", env.alice).status_code == 404
-
-    # 비-owner 호출자는 리다이렉트 대상을 얻지 못한다(403/404).
-    for headers in (env.alice_collab, {}):
-        resp = _get(env, base + "?tab=feeds", headers)
-        assert resp.status_code in {403, 404}, resp.status_code
-        assert "location" not in resp.headers
+    for query in ("", "?tab=feeds", "?tab=idp", "?tab=does-not-exist"):
+        for headers in (env.alice, env.alice_collab, {}):
+            resp = _get(env, base + query, headers)
+            assert resp.status_code == 404, (query, resp.status_code)
+            assert "location" not in resp.headers

@@ -1,4 +1,4 @@
-/* Claire Admin Console controller (/admin/*, /moderation/oversight, /moderation/themes). */
+/* Claire Admin Console controller (/admin/*, /syndication?stage=contribute&tab=oversight|themes). */
 (function () {
   "use strict";
 
@@ -2950,12 +2950,17 @@
     });
   }
 
-  // /moderation/oversight (design Section 10.3): all shared knowledge bases, those without an active moderator, moderator assignment, failed merge jobs. There is no admin list route: the list is GET /kb as the admin, which has "active_moderators" and "reembed_required".
-  function initAdminKbSection() {
+  // Shared KB oversight (/syndication?stage=contribute&tab=oversight, design Section 10.3): all shared knowledge bases, those without an active moderator, moderator assignment, failed merge jobs. There is no admin list route: the list is GET /kb as the admin, which has "active_moderators" and "reembed_required".
+  function initAdminKbSection(opts) {
     var host = document.getElementById("admin-kb-host");
     var ui = window.ClaireUi;
     var dlgs = window.ClaireKbDialogs;
     if (!host || !ui || !dlgs) return;
+    if (host.dataset.adminKbMounted === "1") {
+      if (opts && opts.reload && typeof host._adminKbReload === "function") host._adminKbReload();
+      return;
+    }
+    host.dataset.adminKbMounted = "1";
     var filterVal = "all";
     var items = [];
     var failed = {};
@@ -3011,7 +3016,7 @@
             } },
             { label: ui.t("kb.pub.col_actions"), actions: true, render: function (k) {
               var menu = [
-                { href: "/moderation/kb/" + encodeURIComponent(k.number), label: ui.t("kb.pub.kb_review_manage"), icon: "inbox" },
+                { href: "/syndication?stage=contribute&tab=kb_manage&kb=" + encodeURIComponent(k.number), label: ui.t("kb.pub.kb_review_manage"), icon: "inbox" },
                 { action: "assign_mod", value: k.number, label: tr("console.js.admin.kb.assign_mod"), icon: "user" },
                 { action: "change_type", value: k.number, label: tr("kb.knowledge_type.change"), icon: "edit" }
               ];
@@ -3030,6 +3035,20 @@
     }
 
     host.addEventListener("click", function (ev) {
+      var link = ev.target && ev.target.closest ? ev.target.closest("a.claire-menu-item[href]") : null;
+      if (link && window.ClaireSyndicationMediation && typeof window.ClaireSyndicationMediation.openKbManage === "function") {
+        try {
+          var u = new URL(link.getAttribute("href"), window.location.origin);
+          var kbParam = u.searchParams.get("kb");
+          if (u.pathname === "/syndication" && u.searchParams.get("tab") === "kb_manage" && kbParam && !ev.metaKey && !ev.ctrlKey && !ev.shiftKey && !ev.altKey && ev.button === 0) {
+            ev.preventDefault();
+            var pop = link.closest("[popover]");
+            if (pop && typeof pop.hidePopover === "function") { try { pop.hidePopover(); } catch (_e) {} }
+            window.ClaireSyndicationMediation.openKbManage(kbParam);
+            return;
+          }
+        } catch (_err) {}
+      }
       var mi = ev.target && ev.target.closest ? ev.target.closest("[data-menu-action]") : null;
       if (!mi) return;
       var act = mi.getAttribute("data-menu-action");
@@ -3066,6 +3085,7 @@
         dlgs.openDeleteKbDialog({ kbNumber: kbNum, kbLabel: kb.label, onDeleted: function () { load(); } });
       }
     });
+    host._adminKbReload = load;
     load();
   }
 
@@ -3156,11 +3176,16 @@
     load();
   }
 
-  // /moderation/themes (design Section 10.3): the themes, the last judgement run, the thresholds, the reputation numbers, the adjustments of Section 8.3, and the agreement of decisions.
-  function initAdminThemesV2(host) {
+  // Theme judgement (/syndication?stage=contribute&tab=themes, design Section 10.3): the themes, the last judgement run, the thresholds, the reputation numbers, the adjustments of Section 8.3, and the agreement of decisions.
+  function initAdminThemesV2(host, opts) {
     var ui = window.ClaireUi;
     var dlgs = window.ClaireKbDialogs;
     if (!host || !ui || !dlgs) return;
+    if (host.dataset.adminThemesMounted === "1") {
+      if (opts && opts.reload && typeof host._adminThemesReload === "function") host._adminThemesReload();
+      return;
+    }
+    host.dataset.adminThemesMounted = "1";
     var activeTab = "judge";
     var selectedThemeNum = "";
     var lastReport = null;
@@ -3480,6 +3505,7 @@
         });
       });
     }
+    host._adminThemesReload = load;
     load();
   }
 
@@ -3582,6 +3608,14 @@
     if (!bootstrap || (bootstrap.area !== "admin" && bootstrap.area !== "moderation" && bootstrap.area !== "laboratory")) return;
     initAdminSection(bootstrap);
   }
+
+  window.ClaireConsoleAdmin = {
+    mountKbOversight: function (opts) { initAdminKbSection(opts); },
+    mountThemes: function (opts) {
+      var themeHost = document.getElementById("admin-themes-host");
+      if (themeHost) initAdminThemesV2(themeHost, opts);
+    }
+  };
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", init);

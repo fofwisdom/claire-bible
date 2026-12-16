@@ -57,7 +57,7 @@ def test_syndication_and_preferences_routes_io_interface(syndication_env) -> Non
         res_unauthed = client.get("/syndication")
         assert res_unauthed.status_code in {401, 404}
         res_prefs_unauthed = client.get("/syndication/preferences")
-        assert res_prefs_unauthed.status_code in {401, 404}
+        assert res_prefs_unauthed.status_code == 404
 
         headers = syndication_env.owner_headers
         res_public = client.get("/syndication", headers=headers)
@@ -109,13 +109,9 @@ def test_syndication_and_preferences_routes_io_interface(syndication_env) -> Non
         res_head = client.head("/syndication", headers=headers)
         assert res_head.status_code == 200
 
-        res_prefs = client.get("/syndication/preferences", headers=headers, follow_redirects=False)
-        assert res_prefs.status_code == 302
-        assert res_prefs.headers["location"] == "/settings/reader"
-
-        res_prefs_head = client.head("/syndication/preferences", headers=headers, follow_redirects=False)
-        assert res_prefs_head.status_code == 302
-        assert res_prefs_head.headers["location"] == "/settings/reader"
+        for method in ("GET", "HEAD"):
+            res_prefs = client.request(method, "/syndication/preferences", headers=headers, follow_redirects=False)
+            assert res_prefs.status_code == 404, method
 
 
 def test_old_prototype_route_is_removed(syndication_env) -> None:
@@ -127,83 +123,19 @@ def test_old_prototype_route_is_removed(syndication_env) -> None:
             assert client.request(method, "/prototype/syndication").status_code in {401, 404}, method
 
 
-# D4 / design §2.2: legacy ?tab= → /settings/* (or /admin/* for the admin).
-LEGACY_TAB_TABLE = [
-    (None, "/settings/reader", "/settings/reader"),
-    ("reader", "/settings/reader", "/settings/reader"),
-    ("feeds", "/settings/feeds", "/settings/feeds"),
-    ("tags", "/settings/tags", "/settings/tags"),
-    ("rules", "/settings/rules", "/settings/rules"),
-    ("opml", "/settings/opml", "/settings/opml"),
-    ("mcp", "/account/mcp", "/account/mcp"),
-    ("webmcp", "/account/webmcp", "/account/webmcp"),
-    ("idp", "/admin/idp", "/account/profile"),
-    ("userdb", "/admin/accounts", "/account/profile"),
-]
-
-
-def _legacy_prefs_url(tab: str | None, theme: str | None = None) -> str:
-    params = []
-    if tab is not None:
-        params.append(f"tab={tab}")
-    if theme is not None:
-        params.append(f"kb={theme}")
-    return "/syndication/preferences" + ("?" + "&".join(params) if params else "")
-
-
-@pytest.mark.parametrize("tab, admin_target, _member_target", LEGACY_TAB_TABLE)
-def test_legacy_preferences_tab_redirects_admin(syndication_env, tab, admin_target, _member_target) -> None:
+@pytest.mark.parametrize("tab", [None, "reader", "feeds", "tags", "rules", "opml", "mcp", "webmcp", "idp", "userdb", "nope"])
+@pytest.mark.parametrize("role", ["owner", "write", "readonly", None])
+def test_legacy_preferences_route_returns_404(syndication_env, tab, role) -> None:
     with TestClient(syndication_env.app, base_url="http://127.0.0.1:8765") as client:
-        headers = syndication_env.owner_headers
+        headers = (
+            syndication_env.owner_headers
+            if role == "owner"
+            else (syndication_env.write_headers if role == "write" else (syndication_env.readonly_headers if role == "readonly" else {}))
+        )
+        url = "/syndication/preferences" + (f"?tab={tab}" if tab is not None else "")
         for method in ("GET", "HEAD"):
-            res = client.request(method, _legacy_prefs_url(tab), headers=headers, follow_redirects=False)
-            assert res.status_code == 302, (method, tab)
-            assert res.headers["location"] == admin_target, (method, tab)
-            assert res.headers["cache-control"] == "no-store"
-            assert "@" not in res.headers["location"]
-
-
-def test_legacy_preferences_preserves_valid_theme_for_settings_targets(syndication_env) -> None:
-    with TestClient(syndication_env.app, base_url="http://127.0.0.1:8765") as client:
-        headers = syndication_env.owner_headers
-        kb0 = client.get("/kb", headers=headers).json()["personal_kb"]["number"]
-        base = client.get(f"/syndication/preferences?tab=feeds&kb={kb0}", headers=headers, follow_redirects=False)
-        assert base.status_code == 302
-        location = base.headers["location"]
-        assert location.startswith("/settings/feeds?kb=")
-        theme_ref = location.split("?kb=", 1)[1]
-        assert theme_ref
-        # The console accepts the canonical ref it gets.
-        console = client.get(location, headers=headers, follow_redirects=False)
-        assert console.status_code == 200
-        # Admin-only targets are not theme-scoped: ?kb= is dropped.
-        idp = client.get(f"/syndication/preferences?tab=idp&kb={kb0}", headers=headers, follow_redirects=False)
-        assert idp.status_code == 302 and idp.headers["location"] == "/admin/idp"
-
-
-@pytest.mark.parametrize("url", [
-    "/syndication/preferences?tab=nope",
-    "/syndication/preferences?tab=",
-    "/syndication/preferences?tab=READER",
-    "/syndication/preferences?kb=nope",
-    "/syndication/preferences?tab=reader&kb=nope",
-    "/syndication/preferences?tab=nope&kb=0",
-])
-def test_legacy_preferences_unknown_tab_or_theme_is_404(syndication_env, url) -> None:
-    with TestClient(syndication_env.app, base_url="http://127.0.0.1:8765") as client:
-        headers = syndication_env.owner_headers
-        res = client.get(url, headers=headers, follow_redirects=False)
-        assert res.status_code == 404, url
-        assert "location" not in res.headers
-
-
-@pytest.mark.parametrize("role", ["write", "readonly", None])
-def test_legacy_preferences_requires_owner(syndication_env, role) -> None:
-    with TestClient(syndication_env.app, base_url="http://127.0.0.1:8765") as client:
-        headers = syndication_env.write_headers if role == "write" else (syndication_env.readonly_headers if role == "readonly" else {})
-        for tab in ("reader", "idp", "nope"):
-            res = client.get(f"/syndication/preferences?tab={tab}", headers=headers, follow_redirects=False)
-            assert res.status_code in {401, 403, 404}, (role, tab)
+            res = client.request(method, url, headers=headers, follow_redirects=False)
+            assert res.status_code == 404, (method, role, tab)
             assert "location" not in res.headers
 
 

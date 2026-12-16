@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 import html
+import re
 import sqlite3
 import time
 from typing import Any
@@ -23,6 +24,7 @@ from ..store import federation as federation_store
 from ..store import federation_client as client_store
 from ..store import federation_notes as notes_store
 from ..store import federation_opinions as opinions_store
+from ..store import federation_profile_media as profile_media_store
 from ..store import federation_quotes as quotes_store
 from ..store import permalinks
 from ..store.knowledge_base import KnowledgeBaseInfo
@@ -34,6 +36,8 @@ __all__ = [
     "build_user_home_profile",
     "build_user_home_thread",
     "build_user_home_timeline",
+    "extract_field_urls",
+    "format_field_value_html",
     "load_user_home_thread_frame",
 ]
 
@@ -43,6 +47,77 @@ _ARTICLE_SUMMARY_MAX_CHARS = 500
 _REPLY_TO_EXCERPT_MAX_CHARS = 200
 _MAX_ANCESTORS = 16
 _LOCAL_REPLY_DEPTH = 8
+_FIELD_URL_RE = re.compile(r"""https?://[^\s<>"']+""")
+
+
+def _trim_field_url(raw: str) -> tuple[str, str]:
+    trailing = ""
+    while raw and raw[-1] in ".,;:!?)":
+        if raw.endswith(")") and raw.count("(") >= raw.count(")"):
+            break
+        trailing = raw[-1] + trailing
+        raw = raw[:-1]
+    return raw, trailing
+
+
+def extract_field_urls(fields: Sequence[dict[str, Any]] | None) -> list[str]:
+    """Extract unique valid http(s) URLs from up to 4 profile fields for ``<link rel="me">`` tags."""
+    if not fields:
+        return []
+    urls: list[str] = []
+    seen: set[str] = set()
+    for entry in fields[:4]:
+        if not isinstance(entry, dict):
+            continue
+        value = entry.get("value")
+        if not isinstance(value, str) or not value:
+            continue
+        for match in _FIELD_URL_RE.finditer(value):
+            raw, _trailing = _trim_field_url(match.group(0))
+            if not raw:
+                continue
+            try:
+                parsed = urlsplit(raw)
+            except ValueError:
+                continue
+            if parsed.scheme in ("http", "https") and parsed.netloc and raw not in seen:
+                seen.add(raw)
+                urls.append(raw)
+    return urls
+
+
+def format_field_value_html(value: str) -> str:
+    """Escape a profile field value as HTML and linkify http/https URLs with ``rel="me"``."""
+    out: list[str] = []
+    cursor = 0
+    for match in _FIELD_URL_RE.finditer(value):
+        start, end = match.span()
+        raw, trailing = _trim_field_url(match.group(0))
+        out.append(html.escape(value[cursor:start], quote=False))
+        try:
+            parsed = urlsplit(raw)
+        except ValueError:
+            parsed = None
+        if parsed is not None and parsed.scheme in ("http", "https") and parsed.netloc:
+            safe_href = html.escape(raw, quote=True)
+            out.append(f'<a href="{safe_href}" target="_blank" rel="nofollow noopener noreferrer me" translate="no">{html.escape(raw, quote=False)}</a>{html.escape(trailing, quote=False)}')
+        else:
+            out.append(html.escape(match.group(0), quote=False))
+        cursor = end
+    out.append(html.escape(value[cursor:], quote=False))
+    return "".join(out)
+
+
+def _profile_media_view(origin: str, item: profile_media_store.ProfileMedia | None) -> dict[str, Any] | None:
+    if item is None:
+        return None
+    return {
+        "url": f"{origin.rstrip('/')}/media/federation/{item.media_id}",
+        "media_type": item.media_type,
+        "width": item.width,
+        "height": item.height,
+        "blurhash": item.blurhash,
+    }
 
 
 def _is_actor(account: accounts_store.Account | None) -> bool:
@@ -253,6 +328,7 @@ def build_user_home_profile(
             }
             for month in months
         ]
+        media_map = profile_media_store.list_account_profile_media(conn, account.id)
         actor = {
             "public_id": str(account.public_id),
             "username": username,
@@ -261,6 +337,10 @@ def build_user_home_profile(
             "actor_url": f"{origin}/ap/actors/{account.public_id}",
             "profile_url": f"{origin}/@{username}/",
             "summary": account.summary or "",
+            "avatar": _profile_media_view(origin, media_map.get("avatar")),
+            "header": _profile_media_view(origin, media_map.get("header")),
+            "fields": [{"name": str(f.get("name") or ""), "value": str(f.get("value") or "")} for f in account.profile_fields[:4]],
+            "indexable": bool(account.indexable),
             "activated_at": account.activated_at,
             "discoverable": bool(account.profile_public),
             "hide_collections": bool(getattr(account, "hide_collections", False)),
@@ -403,6 +483,12 @@ def _local_reply_entries(
             f"SELECT public_id, account_id, in_reply_to_iri FROM federation_notes WHERE in_reply_to_iri IN ({marks}) AND deleted_at IS NULL ORDER BY public_id",
             part,
         ).fetchall()
+        account_list = sorted({int(r[1]) for r in rows if int(r[1]) in actor_ids})
+        avatar_by_account: dict[int, str] = {}
+        if account_list and conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='federation_profile_media'").fetchone() is not None:
+            a_marks = ", ".join("?" for _ in account_list)
+            for aid, media_id in conn.execute(f"SELECT account_id, media_id FROM federation_profile_media WHERE slot='avatar' AND account_id IN ({a_marks})", account_list).fetchall():
+                avatar_by_account[int(aid)] = f"{origin.rstrip('/')}/media/federation/{media_id}"
         for public_id, account_id, parent in rows:
             if int(account_id) not in actor_ids:
                 continue
@@ -424,7 +510,7 @@ def _local_reply_entries(
                     "own_continuation": parent_str == object_iri and actor_iri == owner_actor_iri,
                     "hideable": False,
                     "hidden": False,
-                    "author": {"iri": actor_iri, "name": row[2] or row[1], "handle": f"@{row[1]}@{handle_host}"},
+                    "author": {"iri": actor_iri, "name": row[2] or row[1], "handle": f"@{row[1]}@{handle_host}", "avatar_url": avatar_by_account.get(int(account_id))},
                     "url": iri,
                     "summary": note.summary,
                     "sensitive": bool(note.sensitive),
@@ -603,10 +689,16 @@ def _resolve_parent_post(
 ) -> tuple[dict[str, Any] | None, bool, str | None]:
     """Resolve one parent IRI to ``(entry_dict, is_own, next_parent_iri)`` or ``(None, False, None)``."""
     owner_actor_iri = f"{origin}/ap/actors/{account.public_id}"
+    owner_avatar_row = (
+        conn.execute("SELECT media_id FROM federation_profile_media WHERE account_id=? AND slot='avatar'", (int(account.id),)).fetchone()
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='federation_profile_media'").fetchone() is not None
+        else None
+    )
     owner_author = {
         "iri": owner_actor_iri,
         "name": account.display_name or account.username,
         "handle": f"@{account.username}@{handle_host}",
+        "avatar_url": None if owner_avatar_row is None else f"{origin.rstrip('/')}/media/federation/{owner_avatar_row[0]}",
     }
     pid = _parse_local_object_id(iri, origin=origin)
     if pid is not None:

@@ -35,18 +35,18 @@
 
   <!-- __COMMON_APPBAR__ -->
 
-  <!-- 3-Stage Bar: 1 · Interaction, 2 · Ingestion & Publication, 3 · Mediation. For the owner only. -->
+  <!-- 3-Stage Bar: 1. Interaction, 2. Ingestion & Publication, 3. Contribution / Mediation. For the owner only. -->
   <nav id="stagebar" class="synd-stagebar" data-i18n-aria-label="home.flow.label" hidden>
-    <button type="button" class="synd-stage" data-stage-btn="collect" style="--stage:var(--stage-collect)"><b data-i18n="home.flow.collect">1 · Interaction</b> <small data-i18n="synd.stage.collect_sub">Federation client · account</small><span class="synd-stage-counts" id="stage-collect-counts"></span></button>
-    <button type="button" class="synd-stage" data-stage-btn="ingest" style="--stage:var(--stage-ingest)"><b data-i18n="home.flow.ingest">2 · Ingestion &amp; Publication</b> <small data-i18n="synd.stage.ingest_sub">Knowledge base · Routing · Publication</small><span class="synd-stage-counts" id="stage-ingest-counts"></span></button>
-    <button type="button" class="synd-stage" data-stage-btn="mediate" style="--stage:var(--stage-publish)"><b data-i18n="home.flow.mediate">3 · Mediation</b> <small data-i18n="synd.stage.mediate_sub">Contribution review · Bridges · Worldview</small><span class="synd-stage-counts" id="stage-mediate-counts"></span></button>
+    <button type="button" class="synd-stage" data-stage-btn="collect" style="--stage:var(--stage-collect)"><b data-i18n="home.flow.collect">1. Interaction</b> <small data-i18n="synd.stage.collect_sub">Federation client, account</small><span class="synd-stage-counts" id="stage-collect-counts"></span></button>
+    <button type="button" class="synd-stage" data-stage-btn="ingest" style="--stage:var(--stage-ingest)"><b data-i18n="home.flow.ingest">2. Ingestion &amp; Publication</b> <small data-i18n="synd.stage.ingest_sub">Knowledge base, routing, publication</small><span class="synd-stage-counts" id="stage-ingest-counts"></span></button>
+    <button type="button" class="synd-stage" data-stage-btn="mediate" style="--stage:var(--stage-publish)"><b data-i18n="home.flow.mediate">3. Contribution / Mediation</b> <small data-i18n="synd.stage.mediate_sub">Contribution review, bridges, real/fictional</small><span class="synd-stage-counts" id="stage-mediate-counts"></span></button>
   </nav>
 
   <!-- View toolbar: the controls of the list of this page. The application bar has no input field. -->
   <div class="synd-toolbar" role="toolbar" data-i18n-aria-label="synd.toolbar.label">
     <span id="active-stream-title" class="synd-stream-title kb-only" data-i18n="synd.kb.stream.all">All ingested documents</span>
     <span id="client-stream-title" class="synd-stream-title client-only"></span>
-    <span id="mediate-stream-title" class="synd-stream-title mediate-only" data-i18n="synd.mediate.title">Unified Mediation Hub</span>
+    <span id="mediate-stream-title" class="synd-stream-title mediate-only" data-i18n="synd.mediate.title">Contribution / Mediation Hub</span>
     <span id="selected-count-label" class="tt-sel-count kb-only" aria-live="polite"></span>
     <input id="stream-search" type="search" class="tt-search kb-only" data-i18n-placeholder="synd.kb.search.placeholder" data-i18n-aria-label="synd.kb.search.label"/>
     <button type="button" class="tt-btn kb-only" popovertarget="pop-sort"><span id="btn-sort-label" data-i18n="synd.kb.sort.newest">Newest</span> ▾</button>
@@ -261,19 +261,29 @@
 
     <!-- Stage 3: Unified Inline Moderation Hub -->
     <div id="panel-mediate" class="tt-workspace synd-mediate-workspace" data-app-panel="mediate" hidden>
-      <div class="synd-mediate-top">
-        <div id="mediate-filters" class="synd-mediate-filters" role="tablist" data-i18n-aria-label="synd.mediate.title"></div>
-        <button type="button" id="btn-mediate-manual-toggle" class="tt-btn" data-i18n="synd.mediate.manual_open">Direct entity bridge</button>
+      <nav id="mediate-workflow" class="synd-mediate-workflow" role="tablist" data-i18n-aria-label="synd.mediate.workflow_aria"></nav>
+      <div id="mediate-queue-view" class="synd-mediate-queue-view">
+        <div class="synd-mediate-top">
+          <div id="mediate-filters" class="synd-mediate-filters" role="tablist" data-i18n-aria-label="synd.mediate.title"></div>
+          <button type="button" id="btn-mediate-manual-toggle" class="tt-btn" data-i18n="synd.mediate.manual_open">Direct entity bridge</button>
+        </div>
+        <div class="synd-mediate-split">
+          <section id="mediate-queue-pane" class="synd-column synd-mediate-queue" data-i18n-aria-label="synd.mediate.title">
+            <div id="mediate-queue"></div>
+          </section>
+          <aside id="mediate-detail-pane" class="synd-column synd-mediate-detail" data-i18n-aria-label="synd.mediate.title">
+            <div id="mediate-manual-panel" class="synd-mediate-manual" hidden></div>
+            <div id="mediate-detail"></div>
+          </aside>
+        </div>
       </div>
-      <div class="synd-mediate-split">
-        <section id="mediate-queue-pane" class="synd-column synd-mediate-queue" data-i18n-aria-label="synd.mediate.title">
-          <div id="mediate-queue"></div>
-        </section>
-        <aside id="mediate-detail-pane" class="synd-column synd-mediate-detail" data-i18n-aria-label="synd.mediate.title">
-          <div id="mediate-manual-panel" class="synd-mediate-manual" hidden></div>
-          <div id="mediate-detail"></div>
-        </aside>
+      <div id="mediate-kb-manage-panel" class="synd-embedded-console console-shell" hidden>
+        <div class="console-host" id="settings-kb-manage-host" data-settings-panel-host="kb_manage" data-console-host="kb_manage"></div>
+        <div data-ac-park="settings-kb-manage-alias-host" hidden><div class="console-host" id="settings-kb-manage-alias-host" data-console-host="alias-correction" data-ac-scope="shared"></div></div>
+        <div data-dm-park="settings-kb-manage-doc-merge-host" hidden><div class="console-host" id="settings-kb-manage-doc-merge-host" data-console-host="document-merge" data-dm-scope="shared"></div></div>
+        <div data-layers-park="settings-kb-manage-layers-host" hidden><div class="console-host" id="settings-kb-manage-layers-host" data-console-host="layers-bridges" data-layers-scope="shared"></div></div>
       </div>
+      <!-- __SYNDICATION_ADMIN_PANELS__ -->
     </div>
   </main>
 
@@ -395,11 +405,13 @@
       themeMode: '__THEME_MODE__',
       activeThemeId: __ACTIVE_THEME_ID__,
       authScope: '__AUTH_SCOPE__',
+      isAdmin: __IS_ADMIN_VIEWER__,
       apiProviderAvailable: __API_PROVIDER_AVAILABLE__,
       themes: __THEMES_JSON__
     };
   </script>
   <script src="/static/vendor/dompurify/purify.min.js" integrity="sha384-0wW2WsM7JTc/TTsxe+kNSzU+dvZH64ADzDeTAofsegjyZ0zHFqR13c2PNlRYidAV"></script>
+  <!-- __CONSOLE_BOOTSTRAP__ -->
   <!-- __I18N_CATALOG__ -->
   <script src="/static/js/interaction_timing.js"></script>
   <script src="/static/js/i18n.js"></script>
@@ -419,5 +431,6 @@
   <script src="/static/js/syndication_feeds.js"></script>
   <script src="/static/js/syndication_mediation.js"></script>
   <script src="/static/js/syndication_client.js"></script>
+  <!-- __SYNDICATION_ADMIN_SCRIPTS__ -->
 </body>
 </html>

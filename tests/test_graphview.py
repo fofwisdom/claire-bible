@@ -285,7 +285,8 @@ def test_right_menu_graph_section_markers():
     assert GRAPH_HTML.index('id="notifybtn"') < GRAPH_HTML.index('id="queuebtn"') < GRAPH_HTML.index('id="hamburger-btn"')
     assert 'data-icon="layers"' in GRAPH_HTML[GRAPH_HTML.index('id="queuebtn"'):GRAPH_HTML.index('id="hamburger-btn"')]
     assert GRAPH_HTML.index('id="pop-hamburger-menu"') < GRAPH_HTML.index('id="themebtn"') < GRAPH_HTML.index('id="menusyndlink"')
-    assert 'data-icon="rss"' in GRAPH_HTML[GRAPH_HTML.index('id="menusyndlink"'):GRAPH_HTML.index('id="moderationlinkbtn"')]
+    assert 'data-icon="rss"' in GRAPH_HTML[GRAPH_HTML.index('id="menusyndlink"'):GRAPH_HTML.index('id="consolelinkbtn"')]
+    assert 'id="moderationlinkbtn"' not in GRAPH_HTML
     assert 'id="centertab-graph"' in GRAPH_HTML
     assert 'id="centertab-reader"' in GRAPH_HTML
     assert 'id="centertab-syndication"' in GRAPH_HTML
@@ -717,7 +718,7 @@ def test_mobile_bottom_bar_graph_navigation_and_node_selection():
 
     # 3. revealWorkspace 전환 시 열려 있는 reader 닫기 및 전체 그래프 맞춤
     assert "const r=document.getElementById('reader');\n  if(r && r.classList.contains('open') && typeof closeReader==='function') closeReader();" in GRAPH_HTML
-    assert "if(name==='graph'){\n    setCenterView('graph');\n    if(!graphCamera && !activeDoc){\n      fitGraphContext();\n    }\n  }" in GRAPH_HTML
+    assert "if(name==='graph'){\n    setCenterView('graph', { pushHistory: pushHist });\n    if(!graphCamera && !activeDoc){\n      fitGraphContext();\n    }\n  }" in GRAPH_HTML
     assert "function docWithMostNodes()" in GRAPH_HTML
     assert "function getRecentDocId()" in GRAPH_HTML
     assert "function recordSelectedDoc(id)" in GRAPH_HTML
@@ -848,7 +849,7 @@ def test_mobile_node_tap_popup_markers():
     # 2. JS: 모바일/컴팩트 화면에서 노드 탭 시 showNodePop 및 패널 열기 분기
     assert "const isMobile = (compactMQ && compactMQ.matches) || (mobileMQ && mobileMQ.matches);" in GRAPH_HTML
     assert "showNodePop(id, px, py);" in GRAPH_HTML
-    assert "function loadNode(id, hidePop=true)" in GRAPH_HTML
+    assert "function loadNode(id, hidePop=true, focusCamera=true, pushHist=true)" in GRAPH_HTML
     assert "openDetailPane()" in GRAPH_HTML
 
 

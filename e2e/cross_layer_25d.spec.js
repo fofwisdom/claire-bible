@@ -202,7 +202,7 @@ test.describe.serial('Phase 3 CL6: Cross-Layer Bridges & 2.5D Elevation Graph UX
     await expect.poll(() => page.evaluate(() => Math.abs((window.claireDebug?.tilt || 0) - 0.58) < 0.02)).toBe(true);
 
     // Explicitly opening with ?layers=0 keeps 2.5D OFF, and toggling via #layer25d-btn re-enables it.
-    await page.goto(`${srv.origin}/kb/${memberPkbNum}/?view=graph&layers=0`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${srv.origin}/kb/${memberPkbNum}/graph?layers=0`, { waitUntil: 'domcontentloaded' });
     await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
     await expect(page.locator('#layer25d-btn')).toHaveAttribute('aria-pressed', 'false');
     await expect(page.locator('#layerstack')).toBeHidden();

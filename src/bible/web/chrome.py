@@ -21,9 +21,14 @@ def _read_partial(filename: str) -> str:
     return (_PARTIALS_DIR / filename).read_text(encoding="utf-8")
 
 
-def _with_view_query(base_href: str, view: str) -> str:
-    sep = "&" if "?" in base_href else "?"
-    return f"{base_href}{sep}view={view}"
+def _with_view_path(base_href: str, view: str) -> str:
+    raw = base_href or "/"
+    if "?" in raw:
+        path, query = raw.split("?", 1)
+        prefix = path if path.endswith("/") else f"{path}/"
+        return f"{prefix}{view}?{query}"
+    prefix = raw if raw.endswith("/") else f"{raw}/"
+    return f"{prefix}{view}"
 
 
 def render_center_tabs_html(
@@ -60,8 +65,8 @@ def render_center_tabs_html(
         )
     if mode == "links":
         home_href = escape(workspace_href or "/", quote=True)
-        reader_href = escape(_with_view_query(workspace_href or "/", "reader"), quote=True)
-        graph_href = escape(_with_view_query(workspace_href or "/", "graph"), quote=True)
+        reader_href = escape(_with_view_path(workspace_href or "/", "read"), quote=True)
+        graph_href = escape(_with_view_path(workspace_href or "/", "graph"), quote=True)
         home_cur = ' aria-current="page"' if active == "home" else ""
         reader_cur = ' aria-current="page"' if active == "reader" else ""
         graph_cur = ' aria-current="page"' if active == "graph" else ""
@@ -127,7 +132,7 @@ def render_appbar_html(
     synd_href: str = "/syndication",
     synd_hidden: bool = False,
     hamburger_extra_html: str = "",
-    moderation_href: str = "/moderation",
+    moderation_href: str = "",
     moderation_label_key: str = "nav.topbar.moderation",
     moderation_icon: str = "shield",
     moderation_current: bool = False,
@@ -185,17 +190,6 @@ def render_appbar_html(
         f"{menu_synd_hid}{menu_synd_cur}>"
         '<span class="btn-icon" data-icon="rss"></span>'
         '<span class="btn-label" data-i18n="nav.topbar.syndication">${t:nav.topbar.syndication}</span>'
-        "</a>"
-    )
-
-    mod_hid = " hidden" if moderation_hidden else ""
-    mod_cur = ' aria-current="page"' if moderation_current else ""
-    account_items.append(
-        f'<a id="moderationlinkbtn" class="app-menu-item" href="{escape(moderation_href, quote=True)}"'
-        f' data-i18n-title="{escape(moderation_label_key, quote=True)}" title="${{t:{moderation_label_key}}}"'
-        f"{mod_hid}{mod_cur}>"
-        f'<span class="btn-icon" data-icon="{escape(moderation_icon, quote=True)}"></span>'
-        f'<span class="btn-label" data-i18n="{escape(moderation_label_key, quote=True)}">${{t:{moderation_label_key}}}</span>'
         "</a>"
     )
 

@@ -21,6 +21,7 @@ from typing import Any
 from ...federation import portable
 from ...store import accounts as accounts_store
 from ...store import federation as federation_store
+from ...store import federation_actors as actors_store
 from ...store import federation_client as client_store
 from ...store import federation_notes as notes_store
 from ...store import federation_polls as polls_store
@@ -85,6 +86,7 @@ class Builder:
         self._store = accounts_store.AccountStore(conn)
         self._canonical: dict[str, str] = {}
         self._local: dict[str, accounts_store.Account | None] = {}
+        self._remote_actors: dict[str, dict[str, Any] | None] = {}
         self._numbers: dict[str, int] = {}
         self._following: dict[str, Any] | None = None
         self._followers: set[str] | None = None
@@ -135,20 +137,59 @@ class Builder:
     def _media_address(self, path: str) -> str:
         return f"{self.origin}{path}"
 
+    def _remote_actor_profile(self, iri: str) -> dict[str, Any] | None:
+        if iri not in self._remote_actors:
+            has_table = self.client.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='federation_remote_actors'").fetchone() is not None
+            actor = actors_store.get_remote_actor(self.client, iri) if has_table else None
+            self._remote_actors[iri] = None if actor is None else actor.to_profile_dict()
+        return self._remote_actors[iri]
+
+    def _remote_media_base(self) -> str:
+        roles = self.ctx.config.host_roles
+        return (None if roles is None else roles.origin("media")) or self.origin
+
     def account_entity(self, iri: str, profile: dict[str, Any] | None = None) -> dict[str, Any]:
-        """The ``Account`` of an actor. ``profile`` is the stored profile of an actor of another server (``iri``, ``name``, ``handle``), when the caller has one."""
+        """The ``Account`` of an actor. ``profile`` is the stored profile of an actor of another server, enriched with ``federation_remote_actors`` when available."""
         local = self.local_account(iri)
         if local is not None:
             return self.local_account_entity(local)
-        handle = str((profile or {}).get("handle") or "").lstrip("@")
+        cached = self._remote_actor_profile(iri)
+        merged: dict[str, Any] = dict(cached) if cached is not None else {}
+        if profile:
+            for key, value in profile.items():
+                if value is not None or key not in merged:
+                    merged[key] = value
+        handle = str(merged.get("handle") or "").lstrip("@")
         host = federation_store.iri_host(iri) or ""
         username = handle.split("@", 1)[0] if handle else (iri.rstrip("/").rsplit("/", 1)[-1] or host)
         acct = handle if "@" in handle else (f"{username}@{host}" if host else username)
-        name = str((profile or {}).get("name") or "") or username
+        name = str(merged.get("name") or "") or username
+        actor_type = str(merged.get("type") or "")
+        raw_url = merged.get("url")
+        safe_url = str(raw_url).strip() if isinstance(raw_url, str) and raw_url.strip().startswith(("http://", "https://")) and federation_store.iri_host(raw_url.strip()) is not None else iri
+        raw_summary_html = merged.get("summary_html")
+        note = _paragraphs(usercontent.remote_item_text(str(raw_summary_html), 1000)) if isinstance(raw_summary_html, str) and raw_summary_html.strip() else ""
+        fields_out = []
+        for entry in (merged.get("fields") or [])[:4]:
+            if not isinstance(entry, dict):
+                continue
+            f_name = str(entry.get("name") or "")
+            if not f_name:
+                continue
+            f_val = str(entry.get("value") or "") or usercontent.remote_item_text(str(entry.get("value_html") or ""), 512)
+            fields_out.append({"name": f_name, "value": html.escape(f_val, quote=False), "verified_at": None})
+
+        local_prefix = f"{self.origin}/media/federation/"
+        raw_icon = str(merged.get("icon") or "").strip()
+        raw_image = str(merged.get("image") or "").strip()
+        remote_media = [{"url": u, "media_type": "image/*"} for u in (raw_icon, raw_image) if u and u.startswith(("http://", "https://")) and not u.startswith(local_prefix)]
+        proxy = usercontent.remote_media_urls(self.ctx.db_file, account_id=self.account.id, content_html="", attachments=remote_media, media_base=self._remote_media_base(), secret_service=getattr(self.ctx.settings, "secret_service", None)) if remote_media else (lambda _u: None)
+        avatar = raw_icon if raw_icon.startswith(local_prefix) else (proxy(raw_icon) if raw_icon else None) or self._media_address(_AVATAR_PATH)
+        header = raw_image if raw_image.startswith(local_prefix) else (proxy(raw_image) if raw_image else None) or self._media_address(_HEADER_PATH)
         return {
-            "id": str(self.actor_number(iri)), "username": username, "acct": acct, "display_name": name, "locked": False, "bot": False, "group": False, "discoverable": None, "indexable": False, "noindex": None, "created_at": _UNKNOWN_TIME,
-            "note": "", "url": iri, "uri": iri, "avatar": self._media_address(_AVATAR_PATH), "avatar_static": self._media_address(_AVATAR_PATH), "header": self._media_address(_HEADER_PATH), "header_static": self._media_address(_HEADER_PATH),
-            "followers_count": 0, "following_count": 0, "statuses_count": 0, "last_status_at": None, "hide_collections": None, "emojis": [], "fields": [],
+            "id": str(self.actor_number(iri)), "username": username, "acct": acct, "display_name": name, "locked": bool(merged.get("locked")), "bot": actor_type in ("Service", "Application"), "group": actor_type == "Group", "discoverable": None, "indexable": bool(merged.get("indexable")), "noindex": None, "created_at": _UNKNOWN_TIME,
+            "note": note, "url": safe_url, "uri": iri, "avatar": avatar, "avatar_static": avatar, "header": header, "header_static": header,
+            "followers_count": 0, "following_count": 0, "statuses_count": 0, "last_status_at": None, "hide_collections": None, "emojis": [], "fields": fields_out,
         }
 
     def local_account_entity(self, account: accounts_store.Account) -> dict[str, Any]:
@@ -211,7 +252,7 @@ class Builder:
         remote = [a for a in attachments if not str(a["url"]).startswith(local_prefix)]
         posters = [{"url": a["poster_url"], "media_type": "image/jpeg"} for a in attachments if isinstance(a.get("poster_url"), str) and a["poster_url"] and not str(a["poster_url"]).startswith(local_prefix)]
         roles = self.ctx.config.host_roles
-        media_base = (None if roles is None else roles.origin("usercontent")) or self.origin
+        media_base = (None if roles is None else roles.origin("media")) or self.origin
         proxy = usercontent.remote_media_urls(self.ctx.db_file, account_id=item.account_id, content_html="", attachments=[*remote, *posters], media_base=media_base, secret_service=getattr(self.ctx.settings, "secret_service", None)) if (remote or posters) else (lambda _url: None)
         out: list[dict[str, Any]] = []
         for index, att in enumerate(attachments):

@@ -1,4 +1,4 @@
-"""``/api/me`` (설계 §8.7): 본인 계정 조회, 표시 이름 변경, 비밀번호 변경. ``PATCH /api/me``의 ``preferred_languages``(ACCOUNT_PREFERRED_LANGUAGES_DESIGN.md)와 공개 라우트 ``POST /api/locale``(I18N design Section 5.4)은 인터페이스 언어를 정한다. ``GET/HEAD /me``는 ``/account/profile``로 가는 호환용 302다(D4).
+"""``/api/me`` (설계 §8.7): 본인 계정 조회, 표시 이름 변경, 비밀번호 변경. ``PATCH /api/me``의 ``preferred_languages``(ACCOUNT_PREFERRED_LANGUAGES_DESIGN.md)와 공개 라우트 ``POST /api/locale``(I18N design Section 5.4)은 인터페이스 언어를 정한다.
 
 비밀번호 변경은 단계 인증(`common.require_recent_auth`)과 현재 비밀번호를 함께 요구한다. 비밀번호가 아직 없으면(설정 중 저장 실패, §8.4 복구) 단계 인증만 요구한다.
 
@@ -46,13 +46,11 @@ from .common import (
 )
 from .setup import password_reason_text, username_reason_text
 
-ME_PATH = "/me"
 ME_API_PATH = "/api/me"
 ME_PASSWORD_PATH = "/api/me/password"
 ME_USERNAME_PATH = "/api/me/username"
 ME_EMAIL_PATH = "/api/me/email"
 LOCALE_API_PATH = "/api/locale"
-ACCOUNT_PROFILE_PATH = "/account/profile"
 
 EMAIL_REASON_KEYS = {reason: f"auth.email.{reason}" for reason in ("empty", "invalid_syntax", "reserved_domain", "too_long")}
 
@@ -394,17 +392,6 @@ def perform_password_change(
 
 
 def routes(ctx: AccountsContext) -> list[Route]:
-    async def me_page(request: Request) -> Response:
-        # D4: /me는 호환용 302다. 화면은 /account/profile이 그린다. 위치에 USERNAME을 넣지 않는다(S9).
-        return Response(
-            status_code=302,
-            headers={
-                "Location": ACCOUNT_PROFILE_PATH,
-                "Cache-Control": "no-store",
-                "Referrer-Policy": FORM_PAGE_REFERRER_POLICY,
-            },
-        )
-
     async def me_get(request: Request) -> Response:
         return JSONResponse(await asyncio.to_thread(me_payload, ctx, request_principal(request)))
 
@@ -644,7 +631,6 @@ def routes(ctx: AccountsContext) -> list[Route]:
         )
 
     return [
-        Route(ME_PATH, me_page, methods=["GET"]),
         Route(ME_API_PATH, me_get, methods=["GET"]),
         Route(ME_API_PATH, me_patch, methods=["PATCH"]),
         Route(ME_PASSWORD_PATH, me_password, methods=["POST"]),

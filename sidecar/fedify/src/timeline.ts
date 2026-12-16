@@ -20,6 +20,7 @@ export const CONTENT_MAX_BYTES = 64 * 1024;
 export const MAX_ATTACHMENTS = 8;
 // The largest number of actors of this server in `mentioned` of one event. Claire refuses a longer list.
 export const MAX_MENTIONED = 16;
+export const URL_MAX = 2048;
 
 export type Post = Note | Article | Page | Question;
 
@@ -96,16 +97,100 @@ function seconds(value: Temporal.Instant | null): number | null {
   return value === null ? null : value.epochMilliseconds / 1000;
 }
 
+export interface ActorSummary {
+  iri: string;
+  type: TimelineEvent["actor_type"];
+  name: string | null;
+  handle: string | null;
+  url: string | null;
+  icon: string | null;
+  image: string | null;
+  locked: boolean;
+  indexable: boolean;
+}
+
+// Returns an HTTP(S) URL string up to URL_MAX characters, or null for unsupported schemes or oversized values.
+export function safeHttpUrl(url: URL | Link | null): string | null {
+  const value = url instanceof Link ? url.href : url;
+  return value === null || (value.protocol !== "https:" && value.protocol !== "http:") || value.href.length > URL_MAX ? null : value.href;
+}
+
+// Reads an embedded media object (without fetching) and falls back to its direct URL reference.
+export async function actorMediaUrl(embedded: () => Promise<ASObject | null>, directId: URL | null): Promise<string | null> {
+  try {
+    const media = await embedded();
+    if (media !== null) {
+      const fromMedia = safeHttpUrl(media.url) ?? safeHttpUrl(media.id);
+      if (fromMedia !== null) return fromMedia;
+    }
+  } catch {
+    // Embedded object read only: fall back to the direct URL reference when present.
+  }
+  return safeHttpUrl(directId);
+}
+
+// Extracts the synchronous TimelineActor fields from an ActivityPub Actor.
 export function actorProfile(actor: Actor): TimelineActor | null {
   if (actor.id === null) return null;
-  const username = actor.preferredUsername?.toString() ?? null;
+  const rawUsername = actor.preferredUsername?.toString().trim() ?? null;
+  const username = rawUsername !== null && rawUsername !== "" ? rawUsername : null;
   const host = httpHostOf(actor.id) ?? (actor.gateway ? httpHostOf(actor.gateway) : null);
-  return { iri: actor.id.href, name: plain(actor.name, 512), handle: username === null || host === null ? null : `@${username}@${host}`.slice(0, 512) };
+  return {
+    iri: actor.id.href,
+    name: plain(actor.name, 512),
+    handle: username === null || host === null ? null : `@${username}@${host}`.slice(0, 512),
+    url: safeHttpUrl(actor.url),
+    type: actorType(actor),
+    locked: actor.manuallyApprovesFollowers ?? false,
+  };
+}
+
+// Extracts full actor profile metadata (including embedded icon and image) without network fetches.
+export async function actorSummary(actor: Actor, contextLoader?: DocumentLoader): Promise<ActorSummary | null> {
+  const basic = actorProfile(actor);
+  if (basic === null) return null;
+  const mediaLoad = { documentLoader: noFetch, contextLoader, suppressError: true as const };
+  const [icon, image] = await Promise.all([
+    actorMediaUrl(() => actor.getIcon(mediaLoad), actor.iconId),
+    actorMediaUrl(() => actor.getImage(mediaLoad), actor.imageId),
+  ]);
+  return {
+    iri: basic.iri,
+    type: basic.type ?? null,
+    name: basic.name,
+    handle: basic.handle,
+    url: basic.url ?? null,
+    icon,
+    image,
+    locked: basic.locked ?? false,
+    indexable: actor.indexable ?? false,
+  };
+}
+
+// Extracts a full TimelineActor (with embedded icon) from an ActivityPub Actor without network fetches.
+export async function timelineActorProfile(actor: Actor, contextLoader?: DocumentLoader): Promise<TimelineActor | null> {
+  const summary = await actorSummary(actor, contextLoader);
+  if (summary === null) return null;
+  return {
+    iri: summary.iri,
+    name: summary.name,
+    handle: summary.handle,
+    icon: summary.icon,
+    url: summary.url,
+    type: summary.type,
+    locked: summary.locked,
+  };
 }
 
 // The profile of the author of a post from the actor document that a read gave. When the document is not available, or is not the document of the author, the profile has the ID only.
 export function authorProfile(read: unknown, authorId: URL): TimelineActor {
   return (isActor(read) && read.id !== null && samePortableOrHttpId(read.id, authorId) ? actorProfile(read) : null) ?? { iri: authorId.href, name: null, handle: null };
+}
+
+// Async variant of authorProfile that also extracts embedded actor icon metadata.
+export async function timelineAuthorProfile(read: unknown, authorId: URL, contextLoader?: DocumentLoader): Promise<TimelineActor> {
+  const profile = isActor(read) && read.id !== null && samePortableOrHttpId(read.id, authorId) ? await timelineActorProfile(read, contextLoader) : null;
+  return profile ?? { iri: authorId.href, name: null, handle: null };
 }
 
 // A loader that refuses each request: only data that is in the document is read.
