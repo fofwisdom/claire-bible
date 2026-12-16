@@ -109,8 +109,10 @@ from .routes.public_about import build_public_hero_context
 from .routes.public_observatory import build_federation_observatory_snapshot, render_observatory_stage_html, render_observatory_themes_html
 from .citation_tags import render_citation_tags
 from . import collections
+from . import contributions_routes
 from .namespace import SqliteNamespaceDirectory, _public_origin, kb_base_path, namespace_link, request_namespace
 from .principal import PRINCIPAL_STATE_KEY, Principal, request_principal
+from .response_cache import DbBodyCache
 from ..ontology.label_language import display_label
 from .mcp_tools import build_mcp_app
 from ..core.ports import get_document_renderer, get_slide_renderer, get_web_ui_renderer
@@ -450,6 +452,10 @@ def create_app(
     )
     active_expensive_jobs = 0
     active_anonymous_search_jobs = 0
+    kb_collection_cache = DbBodyCache(max_bytes=8 * 1024 * 1024)
+    contributions_cache = DbBodyCache(max_bytes=8 * 1024 * 1024)
+    graph_body_cache = DbBodyCache()
+    documents_list_cache = DbBodyCache(max_bytes=16 * 1024 * 1024)
 
     def _get_current_settings() -> Settings:
         return s
@@ -1137,37 +1143,241 @@ def create_app(
                         headers["X-Robots-Tag"] = "noindex, nofollow"
                 return HTMLResponse(html_text, headers=headers)
 
-        def _build() -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+        query = collections.parse_collection_query(request.query_params)
+        anonymous = request_auth_scope(request) == "anonymous"
+        scope = principal.scope if principal.scope in ("owner", "write", "readonly") else None
+        actor_account_id = principal.account_id if scope is not None else None
+        is_admin = principal.server_role == "admin"
+        single_mode = ns.mode == "single"
+        prov = service_pool_provider()
+        prov_key = (getattr(prov, "name", None), getattr(prov, "embed_model", None))
+
+        # Read change tokens before checking cache or querying DB so 304 and 200 share one fast path.
+        db_token = dbm.db_change_token(s.db_file)
+        auth_path = auth_db.auth_db_path(s.data_dir)
+        auth_token = dbm.db_change_token(auth_path) if auth_path.is_file() else (0, 0, 0, 0)
+        cache_token = (db_token, auth_token) if (db_token is not None and auth_token is not None) else None
+        body_key = (
+            "kb_collection",
+            str(s.db_file),
+            ns.account_id,
+            ns.prefix,
+            ns.mode,
+            origin,
+            knowledge_type,
+            joined,
+            query,
+            principal.account_id,
+            scope,
+            is_admin,
+            anonymous,
+            prov_key,
+        )
+        cached = kb_collection_cache.get(cache_token, body_key)
+        if cached is not None:
+            etag_bytes, _, body = cached.partition(b"\n")
+            etag = etag_bytes.decode("utf-8")
+            hdrs = collections.collection_cache_headers(anonymous=anonymous, etag=etag)
+            if request.headers.get("if-none-match") == etag:
+                return Response(status_code=304, headers=hdrs)
+            return Response(body, media_type="application/json", headers=hdrs)
+
+        def _build() -> tuple[str, bytes]:
+            from types import SimpleNamespace
+
+            from ..store.knowledge_base import embed_mismatch
+            from ..store.queries import _has_merge_tables
+            from ..store.vectors import resolve_embed_identity
+
             shared = theme_mgr.list_shared_kbs(knowledge_type=knowledge_type)
             roles: dict[int, str] = {}
-            if role_account is not None:
-                conn = dbm.connect_existing(s.db_file, readonly=True)
-                try:
-                    roles = kb_collab.account_memberships(conn, role_account, state="active")
-                finally:
-                    conn.close()
-            if ns.account_id is not None or joined:
-                shared = [t for t in shared if t.id in roles]
-            # ``membership_state`` is always that of the requester, also under ``/@{u}/kb`` where ``role`` is that of ``u``.
-            states = _membership_states(principal.account_id)
-            items = [_kb_collection_item(request, t, role=roles.get(t.id), origin=origin, membership_state=states.get(t.id)) for t in shared]
-            personal: dict[str, Any] | None = None
+            states: dict[int, str] = {}
+            my_memberships: dict[int, tuple[str, str]] = {}
+            personal_kb: KnowledgeBaseInfo | None = None
             if personal_account is not None:
                 try:
-                    kb = theme_mgr.personal_kb_for(personal_account)
+                    personal_kb = theme_mgr.personal_kb_for(personal_account)
                 except KnowledgeBaseNotFound:
-                    kb = None
-                if kb is not None and _kb_decide(request, kb, "read") == "allow":
-                    personal = _kb_collection_item(request, kb, role=None, origin=origin, membership_state=None)
-            return items, personal
+                    personal_kb = None
 
-        items, personal = await asyncio.to_thread(_build)
-        return _collection_response(
-            request,
-            collection_url=collection_url,
-            items=items,
-            extra={"knowledge_bases": items, "personal_kb": personal, "multi_theme": True},
-        )
+            conn = dbm.connect_existing(s.db_file, readonly=True) if s.db_file.is_file() else None
+            try:
+                if conn is not None:
+                    if principal.account_id is not None:
+                        m_rows = conn.execute("SELECT kb_id, role, state FROM kb_memberships WHERE account_id=?", (int(principal.account_id),)).fetchall()
+                        states = {int(r[0]): str(r[2]) for r in m_rows}
+                        my_memberships = {int(r[0]): (str(r[1]), str(r[2])) for r in m_rows}
+                        if role_account == principal.account_id:
+                            roles = {int(r[0]): str(r[1]) for r in m_rows if str(r[2]) == "active"}
+                        elif role_account is not None:
+                            roles = kb_collab.account_memberships(conn, role_account, state="active")
+                    elif role_account is not None:
+                        roles = kb_collab.account_memberships(conn, role_account, state="active")
+
+                if ns.account_id is not None or joined:
+                    shared = [t for t in shared if t.id in roles]
+
+                actor_no_membership = kb_access.Actor(account_id=actor_account_id, scope=scope, is_admin=is_admin, membership=None)
+                if personal_kb is not None:
+                    if kb_access.decide(
+                        is_personal=True,
+                        owner_account_id=personal_kb.account_id,
+                        is_public=personal_kb.is_public,
+                        capability=kb_access.personal_capability("read"),
+                        actor=actor_no_membership,
+                        single_mode=single_mode,
+                        archived=False,
+                    ) != "allow":
+                        personal_kb = None
+
+                def _actor_for(kb: KnowledgeBaseInfo) -> kb_access.Actor:
+                    if kb.is_personal or actor_account_id is None:
+                        return actor_no_membership
+                    return kb_access.Actor(account_id=actor_account_id, scope=scope, is_admin=is_admin, membership=my_memberships.get(kb.id))
+
+                def _decide(kb: KnowledgeBaseInfo, capability: str) -> str:
+                    cap = kb_access.personal_capability(capability) if kb.is_personal else capability
+                    return kb_access.decide(
+                        is_personal=kb.is_personal,
+                        owner_account_id=kb.account_id,
+                        is_public=kb.is_public,
+                        capability=cap,
+                        actor=_actor_for(kb),
+                        single_mode=single_mode,
+                        archived=kb.is_shared and kb.state == "archived",
+                    )
+
+                target_kbs = [*shared, *([personal_kb] if personal_kb is not None else [])]
+                kb_flags: dict[int, tuple[bool, bool]] = {}
+                for kb in target_kbs:
+                    is_settings_view = _decide(kb, "settings") == "allow"
+                    include_hidden = (principal.account_id == kb.account_id) if kb.is_personal else _decide(kb, "review") == "allow"
+                    kb_flags[kb.id] = (is_settings_view, include_hidden)
+
+                ent_counts: dict[int, int] = {}
+                rel_counts: dict[int, int] = {}
+                doc_counts_by_vis: dict[bool, dict[int, int]] = {}
+                kb_meta: dict[int, tuple[int, str | None, str | None, str, str]] = {}
+                mod_counts: dict[int, int] = {}
+                if conn is not None and target_kbs:
+                    target_ids = [int(kb.id) for kb in target_kbs]
+                    has_dms = _has_merge_tables(conn)
+                    join_sql = " LEFT JOIN document_merge_state dms ON dms.document_id = d.id" if has_dms else ""
+                    base_doc_where = ["(dms.role IS NULL OR dms.role IN ('representative', 'compiled'))"] if has_dms else []
+                    needed_vis = {kb_flags[kb.id][1] for kb in target_kbs}
+                    for inc_hidden in needed_vis:
+                        doc_counts_by_vis[inc_hidden] = {}
+                    settings_shared_ids = [int(kb.id) for kb in shared if kb_flags[kb.id][0]]
+
+                    for idx in range(0, len(target_ids), 500):
+                        chunk = target_ids[idx : idx + 500]
+                        marks = ",".join("?" for _ in chunk)
+                        for row in conn.execute(f"SELECT kb_id, count(*) FROM entities WHERE kb_id IN ({marks}) GROUP BY kb_id", chunk).fetchall():
+                            ent_counts[int(row[0])] = int(row[1])
+                        for row in conn.execute(f"SELECT kb_id, count(*) FROM relations WHERE kb_id IN ({marks}) GROUP BY kb_id", chunk).fetchall():
+                            rel_counts[int(row[0])] = int(row[1])
+                        for row in conn.execute(
+                            f"SELECT id, is_personal, knowledge_type, effective_knowledge_type, embed_provider, embed_model FROM knowledge_bases WHERE id IN ({marks})",
+                            chunk,
+                        ).fetchall():
+                            kb_meta[int(row[0])] = (int(row[1] or 0), row[2], row[3], str(row[4] or ""), str(row[5] or ""))
+                        for inc_hidden in needed_vis:
+                            where_parts = [*base_doc_where, f"d.kb_id IN ({marks})"]
+                            if not inc_hidden:
+                                where_parts.append("d.hidden = 0")
+                                where_parts.append("coalesce(d.extraction_status, 'extracted') != 'pending'")
+                            where_sql = " WHERE " + " AND ".join(where_parts)
+                            for row in conn.execute(f"SELECT d.kb_id, count(*) FROM documents d{join_sql}{where_sql} GROUP BY d.kb_id", chunk).fetchall():
+                                doc_counts_by_vis[inc_hidden][int(row[0])] = int(row[1])
+
+                    for idx in range(0, len(settings_shared_ids), 500):
+                        chunk = settings_shared_ids[idx : idx + 500]
+                        marks = ",".join("?" for _ in chunk)
+                        for row in conn.execute(
+                            f"SELECT m.kb_id, count(*) FROM kb_memberships m JOIN accounts a ON a.id = m.account_id WHERE m.role='moderator' AND m.state='active' AND a.status='active' AND m.kb_id IN ({marks}) GROUP BY m.kb_id",
+                            chunk,
+                        ).fetchall():
+                            mod_counts[int(row[0])] = int(row[1])
+            finally:
+                if conn is not None:
+                    conn.close()
+
+            shared_pin = resolve_embed_identity(prov, s) if any(kb_flags[kb.id][0] for kb in shared) else None
+
+            def _format_item(kb: KnowledgeBaseInfo, *, role: str | None, membership_state: str | None) -> dict[str, Any]:
+                is_settings_view, include_hidden = kb_flags[kb.id]
+                if conn is not None:
+                    t_stats = {
+                        "documents": doc_counts_by_vis.get(include_hidden, {}).get(kb.id, 0),
+                        "entities": ent_counts.get(kb.id, 0),
+                        "relations": rel_counts.get(kb.id, 0),
+                    }
+                    meta_row = kb_meta.get(kb.id)
+                    if meta_row is None or meta_row[0] == 1:
+                        eff_kt: str | None = None
+                    elif meta_row[2] == "real" or (meta_row[2] is None and meta_row[1] == "real"):
+                        eff_kt = "real"
+                    elif meta_row[2] == "fictional" or (meta_row[2] is None and meta_row[1] == "fictional"):
+                        eff_kt = "fictional"
+                    else:
+                        eff_kt = None
+                else:
+                    t_stats = {"documents": 0, "entities": 0, "relations": 0}
+                    eff_kt = kb.effective_knowledge_type
+
+                item = _kb_public_dict(kb, settings_view=is_settings_view)
+                if kb.is_personal:
+                    item["knowledge_type"] = None
+                item["effective_knowledge_type"] = eff_kt
+                item["stats"] = t_stats
+                item["url"] = f"{origin}{kb_base_path(kb.number)}" if (kb.is_shared and kb.number is not None) else None
+                if role is not None:
+                    item["role"] = role
+                item["membership_state"] = membership_state
+                if is_settings_view:
+                    if kb.is_shared:
+                        meta_row = kb_meta.get(kb.id)
+                        if meta_row is not None and shared_pin is not None:
+                            fresh = SimpleNamespace(embed_provider=meta_row[3], embed_model=meta_row[4])
+                            item["reembed_required"] = embed_mismatch(fresh, shared_pin.provider, shared_pin.model)  # type: ignore[arg-type]
+                        else:
+                            item["reembed_required"] = False
+                        item["active_moderators"] = mod_counts.get(kb.id, 0)
+                    else:
+                        item["reembed_required"] = _reembed_required(kb)
+                return item
+
+            items = [_format_item(t, role=roles.get(t.id), membership_state=states.get(t.id)) for t in shared]
+            personal = _format_item(personal_kb, role=None, membership_state=None) if personal_kb is not None else None
+            if query.page:
+                filtered = list(items)
+                if query.max_id is not None:
+                    filtered = [i for i in filtered if int(i["number"]) < query.max_id]
+                elif query.min_id is not None:
+                    filtered = sorted((i for i in filtered if int(i["number"]) > query.min_id), key=lambda i: int(i["number"]))[: query.limit]
+                    filtered.reverse()
+                elif query.since_id is not None:
+                    filtered = [i for i in filtered if int(i["number"]) > query.since_id]
+                page_items = filtered[: query.limit] if query.min_id is None else filtered
+                data = collections.collection_page(
+                    collection_url=collection_url,
+                    query=query,
+                    items=page_items,
+                    item_number="number",
+                    is_first_page=query.max_id is None and query.min_id is None and query.since_id is None,
+                )
+            else:
+                data = collections.collection_root(collection_url=collection_url, total_items=len(items))
+                data.update({"knowledge_bases": items, "personal_kb": personal, "multi_theme": True})
+            etag_val = collections.collection_etag([json.dumps(data, sort_keys=True, default=str)])
+            return etag_val, bytes(JSONResponse(data).body)
+
+        etag, body = await asyncio.to_thread(_build)
+        kb_collection_cache.put(cache_token, body_key, etag.encode("utf-8") + b"\n" + body)
+        hdrs = collections.collection_cache_headers(anonymous=anonymous, etag=etag)
+        if request.headers.get("if-none-match") == etag:
+            return Response(status_code=304, headers=hdrs)
+        return Response(body, media_type="application/json", headers=hdrs)
 
     async def themes_collection_route(request: Request) -> Response:
         """``/themes``: the collection of themes (design Section 7)."""
@@ -3608,53 +3818,19 @@ def create_app(
 
         return JSONResponse(await asyncio.to_thread(_plan))
 
-    def _automatic_offer_view(conn: sqlite3.Connection, row: dict[str, Any]) -> dict[str, Any]:
-        """One automatic contribution to a shared knowledge base of another server (federation design Section 12.3) in the list of ``GET /api/contributions``: the keys of a contribution that the other server decides, and ``remote_target`` with the server, the page, the actor, the ``result`` of an ``Accept``, and the delivery state. It has no number of this server and no withdrawal: the vocabulary has no ``Undo`` of an ``Offer``."""
-        target = kf_offers.outbound_view(conn, row)
-        return {
-            "knowledge_base": None,
-            "label": target["label"],
-            "number": None,
-            "document": row["source_document_id"],
-            "title": _document_title(conn, row["source_document_id"]),
-            "origin": "auto",
-            "state": target["state"],
-            "approved": target["approved"],
-            "reason": target["reason"],
-            "contributed_at": row["created_at"],
-            "remote_target": {key: target[key] for key in ("remote_id", "server", "url", "actor", "result", "with_grant", "delivery", "decided_at")},
-        }
-
     async def account_contributions_route(request: Request) -> Response:
         """``GET /api/contributions``: each contribution with the credit of the requester, the newest first. ``?origin=`` selects one origin (one of ``kb_collab.CONTRIBUTION_ORIGINS``); another value gets 400 ``origin_invalid``.
 
         Without ``origin`` and with ``origin=auto``, the list also has the automatic contributions to shared knowledge bases of other servers (federation design Section 12.3), with ``remote_target``; their state is the decision of the other server.
         """
         account_id = _account_id_of(request)
-        origin = request.query_params.get("origin")
-        if origin is not None and origin not in kb_collab.CONTRIBUTION_ORIGINS:
-            return JSONResponse({"error": "origin_invalid"}, status_code=400)
-
-        def _list() -> list[dict[str, Any]]:
-            conn = dbm.connect_existing(s.db_file, readonly=True)
-            # The rows of one account are mostly in few knowledge bases: read each knowledge base once for the list.
-            kb_refs: dict[int, dict[str, Any]] = {}
-            try:
-                items = []
-                for row in kb_collab.contributions_of_account(conn, account_id, origin=origin):
-                    kb_id = int(row["kb_id"])
-                    if kb_id not in kb_refs:
-                        kb_refs[kb_id] = _kb_ref(kb_id)
-                    items.append({**kb_refs[kb_id], **_contribution_view(conn, row, full=True)})
-                if origin in (None, "auto"):
-                    items += [_automatic_offer_view(conn, row) for row in kf_offers.automatic_of_account(conn, account_id)]
-                    items.sort(key=lambda item: -float(item["contributed_at"] or 0.0))
-                return items
-            finally:
-                conn.close()
-
-        items = await asyncio.to_thread(_list)
-        return _collection_response(request, collection_url=f"{_public_origin(request)}/api/contributions", items=items, extra={"contributions": items})
+        return await contributions_routes.handle_account_contributions(
+            request,
+            db_file=s.db_file,
+            cache=contributions_cache,
+            account_id=account_id,
+            kb_ref_fn=_kb_ref,
+        )
 
     async def contribution_blocks_route(request: Request) -> JSONResponse:
         """``GET /api/contribution-blocks``: the documents of the requester with the flag "never contribute"."""
@@ -4868,7 +5044,7 @@ def create_app(
             return resp
         if is_theme_ws:
             return PlainTextResponse("Not Found", status_code=404)
-        from ..store.queries import active_relations, graph_json
+        from ..store.queries import graph_json
 
         theme, theme_settings = _get_theme_settings(request)
         include_hidden = _sees_hidden(request, theme)
@@ -4880,31 +5056,42 @@ def create_app(
         except TemporalValidationError as exc:
             return JSONResponse({"error": "invalid_temporal_interval", "message": str(exc)}, status_code=422)
 
-        def _graph() -> dict[str, Any]:
+        can_edit_worldview = _can_edit_worldview(request, theme)
+        lang_kwargs = _entity_language_kwargs(request)
+        entity_language = lang_kwargs.get("entity_language")
+        locale = get_locale()
+        # Keep the DB token read before the DB query; after graph-cache merges, pass a secondary graph token fn here.
+        db_token = dbm.db_change_token(theme_settings.db_file)
+        body_key = (
+            "graph_data",
+            str(theme_settings.db_file),
+            theme.id,
+            theme.label,
+            include_hidden,
+            entity_language,
+            include_inferred,
+            as_of,
+            can_edit_worldview,
+            locale,
+        )
+        cached_body = graph_body_cache.get(db_token, body_key)
+        if cached_body is not None:
+            return Response(cached_body, media_type="application/json")
+
+        def _graph_bytes() -> bytes:
             conn = dbm.connect_existing(theme_settings.db_file, readonly=True)
             try:
-                g = graph_json(conn, include_hidden=include_hidden, kb_id=theme.id, include_inferred=include_inferred, as_of=as_of, **_entity_language_kwargs(request))
-                rels_by_triple = {(str(r["source_id"]), str(r["type"]), str(r["target_id"])): r for r in active_relations(conn, kb_id=theme.id, include_inferred=include_inferred, as_of=as_of, include_hidden=include_hidden)}
-                for edge in g.get("edges") or []:
-                    rel = rels_by_triple.get((str(edge.get("from") or ""), str(edge.get("label") or ""), str(edge.get("to") or "")))
-                    edge.setdefault("inferred", bool(rel["inferred"]) if rel is not None else False)
-                    edge.setdefault("origin", rel["origin"] if rel is not None else "asserted")
-                    edge.setdefault("rule_id", rel["rule_id"] if rel is not None else None)
-                    edge.setdefault("valid_from", rel["valid_from"] if rel is not None else None)
-                    edge.setdefault("valid_to", rel["valid_to"] if rel is not None else None)
-                    edge.setdefault("contradiction_group_id", rel["contradiction_group_id"] if rel is not None else None)
-                    edge.setdefault("proposition_id", rel.get("proposition_id") if rel is not None else None)
-                    edge.setdefault("worldview_source", rel.get("worldview_source") if rel is not None else None)
-                    edge.setdefault("worldview_disputed", bool(rel.get("worldview_disputed", False)) if rel is not None else False)
-                    edge["sources"] = list(rel.get("sources") or []) if rel is not None else []
+                g = graph_json(conn, include_hidden=include_hidden, kb_id=theme.id, include_inferred=include_inferred, as_of=as_of, **lang_kwargs)
                 g["kb_id"] = theme.id
                 g["theme_label"] = theme.label
-                g["can_edit_worldview"] = _can_edit_worldview(request, theme)
-                return g
+                g["can_edit_worldview"] = can_edit_worldview
+                return bytes(JSONResponse(g).body)
             finally:
                 conn.close()
 
-        return JSONResponse(await asyncio.to_thread(_graph))
+        body = await asyncio.to_thread(_graph_bytes)
+        graph_body_cache.put(db_token, body_key, body)
+        return Response(body, media_type="application/json")
 
     def _public_page(request: Request, *, view: str, title: str, ref: str | None = None) -> Response:
         """The HTML form of a path that also has a JSON form. ``Vary`` keeps the two forms apart in a cache."""
@@ -6289,7 +6476,7 @@ def create_app(
             return PlainTextResponse("Not Found", status_code=404)
         return FileResponse(path)
 
-    async def documents_list_route(request: Request) -> JSONResponse:
+    async def documents_list_route(request: Request) -> Response:
         from ..store.queries import DOCUMENTS_DEFAULT_LIMIT, DOCUMENTS_MAX_IDS, DOCUMENTS_MAX_LIMIT, documents_list, documents_page
 
         theme, theme_settings = _get_theme_settings(request)
@@ -6342,7 +6529,31 @@ def create_app(
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
-        def _documents() -> dict[str, Any]:
+        # Read the DB change token before touching the cache or opening a connection.
+        db_token = dbm.db_change_token(theme_settings.db_file)
+        body_key = (
+            "documents_list",
+            str(theme_settings.db_file),
+            theme.id,
+            theme.label,
+            theme.number,
+            theme.is_shared,
+            include_hidden,
+            hides_sources,
+            render_format,
+            limit,
+            before,
+            filters["pinned"],
+            filters["hidden"],
+            filters["text"],
+            filters.get("detail"),
+            tuple(filters["ids"]) if "ids" in filters else None,
+        )
+        cached_body = documents_list_cache.get(db_token, body_key)
+        if cached_body is not None:
+            return Response(cached_body, media_type="application/json")
+
+        def _documents_bytes() -> bytes:
             conn = dbm.connect_existing(theme_settings.db_file, readonly=True)
             try:
                 format_status = dbm.check_format_mismatch(conn, render_format, kb_id=theme.id)
@@ -6378,11 +6589,13 @@ def create_app(
                     "next_before": page["next_before"],
                     "total": page["total"],
                 }
-                return out_payload
+                return bytes(JSONResponse(out_payload).body)
             finally:
                 conn.close()
 
-        return JSONResponse(await asyncio.to_thread(_documents))
+        body = await asyncio.to_thread(_documents_bytes)
+        documents_list_cache.put(db_token, body_key, body)
+        return Response(body, media_type="application/json")
 
     async def workspace_view_page_route(request: Request) -> Response:
         ns = request_namespace(request)
