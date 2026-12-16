@@ -5060,7 +5060,7 @@ def create_app(
         lang_kwargs = _entity_language_kwargs(request)
         entity_language = lang_kwargs.get("entity_language")
         locale = get_locale()
-        # Keep the DB token read before the DB query; after graph-cache merges, pass a secondary graph token fn here.
+        # Read the DB change token before checking cache or querying DB; two-tier revalidation keeps cached bytes across non-graph writes.
         db_token = dbm.db_change_token(theme_settings.db_file)
         body_key = (
             "graph_data",
@@ -5074,23 +5074,40 @@ def create_app(
             can_edit_worldview,
             locale,
         )
-        cached_body = graph_body_cache.get(db_token, body_key)
-        if cached_body is not None:
-            return Response(cached_body, media_type="application/json")
+        body = graph_body_cache.peek(db_token, body_key)
+        if body is not None:
+            return Response(body, media_type="application/json")
 
-        def _graph_bytes() -> bytes:
+        def _load() -> tuple[bytes, str | None]:
             conn = dbm.connect_existing(theme_settings.db_file, readonly=True)
             try:
+                conn.execute("BEGIN")
+                sec_token = dbm.graph_content_token_from_conn(conn, theme.id, include_layers=False)
                 g = graph_json(conn, include_hidden=include_hidden, kb_id=theme.id, include_inferred=include_inferred, as_of=as_of, **lang_kwargs)
                 g["kb_id"] = theme.id
                 g["theme_label"] = theme.label
                 g["can_edit_worldview"] = can_edit_worldview
-                return bytes(JSONResponse(g).body)
+                return bytes(JSONResponse(g).body), sec_token
             finally:
+                try:
+                    conn.rollback()
+                except Exception:  # noqa: BLE001
+                    pass
                 conn.close()
 
-        body = await asyncio.to_thread(_graph_bytes)
-        graph_body_cache.put(db_token, body_key, body)
+        def _resolve_or_render() -> bytes:
+            cached = graph_body_cache.get_or_revalidate(
+                db_token,
+                body_key,
+                lambda: dbm.graph_content_token(theme_settings.db_file, theme.id, include_layers=False),
+            )
+            if cached is not None:
+                return cached
+            rendered, sec_token = _load()
+            graph_body_cache.put(db_token, body_key, rendered, secondary_token=sec_token)
+            return rendered
+
+        body = await asyncio.to_thread(_resolve_or_render)
         return Response(body, media_type="application/json")
 
     def _public_page(request: Request, *, view: str, title: str, ref: str | None = None) -> Response:

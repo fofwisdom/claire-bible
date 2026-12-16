@@ -221,6 +221,87 @@ def test_graph_route_caches_isolates_permissions_and_invalidates_on_db_write(per
     assert perf_world.get("/@alice/graph", perf_world.alice_cookie).status_code == 200
 
 
+def test_graph_route_two_tier_cache_survives_seen_pin_and_invalidates_on_graph_writes(perf_world: _PerfWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    graph_calls: list[dict[str, Any]] = []
+    real_graph_json = queries_mod.graph_json
+
+    def spy_graph_json(conn_arg: Any, **kwargs: Any) -> dict[str, Any]:
+        graph_calls.append(dict(kwargs))
+        return real_graph_json(conn_arg, **kwargs)
+
+    monkeypatch.setattr(queries_mod, "graph_json", spy_graph_json)
+
+    # Cold build populates Tier-1 + secondary graph_content_token.
+    r1 = perf_world.get("/@alice/graph", perf_world.bob_cookie)
+    assert r1.status_code == 200
+    assert len(graph_calls) == 1
+    token_before = dbm.db_change_token(perf_world.settings.db_file)
+
+    # Tier-1 hit without DB changes.
+    r2 = perf_world.get("/@alice/graph", perf_world.bob_cookie)
+    assert r2.status_code == 200
+    assert r2.content == r1.content
+    assert len(graph_calls) == 1
+
+    # Non-graph writes (seen / pinned) change db_change_token but preserve cached graph body via Tier-2 revalidation.
+    conn = dbm.connect_existing(perf_world.settings.db_file)
+    try:
+        dbm.set_document_seen(conn, DOC_OPEN, True, kb_id=perf_world.alice_kb_id)
+        assert dbm.set_document_pinned(conn, DOC_OPEN, True, kb_id=perf_world.alice_kb_id)
+    finally:
+        conn.close()
+    assert dbm.db_change_token(perf_world.settings.db_file) != token_before
+
+    r_after_seen_pin = perf_world.get("/@alice/graph", perf_world.bob_cookie)
+    assert r_after_seen_pin.status_code == 200
+    assert r_after_seen_pin.content == r1.content
+    assert len(graph_calls) == 1
+
+    # Subsequent read hits Tier-1 again with the re-stamped token.
+    r_restamped = perf_world.get("/@alice/graph", perf_world.bob_cookie)
+    assert r_restamped.status_code == 200
+    assert r_restamped.content == r1.content
+    assert len(graph_calls) == 1
+
+    # Entity mutation invalidates immediately.
+    conn = dbm.connect_existing(perf_world.settings.db_file)
+    try:
+        conn.execute("UPDATE entities SET name='Entity Updated' WHERE id=? AND kb_id=?", (ENT_OPEN, perf_world.alice_kb_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+    r_entity = perf_world.get("/@alice/graph", perf_world.bob_cookie)
+    assert r_entity.status_code == 200
+    assert {n["id"]: n["label"] for n in r_entity.json()["nodes"]}[ENT_OPEN] == "Entity Updated"
+    assert len(graph_calls) == 2
+
+    # Relation mutation invalidates immediately.
+    conn = dbm.connect_existing(perf_world.settings.db_file)
+    try:
+        dbm.upsert_relation(conn, Relation(type="supports", source_id=ENT_OPEN_2, target_id=ENT_OPEN, sources=[DOC_OPEN]), kb_id=perf_world.alice_kb_id)
+        conn.commit()
+    finally:
+        conn.close()
+
+    r_rel = perf_world.get("/@alice/graph", perf_world.bob_cookie)
+    assert r_rel.status_code == 200
+    assert any(e["label"] == "supports" for e in r_rel.json()["edges"])
+    assert len(graph_calls) == 3
+
+    # Document-hide mutation invalidates immediately.
+    conn = dbm.connect_existing(perf_world.settings.db_file)
+    try:
+        assert dbm.set_document_hidden(conn, DOC_OPEN, True, kb_id=perf_world.alice_kb_id)
+    finally:
+        conn.close()
+
+    r_hide = perf_world.get("/@alice/graph", perf_world.bob_cookie)
+    assert r_hide.status_code == 200
+    assert r_hide.json()["nodes"] == []
+    assert len(graph_calls) == 4
+
+
 def test_kb_collection_cache_304_etag_parity_permissions_and_batching(perf_world: _PerfWorld, monkeypatch: pytest.MonkeyPatch) -> None:
     connect_calls = 0
     real_connect_existing = dbm.connect_existing
