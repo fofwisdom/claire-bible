@@ -70,7 +70,7 @@ from .schemas import (
     WikidataExportResponse,
 )
 
-# Finished bodies of ``GET /kbs/{kb}/graph``, each valid while the change token of its DB file is the same.
+# Finished bodies of ``GET /kbs/{kb}/graph``, each valid while the change token of its DB file is the same or ``graph_content_token`` confirms no graph-affecting state changed.
 _GRAPH_BODIES = DbBodyCache()
 
 MAX_NEIGHBORS_LIMIT = 200
@@ -387,13 +387,15 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
         # The answer is a function of the rows of the DB and of these values (``response_cache``). The token comes before the read.
         db_token = dbm.db_change_token(kb_settings.db_file)
         body_key = ("graph", str(kb_settings.db_file), kb.id, include_hidden, lang_kwargs.get("entity_language"), include_inferred, as_of, include_layers, max_remote_layers, max_remote_nodes, can_view_bridges, can_edit_wv, viewer_account_id, get_locale())
-        body = _GRAPH_BODIES.get(db_token, body_key)
+        body = _GRAPH_BODIES.peek(db_token, body_key)
         if body is not None:
             return Response(body, media_type="application/json")
 
-        def _load() -> GraphResponse:
+        def _load() -> tuple[GraphResponse, str | None]:
             conn = dbm.connect_existing(kb_settings.db_file, readonly=True)
             try:
+                conn.execute("BEGIN")
+                sec_token = dbm.graph_content_token_from_conn(conn, kb.id, include_layers=include_layers)
                 raw = graph_json(conn, include_hidden=include_hidden, kb_id=kb.id, include_inferred=include_inferred, as_of=as_of, **lang_kwargs)
                 entities = [
                     GraphEntityItem(
@@ -454,27 +456,43 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                     else:
                         layers_out = []
                         bridges_out = []
-                return GraphResponse(
-                    kb_number=kb_number_str(kb),
-                    entities=entities,
-                    relations=relations,
-                    stats=stats,
-                    can_edit_worldview=can_edit_wv,
-                    layers=layers_out,
-                    bridges=bridges_out,
+                return (
+                    GraphResponse(
+                        kb_number=kb_number_str(kb),
+                        entities=entities,
+                        relations=relations,
+                        stats=stats,
+                        can_edit_worldview=can_edit_wv,
+                        layers=layers_out,
+                        bridges=bridges_out,
+                    ),
+                    sec_token,
                 )
             finally:
+                try:
+                    conn.rollback()
+                except Exception:  # noqa: BLE001
+                    pass
                 conn.close()
 
-        def _render() -> bytes:
-            data = _load().model_dump()
+        def _resolve_or_render() -> bytes:
+            cached = _GRAPH_BODIES.get_or_revalidate(
+                db_token,
+                body_key,
+                lambda: dbm.graph_content_token(kb_settings.db_file, kb.id, include_layers=include_layers),
+            )
+            if cached is not None:
+                return cached
+            resp, sec_token = _load()
+            data = resp.model_dump()
             if not include_layers:
                 data.pop("layers", None)
                 data.pop("bridges", None)
-            return bytes(JSONResponse(data).body)
+            rendered = bytes(JSONResponse(data).body)
+            _GRAPH_BODIES.put(db_token, body_key, rendered, secondary_token=sec_token)
+            return rendered
 
-        body = await asyncio.to_thread(_render)
-        _GRAPH_BODIES.put(db_token, body_key, body)
+        body = await asyncio.to_thread(_resolve_or_render)
         return Response(body, media_type="application/json")
 
     @v1_endpoint

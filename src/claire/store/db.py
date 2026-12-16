@@ -1065,6 +1065,319 @@ def db_change_token(db_file: str | Path) -> tuple[int, int, int, int] | None:
         return (ident[0], ident[1], watch[1], int(row[0]))
 
 
+_GRAPH_KB_COLUMNS = (
+    "id",
+    "number",
+    "label",
+    "state",
+    "is_personal",
+    "is_public",
+    "account_id",
+    "knowledge_type",
+    "effective_knowledge_type",
+    "visibility_epoch",
+    "worldview_updated_at",
+    "updated_at",
+)
+_GRAPH_ENTITY_COLUMNS = (
+    "id",
+    "kb_id",
+    "type",
+    "name",
+    "norm_name",
+    "aliases",
+    "props",
+    "observations",
+    "sources",
+    "provisional",
+    "created_at",
+    "updated_at",
+    "worldview",
+    "worldview_source",
+)
+_GRAPH_RELATION_COLUMNS = (
+    "id",
+    "kb_id",
+    "type",
+    "source_id",
+    "target_id",
+    "props",
+    "sources",
+    "confidence",
+    "provisional",
+    "created_at",
+    "origin",
+    "rule_id",
+    "valid_from",
+    "valid_to",
+    "recorded_at",
+    "superseded_at",
+    "worldview",
+)
+_GRAPH_PROPOSITION_COLUMNS = (
+    "id",
+    "kb_id",
+    "subject_entity_id",
+    "predicate",
+    "object_entity_id",
+    "literal_text",
+    "origin",
+    "rule_id",
+    "provisional",
+    "confidence",
+    "valid_from",
+    "valid_to",
+    "recorded_at",
+    "superseded_at",
+    "contradiction_group_id",
+    "worldview",
+    "worldview_source",
+    "worldview_disputed",
+)
+_GRAPH_PROP_EVIDENCE_COLUMNS = ("id", "proposition_id", "kb_id", "document_id", "worldview", "worldview_source")
+_GRAPH_DOCUMENT_COLUMNS = ("id", "kb_id", "hidden", "extraction_status", "status", "deleted")
+_GRAPH_DOC_MERGE_COLUMNS = ("id", "kb_id", "kind", "representative_document_id", "compiled_document_id", "split_at")
+_GRAPH_DOC_MERGE_STATE_COLUMNS = ("document_id", "kb_id", "merge_id", "role")
+_GRAPH_BRIDGE_COLUMNS = (
+    "id",
+    "source_kb_id",
+    "source_entity_id",
+    "source_document_id",
+    "target_theme_id",
+    "target_kb_id",
+    "resolved_target_kb_id",
+    "resolved_target_entity_id",
+    "target_norm_name",
+    "target_entity_type",
+    "bridge_kind",
+    "origin",
+    "status",
+    "confidence",
+    "rationale",
+    "created_at",
+    "updated_at",
+)
+_GRAPH_SUBSCRIPTION_COLUMNS = (
+    "id",
+    "kb_id",
+    "target_theme_id",
+    "target_kb_id",
+    "preferred_kb_id",
+    "mode",
+    "auto_ground_ingest",
+    "created_at",
+    "updated_at",
+)
+_GRAPH_THEME_COLUMNS = ("id", "number", "label", "knowledge_type", "state", "merged_into_theme_id", "canonical_kb_id")
+_GRAPH_THEME_KB_COLUMNS = ("theme_id", "kb_id", "excluded")
+_GRAPH_THEME_BRIDGE_COLUMNS = (
+    "id",
+    "source_theme_id",
+    "source_norm_name",
+    "source_entity_type",
+    "target_theme_id",
+    "target_kb_id",
+    "resolved_target_kb_id",
+    "resolved_target_entity_id",
+    "target_norm_name",
+    "target_entity_type",
+    "bridge_kind",
+    "origin",
+    "status",
+    "confidence",
+    "rationale",
+    "created_at",
+    "updated_at",
+)
+_GRAPH_TOMBSTONE_COLUMNS = ("id", "kb_id")
+
+
+def _hash_graph_table(
+    conn: sqlite3.Connection,
+    hasher: Any,
+    existing_tables: set[str],
+    table: str,
+    candidate_cols: tuple[str, ...],
+    *,
+    filter_col: str | None = None,
+    filter_val: Any = None,
+    order_cols: tuple[str, ...] = (),
+) -> None:
+    hasher.update(table.encode("ascii"))
+    hasher.update(b"\x00")
+    if table not in existing_tables:
+        hasher.update(b"<missing>\n")
+        return
+    present_cols = {str(r[1]) for r in conn.execute(f'PRAGMA table_info("{table}")').fetchall()}
+    selected = [col for col in candidate_cols if col in present_cols]
+    if not selected:
+        hasher.update(b"<nocols>\n")
+        return
+    where_sql = ""
+    params: tuple[Any, ...] = ()
+    if filter_col is not None and filter_col in present_cols:
+        where_sql = f' WHERE "{filter_col}" = ?'
+        params = (filter_val,)
+    col_sql = ", ".join(f'"{c}"' for c in selected)
+    order_present = [f'"{c}" ASC' for c in order_cols if c in present_cols]
+    order_sql = f" ORDER BY {', '.join(order_present)}" if order_present else ""
+    sql = f'SELECT {col_sql} FROM "{table}"{where_sql}{order_sql}'
+    count = 0
+    for row in conn.execute(sql, params):
+        count += 1
+        row_tuple = row if type(row) is tuple else tuple(row)
+        hasher.update(repr(row_tuple).encode("utf-8"))
+        hasher.update(b"\n")
+    hasher.update(f"<count={count}>\n".encode("ascii"))
+
+
+def graph_content_token_from_conn(
+    conn: sqlite3.Connection,
+    kb_id: int,
+    include_layers: bool = False,
+) -> str | None:
+    """Return a deterministic fingerprint of all DB state affecting the rendered graph of ``kb_id``.
+
+    Covers entities, relations, propositions, proposition evidence, document visibility/status (not ``seen`` or ``pinned``), document merges, and knowledge base settings/worldview. When ``include_layers`` is True, also covers cross-layer bridges, layer subscriptions, themes, and cross-KB target entities, relations, and document visibility. Returns None if the read fails.
+    """
+    target_kb_id = int(kb_id)
+    layers_flag = bool(include_layers)
+    try:
+        tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        hasher = hashlib.blake2b(digest_size=16)
+        hasher.update(f"kb={target_kb_id};layers={1 if layers_flag else 0}\n".encode("ascii"))
+        _hash_graph_table(
+            conn,
+            hasher,
+            tables,
+            "knowledge_bases",
+            _GRAPH_KB_COLUMNS,
+            filter_col=None if layers_flag else "id",
+            filter_val=None if layers_flag else target_kb_id,
+            order_cols=("id",),
+        )
+        _hash_graph_table(
+            conn,
+            hasher,
+            tables,
+            "entities",
+            _GRAPH_ENTITY_COLUMNS,
+            filter_col=None if layers_flag else "kb_id",
+            filter_val=None if layers_flag else target_kb_id,
+            order_cols=("kb_id", "id") if layers_flag else ("id",),
+        )
+        _hash_graph_table(
+            conn,
+            hasher,
+            tables,
+            "relations",
+            _GRAPH_RELATION_COLUMNS,
+            filter_col=None if layers_flag else "kb_id",
+            filter_val=None if layers_flag else target_kb_id,
+            order_cols=("kb_id", "id") if layers_flag else ("id",),
+        )
+        _hash_graph_table(
+            conn,
+            hasher,
+            tables,
+            "propositions",
+            _GRAPH_PROPOSITION_COLUMNS,
+            filter_col="kb_id",
+            filter_val=target_kb_id,
+            order_cols=("id",),
+        )
+        _hash_graph_table(
+            conn,
+            hasher,
+            tables,
+            "proposition_evidence",
+            _GRAPH_PROP_EVIDENCE_COLUMNS,
+            filter_col="kb_id",
+            filter_val=target_kb_id,
+            order_cols=("id", "proposition_id", "document_id"),
+        )
+        _hash_graph_table(
+            conn,
+            hasher,
+            tables,
+            "documents",
+            _GRAPH_DOCUMENT_COLUMNS,
+            filter_col=None if layers_flag else "kb_id",
+            filter_val=None if layers_flag else target_kb_id,
+            order_cols=("kb_id", "id") if layers_flag else ("id",),
+        )
+        _hash_graph_table(
+            conn,
+            hasher,
+            tables,
+            "document_merges",
+            _GRAPH_DOC_MERGE_COLUMNS,
+            filter_col="kb_id",
+            filter_val=target_kb_id,
+            order_cols=("id",),
+        )
+        _hash_graph_table(
+            conn,
+            hasher,
+            tables,
+            "document_merge_state",
+            _GRAPH_DOC_MERGE_STATE_COLUMNS,
+            filter_col="kb_id",
+            filter_val=target_kb_id,
+            order_cols=("document_id",),
+        )
+        if layers_flag:
+            _hash_graph_table(conn, hasher, tables, "cross_layer_bridges", _GRAPH_BRIDGE_COLUMNS, order_cols=("id",))
+            _hash_graph_table(
+                conn,
+                hasher,
+                tables,
+                "kb_layer_subscriptions",
+                _GRAPH_SUBSCRIPTION_COLUMNS,
+                filter_col="kb_id",
+                filter_val=target_kb_id,
+                order_cols=("id",),
+            )
+            _hash_graph_table(conn, hasher, tables, "themes", _GRAPH_THEME_COLUMNS, order_cols=("id",))
+            _hash_graph_table(conn, hasher, tables, "theme_knowledge_bases", _GRAPH_THEME_KB_COLUMNS, order_cols=("theme_id", "kb_id"))
+            _hash_graph_table(conn, hasher, tables, "theme_layer_bridges", _GRAPH_THEME_BRIDGE_COLUMNS, order_cols=("id",))
+            _hash_graph_table(conn, hasher, tables, "purged_tombstones", _GRAPH_TOMBSTONE_COLUMNS, order_cols=("id",))
+        return hasher.hexdigest()
+    except sqlite3.Error:
+        return None
+
+
+def graph_content_token(
+    db_file: str | Path,
+    kb_id: int,
+    include_layers: bool = False,
+) -> str | None:
+    """Open ``db_file`` read-only and return ``graph_content_token_from_conn(conn, kb_id, include_layers=include_layers)``, or None if absent or unreadable."""
+    path = Path(db_file)
+    try:
+        os.stat(path)
+    except OSError:
+        return None
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(
+            path.resolve().as_uri() + "?mode=ro",
+            uri=True,
+            timeout=DB_BUSY_TIMEOUT_SEC,
+        )
+        conn.execute("PRAGMA query_only=ON;")
+        conn.execute(f"PRAGMA busy_timeout={DB_BUSY_TIMEOUT_MS};")
+        return graph_content_token_from_conn(conn, kb_id, include_layers=include_layers)
+    except (OSError, sqlite3.Error):
+        return None
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+
+
 def connect_existing(
     db_path: str | Path, *, readonly: bool = False
 ) -> sqlite3.Connection:

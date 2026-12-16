@@ -543,3 +543,189 @@ def test_directory_without_a_db_file_reads_one_time(monkeypatch: pytest.MonkeyPa
         assert directory.mode() == "single"
         assert directory.account_by_username("alice") is None
     assert len(calls) == 1
+
+
+# --- graph_content_token -----------------------------------------------------------
+
+
+def _setup_graph_db(tmp_path: Path) -> tuple[Path, int, int]:
+    from claire.ontology.base import Document, Entity, Relation
+    from claire.store import accounts as accounts_store
+
+    db_file = tmp_path / "data" / "claire.db"
+    db_file.parent.mkdir(parents=True, exist_ok=True)
+    conn = dbm.connect(db_file)
+    try:
+        dbm.init_db(conn)
+        store = accounts_store.AccountStore(conn)
+        store.complete_setup(1, username="adminuser", display_name="Admin")
+        alice = store.create_member(username="alice", display_name="Alice")
+        settings = Settings(_env_file=None, CLAIRE_DB_PATH=str(db_file), CLAIRE_PROVIDER="mock")
+        manager = KnowledgeBaseManager(settings)
+        kb_a = manager.define_kb("", is_personal=True, is_public=True, account_id=alice.id)
+        kb_b = manager.define_kb("Real Reference", is_personal=False, is_public=True, knowledge_type="real")
+        dbm.insert_document(
+            conn,
+            Document(id="doc_1", title="Doc 1", url="https://example.test/1", canonical_url="https://example.test/1", source_type="web", raw_text="alpha", fetched_at=10.0),
+            kb_id=kb_a.id,
+        )
+        dbm.upsert_entity(conn, Entity(id="ent_1", name="Alpha", type="Concept", observations=["obs"], sources=["doc_1"], worldview="fictional"), kb_id=kb_a.id)
+        dbm.upsert_entity(conn, Entity(id="ent_2", name="Beta", type="Concept", observations=["obs2"], sources=["doc_1"], worldview="fictional"), kb_id=kb_a.id)
+        dbm.upsert_relation(conn, Relation(id="rel_1", type="relates_to", source_id="ent_1", target_id="ent_2", sources=["doc_1"]), kb_id=kb_a.id)
+        dbm.insert_document(
+            conn,
+            Document(id="doc_b1", title="Doc B1", url="https://example.test/b1", canonical_url="https://example.test/b1", source_type="web", raw_text="beta", fetched_at=10.0),
+            kb_id=kb_b.id,
+        )
+        dbm.upsert_entity(conn, Entity(id="ent_b1", name="Alpha", type="Concept", observations=["real obs"], sources=["doc_b1"]), kb_id=kb_b.id)
+        conn.commit()
+        return db_file, kb_a.id, kb_b.id
+    finally:
+        conn.close()
+
+
+def test_graph_content_token_returns_none_for_missing_or_invalid_db(tmp_path: Path) -> None:
+    assert dbm.graph_content_token(tmp_path / "missing.db", 0) is None
+    bad = tmp_path / "bad.db"
+    bad.write_text("not a sqlite database\n", encoding="utf-8")
+    assert dbm.graph_content_token(bad, 0) is None
+
+
+def test_graph_content_token_ignores_seen_pinned_and_oauth_last_used_at(tmp_path: Path) -> None:
+    db_file, kb_a_id, _ = _setup_graph_db(tmp_path)
+    change_before = dbm.db_change_token(db_file)
+    token_plain = dbm.graph_content_token(db_file, kb_a_id, include_layers=False)
+    token_layers = dbm.graph_content_token(db_file, kb_a_id, include_layers=True)
+    assert token_plain is not None and token_layers is not None and token_plain != token_layers
+
+    conn = dbm.connect_existing(db_file)
+    try:
+        dbm.set_document_seen(conn, "doc_1", False, kb_id=kb_a_id)
+        dbm.set_document_pinned(conn, "doc_1", True, kb_id=kb_a_id)
+        now = time.time()
+        conn.execute(
+            "INSERT INTO oauth_tokens (token, client_id, scope, granted_scope, created_at, expires_at, last_used_at) VALUES (?, ?, 'readonly', 'readonly', ?, ?, ?)",
+            ("sha256:tok1", "cli1", now, now + 3600.0, now),
+        )
+        conn.execute("UPDATE oauth_tokens SET last_used_at = ? WHERE token = ?", (now + 5.0, "sha256:tok1"))
+        conn.commit()
+    finally:
+        conn.close()
+
+    assert dbm.db_change_token(db_file) != change_before
+    assert dbm.graph_content_token(db_file, kb_a_id, include_layers=False) == token_plain
+    assert dbm.graph_content_token(db_file, kb_a_id, include_layers=True) == token_layers
+
+
+def test_graph_content_token_changes_on_all_graph_affecting_mutations(tmp_path: Path) -> None:
+    from claire.collaboration import worldview as worldview_mod
+    from claire.ontology.base import Entity
+    from claire.store import layer_bridges
+
+    db_file, kb_a_id, kb_b_id = _setup_graph_db(tmp_path)
+
+    def _tok(layers: bool = False) -> str | None:
+        return dbm.graph_content_token(db_file, kb_a_id, include_layers=layers)
+
+    # 1. Entity mutation.
+    t0 = _tok()
+    conn = dbm.connect_existing(db_file)
+    try:
+        conn.execute("UPDATE entities SET name = 'Alpha Renamed' WHERE id = 'ent_1' AND kb_id = ?", (kb_a_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    t1 = _tok()
+    assert t1 != t0
+
+    # 2. Relation mutation.
+    conn = dbm.connect_existing(db_file)
+    try:
+        conn.execute("UPDATE relations SET type = 'part_of' WHERE id = 'rel_1' AND kb_id = ?", (kb_a_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    t2 = _tok()
+    assert t2 != t1
+
+    # 3. Proposition mutation and entity worldview mutation.
+    conn = dbm.connect_existing(db_file)
+    try:
+        worldview_mod.set_entity_worldview(conn, kb_id=kb_a_id, entity_id="ent_1", worldview="real")
+        conn.commit()
+    finally:
+        conn.close()
+    t3 = _tok()
+    assert t3 != t2
+
+    conn = dbm.connect_existing(db_file)
+    try:
+        conn.execute(
+            "INSERT INTO propositions (id, kb_id, subject_entity_id, predicate, object_entity_id, origin, recorded_at, worldview) VALUES ('prop_1', ?, 'ent_1', 'related', 'ent_2', 'asserted', 1.0, 'fictional')",
+            (kb_a_id,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    t4 = _tok()
+    assert t4 != t3
+
+    # 4. Document hidden and extraction_status mutations.
+    conn = dbm.connect_existing(db_file)
+    try:
+        assert dbm.set_document_hidden(conn, "doc_1", True, kb_id=kb_a_id)
+    finally:
+        conn.close()
+    t5 = _tok()
+    assert t5 != t4
+
+    conn = dbm.connect_existing(db_file)
+    try:
+        conn.execute("UPDATE documents SET extraction_status = 'pending' WHERE id = 'doc_1' AND kb_id = ?", (kb_a_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    t6 = _tok()
+    assert t6 != t5
+
+    # 5. KB worldview/label mutation.
+    conn = dbm.connect_existing(db_file)
+    try:
+        conn.execute("UPDATE knowledge_bases SET label = 'Updated KB' WHERE id = ?", (kb_a_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    t7 = _tok()
+    assert t7 != t6
+
+    # 6. Cross-KB target mutation does not affect include_layers=False, but invalidates include_layers=True.
+    t_plain_before = _tok(layers=False)
+    t_layers_before = _tok(layers=True)
+    conn = dbm.connect_existing(db_file)
+    try:
+        dbm.upsert_entity(conn, Entity(id="ent_b2", name="Gamma", type="Concept", observations=["gamma"], sources=["doc_b1"]), kb_id=kb_b_id)
+        conn.commit()
+    finally:
+        conn.close()
+    assert _tok(layers=False) == t_plain_before
+    t_layers_after_target = _tok(layers=True)
+    assert t_layers_after_target != t_layers_before
+
+    # 7. Cross-layer bridge mutation invalidates include_layers=True.
+    conn = dbm.connect_existing(db_file)
+    try:
+        layer_bridges.upsert_bridge(
+            conn,
+            source_kb_id=kb_a_id,
+            source_entity_id="ent_2",
+            target_kb_id=kb_b_id,
+            resolved_target_kb_id=kb_b_id,
+            resolved_target_entity_id="ent_b1",
+            target_norm_name="alpha",
+            target_entity_type="Concept",
+            bridge_kind="based_on_real",
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    assert _tok(layers=True) != t_layers_after_target

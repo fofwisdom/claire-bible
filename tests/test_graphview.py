@@ -1370,3 +1370,38 @@ def test_25d_elevation_graph_engine_and_workspace_ux_markers():
     app_js = (Path(__file__).resolve().parents[1] / "src" / "bible" / "static" / "js" / "app.js").read_text(encoding="utf-8")
     assert "claire-switch" not in app_js
 
+
+def test_graph_content_token_stability_and_invalidation_for_graph_json():
+    """graph_content_token_from_conn ignores seen/pinned flags and detects entity, relation, document-hidden, and worldview mutations."""
+    conn = _db()
+    dbm.insert_document(
+        conn,
+        Document(id="d1", title="Doc 1", url="https://example.test/d1", canonical_url="https://example.test/d1", source_type="web", raw_text="body", fetched_at=1.0),
+    )
+    dbm.upsert_entity(conn, Entity(id="e1", type="Concept", name="Alpha", sources=["d1"]))
+    dbm.upsert_entity(conn, Entity(id="e2", type="Concept", name="Beta", sources=["d1"]))
+    dbm.upsert_relation(conn, Relation(id="r1", type="relates_to", source_id="e1", target_id="e2", sources=["d1"]))
+    conn.commit()
+
+    baseline = dbm.graph_content_token_from_conn(conn, 0)
+    assert baseline is not None
+    baseline_graph = graph_json(conn, include_hidden=False)
+
+    dbm.set_document_seen(conn, "d1", False, kb_id=0)
+    dbm.set_document_pinned(conn, "d1", True, kb_id=0)
+    assert dbm.graph_content_token_from_conn(conn, 0) == baseline
+    assert graph_json(conn, include_hidden=False) == baseline_graph
+
+    assert dbm.set_document_hidden(conn, "d1", True, kb_id=0)
+    after_hide = dbm.graph_content_token_from_conn(conn, 0)
+    assert after_hide != baseline
+    assert graph_json(conn, include_hidden=False)["nodes"] == []
+
+    assert dbm.set_document_hidden(conn, "d1", False, kb_id=0)
+    after_unhide = dbm.graph_content_token_from_conn(conn, 0)
+    assert after_unhide != after_hide
+
+    dbm.upsert_entity(conn, Entity(id="e1", type="Concept", name="Alpha", sources=["d1"], worldview="real"))
+    conn.commit()
+    assert dbm.graph_content_token_from_conn(conn, 0) != after_unhide
+
