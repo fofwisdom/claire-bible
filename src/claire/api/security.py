@@ -820,6 +820,10 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("PUT", "/api/admin/server/languages"): _system("admin", "none"),
     # TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.8 "Retention (TD13)": the retention of the log files.
     ("PUT", "/api/admin/server/log-retention"): _system("admin", "none"),
+    ("GET", "/api/admin/server/crawling"): _system("admin", "none"),
+    ("HEAD", "/api/admin/server/crawling"): _system("admin", "none"),
+    ("PUT", "/api/admin/server/crawling"): _system("admin", "none"),
+    ("DELETE", "/api/admin/server/crawling"): _system("admin", "none"),
     ("POST", "/api/admin/server/invites"): _system("admin", "none"),
     ("GET", "/api/admin/federation"): _system("admin", "none"),
     ("HEAD", "/api/admin/federation"): _system("admin", "none"),

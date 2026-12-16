@@ -16,7 +16,7 @@ from starlette.routing import Route
 
 from ...core.config import Settings
 from ...core.ports import get_web_ui_renderer
-from ...store import db as dbm, permalinks
+from ...store import db as dbm, permalinks, public_crawling
 from ...store.knowledge_base import KnowledgeBaseManager
 
 _ICON_FILENAME_RE = re.compile(r"^[A-Za-z0-9_.-]+\.(?:png|svg|ico|json|xml|webmanifest)$")
@@ -29,6 +29,43 @@ FONTS: tuple[str, ...] = (
     "D2Coding.woff2",
     "D2CodingBold.woff2",
 )
+
+
+def public_sitemap_targets(settings: Settings, theme_mgr: KnowledgeBaseManager | None) -> list[tuple[Path, int]]:
+    """Return ``(db_file, kb_id)`` pairs for publicly crawlable knowledge bases."""
+    if theme_mgr is not None:
+        private_personal_accounts: set[int] = set()
+        if settings.db_file.is_file():
+            conn_mode = dbm.connect_existing(settings.db_file, readonly=True)
+            try:
+                mode_row = conn_mode.execute("SELECT value FROM server_settings WHERE key='mode'").fetchone()
+                if mode_row is not None and str(mode_row[0]) == "network":
+                    private_personal_accounts = {
+                        int(r[0]) for r in conn_mode.execute("SELECT id FROM accounts WHERE profile_public=0 OR status!='active'").fetchall()
+                    }
+            except Exception:
+                private_personal_accounts = set()
+            finally:
+                conn_mode.close()
+        targets: list[tuple[Path, int]] = []
+        for kb in theme_mgr.list_kbs():
+            if getattr(kb, "is_personal", False) and getattr(kb, "account_id", None) in private_personal_accounts:
+                continue
+            if getattr(kb, "is_public", True):
+                kb_settings = theme_mgr.get_settings_for_kb(kb.id, settings)
+                targets.append((kb_settings.db_file, kb.id))
+        return targets
+
+    if settings.db_file.is_file():
+        conn_pub = dbm.connect_existing(settings.db_file, readonly=True)
+        try:
+            rows = conn_pub.execute("SELECT id FROM knowledge_bases WHERE is_public = 1 ORDER BY id").fetchall()
+            return [(settings.db_file, int(r[0])) for r in rows]
+        except Exception:
+            return []
+        finally:
+            conn_pub.close()
+    return [(settings.db_file, 0)]
 
 
 def build_public_site_routes(
@@ -75,123 +112,22 @@ def build_public_site_routes(
 
         return HTMLResponse(vocabulary.vocabulary_page(), headers={"Cache-Control": "public, max-age=86400"})
 
-    def _public_sitemap_targets() -> list[tuple[Path, int]]:
-        if theme_mgr is not None:
-            private_personal_accounts: set[int] = set()
-            if settings.db_file.is_file():
-                conn_mode = dbm.connect_existing(settings.db_file, readonly=True)
-                try:
-                    mode_row = conn_mode.execute("SELECT value FROM server_settings WHERE key='mode'").fetchone()
-                    if mode_row is not None and str(mode_row[0]) == "network":
-                        private_personal_accounts = {
-                            int(r[0]) for r in conn_mode.execute("SELECT id FROM accounts WHERE profile_public=0 OR status!='active'").fetchall()
-                        }
-                except Exception:
-                    private_personal_accounts = set()
-                finally:
-                    conn_mode.close()
-            targets: list[tuple[Path, int]] = []
-            for kb in theme_mgr.list_kbs():
-                if getattr(kb, "is_personal", False) and getattr(kb, "account_id", None) in private_personal_accounts:
-                    continue
-                if getattr(kb, "is_public", True):
-                    kb_settings = theme_mgr.get_settings_for_kb(kb.id, settings)
-                    targets.append((kb_settings.db_file, kb.id))
-            return targets
-
-        if settings.db_file.is_file():
-            conn_pub = dbm.connect_existing(settings.db_file, readonly=True)
-            try:
-                rows = conn_pub.execute("SELECT id FROM knowledge_bases WHERE is_public = 1 ORDER BY id").fetchall()
-                return [(settings.db_file, int(r[0])) for r in rows]
-            except Exception:
-                return []
-            finally:
-                conn_pub.close()
-        return [(settings.db_file, 0)]
-
     async def robots_txt_route(request: Request) -> Response:
+        config, _source = await asyncio.to_thread(public_crawling.load_public_crawling_config, settings)
+        has_public_targets = False if config.robots_policy == "disallow_all" else bool(await asyncio.to_thread(public_sitemap_targets, settings, theme_mgr))
         host_header = request.headers.get("host") or ""
-        is_private = getattr(settings, "robots_policy", "public") == "disallow_all" or not _public_sitemap_targets()
-        if is_private:
-            return PlainTextResponse("User-agent: *\nDisallow: /\n", media_type="text/plain; charset=utf-8")
-
         proto = request.headers.get("x-forwarded-proto") or request.url.scheme or "https"
         authority = host_header or getattr(settings, "fqdn", "") or "localhost"
         sitemap_url = f"{proto}://{authority}/sitemap.xml"
-
-        lines = [
-            "User-agent: *",
-            "Allow: /$",
-            "Allow: /silvercord/",
-            "Allow: /static/",
-            "Allow: /images/",
-            "Allow: /p/images/",
-            "Allow: /fonts/",
-            "Allow: /favicon.*",
-            "Disallow: /search",
-            "Disallow: /ingest",
-            "Disallow: /reingest",
-            "Disallow: /regenerate",
-            "Disallow: /document/raw",
-            "Disallow: /document/regenerate",
-            "Disallow: /document/presentation/generate",
-            "Disallow: /document/presentation/compose",
-            "Disallow: /document/presentation/compile",
-            "Disallow: /document/seen",
-            "Disallow: /document/pin",
-            "Disallow: /document/hide",
-            "Disallow: /document/title",
-            "Disallow: /document/purge",
-            "Disallow: /document/matrix/purge",
-            "Disallow: /purge",
-            "Disallow: /synthesize",
-            "Disallow: /research",
-            "Disallow: /dedup/",
-            "Disallow: /entity/",
-            "Disallow: /resolution/",
-            "Disallow: /oauth/",
-            "Disallow: /.well-known/oauth*",
-            "Disallow: /mcp",
-            "Disallow: /support/bundle",
-            "Disallow: /support/graph-bundle",
-            "Disallow: /whoami",
-            "Disallow: /stats",
-            "Disallow: /limits",
-            "Disallow: /ingest-limits",
-            "Disallow: /providers",
-            "Disallow: /themes",
-            "Disallow: /syndication",
-        ]
-
-        if getattr(settings, "block_ai_crawlers", True):
-            ai_agents = [
-                "GPTBot",
-                "ChatGPT-User",
-                "ClaudeBot",
-                "anthropic-ai",
-                "CCBot",
-                "Bytespider",
-                "PerplexityBot",
-                "Cohere-ai",
-                "Diffbot",
-                "FacebookBot",
-            ]
-            lines.append("")
-            for agent in ai_agents:
-                lines.append(f"User-agent: {agent}")
-            lines.append("Disallow: /")
-
-        lines.append("")
-        lines.append(f"Sitemap: {sitemap_url}")
-        content = "\n".join(lines) + "\n"
+        content = public_crawling.render_robots_txt(config, has_public_targets=has_public_targets, sitemap_url=sitemap_url)
         return PlainTextResponse(content, media_type="text/plain; charset=utf-8")
 
     async def sitemap_xml_route(request: Request) -> Response:
-        if not getattr(settings, "sitemap_enabled", True):
+        config, _source = await asyncio.to_thread(public_crawling.load_public_crawling_config, settings)
+        if not config.sitemap_enabled:
             return PlainTextResponse("Not Found", status_code=404)
 
-        target_dbs = _public_sitemap_targets()
+        target_dbs = await asyncio.to_thread(public_sitemap_targets, settings, theme_mgr)
         if not target_dbs:
             return PlainTextResponse("Not Found", status_code=404)
 
@@ -200,22 +136,23 @@ def build_public_site_routes(
         authority = host_header or getattr(settings, "fqdn", "") or "localhost"
         base_url = f"{proto}://{authority}".rstrip("/")
 
-        cache_ttl = float(getattr(settings, "sitemap_cache_ttl", 900))
+        cache_ttl = config.sitemap_cache_ttl
         now = time.time()
-        cached = sitemap_cache.get(authority)
-        if cached is not None:
-            cached_at, cached_etag, cached_xml = cached
-            if now - cached_at < cache_ttl:
-                if request.headers.get("if-none-match") == cached_etag:
-                    return Response(status_code=304, headers={"ETag": cached_etag})
-                return Response(
-                    cached_xml,
-                    media_type="application/xml; charset=utf-8",
-                    headers={
-                        "ETag": cached_etag,
-                        "Cache-Control": f"public, max-age={int(cache_ttl)}",
-                    },
-                )
+        if cache_ttl > 0:
+            cached = sitemap_cache.get(authority)
+            if cached is not None:
+                cached_at, cached_etag, cached_xml = cached
+                if now - cached_at < cache_ttl:
+                    if request.headers.get("if-none-match") == cached_etag:
+                        return Response(status_code=304, headers={"ETag": cached_etag})
+                    return Response(
+                        cached_xml,
+                        media_type="application/xml; charset=utf-8",
+                        headers={
+                            "ETag": cached_etag,
+                            "Cache-Control": f"public, max-age={cache_ttl}",
+                        },
+                    )
 
         all_doc_entries: list[dict[str, Any]] = []
         for db_file, target_tid in target_dbs:
@@ -271,7 +208,10 @@ def build_public_site_routes(
         xml_lines.append("</urlset>")
         xml_bytes = "\n".join(xml_lines).encode("utf-8")
         etag = f'"{hashlib.md5(xml_bytes).hexdigest()}"'
-        sitemap_cache[authority] = (now, etag, xml_bytes)
+        if cache_ttl > 0:
+            sitemap_cache[authority] = (now, etag, xml_bytes)
+        else:
+            sitemap_cache.pop(authority, None)
 
         if request.headers.get("if-none-match") == etag:
             return Response(status_code=304, headers={"ETag": etag})
@@ -281,7 +221,7 @@ def build_public_site_routes(
             media_type="application/xml; charset=utf-8",
             headers={
                 "ETag": etag,
-                "Cache-Control": f"public, max-age={int(cache_ttl)}",
+                "Cache-Control": f"public, max-age={cache_ttl}",
             },
         )
 

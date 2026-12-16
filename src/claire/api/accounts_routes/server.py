@@ -6,6 +6,7 @@
 - ``POST /api/admin/server/invites``: 비관리자 초대 코드 발급 허용 설정 API (단계 인증 필수)
 - ``PUT /api/admin/server/languages``: 서버 기본 언어 저장 (ACCOUNT_PREFERRED_LANGUAGES_DESIGN.md P1, P3). ``admin_audit`` 기록
 - ``PUT /api/admin/server/log-retention``: 로그 파일 보관 기간 저장 (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.8 "Retention (TD13)"). 단계 인증, ``admin_audit`` 기록
+- ``GET/HEAD/PUT/DELETE /api/admin/server/crawling``: 공개 크롤링 및 사이트맵 설정 조회·저장·초기화 (단계 인증, ``admin_audit`` 기록)
 - ``GET/HEAD/PUT /api/admin/server-tier``: 서버 등급 조회·저장 (설계 §10.3, P4 L4-c). PUT은 단계 인증, 검증 실패는 422, ``admin_audit`` 기록
 """
 
@@ -13,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from starlette.requests import Request
@@ -28,14 +30,18 @@ from ...i18n import t
 from ...ops import log_retention
 from ...store import accounts as accounts_store
 from ...store import auth_db
+from ...store import public_crawling
 from ...store import usage_ledger
+from ...store.knowledge_base import get_kb_manager
 from ..principal import request_principal
+from ..routes.public_site import public_sitemap_targets
 from ..security import read_json_body
 from .admin import is_admin
 from .common import (
     AccountsContext,
     escape,
     json_error,
+    kb_manager,
     not_found,
     open_auth_db,
     open_db,
@@ -48,6 +54,7 @@ from .console_ui import (
     REAUTH_IDPS_SLOT_HTML,
     console_actions,
     console_card,
+    console_disclosure,
     console_field,
     console_kv,
     console_language_list,
@@ -65,6 +72,11 @@ ADMIN_SERVER_INVITES_PATH = "/api/admin/server/invites"
 ADMIN_SERVER_TIER_PATH = "/api/admin/server-tier"
 ADMIN_SERVER_LANGUAGES_PATH = "/api/admin/server/languages"
 ADMIN_SERVER_LOG_RETENTION_PATH = "/api/admin/server/log-retention"
+ADMIN_SERVER_CRAWLING_PATH = "/api/admin/server/crawling"
+
+_CRAWLING_ALLOWED_KEYS: frozenset[str] = frozenset({"robots_policy", "block_ai_crawlers", "sitemap_enabled", "sitemap_cache_ttl", "custom_rules"})
+_CRAWLING_REQUIRED_KEYS: frozenset[str] = frozenset({"robots_policy", "block_ai_crawlers", "sitemap_enabled", "sitemap_cache_ttl"})
+_CRAWLING_SOURCE_TONES: dict[str, str] = {"database": "ok", "environment": "neutral", "environment_fallback": "danger"}
 
 _LABELLED_FEATURES = ("expand", "stt", "vlm", "presentation", "synthesize")
 
@@ -561,6 +573,141 @@ def _server_log_retention_card(state: dict[str, Any]) -> str:
     )
 
 
+def _crawling_settings(request: Request, ctx: AccountsContext) -> Any:
+    settings = getattr(request.app.state, "settings", None) or ctx.current_settings()
+    if settings is not None:
+        return settings
+    data_dir = ctx.data_dir if ctx.data_dir is not None else ctx.db_file.parent
+    return SimpleNamespace(
+        db_file=ctx.db_file,
+        db_path=str(ctx.db_file),
+        data_dir=data_dir,
+        fqdn=getattr(ctx.config, "expected_authority", ""),
+    )
+
+
+def _crawling_sitemap_url(request: Request, ctx: AccountsContext, settings: Any) -> str:
+    host_header = request.headers.get("host") or ""
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme or "https"
+    authority = host_header or getattr(settings, "fqdn", "") or getattr(ctx.config, "expected_authority", "") or "localhost"
+    return f"{proto}://{authority}/sitemap.xml"
+
+
+def _server_crawling_state(conn: Any, ctx: AccountsContext, settings: Any, *, sitemap_url: str) -> dict[str, Any]:
+    config, source = public_crawling.resolve_public_crawling_config(conn, settings)
+    theme_mgr = get_kb_manager(settings) if hasattr(settings, "db_file") else kb_manager(ctx)
+    has_public_targets = bool(public_sitemap_targets(settings, theme_mgr))
+    robots_txt_preview = public_crawling.render_robots_txt(
+        config,
+        has_public_targets=has_public_targets,
+        sitemap_url=sitemap_url,
+    )
+    return {
+        "config": config.to_dict(),
+        "source": source,
+        "has_public_targets": has_public_targets,
+        "robots_txt_preview": robots_txt_preview,
+    }
+
+
+def _server_crawling_card(state: dict[str, Any]) -> str:
+    """Render the public crawling and sitemap settings card ``#server-crawling`` using ``console_ui`` builders."""
+    config = state["config"]
+    source = str(state["source"])
+    has_public_targets = bool(state["has_public_targets"])
+    robots_txt_preview = str(state["robots_txt_preview"])
+
+    source_tone = _CRAWLING_SOURCE_TONES.get(source, "neutral")
+    source_pill = console_pill(
+        t(f"console.admin.server.crawling.source.{source}"),
+        tone=source_tone,
+        attrs={"data-crawling-source": source},
+    )
+
+    notices = ""
+    if source == "environment_fallback":
+        notices += console_notice(
+            escape(t("console.admin.server.crawling.corrupt_notice")),
+            tone="danger",
+            attrs={"data-crawling-corrupt": True},
+        )
+    if not has_public_targets:
+        notices += console_notice(
+            escape(t("console.admin.server.crawling.no_public_notice")),
+            tone="warn",
+            attrs={"data-crawling-no-public": True},
+        )
+
+    policy_options = "".join(
+        f'<option value="{escape(val)}"{" selected" if config["robots_policy"] == val else ""}>{escape(t(f"console.admin.server.crawling.policy_{val}"))}</option>'
+        for val in ("public", "disallow_all")
+    )
+    policy_field = console_field(
+        t("console.admin.server.crawling.policy_field"),
+        f'<select id="crawling-robots-policy" name="robots_policy" class="pref-select">{policy_options}</select>',
+        for_id="crawling-robots-policy",
+        hint_html=escape(t("console.admin.server.crawling.policy_hint")),
+    )
+    block_ai_row = console_toggle_row(
+        t("console.admin.server.crawling.block_ai_label"),
+        "crawling-block-ai",
+        desc_html=escape(t("console.admin.server.crawling.block_ai_desc")),
+        checked=bool(config["block_ai_crawlers"]),
+        attrs={"name": "block_ai_crawlers"},
+    )
+    sitemap_enabled_row = console_toggle_row(
+        t("console.admin.server.crawling.sitemap_enabled_label"),
+        "crawling-sitemap-enabled",
+        desc_html=escape(t("console.admin.server.crawling.sitemap_enabled_desc")),
+        checked=bool(config["sitemap_enabled"]),
+        attrs={"name": "sitemap_enabled"},
+    )
+    ttl_field = console_field(
+        t("console.admin.server.crawling.sitemap_ttl_field"),
+        f'<input id="crawling-sitemap-ttl" type="number" name="sitemap_cache_ttl" class="pref-input" min="{public_crawling.MIN_SITEMAP_CACHE_TTL}" max="{public_crawling.MAX_SITEMAP_CACHE_TTL}" step="1" inputmode="numeric" value="{int(config["sitemap_cache_ttl"])}" required>',
+        for_id="crawling-sitemap-ttl",
+        hint_html=escape(t("console.admin.server.crawling.sitemap_ttl_hint")),
+    )
+    custom_rules_field = console_field(
+        t("console.admin.server.crawling.custom_rules_field"),
+        f'<textarea id="crawling-custom-rules" name="custom_rules" class="console-textarea pref-mono" rows="5" maxlength="{public_crawling.MAX_CUSTOM_RULES_CHARS}" spellcheck="false">{escape(config["custom_rules"])}</textarea>',
+        for_id="crawling-custom-rules",
+        hint_html=escape(t("console.admin.server.crawling.custom_rules_hint")),
+    )
+    reset_disabled = " disabled" if source == "environment" else ""
+    actions_html = console_actions(
+        f'<button type="submit" class="pref-btn pref-btn-accent" data-crawling-save>{escape(t("console.admin.server.crawling.save"))}</button>'
+        f'<button type="button" class="pref-btn" data-crawling-reset{reset_disabled}>{escape(t("console.admin.server.crawling.reset"))}</button>'
+        f'<a class="pref-btn" href="/robots.txt" target="_blank" rel="noopener">{escape(t("console.admin.server.crawling.open_robots"))}</a>'
+    )
+    form_html = (
+        f'<form class="console-lab-form" data-crawling-form data-endpoint="{escape(ADMIN_SERVER_CRAWLING_PATH)}" novalidate>'
+        + policy_field
+        + block_ai_row
+        + sitemap_enabled_row
+        + ttl_field
+        + custom_rules_field
+        + actions_html
+        + console_result(attrs={"data-crawling-result": True})
+        + "</form>"
+    )
+    preview_html = console_disclosure(
+        escape(t("console.admin.server.crawling.preview_title")),
+        f'<pre class="pref-code" data-crawling-preview>{escape(robots_txt_preview)}</pre>',
+        id="server-crawling-preview",
+        open=True,
+    )
+    return console_card(
+        escape(t("console.admin.server.crawling.title")),
+        notices + form_html + preview_html,
+        id="server-crawling",
+        icon="bot",
+        badge_html=source_pill,
+        hint_html=escape(t("console.admin.server.crawling.hint")),
+        aria_label=t("console.admin.server.crawling.title"),
+    )
+
+
 def routes(ctx: AccountsContext) -> list[Route]:
     async def admin_server_page(request: Request) -> Response:
         principal = request_principal(request)
@@ -568,6 +715,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return not_found()
 
         settings = getattr(request.app.state, "settings", None) or ctx.config
+        crawling_settings = _crawling_settings(request, ctx)
+        crawling_sitemap_url = _crawling_sitemap_url(request, ctx, crawling_settings)
         raw_theme = request.query_params.get("kb") if "kb" in request.query_params else None
 
         def _render() -> Response:
@@ -580,6 +729,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 tier_state = _server_tier_state(conn)
                 languages_state = _server_languages_state(conn)
                 log_retention_state = _server_log_retention_state(conn, settings)
+                crawling_state = _server_crawling_state(conn, ctx, crawling_settings, sitemap_url=crawling_sitemap_url)
             finally:
                 conn.close()
 
@@ -595,11 +745,13 @@ def routes(ctx: AccountsContext) -> list[Route]:
             db_health = _db_lock_health_snapshot(settings)
             body_html = body_html[:mode_end] + _server_languages_card(languages_state) + _render_db_health_section(db_health) + body_html[mode_end:]
             body_html += _server_log_retention_card(log_retention_state)
+            body_html += _server_crawling_card(crawling_state)
             extra_scripts = (
                 '<script src="/static/js/server_mode.js" defer></script>\n'
                 '<script src="/static/js/server_tier.js" defer></script>\n'
                 '<script src="/static/js/console_languages.js" defer></script>\n'
-                '<script src="/static/js/server_log_retention.js" defer></script>'
+                '<script src="/static/js/server_log_retention.js" defer></script>\n'
+                '<script src="/static/js/server_crawling.js" defer></script>'
             )
             return _render_console_section(
                 ctx,
@@ -883,9 +1035,124 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         return JSONResponse(await asyncio.to_thread(_save), headers={"Cache-Control": "no-store"})
 
+    async def admin_server_crawling_get(request: Request) -> Response:
+        principal = request_principal(request)
+        if not is_admin(principal):
+            return not_found()
+        settings = _crawling_settings(request, ctx)
+        sitemap_url = _crawling_sitemap_url(request, ctx, settings)
+
+        def _fetch() -> dict[str, Any]:
+            conn = open_db(ctx)
+            try:
+                return _server_crawling_state(conn, ctx, settings, sitemap_url=sitemap_url)
+            finally:
+                conn.close()
+
+        return JSONResponse(await asyncio.to_thread(_fetch), headers={"Cache-Control": "no-store"})
+
+    async def admin_server_crawling_put(request: Request) -> Response:
+        principal = request_principal(request)
+        actor_id = principal.account_id
+        if not is_admin(principal) or actor_id is None:
+            return not_found()
+        if not same_origin(request):
+            return json_error(403, "forbidden")
+        denied = require_recent_auth(principal)
+        if denied is not None:
+            return denied
+
+        body = await read_json_body(request)
+        if not isinstance(body, dict):
+            return json_error(400, "invalid_request")
+        unknown = sorted(set(body) - _CRAWLING_ALLOWED_KEYS)
+        missing = sorted(_CRAWLING_REQUIRED_KEYS - set(body))
+        if unknown or missing:
+            return json_error(400, "invalid_request")
+        try:
+            config = public_crawling.parse_public_crawling_config(body)
+        except public_crawling.InvalidPublicCrawlingConfig as exc:
+            return json_error(400, exc.code, detail=str(exc))
+
+        settings = _crawling_settings(request, ctx)
+        sitemap_url = _crawling_sitemap_url(request, ctx, settings)
+
+        def _save() -> dict[str, Any]:
+            from .. import server as _server
+
+            conn = open_db(ctx)
+            try:
+                try:
+                    old_cfg = public_crawling.read_stored_config(conn)
+                    old_detail = old_cfg.to_dict() if old_cfg is not None else None
+                except public_crawling.InvalidPublicCrawlingConfig:
+                    old_detail = None
+                saved = public_crawling.save_public_crawling_config(conn, config, updated_by=actor_id)
+                auth_conn = open_auth_db(ctx)
+                try:
+                    auth_db.record_admin_audit(
+                        auth_conn,
+                        actor_account_id=actor_id,
+                        action="server.crawling.update",
+                        detail={"old": old_detail, "new": saved.to_dict()},
+                    )
+                finally:
+                    auth_conn.close()
+                _server._sitemap_cache.clear()
+                return _server_crawling_state(conn, ctx, settings, sitemap_url=sitemap_url)
+            finally:
+                conn.close()
+
+        return JSONResponse(await asyncio.to_thread(_save), headers={"Cache-Control": "no-store"})
+
+    async def admin_server_crawling_delete(request: Request) -> Response:
+        principal = request_principal(request)
+        actor_id = principal.account_id
+        if not is_admin(principal) or actor_id is None:
+            return not_found()
+        if not same_origin(request):
+            return json_error(403, "forbidden")
+        denied = require_recent_auth(principal)
+        if denied is not None:
+            return denied
+
+        settings = _crawling_settings(request, ctx)
+        sitemap_url = _crawling_sitemap_url(request, ctx, settings)
+
+        def _reset() -> dict[str, Any]:
+            from .. import server as _server
+
+            conn = open_db(ctx)
+            try:
+                try:
+                    old_cfg = public_crawling.read_stored_config(conn)
+                    old_detail = old_cfg.to_dict() if old_cfg is not None else None
+                except public_crawling.InvalidPublicCrawlingConfig:
+                    old_detail = None
+                deleted = public_crawling.reset_public_crawling_config(conn)
+                auth_conn = open_auth_db(ctx)
+                try:
+                    auth_db.record_admin_audit(
+                        auth_conn,
+                        actor_account_id=actor_id,
+                        action="server.crawling.reset",
+                        detail={"old": old_detail, "deleted": deleted},
+                    )
+                finally:
+                    auth_conn.close()
+                _server._sitemap_cache.clear()
+                return _server_crawling_state(conn, ctx, settings, sitemap_url=sitemap_url)
+            finally:
+                conn.close()
+
+        return JSONResponse(await asyncio.to_thread(_reset), headers={"Cache-Control": "no-store"})
+
     return [
         Route(ADMIN_SERVER_LANGUAGES_PATH, admin_server_languages_put, methods=["PUT"]),
         Route(ADMIN_SERVER_LOG_RETENTION_PATH, admin_server_log_retention_put, methods=["PUT"]),
+        Route(ADMIN_SERVER_CRAWLING_PATH, admin_server_crawling_get, methods=["GET"]),
+        Route(ADMIN_SERVER_CRAWLING_PATH, admin_server_crawling_put, methods=["PUT"]),
+        Route(ADMIN_SERVER_CRAWLING_PATH, admin_server_crawling_delete, methods=["DELETE"]),
         Route(ADMIN_SERVER_TIER_PATH, admin_server_tier_get, methods=["GET"]),
         Route(ADMIN_SERVER_TIER_PATH, admin_server_tier_put, methods=["PUT"]),
         Route(ADMIN_SERVER_PATH, admin_server_page, methods=["GET"]),

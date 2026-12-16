@@ -82,7 +82,7 @@ SYSTEM = {
     "/invite/{code}",
     # The public account directory, in both modes (KNOWLEDGE_FEDERATION_DESIGN.md Section 8.3 rule 2)
     "/directory", "/tags/{tag}", "/about",
-    "/admin/server", "/api/admin/server", "/api/admin/server/mode", "/api/admin/server/invites", "/api/admin/server/languages", "/api/admin/server/log-retention",
+    "/admin/server", "/api/admin/server", "/api/admin/server/mode", "/api/admin/server/invites", "/api/admin/server/languages", "/api/admin/server/log-retention", "/api/admin/server/crawling",
     "/api/admin/server-tier", "/api/admin/federation", "/api/admin/federation/reading", "/admin/federation",
     # The known servers and their moderation rules (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 10, unit FS7)
     "/api/admin/federation/servers", "/api/admin/federation/servers/{domain}", "/api/admin/federation/servers/{domain}/moderation", "/api/admin/federation/servers/{domain}/delivery-restart", "/api/admin/federation/servers/{domain}/read", "/api/admin/federation/servers/{domain}/purge",
@@ -142,6 +142,7 @@ ADMIN_KEYS = {
     ("POST", "/api/admin/server/invites"),
     ("PUT", "/api/admin/server/languages"),
     ("PUT", "/api/admin/server/log-retention"),
+    *((m, "/api/admin/server/crawling") for m in ("GET", "HEAD", "PUT", "DELETE")),
     # LABORATORY_DESIGN.md: the laboratory area and its API.
     *((m, p) for p in ("/laboratory", "/laboratory/measurements", "/laboratory/shadows", "/api/admin/laboratory/runs", "/api/admin/laboratory/runs/{run_id}") for m in ("GET", "HEAD")),
     ("DELETE", "/api/admin/laboratory/runs/{run_id}"),
