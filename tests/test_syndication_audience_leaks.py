@@ -87,10 +87,20 @@ def test_authoring_kb_targets_visibility_ceilings_and_quotes_boosts(internal) ->
         assert tc.post(federation_notes.FEDERATION_NOTES_API_PATH, headers=bob_headers, json={"content": "Intrusion", "visibility": "kb", "target_kb_number": str(kb_num)}).status_code == 403
 
         # Invalid visibility, missing direct recipients, and non-member @mention on local KB are refused.
-        assert tc.post(federation_notes.FEDERATION_NOTES_API_PATH, headers=alice_headers, json={"content": "Bad vis", "visibility": "unlisted"}).status_code == 422
+        assert tc.post(federation_notes.FEDERATION_NOTES_API_PATH, headers=alice_headers, json={"content": "Bad vis", "visibility": "bogus"}).status_code == 422
         assert tc.post(federation_notes.FEDERATION_NOTES_API_PATH, headers=alice_headers, json={"content": "No recips", "visibility": "direct"}).status_code == 422
         non_member = tc.post(federation_notes.FEDERATION_NOTES_API_PATH, headers=alice_headers, json={"content": "@bob_member@claire.example.com secret", "visibility": "kb", "target_kb_number": str(kb_num)})
         assert non_member.status_code == 422 and non_member.json()["error"] == "non_member_mention"
+
+        # Unlisted note succeeds, can be quoted and boosted, cannot be replied to as public, and is excluded from /tags.
+        unl = tc.post(federation_notes.FEDERATION_NOTES_API_PATH, headers=alice_headers, json={"content": "Unlisted #unlistedonly", "visibility": "unlisted"})
+        assert unl.status_code == 201 and unl.json()["note"]["visibility"] == "unlisted"
+        unl_item_id = unl.json()["item_id"]
+        assert tc.post(federation_notes.FEDERATION_NOTES_API_PATH, headers=alice_headers, json={"content": "Widen unlisted", "in_reply_to": unl_item_id, "visibility": "public"}).status_code == 422
+        assert tc.post(federation_notes.FEDERATION_NOTES_API_PATH, headers=alice_headers, json={"content": "Unlisted reply", "in_reply_to": unl_item_id, "visibility": "unlisted"}).status_code == 201
+        assert tc.post(federation_notes.FEDERATION_NOTES_API_PATH, headers=alice_headers, json={"content": "Quoting unlisted", "quote_of": unl_item_id}).status_code == 201
+        assert tc.post(f"{federation_account_routes.FEDERATION_TIMELINE_API_PATH}/{unl_item_id}/boost", headers=alice_headers).status_code == 200
+        assert "Unlisted #unlistedonly" not in tc.get("/tags/unlistedonly").text
 
         # Create followers, direct, and KB notes cleanly.
         fol = tc.post(federation_notes.FEDERATION_NOTES_API_PATH, headers=alice_headers, json={"content": "Followers #hidden_tag", "visibility": "followers"})

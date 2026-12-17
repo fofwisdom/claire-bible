@@ -139,7 +139,7 @@ function withDefaultProfile(event: Record<string, unknown>, handle: string): Rec
     ...event,
     actor: {
       ...actor,
-      profile: { handle, name: null, actor_type: "Person", url: null, icon: null, image: null, locked: false, indexable: false },
+      profile: { handle, name: null, actor_type: "Person", url: null, icon: null, image: null, locked: false, indexable: false, gateways: [] },
     },
   };
 }
@@ -350,7 +350,7 @@ Deno.test("verifyQuoteAuthorization and normalObject verify remote QuoteAuthoriz
   // 1. Valid remote QuoteAuthorization verifies as true.
   const validPost = baseNote({ quoteAuthorization: new URL(validAuthId) });
   assert.equal(await verifyQuoteAuthorization(validPost, quoteTarget, { documentLoader }), true);
-  const author = { iri: CAROL, name: "Carol", handle: "@carol@remote.example" };
+  const author = { iri: CAROL, name: "Carol", handle: "@carol@remote.example", gateways: [] };
   const normalValid = await normalObject(validPost, author, { documentLoader });
   assert.ok(typeof normalValid !== "string");
   assert.equal(normalValid.quote, quoteTarget);

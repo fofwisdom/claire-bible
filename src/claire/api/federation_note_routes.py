@@ -104,7 +104,7 @@ class NoteRecord(_Sealed):
     poll: PollData | None = None
     portable_did: str | None = None
     portable_path: str | None = None
-    visibility: Literal["public", "followers", "direct", "kb"] = "public"
+    visibility: Literal["public", "unlisted", "followers", "direct", "kb"] = "public"
     target_kb_iri: str | None = Field(default=None, max_length=_MAX_IRI_LENGTH)
     direct_recipients: list[str] = Field(default_factory=list)
     kb_recipients: list[str] = Field(default_factory=list)
@@ -156,7 +156,7 @@ class InteractionAckRequest(_Sealed):
     mentions: list[ResolvedMention] = Field(max_length=note_text.NOTE_MAX_MENTIONS)
 
 
-def note_record(note: notes_store.Note, *, actor_public_id: str, origin: str, url: str | None, likes: int, shares: int, poll_override: dict[str, Any] | None = None, portable_did: str | None = None, portable_path: str | None = None, visibility: Literal["public", "followers", "direct", "kb"] | None = None, target_kb_iri: str | None = None, direct_recipients: list[str] | tuple[str, ...] | None = None, kb_recipients: list[str] | tuple[str, ...] = (), kb_relay_inbox: str | None = None, translations: list[PublishedTranslation] | tuple[PublishedTranslation, ...] = ()) -> NoteRecord:
+def note_record(note: notes_store.Note, *, actor_public_id: str, origin: str, url: str | None, likes: int, shares: int, poll_override: dict[str, Any] | None = None, portable_did: str | None = None, portable_path: str | None = None, visibility: Literal["public", "unlisted", "followers", "direct", "kb"] | None = None, target_kb_iri: str | None = None, direct_recipients: list[str] | tuple[str, ...] | None = None, kb_recipients: list[str] | tuple[str, ...] = (), kb_relay_inbox: str | None = None, translations: list[PublishedTranslation] | tuple[PublishedTranslation, ...] = ()) -> NoteRecord:
     attachments = [
         NoteAttachment(
             url=str(a["url"]),
@@ -284,12 +284,12 @@ def note_internal_routes(settings: Any, *, now: Callable[[], float], origin: Cal
         actor_public_id = str(actor_account.public_id)
         portable_did = actor_account.portable_did
         portable_path = (found.portable_path or portable.default_portable_object_path(found.public_id)) if portable_did else None
-        token = permalinks.ensure_note_token(settings.db_file, found.public_id, found.account_id) if found.visibility == "public" else None
+        token = permalinks.ensure_note_token(settings.db_file, found.public_id, found.account_id) if found.visibility in ("public", "unlisted") else None
         kb_recipients: list[str] = []
         kb_relay_inbox: str | None = None
         translations: list[PublishedTranslation] = []
         canonical_origin = origin()
-        if found.visibility in ("kb", "public"):
+        if found.visibility in ("kb", "public", "unlisted"):
             store = open_store()
             client2 = open_client()
             try:

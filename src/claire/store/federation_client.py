@@ -625,7 +625,7 @@ def _item_values(item: dict[str, Any]) -> dict[str, Any]:
         "published_at": item.get("published_at"),
         "updated_at": item.get("updated_at"),
         "poll_json": None if item.get("poll") is None else json.dumps(item["poll"], ensure_ascii=False, sort_keys=True),
-        "visibility": item.get("visibility") if item.get("visibility") in ("public", "followers", "direct", "kb") else "public",
+        "visibility": item.get("visibility") if item.get("visibility") in ("public", "unlisted", "followers", "direct", "kb") else "public",
         "target_kb_iri": item.get("target_kb_iri"),
         "direct_recipients_json": json.dumps(list(item.get("direct_recipients") or []), ensure_ascii=False),
     }
@@ -706,7 +706,7 @@ def remove_object_reaction(conn: sqlite3.Connection, *, object_public_id: int, k
 
 def received_reply_iris(conn: sqlite3.Connection, object_iri: str, *, public_only: bool = True) -> list[str]:
     """The addresses of the received posts that are replies to ``object_iri``, each one time, in the order of receipt (phase E6, the ``replies`` collection of an own object). Each stored post is public (Section 6.2); more than one account can have the same post."""
-    vis = " AND visibility='public'" if public_only else ""
+    vis = " AND visibility IN ('public', 'unlisted')" if public_only else ""
     return [str(row[0]) for row in conn.execute(f"SELECT object_iri FROM federation_timeline_items WHERE in_reply_to_iri=?{vis} GROUP BY object_iri ORDER BY MIN(id)", (object_iri,)).fetchall()]
 
 
@@ -789,7 +789,7 @@ class TimelineItem:
 def _timeline_item(row: sqlite3.Row | tuple) -> TimelineItem:
     v = tuple(row)
     raw_vis = v[30] if len(v) > 30 else "public"
-    vis = str(raw_vis) if raw_vis in ("public", "followers", "direct", "kb") else "public"
+    vis = str(raw_vis) if raw_vis in ("public", "unlisted", "followers", "direct", "kb") else "public"
     raw_kb_iri = v[31] if len(v) > 31 else None
     raw_direct = v[32] if len(v) > 32 else None
     return TimelineItem(
@@ -819,7 +819,7 @@ def list_timeline(conn: sqlite3.Connection, account_id: int, *, limit: int, max_
     """
     if limit < 1:
         raise ValueError("limit must be more than 0")
-    if visibility is not None and visibility not in ("public", "followers", "direct", "kb"):
+    if visibility is not None and visibility not in ("public", "unlisted", "followers", "direct", "kb"):
         raise ValueError(f"unknown visibility filter: {visibility!r}")
     cursor = ""
     params: list[Any] = [account_id]
@@ -846,7 +846,7 @@ def list_author_items(conn: sqlite3.Connection, account_id: int, author_iri: str
     """The items of one author for the account, also the items outside the home stream (the posts of the fill after a follow, DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.13 rule 6), newest first by ``published``."""
     if limit < 1:
         raise ValueError("limit must be more than 0")
-    vis = " AND visibility='public'" if public_only else (" AND visibility!='kb'" if exclude_kb else "")
+    vis = " AND visibility IN ('public', 'unlisted')" if public_only else (" AND visibility!='kb'" if exclude_kb else "")
     rows = conn.execute(f"SELECT {_TIMELINE_COLUMNS} FROM federation_timeline_items WHERE account_id=? AND author_iri=? AND announced_by_iri IS NULL{vis} ORDER BY COALESCE(published_at, received_at) DESC, id DESC LIMIT ?", (account_id, author_iri, limit)).fetchall()
     return [_timeline_item(r) for r in rows]
 

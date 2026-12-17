@@ -20,7 +20,7 @@ import logging
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 from urllib.parse import urlsplit
@@ -57,6 +57,7 @@ from ..store import federation_actors as actors_store
 from ..store import federation_blocks as blocks_store
 from ..store import federation_client as client_store
 from ..store import federation_fills as fills_store
+from ..store import federation_media as media_records
 from ..store import federation_media_uploads as uploads_store
 from ..store import federation_profile_media as profile_media_store
 from ..store import federation_reports as reports_store
@@ -138,7 +139,7 @@ __all__ = [
 ]
 
 # ``major.minor``. Claire refuses a sidecar that has a different major version.
-CONTRACT_VERSION = "1.41"
+CONTRACT_VERSION = "1.42"
 SOFTWARE_NAME = "claire-bible"
 HEARTBEAT_FILE = Path("run") / "federation_heartbeat.json"
 SERVER_ACTOR_ID = "server"
@@ -473,6 +474,7 @@ class InboxActorProfile(_Sealed):
     image: str | None = Field(default=None, min_length=1, max_length=_MAX_IRI_LENGTH)
     locked: bool | None = None
     indexable: bool | None = None
+    gateways: list[str] = Field(default_factory=list, max_length=16)
 
 
 class InboxActor(_Sealed):
@@ -694,6 +696,7 @@ class ResolvedActor(_Sealed):
     image: str | None = Field(default=None, min_length=1, max_length=_MAX_IRI_LENGTH)
     locked: bool | None = None
     indexable: bool | None = None
+    gateways: list[str] = Field(default_factory=list, max_length=16)
 
 
 class ClientAckRequest(_Sealed):
@@ -726,6 +729,7 @@ class TimelineActor(_Sealed):
     url: str | None = Field(default=None, min_length=1, max_length=_MAX_IRI_LENGTH)
     type: Literal["Person", "Group", "Service", "Application", "Organization"] | None = None
     locked: bool | None = None
+    gateways: list[str] = Field(default_factory=list, max_length=16)
 
     @model_serializer(mode="wrap")
     def _serialize_compact(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -813,8 +817,8 @@ class TimelineObject(_Sealed):
     quote_authorized: bool | None
     # Contract 1.35 (unit FNU2d): Question poll data, or ``None`` for non-poll objects.
     poll: PollData | None = None
-    # Contract 1.41 (unit FNU6): audience visibility and inbound FEP-22cd / langmap translations.
-    visibility: Literal["public", "followers", "direct", "kb"] = "public"
+    # Contract 1.42: audience visibility (including ``unlisted``) and inbound FEP-22cd / langmap translations.
+    visibility: Literal["public", "unlisted", "followers", "direct", "kb"] = "public"
     target_kb_iri: str | None = Field(default=None, max_length=_MAX_IRI_LENGTH)
     direct_recipients: list[Annotated[str, Field(min_length=1, max_length=_MAX_IRI_LENGTH)]] = Field(default_factory=list, max_length=64)
     translations: list[ReceivedTranslation] = Field(default_factory=list, max_length=16)
@@ -1895,7 +1899,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             note = notes_store.get_note(client, public_id)
         finally:
             client.close()
-        return None if note is None or note.deleted_at is not None or note.visibility != "public" else note.account_id
+        return None if note is None or note.deleted_at is not None or note.visibility not in ("public", "unlisted") else note.account_id
 
     async def inbox_event(request: Request) -> Response:
         try:
@@ -2025,7 +2029,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
 
     def _timeline_reply_forwards(store: accounts_store.AccountStore, client: Any, origin: str, event: TimelineEventRequest, obj: TimelineObject, actor_ids: list[int]) -> list[str]:
         """Return active local actor public IDs that should forward this public reply ``Create`` to followers (FN7c)."""
-        if event.type != "Create" or not obj.in_reply_to or obj.visibility != "public":
+        if event.type != "Create" or not obj.in_reply_to or obj.visibility not in ("public", "unlisted"):
             return []
 
         def _public_local_owner(object_iri: str) -> int | None:
@@ -2121,7 +2125,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             return answer("accepted", None, removed) if removed else answer("ignored", "no_item")
 
         obj = event.object
-        if event.type == "Announce" and (event.public is not True or (obj is not None and obj.visibility != "public")):
+        if event.type == "Announce" and (event.public is not True or (obj is not None and obj.visibility not in ("public", "unlisted"))):
             return answer("ignored", "not_public")
         if obj is None:
             if event.public is not True:
@@ -2130,9 +2134,9 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             return answer("rejected", "invalid_object")
         if obj.object_iri != event.object_iri:
             return answer("rejected", "invalid_object")
-        if event.public is True and obj.visibility != "public":
+        if event.public is True and obj.visibility not in ("public", "unlisted"):
             return answer("rejected", "invalid_object")
-        if event.public is False and obj.visibility == "public":
+        if event.public is False and obj.visibility in ("public", "unlisted"):
             removed = (client_store.delete_timeline_items(client, event.object_iri, actor_iri) + opinions_store.delete_opinion(client, event.object_iri, actor_iri)) if event.type == "Update" else 0
             return answer("ignored", "not_public", removed)
 
@@ -2151,7 +2155,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         item = obj.model_dump(mode="json")
         actor_ids = _actor_account_ids(store)
         blocked_accounts = blocks_store.blocked_account_ids(client, [actor_iri, obj.author.iri], actor_ids)
-        is_public = obj.visibility == "public"
+        is_public = obj.visibility in ("public", "unlisted")
 
         if is_public:
             eligible_set = set(client_store.accounts_following_actor(client, actor_iri, actor_ids))
@@ -2208,6 +2212,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             changed = timeline_changed or opinion_changed
             if changed:
                 _upsert_timeline_actor(client, obj.author, now_ts=when)
+                _register_hashlink_gateways(client, _object_hashlink_urls(obj), obj.author.gateways, now_ts=when)
                 if is_public:
                     translations_store.put_remote_batch(client, "public", obj.object_iri, sanitized_translations, now=when, prune=True)
                 else:
@@ -2226,9 +2231,10 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         if not accounts:
             if delivered_opinions:
                 _upsert_timeline_actor(client, obj.author, now_ts=when)
+                _register_hashlink_gateways(client, _object_hashlink_urls(obj), obj.author.gateways, now_ts=when)
                 translations_store.put_remote_batch(client, "public", obj.object_iri, sanitized_translations, now=when, prune=True)
                 return answer("accepted", None, delivered_opinions, forwards=_timeline_reply_forwards(store, client, origin, event, obj, actor_ids))
-            return answer("ignored", "not_followed" if obj.visibility in ("public", "followers") else "not_public")
+            return answer("ignored", "not_followed" if obj.visibility in ("public", "unlisted", "followers") else "not_public")
         rate = int(client_store.get_reading_settings(conn)["mention_rate_per_hour"])
         author_host = _peer_host(conn, obj.author.iri, origin)
         announced_by = None
@@ -2241,7 +2247,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         for parent in event.parents:
             if parent.object_iri != expected or _object_refusal(conn, origin, parent) is not None:
                 break
-            if parent.visibility != "public" and not (obj.visibility == "kb" and parent.visibility == "kb" and parent.target_kb_iri and obj.target_kb_iri and portable.same_actor_id(parent.target_kb_iri, obj.target_kb_iri, conn=conn, origin=origin)):
+            if parent.visibility not in ("public", "unlisted") and not (obj.visibility == "kb" and parent.visibility == "kb" and parent.target_kb_iri and obj.target_kb_iri and portable.same_actor_id(parent.target_kb_iri, obj.target_kb_iri, conn=conn, origin=origin)):
                 break
             parents.append(parent)
             expected = parent.in_reply_to
@@ -2253,7 +2259,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         stored_accounts: list[int] = []
         for account_id in accounts:
             mention = account_id in mentioned or obj.visibility == "direct"
-            if mention and obj.visibility in ("public", "followers") and account_id not in followers:
+            if mention and obj.visibility in ("public", "unlisted", "followers") and account_id not in followers:
                 # Section 6.6 rule 6: the limit applies to the items that only the mention brings, for each remote domain and account.
                 recent = client_store.recent_mention_authors(client, account_id, since=when - MENTION_RATE_WINDOW_SECONDS)
                 if sum(1 for author in recent if _peer_host(conn, author, origin) == author_host) >= rate:
@@ -2280,8 +2286,9 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                     break
                 client_store.upsert_timeline_item(client, account_id=account_id, item=parent.model_dump(mode="json"), announced_by=None, in_timeline=False, now=when)
                 _upsert_timeline_actor(client, parent.author, now_ts=when)
+                _register_hashlink_gateways(client, _object_hashlink_urls(parent), parent.author.gateways, now_ts=when)
                 if parent.translations:
-                    p_scope = translations_store.scope_key_for(is_public=(parent.visibility == "public"), account_id=account_id)
+                    p_scope = translations_store.scope_key_for(is_public=(parent.visibility in ("public", "unlisted")), account_id=account_id)
                     translations_store.put_remote_batch(client, p_scope, parent.object_iri, _sanitize_received_translations(parent.translations), now=when, prune=True)
         if stored_accounts or delivered_opinions:
             if is_public:
@@ -2298,6 +2305,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                     )
         if made or delivered_opinions:
             _upsert_timeline_actor(client, obj.author, now_ts=when)
+            _register_hashlink_gateways(client, _object_hashlink_urls(obj), obj.author.gateways, now_ts=when)
             if event.announced_by is not None:
                 _upsert_timeline_actor(client, event.announced_by, now_ts=when)
         if new_mentions:
@@ -2446,10 +2454,34 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
     def _has_remote_actors_table(client: Any) -> bool:
         return client.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='federation_remote_actors'").fetchone() is not None
 
+    def _has_media_cache_table(client: Any) -> bool:
+        return client.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='federation_media_cache'").fetchone() is not None
+
+    def _register_hashlink_gateways(client: Any, urls: Sequence[str | None], gateways: Sequence[str], *, now_ts: float) -> None:
+        if not gateways or not _has_media_cache_table(client):
+            return
+        hl_urls = list(dict.fromkeys(u for u in urls if isinstance(u, str) and portable.extract_hashlink_digest(u) is not None))
+        if not hl_urls:
+            return
+        media_records.register_urls(client, hl_urls, now=now_ts, fallback_gateways_by_url={u: gateways for u in hl_urls})
+
+    def _object_hashlink_urls(obj: TimelineObject) -> list[str]:
+        urls: list[str] = []
+        if obj.author.icon:
+            urls.append(obj.author.icon)
+        for att in obj.attachments:
+            if att.url:
+                urls.append(att.url)
+            if att.poster_url:
+                urls.append(att.poster_url)
+        urls.extend(media_records.content_image_urls(obj.content_html))
+        return [u for u in dict.fromkeys(urls) if portable.extract_hashlink_digest(u) is not None]
+
     def _upsert_inbox_actor(client: Any, actor: InboxActor, *, now_ts: float) -> None:
         if not _has_remote_actors_table(client):
             return
         prof = actor.profile
+        gateways = prof.gateways if prof is not None else None
         actors_store.upsert_remote_actor(
             client,
             actor.iri,
@@ -2463,9 +2495,12 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             indexable=prof.indexable if prof is not None else None,
             inbox_iri=actor.inbox,
             shared_inbox_iri=actor.shared_inbox,
+            gateways=gateways,
             full_fetch=False,
             now=now_ts,
         )
+        if prof is not None:
+            _register_hashlink_gateways(client, [prof.icon, prof.image], prof.gateways, now_ts=now_ts)
 
     def _upsert_timeline_actor(client: Any, actor: TimelineActor, *, now_ts: float) -> None:
         if not _has_remote_actors_table(client):
@@ -2479,9 +2514,11 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             url=actor.url,
             icon_url=actor.icon,
             locked=actor.locked,
+            gateways=actor.gateways,
             full_fetch=False,
             now=now_ts,
         )
+        _register_hashlink_gateways(client, [actor.icon], actor.gateways, now_ts=now_ts)
 
     def _client() -> Any:
         return client_db.connect_client_existing(client_db.client_db_path(settings.db_file))
@@ -2713,11 +2750,13 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                     return refuse("context_fetch_off")
                 # The same rules as for a ``Create`` (Section 6.2): a permitted remote address, no blocked domain for the author and the object host, and the size limits. The limit of one task applies to each request.
                 # The severity ``limit``: a context item of an author that the account does not follow is not stored (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.3).
-                permitted_objs = [obj for obj in body.objects[: int(reading["context_max_items"])] if obj.visibility == "public" and _object_refusal(store.conn, origin, obj) is None and not moderation.limit_hides(store.conn, client, account_id=task.account_id, author_iri=obj.author.iri)]
+                permitted_objs = [obj for obj in body.objects[: int(reading["context_max_items"])] if obj.visibility in ("public", "unlisted") and _object_refusal(store.conn, origin, obj) is None and not moderation.limit_hides(store.conn, client, account_id=task.account_id, author_iri=obj.author.iri)]
                 permitted = [obj.model_dump(mode="json") for obj in permitted_objs]
                 stored, linked = client_store.store_context_objects(client, account_id=task.account_id, item_id=task.ref_id, objects=permitted, now=now())
+                when_ctx = now()
                 for obj in permitted_objs:
-                    _upsert_timeline_actor(client, obj.author, now_ts=now())
+                    _upsert_timeline_actor(client, obj.author, now_ts=when_ctx)
+                    _register_hashlink_gateways(client, _object_hashlink_urls(obj), obj.author.gateways, now_ts=when_ctx)
                 client.commit()
                 return ContextObjectsResponse(decision="accepted", reason=None, stored=stored, refused=len(body.objects) - linked)
             finally:
@@ -2889,7 +2928,15 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             objects = federation_store.list_objects(store.conn, account.id, limit=10, public_themes_only=True)
         finally:
             store.conn.close()
-        items = [FeaturedItem(kind="object", id=str(row.public_id)) for row in objects]
+        pinned_notes: list[notes_store.Note] = []
+        if client_db.client_db_path(settings.db_file).is_file():
+            client = _client()
+            try:
+                pinned_notes = notes_store.list_pinned_notes(client, account.id)
+            finally:
+                client.close()
+        items = [FeaturedItem(kind="note", id=str(note.public_id)) for note in pinned_notes]
+        items.extend(FeaturedItem(kind="object", id=str(row.public_id)) for row in objects)
         return _json(ActorFeaturedResponse(public_id=str(account.public_id), total=len(items), items=items))
 
     def actor_featured_tags(request: Request) -> Response:
@@ -3115,9 +3162,22 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             up = uploads_store.find_public_upload_by_digest(client, digest, active_account_ids=actor_ids)
             if up is not None and up.store_key and up.media_type:
                 return up.store_key, up.media_type
+            placeholders = ",".join("?" * len(actor_ids))
+            unlisted_up = client.execute(
+                f"SELECT u.store_key, u.media_type FROM federation_media_uploads u JOIN federation_notes n ON n.public_id = u.note_public_id WHERE u.digest_multibase=? AND u.status='ready' AND u.store_key IS NOT NULL AND u.media_type IS NOT NULL AND u.note_public_id IS NOT NULL AND n.deleted_at IS NULL AND n.visibility='unlisted' AND u.account_id IN ({placeholders}) ORDER BY u.id LIMIT 1",
+                (digest, *sorted(actor_ids)),
+            ).fetchone()
+            if unlisted_up is not None:
+                return str(unlisted_up["store_key"]), str(unlisted_up["media_type"])
             poster_up = uploads_store.find_public_upload_by_poster_digest(client, digest, active_account_ids=actor_ids)
             if poster_up is not None and poster_up.poster_key:
                 return poster_up.poster_key, "image/jpeg"
+            unlisted_poster = client.execute(
+                f"SELECT u.poster_key FROM federation_media_uploads u JOIN federation_notes n ON n.public_id = u.note_public_id WHERE u.poster_digest_multibase=? AND u.status='ready' AND u.poster_key IS NOT NULL AND u.note_public_id IS NOT NULL AND n.deleted_at IS NULL AND n.visibility='unlisted' AND u.account_id IN ({placeholders}) ORDER BY u.id LIMIT 1",
+                (digest, *sorted(actor_ids)),
+            ).fetchone()
+            if unlisted_poster is not None:
+                return str(unlisted_poster["poster_key"]), "image/jpeg"
         finally:
             client.close()
         return None
@@ -3208,7 +3268,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                 note = notes_store.get_note(client, public_id)
                 if note is None or note.deleted_at is not None or note.account_id not in actor_ids:
                     return AuthorizeObjectResponse(allowed=False, public=False)
-                if note.visibility == "public":
+                if note.visibility in ("public", "unlisted"):
                     return AuthorizeObjectResponse(allowed=True, public=True)
                 signer = body.signer_actor_iri
                 if not signer:
@@ -3335,6 +3395,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                         client_store.upsert_timeline_item(client, account_id=aid, item=item, announced_by=None, in_timeline=True, now=when)
                 if target_accounts:
                     _upsert_timeline_actor(client, obj.author, now_ts=when)
+                    _register_hashlink_gateways(client, _object_hashlink_urls(obj), obj.author.gateways, now_ts=when)
                 client.commit()
                 return KbInboxEventResponse(accepted=True, relay_recipients=relay_recipients)
             finally:

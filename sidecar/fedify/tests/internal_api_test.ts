@@ -326,7 +326,7 @@ Deno.test("quote tasks, the quoting note, authorizations, and quote events agree
 
 Deno.test("a server error is an error, not an absent actor", async () => {
   const { api, fake } = client();
-  assert.equal(CONTRACT_VERSION, "1.41");
+  assert.equal(CONTRACT_VERSION, "1.42");
   const authzFx = fixture("authorize_object");
   const authzReq = authzFx.request.body as { object_public_id: string; signer_actor_iri: string };
   assert.deepEqual(await api.authorizeObject(authzReq.object_public_id, authzReq.signer_actor_iri), authzFx.response);
@@ -405,4 +405,14 @@ Deno.test("hashlinkMedia signs GET/HEAD/Range requests and handles 200, 206, 404
     { method: "GET", path: `/internal/federation/v1/hashlink/${digest}`, range: "bytes=0-1" },
     { method: "HEAD", path: `/internal/federation/v1/hashlink/${digest}`, range: null },
   ]);
+});
+
+Deno.test("Contract 1.42 accepts unlisted note visibility and exports version 1.42", async () => {
+  assert.equal(CONTRACT_VERSION, "1.42");
+  const { api, fake } = client();
+  const unlistedNote = { ...fixture("note").response, visibility: "unlisted" };
+  fake.overrides.set(`GET ${fixture("note").request.path}`, { status: 200, response: unlistedNote });
+  const record = await api.note("816412345678901240");
+  assert.equal(record?.state, "found");
+  if (record?.state === "found") assert.equal(record.record.visibility, "unlisted");
 });

@@ -74,14 +74,14 @@ function withActorProfile(event: Record<string, unknown>, handle: string): Recor
     ...event,
     actor: {
       ...actor,
-      profile: { handle, name: null, actor_type: "Person", url: null, icon: null, image: null, locked: false, indexable: false },
+      profile: { handle, name: null, actor_type: "Person", url: null, icon: null, image: null, locked: false, indexable: false, gateways: [] },
     },
   };
 }
 
 function withTimelineActorDefaults(actor: unknown): unknown {
   if (typeof actor !== "object" || actor === null) return actor;
-  return { ...(actor as Record<string, unknown>), icon: null, url: null, type: "Person", locked: false };
+  return { ...(actor as Record<string, unknown>), icon: null, url: null, type: "Person", locked: false, gateways: [] };
 }
 
 function withTimelineProfiles(event: Record<string, unknown>, handle: string): Record<string, unknown> {
@@ -555,7 +555,7 @@ Deno.test("inbound Create(Note) poll votes target local Question and route to /i
         iri: BOB,
         inbox: `${BOB}/inbox`,
         shared_inbox: "https://remote.example/inbox",
-        profile: { handle: "@bob@remote.example", name: null, actor_type: "Person", url: null, icon: null, image: null, locked: false, indexable: false },
+        profile: { handle: "@bob@remote.example", name: null, actor_type: "Person", url: null, icon: null, image: null, locked: false, indexable: false, gateways: [] },
       },
       object_iri: "https://remote.example/votes/bob-1",
       target_iri: localPoll,
@@ -669,7 +669,7 @@ Deno.test("the language of a remote object comes from contentMap also with a pla
     const post = await Note.fromJsonLd(document);
     assert.equal(postLanguage(post), expected, label);
     // The normal form for Claire has the same language.
-    const normal = await normalObject(post, { iri: DAN, name: null, handle: null }, {});
+    const normal = await normalObject(post, { iri: DAN, name: null, handle: null, gateways: [] }, {});
     assert.ok(typeof normal === "object", label);
     assert.equal(normal.language, expected, label);
   }
@@ -706,7 +706,120 @@ Deno.test("rich actor metadata (icon, url, type, locked) is extracted onto Timel
       url: "https://remote.example/@dan",
       type: "Person",
       locked: true,
+      gateways: [],
     });
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("inbound unlisted classification distinguishes to vs cc Public collection and propagates actor gateways onto ActorProfileSummary and TimelineActor", async () => {
+  const { fake, sidecar, add, objects, restore } = setup();
+  try {
+    const edKeys = await generateCryptoKeyPair("Ed25519");
+    const didKey = await didKeyMaterialFromPair(edKeys.privateKey, edKeys.publicKey);
+    const portableDanId = `https://gw1.example/.well-known/apgateway/${didKey.did}/ap/actors/dan`;
+    const loader = (await sidecar.createContext()).contextLoader;
+    const portableDan = await signObject(
+      new Person({
+        id: new URL(portableDanId),
+        preferredUsername: "dan",
+        name: "Portable Dan",
+        inbox: new URL(`${portableDanId}/inbox`),
+        followers: new URL(`${portableDanId}/followers`),
+        endpoints: new Endpoints({ sharedInbox: new URL("https://gw1.example/inbox") }),
+        gateways: [new URL("https://gw1.example/"), new URL("https://gw2.example")],
+        publicKey: new CryptographicKey({ id: new URL(`${portableDanId}#main-key`), owner: new URL(portableDanId), publicKey: remoteKeys.publicKey }),
+        assertionMethod: new Multikey({ id: didKey.verificationMethod, controller: new URL(portableDanId), publicKey: didKey.publicKey }),
+      }),
+      didKey.privateKey,
+      didKey.verificationMethod,
+    );
+    objects.set(portableDanId, await portableDan.toJsonLd());
+    fake.followed.add(portableDanId);
+    fake.timelineDecision = { decision: "accepted", reason: null, items: 1, notices: [], forward_actor_public_ids: [] };
+
+    // 1. Unlisted Create (to=followers, cc=[Public]) classifies as visibility="unlisted" with public=true and carries actor gateways.
+    const unlistedId = `https://gw1.example/.well-known/apgateway/${didKey.did}/ap/objects/501`;
+    const unlistedNote = await signIfPortable(
+      new Note({
+        id: new URL(unlistedId),
+        attribution: new URL(portableDanId),
+        content: "<p>Quietly public</p>",
+        to: new URL(`${portableDanId}/followers`),
+        cc: PUBLIC_COLLECTION,
+      }),
+      didKey,
+      loader,
+    );
+    objects.set(unlistedId, await unlistedNote.toJsonLd({ format: "compact", contextLoader: loader }));
+    const createUnlisted = await signIfPortable(
+      new Create({
+        id: new URL(`${unlistedId}#create`),
+        actor: new URL(portableDanId),
+        object: unlistedNote,
+        to: new URL(`${portableDanId}/followers`),
+        cc: PUBLIC_COLLECTION,
+      }),
+      didKey,
+      loader,
+    );
+    const req1 = await signRequest(
+      new Request(`${ORIGIN}/ap/inbox`, { method: "POST", headers: { "content-type": AS2 }, body: JSON.stringify(await createUnlisted.toJsonLd({ format: "compact", contextLoader: loader })) }),
+      remoteKeys.privateKey,
+      new URL(`${portableDanId}#main-key`),
+    );
+    const res1 = await sidecar.handle(req1);
+    assert.equal(res1.status, 202, JSON.stringify(fake.calls));
+    await res1.body?.cancel();
+    assert.equal(fake.timelineEvents.length, 1);
+    const ev1 = fake.timelineEvents[0] as {
+      public: boolean;
+      actor: { profile: { gateways: string[] } };
+      object: { visibility: string; author: { gateways: string[] } };
+    };
+    assert.equal(ev1.public, true);
+    assert.equal(ev1.object.visibility, "unlisted");
+    assert.deepEqual(ev1.actor.profile.gateways, ["https://gw1.example", "https://gw2.example"]);
+    assert.deepEqual(ev1.object.author.gateways, ["https://gw1.example", "https://gw2.example"]);
+
+    // 2. Announce of an unlisted post sets announced_by.gateways and preserves visibility="unlisted" with public=true.
+    await add(new Note({
+      id: new URL("https://forum.example/notes/502"),
+      attribution: new URL(ERIN),
+      content: "<p>Erin unlisted</p>",
+      to: new URL(`${ERIN}/followers`),
+      cc: PUBLIC_COLLECTION,
+    }));
+    const announce = await signIfPortable(
+      new Announce({
+        id: new URL(`https://gw1.example/.well-known/apgateway/${didKey.did}/ap/actors/dan#announces/502`),
+        actor: new URL(portableDanId),
+        object: new URL("https://forum.example/notes/502"),
+        to: new URL(`${portableDanId}/followers`),
+        cc: PUBLIC_COLLECTION,
+      }),
+      didKey,
+      loader,
+    );
+    const req2 = await signRequest(
+      new Request(`${ORIGIN}/ap/inbox`, { method: "POST", headers: { "content-type": AS2 }, body: JSON.stringify(await announce.toJsonLd({ format: "compact", contextLoader: loader })) }),
+      remoteKeys.privateKey,
+      new URL(`${portableDanId}#main-key`),
+    );
+    const res2 = await sidecar.handle(req2);
+    assert.equal(res2.status, 202);
+    await res2.body?.cancel();
+    assert.equal(fake.timelineEvents.length, 2);
+    const ev2 = fake.timelineEvents[1] as {
+      public: boolean;
+      announced_by: { gateways: string[] };
+      object: { visibility: string; author: { gateways: string[] } };
+    };
+    assert.equal(ev2.public, true);
+    assert.equal(ev2.object.visibility, "unlisted");
+    assert.deepEqual(ev2.announced_by.gateways, ["https://gw1.example", "https://gw2.example"]);
+    assert.deepEqual(ev2.object.author.gateways, []);
   } finally {
     restore();
   }

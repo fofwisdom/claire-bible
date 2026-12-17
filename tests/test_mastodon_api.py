@@ -353,13 +353,16 @@ def test_changes_go_through_the_routes_of_the_federation_client(tmp_path: Path) 
         assert (saved["last_read_id"], saved["version"]) == ("9", 1)
         assert list(tc.get("/api/v1/markers", params={"timeline[]": ["home", "notifications"]}, headers=auth).json()) == ["notifications"]
 
-        # Decision 3: Mastodon API refuses unlisted, kb, or direct without recipients; accepts private -> followers and direct with recipients.
-        assert tc.post("/api/v1/statuses", headers=auth, json={"status": "secret", "visibility": "unlisted"}).status_code == 422
+        # Mastodon API maps public/unlisted/private/direct and refuses unknown visibility (including kb).
+        assert tc.post("/api/v1/statuses", headers=auth, json={"status": "secret", "visibility": "bogus"}).status_code == 422
+        unl = tc.post("/api/v1/statuses", headers=auth, json={"status": "Unlisted hello", "visibility": "unlisted"})
+        assert unl.status_code == 200 and unl.json()["visibility"] == "unlisted"
+        assert tc.delete(f"/api/v1/statuses/{unl.json()['id']}", headers=auth).status_code == 200
         assert tc.post("/api/v1/statuses", headers=auth, json={"status": "secret", "visibility": "kb"}).status_code == 422
         assert tc.post("/api/v1/statuses", headers=auth, json={"status": "secret", "visibility": "direct"}).status_code == 422
         assert tc.post("/api/v1/statuses", params={"scheduled_at": "2030-01-01T00:00:00Z"}, headers=auth, json={"status": "later"}).status_code == 422
         assert tc.post("/api/v1/statuses", headers=auth, json={"status": "x" * 5001}).json() == {"error": "content_too_long"}
-        assert [kind for kind, _target in _tasks(settings, member_id)[5:]] == ["note", "delete_note"]
+        assert [kind for kind, _target in _tasks(settings, member_id)[5:]] == ["note", "delete_note", "note", "delete_note"]
 
         # An edit and a deletion of the own note; a post of another author is not the caller's to delete.
         edited = tc.put(f"/api/v1/statuses/{status['id']}", headers=auth, json={"status": "Changed text", "spoiler_text": ""})
@@ -368,7 +371,7 @@ def test_changes_go_through_the_routes_of_the_federation_client(tmp_path: Path) 
         deleted = tc.delete(f"/api/v1/statuses/{status['id']}", headers=auth)
         assert deleted.status_code == 200 and deleted.json()["text"] == "Changed text"
         assert tc.get(f"/api/v1/statuses/{status['id']}", headers=auth).status_code == 404
-        assert [kind for kind, _target in _tasks(settings, member_id)[7:]] == ["update_note", "delete_note"]
+        assert [kind for kind, _target in _tasks(settings, member_id)[9:]] == ["update_note", "delete_note"]
 
         # A follow of the author of the item, and its end.
         author_id = tc.get(f"/api/v1/statuses/{item_id}", headers=auth).json()["account"]["id"]
@@ -378,7 +381,7 @@ def test_changes_go_through_the_routes_of_the_federation_client(tmp_path: Path) 
         unfollowed = tc.post(f"/api/v1/accounts/{author_id}/unfollow", headers=auth)
         assert unfollowed.status_code == 200 and unfollowed.json()["requested"] is False
         assert tc.get("/api/federation/following", headers={"Cookie": f"claire_session={_session(settings, member_id)}"}).json()["items"] == []
-        assert [kind for kind, _target in _tasks(settings, member_id)[9:]] == ["follow"]
+        assert [kind for kind, _target in _tasks(settings, member_id)[11:]] == ["follow"]
 
         # Decision 3: private -> followers and direct with recipients succeed via Mastodon API.
         priv = tc.post("/api/v1/statuses", headers=auth, json={"status": "For followers", "visibility": "private"})
@@ -451,7 +454,8 @@ def test_mentions_are_the_notifications(tmp_path: Path) -> None:
     with TestClient(_app(settings), base_url=PUBLIC_URL) as tc:
         token, _application = _sign_in(tc, settings, member_id)
         listed = tc.get("/api/v1/notifications", headers=_bearer(token)).json()
-        assert [(n["id"], n["type"], n["status"]["id"], n["account"]["acct"]) for n in listed] == [(str(mention_id), "mention", str(mention_id), "bob@remote.example")]
+        assert [(n["type"], n["status"]["id"], n["account"]["acct"]) for n in listed] == [("mention", str(mention_id), "bob@remote.example")]
+        assert listed[0]["id"].isdigit() and int(listed[0]["id"]) > 0
         assert tc.get("/api/v1/notifications", params={"exclude_types[]": "mention"}, headers=_bearer(token)).json() == []
         # A search text finds the accounts of this server with a public profile. A full handle goes to the fediverse lookup, which has no sidecar in this test: no result, and no error.
         found = tc.get("/api/v2/search", params={"q": "alice", "type": "accounts", "limit": "5"}, headers=_bearer(token)).json()
@@ -530,3 +534,179 @@ def test_apps_registration_enforces_body_cap_daily_cap_and_unused_prune(tmp_path
             assert left == {second["client_id"], third["client_id"]}
         finally:
             conn.close()
+
+
+def test_notifications_all_types_pagination_and_remote_avatars(tmp_path: Path) -> None:
+    """Notifications aggregate mention/favourite/reblog/follow with monotonic cursors, filtering, and proxied remote avatars."""
+    from claire.store import federation as federation_store, federation_actors as actors_store
+
+    settings, member_id = _prepare(tmp_path)
+    mention_id = _remote_item(settings, member_id, 2, mention=True)
+    base_ts = time.time()
+    conn = dbm.connect_existing(settings.db_file)
+    client = client_db.connect_client_existing(client_db.client_db_path(settings.db_file))
+    try:
+        from claire.store import accounts as accounts_store
+
+        acc_store = accounts_store.AccountStore(conn)
+        alice_salt = acc_store.id_salt()
+        own_pid = 916412345678901299
+        client.execute(
+            "INSERT INTO federation_notes (public_id, account_id, content_text, content_html, published_at, updated_at) VALUES (?, ?, 'Mine', '<p>Mine</p>', ?, ?)",
+            (own_pid, member_id, base_ts - 10, base_ts - 10),
+        )
+        client.execute(
+            "INSERT INTO federation_timeline_items (account_id, object_iri, object_type, author_iri, author_json, content_html, received_at, unread) VALUES (?, ?, 'Note', ?, '{}', '<p>Mine</p>', ?, 0)",
+            (member_id, f"{PUBLIC_URL}/ap/objects/{own_pid}", f"{PUBLIC_URL}/ap/actors/{MEMBER_PUBLIC_ID}", base_ts - 10),
+        )
+        # Seed remote actor profiles with icon_url -> expect proxied /media/remote/... avatar URLs.
+        actors_store.upsert_remote_actor(client, "https://remote.example/users/liker", handle="@liker@remote.example", name="Liker", icon_url="https://remote.example/avatars/liker.png", full_fetch=True, now=base_ts)
+        actors_store.upsert_remote_actor(client, "https://remote.example/users/booster", handle="@booster@remote.example", name="Booster", icon_url="https://remote.example/avatars/booster.png", full_fetch=True, now=base_ts)
+        actors_store.upsert_remote_actor(client, "https://remote.example/users/follower", handle="@follower@remote.example", name="Follower", icon_url="https://remote.example/avatars/follower.png", full_fetch=True, now=base_ts)
+        client_store.add_object_reaction(client, object_public_id=own_pid, account_id=member_id, kind="like", actor_iri="https://remote.example/users/liker", activity_iri="https://remote.example/acts/like1", now=base_ts + 1)
+        client_store.add_object_reaction(client, object_public_id=own_pid, account_id=member_id, kind="announce", actor_iri="https://remote.example/users/booster", activity_iri="https://remote.example/acts/boost1", now=base_ts + 2)
+        federation_store.upsert_follower(conn, account_id=member_id, actor_iri="https://remote.example/users/follower", inbox_iri="https://remote.example/users/follower/inbox", shared_inbox_iri=None, salt=alice_salt, now=base_ts + 3)
+        # Adjust mention item received_at so all 4 notifications have distinct monotonic ordering.
+        client.execute("UPDATE federation_timeline_items SET received_at=? WHERE id=?", (base_ts, mention_id))
+        conn.commit()
+        client.commit()
+    finally:
+        client.close()
+        conn.close()
+
+    with TestClient(_app(settings), base_url=PUBLIC_URL) as tc:
+        token, _app_info = _sign_in(tc, settings, member_id)
+        auth = _bearer(token)
+        all_notifs = tc.get("/api/v1/notifications", headers=auth).json()
+        assert [n["type"] for n in all_notifs] == ["follow", "reblog", "favourite", "mention"]
+        ids = [int(n["id"]) for n in all_notifs]
+        assert ids == sorted(ids, reverse=True)
+        for n in all_notifs[:3]:
+            assert "/media/remote/" in n["account"]["avatar"]
+        assert all_notifs[1]["status"]["id"] == all_notifs[2]["status"]["id"]
+        assert "status" not in all_notifs[0]
+
+        assert [n["type"] for n in tc.get("/api/v1/notifications", params=[("types[]", "favourite"), ("types[]", "follow")], headers=auth).json()] == ["follow", "favourite"]
+        assert [n["type"] for n in tc.get("/api/v1/notifications", params=[("exclude_types[]", "follow"), ("exclude_types[]", "mention")], headers=auth).json()] == ["reblog", "favourite"]
+
+        page1 = tc.get("/api/v1/notifications", params={"limit": "2"}, headers=auth).json()
+        assert [n["type"] for n in page1] == ["follow", "reblog"]
+        page2 = tc.get("/api/v1/notifications", params={"limit": "2", "max_id": page1[-1]["id"]}, headers=auth).json()
+        assert [n["type"] for n in page2] == ["favourite", "mention"]
+        newer = tc.get("/api/v1/notifications", params={"min_id": page2[0]["id"], "limit": "2"}, headers=auth).json()
+        assert [n["type"] for n in newer] == ["follow", "reblog"]
+        since_page = tc.get("/api/v1/notifications", params={"since_id": page2[0]["id"]}, headers=auth).json()
+        assert [n["type"] for n in since_page] == ["follow", "reblog"]
+
+
+def test_update_credentials_pin_blocks_conversations_and_moved_locked(tmp_path: Path) -> None:
+    """Verify Mastodon parity for update_credentials, pin/unpin, block/unblock/blocks, conversations, and moved_locked 409."""
+    import io
+    from PIL import Image
+
+    settings, member_id = _prepare(tmp_path)
+    picture = io.BytesIO()
+    Image.new("RGB", (40, 20), (10, 120, 200)).save(picture, format="PNG")
+    avatar_bytes = picture.getvalue()
+
+    with TestClient(_app(settings), base_url=PUBLIC_URL) as tc:
+        assert tc.get("/api/v2/instance").json()["configuration"]["accounts"]["max_pinned_statuses"] == 5
+        token, _app_info = _sign_in(tc, settings, member_id)
+        auth = _bearer(token)
+
+        # update_credentials via multipart/form-data with avatar, fields_attributes, discoverable, indexable.
+        upd = tc.patch(
+            "/api/v1/accounts/update_credentials",
+            data={
+                "display_name": "Alice Updated",
+                "note": "Bio line",
+                "discoverable": "false",
+                "indexable": "true",
+                "fields_attributes[0][name]": "Site",
+                "fields_attributes[0][value]": "https://example.org",
+            },
+            files={"avatar": ("avatar.png", avatar_bytes, "image/png")},
+            headers=auth,
+        )
+        assert upd.status_code == 200, upd.text
+        cred = upd.json()
+        assert cred["display_name"] == "Alice Updated"
+        assert cred["source"]["note"] == "Bio line"
+        assert cred["discoverable"] is False and cred["indexable"] is True
+        assert cred["fields"] == [{"name": "Site", "value": "https://example.org", "verified_at": None}]
+        assert "/media/federation/pm_" in cred["avatar"]
+
+        # Create public & unlisted statuses, pin/unpin, and query pinned=true.
+        s1 = tc.post("/api/v1/statuses", headers=auth, json={"status": "First", "visibility": "public"}).json()
+        s2 = tc.post("/api/v1/statuses", headers=auth, json={"status": "Second", "visibility": "unlisted"}).json()
+        p1 = tc.post(f"/api/v1/statuses/{s1['id']}/pin", headers=auth)
+        assert p1.status_code == 200 and p1.json()["pinned"] is True
+        p2 = tc.post(f"/api/v1/statuses/{s2['id']}/pin", headers=auth)
+        assert p2.status_code == 200 and p2.json()["pinned"] is True
+        pinned_list = tc.get(f"/api/v1/accounts/{cred['id']}/statuses", params={"pinned": "true"}, headers=auth).json()
+        assert [s["id"] for s in pinned_list] == [s2["id"], s1["id"]]
+        unpin = tc.post(f"/api/v1/statuses/{s1['id']}/unpin", headers=auth)
+        assert unpin.status_code == 200 and unpin.json()["pinned"] is False
+        assert [s["id"] for s in tc.get(f"/api/v1/accounts/{cred['id']}/statuses", params={"pinned": "true"}, headers=auth).json()] == [s2["id"]]
+
+        # Block/unblock/blocks & relationships.
+        bob_item = _remote_item(settings, member_id, 11)
+        bob_id = tc.get(f"/api/v1/statuses/{bob_item}", headers=auth).json()["account"]["id"]
+        assert tc.get("/api/v1/accounts/relationships", params={"id[]": bob_id}, headers=auth).json()[0]["blocking"] is False
+        blk = tc.post(f"/api/v1/accounts/{bob_id}/block", headers=auth)
+        assert blk.status_code == 200 and blk.json()["blocking"] is True
+        assert [a["acct"] for a in tc.get("/api/v1/blocks", headers=auth).json()] == ["bob@remote.example"]
+        unblk = tc.post(f"/api/v1/accounts/{bob_id}/unblock", headers=auth)
+        assert unblk.status_code == 200 and unblk.json()["blocking"] is False
+        assert tc.get("/api/v1/blocks", headers=auth).json() == []
+
+        # Direct conversations: seed incoming DM -> list unread -> mark read -> delete.
+        client = client_db.connect_client_existing(client_db.client_db_path(settings.db_file))
+        try:
+            dm_item = {
+                "object_iri": "https://remote.example/notes/dm-conv-1",
+                "url": None,
+                "type": "Note",
+                "author": {"iri": "https://remote.example/users/bob", "name": "Bob", "handle": "@bob@remote.example"},
+                "name": None,
+                "summary": None,
+                "sensitive": False,
+                "content_html": "<p>@alice_home hello DM</p>",
+                "language": "en",
+                "attachments": [],
+                "context": None,
+                "in_reply_to": None,
+                "quote": None,
+                "quote_authorized": None,
+                "visibility": "direct",
+                "direct_recipients": [f"{PUBLIC_URL}/ap/actors/{MEMBER_PUBLIC_ID}"],
+                "published_at": time.time(),
+                "updated_at": None,
+            }
+            client_store.upsert_timeline_item(client, account_id=member_id, item=dm_item, announced_by=None, in_timeline=True, now=time.time(), mention=True)
+            client.commit()
+        finally:
+            client.close()
+
+        convs = tc.get("/api/v1/conversations", headers=auth)
+        assert convs.status_code == 200
+        conv_list = convs.json()
+        assert len(conv_list) == 1 and conv_list[0]["unread"] is True and [a["acct"] for a in conv_list[0]["accounts"]] == ["bob@remote.example"]
+        cid = conv_list[0]["id"]
+        marked = tc.post(f"/api/v1/conversations/{cid}/read", headers=auth)
+        assert marked.status_code == 200 and marked.json()["unread"] is False
+        assert tc.get("/api/v1/conversations", headers=auth).json()[0]["unread"] is False
+        assert tc.delete(f"/api/v1/conversations/{cid}", headers=auth).status_code == 200
+        assert tc.get("/api/v1/conversations", headers=auth).json() == []
+
+        # moved_locked enforcement bubbles 409 account_moved through _checked cleanly.
+        conn = dbm.connect_existing(settings.db_file)
+        try:
+            conn.execute("UPDATE accounts SET moved_locked=1 WHERE id=?", (member_id,))
+            conn.commit()
+        finally:
+            conn.close()
+        moved_post = tc.post("/api/v1/statuses", headers=auth, json={"status": "Blocked by move"})
+        assert moved_post.status_code == 409 and moved_post.json() == {"error": "account_moved"}
+        moved_follow = tc.post(f"/api/v1/accounts/{bob_id}/follow", headers=auth)
+        assert moved_follow.status_code == 409 and moved_follow.json() == {"error": "account_moved"}

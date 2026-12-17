@@ -44,6 +44,7 @@
   const VISIBILITY_FILTERS = [
     { key: "", label: "synd.client.vis_filter.all" },
     { key: "public", label: "synd.client.vis_filter.public" },
+    { key: "unlisted", label: "synd.client.vis_filter.unlisted" },
     { key: "followers", label: "synd.client.vis_filter.followers" },
     { key: "direct", label: "synd.client.vis_filter.direct" },
     { key: "kb", label: "synd.client.vis_filter.kb" }
@@ -86,6 +87,7 @@
     lookupTarget: null,
     lookupError: "",
     actor: null,
+    accountMoved: false,
     publishedLoaded: false,
     ingestItemId: null,
     seq: 0
@@ -105,7 +107,18 @@
   }
 
   function errorText(result) {
+    const code = result.data && result.data.error;
+    if (code === "account_moved") return tr("synd.compose.error.account_moved");
     return String((result.data && (result.data.detail || result.data.error)) || `HTTP ${result.status}`);
+  }
+
+  function handleAccountMovedError(result) {
+    if (result && result.data && result.data.error === "account_moved") {
+      C.accountMoved = true;
+      renderList();
+      return true;
+    }
+    return false;
   }
 
   function timeAgo(seconds) {
@@ -332,10 +345,21 @@
     return vis;
   }
 
+  function isNotePinned(item) {
+    return Boolean((item && item.note && (item.note.pinned || item.note.pinned_at != null)) || (item && item.pinned));
+  }
+
+  function isBoostQuoteRestricted(item) {
+    const vis = visibilityOf(item);
+    return vis !== "public" && vis !== "unlisted";
+  }
+
   function itemBadges(item) {
     const badges = [];
     const vis = visibilityOf(item);
-    if (vis === "followers") {
+    if (vis === "unlisted") {
+      badges.push(`<span class="tt-link-dot synd-vis-badge is-unlisted" data-vis-badge="unlisted">${ic("eye-off")} ${esc(tr("synd.client.badge.unlisted"))}</span>`);
+    } else if (vis === "followers") {
       badges.push(`<span class="tt-link-dot synd-vis-badge is-followers" data-vis-badge="followers">${ic("users")} ${esc(tr("synd.client.badge.followers"))}</span>`);
     } else if (vis === "direct") {
       badges.push(`<span class="tt-link-dot synd-vis-badge is-direct" data-vis-badge="direct">${ic("lock")} ${esc(tr("synd.client.badge.direct"))}</span>`);
@@ -343,6 +367,7 @@
       const kbName = item.target_kb_label || (item.note && item.note.target_kb_label) || iriHost(item.target_kb_iri || (item.note && item.note.target_kb_iri)) || "";
       badges.push(`<span class="tt-link-dot synd-vis-badge is-kb" data-vis-badge="kb">${ic("book")} ${esc(tr("synd.client.badge.kb", { kb: kbName }))}</span>`);
     }
+    if (isNotePinned(item)) badges.push(`<span class="tt-link-dot synd-badge-pinned" data-pinned-badge="1">${ic("pin")} ${esc(tr("synd.client.badge.pinned"))}</span>`);
     if (item.mention) badges.push(`<span class="tt-link-dot cl-inbox">${esc(tr("synd.client.badge.mention"))}</span>`);
     if (item.quote) badges.push(`<span class="tt-link-dot unlinked">${ic("quote")} ${esc(tr("synd.quote.badge"))}</span>`);
     if (item.filled) badges.push(`<span class="tt-link-dot unlinked synd-badge-filled">${esc(tr("synd.client.badge.filled"))}</span>`);
@@ -461,7 +486,7 @@
   function barHtml(item) {
     if (!API || !IS_OWNER || !item || !item.object_iri) return "";
     const note = item.note;
-    const nonPublic = visibilityOf(item) !== "public";
+    const nonPublic = isBoostQuoteRestricted(item);
     return API.barHtml({
       object_iri: item.object_iri,
       likes: note ? note.likes || 0 : undefined,
@@ -477,7 +502,7 @@
     const panel = $("panel-client");
     if (!panel) return;
     const all = C.items.concat(C.detail ? [C.detail.item].concat(C.detail.thread) : []);
-    const nonPublicObjects = new Set(all.filter((x) => x && x.object_iri && visibilityOf(x) !== "public").map((x) => x.object_iri));
+    const nonPublicObjects = new Set(all.filter((x) => x && x.object_iri && isBoostQuoteRestricted(x)).map((x) => x.object_iri));
     panel.querySelectorAll(".api-bar").forEach((bar) => {
       const obj = bar.getAttribute("data-api-object");
       if (!obj || !nonPublicObjects.has(obj)) return;
@@ -580,9 +605,11 @@
     if (!el) return;
     if (Feeds && Feeds.active) return;
     const notActor = C.actor && !C.actor.is_actor;
+    const movedNotice = C.accountMoved ? tr("synd.client.account_moved_notice") : "";
     const lookupNote = C.lookupTarget ? tr("synd.lookup.loading", { target: C.lookupTarget }) : C.lookupError;
-    notice.hidden = !(notActor || C.error || lookupNote);
-    notice.textContent = lookupNote || (C.error ? tr("synd.error.request", { error: C.error }) : notActor ? tr("synd.client.not_actor") : "");
+    notice.hidden = !(notActor || movedNotice || C.error || lookupNote);
+    notice.textContent = lookupNote || movedNotice || (C.error ? tr("synd.error.request", { error: C.error }) : notActor ? tr("synd.client.not_actor") : "");
+    notice.dataset.noticeTone = movedNotice && !lookupNote ? "warn" : "";
     const actorBar = C.stream === "actor" && C.actorView
       ? (C.actorView.profile ? profileHtml(C.actorView.profile) : `<div class="synd-actor-bar"><div class="synd-actor-bar-info"><b class="synd-actor-bar-name">${esc(tr("synd.client.stream.actor", { name: C.actorView.name }))}</b><span class="synd-actor-bar-note">${esc(tr("synd.client.actor_fill_note"))}</span></div><button type="button" class="tt-btn synd-mini" data-actor-home="home">${esc(tr("synd.client.back_to_home"))}</button></div>`)
       : "";
@@ -867,8 +894,9 @@
     C.pollBusy.delete(id);
     if (!result.ok || !result.data || !result.data.poll) {
       const code = result.data && result.data.error;
-      const msg = POLL_ERRORS.includes(code) ? tr(`synd.poll.error.${code}`) : errorText(result);
+      const msg = code === "account_moved" ? tr("synd.compose.error.account_moved") : POLL_ERRORS.includes(code) ? tr(`synd.poll.error.${code}`) : errorText(result);
       C.pollErrors.set(id, msg);
+      handleAccountMovedError(result);
       renderReader();
       return;
     }
@@ -1302,6 +1330,11 @@
     const mod = own ? [] : remoteModControls(item);
     if (own || mod.length) parts.push('<hr class="synd-menu-sep">');
     if (own) {
+      const vis = visibilityOf(item);
+      if (vis === "public" || vis === "unlisted") {
+        const pinned = isNotePinned(item);
+        parts.push(menuItemHtml(`data-note-pin="${esc(item.id)}" data-note-pinned="${pinned ? "1" : "0"}"`, "pin", tr(pinned ? "synd.compose.action.unpin" : "synd.compose.action.pin")));
+      }
       parts.push(menuItemHtml(`data-note-edit="${esc(item.id)}"`, "edit", tr("synd.compose.action.edit")));
       parts.push(postMenuArmed === String(item.id)
         ? `<div class="synd-menu-confirm" role="group"><span>${esc(tr("synd.compose.delete_confirm"))}</span><button type="button" role="menuitem" class="synd-menu-item is-danger" data-note-delete-confirm="${esc(item.id)}">${esc(tr("common.action.confirm"))}</button><button type="button" role="menuitem" class="synd-menu-item" data-post-menu-close="1">${esc(tr("common.action.cancel"))}</button></div>`
@@ -1483,7 +1516,8 @@
     if (C.actorView !== view) return;
     if (!result.ok) {
       const code = result.data && result.data.error;
-      view.profile.msg = ["not_actor", "blocked_domain", "invalid_target", "following_limit"].includes(code) ? tr(`synd.client.follow_error.${code}`) : tr("synd.error.request", { error: errorText(result) });
+      view.profile.msg = code === "account_moved" ? tr("synd.compose.error.account_moved") : ["not_actor", "blocked_domain", "invalid_target", "following_limit"].includes(code) ? tr(`synd.client.follow_error.${code}`) : tr("synd.error.request", { error: errorText(result) });
+      handleAccountMovedError(result);
     } else {
       view.profile.following = { id: result.data.following.id, state: result.data.following.state };
       view.profile.msg = tr("synd.client.follow_sent");
@@ -1499,7 +1533,7 @@
     clearFollowPoll();
     const result = await api("DELETE", `/api/federation/following/${encodeURIComponent(id)}`);
     if (C.actorView !== view) return;
-    if (result.ok) { view.profile.following = null; view.profile.msg = ""; } else view.profile.msg = tr("synd.error.request", { error: errorText(result) });
+    if (result.ok) { view.profile.following = null; view.profile.msg = ""; } else { view.profile.msg = result.data && result.data.error === "account_moved" ? tr("synd.compose.error.account_moved") : tr("synd.error.request", { error: errorText(result) }); handleAccountMovedError(result); }
     await loadFollowing();
   }
 
@@ -1623,6 +1657,7 @@
     ]);
     C.following = following.ok ? following.data : { items: [], total: 0 };
     C.actor = status.ok ? status.data : null;
+    if (C.actor && typeof C.actor.moved_locked === "boolean") C.accountMoved = C.actor.moved_locked;
     if (blocks.ok && blocks.data && Array.isArray(blocks.data.items)) C.blocks = blocks.data.items;
     else if (C.blocks === null) C.blocks = [];
     syncProfileFollow();
@@ -1650,7 +1685,8 @@
     if (!result.ok) {
       const code = result.data && result.data.error;
       const known = ["not_actor", "blocked_domain", "invalid_target", "following_limit"].includes(code);
-      msg.textContent = known ? tr(`synd.client.follow_error.${code}`) : tr("synd.error.request", { error: errorText(result) });
+      msg.textContent = code === "account_moved" ? tr("synd.compose.error.account_moved") : known ? tr(`synd.client.follow_error.${code}`) : tr("synd.error.request", { error: errorText(result) });
+      handleAccountMovedError(result);
       return;
     }
     msg.textContent = tr("synd.client.follow_sent");
@@ -1662,7 +1698,7 @@
   async function unfollow(id) {
     clearFollowPoll();
     const result = await api("DELETE", `/api/federation/following/${encodeURIComponent(id)}`);
-    if (!result.ok) { $("client-follow-msg").textContent = tr("synd.error.request", { error: errorText(result) }); return; }
+    if (!result.ok) { $("client-follow-msg").textContent = result.data && result.data.error === "account_moved" ? tr("synd.compose.error.account_moved") : tr("synd.error.request", { error: errorText(result) }); handleAccountMovedError(result); return; }
     await loadFollowing();
   }
 
@@ -1986,6 +2022,7 @@
       applyItem,
       renderClient,
       ownActor: () => C.actor,
+      accountMoved: () => { C.accountMoved = true; renderList(); },
       ticker: bridge.ticker,
       // The quoted post of a post, when the account has it as an item.
       selectItem: (id) => selectItem(id),
@@ -2005,7 +2042,7 @@
       compose: (target) => {
         const item = Compose && Compose.available ? findItem(target.item_id) : null;
         if (!item) return false;
-        if (target.mode === "quote" && visibilityOf(item) !== "public") return true;
+        if (target.mode === "quote" && isBoostQuoteRestricted(item)) return true;
         return Compose.open({ mode: target.mode, item, opener: document.activeElement });
       }
     });

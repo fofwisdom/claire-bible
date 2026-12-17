@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -9,10 +10,12 @@ from typing import Any
 import httpx
 import pytest
 
-from claire.federation import media_proxy
-from claire.federation.media_proxy import MediaFetcher, create_media_token, verify_media_token
+from claire.federation import media_proxy, portable
+from claire.federation.media_proxy import MediaFetcher, MediaProxy, create_media_token, verify_media_token
 from claire.store import client_db
+from claire.store import db as dbm
 from claire.store import federation_media
+from claire.store.media import LocalMediaStore
 from claire.store.secrets import SecretService
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"p" * 200
@@ -199,3 +202,106 @@ def test_client_db_version_2_gets_the_media_cache_table(tmp_path):
         assert conn.execute("SELECT COUNT(*) FROM federation_timeline_items").fetchone()[0] == 1
     finally:
         conn.close()
+
+
+def test_portable_hashlink_helpers_and_gateway_registration(tmp_path):
+    digest = portable.sha256_multibase(PNG)
+    decoded = portable.decode_sha256_multibase(digest)
+    assert decoded is not None and len(decoded) == 32
+    assert portable.decode_sha256_multibase("not-a-multibase") is None
+    assert portable.extract_hashlink_digest(f"hl:{digest}") == digest
+    assert portable.extract_hashlink_digest(f"https://gw1.example/.well-known/apgateway/hl:{digest}") == digest
+    assert portable.extract_hashlink_digest(f"http://127.0.0.1:8080/.well-known/apgateway/hl:{digest}?x=1") == digest
+    assert portable.extract_hashlink_digest("https://gw1.example/media/other.png") is None
+    assert portable.extract_hashlink_digest("https://gw1.example/.well-known/apgateway/hl:bad") is None
+    assert portable.hashlink_gateway_url("https://GW2.EXAMPLE/", digest) == f"https://gw2.example/.well-known/apgateway/hl:{digest}"
+    with pytest.raises(ValueError):
+        portable.hashlink_gateway_url("ftp://gw2.example", digest)
+
+    conn = client_db.connect_client_db(tmp_path / "client.db")
+    try:
+        hl_url = f"https://gw1.example/.well-known/apgateway/hl:{digest}"
+        first = federation_media.register_urls(
+            conn,
+            [hl_url],
+            now=100.0,
+            fallback_gateways_by_url={hl_url: ["https://gw2.example/", "ftp://bad.example", "https://gw3.example"]},
+        )
+        assert first[hl_url].fallback_gateways == ("https://gw2.example", "https://gw3.example")
+        second = federation_media.register_urls(
+            conn,
+            [hl_url],
+            now=110.0,
+            fallback_gateways_by_url={hl_url: ["https://gw3.example", "https://gw4.example"]},
+        )
+        assert second[hl_url].fallback_gateways == ("https://gw2.example", "https://gw3.example", "https://gw4.example")
+    finally:
+        conn.close()
+
+
+def test_hashlink_fetcher_verifies_digest_and_fails_over_up_to_4_gateways(tmp_path):
+    digest = portable.sha256_multibase(PNG)
+    hl_path = f"/.well-known/apgateway/hl:{digest}"
+    requested: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        host = request.url.host
+        if host == "gw1.test":
+            return httpx.Response(200, headers={"content-type": "image/png"}, content=b"\x89PNGtampered")
+        if host == "gw2.test":
+            return httpx.Response(502)
+        if host == "gw3.test":
+            return httpx.Response(200, headers={"content-type": "image/png"}, content=PNG)
+        return httpx.Response(404)
+
+    dns_map = {f"gw{i}.test": {"93.184.216.34"} for i in range(1, 7)}
+    fetcher = _fetcher(resolver=lambda host: dns_map[host], transport=httpx.MockTransport(handler))
+
+    # Failover from tampered gw1 and failing gw2 succeeds on gw3.
+    res = fetcher.fetch(
+        f"https://gw1.test{hl_path}",
+        fallback_gateways=["https://gw2.test", "https://gw3.test", "https://gw4.test", "https://gw5.test"],
+    )
+    assert res.state == "stored" and res.body == PNG
+    assert requested == [f"https://gw1.test{hl_path}", f"https://gw2.test{hl_path}", f"https://gw3.test{hl_path}"]
+
+    # When all candidates tamper or fail, returns hash_mismatch and caps attempts at 4 unique gateway URLs.
+    requested.clear()
+
+    def all_tamper(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        return httpx.Response(200, headers={"content-type": "image/png"}, content=b"\x89PNGbad")
+
+    bad_fetcher = _fetcher(resolver=lambda host: dns_map[host], transport=httpx.MockTransport(all_tamper))
+    failed = bad_fetcher.fetch(
+        f"https://gw1.test{hl_path}",
+        fallback_gateways=["https://gw1.test", "https://gw2.test", "https://gw3.test", "https://gw4.test", "https://gw5.test"],
+    )
+    assert failed.state == "failed" and failed.error == "hash_mismatch"
+    assert len(requested) == 4 and requested == [f"https://gw{i}.test{hl_path}" for i in range(1, 5)]
+
+    # MediaProxy.serve passes entry.fallback_gateways into MediaFetcher.fetch.
+    db_file = tmp_path / "claire.db"
+    c_conn = dbm.connect(db_file)
+    dbm.init_db(c_conn)
+    c_conn.close()
+    cl_conn = client_db.connect_client_db(client_db.client_db_path(db_file))
+    primary_url = f"https://gw1.test{hl_path}"
+    entry = federation_media.register_urls(
+        cl_conn,
+        [primary_url],
+        now=100.0,
+        fallback_gateways_by_url={primary_url: ["https://gw3.test"]},
+    )[primary_url]
+    cl_conn.commit()
+    cl_conn.close()
+
+    settings = type("S", (), {"db_file": db_file, "data_dir": tmp_path, "public_url": "https://claire.example"})()
+    proxy = MediaProxy(
+        settings,
+        LocalMediaStore(tmp_path / "media"),
+        fetcher_factory=lambda _reading: fetcher,
+    )
+    ans = asyncio.run(proxy.serve(entry.url_hash))
+    assert ans.status == 200 and ans.obj is not None and ans.obj.body == PNG

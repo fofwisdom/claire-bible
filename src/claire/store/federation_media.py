@@ -12,8 +12,10 @@ import html
 import json
 import re
 import sqlite3
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
+from urllib.parse import urlsplit
 
 __all__ = [
     "MediaEntry",
@@ -48,6 +50,7 @@ class MediaEntry:
     state: str
     fetched_at: float | None
     last_access_at: float | None
+    fallback_gateways: tuple[str, ...] = ()
 
 
 _AV_TYPES = frozenset({"video/mp4", "video/webm"})
@@ -104,27 +107,84 @@ def item_media_urls(content_html: str, attachments: list[dict[str, Any]]) -> lis
     return list(dict.fromkeys(urls))
 
 
-def register_urls(conn: sqlite3.Connection, urls: list[str], *, now: float) -> dict[str, MediaEntry]:
+_MAX_FALLBACK_GATEWAYS = 16
+
+
+def _clean_gateway_origin(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text or len(text) > REMOTE_URL_MAX_LENGTH or any(ord(ch) <= 32 or ord(ch) == 127 for ch in text):
+        return None
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in ("http", "https") or not parts.netloc or parts.username is not None or parts.password is not None:
+        return None
+    if parts.path not in ("", "/") or parts.query or parts.fragment:
+        return None
+    origin = f"{parts.scheme.lower()}://{parts.netloc.lower()}"
+    return origin if url_host(origin) is not None else None
+
+
+def _clean_gateways(raw_gateways: Sequence[str] | None) -> tuple[str, ...]:
+    if not raw_gateways:
+        return ()
+    out: list[str] = []
+    for item in raw_gateways:
+        origin = _clean_gateway_origin(item)
+        if origin is not None and origin not in out:
+            out.append(origin)
+            if len(out) >= _MAX_FALLBACK_GATEWAYS:
+                break
+    return tuple(out)
+
+
+def _parse_gateways_json(raw: Any) -> tuple[str, ...]:
+    if not isinstance(raw, str) or not raw:
+        return ()
+    try:
+        loaded = json.loads(raw)
+    except ValueError:
+        return ()
+    if not isinstance(loaded, list):
+        return ()
+    return _clean_gateways(loaded)
+
+
+def register_urls(conn: sqlite3.Connection, urls: list[str], *, now: float, fallback_gateways_by_url: Mapping[str, Sequence[str]] | None = None) -> dict[str, MediaEntry]:
     """Make the entry of each URL when it is absent (state ``new``) and return the entries by URL. A new entry gets ``last_access_at`` = ``now``, so that the eviction has a time for it."""
     entries: dict[str, MediaEntry] = {}
     for url in urls:
         if not is_media_url(url):
             continue
         hash_value = url_hash(url)
-        conn.execute("INSERT OR IGNORE INTO federation_media_cache (url_hash, remote_url, state, last_access_at) VALUES (?, ?, 'new', ?)", (hash_value, url, now))
+        incoming = _clean_gateways(fallback_gateways_by_url.get(url) if fallback_gateways_by_url else None)
+        conn.execute(
+            "INSERT OR IGNORE INTO federation_media_cache (url_hash, remote_url, state, last_access_at, fallback_gateways_json) VALUES (?, ?, 'new', ?, ?)",
+            (hash_value, url, now, json.dumps(list(incoming), ensure_ascii=False)),
+        )
         entry = get_entry(conn, hash_value)
         if entry is not None:
+            if incoming:
+                merged = tuple(dict.fromkeys([*entry.fallback_gateways, *incoming]))[:_MAX_FALLBACK_GATEWAYS]
+                if merged != entry.fallback_gateways:
+                    conn.execute("UPDATE federation_media_cache SET fallback_gateways_json=? WHERE url_hash=?", (json.dumps(list(merged), ensure_ascii=False), hash_value))
+                    entry = get_entry(conn, hash_value)
+                    assert entry is not None
             entries[url] = entry
     return entries
 
 
 def _entry(row: sqlite3.Row | tuple) -> MediaEntry:
     v = tuple(row)
-    return MediaEntry(url_hash=str(v[0]), remote_url=str(v[1]), store_key=v[2], media_type=v[3], byte_size=v[4], state=str(v[5]), fetched_at=v[6], last_access_at=v[7])
+    gateways = _parse_gateways_json(v[8]) if len(v) > 8 else ()
+    return MediaEntry(url_hash=str(v[0]), remote_url=str(v[1]), store_key=v[2], media_type=v[3], byte_size=v[4], state=str(v[5]), fetched_at=v[6], last_access_at=v[7], fallback_gateways=gateways)
 
 
 def get_entry(conn: sqlite3.Connection, hash_value: str) -> MediaEntry | None:
-    row = conn.execute("SELECT url_hash, remote_url, store_key, media_type, byte_size, state, fetched_at, last_access_at FROM federation_media_cache WHERE url_hash=?", (hash_value,)).fetchone()
+    row = conn.execute("SELECT url_hash, remote_url, store_key, media_type, byte_size, state, fetched_at, last_access_at, fallback_gateways_json FROM federation_media_cache WHERE url_hash=?", (hash_value,)).fetchone()
     return None if row is None else _entry(row)
 
 
@@ -171,7 +231,7 @@ def url_host(url: str) -> str | None:
 
 def entries_of_hosts(conn: sqlite3.Connection, match_host: Callable[[str], bool]) -> list[MediaEntry]:
     """The entries whose URL host is a host for which ``match_host`` is true (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.4), in the order of the hash. The comparison uses the host of the URL, not the text of the URL."""
-    rows = conn.execute("SELECT url_hash, remote_url, store_key, media_type, byte_size, state, fetched_at, last_access_at FROM federation_media_cache ORDER BY url_hash").fetchall()
+    rows = conn.execute("SELECT url_hash, remote_url, store_key, media_type, byte_size, state, fetched_at, last_access_at, fallback_gateways_json FROM federation_media_cache ORDER BY url_hash").fetchall()
     out = []
     for row in rows:
         host = url_host(str(row[1]))

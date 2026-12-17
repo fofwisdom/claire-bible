@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import binascii
+from concurrent.futures import ThreadPoolExecutor
 import json
+import mimetypes
 import os
+import secrets
 import sqlite3
 from pathlib import Path
 from typing import Any, cast
@@ -20,13 +25,19 @@ from ..core import ids
 from ..store import accounts as accounts_store
 from ..store import actor_keys
 from ..store import federation as federation_store
+from ..store import federation_media
+from ..store import federation_media_uploads as uploads_store
 from ..store import federation_notes as notes_store
+from ..store import federation_profile_media as profile_media_store
+from ..store.media import LocalMediaStore, MediaStoreError, is_object_storage_key
 from ..store.secrets import SecretService
 from . import portable
 from .notes import clean_note_html
 
 __all__ = [
     "BUNDLE_FORMAT",
+    "MAX_BUNDLE_MEDIA_BLOB_BYTES",
+    "MAX_BUNDLE_MEDIA_TOTAL_BYTES",
     "MAX_PASSPHRASE_LENGTH",
     "MIN_PASSPHRASE_LENGTH",
     "PBKDF2_ITERATIONS",
@@ -39,6 +50,7 @@ __all__ = [
     "initiate_move",
     "parse_raw_private_key",
     "portable_state_view",
+    "unlock_moved_account",
     "update_portable_settings",
 ]
 
@@ -46,11 +58,28 @@ BUNDLE_FORMAT = "claire-portable-v1"
 PBKDF2_ITERATIONS = 600_000
 MIN_PASSPHRASE_LENGTH = 12
 MAX_PASSPHRASE_LENGTH = 512
+MAX_BUNDLE_MEDIA_TOTAL_BYTES = 25 * 1024 * 1024
+MAX_BUNDLE_MEDIA_BLOB_BYTES = 10 * 1024 * 1024
 _MAX_GATEWAYS = 16
 _MAX_ALIASES = 16
 _MAX_ACTOR_PATH = 256
 _MAX_IRI_LENGTH = 2048
 _ED25519_PRIV_MULTICODEC = b"\x80\x26"
+_MIME_EXTENSIONS: dict[str, str] = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+    "video/mp4": ".mp4",
+    "video/webm": ".webm",
+    "audio/mpeg": ".mp3",
+    "audio/ogg": ".ogg",
+    "audio/wav": ".wav",
+    "audio/mp4": ".m4a",
+    "audio/webm": ".weba",
+    "audio/flac": ".flac",
+    "audio/aac": ".aac",
+}
 
 
 class PortableMigrationError(ValueError):
@@ -197,7 +226,31 @@ def portable_state_view(account: accounts_store.Account, *, origin: str) -> dict
         "gateways": gateways,
         "aliases": list(account.aliases),
         "moved_to": account.moved_to_iri,
+        "moved_locked": bool(getattr(account, "moved_locked", False)),
     }
+
+
+def _media_store(data_dir: Path | str, secret_service: SecretService | None = None) -> LocalMediaStore:
+    return LocalMediaStore(Path(data_dir) / "media", secret_service=secret_service)
+
+
+def _run_async(coro: Any) -> Any:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result()
+
+
+def _extension_for_mime(media_type: str) -> str:
+    clean = media_type.split(";", 1)[0].strip().lower()
+    if clean in _MIME_EXTENSIONS:
+        return _MIME_EXTENSIONS[clean]
+    guessed = mimetypes.guess_extension(clean) or ""
+    if guessed.startswith(".") and 2 <= len(guessed) <= 8 and guessed[1:].isalnum():
+        return guessed.lower()
+    return ""
 
 
 def _derive_aes_key(passphrase: str, salt: bytes, iterations: int) -> bytes:
@@ -320,12 +373,13 @@ def export_portable_bundle(
     *,
     account_id: int,
     origin: str,
-    data_dir: Path | None,
+    data_dir: Path | None = None,
     secret_service: SecretService,
     passphrase: Any,
+    include_media: bool = True,
     now: float,
 ) -> dict[str, Any]:
-    """Export an encrypted portable identity bundle containing keys, profile, graph, and notes."""
+    """Export an encrypted portable identity bundle containing keys, profile, graph, notes, and optional media binaries."""
     account = _require_active_actor(conn, account_id)
     secret = _require_passphrase(passphrase, error_code="weak_passphrase")
     account = portable.ensure_account_portable_identity(conn, account, data_dir=data_dir, origin=origin, now=now)
@@ -338,6 +392,76 @@ def export_portable_bundle(
         {"actor_iri": row.actor_iri, "inbox_iri": row.inbox_iri, "shared_inbox_iri": row.shared_inbox_iri}
         for row in federation_store.list_followers(conn, account.id, limit=5000)
     ]
+
+    media_blobs: dict[str, dict[str, Any]] = {}
+    media_total_bytes = 0
+    media_omitted_count = 0
+    omitted_keys: set[str] = set()
+    media_store = _media_store(data_dir, secret_service) if (include_media and data_dir is not None) else None
+
+    def _collect_blob(
+        store_key: str | None,
+        *,
+        kind: str,
+        media_type: str | None,
+        width: int | None,
+        height: int | None,
+        blurhash: str | None,
+    ) -> str | None:
+        nonlocal media_total_bytes, media_omitted_count
+        if media_store is None or not store_key or not is_object_storage_key(store_key):
+            return None
+        try:
+            obj = _run_async(media_store.get(store_key))
+        except (MediaStoreError, ValueError):
+            obj = None
+        if obj is None:
+            if store_key not in omitted_keys:
+                omitted_keys.add(store_key)
+                media_omitted_count += 1
+            return None
+        raw = obj.body
+        resolved_mime = (media_type or obj.content_type or "").split(";", 1)[0].strip().lower()
+        inferred_kind = federation_media.media_kind(resolved_mime)
+        if inferred_kind is None:
+            if store_key not in omitted_keys:
+                omitted_keys.add(store_key)
+                media_omitted_count += 1
+            return None
+        digest = portable.sha256_multibase(raw)
+        if digest in media_blobs:
+            return digest
+        if len(raw) > MAX_BUNDLE_MEDIA_BLOB_BYTES or media_total_bytes + len(raw) > MAX_BUNDLE_MEDIA_TOTAL_BYTES:
+            if store_key not in omitted_keys:
+                omitted_keys.add(store_key)
+                media_omitted_count += 1
+            return None
+        media_total_bytes += len(raw)
+        media_blobs[digest] = {
+            "media_type": resolved_mime,
+            "kind": kind if kind in ("image", "video", "audio") else inferred_kind,
+            "width": width,
+            "height": height,
+            "blurhash": blurhash,
+            "data_b64": base64.b64encode(raw).decode("ascii"),
+        }
+        return digest
+
+    avatar_digest: str | None = None
+    header_digest: str | None = None
+    if media_store is not None:
+        profile_media = profile_media_store.list_account_profile_media(conn, account.id)
+        av_pm = profile_media.get("avatar")
+        if av_pm is not None:
+            avatar_digest = _collect_blob(av_pm.store_key, kind="image", media_type=av_pm.media_type, width=av_pm.width, height=av_pm.height, blurhash=av_pm.blurhash)
+        elif account.avatar_media_key:
+            avatar_digest = _collect_blob(account.avatar_media_key, kind="image", media_type=None, width=None, height=None, blurhash=None)
+        hd_pm = profile_media.get("header")
+        if hd_pm is not None:
+            header_digest = _collect_blob(hd_pm.store_key, kind="image", media_type=hd_pm.media_type, width=hd_pm.width, height=hd_pm.height, blurhash=hd_pm.blurhash)
+        elif account.header_media_key:
+            header_digest = _collect_blob(account.header_media_key, kind="image", media_type=None, width=None, height=None, blurhash=None)
+
     following: list[dict[str, Any]] = []
     notes: list[dict[str, Any]] = []
     if client_conn is not None:
@@ -357,6 +481,44 @@ def export_portable_bundle(
                 }
             )
         for row in notes_store.list_notes(client_conn, account.id, limit=5000):
+            attachments_out = [dict(att) for att in row.attachments if isinstance(att, dict)]
+            if media_store is not None and attachments_out:
+                upload_rows = client_conn.execute(
+                    f"SELECT {uploads_store._COLUMNS} FROM federation_media_uploads WHERE account_id=? AND note_public_id=? AND status='ready'",
+                    (account.id, row.public_id),
+                ).fetchall()
+                uploads = [uploads_store._row_to_upload(ur) for ur in upload_rows]
+                by_pid = {u.public_id: u for u in uploads}
+                by_digest = {u.digest_multibase: u for u in uploads if u.digest_multibase}
+                for att in attachments_out:
+                    att_id = att.get("id")
+                    att_dig = att.get("digest_multibase")
+                    upload = by_pid.get(str(att_id)) if att_id else None
+                    if upload is None and att_dig:
+                        upload = by_digest.get(str(att_dig))
+                    if upload is None:
+                        continue
+                    blob_digest = _collect_blob(
+                        upload.store_key,
+                        kind=upload.kind,
+                        media_type=upload.media_type,
+                        width=upload.width,
+                        height=upload.height,
+                        blurhash=upload.blurhash,
+                    )
+                    if blob_digest and not att.get("digest_multibase"):
+                        att["digest_multibase"] = blob_digest
+                    if upload.poster_key:
+                        poster_digest = _collect_blob(
+                            upload.poster_key,
+                            kind="image",
+                            media_type=None,
+                            width=None,
+                            height=None,
+                            blurhash=upload.blurhash,
+                        )
+                        if poster_digest and not att.get("poster_digest_multibase"):
+                            att["poster_digest_multibase"] = poster_digest
             notes.append(
                 {
                     "public_id": str(row.public_id),
@@ -370,7 +532,7 @@ def export_portable_bundle(
                     "sensitive": row.sensitive,
                     "language": row.language,
                     "tags": row.tags,
-                    "attachments": row.attachments,
+                    "attachments": attachments_out,
                     "poll": row.poll,
                     "quote_of_iri": row.quote_of_iri,
                     "quote_author_iri": row.quote_author_iri,
@@ -399,7 +561,12 @@ def export_portable_bundle(
             "profile_public": bool(account.profile_public),
             "indexable": bool(account.indexable),
             "fields": [dict(f) for f in account.profile_fields],
+            "avatar_digest": avatar_digest,
+            "header_digest": header_digest,
         },
+        "media_blobs": media_blobs,
+        "media_omitted_count": media_omitted_count,
+        "media_total_bytes": media_total_bytes,
         "followers": followers,
         "following": following,
         "notes": notes,
@@ -494,6 +661,64 @@ def _check_following(raw_following: Any) -> list[dict[str, Any]]:
     return raw_following
 
 
+def _check_media_blobs(raw_blobs: Any, raw_profile: Any) -> dict[str, dict[str, Any]]:
+    """Validate ``media_blobs`` and profile digests before any writes."""
+    if isinstance(raw_profile, dict):
+        for field_name in ("avatar_digest", "header_digest"):
+            dig = raw_profile.get(field_name)
+            if dig is not None and not portable.is_valid_sha256_multibase(dig):
+                raise PortableMigrationError(400, "invalid_media_digest")
+    if raw_blobs is None:
+        return {}
+    if not isinstance(raw_blobs, dict):
+        raise PortableMigrationError(400, "invalid_bundle")
+    validated: dict[str, dict[str, Any]] = {}
+    total_bytes = 0
+    for digest, entry in raw_blobs.items():
+        if not portable.is_valid_sha256_multibase(digest):
+            raise PortableMigrationError(400, "invalid_media_digest")
+        if not isinstance(entry, dict):
+            raise PortableMigrationError(400, "invalid_bundle")
+        media_type = str(entry.get("media_type") or "").split(";", 1)[0].strip().lower()
+        kind = federation_media.media_kind(media_type)
+        if kind is None:
+            raise PortableMigrationError(400, "unsupported_media_type")
+        data_b64 = entry.get("data_b64")
+        if not isinstance(data_b64, str) or not data_b64:
+            raise PortableMigrationError(400, "invalid_bundle")
+        if len(data_b64) > (MAX_BUNDLE_MEDIA_BLOB_BYTES * 4 // 3 + 16):
+            raise PortableMigrationError(400, "file_too_large")
+        try:
+            raw = base64.b64decode(data_b64, validate=True)
+        except (ValueError, binascii.Error) as exc:
+            raise PortableMigrationError(400, "invalid_bundle") from exc
+        if len(raw) > MAX_BUNDLE_MEDIA_BLOB_BYTES:
+            raise PortableMigrationError(400, "file_too_large")
+        total_bytes += len(raw)
+        if total_bytes > MAX_BUNDLE_MEDIA_TOTAL_BYTES:
+            raise PortableMigrationError(400, "file_too_large")
+        if portable.sha256_multibase(raw) != digest:
+            raise PortableMigrationError(400, "invalid_media_digest")
+        width = entry.get("width")
+        if width is not None and (isinstance(width, bool) or not isinstance(width, int) or width < 0):
+            raise PortableMigrationError(400, "invalid_bundle")
+        height = entry.get("height")
+        if height is not None and (isinstance(height, bool) or not isinstance(height, int) or height < 0):
+            raise PortableMigrationError(400, "invalid_bundle")
+        blurhash = entry.get("blurhash")
+        if blurhash is not None and not isinstance(blurhash, str):
+            raise PortableMigrationError(400, "invalid_bundle")
+        validated[digest] = {
+            "raw": raw,
+            "media_type": media_type,
+            "kind": kind,
+            "width": width,
+            "height": height,
+            "blurhash": blurhash,
+        }
+    return validated
+
+
 def _check_notes(notes: Any) -> None:
     """Check each note of a bundle (``_check_note_item``). ``import_portable_bundle`` calls it before its first write, so that a refused bundle changes nothing."""
     if not isinstance(notes, list):
@@ -504,7 +729,104 @@ def _check_notes(notes: Any) -> None:
         _check_note_item(item)
 
 
-def _restore_notes(conn: sqlite3.Connection, client_conn: sqlite3.Connection, *, account: accounts_store.Account, salt: bytes, notes: Any, now: float) -> int:
+def _relink_note_attachments(
+    client_conn: sqlite3.Connection,
+    *,
+    account_id: int,
+    note_public_id: int,
+    attachments: list[dict[str, Any]],
+    origin: str,
+    media_store: LocalMediaStore | None,
+    validated_blobs: dict[str, dict[str, Any]],
+    now: float,
+) -> list[dict[str, Any]]:
+    if media_store is None or not validated_blobs or not attachments:
+        return attachments
+    base_origin = origin.rstrip("/")
+    out: list[dict[str, Any]] = []
+    changed = False
+    for att in attachments:
+        att_copy = dict(att)
+        att_digest = att_copy.get("digest_multibase")
+        if isinstance(att_digest, str) and att_digest in validated_blobs:
+            blob = validated_blobs[att_digest]
+            upload_pid = f"fm_{secrets.token_urlsafe(12)}"
+            ext = _extension_for_mime(blob["media_type"])
+            store_key = f"federation/uploads/{account_id}/{upload_pid}{ext}"
+            _run_async(media_store.put(store_key, blob["raw"], blob["media_type"]))
+
+            poster_key: str | None = None
+            resolved_poster_digest: str | None = None
+            poster_digest = att_copy.get("poster_digest_multibase")
+            if isinstance(poster_digest, str) and poster_digest in validated_blobs:
+                pblob = validated_blobs[poster_digest]
+                if pblob["kind"] == "image":
+                    pext = _extension_for_mime(pblob["media_type"])
+                    poster_key = f"federation/uploads/{account_id}/{upload_pid}.poster{pext}"
+                    _run_async(media_store.put(poster_key, pblob["raw"], pblob["media_type"]))
+                    resolved_poster_digest = poster_digest
+
+            focal = att_copy.get("focal_point")
+            fx = float(focal[0]) if isinstance(focal, (list, tuple)) and len(focal) == 2 and isinstance(focal[0], (int, float)) else None
+            fy = float(focal[1]) if isinstance(focal, (list, tuple)) and len(focal) == 2 and isinstance(focal[1], (int, float)) else None
+            raw_dur = att_copy.get("duration")
+            duration = float(raw_dur) if isinstance(raw_dur, (int, float)) and not isinstance(raw_dur, bool) else None
+            blurhash = blob["blurhash"] if blob["blurhash"] is not None else (att_copy.get("blurhash") if isinstance(att_copy.get("blurhash"), str) else None)
+            width = blob["width"] if blob["width"] is not None else (att_copy.get("width") if isinstance(att_copy.get("width"), int) else None)
+            height = blob["height"] if blob["height"] is not None else (att_copy.get("height") if isinstance(att_copy.get("height"), int) else None)
+            client_conn.execute(
+                "INSERT INTO federation_media_uploads (public_id, account_id, kind, status, store_key, poster_key, media_type, byte_size, width, height, duration_seconds, blurhash, alt_text, focal_x, focal_y, note_public_id, error_code, created_at, updated_at, digest_multibase, poster_digest_multibase) VALUES (?, ?, ?, 'ready', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)",
+                (
+                    upload_pid,
+                    account_id,
+                    blob["kind"],
+                    store_key,
+                    poster_key,
+                    blob["media_type"],
+                    len(blob["raw"]),
+                    width,
+                    height,
+                    duration,
+                    blurhash,
+                    str(att_copy.get("name") or ""),
+                    fx,
+                    fy,
+                    note_public_id,
+                    now,
+                    now,
+                    att_digest,
+                    resolved_poster_digest,
+                ),
+            )
+            att_copy["id"] = upload_pid
+            if "media_id" in att_copy:
+                att_copy["media_id"] = upload_pid
+            att_copy["url"] = f"{base_origin}/media/federation/{upload_pid}"
+            if poster_key:
+                att_copy["poster_url"] = f"{base_origin}/media/federation/{upload_pid}/poster"
+                att_copy["poster_digest_multibase"] = resolved_poster_digest
+            att_copy["digest_multibase"] = att_digest
+            if not att_copy.get("media_type"):
+                att_copy["media_type"] = blob["media_type"]
+            changed = True
+        out.append(att_copy)
+    if changed:
+        client_conn.execute("UPDATE federation_notes SET attachments_json=? WHERE public_id=?", (json.dumps(out, ensure_ascii=False), note_public_id))
+    return out
+
+
+def _restore_notes(
+    conn: sqlite3.Connection,
+    client_conn: sqlite3.Connection,
+    *,
+    account: accounts_store.Account,
+    salt: bytes,
+    notes: Any,
+    origin: str,
+    media_store: LocalMediaStore | None,
+    validated_blobs: dict[str, dict[str, Any]],
+    now: float,
+) -> int:
     _check_notes(notes)
 
     def _taken(number: int) -> bool:
@@ -524,6 +846,7 @@ def _restore_notes(conn: sqlite3.Connection, client_conn: sqlite3.Connection, *,
         note_visibility = str(item.get("visibility") or "public")
         note_kb_iri = item.get("target_kb_iri")
         note_direct = list(item.get("direct_recipients") or [])
+        note_attachments = list(item.get("attachments") or [])
         if can_keep_pid and desired_pid is not None:
             client_conn.execute(
                 "INSERT INTO federation_notes (public_id, account_id, in_reply_to_iri, audience_iri, content_text, content_html, mentions_json, summary, sensitive, language, tags_json, edited_at, published_at, updated_at, quote_of_iri, quote_author_iri, quote_state, quote_policy, attachments_json, poll_json, portable_path, visibility, target_kb_iri, direct_recipients_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -546,7 +869,7 @@ def _restore_notes(conn: sqlite3.Connection, client_conn: sqlite3.Connection, *,
                     item.get("quote_author_iri"),
                     "pending" if item.get("quote_of_iri") else None,
                     str(item.get("quote_policy") or "public"),
-                    json.dumps(item.get("attachments") or [], ensure_ascii=False),
+                    json.dumps(note_attachments, ensure_ascii=False),
                     None if item.get("poll") is None else json.dumps(item.get("poll"), ensure_ascii=False, sort_keys=True),
                     clean_path or portable.default_portable_object_path(desired_pid),
                     note_visibility,
@@ -554,8 +877,9 @@ def _restore_notes(conn: sqlite3.Connection, client_conn: sqlite3.Connection, *,
                     json.dumps(note_direct, ensure_ascii=False),
                 ),
             )
+            created_pid = desired_pid
         else:
-            notes_store.add_note(
+            created = notes_store.add_note(
                 client_conn,
                 account_id=account.id,
                 salt=salt,
@@ -573,13 +897,24 @@ def _restore_notes(conn: sqlite3.Connection, client_conn: sqlite3.Connection, *,
                 quote_of_iri=item.get("quote_of_iri"),
                 quote_author_iri=item.get("quote_author_iri"),
                 quote_policy=str(item.get("quote_policy") or "public"),
-                attachments=list(item.get("attachments") or []),
+                attachments=note_attachments,
                 poll=item.get("poll"),
                 portable_path=clean_path,
                 visibility=cast(notes_store.NoteVisibility, note_visibility),
                 target_kb_iri=note_kb_iri,
                 direct_recipients=note_direct,
             )
+            created_pid = created.public_id
+        _relink_note_attachments(
+            client_conn,
+            account_id=account.id,
+            note_public_id=created_pid,
+            attachments=note_attachments,
+            origin=origin,
+            media_store=media_store,
+            validated_blobs=validated_blobs,
+            now=now,
+        )
         imported += 1
     return imported
 
@@ -591,6 +926,7 @@ def import_portable_bundle(
     *,
     account_id: int,
     origin: str,
+    data_dir: Path | None = None,
     secret_service: SecretService,
     bundle: Any,
     passphrase: Any,
@@ -614,12 +950,47 @@ def import_portable_bundle(
     aliases = _normalize_aliases_list(raw_aliases, conn=conn, account=account, origin=origin)
     validated_followers = _check_followers(bundle.get("followers"))
     validated_following = _check_following(bundle.get("following"))
+    validated_blobs = _check_media_blobs(bundle.get("media_blobs"), bundle.get("profile"))
     if client_conn is not None:
         _check_notes(bundle.get("notes") or [])
 
     actor_keys.import_portable_key(auth_conn, account.id, private_jwk, secret_service, now=now)
     store = accounts_store.AccountStore(conn)
-    updated = store.set_portable_identity(account.id, portable_did=portable_did, portable_actor_path=actor_path, gateways=gateways, aliases=aliases, moved_to_iri=None, touch_updated_at=True, now=now)
+    updated = store.set_portable_identity(account.id, portable_did=portable_did, portable_actor_path=actor_path, gateways=gateways, aliases=aliases, moved_to_iri=None, moved_locked=False, touch_updated_at=True, now=now)
+
+    media_store = _media_store(data_dir, secret_service) if data_dir is not None else None
+    raw_profile = bundle.get("profile")
+    if media_store is not None and isinstance(raw_profile, dict) and validated_blobs:
+        for slot, digest_key in (("avatar", "avatar_digest"), ("header", "header_digest")):
+            dig = raw_profile.get(digest_key)
+            if isinstance(dig, str) and dig in validated_blobs:
+                blob = validated_blobs[dig]
+                if blob["kind"] != "image":
+                    continue
+                media_id = f"pm_{secrets.token_urlsafe(12)}"
+                ext = _extension_for_mime(blob["media_type"])
+                store_key = f"federation/profile/{account.id}/{media_id}{ext}"
+                _run_async(media_store.put(store_key, blob["raw"], blob["media_type"]))
+                _record, old_key = profile_media_store.set_profile_media(
+                    conn,
+                    account_id=account.id,
+                    slot=slot,
+                    media_id=media_id,
+                    store_key=store_key,
+                    media_type=blob["media_type"],
+                    byte_size=len(blob["raw"]),
+                    width=int(blob["width"] or 0),
+                    height=int(blob["height"] or 0),
+                    blurhash=str(blob["blurhash"] or ""),
+                    digest_multibase=dig,
+                    now=now,
+                )
+                if old_key and old_key != store_key:
+                    try:
+                        _run_async(media_store.delete(old_key))
+                    except (MediaStoreError, ValueError):
+                        pass
+        updated = store.get(account.id)
 
     salt = store.id_salt()
     followers_added = 0
@@ -641,7 +1012,17 @@ def import_portable_bundle(
                 (account.id, entry["request"], actor_iri, entry.get("actor_type"), entry.get("inbox_iri"), entry.get("shared_inbox_iri"), entry.get("display_name"), state, now, now),
             )
             following_added += 1
-        notes_added = _restore_notes(conn, client_conn, account=updated, salt=salt, notes=bundle.get("notes") or [], now=now)
+        notes_added = _restore_notes(
+            conn,
+            client_conn,
+            account=updated,
+            salt=salt,
+            notes=bundle.get("notes") or [],
+            origin=origin,
+            media_store=media_store,
+            validated_blobs=validated_blobs,
+            now=now,
+        )
         client_conn.commit()
 
     federation_store.add_outbox_task(conn, account_id=account.id, kind="update_actor", object_public_id=None, now=now)
@@ -683,6 +1064,7 @@ def import_raw_portable_identity(
         gateways=gateways,
         aliases=aliases,
         moved_to_iri=None,
+        moved_locked=False,
         touch_updated_at=True,
         now=now,
     )
@@ -698,9 +1080,10 @@ def initiate_move(
     origin: str,
     data_dir: Path | None,
     target_actor_iri: Any,
+    lock_after_move: bool = True,
     now: float,
 ) -> accounts_store.Account:
-    """Record moved_to_iri and queue outbound Move and update_actor tasks for an active actor."""
+    """Record moved_to_iri, optionally lock the account read-only, and queue outbound Move and update_actor tasks."""
     account = _require_active_actor(conn, account_id)
     account = portable.ensure_account_portable_identity(conn, account, data_dir=data_dir, origin=origin, now=now)
     target = _validate_http_iri(target_actor_iri, origin=origin, error_code="invalid_target")
@@ -718,8 +1101,29 @@ def initiate_move(
         raise PortableMigrationError(400, "blocked_domain")
     if account.moved_to_iri is not None and account.moved_to_iri != target:
         raise PortableMigrationError(409, "already_moved")
-    updated = accounts_store.AccountStore(conn).set_portable_identity(account.id, moved_to_iri=target, touch_updated_at=True, now=now)
+    updated = accounts_store.AccountStore(conn).set_portable_identity(
+        account.id,
+        moved_to_iri=target,
+        moved_locked=bool(lock_after_move),
+        touch_updated_at=True,
+        now=now,
+    )
     federation_store.add_outbox_task(conn, account_id=account.id, kind="move", object_public_id=None, now=now)
+    federation_store.add_outbox_task(conn, account_id=account.id, kind="update_actor", object_public_id=None, now=now)
+    conn.commit()
+    return updated
+
+
+def unlock_moved_account(conn: sqlite3.Connection, account_id: int, *, now: float) -> accounts_store.Account:
+    """Clear moved_locked and moved_to_iri on an active actor and queue update_actor."""
+    account = _require_active_actor(conn, account_id)
+    updated = accounts_store.AccountStore(conn).set_portable_identity(
+        account.id,
+        moved_to_iri=None,
+        moved_locked=False,
+        touch_updated_at=True,
+        now=now,
+    )
     federation_store.add_outbox_task(conn, account_id=account.id, kind="update_actor", object_public_id=None, now=now)
     conn.commit()
     return updated

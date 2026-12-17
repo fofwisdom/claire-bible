@@ -35,13 +35,14 @@ from ...federation import notes as note_text
 from ...store import accounts as accounts_store
 from ...store import db as dbm
 from ...store import federation as federation_store
+from ...store import federation_blocks as blocks_store
 from ...store import federation_client as client_store
 from ...store import federation_notes as notes_store
 from ...store import federation_polls as polls_store
 from ...store import mastodon_api as api_store
 from .. import federation_routes
 from ..accounts_routes import federation as federation_account_routes
-from ..accounts_routes import federation_lookup, federation_notes, federation_profile
+from ..accounts_routes import federation_lookup, federation_moderation, federation_notes, federation_profile
 from ..accounts_routes.common import AccountsContext, open_client_db, open_db
 from ..accounts_routes.console_federation_panels import actor_state
 from ..oauth_cimd import _sanitize_client_name
@@ -134,6 +135,20 @@ def _cursor(raw: Any) -> int | None:
     return parsed[0]
 
 
+def _notif_cursor(raw: Any) -> int | None:
+    """A monotonic numeric cursor ID for notifications."""
+    if raw is None or raw == "":
+        return None
+    text = str(raw)
+    if not (text.isascii() and text.isdigit() and text[0] != "0" and len(text) <= 19):
+        raise _Refused(400, "invalid_cursor")
+    return int(text)
+
+
+def _notif_id(ts: float, row_id: int, tag: int) -> int:
+    return (max(0, int(ts * 1000.0)) << 20) | ((row_id & 0x3FFFF) << 2) | tag
+
+
 # Path templates and methods of this module, for ``security.ROUTE_POLICY`` (each is a public system route; the token check is in the handler).
 ROUTE_KEYS: tuple[tuple[str, str], ...] = (
     ("GET", "/api/v1/instance"),
@@ -142,15 +157,22 @@ ROUTE_KEYS: tuple[tuple[str, str], ...] = (
     ("POST", "/api/v1/apps"),
     ("GET", "/api/v1/apps/verify_credentials"),
     ("GET", "/api/v1/accounts/verify_credentials"),
+    ("PATCH", "/api/v1/accounts/update_credentials"),
     ("GET", "/api/v1/accounts/relationships"),
     ("GET", "/api/v1/accounts/lookup"),
+    ("GET", "/api/v1/blocks"),
     ("GET", "/api/v1/accounts/{account_id}"),
     ("GET", "/api/v1/accounts/{account_id}/statuses"),
     ("GET", "/api/v1/accounts/{account_id}/followers"),
     ("GET", "/api/v1/accounts/{account_id}/following"),
     ("POST", "/api/v1/accounts/{account_id}/follow"),
     ("POST", "/api/v1/accounts/{account_id}/unfollow"),
+    ("POST", "/api/v1/accounts/{account_id}/block"),
+    ("POST", "/api/v1/accounts/{account_id}/unblock"),
     ("GET", "/api/v1/timelines/home"),
+    ("GET", "/api/v1/conversations"),
+    ("POST", "/api/v1/conversations/{conversation_id}/read"),
+    ("DELETE", "/api/v1/conversations/{conversation_id}"),
     ("GET", "/api/v1/markers"),
     ("POST", "/api/v1/markers"),
     ("GET", "/api/v1/notifications"),
@@ -178,6 +200,8 @@ ROUTE_KEYS: tuple[tuple[str, str], ...] = (
     ("POST", "/api/v1/statuses/{status_id}/unreblog"),
     ("POST", "/api/v1/statuses/{status_id}/bookmark"),
     ("POST", "/api/v1/statuses/{status_id}/unbookmark"),
+    ("POST", "/api/v1/statuses/{status_id}/pin"),
+    ("POST", "/api/v1/statuses/{status_id}/unpin"),
     ("GET", "/api/v1/polls/{status_id}"),
     ("POST", "/api/v1/polls/{status_id}/votes"),
     ("POST", "/api/v1/media"),
@@ -277,11 +301,19 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     if not values:
                         continue
                     if "[" in key[:-2] and key.endswith("]"):
-                        # ``poll[options][]``, ``poll[expires_in]``, and ``notifications[last_read_id]``: one level of nesting.
+                        # ``poll[options][]``, ``poll[expires_in]``, ``fields_attributes[0][name]``: one or two levels of nesting.
                         outer, inner = key[:-1].split("[", 1)
                         nested = out.setdefault(outer, {})
                         if isinstance(nested, dict):
-                            if inner.endswith("]["):
+                            if "][" in inner:
+                                mid, leaf = inner.split("][", 1)
+                                sub = nested.setdefault(mid, {})
+                                if isinstance(sub, dict):
+                                    if leaf == "":
+                                        nested[mid] = values
+                                    else:
+                                        sub[leaf] = values[-1]
+                            elif inner.endswith("]["):
                                 nested[inner[:-2]] = values
                             else:
                                 nested[inner] = values[-1]
@@ -391,7 +423,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             "usage": {"users": {"active_month": data["users"]}}, "thumbnail": {"url": f"{origin}/static/icons/android-chrome-512x512.png"}, "icon": [{"src": f"{origin}/static/icons/android-chrome-192x192.png", "size": "192x192"}], "languages": [],
             "configuration": {
                 # This server has no streaming endpoint. The address is the documented place of one, and a connection to it gets 404.
-                "urls": {"streaming": f"wss://{ctx.config.expected_authority}"}, "vapid": {"public_key": ""}, "accounts": {"max_featured_tags": 0, "max_pinned_statuses": 0},
+                "urls": {"streaming": f"wss://{ctx.config.expected_authority}"}, "vapid": {"public_key": ""}, "accounts": {"max_featured_tags": 0, "max_pinned_statuses": 5},
                 "statuses": {"max_characters": data["note_max_chars"], "max_media_attachments": 4, "characters_reserved_per_url": 23},
                 "media_attachments": _media_limits(), "polls": _poll_limits(), "translation": {"enabled": False},
             },
@@ -499,6 +531,85 @@ def routes(ctx: AccountsContext) -> list[Route]:
             raise _Refused(403, "This account is not an ActivityPub actor: it has no USERNAME")
         return JSONResponse(await _read(caller, lambda builder: builder.credential_account()), headers=_NO_STORE)
 
+    async def update_credentials(request: Request) -> Response:
+        caller = await _caller(request, "write:accounts")
+        if actor_state(caller.account) != "active":
+            raise _Refused(403, "This account is not an ActivityPub actor: it has no USERNAME")
+        content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        avatar_upload: UploadFile | None = None
+        header_upload: UploadFile | None = None
+        clear_avatar = False
+        clear_header = False
+        if content_type in ("application/x-www-form-urlencoded", "multipart/form-data"):
+            form = await request.form()
+            raw_av = form.get("avatar")
+            if isinstance(raw_av, UploadFile):
+                avatar_upload = raw_av
+            elif isinstance(raw_av, str) and raw_av == "":
+                clear_avatar = True
+            raw_hd = form.get("header")
+            if isinstance(raw_hd, UploadFile):
+                header_upload = raw_hd
+            elif isinstance(raw_hd, str) and raw_hd == "":
+                clear_header = True
+
+            async def _noop_receive() -> dict[str, Any]:
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+            params = await _params(_FormRequest(request.scope, _noop_receive, form))
+        else:
+            params = await _params(request)
+            if "avatar" in params and params["avatar"] in ("", None):
+                clear_avatar = True
+            if "header" in params and params["header"] in ("", None):
+                clear_header = True
+
+        profile_body: dict[str, Any] = {}
+        if "display_name" in params:
+            profile_body["display_name"] = str(params["display_name"] or "")
+        if "note" in params:
+            profile_body["summary"] = str(params["note"] or "")
+        if "discoverable" in params:
+            profile_body["profile_public"] = _flag(params["discoverable"])
+        if "indexable" in params:
+            profile_body["indexable"] = _flag(params["indexable"])
+        if "fields_attributes" in params:
+            raw_fields = params["fields_attributes"]
+            rows: list[Any]
+            if isinstance(raw_fields, dict):
+                rows = [raw_fields[k] for k in sorted(raw_fields, key=lambda key: (0, int(key)) if str(key).isascii() and str(key).isdigit() else (1, str(key)))]
+            elif isinstance(raw_fields, list):
+                rows = raw_fields
+            else:
+                raise _Refused(422, "invalid_fields")
+            cleaned_fields: list[dict[str, str]] = []
+            for entry in rows:
+                if not isinstance(entry, dict):
+                    raise _Refused(422, "invalid_fields")
+                f_name = str(entry.get("name") or "")
+                f_val = str(entry.get("value") or "")
+                if not f_name.strip() and not f_val.strip():
+                    continue
+                cleaned_fields.append({"name": f_name, "value": f_val})
+            profile_body["fields"] = cleaned_fields
+
+        if profile_body:
+            _checked(await _internal(request, caller, "PATCH", federation_profile.ACCOUNT_PROFILE_API_PATH, body=profile_body))
+        if avatar_upload is not None:
+            _checked(await _internal(request, caller, "POST", f"{federation_profile.ACCOUNT_PROFILE_API_PATH}/avatar", form=FormData([("file", avatar_upload)])))
+        elif clear_avatar:
+            _checked(await _internal(request, caller, "DELETE", f"{federation_profile.ACCOUNT_PROFILE_API_PATH}/avatar"))
+        if header_upload is not None:
+            _checked(await _internal(request, caller, "POST", f"{federation_profile.ACCOUNT_PROFILE_API_PATH}/header", form=FormData([("file", header_upload)])))
+        elif clear_header:
+            _checked(await _internal(request, caller, "DELETE", f"{federation_profile.ACCOUNT_PROFILE_API_PATH}/header"))
+
+        def _fresh_credential(builder: Builder) -> dict[str, Any]:
+            fresh = accounts_store.AccountStore(builder.conn).get(builder.account.id)
+            return Builder(ctx, builder.conn, builder.client, fresh).credential_account()
+
+        return JSONResponse(await _read(caller, _fresh_credential), headers=_NO_STORE)
+
     async def account_get(request: Request) -> Response:
         """One account. An actor of another server is read now through the fediverse lookup (the profile view of a page does the same, FEDERATION.md Section 30), so that the answer has its profile data. When the lookup gives no actor (a refusal of a rule, the limit of lookups, no sidecar), the answer has the stored data of the actor only: its name and its handle."""
         caller = await _caller(request, "read:accounts")
@@ -519,17 +630,27 @@ def routes(ctx: AccountsContext) -> list[Route]:
         raw_id = request.path_params["account_id"]
         params = request.query_params
         limit = _limit(params.get("limit"))
-        # ``list_author_items`` gives one page (the newest items of the author that the caller has). A request for an older page and a request for the pinned posts (Claire has none in this API) get an empty list.
-        if params.get("max_id") or _flag(params.get("pinned")):
+        if params.get("max_id"):
             return JSONResponse([], headers=_NO_STORE)
+        pinned_only = _flag(params.get("pinned"))
 
         def _work(builder: Builder) -> list[dict[str, Any]]:
             iri = _actor_of(builder, raw_id)
             target = builder.local_account(iri)
-            public_only = target is None or target.id != builder.account.id
-            # An item of an account of this server can have one of the other addresses of that actor as its author.
-            found = [item for address in builder.actor_addresses(iri) for item in client_store.list_author_items(builder.client, builder.account.id, address, limit=limit, public_only=public_only, exclude_kb=True)]
-            items = sorted(found, key=lambda item: (item.published_at if item.published_at is not None else item.received_at, item.id), reverse=True)[:limit]
+            if pinned_only:
+                if target is None:
+                    return []
+                pinned_notes = notes_store.list_pinned_notes(builder.client, target.id, limit=min(limit, 5))
+                if not pinned_notes:
+                    return []
+                object_iris = [f"{origin}/ap/objects/{note.public_id}" for note in pinned_notes]
+                by_iri = client_store.items_by_object_iris(builder.client, builder.account.id, object_iris)
+                items = [by_iri[obj_iri] for obj_iri in object_iris if obj_iri in by_iri]
+            else:
+                public_only = target is None or target.id != builder.account.id
+                # An item of an account of this server can have one of the other addresses of that actor as its author.
+                found = [item for address in builder.actor_addresses(iri) for item in client_store.list_author_items(builder.client, builder.account.id, address, limit=limit, public_only=public_only, exclude_kb=True)]
+                items = sorted(found, key=lambda item: (item.published_at if item.published_at is not None else item.received_at, item.id), reverse=True)[:limit]
             if _flag(params.get("exclude_replies")):
                 items = [item for item in items if item.in_reply_to_iri is None]
             if _flag(params.get("only_media")):
@@ -623,6 +744,60 @@ def routes(ctx: AccountsContext) -> list[Route]:
     async def account_unfollow(request: Request) -> Response:
         caller = await _caller(request, "write:follows")
         return await _follow_state(request, caller, request.path_params["account_id"], follow=False)
+
+    async def account_block(request: Request) -> Response:
+        caller = await _caller(request, "write:blocks")
+        iri = await _read(caller, lambda builder: _actor_of(builder, request.path_params["account_id"]))
+        _checked(await _internal(request, caller, "POST", federation_moderation.ACCOUNT_BLOCKS_API_PATH, body={"target": iri}))
+        return JSONResponse(await _read(caller, lambda builder: builder.relationship(iri)), headers=_NO_STORE)
+
+    async def account_unblock(request: Request) -> Response:
+        caller = await _caller(request, "write:blocks")
+        from ...federation import portable as _portable
+
+        def _find_block(builder: Builder) -> tuple[str, int | None]:
+            iri = _actor_of(builder, request.path_params["account_id"])
+            candidates = set(builder.actor_addresses(iri)) | {_portable.canonical_actor_block_iri(iri)}
+            for block in blocks_store.list_blocks(builder.client, builder.account.id, limit=100_000):
+                if (block.actor_iri and block.actor_iri in candidates) or block.request in candidates:
+                    return iri, block.id
+            return iri, None
+
+        iri, block_id = await _read(caller, _find_block)
+        if block_id is not None:
+            _checked(await _internal(request, caller, "DELETE", f"{federation_moderation.ACCOUNT_BLOCKS_API_PATH}/{block_id}"), 200, 404)
+        return JSONResponse(await _read(caller, lambda builder: builder.relationship(iri)), headers=_NO_STORE)
+
+    async def blocks_get(request: Request) -> Response:
+        caller = await _caller(request, "read:blocks")
+        limit = _limit(request.query_params.get("limit"))
+        raw_max = request.query_params.get("max_id")
+        if raw_max is not None and not (raw_max.isascii() and raw_max.isdigit() and len(raw_max) <= 19):
+            raise _Refused(400, "invalid_cursor")
+        max_id = None if raw_max is None else int(raw_max)
+
+        def _work(builder: Builder) -> tuple[list[dict[str, Any]], int | None]:
+            rows = blocks_store.list_blocks(builder.client, builder.account.id, limit=limit + 1, max_id=max_id)
+            has_more = len(rows) > limit
+            page_rows = rows[:limit]
+            iris = [b.actor_iri or b.request for b in page_rows]
+            cached = client_store.stored_actor_profiles(builder.client, builder.account.id, iris, include_follows=True)
+            builder.actor_numbers(iris)
+            entities: list[dict[str, Any]] = []
+            for block, iri in zip(page_rows, iris):
+                profile = dict(cached.get(iri) or {})
+                if not profile.get("name") and block.display_name:
+                    profile["name"] = block.display_name
+                if not profile.get("handle") and block.request.startswith("@"):
+                    profile["handle"] = block.request
+                entities.append(builder.account_entity(iri, profile))
+            return entities, (page_rows[-1].id if has_more and page_rows else None)
+
+        entities, next_max = await _read(caller, _work)
+        headers = dict(_NO_STORE)
+        if next_max is not None:
+            headers["Link"] = f'<{origin}{request.url.path}?{urlencode({"limit": limit, "max_id": next_max})}>; rel="next"'
+        return JSONResponse(entities, headers=headers)
 
     # --- Lookup of one address (the fediverse lookup of unit FNU1a) -----------------------------------------
 
@@ -811,14 +986,14 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
     def _note_body(params: dict[str, Any], *, create: bool) -> dict[str, Any]:
         """The body of ``POST`` or ``PATCH /api/federation/notes`` from the parameters of a status request of the Mastodon API."""
-        _MASTODON_VISIBILITY_MAP = {"public": "public", "private": "followers", "direct": "direct"}
+        _MASTODON_VISIBILITY_MAP = {"public": "public", "unlisted": "unlisted", "private": "followers", "direct": "direct"}
         raw_visibility = params.get("visibility")
         if raw_visibility in (None, ""):
             mapped_visibility = "public"
         elif isinstance(raw_visibility, str) and raw_visibility in _MASTODON_VISIBILITY_MAP:
             mapped_visibility = _MASTODON_VISIBILITY_MAP[raw_visibility]
         else:
-            # Decision 3: Mastodon API maps public/private/direct and refuses unlisted or any other visibility (never exposes kb).
+            # Mastodon API maps public/unlisted/private/direct and refuses any other visibility (never exposes kb).
             raise _Refused(422, "Validation failed: Visibility is not valid")
         if params.get("scheduled_at"):
             raise _Refused(422, "Validation failed: this server has no scheduled posts")
@@ -912,6 +1087,111 @@ def routes(ctx: AccountsContext) -> list[Route]:
         # The documented answer of a deletion: the status with its source text, for "delete and write again".
         return JSONResponse({**status, "text": text}, headers=_NO_STORE)
 
+    def _status_pin(pinned: bool) -> Any:
+        async def handler(request: Request) -> Response:
+            caller = await _caller(request, "write:accounts")
+            item, note_id = await _read(caller, lambda builder: _own_note_id(builder, request.path_params["status_id"]))
+            _checked(await _internal(request, caller, "POST" if pinned else "DELETE", f"{federation_notes.FEDERATION_NOTES_API_PATH}/{note_id}/pin"))
+            return JSONResponse(await _status_after(caller, item.id), headers=_NO_STORE)
+
+        return handler
+
+    # --- Direct conversations -----------------------------------------------------------------------
+
+    def _conversation_groups(builder: Builder) -> list[tuple[int, tuple[str, ...], list[client_store.TimelineItem]]]:
+        rows = builder.client.execute(
+            f"SELECT {client_store._TIMELINE_COLUMNS} FROM federation_timeline_items WHERE account_id=? AND visibility='direct' ORDER BY id DESC",
+            (builder.account.id,),
+        ).fetchall()
+        if not rows:
+            return []
+        own_canonical = builder.canonical_actor(builder.own_actor)
+        groups: dict[tuple[str, ...], list[client_store.TimelineItem]] = {}
+        for row in rows:
+            item = client_store._timeline_item(row)
+            peers = tuple(sorted({builder.canonical_actor(p) for p in (item.author_iri, *item.direct_recipients) if p and builder.canonical_actor(p) != own_canonical}))
+            key = peers if peers else (own_canonical,)
+            groups.setdefault(key, []).append(item)
+        out = [(items[0].id, key, items) for key, items in groups.items()]
+        out.sort(key=lambda entry: entry[0], reverse=True)
+        return out
+
+    def _conversation_entities(builder: Builder, groups: list[tuple[int, tuple[str, ...], list[client_store.TimelineItem]]]) -> list[dict[str, Any]]:
+        if not groups:
+            return []
+        peer_iris = sorted({iri for _cid, peers, _items in groups for iri in peers})
+        profiles = client_store.stored_actor_profiles(builder.client, builder.account.id, peer_iris, include_follows=True)
+        builder.actor_numbers(peer_iris)
+        last_items = [items[0] for _cid, _peers, items in groups]
+        statuses = builder.statuses(last_items, plain_ids={item.id for item in last_items})
+        return [
+            {
+                "id": str(conv_id),
+                "unread": any(item.unread for item in items),
+                "accounts": [builder.account_entity(iri, profiles.get(iri)) for iri in peers],
+                "last_status": status,
+            }
+            for (conv_id, peers, items), status in zip(groups, statuses)
+        ]
+
+    async def conversations_get(request: Request) -> Response:
+        caller = await _caller(request, "read:statuses")
+        params = request.query_params
+        limit, max_id, since_id, min_id = _limit(params.get("limit")), _cursor(params.get("max_id")), _cursor(params.get("since_id")), _cursor(params.get("min_id"))
+
+        def _work(builder: Builder) -> list[dict[str, Any]]:
+            groups = _conversation_groups(builder)
+            filtered = [
+                entry for entry in groups
+                if (max_id is None or entry[0] < max_id) and (since_id is None or entry[0] > since_id) and (min_id is None or entry[0] > min_id)
+            ]
+            if min_id is not None:
+                filtered = list(reversed(filtered))[:limit][::-1]
+            else:
+                filtered = filtered[:limit]
+            return _conversation_entities(builder, filtered)
+
+        return _page(request, await _read(caller, _work))
+
+    async def conversation_read(request: Request) -> Response:
+        caller = await _caller(request, "write:statuses")
+        conv_id = _cursor(request.path_params["conversation_id"])
+        if conv_id is None:
+            raise _Refused(404, "Record not found")
+
+        def _work(builder: Builder) -> dict[str, Any]:
+            groups = _conversation_groups(builder)
+            matched = next((entry for entry in groups if any(item.id == conv_id for item in entry[2])), None)
+            if matched is None:
+                raise _Refused(404, "Record not found")
+            item_ids = [item.id for item in matched[2]]
+            marks = ",".join("?" for _ in item_ids)
+            builder.client.execute(f"UPDATE federation_timeline_items SET unread=0 WHERE account_id=? AND id IN ({marks})", (builder.account.id, *item_ids))
+            refreshed = _conversation_entities(builder, _conversation_groups(builder))
+            found = next((c for c in refreshed if c["id"] == str(matched[0])), None)
+            assert found is not None
+            return found
+
+        return JSONResponse(await _read(caller, _work), headers=_NO_STORE)
+
+    async def conversation_delete(request: Request) -> Response:
+        caller = await _caller(request, "write:statuses")
+        conv_id = _cursor(request.path_params["conversation_id"])
+        if conv_id is None:
+            raise _Refused(404, "Record not found")
+
+        def _work(builder: Builder) -> dict[str, Any]:
+            groups = _conversation_groups(builder)
+            matched = next((entry for entry in groups if any(item.id == conv_id for item in entry[2])), None)
+            if matched is None:
+                raise _Refused(404, "Record not found")
+            item_ids = [item.id for item in matched[2]]
+            marks = ",".join("?" for _ in item_ids)
+            builder.client.execute(f"DELETE FROM federation_timeline_items WHERE account_id=? AND visibility='direct' AND id IN ({marks})", (builder.account.id, *item_ids))
+            return {}
+
+        return JSONResponse(await _read(caller, _work), headers=_NO_STORE)
+
     async def poll_get(request: Request) -> Response:
         caller = await _caller(request, "read:statuses")
 
@@ -940,19 +1220,101 @@ def routes(ctx: AccountsContext) -> list[Route]:
     # --- Notifications and markers -------------------------------------------------------------------
 
     async def notifications(request: Request) -> Response:
-        """The mentions and the replies that the account got (the items with ``mention`` = 1, FEDERATION.md Section 22.3), as notifications of the type ``mention``. The ID of a notification is the ID of its item."""
+        """Mentions, favourites, boosts/reblogs, and follows ordered by monotonic cursor ID."""
         caller = await _caller(request, "read:notifications")
         params = request.query_params
-        limit, max_id, since_id, min_id = _limit(params.get("limit")), _cursor(params.get("max_id")), _cursor(params.get("since_id")), _cursor(params.get("min_id"))
-        wanted = params.getlist("types[]")
-        excluded = params.getlist("exclude_types[]")
-        if (wanted and "mention" not in wanted) or "mention" in excluded:
+        limit = _limit(params.get("limit"))
+        max_id = _notif_cursor(params.get("max_id"))
+        since_id = _notif_cursor(params.get("since_id"))
+        min_id = _notif_cursor(params.get("min_id"))
+        wanted = set(params.getlist("types[]") or params.getlist("types"))
+        excluded = set(params.getlist("exclude_types[]") or params.getlist("exclude_types"))
+        supported = ("mention", "favourite", "reblog", "follow")
+        enabled = {kind for kind in supported if (not wanted or kind in wanted) and kind not in excluded}
+        if not enabled:
             return JSONResponse([], headers=_NO_STORE)
 
         def _work(builder: Builder) -> list[dict[str, Any]]:
-            items = client_store.list_timeline(builder.client, builder.account.id, limit=limit, max_id=max_id, since_id=since_id, min_id=min_id, filters=("mention",), exclude_kb=True)
-            statuses = builder.statuses(items, plain_ids={item.id for item in items})
-            return [{"id": str(item.id), "type": "mention", "created_at": iso_time(item.received_at), "account": status["account"], "status": status} for item, status in zip(items, statuses)]
+            # Each event entry: (nid, kind, ts, actor_iri, payload)
+            events: list[tuple[int, str, float, str, Any]] = []
+            if "mention" in enabled:
+                m_rows = builder.client.execute(
+                    f"SELECT {client_store._TIMELINE_COLUMNS} FROM federation_timeline_items WHERE account_id=? AND mention=1 AND visibility!='kb' ORDER BY received_at DESC, id DESC",
+                    (builder.account.id,),
+                ).fetchall()
+                for row in m_rows:
+                    item = client_store._timeline_item(row)
+                    nid = _notif_id(item.received_at, item.id, 0)
+                    events.append((nid, "mention", item.received_at, item.author_iri, item))
+            if "favourite" in enabled or "reblog" in enabled:
+                reaction_kinds: list[str] = []
+                if "favourite" in enabled:
+                    reaction_kinds.append("like")
+                if "reblog" in enabled:
+                    reaction_kinds.append("announce")
+                marks = ",".join("?" for _ in reaction_kinds)
+                r_rows = builder.client.execute(
+                    f"SELECT rowid, object_public_id, kind, actor_iri, received_at FROM federation_object_reactions WHERE account_id=? AND kind IN ({marks}) ORDER BY received_at DESC, rowid DESC",
+                    (builder.account.id, *reaction_kinds),
+                ).fetchall()
+                for row in r_rows:
+                    rowid = int(row[0])
+                    obj_pid = int(row[1])
+                    r_kind = str(row[2])
+                    n_kind = "favourite" if r_kind == "like" else "reblog"
+                    tag = 1 if r_kind == "like" else 2
+                    ts = float(row[4])
+                    events.append((_notif_id(ts, rowid, tag), n_kind, ts, str(row[3]), obj_pid))
+            if "follow" in enabled:
+                f_rows = builder.conn.execute(
+                    "SELECT rowid, actor_iri, created_at FROM federation_followers WHERE account_id=? ORDER BY created_at DESC, rowid DESC",
+                    (builder.account.id,),
+                ).fetchall()
+                for row in f_rows:
+                    rowid = int(row[0])
+                    ts = float(row[2])
+                    events.append((_notif_id(ts, rowid, 3), "follow", ts, str(row[1]), None))
+
+            filtered = [
+                ev for ev in events
+                if (max_id is None or ev[0] < max_id) and (since_id is None or ev[0] > since_id) and (min_id is None or ev[0] > min_id)
+            ]
+            if min_id is not None:
+                filtered.sort(key=lambda ev: ev[0])
+                selected = list(reversed(filtered[:limit]))
+            else:
+                filtered.sort(key=lambda ev: ev[0], reverse=True)
+                selected = filtered[:limit]
+            if not selected:
+                return []
+
+            mention_items = [ev[4] for ev in selected if ev[1] == "mention"]
+            reaction_pids = sorted({int(ev[4]) for ev in selected if ev[1] in ("favourite", "reblog")})
+            reaction_iris = [f"{origin}/ap/objects/{pid}" for pid in reaction_pids]
+            reaction_items_by_iri = client_store.items_by_object_iris(builder.client, builder.account.id, reaction_iris) if reaction_iris else {}
+            all_status_items = [*mention_items, *reaction_items_by_iri.values()]
+            status_map = {item.id: status for item, status in zip(all_status_items, builder.statuses(all_status_items, plain_ids={item.id for item in all_status_items}))}
+
+            actor_iris = sorted({ev[3] for ev in selected if ev[1] != "mention"})
+            profiles = client_store.stored_actor_profiles(builder.client, builder.account.id, actor_iris, include_follows=True) if actor_iris else {}
+            if actor_iris:
+                builder.actor_numbers(actor_iris)
+
+            out: list[dict[str, Any]] = []
+            for nid, kind, ts, actor_iri, payload in selected:
+                if kind == "mention":
+                    status = status_map[payload.id]
+                    out.append({"id": str(nid), "type": "mention", "created_at": iso_time(ts), "account": status["account"], "status": status})
+                elif kind in ("favourite", "reblog"):
+                    item = reaction_items_by_iri.get(f"{origin}/ap/objects/{int(payload)}")
+                    account = builder.account_entity(actor_iri, profiles.get(actor_iri))
+                    entry: dict[str, Any] = {"id": str(nid), "type": kind, "created_at": iso_time(ts), "account": account}
+                    if item is not None:
+                        entry["status"] = status_map[item.id]
+                    out.append(entry)
+                else:
+                    out.append({"id": str(nid), "type": "follow", "created_at": iso_time(ts), "account": builder.account_entity(actor_iri, profiles.get(actor_iri))})
+            return out
 
         entities = await _read(caller, _work)
         return _page(request, entities)
@@ -1060,15 +1422,22 @@ def routes(ctx: AccountsContext) -> list[Route]:
         ("POST", "/api/v1/apps"): apps_post,
         ("GET", "/api/v1/apps/verify_credentials"): apps_verify,
         ("GET", "/api/v1/accounts/verify_credentials"): verify_credentials,
+        ("PATCH", "/api/v1/accounts/update_credentials"): update_credentials,
         ("GET", "/api/v1/accounts/relationships"): account_relationships,
         ("GET", "/api/v1/accounts/lookup"): account_lookup,
+        ("GET", "/api/v1/blocks"): blocks_get,
         ("GET", "/api/v1/accounts/{account_id}"): account_get,
         ("GET", "/api/v1/accounts/{account_id}/statuses"): account_statuses,
         ("GET", "/api/v1/accounts/{account_id}/followers"): account_connections,
         ("GET", "/api/v1/accounts/{account_id}/following"): account_connections,
         ("POST", "/api/v1/accounts/{account_id}/follow"): account_follow,
         ("POST", "/api/v1/accounts/{account_id}/unfollow"): account_unfollow,
+        ("POST", "/api/v1/accounts/{account_id}/block"): account_block,
+        ("POST", "/api/v1/accounts/{account_id}/unblock"): account_unblock,
         ("GET", "/api/v1/timelines/home"): timeline_home,
+        ("GET", "/api/v1/conversations"): conversations_get,
+        ("POST", "/api/v1/conversations/{conversation_id}/read"): conversation_read,
+        ("DELETE", "/api/v1/conversations/{conversation_id}"): conversation_delete,
         ("GET", "/api/v1/markers"): markers,
         ("POST", "/api/v1/markers"): markers_post,
         ("GET", "/api/v1/notifications"): notifications,
@@ -1096,6 +1465,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
         ("POST", "/api/v1/statuses/{status_id}/unreblog"): _interaction("write:statuses", "DELETE", "boost"),
         ("POST", "/api/v1/statuses/{status_id}/bookmark"): _interaction("write:bookmarks", "PATCH", None, body={"starred": True}),
         ("POST", "/api/v1/statuses/{status_id}/unbookmark"): _interaction("write:bookmarks", "PATCH", None, body={"starred": False}),
+        ("POST", "/api/v1/statuses/{status_id}/pin"): _status_pin(True),
+        ("POST", "/api/v1/statuses/{status_id}/unpin"): _status_pin(False),
         ("GET", "/api/v1/polls/{status_id}"): poll_get,
         ("POST", "/api/v1/polls/{status_id}/votes"): poll_vote,
         ("POST", "/api/v1/media"): media_post,

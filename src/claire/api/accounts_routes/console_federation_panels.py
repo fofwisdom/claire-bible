@@ -191,6 +191,11 @@ def settings_federation_body(ctx: AccountsContext, *, account: accounts_store.Ac
             },
             {"label": t("console.federation.portable.actor_path_label"), "value": "-", "attrs": {"data-portable-field": "actor_path"}},
             {"label": t("console.federation.portable.moved_to_label"), "value": "-", "attrs": {"data-portable-field": "moved_to"}},
+            {
+                "label": t("console.federation.portable.moved_locked_label"),
+                "value": t("console.federation.portable.moved_locked_on" if getattr(account, "moved_locked", False) else "console.federation.portable.moved_locked_off"),
+                "attrs": {"data-portable-field": "moved_locked"},
+            },
         ]
     )
     meta_section = (
@@ -219,6 +224,13 @@ def settings_federation_body(ctx: AccountsContext, *, account: accounts_store.Ac
             t("console.federation.portable.export_passphrase_label"),
             '<input id="pref-portable-export-pass" name="passphrase" type="password" class="pref-input" minlength="12" autocomplete="new-password" required/>',
             for_id="pref-portable-export-pass",
+        )
+        + console_toggle_row(
+            t("console.federation.portable.export_include_media_label"),
+            "pref-portable-export-media",
+            desc_html=escape(t("console.federation.portable.export_include_media_hint")),
+            checked=True,
+            attrs={"name": "include_media", "data-portable-export-include-media": True},
         )
         + console_actions(f'<button type="submit" class="pref-btn pref-btn-accent" data-portable-export-btn>{escape(t("console.federation.portable.export_btn"))}</button>')
         + "</form>"
@@ -291,6 +303,13 @@ def settings_federation_body(ctx: AccountsContext, *, account: accounts_store.Ac
             '<input id="pref-portable-move-target" name="target_actor_iri" type="url" class="pref-input" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="https://new-server.example/ap/actors/42" required/>',
             for_id="pref-portable-move-target",
         )
+        + console_toggle_row(
+            t("console.federation.portable.move_lock_label"),
+            "pref-portable-move-lock",
+            desc_html=escape(t("console.federation.portable.move_lock_hint")),
+            checked=True,
+            attrs={"name": "lock_after_move", "data-portable-move-lock": True},
+        )
         + console_actions(
             f'<button type="button" class="pref-btn pref-btn-danger" data-portable-move-arm>{escape(t("console.federation.portable.move_btn"))}</button>'
             + '<span class="console-actions" data-portable-move-confirm-wrap hidden>'
@@ -298,6 +317,14 @@ def settings_federation_body(ctx: AccountsContext, *, account: accounts_store.Ac
             + f'<button type="button" class="pref-btn" data-portable-move-cancel>{escape(t("common.action.cancel"))}</button>'
             + "</span>"
         )
+        + '<div class="console-portable-unlock" data-portable-unlock-wrap'
+        + ("" if getattr(account, "moved_locked", False) else " hidden")
+        + ">"
+        + console_notice(escape(t("console.federation.portable.moved_locked_notice")), tone="warn")
+        + console_actions(
+            f'<button type="button" class="pref-btn pref-btn-danger" data-portable-unlock-btn>{escape(t("console.federation.portable.unlock_btn"))}</button>'
+        )
+        + "</div>"
         + "</form>"
     )
     portable_card = console_card(

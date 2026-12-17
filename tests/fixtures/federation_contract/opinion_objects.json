@@ -12,7 +12,8 @@
           "author": {
             "iri": "https://remote.example/users/carol",
             "name": "Carol",
-            "handle": "@carol@remote.example"
+            "handle": "@carol@remote.example",
+            "gateways": []
           },
           "name": null,
           "summary": null,
@@ -40,7 +41,8 @@
           "author": {
             "iri": "https://other.example/users/erin",
             "name": "Erin",
-            "handle": "@erin@other.example"
+            "handle": "@erin@other.example",
+            "gateways": []
           },
           "name": null,
           "summary": null,
@@ -68,7 +70,8 @@
           "author": {
             "iri": "https://other.example/users/erin",
             "name": "Erin",
-            "handle": "@erin@other.example"
+            "handle": "@erin@other.example",
+            "gateways": []
           },
           "name": null,
           "summary": null,
@@ -96,7 +99,8 @@
           "author": {
             "iri": "https://remote.example/users/dan",
             "name": "Dan",
-            "handle": "@dan@remote.example"
+            "handle": "@dan@remote.example",
+            "gateways": []
           },
           "name": null,
           "summary": null,

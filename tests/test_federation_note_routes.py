@@ -240,3 +240,81 @@ def test_delete_note_removes_stored_opinions_and_ancestors_together(internal):  
         assert opinions_store.get_fetch(client, note_iri) is None
     finally:
         client.close()
+
+
+def test_pin_unpin_notes_and_moved_locked_enforcement(internal):  # noqa: F811
+    """Pin/unpin routes enforce visibility & limit 5; moved_locked enforces 409 account_moved on outbound mutations."""
+    from types import SimpleNamespace
+    from starlette.testclient import TestClient
+    from claire.api.server import create_app
+    from claire.store import accounts as accounts_store
+
+    conn = dbm.connect_existing(internal.settings.db_file)
+    try:
+        alice_session = accounts_store.create_account_session(conn, account_id=internal.alice, scope="owner")
+        conn.commit()
+    finally:
+        conn.close()
+    headers = {"Cookie": f"__Host-claire_session={alice_session}", "Origin": ORIGIN}
+
+    with TestClient(create_app(settings=internal.settings, service=SimpleNamespace(provider=SimpleNamespace(name="stub"))), base_url=ORIGIN, follow_redirects=False) as http:
+        # Create 6 public/unlisted notes and 1 followers note, plus an unrelated timeline item for interaction lock checks.
+        ids = []
+        for idx in range(6):
+            vis = "unlisted" if idx == 0 else "public"
+            res = http.post("/api/federation/notes", headers=headers, json={"content": f"Note {idx}", "visibility": vis})
+            assert res.status_code == 201
+            ids.append(res.json()["note"]["id"])
+        fol_note_id = http.post("/api/federation/notes", headers=headers, json={"content": "Private", "visibility": "followers"}).json()["note"]["id"]
+        assert http.post(f"/api/federation/notes/{fol_note_id}/pin", headers=headers).status_code == 422
+
+        # Pin first 5 notes; 6th fails with max_pinned_reached.
+        for nid in ids[:5]:
+            pinned = http.post(f"/api/federation/notes/{nid}/pin", headers=headers)
+            assert pinned.status_code == 200 and pinned.json()["note"]["pinned"] is True and pinned.json()["note"]["pinned_at"] is not None
+        assert http.post(f"/api/federation/notes/{ids[5]}/pin", headers=headers).json() == {"error": "max_pinned_reached"}
+
+        # Unpin first note; now 6th can be pinned, and timeline item extras reflects pinned state.
+        unpinned = http.delete(f"/api/federation/notes/{ids[0]}/pin", headers=headers)
+        assert unpinned.status_code == 200 and unpinned.json()["note"]["pinned"] is False and unpinned.json()["note"]["pinned_at"] is None
+        assert http.post(f"/api/federation/notes/{ids[5]}/pin", headers=headers).status_code == 200
+        tl_items = http.get("/api/federation/timeline", headers=headers).json()["items"]
+        by_note_id = {item["note"]["id"]: item for item in tl_items if item.get("note")}
+        assert by_note_id[ids[5]]["pinned"] is True and by_note_id[ids[0]]["pinned"] is False
+        other_item_id = by_note_id[ids[1]]["id"]
+
+        # Seed a pending/accepted follow so DELETE following can be tested, then lock account via moved_locked=1.
+        client = client_db.connect_client_existing(client_db.client_db_path(internal.settings.db_file))
+        try:
+            fid = int(client.execute("SELECT id FROM federation_following WHERE account_id=? LIMIT 1", (internal.alice,)).fetchone()[0])
+            client.commit()
+        finally:
+            client.close()
+        conn = dbm.connect_existing(internal.settings.db_file)
+        try:
+            conn.execute("UPDATE accounts SET moved_locked=1, moved_to_iri='https://new.example/users/alice' WHERE id=?", (internal.alice,))
+            conn.commit()
+        finally:
+            conn.close()
+
+        for call in (
+            http.post("/api/federation/notes", headers=headers, json={"content": "Blocked"}),
+            http.patch(f"/api/federation/notes/{ids[0]}", headers=headers, json={"content": "Blocked edit"}),
+            http.delete(f"/api/federation/notes/{ids[0]}", headers=headers),
+            http.post(f"/api/federation/notes/{ids[0]}/pin", headers=headers),
+            http.post("/api/federation/following", headers=headers, json={"target": "@someone@other.example"}),
+            http.delete(f"/api/federation/following/{fid}", headers=headers),
+            http.post(f"/api/federation/timeline/{other_item_id}/favourite", headers=headers),
+            http.delete(f"/api/federation/timeline/{other_item_id}/favourite", headers=headers),
+            http.post(f"/api/federation/timeline/{other_item_id}/boost", headers=headers),
+            http.delete(f"/api/federation/timeline/{other_item_id}/boost", headers=headers),
+            http.post(f"/api/federation/timeline/{other_item_id}/vote", headers=headers, json={"choices": [0]}),
+        ):
+            assert call.status_code == 409 and call.json() == {"error": "account_moved"}, (call.request.method, call.request.url, call.status_code, call.text)
+
+        # Reads and block/unblock still work while moved_locked=1.
+        assert http.get("/api/federation/timeline", headers=headers).status_code == 200
+        assert http.get("/api/federation/mention-suggestions", headers=headers).status_code == 200
+        blk = http.post("/api/account/federation/blocks", headers=headers, json={"target": "https://remote.example/users/bad"})
+        assert blk.status_code in (200, 202)
+        assert http.delete(f"/api/account/federation/blocks/{blk.json()['block']['id']}", headers=headers).status_code == 200

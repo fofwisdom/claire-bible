@@ -161,7 +161,7 @@ export async function readActorPosts(actorIri: string, options: FillReadOptions)
     return [];
   }
   if (!isActor(actor) || actor.id === null || !samePortableOrHttpId(actor.id, homeUrl)) return [];
-  const author = await timelineActorProfile(actor, options.contextLoader) ?? { iri: actorIri, name: null, handle: null };
+  const author = await timelineActorProfile(actor, options.contextLoader) ?? { iri: actorIri, name: null, handle: null, gateways: [] };
   const posts = new Map<string, Post>();
   const take = (object: unknown) => {
     if (isPost(object) && object.id !== null && haveSameAuthority(object.id, homeUrl) && !posts.has(object.id.href)) posts.set(object.id.href, object);

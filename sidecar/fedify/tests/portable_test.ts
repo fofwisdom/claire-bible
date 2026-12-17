@@ -328,3 +328,65 @@ Deno.test("hashlink media dispatcher serves GET, HEAD, Range, canonicalizes mult
     globalThis.fetch = realFetch;
   }
 });
+
+Deno.test("fetchPortableMedia verifies hashlink digests and fails over across multiple gateways when peers fail or tamper bytes", async () => {
+  const payload = new TextEncoder().encode("authentic-portable-media-bytes");
+  const tampered = new TextEncoder().encode("tampered-portable-media-bytes!");
+  const digest = await computeDigestMultibase(payload);
+  const gw1 = "https://gw1.example";
+  const gw2 = "https://gw2.example";
+  const gw3 = "https://gw3.example";
+  const expectedPath = `/.well-known/apgateway/hl:${digest}`;
+
+  const realFetch = globalThis.fetch;
+  try {
+    // 1. Failing primary (503) and missing secondary (404) fail over to valid tertiary gateway.
+    const attempted1: string[] = [];
+    globalThis.fetch = (input: RequestInfo | URL) => {
+      const url = new URL(typeof input === "string" || input instanceof URL ? input.toString() : input.url);
+      attempted1.push(url.href);
+      if (url.pathname !== expectedPath) return Promise.resolve(new Response("Not Found", { status: 404 }));
+      if (url.origin === gw1) return Promise.resolve(new Response("unavailable", { status: 503 }));
+      if (url.origin === gw2) return Promise.resolve(new Response("missing", { status: 404 }));
+      if (url.origin === gw3) {
+        return Promise.resolve(new Response(payload, { status: 200, headers: { "content-type": "image/png" } }));
+      }
+      return Promise.resolve(new Response("Not Found", { status: 404 }));
+    };
+    const res1 = await fetchPortableMedia(`hl:${digest}`, { digestMultibase: digest, gateways: [gw1, gw2, gw3], allowPrivateAddress: true });
+    assert.deepEqual(new Uint8Array(await res1.arrayBuffer()), payload);
+    assert.deepEqual(attempted1, [`${gw1}${expectedPath}`, `${gw2}${expectedPath}`, `${gw3}${expectedPath}`]);
+
+    // 2. Tampered 200 response on primary fails digest verification and fails over to authentic secondary gateway.
+    const attempted2: string[] = [];
+    globalThis.fetch = (input: RequestInfo | URL) => {
+      const url = new URL(typeof input === "string" || input instanceof URL ? input.toString() : input.url);
+      attempted2.push(url.href);
+      if (url.origin === gw1) {
+        return Promise.resolve(new Response(tampered, { status: 200, headers: { "content-type": "image/png" } }));
+      }
+      if (url.origin === gw2) {
+        return Promise.resolve(new Response(payload, { status: 200, headers: { "content-type": "image/png" } }));
+      }
+      return Promise.resolve(new Response("Not Found", { status: 404 }));
+    };
+    const res2 = await fetchPortableMedia(`hl:${digest}`, { digestMultibase: digest, gateways: [gw1, gw2], allowPrivateAddress: true });
+    assert.deepEqual(new Uint8Array(await res2.arrayBuffer()), payload);
+    assert.deepEqual(attempted2, [`${gw1}${expectedPath}`, `${gw2}${expectedPath}`]);
+
+    // 3. If all gateways return tampered bytes or errors, fetchPortableMedia rejects cleanly.
+    globalThis.fetch = (input: RequestInfo | URL) => {
+      const url = new URL(typeof input === "string" || input instanceof URL ? input.toString() : input.url);
+      if (url.origin === gw1) {
+        return Promise.resolve(new Response(tampered, { status: 200, headers: { "content-type": "image/png" } }));
+      }
+      return Promise.resolve(new Response("error", { status: 500 }));
+    };
+    await assert.rejects(
+      fetchPortableMedia(`hl:${digest}`, { digestMultibase: digest, gateways: [gw1, gw2], allowPrivateAddress: true }),
+      /No gateway returned verified portable media/,
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

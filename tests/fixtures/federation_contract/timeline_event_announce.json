@@ -14,7 +14,8 @@
       "announced_by": {
         "iri": "https://remote.example/users/dan",
         "name": null,
-        "handle": "@dan@remote.example"
+        "handle": "@dan@remote.example",
+        "gateways": []
       },
       "object_iri": "https://forum.example/post/42",
       "public": true,
@@ -25,7 +26,8 @@
         "author": {
           "iri": "https://forum.example/users/erin",
           "name": null,
-          "handle": "@erin@forum.example"
+          "handle": "@erin@forum.example",
+          "gateways": []
         },
         "name": "Forum post",
         "summary": null,

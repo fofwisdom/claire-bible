@@ -100,7 +100,7 @@ def quoted_object(conn: Any, client: Any, public_id: int, *, actor_ids: list[int
             return None
         return obj.account_id, federation_store.DOCUMENT_QUOTE_POLICY
     note = notes_store.get_note(client, public_id)
-    if note is None or note.deleted_at is not None or note.visibility != "public" or note.account_id not in actor_ids:
+    if note is None or note.deleted_at is not None or note.visibility not in ("public", "unlisted") or note.account_id not in actor_ids:
         return None
     return note.account_id, note.quote_policy
 

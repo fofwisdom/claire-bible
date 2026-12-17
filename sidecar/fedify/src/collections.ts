@@ -3,7 +3,7 @@
 import type { FederationBuilder, RequestContext } from "@fedify/fedify";
 import { Create, Hashtag, Note, Object as ASObject, PUBLIC_COLLECTION, type Recipient } from "@fedify/fedify/vocab";
 import { instant, PUBLIC_ID } from "./actors.ts";
-import type { ActorRecord, ActorFeaturedPage, ActorFeaturedTagsPage, ActorOutboxPage, FollowersPage, FollowingPage, InternalApi, StructuredObjectCollection } from "./internal_api.ts";
+import { type ActorFeaturedPage, type ActorFeaturedTagsPage, type ActorOutboxPage, type ActorRecord, type FollowersPage, type FollowingPage, type InternalApi, isPubliclyFetchableVisibility, type StructuredObjectCollection } from "./internal_api.ts";
 import { buildNote, knownMentions, withNoteAttachmentMetadata } from "./notes.ts";
 import { buildArticle } from "./objects.ts";
 import { compatibleActorId, compatibleActorSubId, compatibleObjectId, type DidKeyMaterial, haveSameAuthority, signIfPortable, signWithExtensionJsonLd } from "./portable.ts";
@@ -58,7 +58,7 @@ export function registerCollections(builder: FederationBuilder<void>, deps: Coll
   const objectOwnerId = async (id: string): Promise<string | null> => {
     if (!PUBLIC_ID.test(id)) return null;
     const note = await deps.api.note(id);
-    if (note?.state === "found") return note.record.portable_did === null || note.record.visibility !== "public" ? null : note.record.actor_public_id;
+    if (note?.state === "found") return note.record.portable_did === null || !isPubliclyFetchableVisibility(note.record.visibility) ? null : note.record.actor_public_id;
     const obj = await deps.api.object(id);
     if (obj?.state === "found") return obj.record.portable_did === null ? null : obj.record.actor_public_id;
     return null;
@@ -177,7 +177,7 @@ export function registerCollections(builder: FederationBuilder<void>, deps: Coll
           if (res?.state === "found") items.push(await signIfPortable(buildArticle(ctx, res.record, actor), didKey, ctx.contextLoader));
         } else {
           const res = await deps.api.note(entry.id);
-          if (res?.state === "found" && res.record.visibility === "public") {
+          if (res?.state === "found" && isPubliclyFetchableVisibility(res.record.visibility)) {
             const built = await withNoteAttachmentMetadata(buildNote(ctx, res.record, knownMentions(res.record), actor), res.record.attachments, { contextLoader: ctx.contextLoader });
             items.push(built instanceof Note ? await signWithExtensionJsonLd(built, Note, didKey, ctx.contextLoader) : await signIfPortable(built, didKey, ctx.contextLoader));
           }

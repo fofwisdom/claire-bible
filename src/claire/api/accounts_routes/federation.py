@@ -405,6 +405,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 # Section 5.1 rule 1 (RD4): only an account that is an actor can follow.
                 if actor_state(account) != "active":
                     return 409, {"error": "not_actor"}
+                if bool(getattr(account, "moved_locked", False)):
+                    return 409, {"error": "account_moved"}
                 if federation_store.blocking_domain(conn, host) is not None:
                     return 400, {"error": "blocked_domain"}
                 following_limit = int(federation_client_store.get_reading_settings(conn)["following_limit"])
@@ -443,7 +445,14 @@ def routes(ctx: AccountsContext) -> list[Route]:
         if not (raw_id.isascii() and raw_id.isdigit() and raw_id[0] != "0" and len(raw_id) <= 18):
             return json_error(404, "following_not_found")
 
-        def _execute() -> bool | None:
+        def _execute() -> tuple[int, dict[str, Any]] | bool | None:
+            conn = open_db(ctx)
+            try:
+                account = accounts_store.AccountStore(conn).get(account_id)
+                if bool(getattr(account, "moved_locked", False)):
+                    return 409, {"error": "account_moved"}
+            finally:
+                conn.close()
             client = open_client_db(ctx)
             try:
                 removed = federation_client_store.remove_following(client, account_id, int(raw_id))
@@ -460,6 +469,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
         result = await asyncio.to_thread(_execute)
         if result is None:
             return not_found()
+        if isinstance(result, tuple):
+            status_code, data = result
+            return JSONResponse(data, status_code=status_code, headers=_NO_STORE)
         if not result:
             return json_error(404, "following_not_found")
         return JSONResponse({"removed": True}, headers=_NO_STORE)
@@ -804,7 +816,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         if author is not None and (filters or raw_max is not None or len(author) > 2048 or not author.startswith(("https://", "http://"))):
             return json_error(400, "invalid_request")
         visibility = params.get("visibility")
-        if visibility is not None and visibility not in ("public", "followers", "direct", "kb"):
+        if visibility is not None and visibility not in ("public", "unlisted", "followers", "direct", "kb"):
             return json_error(400, "invalid_request")
 
         def _fetch() -> dict[str, Any] | None:

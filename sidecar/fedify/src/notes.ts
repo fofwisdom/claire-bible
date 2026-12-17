@@ -12,7 +12,7 @@
 
 import type { Context, DocumentLoader } from "@fedify/fedify";
 import { type Activity, type Actor, Announce, Audio, Collection, Create, Delete, Hashtag, Image, isActor, LanguageString, Like, Mention, Note, Object as ASObject, PUBLIC_COLLECTION, Question, type Recipient, Tombstone, Translation, Undo, Update, Video } from "@fedify/fedify/vocab";
-import type { InteractionTask, InternalApi, NoteAttachment, NoteRecord, PublishedTranslation, ResolvedMention } from "./internal_api.ts";
+import { type InteractionTask, type InternalApi, isPubliclyFetchableVisibility, type NoteAttachment, type NoteRecord, type PublishedTranslation, type ResolvedMention } from "./internal_api.ts";
 import { type ActorIdentity, buildQuoteAnswer, buildQuoteRequest, quoteInteractionPolicy } from "./quotes.ts";
 import { objectCollections } from "./object_collections.ts";
 import { compatibleActorId, compatibleActorSubId, compatibleHashlinkUrl, compatibleObjectId, type DidKeyMaterial, httpHostOf, signIfPortable } from "./portable.ts";
@@ -82,19 +82,19 @@ export function buildFep22cdTranslations(translations: readonly PublishedTransla
 }
 
 function attachmentObject(attachment: NoteAttachment, index: number, portableDid: string | null, gateways: readonly string[], record: Pick<NoteRecord, "visibility" | "language" | "translations">): Image | Video | Audio {
-  const isPublic = record.visibility === "public";
-  const hashlinkUrl = isPublic ? compatibleHashlinkUrl(portableDid, attachment.digest_multibase, gateways) : null;
+  const publiclyFetchable = isPubliclyFetchableVisibility(record.visibility);
+  const hashlinkUrl = publiclyFetchable ? compatibleHashlinkUrl(portableDid, attachment.digest_multibase, gateways) : null;
   const url = hashlinkUrl ?? new URL(attachment.url);
-  const digest = isPublic && hashlinkUrl !== null && attachment.digest_multibase !== null ? { digestMultibase: attachment.digest_multibase } : {};
+  const digest = publiclyFetchable && hashlinkUrl !== null && attachment.digest_multibase !== null ? { digestMultibase: attachment.digest_multibase } : {};
   const duration = mediaDuration(attachment.duration);
-  const posterHashlink = isPublic && attachment.poster_url !== null ? compatibleHashlinkUrl(portableDid, attachment.poster_digest_multibase, gateways) : null;
+  const posterHashlink = publiclyFetchable && attachment.poster_url !== null ? compatibleHashlinkUrl(portableDid, attachment.poster_digest_multibase, gateways) : null;
   const icon = attachment.poster_url === null ? null : new Image({
     url: posterHashlink ?? new URL(attachment.poster_url),
     mediaType: "image/jpeg",
-    ...(isPublic && posterHashlink !== null && attachment.poster_digest_multibase !== null ? { digestMultibase: attachment.poster_digest_multibase } : {}),
+    ...(publiclyFetchable && posterHashlink !== null && attachment.poster_digest_multibase !== null ? { digestMultibase: attachment.poster_digest_multibase } : {}),
   });
   let nameField: { name: string | null } | { names: (string | LanguageString)[] } = { name: attachment.name };
-  if (isPublic && record.translations.length > 0 && attachment.name !== null) {
+  if (publiclyFetchable && record.translations.length > 0 && attachment.name !== null) {
     const names: (string | LanguageString)[] = [attachment.name];
     if (record.language !== null) names.push(new LanguageString(attachment.name, record.language));
     for (const tr of record.translations) {
@@ -119,14 +119,19 @@ export function buildNote(ctx: Context<void>, record: NoteRecord, mentions: Note
   const id = noteUri(ctx, record, actor);
   const attribution = actor ? compatibleActorId(actor, () => ctx.getActorUri(record.actor_public_id)) : ctx.getActorUri(record.actor_public_id);
   const followers = actor ? compatibleActorSubId(actor, "/followers", () => ctx.getFollowersUri(record.actor_public_id)) : ctx.getFollowersUri(record.actor_public_id);
-  const isPublic = record.visibility === "public";
-  const publishTranslations = isPublic && record.translations.length > 0;
+  const publiclyFetchable = isPubliclyFetchableVisibility(record.visibility);
+  const publishTranslations = publiclyFetchable && record.translations.length > 0;
   const mentionUrls = mentions.map((m) => new URL(m.iri));
   const addressing = (() => {
     if (record.visibility === "public") {
       const ccs = [followers, ...mentionUrls];
       if (record.audience !== null) ccs.push(new URL(record.audience));
       return { to: PUBLIC_COLLECTION, ccs, audience: record.audience === null ? null : new URL(record.audience) };
+    }
+    if (record.visibility === "unlisted") {
+      const ccs = [PUBLIC_COLLECTION, ...mentionUrls];
+      if (record.audience !== null) ccs.push(new URL(record.audience));
+      return { to: followers, ccs, audience: record.audience === null ? null : new URL(record.audience) };
     }
     if (record.visibility === "followers") {
       const ccs = [...mentionUrls];
@@ -179,7 +184,7 @@ export function buildNote(ctx: Context<void>, record: NoteRecord, mentions: Note
     updated: record.edited_at === null ? null : instant(record.edited_at),
     ...addressing,
     // Quotes (unit FP4-9Q). Fedify writes `quote` (FEP-044f), and `quoteUrl` with the keys of other servers (RT9).
-    interactionPolicy: quoteInteractionPolicy(ctx, record.actor_public_id, isPublic ? record.quote_policy : "nobody", actor),
+    interactionPolicy: quoteInteractionPolicy(ctx, record.actor_public_id, publiclyFetchable ? record.quote_policy : "nobody", actor),
     quote: record.quote === null ? null : new URL(record.quote),
     quoteUrl: record.quote === null ? null : new URL(record.quote),
     quoteAuthorization: record.quote_authorization === null ? null : new URL(record.quote_authorization),
@@ -188,6 +193,8 @@ export function buildNote(ctx: Context<void>, record: NoteRecord, mentions: Note
   if (record.poll !== null) {
     const optionAddressing = record.visibility === "public"
       ? { to: PUBLIC_COLLECTION }
+      : record.visibility === "unlisted"
+      ? { to: followers, cc: PUBLIC_COLLECTION }
       : record.visibility === "followers"
       ? { to: followers }
       : record.visibility === "direct"
@@ -217,7 +224,7 @@ export function buildNote(ctx: Context<void>, record: NoteRecord, mentions: Note
       closed,
     });
   }
-  const portableDid = isPublic ? (record.portable_did ?? actor?.portable_did ?? null) : null;
+  const portableDid = publiclyFetchable ? (record.portable_did ?? actor?.portable_did ?? null) : null;
   const gateways = actor?.gateways ?? [];
   const attachments = record.attachments.slice(0, MAX_NOTE_ATTACHMENTS).map((attachment, index) => attachmentObject(attachment, index, portableDid, gateways, record));
   return new Note({
@@ -354,8 +361,8 @@ export async function handOffInteraction(deps: InteractionDeps, ctx: Context<voi
         }
       }
     }
-    // A reply to a thread of a group also goes to the group (FEP-1b12) when public/followers.
-    const group = (record.visibility === "public" || record.visibility === "followers") && record.audience !== null ? await lookup(record.audience) : null;
+    // A reply to a thread of a group also goes to the group (FEP-1b12) when public, unlisted, or followers.
+    const group = (isPubliclyFetchableVisibility(record.visibility) || record.visibility === "followers") && record.audience !== null ? await lookup(record.audience) : null;
     if (group !== null) direct.push(group);
     const note = await signIfPortable(buildNote(ctx, record, mentions, actorRecord, didKey !== null), didKey, ctx.contextLoader);
     const objectUri = noteUri(ctx, record, actorRecord);
@@ -409,7 +416,7 @@ export async function handOffInteraction(deps: InteractionDeps, ctx: Context<voi
       ? { actor: actorUri, to: PUBLIC_COLLECTION, ccs: note.ccIds }
       : { actor: actorUri, to: followersUri, ccs: note.ccIds };
     // The ID of an Update has the time of the change: each edit is one activity.
-    if (record.visibility === "public" && task.kind === "quote_request" && task.object_iri !== null && task.recipients.length > 0 && record.quote !== null) {
+    if (isPubliclyFetchableVisibility(record.visibility) && task.kind === "quote_request" && task.object_iri !== null && task.recipients.length > 0 && record.quote !== null) {
       // Section 5.4 rule 5: QuoteRequest to the author of the quoted object, then Create of the note with the quote. An author that is not available gets no request: the quote stays pending, and the note has the link.
       const author = await lookup(task.recipients[0]);
       if (author !== null) {

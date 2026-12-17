@@ -80,7 +80,7 @@ _ACCOUNT_COLUMNS = (
     "COALESCE(preferred_languages, (SELECT value FROM server_settings WHERE key='default_languages')), "
     "entity_language, personal_source_public, summary, time_zone, time_zone_seen, "
     "avatar_media_key, header_media_key, profile_fields_json, indexable, "
-    "portable_did, portable_actor_path, portable_gateways_json, aliases_json, moved_to_iri, hide_collections"
+    "portable_did, portable_actor_path, portable_gateways_json, aliases_json, moved_to_iri, hide_collections, moved_locked"
 )
 
 _PORTABLE_UNSET = object()
@@ -135,6 +135,7 @@ class Account:
     aliases: tuple[str, ...] = ()
     moved_to_iri: str | None = None
     hide_collections: bool = False
+    moved_locked: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -293,7 +294,7 @@ def _row_to_account(row: sqlite3.Row | tuple) -> Account:
         account_id, public_id, username, role, status, display_name, profile_public,
         created_at, activated_at, delete_after, updated_at, own_languages, applied_languages, entity_language, personal_source_public, summary, time_zone, time_zone_seen,
         avatar_media_key, header_media_key, profile_fields_json, indexable,
-        portable_did, portable_actor_path, portable_gateways_json, aliases_json, moved_to_iri, hide_collections,
+        portable_did, portable_actor_path, portable_gateways_json, aliases_json, moved_to_iri, hide_collections, moved_locked,
     ) = tuple(row)
     own = parse_stored(None if own_languages is None else str(own_languages))
     applied = parse_stored(None if applied_languages is None else str(applied_languages)) or ()
@@ -327,6 +328,7 @@ def _row_to_account(row: sqlite3.Row | tuple) -> Account:
         aliases=_parse_string_tuple(aliases_json),
         moved_to_iri=None if moved_to_iri is None else str(moved_to_iri),
         hide_collections=bool(hide_collections) if hide_collections is not None else False,
+        moved_locked=bool(moved_locked) if moved_locked is not None else False,
     )
 
 
@@ -525,6 +527,7 @@ class AccountStore:
         gateways: tuple[str, ...] | list[str] | object = _PORTABLE_UNSET,
         aliases: tuple[str, ...] | list[str] | object = _PORTABLE_UNSET,
         moved_to_iri: str | None | object = _PORTABLE_UNSET,
+        moved_locked: bool | object = _PORTABLE_UNSET,
         touch_updated_at: bool = False,
         now: float | None = None,
     ) -> Account:
@@ -549,6 +552,9 @@ class AccountStore:
         if moved_to_iri is not _PORTABLE_UNSET:
             assignments.append("moved_to_iri=?")
             params.append(None if moved_to_iri is None else str(moved_to_iri))
+        if moved_locked is not _PORTABLE_UNSET:
+            assignments.append("moved_locked=?")
+            params.append(1 if moved_locked else 0)
         if not assignments:
             return self.get(account_id)
         if touch_updated_at:

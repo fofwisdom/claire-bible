@@ -207,7 +207,7 @@ Deno.test("Lane B /body/translations/{lang} serves signed server actors and /int
 Deno.test("inbound normalObject parses FEP-22cd and langmap translations while enforcing 16-language and 64 KiB caps", async () => {
   const f = fakeClaire();
   const ctx = await new Sidecar({ api: new InternalApi({ key: KEY, transport: f.transport, now: () => f.now }), kv: new MemoryKvStore(), now: () => f.now }).createContext();
-  const author = { iri: "https://remote.example/users/dan", name: "Dan", handle: "@dan@remote.example" };
+  const author = { iri: "https://remote.example/users/dan", name: "Dan", handle: "@dan@remote.example", gateways: [] };
 
   // 1. Mixed FEP-22cd + standalone langmap + poll + attachment.
   const q = new Question({

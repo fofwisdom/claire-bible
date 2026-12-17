@@ -1,7 +1,7 @@
 # Fedify-Native ActivityPub Convergence Design (`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN`)
 
 - **Document Identifier**: `DESIGN-FEDIFY-NATIVE-AP-20261208`
-- **Status**: Approved design (owner decisions `FN1`–`FN10` locked 2026-12-08; **Phase 0 (`FNU0`) implemented 2026-12-09; Phase 1 (`FNU1`) implemented 2026-12-09; Phase 1 addition `FNU1a` (fediverse lookup, owner request 2026-12-09) implemented 2026-12-09**; **addition `FNU4` (language data and reader translation, owner request 2026-12-13) implemented 2026-12-13 with owner instruction `TO1` (stored translations) and agent decisions `TQ1`–`TQ12` that wait for the owner**; **addition `FNU5` (sign-in of client applications through a Mastodon-compatible client API, owner request 2026-12-13 for the Flare application) implemented 2026-12-13 with agent decisions `FQ1`–`FQ16` that wait for the owner**; **addition `FNU6` (Syndication non-public audience and FEP-22cd translations, Contract `1.41`, `claire.db` v92, `client.db` v25, owner decisions locked 2026-12-16) implemented 2026-12-16**; Phase 2 unimplemented; Phase 3 officially deferred). Current implemented state remains in [`../implementation/FEDERATION.md`](../implementation/FEDERATION.md) and [`../implementation/KNOWLEDGE_FEDERATION.md`](../implementation/KNOWLEDGE_FEDERATION.md).
+- **Status**: Approved design (owner decisions `FN1`–`FN10` locked 2026-12-08; **Phase 0 (`FNU0`) implemented 2026-12-09; Phase 1 (`FNU1`) implemented 2026-12-09; Phase 1 addition `FNU1a` (fediverse lookup, owner request 2026-12-09) implemented 2026-12-09**; **Phase 2 (`FNU2a`–`FNU2e`) implemented 2026-12-09**; **Phase 3 (`FNU3a`–`FNU3c`, FEP-ef61/FEP-fe34 portable identity, hashlink `hl:`, and `Move`) implemented 2026-12-09/2026-12-10**; **addition `FNU4` (language data and reader translation, owner request 2026-12-13) implemented 2026-12-13 with owner instruction `TO1` (stored translations) and agent decisions `TQ1`–`TQ12` that wait for the owner**; **addition `FNU5` (sign-in of client applications through a Mastodon-compatible client API, owner request 2026-12-13 for the Flare application) implemented 2026-12-13 with agent decisions `FQ1`–`FQ16` (with `FQ7`, `FQ9`, `FQ10` advanced in `FNU6`/`FNU7`) that wait for the owner**; **addition `FNU6` (Syndication non-public audience and FEP-22cd translations, Contract `1.41`, `claire.db` v92, `client.db` v25, owner decisions locked 2026-12-16) implemented 2026-12-16**; **addition `FNU7` (Post-Convergence Boundary Hardening & Parity: `FNU3` portability hardening, `unlisted` visibility, pin/unpin notes, and Mastodon/Flare parity; Contract `1.42`, `claire.db` v94, `client.db` v26) implemented 2026-12-17**; remaining `FN8` items (`setOutboxListeners`, `setInboxDispatcher`, `setMediaUploader`, `setActorDispatcher.authorize`, `setLikedDispatcher`, `ctx.routeActivity`, `defineTask`, `EmojiReact`, `FeaturedCollection`) remain officially deferred). Current implemented state remains in [`../implementation/FEDERATION.md`](../implementation/FEDERATION.md) and [`../implementation/KNOWLEDGE_FEDERATION.md`](../implementation/KNOWLEDGE_FEDERATION.md).
 - **Date**: 2026-12-08 · Base Commit `345f28bd`
 - **Related Documents**: [`../PRINCIPLES.md`](../PRINCIPLES.md), [`ACCOUNT_IDP_AND_FEDIFY_SIDECAR_INTEGRATION_DESIGN.md`](ACCOUNT_IDP_AND_FEDIFY_SIDECAR_INTEGRATION_DESIGN.md), [`FEDERATION_GO_LIVE_DESIGN.md`](FEDERATION_GO_LIVE_DESIGN.md), [`FEDERATION_REMOTE_READING_DESIGN.md`](FEDERATION_REMOTE_READING_DESIGN.md), [`DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md`](DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md), [`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](FEDERATED_SERVER_MANAGEMENT_DESIGN.md), [`KNOWLEDGE_FEDERATION_DESIGN.md`](KNOWLEDGE_FEDERATION_DESIGN.md), [`USER_HOME_ACTIVITYPUB_DESIGN.md`](USER_HOME_ACTIVITYPUB_DESIGN.md), [`USER_HOME_THREADS_DESIGN.md`](USER_HOME_THREADS_DESIGN.md), [`PUBLIC_DOMAIN_BLOCK_LIST_DESIGN.md`](PUBLIC_DOMAIN_BLOCK_LIST_DESIGN.md), [`DATA_STORE_LAYOUT_DESIGN.md`](DATA_STORE_LAYOUT_DESIGN.md), [`CONSOLE_LAYOUT_DESIGN.md`](CONSOLE_LAYOUT_DESIGN.md), [`../implementation/FEDERATION.md`](../implementation/FEDERATION.md), [`../implementation/KNOWLEDGE_FEDERATION.md`](../implementation/KNOWLEDGE_FEDERATION.md)
 
@@ -140,110 +140,114 @@ The following rules remain unchanged across all phases:
 
 #### Group A — Core `Federation` Options, Queues, and Lifecycle
 
-| Fedify 2.4.6 Capability | Status Before Design | Current Location | Target Phase |
-| :--- | :--- | :--- | :--- |
-| `manuallyStartQueue` + `startQueue({ signal })` | Unwired (queue leak) | `sidecar/fedify/src/sidecar.ts` (`#federationFor`) | `P0` |
-| Split `queue: { inbox, outbox, fanout, task }` | Partial (single queue) | `sidecar/fedify/src/main.ts` | `P0` |
-| `ParallelMessageQueue(queue, workers)` | Unwired | — | `P0` |
-| `SqliteMessageQueue.getDepth()` | Workaround (raw SQL) | `sidecar/fedify/src/main.ts` | `P0` |
-| `circuitBreaker.onActivityDrop` | Partial (`onStateChange` only) | `sidecar/fedify/src/sidecar.ts` | `P0` |
-| `outboxRetryPolicy`, `inboxRetryPolicy`, `taskRetryPolicy` | Defaulted | — | `P1` |
-| `meterProvider` (31+ OTel metrics) | Partial (1 metric stub) | `sidecar/fedify/src/probes.ts` | `P1` (`FN4`) |
-| `tracerProvider` + `FedifySpanExporter` (`./otel`) | Unwired | — | `P2` (dev) |
-| `defineTask` / `enqueueTask` / `taskDeduplication*` | Unwired | 6 custom poll loops in `main.ts` | `P3` |
-| `documentLoaderFactory`, `contextLoaderFactory`, `authenticatedDocumentLoaderFactory`, `kvCache` | Workaround (`globalThis.fetch` + `preloadedContexts`) | `loopback.ts`, `knowledge.ts`, `renditions.ts` | `Retain` (unify context init in `P0`) |
-| `userAgent`, `documentLoaderTimeout`, `trailingSlashInsensitive`, `permanentFailureStatusCodes` | Defaulted | — | `P1` |
-| Remaining 4 `kvPrefixes` + `publicKeyTtl` / `httpMessageSignaturesSpecTtl` | Partial (4 of 8 prefixes) | `sidecar/fedify/src/purge.ts` | `P1` |
-| `createFederationBuilder()` | Unwired | Monolithic `sidecar/fedify/src/sidecar.ts` | `P1` |
-| `benchmarkMode` | Unwired | — | `Exclude` |
+| Fedify 2.4.6 Capability | Status Before Design | Current Status | Current Location | Target Phase |
+| :--- | :--- | :--- | :--- | :--- |
+| `manuallyStartQueue` + `startQueue({ signal })` | Unwired (queue leak) | `Implemented (FNU0)` | `sidecar/fedify/src/sidecar.ts` (`#federationFor`) | `P0` |
+| Split `queue: { inbox, outbox, fanout, task }` | Partial (single queue) | `Implemented (FNU0)` | `sidecar/fedify/src/queues.ts`, `main.ts` | `P0` |
+| `ParallelMessageQueue(queue, workers)` | Unwired | `Implemented (FNU0)` | `sidecar/fedify/src/queues.ts` (`outbox`, 4 workers) | `P0` |
+| `SqliteMessageQueue.getDepth()` | Workaround (raw SQL) | `Implemented (FNU0)` | `sidecar/fedify/src/queues.ts`, `main.ts` | `P0` |
+| `circuitBreaker.onActivityDrop` | Partial (`onStateChange` only) | `Implemented (FNU0)` | `sidecar/fedify/src/sidecar.ts`, `server_reports.ts` | `P0` |
+| `outboxRetryPolicy`, `inboxRetryPolicy`, `taskRetryPolicy` | Defaulted | `Implemented (FNU1)` | `sidecar/fedify/src/federation.ts` | `P1` |
+| `meterProvider` (31+ OTel metrics) | Partial (1 metric stub) | `Implemented (FNU1)` | `sidecar/fedify/src/probes.ts` | `P1` (`FN4`) |
+| `tracerProvider` + `FedifySpanExporter` (`./otel`) | Unwired | `Implemented (FNU2e)` | `sidecar/fedify/src/sidecar.ts` (`CLAIRE_FEDIFY_DEBUG=1`) | `P2` (dev) |
+| `defineTask` / `enqueueTask` / `taskDeduplication*` | Unwired | `Deferred (FN8)` | Poll loops in `sidecar/fedify/src/main.ts` | `P3` |
+| `documentLoaderFactory`, `contextLoaderFactory`, `authenticatedDocumentLoaderFactory`, `kvCache` | Workaround (`globalThis.fetch` + `preloadedContexts`) | `Implemented (FNU0, Retained Guard 1)` | `claire_contexts.ts`, `loopback.ts`, `private_network.ts`, `knowledge.ts`, `renditions.ts` | `Retain` |
+| `userAgent`, `documentLoaderTimeout`, `trailingSlashInsensitive`, `permanentFailureStatusCodes` | Defaulted | `Implemented (FNU1)` | `sidecar/fedify/src/federation.ts` | `P1` |
+| Remaining 4 `kvPrefixes` + `publicKeyTtl` / `httpMessageSignaturesSpecTtl` | Partial (4 of 8 prefixes) | `Implemented (FNU1)` | `sidecar/fedify/src/purge.ts`, `federation.ts` | `P1` |
+| `createFederationBuilder()` | Unwired | `Implemented (FNU1)` | `sidecar/fedify/src/federation.ts`, `actors.ts`, `objects.ts`, `collections.ts`, `inbox.ts` | `P1` |
+| `benchmarkMode` | Unwired | `Excluded (FN8)` | — | `Exclude` |
 
 #### Group B — Actor, Object Dispatchers, Tombstone, and URI Routing
 
-| Fedify 2.4.6 Capability | Status Before Design | Current Location | Target Phase |
-| :--- | :--- | :--- | :--- |
-| Native `Tombstone` return → `410 Gone` | Workaround (`#gone`/`#goneNotes`) | `sidecar/fedify/src/sidecar.ts` | `P0` |
-| `setActorDispatcher.authorize` / `setObjectDispatcher.authorize` | Unwired | — | `P3` |
-| `setActorDispatcher.mapAlias` | Unwired | — | `P1` |
-| `setActorDispatcher.mapActorAlias(path, id)` | Unwired (`/ap/actors/server` used) | `sidecar/fedify/src/sidecar.ts` | `Retain` (keep `/ap/actors/server`) |
-| `setActorDispatcher.mapPortableActorId` | Unwired | — | `P3` |
-| `ctx.getSignedKey()` / `ctx.getSignedKeyOwner()` / `ctx.isSignedByAudience()` | Workaround (`verifyRequestDetailed`) | `sidecar/fedify/src/sidecar.ts` | `P1` (`?base-url=`) |
-| `ctx.parseUri()` | Partial (`Follow` only) | `sidecar/fedify/src/sidecar.ts` | `P1` |
-| `Person` attributes (`icon`, `image`, `attachment` `PropertyValue`, `indexable`) | Partial (`discoverable` only) | `sidecar/fedify/src/sidecar.ts` (`#person`) | `P2` (`FN7a`) |
+| Fedify 2.4.6 Capability | Status Before Design | Current Status | Current Location | Target Phase |
+| :--- | :--- | :--- | :--- | :--- |
+| Native `Tombstone` return → `410 Gone` | Workaround (`#gone`/`#goneNotes`) | `Implemented (FNU0)` | `sidecar/fedify/src/actors.ts`, `objects.ts` | `P0` |
+| `setActorDispatcher.authorize` | Unwired | `Deferred (FN8)` | — | `P3` |
+| `setObjectDispatcher.authorize` | Unwired | `Implemented (FNU6)` | `sidecar/fedify/src/objects.ts` (`authorizeRequestObject` on `ASObject` & `QuoteAuthorization`) | `P3` (done early in `FNU6`) |
+| `setActorDispatcher.mapAlias` | Unwired | `Implemented (FNU1, FNU3a)` | `sidecar/fedify/src/actors.ts` (`/@{username}` & `/.well-known/apgateway/{did}...`) | `P1` |
+| `setActorDispatcher.mapActorAlias(path, id)` | Unwired (`/ap/actors/server` used) | `Excluded (FN2 Lane B)` | `sidecar/fedify/src/actors.ts` (`/ap/actors/server` retained; Lane B KB actors stay external) | `Retain` |
+| `setActorDispatcher.mapPortableActorId` | Unwired | `Implemented (FNU3a)` | `sidecar/fedify/src/actors.ts` | `P3` (done in `FNU3a`) |
+| `ctx.getSignedKey()` / `ctx.getSignedKeyOwner()` / `ctx.isSignedByAudience()` | Workaround (`verifyRequestDetailed`) | `Implemented (FNU1, FNU6)` | `sidecar/fedify/src/collections.ts`, `objects.ts` | `P1` (`?base-url=`, `FNU6`) |
+| `ctx.parseUri()` | Partial (`Follow` only) | `Implemented (FNU1)` | `sidecar/fedify/src/sidecar.ts`, `objects.ts` | `P1` |
+| `Person` attributes (`icon`, `image`, `attachment` `PropertyValue`, `indexable`) | Partial (`discoverable` only) | `Implemented (FNU2c-1)` | `sidecar/fedify/src/actors.ts` (`buildPerson`) | `P2` (`FN7a`) |
 
 #### Group C — Collection Dispatchers, Delivery, and Sync (FEP-8fcf)
 
-| Fedify 2.4.6 Capability | Status Before Design | Current Location | Target Phase |
-| :--- | :--- | :--- | :--- |
-| `ctx.sendActivity(..., "followers", { preferSharedInbox, syncCollection, orderingKey })` | Workaround (`deliveryRecipients`) | `sidecar/fedify/src/sidecar.ts` | `P1` |
-| `setFollowersDispatcher` (`filter`, `.setFirstCursor`, `.setLastCursor`, `.authorize`) | Partial (`.setCounter` only) | `sidecar/fedify/src/sidecar.ts` | `P1` |
-| `setFollowingDispatcher` (cursors, items) | Partial (total count only) | `sidecar/fedify/src/sidecar.ts` | `P3` |
-| `setOutboxDispatcher` (`.setLastCursor`, single fetch) | Partial (duplicate API calls) | `sidecar/fedify/src/sidecar.ts` | `P1` |
-| `setFeaturedDispatcher` | Unwired | — | `P1` |
-| `setFeaturedTagsDispatcher` | Unwired (`/tags/*` returns 404) | `src/claire/federation/notes.py` | `P1` |
-| `setLikedDispatcher`, `setInboxDispatcher` | Unwired | — | `P3` |
-| `setCollectionDispatcher` / `setOrderedCollectionDispatcher` | Workaround (raw Python JSON-LD) | `src/claire/federation/object_collections.py` | `P1` (`FN5` for `replies`/`likes`/`shares`; Lane B for `kb`/`themes`/`renditions`/`plus-ones`) |
-| `ctx.traverseCollection()` | Workaround (manual paging) | `fills.ts`, `knowledge.ts` | `P2` (`fills.ts`) |
-| `sendActivity` (`fanout`, `normalizeExistingProofs`, `excludeBaseUris`) | Partial (`preferSharedInbox`, `orderingKey`) | `sidecar/fedify/src/sidecar.ts`, `notes.ts` | `P1` (keep host filter in dispatcher) |
+| Fedify 2.4.6 Capability | Status Before Design | Current Status | Current Location | Target Phase |
+| :--- | :--- | :--- | :--- | :--- |
+| `ctx.sendActivity(..., "followers", { preferSharedInbox, syncCollection, orderingKey })` | Workaround (`deliveryRecipients`) | `Implemented (FNU1)` | `sidecar/fedify/src/sidecar.ts`, `notes.ts` | `P1` |
+| `setFollowersDispatcher` (`filter`, `.setFirstCursor`, `.setLastCursor`, `.authorize`) | Partial (`.setCounter` only) | `Implemented (FNU1, FNU6/v91)` | `sidecar/fedify/src/collections.ts` (signed `?base-url=`, `.setFirstCursor`, `.setCounter`, `hide_collections`) | `P1` |
+| `setFollowingDispatcher` (cursors, items) | Partial (total count only) | `Implemented (FNU3c/v91)` | `sidecar/fedify/src/collections.ts` (`.setFirstCursor`, `.setCounter`, `hide_collections`) | `P3` (done early) |
+| `setOutboxDispatcher` (`.setLastCursor`, single fetch) | Partial (duplicate API calls) | `Implemented (FNU1)` | `sidecar/fedify/src/collections.ts` | `P1` |
+| `setFeaturedDispatcher` | Unwired | `Implemented (FNU1, FNU7)` | `sidecar/fedify/src/collections.ts` (`objects` + pinned `note` items) | `P1` |
+| `setFeaturedTagsDispatcher` | Unwired (`/tags/*` returns 404) | `Implemented (FNU1)` | `sidecar/fedify/src/collections.ts`, `src/claire/api/server.py` (`/tags/{tag}`) | `P1` |
+| `setLikedDispatcher`, `setInboxDispatcher` | Unwired | `Deferred (FN8)` | — | `P3` |
+| `setCollectionDispatcher` / `setOrderedCollectionDispatcher` | Workaround (raw Python JSON-LD) | `Implemented (FNU1, FN5)` | `sidecar/fedify/src/collections.ts` (`replies`/`likes`/`shares`; Lane B retained for `kb`/`themes`/`renditions`/`plus-ones`) | `P1` (`FN5`) |
+| `ctx.traverseCollection()` | Workaround (manual paging) | `Implemented (FNU2a)` | `sidecar/fedify/src/fills.ts` | `P2` (`fills.ts`) |
+| `sendActivity` (`fanout`, `normalizeExistingProofs`, `excludeBaseUris`) | Partial (`preferSharedInbox`, `orderingKey`) | `Implemented (FNU1)` | `sidecar/fedify/src/sidecar.ts`, `notes.ts` | `P1` |
 
 #### Group D — Inbox, Outbox (C2S), and Media Listeners
 
-| Fedify 2.4.6 Capability | Status Before Design | Current Location | Target Phase |
-| :--- | :--- | :--- | :--- |
-| Typed `setInboxListeners.on(SpecificActivity, ...)` | Partial (single `Activity` catch-all) | `sidecar/fedify/src/sidecar.ts` | `P0` |
-| `setInboxListeners.withIdempotency(strategy)` | Unwired | — | `P0` |
-| `setInboxListeners.onRequestFinished((ctx, report))` | Workaround (`AsyncLocalStorage` + regex) | `sidecar/fedify/src/sidecar.ts` | `P0` (`FN4`) |
-| `InboxContext.forwardActivity(...)` | Unwired | — | `P2` (`FN7c`) |
-| `ctx.routeActivity(...)` | Unwired | — | `P3` |
-| `setOutboxListeners`, `setMediaUploader`, `setHashlinkMediaDispatcher` | `setHashlinkMediaDispatcher` wired in `FNU3b` (Wave 8) | `sidecar/fedify/src/federation.ts` | `P3` (`setOutboxListeners`, `setMediaUploader`) |
+| Fedify 2.4.6 Capability | Status Before Design | Current Status | Current Location | Target Phase |
+| :--- | :--- | :--- | :--- | :--- |
+| Typed `setInboxListeners.on(SpecificActivity, ...)` | Partial (single `Activity` catch-all) | `Implemented (FNU0, FNU2a, FNU3c)` | `sidecar/fedify/src/inbox.ts` (`Follow`, `Undo`, `Accept`, `Reject`, `Create`, `Update`, `Delete`, `Like`, `Announce`, `QuoteRequest`, `Flag`, `Block`, `Move`, `Add`, `Remove`) | `P0` |
+| `setInboxListeners.withIdempotency(strategy)` | Unwired | `Implemented (FNU0)` | `sidecar/fedify/src/inbox.ts` (`"per-inbox"`) | `P0` |
+| `setInboxListeners.onRequestFinished((ctx, report))` | Workaround (`AsyncLocalStorage` + regex) | `Implemented (FNU0)` | `sidecar/fedify/src/inbox.ts`, `sidecar.ts` | `P0` (`FN4`) |
+| `InboxContext.forwardActivity(...)` | Unwired | `Implemented (FNU2a, FNU6)` | `sidecar/fedify/src/sidecar.ts` (`#forwardReply`) | `P2` (`FN7c`) |
+| `ctx.routeActivity(...)` | Unwired | `Deferred (FN8)` | — | `P3` |
+| `setOutboxListeners`, `setMediaUploader` | Unwired | `Deferred (FN8)` | — | `P3` |
+| `setHashlinkMediaDispatcher` | Unwired | `Implemented (FNU3b, FNU7)` | `sidecar/fedify/src/federation.ts`, `src/claire/api/federation_routes.py` | `P3` (done in `FNU3b`) |
 
 #### Group E — Discovery (WebFinger and NodeInfo)
 
-| Fedify 2.4.6 Capability | Status Before Design | Current Location | Target Phase |
-| :--- | :--- | :--- | :--- |
-| `setWebFingerLinksDispatcher` | Unwired (home intents missing) | `src/bible/static/js/user_home_ap.js` | `P1` |
-| `ctx.lookupWebFinger()` / `@fedify/webfinger` | Workaround (Python HTTP fetch) | `src/claire/federation/activity_intents.py` | `P1` |
-| `ctx.lookupObject()` | Partial (recipients of the follow, note, and interaction tasks only; no lookup for a person) | `sidecar/fedify/src/sidecar.ts` (`#handOffClient`), `notes.ts` | `P1` (`FNU1a`: fediverse lookup) |
-| `setNodeInfoDispatcher` (`localPosts`, `localComments`) | Partial (hardcoded `0`) | `sidecar/fedify/src/sidecar.ts` | `P1` |
-| `ctx.lookupNodeInfo()` / `getNodeInfo()` | Workaround (unsigned/no dev flag) | `sidecar/fedify/src/knowledge.ts` | `Retain` (Lane B) |
+| Fedify 2.4.6 Capability | Status Before Design | Current Status | Current Location | Target Phase |
+| :--- | :--- | :--- | :--- | :--- |
+| `setWebFingerLinksDispatcher` | Unwired (home intents missing) | `Implemented (FNU1)` | `sidecar/fedify/src/actors.ts` | `P1` |
+| `ctx.lookupWebFinger()` / `@fedify/webfinger` | Workaround (Python HTTP fetch) | `Implemented (FNU1)` | `sidecar/fedify/src/sidecar.ts` (`/internal/webfinger`) | `P1` |
+| `ctx.lookupObject()` | Partial (recipients of the follow, note, and interaction tasks only; no lookup for a person) | `Implemented (FNU1a, FNU2c-1, FNU3a)` | `sidecar/fedify/src/lookup.ts`, `sidecar.ts` (`/internal/lookup`) | `P1` (`FNU1a`) |
+| `setNodeInfoDispatcher` (`localPosts`, `localComments`) | Partial (hardcoded `0`) | `Implemented (FNU1)` | `sidecar/fedify/src/actors.ts` | `P1` |
+| `ctx.lookupNodeInfo()` / `getNodeInfo()` | Workaround (unsigned/no dev flag) | `Implemented (Retained Lane B)` | `sidecar/fedify/src/knowledge.ts` | `Retain` (Lane B) |
 
 #### Group F — Security, Signatures, Proofs, and Portable Objects
 
-| Fedify 2.4.6 Capability | Status Before Design | Current Location | Target Phase |
-| :--- | :--- | :--- | :--- |
-| `inboxChallengePolicy` | Unwired | — | `P2` |
-| `firstKnock`, `signatureTimeWindow`, `maxHttpSignatures` | Defaulted (duplicate constant) | `sidecar/fedify/src/diagnostics.ts` | `P1` |
-| `doubleKnock` on Lane B KF outbox | Partial (Lane A only) | `sidecar/fedify/src/sidecar.ts` (`signRequest`) | `P1` |
-| FEP-8b32 Object Integrity Proofs & LD Signatures | Connected (Lane A automatic) | — | `Retain` |
-| FEP-ef61 Portable Objects & FEP-fe34 | Unwired | — | `P3` |
-| *(Fedify 2.4.6 gap)* RFC 9421 POST `content-digest` check | Partial (missing on standard inbox) | `sidecar/fedify/src/sidecar.ts` | `P0` (apply to all inbox) |
-| *(Deno runtime gap)* Socket IP pinning | Partial (KF POST only) | `sidecar/fedify/src/pinned_fetch.ts` | `Retain` |
+| Fedify 2.4.6 Capability | Status Before Design | Current Status | Current Location | Target Phase |
+| :--- | :--- | :--- | :--- | :--- |
+| `inboxChallengePolicy` | Unwired | `Implemented (FNU2a)` | `sidecar/fedify/src/federation.ts` | `P2` |
+| `firstKnock`, `signatureTimeWindow`, `maxHttpSignatures` | Defaulted (duplicate constant) | `Implemented (FNU1)` | `sidecar/fedify/src/federation.ts` | `P1` |
+| `doubleKnock` on Lane B KF outbox | Partial (Lane A only) | `Implemented (FNU1)` | `sidecar/fedify/src/knowledge.ts` | `P1` |
+| FEP-8b32 Object Integrity Proofs & LD Signatures | Connected (Lane A automatic) | `Implemented (FNU0, FNU3a)` | `sidecar/fedify/src/portable.ts` | `Retain` |
+| FEP-ef61 Portable Objects & FEP-fe34 (`mapPortableOwner`, `verifyPortableObject`, `portableInboxForwarding`, `fetchPortableMedia`) | Unwired | `Implemented (FNU3a, FNU3b, FNU7)` | `sidecar/fedify/src/portable.ts`, `actors.ts`, `collections.ts`, `objects.ts`, `federation.ts`, `lookup.ts`, `src/claire/federation/media_proxy.py` | `P3` (done in `FNU3` & `FNU7`) |
+| *(Fedify 2.4.6 gap)* RFC 9421 POST `content-digest` check | Partial (missing on standard inbox) | `Implemented (FNU0, Retained Guard 2)` | `sidecar/fedify/src/sidecar.ts` (Lane A + Lane B) | `P0` |
+| *(Deno runtime gap)* Socket IP pinning + SSRF guard | Partial (KF POST only) | `Implemented (FNU0, Contract 1.39, Retained Guard 1)` | `sidecar/fedify/src/pinned_fetch.ts`, `private_network.ts`, `loopback.ts` | `Retain` |
 
 #### Group G — `@fedify/vocab` 2.4.6 Activities, Objects, and Extensions
 
-| Fedify 2.4.6 Capability | Status Before Design | Current Location | Target Phase |
-| :--- | :--- | :--- | :--- |
-| `Flag` (inbound reports + outbound) | Partial (ignored or rejected) | `src/claire/api/federation_routes.py` | `P2` (`FN7b`) |
-| `Block` / `Undo(Block)` (per-account) | Unwired (domain-only) | — | `P2` (`FN7b`) |
-| `Note`/`Article` media (`Image`/`Video`/`Audio`, `blurhash`, `sensitive`) | Partial (`blurhash: null` inbound) | `sidecar/fedify/src/timeline.ts` | `P2` (`FN7a`) |
-| Remote `QuoteAuthorization` verification + `Add`/`Remove` | Partial (outbound/incoming request only) | `sidecar/fedify/src/quotes.ts` | `P2` (`FN7c`) |
-| `Question` polls (`oneOf`/`anyOf`/`closed`/`voters`) | Partial (text-only storage) | `sidecar/fedify/src/timeline.ts` | `P2` (`FN7d`) |
-| `Move`, `EmojiReact`, `FeaturedCollection` (FEP-7aa9), `Translation` (FEP-22cd) | Unwired | — | `P3` *(FEP-22cd enabled for public objects in `FNU6`)* |
-| Private / DM / followers-only `audience` | Unwired | — | `Exclude` (`RD11`) *(Amended by `FNU6` for Syndication & Flare)* |
+| Fedify 2.4.6 Capability | Status Before Design | Current Status | Current Location | Target Phase |
+| :--- | :--- | :--- | :--- | :--- |
+| `Flag` (inbound reports + outbound) | Partial (ignored or rejected) | `Implemented (FNU2b)` | `sidecar/fedify/src/inbox.ts`, `src/claire/api/accounts_routes/federation_moderation.py`, `src/claire/store/federation_reports.py` | `P2` (`FN7b`) |
+| `Block` / `Undo(Block)` (per-account) | Unwired (domain-only) | `Implemented (FNU2b, FNU7)` | `sidecar/fedify/src/inbox.ts`, `src/claire/store/federation_blocks.py`, `/api/v1/accounts/{id}/{block,unblock}` | `P2` (`FN7b`, `FNU7`) |
+| `Note`/`Article` media (`Image`/`Video`/`Audio`, `blurhash`, `sensitive`) | Partial (`blurhash: null` inbound) | `Implemented (FNU2c-1, FNU2c-2)` | `sidecar/fedify/src/notes.ts`, `timeline.ts`, `src/claire/federation/media_{images,daemon}.py` | `P2` (`FN7a`) |
+| Remote `QuoteAuthorization` verification + `Add`/`Remove` | Partial (outbound/incoming request only) | `Implemented (FNU2a)` | `sidecar/fedify/src/quotes.ts`, `inbox.ts`, `objects.ts` | `P2` (`FN7c`) |
+| `Question` polls (`oneOf`/`anyOf`/`closed`/`voters`) | Partial (text-only storage) | `Implemented (FNU2d)` | `sidecar/fedify/src/notes.ts`, `timeline.ts`, `src/claire/store/federation_polls.py` | `P2` (`FN7d`) |
+| `Move` | Unwired | `Implemented (FNU3c, FNU7)` | `sidecar/fedify/src/inbox.ts`, `sidecar.ts`, `src/claire/federation/portable_migration.py`, `accounts.moved_locked` | `P3` (done in `FNU3c`, hardened in `FNU7`) |
+| `Translation` (FEP-22cd) | Unwired | `Implemented (FNU6)` | `sidecar/fedify/src/notes.ts`, `objects.ts`, `timeline.ts`, `src/claire/translation/published.py` | `P3` (done in `FNU6`) |
+| `EmojiReact`, `FeaturedCollection` (FEP-7aa9) | Unwired | `Deferred (FN8)` | — | `P3` |
+| Non-public `audience` (`followers`, `direct`, `kb`, `unlisted`) | Unwired | `Implemented (FNU6, FNU7)` | `sidecar/fedify/src/notes.ts`, `objects.ts`, `timeline.ts`, `src/claire/api/accounts_routes/federation_notes.py` | `Exclude` (`RD11` amended by `FNU6`/`FNU7`) |
 
 #### Group H — Official `@fedify/*` Ecosystem, Testing, and Operations
 
-| Fedify 2.4.6 Package / Tool | Status Before Design | Current Location | Target Phase |
-| :--- | :--- | :--- | :--- |
-| `@fedify/vocab-runtime` formal `deno.json` import | Partial (unaliased specifier) | `sidecar/fedify/deno.json` + 8 files | `P0` |
-| `@fedify/lint` | Unwired | `sidecar/fedify/deno.json` (manual audit only) | `Opt-A` (`Python-2.0` excluded; `deno lint` wired in `FNU2e`) |
-| `@fedify/testing` | Implemented (`FNU2e`) | `sidecar/fedify/tests/` | `P2` |
-| `@fedify/debugger` (`/__debug__`, dev only) | Implemented (`FNU2e`) | `sidecar/fedify/src/sidecar.ts` (`CLAIRE_FEDIFY_DEBUG=1`) | `P2` |
-| `@fedify/cli` | Documented (`FNU2e`) | `sidecar/fedify/README.md` | `P2` |
-| `@fedify/relay`, non-SQLite drivers, framework adapters | Unwired | — | `Exclude` |
+| Fedify 2.4.6 Package / Tool | Status Before Design | Current Status | Current Location | Target Phase |
+| :--- | :--- | :--- | :--- | :--- |
+| `@fedify/vocab-runtime` formal `deno.json` import | Partial (unaliased specifier) | `Implemented (FNU0)` | `sidecar/fedify/deno.json` | `P0` |
+| `@fedify/lint` | Unwired | `Excluded (FNU2e, Option A)` | `sidecar/fedify/deno.json` (`deno lint` wired in `deno task check`; `@fedify/lint` manual audit only due to `Python-2.0` `argparse`) | `Opt-A` |
+| `@fedify/testing` | Unwired | `Implemented (FNU2e)` | `sidecar/fedify/tests/` | `P2` |
+| `@fedify/debugger` (`/__debug__`, dev only) | Unwired | `Implemented (FNU2e)` | `sidecar/fedify/src/sidecar.ts` (`CLAIRE_FEDIFY_DEBUG=1`) | `P2` |
+| `@fedify/cli` | Unwired | `Implemented (FNU2e)` | `sidecar/fedify/README.md` | `P2` |
+| `@fedify/relay`, non-SQLite drivers, framework adapters | Unwired | `Excluded (FN8)` | — | `Exclude` |
 
 ---
 
-## 3. Implementation Plan, Contract, and Schema Impact (`FNU0`–`FNU6`)
+## 3. Implementation Plan, Contract, and Schema Impact (`FNU0`–`FNU7`)
 
 ### `FNU0`: Phase 0 — Sidecar Stability and Native Core Cleanup (Implemented 2026-12-09)
 - **Sidecar files**: `sidecar/fedify/deno.json`, `deno.lock`, `README.md`, `src/claire_contexts.ts`, `src/queues.ts`, `src/main.ts`, `src/sidecar.ts`, `src/diagnostics.ts`, `src/probes.ts`, `src/server_reports.ts`, `src/pinned_fetch.ts`, `src/key_address.ts`, `src/knowledge.ts`, `src/renditions.ts`, plus `tests/{claire_context,diagnostics,mastodon_signature,notes,outbox,probes,queues,quotes,server_reports}_test.ts`, `e2e/availability_e2e.ts`, and `tests/test_drfed_docker.py`.
@@ -617,7 +621,8 @@ flowchart TD
 | `FQ15` | The CORS policy does not change: a client application in a browser (another origin) cannot use this API. A native application sends no `Origin`. | Open CORS for these routes. |
 | `FQ16` | The server data name `wss://{host}` as the streaming address, the documented place of one; Claire has no streaming route, and a connection gets 404. | Add a streaming route; or give an empty text (an application with a strict reader can then fail). |
 
-- **Not done, and known limits**: no streaming; no push (`push` is a scope name without a route); no lists, filters, mutes, pins, scheduled posts, direct messages, or account changes through this API; `GET /api/v1/accounts/{id}/statuses` gives one page (the newest items of that author that the caller has); the `followers` and `following` lists exist for the own account only; the counters of a post of another server are 0; the creation time of an actor of another server is the Unix epoch; a media address of another server is valid for one hour (the media token); the idempotency keys and the registration limit are in the memory of one process.
+- **Disposition and progress on `FQ7`, `FQ9`, `FQ10` (`FNU6` / `FNU7`)**: `FQ7` was amended in `FNU6` (`private` -> `followers`, `direct` -> `direct`) and completed in `FNU7` to map `unlisted` -> `unlisted` while continuing to exclude/refuse `kb`. `FQ9` was completed in `FNU7` by expanding `GET /api/v1/notifications` from mentions-only to `mention`, `favourite`, `reblog`, and `follow` with monotonic cursor IDs. `FQ10` was completed in `FNU6`/`FNU7` via `federation_remote_actors` (`client.db` v24 + `gateways_json` in v26) and proxied remote avatars/headers on timeline, notification, block, and conversation entities.
+- **Not done, and known limits**: no streaming; no push (`push` is a scope name without a route); no lists, filters, mutes, or scheduled posts through this API; `GET /api/v1/accounts/{id}/statuses` gives one page (newest items of that author that the caller has, or pinned own notes with `?pinned=true`); the `followers` and `following` lists exist for the own account only; the counters of a post of another server are 0; the creation time of an actor of another server is the Unix epoch; a media address of another server is valid for one hour (the media token); the idempotency keys and the registration limit are in the memory of one process. (`FNU7` added `unlisted`, `PATCH /api/v1/accounts/update_credentials`, `/api/v1/conversations*`, expanded `/api/v1/notifications`, `/api/v1/statuses/{id}/{pin,unpin}`, `?pinned=true`, `/api/v1/accounts/{id}/{block,unblock}`, and `/api/v1/blocks`.)
 - **Verification**: `.venv/bin/pytest tests/test_mastodon_api.py tests/test_builtin_oauth21.py tests/test_oauth_flow.py tests/test_oauth_cimd.py tests/test_token_oauth_mcp_isolation.py tests/test_route_surface_contract.py tests/test_api_security.py tests/test_schema_v83_client_judgement_requests.py tests/test_client_db.py`, the browser test `e2e/mastodon_api_sign_in.spec.js`, and the live run with the released Flare 1.8.0 binary against two servers of the development network (`FEDERATION.md` Section 41.9: sign-in, home timeline, a like that the other server got, a post, a mention as a notification, a search by handle, and a profile).
 - **Quality steps of this unit**: the observation of the real application before the design (no source code), the data graph and the workflow graphs above, tests at the interfaces, the browser test (it found that the consent form sent a PKCE method without a challenge), one independent review of the change (it found no critical or high defect; its medium and low findings are fixed: a query parameter name was cut, so `?visibility=direct` did not stop a post; the account numbers were the same for all accounts; the deny form of a narrow scope; the ID of an own boost; a time outside the calendar; the audience of a token request; two 500 answers; the `prev` link of the favourites; the write-grant step of the agent guide), and the live run.
 
@@ -718,6 +723,22 @@ flowchart TD
 12. **Translation Cache & External Provider Leakage**: Isolate non-public translations per account in `private_translations`, disable automatic translation on non-public items, never write non-public text to global `stored_translations` or publish it via FEP-22cd, and remove cross-account fallback in `_remote_source`.
 13. **Cross-Account Fill Copy, Lookup, & Public Thread Walks**: Keep `federation_fills.py::_copy`, sidecar `fills.ts`, `lookup.ts` (`not_public`), and `context.ts` ancestor/descendant walks strictly `visibility='public'`.
 14. **NodeInfo Counts, Portable Export, & Mastodon/Flare `kb` Boundary**: Exclude non-public notes from public NodeInfo `localPosts`/`localComments` and public `statuses_count`, preserve visibility safely in `portable_migration.py` without exposing non-public items publicly, and exclude `kb` from all Mastodon/Flare client API reads and writes.
+
+### `FNU7`: Post-Convergence Boundary Hardening & Parity (Implemented 2026-12-17)
+
+- **Origin and Scope**: Post-convergence hardening and parity pass across Internal Federation Contract `1.42`, `claire.db` v94, and `client.db` v26, completing `FNU3` portability boundary hardening, `unlisted` note visibility, pinned notes, and Mastodon/Flare parity items (`FQ7`/`FQ9`/`FQ10` progress).
+- **`FNU3` Portability Hardening**:
+  - **Hashlink (`hl:`) verification & multi-gateway failover (`src/claire/federation/portable.py`, `src/claire/store/federation_media.py`, `src/claire/federation/media_proxy.py`, Contract `1.42`)**: Added `decode_sha256_multibase`, `extract_hashlink_digest`, and `hashlink_gateway_url`. `TimelineActor` and `InboxActorProfile` propagate `gateways` (`string[]`, max 16) into `federation_remote_actors.gateways_json` and `federation_media_cache.fallback_gateways_json` (`client.db` v26). `MediaFetcher.fetch(url, *, fallback_gateways=())` deduplicates up to 4 gateway candidates with `PinnedTransport` + `private_network` checks, verifies SHA-256 multibase digests (failing over on `hash_mismatch`), and filters moderation-rejected fallback gateways in `MediaProxy.serve`.
+  - **`claire-portable-v1` media binary bundling (`src/claire/federation/portable_migration.py`)**: `export_portable_bundle(..., include_media=True)` embeds `media_blobs` up to 25 MiB total (`MAX_BUNDLE_MEDIA_TOTAL_BYTES`) and 10 MiB per blob (`MAX_BUNDLE_MEDIA_BLOB_BYTES`) alongside `media_omitted_count`, `media_total_bytes`, and `profile.avatar_digest`/`header_digest`. `import_portable_bundle` validates every media digest before any write (`PortableMigrationError(400, "invalid_media_digest")`), writes blobs via `LocalMediaStore`, inserts `federation_profile_media` + `federation_media_uploads`, and relinks profile keys and note attachments.
+  - **Post-`Move` read-only account lock (`claire.db` v94)**: Adds `accounts.moved_locked` (`0`/`1`). `initiate_move(..., lock_after_move=True)` locks the source account after queueing `move` and `update_actor`; write federation endpoints (`POST/DELETE /api/federation/following*`, note create/edit/delete/pin, timeline favourite/boost/vote) refuse locked accounts with `409 {"error": "account_moved"}` while reads and blocks stay active. Step-up authenticated `POST /api/account/federation/portable/unlock` clears `moved_locked` and `moved_to_iri` and queues `update_actor`, surfaced in `/account/federation`.
+- **`unlisted` Visibility (`client.db` v26, Contract `1.42`)**:
+  - Added `"unlisted"` across `federation_notes` and `federation_timeline_items` (`client.db` v26), Internal Contract `1.42`, sidecar `notes.ts` (`to: followers`, `cc: [PUBLIC_COLLECTION, ...mentions, ...(audience ? [audience] : [])]`), `classifyVisibility`, `isPubliclyFetchableVisibility`, `/syndication`, and Mastodon/Flare (`"unlisted"` <-> `"unlisted"`).
+  - `unlisted` notes remain publicly fetchable (including Silvercord permalinks, `actor_featured`, and `hl:` media), while staying excluded from `/tags/{tag}` and `/actors/{public_id}/featured-tags`.
+- **Pin / Unpin Notes (`client.db` v26)**:
+  - Added `federation_notes.pinned_at` (`idx_federation_notes_pinned`) and `POST/DELETE /api/federation/notes/{note_id}/pin` (up to 5 `public`/`unlisted` non-deleted own notes; `422 pin_not_public` / `max_pinned_reached`).
+  - `GET /internal/federation/v1/actors/{public_id}/featured` prepends pinned notes (`kind="note"`) before featured KB documents (`kind="object"`), and Mastodon/Flare exposes `POST /api/v1/statuses/{id}/pin`, `POST /api/v1/statuses/{id}/unpin`, `Status.pinned`, and `GET /api/v1/accounts/{id}/statuses?pinned=true` (`max_pinned_statuses=5` in `/api/v2/instance`).
+- **Mastodon / Flare Parity (`FQ7`/`FQ9`/`FQ10` Progress)**:
+  - Added `PATCH /api/v1/accounts/update_credentials` (display name, note/summary, discoverable, indexable, `fields_attributes`, avatar, header), `GET /api/v1/conversations` + `POST .../read` + `DELETE ...` (grouped `direct` timeline items), expanded `GET /api/v1/notifications` (`mention`, `favourite`, `reblog`, `follow` ordered by monotonic cursor IDs with proxied `federation_remote_actors` avatars), and `POST /api/v1/accounts/{id}/{block,unblock}` + `GET /api/v1/blocks` + `Relationship.blocking`.
 
 ---
 

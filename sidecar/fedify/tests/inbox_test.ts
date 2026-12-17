@@ -88,7 +88,7 @@ function withBobProfile(event: Record<string, unknown>): Record<string, unknown>
     ...event,
     actor: {
       ...actor,
-      profile: { handle: "@bob@remote.example", name: null, actor_type: "Person", url: null, icon: null, image: null, locked: false, indexable: false },
+      profile: { handle: "@bob@remote.example", name: null, actor_type: "Person", url: null, icon: null, image: null, locked: false, indexable: false, gateways: [] },
     },
   };
 }

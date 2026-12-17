@@ -287,6 +287,7 @@ Deno.test("Mastodon Accept(Follow) and Reject(Follow) with unsigned embedded por
         image: null,
         locked: false,
         indexable: true,
+        gateways: [],
       });
       const expectedRecipient = index < 8 ? ALICE : null;
       assert.equal(event.recipient_public_id, expectedRecipient);

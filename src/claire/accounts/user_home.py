@@ -194,7 +194,7 @@ def _resolve_own_post(
     if client_conn is None:
         return None
     note = notes_store.get_note(client_conn, post_id)
-    if note is None or int(note.account_id) != int(account.id) or note.deleted_at is not None or note.visibility != "public":
+    if note is None or int(note.account_id) != int(account.id) or note.deleted_at is not None or note.visibility not in ("public", "unlisted"):
         return None
     return ("Note", note, None, float(note.published_at))
 
@@ -281,14 +281,14 @@ def _note_stats(client_conn: sqlite3.Connection | None, account_id: int, *, star
     if client_conn is None:
         return 0, None, {}
     total_row = client_conn.execute(
-        "SELECT COUNT(*), MAX(published_at) FROM federation_notes WHERE account_id = ? AND deleted_at IS NULL AND visibility = 'public'",
+        "SELECT COUNT(*), MAX(published_at) FROM federation_notes WHERE account_id = ? AND deleted_at IS NULL AND visibility IN ('public', 'unlisted')",
         (int(account_id),),
     ).fetchone()
     total = int(total_row[0]) if total_row and total_row[0] is not None else 0
     last_at = float(total_row[1]) if total_row and total_row[1] is not None else None
     monthly: dict[str, int] = {}
     for ym, cnt in client_conn.execute(
-        "SELECT strftime('%Y-%m', published_at, 'unixepoch') AS ym, COUNT(*) FROM federation_notes WHERE account_id = ? AND deleted_at IS NULL AND visibility = 'public' AND published_at >= ? AND published_at < ? GROUP BY ym",
+        "SELECT strftime('%Y-%m', published_at, 'unixepoch') AS ym, COUNT(*) FROM federation_notes WHERE account_id = ? AND deleted_at IS NULL AND visibility IN ('public', 'unlisted') AND published_at >= ? AND published_at < ? GROUP BY ym",
         (int(account_id), start_ts, end_ts),
     ).fetchall():
         if ym:
@@ -480,7 +480,7 @@ def _local_reply_entries(
         part = parents[start : start + 500]
         marks = ", ".join("?" for _ in part)
         rows = client_conn.execute(
-            f"SELECT public_id, account_id, in_reply_to_iri FROM federation_notes WHERE in_reply_to_iri IN ({marks}) AND deleted_at IS NULL AND visibility='public' ORDER BY public_id",
+            f"SELECT public_id, account_id, in_reply_to_iri FROM federation_notes WHERE in_reply_to_iri IN ({marks}) AND deleted_at IS NULL AND visibility IN ('public', 'unlisted') ORDER BY public_id",
             part,
         ).fetchall()
         account_list = sorted({int(r[1]) for r in rows if int(r[1]) in actor_ids})
@@ -735,7 +735,7 @@ def _resolve_parent_post(
         elif client_conn is not None:
             note = notes_store.get_note(client_conn, pid)
             if note is not None:
-                if note.deleted_at is not None or note.visibility != "public":
+                if note.deleted_at is not None or note.visibility not in ("public", "unlisted"):
                     return None, False, None
                 if int(note.account_id) == int(account.id):
                     entry = {
@@ -783,7 +783,7 @@ def _resolve_parent_post(
     if client_conn is not None:
         row = client_conn.execute(
             "SELECT object_iri, url, author_iri, author_json, summary, sensitive, content_html, language, attachments_json, in_reply_to_iri, published_at "
-            "FROM federation_timeline_items WHERE account_id=? AND object_iri=? AND visibility='public'",
+            "FROM federation_timeline_items WHERE account_id=? AND object_iri=? AND visibility IN ('public', 'unlisted')",
             (account.id, iri),
         ).fetchone()
         if row is not None:

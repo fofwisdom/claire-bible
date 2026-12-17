@@ -12,7 +12,7 @@
 
 import type { Context, DocumentLoader } from "@fedify/fedify";
 import { type Activity, type Actor, Article, Audio, Document, getTypeId, isActor, LanguageString, Link, Mention, Note, type Object as ASObject, Page, PUBLIC_COLLECTION, Question, Video } from "@fedify/fedify/vocab";
-import type { MediaKind, PollData, PollOption, ReceivedTranslation, TimelineActor, TimelineEvent, TimelineObject, Visibility } from "./internal_api.ts";
+import { isPubliclyFetchableVisibility, type MediaKind, type PollData, type PollOption, type ReceivedTranslation, type TimelineActor, type TimelineEvent, type TimelineObject, type Visibility } from "./internal_api.ts";
 import { haveSameAuthority, httpHostOf, isSupportedApUrl, parseGatewayPath, samePortableOrHttpId } from "./portable.ts";
 import { verifyQuoteAuthorization } from "./quotes.ts";
 
@@ -98,10 +98,13 @@ export function isPost(value: unknown): value is Post {
 }
 
 export function classifyVisibility(object: ASObject, activity: Activity | null = null, authorActor: Actor | null = null): ClassifiedVisibility {
-  const objectRecipients = [...object.toIds, ...object.ccIds];
-  if (objectRecipients.some((id) => id.href === PUBLIC_COLLECTION.href)) {
+  if (object.toIds.some((id) => id.href === PUBLIC_COLLECTION.href)) {
     return { visibility: "public", target_kb_iri: null, direct_recipients: [] };
   }
+  if (object.ccIds.some((id) => id.href === PUBLIC_COLLECTION.href)) {
+    return { visibility: "unlisted", target_kb_iri: null, direct_recipients: [] };
+  }
+  const objectRecipients = [...object.toIds, ...object.ccIds];
   const kbCandidates = [...object.audienceIds, ...object.toIds, ...(activity !== null ? [...activity.audienceIds, ...activity.toIds] : [])];
   const kbTarget = kbCandidates.find(isKbActorIri);
   if (kbTarget !== undefined) {
@@ -133,7 +136,7 @@ export function classifyVisibility(object: ASObject, activity: Activity | null =
 }
 
 export function isPublic(object: ASObject): boolean {
-  return classifyVisibility(object).visibility === "public";
+  return isPubliclyFetchableVisibility(classifyVisibility(object).visibility);
 }
 
 function plain(value: string | LanguageString | null, limit: number): string | null {
@@ -149,6 +152,31 @@ function seconds(value: Temporal.Instant | null): number | null {
   return value === null ? null : value.epochMilliseconds / 1000;
 }
 
+const MAX_GATEWAYS = 16;
+
+// Extracts deduplicated HTTP(S) gateway origins from a portable actor document.
+export function actorGateways(actor: Actor): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const add = (url: URL | null | undefined) => {
+    if (url === null || url === undefined) return;
+    if (url.protocol !== "https:" && url.protocol !== "http:") return;
+    const origin = url.origin;
+    if (!origin || origin === "null" || origin.length > URL_MAX || seen.has(origin)) return;
+    seen.add(origin);
+    out.push(origin);
+  };
+  for (const gw of actor.gateways) {
+    add(gw);
+    if (out.length >= MAX_GATEWAYS) return out;
+  }
+  if (out.length === 0 && actor.gateway !== null) add(actor.gateway);
+  if (out.length === 0 && actor.id !== null && parseGatewayPath(actor.id.pathname) !== null && (actor.id.protocol === "https:" || actor.id.protocol === "http:")) {
+    add(actor.id);
+  }
+  return out;
+}
+
 export interface ActorSummary {
   iri: string;
   type: TimelineEvent["actor_type"];
@@ -159,6 +187,7 @@ export interface ActorSummary {
   image: string | null;
   locked: boolean;
   indexable: boolean;
+  gateways: string[];
 }
 
 // Returns an HTTP(S) URL string up to URL_MAX characters, or null for unsupported schemes or oversized values.
@@ -194,6 +223,7 @@ export function actorProfile(actor: Actor): TimelineActor | null {
     url: safeHttpUrl(actor.url),
     type: actorType(actor),
     locked: actor.manuallyApprovesFollowers ?? false,
+    gateways: actorGateways(actor),
   };
 }
 
@@ -216,6 +246,7 @@ export async function actorSummary(actor: Actor, contextLoader?: DocumentLoader)
     image,
     locked: basic.locked ?? false,
     indexable: actor.indexable ?? false,
+    gateways: basic.gateways,
   };
 }
 
@@ -231,18 +262,19 @@ export async function timelineActorProfile(actor: Actor, contextLoader?: Documen
     url: summary.url,
     type: summary.type,
     locked: summary.locked,
+    gateways: summary.gateways,
   };
 }
 
 // The profile of the author of a post from the actor document that a read gave. When the document is not available, or is not the document of the author, the profile has the ID only.
 export function authorProfile(read: unknown, authorId: URL): TimelineActor {
-  return (isActor(read) && read.id !== null && samePortableOrHttpId(read.id, authorId) ? actorProfile(read) : null) ?? { iri: authorId.href, name: null, handle: null };
+  return (isActor(read) && read.id !== null && samePortableOrHttpId(read.id, authorId) ? actorProfile(read) : null) ?? { iri: authorId.href, name: null, handle: null, gateways: [] };
 }
 
 // Async variant of authorProfile that also extracts embedded actor icon metadata.
 export async function timelineAuthorProfile(read: unknown, authorId: URL, contextLoader?: DocumentLoader): Promise<TimelineActor> {
   const profile = isActor(read) && read.id !== null && samePortableOrHttpId(read.id, authorId) ? await timelineActorProfile(read, contextLoader) : null;
-  return profile ?? { iri: authorId.href, name: null, handle: null };
+  return profile ?? { iri: authorId.href, name: null, handle: null, gateways: [] };
 }
 
 // A loader that refuses each request: only data that is in the document is read.

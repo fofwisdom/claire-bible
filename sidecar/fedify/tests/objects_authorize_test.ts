@@ -1,8 +1,8 @@
 // Tests for Wave 1: real object/QuoteAuthorization .authorize(), 401/404 stealth-deny, private cache headers, no-303 leak, non-public audience delivery, and leakage guards (FNU6).
 
 import assert from "node:assert/strict";
-import { generateCryptoKeyPair, MemoryKvStore, signRequest } from "@fedify/fedify";
-import { CryptographicKey, Endpoints, Note, Person, PUBLIC_COLLECTION } from "@fedify/fedify/vocab";
+import { generateCryptoKeyPair, MemoryKvStore, signObject, signRequest } from "@fedify/fedify";
+import { CryptographicKey, Endpoints, Multikey, Note, Person, PUBLIC_COLLECTION } from "@fedify/fedify/vocab";
 import { walkAncestors, walkPosts } from "../src/context.ts";
 import { readActorPosts } from "../src/fills.ts";
 import { InternalApi, type NoteRecord, type TimelineEvent } from "../src/internal_api.ts";
@@ -22,6 +22,7 @@ const PREFIX = "/internal/federation/v1";
 const PUBLIC = PUBLIC_COLLECTION.href;
 
 const carolKeys = await generateCryptoKeyPair("RSASSA-PKCS1-v1_5");
+const carolEdKeys = await generateCryptoKeyPair("Ed25519");
 const danKeys = await generateCryptoKeyPair("RSASSA-PKCS1-v1_5");
 const aliceEdKeys = await generateCryptoKeyPair("Ed25519");
 const aliceDidMaterial = await didKeyMaterialFromPair(aliceEdKeys.privateKey, aliceEdKeys.publicKey);
@@ -46,7 +47,7 @@ async function makeDidKeys() {
   ];
 }
 
-async function actorDoc(iri: string, keyPair: CryptoKeyPair): Promise<unknown> {
+async function actorDoc(iri: string, keyPair: CryptoKeyPair, assertionKey?: CryptoKeyPair): Promise<unknown> {
   const url = new URL(iri);
   const name = iri.split("/").pop() ?? "user";
   return await new Person({
@@ -55,6 +56,7 @@ async function actorDoc(iri: string, keyPair: CryptoKeyPair): Promise<unknown> {
     inbox: new URL(`${iri}/inbox`),
     endpoints: new Endpoints({ sharedInbox: new URL(`${url.origin}/inbox`) }),
     publicKey: new CryptographicKey({ id: new URL(`${iri}#main-key`), owner: url, publicKey: keyPair.publicKey }),
+    ...(assertionKey ? { assertionMethod: new Multikey({ id: new URL(`${iri}#ed25519-key`), controller: url, publicKey: assertionKey.publicKey }) } : {}),
   }).toJsonLd();
 }
 
@@ -86,7 +88,7 @@ function setup() {
       deliveries.push({ url: req.url, body: JSON.parse(await req.text()) });
       return new Response(null, { status: 202 });
     }
-    if (clean === CAROL) return new Response(JSON.stringify(await actorDoc(CAROL, carolKeys)), { headers: { "content-type": AS2 } });
+    if (clean === CAROL) return new Response(JSON.stringify(await actorDoc(CAROL, carolKeys, carolEdKeys)), { headers: { "content-type": AS2 } });
     if (clean === DAN) return new Response(JSON.stringify(await actorDoc(DAN, danKeys)), { headers: { "content-type": AS2 } });
     if (clean.startsWith(`${ORIGIN}/`)) return await sidecar.handle(req);
     return new Response("Not Found", { status: 404 });
@@ -381,7 +383,7 @@ Deno.test("fills, lookup, context walks, and reply forwarding strictly guard non
         object_iri: "https://remote.example/notes/r1",
         url: null,
         type: "Note",
-        author: { iri: CAROL, name: null, handle: "@carol@remote.example" },
+        author: { iri: CAROL, name: null, handle: "@carol@remote.example", gateways: [] },
         name: null,
         summary: null,
         sensitive: false,
@@ -433,6 +435,191 @@ Deno.test("fills, lookup, context walks, and reply forwarding strictly guard non
     assert.equal(resp.status, 202);
     await resp.body?.cancel();
     assert.equal(deliveries.length, 0);
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("unlisted notes address to=followers and cc=[Public], preserve hl: media and FEP-22cd translations, serve unsigned with 303 permalink, and work across fills/lookup/context/forwardReply", async () => {
+  const { fake, sidecar, deliveries, restore } = setup();
+  try {
+    const keys = await makeDidKeys();
+    const actorBase = fixture("actor").response as Record<string, unknown>;
+    fake.overrides.set(`GET ${PREFIX}/actors/${ALICE}`, {
+      status: 200,
+      response: { ...actorBase, portable_did: aliceDidMaterial.did, portable_actor_path: `/ap/actors/${ALICE}`, gateways: [ORIGIN], aliases: [], moved_to: null, hide_collections: false },
+    });
+    fake.overrides.set(`GET ${PREFIX}/actors/${ALICE}/keys`, { status: 200, response: { public_id: ALICE, keys } });
+    const aliceFollowers = `${ORIGIN}/.well-known/apgateway/${aliceDidMaterial.did}/ap/actors/${ALICE}/followers`;
+    fake.overrides.set(`GET ${PREFIX}/actors/${ALICE}/followers?limit=80`, {
+      status: 200,
+      response: {
+        public_id: ALICE,
+        total: 1,
+        items: [{ id: "1", actor_iri: DAN, inbox_iri: `${DAN}/inbox`, shared_inbox_iri: "https://other.example/inbox" }],
+        next_max_id: null,
+      },
+    });
+
+    const unlistedId = "816412345678901510";
+    const digest = "zQmRN6wdp1S2A5EtjW9A3M1vKSBuQQGcgvuhoMUoEz4iiT5";
+    const unlistedRecord = baseNote({
+      public_id: unlistedId,
+      visibility: "unlisted",
+      mentions: [{ handle: "@carol@remote.example", iri: CAROL }],
+      audience: "https://forum.example/c/news",
+      url: `${ORIGIN}/silvercord/unlisted-1`,
+      portable_did: aliceDidMaterial.did,
+      portable_path: `/ap/objects/${unlistedId}`,
+      attachments: [{
+        kind: "image",
+        url: `${ORIGIN}/media/federation/unlisted-img`,
+        media_type: "image/png",
+        name: "chart",
+        width: 100,
+        height: 100,
+        blurhash: null,
+        focal_point: null,
+        poster_url: null,
+        duration: null,
+        digest_multibase: digest,
+        poster_digest_multibase: null,
+      }],
+      translations: [{
+        language: "fr",
+        name: null,
+        summary: null,
+        content_html: "<p>Bonjour</p>",
+        poll_options: [],
+        attachment_names: ["graphique"],
+        translator_iri: `${ORIGIN}/ap/actors/server`,
+        source_updated: "2026-12-17T00:00:00Z",
+        url: null,
+      }],
+    });
+    fake.overrides.set(`GET ${PREFIX}/objects/${unlistedId}`, { status: 404, response: { error: "not_found" } });
+    fake.overrides.set(`GET ${PREFIX}/notes/${unlistedId}`, { status: 200, response: unlistedRecord });
+    fake.overrides.set(`GET ${PREFIX}/interaction-tasks?limit=10`, {
+      status: 200,
+      response: { tasks: [{ id: 150, kind: "note", actor_public_id: ALICE, ref_id: unlistedId, object_iri: null, recipients: [], quote: null, created_at: fake.now, lease_until: fake.now + 300 }] },
+    });
+    fake.overrides.set(`POST ${PREFIX}/interaction-tasks/150/ack`, { status: 200, response: { id: 150, status: "handed_off" } });
+
+    // 1. Outbound delivery: to=followers, cc=[PUBLIC_COLLECTION, CAROL, audience], hl: hashlink + FEP-22cd translations enabled.
+    await sidecar.processInteractionTasks();
+    assert.equal(deliveries.length, 2);
+    for (const d of deliveries) {
+      assert.equal(d.body.to, aliceFollowers);
+      const cc = Array.isArray(d.body.cc) ? d.body.cc : [d.body.cc];
+      assert.ok(cc.includes(PUBLIC));
+      assert.ok(cc.includes(CAROL));
+      assert.ok(cc.includes("https://forum.example/c/news"));
+      const obj = d.body.object as Record<string, unknown>;
+      assert.equal(obj.to, aliceFollowers);
+      assert.ok(JSON.stringify(obj).includes(`/hl:${digest}`), "unlisted note must emit hl: hashlink media");
+      assert.ok("translations" in obj, "unlisted note must emit FEP-22cd translations");
+    }
+
+    // 2. Authorization & permalink: unsigned GET returns 200 without private cache headers, and HTML Accept returns 303.
+    const classicUrl = `${ORIGIN}/ap/objects/${unlistedId}`;
+    const gatewayUrl = `${ORIGIN}/.well-known/apgateway/${aliceDidMaterial.did}/ap/objects/${unlistedId}`;
+    for (const target of [classicUrl, gatewayUrl]) {
+      const res = await sidecar.handle(new Request(target, { headers: { accept: AS2 } }));
+      assert.equal(res.status, 200, target);
+      assert.ok(!(res.headers.get("cache-control") ?? "").includes("no-store"));
+      await res.body?.cancel();
+      const browser = await sidecar.handle(new Request(target, { headers: { accept: "text/html" } }));
+      assert.equal(browser.status, 303, target);
+      assert.equal(browser.headers.get("location"), `${ORIGIN}/silvercord/unlisted-1`);
+      await browser.body?.cancel();
+    }
+
+    // 3. Fills, lookup, context walks accept unlisted posts.
+    const ctx = await sidecar.createContext();
+    const unlistedNote = new Note({
+      id: new URL("https://remote.example/notes/unlisted-1"),
+      attribution: new URL(CAROL),
+      content: "<p>unlisted</p>",
+      to: new URL(`${CAROL}/followers`),
+      cc: PUBLIC_COLLECTION,
+    });
+    const unlistedReply = new Note({
+      id: new URL("https://remote.example/notes/unlisted-reply"),
+      attribution: new URL(CAROL),
+      content: "<p>reply to unlisted</p>",
+      replyTarget: unlistedNote.id!,
+      to: new URL(`${CAROL}/followers`),
+      cc: PUBLIC_COLLECTION,
+    });
+    const docs = new Map<string, unknown>([
+      [CAROL, await new Person({ id: new URL(CAROL), preferredUsername: "carol", inbox: new URL(`${CAROL}/inbox`), outbox: new URL(`${CAROL}/outbox`) }).toJsonLd()],
+      [`${CAROL}/outbox`, { "@context": "https://www.w3.org/ns/activitystreams", id: `${CAROL}/outbox`, type: "OrderedCollection", first: `${CAROL}/outbox?page=1` }],
+      [`${CAROL}/outbox?page=1`, { "@context": "https://www.w3.org/ns/activitystreams", id: `${CAROL}/outbox?page=1`, type: "OrderedCollectionPage", partOf: `${CAROL}/outbox`, orderedItems: [{ id: "https://remote.example/activities/u1", type: "Create", actor: CAROL, object: await unlistedNote.toJsonLd() }] }],
+      [unlistedNote.id!.href, await unlistedNote.toJsonLd()],
+      [unlistedReply.id!.href, await unlistedReply.toJsonLd()],
+    ]);
+    const loader = (url: string) => {
+      const doc = docs.get(url);
+      return doc ? Promise.resolve({ contextUrl: null, documentUrl: url, document: doc }) : Promise.reject(new Error("404"));
+    };
+    const filled = await readActorPosts(CAROL, { documentLoader: loader, contextLoader: ctx.contextLoader, origin: ORIGIN, isBlocked: () => Promise.resolve(false), maxItems: 10, deadline: Date.now() + 10_000 });
+    assert.equal(filled.length, 1);
+    assert.equal(filled[0].visibility, "unlisted");
+
+    const looked = await fediverseLookup({
+      ctx: { lookupObject: async (target) => { const d = docs.get(typeof target === "string" ? target : target.href); return d ? await Note.fromJsonLd(d, { contextLoader: ctx.contextLoader }) : null; } },
+      documentLoader: loader,
+      contextLoader: ctx.contextLoader,
+      isBlocked: () => Promise.resolve(false),
+      isUnavailable: () => Promise.resolve(false),
+    }, unlistedNote.id!.href);
+    assert.equal(looked.result, "object");
+    if (looked.result === "object") assert.equal(looked.object.visibility, "unlisted");
+
+    const ancestors = await walkAncestors(unlistedReply.id!.href, { documentLoader: loader, contextLoader: ctx.contextLoader, origin: ORIGIN, isBlocked: () => Promise.resolve(false), maxItems: 10, maxDepth: 5 });
+    assert.deepEqual(ancestors.map((a) => a.object_iri), [unlistedReply.id!.href, unlistedNote.id!.href]);
+
+    const walked = await walkPosts([unlistedNote.id!.href], { documentLoader: loader, contextLoader: ctx.contextLoader, origin: ORIGIN, isBlocked: () => Promise.resolve(false), maxItems: 10, maxDepth: 2 }, true);
+    assert.notEqual(walked, "object_not_found");
+    assert.equal((walked as { objects: { visibility: string }[] }).objects[0].visibility, "unlisted");
+
+    // 4. Forward reply forwards a proof-signed unlisted reply to an unlisted local parent.
+    deliveries.length = 0;
+    fake.timelineDecision = { decision: "accepted", reason: null, items: 1, notices: [], forward_actor_public_ids: [ALICE] };
+    const { Create } = await import("@fedify/fedify/vocab");
+    const carolReplyToLocal = new Note({
+      id: new URL("https://remote.example/notes/r-unlisted"),
+      attribution: new URL(CAROL),
+      content: "<p>unlisted reply</p>",
+      replyTarget: new URL(classicUrl),
+      to: new URL(`${CAROL}/followers`),
+      cc: PUBLIC_COLLECTION,
+    });
+    const signedCreate = await signObject(
+      new Create({
+        id: new URL("https://remote.example/activities/r-unlisted"),
+        actor: new URL(CAROL),
+        to: new URL(`${CAROL}/followers`),
+        cc: PUBLIC_COLLECTION,
+        object: carolReplyToLocal,
+      }),
+      carolEdKeys.privateKey,
+      new URL(`${CAROL}#ed25519-key`),
+    );
+    const req = await signRequest(
+      new Request(`${ORIGIN}/ap/actors/${ALICE}/inbox`, {
+        method: "POST",
+        headers: { "content-type": AS2 },
+        body: JSON.stringify(await signedCreate.toJsonLd()),
+      }),
+      carolKeys.privateKey,
+      new URL(`${CAROL}#main-key`),
+    );
+    const resp = await sidecar.handle(req);
+    assert.equal(resp.status, 202);
+    await resp.body?.cancel();
+    assert.equal(deliveries.length, 1);
+    assert.equal(deliveries[0].url, "https://other.example/inbox");
   } finally {
     restore();
   }

@@ -167,7 +167,7 @@ def test_v25_migration_adds_visibility_and_translation_tables_and_purges(tmp_pat
     for _ in range(2):
         c = client_db.connect_client_db(path)
         try:
-            assert client_db.stored_client_version(c) == 25
+            assert client_db.stored_client_version(c) == client_db.CLIENT_SCHEMA_VERSION >= 25
             note_cols = {r[1] for r in c.execute("PRAGMA table_info(federation_notes)")}
             assert {"visibility", "target_kb_id", "target_kb_iri", "direct_recipients_json"} <= note_cols
             tl_cols = {r[1] for r in c.execute("PRAGMA table_info(federation_timeline_items)")}

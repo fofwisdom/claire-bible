@@ -21,7 +21,8 @@
         "author": {
           "iri": "https://other.example/users/erin",
           "name": "Erin",
-          "handle": "@erin@other.example"
+          "handle": "@erin@other.example",
+          "gateways": []
         },
         "name": null,
         "summary": null,

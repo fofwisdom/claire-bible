@@ -48,6 +48,7 @@
     invalid_actor_path: tr("console.js.account.portable.error.invalid_actor_path"),
     self_move: tr("console.js.account.portable.error.self_move"),
     already_moved: tr("console.js.account.portable.error.already_moved"),
+    invalid_media_digest: tr("console.js.account.portable.error.invalid_media_digest"),
     cannot_unlink_last_credential: tr("console.js.account.error.cannot_unlink_last_credential"),
     unauthorized: tr("console.js.common.error.unauthorized")
   };
@@ -1313,6 +1314,7 @@
     setField("compatible_id", data.compatible_id || "-");
     setField("actor_path", data.actor_path || "-");
     setField("moved_to", data.moved_to || "-");
+    setField("moved_locked", data.moved_locked ? tr("console.js.account.portable.moved_locked_on") : tr("console.js.account.portable.moved_locked_off"));
     ["portable_did", "compatible_id"].forEach(function (key) {
       var btn = box.querySelector("[data-portable-copy='" + key + "']");
       if (btn) btn.hidden = !data[key];
@@ -1324,14 +1326,19 @@
     var moveInput = box.querySelector("#pref-portable-move-target");
     var moveArm = box.querySelector("[data-portable-move-arm]");
     var moveConfirmWrap = box.querySelector("[data-portable-move-confirm-wrap]");
+    var lockToggle = box.querySelector("[data-portable-move-lock]");
+    var unlockWrap = box.querySelector("[data-portable-unlock-wrap]");
     if (data.moved_to) {
       if (moveInput) { moveInput.value = String(data.moved_to); moveInput.disabled = true; }
       if (moveArm) moveArm.disabled = true;
       if (moveConfirmWrap) moveConfirmWrap.hidden = true;
+      if (lockToggle) lockToggle.disabled = true;
     } else {
-      if (moveInput) moveInput.disabled = false;
+      if (moveInput) { moveInput.value = ""; moveInput.disabled = false; }
       if (moveArm) moveArm.disabled = false;
+      if (lockToggle) lockToggle.disabled = false;
     }
+    if (unlockWrap) unlockWrap.hidden = !data.moved_locked;
   }
 
   function bindPortableFederation() {
@@ -1398,9 +1405,11 @@
           return;
         }
         var btn = exportForm.querySelector("[data-portable-export-btn]");
+        var includeMediaEl = exportForm.querySelector("[data-portable-export-include-media]");
+        var includeMedia = includeMediaEl ? Boolean(includeMediaEl.checked) : true;
         if (btn) btn.disabled = true;
         runWithStepUp(
-          function () { return request("POST", "/api/account/federation/portable/export", { passphrase: pass }); },
+          function () { return request("POST", "/api/account/federation/portable/export", { passphrase: pass, include_media: includeMedia }); },
           { text: tr("console.js.account.stepup.portable_export_text"), confirm: tr("console.js.account.stepup.portable_export_confirm") }
         ).then(function (r) {
           if (!r) return;
@@ -1542,9 +1551,11 @@
         ev.preventDefault();
         var target = targetEl ? String(targetEl.value || "").trim() : "";
         if (!target) return;
+        var lockEl = moveForm.querySelector("[data-portable-move-lock]");
+        var lockAfterMove = lockEl ? Boolean(lockEl.checked) : true;
         if (submitBtn) submitBtn.disabled = true;
         runWithStepUp(
-          function () { return request("POST", "/api/account/federation/portable/move", { target_actor_iri: target }); },
+          function () { return request("POST", "/api/account/federation/portable/move", { target_actor_iri: target, lock_after_move: lockAfterMove }); },
           { text: tr("console.js.account.stepup.portable_move_text"), confirm: tr("console.js.account.stepup.portable_move_confirm") }
         ).then(function (r) {
           if (!r) return;
@@ -1554,7 +1565,7 @@
           }
           if (confirmWrap) confirmWrap.hidden = true;
           if (armBtn) armBtn.hidden = false;
-          applyPortableData(box, r.body.portable || { moved_to: target });
+          applyPortableData(box, r.body.portable || { moved_to: target, moved_locked: lockAfterMove });
           show(box, tr("console.js.account.portable.moved"), false);
         }).catch(function () {
           show(box, tr("console.js.common.network_error"), true);
@@ -1562,6 +1573,29 @@
           if (submitBtn) submitBtn.disabled = false;
         });
       });
+
+      var unlockBtn = moveForm.querySelector("[data-portable-unlock-btn]");
+      if (unlockBtn) {
+        unlockBtn.addEventListener("click", function () {
+          unlockBtn.disabled = true;
+          runWithStepUp(
+            function () { return request("POST", "/api/account/federation/portable/unlock"); },
+            { text: tr("console.js.account.stepup.portable_unlock_text"), confirm: tr("console.js.account.stepup.portable_unlock_confirm") }
+          ).then(function (r) {
+            if (!r) return;
+            if (!r.ok || !r.body) {
+              show(box, errorText(r.status, r.body), true);
+              return;
+            }
+            applyPortableData(box, r.body.portable || { moved_to: null, moved_locked: false });
+            show(box, tr("console.js.account.portable.unlocked"), false);
+          }).catch(function () {
+            show(box, tr("console.js.common.network_error"), true);
+          }).then(function () {
+            unlockBtn.disabled = false;
+          });
+        });
+      }
     }
   }
 

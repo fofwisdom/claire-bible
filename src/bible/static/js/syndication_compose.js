@@ -25,15 +25,15 @@
 
   const AVAILABLE = cfg.authScope === "owner";
   const MAX_MEDIA = 4;
-  const KNOWN_ERRORS = ["not_actor", "empty_content", "content_too_long", "summary_too_long", "too_many_mentions", "too_many_tags", "invalid_language", "invalid_mention", "blocked_domain", "item_not_found", "note_not_found", "invalid_quote_policy", "invalid_visibility", "invalid_kb_target", "kb_access_denied", "visibility_ceiling", "non_member_mention", "direct_recipients_required", "invalid_recipient", "quote_not_public", "boost_not_public", "unsupported_media_type", "invalid_image", "invalid_media_file", "file_too_large", "invalid_alt_text", "too_many_attachments", "mixed_media_kinds", "media_not_ready", "media_not_found", "media_processor_unavailable", "transcode_failed", "media_processing_timeout", "media_processing_failed", "poll_with_media", "invalid_poll", "invalid_poll_options", "invalid_poll_expiry"];
+  const KNOWN_ERRORS = ["not_actor", "account_moved", "empty_content", "content_too_long", "summary_too_long", "too_many_mentions", "too_many_tags", "invalid_language", "invalid_mention", "blocked_domain", "item_not_found", "note_not_found", "invalid_quote_policy", "invalid_visibility", "invalid_kb_target", "kb_access_denied", "visibility_ceiling", "non_member_mention", "direct_recipients_required", "invalid_recipient", "quote_not_public", "boost_not_public", "max_pinned_reached", "pin_not_public", "unsupported_media_type", "invalid_image", "invalid_media_file", "file_too_large", "invalid_alt_text", "too_many_attachments", "mixed_media_kinds", "media_not_ready", "media_not_found", "media_processor_unavailable", "transcode_failed", "media_processing_timeout", "media_processing_failed", "poll_with_media", "invalid_poll", "invalid_poll_options", "invalid_poll_expiry"];
   const QUOTE_ERRORS = ["quote_not_found", "invalid_state", "object_not_found", "quote_always_permitted"];
   const QUOTE_STATES = ["pending", "approved", "refused", "revoked"];
-  const VISIBILITIES = ["public", "followers", "direct", "kb"];
+  const VISIBILITIES = ["public", "unlisted", "followers", "direct", "kb"];
   // mode: "new", "reply", "quote", or "edit". item: the item of a reply, of a quote, or of an edit.
   const S = { mode: "new", item: null, busy: false, uploading: false, media: [], pollTimer: null, pollGen: 0, pollActive: false, pollOptions: ["", ""], pollExpiry: 86400, pollMultiple: false, opener: null, confirmDeleteId: null, kbTargets: [], kbLoaded: false, kbLoading: false, lockedKbIri: null, lockedKbLabel: null };
   // The quote requests of remote actors: requests wait for the owner, authorizations are approved.
   const Q = { requests: [], authorizations: [], pending: 0, busy: false, confirmRevokeId: null };
-  let hooks = { findItem: () => null, applyItem: () => {}, renderClient: () => {}, refresh: () => {}, removed: () => {}, ticker: () => {}, selectItem: () => {}, ownActor: () => null };
+  let hooks = { findItem: () => null, applyItem: () => {}, renderClient: () => {}, refresh: () => {}, removed: () => {}, ticker: () => {}, selectItem: () => {}, ownActor: () => null, accountMoved: () => {} };
 
   async function api(method, path, body) {
     const init = { method, headers: { Accept: "application/json" }, credentials: "same-origin" };
@@ -152,10 +152,11 @@
     const qpWrap = $("note-compose-quote-policy-wrap");
     const qpSelect = $("note-compose-quote-policy");
     const audienceNote = $("note-compose-audience-note");
+    const allowQuotePolicy = vis === "public" || vis === "unlisted";
     if (directWrap) directWrap.hidden = vis !== "direct" || S.mode === "edit";
     if (kbWrap) kbWrap.hidden = vis !== "kb";
-    if (qpWrap) qpWrap.hidden = vis !== "public";
-    if (qpSelect) qpSelect.disabled = vis !== "public";
+    if (qpWrap) qpWrap.hidden = !allowQuotePolicy;
+    if (qpSelect) qpSelect.disabled = !allowQuotePolicy;
     if (audienceNote) audienceNote.textContent = tr(`synd.compose.note.${vis}`);
     if (vis === "kb") {
       if (!S.kbLoaded && !S.kbLoading) loadKbTargets(false);
@@ -222,6 +223,13 @@
           ceilingHint.textContent = tr("synd.compose.ceiling.followers");
           ceilingHint.hidden = false;
         }
+      } else if (parentVis === "unlisted") {
+        visSelect.value = "unlisted";
+        Array.from(visSelect.options).forEach((opt) => { opt.disabled = opt.value !== "unlisted" && opt.value !== "followers" && opt.value !== "direct"; });
+        if (ceilingHint) {
+          ceilingHint.textContent = tr("synd.compose.ceiling.unlisted");
+          ceilingHint.hidden = false;
+        }
       } else {
         visSelect.value = "public";
       }
@@ -239,7 +247,13 @@
     if (S.confirmDeleteId === String(item.id)) {
       return `<span class="synd-inline-confirm" role="group"><span class="synd-note">${esc(tr("synd.compose.delete_confirm"))}</span><button type="button" class="tt-btn synd-mini tt-btn-pri" data-note-delete-confirm="${esc(item.id)}">${esc(tr("common.action.confirm"))}</button><button type="button" class="tt-btn synd-mini" data-note-delete-cancel="${esc(item.id)}">${esc(tr("common.action.cancel"))}</button></span>`;
     }
-    return button("data-note-edit", "edit", "synd.compose.action.edit") + button("data-note-delete", "trash", "synd.compose.action.delete", " is-danger");
+    const vis = (item.note && item.note.visibility) || item.visibility || "public";
+    const canPin = vis === "public" || vis === "unlisted";
+    const pinned = Boolean(item.note.pinned || item.note.pinned_at != null || item.pinned);
+    const pinBtn = canPin
+      ? `<button type="button" class="synd-th-mod${pinned ? " is-pinned" : ""}" data-note-pin="${esc(item.id)}" data-note-pinned="${pinned ? "1" : "0"}" aria-pressed="${pinned ? "true" : "false"}">${ic("pin")} ${esc(tr(pinned ? "synd.compose.action.unpin" : "synd.compose.action.pin"))}</button>`
+      : "";
+    return pinBtn + button("data-note-edit", "edit", "synd.compose.action.edit") + button("data-note-delete", "trash", "synd.compose.action.delete", " is-danger");
   }
 
   // --- Quote of a post (unit FP4-9Q) -----------------------------------------
@@ -619,7 +633,9 @@
       }
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok || !data || !data.media) {
-        if (msg) msg.textContent = errorText({ ok: false, status: resp.status, data });
+        const text = errorText({ ok: false, status: resp.status, data });
+        if (msg) msg.textContent = text;
+        if (data && data.error === "account_moved") { hooks.accountMoved(text); hooks.ticker(text); }
         continue;
       }
       S.media.push(Object.assign({ alt_text: "", status: "ready" }, data.media));
@@ -791,7 +807,7 @@
       const note = S.item.note;
       const body = { content, summary: summary || null };
       if (language) body.language = language;
-      if (policy && (!note.visibility || note.visibility === "public")) body.quote_policy = policy;
+      if (policy && (!note.visibility || note.visibility === "public" || note.visibility === "unlisted")) body.quote_policy = policy;
       if (sensitive || note.sensitive) body.sensitive = sensitive;
       if (mediaIds.length || (Array.isArray(note.media) && note.media.length)) {
         body.media_ids = mediaIds;
@@ -802,7 +818,7 @@
       const body = { content };
       if (summary) body.summary = summary;
       if (language) body.language = language;
-      if (policy && vis === "public") body.quote_policy = policy;
+      if (policy && (vis === "public" || vis === "unlisted")) body.quote_policy = policy;
       if (vis !== "public") body.visibility = vis;
       if (vis === "direct") body.direct_recipients = directRecipients;
       if (vis === "kb") body.target_kb_iri = targetKbIri;
@@ -834,9 +850,43 @@
     }
     S.busy = false;
     button.disabled = false;
-    if (!result.ok) { msg.textContent = errorText(result); return; }
+    if (!result.ok) {
+      const text = errorText(result);
+      msg.textContent = text;
+      if (result.data && result.data.error === "account_moved") {
+        hooks.accountMoved(text);
+        hooks.ticker(text);
+      }
+      return;
+    }
     closePanel(false);
     hooks.ticker(tr(S.mode === "edit" ? "synd.compose.edited_done" : "synd.compose.sent"));
+    hooks.refresh();
+  }
+
+  async function togglePin(item) {
+    if (!item || !item.note || S.busy) return;
+    const vis = item.note.visibility || item.visibility || "public";
+    if (vis !== "public" && vis !== "unlisted") return;
+    const currentlyPinned = Boolean(item.note.pinned || item.note.pinned_at != null || item.pinned);
+    const method = currentlyPinned ? "DELETE" : "POST";
+    const result = await api(method, `/api/federation/notes/${encodeURIComponent(item.note.id)}/pin`);
+    if (!result.ok) {
+      const text = errorText(result);
+      if (result.data && result.data.error === "account_moved") hooks.accountMoved(text);
+      hooks.ticker(text);
+      hooks.renderClient();
+      return;
+    }
+    const nextNote = result.data && result.data.note
+      ? Object.assign({}, item.note, result.data.note)
+      : Object.assign({}, item.note, {
+          pinned: !currentlyPinned,
+          pinned_at: currentlyPinned ? null : (result.data && result.data.pinned_at != null ? result.data.pinned_at : Date.now() / 1000)
+        });
+    hooks.applyItem(Object.assign({}, item, { note: nextNote, pinned: Boolean(nextNote.pinned || nextNote.pinned_at != null) }));
+    hooks.renderClient();
+    hooks.ticker(tr(currentlyPinned ? "synd.compose.unpinned_done" : "synd.compose.pinned_done"));
     hooks.refresh();
   }
 
@@ -844,7 +894,13 @@
     if (!item || !item.note) return;
     S.confirmDeleteId = null;
     const result = await api("DELETE", `/api/federation/notes/${encodeURIComponent(item.note.id)}`);
-    if (!result.ok) { hooks.ticker(errorText(result)); hooks.renderClient(); return; }
+    if (!result.ok) {
+      const text = errorText(result);
+      if (result.data && result.data.error === "account_moved") hooks.accountMoved(text);
+      hooks.ticker(text);
+      hooks.renderClient();
+      return;
+    }
     hooks.ticker(tr("synd.compose.deleted"));
     hooks.removed(item.id);
   }
@@ -860,6 +916,8 @@
     const revokeConfirm = pick("data-quote-revoke-confirm");
     if (revokeConfirm) { decideQuote(revokeConfirm, "revoked", true); return true; }
     if (pick("data-quote-revoke-cancel")) { Q.confirmRevokeId = null; renderQuotes(); return true; }
+    const pinId = pick("data-note-pin");
+    if (pinId) { togglePin(hooks.findItem(pinId)); return true; }
     const edit = pick("data-note-edit");
     if (edit) { open({ mode: "edit", item: hooks.findItem(edit), opener: e.target.closest("button") }); return true; }
     const del = pick("data-note-delete");

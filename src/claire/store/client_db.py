@@ -47,7 +47,7 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 CLIENT_DB_FILENAME = "client.db"
-CLIENT_SCHEMA_VERSION = 25
+CLIENT_SCHEMA_VERSION = 26
 CLIENT_SCHEMA_LINEAGE = "claire-client"
 # FEDERATION_REMOTE_READING_DESIGN.md Section 5.2: the kinds of the client outbox. The publish kinds (create, update, delete, update_actor, delete_actor) stay in the publish outbox of claire.db.
 CLIENT_OUTBOX_KINDS: tuple[str, ...] = (
@@ -136,6 +136,7 @@ def init_client_db(conn: sqlite3.Connection) -> None:
     _migrate_v23(conn)
     _migrate_v24(conn)
     _migrate_v25(conn)
+    _migrate_v26(conn)
     conn.execute("INSERT INTO client_meta (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(CLIENT_SCHEMA_VERSION),))
     conn.execute("INSERT INTO client_meta (key, value) VALUES ('schema_lineage', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (CLIENT_SCHEMA_LINEAGE,))
     conn.commit()
@@ -262,11 +263,10 @@ def _migrate_v1(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_client_outbox_ready ON federation_client_outbox(status, id)")
 
 
-def _migrate_v2(conn: sqlite3.Connection) -> None:
-    # Received posts of an account (Section 7.1). The key is (account_id, object_iri) (Section 6.4 rule 3). content_html is raw: only the render route sanitizes it (Section 8).
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS federation_timeline_items (
+def _timeline_items_ddl(table_name: str, *, if_not_exists: bool = False) -> str:
+    clause = "CREATE TABLE IF NOT EXISTS" if if_not_exists else "CREATE TABLE"
+    return f"""
+        {clause} {table_name} (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             account_id INTEGER NOT NULL,
             object_iri TEXT NOT NULL,
@@ -296,10 +296,74 @@ def _migrate_v2(conn: sqlite3.Connection) -> None:
             quote_of_iri TEXT,
             favourited INTEGER NOT NULL DEFAULT 0,
             boosted INTEGER NOT NULL DEFAULT 0,
+            filled INTEGER NOT NULL DEFAULT 0,
+            quote_authorized INTEGER CHECK (quote_authorized IS NULL OR quote_authorized IN (0, 1)),
+            poll_json TEXT,
+            visibility TEXT NOT NULL DEFAULT 'public' CHECK (visibility IN ('public','unlisted','followers','direct','kb')),
+            target_kb_iri TEXT,
+            direct_recipients_json TEXT NOT NULL DEFAULT '[]',
             UNIQUE (account_id, object_iri)
         )
         """
-    )
+
+
+def _ensure_timeline_indexes(conn: sqlite3.Connection) -> None:
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_timeline_account ON federation_timeline_items(account_id, received_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_timeline_object ON federation_timeline_items(object_iri)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_timeline_thread ON federation_timeline_items(account_id, context_iri)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_timeline_reply ON federation_timeline_items(in_reply_to_iri)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_timeline_visibility ON federation_timeline_items(account_id, visibility, id DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_timeline_kb ON federation_timeline_items(account_id, target_kb_iri, id DESC)")
+
+
+def _federation_notes_ddl(table_name: str, *, if_not_exists: bool = False) -> str:
+    clause = "CREATE TABLE IF NOT EXISTS" if if_not_exists else "CREATE TABLE"
+    states = ", ".join(f"'{s}'" for s in QUOTE_STATES)
+    policies = ", ".join(f"'{p}'" for p in QUOTE_POLICIES)
+    return f"""
+        {clause} {table_name} (
+            public_id INTEGER PRIMARY KEY,
+            account_id INTEGER NOT NULL,
+            in_reply_to_iri TEXT,
+            audience_iri TEXT,
+            content_text TEXT NOT NULL,
+            content_html TEXT NOT NULL,
+            mentions_json TEXT NOT NULL DEFAULT '[]',
+            summary TEXT,
+            sensitive INTEGER NOT NULL DEFAULT 0,
+            language TEXT,
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            edited_at REAL,
+            published_at REAL NOT NULL,
+            updated_at REAL NOT NULL,
+            deleted_at REAL,
+            quote_of_iri TEXT,
+            quote_author_iri TEXT,
+            quote_state TEXT CHECK (quote_state IS NULL OR quote_state IN ({states})),
+            quote_authorization_iri TEXT,
+            quote_policy TEXT NOT NULL DEFAULT 'public' CHECK (quote_policy IN ({policies})),
+            attachments_json TEXT NOT NULL DEFAULT '[]',
+            poll_json TEXT,
+            portable_path TEXT,
+            visibility TEXT NOT NULL DEFAULT 'public' CHECK (visibility IN ('public','unlisted','followers','direct','kb')),
+            target_kb_id INTEGER,
+            target_kb_iri TEXT,
+            direct_recipients_json TEXT NOT NULL DEFAULT '[]',
+            pinned_at REAL
+        )
+        """
+
+
+def _ensure_note_indexes(conn: sqlite3.Connection) -> None:
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_notes_account ON federation_notes(account_id, public_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_notes_reply ON federation_notes(in_reply_to_iri)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_notes_portable_path ON federation_notes(account_id, portable_path) WHERE portable_path IS NOT NULL")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_notes_pinned ON federation_notes(account_id, pinned_at)")
+
+
+def _migrate_v2(conn: sqlite3.Connection) -> None:
+    # Received posts of an account (Section 7.1). The key is (account_id, object_iri) (Section 6.4 rule 3). content_html is raw: only the render route sanitizes it (Section 8).
+    conn.execute(_timeline_items_ddl("federation_timeline_items", if_not_exists=True))
     conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_timeline_account ON federation_timeline_items(account_id, received_at DESC)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_timeline_object ON federation_timeline_items(object_iri)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_timeline_thread ON federation_timeline_items(account_id, context_iri)")
@@ -317,7 +381,8 @@ def _migrate_v3(conn: sqlite3.Connection) -> None:
             byte_size INTEGER,
             state TEXT NOT NULL CHECK (state IN ('new', 'stored', 'failed', 'too_large')),
             fetched_at REAL,
-            last_access_at REAL
+            last_access_at REAL,
+            fallback_gateways_json TEXT NOT NULL DEFAULT '[]'
         )
         """
     )
@@ -357,27 +422,7 @@ def _migrate_v4(conn: sqlite3.Connection) -> None:
 def _migrate_v5(conn: sqlite3.Connection) -> None:
     # Own notes of an account (Section 5.4, unit FP4-9). public_id is in the number space of the published documents of claire.db (RT7): the object path is /ap/objects/{public_id} for the two.
     # content_html is made and sanitized by Claire from content_text. deleted_at is the tombstone of the note: the row stays without content, and the object path gives 410.
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS federation_notes (
-            public_id INTEGER PRIMARY KEY,
-            account_id INTEGER NOT NULL,
-            in_reply_to_iri TEXT,
-            audience_iri TEXT,
-            content_text TEXT NOT NULL,
-            content_html TEXT NOT NULL,
-            mentions_json TEXT NOT NULL DEFAULT '[]',
-            summary TEXT,
-            sensitive INTEGER NOT NULL DEFAULT 0,
-            language TEXT,
-            tags_json TEXT NOT NULL DEFAULT '[]',
-            edited_at REAL,
-            published_at REAL NOT NULL,
-            updated_at REAL NOT NULL,
-            deleted_at REAL
-        )
-        """
-    )
+    conn.execute(_federation_notes_ddl("federation_notes", if_not_exists=True))
     conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_notes_account ON federation_notes(account_id, public_id)")
 
 
@@ -674,6 +719,69 @@ def _migrate_v25(conn: sqlite3.Connection) -> None:
         )
         """
     )
+
+
+def _migrate_v26(conn: sqlite3.Connection) -> None:
+    """v26 (FNU7): expand visibility CHECK with 'unlisted', add federation_notes.pinned_at, federation_media_cache.fallback_gateways_json, and federation_remote_actors.gateways_json. Idempotent."""
+    note_row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='federation_notes'").fetchone()
+    if note_row is not None:
+        note_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(federation_notes)")}
+        if "'unlisted'" not in str(note_row[0]) or "pinned_at" not in note_cols:
+            conn.execute("DROP TABLE IF EXISTS federation_notes_v26_new")
+            conn.execute(_federation_notes_ddl("federation_notes_v26_new"))
+            note_target_cols = (
+                "public_id", "account_id", "in_reply_to_iri", "audience_iri", "content_text", "content_html",
+                "mentions_json", "summary", "sensitive", "language", "tags_json", "edited_at", "published_at",
+                "updated_at", "deleted_at", "quote_of_iri", "quote_author_iri", "quote_state",
+                "quote_authorization_iri", "quote_policy", "attachments_json", "poll_json", "portable_path",
+                "visibility", "target_kb_id", "target_kb_iri", "direct_recipients_json", "pinned_at",
+            )
+            defaults = {
+                "mentions_json": "'[]'", "sensitive": "0", "tags_json": "'[]'", "quote_policy": "'public'",
+                "attachments_json": "'[]'", "visibility": "'public'", "direct_recipients_json": "'[]'",
+            }
+            select_exprs = ", ".join(col if col in note_cols else defaults.get(col, "NULL") for col in note_target_cols)
+            cols_sql = ", ".join(note_target_cols)
+            conn.execute(f"INSERT INTO federation_notes_v26_new ({cols_sql}) SELECT {select_exprs} FROM federation_notes")
+            conn.execute("DROP TABLE federation_notes")
+            conn.execute("ALTER TABLE federation_notes_v26_new RENAME TO federation_notes")
+        _ensure_note_indexes(conn)
+
+    tl_row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='federation_timeline_items'").fetchone()
+    if tl_row is not None:
+        tl_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(federation_timeline_items)")}
+        if "'unlisted'" not in str(tl_row[0]):
+            conn.execute("DROP TABLE IF EXISTS federation_timeline_items_v26_new")
+            conn.execute(_timeline_items_ddl("federation_timeline_items_v26_new"))
+            tl_target_cols = (
+                "id", "account_id", "object_iri", "url", "object_type", "author_iri", "author_json",
+                "announced_by_iri", "announced_by_json", "name", "summary", "sensitive", "content_html",
+                "language", "attachments_json", "context_iri", "in_reply_to_iri", "in_timeline",
+                "published_at", "updated_at", "received_at", "unread", "starred", "linked_kb_id",
+                "linked_doc_id", "mention", "quote_of_iri", "favourited", "boosted", "filled",
+                "quote_authorized", "poll_json", "visibility", "target_kb_iri", "direct_recipients_json",
+            )
+            tl_defaults = {
+                "sensitive": "0", "attachments_json": "'[]'", "in_timeline": "1", "unread": "1",
+                "starred": "0", "mention": "0", "favourited": "0", "boosted": "0", "filled": "0",
+                "visibility": "'public'", "direct_recipients_json": "'[]'",
+            }
+            select_exprs = ", ".join(col if col in tl_cols else tl_defaults.get(col, "NULL") for col in tl_target_cols)
+            cols_sql = ", ".join(tl_target_cols)
+            conn.execute(f"INSERT INTO federation_timeline_items_v26_new ({cols_sql}) SELECT {select_exprs} FROM federation_timeline_items")
+            conn.execute("DROP TABLE federation_timeline_items")
+            conn.execute("ALTER TABLE federation_timeline_items_v26_new RENAME TO federation_timeline_items")
+        _ensure_timeline_indexes(conn)
+
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='federation_media_cache'").fetchone() is not None:
+        media_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(federation_media_cache)")}
+        if "fallback_gateways_json" not in media_cols:
+            conn.execute("ALTER TABLE federation_media_cache ADD COLUMN fallback_gateways_json TEXT NOT NULL DEFAULT '[]'")
+
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='federation_remote_actors'").fetchone() is not None:
+        actor_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(federation_remote_actors)")}
+        if "gateways_json" not in actor_cols:
+            conn.execute("ALTER TABLE federation_remote_actors ADD COLUMN gateways_json TEXT NOT NULL DEFAULT '[]'")
 
 
 def _migrate_v14(conn: sqlite3.Connection) -> None:

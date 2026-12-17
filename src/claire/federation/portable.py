@@ -84,15 +84,68 @@ def sha256_multibase(data: bytes) -> str:
     return f"z{actor_keys.encode_base58btc(b'\x12\x20' + hashlib.sha256(data).digest())}"
 
 
-def is_valid_sha256_multibase(value: str | None) -> bool:
-    """Return True when value is a canonical z base58-btc SHA-256 multihash."""
+def decode_sha256_multibase(value: str | None) -> bytes | None:
+    """Decode a canonical ``z`` base58-btc SHA-256 multihash into its 32-byte digest, or return ``None``."""
     if not isinstance(value, str) or not value.startswith("z") or len(value) < 40 or len(value) > 128:
-        return False
+        return None
     try:
         raw = actor_keys.decode_base58btc(value[1:])
     except ValueError:
-        return False
-    return len(raw) == 34 and raw[:2] == b"\x12\x20"
+        return None
+    if len(raw) != 34 or raw[:2] != b"\x12\x20":
+        return None
+    return raw[2:]
+
+
+def is_valid_sha256_multibase(value: str | None) -> bool:
+    """Return True when value is a canonical z base58-btc SHA-256 multihash."""
+    return decode_sha256_multibase(value) is not None
+
+
+def extract_hashlink_digest(url: str | None) -> str | None:
+    """Extract the canonical ``z`` SHA-256 multibase digest from ``https://{host}/.well-known/apgateway/hl:{digest}`` or ``hl:{digest}``."""
+    if not isinstance(url, str):
+        return None
+    text = url.strip()
+    if not text or any(ord(ch) <= 32 or ord(ch) == 127 for ch in text):
+        return None
+    if text.startswith("hl:"):
+        candidate = text[3:].split("?", 1)[0].split("#", 1)[0]
+        return candidate if is_valid_sha256_multibase(candidate) else None
+    if not text.lower().startswith(("https://", "http://")):
+        return None
+    if federation_store.iri_host(text) is None:
+        return None
+    try:
+        parsed = urlsplit(text)
+    except ValueError:
+        return None
+    hl_prefix = f"{AP_GATEWAY_PREFIX}hl:"
+    if not parsed.path.startswith(hl_prefix):
+        return None
+    tail = parsed.path[len(hl_prefix):]
+    if "/" in tail:
+        return None
+    candidate = unquote(tail)
+    return candidate if is_valid_sha256_multibase(candidate) else None
+
+
+def hashlink_gateway_url(gateway: str, digest: str) -> str:
+    """Build ``https://{host}/.well-known/apgateway/hl:{digest}`` from a gateway origin and multibase digest."""
+    if not is_valid_sha256_multibase(digest):
+        raise ValueError(f"invalid hashlink digest: {digest!r}")
+    if not isinstance(gateway, str):
+        raise ValueError("gateway must be a string")
+    text = gateway.strip()
+    if not text or any(ord(ch) <= 32 or ord(ch) == 127 for ch in text):
+        raise ValueError(f"invalid gateway origin: {gateway!r}")
+    parsed = urlsplit(text)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc or parsed.username is not None or parsed.password is not None:
+        raise ValueError(f"invalid gateway origin: {gateway!r}")
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment or federation_store.iri_host(text) is None:
+        raise ValueError(f"invalid gateway origin: {gateway!r}")
+    origin = f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+    return f"{origin}{AP_GATEWAY_PREFIX}hl:{digest}"
 
 
 def canonical_ap_uri(did: str, path: str | None) -> str:

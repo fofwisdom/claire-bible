@@ -8009,7 +8009,7 @@ def create_app(
             return PlainTextResponse("Not Found", status_code=404)
         if note.deleted_at is not None:
             return PlainTextResponse("Gone", status_code=410)
-        if note.visibility != "public":
+        if note.visibility not in ("public", "unlisted"):
             return PlainTextResponse("Not Found", status_code=404)
         try:
             author = namespace_directory.account(int(note.account_id))
@@ -8083,7 +8083,7 @@ def create_app(
             client.close()
         if note is None:
             return portable.default_portable_object_path(public_id)
-        if note.visibility != "public":
+        if note.visibility not in ("public", "unlisted"):
             return None
         try:
             author = namespace_directory.account(int(note.account_id))
@@ -8763,7 +8763,7 @@ def create_app(
                         return 404, None
                     if note.deleted_at is not None:
                         return 410, None
-                    if note.visibility != "public":
+                    if note.visibility not in ("public", "unlisted"):
                         return 404, None
                     author_row = conn.execute("SELECT status, username, portable_did FROM accounts WHERE id=?", (int(note.account_id),)).fetchone()
                     if author_row is None or str(author_row[0]) != "active" or not author_row[1]:
@@ -8878,7 +8878,7 @@ def create_app(
                         return 404, None
                     if note.deleted_at is not None:
                         return 410, None
-                    if note.visibility != "public":
+                    if note.visibility not in ("public", "unlisted"):
                         return 404, None
                     author_row = conn.execute("SELECT status, username FROM accounts WHERE id=?", (int(note.account_id),)).fetchone()
                     if author_row is None or str(author_row[0]) != "active" or not author_row[1]:

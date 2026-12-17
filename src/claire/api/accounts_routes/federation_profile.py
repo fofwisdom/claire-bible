@@ -694,7 +694,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 if up.note_public_id is not None:
                     note = notes_store.get_note(client, up.note_public_id)
                     if note is not None and note.deleted_at is None:
-                        if note.visibility == "public":
+                        if note.visibility in ("public", "unlisted"):
                             is_public = True
                         elif not is_owner and principal.account_id is not None and principal.scope == "owner":
                             conn = open_db(ctx)

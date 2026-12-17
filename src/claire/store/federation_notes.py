@@ -34,6 +34,7 @@ __all__ = [
     "known_actor_iris",
     "lease_interaction_tasks",
     "list_notes",
+    "list_pinned_notes",
     "mention_candidates",
     "mark_note_deleted",
     "note_timeline_item",
@@ -41,6 +42,7 @@ __all__ = [
     "reply_notes",
     "set_item_flag",
     "set_note_mentions",
+    "set_note_pinned",
     "update_note",
 ]
 
@@ -49,9 +51,9 @@ __all__ = [
 INTERACTION_KINDS: tuple[str, ...] = ("note", "update_note", "delete_note", "like", "undo_like", "announce", "undo_announce", "quote_request", "quote_authorize", "quote_reject", "quote_revoke")
 # The HMAC label of a note number. The label of a published document is ``federation_objects``: two numbers of the same millisecond differ, except for one case in 65536, and ``taken`` finds that case.
 _NUMBER_LABEL = "federation_notes"
-NOTE_VISIBILITIES: tuple[str, ...] = ("public", "followers", "direct", "kb")
-NoteVisibility = Literal["public", "followers", "direct", "kb"]
-_NOTE_COLUMNS = "public_id, account_id, in_reply_to_iri, audience_iri, content_text, content_html, mentions_json, summary, sensitive, language, tags_json, edited_at, published_at, updated_at, deleted_at, quote_of_iri, quote_author_iri, quote_state, quote_authorization_iri, quote_policy, attachments_json, poll_json, portable_path, visibility, target_kb_id, target_kb_iri, direct_recipients_json"
+NOTE_VISIBILITIES: tuple[str, ...] = ("public", "unlisted", "followers", "direct", "kb")
+NoteVisibility = Literal["public", "unlisted", "followers", "direct", "kb"]
+_NOTE_COLUMNS = "public_id, account_id, in_reply_to_iri, audience_iri, content_text, content_html, mentions_json, summary, sensitive, language, tags_json, edited_at, published_at, updated_at, deleted_at, quote_of_iri, quote_author_iri, quote_state, quote_authorization_iri, quote_policy, attachments_json, poll_json, portable_path, visibility, target_kb_id, target_kb_iri, direct_recipients_json, pinned_at"
 ItemFlag = Literal["favourited", "boosted"]
 
 
@@ -87,6 +89,7 @@ class Note:
     target_kb_id: int | None = None
     target_kb_iri: str | None = None
     direct_recipients: list[str] = field(default_factory=list)
+    pinned_at: float | None = None
 
 
 def _note(row: sqlite3.Row | tuple) -> Note:
@@ -96,6 +99,7 @@ def _note(row: sqlite3.Row | tuple) -> Note:
     raw_kb_id = v[24] if len(v) > 24 else None
     raw_kb_iri = v[25] if len(v) > 25 else None
     raw_direct = v[26] if len(v) > 26 else None
+    raw_pinned_at = v[27] if len(v) > 27 else None
     return Note(
         public_id=int(v[0]), account_id=int(v[1]), in_reply_to_iri=v[2], audience_iri=v[3], content_text=str(v[4]), content_html=str(v[5]), mentions=json.loads(v[6]), summary=v[7], sensitive=bool(v[8]), language=v[9],
         tags=json.loads(v[10]), edited_at=None if v[11] is None else float(v[11]), published_at=float(v[12]), updated_at=float(v[13]), deleted_at=None if v[14] is None else float(v[14]),
@@ -107,12 +111,13 @@ def _note(row: sqlite3.Row | tuple) -> Note:
         target_kb_id=None if raw_kb_id is None else int(raw_kb_id),
         target_kb_iri=None if raw_kb_iri is None else str(raw_kb_iri),
         direct_recipients=json.loads(raw_direct) if raw_direct else [],
+        pinned_at=None if raw_pinned_at is None else float(raw_pinned_at),
     )
 
 
 def reply_notes(conn: sqlite3.Connection, object_iri: str, *, public_only: bool = True) -> list[tuple[int, int]]:
     """The notes that are replies to ``object_iri`` and are not deleted: ``(public_id, account_id)``, oldest first (phase E6, the ``replies`` collection of an own object)."""
-    vis = " AND visibility='public'" if public_only else ""
+    vis = " AND visibility IN ('public', 'unlisted')" if public_only else ""
     return [(int(row[0]), int(row[1])) for row in conn.execute(f"SELECT public_id, account_id FROM federation_notes WHERE in_reply_to_iri=? AND deleted_at IS NULL{vis} ORDER BY public_id", (object_iri,)).fetchall()]
 
 
@@ -168,7 +173,7 @@ def mark_note_deleted(conn: sqlite3.Connection, public_id: int, *, now: float, o
     """Delete a note (Section 5.4 rule 7): the row stays as the tombstone, without the text, the HTML, the content warning, and the tags. The reply target, the audience, and the mentions stay: the ``delete_note`` task sends ``Delete`` to them. When ``object_iri`` is given, the stored translations of the note go too."""
     from . import translations
 
-    deleted = conn.execute("UPDATE federation_notes SET content_text='', content_html='', summary=NULL, sensitive=0, tags_json='[]', attachments_json='[]', poll_json=NULL, deleted_at=?, updated_at=? WHERE public_id=? AND deleted_at IS NULL", (now, now, public_id)).rowcount == 1
+    deleted = conn.execute("UPDATE federation_notes SET content_text='', content_html='', summary=NULL, sensitive=0, tags_json='[]', attachments_json='[]', poll_json=NULL, pinned_at=NULL, deleted_at=?, updated_at=? WHERE public_id=? AND deleted_at IS NULL", (now, now, public_id)).rowcount == 1
     if deleted and object_iri:
         translations.delete_object(conn, object_iri)
         for tbl in ("private_translations", "remote_object_translations"):
@@ -186,7 +191,7 @@ def delete_note(conn: sqlite3.Connection, note: Note, *, actor_iri: str, object_
 
 def count_notes(conn: sqlite3.Connection, account_id: int, *, public_only: bool = False) -> int:
     """The notes of the account that are not deleted (the outbox collection counts them)."""
-    vis = " AND visibility='public'" if public_only else ""
+    vis = " AND visibility IN ('public', 'unlisted')" if public_only else ""
     return int(conn.execute(f"SELECT COUNT(*) FROM federation_notes WHERE account_id=? AND deleted_at IS NULL{vis}", (account_id,)).fetchone()[0])
 
 
@@ -194,7 +199,7 @@ def list_notes(conn: sqlite3.Connection, account_id: int, *, limit: int, max_id:
     """One cursor page of the notes of an account that are not deleted, newest first. The cursors are those of ``federation.list_objects``."""
     if limit < 1:
         raise ValueError("limit must be 1 or more")
-    vis = " AND visibility='public'" if public_only else ""
+    vis = " AND visibility IN ('public', 'unlisted')" if public_only else ""
     sql = f"SELECT {_NOTE_COLUMNS} FROM federation_notes WHERE account_id=? AND deleted_at IS NULL{vis}"
     params: list[object] = [account_id]
     if max_id is not None:
@@ -210,6 +215,38 @@ def list_notes(conn: sqlite3.Connection, account_id: int, *, limit: int, max_id:
     if min_id is not None:
         rows.reverse()
     return rows
+
+
+def set_note_pinned(conn: sqlite3.Connection, account_id: int, public_id: int, pinned: bool, *, now: float, max_pinned: int = 5) -> Note:
+    """Pin or unpin an own public or unlisted non-deleted note. Caller owns commit."""
+    note = get_note(conn, public_id)
+    if note is None or note.account_id != account_id or note.deleted_at is not None:
+        raise LookupError("note_not_found")
+    if pinned:
+        if note.visibility not in ("public", "unlisted"):
+            raise ValueError("pin_not_public")
+        if note.pinned_at is not None:
+            return note
+        count = int(conn.execute("SELECT COUNT(*) FROM federation_notes WHERE account_id=? AND deleted_at IS NULL AND pinned_at IS NOT NULL", (account_id,)).fetchone()[0])
+        if count >= max_pinned:
+            raise ValueError("max_pinned_reached")
+        conn.execute("UPDATE federation_notes SET pinned_at=? WHERE public_id=? AND account_id=? AND deleted_at IS NULL", (float(now), public_id, account_id))
+    else:
+        conn.execute("UPDATE federation_notes SET pinned_at=NULL WHERE public_id=? AND account_id=? AND deleted_at IS NULL", (public_id, account_id))
+    updated = get_note(conn, public_id)
+    assert updated is not None
+    return updated
+
+
+def list_pinned_notes(conn: sqlite3.Connection, account_id: int, *, limit: int = 5) -> list[Note]:
+    """Return pinned non-deleted public or unlisted notes of an account, newest pinned first."""
+    if limit < 1:
+        raise ValueError("limit must be 1 or more")
+    rows = conn.execute(
+        f"SELECT {_NOTE_COLUMNS} FROM federation_notes WHERE account_id=? AND deleted_at IS NULL AND pinned_at IS NOT NULL AND visibility IN ('public', 'unlisted') ORDER BY pinned_at DESC, public_id DESC LIMIT ?",
+        (account_id, limit),
+    ).fetchall()
+    return [_note(row) for row in rows]
 
 
 # --- Own note as an item of the timeline (Section 5.4 rule 9) --------------

@@ -8,6 +8,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 from . import federation as federation_store
 
@@ -21,8 +22,9 @@ __all__ = [
     "upsert_remote_actor",
 ]
 
-_COLUMNS = "actor_iri, handle, name, actor_type, url, icon_url, image_url, summary_html, fields_json, locked, indexable, inbox_iri, shared_inbox_iri, fetched_at, updated_at"
+_COLUMNS = "actor_iri, handle, name, actor_type, url, icon_url, image_url, summary_html, fields_json, locked, indexable, inbox_iri, shared_inbox_iri, fetched_at, updated_at, gateways_json"
 _CHUNK = 500
+_MAX_GATEWAYS = 16
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,6 +44,7 @@ class RemoteActor:
     shared_inbox_iri: str | None
     fetched_at: float
     updated_at: float
+    gateways: tuple[str, ...] = ()
 
     def to_profile_dict(self) -> dict[str, Any]:
         return {
@@ -60,6 +63,7 @@ class RemoteActor:
             "shared_inbox_iri": self.shared_inbox_iri,
             "fetched_at": self.fetched_at,
             "updated_at": self.updated_at,
+            "gateways": list(self.gateways),
         }
 
 
@@ -82,10 +86,14 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
             inbox_iri TEXT,
             shared_inbox_iri TEXT,
             fetched_at REAL NOT NULL,
-            updated_at REAL NOT NULL
+            updated_at REAL NOT NULL,
+            gateways_json TEXT NOT NULL DEFAULT '[]'
         )
         """
     )
+    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(federation_remote_actors)")}
+    if "gateways_json" not in cols:
+        conn.execute("ALTER TABLE federation_remote_actors ADD COLUMN gateways_json TEXT NOT NULL DEFAULT '[]'")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_remote_actors_handle ON federation_remote_actors(handle)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_remote_actors_fetched ON federation_remote_actors(fetched_at)")
 
@@ -130,6 +138,56 @@ def _clean_fields(fields: Sequence[dict[str, Any]] | None) -> str | None:
     return json.dumps(cleaned, ensure_ascii=False)
 
 
+def _clean_gateway_origin(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text or len(text) > 2048 or any(ord(ch) <= 32 or ord(ch) == 127 for ch in text):
+        return None
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in ("http", "https") or not parts.netloc or parts.username is not None or parts.password is not None:
+        return None
+    if parts.path not in ("", "/") or parts.query or parts.fragment:
+        return None
+    origin = f"{parts.scheme.lower()}://{parts.netloc.lower()}"
+    return origin if federation_store.iri_host(origin) is not None else None
+
+
+def _clean_gateways(gateways: Sequence[str] | None) -> str | None:
+    if gateways is None:
+        return None
+    cleaned: list[str] = []
+    for entry in gateways:
+        origin = _clean_gateway_origin(entry)
+        if origin is not None and origin not in cleaned:
+            cleaned.append(origin)
+            if len(cleaned) >= _MAX_GATEWAYS:
+                break
+    return json.dumps(cleaned, ensure_ascii=False)
+
+
+def _parse_gateways(raw: Any) -> tuple[str, ...]:
+    if not isinstance(raw, str) or not raw:
+        return ()
+    try:
+        loaded = json.loads(raw)
+    except ValueError:
+        return ()
+    if not isinstance(loaded, list):
+        return ()
+    out: list[str] = []
+    for item in loaded:
+        origin = _clean_gateway_origin(item)
+        if origin is not None and origin not in out:
+            out.append(origin)
+            if len(out) >= _MAX_GATEWAYS:
+                break
+    return tuple(out)
+
+
 def _row_to_actor(row: sqlite3.Row | tuple[Any, ...]) -> RemoteActor:
     v = tuple(row)
     try:
@@ -137,6 +195,7 @@ def _row_to_actor(row: sqlite3.Row | tuple[Any, ...]) -> RemoteActor:
     except ValueError:
         raw_fields = []
     fields = tuple(dict(entry) for entry in raw_fields if isinstance(entry, dict)) if isinstance(raw_fields, list) else ()
+    gateways = _parse_gateways(v[15]) if len(v) > 15 else ()
     return RemoteActor(
         actor_iri=str(v[0]),
         handle=None if v[1] is None else str(v[1]),
@@ -153,6 +212,7 @@ def _row_to_actor(row: sqlite3.Row | tuple[Any, ...]) -> RemoteActor:
         shared_inbox_iri=None if v[12] is None else str(v[12]),
         fetched_at=float(v[13]),
         updated_at=float(v[14]),
+        gateways=gateways,
     )
 
 
@@ -172,6 +232,7 @@ def upsert_remote_actor(
     indexable: bool | None = None,
     inbox_iri: str | None = None,
     shared_inbox_iri: str | None = None,
+    gateways: Sequence[str] | None = None,
     full_fetch: bool = False,
     now: float | None = None,
 ) -> RemoteActor:
@@ -190,9 +251,11 @@ def upsert_remote_actor(
     c_fields = _clean_fields(fields)
     c_inbox = _clean_text(inbox_iri, max_length=2048)
     c_shared_inbox = _clean_text(shared_inbox_iri, max_length=2048)
+    c_gateways = _clean_gateways(gateways)
     locked_val = None if locked is None else (1 if locked else 0)
     indexable_val = None if indexable is None else (1 if indexable else 0)
     insert_fields = c_fields if c_fields is not None else "[]"
+    insert_gateways = c_gateways if c_gateways is not None else "[]"
     insert_fetched_at = when if full_fetch else 0.0
 
     existing = get_remote_actor(conn, iri)
@@ -201,8 +264,8 @@ def upsert_remote_actor(
             """
             INSERT INTO federation_remote_actors (
                 actor_iri, handle, name, actor_type, url, icon_url, image_url, summary_html,
-                fields_json, locked, indexable, inbox_iri, shared_inbox_iri, fetched_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                fields_json, locked, indexable, inbox_iri, shared_inbox_iri, fetched_at, updated_at, gateways_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 iri,
@@ -220,11 +283,13 @@ def upsert_remote_actor(
                 c_shared_inbox,
                 insert_fetched_at,
                 when,
+                insert_gateways,
             ),
         )
     else:
         next_fields = existing.fields if (c_fields is None or (not full_fetch and c_fields == "[]" and existing.fields)) else None
         fields_sql_val = json.dumps(list(next_fields), ensure_ascii=False) if next_fields is not None else c_fields
+        gateways_sql_val = None if (c_gateways is None or (not full_fetch and c_gateways == "[]" and existing.gateways)) else c_gateways
         conn.execute(
             """
             UPDATE federation_remote_actors SET
@@ -241,7 +306,8 @@ def upsert_remote_actor(
                 inbox_iri=COALESCE(?, inbox_iri),
                 shared_inbox_iri=COALESCE(?, shared_inbox_iri),
                 fetched_at=CASE WHEN ? THEN ? ELSE fetched_at END,
-                updated_at=?
+                updated_at=?,
+                gateways_json=COALESCE(?, gateways_json)
             WHERE actor_iri=?
             """,
             (
@@ -260,6 +326,7 @@ def upsert_remote_actor(
                 1 if full_fetch else 0,
                 when,
                 when,
+                gateways_sql_val,
                 iri,
             ),
         )

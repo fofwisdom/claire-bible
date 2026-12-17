@@ -15,7 +15,7 @@ test.use({ serviceWorkers: 'block' });
 
 test('/account/federation: portable DID metadata, gateways/aliases, step-up export download, bundle & raw import, and two-step move', async ({ page }) => {
   const errors = watchErrors(page);
-  const calls = { patch: [], export: [], reauth: [], import: [], move: [] };
+  const calls = { patch: [], export: [], reauth: [], import: [], move: [], unlock: 0 };
   let authedRecently = false;
   let state = {
     portable_did: DID_A,
@@ -24,6 +24,7 @@ test('/account/federation: portable DID metadata, gateways/aliases, step-up expo
     gateways: [ORIGIN, 'https://backup.example'],
     aliases: ['https://old.example/users/owner'],
     moved_to: null,
+    moved_locked: false,
   };
 
   await page.route((u) => u.pathname === '/account/federation', async (route) => {
@@ -94,8 +95,17 @@ test('/account/federation: portable DID metadata, gateways/aliases, step-up expo
   await page.route('**/api/account/federation/portable/move', (route) => {
     const body = route.request().postDataJSON();
     calls.move.push(body);
-    state = Object.assign({}, state, { moved_to: body.target_actor_iri });
+    state = Object.assign({}, state, {
+      moved_to: body.target_actor_iri,
+      moved_locked: body.lock_after_move !== false,
+    });
     return json(route, { portable: state, queued: true });
+  });
+  await page.route('**/api/account/federation/portable/unlock', (route) => {
+    if (!authedRecently) return json(route, { error: 'reauth_required', reauth: '/api/auth/reauth' }, 401);
+    calls.unlock += 1;
+    state = Object.assign({}, state, { moved_to: null, moved_locked: false });
+    return json(route, { portable: state });
   });
 
   await signIn(page);
@@ -117,7 +127,12 @@ test('/account/federation: portable DID metadata, gateways/aliases, step-up expo
     aliases: ['https://old.example/users/owner', 'https://other.example/@owner'],
   });
 
-  // Export requires step-up dialog and downloads JSON bundle.
+  // Export media bundling toggle defaults on; toggling it changes include_media payload; export requires step-up dialog.
+  const mediaSwitch = card.locator('[data-portable-export-include-media]');
+  await expect(mediaSwitch).toHaveAttribute('switch', '');
+  await expect(mediaSwitch).toBeChecked();
+  await mediaSwitch.uncheck();
+  await expect(mediaSwitch).not.toBeChecked();
   await card.locator('#pref-portable-export-pass').fill('correct-horse-battery');
   const [download] = await Promise.all([
     page.waitForEvent('download'),
@@ -130,7 +145,9 @@ test('/account/federation: portable DID metadata, gateways/aliases, step-up expo
     })(),
   ]);
   expect(download.suggestedFilename()).toBe('claire-portable-bundle.json');
-  expect(calls.export).toEqual([{ passphrase: 'correct-horse-battery' }]);
+  expect(calls.export).toEqual([{ passphrase: 'correct-horse-battery', include_media: false }]);
+  await mediaSwitch.check();
+  await expect(mediaSwitch).toBeChecked();
 
   // Bundle import surfaces 409 did_already_registered cleanly.
   await card.locator('[data-portable-import-file]').setInputFiles({
@@ -164,13 +181,34 @@ test('/account/federation: portable DID metadata, gateways/aliases, step-up expo
   await expect(card.locator('[data-portable-field="actor_path"]')).toHaveText('/users/alice');
   await expect(card.locator('[data-settings-result]')).toContainText('노트 3개');
 
-  // Move uses two-step inline confirmation (no window.confirm) and updates moved_to.
+  // Move uses two-step inline confirmation (no window.confirm), defaults lock_after_move=true, and updates moved_to + moved_locked.
+  const moveLockSwitch = card.locator('[data-portable-move-lock]');
+  await expect(moveLockSwitch).toHaveAttribute('switch', '');
+  await expect(moveLockSwitch).toBeChecked();
+  await expect(card.locator('[data-portable-unlock-wrap]')).toBeHidden();
   await card.locator('#pref-portable-move-target').fill('https://next.example/ap/actors/99');
   await card.locator('[data-portable-move-arm]').click();
   await expect(card.locator('[data-portable-move-confirm-wrap]')).toBeVisible();
   await card.locator('[data-portable-move-submit]').click();
-  await expect.poll(() => calls.move).toEqual([{ target_actor_iri: 'https://next.example/ap/actors/99' }]);
+  await expect.poll(() => calls.move).toEqual([{ target_actor_iri: 'https://next.example/ap/actors/99', lock_after_move: true }]);
   await expect(card.locator('[data-portable-field="moved_to"]')).toHaveText('https://next.example/ap/actors/99');
+  await expect(card.locator('[data-portable-field="moved_locked"]')).toContainText(/잠김|Locked/);
+  await expect(card.locator('[data-portable-unlock-wrap]')).toBeVisible();
+  await expect(card.locator('#pref-portable-move-target')).toBeDisabled();
+
+  // Unlock flow clears moved_to + moved_locked and re-enables move form.
+  authedRecently = false;
+  await card.locator('[data-portable-unlock-btn]').click();
+  const unlockDlg = page.locator('dialog[data-step-up-dialog]');
+  await expect(unlockDlg).toHaveAttribute('open', '');
+  await unlockDlg.locator('input[name="password"]').fill('e2e-password');
+  await unlockDlg.locator('[data-step-up-confirm]').click();
+  await expect.poll(() => calls.unlock).toBe(1);
+  await expect(card.locator('[data-portable-field="moved_to"]')).toHaveText('-');
+  await expect(card.locator('[data-portable-field="moved_locked"]')).toContainText(/잠금 해제|Unlocked/);
+  await expect(card.locator('[data-portable-unlock-wrap]')).toBeHidden();
+  await expect(card.locator('#pref-portable-move-target')).toBeEnabled();
+  await expect(card.locator('[data-settings-result]')).toContainText(/잠금을 해제|unlocked/i);
 
   await expectNoRawKeys(page, '.console-host');
   expect(errors).toEqual([]);

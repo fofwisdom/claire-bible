@@ -519,6 +519,7 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         # Outbound interactions (FP4-9)
         ("POST", "/api/federation/notes"),
         *((m, "/api/federation/notes/{note_id}") for m in ("PATCH", "DELETE")),
+        *((m, "/api/federation/notes/{note_id}/pin") for m in ("POST", "DELETE")),
         *((m, "/api/federation/mention-suggestions") for m in ("GET", "HEAD")),
         *((m, "/api/federation/kb-targets") for m in ("GET", "HEAD")),
         *((m, "/api/federation/timeline/{item_id}/favourite") for m in ("POST", "DELETE")),
@@ -544,6 +545,7 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         ("POST", "/api/account/federation/portable/export"),
         ("POST", "/api/account/federation/portable/import"),
         ("POST", "/api/account/federation/portable/move"),
+        ("POST", "/api/account/federation/portable/unlock"),
         ("POST", "/api/federation/reports"),
         # Profile media & note image uploads (FNU2c-1)
         *((m, "/api/account/profile") for m in ("GET", "HEAD")),

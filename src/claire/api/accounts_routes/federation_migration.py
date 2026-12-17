@@ -18,6 +18,7 @@ from ...federation.portable_migration import (
     import_raw_portable_identity,
     initiate_move,
     portable_state_view,
+    unlock_moved_account,
     update_portable_settings,
 )
 from ...store import accounts as accounts_store
@@ -114,8 +115,11 @@ def routes(ctx: AccountsContext) -> list[Route]:
         account_id = _owner_account_id(request)
         assert account_id is not None
         body = await read_json_body(request)
-        if not body or set(body) != {"passphrase"}:
-            return json_error(400, "invalid_request", fields=["passphrase"])
+        if not body or set(body) - {"passphrase", "include_media"} or "passphrase" not in body:
+            return json_error(400, "invalid_request", fields=["passphrase", "include_media"])
+        include_media = body.get("include_media", True)
+        if not isinstance(include_media, bool):
+            return json_error(400, "invalid_request", fields=["include_media"])
 
         def _execute() -> dict[str, Any]:
             conn = open_db(ctx)
@@ -131,6 +135,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     data_dir=ctx.data_dir,
                     secret_service=_secret_service(),
                     passphrase=body["passphrase"],
+                    include_media=include_media,
                     now=time.time(),
                 )
             finally:
@@ -183,6 +188,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                         client,
                         account_id=account_id,
                         origin=origin,
+                        data_dir=ctx.data_dir,
                         secret_service=_secret_service(),
                         bundle=body["bundle"],
                         passphrase=body["passphrase"],
@@ -222,8 +228,11 @@ def routes(ctx: AccountsContext) -> list[Route]:
         account_id = _owner_account_id(request)
         assert account_id is not None
         body = await read_json_body(request)
-        if not body or set(body) != {"target_actor_iri"}:
-            return json_error(400, "invalid_request", fields=["target_actor_iri"])
+        if not body or set(body) - {"target_actor_iri", "lock_after_move"} or "target_actor_iri" not in body:
+            return json_error(400, "invalid_request", fields=["target_actor_iri", "lock_after_move"])
+        lock_after_move = body.get("lock_after_move", True)
+        if not isinstance(lock_after_move, bool):
+            return json_error(400, "invalid_request", fields=["lock_after_move"])
 
         def _execute() -> dict[str, Any]:
             conn = open_db(ctx)
@@ -234,9 +243,31 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     origin=origin,
                     data_dir=ctx.data_dir,
                     target_actor_iri=body["target_actor_iri"],
+                    lock_after_move=lock_after_move,
                     now=time.time(),
                 )
                 return {"portable": portable_state_view(updated, origin=origin), "queued": True}
+            finally:
+                conn.close()
+
+        try:
+            payload = await asyncio.to_thread(_execute)
+        except PortableMigrationError as exc:
+            return json_error(exc.status_code, exc.code)
+        return JSONResponse(payload, headers=_NO_STORE)
+
+    async def portable_unlock_post(request: Request) -> Response:
+        denied = _step_up_denied(request)
+        if denied is not None:
+            return denied
+        account_id = _owner_account_id(request)
+        assert account_id is not None
+
+        def _execute() -> dict[str, Any]:
+            conn = open_db(ctx)
+            try:
+                updated = unlock_moved_account(conn, account_id=account_id, now=time.time())
+                return {"portable": portable_state_view(updated, origin=origin), "unlocked": True}
             finally:
                 conn.close()
 
@@ -252,4 +283,5 @@ def routes(ctx: AccountsContext) -> list[Route]:
         Route(f"{PORTABLE_API_PATH}/export", portable_export_post, methods=["POST"]),
         Route(f"{PORTABLE_API_PATH}/import", portable_import_post, methods=["POST"]),
         Route(f"{PORTABLE_API_PATH}/move", portable_move_post, methods=["POST"]),
+        Route(f"{PORTABLE_API_PATH}/unlock", portable_unlock_post, methods=["POST"]),
     ]

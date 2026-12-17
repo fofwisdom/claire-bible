@@ -282,7 +282,7 @@ Deno.test("only a public post from its own server with an author on that server 
     const result = await fetchWith(100) as TimelineObject[];
     assert.deepEqual(iris(result), ["https://other.example/notes/1"]);
     assert.equal(result[0].content_html, "<p>real text</p>");
-    assert.deepEqual(result[0].author, { iri: "https://other.example/users/zoe", name: "Zoe", handle: "@zoe@other.example", icon: null, url: null, type: "Person", locked: false });
+    assert.deepEqual(result[0].author, { iri: "https://other.example/users/zoe", name: "Zoe", handle: "@zoe@other.example", icon: null, url: null, type: "Person", locked: false, gateways: [] });
     assert.ok(documents.size > 0);
   } finally {
     restore();

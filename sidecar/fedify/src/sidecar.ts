@@ -33,7 +33,7 @@ import { AlwaysOnSampler, BasicTracerProvider, SimpleSpanProcessor } from "@open
 import { Accept, Activity, Add, type Actor, Announce, Application, Article, Block, Create, CryptographicKey, Delete, Flag, Follow, getTypeId, isActor, LanguageString, Mention, Move, Note, PUBLIC_COLLECTION, type Recipient, Reject, Remove, Tombstone, Undo, Update } from "@fedify/fedify/vocab";
 import { getUserAgent, preloadedContexts } from "@fedify/vocab-runtime";
 import "./claire_contexts.ts";
-import { type ActorProfileSummary, type ClientTask, type HeartbeatLoops, type InboxActor, type InboxDecision, type InboxEvent, InternalApiError, type KnowledgeActivityResult, type KnowledgeSelfCheck, type ProbeAnswer, type PublicSelfCheck, SERVER_ACTOR_ID, type ServerConfig, type InternalApi, type OutboxTask, type ResolvedActor, type Traffic, type TimelineActor, type TimelineEvent, type TimelineNotice, type TimelineObject, NonceCache, verifyInternalRequest } from "./internal_api.ts";
+import { type ActorProfileSummary, type ClientTask, type HeartbeatLoops, type InboxActor, type InboxDecision, type InboxEvent, InternalApiError, isPubliclyFetchableVisibility, type KnowledgeActivityResult, type KnowledgeSelfCheck, type ProbeAnswer, type PublicSelfCheck, SERVER_ACTOR_ID, type ServerConfig, type InternalApi, type OutboxTask, type ResolvedActor, type Traffic, type TimelineActor, type TimelineEvent, type TimelineNotice, type TimelineObject, NonceCache, verifyInternalRequest } from "./internal_api.ts";
 import { buildPerson, instant, PUBLIC_ID, SERVER_ACTOR_USERNAME } from "./actors.ts";
 import { articleUri, authorizeRequestObject, buildArticle, type RequestAuthState } from "./objects.ts";
 import { OUTBOX_PAGE_SIZE } from "./collections.ts";
@@ -834,7 +834,7 @@ export class Sidecar {
       const [note, actor, didKey] = await Promise.all([this.#api.note(resolved.public_id), this.#api.actor(resolved.actor_public_id), this.#didKey(resolved.actor_public_id)]);
       if (note === null || note.state !== "found") return notFoundResponse;
       const rawBuilt = buildNote(ctx, note.record, knownMentions(note.record), actor);
-      if (note.record.visibility !== "public") {
+      if (!isPubliclyFetchableVisibility(note.record.visibility)) {
         isPrivate = true;
         const reqCtx = fed.createContext(request, undefined);
         const state: RequestAuthState = {
@@ -1056,7 +1056,7 @@ export class Sidecar {
       const result = await this.#api.object(publicId);
       if (result !== null) return result.state === "found" ? result.record.url : null;
       const note = await this.#api.note(publicId);
-      return note !== null && note.state === "found" && note.record.visibility === "public" ? note.record.url : null;
+      return note !== null && note.state === "found" && isPubliclyFetchableVisibility(note.record.visibility) ? note.record.url : null;
     } catch (error) {
       logError(`permalink of object ${publicId} is not available: ${(error as Error).name}: ${(error as Error).message}`);
       return null;
@@ -1609,7 +1609,7 @@ export class Sidecar {
         }
         const fetchedActor = await activity.getActor({ documentLoader: ctx.documentLoader, contextLoader: ctx.contextLoader, suppressError: true }).catch(() => null);
         const authorActor = fetchedActor !== null && fetchedActor.id !== null && samePortableOrHttpId(fetchedActor.id, activity.actorId) ? fetchedActor : null;
-        const author = (authorActor !== null ? await timelineActorProfile(authorActor, ctx.contextLoader) : null) ?? { iri: activity.actorId.href, name: null, handle: null };
+        const author = (authorActor !== null ? await timelineActorProfile(authorActor, ctx.contextLoader) : null) ?? { iri: activity.actorId.href, name: null, handle: null, gateways: [] };
         const built = await normalObject(obj, author, { documentLoader: noFetch, contextLoader: ctx.contextLoader, verifyPortableObject: ctx.verifyPortableObject?.bind(ctx), isBlocked: (h) => this.isBlocked(h), rawObject: rawObj, activity, authorActor });
         if (typeof built === "string") {
           this.counters.dropped += 1;
@@ -2365,6 +2365,7 @@ export class Sidecar {
       image: summary.image,
       locked: summary.locked,
       indexable: summary.indexable,
+      gateways: summary.gateways,
     };
     const remote: InboxActor = { iri: actor.id.href, inbox: actor.inboxId.href, shared_inbox: actor.endpoints?.sharedInbox?.href ?? null, profile };
     this.diagnostics.noteSharedInbox(remote.shared_inbox);
@@ -2525,10 +2526,10 @@ export class Sidecar {
     await ctx.sendActivity({ identifier: notice.actor_public_id }, sender, create);
   }
 
-  // Forward a verified reply Create to local target actors' followers when the activity carries a signature or proof (FN7c). Only forward when both reply and parent are visibility === "public".
+  // Forward a verified reply Create to local target actors' followers when the activity carries a signature or proof (FN7c). Only forward when both reply and parent are publicly fetchable ("public" or "unlisted").
   async #forwardReply(ctx: InboxContext<void>, timeline: TimelineEvent, forwardActorPublicIds: string[]): Promise<void> {
-    if (timeline.public !== true || timeline.object?.visibility !== "public") return;
-    if (timeline.parents.length > 0 && timeline.parents[0].visibility !== "public") return;
+    if (timeline.public !== true || !timeline.object || !isPubliclyFetchableVisibility(timeline.object.visibility)) return;
+    if (timeline.parents.length > 0 && !isPubliclyFetchableVisibility(timeline.parents[0].visibility)) return;
     const origin = (await this.config()).canonical_origin;
     if (timeline.in_reply_to !== null && URL.canParse(timeline.in_reply_to)) {
       const parentUrl = new URL(timeline.in_reply_to);
@@ -2537,7 +2538,7 @@ export class Sidecar {
         const match = OBJECT_PATH.exec(innerPath);
         if (match !== null) {
           const parentNote = await this.#api.note(match[1]);
-          if (parentNote?.state === "found" && parentNote.record.visibility !== "public") return;
+          if (parentNote?.state === "found" && !isPubliclyFetchableVisibility(parentNote.record.visibility)) return;
         }
       }
     }
@@ -2628,7 +2629,7 @@ export class Sidecar {
     const rawObject = cachedRaw ?? (typeof rawDocObject === "object" && rawDocObject !== null && !Array.isArray(rawDocObject) ? rawDocObject as Record<string, unknown> : null) ?? capture?.rawObjectFor(object) ?? null;
     const normal = await normalObject(object, author, { ...load, rawObject, activity, authorActor: actor });
     if (typeof normal === "string") return drop(normal);
-    const isPublicObject = normal.visibility === "public";
+    const isPublicObject = isPubliclyFetchableVisibility(normal.visibility);
     let relayedByKbIri: string | null = ctxRelayedByKb;
     if (relayedByKbIri === null && "getSignedKeyOwner" in ctx && typeof ctx.getSignedKeyOwner === "function") {
       const signedOwner = await ctx.getSignedKeyOwner().catch(() => null);
@@ -2646,7 +2647,7 @@ export class Sidecar {
   async #authorProfile(object: Post, load: LoadOptions & { suppressError: true }): Promise<TimelineActor> {
     const fetched = await object.getAttribution(load);
     const profile = fetched !== null && fetched.id !== null && object.attributionId !== null && samePortableOrHttpId(fetched.id, object.attributionId) ? await timelineActorProfile(fetched, load.contextLoader) : null;
-    return profile ?? { iri: object.attributionId!.href, name: null, handle: null };
+    return profile ?? { iri: object.attributionId!.href, name: null, handle: null, gateways: [] };
   }
 
   // The reply chain of a post, nearest parent first, `depth` levels at most (design Section 6.5 rule 2). The chain stops at a parent that is not a public post, has no author, is on a blocked domain, or cannot be fetched. A parent on this server comes through the loopback (RD30), and Claire checks it against its own data.

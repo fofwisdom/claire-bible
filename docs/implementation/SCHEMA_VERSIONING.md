@@ -76,8 +76,9 @@ v13은 사용자 기능을 더하지 않은 version이다. v9의 테이블, 컬�
 | 90 | 직전 version (아래 "v90" 절) | 양방향 시드 엔티티 자동 기여 테이블(`kb_auto_rule_seeds`, `kb_auto_rule_excluded_kbs`, `kb_auto_contribution_denials`) 및 업그레이드 1회 초기화 |
 | 91 | 직전 version (아래 "v91" 절) | 계정 공개 컬렉션 표시 설정(`accounts.hide_collections`) |
 | 92 | 직전 version (아래 "v92" 절) | 원격 정리본 FEP-22cd 번역(`remote_renditions.language`, `remote_renditions.translations_manifest_json`, `remote_rendition_translations`) |
-| 93 | 현재 version (아래 "v93" 절) | 공개 크롤링 및 사이트맵 기본 설정 시딩(`server_settings.public_crawling`) |
-| 94 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
+| 93 | 직전 version (아래 "v93" 절) | 공개 크롤링 및 사이트맵 기본 설정 시딩(`server_settings.public_crawling`) |
+| 94 | 현재 version (아래 "v94" 절) | 이전된 계정의 읽기 전용 잠금(`accounts.moved_locked`) |
+| 95 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
 
 v12는 정본 DB에 진단 테이블을 추가해 관측성 저장소 분리 원칙(PRINCIPLES A4)을 위반했던 version이므로 영구 폐기한다(`RETIRED_SCHEMA_VERSIONS`).
 
@@ -237,7 +238,7 @@ v14는 물리적으로 분리되어 있던 멀티 데이터베이스(`themes/*/c
 
 ### 별도 저장소: `client.db` (`claire.db` 옆)
 
-- **[코드]** 계정의 소통 데이터(피드, 팔로잉, 받은 게시물, 클라이언트 아웃박스)는 `claire.db`와 같은 폴더의 `client.db`에 있다(`src/claire/store/client_db.py`). 자체 `client_meta.schema_version`을 쓰며 현재 값은 `src/claire/store/client_db.py::CLIENT_SCHEMA_VERSION` (`25`), lineage는 `claire-client`다. 이 번호는 `claire.db` version과 무관하다.
+- **[코드]** 계정의 소통 데이터(피드, 팔로잉, 받은 게시물, 클라이언트 아웃박스)는 `claire.db`와 같은 폴더의 `client.db`에 있다(`src/claire/store/client_db.py`). 자체 `client_meta.schema_version`을 쓰며 현재 값은 `src/claire/store/client_db.py::CLIENT_SCHEMA_VERSION` (`26`), lineage는 `claire-client`다. 이 번호는 `claire.db` version과 무관하다.
   - **v1 (FP4-2)**: `feed_subscriptions`, `feed_items`(v21과 같은 열, `account_id`는 외래키 없는 값), `federation_following`, `federation_account_settings`(v8에서 제거), `federation_client_outbox`(설계 §5.2의 클라이언트 작업 종류, `target_iri`, `ref_id`).
   - **v2 (FP4-4)**: `federation_timeline_items`(계정이 받은 원격 게시물, 키 `(account_id, object_iri)`, 설계 §7.1). 테이블 추가만 한다.
   - **v3 (FP4-7)**: `federation_media_cache`(원격 미디어 캐시 기록, 키 `url_hash`, 설계 §7.2). 계정 열이 없고 모든 계정이 함께 쓴다. 테이블 추가만 하며, 이관은 기동 때 스스로 끝난다.
@@ -256,6 +257,7 @@ v14는 물리적으로 분리되어 있던 멀티 데이터베이스(`themes/*/c
   - **v23 (FNU4)**: 저장 번역 테이블 `stored_translations`를 더하고 v21의 `translation_cache`를 지운다(`_migrate_v23`, `src/claire/store/translations.py::ensure_stored_schema`, 멱등). 키는 `(object_iri, part, target_language)`이고, 원문 텍스트들의 해시 `source_hash`, 원문 언어, 서비스, 번역문 `texts_json`을 가진다. 원문과 계정은 담지 않는다. 기한이 없으며, 객체가 이 서버에서 사라질 때 함께 지운다([FEDERATION.md](FEDERATION.md) §40.5의 4). `translation_cache`는 발행되지 않은 개발 판에만 있었고 객체 주소가 없는 답이라 옮길 수 없으므로 지운다(독자는 새 번역을 받는다). 테스트: `tests/test_translation.py`.
   - **v24**: 원격 액터 프로필 캐시 테이블 `federation_remote_actors`를 더한다(`src/claire/store/client_db.py::_migrate_v24`, `src/claire/store/federation_actors.py::ensure_schema`, 멱등).
   - **v25 (FNU6, 2026-12-16)**: 신디케이션 비공개 수신 범위(`followers`, `direct`, `kb`)와 FEP-22cd 번역 스키마를 더한다(`src/claire/store/client_db.py::_migrate_v25`, 멱등). `federation_notes`에 `visibility TEXT NOT NULL DEFAULT 'public' CHECK (visibility IN ('public','followers','direct','kb'))`, `target_kb_id INTEGER`, `target_kb_iri TEXT`, `direct_recipients_json TEXT NOT NULL DEFAULT '[]'`를 추가하고, `federation_timeline_items`에 `visibility`, `target_kb_iri`, `direct_recipients_json`과 인덱스 `idx_federation_timeline_visibility (account_id, visibility, id DESC)`·`idx_federation_timeline_kb (account_id, target_kb_iri, id DESC)`를 추가한다. 번역은 `stored_translations.source_updated_at REAL`을 추가하고, 계정 격리 수동 번역 테이블 `private_translations (account_id, object_iri, part, target_language, source_hash, source_language, provider, texts_json, characters, created_at, last_used_at, PRIMARY KEY (account_id, object_iri, part, target_language))`와 수신 원격 번역 테이블 `remote_object_translations (scope_key, object_iri, target_language, origin CHECK (origin IN ('fep22cd','langmap')), source_updated, translator_iri, name, summary, content_html, poll_options_json, attachment_names_json, updated_at, PRIMARY KEY (scope_key, object_iri, target_language))`를 만든다. 계정 퍼지(`src/claire/store/client_db.py::purge_account`)와 서버 퍼지(`src/claire/federation/server_purge.py`)가 비공개·범위별 번역 행을 함께 지운다. 테스트: `tests/test_client_db.py`, `tests/test_syndication_audience_leaks.py`, `tests/test_fep22cd_translations.py`.
+  - **v26 (FNU7, 2026-12-17)**: `unlisted` 공개 범위, 고정 노트, 해시링크 게이트웨이 예비 목록, 원격 액터 게이트웨이 캐시를 더한다(`src/claire/store/client_db.py::_migrate_v26`, 멱등; 새 DB 테이블 정의도 일치). `federation_notes`를 재구성해 `visibility` `CHECK`를 `('public','unlisted','followers','direct','kb')`로 넓히고 `pinned_at REAL` 열과 인덱스 `idx_federation_notes_pinned`(`src/claire/store/client_db.py::_ensure_note_indexes`, `src/claire/store/federation_notes.py::set_note_pinned`, `src/claire/store/federation_notes.py::list_pinned_notes`)를 추가한다. `federation_timeline_items`도 재구성해 `visibility` `CHECK`에 `'unlisted'`를 포함하고 `src/claire/store/client_db.py::_ensure_timeline_indexes`로 인덱스를 유지한다. 또한 `federation_media_cache.fallback_gateways_json TEXT NOT NULL DEFAULT '[]'`(`src/claire/store/federation_media.py::MediaEntry`)과 `federation_remote_actors.gateways_json TEXT NOT NULL DEFAULT '[]'`(`src/claire/store/federation_actors.py::RemoteActor`)를 추가한다. 테스트: `tests/test_client_db.py`, `tests/test_schema_v94_fnu7.py`.
 - **[코드]** 파일을 건너는 트랜잭션은 없다. 계정 퍼지는 `client.db`의 그 계정 행을 따로 지우고 커밋한다(`purge_account_of_claire_db`).
 - **[코드]** 저장된 값이 `CLIENT_SCHEMA_VERSION`보다 크면 `RuntimeError`(다운그레이드 거부). `claire migrate`와 서비스 기동이 파일을 만들거나 맞춘다. `cb-manuscript backup`은 `claire.db`·`auth.db`처럼 스냅샷으로 복사한다.
 
@@ -908,9 +910,17 @@ Basis: [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](../design/FEDIFY_NATI
 
 Basis: retirement of the four public crawling environment variables (`CLAIRE_ROBOTS_POLICY`, `CLAIRE_BLOCK_AI_CRAWLERS`, `CLAIRE_SITEMAP_ENABLED`, `CLAIRE_SITEMAP_CACHE_TTL`; [`ENVIRONMENT_VARIABLES.md`](ENVIRONMENT_VARIABLES.md) §2.12.1) so `claire.db` `server_settings.public_crawling` is the sole runtime authority ([`PUBLIC_SITE.md`](PUBLIC_SITE.md) §3–§4).
 
-- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `93`. `src/claire/store/db.py::_migrate_v93_public_crawling_settings` runs idempotently at each `init_db` call (`PRINCIPLES.md` A3):
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` was `93` (now `94`; see "v94" below). `src/claire/store/db.py::_migrate_v93_public_crawling_settings` runs idempotently at each `init_db` call (`PRINCIPLES.md` A3):
   - When `server_settings` exists, runs `INSERT OR IGNORE INTO server_settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, NULL)` with `key = 'public_crawling'` and `src/claire/store/public_crawling.py::INITIAL_CONFIG` (`robots_policy="public"`, `block_ai_crawlers=True`, `sitemap_enabled=True`, `sitemap_cache_ttl=900`, `custom_rules=""`).
   - Never reads environment variables (`CLAIRE_ROBOTS_POLICY` etc.) and preserves any existing `public_crawling` row untouched.
 - **[code]** `src/claire/store/public_crawling.py::load_public_crawling_config` returns `None` when the DB file is absent, `server_settings` is missing, the `public_crawling` row is absent, or the stored JSON/fields fail validation (no env fallback), causing `/robots.txt` to return `User-agent: *\nDisallow: /\n`, `/sitemap.xml` to return `404`, and `/admin/server` `#server-crawling` to display `[data-crawling-unset]`.
 - **[test]** `tests/test_public_crawling_settings.py`, `tests/test_crawling_and_sitemap.py`, `e2e/public_crawling.spec.js`.
+
+## v94 (read-only lock of a moved portable account)
+
+Basis: [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](../design/FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) unit `FNU7` (`2026-12-17`). Current state: [`FEDERATION.md`](FEDERATION.md) §43.
+
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `94`. `src/claire/store/db.py::_migrate_v94_moved_locked` runs idempotently at each `init_db` call (`PRINCIPLES.md` A3) and adds `accounts.moved_locked INTEGER NOT NULL DEFAULT 0` when absent (`0` = unlocked, `1` = read-only lock after outbound `Move`). Existing accounts keep `0`.
+- **[code]** `src/claire/store/accounts.py::Account`, `src/claire/store/accounts.py::AccountStore`, and `src/claire/store/accounts.py::AccountStore.set_portable_identity` persist `moved_locked` alongside `moved_to_iri`. `src/claire/federation/portable_migration.py::initiate_move` sets `moved_locked` (default `True` via `lock_after_move`), and `src/claire/federation/portable_migration.py::unlock_moved_account` clears both `moved_locked` and `moved_to_iri` via step-up authenticated `POST /api/account/federation/portable/unlock`.
+- **[test]** `tests/test_schema_v94_fnu7.py`, `tests/test_federation_portable_migration.py`.
 

@@ -21,7 +21,8 @@
         "author": {
           "iri": "https://remote.example/users/dan",
           "name": null,
-          "handle": "@dan@remote.example"
+          "handle": "@dan@remote.example",
+          "gateways": []
         },
         "name": null,
         "summary": null,

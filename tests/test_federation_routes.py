@@ -258,7 +258,7 @@ def _store_fixture_keys(internal: _Internal, account_id: int, name: str) -> None
 
 @pytest.mark.parametrize("name", ["config", "actor_by_username", "actor_by_username_not_found", "actor", "actor_not_found", "actor_keys_not_found", "portable", "heartbeat_version_mismatch", *FP2_FIXTURES, *FP3_FIXTURES, *FP4_FIXTURES])
 def test_endpoint_agrees_with_fixture(internal, name):
-    assert federation_routes.CONTRACT_VERSION == "1.41"
+    assert federation_routes.CONTRACT_VERSION == "1.42"
     if name in ("actor", "actor_by_username", "object", "portable"):
         _store_fixture_keys(internal, internal.alice, "actor_keys")
         internal.get(f"/actors/{ALICE_PUBLIC_ID}")
@@ -1625,3 +1625,123 @@ def test_contract_141_authorize_and_kb_fixtures(internal) -> None:
         ]
     finally:
         client.close()
+
+
+def test_contract_142_unlisted_gateways_pinned_featured_and_hashlink(internal) -> None:
+    """Contract 1.42: unlisted visibility, gateways persistence/fallback, pinned featured notes, and hashlink unlisted."""
+    import hashlib
+    import io
+    from PIL import Image
+    from claire.federation import portable
+    from claire.store import client_db, federation_actors as actors_store, federation_media as media_records, federation_notes as notes_store
+    from claire.store.media import get_media_store
+    import asyncio
+
+    raw_png = io.BytesIO()
+    Image.new("RGB", (16, 16), (5, 10, 20)).save(raw_png, format="PNG")
+    png_bytes = raw_png.getvalue()
+    png_digest = portable.sha256_multibase(png_bytes)
+    hl_url = portable.hashlink_gateway_url("https://gw1.example", png_digest)
+
+    # Persist actor.gateways and hl: fallback gateways from /timeline-events and /inbox-events.
+    tl_res = internal.call({
+        "method": "POST",
+        "path": f"{INTERNAL_PREFIX}/timeline-events",
+        "body": {
+            "event_id": "https://remote.example/activities/unlisted-hl-1",
+            "type": "Create",
+            "recipient_public_id": None,
+            "actor": {
+                "iri": BOB_IRI,
+                "inbox": "https://remote.example/users/bob/inbox",
+                "shared_inbox": None,
+                "profile": {
+                    "handle": "@bob@remote.example",
+                    "name": "Bob",
+                    "actor_type": "Person",
+                    "url": "https://remote.example/@bob",
+                    "icon": hl_url,
+                    "image": None,
+                    "locked": False,
+                    "indexable": True,
+                    "gateways": ["https://gw1.example", "https://gw2.example"],
+                },
+            },
+            "announced_by": None,
+            "object_iri": "https://remote.example/notes/unlisted-1",
+            "public": True,
+            "object": {
+                "object_iri": "https://remote.example/notes/unlisted-1",
+                "url": "https://remote.example/@bob/unlisted-1",
+                "type": "Note",
+                "author": {
+                    "iri": BOB_IRI,
+                    "name": "Bob",
+                    "handle": "@bob@remote.example",
+                    "icon": hl_url,
+                    "gateways": ["https://gw1.example", "https://gw2.example"],
+                },
+                "name": None,
+                "summary": None,
+                "sensitive": False,
+                "content_html": "<p>Hello unlisted @alice@claire.example.com</p>",
+                "language": "en",
+                "published_at": NOW,
+                "updated_at": None,
+                "attachments": [{"url": hl_url, "kind": "image", "media_type": "image/png", "name": "img", "width": 16, "height": 16, "blurhash": None, "poster_url": None, "duration": None}],
+                "context": None,
+                "in_reply_to": None,
+                "quote": None,
+                "quote_authorized": None,
+                "poll": None,
+                "visibility": "unlisted",
+                "target_kb_iri": None,
+                "direct_recipients": [],
+                "translations": [],
+            },
+            "parents": [],
+            "actor_type": "Person",
+            "mentioned": [ALICE_IRI],
+            "in_reply_to": None,
+            "relayed_by_kb_iri": None,
+            "verified_by": "http-signature",
+        },
+    })
+    assert tl_res.status_code == 200 and tl_res.json()["decision"] == "accepted"
+
+    client = client_db.connect_client_existing(client_db.client_db_path(internal.settings.db_file), readonly=True)
+    try:
+        actor = actors_store.get_remote_actor(client, BOB_IRI)
+        assert actor is not None and actor.gateways == ("https://gw1.example", "https://gw2.example")
+        media = media_records.get_entry(client, media_records.url_hash(hl_url))
+        assert media is not None and media.fallback_gateways == ("https://gw1.example", "https://gw2.example")
+    finally:
+        client.close()
+
+    # Pinned unlisted & public notes prepend before published objects in actor_featured; featured_tags excludes unlisted; /hashlink serves unlisted media.
+    asyncio.run(get_media_store(internal.settings).put("uploads/test/unlisted.png", png_bytes, content_type="image/png"))
+    conn = dbm.connect_existing(internal.settings.db_file)
+    client = client_db.connect_client_existing(client_db.client_db_path(internal.settings.db_file))
+    try:
+        salt = accounts_store.AccountStore(conn).id_salt()
+        taken = lambda n: False
+        pub_n = notes_store.add_note(client, account_id=internal.alice, salt=salt, taken=taken, in_reply_to_iri=None, audience_iri=None, content_text="Pub #pubtag", content_html="<p>Pub</p>", mentions=[], summary=None, sensitive=False, language="en", tags=["pubtag"], now=float(NOW), visibility="public")
+        unlisted_n = notes_store.add_note(client, account_id=internal.alice, salt=salt, taken=taken, in_reply_to_iri=None, audience_iri=None, content_text="Unl #secrettag", content_html="<p>Unl</p>", mentions=[], summary=None, sensitive=False, language="en", tags=["secrettag"], now=float(NOW + 1), visibility="unlisted")
+        notes_store.set_note_pinned(client, internal.alice, pub_n.public_id, True, now=float(NOW + 2))
+        notes_store.set_note_pinned(client, internal.alice, unlisted_n.public_id, True, now=float(NOW + 3))
+        client.execute(
+            "INSERT INTO federation_media_uploads (public_id, account_id, note_public_id, kind, media_type, store_key, digest_multibase, byte_size, status, created_at, updated_at) VALUES ('medunlisted1', ?, ?, 'image', 'image/png', 'uploads/test/unlisted.png', ?, ?, 'ready', ?, ?)",
+            (internal.alice, unlisted_n.public_id, png_digest, len(png_bytes), float(NOW), float(NOW)),
+        )
+        client.commit()
+    finally:
+        client.close()
+        conn.close()
+
+    featured = internal.get(f"/actors/{ALICE_PUBLIC_ID}/featured").json()
+    assert featured["items"][:2] == [{"kind": "note", "id": str(unlisted_n.public_id)}, {"kind": "note", "id": str(pub_n.public_id)}]
+    assert featured["items"][2]["kind"] == "object"
+    ftags = [t["name"] for t in internal.get(f"/actors/{ALICE_PUBLIC_ID}/featured-tags").json()["items"]]
+    assert "pubtag" in ftags and "secrettag" not in ftags
+    assert internal.get(f"/hashlink/{png_digest}").status_code == 200
+    assert internal.call({"method": "POST", "path": f"{INTERNAL_PREFIX}/authorize-object", "body": {"object_public_id": str(unlisted_n.public_id), "signer_actor_iri": None}}).json() == {"allowed": True, "public": True}

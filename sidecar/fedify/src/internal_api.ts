@@ -7,7 +7,7 @@
 //
 // Each response is checked against a sealed shape: an absent field, an extra field, or a wrong type is an error.
 
-export const CONTRACT_VERSION = "1.41";
+export const CONTRACT_VERSION = "1.42";
 export const INTERNAL_PREFIX = "/internal/federation/v1";
 export const TIMESTAMP_HEADER = "x-claire-timestamp";
 export const SIGNATURE_HEADER = "x-claire-signature";
@@ -258,6 +258,7 @@ export interface ActorProfileSummary {
   image?: string | null;
   locked?: boolean;
   indexable?: boolean;
+  gateways?: string[];
 }
 
 export interface InboxActor {
@@ -449,6 +450,7 @@ export interface TimelineActor {
   url?: string | null;
   type?: "Person" | "Group" | "Service" | "Application" | "Organization" | null;
   locked?: boolean;
+  gateways: string[];
 }
 
 export type MediaKind = "image" | "video" | "audio";
@@ -478,7 +480,12 @@ export interface PollData {
   closed: boolean;
 }
 
-export type Visibility = "public" | "followers" | "direct" | "kb";
+export type Visibility = "public" | "unlisted" | "followers" | "direct" | "kb";
+
+// True for visibilities whose ActivityPub objects and hashlinks are publicly fetchable without HTTP Signature authorization.
+export function isPubliclyFetchableVisibility(visibility: Visibility): boolean {
+  return visibility === "public" || visibility === "unlisted";
+}
 
 export interface PublishedTranslation {
   language: string;
@@ -553,7 +560,7 @@ export interface TimelineObject {
 }
 
 // One inbound activity for the timelines of the accounts (unit FP4-4). Undo is an Undo(Announce): object_iri is the object of the Announce.
-// public is false for an object that is not public; then object has the normal form with visibility !== "public". public is null for Delete and Undo. parents is the reply chain of object, nearest parent first.
+// public is true for publicly fetchable objects ("public" or "unlisted"), false for non-public objects ("followers", "direct", "kb"), and null for Delete and Undo. parents is the reply chain of object, nearest parent first.
 // Contract 1.4 (unit FP4-8): actor_type is the type of the actor (null for a type outside the list). mentioned has the actors of this server that the object of a Create mentions (a Mention tag) or addresses (to, cc), MAX_MENTIONED at most. in_reply_to is the reply target of the object, also when object is null.
 export interface TimelineEvent {
   event_id: string;
@@ -1108,7 +1115,7 @@ const outboxTasksShape = sealed({
 });
 const ackShape = sealed({ id: int, status: oneOf("pending", "handed_off", "rejected") });
 const quotePolicy = oneOf("public", "followers", "manual", "nobody");
-const visibilityCheck = oneOf("public", "followers", "direct", "kb");
+const visibilityCheck = oneOf("public", "unlisted", "followers", "direct", "kb");
 const publishedTranslationShape = sealed({
   language: str,
   name: nullable(str),

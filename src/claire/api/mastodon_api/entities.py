@@ -23,6 +23,7 @@ from ...store import accounts as accounts_store
 from ...store import federation as federation_store
 from ...store import federation_actors as actors_store
 from ...store import federation_client as client_store
+from ...store import federation_media as media_records
 from ...store import federation_notes as notes_store
 from ...store import federation_polls as polls_store
 from ...store import federation_profile_media as profile_media_store
@@ -182,7 +183,14 @@ class Builder:
         local_prefix = f"{self.origin}/media/federation/"
         raw_icon = str(merged.get("icon") or "").strip()
         raw_image = str(merged.get("image") or "").strip()
+        hl_gateways = [str(gw) for gw in (merged.get("gateways") or []) if isinstance(gw, str) and gw]
+        if hl_gateways:
+            hl_urls = [u for u in (raw_icon, raw_image) if portable.extract_hashlink_digest(u) is not None]
+            if hl_urls:
+                media_records.register_urls(self.client, hl_urls, now=self.now, fallback_gateways_by_url={u: hl_gateways for u in hl_urls})
         remote_media = [{"url": u, "media_type": "image/*"} for u in (raw_icon, raw_image) if u and u.startswith(("http://", "https://")) and not u.startswith(local_prefix)]
+        if remote_media and self.client.in_transaction:
+            self.client.commit()
         proxy = usercontent.remote_media_urls(self.ctx.db_file, account_id=self.account.id, content_html="", attachments=remote_media, media_base=self._remote_media_base(), secret_service=getattr(self.ctx.settings, "secret_service", None)) if remote_media else (lambda _u: None)
         avatar = raw_icon if raw_icon.startswith(local_prefix) else (proxy(raw_icon) if raw_icon else None) or self._media_address(_AVATAR_PATH)
         header = raw_image if raw_image.startswith(local_prefix) else (proxy(raw_image) if raw_image else None) or self._media_address(_HEADER_PATH)
@@ -253,6 +261,8 @@ class Builder:
         posters = [{"url": a["poster_url"], "media_type": "image/jpeg"} for a in attachments if isinstance(a.get("poster_url"), str) and a["poster_url"] and not str(a["poster_url"]).startswith(local_prefix)]
         roles = self.ctx.config.host_roles
         media_base = (None if roles is None else roles.origin("media")) or self.origin
+        if (remote or posters) and self.client.in_transaction:
+            self.client.commit()
         proxy = usercontent.remote_media_urls(self.ctx.db_file, account_id=item.account_id, content_html="", attachments=[*remote, *posters], media_base=media_base, secret_service=getattr(self.ctx.settings, "secret_service", None)) if (remote or posters) else (lambda _url: None)
         out: list[dict[str, Any]] = []
         for index, att in enumerate(attachments):
@@ -306,7 +316,7 @@ class Builder:
         poll_iris = [item.object_iri for item in items if item.poll is not None]
         votes = polls_store.own_votes_map(self.client, account_id, poll_iris, self.own_actor) if poll_iris else {}
         self.actor_numbers([iri for item in items for iri in (item.author_iri, item.announced_by_iri) if iri] + [parent.author_iri for parent in parents.values()])
-        _VISIBILITY_MAP = {"public": "public", "followers": "private", "direct": "direct"}
+        _VISIBILITY_MAP = {"public": "public", "unlisted": "unlisted", "followers": "private", "direct": "direct"}
         out: list[dict[str, Any]] = []
         for item in items:
             extra = extras.get(item.id, {})
@@ -324,7 +334,7 @@ class Builder:
                 "reblogs_count": int(note_view["announces"]) if note_view else 0, "favourites_count": int(note_view["likes"]) if note_view else 0, "replies_count": 0,
                 "in_reply_to_id": None if parent is None else str(parent.id + BOOST_INNER_OFFSET if parent.announced_by_iri is not None else parent.id), "in_reply_to_account_id": None if parent is None else str(self.actor_number(parent.author_iri)),
                 "reblog": None, "poll": self._poll_entity(status_id, item, note_view, votes.get(item.object_iri)), "card": None, "language": item.language, "text": None,
-                "favourited": bool(extra.get("favourited")), "reblogged": bool(extra.get("boosted")), "muted": False, "bookmarked": bool(item.starred), "pinned": False, "filtered": [],
+                "favourited": bool(extra.get("favourited")), "reblogged": bool(extra.get("boosted")), "muted": False, "bookmarked": bool(item.starred), "pinned": bool(note_view["pinned"]) if note_view else False, "filtered": [],
             }
             if not boost:
                 out.append(post)

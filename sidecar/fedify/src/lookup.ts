@@ -178,8 +178,10 @@ export async function fediverseLookup(deps: LookupDeps, target: string, options:
     const idHost = httpHostOf(id);
     if (idHost !== null && await deps.isBlocked(idHost)) return none("blocked_domain");
     if (isActor(found)) {
-      const gwHost = found.gateway ? httpHostOf(found.gateway) : null;
-      if (gwHost !== null && await deps.isBlocked(gwHost)) return none("blocked_domain");
+      for (const gw of found.gateways.length > 0 ? found.gateways : (found.gateway ? [found.gateway] : [])) {
+        const gwHost = httpHostOf(gw);
+        if (gwHost !== null && await deps.isBlocked(gwHost)) return none("blocked_domain");
+      }
       const summary = await actorSummary(found, deps.contextLoader);
       if (summary === null || summary.type === null) return none("unsupported_type");
       const [[followers, following, posts], fields] = await Promise.all([

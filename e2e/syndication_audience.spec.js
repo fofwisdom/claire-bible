@@ -1,20 +1,22 @@
-// Syndication-only audience selector (public / followers / direct / kb), reply visibility ceiling locking,
-// timeline visibility badges & filter pills, disabled non-public Boost/Quote, and zero-leakage checks
-// across User Home (/@handle), /tags/{tag}, and anonymous ActivityPub/API fetches.
+// Syndication-only audience selector (public / unlisted / followers / direct / kb), reply visibility ceiling locking,
+// timeline visibility badges & filter pills, disabled non-public Boost/Quote, pin toggle, 409 account_moved banner,
+// and zero-leakage checks across User Home (/@handle), /tags/{tag}, and anonymous ActivityPub/API fetches.
 const { test, expect } = require('@playwright/test');
 const { authenticateWithCookie, watchErrors, expectNoRawKeys, json } = require('./support/console_pages');
 
 test.describe('Syndication-only audience composer, timeline, and zero-leakage', () => {
   test.use({ serviceWorkers: 'block' });
 
-  test('composes followers, direct, and kb notes, enforces reply ceilings, filters timeline, and prevents leakage', async ({ page, browser, request, baseURL }) => {
+  test('composes unlisted, followers, direct, and kb notes, enforces reply ceilings, filters timeline, toggles pin, and prevents leakage', async ({ page, browser, request, baseURL }) => {
     const errors = watchErrors(page);
     const origin = new URL(baseURL).origin;
     const createdNoteIds = [];
     const suffix = String(Date.now());
+    const unlistedTag = `UnlistedLeak${suffix}`;
     const followersTag = `FollowersLeak${suffix}`;
     const dmTag = `DmLeak${suffix}`;
     const kbTag = `KbLeak${suffix}`;
+    const unlistedText = `#${unlistedTag} Quiet unlisted note ${suffix}`;
     const followersText = `#${followersTag} Secret followers only note ${suffix}`;
     const dmText = `#${dmTag} Secret direct message note ${suffix}`;
     const kbText = `#${kbTag} Secret KB only note ${suffix}`;
@@ -40,9 +42,19 @@ test.describe('Syndication-only audience composer, timeline, and zero-leakage', 
     };
 
     try {
-      // 1. Compose a followers-only note via the Syndication compose UI (persisted in real DB).
+      // 1. Compose an unlisted note via the Syndication compose UI (quote policy stays available; persisted in real DB).
       await page.locator('#btn-note-new').click();
       const panel = page.locator('#panel-note-compose');
+      await expect(panel).toBeVisible();
+      await page.locator('#note-compose-visibility').selectOption('unlisted');
+      await expect(page.locator('#note-compose-quote-policy-wrap')).toBeVisible();
+      await page.locator('#note-compose-text').fill(unlistedText);
+      const unlistedCreated = await postNoteAndCaptureId();
+      expect(unlistedCreated.note.visibility).toBe('unlisted');
+      await expect(panel).toBeHidden();
+
+      // 2. Compose a followers-only note via the Syndication compose UI (persisted in real DB).
+      await page.locator('#btn-note-new').click();
       await expect(panel).toBeVisible();
       await page.locator('#note-compose-visibility').selectOption('followers');
       await expect(page.locator('#note-compose-quote-policy-wrap')).toBeHidden();
@@ -83,10 +95,14 @@ test.describe('Syndication-only audience composer, timeline, and zero-leakage', 
 
       await page.locator('#btn-client-refresh').click();
 
-      // 4. Verify timeline visibility badges and disabled Boost/Quote on non-public cards.
+      // 4. Verify timeline visibility badges and Boost/Quote state on unlisted vs non-public cards.
+      const unlistedCard = page.locator('#client-list .synd-post', { hasText: unlistedText });
       const followersCard = page.locator('#client-list .synd-post', { hasText: followersText });
       const dmCard = page.locator('#client-list .synd-post', { hasText: dmText });
       const kbCard = page.locator('#client-list .synd-post', { hasText: kbText });
+      await expect(unlistedCard.locator('[data-vis-badge="unlisted"]')).toBeVisible();
+      await expect(unlistedCard.locator('[data-api-action="boost"]')).toBeEnabled();
+      await expect(unlistedCard.locator('[data-api-action="quote"]')).toBeEnabled();
       await expect(followersCard.locator('[data-vis-badge="followers"]')).toBeVisible();
       await expect(dmCard.locator('[data-vis-badge="direct"]')).toBeVisible();
       await expect(kbCard.locator('[data-vis-badge="kb"]')).toContainText('KB: Modern History');
@@ -99,12 +115,23 @@ test.describe('Syndication-only audience composer, timeline, and zero-leakage', 
       }
 
       // 5. Verify timeline visibility filter pills pass ?visibility= and filter rows.
+      const [unlistedFilterResp] = await Promise.all([
+        page.waitForResponse((r) => r.url().includes('/api/federation/timeline') && r.url().includes('visibility=unlisted')),
+        page.locator('#client-vis-filters [data-vis-filter="unlisted"]').click(),
+      ]);
+      expect(unlistedFilterResp.status()).toBe(200);
+      await expect(unlistedCard).toBeVisible();
+      await expect(followersCard).toHaveCount(0);
+      await expect(dmCard).toHaveCount(0);
+      await expect(kbCard).toHaveCount(0);
+
       const [dmFilterResp] = await Promise.all([
         page.waitForResponse((r) => r.url().includes('/api/federation/timeline') && r.url().includes('visibility=direct')),
         page.locator('#client-vis-filters [data-vis-filter="direct"]').click(),
       ]);
       expect(dmFilterResp.status()).toBe(200);
       await expect(dmCard).toBeVisible();
+      await expect(unlistedCard).toHaveCount(0);
       await expect(followersCard).toHaveCount(0);
       await expect(kbCard).toHaveCount(0);
 
@@ -120,11 +147,24 @@ test.describe('Syndication-only audience composer, timeline, and zero-leakage', 
         page.waitForResponse((r) => r.url().includes('/api/federation/timeline') && !r.url().includes('visibility=')),
         page.locator('#client-vis-filters [data-vis-filter=""]').click(),
       ]);
+      await expect(unlistedCard).toBeVisible();
       await expect(followersCard).toBeVisible();
       await expect(dmCard).toBeVisible();
       await expect(kbCard).toBeVisible();
 
-      // 6. Verify reply ceiling locking on direct, kb, and followers items.
+      // 6. Verify reply ceiling locking on unlisted, direct, kb, and followers items.
+      await unlistedCard.locator('[data-api-action="reply"]').click();
+      await expect(panel).toBeVisible();
+      await expect(page.locator('#note-compose-visibility')).toHaveValue('unlisted');
+      await expect(page.locator('#note-compose-visibility')).toBeEnabled();
+      await expect(page.locator('#note-compose-visibility option[value="public"]')).toBeDisabled();
+      await expect(page.locator('#note-compose-visibility option[value="kb"]')).toBeDisabled();
+      await expect(page.locator('#note-compose-visibility option[value="unlisted"]')).toBeEnabled();
+      await expect(page.locator('#note-compose-visibility option[value="followers"]')).toBeEnabled();
+      await expect(page.locator('#note-compose-visibility option[value="direct"]')).toBeEnabled();
+      await expect(page.locator('#note-compose-ceiling-hint')).toBeVisible();
+      await panel.locator('[data-close-compose="1"]').first().click();
+
       await dmCard.locator('[data-api-action="reply"]').click();
       await expect(panel).toBeVisible();
       await expect(page.locator('#note-compose-visibility')).toHaveValue('direct');
@@ -150,6 +190,32 @@ test.describe('Syndication-only audience composer, timeline, and zero-leakage', 
       await expect(page.locator('#note-compose-visibility option[value="direct"]')).toBeEnabled();
       await expect(page.locator('#note-compose-ceiling-hint')).toBeVisible();
       await panel.locator('[data-close-compose="1"]').first().click();
+
+      // 6b. Verify Pin/Unpin toggle on own unlisted note (and absence of pin on followers-only note).
+      await followersCard.click();
+      await expect(page.locator('#client-reader .synd-th-focus')).toBeVisible();
+      await expect(page.locator('#client-reader .synd-th-focus [data-note-pin]')).toHaveCount(0);
+
+      await unlistedCard.click();
+      const pinBtn = page.locator('#client-reader .synd-th-focus [data-note-pin]');
+      await expect(pinBtn).toBeVisible();
+      await expect(pinBtn).toHaveAttribute('aria-pressed', 'false');
+      const [pinResp] = await Promise.all([
+        page.waitForResponse((r) => r.url().endsWith(`/api/federation/notes/${unlistedCreated.note.id}/pin`) && r.request().method() === 'POST'),
+        pinBtn.click(),
+      ]);
+      expect(pinResp.ok()).toBeTruthy();
+      await expect(unlistedCard.locator('[data-pinned-badge="1"]')).toBeVisible();
+      await expect(page.locator('#client-reader .synd-th-focus [data-pinned-badge="1"]')).toBeVisible();
+      await expect(pinBtn).toHaveAttribute('aria-pressed', 'true');
+
+      const [unpinResp] = await Promise.all([
+        page.waitForResponse((r) => r.url().endsWith(`/api/federation/notes/${unlistedCreated.note.id}/pin`) && r.request().method() === 'DELETE'),
+        pinBtn.click(),
+      ]);
+      expect(unpinResp.ok()).toBeTruthy();
+      await expect(unlistedCard.locator('[data-pinned-badge="1"]')).toHaveCount(0);
+      await expect(pinBtn).toHaveAttribute('aria-pressed', 'false');
 
       await expectNoRawKeys(page, '#panel-client');
 
@@ -180,9 +246,10 @@ test.describe('Syndication-only audience composer, timeline, and zero-leakage', 
         expect(anonHomeText).not.toContain(dmTag);
         expect(anonHomeText).not.toContain(kbTag);
 
-        for (const tag of [followersTag, dmTag, kbTag]) {
+        for (const tag of [unlistedTag, followersTag, dmTag, kbTag]) {
           const tagResp = await anonCtx.request.get(`${origin}/tags/${tag}`);
           const tagBody = await tagResp.text();
+          expect(tagBody).not.toContain(unlistedText);
           expect(tagBody).not.toContain(followersText);
           expect(tagBody).not.toContain(dmText);
           expect(tagBody).not.toContain(kbText);
@@ -271,6 +338,28 @@ test.describe('Syndication-only audience composer, timeline, and zero-leakage', 
       visibility: 'direct',
       direct_recipients: ['@carol@remote.example'],
     }]);
+    expect(errors).toEqual([]);
+  });
+
+  test('surfaces localized read-only notice on 409 account_moved', async ({ page }) => {
+    const errors = watchErrors(page);
+
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await authenticateWithCookie(page, 'e2e-fedcompose-token-0123456789abc', '/');
+    await expect.poll(() => page.evaluate(() => window.claireDebug && window.claireDebug.authScope)).toBe('owner');
+
+    await page.route('**/api/federation/notes', (route) => json(route, { error: 'account_moved' }, 409));
+
+    await page.goto('/syndication?stage=collect', { waitUntil: 'domcontentloaded' });
+    await page.locator('#btn-note-new').click();
+    await expect(page.locator('#panel-note-compose')).toBeVisible();
+    await page.locator('#note-compose-text').fill('Attempt while moved');
+    await page.locator('#btn-note-compose').click();
+
+    await expect(page.locator('#note-compose-msg')).toContainText(/이전되어 읽기 전용으로 잠긴 계정입니다\.|This account is locked in read-only mode after Move\./);
+    await expect(page.locator('#client-notice')).toBeVisible();
+    await expect(page.locator('#client-notice')).toContainText(/이전되어 읽기 전용으로 잠긴 계정입니다\.|This account is locked in read-only mode after Move\./);
+    await expectNoRawKeys(page, '#panel-client');
     expect(errors).toEqual([]);
   });
 });

@@ -110,6 +110,7 @@ for (const name of ["actor", "object", "none"]) {
               url: "https://remote.example/@dan",
               type: "Person",
               locked: false,
+              gateways: [],
             },
           },
         });
@@ -240,7 +241,7 @@ Deno.test("a collection that fails gives a null count, and the answer is still t
     // When the actor document of the author is not available, the author of a post has the ID only.
     documents.delete(DAN);
     const post = await call(path(NOTE));
-    assert.deepEqual(post.json.object.author, { iri: DAN, name: null, handle: null });
+    assert.deepEqual(post.json.object.author, { iri: DAN, name: null, handle: null, gateways: [] });
   } finally {
     restore();
   }

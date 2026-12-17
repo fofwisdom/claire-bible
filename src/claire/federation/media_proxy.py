@@ -25,7 +25,7 @@ from starlette.responses import PlainTextResponse, Response
 from ..feeds.fetch import FeedFetcher, Resolver
 from ..ingest.fetchers.base import FetchError
 from ..ingest.fetchers.http import ACCEPT_ENCODING, BlockedAddressError, PinnedTransport, ResponseTooLarge, outbound_deadline, read_limited, run_outbound
-from . import private_network
+from . import portable, private_network
 from ..store import client_db
 from ..store import db as dbm
 from ..store import federation_client as client_store
@@ -123,23 +123,22 @@ class MediaFetcher:
         if code is not None:
             raise BlockedAddressError(f"SSRF policy violation: {code} for {hostname}")
 
-    def fetch(self, url: str) -> MediaFetchResult:
+    def _fetch_one(self, url: str) -> MediaFetchResult:
         headers = {"User-Agent": self.user_agent, "Accept": "image/*, video/mp4, video/webm, audio/*", "Accept-Encoding": ACCEPT_ENCODING}
         current = url
         try:
             # Each hop has a new client: no cookie of an earlier answer goes to a later request.
-            with outbound_deadline(self.deadline):
-                for _hop in range(MAX_REDIRECTS + 1):
-                    blocked = private_network.check_media_address(current, admin_allowlist=self.private_allowlist, env_allow_private=self.allow_private, env_allowlist=self.env_allowlist, resolver=self._addresses.resolver, on_blocked_subdomain=self.on_blocked_subdomain)
-                    if blocked is not None:
-                        return MediaFetchResult(state="failed", error=blocked)
-                    transport = self.transport or PinnedTransport(address_check=self._check_connect_addresses, resolver=self._addresses.resolver)
-                    with httpx.Client(follow_redirects=False, timeout=self.timeout, transport=transport, trust_env=False) as client, client.stream("GET", current, headers=headers) as response:
-                        if response.status_code in _REDIRECT_STATUSES and response.headers.get("location"):
-                            current = urllib.parse.urljoin(current, response.headers["location"])
-                            continue
-                        return self._result(response)
-                return MediaFetchResult(state="failed", error="too_many_redirects")
+            for _hop in range(MAX_REDIRECTS + 1):
+                blocked = private_network.check_media_address(current, admin_allowlist=self.private_allowlist, env_allow_private=self.allow_private, env_allowlist=self.env_allowlist, resolver=self._addresses.resolver, on_blocked_subdomain=self.on_blocked_subdomain)
+                if blocked is not None:
+                    return MediaFetchResult(state="failed", error=blocked)
+                transport = self.transport or PinnedTransport(address_check=self._check_connect_addresses, resolver=self._addresses.resolver)
+                with httpx.Client(follow_redirects=False, timeout=self.timeout, transport=transport, trust_env=False) as client, client.stream("GET", current, headers=headers) as response:
+                    if response.status_code in _REDIRECT_STATUSES and response.headers.get("location"):
+                        current = urllib.parse.urljoin(current, response.headers["location"])
+                        continue
+                    return self._result(response)
+            return MediaFetchResult(state="failed", error="too_many_redirects")
         except BlockedAddressError:
             # The address changed after check_media_address and the new one is refused (PinnedTransport).
             return MediaFetchResult(state="failed", error="blocked_address")
@@ -147,6 +146,36 @@ class MediaFetcher:
             return MediaFetchResult(state="failed", error="timeout")
         except (httpx.HTTPError, FetchError, ValueError) as exc:
             return MediaFetchResult(state="failed", error=f"request_failed:{type(exc).__name__}")
+
+    def fetch(self, url: str, *, fallback_gateways: Sequence[str] = ()) -> MediaFetchResult:
+        digest = portable.extract_hashlink_digest(url)
+        if digest is None:
+            with outbound_deadline(self.deadline):
+                return self._fetch_one(url)
+        candidates: list[str] = []
+        if url.strip().lower().startswith(("http://", "https://")):
+            candidates.append(url.strip())
+        for gw in fallback_gateways:
+            try:
+                candidates.append(portable.hashlink_gateway_url(gw, digest))
+            except ValueError:
+                continue
+        deduped = list(dict.fromkeys(candidates))[:4]
+        if not deduped:
+            return MediaFetchResult(state="failed", error="no_gateway")
+        saw_hash_mismatch = False
+        last_failure = MediaFetchResult(state="failed", error="no_gateway")
+        with outbound_deadline(self.deadline):
+            for candidate in deduped:
+                res = self._fetch_one(candidate)
+                if res.state == "stored":
+                    if portable.sha256_multibase(res.body or b"") == digest:
+                        return res
+                    saw_hash_mismatch = True
+                    last_failure = MediaFetchResult(state="failed", media_type=res.media_type, error="hash_mismatch")
+                else:
+                    last_failure = res
+        return MediaFetchResult(state="failed", error="hash_mismatch") if saw_hash_mismatch else last_failure
 
     def _result(self, response: httpx.Response) -> MediaFetchResult:
         if response.status_code != 200:
@@ -272,8 +301,13 @@ class MediaProxy:
         return entry.state == "too_large" and age >= RETRY_TOO_LARGE_SECONDS
 
     async def _fetch_and_store(self, entry: media_records.MediaEntry) -> media_records.MediaEntry | None:
+        gateways = entry.fallback_gateways
+        if gateways and getattr(self.settings, "db_file", None):
+            rejected = await asyncio.to_thread(rejected_media_urls, Path(self.settings.db_file), list(gateways))
+            gateways = tuple(gw for gw in gateways if gw not in rejected)
+        fetcher = self._fetcher()
         # The outbound thread pool, not the default executor: slow media servers cannot fill the default executor (run_outbound).
-        result = await run_outbound(lambda: self._fetcher().fetch(entry.remote_url))
+        result = await run_outbound((lambda: fetcher.fetch(entry.remote_url, fallback_gateways=gateways)) if gateways else (lambda: fetcher.fetch(entry.remote_url)))
         state = result.state
         if state == "stored":
             assert result.body is not None and result.media_type is not None

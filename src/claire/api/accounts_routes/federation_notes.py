@@ -111,7 +111,7 @@ def note_view(note: notes_store.Note, *, origin: str, reactions: dict[str, int] 
         "quote_policy": note.quote_policy, "quotes": quotes, "quote": None if note.quote_of_iri is None else {"iri": note.quote_of_iri, "state": note.quote_state},
         "id": str(note.public_id), "url": f"{origin}/ap/objects/{note.public_id}", "in_reply_to": note.in_reply_to_iri, "content": note.content_text, "summary": note.summary, "sensitive": note.sensitive, "language": note.language,
         "visibility": note.visibility, "target_kb_iri": note.target_kb_iri, "target_kb_label": target_kb_label, "direct_recipients": list(note.direct_recipients),
-        "tags": note.tags, "mentions": [m.get("handle") or m.get("iri") for m in note.mentions], "media": media, "poll": poll, "published_at": note.published_at, "updated_at": note.updated_at, "edited_at": note.edited_at, "likes": counters["like"], "announces": counters["announce"],
+        "tags": note.tags, "mentions": [m.get("handle") or m.get("iri") for m in note.mentions], "media": media, "poll": poll, "published_at": note.published_at, "updated_at": note.updated_at, "edited_at": note.edited_at, "likes": counters["like"], "announces": counters["announce"], "pinned": note.pinned_at is not None, "pinned_at": note.pinned_at,
     }
 
 
@@ -152,6 +152,8 @@ def item_extras(client: Any, account_id: int, item_ids: list[int], *, origin: st
         item_id: {
             "favourited": flag["favourited"],
             "boosted": flag["boosted"],
+            "pinned": False if item_id not in own else (own[item_id].pinned_at is not None),
+            "pinned_at": None if item_id not in own else own[item_id].pinned_at,
             "quote": _quote(item_id),
             "note": None if item_id not in own else note_view(own[item_id], origin=origin, reactions=reactions[own[item_id].public_id], quotes=quotes[own[item_id].public_id], poll_override=polls_store.compute_own_poll_tally(client, own[item_id])),
         }
@@ -166,12 +168,14 @@ def routes(ctx: AccountsContext) -> list[Route]:
         principal = request_principal(request)
         return principal.account_id if principal.scope == "owner" and principal.account_id is not None else None
 
-    def _actor(conn: Any, account_id: int, *, need_actor: bool = True) -> tuple[accounts_store.AccountStore, accounts_store.Account] | None:
-        """The account of the caller. Raises 409 ``not_actor`` when the route needs an actor (Section 5.4 rule 11, FEDERATION_GO_LIVE_DESIGN.md decision GD7)."""
+    def _actor(conn: Any, account_id: int, *, need_actor: bool = True, check_moved: bool = True) -> tuple[accounts_store.AccountStore, accounts_store.Account] | None:
+        """The account of the caller. Raises 409 ``not_actor`` or ``account_moved`` when the route requires a writable active actor (Section 5.4 rule 11, FEDERATION_GO_LIVE_DESIGN.md decision GD7)."""
         store = accounts_store.AccountStore(conn)
         account = store.get(account_id)
         if need_actor and actor_state(account) != "active":
             raise _Refused(409, "not_actor")
+        if check_moved and bool(getattr(account, "moved_locked", False)):
+            raise _Refused(409, "account_moved")
         return store, account
 
     def _local_owner(conn: Any, client: Any, object_iri: str | None) -> int | None:
@@ -365,7 +369,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 if quoted_id is not None and quoted is None:
                     raise _Refused(404, "item_not_found")
                 if quoted is not None:
-                    if quoted.visibility != "public":
+                    if quoted.visibility not in ("public", "unlisted"):
                         raise _Refused(422, "quote_not_public")
                     if _blocked(conn, federation_store.iri_host(quoted.object_iri)) or _blocked(conn, federation_store.iri_host(quoted.author_iri)):
                         raise _Refused(400, "blocked_domain")
@@ -436,6 +440,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
                             if p_note is not None:
                                 parent_vis = p_note.visibility
                                 parent_kb_iri = p_note.target_kb_iri
+                    if parent_vis == "unlisted" and visibility not in ("unlisted", "followers", "direct"):
+                        raise _Refused(422, "visibility_ceiling")
                     if parent_vis == "direct" and visibility != "direct":
                         raise _Refused(422, "visibility_ceiling")
                     if parent_vis == "followers" and visibility not in ("followers", "direct"):
@@ -532,8 +538,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     refreshed = notes_store.get_note(client, note.public_id)
                     assert refreshed is not None
                     note = refreshed
-                # The address token of the note (the permalink registry of claire.db): the ``url`` of the note comes from it (public notes only).
-                if note.visibility == "public":
+                # The address token of the note (the permalink registry of claire.db): the ``url`` of the note comes from it (public and unlisted notes).
+                if note.visibility in ("public", "unlisted"):
                     main_db_file = permalinks.database_file(conn)
                     if main_db_file is not None:
                         permalinks.ensure_note_token(main_db_file, note.public_id, account_id)
@@ -714,7 +720,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     item = notes_store.item_flags(client, account_id, [item_id]).get(item_id)
                     if item is None:
                         raise _Refused(404, "item_not_found")
-                    if name == "boost" and value and item["visibility"] != "public":
+                    if name == "boost" and value and item["visibility"] not in ("public", "unlisted"):
                         raise _Refused(403, "boost_not_public")
                     if value and (_blocked(conn, federation_store.iri_host(item["object_iri"])) or _blocked(conn, federation_store.iri_host(item["author_iri"]))):
                         raise _Refused(400, "blocked_domain")
@@ -753,7 +759,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             conn = open_db(ctx)
             client = open_client_db(ctx)
             try:
-                found = _actor(conn, account_id, need_actor=False)
+                found = _actor(conn, account_id, need_actor=False, check_moved=False)
                 if found is None:
                     return None
                 _store, account = found
@@ -863,7 +869,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         def _execute() -> tuple[int, dict[str, Any]] | None:
             conn = open_db(ctx)
             try:
-                found = _actor(conn, account_id, need_actor=False)
+                found = _actor(conn, account_id, need_actor=False, check_moved=False)
                 if found is None:
                     return None
                 when = time.time()
@@ -902,12 +908,47 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         return await _run(_execute)
 
+    def _note_pin(pinned: bool) -> Any:
+        async def handler(request: Request) -> Response:
+            account_id = _owner_account_id(request)
+            if account_id is None:
+                return not_found()
+
+            def _execute() -> tuple[int, dict[str, Any]] | None:
+                conn = open_db(ctx)
+                client = open_client_db(ctx)
+                try:
+                    found = _actor(conn, account_id)
+                    if found is None:
+                        return None
+                    note = _own_note(client, account_id, request.path_params["note_id"])
+                    try:
+                        updated = notes_store.set_note_pinned(client, account_id, note.public_id, pinned, now=time.time())
+                    except LookupError:
+                        raise _Refused(404, "note_not_found") from None
+                    except ValueError as exc:
+                        raise _Refused(422, str(exc)) from None
+                    reactions = client_store.count_object_reactions(client, [updated.public_id])[updated.public_id]
+                    quotes = quotes_store.count_approved_quotes(client, [updated.public_id])[updated.public_id]
+                    poll_override = polls_store.compute_own_poll_tally(client, updated)
+                    client.commit()
+                    return 200, {"note": note_view(updated, origin=origin, reactions=reactions, quotes=quotes, poll_override=poll_override)}
+                finally:
+                    client.close()
+                    conn.close()
+
+            return await _run(_execute)
+
+        return handler
+
     return [
         Route(FEDERATION_MENTION_SUGGESTIONS_API_PATH, mention_suggestions, methods=["GET"]),
         Route(FEDERATION_KB_TARGETS_API_PATH, kb_targets_get, methods=["GET"]),
         Route(FEDERATION_NOTES_API_PATH, notes_post, methods=["POST"]),
         Route(FEDERATION_NOTES_API_PATH + "/{note_id}", notes_patch, methods=["PATCH"]),
         Route(FEDERATION_NOTES_API_PATH + "/{note_id}", notes_delete, methods=["DELETE"]),
+        Route(FEDERATION_NOTES_API_PATH + "/{note_id}/pin", _note_pin(True), methods=["POST"]),
+        Route(FEDERATION_NOTES_API_PATH + "/{note_id}/pin", _note_pin(False), methods=["DELETE"]),
         Route(FEDERATION_TIMELINE_API_PATH + "/{item_id}/favourite", _interaction("favourite", True), methods=["POST"]),
         Route(FEDERATION_TIMELINE_API_PATH + "/{item_id}/favourite", _interaction("favourite", False), methods=["DELETE"]),
         Route(FEDERATION_TIMELINE_API_PATH + "/{item_id}/boost", _interaction("boost", True), methods=["POST"]),

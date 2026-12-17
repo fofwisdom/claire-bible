@@ -3,7 +3,7 @@
 import type { Context, FederationBuilder, RequestContext } from "@fedify/fedify";
 import { Article, LanguageString, Note, Object as ASObject, PUBLIC_COLLECTION, QuoteAuthorization, Tombstone } from "@fedify/fedify/vocab";
 import { instant, PUBLIC_ID } from "./actors.ts";
-import type { InternalApi, ObjectRecord } from "./internal_api.ts";
+import { type InternalApi, isPubliclyFetchableVisibility, type ObjectRecord } from "./internal_api.ts";
 import { buildFep22cdTranslations, buildNote, knownMentions, withNoteAttachmentMetadata } from "./notes.ts";
 import { objectCollections } from "./object_collections.ts";
 import { type ActorIdentity, buildQuoteAuthorization, quoteInteractionPolicy } from "./quotes.ts";
@@ -130,7 +130,7 @@ export function registerObjects(builder: FederationBuilder<void>, deps: ObjectBu
         const rawBuilt = buildNote(ctx, note.record, knownMentions(note.record), actor);
         const built = await withNoteAttachmentMetadata(rawBuilt, note.record.attachments, { contextLoader: ctx.contextLoader });
         const signed = built instanceof Note ? await signWithExtensionJsonLd(built, Note, didKey, ctx.contextLoader) : await signIfPortable(built, didKey, ctx.contextLoader);
-        const isPublic = note.record.visibility === "public";
+        const isPublic = isPubliclyFetchableVisibility(note.record.visibility);
         authMap.set(ctx.request, {
           isPublic,
           isPrivate: !isPublic,
@@ -173,7 +173,7 @@ export function registerObjects(builder: FederationBuilder<void>, deps: ObjectBu
       const didKey = actor?.portable_did ? await deps.didKey(result.record.actor_public_id) : null;
       const targetNote = await deps.api.note(result.record.object_public_id);
       const targetPath = targetNote?.state === "found" ? targetNote.record.portable_path : null;
-      const isPublic = targetNote === null || targetNote.state === "gone" || targetNote.record.visibility === "public";
+      const isPublic = targetNote === null || targetNote.state === "gone" || isPubliclyFetchableVisibility(targetNote.record.visibility);
       authMap.set(ctx.request, { isPublic, isPrivate: !isPublic, objectId: result.record.object_public_id });
       const built = buildQuoteAuthorization(ctx, result.record, actor, targetPath);
       return await signIfPortable(built, didKey, ctx.contextLoader);
