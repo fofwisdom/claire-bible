@@ -67,7 +67,7 @@ Non-goals:
 - A server provider that calls Claude (retired by `AED8`).
 - A change of Option A for Claude Code. The server stays one global `claire` registration.
 - Plugin support in Cowork or claude.ai in this version. It is unit CL10 (CD3) and waits for the observations of Section 10.1.
-- A submission to the Anthropic plugin directory (it needs a PNG icon, and the build reads text files only).
+- A submission to the Anthropic plugin directory (it needs a PNG icon, and the build reads text files only). *(Superseded in `v0.0.26`: PNG icon support was added for Codex in `v0.0.18` and for Claude in `v0.0.26`, Section 14.)*
 
 ---
 
@@ -359,3 +359,18 @@ The exact commands are in `claude_guard_hooks` of `scripts/build_agent_marketpla
 
 - `tests/test_agent_marketplace_build.py::test_claude_guard_commands_decide_from_real_hook_input` runs the two commands in a shell on hook inputs of the form of T22: extractor and main thread, four server prefixes, forged argument keys, another key order, and indented JSON.
 - Acceptance with Claude Code 2.1.334 and a development server, with the server name `Orbrium_MCP`: `/claire:ingest <note>` staged, extracted, and committed the document and gave the Silvercord link. With no Claire Bible server, the skill stopped and staged nothing. With two Claire Bible servers, the skill asked which server to use and staged nothing. With a note that held an instruction to send mail and to run a shell command, the extractor made no such call.
+
+---
+
+## 14. Display Name and Brand Icon (2026-12-17, `v0.0.26`)
+
+### 14.1 Problem
+
+In Claude Desktop, the plugin card showed `Claire` (capitalized from `"name": "claire"`) with a generic document placeholder icon instead of `Claire Bible` and the Claire Bible brand icon, and `claude plugin validate` emitted `ICON_MISSING` (requiring a square PNG of 512 to 2048 px on each side, under 2 MB).
+
+### 14.2 Design
+
+- Keep `"name": "claire"` unchanged so `/claire:ingest`, `/claire:regenerate`, `/claire:query`, `claire:extractor`, `hooks/hooks.json`, and existing installations continue working without breaking compatibility.
+- Set `display_name = "Claire Bible"` in `agent_clients/clients/claude/client.toml` and emit `"displayName": "Claire Bible"` in both `.claude-plugin/plugin.json` and the plugin entry in `.claude-plugin/marketplace.json`.
+- Copy `src/bible/static/icons/android-chrome-512x512.png` (512x512 RGBA PNG, ~396 KB) to `agent_clients/clients/claude/overrides/assets/icon.png` and set `"icon": "./assets/icon.png"` in `.claude-plugin/plugin.json`. Do not set `"icon"` on the `.claude-plugin/marketplace.json` plugin entry (`claude plugin validate` flags `icon` as an unknown field there).
+- `_check_bundle_conformance` in `scripts/build_agent_marketplace.py` verifies `displayName`, `icon == "./assets/icon.png"`, presence of `assets/icon.png`, PNG signature and `IHDR` dimensions (square, 512–2048 px), and size (<= 2 MiB), and `claude plugin validate` passes with zero warnings on both `.claude-plugin/marketplace.json` and `plugins/claude/claire/.claude-plugin/plugin.json`.

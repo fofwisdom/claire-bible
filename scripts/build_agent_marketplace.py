@@ -79,6 +79,10 @@ CODEX_SKILL_ICON_SMALL = "assets/icon-small.svg"
 CODEX_SKILL_ICON_LARGE = "assets/icon-large.png"
 CODEX_PLUGIN_COMPOSER_ICON = "assets/icon.png"
 CODEX_PLUGIN_LOGO = "assets/logo.png"
+CLAUDE_PLUGIN_ICON = "assets/icon.png"
+CLAUDE_ICON_MIN_PX = 512
+CLAUDE_ICON_MAX_PX = 2048
+CLAUDE_ICON_MAX_BYTES = 2 * 1024 * 1024
 BINARY_ASSET_SUFFIXES: frozenset[str] = frozenset({".png"})
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 CLAUDE_SKILL_TOOL_RE = re.compile(r"^Skill\(([a-z0-9][a-z0-9-]*:[a-z0-9][a-z0-9-]*)\)$")
@@ -263,7 +267,7 @@ def _validate_client_meta(client_dir: Path) -> dict[str, Any]:
         if not isinstance(prompts_raw, list) or not (1 <= len(prompts_raw) <= 3) or not all(isinstance(p, str) and p.strip() for p in prompts_raw):
             raise BuildValidationError(f"{ctx}: suggested_prompts must be a list of 1 to 3 non-empty strings")
         suggested_prompts = [p.strip() for p in prompts_raw]
-    elif target == "codex":
+    elif target in ("claude", "codex"):
         raw_display = raw.get("display_name")
         display_name = raw_display.strip() if isinstance(raw_display, str) and raw_display.strip() else name
     return {
@@ -580,6 +584,27 @@ def _check_bundle_conformance(
             elif skill_dir_name in user_skills:
                 if is_forked or keys.get("user-invocable") == "false":
                     raise BuildValidationError(f"{repo_rel}: user-facing skill must not set context: fork or user-invocable: false")
+
+    if ".claude-plugin/plugin.json" in bundle_files:
+        try:
+            claude_manifest = json.loads(bundle_files[".claude-plugin/plugin.json"].decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise BuildValidationError(f"{plugin_rel_root}/.claude-plugin/plugin.json: invalid JSON: {exc}") from exc
+        if not isinstance(claude_manifest, dict) or not str(claude_manifest.get("displayName") or "").strip():
+            raise BuildValidationError(f"{plugin_rel_root}/.claude-plugin/plugin.json: displayName must not be empty")
+        if claude_manifest.get("icon") != f"./{CLAUDE_PLUGIN_ICON}":
+            raise BuildValidationError(f"{plugin_rel_root}/.claude-plugin/plugin.json: icon must be './{CLAUDE_PLUGIN_ICON}'")
+        if CLAUDE_PLUGIN_ICON not in bundle_files:
+            raise BuildValidationError(f"{plugin_rel_root}: missing {CLAUDE_PLUGIN_ICON}")
+        icon_bytes = bundle_files[CLAUDE_PLUGIN_ICON]
+        if not icon_bytes.startswith(PNG_SIGNATURE) or len(icon_bytes) < 24 or icon_bytes[12:16] != b"IHDR":
+            raise BuildValidationError(f"{plugin_rel_root}/{CLAUDE_PLUGIN_ICON}: must be a valid PNG file with an IHDR header")
+        if len(icon_bytes) > CLAUDE_ICON_MAX_BYTES:
+            raise BuildValidationError(f"{plugin_rel_root}/{CLAUDE_PLUGIN_ICON}: icon size {len(icon_bytes)} exceeds maximum {CLAUDE_ICON_MAX_BYTES} bytes")
+        width = int.from_bytes(icon_bytes[16:20], "big")
+        height = int.from_bytes(icon_bytes[20:24], "big")
+        if width != height or not (CLAUDE_ICON_MIN_PX <= width <= CLAUDE_ICON_MAX_PX):
+            raise BuildValidationError(f"{plugin_rel_root}/{CLAUDE_PLUGIN_ICON}: icon must be a square PNG between {CLAUDE_ICON_MIN_PX}x{CLAUDE_ICON_MIN_PX} and {CLAUDE_ICON_MAX_PX}x{CLAUDE_ICON_MAX_PX} px (got {width}x{height})")
 
     if ".codex-plugin/plugin.json" in bundle_files:
         try:
@@ -1095,10 +1120,13 @@ def build_marketplace(source_dir: Path, *, mcp_tools_file: Path | None = None) -
             plugin_bundle_files["rules/AGENTS.md"] = _normalize_text(_render_template(agents_md_tmpl, replacements))
 
         if target == "claude":
+            claude_display_name = client["display_name"] or client["name"]
             plugin_manifest = {
                 "name": plugin_name,
+                "displayName": claude_display_name,
                 "version": client["version"],
                 "description": client["description"],
+                "icon": f"./{CLAUDE_PLUGIN_ICON}",
                 "author": {"name": market["owner_name"]},
                 "repository": f"https://github.com/{market['repo']}",
                 "license": client["license"],
@@ -1107,6 +1135,7 @@ def build_marketplace(source_dir: Path, *, mcp_tools_file: Path | None = None) -
             plugin_bundle_files[".claude-plugin/plugin.json"] = _json_bytes(plugin_manifest)
             claude_marketplace_plugins.append({
                 "name": plugin_name,
+                "displayName": claude_display_name,
                 "source": f"./{plugin_rel_root}",
                 "description": client["description"],
                 "version": client["version"],
