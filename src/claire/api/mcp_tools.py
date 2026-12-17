@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from contextvars import ContextVar
 from pathlib import Path
+import re
 import sqlite3
 import time
 from typing import Any
@@ -223,7 +224,7 @@ _MCP_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "name": "extract_stage",
         "domain": "extract",
         "title": "Stage Source or Document File",
-        "description": "Stage a URL, plain text note, or base64 document file in the personal knowledge base, or re-open an existing document_id for re-extraction (force=True, optional refetch=True), with zero server LLM calls (scope write). renditions: additional renditions besides the standard rendition (\"concise\", \"academic\"); extract_read then gives their prompts in rendition_prompts.",
+        "description": "Stage exactly one original source (one URL, one plain text note, or one base64 document file) in the personal knowledge base, or re-open an existing document_id for re-extraction (force=True, optional refetch=True), with zero server LLM calls (scope write). Never fetch URLs client-side or pre-merge/concatenate multiple URLs or files into a synthetic HTML or text file; stage each source separately so per-source provenance is preserved and graph linking plus reversible server-proposed document merge (duplicate or compilation only) work properly. renditions: additional renditions besides the standard rendition (\"concise\", \"academic\"); extract_read then gives their prompts in rendition_prompts.",
         "read_only": False,
         "scope": "write",
         "annotations": _OPEN_WRITE_ANNOTATIONS,
@@ -944,6 +945,97 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
             return {"model_field": "empty"}
         return {"model_field": "set", "submitted_model": str(value).strip()[:200]}
 
+    _SAFE_FILE_EXT_RE = re.compile(r"^\.[a-z0-9]{1,15}$")
+
+    def _safe_file_ext(raw_filename: Any) -> str | None:
+        if raw_filename is None:
+            return None
+        text = str(raw_filename).strip()
+        if not text:
+            return None
+        suffix = Path(text).suffix.lower()
+        return suffix if _SAFE_FILE_EXT_RE.fullmatch(suffix) else None
+
+    def _approx_base64_bytes(encoded: str | None) -> int | None:
+        if not encoded:
+            return None
+        compact = "".join(str(encoded).split())
+        if not compact:
+            return None
+        pad = 2 if compact.endswith("==") else (1 if compact.endswith("=") else 0)
+        return max(0, (len(compact) * 3) // 4 - pad)
+
+    def _classify_stage_error(message: Any) -> str:
+        text = str(message or "").lower()
+        if "tombstoned" in text:
+            return "tombstoned"
+        if "unsupported file type" in text:
+            return "unsupported_file_type"
+        if "exceeds limit" in text or "exceeds size limit" in text or "too large" in text:
+            return "file_too_large"
+        if "empty" in text or "빈약" in text or "no extractable" in text:
+            return "empty_content"
+        if "youtube" in text and "playlist" in text:
+            return "youtube_playlist"
+        if "private" in text or "ssrf" in text or "refused address" in text or "blocked" in text:
+            return "ssrf_blocked"
+        if "timed out" in text or "timeout" in text:
+            return "fetch_timeout"
+        if "http " in text or "status " in text or "status=" in text:
+            return "http_error"
+        return "other"
+
+    def _submitted_payload_facts(payload: Any) -> dict[str, Any]:
+        """Safe structural counts and model metadata from ``extract_submit`` payload."""
+        facts = _submitted_model_facts(payload)
+        if not isinstance(payload, dict):
+            return facts
+        schema_version = payload.get("schema_version")
+        if isinstance(schema_version, str) and schema_version.strip():
+            facts["schema_version"] = schema_version.strip()[:40]
+        entities = payload.get("entities")
+        if isinstance(entities, list):
+            facts["entities_submitted"] = len(entities)
+        relations = payload.get("relations")
+        if isinstance(relations, list):
+            facts["relations_submitted"] = len(relations)
+        detail_text = payload.get("detail")
+        if isinstance(detail_text, str):
+            facts["detail_chars"] = len(detail_text)
+        renditions_map = payload.get("renditions")
+        if isinstance(renditions_map, dict) and renditions_map:
+            facts["renditions_submitted"] = sorted(str(k) for k in renditions_map.keys())[:10]
+        judgements_map = payload.get("judgements")
+        if isinstance(judgements_map, dict) and judgements_map:
+            facts["judgements_submitted"] = len(judgements_map)
+        return facts
+
+    def _record_stage_rejection(
+        *,
+        kb_id: int,
+        document_id: str | None,
+        error_code: str,
+        mode: str,
+        extra_detail: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        detail: dict[str, Any] = {"ok": False, "error": error_code, "mode": mode}
+        if extra_detail:
+            detail.update(extra_detail)
+        record_mcp_telemetry(
+            getattr(s, "data_dir", "data"),
+            client_id=_telemetry_client_id(),
+            call_type="tool_call",
+            tool_name="extract_stage",
+            duration_ms=0,
+            status="ERROR",
+            error_message=error_code,
+            response_bytes=0,
+            kb_id=kb_id,
+            document_id=document_id,
+            detail=detail,
+        )
+        return detail
+
     def _trail_detail(trail: tuple[int, str | None, dict[str, Any]], res: Any) -> tuple[int, str | None, dict[str, Any]]:
         """The trail columns of an extraction call: the facts of the request and the result codes of the answer. No source text, no summary, no token."""
         kb_id, document_id, facts = trail
@@ -953,9 +1045,32 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
                 document_id = res["document_id"]
             if "ok" in res:
                 detail["ok"] = bool(res.get("ok"))
-            for key in ("error", "extraction_status", "committed", "duplicate"):
+            for key in ("error", "extraction_status", "committed", "duplicate", "source_type", "updated", "has_more"):
                 if key in res and isinstance(res[key], (str, bool)):
                     detail[key] = res[key]
+            for key in ("raw_chars", "returned_chars", "total_chars", "entities_created", "entities_linked", "relations_added", "count"):
+                val = res.get(key)
+                if isinstance(val, int) and not isinstance(val, bool):
+                    detail[key] = val
+            dropped = res.get("relations_dropped")
+            if isinstance(dropped, list):
+                detail["relations_dropped"] = len(dropped)
+            elif isinstance(dropped, int) and not isinstance(dropped, bool):
+                detail["relations_dropped"] = dropped
+            if res.get("error") == "stage_failed":
+                detail["stage_error_class"] = _classify_stage_error(res.get("message"))
+            jreqs = res.get("judgement_requests")
+            if isinstance(jreqs, list):
+                detail["judgement_requests_total"] = len(jreqs)
+                detail["judgement_requests_open"] = sum(
+                    1 for item in jreqs if isinstance(item, dict) and item.get("status") == "open"
+                )
+            judgements_res = res.get("judgements")
+            if isinstance(judgements_res, dict):
+                if isinstance(judgements_res.get("answered"), list):
+                    detail["judgements_answered"] = len(judgements_res["answered"])
+                if isinstance(judgements_res.get("unanswered"), list):
+                    detail["judgements_unanswered"] = len(judgements_res["unanswered"])
             for key in ("warnings", "errors"):
                 items = res.get(key)
                 if isinstance(items, list):
@@ -1311,7 +1426,15 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
         assert tid is not None
         conn = _conn(tid)
         try:
-            return _timed_call("doc_get", doc_get_impl, conn, document_id, kb_id=tid, include_hidden=_sees_hidden(tid))
+            return _timed_call(
+                "doc_get",
+                doc_get_impl,
+                conn,
+                document_id,
+                kb_id=tid,
+                include_hidden=_sees_hidden(tid),
+                trail=(tid, _trail_document_id(document_id), {}),
+            )
         finally:
             conn.close()
 
@@ -1510,7 +1633,7 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
         renditions: list[str] | None = None,
         kb: str | int | None = None,
     ) -> dict[str, Any]:
-        """Stage a URL, plain text note, or base64 document file in the personal knowledge base, or re-open an existing document_id for re-extraction (scope write). ``renditions`` selects additional renditions (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.3 rule 1)."""
+        """Stage one original URL, plain text note, or base64 document file in the personal knowledge base, or re-open an existing document_id for re-extraction (scope write). Never pre-merge multiple sources client-side; stage each source individually. ``renditions`` selects additional renditions (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.3 rule 1)."""
         scope_err = require_mcp_write_scope()
         if scope_err is not None:
             return scope_err
@@ -1522,15 +1645,20 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
         if rate_err is not None:
             return rate_err
 
+        raw_doc_id = _trail_document_id(document_id)
+        raw_file_ext = _safe_file_ext(filename)
         if not isinstance(force, bool):
+            _record_stage_rejection(kb_id=personal_id, document_id=raw_doc_id, error_code="invalid_force", mode="unknown")
             return {"ok": False, "error": "invalid_force", "message": "force must be a boolean."}
         if not isinstance(refetch, bool):
+            _record_stage_rejection(kb_id=personal_id, document_id=raw_doc_id, error_code="invalid_refetch", mode="unknown")
             return {"ok": False, "error": "invalid_refetch", "message": "refetch must be a boolean."}
         from ..ingest.renditions import parse_rendition_selection
 
         try:
             wanted_renditions = parse_rendition_selection([] if renditions is None else renditions)
         except ValueError:
+            _record_stage_rejection(kb_id=personal_id, document_id=raw_doc_id, error_code="invalid_renditions", mode="unknown")
             return {"ok": False, "error": "invalid_renditions", "message": "renditions must be a list of distinct values of 'concise' and 'academic'."}
 
         clean_url = str(url).strip() if url is not None and str(url).strip() else None
@@ -1542,14 +1670,24 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
 
         mode_count = sum(bool(flag) for flag in (clean_url, clean_text, has_file, clean_doc_id))
         if mode_count == 0:
+            _record_stage_rejection(kb_id=personal_id, document_id=None, error_code="source_required", mode="none")
             return {"ok": False, "error": "source_required", "message": "Provide exactly one of url, text, filename with content_base64, or document_id."}
         if mode_count > 1:
+            extra_rej: dict[str, Any] = {}
+            if raw_file_ext is not None:
+                extra_rej["file_ext"] = raw_file_ext
+            _record_stage_rejection(kb_id=personal_id, document_id=_trail_document_id(clean_doc_id), error_code="ambiguous_source", mode="ambiguous", extra_detail=extra_rej)
             return {"ok": False, "error": "ambiguous_source", "message": "Provide only one of url, text, filename with content_base64, or document_id."}
+        inferred_mode = "document" if clean_doc_id is not None else ("file" if has_file else ("url" if clean_url is not None else "text"))
         if refetch and clean_doc_id is None:
+            _record_stage_rejection(kb_id=personal_id, document_id=None, error_code="invalid_refetch", mode=inferred_mode)
             return {"ok": False, "error": "invalid_refetch", "message": "refetch=True requires document_id."}
         if has_file and (clean_filename is None or clean_b64 is None):
+            extra_rej = {"file_ext": raw_file_ext} if raw_file_ext is not None else {}
+            _record_stage_rejection(kb_id=personal_id, document_id=None, error_code="invalid_file_input", mode="file", extra_detail=extra_rej)
             return {"ok": False, "error": "invalid_file_input", "message": "Both filename and content_base64 are required for file staging."}
         if clean_url is not None and not clean_url.startswith(("http://", "https://")):
+            _record_stage_rejection(kb_id=personal_id, document_id=None, error_code="invalid_url", mode="url")
             return {"ok": False, "error": "invalid_url", "message": "url must start with http:// or https://."}
 
         from ..ingest import client_extraction as ce
@@ -1619,8 +1757,24 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
             finally:
                 conn.close()
 
-        stage_mode = "document" if clean_doc_id is not None else ("file" if has_file else ("url" if clean_url is not None else "text"))
-        return _timed_call("extract_stage", _work, trail=(personal_id, _trail_document_id(clean_doc_id), {"mode": stage_mode, "force": force, "refetch": refetch}))
+        stage_mode = inferred_mode
+        stage_facts: dict[str, Any] = {
+            "mode": stage_mode,
+            "force": force,
+            "refetch": refetch,
+            "full_content": bool(full_content),
+        }
+        if wanted_renditions:
+            stage_facts["renditions"] = list(wanted_renditions)
+        if has_file:
+            if raw_file_ext is not None:
+                stage_facts["file_ext"] = raw_file_ext
+            approx_bytes = _approx_base64_bytes(clean_b64)
+            if approx_bytes is not None:
+                stage_facts["input_bytes"] = approx_bytes
+        elif stage_mode == "text" and clean_text:
+            stage_facts["input_chars"] = len(clean_text)
+        return _timed_call("extract_stage", _work, trail=(personal_id, _trail_document_id(clean_doc_id), stage_facts))
 
     @mcp.tool(**_tool_kwargs("extract_queue"))
     async def extract_queue(status: str | None = "pending", limit: int = 50, kb: str | int | None = None) -> dict[str, Any]:
@@ -1643,7 +1797,7 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
             finally:
                 conn.close()
 
-        return _timed_call("extract_queue", _work)
+        return _timed_call("extract_queue", _work, trail=(personal_id, None, {"status": status, "limit": limit}))
 
     @mcp.tool(**_tool_kwargs("extract_claim"))
     async def extract_claim(
@@ -1752,7 +1906,14 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
             finally:
                 conn.close()
 
-        return _timed_call("extract_read", _work, trail=(personal_id, _trail_document_id(document_id), {}))
+        read_facts: dict[str, Any] = {"offset": offset, "full_content": bool(full_content)}
+        if limit is not None:
+            read_facts["limit"] = limit
+        if line_offset is not None:
+            read_facts["line_offset"] = line_offset
+        if line_limit is not None:
+            read_facts["line_limit"] = line_limit
+        return _timed_call("extract_read", _work, trail=(personal_id, _trail_document_id(document_id), read_facts))
 
     @mcp.tool(**_tool_kwargs("extract_submit"))
     async def extract_submit(
@@ -1802,7 +1963,7 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
             except ce.ClientExtractionError as exc:
                 return exc.to_response_dict()
 
-        return _timed_call("extract_submit", _work, trail=(personal_id, _trail_document_id(document_id), {"dry_run": bool(dry_run), **_submitted_model_facts(payload)}))
+        return _timed_call("extract_submit", _work, trail=(personal_id, _trail_document_id(document_id), {"dry_run": bool(dry_run), **_submitted_payload_facts(payload)}))
 
     port = getattr(s, "inject_port", 8765)
     hosts = {"localhost", "127.0.0.1", f"localhost:{port}", f"127.0.0.1:{port}"}

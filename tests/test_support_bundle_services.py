@@ -619,3 +619,73 @@ def test_support_bundle_collect_auth_idp_reports_safe_oauth_and_oidc_counts(tmp_
     report, warnings = services.collect_auth_idp(stub, now=now)
     assert warnings == []
     assert report == auth_idp
+
+
+def test_collect_document_merge_and_server_bundle_member(tmp_path: Path) -> None:
+    from claire.ops import support_bundle_services as services
+    from claire.store.telemetry import record_document_merge_telemetry
+
+    now = time.time()
+    db_file = tmp_path / "claire.db"
+    conn = dbm.connect(db_file)
+    try:
+        dbm.init_db(conn)
+        conn.execute(
+            "INSERT INTO documents (id, kb_id, url, canonical_url, title, source_type, raw_text, content_hash, fetched_at, extraction_status) VALUES ('d1', 0, 'https://a.example/1', 'https://a.example/1', 'Doc 1', 'web', 'alpha', 'h1', ?, 'extracted')",
+            (now,),
+        )
+        conn.execute(
+            "INSERT INTO documents (id, kb_id, url, canonical_url, title, source_type, raw_text, content_hash, fetched_at, extraction_status) VALUES ('d2', 0, 'https://a.example/2', 'https://a.example/2', 'Doc 2', 'web', 'alpha', 'h2', ?, 'extracted')",
+            (now,),
+        )
+        conn.execute(
+            "INSERT INTO document_merge_candidates (kb_id, set_key, member_ids, signals, status, created_at, updated_at) VALUES (0, 'sk1', '[\"d1\",\"d2\"]', '[\"url\"]', 'open', ?, ?)",
+            (now, now),
+        )
+        conn.execute(
+            "INSERT INTO document_merge_proposals (kb_id, candidate_id, kind, member_ids, member_content_hashes, judgement, status, created_at) VALUES (0, 1, 'duplicate', '[\"d1\",\"d2\"]', '{\"d1\":\"h1\",\"d2\":\"h2\"}', '{}', 'applied', ?)",
+            (now,),
+        )
+        conn.execute(
+            "INSERT INTO document_merges (kb_id, kind, proposal_id, representative_document_id, applied_at, applied_by) VALUES (0, 'duplicate', 1, 'd1', ?, 1)",
+            (now,),
+        )
+        conn.execute(
+            "INSERT INTO document_merge_runs (trigger, kb_scope, status, consecutive_errors, started_at, finished_at) VALUES ('manual', 'all', 'done', 0, ?, ?)",
+            (now - 5, now),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO server_settings (key, value, updated_at, updated_by) VALUES ('document_merge.sweep_enabled', '0', ?, 1)",
+            (now,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    record_document_merge_telemetry(
+        tmp_path,
+        kb_id=0,
+        candidate_id=1,
+        provider="gemini",
+        model="gemini-3.1-flash-lite",
+        status="valid",
+        relation="duplicate",
+        confidence=0.95,
+        latency_ms=120,
+    )
+
+    stub: Any = StubSettings(db_file=db_file, data_dir=tmp_path)
+    report, warnings = services.collect_document_merge(stub, since=now - 3600)
+    assert warnings == []
+    assert report["candidates"]["total"] == 1
+    assert report["proposals"]["total"] == 1
+    assert report["merges"] == {"open_total": 1, "open_by_kind": {"duplicate": 1}, "split_total": 0}
+    assert report["exclusions_total"] == 0
+    assert len(report["recent_runs"]) == 1 and report["recent_runs"][0]["status"] == "done"
+    assert report["settings"]["document_merge.sweep_enabled"] == 0
+    assert report["telemetry_calls"] == {"total_in_period": 1, "by_status": {"valid": 1}, "by_relation": {"duplicate": 1}, "by_failure_reason": {}}
+
+    info = create_support_bundle(stub, days=1, now_epoch=now)
+    members = _members(info.filepath)
+    assert "pipeline/document_merge.json" in members
+    assert json.loads(members["pipeline/document_merge.json"]) == report

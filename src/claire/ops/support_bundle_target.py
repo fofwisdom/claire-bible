@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 from dataclasses import dataclass
@@ -29,6 +30,38 @@ MAX_TASKS = 100
 PENDING_TASK_SECONDS = 600.0
 # The keys of ``meta.client_extraction`` that a bundle copies. ``expected_content_hash`` is a hash of the source and not a secret.
 _PROVENANCE_KEYS = ("extraction_origin", "client_id", "oauth_client_id", "model", "schema_version", "prompt_version", "prompt_template", "template_version", "expected_content_hash", "committed_at")
+_SAFE_FILE_EXT_RE = re.compile(r"^\.[a-z0-9]{1,15}$")
+
+
+def _safe_file_ext(raw_name: Any) -> str | None:
+    if raw_name is None:
+        return None
+    text = str(raw_name).strip()
+    if not text:
+        return None
+    suffix = Path(text).suffix.lower()
+    return suffix if _SAFE_FILE_EXT_RE.fullmatch(suffix) else None
+
+
+def _safe_int(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _document_merge_info(conn: sqlite3.Connection, *, kb_id: int, document_id: str) -> dict[str, Any] | None:
+    tables = _tables(conn)
+    if not {"document_merge_state", "document_merges"} <= tables:
+        return None
+    row = conn.execute(
+        "SELECT s.merge_id, m.kind, s.role FROM document_merge_state s JOIN document_merges m ON m.id = s.merge_id WHERE s.document_id=? AND s.kb_id=?",
+        (document_id, int(kb_id)),
+    ).fetchone()
+    if row is None:
+        return None
+    member_count = 0
+    if "document_merge_members" in tables:
+        cnt = conn.execute("SELECT COUNT(*) FROM document_merge_members WHERE merge_id=?", (int(row[0]),)).fetchone()
+        member_count = int(cnt[0]) if cnt else 0
+    return {"merge_id": int(row[0]), "kind": str(row[1]), "role": str(row[2]), "member_count": member_count}
 
 
 class SupportTargetNotFound(ValueError):
@@ -260,13 +293,27 @@ def _document_findings(document: dict[str, Any], extractions: list[dict[str, Any
         findings.append(_finding("MCP_TRAIL_ABSENT", "No MCP call of this document is recorded (the calls are older than the trail columns, or older than the telemetry retention)."))
     if document.get("extraction_status") == "pending" and document.get("lease_expires_at") is None:
         findings.append(_finding("PENDING_WITHOUT_CLAIM", "The document waits for extraction and no client holds a claim."))
+    commit_indices = [
+        i
+        for i, c in enumerate(calls)
+        if c.get("tool") == "extract_submit" and c["detail"].get("dry_run") is False and c["detail"].get("committed") is True
+    ]
+    if commit_indices:
+        latest_commit_idx = commit_indices[-1]
+        reads_before_commit = [
+            c
+            for c in calls[:latest_commit_idx]
+            if c.get("tool") == "extract_read" and "has_more" in c["detail"]
+        ]
+        if reads_before_commit and reads_before_commit[-1]["detail"].get("has_more") is True:
+            findings.append(_finding("INCOMPLETE_SOURCE_READ", "The latest extraction committed while the last extract_read still had has_more=true."))
     return findings
 
 
 def document_trail(settings: Any, conn: sqlite3.Connection, *, kb_id: int, document_id: str) -> dict[str, Any]:
     """The extraction trail of one document (see the module text). ``conn`` is a read connection of ``claire.db``."""
     row = conn.execute(
-        "SELECT id, kb_id, extraction_status, claimed_by_client_id, lease_expires_at, raw_chars, fetched_at, hidden, meta FROM documents WHERE id=? AND kb_id=?",
+        "SELECT id, kb_id, extraction_status, claimed_by_client_id, lease_expires_at, raw_chars, fetched_at, hidden, meta, url, source_type FROM documents WHERE id=? AND kb_id=?",
         (document_id, int(kb_id)),
     ).fetchone()
     if row is None:
@@ -275,15 +322,31 @@ def document_trail(settings: Any, conn: sqlite3.Connection, *, kb_id: int, docum
         meta = json.loads(row[8] or "{}")
     except ValueError:
         meta = {}
-    provenance_raw = meta.get("client_extraction") if isinstance(meta, dict) else None
+    if not isinstance(meta, dict):
+        meta = {}
+    provenance_raw = meta.get("client_extraction")
     provenance = {k: provenance_raw.get(k) for k in _PROVENANCE_KEYS if k in provenance_raw} if isinstance(provenance_raw, dict) else None
     if provenance and provenance.get("committed_at") is not None:
         provenance["committed_at"] = _iso(provenance["committed_at"])
+    extra_sources = meta.get("extra_sources")
+    file_format = meta.get("file_format") if isinstance(meta.get("file_format"), str) else None
+    composite_kind = meta.get("composite_kind") if isinstance(meta.get("composite_kind"), str) else None
     document = {
         "id": str(row[0]),
         "link": _address(settings, permalinks.token_of(conn, "document", str(row[0]))),
+        "source_type": str(row[10]) if row[10] is not None else None,
+        "has_url": bool(row[9] and str(row[9]).strip()),
+        "file_format": file_format,
+        "file_ext": _safe_file_ext(meta.get("original_filename") or meta.get("file_name")),
+        "byte_length": _safe_int(meta.get("byte_length")),
+        "orig_chars": _safe_int(meta.get("orig_chars")),
+        "raw_truncated": bool(meta.get("raw_truncated")),
+        "extra_sources_count": len(extra_sources) if isinstance(extra_sources, list) else 0,
+        "composite_ingest": bool(meta.get("composite_ingest")),
+        "composite_kind": composite_kind,
+        "merge": _document_merge_info(conn, kb_id=int(kb_id), document_id=str(row[0])),
         "extraction_status": row[2],
-        "extraction_origin": meta.get("extraction_origin") if isinstance(meta, dict) else None,
+        "extraction_origin": meta.get("extraction_origin"),
         "claimed_by_client_id": row[3],
         "lease_expires_at": _iso(row[4]),
         "raw_chars": row[5],

@@ -422,6 +422,56 @@ def test_administrator_makes_and_lists_server_bundles_on_the_same_page(env):
     assert c.request("GET", "/account/bundles", session=env.sa).status_code == 404
 
 
+def test_document_trail_provenance_and_incomplete_source_read(env):
+    from claire.store import permalinks
+    from claire.store.telemetry import record_mcp_telemetry
+
+    conn = dbm.connect_existing(env.settings.db_file)
+    try:
+        meta = {
+            "file_name": "secret-upload-name.html",
+            "file_format": "html",
+            "byte_length": 4096,
+            "orig_chars": 2500,
+            "raw_truncated": False,
+            "extra_sources": [{"url": "https://private.example/a"}],
+            "composite_ingest": True,
+            "composite_kind": "attachment_with_link",
+        }
+        conn.execute(
+            "UPDATE documents SET source_type='file', url=NULL, meta=? WHERE id='alpha-d1' AND kb_id=?",
+            (json.dumps(meta), env.theme_a),
+        )
+        token = permalinks.ensure_document(conn, "alpha-d1", env.theme_a)
+        conn.commit()
+    finally:
+        conn.close()
+
+    record_mcp_telemetry(env.settings.data_dir, client_id="oauth:claire_mcp_x", tool_name="extract_read", kb_id=env.theme_a, document_id="alpha-d1", detail={"offset": 0, "returned_chars": 1000, "total_chars": 2500, "has_more": True})
+    record_mcp_telemetry(env.settings.data_dir, client_id="oauth:claire_mcp_x", tool_name="extract_submit", kb_id=env.theme_a, document_id="alpha-d1", detail={"dry_run": False, "committed": True, "model_field": "set", "submitted_model": "gpt-6"})
+
+    link = f"{PUBLIC_URL}/silvercord/{token}"
+    r = env.client.request("POST", "/api/support/bundles", session=env.sa, json={"scope": "account", "days": 1, "target": link})
+    assert r.status_code == 200, r.text
+    files = _bundle_files(env.client, r.json()["bundle"]["link"])
+    raw_trail = next(v for k, v in files.items() if k.endswith("tracked_document/extraction_trail.json"))
+    assert b"secret-upload-name" not in raw_trail
+    assert b"https://private.example" not in raw_trail
+    trail = json.loads(raw_trail)
+    doc = trail["document"]
+    assert doc["source_type"] == "file"
+    assert doc["has_url"] is False
+    assert doc["file_format"] == "html"
+    assert doc["file_ext"] == ".html"
+    assert doc["byte_length"] == 4096
+    assert doc["orig_chars"] == 2500
+    assert doc["extra_sources_count"] == 1
+    assert doc["composite_ingest"] is True
+    assert doc["composite_kind"] == "attachment_with_link"
+    assert doc["merge"] is None
+    assert "INCOMPLETE_SOURCE_READ" in {f["code"] for f in trail["findings"]}
+
+
 # --- 데이터 번들 -----------------------------------------------------------------------------------
 
 

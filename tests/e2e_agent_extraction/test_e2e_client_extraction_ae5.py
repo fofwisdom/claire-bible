@@ -230,8 +230,26 @@ def test_e2e_mcp_oauth_client_extraction_full_lifecycle_and_guards(claire_factor
     personal_kb = km.get_kb_by_number(int(env.alice.personal_kb_number))
     trail = query_mcp_trail(env.settings.data_dir, kb_id=personal_kb.id, document_id=doc_id)
     submits = [r for r in trail if r["tool_name"] == "extract_submit"]
-    assert {"extract_claim", "extract_read", "extract_submit"} <= {r["tool_name"] for r in trail}
-    assert submits[-1]["detail"] == {"dry_run": False, "model_field": "set", "submitted_model": "gemini-3.8-flash", "ok": True, "committed": True, "extraction_status": "extracted", "recorded_model": "gemini-3.8-flash"}
+    assert {"extract_claim", "extract_read", "extract_submit", "doc_get"} <= {r["tool_name"] for r in trail}
+    commit_detail = submits[-1]["detail"]
+    for key, expected in {
+        "dry_run": False,
+        "model_field": "set",
+        "submitted_model": "gemini-3.8-flash",
+        "schema_version": "agent-extract-v4",
+        "ok": True,
+        "committed": True,
+        "extraction_status": "extracted",
+        "recorded_model": "gemini-3.8-flash",
+    }.items():
+        assert commit_detail[key] == expected
+    assert isinstance(commit_detail.get("entities_submitted"), int) and commit_detail["entities_submitted"] >= 1
+    assert isinstance(commit_detail.get("relations_submitted"), int)
+    assert isinstance(commit_detail.get("detail_chars"), int) and commit_detail["detail_chars"] > 0
+    assert isinstance(commit_detail.get("entities_created"), int)
+    assert isinstance(commit_detail.get("entities_linked"), int)
+    assert isinstance(commit_detail.get("relations_added"), int)
+    assert isinstance(commit_detail.get("relations_dropped"), int)
     assert any(r["detail"].get("dry_run") is True and r["detail"].get("ok") is False and r["detail"].get("errors") for r in submits)
 
     # 10. A support bundle from the Silvercord link of the document has the extraction trail: the stored model, the agent client name, and the MCP calls.
@@ -251,6 +269,11 @@ def test_e2e_mcp_oauth_client_extraction_full_lifecycle_and_guards(claire_factor
     trail_member = json.loads(members["tracked_document/extraction_trail.json"])
     assert trail_member["extractions"][0]["model"] == "gemini-3.8-flash" and trail_member["extractions"][0]["oauth_client_name"] == "Antigravity Agent E2E"
     assert trail_member["item_view"]["model_badge"] == "gemini-3.8-flash"
+    assert trail_member["document"]["source_type"] == "text"
+    assert trail_member["document"]["has_url"] is False
+    assert trail_member["document"]["extra_sources_count"] == 0
+    assert trail_member["document"]["composite_ingest"] is False
+    assert trail_member["document"]["merge"] is None
     assert [c["detail"].get("submitted_model") for c in trail_member["mcp_calls"] if c["tool"] == "extract_submit"][-1] == "gemini-3.8-flash"
     assert not {f["code"] for f in trail_member["findings"]} & {"EXTRACTION_MODEL_MISSING", "SUBMIT_WITHOUT_MODEL"}
     assert "Claire는" not in members["tracked_document/extraction_trail.json"].decode("utf-8")

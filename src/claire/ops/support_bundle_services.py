@@ -14,6 +14,7 @@ Archive members (see docs/implementation/TELEMETRY.md Section 3.3):
 | ``accounts/auth_db.json`` | ``collect_auth_db`` |
 | ``pipeline/worker_queues.json`` | ``collect_worker_queues`` |
 | ``pipeline/shared_kb.json`` | ``collect_shared_kb`` |
+| ``pipeline/document_merge.json`` | ``collect_document_merge`` |
 | ``notifications/summary.json`` | ``support_bundle_notifications.collect_notifications`` |
 
 Each function returns ``(report, warnings)``. A missing database or table is a value in the report (``absent``), not an error.
@@ -33,6 +34,7 @@ __all__ = [
     "collect_auth_db",
     "collect_auth_idp",
     "collect_client_db",
+    "collect_document_merge",
     "collect_runtime_config",
     "collect_server_federation",
     "collect_services",
@@ -348,6 +350,119 @@ def collect_shared_kb(settings: Any, *, since: float) -> tuple[dict[str, Any], l
             _guard(report, table, warnings, code, _one)
     finally:
         conn.close()
+    return report, warnings
+
+
+def collect_document_merge(settings: Any, *, since: float) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Document merge candidates, proposals, open/split merges, exclusions, runs, settings, and merge telemetry."""
+    from ..core.timefmt import utc_text
+    from ..store.telemetry import get_telemetry_db_path, query_document_merge_telemetry
+
+    def _iso(value: Any) -> str | None:
+        if value is None:
+            return None
+        try:
+            return utc_text(float(value))
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    warnings: list[dict[str, Any]] = []
+    report: dict[str, Any] = {}
+    conn = _open_report(Path(settings.db_file), report, warnings, "DOCUMENT_MERGE_UNREADABLE")
+    if conn is not None:
+        code = "DOCUMENT_MERGE_COLLECTOR_FAILED"
+        try:
+            tables = _tables(conn)
+
+            def _candidates() -> Any:
+                if "document_merge_candidates" not in tables:
+                    return {"state": "absent"}
+                return _status_summary(conn, "document_merge_candidates", status="status", time_column="updated_at")
+
+            def _proposals() -> Any:
+                if "document_merge_proposals" not in tables:
+                    return {"state": "absent"}
+                return _status_summary(conn, "document_merge_proposals", status="status", time_column="created_at", group=("kind",))
+
+            def _merges() -> Any:
+                if "document_merges" not in tables:
+                    return {"state": "absent"}
+                open_rows = conn.execute("SELECT kind, COUNT(*) FROM document_merges WHERE split_at IS NULL GROUP BY kind ORDER BY kind").fetchall()
+                split_total = int(conn.execute("SELECT COUNT(*) FROM document_merges WHERE split_at IS NOT NULL").fetchone()[0])
+                open_by_kind = {str(r[0]): int(r[1]) for r in open_rows}
+                return {"open_total": sum(open_by_kind.values()), "open_by_kind": open_by_kind, "split_total": split_total}
+
+            def _exclusions() -> Any:
+                if "document_merge_exclusions" not in tables:
+                    return {"state": "absent"}
+                return int(conn.execute("SELECT COUNT(*) FROM document_merge_exclusions").fetchone()[0])
+
+            def _recent_runs() -> Any:
+                if "document_merge_runs" not in tables:
+                    return {"state": "absent"}
+                rows = conn.execute("SELECT id, trigger, kb_scope, status, consecutive_errors, started_at, finished_at FROM document_merge_runs ORDER BY started_at DESC, id DESC LIMIT 10").fetchall()
+                return [
+                    {
+                        "id": int(r[0]),
+                        "trigger": r[1],
+                        "kb_scope": r[2],
+                        "status": r[3],
+                        "consecutive_errors": int(r[4] or 0),
+                        "started_at": _iso(r[5]),
+                        "finished_at": _iso(r[6]),
+                    }
+                    for r in rows
+                ]
+
+            def _settings() -> Any:
+                if "server_settings" not in tables:
+                    return {}
+                rows = conn.execute("SELECT key, value FROM server_settings WHERE key LIKE 'document_merge.%' ORDER BY key").fetchall()
+                out: dict[str, Any] = {}
+                for key, raw in rows:
+                    try:
+                        out[str(key)] = json.loads(raw) if isinstance(raw, str) else raw
+                    except ValueError:
+                        out[str(key)] = raw
+                return out
+
+            _guard(report, "candidates", warnings, code, _candidates)
+            _guard(report, "proposals", warnings, code, _proposals)
+            _guard(report, "merges", warnings, code, _merges)
+            _guard(report, "exclusions_total", warnings, code, _exclusions)
+            _guard(report, "recent_runs", warnings, code, _recent_runs)
+            _guard(report, "settings", warnings, code, _settings)
+        finally:
+            conn.close()
+
+    def _telemetry() -> Any:
+        data_dir = getattr(settings, "data_dir", None)
+        tpath = get_telemetry_db_path(data_dir)
+        if not tpath.is_file():
+            return {"state": "absent"}
+        rows = query_document_merge_telemetry(data_dir, since=since, limit=1000)
+        by_status: dict[str, int] = {}
+        by_relation: dict[str, int] = {}
+        by_failure_reason: dict[str, int] = {}
+        for row in rows:
+            st = str(row.get("status") or "unknown")
+            by_status[st] = by_status.get(st, 0) + 1
+            rel = row.get("relation")
+            if rel:
+                rkey = str(rel)
+                by_relation[rkey] = by_relation.get(rkey, 0) + 1
+            reason = row.get("failure_reason")
+            if reason:
+                fkey = _short_text(reason) or "unknown"
+                by_failure_reason[fkey] = by_failure_reason.get(fkey, 0) + 1
+        return {
+            "total_in_period": len(rows),
+            "by_status": by_status,
+            "by_relation": by_relation,
+            "by_failure_reason": by_failure_reason,
+        }
+
+    _guard(report, "telemetry_calls", warnings, "DOCUMENT_MERGE_TELEMETRY_FAILED", _telemetry)
     return report, warnings
 
 

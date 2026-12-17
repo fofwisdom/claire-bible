@@ -24,6 +24,13 @@ Use this skill whenever the user wants to save, ingest, upload, archive, extract
      - If confirmed, call `extract_stage(..., force=True)` to lift the tombstone automatically and delegate `document_id` to `{{EXTRACTOR_REF}}`.
    - When `duplicate: true` and `extraction_status == "pending"`, hand `document_id` directly to `{{EXTRACTOR_REF}}` without asking.
 6. **Renditions (정리본)**: Each extraction makes the standard rendition (기본). When the user asks for a concise (`간결`) or academic (`학술`) rendition too, pass `renditions=["concise"]`, `["academic"]`, or both to `extract_stage`; `{{EXTRACTOR_REF}}` then writes them from `rendition_prompts`. Do not add renditions the user did not ask for: each costs one more rendering pass.
+7. **One Source per Document — No Client-Side Pre-Merge**:
+   - When the user supplies multiple URLs, local files, or notes — even when they ask to "merge", "combine", or "create a merged/unified summary" (`병합`, `합쳐서`, `통합 정리본`) — NEVER fetch URLs via browser or shell and NEVER concatenate, wrap, or synthesize multiple sources into one synthetic file (`*.html`, `*.md`, `*.txt`) or text note for `extract_stage`.
+   - Every original source MUST be staged and extracted individually (`1 source` = `1` `extract_stage` call = `1` immutable document preserving its own URL or file provenance). Related documents are connected automatically through shared entities and graph relations. Document merging (`문서 병합`) applies only to `duplicate` or `compilation` sets proposed by the server merge sweep and reversibly approved by a person in the Web UI — never executed by an agent client and never applied to merely `related` topics.
+   - Multi-source or merge-ingest procedure:
+     1. Briefly explain this rule to the user when they request a merged ingest.
+     2. Stage each URL via `extract_stage(url=..., full_content=True)` and each supported local file (`PDF`, `DOCX`, `ODT`, `MD`, `TXT`, `RST`, `ADOC`, `HTML`) individually via `extract_stage(filename=..., content_base64=..., full_content=True)`, extract each returned `document_id` via `{{EXTRACTOR_REF}}`, and report every document's title, `document_id`, counts, and Silvercord `permalink_url`.
+     3. If any URL fails `extract_stage(url=...)` or a file is an unsupported or source-code file (such as `.py`), do not ingest it and do not scrape the URL in a browser or shell or paste/repackage unsupported or source-code files into a text note or synthetic file; report the failure or skipped file honestly. If the user wants a combined explanation across the ingested sources afterward, synthesize an answer in chat using `{{QUERY_CMD}}` over the ingested documents rather than writing a synthetic merged source into the knowledge base.
 
 ## Four Ingest & Extraction Flows
 

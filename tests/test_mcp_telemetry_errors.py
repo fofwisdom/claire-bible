@@ -193,3 +193,107 @@ def test_mcp_timed_call_records_domain_errors_as_error_and_success_as_success(tm
 
     ok_rec = next(r for r in records if r["tool_name"] == "kb_overview")
     assert ok_rec["status"] == "SUCCESS" and ok_rec["error_message"] is None
+
+
+def test_mcp_extraction_trail_records_stage_file_read_and_rejection_metadata(tmp_path: Path) -> None:
+    import base64
+    from claire.store.telemetry import query_mcp_trail
+
+    s = _make_settings(tmp_path)
+    conn = dbm.connect(s.db_file)
+    try:
+        dbm.init_db(conn)
+        acc = accounts_store.AccountStore(conn)
+        acc.complete_setup(1, username="admin_trail", display_name="Admin")
+        acc.set_setting("mode", "network", updated_by=1)
+        conn.commit()
+    finally:
+        conn.close()
+    km = KnowledgeBaseManager(s)
+    kb = km.personal_kb_for(1)
+
+    app = server.create_app(s, SimpleNamespace(provider=SimpleNamespace(name="mock")))
+    oauth_hdr = bearer_headers(s.db_file, account_id=1, scope="write", oauth=True, client_id="mcp_trail_client")
+    mcp_headers = {**oauth_hdr, "Accept": "application/json, text/event-stream"}
+
+    html_bytes = b"<html><head><title>Merged Page</title></head><body><p>" + (b"Alpha Beta Gamma " * 30) + b"</p></body></html>"
+    html_b64 = base64.b64encode(html_bytes).decode("ascii")
+    py_b64 = base64.b64encode(b"print('hello')\n").decode("ascii")
+
+    with TestClient(app, base_url=ORIGIN) as client:
+        # 1. File stage records safe extension and byte count without leaking private filename.
+        r_html = client.post(
+            "/mcp",
+            json=_rpc("tools/call", {"name": "extract_stage", "arguments": {"filename": "private-merged-secret.html", "content_base64": html_b64, "full_content": True}}),
+            headers=mcp_headers,
+        )
+        assert r_html.status_code == 200
+        staged_html = json.loads(r_html.json()["result"]["content"][0]["text"])
+        doc_id = staged_html["document_id"]
+
+        # 2. Unsupported .py file stage records stage_failed + stage_error_class='unsupported_file_type'.
+        r_py = client.post(
+            "/mcp",
+            json=_rpc("tools/call", {"name": "extract_stage", "arguments": {"filename": "cleanup_component.py", "content_base64": py_b64, "full_content": True}}),
+            headers=mcp_headers,
+        )
+        assert r_py.status_code == 200
+        py_res = json.loads(r_py.json()["result"]["content"][0]["text"])
+        assert py_res["ok"] is False and py_res["error"] == "stage_failed"
+
+        # 3. Ambiguous source rejection logs ERROR row with mode='ambiguous'.
+        r_amb = client.post(
+            "/mcp",
+            json=_rpc("tools/call", {"name": "extract_stage", "arguments": {"url": "https://example.com/a", "filename": "x.html", "content_base64": html_b64}}),
+            headers=mcp_headers,
+        )
+        assert r_amb.status_code == 200
+
+        # 4. Claim, partial read, full read, and doc_get populate trail metadata.
+        r_claim = client.post(
+            "/mcp",
+            json=_rpc("tools/call", {"name": "extract_claim", "arguments": {"document_id": doc_id}}),
+            headers=mcp_headers,
+        )
+        claim = json.loads(r_claim.json()["result"]["content"][0]["text"])
+        r_read_part = client.post(
+            "/mcp",
+            json=_rpc("tools/call", {"name": "extract_read", "arguments": {"document_id": doc_id, "claim_token": claim["claim_token"], "offset": 0, "limit": 100, "full_content": True}}),
+            headers=mcp_headers,
+        )
+        assert r_read_part.status_code == 200
+        r_doc = client.post(
+            "/mcp",
+            json=_rpc("tools/call", {"name": "doc_get", "arguments": {"kb": str(kb.number), "document_id": doc_id}}),
+            headers=mcp_headers,
+        )
+        assert r_doc.status_code == 200
+
+    trail = query_mcp_trail(s.data_dir, kb_id=kb.id, document_id=doc_id)
+    stage_rec = next(r for r in trail if r["tool_name"] == "extract_stage")
+    assert stage_rec["detail"]["mode"] == "file"
+    assert stage_rec["detail"]["file_ext"] == ".html"
+    assert stage_rec["detail"]["input_bytes"] == len(html_bytes)
+    assert stage_rec["detail"]["source_type"] == "file"
+    assert stage_rec["detail"]["raw_chars"] > 0
+    assert "private-merged-secret" not in json.dumps(stage_rec)
+
+    read_rec = next(r for r in trail if r["tool_name"] == "extract_read")
+    assert read_rec["detail"]["offset"] == 0
+    assert read_rec["detail"]["limit"] == 100
+    assert read_rec["detail"]["returned_chars"] == 100
+    assert read_rec["detail"]["raw_chars"] > 100
+    assert read_rec["detail"]["has_more"] is True
+
+    doc_get_rec = next(r for r in trail if r["tool_name"] == "doc_get")
+    assert doc_get_rec["detail"]["source_type"] == "file"
+
+    all_records = query_mcp_telemetry(s.data_dir)
+    py_rec = next(r for r in all_records if r["tool_name"] == "extract_stage" and r["detail"] and r["detail"].get("file_ext") == ".py")
+    assert py_rec["status"] == "ERROR"
+    assert py_rec["detail"]["stage_error_class"] == "unsupported_file_type"
+    assert "cleanup_component" not in json.dumps(py_rec)
+
+    amb_rec = next(r for r in all_records if r["tool_name"] == "extract_stage" and r["error_message"] == "ambiguous_source")
+    assert amb_rec["status"] == "ERROR"
+    assert amb_rec["detail"]["mode"] == "ambiguous"
