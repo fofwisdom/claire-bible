@@ -400,7 +400,7 @@ def test_blocked_subdomain_ring_buffer_ttl_dedup_and_prune(tmp_path: Path) -> No
 def test_internal_server_rules_etag_rotation_and_private_blocked_endpoint(env) -> None:
     sc = env.sidecar
     cfg1 = sc.call("GET", "/config").json()
-    assert cfg1["contract_version"] == "1.40"
+    assert cfg1["contract_version"] == federation_routes.CONTRACT_VERSION
     assert sc.call("GET", "/server-rules").json()["private_allowlist"] == []
 
     # Adding an allowlist entry rotates server_rules_etag and updates /server-rules.

@@ -121,7 +121,7 @@ def test_e2e_local_pdf_ingest_and_share_journey(tmp_path: Path, monkeypatch):
     assert legacy_data["url"] is None
     assert "file://" not in json.dumps(legacy_data)
 
-    # C. Create shares and test public share pages (/p?s=...)
+    # C. Create shares and test public share pages (/silvercord/...)
     resp_share = client.post("/share", json={"doc_id": doc_id}, headers=owner_headers)
     assert resp_share.status_code == 200
     token = resp_share.json()["token"]
@@ -130,8 +130,8 @@ def test_e2e_local_pdf_ingest_and_share_journey(tmp_path: Path, monkeypatch):
     assert resp_share_legacy.status_code == 200
     token_legacy = resp_share_legacy.json()["token"]
 
-    # D. GET /p?s= for new ingested document
-    resp_page = client.get(f"/p?s={token}")
+    # D. GET /silvercord/ for new ingested document
+    resp_page = client.get(f"/silvercord/{token}")
     assert resp_page.status_code == 200
     page_html = resp_page.text
     assert "브루탈리즘 건축법 연구" in page_html
@@ -139,8 +139,8 @@ def test_e2e_local_pdf_ingest_and_share_journey(tmp_path: Path, monkeypatch):
     assert "telegram_tmp" not in page_html
     assert '<a href="file:' not in page_html
 
-    # E. GET /p?s= for legacy document
-    resp_legacy_page = client.get(f"/p?s={token_legacy}")
+    # E. GET /silvercord/ for legacy document
+    resp_legacy_page = client.get(f"/silvercord/{token_legacy}")
     assert resp_legacy_page.status_code == 200
     legacy_page_html = resp_legacy_page.text
     assert "레거시 로컬 PDF" in legacy_page_html

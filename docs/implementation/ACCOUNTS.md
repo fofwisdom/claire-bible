@@ -345,7 +345,7 @@
 | 경로 | 동작 |
 | :--- | :--- |
 | `/admin` | 302 `/admin/server`. `?kb=`가 있으면 관리자 소유 테마인지 먼저 검사하고 아니면 404 |
-| `/admin/server` | 모드 전환, G1–G9 준비 검사, 서버 등급(제공 API·모델·최대 effort·허용 기능·자원 한도를 이곳에서만 편집, `PUT /api/admin/server-tier`), 비관리자 초대 발급 허용 토글(`#server-invites-policy` · `#admin-member-invites-toggle`, `GET /api/admin/server`, `POST /api/admin/server/invites`), 로그 보관 기간(`#server-log-retention`: 숫자 칸, "0: 제한 없음", 값을 줄이면 다음 실행 때 더 오래된 파일이 지워진다는 안내, `.pref-btn-accent` 저장 버튼. `PUT /api/admin/server/log-retention`, 본문 `{"log_retention_days": <0 이상의 정수>}`, 아니면 400 `invalid_log_retention_days`, 동일 origin과 단계 인증, `server_log_retention.js`. [TELEMETRY.md](TELEMETRY.md) §3.6 "Retention of the log files"), 공개 크롤링 및 사이트맵 설정(`#server-crawling`: 출처 배지 `[data-crawling-source]`, 오류/공개 KB 없음 안내, `robots_policy`·`block_ai_crawlers`·`sitemap_enabled`·`sitemap_cache_ttl`(0–86400)·`custom_rules`(최대 8192자), 저장/초기화/`/robots.txt` 열기 버튼 및 실시간 `robots.txt` 미리보기 `#server-crawling-preview`. `GET`·`HEAD`·`PUT`·`DELETE /api/admin/server/crawling`, `PUT`·`DELETE`는 동일 origin + 단계 인증, `server_crawling.js`, `store/public_crawling.py`. [PUBLIC_SITE.md](PUBLIC_SITE.md) §3–§4) (`server.py`, `console_admin.js`) |
+| `/admin/server` | 모드 전환, G1–G9 준비 검사, 서버 등급(제공 API·모델·최대 effort·허용 기능·자원 한도를 이곳에서만 편집, `PUT /api/admin/server-tier`), 비관리자 초대 발급 허용 토글(`#server-invites-policy` · `#admin-member-invites-toggle`, `GET /api/admin/server`, `POST /api/admin/server/invites`), 로그 보관 기간(`#server-log-retention`: 숫자 칸, "0: 제한 없음", 값을 줄이면 다음 실행 때 더 오래된 파일이 지워진다는 안내, `.pref-btn-accent` 저장 버튼. `PUT /api/admin/server/log-retention`, 본문 `{"log_retention_days": <0 이상의 정수>}`, 아니면 400 `invalid_log_retention_days`, 동일 origin과 단계 인증, `server_log_retention.js`. [TELEMETRY.md](TELEMETRY.md) §3.6 "Retention of the log files"), 공개 크롤링 및 사이트맵 설정(`#server-crawling`: 미설정/오류 안내 `[data-crawling-unset]` 및 공개 KB 없음 안내 `[data-crawling-no-public]`, `robots_policy`·`block_ai_crawlers`·`sitemap_enabled`·`sitemap_cache_ttl`(0–86400)·`custom_rules`(최대 8192자), 저장/`/robots.txt` 열기 버튼 및 실시간 `robots.txt` 미리보기 `#server-crawling-preview`. `GET`·`HEAD`·`PUT /api/admin/server/crawling`, `PUT`은 동일 origin + 단계 인증, `server_crawling.js`, `store/public_crawling.py`. [PUBLIC_SITE.md](PUBLIC_SITE.md) §3–§4) (`server.py`, `console_admin.js`) |
 | `/admin/accounts` | §5.4 (`admin.py`) |
 | `/admin/idp` | IdP 항목: 추가·편집·삭제, client secret, IdP 점검, 초대 가입·신뢰 가입 (`idp.py`, `console_admin.js`의 `initIdpSection`, §10) |
 | `/admin/providers` | 서버 작업의 AI: 지금 적용 중인 설정, Google AI Studio 키, 모델, 음성 전사(고정 프로바이더, 켬/끔·언어), 접힌 고급 설정. 폼마다 따로 저장하고 결과를 버튼 옆에 보인다(`manage_panels.js`, [PROVIDERS.md](PROVIDERS.md) §5A) |
@@ -537,7 +537,6 @@
 | `server.invites.update` | `POST /api/admin/server/invites` 성공 | `member_invites_enabled` |
 | `server.log_retention.update` | `PUT /api/admin/server/log-retention` 성공 | `old`(앞 값, 없거나 틀리면 null), `new` |
 | `server.crawling.update` | `PUT /api/admin/server/crawling` 성공 | `old`(앞 저장 설정 객체, 없거나 틀리면 null), `new`(저장된 설정 객체) |
-| `server.crawling.reset` | `DELETE /api/admin/server/crawling` 성공 | `old`(앞 저장 설정 객체, 없거나 틀리면 null), `deleted`(bool) |
 | `graph_reference_cleanup` | `POST /api/admin/graph/references/cleanup` 성공 | `kb`(번호 또는 `all`), `counts`(`heal_graph` 결과) |
 | `alias_correction_settings` | `PUT /api/admin/alias-correction/settings` 성공 | `changed`(설정 이름), `values` |
 | `alias_correction_sweep` | `POST /api/admin/alias-correction/sweep`이 일괄 점검을 시작함 | `kb`(번호 또는 `all`) |
@@ -724,7 +723,7 @@ All paths are in `ROUTE_POLICY`. `_any("owner")` uses the account of the credent
 | `/account/telegram`, `/account/backups`, `/support/bundles`, `/support/pipeline` | GET, HEAD | `_system("owner")` |
 | `/api/admin/server/languages` | PUT | `_system("admin")`, server default language (v46) |
 | `/api/admin/server/log-retention` | PUT | `_system("admin")`, retention of the log files (v62), step-up |
-| `/api/admin/server/crawling` | GET, HEAD, PUT, DELETE | `_system("admin")`, DB-backed public crawling and sitemap settings (`server_settings.public_crawling`), step-up on PUT and DELETE |
+| `/api/admin/server/crawling` | GET, HEAD, PUT | `_system("admin")`, DB-backed public crawling and sitemap settings (`server_settings.public_crawling`, seeded in v93; fail-closed when absent or invalid), step-up on PUT |
 | `/laboratory`, `/laboratory/measurements`, `/laboratory/shadows`, `/api/admin/laboratory/runs`, `/api/admin/laboratory/runs/{run_id}` | GET, HEAD | `_system("admin")` |
 | `/api/admin/laboratory/runs/{run_id}` | DELETE | `_system("admin")` |
 | `/api/admin/laboratory/stt-hints` | POST | `_system("admin")` |

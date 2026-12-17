@@ -19,8 +19,8 @@ def test_schema_v92_fresh_and_v91_migration_and_cleanup(tmp_path: Path) -> None:
     conn.row_factory = sqlite3.Row
     try:
         dbm.init_db(conn)
-        assert dbm.SCHEMA_VERSION == 92
-        assert dbm.stored_schema_version(conn) == 92
+        assert dbm.SCHEMA_VERSION >= 92
+        assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION
         cols = dbm._column_names(conn, "remote_renditions")
         assert {"language", "translations_manifest_json"} <= cols
         assert dbm._table_exists(conn, "remote_rendition_translations")
@@ -40,7 +40,7 @@ def test_schema_v92_fresh_and_v91_migration_and_cleanup(tmp_path: Path) -> None:
 
         dbm.init_db(conn)
         dbm.init_db(conn)  # Idempotent.
-        assert dbm.stored_schema_version(conn) == 92
+        assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION
         row = conn.execute("SELECT language, translations_manifest_json FROM remote_renditions WHERE iri='https://b.example/ap/objects/1'").fetchone()
         assert row is not None and row[0] is None and row[1] == "[]"
 

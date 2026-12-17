@@ -26,10 +26,6 @@ def syndication_e2e_env(tmp_path: Path):
         db_path=str(db_file),
         environment="development",
         fqdn="127.0.0.1:8765",
-        robots_policy="public",
-        block_ai_crawlers=True,
-        sitemap_enabled=True,
-        sitemap_cache_ttl=900,
         site_name="Claire Bible Syndication E2E",
     )
     service = SimpleNamespace(provider=SimpleNamespace(name="stub"))

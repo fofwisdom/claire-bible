@@ -1,11 +1,12 @@
 """Database-backed public crawling and sitemap settings tests.
 
-I/O: ``claire.store.public_crawling`` reading, saving, resetting, and falling back on ``server_settings`` in ``claire.db``.
-Interface: ``GET/HEAD/PUT/DELETE /api/admin/server/crawling``, ``#server-crawling`` card on ``/admin/server``, ``admin_audit``, and live effects on ``GET /robots.txt`` and ``GET /sitemap.xml``.
+I/O: schema migration v93 seeding and ``claire.store.public_crawling`` reading/saving on ``server_settings`` in ``claire.db``.
+Interface: ``Settings`` retirement of crawling env vars, ``GET/HEAD/PUT /api/admin/server/crawling``, ``#server-crawling`` card on ``/admin/server``, ``admin_audit``, and live fail-closed effects on ``GET /robots.txt`` and ``GET /sitemap.xml``.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import sqlite3
@@ -56,10 +57,6 @@ def _make_settings(tmp_path: Path, **overrides: Any) -> Settings:
         "CLAIRE_DB_PATH": str(db_file),
         "CLAIRE_ENVIRONMENT": "production",
         "CLAIRE_FQDN": "claire.example.com",
-        "CLAIRE_ROBOTS_POLICY": "public",
-        "CLAIRE_BLOCK_AI_CRAWLERS": True,
-        "CLAIRE_SITEMAP_ENABLED": True,
-        "CLAIRE_SITEMAP_CACHE_TTL": 900,
     }
     params.update(overrides)
     return Settings(**params)
@@ -89,14 +86,64 @@ def _admin_and_member_sessions(settings: Settings) -> tuple[str, str, str]:
         conn.close()
 
 
-def test_db_io_save_read_reset_and_corrupt_fallback(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    settings = _make_settings(tmp_path, robots_policy="public", block_ai_crawlers=True, sitemap_enabled=True, sitemap_cache_ttl=900)
+def test_settings_retires_crawling_env_vars_and_ignores_them(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    for field_name in ("robots_policy", "block_ai_crawlers", "sitemap_enabled", "sitemap_cache_ttl"):
+        assert field_name not in Settings.model_fields
+        assert not hasattr(Settings, field_name)
+
+    monkeypatch.setenv("CLAIRE_ROBOTS_POLICY", "disallow_all")
+    monkeypatch.setenv("CLAIRE_BLOCK_AI_CRAWLERS", "0")
+    monkeypatch.setenv("CLAIRE_SITEMAP_ENABLED", "false")
+    monkeypatch.setenv("CLAIRE_SITEMAP_CACHE_TTL", "12")
+    settings = _make_settings(tmp_path)
+    for field_name in ("robots_policy", "block_ai_crawlers", "sitemap_enabled", "sitemap_cache_ttl"):
+        assert not hasattr(settings, field_name)
+
+
+def test_schema_v93_seeds_initial_config_idempotently_without_reading_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("CLAIRE_ROBOTS_POLICY", "disallow_all")
+    monkeypatch.setenv("CLAIRE_BLOCK_AI_CRAWLERS", "0")
+    monkeypatch.setenv("CLAIRE_SITEMAP_ENABLED", "0")
+    monkeypatch.setenv("CLAIRE_SITEMAP_CACHE_TTL", "5")
+
+    db_file = tmp_path / "seed_v93.db"
+    conn = dbm.connect(db_file)
+    try:
+        dbm.init_db(conn)
+        assert dbm.SCHEMA_VERSION >= 93
+        assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION
+        seeded = public_crawling.read_stored_config(conn)
+        assert seeded == public_crawling.INITIAL_CONFIG
+
+        # Custom stored config survives re-running init_db (upgrade / restart idempotency).
+        custom = public_crawling.PublicCrawlingConfig(
+            robots_policy="disallow_all",
+            block_ai_crawlers=False,
+            sitemap_enabled=False,
+            sitemap_cache_ttl=42,
+            custom_rules="User-agent: Bingbot\nAllow: /",
+        )
+        public_crawling.save_public_crawling_config(conn, custom, updated_by=1)
+        dbm.init_db(conn)
+        assert public_crawling.read_stored_config(conn) == custom
+
+        # Simulate upgrading from v92 without a public_crawling row -> v93 seeds INITIAL_CONFIG without reading env.
+        conn.execute("DELETE FROM server_settings WHERE key=?", (public_crawling.SETTING_KEY,))
+        conn.execute("UPDATE meta SET value='92' WHERE key='schema_version'")
+        conn.commit()
+        dbm.init_db(conn)
+        assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION
+        assert public_crawling.read_stored_config(conn) == public_crawling.INITIAL_CONFIG
+    finally:
+        conn.close()
+
+
+def test_db_io_save_read_and_fail_closed_when_absent_or_corrupt(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    settings = _make_settings(tmp_path)
     conn = dbm.connect_existing(Path(settings.db_file))
     try:
-        assert public_crawling.read_stored_config(conn) is None
-        cfg, source = public_crawling.resolve_public_crawling_config(conn, settings)
-        assert source == "environment"
-        assert cfg == public_crawling.env_defaults(settings)
+        assert public_crawling.read_stored_config(conn) == public_crawling.INITIAL_CONFIG
+        assert public_crawling.load_public_crawling_config(settings) == public_crawling.INITIAL_CONFIG
 
         override = public_crawling.PublicCrawlingConfig(
             robots_policy="public",
@@ -108,48 +155,33 @@ def test_db_io_save_read_reset_and_corrupt_fallback(tmp_path: Path, caplog: pyte
         saved = public_crawling.save_public_crawling_config(conn, override, updated_by=1)
         assert saved.custom_rules == "User-agent: Bingbot\nAllow: /\t# tab ok\n"
         assert public_crawling.read_stored_config(conn) == saved
+        assert public_crawling.load_public_crawling_config(settings) == saved
 
-        loaded_cfg, loaded_source = public_crawling.load_public_crawling_config(settings)
-        assert loaded_source == "database"
-        assert loaded_cfg == saved
-
-        assert public_crawling.reset_public_crawling_config(conn) is True
-        assert public_crawling.reset_public_crawling_config(conn) is False
+        # Deleted row fails closed (returns None).
+        conn.execute("DELETE FROM server_settings WHERE key=?", (public_crawling.SETTING_KEY,))
+        conn.commit()
         assert public_crawling.read_stored_config(conn) is None
+        assert public_crawling.load_public_crawling_config(settings) is None
 
-        # Corrupt JSON and invalid stored shapes fall back cleanly to environment_fallback.
+        # Corrupt JSON and invalid stored shapes raise InvalidPublicCrawlingConfig on read and return None on load.
         caplog.set_level(logging.WARNING, logger="claire.store.public_crawling")
-        for bad_value in ("{not-json", "[1, 2]", '{"robots_policy": "public"}'):
+        for bad_value in ("{not-json", "[1, 2]", json.dumps({"robots_policy": "public"})):
             conn.execute(
                 "INSERT INTO server_settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 (public_crawling.SETTING_KEY, bad_value, time.time(), 1),
             )
             conn.commit()
-            fb_cfg, fb_source = public_crawling.load_public_crawling_config(settings)
-            assert fb_source == "environment_fallback"
-            assert fb_cfg == public_crawling.env_defaults(settings)
+            with pytest.raises(public_crawling.InvalidPublicCrawlingConfig):
+                public_crawling.read_stored_config(conn)
+            assert public_crawling.load_public_crawling_config(settings) is None
         assert caplog.records
     finally:
         conn.close()
 
 
-def test_missing_db_file_and_missing_table_safety(tmp_path: Path) -> None:
-    missing_settings = SimpleNamespace(
-        db_file=tmp_path / "does_not_exist.db",
-        robots_policy="disallow_all",
-        block_ai_crawlers=False,
-        sitemap_enabled=False,
-        sitemap_cache_ttl=45,
-    )
-    cfg, source = public_crawling.load_public_crawling_config(missing_settings)
-    assert source == "environment"
-    assert cfg == public_crawling.PublicCrawlingConfig(
-        robots_policy="disallow_all",
-        block_ai_crawlers=False,
-        sitemap_enabled=False,
-        sitemap_cache_ttl=45,
-        custom_rules="",
-    )
+def test_missing_db_file_and_missing_table_fail_closed(tmp_path: Path) -> None:
+    missing_settings = SimpleNamespace(db_file=tmp_path / "does_not_exist.db")
+    assert public_crawling.load_public_crawling_config(missing_settings) is None
 
     bare_db = tmp_path / "bare.db"
     bare_conn = sqlite3.connect(bare_db)
@@ -160,16 +192,9 @@ def test_missing_db_file_and_missing_table_safety(tmp_path: Path) -> None:
     finally:
         bare_conn.close()
 
-    bare_settings = SimpleNamespace(
-        db_file=bare_db,
-        robots_policy="public",
-        block_ai_crawlers=True,
-        sitemap_enabled=True,
-        sitemap_cache_ttl=900,
-    )
-    bare_cfg, bare_source = public_crawling.load_public_crawling_config(bare_settings)
-    assert bare_source == "environment"
-    assert bare_cfg == public_crawling.env_defaults(bare_settings)
+    bare_settings = SimpleNamespace(db_file=bare_db)
+    assert public_crawling.load_public_crawling_config(bare_settings) is None
+    assert public_crawling.render_robots_txt(None, has_public_targets=True, sitemap_url="https://claire.example.com/sitemap.xml") == "User-agent: *\nDisallow: /\n"
 
 
 def test_crawling_admin_api_security_validation_audit_and_card(tmp_path: Path) -> None:
@@ -190,51 +215,50 @@ def test_crawling_admin_api_security_validation_audit_and_card(tmp_path: Path) -
         admin_headers = {"Cookie": f"__Host-claire_session={admin}", "Origin": ORIGIN, "Host": "claire.example.com"}
         member_headers = {"Cookie": f"__Host-claire_session={member}", "Origin": ORIGIN, "Host": "claire.example.com"}
 
-        # Anonymous and non-admin member -> 404 on GET/HEAD/PUT/DELETE.
+        # Anonymous and non-admin member -> 404 on GET/HEAD/PUT; DELETE is unlisted in ROUTE_POLICY -> fail-closed 404.
         assert tc.get(path, headers={"Host": "claire.example.com"}).status_code == 404
         assert tc.get(path, headers=member_headers).status_code == 404
         assert tc.head(path, headers=member_headers).status_code == 404
         assert tc.put(path, json=valid_payload, headers=member_headers).status_code == 404
-        assert tc.delete(path, headers=member_headers).status_code == 404
+        assert tc.delete(path, headers=admin_headers).status_code == 404
 
         # Same-origin check -> 403 forbidden.
         tc.cookies.clear()
         assert tc.put(path, json=valid_payload, headers={"Cookie": f"__Host-claire_session={admin}", "Origin": "https://evil.example", "Host": "claire.example.com"}).status_code == 403
-        assert tc.delete(path, headers={"Cookie": f"__Host-claire_session={admin}", "Origin": "https://evil.example", "Host": "claire.example.com"}).status_code == 403
 
         # Step-up checks: stale session -> 401 reauth_required, bearer -> 403 step_up_requires_session.
         tc.cookies.clear()
         stale_headers = {"Cookie": f"__Host-claire_session={stale_admin}", "Origin": ORIGIN, "Host": "claire.example.com"}
         r_stale_put = tc.put(path, json=valid_payload, headers=stale_headers)
         assert r_stale_put.status_code == 401 and r_stale_put.json()["error"] == "reauth_required"
-        r_stale_del = tc.delete(path, headers=stale_headers)
-        assert r_stale_del.status_code == 401 and r_stale_del.json()["error"] == "reauth_required"
 
         tc.cookies.clear()
         bearer_owner = issue_session_token(Path(settings.db_file), account_id=1, scope="owner")
         bearer_headers = {"Authorization": f"Bearer {bearer_owner}", "Origin": ORIGIN, "Host": "claire.example.com"}
         r_bearer_put = tc.put(path, json=valid_payload, headers=bearer_headers)
         assert r_bearer_put.status_code == 403 and r_bearer_put.json()["error"] == "step_up_requires_session"
-        r_bearer_del = tc.delete(path, headers=bearer_headers)
-        assert r_bearer_del.status_code == 403 and r_bearer_del.json()["error"] == "step_up_requires_session"
         tc.cookies.clear()
 
-        # Initial GET + HEAD + card HTML.
+        # Initial GET + HEAD + card HTML (seeded by schema v93).
         initial = tc.get(path, headers=admin_headers)
         assert initial.status_code == 200
         assert initial.headers.get("cache-control") == "no-store"
-        assert initial.json()["source"] == "environment"
-        assert initial.json()["has_public_targets"] is True
+        initial_data = initial.json()
+        assert initial_data["valid"] is True
+        assert initial_data["config"] == public_crawling.INITIAL_CONFIG.to_dict()
+        assert initial_data["has_public_targets"] is True
+        assert "source" not in initial_data
         assert tc.head(path, headers=admin_headers).status_code == 200
 
         page = tc.get("/admin/server", headers={**admin_headers, "Accept-Language": "en"})
         assert page.status_code == 200
         assert 'id="server-crawling"' in page.text
-        assert 'data-crawling-form' in page.text
-        assert 'data-crawling-source="environment"' in page.text
-        assert '<script src="/static/js/server_crawling.js" defer></script>' in page.text
-        assert "data-crawling-corrupt" not in page.text
+        assert "data-crawling-form" in page.text
+        assert "data-crawling-source" not in page.text
+        assert "data-crawling-reset" not in page.text
+        assert "data-crawling-unset" not in page.text
         assert "data-crawling-no-public" not in page.text
+        assert '<script src="/static/js/server_crawling.js" defer></script>' in page.text
 
         # Validation error codes on PUT.
         for bad_body in (
@@ -264,53 +288,68 @@ def test_crawling_admin_api_security_validation_audit_and_card(tmp_path: Path) -
             r = tc.put(path, json=bad_body, headers=admin_headers)
             assert r.status_code == 400 and r.json()["error"] == expected_error, (bad_body, r.text)
 
-        # Valid PUT saves override, clears sitemap cache, updates preview & card.
+        # Valid PUT saves config, clears sitemap cache, updates preview & card.
         server._sitemap_cache["claire.example.com"] = (time.time(), '"stale"', b"<stale/>")
         saved_resp = tc.put(path, json=valid_payload, headers=admin_headers)
         assert saved_resp.status_code == 200
         assert saved_resp.headers.get("cache-control") == "no-store"
         saved_data = saved_resp.json()
-        assert saved_data["source"] == "database"
+        assert saved_data["valid"] is True
         assert saved_data["config"] == valid_payload
+        assert "source" not in saved_data
         assert "Crawl-delay: 5" in saved_data["robots_txt_preview"]
         assert "User-agent: GPTBot" not in saved_data["robots_txt_preview"]
         assert "claire.example.com" not in server._sitemap_cache
 
         page_after = tc.get("/admin/server", headers={**admin_headers, "Accept-Language": "en"})
-        assert 'data-crawling-source="database"' in page_after.text
         assert "Crawl-delay: 5" in page_after.text
 
-        # Corrupt stored row triggers corrupt notice on card.
+        # Corrupt stored row fails closed across API, /admin/server, /robots.txt, and /sitemap.xml.
         conn = dbm.connect_existing(Path(settings.db_file))
         try:
             conn.execute("UPDATE server_settings SET value='not-json' WHERE key=?", (public_crawling.SETTING_KEY,))
             conn.commit()
         finally:
             conn.close()
+        corrupt_api = tc.get(path, headers=admin_headers)
+        assert corrupt_api.status_code == 200
+        assert corrupt_api.json()["config"] is None
+        assert corrupt_api.json()["valid"] is False
+        assert corrupt_api.json()["robots_txt_preview"] == "User-agent: *\nDisallow: /\n"
         corrupt_page = tc.get("/admin/server", headers={**admin_headers, "Accept-Language": "en"})
-        assert 'data-crawling-source="environment_fallback"' in corrupt_page.text
-        assert "data-crawling-corrupt" in corrupt_page.text
+        assert "data-crawling-unset" in corrupt_page.text
+        assert tc.get("/robots.txt", headers={"Host": "claire.example.com"}).text == "User-agent: *\nDisallow: /\n"
+        assert tc.get("/sitemap.xml", headers={"Host": "claire.example.com"}).status_code == 404
 
-        # Restore valid override then DELETE reset.
+        # Deleted stored row also fails closed across API, /admin/server, /robots.txt, and /sitemap.xml.
+        conn = dbm.connect_existing(Path(settings.db_file))
+        try:
+            conn.execute("DELETE FROM server_settings WHERE key=?", (public_crawling.SETTING_KEY,))
+            conn.commit()
+        finally:
+            conn.close()
+        deleted_api = tc.get(path, headers=admin_headers)
+        assert deleted_api.status_code == 200
+        assert deleted_api.json()["config"] is None
+        assert deleted_api.json()["valid"] is False
+        assert deleted_api.json()["robots_txt_preview"] == "User-agent: *\nDisallow: /\n"
+        deleted_page = tc.get("/admin/server", headers={**admin_headers, "Accept-Language": "en"})
+        assert "data-crawling-unset" in deleted_page.text
+        assert tc.get("/robots.txt", headers={"Host": "claire.example.com"}).text == "User-agent: *\nDisallow: /\n"
+        assert tc.get("/sitemap.xml", headers={"Host": "claire.example.com"}).status_code == 404
+
+        # Admin can recover by saving a valid config via PUT.
         assert tc.put(path, json=valid_payload, headers=admin_headers).status_code == 200
-        server._sitemap_cache["claire.example.com"] = (time.time(), '"stale2"', b"<stale/>")
-        del_resp = tc.delete(path, headers=admin_headers)
-        assert del_resp.status_code == 200
-        assert del_resp.headers.get("cache-control") == "no-store"
-        assert del_resp.json()["source"] == "environment"
-        assert del_resp.json()["config"] == public_crawling.env_defaults(settings).to_dict()
-        assert "claire.example.com" not in server._sitemap_cache
+        recovered_page = tc.get("/admin/server", headers={**admin_headers, "Accept-Language": "en"})
+        assert "data-crawling-unset" not in recovered_page.text
 
     auth = auth_db.connect_auth_db(auth_db.auth_db_path(Path(settings.data_dir)))
     try:
         updates = [a for a in auth_db.list_admin_audit(auth) if a["action"] == "server.crawling.update"]
-        resets = [a for a in auth_db.list_admin_audit(auth) if a["action"] == "server.crawling.reset"]
         assert len(updates) == 2
-        assert updates[1]["detail"] == {"old": None, "new": valid_payload}
+        assert updates[1]["detail"] == {"old": public_crawling.INITIAL_CONFIG.to_dict(), "new": valid_payload}
         assert updates[0]["detail"] == {"old": None, "new": valid_payload}
-        assert len(resets) == 1
-        assert resets[0]["detail"] == {"old": valid_payload, "deleted": True}
-        assert {a["actor_account_id"] for a in updates + resets} == {1}
+        assert {a["actor_account_id"] for a in updates} == {1}
     finally:
         auth.close()
 
@@ -390,7 +429,7 @@ def test_live_robots_and_sitemap_effects_and_fail_closed(tmp_path: Path) -> None
         assert "Sitemap:" not in robots2
         assert tc.get("/sitemap.xml", headers=pub_headers).status_code == 404
 
-        # 3. disallow_all -> fail-closed Disallow: / ignoring custom_rules, sitemap 404.
+        # 3. disallow_all -> fail-closed Disallow: / ignoring custom_rules.
         assert tc.put(
             path,
             json={
@@ -405,8 +444,8 @@ def test_live_robots_and_sitemap_effects_and_fail_closed(tmp_path: Path) -> None
         robots3 = tc.get("/robots.txt", headers=pub_headers).text
         assert robots3 == "User-agent: *\nDisallow: /\n"
         assert "should-never-appear" not in robots3
-        # Note: sitemap_enabled is True, policy is disallow_all, public targets still exist -> sitemap still respects sitemap_enabled unless no public KBs.
-        # Wait: let's verify fail-closed when no public KBs exist too.
+
+        # 4. No public KBs -> fail-closed Disallow: / and /sitemap.xml 404, even with policy=public.
         assert tc.put(
             path,
             json={
@@ -433,16 +472,3 @@ def test_live_robots_and_sitemap_effects_and_fail_closed(tmp_path: Path) -> None
         no_pub_page = tc.get("/admin/server", headers={**admin_headers, "Accept-Language": "en"})
         assert no_pub_page.status_code == 200
         assert "data-crawling-no-public" in no_pub_page.text
-
-        # 4. Re-open public KB and DELETE reset restores env defaults.
-        conn = dbm.connect_existing(Path(settings.db_file))
-        try:
-            conn.execute("UPDATE knowledge_bases SET is_public = 1")
-            conn.commit()
-        finally:
-            conn.close()
-        assert tc.delete(path, headers=admin_headers).status_code == 200
-        robots5 = tc.get("/robots.txt", headers=pub_headers).text
-        assert "also-never-appear" not in robots5
-        assert "User-agent: GPTBot" in robots5
-        assert "Sitemap: https://claire.example.com/sitemap.xml" in robots5

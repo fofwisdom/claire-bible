@@ -24,6 +24,7 @@ from claire.api import server
 from claire.core.config import Settings
 from claire_bible.web.pages import shared_html
 from claire.store import db as dbm
+from claire.store import public_crawling
 
 
 @pytest.fixture
@@ -43,10 +44,6 @@ def app_settings(tmp_path: Path, tmp_db: Path) -> Settings:
         db_path=str(tmp_db),
         environment="production",
         fqdn="claire.example.com",
-        robots_policy="public",
-        block_ai_crawlers=True,
-        sitemap_enabled=True,
-        sitemap_cache_ttl=900,
         site_name="Claire Bible Test Portal",
     )
 
@@ -129,7 +126,19 @@ def test_robots_txt_public_rules_and_ai_blocking(app_settings: Settings) -> None
 def test_robots_txt_private_mode_and_disallow_all(app_settings: Settings, tmp_db: Path) -> None:
     """Test robots.txt fail-closed mode when all KBs are private or policy is disallow_all."""
     # 1. robots_policy = "disallow_all"
-    app_settings.robots_policy = "disallow_all"
+    conn = dbm.connect(tmp_db)
+    public_crawling.save_public_crawling_config(
+        conn,
+        public_crawling.PublicCrawlingConfig(
+            robots_policy="disallow_all",
+            block_ai_crawlers=True,
+            sitemap_enabled=True,
+            sitemap_cache_ttl=900,
+            custom_rules="",
+        ),
+        updated_by=1,
+    )
+    conn.close()
     app = server.create_app(app_settings, StubIngestService())
     with TestClient(app, base_url="https://claire.example.com") as client:
         resp = client.get("/robots.txt", headers={"Host": "claire.example.com"})
@@ -137,8 +146,18 @@ def test_robots_txt_private_mode_and_disallow_all(app_settings: Settings, tmp_db
         assert resp.text.strip() == "User-agent: *\nDisallow: /"
 
     # 2. All KBs private (is_public = 0)
-    app_settings.robots_policy = "public"
     conn = dbm.connect(tmp_db)
+    public_crawling.save_public_crawling_config(
+        conn,
+        public_crawling.PublicCrawlingConfig(
+            robots_policy="public",
+            block_ai_crawlers=True,
+            sitemap_enabled=True,
+            sitemap_cache_ttl=900,
+            custom_rules="",
+        ),
+        updated_by=1,
+    )
     conn.execute("UPDATE knowledge_bases SET is_public = 0")
     conn.commit()
     conn.close()
@@ -193,9 +212,21 @@ def test_sitemap_xml_generation_and_etag_caching(app_settings: Settings, tmp_db:
         assert resp_cached.status_code == 304
 
 
-def test_sitemap_xml_disabled_and_private_returns_404(app_settings: Settings) -> None:
+def test_sitemap_xml_disabled_and_private_returns_404(app_settings: Settings, tmp_db: Path) -> None:
     """Test that sitemap.xml returns 404 when disabled or under private access."""
-    app_settings.sitemap_enabled = False
+    conn = dbm.connect(tmp_db)
+    public_crawling.save_public_crawling_config(
+        conn,
+        public_crawling.PublicCrawlingConfig(
+            robots_policy="public",
+            block_ai_crawlers=True,
+            sitemap_enabled=False,
+            sitemap_cache_ttl=900,
+            custom_rules="",
+        ),
+        updated_by=1,
+    )
+    conn.close()
     app = server.create_app(app_settings, StubIngestService())
     with TestClient(app, base_url="https://claire.example.com") as client:
         resp = client.get("/sitemap.xml", headers={"Host": "claire.example.com"})

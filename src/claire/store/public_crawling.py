@@ -109,6 +109,16 @@ class PublicCrawlingConfig:
         }
 
 
+# Initial server_settings.public_crawling row seeded only by schema migration v93 when absent.
+INITIAL_CONFIG = PublicCrawlingConfig(
+    robots_policy="public",
+    block_ai_crawlers=True,
+    sitemap_enabled=True,
+    sitemap_cache_ttl=900,
+    custom_rules="",
+)
+
+
 def parse_public_crawling_config(data: Mapping[str, Any]) -> PublicCrawlingConfig:
     """Validate and construct a ``PublicCrawlingConfig`` from a mapping."""
     if not isinstance(data, Mapping):
@@ -153,32 +163,6 @@ def parse_public_crawling_config(data: Mapping[str, Any]) -> PublicCrawlingConfi
     )
 
 
-def env_defaults(settings: Any) -> PublicCrawlingConfig:
-    """Build the default crawling configuration from environment settings."""
-    raw_policy = str(getattr(settings, "robots_policy", "public") or "public").strip().lower()
-    robots_policy = raw_policy if raw_policy in VALID_ROBOTS_POLICIES else "disallow_all"
-    block_ai_crawlers = bool(getattr(settings, "block_ai_crawlers", True))
-    sitemap_enabled = bool(getattr(settings, "sitemap_enabled", True))
-
-    raw_ttl = getattr(settings, "sitemap_cache_ttl", 900)
-    if isinstance(raw_ttl, bool):
-        ttl = 900
-    else:
-        try:
-            ttl = int(raw_ttl)
-        except (TypeError, ValueError):
-            ttl = 900
-    ttl = max(MIN_SITEMAP_CACHE_TTL, min(MAX_SITEMAP_CACHE_TTL, ttl))
-
-    return PublicCrawlingConfig(
-        robots_policy=robots_policy,
-        block_ai_crawlers=block_ai_crawlers,
-        sitemap_enabled=sitemap_enabled,
-        sitemap_cache_ttl=ttl,
-        custom_rules="",
-    )
-
-
 def read_stored_config(conn: sqlite3.Connection) -> PublicCrawlingConfig | None:
     """Read and validate the stored ``public_crawling`` row from ``server_settings``, or return ``None`` if absent."""
     try:
@@ -198,33 +182,24 @@ def read_stored_config(conn: sqlite3.Connection) -> PublicCrawlingConfig | None:
     return parse_public_crawling_config(raw)
 
 
-def resolve_public_crawling_config(conn: sqlite3.Connection, settings: Any) -> tuple[PublicCrawlingConfig, str]:
-    """Resolve the active crawling config and its source (``database``, ``environment``, or ``environment_fallback``)."""
-    try:
-        stored = read_stored_config(conn)
-    except InvalidPublicCrawlingConfig as exc:
-        log.warning("server_settings.%s is invalid; falling back to environment defaults: %s", SETTING_KEY, exc.code)
-        return env_defaults(settings), "environment_fallback"
-    if stored is None:
-        return env_defaults(settings), "environment"
-    return stored, "database"
-
-
-def load_public_crawling_config(settings: Any) -> tuple[PublicCrawlingConfig, str]:
-    """Open ``settings.db_file`` read-only if present and resolve the active crawling configuration."""
+def load_public_crawling_config(settings: Any) -> PublicCrawlingConfig | None:
+    """Open ``settings.db_file`` read-only if present and return the stored crawling configuration, or ``None`` if absent or invalid."""
     db_file = getattr(settings, "db_file", None) if settings is not None else None
     if not db_file:
-        return env_defaults(settings), "environment"
+        return None
     db_path = Path(db_file)
     if not db_path.is_file():
-        return env_defaults(settings), "environment"
+        return None
     conn: sqlite3.Connection | None = None
     try:
         conn = dbm.connect_existing(db_path, readonly=True)
-        return resolve_public_crawling_config(conn, settings)
+        return read_stored_config(conn)
+    except InvalidPublicCrawlingConfig as exc:
+        log.warning("server_settings.%s is invalid in %s; failing closed: %s", SETTING_KEY, db_path, exc.code)
+        return None
     except sqlite3.Error as exc:
-        log.warning("Cannot read server_settings.%s from %s; falling back to environment defaults: %s", SETTING_KEY, db_path, type(exc).__name__)
-        return env_defaults(settings), "environment_fallback"
+        log.warning("Cannot read server_settings.%s from %s; failing closed: %s", SETTING_KEY, db_path, type(exc).__name__)
+        return None
     finally:
         if conn is not None:
             conn.close()
@@ -241,16 +216,9 @@ def save_public_crawling_config(conn: sqlite3.Connection, config: PublicCrawling
     return validated
 
 
-def reset_public_crawling_config(conn: sqlite3.Connection) -> bool:
-    """Remove the stored ``public_crawling`` override from ``server_settings``."""
-    cur = conn.execute("DELETE FROM server_settings WHERE key=?", (SETTING_KEY,))
-    conn.commit()
-    return cur.rowcount > 0
-
-
-def render_robots_txt(config: PublicCrawlingConfig, *, has_public_targets: bool, sitemap_url: str) -> str:
+def render_robots_txt(config: PublicCrawlingConfig | None, *, has_public_targets: bool, sitemap_url: str) -> str:
     """Render ``robots.txt`` text from configuration and public target availability (fail-closed)."""
-    if config.robots_policy == "disallow_all" or not has_public_targets:
+    if config is None or config.robots_policy == "disallow_all" or not has_public_targets:
         return "User-agent: *\nDisallow: /\n"
 
     lines: list[str] = list(BASE_PUBLIC_ROBOTS_LINES)

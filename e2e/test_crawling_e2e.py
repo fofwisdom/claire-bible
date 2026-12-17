@@ -39,10 +39,6 @@ def e2e_env(tmp_path: Path):
         db_path=str(db_file),
         environment="production",
         fqdn="claire.example.com",
-        robots_policy="public",
-        block_ai_crawlers=True,
-        sitemap_enabled=True,
-        sitemap_cache_ttl=900,
         site_name="Claire Bible E2E",
     )
     service = SimpleNamespace(provider=SimpleNamespace(name="stub"))

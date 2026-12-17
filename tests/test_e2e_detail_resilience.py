@@ -30,7 +30,7 @@ def test_e2e_ingest_detail_timeout_to_telegram_and_web(tmp_path: Path):
     2. 텔레그램 요약이 '✅ 적재 완료' 대신 '⚠️ 부분 적재 (본문 가독 상세 생성 실패)'로 경고한다.
     3. 반응 이모지가 '👍'가 아닌 '👎'로 매핑된다.
     4. 텔레그램 완료 상태 메시지에 '🔄 본문 재생성 (기존 원문 기준)' 원터치 버튼이 부착된다.
-    5. 공유 웹페이지(GET /p?s=...)에 상세 본문 누락 안내 배너가 제공된다.
+    5. 공유 웹페이지(GET /silvercord/...)에 상세 본문 누락 안내 배너가 제공된다.
     """
     db_file = tmp_path / "claire_e2e.db"
     vault_dir = tmp_path / "vault"
@@ -139,7 +139,7 @@ def test_e2e_ingest_detail_timeout_to_telegram_and_web(tmp_path: Path):
 
     app = create_app(settings)
     with TestClient(app, base_url=settings.public_url, raise_server_exceptions=False) as client:
-        res = client.get(f"/p?s={share_token}")
+        res = client.get(f"/silvercord/{share_token}")
         assert res.status_code == 200
         # HTML 템플릿에 본문 누락 안내 배너 및 재생성 안내 스크립트가 포함되어 있는지 검증
         assert "상세 본문 누락 안내" in res.text
@@ -154,7 +154,7 @@ def test_e2e_one_touch_detail_regeneration_flow(tmp_path: Path):
     본문 생성이 누락되었던 문서를 '🔄 본문 재생성 (기존 원문 기준)'을 통해 복구할 때,
     1. service.regenerate_components(doc_id=doc_id, detail=True, force=True) 호출 성공.
     2. DB의 document_detail 및 detail_format이 채워짐.
-    3. 웹 공유 페이지(GET /p?s=...)에서 누락 경고 배너가 사라지고 정상 마크다운이 서빙됨.
+    3. 웹 공유 페이지(GET /silvercord/...)에서 누락 경고 배너가 사라지고 정상 마크다운이 서빙됨.
     """
     db_file = tmp_path / "claire_recovery.db"
     vault_dir = tmp_path / "vault"
@@ -216,7 +216,7 @@ def test_e2e_one_touch_detail_regeneration_flow(tmp_path: Path):
     # 웹 공유 페이지에서 재생성된 본문 데이터가 제공되는지 검증
     app = create_app(settings)
     with TestClient(app, base_url=settings.public_url, raise_server_exceptions=False) as client:
-        page_res = client.get(f"/p?s={share_token}")
+        page_res = client.get(f"/silvercord/{share_token}")
         assert page_res.status_code == 200
         # JSON 데이터 블록 내에 복구된 본문이 존재
         assert "복구된 Kimodo 기술 상세" in page_res.text

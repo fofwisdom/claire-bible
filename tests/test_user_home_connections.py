@@ -512,6 +512,7 @@ def test_following_for_response_and_following_by_actor_iris_unresolved_pending(t
 
         # Duplicate actor_iri guard refuses claiming a second unresolved row for the same actor_iri.
         cur = client.execute("INSERT INTO federation_following (account_id, request, state, created_at, updated_at) VALUES (?, ?, 'pending', 14.0, 14.0)", (alpha, portable_iri))
+        assert cur.lastrowid is not None
         dup_id = int(cur.lastrowid)
         assert client_store.following_for_response(client, alpha, dup_id, portable_iri) is None
 

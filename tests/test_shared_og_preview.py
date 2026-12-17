@@ -191,7 +191,7 @@ def test_shared_html_integration():
 
 
 def test_shared_doc_page_endpoint_crawler_and_security(tmp_path: Path):
-    """서버 /p?s= 엔드포인트 크롤러 봇 요청 및 보안 검증."""
+    """서버 /silvercord/{token} 엔드포인트 크롤러 봇 요청 및 보안 검증."""
     db_file = tmp_path / "claire.db"
     conn = sqlite3.connect(db_file)
     conn.row_factory = sqlite3.Row
@@ -230,7 +230,7 @@ def test_shared_doc_page_endpoint_crawler_and_security(tmp_path: Path):
 
     # 3. 텔레그램 크롤러 시뮬레이션 요청 (TelegramBot User-Agent)
     headers_telegram = {"User-Agent": "TelegramBot (like TwitterBot)"}
-    resp_pub = client.get(f"/p?s={token_pub}", headers=headers_telegram)
+    resp_pub = client.get(f"/silvercord/{token_pub}", headers=headers_telegram)
     assert resp_pub.status_code == 200
     assert "text/html" in resp_pub.headers.get("content-type", "")
     body = resp_pub.text
@@ -244,16 +244,16 @@ def test_shared_doc_page_endpoint_crawler_and_security(tmp_path: Path):
 
     # 4. 마스토돈 크롤러 시뮬레이션 요청 (Mastodon User-Agent)
     headers_mastodon = {"User-Agent": "Mastodon/4.2.0 (+https://mastodon.social/)"}
-    resp_masto = client.get(f"/p?s={token_pub}", headers=headers_mastodon)
+    resp_masto = client.get(f"/silvercord/{token_pub}", headers=headers_mastodon)
     assert resp_masto.status_code == 200
     assert '<meta name="twitter:card" content="summary"/>' in resp_masto.text
 
     # 5. 비공개(hidden=1) 문서는 익명 공유 링크로도 404 차단 (보안 격리 정책)
-    resp_priv = client.get(f"/p?s={token_priv}")
+    resp_priv = client.get(f"/silvercord/{token_priv}")
     assert resp_priv.status_code == 404
 
     # 6. 유효하지 않은 공유 토큰 404 차단
-    resp_invalid = client.get("/p?s=nonexistent_token_123")
+    resp_invalid = client.get("/silvercord/nonexistent_token_123")
     assert resp_invalid.status_code == 404
 
 

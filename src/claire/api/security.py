@@ -823,7 +823,6 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("GET", "/api/admin/server/crawling"): _system("admin", "none"),
     ("HEAD", "/api/admin/server/crawling"): _system("admin", "none"),
     ("PUT", "/api/admin/server/crawling"): _system("admin", "none"),
-    ("DELETE", "/api/admin/server/crawling"): _system("admin", "none"),
     ("POST", "/api/admin/server/invites"): _system("admin", "none"),
     ("GET", "/api/admin/federation"): _system("admin", "none"),
     ("HEAD", "/api/admin/federation"): _system("admin", "none"),

@@ -75,8 +75,9 @@ v13은 사용자 기능을 더하지 않은 version이다. v9의 테이블, 컬�
 | 89 | 직전 version (아래 "v89" 절) | `auth_sessions`의 세션 토큰과 `nonce`를 `sha256:` 다이제스트로 바꾸고, 끝이 없던 Mastodon 호환 클라이언트 API 토큰에 끝 시각을 준다. 테이블과 열은 바뀌지 않는다 |
 | 90 | 직전 version (아래 "v90" 절) | 양방향 시드 엔티티 자동 기여 테이블(`kb_auto_rule_seeds`, `kb_auto_rule_excluded_kbs`, `kb_auto_contribution_denials`) 및 업그레이드 1회 초기화 |
 | 91 | 직전 version (아래 "v91" 절) | 계정 공개 컬렉션 표시 설정(`accounts.hide_collections`) |
-| 92 | 현재 version (아래 "v92" 절) | 원격 정리본 FEP-22cd 번역(`remote_renditions.language`, `remote_renditions.translations_manifest_json`, `remote_rendition_translations`) |
-| 90 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
+| 92 | 직전 version (아래 "v92" 절) | 원격 정리본 FEP-22cd 번역(`remote_renditions.language`, `remote_renditions.translations_manifest_json`, `remote_rendition_translations`) |
+| 93 | 현재 version (아래 "v93" 절) | 공개 크롤링 및 사이트맵 기본 설정 시딩(`server_settings.public_crawling`) |
+| 94 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
 
 v12는 정본 DB에 진단 테이블을 추가해 관측성 저장소 분리 원칙(PRINCIPLES A4)을 위반했던 version이므로 영구 폐기한다(`RETIRED_SCHEMA_VERSIONS`).
 
@@ -898,8 +899,18 @@ Basis: [`USER_HOME_CONNECTIONS_DESIGN.md`](../design/USER_HOME_CONNECTIONS_DESIG
 
 Basis: [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](../design/FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) unit `FNU6` (`2026-12-16`). Stores language metadata, FEP-22cd translation manifests, and probed `claire:RenditionBodyTranslation` copies for cached remote renditions.
 
-- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `92`. `src/claire/store/db.py::_migrate_v92_fep22cd_remote_renditions` invokes `src/claire/federation/remote_renditions.py::ensure_schema` idempotently on `init_db` (`PRINCIPLES.md` A3):
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` was `92` (now `93`; see "v93" below). `src/claire/store/db.py::_migrate_v92_fep22cd_remote_renditions` invokes `src/claire/federation/remote_renditions.py::ensure_schema` idempotently on `init_db` (`PRINCIPLES.md` A3):
   - Adds `language TEXT` and `translations_manifest_json TEXT NOT NULL DEFAULT '[]'` to `remote_renditions`.
   - Creates `remote_rendition_translations (iri, target_language, body_hash, source_updated, translator_iri, name, summary, body_html, fetched_at, PRIMARY KEY (iri, target_language))` and trigger `remote_renditions_delete_translations` (`AFTER DELETE ON remote_renditions`) so cached translations are deleted whenever the parent `remote_renditions` row is removed (and invalidated in `src/claire/federation/remote_renditions.py::record_result` / `src/claire/federation/remote_renditions.py::get_translation` when `body_hash` changes).
 - **[test]** `tests/test_schema_v92_fep22cd.py`, `tests/test_remote_renditions.py`, `tests/test_fep22cd_translations.py`.
+
+## v93 (server_settings.public_crawling)
+
+Basis: retirement of the four public crawling environment variables (`CLAIRE_ROBOTS_POLICY`, `CLAIRE_BLOCK_AI_CRAWLERS`, `CLAIRE_SITEMAP_ENABLED`, `CLAIRE_SITEMAP_CACHE_TTL`; [`ENVIRONMENT_VARIABLES.md`](ENVIRONMENT_VARIABLES.md) §2.12.1) so `claire.db` `server_settings.public_crawling` is the sole runtime authority ([`PUBLIC_SITE.md`](PUBLIC_SITE.md) §3–§4).
+
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `93`. `src/claire/store/db.py::_migrate_v93_public_crawling_settings` runs idempotently at each `init_db` call (`PRINCIPLES.md` A3):
+  - When `server_settings` exists, runs `INSERT OR IGNORE INTO server_settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, NULL)` with `key = 'public_crawling'` and `src/claire/store/public_crawling.py::INITIAL_CONFIG` (`robots_policy="public"`, `block_ai_crawlers=True`, `sitemap_enabled=True`, `sitemap_cache_ttl=900`, `custom_rules=""`).
+  - Never reads environment variables (`CLAIRE_ROBOTS_POLICY` etc.) and preserves any existing `public_crawling` row untouched.
+- **[code]** `src/claire/store/public_crawling.py::load_public_crawling_config` returns `None` when the DB file is absent, `server_settings` is missing, the `public_crawling` row is absent, or the stored JSON/fields fail validation (no env fallback), causing `/robots.txt` to return `User-agent: *\nDisallow: /\n`, `/sitemap.xml` to return `404`, and `/admin/server` `#server-crawling` to display `[data-crawling-unset]`.
+- **[test]** `tests/test_public_crawling_settings.py`, `tests/test_crawling_and_sitemap.py`, `e2e/public_crawling.spec.js`.
 

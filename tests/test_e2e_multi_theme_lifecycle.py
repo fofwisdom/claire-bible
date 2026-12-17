@@ -30,7 +30,7 @@ async def test_e2e_multi_theme_full_lifecycle(tmp_path: Path, monkeypatch):
     1. Multi-theme setup with Theme 0 and Theme 1.
     2. Document ingestion directly into Theme 1.
     3. Telegram bot _settle with kb_id=1 creates share token in Theme 1 DB (not Theme 0).
-    4. HTTP API GET /p?s=<token> serves reader page from Theme 1 DB.
+    4. HTTP API GET /silvercord/<token> serves reader page from Theme 1 DB.
     5. HTTP API POST /share without theme param finds Theme 1 and creates share token.
     6. HTTP API GET /document?id=... without theme param returns Theme 1 document with theme metadata.
     7. MCP tools document(id) without theme resolves Theme 1 document.
@@ -135,11 +135,11 @@ async def test_e2e_multi_theme_full_lifecycle(tmp_path: Path, monkeypatch):
     assert dbm.resolve_doc_share(conn0, bot_token, kb_id=0) is None
     conn0.close()
 
-    # Step 3: HTTP API GET /p?s=<token>
+    # Step 3: HTTP API GET /silvercord/<token>
     app = create_app(settings=s)
     client = TestClient(app, base_url=public_url)
 
-    resp_reader = client.get(f"/p?s={bot_token}")
+    resp_reader = client.get(f"/silvercord/{bot_token}")
     assert resp_reader.status_code == 200
     assert "Project X Guide" in resp_reader.text
     assert "Project X detailed guide content" in resp_reader.text
@@ -156,7 +156,7 @@ async def test_e2e_multi_theme_full_lifecycle(tmp_path: Path, monkeypatch):
     new_token = share_json["token"]
 
     # Verify new token resolves from Theme 1
-    resp_reader2 = client.get(f"/p?s={new_token}")
+    resp_reader2 = client.get(f"/silvercord/{new_token}")
     assert resp_reader2.status_code == 200
     assert "Project X Guide" in resp_reader2.text
 

@@ -6,7 +6,7 @@
 - ``POST /api/admin/server/invites``: 비관리자 초대 코드 발급 허용 설정 API (단계 인증 필수)
 - ``PUT /api/admin/server/languages``: 서버 기본 언어 저장 (ACCOUNT_PREFERRED_LANGUAGES_DESIGN.md P1, P3). ``admin_audit`` 기록
 - ``PUT /api/admin/server/log-retention``: 로그 파일 보관 기간 저장 (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.8 "Retention (TD13)"). 단계 인증, ``admin_audit`` 기록
-- ``GET/HEAD/PUT/DELETE /api/admin/server/crawling``: 공개 크롤링 및 사이트맵 설정 조회·저장·초기화 (단계 인증, ``admin_audit`` 기록)
+- ``GET/HEAD/PUT /api/admin/server/crawling``: 공개 크롤링 및 사이트맵 설정 조회·저장 (단계 인증, ``admin_audit`` 기록)
 - ``GET/HEAD/PUT /api/admin/server-tier``: 서버 등급 조회·저장 (설계 §10.3, P4 L4-c). PUT은 단계 인증, 검증 실패는 422, ``admin_audit`` 기록
 """
 
@@ -76,7 +76,6 @@ ADMIN_SERVER_CRAWLING_PATH = "/api/admin/server/crawling"
 
 _CRAWLING_ALLOWED_KEYS: frozenset[str] = frozenset({"robots_policy", "block_ai_crawlers", "sitemap_enabled", "sitemap_cache_ttl", "custom_rules"})
 _CRAWLING_REQUIRED_KEYS: frozenset[str] = frozenset({"robots_policy", "block_ai_crawlers", "sitemap_enabled", "sitemap_cache_ttl"})
-_CRAWLING_SOURCE_TONES: dict[str, str] = {"database": "ok", "environment": "neutral", "environment_fallback": "danger"}
 
 _LABELLED_FEATURES = ("expand", "stt", "vlm", "presentation", "synthesize")
 
@@ -594,7 +593,11 @@ def _crawling_sitemap_url(request: Request, ctx: AccountsContext, settings: Any)
 
 
 def _server_crawling_state(conn: Any, ctx: AccountsContext, settings: Any, *, sitemap_url: str) -> dict[str, Any]:
-    config, source = public_crawling.resolve_public_crawling_config(conn, settings)
+    try:
+        config = public_crawling.read_stored_config(conn)
+    except public_crawling.InvalidPublicCrawlingConfig:
+        config = None
+    valid = config is not None
     theme_mgr = get_kb_manager(settings) if hasattr(settings, "db_file") else kb_manager(ctx)
     has_public_targets = bool(public_sitemap_targets(settings, theme_mgr))
     robots_txt_preview = public_crawling.render_robots_txt(
@@ -603,8 +606,8 @@ def _server_crawling_state(conn: Any, ctx: AccountsContext, settings: Any, *, si
         sitemap_url=sitemap_url,
     )
     return {
-        "config": config.to_dict(),
-        "source": source,
+        "config": config.to_dict() if config is not None else None,
+        "valid": valid,
         "has_public_targets": has_public_targets,
         "robots_txt_preview": robots_txt_preview,
     }
@@ -612,24 +615,24 @@ def _server_crawling_state(conn: Any, ctx: AccountsContext, settings: Any, *, si
 
 def _server_crawling_card(state: dict[str, Any]) -> str:
     """Render the public crawling and sitemap settings card ``#server-crawling`` using ``console_ui`` builders."""
-    config = state["config"]
-    source = str(state["source"])
+    raw_config = state["config"]
+    valid = bool(state.get("valid")) and raw_config is not None
+    config = raw_config if valid else {
+        "robots_policy": "disallow_all",
+        "block_ai_crawlers": True,
+        "sitemap_enabled": False,
+        "sitemap_cache_ttl": 900,
+        "custom_rules": "",
+    }
     has_public_targets = bool(state["has_public_targets"])
     robots_txt_preview = str(state["robots_txt_preview"])
 
-    source_tone = _CRAWLING_SOURCE_TONES.get(source, "neutral")
-    source_pill = console_pill(
-        t(f"console.admin.server.crawling.source.{source}"),
-        tone=source_tone,
-        attrs={"data-crawling-source": source},
-    )
-
     notices = ""
-    if source == "environment_fallback":
+    if not valid:
         notices += console_notice(
-            escape(t("console.admin.server.crawling.corrupt_notice")),
+            escape(t("console.admin.server.crawling.unset_notice")),
             tone="danger",
-            attrs={"data-crawling-corrupt": True},
+            attrs={"data-crawling-unset": True},
         )
     if not has_public_targets:
         notices += console_notice(
@@ -674,10 +677,8 @@ def _server_crawling_card(state: dict[str, Any]) -> str:
         for_id="crawling-custom-rules",
         hint_html=escape(t("console.admin.server.crawling.custom_rules_hint")),
     )
-    reset_disabled = " disabled" if source == "environment" else ""
     actions_html = console_actions(
         f'<button type="submit" class="pref-btn pref-btn-accent" data-crawling-save>{escape(t("console.admin.server.crawling.save"))}</button>'
-        f'<button type="button" class="pref-btn" data-crawling-reset{reset_disabled}>{escape(t("console.admin.server.crawling.reset"))}</button>'
         f'<a class="pref-btn" href="/robots.txt" target="_blank" rel="noopener">{escape(t("console.admin.server.crawling.open_robots"))}</a>'
     )
     form_html = (
@@ -702,7 +703,6 @@ def _server_crawling_card(state: dict[str, Any]) -> str:
         notices + form_html + preview_html,
         id="server-crawling",
         icon="bot",
-        badge_html=source_pill,
         hint_html=escape(t("console.admin.server.crawling.hint")),
         aria_label=t("console.admin.server.crawling.title"),
     )
@@ -1105,54 +1105,11 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         return JSONResponse(await asyncio.to_thread(_save), headers={"Cache-Control": "no-store"})
 
-    async def admin_server_crawling_delete(request: Request) -> Response:
-        principal = request_principal(request)
-        actor_id = principal.account_id
-        if not is_admin(principal) or actor_id is None:
-            return not_found()
-        if not same_origin(request):
-            return json_error(403, "forbidden")
-        denied = require_recent_auth(principal)
-        if denied is not None:
-            return denied
-
-        settings = _crawling_settings(request, ctx)
-        sitemap_url = _crawling_sitemap_url(request, ctx, settings)
-
-        def _reset() -> dict[str, Any]:
-            from .. import server as _server
-
-            conn = open_db(ctx)
-            try:
-                try:
-                    old_cfg = public_crawling.read_stored_config(conn)
-                    old_detail = old_cfg.to_dict() if old_cfg is not None else None
-                except public_crawling.InvalidPublicCrawlingConfig:
-                    old_detail = None
-                deleted = public_crawling.reset_public_crawling_config(conn)
-                auth_conn = open_auth_db(ctx)
-                try:
-                    auth_db.record_admin_audit(
-                        auth_conn,
-                        actor_account_id=actor_id,
-                        action="server.crawling.reset",
-                        detail={"old": old_detail, "deleted": deleted},
-                    )
-                finally:
-                    auth_conn.close()
-                _server._sitemap_cache.clear()
-                return _server_crawling_state(conn, ctx, settings, sitemap_url=sitemap_url)
-            finally:
-                conn.close()
-
-        return JSONResponse(await asyncio.to_thread(_reset), headers={"Cache-Control": "no-store"})
-
     return [
         Route(ADMIN_SERVER_LANGUAGES_PATH, admin_server_languages_put, methods=["PUT"]),
         Route(ADMIN_SERVER_LOG_RETENTION_PATH, admin_server_log_retention_put, methods=["PUT"]),
         Route(ADMIN_SERVER_CRAWLING_PATH, admin_server_crawling_get, methods=["GET"]),
         Route(ADMIN_SERVER_CRAWLING_PATH, admin_server_crawling_put, methods=["PUT"]),
-        Route(ADMIN_SERVER_CRAWLING_PATH, admin_server_crawling_delete, methods=["DELETE"]),
         Route(ADMIN_SERVER_TIER_PATH, admin_server_tier_get, methods=["GET"]),
         Route(ADMIN_SERVER_TIER_PATH, admin_server_tier_put, methods=["PUT"]),
         Route(ADMIN_SERVER_PATH, admin_server_page, methods=["GET"]),

@@ -97,7 +97,7 @@ def test_share_page_route_does_not_emit_raw_detail_html(ctx) -> None:
     with _client(settings) as client:
         share = client.post("/share", json={"doc_id": "doc-share-xss"}, headers=bearer_headers(settings, scope="owner"))
         assert share.status_code == 200
-        page = client.get(f"/p?s={share.json()['token']}")
+        page = client.get(f"/silvercord/{share.json()['token']}")
         assert page.status_code == 200
         assert "</noscript><script>" not in page.text
         assert '<script>alert("pwn")' not in page.text

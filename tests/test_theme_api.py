@@ -275,7 +275,7 @@ def test_cross_theme_document_detail_route(theme_app_client):
 
 
 def test_old_share_link_redirects_to_the_document_permalink(theme_app_client):
-    """GET /p?s=token (an old share link) of a document in a shared knowledge base redirects to the permalink of the document, and the permalink page shows the document."""
+    """Retired GET /p?s=token returns 404, and canonical GET /silvercord/{token} of a document in a shared knowledge base returns 200 HTML showing the document."""
     client, settings = theme_app_client
     owner_headers = bearer_headers(settings, scope="owner")
     from claire.store import db as dbm
@@ -292,13 +292,15 @@ def test_old_share_link_redirects_to_the_document_permalink(theme_app_client):
     finally:
         conn0.close()
 
-    # 3. GET /p?s={share_token} -> 308 to /silvercord/{token} -> 200 HTML of the document.
-    page_resp = client.get(f"/p?s={share_token}")
+    # 3. Retired GET /p?s={share_token} -> 404, canonical GET /silvercord/{share_token} -> 200 HTML of the document.
+    assert client.get(f"/p?s={share_token}").status_code == 404
+    page_resp = client.get(f"/silvercord/{share_token}")
     assert page_resp.status_code == 200
     assert "text/html" in page_resp.headers.get("content-type", "")
     assert "클라우드 설계 원칙 공유 본문" in page_resp.text or "클라우드" in page_resp.text
 
     # 4. 존재하지 않는 무효 토큰 -> 404
+    assert client.get("/silvercord/" + ("x" * 24)).status_code == 404
     assert client.get("/p?s=" + ("x" * 24)).status_code == 404
 
 

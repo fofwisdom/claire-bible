@@ -1,5 +1,5 @@
 /* The card "Search crawlers and sitemap" #server-crawling of /admin/server.
- * Sends PUT (save) and DELETE (reset) requests to /api/admin/server/crawling via window.ClaireUi.request.
+ * Sends PUT requests to /api/admin/server/crawling via window.ClaireUi.request.
  * ClaireUi.request opens the step-up dialog when the server answers 401 reauth_required. Each text is a catalog key (ClaireI18n).
  */
 (function () {
@@ -7,25 +7,10 @@
 
   var tr = function (key, params) { return window.ClaireI18n.t(key, params); };
 
-  var SOURCE_TONES = {
-    database: "ok",
-    environment: "neutral",
-    environment_fallback: "danger"
-  };
-
   function show(out, state, text) {
     if (!out) return;
     out.setAttribute("data-state", state);
     out.textContent = text;
-  }
-
-  function sourceLabel(source) {
-    var jsKey = "console.js.admin.crawling.source." + source;
-    var text = tr(jsKey);
-    if (text !== jsKey) return text;
-    var serverKey = "console.admin.server.crawling.source." + source;
-    var fallbackText = tr(serverKey);
-    return fallbackText !== serverKey ? fallbackText : source;
   }
 
   function init() {
@@ -41,18 +26,13 @@
     var ttlInput = form.querySelector('input[name="sitemap_cache_ttl"]');
     var customRulesInput = form.querySelector('textarea[name="custom_rules"]');
     var saveBtn = form.querySelector("[data-crawling-save]") || form.querySelector("button[type=submit]");
-    var resetBtn = form.querySelector("[data-crawling-reset]");
-    var sourcePill = card.querySelector("[data-crawling-source]");
     var previewEl = card.querySelector("[data-crawling-preview]");
-
-    var currentSource = sourcePill ? String(sourcePill.getAttribute("data-crawling-source") || "environment") : "environment";
 
     function setBusy(busy) {
       if (saveBtn) saveBtn.disabled = busy;
-      if (resetBtn) resetBtn.disabled = busy ? true : currentSource === "environment";
     }
 
-    function applySuccess(data, isReset) {
+    function applySuccess(data) {
       var cfg = data.config || {};
       if (policySelect && typeof cfg.robots_policy === "string") policySelect.value = cfg.robots_policy;
       if (blockAiInput && typeof cfg.block_ai_crawlers === "boolean") blockAiInput.checked = cfg.block_ai_crawlers;
@@ -61,19 +41,11 @@
       if (customRulesInput && typeof cfg.custom_rules === "string") customRulesInput.value = cfg.custom_rules;
       if (previewEl && typeof data.robots_txt_preview === "string") previewEl.textContent = data.robots_txt_preview;
 
-      currentSource = String(data.source || "environment");
-      if (sourcePill) {
-        sourcePill.setAttribute("data-crawling-source", currentSource);
-        sourcePill.setAttribute("data-tone", SOURCE_TONES[currentSource] || "neutral");
-        sourcePill.textContent = sourceLabel(currentSource);
+      var unsetNotice = card.querySelector("[data-crawling-unset]");
+      if (unsetNotice && unsetNotice.parentNode) {
+        unsetNotice.parentNode.removeChild(unsetNotice);
       }
-
-      var corruptNotice = card.querySelector("[data-crawling-corrupt]");
-      if (corruptNotice && corruptNotice.parentNode) {
-        corruptNotice.parentNode.removeChild(corruptNotice);
-      }
-      if (resetBtn) resetBtn.disabled = currentSource === "environment";
-      show(out, "ok", tr(isReset ? "console.js.admin.crawling.reset" : "console.js.admin.crawling.saved"));
+      show(out, "ok", tr("console.js.admin.crawling.saved"));
     }
 
     function applyError(res) {
@@ -110,27 +82,12 @@
       window.ClaireUi.request(form.getAttribute("data-endpoint"), { method: "PUT", body: payload }).then(function (res) {
         setBusy(false);
         if (res.ok && res.data) {
-          applySuccess(res.data, false);
+          applySuccess(res.data);
           return;
         }
         applyError(res);
       });
     });
-
-    if (resetBtn) {
-      resetBtn.addEventListener("click", function () {
-        setBusy(true);
-        show(out, "busy", tr("console.js.admin.crawling.resetting"));
-        window.ClaireUi.request(form.getAttribute("data-endpoint"), { method: "DELETE" }).then(function (res) {
-          setBusy(false);
-          if (res.ok && res.data) {
-            applySuccess(res.data, true);
-            return;
-          }
-          applyError(res);
-        });
-      });
-    }
   }
 
   if (document.readyState === "loading") {

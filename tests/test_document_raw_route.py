@@ -199,9 +199,9 @@ def test_e2e_role_gated_raw_document_access(raw_test_context):
     assert share_resp.status_code == 200
     share_token = share_resp.json()["token"]
 
-    # Step 2: Anonymous user accesses shared doc page
+    # Step 2: Retired /p?s= link returns 404 and canonical /silvercord/{token} serves the shared doc page
     old_link = client.get(f"/p?s={share_token}", follow_redirects=False)
-    assert old_link.status_code == 308 and old_link.headers["location"] == f"/silvercord/{share_token}"
+    assert old_link.status_code == 404
     anon_page_resp = client.get(f"/silvercord/{share_token}")
     assert anon_page_resp.status_code == 200
     # Embedded JSON must have can_access_raw False

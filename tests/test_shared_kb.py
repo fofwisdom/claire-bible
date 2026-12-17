@@ -278,10 +278,9 @@ def test_e2e_an_account_makes_a_shared_knowledge_base_and_reads_it_at_the_kb_pat
         conn.close()
         assert (m["role"], m["state"]) == ("moderator", "active")
 
-        # Section 7: /kb/{number}/ serves it, also to an anonymous reader; the old /themes/{number}/ link gets 308.
-        assert client.get(f"/kb/{number}/documents").status_code == 200
-        old = client.get(f"/themes/{number}/documents?x=1")
-        assert old.status_code == 308 and old.headers["location"] == f"/kb/{number}/documents?x=1"
+        # Section 7: /kb/{number}/ serves it, also to an anonymous reader; the retired /themes/{number}/ link returns 404.
+        assert client.get(f"/kb/{number}/documents?x=1").status_code == 200
+        assert client.get(f"/themes/{number}/documents?x=1").status_code == 404
         # The number of the personal knowledge base at /kb/ gets 308 to its own path.
         personal = client.get("/kb", headers=owner_headers).json()["personal_kb"]
         home = client.get(f"/kb/{personal['number']}/documents", headers=owner_headers)

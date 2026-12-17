@@ -32,7 +32,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 92
+SCHEMA_VERSION = 93
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -1756,6 +1756,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v90_bilateral_seed_auto_contribution(conn)
     _migrate_v91_hide_collections(conn)
     _migrate_v92_fep22cd_remote_renditions(conn)
+    _migrate_v93_public_crawling_settings(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -4168,6 +4169,18 @@ def _migrate_v92_fep22cd_remote_renditions(conn: sqlite3.Connection) -> None:
     from ..federation import remote_renditions
 
     remote_renditions.ensure_schema(conn)
+
+
+def _migrate_v93_public_crawling_settings(conn: sqlite3.Connection) -> None:
+    """v93 (PUBLIC_SITE.md, SCHEMA_VERSIONING.md): seed ``server_settings.public_crawling`` with ``INITIAL_CONFIG`` when absent without reading environment variables. Existing stored rows stay untouched. Idempotent; runs at each ``init_db`` call."""
+    if not _table_exists(conn, "server_settings"):
+        return
+    from .public_crawling import INITIAL_CONFIG, SETTING_KEY
+
+    conn.execute(
+        "INSERT OR IGNORE INTO server_settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, NULL)",
+        (SETTING_KEY, json.dumps(INITIAL_CONFIG.to_dict(), sort_keys=True), time.time()),
+    )
 
 
 _WORLDVIEW_SOURCE_DECL = "TEXT CHECK (worldview_source IN ('extracted', 'llm_judged', 'human_curated'))"

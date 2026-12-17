@@ -7,7 +7,7 @@ test.use({ serviceWorkers: 'block' });
 
 const ENDPOINT = '/api/admin/server/crawling';
 
-test('public crawling settings: admin edits, reloads, sees live /robots.txt, hits validation error, and resets to environment defaults', async ({ page }) => {
+test('public crawling settings: admin edits, reloads, sees live /robots.txt, hits validation error, and enforces disallow_all fail-closed', async ({ page }) => {
   const errors = watchErrors(page);
   await authenticateOwner(page, 'logretadm1');
   await page.goto('/admin/server', { waitUntil: 'domcontentloaded' });
@@ -17,26 +17,24 @@ test('public crawling settings: admin edits, reloads, sees live /robots.txt, hit
   await expect(card).toBeVisible();
   await expectNoRawKeys(page, '#server-crawling');
 
-  const sourcePill = card.locator('[data-crawling-source]');
   const policySelect = card.locator('select[name="robots_policy"]');
   const blockAiInput = card.locator('input[name="block_ai_crawlers"]');
   const sitemapEnabledInput = card.locator('input[name="sitemap_enabled"]');
   const ttlInput = card.locator('input[name="sitemap_cache_ttl"]');
   const customRulesInput = card.locator('textarea[name="custom_rules"]');
   const saveBtn = card.locator('[data-crawling-save]');
-  const resetBtn = card.locator('[data-crawling-reset]');
   const result = card.locator('[data-crawling-result]');
   const preview = card.locator('[data-crawling-preview]');
 
-  await expect(sourcePill).toHaveAttribute('data-crawling-source', 'environment');
-  await expect(sourcePill).toHaveAttribute('data-tone', 'neutral');
+  await expect(card.locator('[data-crawling-source]')).toHaveCount(0);
+  await expect(card.locator('[data-crawling-reset]')).toHaveCount(0);
+  await expect(card.locator('[data-crawling-unset]')).toHaveCount(0);
   await expect(policySelect).toHaveValue('public');
   await expect(blockAiInput).toBeChecked();
   await expect(sitemapEnabledInput).toBeChecked();
   await expect(ttlInput).toHaveValue('900');
   await expect(customRulesInput).toHaveValue('');
   await expect(saveBtn).toHaveClass(/pref-btn-accent/);
-  await expect(resetBtn).toBeDisabled();
 
   try {
     // Non-integer TTL reaches the server and returns 400 invalid_sitemap_cache_ttl.
@@ -49,7 +47,7 @@ test('public crawling settings: admin edits, reloads, sees live /robots.txt, hit
     await expect(result).toHaveAttribute('data-state', 'error');
     await expect(result).toHaveText('사이트맵 캐시 시간은 0에서 86400 사이의 정수로 입력하세요.');
 
-    // Save DB override: toggle AI crawlers off, set custom rules, and change TTL.
+    // Save DB settings: toggle AI crawlers off, set custom rules, and change TTL.
     await policySelect.selectOption('public');
     await blockAiInput.uncheck();
     await expect(blockAiInput).not.toBeChecked();
@@ -60,22 +58,17 @@ test('public crawling settings: admin edits, reloads, sees live /robots.txt, hit
     expect((await saveResponse).status()).toBe(200);
 
     await expect(result).toHaveAttribute('data-state', 'ok');
-    await expect(sourcePill).toHaveAttribute('data-crawling-source', 'database');
-    await expect(sourcePill).toHaveAttribute('data-tone', 'ok');
-    await expect(resetBtn).toBeEnabled();
     await expect(preview).toContainText('Crawl-delay: 7');
     await expect(preview).not.toContainText('User-agent: GPTBot');
 
-    // Reload /admin/server and confirm DB override persists.
+    // Reload /admin/server and confirm DB settings persist.
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await expect(page.locator('#server-crawling [data-crawling-source]')).toHaveAttribute('data-crawling-source', 'database');
     await expect(page.locator('#server-crawling input[name="block_ai_crawlers"]')).not.toBeChecked();
     await expect(page.locator('#server-crawling input[name="sitemap_cache_ttl"]')).toHaveValue('120');
     await expect(page.locator('#server-crawling textarea[name="custom_rules"]')).toHaveValue('Crawl-delay: 7\nAllow: /silvercord/');
-    await expect(page.locator('#server-crawling [data-crawling-reset]')).toBeEnabled();
     await expectNoRawKeys(page, '#server-crawling');
 
-    // Live /robots.txt reflects the saved DB override.
+    // Live /robots.txt reflects the saved DB settings.
     const robotsRes = await page.request.get('/robots.txt');
     expect(robotsRes.status()).toBe(200);
     const robotsBody = await robotsRes.text();
@@ -91,28 +84,11 @@ test('public crawling settings: admin edits, reloads, sees live /robots.txt, hit
     const disallowRobots = await page.request.get('/robots.txt');
     expect(disallowRobots.status()).toBe(200);
     expect(await disallowRobots.text()).toBe('User-agent: *\nDisallow: /\n');
-
-    // Reset button deletes the DB override and restores environment defaults.
-    const resetResponse = page.waitForResponse((r) => r.url().endsWith(ENDPOINT) && r.request().method() === 'DELETE');
-    await page.locator('#server-crawling [data-crawling-reset]').click();
-    expect((await resetResponse).status()).toBe(200);
-
-    await expect(page.locator('#server-crawling [data-crawling-result]')).toHaveAttribute('data-state', 'ok');
-    await expect(page.locator('#server-crawling [data-crawling-source]')).toHaveAttribute('data-crawling-source', 'environment');
-    await expect(page.locator('#server-crawling [data-crawling-source]')).toHaveAttribute('data-tone', 'neutral');
-    await expect(page.locator('#server-crawling [data-crawling-reset]')).toBeDisabled();
-    await expect(page.locator('#server-crawling select[name="robots_policy"]')).toHaveValue('public');
-    await expect(page.locator('#server-crawling input[name="block_ai_crawlers"]')).toBeChecked();
-    await expect(page.locator('#server-crawling input[name="sitemap_cache_ttl"]')).toHaveValue('900');
-    await expect(page.locator('#server-crawling textarea[name="custom_rules"]')).toHaveValue('');
-
-    const restoredRobots = await page.request.get('/robots.txt');
-    expect(restoredRobots.status()).toBe(200);
-    const restoredText = await restoredRobots.text();
-    expect(restoredText).toContain('User-agent: GPTBot');
-    expect(restoredText).not.toContain('Crawl-delay: 7');
   } finally {
-    const restore = await page.request.delete(ENDPOINT, { headers: { Origin: origin } });
+    const restore = await page.request.put(ENDPOINT, {
+      data: { robots_policy: 'public', block_ai_crawlers: true, sitemap_enabled: true, sitemap_cache_ttl: 900, custom_rules: '' },
+      headers: { Origin: origin },
+    });
     expect(restore.ok()).toBeTruthy();
   }
 
@@ -135,6 +111,4 @@ test('public crawling settings: non-admin member gets 404 on /admin/server and /
     headers: { Origin: origin },
   });
   expect(putResp.status()).toBe(404);
-  const delResp = await page.request.delete(ENDPOINT, { headers: { Origin: origin } });
-  expect(delResp.status()).toBe(404);
 });

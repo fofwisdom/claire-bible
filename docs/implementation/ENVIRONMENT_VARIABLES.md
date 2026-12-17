@@ -316,11 +316,9 @@ Retired Rauthy cutover keys (`CLAIRE_OAUTH_ISSUER`, `CLAIRE_OAUTH_JWKS_URI`, `CL
 
 | 환경변수명 | 기본값 | 허용 값 / 타입 | 설명 |
 | :--- | :--- | :--- | :--- |
-| `CLAIRE_ROBOTS_POLICY` | `public` | `public`, `disallow_all` | `/robots.txt` 정책. `disallow_all`이거나 공개 지식베이스가 없으면 전체 차단(`Disallow: /`)을 응답한다. 옛 테마 호스트는 앱에 오기 전에 308으로 리디렉트된다. |
-| `CLAIRE_BLOCK_AI_CRAWLERS` | `1` (`true`) | `0`, `1`, `true`, `false` | `public` 정책일 때 AI 학습·스크래핑 봇(GPTBot, ClaudeBot 등)을 `robots.txt`에서 차단할지 여부. |
-| `CLAIRE_SITEMAP_ENABLED` | `1` (`true`) | `0`, `1`, `true`, `false` | `/sitemap.xml` 동적 생성 여부. 공개 지식베이스가 없으면 이 값과 관계없이 비활성(404)이다. |
-| `CLAIRE_SITEMAP_CACHE_TTL` | `900` | 정수 (초) | 사이트맵 인메모리 캐시 TTL. |
 | `CLAIRE_SITE_NAME` | `Claire Bible` | 문자열 | 구조화 데이터 등에 쓰는 사이트 이름. |
+
+`CLAIRE_ROBOTS_POLICY`, `CLAIRE_BLOCK_AI_CRAWLERS`, `CLAIRE_SITEMAP_ENABLED`, `CLAIRE_SITEMAP_CACHE_TTL`은 schema v93에서 퇴역했으며 `Settings`에서도 제거되었다. 공개 크롤링 및 사이트맵 설정은 `claire.db`의 `server_settings.public_crawling`을 단일 정본으로 쓰며 `/admin/server#server-crawling`에서 편집한다([`PUBLIC_SITE.md`](PUBLIC_SITE.md) §3–§4). `Settings`는 `extra="ignore"`를 쓰므로 기존 `.env`에 남은 퇴역 키는 시작 실패 없이 무시된다.
 
 ---
 

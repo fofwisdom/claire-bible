@@ -113,8 +113,11 @@ def build_public_site_routes(
         return HTMLResponse(vocabulary.vocabulary_page(), headers={"Cache-Control": "public, max-age=86400"})
 
     async def robots_txt_route(request: Request) -> Response:
-        config, _source = await asyncio.to_thread(public_crawling.load_public_crawling_config, settings)
-        has_public_targets = False if config.robots_policy == "disallow_all" else bool(await asyncio.to_thread(public_sitemap_targets, settings, theme_mgr))
+        config = await asyncio.to_thread(public_crawling.load_public_crawling_config, settings)
+        if config is None or config.robots_policy == "disallow_all":
+            has_public_targets = False
+        else:
+            has_public_targets = bool(await asyncio.to_thread(public_sitemap_targets, settings, theme_mgr))
         host_header = request.headers.get("host") or ""
         proto = request.headers.get("x-forwarded-proto") or request.url.scheme or "https"
         authority = host_header or getattr(settings, "fqdn", "") or "localhost"
@@ -123,8 +126,8 @@ def build_public_site_routes(
         return PlainTextResponse(content, media_type="text/plain; charset=utf-8")
 
     async def sitemap_xml_route(request: Request) -> Response:
-        config, _source = await asyncio.to_thread(public_crawling.load_public_crawling_config, settings)
-        if not config.sitemap_enabled:
+        config = await asyncio.to_thread(public_crawling.load_public_crawling_config, settings)
+        if config is None or not config.sitemap_enabled:
             return PlainTextResponse("Not Found", status_code=404)
 
         target_dbs = await asyncio.to_thread(public_sitemap_targets, settings, theme_mgr)

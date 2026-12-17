@@ -403,20 +403,21 @@ def test_legacy_alias_routes_return_404(tmp_path: Path, monkeypatch: pytest.Monk
     admin_hdrs = {"Cookie": f"claire_session={admin_session}", "Origin": "http://127.0.0.1:8765"}
     alice_hdrs = {"Cookie": f"claire_session={alice_session}", "Origin": "http://127.0.0.1:8765"}
 
-    for method, path, hdrs, kwargs in (
-        ("GET", "/ingest-limits", admin_hdrs, {}),
-        ("HEAD", "/ingest-limits", admin_hdrs, {}),
-        ("PATCH", "/ingest-limits", admin_hdrs, {"json": {}}),
-        ("POST", "/ingest-limits", admin_hdrs, {"json": {}}),
-        ("GET", "/syndication/dispatches", alice_hdrs, {}),
-        ("HEAD", "/syndication/dispatches", alice_hdrs, {}),
-        ("POST", "/syndication/dispatch", alice_hdrs, {"json": {"document_id": "doc_alias_src", "source_kb_id": shared_src.id, "target_kb_id": alice_personal.id}}),
-        ("POST", "/document/regenerate", alice_hdrs, {"json": {"doc_id": "doc_alias_personal", "kb_id": alice_personal.id, "dry_run": True, "renditions": ["standard"]}}),
-        ("POST", "/purge", alice_hdrs, {"json": {"target": "doc_alias_personal", "kb_id": alice_personal.id, "dry_run": True}}),
-        ("POST", "/support/bundle", admin_hdrs, {"json": {}}),
-        ("GET", "/api/me/oauth/grants", alice_hdrs, {}),
-    ):
-        resp = client.request(method, path, headers=hdrs, **kwargs)
+    cases: tuple[tuple[str, str, dict[str, str], dict[str, Any] | None], ...] = (
+        ("GET", "/ingest-limits", admin_hdrs, None),
+        ("HEAD", "/ingest-limits", admin_hdrs, None),
+        ("PATCH", "/ingest-limits", admin_hdrs, {}),
+        ("POST", "/ingest-limits", admin_hdrs, {}),
+        ("GET", "/syndication/dispatches", alice_hdrs, None),
+        ("HEAD", "/syndication/dispatches", alice_hdrs, None),
+        ("POST", "/syndication/dispatch", alice_hdrs, {"document_id": "doc_alias_src", "source_kb_id": shared_src.id, "target_kb_id": alice_personal.id}),
+        ("POST", "/document/regenerate", alice_hdrs, {"doc_id": "doc_alias_personal", "kb_id": alice_personal.id, "dry_run": True, "renditions": ["standard"]}),
+        ("POST", "/purge", alice_hdrs, {"target": "doc_alias_personal", "kb_id": alice_personal.id, "dry_run": True}),
+        ("POST", "/support/bundle", admin_hdrs, {}),
+        ("GET", "/api/me/oauth/grants", alice_hdrs, None),
+    )
+    for method, path, hdrs, json_body in cases:
+        resp = client.request(method, path, headers=hdrs, json=json_body) if json_body is not None else client.request(method, path, headers=hdrs)
         assert resp.status_code == 404, f"expected 404 for {method} {path}, got {resp.status_code}"
 
 

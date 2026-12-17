@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import dataclasses
+from dataclasses import replace
 import hashlib
 import html
 import json
@@ -1183,8 +1184,6 @@ def create_app(
             return Response(body, media_type="application/json", headers=hdrs)
 
         def _build() -> tuple[str, bytes]:
-            from types import SimpleNamespace
-
             from ..store.knowledge_base import embed_mismatch
             from ..store.queries import _has_merge_tables
             from ..store.vectors import resolve_embed_identity
@@ -1338,8 +1337,8 @@ def create_app(
                     if kb.is_shared:
                         meta_row = kb_meta.get(kb.id)
                         if meta_row is not None and shared_pin is not None:
-                            fresh = SimpleNamespace(embed_provider=meta_row[3], embed_model=meta_row[4])
-                            item["reembed_required"] = embed_mismatch(fresh, shared_pin.provider, shared_pin.model)  # type: ignore[arg-type]
+                            fresh = replace(kb, embed_provider=str(meta_row[3] or ""), embed_model=str(meta_row[4] or ""))
+                            item["reembed_required"] = embed_mismatch(fresh, shared_pin.provider, shared_pin.model)
                         else:
                             item["reembed_required"] = False
                         item["active_moderators"] = mod_counts.get(kb.id, 0)

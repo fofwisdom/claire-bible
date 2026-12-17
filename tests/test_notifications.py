@@ -565,6 +565,8 @@ def test_task_of_the_api_process_sends_after_an_emit(live_world):
     # The emit wakes the task before the background poll interval ends.
     elapsed = time.monotonic() - started
     assert len(world.posted) == 1 and world.posted[0].endpoint == ENDPOINT and elapsed < sender.SCHEDULER_INTERVAL
+    while _state(world) != (1, 0) and time.monotonic() < deadline:
+        time.sleep(0.05)
     assert _state(world) == (1, 0)
 
 

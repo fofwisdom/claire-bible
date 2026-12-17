@@ -142,7 +142,7 @@ ADMIN_KEYS = {
     ("POST", "/api/admin/server/invites"),
     ("PUT", "/api/admin/server/languages"),
     ("PUT", "/api/admin/server/log-retention"),
-    *((m, "/api/admin/server/crawling") for m in ("GET", "HEAD", "PUT", "DELETE")),
+    *((m, "/api/admin/server/crawling") for m in ("GET", "HEAD", "PUT")),
     # LABORATORY_DESIGN.md: the laboratory area and its API.
     *((m, p) for p in ("/laboratory", "/laboratory/measurements", "/laboratory/shadows", "/api/admin/laboratory/runs", "/api/admin/laboratory/runs/{run_id}") for m in ("GET", "HEAD")),
     ("DELETE", "/api/admin/laboratory/runs/{run_id}"),

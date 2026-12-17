@@ -12,9 +12,9 @@ This document tells what the code does now for anonymous visitors and crawlers: 
 | :--- | :--- | :--- |
 | `src/claire/api/server.py` | Directory/profile nav injection, network-mode root page, unified directory, `/themes` API, `/kb` HTML 308 redirect, shared `_sitemap_cache` | `_sitemap_cache`, `public_directory_route`, `themes_collection_route`, `kb_collection_route` |
 | `src/claire/api/routes/public_site.py` | Public `/robots.txt`, `/sitemap.xml`, `/ns*`, and static icon/font routes | `build_public_site_routes`, `public_sitemap_targets`, `robots_txt_route`, `sitemap_xml_route` |
-| `src/claire/store/public_crawling.py` | DB-backed crawling and sitemap settings in `claire.db` `server_settings` (`public_crawling`), validation, env fallback, and `robots.txt` rendering | `PublicCrawlingConfig`, `InvalidPublicCrawlingConfig`, `parse_public_crawling_config`, `env_defaults`, `read_stored_config`, `resolve_public_crawling_config`, `load_public_crawling_config`, `save_public_crawling_config`, `reset_public_crawling_config`, `render_robots_txt` |
-| `src/claire/api/accounts_routes/server.py` | Admin `/admin/server` `#server-crawling` card and `/api/admin/server/crawling` API | `ADMIN_SERVER_CRAWLING_PATH`, `_server_crawling_state`, `_server_crawling_card`, `admin_server_crawling_get`, `admin_server_crawling_put`, `admin_server_crawling_delete` |
-| `src/bible/static/js/server_crawling.js` | Client wiring for `#server-crawling` (`PUT` save, `DELETE` reset, preview/source pill updates) | `init`, `applySuccess`, `applyError` |
+| `src/claire/store/public_crawling.py` | DB-backed crawling and sitemap settings in `claire.db` `server_settings` (`public_crawling`), schema v93 `INITIAL_CONFIG` seed, validation, fail-closed loading, and `robots.txt` rendering | `INITIAL_CONFIG`, `PublicCrawlingConfig`, `InvalidPublicCrawlingConfig`, `parse_public_crawling_config`, `read_stored_config`, `load_public_crawling_config`, `save_public_crawling_config`, `render_robots_txt` |
+| `src/claire/api/accounts_routes/server.py` | Admin `/admin/server` `#server-crawling` card and `/api/admin/server/crawling` API | `ADMIN_SERVER_CRAWLING_PATH`, `_server_crawling_state`, `_server_crawling_card`, `admin_server_crawling_get`, `admin_server_crawling_put` |
+| `src/bible/static/js/server_crawling.js` | Client wiring for `#server-crawling` (`PUT` save, preview updates, and `[data-crawling-unset]` notice removal) | `init`, `applySuccess`, `applyError` |
 | `src/claire/api/routes/public_observatory.py` | Calm Federated Observatory snapshot builder and HTML renderers for `/` | `build_federation_observatory_snapshot`, `render_observatory_stage_html`, `render_observatory_themes_html` |
 | `src/bible/static/css/public_observatory.css` | Styles for `/`, unified `/directory`, and shared public light/dark pages | `.obs-stage`, `.obs-flow-grid`, `.obs-reflux`, `.obs-hovercard`, `.obs-directory-main` |
 | `src/bible/static/js/public_observatory.js` | Hovercard ARIA/fallback wiring and responsive Bezier conduit drawing | `wireHovercards`, `drawObservatoryCurves` |
@@ -33,7 +33,7 @@ This document tells what the code does now for anonymous visitors and crawlers: 
 | `src/claire_bible/web/pages.py` | Request and database page assembly | `shared_html`, `render_graph_html`, `render_syndication_html` |
 | `src/claire/store/knowledge_base.py` | GA ID of a theme | `validate_ga_measurement_id`, `KnowledgeBaseManager.has_any_ga_enabled` |
 | `src/claire/api/namespace.py` | GA ID of the theme that the path pins | `NamespaceResolverMiddleware` |
-| `src/claire/core/config.py` | Settings | `robots_policy`, `block_ai_crawlers`, `sitemap_enabled`, `sitemap_cache_ttl`, `site_name`, `site_description`, `ga_measurement_id` |
+| `src/claire/core/config.py` | Settings | `site_name`, `site_description`, `ga_measurement_id` |
 
 Tests: `tests/test_crawling_and_sitemap.py`, `tests/test_public_crawling_settings.py`, `e2e/test_crawling_e2e.py`, `e2e/public_crawling.spec.js`, `tests/test_google_analytics.py`, `tests/test_theme_fqdn.py`, `tests/test_public_about.py`, `tests/test_public_home.py`, `tests/test_public_directory.py`, `e2e/public_about.spec.js`, `e2e/public_home.spec.js`, `e2e/public_directory.spec.js`, `e2e/kb_public_pages.spec.js`.
 
@@ -50,13 +50,14 @@ Tests: `tests/test_crawling_and_sitemap.py`, `tests/test_public_crawling_setting
 
 **[code]** `robots_txt_route` in `src/claire/api/routes/public_site.py` loads the effective `PublicCrawlingConfig` via `public_crawling.load_public_crawling_config(settings)` (`src/claire/store/public_crawling.py`), checks `public_sitemap_targets(settings, theme_mgr)`, and delegates formatting to `public_crawling.render_robots_txt`. The handler returns `text/plain; charset=utf-8`.
 
-**[code] Configuration resolution (`resolve_public_crawling_config` / `load_public_crawling_config`).**
-- Opens `settings.db_file` read-only if present and reads `server_settings` row `key = 'public_crawling'` (JSON object with `robots_policy`, `block_ai_crawlers`, `sitemap_enabled`, `sitemap_cache_ttl`, `custom_rules`). Missing DB files or missing `server_settings` tables are treated as unconfigured without error.
-- When a valid stored JSON object exists, the source is `"database"`.
-- When no row exists, the source is `"environment"` using `env_defaults(settings)` (`CLAIRE_ROBOTS_POLICY`, `CLAIRE_BLOCK_AI_CRAWLERS`, `CLAIRE_SITEMAP_ENABLED`, `CLAIRE_SITEMAP_CACHE_TTL`, `custom_rules=""`).
-- When the stored JSON is corrupt or fails `parse_public_crawling_config`, the loader logs a warning and falls back to `env_defaults(settings)` with source `"environment_fallback"`.
+**[code] Configuration resolution (`load_public_crawling_config` and schema v93 seed).**
+- Schema migration `v93` (`src/claire/store/db.py::_migrate_v93_public_crawling_settings`) seeds `server_settings` (`key = 'public_crawling'`) via `INSERT OR IGNORE` with `INITIAL_CONFIG` (`robots_policy="public"`, `block_ai_crawlers=True`, `sitemap_enabled=True`, `sitemap_cache_ttl=900`, `custom_rules=""`). Existing stored rows are preserved, and the migration never reads environment variables.
+- The crawling environment variables (`CLAIRE_ROBOTS_POLICY`, `CLAIRE_BLOCK_AI_CRAWLERS`, `CLAIRE_SITEMAP_ENABLED`, `CLAIRE_SITEMAP_CACHE_TTL`) were retired in schema `v93` and removed from `Settings`; there is zero environment-variable fallback.
+- `load_public_crawling_config(settings)` opens `settings.db_file` read-only if present and calls `read_stored_config(conn)` to validate the JSON object (`robots_policy`, `block_ai_crawlers`, `sitemap_enabled`, `sitemap_cache_ttl`, `custom_rules`).
+- If the DB file is missing, `server_settings` is missing, the `public_crawling` row is absent, or the stored JSON/fields fail validation (logging a warning on invalid data or SQLite error), `load_public_crawling_config` returns `None` and callers fail closed.
 
 **[code] Block-all case (fail-closed).** `render_robots_txt` returns `User-agent: *\nDisallow: /\n` (ignoring `custom_rules`, AI bot blocks, and `Sitemap:`) when one of these is true:
+- `config` is `None` (absent or invalid `server_settings.public_crawling` row).
 - `config.robots_policy` is `disallow_all`. Any other valid value (`"public"`) enters the public case when `public_sitemap_targets` returns at least one KB.
 - `public_sitemap_targets` returns an empty list (`is_public = 1` matches no readable KB). Note: `v48` retired `CLAIRE_ANONYMOUS_READONLY`, so `knowledge_bases.is_public` and `accounts.profile_public` (in `network` mode) control public visibility.
 
@@ -69,13 +70,13 @@ Tests: `tests/test_crawling_and_sitemap.py`, `tests/test_public_crawling_setting
 
 **[code]** The `Disallow` list has no line for `/admin`, `/settings`, `/api`, or `/@{username}/` paths.
 
-**[code] Admin configuration (`/admin/server` `#server-crawling` and `/api/admin/server/crawling`).** Server administrators can view and override crawling settings at runtime on `/admin/server` (`#server-crawling` card, `src/bible/static/js/server_crawling.js`) backed by `GET`/`HEAD`/`PUT`/`DELETE /api/admin/server/crawling` (`_system("admin", "none")`, `Cache-Control: no-store`, same-origin + step-up on `PUT`/`DELETE`, `admin_audit` actions `server.crawling.update` and `server.crawling.reset`). Saving (`PUT`) or resetting (`DELETE`) clears `server._sitemap_cache` immediately.
+**[code] Admin configuration (`/admin/server` `#server-crawling` and `/api/admin/server/crawling`).** Server administrators can view and update crawling settings at runtime on `/admin/server` (`#server-crawling` card, `src/bible/static/js/server_crawling.js`) backed by `GET`/`HEAD`/`PUT /api/admin/server/crawling` (`_system("admin", "none")`, `Cache-Control: no-store`, same-origin + step-up on `PUT`, `admin_audit` action `server.crawling.update`). When the stored DB configuration is absent or invalid, the API returns `{"config": None, "valid": False, ...}` and `/admin/server` renders `[data-crawling-unset]` until an administrator saves a valid configuration. Saving (`PUT`) clears `server._sitemap_cache` immediately.
 
 ---
 
 ## 4. `/sitemap.xml` (`sitemap_xml_route`)
 
-**[code] Off cases.** `sitemap_xml_route` loads `PublicCrawlingConfig` via `public_crawling.load_public_crawling_config(settings)` and returns 404 when `config.sitemap_enabled` is false or when `public_sitemap_targets` returns an empty list. (Schema `v48` retired `CLAIRE_ANONYMOUS_READONLY`.)
+**[code] Off cases.** `sitemap_xml_route` loads `PublicCrawlingConfig | None` via `public_crawling.load_public_crawling_config(settings)` and returns 404 when `config` is `None`, when `config.sitemap_enabled` is false, or when `public_sitemap_targets` returns an empty list. (Schema `v48` retired `CLAIRE_ANONYMOUS_READONLY`.)
 
 **[code] Which documents.** Multi-KB mode always runs (the server retired `CLAIRE_MULTI_THEME`). `public_sitemap_targets` in `src/claire/api/routes/public_site.py` selects all public KBs (`is_public = 1`) from `KnowledgeBaseManager.list_kbs()`. In `network` mode, it omits personal KBs whose account has `profile_public = 0` or `status != 'active'`. When `theme_mgr` is `None`, it queries `knowledge_bases WHERE is_public = 1`.
 
@@ -85,7 +86,7 @@ Tests: `tests/test_crawling_and_sitemap.py`, `tests/test_public_crawling_setting
 
 **[code] XML.** Sitemaps protocol 0.9 (`urlset`). The first `url` is the site root (`changefreq` `daily`, `priority` `1.0`). Then one `url` for each token: `{origin}/silvercord/{token}`, `changefreq` `weekly`, `priority` `0.8`. `lastmod` is `fetched_at` in UTC (`YYYY-MM-DDTHH:MM:SSZ`), or else the `published_at` text. Presentation pages (`/p/presentation`) are not in the sitemap. There is no sitemap index and no limit on the number of URLs.
 
-**[code] Cache.** `_sitemap_cache` is a dictionary in process memory. The key is the `Host` value (`authority`). An entry lives for `config.sitemap_cache_ttl` seconds (default 900, range `0..86400`). The `ETag` is the MD5 hash of the XML bytes. A request with a matching `If-None-Match` gets 304. The response has `Cache-Control: public, max-age={ttl}`. When `sitemap_cache_ttl == 0`, caching is disabled (`_sitemap_cache` is bypassed and any existing entry for `authority` is removed, with `Cache-Control: public, max-age=0`). Saving or resetting crawling settings via `/api/admin/server/crawling` clears `_sitemap_cache`; document changes rely on TTL expiration unless `sitemap_cache_ttl == 0`.
+**[code] Cache.** `_sitemap_cache` is a dictionary in process memory. The key is the `Host` value (`authority`). An entry lives for `config.sitemap_cache_ttl` seconds (default 900, range `0..86400`). The `ETag` is the MD5 hash of the XML bytes. A request with a matching `If-None-Match` gets 304. The response has `Cache-Control: public, max-age={ttl}`. When `sitemap_cache_ttl == 0`, caching is disabled (`_sitemap_cache` is bypassed and any existing entry for `authority` is removed, with `Cache-Control: public, max-age=0`). Saving crawling settings via `PUT /api/admin/server/crawling` clears `_sitemap_cache`; document changes rely on TTL expiration unless `sitemap_cache_ttl == 0`.
 
 ---
 
