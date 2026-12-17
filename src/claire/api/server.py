@@ -710,7 +710,7 @@ def create_app(
             conn.close()
 
     async def _refuse_server_api_for_agent_client(request: Request) -> None:
-        """A request of an agent client never runs the server API (AED4-rev): 403 ``agent_client_provider_refused``. The agent client extracts the sources itself (``/api/client-extraction/*``, MCP ``extract_*``)."""
+        """A request of an agent client never runs server HTTP ingest/reingest/regenerate routes (AED4-rev): 403 ``agent_client_provider_refused``. The agent client must stage and extract sources itself (``/api/client-extraction/*``, MCP ``extract_*``)."""
         if await asyncio.to_thread(_is_agent_client_request, request):
             raise HTTPException(status_code=403, detail="agent_client_provider_refused")
 
@@ -725,12 +725,11 @@ def create_app(
 
     async def _request_extraction_mode(request: Request, body: dict[str, Any]) -> str:
         """The extraction mode of an ingest request: the required body field ``extraction_mode``, ``provider`` (the server API extracts at once) or ``client`` (the source waits in the queue for an agent client). No default: a missing or unknown value gets 400 ``invalid_extraction_mode``."""
+        await _refuse_server_api_for_agent_client(request)
         try:
             mode = parse_extraction_mode(body.get("extraction_mode"))
         except ValueError:
             raise HTTPException(status_code=400, detail="invalid_extraction_mode") from None
-        if mode == "provider":
-            await _refuse_server_api_for_agent_client(request)
         return mode
 
     # --- 프로바이더 정책 (설계 §10.1–§10.4) ---------------------------------------------

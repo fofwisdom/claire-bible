@@ -133,6 +133,7 @@ def _validate_effort(kb_svc: Any, kb_settings: Any, effort: str | None) -> str |
 
 
 async def _parse_ingest_request(ctx: V1Context, request: Request) -> tuple[IngestRequest, str, str | None]:
+    await refuse_server_api_for_agent_client(ctx, request)
     raw = await read_v1_json_dict(request)
     if "extraction_mode" not in raw:
         raise V1Error(400, "invalid_extraction_mode", "extraction_mode is required ('provider' or 'client')")
@@ -146,8 +147,6 @@ async def _parse_ingest_request(ctx: V1Context, request: Request) -> tuple[Inges
     payload_text = req.payload.strip()
     if not payload_text:
         raise V1Error(400, "invalid_payload", "payload is required")
-    if req.extraction_mode == "provider":
-        await refuse_server_api_for_agent_client(ctx, request)
     payload_clean, _sealed_focus = parse_message_focus(payload_text)
     if not payload_clean:
         raise V1Error(400, "invalid_payload", "payload is required")

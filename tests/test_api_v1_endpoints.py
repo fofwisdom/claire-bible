@@ -400,29 +400,36 @@ def test_kbs_themes_and_documents_crud_and_pagination(v1_world: _World) -> None:
 
 
 def test_ingest_aed4_rev_and_stream(v1_world: _World) -> None:
-    # Missing extraction_mode -> 400 invalid_extraction_mode.
+    # Missing extraction_mode for owner session -> 400 invalid_extraction_mode.
     r_missing = v1_world.client.post(
         "/api/v1/kbs/personal/ingest",
         json={"payload": "Note text"},
-        headers=_bearer(v1_world.alice_oauth_write),
+        headers={**_cookie(v1_world.alice_session), "Origin": "http://127.0.0.1:8765"},
     )
     assert r_missing.status_code == 400
     assert r_missing.json()["error"]["code"] == "invalid_extraction_mode"
+    v1_world.client.cookies.clear()
 
-    # Agent client OAuth token with extraction_mode="provider" -> 403 agent_client_provider_refused.
-    r_refused = v1_world.client.post(
-        "/api/v1/kbs/personal/ingest",
-        json={"payload": "Note text", "extraction_mode": "provider", "renditions": []},
-        headers=_bearer(v1_world.alice_oauth_write),
-    )
-    assert r_refused.status_code == 403
-    assert r_refused.json()["error"]["code"] == "agent_client_provider_refused"
+    # Agent client OAuth token receives 403 agent_client_provider_refused regardless of extraction_mode.
+    for path, body in (
+        ("/api/v1/kbs/personal/ingest", {"payload": "Note text"}),
+        ("/api/v1/kbs/personal/ingest", {"payload": "Note text", "extraction_mode": "provider", "renditions": []}),
+        ("/api/v1/kbs/personal/ingest", {"payload": "https://example.test/article", "extraction_mode": "client", "renditions": []}),
+        ("/api/v1/kbs/personal/ingest/stream", {"payload": "https://example.test/article", "extraction_mode": "client", "renditions": []}),
+    ):
+        r_refused = v1_world.client.post(
+            path,
+            json=body,
+            headers=_bearer(v1_world.alice_oauth_write),
+        )
+        assert r_refused.status_code == 403, path
+        assert r_refused.json()["error"]["code"] == "agent_client_provider_refused", path
 
-    # Agent client OAuth token with extraction_mode="client" succeeds (staged=True).
+    # Same-origin owner browser session with extraction_mode="client" succeeds (staged=True).
     r_client = v1_world.client.post(
         "/api/v1/kbs/personal/ingest",
         json={"payload": "https://example.test/article", "extraction_mode": "client", "renditions": []},
-        headers=_bearer(v1_world.alice_oauth_write),
+        headers={**_cookie(v1_world.alice_session), "Origin": "http://127.0.0.1:8765"},
     )
     assert r_client.status_code == 200
     assert r_client.json()["staged"] is True

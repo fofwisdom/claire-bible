@@ -349,12 +349,12 @@ def is_agent_client_request(ctx: V1Context, request: Request) -> bool:
 
 
 async def refuse_server_api_for_agent_client(ctx: V1Context, request: Request) -> None:
-    """Reject agent client requests attempting `extraction_mode='provider'` (AED4-rev)."""
+    """Reject agent client requests on server HTTP ingest and provider-extraction routes (AED4-rev)."""
     if await asyncio.to_thread(is_agent_client_request, ctx, request):
         raise V1Error(
             403,
             "agent_client_provider_refused",
-            "Agent clients must extract sources locally using extraction_mode='client'",
+            "Agent clients must stage and submit sources via MCP extract_* or /api/client-extraction/*",
         )
 
 

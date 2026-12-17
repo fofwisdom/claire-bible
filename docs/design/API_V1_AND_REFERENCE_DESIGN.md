@@ -55,7 +55,7 @@ Audit of the repository at the base commit shows these verified measurements:
 3. **Knowledge Base Resolution (`AR2`)**:
    - Path parameter `{kb}` accepts `"personal"` (resolved to the authenticated caller's personal KB; returns `404` for anonymous callers) or an 18-digit public KB number (verified for visibility against `Principal`). Internal integer `kb_id` values and legacy `theme` parameters return `400 invalid_kb`.
 4. **Ingest and Search Invariants**:
-   - `POST /api/v1/kbs/personal/ingest` and `/stream` require `extraction_mode` (`"provider"` or `"client"`). Requests authenticated with an agent client OAuth 2.1 access token (`AED4-rev`) that pass `"provider"` fail with `403 agent_client_provider_refused`.
+   - `POST /api/v1/kbs/personal/ingest` and `/stream` require `extraction_mode` (`"provider"` or `"client"`). Requests authenticated with an agent client OAuth 2.1 access token (`AED4-rev`) fail with `403 agent_client_provider_refused` regardless of `extraction_mode` and must use `/api/v1/extraction/*` or MCP `extract_*`.
    - `POST /api/v1/kbs/{kb}/search` for `anonymous` callers enforces FTS-only search, omits summaries, limits results to at most 20 items, and never triggers LLM or embedding calls (`PLAN.md` §2).
 
 ### 3.2 `/api/v1/*` Endpoint Inventory

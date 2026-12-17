@@ -161,7 +161,7 @@ def test_ingest_routes_take_the_extraction_mode_of_the_request(tmp_path: Path, m
 
 
 def test_agent_client_requests_never_run_the_server_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """AED4-rev: a request with the OAuth 2.1 access token of an agent client gets 403 for the API mode, re-ingest, and regenerate; the queue mode works."""
+    """AED4-rev: an OAuth 2.1 agent client token gets 403 on server HTTP ingest routes regardless of extraction_mode, as well as /reingest and /regenerate; a non-agent caller can still stage in queue mode."""
     env = _setup_network_env(tmp_path)
     monkeypatch.setattr("claire.ingest.pipeline.default_fetch", lambda payload, full_content=False: Document(url=payload, canonical_url=payload, title="Agent Note", raw_text=f"text for {payload}", source_type="web", content_hash=hashlib.sha256(payload.encode()).hexdigest()))
     now = time.time()
@@ -181,16 +181,19 @@ def test_agent_client_requests_never_run_the_server_api(tmp_path: Path, monkeypa
     with TestClient(app, base_url=PUBLIC_URL) as client:
         for path, body in (
             ("/ingest", {"payload": "https://example.com/agent-api", "extraction_mode": "provider", "renditions": []}),
+            ("/ingest", {"payload": "https://example.com/agent-queue", "extraction_mode": "client", "renditions": []}),
+            ("/ingest", {"payload": "https://example.com/agent-omitted"}),
             ("/ingest-stream", {"payload": "https://example.com/agent-api", "extraction_mode": "provider", "renditions": []}),
+            ("/ingest-stream", {"payload": "https://example.com/agent-queue", "extraction_mode": "client", "renditions": []}),
             ("/reingest", {"target": "https://example.com/agent-api"}),
             ("/regenerate", {"target": "https://example.com/agent-api", "component": "summary"}),
         ):
             refused = client.post(path, json=body, headers=agent)
             assert (refused.status_code, refused.json()) == (403, {"error": "agent_client_provider_refused"}), path
-        queued = client.post("/ingest", json={"payload": "https://example.com/agent-queue", "extraction_mode": "client", "renditions": []}, headers=agent)
+        # A manual API token of the same account is not an agent client: queue mode and API mode both run (the API mode fails here only because Alice has no API).
+        queued = client.post("/ingest", json={"payload": "https://example.com/manual-queue", "extraction_mode": "client", "renditions": []}, headers=env.alice_headers)
         assert queued.status_code == 200
         assert queued.json()["staged"] is True
-        # A manual API token of the same account is not an agent client: the API mode runs (and fails here only because Alice has no API).
         manual = client.post("/ingest", json={"payload": "https://example.com/manual-api", "extraction_mode": "provider", "renditions": []}, headers=env.alice_headers)
         assert manual.status_code == 200
         assert str(manual.json()["error"]).startswith("provider_not_configured")
@@ -224,6 +227,52 @@ def test_recover_retries_an_inbox_row_with_the_mode_of_its_request(tmp_path: Pat
         doc_row = dbm.get_document_row(conn, row["document_id"], kb_id=0)
         assert doc_row is not None
         assert doc_row["extraction_status"] == "pending"
+    finally:
+        conn.close()
+
+
+def test_recover_and_retry_never_run_provider_for_client_inbox_with_document_id(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Client-mode inbox rows that already created a document_id must requeue as pending/staged without calling the server provider."""
+    env = _setup_network_env(tmp_path)
+    url = "https://example.com/interrupted-client-doc"
+    monkeypatch.setattr("claire.ingest.pipeline.default_fetch", lambda payload, full_content=False: Document(url=payload, canonical_url=payload, title="Interrupted Client Note", raw_text=f"text for {payload}", source_type="web", content_hash=hashlib.sha256(payload.encode()).hexdigest()))
+    spy = _SpyProvider()
+    svc = IngestService(env.settings, provider=spy, kb_id=0)
+    staged = svc.ingest(url, source="api", extraction_mode="client")
+    assert staged.staged is True
+    assert staged.document_id
+    doc_id = str(staged.document_id)
+    iid = int(staged.inbox_id)
+
+    conn = dbm.connect_existing(env.db_file)
+    try:
+        dbm.update_inbox(conn, iid, status="error", document_id=doc_id, error="interrupted_by_restart", kb_id=0)
+    finally:
+        conn.close()
+
+    recovered = svc.recover_failed()
+    assert recovered == [{"inbox_id": iid, "status": "done"}]
+    assert spy.calls == []
+    conn = dbm.connect_existing(env.db_file)
+    try:
+        row = dbm.get_inbox(conn, iid, kb_id=0)
+        assert row is not None and row["status"] == "staged"
+        doc_row = dbm.get_document_row(conn, doc_id, kb_id=0)
+        assert doc_row is not None and doc_row["extraction_status"] == "pending"
+        dbm.update_inbox(conn, iid, status="error", document_id=doc_id, error="manual retry check", kb_id=0)
+    finally:
+        conn.close()
+
+    retried = svc.retry_inbox(iid)
+    assert retried.error is None
+    assert retried.staged is True
+    assert spy.calls == []
+    conn = dbm.connect_existing(env.db_file)
+    try:
+        row = dbm.get_inbox(conn, iid, kb_id=0)
+        assert row is not None and row["status"] == "staged"
+        doc_row = dbm.get_document_row(conn, doc_id, kb_id=0)
+        assert doc_row is not None and doc_row["extraction_status"] == "pending"
     finally:
         conn.close()
 

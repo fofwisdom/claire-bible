@@ -389,7 +389,7 @@ paths:
       tags:
         - "Documents & Ingest"
       summary: "Ingest a source into the caller's personal KB"
-      description: "Ingest a URL or text into the caller's personal KB using explicit extraction_mode ('provider' or 'client')."
+      description: "Ingest a URL or text into the caller's personal KB using explicit extraction_mode ('provider' or 'client'). OAuth 2.1 agent client tokens receive 403 `agent_client_provider_refused` regardless of `extraction_mode` and must use `/api/v1/extraction/*` or MCP `extract_*`."
       operationId: v1IngestPersonal
       x-claire-access: write
       x-claire-surface: system
@@ -447,7 +447,7 @@ paths:
       tags:
         - "Documents & Ingest"
       summary: "Ingest a source into the personal KB with NDJSON progress stream"
-      description: "Stream ingestion progress events and the final report as newline-delimited JSON."
+      description: "Stream ingestion progress events and the final report as newline-delimited JSON. OAuth 2.1 agent client tokens receive 403 `agent_client_provider_refused` regardless of `extraction_mode` and must use `/api/v1/extraction/*` or MCP `extract_*`."
       operationId: v1IngestPersonalStream
       x-claire-access: write
       x-claire-surface: system
@@ -3433,7 +3433,7 @@ paths:
       tags:
         - "Federation & Feeds"
       summary: "Ingest a feed item URL into the caller's personal KB"
-      description: "Ingest a feed item into the caller's personal KB using explicit extraction_mode ('provider' or 'client')."
+      description: "Ingest a feed item into the caller's personal KB using explicit extraction_mode ('provider' or 'client'). OAuth 2.1 agent client tokens receive 403 `agent_client_provider_refused` regardless of `extraction_mode` and must use `/api/v1/extraction/*` or MCP `extract_*`."
       operationId: v1IngestFeedItem
       x-claire-access: owner
       x-claire-surface: system

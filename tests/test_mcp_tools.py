@@ -441,21 +441,26 @@ def test_client_ingest_routes_enforce_extraction_rate_limit(tmp_path: Path, monk
     prepare_auth_db(s.data_dir)
     prepare_client_db(s.db_file)
     monkeypatch.setattr(extraction_rate_limit, "extraction_rate_limiter", extraction_rate_limit.ExtractionRateLimiter(limits={"stage": 1, "read": 10, "submit": 10}, window_seconds=3600))
-    hdrs = bearer_headers(s.db_file, account_id=1, scope="write", oauth=True, client_id="ingest-client")
+    manual_hdrs = bearer_headers(s.db_file, account_id=1, scope="write", oauth=False)
+    oauth_hdrs = bearer_headers(s.db_file, account_id=1, scope="write", oauth=True, client_id="ingest-client")
 
     app = server.create_app(s)
     with TestClient(app, base_url="http://127.0.0.1:8765") as client:
-        first = client.post("/ingest", headers=hdrs, json={"payload": "First client-mode note.", "extraction_mode": "client", "renditions": []})
+        for agent_path in ("/ingest", "/api/v1/kbs/personal/ingest", "/api/v1/kbs/personal/ingest/stream"):
+            refused = client.post(agent_path, headers=oauth_hdrs, json={"payload": "Blocked agent note.", "extraction_mode": "client", "renditions": []})
+            assert refused.status_code == 403, (agent_path, refused.text)
+
+        first = client.post("/ingest", headers=manual_hdrs, json={"payload": "First client-mode note.", "extraction_mode": "client", "renditions": []})
         assert first.status_code == 200, first.text
-        second = client.post("/ingest", headers=hdrs, json={"payload": "Second client-mode note.", "extraction_mode": "client", "renditions": []})
+        second = client.post("/ingest", headers=manual_hdrs, json={"payload": "Second client-mode note.", "extraction_mode": "client", "renditions": []})
         assert second.status_code == 429 and second.headers.get("retry-after") is not None
         assert second.json()["error"] == "rate_limited"
 
-        v1_resp = client.post("/api/v1/kbs/personal/ingest", headers=hdrs, json={"payload": "Third note.", "extraction_mode": "client", "renditions": []})
+        v1_resp = client.post("/api/v1/kbs/personal/ingest", headers=manual_hdrs, json={"payload": "Third note.", "extraction_mode": "client", "renditions": []})
         assert v1_resp.status_code == 429 and v1_resp.headers.get("retry-after") is not None
         assert v1_resp.json()["error"]["code"] == "rate_limited"
 
-        v1_stream = client.post("/api/v1/kbs/personal/ingest/stream", headers=hdrs, json={"payload": "Fourth note.", "extraction_mode": "client", "renditions": []})
+        v1_stream = client.post("/api/v1/kbs/personal/ingest/stream", headers=manual_hdrs, json={"payload": "Fourth note.", "extraction_mode": "client", "renditions": []})
         assert v1_stream.status_code == 429 and v1_stream.headers.get("retry-after") is not None
         assert v1_stream.json()["error"]["code"] == "rate_limited"
 

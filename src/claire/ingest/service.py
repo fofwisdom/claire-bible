@@ -47,8 +47,9 @@ from .pipeline import (
     _guess_kind,
     error_text,
     extract_resolve_store,
-    provider_effort,
     ingest,
+    provider_effort,
+    STAGED_INGEST_MESSAGE,
 )
 from .queue_manager import _safe_raw_file_path
 from .router import fetch as default_fetch
@@ -2539,6 +2540,31 @@ class IngestService:
         finally:
             conn.close()
 
+    def _requeue_client_staged(self, document_id: str, inbox_id: int) -> IngestReport:
+        """[자동복구] ``extraction_mode='client'`` 로 적재된 문서 행을 서버 LLM 없이 대기열로 복구."""
+        conn = dbm.connect(self.s.db_file)
+        dbm.init_db(conn)
+        report = IngestReport(document_id=document_id)
+        try:
+            doc_row = dbm.get_document_row(conn, document_id, kb_id=self.kb_id)
+            if doc_row is None:
+                report.error = "document not found"
+                return report
+            report.source_type = doc_row["source_type"]
+            report.title = doc_row["title"]
+            if str(doc_row["extraction_status"] or "") == "extracted":
+                dbm.update_inbox(conn, inbox_id, status="done", document_id=document_id, kb_id=self.kb_id)
+                report.extraction_status = "extracted"
+                return report
+            dbm.mark_document_extraction_status(conn, document_id, "pending", kb_id=self.kb_id, clear_claim=True)
+            dbm.update_inbox(conn, inbox_id, status="staged", document_id=document_id, kb_id=self.kb_id)
+            report.staged = True
+            report.extraction_status = "pending"
+            report.message = STAGED_INGEST_MESSAGE
+            return report
+        finally:
+            conn.close()
+
     def list_failures(self, *, limit: int = 10) -> list[dict]:
         """error/failed inbox 최신순 요약(텔레그램 /failed 용)."""
         conn = dbm.connect(self.s.db_file)
@@ -2571,7 +2597,10 @@ class IngestService:
             return rep
 
         if row["document_id"]:
-            rep = self._retry_extract(row["document_id"], inbox_id)
+            if _inbox_extraction_mode(row) == "client":
+                rep = self._requeue_client_staged(row["document_id"], inbox_id)
+            else:
+                rep = self._retry_extract(row["document_id"], inbox_id)
         elif row["kind"] == "composite" and row["payload"] and row["file_ref"]:
             try:
                 import json
@@ -2703,8 +2732,12 @@ class IngestService:
                 # 그 경우 기존 문서로 extract 만 재실행(dedup/nochange 우회)한다.
                 # document_id 가 없으면 fetch 단계에서 실패한 것 → full re-ingest.
                 if row["document_id"]:
-                    step_cb("기존 적재 문서 추출 재실행 중...")
-                    rep = self._retry_extract(row["document_id"], row["id"])
+                    if _inbox_extraction_mode(row) == "client":
+                        step_cb("에이전트 대기열 상태로 복구 중...")
+                        rep = self._requeue_client_staged(row["document_id"], row["id"])
+                    else:
+                        step_cb("기존 적재 문서 추출 재실행 중...")
+                        rep = self._retry_extract(row["document_id"], row["id"])
                 elif row["kind"] == "composite" and row["payload"] and row["file_ref"]:
                     try:
                         import json
