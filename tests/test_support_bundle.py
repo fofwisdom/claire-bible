@@ -795,7 +795,7 @@ def test_support_bundle_includes_active_ingest_snapshot(tmp_path: Path):
         s.data_dir,
         stage="extract_ontology",
         msg="Extracting entities and relations...",
-        heatmap_matrix={"resolved_entities": 7, "pending": 2},
+        counts={"entities_created": 7, "entities_linked": 2, "relations_added": 1},
     )
 
     info = create_support_bundle(s)
@@ -809,7 +809,8 @@ def test_support_bundle_includes_active_ingest_snapshot(tmp_path: Path):
     assert active_data["stage"] == "extract_ontology"
     assert active_data["title"] == "Active Running Ingestion"
     assert active_data["msg"] == "Extracting entities and relations..."
-    assert active_data["heatmap_matrix"] == {"resolved_entities": 7, "pending": 2}
+    assert "heatmap_matrix" not in active_data
+    assert active_data["counts"] == {"entities_created": 7, "entities_linked": 2, "relations_added": 1}
     assert active_data["file_present"] is True
 
     manifest_name = next(n for n in names if n.endswith("manifest.json"))

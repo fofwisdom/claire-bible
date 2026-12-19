@@ -1,9 +1,7 @@
-"""글로벌 활성 적재(Active Ingest) 및 멀티 슬롯 작업(Active Jobs) 상태 관리자.
+"""Global active ingest and multi-slot job state manager.
 
-웹, 텔레그램 봇, CLI 등 모든 인제스트 진입점에서 실행되는
-적재, 재적재, 재생성 파이프라인의 실시간 진행 상태와 Heatmap Matrix를
-공유 볼륨(/app/data 또는 data/)의 active_jobs/<job_id>.json 및
-active_ingest.json을 통해 프로세스 간(Cross-process) 안전하게 공유한다.
+Shares real-time progress and volatile telemetry across processes through
+active_jobs/<job_id>.json and active_ingest.json under the data directory.
 """
 
 from __future__ import annotations
@@ -29,8 +27,76 @@ _CANCEL_SUFFIX = ".cancel.json"
 _MAX_EXPENSIVE_JOBS = 4  # server.py 동시 고가 작업 최대 슬롯 수
 _STALE_TIMEOUT_SEC = 600.0  # 10분 이상 갱신 없는 작업은 크래시로 간주
 _COMPLETED_RETENTION_SEC = 30.0  # 완료 후 30초간 클라이언트에 완료 상태 유지
+_MAX_JOB_EVENTS = 16  # Keep only the most recent volatile events per active job.
 
 _local = threading.local()
+
+
+def empty_job_counts() -> dict[str, int]:
+    """Return a fresh volatile counter dict for an active job."""
+    return {
+        "entities_created": 0,
+        "entities_linked": 0,
+        "relations_added": 0,
+    }
+
+
+def _normalize_job_counts(counts: dict[str, Any] | None) -> dict[str, int]:
+    base = empty_job_counts()
+    if not isinstance(counts, dict):
+        return base
+    for key in base:
+        val = counts.get(key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            base[key] = max(0, int(val))
+    return base
+
+
+def increment_job_counts_for_decision(counts: dict[str, Any] | None, decision: str) -> dict[str, int]:
+    """Return a copy of volatile job counts updated from a real decision event."""
+    next_counts = _normalize_job_counts(counts)
+    dec = (decision or "").strip().upper()
+    if dec == "CREATE_NEW":
+        next_counts["entities_created"] += 1
+    elif dec == "MERGE":
+        next_counts["entities_linked"] += 1
+    elif dec == "CROSS_LINK":
+        next_counts["relations_added"] += 1
+    return next_counts
+
+
+def _normalize_job_event(event: dict[str, Any]) -> dict[str, Any]:
+    raw_ts = event.get("ts")
+    ts = float(raw_ts) if isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool) else time.time()
+    stage = str(event.get("stage") or "progress")
+    if stage == "decision":
+        raw_score = event.get("score")
+        score = float(raw_score) if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool) else None
+        raw_cand = event.get("candidate")
+        return {
+            "ts": ts,
+            "stage": "decision",
+            "entity": scrub_text(str(event.get("entity") or "")),
+            "decision": str(event.get("decision") or ""),
+            "candidate": scrub_text(str(raw_cand)) if raw_cand is not None else None,
+            "score": score,
+            "reason": scrub_text(str(event.get("reason") or "")),
+        }
+    return {
+        "ts": ts,
+        "stage": stage,
+        "msg": scrub_text(str(event.get("msg") or "")),
+    }
+
+
+def _append_job_event(state: dict[str, Any], event: dict[str, Any]) -> None:
+    events = state.get("events")
+    if not isinstance(events, list):
+        events = []
+    events.append(_normalize_job_event(event))
+    if len(events) > _MAX_JOB_EVENTS:
+        events = events[-_MAX_JOB_EVENTS:]
+    state["events"] = events
 
 
 class JobHandle:
@@ -55,23 +121,33 @@ class JobHandle:
         *,
         msg: str | None = None,
         stage: str | None = None,
-        heatmap_matrix: dict[str, Any] | None = None,
         title: str | None = None,
         doc_id: str | None = None,
         result: dict[str, Any] | None = None,
+        event: dict[str, Any] | None = None,
+        counts: dict[str, Any] | None = None,
     ) -> None:
         if msg is not None:
             self.state["msg"] = scrub_text(msg)
         if stage is not None:
             self.state["stage"] = stage
-        if heatmap_matrix is not None:
-            self.state["heatmap_matrix"] = heatmap_matrix
         if title is not None:
             self.state["title"] = title
         if doc_id is not None:
             self.state["doc_id"] = doc_id
         if result is not None:
             self.state["result"] = result
+        if event is not None:
+            _append_job_event(self.state, event)
+        if counts is not None:
+            self.state["counts"] = _normalize_job_counts(counts)
+        self.state["updated_at"] = time.time()
+        _save_job(self.data_dir, self.state)
+        _sync_active_ingest(self.data_dir)
+
+    def append_event(self, event: dict[str, Any]) -> None:
+        """Append one volatile factual event and keep at most _MAX_JOB_EVENTS entries."""
+        _append_job_event(self.state, event)
         self.state["updated_at"] = time.time()
         _save_job(self.data_dir, self.state)
         _sync_active_ingest(self.data_dir)
@@ -228,6 +304,7 @@ def get_active_jobs(data_dir: Path | str | None = None, account_id: int | None =
                     clear_job_cancel_request(data_dir, jid)
                     job["cancel_requested"] = False
                     job["cancel_tombstone"] = False
+                    job["events"] = []
                     completed_at = float(job.get("completed_at") or 0)
                     if now - completed_at > _COMPLETED_RETENTION_SEC:
                         try:
@@ -395,6 +472,7 @@ def get_active_ingest(data_dir: Path | str | None = None) -> dict[str, Any] | No
         # 완료된 상태인 경우 30초 이내면 전달
         completed_at = float(data.get("completed_at") or 0)
         if now - completed_at < _COMPLETED_RETENTION_SEC:
+            data["events"] = []
             return data
         return None
     except Exception as e:
@@ -475,7 +553,8 @@ def active_job(
         "stage": "detail" if is_rendition else "init",
         "stages": ["detail", "done"] if is_rendition else ["fetch", "extract", "resolve", "detail", "done"],
         "msg": default_msg,
-        "heatmap_matrix": None,
+        "events": [],
+        "counts": empty_job_counts(),
         "started_at": now,
         "updated_at": now,
         "completed_at": None,
@@ -489,6 +568,7 @@ def active_job(
         yield handle
         now = time.time()
         handle.state["active"] = False
+        handle.state["events"] = []
         if not handle.state.get("completed_at"):
             handle.state["completed_at"] = now
         handle.state["updated_at"] = now
@@ -501,6 +581,7 @@ def active_job(
     except Exception as exc:
         now = time.time()
         handle.state["active"] = False
+        handle.state["events"] = []
         handle.state["completed_at"] = now
         handle.state["updated_at"] = now
         handle.state["stage"] = "error"
@@ -562,7 +643,8 @@ def set_active_ingest(
         "stage": "init",
         "stages": ["fetch", "extract", "resolve", "detail", "done"],
         "msg": "원문 분석 및 엔티티 대조 준비 중…",
-        "heatmap_matrix": None,
+        "events": [],
+        "counts": empty_job_counts(),
         "started_at": now,
         "updated_at": now,
         "completed_at": None,
@@ -577,21 +659,23 @@ def update_active_ingest(
     *,
     msg: str | None = None,
     stage: str | None = None,
-    heatmap_matrix: dict[str, Any] | None = None,
     title: str | None = None,
     doc_id: str | None = None,
     result: dict[str, Any] | None = None,
+    event: dict[str, Any] | None = None,
+    counts: dict[str, Any] | None = None,
 ) -> None:
-    """진행 중 메시지, 단계, 또는 매트릭스 갱신 (하위 호환성 유지)."""
+    """Update the active job message, stage, or volatile telemetry."""
     current_job: JobHandle | None = getattr(_local, "current_job", None)
     if current_job is not None:
         current_job.update(
             msg=msg,
             stage=stage,
-            heatmap_matrix=heatmap_matrix,
             title=title,
             doc_id=doc_id,
             result=result,
+            event=event,
+            counts=counts,
         )
         return
 
@@ -603,14 +687,16 @@ def update_active_ingest(
         current["msg"] = scrub_text(msg)
     if stage is not None:
         current["stage"] = stage
-    if heatmap_matrix is not None:
-        current["heatmap_matrix"] = heatmap_matrix
     if title is not None:
         current["title"] = title
     if doc_id is not None:
         current["doc_id"] = doc_id
     if result is not None:
         current["result"] = result
+    if event is not None:
+        _append_job_event(current, event)
+    if counts is not None:
+        current["counts"] = _normalize_job_counts(counts)
     current["updated_at"] = time.time()
     _atomic_write(f, current)
     if current.get("job_id"):
@@ -632,6 +718,7 @@ def clear_active_ingest(
             return
         now = time.time()
         current_job.state["active"] = False
+        current_job.state["events"] = []
         current_job.state["completed_at"] = now
         current_job.state["updated_at"] = now
         if current_job.state.get("stage") == "cancelled":
@@ -646,8 +733,6 @@ def clear_active_ingest(
             current_job.state["result"] = result
             if result.get("title"):
                 current_job.state["title"] = result["title"]
-            if result.get("heatmap_matrix"):
-                current_job.state["heatmap_matrix"] = result["heatmap_matrix"]
         _save_job(data_dir, current_job.state)
         _sync_active_ingest(data_dir)
         if current_job.job_id:
@@ -658,6 +743,7 @@ def clear_active_ingest(
     current = get_active_ingest(data_dir) or {}
     now = time.time()
     current["active"] = False
+    current["events"] = []
     current["completed_at"] = now
     current["updated_at"] = now
     if current.get("stage") == "cancelled":
@@ -672,67 +758,10 @@ def clear_active_ingest(
         current["result"] = result
         if result.get("title"):
             current["title"] = result["title"]
-        if result.get("heatmap_matrix"):
-            current["heatmap_matrix"] = result["heatmap_matrix"]
     _atomic_write(f, current)
     if current.get("job_id"):
         _save_job(data_dir, current)
         clear_job_cancel_request(data_dir, str(current["job_id"]))
-
-
-def purge_active_matrix(data_dir: Path | str | None, doc_id: str | None = None) -> None:
-    """활성 또는 최근 적재 상태에서 heatmap_matrix 를 물리적으로 소각."""
-    f = _get_state_file(data_dir)
-    current = get_active_ingest(data_dir)
-    if current:
-        matched = True
-        if doc_id:
-            res_doc_id = (current.get("result") or {}).get("document_id")
-            mat_doc_id = (current.get("heatmap_matrix") or {}).get("document_id")
-            if res_doc_id and res_doc_id != doc_id and mat_doc_id and mat_doc_id != doc_id:
-                matched = False
-        if matched:
-            if "heatmap_matrix" in current:
-                current["heatmap_matrix"] = None
-            if current.get("result") and isinstance(current["result"], dict) and "heatmap_matrix" in current["result"]:
-                current["result"]["heatmap_matrix"] = None
-            current["updated_at"] = time.time()
-            _atomic_write(f, current)
-
-    # active_jobs 디렉터리 내 개별 작업 파일들도 함께 소각
-    try:
-        p = Path(data_dir) if data_dir else Path("data")
-        jobs_dir = p / _JOBS_DIRNAME
-        if jobs_dir.is_dir():
-            for jf in jobs_dir.glob("*.json"):
-                if jf.name.endswith(_CANCEL_SUFFIX) or ".tmp." in jf.name:
-                    continue
-                try:
-                    txt = jf.read_text(encoding="utf-8")
-                    job = json.loads(txt)
-                    if not isinstance(job, dict):
-                        continue
-                    m = True
-                    if doc_id:
-                        res_did = (job.get("result") or {}).get("document_id")
-                        mat_did = (job.get("heatmap_matrix") or {}).get("document_id")
-                        if res_did and res_did != doc_id and mat_did and mat_did != doc_id:
-                            m = False
-                    if m:
-                        changed = False
-                        if "heatmap_matrix" in job:
-                            job["heatmap_matrix"] = None
-                            changed = True
-                        if job.get("result") and isinstance(job["result"], dict) and "heatmap_matrix" in job["result"]:
-                            job["result"]["heatmap_matrix"] = None
-                            changed = True
-                        if changed:
-                            job["updated_at"] = time.time()
-                            _atomic_write(jf, job)
-                except Exception:
-                    continue
-    except Exception as e:
-        logger.debug("Failed to purge active matrix in active_jobs: %s", e)
 
 
 def _atomic_write(file_path: Path, data: dict[str, Any]) -> None:

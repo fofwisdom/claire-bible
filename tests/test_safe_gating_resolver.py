@@ -246,8 +246,7 @@ def test_pipeline_decision_stream_and_heatmap_integration(tmp_path):
     assert report.error is None
     assert report.document_id is not None
     assert report.has_decision_stream is True
-    assert report.heatmap_matrix is not None
-    assert "matrix" in report.heatmap_matrix
+    assert not hasattr(report, "heatmap_matrix")
 
     # DB에 documents.meta["resolution_log"]가 안전하게 보관되었는지 검증
     doc_row = dbm.get_document(conn, report.document_id, kb_id=dbm.ANY_KB)
@@ -369,7 +368,7 @@ def test_rollback_resolution_api_route(tmp_path):
     assert resp2.json()["ok"] is False
 
 
-def test_ingest_stream_emits_heatmap_and_decision_events(tmp_path):
+def test_ingest_stream_emits_decision_events_without_heatmap(tmp_path):
     import json
     from types import SimpleNamespace
     from starlette.testclient import TestClient
@@ -384,9 +383,9 @@ def test_ingest_stream_emits_heatmap_and_decision_events(tmp_path):
             self.provider = SimpleNamespace(name="mock")
 
         def ingest(self, payload, **kwargs):
-            # 1. 진행 메시지
+            # 1. Progress message
             emit_progress("원문 분석 중…")
-            # 2. 실시간 의사결정 이벤트 방출
+            # 2. Real-time decision event
             emit_progress({
                 "stage": "decision",
                 "entity": "vSphere 8",
@@ -395,26 +394,10 @@ def test_ingest_stream_emits_heatmap_and_decision_events(tmp_path):
                 "score": 0.85,
                 "reason": "버전 불일치 불변식 차단",
             })
-            # 3. 실시간 히트맵 매트릭스 방출
-            emit_progress({
-                "stage": "heatmap_matrix",
-                "matrix": {
-                    "document_id": "doc_stream_test",
-                    "rows": ["vSphere 8"],
-                    "cols": ["vSphere 7"],
-                    "matrix": [[0.85]],
-                },
-            })
             return IngestReport(
                 document_id="doc_stream_test",
                 entities_created=1,
                 has_decision_stream=True,
-                heatmap_matrix={
-                    "document_id": "doc_stream_test",
-                    "rows": ["vSphere 8"],
-                    "cols": ["vSphere 7"],
-                    "matrix": [[0.85]],
-                },
             )
 
     db_path = tmp_path / "claire.db"
@@ -436,24 +419,19 @@ def test_ingest_stream_emits_heatmap_and_decision_events(tmp_path):
     assert resp.status_code == 200
     events = [json.loads(line) for line in resp.text.splitlines() if line.strip()]
 
-    # 스트림 내 이벤트 타입 검증
     stages = [ev.get("stage") for ev in events if "stage" in ev]
     assert "work" in stages
     assert "decision" in stages
-    assert "heatmap_matrix" in stages
+    assert "heatmap_matrix" not in stages
 
     decision_ev = next(ev for ev in events if ev.get("stage") == "decision")
     assert decision_ev["entity"] == "vSphere 8"
     assert decision_ev["decision"] == "CREATE_NEW"
 
-    matrix_ev = next(ev for ev in events if ev.get("stage") == "heatmap_matrix")
-    assert matrix_ev["matrix"]["document_id"] == "doc_stream_test"
-    assert matrix_ev["matrix"]["matrix"] == [[0.85]]
-
     done_ev = next(ev for ev in events if ev.get("done") is True)
     assert done_ev["result"]["document_id"] == "doc_stream_test"
     assert done_ev["result"]["has_decision_stream"] is True
-    assert done_ev["result"]["heatmap_matrix"] is not None
+    assert "heatmap_matrix" not in done_ev["result"]
 
 
 def test_get_resolution_decisions_global_api_route(tmp_path):

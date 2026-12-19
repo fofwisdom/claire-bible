@@ -1,9 +1,7 @@
-"""엔티티 해소 판단 시각화 및 TypeSafe AI Jev 연동 데이터 모듈.
+"""엔티티 해소 판단 기록 및 가역적 롤백 데이터 모듈.
 
   - ResolutionDecision: 단일 엔티티/관계의 상태 전이 의사결정 레코드
   - DecisionStreamLog: 문서 단위의 전체 인과 추적 로그 (방안 B: documents.meta 보관)
-  - HeatmapMatrixData: 본문/엔티티 × 전역 엔티티 간 전수 유사도 확률 행렬 (일회성 소비)
-  - evaluate_decision_matrix: 히트맵 산출 (Jev 는 도입 검토 단계라 shadow 평가만 수행: extract/jev.py)
 """
 
 from __future__ import annotations
@@ -62,39 +60,6 @@ class ResolutionDecision:
             gate_params=gate_params if isinstance(gate_params, dict) else None,
             shadow=shadow if isinstance(shadow, dict) else None,
             decisions_shadow=decisions_shadow if isinstance(decisions_shadow, dict) else None,
-        )
-
-
-@dataclass
-class HeatmapMatrixData:
-    """본문 구절/엔티티 × 전역 엔티티 간의 전수 유사도 확률 매트릭스."""
-
-    document_id: str
-    rows: list[str]  # 본문 구절 또는 추출 엔티티 목록
-    cols: list[str]  # 전역 지식 베이스 후보 노드 목록
-    matrix: list[list[float]]  # [len(rows)][len(cols)] 0.0 ~ 1.0 확률 텐서
-    threshold_auto_merge: float = 0.93
-    threshold_borderline: float = 0.72
-    threshold_relational: float = 0.70
-    # 'fallback_vector'. 과거 'jev' 값은 네트워크 호출 없는 로컬 스텁 산출물이다
-    generated_by: str = "fallback_vector"
-    created_at: float = field(default_factory=time.time)
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> HeatmapMatrixData:
-        return cls(
-            document_id=str(data.get("document_id") or ""),
-            rows=list(data.get("rows") or []),
-            cols=list(data.get("cols") or []),
-            matrix=list(data.get("matrix") or []),
-            threshold_auto_merge=float(data.get("threshold_auto_merge") or 0.93),
-            threshold_borderline=float(data.get("threshold_borderline") or 0.72),
-            threshold_relational=float(data.get("threshold_relational") or 0.70),
-            generated_by=str(data.get("generated_by") or "fallback_vector"),
-            created_at=float(data.get("created_at") or time.time()),
         )
 
 
@@ -743,91 +708,3 @@ def get_all_resolution_decisions(
         reverse=True,
     )
     return all_decisions[offset : offset + limit]
-
-
-# --- Heatmap Matrix 생성 엔진 (Jev 및 Fallback) ---
-
-
-def build_fallback_matrix(
-    document_id: str,
-    extracted_entities: list[Entity | str],
-    candidate_entities: list[Entity | str],
-    decisions: list[ResolutionDecision] | None = None,
-    default_base_score: float = 0.05,
-) -> HeatmapMatrixData:
-    """Jev 미사용 시 기존 코사인 유사도 및 어휘 일치 결정을 투영한 Fallback 매트릭스 생성.
-
-    수치나 텍스트 없이 프론트엔드가 순수 색조 농도로 렌더링할 수 있도록 0.0~1.0 계조를 구성합니다.
-    """
-    row_names = [e.name if isinstance(e, Entity) else str(e) for e in extracted_entities]
-    col_names = [e.name if isinstance(e, Entity) else str(e) for e in candidate_entities]
-
-    # 기본 그리드 초기화
-    matrix: list[list[float]] = [
-        [default_base_score for _ in range(len(col_names))] for _ in range(len(row_names))
-    ]
-
-    import difflib
-
-    # 결정 기록 맵 구성
-    dec_map: dict[tuple[str, str], float] = {}
-    dec_map_lower: dict[tuple[str, str], float] = {}
-    if decisions:
-        for d in decisions:
-            if d.candidate:
-                score = d.score if d.score is not None else (1.0 if d.decision == "MERGE" else 0.85)
-                dec_map[(d.entity, d.candidate)] = float(score)
-                dec_map_lower[(d.entity.lower().strip(), d.candidate.lower().strip())] = float(score)
-
-    for r_idx, r_name in enumerate(row_names):
-        r_lower = r_name.lower().strip()
-        r_tokens = set(r_lower.split())
-        for c_idx, c_name in enumerate(col_names):
-            c_lower = c_name.lower().strip()
-            c_tokens = set(c_lower.split())
-            if (r_name, c_name) in dec_map:
-                matrix[r_idx][c_idx] = dec_map[(r_name, c_name)]
-            elif (r_lower, c_lower) in dec_map_lower:
-                matrix[r_idx][c_idx] = dec_map_lower[(r_lower, c_lower)]
-            elif r_lower == c_lower:
-                matrix[r_idx][c_idx] = 1.0
-            elif (r_lower in c_lower or c_lower in r_lower) and min(len(r_lower), len(c_lower)) >= 3:
-                sub_ratio = min(len(r_lower), len(c_lower)) / max(len(r_lower), len(c_lower))
-                matrix[r_idx][c_idx] = round(0.55 + 0.35 * sub_ratio, 4)
-            elif r_tokens and c_tokens and (r_tokens & c_tokens):
-                jaccard = len(r_tokens & c_tokens) / len(r_tokens | c_tokens)
-                matrix[r_idx][c_idx] = round(0.40 + 0.45 * jaccard, 4)
-            else:
-                sim = difflib.SequenceMatcher(None, r_lower, c_lower).ratio()
-                if sim >= 0.5:
-                    matrix[r_idx][c_idx] = round(sim * 0.85, 4)
-                else:
-                    matrix[r_idx][c_idx] = default_base_score
-
-    return HeatmapMatrixData(
-        document_id=document_id,
-        rows=row_names,
-        cols=col_names,
-        matrix=matrix,
-        generated_by="fallback_vector",
-    )
-
-
-def evaluate_decision_matrix(
-    settings: Any,
-    document_id: str,
-    extracted_entities: list[Entity | str],
-    candidate_entities: list[Entity | str],
-    decisions: list[ResolutionDecision] | None = None,
-) -> HeatmapMatrixData:
-    """HeatmapMatrixData 생성.
-
-    Jev 는 판정 권한 없이 shadow 평가만 하므로(extract/jev.py) 히트맵은 항상 기존 결정·어휘 유사도로 그린다.
-    예전 `_call_jev_matrix_api` 스텁은 Jev 를 호출하지 않고 `generated_by="jev"` 를 붙여 증거를 오염시켜 제거했다.
-    """
-    return build_fallback_matrix(
-        document_id=document_id,
-        extracted_entities=extracted_entities,
-        candidate_entities=candidate_entities,
-        decisions=decisions,
-    )

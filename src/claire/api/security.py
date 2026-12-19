@@ -618,7 +618,6 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("POST", "/document/hide"): _namespaced("owner", "review"),
     ("POST", "/document/title"): _namespaced("owner", "curate"),
     ("POST", "/document/purge"): _namespaced("owner", "remove"),
-    ("POST", "/document/matrix/purge"): _namespaced("owner", "remove"),
     # The two routes read the graph and call the LLM of the requester; they write no document.
     ("POST", "/synthesize"): _namespaced("owner", "read"),
     ("POST", "/research"): _namespaced("owner", "read"),

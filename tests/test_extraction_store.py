@@ -297,16 +297,15 @@ def test_apply_writes_the_fixed_meta_key_set(conn: sqlite3.Connection, settings:
     report = _apply(conn, plan, _RecordingPort(answers_relationships=False), _provenance(settings))
     meta = _stored_meta(conn)
     # D18: the keys of an earlier run (also of the other path) do not stay; the keys of this run are set.
-    for key in ("relation_log", "relation_shadow", "extraction_origin", "client_extraction"):
+    for key in ("relation_log", "relation_shadow", "extraction_origin", "client_extraction", "heatmap_matrix"):
         assert key not in meta
         assert key in report.meta_removed
     assert meta["keep_me"] == "yes"
     assert meta["model_lineage"] == {"stages": ["test"]}
     assert isinstance(meta["resolution_log"], list) and meta["has_decision_stream"] is bool(meta["resolution_log"])
-    assert meta["heatmap_matrix"]["document_id"] == DOC.id
     assert {k: meta[k] for k in report.meta_set} == report.meta_set
 
-    # A run with no entities writes an empty Decision Stream and removes the heatmap.
+    # A run with no entities writes an empty Decision Stream and still keeps heatmap_matrix absent.
     empty = es.plan_extraction(conn, _content([], []), kb_id=KB, document=DOC)
     _apply(conn, empty, _RecordingPort(answers_relationships=False), _provenance(settings, is_revision=True))
     meta = _stored_meta(conn)
@@ -722,8 +721,8 @@ def test_simulate_leaves_no_rows_after_the_rollback(conn: sqlite3.Connection, tm
     finally:
         atomic.close()
     assert _snapshot() == before
-    # No finalizer, no heatmap, no hooks, no D8.
-    assert finalizer_calls == [] and report.heatmap_matrix is None and merge_checks == []
+    # No finalizer, no hooks, no D8.
+    assert finalizer_calls == [] and merge_checks == []
     assert [r["kind"] for r in _requests(report, "watch")] == ["watch"]
     watch = _requests(report, "watch")[0]
     stored = dbm.get_document(conn, DOC.id, kb_id=KB)

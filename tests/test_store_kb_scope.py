@@ -21,7 +21,6 @@ DOCUMENT_CALLS = {
     "set_document_hidden": lambda conn, **kw: dbm.set_document_hidden(conn, "doc-a", True, **kw),
     "set_document_title": lambda conn, **kw: dbm.set_document_title(conn, "doc-a", "New", **kw),
     "update_document_meta": lambda conn, **kw: dbm.update_document_meta(conn, "doc-a", {"x": 1}, **kw),
-    "purge_document_matrix": lambda conn, **kw: dbm.purge_document_matrix(conn, "doc-a", **kw),
     "latest_extraction_summary": lambda conn, **kw: dbm.latest_extraction_summary(conn, "doc-a", **kw),
     "hidden_document_ids": lambda conn, **kw: dbm.hidden_document_ids(conn, **kw),
     "pending_document_ids": lambda conn, **kw: dbm.pending_document_ids(conn, **kw),

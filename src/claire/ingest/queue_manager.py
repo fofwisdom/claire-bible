@@ -267,7 +267,6 @@ class IngestQueueCoordinator:
                         has_doc = conn.execute("SELECT 1 FROM documents WHERE id=? AND kb_id=?", (doc_id, kb_id)).fetchone() is not None
                         if has_doc:
                             dbm.purge_document_cascade(conn, self.data_dir, [doc_id], reason=str(op.get("reason") or "queue_panel_purge"), dry_run=False, tombstone=bool(op.get("tombstone", False)), kb_id=kb_id, heal=False, vacuum=False)
-                            active_mod.purge_active_matrix(self.data_dir, doc_id)
                     conn.execute("DELETE FROM raw_inbox WHERE id=? AND kb_id=?", (inbox_id, kb_id))
                     conn.commit()
                     unlink_unreferenced_raw_file(conn, self.data_dir, row["file_ref"] or op.get("file_ref"))

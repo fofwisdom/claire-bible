@@ -92,7 +92,6 @@ KB_ROUTES = [
     ("GET|HEAD", "/stats", "readonly", "read"),
     ("GET|HEAD", "/whoami", "readonly", "read"),
     ("GET|HEAD", "/document/raw", "write", "read"),
-    ("POST", "/document/matrix/purge", "owner", "remove"),
     ("POST", "/document/purge", "owner", "remove"),
     ("POST", "/document/hide", "owner", "review"),
     ("POST", "/document/seen", "owner", "review"),

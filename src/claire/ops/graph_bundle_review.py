@@ -36,10 +36,6 @@ DECISIONS_AGREEMENT_THRESHOLDS = (0.5, 0.7, 0.9)
 LLM_VERDICT_OUTCOMES = {"judge_same": True, "judge_different": False}
 # Candidate outcomes that only a filter-mode decision gave (2026-11-16 to 2026-11-18). A record without "role" and with one of these is a filter-mode record.
 FILTER_MODE_OUTCOMES = frozenset({"jev_filtered", "jev_hybrid_auto_merge"})
-# Heatmaps labelled "jev" before the shadow client existed came from a local difflib stub; no Jev call was made
-HEATMAP_GENERATOR_NOTES = {
-    "jev": "legacy local stub (difflib + recorded decisions); no Jev API call was made, not Jev evidence",
-}
 PAIR_NEIGHBORS = 10
 PAIR_ENTITY_LIMIT = 20000
 PAIR_MATRIX_BYTES_LIMIT = 128 * 1024 * 1024
@@ -71,15 +67,6 @@ CREATE TABLE review_decisions (
     shadow TEXT,
     decisions_shadow TEXT,
     PRIMARY KEY (document_id, seq)
-);
-CREATE TABLE review_heatmaps (
-    document_id TEXT PRIMARY KEY,
-    generated_by TEXT,
-    rows_count INTEGER,
-    cols_count INTEGER,
-    threshold_auto_merge REAL,
-    threshold_borderline REAL,
-    created_at REAL
 );
 CREATE TABLE review_candidate_pairs (
     entity_a TEXT NOT NULL,
@@ -278,7 +265,6 @@ CREATE INDEX idx_review_shadow_outcome ON review_shadow_pairs(outcome);
 REVIEW_TABLES = (
     "review_meta",
     "review_decisions",
-    "review_heatmaps",
     "review_candidate_pairs",
     "review_judge_calls",
     "review_shadow_pairs",
@@ -376,7 +362,7 @@ def _export_decisions_and_heatmaps(
     document_ids: set[str],
     entity_ids: set[str],
 ) -> dict[str, Any]:
-    """Flatten documents.meta resolution_log and heatmap provenance into review tables.
+    """Flatten documents.meta resolution_log and relation_log into review tables.
 
     Only the exported documents (``document_ids``) give rows. The source database has the documents of all knowledge bases of the server, thus a document of another knowledge base never goes into the bundle.
     """
@@ -385,7 +371,6 @@ def _export_decisions_and_heatmaps(
         return {"status": "missing", "reason": "documents.meta column not found"}
 
     decision_rows: list[tuple[Any, ...]] = []
-    heatmap_rows: list[tuple[Any, ...]] = []
     shadow_rows: list[tuple[Any, ...]] = []
     shadow_metas: list[dict[str, Any]] = []
     decisions_rows: list[tuple[Any, ...]] = []
@@ -395,12 +380,11 @@ def _export_decisions_and_heatmaps(
     docs_with_log = 0
     with_candidates = 0
     outcomes: Counter[str] = Counter()
-    generators: Counter[str] = Counter()
     judge_ms: list[float] = []
 
     cursor = source_conn.execute(
         "SELECT id, meta FROM documents "
-        "WHERE meta LIKE '%\"resolution_log\"%' OR meta LIKE '%\"heatmap_matrix\"%' OR meta LIKE '%\"relation_log\"%'"
+        "WHERE meta LIKE '%\"resolution_log\"%' OR meta LIKE '%\"relation_log\"%'"
     )
     for row in cursor:
         if row["id"] not in document_ids:
@@ -463,20 +447,6 @@ def _export_decisions_and_heatmaps(
                 relation_shadow_metas.append(relation_shadow)
             relation_rows.extend(_relation_rows(row["id"], relation_log, relation_shadow or {}, entity_ids))
 
-        heatmap = meta.get("heatmap_matrix")
-        if isinstance(heatmap, dict):
-            generated_by = str(heatmap.get("generated_by") or "")
-            generators[generated_by] += 1
-            heatmap_rows.append((
-                row["id"],
-                generated_by,
-                len(heatmap.get("rows") or []),
-                len(heatmap.get("cols") or []),
-                _float_or_none(heatmap.get("threshold_auto_merge")),
-                _float_or_none(heatmap.get("threshold_borderline")),
-                _float_or_none(heatmap.get("created_at")),
-            ))
-
     export_conn.executemany(
         "INSERT INTO review_decisions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         decision_rows,
@@ -486,10 +456,6 @@ def _export_decisions_and_heatmaps(
     export_conn.executemany(
         "INSERT OR IGNORE INTO review_shadow_pairs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         shadow_rows,
-    )
-    export_conn.executemany(
-        "INSERT INTO review_heatmaps VALUES (?, ?, ?, ?, ?, ?, ?)",
-        heatmap_rows,
     )
     return {
         "status": "ok",
@@ -503,9 +469,6 @@ def _export_decisions_and_heatmaps(
             "ms_p50": _percentile(judge_ms, 0.50),
             "ms_p95": _percentile(judge_ms, 0.95),
         },
-        "heatmaps": len(heatmap_rows),
-        "heatmaps_by_generator": dict(sorted(generators.items())),
-        "heatmap_generator_notes": {g: HEATMAP_GENERATOR_NOTES[g] for g in generators if g in HEATMAP_GENERATOR_NOTES},
         "shadow": _shadow_summary(shadow_metas, shadow_rows),
         "decisions_shadow": _decisions_shadow_summary(decisions_metas, decisions_rows),
         "relation_judge": _relation_summary(relation_rows, relation_shadow_metas),
@@ -1038,7 +1001,6 @@ def export_review_evidence(
         "schema_version": REVIEW_SCHEMA_VERSION,
         "decisions": decisions.get("decisions", 0),
         "decisions_with_candidates": decisions.get("decisions_with_candidates", 0),
-        "heatmaps": decisions.get("heatmaps", 0),
         "candidate_pairs": pairs.get("pairs", 0),
         "candidate_pairs_status": pairs.get("status"),
         "judge_calls": judge_calls.get("rows", 0),

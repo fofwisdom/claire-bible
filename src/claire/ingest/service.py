@@ -1854,7 +1854,7 @@ class IngestService:
                 return out_empty
 
             from contextlib import nullcontext
-            from .active import active_job, update_active_ingest
+            from .active import active_job, increment_job_counts_for_decision, update_active_ingest
             from ..extract.provider import _progress_local, set_progress_callback
 
             job_cm = None
@@ -1886,10 +1886,12 @@ class IngestService:
             orig_on_progress = on_progress
             if force:
                 def _active_on_progress(stage: str, detail: str = "") -> None:
+                    text = detail or stage
                     update_active_ingest(
                         self.s.data_dir,
                         stage=stage,
-                        msg=detail or stage,
+                        msg=text,
+                        event={"stage": stage, "msg": text},
                     )
                     if orig_on_progress:
                         try:
@@ -1904,20 +1906,39 @@ class IngestService:
                 if force:
                     def _active_progress_hook(msg: Any) -> None:
                         if isinstance(msg, dict):
-                            if msg.get("stage") == "heatmap_matrix":
+                            stage = str(msg.get("stage") or "progress")
+                            if stage == "decision":
+                                dec = str(msg.get("decision") or "")
+                                cur_counts = job.state.get("counts") if job is not None else None
                                 update_active_ingest(
                                     self.s.data_dir,
-                                    stage="heatmap_matrix",
-                                    heatmap_matrix=msg.get("matrix"),
+                                    stage="resolve",
+                                    event={
+                                        "stage": "decision",
+                                        "entity": str(msg.get("entity") or ""),
+                                        "decision": dec,
+                                        "candidate": msg.get("candidate"),
+                                        "score": msg.get("score"),
+                                        "reason": str(msg.get("reason") or ""),
+                                    },
+                                    counts=increment_job_counts_for_decision(cur_counts, dec),
                                 )
                             elif msg.get("msg"):
+                                text = str(msg.get("msg"))
                                 update_active_ingest(
                                     self.s.data_dir,
-                                    msg=str(msg.get("msg")),
-                                    stage=str(msg.get("stage") or "progress"),
+                                    msg=text,
+                                    stage=stage,
+                                    event={"stage": stage, "msg": text},
                                 )
                         elif msg:
-                            update_active_ingest(self.s.data_dir, msg=str(msg))
+                            text = str(msg)
+                            cur_stage = str(job.state.get("stage") or "progress") if job is not None else "progress"
+                            update_active_ingest(
+                                self.s.data_dir,
+                                msg=text,
+                                event={"stage": cur_stage, "msg": text},
+                            )
                         if prev_cb:
                             try:
                                 prev_cb(msg)

@@ -642,7 +642,6 @@ class StoreReport:
     decisions: list[Any] = field(default_factory=list)
     resolution_results: list[ResolutionResult] = field(default_factory=list)
     resolved_entity_ids: dict[int, str] = field(default_factory=dict)
-    heatmap_matrix: dict[str, Any] | None = None
     relation_log: list[dict[str, Any]] = field(default_factory=list)
     relation_judge_calls: int = 0
     relation_judge_ms: float = 0.0
@@ -760,7 +759,7 @@ def apply_extraction(conn: sqlite3.Connection, plan: StorePlan, judgements: Judg
 
     Mode ``atomic`` (agent path): ``conn`` is a connection with ``commit_atomic`` (``client_extraction._AtomicConnection``) and an open transaction that the caller started. All writes of the graph and of ``meta`` are in that transaction; the function calls ``commit_atomic`` after the last write. The post-commit hooks and the document merge candidate check then run on a new connection to ``provenance.hook_db_path``; a failure there writes a warning and never changes the committed writes. The mode refuses a port that calls a provider (`AED4-rev`), a ``cancel_check``, and a provenance without ``hook_db_path`` (``ValueError``). The function never calls ``rollback`` in this mode: it raises the error, and the caller rolls back the transaction.
 
-    Mode ``simulate`` (agent dry run, owner decision `PO8`): the checks of the ``atomic`` mode, except ``hook_db_path``. The function does the writes of the ``atomic`` mode in the open transaction of the caller up to and with the cross-link step, the class check of the bridge targets, and the watch step, with the same decision points, and then returns the report. It does not compute the heatmap (it changes no request), and it does not call the finalizer, the bridges, ``commit_atomic``, the hooks, or the document merge candidate check. The caller always rolls back the transaction (``rollback_atomic``).
+    Mode ``simulate`` (agent dry run, owner decision `PO8`): the checks of the ``atomic`` mode, except ``hook_db_path``. The function does the writes of the ``atomic`` mode in the open transaction of the caller up to and with the cross-link step, the class check of the bridge targets, and the watch step, with the same decision points, and then returns the report. It does not call the finalizer, the bridges, ``commit_atomic``, the hooks, or the document merge candidate check. The caller always rolls back the transaction (``rollback_atomic``).
 
     An entity with an envelope reference (``referenced_entity_id``) goes through the resolver with the referenced entity as its first borderline candidate (``resolve_or_create(reference_entity_id=...)``, interpretation 15); the port answers its request, and the merge or the creation is in ``meta.resolution_log``.
 
@@ -866,7 +865,7 @@ def apply_extraction(conn: sqlite3.Connection, plan: StorePlan, judgements: Judg
             decision_event: Any = {"stage": "decision", "entity": dec.entity, "decision": dec.decision, "candidate": dec.candidate, "score": dec.score, "reason": dec.reason}
             emit_progress(decision_event)
 
-    # Decision Stream (`meta.resolution_log`) and the heatmap matrix: one fixed key set on each run (`D18`).
+    # Decision Stream (`meta.resolution_log`): one fixed key set on each run (`D18`). Always strip any stale `heatmap_matrix` key.
     decisions = [d for r in report.resolution_results if (d := r.decision) is not None]
     report.decisions = decisions
     if decisions and shadows is not None and (shadows.jev is not None or shadows.decisions is not None):
@@ -874,52 +873,8 @@ def apply_extraction(conn: sqlite3.Connection, plan: StorePlan, judgements: Judg
 
         pair_review.enqueue_results(conn, kb_id=kb_id, document_id=doc_id, results=report.resolution_results)
     decision_keys: dict[str, Any] = {"resolution_log": [d.to_dict() for d in decisions], "has_decision_stream": bool(decisions)}
-    decision_removed: list[str] = []
-    if commit_mode == "simulate":
-        # The heatmap changes no judgement request; the simulation does not compute it (it reads all entities of the knowledge base).
-        pass
-    elif plan.entities:
-        from ..extract.decision import evaluate_decision_matrix
-
-        extracted_names = list(dict.fromkeys(entity.name for entity in plan.entities))
-        candidate_map: dict[str, Any] = {}
-        for dec in decisions:
-            if dec.candidate and dec.candidate not in candidate_map:
-                cand_ent = None
-                if dec.target_entity_id:
-                    cand_ent = dbm.get_entity(conn, dec.target_entity_id, kb_id=kb_id)
-                if not cand_ent:
-                    for found in dbm.find_entities_by_name_or_alias(conn, dec.candidate, kb_id=kb_id):
-                        cand_ent = found
-                        break
-                candidate_map[dec.candidate] = cand_ent if cand_ent else dec.candidate
-
-        for res in report.resolution_results:
-            rel_cands = (res.relational_candidates or []) + (res.multihop_candidates or [])
-            for owner_id, _ in rel_cands:
-                if len(candidate_map) >= 30:
-                    break
-                cand_ent = dbm.get_entity(conn, owner_id, kb_id=kb_id)
-                if cand_ent and cand_ent.name not in candidate_map:
-                    candidate_map[cand_ent.name] = cand_ent
-
-        all_cands = dbm.all_entities(conn, kb_id=kb_id)
-        for cand in all_cands:
-            if len(candidate_map) >= 30:
-                break
-            if cand.name not in candidate_map:
-                candidate_map[cand.name] = cand
-
-        final_candidates: list[Any] = list(candidate_map.values())[:30] if candidate_map else (list(all_cands[:30]) if all_cands else list(extracted_names))
-        mat_data = evaluate_decision_matrix(settings=settings, document_id=doc_id, extracted_entities=list(extracted_names), candidate_entities=final_candidates, decisions=decisions)
-        report.heatmap_matrix = mat_data.to_dict()
-        decision_keys["heatmap_matrix"] = report.heatmap_matrix
-    else:
-        decision_removed.append("heatmap_matrix")
+    decision_removed: list[str] = ["heatmap_matrix"]
     _write_meta(conn, plan, report, set_keys=decision_keys, remove_keys=decision_removed, commit=True)
-    if report.heatmap_matrix is not None:
-        heatmap_event: Any = {"stage": "heatmap_matrix", "matrix": report.heatmap_matrix}
-        emit_progress(heatmap_event)
 
     if _cancelled():
         return _stop()
@@ -1343,7 +1298,7 @@ ALLOWED_PATH_DIFFERENCES: tuple[AllowedPathDifference, ...] = (
     AllowedPathDifference(diff_ids=("D12",), what="Item checks of the agent dry run that the API path does as a drop or as a refusal of the resolver.", scope=("dry_run.entity_name_invalid", "dry_run.invalid_proposed_type", "dry_run.invalid_observation", "dry_run.invalid_alias", "dry_run.invalid_entity_id", "dry_run.unknown_entity_reference", "dry_run.cross_kb_entity_reference", "dry_run.incompatible_entity_type", "dry_run.duplicate_entity_type_conflict", "dry_run.hard_invariant_violation", "dry_run.relation_self_loop", "dry_run.tbox_cycle_detected", "dry_run.dangling_relation_endpoint", "dry_run.claim_empty", "dry_run.claim_too_long", "dry_run.claim_invalid_markup"), reason="Interactive gate. A corrected payload gives the same graph; PT2 checks this.", removed_by=None),
     AllowedPathDifference(diff_ids=("D21",), what="Transaction and embedding mechanics: partial writes after a failure (API) against none (agent); lazy against precomputed embeddings; `fail_on_target_error`.", scope=(), reason="No open transaction across a provider call (`per_entity`), against an atomic commit (`atomic`).", removed_by=None),
     AllowedPathDifference(diff_ids=("C2",), what="The agent path refuses a commit without an embedding provider; the API path stores without vectors.", scope=(), reason="C2: no fallback.", removed_by=None),
-    AllowedPathDifference(diff_ids=("agent_unanswered", "entity_id_reference"), what="The agent answers the judgement requests of the dry run (same entity, cross-link, watch) and can omit an answer: the store then applies the safe default (no merge, no cross-link, no change of the watch fields) and records `agent_unanswered` in `resolution_log` and `relation_log`, where the API path records the answer of its provider. The agent can name a stored entity by `entity_id`: the resolver adds it as the first borderline candidate (trace origin `reference` when the search did not find it), and the reference is the SAME answer for it.", scope=(), reason="Section 9.3 item 3: an unanswered request never merges or links. Interpretation 15: the reference is an envelope input of the agent path. With the same answers and no reference, the two paths store the same rows (PT2).", removed_by=None, judgement_scope=("meta.resolution_log", "meta.relation_log", "meta.heatmap_matrix", "documents.watch_enabled", "documents.watch_interval", "documents.watch_reason")),
+    AllowedPathDifference(diff_ids=("agent_unanswered", "entity_id_reference"), what="The agent answers the judgement requests of the dry run (same entity, cross-link, watch) and can omit an answer: the store then applies the safe default (no merge, no cross-link, no change of the watch fields) and records `agent_unanswered` in `resolution_log` and `relation_log`, where the API path records the answer of its provider. The agent can name a stored entity by `entity_id`: the resolver adds it as the first borderline candidate (trace origin `reference` when the search did not find it), and the reference is the SAME answer for it.", scope=(), reason="Section 9.3 item 3: an unanswered request never merges or links. Interpretation 15: the reference is an envelope input of the agent path. With the same answers and no reference, the two paths store the same rows (PT2).", removed_by=None, judgement_scope=("meta.resolution_log", "meta.relation_log", "documents.watch_enabled", "documents.watch_interval", "documents.watch_reason")),
     AllowedPathDifference(diff_ids=("J-A.answer_format",), what="The agent dry run checks the `judgements` of the payload: an id that the server did not issue for the claim, an answer of the wrong kind, and a relation type that is not a seed type are errors (HTTP 422 at the commit); an answer that the run does not ask (`agent_unused`), an answer `same_entity: false` to a request that the `entity_id` reference answers (`judgement_ignored_by_entity_id`), and an `entity_id` that the resolver does not merge into the referenced entity (`entity_reference_not_used`) are warnings. The API path asks its provider and has no answer format.", scope=("dry_run.unknown_judgement_request", "dry_run.judgement_kind_mismatch", "dry_run.invalid_judgement_relation_type", "dry_run.entity_reference_not_used", "dry_run.agent_unused", "dry_run.judgement_ignored_by_entity_id"), reason="The answers come from an untrusted payload (Section 9.3 items 1 and 2).", removed_by=None),
     AllowedPathDifference(diff_ids=("PO5",), what="The Jev shadow and the Gemini Decisions shadow run only on the API path.", scope=("meta.relation_shadow",), reason="The shadows do not run for agent-path documents.", removed_by=None),
     AllowedPathDifference(diff_ids=("D27",), what="Only the API path can enqueue the document for the link expansion (`expand_queue`) and list expansion candidates.", scope=("rows:expand_queue",), reason="AED4-rev: the expansion asks the server LLM (`select_followups`, `judge_gate`).", removed_by=None),

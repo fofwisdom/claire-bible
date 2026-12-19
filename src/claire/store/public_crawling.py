@@ -58,7 +58,6 @@ BASE_PUBLIC_ROBOTS_LINES: tuple[str, ...] = (
     "Disallow: /document/hide",
     "Disallow: /document/title",
     "Disallow: /document/purge",
-    "Disallow: /document/matrix/purge",
     "Disallow: /purge",
     "Disallow: /synthesize",
     "Disallow: /research",

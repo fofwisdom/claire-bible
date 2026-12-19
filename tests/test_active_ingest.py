@@ -55,28 +55,35 @@ def test_active_ingest_lifecycle(tmp_path: Path):
     assert st["title"] == "초기 제목"
     assert st["stage"] == "init"
 
-    # 3. 진행 중 업데이트 (메시지 및 매트릭스)
-    sample_matrix = {
-        "rows": ["엔티티A"],
-        "cols": ["엔티티B"],
-        "matrix": [[0.95]],
-    }
+    # 3. Progress update with volatile event and counts
     update_active_ingest(
         data_dir,
         msg="엔티티 대조 중…",
-        stage="heatmap_matrix",
-        heatmap_matrix=sample_matrix,
+        stage="resolve",
         title="확정된 제목",
+        event={
+            "stage": "decision",
+            "entity": "엔티티A",
+            "decision": "MERGE",
+            "candidate": "엔티티B",
+            "score": 0.95,
+            "reason": "exact match",
+        },
+        counts={"entities_created": 1, "entities_linked": 2, "relations_added": 1},
     )
     st = get_active_ingest(data_dir)
     assert st is not None
     assert st["active"] is True
     assert st["msg"] == "엔티티 대조 중…"
-    assert st["stage"] == "heatmap_matrix"
+    assert st["stage"] == "resolve"
     assert st["title"] == "확정된 제목"
-    assert st["heatmap_matrix"] == sample_matrix
+    assert "heatmap_matrix" not in st
+    assert len(st["events"]) == 1
+    assert st["events"][0]["stage"] == "decision"
+    assert st["events"][0]["entity"] == "엔티티A"
+    assert st["counts"] == {"entities_created": 1, "entities_linked": 2, "relations_added": 1}
 
-    # 4. 적재 완료
+    # 4. Completion clears volatile events list
     result_data = {
         "document_id": "doc_xyz",
         "title": "확정된 제목",
@@ -88,6 +95,7 @@ def test_active_ingest_lifecycle(tmp_path: Path):
     assert st is not None
     assert st["active"] is False
     assert st["stage"] == "done"
+    assert st["events"] == []
     assert st["result"] == result_data
     assert st["completed_at"] is not None
 

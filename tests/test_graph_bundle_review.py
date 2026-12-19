@@ -121,9 +121,6 @@ def _seed(db_path: Path) -> dict[str, str]:
     ]
     meta = {
         "resolution_log": resolution_log,
-        "heatmap_matrix": {"generated_by": "jev", "rows": ["Docker"], "cols": ["Docker", "Podman"],
-                           "matrix": [[0.99, 0.6]], "threshold_auto_merge": 0.93,
-                           "threshold_borderline": 0.72, "created_at": 1790000002.0},
         "unrelated_meta_key": "MUST_NOT_BE_EXPORTED",
     }
     conn.execute(
@@ -214,7 +211,7 @@ def test_manifest_v2_and_checksum_cover_review_tables(exported: dict[str, Any]) 
     assert review["shadow_pairs_scored"] == 2
     assert review["decisions"] == 2
     assert review["decisions_with_candidates"] == 1
-    assert review["heatmaps"] == 1
+    assert "heatmaps" not in review
     assert review["candidate_pairs_status"] == "ok"
     assert review["judge_calls"] == 2
     assert exported["info"].review == review
@@ -235,18 +232,14 @@ def test_decisions_and_heatmaps_flattened(exported: dict[str, Any]) -> None:
     assert rows[1]["candidates"] is None
     assert json.loads(rows[1]["rollback_payload"])["added_aliases"] == ["docker"]
 
-    heat = conn.execute("SELECT * FROM review_heatmaps").fetchall()
-    assert len(heat) == 1
-    assert heat[0]["generated_by"] == "jev"
-    assert heat[0]["rows_count"] == 1 and heat[0]["cols_count"] == 2
+    tables = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert "review_heatmaps" not in tables
 
     coverage = _meta(conn, "coverage")
     assert coverage["documents"] == 2
     assert coverage["documents_with_resolution_log"] == 1
     assert coverage["candidate_outcomes"] == {"invariant_reject": 1, "judge_different": 1}
-    assert coverage["heatmaps_by_generator"] == {"jev": 1}
-    # Legacy "jev" heatmaps came from a local stub; the bundle must say so
-    assert "stub" in coverage["heatmap_generator_notes"]["jev"]
+    assert "heatmaps_by_generator" not in coverage
     assert json.loads(rows[0]["shadow"])["model"] == "jev-1.14.0"
     assert rows[1]["shadow"] is None
 

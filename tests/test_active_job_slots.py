@@ -33,7 +33,7 @@ from claire.ingest.active import (
     get_active_ingest,
     get_active_jobs,
     get_primary_active_job,
-    purge_active_matrix,
+    increment_job_counts_for_decision,
     set_active_ingest,
     update_active_ingest,
 )
@@ -75,24 +75,28 @@ def test_active_job_context_manager_io(tmp_path: Path):
         assert sync_data["doc_id"] == "doc_net_1"
         assert sync_data["title"] == "Network Architecture Guide"
 
-        # Update progress and matrix
-        sample_matrix = {"rows": ["A"], "cols": ["B"], "matrix": [[0.8]]}
+        # Update progress with volatile event and counts
         handle.update(
-            stage="heatmap_matrix",
+            stage="resolve",
             msg="Comparing entities...",
-            heatmap_matrix=sample_matrix,
+            event={"stage": "resolve", "msg": "Comparing entities..."},
+            counts=increment_job_counts_for_decision(handle.state.get("counts"), "MERGE"),
         )
 
         current = get_active_ingest(data_dir)
         assert current is not None
-        assert current["stage"] == "heatmap_matrix"
-        assert current["heatmap_matrix"] == sample_matrix
+        assert current["stage"] == "resolve"
+        assert "heatmap_matrix" not in current
+        assert len(current["events"]) == 1
+        assert current["events"][0]["msg"] == "Comparing entities..."
+        assert current["counts"] == {"entities_created": 0, "entities_linked": 1, "relations_added": 0}
 
-    # Context manager exited normally
+    # Context manager exited normally and cleared volatile events
     completed = get_active_ingest(data_dir)
     assert completed is not None
     assert completed["active"] is False
     assert completed["stage"] == "done"
+    assert completed["events"] == []
     assert completed["completed_at"] is not None
 
 
@@ -203,8 +207,8 @@ def test_multi_slot_concurrent_jobs_and_cleanup(tmp_path: Path):
     assert get_active_jobs(data_dir) == []
 
 
-def test_purge_active_matrix_multi_slot(tmp_path: Path):
-    """Test purge_active_matrix clears heatmap_matrix across slot files."""
+def test_active_job_events_cap_and_cleared_on_completion(tmp_path: Path):
+    """Test active_job caps volatile events at 16 and clears them on exit."""
     data_dir = tmp_path / "data"
 
     with active_job(
@@ -214,17 +218,22 @@ def test_purge_active_matrix_multi_slot(tmp_path: Path):
         doc_id="doc_target",
         title="Document Target",
     ) as jobA:
-        jobA.update(heatmap_matrix={"document_id": "doc_target", "matrix": [[1.0]]})
-
-    assert get_active_ingest(data_dir)["heatmap_matrix"] is not None
-
-    purge_active_matrix(data_dir, doc_id="doc_target")
+        for i in range(25):
+            jobA.append_event({"stage": "extract", "msg": f"step-{i}"})
+        cur = get_active_ingest(data_dir)
+        assert cur is not None
+        assert len(cur["events"]) == 16
+        assert cur["events"][0]["msg"] == "step-9"
+        assert cur["events"][-1]["msg"] == "step-24"
 
     st = get_active_ingest(data_dir)
-    assert st["heatmap_matrix"] is None
+    assert st is not None
+    assert st["events"] == []
+    assert "heatmap_matrix" not in st
     jobs = get_active_jobs(data_dir)
     assert len(jobs) == 1
-    assert jobs[0]["heatmap_matrix"] is None
+    assert jobs[0]["events"] == []
+    assert "heatmap_matrix" not in jobs[0]
 
 
 def test_service_regenerate_components_dry_run_vs_force(tmp_path: Path):

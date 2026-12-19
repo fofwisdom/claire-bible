@@ -21,7 +21,6 @@ from ...core.ports import get_document_renderer
 from ...core.secret_scrub import scrub_exception
 from ...extract.provider import set_progress_callback
 from ...extract.rendition_templates import ADDITIONAL_RENDITION_TEMPLATES, PRIMARY_RENDITION_TEMPLATE
-from ...ingest.active import purge_active_matrix
 from ...ingest.extraction_mode import parse_extraction_mode
 from ...ingest.renditions import run_ingest_renditions
 from ...ingest.report_json import report_to_dict
@@ -699,11 +698,6 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
                 )
             finally:
                 conn.close()
-            if not dry_run_flag:
-                try:
-                    purge_active_matrix(kb_settings.data_dir, doc_id)
-                except Exception:  # noqa: BLE001
-                    pass
             return DeleteDocumentResponse(
                 id=doc_id,
                 kb_number=kb_number_str(kb),

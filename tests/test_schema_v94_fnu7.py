@@ -35,7 +35,7 @@ def test_schema_v94_fresh_and_v93_migration(tmp_path: Path, monkeypatch: pytest.
         conn = dbm.connect(db_file)
         try:
             dbm.init_db(conn)
-            assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION == 94
+            assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION >= 94
             assert "moved_locked" in dbm._column_names(conn, "accounts")
             store = accounts_store.AccountStore(conn)
             alice = store.find_by_username("alice")

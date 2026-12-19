@@ -1143,7 +1143,7 @@ def _get_build_identity() -> dict[str, Any]:
 
 
 def _collect_active_ingest_snapshot(data_dir: Path | str | None) -> dict[str, Any]:
-    """현재 활성 적재(Active Ingest) 작업 및 Heatmap Matrix의 스냅샷 수집."""
+    """Collect a snapshot of the active ingest job state."""
     base = Path(data_dir) if data_dir else Path("data")
     state_file = base / "active_ingest.json"
     if state_file.is_file():
@@ -1166,7 +1166,6 @@ def _collect_active_ingest_snapshot(data_dir: Path | str | None) -> dict[str, An
         "stage": "idle",
         "msg": "No active ingestion in progress",
         "file_present": False,
-        "heatmap_matrix": None,
     }
 
 
@@ -1726,7 +1725,7 @@ def create_support_bundle(
                     json.dumps(sanitize_sensitive_data(oauth_summary), ensure_ascii=False, indent=2).encode("utf-8"),
                 )
 
-                # 5-2. 활성 적재 작업(Active Ingest) 및 Heatmap Matrix 스냅샷
+                # 5-2. Active ingest snapshot
                 active_ingest_snapshot = _collect_active_ingest_snapshot(data_dir)
                 _add_tar_bytes(
                     tar,

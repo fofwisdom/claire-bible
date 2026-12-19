@@ -35,7 +35,7 @@ from ..store.knowledge_base import personal_kb_label
 from ..core.secret_scrub import scrub_exception, scrub_text
 from ..store.vectors import EmbedPin, VectorStore, is_kb_active_space_eos, kb_embed_pin, resolve_embed_identity
 from . import extraction_store as es
-from .active import active_job, clear_active_ingest, clear_job_cancel_request, get_job_cancel_request, purge_active_matrix, set_active_ingest, update_active_ingest
+from .active import active_job, clear_active_ingest, clear_job_cancel_request, get_job_cancel_request, increment_job_counts_for_decision, set_active_ingest, update_active_ingest
 # The post-commit hooks are in `extraction_store`. These names are the earlier names for the callers of `pipeline.py` (`client_extraction.py`, `contributions.py`, tests).
 from .extraction_store import auto_contribute_document as _auto_contribute_document
 from .extraction_store import detect_alias_corrections_after_ingest as detect_alias_corrections_after_ingest
@@ -150,7 +150,6 @@ class IngestReport:
     presentation_pdfs: int = 0
     presentation_pdf_chars: int = 0
     presentation_pdf_parsers: list[str] = field(default_factory=list)
-    heatmap_matrix: dict | None = None
     has_decision_stream: bool = False
     composite_ingest: bool = False
     detail_rendered: bool = True
@@ -548,7 +547,6 @@ def _compensate_cancelled_document(
         heal=False,
         vacuum=False,
     )
-    purge_active_matrix(target_dir, doc_id)
     if inbox_id is not None:
         from ..store import rendition_jobs as rj_store
 
@@ -589,8 +587,6 @@ def _complete_server_extraction(
         else:
             if extraction_ran:
                 dbm.rollback_document_graph_contributions(conn, [doc.id], prune_orphans=True, kb_id=tid)
-            if data_dir is not None:
-                purge_active_matrix(data_dir, doc.id)
             if inbox_id is not None:
                 from ..store import rendition_jobs as rj_store
 
@@ -639,6 +635,14 @@ def _complete_server_extraction(
         return _abort_cancelled(post_extract_cancel, extraction_ran=True)
     dbm.mark_document_extraction_status(conn, doc.id, "extracted", kb_id=tid, clear_claim=True)
     report.extraction_status = "extracted"
+    if job is not None:
+        job.update(
+            counts={
+                "entities_created": report.entities_created,
+                "entities_linked": report.entities_linked,
+                "relations_added": report.relations_added,
+            }
+        )
     if run_watch_and_expand:
         if expand_max > 0 and not doc.partial:
             if auto_expand:
@@ -745,18 +749,32 @@ def _ingest_core(
 
         def _active_progress_hook(msg: Any) -> None:
             if isinstance(msg, dict):
-                if msg.get("stage") == "heatmap_matrix":
+                stage = str(msg.get("stage") or "progress")
+                if stage == "decision":
+                    dec = str(msg.get("decision") or "")
                     job.update(
-                        stage="heatmap_matrix",
-                        heatmap_matrix=msg.get("matrix"),
+                        stage="resolve",
+                        event={
+                            "stage": "decision",
+                            "entity": str(msg.get("entity") or ""),
+                            "decision": dec,
+                            "candidate": msg.get("candidate"),
+                            "score": msg.get("score"),
+                            "reason": str(msg.get("reason") or ""),
+                        },
+                        counts=increment_job_counts_for_decision(job.state.get("counts"), dec),
                     )
                 elif msg.get("msg"):
+                    text = str(msg.get("msg"))
                     job.update(
-                        msg=str(msg.get("msg")),
-                        stage=str(msg.get("stage") or "progress"),
+                        msg=text,
+                        stage=stage,
+                        event={"stage": stage, "msg": text},
                     )
             elif msg:
-                job.update(msg=str(msg))
+                text = str(msg)
+                cur_stage = str(job.state.get("stage") or "progress")
+                job.update(msg=text, event={"stage": cur_stage, "msg": text})
             if prev_cb:
                 try:
                     prev_cb(msg)
@@ -1100,6 +1118,7 @@ def _ingest_core(
                     conn.commit()
                 report.document_id = same_url
                 report.updated = True
+                job.update(doc_id=same_url, title=doc.title or report.title)
                 if stage_only:
                     if data_dir is not None:
                         try:
@@ -1164,6 +1183,7 @@ def _ingest_core(
                 raw_chars=raw_chars_val,
             )
             report.document_id = doc.id
+            job.update(doc_id=doc.id, title=doc.title or report.title)
 
             if stage_only:
                 if data_dir is not None:
@@ -1822,8 +1842,6 @@ def _extract_resolve_store_impl(
     report.cross_linked_relations.extend(store.cross_linked_relations)
     if store.decisions:
         report.has_decision_stream = True
-    if store.heatmap_matrix is not None:
-        report.heatmap_matrix = store.heatmap_matrix
     if store.cancelled:
         return False, "__cancelled__"
     return True, None

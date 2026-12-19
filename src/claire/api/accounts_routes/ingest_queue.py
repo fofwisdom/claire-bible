@@ -29,7 +29,7 @@ from ...accounts import kb_access
 from ...core.secret_scrub import scrub_text
 from ...i18n import t
 from ...ingest import active as active_mod
-from ...ingest.active import _MAX_EXPENSIVE_JOBS, get_active_jobs, purge_active_matrix
+from ...ingest.active import _MAX_EXPENSIVE_JOBS, get_active_jobs
 from ...ingest.queue_manager import get_queue_coordinator, unlink_unreferenced_raw_file
 from ...ingest.renditions import _run_background_rendition_job
 from ...ingest.service import IngestService
@@ -57,7 +57,6 @@ _STAGE_INDEX_MAP: dict[str, int] = {
     "fetch": 0,
     "classify_watch": 0,
     "extract": 1,
-    "heatmap_matrix": 1,
     "resolve": 2,
     "detail": 3,
     "render_detail": 3,
@@ -1178,7 +1177,6 @@ def _execute_inbox_cancel(ctx: AccountsContext, principal: Principal, inbox_id: 
                     coordinator.enqueue_cancel_purge(db_file=ctx.db_file, inbox_id=inbox_id, kb_id=kb_id, document_id=doc_id, prev_status=row_status, tombstone=tombstone, force=force, reason="queue_panel_purge", file_ref=(str(row["file_ref"]) if row["file_ref"] else None))
                     return 202, {"ok": True, "action": "cancel_queued", "inbox_id": inbox_id, "document_id": doc_id, "tombstone": tombstone, "queued": True}
                 report = dbm.purge_document_cascade(conn, data_dir, [doc_id], reason="queue_panel_purge", dry_run=False, tombstone=tombstone, kb_id=kb_id, heal=False, vacuum=False)
-                purge_active_matrix(data_dir, doc_id)
                 cur = conn.execute("DELETE FROM raw_inbox WHERE id=? AND kb_id=?", (inbox_id, kb_id))
                 if cur.rowcount > 0:
                     conn.commit()

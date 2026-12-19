@@ -7078,34 +7078,6 @@ def create_app(
             resp["kb_id"] = theme.id
         return JSONResponse(resp)
 
-    async def document_matrix_purge_route(request: Request) -> JSONResponse:
-        body = await _json_object(request)
-        theme, theme_settings = _get_theme_settings(request)
-        document_id = str(body.get("id") or "").strip()
-        if not document_id:
-            raise HTTPException(status_code=400, detail="id required")
-
-        def _purge() -> bool:
-            conn = dbm.connect_existing(theme_settings.db_file)
-            try:
-                row = dbm.get_document_row(conn, document_id, kb_id=theme.id)
-                if row is None:
-                    return False
-                return dbm.purge_document_matrix(conn, document_id, kb_id=theme.id)
-            finally:
-                conn.close()
-
-        if not await asyncio.to_thread(_purge):
-            raise HTTPException(status_code=404, detail="not found")
-
-        from ..ingest.active import purge_active_matrix
-        await asyncio.to_thread(purge_active_matrix, theme_settings.data_dir, document_id)
-
-        resp = {"id": document_id, "purged": True}
-        if theme.id != 0:
-            resp["kb_id"] = theme.id
-        return JSONResponse(resp)
-
     async def document_purge_route(request: Request) -> JSONResponse:
         body = await _json_object(request)
         theme, theme_settings = _get_theme_settings(request)
@@ -7143,13 +7115,6 @@ def create_app(
                     tombstone=tombstone,
                     kb_id=theme.id,
                 )
-                if not dry_run:
-                    from ..ingest.active import purge_active_matrix
-                    for tid in target_ids:
-                        try:
-                            purge_active_matrix(theme_settings.data_dir, tid)
-                        except Exception:
-                            pass
                 report["targets"] = matched
                 report["kb_id"] = theme.id
                 return report
@@ -9774,7 +9739,6 @@ def create_app(
         Route("/document/hide", document_hide_route, methods=["POST"]),
         Route("/document/title", document_title_route, methods=["POST"]),
         Route("/document/purge", document_purge_route, methods=["POST"]),
-        Route("/document/matrix/purge", document_matrix_purge_route, methods=["POST"]),
         Route("/document/presentation", document_presentation_get_route, methods=["GET", "HEAD"]),
         Route("/document/presentation/generate", document_presentation_generate_route, methods=["POST"]),
         Route("/document/presentation/compose", document_presentation_compose_route, methods=["POST"]),

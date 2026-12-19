@@ -327,7 +327,8 @@ def test_pipeline_cancel_mid_resolve_loop_compensates_atomically(tmp_path: Path,
         assert len(jobs_after) == 1
         assert jobs_after[0]["active"] is False
         assert jobs_after[0]["stage"] == "cancelled"
-        assert jobs_after[0]["heatmap_matrix"] is None
+        assert "heatmap_matrix" not in jobs_after[0]
+        assert jobs_after[0]["events"] == []
     finally:
         conn.close()
 

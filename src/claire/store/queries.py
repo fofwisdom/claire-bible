@@ -1545,7 +1545,7 @@ def document_detail(
         "vlm_language": meta_dict.get("vlm_language"),
         "has_decision_stream": bool(meta_dict.get("has_decision_stream", False)),
         "resolution_log": meta_dict.get("resolution_log") or [],
-        "heatmap_matrix": meta_dict.get("heatmap_matrix"),
+        "extraction_status": doc_status,
         "has_presentation": has_presentation,
         "presentation_status": presentation_status,
         "has_raw_file": bool(has_raw_file),
@@ -1800,6 +1800,7 @@ def documents_list(
             "watch": r["watch_enabled"],        # 1=주기 재확인 대상 → UI 아이콘
             "pinned": r["pinned"],              # 1=즐겨찾기 → 목록 상단 고정 섹션
             "hidden": r["hidden"],               # 1=숨김 → 기본 목록에서 제외
+            "extraction_status": str(r["extraction_status"] or "extracted"),
             "summary": dbm.latest_extraction_summary(conn, doc_id, kb_id=dbm.kb_or_any(kb_id)) or "",
             "has_presentation": False,
             "has_detail": bool(r["has_detail"]) if "has_detail" in r.keys() else False,

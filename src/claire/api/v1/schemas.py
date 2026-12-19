@@ -428,7 +428,6 @@ class IngestResponse(SealedModel):
     presentation_pdfs: int = 0
     presentation_pdf_chars: int = 0
     presentation_pdf_parsers: list[str] = Field(default_factory=list)
-    heatmap_matrix: dict[str, Any] | None = None
     has_decision_stream: bool = False
     composite_ingest: bool = False
     detail_rendered: bool = True

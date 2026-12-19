@@ -32,7 +32,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 94
+SCHEMA_VERSION = 95
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -1860,6 +1860,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v92_fep22cd_remote_renditions(conn)
     _migrate_v93_public_crawling_settings(conn)
     _migrate_v94_moved_locked(conn)
+    _migrate_v95_strip_heatmap_matrix(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -4293,6 +4294,28 @@ def _migrate_v94_moved_locked(conn: sqlite3.Connection) -> None:
     cols = _column_names(conn, "accounts")
     if "moved_locked" not in cols:
         conn.execute("ALTER TABLE accounts ADD COLUMN moved_locked INTEGER NOT NULL DEFAULT 0")
+
+
+def _migrate_v95_strip_heatmap_matrix(conn: sqlite3.Connection) -> None:
+    """v95: remove the deprecated heatmap_matrix key from documents.meta while keeping all other keys. Idempotent."""
+    if not _table_exists(conn, "documents"):
+        return
+    rows = conn.execute("SELECT id, meta FROM documents WHERE meta LIKE '%\"heatmap_matrix\"%'").fetchall()
+    for row in rows:
+        raw_meta = row["meta"]
+        if not raw_meta:
+            continue
+        try:
+            meta = json.loads(raw_meta)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(meta, dict) or "heatmap_matrix" not in meta:
+            continue
+        meta.pop("heatmap_matrix", None)
+        conn.execute(
+            "UPDATE documents SET meta=? WHERE id=?",
+            (json.dumps(meta, ensure_ascii=False), row["id"]),
+        )
 
 
 _WORLDVIEW_SOURCE_DECL = "TEXT CHECK (worldview_source IN ('extracted', 'llm_judged', 'human_curated'))"
@@ -9960,30 +9983,6 @@ def replace_document_meta_keys(conn: sqlite3.Connection, doc_id: str, *, set_key
     current.update(set_keys)
     conn.execute("UPDATE documents SET meta=? WHERE id=? AND kb_id=?", (json.dumps(current), doc_id, int(kb_id)))
     if commit:
-        conn.commit()
-    return True
-
-
-def purge_document_matrix(conn: sqlite3.Connection, doc_id: str, *, kb_id: KbScope) -> bool:
-    """문서 meta 에서 heatmap_matrix 키를 물리적으로 삭제(소각)."""
-    kb = _kb_scope(kb_id)
-    q = "SELECT meta FROM documents WHERE id=?"
-    params: list[Any] = [doc_id]
-    if kb is not None:
-        q += " AND kb_id=?"
-        params.append(kb)
-    row = conn.execute(q, tuple(params)).fetchone()
-    if row is None:
-        return False
-    current = json.loads(row["meta"] or "{}")
-    if "heatmap_matrix" in current:
-        del current["heatmap_matrix"]
-        upd = "UPDATE documents SET meta=? WHERE id=?"
-        upd_params: list[Any] = [json.dumps(current, ensure_ascii=False), doc_id]
-        if kb is not None:
-            upd += " AND kb_id=?"
-            upd_params.append(kb)
-        conn.execute(upd, tuple(upd_params))
         conn.commit()
     return True
 
