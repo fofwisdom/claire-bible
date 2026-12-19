@@ -970,16 +970,20 @@ def test_common_header_height_and_component_synchronization():
 
 
 def test_matrix_confirm_button_and_redundant_close_removal():
-    """지식 적재 콕핏 뷰에서 불필요한 닫기(✕) 단추 제거 및 확인 단추 크기 규격화(34px, 6px radius) 검증."""
+    """Verify the volatile cockpit removes confirm/close/matrix controls and purge handlers."""
     from claire_bible.web.pages import GRAPH_HTML
 
-    # 1. 닫기 단추(matrix-close-btn) 제거 및 확인 단추(matrix-confirm-btn) 단일 배치 검증
-    assert 'id="matrix-confirm-btn"' in GRAPH_HTML
+    assert 'id="matrix-confirm-btn"' not in GRAPH_HTML
     assert 'id="matrix-close-btn"' not in GRAPH_HTML
     assert '.matrix-close-btn' not in GRAPH_HTML
-
-    # 2. 확인 단추의 34px 높이, 6px 반경, 13px 글꼴 크기 규격화 검증
-    assert ".matrix-confirm-btn {\n  background: var(--accent, #0284c7) !important;\n  color: #ffffff !important;\n  font-weight: 600 !important;\n  border: 1px solid transparent !important;\n  padding: 0 14px !important;\n  height: 34px !important;\n  border-radius: 6px !important;" in GRAPH_HTML
+    assert 'id="matrix-table"' not in GRAPH_HTML
+    assert 'id="matrix-legend"' not in GRAPH_HTML
+    assert 'id="matrix-cell-inspect-bar"' not in GRAPH_HTML
+    assert "confirmPurgeMatrix" not in GRAPH_HTML
+    assert "confirmMatrixView" not in GRAPH_HTML
+    assert "renderHeatmapMatrix" not in GRAPH_HTML
+    assert "document/matrix/purge" not in GRAPH_HTML
+    assert "doc_matrix_confirmed_" not in GRAPH_HTML
 
 
 def test_detailpane_title_and_duplicate_removal():
@@ -1083,32 +1087,37 @@ def test_docmeta_message_html_and_red_box_removal():
 
 
 def test_heatmap_matrix_mobile_and_visual_improvements():
-    """Heatmap Matrix 뷰의 모바일 본문 보기, 롤오버 왜곡 방지 및 수평 스크롤 완화 검증."""
+    """Verify the concise factual cockpit markup, volatile handlers, and responsive CSS exist without heatmap table UI."""
     from claire_bible.web.pages import GRAPH_HTML
 
-    # 1. 불필요한 단추(matrix-doc-btn) 제거 및 확인 단추 단일 배치, 직결 함수/링크 제공 검증
+    # Removed heatmap table, density bar, legend, and preview banner
     assert 'id="matrix-doc-btn"' not in GRAPH_HTML
-    assert 'id="matrix-confirm-btn"' in GRAPH_HTML
-    assert "openMatrixTargetDoc" in GRAPH_HTML
-    assert "matrix-doc-link" in GRAPH_HTML
-    assert "id=\"matrix-cell-inspect-bar\"" in GRAPH_HTML
-    assert "id=\"matrix-inspect-text\"" in GRAPH_HTML
+    assert 'id="matrix-confirm-btn"' not in GRAPH_HTML
+    assert 'id="matrix-cell-inspect-bar"' not in GRAPH_HTML
+    assert 'id="matrix-table"' not in GRAPH_HTML
+    assert 'id="matrix-legend"' not in GRAPH_HTML
+    assert ".matrix-preview-cell" not in GRAPH_HTML
+    assert ".matrix-density-gradient-bar" not in GRAPH_HTML
+    assert "renderHeatmapMatrix" not in GRAPH_HTML
+    assert "openHeatmapMatrix" not in GRAPH_HTML
 
-    # 2. 최초 보고 팝업 및 미리보기 배너 내 셀 롤오버 왜곡 및 클릭 오인 방지 검증
-    assert ".matrix-preview-cell" in GRAPH_HTML
-    assert "cursor: default !important;" in GRAPH_HTML
-    assert "transform: none !important;" in GRAPH_HTML
-    assert ".matrix-cell:hover" in GRAPH_HTML
-    assert "transform: scale(1.3)" not in GRAPH_HTML
-
-    # 3. 기준 행열 제목 길이 완화 및 수평 스크롤 축소 (vertical-rl, corner/col headers)
-    assert ".matrix-corner-header" in GRAPH_HTML
-    assert ".matrix-col-header" in GRAPH_HTML
-    assert ".matrix-col-label" in GRAPH_HTML
-    assert "writing-mode: vertical-rl;" in GRAPH_HTML
-    assert "text-orientation: sideways;" in GRAPH_HTML
-    assert ".matrix-row-header" in GRAPH_HTML
-    assert "max-width: 120px;" in GRAPH_HTML
+    # Present concise factual cockpit markup and lifecycle helpers
+    assert 'id="cockpit-stage-counter"' in GRAPH_HTML
+    assert 'id="cockpit-elapsed-time"' in GRAPH_HTML
+    assert 'id="cockpit-process-view"' in GRAPH_HTML
+    assert 'id="cockpit-activity-panel"' in GRAPH_HTML
+    assert 'id="cockpit-activity-log"' in GRAPH_HTML
+    assert 'id="cockpit-staged-notice"' in GRAPH_HTML
+    assert 'id="cockpit-resolution-panel"' in GRAPH_HTML
+    assert 'id="cockpit-resolution-list"' in GRAPH_HTML
+    assert 'id="cockpit-autoclose-hint"' in GRAPH_HTML
+    assert "initIngestCockpitView" in GRAPH_HTML
+    assert "disposeCockpitView" in GRAPH_HTML
+    assert "openCockpitForDoc" in GRAPH_HTML
+    assert "appendCockpitDecision" in GRAPH_HTML
+    assert ".cockpit-process-view" in GRAPH_HTML
+    assert ".cockpit-resolution-row" in GRAPH_HTML
+    assert ".cockpit-decision-badge" in GRAPH_HTML
 
 
 def test_mobile_view_improvements_and_drawer_navigation():

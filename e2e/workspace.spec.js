@@ -881,385 +881,168 @@ test('provider management lives in the admin console and the root topbar shows o
   expect(pageErrors).toEqual([]);
 });
 
-test('retired decision stream UI is absent and heatmap matrix opens with banner and confirm', async ({ page }) => {
+test('retired decision stream UI and heatmap matrix artifacts are absent on completed documents', async ({ page }) => {
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));
   await page.setViewportSize({ width: 1400, height: 900 });
   await waitForClaire(page);
 
-  // 1. Verify retired Decision Stream UI elements are absent per Section 12.2
   await expect(page.locator('#centertab-stream')).toHaveCount(0);
   await expect(page.locator('#streamtabs')).toHaveCount(0);
   await expect(page.locator('#streamwrap')).toHaveCount(0);
+  await expect(page.locator('#matrix-confirm-btn')).toHaveCount(0);
+  await expect(page.locator('#matrix-table')).toHaveCount(0);
+  await expect(page.locator('#matrix-legend')).toHaveCount(0);
+  await expect(page.locator('#matrix-cell-inspect-bar')).toHaveCount(0);
 
-  // 4. Open doc-2 in reader by clicking its item in document list
   const doc2Item = page.locator('#doclist .docitem').filter({ hasText: '테스트 문서 2' });
   await expect(doc2Item).toBeVisible();
-
-  // 5. Simulate heatmap matrix in sessionStorage
-  await page.evaluate(() => {
-    sessionStorage.setItem('doc_matrix_doc-2', JSON.stringify({
-      document_id: 'doc-2',
-      rows: ['엔티티 B', '엔티티 C'],
-      cols: ['엔티티 A', '엔티티 B'],
-      matrix: [[1.0, 0.2], [0.3, 0.42]],
-      threshold_auto_merge: 0.93,
-      threshold_borderline: 0.72
-    }));
-  });
-
-  // Re-open reader for doc-2 to trigger matrix banner rendering
   await doc2Item.click();
-  const reader = page.locator('#reader');
-  await expect(reader).toBeVisible();
+  await expect(page.locator('#reader')).toBeVisible();
+  await expect(page.locator('#doc-matrix-banner-doc-2')).toHaveCount(0);
 
-  // 6. Verify matrix preview banner is visible in reader until confirmed
-  const matrixBanner = page.locator('#doc-matrix-banner-doc-2');
-  await expect(matrixBanner).toBeVisible();
-  await expect(matrixBanner).toContainText('지식 적재 대조 콕핏');
-
-  // 7. Click '콕핏에서 보기' button
-  const fullMatrixBtn = matrixBanner.locator('button:has-text("콕핏에서 보기")');
-  await fullMatrixBtn.click();
-
-  // 8. Verify #matrixwrap is displayed as center view with pure visual grid
-  const matrixWrap = page.locator('#matrixwrap');
-  await expect(matrixWrap).toBeVisible();
-  await expect(matrixWrap.locator('#matrix-title')).toContainText('지식 적재 콕핏');
-  await expect(page.locator('#matrix-view-grid')).toBeVisible();
-
-  // 9. Confirm and close matrix view
-  const confirmMatrixBtn = page.locator('#matrix-confirm-btn');
-  await confirmMatrixBtn.click();
-  await expect(matrixWrap).toBeHidden();
-
-  // 10. Re-open reader and verify banner is removed and confirmation is recorded permanently
-  await doc2Item.click();
-  await expect(page.locator('#doc-matrix-banner-doc-2')).toBeHidden();
-  const isConfirmed = await page.evaluate(() => localStorage.getItem('doc_matrix_confirmed_doc-2') === '1');
-  expect(isConfirmed).toBe(true);
+  const matrixStorageKeys = await page.evaluate(() => {
+    const keys = [];
+    for (let i = 0; i < localStorage.length; i++) keys.push(localStorage.key(i));
+    for (let i = 0; i < sessionStorage.length; i++) keys.push(sessionStorage.key(i));
+    return keys.filter(k => k && k.startsWith('doc_matrix_'));
+  });
+  expect(matrixStorageKeys).toEqual([]);
 
   expect(pageErrors).toEqual([]);
 });
 
-test('heatmap matrix replaces graph during ingestion with clean progress and live similarity matrix', async ({ page }) => {
-  const pageErrors = [];
-  page.on('pageerror', error => pageErrors.push(error.message));
-  await page.setViewportSize({ width: 1400, height: 900 });
-  await waitForClaire(page);
-  await expectNoHorizontalOverflow(page);
-
-  // 1. Open graph view first (HW-1 boots into home), then verify graph canvas is visible and matrixwrap is hidden
-  await page.locator('#centertab-graph').click();
-  await expect(page.locator('#netwrap')).toBeVisible();
-  await expect(page.locator('#matrixwrap')).toBeHidden();
-
-  // 2. Simulate running ingest by invoking initIngestMatrixView + setCenterView('matrix')
-  await page.evaluate(() => {
-    window.initIngestMatrixView('https://example.com/test-article', '시스템 아키텍처', '기본 지식베이스');
-    window.setCenterView('matrix');
-  });
-
-  // 3. Verify graph is hidden and matrixwrap is prominently visible without artificial placeholder clutter
-  await expect(page.locator('#netwrap')).toBeHidden();
-  const matrixWrap = page.locator('#matrixwrap');
-  await expect(matrixWrap).toBeVisible();
-  await expect(matrixWrap.locator('#matrix-title')).toContainText('지식 적재 콕핏');
-  await expect(matrixWrap.locator('#matrix-target-doc')).toContainText('대조 대상: https://example.com/test-article');
-  await expect(page.locator('#matrix-progress-banner')).toBeVisible();
-  await expect(matrixWrap.locator('#matrix-progress-msg')).toHaveText('원문 분석 및 엔티티 대조 준비 중…');
-
-  // 4. Simulate streaming heatmap_matrix event arriving during active ingest
-  await page.evaluate(() => {
-    window.renderHeatmapMatrix({
-      rows: ['엔티티 1', '엔티티 2'],
-      cols: ['후보 A', '후보 B'],
-      matrix: [[0.95, 0.3], [0.81, 0.4]],
-      threshold_auto_merge: 0.93,
-      threshold_borderline: 0.72
-    }, '테스트 문서', true);
-    window.updateMatrixProgress('후보 엔티티 대조 완료');
-  });
-
-  await expect(matrixWrap.locator('#matrix-progress-msg')).toHaveText('후보 엔티티 대조 완료');
-  await expect(page.locator('#matrix-tbody tr')).toHaveCount(2);
-
-  // Verify pure color cells (no text/numbers inside cell)
-  const cellTexts = await page.locator('#matrix-tbody .matrix-cell').allTextContents();
-  expect(cellTexts.every(t => t.trim() === '')).toBe(true);
-
-  // Verify multi-tier color assignment and ingest animation class
-  const mergeCell = page.locator('#matrix-tbody .matrix-cell[data-tier="merge"]');
-  await expect(mergeCell).toBeVisible();
-  await expect(mergeCell).toHaveClass(/cell-ingest-anim/);
-
-  const borderlineCell = page.locator('#matrix-tbody .matrix-cell[data-tier="borderline"]');
-  await expect(borderlineCell).toBeVisible();
-
-  const midCell = page.locator('#matrix-tbody .matrix-cell[data-tier="mid"]');
-  await expect(midCell).toBeVisible();
-
-  // Verify static view (outside ingest) has no ingest animation class and hides spinner with completed message
-  await page.evaluate(() => {
-    window.renderHeatmapMatrix({
-      rows: ['엔티티 1', '엔티티 2'],
-      cols: ['후보 A', '후보 B'],
-      matrix: [[0.95, 0.3], [0.81, 0.4]],
-      threshold_auto_merge: 0.93,
-      threshold_borderline: 0.72
-    }, '완료 문서', false);
-  });
-  await expect(page.locator('#matrix-tbody .matrix-cell').first()).not.toHaveClass(/cell-ingest-anim/);
-  await expect(page.locator('#matrix-progress-spinner')).toBeHidden();
-  await expect(matrixWrap.locator('#matrix-progress-msg')).toContainText('대조 완료');
-  await expect(matrixWrap.locator('#matrix-progress-msg')).not.toContainText('준비 중');
-
-  // Verify openHeatmapMatrix on completed document shows completed message and hides spinner
-  await page.evaluate(() => {
-    window.latestHeatmapMatrix = {
-      rows: ['완료 엔티티'],
-      cols: ['완료 후보'],
-      matrix: [[0.95]],
-    };
-    window.latestHeatmapDocTitle = '완료된 문서';
-    window.openHeatmapMatrix();
-  });
-  await expect(matrixWrap).toBeVisible();
-  await expect(page.locator('#matrix-progress-spinner')).toBeHidden();
-  await expect(matrixWrap.locator('#matrix-progress-msg')).toContainText('대조 완료');
-  await expect(matrixWrap.locator('#matrix-progress-msg')).not.toContainText('준비 중');
-
-  // 5. Test switching back to graph via '#centertab-graph' tab button
-  await page.locator('#centertab-graph').click();
-  await expect(matrixWrap).toBeHidden();
-  await expect(page.locator('#netwrap')).toBeVisible();
-
-  expect(pageErrors).toEqual([]);
-});
-
-test('accessing Claire Bible during active ingest boots directly into heatmap matrix with graph suspended', async ({ page }) => {
+test('active background ingest does not hijack Home, Graph, or completed documents', async ({ page }) => {
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));
   await page.setViewportSize({ width: 1400, height: 900 });
 
-  let ingestActive = true;
-  // Intercept /stats to simulate ongoing ingest on startup
-  await page.route('**/stats', async (route) => {
-    if (ingestActive) {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          documents: 5,
-          entities: 42,
-          relations: 68,
-          kb_id: 0,
-          theme_label: '기본 지식베이스',
-          ingesting: true,
-          active_ingest: {
-            active: true,
-            payload: 'https://blog.kakaopay.com/post/tech-insight',
-            source: 'telegram',
-            kb_id: 0,
-            theme_label: '기본 지식베이스',
-            focus: '대용량 트래픽 분산',
-            title: '카카오페이 기술 블로그 (대용량 트래픽 아키텍처)',
-            stage: 'init',
-            msg: '원문 분석 및 엔티티 대조 준비 중…',
-            heatmap_matrix: null,
-          },
-        }),
-      });
-    } else {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          documents: 6,
-          entities: 48,
-          relations: 75,
-          kb_id: 0,
-          theme_label: '기본 지식베이스',
-          ingesting: false,
-          active_ingest: {
-            active: false,
-            stage: 'done',
-            title: '카카오페이 기술 블로그 (대용량 트래픽 아키텍처)',
-            msg: '적재 및 대조 완료',
-            result: {
-              document_id: 'doc_kakaopay',
-              title: '카카오페이 기술 블로그 (대용량 트래픽 아키텍처)',
-              entities_created: 6,
-              entities_linked: 3,
-              relations_added: 7,
-              heatmap_matrix: {
-                rows: ['분산 트래픽', 'Kafka'],
-                cols: ['엔진', '데이터베이스'],
-                matrix: [[0.96, 0.4], [0.3, 0.88]],
-                threshold_auto_merge: 0.93,
-                threshold_borderline: 0.72,
-              },
-            },
-          },
-        }),
-      });
-    }
-  });
-
-  await page.goto('/', { waitUntil: 'domcontentloaded' });
-
-  // Verify that graph is immediately suspended and NOT rendered
-  const matrixWrap = page.locator('#matrixwrap');
-  await expect(matrixWrap).toBeVisible();
-  await expect(page.locator('#netwrap')).toBeHidden();
-
-  // Verify graphSuspended flag
-  const isSuspended = await page.evaluate(() => window.claireDebug?.graphSuspended);
-  expect(isSuspended).toBe(true);
-
-  // Verify that matrix shows active ingestion info
-  await expect(matrixWrap.locator('#matrix-title')).toContainText('지식 적재 콕핏');
-  await expect(matrixWrap.locator('#matrix-target-doc')).toContainText('카카오페이 기술 블로그');
-  await expect(page.locator('#matrix-progress-spinner')).toBeVisible();
-
-  // Now simulate ingest completing on the next poll
-  ingestActive = false;
-  await page.evaluate(() => window.claireDebug?.pollForUpdates());
-
-  // Verify completed state is reflected in matrixview
-  await expect(page.locator('#matrix-progress-spinner')).toBeHidden();
-  await expect(matrixWrap.locator('#matrix-progress-msg')).toContainText('대조 및 적재 완료');
-
-  // Graph remains suspended until user chooses to switch
-  await expect(matrixWrap).toBeVisible();
-  await expect(page.locator('#netwrap')).toBeHidden();
-
-  // Click '#centertab-graph' to resume graph
-  await page.locator('#centertab-graph').click();
-  await expect(matrixWrap).toBeHidden();
-  await expect(page.locator('#netwrap')).toBeVisible();
-
-  const isResumed = await page.evaluate(() => window.claireDebug?.graphSuspended);
-  expect(isResumed).toBe(false);
-
-  expect(pageErrors).toEqual([]);
-});
-
-test('telegram bot ingest dynamically suspends active graph and displays heatmap matrix in connected browser', async ({ page }) => {
-  const pageErrors = [];
-  page.on('pageerror', error => pageErrors.push(error.message));
-  await page.setViewportSize({ width: 1400, height: 900 });
-
-  // 1. Initial normal boot. The first view is the home overview (HW-1); the test opens the graph.
-  await waitForClaire(page);
-  await page.locator('#centertab-graph').click();
-  await expect(page.locator('#netwrap')).toBeVisible();
-  await expect(page.locator('#matrixwrap')).toBeHidden();
-  expect(await page.evaluate(() => window.claireDebug?.graphSuspended)).toBe(false);
-
-  // 2. Telegram bot initiates ingest: /stats returns active ingest
   await page.route('**/stats', async (route) => {
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
-        documents: 10,
-        entities: 90,
-        relations: 140,
+        documents: 5,
+        entities: 42,
+        relations: 68,
+        kb_id: 0,
+        theme_label: '기본 지식베이스',
         ingesting: true,
-        active_ingest: {
+        active_jobs: [{
+          job_id: 'j_bg_1',
+          doc_id: 'doc-pending-99',
           active: true,
-          payload: 'https://example.com/telegram-doc',
-          source: 'telegram',
-          title: '텔레그램 봇 인제스트 문서',
-          stage: 'heatmap_matrix',
-          msg: '실시간 엔티티 대조 중…',
-          heatmap_matrix: {
-            rows: ['신규 엔티티 X'],
-            cols: ['기존 엔티티 Y'],
-            matrix: [[0.95]],
-            threshold_auto_merge: 0.93,
-            threshold_borderline: 0.72,
-          },
-        },
-      }),
+          kind: 'ingest',
+          kb_id: 0,
+          theme_label: '기본 지식베이스',
+          title: '백그라운드 적재 문서',
+          stage: 'extract',
+          stages: ['fetch', 'extract', 'resolve', 'detail', 'done'],
+          msg: '엔티티 추출 중…',
+          events: [{ ts: Date.now() / 1000, stage: 'extract', msg: '엔티티 추출 중…' }],
+          counts: { entities_created: 1, entities_linked: 0, relations_added: 0 }
+        }],
+        active_ingest: {
+          job_id: 'j_bg_1',
+          doc_id: 'doc-pending-99',
+          active: true,
+          kind: 'ingest',
+          kb_id: 0,
+          theme_label: '기본 지식베이스',
+          title: '백그라운드 적재 문서',
+          stage: 'extract',
+          msg: '엔티티 추출 중…',
+          events: [{ ts: Date.now() / 1000, stage: 'extract', msg: '엔티티 추출 중…' }],
+          counts: { entities_created: 1, entities_linked: 0, relations_added: 0 }
+        }
+      })
     });
   });
 
-  // Trigger poll
-  await page.evaluate(() => window.claireDebug?.pollForUpdates());
-
-  // 3. Verify graph is suspended and hidden, matrix view is active
-  await expect(page.locator('#netwrap')).toBeHidden();
-  const matrixWrap = page.locator('#matrixwrap');
-  await expect(matrixWrap).toBeVisible();
-  expect(await page.evaluate(() => window.claireDebug?.graphSuspended)).toBe(true);
-  await expect(matrixWrap.locator('#matrix-target-doc')).toContainText('텔레그램 봇 인제스트 문서');
-  await expect(matrixWrap.locator('#matrix-progress-msg')).toHaveText('실시간 엔티티 대조 중…');
-
-  // 4. Click '#centertab-graph' to resume
-  await page.locator('#centertab-graph').click();
-  await expect(matrixWrap).toBeHidden();
-  await expect(page.locator('#netwrap')).toBeVisible();
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('body')).toHaveAttribute('data-center-view', 'home');
+  await expect(page.locator('#matrixwrap')).toBeHidden();
   expect(await page.evaluate(() => window.claireDebug?.graphSuspended)).toBe(false);
+
+  // Switching to Graph stays on Graph even when pollForUpdates runs with active background job.
+  await page.locator('#centertab-graph').click();
+  await expect(page.locator('#netwrap')).toBeVisible();
+  await page.evaluate(() => window.claireDebug?.pollForUpdates());
+  await expect(page.locator('body')).toHaveAttribute('data-center-view', 'graph');
+  await expect(page.locator('#matrixwrap')).toBeHidden();
+
+  // Opening a completed document stays in Reader.
+  const doc2Item = page.locator('#doclist .docitem').filter({ hasText: '테스트 문서 2' });
+  await expect(doc2Item).toBeVisible();
+  await doc2Item.click();
+  await expect(page.locator('body')).toHaveAttribute('data-center-view', 'reader');
+  await expect(page.locator('#reader')).toBeVisible();
+  await expect(page.locator('#matrixwrap')).toBeHidden();
 
   expect(pageErrors).toEqual([]);
 });
 
-test('heatmap matrix provides direct reader transition, compact headers, and refined inspect bar without rollover distortion', async ({ page }) => {
+test('volatile cockpit renders factual events and decisions and auto-disposes into reader on completion', async ({ page }) => {
   const pageErrors = [];
-  page.on('pageerror', err => pageErrors.push(err.message));
-
+  page.on('pageerror', error => pageErrors.push(error.message));
+  await page.setViewportSize({ width: 1280, height: 800 });
   await waitForClaire(page);
-  await page.locator('#centertab-graph').click();
-  await page.waitForSelector('#net');
+  await expectNoHorizontalOverflow(page);
 
-  // 1. Simulate opening heatmap matrix for doc-2
   await page.evaluate(() => {
-    localStorage.removeItem('doc_matrix_confirmed_doc-2');
-    sessionStorage.removeItem('doc_matrix_confirmed_doc-2');
-    sessionStorage.setItem('doc_matrix_doc-2', JSON.stringify({
-      document_id: 'doc-2',
-      rows: ['엔티티 B (매우 긴 명칭 테스트)', '엔티티 C'],
-      cols: ['엔티티 A (매우 긴 기준 열)', '엔티티 B'],
-      matrix: [[0.95, 0.2], [0.3, 0.88]],
-      threshold_auto_merge: 0.93,
-      threshold_borderline: 0.72
-    }));
-    window.openHeatmapMatrix('doc-2');
+    window.suspendGraphForIngest();
+    window.setCenterView('matrix');
+    window.initIngestCockpitView('https://example.com/live-article', '기본 지식베이스', 'ingest');
+    window.appendCockpitEvent('fetch', '원문 수집 완료', Date.now() / 1000);
+    window.appendCockpitEvent('extract', '엔티티 2건 추출', Date.now() / 1000);
+    window.appendCockpitDecision({
+      stage: 'decision',
+      entity: 'Kubernetes',
+      decision: 'MERGE',
+      candidate: 'K8s',
+      score: 0.96,
+      reason: 'auto_merge'
+    });
+    window.appendCockpitDecision({
+      stage: 'decision',
+      entity: 'Gateway API',
+      decision: 'CREATE_NEW',
+      candidate: null,
+      score: null,
+      reason: 'no_match'
+    });
   });
 
   const matrixWrap = page.locator('#matrixwrap');
   await expect(matrixWrap).toBeVisible();
+  await expect(page.locator('#matrix-confirm-btn')).toHaveCount(0);
+  await expect(page.locator('#matrix-table')).toHaveCount(0);
+  await expect(page.locator('#cockpit-stage-counter')).toHaveText('3 / 5');
+  await expect(page.locator('#cockpit-activity-log .cockpit-activity-item')).toHaveCount(2);
+  await expect(page.locator('#cockpit-resolution-panel')).toBeVisible();
+  await expect(page.locator('#cockpit-resolution-list .cockpit-resolution-row')).toHaveCount(2);
+  await expect(page.locator('#cockpit-resolution-list')).toContainText('병합');
+  await expect(page.locator('#cockpit-resolution-list')).toContainText('Kubernetes → K8s');
+  await expect(page.locator('#cockpit-resolution-list')).toContainText('0.96');
+  await expect(page.locator('#cockpit-resolution-list')).toContainText('신규');
+  await expect(page.locator('#cockpit-resolution-list')).toContainText('Gateway API');
+  await expect(page.locator('#cockpit-autoclose-hint')).toBeVisible();
 
-  // 2. Verify compact corner, column, and row headers
-  await expect(page.locator('#matrix-thead-row .matrix-corner-header')).toBeVisible();
-  await expect(page.locator('#matrix-thead-row .matrix-col-header')).toHaveCount(2);
-  await expect(page.locator('#matrix-thead-row .matrix-col-label').first()).toBeVisible();
-  await expect(page.locator('#matrix-tbody .matrix-row-header')).toHaveCount(2);
-  await expect(page.locator('#matrix-tbody .matrix-row-label').first()).toBeVisible();
-
-  // 3. Verify inspect bar updates on hover
-  const firstCell = page.locator('#matrix-tbody .matrix-cell').first();
-  await firstCell.hover();
-  const inspectBar = page.locator('#matrix-inspect-text');
-  await expect(inspectBar).toContainText('유사도: 0.9500');
-
-  // 4. Verify direct reader transition link from matrix topbar doc meta
-  const docLink = page.locator('#matrix-target-doc .matrix-doc-link');
-  await expect(docLink).toBeVisible();
-  await docLink.click();
-
-  // 5. Verify reader is now visible and matrixwrap is hidden
-  const reader = page.locator('#reader');
-  await expect(reader).toBeVisible();
+  // Completing ingest auto-disposes cockpit without confirmation and opens completed document in reader.
+  await page.evaluate(() => window.autoCompleteCockpitToDoc('doc-2'));
   await expect(matrixWrap).toBeHidden();
+  await expect(page.locator('body')).toHaveAttribute('data-center-view', 'reader');
+  await expect(page.locator('#reader')).toBeVisible();
+  expect(await page.evaluate(() => window.claireDebug?.cockpitState)).toBeNull();
+  expect(await page.evaluate(() => window.claireDebug?.graphSuspended)).toBe(false);
 
-  // 6. Verify preview cells in matrix preview banner have .matrix-preview-cell class
-  const previewBanner = page.locator('#doc-matrix-banner-doc-2');
-  await expect(previewBanner).toBeVisible();
-  const previewCells = previewBanner.locator('.matrix-preview-cell');
-  expect(await previewCells.count()).toBeGreaterThan(0);
+  const matrixStorageKeys = await page.evaluate(() => {
+    const keys = [];
+    for (let i = 0; i < localStorage.length; i++) keys.push(localStorage.key(i));
+    for (let i = 0; i < sessionStorage.length; i++) keys.push(sessionStorage.key(i));
+    return keys.filter(k => k && k.startsWith('doc_matrix_'));
+  });
+  expect(matrixStorageKeys).toEqual([]);
 
   expect(pageErrors).toEqual([]);
 });
@@ -1527,231 +1310,103 @@ test('brand logo click restores default home state (degree, center view, title, 
   expect(pageErrors).toEqual([]);
 });
 
-test('Unified Ingest Cockpit renders 5-stage horizontal milestone stepper on desktop and tablet and transitions from live extraction preview to heatmap tensor', async ({ page }) => {
+test('opening a pending document enters the factual cockpit and auto-opens reader when extraction finishes', async ({ page }) => {
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));
   await page.setViewportSize({ width: 1280, height: 800 });
 
-  let currentPhase = 'extract';
-  await page.route('**/stats', async (route) => {
-    const isExtract = currentPhase === 'extract';
-    const jobPayload = {
-      job_id: 'j_cockpit_1',
-      active: true,
-      kind: 'ingest',
-      kb_id: 0,
-      theme_label: '기본 지식베이스',
-      title: 'Misalignment Reports and Notices',
-      stage: isExtract ? 'extract' : 'resolve',
-      stages: ['fetch', 'extract', 'resolve', 'detail', 'done'],
-      msg: isExtract ? '엔티티 및 관계 구조화 추출 중…' : '엔티티 대조 텐서 계산 중 (75%)',
-      progress: isExtract ? 45 : 75,
-      started_at: Date.now() / 1000 - 75,
-      heatmap_matrix: isExtract ? null : {
-        rows: ['vCenter Server', 'ESXi 8.0'],
-        cols: ['vCenter', 'ESXi Host'],
-        matrix: [[0.95, 0.45], [0.3, 0.98]],
-        threshold_auto_merge: 0.93,
-        threshold_borderline: 0.72
-      }
-    };
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({
-        documents: 5,
-        entities: 42,
-        relations: 68,
-        kb_id: 0,
-        theme_label: '기본 지식베이스',
-        ingesting: true,
-        active_jobs: [jobPayload],
-        active_ingest: jobPayload
-      })
-    });
+  let isPending = true;
+  await page.route('**/document?*', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get('id') === 'doc-2') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          id: 'doc-2',
+          title: '테스트 문서 2',
+          extraction_status: isPending ? 'pending' : 'extracted',
+          summary: isPending ? '' : '추출 완료된 요약입니다.',
+          detail_html: isPending ? '' : '<p>추출 완료된 본문입니다.</p>',
+          entities: [],
+          relations: []
+        })
+      });
+      return;
+    }
+    await route.continue();
   });
 
-  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  await waitForClaire(page);
+  const doc2Item = page.locator('#doclist .docitem').filter({ hasText: '테스트 문서 2' });
+  await expect(doc2Item).toBeVisible();
+  await doc2Item.click();
+
+  // Pending document opens the factual cockpit in staged state (no heatmap table, no confirm button).
   await expect(page.locator('body')).toHaveAttribute('data-center-view', 'matrix');
+  await expect(page.locator('#cockpit-status-text')).toHaveText('추출 대기');
+  await expect(page.locator('#cockpit-staged-notice')).toBeVisible();
+  await expect(page.locator('#cockpit-desktop-stepper')).toBeVisible();
+  await expect(page.locator('#cockpit-mobile-stepper')).toBeHidden();
+  await expect(page.locator('#matrix-confirm-btn')).toHaveCount(0);
+  await expect(page.locator('#matrix-table')).toHaveCount(0);
 
-  // Obsolete multi-slot containers must not exist
-  await expect(page.locator('#job-slots-container')).toHaveCount(0);
+  // Mobile viewport switches to compact single-line stepper without horizontal overflow.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator('#cockpit-desktop-stepper')).toBeHidden();
+  await expect(page.locator('#cockpit-mobile-stepper')).toBeVisible();
+  await expectNoHorizontalOverflow(page);
 
-  // Verify Unified Cockpit Header & Badges
-  await expect(page.locator('#cockpit-status-text')).toHaveText('적재 진행 중');
-  await expect(page.locator('#cockpit-theme-badge')).toContainText('기본 지식베이스');
-  await expect(page.locator('#cockpit-kind-badge')).toHaveText('적재 파이프라인');
-  await expect(page.locator('#cockpit-big-pct')).toHaveText('45%');
-  await expect(page.locator('#cockpit-elapsed-time')).toContainText('경과');
-  await expect(page.locator('#matrix-target-doc')).toContainText('Misalignment Reports and Notices');
-
-  // Verify Desktop 5-Stage Stepper is visible and Mobile Stepper is hidden
-  const desktopStepper = page.locator('#cockpit-desktop-stepper');
-  const mobileStepper = page.locator('#cockpit-mobile-stepper');
-  await expect(desktopStepper).toBeVisible();
-  await expect(mobileStepper).toBeHidden();
-
-  const stepCards = desktopStepper.locator('.cockpit-step-card');
-  await expect(stepCards).toHaveCount(5);
-  await expect(stepCards.nth(0)).toHaveClass(/completed/);
-  await expect(stepCards.nth(0)).toContainText('1. 수집 (Fetch)');
-  await expect(stepCards.nth(1)).toHaveClass(/current/);
-  await expect(stepCards.nth(1)).toContainText('2. 추출 (Extract)');
-  await expect(stepCards.nth(2)).toHaveClass(/pending/);
-  await expect(stepCards.nth(2)).toContainText('3. 대조 (Resolve)');
-
-  // Verify Live Stream Extraction Card is shown during pre-resolve stage (not just a bare spinner)
-  const liveCard = page.locator('.cockpit-live-stream-card');
-  await expect(liveCard).toBeVisible();
-  await expect(liveCard.locator('.wave-msg')).toContainText('엔티티 및 관계 구조화 추출 중');
-  await expect(liveCard.locator('.cockpit-live-log-line.done')).toHaveCount(1);
-  await expect(liveCard.locator('.cockpit-live-log-line.active')).toContainText('엔티티 및 관계 구조화 추출 중');
-
-  // Verify Tablet viewport (820x1180) also preserves the 5-stage milestone stepper
-  await page.setViewportSize({ width: 820, height: 1180 });
-  await expect(desktopStepper).toBeVisible();
-  await expect(mobileStepper).toBeHidden();
-
-  // Transition to Resolve stage and trigger poll update
-  await page.setViewportSize({ width: 1280, height: 800 });
-  currentPhase = 'resolve';
-  await page.evaluate(() => window.claireDebug.pollForUpdates());
-
-  await expect(page.locator('#cockpit-big-pct')).toHaveText('75%');
-  await expect(stepCards.nth(1)).toHaveClass(/completed/);
-  await expect(stepCards.nth(2)).toHaveClass(/current/);
-  await expect(page.locator('#matrix-tbody tr')).toHaveCount(2);
+  // Once backend marks extraction_status='extracted', polling auto-disposes cockpit and opens reader.
+  isPending = false;
+  await page.evaluate(() => window.claireDebug?.pollForUpdates());
+  await expect(page.locator('body')).toHaveAttribute('data-center-view', 'reader');
+  await expect(page.locator('#matrixwrap')).toBeHidden();
+  await expect(page.locator('#reader')).toBeVisible();
+  await expect(page.locator('#rbody')).toContainText('추출 완료된 본문입니다.');
+  expect(await page.evaluate(() => window.claireDebug?.cockpitState)).toBeNull();
 
   expect(pageErrors).toEqual([]);
 });
 
-test('Unified Ingest Cockpit renders compact 1-line progress gauge on mobile without vertical accordion bloat', async ({ page }) => {
+test('brand click from active cockpit disposes volatile state and returns to Home', async ({ page }) => {
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));
-  await page.setViewportSize({ width: 390, height: 844 });
+  await page.setViewportSize({ width: 1280, height: 800 });
 
-  await page.route('**/stats', async (route) => {
-    const jobPayload = {
-      job_id: 'j_mobile_1',
+  await waitForClaire(page);
+  await page.evaluate(() => {
+    window.suspendGraphForIngest();
+    window.setCenterView('matrix');
+    window.openCockpitForDoc('doc-active-1', { title: '진행 중 문서' }, {
+      job_id: 'j_active_1',
+      doc_id: 'doc-active-1',
       active: true,
       kind: 'reingest',
       kb_id: 0,
       theme_label: '기본 지식베이스',
-      title: 'vSphere 8.0 Release Notes',
+      title: '진행 중 문서',
       stage: 'resolve',
       stages: ['fetch', 'extract', 'resolve', 'detail', 'done'],
-      msg: '엔티티 대조 텐서 계산 중',
-      progress: 75,
-      started_at: Date.now() / 1000 - 95,
-      heatmap_matrix: {
-        rows: ['vCenter Server', 'ESXi 8.0'],
-        cols: ['vCenter', 'ESXi Host'],
-        matrix: [[0.95, 0.45], [0.3, 0.98]],
-        threshold_auto_merge: 0.93,
-        threshold_borderline: 0.72
-      }
-    };
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({
-        documents: 5,
-        entities: 42,
-        relations: 68,
-        kb_id: 0,
-        theme_label: '기본 지식베이스',
-        ingesting: true,
-        active_jobs: [jobPayload],
-        active_ingest: jobPayload
-      })
+      msg: '엔티티 해소 진행 중',
+      started_at: Date.now() / 1000 - 30,
+      events: [{ ts: Date.now() / 1000, stage: 'resolve', msg: '엔티티 해소 진행 중' }],
+      counts: { entities_created: 2, entities_linked: 1, relations_added: 3 }
     });
   });
 
-  await page.goto('/', { waitUntil: 'domcontentloaded' });
   await expect(page.locator('body')).toHaveAttribute('data-center-view', 'matrix');
-
-  // Desktop 5-stage grid hidden on mobile; compact 1-line mobile stepper visible
-  const desktopStepper = page.locator('#cockpit-desktop-stepper');
-  const mobileStepper = page.locator('#cockpit-mobile-stepper');
-  await expect(desktopStepper).toBeHidden();
-  await expect(mobileStepper).toBeVisible();
-
-  await expect(page.locator('#cockpit-mobile-stage')).toHaveText('단계 [3/5]: 3. 대조 (Resolve)');
-  await expect(page.locator('#cockpit-mobile-pct')).toHaveText('75%');
   await expect(page.locator('#cockpit-kind-badge')).toHaveText('재적재 파이프라인');
-  await expect(page.locator('#matrix-tbody tr')).toHaveCount(2);
+  await expect(page.locator('#cockpit-stage-counter')).toHaveText('3 / 5');
+  await expect(page.locator('#matrix-progress-msg')).toHaveText('엔티티 해소 진행 중');
 
-  expect(pageErrors).toEqual([]);
-});
-
-test('active ingest during boot correctly mounts matrix view and recovers on brand click', async ({ page }) => {
-  const pageErrors = [];
-  page.on('pageerror', error => pageErrors.push(error.message));
-  await page.setViewportSize({ width: 1280, height: 800 });
-
-  let ingestActive = true;
-  await page.route('**/stats', async (route) => {
-    if (ingestActive) {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          documents: 5,
-          entities: 42,
-          relations: 68,
-          kb_id: 0,
-          theme_label: '기본 지식베이스',
-          ingesting: true,
-          active_ingest: {
-            active: true,
-            job_id: 'j_boot',
-            kind: 'ingest',
-            kb_id: 0,
-            theme_label: '기본 지식베이스',
-            title: '부트 적재 테스트',
-            stage: 'extract',
-            stages: ['fetch', 'extract', 'resolve', 'detail', 'done'],
-            msg: '엔티티 추출 진행 중',
-            progress: 45,
-            heatmap_matrix: null
-          }
-        })
-      });
-    } else {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          documents: 6,
-          entities: 50,
-          relations: 72,
-          kb_id: 0,
-          theme_label: '기본 지식베이스',
-          ingesting: false,
-          active_jobs: [],
-          active_ingest: null
-        })
-      });
-    }
-  });
-
-  // 1. Initial boot directly mounts matrix view
-  await page.goto('/', { waitUntil: 'domcontentloaded' });
-  await expect(page.locator('body')).toHaveAttribute('data-center-view', 'matrix');
-  await expect(page.locator('#matrix-topbar')).toBeVisible();
-  await expect(page.locator('#matrix-target-doc')).toContainText('부트 적재 테스트');
-  await expect(page.locator('#matrix-stepper')).toBeVisible();
-
-  // 2. Job finishes, user clicks brand logo
-  ingestActive = false;
   const brand = page.locator('a.brand');
-  await expect(brand).toBeVisible();
   await brand.click();
 
-  // 3. Recovers to home view & title
   await expect(page.locator('body')).toHaveAttribute('data-center-view', 'home');
   await expect(page).toHaveTitle('Claire Bible — 홈');
   await expect(page.locator('#homewrap')).toBeVisible();
+  expect(await page.evaluate(() => window.claireDebug?.cockpitState)).toBeNull();
 
   expect(pageErrors).toEqual([]);
 });

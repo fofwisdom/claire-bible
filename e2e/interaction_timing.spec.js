@@ -234,7 +234,7 @@ test('a click that triggers fetch() without reading the response body finishes q
   expect(errors).toEqual([]);
 });
 
-test('workspace docitem click and confirmMatrixView finish without 30s stall or duplicate graph/documents burst', async ({ page }) => {
+test('workspace docitem click finishes without 30s stall or duplicate graph/documents burst', async ({ page }) => {
   const errors = watchErrors(page);
   const statuses = await collectBeacons(page);
   await authenticateWithCookie(page, 'e2e-owner-token-0123456789abcdef', '/');
@@ -250,37 +250,19 @@ test('workspace docitem click and confirmMatrixView finish without 30s stall or 
   const docClick = await waitForRecord(page, (r) => r.kind === 'click' && r.control === 'div.docitem');
   expect(docClick.duration_ms).toBeLessThan(1500);
 
-  // Simulate returning from ingest matrix view and confirming via #matrix-confirm-btn.
-  await page.evaluate(() => {
-    suspendGraphForIngest();
-    setCenterView('matrix', { pushHistory: false });
-  });
-  const confirmBtn = page.locator('#matrix-confirm-btn');
-  await expect(confirmBtn).toBeVisible();
-
-  const burst = { purge: 0, docs: 0, graph: 0 };
+  const burst = { docs: 0, graph: 0 };
   page.on('request', (req) => {
     const p = new URL(req.url()).pathname;
-    if (p.endsWith('/document/matrix/purge')) burst.purge += 1;
-    else if (p.endsWith('/documents')) burst.docs += 1;
+    if (p.endsWith('/documents')) burst.docs += 1;
     else if (p.endsWith('/graph')) burst.graph += 1;
   });
 
-  const purgePromise = page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith('/document/matrix/purge'));
-  await confirmBtn.click();
-  await purgePromise;
-  await expect(bar).toBeHidden();
-  expect(await confirmBtn.getAttribute('aria-busy')).toBeNull();
   // Triggering concurrent/burst unforced refreshGraph() calls in the same window must coalesce rather than burst.
   await page.evaluate(() => { refreshGraph(); refreshGraph(); });
   await page.waitForTimeout(300);
 
-  expect(burst.purge).toBe(1);
   expect(burst.graph).toBeLessThanOrEqual(1);
   expect(burst.docs).toBeLessThanOrEqual(3);
-
-  const confirmClick = await waitForRecord(page, (r) => r.kind === 'click' && r.control === 'button#matrix-confirm-btn');
-  expect(confirmClick.duration_ms).toBeLessThan(1500);
   expect(statuses.every((status) => status === 200)).toBe(true);
   expect(errors).toEqual([]);
 });

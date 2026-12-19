@@ -372,8 +372,12 @@ function setCenterView(mode, opts = {}){
     }
     return;
   }
+  const prevView = centerView;
   centerView = nextView;
   document.body.dataset.centerView = centerView;
+  if(prevView === 'matrix' && nextView !== 'matrix' && typeof disposeCockpitView === 'function'){
+    disposeCockpitView();
+  }
   if(opts.pushHistory !== false){
     if(typeof pushAppHistory === 'function'){
       pushAppHistory({
@@ -499,6 +503,23 @@ function openReader(docId, pushHist=true){
   hideNodePop();
   if(!docId && allDocs && allDocs.length) docId = allDocs[0].id;
   if(!docId) return;
+  const activeJobForDoc = (typeof findActiveJobForDoc === 'function') ? findActiveJobForDoc(docId) : null;
+  if(activeJobForDoc && typeof openCockpitForDoc === 'function'){
+    curReaderDoc=docId;
+    activeDoc=docId;
+    selectedNodeId=null;
+    if(typeof contextPinned !== 'undefined') contextPinned = false;
+    if(drawerOpen || detailOpen){
+      if(compactMQ.matches || mobileMQ.matches) closeDrawer(false, false);
+    }
+    if(typeof docDrawerOpen !== 'undefined' && docDrawerOpen){
+      closeDocDrawer(false);
+    }
+    const rEl = document.getElementById('reader');
+    if(rEl) rEl.setAttribute('aria-busy', 'false');
+    openCockpitForDoc(docId, null, activeJobForDoc);
+    return;
+  }
   curReaderDoc=docId;
   activeDoc=docId;
   recordSelectedDoc(docId);
@@ -583,6 +604,12 @@ function openReader(docId, pushHist=true){
     if(themeKbNum){
       dc.kb_number = dc.kb_number || themeKbNum;
       dc.kb_label = dc.kb_label || themeKbLabel;
+    }
+    if(dc.extraction_status === 'pending' && typeof openCockpitForDoc === 'function'){
+      r.setAttribute('aria-busy','false');
+      const jobAfterFetch = (typeof findActiveJobForDoc === 'function') ? findActiveJobForDoc(docId) : null;
+      openCockpitForDoc(docId, dc, jobAfterFetch);
+      return;
     }
     renderReader(dc);
     if(activeDoc===docId) renderDocPanel(dc);
@@ -971,27 +998,6 @@ function renderReader(dc){
   if(typeof isThemeWorkspace === 'function' && isThemeWorkspace() && dc.kb_number && typeof themeSourceKbBannerHtml === 'function'){
     h += themeSourceKbBannerHtml(dc.kb_number, dc.kb_label, 'read/' + encodeURIComponent(dc.id));
   }
-  let matrixBannerHtml='';
-
-  // Heatmap Matrix 대조 배너 검사 (확인할 때까지 표시)
-  const matrixKey = 'doc_matrix_' + (dc.id || '');
-  const confirmedKey = 'doc_matrix_confirmed_' + (dc.id || '');
-  try {
-    const isConfirmed = localStorage.getItem(confirmedKey) === '1' || sessionStorage.getItem(confirmedKey) === '1';
-    let matData = null;
-    const rawMatrix = sessionStorage.getItem(matrixKey);
-    if(rawMatrix) {
-      matData = JSON.parse(rawMatrix);
-    } else if(dc.heatmap_matrix) {
-      matData = dc.heatmap_matrix;
-    } else if(dc.meta && dc.meta.heatmap_matrix) {
-      matData = dc.meta.heatmap_matrix;
-    }
-    if(matData && !isConfirmed && typeof renderMiniMatrixBannerHtml === 'function'){
-      matrixBannerHtml = renderMiniMatrixBannerHtml(dc.id, matData);
-    }
-  } catch(_) {}
-
   const body=document.getElementById('rbody');
   if(!body) return;
   const hasDocView = (typeof ClaireDocView !== 'undefined' && ClaireDocView && typeof ClaireDocView.renderBodyHtml === 'function');
@@ -1003,8 +1009,6 @@ function renderReader(dc){
     const bodyOpts = { t: rtr, canRegen: canRegen, regenDisabled: !apiAvail, regenDisabledReason: rtr('nav.ingest_disabled_no_api') };
     // UDV1: provenance metadata & origin links
     h+=docMetaHtml(dc);
-    // UDV2: unconfirmed Heatmap Matrix banner
-    if(matrixBannerHtml) h+=matrixBannerHtml;
     // UDV3: Abstract callout (DQ1=A) + STT truncation banner + extra sources
     h+=ClaireDocView.renderAbstractHtml(viewDoc, bodyOpts);
     const isStt = !!(dc.is_stt || (dc.meta && (dc.meta.is_stt || dc.meta.stt_applied || dc.meta.stt)));
@@ -1085,7 +1089,6 @@ function renderReader(dc){
     }
     ClaireDocView.enhanceDocumentBody(body, { t: rtr });
   } else {
-    if(matrixBannerHtml) h += matrixBannerHtml;
     h+=docMetaHtml(dc);
     const isStt = !!(dc.is_stt || (dc.meta && (dc.meta.is_stt || dc.meta.stt_applied || dc.meta.stt)));
     const isSttTrunc = isStt && !!(dc.stt_truncated || (dc.meta && dc.meta.stt_truncated) || dc.raw_truncated || (dc.meta && dc.meta.raw_truncated));

@@ -326,10 +326,9 @@
           </div>
           <div class="matrix-actions cockpit-progress-summary">
             <div class="cockpit-metrics-group" id="cockpit-metrics-group">
-              <div class="cockpit-big-pct" id="cockpit-big-pct">0%</div>
+              <div class="cockpit-stage-counter" id="cockpit-stage-counter">1 / 5</div>
               <div class="cockpit-elapsed-time" id="cockpit-elapsed-time">${t:ws.cockpit.elapsed_zero}</div>
             </div>
-            <button id="matrix-confirm-btn" type="button" class="pri matrix-confirm-btn" onclick="confirmMatrixView()" title="${t:ws.cockpit.confirm_title}">${t:ws.cockpit.confirm}</button>
           </div>
         </div>
         <div id="matrix-stepper" class="matrix-stepper cockpit-stepper-wrap" role="progressbar" aria-label="${t:ws.cockpit.steps}">
@@ -337,10 +336,10 @@
           <div id="cockpit-mobile-stepper" class="cockpit-mobile-stepper">
             <div class="cockpit-mobile-row">
               <span class="cockpit-mobile-stage" id="cockpit-mobile-stage">${t:ws.cockpit.stage_first}</span>
-              <span class="cockpit-mobile-pct" id="cockpit-mobile-pct">0%</span>
+              <span class="cockpit-mobile-pct" id="cockpit-mobile-pct">1 / 5</span>
             </div>
             <div class="cockpit-mobile-bar">
-              <div class="cockpit-mobile-fill" id="cockpit-mobile-fill" style="width:0%"></div>
+              <div class="cockpit-mobile-fill" id="cockpit-mobile-fill" style="width:20%"></div>
             </div>
           </div>
         </div>
@@ -354,31 +353,29 @@
         </div>
         <div class="cockpit-telemetry-metrics" id="cockpit-telemetry-metrics"></div>
       </div>
-      <div id="matrix-cell-inspect-bar" class="matrix-cell-inspect-bar" aria-live="polite">
-        <span id="matrix-inspect-text">${t:ws.cockpit.inspect_hint}</span>
-      </div>
       <div id="matrix-content">
-        <div id="matrix-view-grid" class="matrix-pane-view">
-          <div class="matrix-table-wrap">
-            <table id="matrix-table" class="matrix-table">
-              <thead><tr id="matrix-thead-row"><th>${t:ws.cockpit.matrix_corner}</th></tr></thead>
-              <tbody id="matrix-tbody"></tbody>
-            </table>
-          </div>
-          <div id="matrix-legend" class="matrix-legend">
-            <div class="legend-density-scale">
-              <span class="legend-density-title">${t:ws.cockpit.density}</span>
-              <span class="legend-scale-label">${t:ws.cockpit.density_low}</span>
-              <div class="matrix-density-gradient-bar" title="${t:ws.cockpit.density_bar}"></div>
-              <span class="legend-scale-label">${t:ws.cockpit.density_high}</span>
+        <div id="cockpit-process-view" class="cockpit-process-view">
+          <section id="cockpit-activity-panel" class="cockpit-panel" aria-label="${t:ws.cockpit.activity_heading}">
+            <div class="cockpit-panel-head">
+              <h3 class="cockpit-panel-title">${t:ws.cockpit.activity_heading}</h3>
             </div>
-            <div class="legend-swatches-group">
-              <span class="legend-item"><span class="legend-swatch swatch-merge"></span> <b>${t:ws.cockpit.legend_merge}</b></span>
-              <span class="legend-item"><span class="legend-swatch swatch-judge"></span> <b>${t:ws.cockpit.legend_judge}</b></span>
-              <span class="legend-item"><span class="legend-swatch swatch-new"></span> <b>${t:ws.cockpit.legend_new}</b></span>
-              <span class="legend-item"><span class="legend-swatch swatch-base"></span> <b>${t:ws.cockpit.legend_base}</b></span>
+            <div id="cockpit-staged-notice" class="cockpit-staged-notice" hidden>
+              <span class="cockpit-staged-icon" aria-hidden="true"><span data-icon="clock"></span></span>
+              <div class="cockpit-staged-copy">
+                <strong id="cockpit-staged-title">${t:ws.cockpit.staged_title}</strong>
+                <p id="cockpit-staged-desc">${t:ws.cockpit.staged_desc}</p>
+              </div>
             </div>
-          </div>
+            <ol id="cockpit-activity-log" class="cockpit-activity-log" aria-live="polite"></ol>
+          </section>
+          <section id="cockpit-resolution-panel" class="cockpit-panel" aria-label="${t:ws.cockpit.resolution_heading}" hidden>
+            <div class="cockpit-panel-head">
+              <h3 class="cockpit-panel-title">${t:ws.cockpit.resolution_heading}</h3>
+              <div id="cockpit-resolution-counts" class="cockpit-resolution-counts"></div>
+            </div>
+            <ul id="cockpit-resolution-list" class="cockpit-resolution-list" aria-live="polite"></ul>
+          </section>
+          <p id="cockpit-autoclose-hint" class="cockpit-autoclose-hint">${t:ws.cockpit.autoclose_hint}</p>
         </div>
       </div>
     </section>

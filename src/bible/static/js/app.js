@@ -53,7 +53,6 @@ function sharedDocJson(key, load){
 
 const graphPayloadInFlight = new Map();
 const docListInFlight = new Map();
-const matrixPurgeInFlight = new Map();
 let graphInitPromise = null;
 let refreshGraphInFlight = null;
 let refreshGraphStartedAt = 0;
@@ -197,17 +196,6 @@ function shouldDefaultToReader(stats) {
   if (urlView === 'graph' || urlView === 'home' || urlView === 'presentation') return false;
   if (/^\/@[^/]+\/(followers|following)\/?$/.test(window.location.pathname || '')) return false;
   if (OPEN_ITEM.kind === 'entity') return false;
-  var hasActiveIngest = false;
-  if (stats && Array.isArray(stats.jobs)) {
-    hasActiveIngest = stats.jobs.some(function(j) { return j.status === 'running' || j.status === 'pending'; });
-  }
-  if (!hasActiveIngest && stats && Array.isArray(stats.active_jobs)) {
-    hasActiveIngest = stats.active_jobs.some(function(j) { return j && (j.active || j.status === 'running' || j.status === 'pending'); });
-  }
-  if (!hasActiveIngest && stats && ((stats.active_ingest && stats.active_ingest.active) || stats.ingesting)) {
-    hasActiveIngest = true;
-  }
-  if (hasActiveIngest) return false;
   return isPwaOrMobileLaunch();
 }
 
@@ -1822,7 +1810,7 @@ function resumeGraphAfterIngest(){
 
 // The stats request of the page load. Its response gives the effort options to the ingest dialogs. The first scope decision (setAccessScope) uses this request and sends no second one.
 let bootStatsRequest = null;
-// 초기 구동 검사: 적재 진행 중이면 그래프를 표시하거나 계산하지 않고 즉시 대조 매트릭스로 진입
+// Initial boot stats check: never hijack Home, Graph, or completed docs into the cockpit.
 if(isThemeWorkspace()){
   initGraph();
   if(shouldDefaultToReader(null)){
@@ -1832,38 +1820,16 @@ if(isThemeWorkspace()){
   bootStatsRequest = fetch(apiUrl('stats')).then(r => r.ok ? r.json() : null);
   bootStatsRequest.then(d => {
     applyEffortSpecFromStats(d);
-    if(d && d.active_ingest && d.active_ingest.heatmap_matrix){
-      const docId = (d.active_ingest.result && d.active_ingest.result.document_id) || d.active_ingest.heatmap_matrix.document_id || null;
-      if(docId){
-        try {
-          sessionStorage.setItem('doc_matrix_' + docId, JSON.stringify(d.active_ingest.heatmap_matrix));
-        } catch(_) {}
-      }
-      window.latestHeatmapMatrix = d.active_ingest.heatmap_matrix;
-      window.latestHeatmapDocId = docId;
-      window.latestHeatmapDocTitle = d.active_ingest.title || '';
-    }
+    if(d) activeJobs = extractActiveJobs(d);
     const view = resolveHomeView(d, activeThemeId);
-    if(view === 'job'){
-      suspendGraphForIngest();
-      setCenterView('matrix', { pushHistory: false });
-      processActiveJobsStats(d);
-      startFastIngestPolling();
-    } else if(view === 'home+banner'){
-      homeStats = d || homeStats;
-      initGraph();
-      if(shouldDefaultToReader(d)){
-        setCenterView('reader', { pushHistory: false });
-      }
-      renderHome();
+    homeStats = d || homeStats;
+    initGraph();
+    if(shouldDefaultToReader(d)){
+      setCenterView('reader', { pushHistory: false });
+    }
+    renderHome();
+    if(view === 'home+banner'){
       showOtherThemeJobBanner(d);
-    } else {
-      homeStats = d || homeStats;
-      initGraph();
-      if(shouldDefaultToReader(d)){
-        setCenterView('reader', { pushHistory: false });
-      }
-      renderHome();
     }
   }).catch(() => {
     initGraph();
@@ -2530,16 +2496,10 @@ async function runIngest(){
   }, 1000);
   let result=null;
   suspendGraphForIngest();
-  if(typeof initIngestMatrixView === 'function'){
-    try {
-      initIngestMatrixView(payload, '');
-    } catch(e) {
-      console.warn('initIngestMatrixView error:', e);
-    }
-  }
   if(typeof setCenterView === 'function'){
     setCenterView('matrix');
   }
+  initIngestCockpitView(payload, '', 'ingest');
   if(mobileMQ.matches && typeof closeDrawer === 'function'){
     closeDrawer(false, false);
   }
@@ -2554,6 +2514,7 @@ async function runIngest(){
       if(r.status===401){
         if(activeIngest){ if(activeIngest.timer) clearInterval(activeIngest.timer); activeIngest.timer = null; activeIngest.running = false; }
         expireWriteAccess();
+        exitCockpitOnError(tr("ws.common.session_expired"));
         panel.innerHTML='<p class=hint>' + tr("ws.common.session_expired") + '</p>'; return;
       }
       let d = {};
@@ -2561,6 +2522,7 @@ async function runIngest(){
       if(!r.ok){
         if(activeIngest){ if(activeIngest.timer) clearInterval(activeIngest.timer); activeIngest.timer = null; activeIngest.running = false; }
         const errCode = (d && d.error && typeof d.error === 'object') ? (d.error.message || d.error.code) : (d.error || d.detail || ('HTTP ' + r.status));
+        exitCockpitOnError(tr("ws.ingest.failed") + ' ' + errCode);
         panel.innerHTML='<p class=hint>' + tr("ws.ingest.failed") + ' '+esc(errCode)+'</p>'; return;
       }
       result = d;
@@ -2573,6 +2535,7 @@ async function runIngest(){
           activeIngest.running = false;
         }
         expireWriteAccess();
+        exitCockpitOnError(tr("ws.common.session_expired"));
         panel.innerHTML='<p class=hint>' + tr("ws.common.session_expired") + '</p>'; return;
       }
       if(!r.ok){
@@ -2583,7 +2546,9 @@ async function runIngest(){
         }
         let d={};
         try{ d=await r.json(); }catch(_){}
-        panel.innerHTML='<p class=hint>' + tr("ws.ingest.failed") + ' '+esc(d.error||d.detail||('HTTP '+r.status))+'</p>'; return;
+        const errMsg = d.error||d.detail||('HTTP '+r.status);
+        exitCockpitOnError(tr("ws.ingest.failed") + ' ' + errMsg);
+        panel.innerHTML='<p class=hint>' + tr("ws.ingest.failed") + ' '+esc(errMsg)+'</p>'; return;
       }
       if(!r.body) throw new Error(tr("ws.common.no_stream"));
       const reader=r.body.getReader(), dec=new TextDecoder(); let buf='';
@@ -2596,16 +2561,13 @@ async function runIngest(){
           let ev; try{ ev=JSON.parse(line); }catch(_){ continue; }
           if(ev.done){ result=ev.result; continue; }
           if(ev.stage === 'heartbeat'){ continue; }
-          if(ev.stage === 'heatmap_matrix' && ev.matrix && typeof renderHeatmapMatrix === 'function'){
-            renderHeatmapMatrix(ev.matrix, null, true);
-            continue;
-          }
           if(ev.stage === 'decision'){
+            appendCockpitDecision(ev);
             continue;
           }
           const cleanMsg = (ev.msg||'').replace(/^[•*-]\s*/, '');
           if(cleanMsg){
-            if(typeof updateMatrixProgress === 'function') updateMatrixProgress(cleanMsg);
+            appendCockpitEvent(ev.stage || '', cleanMsg, ev.ts);
             if(activeIngest) activeIngest.messages.push(cleanMsg);
             const ul=document.getElementById('iprog');
             if(ul){
@@ -2624,6 +2586,7 @@ async function runIngest(){
       activeIngest.timer = null;
       activeIngest.running = false;
     }
+    exitCockpitOnError(tr("ws.common.request_failed") + ' ' + String(e));
     panel.innerHTML='<p class=hint>' + tr("ws.common.request_failed") + ' '+esc(String(e))+'</p>'; return;
   }
   if(activeIngest){
@@ -2631,18 +2594,30 @@ async function runIngest(){
     activeIngest.timer = null;
     activeIngest.running = false;
   }
-  if(result && result.heatmap_matrix && result.document_id){
-    try {
-      sessionStorage.setItem('doc_matrix_' + result.document_id, JSON.stringify(result.heatmap_matrix));
-    } catch(_) {}
-    window.latestHeatmapMatrix = result.heatmap_matrix;
-    window.latestHeatmapDocId = result.document_id;
+  if(!result){
+    exitCockpitOnError(tr("ws.common.response_cut"));
+    panel.innerHTML='<p class=hint>' + tr("ws.common.response_cut") + '</p>'; return;
   }
-  if(result && typeof completeIngestMatrixView === 'function'){
-    completeIngestMatrixView(result);
+  if(result.error){
+    exitCockpitOnError(result.error);
+    renderIngestResult(result);
+    return;
   }
-  if(!result){ panel.innerHTML='<p class=hint>' + tr("ws.common.response_cut") + '</p>'; return; }
+  if(result.staged){
+    renderCockpitStagedState(result);
+    renderIngestResult(result);
+    return;
+  }
   renderIngestResult(result);
+  if(!KB_PIN_RE.test(API_BASE) && result.document_id){
+    autoCompleteCockpitToDoc(result.document_id);
+  } else {
+    disposeCockpitView();
+    resumeGraphAfterIngest();
+    if(centerView === 'matrix' && typeof setCenterView === 'function'){
+      setCenterView('home');
+    }
+  }
 }
 function formatRenditionStatusText(r){
   if(!r || !r.template) return '';
@@ -2775,16 +2750,10 @@ async function runReingest(){
   }, 1000);
   let result=null;
   suspendGraphForIngest();
-  if(typeof initIngestMatrixView === 'function'){
-    try {
-      initIngestMatrixView(target, '');
-    } catch(e) {
-      console.warn('initIngestMatrixView error:', e);
-    }
-  }
   if(typeof setCenterView === 'function'){
     setCenterView('matrix');
   }
+  initIngestCockpitView(target, '', 'reingest');
   if(mobileMQ.matches && typeof closeDrawer === 'function'){
     closeDrawer(false, false);
   }
@@ -2800,6 +2769,7 @@ async function runReingest(){
         activeIngest.running = false;
       }
       expireWriteAccess();
+      exitCockpitOnError(tr("ws.common.session_expired"));
       panel.innerHTML='<p class=hint>' + tr("ws.common.session_expired") + '</p>'; return;
     }
     if(!r.ok){
@@ -2810,7 +2780,9 @@ async function runReingest(){
       }
       let d={};
       try{ d=await r.json(); }catch(_){}
-      panel.innerHTML='<p class=hint>' + tr("ws.reingest.failed") + ' '+esc(d.error||d.detail||('HTTP '+r.status))+'</p>'; return;
+      const errMsg = d.error||d.detail||('HTTP '+r.status);
+      exitCockpitOnError(tr("ws.reingest.failed") + ' ' + errMsg);
+      panel.innerHTML='<p class=hint>' + tr("ws.reingest.failed") + ' '+esc(errMsg)+'</p>'; return;
     }
     if(!r.body) throw new Error(tr("ws.common.no_stream"));
     const reader=r.body.getReader(), dec=new TextDecoder(); let buf='';
@@ -2823,16 +2795,13 @@ async function runReingest(){
         let ev; try{ ev=JSON.parse(line); }catch(_){ continue; }
         if(ev.done){ result=ev.result; continue; }
         if(ev.stage === 'heartbeat'){ continue; }
-        if(ev.stage === 'heatmap_matrix' && ev.matrix && typeof renderHeatmapMatrix === 'function'){
-          renderHeatmapMatrix(ev.matrix, null, true);
-          continue;
-        }
         if(ev.stage === 'decision'){
+          appendCockpitDecision(ev);
           continue;
         }
         const cleanMsg = (ev.msg||'').replace(/^[•*-]\s*/, '');
         if(cleanMsg){
-          if(typeof updateMatrixProgress === 'function') updateMatrixProgress(cleanMsg);
+          appendCockpitEvent(ev.stage || '', cleanMsg, ev.ts);
           if(activeIngest) activeIngest.messages.push(cleanMsg);
           const ul=document.getElementById('iprog');
           if(ul){
@@ -2850,7 +2819,7 @@ async function runReingest(){
       activeIngest.timer = null;
       activeIngest.running = false;
     }
-    resumeGraphAfterIngest();
+    exitCockpitOnError(tr("ws.reingest.stream_error") + ' ' + String(e));
     panel.innerHTML='<p class=hint>' + tr("ws.reingest.stream_error") + ' '+esc(String(e))+'</p>'; return;
   }
   if(activeIngest){
@@ -2858,12 +2827,31 @@ async function runReingest(){
     activeIngest.timer = null;
     activeIngest.running = false;
   }
-  resumeGraphAfterIngest();
   if(!result){
+    exitCockpitOnError(tr("ws.reingest.no_result"));
     panel.innerHTML='<p class=hint>' + tr("ws.reingest.no_result") + '</p>';
     return;
   }
+  if(result.error){
+    exitCockpitOnError(result.error);
+    renderIngestResult(result);
+    return;
+  }
+  if(result.staged){
+    renderCockpitStagedState(result);
+    renderIngestResult(result);
+    return;
+  }
   renderIngestResult(result);
+  if(result.document_id){
+    autoCompleteCockpitToDoc(result.document_id);
+  } else {
+    disposeCockpitView();
+    resumeGraphAfterIngest();
+    if(centerView === 'matrix' && typeof setCenterView === 'function'){
+      setCenterView('home');
+    }
+  }
 }
 
 // --- 문서 컴포넌트 재생성 (Regenerate) ---
@@ -3451,126 +3439,82 @@ function stopFastIngestPolling(){
   scheduleNextPoll(25000);
 }
 
-let activeMatrixInitialized = false;
-
-function handleActiveIngestState(activeInfo){
-  if(!activeInfo) return;
-  if(!activeMatrixInitialized && typeof initIngestMatrixView === 'function'){
-    initIngestMatrixView(activeInfo.payload, activeInfo.theme_label);
-    activeMatrixInitialized = true;
+function findTrackedCockpitJob(jobs){
+  if(!Array.isArray(jobs) || !jobs.length) return null;
+  if(cockpitState && cockpitState.jobId){
+    const byJob = jobs.find(j => j && j.job_id === cockpitState.jobId);
+    if(byJob) return byJob;
   }
-  const spin = document.getElementById('matrix-progress-spinner');
-  if(spin && activeInfo.active) spin.style.display = 'inline-block';
-  if(activeInfo.title){
-    const docMetaEl = document.getElementById('matrix-target-doc');
-    if(docMetaEl) docMetaEl.textContent = tr("ws.cockpit.target_prefix") + ' ' + activeInfo.title;
+  if(cockpitState && cockpitState.docId){
+    const byDoc = jobs.find(j => j && (j.doc_id === cockpitState.docId || j.document_id === cockpitState.docId || (j.result && j.result.document_id === cockpitState.docId)));
+    if(byDoc) return byDoc;
   }
-  if(activeInfo.msg){
-    updateMatrixProgress(activeInfo.msg);
+  if(cockpitState && cockpitState.mode === 'active' && !cockpitState.jobId && !cockpitState.docId){
+    return jobs[0] || null;
   }
-  if(activeInfo.heatmap_matrix){
-    renderHeatmapMatrix(activeInfo.heatmap_matrix, activeInfo.title, true);
-  }
-}
-
-function handleActiveIngestCompleted(activeInfo){
-  activeMatrixInitialized = false;
-  lastGraphRefreshAt = 0;
-  lastDocPanelGraphRefreshId = null;
-  stopFastIngestPolling();
-  const spin = document.getElementById('matrix-progress-spinner');
-  if(spin) spin.style.display = 'none';
-  const msgEl = document.getElementById('matrix-progress-msg');
-
-  if(activeInfo && activeInfo.result){
-    const result = activeInfo.result;
-    if(result.heatmap_matrix && result.document_id){
-      try {
-        sessionStorage.setItem('doc_matrix_' + result.document_id, JSON.stringify(result.heatmap_matrix));
-      } catch(_) {}
-      window.latestHeatmapMatrix = result.heatmap_matrix;
-      window.latestHeatmapDocId = result.document_id;
-      window.latestHeatmapDocTitle = result.title || activeInfo.title || '';
-    }
-    completeIngestMatrixView(result);
-  } else if(activeInfo && activeInfo.stage === 'error'){
-    if(msgEl) msgEl.innerHTML = '<span data-icon="block"></span> <strong>' + esc(activeInfo.msg || tr("ws.cockpit.error")) + '</strong>';
-  } else {
-    if(msgEl) msgEl.innerHTML = '<span data-icon="check-circle"></span> <strong>' + tr("ws.cockpit.done") + '</strong>';
-  }
-  if(activeInfo && activeInfo.heatmap_matrix){
-    renderHeatmapMatrix(activeInfo.heatmap_matrix, activeInfo.title, false);
-  }
+  return null;
 }
 
 let lastStatsSig = null;
 async function pollForUpdates(){
   if(isThemeWorkspace()) return;
-  // A hidden page with no ingest to follow sends no request. The visibilitychange listener polls at once when the page shows again.
-  if(document.hidden && !trackingIngest){ scheduleNextPoll(); return; }
+  // A hidden page with no active cockpit to follow sends no request.
+  const followingCockpit = (typeof centerView !== 'undefined' && centerView === 'matrix');
+  if(document.hidden && !trackingIngest && !followingCockpit){ scheduleNextPoll(); return; }
   try{
     const r = await fetch(apiUrl('stats'));
     if(!r.ok){ scheduleNextPoll(); return; }
     const d = await r.json();
     activeJobs = extractActiveJobs(d);
-    const hasRunningJobs = activeJobs.some(j => j.active);
 
-    // 최신 active_ingest 정보가 있으면 매트릭스 캐시 동기화
-    if(d.active_ingest && d.active_ingest.heatmap_matrix){
-      const docId = (d.active_ingest.result && d.active_ingest.result.document_id) || d.active_ingest.heatmap_matrix.document_id || null;
-      if(docId){
-        try {
-          sessionStorage.setItem('doc_matrix_' + docId, JSON.stringify(d.active_ingest.heatmap_matrix));
-        } catch(_) {}
-      }
-      window.latestHeatmapMatrix = d.active_ingest.heatmap_matrix;
-      window.latestHeatmapDocId = docId;
-      window.latestHeatmapDocTitle = d.active_ingest.title || '';
-    }
-
-    if(hasRunningJobs){
-      if(!trackingIngest){
-        trackingIngest = true;
-        suspendGraphForIngest();
-        setCenterView('matrix');
-        startFastIngestPolling();
-      }
-      renderMultiSlotUI(activeJobs);
-      scheduleNextPoll(1500);
-      return;
-    }
-
-    if(trackingIngest){
+    // Only update or auto-dispose the cockpit when the user is currently viewing it.
+    // Never hijack Home, Graph, or a completed document into the cockpit.
+    if(followingCockpit){
       if(typeof activeIngest !== 'undefined' && activeIngest && activeIngest.running){
-        renderMultiSlotUI(activeJobs);
         scheduleNextPoll(1500);
         return;
       }
-      trackingIngest = false;
-      stopFastIngestPolling();
-      renderMultiSlotUI(activeJobs);
-      if(d.active_ingest){
-        handleActiveIngestCompleted(d.active_ingest);
+      const trackedJob = findTrackedCockpitJob(activeJobs);
+      if(trackedJob && trackedJob.active){
+        syncCockpitFromJob(trackedJob);
+        scheduleNextPoll(1500);
+        return;
       }
+      if(cockpitState && cockpitState.mode === 'staged' && cockpitState.docId){
+        try{
+          const dr = await fetch(apiUrl('document?id=' + encodeURIComponent(cockpitState.docId)));
+          if(dr.ok){
+            const dc = await dr.json();
+            if(dc && !dc.error && dc.extraction_status !== 'pending'){
+              lastStatsSig = [d.documents, d.entities, d.relations].join(':');
+              autoCompleteCockpitToDoc(cockpitState.docId);
+              return;
+            }
+          }
+        }catch(_){}
+        scheduleNextPoll(2500);
+        return;
+      }
+      if(trackedJob && (trackedJob.stage === 'error' || trackedJob.stage === 'cancelled')){
+        const errText = trackedJob.msg || (trackedJob.stage === 'cancelled' ? tr("ws.cockpit.cancelled") : tr("ws.cockpit.error"));
+        exitCockpitOnError(errText);
+        lastStatsSig = [d.documents, d.entities, d.relations].join(':');
+        scheduleNextPoll();
+        return;
+      }
+      const completedDocId = (trackedJob && ((trackedJob.result && trackedJob.result.document_id) || trackedJob.doc_id || trackedJob.document_id)) || (cockpitState && cockpitState.docId) || null;
       lastStatsSig = [d.documents, d.entities, d.relations].join(':');
+      if(completedDocId){
+        autoCompleteCockpitToDoc(completedDocId);
+        return;
+      }
+      disposeCockpitView();
+      resumeGraphAfterIngest();
+      if(typeof setCenterView === 'function'){
+        setCenterView('home');
+      }
       scheduleNextPoll();
       return;
-    }
-
-    // trackingIngest 상태가 아니었으나 matrix view가 열려있고 적재가 진행 중이 아닌 경우, 스피너 및 완료 상태 정리
-    if(typeof centerView !== 'undefined' && centerView === 'matrix' && !hasRunningJobs && !(typeof activeIngest !== 'undefined' && activeIngest && activeIngest.running)){
-      if(activeJobs.length > 0){
-        renderMultiSlotUI(activeJobs);
-      } else {
-        const container = document.getElementById('job-slots-container');
-        if(container) container.style.display = 'none';
-        const spin = document.getElementById('matrix-progress-spinner');
-        if(spin && spin.style.display !== 'none') spin.style.display = 'none';
-        const msgEl = document.getElementById('matrix-progress-msg');
-        if(msgEl && cockpitMsgInProgress(msgEl)){
-          msgEl.innerHTML = '<span data-icon="check-circle"></span> <strong>' + tr("ws.cockpit.compare_done") + '</strong> ' + tr("ws.cockpit.compare_done_detail");
-        }
-      }
     }
 
     const sig = [d.documents, d.entities, d.relations].join(':');
@@ -5021,7 +4965,7 @@ function resolveHomeView(stats, activeThemeId){
     if(curThemeObj && jThemeObj && curThemeObj === jThemeObj) return true;
     return jTheme === targetTheme;
   });
-  if(matchesCurrent) return 'job';
+  if(matchesCurrent) return 'home';
   return 'home+banner';
 }
 
@@ -5071,10 +5015,10 @@ async function enterHome({reason = 'brand'} = {}){
   }
   homeEntryActive = true;
   try{ resetWorkspaceState(); } finally { homeEntryActive = false; }
-  // The home view shows at once. A job of this theme changes it to the job view after the stats arrive.
+  // The home view shows at once; switching away from the cockpit disposes its volatile state.
   // The change to the home view starts loadHomeStats(). That request starts after this entry, thus this function uses its response and sends no second stats request.
   const statsSeqBefore = homeStatsSeq;
-  if(centerView !== 'matrix') setCenterView('home');
+  setCenterView('home');
   const startedStats = homeStatsSeq !== statsSeqBefore ? homeStatsRequest : null;
   document.title = HOME_TITLE;
 
@@ -5110,20 +5054,11 @@ async function enterHome({reason = 'brand'} = {}){
   applyEffortSpecFromStats(stats);
 
   const view = resolveHomeView(stats, activeThemeId);
-
-  if(view === 'job'){
-    suspendGraphForIngest();
-    setCenterView('matrix');
-    processActiveJobsStats(stats);
-    startFastIngestPolling();
-  } else {
-    // 'home' or 'home+banner': the overview. The graph data loads for the lists and the counts; the graph pane is hidden, thus the engine does not run its loop.
-    homeStats = stats || homeStats;
-    setCenterView('home');
-    if(!graphInitialized) initGraph(); else { const wg = WG(); if(wg) wg.projectAndCommit({ preserveCamera: true, animate: false }); }
-    if(view === 'home+banner') showOtherThemeJobBanner(stats); else hideOtherThemeJobBanner();
-    syncWorkspaceLayout();
-  }
+  homeStats = stats || homeStats;
+  setCenterView('home');
+  if(!graphInitialized) initGraph(); else { const wg = WG(); if(wg) wg.projectAndCommit({ preserveCamera: true, animate: false }); }
+  if(view === 'home+banner') showOtherThemeJobBanner(stats); else hideOtherThemeJobBanner();
+  syncWorkspaceLayout();
 
   if(reason === 'brand' && typeof window.gtag === 'function'){
     try{
@@ -6754,23 +6689,28 @@ window.claireDebug = {
   switchKnowledgeTheme: switchKnowledgeTheme,
   get activeJobs(){ return activeJobs; },
   get selectedJobId(){ return selectedJobId; },
+  get cockpitState(){ return cockpitState; },
   get curMinDeg(){ return curMinDeg; },
   enterHome: enterHome,
   resetWorkspaceState: resetWorkspaceState,
   resolveHomeView: resolveHomeView,
-  selectJobSlot: selectJobSlot,
-  renderMultiSlotUI: renderMultiSlotUI,
+  findActiveJobForDoc: findActiveJobForDoc,
+  openCockpitForDoc: openCockpitForDoc,
+  disposeCockpitView: disposeCockpitView,
+  initIngestCockpitView: initIngestCockpitView,
+  appendCockpitEvent: appendCockpitEvent,
+  appendCockpitDecision: appendCockpitDecision,
+  renderCockpitStagedState: renderCockpitStagedState,
 };
 
 // ============================================================================
-// --- Heatmap Matrix UI/UX Integration (Phase 1) ---
+// --- Volatile Factual Ingest Cockpit (incomplete-document-only) ---
 // ============================================================================
-
-let currentMatrixData = null;
 
 const STAGES = ['fetch', 'extract', 'resolve', 'detail', 'done'];
 const STAGE_LABELS = {
   init: tr("ws.cockpit.st_prepare"),
+  work: tr("ws.cockpit.st_prepare"),
   fetch: tr("ws.cockpit.st_fetch"),
   extract: tr("ws.cockpit.st_extract"),
   resolve: tr("ws.cockpit.st_resolve"),
@@ -6780,6 +6720,7 @@ const STAGE_LABELS = {
 };
 const STAGE_FULL_TITLES = {
   init: tr("ws.cockpit.stage1"),
+  work: tr("ws.cockpit.stage1"),
   fetch: tr("ws.cockpit.stage1"),
   extract: tr("ws.cockpit.stage2"),
   resolve: tr("ws.cockpit.stage3"),
@@ -6794,21 +6735,25 @@ const STAGE_DESCS = {
   detail: tr("ws.cockpit.sub4"),
   done: tr("ws.cockpit.sub5")
 };
-const STAGE_PROGRESS = {
-  init: 10,
-  fetch: 20,
-  extract: 45,
-  resolve: 75,
-  detail: 92,
-  done: 100,
-  error: 100
-};
 const KIND_LABELS = {
   ingest: tr("ws.ingest.title_short"),
   reingest: tr("ws.menu.reingest"),
   regenerate: tr("ws.menu.regen"),
   worldview_judgement: tr("worldview.judge.job_kind")
 };
+const COCKPIT_MAX_EVENTS = 16;
+
+let cockpitState = null;
+
+function createEmptyCockpitCounts(){
+  return { entities_created: 0, entities_linked: 0, relations_added: 0, cross_linked: 0 };
+}
+
+function normalizeCockpitStage(raw){
+  const s = String(raw || '').toLowerCase();
+  if(s === 'fetch' || s === 'extract' || s === 'resolve' || s === 'detail' || s === 'done' || s === 'error') return s;
+  return 'fetch';
+}
 
 function extractActiveJobs(d){
   if(!d) return [];
@@ -6834,34 +6779,41 @@ function extractActiveJobs(d){
   return [];
 }
 
-function getJobPct(job){
-  if(!job) return 0;
-  if(typeof job.progress === 'number') return Math.max(0, Math.min(100, Math.round(job.progress)));
-  return STAGE_PROGRESS[job.stage] || (job.active ? 30 : 100);
+function findActiveJobForDoc(docId){
+  if(!docId || !Array.isArray(activeJobs)) return null;
+  const target = String(docId);
+  return activeJobs.find(j => {
+    if(!j || !j.active) return false;
+    if(j.doc_id && String(j.doc_id) === target) return true;
+    if(j.document_id && String(j.document_id) === target) return true;
+    if(j.result && j.result.document_id && String(j.result.document_id) === target) return true;
+    return false;
+  }) || null;
 }
 
-function formatJobElapsed(job){
-  if(!job) return tr("ws.cockpit.elapsed_zero");
-  if(job.started_at){
-    const elapsedSec = Math.max(0, Math.floor((job.updated_at || (Date.now() / 1000)) - job.started_at));
-    const mm = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
-    const ss = String(elapsedSec % 60).padStart(2, '0');
-    return tr('ws.cockpit.elapsed', { time: mm + ':' + ss });
-  }
-  return job.active === false ? tr("ws.cockpit.st_done") : tr("ws.cockpit.tracking");
+function formatCockpitElapsed(startedAt){
+  if(!startedAt) return tr("ws.cockpit.elapsed_zero");
+  const elapsedSec = Math.max(0, Math.floor((Date.now() / 1000) - startedAt));
+  const mm = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
+  const ss = String(elapsedSec % 60).padStart(2, '0');
+  return tr('ws.cockpit.elapsed', { time: mm + ':' + ss });
 }
 
-function buildDesktopStepperHtml(job){
-  const stages = (job && Array.isArray(job.stages) && job.stages.length > 0) ? job.stages : STAGES;
-  const curStage = (job && job.stage) ? job.stage : 'fetch';
-  const curIdx = stages.indexOf(curStage === 'init' ? 'fetch' : curStage);
-  const isDone = curStage === 'done' || (job && job.active === false && curStage !== 'error');
+function buildDesktopStepperHtml(state){
+  const stages = (state && Array.isArray(state.stages) && state.stages.length > 0) ? state.stages : STAGES;
+  const curStage = normalizeCockpitStage(state && state.stage);
+  const curIdx = stages.indexOf(curStage);
+  const isStaged = state && state.mode === 'staged';
+  const isDone = curStage === 'done';
   const isError = curStage === 'error';
 
   return stages.map((stg, i) => {
     let cls = 'pending';
     let icon = '○';
-    if(isDone || (curIdx !== -1 && i < curIdx)){
+    if(isStaged && i === 0){
+      cls = 'staged';
+      icon = '◷';
+    } else if(isDone || (curIdx !== -1 && i < curIdx)){
       cls = 'completed';
       icon = '✓';
     } else if(i === curIdx){
@@ -6880,676 +6832,448 @@ function buildDesktopStepperHtml(job){
   }).join('');
 }
 
-function buildStepperHtml(job){
-  return buildDesktopStepperHtml(job);
+function getDecisionMeta(decision){
+  const code = String(decision || '').toUpperCase();
+  if(code === 'MERGE') return { cls: 'is-merge', label: tr("ws.cockpit.decision_merge") };
+  if(code === 'CREATE_NEW') return { cls: 'is-new', label: tr("ws.cockpit.decision_new") };
+  if(code === 'CROSS_LINK') return { cls: 'is-cross_link', label: tr("ws.cockpit.decision_cross_link") };
+  return { cls: 'is-reject', label: tr("ws.cockpit.decision_reject") };
 }
 
-function buildLiveStreamPlaceholderHtml(job){
-  const curStage = (job && job.stage) ? job.stage : 'fetch';
-  const stageTitle = STAGE_FULL_TITLES[curStage] || STAGE_LABELS[curStage] || tr("ws.cockpit.in_progress_word");
-  const msg = (job && job.msg) ? job.msg : tr("ws.cockpit.analysis_preparing");
-  const pct = getJobPct(job);
-  const curIdx = Math.max(0, STAGES.indexOf(curStage === 'init' ? 'fetch' : curStage));
+function buildCountPillsHtml(counts){
+  if(!counts) return '';
+  const pills = [];
+  if(counts.entities_created > 0){
+    pills.push('<span class="cockpit-metric-pill">' + esc(tr('ws.cockpit.count_created', { count: counts.entities_created })) + '</span>');
+  }
+  if(counts.entities_linked > 0){
+    pills.push('<span class="cockpit-metric-pill">' + esc(tr('ws.cockpit.count_linked', { count: counts.entities_linked })) + '</span>');
+  }
+  if(counts.cross_linked > 0){
+    pills.push('<span class="cockpit-metric-pill">' + esc(tr('ws.cockpit.count_cross_linked', { count: counts.cross_linked })) + '</span>');
+  }
+  if(counts.relations_added > 0){
+    pills.push('<span class="cockpit-metric-pill">' + esc(tr('ws.cockpit.count_relations', { count: counts.relations_added })) + '</span>');
+  }
+  return pills.join('');
+}
 
-  const logLines = [
-    { idx: 0, text: tr("ws.cockpit.log1") },
-    { idx: 1, text: tr("ws.cockpit.log2") },
-    { idx: 2, text: tr("ws.cockpit.log3") },
-    { idx: 3, text: tr("ws.cockpit.log4") }
-  ].map(item => {
-    if(item.idx < curIdx){
-      return '<div class="cockpit-live-log-line done">✓ ' + esc(item.text) + ' ' + tr("ws.cockpit.log_done") + '</div>';
-    }
-    if(item.idx === curIdx){
-      return '<div class="cockpit-live-log-line active">▶ ' + esc(msg) + '</div>';
-    }
-    return '<div class="cockpit-live-log-line">· ' + esc(item.text) + ' ' + tr("ws.cockpit.log_wait") + '</div>';
+function renderCockpitActivityLog(state){
+  const stagedNotice = document.getElementById('cockpit-staged-notice');
+  const logEl = document.getElementById('cockpit-activity-log');
+  if(!logEl) return;
+  const isStaged = !!(state && state.mode === 'staged');
+  if(stagedNotice){
+    stagedNotice.hidden = !isStaged;
+  }
+  logEl.hidden = isStaged;
+  if(isStaged){
+    logEl.replaceChildren();
+    return;
+  }
+  const events = (state && Array.isArray(state.events)) ? state.events : [];
+  if(!events.length){
+    logEl.innerHTML = '<li class="cockpit-activity-item is-empty">' + esc(tr("ws.cockpit.activity_empty")) + '</li>';
+    return;
+  }
+  logEl.innerHTML = events.map((ev, idx) => {
+    const isLatest = idx === events.length - 1;
+    const stageLbl = STAGE_LABELS[ev.stage] || ev.stage || tr("ws.cockpit.st_prepare");
+    return '<li class="cockpit-activity-item' + (isLatest ? ' is-latest' : '') + '">'
+      + '<span class="cockpit-activity-stage">' + esc(stageLbl) + '</span>'
+      + '<span class="cockpit-activity-msg">' + esc(ev.msg || '') + '</span>'
+      + '</li>';
   }).join('');
-
-  return '<div class="matrix-placeholder-wave" id="cockpit-live-placeholder">'
-    + '<div class="cockpit-live-stream-card">'
-    + '  <div class="cockpit-live-stream-head">'
-    + '    <div class="cockpit-live-stream-title">'
-    + '      <div class="wave-pulse-ring"></div>'
-    + '      <p class="wave-msg">' + esc(msg) + '</p>'
-    + '    </div>'
-    + '    <span class="cockpit-live-stream-stage-tag">' + esc(stageTitle) + ' · ' + pct + '%</span>'
-    + '  </div>'
-    + '  <div class="cockpit-live-log-box">' + logLines + '</div>'
-    + '  <div class="cockpit-live-sub">'
-    + '    <small class="wave-sub">' + tr("ws.cockpit.tensor_hint") + '</small>'
-    + '  </div>'
-    + '</div>'
-    + '</div>';
 }
 
-function updateCockpitChrome(job){
-  if(!job) return;
-  const pct = getJobPct(job);
-  const curStage = job.stage || 'fetch';
-  const isDone = curStage === 'done' || (job.active === false && curStage !== 'error');
-  const isError = curStage === 'error';
-  const kindTxt = KIND_LABELS[job.kind] || tr("ws.ingest.title_short");
-  const themeTxt = job.theme_label || (tr("ws.jobs.theme_hash") + (job.kb_id !== undefined ? job.kb_id : 0));
+function renderCockpitResolutionPanel(state){
+  const panelEl = document.getElementById('cockpit-resolution-panel');
+  const listEl = document.getElementById('cockpit-resolution-list');
+  const countsEl = document.getElementById('cockpit-resolution-counts');
+  if(!panelEl || !listEl) return;
+  const decisions = (state && Array.isArray(state.decisions)) ? state.decisions : [];
+  if(!decisions.length){
+    panelEl.hidden = true;
+    listEl.replaceChildren();
+    if(countsEl) countsEl.replaceChildren();
+    return;
+  }
+  panelEl.hidden = false;
+  if(countsEl){
+    countsEl.innerHTML = buildCountPillsHtml(state.counts);
+  }
+  listEl.innerHTML = decisions.map(dec => {
+    const meta = getDecisionMeta(dec.decision);
+    const label = dec.candidate
+      ? esc(dec.entity) + ' → ' + esc(dec.candidate)
+      : esc(dec.entity);
+    const scoreHtml = (typeof dec.score === 'number' && !Number.isNaN(dec.score))
+      ? '<span class="cockpit-decision-score">' + dec.score.toFixed(2) + '</span>'
+      : '';
+    return '<li class="cockpit-resolution-row">'
+      + '<span class="cockpit-decision-badge ' + meta.cls + '">' + esc(meta.label) + '</span>'
+      + '<span class="cockpit-decision-text">' + label + '</span>'
+      + scoreHtml
+      + '</li>';
+  }).join('');
+}
+
+function renderCockpitState(){
+  const state = cockpitState;
+  if(!state) return;
+  const isStaged = state.mode === 'staged';
+  const isError = state.mode === 'error' || state.stage === 'error';
+  const isDone = state.stage === 'done';
+  const kindTxt = KIND_LABELS[state.kind] || tr("ws.ingest.title_short");
+  const themeTxt = state.themeLabel || tr("ws.bar.theme_default");
+  const stages = (Array.isArray(state.stages) && state.stages.length > 0) ? state.stages : STAGES;
+  const curStage = normalizeCockpitStage(state.stage);
+  const curIdx = Math.max(0, stages.indexOf(curStage));
+  const stepNum = Math.min(stages.length, curIdx + 1);
+  const counterTxt = isStaged ? '—' : tr('ws.cockpit.stage_counter', { n: stepNum, total: stages.length });
 
   const statusBadge = document.getElementById('cockpit-status-badge');
   const statusText = document.getElementById('cockpit-status-text');
   if(statusBadge && statusText){
-    statusBadge.className = 'cockpit-status-badge' + (isError ? ' error' : (isDone ? ' done' : ''));
-    statusText.textContent = isError ? tr("ws.cockpit.status_error") : (isDone ? tr("ws.ingest.done") : tr("ws.cockpit.in_progress"));
+    statusBadge.className = 'cockpit-status-badge' + (isError ? ' error' : (isStaged ? ' staged' : (isDone ? ' done' : '')));
+    statusText.textContent = isError
+      ? tr("ws.cockpit.status_error")
+      : (isStaged ? tr("ws.cockpit.staged_badge") : (isDone ? tr("ws.cockpit.done") : tr("ws.cockpit.in_progress")));
   }
 
   const themeBadge = document.getElementById('cockpit-theme-badge');
-  if(themeBadge) themeBadge.textContent = '' + themeTxt;
+  if(themeBadge) themeBadge.textContent = themeTxt;
 
   const kindBadge = document.getElementById('cockpit-kind-badge');
   if(kindBadge) kindBadge.textContent = kindTxt + ' ' + tr("ws.cockpit.pipeline");
 
-  const bigPctEl = document.getElementById('cockpit-big-pct');
-  if(bigPctEl){
-    bigPctEl.textContent = pct + '%';
-    bigPctEl.classList.toggle('done', isDone);
+  const titleEl = document.getElementById('matrix-title');
+  if(titleEl){
+    titleEl.innerHTML = esc(tr("ws.cockpit.title")) + ' <small id="matrix-subtitle">' + esc(tr("ws.cockpit.subtitle")) + '</small>';
+  }
+
+  const docMetaEl = document.getElementById('matrix-target-doc');
+  if(docMetaEl){
+    docMetaEl.textContent = state.title
+      ? tr('ws.cockpit.target_full', { title: state.title, theme: themeTxt, kind: kindTxt })
+      : tr('ws.cockpit.target_pending');
+  }
+
+  const counterEl = document.getElementById('cockpit-stage-counter');
+  if(counterEl){
+    counterEl.textContent = counterTxt;
+    counterEl.className = 'cockpit-stage-counter' + (isStaged ? ' staged' : (isDone ? ' done' : ''));
   }
 
   const elapsedEl = document.getElementById('cockpit-elapsed-time');
-  if(elapsedEl) elapsedEl.textContent = formatJobElapsed(job);
+  if(elapsedEl){
+    elapsedEl.textContent = isStaged ? tr("ws.cockpit.staged_badge") : formatCockpitElapsed(state.startedAt);
+  }
 
   const stepperEl = document.getElementById('matrix-stepper');
   if(stepperEl) stepperEl.style.display = 'block';
-
   const desktopStepper = document.getElementById('cockpit-desktop-stepper');
-  if(desktopStepper){
-    desktopStepper.innerHTML = buildDesktopStepperHtml(job);
-  } else if(stepperEl){
-    stepperEl.innerHTML = buildDesktopStepperHtml(job);
-  }
+  if(desktopStepper) desktopStepper.innerHTML = buildDesktopStepperHtml(state);
 
-  const stages = (Array.isArray(job.stages) && job.stages.length > 0) ? job.stages : STAGES;
-  const curIdx = Math.max(0, stages.indexOf(curStage === 'init' ? 'fetch' : curStage));
   const mobileStageEl = document.getElementById('cockpit-mobile-stage');
   if(mobileStageEl){
     const fullTitle = STAGE_FULL_TITLES[curStage] || (STAGE_LABELS[curStage] || curStage);
-    mobileStageEl.textContent = isDone
-      ? tr('ws.cockpit.stage_done')
-      : tr('ws.cockpit.stage_n', { n: Math.min(stages.length, curIdx + 1), total: stages.length, title: fullTitle });
+    mobileStageEl.textContent = isStaged
+      ? tr("ws.cockpit.staged_badge")
+      : (isDone ? tr('ws.cockpit.stage_done') : tr('ws.cockpit.stage_n', { n: stepNum, total: stages.length, title: fullTitle }));
   }
   const mobilePctEl = document.getElementById('cockpit-mobile-pct');
-  if(mobilePctEl) mobilePctEl.textContent = pct + '%';
+  if(mobilePctEl) mobilePctEl.textContent = counterTxt;
   const mobileFillEl = document.getElementById('cockpit-mobile-fill');
-  if(mobileFillEl) mobileFillEl.style.width = pct + '%';
+  if(mobileFillEl){
+    const fillPct = isStaged ? 15 : Math.round((stepNum / stages.length) * 100);
+    mobileFillEl.style.width = fillPct + '%';
+  }
+
+  const spin = document.getElementById('matrix-progress-spinner');
+  if(spin){
+    spin.style.display = (!isStaged && !isError && !isDone) ? 'inline-block' : 'none';
+  }
 
   const engineEl = document.getElementById('cockpit-telemetry-engine');
   if(engineEl) engineEl.textContent = tr('ws.cockpit.kind_worker', { kind: kindTxt });
 
+  const msgEl = document.getElementById('matrix-progress-msg');
+  if(msgEl){
+    msgEl.textContent = state.msg || (isStaged ? tr("ws.cockpit.staged_title") : tr("ws.cockpit.in_progress_short"));
+  }
+
   const metricsEl = document.getElementById('cockpit-telemetry-metrics');
   if(metricsEl){
-    const stageShort = STAGE_LABELS[curStage] || curStage;
-    const mat = job.heatmap_matrix;
-    const secondPill = (mat && Array.isArray(mat.rows))
-      ? (tr('ws.cockpit.matrix') + ' <strong>' + mat.rows.length + '×' + (mat.cols ? mat.cols.length : 0) + '</strong>')
-      : (tr('ws.cockpit.progress') + ' <strong>' + pct + '%</strong>');
-    metricsEl.innerHTML = '<span class="cockpit-metric-pill">' + tr('ws.cockpit.stage') + ' <strong>' + esc(stageShort) + '</strong></span>'
-      + '<span class="cockpit-metric-pill">' + secondPill + '</span>';
+    const stageShort = isStaged ? tr("ws.cockpit.staged_badge") : (STAGE_LABELS[curStage] || curStage);
+    metricsEl.innerHTML = '<span class="cockpit-metric-pill">' + esc(tr('ws.cockpit.stage')) + ' <strong>' + esc(stageShort) + '</strong></span>'
+      + buildCountPillsHtml(state.counts);
   }
+
+  renderCockpitActivityLog(state);
+  renderCockpitResolutionPanel(state);
+
+  const hintEl = document.getElementById('cockpit-autoclose-hint');
+  if(hintEl) hintEl.hidden = isError;
 }
 
-function selectJobSlot(jobId){
-  selectedJobId = jobId;
-  renderMultiSlotUI(activeJobs);
-}
-
-function updateCenterJobView(job){
-  if(!job) return;
-  const titleEl = document.getElementById('matrix-title');
-  if(titleEl){
-    titleEl.innerHTML = tr("ws.cockpit.title") + ' <small id="matrix-subtitle">| Ingest Cockpit (' + esc(job.title || tr("ws.cockpit.job_running")) + ')</small>';
-  }
-  const docMetaEl = document.getElementById('matrix-target-doc');
-  if(docMetaEl){
-    const kindTxt = KIND_LABELS[job.kind] || tr("ws.ingest.title_short");
-    const themeTxt = job.theme_label || ('#' + (job.kb_id !== undefined ? job.kb_id : 0));
-    docMetaEl.textContent = tr('ws.cockpit.target_full', { title: job.title || tr('home.recent.untitled'), theme: themeTxt, kind: kindTxt });
-  }
-
-  const spinner = document.getElementById('matrix-progress-spinner');
-  if(spinner){
-    spinner.style.display = job.active ? 'inline-block' : 'none';
-  }
-
+function disposeCockpitView(){
+  cockpitState = null;
+  const logEl = document.getElementById('cockpit-activity-log');
+  if(logEl){ logEl.hidden = false; logEl.replaceChildren(); }
+  const stagedNotice = document.getElementById('cockpit-staged-notice');
+  if(stagedNotice) stagedNotice.hidden = true;
+  const resPanel = document.getElementById('cockpit-resolution-panel');
+  if(resPanel) resPanel.hidden = true;
+  const resList = document.getElementById('cockpit-resolution-list');
+  if(resList) resList.replaceChildren();
+  const resCounts = document.getElementById('cockpit-resolution-counts');
+  if(resCounts) resCounts.replaceChildren();
+  const metricsEl = document.getElementById('cockpit-telemetry-metrics');
+  if(metricsEl) metricsEl.replaceChildren();
   const msgEl = document.getElementById('matrix-progress-msg');
-  if(msgEl){
-    msgEl.textContent = job.msg || (job.active ? tr('ws.cockpit.in_progress_short') : tr('ws.cockpit.done_short'));
-  }
-
-  updateCockpitChrome(job);
-
-  if(job.heatmap_matrix){
-    renderHeatmapMatrix(job.heatmap_matrix, job.title, job.active);
-  } else {
-    const theadRow = document.getElementById('matrix-thead-row');
-    if(theadRow){
-      theadRow.innerHTML = '<th style="min-width:140px">' + tr("ws.cockpit.matrix_corner") + '</th>';
-    }
-    const tbody = document.getElementById('matrix-tbody');
-    if(tbody){
-      tbody.innerHTML = '<tr><td colspan="10" style="padding:0;border:0;">'
-        + buildLiveStreamPlaceholderHtml(job)
-        + '</td></tr>';
-    }
+  if(msgEl) msgEl.textContent = '';
+  const spin = document.getElementById('matrix-progress-spinner');
+  if(spin) spin.style.display = 'none';
+  if(!(typeof activeIngest !== 'undefined' && activeIngest && activeIngest.running)){
+    stopFastIngestPolling();
   }
 }
 
-function renderMultiSlotUI(jobs){
-  if(!jobs || jobs.length === 0) return;
-
-  const existingJob = jobs.find(j => j.job_id === selectedJobId);
-  if(!existingJob){
-    const curThemeStr = String(activeThemeId || '0');
-    const curThemeObj = findTheme(curThemeStr);
-    const themeMatch = jobs.find(j => {
-      const jThemeStr = String(j.kb_id !== undefined ? j.kb_id : '0');
-      const jThemeObj = findTheme(jThemeStr);
-      if(curThemeObj && jThemeObj && curThemeObj === jThemeObj) return true;
-      return jThemeStr === curThemeStr;
-    });
-    selectedJobId = (themeMatch || jobs[0]).job_id;
-  }
-
-  const selectedJob = jobs.find(j => j.job_id === selectedJobId) || jobs[0];
-  updateCenterJobView(selectedJob);
-}
-
-function processActiveJobsStats(d){
-  if(!d) return;
-  activeJobs = extractActiveJobs(d);
-  if(activeJobs.length > 0){
-    renderMultiSlotUI(activeJobs);
-  }
-}
-
-function initIngestMatrixView(payload, themeLabel){
-  const wrap = document.getElementById('matrixwrap');
-  if(!wrap) return;
-  const titleEl = document.getElementById('matrix-title');
-  if(titleEl) titleEl.innerHTML = esc(tr('ws.cockpit.title')) + ' <small id="matrix-subtitle">' + esc(tr('ws.cockpit.subtitle')) + '</small>';
+function initIngestCockpitView(payload, themeLabel, kind){
   const cleanPayload = (payload || '').replace(/\s+/g, ' ').trim();
   const shortDesc = cleanPayload.length > 80 ? cleanPayload.slice(0, 80) + '…' : cleanPayload;
-  const docMetaEl = document.getElementById('matrix-target-doc');
-  if(docMetaEl){
-    docMetaEl.textContent = tr('ws.cockpit.target', { title: shortDesc }) + (themeLabel ? ' (' + tr('ws.ingest.opt_theme', { theme: themeLabel }) + ')' : '');
-  }
-  const spin = document.getElementById('matrix-progress-spinner');
-  if(spin) spin.style.display = 'inline-block';
-  const defaultMsg = tr('ws.cockpit.analysis_preparing');
-  const msgEl = document.getElementById('matrix-progress-msg');
-  if(msgEl) msgEl.textContent = defaultMsg;
-
-  const synthJob = {
-    active: true,
-    kind: 'ingest',
-    kb_id: (typeof activeThemeId !== 'undefined' ? activeThemeId : 0),
-    theme_label: themeLabel || tr("ws.bar.theme_default"),
+  cockpitState = {
+    mode: 'stream',
+    jobId: null,
+    docId: null,
     title: shortDesc || tr("ws.cockpit.collect_target"),
+    kind: kind || 'ingest',
+    themeLabel: themeLabel || tr("ws.bar.theme_default"),
     stage: 'fetch',
-    progress: 20,
-    msg: defaultMsg,
-    heatmap_matrix: null
+    stages: STAGES.slice(),
+    msg: tr("ws.cockpit.analysis_preparing"),
+    startedAt: Date.now() / 1000,
+    events: [],
+    decisions: [],
+    counts: createEmptyCockpitCounts()
   };
-  updateCockpitChrome(synthJob);
-
-  const theadRow = document.getElementById('matrix-thead-row');
-  if(theadRow){
-    theadRow.innerHTML = '<th style="min-width:140px">' + tr("ws.cockpit.matrix_corner") + '</th>';
-  }
-  const tbody = document.getElementById('matrix-tbody');
-  if(tbody){
-    tbody.innerHTML = '<tr><td colspan="4" style="padding:0;border:0;">' + buildLiveStreamPlaceholderHtml(synthJob) + '</td></tr>';
-  }
+  renderCockpitState();
 }
 
-// True while the progress message of the cockpit is not a final message. The job messages come from the server and can be Korean (server text, not interface text).
-const COCKPIT_SERVER_PROGRESS_WORDS = ['준비 중', '진행 중'];
-function cockpitMsgInProgress(el){
-  const text = el.textContent || '';
-  if(!text) return true;
-  return COCKPIT_SERVER_PROGRESS_WORDS.concat([tr('ws.cockpit.preparing'), tr('ws.cockpit.analysis_preparing'), tr('ws.cockpit.in_progress_short')]).some(word => text.includes(word));
-}
-
-function updateMatrixProgress(msg){
-  const msgEl = document.getElementById('matrix-progress-msg');
-  if(msgEl) msgEl.textContent = msg;
-  const text = String(msg || '');
-  let inferredStage = 'extract';
-  let inferredPct = 45;
-  if(text.includes('수집') || text.includes('준비')){
-    inferredStage = 'fetch';
-    inferredPct = 20;
-  } else if(text.includes('대조') || text.includes('텐서') || text.includes('유사도')){
-    inferredStage = 'resolve';
-    inferredPct = 75;
-  } else if(text.includes('상세') || text.includes('ADOC') || text.includes('본문')){
-    inferredStage = 'detail';
-    inferredPct = 92;
-  } else if(text.includes('완료')){
-    inferredStage = 'done';
-    inferredPct = 100;
+function appendCockpitEvent(stage, msg, ts){
+  if(!cockpitState) return;
+  const cleanMsg = String(msg || '').trim();
+  if(!cleanMsg) return;
+  const rawStage = String(stage || '').toLowerCase();
+  if(rawStage === 'fetch' || rawStage === 'extract' || rawStage === 'resolve' || rawStage === 'detail' || rawStage === 'done' || rawStage === 'error'){
+    cockpitState.stage = rawStage;
   }
-  const synthJob = {
-    active: inferredStage !== 'done',
-    kind: 'ingest',
-    kb_id: (typeof activeThemeId !== 'undefined' ? activeThemeId : 0),
-    theme_label: tr("ws.bar.theme_default"),
-    stage: inferredStage,
-    progress: inferredPct,
-    msg: text,
-    heatmap_matrix: currentMatrixData
-  };
-  updateCockpitChrome(synthJob);
-  const placeholderEl = document.getElementById('cockpit-live-placeholder');
-  if(placeholderEl && !currentMatrixData){
-    const tbody = document.getElementById('matrix-tbody');
-    if(tbody){
-      tbody.innerHTML = '<tr><td colspan="4" style="padding:0;border:0;">' + buildLiveStreamPlaceholderHtml(synthJob) + '</td></tr>';
-    }
-  }
-}
-
-function getMatrixCellVisual(score, autoMergeThresh, borderlineThresh){
-  autoMergeThresh = (autoMergeThresh !== undefined && autoMergeThresh !== null) ? Number(autoMergeThresh) : 0.93;
-  borderlineThresh = (borderlineThresh !== undefined && borderlineThresh !== null) ? Number(borderlineThresh) : 0.72;
-  const numScore = Number(score) || 0.0;
-
-  if(numScore >= autoMergeThresh){
-    return {
-      tier: 'merge',
-      bg: '#059669',
-      border: '2px solid #047857',
-      fg: '#ffffff',
-      label: tr("ws.cockpit.lv_merge")
-    };
-  }
-  if(numScore >= borderlineThresh){
-    return {
-      tier: 'borderline',
-      bg: '#0284c7',
-      border: '1.5px dashed #0369a1',
-      fg: '#ffffff',
-      label: tr("ws.cockpit.lv_judge")
-    };
-  }
-  if(numScore >= 0.55){
-    return {
-      tier: 'high',
-      bg: '#3b82f6',
-      border: '1px solid #2563eb',
-      fg: '#ffffff',
-      label: tr("ws.cockpit.lv_high")
-    };
-  }
-  if(numScore >= 0.40){
-    return {
-      tier: 'mid-high',
-      bg: '#60a5fa',
-      border: '1px solid #3b82f6',
-      fg: '#ffffff',
-      label: tr("ws.cockpit.lv_mid_high")
-    };
-  }
-  if(numScore >= 0.25){
-    return {
-      tier: 'mid',
-      bg: '#93c5fd',
-      border: '1px solid #60a5fa',
-      fg: '#1e3a8a',
-      label: tr("ws.cockpit.lv_mid")
-    };
-  }
-  if(numScore >= 0.15){
-    return {
-      tier: 'mid-low',
-      bg: '#bfdbfe',
-      border: '1px solid #93c5fd',
-      fg: '#1e3a8a',
-      label: tr("ws.cockpit.lv_mid_low")
-    };
-  }
-  if(numScore >= 0.07){
-    return {
-      tier: 'low',
-      bg: '#dbeafe',
-      border: '1px solid #bfdbfe',
-      fg: '#1e3a8a',
-      label: tr("ws.cockpit.lv_low")
-    };
-  }
-  return {
-    tier: 'base',
-    bg: '#eff6ff',
-    border: '1px solid #e0e7ff',
-    fg: '#64748b',
-    label: tr("ws.cockpit.lv_base")
-  };
-}
-
-function renderHeatmapMatrix(matrixData, title, isIngesting){
-  if(!matrixData) return;
-  currentMatrixData = matrixData;
-  window.activeHeatmapMatrix = matrixData;
-
-  if(title){
-    const docMetaEl = document.getElementById('matrix-target-doc');
-    if(docMetaEl){
-      docMetaEl.innerHTML = tr("ws.cockpit.target_prefix") + ' <a href="#" class="matrix-doc-link" onclick="openMatrixTargetDoc();return false;" title="' + tr("ws.cockpit.read_doc") + '">' + esc(title) + '</a>';
-    }
-  }
-
-  const rows = matrixData.rows || [];
-  const cols = matrixData.cols || [];
-  const mat = matrixData.matrix || [];
-  const autoMergeThresh = matrixData.threshold_auto_merge || 0.93;
-  const borderlineThresh = matrixData.threshold_borderline || 0.72;
-
-  const theadRow = document.getElementById('matrix-thead-row');
-  if(theadRow){
-    theadRow.innerHTML = '<th class="matrix-corner-header" title="' + esc(tr('ws.cockpit.corner_title', { count: cols.length })) + '"><div class="matrix-corner-label">' + esc(tr('ws.cockpit.corner', { count: cols.length })) + '</div></th>' +
-      cols.map(c => '<th class="matrix-col-header" title="' + esc(c) + '"><div class="matrix-col-label">' + esc(c.length > 8 ? c.slice(0, 7) + '…' : c) + '</div></th>').join('');
-  }
-
-  const tbody = document.getElementById('matrix-tbody');
-  if(tbody){
-    if(!rows.length || !cols.length){
-      tbody.innerHTML = '<tr><td colspan="' + Math.max(1, cols.length + 1) + '" style="text-align:center;padding:32px 16px;color:var(--muted)">' + tr("ws.cockpit.no_candidates") + '</td></tr>';
-      return;
-    }
-
-    // 애니메이션은 오직 적재 중 실시간으로 확률 색상을 부여할 때만 발동
-    const isActivelyIngesting = (typeof isIngesting === 'boolean') ? isIngesting : !!(window.activeIngest && window.activeIngest.running);
-
-    const spin = document.getElementById('matrix-progress-spinner');
-    const msgEl = document.getElementById('matrix-progress-msg');
-    if(!isActivelyIngesting){
-      if(spin) spin.style.display = 'none';
-      if(msgEl && cockpitMsgInProgress(msgEl)){
-        msgEl.innerHTML = '<span data-icon="check-circle"></span> <strong>' + tr("ws.cockpit.compare_done") + '</strong> ' + tr("ws.cockpit.compare_done_detail");
-      }
-    } else {
-      if(spin) spin.style.display = 'inline-block';
-      if(msgEl && (!msgEl.textContent || msgEl.textContent === tr('ws.cockpit.preparing'))){
-        msgEl.textContent = tr("ws.cockpit.live_compare");
-      }
-    }
-
-    if(!activeJobs || activeJobs.length === 0){
-      updateCockpitChrome({
-        active: isActivelyIngesting,
-        kind: 'ingest',
-        kb_id: (typeof activeThemeId !== 'undefined' ? activeThemeId : 0),
-        theme_label: tr("ws.bar.theme_default"),
-        title: title || '',
-        stage: isActivelyIngesting ? 'resolve' : 'done',
-        progress: isActivelyIngesting ? 75 : 100,
-        heatmap_matrix: matrixData
-      });
-    }
-
-    tbody.innerHTML = rows.map((rName, rIdx) => {
-      const rowScores = mat[rIdx] || [];
-      const cells = cols.map((cName, cIdx) => {
-        const score = rowScores[cIdx] !== undefined ? Number(rowScores[cIdx]) : 0.0;
-        const vis = getMatrixCellVisual(score, autoMergeThresh, borderlineThresh);
-
-        let cellClass = 'matrix-cell';
-        let animStyle = '';
-        if(isActivelyIngesting){
-          cellClass += ' cell-ingest-anim';
-          const delay = Math.min(600, (rIdx * cols.length + cIdx) * 8);
-          animStyle = 'animation-delay:' + delay + 'ms;';
-        }
-
-        const tooltip = esc(rName) + ' ↔ ' + esc(cName) + '\n' + tr('ws.cockpit.similarity', { score: score.toFixed(4) }) + ' (' + vis.label + ')';
-
-        return '<td><div class="' + cellClass + '" data-tier="' + vis.tier + '" title="' + tooltip + '" style="background:' + vis.bg + ';color:' + vis.fg + ';border:' + vis.border + ';' + animStyle + '" onmouseenter="inspectMatrixCell(' + jsArg(rName) + ',' + jsArg(cName) + ',' + score + ',' + jsArg(vis.label) + ')" onclick="inspectMatrixCell(' + jsArg(rName) + ',' + jsArg(cName) + ',' + score + ',' + jsArg(vis.label) + ')"></div></td>';
-      }).join('');
-
-      const shortRName = rName.length > 10 ? rName.slice(0, 9) + '…' : rName;
-      return '<tr><td class="matrix-row-header" title="' + esc(rName) + '"><div class="matrix-row-label">' + esc(shortRName) + '</div></td>' + cells + '</tr>';
-    }).join('');
-  }
-}
-
-function completeIngestMatrixView(result){
-  const spin = document.getElementById('matrix-progress-spinner');
-  if(spin) spin.style.display = 'none';
-  const msgEl = document.getElementById('matrix-progress-msg');
-  if(msgEl){
-    let html = (result && result.staged)
-      ? '<span data-icon="clock"></span> <strong>' + tr('ws.ingest.staged') + '</strong>'
-      : '<span data-icon="check-circle"></span> <strong>' + tr('ws.cockpit.done') + '</strong> (' + tr('ws.ingest.counts', { created: (result && result.entities_created)||0, linked: (result && result.entities_linked)||0, relations: (result && result.relations_added)||0 }) + ')';
-    if(result && result.detail_error){
-      html += '<br><span style="color:var(--warn)"><span data-icon="warning"></span> ' + esc(tr('ws.ingest.standard_failed', { error: result.detail_error })) + '</span>';
-    }
-    if(result && Array.isArray(result.renditions) && result.renditions.length){
-      const rParts = result.renditions.map(r => formatRenditionStatusText(r)).filter(Boolean);
-      if(rParts.length){
-        html += '<br><small class="muted">' + esc(tr('ws.ingest.renditions_status_prefix')) + ' ' + esc(rParts.join(' · ')) + '</small>';
-      }
-    }
-    msgEl.innerHTML = html;
-  }
-  updateCockpitChrome({
-    active: false,
-    kind: 'ingest',
-    kb_id: (typeof activeThemeId !== 'undefined' ? activeThemeId : 0),
-    theme_label: tr("ws.bar.theme_default"),
-    title: (result && result.title) || '',
-    stage: 'done',
-    progress: 100,
-    heatmap_matrix: (result && result.heatmap_matrix) || currentMatrixData
-  });
-  if(result && result.title){
-    const docMetaEl = document.getElementById('matrix-target-doc');
-    if(docMetaEl){
-      docMetaEl.innerHTML = tr("ws.cockpit.target_prefix") + ' <a href="#" class="matrix-doc-link" onclick="openMatrixTargetDoc();return false;" title="' + tr("ws.cockpit.read_doc") + '">' + esc(result.title) + '</a>';
-    }
-  }
-  if(result && result.heatmap_matrix){
-    renderHeatmapMatrix(result.heatmap_matrix, result.title, false);
-  }
-}
-
-function triggerMatrixWave(){
-  // 인위적인 파동 효과는 사용자 요구사항에 따라 배제됨
-}
-
-function openMatrixTargetDoc(){
-  const targetId = activeDoc || curReaderDoc || window.latestHeatmapDocId || (currentMatrixData && currentMatrixData.document_id);
-  if(targetId){
-    if(typeof selectDoc === 'function'){
-      selectDoc(targetId);
-    } else if(typeof openReader === 'function'){
-      openReader(targetId);
-    }
-  } else {
-    setCenterView('reader');
-  }
-}
-
-async function confirmMatrixView(){
-  const targetId = activeDoc || curReaderDoc || window.latestHeatmapDocId;
-  if(targetId){
-    await confirmPurgeMatrix(targetId);
-  }
-  closeMatrixView(targetId);
-}
-
-function closeMatrixView(targetDocId){
-  resumeGraphAfterIngest();
-  const targetDoc = targetDocId || activeDoc || curReaderDoc || window.latestHeatmapDocId;
-  if(targetDoc){
-    if(typeof selectDoc === 'function'){
-      selectDoc(targetDoc);
-    } else if(typeof openReader === 'function'){
-      openReader(targetDoc);
-    }
-  } else {
-    setCenterView('graph');
-  }
-}
-
-function inspectMatrixCell(rName, cName, score, tierLabel){
-  const label = tierLabel || (typeof getMatrixCellVisual === 'function' ? getMatrixCellVisual(score).label : '');
-  const text = esc(rName) + ' ↔ ' + esc(cName) + ' · ' + tr('ws.cockpit.similarity', { score: Number(score).toFixed(4) }) + (label ? ' (' + label + ')' : '');
-  const inspectEl = document.getElementById('matrix-inspect-text');
-  if(inspectEl) inspectEl.innerHTML = '<strong>' + text + '</strong>';
-  if(typeof setGraphNotice === 'function') setGraphNotice(rName + ' ↔ ' + cName + ': ' + Number(score).toFixed(3));
-}
-
-function openHeatmapMatrix(docId){
-  const targetId = docId || activeDoc || curReaderDoc;
-  let mat = null;
-  let title = '';
-
-  if(targetId){
-    window.latestHeatmapDocId = targetId;
-    try {
-      const raw = sessionStorage.getItem('doc_matrix_' + targetId);
-      if(raw) mat = JSON.parse(raw);
-    } catch(_) {}
-    if(!mat && curReaderDocData && curReaderDocData.id === targetId){
-      mat = curReaderDocData.heatmap_matrix || (curReaderDocData.meta && curReaderDocData.meta.heatmap_matrix) || null;
-    }
-    if(curReaderDocData && curReaderDocData.id === targetId){
-      title = curReaderDocData.title;
-    } else if(allDocs && allDocs.length){
-      const docItem = allDocs.find(d => d.id === targetId);
-      if(docItem) title = docItem.title;
-    }
-  }
-  if(!mat && window.latestHeatmapMatrix){
-    mat = window.latestHeatmapMatrix;
-    title = window.latestHeatmapDocTitle || tr("ws.cockpit.recent");
-  }
-
-  if(!mat){
-    return;
-  }
-
-  const titleEl = document.getElementById('matrix-title');
-  if(titleEl){
-    titleEl.innerHTML = tr("ws.cockpit.title") + ' <small id="matrix-subtitle">| Ingest Cockpit (' + esc(title || tr("ws.presentation.fullscreen")) + ')</small>';
-  }
-
-  renderHeatmapMatrix(mat, title, false);
-  const spin = document.getElementById('matrix-progress-spinner');
-  if(spin) spin.style.display = 'none';
-  const msgEl = document.getElementById('matrix-progress-msg');
-  if(msgEl){
-    msgEl.innerHTML = '<span data-icon="check-circle"></span> <strong>' + tr("ws.cockpit.compare_done") + '</strong> ' + tr("ws.cockpit.compare_done_detail");
-  }
-  setCenterView('matrix');
-}
-
-function renderMiniMatrixBannerHtml(docId, mat){
-  if(!mat) return '';
-  const rows = mat.rows || [];
-  const cols = mat.cols || [];
-  const matrix = mat.matrix || [];
-  const autoMergeThresh = mat.threshold_auto_merge || 0.93;
-  const borderlineThresh = mat.threshold_borderline || 0.72;
-
-  let miniGrid = '';
-  if(rows.length && cols.length){
-    miniGrid = '<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:8px">';
-    rows.slice(0, 6).forEach((r, rIdx) => {
-      cols.slice(0, 8).forEach((c, cIdx) => {
-        const score = (matrix[rIdx] && matrix[rIdx][cIdx] !== undefined) ? Number(matrix[rIdx][cIdx]) : 0;
-        const vis = getMatrixCellVisual(score, autoMergeThresh, borderlineThresh);
-        miniGrid += '<div class="matrix-preview-cell" data-tier="' + vis.tier + '" style="width:14px;height:14px;border-radius:2px;background:' + vis.bg + ';border:' + vis.border + '" title="' + esc(r) + ' ↔ ' + esc(c) + ' (' + vis.label + '): ' + score.toFixed(3) + '"></div>';
-      });
+  cockpitState.msg = cleanMsg;
+  const prev = cockpitState.events[cockpitState.events.length - 1];
+  if(!prev || prev.stage !== (rawStage || cockpitState.stage) || prev.msg !== cleanMsg){
+    cockpitState.events.push({
+      ts: (typeof ts === 'number' ? ts : Date.now() / 1000),
+      stage: rawStage || cockpitState.stage,
+      msg: cleanMsg
     });
-    miniGrid += '</div>';
+    if(cockpitState.events.length > COCKPIT_MAX_EVENTS){
+      cockpitState.events = cockpitState.events.slice(-COCKPIT_MAX_EVENTS);
+    }
   }
-
-  const confirmBtnHtml = '<button type="button" class="pri matrix-purge-btn" onclick="confirmPurgeMatrix(' + jsArg(docId) + ')" style="padding:4px 10px;font-size:11px;font-weight:bold;background:var(--accent,#0284c7);color:#fff;border:none;border-radius:4px;cursor:pointer;" title="' + tr("ws.cockpit.confirm_title") + '">' + tr("ws.cockpit.confirm") + '</button>';
-
-  return '<div id="doc-matrix-banner-' + esc(docId) + '" class="matrix-preview-banner" style="margin-bottom:16px;padding:12px 14px;background:var(--card-bg);border:2px solid var(--accent,#0284c7);border-radius:8px;">' +
-    '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">' +
-      '<div>' +
-        '<strong style="color:var(--accent,#0284c7);font-size:13px;display:inline-flex;align-items:center;gap:5px"><span><span data-icon="bolt"></span></span> ' + tr("ws.cockpit.compare_title") + '</strong>' +
-        '<p style="font-size:11.5px;color:var(--muted);margin:2px 0 0">' + tr("ws.cockpit.compare_intro") + '</p>' +
-      '</div>' +
-      '<div style="display:flex;align-items:center;gap:6px;">' +
-        '<button type="button" class="sec" onclick="openHeatmapMatrix(' + jsArg(docId) + ')" style="padding:4px 8px;font-size:11px;"><span data-icon="search"></span> ' + tr("ws.cockpit.show") + '</button>' +
-        confirmBtnHtml +
-      '</div>' +
-    '</div>' +
-    miniGrid +
-  '</div>';
+  renderCockpitState();
 }
 
-async function confirmPurgeMatrix(docId){
-  if(!docId) return;
-  return sharedInFlight(matrixPurgeInFlight, String(docId), async () => {
-    lastDocPanelGraphRefreshId = null;
-    if(typeof canWrite === 'function' && canWrite()){
-      try {
-        const res = await fetch(apiUrl('document/matrix/purge'), {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({id: docId})
-        });
-        drainUnusedResponseBody(res);
-        if(!res.ok){
-          console.warn('Matrix purge request failed with status:', res.status);
-        }
-      } catch(e) {
-        console.warn('Matrix purge fetch error:', e);
-      }
-    }
-
-    try {
-      sessionStorage.removeItem('doc_matrix_' + docId);
-      sessionStorage.setItem('doc_matrix_confirmed_' + docId, '1');
-      setAccountStorage('doc_matrix_confirmed_' + docId, '1');
-      localStorage.setItem('doc_matrix_confirmed_' + docId, '1');
-    } catch(_) {}
-
-    if(window.latestHeatmapDocId === docId){
-      window.latestHeatmapMatrix = null;
-      window.latestHeatmapDocId = null;
-      window.latestHeatmapDocTitle = '';
-    }
-    if(curReaderDocData && curReaderDocData.id === docId){
-      curReaderDocData.heatmap_matrix = null;
-      if(curReaderDocData.meta) delete curReaderDocData.meta.heatmap_matrix;
-    }
-
-    const el = document.getElementById('doc-matrix-banner-' + docId);
-    if(el){
-      el.style.opacity = '0';
-      el.style.transform = 'scaleY(0)';
-      setTimeout(() => { if(el.parentNode) el.parentNode.removeChild(el); }, 200);
-    }
+function appendCockpitDecision(ev){
+  if(!cockpitState || !ev) return;
+  const code = String(ev.decision || '').toUpperCase();
+  const scoreVal = (ev.score !== null && ev.score !== undefined && !Number.isNaN(Number(ev.score))) ? Number(ev.score) : null;
+  cockpitState.decisions.push({
+    ts: (typeof ev.ts === 'number' ? ev.ts : Date.now() / 1000),
+    entity: String(ev.entity || ''),
+    decision: code,
+    candidate: ev.candidate ? String(ev.candidate) : null,
+    score: scoreVal,
+    reason: ev.reason ? String(ev.reason) : ''
   });
+  if(code === 'CREATE_NEW') cockpitState.counts.entities_created += 1;
+  else if(code === 'MERGE') cockpitState.counts.entities_linked += 1;
+  else if(code === 'CROSS_LINK') cockpitState.counts.cross_linked += 1;
+  if(cockpitState.stage === 'fetch' || cockpitState.stage === 'extract'){
+    cockpitState.stage = 'resolve';
+  }
+  renderCockpitState();
+}
+
+function syncCockpitFromJob(job){
+  if(!job) return;
+  if(!cockpitState){
+    cockpitState = {
+      mode: 'active',
+      jobId: job.job_id || null,
+      docId: job.doc_id || job.document_id || (job.result && job.result.document_id) || null,
+      title: job.title || '',
+      kind: job.kind || 'ingest',
+      themeLabel: job.theme_label || tr("ws.bar.theme_default"),
+      stage: normalizeCockpitStage(job.stage),
+      stages: (Array.isArray(job.stages) && job.stages.length > 0) ? job.stages : STAGES.slice(),
+      msg: job.msg || tr("ws.cockpit.analysis_preparing"),
+      startedAt: job.started_at || Date.now() / 1000,
+      events: [],
+      decisions: [],
+      counts: createEmptyCockpitCounts()
+    };
+  } else {
+    cockpitState.mode = 'active';
+    if(job.job_id) cockpitState.jobId = job.job_id;
+    const jDocId = job.doc_id || job.document_id || (job.result && job.result.document_id) || null;
+    if(jDocId) cockpitState.docId = jDocId;
+    if(job.title) cockpitState.title = job.title;
+    if(job.kind) cockpitState.kind = job.kind;
+    if(job.theme_label) cockpitState.themeLabel = job.theme_label;
+    if(job.stage) cockpitState.stage = normalizeCockpitStage(job.stage);
+    if(Array.isArray(job.stages) && job.stages.length > 0) cockpitState.stages = job.stages;
+    if(job.msg) cockpitState.msg = job.msg;
+    if(job.started_at) cockpitState.startedAt = job.started_at;
+  }
+
+  if(Array.isArray(job.events)){
+    const progEvents = [];
+    const decEvents = [];
+    job.events.forEach(ev => {
+      if(!ev) return;
+      if(ev.stage === 'decision'){
+        decEvents.push({
+          ts: ev.ts,
+          entity: String(ev.entity || ''),
+          decision: String(ev.decision || '').toUpperCase(),
+          candidate: ev.candidate ? String(ev.candidate) : null,
+          score: (ev.score !== null && ev.score !== undefined && !Number.isNaN(Number(ev.score))) ? Number(ev.score) : null,
+          reason: ev.reason ? String(ev.reason) : ''
+        });
+      } else if(ev.msg){
+        progEvents.push({ ts: ev.ts, stage: String(ev.stage || cockpitState.stage), msg: String(ev.msg) });
+      }
+    });
+    cockpitState.events = progEvents.slice(-COCKPIT_MAX_EVENTS);
+    cockpitState.decisions = decEvents;
+  }
+
+  const nextCounts = createEmptyCockpitCounts();
+  if(job.counts && typeof job.counts === 'object'){
+    nextCounts.entities_created = Number(job.counts.entities_created) || 0;
+    nextCounts.entities_linked = Number(job.counts.entities_linked) || 0;
+    nextCounts.relations_added = Number(job.counts.relations_added) || 0;
+  } else {
+    cockpitState.decisions.forEach(d => {
+      if(d.decision === 'CREATE_NEW') nextCounts.entities_created += 1;
+      else if(d.decision === 'MERGE') nextCounts.entities_linked += 1;
+    });
+  }
+  nextCounts.cross_linked = cockpitState.decisions.filter(d => d.decision === 'CROSS_LINK').length;
+  cockpitState.counts = nextCounts;
+
+  renderCockpitState();
+}
+
+function renderCockpitStagedState(result){
+  const docId = (result && result.document_id) || (cockpitState && cockpitState.docId) || null;
+  const title = (result && result.title) || (cockpitState && cockpitState.title) || docId || '';
+  cockpitState = {
+    mode: 'staged',
+    jobId: null,
+    docId: docId,
+    title: title,
+    kind: (cockpitState && cockpitState.kind) || 'ingest',
+    themeLabel: (cockpitState && cockpitState.themeLabel) || tr("ws.bar.theme_default"),
+    stage: 'fetch',
+    stages: STAGES.slice(),
+    msg: tr("ws.cockpit.staged_title"),
+    startedAt: null,
+    events: [],
+    decisions: [],
+    counts: createEmptyCockpitCounts()
+  };
+  renderCockpitState();
+  startFastIngestPolling();
+}
+
+function openCockpitForDoc(docId, docData, matchedJob){
+  suspendGraphForIngest();
+  if(typeof setCenterView === 'function'){
+    setCenterView('matrix', { pushHistory: false });
+  }
+  if(matchedJob && matchedJob.active){
+    cockpitState = null;
+    syncCockpitFromJob(matchedJob);
+    if(docId && cockpitState && !cockpitState.docId) cockpitState.docId = docId;
+  } else {
+    cockpitState = {
+      mode: 'staged',
+      jobId: null,
+      docId: docId || null,
+      title: (docData && docData.title) || docId || '',
+      kind: 'ingest',
+      themeLabel: tr("ws.bar.theme_default"),
+      stage: 'fetch',
+      stages: STAGES.slice(),
+      msg: tr("ws.cockpit.staged_title"),
+      startedAt: null,
+      events: [],
+      decisions: [],
+      counts: createEmptyCockpitCounts()
+    };
+    renderCockpitState();
+  }
+  startFastIngestPolling();
+}
+
+function autoCompleteCockpitToDoc(docId){
+  disposeCockpitView();
+  lastGraphRefreshAt = 0;
+  lastDocPanelGraphRefreshId = null;
+  resumeGraphAfterIngest();
+  if(typeof refreshGraph === 'function'){
+    refreshGraph({ force: true });
+  }
+  if(docId){
+    if(typeof selectDoc === 'function'){
+      selectDoc(docId);
+    } else if(typeof openReader === 'function'){
+      openReader(docId);
+    }
+  } else if(typeof setCenterView === 'function'){
+    setCenterView('home');
+  }
+}
+
+function exitCockpitOnError(errText){
+  const failedDocId = cockpitState && cockpitState.docId;
+  disposeCockpitView();
+  resumeGraphAfterIngest();
+  if(centerView === 'matrix' && typeof setCenterView === 'function'){
+    setCenterView((activeDoc && activeDoc !== failedDocId) ? 'reader' : 'home');
+  }
+  if(errText && typeof ClaireStatusBanner !== 'undefined' && ClaireStatusBanner && ClaireStatusBanner.show){
+    ClaireStatusBanner.show('custom_notice', { message: errText }, {
+      level: 'error',
+      icon: 'block',
+      title: tr("ws.cockpit.status_error")
+    });
+  }
 }
 
 // Global Exports
 window.suspendGraphForIngest = suspendGraphForIngest;
 window.resumeGraphAfterIngest = resumeGraphAfterIngest;
-window.handleActiveIngestState = handleActiveIngestState;
-window.handleActiveIngestCompleted = handleActiveIngestCompleted;
-window.initIngestMatrixView = initIngestMatrixView;
-window.updateMatrixProgress = updateMatrixProgress;
-window.getMatrixCellVisual = getMatrixCellVisual;
-window.renderHeatmapMatrix = renderHeatmapMatrix;
-window.completeIngestMatrixView = completeIngestMatrixView;
-window.triggerMatrixWave = triggerMatrixWave;
-window.closeMatrixView = closeMatrixView;
-window.confirmMatrixView = confirmMatrixView;
-window.openMatrixTargetDoc = openMatrixTargetDoc;
-window.openHeatmapMatrix = openHeatmapMatrix;
-window.renderMiniMatrixBannerHtml = renderMiniMatrixBannerHtml;
-window.confirmPurgeMatrix = confirmPurgeMatrix;
+window.initIngestCockpitView = initIngestCockpitView;
+window.disposeCockpitView = disposeCockpitView;
+window.openCockpitForDoc = openCockpitForDoc;
+window.findActiveJobForDoc = findActiveJobForDoc;
+window.appendCockpitEvent = appendCockpitEvent;
+window.appendCockpitDecision = appendCockpitDecision;
+window.renderCockpitStagedState = renderCockpitStagedState;
+window.autoCompleteCockpitToDoc = autoCompleteCockpitToDoc;
 window.openDocDrawer = openDocDrawer;
 window.closeDocDrawer = closeDocDrawer;
 window.toggleDocDrawer = toggleDocDrawer;
@@ -7560,10 +7284,7 @@ window.enterHome = enterHome;
 window.resetHome = resetHome;
 window.resetWorkspaceState = resetWorkspaceState;
 window.resolveHomeView = resolveHomeView;
-window.selectJobSlot = selectJobSlot;
-window.renderMultiSlotUI = renderMultiSlotUI;
 window.extractActiveJobs = extractActiveJobs;
-window.processActiveJobsStats = processActiveJobsStats;
 window.filterDocsByMissingDetail = filterDocsByMissingDetail;
 window.filterDocsByFormatMismatch = filterDocsByFormatMismatch;
 window.shouldDefaultToReader = shouldDefaultToReader;
