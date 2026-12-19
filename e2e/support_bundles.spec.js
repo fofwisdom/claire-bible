@@ -29,7 +29,17 @@ test('a support bundle from a document link and a data bundle each give a link t
   const data = page.locator('#data-bundles-card');
   const supportForm = support.locator("form[data-feature-form='support-bundle-create']");
 
-  // A link that names no note or document of the account is refused with a message.
+  // Admin scope selector defaults to server-wide first, and period is a preset dropdown up to 30 days.
+  const scopeSelect = supportForm.locator("select[name='scope']");
+  const daysSelect = supportForm.locator("select[name='days']");
+  await expect(scopeSelect).toHaveValue('server');
+  await expect(scopeSelect.locator('option')).toHaveCount(2);
+  expect(await scopeSelect.locator('option').evaluateAll((opts) => opts.map((o) => o.value))).toEqual(['server', 'account']);
+  await expect(daysSelect).toHaveValue('1');
+  expect(await daysSelect.locator('option').evaluateAll((opts) => opts.map((o) => o.value))).toEqual(['1', '3', '7', '14', '30']);
+
+  // A link that names no note or document of the account is refused with a message in account scope.
+  await scopeSelect.selectOption('account');
   await supportForm.locator("input[name='target']").fill('not a link of this account');
   await supportForm.locator("button[type='submit']").click();
   await expect(supportForm.locator('[data-feature-result]')).toHaveAttribute('data-state', 'error');
@@ -38,7 +48,8 @@ test('a support bundle from a document link and a data bundle each give a link t
   // The link of a document: the new bundle shows its link at once, with a copy control.
   const docLink = new URL('/silvercord/' + DOC_TOKEN, baseURL).href;
   await supportForm.locator("input[name='target']").fill(docLink);
-  await supportForm.locator("select[name='scope']").selectOption('account');
+  await daysSelect.selectOption('7');
+  await scopeSelect.selectOption('account');
   await supportForm.locator("button[type='submit']").click();
   const created = supportForm.locator('[data-bundle-link]');
   await expect(created).toHaveValue(/\/support\/bundle\/sb3_/);

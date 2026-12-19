@@ -19,7 +19,7 @@ from ...ops.account_support_bundle import (
     list_account_support_bundles,
     list_server_support_bundles,
 )
-from ...ops.support_bundle import create_support_bundle, validate_bundle_days
+from ...ops.support_bundle import create_support_bundle, max_support_bundle_days, validate_bundle_days
 from ._context import V1Context, enforce_v1_auth_policy, read_v1_json
 from .errors import V1Error, not_found_error, v1_endpoint
 from .pagination import decode_number_cursor, encode_number_cursor, paginated_payload, parse_limit
@@ -92,11 +92,12 @@ def build_support_handlers(ctx: V1Context) -> dict[str, Any]:
             start = cursor_idx if cursor_idx is not None else 0
             page_items = items[start : start + limit]
             next_cursor = encode_number_cursor(start + limit) if (start + limit) < total else None
-            scopes: list[Literal["account", "server"]] = ["account", "server"] if is_admin else ["account"]
+            scopes: list[Literal["account", "server"]] = ["server", "account"] if is_admin else ["account"]
             return SupportBundleListResponse.model_validate(
                 {
                     **paginated_payload(page_items, next_cursor=next_cursor, total=total),
                     "max_active": MAX_ACTIVE_ACCOUNT_BUNDLES,
+                    "max_days": max_support_bundle_days(ctx.settings),
                     "scopes": scopes,
                 }
             )
@@ -121,7 +122,7 @@ def build_support_handlers(ctx: V1Context) -> dict[str, Any]:
         def _create() -> SupportBundleDetailResponse:
             try:
                 if body.scope == "server":
-                    validate_bundle_days(body.days, getattr(ctx.settings, "telemetry_retention_days", 30))
+                    validate_bundle_days(body.days, max_support_bundle_days(ctx.settings))
                     info = create_support_bundle(
                         ctx.settings,
                         days=body.days,

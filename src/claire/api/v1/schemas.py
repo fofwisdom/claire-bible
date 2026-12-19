@@ -1495,6 +1495,7 @@ class SupportBundleListResponse(SealedModel):
     next_cursor: str | None
     total: int
     max_active: int
+    max_days: int
     scopes: list[Literal["account", "server"]]
 
 

@@ -534,6 +534,8 @@ def test_oauth_grants_support_bundles_and_full_openapi_parity(ext_world: _ExtWor
 
     r_list_bundles = ext_world.client.get("/api/v1/support/bundles", headers=_cookie(ext_world.alice_session))
     assert r_list_bundles.status_code == 200
+    assert r_list_bundles.json()["scopes"] == ["account"]
+    assert r_list_bundles.json()["max_days"] == 30
     assert any(b["bundle_id"] == acct_bid for b in r_list_bundles.json()["items"])
 
     r_del_bundle = ext_world.client.delete(
@@ -543,14 +545,19 @@ def test_oauth_grants_support_bundles_and_full_openapi_parity(ext_world: _ExtWor
     assert r_del_bundle.status_code == 200
     assert r_del_bundle.json()["deleted"] is True
 
-    # Admin can create and delete a server-scope support bundle.
+    # Admin can create and delete a server-scope support bundle, and sees server scope first.
     ext_world.client.cookies.clear()
+    r_admin_list = ext_world.client.get("/api/v1/support/bundles", headers=_cookie(ext_world.admin_session))
+    assert r_admin_list.status_code == 200
+    assert r_admin_list.json()["scopes"] == ["server", "account"]
+    assert r_admin_list.json()["max_days"] == 30
     r_srv_bundle = ext_world.client.post(
         "/api/v1/support/bundles",
-        json={"scope": "server", "days": 1},
+        json={"scope": "server", "days": 7},
         headers=_cookie(ext_world.admin_session),
     )
     assert r_srv_bundle.status_code == 201
+    assert r_srv_bundle.json()["bundle"]["days_covered"] == 7
     srv_bid = r_srv_bundle.json()["bundle"]["bundle_id"]
     assert ext_world.client.delete(f"/api/v1/support/bundles/{srv_bid}", headers=_cookie(ext_world.admin_session)).status_code == 200
 

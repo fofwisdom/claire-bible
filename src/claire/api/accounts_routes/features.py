@@ -436,6 +436,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         if denied is not None:
             return denied
         from ...ops.account_support_bundle import MAX_ACTIVE_ACCOUNT_BUNDLES, list_account_support_bundles, list_server_support_bundles
+        from ...ops.support_bundle import max_support_bundle_days
 
         s = _settings(ctx)
 
@@ -447,7 +448,15 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return items
 
         items = await asyncio.to_thread(_list)
-        return JSONResponse({"bundles": items, "max_active": MAX_ACTIVE_ACCOUNT_BUNDLES, "scopes": ["account", "server"] if _is_admin(principal) else ["account"]}, headers=NO_STORE)
+        return JSONResponse(
+            {
+                "bundles": items,
+                "max_active": MAX_ACTIVE_ACCOUNT_BUNDLES,
+                "max_days": max_support_bundle_days(s),
+                "scopes": ["server", "account"] if _is_admin(principal) else ["account"],
+            },
+            headers=NO_STORE,
+        )
 
     async def support_create(request: Request) -> Response:
         principal, denied = _owner(request)
@@ -470,13 +479,13 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return json_error(400, "invalid_target")
         clean_target = (target or "").strip() or None
         from ...ops.account_support_bundle import AccountSupportBundleError, SupportTargetNotFound, create_account_support_bundle
-        from ...ops.support_bundle import create_support_bundle, validate_bundle_days
+        from ...ops.support_bundle import create_support_bundle, max_support_bundle_days, validate_bundle_days
 
         s = _settings(ctx)
 
         def _create() -> dict[str, Any]:
             if scope == "server":
-                validate_bundle_days(days, getattr(s, "telemetry_retention_days", 30))
+                validate_bundle_days(days, max_support_bundle_days(s))
                 info = create_support_bundle(s, days=days, target=clean_target, request_context={"channel": "webui"})
             else:
                 info = create_account_support_bundle(s, account_id=principal.account_id, days=days, target=clean_target, request_context={"channel": "webui"})
@@ -915,9 +924,26 @@ def settings_telegram_body(ctx: AccountsContext, *, account: accounts_store.Acco
     return '<div class="settings-features" data-feature-section="telegram">' + _reauth_html(ctx, account.id) + state_card + register_card + allowed_card + delete_card + "</div>"
 
 
+_SUPPORT_PERIOD_LABEL_KEYS: dict[int, str] = {
+    1: "console.bundles.support.period_1d",
+    3: "console.bundles.support.period_3d",
+    7: "console.bundles.support.period_7d",
+    14: "console.bundles.support.period_14d",
+    30: "console.bundles.support.period_30d",
+}
+
+
+def _support_period_option_label(days: int, *, max_days: int) -> str:
+    if days == max_days:
+        return t("console.bundles.support.period_1d_max") if days == 1 else t("console.bundles.support.period_days_max", days=days)
+    key = _SUPPORT_PERIOD_LABEL_KEYS.get(days)
+    return t(key) if key is not None else t("console.bundles.support.period_days", days=days)
+
+
 def settings_bundles_body(ctx: AccountsContext, *, account: accounts_store.Account, owned_themes: list[Any], admin_viewer: bool) -> str:
     """The body of ``/support/bundles``: support bundles (each account; the administrator also chooses the server scope) and data bundles. Each bundle gives a link to copy, not a download."""
     from ...ops.account_support_bundle import MAX_ACTIVE_ACCOUNT_BUNDLES
+    from ...ops.support_bundle import DEFAULT_SUPPORT_BUNDLE_DAYS, max_support_bundle_days, support_bundle_period_options
 
     groups = _exportable_data_bundle_kbs(ctx, account.id, admin_viewer=admin_viewer)
     personal_kbs = groups["personal"] or list(owned_themes)
@@ -959,13 +985,18 @@ def settings_bundles_body(ctx: AccountsContext, *, account: accounts_store.Accou
         console_field(
             t("console.bundles.support.scope"),
             '<select name="scope" class="pref-select">'
+            f'<option value="server" selected>{escape(t("console.bundles.support.scope_server"))}</option>'
             f'<option value="account">{escape(t("console.bundles.support.scope_account"))}</option>'
-            f'<option value="server">{escape(t("console.bundles.support.scope_server"))}</option>'
             "</select>",
             extra_class="feature-field",
         )
         if admin_viewer
         else '<input type="hidden" name="scope" value="account"/>'
+    )
+    max_days = max_support_bundle_days(_settings(ctx))
+    period_options = "".join(
+        f'<option value="{days}"{" selected" if days == DEFAULT_SUPPORT_BUNDLE_DAYS else ""}>{escape(_support_period_option_label(days, max_days=max_days))}</option>'
+        for days in support_bundle_period_options(max_days)
     )
     support_form = (
         '<form class="feature-inline" data-feature-form="support-bundle-create">'
@@ -974,7 +1005,11 @@ def settings_bundles_body(ctx: AccountsContext, *, account: accounts_store.Accou
             f'<input name="target" type="text" class="pref-input" maxlength="2048" inputmode="url" placeholder="{escape(t("console.bundles.support.target_placeholder"))}"/>',
             extra_class="feature-field",
         )
-        + console_field(t("console.bundles.support.days"), '<input type="number" name="days" class="pref-input" min="1" max="30" value="1" required/>', extra_class="feature-field")
+        + console_field(
+            t("console.bundles.support.days"),
+            f'<select name="days" class="pref-select" required>{period_options}</select>',
+            extra_class="feature-field",
+        )
         + scope_field
         + f'<button type="submit" class="pref-btn pref-btn-accent"><span data-icon="pulse"></span> {escape(t("console.bundles.support.submit"))}</button>'
         + console_result(attrs={"data-feature-result": True})

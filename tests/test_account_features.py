@@ -303,6 +303,7 @@ def test_account_support_bundle_is_scoped_to_caller(env):
     assert bundle["target_kind"] == "document" and bundle["scope"] == "account" and "/support/bundle/sb3_" in bundle["link"]
     listing = c.request("GET", "/api/support/bundles", session=env.sa).json()
     assert listing["scopes"] == ["account"]
+    assert listing["max_days"] == 30
     listed = listing["bundles"]
     assert [b["bundle_id"] for b in listed] == [bundle["bundle_id"]]
     # The owner gets the link in the list, thus the copy link of the row does not go away. The list has no token field and no download address.
@@ -399,11 +400,14 @@ def test_support_bundle_of_a_note_link_has_the_delivery_trail(env):
 def test_administrator_makes_and_lists_server_bundles_on_the_same_page(env):
     c = env.client
     listing = c.request("GET", "/api/support/bundles", session=env.admin).json()
-    assert listing["scopes"] == ["account", "server"]
-    r = c.request("POST", "/api/support/bundles", session=env.admin, json={"scope": "server", "days": 1})
+    assert listing["scopes"] == ["server", "account"]
+    assert listing["max_days"] == 30
+    r = c.request("POST", "/api/support/bundles", session=env.admin, json={"scope": "server", "days": 30})
     assert r.status_code == 200, r.text
     server_bundle = r.json()["bundle"]
-    assert server_bundle["scope"] == "server"
+    assert server_bundle["scope"] == "server" and server_bundle["days_covered"] == 30
+    r_bad_days = c.request("POST", "/api/support/bundles", session=env.admin, json={"scope": "server", "days": 31})
+    assert r_bad_days.status_code == 400 and r_bad_days.json()["error"] == "invalid_days"
     listed = c.request("GET", "/api/support/bundles", session=env.admin).json()["bundles"]
     assert [(b["bundle_id"], b["scope"]) for b in listed] == [(server_bundle["bundle_id"], "server")]
     # A member does not see the server bundle and cannot delete it.
@@ -413,12 +417,21 @@ def test_administrator_makes_and_lists_server_bundles_on_the_same_page(env):
     assert any(k.endswith("diagnostics/system.json") for k in files)
     assert c.request("DELETE", f"/api/support/bundles/{server_bundle['bundle_id']}", session=env.admin).status_code == 200
     assert c.request("GET", "/api/support/bundles", session=env.admin).json()["bundles"] == []
-    # The page: every owner has the link field; only the administrator has the scope choice.
+    # The page: every owner has the link field and period dropdown; only the administrator has the scope choice (with server first and selected by default).
     member_page = c.request("GET", "/support/bundles", session=env.sa)
     admin_page = c.request("GET", "/support/bundles", session=env.admin)
     assert member_page.status_code == admin_page.status_code == 200
     assert 'name="target"' in member_page.text and 'value="server"' not in member_page.text and "/admin/" not in member_page.text
-    assert 'value="server"' in admin_page.text and "console_admin.js" not in admin_page.text
+    assert '<input type="hidden" name="scope" value="account"/>' in member_page.text
+    assert '<select name="days" class="pref-select" required>' in member_page.text
+    assert 'type="number" name="days"' not in member_page.text
+    assert '<select name="days" class="pref-select" required>' in admin_page.text
+    assert 'type="number" name="days"' not in admin_page.text
+    for preset in ("1", "3", "7", "14", "30"):
+        assert f'value="{preset}"' in admin_page.text
+    assert '<option value="1" selected>' in admin_page.text
+    assert '<option value="server" selected>' in admin_page.text and "console_admin.js" not in admin_page.text
+    assert admin_page.text.index('<option value="server" selected>') < admin_page.text.index('<option value="account">')
     assert c.request("GET", "/account/bundles", session=env.sa).status_code == 404
 
 

@@ -52,6 +52,7 @@ logger = logging.getLogger(__name__)
 
 SUPPORT_BUNDLE_TTL_SECONDS = 6 * 3600  # 6시간
 DEFAULT_SUPPORT_BUNDLE_DAYS = 1
+SUPPORT_BUNDLE_PERIOD_PRESETS: tuple[int, ...] = (1, 3, 7, 14, 30)
 
 _DOCUMENT_SAFE_KEYS = frozenset({
     "author",
@@ -321,6 +322,30 @@ def _delete_bundle_sidecar(data_dir: Path | str | None, token: str) -> None:
         _bundle_sidecar_path(data_dir, token).unlink(missing_ok=True)
     except OSError as exc:
         logger.warning("Failed to delete Support Bundle sidecar: %s", type(exc).__name__)
+
+
+def max_support_bundle_days(settings: Any | None = None) -> int:
+    """Return the configured maximum collection period in whole days (minimum 1)."""
+    raw = (
+        getattr(settings, "telemetry_retention_days", DEFAULT_TELEMETRY_RETENTION_DAYS)
+        if settings is not None
+        else DEFAULT_TELEMETRY_RETENTION_DAYS
+    )
+    return max(1, int(raw))
+
+
+def support_bundle_period_options(max_retention_days: int | None = None) -> tuple[int, ...]:
+    """Return ascending preset period choices in days bounded by ``max_retention_days``."""
+    limit = max(
+        1,
+        int(max_retention_days if max_retention_days is not None else DEFAULT_TELEMETRY_RETENTION_DAYS),
+    )
+    options = [days for days in SUPPORT_BUNDLE_PERIOD_PRESETS if days <= limit]
+    if not options:
+        options.append(1)
+    if options[-1] != limit:
+        options.append(limit)
+    return tuple(options)
 
 
 def validate_bundle_days(days: int, max_retention_days: int | None = None) -> int:

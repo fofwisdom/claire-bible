@@ -33,8 +33,10 @@ from claire.ops.support_bundle import (
     create_support_bundle,
     get_support_bundle,
     list_active_support_bundles,
+    max_support_bundle_days,
     purge_expired_bundles,
     sanitize_sensitive_data,
+    support_bundle_period_options,
     validate_bundle_days,
 )
 from tests.auth_helpers import bearer_headers
@@ -163,6 +165,11 @@ def _seed_telemetry(data_dir: Path) -> None:
 
 def test_support_bundle_default_days_and_retention_boundary():
     assert DEFAULT_SUPPORT_BUNDLE_DAYS == 1
+    assert max_support_bundle_days(None) == DEFAULT_TELEMETRY_RETENTION_DAYS
+    assert support_bundle_period_options(30) == (1, 3, 7, 14, 30)
+    assert support_bundle_period_options(14) == (1, 3, 7, 14)
+    assert support_bundle_period_options(10) == (1, 3, 7, 10)
+    assert support_bundle_period_options(1) == (1,)
     assert validate_bundle_days(1) == 1
     assert validate_bundle_days(14, max_retention_days=14) == 14
     assert validate_bundle_days(30, max_retention_days=30) == 30

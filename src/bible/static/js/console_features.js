@@ -228,7 +228,7 @@
       var columns = [];
       if ((r.body.scopes || []).length > 1) columns.push([tr("console.js.features.bundles.col_scope"), function (b) { return SCOPE_TEXT[b.scope] || b.scope; }]);
       columns.push([tr("console.js.features.bundles.col_target"), function (b) { return b.target_link || tr("console.js.features.bundles.no_target"); }]);
-      columns.push([tr("console.js.features.bundles.col_period"), function (b) { return tr("console.js.features.bundles.days", { days: b.days_covered }); }]);
+      columns.push([tr("console.js.features.bundles.col_period"), function (b) { return b.days_covered === 1 ? tr("console.js.features.bundles.day_one") : tr("console.js.features.bundles.days", { days: b.days_covered }); }]);
       columns.push([tr("console.js.features.col_size"), function (b) { return formatSize(b.size_bytes); }]);
       columns.push([tr("console.js.features.bundles.col_expires"), function (b) { return formatIso(b.expires_at); }]);
       renderTable(host, r.body.bundles, columns, function (b, cell) {
@@ -305,7 +305,8 @@
     if (sForm) {
       sForm.addEventListener("submit", function (ev) {
         ev.preventDefault();
-        var days = parseInt(sForm.querySelector("input[name='days']").value, 10);
+        var daysField = sForm.querySelector("[name='days']");
+        var days = parseInt(daysField ? daysField.value : "1", 10);
         var target = sForm.querySelector("input[name='target']").value.trim();
         var scopeField = sForm.querySelector("[name='scope']");
         var payload = { scope: scopeField ? scopeField.value : "account", days: isFinite(days) ? days : 1 };
