@@ -1,0 +1,3196 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<meta name="robots" content="noindex, nofollow"/>
+<meta name="color-scheme" content="light dark"/>
+<title>Claire Bible — 목적에 맞는 그래프 시각화 개선 Rev. 2 (시각 프로토타입)</title>
+<!--
+  Rev. 2 Visual prototype for GRAPH_THOUGHT_CONNECTION_DESIGN (GT-D1 to GT-D8).
+  Demonstrates 5 entry surfaces (Personal KB, Shared KB, Multi-KB Theme, Hub/Entity Deep-Link, Path Compare),
+  production-calibrated composite tie weight W(u,v) + Disparity backbone, 3-stage motion choreography
+  with polar deflection, Astronomy 3-scale semantic zoom LOD, Option B Top-K=6 + Adamic-Adar Ring 3,
+  Option C hub-penalized diverse multi-path, zero dead-end leaf escapes, and interactive data-flow blueprint.
+  Constraints enforced:
+  - HD12: Single color code on graph canvas (entity type only; no extra edge hues for strength or contradictions).
+  - A2: Solid lines for asserted facts, dashed [6, 4] lines for rule-inferred or 2-hop candidate previews.
+  - C1/C2: Deterministic metrics derived strictly from graph_json facts (assertedDocs, sharedDocs, sharedNeighbors, multiRel, inferred, contradictionGroupId).
+  - G1/HD4: Zero emoji; 16x16 currentColor inline SVG line icons only.
+  - HD10/G2: Zero external CDN scripts/stylesheets; pure CSS + HTML5 Canvas2D + safe DOM construction.
+  - B4: Synthetic public-domain AI Systems & Knowledge Infrastructure dataset only.
+-->
+<style>
+.pt-app[data-theme="light"] {
+  color-scheme: light;
+  --bg: #ffffff; --fg: #1f2328; --muted: #59636e; --bar-bg: #f6f8fa; --border: #d0d7de;
+  --panel-bg: #f6f8fa; --card-bg: #ffffff; --net-bg: #ffffff; --chip-bg: #eaeef2;
+  --hover: #eef1f4; --active: #ddf4ff; --accent: #0969da; --accent2: #1a7f37;
+  --btn-bg: #1f883d; --btn-fg: #ffffff; --sec-bg: #eaeef2; --sec-fg: #24292f;
+  --warn: #9a6700; --warn-bg: #fff8c5; --danger: #cf222e; --danger-bg: #ffebe9;
+  --proto: #7c3aed; --proto-bg: #f5f3ff; --ok: #1a7f37; --ok-bg: #dafbe1;
+  --shadow: rgba(31, 35, 40, .14);
+  --hull-fill: rgba(31, 35, 40, .038);
+  --hull-stroke: rgba(31, 35, 40, .22);
+  --hull-fill-active: rgba(9, 105, 218, .085);
+  --hull-stroke-active: rgba(9, 105, 218, .62);
+  --backdrop-fill: rgba(246, 248, 250, .86);
+  --backdrop-stroke: rgba(31, 35, 40, .16);
+  --edge-base: #59636e;
+  --ring-guide: rgba(89, 99, 110, .28);
+}
+.pt-app[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0e1116; --fg: #d7dbe0; --muted: #8b949e; --bar-bg: #161b22; --border: #2a2f37;
+  --panel-bg: #10151c; --card-bg: #161b22; --net-bg: #0e1116; --chip-bg: #1f2937;
+  --hover: #1c232d; --active: #1b2c44; --accent: #58a6ff; --accent2: #7ee787;
+  --btn-bg: #238636; --btn-fg: #ffffff; --sec-bg: #30363d; --sec-fg: #d7dbe0;
+  --warn: #d29922; --warn-bg: #332300; --danger: #f85149; --danger-bg: #38161a;
+  --proto: #a78bfa; --proto-bg: #241c3d; --ok: #7ee787; --ok-bg: #0d351d;
+  --shadow: rgba(1, 4, 9, .55);
+  --hull-fill: rgba(215, 219, 224, .04);
+  --hull-stroke: rgba(215, 219, 224, .22);
+  --hull-fill-active: rgba(88, 166, 255, .11);
+  --hull-stroke-active: rgba(88, 166, 255, .66);
+  --backdrop-fill: rgba(16, 21, 28, .86);
+  --backdrop-stroke: rgba(215, 219, 224, .18);
+  --edge-base: #8b949e;
+  --ring-guide: rgba(139, 148, 158, .30);
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body {
+  margin: 0; padding: 0;
+  font-family: system-ui, -apple-system, "Segoe UI", "Noto Sans KR", Roboto, sans-serif;
+  font-size: 14px; line-height: 1.5;
+  word-break: keep-all; overflow-wrap: anywhere;
+}
+.pt-app {
+  min-height: 100vh;
+  background: var(--panel-bg);
+  color: var(--fg);
+}
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+[hidden] { display: none !important; }
+
+.lineicon {
+  width: 16px; height: 16px; flex: none;
+  fill: none; stroke: currentColor; stroke-width: 1.5;
+  stroke-linecap: round; stroke-linejoin: round; vertical-align: middle;
+}
+
+/* Prototype bar */
+.pt-bar {
+  position: sticky; top: 0; z-index: 30;
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 10px 16px;
+  background: var(--bar-bg); border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.pt-bar-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
+}
+.pt-bar-title { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; font-size: 13px; }
+.pt-bar-note { font-size: 12px; color: var(--muted); }
+.pt-group { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.pt-group-lbl { font-size: 12px; font-weight: 600; color: var(--muted); }
+.pt-seg {
+  display: inline-flex; flex-wrap: wrap; border: 1px solid var(--border);
+  border-radius: 7px; overflow: hidden; background: var(--card-bg);
+}
+.pt-seg button {
+  border: 0; background: transparent; padding: 4px 9px;
+  font-size: 12px; font-weight: 600; color: var(--muted);
+  white-space: nowrap;
+}
+.pt-seg button + button { border-left: 1px solid var(--border); }
+.pt-seg button:hover { background: var(--hover); color: var(--fg); }
+.pt-seg button[aria-pressed="true"] { background: var(--active); color: var(--accent); }
+
+.pt-wrap {
+  max-width: 1380px; margin: 14px auto 40px; padding: 0 16px;
+  transition: max-width .24s ease;
+}
+.pt-wrap[data-wide="0"] { max-width: 440px; }
+
+.pt-banner {
+  background: var(--card-bg); border: 1px solid var(--border);
+  border-left: 4px solid var(--accent);
+  border-radius: 8px; padding: 10px 14px; margin-bottom: 12px;
+  font-size: 13px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+}
+.pt-banner-text b { color: var(--fg); }
+.pt-banner-text span { color: var(--muted); }
+.pt-banner-badges { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.pt-badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  background: var(--active); color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+}
+.pt-badge.rec { background: var(--ok-bg); color: var(--ok); border-color: color-mix(in srgb, var(--ok) 30%, transparent); }
+.pt-badge.warn { background: var(--warn-bg); color: var(--warn); border-color: color-mix(in srgb, var(--warn) 35%, transparent); }
+
+/* Workspace shell */
+.ws-shell {
+  background: var(--bg); border: 1px solid var(--border); border-radius: 10px;
+  overflow: hidden; box-shadow: 0 6px 22px var(--shadow);
+  container-type: inline-size; container-name: ws;
+}
+.ws-legend {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px;
+  padding: 8px 12px; background: var(--bar-bg); border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.ws-legend-items { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.ws-leg-item { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); white-space: nowrap; }
+.ws-leg-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.ws-leg-line { width: 18px; height: 0; border-top: 2px solid var(--fg); flex: none; }
+.ws-leg-line.dashed { border-top-style: dashed; border-top-color: var(--proto); }
+.ws-leg-line.thick { border-top-width: 3px; }
+
+.ws-main {
+  display: grid; grid-template-columns: minmax(0, 1fr);
+}
+@container ws (min-width: 860px) {
+  .ws-main { grid-template-columns: minmax(0, 1.55fr) minmax(330px, 410px); }
+}
+
+/* Canvas Stage */
+.ws-canvas-col {
+  position: relative; min-height: 580px;
+  background: var(--net-bg);
+  display: flex; flex-direction: column;
+}
+@container ws (max-width: 859px) {
+  .ws-canvas-col { min-height: 440px; border-bottom: 1px solid var(--border); }
+}
+.ws-stage-head {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 12px; border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bar-bg) 78%, transparent);
+  font-size: 12px;
+}
+.ws-stage-status { display: flex; align-items: center; gap: 6px 8px; flex-wrap: wrap; color: var(--muted); }
+.ws-stage-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+.ws-canvas-wrap {
+  position: relative; flex: 1; min-height: 490px; overflow: hidden;
+}
+@container ws (max-width: 859px) {
+  .ws-canvas-wrap { min-height: 360px; }
+}
+canvas#graph-canvas {
+  display: block; width: 100%; height: 100%; cursor: grab;
+}
+canvas#graph-canvas.is-hover { cursor: pointer; }
+
+/* Canvas Overlays */
+.ws-breadcrumb {
+  position: absolute; top: 10px; left: 10px; z-index: 5;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px;
+  padding: 5px 8px; border-radius: 8px;
+  background: color-mix(in srgb, var(--card-bg) 93%, transparent);
+  border: 1px solid var(--border); box-shadow: 0 2px 10px var(--shadow);
+  font-size: 12px; max-width: calc(100% - 20px);
+}
+.ws-crumb-btn {
+  border: 0; background: transparent; padding: 2px 6px; border-radius: 5px;
+  font-size: 12px; font-weight: 600; color: var(--muted);
+}
+.ws-crumb-btn:hover { background: var(--hover); color: var(--fg); }
+.ws-crumb-btn[aria-current="step"] { background: var(--active); color: var(--accent); }
+
+.ws-pair-bar {
+  position: absolute; top: 10px; left: 10px; right: 10px; z-index: 5;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px;
+  padding: 6px 10px; border-radius: 8px;
+  background: color-mix(in srgb, var(--card-bg) 93%, transparent);
+  border: 1px solid var(--border); box-shadow: 0 2px 10px var(--shadow);
+  font-size: 12px;
+}
+.ws-pair-presets { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+
+.ws-lod-bar {
+  position: absolute; right: 10px; top: 10px; z-index: 4;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px;
+  padding: 4px 6px; border-radius: 8px; max-width: calc(100% - 20px);
+  background: color-mix(in srgb, var(--card-bg) 92%, transparent);
+  border: 1px solid var(--border); box-shadow: 0 2px 10px var(--shadow);
+  font-size: 12px;
+}
+.ws-lod-btn {
+  border: 0; background: transparent; padding: 2px 7px; border-radius: 5px;
+  font-size: 12px; font-weight: 600; color: var(--muted); white-space: nowrap;
+}
+.ws-lod-btn:hover { background: var(--hover); color: var(--fg); }
+.ws-lod-btn[aria-pressed="true"] { background: var(--active); color: var(--accent); }
+
+.ws-canvas-ctl {
+  position: absolute; right: 10px; bottom: 72px; z-index: 5;
+  display: flex; flex-direction: column; gap: 4px;
+}
+.ws-icon-btn {
+  width: 30px; height: 30px; border-radius: 7px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--card-bg) 92%, transparent);
+  color: var(--fg); display: grid; place-items: center; font-weight: 700; font-size: 14px;
+  box-shadow: 0 2px 8px var(--shadow);
+}
+.ws-icon-btn:hover { background: var(--hover); }
+
+/* Floating Thought Trail Bar */
+.ws-trail-bar {
+  position: absolute; left: 10px; right: 10px; bottom: 10px; z-index: 6;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 10px; border-radius: 9px;
+  background: color-mix(in srgb, var(--card-bg) 95%, transparent);
+  border: 1px solid var(--border); box-shadow: 0 4px 16px var(--shadow);
+  font-size: 12px;
+}
+.ws-trail-steps {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; flex: 1;
+}
+.ws-trail-node {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 8px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--panel-bg);
+  font-size: 12px; font-weight: 600;
+}
+.ws-trail-node:hover { border-color: var(--accent); background: var(--hover); }
+.ws-trail-node[aria-current="true"] { border-color: var(--accent); background: var(--active); color: var(--accent); }
+.ws-trail-edge {
+  display: inline-flex; align-items: center; gap: 3px;
+  color: var(--muted); font-size: 12px; padding: 0 2px;
+}
+.ws-trail-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+/* Hover Tooltip */
+.ws-tooltip {
+  position: absolute; pointer-events: none; z-index: 15;
+  max-width: 280px; padding: 8px 10px; border-radius: 8px;
+  background: var(--card-bg); border: 1px solid var(--border);
+  box-shadow: 0 6px 18px var(--shadow); font-size: 12px;
+}
+.ws-tooltip-head { display: flex; align-items: center; gap: 6px; font-weight: 700; margin-bottom: 3px; flex-wrap: wrap; }
+.ws-tooltip-meta { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+.ws-tooltip-obs { color: var(--fg); font-size: 12px; }
+
+/* Right Context Panel */
+.ws-panel {
+  border-left: 1px solid var(--border);
+  background: var(--panel-bg);
+  display: flex; flex-direction: column;
+  max-height: 650px; overflow-y: auto; overscroll-behavior: contain;
+}
+@container ws (max-width: 859px) {
+  .ws-panel { border-left: 0; max-height: none; }
+}
+.ws-panel-head {
+  position: sticky; top: 0; z-index: 4;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 10px 12px; background: var(--bar-bg); border-bottom: 1px solid var(--border);
+}
+.ws-panel-head h2 { margin: 0; font-size: 13.5px; display: inline-flex; align-items: center; gap: 6px; }
+.ws-panel-body { padding: 12px; display: flex; flex-direction: column; gap: 11px; }
+
+.ws-synth-strip {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 5px;
+  padding: 7px 10px; border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--ok-bg) 55%, var(--card-bg));
+  font-size: 12px;
+}
+.ws-synth-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 7px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  background: var(--card-bg); border: 1px solid var(--border);
+}
+
+.ws-card {
+  background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px;
+  padding: 10px 11px; display: flex; flex-direction: column; gap: 8px;
+}
+.ws-card-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;
+}
+.ws-card-title { margin: 0; font-size: 12.5px; font-weight: 700; display: inline-flex; align-items: center; gap: 5px; }
+.ws-card-sub { font-size: 12px; color: var(--muted); }
+
+.ws-node-title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.ws-node-name { font-size: 15px; font-weight: 700; margin: 0; display: inline-flex; align-items: center; gap: 6px; }
+.ws-pill {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 1px 7px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  background: var(--chip-bg); color: var(--muted); white-space: nowrap;
+}
+.ws-pill.acc { background: var(--active); color: var(--accent); }
+.ws-pill.ok { background: var(--ok-bg); color: var(--ok); }
+.ws-pill.proto { background: var(--proto-bg); color: var(--proto); }
+.ws-pill.warn { background: var(--warn-bg); color: var(--warn); }
+.ws-pill.danger { background: var(--danger-bg); color: var(--danger); }
+
+.ws-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  padding: 4px 9px; border-radius: 6px; border: 1px solid var(--border);
+  background: var(--card-bg); color: var(--fg); font-size: 12px; font-weight: 600;
+  white-space: nowrap;
+}
+.ws-btn:hover { background: var(--hover); }
+.ws-btn.pri { background: var(--btn-bg); color: var(--btn-fg); border-color: transparent; }
+.ws-btn.acc { background: var(--active); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+.ws-btn[aria-pressed="true"] { background: var(--active); color: var(--accent); border-color: var(--accent); }
+.ws-btn-row { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.ws-list { display: flex; flex-direction: column; gap: 6px; }
+.ws-row {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
+  padding: 7px 8px; border-radius: 6px; border: 1px solid var(--border);
+  background: var(--panel-bg); text-align: left; width: 100%;
+}
+.ws-row:hover { border-color: var(--accent); background: var(--hover); }
+.ws-row[aria-current="true"] { border-color: var(--accent); background: var(--active); }
+.ws-row-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 4px; }
+.ws-row-top { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 12.5px; font-weight: 600; }
+.ws-row-chips { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; font-size: 12px; }
+.ws-chip-fact {
+  display: inline-flex; align-items: center; gap: 3px;
+  padding: 1px 6px; border-radius: 4px; font-size: 12px;
+  background: var(--card-bg); border: 1px solid var(--border); color: var(--muted);
+}
+.ws-chip-fact.strong { color: var(--fg); font-weight: 600; }
+.ws-row-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.ws-row-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+
+.ws-path-card {
+  border: 1px solid var(--border); border-radius: 7px; padding: 8px 9px;
+  background: var(--panel-bg); display: flex; flex-direction: column; gap: 5px;
+}
+.ws-path-card[data-active="1"] { border-color: var(--accent); background: var(--active); }
+.ws-path-chain { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; }
+.ws-path-hop { font-weight: 400; color: var(--muted); font-size: 12px; }
+
+.ws-doc-row {
+  padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border);
+  background: var(--panel-bg); font-size: 12px; display: flex; flex-direction: column; gap: 2px;
+}
+.ws-doc-row.shared { border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: color-mix(in srgb, var(--active) 60%, var(--panel-bg)); }
+.ws-doc-title { font-weight: 600; color: var(--fg); }
+.ws-doc-meta { color: var(--muted); font-size: 12px; }
+
+/* Interactive Data-Flow & Workflow Blueprint */
+.bp-section {
+  margin-top: 14px; background: var(--card-bg); border: 1px solid var(--border);
+  border-radius: 10px; overflow: hidden; box-shadow: 0 3px 12px var(--shadow);
+}
+.bp-head {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px;
+  padding: 10px 14px; background: var(--bar-bg); border-bottom: 1px solid var(--border);
+}
+.bp-title { margin: 0; font-size: 14px; font-weight: 700; display: inline-flex; align-items: center; gap: 6px; }
+.bp-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.bp-body { padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+
+.bp-flow {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+}
+.bp-stage-btn {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  padding: 8px 11px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--panel-bg); text-align: left; min-width: 126px;
+}
+.bp-stage-btn:hover { border-color: var(--accent); background: var(--hover); }
+.bp-stage-btn[aria-selected="true"] {
+  border-color: var(--accent); background: var(--active);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.bp-stage-num { font-size: 12px; font-weight: 700; color: var(--accent); }
+.bp-stage-name { font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bp-stage-sub { font-size: 12px; color: var(--muted); }
+.bp-arrow { color: var(--muted); font-weight: 700; font-size: 14px; user-select: none; }
+
+.bp-detail {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px;
+  padding: 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel-bg);
+}
+.bp-detail-col { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
+.bp-detail-lbl { font-size: 12px; font-weight: 700; color: var(--muted); }
+.bp-detail-val { color: var(--fg); }
+.bp-detail code { font-size: 12px; background: var(--chip-bg); padding: 1px 5px; border-radius: 4px; }
+
+.bp-matrix {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 10px;
+}
+.bp-wf-card {
+  border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+  background: var(--panel-bg); display: flex; flex-direction: column; gap: 6px; font-size: 12px;
+}
+.bp-wf-card[data-current="1"] { border-color: var(--accent); background: var(--active); }
+.bp-wf-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.bp-wf-name { font-size: 13px; font-weight: 700; color: var(--fg); }
+
+/* Decision questions */
+.pt-qs {
+  margin-top: 14px; background: var(--card-bg); border: 1px solid var(--border);
+  border-radius: 10px; padding: 14px 16px; font-size: 13px;
+}
+.pt-qs h2 { margin: 0 0 8px; font-size: 14px; }
+.pt-qs ol { margin: 0; padding-left: 20px; }
+.pt-qs li { margin: 6px 0; }
+.pt-qs code { font-size: 12px; background: var(--chip-bg); padding: 1px 5px; border-radius: 4px; }
+
+@media (forced-colors: active) {
+  .ws-card, .ws-row, .ws-btn, .pt-seg button, .ws-trail-bar, .bp-stage-btn, .bp-wf-card { border: 1px solid CanvasText; }
+  :focus-visible { outline: 2px solid Highlight; }
+}
+</style>
+</head>
+<body>
+<div class="pt-app" id="pt-app" data-theme="light">
+  <div class="pt-bar" role="toolbar" aria-label="프로토타입 보기 설정">
+    <div class="pt-bar-row">
+      <span class="pt-bar-title">
+        <svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="4" r="1.8"/><circle cx="12" cy="5.5" r="1.8"/><circle cx="7" cy="12" r="1.8"/><path d="M5.7 4.4 10.3 5.2M11 7.1 8.1 10.6M4.6 5.7 6.3 10.3"/></svg>
+        <span>그래프 사고 연결 프로토타입 Rev. 2</span>
+      </span>
+      <span class="pt-bar-note">이 막대의 단추는 프로토타입 보기와 진입 시나리오만 전환합니다.</span>
+      <div class="pt-group">
+        <span class="pt-group-lbl">진입 대상</span>
+        <div class="pt-seg" id="seg-surface">
+          <button type="button" data-val="personal" aria-pressed="true">개인 KB (안 A)</button>
+          <button type="button" data-val="shared" aria-pressed="false">공유 KB (안 A 골격)</button>
+          <button type="button" data-val="theme" aria-pressed="false">테마 (다중-KB 안 A)</button>
+          <button type="button" data-val="entity_link" aria-pressed="false">허브·엔티티 링크 (안 B 자동 진입)</button>
+          <button type="button" data-val="path_compare" aria-pressed="false">경로·개념 비교 (안 C 자동 진입)</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="pt-bar-row">
+      <div class="pt-group">
+        <span class="pt-group-lbl">시각화 안</span>
+        <div class="pt-seg" id="seg-mode">
+          <button type="button" data-val="asis" aria-pressed="false">AS-IS 현재</button>
+          <button type="button" data-val="optA" aria-pressed="true">안 A 단위 지도+사슬</button>
+          <button type="button" data-val="optB" aria-pressed="false">안 B 초점 동심원</button>
+          <button type="button" data-val="optC" aria-pressed="false">안 C 이중 브리지</button>
+        </div>
+      </div>
+
+      <div class="pt-group">
+        <span class="pt-group-lbl">표시 기준</span>
+        <div class="pt-seg" id="seg-filter"></div>
+      </div>
+
+      <div class="pt-group" id="grp-hulls">
+        <span class="pt-group-lbl">단위 경계</span>
+        <div class="pt-seg" id="seg-hulls">
+          <button type="button" data-val="1" aria-pressed="true">표시</button>
+          <button type="button" data-val="0" aria-pressed="false">숨김</button>
+        </div>
+      </div>
+
+      <div class="pt-group">
+        <span class="pt-group-lbl">화면 폭</span>
+        <div class="pt-seg" id="seg-wide">
+          <button type="button" data-val="1" aria-pressed="true">넓게</button>
+          <button type="button" data-val="0" aria-pressed="false">좁게</button>
+        </div>
+      </div>
+
+      <div class="pt-group">
+        <span class="pt-group-lbl">테마</span>
+        <div class="pt-seg" id="seg-theme">
+          <button type="button" data-val="light" aria-pressed="true">밝게</button>
+          <button type="button" data-val="dark" aria-pressed="false">어둡게</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="pt-wrap" id="pt-wrap" data-wide="1">
+    <div class="pt-banner" id="pt-banner"></div>
+
+    <div class="ws-shell">
+      <div class="ws-legend" id="ws-legend"></div>
+      <div class="ws-main">
+        <div class="ws-canvas-col">
+          <div class="ws-stage-head">
+            <div class="ws-stage-status" id="ws-stage-status"></div>
+            <div class="ws-stage-actions" id="ws-stage-actions"></div>
+          </div>
+          <div class="ws-canvas-wrap" id="ws-canvas-wrap">
+            <canvas id="graph-canvas" aria-label="지식 그래프 캔버스"></canvas>
+            <div class="ws-breadcrumb" id="ws-breadcrumb" hidden></div>
+            <div class="ws-pair-bar" id="ws-pair-bar" hidden></div>
+            <div class="ws-lod-bar" id="ws-lod-bar" aria-label="천문 시맨틱 줌 단계"></div>
+            <div class="ws-canvas-ctl">
+              <button type="button" class="ws-icon-btn" id="btn-zoom-in" title="확대" aria-label="확대">+</button>
+              <button type="button" class="ws-icon-btn" id="btn-zoom-out" title="축소" aria-label="축소">−</button>
+              <button type="button" class="ws-icon-btn" id="btn-zoom-fit" title="화면 맞춤" aria-label="화면 맞춤">
+                <svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 5.5v-3h3M10.5 2.5h3v3M13.5 10.5v3h-3M5.5 13.5h-3v-3"/></svg>
+              </button>
+            </div>
+            <div class="ws-trail-bar" id="ws-trail-bar" hidden></div>
+            <div class="ws-tooltip" id="ws-tooltip" hidden></div>
+          </div>
+        </div>
+
+        <aside class="ws-panel" aria-label="문맥 및 연결 가이드">
+          <div class="ws-panel-head">
+            <h2 id="ws-panel-title">
+              <svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v9h-11zM10 3.5v9"/></svg>
+              <span>문맥</span>
+            </h2>
+            <span class="ws-pill" id="ws-panel-meta"></span>
+          </div>
+          <div class="ws-synth-strip" id="ws-synth-strip" hidden></div>
+          <div class="ws-panel-body" id="ws-panel-body"></div>
+        </aside>
+      </div>
+    </div>
+
+    <section class="bp-section" aria-labelledby="bp-title">
+      <div class="bp-head">
+        <h2 class="bp-title" id="bp-title">
+          <svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 2.5 5 8 7.8 13.5 5 8 2.2zM2.5 8 8 10.8 13.5 8M2.5 11 8 13.8 13.5 11"/></svg>
+          <span>데이터 흐름 · 렌더링 분리 &amp; 사용자 워크플로우 아키텍처</span>
+        </h2>
+        <div class="bp-controls">
+          <div class="pt-seg" id="seg-bp-tab">
+            <button type="button" data-val="pipeline" aria-pressed="true">데이터 흐름 · 3-Canvas 스택</button>
+            <button type="button" data-val="workflow" aria-pressed="false">진입 대상별 워크플로우</button>
+          </div>
+          <button type="button" class="ws-btn" id="btn-bp-toggle" aria-expanded="true">접기</button>
+        </div>
+      </div>
+      <div class="bp-body" id="bp-body"></div>
+    </section>
+
+    <section class="pt-qs" aria-labelledby="qs-title">
+      <h2 id="qs-title">결정이 필요한 점 (GT-D1–GT-D8)</h2>
+      <ol>
+        <li><b>기본 그래프 방향 (<code>GT-D1</code>)</b> — <b>안 A(권장)</b>는 <code>(homeX, homeY)</code> 별 무리 공간 기억을 보존하면서 단위 등고선·복합 골격·하단 사고 사슬을 더합니다. <b>안 B</b>는 고차수 허브 해부용 동심원 렌즈, <b>안 C</b>는 두 개념 간 다중 경로 비교 보드입니다. 안 A 기본 + 안 B/C 모드 결합 채택 여부를 결정합니다.</li>
+        <li><b>운영 실측 기반 복합 결합 강도 <code>W(u,v)</code> &amp; Disparity 골격 (<code>GT-D2</code>)</b> — 운영 번들 실측(<code>B1</code> 3,636노드 기준 1-doc 엣지 98.4%, 9개 중 7개 번들에서 <code>edgeDocs ≥ 2</code> 비율 0%)에서 확인된 함정을 해소하기 위해, 단순 <code>edgeDocs ≥ 2</code> 대신 <code>assertedDocs</code>·<code>sharedDocs</code>·<code>sharedNeighbors</code>·<code>multiRel</code>·<code>inferred</code> 감쇠를 결합한 결정론적 <code>W(u,v)</code>와 Disparity/분위수 필터(<code>전체 / 균형 골격 / 핵심 골격</code>)를 채택할지 결정합니다.</li>
+        <li><b>기존 차수 필터와의 관계 및 딥링크 면제 (<code>GT-D3</code>)</b> — 절대 연결 수(<code>degree ≥ 5</code>) 필터는 소규모 고근거 사고 단위와 저차수 딥링크 엔티티를 가립니다. 결합 강도·Disparity 프리셋을 기본으로 올리고 차수 필터는 보조 토글로 두며, 딥링크 대상은 초기 숨김에서 면제할지 결정합니다.</li>
+        <li><b>결정론적 사고 단위 생성 및 배치 정렬 (<code>GT-D4</code>)</b> — 클라이언트 가중 Louvain(<code>B1</code> 실측 9.3ms)으로 단위를 산출하고 <code>simulation.js</code>의 주 부모 배정을 단위 내부로 정렬하면 헐 겹침이 <code>60.7% → 3.6%</code>로 줄고 <code>setTopology</code>가 6배 이상 빨라집니다(<code>501.8ms → 80.2ms</code>). 매크로 조감 시 상위 6–12 단위 캡과 줌-연동 세분화를 채택할지 결정합니다.</li>
+        <li><b>2-hop 잠재 연결 제안의 허브 오염 방지 (<code>GT-D5</code>)</b> — 단순 공통 이웃 <code>SN ≥ 2</code>는 대형 허브에서 최대 183건까지 폭증합니다. Adamic-Adar 역로그 허브 감쇠 + <code>sharedDocs</code> 게이트 + Top-5 캡을 적용하고 우측 패널 기본·호버/Ring 3 점선 미리보기를 제공할지 결정합니다.</li>
+        <li><b>사고 사슬과 종합 수집 연계 (<code>GT-D6</code>)</b> — 탐색용 하단 사고 사슬 바(<code>Thought Trail</code>)와 리포트 생성용 <code>synthSet</code> 상태를 분리 유지하고, 원클릭 <code>종합 수집에 담기</code> 체크아웃으로만 연동할지 결정합니다.</li>
+        <li><b>진입 대상별 첫 화면 자동 분기 정책 (<code>GT-D7</code>)</b> — 개인 KB·공유 KB·테마 다중-KB는 <b>안 A</b>로 시작하고(<code>C1</code> 준수로 테마 콜드스타트 안 C 금지), 고차수 엔티티 딥링크(<code>deg ≥ 8</code>)·링크 전용 페이지(<code>/entity/{token}</code>)·단일 스타 지배 KB(<code>B7</code> 형태)는 <b>안 B</b>로 자동 진입하며, 명시적 A↔B 비교 요청만 <b>안 C</b>로 진입하는 정책을 확정합니다.</li>
+        <li><b>렌더링-로직 분리(3-Canvas 패리티) &amp; 모순 그룹 표시 (<code>GT-D8</code>)</b> — <code>model.js → intelligence.js → viewmodel.js → simulation.js</code> 순수 계층 분리와 <code>Underlay 2D + WebGPU/Canvas2D(스트라이드 불변) + Label 2D</code> 3-Canvas 스택을 채택하고, 실측 다수 존재하는 모순 관계(<code>B1</code> 728건·<code>B3</code> 147건)를 캔버스 추가 색상 없이(<code>HD12</code>) 문맥 패널 결정론적 <code>모순 그룹</code> 배지로 노출할지 결정합니다.</li>
+      </ol>
+    </section>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var TYPE_COLORS = {
+    Tool: "#1f6feb",
+    Framework: "#8957e5",
+    Model: "#bf3989",
+    Paper: "#bf8700",
+    Article: "#1a7f37",
+    Repo: "#1b7c83",
+    Concept: "#cf222e"
+  };
+
+  var UNITS = [
+    { id: "u1", name: "추론 메모리·어텐션 최적화", desc: "KV 캐시 병목과 어텐션 메모리 대역폭을 줄이는 핵심 기법 단위", cx: -215, cy: -135, kb: "kb_infra" },
+    { id: "u2", name: "에이전트 프로토콜·도구 실행", desc: "컨텍스트 윈도우와 외부 도구·스키마를 연결하는 실행 단위", cx: 220, cy: -130, kb: "kb_agent" },
+    { id: "u3", name: "지식 그래프·하이브리드 검색", desc: "문서 구조화, 엔티티 해소, 다중 홉 근거 검색 단위", cx: 215, cy: 145, kb: "kb_kg" },
+    { id: "u4", name: "경량화·분산 서빙", desc: "양자화·병렬화·배칭으로 서빙 처리량을 높이는 단위", cx: -210, cy: 145, kb: "kb_infra" }
+  ];
+
+  var THEME_KBS = [
+    { id: "kb_infra", name: "KB-101 · 추론·서빙 인프라", desc: "어텐션 메모리 최적화와 분산 양자화 서빙 지식 베이스", cx: -245, cy: 5 },
+    { id: "kb_agent", name: "KB-102 · 에이전트 프로토콜", desc: "도구 호출 스키마, 컨텍스트 캐싱, 샌드박스 실행 지식 베이스", cx: 225, cy: -135 },
+    { id: "kb_kg", name: "KB-103 · 지식 그래프·검색", desc: "엔티티 해소, 출처 추적, 하이브리드 그래프 검색 지식 베이스", cx: 225, cy: 145 }
+  ];
+
+  var DOCS = {
+    d01: { id: "d01", title: "FlashAttention과 GPU 메모리 계층 구조 분석", date: "2026-10-12", summary: "SRAM 타일링으로 HBM 왕복을 줄여 긴 컨텍스트 학습과 추론 지연을 개선한다." },
+    d02: { id: "d02", title: "PagedAttention 기반 vLLM 서빙 아키텍처", date: "2026-10-19", summary: "비연속 가상 메모리 블록으로 KV 캐시 단편화를 제거하고 연속 배칭 효율을 높인다." },
+    d03: { id: "d03", title: "긴 문맥 에이전트를 위한 Prompt Caching 패턴", date: "2026-10-27", summary: "반복 시스템 프롬프트와 도구 스키마의 KV prefix를 재사용해 TTFT를 단축한다." },
+    d04: { id: "d04", title: "Model Context Protocol(MCP)과 도구 스키마 설계", date: "2026-11-03", summary: "표준화된 JSON Schema 도구 명세와 샌드박스 경계로 에이전트 호출 안정성을 높인다." },
+    d05: { id: "d05", title: "GraphRAG와 하이브리드 검색 비교 실험", date: "2026-11-11", summary: "BM25 + 벡터 검색에 엔티티 그래프 탐색을 결합해 다중 문서 질문 응답 정확도를 높인다." },
+    d06: { id: "d06", title: "엔티티 해소와 출처 추적(Provenance) 무결성", date: "2026-11-18", summary: "별칭 병합 시 원문 span과 문서 출처를 유지하고 삼각 폐쇄 후보를 검증한다." },
+    d07: { id: "d07", title: "Prefill-Decode 분리와 분산 KV 전송 최적화", date: "2026-11-24", summary: "연산 중심 Prefill과 메모리 중심 Decode 노드를 분리해 대규모 서빙 지연을 제어한다." },
+    d08: { id: "d08", title: "FP8 양자화와 텐서 병렬 서빙 벤치마크", date: "2026-11-29", summary: "MoE 및 대형 모델의 KV·가중치를 FP8로 낮춰 메모리 병목과 통신 비용을 줄인다." },
+    d09: { id: "d09", title: "청킹 전략이 GraphRAG 엔티티 밀도에 미치는 영향", date: "2026-12-03", summary: "컨텍스트 윈도우 크기에 맞춘 의미 단위 분할이 관계 추출과 검색 정밀도를 좌우한다." },
+    d10: { id: "d10", title: "구조화 출력(Structured Output)과 지식 추출 파이프라인", date: "2026-12-07", summary: "엄격한 스키마 제약을 통해 추출 결과와 엔티티 해소 단계의 파싱 오류를 없앤다." },
+    d11: { id: "d11", title: "GQA와 Speculative Decoding의 메모리 대역폭 절감", date: "2026-12-10", summary: "헤드 공유와 드래프트 검증으로 디코드 단계의 HBM 읽기 횟수를 크게 줄인다." },
+    d12: { id: "d12", title: "LoRA 어댑터 멀티테넌트 서빙과 연속 배칭", date: "2026-12-12", summary: "공유 기반 가중치 위에 요청별 경량 어댑터를 동적으로 적재해 GPU 활용률을 높인다." },
+    d13: { id: "d13", title: "지식 증류와 소형 에이전트 모델의 도구 호출 성능", date: "2026-12-14", summary: "대형 모델의 함수 호출 궤적을 증류해 저지연 로컬 도구 실행 모델을 구축한다." },
+    d14: { id: "d14", title: "샌드박스 에이전트의 출처 감사 로그와 재현성", date: "2026-12-16", summary: "격리된 도구 실행 결과를 출처 그래프에 기록해 에이전트 추론 근거를 감사한다." }
+  };
+
+  var NODES = [
+    // u1 (kb_infra)
+    { id: "kv_cache", label: "KV Cache", type: "Concept", unit: "u1", kb: "kb_infra", rx: 0, ry: 0, obs: "자기회귀 디코딩 시 이전 토큰의 Key/Value 텐서를 재사용하는 핵심 상태" },
+    { id: "flash_attn", label: "FlashAttention", type: "Paper", unit: "u1", kb: "kb_infra", rx: -96, ry: -58, obs: "타일링과 재계산으로 HBM I/O를 줄이는 IO-aware 어텐션 알고리즘" },
+    { id: "paged_attn", label: "PagedAttention", type: "Concept", unit: "u1", kb: "kb_infra", rx: 90, ry: -62, obs: "KV 캐시를 고정 크기 페이지 블록으로 관리해 단편화를 제거" },
+    { id: "vllm", label: "vLLM", type: "Framework", unit: "u1", kb: "kb_infra", rx: 108, ry: 32, obs: "PagedAttention과 연속 배칭을 통합한 고처리량 LLM 추론 엔진" },
+    { id: "gpu_mem_wall", label: "GPU Memory Wall", type: "Concept", unit: "u1", kb: "kb_infra", rx: -112, ry: 42, obs: "연산 FLOPS 대비 HBM 메모리 대역폭이 느려 발생하는 병목 현상" },
+    { id: "gqa", label: "Grouped-Query Attention", type: "Concept", unit: "u1", kb: "kb_infra", rx: -22, ry: -104, obs: "여러 Query 헤드가 KV 헤드를 공유해 KV 캐시 용량을 축소" },
+    { id: "spec_decode", label: "Speculative Decoding", type: "Concept", unit: "u1", kb: "kb_infra", rx: -28, ry: 88, obs: "소형 드래프트 모델 예측을 병렬 검증해 디코드 지연을 단축" },
+    { id: "kv_offload", label: "NVMe KV Offload", type: "Tool", unit: "u1", kb: "kb_infra", rx: -124, ry: -12, extraDocs: ["d02", "d07", "d12"], obs: "유휴 KV 블록을 NVMe 계층으로 스왑하는 차수 1 말단 기법 (공유 문서 탈출 시연용)" },
+
+    // u2 (kb_agent)
+    { id: "mcp", label: "Model Context Protocol", type: "Framework", unit: "u2", kb: "kb_agent", rx: 0, ry: 0, obs: "에이전트와 외부 데이터·도구·프롬프트를 표준 인터페이스로 연결" },
+    { id: "tool_calling", label: "Tool Calling", type: "Concept", unit: "u2", kb: "kb_agent", rx: -94, ry: 48, obs: "모델이 외부 함수 이름과 구조화 인자를 생성해 작업을 위임하는 패턴" },
+    { id: "struct_out", label: "Structured Output", type: "Concept", unit: "u2", kb: "kb_agent", rx: 18, ry: 95, obs: "문법/JSON 스키마 제약을 디코딩에 적용해 유효한 구조만 생성" },
+    { id: "ctx_window", label: "Context Window", type: "Concept", unit: "u2", kb: "kb_agent", rx: -105, ry: -45, obs: "단일 추론에서 모델이 동시에 참조할 수 있는 최대 토큰 범위" },
+    { id: "prompt_cache", label: "Prompt Caching", type: "Tool", unit: "u2", kb: "kb_agent", rx: -18, ry: -98, obs: "공통 접두사 KV 상태를 저장해 반복 컨텍스트 재계산을 생략" },
+    { id: "agent_sandbox", label: "Agent Sandbox", type: "Tool", unit: "u2", kb: "kb_agent", rx: 98, ry: 34, obs: "도구 실행과 코드 수행을 격리해 권한 경계를 지키는 런타임" },
+    { id: "fn_schema", label: "Function Schema", type: "Concept", unit: "u2", kb: "kb_agent", rx: 86, ry: -58, obs: "도구 매개변수 타입·제약을 선언해 호출 정확도를 높이는 명세" },
+
+    // u3 (kb_kg)
+    { id: "graphrag", label: "GraphRAG", type: "Framework", unit: "u3", kb: "kb_kg", rx: 0, ry: 0, obs: "지식 그래프 군집 요약과 다중 홉 경로를 결합한 검색 증강 생성" },
+    { id: "hybrid_search", label: "Hybrid Search", type: "Concept", unit: "u3", kb: "kb_kg", rx: -95, ry: -42, obs: "어휘 매칭과 의미 벡터, 그래프 신호를 결합해 재현율을 높임" },
+    { id: "entity_res", label: "Entity Resolution", type: "Concept", unit: "u3", kb: "kb_kg", rx: 10, ry: -96, obs: "서로 다른 표기와 약어를 동일 정본 엔티티로 판정·병합" },
+    { id: "bm25_vec", label: "BM25 + Vector", type: "Tool", unit: "u3", kb: "kb_kg", rx: -96, ry: 55, obs: "키워드 역색인과 밀집 임베딩 코사인 유사도를 결합한 1차 검색기" },
+    { id: "triadic_closure", label: "Triadic Closure", type: "Concept", unit: "u3", kb: "kb_kg", rx: 98, ry: -48, obs: "공통 이웃 C를 매개로 두 노드 A-B 간 잠재 연결을 포착하는 원리" },
+    { id: "provenance", label: "Provenance Graph", type: "Concept", unit: "u3", kb: "kb_kg", rx: 92, ry: 52, obs: "모든 주장·관계의 원문 span과 문서 출처를 추적 가능하게 보존" },
+    { id: "chunking", label: "Chunking Strategy", type: "Concept", unit: "u3", kb: "kb_kg", rx: -18, ry: 96, obs: "문서를 의미·토큰 경계로 분할해 검색 및 추출 단위를 결정" },
+
+    // u4 (kb_infra)
+    { id: "lora", label: "LoRA / PEFT", type: "Framework", unit: "u4", kb: "kb_infra", rx: 84, ry: -54, obs: "저랭크 어댑터 행렬만 학습·적재해 다중 도메인 모델을 경량 서빙" },
+    { id: "fp8_quant", label: "Quantization (FP8)", type: "Concept", unit: "u4", kb: "kb_infra", rx: -85, ry: -56, obs: "가중치와 활성값을 8비트 부동소수점으로 줄여 메모리 대역폭 확보" },
+    { id: "tensor_par", label: "Tensor Parallelism", type: "Concept", unit: "u4", kb: "kb_infra", rx: -102, ry: 34, obs: "행렬 연산을 다수 GPU에 분할해 대형 모델 지연과 메모리를 분산" },
+    { id: "prefill_dec", label: "Prefill-Decode Split", type: "Concept", unit: "u4", kb: "kb_infra", rx: 0, ry: -98, obs: "긴 입력 처리와 토큰 생성 노드를 분리해 SLA 간섭을 차단" },
+    { id: "moe", label: "Mixture of Experts", type: "Model", unit: "u4", kb: "kb_infra", rx: -18, ry: 92, obs: "입력마다 일부 전문가 FFN만 활성화해 연산 효율을 높이는 구조" },
+    { id: "distill", label: "Knowledge Distillation", type: "Concept", unit: "u4", kb: "kb_infra", rx: 96, ry: 44, obs: "교사 모델의 추론·도구 호출 능력을 소형 학생 모델로 전이" },
+    { id: "cont_batch", label: "Continuous Batching", type: "Tool", unit: "u4", kb: "kb_infra", rx: 6, ry: 4, obs: "요청 완료 즉시 새 시퀀스를 슬롯에 투입하는 반복 단위 스케줄링" }
+  ];
+
+  // Production-calibrated mix: many 1-doc edges elevated by sharedDocs/triadic support/multiRel + 2 contradiction groups
+  var EDGES = [
+    // u1
+    { id: "e01", from: "paged_attn", to: "kv_cache", label: "improves", docs: ["d02", "d07", "d12"], inferred: false },
+    { id: "e02", from: "vllm", to: "paged_attn", label: "implements", docs: ["d02", "d07"], inferred: false },
+    { id: "e02b", from: "vllm", to: "paged_attn", label: "allocates_blocks", docs: ["d12"], inferred: false },
+    { id: "e03", from: "vllm", to: "kv_cache", label: "uses", docs: ["d02", "d07", "d11"], inferred: true },
+    { id: "e04", from: "flash_attn", to: "gpu_mem_wall", label: "improves", docs: ["d01", "d11"], inferred: false },
+    { id: "e05", from: "kv_cache", to: "gpu_mem_wall", label: "part_of", docs: ["d01"], inferred: false },
+    { id: "e06", from: "gqa", to: "kv_cache", label: "improves", docs: ["d01", "d11"], inferred: false },
+    { id: "e07", from: "spec_decode", to: "gpu_mem_wall", label: "improves", docs: ["d11"], inferred: false },
+    { id: "e08", from: "spec_decode", to: "kv_cache", label: "uses", docs: ["d11"], inferred: false },
+    { id: "e09", from: "flash_attn", to: "kv_cache", label: "integrates_with", docs: ["d01"], inferred: false },
+    { id: "e10", from: "gqa", to: "flash_attn", label: "integrates_with", docs: ["d01"], inferred: true },
+    { id: "e39", from: "kv_offload", to: "kv_cache", label: "extends", docs: ["d07"], inferred: false },
+
+    // u2
+    { id: "e11", from: "mcp", to: "tool_calling", label: "implements", docs: ["d04", "d10"], inferred: false },
+    { id: "e11b", from: "mcp", to: "tool_calling", label: "standardizes", docs: ["d14"], inferred: false },
+    { id: "e12", from: "tool_calling", to: "fn_schema", label: "uses", docs: ["d04", "d10"], inferred: false },
+    { id: "e13", from: "struct_out", to: "fn_schema", label: "improves", docs: ["d10"], inferred: false },
+    { id: "e14", from: "mcp", to: "agent_sandbox", label: "integrates_with", docs: ["d04", "d14"], inferred: false },
+    { id: "e15", from: "prompt_cache", to: "ctx_window", label: "improves", docs: ["d03", "d09"], inferred: false },
+    { id: "e16", from: "mcp", to: "prompt_cache", label: "uses", docs: ["d03"], inferred: false },
+    { id: "e17", from: "tool_calling", to: "ctx_window", label: "uses", docs: ["d03"], inferred: false },
+    { id: "e18", from: "struct_out", to: "tool_calling", label: "improves", docs: ["d10"], inferred: false },
+    { id: "e19", from: "mcp", to: "fn_schema", label: "uses", docs: ["d04"], inferred: true },
+    { id: "e20", from: "agent_sandbox", to: "tool_calling", label: "part_of", docs: ["d14"], inferred: false },
+
+    // u3
+    { id: "e21", from: "graphrag", to: "hybrid_search", label: "uses", docs: ["d05", "d09"], inferred: false },
+    { id: "e22", from: "hybrid_search", to: "bm25_vec", label: "uses", docs: ["d05"], inferred: false },
+    { id: "e23", from: "graphrag", to: "entity_res", label: "uses", docs: ["d05", "d06"], inferred: false },
+    { id: "e24", from: "entity_res", to: "provenance", label: "integrates_with", docs: ["d06"], inferred: false },
+    { id: "e25", from: "triadic_closure", to: "graphrag", label: "improves", docs: ["d06"], inferred: false },
+    { id: "e26", from: "chunking", to: "hybrid_search", label: "improves", docs: ["d09"], inferred: false },
+    { id: "e27", from: "chunking", to: "graphrag", label: "part_of", docs: ["d09"], inferred: false },
+    { id: "e28", from: "entity_res", to: "triadic_closure", label: "uses", docs: ["d06"], inferred: true },
+    { id: "e29", from: "graphrag", to: "provenance", label: "implements", docs: ["d06", "d14"], inferred: false },
+    { id: "e30", from: "bm25_vec", to: "chunking", label: "uses", docs: ["d05"], inferred: false },
+
+    // u4 (includes 2 deterministic contradiction groups — surfaced in panel only, never via extra edge hue)
+    { id: "e31", from: "cont_batch", to: "prefill_dec", label: "integrates_with", docs: ["d02", "d07"], inferred: false },
+    { id: "e32", from: "fp8_quant", to: "tensor_par", label: "integrates_with", docs: ["d08"], inferred: false },
+    { id: "e33", from: "moe", to: "tensor_par", label: "uses", docs: ["d08"], inferred: false },
+    { id: "e34", from: "lora", to: "cont_batch", label: "integrates_with", docs: ["d12"], inferred: false },
+    { id: "e35", from: "distill", to: "lora", label: "alternative_to", docs: ["d12", "d13"], inferred: false, contradictionGroupId: "cg-01", contradictionNote: "소형 도구 호출 지연시간 우위 주장이 문서 d12(LoRA 멀티테넌트)와 d13(증류) 사이에 상충" },
+    { id: "e36", from: "fp8_quant", to: "moe", label: "improves", docs: ["d08"], inferred: false, contradictionGroupId: "cg-02", contradictionNote: "FP8 활성화 양자화 시 MoE 라우팅 정확도 손실 여부 상충 (d08 벤치마크 vs d11 분석)" },
+    { id: "e37", from: "cont_batch", to: "fp8_quant", label: "uses", docs: ["d08"], inferred: true },
+    { id: "e38", from: "distill", to: "cont_batch", label: "improves", docs: ["d13"], inferred: false },
+
+    // Cross-unit & Inter-KB bridges
+    { id: "b01", from: "prompt_cache", to: "kv_cache", label: "uses", docs: ["d03", "d02"], inferred: false },
+    { id: "b02", from: "flash_attn", to: "ctx_window", label: "improves", docs: ["d01", "d03"], inferred: false },
+    { id: "b03", from: "vllm", to: "cont_batch", label: "implements", docs: ["d02", "d07", "d12"], inferred: false },
+    { id: "b04", from: "prefill_dec", to: "kv_cache", label: "uses", docs: ["d07"], inferred: false },
+    { id: "b05", from: "fp8_quant", to: "kv_cache", label: "improves", docs: ["d08"], inferred: false },
+    { id: "b06", from: "vllm", to: "lora", label: "uses", docs: ["d12"], inferred: false },
+    { id: "b07", from: "ctx_window", to: "chunking", label: "integrates_with", docs: ["d09"], inferred: false },
+    { id: "b08", from: "struct_out", to: "entity_res", label: "improves", docs: ["d10"], inferred: false },
+    { id: "b09", from: "mcp", to: "graphrag", label: "integrates_with", docs: ["d04", "d05"], inferred: false },
+    { id: "b10", from: "agent_sandbox", to: "provenance", label: "uses", docs: ["d14"], inferred: false },
+    { id: "b11", from: "distill", to: "tool_calling", label: "improves", docs: ["d13"], inferred: false },
+    { id: "b12", from: "hybrid_search", to: "ctx_window", label: "improves", docs: ["d05"], inferred: true },
+    { id: "b13", from: "vllm", to: "struct_out", label: "implements", docs: ["d10"], inferred: false },
+    { id: "b14", from: "gpu_mem_wall", to: "fp8_quant", label: "cites", docs: ["d08"], inferred: true }
+  ];
+
+  // Build deterministic indices (model.js + intelligence.js equivalent)
+  var unitMap = {};
+  UNITS.forEach(function (u) { unitMap[u.id] = u; });
+  var kbMap = {};
+  THEME_KBS.forEach(function (k) { kbMap[k.id] = k; });
+
+  var nodeMap = {};
+  var adjMap = {};
+  var pairCountMap = {};
+
+  function pairKey(a, b) {
+    return a < b ? a + "::" + b : b + "::" + a;
+  }
+
+  NODES.forEach(function (n) {
+    n.docSet = new Set(n.extraDocs || []);
+    n.degree = 0;
+    nodeMap[n.id] = n;
+    adjMap[n.id] = [];
+  });
+
+  EDGES.forEach(function (e) {
+    e.docCount = e.docs.length;
+    var u = nodeMap[e.from];
+    var v = nodeMap[e.to];
+    u.degree += 1;
+    v.degree += 1;
+    e.docs.forEach(function (d) {
+      u.docSet.add(d);
+      v.docSet.add(d);
+    });
+    e.isCross = u.unit !== v.unit;
+    e.isInterKb = u.kb !== v.kb;
+    var pk = pairKey(e.from, e.to);
+    pairCountMap[pk] = (pairCountMap[pk] || 0) + 1;
+    adjMap[e.from].push({ edge: e, neighborId: e.to, dir: "out" });
+    adjMap[e.to].push({ edge: e, neighborId: e.from, dir: "in" });
+  });
+
+  function sharedDocsBetween(aId, bId) {
+    var a = nodeMap[aId];
+    var b = nodeMap[bId];
+    var out = [];
+    if (!a || !b) return out;
+    a.docSet.forEach(function (d) { if (b.docSet.has(d)) out.push(d); });
+    out.sort();
+    return out;
+  }
+
+  function sharedNeighborsBetween(aId, bId, assertedOnly) {
+    var aN = new Set();
+    (adjMap[aId] || []).forEach(function (x) {
+      if (!assertedOnly || !x.edge.inferred) aN.add(x.neighborId);
+    });
+    var out = [];
+    var seen = new Set();
+    (adjMap[bId] || []).forEach(function (x) {
+      if (assertedOnly && x.edge.inferred) return;
+      if (x.neighborId !== aId && x.neighborId !== bId && aN.has(x.neighborId) && !seen.has(x.neighborId)) {
+        seen.add(x.neighborId);
+        out.push(x.neighborId);
+      }
+    });
+    out.sort();
+    return out;
+  }
+
+  // Deterministic composite tie weight W(u,v) + Disparity significance alpha_u(v)
+  EDGES.forEach(function (e) {
+    e.sharedDocs = sharedDocsBetween(e.from, e.to).length;
+    e.sharedNeighbors = sharedNeighborsBetween(e.from, e.to, false).length;
+    e.multiRel = pairCountMap[pairKey(e.from, e.to)] || 1;
+    e.assertedDocs = e.inferred ? 0 : e.docCount;
+    e.inferredCount = e.inferred ? e.docCount : 0;
+    // W(u,v): composite deterministic weight fixing Trap #1 (98.4% 1-doc edges in B1)
+    var w = (2.0 * e.assertedDocs)
+      + (1.0 * Math.min(e.sharedDocs, 5))
+      + (0.5 * Math.min(e.sharedNeighbors, 4))
+      + (0.75 * Math.max(0, e.multiRel - 1))
+      + (0.35 * e.inferredCount);
+    if (e.inferred) w *= 0.58;
+    e.weight = Math.round(w * 100) / 100;
+  });
+
+  // Node total incident weight for Disparity Filter
+  var nodeWeightSum = {};
+  NODES.forEach(function (n) {
+    var sum = 0;
+    (adjMap[n.id] || []).forEach(function (it) { sum += it.edge.weight; });
+    nodeWeightSum[n.id] = sum || 1;
+  });
+
+  var allWeightsSorted = EDGES.map(function (e) { return e.weight; }).sort(function (a, b) { return a - b; });
+  var qBalanced = allWeightsSorted[Math.floor(allWeightsSorted.length * 0.42)] || 3.5;
+  var qCore = allWeightsSorted[Math.floor(allWeightsSorted.length * 0.72)] || 5.5;
+
+  EDGES.forEach(function (e) {
+    var ku = nodeMap[e.from].degree;
+    var kv = nodeMap[e.to].degree;
+    var pu = e.weight / nodeWeightSum[e.from];
+    var pv = e.weight / nodeWeightSum[e.to];
+    var alphaU = ku >= 2 ? Math.pow(Math.max(0, 1 - pu), ku - 1) : 0;
+    var alphaV = kv >= 2 ? Math.pow(Math.max(0, 1 - pv), kv - 1) : 0;
+    e.alphaMin = Math.min(alphaU, alphaV);
+
+    if (!e.inferred && (e.weight >= qCore || e.alphaMin < 0.10)) {
+      e.tier = "core";
+    } else if (!e.inferred && (e.weight >= qBalanced || e.alphaMin < 0.28)) {
+      e.tier = "balanced";
+    } else {
+      e.tier = "aux";
+    }
+  });
+
+  // Astronomical absolute magnitude M_node & participation coefficient P_i
+  NODES.forEach(function (n) {
+    n.docs = Array.from(n.docSet).sort();
+    n.strongDeg = (adjMap[n.id] || []).filter(function (x) { return x.edge.tier === "core"; }).length;
+    n.magnitude = Math.log2(1 + n.degree) + 1.2 * Math.log2(1 + n.docs.length) + 0.5 * n.strongDeg;
+    var unitW = {};
+    var totW = 0;
+    (adjMap[n.id] || []).forEach(function (it) {
+      var nbU = nodeMap[it.neighborId].unit;
+      unitW[nbU] = (unitW[nbU] || 0) + it.edge.weight;
+      totW += it.edge.weight;
+    });
+    var sumSq = 0;
+    Object.keys(unitW).forEach(function (uid) {
+      var frac = unitW[uid] / (totW || 1);
+      sumSq += frac * frac;
+    });
+    n.participation = Math.round((1 - sumSq) * 100) / 100;
+    n.isBridgeHub = n.participation >= 0.42 && n.degree >= 3;
+  });
+
+  function edgeWeightBetween(uId, vId) {
+    var best = 0;
+    (adjMap[uId] || []).forEach(function (it) {
+      if (it.neighborId === vId && !it.edge.inferred && it.edge.weight > best) best = it.edge.weight;
+    });
+    return best;
+  }
+
+  // Adamic-Adar hub-penalized 2-hop candidates (capped Top 5)
+  function getTwoHopSuggestions(nodeId) {
+    var direct = new Set((adjMap[nodeId] || []).map(function (x) { return x.neighborId; }));
+    direct.add(nodeId);
+    var out = [];
+    NODES.forEach(function (cand) {
+      if (direct.has(cand.id)) return;
+      var sn = sharedNeighborsBetween(nodeId, cand.id, true);
+      var sd = sharedDocsBetween(nodeId, cand.id);
+      if (sn.length < 1 && sd.length < 2) return;
+      var aa = 0;
+      sn.forEach(function (zId) {
+        var z = nodeMap[zId];
+        var minW = Math.min(edgeWeightBetween(nodeId, zId), edgeWeightBetween(zId, cand.id));
+        aa += (1 / Math.log2(1 + Math.max(2, z.degree))) * Math.max(1, minW);
+      });
+      if (sn.length >= 2 || sd.length >= 2 || (sn.length >= 1 && sd.length >= 1)) {
+        var score = aa + sd.length * 1.4;
+        out.push({
+          node: cand,
+          sharedNeighbors: sn,
+          sharedDocs: sd,
+          aaScore: Math.round(aa * 100) / 100,
+          score: Math.round(score * 100) / 100
+        });
+      }
+    });
+    out.sort(function (a, b) {
+      return (b.score - a.score) || (b.sharedDocs.length - a.sharedDocs.length) || a.node.id.localeCompare(b.node.id);
+    });
+    return out.slice(0, 5);
+  }
+
+  // Deterministic co-occurrence siblings for zero dead-end escapes on degree-1 leaves
+  function getCooccurringEscapes(nodeId) {
+    var direct = new Set((adjMap[nodeId] || []).map(function (x) { return x.neighborId; }));
+    direct.add(nodeId);
+    var out = [];
+    NODES.forEach(function (cand) {
+      if (direct.has(cand.id)) return;
+      var sd = sharedDocsBetween(nodeId, cand.id);
+      if (sd.length >= 1) {
+        out.push({ node: cand, sharedDocs: sd });
+      }
+    });
+    out.sort(function (a, b) {
+      return (b.sharedDocs.length - a.sharedDocs.length) || (b.node.magnitude - a.node.magnitude);
+    });
+    return out.slice(0, 5);
+  }
+
+  // Option C: Hub-penalized diverse top-3 simple paths (anti-super-hub collapse)
+  function findDiversePaths(startId, endId, maxPaths) {
+    if (!startId || !endId || startId === endId) return [];
+    var chosen = [];
+    var usedMids = new Set();
+    var usedEdgeIds = new Set();
+    var maxHops = 4;
+
+    for (var k = 0; k < maxPaths; k++) {
+      var frontier = [{ nodes: [startId], edges: [], cost: 0 }];
+      var bestPath = null;
+      var expansions = 0;
+
+      while (frontier.length && expansions < 600) {
+        frontier.sort(function (a, b) { return a.cost - b.cost; });
+        var cur = frontier.shift();
+        expansions += 1;
+        var last = cur.nodes[cur.nodes.length - 1];
+        if (last === endId) {
+          var sig = cur.nodes.join(">");
+          var already = chosen.some(function (c) { return c.nodes.join(">") === sig; });
+          if (!already) { bestPath = cur; break; }
+          continue;
+        }
+        if (cur.edges.length >= maxHops) continue;
+
+        var list = adjMap[last] || [];
+        for (var i = 0; i < list.length; i++) {
+          var it = list[i];
+          var nb = it.neighborId;
+          if (cur.nodes.indexOf(nb) !== -1) continue;
+          var nbNode = nodeMap[nb];
+          var e = it.edge;
+          var stepCost = (1 / (1 + e.weight))
+            + (nb !== endId ? 0.36 * Math.log2(1 + nbNode.degree) : 0)
+            + (e.inferred ? 1.5 : 0);
+          if (nb !== endId && usedMids.has(nb)) stepCost *= 2.5;
+          if (usedEdgeIds.has(e.id)) stepCost *= 2.8;
+          frontier.push({
+            nodes: cur.nodes.concat([nb]),
+            edges: cur.edges.concat([e]),
+            cost: cur.cost + stepCost
+          });
+        }
+      }
+
+      if (!bestPath) break;
+      var totalDocs = bestPath.edges.reduce(function (acc, e) { return acc + e.docCount; }, 0);
+      var totalWeight = Math.round(bestPath.edges.reduce(function (acc, e) { return acc + e.weight; }, 0) * 10) / 10;
+      var hasInf = bestPath.edges.some(function (e) { return e.inferred; });
+      var maxMidDeg = 0;
+      bestPath.nodes.forEach(function (nid, idx) {
+        if (idx > 0 && idx < bestPath.nodes.length - 1) {
+          usedMids.add(nid);
+          if (nodeMap[nid].degree > maxMidDeg) maxMidDeg = nodeMap[nid].degree;
+        }
+      });
+      bestPath.edges.forEach(function (e) { usedEdgeIds.add(e.id); });
+      chosen.push({
+        nodes: bestPath.nodes,
+        edges: bestPath.edges,
+        hops: bestPath.edges.length,
+        totalDocs: totalDocs,
+        totalWeight: totalWeight,
+        hasInferred: hasInf,
+        maxMidDeg: maxMidDeg,
+        cost: Math.round(bestPath.cost * 100) / 100
+      });
+    }
+    return chosen;
+  }
+
+  // Canonical immutable atlas coordinates (homeX, homeY)
+  var HOME_POS = {};
+  var THEME_POS = {};
+  var ASIS_POS = {};
+
+  NODES.forEach(function (n, idx) {
+    var u = unitMap[n.unit];
+    HOME_POS[n.id] = { x: u.cx + n.rx, y: u.cy + n.ry };
+
+    // Theme layout: 3 spatially disjoint member KBs so inter-KB bridge sightlines stand out clearly
+    if (n.kb === "kb_infra") {
+      var shiftY = n.unit === "u1" ? -125 : 130;
+      THEME_POS[n.id] = { x: -245 + n.rx * 0.88, y: shiftY + n.ry * 0.85 };
+    } else if (n.kb === "kb_agent") {
+      THEME_POS[n.id] = { x: 235 + n.rx * 0.88, y: -135 + n.ry * 0.86 };
+    } else {
+      THEME_POS[n.id] = { x: 235 + n.rx * 0.88, y: 145 + n.ry * 0.86 };
+    }
+
+    var ang = ((idx * 137.5) % 360) * Math.PI / 180;
+    var rad = n.degree >= 5 ? 92 + (idx % 3) * 36 : 196 + (idx % 4) * 38;
+    ASIS_POS[n.id] = {
+      x: Math.round(Math.cos(ang) * rad * 1.24),
+      y: Math.round(Math.sin(ang) * rad * 0.92)
+    };
+  });
+
+  function homePosOf(id) {
+    return S.surface === "theme" ? THEME_POS[id] : HOME_POS[id];
+  }
+
+  // State
+  var S = {
+    surface: "personal", // personal | shared | theme | entity_link | path_compare
+    mode: "optA",        // asis | optA | optB | optC
+    filterAsIs: "deg0",  // deg5 | deg2 | deg0
+    filterTier: "balanced", // all | balanced | core
+    showHulls: true,
+    wide: "1",
+    theme: document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light",
+    selectedId: "prompt_cache",
+    hoveredId: null,
+    hoveredBridgeId: null,
+    activeUnitId: null,
+    previewTwoHopId: null,
+    trail: ["kv_cache", "prompt_cache"],
+    synthSet: new Set(["kv_cache"]),
+    focusCenterId: "kv_cache",
+    focusHistory: ["kv_cache"],
+    anchorA: "flash_attn",
+    anchorB: "graphrag",
+    activePathIdx: 0,
+    assignNext: "A",
+    bpTab: "pipeline",
+    bpOpen: true,
+    bpStageIdx: 2,
+    cam: { x: 0, y: 0, scale: 0.94 },
+    targetCam: null,
+    positions: {},
+    targetPositions: {},
+    optBRings: { r1: [], r2: [], r3: [], overflowCount: 0, isLeafEscape: false },
+    transition: { active: false, startMs: 0, duration: 360, kind: "morph", fromPos: {} },
+    trailPulse: null,
+    lastLodId: ""
+  };
+
+  var reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  function easeOutCubic(t) {
+    return 1 - Math.pow(1 - t, 3);
+  }
+
+  function getLodInfo(scale) {
+    if (scale < 0.72) {
+      return { id: "allsky", name: "전천 조감", range: "<0.72×", hullFillMul: 1.0, showAux: false, showLeafLabels: false, showPreds: false };
+    }
+    if (scale < 1.0) {
+      return { id: "constellation", name: "별자리", range: "0.72–1.0×", hullFillMul: 0.68, showAux: false, showLeafLabels: false, showPreds: false };
+    }
+    return { id: "starsystem", name: "항성계 상세", range: "≥1.0×", hullFillMul: 0.14, showAux: true, showLeafLabels: true, showPreds: true };
+  }
+
+  function computeTargetPositions(transitionKind) {
+    var fromPos = {};
+    NODES.forEach(function (n) {
+      var cur = S.positions[n.id];
+      fromPos[n.id] = cur ? { x: cur.x, y: cur.y } : { x: homePosOf(n.id).x, y: homePosOf(n.id).y };
+    });
+
+    var next = {};
+    if (S.mode === "asis") {
+      NODES.forEach(function (n) {
+        next[n.id] = { x: ASIS_POS[n.id].x, y: ASIS_POS[n.id].y, visible: true };
+      });
+    } else if (S.mode === "optA") {
+      NODES.forEach(function (n) {
+        var hp = homePosOf(n.id);
+        next[n.id] = { x: hp.x, y: hp.y, visible: true };
+      });
+    } else if (S.mode === "optB") {
+      var center = nodeMap[S.focusCenterId] || NODES[0];
+      next[center.id] = { x: 0, y: 0, visible: true, ring: 0 };
+
+      // Deduplicate neighbor list by highest deterministic W(u,v)
+      var bestByNb = {};
+      (adjMap[center.id] || []).forEach(function (it) {
+        var prev = bestByNb[it.neighborId];
+        if (!prev || it.edge.weight > prev.edge.weight) bestByNb[it.neighborId] = it;
+      });
+      var uniqueAdj = Object.keys(bestByNb).map(function (k) { return bestByNb[k]; }).sort(function (a, b) {
+        return (b.edge.weight - a.edge.weight) || (b.edge.assertedDocs - a.edge.assertedDocs) || (b.edge.sharedDocs - a.edge.sharedDocs) || a.neighborId.localeCompare(b.neighborId);
+      });
+
+      // Hard cap Ring 1 at Top K=6 eye-level ties
+      var ring1 = uniqueAdj.slice(0, 6);
+      var ring2 = uniqueAdj.slice(6, 18);
+      var overflowCount = Math.max(0, uniqueAdj.length - 18);
+      var isLeafEscape = false;
+
+      // Zero dead-end leaf escape: surface co-occurring document siblings in Ring 2
+      if (uniqueAdj.length <= 1) {
+        isLeafEscape = true;
+        getCooccurringEscapes(center.id).forEach(function (esc) {
+          ring2.push({ neighborId: esc.node.id, edge: null, escapeDocs: esc.sharedDocs });
+        });
+      }
+
+      var ring3 = getTwoHopSuggestions(center.id);
+      S.optBRings = { r1: ring1, r2: ring2, r3: ring3, overflowCount: overflowCount, isLeafEscape: isLeafEscape };
+
+      ring1.forEach(function (it, i) {
+        var a = -Math.PI / 2 + (i * 2 * Math.PI) / Math.max(ring1.length, 1);
+        next[it.neighborId] = { x: Math.cos(a) * 112, y: Math.sin(a) * 112, visible: true, ring: 1 };
+      });
+      ring2.forEach(function (it, i) {
+        var a = -Math.PI / 3 + (i * 2 * Math.PI) / Math.max(ring2.length, 1);
+        next[it.neighborId] = { x: Math.cos(a) * 204, y: Math.sin(a) * 204, visible: true, ring: 2, isEscape: Boolean(it.escapeDocs) };
+      });
+      ring3.forEach(function (sug, i) {
+        if (next[sug.node.id]) return;
+        var a = -Math.PI / 5 + (i * 2 * Math.PI) / Math.max(ring3.length, 1);
+        next[sug.node.id] = { x: Math.cos(a) * 282, y: Math.sin(a) * 282, visible: true, ring: 3 };
+      });
+      NODES.forEach(function (n) {
+        if (!next[n.id]) {
+          var hp = homePosOf(n.id);
+          next[n.id] = { x: hp.x, y: hp.y, visible: false, ring: -1 };
+        }
+      });
+    } else if (S.mode === "optC") {
+      var aNode = nodeMap[S.anchorA] || NODES[1];
+      var bNode = nodeMap[S.anchorB] || NODES[15];
+      var paths = findDiversePaths(aNode.id, bNode.id, 3);
+      var midOrder = [];
+      var midSeen = new Set();
+      paths.forEach(function (p) {
+        p.nodes.forEach(function (nid) {
+          if (nid !== aNode.id && nid !== bNode.id && !midSeen.has(nid)) {
+            midSeen.add(nid);
+            midOrder.push(nid);
+          }
+        });
+      });
+      sharedNeighborsBetween(aNode.id, bNode.id, false).forEach(function (nid) {
+        if (!midSeen.has(nid)) { midSeen.add(nid); midOrder.push(nid); }
+      });
+
+      next[aNode.id] = { x: -260, y: 0, visible: true, role: "A" };
+      next[bNode.id] = { x: 260, y: 0, visible: true, role: "B" };
+
+      // Arrange path lanes: strongest path along top sightline, alternate paths stacked below
+      var laneY = [-95, 5, 105];
+      var placedMid = new Set();
+      paths.forEach(function (p, pIdx) {
+        var mids = p.nodes.slice(1, p.nodes.length - 1);
+        mids.forEach(function (nid, mIdx) {
+          if (placedMid.has(nid)) return;
+          placedMid.add(nid);
+          var frac = (mIdx + 1) / (mids.length + 1);
+          var x = -220 + frac * 440;
+          var y = laneY[pIdx] || (pIdx * 70 - 70);
+          next[nid] = { x: x, y: y, visible: true, role: "bridge" };
+        });
+      });
+      var extraMids = midOrder.filter(function (id) { return !placedMid.has(id); });
+      extraMids.forEach(function (nid, i) {
+        var x = extraMids.length === 1 ? 0 : -80 + (i * 160) / Math.max(1, extraMids.length - 1);
+        next[nid] = { x: x, y: 165, visible: true, role: "bridge" };
+      });
+
+      var leftCtx = (adjMap[aNode.id] || []).map(function (x) { return x.neighborId; }).filter(function (id, idx, arr) { return arr.indexOf(id) === idx && !next[id]; }).slice(0, 4);
+      leftCtx.forEach(function (nid, i) {
+        var a = Math.PI * 0.68 + (i - (leftCtx.length - 1) / 2) * 0.45;
+        next[nid] = { x: -260 + Math.cos(a) * 110, y: Math.sin(a) * 135, visible: true, role: "ctxA" };
+      });
+      var rightCtx = (adjMap[bNode.id] || []).map(function (x) { return x.neighborId; }).filter(function (id, idx, arr) { return arr.indexOf(id) === idx && !next[id]; }).slice(0, 4);
+      rightCtx.forEach(function (nid, i) {
+        var a = -Math.PI * 0.32 + (i - (rightCtx.length - 1) / 2) * 0.45;
+        next[nid] = { x: 260 + Math.cos(a) * 110, y: Math.sin(a) * 135, visible: true, role: "ctxB" };
+      });
+      NODES.forEach(function (n) {
+        if (!next[n.id]) {
+          var hp = homePosOf(n.id);
+          next[n.id] = { x: hp.x, y: hp.y, visible: false };
+        }
+      });
+    }
+
+    S.targetPositions = next;
+    NODES.forEach(function (n) {
+      if (!S.positions[n.id]) {
+        S.positions[n.id] = { x: next[n.id].x, y: next[n.id].y };
+      }
+    });
+
+    if (transitionKind !== "init") {
+      S.transition = {
+        active: true,
+        startMs: performance.now(),
+        duration: reducedMotion ? 0 : 360,
+        kind: transitionKind || "morph",
+        fromPos: fromPos
+      };
+    }
+  }
+
+  // Safe DOM builder
+  function el(tag, props) {
+    var node = document.createElement(tag);
+    if (props) {
+      Object.keys(props).forEach(function (k) {
+        var v = props[k];
+        if (v == null || v === false) return;
+        if (k === "className") node.className = v;
+        else if (k === "text") node.textContent = v;
+        else if (k === "onclick") node.addEventListener("click", v);
+        else if (k === "onmouseenter") node.addEventListener("mouseenter", v);
+        else if (k === "onmouseleave") node.addEventListener("mouseleave", v);
+        else if (k === "dataset") {
+          Object.keys(v).forEach(function (dk) { node.dataset[dk] = v[dk]; });
+        } else {
+          node.setAttribute(k, v === true ? "" : String(v));
+        }
+      });
+    }
+    for (var i = 2; i < arguments.length; i++) {
+      var child = arguments[i];
+      if (child == null || child === false) continue;
+      if (Array.isArray(child)) {
+        child.forEach(function (c) {
+          if (c != null && c !== false) node.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
+        });
+      } else {
+        node.appendChild(typeof child === "string" ? document.createTextNode(child) : child);
+      }
+    }
+    return node;
+  }
+
+  function svgIcon(name) {
+    var ns = "http://www.w3.org/2000/svg";
+    var s = document.createElementNS(ns, "svg");
+    s.setAttribute("class", "lineicon");
+    s.setAttribute("viewBox", "0 0 16 16");
+    s.setAttribute("aria-hidden", "true");
+    var paths = {
+      layers: ["M8 2.2 2.5 5 8 7.8 13.5 5 8 2.2z", "M2.5 8 8 10.8 13.5 8", "M2.5 11 8 13.8 13.5 11"],
+      link: ["M6.5 9.5a2.8 2.8 0 0 0 4 0l2-2a2.8 2.8 0 0 0-4-4l-1 1", "M9.5 6.5a2.8 2.8 0 0 0-4 0l-2 2a2.8 2.8 0 0 0 4 4l1-1"],
+      plus: ["M8 3.2v9.6M3.2 8h9.6"],
+      close: ["M4 4l8 8M12 4l-8 8"],
+      doc: ["M4 2.5h5l3 3v8H4z", "M9 2.5v3h3", "M6 8.5h4", "M6 11h4"],
+      spark: ["M8 2.2 9.4 6.6 13.8 8 9.4 9.4 8 13.8 6.6 9.4 2.2 8 6.6 6.6z"],
+      target: ["M8 2.5v2M8 11.5v2M2.5 8h2M11.5 8h2", "M8 5a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"],
+      arrowRight: ["M3 8h9.5M9.5 5l3 3-3 3"],
+      arrowLeft: ["M13 8H3.5M6.5 5l-3 3 3 3"],
+      alert: ["M8 2.5 13.8 13H2.2z", "M8 6.5v3.2", "M8 11.4v.4"],
+      compass: ["M8 2.2a5.8 5.8 0 1 0 0 11.6 5.8 5.8 0 0 0 0-11.6z", "M10.4 5.6 9.1 9.1 5.6 10.4 6.9 6.9z"]
+    }[name] || ["M3 8h10"];
+    paths.forEach(function (d) {
+      var p = document.createElementNS(ns, "path");
+      p.setAttribute("d", d);
+      s.appendChild(p);
+    });
+    return s;
+  }
+
+  function isNodeVisible(n) {
+    var tp = S.targetPositions[n.id];
+    if (tp && tp.visible === false) return false;
+    if (S.mode === "asis") {
+      if (S.filterAsIs === "deg5") return n.degree >= 5;
+      if (S.filterAsIs === "deg2") return n.degree >= 2;
+      return true;
+    }
+    return true;
+  }
+
+  function isEdgeVisible(e) {
+    if (!isNodeVisible(nodeMap[e.from]) || !isNodeVisible(nodeMap[e.to])) return false;
+    if (S.mode === "asis") return true;
+    if (S.mode === "optB" || S.mode === "optC") return true;
+    // Theme inter-KB bridges always stay promoted as concourse sightlines
+    if (S.surface === "theme" && e.isInterKb && !e.inferred) return true;
+    // Semantic zoom star-system reveals full 1-doc & inferred edges when zoomed in >= 1.0 under 'all'
+    if (S.filterTier === "core") return e.tier === "core" || (e.isCross && e.weight >= qBalanced && !e.inferred);
+    if (S.filterTier === "balanced") return e.tier === "core" || e.tier === "balanced";
+    return true;
+  }
+
+  // Canvas Setup & Rendering
+  var canvas = document.getElementById("graph-canvas");
+  var wrap = document.getElementById("ws-canvas-wrap");
+  var ctx = canvas.getContext("2d");
+  var W = 800, H = 520, dpr = 1;
+  var animTime = 0;
+  var dragging = false, dragMoved = false, dragLast = { x: 0, y: 0 };
+  var renderedBridgeHitAreas = [];
+
+  function resizeCanvas() {
+    var rect = wrap.getBoundingClientRect();
+    W = Math.max(280, Math.floor(rect.width));
+    H = Math.max(320, Math.floor(rect.height));
+    dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.floor(W * dpr);
+    canvas.height = Math.floor(H * dpr);
+  }
+
+  function cssVar(name) {
+    return getComputedStyle(document.getElementById("pt-app")).getPropertyValue(name).trim();
+  }
+
+  function worldToScreen(wx, wy) {
+    var baseScale = Math.min(W / 790, H / 530);
+    var sc = Math.max(0.42, Math.min(1.35, baseScale)) * S.cam.scale;
+    return {
+      x: W / 2 + (wx - S.cam.x) * sc,
+      y: H / 2 + (wy - S.cam.y) * sc,
+      sc: sc
+    };
+  }
+
+  function nodeRadius(n) {
+    var base = 5.2 + Math.min(6.0, n.magnitude * 0.95);
+    if (S.mode === "optB" && n.id === S.focusCenterId) return base + 4.5;
+    if (S.mode === "optC" && (n.id === S.anchorA || n.id === S.anchorB)) return base + 3.5;
+    return base;
+  }
+
+  function drawRoundedHull(points, pad) {
+    if (!points.length) return;
+    var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    points.forEach(function (p) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    });
+    var x = minX - pad, y = minY - pad, w = (maxX - minX) + pad * 2, h = (maxY - minY) + pad * 2, r = 24;
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+    return { x: x, y: y, w: w, h: h };
+  }
+
+  // Adaptive multi-line label wrapping (from fork #7, minimum 12px)
+  function wrapLabel(text, maxW, maxLines) {
+    if (ctx.measureText(text).width <= maxW) return [text];
+    var words = text.split(/(\s+|-|\/)/).filter(Boolean);
+    var lines = [];
+    var cur = "";
+    for (var i = 0; i < words.length; i++) {
+      var cand = cur + words[i];
+      if (ctx.measureText(cand).width <= maxW || !cur) {
+        cur = cand;
+      } else {
+        lines.push(cur.trim());
+        cur = words[i].trim();
+        if (lines.length === maxLines - 1) break;
+      }
+    }
+    var rest = cur.trim();
+    if (lines.length === maxLines - 1) {
+      while (rest.length > 2 && ctx.measureText(rest + "…").width > maxW) {
+        rest = rest.slice(0, -1);
+      }
+      if (rest !== cur.trim()) rest += "…";
+    }
+    if (rest) lines.push(rest);
+    return lines.slice(0, maxLines);
+  }
+
+  function boxesOverlap(a, b) {
+    return !(a.x + a.w < b.x || b.x + b.w < a.x || a.y + a.h < b.y || b.y + b.h < a.y);
+  }
+
+  function drawFrame(nowMs) {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    renderedBridgeHitAreas = [];
+
+    var fg = cssVar("--fg");
+    var muted = cssVar("--muted");
+    var bg = cssVar("--net-bg");
+    var accent = cssVar("--accent");
+    var proto = cssVar("--proto");
+    var edgeBase = cssVar("--edge-base");
+    var hullFill = cssVar("--hull-fill");
+    var hullStroke = cssVar("--hull-stroke");
+    var hullFillAct = cssVar("--hull-fill-active");
+    var hullStrokeAct = cssVar("--hull-stroke-active");
+    var backdropFill = cssVar("--backdrop-fill");
+    var backdropStroke = cssVar("--backdrop-stroke");
+    var ringGuide = cssVar("--ring-guide");
+
+    var lod = getLodInfo(S.cam.scale);
+    if (lod.id !== S.lastLodId || Math.abs(S.cam.scale - (S.lastLodScale || 0)) >= 0.02) {
+      S.lastLodId = lod.id;
+      S.lastLodScale = S.cam.scale;
+      renderLodBar();
+      var lodPill = document.getElementById("ws-lod-pill");
+      if (lodPill) lodPill.textContent = "시맨틱 줌: " + lod.name + " (" + S.cam.scale.toFixed(2) + "×)";
+    }
+
+    // Choreography stage alpha multipliers
+    var arrivalAlpha = 1;
+    var labelsSettled = true;
+    if (S.transition.active && S.transition.duration > 0) {
+      var rawT = Math.min(1, (nowMs - S.transition.startMs) / S.transition.duration);
+      arrivalAlpha = rawT < 0.62 ? 0.15 : (0.15 + 0.85 * ((rawT - 0.62) / 0.38));
+      labelsSettled = rawT >= 0.72;
+    }
+
+    // 1. Underlay Layer (Unit/KB contours, Option B translucent backdrop & rings, Option C columns)
+    if (S.mode === "optA" && S.showHulls) {
+      var groups = S.surface === "theme" ? THEME_KBS : UNITS;
+      groups.forEach(function (g) {
+        var pts = NODES.filter(function (n) {
+          var match = S.surface === "theme" ? n.kb === g.id : n.unit === g.id;
+          return match && isNodeVisible(n);
+        }).map(function (n) {
+          var p = S.positions[n.id];
+          return worldToScreen(p.x, p.y);
+        });
+        if (!pts.length) return;
+        var active = S.activeUnitId === g.id || (S.selectedId && nodeMap[S.selectedId] && (S.surface === "theme" ? nodeMap[S.selectedId].kb === g.id : nodeMap[S.selectedId].unit === g.id));
+        ctx.save();
+        var box = drawRoundedHull(pts, S.surface === "theme" ? 32 : 28);
+        ctx.globalAlpha = arrivalAlpha * (active ? Math.max(0.35, lod.hullFillMul) : lod.hullFillMul);
+        ctx.fillStyle = active ? hullFillAct : hullFill;
+        ctx.fill();
+        ctx.globalAlpha = arrivalAlpha * (lod.id === "starsystem" ? 0.48 : 0.92);
+        ctx.lineWidth = active ? 1.6 : 1.1;
+        ctx.setLineDash(active ? [] : [5, 4]);
+        ctx.strokeStyle = active ? hullStrokeAct : hullStroke;
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.globalAlpha = arrivalAlpha;
+        ctx.font = "700 12px system-ui, sans-serif";
+        ctx.fillStyle = active ? accent : muted;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "bottom";
+        ctx.fillText(g.name, Math.max(12, box.x + 8), Math.max(20, box.y - 4));
+        ctx.restore();
+      });
+    } else if (S.mode === "optB") {
+      var centerScr = worldToScreen(0, 0);
+      // Translucent neutral backdrop disk (fork #7 polish, HD12 neutral)
+      ctx.save();
+      ctx.globalAlpha = arrivalAlpha;
+      ctx.beginPath();
+      ctx.arc(centerScr.x, centerScr.y, 298 * centerScr.sc, 0, Math.PI * 2);
+      ctx.fillStyle = backdropFill;
+      ctx.fill();
+      ctx.strokeStyle = backdropStroke;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      var rings = [
+        { r: 112, label: "Ring 1 · 핵심 Top-6 강결합" },
+        { r: 204, label: S.optBRings.isLeafEscape ? "Ring 2 · 공유 문서 동시 등장 탈출" : "Ring 2 · 단위 확장·브리지" },
+        { r: 282, label: "Ring 3 · Adamic-Adar 2-hop 후보" }
+      ];
+      rings.forEach(function (rg, idx) {
+        var sr = rg.r * centerScr.sc;
+        ctx.beginPath();
+        ctx.arc(centerScr.x, centerScr.y, sr, 0, Math.PI * 2);
+        ctx.lineWidth = idx === 0 ? 1.5 : 1;
+        ctx.setLineDash(idx === 2 ? [5, 5] : []);
+        ctx.strokeStyle = ringGuide;
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.font = "600 12px system-ui, sans-serif";
+        ctx.fillStyle = muted;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "bottom";
+        ctx.fillText(rg.label, centerScr.x, centerScr.y - sr - 5);
+      });
+      ctx.restore();
+    } else if (S.mode === "optC") {
+      var leftZone = worldToScreen(-260, 0);
+      var rightZone = worldToScreen(260, 0);
+      var midZone = worldToScreen(0, 0);
+      ctx.save();
+      ctx.globalAlpha = arrivalAlpha;
+      // Subtle 3-column guide zones (HD12 neutral)
+      [leftZone.x, midZone.x, rightZone.x].forEach(function (zx, idx) {
+        var zw = idx === 1 ? 260 * midZone.sc : 145 * midZone.sc;
+        ctx.fillStyle = hullFill;
+        ctx.fillRect(zx - zw / 2, 56, zw, H - 72);
+      });
+      ctx.font = "700 12px system-ui, sans-serif";
+      ctx.fillStyle = muted;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      ctx.fillText("기준 A · " + nodeMap[S.anchorA].label, leftZone.x, 58);
+      ctx.fillText("허브-감쇠 다중 브리지 경로 (Top 3)", midZone.x, 58);
+      ctx.fillText("기준 B · " + nodeMap[S.anchorB].label, rightZone.x, 58);
+      ctx.restore();
+    }
+
+    // Active highlight sets
+    var trailNodeSet = new Set(S.trail);
+    var trailEdgeSet = new Set();
+    for (var ti = 0; ti < S.trail.length - 1; ti++) {
+      var aT = S.trail[ti], bT = S.trail[ti + 1];
+      EDGES.forEach(function (e) {
+        if ((e.from === aT && e.to === bT) || (e.from === bT && e.to === aT)) trailEdgeSet.add(e.id);
+      });
+    }
+
+    var activePathEdges = new Set();
+    var activePathNodes = new Set();
+    var optCPaths = S.mode === "optC" ? findDiversePaths(S.anchorA, S.anchorB, 3) : [];
+    if (S.mode === "optC" && optCPaths[S.activePathIdx]) {
+      optCPaths[S.activePathIdx].edges.forEach(function (e) { activePathEdges.add(e.id); });
+      optCPaths[S.activePathIdx].nodes.forEach(function (id) { activePathNodes.add(id); });
+    }
+
+    var focusId = S.hoveredId || S.selectedId;
+    var focusNeighbors = new Set();
+    if (focusId) {
+      focusNeighbors.add(focusId);
+      (adjMap[focusId] || []).forEach(function (it) { focusNeighbors.add(it.neighborId); });
+    }
+
+    // 2. Edges
+    EDGES.forEach(function (e) {
+      if (!isEdgeVisible(e)) return;
+      var p0 = S.positions[e.from];
+      var p1 = S.positions[e.to];
+      var s0 = worldToScreen(p0.x, p0.y);
+      var s1 = worldToScreen(p1.x, p1.y);
+
+      var onTrail = S.mode === "optA" && trailEdgeSet.has(e.id);
+      var onActivePath = S.mode === "optC" && activePathEdges.has(e.id);
+      var incidentFocus = focusId && (e.from === focusId || e.to === focusId);
+      var unitLit = S.activeUnitId && (S.surface === "theme"
+        ? (nodeMap[e.from].kb === S.activeUnitId || nodeMap[e.to].kb === S.activeUnitId)
+        : (nodeMap[e.from].unit === S.activeUnitId || nodeMap[e.to].unit === S.activeUnitId));
+      var isThemeBridge = S.mode === "optA" && S.surface === "theme" && e.isInterKb;
+
+      // Semantic Zoom LOD: fade aux/inferred edges at All-Sky unless focused/trail/theme-bridge
+      if (S.mode === "optA" && lod.id === "allsky" && e.tier === "aux" && !onTrail && !incidentFocus && !isThemeBridge) {
+        return;
+      }
+
+      var width = 1.2;
+      var alpha = 0.45;
+      var stroke = edgeBase;
+
+      if (S.mode === "asis") {
+        width = 1.1;
+        alpha = e.isCross ? 0.16 : 0.42;
+        if (focusId) {
+          alpha = incidentFocus ? 0.9 : 0.04;
+          width = incidentFocus ? 2.1 : 0.6;
+        }
+      } else if (S.mode === "optA") {
+        width = e.tier === "core" ? 2.6 : (e.tier === "balanced" ? 1.55 : 0.95);
+        alpha = e.tier === "core" ? 0.74 : (e.tier === "balanced" ? 0.42 : (lod.showAux ? 0.34 : 0.15));
+        if (isThemeBridge) {
+          width = Math.max(width, S.hoveredBridgeId === e.id ? 3.4 : 2.3);
+          alpha = S.hoveredBridgeId === e.id ? 0.96 : 0.72;
+          stroke = S.hoveredBridgeId === e.id ? accent : fg;
+        }
+        if (S.trail.length >= 2) {
+          if (onTrail) { alpha = 0.96; width = 3.2; stroke = accent; }
+          else if (trailNodeSet.has(e.from) || trailNodeSet.has(e.to)) { alpha = Math.max(alpha, 0.38); }
+          else if (incidentFocus) { alpha = 0.78; width = Math.max(width, 2.0); }
+          else { alpha = Math.max(0.10, alpha * 0.32); }
+        } else if (S.activeUnitId) {
+          alpha = unitLit ? Math.max(alpha, 0.72) : 0.10;
+        } else if (focusId) {
+          alpha = incidentFocus ? 0.92 : (e.tier === "core" ? 0.24 : 0.10);
+          if (incidentFocus) width = Math.max(width, 2.2);
+        }
+      } else if (S.mode === "optB") {
+        var rA = (S.targetPositions[e.from] || {}).ring;
+        var rB = (S.targetPositions[e.to] || {}).ring;
+        var fromCenter = e.from === S.focusCenterId || e.to === S.focusCenterId;
+        var toRing1 = fromCenter && (rA === 1 || rB === 1);
+        width = toRing1 ? 2.6 : (fromCenter ? 1.6 : 0.85);
+        alpha = toRing1 ? 0.92 : (fromCenter ? 0.50 : 0.16);
+        if (incidentFocus && focusId !== S.focusCenterId) {
+          alpha = 0.92;
+          width = 2.2;
+        }
+      } else if (S.mode === "optC") {
+        width = onActivePath ? 3.2 : (e.tier === "core" ? 1.8 : 1.0);
+        alpha = onActivePath ? 0.96 : (incidentFocus ? 0.65 : 0.22);
+        if (onActivePath) stroke = accent;
+      }
+
+      // Strictly HD12 + A2: inferred uses dashed [6,4] + neutral proto accent; contradictions NEVER add extra edge hue
+      if (e.inferred && !onTrail && !onActivePath) {
+        stroke = proto;
+      }
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = width;
+      ctx.setLineDash(e.inferred ? [6, 4] : []);
+
+      var mx = (s0.x + s1.x) / 2;
+      var my = (s0.y + s1.y) / 2;
+      var curveOffset = 0;
+      if (S.mode === "optA" && (e.isCross || isThemeBridge)) {
+        var dx = s1.x - s0.x, dy = s1.y - s0.y;
+        var len = Math.hypot(dx, dy) || 1;
+        curveOffset = Math.min(40, len * (isThemeBridge ? 0.15 : 0.11));
+        mx += (-dy / len) * curveOffset;
+        my += (dx / len) * curveOffset;
+      }
+
+      ctx.beginPath();
+      ctx.moveTo(s0.x, s0.y);
+      if (curveOffset) ctx.quadraticCurveTo(mx, my, s1.x, s1.y);
+      else ctx.lineTo(s1.x, s1.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Register clickable midpoint badge for Theme inter-KB bridge sightlines (escalates to Option C)
+      if (isThemeBridge && !e.inferred) {
+        var bx = 0.25 * s0.x + 0.5 * mx + 0.25 * s1.x;
+        var by = 0.25 * s0.y + 0.5 * my + 0.25 * s1.y;
+        renderedBridgeHitAreas.push({ edge: e, x: bx, y: by });
+        if (labelsSettled) {
+          ctx.globalAlpha = S.hoveredBridgeId === e.id ? 0.98 : 0.85;
+          ctx.fillStyle = S.hoveredBridgeId === e.id ? accent : bg;
+          ctx.strokeStyle = S.hoveredBridgeId === e.id ? accent : hullStroke;
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(bx, by, 6, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+
+      // Trail directional ink-trace micro-motion (240ms, disabled under reducedMotion)
+      if (!reducedMotion && S.trailPulse && S.mode === "optA") {
+        var isPulseEdge = (e.from === S.trailPulse.fromId && e.to === S.trailPulse.nodeId) || (e.to === S.trailPulse.fromId && e.from === S.trailPulse.nodeId);
+        if (isPulseEdge) {
+          var pt = Math.min(1, (nowMs - S.trailPulse.startMs) / S.trailPulse.duration);
+          if (pt < 1) {
+            ctx.globalAlpha = 0.95 * (1 - pt * 0.4);
+            ctx.strokeStyle = accent;
+            ctx.lineWidth = 4.2;
+            ctx.beginPath();
+            ctx.moveTo(s0.x, s0.y);
+            ctx.lineTo(s0.x + (s1.x - s0.x) * pt, s0.y + (s1.y - s0.y) * pt);
+            ctx.stroke();
+          }
+        }
+      }
+
+      // Subtle animated packet along trail/path or core edges (disabled under reducedMotion)
+      if (!reducedMotion && !S.transition.active && (onTrail || onActivePath || (S.mode === "optA" && e.tier === "core" && alpha > 0.52))) {
+        var t = (animTime * 0.22 + (parseInt(e.id.replace(/\D/g, ""), 10) * 0.17)) % 1;
+        var px, py;
+        if (curveOffset) {
+          px = (1 - t) * (1 - t) * s0.x + 2 * (1 - t) * t * mx + t * t * s1.x;
+          py = (1 - t) * (1 - t) * s0.y + 2 * (1 - t) * t * my + t * t * s1.y;
+        } else {
+          px = s0.x + (s1.x - s0.x) * t;
+          py = s0.y + (s1.y - s0.y) * t;
+        }
+        ctx.globalAlpha = Math.min(1, alpha + 0.2);
+        ctx.fillStyle = onTrail || onActivePath ? accent : fg;
+        ctx.beginPath();
+        ctx.arc(px, py, onTrail || onActivePath ? 2.6 : 1.7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Edge predicate labels (always-on for Ring 1, active trail, active Option C path, hovered, or Star-System core)
+      var showEdgeLbl = false;
+      if (labelsSettled) {
+        if (onTrail || onActivePath) showEdgeLbl = true;
+        else if (S.mode === "optB" && (e.from === S.focusCenterId || e.to === S.focusCenterId) && ((S.targetPositions[e.from] || {}).ring === 1 || (S.targetPositions[e.to] || {}).ring === 1)) showEdgeLbl = true;
+        else if (S.hoveredId && (e.from === S.hoveredId || e.to === S.hoveredId)) showEdgeLbl = true;
+        else if (S.hoveredBridgeId === e.id) showEdgeLbl = true;
+        else if (S.mode === "optA" && lod.showPreds && e.tier === "core" && alpha > 0.55) showEdgeLbl = true;
+      }
+
+      if (showEdgeLbl) {
+        var lx = curveOffset ? (0.25 * s0.x + 0.5 * mx + 0.25 * s1.x) : (s0.x + s1.x) / 2;
+        var ly = curveOffset ? (0.25 * s0.y + 0.5 * my + 0.25 * s1.y) : (s0.y + s1.y) / 2;
+        var txt = e.label + " · W" + e.weight.toFixed(1);
+        ctx.font = "600 12px system-ui, sans-serif";
+        var tw = ctx.measureText(txt).width;
+        ctx.globalAlpha = 0.92;
+        ctx.fillStyle = bg;
+        ctx.fillRect(lx - tw / 2 - 4, ly - 9, tw + 8, 17);
+        ctx.fillStyle = onTrail || onActivePath || S.hoveredBridgeId === e.id ? accent : (e.inferred ? proto : fg);
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(txt, lx, ly - 0.5);
+      }
+      ctx.restore();
+    });
+
+    // 2.2 Option B Leaf Co-occurrence Escape dashed arcs (zero dead-end clicks)
+    if (S.mode === "optB" && S.optBRings.isLeafEscape) {
+      var cPos = worldToScreen(0, 0);
+      S.optBRings.r2.forEach(function (it) {
+        if (!it.escapeDocs) return;
+        var ep = S.positions[it.neighborId];
+        if (!ep) return;
+        var es = worldToScreen(ep.x, ep.y);
+        ctx.save();
+        ctx.globalAlpha = 0.65 * arrivalAlpha;
+        ctx.strokeStyle = proto;
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        ctx.moveTo(cPos.x, cPos.y);
+        ctx.lineTo(es.x, es.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        if (labelsSettled) {
+          var mx = (cPos.x + es.x) / 2, my = (cPos.y + es.y) / 2;
+          var lbl = "공유 문서 " + it.escapeDocs.length + "건";
+          ctx.font = "600 12px system-ui, sans-serif";
+          var tw = ctx.measureText(lbl).width;
+          ctx.fillStyle = bg;
+          ctx.fillRect(mx - tw / 2 - 4, my - 9, tw + 8, 17);
+          ctx.fillStyle = proto;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(lbl, mx, my);
+        }
+        ctx.restore();
+      });
+    }
+
+    // 2.5 Two-hop preview dashed guide
+    if (S.previewTwoHopId && S.selectedId && nodeMap[S.previewTwoHopId] && nodeMap[S.selectedId]) {
+      var sn = sharedNeighborsBetween(S.selectedId, S.previewTwoHopId, false);
+      var sa = worldToScreen(S.positions[S.selectedId].x, S.positions[S.selectedId].y);
+      var sb = worldToScreen(S.positions[S.previewTwoHopId].x, S.positions[S.previewTwoHopId].y);
+      ctx.save();
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(sa.x, sa.y);
+      ctx.lineTo(sb.x, sb.y);
+      ctx.stroke();
+      sn.forEach(function (midId) {
+        var sm = worldToScreen(S.positions[midId].x, S.positions[midId].y);
+        ctx.beginPath();
+        ctx.arc(sm.x, sm.y, nodeRadius(nodeMap[midId]) * sm.sc + 6, 0, Math.PI * 2);
+        ctx.stroke();
+      });
+      ctx.restore();
+    }
+
+    // 3. Nodes (HD12: strictly TYPE_COLORS) + priority-sorted collision-free labels
+    var labelQueue = [];
+
+    NODES.forEach(function (n) {
+      if (!isNodeVisible(n)) return;
+      var p = S.positions[n.id];
+      var scr = worldToScreen(p.x, p.y);
+      var r = nodeRadius(n) * Math.max(0.72, Math.min(1.25, scr.sc));
+      var col = TYPE_COLORS[n.type] || "#656d76";
+
+      var alpha = 1;
+      var isSel = n.id === S.selectedId || (S.mode === "optB" && n.id === S.focusCenterId);
+      var isHov = n.id === S.hoveredId;
+      var isTrail = S.mode === "optA" && trailNodeSet.has(n.id);
+      var isPathNode = S.mode === "optC" && activePathNodes.has(n.id);
+      var isAnchor = S.mode === "optC" && (n.id === S.anchorA || n.id === S.anchorB);
+
+      if (S.mode === "asis" && focusId) {
+        alpha = focusNeighbors.has(n.id) ? 1 : 0.12;
+      } else if (S.mode === "optA") {
+        // Resting floor never drops to blackout 0.04 on landmarks
+        if (S.trail.length >= 2) {
+          alpha = (isTrail || focusNeighbors.has(n.id)) ? 1 : 0.30;
+        } else if (S.activeUnitId) {
+          var inAct = S.surface === "theme" ? n.kb === S.activeUnitId : n.unit === S.activeUnitId;
+          alpha = (inAct || focusNeighbors.has(n.id)) ? 1 : 0.24;
+        } else if (focusId) {
+          alpha = focusNeighbors.has(n.id) ? 1 : 0.40;
+        }
+      } else if (S.mode === "optC" && activePathNodes.size) {
+        alpha = (isPathNode || isAnchor || isHov) ? 1 : 0.36;
+      }
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+
+      // Single anchor ring pulse micro-motion on Trail commit
+      if (!reducedMotion && S.trailPulse && S.trailPulse.nodeId === n.id) {
+        var rp = Math.min(1, (nowMs - S.trailPulse.startMs) / 260);
+        if (rp < 1) {
+          ctx.beginPath();
+          ctx.arc(scr.x, scr.y, r + 4 + (1 - rp) * 7, 0, Math.PI * 2);
+          ctx.strokeStyle = accent;
+          ctx.lineWidth = 2.4 * (1 - rp * 0.6);
+          ctx.stroke();
+        }
+      }
+
+      // Outer halo for selected, trail, anchor, hovered, or 2-hop preview
+      if (isSel || isHov || isTrail || isAnchor || n.id === S.previewTwoHopId) {
+        ctx.beginPath();
+        ctx.arc(scr.x, scr.y, r + 4.5, 0, Math.PI * 2);
+        ctx.strokeStyle = isSel || isTrail || isAnchor ? accent : fg;
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+      }
+
+      // Hub nodes (degree >= 5) draw rounded square like ClaireGraph, others circle
+      ctx.fillStyle = col;
+      ctx.strokeStyle = bg;
+      ctx.lineWidth = 1.6;
+      if (n.degree >= 5) {
+        var sq = r * 1.75;
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(scr.x - sq / 2, scr.y - sq / 2, sq, sq, 3);
+        else ctx.rect(scr.x - sq / 2, scr.y - sq / 2, sq, sq);
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        ctx.beginPath();
+        ctx.arc(scr.x, scr.y, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Queue label by astronomical prominence + semantic zoom LOD
+      var prio = 0;
+      if (isSel || isHov || isAnchor) prio = 100;
+      else if (isTrail || isPathNode) prio = 85;
+      else if (S.mode === "optB" && (S.targetPositions[n.id] || {}).ring === 1) prio = 80;
+      else if (n.degree >= 5 || n.isBridgeHub) prio = 60 + n.magnitude;
+      else if (lod.showLeafLabels || S.mode === "optB" || S.mode === "optC") prio = 20 + n.magnitude;
+      else if (lod.id === "constellation" && n.magnitude >= 4.2) prio = 35 + n.magnitude;
+
+      if (prio > 0 && alpha > 0.22 && labelsSettled) {
+        labelQueue.push({
+          n: n, x: scr.x, y: scr.y, r: r, alpha: alpha,
+          emph: isSel || isTrail || isAnchor, prio: prio
+        });
+      }
+    });
+
+    // 4. Label Layer (collision-free multi-line wrapped >= 12px)
+    labelQueue.sort(function (a, b) { return b.prio - a.prio; });
+    var placedBoxes = [];
+    labelQueue.forEach(function (it) {
+      ctx.save();
+      ctx.font = (it.emph ? "700 " : "500 ") + "12px system-ui, sans-serif";
+      var maxW = it.emph ? 136 : 108;
+      var lines = wrapLabel(it.n.label, maxW, 2);
+      var lineH = 14;
+      var boxW = 0;
+      lines.forEach(function (ln) {
+        var w = ctx.measureText(ln).width;
+        if (w > boxW) boxW = w;
+      });
+      var boxH = lines.length * lineH + 2;
+      var bx = it.x - boxW / 2 - 3;
+      var by = it.y + it.r + 4;
+      var rect = { x: bx, y: by, w: boxW + 6, h: boxH };
+
+      var collides = false;
+      if (it.prio < 80) {
+        for (var i = 0; i < placedBoxes.length; i++) {
+          if (boxesOverlap(rect, placedBoxes[i])) { collides = true; break; }
+        }
+      }
+      if (!collides) {
+        placedBoxes.push(rect);
+        ctx.globalAlpha = Math.min(0.88, it.alpha);
+        ctx.fillStyle = bg;
+        ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+        ctx.globalAlpha = it.alpha;
+        ctx.fillStyle = it.emph ? accent : fg;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+        lines.forEach(function (ln, idx) {
+          ctx.fillText(ln, it.x, by + 1 + idx * lineH);
+        });
+      }
+      ctx.restore();
+    });
+  }
+
+  function stepAnimation(ts) {
+    animTime = ts * 0.001;
+
+    if (S.targetCam) {
+      if (reducedMotion) {
+        S.cam.x = S.targetCam.x; S.cam.y = S.targetCam.y; S.cam.scale = S.targetCam.scale;
+        S.targetCam = null;
+      } else {
+        S.cam.x += (S.targetCam.x - S.cam.x) * 0.2;
+        S.cam.y += (S.targetCam.y - S.cam.y) * 0.2;
+        S.cam.scale += (S.targetCam.scale - S.cam.scale) * 0.2;
+        if (Math.hypot(S.targetCam.x - S.cam.x, S.targetCam.y - S.cam.y) < 0.8 && Math.abs(S.targetCam.scale - S.cam.scale) < 0.005) {
+          S.cam.x = S.targetCam.x; S.cam.y = S.targetCam.y; S.cam.scale = S.targetCam.scale;
+          S.targetCam = null;
+        }
+      }
+    }
+
+    if (S.transition.active) {
+      var dur = S.transition.duration;
+      var rawT = dur > 0 ? Math.min(1, (ts - S.transition.startMs) / dur) : 1;
+      // Stage 2 spatial glide window: 0.08..0.90 of total duration
+      var glideRaw = rawT <= 0.08 ? 0 : (rawT >= 0.90 ? 1 : (rawT - 0.08) / 0.82);
+      var glideT = easeOutCubic(glideRaw);
+
+      NODES.forEach(function (n) {
+        var cur = S.positions[n.id];
+        var f = S.transition.fromPos[n.id];
+        var tgt = S.targetPositions[n.id];
+        if (!cur || !f || !tgt) return;
+
+        if (S.transition.kind === "pivot" && dur > 0 && (Math.hypot(f.x, f.y) > 12) && (Math.hypot(tgt.x, tgt.y) > 12)) {
+          // Polar arc deflection around center anchor so nodes never collide through center
+          var r0 = Math.hypot(f.x, f.y), a0 = Math.atan2(f.y, f.x);
+          var r1 = Math.hypot(tgt.x, tgt.y), a1 = Math.atan2(tgt.y, tgt.x);
+          var da = Math.atan2(Math.sin(a1 - a0), Math.cos(a1 - a0));
+          var deflect = Math.abs(da) > 1.0 ? Math.sin(glideT * Math.PI) * Math.max(r0, r1) * 0.11 : 0;
+          var r = r0 + (r1 - r0) * glideT + deflect;
+          var a = a0 + da * glideT;
+          cur.x = Math.cos(a) * r;
+          cur.y = Math.sin(a) * r;
+        } else {
+          cur.x = f.x + (tgt.x - f.x) * glideT;
+          cur.y = f.y + (tgt.y - f.y) * glideT;
+        }
+      });
+
+      if (rawT >= 1) {
+        NODES.forEach(function (n) {
+          var tgt = S.targetPositions[n.id];
+          if (tgt) { S.positions[n.id].x = tgt.x; S.positions[n.id].y = tgt.y; }
+        });
+        S.transition.active = false;
+      }
+    }
+
+    drawFrame(ts);
+    requestAnimationFrame(stepAnimation);
+  }
+
+  function hitNodeAt(sx, sy) {
+    var best = null, bestDist = Infinity;
+    NODES.forEach(function (n) {
+      if (!isNodeVisible(n)) return;
+      var p = S.positions[n.id];
+      var scr = worldToScreen(p.x, p.y);
+      var r = nodeRadius(n) * Math.max(0.72, Math.min(1.25, scr.sc)) + 6;
+      var d = Math.hypot(sx - scr.x, sy - scr.y);
+      if (d <= r && d < bestDist) {
+        best = n;
+        bestDist = d;
+      }
+    });
+    return best;
+  }
+
+  function hitBridgeAt(sx, sy) {
+    for (var i = 0; i < renderedBridgeHitAreas.length; i++) {
+      var b = renderedBridgeHitAreas[i];
+      if (Math.hypot(sx - b.x, sy - b.y) <= 13) return b.edge;
+    }
+    return null;
+  }
+
+  // Canvas pointer interactions
+  canvas.addEventListener("pointerdown", function (ev) {
+    dragging = true;
+    dragMoved = false;
+    S.targetCam = null;
+    dragLast = { x: ev.clientX, y: ev.clientY };
+  });
+
+  window.addEventListener("pointermove", function (ev) {
+    var rect = canvas.getBoundingClientRect();
+    var sx = ev.clientX - rect.left;
+    var sy = ev.clientY - rect.top;
+    if (dragging) {
+      var dx = ev.clientX - dragLast.x;
+      var dy = ev.clientY - dragLast.y;
+      if (Math.abs(dx) > 2 || Math.abs(dy) > 2) dragMoved = true;
+      var baseScale = Math.min(W / 790, H / 530);
+      var sc = Math.max(0.42, Math.min(1.35, baseScale)) * S.cam.scale;
+      S.cam.x -= dx / sc;
+      S.cam.y -= dy / sc;
+      dragLast = { x: ev.clientX, y: ev.clientY };
+      return;
+    }
+    if (sx < 0 || sy < 0 || sx > rect.width || sy > rect.height) {
+      if (S.hoveredId || S.hoveredBridgeId) {
+        S.hoveredId = null; S.hoveredBridgeId = null;
+        renderTooltip(null);
+      }
+      return;
+    }
+    var hit = hitNodeAt(sx, sy);
+    var br = hit ? null : hitBridgeAt(sx, sy);
+    var nextId = hit ? hit.id : null;
+    var nextBr = br ? br.id : null;
+    if (nextId !== S.hoveredId || nextBr !== S.hoveredBridgeId) {
+      S.hoveredId = nextId;
+      S.hoveredBridgeId = nextBr;
+      canvas.classList.toggle("is-hover", Boolean(hit || br));
+      renderTooltip(hit, sx, sy, br);
+    } else if (hit || br) {
+      renderTooltip(hit, sx, sy, br);
+    }
+  });
+
+  window.addEventListener("pointerup", function (ev) {
+    if (!dragging) return;
+    dragging = false;
+    if (dragMoved) return;
+    var rect = canvas.getBoundingClientRect();
+    var sx = ev.clientX - rect.left;
+    var sy = ev.clientY - rect.top;
+    if (sx < 0 || sy < 0 || sx > rect.width || sy > rect.height) return;
+
+    var hit = hitNodeAt(sx, sy);
+    if (!hit) {
+      var br = hitBridgeAt(sx, sy);
+      if (br) {
+        escalateBridgeToOptionC(br.from, br.to);
+      }
+      return;
+    }
+
+    if (S.mode === "optA" && ev.shiftKey) {
+      appendToTrail(hit.id);
+    } else if (S.mode === "optB") {
+      pivotFocusCenter(hit.id);
+    } else if (S.mode === "optC") {
+      if (S.assignNext === "A" && hit.id !== S.anchorB) {
+        S.anchorA = hit.id;
+        S.assignNext = "B";
+      } else if (hit.id !== S.anchorA) {
+        S.anchorB = hit.id;
+        S.assignNext = "A";
+      }
+      S.activePathIdx = 0;
+      S.selectedId = hit.id;
+      computeTargetPositions("bridge");
+      renderAll();
+    } else {
+      selectNode(hit.id);
+    }
+  });
+
+  canvas.addEventListener("wheel", function (ev) {
+    ev.preventDefault();
+    S.targetCam = null;
+    var factor = ev.deltaY < 0 ? 1.12 : 0.89;
+    S.cam.scale = Math.max(0.48, Math.min(2.2, S.cam.scale * factor));
+  }, { passive: false });
+
+  function renderTooltip(node, sx, sy, bridgeEdge) {
+    var tip = document.getElementById("ws-tooltip");
+    if (!node && !bridgeEdge) { tip.hidden = true; return; }
+    tip.hidden = false;
+    var left = Math.min(W - 290, Math.max(8, sx + 14));
+    var top = Math.min(H - 125, Math.max(8, sy + 14));
+    tip.style.left = left + "px";
+    tip.style.top = top + "px";
+
+    if (bridgeEdge) {
+      var a = nodeMap[bridgeEdge.from], b = nodeMap[bridgeEdge.to];
+      tip.replaceChildren(
+        el("div", { className: "ws-tooltip-head" },
+          svgIcon("link"),
+          el("span", { text: "다중-KB 교차 브리지: " + a.label + " ↔ " + b.label })
+        ),
+        el("div", { className: "ws-tooltip-meta", text: kbMap[a.kb].name + " ↔ " + kbMap[b.kb].name + " · W=" + bridgeEdge.weight.toFixed(1) }),
+        el("div", { className: "ws-tooltip-obs", text: "클릭하면 두 개념을 기준 A/B로 안 C(이중 브리지 보드)로 즉시 승격합니다." })
+      );
+      return;
+    }
+
+    var u = S.surface === "theme" ? kbMap[node.kb] : unitMap[node.unit];
+    tip.replaceChildren(
+      el("div", { className: "ws-tooltip-head" },
+        el("span", { className: "ws-leg-dot", style: "background:" + TYPE_COLORS[node.type] }),
+        el("span", { text: node.label }),
+        el("span", { className: "ws-pill", text: node.type }),
+        node.isBridgeHub ? el("span", { className: "ws-pill acc", text: "브리지 P=" + node.participation }) : null
+      ),
+      el("div", { className: "ws-tooltip-meta", text: u.name + " · 연결 " + node.degree + " · 문서 " + node.docs.length + " · 밝기 M=" + node.magnitude.toFixed(1) }),
+      el("div", { className: "ws-tooltip-obs", text: node.obs })
+    );
+  }
+
+  // Actions
+  function selectNode(id) {
+    S.selectedId = id;
+    S.activeUnitId = null;
+    S.previewTwoHopId = null;
+    renderAll();
+  }
+
+  function appendToTrail(id) {
+    if (!id || !nodeMap[id]) return;
+    var prevId = S.trail.length ? S.trail[S.trail.length - 1] : null;
+    if (prevId !== id) {
+      S.trail.push(id);
+      S.trailPulse = { nodeId: id, fromId: prevId, startMs: performance.now(), duration: 240 };
+      // Pan camera ONLY if newly added trail node sits outside central 65% viewport safe zone
+      var pos = S.positions[id];
+      if (pos) {
+        var scr = worldToScreen(pos.x, pos.y);
+        if (scr.x < W * 0.175 || scr.x > W * 0.825 || scr.y < H * 0.175 || scr.y > H * 0.825) {
+          S.targetCam = { x: pos.x * 0.55, y: pos.y * 0.55, scale: S.cam.scale };
+        }
+      }
+    }
+    S.selectedId = id;
+    S.activeUnitId = null;
+    renderAll();
+  }
+
+  function pivotFocusCenter(id) {
+    if (!id || !nodeMap[id]) return;
+    S.focusCenterId = id;
+    S.selectedId = id;
+    var idx = S.focusHistory.indexOf(id);
+    if (idx !== -1) S.focusHistory = S.focusHistory.slice(0, idx + 1);
+    else S.focusHistory.push(id);
+    S.targetCam = { x: 0, y: 0, scale: 0.96 };
+    computeTargetPositions("pivot");
+    renderAll();
+  }
+
+  function returnToMapOptionA(keepTrail) {
+    S.mode = "optA";
+    if (keepTrail && S.focusHistory.length) {
+      S.trail = S.focusHistory.slice();
+    }
+    S.selectedId = S.focusCenterId || S.selectedId;
+    S.targetCam = { x: 0, y: 0, scale: 0.94 };
+    computeTargetPositions("morph");
+    renderAll();
+  }
+
+  function escalateBridgeToOptionC(aId, bId) {
+    S.mode = "optC";
+    S.anchorA = aId;
+    S.anchorB = bId;
+    S.activePathIdx = 0;
+    S.selectedId = aId;
+    S.targetCam = { x: 0, y: 0, scale: 0.96 };
+    computeTargetPositions("bridge");
+    renderAll();
+  }
+
+  function sendPathToTrail(pathObj) {
+    S.trail = pathObj.nodes.slice();
+    S.selectedId = pathObj.nodes[pathObj.nodes.length - 1];
+    S.mode = "optA";
+    S.targetCam = { x: 0, y: 0, scale: 0.94 };
+    computeTargetPositions("morph");
+    renderAll();
+  }
+
+  function addTrailToSynth() {
+    if (!S.trail.length && S.selectedId) S.synthSet.add(S.selectedId);
+    S.trail.forEach(function (id) { S.synthSet.add(id); });
+    renderAll();
+  }
+
+  function applySurface(surfaceId) {
+    S.surface = surfaceId;
+    S.previewTwoHopId = null;
+    S.activeUnitId = null;
+    S.hoveredBridgeId = null;
+
+    if (surfaceId === "personal") {
+      S.mode = "optA";
+      S.filterTier = "balanced";
+      S.showHulls = true;
+      S.selectedId = "prompt_cache";
+      S.trail = ["kv_cache", "prompt_cache"];
+      S.targetCam = { x: 0, y: 0, scale: 0.94 };
+    } else if (surfaceId === "shared") {
+      S.mode = "optA";
+      S.filterTier = "core";
+      S.showHulls = true;
+      S.selectedId = "lora";
+      S.trail = ["fp8_quant", "lora"];
+      S.targetCam = { x: 0, y: 0, scale: 0.94 };
+    } else if (surfaceId === "theme") {
+      S.mode = "optA";
+      S.filterTier = "balanced";
+      S.showHulls = true;
+      S.selectedId = null;
+      S.trail = [];
+      S.targetCam = { x: 0, y: 0, scale: 0.88 };
+    } else if (surfaceId === "entity_link") {
+      S.mode = "optB";
+      S.filterTier = "all";
+      S.focusCenterId = "kv_cache";
+      S.selectedId = "kv_cache";
+      S.focusHistory = ["kv_cache"];
+      S.targetCam = { x: 0, y: 0, scale: 0.96 };
+    } else if (surfaceId === "path_compare") {
+      S.mode = "optC";
+      S.filterTier = "all";
+      S.anchorA = "flash_attn";
+      S.anchorB = "graphrag";
+      S.activePathIdx = 0;
+      S.selectedId = "flash_attn";
+      S.targetCam = { x: 0, y: 0, scale: 0.96 };
+    }
+    computeTargetPositions(S.mode === "optB" ? "pivot" : (S.mode === "optC" ? "bridge" : "morph"));
+    renderAll();
+  }
+
+  // UI Rendering
+  function renderBanner() {
+    var box = document.getElementById("pt-banner");
+    var surfMeta = {
+      personal: { label: "진입: 개인 KB", rec: true, note: "다중 단위 성도 + 균형 Disparity 골격(소규모 단위 보호) + 하단 사고 사슬" },
+      shared: { label: "진입: 공유 KB (핵심 골격)", rec: true, note: "고근거 핵심 골격 우선 노출 + 모순 그룹(cg-01·cg-02) 결정론적 배지 확인" },
+      theme: { label: "진입: 테마 다중-KB", rec: false, note: "분리된 3개 KB 경계 + 교차-KB 브리지 시선(브리지 클릭 시 안 C 자동 승격)" },
+      entity_link: { label: "진입: 허브·엔티티 링크 (안 B 자동)", rec: false, note: "고차수 허브(/entity/{token} · 단일 스타 KB)에서 안 B 즉시 진입 + 원클릭 안 A 복귀" },
+      path_compare: { label: "진입: 경로·개념 비교 (안 C 자동)", rec: false, note: "두 앵커 명시 시 허브-감쇠 Top-3 대안 경로 + 공유 매개·문서 비교" }
+    }[S.surface];
+
+    var modeLabel = {
+      asis: "AS-IS 현재",
+      optA: "안 A · 단위 지도 + 사슬",
+      optB: "안 B · 초점 동심원 (Top-6)",
+      optC: "안 C · 이중 브리지 보드"
+    }[S.mode];
+
+    box.replaceChildren(
+      el("div", { className: "pt-banner-text" },
+        el("b", { text: modeLabel + " — " }),
+        el("span", { text: surfMeta.note })
+      ),
+      el("div", { className: "pt-banner-badges" },
+        el("span", { className: "pt-badge" + (surfMeta.rec ? " rec" : ""), text: surfMeta.label }),
+        S.surface === "shared" ? el("span", { className: "pt-badge warn", text: "모순 그룹 2건 탐지 (HD12 엣지 무색상)" }) : null
+      )
+    );
+  }
+
+  function renderFilterBar() {
+    var seg = document.getElementById("seg-filter");
+    var grpHulls = document.getElementById("grp-hulls");
+    grpHulls.hidden = S.mode !== "optA";
+    var opts = S.mode === "asis"
+      ? [{ v: "deg5", l: "연결 ≥ 5" }, { v: "deg2", l: "연결 ≥ 2" }, { v: "deg0", l: "전체" }]
+      : [{ v: "all", l: "전체" }, { v: "balanced", l: "균형 골격 (Disparity)" }, { v: "core", l: "핵심 골격 (Top W)" }];
+    var cur = S.mode === "asis" ? S.filterAsIs : S.filterTier;
+    seg.replaceChildren.apply(seg, opts.map(function (o) {
+      return el("button", {
+        type: "button",
+        "aria-pressed": cur === o.v ? "true" : "false",
+        text: o.l,
+        onclick: function () {
+          // Astronomy Coordinate Freeze: filter toggles visibility/alpha ONLY without reshuffling (homeX, homeY)!
+          if (S.mode === "asis") S.filterAsIs = o.v;
+          else S.filterTier = o.v;
+          renderAll();
+        }
+      });
+    }));
+  }
+
+  function renderLegend() {
+    var box = document.getElementById("ws-legend");
+    var left = el("div", { className: "ws-legend-items" },
+      Object.keys(TYPE_COLORS).map(function (t) {
+        return el("span", { className: "ws-leg-item" },
+          el("span", { className: "ws-leg-dot", style: "background:" + TYPE_COLORS[t] }),
+          el("span", { text: t })
+        );
+      })
+    );
+    var right = el("div", { className: "ws-legend-items" },
+      el("span", { className: "ws-leg-item" }, el("span", { className: "ws-leg-line" }), el("span", { text: "단언 사실" })),
+      el("span", { className: "ws-leg-item" }, el("span", { className: "ws-leg-line dashed" }), el("span", { text: "규칙 추론·2-hop" })),
+      S.mode !== "asis" ? el("span", { className: "ws-leg-item" }, el("span", { className: "ws-leg-line thick" }), el("span", { text: "복합 강결합 W(u,v)" })) : null
+    );
+    box.replaceChildren(left, right);
+  }
+
+  function renderLodBar() {
+    var bar = document.getElementById("ws-lod-bar");
+    bar.hidden = S.mode === "optB" || S.mode === "optC";
+    if (bar.hidden) return;
+    var lod = getLodInfo(S.cam.scale);
+    var presets = [
+      { id: "allsky", label: "전천 0.62×", sc: 0.62 },
+      { id: "constellation", label: "별자리 0.88×", sc: 0.88 },
+      { id: "starsystem", label: "항성계 1.18×", sc: 1.18 }
+    ];
+    bar.replaceChildren(
+      el("span", { className: "pt-group-lbl", text: "LOD (" + S.cam.scale.toFixed(2) + "×):" }),
+      presets.map(function (p) {
+        return el("button", {
+          type: "button", className: "ws-lod-btn",
+          "aria-pressed": lod.id === p.id ? "true" : "false",
+          text: p.label,
+          onclick: function () {
+            S.targetCam = { x: S.cam.x, y: S.cam.y, scale: p.sc };
+          }
+        });
+      })
+    );
+  }
+
+  function renderStageChrome() {
+    var visNodes = NODES.filter(isNodeVisible).length;
+    var visEdges = EDGES.filter(isEdgeVisible).length;
+    var status = document.getElementById("ws-stage-status");
+    var lod = getLodInfo(S.cam.scale);
+
+    status.replaceChildren(
+      el("span", { text: "엔티티 " + visNodes + "/" + NODES.length + " · 관계 " + visEdges + "/" + EDGES.length }),
+      el("span", { id: "ws-lod-pill", className: "ws-pill", text: "시맨틱 줌: " + lod.name + " (" + S.cam.scale.toFixed(2) + "×)" }),
+      S.mode === "optA" && S.surface !== "theme" ? el("span", { className: "ws-pill acc", text: "Shift+클릭: 사슬 추가" }) : null,
+      S.mode === "optA" && S.surface === "theme" ? el("span", { className: "ws-pill acc", text: "곡선 브리지 원점 클릭 → 안 C 비교" }) : null
+    );
+
+    var act = document.getElementById("ws-stage-actions");
+    act.replaceChildren(
+      S.mode === "optB" ? el("button", {
+        type: "button", className: "ws-btn acc",
+        onclick: function () { returnToMapOptionA(false); }
+      }, svgIcon("arrowLeft"), el("span", { text: "전체 지도로 복귀 (안 A)" })) : null,
+      S.mode === "optB" ? el("button", {
+        type: "button", className: "ws-btn pri",
+        onclick: function () { returnToMapOptionA(true); }
+      }, svgIcon("plus"), el("span", { text: "사슬로 승격 (" + S.focusHistory.length + ")" })) : null,
+      S.mode === "optA" ? el("button", {
+        type: "button", className: "ws-btn",
+        title: "차수 1 말단 노드 클릭 시 막다른 길 없는 공유 문서 탈출 시연",
+        onclick: function () { selectNode("kv_offload"); }
+      }, svgIcon("compass"), el("span", { text: "말단 노드 시험 (deg=1)" })) : null,
+      S.mode === "optA" && S.selectedId ? el("button", {
+        type: "button", className: "ws-btn acc",
+        onclick: function () { appendToTrail(S.selectedId); }
+      }, svgIcon("plus"), el("span", { text: "사슬에 연결" })) : null,
+      S.selectedId && S.mode !== "optC" && S.mode !== "optB" ? el("button", {
+        type: "button", className: "ws-btn",
+        onclick: function () { S.selectedId = null; S.activeUnitId = null; S.previewTwoHopId = null; renderAll(); }
+      }, el("span", { text: "선택 해제" })) : null
+    );
+
+    // Breadcrumb for Option B
+    var bc = document.getElementById("ws-breadcrumb");
+    bc.hidden = S.mode !== "optB";
+    if (!bc.hidden) {
+      var children = [el("span", { className: "pt-group-lbl", text: "초점 이동:" })];
+      S.focusHistory.forEach(function (id, idx) {
+        if (idx > 0) children.push(el("span", { text: "›", style: "color:var(--muted)" }));
+        children.push(el("button", {
+          type: "button", className: "ws-crumb-btn",
+          "aria-current": id === S.focusCenterId ? "step" : "false",
+          text: nodeMap[id].label,
+          onclick: function () { pivotFocusCenter(id); }
+        }));
+      });
+      bc.replaceChildren.apply(bc, children);
+    }
+
+    // Pair bar for Option C
+    var pb = document.getElementById("ws-pair-bar");
+    pb.hidden = S.mode !== "optC";
+    if (!pb.hidden) {
+      var presets = [
+        { a: "flash_attn", b: "graphrag", l: "FlashAttention ↔ GraphRAG" },
+        { a: "kv_cache", b: "entity_res", l: "KV Cache ↔ Entity Resolution" },
+        { a: "vllm", b: "mcp", l: "vLLM ↔ MCP" }
+      ];
+      pb.replaceChildren(
+        el("div", { className: "ws-pair-presets" },
+          el("span", { className: "pt-group-lbl", text: "빠른 쌍:" }),
+          presets.map(function (pr) {
+            return el("button", {
+              type: "button", className: "ws-btn",
+              "aria-pressed": (S.anchorA === pr.a && S.anchorB === pr.b) ? "true" : "false",
+              text: pr.l,
+              onclick: function () {
+                S.anchorA = pr.a; S.anchorB = pr.b; S.activePathIdx = 0; S.selectedId = pr.a;
+                computeTargetPositions("bridge"); renderAll();
+              }
+            });
+          })
+        ),
+        el("div", { className: "ws-pair-presets" },
+          el("span", { className: "ws-pill", text: "다음 클릭 지정: 기준 " + S.assignNext }),
+          el("button", {
+            type: "button", className: "ws-btn acc",
+            onclick: function () { returnToMapOptionA(false); }
+          }, svgIcon("arrowLeft"), el("span", { text: "지도로 복귀 (안 A)" }))
+        )
+      );
+    }
+
+    // Floating Thought Trail Bar for Option A
+    var tb = document.getElementById("ws-trail-bar");
+    tb.hidden = S.mode !== "optA";
+    if (!tb.hidden) {
+      var steps = [];
+      if (!S.trail.length) {
+        steps.push(el("span", { className: "ws-card-sub", text: "사고 사슬이 비어 있습니다. 노드를 선택한 뒤 '+ 사슬에 연결' 또는 Shift+클릭으로 생각을 이어 보세요." }));
+      } else {
+        S.trail.forEach(function (nid, idx) {
+          if (idx > 0) {
+            var prevId = S.trail[idx - 1];
+            var linkEdge = EDGES.find(function (e) {
+              return (e.from === prevId && e.to === nid) || (e.from === nid && e.to === prevId);
+            });
+            var linkTxt = linkEdge ? (linkEdge.label + " · W" + linkEdge.weight.toFixed(1)) : ("공유 문서 " + sharedDocsBetween(prevId, nid).length);
+            steps.push(el("span", { className: "ws-trail-edge" }, svgIcon("arrowRight"), el("span", { text: linkTxt })));
+          }
+          steps.push(el("button", {
+            type: "button", className: "ws-trail-node",
+            "aria-current": nid === S.selectedId ? "true" : "false",
+            onclick: function () { selectNode(nid); }
+          },
+            el("span", { className: "ws-leg-dot", style: "background:" + TYPE_COLORS[nodeMap[nid].type] }),
+            el("span", { text: nodeMap[nid].label })
+          ));
+        });
+      }
+      tb.replaceChildren(
+        el("div", { className: "ws-trail-steps" }, steps),
+        el("div", { className: "ws-trail-actions" },
+          S.trail.length ? el("button", {
+            type: "button", className: "ws-btn pri",
+            onclick: addTrailToSynth
+          }, svgIcon("plus"), el("span", { text: "종합 수집에 담기 (" + S.trail.length + ")" })) : null,
+          S.trail.length ? el("button", {
+            type: "button", className: "ws-btn",
+            onclick: function () { S.trail = []; renderAll(); }
+          }, svgIcon("close"), el("span", { text: "초기화" })) : null
+        )
+      );
+    }
+    renderLodBar();
+  }
+
+  function renderSynthStrip() {
+    var box = document.getElementById("ws-synth-strip");
+    if (!S.synthSet.size || S.mode === "asis") { box.hidden = true; return; }
+    box.hidden = false;
+    var items = [el("b", { text: "종합 수집 synthSet (" + S.synthSet.size + "):" })];
+    S.synthSet.forEach(function (id) {
+      items.push(el("button", {
+        type: "button", className: "ws-synth-chip",
+        title: "제거",
+        onclick: function () { S.synthSet.delete(id); renderAll(); }
+      }, el("span", { text: nodeMap[id].label }), el("span", { text: "✕", style: "color:var(--muted)" })));
+    });
+    box.replaceChildren.apply(box, items);
+  }
+
+  function neighborRow(item, opts) {
+    var nb = nodeMap[item.neighborId];
+    var e = item.edge;
+    var u = S.surface === "theme" ? kbMap[nb.kb] : unitMap[nb.unit];
+    return el("div", { className: "ws-row" },
+      el("div", { className: "ws-row-main" },
+        el("div", { className: "ws-row-top" },
+          el("span", { className: "ws-leg-dot", style: "background:" + TYPE_COLORS[nb.type] }),
+          el("span", { text: nb.label }),
+          el("span", { className: "ws-pill", text: e.label }),
+          e.inferred ? el("span", { className: "ws-pill proto", text: "추론" }) : el("span", { className: "ws-pill ok", text: "단언" }),
+          e.contradictionGroupId ? el("span", { className: "ws-pill warn", title: e.contradictionNote }, svgIcon("alert"), el("span", { text: "모순 그룹 " + e.contradictionGroupId })) : null
+        ),
+        el("div", { className: "ws-row-chips" },
+          opts.showUnit ? el("span", { className: "ws-pill acc", text: u.name }) : null,
+          el("span", { className: "ws-chip-fact strong", text: "W=" + e.weight.toFixed(1) }),
+          el("span", { className: "ws-chip-fact", text: "근거 문서 " + e.docCount }),
+          el("span", { className: "ws-chip-fact", text: "공유 문서 " + e.sharedDocs }),
+          el("span", { className: "ws-chip-fact", text: "공통 이웃 " + e.sharedNeighbors }),
+          e.multiRel >= 2 ? el("span", { className: "ws-chip-fact", text: "다중 관계 ×" + e.multiRel }) : null
+        ),
+        e.contradictionNote ? el("div", { className: "ws-row-meta", text: e.contradictionNote }) : null
+      ),
+      el("div", { className: "ws-row-actions" },
+        S.mode === "optA" ? el("button", {
+          type: "button", className: "ws-btn acc",
+          title: "사고 사슬에 연결",
+          onclick: function () {
+            if (S.trail.indexOf(opts.baseId) === -1) S.trail.push(opts.baseId);
+            appendToTrail(nb.id);
+          }
+        }, svgIcon("plus"), el("span", { text: "연결" })) : null,
+        el("button", {
+          type: "button", className: "ws-btn",
+          text: S.mode === "optB" ? "중심 이동" : "보기",
+          onclick: function () {
+            if (S.mode === "optB") pivotFocusCenter(nb.id);
+            else selectNode(nb.id);
+          }
+        })
+      )
+    );
+  }
+
+  function renderPanel() {
+    var body = document.getElementById("ws-panel-body");
+    var meta = document.getElementById("ws-panel-meta");
+
+    if (S.mode === "optC") {
+      meta.textContent = "이중 브리지 비교";
+      var paths = findDiversePaths(S.anchorA, S.anchorB, 3);
+      var sn = sharedNeighborsBetween(S.anchorA, S.anchorB, false);
+      var sd = sharedDocsBetween(S.anchorA, S.anchorB);
+
+      var pathCards = paths.length ? paths.map(function (p, idx) {
+        var chain = [];
+        p.nodes.forEach(function (nid, i) {
+          if (i > 0) {
+            var e = p.edges[i - 1];
+            chain.push(el("span", { className: "ws-path-hop", text: "─[" + e.label + (e.inferred ? "·추론" : "") + "]→" }));
+          }
+          chain.push(el("span", { text: nodeMap[nid].label }));
+        });
+        return el("div", { className: "ws-path-card", dataset: { active: S.activePathIdx === idx ? "1" : "0" } },
+          el("div", { className: "ws-card-head" },
+            el("span", { className: "ws-pill acc", text: "경로 " + (idx + 1) + " · " + p.hops + "홉 · 합계 W=" + p.totalWeight }),
+            p.hasInferred ? el("span", { className: "ws-pill proto", text: "추론 포함" }) : el("span", { className: "ws-pill ok", text: "단언 경로" })
+          ),
+          el("div", { className: "ws-path-chain" }, chain),
+          el("div", { className: "ws-row-chips" },
+            el("span", { className: "ws-chip-fact", text: "근거 합 " + p.totalDocs + "건" }),
+            el("span", { className: "ws-chip-fact", text: "최대 매개 차수 " + p.maxMidDeg }),
+            el("span", { className: "ws-chip-fact", text: "허브 감쇠 비용 " + p.cost })
+          ),
+          el("div", { className: "ws-btn-row" },
+            el("button", {
+              type: "button", className: "ws-btn",
+              "aria-pressed": S.activePathIdx === idx ? "true" : "false",
+              text: "캔버스 강조",
+              onclick: function () { S.activePathIdx = idx; renderAll(); }
+            }),
+            el("button", {
+              type: "button", className: "ws-btn acc",
+              onclick: function () { sendPathToTrail(p); }
+            }, svgIcon("arrowRight"), el("span", { text: "사슬로 보내기" }))
+          )
+        );
+      }) : [el("p", { className: "ws-card-sub", text: "4홉 이내 결정론적 경로가 없습니다. 아래 공유 근거 문서나 인접 브리지 경계를 확인하세요." })];
+
+      body.replaceChildren(
+        el("div", { className: "ws-card" },
+          el("div", { className: "ws-card-head" },
+            el("h3", { className: "ws-card-title" }, svgIcon("link"), el("span", { text: "허브-감쇠 다양성 경로 (" + paths.length + ")" })),
+            el("span", { className: "ws-card-sub", text: nodeMap[S.anchorA].label + " ↔ " + nodeMap[S.anchorB].label })
+          ),
+          el("div", { className: "ws-list" }, pathCards)
+        ),
+        el("div", { className: "ws-card" },
+          el("div", { className: "ws-card-head" },
+            el("h3", { className: "ws-card-title", text: "공유 매개 엔티티 (" + sn.length + ")" })
+          ),
+          sn.length ? el("div", { className: "ws-btn-row" }, sn.map(function (nid) {
+            return el("button", {
+              type: "button", className: "ws-btn",
+              text: nodeMap[nid].label + " (동심원 보기)",
+              onclick: function () { S.mode = "optB"; pivotFocusCenter(nid); }
+            });
+          })) : el("p", { className: "ws-card-sub", text: "직접 1-hop을 동시에 잇는 공통 엔티티는 없으며, 2홉 이상 대안 브리지 경로로 연결됩니다." })
+        ),
+        el("div", { className: "ws-card" },
+          el("div", { className: "ws-card-head" },
+            el("h3", { className: "ws-card-title" }, svgIcon("doc"), el("span", { text: "공유 근거 문서 (" + sd.length + ")" }))
+          ),
+          sd.length ? el("div", { className: "ws-list" }, sd.map(function (did) {
+            var d = DOCS[did];
+            return el("div", { className: "ws-doc-row shared" },
+              el("div", { className: "ws-doc-title", text: d.title }),
+              el("div", { className: "ws-doc-meta", text: d.date + " · " + d.summary })
+            );
+          })) : el("p", { className: "ws-card-sub", text: "두 엔티티가 단일 문서에 직접 동시 등장하지는 않습니다. 경로별 브리지 문서를 따라가세요." })
+        )
+      );
+      return;
+    }
+
+    var targetId = S.mode === "optB" ? S.focusCenterId : S.selectedId;
+    if (!targetId || !nodeMap[targetId]) {
+      if (S.mode === "asis") {
+        meta.textContent = "지식 맵";
+        var byDeg = NODES.slice().sort(function (a, b) { return b.degree - a.degree; }).slice(0, 6);
+        var byDocs = NODES.slice().sort(function (a, b) { return b.docs.length - a.docs.length; }).slice(0, 6);
+        body.replaceChildren(
+          el("div", { className: "ws-card" },
+            el("h3", { className: "ws-card-title", text: "허브 (연결 수 순)" }),
+            el("div", { className: "ws-list" }, byDeg.map(function (n) {
+              return el("button", { type: "button", className: "ws-row", onclick: function () { selectNode(n.id); } },
+                el("div", { className: "ws-row-top" }, el("span", { className: "ws-leg-dot", style: "background:" + TYPE_COLORS[n.type] }), el("span", { text: n.label })),
+                el("span", { className: "ws-pill", text: "연결 " + n.degree })
+              );
+            }))
+          ),
+          el("div", { className: "ws-card" },
+            el("h3", { className: "ws-card-title", text: "브리지 (다수 문서 등장)" }),
+            el("div", { className: "ws-list" }, byDocs.map(function (n) {
+              return el("button", { type: "button", className: "ws-row", onclick: function () { selectNode(n.id); } },
+                el("div", { className: "ws-row-top" }, el("span", { className: "ws-leg-dot", style: "background:" + TYPE_COLORS[n.type] }), el("span", { text: n.label })),
+                el("span", { className: "ws-pill", text: "문서 " + n.docs.length })
+              );
+            }))
+          )
+        );
+        return;
+      }
+
+      // Theme Multi-KB overview
+      if (S.surface === "theme") {
+        meta.textContent = "테마 다중-KB 지도";
+        var interKbBridges = EDGES.filter(function (e) { return e.isInterKb && !e.inferred; }).sort(function (a, b) { return b.weight - a.weight; }).slice(0, 6);
+        body.replaceChildren(
+          el("div", { className: "ws-card" },
+            el("div", { className: "ws-card-head" },
+              el("h3", { className: "ws-card-title" }, svgIcon("layers"), el("span", { text: "소속 지식 베이스 (3개 분리 군집)" })),
+              S.activeUnitId ? el("button", { type: "button", className: "ws-btn", text: "전체 보기", onclick: function () { S.activeUnitId = null; renderAll(); } }) : null
+            ),
+            el("div", { className: "ws-list" }, THEME_KBS.map(function (kb) {
+              var members = NODES.filter(function (n) { return n.kb === kb.id; });
+              var crossCnt = EDGES.filter(function (e) { return e.isInterKb && (nodeMap[e.from].kb === kb.id || nodeMap[e.to].kb === kb.id); }).length;
+              return el("button", {
+                type: "button", className: "ws-row",
+                "aria-current": S.activeUnitId === kb.id ? "true" : "false",
+                onclick: function () { S.activeUnitId = S.activeUnitId === kb.id ? null : kb.id; renderAll(); }
+              },
+                el("div", { className: "ws-row-main" },
+                  el("div", { className: "ws-row-top" }, el("span", { text: kb.name })),
+                  el("div", { className: "ws-row-meta", text: "엔티티 " + members.length + " · KB 교차 브리지 " + crossCnt })
+                )
+              );
+            }))
+          ),
+          el("div", { className: "ws-card" },
+            el("div", { className: "ws-card-head" },
+              el("h3", { className: "ws-card-title" }, svgIcon("link"), el("span", { text: "승격된 KB 교차 브리지 (안 C 연결)" }))
+            ),
+            el("div", { className: "ws-list" }, interKbBridges.map(function (e) {
+              var a = nodeMap[e.from], b = nodeMap[e.to];
+              return el("div", {
+                className: "ws-row",
+                onmouseenter: function () { S.hoveredBridgeId = e.id; },
+                onmouseleave: function () { S.hoveredBridgeId = null; }
+              },
+                el("div", { className: "ws-row-main" },
+                  el("div", { className: "ws-row-top" },
+                    el("span", { text: a.label + " ↔ " + b.label }),
+                    el("span", { className: "ws-pill", text: e.label })
+                  ),
+                  el("div", { className: "ws-row-chips" },
+                    el("span", { className: "ws-chip-fact strong", text: "W=" + e.weight.toFixed(1) }),
+                    el("span", { className: "ws-chip-fact", text: "근거 " + e.docCount }),
+                    el("span", { className: "ws-chip-fact", text: "공유 문서 " + e.sharedDocs })
+                  )
+                ),
+                el("div", { className: "ws-row-actions" },
+                  el("button", {
+                    type: "button", className: "ws-btn acc",
+                    text: "안 C 비교",
+                    onclick: function () { escalateBridgeToOptionC(e.from, e.to); }
+                  })
+                )
+              );
+            }))
+          )
+        );
+        return;
+      }
+
+      // Option A overview: Unit cards
+      meta.textContent = "사고 단위 지도";
+      body.replaceChildren(
+        el("div", { className: "ws-card" },
+          el("div", { className: "ws-card-head" },
+            el("h3", { className: "ws-card-title" }, svgIcon("layers"), el("span", { text: "사고 단위 (4개 결정론적 군집)" })),
+            S.activeUnitId ? el("button", { type: "button", className: "ws-btn", text: "전체 보기", onclick: function () { S.activeUnitId = null; renderAll(); } }) : null
+          ),
+          el("div", { className: "ws-list" }, UNITS.map(function (u) {
+            var members = NODES.filter(function (n) { return n.unit === u.id; });
+            var coreCount = EDGES.filter(function (e) { return e.tier === "core" && nodeMap[e.from].unit === u.id && nodeMap[e.to].unit === u.id; }).length;
+            var crossCount = EDGES.filter(function (e) { return e.isCross && (nodeMap[e.from].unit === u.id || nodeMap[e.to].unit === u.id); }).length;
+            return el("button", {
+              type: "button", className: "ws-row",
+              "aria-current": S.activeUnitId === u.id ? "true" : "false",
+              onclick: function () { S.activeUnitId = S.activeUnitId === u.id ? null : u.id; renderAll(); }
+            },
+              el("div", { className: "ws-row-main" },
+                el("div", { className: "ws-row-top" }, el("span", { text: u.name })),
+                el("div", { className: "ws-row-meta", text: "엔티티 " + members.length + " · 핵심 골격 " + coreCount + " · 외부 브리지 " + crossCount })
+              )
+            );
+          }))
+        )
+      );
+      return;
+    }
+
+    var node = nodeMap[targetId];
+    var unit = S.surface === "theme" ? kbMap[node.kb] : unitMap[node.unit];
+    meta.textContent = S.mode === "asis" ? "엔티티 상세" : unit.name;
+
+    var headerCard = el("div", { className: "ws-card" },
+      el("div", { className: "ws-node-title-row" },
+        el("h3", { className: "ws-node-name" },
+          el("span", { className: "ws-leg-dot", style: "background:" + TYPE_COLORS[node.type] }),
+          el("span", { text: node.label })
+        ),
+        el("div", { className: "ws-row-chips" },
+          el("span", { className: "ws-pill", text: node.type }),
+          el("span", { className: "ws-pill", text: "차수 " + node.degree }),
+          node.isBridgeHub ? el("span", { className: "ws-pill acc", text: "교차 브리지 P=" + node.participation }) : null
+        )
+      ),
+      el("p", { className: "ws-card-sub", style: "margin:0", text: node.obs }),
+      el("div", { className: "ws-btn-row" },
+        S.mode === "optA" ? el("button", {
+          type: "button", className: "ws-btn acc",
+          onclick: function () { appendToTrail(node.id); }
+        }, svgIcon("plus"), el("span", { text: "사슬에 연결" })) : null,
+        S.mode !== "asis" ? el("button", {
+          type: "button", className: "ws-btn",
+          onclick: function () {
+            if (S.synthSet.has(node.id)) S.synthSet.delete(node.id); else S.synthSet.add(node.id);
+            renderAll();
+          }
+        }, el("span", { text: S.synthSet.has(node.id) ? "종합 수집에서 빼기" : "+ 종합 수집에 담기" })) : null,
+        S.mode === "optA" ? el("button", {
+          type: "button", className: "ws-btn",
+          onclick: function () { S.mode = "optB"; pivotFocusCenter(node.id); }
+        }, svgIcon("target"), el("span", { text: "동심원 렌즈 (안 B)" })) : null,
+        S.mode !== "asis" ? el("button", {
+          type: "button", className: "ws-btn",
+          onclick: function () {
+            var other = node.id === "graphrag" ? "kv_cache" : "graphrag";
+            escalateBridgeToOptionC(node.id, other);
+          }
+        }, svgIcon("link"), el("span", { text: "경로 비교 (안 C)" })) : null
+      )
+    );
+
+    if (S.mode === "asis") {
+      body.replaceChildren(
+        headerCard,
+        el("div", { className: "ws-card" },
+          el("h3", { className: "ws-card-title" }, svgIcon("doc"), el("span", { text: "출처 문서 (" + node.docs.length + ")" })),
+          el("div", { className: "ws-list" }, node.docs.map(function (did) {
+            var d = DOCS[did];
+            return el("div", { className: "ws-doc-row" },
+              el("div", { className: "ws-doc-title", text: d.title }),
+              el("div", { className: "ws-doc-meta", text: d.date + " · " + d.summary })
+            );
+          }))
+        )
+      );
+      return;
+    }
+
+    // Deduplicated neighbors sorted by composite deterministic tie weight W(u,v)
+    var adj = (adjMap[node.id] || []).slice().sort(function (a, b) {
+      return (b.edge.weight - a.edge.weight) || (b.edge.assertedDocs - a.edge.assertedDocs) || (b.edge.sharedDocs - a.edge.sharedDocs);
+    });
+    var sameUnit = adj.filter(function (it) {
+      return S.surface === "theme" ? nodeMap[it.neighborId].kb === node.kb : nodeMap[it.neighborId].unit === node.unit;
+    });
+    var crossUnit = adj.filter(function (it) {
+      return S.surface === "theme" ? nodeMap[it.neighborId].kb !== node.kb : nodeMap[it.neighborId].unit !== node.unit;
+    });
+    var twoHop = getTwoHopSuggestions(node.id);
+    var leafEscapes = node.degree <= 1 ? getCooccurringEscapes(node.id) : [];
+
+    var trailDocCount = {};
+    S.trail.forEach(function (tid) {
+      nodeMap[tid].docs.forEach(function (did) { trailDocCount[did] = (trailDocCount[did] || 0) + 1; });
+    });
+
+    var cards = [headerCard];
+
+    // Zero Dead-End Clicks Escape Card for low-degree / leaf nodes
+    if (leafEscapes.length) {
+      cards.push(
+        el("div", { className: "ws-card" },
+          el("div", { className: "ws-card-head" },
+            el("h3", { className: "ws-card-title" }, svgIcon("compass"), el("span", { text: "막다른 길 방지 · 공유 문서 동시 등장 탈출 (" + leafEscapes.length + ")" })),
+            el("span", { className: "ws-pill ok", text: "deg=1 결정론적 탈출" })
+          ),
+          el("p", { className: "ws-card-sub", style: "margin:0", text: "직접 연결은 1건뿐이지만 동일 출처 문서에 함께 등장한 엔티티로 끊김 없이 사고를 확장할 수 있습니다." }),
+          el("div", { className: "ws-list" }, leafEscapes.map(function (esc) {
+            return el("div", { className: "ws-row" },
+              el("div", { className: "ws-row-main" },
+                el("div", { className: "ws-row-top" },
+                  el("span", { className: "ws-leg-dot", style: "background:" + TYPE_COLORS[esc.node.type] }),
+                  el("span", { text: esc.node.label }),
+                  el("span", { className: "ws-pill acc", text: unitMap[esc.node.unit].name })
+                ),
+                el("div", { className: "ws-row-chips" },
+                  el("span", { className: "ws-chip-fact strong", text: "공유 문서 " + esc.sharedDocs.length + "건 (" + esc.sharedDocs.join(", ") + ")" })
+                )
+              ),
+              el("div", { className: "ws-row-actions" },
+                el("button", {
+                  type: "button", className: "ws-btn",
+                  text: S.mode === "optB" ? "중심 이동" : "이동",
+                  onclick: function () {
+                    if (S.mode === "optB") pivotFocusCenter(esc.node.id);
+                    else selectNode(esc.node.id);
+                  }
+                })
+              )
+            );
+          }))
+        )
+      );
+    }
+
+    cards.push(
+      el("div", { className: "ws-card" },
+        el("div", { className: "ws-card-head" },
+          el("h3", { className: "ws-card-title", text: "1. 같은 단위의 핵심 연결 (" + sameUnit.length + ")" }),
+          el("span", { className: "ws-card-sub", text: "복합 강도 W(u,v) 순" })
+        ),
+        sameUnit.length ? el("div", { className: "ws-list" }, sameUnit.map(function (it) {
+          return neighborRow(it, { baseId: node.id, showUnit: false });
+        })) : el("p", { className: "ws-card-sub", text: "같은 단위의 직접 연결이 없습니다." })
+      ),
+      el("div", { className: "ws-card" },
+        el("div", { className: "ws-card-head" },
+          el("h3", { className: "ws-card-title", text: "2. 다른 단위로 이어지는 브리지 (" + crossUnit.length + ")" })
+        ),
+        crossUnit.length ? el("div", { className: "ws-list" }, crossUnit.map(function (it) {
+          return neighborRow(it, { baseId: node.id, showUnit: true });
+        })) : el("p", { className: "ws-card-sub", text: "외부 단위로 이어지는 직접 브리지가 없습니다. 2-hop 또는 공유 문서 탈출을 이용하세요." })
+      ),
+      el("div", { className: "ws-card" },
+        el("div", { className: "ws-card-head" },
+          el("h3", { className: "ws-card-title" }, svgIcon("spark"), el("span", { text: "3. Adamic-Adar 2-hop 후보 (" + twoHop.length + "/5)" })),
+          el("span", { className: "ws-card-sub", text: "허브 오염 감쇠 적용" })
+        ),
+        twoHop.length ? el("div", { className: "ws-list" }, twoHop.map(function (sug) {
+          return el("div", {
+            className: "ws-row",
+            onmouseenter: function () { S.previewTwoHopId = sug.node.id; },
+            onmouseleave: function () { S.previewTwoHopId = null; }
+          },
+            el("div", { className: "ws-row-main" },
+              el("div", { className: "ws-row-top" },
+                el("span", { className: "ws-leg-dot", style: "background:" + TYPE_COLORS[sug.node.type] }),
+                el("span", { text: sug.node.label }),
+                el("span", { className: "ws-pill acc", text: unitMap[sug.node.unit].name })
+              ),
+              el("div", { className: "ws-row-chips" },
+                el("span", { className: "ws-chip-fact strong", text: "AA=" + sug.aaScore }),
+                el("span", { className: "ws-chip-fact", text: "공유 문서 " + sug.sharedDocs.length }),
+                el("span", { className: "ws-chip-fact", text: "매개: " + (sug.sharedNeighbors.length ? sug.sharedNeighbors.map(function (id) { return nodeMap[id].label; }).join(", ") : "문서 동시 등장") })
+              )
+            ),
+            el("div", { className: "ws-row-actions" },
+              el("button", {
+                type: "button", className: "ws-btn",
+                text: "이동",
+                onclick: function () {
+                  if (S.mode === "optB") pivotFocusCenter(sug.node.id);
+                  else selectNode(sug.node.id);
+                }
+              })
+            )
+          );
+        })) : el("p", { className: "ws-card-sub", text: "조건을 만족하는 2-hop 후보가 없습니다." })
+      ),
+      el("div", { className: "ws-card" },
+        el("div", { className: "ws-card-head" },
+          el("h3", { className: "ws-card-title" }, svgIcon("doc"), el("span", { text: "4. 근거 문서 (" + node.docs.length + ")" })),
+          S.trail.length >= 2 ? el("span", { className: "ws-pill acc", text: "사슬 공유 문서 우선" }) : null
+        ),
+        el("div", { className: "ws-list" }, node.docs.slice().sort(function (a, b) {
+          return (trailDocCount[b] || 0) - (trailDocCount[a] || 0);
+        }).map(function (did) {
+          var d = DOCS[did];
+          var sharedCnt = trailDocCount[did] || 0;
+          return el("div", { className: "ws-doc-row" + (sharedCnt >= 2 ? " shared" : "") },
+            el("div", { className: "ws-doc-title", text: d.title + (sharedCnt >= 2 ? " (사슬 " + sharedCnt + "개 노드 공유)" : "") }),
+            el("div", { className: "ws-doc-meta", text: d.date + " · " + d.summary })
+          );
+        }))
+      )
+    );
+    body.replaceChildren.apply(body, cards);
+  }
+
+  // Interactive Data-Flow & Workflow Blueprint Panel
+  var PIPELINE_STAGES = [
+    {
+      num: "01", name: "DB / graph_json", sub: "정본 사실 페이로드",
+      role: "SQLite에서 엔티티·관계·출처(sources)·단언/추론·모순 그룹(contradiction_group_id)·2.5D 브리지를 기존 스키마 그대로 반환합니다.",
+      contract: "입력: KB/Theme/Entity 질의 → 출력: GraphResponse / ThemeGraphResponse (추가 LLM 호출 0회, DbBodyCache 유지)",
+      bench: "운영 실측 B1(3,636노드 · 5,794엣지 · 511문서): rel_sources 누락 0%, 모순 태그 B1 728건·B3 147건 확보",
+      guard: "C1/C2 사실 전용 · T4 KB 격리 · B4 개인 데이터 비노출"
+    },
+    {
+      num: "02", name: "model.js", sub: "단일 정규화 · CSR",
+      role: "개인 KB, 공유 KB, 테마, 홈 미니맵, 리더 로컬 그래프가 공유하는 불변 GraphModel과 CSR 인접 인덱스를 1회 구축합니다.",
+      contract: "normalizeGraphPayload(raw, surfaceKind) → { nodes, edges, byId, csrAdj, docToNodes, pairEdges, layers, bridges }",
+      bench: "기존 app.js 내 3중 스키마 정규화 및 buildHomeMiniTopo 중복 제거",
+      guard: "순수 JS(DOM/Canvas 비의존) · Node 단위 테스트 가능"
+    },
+    {
+      num: "03", name: "intelligence.js", sub: "W(u,v) · Louvain · AA",
+      role: "복합 결합 강도 W(u,v), Disparity 골격, 결정론적 가중 Louvain 단위, 참여 계수 P_i, Adamic-Adar 2-hop, 허브-감쇠 Yen k=3 경로를 계산합니다.",
+      contract: "computeEdgeStrength → detectThoughtUnits → computeBridgeIndex → computeTwoHopCandidates → computeMultiPaths",
+      bench: "B1(3,636노드) 실측: 강도 계산 4.7ms + Louvain 9.3ms (합 14.0ms, 1프레임 미만) · 안 B 0.73ms · 안 C 0.54ms",
+      guard: "100% 결정론적(hash32 타이브레이크) · 단순 edgeDocs≥2 함정(98.4% 1-doc) 원천 차단"
+    },
+    {
+      num: "04", name: "viewmodel.js", sub: "상태 → SceneSpec",
+      role: "진입 정책(안 A/B/C), 시맨틱 줌 LOD, Disparity 필터, Thought Trail, 모순 배지, 우측 3단 패널 데이터를 순수 SceneSpec으로 투영합니다.",
+      contract: "computeScene(model, intel, state, themeTokens) → { nodeStyles, edgeStyles, underlayPrimitives, overlaySpecs, panelData }",
+      bench: "필터 전환 시 좌표 재계산 0ms (천문 좌표 동결로 P7 공간 기억 보호)",
+      guard: "HD12 단일 색상 코드 · A2 점선 분리 · Trail↔synthSet 상태 분리(GT-D6)"
+    },
+    {
+      num: "05", name: "simulation.js", sub: "homeX/Y + projX/Y",
+      role: "정본 성도 좌표(homeX, homeY)를 불변으로 고정하고, 단위 내부 우선 정렬 후 안 B(극좌표 아크 피벗)·안 C(3단 레인) 투영 버퍼로 360ms 3단계 모션 보간을 수행합니다.",
+      contract: "StarPackStrategy(A) · ConcentricRingStrategy(B) · DualAnchorBoardStrategy(C) · PortalSubgraphStrategy(2.5D)",
+      bench: "B3 헐 겹침 60.7% → 3.6% 감소 · B1 상위 매크로 단위 캡 적용 시 setTopology 501.8ms → 80.2ms (6×+ 개선)",
+      guard: "P7 공간 기억 보존 · prefers-reduced-motion 즉시 스냅 · HD11 외곽 궤도 유지"
+    },
+    {
+      num: "06", name: "3-Canvas Stack", sub: "Underlay + GPU + Label",
+      role: "z=0 Underlay 2D(단위 등고선·동심원 가이드) + z=1 WebGPU/Canvas2D(노드·테셀레이션 곡선 브리지) + z=2 Label 2D(충돌 회피 다중행 라벨)로 100% 렌더러 패리티를 달성합니다.",
+      contract: "Frame 버퍼 스트라이드 불변 (NODE_STRIDE=12, EDGE_STRIDE=16) · WGSL 셰이더 무변경",
+      bench: "곡선 교차 브리지를 4–8 분할 pushEdge 세그먼트로 처리해 WebGPU·Canvas2D 동일 품질 유지",
+      guard: "HD10/G2 무의존성·렌더러 패리티 · 최소 글자 12px · forced-colors 대응"
+    },
+    {
+      num: "07", name: "Thought Trail", sub: "하단 플로팅 사고 사슬",
+      role: "탐색 중 선택한 개념을 A → B → C 사슬로 누적하고, 사슬 노드·브리지 점등과 공유 문서 우선 정렬을 유지합니다.",
+      contract: "renderer.fitAvoid 영역 등록 · Shift+클릭 또는 '+ 연결' 명시 커밋 · 안 B 빵부스러기 승격/안 C 경로 전송 연동",
+      bench: "단일 1-hop 격리 암전(0.04) 대신 맥락 잔상(0.24–0.40)과 240ms 잉크 트레이스로 흐름 보존",
+      guard: "탐색(Inspect)과 커밋(Commit) 분리 · 4±1 작업 기억 한도 준수"
+    },
+    {
+      num: "08", name: "synthSet", sub: "원클릭 종합 체크아웃",
+      role: "누적된 Thought Trail 엔티티를 원클릭으로 기존 synthSet 종합 리포트 생성 파이프라인에 넘깁니다.",
+      contract: "addTrailToSynth() → app.js::synthSet (탐색 사슬 초기화 시에도 담긴 리포트 후보는 보존)",
+      bench: "진입 감압 → 단위/링 탐색 → 사슬 축적 → 종합 체크아웃의 마찰 없는 단일 사용자 루프 완성",
+      guard: "GT-D6 탐색 상태와 리포트 장바구니 분리 유지"
+    }
+  ];
+
+  var WORKFLOW_ROWS = [
+    { surfaceId: "personal", name: "개인 KB (/@u/graph)", entry: "안 A + 균형 Disparity 골격", guard: "N < 30이면 등고선·필터 생략 · 딥링크 필터 면제", escalation: "허브 클릭 → 안 B · 두 번째 앵커 → 안 C · 사슬 → synthSet" },
+    { surfaceId: "shared", name: "공유 KB (/kb/n/graph)", entry: "안 A + 핵심 골격 (Top W)", guard: "1-doc 비율이 높아도 복합 W(u,v)로 골격 유지 · 모순 배지 표시", escalation: "고차수 허브 → 안 B · 개념 비교 → 안 C" },
+    { surfaceId: "theme", name: "테마 다중-KB (/themes/n/graph)", entry: "안 A (KB 분리 등고선 + 교차 브리지)", guard: "C1 준수: 두 앵커 없이 안 C 콜드스타트 금지", escalation: "교차 브리지 클릭 → 안 C 즉시 승격 · 내부 노드 → 안 B" },
+    { surfaceId: "entity_link", name: "허브·엔티티 링크 (/entity/{token})", entry: "안 B 자동 진입 (Top-6 Ring 1)", guard: "deg ≥ 8 또는 단일 스타 지배(B7 형태: maxDeg/N > 0.6) 시 자동 활성화", escalation: "링 클릭 피벗(A › B) · 원클릭 '전체 지도로 복귀 (안 A)'" },
+    { surfaceId: "path_compare", name: "경로·개념 비교 (findPath A,B)", entry: "안 C 자동 진입 (허브-감쇠 Top-3)", guard: "경로 없을 때 C1/C2 명시 + 공유 문서 탈출 카드 노출", escalation: "'사슬로 보내기' → 안 A · 매개 노드 클릭 → 안 B" }
+  ];
+
+  function renderBlueprint() {
+    var body = document.getElementById("bp-body");
+    var toggleBtn = document.getElementById("btn-bp-toggle");
+    toggleBtn.textContent = S.bpOpen ? "접기" : "펼치기";
+    toggleBtn.setAttribute("aria-expanded", S.bpOpen ? "true" : "false");
+    body.hidden = !S.bpOpen;
+    if (!S.bpOpen) return;
+
+    document.querySelectorAll("#seg-bp-tab button").forEach(function (b) {
+      b.setAttribute("aria-pressed", b.dataset.val === S.bpTab ? "true" : "false");
+    });
+
+    if (S.bpTab === "pipeline") {
+      var flowChildren = [];
+      PIPELINE_STAGES.forEach(function (st, idx) {
+        if (idx > 0) flowChildren.push(el("span", { className: "bp-arrow", text: "→" }));
+        flowChildren.push(el("button", {
+          type: "button", className: "bp-stage-btn",
+          "aria-selected": S.bpStageIdx === idx ? "true" : "false",
+          onclick: function () { S.bpStageIdx = idx; renderBlueprint(); }
+        },
+          el("span", { className: "bp-stage-num", text: st.num }),
+          el("span", { className: "bp-stage-name", text: st.name }),
+          el("span", { className: "bp-stage-sub", text: st.sub })
+        ));
+      });
+      var cur = PIPELINE_STAGES[S.bpStageIdx] || PIPELINE_STAGES[0];
+      body.replaceChildren(
+        el("div", { className: "bp-flow", role: "tablist", "aria-label": "파이프라인 단계" }, flowChildren),
+        el("div", { className: "bp-detail" },
+          el("div", { className: "bp-detail-col" },
+            el("span", { className: "bp-detail-lbl", text: "단계 책임 · " + cur.name }),
+            el("span", { className: "bp-detail-val", text: cur.role })
+          ),
+          el("div", { className: "bp-detail-col" },
+            el("span", { className: "bp-detail-lbl", text: "입출력 계약" }),
+            el("span", { className: "bp-detail-val", text: cur.contract })
+          ),
+          el("div", { className: "bp-detail-col" },
+            el("span", { className: "bp-detail-lbl", text: "운영 번들 실측 (익명 B1–B9)" }),
+            el("span", { className: "bp-detail-val", text: cur.bench })
+          ),
+          el("div", { className: "bp-detail-col" },
+            el("span", { className: "bp-detail-lbl", text: "원칙 가드레일" }),
+            el("span", { className: "bp-detail-val", text: cur.guard })
+          )
+        )
+      );
+    } else {
+      body.replaceChildren(
+        el("div", { className: "bp-matrix" }, WORKFLOW_ROWS.map(function (rw) {
+          var isCur = S.surface === rw.surfaceId;
+          return el("div", { className: "bp-wf-card", dataset: { current: isCur ? "1" : "0" } },
+            el("div", { className: "bp-wf-head" },
+              el("span", { className: "bp-wf-name", text: rw.name }),
+              el("span", { className: "ws-pill" + (isCur ? " acc" : ""), text: rw.entry })
+            ),
+            el("div", { className: "ws-card-sub", text: "경계 조건: " + rw.guard }),
+            el("div", { className: "ws-card-sub", text: "확장 전환: " + rw.escalation }),
+            el("div", { className: "ws-btn-row" },
+              el("button", {
+                type: "button", className: "ws-btn" + (isCur ? " acc" : ""),
+                text: isCur ? "현재 적용 중" : "이 진입 시나리오 실행",
+                onclick: function () {
+                  applySurface(rw.surfaceId);
+                  window.scrollTo({ top: 0, behavior: reducedMotion ? "auto" : "smooth" });
+                }
+              })
+            )
+          );
+        }))
+      );
+    }
+  }
+
+  function syncToolbarPressed() {
+    document.querySelectorAll("#seg-surface button").forEach(function (b) {
+      b.setAttribute("aria-pressed", b.dataset.val === S.surface ? "true" : "false");
+    });
+    document.querySelectorAll("#seg-mode button").forEach(function (b) {
+      b.setAttribute("aria-pressed", b.dataset.val === S.mode ? "true" : "false");
+    });
+    document.querySelectorAll("#seg-hulls button").forEach(function (b) {
+      b.setAttribute("aria-pressed", (b.dataset.val === "1") === S.showHulls ? "true" : "false");
+    });
+    document.querySelectorAll("#seg-wide button").forEach(function (b) {
+      b.setAttribute("aria-pressed", b.dataset.val === S.wide ? "true" : "false");
+    });
+    document.querySelectorAll("#seg-theme button").forEach(function (b) {
+      b.setAttribute("aria-pressed", b.dataset.val === S.theme ? "true" : "false");
+    });
+    document.getElementById("pt-app").setAttribute("data-theme", S.theme);
+    document.getElementById("pt-wrap").setAttribute("data-wide", S.wide);
+  }
+
+  function renderAll() {
+    syncToolbarPressed();
+    renderBanner();
+    renderFilterBar();
+    renderLegend();
+    renderStageChrome();
+    renderSynthStrip();
+    renderPanel();
+    renderBlueprint();
+  }
+
+  // Bind toolbar controls
+  document.getElementById("seg-surface").addEventListener("click", function (ev) {
+    var b = ev.target.closest("button[data-val]");
+    if (!b) return;
+    applySurface(b.dataset.val);
+  });
+
+  document.getElementById("seg-mode").addEventListener("click", function (ev) {
+    var b = ev.target.closest("button[data-val]");
+    if (!b) return;
+    var nextMode = b.dataset.val;
+    S.mode = nextMode;
+    S.targetCam = { x: 0, y: 0, scale: nextMode === "optA" ? 0.94 : 0.96 };
+    S.previewTwoHopId = null;
+    if (nextMode === "optB") {
+      if (S.selectedId && nodeMap[S.selectedId]) S.focusCenterId = S.selectedId;
+      if (S.focusHistory.indexOf(S.focusCenterId) === -1) S.focusHistory = [S.focusCenterId];
+    }
+    computeTargetPositions(nextMode === "optB" ? "pivot" : (nextMode === "optC" ? "bridge" : "morph"));
+    renderAll();
+  });
+
+  document.getElementById("seg-hulls").addEventListener("click", function (ev) {
+    var b = ev.target.closest("button[data-val]");
+    if (!b) return;
+    S.showHulls = b.dataset.val === "1";
+    renderAll();
+  });
+
+  document.getElementById("seg-wide").addEventListener("click", function (ev) {
+    var b = ev.target.closest("button[data-val]");
+    if (!b) return;
+    S.wide = b.dataset.val;
+    renderAll();
+    setTimeout(resizeCanvas, 260);
+  });
+
+  document.getElementById("seg-theme").addEventListener("click", function (ev) {
+    var b = ev.target.closest("button[data-val]");
+    if (!b) return;
+    S.theme = b.dataset.val;
+    renderAll();
+  });
+
+  document.getElementById("seg-bp-tab").addEventListener("click", function (ev) {
+    var b = ev.target.closest("button[data-val]");
+    if (!b) return;
+    S.bpTab = b.dataset.val;
+    S.bpOpen = true;
+    renderBlueprint();
+  });
+
+  document.getElementById("btn-bp-toggle").addEventListener("click", function () {
+    S.bpOpen = !S.bpOpen;
+    renderBlueprint();
+  });
+
+  document.getElementById("btn-zoom-in").addEventListener("click", function () {
+    S.targetCam = null;
+    S.cam.scale = Math.min(2.2, S.cam.scale * 1.18);
+  });
+  document.getElementById("btn-zoom-out").addEventListener("click", function () {
+    S.targetCam = null;
+    S.cam.scale = Math.max(0.48, S.cam.scale * 0.85);
+  });
+  document.getElementById("btn-zoom-fit").addEventListener("click", function () {
+    S.targetCam = { x: 0, y: 0, scale: S.mode === "optA" ? 0.94 : 0.96 };
+  });
+
+  // Host theme synchronization (Antigravity artifact viewer & embedded frames)
+  window.addEventListener("themechange", function (ev) {
+    var next = (ev && ev.detail && ev.detail.theme) || document.documentElement.getAttribute("data-theme");
+    if (next === "light" || next === "dark") {
+      S.theme = next;
+      renderAll();
+    }
+  });
+
+  window.addEventListener("resize", resizeCanvas);
+
+  computeTargetPositions("init");
+  resizeCanvas();
+  renderAll();
+  requestAnimationFrame(stepAnimation);
+})();
+</script>
+</body>
+</html>
