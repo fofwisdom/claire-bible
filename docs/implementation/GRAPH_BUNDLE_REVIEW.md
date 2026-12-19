@@ -1,6 +1,6 @@
 # Graph Bundles, Resolution Decision Data, Review Evidence, and Jev Evaluation
 
-Basis: commit d15ae8e0 (2026-11-16); §5 and §6.2: the commit that makes Jev shadow only (2026-11-20); §2.4, §5.5, §6.2: alias correction AC1–AC8 (2026-12-01); §6.1: worldview firewall, `based_on`, and `Invariant T1` (`2026-12-02`, `337c0b39` working tree) · Readers: agents that change entity resolution records, the graph bundle, the heatmap, the decision stream, or the TypeSafe AI Jev integration · Design principles: [GRAPH_BUNDLE_REVIEW_EVIDENCE_DESIGN.md](../design/GRAPH_BUNDLE_REVIEW_EVIDENCE_DESIGN.md), [JEV_SHADOW_EVALUATION_DESIGN.md](../design/JEV_SHADOW_EVALUATION_DESIGN.md), [DECISION_STREAM_AND_HEATMAP_MATRIX_DESIGN.md](../design/DECISION_STREAM_AND_HEATMAP_MATRIX_DESIGN.md), [ALIAS_CORRECTION_DESIGN.md](../design/ALIAS_CORRECTION_DESIGN.md)
+Basis: commit d15ae8e0 (2026-11-16); §5 and §6.2: the commit that makes Jev shadow only (2026-11-20); §2.4, §5.5, §6.2: alias correction AC1–AC8 (2026-12-01); §6.1: worldview firewall, `based_on`, and `Invariant T1` (`2026-12-02`, `337c0b39` working tree); §3 and §6.2: removal of Heatmap Matrix in schema v95 · Readers: agents that change entity resolution records, the graph bundle, the decision stream, or the TypeSafe AI Jev integration · Design principles: [GRAPH_BUNDLE_REVIEW_EVIDENCE_DESIGN.md](../design/GRAPH_BUNDLE_REVIEW_EVIDENCE_DESIGN.md), [JEV_SHADOW_EVALUATION_DESIGN.md](../design/JEV_SHADOW_EVALUATION_DESIGN.md), [DECISION_STREAM_AND_HEATMAP_MATRIX_DESIGN.md](../design/DECISION_STREAM_AND_HEATMAP_MATRIX_DESIGN.md), [ALIAS_CORRECTION_DESIGN.md](../design/ALIAS_CORRECTION_DESIGN.md)
 
 This document tells what the code does now. Anchors are file paths and symbol names, not line numbers. Evidence tags follow [`PRINCIPLES.md`](../PRINCIPLES.md) F1: [code], [measured], [decision], [unverified].
 
@@ -10,19 +10,19 @@ This document tells what the code does now. Anchors are file paths and symbol na
 
 | File | Role |
 | :--- | :--- |
-| `src/claire/extract/decision.py` | `ResolutionDecision`, `HeatmapMatrixData`, `attach_resolution_meta`, `get_resolution_log_from_meta`, `rollback_resolution`, `get_all_resolution_decisions`, `build_fallback_matrix`, `evaluate_decision_matrix` |
+| `src/claire/extract/decision.py` | `ResolutionDecision`, `attach_resolution_meta`, `get_resolution_log_from_meta`, `Provenance`, `rollback_resolution`, `get_all_resolution_decisions` (Heatmap Matrix helpers removed in schema v95; §3) |
 | `src/claire/extract/resolver.py` | `resolve_or_create` (gated resolution), `_execute_reversible_merge`, `_trace_entry`, constants `AUTO_MERGE`, `CANDIDATE_FLOOR`, `MAX_JUDGE`, `ACRONYM_MIN` |
 | `src/claire/extract/jev.py` | `JevClient`, `JevShadow`, `make_jev_shadow`, `build_same_entity_request`, `parse_noul_answers`, `entity_snapshot` |
 | `src/claire/extract/same_entity_rule.py` | The one rule for "same entity": `SAME_ENTITY_RULE_VERSION`, `SAME_ENTITY_TRUE`, `SAME_ENTITY_FALSE` (Jev criteria, LLM judge prompt, pre-label, review) |
 | `src/claire/extract/decisions_prelabel.py` | `prelabel`, `build_request`: pre-labels from the Gemini Decisions API |
 | `src/claire/store/pair_review.py` | Entity pair review: `queue_reasons`, `enqueue_results`, `backfill_from_records`, `pending_items_for`, `set_verdict`, `consensus`, `report`, `insert_alias_collision_item`, `alias_collision_item` |
 | `src/claire/ingest/pipeline.py` | Gives the store the judgement port with the Jev settings (`ProviderJudgements`) |
-| `src/claire/ingest/extraction_store.py` | `apply_extraction`: calls the resolver, writes `resolution_log` and `heatmap_matrix` into `documents.meta`, sends the `heatmap_matrix` progress event |
+| `src/claire/ingest/extraction_store.py` | `apply_extraction`: calls the resolver, writes `resolution_log` into `documents.meta` (and strips any stale `heatmap_matrix` key), emits `decision` progress events |
 | `src/claire/ops/graph_bundle.py` | `create_graph_bundle`, `import_graph_bundle`, `GRAPH_BUNDLE_FORMAT_VERSION`, `GRAPH_BUNDLE_TTL_SECONDS` |
 | `src/claire/ops/graph_bundle_review.py` | `export_review_evidence`, `count_review_tables`, `REVIEW_SCHEMA_VERSION`, `REVIEW_TABLES` |
 | `src/claire/api/server.py` | `rollback_resolution_route`, `resolution_decisions_route`, `create_graph_bundle_route`, `download_graph_bundle_route`, `pair_review_items_route`, `pair_review_verdict_route`, `pair_review_stats_route`, `admin_pair_review_report_route` |
-| `src/bible/static/js/app.js` | `renderHeatmapMatrix`, `renderMiniMatrixBannerHtml`, `renderDecisionStreamCenter`, `triggerRollback`, `isDecisionStreamEnabledForActiveTheme` |
-| `src/bible/static/js/reader.js` | `renderReader`: heatmap banner on top of a document |
+| `src/bible/static/js/app.js` | `renderDecisionStreamCenter`, `triggerRollback`, `isDecisionStreamEnabledForActiveTheme` (Heatmap Matrix UI removed; §3) |
+| `src/bible/static/js/reader.js` | `openReader`: opens the factual ingest cockpit for incomplete documents (heatmap banner removed; §3) |
 | `scripts/verify_jev_system1.py` | Offline Jev benchmark on a golden set, with the Go / No-Go gate |
 
 ---
@@ -77,15 +77,14 @@ When the candidate loop starts, `_finish` writes:
 
 ---
 
-## 3. Heatmap matrix [code]
+## 3. Heatmap matrix (removed in schema v95) [code]
 
-- After resolution, the pipeline calls `evaluate_decision_matrix`. It always returns `build_fallback_matrix`: rows are the extracted entity names; columns are at most 30 candidates (decision candidates first, then relational and multi-hop candidates, then other entities). Cell values come from the recorded decision scores, then name equality, containment, token overlap, and `difflib` ratio. `generated_by` is always `fallback_vector`.
-- Jev never makes the heatmap. Old documents can have `generated_by: "jev"`; those came from a removed local stub, not from Jev (`HEATMAP_GENERATOR_NOTES` in `src/claire/ops/graph_bundle_review.py`).
-- Storage: the pipeline writes the matrix to `documents.meta["heatmap_matrix"]` and sends a progress event with `stage: "heatmap_matrix"`.
-- Active ingest: the active ingest record (`src/claire/ingest/active.py`) also holds the matrix while the ingest runs.
-- Browser: `app.js` keeps the matrix in `sessionStorage` key `doc_matrix_<id>` and shows it during ingest (`renderHeatmapMatrix`). `reader.js` shows a banner above the document until the user confirms it. The banner also reads the matrix from the document data when the session key is absent.
-- Confirmation (`confirmPurgeMatrix`): a user who can write calls `POST /document/matrix/purge` (role `owner`, body `{id}`). The route removes `heatmap_matrix` from `documents.meta` (`purge_document_matrix` in `src/claire/store/db.py`) and from the active ingest record (`purge_active_matrix`). The browser removes the session key and sets the flag `doc_matrix_confirmed_<id>` in `sessionStorage`, the account storage, and `localStorage`. The document purge route also calls `purge_active_matrix` for the purged documents.
-- Thus the matrix stays in the database from the end of the ingest until the first confirmation by a writer. A reader without write permission only hides it in the browser.
+The Heatmap Matrix feature and its owner confirmation/purge lifecycle were removed in schema v95 (`_migrate_v95_strip_heatmap_matrix` in `src/claire/store/db.py`, [`SCHEMA_VERSIONING.md`](SCHEMA_VERSIONING.md) §v95):
+
+- **Backend and storage removed**: `HeatmapMatrixData`, `build_fallback_matrix`, and `evaluate_decision_matrix` (`src/claire/extract/decision.py`), `documents.meta["heatmap_matrix"]`, `purge_document_matrix` (`src/claire/store/db.py`), `purge_active_matrix` (`src/claire/ingest/active.py`), `POST /document/matrix/purge` (returns 404), and `heatmap_matrix` progress events and active-job fields. `extraction_store.py` strips any stale `"heatmap_matrix"` key defensively so old keys are never written back.
+- **Review evidence removed**: `review_heatmaps` table and `HEATMAP_GENERATOR_NOTES` / `coverage.heatmap_generator_notes` (`src/claire/ops/graph_bundle_review.py`).
+- **Frontend removed**: `confirmPurgeMatrix`, `renderHeatmapMatrix`, `renderMiniMatrixBannerHtml`, the reader heatmap banner, the owner confirmation button, and `doc_matrix_*` / `doc_matrix_confirmed_*` browser storage keys.
+- **Preserved**: the Decision Stream backend (`ResolutionDecision`, `documents.meta["resolution_log"]`, `/resolution/decisions`, `/resolution/rollback`, and `review_decisions`) remains preserved and maintained. The ingest cockpit displays real progress and `decision` events transiently ([`WEBUI.md`](WEBUI.md) §8).
 
 ---
 
@@ -177,7 +176,7 @@ Design: [`DECISIONS_SHADOW_DESIGN.md`](../design/DECISIONS_SHADOW_DESIGN.md). Mo
   - The import writes the worldview of each kept unit. An entity that the target has keeps its first judgement (U8, `worldview.merged_entity_worldview`; the same ID for a `real` and a `fictional` entity is `ValueError`, I1). The result has `dropped_statements`. A bridge whose source entity has no effective worldview in the target, or that `check_bridge_worldview` refuses, is removed (`bridges_scrubbed`).
 - When the effective worldview of an entity in the target is `"fictional"`, `src/claire/ops/graph_bundle.py::_normalize_fictional_entity_props` removes `entities.props["same_as"]` and stores valid authority IDs under `entities.props["based_on"]` (I2). Import skips the `review_*` tables and `contributions`. The result reports `bundle_version` (1 when absent) and `review_tables` (row counts). Format `v1`–`v4` bundles import when the caller specifies an existing target KB.
 - The procedure that uses a bundle for graph checks in development mode: [`GRAPH_ENGINE.md`](GRAPH_ENGINE.md) §11.2.
-- The review evidence has only the decisions and heatmaps of the exported documents (`_export_decisions_and_heatmaps`). The source database has the documents of all knowledge bases of the server, thus a document of another knowledge base never goes into the bundle.
+- The review evidence has only the decisions of the exported documents (`review_heatmaps` was removed in schema v95; §3). The source database has the documents of all knowledge bases of the server, thus a document of another knowledge base never goes into the bundle.
 
 ### 6.2 Review evidence tables (`REVIEW_SCHEMA_VERSION = 6`) [code]
 
@@ -185,7 +184,6 @@ Design: [`DECISIONS_SHADOW_DESIGN.md`](../design/DECISIONS_SHADOW_DESIGN.md). Mo
 | :--- | :--- | :--- |
 | `review_meta` | Key-value JSON: `review_schema_version`, `generated_at`, `thresholds`, `pipeline` (schema 6 adds `decisions_shadow_enabled`), `coverage`, `embeddings`, `candidate_pairs`, `judge_calls`, `shadow`, `decisions_shadow` and `relation_judge` (schema 6), `pair_review` (the §5.5 report of the exported items), `alias_correction` (schema 5) | Settings and the sections below |
 | `review_decisions` | One row for each `resolution_log` item: all record fields; JSON for `rollback_payload`, `candidates`, `input_snapshot`, `gate_params`, `shadow`, `decisions_shadow` (schema 6) | `documents.meta` |
-| `review_heatmaps` | `generated_by`, row and column counts, thresholds, `created_at` | `documents.meta["heatmap_matrix"]` |
 | `review_candidate_pairs` | `entity_a < entity_b`, `score`, `band` | Stored entity embeddings |
 | `review_judge_calls` | `judge_same_entity` and `judge_relationship` calls: time, document, provider, model, input size, duration, status | `telemetry.db` |
 | `review_shadow_pairs` | One row for each traced candidate of a decision with a `shadow` record: names, types, origin, vector score, outcome, `judge_ms`, `jev_noul`, Jev status and model, final stage and decision, `merged`, and (schema 3) `decided_at`, `jev_role`, `jev_latency_ms` | `documents.meta` |
@@ -208,7 +206,7 @@ Rules:
 - **Shadow summary** (`_shadow_summary`): decisions with a shadow record, decisions by role (`decisions_by_role`), counts by status and model, latency p50/p95/max, total input tokens, agreement with the System 2 judge at thresholds 0.5 and 0.9 (cells `both_same`, `both_different`, `jev_same_llm_different`, `jev_different_llm_same`), and the Jev "same" rate for each outcome.
 - **Decisions shadow summary** (`_decisions_shadow_summary`): decisions with the record, models, and for `plain` and `context`: counts by status, latency p50/p95/max, input tokens, scored pairs, the agreement cells with the System 2 judge at 0.5, 0.7, and 0.9, the agreement cells with Jev at 0.5, and the "same" rate for each outcome.
 - **Relation summary** (`_relation_summary`): the judge (counts by status, relations by class, edges added, edges refused by code, latency p50/p95) and the shadow (documents, counts by status, latency, input tokens, answered pairs, the presence agreement cells at 0.5, and the type and direction matches where the two say "relation"). The manifest `review` has `decisions_shadow_decisions` and `relation_judgements`.
-- `coverage.heatmap_generator_notes` marks old `jev` heatmaps as stub output.
+- `review_heatmaps` and `coverage.heatmap_generator_notes` were removed in schema v95 (`_migrate_v95_strip_heatmap_matrix`; §3).
 - **Alias correction** (`_export_alias_correction`): `review_meta.alias_correction` has `status` (`ok`, or `missing` for a database without the tables), the counts of cases, queries, actions, and verdicts, and the cases by status; the manifest `review` has `alias_correction_cases`. The scope is the scope of the bundle: for a shared knowledge base, only the visible documents and their entities (§6.3).
 
 ### 6.3 Bundle of a shared knowledge base [code]
@@ -252,5 +250,5 @@ Design: [SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md](../design/SHARED_KNOWLEDGE
 | `tests/test_decisions_shadow.py` | Gemini Decisions shadow: the `plain` request is the pre-label request, the `context` request, relation types from the TBox, failure status and circuit, the evaluator for all accounts with the server key, no decision change, the ingest of a member end to end (decision record, relation record, pre-label of the review item, bundle tables), judge error and TBox refusal in the relation record |
 | `tests/test_e2e_pair_review.py` | Members get items with pre-labels, give verdicts, consensus, private knowledge base, admin report, CLI report, bundle tables without accounts |
 | `tests/test_alias_correction_resolver.py`, `tests/test_alias_correction_core.py`, `tests/test_alias_correction_sweep.py`, `tests/test_kb_bundle.py` | Exclusions and the admission check in the resolver and the rollback payload; actions, rollback, verify; duplicate judgement items and their report block; bundle tables of the alias correction and their scope |
-| `tests/test_decision_stream_and_heatmap.py` | Decision record round trip, `fallback_vector` heatmap regardless of Jev settings, matrix purge from the document and the active ingest, purge route authorization |
+| `tests/test_decision_stream_and_heatmap.py` | Decision record round trip and removal of heatmap generation and matrix purge route |
 | `tests/test_resolution_benchmark.py`, `tests/eval_resolution_benchmark.py` | Resolution benchmark harness (`src/claire/extract/benchmark.py`) |

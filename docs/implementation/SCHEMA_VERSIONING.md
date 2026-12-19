@@ -77,8 +77,9 @@ v13은 사용자 기능을 더하지 않은 version이다. v9의 테이블, 컬�
 | 91 | 직전 version (아래 "v91" 절) | 계정 공개 컬렉션 표시 설정(`accounts.hide_collections`) |
 | 92 | 직전 version (아래 "v92" 절) | 원격 정리본 FEP-22cd 번역(`remote_renditions.language`, `remote_renditions.translations_manifest_json`, `remote_rendition_translations`) |
 | 93 | 직전 version (아래 "v93" 절) | 공개 크롤링 및 사이트맵 기본 설정 시딩(`server_settings.public_crawling`) |
-| 94 | 현재 version (아래 "v94" 절) | 이전된 계정의 읽기 전용 잠금(`accounts.moved_locked`) |
-| 95 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
+| 94 | 직전 version (아래 "v94" 절) | 이전된 계정의 읽기 전용 잠금(`accounts.moved_locked`) |
+| 95 | 현재 version (아래 "v95" 절) | `documents.meta`에서 `"heatmap_matrix"` 키 제거(`resolution_log` 및 다른 키 보존, 테이블 삭제 없음) |
+| 96 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
 
 v12는 정본 DB에 진단 테이블을 추가해 관측성 저장소 분리 원칙(PRINCIPLES A4)을 위반했던 version이므로 영구 폐기한다(`RETIRED_SCHEMA_VERSIONS`).
 
@@ -920,7 +921,16 @@ Basis: retirement of the four public crawling environment variables (`CLAIRE_ROB
 
 Basis: [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](../design/FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) unit `FNU7` (`2026-12-17`). Current state: [`FEDERATION.md`](FEDERATION.md) §43.
 
-- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `94`. `src/claire/store/db.py::_migrate_v94_moved_locked` runs idempotently at each `init_db` call (`PRINCIPLES.md` A3) and adds `accounts.moved_locked INTEGER NOT NULL DEFAULT 0` when absent (`0` = unlocked, `1` = read-only lock after outbound `Move`). Existing accounts keep `0`.
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` was `94` (now `95`; see "v95" below). `src/claire/store/db.py::_migrate_v94_moved_locked` runs idempotently at each `init_db` call (`PRINCIPLES.md` A3) and adds `accounts.moved_locked INTEGER NOT NULL DEFAULT 0` when absent (`0` = unlocked, `1` = read-only lock after outbound `Move`). Existing accounts keep `0`.
 - **[code]** `src/claire/store/accounts.py::Account`, `src/claire/store/accounts.py::AccountStore`, and `src/claire/store/accounts.py::AccountStore.set_portable_identity` persist `moved_locked` alongside `moved_to_iri`. `src/claire/federation/portable_migration.py::initiate_move` sets `moved_locked` (default `True` via `lock_after_move`), and `src/claire/federation/portable_migration.py::unlock_moved_account` clears both `moved_locked` and `moved_to_iri` via step-up authenticated `POST /api/account/federation/portable/unlock`.
 - **[test]** `tests/test_schema_v94_fnu7.py`, `tests/test_federation_portable_migration.py`.
+
+## v95 (strip `heatmap_matrix` from `documents.meta`)
+
+Basis: removal of the Heatmap Matrix feature and its owner confirmation/purge lifecycle ([`GRAPH_BUNDLE_REVIEW.md`](GRAPH_BUNDLE_REVIEW.md) §3, [`WEBUI.md`](WEBUI.md) §8).
+
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `95`. `src/claire/store/db.py::_migrate_v95_strip_heatmap_matrix` runs idempotently at each `init_db` call (`PRINCIPLES.md` A3) and needs no operator action:
+  - When `documents` exists, selects rows matching `WHERE meta LIKE '%"heatmap_matrix"%'`, parses JSON `meta`, removes `"heatmap_matrix"`, and writes back `documents.meta` while preserving `resolution_log` and all other keys.
+  - Drops no tables and changes no columns.
+- **[test]** `tests/test_schema_v95_strip_heatmap_matrix.py`, `tests/test_schema_v94_fnu7.py`.
 
