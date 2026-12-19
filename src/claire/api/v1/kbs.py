@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from typing import Any, Literal
 
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 
 from ...accounts import provider_policy as policy
 from ...collaboration import auto_contribution, contributions, worldview
@@ -17,11 +17,12 @@ from ...ingest.active import get_active_jobs, get_primary_active_job, jobs_for_r
 from ...ingest.extraction_mode import available_extraction_modes
 from ...notifications import events as notification_events
 from ...ops.health import liveness_report
-from ...store import auth_db, db as dbm, kb_collab, themes as themes_store
+from ...store import auth_db, db as dbm, graph_cache, kb_collab, themes as themes_store
 from ...store.knowledge_base import KnowledgeBaseInfo, allowed_seed_kb_ids, embed_mismatch, resolve_seed_entities
-from ...store.queries import theme_documents_list, theme_graph_payload, theme_summary
+from ...store.queries import theme_documents_list, theme_graph_payload, theme_member_shared_kbs, theme_summary
 from ...store.vectors import resolve_embed_identity
 from ..namespace import kb_base_path, request_namespace
+from ..response_cache import DbBodyCache
 from ..security import request_auth_scope
 from ._context import (
     V1Context,
@@ -42,6 +43,7 @@ from .schemas import (
     CreateKnowledgeBaseRequest,
     DeleteKnowledgeBasePlan,
     DeleteKnowledgeBaseResponse,
+    GraphIntelligenceResponse,
     HealthResponse,
     KnowledgeBaseDetailResponse,
     KnowledgeBaseListResponse,
@@ -61,6 +63,9 @@ from .schemas import (
     ThemeSummary,
     UpdateKnowledgeBaseRequest,
 )
+
+# Finished bodies of ``GET /themes/{theme_number}/graph``, revalidated via ``db_change_token`` + ``theme_graph_content_token``.
+_THEME_GRAPH_BODIES = DbBodyCache()
 
 
 def _reembed_required(ctx: V1Context, kb: KnowledgeBaseInfo) -> bool:
@@ -746,7 +751,7 @@ def build_kb_handlers(ctx: V1Context) -> dict[str, Any]:
         return JSONResponse(payload.model_dump())
 
     @v1_endpoint
-    async def get_theme_graph(request: Request) -> JSONResponse:
+    async def get_theme_graph(request: Request) -> Response:
         principal = enforce_v1_auth_policy(request)
         reject_retired_params(request)
         params = request.query_params
@@ -778,15 +783,60 @@ def build_kb_handlers(ctx: V1Context) -> dict[str, Any]:
 
         from .graph import serialize_portal_payload
 
-        def _build() -> ThemeGraphResponse | None:
+        db_token = dbm.db_change_token(ctx.settings.db_file)
+        body_key = (
+            "theme_graph",
+            str(ctx.settings.db_file),
+            int(theme_num_int),
+            kb_filter or "",
+            int(max_nodes),
+            bool(include_layers),
+            int(max_remote_layers),
+            int(max_remote_nodes),
+            principal.account_id if include_layers else None,
+        )
+        cached_peek = _THEME_GRAPH_BODIES.peek(db_token, body_key)
+        if cached_peek is not None:
+            return Response(cached_peek, media_type="application/json")
+
+        def _resolve_or_render() -> bytes | None:
+            def _revalidate() -> str | None:
+                conn = dbm.connect_existing(ctx.settings.db_file, readonly=True)
+                try:
+                    theme = themes_store.get_theme_by_number(conn, theme_num_int)
+                    if theme is None or str(theme["state"] or "") != "active":
+                        return None
+                    members_meta = theme_member_shared_kbs(conn, int(theme["id"]))
+                    return dbm.theme_graph_content_token_from_conn(
+                        conn,
+                        int(theme["id"]),
+                        [int(m["id"]) for m in members_meta],
+                        include_layers=include_layers,
+                    )
+                finally:
+                    conn.close()
+
+            cached = _THEME_GRAPH_BODIES.get_or_revalidate(db_token, body_key, _revalidate)
+            if cached is not None:
+                return cached
+
             conn = dbm.connect_existing(ctx.settings.db_file, readonly=True)
             try:
+                conn.execute("BEGIN")
                 theme = themes_store.get_theme_by_number(conn, theme_num_int)
                 if theme is None or str(theme["state"] or "") != "active":
                     return None
+                theme_id = int(theme["id"])
+                members_meta = theme_member_shared_kbs(conn, theme_id)
+                sec_token = dbm.theme_graph_content_token_from_conn(
+                    conn,
+                    theme_id,
+                    [int(m["id"]) for m in members_meta],
+                    include_layers=include_layers,
+                )
                 data = theme_graph_payload(
                     conn,
-                    int(theme["id"]),
+                    theme_id,
                     kb_number=kb_filter,
                     max_nodes=max_nodes,
                     include_layers=include_layers,
@@ -804,7 +854,7 @@ def build_kb_handlers(ctx: V1Context) -> dict[str, Any]:
                 bridges_out = None
                 if include_layers:
                     layers_out, bridges_out = serialize_portal_payload({"layers": data.get("layers") or [], "bridges": data.get("bridges") or []})
-                return ThemeGraphResponse(
+                resp = ThemeGraphResponse(
                     theme_number=num_str,
                     theme_label=str(theme["label"]),
                     knowledge_type=ktype,
@@ -816,16 +866,63 @@ def build_kb_handlers(ctx: V1Context) -> dict[str, Any]:
                     bridges=bridges_out,
                 )
             finally:
+                try:
+                    conn.rollback()
+                except Exception:  # noqa: BLE001
+                    pass
                 conn.close()
 
-        payload = await asyncio.to_thread(_build)
+            out = resp.model_dump()
+            if not include_layers:
+                out.pop("layers", None)
+                out.pop("bridges", None)
+            rendered = bytes(JSONResponse(out).body)
+            _THEME_GRAPH_BODIES.put(db_token, body_key, rendered, secondary_token=sec_token)
+            return rendered
+
+        body = await asyncio.to_thread(_resolve_or_render)
+        if body is None:
+            raise V1Error(404, "theme_not_found", "Theme not found")
+        return Response(body, media_type="application/json")
+
+    @v1_endpoint
+    async def get_theme_graph_intelligence(request: Request) -> JSONResponse:
+        enforce_v1_auth_policy(request)
+        reject_retired_params(request)
+        params = request.query_params
+        raw_theme = str(request.path_params.get("theme_number") or "").strip()
+        try:
+            theme_num_int = ids.parse_public_id(raw_theme)
+        except ValueError as exc:
+            raise V1Error(404, "theme_not_found", "Theme not found") from exc
+        kb_filter = (params.get("kb") or "").strip() or None
+        try:
+            max_nodes = parse_limit(params.get("max_nodes"), default=600, minimum=1, maximum=1200)
+        except ValueError as exc:
+            raise V1Error(400, "invalid_max_nodes", "max_nodes must be an integer between 1 and 1200") from exc
+
+        def _load() -> GraphIntelligenceResponse | None:
+            conn = dbm.connect_existing(ctx.settings.db_file, readonly=True)
+            try:
+                theme = themes_store.get_theme_by_number(conn, theme_num_int)
+                if theme is None or str(theme["state"] or "") != "active":
+                    return None
+                theme_id = int(theme["id"])
+            finally:
+                conn.close()
+            raw = graph_cache.get_theme_graph_intelligence(
+                ctx.settings.db_file,
+                ctx.settings.data_dir,
+                theme_id=theme_id,
+                kb_number=kb_filter,
+                max_nodes=max_nodes,
+            )
+            return GraphIntelligenceResponse.model_validate(raw)
+
+        payload = await asyncio.to_thread(_load)
         if payload is None:
             raise V1Error(404, "theme_not_found", "Theme not found")
-        out = payload.model_dump()
-        if not include_layers:
-            out.pop("layers", None)
-            out.pop("bridges", None)
-        return JSONResponse(out)
+        return JSONResponse(payload.model_dump())
 
     return {
         "health": health,
@@ -838,4 +935,5 @@ def build_kb_handlers(ctx: V1Context) -> dict[str, Any]:
         "list_themes": list_themes,
         "list_theme_documents": list_theme_documents,
         "get_theme_graph": get_theme_graph,
+        "get_theme_graph_intelligence": get_theme_graph_intelligence,
     }

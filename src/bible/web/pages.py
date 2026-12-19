@@ -25,8 +25,18 @@ from .metadata import render_ga_tag, render_open_graph_tags
 _PACKAGE_DIR = Path(__file__).resolve().parent.parent
 _STATIC_DIR = _PACKAGE_DIR / "static"
 _TEMPLATES_DIR = _PACKAGE_DIR / "templates"
-# Order matters: core -> simulation -> renderers -> network.
-_GRAPH_ENGINE_FILES = ("core.js", "simulation.js", "renderers.js", "network.js")
+# Order matters: core -> model -> intelligence -> viewmodel -> layout -> renderers -> overlay -> engine -> workspace_controller.
+_GRAPH_ENGINE_FILES = (
+    "core.js",
+    "model.js",
+    "intelligence.js",
+    "viewmodel.js",
+    "layout.js",
+    "renderers.js",
+    "overlay.js",
+    "engine.js",
+    "workspace_controller.js",
+)
 
 __all__ = [
     "BUNDLE_ASSETS",
@@ -147,7 +157,7 @@ def _build_graph_html(*, linked: bool) -> str:
         '<hr class="app-menu-sep"/>'
         '<div class="app-menu-sec-title" id="menu-section-title">${t:ws.menu.section_title}</div>'
         '<button type="button" id="pathbtn" onclick="togglePathMode()" title="${t:ws.menu.path_title}" aria-label="${t:ws.menu.path}"><span class="btn-icon" data-icon="link"></span> <span class="btn-label">${t:ws.menu.path}</span></button>'
-        '<button type="button" id="synthbtn" onclick="synth()" title="${t:ws.menu.synth} (0)" hidden><span class="btn-icon" data-icon="puzzle"></span> <span class="btn-label">${t:ws.menu.synth} (0)</span></button>'
+        '<button type="button" id="synthbtn" onclick="ClaireWorkspaceGraph.synthesizeTrail()" title="${t:ws.menu.synth} (0)" hidden><span class="btn-icon" data-icon="puzzle"></span> <span class="btn-label">${t:ws.menu.synth} (0)</span></button>'
         '<hr class="app-menu-sep menu-danger-sep" hidden/>'
         '<button type="button" id="purgebtn" class="app-menu-danger" onclick="openPurge()" title="${t:ws.menu.purge_title}" aria-label="${t:ws.menu.purge}" hidden><span class="btn-icon" data-icon="flame"></span> <span class="btn-label">${t:ws.menu.purge}</span></button>'
         "</div>"

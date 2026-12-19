@@ -1378,6 +1378,108 @@ def graph_content_token(
                 pass
 
 
+def theme_graph_content_token_from_conn(
+    conn: sqlite3.Connection,
+    theme_id: int,
+    member_kb_ids: Iterable[int] | None = None,
+    *,
+    include_layers: bool = False,
+) -> str | None:
+    """Return a deterministic blake2b fingerprint of all DB state affecting the rendered graph of ``theme_id``.
+
+    Covers the ``themes`` row, ``theme_knowledge_bases`` memberships, and each member KB's ``graph_content_token_from_conn(..., include_layers=False)``. When ``include_layers`` is True, also covers cross-layer portal tables. Returns None if the read fails.
+    """
+    target_theme_id = int(theme_id)
+    layers_flag = bool(include_layers)
+    try:
+        tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        hasher = hashlib.blake2b(digest_size=16)
+        hasher.update(f"theme={target_theme_id};layers={1 if layers_flag else 0}\n".encode("ascii"))
+        _hash_graph_table(
+            conn,
+            hasher,
+            tables,
+            "themes",
+            _GRAPH_THEME_COLUMNS,
+            filter_col="id",
+            filter_val=target_theme_id,
+            order_cols=("id",),
+        )
+        _hash_graph_table(
+            conn,
+            hasher,
+            tables,
+            "theme_knowledge_bases",
+            _GRAPH_THEME_KB_COLUMNS,
+            filter_col="theme_id",
+            filter_val=target_theme_id,
+            order_cols=("theme_id", "kb_id"),
+        )
+        if member_kb_ids is None:
+            if "theme_knowledge_bases" in tables:
+                rows = conn.execute(
+                    "SELECT kb_id FROM theme_knowledge_bases WHERE theme_id = ? ORDER BY kb_id ASC",
+                    (target_theme_id,),
+                ).fetchall()
+                resolved_members = sorted({int(r[0]) for r in rows if r[0] is not None})
+            else:
+                resolved_members = []
+        else:
+            resolved_members = sorted({int(kid) for kid in member_kb_ids})
+        for member_kb_id in resolved_members:
+            member_tok = graph_content_token_from_conn(conn, member_kb_id, include_layers=False)
+            if member_tok is None:
+                return None
+            hasher.update(f"member={member_kb_id}:{member_tok}\n".encode("ascii"))
+        if layers_flag:
+            _hash_graph_table(conn, hasher, tables, "theme_layer_bridges", _GRAPH_THEME_BRIDGE_COLUMNS, order_cols=("id",))
+            _hash_graph_table(conn, hasher, tables, "cross_layer_bridges", _GRAPH_BRIDGE_COLUMNS, order_cols=("id",))
+            _hash_graph_table(conn, hasher, tables, "kb_layer_subscriptions", _GRAPH_SUBSCRIPTION_COLUMNS, order_cols=("id",))
+            _hash_graph_table(conn, hasher, tables, "themes", _GRAPH_THEME_COLUMNS, order_cols=("id",))
+            _hash_graph_table(conn, hasher, tables, "theme_knowledge_bases", _GRAPH_THEME_KB_COLUMNS, order_cols=("theme_id", "kb_id"))
+            _hash_graph_table(conn, hasher, tables, "knowledge_bases", _GRAPH_KB_COLUMNS, order_cols=("id",))
+            _hash_graph_table(conn, hasher, tables, "entities", _GRAPH_ENTITY_COLUMNS, order_cols=("kb_id", "id"))
+            _hash_graph_table(conn, hasher, tables, "relations", _GRAPH_RELATION_COLUMNS, order_cols=("kb_id", "id"))
+            _hash_graph_table(conn, hasher, tables, "documents", _GRAPH_DOCUMENT_COLUMNS, order_cols=("kb_id", "id"))
+            _hash_graph_table(conn, hasher, tables, "purged_tombstones", _GRAPH_TOMBSTONE_COLUMNS, order_cols=("id",))
+        return hasher.hexdigest()
+    except sqlite3.Error:
+        return None
+
+
+def theme_graph_content_token(
+    db_file: str | Path,
+    theme_id: int,
+    member_kb_ids: Iterable[int] | None = None,
+    *,
+    include_layers: bool = False,
+) -> str | None:
+    """Open ``db_file`` read-only and return ``theme_graph_content_token_from_conn(...)``, or None if absent or unreadable."""
+    path = Path(db_file)
+    try:
+        os.stat(path)
+    except OSError:
+        return None
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(
+            path.resolve().as_uri() + "?mode=ro",
+            uri=True,
+            timeout=DB_BUSY_TIMEOUT_SEC,
+        )
+        conn.execute("PRAGMA query_only=ON;")
+        conn.execute(f"PRAGMA busy_timeout={DB_BUSY_TIMEOUT_MS};")
+        return theme_graph_content_token_from_conn(conn, theme_id, member_kb_ids, include_layers=include_layers)
+    except (OSError, sqlite3.Error):
+        return None
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+
+
 def connect_existing(
     db_path: str | Path, *, readonly: bool = False
 ) -> sqlite3.Connection:

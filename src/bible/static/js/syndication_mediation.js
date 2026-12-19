@@ -766,9 +766,13 @@
 
   async function loadEntitiesForKb(kbRef) {
     if (!kbRef) return [];
-    const res = await api("GET", `/api/v1/kbs/${encodeURIComponent(kbRef)}/graph?include_inferred=false`);
-    if (!res.ok || !res.data || !Array.isArray(res.data.entities)) return [];
-    return res.data.entities.slice().sort((a, b) => (b.degree || 0) - (a.degree || 0) || String(a.name || "").localeCompare(String(b.name || ""))).slice(0, 100);
+    const endpoint = (window.ClaireApi && typeof window.ClaireApi.url === "function" && window.ClaireApi.ENDPOINTS && window.ClaireApi.ENDPOINTS.v1ListEntities)
+      ? window.ClaireApi.url("v1ListEntities", { kb: kbRef }, { limit: 100 })
+      : `/api/v1/kbs/${encodeURIComponent(kbRef)}/entities?limit=100`;
+    const res = await api("GET", endpoint);
+    if (!res.ok || !res.data) return [];
+    const list = Array.isArray(res.data.items) ? res.data.items : (Array.isArray(res.data.entities) ? res.data.entities : []);
+    return list.slice().sort((a, b) => (b.degree || 0) - (a.degree || 0) || String(a.name || "").localeCompare(String(b.name || ""))).slice(0, 100);
   }
 
   function resolvedManualTargetKb() {

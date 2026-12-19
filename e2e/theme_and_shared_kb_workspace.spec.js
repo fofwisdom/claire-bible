@@ -216,11 +216,10 @@ test.describe.serial('Wave 2: Theme & Shared KB Workspace + Document Management'
     await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
 
     await expect.poll(async () => page.evaluate(([aNum, bNum]) => {
-      const ds = window.claireDebug?.allNodes;
-      if (!ds) return { a: false, b: false };
-      const nodes = ds.getIds().map((id) => ds.get(id)).filter((n) => n && !n.hidden);
-      const labelsA = nodes.filter((n) => String(n.kb_number) === aNum).map((n) => n.label);
-      const labelsB = nodes.filter((n) => String(n.kb_number) === bNum).map((n) => n.label);
+      const nodes = window.claireDebug?.visibleNodes ? window.claireDebug.visibleNodes() : [];
+      if (!nodes.length) return { a: false, b: false };
+      const labelsA = nodes.filter((n) => String(n.kbNumber || n.kb_number || '') === aNum).map((n) => n.label);
+      const labelsB = nodes.filter((n) => String(n.kbNumber || n.kb_number || '') === bNum).map((n) => n.label);
       return {
         a: labelsA.includes('Kestrel Pier'),
         b: labelsB.includes('Beacon Foundry'),
@@ -230,23 +229,21 @@ test.describe.serial('Wave 2: Theme & Shared KB Workspace + Document Management'
     // Filter graph by member KB A, verify only KB A entities remain, then restore All for full aggregated graph screenshots.
     await page.locator(`#shared-kb-bar [data-theme-kb-chip="${kbANum}"]`).click();
     await expect.poll(async () => page.evaluate(([aNum, bNum]) => {
-      const ds = window.claireDebug?.allNodes;
-      if (!ds) return null;
-      const nodes = ds.getIds().map((id) => ds.get(id)).filter((n) => n && !n.hidden);
+      const nodes = window.claireDebug?.visibleNodes ? window.claireDebug.visibleNodes() : [];
+      if (!nodes.length) return null;
       return {
-        hasA: nodes.some((n) => String(n.kb_number) === aNum),
-        hasB: nodes.some((n) => String(n.kb_number) === bNum),
+        hasA: nodes.some((n) => String(n.kbNumber || n.kb_number || '') === aNum),
+        hasB: nodes.some((n) => String(n.kbNumber || n.kb_number || '') === bNum),
       };
     }, [kbANum, kbBNum])).toEqual({ hasA: true, hasB: false });
 
     await page.locator('#shared-kb-bar [data-theme-kb-chip=""]').click();
     await expect.poll(async () => page.evaluate(([aNum, bNum]) => {
-      const ds = window.claireDebug?.allNodes;
-      if (!ds) return null;
-      const nodes = ds.getIds().map((id) => ds.get(id)).filter((n) => n && !n.hidden);
+      const nodes = window.claireDebug?.visibleNodes ? window.claireDebug.visibleNodes() : [];
+      if (!nodes.length) return null;
       return {
-        hasA: nodes.some((n) => String(n.kb_number) === aNum),
-        hasB: nodes.some((n) => String(n.kb_number) === bNum),
+        hasA: nodes.some((n) => String(n.kbNumber || n.kb_number || '') === aNum),
+        hasB: nodes.some((n) => String(n.kbNumber || n.kb_number || '') === bNum),
       };
     }, [kbANum, kbBNum])).toEqual({ hasA: true, hasB: true });
     await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);

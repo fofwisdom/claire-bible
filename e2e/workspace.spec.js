@@ -286,9 +286,9 @@ test('graph engine paints marks and labels through WebGPU or the forced Canvas2D
   expect(pageErrors).toEqual([]);
 });
 
-test('graph engine lays hubs out as spoke stars and springs a flung leaf back to its tether', async ({ page }) => {
+test('declarative SceneSpec graph engine computes 0-overlap Atlas units and Focus lens morph cleanly', async ({ page }) => {
   await page.goto('/', { waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(() => window.ClaireGraph && window.ClaireGraph.Network);
+  await page.waitForFunction(() => window.ClaireGraph && window.ClaireGraph.Engine && window.ClaireGraph.Model && window.ClaireGraph.Layout);
   const result = await page.evaluate(async () => {
     const G = window.ClaireGraph;
     const host = document.createElement('div');
@@ -296,34 +296,76 @@ test('graph engine lays hubs out as spoke stars and springs a flung leaf back to
     document.body.appendChild(host);
     const nodes = [], edges = [];
     for (let h = 0; h < 3; h++) {
-      nodes.push({ id: 'h' + h, label: 'Hub ' + h, group: 'Tool', size: 6 });
-      for (let k = 0; k < 8; k++) {
+      nodes.push({ id: 'h' + h, label: 'Hub ' + h, group: 'Tool', sources: ['d' + h] });
+      for (let k = 0; k < 6; k++) {
         const id = 'h' + h + 'c' + k;
-        nodes.push({ id, label: id, group: 'Concept', size: 3 });
-        edges.push({ id: 'e' + id, from: 'h' + h, to: id });
+        nodes.push({ id, label: id, group: 'Concept', sources: ['d' + h] });
+        edges.push({ id: 'e' + id, from: 'h' + h, to: id, label: 'uses', sources: ['d' + h] });
+        if (k > 0) edges.push({ id: 'c' + id, from: 'h' + h + 'c' + (k - 1), to: id, label: 'relates_to', sources: ['d' + h] });
       }
     }
-    const net = new G.Network(host, { nodes: new G.DataSet(nodes), edges: new G.DataSet(edges) }, { renderer: { backend: 'canvas2d' } });
-    const sim = net.sim;
-    const leaf = net._index.get('h0c0'), hub = net._index.get('h0');
-    const dist = () => Math.hypot(sim.x[leaf] - sim.x[hub], sim.y[leaf] - sim.y[hub]);
-    await new Promise(resolve => setTimeout(resolve, 300));
-    const tether = sim.tether[leaf], before = dist();
-    sim.dragTo(leaf, sim.x[hub] + 400, sim.y[hub], 16);
-    sim.release(leaf, 16, false);
-    const stretched = dist();
-    await new Promise(resolve => setTimeout(resolve, 1500));
-    const after = dist();
-    const out = { roots: sim.h.roots.map(i => net._ids[i]).sort(), tether, before, stretched, after, backend: net.backend };
-    net.destroy();
+    edges.push({ id: 'br01', from: 'h0', to: 'h1', label: 'connects', sources: ['d0', 'd1'] });
+    edges.push({ id: 'br12', from: 'h1', to: 'h2', label: 'connects', sources: ['d1', 'd2'] });
+
+    const model = G.Model.normalizeGraphPayload({ nodes, edges });
+    const intel = G.Intelligence.analyze(model, null);
+    const layout = new G.Layout.LayoutEngine();
+    layout.setModel(model, intel);
+
+    // Verify 0% overlap among Unit-First Atlas hulls
+    const rects = [...layout.unitRects.values()];
+    let hullOverlap = false;
+    for (let i = 0; i < rects.length; i++) {
+      for (let j = i + 1; j < rects.length; j++) {
+        const A = rects[i], B = rects[j];
+        const ox = Math.min(A.x + A.w, B.x + B.w) - Math.max(A.x, B.x);
+        const oy = Math.min(A.y + A.h, B.y + B.h) - Math.max(A.y, B.y);
+        if (ox > 0 && oy > 0) hullOverlap = true;
+      }
+    }
+
+    const eng = new G.Engine(host, { renderer: { backend: 'canvas2d' } });
+    eng.setModel(model);
+    const mapSpec = G.ViewModel.computeScene(model, intel, { lens: 'map', strengthTier: 'all' });
+    layout.applyScene(mapSpec, { instant: true });
+    eng.setScene(mapSpec, { positions: { x: layout.targetX, y: layout.targetY }, layout, animate: false, fit: true });
+
+    const focusSpec = G.ViewModel.computeScene(model, intel, { lens: 'focus', focusAnchorId: 'h0', selectedNodeId: 'h0' });
+    layout.applyScene(focusSpec, { instant: true });
+    let focusOverlap = false;
+    const focusVis = [];
+    for (let i = 0; i < model.primaryCount; i++) {
+      if (focusSpec.nodes[i].visible) focusVis.push(i);
+    }
+    for (let a = 0; a < focusVis.length; a++) {
+      for (let b = a + 1; b < focusVis.length; b++) {
+        const i = focusVis[a], j = focusVis[b];
+        const dist = Math.hypot(layout.targetX[i] - layout.targetX[j], layout.targetY[i] - layout.targetY[j]);
+        const minDist = (focusSpec.nodes[i].radius || 6) + (focusSpec.nodes[j].radius || 6);
+        if (dist < minDist - 0.5) focusOverlap = true;
+      }
+    }
+    eng.setScene(focusSpec, { positions: { x: layout.targetX, y: layout.targetY }, layout, animate: true, fit: true });
+    await new Promise(resolve => setTimeout(resolve, 420));
+
+    const out = {
+      backend: eng.rendererInfo.backend,
+      unitCount: intel.units.length,
+      hullOverlap,
+      focusOverlap,
+      canvasCount: host.querySelectorAll('canvas').length,
+      noDataSet: G.DataSet === undefined && G.Network === undefined,
+    };
+    eng.destroy();
     host.remove();
     return out;
   });
   expect(result.backend).toBe('canvas2d');
-  expect(result.roots).toEqual(['h0', 'h1', 'h2']);
-  expect(Math.abs(result.before - result.tether)).toBeLessThan(2);
-  expect(result.stretched).toBeGreaterThan(result.tether * 2);
-  expect(Math.abs(result.after - result.tether)).toBeLessThan(3);
+  expect(result.unitCount).toBeGreaterThanOrEqual(3);
+  expect(result.hullOverlap).toBe(false);
+  expect(result.focusOverlap).toBe(false);
+  expect(result.canvasCount).toBe(2);
+  expect(result.noDataSet).toBe(true);
 });
 
 test('mobile history back navigation closes modal and returns to previous view without exiting', async ({ page }) => {
@@ -741,9 +783,9 @@ test('node aliases render and can be promoted to primary representative label in
   await expect(aliasesSection).toContainText('엔티티 A');
   await expect(aliasesSection).not.toContainText('별칭 A1');
 
-  // 9. Verify graph dataset label updated for ent-1
+  // 9. Verify graph model label updated for ent-1
   const graphLabel = await page.evaluate(() => {
-    const node = allNodes.get('ent-1');
+    const node = window.claireDebug?.model?.byId?.get('ent-1');
     return node ? node.label : null;
   });
   expect(graphLabel).toBe('별칭 A1');
@@ -1947,7 +1989,7 @@ test('graph view shows the entity list in degree order with paging, one open row
   // The graph status shows in the entity list only. The document list hides it, also when the graph writes it again.
   await expect(page.locator('#stat .graphstat')).toBeVisible();
   await page.locator('#centertab-reader').click();
-  await page.evaluate(() => applyView());
+  await page.evaluate(() => window.ClaireWorkspaceGraph && window.ClaireWorkspaceGraph.projectAndCommit({ animate: false, preserveCamera: true }));
   await expect(page.locator('#stat .graphstat')).toHaveCount(1);
   await expect(page.locator('#stat .graphstat')).toBeHidden();
   await page.locator('#centertab-graph').click();
@@ -1983,7 +2025,7 @@ test('graph view shows the entity list in degree order with paging, one open row
   // Pointer on a row: the graph shows the hover state of the node and the camera does not move.
   const viewBefore = await page.evaluate(() => ({ ...window.claireDebug.viewpos, scale: window.claireDebug.scale }));
   await rows.nth(1).locator('.entrow').hover();
-  await expect.poll(() => page.evaluate(() => net.hoverId)).toBe('ent-list-01');
+  await expect.poll(() => page.evaluate(() => window.claireDebug.hoverId)).toBe('ent-list-01');
   // The idle graph has a small camera drift. A camera move to a node is much larger and changes the scale.
   const viewAfter = await page.evaluate(() => ({ ...window.claireDebug.viewpos, scale: window.claireDebug.scale }));
   expect(Math.hypot(viewAfter.x - viewBefore.x, viewAfter.y - viewBefore.y)).toBeLessThan(2);
@@ -2047,9 +2089,19 @@ test('graph view shows the entity list in degree order with paging, one open row
   await expect(page.locator('#entchips .entchip')).toHaveText(['관계 ≥ 2']);
   // The title counts the matching entities only, not the row with the mark 필터 밖.
   await expect(page.locator('#listtitle')).toHaveText('엔티티 9 / 9');
-  const listed = await page.evaluate(() => { const ids = []; allNodes.forEach(n => { if (isNodeListed(n)) ids.push(n.id); }); return ids.sort(); });
+  const listed = await page.evaluate(() => {
+    const m = window.claireDebug?.model;
+    if (!m) return [];
+    const ids = [];
+    for (let i = 0; i < m.primaryCount; i++) {
+      if (isNodeListed(m.nodes[i])) ids.push(m.nodes[i].id);
+    }
+    return ids.sort();
+  });
+  const selectedId = await page.evaluate(() => window.claireDebug.selected);
   const shown = await page.evaluate(() => window.claireDebug.visibleNodePoints().map(item => item.id).sort());
-  expect(listed).toEqual(shown);
+  const expectedShown = Array.from(new Set([...listed, ...(selectedId ? [selectedId] : [])])).sort();
+  expect(shown).toEqual(expectedShown);
   expect(listed.length).toBe(9);
   await page.locator('#entchips .entchip-reset').click();
   await expect(page.locator('#entchips')).toBeHidden();
@@ -2866,24 +2918,21 @@ test.describe('document context panel (HW-3)', () => {
         source_type: 'web',
         nodes: nodes,
       };
-      const debugAllNodes = window.claireDebug?.allNodes;
-      const debugAllEdges = window.claireDebug?.allEdges;
-      if (debugAllNodes && typeof debugAllNodes.add === 'function') {
-        nodes.forEach(n => {
-          if (!debugAllNodes.get(n.id)) debugAllNodes.add(n);
-        });
-        for (let j = 1; j <= 15; j++) {
-          if (!debugAllNodes.get(`ext-ent-${j}`)) {
-            debugAllNodes.add({ id: `ext-ent-${j}`, label: `External Ent ${j}`, degree: 20 - j, group: 'Tool' });
-          }
-        }
+      const wg = window.ClaireWorkspaceGraph;
+      const extMap = new Map();
+      for (let j = 1; j <= 15; j++) {
+        extMap.set(`ext-ent-${j}`, { id: `ext-ent-${j}`, label: `External Ent ${j}`, degree: 20 - j, group: 'Tool' });
       }
-      if (debugAllEdges && typeof debugAllEdges.add === 'function') {
-        edges.forEach(e => {
-          if (!debugAllEdges.get(e.id)) debugAllEdges.add(e);
-        });
+      const origGetPrimaryEdges = wg.getPrimaryEdges;
+      const origGetNodeById = wg.getNodeById;
+      try {
+        wg.getPrimaryEdges = () => [...origGetPrimaryEdges(), ...edges];
+        wg.getNodeById = (id) => extMap.get(id) || origGetNodeById(id);
+        renderDocPanel(mockDoc);
+      } finally {
+        wg.getPrimaryEdges = origGetPrimaryEdges;
+        wg.getNodeById = origGetNodeById;
       }
-      renderDocPanel(mockDoc);
     }, { nodes: mockNodes, edges: mockEdges });
 
     // Ring 1 shows max 24 entities
@@ -3275,12 +3324,13 @@ test.describe('document context panel (HW-3)', () => {
 
     // 10. Empty graph fallback displays default hint
     await page.evaluate(() => {
-      const backup = allNodes;
+      const wg = window.ClaireWorkspaceGraph;
+      const origGetModel = wg.getModel;
       try {
-        allNodes = null;
+        wg.getModel = () => null;
         renderGraphInsights();
       } finally {
-        allNodes = backup;
+        wg.getModel = origGetModel;
       }
     });
     await expect(page.locator('#ctx-insights')).toBeHidden();
@@ -3705,6 +3755,105 @@ test('document list defaults to titles only, places hide below favorite within t
   await expect(firstSrc.locator('.srchead .srcurl')).toHaveAttribute('href', 'https://example.com/page/1');
   await firstSrc.locator('.srcread').click();
   await expect(page.locator('#reader')).toContainText('페이징 자료 01의 본문입니다.');
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('5-lens switcher, frozen strength filter, Thought Trail URL restore and synthesize, and search emphasis without cl_', async ({ page }) => {
+  const pageErrors = [];
+  page.on('pageerror', error => pageErrors.push(error.message));
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await authenticateWithCookie(page, 'e2e-owner-token-0123456789abcdef', '/');
+  await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
+  await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
+
+  await page.locator('#centertab-graph').click();
+  await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
+
+  // 1. #lensbar renders all 5 lenses and switches SceneSpec cleanly
+  const lensBar = page.locator('#lensbar');
+  await expect(lensBar).toBeVisible();
+  for (const lens of ['map', 'focus', 'bridge', 'contradiction', 'discovery']) {
+    const btn = lensBar.locator(`[data-lens="${lens}"]`);
+    await expect(btn).toBeVisible();
+    await btn.click();
+    await expect.poll(() => page.evaluate(() => window.claireDebug?.lens)).toBe(lens);
+    await expect(btn).toHaveAttribute('aria-selected', 'true');
+  }
+
+  // Return to map lens -> #strengthbar visible and keeps home coordinates frozen across tiers
+  await lensBar.locator('[data-lens="map"]').click();
+  await expect.poll(() => page.evaluate(() => window.claireDebug?.lens)).toBe('map');
+  const strengthBar = page.locator('#strengthbar');
+  await expect(strengthBar).toBeVisible();
+
+  await strengthBar.locator('[data-strength="all"]').click();
+  const sampleIds = await page.evaluate(() => window.claireDebug.visibleNodes().slice(0, 4).map(n => n.id));
+  expect(sampleIds.length).toBeGreaterThanOrEqual(2);
+  const homePosAll = await page.evaluate((ids) => window.claireDebug.positions(ids), sampleIds);
+
+  for (const tier of ['balanced', 'core', 'all']) {
+    await strengthBar.locator(`[data-strength="${tier}"]`).click();
+    await expect(strengthBar.locator(`[data-strength="${tier}"]`)).toHaveAttribute('aria-pressed', 'true');
+  }
+  const homePosAfter = await page.evaluate((ids) => window.claireDebug.positions(ids), sampleIds);
+  for (const id of sampleIds) {
+    expect(Math.abs(homePosAll[id].x - homePosAfter[id].x)).toBeLessThan(1e-3);
+    expect(Math.abs(homePosAll[id].y - homePosAfter[id].y)).toBeLessThan(1e-3);
+  }
+
+  // 2. Search emphasis works declaratively without injecting synthetic cl_ nodes
+  const targetLabel = await page.evaluate((id) => window.claireDebug.model.byId.get(id)?.label || '', sampleIds[0]);
+  await page.evaluate((q) => hl(q), targetLabel);
+  const searchCheck = await page.evaluate(() => {
+    const m = window.claireDebug.model;
+    const sc = window.claireDebug.sceneSpec;
+    return {
+      hasClInModel: m.nodes.some(n => String(n.id).startsWith('cl_')),
+      hasClInScene: sc.nodes.some(n => String(n.id).startsWith('cl_')),
+      highlightCount: (window.claireDebug.highlight || []).length,
+    };
+  });
+  expect(searchCheck.hasClInModel).toBe(false);
+  expect(searchCheck.hasClInScene).toBe(false);
+  expect(searchCheck.highlightCount).toBeGreaterThanOrEqual(1);
+  await page.evaluate(() => hl(''));
+
+  // 3. Thought Trail: add nodes via addToSynth (+), verify #trailbar chips, and verify POST /synthesize payload carries ordered trail
+  const trailPair = sampleIds.slice(0, 2);
+  await page.evaluate((ids) => {
+    ids.forEach(id => addToSynth(id));
+  }, trailPair);
+  const trailBar = page.locator('#trailbar');
+  await expect(trailBar).toBeVisible();
+  await expect(trailBar.locator('.gt-trail-chip')).toHaveCount(2);
+  expect(await page.evaluate(() => window.claireDebug.synth)).toEqual(trailPair);
+
+  let synthPayload = null;
+  await page.route('**/synthesize', async (route) => {
+    synthPayload = route.request().postDataJSON();
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        answer: 'Trail synthesis OK',
+        entities: trailPair,
+        trail_ids: trailPair,
+      }),
+    });
+  });
+  await trailBar.locator('[data-trail-action="synthesize"]').click();
+  await expect.poll(() => synthPayload).not.toBeNull();
+  expect(synthPayload.node_ids).toEqual(trailPair);
+  expect(Array.isArray(synthPayload.trail) && synthPayload.trail.map(s => s.id)).toEqual(trailPair);
+  await page.unroute('**/synthesize');
+
+  // 4. Thought Trail ?trail= URL restore
+  const trailUrl = `/graph?trail=${encodeURIComponent(trailPair.join(','))}`;
+  await page.goto(trailUrl, { waitUntil: 'domcontentloaded' });
+  await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
+  await expect.poll(() => page.evaluate(() => window.claireDebug?.synth)).toEqual(trailPair);
+  await expect(page.locator('#trailbar .gt-trail-chip')).toHaveCount(2);
 
   expect(pageErrors).toEqual([]);
 });

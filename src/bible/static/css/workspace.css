@@ -66,7 +66,7 @@
     background:var(--sec-bg);color:var(--sec-fg);font-size:19px;line-height:1;cursor:pointer;opacity:.9}
   #zoomctl button:active{opacity:1;background:var(--hover)}
   /* The open button of the context panel on the graph canvas. The row has no height, thus the button floats below the top bars of the graph view at each width. It shows only while the panel is closed (syncWorkspaceLayout). */
-  #gctxrow{position:relative;flex:0 0 0;height:0;z-index:5}
+  #gctxrow{position:relative;flex:0 0 0;height:0;z-index:6}
   #gctxbtn{position:absolute;right:14px;top:10px;width:40px;height:40px;border-radius:50%;border:1px solid var(--border);
     background:var(--sec-bg);color:var(--sec-fg);display:inline-flex;align-items:center;justify-content:center;padding:0;cursor:pointer;opacity:.9}
   #gctxbtn:hover{opacity:1;background:var(--hover)}
@@ -795,4 +795,210 @@
     #botnav button .lineicon{width:18px;height:18px}
     .home-inner{padding:14px 12px 32px}
   }
+
+/* --- Knowledge Graph 5-Lens, Strength Filter, Thought Trail & Structured Context Panel (GT-D1..D8) --- */
+:root{
+  --hull-fill:rgba(101,109,118,.07);
+  --hull-stroke:rgba(101,109,118,.26);
+  --hull-fill-active:rgba(9,105,218,.11);
+  --hull-stroke-active:rgba(9,105,218,.48);
+  --ring-guide:rgba(101,109,118,.38);
+  --tension-ring:#1f2328;
+  --trail-bg:rgba(255,255,255,.94);
+}
+[data-theme="dark"]{
+  --hull-fill:rgba(139,148,158,.09);
+  --hull-stroke:rgba(139,148,158,.30);
+  --hull-fill-active:rgba(88,166,255,.15);
+  --hull-stroke-active:rgba(88,166,255,.55);
+  --ring-guide:rgba(139,148,158,.44);
+  --tension-ring:#e6edf3;
+  --trail-bg:rgba(22,27,34,.94);
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    --hull-fill:rgba(139,148,158,.09);
+    --hull-stroke:rgba(139,148,158,.30);
+    --hull-fill-active:rgba(88,166,255,.15);
+    --hull-stroke-active:rgba(88,166,255,.55);
+    --ring-guide:rgba(139,148,158,.44);
+    --tension-ring:#e6edf3;
+    --trail-bg:rgba(22,27,34,.94);
+  }
+}
+
+#lensbar{
+  position:absolute;left:14px;top:10px;z-index:6;
+  display:flex;align-items:center;gap:3px;padding:3px;
+  max-width:calc(100% - 76px);overflow-x:auto;scrollbar-width:none;
+  background:var(--trail-bg);border:1px solid var(--border);border-radius:10px;
+  box-shadow:0 2px 10px var(--shadow);
+}
+#lensbar::-webkit-scrollbar{display:none}
+.gt-lens-btn{
+  display:inline-flex;align-items:center;gap:5px;white-space:nowrap;
+  height:28px;padding:0 10px;border:1px solid transparent;border-radius:7px;
+  background:transparent;color:var(--muted);font-size:12px;font-weight:600;cursor:pointer;
+}
+.gt-lens-btn:hover{background:var(--hover);color:var(--fg)}
+.gt-lens-btn[aria-selected="true"]{
+  background:var(--accent);color:#fff;border-color:var(--accent);
+}
+.gt-lens-btn .lineicon{width:14px;height:14px}
+.gt-lens-badge{
+  display:inline-flex;align-items:center;justify-content:center;
+  min-width:16px;height:16px;padding:0 4px;border-radius:999px;
+  font-size:10px;font-weight:700;background:var(--chip-bg);color:var(--sec-fg);
+}
+.gt-lens-btn[aria-selected="true"] .gt-lens-badge{background:rgba(255,255,255,.22);color:#fff}
+
+#strengthbar{
+  position:absolute;left:14px;top:50px;z-index:6;
+  display:inline-flex;align-items:center;gap:2px;padding:2px;
+  background:var(--trail-bg);border:1px solid var(--border);border-radius:8px;
+  box-shadow:0 2px 8px var(--shadow);
+}
+#strengthbar[hidden]{display:none}
+.gt-strength-btn{
+  height:24px;padding:0 9px;border:1px solid transparent;border-radius:6px;
+  background:transparent;color:var(--muted);font-size:11.5px;font-weight:600;cursor:pointer;white-space:nowrap;
+}
+.gt-strength-btn:hover{background:var(--hover);color:var(--fg)}
+.gt-strength-btn[aria-pressed="true"]{
+  background:var(--active);color:var(--accent);border-color:var(--accent);
+}
+
+#trailbar{
+  position:absolute;left:14px;right:118px;bottom:14px;z-index:6;
+  display:flex;align-items:center;gap:8px;padding:7px 10px;
+  background:var(--trail-bg);border:1px solid var(--border);border-radius:10px;
+  box-shadow:0 4px 16px var(--shadow);font-size:12px;color:var(--fg);
+  min-height:40px;box-sizing:border-box;
+}
+#trailbar[hidden]{display:none}
+#trailbar.is-empty{right:auto;max-width:min(440px,calc(100% - 132px));padding:5px 10px;min-height:32px;opacity:.88}
+.gt-trail-head{display:inline-flex;align-items:center;gap:5px;font-weight:700;white-space:nowrap;color:var(--sec-fg);flex:none}
+.gt-trail-steps{
+  display:flex;align-items:center;gap:4px;flex:1;min-width:0;
+  overflow-x:auto;scrollbar-width:thin;padding:1px 0;
+}
+.gt-trail-empty{color:var(--muted);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gt-trail-chip{
+  display:inline-flex;align-items:center;gap:4px;flex:none;
+  height:26px;padding:0 6px 0 5px;border:1px solid var(--border);border-radius:999px;
+  background:var(--card-bg);color:var(--fg);font-size:11.5px;font-weight:600;
+}
+.gt-trail-chip-btn{
+  display:inline-flex;align-items:center;gap:4px;border:0;background:none;color:inherit;
+  font:inherit;cursor:pointer;padding:0;
+}
+.gt-trail-chip-btn:hover{color:var(--accent)}
+.gt-trail-step-num{
+  display:inline-flex;align-items:center;justify-content:center;
+  width:16px;height:16px;border-radius:50%;background:var(--accent);color:#fff;
+  font-size:10px;font-weight:700;
+}
+.gt-trail-chip-rm{
+  display:inline-flex;align-items:center;justify-content:center;
+  width:16px;height:16px;border:0;border-radius:50%;background:transparent;
+  color:var(--muted);cursor:pointer;font-size:11px;padding:0;
+}
+.gt-trail-chip-rm:hover{background:var(--hover);color:var(--danger)}
+.gt-trail-conn{
+  display:inline-flex;flex-direction:column;align-items:center;flex:none;
+  padding:0 3px;line-height:1.15;color:var(--muted);font-size:10px;
+}
+.gt-trail-conn-pred{max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--sec-fg)}
+.gt-trail-conn-docs{font-size:9.5px;color:var(--muted)}
+.gt-trail-actions{display:inline-flex;align-items:center;gap:5px;flex:none}
+.gt-trail-btn{
+  display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 9px;
+  border:1px solid var(--border);border-radius:6px;background:var(--sec-bg);
+  color:var(--sec-fg);font-size:11.5px;font-weight:600;cursor:pointer;white-space:nowrap;
+}
+.gt-trail-btn:hover{background:var(--hover);border-color:var(--accent)}
+.gt-trail-btn.pri{background:var(--accent);color:#fff;border-color:var(--accent)}
+.gt-trail-btn.pri:hover{filter:brightness(1.06)}
+.gt-trail-btn .lineicon{width:13px;height:13px}
+
+/* Structured Context Panel Cards (Overview, 3-Tier Connection Guide, Lenses) */
+.gt-panel-stack{display:flex;flex-direction:column;gap:12px}
+.gt-card{
+  border:1px solid var(--border);border-radius:8px;background:var(--card-bg);
+  padding:10px 11px;display:flex;flex-direction:column;gap:8px;
+}
+.gt-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.gt-card-title{
+  margin:0;font-size:12px;font-weight:700;color:var(--accent2);
+  display:inline-flex;align-items:center;gap:5px;
+}
+.gt-card-sub{font-size:11px;color:var(--muted)}
+.gt-lens-shortcuts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.gt-shortcut-btn{
+  display:inline-flex;align-items:center;gap:6px;padding:7px 9px;
+  border:1px solid var(--border);border-radius:6px;background:var(--sec-bg);
+  color:var(--fg);font-size:12px;font-weight:600;cursor:pointer;text-align:left;
+}
+.gt-shortcut-btn:hover{background:var(--hover);border-color:var(--accent)}
+.gt-unit-list,.gt-tier-list,.gt-bridge-list{display:flex;flex-direction:column;gap:4px}
+.gt-unit-row,.gt-tier-row,.gt-bridge-row{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;
+  padding:6px 8px;border:1px solid var(--border);border-radius:6px;
+  background:var(--bg);color:var(--fg);font:12px inherit;text-align:left;cursor:pointer;
+}
+.gt-unit-row:hover,.gt-tier-row:hover,.gt-bridge-row:hover{background:var(--hover);border-color:var(--accent)}
+.gt-row-main{display:flex;align-items:center;gap:6px;min-width:0;flex:1}
+.gt-dot{width:8px;height:8px;border-radius:50%;flex:none}
+.gt-row-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.gt-row-meta{font-size:11px;color:var(--muted);flex:none;white-space:nowrap}
+.gt-pill{
+  display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:999px;
+  font-size:10.5px;font-weight:600;border:1px solid var(--border);
+  background:var(--chip-bg);color:var(--sec-fg);white-space:nowrap;
+}
+.gt-pill.accent{background:var(--active);color:var(--accent);border-color:var(--accent)}
+.gt-pill.tension{background:var(--danger-bg);color:var(--danger);border-color:var(--danger)}
+.gt-tier-section{display:flex;flex-direction:column;gap:6px;margin-top:10px}
+.gt-tier-head{
+  display:flex;align-items:center;justify-content:space-between;
+  font-size:11.5px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.03em;
+}
+.gt-focus-pager{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11.5px;color:var(--muted)}
+.gt-bridge-tabs{display:flex;flex-wrap:wrap;gap:4px}
+.gt-bridge-tab{
+  padding:4px 8px;border:1px solid var(--border);border-radius:6px;
+  background:var(--sec-bg);color:var(--sec-fg);font-size:11.5px;font-weight:600;cursor:pointer;
+}
+.gt-bridge-tab.active{background:var(--accent);color:#fff;border-color:var(--accent)}
+.gt-tension-card,.gt-discovery-card,.gt-deadend-card{
+  border:1px solid var(--border);border-radius:7px;padding:8px 10px;
+  background:var(--bg);display:flex;flex-direction:column;gap:6px;
+}
+.gt-tension-card{border-left:3px solid var(--tension-ring)}
+.gt-assertion-row{
+  display:flex;flex-wrap:wrap;align-items:center;gap:5px;font-size:11.5px;
+  padding:4px 6px;border-radius:5px;background:var(--card-bg);border:1px solid var(--border);
+}
+.gt-card-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px}
+.gt-intel-banner{
+  font-size:11px;color:var(--muted);padding:4px 8px;border-radius:6px;
+  border:1px dashed var(--border);background:var(--sec-bg);
+}
+
+@media (forced-colors: active){
+  .gt-lens-btn[aria-selected="true"],
+  .gt-strength-btn[aria-pressed="true"],
+  .gt-bridge-tab.active,
+  .gt-trail-btn.pri{outline:2px solid Highlight;border-color:Highlight}
+  #lensbar,#strengthbar,#trailbar,.gt-card,.gt-tension-card,.gt-discovery-card{border:1px solid CanvasText}
+}
+
+@media (max-width:720px){
+  #lensbar{left:8px;top:8px;max-width:calc(100% - 62px)}
+  #strengthbar{left:8px;top:44px}
+  #trailbar{left:8px;right:8px;bottom:64px;flex-wrap:wrap;gap:6px}
+  #trailbar.is-empty{max-width:calc(100% - 116px)}
+  .gt-lens-shortcuts{grid-template-columns:1fr}
+}
+
 

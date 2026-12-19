@@ -5,6 +5,7 @@ UI/템플릿 렌더링에 독립적이며, 사이드 이펙트 없이 읽기 전
 
 from __future__ import annotations
 
+import base64
 import json
 import sqlite3
 from collections import Counter, deque
@@ -1824,6 +1825,69 @@ def statement_counts_by_document(conn: sqlite3.Connection, keys: list[tuple[int,
     return out
 
 
+def _resolve_visible_trail_steps(
+    conn: sqlite3.Connection,
+    trail_steps: list[dict[str, Any]] | None,
+    *,
+    kb_id: int | None,
+    include_hidden: bool,
+    hidden_doc_ids: set[str],
+) -> list[tuple[Any, dict[str, Any]]]:
+    """Deduplicate up to 32 trail steps preserving order and resolve only visible existing entities."""
+    if not trail_steps:
+        return []
+    resolved: list[tuple[Any, dict[str, Any]]] = []
+    seen_ids: set[str] = set()
+    for step in trail_steps[:32]:
+        if not isinstance(step, dict):
+            continue
+        raw_id = str(step.get("id") or "").strip()
+        if not raw_id or raw_id in seen_ids:
+            continue
+        seen_ids.add(raw_id)
+        ent = dbm.get_entity(conn, raw_id, kb_id=dbm.kb_or_any(kb_id))
+        if ent is None:
+            continue
+        if not include_hidden and hidden_doc_ids and ent.sources:
+            if not any(s not in hidden_doc_ids for s in ent.sources):
+                continue
+        resolved.append((ent, step))
+    return resolved
+
+
+def _select_verified_trail_relation(
+    hop_rels: list[dict[str, Any]],
+    step_meta: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Select one server-verified active relation between consecutive trail entities.
+
+    Never trusts client via_predicate verbatim; uses client hints only to tie-break among verified DB rows.
+    """
+    if not hop_rels:
+        return None
+    ordered = sorted(
+        hop_rels,
+        key=lambda r: (
+            bool(r.get("inferred")),
+            str(r.get("type") or ""),
+            str(r.get("source_id") or ""),
+            str(r.get("target_id") or ""),
+            str(r.get("proposition_id") or ""),
+        ),
+    )
+    hint_edge_id = str(step_meta.get("via_edge_id") or "").strip()
+    if hint_edge_id:
+        for r in ordered:
+            if str(r.get("proposition_id") or "") == hint_edge_id or str(r.get("id") or "") == hint_edge_id:
+                return r
+    hint_pred = str(step_meta.get("via_predicate") or "").strip()
+    if hint_pred:
+        for r in ordered:
+            if str(r.get("type") or "") == hint_pred:
+                return r
+    return ordered[0]
+
+
 def synthesis_context(
     conn: sqlite3.Connection,
     entity_ids: list[str],
@@ -1833,10 +1897,13 @@ def synthesis_context(
     *,
     include_inferred: bool = True,
     as_of: str | None = None,
+    trail_steps: list[dict[str, Any]] | None = None,
 ) -> tuple[str, list[str]]:
     """선택 노드들의 지식(관찰·연결·출처요약)을 LLM 종합용 컨텍스트 텍스트로 조립.
 
     결정론적(LLM 없음) — 이 텍스트가 summarize_search 의 근거가 된다. (context, names). compact=True (MCP 용): 관찰은 앞 3개로 자르고 출처요약은 생략해 에이전트의 컨텍스트 윈도우를 아낀다(docs/design/MCP_SUPPORT.md 참고).
+
+    When ``trail_steps`` is provided, prepends a server-verified ordered Thought Trail chain (``== 사고 사슬 (Thought Trail)``) and shared trail sources (``== 사슬 공유 출처 (Shared Trail Sources)``) before individual entity blocks. Existing ``entity_ids``-only callers behave identically.
 
     The worldview rule is the rule of the search context (``retrieval.query._build_context``, KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 12): the context of a shared knowledge base of the type `fictional` starts with one line for the whole knowledge base; the context of a personal knowledge base (and of a context without a knowledge base) marks each `fictional` entity, observation, and relation with ``FICTION_MARK``. A not-judged unit has no mark.
     """
@@ -1855,7 +1922,109 @@ def synthesis_context(
     def _mark(unit_worldview: object) -> str:
         return f"{FICTION_MARK} " if mark_units and unit_worldview == "fictional" else ""
 
-    for eid in entity_ids:
+    doc_map: dict[str, str] | None = None
+
+    def _get_doc_map() -> dict[str, str]:
+        nonlocal doc_map
+        if doc_map is None:
+            doc_map = _logical_doc_map(conn, kb_id=kb_id, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids)
+        return doc_map
+
+    verified_trail = _resolve_visible_trail_steps(
+        conn,
+        trail_steps,
+        kb_id=kb_id,
+        include_hidden=include_hidden,
+        hidden_doc_ids=hidden_doc_ids,
+    )
+
+    if verified_trail:
+        trail_lines = ["== 사고 사슬 (Thought Trail)"]
+        first_ent = verified_trail[0][0]
+        trail_lines.append(f"1. {_mark(first_ent.worldview)}{first_ent.name} ({first_ent.type})")
+        for idx in range(1, len(verified_trail)):
+            prev_ent = verified_trail[idx - 1][0]
+            curr_ent, step_meta = verified_trail[idx]
+            hop_rels = [
+                r
+                for r in active_relations(
+                    conn,
+                    kb_id=kb_id,
+                    entity_id=prev_ent.id,
+                    include_inferred=include_inferred,
+                    as_of=norm_as_of,
+                    include_hidden=include_hidden,
+                    hidden_doc_ids=hidden_doc_ids,
+                )
+                if (r["source_id"] == prev_ent.id and r["target_id"] == curr_ent.id)
+                or (r["source_id"] == curr_ent.id and r["target_id"] == prev_ent.id)
+            ]
+            chosen = _select_verified_trail_relation(hop_rels, step_meta)
+            if chosen is not None:
+                out = chosen["source_id"] == prev_ent.id
+                tags: list[str] = []
+                if chosen["inferred"]:
+                    tags.append("inferred")
+                if chosen["contradiction_group_id"]:
+                    tags.append("conflict")
+                if chosen["valid_from"] or chosen["valid_to"]:
+                    tags.append(f"{chosen['valid_from'] or '..'}..{chosen['valid_to'] or '..'}")
+                tag_suffix = f" [{' '.join(tags)}]" if tags else ""
+                arrow = "→" if out else "←"
+                trail_lines.append(
+                    f"   --[{_mark(chosen['worldview'])}{chosen['type']}{tag_suffix}] {arrow} {idx + 1}. {_mark(curr_ent.worldview)}{curr_ent.name} ({curr_ent.type})"
+                )
+            else:
+                trail_lines.append(
+                    f"   --[직접 연결 없음 (사용자 선택)]-- {idx + 1}. {_mark(curr_ent.worldview)}{curr_ent.name} ({curr_ent.type})"
+                )
+        blocks.append("\n".join(trail_lines))
+
+        if len(verified_trail) >= 2:
+            dmap = _get_doc_map()
+            doc_to_trail_ents: dict[str, list[str]] = {}
+            for ent, _ in verified_trail:
+                raw_srcs = [s for s in (ent.sources or []) if include_hidden or s not in hidden_doc_ids]
+                collapsed = collapse_document_ids(
+                    conn,
+                    raw_srcs,
+                    kb_id=kb_id,
+                    include_hidden=include_hidden,
+                    hidden_doc_ids=hidden_doc_ids,
+                    doc_map=dmap,
+                )
+                for did in dict.fromkeys(collapsed):
+                    if not include_hidden and did in hidden_doc_ids:
+                        continue
+                    doc_to_trail_ents.setdefault(did, []).append(ent.name)
+            shared_docs = [(did, ent_names) for did, ent_names in doc_to_trail_ents.items() if len(ent_names) >= 2]
+            shared_docs.sort(key=lambda item: (-len(item[1]), item[0]))
+            if shared_docs:
+                shared_lines = ["== 사슬 공유 출처 (Shared Trail Sources)"]
+                for did, ent_names in shared_docs:
+                    doc_row = dbm.get_document_row(conn, did, kb_id=dbm.kb_or_any(kb_id))
+                    doc_title = str(doc_row["title"] or did) if doc_row is not None else did
+                    shared_lines.append(f"- {doc_title} (공유 엔티티: {', '.join(ent_names)})")
+                    if not compact:
+                        summ = dbm.latest_extraction_summary(conn, did, kb_id=dbm.kb_or_any(kb_id))
+                        if summ:
+                            shared_lines.append(f"  초록: {summ}")
+                blocks.append("\n".join(shared_lines))
+
+        effective_ids: list[str] = []
+        seen_eff: set[str] = set()
+        for ent, _ in verified_trail:
+            if ent.id not in seen_eff:
+                seen_eff.add(ent.id)
+                effective_ids.append(ent.id)
+        for eid in entity_ids:
+            if eid not in seen_eff:
+                seen_eff.add(eid)
+                effective_ids.append(eid)
+    else:
+        effective_ids = list(entity_ids)
+
+    for eid in effective_ids:
         ent = dbm.get_entity(conn, eid, kb_id=dbm.kb_or_any(kb_id))
         if ent is None:
             continue
@@ -1878,7 +2047,7 @@ def synthesis_context(
                 if not include_hidden and hidden_doc_ids and other.sources:
                     if not any(s not in hidden_doc_ids for s in other.sources):
                         continue
-                tags: list[str] = []
+                tags = []
                 if r["inferred"]:
                     tags.append("inferred")
                 if r["contradiction_group_id"]:
@@ -1890,8 +2059,8 @@ def synthesis_context(
         if rels:
             parts.append("연결: " + ", ".join(rels[:12]))
         if not compact:
-            doc_map = _logical_doc_map(conn, kb_id=kb_id, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids)
-            for did in collapse_document_ids(conn, list(ent.sources or []), kb_id=kb_id, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids, doc_map=doc_map):
+            dmap = _get_doc_map()
+            for did in collapse_document_ids(conn, list(ent.sources or []), kb_id=kb_id, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids, doc_map=dmap):
                 summ = dbm.latest_extraction_summary(conn, did, kb_id=dbm.kb_or_any(kb_id))
                 if summ:
                     parts.append(f"출처 초록: {summ}")
@@ -1906,6 +2075,8 @@ def synthesize(
     query: str | None = None,
     kb_id: int | None = None,
     include_hidden: bool = True,
+    *,
+    trail_steps: list[dict[str, Any]] | None = None,
 ) -> dict:
     """선택 노드들을 아우르는 종합 지식 문서(인용 포함, 한국어)를 생성.
 
@@ -1916,7 +2087,13 @@ def synthesize(
     from ..collaboration.worldview import kb_knowledge_type
     from ..extract.provider import _accepts_kwarg
 
-    context, names = synthesis_context(conn, entity_ids, include_hidden=include_hidden, kb_id=kb_id)
+    context, names = synthesis_context(
+        conn,
+        entity_ids,
+        include_hidden=include_hidden,
+        kb_id=kb_id,
+        trail_steps=trail_steps,
+    )
     if not names:
         return {"error": "유효한 노드가 없습니다"}
     if not hasattr(provider, "summarize_search"):
@@ -1928,7 +2105,142 @@ def synthesize(
         answer = summarize_fn(q, context, worldview=wv)
     else:
         answer = provider.summarize_search(q, context)
-    return {"answer": answer, "entities": names, "query": q}
+    result: dict[str, Any] = {"answer": answer, "entities": names, "query": q}
+    if trail_steps:
+        hidden_doc_ids = _excluded_document_ids(conn, include_hidden=include_hidden, kb_id=kb_id)
+        verified_trail = _resolve_visible_trail_steps(
+            conn,
+            trail_steps,
+            kb_id=kb_id,
+            include_hidden=include_hidden,
+            hidden_doc_ids=hidden_doc_ids,
+        )
+        result["trail_ids"] = [ent.id for ent, _ in verified_trail]
+    return result
+
+
+def _encode_entity_picker_cursor(degree: int, name_lower: str, entity_id: str) -> str:
+    raw = json.dumps({"d": int(degree), "n": name_lower, "id": entity_id}, separators=(",", ":"), sort_keys=True, ensure_ascii=False).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _decode_entity_picker_cursor(cursor: str) -> tuple[int, str, str]:
+    if not isinstance(cursor, str) or not cursor or not cursor.isascii():
+        raise ValueError("invalid_cursor")
+    padding = "=" * (-len(cursor) % 4)
+    try:
+        raw = base64.urlsafe_b64decode((cursor + padding).encode("ascii"))
+        parsed = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("invalid_cursor") from exc
+    if not isinstance(parsed, dict) or set(parsed.keys()) != {"d", "n", "id"}:
+        raise ValueError("invalid_cursor")
+    deg, name_low, eid = parsed["d"], parsed["n"], parsed["id"]
+    if isinstance(deg, bool) or not isinstance(deg, int) or deg < 0:
+        raise ValueError("invalid_cursor")
+    if not isinstance(name_low, str) or not isinstance(eid, str) or not eid:
+        raise ValueError("invalid_cursor")
+    return deg, name_low, eid
+
+
+def entities_picker_list(
+    conn: sqlite3.Connection,
+    *,
+    kb_id: int,
+    q: str = "",
+    entity_type: str | None = None,
+    limit: int = 100,
+    cursor: str | None = None,
+    include_hidden: bool = False,
+    entity_language: str | None = None,
+) -> dict[str, Any]:
+    """Return a lightweight paginated entity list for console pickers without building full graph payloads."""
+    tid = int(kb_id)
+    bounded_limit = max(1, min(int(limit), 200))
+    cursor_key: tuple[int, str, str] | None = None
+    if cursor:
+        c_deg, c_name, c_id = _decode_entity_picker_cursor(cursor)
+        cursor_key = (-c_deg, c_name, c_id)
+
+    hidden_doc_ids = _excluded_document_ids(conn, include_hidden=include_hidden, kb_id=tid)
+    ents = dbm.all_entities(conn, kb_id=tid)
+    visible_ents: list[Any] = []
+    visible_ids: set[str] = set()
+    for e in ents:
+        sources = e.sources or []
+        if not include_hidden and hidden_doc_ids and sources:
+            if not any(s not in hidden_doc_ids for s in sources):
+                continue
+        visible_ents.append(e)
+        visible_ids.add(e.id)
+
+    deg: Counter[str] = Counter()
+    if visible_ids:
+        rels = active_relations(
+            conn,
+            kb_id=tid,
+            include_inferred=True,
+            include_hidden=include_hidden,
+            hidden_doc_ids=hidden_doc_ids,
+        )
+        for r in rels:
+            src, dst = str(r["source_id"]), str(r["target_id"])
+            if src in visible_ids and dst in visible_ids:
+                deg[src] += 1
+                deg[dst] += 1
+
+    clean_type = str(entity_type or "").strip() or None
+    clean_q = str(q or "").strip().lower()
+    matched: list[tuple[tuple[int, str, str], Any, str, int]] = []
+    for e in visible_ents:
+        if clean_type is not None and e.type != clean_type:
+            continue
+        disp = display_label(e.name, e.aliases, entity_language)
+        if clean_q:
+            haystack_hit = (
+                clean_q in disp.lower()
+                or clean_q in e.name.lower()
+                or clean_q in (e.norm_name or "").lower()
+                or any(clean_q in str(a).lower() for a in (e.aliases or []))
+            )
+            if not haystack_hit:
+                continue
+        d_val = int(deg.get(e.id, 0))
+        sort_key = (-d_val, disp.lower(), e.id)
+        matched.append((sort_key, e, disp, d_val))
+
+    matched.sort(key=lambda row: row[0])
+    total = len(matched)
+    if cursor_key is not None:
+        filtered = [row for row in matched if row[0] > cursor_key]
+    else:
+        filtered = matched
+    page_rows = filtered[:bounded_limit]
+    has_more = len(filtered) > bounded_limit
+
+    unit_wv = unit_worldview_reader(conn, tid)
+    page_ids = [row[1].id for row in page_rows]
+    mixed_ids = mixed_ids_for_view(conn, tid, page_ids) if page_ids else set()
+    items = [
+        {
+            "id": ent.id,
+            "name": disp,
+            "type": ent.type,
+            "degree": d_val,
+            "worldview": unit_wv(ent.worldview),
+            "mixed": ent.id in mixed_ids,
+        }
+        for _key, ent, disp, d_val in page_rows
+    ]
+    next_cursor = None
+    if has_more and page_rows:
+        last_sort, last_ent, _last_disp, last_deg = page_rows[-1]
+        next_cursor = _encode_entity_picker_cursor(last_deg, last_sort[1], last_ent.id)
+    return {
+        "items": items,
+        "next_cursor": next_cursor,
+        "total": total,
+    }
 
 
 def theme_summary(conn: sqlite3.Connection, include_hidden: bool = True, kb_id: int | None = 0) -> dict[str, int]:

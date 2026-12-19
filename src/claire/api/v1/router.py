@@ -25,7 +25,6 @@ from .document_merge import (
 )
 from .documents import build_document_handlers
 from .extraction import build_extraction_handlers
-from .federation import build_federation_handlers
 from .graph import build_graph_handlers
 from .kbs import build_kb_handlers
 from .layers import build_layer_handlers
@@ -63,6 +62,8 @@ from .schemas import (
     DocumentRenditionsResponse,
     EntityDetailResponse,
     EntityNeighborsResponse,
+    EntitySimilarityResponse,
+    EntitySummaryListResponse,
     EntityWorldviewResponse,
     ExtractionClaimRequest,
     ExtractionClaimResponse,
@@ -84,6 +85,7 @@ from .schemas import (
     FeedItemIngestResponse,
     FeedItemListResponse,
     FeedListResponse,
+    GraphIntelligenceResponse,
     GraphPathResponse,
     GraphResponse,
     HealthResponse,
@@ -318,6 +320,24 @@ V1_ROUTE_SPECS: tuple[V1RouteSpec, ...] = (
             V1ParamSpec("layers", "query", False, "Set 1 to include bounded cross-layer reference planes and bridges (default 0).", "integer", default=0),
             V1ParamSpec("max_remote_layers", "query", False, "Maximum remote layers included when layers=1 (1-5).", "integer", default=3),
             V1ParamSpec("max_remote_nodes", "query", False, "Maximum nodes per remote layer when layers=1 (1-100).", "integer", default=48),
+        ),
+        extra_statuses=(400, 404),
+    ),
+    V1RouteSpec(
+        method="GET",
+        path="/api/v1/themes/{theme_number}/graph/intelligence",
+        handler_key="get_theme_graph_intelligence",
+        operation_id="v1GetThemeGraphIntelligence",
+        tag="Knowledge Bases",
+        summary="Get precomputed graph intelligence for a theme",
+        description="Return deterministic Thought Units, centrality metrics, and frozen atlas layout coordinates for the aggregated graph of a theme.",
+        access="read",
+        capability="none",
+        response_model=GraphIntelligenceResponse,
+        params=(
+            _THEME_NUMBER_PARAM,
+            V1ParamSpec("kb", "query", False, "Optional member shared KB number filter."),
+            V1ParamSpec("max_nodes", "query", False, "Maximum entities returned across theme member KBs (1-1200).", "integer", default=600),
         ),
         extra_statuses=(400, 404),
     ),
@@ -608,6 +628,44 @@ V1_ROUTE_SPECS: tuple[V1RouteSpec, ...] = (
     ),
     V1RouteSpec(
         method="GET",
+        path="/api/v1/kbs/{kb}/graph/intelligence",
+        handler_key="get_graph_intelligence",
+        operation_id="v1GetGraphIntelligence",
+        tag="Graph & Search",
+        summary="Get precomputed graph intelligence for a knowledge base",
+        description="Return deterministic Thought Units, PageRank/Brandes centrality, participation coefficients, and frozen atlas coordinates from the 3-tier cache.",
+        access="read",
+        capability="read",
+        response_model=GraphIntelligenceResponse,
+        params=(
+            _KB_PARAM,
+            V1ParamSpec("include_inferred", "query", False, "Include rule-inferred edges.", "boolean", default=True),
+            V1ParamSpec("as_of", "query", False, "Optional ISO-8601 UTC/date instant for half-open [valid_from, valid_to) filtering."),
+        ),
+        extra_statuses=(400, 404, 422),
+    ),
+    V1RouteSpec(
+        method="GET",
+        path="/api/v1/kbs/{kb}/entities",
+        handler_key="list_entities",
+        operation_id="v1ListEntities",
+        tag="Graph & Search",
+        summary="List lightweight entity summaries in a knowledge base",
+        description="List visible entities ordered by degree descending with optional search query, type filter, and keyset cursor pagination.",
+        access="read",
+        capability="read",
+        response_model=EntitySummaryListResponse,
+        params=(
+            _KB_PARAM,
+            V1ParamSpec("q", "query", False, "Filter by entity name or alias substring (max 200 chars)."),
+            V1ParamSpec("type", "query", False, "Filter by canonical entity type."),
+            V1ParamSpec("limit", "query", False, "Maximum items per page (1-200).", "integer", default=100),
+            V1ParamSpec("cursor", "query", False, "Opaque keyset pagination cursor."),
+        ),
+        extra_statuses=(400, 404),
+    ),
+    V1RouteSpec(
+        method="GET",
         path="/api/v1/kbs/{kb}/entities/{entity_id}",
         handler_key="get_entity",
         operation_id="v1GetEntity",
@@ -688,6 +746,26 @@ V1_ROUTE_SPECS: tuple[V1RouteSpec, ...] = (
             V1ParamSpec("exclude_ids", "query", False, "Comma-separated or repeated entity IDs to exclude."),
             V1ParamSpec("limit", "query", False, "Maximum neighbors to return (1-200).", "integer", default=50),
             V1ParamSpec("directed", "query", False, "Traverse only outgoing edges when true.", "boolean", default=False),
+            V1ParamSpec("include_inferred", "query", False, "Include rule-inferred edges.", "boolean", default=True),
+            V1ParamSpec("as_of", "query", False, "Optional ISO-8601 UTC/date instant for half-open [valid_from, valid_to) filtering."),
+        ),
+        extra_statuses=(400, 404, 422),
+    ),
+    V1RouteSpec(
+        method="GET",
+        path="/api/v1/kbs/{kb}/entities/{entity_id}/similarity",
+        handler_key="get_entity_similarity",
+        operation_id="v1GetEntitySimilarity",
+        tag="Graph & Search",
+        summary="Get read-only stored-embedding cosine similarity for 1-hop neighbors",
+        description="Compute read-only stored-embedding cosine similarities between an entity and its active 1-hop neighbors without LLM calls or database writes.",
+        access="read",
+        capability="read",
+        response_model=EntitySimilarityResponse,
+        params=(
+            _KB_PARAM,
+            _ENTITY_ID_PARAM,
+            V1ParamSpec("limit", "query", False, "Maximum neighbors to evaluate (1-300).", "integer", default=120),
             V1ParamSpec("include_inferred", "query", False, "Include rule-inferred edges.", "boolean", default=True),
             V1ParamSpec("as_of", "query", False, "Optional ISO-8601 UTC/date instant for half-open [valid_from, valid_to) filtering."),
         ),
@@ -1534,6 +1612,8 @@ def build_v1_routes(
         service_pool=service_pool,
         namespace_directory=namespace_directory,
     )
+    from .federation import build_federation_handlers
+
     handlers: dict[str, Any] = {}
     handlers.update(build_kb_handlers(ctx))
     handlers.update(build_document_handlers(ctx))

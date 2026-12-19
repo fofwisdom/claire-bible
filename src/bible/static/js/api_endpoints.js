@@ -36,7 +36,11 @@
     "admin.accounts": "/api/admin/accounts",
     "admin.accountsEmail": "/api/admin/accounts/email",
     "admin.mcpTelemetry": "/api/admin/mcp/telemetry",
-    "v1.documentRenditions": "/api/v1/kbs/{kb}/documents/{doc_id}/renditions"
+    "v1.documentRenditions": "/api/v1/kbs/{kb}/documents/{doc_id}/renditions",
+    "v1GetGraphIntelligence": "/api/v1/kbs/{kb}/graph/intelligence",
+    "v1GetThemeGraphIntelligence": "/api/v1/themes/{theme_number}/graph/intelligence",
+    "v1GetEntitySimilarity": "/api/v1/kbs/{kb}/entities/{entity_id}/similarity",
+    "v1ListEntities": "/api/v1/kbs/{kb}/entities"
   }, KB_PATHS));
 
   var ENDPOINT_PRIORITIES = Object.freeze({

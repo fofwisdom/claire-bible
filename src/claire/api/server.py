@@ -7167,16 +7167,73 @@ def create_app(
         body = await _json_object(request)
         theme, theme_settings, theme_svc = _get_theme_ctx(request, body)
         await _require_theme_feature(theme, theme_svc, "synthesize")
-        entity_ids = body.get("node_ids") or []
-        if not isinstance(entity_ids, list) or not entity_ids:
-            raise HTTPException(status_code=400, detail="node_ids required")
+
+        clean_trail: list[dict[str, Any]] | None = None
+        if "trail" in body and body["trail"] is not None:
+            raw_trail = body["trail"]
+            if not isinstance(raw_trail, list) or not raw_trail or len(raw_trail) > 32:
+                raise HTTPException(status_code=400, detail="invalid_trail")
+            clean_trail = []
+            seen_trail_ids: set[str] = set()
+            for step in raw_trail:
+                if not isinstance(step, dict):
+                    raise HTTPException(status_code=400, detail="invalid_trail")
+                raw_id = step.get("id")
+                if not isinstance(raw_id, str) or not raw_id.strip() or len(raw_id.strip()) > 128:
+                    raise HTTPException(status_code=400, detail="invalid_trail")
+                via_edge_id = step.get("via_edge_id")
+                if via_edge_id is not None and (not isinstance(via_edge_id, str) or len(via_edge_id) > 128):
+                    raise HTTPException(status_code=400, detail="invalid_trail")
+                via_predicate = step.get("via_predicate")
+                if via_predicate is not None and (not isinstance(via_predicate, str) or len(via_predicate) > 200):
+                    raise HTTPException(status_code=400, detail="invalid_trail")
+                sid = raw_id.strip()
+                if sid in seen_trail_ids:
+                    continue
+                seen_trail_ids.add(sid)
+                clean_trail.append({
+                    "id": sid,
+                    "via_edge_id": via_edge_id.strip() if isinstance(via_edge_id, str) and via_edge_id.strip() else None,
+                    "via_predicate": via_predicate.strip() if isinstance(via_predicate, str) and via_predicate.strip() else None,
+                })
+
+        raw_node_ids = body.get("node_ids")
+        clean_node_ids: list[str] = []
+        if raw_node_ids is not None:
+            if not isinstance(raw_node_ids, list):
+                raise HTTPException(status_code=400, detail="node_ids required")
+            for nid in raw_node_ids:
+                if not isinstance(nid, str) or not nid.strip():
+                    raise HTTPException(status_code=400, detail="node_ids required")
+                clean_node_ids.append(nid.strip())
+
+        if clean_trail:
+            effective_ids: list[str] = [step["id"] for step in clean_trail]
+            seen_eff = set(effective_ids)
+            for nid in clean_node_ids:
+                if nid not in seen_eff:
+                    seen_eff.add(nid)
+                    effective_ids.append(nid)
+        else:
+            if not clean_node_ids:
+                raise HTTPException(status_code=400, detail="node_ids required")
+            effective_ids = clean_node_ids
+
         query = body.get("query")
         synthesis_sees_hidden = _sees_hidden(request, theme)
 
         def _synthesize_job() -> dict[str, Any]:
             conn = dbm.connect_existing(theme_settings.db_file, readonly=True)
             try:
-                res = synthesize(conn, theme_svc.provider, entity_ids, query, kb_id=theme.id, include_hidden=synthesis_sees_hidden)
+                res = synthesize(
+                    conn,
+                    theme_svc.provider,
+                    effective_ids,
+                    query,
+                    kb_id=theme.id,
+                    include_hidden=synthesis_sees_hidden,
+                    trail_steps=clean_trail,
+                )
                 res["kb_id"] = theme.id
                 res["theme_label"] = theme.label
                 return res

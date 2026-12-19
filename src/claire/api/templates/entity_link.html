@@ -37,27 +37,73 @@ $panel
 <script type="application/json" id="entity-data">$data</script>
 <script src="/static/js/time.js"></script>
 <script src="/static/js/graph/core.js"></script>
-<script src="/static/js/graph/simulation.js"></script>
+<script src="/static/js/graph/model.js"></script>
+<script src="/static/js/graph/intelligence.js"></script>
+<script src="/static/js/graph/viewmodel.js"></script>
+<script src="/static/js/graph/layout.js"></script>
 <script src="/static/js/graph/renderers.js"></script>
-<script src="/static/js/graph/network.js"></script>
+<script src="/static/js/graph/overlay.js"></script>
+<script src="/static/js/graph/engine.js"></script>
 <script>
 (function(){
   var data = JSON.parse(document.getElementById('entity-data').textContent);
   var G = window.ClaireGraph, el = document.getElementById('entity-net');
-  if(!G || !G.DataSet || !G.Network || !el) return;
-  var dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-  var colors = {Tool:'#1f6feb',Framework:'#8957e5',Model:'#bf3989',Paper:'#bf8700',Article:'#1a7f37',Repo:'#1b7c83',Concept:'#cf222e',Person:'#bc4c00',Org:'#9a6700',Event:'#0969da',Place:'#6e8b00',CreativeWork:'#a626a4',PhysicalObject:'#7d5a3c',Note:'#6e7781'};
-  var border = dark ? '#30363d' : '#d0d7de', lit = dark ? '#58a6ff' : '#0969da', font = dark ? '#e6edf3' : '#1f2328';
-  var groups = {};
-  data.nodes.forEach(function(n){ var c = colors[n.group] || '#8b949e'; groups[n.group] = {color:{background:c,border:border,highlight:{background:c,border:lit},hover:{background:c,border:lit}}}; });
-  var nodes = data.nodes.map(function(n, i){ return {id:n.id, label:n.label, group:n.group, degree:n.degree, size:i === 0 ? 14 : 7, font:{size:i === 0 ? 16 : 12}}; });
-  var net = new G.Network(el, {nodes:new G.DataSet(nodes), edges:new G.DataSet(data.edges)}, {
-    nodes:{size:6, font:{color:font, size:13}},
-    edges:{color:{color:dark ? '#484f58' : '#c4ccd6', highlight:lit, opacity:0.7}, font:{color:font, size:10, strokeColor:dark ? '#0d1117' : '#ffffff'}},
-    groups:groups, physics:true, interaction:{hover:true, multiselect:false, zoomView:true}
+  if(!G || !G.Model || !G.Intelligence || !G.ViewModel || !G.Layout || !G.Engine || !el) return;
+  var darkMQ = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+  var model = G.Model.normalizeGraphPayload(data, { isEntityLink: true });
+  var intel = G.Intelligence.analyze(model, null);
+  var layout = new G.Layout.LayoutEngine();
+  layout.setModel(model, intel);
+  var anchorId = model.nodes.length ? model.nodes[0].id : null;
+  function buildTheme(dark){
+    return {
+      dark: dark,
+      bg: dark ? '#0d1117' : '#ffffff',
+      fg: dark ? '#e6edf3' : '#1f2328',
+      muted: dark ? '#8b949e' : '#57606a',
+      border: dark ? '#30363d' : '#d0d7de',
+      accent: dark ? '#58a6ff' : '#0969da',
+      ringGuide: dark ? 'rgba(139,148,158,0.44)' : 'rgba(101,109,118,0.38)',
+      tensionRing: dark ? '#e6edf3' : '#1f2328',
+      edgeBase: dark ? 'rgba(139,148,158,0.48)' : 'rgba(101,109,118,0.44)',
+      edgeStrong: dark ? 'rgba(230,237,243,0.72)' : 'rgba(31,35,40,0.62)',
+      edgeInferred: dark ? '#a78bfa' : '#7c3aed'
+    };
+  }
+  var dark = Boolean(darkMQ && darkMQ.matches);
+  var theme = buildTheme(dark);
+  var engine = new G.Engine(el, {
+    nodes: { size: 6, font: { color: theme.fg, size: 13 } },
+    edges: { color: { color: theme.edgeBase, highlight: theme.accent, opacity: 0.7 }, font: { color: theme.fg, size: 11, strokeColor: theme.bg } },
+    interaction: { hover: true, multiselect: false, zoomView: true }
   });
-  window.claireEntityNet = net;
-  try{ net.selectNodes([data.nodes[0].id]); }catch(_){}
+  engine.setModel(model);
+  function renderFocus(nextDark, animate){
+    var t = buildTheme(nextDark);
+    var state = G.ViewModel.createDefaultState({
+      lens: 'focus',
+      focusAnchorId: anchorId,
+      selectedNodeId: anchorId,
+      deeplinkExemptId: anchorId
+    });
+    var spec = G.ViewModel.computeScene(model, intel, state, t);
+    layout.applyScene(spec, { instant: true });
+    engine.setOptions({
+      nodes: { font: { color: t.fg } },
+      edges: { color: { color: t.edgeBase, highlight: t.accent }, font: { color: t.fg, strokeColor: t.bg } }
+    });
+    engine.setScene(spec, {
+      positions: { x: layout.targetX, y: layout.targetY },
+      layout: layout,
+      animate: Boolean(animate),
+      fit: true
+    });
+  }
+  renderFocus(dark, false);
+  if(darkMQ && typeof darkMQ.addEventListener === 'function'){
+    darkMQ.addEventListener('change', function(ev){ renderFocus(Boolean(ev.matches), false); });
+  }
+  window.claireEntityNet = engine;
 })();
 </script>
 </body></html>

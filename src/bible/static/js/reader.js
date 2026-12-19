@@ -469,11 +469,8 @@ function setCenterView(mode, opts = {}){
       applyTouchMode();
       if(activeDoc){
         const docId = activeDoc;
-        const ids = [];
-        allNodes && allNodes.forEach(n => {
-          if(!n.hidden && (n.sources || []).includes(docId)) ids.push(n.id);
-        });
-        if(ids.length) net && net.selectNodes(ids);
+        const wg = window.ClaireWorkspaceGraph;
+        const ids = wg ? wg.getVisibleNodes().filter(n => !n.isRemote && (n.sources || []).includes(docId)).map(n => n.id) : [];
         if(!ids.length) resetGraphCamera(); else cameraToNodes(ids);
       } else {
         fitGraphContext();
@@ -539,14 +536,19 @@ function openReader(docId, pushHist=true){
   }
   if(typeof syncWorkspaceLayout === 'function') syncWorkspaceLayout();
   renderDocs(document.getElementById('docq') ? document.getElementById('docq').value : '');
-  applyView();
+  const wg = window.ClaireWorkspaceGraph;
+  if(wg){
+    wg.setSelectedNode(null);
+    wg.setActiveDoc(activeDoc || null);
+  }
   if(activeDoc){
     const targetDocId=activeDoc;
-    requestAnimationFrame(()=>{ if(net && activeDoc===targetDocId){
-      const ids=[]; allNodes.forEach(n=>{ if(!n.hidden && (n.sources||[]).includes(targetDocId)) ids.push(n.id); });
-      if(ids.length) net.selectNodes(ids);
-      if(!ids.length) resetGraphCamera(); else cameraToNodes(ids);
-    }});
+    requestAnimationFrame(()=>{
+      if(wg && activeDoc===targetDocId){
+        const ids = wg.getVisibleNodes().filter(n => !n.isRemote && (n.sources||[]).includes(targetDocId)).map(n => n.id);
+        if(!ids.length) resetGraphCamera(); else cameraToNodes(ids);
+      }
+    });
   }
   const isTheme = typeof isThemeWorkspace === 'function' && isThemeWorkspace();
   let meta = isTheme && typeof findThemeDocMeta === 'function' ? findThemeDocMeta(docId) : null;

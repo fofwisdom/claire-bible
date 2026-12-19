@@ -1,0 +1,1753 @@
+/**
+ * Claire Graph Engine - Pure declarative ViewModel (SceneSpec projector).
+ * Projects (GraphModel, GraphIntelligence, GraphViewState, themeTokens) -> SceneSpec across all 5 lenses
+ * (map, focus, bridge, contradiction, discovery), 2.5D cross-layer portal overlay, ordered Thought Trail,
+ * search emphasis without cl_ hacks, HD12 single entity-type hue, and zero-dead-end leaf/isolated escapes.
+ */
+(function (global) {
+  'use strict';
+  const CG = (global.ClaireGraph = global.ClaireGraph || {});
+  const {
+    clamp,
+    smoothstep,
+    hash32,
+    hashSigned,
+    mixColor,
+    colorForType,
+    resolveThemeTokens,
+    LENSES,
+    SHAPE_CIRCLE,
+    SHAPE_SQUARE,
+  } = CG;
+
+  let sceneVersionCounter = 0;
+
+  function resolveLodTier(zoomScale) {
+    const z = Number.isFinite(+zoomScale) ? +zoomScale : 1;
+    if (z < 0.35) return 'allsky';
+    if (z < 0.9) return 'constellation';
+    return 'starsystem';
+  }
+
+  function createDefaultState(overrides) {
+    return Object.assign(
+      {
+        lens: 'map',
+        strengthTier: 'balanced',
+        minDeg: 0,
+        showInferred: true,
+        inferredOrigin: 'all',
+        relFilter: null,
+        activeDoc: null,
+        searchQuery: '',
+        searchMatchIds: null,
+        selectedNodeId: null,
+        selectedEdgeIds: null,
+        hoveredNodeId: null,
+        deeplinkExemptId: null,
+        focusAnchorId: null,
+        focusHistory: [],
+        focusPage: 0,
+        focusRing1Limit: 6,
+        bridgeSourceId: null,
+        bridgeTargetId: null,
+        activePathIdx: 0,
+        activeContradictionGroupId: null,
+        discoveryScopeUnitId: null,
+        trail: [],
+        elevationMode: false,
+        layerVisibility: null,
+        layerFocusZ: null,
+        themeKbFilter: null,
+        zoomScale: 1,
+        viewportWidth: 1200,
+        viewportHeight: 760,
+        reducedMotion: false,
+        showUnitContours: true,
+        similarityData: null,
+        similarityMap: null,
+        transitionKind: 'morph',
+        pivotFromId: null,
+        pivotToId: null,
+      },
+      overrides || {}
+    );
+  }
+
+  function normalizeState(raw) {
+    const s = createDefaultState(raw);
+    if (!LENSES.includes(s.lens)) s.lens = 'map';
+    if (s.strengthTier !== 'all' && s.strengthTier !== 'balanced' && s.strengthTier !== 'core') s.strengthTier = 'balanced';
+    s.minDeg = Math.max(0, Number(s.minDeg) || 0);
+    s.focusPage = Math.max(0, s.focusPage | 0);
+    s.focusRing1Limit = clamp(s.focusRing1Limit != null ? (s.focusRing1Limit | 0) : 6, 4, 8);
+    s.activePathIdx = Math.max(0, s.activePathIdx | 0);
+    s.trail = Array.isArray(s.trail) ? s.trail : [];
+    s.focusHistory = Array.isArray(s.focusHistory) ? s.focusHistory : [];
+    return s;
+  }
+
+  function resolveNodeIdx(model, id) {
+    if (id == null) return -1;
+    const idx = model.indexOf.get(String(id));
+    return idx != null && idx < model.primaryCount ? idx : -1;
+  }
+
+  function pickDefaultAnchorIdx(model, intel, state) {
+    const candidates = [state.focusAnchorId, state.selectedNodeId, state.deeplinkExemptId];
+    for (let i = 0; i < candidates.length; i++) {
+      const idx = resolveNodeIdx(model, candidates[i]);
+      if (idx >= 0) return idx;
+    }
+    if (intel && intel.units && intel.units.length && intel.units[0].anchorIdx >= 0) {
+      return intel.units[0].anchorIdx;
+    }
+    if (!model.primaryCount) return -1;
+    let best = 0;
+    for (let i = 1; i < model.primaryCount; i++) {
+      if (model.nodes[i].degree > model.nodes[best].degree) best = i;
+    }
+    return best;
+  }
+
+  function nodeRadiusFor(model, intel, idx) {
+    const node = model.nodes[idx];
+    if (node.isRemote) return node.isRemoteAnchor ? 6.5 : 4.5;
+    const imp = intel && intel.importance ? intel.importance[idx] : 0;
+    const degTerm = Math.log1p(Math.max(0, node.degree)) * 2.1;
+    const isHub = intel && intel.isUnitHub && intel.isUnitHub[idx];
+    return clamp(4.8 + degTerm + imp * 4.5 + (isHub ? 2.2 : 0), 4.5, 16.5);
+  }
+
+  function edgeMatchesInferredAndRelFilter(edge, state) {
+    const isInferred = Boolean(edge.inferred);
+    if (!state.showInferred && isInferred) return false;
+    const originMode = state.inferredOrigin || 'all';
+    const ruleId = String(edge.ruleId || edge.rule_id || '');
+    if (originMode === 'asserted' && isInferred) return false;
+    if (originMode === 'symmetry' && (!isInferred || (ruleId !== 'RULE_SYMMETRY' && edge.origin !== 'symmetry'))) return false;
+    if (originMode === 'transitivity' && (!isInferred || (!ruleId.startsWith('RULE_TRANSITIVE') && edge.origin !== 'transitivity'))) return false;
+    if (state.relFilter) {
+      if (state.relFilter instanceof Set) {
+        if (!state.relFilter.has(edge.label)) return false;
+      } else if (Array.isArray(state.relFilter)) {
+        if (!state.relFilter.includes(edge.label)) return false;
+      } else if (edge.label !== state.relFilter) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function buildTrailLookup(model, trail) {
+    const nodeStep = new Map();
+    const edgeSteps = new Set();
+    const pairSteps = new Set();
+    const steps = [];
+    for (let i = 0; i < trail.length; i++) {
+      const item = trail[i];
+      if (!item) continue;
+      const id = typeof item === 'string' ? item : item.id;
+      const idx = resolveNodeIdx(model, id);
+      if (idx < 0) continue;
+      if (!nodeStep.has(idx)) nodeStep.set(idx, steps.length + 1);
+      const prevIdx = steps.length ? steps[steps.length - 1].idx : -1;
+      const viaEdgeId = typeof item === 'object' && item.viaEdgeId ? String(item.viaEdgeId) : null;
+      if (viaEdgeId) edgeSteps.add(viaEdgeId);
+      if (prevIdx >= 0 && prevIdx !== idx) {
+        const pk = prevIdx < idx ? (prevIdx + ':' + idx) : (idx + ':' + prevIdx);
+        pairSteps.add(pk);
+      }
+      steps.push({
+        step: steps.length + 1,
+        idx,
+        id: model.nodes[idx].id,
+        label: model.nodes[idx].label,
+        viaEdgeId,
+        viaPredicate: typeof item === 'object' && item.viaPredicate ? String(item.viaPredicate) : '',
+      });
+    }
+    return { nodeStep, edgeSteps, pairSteps, steps };
+  }
+
+  function computeDeadEndEscape(model, intel, anchorIdx) {
+    if (anchorIdx < 0 || anchorIdx >= model.primaryCount) return null;
+    const node = model.nodes[anchorIdx];
+    if (node.degree > 1) return null;
+
+    const sameDocPeers = [];
+    const seen = new Set([anchorIdx]);
+    const docs = model.nodeDocSet[anchorIdx];
+    if (docs && docs.size) {
+      for (const docId of docs) {
+        const list = model.docToNodes.get(docId) || [];
+        for (let k = 0; k < list.length; k++) {
+          const cand = list[k];
+          if (seen.has(cand)) continue;
+          seen.add(cand);
+          sameDocPeers.push({ idx: cand, id: model.nodes[cand].id, label: model.nodes[cand].label, docId, reason: 'shared_document' });
+        }
+      }
+    }
+    sameDocPeers.sort((a, b) => (model.nodes[b.idx].degree - model.nodes[a.idx].degree) || a.id.localeCompare(b.id));
+
+    const sameTypePeers = [];
+    if (sameDocPeers.length < 4) {
+      for (let i = 0; i < model.primaryCount; i++) {
+        if (seen.has(i)) continue;
+        if (model.nodes[i].group === node.group) {
+          sameTypePeers.push({ idx: i, id: model.nodes[i].id, label: model.nodes[i].label, reason: 'same_type' });
+        }
+      }
+      sameTypePeers.sort((a, b) => (model.nodes[b.idx].degree - model.nodes[a.idx].degree) || a.id.localeCompare(b.id));
+    }
+
+    const twoHop = CG.Intelligence && CG.Intelligence.computeTwoHopCandidates
+      ? CG.Intelligence.computeTwoHopCandidates(model, intel, anchorIdx, null, 3)
+      : [];
+
+    return {
+      isLeafOrIsolated: true,
+      kind: node.degree === 0 ? 'isolated' : 'leaf',
+      entityId: node.id,
+      sameDocPeers: sameDocPeers.slice(0, 5),
+      sameTypePeers: sameTypePeers.slice(0, 4),
+      twoHopSuggestions: twoHop.map((c) => ({ idx: c.targetIdx, id: c.targetId, label: c.label, score: c.score })),
+    };
+  }
+
+  function makeBaseNodeSpec(model, intel, idx, theme) {
+    const node = model.nodes[idx];
+    const baseColor = colorForType(node.group);
+    const isHub = !node.isRemote && intel && intel.isUnitHub && intel.isUnitHub[idx];
+    const radius = nodeRadiusFor(model, intel, idx);
+    return {
+      idx,
+      id: node.id,
+      label: node.label,
+      group: node.group,
+      visible: false,
+      alpha: 0,
+      radius,
+      shape: isHub ? SHAPE_SQUARE : SHAPE_CIRCLE,
+      colorRgba: baseColor,
+      ring: null,
+      trailIndex: 0,
+      labelPriority: 0,
+      labelFontSize: 12,
+      labelBold: false,
+      labelMaxLines: 2,
+      layerZ: node.layerZ,
+      layerKey: node.layerKey,
+      isRemote: node.isRemote,
+      isRemoteAnchor: node.isRemoteAnchor,
+      unitId: !node.isRemote && intel && intel.nodeToUnit ? intel.nodeToUnit[idx] : -1,
+      pass: 0,
+      themeBg: theme.bg,
+    };
+  }
+
+  function makeBaseEdgeSpec(edge, theme) {
+    const isDashed = edge.isBridge ? [6, 6] : (edge.inferred || edge.provisional ? [6, 4] : [0, 0]);
+    return {
+      idx: edge.idx,
+      id: edge.id,
+      fromIdx: edge.fromIdx,
+      toIdx: edge.toIdx,
+      visible: false,
+      width: 1,
+      alpha: 0,
+      c0Rgba: edge.inferred ? theme.edgeInferred : theme.edgeBase,
+      c1Rgba: edge.inferred ? theme.edgeInferred : theme.edgeBase,
+      dashOn: isDashed[0],
+      dashGap: isDashed[1],
+      curveOffsetPx: 0,
+      arrow: edge.arrows === 'to' || Boolean(edge.arrows),
+      flowPacket: false,
+      predicateLabel: '',
+      isVirtualGap: false,
+      isContradiction: Boolean(edge.contradictionGroupId),
+      isBridge: edge.isBridge,
+      isRemoteEdge: edge.isRemoteEdge,
+      layerZ: edge.layerZ,
+      pass: 0,
+    };
+  }
+
+  // =========================================================================
+  // LENS 1: MAP (Option A - Canonical Frozen Atlas + Unit Hulls + 2.5D)
+  // =========================================================================
+  function projectMapScene(model, intel, state, theme, lodTier, trailInfo, nodeSpecs, edgeSpecs) {
+    const n = model.primaryCount;
+    const contours = [];
+    const badges = [];
+    const planes25D = [];
+
+    const elevationMode = Boolean(state.elevationMode && model.bridges.length > 0);
+    const layerVis = state.layerVisibility || {};
+    const searchSet = new Set();
+    if (state.searchMatchIds) {
+      const list = state.searchMatchIds instanceof Set ? Array.from(state.searchMatchIds) : (Array.isArray(state.searchMatchIds) ? state.searchMatchIds : []);
+      for (let i = 0; i < list.length; i++) {
+        const idx = resolveNodeIdx(model, list[i]);
+        if (idx >= 0) searchSet.add(idx);
+      }
+    }
+    const hasSearch = searchSet.size > 0;
+    const activeDocNodes = state.activeDoc && model.docToNodes.has(String(state.activeDoc))
+      ? new Set(model.docToNodes.get(String(state.activeDoc)))
+      : null;
+    const hasActiveDoc = Boolean(activeDocNodes && activeDocNodes.size > 0);
+
+    const selectedIdx = resolveNodeIdx(model, state.selectedNodeId);
+    const hoveredIdx = resolveNodeIdx(model, state.hoveredNodeId);
+    const deeplinkIdx = resolveNodeIdx(model, state.deeplinkExemptId);
+    const highlightIdx = hoveredIdx >= 0 ? hoveredIdx : selectedIdx;
+
+    // Exempt nodes that must never be hidden by minDeg or strengthTier.
+    const exemptSet = new Set();
+    if (selectedIdx >= 0) exemptSet.add(selectedIdx);
+    if (deeplinkIdx >= 0) exemptSet.add(deeplinkIdx);
+    for (const idx of trailInfo.nodeStep.keys()) exemptSet.add(idx);
+    for (const idx of searchSet) exemptSet.add(idx);
+    if (hasActiveDoc) {
+      for (const idx of activeDocNodes) exemptSet.add(idx);
+    }
+
+    const visiblePrimary = new Uint8Array(n);
+    let hiddenByFilter = 0;
+
+    for (let i = 0; i < n; i++) {
+      const node = model.nodes[i];
+      if (state.themeKbFilter && node.kbNumber !== String(state.themeKbFilter)) {
+        hiddenByFilter++;
+        continue;
+      }
+      if (state.minDeg > 0 && node.degree < state.minDeg && !exemptSet.has(i)) {
+        hiddenByFilter++;
+        continue;
+      }
+      visiblePrimary[i] = 1;
+    }
+
+    // Highlight neighborhood around hovered/selected primary node.
+    const neighborOfHighlight = new Set();
+    if (highlightIdx >= 0) {
+      neighborOfHighlight.add(highlightIdx);
+      const { start, neighbors } = model.csrAdj;
+      for (let k = start[highlightIdx]; k < start[highlightIdx + 1]; k++) neighborOfHighlight.add(neighbors[k]);
+    }
+
+    const crossPairSet = new Set();
+    if (intel && intel.crossUnitEdges) {
+      for (let k = 0; k < intel.crossUnitEdges.length; k++) crossPairSet.add(intel.crossUnitEdges[k].pairKey);
+    }
+
+    // Node styles on primary z=0.
+    const pairStats = intel && intel.strength ? intel.strength.pairStats : null;
+    for (let i = 0; i < n; i++) {
+      if (!visiblePrimary[i]) continue;
+      const spec = nodeSpecs[i];
+      const node = model.nodes[i];
+      spec.visible = true;
+      const imp = intel && intel.importance ? intel.importance[i] : 0;
+      const isHub = Boolean(intel && intel.isUnitHub && intel.isUnitHub[i]);
+      const isBridge = Boolean(intel && intel.isBridgeNode && intel.isBridgeNode[i]);
+      const isTrail = trailInfo.nodeStep.has(i);
+      const isSearch = searchSet.has(i);
+      const isActiveDoc = Boolean(hasActiveDoc && activeDocNodes.has(i));
+      const isSelected = i === selectedIdx;
+      const isHovered = i === hoveredIdx;
+
+      spec.trailIndex = isTrail ? trailInfo.nodeStep.get(i) : 0;
+      spec.alpha = 0.94;
+      spec.pass = 0;
+
+      if (hasSearch) {
+        if (isSearch) {
+          spec.alpha = 1;
+          spec.pass = 1;
+          spec.ring = { radiusOffset: 4, width: 2.2, colorRgba: theme.accent, alpha: 0.95, dashPeriod: 0, isTensionDouble: false, gapPx: 0 };
+        } else {
+          spec.alpha = 0.16;
+        }
+      } else if (hasActiveDoc) {
+        if (isActiveDoc) {
+          spec.alpha = 1;
+          spec.pass = 1;
+          spec.ring = { radiusOffset: 4, width: 2.2, colorRgba: theme.accent, alpha: 0.95, dashPeriod: 0, isTensionDouble: false, gapPx: 0 };
+        } else {
+          spec.alpha = 0.16;
+        }
+      } else if (highlightIdx >= 0 && !neighborOfHighlight.has(i) && !isTrail) {
+        spec.alpha = 0.24;
+      }
+
+      if (isTrail) {
+        spec.alpha = 1;
+        spec.pass = 1;
+        spec.ring = { radiusOffset: 4.5, width: 2.4, colorRgba: theme.accent, alpha: 0.98, dashPeriod: 0, isTensionDouble: false, gapPx: 0 };
+      } else if (node.hasContradiction) {
+        spec.ring = { radiusOffset: 3.5, width: 1.7, colorRgba: theme.tensionRing, alpha: 0.85, dashPeriod: 5, isTensionDouble: true, gapPx: 2.5 };
+      } else if (isSelected || isHovered) {
+        spec.alpha = 1;
+        spec.pass = 1;
+        spec.ring = { radiusOffset: 3.5, width: 2.2, colorRgba: theme.fg, alpha: 0.92, dashPeriod: 0, isTensionDouble: false, gapPx: 0 };
+      } else if (isBridge && lodTier !== 'allsky' && !isActiveDoc) {
+        spec.ring = { radiusOffset: 2.5, width: 1.4, colorRgba: theme.hullStrokeActive, alpha: 0.72, dashPeriod: 0, isTensionDouble: false, gapPx: 0 };
+      }
+
+      // Label priority & astronomy LOD sizing (always >= 12px).
+      let prio = imp * 50 + (isHub ? 35 : 0) + (isBridge ? 18 : 0);
+      if (isSelected || isHovered) prio = 100;
+      else if (isTrail) prio = 95;
+      else if (isSearch) prio = 92;
+      else if (isActiveDoc) prio = 90;
+      else if (highlightIdx >= 0 && neighborOfHighlight.has(i)) prio += 30;
+      if (lodTier === 'allsky' && !isHub && !isSelected && !isHovered && !isTrail && !isSearch && !isActiveDoc) prio *= 0.25;
+
+      spec.labelPriority = prio;
+      spec.labelFontSize = Math.max(12, Math.round(12 + (isHub ? 2 : 0) + (isSelected || isHovered ? 1 : 0)));
+      spec.labelBold = Boolean(isHub || isSelected || isHovered || isTrail || isSearch || isActiveDoc);
+      spec.labelMaxLines = isHub || isSelected ? 2 : 1;
+    }
+
+    // Edge styles on primary z=0.
+    const tier = state.strengthTier;
+    const activeDocKey = hasActiveDoc ? String(state.activeDoc) : '';
+    for (let eIdx = 0; eIdx < model.edges.length; eIdx++) {
+      const e = model.edges[eIdx];
+      if (e.isBridge || e.isRemoteEdge) continue;
+      if (!visiblePrimary[e.fromIdx] || !visiblePrimary[e.toIdx]) continue;
+      if (!edgeMatchesInferredAndRelFilter(e, state)) continue;
+
+      const stat = pairStats ? pairStats.get(e.pairKey) : null;
+      const isTrailEdge = trailInfo.edgeSteps.has(e.id) || trailInfo.pairSteps.has(e.pairKey);
+      const touchesFocus = highlightIdx >= 0 && (e.fromIdx === highlightIdx || e.toIdx === highlightIdx);
+      const touchesExempt = exemptSet.has(e.fromIdx) || exemptSet.has(e.toIdx);
+      const touchesSearch = hasSearch && searchSet.has(e.fromIdx) && searchSet.has(e.toIdx);
+      const touchesActiveDoc = hasActiveDoc && ((activeDocNodes.has(e.fromIdx) && activeDocNodes.has(e.toIdx)) || (activeDocKey && e.sources.includes(activeDocKey)));
+
+      // Backbone strength tier filter (never drops trail, highlighted, active-doc, explicit inferred-rule filter, contradiction, or tiny-graph edges).
+      const explicitInferredMode = state.inferredOrigin === 'symmetry' || state.inferredOrigin === 'transitivity';
+      if (!isTrailEdge && !touchesFocus && !touchesSearch && !touchesActiveDoc && !explicitInferredMode && !e.contradictionGroupId && model.primaryCount >= 30) {
+        if (tier === 'core' && stat && !stat.inCore && !touchesExempt) continue;
+        if (tier === 'balanced' && stat && !stat.inBalanced && !touchesExempt) continue;
+      }
+
+      const spec = edgeSpecs[eIdx];
+      spec.visible = true;
+      const w = stat ? stat.weight : 1;
+      const normW = clamp(Math.log1p(w) / Math.log1p(12), 0, 1);
+      const isCrossUnit = crossPairSet.has(e.pairKey);
+
+      spec.width = clamp(0.9 + normW * 2.4 + (isTrailEdge ? 1.4 : 0) + (touchesFocus ? 0.7 : 0), 0.85, 4.4);
+      spec.alpha = e.inferred ? 0.42 : clamp(0.32 + normW * 0.44, 0.28, 0.82);
+
+      if (isCrossUnit) {
+        const sign = hashSigned(e.pairKey, 97) >= 0 ? 1 : -1;
+        spec.curveOffsetPx = sign * clamp(20 + normW * 18, 18, 42);
+      }
+
+      if (isTrailEdge) {
+        spec.c0Rgba = theme.accent;
+        spec.c1Rgba = theme.accent;
+        spec.alpha = 0.96;
+        spec.pass = 1;
+        spec.flowPacket = !state.reducedMotion;
+        spec.predicateLabel = e.label || '';
+      } else if (touchesFocus) {
+        spec.c0Rgba = colorForType(model.nodes[e.fromIdx].group);
+        spec.c1Rgba = colorForType(model.nodes[e.toIdx].group);
+        spec.alpha = 0.9;
+        spec.pass = 1;
+        spec.flowPacket = !state.reducedMotion && hoveredIdx >= 0;
+        spec.predicateLabel = e.label || '';
+      } else if (e.contradictionGroupId) {
+        spec.c0Rgba = theme.tensionRing;
+        spec.c1Rgba = theme.tensionRing;
+        spec.alpha = 0.78;
+      } else if (stat && stat.inCore) {
+        spec.c0Rgba = theme.edgeStrong;
+        spec.c1Rgba = theme.edgeStrong;
+      } else {
+        spec.c0Rgba = e.inferred ? theme.edgeInferred : theme.edgeBase;
+        spec.c1Rgba = spec.c0Rgba;
+      }
+
+      if (hasSearch && !touchesSearch && !isTrailEdge) {
+        spec.alpha *= 0.16;
+      } else if (!hasSearch && hasActiveDoc) {
+        if (touchesActiveDoc) {
+          spec.pass = 1;
+          spec.alpha = Math.max(spec.alpha, 0.78);
+        } else if (!isTrailEdge && !touchesFocus) {
+          spec.alpha *= 0.16;
+        }
+      } else if (highlightIdx >= 0 && !touchesFocus && !isTrailEdge) {
+        spec.alpha *= 0.22;
+      }
+    }
+
+    // Neutral SDF Unit Contours (HD12).
+    if (state.showUnitContours && intel && Array.isArray(intel.units)) {
+      // Fill fades gently as user zooms into starsystem detail.
+      const fillFade = 1 - smoothstep((state.zoomScale - 0.7) / 0.45) * 0.75;
+      for (let u = 0; u < intel.units.length; u++) {
+        const unit = intel.units[u];
+        if (!unit.isMacro) continue;
+        const visMembers = unit.members.filter((idx) => visiblePrimary[idx]);
+        if (visMembers.length < 2) continue;
+        const isUnitActive = highlightIdx >= 0 && intel.nodeToUnit[highlightIdx] === unit.id;
+        const baseFill = isUnitActive ? theme.hullFillActive : theme.hullFill;
+        const baseStroke = isUnitActive ? theme.hullStrokeActive : theme.hullStroke;
+        const fillRgba = [baseFill[0], baseFill[1], baseFill[2], baseFill[3] * fillFade];
+        const strokeRgba = [baseStroke[0], baseStroke[1], baseStroke[2], baseStroke[3] * (isUnitActive ? 1 : 0.9)];
+        const cid = 'unit_hull_' + unit.id;
+        const badge = {
+          id: 'badge_' + cid,
+          contourId: cid,
+          kind: 'unit_title',
+          text: unit.label,
+          subtext: visMembers.length + ' entities',
+          unitId: unit.id,
+          priority: isUnitActive ? 90 : (60 - u),
+        };
+        contours.push({
+          id: cid,
+          kind: 'unit_hull',
+          space: 'world',
+          memberIdxs: visMembers,
+          padPx: 26,
+          wx: unit.cx || 0,
+          wy: unit.cy || 0,
+          halfW: unit.rx || 80,
+          halfH: unit.ry || 80,
+          wz: 0,
+          cornerR: 28,
+          strokeWidth: isUnitActive ? 1.8 : 1.2,
+          dashPeriod: 0,
+          angleRad: 0,
+          fillRgba,
+          strokeRgba,
+          pass: 0,
+          badge,
+        });
+        badges.push(badge);
+      }
+
+      // Zoom-revealable sub-units (smoothstep ramp when zoomed in).
+      const subAlpha = smoothstep((state.zoomScale - 0.55) / 0.45);
+      if (subAlpha > 0.05 && Array.isArray(intel.subUnits)) {
+        for (let su = 0; su < intel.subUnits.length; su++) {
+          const sub = intel.subUnits[su];
+          const visMembers = sub.members.filter((idx) => visiblePrimary[idx]);
+          if (visMembers.length < 3) continue;
+          const cid = 'subunit_hull_' + sub.id;
+          contours.push({
+            id: cid,
+            kind: 'unit_hull',
+            space: 'world',
+            memberIdxs: visMembers,
+            padPx: 16,
+            wx: 0,
+            wy: 0,
+            halfW: 50,
+            halfH: 50,
+            wz: 0,
+            cornerR: 18,
+            strokeWidth: 1.0,
+            dashPeriod: 5,
+            angleRad: 0,
+            fillRgba: [theme.hullFill[0], theme.hullFill[1], theme.hullFill[2], theme.hullFill[3] * 0.5 * subAlpha],
+            strokeRgba: [theme.hullStroke[0], theme.hullStroke[1], theme.hullStroke[2], theme.hullStroke[3] * subAlpha],
+            pass: 0,
+            badge: { id: 'badge_' + cid, contourId: cid, kind: 'subunit_title', text: sub.label, priority: 30 },
+          });
+        }
+      }
+    }
+
+    // Search emphasis Pass-1 neutral backdrop contour (zero cl_ anchor hack).
+    const searchMatchIdxs = Array.from(searchSet).sort((a, b) => a - b);
+    if (searchMatchIdxs.length > 0) {
+      contours.push({
+        id: 'search_backdrop',
+        kind: 'search_backdrop',
+        space: 'world',
+        memberIdxs: searchMatchIdxs,
+        padPx: 30,
+        wx: 0,
+        wy: 0,
+        halfW: 90,
+        halfH: 90,
+        wz: 0,
+        cornerR: 26,
+        strokeWidth: 1.6,
+        dashPeriod: 6,
+        angleRad: 0,
+        fillRgba: theme.hullFillActive,
+        strokeRgba: theme.hullStrokeActive,
+        pass: 1,
+        badge: {
+          id: 'badge_search',
+          contourId: 'search_backdrop',
+          kind: 'search_header',
+          text: state.searchQuery ? ('Search: ' + state.searchQuery) : 'Matches',
+          subtext: searchMatchIdxs.length + ' matches',
+          priority: 96,
+        },
+      });
+    }
+
+    // 2.5D Cross-Layer Portal Overlay (active only in map lens).
+    if (elevationMode) {
+      const layerNodeBuckets = new Map();
+      for (let i = model.primaryCount; i < model.nodes.length; i++) {
+        const rn = model.nodes[i];
+        const lVisible = layerVis[rn.layerKey] !== false;
+        if (!lVisible) continue;
+        const focused = state.layerFocusZ == null || state.layerFocusZ === rn.layerZ;
+        const spec = nodeSpecs[i];
+        spec.visible = true;
+        spec.alpha = focused ? (rn.isRemoteAnchor ? 0.92 : 0.78) : 0.25;
+        spec.labelPriority = rn.isRemoteAnchor ? 55 : 20;
+        spec.labelFontSize = 12;
+        spec.labelBold = rn.isRemoteAnchor;
+        spec.pass = 0;
+
+        let bucket = layerNodeBuckets.get(rn.layerKey);
+        if (!bucket) {
+          bucket = [];
+          layerNodeBuckets.set(rn.layerKey, bucket);
+        }
+        bucket.push(i);
+      }
+
+      for (let eIdx = 0; eIdx < model.edges.length; eIdx++) {
+        const e = model.edges[eIdx];
+        if (!e.isBridge && !e.isRemoteEdge) continue;
+        const fn = nodeSpecs[e.fromIdx];
+        const tn = nodeSpecs[e.toIdx];
+        if (!fn.visible || !tn.visible) continue;
+        const spec = edgeSpecs[eIdx];
+        spec.visible = true;
+        spec.width = e.isBridge ? 1.6 : 1.0;
+        spec.alpha = e.isBridge ? 0.72 : 0.45;
+        spec.c0Rgba = e.isBridge ? theme.edgeBridge : theme.edgeBase;
+        spec.c1Rgba = spec.c0Rgba;
+        spec.dashOn = e.isBridge ? 6 : 0;
+        spec.dashGap = e.isBridge ? 6 : 0;
+      }
+
+      for (let li = 0; li < model.layers.length; li++) {
+        const L = model.layers[li];
+        if (L.isPrimary) continue;
+        const lVisible = layerVis[L.layerKey] !== false;
+        const focused = state.layerFocusZ === L.z;
+        const memberIdxs = layerNodeBuckets.get(L.layerKey) || [];
+        const isReal = L.worldview === 'real';
+        const isFic = L.worldview === 'fictional';
+        const fillRgba = isReal ? theme.planeRealFill : (isFic ? theme.planeFicFill : theme.planeNeutralFill);
+        const strokeRgba = isReal ? theme.planeRealStroke : (isFic ? theme.planeFicStroke : theme.planeNeutralStroke);
+
+        planes25D.push({
+          layerKey: L.layerKey,
+          z: L.z,
+          worldview: L.worldview,
+          label: L.themeLabel || L.layerKey,
+          kbNumber: L.kbNumber,
+          themeNumber: L.themeNumber,
+          visible: lVisible,
+          focused,
+          nodeIdxs: memberIdxs,
+          fillRgba,
+          strokeRgba,
+        });
+
+        if (lVisible && memberIdxs.length) {
+          const cid = 'plane_25d_' + L.layerKey;
+          const badge = {
+            id: 'badge_' + cid,
+            contourId: cid,
+            kind: 'plane_25d_label',
+            text: L.themeLabel || L.layerKey,
+            subtext: 'z=' + L.z + (L.worldview ? (' · ' + L.worldview) : ''),
+            z: L.z,
+            priority: 70,
+          };
+          contours.push({
+            id: cid,
+            kind: 'plane_25d',
+            space: 'world',
+            memberIdxs,
+            padPx: 34,
+            wx: 0,
+            wy: 0,
+            halfW: 160,
+            halfH: 110,
+            wz: L.z,
+            cornerR: 16,
+            strokeWidth: focused ? 2.0 : 1.2,
+            dashPeriod: 0,
+            angleRad: 0,
+            fillRgba,
+            strokeRgba,
+            pass: 0,
+            badge,
+          });
+          badges.push(badge);
+        }
+      }
+    }
+
+    const deadEndEscape = computeDeadEndEscape(model, intel, selectedIdx);
+
+    return {
+      elevationMode,
+      contours,
+      badges,
+      planes25D,
+      virtualEdges: [],
+      hiddenByFilter,
+      layoutSpec: {
+        strategy: 'map',
+        freezeHome: true,
+        params: {
+          searchMatchIdxs,
+          portalEnabled: elevationMode,
+          layerVisibility: layerVis,
+        },
+      },
+      cameraHint: {
+        action: searchMatchIdxs.length ? 'fit' : 'none',
+        targetIds: searchMatchIdxs.length ? searchMatchIdxs.map((idx) => model.nodes[idx].id) : [],
+        padding: 60,
+        maxZoom: 1.8,
+      },
+      panelData: {
+        lens: 'map',
+        selectedNodeId: selectedIdx >= 0 ? model.nodes[selectedIdx].id : null,
+        deadEndEscape,
+        trailInfo,
+        searchCount: searchMatchIdxs.length,
+        activeUnits: intel && intel.units ? intel.units.filter((u) => u.isMacro).length : 0,
+      },
+    };
+  }
+
+  // =========================================================================
+  // LENS 2: FOCUS (Option B - Concentric Ego-Ring Top-6 + Ring 2 + Ring 3)
+  // =========================================================================
+  function projectFocusScene(model, intel, state, theme, trailInfo, nodeSpecs, edgeSpecs) {
+    const anchorIdx = pickDefaultAnchorIdx(model, intel, state);
+    const contours = [];
+    const badges = [];
+    const virtualEdges = [];
+
+    if (anchorIdx < 0) {
+      return {
+        elevationMode: false,
+        contours,
+        badges,
+        planes25D: [],
+        virtualEdges,
+        hiddenByFilter: 0,
+        layoutSpec: { strategy: 'focus', freezeHome: true, params: { anchorIdx: -1, ring1Idxs: [], ring2Idxs: [], ring3Idxs: [] } },
+        cameraHint: { action: 'fit', targetIds: [], padding: 60, maxZoom: 1.5 },
+        panelData: { lens: 'focus', focusInfo: { empty: true }, deadEndEscape: null, trailInfo },
+      };
+    }
+
+    const { start, neighbors } = model.csrAdj;
+    const pairStats = intel && intel.strength ? intel.strength.pairStats : null;
+
+    // Gather direct neighbors ranked by composite tie weight W(u,v).
+    const directAll = [];
+    for (let k = start[anchorIdx]; k < start[anchorIdx + 1]; k++) {
+      const nb = neighbors[k];
+      const pk = anchorIdx < nb ? (anchorIdx + ':' + nb) : (nb + ':' + anchorIdx);
+      const stat = pairStats ? pairStats.get(pk) : null;
+      const list = model.pairEdges.get(pk) || [];
+      let visibleEdge = null;
+      for (let j = 0; j < list.length; j++) {
+        const e = model.edges[list[j]];
+        if (!edgeMatchesInferredAndRelFilter(e, state)) continue;
+        if (!visibleEdge || (visibleEdge.inferred && !e.inferred)) visibleEdge = e;
+      }
+      if (!visibleEdge && list.length) visibleEdge = model.edges[list[0]];
+      directAll.push({
+        idx: nb,
+        weight: stat ? stat.weight : 1,
+        edgeIdx: visibleEdge ? visibleEdge.idx : -1,
+      });
+    }
+    directAll.sort((a, b) => (b.weight - a.weight) || (hash32(model.nodes[a.idx].id, 13) - hash32(model.nodes[b.idx].id, 13)));
+
+    const pageSize = state.focusRing1Limit;
+    const totalPages = Math.max(1, Math.ceil(directAll.length / pageSize));
+    const page = clamp(state.focusPage, 0, totalPages - 1);
+    const ring1Entries = directAll.slice(page * pageSize, (page + 1) * pageSize);
+    const ring1Idxs = ring1Entries.map((x) => x.idx);
+    const placedSet = new Set([anchorIdx, ...ring1Idxs]);
+
+    // Optional read-only cosine similarity grouping for Ring 1 ordering (GT-D2).
+    const ring1CosineMap = {};
+    if (state.similarityData && state.similarityData.available && Array.isArray(state.similarityData.neighbor_ids)) {
+      const nIds = state.similarityData.neighbor_ids;
+      const tSims = state.similarityData.target_sims_milli || [];
+      for (let k = 0; k < Math.min(nIds.length, tSims.length); k++) {
+        ring1CosineMap[String(nIds[k])] = Number(tSims[k]) / 1000;
+      }
+    }
+
+    // Ring 2 (<= 18): strongest second-hop extensions connected to Ring 1 nodes.
+    const ring2Candidates = [];
+    const ring2Parent = new Map();
+    for (let r1 = 0; r1 < ring1Idxs.length; r1++) {
+      const u = ring1Idxs[r1];
+      for (let k = start[u]; k < start[u + 1]; k++) {
+        const v = neighbors[k];
+        if (placedSet.has(v)) continue;
+        const pk = u < v ? (u + ':' + v) : (v + ':' + u);
+        const stat = pairStats ? pairStats.get(pk) : null;
+        const w = stat ? stat.weight : 1;
+        const prev = ring2Parent.get(v);
+        if (!prev || w > prev.weight) {
+          ring2Parent.set(v, { idx: v, parentIdx: u, weight: w });
+        }
+      }
+    }
+    for (const item of ring2Parent.values()) ring2Candidates.push(item);
+    ring2Candidates.sort((a, b) => (b.weight - a.weight) || (hash32(model.nodes[a.idx].id, 29) - hash32(model.nodes[b.idx].id, 29)));
+    const ring2Slice = ring2Candidates.slice(0, 18);
+    const ring2Idxs = ring2Slice.map((x) => x.idx);
+    for (let i = 0; i < ring2Idxs.length; i++) placedSet.add(ring2Idxs[i]);
+
+    // Zero-dead-end escape: if anchor is a leaf or isolated (ring1 <= 1 && ring2 == 0), pull same-document peers into Ring 2.
+    const deadEndEscape = computeDeadEndEscape(model, intel, anchorIdx);
+    if (ring2Idxs.length === 0 && deadEndEscape && deadEndEscape.sameDocPeers.length) {
+      for (let k = 0; k < deadEndEscape.sameDocPeers.length && ring2Idxs.length < 6; k++) {
+        const peerIdx = deadEndEscape.sameDocPeers[k].idx;
+        if (!placedSet.has(peerIdx)) {
+          placedSet.add(peerIdx);
+          ring2Idxs.push(peerIdx);
+        }
+      }
+    }
+
+    // Ring 3 (<= 12): Adamic-Adar 2-hop candidate gaps (+ optional cosine bonus).
+    const rawTwoHop = CG.Intelligence && CG.Intelligence.computeTwoHopCandidates
+      ? CG.Intelligence.computeTwoHopCandidates(model, intel, anchorIdx, state.similarityData, 12)
+      : [];
+    const ring3Entries = [];
+    for (let k = 0; k < rawTwoHop.length; k++) {
+      const c = rawTwoHop[k];
+      if (placedSet.has(c.targetIdx)) continue;
+      placedSet.add(c.targetIdx);
+      ring3Entries.push(c);
+    }
+    const ring3Idxs = ring3Entries.map((c) => c.targetIdx);
+
+    // Style Anchor.
+    const anchorSpec = nodeSpecs[anchorIdx];
+    anchorSpec.visible = true;
+    anchorSpec.alpha = 1;
+    anchorSpec.radius = Math.max(anchorSpec.radius + 4, 15);
+    anchorSpec.shape = SHAPE_SQUARE;
+    anchorSpec.ring = { radiusOffset: 4.5, width: 2.4, colorRgba: theme.fg, alpha: 0.92, dashPeriod: 0, isTensionDouble: false, gapPx: 0 };
+    anchorSpec.labelPriority = 100;
+    anchorSpec.labelFontSize = 14;
+    anchorSpec.labelBold = true;
+    anchorSpec.labelMaxLines = 2;
+    anchorSpec.pass = 1;
+    anchorSpec.trailIndex = trailInfo.nodeStep.get(anchorIdx) || 0;
+
+    // Style Ring 1.
+    for (let i = 0; i < ring1Idxs.length; i++) {
+      const idx = ring1Idxs[i];
+      const spec = nodeSpecs[idx];
+      spec.visible = true;
+      spec.alpha = 0.98;
+      spec.radius = clamp(spec.radius + 1.5, 7, 14);
+      spec.labelPriority = 90 - i;
+      spec.labelFontSize = 13;
+      spec.labelBold = true;
+      spec.labelMaxLines = 2;
+      spec.pass = 1;
+      spec.trailIndex = trailInfo.nodeStep.get(idx) || 0;
+      if (model.nodes[idx].hasContradiction) {
+        spec.ring = { radiusOffset: 3.5, width: 1.8, colorRgba: theme.tensionRing, alpha: 0.9, dashPeriod: 5, isTensionDouble: true, gapPx: 2.5 };
+      }
+    }
+
+    // Style Ring 2.
+    for (let i = 0; i < ring2Idxs.length; i++) {
+      const idx = ring2Idxs[i];
+      const spec = nodeSpecs[idx];
+      spec.visible = true;
+      spec.alpha = 0.82;
+      spec.radius = clamp(spec.radius, 5, 10.5);
+      spec.labelPriority = 60 - i;
+      spec.labelFontSize = 12;
+      spec.labelBold = false;
+      spec.labelMaxLines = 1;
+      spec.pass = 1;
+      spec.trailIndex = trailInfo.nodeStep.get(idx) || 0;
+    }
+
+    // Style Ring 3 (2-hop candidates with dashed halo ring).
+    for (let i = 0; i < ring3Entries.length; i++) {
+      const c = ring3Entries[i];
+      const spec = nodeSpecs[c.targetIdx];
+      spec.visible = true;
+      spec.alpha = 0.86;
+      spec.radius = clamp(spec.radius, 5.5, 10);
+      spec.ring = { radiusOffset: 4, width: 1.5, colorRgba: theme.ringGuide, alpha: 0.9, dashPeriod: 5, isTensionDouble: false, gapPx: 0 };
+      spec.labelPriority = 48 - i;
+      spec.labelFontSize = 12;
+      spec.labelBold = false;
+      spec.labelMaxLines = 1;
+      spec.pass = 1;
+
+      virtualEdges.push({
+        idx: -1 - i,
+        id: 'vgap:' + model.nodes[anchorIdx].id + '->' + c.targetId,
+        fromIdx: anchorIdx,
+        toIdx: c.targetIdx,
+        visible: true,
+        width: 1.35,
+        alpha: 0.56,
+        c0Rgba: theme.edgeInferred,
+        c1Rgba: theme.edgeInferred,
+        dashOn: 6,
+        dashGap: 4,
+        curveOffsetPx: (i % 2 === 0 ? 1 : -1) * 24,
+        arrow: false,
+        flowPacket: false,
+        predicateLabel: c.sharedDocCount >= 2 ? (c.sharedDocCount + ' shared docs') : (c.mediators.length + ' shared ties'),
+        isVirtualGap: true,
+        isContradiction: false,
+        isBridge: false,
+        isRemoteEdge: false,
+        layerZ: 0,
+        pass: 1,
+      });
+    }
+
+    // Show edges connecting Anchor <-> Ring 1 (always-on predicate labels!) and Ring 1 <-> Ring 2.
+    const ring1Set = new Set(ring1Idxs);
+    const ring2Set = new Set(ring2Idxs);
+    for (let eIdx = 0; eIdx < model.edges.length; eIdx++) {
+      const e = model.edges[eIdx];
+      if (e.isBridge || e.isRemoteEdge) continue;
+      const u = e.fromIdx;
+      const v = e.toIdx;
+      const isCoreTie = (u === anchorIdx && ring1Set.has(v)) || (v === anchorIdx && ring1Set.has(u));
+      const isExtTie = (ring1Set.has(u) && ring2Set.has(v)) || (ring1Set.has(v) && ring2Set.has(u));
+      if (!isCoreTie && !isExtTie) continue;
+      if (!edgeMatchesInferredAndRelFilter(e, state) && !isCoreTie) continue;
+
+      const stat = pairStats ? pairStats.get(e.pairKey) : null;
+      const w = stat ? stat.weight : 1;
+      const spec = edgeSpecs[eIdx];
+      spec.visible = true;
+      spec.pass = 1;
+      if (isCoreTie) {
+        spec.width = clamp(1.6 + Math.log1p(w) * 1.1, 1.5, 4.2);
+        spec.alpha = 0.9;
+        spec.c0Rgba = colorForType(model.nodes[u].group);
+        spec.c1Rgba = colorForType(model.nodes[v].group);
+        spec.predicateLabel = e.label || '';
+        spec.flowPacket = !state.reducedMotion && state.hoveredNodeId && (model.nodes[u].id === state.hoveredNodeId || model.nodes[v].id === state.hoveredNodeId);
+      } else {
+        spec.width = 1.15;
+        spec.alpha = 0.48;
+        spec.c0Rgba = e.inferred ? theme.edgeInferred : theme.edgeBase;
+        spec.c1Rgba = spec.c0Rgba;
+      }
+    }
+
+    // Ring radii (aligned with FocusLayoutStrategy).
+    const r1 = Math.max(135, 24 * Math.max(4, ring1Idxs.length));
+    const r2 = r1 + 115;
+    const r3 = r2 + 105;
+
+    contours.push({
+      id: 'focus_backdrop',
+      kind: 'focus_backdrop',
+      space: 'world',
+      memberIdxs: null,
+      padPx: 0,
+      wx: 0,
+      wy: 0,
+      halfW: r3 + 64,
+      halfH: r3 + 64,
+      wz: 0,
+      cornerR: r3 + 64,
+      strokeWidth: 0,
+      dashPeriod: 0,
+      angleRad: 0,
+      fillRgba: theme.focusBackdrop,
+      strokeRgba: [0, 0, 0, 0],
+      pass: 0,
+      badge: null,
+    });
+
+    const ringDefs = [
+      { id: 'ring_guide_1', r: r1, label: 'Ring 1 · Core Ties', count: ring1Idxs.length, show: true },
+      { id: 'ring_guide_2', r: r2, label: 'Ring 2 · Extended Context', count: ring2Idxs.length, show: ring2Idxs.length > 0 },
+      { id: 'ring_guide_3', r: r3, label: 'Ring 3 · 2-Hop Candidates', count: ring3Idxs.length, show: ring3Idxs.length > 0 },
+    ];
+    for (let k = 0; k < ringDefs.length; k++) {
+      const rd = ringDefs[k];
+      if (!rd.show) continue;
+      const badge = {
+        id: 'badge_' + rd.id,
+        contourId: rd.id,
+        kind: 'ring_header',
+        text: rd.label,
+        subtext: rd.count + '',
+        ringIndex: k + 1,
+        priority: 85 - k * 5,
+      };
+      contours.push({
+        id: rd.id,
+        kind: 'ring_guide',
+        space: 'world',
+        memberIdxs: null,
+        padPx: 0,
+        wx: 0,
+        wy: 0,
+        halfW: rd.r,
+        halfH: rd.r,
+        wz: 0,
+        cornerR: rd.r,
+        strokeWidth: 1.2,
+        dashPeriod: 6,
+        angleRad: 0,
+        fillRgba: [0, 0, 0, 0],
+        strokeRgba: theme.ringGuide,
+        pass: 1,
+        badge,
+      });
+      badges.push(badge);
+    }
+
+    const visibleIds = [anchorIdx, ...ring1Idxs, ...ring2Idxs, ...ring3Idxs].map((idx) => model.nodes[idx].id);
+
+    return {
+      elevationMode: false,
+      contours,
+      badges,
+      planes25D: [],
+      virtualEdges,
+      hiddenByFilter: Math.max(0, model.primaryCount - visibleIds.length),
+      layoutSpec: {
+        strategy: 'focus',
+        freezeHome: true,
+        params: {
+          anchorIdx,
+          ring1Idxs,
+          ring2Idxs,
+          ring2ParentMap: Object.fromEntries(Array.from(ring2Parent.entries()).map(([k, v]) => [k, v.parentIdx])),
+          ring3Idxs,
+          ring3MediatorMap: Object.fromEntries(ring3Entries.map((c) => [c.targetIdx, c.mediators[0] != null ? c.mediators[0] : -1])),
+          ring1CosineMap,
+          ringRadii: [r1, r2, r3],
+        },
+      },
+      cameraHint: {
+        action: 'fit',
+        targetIds: visibleIds,
+        padding: 56,
+        maxZoom: 1.6,
+      },
+      panelData: {
+        lens: 'focus',
+        focusInfo: {
+          anchorId: model.nodes[anchorIdx].id,
+          anchorLabel: model.nodes[anchorIdx].label,
+          totalDirect: directAll.length,
+          ring1Count: ring1Idxs.length,
+          ring2Count: ring2Idxs.length,
+          ring3Count: ring3Idxs.length,
+          page,
+          totalPages,
+          history: state.focusHistory.slice(),
+          hasCosineGrouping: Object.keys(ring1CosineMap).length > 0,
+          candidates: ring3Entries,
+        },
+        deadEndEscape,
+        trailInfo,
+      },
+    };
+  }
+
+  // =========================================================================
+  // LENS 3: BRIDGE (Option C - Dual Anchor 3-Column Multi-Path Board)
+  // =========================================================================
+  function projectBridgeScene(model, intel, state, theme, trailInfo, nodeSpecs, edgeSpecs) {
+    const contours = [];
+    const badges = [];
+    const virtualEdges = [];
+
+    let aIdx = resolveNodeIdx(model, state.bridgeSourceId);
+    let bIdx = resolveNodeIdx(model, state.bridgeTargetId);
+
+    // Deterministic fallback pair if user enters Bridge lens without a pair selected.
+    if (aIdx < 0) aIdx = pickDefaultAnchorIdx(model, intel, state);
+    if (bIdx < 0 && aIdx >= 0) {
+      if (intel && intel.units && intel.units.length >= 2) {
+        const aUnit = intel.nodeToUnit[aIdx];
+        const otherUnit = intel.units.find((u) => u.id !== aUnit && u.anchorIdx >= 0 && u.anchorIdx !== aIdx);
+        if (otherUnit) bIdx = otherUnit.anchorIdx;
+      }
+      if (bIdx < 0) {
+        for (let i = 0; i < model.primaryCount; i++) {
+          if (i !== aIdx) {
+            bIdx = i;
+            break;
+          }
+        }
+      }
+    }
+
+    if (aIdx < 0 || bIdx < 0 || aIdx === bIdx) {
+      return {
+        elevationMode: false,
+        contours,
+        badges,
+        planes25D: [],
+        virtualEdges,
+        hiddenByFilter: 0,
+        layoutSpec: { strategy: 'bridge', freezeHome: true, params: { bridgeSourceIdx: aIdx, bridgeTargetIdx: bIdx, leftSatIdxs: [], rightSatIdxs: [], pathLanes: [], vertical: false } },
+        cameraHint: { action: 'fit', targetIds: [], padding: 60, maxZoom: 1.4 },
+        panelData: { lens: 'bridge', bridgeInfo: { empty: true }, deadEndEscape: null, trailInfo },
+      };
+    }
+
+    const multi = CG.Intelligence.computeMultiPaths(model, intel, aIdx, bIdx, {
+      maxPaths: 3,
+      maxHops: 4,
+      hubPenalty: true,
+      includeInferred: state.showInferred,
+    });
+    const activePathIdx = multi.paths.length ? clamp(state.activePathIdx, 0, multi.paths.length - 1) : 0;
+
+    const pathNodeSet = new Set([aIdx, bIdx]);
+    const pathLanes = multi.paths.map((p) => {
+      const inner = p.nodeIdxs.slice(1, -1);
+      for (let i = 0; i < inner.length; i++) pathNodeSet.add(inner[i]);
+      return inner;
+    });
+
+    // Gather up to 8 strongest satellites for A and B (excluding path nodes).
+    const pairStats = intel && intel.strength ? intel.strength.pairStats : null;
+    const { start, neighbors } = model.csrAdj;
+    function topSatellites(centerIdx, excludeSet) {
+      const list = [];
+      for (let k = start[centerIdx]; k < start[centerIdx + 1]; k++) {
+        const nb = neighbors[k];
+        if (excludeSet.has(nb)) continue;
+        const pk = centerIdx < nb ? (centerIdx + ':' + nb) : (nb + ':' + centerIdx);
+        const stat = pairStats ? pairStats.get(pk) : null;
+        list.push({ idx: nb, weight: stat ? stat.weight : 1 });
+      }
+      list.sort((x, y) => (y.weight - x.weight) || (hash32(model.nodes[x.idx].id, 37) - hash32(model.nodes[y.idx].id, 37)));
+      return list.slice(0, 8).map((x) => x.idx);
+    }
+
+    const leftSatIdxs = topSatellites(aIdx, pathNodeSet);
+    const excludeForRight = new Set([...pathNodeSet, ...leftSatIdxs]);
+    const rightSatIdxs = topSatellites(bIdx, excludeForRight);
+
+    // Disconnected escape nodes placed in center column if no paths exist.
+    const disconnectedCenterIdxs = [];
+    if (!multi.connected) {
+      const escapeSeen = new Set([aIdx, bIdx, ...leftSatIdxs, ...rightSatIdxs]);
+      const addEscape = (idx) => {
+        if (idx >= 0 && !escapeSeen.has(idx) && disconnectedCenterIdxs.length < 6) {
+          escapeSeen.add(idx);
+          disconnectedCenterIdxs.push(idx);
+        }
+      };
+      for (let k = 0; k < multi.sharedMediators.length; k++) addEscape(multi.sharedMediators[k].idx);
+      for (let k = 0; k < multi.boundaryBridges.from.length; k++) addEscape(multi.boundaryBridges.from[k].idx);
+      for (let k = 0; k < multi.boundaryBridges.to.length; k++) addEscape(multi.boundaryBridges.to[k].idx);
+    }
+
+    const allVisible = new Set([aIdx, bIdx, ...pathNodeSet, ...leftSatIdxs, ...rightSatIdxs, ...disconnectedCenterIdxs]);
+    const activePathNodes = multi.paths.length ? new Set(multi.paths[activePathIdx].nodeIdxs) : new Set([aIdx, bIdx]);
+
+    for (const idx of allVisible) {
+      const spec = nodeSpecs[idx];
+      const isAnchor = idx === aIdx || idx === bIdx;
+      const isOnActivePath = activePathNodes.has(idx);
+      const isOnAnyPath = pathNodeSet.has(idx);
+      spec.visible = true;
+      spec.alpha = isAnchor || isOnActivePath ? 1 : (isOnAnyPath ? 0.85 : 0.72);
+      spec.radius = isAnchor ? Math.max(spec.radius + 4, 15) : (isOnAnyPath ? clamp(spec.radius + 1.5, 7, 13) : clamp(spec.radius, 5, 9.5));
+      spec.shape = isAnchor ? SHAPE_SQUARE : SHAPE_CIRCLE;
+      if (isAnchor) {
+        spec.ring = { radiusOffset: 4.5, width: 2.4, colorRgba: theme.fg, alpha: 0.94, dashPeriod: 0, isTensionDouble: false, gapPx: 0 };
+      } else if (isOnActivePath) {
+        spec.ring = { radiusOffset: 3.5, width: 1.8, colorRgba: theme.accent, alpha: 0.9, dashPeriod: 0, isTensionDouble: false, gapPx: 0 };
+      }
+      spec.labelPriority = isAnchor ? 100 : (isOnActivePath ? 90 : (isOnAnyPath ? 75 : 45));
+      spec.labelFontSize = isAnchor ? 14 : (isOnActivePath ? 13 : 12);
+      spec.labelBold = Boolean(isAnchor || isOnActivePath);
+      spec.labelMaxLines = isAnchor || isOnActivePath ? 2 : 1;
+      spec.pass = isAnchor || isOnAnyPath ? 1 : 0;
+      spec.trailIndex = trailInfo.nodeStep.get(idx) || 0;
+    }
+
+    // Highlight multi-path edges with distinct curve offsets per lane.
+    const pathEdgeLane = new Map();
+    for (let li = 0; li < multi.paths.length; li++) {
+      const p = multi.paths[li];
+      for (let k = 0; k < p.edgeIdxs.length; k++) {
+        const eIdx = p.edgeIdxs[k];
+        if (!pathEdgeLane.has(eIdx) || li === activePathIdx) pathEdgeLane.set(eIdx, li);
+      }
+    }
+
+    const leftSet = new Set(leftSatIdxs);
+    const rightSet = new Set(rightSatIdxs);
+
+    for (let eIdx = 0; eIdx < model.edges.length; eIdx++) {
+      const e = model.edges[eIdx];
+      if (e.isBridge || e.isRemoteEdge) continue;
+      if (!allVisible.has(e.fromIdx) || !allVisible.has(e.toIdx)) continue;
+      const spec = edgeSpecs[eIdx];
+      if (pathEdgeLane.has(eIdx)) {
+        const lane = pathEdgeLane.get(eIdx);
+        const isActiveLane = lane === activePathIdx;
+        spec.visible = true;
+        spec.pass = 1;
+        spec.width = isActiveLane ? 3.2 : 1.7;
+        spec.alpha = isActiveLane ? 0.96 : 0.56;
+        spec.c0Rgba = isActiveLane ? colorForType(model.nodes[e.fromIdx].group) : theme.edgeStrong;
+        spec.c1Rgba = isActiveLane ? colorForType(model.nodes[e.toIdx].group) : theme.edgeStrong;
+        spec.curveOffsetPx = lane === 0 ? 0 : (lane === 1 ? -26 : 26);
+        spec.flowPacket = !state.reducedMotion && isActiveLane;
+        spec.predicateLabel = isActiveLane ? (e.label || '') : '';
+      } else if (
+        (e.fromIdx === aIdx && leftSet.has(e.toIdx)) ||
+        (e.toIdx === aIdx && leftSet.has(e.fromIdx)) ||
+        (e.fromIdx === bIdx && rightSet.has(e.toIdx)) ||
+        (e.toIdx === bIdx && rightSet.has(e.fromIdx))
+      ) {
+        spec.visible = true;
+        spec.pass = 0;
+        spec.width = 1.1;
+        spec.alpha = 0.42;
+        spec.c0Rgba = e.inferred ? theme.edgeInferred : theme.edgeBase;
+        spec.c1Rgba = spec.c0Rgba;
+      }
+    }
+
+    // Disconnected escape virtual hint edge when sharedDocs exist.
+    if (!multi.connected && multi.sharedDocs.length > 0) {
+      virtualEdges.push({
+        idx: -1,
+        id: 'vbridge:' + multi.fromId + '->' + multi.toId,
+        fromIdx: aIdx,
+        toIdx: bIdx,
+        visible: true,
+        width: 1.8,
+        alpha: 0.65,
+        c0Rgba: theme.edgeInferred,
+        c1Rgba: theme.edgeInferred,
+        dashOn: 6,
+        dashGap: 4,
+        curveOffsetPx: -34,
+        arrow: false,
+        flowPacket: false,
+        predicateLabel: multi.sharedDocs.length + ' shared docs',
+        isVirtualGap: true,
+        isContradiction: false,
+        isBridge: false,
+        isRemoteEdge: false,
+        layerZ: 0,
+        pass: 1,
+      });
+    }
+
+    const vertical = state.viewportWidth > 0 && state.viewportWidth < 768;
+    const colSpan = vertical ? 210 : 270;
+    const colW = vertical ? 230 : 120;
+    const colH = vertical ? 95 : 220;
+    const centerMembers = [...new Set([...pathLanes.flat(), ...disconnectedCenterIdxs])];
+
+    const colDefs = [
+      { id: 'bridge_col_left', label: model.nodes[aIdx].label, subtext: 'Anchor A', wx: vertical ? 0 : -colSpan, wy: vertical ? -colSpan : 0, halfW: colW, halfH: colH, members: [aIdx, ...leftSatIdxs] },
+      { id: 'bridge_col_center', label: multi.connected ? ('Bridge Paths (' + multi.paths.length + ')') : 'No Direct Path', subtext: multi.sharedDocs.length ? (multi.sharedDocs.length + ' shared docs') : 'Mediators', wx: 0, wy: 0, halfW: vertical ? colW : 145, halfH: colH, members: centerMembers },
+      { id: 'bridge_col_right', label: model.nodes[bIdx].label, subtext: 'Anchor B', wx: vertical ? 0 : colSpan, wy: vertical ? colSpan : 0, halfW: colW, halfH: colH, members: [bIdx, ...rightSatIdxs] },
+    ];
+
+    for (let k = 0; k < colDefs.length; k++) {
+      const cd = colDefs[k];
+      const badge = { id: 'badge_' + cd.id, contourId: cd.id, kind: 'bridge_column_header', text: cd.label, subtext: cd.subtext, columnIndex: k, priority: 88 - k };
+      contours.push({
+        id: cd.id,
+        kind: 'bridge_column',
+        space: 'world',
+        memberIdxs: cd.members.length ? cd.members : null,
+        padPx: 28,
+        wx: cd.wx,
+        wy: cd.wy,
+        halfW: cd.halfW,
+        halfH: cd.halfH,
+        wz: 0,
+        cornerR: 22,
+        strokeWidth: 1.3,
+        dashPeriod: k === 1 && !multi.connected ? 6 : 0,
+        angleRad: 0,
+        fillRgba: theme.hullFill,
+        strokeRgba: theme.hullStroke,
+        pass: 0,
+        badge,
+      });
+      badges.push(badge);
+    }
+
+    const visibleIds = Array.from(allVisible).map((idx) => model.nodes[idx].id);
+
+    return {
+      elevationMode: false,
+      contours,
+      badges,
+      planes25D: [],
+      virtualEdges,
+      hiddenByFilter: Math.max(0, model.primaryCount - visibleIds.length),
+      layoutSpec: {
+        strategy: 'bridge',
+        freezeHome: true,
+        params: {
+          bridgeSourceIdx: aIdx,
+          bridgeTargetIdx: bIdx,
+          leftSatIdxs,
+          rightSatIdxs,
+          pathLanes,
+          disconnectedCenterIdxs,
+          vertical,
+          colSpan,
+        },
+      },
+      cameraHint: {
+        action: 'fit',
+        targetIds: visibleIds,
+        padding: 56,
+        maxZoom: 1.5,
+      },
+      panelData: {
+        lens: 'bridge',
+        bridgeInfo: Object.assign({}, multi, { activePathIdx, vertical }),
+        deadEndEscape: null,
+        trailInfo,
+      },
+    };
+  }
+
+  // =========================================================================
+  // LENS 4: CONTRADICTION (Tension Lens - Neutral Double Rings + Opposing Arcs)
+  // =========================================================================
+  function projectContradictionScene(model, intel, state, theme, trailInfo, nodeSpecs, edgeSpecs) {
+    const contours = [];
+    const badges = [];
+    const cData = (intel && intel.contradictions) || CG.Intelligence.computeContradictionLensData(model, intel);
+    const activeGroups = state.activeContradictionGroupId
+      ? cData.groups.filter((g) => g.id === String(state.activeContradictionGroupId))
+      : cData.groups;
+
+    if (!activeGroups.length) {
+      return {
+        elevationMode: false,
+        contours,
+        badges,
+        planes25D: [],
+        virtualEdges: [],
+        hiddenByFilter: model.primaryCount,
+        layoutSpec: { strategy: 'contradiction', freezeHome: true, params: { clusters: [] } },
+        cameraHint: { action: 'fit', targetIds: [], padding: 60, maxZoom: 1.4 },
+        panelData: {
+          lens: 'contradiction',
+          contradictionInfo: { empty: true, totalGroups: cData.totalGroups, groups: cData.groups },
+          deadEndEscape: null,
+          trailInfo,
+        },
+      };
+    }
+
+    const visibleSet = new Set();
+    const clusters = [];
+
+    for (let gi = 0; gi < activeGroups.length; gi++) {
+      const grp = activeGroups[gi];
+      for (let k = 0; k < grp.nodeIdxs.length; k++) {
+        const idx = grp.nodeIdxs[k];
+        visibleSet.add(idx);
+        const spec = nodeSpecs[idx];
+        spec.visible = true;
+        spec.alpha = 1;
+        spec.radius = clamp(spec.radius + 2, 7.5, 14.5);
+        // HD12: neutral high-contrast concentric double tension ring (SHAPE_TENSION_RING = 3), zero extra hue.
+        spec.ring = {
+          radiusOffset: 4,
+          width: 2.0,
+          colorRgba: theme.tensionRing,
+          alpha: 0.94,
+          dashPeriod: 5,
+          isTensionDouble: true,
+          gapPx: 3,
+        };
+        spec.labelPriority = 92 - gi;
+        spec.labelFontSize = 13;
+        spec.labelBold = true;
+        spec.labelMaxLines = 2;
+        spec.pass = 1;
+        spec.trailIndex = trailInfo.nodeStep.get(idx) || 0;
+      }
+
+      // Opposing curveOffsetPx for edges sharing the same node pair so conflicting predicates never overlap.
+      const pairSeenCount = new Map();
+      for (let k = 0; k < grp.edgeIdxs.length; k++) {
+        const eIdx = grp.edgeIdxs[k];
+        const e = model.edges[eIdx];
+        const ordinal = pairSeenCount.get(e.pairKey) || 0;
+        pairSeenCount.set(e.pairKey, ordinal + 1);
+        const band = Math.floor(ordinal / 2) + 1;
+        const sign = ordinal % 2 === 0 ? 1 : -1;
+
+        const spec = edgeSpecs[eIdx];
+        spec.visible = true;
+        spec.pass = 1;
+        spec.width = 2.4;
+        spec.alpha = 0.92;
+        spec.c0Rgba = theme.tensionRing;
+        spec.c1Rgba = theme.tensionRing;
+        spec.curveOffsetPx = sign * (26 * band);
+        spec.predicateLabel = e.label || '';
+        spec.isContradiction = true;
+      }
+
+      const cid = 'tension_cluster_' + grp.id;
+      const badge = {
+        id: 'badge_' + cid,
+        contourId: cid,
+        kind: 'tension_header',
+        text: 'Conflict · ' + grp.id,
+        subtext: grp.assertions.length + ' assertions',
+        groupId: grp.id,
+        priority: 90 - gi,
+      };
+      contours.push({
+        id: cid,
+        kind: 'tension_cluster',
+        space: 'world',
+        memberIdxs: grp.nodeIdxs.slice(),
+        padPx: 36,
+        wx: 0,
+        wy: 0,
+        halfW: 110,
+        halfH: 90,
+        wz: 0,
+        cornerR: 24,
+        strokeWidth: 1.6,
+        dashPeriod: 6,
+        angleRad: 0,
+        fillRgba: theme.hullFillActive,
+        strokeRgba: theme.tensionRing,
+        pass: 0,
+        badge,
+      });
+      badges.push(badge);
+      clusters.push({ id: grp.id, nodeIdxs: grp.nodeIdxs.slice() });
+    }
+
+    const visibleIds = Array.from(visibleSet).map((idx) => model.nodes[idx].id);
+
+    return {
+      elevationMode: false,
+      contours,
+      badges,
+      planes25D: [],
+      virtualEdges: [],
+      hiddenByFilter: Math.max(0, model.primaryCount - visibleIds.length),
+      layoutSpec: {
+        strategy: 'contradiction',
+        freezeHome: true,
+        params: { clusters },
+      },
+      cameraHint: {
+        action: 'fit',
+        targetIds: visibleIds,
+        padding: 64,
+        maxZoom: 1.5,
+      },
+      panelData: {
+        lens: 'contradiction',
+        contradictionInfo: {
+          empty: false,
+          activeGroupId: state.activeContradictionGroupId,
+          totalGroups: cData.totalGroups,
+          groups: activeGroups,
+        },
+        deadEndEscape: null,
+        trailInfo,
+      },
+    };
+  }
+
+  // =========================================================================
+  // LENS 5: DISCOVERY (2-Hop Triadic Closure Gaps across Mediators)
+  // =========================================================================
+  function projectDiscoveryScene(model, intel, state, theme, trailInfo, nodeSpecs, edgeSpecs) {
+    const contours = [];
+    const badges = [];
+    const virtualEdges = [];
+
+    const disc = CG.Intelligence.computeDiscoveryLensData(model, intel, state.similarityMap, {
+      scopeUnitId: state.discoveryScopeUnitId,
+      maxPairs: 12,
+    });
+
+    if (!disc.candidates.length) {
+      return {
+        elevationMode: false,
+        contours,
+        badges,
+        planes25D: [],
+        virtualEdges,
+        hiddenByFilter: model.primaryCount,
+        layoutSpec: { strategy: 'discovery', freezeHome: true, params: { pairs: [] } },
+        cameraHint: { action: 'fit', targetIds: [], padding: 60, maxZoom: 1.4 },
+        panelData: {
+          lens: 'discovery',
+          discoveryInfo: Object.assign({}, disc, { empty: true }),
+          deadEndEscape: null,
+          trailInfo,
+        },
+      };
+    }
+
+    const visibleSet = new Set();
+    const layoutPairs = [];
+
+    for (let k = 0; k < disc.candidates.length; k++) {
+      const c = disc.candidates[k];
+      const meds = c.nonSuperhubMediators.length ? c.nonSuperhubMediators.slice(0, 2) : c.mediators.slice(0, 2);
+      const groupMembers = [c.fromIdx, c.toIdx, ...meds];
+      for (let m = 0; m < groupMembers.length; m++) visibleSet.add(groupMembers[m]);
+
+      // Style endpoint pair with dashed candidate halo rings.
+      const endpoints = [c.fromIdx, c.toIdx];
+      for (let ei = 0; ei < endpoints.length; ei++) {
+        const idx = endpoints[ei];
+        const spec = nodeSpecs[idx];
+        spec.visible = true;
+        spec.alpha = 0.98;
+        spec.radius = clamp(spec.radius + 1.8, 7, 13.5);
+        spec.ring = { radiusOffset: 4, width: 1.7, colorRgba: theme.accent, alpha: 0.88, dashPeriod: 5, isTensionDouble: false, gapPx: 0 };
+        spec.labelPriority = 90 - k;
+        spec.labelFontSize = 13;
+        spec.labelBold = true;
+        spec.labelMaxLines = 2;
+        spec.pass = 1;
+        spec.trailIndex = trailInfo.nodeStep.get(idx) || 0;
+      }
+
+      // Style mediators.
+      for (let mi = 0; mi < meds.length; mi++) {
+        const mIdx = meds[mi];
+        const spec = nodeSpecs[mIdx];
+        if (!spec.visible) {
+          spec.visible = true;
+          spec.alpha = 0.84;
+          spec.radius = clamp(spec.radius, 5.5, 10.5);
+          spec.labelPriority = 65 - k;
+          spec.labelFontSize = 12;
+          spec.labelBold = false;
+          spec.labelMaxLines = 1;
+          spec.pass = 0;
+        }
+      }
+
+      // Dashed [6, 4] curved virtual gap bridge between u and v (A2).
+      const gapParts = [];
+      if (c.sharedDocCount >= 2) gapParts.push(c.sharedDocCount + ' docs');
+      if (meds.length) gapParts.push(meds.length + ' via');
+      if (c.hasCosineBonus) gapParts.push('cos ' + c.cosine.toFixed(2));
+
+      virtualEdges.push({
+        idx: -1 - k,
+        id: 'vdisc:' + c.fromId + '->' + c.toId,
+        fromIdx: c.fromIdx,
+        toIdx: c.toIdx,
+        visible: true,
+        width: 2.1,
+        alpha: 0.86,
+        c0Rgba: mixColor(colorForType(model.nodes[c.fromIdx].group), theme.edgeInferred, 0.35),
+        c1Rgba: mixColor(colorForType(model.nodes[c.toIdx].group), theme.edgeInferred, 0.35),
+        dashOn: 6,
+        dashGap: 4,
+        curveOffsetPx: -26,
+        arrow: false,
+        flowPacket: !state.reducedMotion && k < 3,
+        predicateLabel: gapParts.join(' · ') || '2-hop gap',
+        isVirtualGap: true,
+        isContradiction: false,
+        isBridge: false,
+        isRemoteEdge: false,
+        layerZ: 0,
+        pass: 1,
+      });
+
+      const cid = 'discovery_triad_' + k;
+      contours.push({
+        id: cid,
+        kind: 'unit_hull',
+        space: 'world',
+        memberIdxs: groupMembers,
+        padPx: 26,
+        wx: 0,
+        wy: 0,
+        halfW: 110,
+        halfH: 72,
+        wz: 0,
+        cornerR: 22,
+        strokeWidth: 1.1,
+        dashPeriod: 5,
+        angleRad: 0,
+        fillRgba: theme.hullFill,
+        strokeRgba: theme.hullStroke,
+        pass: 0,
+        badge: k < 6 ? { id: 'badge_' + cid, contourId: cid, kind: 'discovery_triad', text: c.fromLabel + ' / ' + c.toLabel, subtext: gapParts.join(' · '), priority: 75 - k } : null,
+      });
+      if (k < 6) badges.push(contours[contours.length - 1].badge);
+
+      layoutPairs.push({ fromIdx: c.fromIdx, toIdx: c.toIdx, mediators: meds });
+    }
+
+    // Show actual mediator edges connecting endpoints to their shared mediators.
+    for (let eIdx = 0; eIdx < model.edges.length; eIdx++) {
+      const e = model.edges[eIdx];
+      if (e.isBridge || e.isRemoteEdge) continue;
+      if (!visibleSet.has(e.fromIdx) || !visibleSet.has(e.toIdx)) continue;
+      const spec = edgeSpecs[eIdx];
+      spec.visible = true;
+      spec.pass = 0;
+      spec.width = 1.3;
+      spec.alpha = 0.52;
+      spec.c0Rgba = e.inferred ? theme.edgeInferred : theme.edgeBase;
+      spec.c1Rgba = spec.c0Rgba;
+    }
+
+    const visibleIds = Array.from(visibleSet).map((idx) => model.nodes[idx].id);
+
+    return {
+      elevationMode: false,
+      contours,
+      badges,
+      planes25D: [],
+      virtualEdges,
+      hiddenByFilter: Math.max(0, model.primaryCount - visibleIds.length),
+      layoutSpec: {
+        strategy: 'discovery',
+        freezeHome: true,
+        params: { pairs: layoutPairs },
+      },
+      cameraHint: {
+        action: 'fit',
+        targetIds: visibleIds,
+        padding: 60,
+        maxZoom: 1.5,
+      },
+      panelData: {
+        lens: 'discovery',
+        discoveryInfo: Object.assign({}, disc, { empty: false }),
+        deadEndEscape: null,
+        trailInfo,
+      },
+    };
+  }
+
+  // --- Main Pure SceneSpec Projector ---
+  function computeScene(model, intel, rawState, rawThemeTokens) {
+    const state = normalizeState(rawState);
+    const theme = resolveThemeTokens(rawThemeTokens);
+    const lodTier = resolveLodTier(state.zoomScale);
+    const trailInfo = buildTrailLookup(model, state.trail);
+
+    const nodeSpecs = new Array(model.nodes.length);
+    for (let i = 0; i < model.nodes.length; i++) nodeSpecs[i] = makeBaseNodeSpec(model, intel, i, theme);
+
+    const edgeSpecs = new Array(model.edges.length);
+    for (let i = 0; i < model.edges.length; i++) edgeSpecs[i] = makeBaseEdgeSpec(model.edges[i], theme);
+
+    let lensResult;
+    if (state.lens === 'focus') {
+      lensResult = projectFocusScene(model, intel, state, theme, trailInfo, nodeSpecs, edgeSpecs);
+    } else if (state.lens === 'bridge') {
+      lensResult = projectBridgeScene(model, intel, state, theme, trailInfo, nodeSpecs, edgeSpecs);
+    } else if (state.lens === 'contradiction') {
+      lensResult = projectContradictionScene(model, intel, state, theme, trailInfo, nodeSpecs, edgeSpecs);
+    } else if (state.lens === 'discovery') {
+      lensResult = projectDiscoveryScene(model, intel, state, theme, trailInfo, nodeSpecs, edgeSpecs);
+    } else {
+      lensResult = projectMapScene(model, intel, state, theme, lodTier, trailInfo, nodeSpecs, edgeSpecs);
+    }
+
+    const allEdges = lensResult.virtualEdges && lensResult.virtualEdges.length
+      ? edgeSpecs.concat(lensResult.virtualEdges)
+      : edgeSpecs;
+
+    let visibleNodes = 0;
+    for (let i = 0; i < nodeSpecs.length; i++) if (nodeSpecs[i].visible) visibleNodes++;
+    let visibleEdges = 0;
+    for (let i = 0; i < allEdges.length; i++) if (allEdges[i].visible) visibleEdges++;
+
+    sceneVersionCounter += 1;
+
+    return {
+      version: sceneVersionCounter,
+      lens: state.lens,
+      lodTier,
+      elevationMode: Boolean(lensResult.elevationMode && state.lens === 'map'),
+      transition: {
+        kind: state.reducedMotion ? 'snap' : (state.transitionKind || 'morph'),
+        durationMs: state.reducedMotion ? 0 : 360,
+        pivotFromId: state.pivotFromId || null,
+        pivotToId: state.pivotToId || null,
+        reducedMotion: Boolean(state.reducedMotion),
+      },
+      nodes: nodeSpecs,
+      edges: allEdges,
+      contours: lensResult.contours,
+      badges: lensResult.badges,
+      planes25D: lensResult.planes25D,
+      layoutSpec: lensResult.layoutSpec,
+      panelData: lensResult.panelData,
+      cameraHint: lensResult.cameraHint,
+      stats: {
+        visibleNodes,
+        totalNodes: model.nodes.length,
+        primaryNodes: model.primaryCount,
+        visibleEdges,
+        totalEdges: allEdges.length,
+        visibleContours: lensResult.contours.length,
+        hiddenByFilter: lensResult.hiddenByFilter,
+        activeUnits: intel && intel.units ? intel.units.length : 0,
+        trailLength: trailInfo.steps.length,
+      },
+    };
+  }
+
+  CG.ViewModel = {
+    computeScene,
+    createDefaultState,
+    normalizeState,
+    resolveLodTier,
+  };
+})(typeof window !== 'undefined' ? window : globalThis);

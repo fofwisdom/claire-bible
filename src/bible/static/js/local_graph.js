@@ -60,13 +60,60 @@
     return 'onclick="selectDocEntity(' + jsArg(n.id) + ')" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();selectDocEntity(' + jsArg(n.id) + ');}" onmouseenter="setEntityHoverHighlight(' + jsArg(n.id) + ')" onmouseleave="clearEntityHoverHighlight()"';
   }
 
+  function resolveTieWeight(e, pairStats, idToIdx) {
+    if (!e) return 1;
+    if (typeof e.weight === 'number' && Number.isFinite(e.weight)) return e.weight;
+    if (pairStats && typeof pairStats.get === 'function') {
+      const aId = String(e.from != null ? e.from : '');
+      const bId = String(e.to != null ? e.to : '');
+      const k1 = aId < bId ? (aId + ':' + bId) : (bId + ':' + aId);
+      const s1 = pairStats.get(k1);
+      if (s1 && typeof s1.weight === 'number') return s1.weight;
+      if (idToIdx && idToIdx.has(aId) && idToIdx.has(bId)) {
+        const ai = idToIdx.get(aId);
+        const bi = idToIdx.get(bId);
+        const k2 = ai < bi ? (ai + ':' + bi) : (bi + ':' + ai);
+        const s2 = pairStats.get(k2);
+        if (s2 && typeof s2.weight === 'number') return s2.weight;
+      }
+    }
+    if (e.inferred || e.provisional) return 0.55;
+    const srcCount = Array.isArray(e.sources) ? e.sources.length : 0;
+    return 1 + Math.log1p(srcCount);
+  }
+
   function renderSvg(opts) {
     const cfg = opts || {};
     const docTitle = cfg.docTitle || 'Document';
-    const r1 = Array.isArray(cfg.r1) ? cfg.r1.slice(0, 24) : [];
+    const edgeList = Array.isArray(cfg.edges) ? cfg.edges : [];
+    const intel = cfg.intel || (window.ClaireWorkspaceGraph && typeof window.ClaireWorkspaceGraph.getIntelligence === 'function' ? window.ClaireWorkspaceGraph.getIntelligence() : null);
+    const model = cfg.model || (window.ClaireWorkspaceGraph && typeof window.ClaireWorkspaceGraph.getModel === 'function' ? window.ClaireWorkspaceGraph.getModel() : null);
+    const pairStats = (cfg.pairStats) || (intel && intel.strength && intel.strength.pairStats) || null;
+    const idToIdx = (model && model.indexOf) || null;
+    const hasIntelWeight = Boolean(pairStats || (window.ClaireGraph && window.ClaireGraph.Intelligence));
+
+    const r1Weight = new Map();
+    if (hasIntelWeight) {
+      edgeList.forEach(function (e) {
+        if (!e || !e.from || !e.to) return;
+        const w = resolveTieWeight(e, pairStats, idToIdx);
+        r1Weight.set(e.from, (r1Weight.get(e.from) || 0) + w);
+        r1Weight.set(e.to, (r1Weight.get(e.to) || 0) + w);
+      });
+    }
+
+    const r1Raw = Array.isArray(cfg.r1) ? cfg.r1.slice() : [];
+    if (hasIntelWeight && r1Raw.length > 1) {
+      r1Raw.sort(function (a, b) {
+        const wa = r1Weight.get(a.id) || 0;
+        const wb = r1Weight.get(b.id) || 0;
+        if (Math.abs(wb - wa) > 1e-6) return wb - wa;
+        return ((b.degree || 0) - (a.degree || 0)) || String(a.label || a.id).localeCompare(String(b.label || b.id));
+      });
+    }
+    const r1 = r1Raw.slice(0, 24);
     const r1Set = new Set(r1.map(function (n) { return n.id; }));
     const rawR2 = Array.isArray(cfg.r2) ? cfg.r2.slice(0, 12) : [];
-    const edgeList = Array.isArray(cfg.edges) ? cfg.edges : [];
     const pos = {};
 
     r1.forEach(function (n, i) {
@@ -76,13 +123,20 @@
 
     const r2 = rawR2.map(function (cand) {
       const connected = new Set();
+      let tieScore = 0;
       if (cand && cand.connectedR1 && typeof cand.connectedR1.forEach === 'function') {
         cand.connectedR1.forEach(function (rid) { connected.add(rid); });
-      } else if (cand) {
+      }
+      if (cand) {
         edgeList.forEach(function (e) {
-          if (!e || (typeof e.id === 'string' && e.id.indexOf('cl_') === 0)) return;
-          if (e.from === cand.id && r1Set.has(e.to)) connected.add(e.to);
-          if (e.to === cand.id && r1Set.has(e.from)) connected.add(e.from);
+          if (!e) return;
+          if (e.from === cand.id && r1Set.has(e.to)) {
+            connected.add(e.to);
+            tieScore += resolveTieWeight(e, pairStats, idToIdx);
+          } else if (e.to === cand.id && r1Set.has(e.from)) {
+            connected.add(e.from);
+            tieScore += resolveTieWeight(e, pairStats, idToIdx);
+          }
         });
       }
       let sinSum = 0;
@@ -95,10 +149,13 @@
           count += 1;
         }
       });
-      return { node: cand, targetAngle: count > 0 ? Math.atan2(sinSum, cosSum) : 0 };
+      return { node: cand, tieScore: tieScore, targetAngle: count > 0 ? Math.atan2(sinSum, cosSum) : 0 };
     });
 
-    r2.sort(function (a, b) { return a.targetAngle - b.targetAngle; });
+    r2.sort(function (a, b) {
+      if (Math.abs(a.targetAngle - b.targetAngle) > 1e-6) return a.targetAngle - b.targetAngle;
+      return b.tieScore - a.tieScore;
+    });
     r2.forEach(function (entry, idx) {
       const angle = r2.length <= 4 ? entry.targetAngle : (-Math.PI / 2 + (idx * 2 * Math.PI / r2.length));
       pos[entry.node.id] = { x: Math.round(Math.cos(angle) * 148 * 10) / 10, y: Math.round(Math.sin(angle) * 148 * 10) / 10, angle: angle };
@@ -112,14 +169,16 @@
 
     const pairEdges = new Map();
     edgeList.forEach(function (e) {
-      if (!e || (typeof e.id === 'string' && e.id.indexOf('cl_') === 0)) return;
+      if (!e) return;
       if (pos[e.from] && pos[e.to] && e.from !== e.to) {
         const pairKey = e.from < e.to ? (e.from + ':' + e.to) : (e.to + ':' + e.from);
         const existing = pairEdges.get(pairKey);
-        const isProv = Boolean(e.provisional || e.dashes === true);
-        const existingProv = existing ? Boolean(existing.provisional || existing.dashes === true) : false;
-        if (!existing || (existingProv && !isProv)) {
-          pairEdges.set(pairKey, e);
+        const w = resolveTieWeight(e, pairStats, idToIdx);
+        const existingW = existing ? existing._tieWeight : -1;
+        const isProv = Boolean(e.provisional || e.inferred || e.dashes === true);
+        const existingProv = existing ? Boolean(existing.provisional || existing.inferred || existing.dashes === true) : false;
+        if (!existing || (existingProv && !isProv) || (existingProv === isProv && w > existingW)) {
+          pairEdges.set(pairKey, Object.assign({ _tieWeight: w }, e));
         }
       }
     });
@@ -127,8 +186,10 @@
       const p1 = pos[e.from];
       const p2 = pos[e.to];
       if (p1 && p2) {
-        const isProv = Boolean(e.provisional || e.dashes === true);
-        linesHtml += '<line class="ctx-lg-edge' + (isProv ? ' provisional" stroke-dasharray="3 3' : '') + '" data-from="' + esc(e.from) + '" data-to="' + esc(e.to) + '" x1="' + p1.x + '" y1="' + p1.y + '" x2="' + p2.x + '" y2="' + p2.y + '" />';
+        const isProv = Boolean(e.provisional || e.inferred || e.dashes === true);
+        const sw = hasIntelWeight ? Math.max(1, Math.min(2.6, 0.9 + Math.log1p(e._tieWeight || 1) * 0.55)).toFixed(2) : '';
+        const swAttr = sw ? (' stroke-width="' + sw + '"') : '';
+        linesHtml += '<line class="ctx-lg-edge' + (isProv ? ' provisional" stroke-dasharray="3 3' : '') + '"' + swAttr + ' data-from="' + esc(e.from) + '" data-to="' + esc(e.to) + '" x1="' + p1.x + '" y1="' + p1.y + '" x2="' + p2.x + '" y2="' + p2.y + '" />';
       }
     });
 

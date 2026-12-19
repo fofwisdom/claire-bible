@@ -111,27 +111,36 @@ def test_graph_json_excludes_dangling_edges():
 
 
 def test_graph_html_self_contained_markers():
-    # 페이지가 graph/node/documents 를 fetch 하고 그래프 엔진을 인라인으로 싣는지(렌더 진입점 존재).
-    assert "fetch('graph')" in GRAPH_HTML
+    # 페이지가 graph/intelligence/documents 를 fetch 하고 선언적 SceneSpec 그래프 엔진을 인라인으로 싣는지 검증.
+    assert "fetch(apiUrl('graph')" in GRAPH_HTML
+    assert "v1GetGraphIntelligence" in GRAPH_HTML
     assert "fetch('documents')" in GRAPH_HTML
-    assert "CG.Network = Network" in GRAPH_HTML
-    assert "new G.Network(" in GRAPH_HTML
+    assert "CG.Engine = Engine;" in GRAPH_HTML
+    assert "new g.Engine(" in GRAPH_HTML
+    assert "CG.Network" not in GRAPH_HTML
+    assert "CG.DataSet" not in GRAPH_HTML
+    assert "new G.Network(" not in GRAPH_HTML
+    assert "cl_anchor" not in GRAPH_HTML
     assert "vis-network.min.js" not in GRAPH_HTML
     assert "id=\"net\"" in GRAPH_HTML
     assert "loadNode" in GRAPH_HTML and "id=\"panel\"" in GRAPH_HTML   # 상세 패널
     assert "id=\"docs\"" in GRAPH_HTML and "selectDoc" in GRAPH_HTML    # 좌측 문서 패널
     assert "id=\"legendbar\"" in GRAPH_HTML and "TYPE_COLORS" in GRAPH_HTML  # 색 범례
-    assert "hoverNode" in GRAPH_HTML and "blurNode" in GRAPH_HTML       # hover 미리보기
+    assert "this.emit('hover'" in GRAPH_HTML and "this.emit('blur'" in GRAPH_HTML  # hover 미리보기
     assert "const NODE_POP_DELAY_MS = 1000;" in GRAPH_HTML              # hover 1초 뒤 요약 팝업
-    assert "showNodePop(p.node), NODE_POP_DELAY_MS)" in GRAPH_HTML
+    assert "showNodePop(id, x, y)" in GRAPH_HTML
     # 첫 페인트는 fail-closed이고 /whoami가 owner를 확인한 뒤에만 쓰기 UI를 승격한다.
     assert "synthesize" in GRAPH_HTML                                   # 종합 POST 경로
-    assert "ws.common.session_expired" in GRAPH_HTML                                    # 만료 시 /web 재접속 안내
+    assert "ws.common.session_expired" in GRAPH_HTML                    # 만료 시 /web 재접속 안내
     assert "semanticSearch" in GRAPH_HTML and 'id="q"' in GRAPH_HTML    # 검색 입력창 및 비동기 검색
     assert "cancelServerSearch" in GRAPH_HTML and "currentSearchSeq" in GRAPH_HTML  # 비동기 검색 경쟁 방지
     assert "mode:searchMode" in GRAPH_HTML  # FTS / Hybrid 명시적 모드 전달
     assert 'class="appbar-palette-slot"' in GRAPH_HTML and 'id="palettetrigger"' in GRAPH_HTML and 'id="barsearch"' in GRAPH_HTML  # 헤더 팔레트 트리거 및 목록 필터
-    assert "synthSet" in GRAPH_HTML and "addToSynth" in GRAPH_HTML      # 종합 수집(inspect와 분리)
+    # 사고 사슬(Thought Trail) + 5렌즈 + 강도 필터(구 synthSet 대체)
+    assert "synthSet" not in GRAPH_HTML
+    assert "addToSynth" in GRAPH_HTML and "synthesizeTrail" in GRAPH_HTML
+    assert "id: 'lensbar'" in GRAPH_HTML and "id: 'strengthbar'" in GRAPH_HTML and "id: 'trailbar'" in GRAPH_HTML
+    assert "const LENSES = Object.freeze(['map', 'focus', 'bridge', 'contradiction', 'discovery']);" in GRAPH_HTML
     assert 'id="authstate"' not in GRAPH_HTML and 'id="hamburger-btn"' in GRAPH_HTML and 'id="pop-hamburger-menu"' in GRAPH_HTML and "setAccessScope" in GRAPH_HTML
     assert 'id="dedupbtn"' not in GRAPH_HTML and 'openDedup' not in GRAPH_HTML and 'menu-danger-sep' in GRAPH_HTML
     assert 'id="purgebtn"' in GRAPH_HTML and 'onclick="openPurge()"' in GRAPH_HTML and 'id="modal-dedup"' not in GRAPH_HTML and 'id="modal-purge"' in GRAPH_HTML
@@ -171,20 +180,18 @@ def test_graph_html_self_contained_markers():
         "async function togglePin(id, val){\n  if(!canWrite()) return false;",
         "async function toggleHide(id, val){\n  if(!canWrite()) return false;",
         "async function panelToggleHide(id, val){\n  if(!canWrite()) return;",
-        "function toggleSynth(id){ if(!canWrite()) return;",
-        "function addToSynth(id){ if(!canWrite()) return;",
-        "async function synth(){\n  if(!canWrite()) return;",
+        "async function synthesizeTrail() {\n      if (!canWrite() || isThemeWorkspace()) return;",
     ):
         assert guarded_write in GRAPH_HTML
     assert "async function shareDoc(){\n  if(!curReaderDoc) return;" in GRAPH_HTML
     assert (
         "if(!canWrite()){\n"
-        "    synthSet.clear();\n"
         "    showHidden=false;\n"
-        "    renderChips();\n"
+        "    const wg = WG();\n"
+        "    if(wg) wg.clearTrail();\n"
         "    // owner 전용 동적 UI를 네트워크 재조회보다 먼저 제거한다."
     ) in GRAPH_HTML
-    assert GRAPH_HTML.count("r.status===401||r.status===404") >= 9
+    assert len(re.findall(r"r\.status\s*===\s*401\s*\|\|\s*r\.status\s*===\s*404", GRAPH_HTML)) >= 9
     assert GRAPH_HTML.index("if(r.status===429)") < GRAPH_HTML.index(
         "let d={}; try{ d=await r.json(); }catch(_){}",
         GRAPH_HTML.index("async function semanticSearch"),
@@ -225,26 +232,25 @@ def test_graph_html_self_contained_markers():
     assert "function renderGraphDocPicker" in GRAPH_HTML
     assert "function stepGraphDoc" in GRAPH_HTML and "function setActiveDoc" in GRAPH_HTML
     assert "if(current<0 || docs.length<2) return;" in GRAPH_HTML
-    assert "font:{color:th.nodeFont,size:0" in GRAPH_HTML             # 관계 라벨은 기본 숨김
-    assert "edgeLabelsByZoom" in GRAPH_HTML                           # 확대/선택/경로에서만 라벨 공개
+    assert "resolveLodTier" in GRAPH_HTML and "starsystem" in GRAPH_HTML  # 3단계 천문학 LOD (확대/선택 시 관계 라벨 공개)
     # reader는 팝업이 아니라 중앙 작업 영역의 본문 뷰로 표시된다.
     assert 'id="reader" class="workspace-pane" role="region" aria-label="${t:ws.view.reader_title}"' in GRAPH_HTML
     assert "handleReaderKey" in GRAPH_HTML and "setReaderBackgroundInert" in GRAPH_HTML
     assert "readerReturnFocus" in GRAPH_HTML and "data-read-doc" in GRAPH_HTML
-    assert "#ffffff" in GRAPH_HTML and "this.selectedNodes.has(this._ids[i]) ? 1.6 : 1.25" in GRAPH_HTML  # 선택 노드 고리
-    assert "nodes:ids" in GRAPH_HTML                                    # 문서 선택 → 해당 노드들로 fit
+    assert "#ffffff" in GRAPH_HTML and "SHAPE_TENSION_RING = 3" in GRAPH_HTML
+    assert "eng.fit({nodes:ids,animation:graphAnimation(true)})" in GRAPH_HTML  # 문서 선택 → 해당 노드들로 fit
     assert "doResearch" in GRAPH_HTML and "fetch('research'" in GRAPH_HTML  # 맥락 조사
     assert "refreshGraph" in GRAPH_HTML                                 # 조사 후 무리로드 그래프 갱신
     assert "getReader" in GRAPH_HTML and "rprog" in GRAPH_HTML          # NDJSON 스트림 진행 표시
     assert GRAPH_HTML.count("if(!r.ok)") >= 2                          # 503 등 비-NDJSON 오류 처리
     assert "renderResearchResult" in GRAPH_HTML                         # 진행/결과 렌더 분리
-    assert "borderWidth: lit?3:1" in GRAPH_HTML                         # 강조(문서/검색) 흰 테두리
+    assert "search_backdrop" in GRAPH_HTML                              # 강조(검색) 시 cl_anchor 없이 선언적 배경 감쇠
     assert "ws.dedup.checkpoint" not in GRAPH_HTML
     # 모바일 탭 및 데스크톱 롤오버 요약 팝업과 상세/읽기 뷰 오픈 시 가림 방지
     assert "body.detail-open #nodepop" in GRAPH_HTML and "body.reader-open #nodepop" in GRAPH_HTML
     assert "function canShowNodePop(id)" in GRAPH_HTML
     assert "clearTimeout(hoverTimer); hoverTimer=null;" in GRAPH_HTML
-    assert "showNodePop(id, px, py)" in GRAPH_HTML
+    assert "showNodePop(id, x, y)" in GRAPH_HTML
     assert "window.addEventListener('pointerdown'" in GRAPH_HTML
     # aside#detailpane(우측 문맥 패널) 온디맨드 전환 및 목록 전환 검증
     assert "--detail-width:360px;" in GRAPH_HTML and "ctx-closed" in GRAPH_HTML
@@ -712,9 +718,10 @@ def test_mobile_bottom_bar_graph_navigation_and_node_selection():
     assert '.doc-content table{border-collapse:collapse;margin:.6em 0;width:100%;max-width:100%;display:block;overflow-x:auto;box-sizing:border-box}' in GRAPH_HTML
     assert '.doc-content pre{background:var(--card-bg);border:1px solid var(--border);border-radius:6px;padding:.8em;overflow-x:auto;max-width:100%;box-sizing:border-box}' in GRAPH_HTML
 
-    # 2. setActiveDoc / openReader 호출 시 문서에 포함된 노드 전체 선택(selectNodes)
-    assert "if(ids.length) net.selectNodes(ids);" in GRAPH_HTML
-    assert "if(net) net.unselectAll();" in GRAPH_HTML
+    # 2. setActiveDoc 호출 시 선언적 컨트롤러로 문서 필터 및 카메라 맞춤 위임
+    assert "wg.setActiveDoc(activeDoc || null);" in GRAPH_HTML
+    assert "wg.setSelectedNode(null);" in GRAPH_HTML
+    assert "if(!ids.length) resetGraphCamera(); else cameraToNodes(ids);" in GRAPH_HTML
 
     # 3. revealWorkspace 전환 시 열려 있는 reader 닫기 및 전체 그래프 맞춤
     assert "const r=document.getElementById('reader');\n  if(r && r.classList.contains('open') && typeof closeReader==='function') closeReader();" in GRAPH_HTML
@@ -741,101 +748,91 @@ def test_document_detail_and_right_menu_includes_nodes():
 
 
 def test_graph_engine_physics_and_rendering_backends():
-    """Shopify Editions 방식 그래프 엔진: 계층 물리 + WebGPU/Canvas2D 폴백 + 앱 연결 검증."""
+    """선언적 SceneSpec 그래프 엔진: Unit-First 메타 레이아웃 + 3-파이프라인 WebGPU/Canvas2D 패리티 + 앱 연결 검증."""
     from claire_bible.web.pages import GRAPH_HTML
 
-    # 1. 허브-스포크 계층 물리(신장 숲 + 결정적 시드 배치 + 워밍업), vis 물리 튜닝 제거
-    assert "function buildHierarchy(topo, settings){" in GRAPH_HTML
-    assert "class Simulation {" in GRAPH_HTML
-    assert "_seedLayout(placed){" in GRAPH_HTML
-    assert "warmup(){" in GRAPH_HTML
-    assert "snapToHomes(){" in GRAPH_HTML                               # 첫 필터 적용 뒤 정돈된 첫 표시
-    assert "if(!this._settledOnce){ this.sim.snapToHomes(); this.sim.warmup(); }" in GRAPH_HTML
-    # 겹친 컨트롤은 카메라 맞춤·별 무리 비율·라벨 배치에서 피한다(모바일에서 그래프가 가려지지 않게)
-    assert "renderer:{fitAvoid:['#degctl','#zoomctl']}" in GRAPH_HTML
-    assert "_fitInsets(){" in GRAPH_HTML and "_syncPackAspect(){" in GRAPH_HTML
-    assert "_projectTethers(dt, io){" in GRAPH_HTML
+    # 1. 선언적 SceneSpec 레이아웃(구 Simulation/buildHierarchy/packStars 제거)
+    assert "class LayoutEngine {" in GRAPH_HTML
+    assert "function superellipsePack(" in GRAPH_HTML
+    assert "function aabbRelax(" in GRAPH_HTML
+    assert "class Simulation {" not in GRAPH_HTML
+    assert "function buildHierarchy(" not in GRAPH_HTML
+    assert "function packStars(" not in GRAPH_HTML
+    # 겹친 컨트롤은 카메라 맞춤·라벨 배치에서 피한다(모바일에서 그래프가 가려지지 않게)
+    assert "fitAvoid: ['#degctl', '#zoomctl', '#lensbar', '#strengthbar', '#trailbar', '#layerstack']" in GRAPH_HTML
+    assert "_fitInsets(extraOpts) {" in GRAPH_HTML
     assert "function getPhysicsOpts(nodeCount){" not in GRAPH_HTML
     assert "settleTimer" not in GRAPH_HTML
     assert "net.once('stabilizationIterationsDone'" not in GRAPH_HTML
 
-    # 2. 렌더러 독립 프레임 버퍼 → WebGPU(WGSL) 우선, 실패·장치 손실 시 Canvas2D 폴백
+    # 2. 렌더러 독립 프레임 버퍼(3-파이프라인) → WebGPU(WGSL) 우선, 실패·장치 손실 시 Canvas2D 폴백
+    assert "const CONTOUR_STRIDE = 16;" in GRAPH_HTML
+    assert "const EDGE_STRIDE = 20;" in GRAPH_HTML
+    assert "const NODE_STRIDE = 12;" in GRAPH_HTML
+    assert "const SHAPE_TENSION_RING = 3;" in GRAPH_HTML
     assert "class Frame {" in GRAPH_HTML
     assert "class WebGPURenderer {" in GRAPH_HTML
-    assert "fn nodeFragment(" in GRAPH_HTML and "fn edgeFragment(" in GRAPH_HTML
+    assert "fn contourFragment(" in GRAPH_HTML and "fn edgeFragment(" in GRAPH_HTML and "fn nodeFragment(" in GRAPH_HTML
     assert "class Canvas2DRenderer {" in GRAPH_HTML
-    assert "_fallbackToCanvas(err){" in GRAPH_HTML
+    assert "_fallbackToCanvas(err) {" in GRAPH_HTML
     assert "graphBackend" in GRAPH_HTML                                 # ?graphBackend=canvas2d 강제
 
     # 3. 노드 시각적 위계 및 밀집도 프리셋
-    assert "function nodeRadius(deg){" in GRAPH_HTML
-    assert "function nodeFontSize(deg){" in GRAPH_HTML
+    assert "function nodeRadiusFor(model, intel, idx) {" in GRAPH_HTML
     assert "function updateDegPresets(){" in GRAPH_HTML
     assert "class=\"deg-preset-btn\"" in GRAPH_HTML
 
-    # 4. 줌 이벤트 디바운스, 테마 배경 캐싱, 기본 엣지 타입색 그라디언트
-    assert "zoomDebounceTimer" in GRAPH_HTML
-    assert "const netBg=(typeof getComputedStyle==='function'?getComputedStyle(document.documentElement).getPropertyValue('--net-bg').trim():'')||'#ffffff';" in GRAPH_HTML
-    assert "strokeColor:netBg" in GRAPH_HTML
-    assert "function idleEdgeStyle(scale){" in GRAPH_HTML
-    assert "inherit:edgeInherit" in GRAPH_HTML
+    # 4. 5렌즈 + 강도 필터 + 사고 사슬 컨트롤 마커
+    for lens in ("map", "focus", "bridge", "contradiction", "discovery"):
+        assert f"'{lens}'" in GRAPH_HTML
+    assert "const STRENGTH_TIERS = Object.freeze(['all', 'balanced', 'core']);" in GRAPH_HTML
+    assert "window.ClaireWorkspaceGraph =" in GRAPH_HTML or "global.ClaireWorkspaceGraph =" in GRAPH_HTML
 
     # 5. hover/blur 및 모바일 탭 노드 상호작용 및 선택 상태 보존
-    assert "net.on('blurNode'," in GRAPH_HTML
-    assert "hover:{background:c, border: lit?th.lit:th.nodeBorder}" in GRAPH_HTML
+    assert "this.emit('blur'" in GRAPH_HTML and "this.emit('hover'" in GRAPH_HTML
     assert "function canShowNodePop(id){" in GRAPH_HTML
-    assert "showNodePop(id, px, py);" in GRAPH_HTML
+    assert "showNodePop(id, cfg.x, cfg.y);" in GRAPH_HTML
 
 
 def test_graph_engine_interaction_model():
-    """잡아 던지기·별 수축·커서 자석/물결·호버 포커스·흐름 패킷·감속 모션 존중 검증."""
+    """선언적 엔진 상호작용: 렌즈 모프 코레오그래피·호버 포커스·감속 모션 존중·핀치/홀드 이벤트 검증."""
     from claire_bible.web.pages import GRAPH_HTML
 
-    # 1. 드래그: 허브를 잡으면 별이 오므라들고, 놓으면 속도로 던진 뒤 회복 감쇠
-    assert "grabConstrict" in GRAPH_HTML
-    assert "release(i, idleMs, cancelled){" in GRAPH_HTML
-    assert "releaseDamping" in GRAPH_HTML
-    # 앱은 더 이상 vis 국소 물리 토글·드롭 고정을 하지 않는다(엔진이 안정화를 맡는다)
+    # 1. 선언적 SceneSpec 전환 및 코레오그래피(구 vis 국소 물리 토글 제거)
+    assert "morphDurationMs: 360" in GRAPH_HTML
     assert "resetLocalPhysicsNodes" not in GRAPH_HTML
     assert "fixed: {x: true, y: true}" not in GRAPH_HTML
-    assert "isDraggingNode = !!(p && p.nodes && p.nodes.length);" in GRAPH_HTML
 
-    # 2. 커서 자석·물결, 호버 포커스(이웃 밖 흐리게), 흐름 패킷
-    assert "magnetRadius" in GRAPH_HTML and "repelRadius" in GRAPH_HTML
-    assert "hoverFocus" in GRAPH_HTML and "contextAlpha" in GRAPH_HTML
-    assert "flowSpeed" in GRAPH_HTML
+    # 2. 호버 포커스(이웃 밖 흐리게) 및 흐름 패킷 설정
+    assert "hoverFocus: true" in GRAPH_HTML and "contextAlpha: 0.42" in GRAPH_HTML
+    assert "flowSpeed: 0.18" in GRAPH_HTML
 
-    # 3. 감속 모션 설정이면 궤도 회전·흐름 패킷을 끈다
+    # 3. 감속 모션 설정이면 모프·애니메이션을 즉시 스냅한다
     assert "prefers-reduced-motion: reduce" in GRAPH_HTML
 
-    # 4. 핀치 줌·길게 누르기·vis 호환 이벤트 이름
+    # 4. 핀치 줌·길게 누르기·엔진 이벤트 이름
     assert "this._pinch" in GRAPH_HTML
     assert "this.emit('hold'" in GRAPH_HTML
-    for event in ("click", "hoverNode", "blurNode", "dragStart", "dragEnd", "animationFinished", "stabilized", "zoom"):
+    for event in ("click", "select", "hover", "blur", "dragStart", "dragEnd", "animationFinished", "stabilized", "zoom", "lensMorphComplete"):
         assert f"this.emit('{event}'" in GRAPH_HTML
 
 
 def test_topological_structure_and_isolated_orbit_layout():
-    """연결 수 0 노드 및 2노드 쌍을 별 무리 바깥 궤도에 배치하는지 검증."""
+    """HD11 고립 노드/2노드 쌍 외곽 궤도 및 Unit-First Superellipse + AABB 0-겹침 배치 검증."""
     from claire_bible.web.pages import GRAPH_HTML
 
-    # 1. 위상 구조 분석 함수 및 외곽 궤도 배치 마커
-    assert "function applyTopologicalStructure(nodes, edges){" in GRAPH_HTML
-    # 반경은 앱이 정하지 않는다: 띠·순서만 넘기고 엔진이 별 무리 경계 바깥 타원에 둔다
-    assert "n.orbit = { band: 1, index: idx };" in GRAPH_HTML
-    assert "nA.orbit = { band: 0, index: idx, side: -1 };" in GRAPH_HTML
-    assert "_placeOrbits(){" in GRAPH_HTML
-    assert "baseRadius" not in GRAPH_HTML
-    assert "n.physics = false;" in GRAPH_HTML
+    # 1. 구 applyTopologicalStructure 및 cl_anchor 제거, HD11 orbitBand 및 Unit-First 메타 배치 적용
+    assert "function applyTopologicalStructure(" not in GRAPH_HTML
+    assert "cl_anchor" not in GRAPH_HTML
+    assert "orbitBand" in GRAPH_HTML
+    assert "orbitBandGap: 48" in GRAPH_HTML
+    assert "function computeAtlasHomeLayout(" in GRAPH_HTML
 
-    # 2. vis 전용 엣지 길이·질량 튜닝은 제거(엔진이 tether 길이를 계층에서 계산)
+    # 2. vis 전용 엣지 스프링 튜닝은 없고 Superellipse + AABB 0% 겹침 이완을 사용
     assert "e.springConstant" not in GRAPH_HTML
-    assert "tetherBase[i] = base * jitter" in GRAPH_HTML
-    # 3. 숲은 2단으로 접고, 허브는 고리가 아니라 가운데부터 채우는 별 무리로 배치한다
-    assert "maxDepth: 2," in GRAPH_HTML
-    assert "function packStars(roots, radiusOf, affOf, idOf, s){" in GRAPH_HTML
-    assert "_packForces(){" in GRAPH_HTML
-    assert "ringR" not in GRAPH_HTML
+    assert "function superellipsePack(" in GRAPH_HTML
+    assert "function aabbRelax(" in GRAPH_HTML
+    assert "PortalSubgraphStrategy" in GRAPH_HTML
 
 
 def test_mobile_node_tap_popup_markers():
@@ -847,14 +844,14 @@ def test_mobile_node_tap_popup_markers():
     assert "#nodepop .pact" in GRAPH_HTML
 
     # 2. JS: 모바일/컴팩트 화면에서 노드 탭 시 showNodePop 및 패널 열기 분기
-    assert "const isMobile = (compactMQ && compactMQ.matches) || (mobileMQ && mobileMQ.matches);" in GRAPH_HTML
-    assert "showNodePop(id, px, py);" in GRAPH_HTML
+    assert "isCompactOrMobile: () => Boolean((compactMQ && compactMQ.matches) || (mobileMQ && mobileMQ.matches))" in GRAPH_HTML
+    assert "showNodePop(id, cfg.x, cfg.y);" in GRAPH_HTML
     assert "function loadNode(id, hidePop=true, focusCamera=true, pushHist=true)" in GRAPH_HTML
     assert "openDetailPane()" in GRAPH_HTML
 
 
 def test_adaptive_physics_and_visual_hierarchy_html_markers():
-    """대규모 노드 밀집도 완화 및 시각적 위계(Visual Hierarchy), 퀵 프리셋 검증."""
+    """대규모 노드 밀집도 완화, 초기 뷰 정책 매트릭스 및 시각적 위계(Visual Hierarchy), 퀵 프리셋 검증."""
     from claire_bible.web.pages import GRAPH_HTML
 
     # 1. 밀집도 퀵 프리셋 UI
@@ -864,16 +861,15 @@ def test_adaptive_physics_and_visual_hierarchy_html_markers():
     assert 'data-deg="2"' in GRAPH_HTML
     assert 'data-deg="5"' in GRAPH_HTML
 
-    # 2. 적응형 초기 필터 (총 노드 수에 따른 initialDeg)
-    assert "if(totalCount >= 200)" in GRAPH_HTML
+    # 2. 적응형 초기 필터 및 초기 뷰 정책 매트릭스
+    assert "function resolveInitialViewPolicy(" in GRAPH_HTML
+    assert "if(totalCount >= 180)" in GRAPH_HTML
     assert "initialDeg = 2;" in GRAPH_HTML
     assert "curMinDeg = initialDeg;" in GRAPH_HTML
 
-    # 3. 노드 크기 및 폰트 차등화 함수
-    assert "function nodeRadius(deg)" in GRAPH_HTML
-    assert "function nodeFontSize(deg)" in GRAPH_HTML
-    assert "Math.sqrt(d)" in GRAPH_HTML
-    assert "Math.log2(d + 1)" in GRAPH_HTML
+    # 3. 노드 크기 위계(로그 차수 + 중요도 + 유닛 허브 가중)
+    assert "function nodeRadiusFor(model, intel, idx)" in GRAPH_HTML
+    assert "Math.log1p(Math.max(0, node.degree))" in GRAPH_HTML
 
 
 def test_progress_lists_no_double_bullets():
@@ -1326,38 +1322,42 @@ def test_document_detail_gives_provider_and_model_of_latest_extraction():
 
 
 def test_25d_elevation_graph_engine_and_workspace_ux_markers():
-    """Verify CL5 2.5D elevation engine contracts, ABI preservation, and workspace UX markers in GRAPH_HTML."""
+    """Verify CL5 2.5D elevation engine contracts, 3-pipeline ABI, and workspace UX markers in GRAPH_HTML."""
     from claire_bible.web.pages import GRAPH_HTML
 
-    # 1. Zero external JS libraries and 16x16 inline currentColor icon (G1, G2).
+    # 1. Zero external JS libraries and 16x16 inline currentColor icons (G1, G2).
     assert '"layers-25d":' in GRAPH_HTML
+    for icon_name in ("map:", "bridge:", "tension:", "discovery:", "trail:"):
+        assert icon_name in GRAPH_HTML
     assert "vis-network.min.js" not in GRAPH_HTML
 
-    # 2. Renderer stride ABI intact (NODE_STRIDE = 12, EDGE_STRIDE = 16) and pass-aware parity.
+    # 2. 3-pipeline renderer stride ABI (CONTOUR_STRIDE=16, EDGE_STRIDE=20, NODE_STRIDE=12, SHAPE_TENSION_RING=3) and pass-aware parity.
+    assert "const CONTOUR_STRIDE = 16;" in GRAPH_HTML
+    assert "const EDGE_STRIDE = 20;" in GRAPH_HTML
     assert "const NODE_STRIDE = 12;" in GRAPH_HTML
-    assert "const EDGE_STRIDE = 16;" in GRAPH_HTML
-    assert "beginPass(){" in GRAPH_HTML
-    assert "pass.draw(6, p.edgeCount, 0, p.edgeStart)" in GRAPH_HTML
-    assert "this._drawEdges(ctx, frame, p.edgeStart, p.edgeStart + p.edgeCount)" in GRAPH_HTML
+    assert "const SHAPE_TENSION_RING = 3;" in GRAPH_HTML
+    assert "beginPass() {" in GRAPH_HTML
+    assert "pass.draw(6, p.contourCount, 0, p.contourStart);" in GRAPH_HTML
+    assert "pass.draw(6, p.edgeCount, 0, p.edgeStart);" in GRAPH_HTML
+    assert "this._drawContours(ctx, frame, p.contourStart, p.contourStart + p.contourCount);" in GRAPH_HTML
+    assert "this._drawEdges(ctx, frame, p.edgeStart, p.edgeStart + p.edgeCount);" in GRAPH_HTML
 
-    # 3. Network defaults to 2D (elevationMode: false), supports _project, DOMtoCanvas inversion, and z-aware _hitNode.
+    # 3. Engine defaults to 2D (elevationMode: false), supports _project, DOMtoCanvas inversion, and diveToLayer.
     assert "elevationMode: false," in GRAPH_HTML
     assert "tiltAngle: ELEVATION_TILT || 0.58," in GRAPH_HTML
-    assert "_project(wx, wy, wz){" in GRAPH_HTML
-    assert "DOMtoCanvas(pt){" in GRAPH_HTML
-    assert "diveToLayer(targetZ, duration){" in GRAPH_HTML
+    assert "_project(wx, wy, wz) {" in GRAPH_HTML
+    assert "DOMtoCanvas(pt) {" in GRAPH_HTML
+    assert "diveToLayer(targetZ, duration) {" in GRAPH_HTML
 
-    # 4. Simulation keeps primary buildHierarchy/packStars isolated and places aligned portal subgraphs.
-    assert "const MODE_OFF = 0, MODE_ACTIVE = 1, MODE_STATIC = 2, MODE_ANCHOR = 3, MODE_REMOTE = 4;" in GRAPH_HTML
-    assert "_buildPortalSubgraphs(){" in GRAPH_HTML
-    assert "_placePortalSubgraphs(){" in GRAPH_HTML
-    assert "portalRadius: CG.PORTAL_SATELLITE_RADIUS || 46," in GRAPH_HTML
-    assert "portalMaxSatellites: CG.PORTAL_MAX_SATELLITES || 6," in GRAPH_HTML
-    assert "maxRemoteNodes: CG.MAX_REMOTE_NODES || 48," in GRAPH_HTML
+    # 4. Layout keeps primary Atlas isolated and places aligned 2.5D portal subgraphs with caps.
+    assert "const PortalSubgraphStrategy = {" in GRAPH_HTML
+    assert "portalRadius: PORTAL_SATELLITE_RADIUS || 46," in GRAPH_HTML
+    assert "portalMaxSatellites: PORTAL_MAX_SATELLITES || 6," in GRAPH_HTML
+    assert "maxRemoteNodes: MAX_REMOTE_NODES || 48," in GRAPH_HTML
 
     # 5. Workspace UX: v1 layers=1 fetch, 2D/2.5D toggle, Layer Stack Legend with native switch, L/[/] shortcuts, and Cross-Layer Card with Dive button.
     assert "layers=1&max_remote_layers=3&max_remote_nodes=48" in GRAPH_HTML
-    assert 'btn.id = \'layer25d-btn\'' in GRAPH_HTML or "btn.id = 'layer25d-btn'" in GRAPH_HTML
+    assert "btn.id = 'layer25d-btn'" in GRAPH_HTML
     assert "stack.id = 'layerstack'" in GRAPH_HTML
     assert '<input type="checkbox" switch' in GRAPH_HTML
     assert "e.key === 'l' || e.key === 'L'" in GRAPH_HTML

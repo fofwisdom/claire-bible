@@ -57,10 +57,17 @@ def test_static_js_files_syntax(node_available: bool) -> None:
         _STATIC_JS_DIR / "renderers" / "doc_content.js",
         _STATIC_JS_DIR / "reader.js",
         _STATIC_JS_DIR / "icons.js",
+        _STATIC_JS_DIR / "api_endpoints.js",
+        _STATIC_JS_DIR / "local_graph.js",
         _STATIC_JS_DIR / "graph" / "core.js",
-        _STATIC_JS_DIR / "graph" / "simulation.js",
+        _STATIC_JS_DIR / "graph" / "model.js",
+        _STATIC_JS_DIR / "graph" / "intelligence.js",
+        _STATIC_JS_DIR / "graph" / "viewmodel.js",
+        _STATIC_JS_DIR / "graph" / "layout.js",
         _STATIC_JS_DIR / "graph" / "renderers.js",
-        _STATIC_JS_DIR / "graph" / "network.js",
+        _STATIC_JS_DIR / "graph" / "overlay.js",
+        _STATIC_JS_DIR / "graph" / "engine.js",
+        _STATIC_JS_DIR / "graph" / "workspace_controller.js",
         _STATIC_JS_DIR / "app.js",
     ]
 
@@ -157,7 +164,7 @@ def test_html_tag_structure_integrity():
 
 
 def test_graph_engine_25d_runtime_behavior(node_available: bool) -> None:
-    """Execute ClaireGraph core/simulation/renderers/network in Node.js to verify 2.5D invariants."""
+    """Execute the 9-module declarative SceneSpec graph engine in Node.js to verify all invariants."""
     if not node_available:
         pytest.skip("Node.js is not installed on the system")
 
@@ -176,17 +183,17 @@ function makeCanvas() {{
     beginPath() {{}},
     moveTo() {{}},
     lineTo() {{}},
-    quadraticCurveTo() {{}},
+    quadraticCurveTo() {{ calls.push('quadraticCurveTo'); }},
     closePath() {{}},
-    arc() {{}},
+    arc() {{ calls.push('arc'); }},
     rect() {{}},
-    roundRect() {{}},
+    roundRect() {{ calls.push('roundRect'); }},
     fill() {{ calls.push('fill'); }},
     stroke() {{ calls.push('stroke'); }},
-    setLineDash() {{}},
+    setLineDash(arr) {{ calls.push('dash:' + (arr || []).join(',')); }},
     createLinearGradient() {{ return {{ addColorStop() {{}} }}; }},
     measureText(t) {{ return {{ width: String(t || '').length * 6 }}; }},
-    fillText() {{}},
+    fillText() {{ calls.push('fillText'); }},
     strokeText() {{}},
     save() {{}},
     restore() {{}},
@@ -196,6 +203,7 @@ function makeCanvas() {{
     lineCap: 'butt',
     lineJoin: 'round',
     textBaseline: 'middle',
+    textAlign: 'left',
     font: '12px sans-serif',
     globalAlpha: 1,
   }};
@@ -215,15 +223,17 @@ function makeCanvas() {{
   return el;
 }}
 
-const container = {{
-  style: {{ position: 'relative' }},
-  children: [],
-  appendChild(c) {{ this.children.push(c); }},
-  replaceChild(n, o) {{ const idx = this.children.indexOf(o); if (idx >= 0) this.children[idx] = n; }},
-  getBoundingClientRect() {{ return {{ left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 }}; }},
-  addEventListener() {{}},
-  removeEventListener() {{}},
-}};
+function makeContainer() {{
+  return {{
+    style: {{ position: 'relative' }},
+    children: [],
+    appendChild(c) {{ this.children.push(c); }},
+    replaceChild(n, o) {{ const idx = this.children.indexOf(o); if (idx >= 0) this.children[idx] = n; }},
+    getBoundingClientRect() {{ return {{ left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 }}; }},
+    addEventListener() {{}},
+    removeEventListener() {{}},
+  }};
+}}
 
 let reducedMotion = false;
 const sandbox = {{
@@ -238,6 +248,7 @@ const sandbox = {{
   Int8Array,
   Int32Array,
   Uint8Array,
+  Uint32Array,
   Float32Array,
   Float64Array,
   Promise,
@@ -259,6 +270,7 @@ const sandbox = {{
     addEventListener() {{}},
     removeEventListener() {{}},
     querySelector: () => null,
+    getElementById: () => null,
   }},
   navigator: {{}},
   location: {{ search: '' }},
@@ -267,111 +279,302 @@ sandbox.window = sandbox;
 sandbox.global = sandbox;
 vm.createContext(sandbox);
 
-for (const file of ['core.js', 'simulation.js', 'renderers.js', 'network.js']) {{
+const engineFiles = [
+  'core.js',
+  'model.js',
+  'intelligence.js',
+  'viewmodel.js',
+  'layout.js',
+  'renderers.js',
+  'overlay.js',
+  'engine.js',
+];
+for (const file of engineFiles) {{
   const code = fs.readFileSync({str(graph_dir)!r} + '/' + file, 'utf8');
   vm.runInContext(code, sandbox, {{ filename: file }});
 }}
 
 const CG = sandbox.ClaireGraph;
-assert.strictEqual(CG.NODE_STRIDE, 12);
-assert.strictEqual(CG.EDGE_STRIDE, 16);
 
-// 1. Primary z = 0 layout isolation check: with vs without remote layer nodes
+// 0. Strides, shapes, WGSL structure, and retired legacy symbols absent
+assert.strictEqual(CG.CONTOUR_STRIDE, 16);
+assert.strictEqual(CG.EDGE_STRIDE, 20);
+assert.strictEqual(CG.NODE_STRIDE, 12);
+assert.strictEqual(CG.SHAPE_CIRCLE, 0);
+assert.strictEqual(CG.SHAPE_RING, 1);
+assert.strictEqual(CG.SHAPE_SQUARE, 2);
+assert.strictEqual(CG.SHAPE_TENSION_RING, 3);
+assert.strictEqual(CG.DataSet, undefined, 'Legacy vis-data DataSet must be removed');
+assert.strictEqual(CG.Network, undefined, 'Legacy CG.Network must be removed');
+assert.strictEqual(typeof CG.Engine, 'function');
+assert(typeof CG.GRAPH_WGSL === 'string' && CG.GRAPH_WGSL.includes('fn contourFragment') && CG.GRAPH_WGSL.includes('fn edgeFragment') && CG.GRAPH_WGSL.includes('fn nodeFragment') && CG.GRAPH_WGSL.includes('sdBezier'));
+
+// 1. Model + Intelligence + ViewModel + Layout across 2 communities + contradiction + isolated node
 function makePrimary() {{
   const nodes = [
-    {{ id: 'p0', label: 'Primary Hub', group: 'Org', size: 6 }},
-    {{ id: 'p1', label: 'Leaf 1', group: 'Concept', size: 4 }},
-    {{ id: 'p2', label: 'Leaf 2', group: 'Concept', size: 4 }},
-    {{ id: 'p3', label: 'Leaf 3', group: 'Work', size: 4 }},
+    // Unit A
+    {{ id: 'a0', label: 'Cluster Alpha Hub', group: 'Concept', sources: ['d1', 'd2'] }},
+    {{ id: 'a1', label: 'Alpha One', group: 'Tool', sources: ['d1'] }},
+    {{ id: 'a2', label: 'Alpha Two', group: 'Tool', sources: ['d1', 'd2'] }},
+    {{ id: 'a3', label: 'Alpha Three', group: 'Concept', sources: ['d2'] }},
+    // Unit B
+    {{ id: 'b0', label: 'Cluster Beta Hub', group: 'Org', sources: ['d3', 'd4'] }},
+    {{ id: 'b1', label: 'Beta One', group: 'Concept', sources: ['d3'] }},
+    {{ id: 'b2', label: 'Beta Two', group: 'Work', sources: ['d3', 'd4'] }},
+    {{ id: 'b3', label: 'Beta Three', group: 'Person', sources: ['d4'] }},
+    // Isolated & legacy synthetic cl_ node (must be stripped by Model)
+    {{ id: 'iso0', label: 'Lone Concept', group: 'Concept', sources: ['d5'] }},
+    {{ id: 'cl_anchor_0', label: 'Legacy Anchor', group: 'Concept', sources: ['d1'] }},
   ];
   const edges = [
-    {{ id: 'pe1', from: 'p0', to: 'p1' }},
-    {{ id: 'pe2', from: 'p0', to: 'p2' }},
-    {{ id: 'pe3', from: 'p0', to: 'p3' }},
+    {{ id: 'ea1', from: 'a0', to: 'a1', label: 'uses', sources: ['d1'] }},
+    {{ id: 'ea2', from: 'a0', to: 'a2', label: 'uses', sources: ['d1', 'd2'] }},
+    {{ id: 'ea3', from: 'a0', to: 'a3', label: 'supports', sources: ['d2'] }},
+    {{ id: 'ea4', from: 'a1', to: 'a2', label: 'extends', sources: ['d1'] }},
+    {{ id: 'ea5', from: 'a2', to: 'a3', label: 'relates_to', sources: ['d2'] }},
+    {{ id: 'eb1', from: 'b0', to: 'b1', label: 'authors', sources: ['d3'] }},
+    {{ id: 'eb2', from: 'b0', to: 'b2', label: 'produces', sources: ['d3', 'd4'] }},
+    {{ id: 'eb3', from: 'b0', to: 'b3', label: 'employs', sources: ['d4'] }},
+    {{ id: 'eb4', from: 'b1', to: 'b2', label: 'cites', sources: ['d3'] }},
+    {{ id: 'eb5', from: 'b2', to: 'b3', label: 'reviews', sources: ['d4'] }},
+    // Cross-unit bridge + contradiction pair
+    {{ id: 'ebr', from: 'a0', to: 'b0', label: 'bridges', sources: ['d2', 'd3'] }},
+    {{ id: 'econ1', from: 'a1', to: 'b1', label: 'supports', contradiction_group_id: 'cg-1', sources: ['d1'] }},
+    {{ id: 'econ2', from: 'a1', to: 'b1', label: 'contradicts', contradiction_group_id: 'cg-1', sources: ['d3'] }},
   ];
   return {{ nodes, edges }};
 }}
 
-const base = makePrimary();
-const net2d = new CG.Network(container, {{ nodes: new CG.DataSet(base.nodes), edges: new CG.DataSet(base.edges) }}, {{ renderer: {{ backend: 'canvas2d' }} }});
-const pos2d = net2d.getPositions(['p0', 'p1', 'p2', 'p3']);
+const m2d = CG.Model.normalizeGraphPayload(makePrimary());
+assert.strictEqual(m2d.byId.has('cl_anchor_0'), false, 'cl_ synthetic nodes must be stripped');
+assert.strictEqual(m2d.primaryCount, 9);
+assert.strictEqual(m2d.byId.get('iso0').orbitBand, 1, 'Isolated node must have HD11 orbitBand=1');
 
-const withRemote = makePrimary();
-withRemote.nodes.push({{ id: 'r_anchor', label: 'Vesper', group: 'Concept', layerZ: -1, layerKey: 'z:-1:f', worldview: 'fictional', isRemote: true, isRemoteAnchor: true, physics: false, size: 4 }});
-for (let s = 0; s < 10; s++) {{
-  withRemote.nodes.push({{ id: 'r_sat_' + s, label: 'Sat ' + s, group: 'Concept', layerZ: -1, layerKey: 'z:-1:f', worldview: 'fictional', isRemote: true, physics: false, size: 3 }});
-  withRemote.edges.push({{ id: 're_' + s, from: 'r_anchor', to: 'r_sat_' + s, isRemoteEdge: true }});
+const intel1 = CG.Intelligence.analyze(m2d, null);
+const intel2 = CG.Intelligence.analyze(m2d, null);
+assert.deepStrictEqual(intel1.units.map(u => u.members), intel2.units.map(u => u.members), 'Client Louvain must be deterministic');
+assert(intel1.units.length >= 2, 'Two dense clusters should yield >= 2 Thought Units');
+
+// Initial view policy: tiny graph -> strengthTier 'all', deep-link exempt preserved
+const policy = CG.Intelligence.resolveInitialViewPolicy('personal', m2d, intel1, {{ entityId: 'iso0' }});
+assert.strictEqual(policy.strengthTier, 'all');
+assert.strictEqual(policy.deeplinkExemptId, 'iso0');
+
+// Two-hop candidates with read-only cosine similarity boost (EntitySimilarityResponse schema)
+const cands = CG.Intelligence.computeTwoHopCandidates(m2d, intel1, 'a0', {{
+  available: true,
+  neighbor_ids: ['b2'],
+  target_sims_milli: [910],
+}});
+assert(cands.some(c => c.targetId === 'b2' && c.cosine > 0.9 && c.hasCosineBonus), 'Cosine similarity should enrich 2-hop candidate');
+
+// Multi-path bridge discovery
+const paths = CG.Intelligence.computeMultiPaths(m2d, intel1, 'a1', 'b2', {{ maxPaths: 3, maxHops: 4 }});
+assert(paths.paths.length >= 1, 'Expected at least 1 diverse path from a1 to b2');
+
+// Layout: 0% unit hull overlap + frozen (homeX, homeY) across strength tiers + Focus 0-overlap
+const layout2d = new CG.Layout.LayoutEngine();
+layout2d.setModel(m2d, intel1);
+const unitRects = [...layout2d.unitRects.values()];
+for (let i = 0; i < unitRects.length; i++) {{
+  for (let j = i + 1; j < unitRects.length; j++) {{
+    const A = unitRects[i], B = unitRects[j];
+    const ox = Math.min(A.x + A.w, B.x + B.w) - Math.max(A.x, B.x);
+    const oy = Math.min(A.y + A.h, B.y + B.h) - Math.max(A.y, B.y);
+    assert(!(ox > 0 && oy > 0), 'Unit hulls must have 0% overlap');
+  }}
 }}
-withRemote.edges.push({{ id: 'br_1', from: 'p3', to: 'r_anchor', isBridge: true, dashes: true, bridgeMeta: {{ sourceWorldview: 'real', targetWorldview: 'fictional' }} }});
+const homeSnapX = Float64Array.from(layout2d.homeX);
+const homeSnapY = Float64Array.from(layout2d.homeY);
 
-const net25 = new CG.Network(container, {{ nodes: new CG.DataSet(withRemote.nodes), edges: new CG.DataSet(withRemote.edges) }}, {{ renderer: {{ backend: 'canvas2d' }} }});
-assert.strictEqual(net25.options.renderer.elevationMode, false);
-assert.strictEqual(net25.tilt, 0);
-const pos25 = net25.getPositions(['p0', 'p1', 'p2', 'p3']);
-for (const k of ['p0', 'p1', 'p2', 'p3']) {{
+for (const tier of ['all', 'balanced', 'core']) {{
+  const sc = CG.ViewModel.computeScene(m2d, intel1, {{ lens: 'map', strengthTier: tier }});
+  layout2d.applyScene(sc, {{ instant: true }});
+  for (let i = 0; i < m2d.primaryCount; i++) {{
+    assert.strictEqual(layout2d.homeX[i], homeSnapX[i], 'homeX must remain frozen on strengthTier=' + tier);
+    assert.strictEqual(layout2d.homeY[i], homeSnapY[i], 'homeY must remain frozen on strengthTier=' + tier);
+  }}
+}}
+
+// All 5 lenses + Search emphasis without cl_ + Thought Trail + SHAPE_TENSION_RING
+const allLensSpecs = {{}};
+const lensConfigs = {{
+  map: {{ lens: 'map', strengthTier: 'all', searchQuery: 'alpha', searchMatches: ['a0', 'a1'], trail: [{{ id: 'a0' }}, {{ id: 'b0' }}] }},
+  focus: {{ lens: 'focus', focusAnchorId: 'a0', selectedNodeId: 'a0' }},
+  bridge: {{ lens: 'bridge', bridgeSourceId: 'a1', bridgeTargetId: 'b2' }},
+  contradiction: {{ lens: 'contradiction' }},
+  discovery: {{ lens: 'discovery', focusAnchorId: 'a0' }},
+}};
+for (const [lensName, st] of Object.entries(lensConfigs)) {{
+  const sc = CG.ViewModel.computeScene(m2d, intel1, st);
+  assert.strictEqual(sc.lens, lensName);
+  assert(sc.nodes.every(n => !String(n.id).startsWith('cl_')), 'SceneSpec must never emit cl_ nodes');
+  allLensSpecs[lensName] = sc;
+}}
+assert(allLensSpecs.contradiction.nodes.some(n => n.visible && n.ring && n.ring.isTensionDouble), 'Contradiction lens must emit ring.isTensionDouble');
+assert(allLensSpecs.map.nodes.some(n => n.id === 'a0' && n.trailIndex === 1) && allLensSpecs.map.nodes.some(n => n.id === 'b0' && n.trailIndex === 2), 'Thought Trail must assign ordered 1-based trailIndex values');
+
+// Verify Engine translates ring.isTensionDouble into SHAPE_TENSION_RING (3) in Frame buffer
+const contTension = makeContainer();
+const engTension = new CG.Engine(contTension, {{ renderer: {{ backend: 'canvas2d' }} }});
+layout2d.applyScene(allLensSpecs.contradiction, {{ instant: true }});
+engTension.setModel(m2d);
+engTension.setScene(allLensSpecs.contradiction, {{ positions: {{ x: layout2d.targetX, y: layout2d.targetY }}, layout: layout2d, animate: false }});
+engTension._draw(0.1);
+let foundTensionShape = false;
+for (let k = 0; k < engTension.frame.nodeCount; k++) {{
+  if (engTension.frame.nodes[k * CG.NODE_STRIDE + 3] === CG.SHAPE_TENSION_RING) foundTensionShape = true;
+}}
+assert(foundTensionShape, 'Engine must push SHAPE_TENSION_RING into Frame node buffer for contradiction nodes');
+engTension.destroy();
+
+// Focus lens 0-overlap verification
+layout2d.applyScene(allLensSpecs.focus, {{ instant: true }});
+const focusVis = [];
+for (let i = 0; i < m2d.primaryCount; i++) {{
+  if (allLensSpecs.focus.nodes[i].visible) focusVis.push(i);
+}}
+for (let a = 0; a < focusVis.length; a++) {{
+  for (let b = a + 1; b < focusVis.length; b++) {{
+    const i = focusVis[a], j = focusVis[b];
+    const dist = Math.hypot(layout2d.targetX[i] - layout2d.targetX[j], layout2d.targetY[i] - layout2d.targetY[j]);
+    const minDist = (allLensSpecs.focus.nodes[i].radius || 6) + (allLensSpecs.focus.nodes[j].radius || 6);
+    assert(dist >= minDist - 0.5, 'Focus lens nodes overlapped: ' + m2d.nodes[i].id + ' vs ' + m2d.nodes[j].id);
+  }}
+}}
+
+// Overlay helpers
+const wrapped = CG.Overlay.wrapLabel('Very Long Concept Title For Wrapping', 80, 2, s => s.length * 6);
+assert(wrapped.lines.length === 2 && wrapped.truncated === true);
+assert.strictEqual(CG.Overlay.resolveLodTier(0.2), 'allsky');
+assert.strictEqual(CG.Overlay.resolveLodTier(0.8), 'constellation');
+assert.strictEqual(CG.Overlay.resolveLodTier(2.0), 'starsystem');
+
+// 2. Primary z = 0 layout isolation check: with vs without remote layer nodes
+const cont2d = makeContainer();
+const eng2d = new CG.Engine(cont2d, {{ renderer: {{ backend: 'canvas2d' }} }});
+assert.strictEqual(cont2d.children.length, 2, 'Engine must mount exact 2-canvas stack');
+assert.strictEqual(cont2d.children[0].className, 'claire-graph-marks');
+assert.strictEqual(cont2d.children[1].className, 'claire-graph-labels');
+const mapScene2d = CG.ViewModel.computeScene(m2d, intel1, {{ lens: 'map', strengthTier: 'all' }});
+layout2d.applyScene(mapScene2d, {{ instant: true }});
+eng2d.setModel(m2d);
+eng2d.setScene(mapScene2d, {{ positions: {{ x: layout2d.targetX, y: layout2d.targetY }}, layout: layout2d, animate: false }});
+const pos2d = eng2d.getPositions(['a0', 'a1', 'b0', 'b1']);
+
+const withRemoteRaw = makePrimary();
+const remoteLayerNodes = [{{ id: 'r_anchor', label: 'Vesper', group: 'Concept', is_anchor: true }}];
+const remoteLayerEdges = [];
+for (let s = 0; s < 10; s++) {{
+  remoteLayerNodes.push({{ id: 'r_sat_' + s, label: 'Sat ' + s, group: 'Concept' }});
+  remoteLayerEdges.push({{ id: 're_' + s, from: 'r_anchor', to: 'r_sat_' + s }});
+}}
+withRemoteRaw.layers = [
+  {{ z: -1, layer_key: 'z:-1:f', worldview: 'fictional', theme_label: 'Remote Fiction', nodes: remoteLayerNodes, edges: remoteLayerEdges }},
+];
+withRemoteRaw.bridges = [
+  {{ id: 'br_1', source_entity_id: 'b1', target_entity_id: 'r_anchor', layer_key: 'z:-1:f', bridge_kind: 'adaptation', source_worldview: 'real', target_worldview: 'fictional' }},
+];
+
+const m25 = CG.Model.normalizeGraphPayload(withRemoteRaw);
+const intel25 = CG.Intelligence.analyze(m25, null);
+const layout25 = new CG.Layout.LayoutEngine();
+layout25.setModel(m25, intel25);
+
+const cont25 = makeContainer();
+const eng25 = new CG.Engine(cont25, {{ renderer: {{ backend: 'canvas2d' }} }});
+assert.strictEqual(eng25.options.renderer.elevationMode, false);
+assert.strictEqual(eng25.tilt, 0);
+const mapScene25Off = CG.ViewModel.computeScene(m25, intel25, {{ lens: 'map', strengthTier: 'all', elevationMode: false }});
+layout25.applyScene(mapScene25Off, {{ instant: true }});
+eng25.setModel(m25);
+eng25.setScene(mapScene25Off, {{ positions: {{ x: layout25.targetX, y: layout25.targetY }}, layout: layout25, animate: false }});
+const pos25 = eng25.getPositions(['a0', 'a1', 'b0', 'b1']);
+for (const k of ['a0', 'a1', 'b0', 'b1']) {{
   assert(Math.abs(pos2d[k].x - pos25[k].x) < 1e-6 && Math.abs(pos2d[k].y - pos25[k].y) < 1e-6, 'Primary z=0 isolation broken for ' + k);
 }}
 
-// 2. Remote anchor aligned at primary counterpart and capped at <= 6 satellites at r = 46
-const p3Pos = net25.getPosition('p3');
-const rAncPos = net25.getPosition('r_anchor');
-assert(Math.abs(rAncPos.x - p3Pos.x) < 1e-6 && Math.abs(rAncPos.y - p3Pos.y) < 1e-6, 'Remote anchor not aligned to primary counterpart');
+// 3. Remote anchor aligned at primary counterpart and capped at <= 6 satellites at r = 46
+reducedMotion = true;
+const mapScene25On = CG.ViewModel.computeScene(m25, intel25, {{ lens: 'map', strengthTier: 'all', elevationMode: true }});
+assert.strictEqual(mapScene25On.elevationMode, true);
+layout25.applyScene(mapScene25On, {{ instant: true }});
+eng25.setOptions({{ renderer: {{ elevationMode: true }} }});
+eng25.setScene(mapScene25On, {{ positions: {{ x: layout25.targetX, y: layout25.targetY }}, layout: layout25, animate: false }});
+assert(Math.abs(eng25.tilt - 0.58) < 1e-6, 'Tilt should snap to 0.58 under reduced motion');
+
+const b1Pos = eng25.getPosition('b1');
+const rAncPos = eng25.getPosition('r_anchor');
+assert(Math.abs(rAncPos.x - b1Pos.x) < 1e-6 && Math.abs(rAncPos.y - b1Pos.y) < 1e-6, 'Remote anchor not aligned to primary counterpart');
 let activeSats = 0;
 for (let s = 0; s < 10; s++) {{
-  const idx = net25._index.get('r_sat_' + s);
-  if (net25.sim.mode[idx] === CG.MODE_REMOTE) {{
+  const idx = m25.indexOf.get('r_sat_' + s);
+  if (layout25.portalActive[idx]) {{
     activeSats++;
-    const d = Math.hypot(net25.sim.x[idx] - rAncPos.x, net25.sim.y[idx] - rAncPos.y);
+    const d = Math.hypot(layout25.targetX[idx] - rAncPos.x, layout25.targetY[idx] - rAncPos.y);
     assert(Math.abs(d - 46) < 1e-6, 'Satellite radius expected 46, got ' + d);
   }}
 }}
 assert.strictEqual(activeSats, 6, 'Satellites per anchor must be capped at 6');
 
-// 3. Projection, DOMtoCanvas inversion on z = 0, and prefers-reduced-motion instant tilt
-reducedMotion = true;
-net25.setOptions({{ renderer: {{ elevationMode: true }} }});
-assert(Math.abs(net25.tilt - 0.58) < 1e-6, 'Tilt should snap to 0.58 under reduced motion');
-const proj = net25._project(125, -80, 0);
-const inv = net25.DOMtoCanvas(proj);
+// 4. Projection, DOMtoCanvas inversion on z = 0, multi-pass Painter draw, Canvas2D parity, and z=0 hit-test priority
+const proj = eng25._project(125, -80, 0);
+const inv = eng25.DOMtoCanvas(proj);
 assert(Math.abs(inv.x - 125) < 1e-4 && Math.abs(inv.y - (-80)) < 1e-4, 'DOMtoCanvas z=0 inverse mismatch');
 
-// 4. 5-pass Painter draw and z-aware hit testing
-net25._draw(0.5);
-assert(net25.frame.passes.length >= 3, 'Expected Painter passes in 2.5D mode');
-const scrP3 = net25.canvasToDOM({{ x: p3Pos.x, y: p3Pos.y, z: 0 }});
-const scrRem = net25.canvasToDOM({{ x: rAncPos.x, y: rAncPos.y, z: -1 }});
-assert.strictEqual(net25._ids[net25._hitNode(scrP3.x, scrP3.y, 4)], 'p3');
-assert.strictEqual(net25._ids[net25._hitNode(scrRem.x, scrRem.y, 4)], 'r_anchor');
+eng25._draw(0.5);
+assert(eng25.frame.passes.length >= 3, 'Expected Painter passes in 2.5D mode');
+assert(cont25.children[0]._calls.includes('fill') && cont25.children[0]._calls.includes('stroke'), 'Canvas2DRenderer must draw frame');
 
-// Overlapping primary vs remote at same screen coordinates: primary z == 0 must win
-const remIdx = net25._index.get('r_anchor');
-net25._screen.sx[remIdx] = scrP3.x;
-net25._screen.sy[remIdx] = scrP3.y;
-assert.strictEqual(net25._ids[net25._hitNode(scrP3.x, scrP3.y, 4)], 'p3', 'z=0 node must win hit test over z!=0');
+const scrB1 = eng25.canvasToDOM({{ x: b1Pos.x, y: b1Pos.y, z: 0 }});
+const scrRem = eng25.canvasToDOM({{ x: rAncPos.x, y: rAncPos.y, z: -1 }});
+assert.strictEqual(eng25._nodes[eng25._hitNode(scrB1.x, scrB1.y, 4)].id, 'b1');
+assert.strictEqual(eng25._nodes[eng25._hitNode(scrRem.x, scrRem.y, 4)].id, 'r_anchor');
+
+const remIdx = m25.indexOf.get('r_anchor');
+eng25._screen.sx[remIdx] = scrB1.x;
+eng25._screen.sy[remIdx] = scrB1.y;
+assert.strictEqual(eng25._nodes[eng25._hitNode(scrB1.x, scrB1.y, 4)].id, 'b1', 'z=0 node must win hit test over z!=0');
+
+// Non-map lens must auto-flatten 2.5D elevation
+const focusFrom25 = CG.ViewModel.computeScene(m25, intel25, {{ lens: 'focus', focusAnchorId: 'a0', elevationMode: true }});
+assert.strictEqual(focusFrom25.elevationMode, false, 'Non-map lens must auto-flatten 2.5D elevation');
 
 // 5. Budget cap max_remote_nodes = 48 per layer
-const manyNodes = [{{ id: 'p_main', label: 'Main', group: 'Org', size: 5 }}];
-const manyEdges = [];
+const capRemoteNodes = [];
+const capBridges = [];
 for (let i = 0; i < 60; i++) {{
-  manyNodes.push({{ id: 'ra_' + i, label: 'R' + i, group: 'Concept', layerZ: 1, layerKey: 'z:1:r', worldview: 'real', isRemote: true, physics: false, size: 3 }});
-  manyEdges.push({{ id: 'b_' + i, from: 'p_main', to: 'ra_' + i, isBridge: true }});
+  capRemoteNodes.push({{ id: 'ra_' + i, label: 'R' + i, group: 'Concept', is_anchor: true }});
+  capBridges.push({{ id: 'b_' + i, source_entity_id: 'p_main', target_entity_id: 'ra_' + i, layer_key: 'z:1:r', bridge_kind: 'related' }});
 }}
-const netCap = new CG.Network(container, {{ nodes: new CG.DataSet(manyNodes), edges: new CG.DataSet(manyEdges) }}, {{ renderer: {{ backend: 'canvas2d', elevationMode: true }} }});
+const manyRaw = {{
+  nodes: [{{ id: 'p_main', label: 'Main', group: 'Org' }}],
+  edges: [],
+  layers: [
+    {{ z: 1, layer_key: 'z:1:r', worldview: 'real', theme_label: 'Real Layer', nodes: capRemoteNodes, edges: [] }},
+  ],
+  bridges: capBridges,
+}};
+const mCap = CG.Model.normalizeGraphPayload(manyRaw);
+const intelCap = CG.Intelligence.analyze(mCap, null);
+const layoutCap = new CG.Layout.LayoutEngine();
+layoutCap.setModel(mCap, intelCap);
+const scCap = CG.ViewModel.computeScene(mCap, intelCap, {{ lens: 'map', strengthTier: 'all', elevationMode: true }});
+layoutCap.applyScene(scCap, {{ instant: true }});
 let activeRemote = 0;
-for (let i = 0; i < 60; i++) {{
-  if (netCap.sim.mode[netCap._index.get('ra_' + i)] === CG.MODE_REMOTE) activeRemote++;
+for (let i = mCap.primaryCount; i < mCap.nodes.length; i++) {{
+  if (layoutCap.portalActive[i]) activeRemote++;
 }}
 assert.strictEqual(activeRemote, 48, 'Remote nodes per layer must be capped at 48');
 
-net2d.destroy();
-net25.destroy();
-netCap.destroy();
+eng2d.destroy();
+eng25.destroy();
 """
     with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:
         f.write(harness)
         tmp_path = f.name
     try:
         res = subprocess.run(["node", tmp_path], capture_output=True, text=True, timeout=15)
-        assert res.returncode == 0, f"Node 2.5D runtime harness failed:\n{res.stdout}\n{res.stderr}"
+        assert res.returncode == 0, f"Node declarative graph runtime harness failed:\n{res.stdout}\n{res.stderr}"
     finally:
         Path(tmp_path).unlink(missing_ok=True)

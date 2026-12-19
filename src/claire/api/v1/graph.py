@@ -15,11 +15,11 @@ from ...i18n.context import get_locale
 from ...ontology import wikidata
 from ...ontology.label_language import display_label
 from ...retrieval.query import search as _retrieval_search
-from ...store import db as dbm, layer_bridges, permalinks
+from ...store import db as dbm, graph_cache, layer_bridges, permalinks
 from ...store.knowledge_base import KnowledgeBaseInfo
-from ...store.queries import graph_json, kb_cross_layer_bridges_detail, mixed_ids_for_view, node_detail, unit_worldview_reader
+from ...store.queries import entities_picker_list, graph_json, kb_cross_layer_bridges_detail, mixed_ids_for_view, node_detail, unit_worldview_reader
 from ...store.temporal import TemporalValidationError, normalize_utc_instant
-from ...store.vectors import make_vector_store
+from ...store.vectors import entity_neighbor_similarity, make_vector_store
 from ..mcp_tools import graph_neighbors_impl, graph_path_impl
 from ..response_cache import DbBodyCache
 from ..security import request_auth_scope
@@ -44,11 +44,15 @@ from .schemas import (
     EntityBridgeItem,
     EntityDetailResponse,
     EntityNeighborsResponse,
+    EntityPickerItem,
     EntityRelationSummary,
+    EntitySimilarityResponse,
     EntitySourceDocument,
+    EntitySummaryListResponse,
     EntityWorldviewResponse,
     GraphBridgeItem,
     GraphEntityItem,
+    GraphIntelligenceResponse,
     GraphPathEntityItem,
     GraphPathRelationItem,
     GraphPathResponse,
@@ -74,6 +78,8 @@ from .schemas import (
 _GRAPH_BODIES = DbBodyCache()
 
 MAX_NEIGHBORS_LIMIT = 200
+MAX_SIMILARITY_LIMIT = 300
+MAX_ENTITIES_PICKER_LIMIT = 200
 MAX_PATH_HOPS = 8
 MAX_REMOTE_LAYERS_CAP = 5
 MAX_REMOTE_NODES_CAP = 100
@@ -496,6 +502,120 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
         return Response(body, media_type="application/json")
 
     @v1_endpoint
+    async def get_graph_intelligence(request: Request) -> JSONResponse:
+        kb = resolve_kb(ctx, request, capability="read")
+        _, kb_settings, _ = kb_runtime_context(ctx, request, kb)
+        include_hidden = sees_hidden(ctx, request, kb)
+        include_inferred = _parse_bool_query(request, "include_inferred", default=True)
+        as_of = _parse_as_of_query(request)
+
+        def _load() -> GraphIntelligenceResponse:
+            raw = graph_cache.get_kb_graph_intelligence(
+                kb_settings.db_file,
+                kb_settings.data_dir,
+                kb_id=kb.id,
+                include_hidden=include_hidden,
+                include_inferred=include_inferred,
+                as_of=as_of,
+            )
+            return GraphIntelligenceResponse.model_validate(raw)
+
+        payload = await asyncio.to_thread(_load)
+        return JSONResponse(payload.model_dump())
+
+    @v1_endpoint
+    async def list_entities(request: Request) -> JSONResponse:
+        kb = resolve_kb(ctx, request, capability="read")
+        _, kb_settings, _ = kb_runtime_context(ctx, request, kb)
+        include_hidden = sees_hidden(ctx, request, kb)
+        lang_kwargs = entity_language_kwargs(request)
+        params = request.query_params
+        q = (params.get("q") or "").strip()
+        if len(q) > 200:
+            raise V1Error(400, "invalid_query", "q must be 200 characters or less")
+        entity_type = (params.get("type") or "").strip() or None
+        if entity_type is not None and len(entity_type) > 100:
+            raise V1Error(400, "invalid_type", "type must be 100 characters or less")
+        try:
+            limit = parse_limit(params.get("limit"), default=100, minimum=1, maximum=MAX_ENTITIES_PICKER_LIMIT)
+        except ValueError as exc:
+            raise V1Error(400, "invalid_limit", f"limit must be an integer between 1 and {MAX_ENTITIES_PICKER_LIMIT}") from exc
+        cursor = (params.get("cursor") or "").strip() or None
+
+        def _load() -> EntitySummaryListResponse:
+            conn = dbm.connect_existing(kb_settings.db_file, readonly=True)
+            try:
+                data = entities_picker_list(
+                    conn,
+                    kb_id=kb.id,
+                    q=q,
+                    entity_type=entity_type,
+                    limit=limit,
+                    cursor=cursor,
+                    include_hidden=include_hidden,
+                    **lang_kwargs,
+                )
+            except ValueError as exc:
+                if str(exc) == "invalid_cursor":
+                    raise V1Error(400, "invalid_cursor", "Invalid pagination cursor") from exc
+                raise
+            finally:
+                conn.close()
+            return EntitySummaryListResponse(
+                items=[EntityPickerItem(**item) for item in data["items"]],
+                next_cursor=data["next_cursor"],
+                total=int(data["total"]),
+            )
+
+        payload = await asyncio.to_thread(_load)
+        return JSONResponse(payload.model_dump())
+
+    @v1_endpoint
+    async def get_entity_similarity(request: Request) -> JSONResponse:
+        kb = resolve_kb(ctx, request, capability="read")
+        _, kb_settings, _ = kb_runtime_context(ctx, request, kb)
+        entity_id = str(request.path_params.get("entity_id") or "").strip()
+        if not entity_id:
+            raise V1Error(400, "invalid_entity_id", "entity_id is required")
+        try:
+            limit = parse_limit(request.query_params.get("limit"), default=120, minimum=1, maximum=MAX_SIMILARITY_LIMIT)
+        except ValueError as exc:
+            raise V1Error(400, "invalid_limit", f"limit must be an integer between 1 and {MAX_SIMILARITY_LIMIT}") from exc
+        include_hidden = sees_hidden(ctx, request, kb)
+        include_inferred = _parse_bool_query(request, "include_inferred", default=True)
+        as_of = _parse_as_of_query(request)
+
+        def _load() -> EntitySimilarityResponse | None:
+            conn = dbm.connect_existing(kb_settings.db_file, readonly=True)
+            try:
+                ent = dbm.get_entity(conn, entity_id, kb_id=kb.id)
+                if ent is None:
+                    return None
+                visible = _visible_entity_ids(conn, kb.id, include_hidden)
+                if visible is not None and entity_id not in visible:
+                    return None
+                sim = entity_neighbor_similarity(
+                    conn,
+                    kb.id,
+                    entity_id,
+                    include_hidden=include_hidden,
+                    include_inferred=include_inferred,
+                    as_of=as_of,
+                    limit=limit,
+                )
+                return EntitySimilarityResponse(
+                    kb_number=kb_number_str(kb),
+                    **sim,
+                )
+            finally:
+                conn.close()
+
+        payload = await asyncio.to_thread(_load)
+        if payload is None:
+            raise not_found_error("Entity not found")
+        return JSONResponse(payload.model_dump())
+
+    @v1_endpoint
     async def get_entity(request: Request) -> JSONResponse:
         kb = resolve_kb(ctx, request, capability="read")
         _, kb_settings, _ = kb_runtime_context(ctx, request, kb)
@@ -864,6 +984,7 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
             finally:
                 conn.close()
             _GRAPH_BODIES.clear()
+            graph_cache.clear_ram_cache()
             return EntityWorldviewResponse(**result)
 
         payload = await asyncio.to_thread(_update)
@@ -903,6 +1024,7 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
             finally:
                 conn.close()
             _GRAPH_BODIES.clear()
+            graph_cache.clear_ram_cache()
             return PropositionWorldviewResponse(**result)
 
         payload = await asyncio.to_thread(_update)
@@ -982,8 +1104,11 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
     return {
         "search_kb": search_kb,
         "get_graph": get_graph,
+        "get_graph_intelligence": get_graph_intelligence,
+        "list_entities": list_entities,
         "get_entity": get_entity,
         "get_entity_neighbors": get_entity_neighbors,
+        "get_entity_similarity": get_entity_similarity,
         "get_graph_path": get_graph_path,
         "patch_entity_worldview": patch_entity_worldview,
         "patch_proposition_worldview": patch_proposition_worldview,

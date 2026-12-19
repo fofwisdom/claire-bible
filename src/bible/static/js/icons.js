@@ -103,7 +103,12 @@
     "user-plus": '<circle cx="6.2" cy="5" r="2.3"/><path d="M2.2 13a4 4 0 0 1 8 0M12.2 5v4.4M10 7.2h4.4"/>',
     rss: '<circle cx="4" cy="12" r="1.2"/><path d="M3 7.5A5.5 5.5 0 0 1 8.5 13M3 3.5A9.5 9.5 0 0 1 12.5 13"/>',
     external: '<path d="M9.5 2.5h4v4M13.5 2.5 7 9M6.5 4H3.5A1 1 0 0 0 2.5 5v7.5a1 1 0 0 0 1 1H11a1 1 0 0 0 1-1v-3"/>',
-    share: '<circle cx="12" cy="3.5" r="1.5"/><circle cx="4" cy="8" r="1.5"/><circle cx="12" cy="12.5" r="1.5"/><path d="m5.4 7.2 5.2-2.9M5.4 8.8l5.2 2.9"/>'
+    share: '<circle cx="12" cy="3.5" r="1.5"/><circle cx="4" cy="8" r="1.5"/><circle cx="12" cy="12.5" r="1.5"/><path d="m5.4 7.2 5.2-2.9M5.4 8.8l5.2 2.9"/>',
+    map: '<path d="M2 3.5 6 2l4 1.5L14 2v10.5L10 14l-4-1.5L2 14zM6 2v10.5M10 3.5V14"/>',
+    bridge: '<circle cx="3.5" cy="11.5" r="1.5"/><circle cx="12.5" cy="11.5" r="1.5"/><path d="M3.5 10V7.5a4.5 4.5 0 0 1 9 0V10M2 11.5h12M6 6.5v5M10 6.5v5"/>',
+    tension: '<circle cx="8" cy="8" r="2.6"/><circle cx="8" cy="8" r="5.6" stroke-dasharray="2.4 2"/>',
+    discovery: '<circle cx="3.5" cy="11" r="1.6"/><circle cx="12.5" cy="5" r="1.6"/><path d="M5 10l6-4" stroke-dasharray="2 2"/><path d="M4 2.5v3M2.5 4h3"/>',
+    trail: '<circle cx="3.2" cy="12" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="12.8" cy="4" r="1.5"/><path d="M4.5 10.9 6.7 9.1M9.3 6.9 11.5 5.1"/>'
   };
 
   function svg(name, cls) {

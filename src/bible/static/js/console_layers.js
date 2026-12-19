@@ -209,9 +209,13 @@
 
   Panel.prototype.loadKbEntities = function (kbNumber) {
     if (!kbNumber) return Promise.resolve([]);
-    return request("GET", "/api/v1/kbs/" + encodeURIComponent(kbNumber) + "/graph?include_inferred=false").then(function (r) {
+    var endpoint = (root.ClaireApi && typeof root.ClaireApi.url === "function" && root.ClaireApi.ENDPOINTS && root.ClaireApi.ENDPOINTS.v1ListEntities)
+      ? root.ClaireApi.url("v1ListEntities", { kb: kbNumber }, { limit: ENTITIES_LIMIT })
+      : ("/api/v1/kbs/" + encodeURIComponent(kbNumber) + "/entities?limit=" + ENTITIES_LIMIT);
+    return request("GET", endpoint).then(function (r) {
       if (!r.ok || !r.data) return [];
-      return sortAndTrimEntities(r.data.entities || []);
+      var list = Array.isArray(r.data.items) ? r.data.items : (Array.isArray(r.data.entities) ? r.data.entities : []);
+      return sortAndTrimEntities(list);
     });
   };
 

@@ -186,7 +186,7 @@
 - **레이어 구독 (Layer Subscription / `kb_layer_subscriptions`)**: 한 지식 베이스가 활성 `Theme`을 참조 레이어로 구독하는 설정(선택 핀 `preferred_kb_id`, 한도 `max_layer_subscriptions_per_kb` 기본 12).
 - **테마 정본 KB (Canonical Theme KB / `themes.canonical_kb_id`, `resolve_theme_canonical_kb`)**: 구독자의 `preferred_kb_id`, 테마의 `canonical_kb_id`, 활성 공유 KB의 `(visible_documents, total_entity_sources, -kb_id)` 순위로 결정되는 읽기 전용 참조 대상 KB (`src/claire/store/layer_bridges.py::resolve_theme_canonical_kb`).
 - **교차 레이어 브리지 (Cross-Layer Bridge / `cross_layer_bridges`, `BridgeKind`)**: `relations`·`propositions`와 분리된 비오염 읽기 전용 포인터 (`about_work`, `discusses_fictional`, `based_on_real`, `same_subject_cross_layer`, `canon_variant_of`). 브리지의 출발 세계관은 출발 엔티티의 유효 세계관이고, 도착 세계관은 대상 테마 또는 공유 대상 KB의 지식 유형(개인 대상 KB는 대상 엔티티의 세계관)이다. 개인 KB의 미판정 엔티티에서 나가거나 들어오는 브리지는 사유와 해결 방법과 함께 거부된다(`422 bridge_source_unjudged`·`bridge_target_unjudged`, [`KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md`](../design/KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md) §12, `src/claire/store/layer_bridges.py::require_source_entity_worldview`).
-- **2.5D 고도 보기 (2.5D Elevation View / `elevationMode`)**: `z = 0` 기본 평면 위아래로 참조 레이어 평면(`z < 0` 허구, `z > 0` 현실)과 사선 브리지 빔을 투영하는 그래프 시각화 모드 (`src/bible/static/js/graph/network.js`, `src/bible/static/js/graph/simulation.js`).
+- **2.5D 고도 보기 (2.5D Elevation View / `elevationMode`)**: `z = 0` 기본 평면 위아래로 참조 레이어 평면(`z < 0` 허구, `z > 0` 현실)과 사선 브리지 빔을 투영하는 그래프 시각화 모드 (`src/bible/static/js/graph/engine.js`, `src/bible/static/js/graph/layout.js`).
 
 ## 2. 보안, 권한 및 인증 세션 용어 (Security & Auth)
 

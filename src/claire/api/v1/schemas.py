@@ -668,6 +668,88 @@ class GraphResponse(SealedModel):
     bridges: list[GraphBridgeItem] | None = None
 
 
+class ThoughtUnitSummary(SealedModel):
+    """Precomputed Thought Unit community hull and anchor descriptor."""
+
+    id: int
+    anchor_entity_id: str
+    size: int
+    cx: float
+    cy: float
+    rx: float
+    ry: float
+    modularity_share: float
+
+
+class EntityIntelligenceItem(SealedModel):
+    """Precomputed topological centrality, unit membership, and frozen atlas coordinates for one entity."""
+
+    unit_id: int
+    importance: float
+    pagerank_rank: float
+    betweenness_rank: float
+    participation: float
+    x: float
+    y: float
+    orbit: Literal["unit", "pair", "isolated"]
+
+
+class GraphIntelligenceStats(SealedModel):
+    """Summary metrics for a precomputed graph intelligence payload."""
+
+    units: int
+    modularity: float
+    build_ms: float
+    cached: bool
+
+
+class GraphIntelligenceResponse(SealedModel):
+    """Response for `GET /api/v1/kbs/{kb}/graph/intelligence` and `GET /api/v1/themes/{theme_number}/graph/intelligence`."""
+
+    status: Literal["ready", "building"]
+    retry_after_ms: int | None = None
+    algo_version: str
+    content_token: str
+    brandes_mode: Literal["exact", "stratified_k256", "stratified_k128"]
+    units: list[ThoughtUnitSummary]
+    entity_metrics: dict[str, EntityIntelligenceItem]
+    stats: GraphIntelligenceStats
+
+
+class EntitySimilarityResponse(SealedModel):
+    """Read-only stored-embedding cosine similarity payload for `GET /api/v1/kbs/{kb}/entities/{entity_id}/similarity`."""
+
+    kb_number: str | None
+    entity_id: str
+    available: bool
+    reason: Literal["no_embeddings", "space_eos_retired", "insufficient_neighbors", "hash_fallback_vectors"] | None = None
+    space_id: str | None = None
+    dim: int | None = None
+    neighbor_ids: list[str]
+    target_sims_milli: list[int]
+    pair_sims_milli: list[int]
+    truncated: bool = False
+
+
+class EntityPickerItem(SealedModel):
+    """Lightweight entity summary for `GET /api/v1/kbs/{kb}/entities`."""
+
+    id: str
+    name: str
+    type: str
+    degree: int
+    worldview: WorldviewLiteral | None = Field(default=None, description="Effective worldview of the entity in its knowledge base. Null when it is not judged in a personal knowledge base.")
+    mixed: bool = Field(default=False, description="True when the entity is real and has one or more active fictional propositions.")
+
+
+class EntitySummaryListResponse(SealedModel):
+    """Paginated response for `GET /api/v1/kbs/{kb}/entities`."""
+
+    items: list[EntityPickerItem]
+    next_cursor: str | None
+    total: int
+
+
 class PropositionEvidenceItem(SealedModel):
     """Source span evidence attached to a proposition."""
 

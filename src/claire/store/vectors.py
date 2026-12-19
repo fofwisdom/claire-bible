@@ -5,6 +5,9 @@ advisor 조언: sqlite-vec 패키징(WSL2)이 불안할 수 있으니 auto 모�
 
 from __future__ import annotations
 
+from array import array
+from collections import Counter
+import math
 import sqlite3
 import struct
 import time
@@ -848,3 +851,271 @@ def make_vector_store(
         # vec 백엔드 구현 전까지는 brute 사용. ok 여부는 doctor 에서 보고.
         return VectorStore(conn, backend="brute", kb_id=kb_id)
     return VectorStore(conn, backend="brute", kb_id=kb_id)
+
+
+def _clamp_milli_cos(value: float) -> int:
+    if not math.isfinite(value):
+        return 0
+    if value > 1.0:
+        value = 1.0
+    elif value < -1.0:
+        value = -1.0
+    return int(round(value * 1000.0))
+
+
+def _compute_cosine_milli_python(target_blob: bytes, neighbor_blobs: list[bytes]) -> tuple[list[int], list[int]]:
+    """Pure-Python float32 cosine similarity using array('f') + math.sumprod (zero external deps)."""
+    t_arr = array("f")
+    t_arr.frombytes(target_blob)
+    t_norm = math.sqrt(math.sumprod(t_arr, t_arr))
+    t_unit = array("f", (x / t_norm for x in t_arr)) if t_norm > 0.0 else None
+
+    units: list[array[float] | None] = []
+    for blob in neighbor_blobs:
+        v_arr = array("f")
+        v_arr.frombytes(blob)
+        v_norm = math.sqrt(math.sumprod(v_arr, v_arr))
+        units.append(array("f", (x / v_norm for x in v_arr)) if v_norm > 0.0 else None)
+
+    target_sims: list[int] = []
+    for u in units:
+        if t_unit is None or u is None:
+            target_sims.append(0)
+        else:
+            target_sims.append(_clamp_milli_cos(math.sumprod(t_unit, u)))
+
+    n = len(units)
+    pair_sims: list[int] = []
+    for i in range(n):
+        ui = units[i]
+        if ui is None:
+            pair_sims.extend([0] * (n - i - 1))
+            continue
+        for j in range(i + 1, n):
+            uj = units[j]
+            if uj is None:
+                pair_sims.append(0)
+            else:
+                pair_sims.append(_clamp_milli_cos(math.sumprod(ui, uj)))
+    return target_sims, pair_sims
+
+
+def _compute_cosine_milli_numpy(np: Any, target_blob: bytes, neighbor_blobs: list[bytes], dim: int) -> tuple[list[int], list[int]]:
+    """BLAS-accelerated float32 cosine similarity when optional numpy is importable."""
+    t_vec = np.frombuffer(target_blob, dtype=np.float32)
+    t_norm = float(np.linalg.norm(t_vec))
+    t_unit = (t_vec / t_norm) if t_norm > 0.0 else np.zeros(dim, dtype=np.float32)
+
+    mat = np.empty((len(neighbor_blobs), dim), dtype=np.float32)
+    for idx, blob in enumerate(neighbor_blobs):
+        mat[idx] = np.frombuffer(blob, dtype=np.float32)
+    norms = np.linalg.norm(mat, axis=1, keepdims=True)
+    safe_norms = np.where(norms > 0.0, norms, 1.0)
+    unit_mat = np.where(norms > 0.0, mat / safe_norms, 0.0)
+
+    t_dots = np.clip(unit_mat @ t_unit, -1.0, 1.0)
+    target_sims = [int(round(float(x) * 1000.0)) for x in t_dots]
+
+    pair_mat = np.clip(unit_mat @ unit_mat.T, -1.0, 1.0)
+    tri_i, tri_j = np.triu_indices(len(neighbor_blobs), k=1)
+    pair_vals = pair_mat[tri_i, tri_j]
+    pair_sims = [int(round(float(x) * 1000.0)) for x in pair_vals]
+    return target_sims, pair_sims
+
+
+def _fetch_stored_embedding_blobs(
+    conn: sqlite3.Connection,
+    kb_id: int,
+    owner_ids: list[str],
+    *,
+    has_space_col: bool,
+    active_sid: str,
+    pin: EmbedPin | None,
+) -> dict[str, tuple[bytes, int, str]]:
+    """Strictly read-only batch fetch of stored embedding BLOBs respecting KB space/model pinning."""
+    if not owner_ids or not _table_exists(conn, "embeddings"):
+        return {}
+    found: dict[str, tuple[bytes, int, str]] = {}
+    space_select = "space_id" if has_space_col else "'' AS space_id"
+    chunk_size = 450
+    for start in range(0, len(owner_ids), chunk_size):
+        chunk = owner_ids[start : start + chunk_size]
+        marks = ",".join("?" for _ in chunk)
+        params: list[Any] = [int(kb_id), *chunk]
+        if pin is not None:
+            if has_space_col and active_sid:
+                sql = f"SELECT owner_id, vector, dim, {space_select} FROM embeddings WHERE kb_id = ? AND owner_id IN ({marks}) AND (space_id = ? OR (space_id = '' AND model = ?))"
+                params.extend([active_sid, pin.model])
+            else:
+                sql = f"SELECT owner_id, vector, dim, {space_select} FROM embeddings WHERE kb_id = ? AND owner_id IN ({marks}) AND model = ?"
+                params.append(pin.model)
+        else:
+            sql = f"SELECT owner_id, vector, dim, {space_select} FROM embeddings WHERE kb_id = ? AND owner_id IN ({marks})"
+        for row in conn.execute(sql, tuple(params)).fetchall():
+            oid = str(row["owner_id"])
+            blob = row["vector"]
+            if not isinstance(blob, (bytes, bytearray, memoryview)):
+                continue
+            blob_bytes = bytes(blob)
+            if len(blob_bytes) < 4 or (len(blob_bytes) % 4) != 0:
+                continue
+            row_dim = int(row["dim"]) if row["dim"] is not None else (len(blob_bytes) // 4)
+            if row_dim != len(blob_bytes) // 4:
+                continue
+            row_sid = str(row["space_id"] or "")
+            # Prefer explicit active_sid match over legacy blank space_id if both exist.
+            if oid not in found or (active_sid and row_sid == active_sid):
+                found[oid] = (blob_bytes, row_dim, row_sid)
+    return found
+
+
+def entity_neighbor_similarity(
+    conn: sqlite3.Connection,
+    kb_id: int,
+    entity_id: str,
+    *,
+    include_hidden: bool = False,
+    include_inferred: bool = True,
+    as_of: str | None = None,
+    limit: int = 120,
+    _force_pure_python: bool = False,
+) -> dict[str, Any]:
+    """Compute strictly read-only stored-embedding cosine similarities between an entity and its active 1-hop neighbors.
+
+    Performs zero LLM/embedding calls and zero DB writes. Respects KB embedding space pinning, EOS retirement, hash-fallback rejection, and active_relations visibility.
+    """
+    from . import db as dbm
+    from .queries import active_relations
+
+    tid = int(kb_id)
+    req_limit = max(1, min(int(limit), 300))
+    active_sid, _ = read_kb_embedding_spaces(conn, tid)
+    pin = read_embed_pin(conn, tid)
+
+    def _unavailable(reason: str, *, space_id: str | None = None, dim: int | None = None) -> dict[str, Any]:
+        return {
+            "entity_id": str(entity_id),
+            "available": False,
+            "reason": reason,
+            "space_id": space_id or (active_sid or None),
+            "dim": dim,
+            "neighbor_ids": [],
+            "target_sims_milli": [],
+            "pair_sims_milli": [],
+            "truncated": False,
+        }
+
+    if is_kb_active_space_eos(conn, tid):
+        return _unavailable("space_eos_retired")
+
+    if not _table_exists(conn, "embeddings"):
+        return _unavailable("no_embeddings")
+
+    hidden_doc_ids = set() if include_hidden else (dbm.hidden_document_ids(conn, kb_id=tid) | dbm.pending_document_ids(conn, kb_id=tid))
+
+    # Gather active 1-hop neighbors strictly respecting visibility, inferred toggle, and temporal as_of.
+    rels = active_relations(
+        conn,
+        kb_id=tid,
+        entity_id=entity_id,
+        include_inferred=include_inferred,
+        as_of=as_of,
+        include_hidden=include_hidden,
+        hidden_doc_ids=hidden_doc_ids,
+    )
+    rel_counts: Counter[str] = Counter()
+    for r in rels:
+        src = str(r["source_id"])
+        dst = str(r["target_id"])
+        other = dst if src == entity_id else src
+        if other and other != entity_id:
+            rel_counts[other] += 1
+
+    # Filter out neighbors whose sources are exclusively hidden/pending when include_hidden=False.
+    candidate_neighbors: list[str] = []
+    if rel_counts:
+        ranked_raw = sorted(rel_counts.keys(), key=lambda nid: (-rel_counts[nid], nid))
+        if not include_hidden and hidden_doc_ids:
+            for nid in ranked_raw:
+                other_ent = dbm.get_entity(conn, nid, kb_id=tid)
+                if other_ent is None:
+                    continue
+                if other_ent.sources and not any(s not in hidden_doc_ids for s in other_ent.sources):
+                    continue
+                candidate_neighbors.append(nid)
+        else:
+            candidate_neighbors = ranked_raw
+
+    has_space_col = "space_id" in _table_columns(conn, "embeddings")
+    fetch_ids = [entity_id, *candidate_neighbors]
+    blobs = _fetch_stored_embedding_blobs(
+        conn,
+        tid,
+        fetch_ids,
+        has_space_col=has_space_col,
+        active_sid=active_sid,
+        pin=pin,
+    )
+    target_entry = blobs.get(entity_id)
+    if target_entry is None:
+        return _unavailable("no_embeddings")
+
+    target_blob, target_dim, target_row_sid = target_entry
+    resolved_space_id = active_sid or target_row_sid or (pin.space_id_for(target_dim) if pin is not None else None) or None
+
+    target_unpacked = unpack_vector(target_blob)
+    if looks_like_hash_fallback(target_unpacked):
+        return _unavailable("hash_fallback_vectors", space_id=resolved_space_id, dim=target_dim)
+
+    # Check optional numpy fast-path vs pure-Python fallback cap.
+    np_mod: Any = None
+    if not _force_pure_python:
+        try:
+            import numpy as _np  # type: ignore[import-not-found]
+
+            np_mod = _np
+        except Exception:  # noqa: BLE001
+            np_mod = None
+    eff_cap = min(req_limit, 300) if np_mod is not None else min(req_limit, 120)
+
+    valid_neighbors: list[tuple[str, bytes]] = []
+    saw_hash_fallback_neighbor = False
+    for nid in candidate_neighbors:
+        entry = blobs.get(nid)
+        if entry is None:
+            continue
+        n_blob, n_dim, _ = entry
+        if n_dim != target_dim:
+            continue
+        if looks_like_hash_fallback(unpack_vector(n_blob)):
+            saw_hash_fallback_neighbor = True
+            continue
+        valid_neighbors.append((nid, n_blob))
+
+    if not valid_neighbors and saw_hash_fallback_neighbor:
+        return _unavailable("hash_fallback_vectors", space_id=resolved_space_id, dim=target_dim)
+
+    if len(valid_neighbors) < 2:
+        return _unavailable("insufficient_neighbors", space_id=resolved_space_id, dim=target_dim)
+
+    truncated = len(valid_neighbors) > eff_cap
+    selected = valid_neighbors[:eff_cap]
+    selected_ids = [nid for nid, _ in selected]
+    selected_blobs = [blob for _, blob in selected]
+
+    if np_mod is not None:
+        target_sims_milli, pair_sims_milli = _compute_cosine_milli_numpy(np_mod, target_blob, selected_blobs, target_dim)
+    else:
+        target_sims_milli, pair_sims_milli = _compute_cosine_milli_python(target_blob, selected_blobs)
+
+    return {
+        "entity_id": str(entity_id),
+        "available": True,
+        "reason": None,
+        "space_id": resolved_space_id,
+        "dim": target_dim,
+        "neighbor_ids": selected_ids,
+        "target_sims_milli": target_sims_milli,
+        "pair_sims_milli": pair_sims_milli,
+        "truncated": truncated,
+    }

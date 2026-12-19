@@ -163,6 +163,7 @@ function requestedUrlView(search = window.location.search) {
 function parseWorkspaceRoute(pathname = window.location.pathname, search = window.location.search) {
   const base = API_BASE.endsWith('/') ? API_BASE : (API_BASE + '/');
   const p = String(pathname || '/');
+  const isShare = p.startsWith('/p/') || p.startsWith('/silvercord/') || p.startsWith('/entity/');
   if (p.startsWith(base)) {
     const rel = p.slice(base.length).replace(/\/+$/, '');
     if (rel === 'read') return { view: 'reader', docId: null, nodeId: null };
@@ -176,7 +177,16 @@ function parseWorkspaceRoute(pathname = window.location.pathname, search = windo
       if (seg) return { view: 'graph', docId: null, nodeId: safeDecodeRouteSeg(seg) };
     }
   }
-  return { view: requestedUrlView(search), docId: null, nodeId: null };
+  const reqView = requestedUrlView(search);
+  if (!reqView && !isShare && search) {
+    try {
+      const sp = new URLSearchParams(search);
+      if (sp.has('trail') || sp.has('lens') || sp.has('anchor') || sp.has('pair')) {
+        return { view: 'graph', docId: null, nodeId: null };
+      }
+    } catch (_) {}
+  }
+  return { view: reqView, docId: null, nodeId: null };
 }
 
 const INITIAL_ROUTE = parseWorkspaceRoute(window.location.pathname, window.location.search);
@@ -222,7 +232,7 @@ let graphCamera = null, preservingGraphCamera = false, netBusy = false;
 let isDraggingNode = false;
 let lastNetSize = {w:0, h:0};
 let allTypes = [], allRelTypes = [], allDocs = [];
-let net = null, allNodes = null, allEdges = null;
+function WG(){ return window.ClaireWorkspaceGraph || null; }
 let curMinDeg = 0, activeDoc = null, highlightSet = null, selectedNodeId = null, hoverTimer = null;
 // 노드(그래프·'이 문서의 노드' 버튼)에 커서를 이만큼 올려 두면 요약 팝업을 띄운다.
 const NODE_POP_DELAY_MS = 1000;
@@ -231,7 +241,6 @@ if(window.ClaireI18n) ClaireI18n.applyDom();
 if(centerView === 'home') document.title = HOME_TITLE;
 let activeJobs = [];
 let selectedJobId = null;
-let isolatedNodeId = null, activeHoverEdges = null, activeHoverNodes = null;
 let lastSelectedDocId = null;
 try{
   const savedLastDoc = getAccountStorage('claireLastDoc');
@@ -299,12 +308,6 @@ function requestedLayersParam(){
 }
 let layerMode25DUserOverride = requestedLayersParam();
 let layerMode25D = (layerMode25DUserOverride === true);
-let layerStackData = [];
-let bridgeDataList = [];
-let bridgeByEdgeId = new Map();
-let bridgeByNodeId = new Map();
-let layerVisibility = {};
-let activeLayerFocusZ = null;
 let activeThemeId = (function(){
   const m = API_BASE.match(KB_PIN_RE);
   return m ? m[1] : '0';
@@ -512,52 +515,12 @@ async function loadThemeDocuments(){
 }
 
 async function reloadThemeData(resetCamera = true){
+  const wg = WG();
+  if(!wg) return;
   try{
-    // fetch('graph')
-    const rawPayload = await fetchGraphPayload();
-    const d = normalizeGraphPayload(rawPayload);
-    syncAuto25DState(d);
-    if(net && allNodes && allEdges){
-      net.setOptions({ renderer: { elevationMode: layerMode25D, layerVisibility: Object.assign({}, layerVisibility), layerFocus: activeLayerFocusZ } });
-      const rawNodes = ((d && d.nodes) || []).map(n => ({
-        ...n,
-        size: nodeRadius(n.degree),
-        font: { size: nodeFontSize(n.degree) }
-      }));
-      const rawEdges = (d && d.edges) || [];
-      applyTopologicalStructure(rawNodes, rawEdges);
-      const primaryNodes = rawNodes.filter(n => !n.isRemote);
-      const primaryEdges = rawEdges.filter(e => !e.isBridge && !e.isRemoteEdge);
-      const totalCount = primaryNodes.length;
-      let initialDeg = 0;
-      if(totalCount >= 200){
-        initialDeg = 2;
-      } else if(totalCount >= 80){
-        initialDeg = 1;
-      } else {
-        initialDeg = 0;
-      }
-      curMinDeg = initialDeg;
-      const sl = document.getElementById('fslider');
-      if(sl){ sl.max = (d && d.stats && d.stats.max_degree) || 0; sl.value = initialDeg; }
-      const fmin = document.getElementById('fmin');
-      if(fmin) fmin.textContent = initialDeg;
-      updateDegPresets();
-      allTypes = [...new Set(primaryNodes.map(n => n.group))].sort();
-      allRelTypes = [...new Set(primaryEdges.map(e => e.label).filter(Boolean))].sort();
-      renderLegend();
-      renderLayerStackLegend();
-
-      allNodes.clear();
-      allEdges.clear();
-      if(rawNodes.length) allNodes.add(rawNodes);
-      if(rawEdges.length) allEdges.add(rawEdges);
-      graphStabilized = !rawNodes.length;
-      applyView();
-      if(resetCamera){
-        setTimeout(()=>{ try{ net.fit({animation: false}); }catch(_){} }, 100);
-      }
-    }
+    configureWorkspaceGraph();
+    await wg.reload({ resetCamera, resetPolicy: true });
+    syncGraphChromeFromController();
   }catch(e){
     console.warn('reloadThemeData failed:', e);
   }
@@ -604,7 +567,13 @@ function workspaceUrlForState(st){
   }
   const sp = new URLSearchParams(window.location.search || '');
   sp.delete('view');
-  if(st.centerView !== 'graph') sp.delete('layers');
+  if(st.centerView !== 'graph'){
+    sp.delete('layers');
+    sp.delete('trail');
+    sp.delete('lens');
+    sp.delete('anchor');
+    sp.delete('pair');
+  }
   if(st.centerView !== 'home') sp.delete('post');
   const base = API_BASE.endsWith('/') ? API_BASE : (API_BASE + '/');
   let targetPath = null;
@@ -696,12 +665,12 @@ function replaceAppHistory(patch = {}){
 function docWithMostNodes(){
   if(!allDocs || !allDocs.length) return null;
   const counts = new Map();
-  if(allNodes){
-    allNodes.forEach(n=>{
-      if(n.hidden || (typeof n.id==='string' && n.id.indexOf('cl_')===0)) return;
-      (n.sources||[]).forEach(docId=>{
-        counts.set(docId, (counts.get(docId)||0) + 1);
-      });
+  const wg = WG();
+  const visNodes = wg ? wg.getVisibleNodes() : [];
+  for(const n of visNodes){
+    if(n.isRemote) continue;
+    (n.sources||[]).forEach(docId=>{
+      counts.set(docId, (counts.get(docId)||0) + 1);
     });
   }
   let bestDoc = null, maxCount = -1;
@@ -731,7 +700,7 @@ function getRecentDocId(){
   }
   return null;
 }
-let clusterEdges = null, clusterAnchor = null, searchDebounce = null;
+let searchDebounce = null;
 let currentSearchSeq = 0, currentSearchAbort = null;
 function cancelServerSearch(){
   if(currentSearchAbort){
@@ -739,14 +708,11 @@ function cancelServerSearch(){
     currentSearchAbort = null;
   }
 }
-let synthSet = new Set();
 let AUTH_SCOPE='unknown'; let READONLY=true;
 let IS_ADMIN=false;
 let relFilter = null;
-let pathMode = false, pathPicks = [], pathNodes = null, pathEdges = null;
-let edgeLabelsByZoom = false, selectedEdgeIds = new Set(), lastZoomTier = 0;
+let selectedEdgeIds = new Set();
 let showInferredEdges = true, inferredOriginFilter = 'all';
-let graphStabilized = false;
 // --- Context panel on demand (design Section 4.5) ---
 // The right pane has a width on a wide screen only when a context exists (a document, an entity, or the graph view) and the user did not close it.
 let contextUserOpen = true, contextPinned = false;
@@ -920,8 +886,8 @@ function defaultHint(){
 }
 if(panel) panel.innerHTML = defaultHint();
 
-// --- 노드 hover 및 모바일 탭 요약 팝업(마우스/탭 위치) — fetch 없이 클라 데이터(allNodes)만 쓴다 ---
-// vis hoverNode 이벤트는 진입 위치를 안 주므로 #net 위 mousemove 로 커서 좌표를 추적해 둔다.
+// --- 노드 hover 및 모바일 탭 요약 팝업(마우스/탭 위치) — fetch 없이 모델 데이터만 쓴다 ---
+// #net 위 mousemove 로 커서 좌표를 추적해 둔다.
 let mouseXY={x:0,y:0};
 function canShowNodePop(id){
   const isMobile = (compactMQ && compactMQ.matches) || (mobileMQ && mobileMQ.matches);
@@ -946,7 +912,9 @@ let popExpandTimer=null;  // '좀 더 기다리면' 출처 문서를 펼치는 �
 // 3단계: 더 끌면 출처 문서 1건(제목+글)을 덧붙인다(점진적 공개, 사용자 요구).
 function showNodePop(id, x, y){
   if(!canShowNodePop(id)){ hideNodePop(); return; }
-  const n=allNodes&&allNodes.get(id); if(!n){ hideNodePop(); return; }
+  const wg = WG();
+  const n = wg ? wg.getNodeById(id) : null;
+  if(!n){ hideNodePop(); return; }
   popReqId=id; clearTimeout(popExpandTimer);
   const px = x==null?mouseXY.x:x, py = y==null?mouseXY.y:y;
   nodepop.dataset.x=px; nodepop.dataset.y=py;   // fetch 보강 후 재배치에 쓰려고 보관
@@ -959,9 +927,10 @@ function showNodePop(id, x, y){
   nodepop.innerHTML=head+(n.obs?'<div class=po>'+esc(n.obs)+'</div>':'')+foot;
   nodepop.style.display='block';
   positionPop(px, py);                  // 표시 후(폭/높이 확정) 화면 밖으로 안 나가게 배치
-  if(isThemeWorkspace() && !n.kb_number) return;
-  const nodePopUrl = (isThemeWorkspace() && n.kb_number)
-    ? rootUrl('kb/' + encodeURIComponent(n.kb_number) + '/node?id=' + encodeURIComponent(id) + '&docs=brief')
+  const nodeKbNum = n.kbNumber || n.kb_number || '';
+  if(isThemeWorkspace() && !nodeKbNum) return;
+  const nodePopUrl = (isThemeWorkspace() && nodeKbNum)
+    ? rootUrl('kb/' + encodeURIComponent(nodeKbNum) + '/node?id=' + encodeURIComponent(id) + '&docs=brief')
     : apiUrl('node?id=' + encodeURIComponent(id) + '&docs=brief');
   fetch(nodePopUrl).then(r=>r.json()).then(d=>{
     if(!canShowNodePop(id) || popReqId!==id || nodepop.style.display==='none' || !d || d.error) return;  // 이미 떠났거나 상세 열렸으면 무시
@@ -1007,39 +976,6 @@ function hideNodePop(){
   if(nodepop) nodepop.style.display='none';
 }
 
-function applyHoverHighlight(id){
-  if(!net || !allEdges || !allNodes || selectedNodeId || isolatedNodeId || pathMode) return;
-  try{
-    const rawEdges = net.getConnectedEdges(id);
-    const rawNodes = net.getConnectedNodes(id);
-    if(!rawEdges || !rawEdges.length) return;
-    const th = T();
-
-    activeHoverEdges = rawEdges;
-    activeHoverNodes = [id, ...(Array.isArray(rawNodes) ? rawNodes : [])];
-
-    const edgeUpdates = rawEdges.map(eid => ({
-      id: eid,
-      width: 2.2,
-      color: { color: th.lit, highlight: th.lit, opacity: 1.0 }
-    }));
-    allEdges.update(edgeUpdates);
-
-    if(activeHoverNodes && activeHoverNodes.length){
-      const nodeUpdates = activeHoverNodes.map(nid => {
-        const n = allNodes.get(nid);
-        const fs = n ? nodeFontSize(n.degree) : 12;
-        return {
-          id: nid,
-          opacity: 1.0,
-          font: { size: fs, color: th.nodeFont }
-        };
-      });
-      allNodes.update(nodeUpdates);
-    }
-  }catch(_){}
-}
-
 function cssToken(name, fallback){
   if(typeof getComputedStyle !== 'function') return fallback;
   const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -1058,69 +994,14 @@ function edgeHoverTitle(e){
   if(!e) return '';
   const base = e.label ? String(e.label) : '';
   if(!e.inferred) return base;
-  const badge = tr('ws.graph.inferred_badge', { rule: inferredRuleLabel(e.rule_id) });
+  const badge = tr('ws.graph.inferred_badge', { rule: inferredRuleLabel(e.rule_id || e.ruleId) });
   const parts = [];
   if(base) parts.push(base);
   parts.push(badge);
-  if(e.contradiction_group_id) parts.push(tr('ws.graph.edge_proof_contradiction'));
+  if(e.contradiction_group_id || e.contradictionGroupId) parts.push(tr('ws.graph.edge_proof_contradiction'));
   return parts.join(' · ');
 }
 
-// 줌 단계별 기본 엣지 LOD. 강조가 없을 때 기본 엣지는 양끝 노드 타입색 그라디언트(inherit)로
-// 그려 별마다 구성 타입의 색이 은은하게 번지게 한다.
-function idleEdgeStyle(scale){
-  if(scale >= 1.0) return {opacity:0.6, width:1.2};
-  if(scale >= 0.4) return {opacity:0.42, width:1.0};
-  return {opacity:0.32, width:0.8};
-}
-
-function clearHoverHighlight(){
-  if(!net || !allEdges || !activeHoverEdges) return;
-  // 문서·검색·경로 강조 중에는 맥락별 투명도가 엣지마다 달라 전체를 다시 계산한다.
-  if(activeDoc || highlightSet || (pathNodes && pathNodes.size)){
-    activeHoverEdges = null;
-    activeHoverNodes = null;
-    applyView();
-    return;
-  }
-  try{
-    const idle = idleEdgeStyle(net.getScale());
-    const th = T();
-    const protoColor = cssToken('--proto', '#7c3aed');
-
-    const edgeResets = activeHoverEdges.map(eid => {
-      const e = allEdges.get(eid);
-      const isInf = Boolean(e && e.inferred);
-      return {
-        id: eid,
-        width: idle.width,
-        color: { color: isInf ? protoColor : th.edge, highlight: isInf ? protoColor : th.edgeHi, opacity: isInf ? Math.max(idle.opacity, 0.55) : idle.opacity, inherit: !isInf }
-      };
-    });
-    allEdges.update(edgeResets);
-
-    if(activeHoverNodes && activeHoverNodes.length){
-      const nodeResets = activeHoverNodes.map(nid => {
-        const n = allNodes.get(nid);
-        const fs = n ? nodeFontSize(n.degree) : 12;
-        return {
-          id: nid,
-          opacity: 1.0,
-          font: { size: fs, color: th.nodeFont }
-        };
-      });
-      allNodes.update(nodeResets);
-    }
-  }catch(_){}
-  activeHoverEdges = null;
-  activeHoverNodes = null;
-}
-
-// 타입별 노드 그룹 색(테마별 테두리). 테마 전환 시 다시 만들어 setOptions 로 적용.
-function buildGroups(){ const g={}, th=T();
-  allTypes.forEach(t=>{ const c=TYPE_COLORS[t]||'#8b949e';
-    g[t]={color:{background:c,border:th.nodeBorder,highlight:{background:c,border:th.lit},hover:{background:c,border:th.lit}}}; });
-  return g; }
 function syncThemeBtn(){ const b=document.getElementById('themebtn');
   if(!b) return;
   const ic=b.querySelector('[data-icon]')||b;
@@ -1130,11 +1011,8 @@ function onAppThemeChanged(next){
   if(presFrame && presFrame.contentWindow){
     try{ presFrame.contentWindow.postMessage({type: 'cb-theme-change', theme: next}, '*'); }catch(_){}
   }
-  if(net){ const th=T();
-    net.setOptions({nodes:{font:{color:th.nodeFont}},
-      edges:{color:{color:th.edge,highlight:th.edgeHi},font:{color:th.nodeFont}},
-      groups:buildGroups()});
-    applyView(); }   // 노드별 테두리(lit/normal)도 새 테마 색으로 다시 칠함
+  const wg = WG();
+  if(wg) wg.onThemeChanged();
   if(typeof drawHomeMiniMap === 'function' && centerView === 'home') drawHomeMiniMap();
 }
 window.__CLAIRE_ON_THEME_CHANGE = onAppThemeChanged;
@@ -1150,49 +1028,28 @@ function toggleTheme(){
   return next;
 }
 
-// 마크다운/AsciiDoc → 안전한 HTML. DOMPurify 로 스크랩 본문 유래 위험 태그 제거.
-
-// --- Knowledge Graph Canvas, Interactive Network & Layout ---
-// 캔버스를 #net 박스의 실제 픽셀 크기에 맞춰 재설정(이슈1: 모바일에서 vis 가 생성 시점의
-// 미해결 높이로 캔버스를 150px 로 잡아 상단 일부만 차지하던 버그). '100%' 는 flex/auto
-// 체인에서 안 먹어서 getBoundingClientRect 의 실측 px 로 강제한다. ResizeObserver 가
-// 레이아웃 확정·세로스택 전환·회전 시점마다(초기 1회 포함) 다시 맞춘다.
-function relayout(force=false){ if(!net) return;
-  const el=document.getElementById('net'); if(!el) return;
-  const r=el.getBoundingClientRect();
-  if(r.width<=0 || r.height<=0) return;
-  const isFirstVisibleSize = (lastNetSize.w <= 0 || lastNetSize.h <= 0);
-  if(netBusy && !force && !isFirstVisibleSize) return;
-  if(!force && !isFirstVisibleSize && Math.abs(r.width-lastNetSize.w)<1 && Math.abs(r.height-lastNetSize.h)<1) return;
-  lastNetSize = {w:r.width, h:r.height};
-  net.setSize(r.width+'px', r.height+'px'); net.redraw(); }
-if(window.ResizeObserver){ new ResizeObserver(()=>relayout()).observe(document.getElementById('net')); }
+function relayout(force=false){
+  const wg = WG();
+  if(wg) wg.relayout(force);
+}
+if(window.ResizeObserver && document.getElementById('net')){
+  new ResizeObserver(()=>relayout()).observe(document.getElementById('net'));
+}
 window.addEventListener('resize', ()=>relayout());
 window.addEventListener('orientationchange', ()=>setTimeout(()=>relayout(), 300));
 
 function graphAnimation(value=true){ return reducedMotionMQ.matches ? false : value; }
 function rememberGraphCamera(){
-  if(!net || preservingGraphCamera || netBusy) return;
-  const el=document.getElementById('net');
-  if(!el || el.clientWidth<=0 || el.clientHeight<=0) return;
-  graphCamera={position:net.getViewPosition(),scale:net.getScale()};
+  const wg = WG();
+  const eng = wg && wg.getEngine();
+  if(!eng) return;
+  const el = document.getElementById('net');
+  if(!el || el.clientWidth <= 0 || el.clientHeight <= 0) return;
+  graphCamera = { position: eng.getViewPosition(), scale: eng.getScale() };
 }
 function relayoutPreservingCamera(){
-  if(!net || netBusy) return;
-  const el=document.getElementById('net');
-  if(!el) return;
-  const r=el.getBoundingClientRect();
-  if(r.width<=0 || r.height<=0) return;
-  const sizeChanged = Math.abs(r.width-lastNetSize.w)>=2 || Math.abs(r.height-lastNetSize.h)>=2;
-  const saved=graphCamera;
-  if(sizeChanged){
-    preservingGraphCamera=true;
-    relayout(true);
-    preservingGraphCamera=false;
-    if(saved && net){
-      net.moveTo({position:saved.position,scale:saved.scale,animation:false});
-    }
-  }
+  const wg = WG();
+  if(wg) wg.relayoutPreservingCamera();
   rememberGraphCamera();
 }
 function syncWorkspaceLayout(){
@@ -1633,8 +1490,8 @@ function deselectEntity(){
   currentNodeData = null;
   contextPinned = false;
   nodeLoadSeq++;
-  if(isolatedNodeId) clearNodeIsolation();
-  if(net) net.unselectAll();
+  const wg = WG();
+  if(wg) wg.setSelectedNode(null);
   if(typeof closeEntityRow === 'function') closeEntityRow();
   if(centerView === 'graph'){
     if(typeof renderGraphInsights === 'function') renderGraphInsights();
@@ -1661,7 +1518,6 @@ function deselectEntity(){
     if(p && typeof defaultHint === 'function') p.innerHTML = defaultHint();
     syncWorkspaceLayout();
   }
-  applyView();
   if(typeof drawHomeMiniMap === 'function' && centerView === 'home') drawHomeMiniMap();
   if(shouldBackFromMobileDrawer){
     window.history.back();
@@ -1730,82 +1586,150 @@ syncWorkspaceLayout();
 function applyTouchMode(){
   document.querySelectorAll('#net, #net div, #net canvas').forEach(el=>{ el.style.touchAction='none'; });
 }
-// 휠 줌 평탄화: 기본 휠 줌은 wheel deltaY '크기'에 비례해 한 이벤트로 여러 단계 점프한다.
-// Mac 트랙패드/매직마우스는 한 제스처에 큰 deltaY 를 모멘텀으로 연속 발사 → "한꺼번에 확대"
-// (사용자 보고). 그래서 zoomView:false 로 두고, 스크롤 '거리'를 누적해 일정량(STEP_DELTA)마다
-// 한 스텝씩, 프레임당 최대 1스텝만 포인터(커서) 중심으로 적용한다 — 플랫폼 무관하게 균일하고
-// 모멘텀 폭주는 시간축으로 펼쳐져 점프가 사라진다.
-function setupWheelZoom(){
-  const cont=document.getElementById('net');
-  const STEP_DELTA=80, FACTOR=1.12, MIN=0.05, MAX=5, CAP=STEP_DELTA*3;
-  let accum=0, px=0, py=0, raf=0;
-  function zoomAt(factor){  // 커서 아래 그래프 좌표가 고정되도록 scale 변경 후 view 보정
-    const rect=cont.getBoundingClientRect(), dom={x:px-rect.left, y:py-rect.top};
-    const before=net.DOMtoCanvas(dom);
-    const scale=Math.max(MIN, Math.min(MAX, net.getScale()*factor));
-    const vp=net.getViewPosition();
-    net.moveTo({scale:scale, animation:false});
-    const after=net.DOMtoCanvas(dom);
-    net.moveTo({position:{x:vp.x+(before.x-after.x), y:vp.y+(before.y-after.y)}, scale:scale, animation:false});
-  }
-  function flush(){
-    raf=0;
-    if(Math.abs(accum)>=STEP_DELTA){           // 프레임당 한 스텝만 → 모멘텀을 시간축으로 펼침
-      const expand=accum<0;                    // 위로 스크롤(deltaY<0)=확대
-      accum+=expand?STEP_DELTA:-STEP_DELTA;
-      zoomAt(expand?FACTOR:1/FACTOR);
-    }
-    if(Math.abs(accum)>=STEP_DELTA) raf=requestAnimationFrame(flush);  // 남으면 다음 프레임
-  }
-  cont.addEventListener('wheel', e=>{
-    e.preventDefault();
-    accum+=e.deltaY; px=e.clientX; py=e.clientY;
-    accum=Math.max(-CAP, Math.min(CAP, accum)); // 모멘텀 폭주 상한(손 떼면 곧 멈춤)
-    if(!raf) raf=requestAnimationFrame(flush);
-  }, {passive:false});
-}
-// 모바일 +/- 줌 버튼 — 화면 중심 기준(커서 개념이 없으니 뷰 중심 고정, moveTo 가 position
-// 생략 시 현재 중심을 유지한다).
 function zoomBtn(dir){
-  if(!net) return;
-  const scale=Math.max(0.05, Math.min(5, net.getScale()*(dir>0?1.25:1/1.25)));
-  net.moveTo({scale:scale, animation:graphAnimation({duration:150})});
+  const wg = WG();
+  if(wg) wg.zoomBy(dir);
 }
 function cameraToNodes(ids){
-  if(!net || !ids.length) return;
-  if(ids.length===1) net.focus(ids[0],{scale:1.2,animation:graphAnimation(true)});
-  else net.fit({nodes:ids,animation:graphAnimation(true)});
+  const wg = WG();
+  const eng = wg && wg.getEngine();
+  if(!eng || !ids || !ids.length) return;
+  if(ids.length===1) eng.focus(ids[0],{scale:1.2,animation:graphAnimation(true)});
+  else eng.fit({nodes:ids,animation:graphAnimation(true)});
 }
 function fitGraphContext(){
-  if(!net || !allNodes) return;
-  let ids=[];
-  if(pathNodes && pathNodes.size) ids=[...pathNodes];
-  else if(selectedNodeId) ids=[selectedNodeId];
-  else{
-    allNodes.forEach(n=>{
-      if(n.hidden || (typeof n.id==='string' && n.id.indexOf('cl_')===0)) return;
-      let match=true;
-      if(activeDoc) match=match && (n.sources||[]).includes(activeDoc);
-      if(highlightSet) match=match && highlightSet.has(n.id);
-      if(match) ids.push(n.id);
-    });
-  }
-  if(!ids.length) resetGraphCamera(); else cameraToNodes(ids);
+  const wg = WG();
+  if(wg) wg.fitContext();
 }
 function resetGraphCamera(){
-  if(!net || !allNodes) return;
-  const ids=[];
-  allNodes.forEach(n=>{
-    if(!n.hidden && !n.isRemote && !(typeof n.id==='string' && n.id.indexOf('cl_')===0)) ids.push(n.id);
-  });
-  if(ids.length) net.fit({nodes:ids,animation:graphAnimation(true)});
+  const wg = WG();
+  if(wg) wg.resetCamera();
 }
 
 let graphInitialized = false;
 let graphSuspended = false;
+let workspaceGraphConfigured = false;
 
 let openItemDone = false;
 let initialRouteDocDone = false;
+
+function syncGraphChromeFromController(){
+  const wg = WG();
+  const m = wg ? wg.getModel() : null;
+  if(!m) return;
+  const st = wg.getState();
+  curMinDeg = st.minDeg || 0;
+  layerMode25D = wg.getElevationMode();
+  const btn = document.getElementById('layer25d-btn');
+  if(btn) btn.setAttribute('aria-pressed', layerMode25D ? 'true' : 'false');
+  const sl = document.getElementById('fslider');
+  if(sl){ sl.max = (m.stats && m.stats.maxDegree) || 0; sl.value = curMinDeg; }
+  const fmin = document.getElementById('fmin');
+  if(fmin) fmin.textContent = curMinDeg;
+  updateDegPresets();
+  const primaryNodes = wg.getPrimaryNodes();
+  const primaryEdges = wg.getPrimaryEdges();
+  allTypes = [...new Set(primaryNodes.map(n=>n.group))].sort();
+  allRelTypes = [...new Set(primaryEdges.map(e=>e.label).filter(Boolean))].sort();
+  renderLegend();
+  renderLayerStackLegend();
+  renderEntityList();
+  if(typeof renderHome === 'function' && centerView === 'home') renderHome();
+}
+
+function configureWorkspaceGraph(){
+  const wg = WG();
+  if(!wg || workspaceGraphConfigured) return;
+  workspaceGraphConfigured = true;
+  if(layerMode25DUserOverride !== null){
+    wg.setElevationMode(layerMode25DUserOverride === true, true);
+  }
+  wg.configure({
+    apiUrl,
+    rootUrl,
+    tr,
+    isThemeWorkspace,
+    themeWorkspaceNumber: () => (THEME_WORKSPACE && THEME_WORKSPACE.number) || '',
+    currentKbNumber,
+    currentAuthScope: () => AUTH_SCOPE,
+    canWrite,
+    canReview,
+    canMaintain,
+    getThemeKbFilter: () => themeKbFilter,
+    onThemeMemberKbs: list => {
+      themeMemberKbs = list;
+      loadThemeWorkspaceBar();
+    },
+    getActiveThemeMeta: () => (typeof findTheme === 'function' ? findTheme(activeThemeId) : null),
+    getActiveDoc: () => activeDoc,
+    getDocById: id => docById.get(id) || null,
+    getCenterView: () => centerView,
+    setCenterView: (v, o) => { if(typeof setCenterView === 'function') setCenterView(v, o); },
+    getAllRelTypesCount: () => allRelTypes.length,
+    getReducedMotion: () => Boolean(reducedMotionMQ && reducedMotionMQ.matches),
+    isCompactOrMobile: () => Boolean((compactMQ && compactMQ.matches) || (mobileMQ && mobileMQ.matches)),
+    onSetGraphNotice: text => setGraphNotice(text),
+    onToast: (msg, tone) => {
+      if(window.ClaireUi && typeof window.ClaireUi.toast === 'function') window.ClaireUi.toast(msg, tone || 'ok');
+    },
+    onExpireWriteAccess: () => expireWriteAccess(),
+    onOpenDetailPane: () => openDetailPane(),
+    onSyncWorkspaceLayout: () => syncWorkspaceLayout(),
+    onEntityListChanged: () => renderEntityList(),
+    onHomeMapChanged: () => { if(typeof renderHomeMap === 'function' && centerView === 'home') renderHomeMap(); },
+    onShowNodePop: (id, x, y) => showNodePop(id, x, y),
+    onHideNodePop: () => hideNodePop(),
+    onNodeSelect: (id, opts) => {
+      const cfg = opts || {};
+      if(cfg.mobileTap){
+        if(selectedNodeId === id && nodepop && nodepop.style.display !== 'none'){
+          hideNodePop();
+          openDetailPane();
+        } else {
+          selectedNodeId = id;
+          loadNode(id, false, false);
+          showNodePop(id, cfg.x, cfg.y);
+        }
+        return;
+      }
+      hideNodePop();
+      selectedNodeId = id;
+      loadNode(id, true, Boolean(cfg.focus));
+      if(cfg.openDetail !== false) openDetailPane();
+    },
+    onNodeDeselect: () => {
+      const hadNode = selectedNodeId !== null;
+      selectedNodeId = null;
+      currentNodeData = null;
+      selectedEdgeIds.clear();
+      contextPinned = false;
+      nodeLoadSeq++;
+      if(typeof closeEntityRow === 'function') closeEntityRow();
+      if(hadNode) pushAppHistory({ centerView, pane: activePane || 'graph', modal: getActiveModalName(), nodeId: null });
+      const w = WG();
+      if(w) w.setSelectedNode(null);
+      if(centerView === 'graph' && typeof renderGraphInsights === 'function') renderGraphInsights();
+      syncWorkspaceLayout();
+    },
+    onEdgeSelect: edgeObj => {
+      selectedEdgeIds = new Set([edgeObj.id]);
+      openEdgeProofCard(edgeObj);
+    },
+    onCrossLayerSelect: opts => openCrossLayerCard(opts),
+    renderExtraOverview: stackEl => {
+      const html = personalKbCardHtml();
+      if(!html || typeof DOMParser !== 'function') return;
+      try{
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        Array.from(doc.body.childNodes).forEach(n => stackEl.appendChild(document.importNode(n, true)));
+      }catch(_){}
+    },
+    onGraphLoaded: () => {
+      syncGraphChromeFromController();
+    },
+  });
+}
+
 function initGraph(onComplete){
   if(graphInitialized){
     if(onComplete) onComplete();
@@ -1815,326 +1739,60 @@ function initGraph(onComplete){
     if(onComplete) graphInitPromise.then(() => onComplete());
     return;
   }
-  ensureLayer25DControls();
-  ensureInferredFilterBar();
-  // fetch('graph')
-  graphInitPromise = fetchGraphPayload().then(rawPayload=>{
-    const d = normalizeGraphPayload(rawPayload);
-    syncAuto25DState(d);
-    graphInitialized = true;
-    lastGraphRefreshAt = Date.now();
-  const G = window.ClaireGraph;
-  if(G && G.DataSet && G.Network){
-    const rawNodes = ((d && d.nodes) || []).map(n => ({
-      ...n,
-      size: nodeRadius(n.degree),
-      font: { size: nodeFontSize(n.degree) }
-    }));
-    const rawEdges = (d && d.edges) || [];
-    applyTopologicalStructure(rawNodes, rawEdges);
-    allNodes = new G.DataSet(rawNodes);
-    allEdges = new G.DataSet(rawEdges);
-    if(!d || !d.nodes || !d.nodes.length){ graphStabilized=true; }
-    const primaryNodes = rawNodes.filter(n => !n.isRemote);
-    const primaryEdges = rawEdges.filter(e => !e.isBridge && !e.isRemoteEdge);
-    const totalCount = primaryNodes.length;
-    let initialDeg = 0;
-    if(totalCount >= 800){
-      initialDeg = 5;
-    } else if(totalCount >= 200){
-      initialDeg = 2;
-    } else if(totalCount >= 80){
-      initialDeg = 1;
-    } else {
-      initialDeg = 0;
-    }
-    curMinDeg = initialDeg;
-    const sl = document.getElementById('fslider');
-    if(sl){ sl.max = (d && d.stats && d.stats.max_degree) || 0; sl.value = initialDeg; }
-    const fmin = document.getElementById('fmin');
-    if(fmin) fmin.textContent = initialDeg;
-    updateDegPresets();
-    allTypes=[...new Set(primaryNodes.map(n=>n.group))].sort();
-    allRelTypes=[...new Set(primaryEdges.map(e=>e.label).filter(Boolean))].sort();
-    renderLegend();
-    renderLayerStackLegend();
-    const th=T();
-    const netBg = (typeof getComputedStyle==='function'?getComputedStyle(document.documentElement).getPropertyValue('--net-bg').trim():'')||'#ffffff';
-    // 엔진이 허브-스포크 계층 물리·안정화·궤도 회전·흐름 패킷을 스스로 관리한다(별도 settle 타이머 불필요).
-    const opts = {
-      nodes:{size:4,font:{color:th.nodeFont,size:13}},
-      edges:{color:{color:th.edge,highlight:th.edgeHi,opacity:0.35},
-        font:{color:th.nodeFont,size:0,strokeColor:netBg}},
-      groups:buildGroups(),
-      physics:true,
-      interaction:{hover:true,multiselect:true,zoomView:false},
-      // 그래프 위에 겹친 밀집도·카메라 컨트롤은 카메라 맞춤과 별 무리 비율에서 뺀다(가려진 라벨 방지).
-      renderer:{fitAvoid:['#degctl','#zoomctl']}
-    };
-    const netEl = document.getElementById('net');
-    if(netEl) net = new G.Network(netEl, {nodes:allNodes, edges:allEdges}, opts);
-    if(net && layerMode25D) net.setOptions({ renderer: { elevationMode: layerMode25D, layerVisibility: Object.assign({}, layerVisibility), layerFocus: activeLayerFocusZ } });
-    isDraggingNode = false;
-    requestAnimationFrame(()=>{ relayout(); setTimeout(relayout, 300); });
-    applyTouchMode();
-    setupWheelZoom();
-  } else {
+  const wg = WG();
+  if(!wg){
     const st = document.getElementById('stat');
     if(st) st.textContent = tr("ws.list.data_ready");
+    if(onComplete) onComplete();
+    return;
   }
-  // pane 전환·주소창 접힘 등으로 viewport가 바뀌어도 fit 애니메이션 중 setSize가
-  // 카메라를 흔들지 않게 한다. 드래그/애니메이션 중엔 relayout
-  // 을 미루고, 크기 변화가 실제로 없으면 아예 스킵(불필요한 setSize+redraw 로 인한 churn 방지).
-  // animationFinished 에만 기대면 발화 안 되는 경우(실측: 0개 노드 fit 등) netBusy 가 영원히
-  // true 로 굳어 relayout 이 죽는 더 나쁜 회귀가 됨 → 항상 풀리는 타임아웃을 안전망으로 병행.
-  let busyTimer = null;
-  function markBusy(ms){ netBusy = true; clearTimeout(busyTimer); busyTimer = setTimeout(()=>{netBusy=false;}, ms); }
-  function getAnimDuration(opts){
-    if(!opts || !opts.animation) return 0;
-    if(typeof opts.animation==='object' && typeof opts.animation.duration==='number') return opts.animation.duration;
-    return 1000;
-  }
-  if(net){
-    // 드래그 물리는 엔진이 맡는다: 잡은 허브의 별은 오므라들며 따라오고, 놓으면 마지막 포인터
-    // 속도로 던져진 뒤 회복 감쇠를 거쳐 tether 길이·궤도로 돌아온다(탄성 새총 없이 안정).
-    net.on('dragStart', p => {
-      netBusy = true;
-      hideNodePop();
-      isDraggingNode = !!(p && p.nodes && p.nodes.length);
-    });
-    net.on('dragEnd', () => {
-      netBusy = false;
-      isDraggingNode = false;
-      rememberGraphCamera();
-    });
-    net.on('animationFinished', () => {
-      netBusy = false;
-      clearTimeout(busyTimer);
-      const scale = net.getScale();
-      const show = scale >= 1.2;
-      const tier = scale >= 1.0 ? 2 : (scale >= 0.4 ? 1 : 0);
-      if(show !== edgeLabelsByZoom || tier !== lastZoomTier){
-        edgeLabelsByZoom = show;
-        lastZoomTier = tier;
-        applyView();
-      }
-      rememberGraphCamera();
-    });
-    net.on('stabilized', ()=>{
-      graphStabilized=true;
-      if(!netBusy) rememberGraphCamera();
-    });
-    if(!netEl.clientWidth || !netEl.clientHeight) graphStabilized = true;
-    const _fit = net.fit.bind(net), _focus = net.focus.bind(net), _moveTo = net.moveTo.bind(net);
-    net.fit = (opts) => {
-      const dur = getAnimDuration(opts);
-      if(dur > 0) markBusy(dur + 350);
-      return _fit(opts);
-    };
-    net.focus = (id, opts) => {
-      const dur = getAnimDuration(opts);
-      if(dur > 0) markBusy(dur + 350);
-      return _focus(id, opts);
-    };
-    net.moveTo = (opts) => {
-      const dur = getAnimDuration(opts);
-      if(dur > 0) markBusy(dur + 350);
-      return _moveTo(opts);
-    };
-    net.on('click', p => {
-      if(!p.nodes.length){
-        hideNodePop();
-        if(p.edges && p.edges.length === 1){
-          selectedNodeId=null;
-          currentNodeData=null;
-          nodeLoadSeq++;
-          if(isolatedNodeId) isolatedNodeId = null;
-          if(isolatedNodeId) isolatedNodeId = null;
-        if(typeof closeEntityRow === 'function') closeEntityRow();
-          applyView();
-          syncWorkspaceLayout();
-          return;
-        }
-        // 빈 캔버스 클릭: inspect 만 해제하고 검색(라벨/의미) 강조 선택은 유지(이슈4).
-        // vis 가 내부적으로 선택을 비우므로 그 뒤에 검색 선택을 다시 적용한다.
-        const hadNode = selectedNodeId !== null;
-        selectedNodeId=null;
-        currentNodeData=null;
-        selectedEdgeIds.clear();
-        contextPinned=false;
-        nodeLoadSeq++;
-        if(isolatedNodeId){
-          isolatedNodeId = null;
-        }
-        if(isolatedNodeId) isolatedNodeId = null;
-        if(typeof closeEntityRow === 'function') closeEntityRow();
-        if(hadNode) pushAppHistory({ centerView, pane: activePane || 'graph', modal: getActiveModalName(), nodeId: null });
-        applyView();
-        if(centerView === 'graph' && typeof renderGraphInsights === 'function') renderGraphInsights();
-        syncWorkspaceLayout();
-        if(highlightSet && highlightSet.size) setTimeout(restoreSelection, 0);
-        return;
-      }
-      const id=p.nodes[0], ev=p.event.srcEvent;
-      if(pathMode){ hideNodePop(); pickPathNode(id); return; }                // 경로 모드: 클릭으로 시작/끝 노드 지정
-      if(ev && (ev.ctrlKey||ev.metaKey) && canWrite()){ hideNodePop(); toggleSynth(id); } // owner만 종합 수집
-      else {
-        const isMobile = (compactMQ && compactMQ.matches) || (mobileMQ && mobileMQ.matches);
-        let px = null, py = null;
-        if(ev){
-          if(ev.clientX != null && ev.clientY != null){
-            px = ev.clientX; py = ev.clientY;
-          } else if(ev.changedTouches && ev.changedTouches[0]){
-            px = ev.changedTouches[0].clientX; py = ev.changedTouches[0].clientY;
-          } else if(ev.touches && ev.touches[0]){
-            px = ev.touches[0].clientX; py = ev.touches[0].clientY;
-          }
-        }
-        if(px == null || py == null){
-          try {
-            const netRect = netEl ? netEl.getBoundingClientRect() : { left: 0, top: 0 };
-            if(p.pointer && p.pointer.DOM){
-              px = p.pointer.DOM.x + netRect.left;
-              py = p.pointer.DOM.y + netRect.top;
-            } else {
-              const domPos = net.canvasToDOM(net.getPosition(id));
-              px = domPos.x + netRect.left;
-              py = domPos.y + netRect.top;
-            }
-          } catch(_) {}
-        }
-        if(px == null || py == null){
-          px = mouseXY.x; py = mouseXY.y;
-        }
-        if(isMobile){
-          // 모바일: 탭 시 마우스 롤오버 요약 팝업 표시 및 노드 선택
-          // 이미 팝업이 떠 있는 동일 노드를 다시 탭하면 상세 서랍을 열어준다
-          const clickedObj = allNodes && allNodes.get(id);
-          if(clickedObj && clickedObj.isRemote){
-            hideNodePop();
-            selectedNodeId=id;
-            openCrossLayerCard({ node: clickedObj, bridges: bridgeByNodeId.get(id) || [] });
-          } else if(selectedNodeId === id && nodepop && nodepop.style.display !== 'none'){
-            hideNodePop();
-            openDetailPane();
-          } else {
-            selectedNodeId=id;
-            loadNode(id, false);
-            showNodePop(id, px, py);
-          }
-        } else {
-          hideNodePop();
-          selectedNodeId=id;
-          const clickedObj = allNodes && allNodes.get(id);
-          if(clickedObj && clickedObj.isRemote){
-            openCrossLayerCard({ node: clickedObj, bridges: bridgeByNodeId.get(id) || [] });
-          } else {
-            loadNode(id, true);
-            openDetailPane();
-          }
-        }
-      }
-    });
-    // hover → NODE_POP_DELAY_MS 뒤 마우스 위치에 작은 요약 팝업(우측 패널은 안 건드림 — 난잡함 해소, 사용자 요구).
-    // 우측 패널은 클릭(inspect)일 때만 바뀐다 → hover 가 패널/선택을 흔들지 않아 복원 로직도 불필요.
-    net.on('hoverNode', p => {
-      const isMobile = (compactMQ && compactMQ.matches) || (mobileMQ && mobileMQ.matches);
-      if(isMobile) return;
-      applyHoverHighlight(p.node);
-      clearTimeout(hoverTimer);
-      if(!canShowNodePop(p.node)) return;
-      hoverTimer=setTimeout(()=>showNodePop(p.node), NODE_POP_DELAY_MS);
-    });
-    net.on('blurNode', () => {
-      const isMobile = (compactMQ && compactMQ.matches) || (mobileMQ && mobileMQ.matches);
-      if(!isMobile){
-        clearHoverHighlight();
-        hideNodePop();
-      }
-    });
-    net.on('hold', () => {
-      const isMobile = (compactMQ && compactMQ.matches) || (mobileMQ && mobileMQ.matches);
-      if(!isMobile){
-        clearHoverHighlight();
-        hideNodePop();
-      }
-    });
-    net.on('dragStart', () => {
-      clearHoverHighlight();
-      hideNodePop();
-    });   // 드래그/줌 중엔 팝업 숨김(커서를 따라다니지 않게)
-    net.on('selectEdge', p=>{
-      selectedEdgeIds=new Set(p.edges||[]);
-      applyView();
-      if(p && Array.isArray(p.edges) && p.edges.length === 1){
-        const eid = p.edges[0];
-        if(bridgeByEdgeId.has(eid)){
-          openCrossLayerCard({ bridge: bridgeByEdgeId.get(eid) });
-        } else {
-          const edgeObj = allEdges && allEdges.get(eid);
-          if(edgeObj && !edgeObj.isBridge && !edgeObj.isRemoteEdge){
-            openEdgeProofCard(edgeObj);
-          }
-        }
-      }
-    });
-    net.on('deselectEdge', ()=>{ selectedEdgeIds.clear(); applyView(); });
-    let zoomDebounceTimer = null;
-    net.on('zoom', ()=>{
-      hideNodePop();
-      if(!netBusy){
-        rememberGraphCamera();
-        clearTimeout(zoomDebounceTimer);
-        zoomDebounceTimer = setTimeout(()=>{
-          if(!net) return;
-          const scale = net.getScale();
-          const show = scale >= 1.2;
-          const tier = scale >= 1.0 ? 2 : (scale >= 0.4 ? 1 : 0);
-          if(show !== edgeLabelsByZoom || tier !== lastZoomTier){
-            edgeLabelsByZoom = show;
-            lastZoomTier = tier;
-            applyView();
-          }
-        }, 120);
-      }
-    });
-  }
-  applyView();
-  if(centerView === 'graph' && !selectedNodeId && typeof renderGraphInsights === 'function'){
-    renderGraphInsights();
-  } else if(centerView === 'reader' && activeDoc && !selectedNodeId){
-    if(curReaderDocData && curReaderDocData.id===activeDoc){
+  ensureLayer25DControls();
+  ensureInferredFilterBar();
+  configureWorkspaceGraph();
+  const deeplinkNodeId = (OPEN_ITEM.kind === 'entity' && OPEN_ITEM.id) ? OPEN_ITEM.id : (INITIAL_ROUTE.nodeId || null);
+
+  graphInitPromise = wg.init({ deeplinkNodeId }).then(() => {
+    graphInitialized = true;
+    lastGraphRefreshAt = Date.now();
+    syncGraphChromeFromController();
+    applyTouchMode();
+    requestAnimationFrame(()=>{ relayout(); setTimeout(relayout, 300); });
+
+    if(centerView === 'graph' && !selectedNodeId && typeof renderGraphInsights === 'function'){
+      renderGraphInsights();
+    } else if(centerView === 'reader' && activeDoc && !selectedNodeId){
+      if(curReaderDocData && curReaderDocData.id===activeDoc){
+        skipDocPanelMissingGraphRefresh = true;
+        try{ renderDocPanel(curReaderDocData); }finally{ skipDocPanelMissingGraphRefresh = false; }
+      } else loadDocPanel(activeDoc);
+    } else if(centerView === 'reader' && curDocPanelData && activeDocCtxTab === 'links'){
       skipDocPanelMissingGraphRefresh = true;
-      try{ renderDocPanel(curReaderDocData); }finally{ skipDocPanelMissingGraphRefresh = false; }
-    } else loadDocPanel(activeDoc);
-  } else if(centerView === 'reader' && curDocPanelData && activeDocCtxTab === 'links'){
-    skipDocPanelMissingGraphRefresh = true;
-    try{ renderDocPanel(curDocPanelData); }finally{ skipDocPanelMissingGraphRefresh = false; }
-  }
-  // The entity address (/entity/{token}) opens the graph with its entity selected, one time.
-  if(OPEN_ITEM.kind === 'entity' && !openItemDone){
-    openItemDone = true;
-    if(allNodes && allNodes.get(OPEN_ITEM.id)) focusNode(OPEN_ITEM.id, false);
-  } else if(INITIAL_ROUTE.nodeId && !openItemDone){
-    openItemDone = true;
-    if(centerView === 'graph' && !selectedNodeId && allNodes && allNodes.get(INITIAL_ROUTE.nodeId)){
-      loadNode(INITIAL_ROUTE.nodeId, true, true, false);
-      if(typeof focusOnNode === 'function') focusOnNode(INITIAL_ROUTE.nodeId);
+      try{ renderDocPanel(curDocPanelData); }finally{ skipDocPanelMissingGraphRefresh = false; }
     }
-  }
-  if(onComplete) onComplete();
-}).catch(err => {
-  console.warn('graph load error:', err);
-  const st=document.getElementById('stat');
-  if(st && st.textContent === tr('ws.list.loading')) st.textContent=tr("ws.graph.ready");
-  if(onComplete) onComplete();
-}).finally(() => {
-  graphInitPromise = null;
-  if(refreshGraphQueued && !graphSuspended){
-    refreshGraphQueued = false;
-    refreshGraph({ force: true });
-  }
-});
+
+    if(OPEN_ITEM.kind === 'entity' && !openItemDone){
+      openItemDone = true;
+      if(wg.getNodeById(OPEN_ITEM.id)) focusNode(OPEN_ITEM.id, false);
+    } else if(INITIAL_ROUTE.nodeId && !openItemDone){
+      openItemDone = true;
+      if(centerView === 'graph' && !selectedNodeId && wg.getNodeById(INITIAL_ROUTE.nodeId)){
+        loadNode(INITIAL_ROUTE.nodeId, true, true, false);
+        focusOnNode(INITIAL_ROUTE.nodeId);
+      }
+    }
+    if(onComplete) onComplete();
+  }).catch(err => {
+    console.warn('graph load error:', err);
+    const st=document.getElementById('stat');
+    if(st && st.textContent === tr('ws.list.loading')) st.textContent=tr("ws.graph.ready");
+    if(onComplete) onComplete();
+  }).finally(() => {
+    graphInitPromise = null;
+    if(refreshGraphQueued && !graphSuspended){
+      refreshGraphQueued = false;
+      refreshGraph({ force: true });
+    }
+  });
 }
 
 function suspendGraphForIngest(){
@@ -2142,9 +1800,6 @@ function suspendGraphForIngest(){
   netBusy = true;
   lastGraphRefreshAt = 0;
   lastDocPanelGraphRefreshId = null;
-  if(net){
-    try { net.stopSimulation(); } catch(_) {}
-  }
   const netwrap = document.getElementById('netwrap');
   if(netwrap) netwrap.style.display = 'none';
 }
@@ -2155,10 +1810,10 @@ function resumeGraphAfterIngest(){
   netBusy = false;
   const netwrap = document.getElementById('netwrap');
   if(netwrap) netwrap.style.display = '';
-  if(!graphInitialized || !net){
+  const wg = WG();
+  if(!graphInitialized || !wg || !wg.isInitialized()){
     initGraph();
   } else {
-    try { net.startSimulation(); } catch(_) {}
     refreshGraph();
   }
 }
@@ -2216,26 +1871,18 @@ if(isThemeWorkspace()){
   });
 }
 
-// 검색 강조(highlightSet)와 inspect(selectedNodeId)를 vis 시각 선택으로 복원.
-// hover/blur·빈클릭으로 vis 가 선택을 비워도 검색 결과 선택이 사라지지 않게 한다(이슈4).
-function restoreSelection(){
-  if(!net) return;
-  let ids = highlightSet ? [...highlightSet] : [];
-  if(selectedNodeId && !ids.includes(selectedNodeId)) ids = ids.concat(selectedNodeId);
-  if(ids.length) net.selectNodes(ids); else net.unselectAll();
-}
-// 검색·inspect 모두 해제(ESC / 검색창 비우기). synthSet(종합 수집)은 보존.
 function clearSelections(){
   highlightSet=null; selectedNodeId=null; currentNodeData=null;
   selectedEdgeIds.clear();
   contextPinned = false;
   nodeLoadSeq++;
-  if(isolatedNodeId){
-    isolatedNodeId = null;
-  }
   const q=document.getElementById('q'); if(q) q.value='';
-  if(net) net.unselectAll();
-  unclusterEdges();   // 검색으로 뭉치게 한 임시 spring 엣지 제거 → 물리가 원래대로
+  const wg = WG();
+  if(wg){
+    wg.setSearchMatches('', null);
+    wg.setSelectedNode(null);
+    wg.setSelectedEdges([]);
+  }
   if(centerView === 'graph'){
     if(typeof renderGraphInsights === 'function') renderGraphInsights();
   } else if(centerView === 'reader' && (activeDoc || (typeof curReaderDoc !== 'undefined' && curReaderDoc))){
@@ -2243,7 +1890,6 @@ function clearSelections(){
   } else if(panel){
     panel.innerHTML = defaultHint();
   }
-  applyView();
   syncWorkspaceLayout();
 }
 document.addEventListener('keydown', e=>{
@@ -2357,48 +2003,12 @@ window.addEventListener('click', function(e){
 });
 
 function focusOnNode(id){
-  if(!net || !allNodes) return;
+  const wg = WG();
+  if(!wg || !id) return;
   requestAnimationFrame(()=>{
-    try{
-      const neighbors = (typeof net.getConnectedNodes === 'function') ? net.getConnectedNodes(id) : [];
-      const focusIds = [id, ...(Array.isArray(neighbors) ? neighbors : [])].filter(nid => {
-        const node = allNodes.get(nid);
-        return node && !node.hidden;
-      });
-      cameraToNodes(focusIds);
-    }catch(_){}
+    wg.focusNodeCamera(id, 1.25);
   });
 }
-
-function toggleNodeIsolation(id){
-  if(isolatedNodeId === id){
-    isolatedNodeId = null;
-  } else {
-    isolatedNodeId = id;
-    selectedNodeId = id;
-  }
-  applyView();
-  if(isolatedNodeId){
-    focusOnNode(isolatedNodeId);
-  } else {
-    resetGraphCamera();
-  }
-  if(currentNodeData && currentNodeData.id === id){
-    renderPanel(currentNodeData);
-  }
-}
-
-function clearNodeIsolation(){
-  if(!isolatedNodeId) return;
-  isolatedNodeId = null;
-  applyView();
-  resetGraphCamera();
-  if(currentNodeData){
-    renderPanel(currentNodeData);
-  }
-}
-window.toggleNodeIsolation = toggleNodeIsolation;
-window.clearNodeIsolation = clearNodeIsolation;
 
 function currentWorldviewKbRef(detail){
   if(detail && detail.kb_number) return String(detail.kb_number);
@@ -2474,16 +2084,16 @@ function loadNode(id, hidePop=true, focusCamera=true, pushHist=true){
   if((compactMQ.matches || mobileMQ.matches) && !drawerOpen && !detailOpen && !docDrawerOpen){
     openDrawer(true);
   }
-  if(net) net.selectNodes([id]);   // 클릭 inspect — hover 는 더 이상 패널을 안 쓴다(팝업으로 분리)
-  openEntityRow(id);               // The entity list opens the row of this node before applyView(), thus applyView() does not render the list again. The row uses the response of the request below.
-  applyView();                     // 선택 노드 주변 엣지만 강조하고 관계 라벨을 펼친다
+  const wg = WG();
+  if(wg) wg.setSelectedNode(id);
+  openEntityRow(id);
   if(focusCamera) focusOnNode(id);
   if(typeof drawHomeMiniMap === 'function' && centerView === 'home') drawHomeMiniMap();
   // Only the response of the last request is used. A late response for an earlier node must not replace the panel.
   const seq = ++nodeLoadSeq;
-  const nodeObj = (allNodes && typeof allNodes.get === 'function') ? allNodes.get(id) : null;
-  const themeKbNum = isThemeWorkspace() ? String((nodeObj && nodeObj.kb_number) || '') : '';
-  const themeKbLabel = isThemeWorkspace() ? String((nodeObj && nodeObj.kb_label) || '') : '';
+  const nodeObj = wg ? wg.getNodeById(id) : null;
+  const themeKbNum = isThemeWorkspace() ? String((nodeObj && (nodeObj.kbNumber || nodeObj.kb_number)) || '') : '';
+  const themeKbLabel = isThemeWorkspace() ? String((nodeObj && (nodeObj.kbLabel || nodeObj.kb_label)) || '') : '';
   if(isThemeWorkspace() && !themeKbNum){
     currentNodeData = null;
     panel.innerHTML = '<p class=hint>' + tr("ws.node.not_found") + '</p>';
@@ -2599,7 +2209,8 @@ window.showNodeInList = showNodeInList;
 function renderPanel(d){
   if(!d || d.error){ currentNodeData = null; panel.innerHTML='<p class=hint>' + tr("ws.node.not_found") + '</p>'; return; }
   currentNodeData = d;
-  const inSet = synthSet.has(d.id);
+  const wg = WG();
+  const inTrail = wg ? wg.getTrailIds().includes(d.id) : false;
   // Provide a back link to document context when a document is open in reader view.
   const returnDocId = (centerView === 'reader') ? ((typeof curReaderDoc !== 'undefined' && curReaderDoc) || activeDoc) : null;
   const showBackLink = Boolean(returnDocId);
@@ -2610,13 +2221,10 @@ function renderPanel(d){
   // The node header (name, type, action buttons) stays in view while the panel scrolls.
   h+='<div class="nodehead">';
   h+='<h2>'+esc(d.name)+' <small>'+esc(d.type)+(d.provisional?' <span data-icon="warning"></span>provisional':'')+'</small></h2>';
-  const isIsolated = (isolatedNodeId === d.id);
-  const isoBtn = '<button type="button" class="sec node-isolate-btn '+(isIsolated?'active':'')+'" onclick="toggleNodeIsolation('+jsArg(d.id)+')" title="' + tr("ws.node.isolate_title") + '">'+(isIsolated?tr("ws.node.isolate_off"):'<span data-icon="search"></span> ' + tr("ws.node.isolate_on"))+'</button>';
   h+='<div class="node-actions-bar">';
   if(d.worldview === 'real' && d.wikidata_qid){
     h+='<button type="button" class="sec" id="node-wikidata-export-btn" data-wikidata-export="' + esc(d.id) + '" data-wikidata-qid="' + esc(d.wikidata_qid) + '" title="' + esc(tr("worldview.unit.wikidata_export_title")) + '"><span data-icon="external"></span> ' + esc(tr("worldview.unit.wikidata_export")) + '</button>';
   }
-  h+=isoBtn;
   // The address of the entity (/entity/{token}): copy it, and in a knowledge base that is not public, set link access.
   if(d.address && d.address.path){
     h+='<button type="button" class="sec" id="node-copy-link-btn" data-entity-path="' + esc(d.address.path) + '" onclick="copyEntityLink(this)" title="' + tr("ws.node.copy_link_title") + '"><span data-icon="link"></span> ' + tr("ws.node.copy_link") + '</button>';
@@ -2625,7 +2233,7 @@ function renderPanel(d){
     }
   }
   if(canWrite() && !isThemeWorkspace()){
-    h+='<button class="sec" onclick="addToSynth('+jsArg(d.id)+')">'+(inSet?tr("ws.node.in_synth"):'<span data-icon="plus"></span> ' + tr("ws.node.add_synth"))+'</button>';
+    h+='<button type="button" class="sec" onclick="addToSynth('+jsArg(d.id)+')">'+(inTrail?tr("ws.trail.in_trail"):'<span data-icon="plus"></span> ' + tr("ws.trail.add"))+'</button>';
   }
   if(canMaintain() && d.aliases && d.aliases.length){
     h+='<div class="node-manage-dropdown">';
@@ -2658,14 +2266,18 @@ function renderPanel(d){
     'onkeydown="if(event.key===\'Enter\')doResearch()"/>'+
     '<button onclick="doResearch()">' + tr("ws.research.run") + '</button></div>'+
     '<p class=al>' + tr("ws.research.hint") + '</p>';
-  // Source documents: the newest is first. Each row shows the title only; a click on the title shows the summary.
+  // Source documents: trail-shared docs prioritized, then newest first.
   const srcDocs = (d.documents||[]).slice().sort((x, y) => (y.fetched_at||0) - (x.fetched_at||0));
   if(srcDocs.length){
     h+='<h3>'+tr('ws.node.source_docs', { count: srcDocs.length })+'</h3>';
     if(srcDocs.length > LIST_PAGE) h+='<input id="srcfilter" class="srcfilter" type="search" placeholder="' + tr("ws.node.src_filter_placeholder") + '" aria-label="' + tr("ws.node.src_filter") + '" autocomplete="off"/>';
     h+='<div id="srclist" class="srclist" role="list"></div>';
   }
-  const nodeBridges = (Array.isArray(d.bridges) && d.bridges.length) ? d.bridges : (bridgeByNodeId.get(d.id) || []);
+  const mNode = wg ? wg.getNodeById(d.id) : null;
+  const mBridges = (wg && mNode && Array.isArray(mNode.bridgeIndices))
+    ? mNode.bridgeIndices.map(bi => wg.getBridges()[bi]).filter(Boolean)
+    : [];
+  const nodeBridges = (Array.isArray(d.bridges) && d.bridges.length) ? d.bridges : mBridges;
   if(nodeBridges.length){
     h += '<h3>' + esc(tr('ws.graph.cross_layer_bridges')) + '</h3>';
     for(const b of nodeBridges){
@@ -2674,6 +2286,9 @@ function renderPanel(d){
   }
   panel.innerHTML=h;
   mountSourceList(srcDocs);
+  if(wg && typeof wg.renderNodeGuideInto === 'function'){
+    wg.renderNodeGuideInto(panel, d);
+  }
   if(typeof window.gtag === 'function' && d && d.id){
     try{
       window.gtag('event', 'select_content', {
@@ -2704,9 +2319,8 @@ async function promoteEntityAlias(entityId, chosenAlias){
       return;
     }
     const updated = await r.json();
-    if(typeof allNodes !== 'undefined' && allNodes && allNodes.update){
-      allNodes.update({id: entityId, label: updated.name});
-    }
+    const wg = WG();
+    if(wg) wg.updateNodeLabel(entityId, updated.name);
     renderPanel(updated);
   }catch(e){
     alert(tr("ws.common.request_error") + ' ' + e);
@@ -3772,57 +3386,22 @@ function refreshGraph(opts){
     return graphInitPromise;
   }
   if(refreshGraphInFlight){
-    if(force && (Date.now() - refreshGraphStartedAt) >= 50) refreshGraphQueued = true;
+    if(force) refreshGraphQueued = true;
     return refreshGraphInFlight;
   }
   if(!force && (Date.now() - lastGraphRefreshAt) < REFRESH_COOLDOWN_MS){
     return Promise.resolve();
   }
+  const wg = WG();
+  if(!wg) return Promise.resolve();
   refreshGraphStartedAt = Date.now();
   const seq = ++refreshGraphSeq;
-  // fetch('graph')
-  const p = fetchGraphPayload().then(rawPayload=>{
-    if(seq !== refreshGraphSeq) return;
+  configureWorkspaceGraph();
+  const p = wg.reload({ resetCamera: false, resetPolicy: false }).then(() => {
+    if(seq !== refreshGraphSeq || graphSuspended) return;
     lastGraphRefreshAt = Date.now();
-    const d = normalizeGraphPayload(rawPayload);
-    syncAuto25DState(d);
-    if(net){
-      net.setOptions({ renderer: { elevationMode: layerMode25D, layerVisibility: Object.assign({}, layerVisibility), layerFocus: activeLayerFocusZ } });
-    }
-    if(graphSuspended) return;
-    if(d && d.nodes && d.edges) applyTopologicalStructure(d.nodes, d.edges);
-    const changed=[], added=[];
-    d.nodes.forEach(n=>{
-      const r = nodeRadius(n.degree), fs = nodeFontSize(n.degree);
-      if(allNodes && allNodes.get(n.id))
-        changed.push({id:n.id, degree:n.degree, size:r, font:{size:fs}, sources:n.sources, obs:n.obs, created_at:n.created_at, kb_number:n.kb_number||'', kb_label:n.kb_label||'', kb_url:n.kb_url||'', layerZ:n.layerZ||0, layerKey:n.layerKey||null, isRemote:!!n.isRemote, isRemoteAnchor:!!n.isRemoteAnchor, worldview:n.worldview||null, unitWorldview:n.unitWorldview||null, mixed:!!n.mixed, themeLabel:n.themeLabel||'', themeNumber:n.themeNumber||'', kbNumber:n.kbNumber||'', kbLabel:n.kbLabel||'', entityId:n.entityId||n.id, ...(n.physics===false?{orbit:n.orbit||null,physics:false}:{orbit:null,physics:true})});
-      else if(allNodes)
-        added.push({...n, size:r, font:{size:fs}});
-    });
-    if(allNodes && changed.length) allNodes.update(changed);
-    if(allNodes && added.length) allNodes.add(added);
-    if(allNodes){
-      const freshNodeIds = new Set(d.nodes.map(n => n.id));
-      const staleNodeIds = allNodes.getIds().filter(id => id !== clusterAnchor && !freshNodeIds.has(id));
-      if(staleNodeIds.length) allNodes.remove(staleNodeIds);
-      if(selectedNodeId && !freshNodeIds.has(selectedNodeId)) selectedNodeId = null;
-    }
-    if(allEdges){
-      d.edges.forEach(e=>{
-        if(!allEdges.get(e.id)) allEdges.add(e);
-        else if(e.isBridge) allEdges.update({id:e.id, bridgeMeta:e.bridgeMeta});
-        else if(!e.isRemoteEdge) allEdges.update({id:e.id, provisional:e.provisional, inferred:e.inferred, origin:e.origin, rule_id:e.rule_id, valid_from:e.valid_from, valid_to:e.valid_to, contradiction_group_id:e.contradiction_group_id, sources:e.sources, title:e.title});
-      });
-      const freshEdgeIds = new Set(d.edges.map(e => e.id));
-      const staleEdgeIds = allEdges.getIds().filter(id => !(Array.isArray(clusterEdges) && clusterEdges.includes(id)) && !freshEdgeIds.has(id));
-      if(staleEdgeIds.length) allEdges.remove(staleEdgeIds);
-    }
-    homeMiniCacheKey = '';
-    const fslider = document.getElementById('fslider');
-    if(fslider && d.stats) fslider.max = d.stats.max_degree;
-    updateDegPresets();
-    renderLayerStackLegend();
-    applyView();
+    if(selectedNodeId && !wg.getNodeById(selectedNodeId)) selectedNodeId = null;
+    syncGraphChromeFromController();
     if(centerView === 'graph' && !selectedNodeId && typeof renderGraphInsights === 'function'){
       renderGraphInsights();
     } else if(centerView === 'home' && typeof renderHomeMap === 'function'){
@@ -3841,7 +3420,6 @@ function refreshGraph(opts){
     }
   });
   refreshGraphInFlight = p;
-  // fetch('documents'): only the first page and the pinned and hidden lists. The pages that the user loaded stay.
   refreshDocs(opts);
   return p;
 }
@@ -4038,97 +3616,19 @@ function renderLegend(){
 }
 function toggleRel(i){
   const t=allRelTypes[i]; if(t===undefined) return;
-  if(!relFilter){ relFilter=new Set([t]); }            // 첫 클릭(진입): 찍은 관계만 표시
-  else if(relFilter.has(t)){ relFilter.delete(t);      // 켜진 것 다시 끄기
-    if(relFilter.size===0) relFilter=null; }           // 다 끄면 전체로 복귀(빈 화면 방지)
-  else { relFilter.add(t);                             // 다른 관계도 추가로 보기(누적)
-    if(relFilter.size===allRelTypes.length) relFilter=null; }  // 전부 켜지면 필터 해제(=전체)
-  renderLegend(); applyView();
+  if(!relFilter){ relFilter=new Set([t]); }
+  else if(relFilter.has(t)){ relFilter.delete(t);
+    if(relFilter.size===0) relFilter=null; }
+  else { relFilter.add(t);
+    if(relFilter.size===allRelTypes.length) relFilter=null; }
+  renderLegend();
+  const wg = WG();
+  if(wg) wg.setRelFilter(relFilter);
 }
-function nodeLabel(id){ const n=allNodes&&allNodes.get(id); return n?n.label:id; }
-
-// 그래프 엔진의 월드 반경(px). 화면 반경은 확대율^0.6 로 완만히 커져, 축소 시엔 Shopify 식의
-// 촘촘한 점 성운이 되고 확대하면 개별 노드가 또렷해진다.
-function nodeRadius(deg){
-  const d = deg || 0;
-  if(d <= 1) return 3;
-  if(d === 2) return 3.5;
-  return Math.min(9, Math.round((3.5 + Math.sqrt(d) * 0.55) * 10) / 10);
-}
-
-function nodeFontSize(deg){
-  const d = deg || 0;
-  if(d <= 1) return 11;
-  if(d === 2) return 12;
-  if(d >= 8) return Math.min(18, Math.round(12 + Math.log2(d + 1) * 1.3));
-  return Math.min(15, Math.round(11 + Math.log2(d + 1)));
-}
-
-function applyTopologicalStructure(nodes, edges){
-  if(!Array.isArray(nodes)) return;
-  const primaryNodes = nodes.filter(n => !n.isRemote);
-  const primaryIdSet = new Set(primaryNodes.map(n => n.id));
-  const degMap = new Map();
-  const adj = new Map();
-  primaryNodes.forEach(n => {
-    degMap.set(n.id, n.degree || 0);
-    adj.set(n.id, new Set());
-  });
-  (edges || []).forEach(e => {
-    if(!e.isBridge && !e.isRemoteEdge && primaryIdSet.has(e.from) && primaryIdSet.has(e.to)){
-      adj.get(e.from).add(e.to);
-      adj.get(e.to).add(e.from);
-    }
-  });
-
-  const isolatedNodes = [];
-  const dyadPairs = [];
-  const visitedDyads = new Set();
-
-  primaryNodes.forEach(n => {
-    const deg = degMap.get(n.id) || 0;
-    if(deg === 0){
-      isolatedNodes.push(n);
-    } else if(deg === 1){
-      const neighbors = [...(adj.get(n.id) || [])];
-      if(neighbors.length === 1){
-        const partnerId = neighbors[0];
-        const partnerDeg = degMap.get(partnerId) || 0;
-        if(partnerDeg === 1 && !visitedDyads.has(n.id) && !visitedDyads.has(partnerId)){
-          visitedDyads.add(n.id);
-          visitedDyads.add(partnerId);
-          dyadPairs.push([n.id, partnerId]);
-        }
-      }
-    }
-  });
-
-  isolatedNodes.sort((a, b) => {
-    const gA = a.group || '', gB = b.group || '';
-    if(gA !== gB) return gA.localeCompare(gB);
-    return (a.label || '').localeCompare(b.label || '');
-  });
-
-  // 고립·2노드 쌍은 물리에서 빼고 별 무리 바깥 궤도에 둔다. 앱은 띠(0: 2노드 쌍, 1: 고립)와 순서만
-  // 정하고, 반경은 엔진이 실제 별 무리 경계에 맞춰 잡는다(필터로 무리가 줄면 궤도도 따라 줄어든다).
-  isolatedNodes.forEach((n, idx) => {
-    n.orbit = { band: 1, index: idx };
-    n.physics = false;
-  });
-
-  const nodeById = new Map(nodes.map(n => [n.id, n]));
-  dyadPairs.forEach(([idA, idB], idx) => {
-    const nA = nodeById.get(idA);
-    const nB = nodeById.get(idB);
-    if(nA){
-      nA.orbit = { band: 0, index: idx, side: -1 };
-      nA.physics = false;
-    }
-    if(nB){
-      nB.orbit = { band: 0, index: idx, side: 1 };
-      nB.physics = false;
-    }
-  });
+function nodeLabel(id){
+  const wg = WG();
+  const n = wg ? wg.getNodeById(id) : null;
+  return n ? n.label : id;
 }
 
 function updateDegPresets(){
@@ -4146,299 +3646,37 @@ function setDeg(v){
   const fm = document.getElementById('fmin');
   if(fm) fm.textContent = v;
   updateDegPresets();
-  applyView();
-}
-// 노드/엣지 개수가 늘수록 클릭마다 체감 지연이 커지던 원인: 아래 두 루프가 예전엔
-// DataSet.update() 를 노드/엣지마다 하나씩(수백~천 회) 개별 호출했다 — vis DataSet 은
-// update 호출마다 change 이벤트를 쏘고 Network 가 그때마다 리드로우를 예약해, 그래프가
-// 자랄수록(현재 엔티티 500+·관계 500+, 매일 증가) 선형으로 느려졌다. update() 는 배열을
-// 통째로 넘기면 이벤트/리드로우가 1회로 묶인다 — 계산은 그대로 하되 실제 반영만 모아서
-// 한 번에 한다(문서 선택·검색·필터·degree 슬라이더 전부 이 함수를 타므로 공통 개선).
-// The filter state that applyView() and the entity list share: the path mode and the isolation set.
-function nodeViewContext(){
-  let isolatedSet = null;
-  if(isolatedNodeId && net && typeof net.getConnectedNodes === 'function'){
-    try{
-      const rawConn = net.getConnectedNodes(isolatedNodeId);
-      isolatedSet = new Set(Array.isArray(rawConn) ? rawConn : []);
-      isolatedSet.add(isolatedNodeId);
-    }catch(_){
-      isolatedSet = new Set([isolatedNodeId]);
-    }
-  }
-  return {pathActive: !!(pathNodes && pathNodes.size), isolatedSet: isolatedSet};
-}
-// True when the graph hides this node: it is not in the isolation set, or its degree is below the #degctl threshold.
-function isNodeHiddenByView(n, ctx){
-  if(n.isRemote){
-    if(!layerMode25D) return true;
-    if(n.layerKey && layerVisibility[n.layerKey] === false) return true;
-    return false;
-  }
-  if(ctx.isolatedSet) return !ctx.isolatedSet.has(n.id);
-  return n.degree < curMinDeg;
-}
-// True when the emphasis filters (path, selected document, search) include this node. The graph dims a node that does not match.
-function isNodeMatchedByView(n, ctx){
-  if(n.isRemote) return true;
-  if(ctx.pathActive) return pathNodes.has(n.id);   // 경로 모드: 경로 노드만 강조(다른 필터보다 우선)
-  let match = true;
-  if(activeDoc) match = match && (n.sources||[]).includes(activeDoc);
-  if(highlightSet) match = match && highlightSet.has(n.id);  // 검색(라벨/의미) 강조 집합
-  return match;
-}
-// One predicate for the graph and the entity list: the graph shows this node and no filter dims it.
-function isNodeListed(n, ctx){
-  if(n.isRemote) return false;
-  if(typeof n.id==='string' && n.id.indexOf('cl_')===0) return false;
-  ctx = ctx || nodeViewContext();
-  return !isNodeHiddenByView(n, ctx) && isNodeMatchedByView(n, ctx);
-}
-function applyView(){
-  if(!allNodes) return;
-  let shown=0, emph=0;
-  const th=T();
-  const netBg=(typeof getComputedStyle==='function'?getComputedStyle(document.documentElement).getPropertyValue('--net-bg').trim():'')||'#ffffff';
-  const viewCtx = nodeViewContext();
-  const pathActive = viewCtx.pathActive, isolatedSet = viewCtx.isolatedSet;
-  const hasFilter = activeDoc || highlightSet || pathActive;
-
-  let selectedNeighbors = null;
-  if(selectedNodeId && net && typeof net.getConnectedNodes === 'function'){
-    try{
-      const rawN = net.getConnectedNodes(selectedNodeId);
-      selectedNeighbors = new Set(Array.isArray(rawN) ? rawN : []);
-      selectedNeighbors.add(selectedNodeId);
-    }catch(_){
-      selectedNeighbors = new Set([selectedNodeId]);
-    }
-  }
-
-  const nodeUpdates=[], matchedNodes=new Set();
-  allNodes.forEach(n=>{
-    if(typeof n.id==='string' && n.id.indexOf('cl_')===0) return;  // 검색 중앙 앵커는 안 건드림(숨김 유지)
-    if(isNodeHiddenByView(n, viewCtx)){ nodeUpdates.push({id:n.id, hidden:true}); return; }
-    if(n.isRemote){
-      const rc = TYPE_COLORS[n.group]||'#8b949e';
-      const rRad = nodeRadius(n.degree);
-      const rFs = nodeFontSize(n.degree);
-      nodeUpdates.push({id:n.id, hidden:false, size:rRad, opacity:0.65, borderWidth: selectedNodeId===n.id?2:1, font:{size:rFs, color:th.nodeFont}, color:{background:rc, border:selectedNodeId===n.id?th.lit:th.nodeBorder, highlight:{background:rc, border:th.lit}, hover:{background:rc, border:th.lit}}});
-      return;
-    }
-    const match = isNodeMatchedByView(n, viewCtx);
-    // 강조(문서 선택·검색·경로) 매치 노드는 흰 굵은 테두리 — dim 만으론 안 띄어서(피드백).
-    // 노드별 color 가 group 색을 덮으므로 background/highlight 를 같이 명시해 유지한다.
-    const lit = (hasFilter && match) || (selectedNodeId && n.id === selectedNodeId);
-    const isNeighbor = selectedNeighbors && selectedNeighbors.has(n.id);
-    const isLandmark = (n.degree >= 8);
-    const c = TYPE_COLORS[n.group]||'#8b949e';
-    if(match) matchedNodes.add(n.id);
-    const r = nodeRadius(n.degree);
-    const fs = nodeFontSize(n.degree);
-
-    let nodeOpacity = 1;
-    let nodeBorderWidth = 1;
-    let nodeBorderColor = th.nodeBorder;
-    let nodeFs = fs;
-
-    if(selectedNodeId && selectedNeighbors){
-      if(n.id === selectedNodeId){
-        nodeOpacity = 1;
-        nodeBorderWidth = 3;
-        nodeBorderColor = th.lit;
-        nodeFs = Math.max(fs, 14);
-      } else if(isNeighbor){
-        nodeOpacity = 0.95;
-        nodeBorderWidth = 2;
-        nodeBorderColor = th.lit;
-        nodeFs = Math.max(fs, 12);
-      } else {
-        nodeOpacity = 0.12;
-        nodeBorderWidth = 1;
-        nodeBorderColor = th.nodeBorder;
-        nodeFs = 0;
-      }
-    } else if(hasFilter){
-      nodeOpacity = match ? 1 : DIM;
-      nodeBorderWidth = lit ? 3 : 1;
-      nodeBorderColor = lit ? th.lit : th.nodeBorder;
-      nodeFs = match ? fs : 0;
-    } else {
-      nodeOpacity = 1;
-      nodeBorderWidth = 1;
-      nodeBorderColor = th.nodeBorder;
-      nodeFs = isLandmark ? Math.max(fs, 14) : fs;
-    }
-
-    nodeUpdates.push({id:n.id, hidden:false, size:r,
-      font:{size:nodeFs, color:th.nodeFont},
-      opacity: nodeOpacity, borderWidth: lit?3:1,
-      color:{background:c, border: nodeBorderColor,
-             highlight:{background:c, border:th.lit},
-             hover:{background:c, border: lit?th.lit:th.nodeBorder}}});
-    shown++; if(match) emph++;
-  });
-  if(nodeUpdates.length) allNodes.update(nodeUpdates);  // 1회 배치(개별 호출 대신)
-
-  // 엣지 가시성은 방금 갱신된 노드 hidden 상태를 봐야 하므로 노드 배치 반영 뒤에 계산.
-  // 줌 레벨 기반 엣지 Level of Detail (LOD)
-  const idle = idleEdgeStyle(net ? net.getScale() : 0.1);
-  const defaultEdgeOpacity = idle.opacity;
-  const defaultEdgeWidth = idle.width;
-  const protoColor = cssToken('--proto', '#7c3aed');
-
-  const edgeUpdates=[];
-  allEdges.forEach(e=>{
-    if(typeof e.id==='string' && e.id.indexOf('cl_')===0) return;  // 임시 클러스터 spring 엣지는 안 건드림(물리 유지)
-    const f=allNodes.get(e.from), t=allNodes.get(e.to);
-    let visible = !!(f && t && !f.hidden && !t.hidden);
-    if(e.isBridge || e.isRemoteEdge){
-      if(!layerMode25D) visible = false;
-      edgeUpdates.push({id:e.id, hidden: !visible});
-      return;
-    }
-    const isInferred = Boolean(e.inferred);
-    const ruleId = String(e.rule_id || '');
-    if(!showInferredEdges && isInferred) visible = false;
-    if(visible && inferredOriginFilter !== 'all'){
-      if(inferredOriginFilter === 'asserted'){
-        if(isInferred) visible = false;
-      } else if(inferredOriginFilter === 'symmetry'){
-        if(!isInferred || ruleId !== 'RULE_SYMMETRY') visible = false;
-      } else if(inferredOriginFilter === 'transitivity'){
-        if(!isInferred || (ruleId !== 'RULE_TRANSITIVE_2HOP' && ruleId !== 'RULE_TRANSITIVE_3HOP')) visible = false;
-      }
-    }
-    if(relFilter && !relFilter.has(e.label)) visible=false;       // 관계 타입 필터
-    const onPath = !!(pathEdges && pathEdges.has(e.id));          // 경로 엣지 강조
-    const incident = !!(selectedNodeId && (e.from===selectedNodeId || e.to===selectedNodeId));
-    const selected = selectedEdgeIds.has(e.id);
-    const contextEdge = !hasFilter || (matchedNodes.has(e.from) && matchedNodes.has(e.to));
-
-    let edgeOpacity = defaultEdgeOpacity;
-    let edgeWidth = defaultEdgeWidth;
-    let edgeColor = isInferred ? protoColor : th.edge;
-    let edgeHighlight = isInferred ? protoColor : th.edgeHi;
-    let edgeInherit = false;
-
-    if(onPath){
-      edgeOpacity = 1;
-      edgeWidth = 4;
-      edgeColor = th.lit;
-      edgeHighlight = th.lit;
-    } else if(selectedNodeId){
-      if(incident || selected){
-        edgeOpacity = 1;
-        edgeWidth = 2.5;
-        edgeColor = isInferred ? protoColor : th.lit;
-        edgeHighlight = isInferred ? protoColor : th.edgeHi;
-      } else {
-        edgeOpacity = 0.04;
-        edgeWidth = 0.5;
-        edgeColor = isInferred ? protoColor : th.edge;
-      }
-    } else if(hasFilter){
-      if(contextEdge){
-        edgeOpacity = 0.45;
-        edgeWidth = 1.2;
-        edgeColor = isInferred ? protoColor : th.edge;
-      } else {
-        edgeOpacity = 0.05;
-        edgeWidth = 0.5;
-        edgeColor = isInferred ? protoColor : th.edge;
-      }
-    } else {
-      edgeOpacity = isInferred ? Math.max(defaultEdgeOpacity, 0.55) : defaultEdgeOpacity;
-      edgeWidth = defaultEdgeWidth;
-      edgeColor = isInferred ? protoColor : th.edge;
-      edgeHighlight = isInferred ? protoColor : th.edgeHi;
-      edgeInherit = !isInferred;
-    }
-
-    const labelOn = onPath || incident || selected || edgeLabelsByZoom;
-    const edgeDashes = isInferred ? [6, 4] : (e.provisional ? true : false);
-    edgeUpdates.push({id:e.id, hidden: !visible, width:edgeWidth, dashes: edgeDashes, title: edgeHoverTitle(e),
-      color: {color:edgeColor, highlight:edgeHighlight, opacity:edgeOpacity, inherit:edgeInherit},
-      font:{size:labelOn?10:0,color:th.nodeFont,strokeWidth:3,
-        strokeColor:netBg}});
-  });
-  if(edgeUpdates.length) allEdges.update(edgeUpdates);  // 1회 배치
-  // The graph status is in span.graphstat: the document list hides it (it is not about the documents). A document status overwrites the span.
-  const primaryTotal = allNodes.get({filter: n => !n.isRemote && !(typeof n.id==='string' && n.id.indexOf('cl_')===0)}).length;
-  document.getElementById('stat').innerHTML = '<span class="graphstat">' +
-    tr('ws.graph.status_shown', { shown: shown, total: primaryTotal })
-    + (isolatedSet ? ' · <span data-icon="search"></span> ' + tr('ws.graph.status_isolated', { count: isolatedSet.size }) : '')
-    + (curMinDeg>0 && !isolatedSet ? ' · ' + tr('ws.graph.status_degree', { count: curMinDeg }) : '')
-    + (relFilter ? ' · ' + tr('ws.graph.status_relations', { shown: relFilter.size, total: allRelTypes.length }) : '')
-    + (pathActive ? ' · <span data-icon="link"></span>' + tr('ws.graph.status_path', { count: pathNodes.size }) : (hasFilter && !isolatedSet ? ' · ' + tr('ws.graph.status_emphasis', { count: emph }) : '')) + '</span>';
-  renderEntityList();
-  if(typeof renderHome === 'function' && centerView === 'home') renderHome();
+  const wg = WG();
+  if(wg) wg.setMinDeg(curMinDeg);
 }
 
-// --- 2노드 경로 하이라이트(전용 모드): 경로 → 시작/끝 노드 클릭 → 최단경로(BFS) 강조 ---
+function isNodeListed(n){
+  if(!n || n.isRemote) return false;
+  if(n.degree < curMinDeg) return false;
+  if(activeDoc && !(n.sources||[]).includes(activeDoc)) return false;
+  if(highlightSet && !highlightSet.has(n.id)) return false;
+  return true;
+}
+
 function togglePathMode(){
-  pathMode=!pathMode; pathPicks=[];
-  const b=document.getElementById('pathbtn'); if(b) b.classList.toggle('on', pathMode);
-  if(pathMode) showPathHint();
-  else { pathNodes=null; pathEdges=null; setGraphNotice(''); applyView(); panel.replaceChildren(); }
+  const wg = WG();
+  if(!wg) return;
+  const curLens = wg.getState().lens;
+  if(curLens === 'bridge'){
+    wg.setLens('map');
+    const b = document.getElementById('pathbtn');
+    if(b) b.classList.remove('on');
+  } else {
+    wg.setLens('bridge', { sourceId: selectedNodeId || null, pickSecond: !selectedNodeId });
+    const b = document.getElementById('pathbtn');
+    if(b) b.classList.add('on');
+  }
 }
 function setGraphNotice(text){
   const el=document.getElementById('graphnotice');
+  if(!el) return;
   el.textContent=text||''; el.classList.toggle('on',!!text);
 }
-function showPathHint(){
-  const n=pathPicks.length;
-  panel.innerHTML='<h2><span data-icon="link"></span> ' + tr("ws.path.title") + '</h2><p class=al>'+
-    (n===0?tr('ws.path.click_start'):tr('ws.path.click_end')+' <small>('+esc(tr('ws.path.start_node', { label: nodeLabel(pathPicks[0]) }))+')</small>')+
-    '</p><p class=al><small>' + tr("ws.path.filter_hint") + '</small></p>';
-  setGraphNotice(n===0?tr("ws.path.select_start"):tr("ws.path.select_end"));
-  setCenterView('graph');
-  revealWorkspace('graph');
-}
-function pickPathNode(id){
-  pathPicks.push(id);
-  if(pathPicks.length>=2) computePath(pathPicks[0], pathPicks[1]);
-  else showPathHint();
-}
-function computePath(a, b){
-  // 무방향 BFS — 전체 그래프 기준(relFilter 켜져 있으면 그 관계만). 클러스터 spring 엣지 제외.
-  const adj={};
-  allEdges.forEach(e=>{
-    if(typeof e.id==='string' && e.id.indexOf('cl_')===0) return;
-    if(relFilter && !relFilter.has(e.label)) return;
-    (adj[e.from]=adj[e.from]||[]).push([e.to,e.id]);
-    (adj[e.to]=adj[e.to]||[]).push([e.from,e.id]);
-  });
-  const prev={}, prevE={}, seen=new Set([a]); let q=[a];
-  while(q.length){ const u=q.shift(); if(u===b) break;
-    (adj[u]||[]).forEach(([v,eid])=>{ if(!seen.has(v)){ seen.add(v); prev[v]=u; prevE[v]=eid; q.push(v); } }); }
-  pathPicks=[];
-  if(!seen.has(b)){ pathNodes=null; pathEdges=null; applyView();
-    setGraphNotice('');
-    panel.innerHTML='<h2><span data-icon="link"></span> '+tr('ws.menu.path')+'</h2><p class=hint>'+tr(relFilter ? 'ws.path.none_filtered' : 'ws.path.none')+'</p>'+
-      '<p class=al><a href="#" onclick="restartPath();return false">' + tr("ws.path.again") + '</a></p>';
-    openDetailPane();
-    return; }
-  pathNodes=new Set(); pathEdges=new Set();
-  const order=[]; let cur=b;
-  while(cur!==undefined){ order.push(cur); pathNodes.add(cur);
-    if(prevE[cur]!==undefined) pathEdges.add(prevE[cur]);
-    if(cur===a) break; cur=prev[cur]; }
-  order.reverse();
-  setGraphNotice('');
-  applyView();
-  if(net) net.fit({nodes:[...pathNodes], animation:graphAnimation(true)});
-  panel.innerHTML='<h2><span data-icon="link"></span> '+tr('ws.menu.path')+' <small>'+tr('ws.path.steps', { count: order.length-1 })+'</small></h2>'+
-    '<p class=al>'+order.map(id=>esc(nodeLabel(id))).join(' → ')+'</p>'+
-    '<p class=al><a href="#" onclick="restartPath();return false">' + tr("ws.path.other") + '</a> · '+
-    '<a href="#" onclick="clearPath();return false">' + tr("ws.path.clear") + '</a></p>';
-  openDetailPane();
-}
-function restartPath(){ pathMode=true; pathPicks=[];
-  const b=document.getElementById('pathbtn'); if(b) b.classList.add('on'); showPathHint(); }
-function clearPath(){ pathMode=false; pathPicks=[]; pathNodes=null; pathEdges=null;
-  const b=document.getElementById('pathbtn'); if(b) b.classList.remove('on');
-  setGraphNotice(''); applyView(); panel.replaceChildren(); revealWorkspace('graph'); }
 
 // --- 좌측 문서 패널(일자별 그룹) ---
 function dayOf(ts){ if(!ts) return tr("ws.list.no_date");
@@ -4686,8 +3924,8 @@ function highlightSearchInGraph(){
   setCenterView('graph');
   revealWorkspace('graph');
   highlightSet = new Set(ids);
-  applyView();
-  clusterMatches(ids, () => fitToMatches(ids));
+  const wg = WG();
+  if(wg) wg.setSearchMatches(serverSearchResults.query || '', ids);
 }
 
 function renderServerDocs(){
@@ -5178,7 +4416,7 @@ function syncListPane(){
   docsEl.setAttribute('aria-label', mode === 'entities' ? tr("ws.list.entities_label") : tr("ws.list.docs_label"));
   document.querySelectorAll('#listswitch .list-switch-btn').forEach(b => b.setAttribute('aria-pressed', b.dataset.list === mode ? 'true' : 'false'));
   if(mode === 'entities') renderEntityList();
-  else if(net && typeof net.setHoverNode === 'function') net.setHoverNode(null);
+  else { const wg = WG(); if(wg) wg.setHoverEntity(null); }
   updateListTitle();
   syncListTopBtn();
   if(typeof updateCenterSearchMode === 'function') updateCenterSearchMode();
@@ -5243,7 +4481,7 @@ function entWindow(){
   return entWindowList;
 }
 // Pointer on a row: the graph engine shows its hover state for the node. The camera does not move.
-function hoverEntityNode(id){ if(net && typeof net.setHoverNode === 'function') net.setHoverNode(id); }
+function hoverEntityNode(id){ const wg = WG(); if(wg) wg.setHoverEntity(id); }
 function entCmp(a, b){
   if(entSort !== 'name' && b.degree !== a.degree) return b.degree - a.degree;
   return String(a.label).localeCompare(String(b.label));
@@ -5303,80 +4541,59 @@ function entRowEl(id){
   const el = document.getElementById('entlist'); if(!el || id == null) return null;
   return [...el.querySelectorAll('.entitem')].find(x => x.dataset.entId === String(id)) || null;
 }
-// The filters that make the list shorter, as chips with one reset control.
-function renderEntityChips(ctx){
+function renderEntityChips(){
   const box = document.getElementById('entchips'); if(!box) return;
   const chips = [];
-  if(ctx.isolatedSet) chips.push(tr("ws.node.isolate_on"));
-  else if(curMinDeg > 0) chips.push(tr('ws.ent.chip_degree', { count: curMinDeg }));
-  if(ctx.pathActive) chips.push(tr('ws.graph.status_path', { count: pathNodes.size }));
-  else {
-    if(activeDoc){ const dc = allDocs.find(x => x.id === activeDoc); chips.push(tr('ws.ent.chip_doc', { title: (dc && dc.title) || activeDoc })); }
-    if(highlightSet) chips.push(tr('ws.ent.chip_search', { count: highlightSet.size }));
-  }
+  if(curMinDeg > 0) chips.push(tr('ws.ent.chip_degree', { count: curMinDeg }));
+  if(activeDoc){ const dc = allDocs.find(x => x.id === activeDoc); chips.push(tr('ws.ent.chip_doc', { title: (dc && dc.title) || activeDoc })); }
+  if(highlightSet) chips.push(tr('ws.ent.chip_search', { count: highlightSet.size }));
   const html = chips.length ? chips.map(t => '<span class="entchip" title="' + esc(t) + '">' + esc(t) + '</span>').join('') + '<button type="button" class="entchip-reset" onclick="resetEntityFilters()" title="' + tr("ws.ent.reset_title") + '" aria-label="' + tr("ws.ent.reset_title") + '">' + tr("ws.ent.reset") + '</button>' : '';
-  // The container is a live region. It is written only when its content changes.
   if(html === entChipsHtml) return;
   entChipsHtml = html;
   box.hidden = !chips.length;
   box.innerHTML = html;
 }
-// Removes the filters that the chips show. The selected node and the open row stay.
 function resetEntityFilters(){
   const box = document.getElementById('entchips');
   const hadFocus = !!(box && box.contains(document.activeElement));
-  // A search request or a search timer that is not complete must not set the filter again after the reset.
   cancelServerSearch(); currentSearchSeq++; clearTimeout(searchDebounce);
-  const wasPath = pathMode, wasIsolated = !!isolatedNodeId;
-  if(wasPath) clearPath();
-  isolatedNodeId = null;
   const q = document.getElementById('q'); if(q) q.value = '';
   const qclear = document.getElementById('qclear'); if(qclear) qclear.style.display = 'none';
-  if(highlightSet){ highlightSet = null; unclusterEdges(); }
-  if(activeDoc){ activeDoc = null; renderDocs(); syncGraphDocNav(); }
+  const wg = WG();
+  if(highlightSet){ highlightSet = null; if(wg) wg.setSearchMatches('', null); }
+  if(activeDoc){ activeDoc = null; if(wg) wg.setActiveDoc(null); renderDocs(); syncGraphDocNav(); }
   setDeg(0);
-  restoreSelection();
-  // clearPath() empties the detail panel, and the isolation button shows the old state. The selected node stays, thus the panel shows it again.
-  if(wasPath || wasIsolated){
-    if(selectedNodeId != null && !(currentNodeData && currentNodeData.id === selectedNodeId)) loadNode(selectedNodeId, true, false);
-    else if(currentNodeData && (selectedNodeId != null || !wasPath)) renderPanel(currentNodeData);
-    else if(wasPath) panel.innerHTML = defaultHint();
-  }
-  // The reset button is removed with the chips. The focus goes to the sort control, not to the document body.
   if(hadFocus && !(box && box.contains(document.activeElement))){ const b = document.querySelector('.entsort-btn.active'); if(b) b.focus({preventScroll: true}); }
 }
-// Renders the entity list. applyView() calls this function, thus each filter change comes here. A new filter or sort starts from the first page.
 function renderEntityList(){
-  if(listMode() !== 'entities' || !allNodes) return;
+  const wg = WG();
+  const primaryNodes = wg ? wg.getPrimaryNodes() : [];
+  if(listMode() !== 'entities' || !wg || !wg.getModel()) return;
   const w = entWindow(); if(!w) return;
-  const ctx = nodeViewContext();
-  if(entOpenId != null && !allNodes.get(entOpenId)){ entOpenId = null; entDetail = null; }
+  if(entOpenId != null && !wg.getNodeById(entOpenId)){ entOpenId = null; entDetail = null; }
   const items = [];
   let maxDeg = 1;
-  allNodes.forEach(n => {
-    if(typeof n.id==='string' && n.id.indexOf('cl_')===0) return;
+  for(let i = 0; i < primaryNodes.length; i++){
+    const n = primaryNodes[i];
     if(n.degree > maxDeg) maxDeg = n.degree;
-    if(isNodeListed(n, ctx)) items.push(n);
-  });
+    if(isNodeListed(n)) items.push(n);
+  }
   entMaxDeg = maxDeg;
   items.sort(entCmp);
-  // The selected entity always has a row. When the filter excludes it, its row is first.
   const pinId = (entOpenId != null) ? entOpenId : selectedNodeId;
-  const pinNode = (pinId != null) ? allNodes.get(pinId) : null;
-  entOutId = (pinNode && !isNodeListed(pinNode, ctx)) ? pinId : null;
+  const pinNode = (pinId != null) ? wg.getNodeById(pinId) : null;
+  entOutId = (pinNode && !pinNode.isRemote && !isNodeListed(pinNode)) ? pinId : null;
   if(entOutId != null) items.unshift(pinNode);
-  renderEntityChips(ctx);
-  const key = ['ent', entSort, curMinDeg, activeDoc || '', highlightSet ? [...highlightSet].join(',') : '', ctx.isolatedSet ? isolatedNodeId : '', ctx.pathActive ? [...pathNodes].join(',') : ''].join('|');
+  renderEntityChips();
+  const key = ['ent', entSort, curMinDeg, activeDoc || '', highlightSet ? [...highlightSet].join(',') : ''].join('|');
   const sig = key + '#' + items.map(n => n.id + ':' + n.degree + ':' + n.label + ':' + n.group + ':' + (n.unitWorldview || '') + ':' + (n.mixed ? '1' : '0')).join(';') + '#' + [entOutId, entOpenId, selectedNodeId, entObsAll].join('|');
   const scrollId = entScrollToId; entScrollToId = null;
   const el = document.getElementById('entlist');
   if(sig !== entLastSig || entDetail !== entLastDetail){
     entLastSig = sig; entLastDetail = entDetail;
-    // A render writes the rows again. Thus the keyboard focus goes back to the same row.
     const focusItem = (document.activeElement && el.contains(document.activeElement)) ? document.activeElement.closest('.entitem') : null;
     const focusId = focusItem ? focusItem.dataset.entId : null;
-    w.render(items, key, {empty: '<p class="hint" style="padding:10px">' + (allNodes.length ? tr("ws.ent.none_filtered") : tr("ws.ent.none")) + '</p>'});
-    // The open row stays in the rendered window after a sort or a filter change. The list does not scroll to it.
+    w.render(items, key, {empty: '<p class="hint" style="padding:10px">' + (primaryNodes.length ? tr("ws.ent.none_filtered") : tr("ws.ent.none")) + '</p>'});
     if(entOpenId != null){ const oi = items.findIndex(n => n.id === entOpenId); if(oi >= 0) w.ensureVisible(oi); }
     if(focusId != null && !el.contains(document.activeElement)){ const r = entRowEl(focusId); if(r) r.querySelector('.entrow').focus({preventScroll: true}); }
     syncListTopBtn();
@@ -5587,8 +4804,10 @@ function renderDocs(filter){
     if(q){
       st.textContent = tr('ws.list.found', { count: docListTotal + pinned.length });
     } else {
+      const wg = WG();
+      const entCount = wg ? wg.getPrimaryNodes().length : 0;
       st.innerHTML = tr('ws.list.doc_count', { count: docListTotal + pinned.length + hiddenDocs.length }) +
-        (allNodes && allNodes.length ? ' (' + tr('ws.list.entity_count', { count: allNodes.length }) + ')' : '');
+        (entCount ? ' (' + tr('ws.list.entity_count', { count: entCount }) + ')' : '');
     }
   }
   syncGraphDocNav();
@@ -5733,11 +4952,13 @@ function resetWorkspaceState(){
   clearTimeout(searchDebounce);
 
   highlightSet = null;
-  isolatedNodeId = null;
-  unclusterEdges();
-  if(pathMode) clearPath();
-  if(net){
-    try{ net.unselectAll(); }catch(_){}
+  const wg = WG();
+  if(wg){
+    wg.setSearchMatches('', null);
+    wg.setSelectedNode(null);
+    wg.setActiveDoc(null);
+    wg.setRelFilter(null);
+    if(wg.getState().lens !== 'map') wg.setLens('map');
   }
 
   activeDoc = null;
@@ -5746,8 +4967,7 @@ function resetWorkspaceState(){
   curReaderDoc = null;
   curReaderDocData = null;
 
-  // Reset curMinDeg to initial default based on node count (0/1/2/5)
-  const totalCount = allNodes ? allNodes.length : 0;
+  const totalCount = wg ? wg.getPrimaryNodes().length : 0;
   let initialDeg = 0;
   if(totalCount >= 400){
     initialDeg = 5;
@@ -5766,6 +4986,7 @@ function resetWorkspaceState(){
   const fm = document.getElementById('fmin');
   if(fm) fm.textContent = initialDeg;
   updateDegPresets();
+  if(wg) wg.setMinDeg(initialDeg);
 
   // Reset relFilter and legend
   relFilter = null;
@@ -5897,7 +5118,7 @@ async function enterHome({reason = 'brand'} = {}){
     // 'home' or 'home+banner': the overview. The graph data loads for the lists and the counts; the graph pane is hidden, thus the engine does not run its loop.
     homeStats = stats || homeStats;
     setCenterView('home');
-    if(!graphInitialized) initGraph(); else applyView();
+    if(!graphInitialized) initGraph(); else { const wg = WG(); if(wg) wg.projectAndCommit({ preserveCamera: true, animate: false }); }
     if(view === 'home+banner') showOtherThemeJobBanner(stats); else hideOtherThemeJobBanner();
     syncWorkspaceLayout();
   }
@@ -5938,22 +5159,25 @@ function setActiveDoc(id){
     curReaderDoc = id;
     recordSelectedDoc(id);
   }
-  selectedNodeId=null;                          // 문서 모드로 전환 — 노드 inspect 해제
+  selectedNodeId=null;
   renderDocs(document.getElementById('docq').value);
-  applyView();
+  const wg = WG();
+  if(wg){
+    wg.setSelectedNode(null);
+    wg.setActiveDoc(activeDoc || null);
+  }
   if(activeDoc){
     const docId=activeDoc;
-    requestAnimationFrame(()=>{ if(net && activeDoc===docId){
-      if(centerView==='graph') relayout(true);
-      // 전체 fit 이 아니라 그 문서의 노드들만 화면에 차게 — 최적 줌/위치로 이동(피드백).
-      const ids=[]; allNodes.forEach(n=>{ if(!n.hidden && (n.sources||[]).includes(docId)) ids.push(n.id); });
-      if(ids.length) net.selectNodes(ids);
-      if(!ids.length) resetGraphCamera(); else cameraToNodes(ids);
-    }});
+    requestAnimationFrame(()=>{
+      if(wg && activeDoc===docId){
+        if(centerView==='graph') relayout(true);
+        const ids = wg.getVisibleNodes().filter(n => !n.isRemote && (n.sources||[]).includes(docId)).map(n => n.id);
+        if(!ids.length) resetGraphCamera(); else cameraToNodes(ids);
+      }
+    });
     if(centerView === 'reader') loadDocPanel(activeDoc);
     else if(centerView === 'graph' && !selectedNodeId && typeof renderGraphInsights === 'function') renderGraphInsights();
   } else {
-    if(net) net.unselectAll();
     resetGraphCamera();
     if(centerView === 'graph' && !selectedNodeId && typeof renderGraphInsights === 'function') renderGraphInsights();
     else if(panel) panel.innerHTML = defaultHint();
@@ -5964,13 +5188,12 @@ function setActiveDoc(id){
 async function loadDocPanel(id, focusTab = false, pushHist = false){
   selectedNodeId = null;
   currentNodeData = null;
-  if(isolatedNodeId) clearNodeIsolation();
-  if(net) net.unselectAll();
+  const wg = WG();
+  if(wg) wg.setSelectedNode(null);
   if(typeof closeEntityRow === 'function') closeEntityRow();
   if(pushHist){
     pushAppHistory({ centerView: 'reader', pane: activePane || 'graph', modal: getActiveModalName(), docId: id, nodeId: null });
   }
-  applyView();
   function restoreTabFocus(){
     if(!focusTab) return;
     requestAnimationFrame(() => {
@@ -6029,11 +5252,11 @@ async function loadDocPanel(id, focusTab = false, pushHist = false){
     }
   }).catch(()=>{ panel.innerHTML='<p class=hint>' + tr("ws.reader.load_failed") + '</p>'; });
 }
-// 한 문서(article)에 속한 노드 — dc.nodes(서버 실시간 DB 조회) 우선, allNodes fallback.
 function docNodes(docId, dc){
+  const wg = WG();
   if(dc && Array.isArray(dc.nodes) && dc.nodes.length > 0){
     const out = dc.nodes.map(n => {
-      const existing = (allNodes && typeof allNodes.get === 'function') ? allNodes.get(n.id) : null;
+      const existing = wg ? wg.getNodeById(n.id) : null;
       return {
         id: n.id,
         label: n.label || n.name || n.id,
@@ -6041,7 +5264,6 @@ function docNodes(docId, dc){
         degree: existing ? (existing.degree || 0) : 0,
         sources: existing ? (existing.sources || [docId]) : [docId],
         obs: n.observations || (existing ? existing.obs : []),
-        // GET /document: the effective worldview of the entity (null: not judged) and the mixed mark.
         unitWorldview: (n.worldview === 'real' || n.worldview === 'fictional') ? n.worldview : null,
         mixed: Boolean(n.mixed),
       };
@@ -6049,9 +5271,12 @@ function docNodes(docId, dc){
     out.sort((a,b)=> (b.degree||0)-(a.degree||0));
     return out;
   }
-  const out=[]; if(!allNodes) return out;
-  allNodes.forEach(n=>{ if((n.sources||[]).includes(docId)) out.push(n); });
-  out.sort((a,b)=> (b.degree||0)-(a.degree||0));   // 중심성 높은 노드부터(핵심이 위로)
+  const out=[];
+  const primary = wg ? wg.getPrimaryNodes() : [];
+  for(let i = 0; i < primary.length; i++){
+    if((primary[i].sources||[]).includes(docId)) out.push(primary[i]);
+  }
+  out.sort((a,b)=> (b.degree||0)-(a.degree||0));
   return out;
 }
 const DOC_CTX_TABS = ['links', 'entities', 'source'];
@@ -6088,7 +5313,8 @@ function computeSharedDocs(dc){
   ns.forEach(n => {
     if(!n || !n.id || seenEnt.has(n.id)) return;
     seenEnt.add(n.id);
-    const existing = (allNodes && typeof allNodes.get === 'function') ? allNodes.get(n.id) : null;
+    const wg = WG();
+    const existing = wg ? wg.getNodeById(n.id) : null;
     const srcs = (existing && Array.isArray(existing.sources) && existing.sources.length) ? existing.sources : (Array.isArray(n.sources) ? n.sources : []);
     const docSet = new Set(srcs);
     docSet.forEach(otherId => {
@@ -6129,10 +5355,12 @@ function renderLocalGraphHtml(dc){
   let r2 = [];
   let r2CandidatesCount = 0;
   let graphEdges = [];
-  if(graphInitialized && allEdges){
+  const wg = WG();
+  const primaryEdges = wg ? wg.getPrimaryEdges() : [];
+  if(graphInitialized && primaryEdges.length){
     const candMap = new Map();
-    allEdges.forEach(e => {
-      if(!e || (typeof e.id === 'string' && e.id.indexOf('cl_') === 0)) return;
+    for(let i = 0; i < primaryEdges.length; i++){
+      const e = primaryEdges[i];
       if(r1Set.has(e.from) && !docEntSet.has(e.to)){
         if(!candMap.has(e.to)) candMap.set(e.to, { id: e.to, connectedR1: new Set() });
         candMap.get(e.to).connectedR1.add(e.from);
@@ -6141,9 +5369,9 @@ function renderLocalGraphHtml(dc){
         if(!candMap.has(e.from)) candMap.set(e.from, { id: e.from, connectedR1: new Set() });
         candMap.get(e.from).connectedR1.add(e.to);
       }
-    });
+    }
     const candidates = Array.from(candMap.values()).map(cand => {
-      const nodeInfo = allNodes ? allNodes.get(cand.id) : null;
+      const nodeInfo = wg ? wg.getNodeById(cand.id) : null;
       return {
         id: cand.id,
         connectedR1: cand.connectedR1,
@@ -6157,12 +5385,12 @@ function renderLocalGraphHtml(dc){
     r2 = candidates.slice(0, 12);
 
     const renderedSet = new Set([...r1.map(n => n.id), ...r2.map(n => n.id)]);
-    allEdges.forEach(e => {
-      if(!e || (typeof e.id === 'string' && e.id.indexOf('cl_') === 0)) return;
+    for(let i = 0; i < primaryEdges.length; i++){
+      const e = primaryEdges[i];
       if(renderedSet.has(e.from) && renderedSet.has(e.to) && e.from !== e.to){
         graphEdges.push(e);
       }
-    });
+    }
   } else if(typeof initGraph === 'function' && !graphInitialized){
     initGraph();
   }
@@ -6416,90 +5644,33 @@ function renderDocPanel(dc){
 
   if(tab==='links') scheduleSharedDocTitles(dc);
   if(!skipDocPanelMissingGraphRefresh && dc && Array.isArray(dc.nodes) && dc.nodes.length > 0){
-    const missing = allNodes && typeof allNodes.get === 'function' && dc.nodes.some(n => !allNodes.get(n.id));
+    const wg = WG();
+    const missing = wg && wg.getModel() && dc.nodes.some(n => !wg.getNodeById(n.id));
     if(missing && !refreshGraphInFlight && !graphInitPromise && typeof refreshGraph === 'function' && lastDocPanelGraphRefreshId !== dc.id){
       lastDocPanelGraphRefreshId = dc.id;
       refreshGraph();
     }
   }
 }
-// 노드 버튼 클릭 → 그래프에서 그 노드로 카메라 이동 + 선택 + 우측은 노드 상세로 전환.
-// activeDoc 은 유지 → 노드 상세 상단의 '← 문서로' 로 문서 패널에 즉시 복귀 가능.
 function focusNode(id, pushHist=true){
   selectedNodeId=id;
   loadNode(id, true, true, false);
   setCenterView('graph', { pushHistory: false });
   revealWorkspace('graph', false, false);
   if(pushHist) pushAppHistory({ centerView: 'graph', pane: 'graph', docId: activeDoc || (typeof curReaderDoc !== 'undefined' ? curReaderDoc : null) || null, nodeId: id, modal: (compactMQ.matches || mobileMQ.matches) ? 'drawer' : null });
-  // 선택이 생기면 엔진이 궤도 회전을 멈추고, focus 애니메이션은 노드의 현재 위치를 따라간다.
   requestAnimationFrame(()=>{
-    if(net){
+    const wg = WG();
+    if(wg){
       relayout(true);
-      net.selectNodes([id]);
-      net.focus(id,{scale:1.3,animation:graphAnimation(true)});
+      wg.setSelectedNode(id, { focus: true, scale: 1.3 });
     }
   });
 }
 
-// --- 종합 수집(synthSet) — inspect(클릭)와 분리 ---
-function toggleSynth(id){ if(!canWrite()) return; if(synthSet.has(id)) synthSet.delete(id); else synthSet.add(id); renderChips(); }
-function addToSynth(id){ if(!canWrite()) return; synthSet.add(id); renderChips(); if(id===selectedNodeId) loadNode(id); }
-function renderChips(){
-  const box=document.getElementById('synthchips');
-  box.innerHTML=[...synthSet].map(id=>{ const n=allNodes&&allNodes.get(id);
-    return '<span class=chip onclick="toggleSynth('+jsArg(id)+')" title="' + tr("ws.synth.remove") + '">'+esc(n?n.label:id)+' ✕</span>'; }).join('');
-  const sb=document.getElementById('synthbtn');
-  if(sb){
-    sb.innerHTML='<span class="btn-icon"><span data-icon="puzzle"></span></span> <span class="btn-label">'+tr('ws.menu.synth')+' ('+synthSet.size+')</span>';
-    sb.title=tr("ws.menu.synth") + ' ('+synthSet.size+')';
-  }
-}
+// --- Thought Trail delegates ---
+function toggleSynth(id){ const wg = WG(); if(wg) wg.toggleTrail(id); }
+function addToSynth(id){ const wg = WG(); if(wg) wg.addToTrail(id); if(id===selectedNodeId && currentNodeData) renderPanel(currentNodeData); }
 
-// --- 검색: 즉시 라벨 매칭(기본) vs 의미검색 버튼(체크 시) ---
-// 검색 결과(라벨·의미)를 한눈에 — 선택 노드들이 모두 화면에 들어오게 zoom/위치 조절.
-// 단일 결과는 fit 이 과확대되므로 focus(고정 scale). 여러 결과는 fit({nodes})로 전부 보이게.
-// degree 슬라이더로 숨겨진 매치는 제외(보이는 것만 카메라 대상; selectDoc 과 동일 방식).
-function fitToMatches(ids){
-  if(!net || !ids.length) return;
-  net.selectNodes(ids);
-  const vis = ids.filter(id=>{ const n=allNodes && allNodes.get(id); return n && !n.hidden; });
-  if(!vis.length) return;
-  if(vis.length===1) net.focus(vis[0],{scale:1.1,animation:graphAnimation(true)});
-  else net.fit({nodes:vis, animation:graphAnimation(true)});
-}
-// 검색 결과를 '점차 뭉치게' — 보이지 않는 중앙 앵커를 쓴다.
-//   · 앵커는 숨김+고정 노드 → 엔진이 cl_* 엣지를 앵커 스프링으로 해석한다.
-//   · 매칭 노드는 자기 허브 tether 에서 풀려나 앵커 쪽으로 끌려와 한 덩어리로 모이고(충돌로 겹침 없음),
-//     비매칭은 제자리 별에 남는다.
-// 위치를 강제로 옮기지 않으므로 드래그·관성은 그대로다. 검색 해제 시 앵커와 엣지만 빼면
-// 매칭 노드가 tether 로 원래 별 자리에 미끄러져 돌아간다(unclusterEdges).
-const CENTER_LEN=55;    // 매칭~중앙 spring 길이. ↓ 가운데로 더 바싹
-function clusterMatches(ids, done){
-  unclusterEdges();
-  const vs=(ids||[]).filter(id=>{ const n=allNodes&&allNodes.get(id); return n && !n.hidden; });
-  if(!net || !allEdges || vs.length<2){ if(done) done(); return; }
-  const c=net.getViewPosition();   // 현재 화면 중앙 좌표에 앵커를 둔다
-  allNodes.add({id:'cl_anchor', x:c.x, y:c.y, fixed:true, hidden:true, label:'', size:1});
-  clusterAnchor='cl_anchor';
-  const eids=[];
-  const newEdges=vs.map((id,i)=>{
-    const eid='cl_'+i; eids.push(eid);
-    return {id:eid, from:'cl_anchor', to:id, color:{opacity:0}, width:0, length:CENTER_LEN};
-  });
-  allEdges.add(newEdges);
-  clusterEdges=eids;
-  // 물리가 뭉치는 동안 기다렸다 한눈에 fit(여러 결과면 fit, 1개면 focus).
-  if(done) setTimeout(done, 900);
-}
-// 검색 해제 시 임시 앵커·spring 엣지 제거 → 물리가 원래 레이아웃으로 자연 복귀.
-function unclusterEdges(){
-  if(clusterEdges && allEdges && clusterEdges.length){
-    try{ allEdges.remove(clusterEdges); }catch(e){}
-  }
-  if(clusterAnchor && allNodes){ try{ allNodes.remove(clusterAnchor); }catch(e){} }
-  clusterEdges=null; clusterAnchor=null;
-}
-// 우측 '이 문서의 노드' 버튼 hover — 요약 팝업(NODE_POP_DELAY_MS 머물 시). 클릭 시 focusNode 로 카메라 이동.
 function peekNode(ev, id){
   clearTimeout(hoverTimer);
   if(!canShowNodePop(id)) return;
@@ -6517,7 +5688,6 @@ function onCenterSearchInput(v){
   if(dq && dq.value !== v){
     dq.value = v;
   }
-  // The filter works on the list that shows: documents or entities.
   if(listMode() === 'entities') onSearchInput(v);
   else onDocqInput(v);
 }
@@ -6533,31 +5703,35 @@ function clearCenterSearch(){
 }
 window.clearCenterSearch = clearCenterSearch;
 
-// 타이핑마다 즉시 검색하면 매 키 입력에 강조+물리 클러스터링이 돌아 무겁고 출렁인다.
-// 디바운스: 입력이 멈춘 뒤(350ms) 한 번만 실행. 단 검색창을 비우면 즉시 해제(반응성).
 function onSearchInput(v){
   cancelServerSearch();
   currentSearchSeq++;
   clearTimeout(searchDebounce);
-  if(!v.trim()){ hl(''); return; }                     // 비우기 → 즉시 강조/클러스터 해제
-  searchDebounce=setTimeout(()=>hl(v), 550);
+  if(!v.trim()){ hl(''); return; }
+  searchDebounce=setTimeout(()=>hl(v), 350);
 }
-// 라벨 검색: 매치 강조 + 나머지 dim(문서 선택과 동일 방식). 색칠 대신 highlightSet+applyView.
 function hl(q){
-  if(!allNodes) return;
+  const wg = WG();
+  if(!wg || !wg.getModel()) return;
   cancelServerSearch();
   currentSearchSeq++;
-  q=q.trim().toLowerCase();
-  if(!q){ highlightSet=null; applyView(); unclusterEdges();
-    if(net){ net.unselectAll(); net.fit({animation:graphAnimation(true)}); } return; }
+  q=(q||'').trim().toLowerCase();
+  if(!q){
+    highlightSet=null;
+    wg.setSearchMatches('', null);
+    wg.resetCamera();
+    return;
+  }
   if(typeof window.gtag === 'function'){
     try{ window.gtag('event', 'search', { search_term: q, search_mode: 'label' }); }catch(_){}
   }
   const matches=[];
-  allNodes.forEach(n=>{ if(n.label.toLowerCase().includes(q)) matches.push(n.id); });
+  const primary = wg.getPrimaryNodes();
+  for(let i = 0; i < primary.length; i++){
+    if((primary[i].label || '').toLowerCase().includes(q)) matches.push(primary[i].id);
+  }
   highlightSet = new Set(matches);
-  applyView();
-  clusterMatches(matches, ()=>fitToMatches(matches));   // 결과를 점차 뭉치게 한 뒤 한눈에 fit
+  wg.setSearchMatches(q, matches);
 }
 const docqEl=document.getElementById('docq');
 if(docqEl){
@@ -6588,19 +5762,11 @@ if(qEl){
       currentSearchSeq++;
       clearTimeout(searchDebounce);
       hl(val);
-      if(net && allNodes){
-        const matches = [];
-        if(val){
-          const qVal = val.toLowerCase();
-          allNodes.forEach(n => {
-            if(n.label.toLowerCase().includes(qVal)) matches.push(n.id);
-          });
-        }
-        if(matches.length){
-          net.selectNodes(matches);
-          cameraToNodes(matches);
-          if(matches.length === 1) loadNode(matches[0]);
-        }
+      const wg = WG();
+      if(wg && val){
+        const qVal = val.toLowerCase();
+        const matches = wg.getPrimaryNodes().filter(n => (n.label || '').toLowerCase().includes(qVal)).map(n => n.id);
+        if(matches.length === 1) loadNode(matches[0]);
       }
     }
   });
@@ -6684,9 +5850,9 @@ function setAccessScope(scope, reason){
     renderLayerStackLegend();
   }
   if(!canWrite()){
-    synthSet.clear();
     showHidden=false;
-    renderChips();
+    const wg = WG();
+    if(wg) wg.clearTrail();
     // owner 전용 동적 UI를 네트워크 재조회보다 먼저 제거한다. 뒤늦게 도착하는
     // node/document 응답도 render 시점의 canWrite()로 다시 판정한다.
     panel.innerHTML=defaultHint();
@@ -6721,23 +5887,10 @@ function expireWriteAccess(){
 }
 
 async function synth(){
-  if(!canWrite()) return;
-  const ids=[...synthSet];
-  if(!ids.length){ alert(tr("ws.synth.need_nodes")); return; }
-  panel.innerHTML='<p class=hint><span data-icon="puzzle"></span> '+tr('ws.synth.running', { count: ids.length })+'</p>';
-  openDetailPane();
-  // 인증은 claire_session 쿠키(/web 진입)로 자동 전송됨 — 별도 헤더 불필요.
-  fetch(apiUrl('synthesize'),{method:'POST',
-    headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({node_ids:ids})})
-   .then(r=> { if(r.status===401||r.status===404){ expireWriteAccess(); return {error:tr("ws.common.session_expired")}; } return r.json(); })
-   .then(d=>{
-     if(d.error){ panel.innerHTML='<p class=hint>' + tr("ws.common.error_prefix") + ' '+esc(d.error)+'</p>'; return; }
-     let h='<h2><span data-icon="puzzle"></span> '+tr('ws.synth.title')+' <small>'+tr('ws.synth.nodes', { count: d.entities.length })+'</small></h2>';
-     h+='<div class=synth>'+esc(d.answer)+'</div>';
-     h+='<p class=al>'+tr('ws.synth.targets')+' '+d.entities.map(esc).join(', ')+'</p>';
-     panel.innerHTML=h;
-   }).catch(e=>{ panel.innerHTML='<p class=hint>' + tr("ws.common.request_failed") + ' '+esc(String(e))+'</p>'; });
+  const wg = WG();
+  if(wg && typeof wg.synthesizeTrail === 'function'){
+    return wg.synthesizeTrail();
+  }
 }
 async function semanticSearch(q){
   q=(q||'').trim(); if(!q) return;
@@ -6780,9 +5933,9 @@ async function semanticSearch(q){
   if(seq !== currentSearchSeq) return;
   if(!r.ok){ if(statEl) statEl.textContent=tr('ws.search.http_error', { status: r.status }); return; }
   const ids=(d.hits||[]).map(h=>h.id).filter(Boolean);
-  highlightSet = new Set(ids);   // 라벨 검색과 동일하게 강조+dim 방식 사용
-  applyView();
-  clusterMatches(ids, ()=>fitToMatches(ids));   // 의미검색 결과도 점차 뭉치게 + 한눈에 fit
+  highlightSet = new Set(ids);
+  const wg = WG();
+  if(wg) wg.setSearchMatches(q, ids);
   const actualMode=(d.mode==='fts'||searchMode==='fts')?tr("ws.search.fts"):tr("ws.search.ai");
   if(statEl){
     statEl.textContent=ids.length
@@ -7137,10 +6290,9 @@ window.addEventListener('popstate', e => {
         selectedNodeId = null;
         currentNodeData = null;
         nodeLoadSeq++;
-        if(isolatedNodeId) isolatedNodeId = null;
         if(typeof closeEntityRow === 'function') closeEntityRow();
-        if(net) net.unselectAll();
-        applyView();
+        const wg = WG();
+        if(wg) wg.setSelectedNode(null);
         if(typeof renderGraphInsights === 'function') renderGraphInsights();
         syncWorkspaceLayout();
       }
@@ -7167,157 +6319,25 @@ replaceAppHistory({
 // --- Home view (design Section 5, units HW-1 & HW-2): facts, recent ingestion, knowledge map, maintenance ---
 // Rule: a card shows only stored facts. When its source is absent, the card is hidden.
 let homeStats = null, homeStatsSeq = 0, homeStatsRequest = null;
-let homeMiniCacheKey = '', homeMiniLayout = null;
 function homeEntityCount(docId){
-  if(!allNodes) return null;
-  let n = 0;
-  allNodes.forEach(node => { if((node.sources || []).includes(docId)) n++; });
-  return n;
-}
-function buildHomeMiniTopo(realNodes){
-  const n = realNodes.length;
-  const ids = realNodes.map(it => it.id);
-  const index = new Map(ids.map((id, i) => [id, i]));
-  const group = new Array(n);
-  const radius = new Float32Array(n);
-  const eligible = new Uint8Array(n), anchor = new Uint8Array(n), hidden = new Uint8Array(n);
-  const fixedX = new Float64Array(n).fill(NaN), fixedY = new Float64Array(n).fill(NaN);
-  const initX = new Float64Array(n).fill(NaN), initY = new Float64Array(n).fill(NaN);
-  const orbitBand = new Int8Array(n).fill(-1), orbitIndex = new Float64Array(n), orbitSide = new Int8Array(n);
-  for(let i = 0; i < n; i++){
-    const it = realNodes[i];
-    const fixed = !!it.fixed && (it.fixed === true || !!it.fixed.x || !!it.fixed.y);
-    group[i] = it.group || '';
-    radius[i] = Math.max(0.5, Number(it.size != null ? it.size : nodeRadius(it.degree || 0)) || 4);
-    anchor[i] = 0;
-    hidden[i] = 0;
-    eligible[i] = (!fixed && it.physics !== false) ? 1 : 0;
-  }
-  const ea = [], eb = [], springs = [];
-  const adj = Array.from({length: n}, () => []);
-  if(allEdges){
-    allEdges.forEach(e => {
-      if(!e || (typeof e.id === 'string' && e.id.indexOf('cl_') === 0)) return;
-      const a = index.get(e.from), b = index.get(e.to);
-      if(a === undefined || b === undefined) return;
-      ea.push(a); eb.push(b);
-      if(a !== b){ adj[a].push(b); adj[b].push(a); }
-    });
-  }
-  const adjStart = new Int32Array(n + 1);
-  for(let i = 0; i < n; i++) adjStart[i + 1] = adjStart[i] + adj[i].length;
-  const adjList = new Int32Array(adjStart[n]);
-  for(let i = 0; i < n; i++) adjList.set(adj[i], adjStart[i]);
-  return {ids, group, radius, eligible, anchor, hidden, fixedX, fixedY, initX, initY, adjStart, adjList, springs, orbitBand, orbitIndex, orbitSide, _ea: ea, _eb: eb};
-}
-function computeHomeMiniLayout(realNodes){
-  const key = String(activeThemeId || '0') + ':' + realNodes.length + ':' + (allEdges ? allEdges.length : 0);
-  if(homeMiniCacheKey === key && homeMiniLayout) return homeMiniLayout;
-  const G = window.ClaireGraph;
-  if(!G || !G.Simulation || !realNodes.length){
-    homeMiniCacheKey = key;
-    homeMiniLayout = null;
-    return null;
-  }
-  const topo = buildHomeMiniTopo(realNodes);
-  const sim = new G.Simulation();
-  sim.setTopology(topo);
-  sim.snapToHomes();
-  sim.warmup();
-  const points = realNodes.map((n, i) => ({
-    id: n.id,
-    group: n.group,
-    degree: n.degree || 0,
-    x: Number.isFinite(sim.x[i]) ? sim.x[i] : 0,
-    y: Number.isFinite(sim.y[i]) ? sim.y[i] : 0
-  }));
-  homeMiniCacheKey = key;
-  homeMiniLayout = {points: points, ea: topo._ea, eb: topo._eb};
-  return homeMiniLayout;
+  const wg = WG();
+  const m = wg ? wg.getModel() : null;
+  if(!m) return null;
+  const list = m.docToNodes && m.docToNodes.get(String(docId));
+  return list ? list.length : 0;
 }
 function drawHomeMiniMap(){
-  const wrap = document.getElementById('home-minimap');
-  const canvas = document.getElementById('home-minimap-canvas');
-  if(!wrap || !canvas || !allNodes) return;
-  const realNodes = [];
-  allNodes.forEach(n => { if(n && !n.isRemote && !(typeof n.id === 'string' && n.id.indexOf('cl_') === 0)) realNodes.push(n); });
-  if(!realNodes.length) return;
-  const layout = computeHomeMiniLayout(realNodes);
-  if(!layout || !layout.points.length) return;
-  const w = Math.max(120, wrap.clientWidth || 220);
-  const h = Math.max(120, wrap.clientHeight || 170);
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
-  if(canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)){
-    canvas.width = Math.round(w * dpr);
-    canvas.height = Math.round(h * dpr);
-  }
-  const ctx = canvas.getContext('2d');
-  if(!ctx) return;
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, w, h);
-  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-  layout.points.forEach(p => {
-    if(p.x < minX) minX = p.x; if(p.x > maxX) maxX = p.x;
-    if(p.y < minY) minY = p.y; if(p.y > maxY) maxY = p.y;
-  });
-  const pad = 12;
-  // The hint text is at the bottom of the box. The drawing does not go below the text.
-  const hintEl = document.getElementById('home-minimap-hint');
-  const reserve = hintEl ? Math.min(h / 2, hintEl.offsetHeight + 10) : 0;
-  const drawH = h - reserve;
-  const spanX = Math.max(1e-3, maxX - minX), spanY = Math.max(1e-3, maxY - minY);
-  const scale = Math.min((w - pad * 2) / spanX, (drawH - pad * 2) / spanY);
-  const ox = (w - spanX * scale) / 2 - minX * scale;
-  const oy = (drawH - spanY * scale) / 2 - minY * scale;
-  const dark = curTheme() === 'dark';
-  // The dot size and the line opacity follow the density: a graph with thousands of nodes stays a map of clusters, not one filled area.
-  const count = layout.points.length;
-  const unit = Math.max(0.45, Math.min(2.2, Math.sqrt((w * drawH) / (count * 22))));
-  const edgeAlpha = Math.max(0.06, Math.min(0.28, 60 / Math.max(1, layout.ea.length)));
-  ctx.strokeStyle = dark ? 'rgba(139,148,158,' + edgeAlpha + ')' : 'rgba(101,109,118,' + edgeAlpha + ')';
-  ctx.lineWidth = Math.max(0.4, Math.min(0.8, unit * 0.5));
-  ctx.beginPath();
-  for(let k = 0; k < layout.ea.length; k++){
-    const pa = layout.points[layout.ea[k]], pb = layout.points[layout.eb[k]];
-    if(!pa || !pb) continue;
-    ctx.moveTo(pa.x * scale + ox, pa.y * scale + oy);
-    ctx.lineTo(pb.x * scale + ox, pb.y * scale + oy);
-  }
-  ctx.stroke();
-  const accent = (typeof getComputedStyle === 'function' ? getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() : '') || '#0969da';
-  // Nodes with many connections come last, thus the hubs stay on top.
-  if(!layout.order) layout.order = layout.points.slice().sort((a, b) => a.degree - b.degree);
-  layout.order.forEach(p => {
-    const cx = p.x * scale + ox, cy = p.y * scale + oy;
-    const rad = Math.min(6, unit * (1 + Math.sqrt(p.degree) * 0.28));
-    ctx.beginPath();
-    ctx.arc(cx, cy, rad, 0, Math.PI * 2);
-    ctx.fillStyle = TYPE_COLORS[p.group] || '#8b949e';
-    // In a dense graph the nodes with one connection or less are lighter, thus the cluster centers show.
-    ctx.globalAlpha = (count > 600 && p.degree <= 1) ? 0.55 : 1;
-    ctx.fill();
-    ctx.globalAlpha = 1;
-    if(selectedNodeId && p.id === selectedNodeId){
-      ctx.beginPath();
-      ctx.arc(cx, cy, rad + 2.5, 0, Math.PI * 2);
-      ctx.strokeStyle = accent;
-      ctx.lineWidth = 1.6;
-      ctx.stroke();
-    }
-  });
+  const wg = WG();
+  if(!wg) return;
+  wg.drawHomeMiniMap(
+    document.getElementById('home-minimap'),
+    document.getElementById('home-minimap-canvas'),
+    { themeKey: String(activeThemeId || '0') }
+  );
 }
-// Extract the three insight lists from graph nodes.
 function getGraphInsightLists(){
-  const realNodes = [];
-  if(allNodes) allNodes.forEach(n => { if(n && !n.isRemote && !(typeof n.id === 'string' && n.id.indexOf('cl_') === 0)) realNodes.push(n); });
-  if(!realNodes.length) return null;
-  const byLabel = (a, b) => String(a.label || a.id || '').localeCompare(String(b.label || b.id || ''));
-  const hubs = [...realNodes].sort((a, b) => ((b.degree || 0) - (a.degree || 0)) || byLabel(a, b)).slice(0, 5);
-  // An entity that is in no document is not a bridge.
-  const bridges = realNodes.filter(n => (n.sources || []).length > 0).sort((a, b) => (((b.sources || []).length) - ((a.sources || []).length)) || ((b.degree || 0) - (a.degree || 0)) || byLabel(a, b)).slice(0, 5);
-  const cutoff = (Date.now() / 1000) - 7 * 86400;
-  const recent = realNodes.filter(n => Number(n.created_at || 0) >= cutoff).sort((a, b) => (Number(b.created_at || 0) - Number(a.created_at || 0)) || ((b.degree || 0) - (a.degree || 0)) || byLabel(a, b)).slice(0, 5);
-  return { hubs, bridges, recent };
+  const wg = WG();
+  return wg ? wg.getInsightLists() : null;
 }
 
 function renderMapRowsHtml(items, unitKey, valueFn, extraClass = ''){
@@ -7348,39 +6368,18 @@ function renderHomeMap(){
   drawHomeMiniMap();
 }
 
-// Render the graph view insight lists in the context panel.
 function renderGraphInsights(){
   const p = document.getElementById('panel');
   if(!p) return;
-  if(centerView !== 'graph' || selectedNodeId) return;
-  const insights = getGraphInsightLists();
-  if(!insights){
-    p.innerHTML = defaultHint();
+  const wg = WG();
+  const st = wg ? wg.getState() : null;
+  if(centerView !== 'graph') return;
+  if(selectedNodeId && (!st || st.lens === 'map')) return;
+  if(wg && wg.getModel()){
+    wg.renderOverviewPanel(p);
     return;
   }
-  const { hubs, bridges, recent } = insights;
-  let h = '<div class="ctx-insights" id="ctx-insights">';
-  h += '<div class="ctx-insights-head"><h2 class="ctx-sec-head" data-i18n="home.map.header">' + esc(tr('home.map.header')) + '</h2></div>';
-  h += '<div class="ctx-insights-cols">';
-  h += '<div class="ctx-insights-col" id="ctx-insights-col-hubs" data-map-list="hubs">';
-  h += '<div class="home-map-col-head"><span>' + esc(tr('home.map.hubs')) + '</span><span class="home-map-col-sub">' + esc(tr('home.map.hubs_sub')) + '</span></div>';
-  h += '<div class="home-map-col-rows ctx-insights-rows" id="ctx-insights-hubs-rows" role="list">';
-  h += renderMapRowsHtml(hubs, 'home.map.connections_unit', n => n.degree || 0, 'ctx-insight-row');
-  h += '</div></div>';
-  h += '<div class="ctx-insights-col" id="ctx-insights-col-bridges" data-map-list="bridges">';
-  h += '<div class="home-map-col-head"><span>' + esc(tr('home.map.bridges')) + '</span><span class="home-map-col-sub">' + esc(tr('home.map.bridges_sub')) + '</span></div>';
-  h += '<div class="home-map-col-rows ctx-insights-rows" id="ctx-insights-bridges-rows" role="list">';
-  h += renderMapRowsHtml(bridges, 'home.map.docs_unit', n => (n.sources || []).length, 'ctx-insight-row');
-  h += '</div></div>';
-  if(recent.length){
-    h += '<div class="ctx-insights-col" id="ctx-insights-col-recent" data-map-list="recent">';
-    h += '<div class="home-map-col-head"><span>' + esc(tr('home.map.recent')) + '</span><span class="home-map-col-sub">' + esc(tr('home.map.recent_sub')) + '</span></div>';
-    h += '<div class="home-map-col-rows ctx-insights-rows" id="ctx-insights-recent-rows" role="list">';
-    h += renderMapRowsHtml(recent, 'home.map.connections_unit', n => n.degree || 0, 'ctx-insight-row');
-    h += '</div></div>';
-  }
-  h += '</div></div>' + personalKbCardHtml();
-  p.innerHTML = h;
+  p.innerHTML = defaultHint();
 }
 window.renderGraphInsights = renderGraphInsights;
 window.getGraphInsightLists = getGraphInsightLists;
@@ -7692,47 +6691,43 @@ if(panel && typeof MutationObserver === 'function'){
 }
 
 window.claireDebug = {
-  get allNodes(){ return allNodes; },
-  get allEdges(){ return allEdges; },
-  get sel(){ return net ? net.getSelectedNodes() : []; },
+  get model(){ const wg = WG(); return wg ? wg.getModel() : null; },
+  get sceneSpec(){ const wg = WG(); return wg ? wg.getSceneSpec() : null; },
+  get lens(){ const wg = WG(); return wg ? wg.getState().lens : 'map'; },
+  get trail(){ const wg = WG(); return wg ? wg.getTrail() : []; },
+  get units(){ const wg = WG(); return wg ? wg.getUnits() : []; },
+  visibleNodes(){ const wg = WG(); return wg ? wg.getVisibleNodes() : []; },
+  visibleEdges(){ const wg = WG(); return wg ? wg.getVisibleEdges() : []; },
+  visibleNodePoints(){ const wg = WG(); return wg ? wg.getVisibleNodePoints() : []; },
+  get sel(){ const wg = WG(); return wg ? wg.getSelectedNodes() : []; },
+  get hoverId(){ const wg = WG(); return wg ? wg.getHoverId() : null; },
   get highlight(){ return highlightSet ? [...highlightSet] : null; },
   get selected(){ return selectedNodeId; },
   get activeDoc(){ return activeDoc; },
-  get synth(){ return [...synthSet]; },
+  get synth(){ const wg = WG(); return wg ? wg.getTrailIds() : []; },
   get authScope(){ return AUTH_SCOPE; },
   get canWrite(){ return canWrite(); },
   get canIngest(){ return canIngest(); },
   get statusBanner(){ return ClaireStatusBanner; },
   get activeBannerStatus(){ return ClaireStatusBanner.getStatus(); },
-  positions(ids){ return net ? net.getPositions(ids) : {}; },
-  visibleNodePoints(){
-    if(!net || !allNodes) return [];
-    return allNodes.getIds().filter(id=>{
-      const n=allNodes.get(id);
-      return n && !n.hidden && !(typeof id==='string' && id.indexOf('cl_')===0);
-    }).map(id=>{
-      const n=allNodes.get(id), pos=net.getPosition(id);
-      return {id:id, isRemote:!!n.isRemote, layerZ:n.layerZ||0, ...net.canvasToDOM({x:pos.x, y:pos.y, z:n.layerZ||0})};
-    });
-  },
-  get elevationMode(){ return layerMode25D; },
+  positions(ids){ const wg = WG(); const eng = wg && wg.getEngine(); return eng ? eng.getPositions(ids) : {}; },
+  get elevationMode(){ const wg = WG(); return wg ? wg.getElevationMode() : layerMode25D; },
   get showInferredEdges(){ return showInferredEdges; },
   get inferredOriginFilter(){ return inferredOriginFilter; },
   get selectedEdges(){ return [...selectedEdgeIds]; },
-  get tilt(){ return net ? net.tilt : 0; },
-  get layerStack(){ return layerStackData; },
-  get bridges(){ return bridgeDataList; },
-  get scale(){ return net ? net.getScale() : null; },
-  get graphRenderer(){ return net ? net.rendererInfo : null; },
-  get viewpos(){ return net ? net.getViewPosition() : null; },
-  get clustered(){ return clusterEdges; },
+  get tilt(){ const wg = WG(); const eng = wg && wg.getEngine(); return eng ? eng.tilt : 0; },
+  get layerStack(){ const wg = WG(); return wg ? wg.getLayerStack() : []; },
+  get bridges(){ const wg = WG(); return wg ? wg.getBridges() : []; },
+  get scale(){ const wg = WG(); const eng = wg && wg.getEngine(); return eng ? eng.getScale() : null; },
+  get graphRenderer(){ const wg = WG(); const eng = wg && wg.getEngine(); return eng ? eng.rendererInfo : null; },
+  get viewpos(){ const wg = WG(); const eng = wg && wg.getEngine(); return eng ? eng.getViewPosition() : null; },
   get activePane(){ return activePane; },
   get detailOpen(){ return detailOpen || drawerOpen; },
   get drawerOpen(){ return drawerOpen; },
   get toolsOpen(){ return drawerOpen || detailOpen; },
   get readerOpen(){ return document.getElementById('reader').classList.contains('open'); },
   get docSearchActive(){ return docSearchActive; },
-  get stabilized(){ return graphStabilized; },
+  get stabilized(){ const wg = WG(); return wg ? wg.isStabilized() : false; },
   get graphSuspended(){ return graphSuspended; },
   get graphInitialized(){ return graphInitialized; },
   get trackingIngest(){ return trackingIngest; },
@@ -8645,7 +7640,10 @@ if(window.ClaireCommandPalette){
       const data = await fetchDocuments(sp);
       return (data && data.documents) || [];
     },
-    getEntities: () => (allNodes && typeof allNodes.get === 'function') ? allNodes.get({filter: n => !n.isRemote}) : (Array.isArray(allNodes) ? allNodes : []),
+    getEntities: () => {
+      const wg = WG();
+      return wg ? wg.getPrimaryNodes() : [];
+    },
     onSelectDocument: d => {
       if(!d || !d.id) return;
       openReader(d.id);
@@ -8659,14 +7657,6 @@ if(window.ClaireCommandPalette){
 }
 
 // --- 2.5D Elevation Layer Mode & Cross-Layer Workspace UX ---
-function syncAuto25DState(d){
-  if(layerMode25DUserOverride === null){
-    layerMode25D = Boolean(d && Array.isArray(d.bridges) && d.bridges.length > 0);
-  }
-  const btn = document.getElementById('layer25d-btn');
-  if(btn) btn.setAttribute('aria-pressed', layerMode25D ? 'true' : 'false');
-}
-
 function ensure25DStyles(){
   if(document.getElementById('claire-25d-styles')) return;
   const st = document.createElement('style');
@@ -8675,7 +7665,7 @@ function ensure25DStyles(){
     '#layer25d-btn{display:inline-flex;align-items:center;justify-content:center;padding:0;}',
     '#layer25d-btn[aria-pressed="true"]{background:var(--accent);color:#fff;border-color:var(--accent);opacity:1;}',
     '#layer25d-btn .lineicon{width:16px;height:16px;}',
-    '#layerstack{position:absolute;left:14px;top:10px;z-index:5;width:min(268px,calc(100vw - 110px));background:var(--card-bg);border:1px solid var(--border);border-radius:8px;padding:8px 10px;box-shadow:0 4px 16px var(--shadow);font-size:12px;color:var(--fg);}',
+    '#layerstack{position:absolute;left:14px;top:84px;z-index:5;width:min(268px,calc(100vw - 110px));background:var(--card-bg);border:1px solid var(--border);border-radius:8px;padding:8px 10px;box-shadow:0 4px 16px var(--shadow);font-size:12px;color:var(--fg);}',
     '#layerstack[hidden]{display:none!important;}',
     '.layerstack-head{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;padding-bottom:5px;border-bottom:1px solid var(--border);}',
     '.layerstack-title{font-weight:700;font-size:12px;display:inline-flex;align-items:center;gap:5px;}',
@@ -8755,14 +7745,16 @@ function syncInferredFilterUI(){
 function setShowInferredEdges(val){
   showInferredEdges = Boolean(val);
   syncInferredFilterUI();
-  applyView();
+  const wg = WG();
+  if(wg) wg.setShowInferred(showInferredEdges);
 }
 
 function setInferredOriginFilter(mode){
   const allowed = ['all', 'asserted', 'symmetry', 'transitivity'];
   inferredOriginFilter = allowed.includes(mode) ? mode : 'all';
   syncInferredFilterUI();
-  applyView();
+  const wg = WG();
+  if(wg) wg.setInferredOrigin(inferredOriginFilter);
 }
 
 function ensureInferredFilterBar(){
@@ -8803,294 +7795,6 @@ function ensureInferredFilterBar(){
   });
 }
 
-async function fetchGraphPayload(){
-  if(isThemeWorkspace()){
-    const q = new URLSearchParams();
-    if(themeKbFilter) q.set('kb', themeKbFilter);
-    if(layerMode25DUserOverride !== false) q.set('layers', '1');
-    const qs = q.toString();
-    const key = 'theme:' + THEME_WORKSPACE.number + ':' + qs;
-    return sharedInFlight(graphPayloadInFlight, key, async () => {
-      const url = rootUrl('api/v1/themes/' + encodeURIComponent(THEME_WORKSPACE.number) + '/graph' + (qs ? '?' + qs : ''));
-      const r = await fetch(url);
-      if(!r.ok) throw new Error('theme graph fetch HTTP ' + r.status);
-      const data = await r.json();
-      if(data && Array.isArray(data.knowledge_bases)){
-        themeMemberKbs = data.knowledge_bases;
-        loadThemeWorkspaceBar();
-      }
-      return data;
-    });
-  }
-  const kbNum = typeof currentKbNumber === 'function' ? currentKbNumber() : '';
-  const kbRef = kbNum || ((AUTH_SCOPE !== 'anonymous' && AUTH_SCOPE !== 'unknown') ? 'personal' : '');
-  const key = 'kb:' + API_BASE + ':' + (layerMode25DUserOverride !== false ? ('1:' + kbRef) : '0');
-  return sharedInFlight(graphPayloadInFlight, key, async () => {
-    if(layerMode25DUserOverride !== false && kbRef){
-      const v1Url = rootUrl('api/v1/kbs/' + encodeURIComponent(kbRef) + '/graph?layers=1&max_remote_layers=3&max_remote_nodes=48');
-      try{
-        const vr = await fetch(v1Url);
-        if(vr.ok){
-          const vd = await vr.json();
-          if(vd && (Array.isArray(vd.entities) || Array.isArray(vd.nodes))) return vd;
-        }
-      }catch(_){}
-    }
-    const r = await fetch(apiUrl('graph'));
-    if(!r.ok) throw new Error('graph fetch HTTP ' + r.status);
-    return await r.json();
-  });
-}
-
-function normalizeGraphPayload(d){
-  const raw = d || {};
-  const primaryNodesRaw = Array.isArray(raw.nodes) ? raw.nodes : (Array.isArray(raw.entities) ? raw.entities : []);
-  const primaryEdgesRaw = Array.isArray(raw.edges) ? raw.edges : (Array.isArray(raw.relations) ? raw.relations : []);
-  const nodes = [];
-  const edges = [];
-  const primaryIdSet = new Set();
-
-  for(const n of primaryNodesRaw){
-    if(!n || n.id == null) continue;
-    const z = n.layerZ != null ? +n.layerZ : (n.layer_z != null ? +n.layer_z : 0);
-    const item = {
-      id: n.id,
-      label: n.label != null ? n.label : (n.name || ''),
-      group: n.group != null ? n.group : (n.type || 'Concept'),
-      sources: Array.isArray(n.sources) ? n.sources : [],
-      obs: n.obs != null ? n.obs : (n.observation_preview || ''),
-      created_at: n.created_at,
-      degree: n.degree != null ? +n.degree : 0,
-      kb_number: n.kb_number != null ? String(n.kb_number) : (n.kbNumber != null ? String(n.kbNumber) : ''),
-      kb_label: n.kb_label != null ? String(n.kb_label) : (n.kbLabel != null ? String(n.kbLabel) : ''),
-      kb_url: n.kb_url != null ? String(n.kb_url) : (n.kbUrl != null ? String(n.kbUrl) : ''),
-      layerZ: z,
-      isRemote: z !== 0,
-      // The effective worldview of the entity (null: not judged) and the derived mixed mark (GET /graph). It is not the worldview of a layer (``worldview``).
-      unitWorldview: (n.worldview === 'real' || n.worldview === 'fictional') ? n.worldview : null,
-      mixed: Boolean(n.mixed),
-    };
-    if(z === 0) primaryIdSet.add(item.id);
-    nodes.push(item);
-  }
-
-  for(const e of primaryEdgesRaw){
-    if(!e) continue;
-    const fromId = e.from != null ? e.from : e.source_id;
-    const toId = e.to != null ? e.to : e.target_id;
-    if(fromId == null || toId == null) continue;
-    const isInferred = Boolean(e.inferred);
-    const edgeItem = {
-      id: e.id || (fromId + '->' + toId + ':' + (e.label || e.type || '')),
-      from: fromId,
-      to: toId,
-      label: e.label != null ? e.label : (e.type || ''),
-      arrows: e.arrows || 'to',
-      provisional: Boolean(e.provisional),
-      inferred: isInferred,
-      origin: e.origin != null ? String(e.origin) : (isInferred ? 'rule_inferred' : 'asserted'),
-      rule_id: e.rule_id != null ? String(e.rule_id) : null,
-      valid_from: e.valid_from != null ? String(e.valid_from) : null,
-      valid_to: e.valid_to != null ? String(e.valid_to) : null,
-      contradiction_group_id: e.contradiction_group_id != null ? String(e.contradiction_group_id) : null,
-      sources: Array.isArray(e.sources) ? e.sources : [],
-      dashes: e.dashes || (isInferred ? [6, 4] : false),
-      isBridge: Boolean(e.isBridge),
-      isRemoteEdge: Boolean(e.isRemoteEdge),
-    };
-    edgeItem.title = edgeHoverTitle(edgeItem);
-    edges.push(edgeItem);
-  }
-
-  const curThemeObj = typeof findTheme === 'function' ? findTheme(activeThemeId) : null;
-  const primaryLayerEntry = {
-    layerKey: 'z:0',
-    z: 0,
-    // A shared knowledge base has its knowledge type; a personal knowledge base has no worldview (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md rule U1), thus its layer has none.
-    worldview: (curThemeObj && !curThemeObj.is_personal && (curThemeObj.knowledge_type === 'real' || curThemeObj.knowledge_type === 'fictional')) ? curThemeObj.knowledge_type : null,
-    themeLabel: (curThemeObj && curThemeObj.label) || tr('ws.graph.primary_layer'),
-    themeNumber: '',
-    kbNumber: typeof currentKbNumber === 'function' ? currentKbNumber() : '',
-    isPrimary: true,
-    nodeCount: primaryIdSet.size,
-  };
-  const nextLayers = [primaryLayerEntry];
-  const layerMap = new Map();
-  const remoteNodeByEntityKey = new Map();
-  const existingNodeIds = new Set(nodes.map(n => n.id));
-
-  const rawLayers = Array.isArray(raw.layers) ? raw.layers.slice(0, 3) : [];
-  for(const L of rawLayers){
-    if(!L) continue;
-    const wv = L.worldview || L.knowledge_type || 'fictional';
-    const z = L.z != null ? +L.z : (L.layer_z != null ? +L.layer_z : (wv === 'fictional' ? -1 : 1));
-    if(z === 0) continue;
-    const themeNum = L.theme_number != null ? String(L.theme_number) : (L.theme_id != null ? String(L.theme_id) : '');
-    const kbNum = L.target_kb_number != null ? String(L.target_kb_number) : (L.resolved_kb_number != null ? String(L.resolved_kb_number) : (L.kb_number != null ? String(L.kb_number) : (L.canonical_kb_number != null ? String(L.canonical_kb_number) : (L.resolved_kb_id != null ? String(L.resolved_kb_id) : ''))));
-    const layerKey = L.layer_key ? String(L.layer_key) : ('z:' + z + ':' + (themeNum || kbNum || L.id || nextLayers.length));
-    if(!(layerKey in layerVisibility)) layerVisibility[layerKey] = true;
-    const resolvedKbLbl = L.target_kb_label || L.resolved_kb_label || L.kb_label || L.canonical_kb_label || '';
-    const layerInfo = {
-      layerKey,
-      z,
-      worldview: wv,
-      targetKind: L.target_kind || (themeNum ? 'theme' : 'kb'),
-      themeLabel: L.theme_label || L.label || resolvedKbLbl || (themeNum ? tr('ws.graph.cross_layer_theme') : layerKey),
-      themeNumber: themeNum,
-      kbNumber: kbNum,
-      kbLabel: resolvedKbLbl,
-      isPrimary: false,
-      nodeCount: 0,
-    };
-    nextLayers.push(layerInfo);
-    layerMap.set(layerKey, layerInfo);
-    if(themeNum) layerMap.set('theme:' + themeNum, layerInfo);
-    if(kbNum) layerMap.set('kb:' + kbNum, layerInfo);
-    if(L.theme_id != null) layerMap.set('theme_id:' + L.theme_id, layerInfo);
-
-    const lNodes = Array.isArray(L.nodes) ? L.nodes : (Array.isArray(L.entities) ? L.entities : []);
-    const localToGlobalId = new Map();
-    for(const rn of lNodes.slice(0, 48)){
-      if(!rn || rn.id == null) continue;
-      const rawId = String(rn.id);
-      const nid = existingNodeIds.has(rawId) ? (layerKey + ':' + rawId) : rawId;
-      existingNodeIds.add(nid);
-      localToGlobalId.set(rawId, nid);
-      const rNode = {
-        id: nid,
-        entityId: rawId,
-        label: rn.label != null ? rn.label : (rn.name || rawId),
-        group: rn.group != null ? rn.group : (rn.type || 'Concept'),
-        sources: Array.isArray(rn.sources) ? rn.sources : [],
-        obs: rn.obs != null ? rn.obs : (rn.observation_preview || rn.summary || ''),
-        degree: rn.degree != null ? +rn.degree : 1,
-        layerZ: z,
-        layerKey,
-        worldview: wv,
-        themeLabel: layerInfo.themeLabel,
-        themeNumber: themeNum,
-        kbNumber: kbNum,
-        kbLabel: layerInfo.kbLabel,
-        isRemote: true,
-        isRemoteAnchor: Boolean(rn.is_anchor || rn.isAnchor),
-        physics: false,
-      };
-      nodes.push(rNode);
-      layerInfo.nodeCount++;
-      remoteNodeByEntityKey.set(layerKey + '|' + rawId, rNode);
-      if(themeNum) remoteNodeByEntityKey.set('theme:' + themeNum + '|' + rawId, rNode);
-      if(kbNum) remoteNodeByEntityKey.set('kb:' + kbNum + '|' + rawId, rNode);
-    }
-
-    const lEdges = Array.isArray(L.edges) ? L.edges : (Array.isArray(L.relations) ? L.relations : []);
-    for(const re of lEdges){
-      if(!re) continue;
-      const rawF = String(re.from != null ? re.from : re.source_id);
-      const rawT = String(re.to != null ? re.to : re.target_id);
-      const gf = localToGlobalId.get(rawF);
-      const gt = localToGlobalId.get(rawT);
-      if(!gf || !gt) continue;
-      edges.push({
-        id: 'rem:' + layerKey + ':' + (re.id || (gf + '->' + gt)),
-        from: gf,
-        to: gt,
-        label: re.label != null ? re.label : (re.type || ''),
-        isRemoteEdge: true,
-        layerZ: z,
-        layerKey,
-      });
-    }
-  }
-
-  bridgeDataList = [];
-  bridgeByEdgeId = new Map();
-  bridgeByNodeId = new Map();
-  const addNodeBridge = (nid, meta) => {
-    let list = bridgeByNodeId.get(nid);
-    if(!list){ list = []; bridgeByNodeId.set(nid, list); }
-    list.push(meta);
-  };
-
-  const rawBridges = Array.isArray(raw.bridges) ? raw.bridges : [];
-  for(const b of rawBridges){
-    if(!b) continue;
-    const srcId = b.source_entity_id != null ? String(b.source_entity_id) : (b.from != null ? String(b.from) : '');
-    if(!srcId || !primaryIdSet.has(srcId)) continue;
-    const rawTgtId = String(b.resolved_target_entity_id || b.target_entity_id || b.to || b.target_norm_name || b.id || '');
-    const tThemeNum = b.target_theme_number != null ? String(b.target_theme_number) : (b.target_theme_id != null ? String(b.target_theme_id) : '');
-    const tKbNum = b.target_kb_number != null ? String(b.target_kb_number) : (b.resolved_target_kb_number != null ? String(b.resolved_target_kb_number) : '');
-    const lInfo = (b.layer_key && layerMap.get(String(b.layer_key))) || (tThemeNum && (layerMap.get('theme:' + tThemeNum) || layerMap.get('theme_id:' + tThemeNum))) || (tKbNum && layerMap.get('kb:' + tKbNum)) || nextLayers.find(l => !l.isPrimary);
-    if(!lInfo) continue;
-    let tgtNode = remoteNodeByEntityKey.get(lInfo.layerKey + '|' + rawTgtId) || (tThemeNum ? remoteNodeByEntityKey.get('theme:' + tThemeNum + '|' + rawTgtId) : null) || (tKbNum ? remoteNodeByEntityKey.get('kb:' + tKbNum + '|' + rawTgtId) : null);
-    if(!tgtNode && lInfo.nodeCount < 48){
-      const nid = existingNodeIds.has(rawTgtId) ? (lInfo.layerKey + ':' + rawTgtId) : rawTgtId;
-      existingNodeIds.add(nid);
-      tgtNode = {
-        id: nid,
-        entityId: rawTgtId,
-        label: b.target_name || b.target_norm_name || rawTgtId,
-        group: b.target_entity_type || 'Concept',
-        sources: [],
-        obs: b.target_summary || b.summary || '',
-        degree: 1,
-        layerZ: lInfo.z,
-        layerKey: lInfo.layerKey,
-        worldview: b.target_worldview || lInfo.worldview,
-        themeLabel: b.target_theme_label || lInfo.themeLabel,
-        themeNumber: tThemeNum || lInfo.themeNumber,
-        kbNumber: String(b.resolved_target_kb_number || b.target_kb_number || lInfo.kbNumber || ''),
-        kbLabel: lInfo.kbLabel || '',
-        isRemote: true,
-        isRemoteAnchor: true,
-        physics: false,
-      };
-      nodes.push(tgtNode);
-      lInfo.nodeCount++;
-      remoteNodeByEntityKey.set(lInfo.layerKey + '|' + rawTgtId, tgtNode);
-    }
-    if(!tgtNode) continue;
-    tgtNode.isRemoteAnchor = true;
-    const edgeId = 'bridge:' + (b.id || (srcId + '->' + tgtNode.id));
-    const bridgeMeta = {
-      id: edgeId,
-      bridgeId: b.id || edgeId,
-      sourceEntityId: srcId,
-      targetNodeId: tgtNode.id,
-      targetEntityId: tgtNode.entityId || rawTgtId,
-      targetName: tgtNode.label,
-      targetType: tgtNode.group,
-      targetZ: lInfo.z,
-      layerKey: lInfo.layerKey,
-      sourceWorldview: b.source_worldview || primaryLayerEntry.worldview,
-      targetWorldview: b.target_worldview || lInfo.worldview,
-      themeLabel: b.target_theme_label || lInfo.themeLabel,
-      themeNumber: tThemeNum || lInfo.themeNumber,
-      kbNumber: String(b.resolved_target_kb_number || b.target_kb_number || lInfo.kbNumber || ''),
-      kbLabel: lInfo.kbLabel || '',
-      bridgeKind: b.bridge_kind || b.kind || 'about_work',
-      origin: b.origin || 'manual',
-      summary: b.target_summary || b.summary || tgtNode.obs || '',
-      rationale: b.rationale || '',
-    };
-    bridgeDataList.push(bridgeMeta);
-    bridgeByEdgeId.set(edgeId, bridgeMeta);
-    addNodeBridge(srcId, bridgeMeta);
-    addNodeBridge(tgtNode.id, bridgeMeta);
-    edges.push({
-      id: edgeId,
-      from: srcId,
-      to: tgtNode.id,
-      label: bridgeMeta.bridgeKind,
-      isBridge: true,
-      dashes: true,
-      bridgeMeta,
-    });
-  }
-
-  layerStackData = nextLayers.sort((a, b) => b.z - a.z);
-  return { nodes, edges, stats: raw.stats || { entities: primaryIdSet.size, relations: primaryEdgesRaw.length, max_degree: 0 }, layers: layerStackData, bridges: bridgeDataList };
-}
-
 function canManageLayersShortcut(){
   if(isThemeWorkspace()) return false;
   if(isSharedWorkspace()){
@@ -9110,14 +7814,21 @@ function layersManageHref(){
 function renderLayerStackLegend(){
   const stack = document.getElementById('layerstack');
   if(!stack) return;
-  stack.hidden = !layerMode25D;
-  if(!layerMode25D){
+  const wg = WG();
+  const is25D = wg ? wg.getElevationMode() : layerMode25D;
+  const curLens = wg ? wg.getState().lens : 'map';
+  const show = Boolean(is25D && curLens === 'map' && !isThemeWorkspace());
+  stack.hidden = !show;
+  if(!show){
     stack.replaceChildren();
     return;
   }
-  const layers = layerStackData.length ? layerStackData : [{ layerKey: 'z:0', z: 0, worldview: null, themeLabel: tr('ws.graph.primary_layer'), isPrimary: true }];
+  const stackData = wg ? wg.getLayerStack() : [];
+  const visMap = wg ? wg.getLayerVisibility() : {};
+  const focusZ = wg ? wg.getLayerFocusZ() : null;
+  const layers = stackData.length ? stackData : [{ layerKey: 'z:0', z: 0, worldview: null, themeLabel: tr('ws.graph.primary_layer'), isPrimary: true }];
   let h = '<div class="layerstack-head"><span class="layerstack-title">' + ((window.ClaireIcons && window.ClaireIcons.svg('layers-25d')) || '') + '<span>' + esc(tr('ws.graph.layer_stack')) + '</span></span>';
-  if(activeLayerFocusZ !== null){
+  if(focusZ !== null){
     h += '<button type="button" class="reltog" onclick="setLayerFocus(null)">' + esc(tr('ws.graph.layer_all')) + '</button>';
   } else {
     h += '<span class="layerstack-hint">' + esc(tr('ws.graph.layer_focus_hint')) + '</span>';
@@ -9125,11 +7836,10 @@ function renderLayerStackLegend(){
   h += '</div><div class="layerstack-list" role="list">';
   for(const L of layers){
     const zTag = L.z > 0 ? ('+' + L.z) : String(L.z);
-    // The layer of a personal knowledge base has no worldview label.
     const wv = (L.worldview === 'fictional' || L.worldview === 'real') ? L.worldview : null;
     const wvTag = wv ? '<span class="layerstack-wv ' + wv + '">' + esc(tr(wv === 'fictional' ? 'ws.graph.worldview_fictional' : 'ws.graph.worldview_real')) + '</span>' : '';
-    const focused = activeLayerFocusZ === L.z;
-    const checked = L.isPrimary || layerVisibility[L.layerKey] !== false;
+    const focused = focusZ === L.z;
+    const checked = L.isPrimary || visMap[L.layerKey] !== false;
     const hasThemeNum = !L.isPrimary && /^[1-9]\d*$/.test(String(L.themeNumber || ''));
     const hasKbNum = !L.isPrimary && /^[1-9]\d*$/.test(String(L.kbNumber || ''));
     h += '<div class="layerstack-row' + (focused ? ' focused' : '') + '" role="listitem">';
@@ -9176,49 +7886,34 @@ function renderLayerStackLegend(){
     sw.addEventListener('change', () => {
       const key = sw.getAttribute('data-layer-key');
       if(!key || key === 'z:0') return;
-      layerVisibility[key] = sw.checked;
-      if(net) net.setOptions({ renderer: { layerVisibility: Object.assign({}, layerVisibility) } });
-      applyView();
+      if(wg) wg.setLayerVisibilityKey(key, sw.checked);
     });
   });
 }
 
 function setLayerFocus(z){
-  if(z === null || activeLayerFocusZ === z){
-    activeLayerFocusZ = null;
-  } else {
-    activeLayerFocusZ = +z;
-  }
-  if(net) net.setOptions({ renderer: { layerFocus: activeLayerFocusZ } });
+  const wg = WG();
+  if(wg) wg.setLayerFocusZ(z);
   renderLayerStackLegend();
 }
 
 function cycleLayerFocus(dir){
-  if(!layerMode25D) return;
-  const zs = [...new Set(layerStackData.map(l => l.z))].sort((a, b) => a - b);
-  if(!zs.length) return;
-  const seq = [null, ...zs];
-  const curIdx = seq.indexOf(activeLayerFocusZ);
-  const nextIdx = curIdx < 0 ? 0 : (curIdx + dir + seq.length) % seq.length;
-  activeLayerFocusZ = seq[nextIdx];
-  if(net) net.setOptions({ renderer: { layerFocus: activeLayerFocusZ } });
+  const wg = WG();
+  if(wg) wg.cycleLayerFocusZ(dir);
   renderLayerStackLegend();
 }
 
 function toggle25DMode(){
   ensureLayer25DControls();
-  layerMode25D = !layerMode25D;
-  layerMode25DUserOverride = layerMode25D;
-  if(!layerMode25D) activeLayerFocusZ = null;
+  const wg = WG();
+  const next = !(wg ? wg.getElevationMode() : layerMode25D);
+  layerMode25D = next;
+  layerMode25DUserOverride = next;
   const btn = document.getElementById('layer25d-btn');
-  if(btn){
-    btn.setAttribute('aria-pressed', layerMode25D ? 'true' : 'false');
-  }
-  if(net){
-    net.setOptions({ renderer: { elevationMode: layerMode25D, layerVisibility: Object.assign({}, layerVisibility), layerFocus: activeLayerFocusZ } });
-  }
+  if(btn) btn.setAttribute('aria-pressed', next ? 'true' : 'false');
+  if(wg) wg.setElevationMode(next, true);
   renderLayerStackLegend();
-  if(graphInitialized){
+  if(graphInitialized && next && (!wg || !wg.getBridges().length)){
     if(isThemeWorkspace()) reloadThemeData(false);
     else refreshGraph({ force: true });
   }
@@ -9321,8 +8016,9 @@ function renderEdgeProofSourcesHtml(sources){
 }
 
 function renderEdgeProofCardHtml(edgeObj){
-  const srcNode = allNodes && allNodes.get(edgeObj.from);
-  const tgtNode = allNodes && allNodes.get(edgeObj.to);
+  const wg = WG();
+  const srcNode = wg ? wg.getNodeById(edgeObj.from) : null;
+  const tgtNode = wg ? wg.getNodeById(edgeObj.to) : null;
   const srcLabel = (srcNode && srcNode.label) || String(edgeObj.from || '');
   const tgtLabel = (tgtNode && tgtNode.label) || String(edgeObj.to || '');
   const srcColor = (srcNode && TYPE_COLORS[srcNode.group]) || '#8b949e';
@@ -9331,8 +8027,9 @@ function renderEdgeProofCardHtml(edgeObj){
   const originPill = isInferred
     ? '<span class="pref-pill pref-pill-inferred">' + esc(tr('ws.graph.edge_proof_inferred')) + '</span>'
     : '<span class="pref-pill pref-pill-asserted">' + esc(tr('ws.graph.edge_proof_asserted')) + '</span>';
-  const conflictPill = edgeObj.contradiction_group_id
-    ? '<span class="pref-pill pref-pill-contradiction" data-contradiction-group="' + esc(edgeObj.contradiction_group_id) + '">⚠ ' + esc(tr('ws.graph.edge_proof_contradiction')) + '</span>'
+  const conflictGroupId = edgeObj.contradictionGroupId || edgeObj.contradiction_group_id || '';
+  const conflictPill = conflictGroupId
+    ? '<span class="pref-pill pref-pill-contradiction" data-contradiction-group="' + esc(conflictGroupId) + '">⚠ ' + esc(tr('ws.graph.edge_proof_contradiction')) + '</span>'
     : '';
   let h = '<section class="console-subcard edge-proof-card" data-edge-id="' + esc(edgeObj.id || '') + '">';
   h += '<div class="edge-proof-head"><h3 class="edge-proof-title">' + ((window.ClaireIcons && window.ClaireIcons.svg('graph')) || '') + '<span>' + esc(tr('ws.graph.edge_proof_title')) + '</span></h3>';
@@ -9346,11 +8043,13 @@ function renderEdgeProofCardHtml(edgeObj){
   h += '</div>';
   h += '<dl class="console-kv">';
   if(isInferred){
-    h += '<dt>' + esc(tr('ws.graph.edge_proof_rule')) + '</dt><dd><span class="pref-pill">' + esc(inferredRuleLabel(edgeObj.rule_id)) + '</span></dd>';
+    h += '<dt>' + esc(tr('ws.graph.edge_proof_rule')) + '</dt><dd><span class="pref-pill">' + esc(inferredRuleLabel(edgeObj.ruleId || edgeObj.rule_id)) + '</span></dd>';
   }
-  if(edgeObj.valid_from || edgeObj.valid_to){
-    const vf = edgeObj.valid_from || '−∞';
-    const vt = edgeObj.valid_to || '+∞';
+  const vfVal = edgeObj.validFrom || edgeObj.valid_from;
+  const vtVal = edgeObj.validTo || edgeObj.valid_to;
+  if(vfVal || vtVal){
+    const vf = vfVal || '−∞';
+    const vt = vtVal || '+∞';
     h += '<dt>' + esc(tr('ws.graph.edge_proof_temporal')) + '</dt><dd><code>[' + esc(vf) + ', ' + esc(vt) + ')</code></dd>';
   }
   h += '<dt>' + esc(tr('ws.graph.edge_proof_sources')) + '</dt><dd id="edge-proof-sources-slot">' + renderEdgeProofSourcesHtml(edgeObj.sources) + '</dd>';
@@ -9384,8 +8083,8 @@ function openEdgeProofCard(edgeObj){
 function closeEdgeProofCard(){
   selectedEdgeIds.clear();
   contextPinned = false;
-  if(net && typeof net.unselectAll === 'function') net.unselectAll();
-  applyView();
+  const wg = WG();
+  if(wg) wg.setSelectedEdges([]);
   if(centerView === 'graph' && !selectedNodeId && typeof renderGraphInsights === 'function'){
     renderGraphInsights();
   } else if(panel && typeof defaultHint === 'function'){
@@ -9405,8 +8104,9 @@ function openEdgeProofDoc(docId){
 }
 
 async function diveIntoLayer(kbNumber, themeNumber, targetZ){
-  if(net && typeof net.diveToLayer === 'function'){
-    try{ await net.diveToLayer(targetZ || 0, 320); }catch(_){}
+  const wg = WG();
+  if(wg){
+    try{ await wg.diveToLayer(targetZ || 0, 320); }catch(_){}
   }
   let targetKey = /^[1-9]\d*$/.test(String(kbNumber || '')) ? String(kbNumber) : '';
   if(!targetKey && themeNumber && typeof findTheme === 'function'){

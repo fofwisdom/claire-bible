@@ -1,11 +1,11 @@
 # 그래프 엔진 구현 정본 (Graph Engine Implementation Reference)
 
-기준 커밋: `337c0b39` 작업 트리 (2026-12-06 Phase 3 2.5D 고도 그래프·교차 레이어 브리지 반영; 처음 작성 `99f98e3`, 2026-10-31) · 대상 독자: 지식 그래프 화면을 고치거나 확장하는 에이전트 · 설계 원칙(왜 이렇게 만들었는가): [GRAPH_ENGINE_SHOPIFY_EDITIONS_ADOPTION_DESIGN.md](../design/GRAPH_ENGINE_SHOPIFY_EDITIONS_ADOPTION_DESIGN.md), [DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md](../design/DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md), [CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md](../design/CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md), 페이지 조립과 정적 자산: §15, [GRAPHVIEW_MODULARIZATION_AND_STATIC_ASSET_DESIGN.md](../design/GRAPHVIEW_MODULARIZATION_AND_STATIC_ASSET_DESIGN.md)
+기준 커밋: `00d13be9` 작업 트리 (2026-12-19 5-렌즈 선언적 `SceneSpec` 엔진·3-파이프라인 WebGPU SDF/Canvas2D 패리티·3계층 서버 증분 캐시·읽기 전용 코사인·사고 사슬 반영; 처음 작성 `99f98e3`, 2026-10-31) · 대상 독자: 지식 그래프 화면과 백엔드 그래프 지능 경로를 고치거나 확장하는 에이전트 · 설계 원칙(왜 이렇게 만들었는가): [GRAPH_THOUGHT_CONNECTION_DESIGN.md](../design/GRAPH_THOUGHT_CONNECTION_DESIGN.md), [GRAPH_ENGINE_SHOPIFY_EDITIONS_ADOPTION_DESIGN.md](../design/GRAPH_ENGINE_SHOPIFY_EDITIONS_ADOPTION_DESIGN.md), [DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md](../design/DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md), [CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md](../design/CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md), 페이지 조립과 정적 자산: §10, [GRAPHVIEW_MODULARIZATION_AND_STATIC_ASSET_DESIGN.md](../design/GRAPHVIEW_MODULARIZATION_AND_STATIC_ASSET_DESIGN.md)
 
 이 문서는 **지금 코드가 무엇을 어디서 어떻게 하는지**를 적는다. 줄 번호는 금방 바뀌므로 파일 경로와 함수·상수 이름을 기준점으로 삼는다. 찾을 때는 `grep -n "<이름>" <파일>`을 쓴다. 각 항목에는 근거를 붙였다.
 
 - **[코드]** 기준 커밋의 소스에서 직접 확인한 사실
-- **[실측]** 브라우저로 측정한 값(측정 조건을 함께 적음)
+- **[실측]** 브라우저·Python·Node.js로 측정한 값(측정 조건을 함께 적음)
 - **[결정]** 확정 정책
 - **[미검증]** 확인하지 못한 것. 사실로 인용하지 않는다
 
@@ -13,450 +13,333 @@
 
 ## 0. 작업 전에 알아 둘 것
 
-1. **[코드] 엔진은 외부 의존성이 없다.** 파일 4개를 `src/bible/web/pages.py`의 `_GRAPH_ENGINE_FILES = ("core.js", "simulation.js", "renderers.js", "network.js")` 순서대로 `GRAPH_HTML`에 인라인한다. CDN 스크립트를 추가하지 않는다.
-2. **[코드] `GRAPH_HTML`은 모듈 import 시점에 한 번 만들어진다**(`GRAPH_HTML: str = _build_standalone_graph_html()`). JS를 고친 뒤에는 서버를 재시작해야 화면에 반영된다.
-3. **[코드] 마커 테스트는 정확한 문자열을 검사한다.** `tests/test_graphview.py`의 `test_graph_engine_physics_and_rendering_backends`, `test_graph_engine_interaction_model`, `test_topological_structure_and_isolated_orbit_layout`, `test_adaptive_physics_and_visual_hierarchy_html_markers`가 함수 시그니처, 옵션 이름, 상수 줄을 그대로 찾는다. 이름이나 줄을 바꾸면 테스트도 같이 고친다.
-4. **[결정] 운영 서버에 셸로 접근하거나 배포하지 않는다.** 검증은 개발 모드와 그래프 번들로 한다(§11). 운영 배포 상태를 알아야 하면 소유자에게 확인을 요청한다.
-5. **[결정] 그래프 배경은 앱 라이트/다크 테마를 따른다.** Shopify처럼 어두운 캔버스로 고정하지 않는다.
-6. **[결정] Shopify Editions에서는 마우스·터치 상호작용과 명확한 시각 스타일만 차용한다.** 엔티티에 숫자(연결 수 위첨자 등)를 붙이는 식으로 겉모양을 억지로 맞추지 않는다.
-7. **[코드] 앱(`app.js`)은 물리를 켜고 끄지 않는다.** 안정화, 수면, 첫 표시는 엔진이 맡는다. vis-network 시절의 `physics:false` 토글이나 드롭 고정 같은 코드를 되살리지 않는다.
+1. **[코드] 엔진은 외부 의존성이 없다.** 클라이언트 그래프 스택은 `src/bible/static/js/graph/` 아래 9개 순수 JS 모듈(`core.js` → `model.js` → `intelligence.js` → `viewmodel.js` → `layout.js` → `renderers.js` → `overlay.js` → `engine.js` → `workspace_controller.js`)로 구성되며 `src/bible/web/pages.py::_GRAPH_ENGINE_FILES` 순서로 번들링·인라인된다. CDN 스크립트를 추가하지 않는다.
+2. **[코드] 구 `vis-network` `DataSet` 호환 계층과 `cl_` 앵커 핵은 퇴역했다.** 그래프 화면은 불변 `GraphModel` → 순수 `SceneSpec` → `ClaireGraph.Engine` 단방향 선언 파이프라인으로 구동된다. 검색 강조는 숨은 `cl_anchor` 노드가 아니라 `SceneSpec`의 `search_backdrop` 계층으로 처리한다.
+3. **[코드] `GRAPH_HTML`은 모듈 import 시점에 한 번 만들어진다**(`src/bible/web/pages.py::_build_standalone_graph_html`). JS/CSS/템플릿을 고친 뒤에는 서버를 재시작해야 화면에 반영된다.
+4. **[코드] 마커·런타임 테스트가 핵심 불변식을 검사한다.** `tests/test_graphview.py`, `tests/test_graphview_runtime.py`, `tests/test_graph_intelligence_backend.py`, `tests/test_api_v1_reference.py`, `tests/test_biome_lint.py`, `tests/test_ui_line_icons.py`가 엔진 스트라이드·5-렌즈·Thought Trail·백엔드 캐시·OpenAPI 3.1·Biome/선 아이콘 규약을 검증한다.
+5. **[결정] 운영 서버에 셸로 접근하거나 배포하지 않는다.** 검증은 개발 모드와 익명화된 그래프 번들로 한다(§8).
+6. **[결정] 단일 색상 코드(`HD12`)와 라이트·다크 테마 추종을 유지한다.** 캔버스 색상은 엔티티 타입(`TYPE_COLORS`) 하나만 사용하며, 등고선·강도·모순 표시는 중립 명도 틴트·굵기·곡률·점선·기하 형태(`SHAPE_TENSION_RING`)로만 부호화한다.
+7. **[결정] 앱은 물리를 임의로 켜고 끄지 않는다.** 정본 지도 좌표 `(homeX, homeY)`는 Unit-First Meta Layout + Intra-Unit Superellipse(`p=2/3` + AABB `relax`)로 결정론적으로 동결하며, 렌즈 전환 모션은 3단계 360ms 안무기가 제어한다.
 
 ---
 
 ## 1. 파일 지도
 
+### 1.1 클라이언트 9-모듈 선언적 `SceneSpec` 엔진 (`src/bible/static/js/graph/`) [코드]
+
 | 파일 | 역할 | 주요 기호 |
 | :--- | :--- | :--- |
-| `src/bible/static/js/graph/core.js` | 네임스페이스 `window.ClaireGraph`, 수학·해시·색 유틸, 이벤트, vis 호환 `DataSet` | `hash32`(FNV-1a), `hashUnit`, `parseColor`, `mixColor`, `Emitter`, `DataSet` |
-| `src/bible/static/js/graph/simulation.js` | 신장 숲 구축, 별 무리 배치, 바깥 궤도, 물리 한 스텝 | `SIM_DEFAULTS`, `buildHierarchy`, `packStars`, `Simulation`(`setTopology`, `setHidden`, `_placeOrbits`, `snapToHomes`, `warmup`, `step`, `release`, `dragTo`) |
-| `src/bible/static/js/graph/renderers.js` | 렌더러와 무관한 프레임 버퍼, WebGPU(WGSL) 렌더러, Canvas2D 렌더러 | `Frame`, `NODE_STRIDE = 12`, `EDGE_STRIDE = 16`, `SHAPE_CIRCLE/RING/SQUARE`, `WebGPURenderer`, `Canvas2DRenderer` |
-| `src/bible/static/js/graph/network.js` | vis-network 호환 `Network`: 렌더 루프, 카메라, 입력, 선택, 라벨 오버레이, 백엔드 폴백 | `DEFAULT_OPTIONS`, `_tick`, `_draw`, `_drawOverlay`, `_fitNow`, `_fitInsets`, `_syncPackAspect`, `_setHover` |
-| `src/bible/static/js/app.js` | 워크스페이스. 데이터 적재, 필터, 검색, 경로, 팝업, 테마 연결, 홈 미니맵(`Simulation` 단독 사용) | `applyTopologicalStructure`, `applyView`, `nodeRadius`, `nodeFontSize`, `idleEdgeStyle`, `clusterMatches`, `NODE_POP_DELAY_MS`, `setupWheelZoom`, `computeHomeMiniLayout`, `drawHomeMiniMap` |
-| `src/claire/store/queries.py`, `src/claire/store/layer_bridges.py` | `/graph`·`/node`·이웃·경로 응답 생성, 시간·추론 필터링, `layers=1` 포털 서브그래프 | `active_relations`, `graph_json`, `node_detail`, `graph_neighbors`, `graph_path`, `synthesis_context`, `query_portal_subgraph` |
-| `src/claire/ontology/tbox.py`, `src/claire/ontology/inference.py` | 선언적 TBox 계층·공리 및 무상태 결정론적 규칙 엔진(LLM 호출 0) | `TBoxRegistry`, `TBoxValidationError`, `ContradictionRecord`, `find_cycle_in_adjacency`, `tarjan_sccs`, `deterministic_contradiction_group_id`, `compute_transitive_decay` |
-| `src/claire/store/inference.py`, `src/claire/store/temporal.py`, `src/claire/store/graph.py` | SQLite TBox 검증·대칭/추이 추론·모순 태깅·UTC 시간 구간 정규화 | `validate_edge_for_commit`, `materialize_symmetry_for_edge`, `detect_and_tag_contradictions`, `reconcile_kb`, `reconcile_all_kbs`, `normalize_utc_instant`, `GraphStore.add_edge` |
-| `src/bible/web/pages.py` | 정적 자산을 묶어 순수 HTML 번들 생성 | `_GRAPH_ENGINE_FILES`, `_build_standalone_graph_html`, `GRAPH_HTML`, `render_graph_page` |
-| `src/claire_bible/web/pages.py` | 요청·DB·로케일 데이터를 채워 페이지 조립 | `localize_page`, `render_graph_html`, `render_syndication_html`, `shared_html` |
+| `src/bible/static/js/graph/core.js` | `window.ClaireGraph` 네임스페이스, 수학·이징·베지어·FNV-1a 해시·PRNG, 색/테마 토큰, 이벤트, 2.5D·렌즈·도형 상수 (`DataSet` 없음) | `clamp`, `lerp`, `smoothstep`, `easeChoreo`, `quadBezierPoint`, `quadBezierTangent`, `hash32`, `seededRng`, `TYPE_COLORS`, `resolveThemeTokens`, `Emitter`, `LENSES`, `STRENGTH_TIERS`, `SHAPE_CIRCLE`, `SHAPE_RING`, `SHAPE_SQUARE`, `SHAPE_TENSION_RING` |
+| `src/bible/static/js/graph/model.js` | KB `/graph`, 테마 `/graph`, 레거시 `/graph`, `entity_link` 에고 스타 4종 페이로드를 불변 `GraphModel`로 정규화 (`cl_` 차단, `HD11` `orbitBand` 분류) | `ClaireGraph.Model.normalizeGraphPayload`, `withUpdatedNodeLabel`, `detectSurfaceKind`, `buildPrimaryAdjacency` |
+| `src/bible/static/js/graph/intelligence.js` | DOM/Canvas 무의존 순수 그래프 지능: 복합 `W(u,v)`·Disparity/분위수 백본, 서버 캐시 하이드레이션 또는 클라이언트 가중 Louvain·`P_i`·PageRank, Adamic-Adar + 읽기 전용 코사인 2-hop, 허브 페널티 다중 경로(`k=3`), 5-렌즈 분석, 진입 정책 | `ClaireGraph.Intelligence.analyze`, `computeEdgeStrength`, `detectThoughtUnits`, `computeBridgeIndex`, `computeTwoHopCandidates`, `computeMultiPaths`, `computeContradictionLensData`, `computeDiscoveryLensData`, `resolveInitialViewPolicy` |
+| `src/bible/static/js/graph/viewmodel.js` | 명시적 `GraphViewState` → 선언적 `SceneSpec` 순수 투영 (5-렌즈, 2.5D, 순서 있는 Thought Trail, 비-`cl_` 검색 강조, 3단 우측 패널 데이터, 막다른 클릭 제로 탈출구) | `ClaireGraph.ViewModel.computeScene`, `createDefaultState`, `normalizeState`, `resolveLodTier` |
+| `src/bible/static/js/graph/layout.js` | Unit-First Meta Layout + Intra-Unit Superellipse(`p=2/3` + AABB `relax` → 0.0% 등고선 겹침) + `HD11` 외곽 궤도, 5-렌즈 전략 + 2.5D 격리 포털 전략, 3단계 360ms 안무기 | `ClaireGraph.Layout.LayoutEngine`, `SpatialGrid`, `computeAtlasHomeLayout`, `superellipsePack`, `aabbRelax`, `MapLayoutStrategy`, `FocusLayoutStrategy`, `BridgeLayoutStrategy`, `ContradictionLayoutStrategy`, `DiscoveryLayoutStrategy`, `PortalSubgraphStrategy` |
+| `src/bible/static/js/graph/renderers.js` | 다중 패스 `Frame` 버퍼, 3-파이프라인 WebGPU(WGSL SDF 등고선·해석적 2차 베지어 `sdBezier`·4종 노드) 및 100% 패리티 `Canvas2DRenderer` | `Frame`, `CONTOUR_STRIDE = 16`, `EDGE_STRIDE = 20`, `NODE_STRIDE = 12`, `SHAPE_CIRCLE = 0`, `SHAPE_RING = 1`, `SHAPE_SQUARE = 2`, `SHAPE_TENSION_RING = 3`, `GRAPH_WGSL`, `WebGPURenderer`, `Canvas2DRenderer` |
+| `src/bible/static/js/graph/overlay.js` | 2D 라벨·주석 오버레이: 2.5D 투시 평면·`z` 배지, 최저 밀도 사분면 단위 제목, 렌즈 헤더, 곡선 접선 화살촉, 적응형 다중 줄 AABB 충돌 회피 라벨, 3단계 천문 LOD, 모션 적응 LOD, 사슬 스텝 배지 | `Overlay`, `Overlay.wrapLabel`, `Overlay.quadBezierPoint`, `Overlay.quadBezierTangent`, `Overlay.resolveLodTier` |
+| `src/bible/static/js/graph/engine.js` | 선언적 `SceneSpec` 엔진: 2-캔버스 DOM(`canvas.claire-graph-marks` + `canvas.claire-graph-labels`), 2.5D 투영·5단계 Painter 패스, 곡선/`z=0` 우선 히트 테스트, `fitAvoid`·`coveredWidth`, WebGPU→Canvas2D 폴백 | `Engine`, `DEFAULT_ENGINE_OPTIONS` |
+| `src/bible/static/js/graph/workspace_controller.js` | 워크스페이스 그래프 컨트롤러: 5-렌즈 전환, 강도/차수 필터, 서버 지능 하이드레이션·읽기 전용 코사인 조회, 순서 있는 `Thought Trail`·`?trail=` URL 동기화·`POST /synthesize` 체크아웃, 3단 우측 패널·2.5D 제어 | `ClaireWorkspaceGraph` |
 
-규모 [코드, `d15ae8e0`]: `core.js` 178줄, `simulation.js` 710줄, `renderers.js` 402줄, `network.js` 1,202줄, `app.js` 7,930줄.
+### 1.2 백엔드 스토어·캐시·API·페이지 조립 [코드]
 
----
-
-## 2. 데이터 흐름: 서버에서 화면까지
-
-1. **[코드] `/graph`** (`src/claire/store/queries.py::graph_json`)
-   - 노드 필드: `id`, `label`, `group`(엔티티 타입), `sources`, `obs`(관찰 첫 줄, 최대 200자), `degree`, `created_at`(`entities.created_at`, 에포크 초).
-   - 엣지 필드: `id`(`e{순번}`, append-only), `from`, `to`, `label`(관계 타입), `arrows: "to"`, `dashes` (`bool(provisional or origin == "rule_inferred")` — 단언 명제는 실선, 규칙 추론·임시 관계는 점선), `provisional`, `origin`, `rule_id`, `inferred`, `valid_from`, `valid_to`, `contradiction_group_id`.
-   - 필터링: `src/claire/store/queries.py::active_relations`가 `superseded_at IS NULL`, `include_inferred`, `include_hidden`(숨김·대기 문서 전용 관계 및 근거 제외), 반열린 구간 `[valid_from, valid_to)` 기준 `as_of`를 적용하고, 일치하는 활성 명제 집합에 대해 `src/claire/store/db.py::_compute_proposition_envelope`로 유효 `origin`·`rule_id`·시간 구간을 계산한다.
-   - 그 밖에 `stats.max_degree`가 온다. 양끝 노드가 모두 보이는 관계만 내보낸다.
-2. **[코드] app.js 적재**: 첫 로드(`fetch('graph')` 콜백), `reloadThemeData`, `refreshGraph` 세 경로가 있다.
-   - 노드마다 `size: nodeRadius(degree)`(3–9)와 `font.size: nodeFontSize(degree)`(11–18)를 붙인다.
-   - `applyTopologicalStructure`로 고립 노드와 2노드 쌍에 `orbit`과 `physics:false`를 붙인다.
-   - `ClaireGraph.DataSet` 두 개와 `ClaireGraph.Network`를 만든다. 홈 화면의 지식 맵 미니맵(`computeHomeMiniLayout()`, `drawHomeMiniMap()`)은 `Network` 인스턴스 없이 `window.ClaireGraph.Simulation`(`setTopology()`, `snapToHomes()`, `warmup()`)만 실행해 정적 2D 캔버스 좌표를 계산한다.
-3. **[코드] `applyView`**: 연결 수 필터(`curMinDeg`), 문서·검색·경로·격리 강조를 계산해 노드와 엣지를 `DataSet.update` 배열 한 번으로 반영한다(`hidden`, 색, 테두리, 투명도).
-4. **[코드] `Network`가 `DataSet` 이벤트를 받는다**(`_bindData`).
-   - `add`/`remove`: `_topologyDirty`가 켜지고 `_rebuild` → `Simulation.setTopology`로 이어진다.
-   - `update`의 `hidden`: `_hiddenDirty`가 켜지고 `_refreshHidden` → `Simulation.setHidden`으로 이어진다.
-   - `update`의 `physics`/`fixed`/`size`/`orbit`: `_structureChanged`가 실제로 값이 바뀐 것을 확인했을 때만 재구축한다.
-   - `update`의 `x`/`y`: `_applyPositionUpdates`가 좌표만 옮긴다.
-5. **[코드] 매 프레임**: 시뮬레이션 스텝 → `Frame`에 노드·엣지·패킷을 화면 좌표로 채움 → 렌더러 `draw(frame)` → 라벨 2D 캔버스(`_drawOverlay`).
-
-`DataSet.update`는 최상위 필드만 얕게 병합한다 [코드]. `color`, `font`, `orbit` 같은 객체는 통째로 바뀐다.
-
-### 2.1 선언적 TBox 규칙 추론 · 모순 탐지 · 시간 질의 (Phase 2)
-
-- **[코드] 불변식 `Invariant T2`·`Invariant T4`**: `src/claire/ontology/inference.py`는 LLM 호출을 전혀 하지 않고(`PRINCIPLES.md` A2) 다른 `claire.*` 모듈을 import하지 않는 순수 규칙 모듈이다(`TBoxValidationError`, `TBoxDomainViolationError`, `TBoxCycleDetectedError`, `TBoxSelfLoopError`, `ContradictionRecord`, `find_cycle_in_adjacency`, `tarjan_sccs`, `deterministic_contradiction_group_id`, `compute_transitive_decay`). SQLite 실행 계층인 `src/claire/store/inference.py`(`find_acyclic_path`, `check_acyclic`, `validate_edge_for_commit`, `materialize_symmetry_for_edge`, `detect_and_tag_contradictions`, `reconcile_kb`, `reconcile_all_kbs`)는 모든 규칙을 단일 `kb_id` 파티션 안에서만 실행한다(`Invariant T4`). **[결정]** 기반 세계관(base-worldview) 교차 KB 상속은 후속 작업으로 보류한다.
-- **[코드] 4종 결정론적 규칙**:
-  1. `RULE_SYMMETRY`: `symmetric`과 `materialize_symmetry`가 모두 참인 관계(`integrates_with`, `alternative_to`, `competes_with`)의 역방향 명제를 `origin = "rule_inferred"`, `rule_id = "RULE_SYMMETRY"`로 구체화한다(`related_to`는 `materialize_symmetry=False`로 읽기 시점에만 확장).
-  2. `RULE_TRANSITIVE`: `transitive=True`인 관계(`part_of`, `derived_from`)의 비-`RULE_TRANSITIVE_*` 기반 간선에 대해 유한 홉(`max_hops` 2~3, 기본 2)으로 2·3홉 추론(`RULE_TRANSITIVE_2HOP`, `RULE_TRANSITIVE_3HOP`)과 `0.85` 감쇠(`compute_transitive_decay`), 반열린 구간 교집합을 계산한다.
-  3. `RULE_ACYCLIC`: `acyclic=True` 관계(`part_of`, `improves`, `derived_from`, `implements`, `authored_by`, `uses`)의 `subPropertyOf` 자손·조상 가족(`acyclic_family`) 전체에서 역도달 경로(`v ->* u`)를 검사해 새 쓰기를 `422 tbox_cycle_detected`로 차단한다(`cites`는 `acyclic=False` 유지).
-  4. `RULE_CONTRADICTION`: 비대칭 역방향 충돌(`acyclic_cycle` / `asymmetric_reciprocal`), 서로소 관계(`disjoint_relation`), 서로소 클래스 도메인·치역 충돌(`disjoint_domain_range`), 배타적 시간 중첩(`exclusive_temporal` 반열린 구간 교집합)을 탐지해 `contra_<16hex>` 그룹 ID(`contradiction_group_id`)를 기록한다.
-- **[코드] 질의 및 UI 노출**: `src/claire/store/queries.py::node_detail`, `src/claire/store/queries.py::graph_neighbors`, `src/claire/store/queries.py::graph_path`, `src/claire/store/queries.py::synthesis_context`는 `directed`, `include_inferred`, `as_of`(`src/claire/store/temporal.py::normalize_utc_instant`) 및 숨김·미추출 노드 필터링을 지원한다. `/admin/graph` 콘솔(`src/claire/api/alias_correction_view.py::kb_contradictions`, `src/claire/api/accounts_routes/graph_maintenance.py::routes`, `src/bible/static/js/console_graph.js`)은 원문·원시 사실을 삭제하지 않고(`PRINCIPLES.md` A1) 활성 모순 그룹을 읽기 전용으로 표시한다.
-
-### 2.2 2.5D 고도 레이어 및 교차 레이어 포털 시각화 (Phase 3, `CB9`, `CB10`)
-
-- **[code] Portal subgraph query (`src/claire/store/layer_bridges.py::query_portal_subgraph`)**: When `GET /api/v1/kbs/{kb}/graph` receives `layers=1`, it appends sealed `layers` and `bridges` fields bounded by `max_remote_layers` (`1..5`, default `3`), `max_remote_nodes` (`1..100`, default `48`), and `MAX_PORTAL_SATELLITES_PER_ANCHOR = 6`. Fictional remote layers receive negative `z` (`-1, -2, ...`) and real remote layers receive positive `z` (`+1, +2, ...`); a layer of a personal target KB has no knowledge type and also receives positive `z`. The source worldview of a bridge is the effective worldview of its source entity, and its target worldview is the knowledge type of the layer, else the worldview of the target entity ([`KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md`](../design/KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md) §12). `layers=0` (default) preserves the flat `v70` payload.
-- **[code] Isolated portal placement (`src/bible/static/js/graph/simulation.js`, `_buildPortalSubgraphs`)**: Remote `layerZ != 0` nodes never enter primary `z = 0` `buildHierarchy` or `packStars`. Each bridge anchor aligns at `(x_primary_counterpart, y_primary_counterpart)` in world `(x, y)` coordinates, and up to `6` 1-hop intra-layer satellites fan out in a deterministic ring of radius `46px` around the anchor.
-- **[code] 2.5D projection and 5-pass Painter parity (`src/bible/static/js/graph/network.js`, `src/bible/static/js/graph/renderers.js`)**: `elevationMode` defaults to `false` (100% 2D compatibility). Toggling 2.5D mode smoothly interpolates `tilt` from `0.0` to `0.58` rad (instant under `prefers-reduced-motion: reduce`). `_project(wx, wy, wz)` computes perspective-foreshortened screen coordinates; `DOMtoCanvas` inverts onto `z = 0`; `_hitNode` tests `z == 0` nodes before `z != 0` nodes. Both `WebGPURenderer` and `Canvas2DRenderer` keep `NODE_STRIDE = 12` and `EDGE_STRIDE = 16` unchanged and render 5 Painter passes (`z < 0` planes -> lower oblique dashed/gradient beams with animated packets -> `z = 0` primary plane -> upper oblique beams -> `z > 0` planes) with translucent isometric plane frames (`_projectedPlanes`).
-- **[code] Workspace UX (`src/bible/static/js/app.js`, `src/bible/static/js/icons.js`, `src/claire/i18n/locales/{en,ko}.json`)**: Adds the `2D / 2.5D` toggle button (`layers-25d` 16x16 `currentColor` SVG icon in `icons.js`), compact Layer Stack Legend (`#layerstack`) with native `input[type="checkbox"][switch]` toggles, keyboard shortcuts (`L` toggles 2.5D mode, `[` / `]` cycles layer focus), and a read-only Cross-Layer Card in the right context panel with a "Dive into layer" action (`_updateDive`). Tests: `tests/test_graphview.py`, `tests/test_graphview_runtime.py`.
-
----
-
-## 3. 프레임 루프 (`Network._tick`) [코드]
-
-순서대로 실행된다.
-
-1. 화면 배율(`devicePixelRatio`)이 바뀌었으면 캔버스 크기를 다시 잡는다.
-2. `_topologyDirty`이면 `_rebuild()`.
-3. `_hiddenDirty`이면 `_refreshHidden()`. 첫 안정화 전이면 이 안에서 `snapToHomes()`와 `warmup()`까지 한다(§5.4).
-4. 보이면 `_autoFitStep('pending')`.
-5. 상호작용이 8초 넘게 없고 안정화도 끝났으면 30fps로 낮춘다(건너뛴 시간은 다음 dt에 합산).
-6. 물리: 누적 시간으로 고정 스텝 `STEP = 1/60`을 최대 4스텝까지 `sim.step()`.
-7. 포인터 속도 감쇠 → 카메라 애니메이션 → 호버 포커스 보간(`_updateFocus`) → 안정화 판정(`_trackStability`).
-8. `_draw()`. 그리고 커서가 그래프 위에 멈춰 있으면 **매 프레임 호버를 다시 판정**한다(§7.1).
-9. 바쁘거나(카메라 애니메이션, 드래그, 팬, 핀치, 포커스 보간, 안정화 대기, 포인터 있음, 평균 속도 > 0.5) 배경 애니메이션이 켜져 있으면 다음 프레임을 예약한다.
-
-안정화 판정 [코드]: 평균 속도 < 6인 상태가 0.4초 이어지거나 에너지를 준 지 4초가 지나면 `stabilized` 이벤트를 낸다. 처음 한 번은 `_settledOnce = true`가 된다. 탭이 숨겨지거나 컨테이너 크기가 0이면 루프를 멈춘다.
-
----
-
-## 4. 항목 필드와 참여 모드
-
-### 4.1 엔진이 읽는 노드 필드 [코드]
-
-| 필드 | 쓰임 |
-| :--- | :--- |
-| `id`, `label`, `group` | 식별, 라벨, 타입색(`groups[group].color`) |
-| `size` | 월드 반경. 화면 반경은 `clamp(r × scale^0.6, 1.2, r × 2.5)`(`_screenRadius`) |
-| `font.size` | 라벨 크기와 우선순위 |
-| `color` | `{background, border, hover:{border}}` 또는 문자열 |
-| `hidden` | 숨김(참여 모드 off) |
-| `physics: false` | 물리 제외(static) |
-| `fixed` | 고정. `hidden`과 함께면 숨은 앵커(검색 뭉치기) |
-| `x`, `y` | 고정·static 노드는 그 좌표에 고정, 그 밖에는 초기 좌표 |
-| `orbit: {band, index, side}` | `physics:false`일 때만 의미가 있다. 바깥 궤도 배치(§5.3) |
-| `opacity`, `borderWidth` | 흐림, 강조 고리(`borderWidth ≥ 2`) |
-| `degree` | 라벨 우선순위 |
-
-### 4.2 엔진이 읽는 엣지 필드 [코드]
-
-| 필드 | 쓰임 |
-| :--- | :--- |
-| `from`, `to`, `id` | 연결 |
-| `color` | `{inherit, opacity, color}`. `inherit`이면 양끝 노드 타입색 그라디언트 |
-| `width`, `dashes`, `arrows`, `hidden` | 선 모양(`dashes`는 `provisional` 또는 `origin == "rule_inferred"`), 방향, 숨김 |
-| `label`, `font.size` | 관계 라벨. `font.size > 0`인 엣지만 그린다 |
-| `length` | 숨은 앵커에 이어진 엣지(앵커 스프링)의 길이 |
-
-### 4.3 참여 모드 (`Simulation.setHidden`) [코드]
-
-| 모드 | 조건 | 동작 |
+| 파일 | 역할 | 주요 기호 |
 | :--- | :--- | :--- |
-| `MODE_ANCHOR` (3) | `hidden && fixed` | 숨은 고정 앵커. 이어진 노드를 스프링으로 끈다 |
-| `MODE_OFF` (0) | `hidden` | 그리지 않고 물리에서도 빠진다 |
-| `MODE_STATIC` (2) | `fixed` 또는 `physics:false` | 움직이지 않는 장애물. 그리기·충돌만 한다 |
-| `MODE_ACTIVE` (1) | 나머지 | 계층 물리에 참여한다 |
+| `src/claire/store/graph_cache.py` | 결정론적 그래프 지능 사전 계산(복합 `W(u,v)`·Disparity·가중 Louvain·PageRank·계층화 Brandes·Unit-First Superellipse 좌표) 및 `A4` 준수 3계층 캐시 | `ALGO_VERSION`, `hash32`, `select_brandes_mode`, `compute_composite_weights`, `compute_disparity_alpha`, `compute_graph_intelligence`, `get_kb_graph_intelligence`, `get_theme_graph_intelligence`, `clear_ram_cache`, `wait_for_background_builds` |
+| `src/claire/store/vectors.py` | 읽기 전용 저장 임베딩 코사인 이웃 유사도(DB 무쓰기, LLM/임베딩 호출 0, `C2` 명시적 비가용 사유) | `entity_neighbor_similarity` |
+| `src/claire/store/db.py` | DB 변경 토큰 및 테마 그래프 콘텐츠 검증 토큰 | `graph_content_token`, `theme_graph_content_token`, `theme_graph_content_token_from_conn` |
+| `src/claire/store/queries.py` | `/graph`·`/node`·이웃·경로·서버 검증 `Thought Trail` 종합·경량 엔티티 선택 목록 생성 | `active_relations`, `graph_json`, `node_detail`, `graph_neighbors`, `graph_path`, `synthesis_context`, `synthesize`, `entities_picker_list`, `theme_graph_payload` |
+| `src/claire/store/layer_bridges.py` | `layers=1` 교차 레이어 원격 포털 서브그래프 및 테마 포털 서브그래프 | `query_portal_subgraph`, `query_theme_portal_subgraph` |
+| `src/claire/api/v1/schemas.py`, `src/claire/api/v1/graph.py`, `src/claire/api/v1/kbs.py`, `src/claire/api/v1/router.py` | 공개 REST v1 그래프·지능·유사도·경량 엔티티 목록 엔드포인트 및 봉인 스키마(`Node`/`Link` 명칭 배제) | `GraphIntelligenceResponse`, `ThoughtUnitSummary`, `EntityIntelligenceItem`, `GraphIntelligenceStats`, `EntitySimilarityResponse`, `EntityPickerItem`, `EntitySummaryListResponse` |
+| `src/claire/ontology/tbox.py`, `src/claire/ontology/inference.py`, `src/claire/store/inference.py`, `src/claire/store/temporal.py`, `src/claire/store/graph.py` | 선언적 TBox 계층·공리, 무상태 규칙 엔진(`RULE_SYMMETRY`/`RULE_TRANSITIVE`/`RULE_ACYCLIC`/`RULE_CONTRADICTION`), UTC 시간 구간 정규화 | `TBoxRegistry`, `ContradictionRecord`, `validate_edge_for_commit`, `detect_and_tag_contradictions`, `reconcile_kb`, `normalize_utc_instant`, `GraphStore.add_edge` |
+| `src/bible/static/js/app.js`, `src/bible/static/js/local_graph.js`, `src/bible/static/js/icons.js`, `src/claire/api/templates/entity_link.html` | 워크스페이스 셸·문서 리더 연동, 2-링 문서 로컬 SVG 그래프, 16×16 `currentColor` 선 아이콘, 공개 엔티티 링크(`focus` 렌즈) | `window.claireDebug`, `ClaireLocalGraph`, `ClaireIcons` |
+| `src/bible/web/pages.py`, `src/claire_bible/web/pages.py` | 순수 HTML·정적 번들 조립 및 요청/로케일 슬롯 주입 | `_GRAPH_ENGINE_FILES`, `_build_standalone_graph_html`, `GRAPH_HTML`, `GRAPH_PAGE_HTML`, `render_graph_page`, `render_graph_html` |
 
 ---
 
-## 5. 레이아웃 (`simulation.js`)
+## 2. 데이터 흐름 및 백엔드 계약
 
-### 5.1 신장 숲 (`buildHierarchy`) [코드]
+1. **[코드] 정본 그래프 페이로드 (`GET /api/v1/kbs/{kb}/graph`, `GET /api/v1/themes/{theme_number}/graph`)**:
+   - `src/claire/store/queries.py::graph_json`은 노드(`id`, `label`, `group`, `sources`, `obs`, `degree`, `created_at`)와 엣지(`id`, `from`, `to`, `label`, `arrows`, `dashes`, `provisional`, `origin`, `rule_id`, `inferred`, `valid_from`, `valid_to`, `contradiction_group_id`) 및 `stats.max_degree`를 반환한다.
+   - `src/claire/store/queries.py::active_relations`가 `superseded_at IS NULL`, `include_inferred`, `include_hidden`, 반열린 구간 `[valid_from, valid_to)` 기준 `as_of`를 적용하고 `src/claire/store/db.py::_compute_proposition_envelope`로 유효 `origin`·`rule_id`·시간 구간을 계산한다.
+   - 테마 그래프(`src/claire/api/v1/kbs.py`)는 `_THEME_GRAPH_BODIES = DbBodyCache()`와 `src/claire/store/db.py::theme_graph_content_token`으로 재검증 캐싱한다.
+2. **[코드] 클라이언트 7계층 단방향 흐름**:
+   - API 응답 → `ClaireGraph.Model.normalizeGraphPayload` (불변 `GraphModel`) → `ClaireGraph.Intelligence.analyze` (서버 지능 하이드레이션 또는 즉각적 클라이언트 계산) → `ClaireGraph.ViewModel.computeScene` (선언적 `SceneSpec`) → `ClaireGraph.Layout.LayoutEngine` (좌표·안무) → `ClaireGraph.Engine` (`Frame` 구축 → `WebGPURenderer`/`Canvas2DRenderer` + `Overlay`).
 
-`setTopology`(구조 변경) 때만 다시 만든다. 숨김만 바뀌면 숲은 유지한다.
+### 2.1 선언적 TBox 규칙 추론 · 모순 탐지 · 시간 질의 [코드]
 
-1. **허브 수**: `clamp(round(√(참여 노드 수) × hubShare(0.6)), 1, maxHubs(32))`. 연결 수가 `minHubDegree(3)` 이상인 노드 가운데 연결 수 상위를 고른다. 동점은 `hash32(id, 11)`로 결정적으로 가른다.
-2. **주 부모**: 허브에서 다중 출발 BFS로 정한다. 층마다 연결 수가 큰 부모가 먼저 자식을 가져간다. 허브에 닿지 않는 연결 요소는 요소 안의 연결 수 최대 노드를 루트로 삼는다.
-3. **깊이 접기**: 깊이가 `maxDepth(2)`를 넘는 노드는 `maxDepth - 1` 층 조상의 자식으로 옮긴다. 그래서 숲은 허브 → 자식 → 손자 2단이 된다. 옮겨진 노드와 원래 부모 사이의 실제 관계는 교차 엣지가 된다.
-4. **자식 정렬**: 타입(`group`) 순으로 정렬해 같은 색이 부채꼴로 모이게 한다.
-5. **tether 기본 길이**: 잎에서 위로 계산한다.
-   - `base`: 깊이 1이면 `linkLength(62) × max(1, √(형제 수 / starGrowth(22)))`, 그보다 깊으면 `nestedLength(30) × max(1, √(형제 수 / 8))`.
-   - `tetherBase = base × 4^(hashSigned(id,29) × lengthJitter / 3) + (하위반경 − r) × 0.7 + r_부모 + r_자식`. 지터는 0.63–1.59배다.
-6. **친화도**: 서로 다른 루트에 속한 노드를 잇는 관계 수(`affOf(a, b)`). 별 무리 배치에 쓴다.
-7. **`rootOrder`**: 전체 하위 반경 순으로 정렬한다. 궤도 회전 방향(`orbitSign`)을 이 순서로 번갈아 준다.
+- **불변식 `Invariant T2`·`Invariant T4`**: `src/claire/ontology/inference.py`는 LLM 호출 없이 다른 `claire.*` 모듈을 import하지 않는 순수 규칙 모듈이다(`TBoxValidationError`, `TBoxDomainViolationError`, `TBoxCycleDetectedError`, `TBoxSelfLoopError`, `ContradictionRecord`, `find_cycle_in_adjacency`, `tarjan_sccs`, `deterministic_contradiction_group_id`, `compute_transitive_decay`). SQLite 실행 계층인 `src/claire/store/inference.py`(`find_acyclic_path`, `check_acyclic`, `validate_edge_for_commit`, `materialize_symmetry_for_edge`, `detect_and_tag_contradictions`, `reconcile_kb`, `reconcile_all_kbs`)는 모든 규칙을 단일 `kb_id` 파티션 안에서만 실행한다. **[결정]** 기반 세계관 교차 KB 상속은 보류 상태다.
+- **4종 결정론적 규칙**:
+  1. `RULE_SYMMETRY`: `symmetric`과 `materialize_symmetry`가 모두 참인 관계(`integrates_with`, `alternative_to`, `competes_with`)의 역방향 명제를 `origin = "rule_inferred"`, `rule_id = "RULE_SYMMETRY"`로 구체화한다(`related_to`는 읽기 시점 확장).
+  2. `RULE_TRANSITIVE`: `transitive=True`인 관계(`part_of`, `derived_from`)의 비-`RULE_TRANSITIVE_*` 기반 간선에 대해 유한 홉(`max_hops` 2~3, 기본 2) 추론(`RULE_TRANSITIVE_2HOP`, `RULE_TRANSITIVE_3HOP`)과 `0.85` 감쇠(`compute_transitive_decay`), 반열린 시간 구간 교집합을 계산한다.
+  3. `RULE_ACYCLIC`: `acyclic=True` 관계(`part_of`, `improves`, `derived_from`, `implements`, `authored_by`, `uses`)의 `subPropertyOf` 가족 전체에서 역도달 경로를 검사해 `422 tbox_cycle_detected`로 차단한다(`cites`는 `acyclic=False`).
+  4. `RULE_CONTRADICTION`: 비대칭 역방향 충돌, 서로소 관계, 서로소 클래스 도메인·치역 충돌, 배타적 시간 중첩을 탐지해 `contra_<16hex>` 그룹 ID(`contradiction_group_id`)를 기록한다.
+- **질의 및 UI 노출**: `src/claire/store/queries.py::node_detail`, `src/claire/store/queries.py::graph_neighbors`, `src/claire/store/queries.py::graph_path`, `src/claire/store/queries.py::synthesis_context`는 `directed`, `include_inferred`, `as_of`(`src/claire/store/temporal.py::normalize_utc_instant`) 및 숨김·미추출 노드 필터링을 지원한다. `/admin/graph` 콘솔(`src/claire/api/alias_correction_view.py::kb_contradictions`, `src/claire/api/accounts_routes/graph_maintenance.py::routes`, `src/bible/static/js/console_graph.js`)은 원문을 삭제하지 않고(`PRINCIPLES.md` A1) 활성 모순 그룹을 읽기 전용으로 표시한다.
 
-### 5.2 별 무리 배치 (`packStars`)와 물리 [코드]
+### 2.2 2.5D 고도 레이어 및 교차 레이어 포털 시각화 (`CB9`, `CB10`) [코드]
 
-- **배치 시점**: `setHidden` 때마다 보이는 루트만으로 다시 짠다. 보이는 하위 반경(`visExt`)이 큰 별부터 놓는다.
-- **배치 규칙**: 다음 별은 이미 놓인 별과 친화도 합이 가장 큰 것을 고른다. 친화도가 없으면 남은 것 가운데 가장 큰 별이다. 자리 후보는 놓인 별마다 맞닿는 지점 24곳이다(별 반경은 `visExt × starOverlap(0.8)`, 간격 `packGap(26)`). 그 가운데 `hypot(x / packAspectX, y) + 0.6 × 친화도 가중 평균 거리`가 가장 작은 곳에 놓는다. 마지막으로 경계 상자 가운데를 원점에 맞춘다.
-- **`packAspectX`**: `Network._syncPackAspect`가 그래프 사용 영역(컨트롤 제외) 비율로 정한다. 범위는 0.6–2이고, 15% 넘게 바뀌면 다시 짠다(§8).
-- **한 스텝의 순서** (`Simulation.step`): `_updateGrips` → `_packForces`(루트를 제자리로 `packStiffness(3.5)`, 별끼리 `separation(7)` 반발) → `_tetherForces`(임계 감쇠 스프링 + 궤도 위 제자리 각도로 끄는 `homeStrength`) → `_freeForces`(보이는 조상이 없는 노드: 이웃 스프링 + 중심 중력) → `_anchorForces` → `_pointerForces`(커서 자석·물결) → `_integrate` → `_projectTethers`(위치 기반 tether 보정) → `_collide`(균일 격자, 반발 계수 0.6).
-- **질량**: 역질량은 `1 / (1 + 0.5 × 자식 수)`다. 큰 허브는 잎들의 반작용에 덜 흔들린다.
-- **궤도 회전**: `orbitSpeed(0.012 rad/s)`. 호버하면 `hoverSlow(0.2)`배로 느려지고, 선택이 있으면 멈춘다.
+- **포털 서브그래프 질의 (`src/claire/store/layer_bridges.py::query_portal_subgraph`, `src/claire/store/layer_bridges.py::query_theme_portal_subgraph`)**: `GET /api/v1/kbs/{kb}/graph` 또는 테마 그래프에 `layers=1`을 전달하면 `max_remote_layers`(`1..5`, 기본 `3`), `max_remote_nodes`(`1..100`, 기본 `48`), `MAX_PORTAL_SATELLITES_PER_ANCHOR = 6`으로 제한된 `layers`와 `bridges`를 추가한다. 창작 원격 레이어는 음수 `z`(`-1, -2, ...`), 현실·개인 원격 레이어는 양수 `z`(`+1, +2, ...`)를 받는다([`KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md`](../design/KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md)). `layers=0`(기본)은 평면 페이로드를 유지한다.
+- **격리 포털 배치 (`src/bible/static/js/graph/layout.js`, `PortalSubgraphStrategy`)**: 원격 `layerZ != 0` 노드는 주 평면 `z = 0` 단위 배치에 들어가지 않는다. 각 브리지 앵커는 주 평면 대응점 `(x, y)` 위에 정렬되며 최대 `6`개 1-hop 레이어 내부 위성이 반경 `46px` 결정론적 링으로 펼쳐진다.
+- **2.5D 투영 및 5단계 Painter 패스 (`src/bible/static/js/graph/engine.js`, `src/bible/static/js/graph/renderers.js`)**: `elevationMode`는 기본 `false`다. 토글 시 `tilt`를 `0.0`↔`0.58 rad`로 보간한다(`prefers-reduced-motion: reduce`는 즉시 전환). 비-`map` 렌즈(`focus`, `bridge`, `contradiction`, `discovery`)로 전환하면 2.5D 평면을 자동 평탄화하고 `map` 복귀 시 복원한다. `_project(wx, wy, wz)`가 투시 단축 화면 좌표를 계산하고 `DOMtoCanvas`가 `z = 0` 평면으로 역변환하며, 히트 테스트는 `z == 0`을 `z != 0`보다 먼저 판정한다.
 
-### 5.3 바깥 궤도: 고립 노드와 2노드 쌍 [코드]
+### 2.3 서버 그래프 지능 사전 계산 및 3계층 증분 캐시 (`src/claire/store/graph_cache.py`) [코드]
 
-- **앱의 몫** (`applyTopologicalStructure`): 띠와 순서만 정한다.
-  - 고립 노드: `{band: 1, index}`. 타입, 라벨 순으로 정렬한다.
-  - 2노드 쌍: `{band: 0, index, side: ±1}`.
-  - 둘 다 `physics:false`를 붙이고, 좌표는 넣지 않는다.
-- **엔진의 몫** (`_placeOrbits`): `setHidden` 때마다 좌표를 계산한다.
-  - 기준은 보이는 루트의 경계 상자에서 `orbitGap(60)` 바깥 타원이다.
-  - 쌍 띠를 먼저 놓는다. 쌍 사이 `pairSpacing(36)`이 모자라면 타원을 키운다.
-  - 그다음 `orbitBandGap(48)` 바깥에 고립 띠를 놓는다. 간격은 `orbitSpacing(24)`이고, 넘치면 `orbitRingGap(36)`씩 궤도를 더한다.
-  - 보이는 노드만 `index` 순으로 고르게 펼친다.
-- **예외**: 좌표가 있는 노드(사용자가 끌어다 놓아 `item.x/y`가 생긴 static 노드)는 놓은 자리를 지킨다.
+- **엔드포인트**:
+  - `GET`/`HEAD /api/v1/kbs/{kb}/graph/intelligence` (`src/claire/api/v1/graph.py`)
+  - `GET`/`HEAD /api/v1/themes/{theme_number}/graph/intelligence` (`src/claire/api/v1/kbs.py`)
+  - 응답 스키마: `src/claire/api/v1/schemas.py::GraphIntelligenceResponse`(`status: "ready" | "building"`, `retry_after_ms`, `algo_version`, `content_token`, `brandes_mode`, `units: list[ThoughtUnitSummary]`, `entity_metrics: dict[str, EntityIntelligenceItem]`, `stats: GraphIntelligenceStats`).
+- **순수 Python 3.15 알고리즘 (`ALGO_VERSION = "gt-v1"`, 스키마 변경 0)**:
+  - 복합 결합 가중치 `W(u,v)`(`src/claire/store/graph_cache.py::compute_composite_weights`) 및 Disparity 백본 `α`(`src/claire/store/graph_cache.py::compute_disparity_alpha`).
+  - 단언 가중치 전용 결정론적 가중 Louvain + `size > 40` 단위 1회 하위 분할 + PageRank(60라운드) + 참여 계수 `P_i`.
+  - **자율 계층화 Brandes 매개 중심성 (`src/claire/store/graph_cache.py::select_brandes_mode`)**: `hash32(entity_id, 0x9E3779B9)` 및 상위 차수 허브 계층화 기반.
+    - 활성 노드 `<= 256`: `exact` (정확 Brandes).
+    - `257..2,500`: `stratified_k256` (상위 64 허브 + 192 해시 정렬 피벗).
+    - `> 2,500`: `stratified_k128` (상위 32 허브 + 96 해시 정렬 피벗).
+  - Unit-First Meta Layout + Intra-Unit Superellipse(`p = 2/3` + AABB `relax`, 등고선 겹침 `0.0%`) + `HD11` 외곽 궤도 분류(`orbit: "unit" | "pair" | "isolated"`).
+- **3계층 `A4` 준수 격리 캐시 (`src/claire/store/graph_cache.py::get_kb_graph_intelligence`, `src/claire/store/graph_cache.py::get_theme_graph_intelligence`)**:
+  - 캐시 키는 `kb_id`(또는 `theme_id`·멤버 KB 집합) + 필터 인자(`include_inferred`, `include_hidden`, `as_of`, `max_nodes` 등) + `ALGO_VERSION`으로 완전 격리한다.
+  - **Tier 1 (RAM)**: `DbBodyCache`(`max_bytes = 48 MiB`), `db_change_token` + `graph_content_token`/`theme_graph_content_token`으로 재검증.
+  - **Tier 2 (Disk, `A4` 준수)**: 정본 SQLite DB에 테이블을 추가하지 않고 `{data_dir}/cache/graph_intel/{sha256(key)[:24]}.json.zst`에 표준 라이브러리 `compression.zstd`(레벨 3) + POSIX 원자적 `tmp -> os.replace`로 저장한다. 쓰기 시 `DISK_CACHE_MAX_FILES = 256` 또는 `DISK_CACHE_MAX_BYTES = 64 MiB` 초과분을 오래된 파일부터 정리한다.
+  - **Tier 3 (단일 비행 빌드)**: 키별 락으로 중복 빌드를 방지한다. `N <= 4,000`(`SYNC_BUILD_NODE_LIMIT`)은 동기 계산 후 즉시 `status: "ready"`를 반환하고, `N > 4,000`은 단일 워커 백그라운드 스레드풀에서 비동기 계산하면서 명시적 `status: "building", retry_after_ms: 500`을 반환한다(`C2`). 클라이언트는 대기 중 즉시 로컬 Louvain으로 화면을 띄우고 완료 시 하이드레이션한다.
 
-### 5.4 첫 표시와 워밍업 [코드]
+### 2.4 읽기 전용 저장 임베딩 코사인 유사도 (`src/claire/store/vectors.py::entity_neighbor_similarity`) [코드]
 
-- **생성 시점**: `Network` 생성자의 `_rebuild`는 새 노드가 절반을 넘으면 `sim.warmup()`을 부른다. 최대 160스텝이고, 예산은 45ms다.
-- **앱의 첫 필터**: 앱이 곧바로 필터를 적용하면 별 무리가 다시 짜인다. 첫 안정화 전(`!_settledOnce`)의 `_refreshHidden`은 `snapToHomes()`로 보이는 별을 통째로(루트와 하위 노드를 같은 만큼) 새 제자리로 평행 이동한 뒤 다시 `warmup()`한다.
-- **그 뒤의 필터 변경**: 별이 미끄러져 옮겨 가는 애니메이션을 그대로 보여 준다.
+- **엔드포인트**: `GET`/`HEAD /api/v1/kbs/{kb}/entities/{entity_id}/similarity` (`limit` `1..300` 기본 `120`, `include_inferred`, `as_of`), 응답 스키마 `src/claire/api/v1/schemas.py::EntitySimilarityResponse`.
+- **불변식**: `readonly=True` 연결만 사용하며 **LLM/임베딩 호출 0, DB 쓰기 0, `similar_to` 엣지 영속화 0**이다.
+- **격리 및 `C2` 명시적 비가용 사유**: `kb_id`, `read_kb_embedding_spaces`, `read_embed_pin`, `is_kb_active_space_eos`, `looks_like_hash_fallback`, `active_relations` 가시성을 준수한다. 벡터가 없거나 공간이 EOS 만료되었거나 해시 폴백 벡터이거나 이웃이 부족하면 무음 폴백 없이 `available: false`와 `reason` (`"no_embeddings" | "space_eos_retired" | "insufficient_neighbors" | "hash_fallback_vectors"`)을 반환한다.
+- **성능 경로**: 선택적 `numpy`가 있으면 BLAS 행렬곱 고속 경로(`limit <= 300`), 없으면 순수 Python `array('f') + math.sumprod`로 상한을 `120`으로 제한하고 `truncated: true`를 명시한다. 응답은 정규화된 이웃 ID와 밀리 단위 정수 코사인(`target_sims_milli`, 상삼각 압축 `pair_sims_milli`)을 돌려준다.
 
----
+### 2.5 순서 있는 사고 사슬(`Thought Trail`) 종합 및 `?trail=` 공유 [코드]
 
-## 6. 렌더링
+- **서버 검증 종합 (`src/claire/store/queries.py::synthesis_context`, `src/claire/store/queries.py::synthesize`, `src/claire/api/server.py`)**:
+  - `POST /synthesize`는 기존 `node_ids` 호환을 유지하면서 구조화된 `trail: [{id, via_edge_id?, via_predicate?}]`(최대 32스텝, 순서 보존 중복 제거, 잘못된 입력은 `400 invalid_trail`)를 받고 응답에 `trail_ids`를 포함한다.
+  - **클라이언트 술어 비신뢰 (`C1`/`A2`)**: `synthesis_context`는 클라이언트가 보낸 `via_predicate` 문자열을 그대로 신뢰하지 않고, `active_relations(conn, kb_id=..., include_hidden=...)`로 연속 `(step[i-1].id, step[i].id)` 엣지를 서버에서 직접 검증해 `[inferred]`/`[conflict]`/`[fiction]`을 표기하거나 미연결 시 `"직접 연결 없음 (사용자 선택)"`을 명시한다.
+  - 개별 엔티티 블록 앞에 `== 사고 사슬 (Thought Trail)` 순서 체인과 `== 사슬 공유 출처 (Shared Trail Sources)`(사슬 내 2개 이상 엔티티가 공유하는 비숨김 문서)를 선행 구성한다.
+- **읽기 범위 `?trail=` URL 공유 (`B1`/`B3`)**:
+  - 형식: `?trail=id1,id2,...` (선택적 `&lens=map|focus|bridge|contradiction|discovery`, `&anchor=<id>`, `&pair=<idA>,<idB>`). 최대 **20**개 ID, 최대 **512 bytes**, ID 정규식 `^[A-Za-z0-9_:-]{1,64}$`. 술어는 URL에 넣지 않고 인가된 `GraphModel`에서 재유도한다.
+  - 기존 읽기 인가 경로(`/@{u}/graph`, `/kb/{n}/graph`, `/themes/{n}/graph`, `/graph/{entity_id}`)의 순수 클라이언트 탐색 상태이며, 권한 승격·자동 `POST /synthesize`·DB 변경이 없다. 누락·숨김·타 KB ID는 존재 여부를 드러내지 않는 일반 안내와 함께 생략한다(존재 오라클 금지). 공유 토큰 경로(`/entity/{token}`, `/silvercord/{token}/graph`)는 `?trail=` 확장을 무시한다.
 
-- **[코드] 프레임 형식**
-  - 노드 12 float: `x, y, radius, shape, r, g, b, a, ringWidth, 예약 3`.
-  - 엣지 16 float: `x0, y0, x1, y1, width, dash, 예약 2, 시작 rgba, 끝 rgba`.
-  - 모두 CSS px, 직선(straight) 알파다. 두 렌더러가 같은 프레임을 그린다.
-- **[코드] 백엔드 선택** (`_initBackend`)
-  - 순서: URL `?graphBackend=canvas2d|webgpu` → `localStorage.claireGraphBackend` → 옵션 `renderer.backend`(기본 `auto`).
-  - `auto`는 WebGPU를 먼저 시도한다(초기화 제한 2.5초). 실패하면 Canvas2D를 쓴다.
-  - 장치 손실 시 `_fallbackToCanvas`가 새 캔버스로 교체한다(WebGPU 컨텍스트를 잡은 캔버스는 2D로 바꿀 수 없다).
-  - 현재 상태는 `claireDebug.graphRenderer`(`{backend, fallbackReason, nodes, edges}`)로 본다.
-- **[코드] 엣지 스타일**
-  - 대기 상태: 앱의 `idleEdgeStyle(scale)`(투명도 0.32–0.6, 굵기 0.8–1.2)에 `color.inherit` 타입색 그라디언트를 쓴다.
-  - 신장 숲에 들지 않은 교차 엣지는 `renderer.crossEdgeAlpha(0.2)`배로 흐린다.
-  - 호버한 노드의 관계는 `edges.color.highlight`(앱 테마의 `edgeHi`)로 섞어 밝힌다.
-- **[코드] 노드 모양**: 허브(루트이면서 자식 3개 이상, `_isHub`)는 사각형, 나머지는 원이다.
-  - 호버한 노드: 고리가 커진다(`_ringAnim`).
-  - 호버한 노드의 이웃: 속이 빈 고리가 생긴다(색 `nodes.font.color`).
-  - 선택·강조 노드: 테두리 고리가 생긴다.
-- **[코드] 흐름 패킷**: 관계 방향(from → to)으로 점이 흐른다. 속도는 `flowSpeed(0.18)`이고, 위상은 `hashUnit(edge.id, 41)`로 흩는다.
-- **[코드] 라벨** (`_drawOverlay`)
-  - 후보 우선순위: 호버 > 선택 > 강조(`borderWidth ≥ 2`) > 호버 이웃 > 허브 > 나머지. 나머지는 `cam.scale ≥ labelZoom(0.8)`일 때만 후보가 된다.
-  - 우선순위 순으로 4방향 자리를 시도하고, 겹치면 건너뛴다. 최대 개수는 `min(maxLabels(180), max(24, W×H/6500))`다.
-  - 겹친 컨트롤 자리(`_avoidRects`)는 미리 차지된 자리로 둔다. 호버 라벨만은 자리가 없어도 그린다.
-  - 호버하지도 선택하지도 않은 라벨은 `labelMaxChars(28)`에서 말줄임한다.
-  - 호버 라벨은 `hoverLabelScale(1.7)`배로 키운다. 굵게 그리는 것은 선택 라벨뿐이다.
-  - 글꼴은 `D2Coding, 'Noto Sans KR', ui-monospace, …`다.
-- **[코드] 감속 모션**: `prefers-reduced-motion: reduce`이면 궤도 회전, 흐름 패킷, 커서 물결을 끈다.
+### 2.6 경량 엔티티 선택 목록 API [코드]
+
+- `GET`/`HEAD /api/v1/kbs/{kb}/entities` (`src/claire/store/queries.py::entities_picker_list`, `src/claire/api/v1/schemas.py::EntitySummaryListResponse`)가 커서 페이지네이션과 검색(`q`, `entity_type`, `limit <= 200`)으로 경량 엔티티 목록을 제공해 콘솔 드롭다운이 전체 그래프 페이로드를 내려받지 않게 한다.
 
 ---
 
-## 7. 상호작용
+## 3. 5-렌즈 아키텍처 및 선언적 `SceneSpec` 파이프라인 [코드]
 
-### 7.1 호버 [코드]
+### 3.1 5개 렌즈 (`LENSES`)와 표면·위상 진입 정책
 
-- **판정**: `_hitNode(x, y, slop)`가 `거리 − 화면반경 ≤ slop`인 가장 가까운 노드를 고른다. slop은 마우스 4px, 터치 12px다.
-- **다시 판정하는 시점**: 마우스가 움직일 때(`_onMove`)와, 누르고 있지 않은 동안 매 프레임(`_tick`)이다. 그래서 노드가 자석·궤도·안정화로 멈춘 커서 밑에 들어오거나 빠져도 따라간다.
-- **포커스**: `focusSet`은 호버 노드와 그 이웃이다.
-  - 나머지 노드는 `contextAlpha(0.45)`까지 흐리고, 엣지는 그 0.6배까지 흐린다.
-  - 선택이 하나라도 있으면 포커스를 끈다.
-  - 호버한 노드를 끄는 동안에는 포커스를 유지한다.
-- **[실측] 안정성**: 배포본(`cc2efac`), 1440×900에서 큰 허브 3개에 커서를 2초씩 멈췄을 때 호버 대상이 바뀐 횟수는 0이었다.
-- **[코드] 앱의 요약 팝업**
-  - `hoverNode` 이벤트에서 `NODE_POP_DELAY_MS(1000)` 뒤 `showNodePop`을 부른다. 상세 패널의 "이 문서의 노드" 버튼(`peekNode`)도 같은 상수를 쓴다.
-  - 모바일·컴팩트 화면(`compactMQ`/`mobileMQ`)에서는 호버 팝업을 쓰지 않는다. 탭으로 연다.
-  - 안내 문구(`defaultHint`)는 이 상수로 초 단위를 표시한다.
-- **[실측] 팝업 지연**: 개발 모드에서 호버 시작 후 약 1,026ms에 팝업이 보였다.
+`ClaireGraph.Intelligence.resolveInitialViewPolicy`가 표면(`personal`, `shared`, `theme`, `entity_link`, `deeplink`, `minimap`)과 위상 체제에 따라 초기 렌즈와 필터를 결정한다.
 
-### 7.2 드래그, 팬, 핀치, 길게 누르기 [코드]
+| 렌즈 | 목적 | 기본 진입 조건 및 특징 |
+| :--- | :--- | :--- |
+| **`map`** | 사고 단위 지도 + 점진적 사고 사슬 | 개인·공유·테마 KB·홈 미니맵·저차수 딥링크 기본. Unit-First 단위 등고선, 복합 `W(u,v)` + Disparity/분위수 백본(`all`/`balanced`/`core`), 교차 단위 브리지 곡선 아크, 2.5D 포털 오버레이 지원. |
+| **`focus`** | 초점 동심원 에고 렌즈 | 고차수 딥링크, 공개 `entity_link.html`, 단일 성단 지배 그래프(`maxDeg / N > 0.6`). Ring 1(하드 캡 Top-K 6–8 눈높이 술어), Ring 2(단위 확장·타 단위 브리지, 상한 18), Ring 3(2-hop 후보, 상한 12)을 Superellipse + AABB `relax`로 겹침 없이 투영하고 극좌표 호 회피 피벗과 빵부스러기를 제공한다. |
+| **`bridge`** | 이중 초점 다중 경로 비교 보드 | 명시적 두 개념/단위 `A↔B` 비교(`pair`). 좌(A 위성) ↔ 중(허브 페널티 적용 다양화 상위 3개 경로, `maxHops <= 4`) ↔ 우(B 위성) 3단 배치. 경로 부재 시 단절 사유와 공유 문서·경계 브리지 탈출구를 명시한다. |
+| **`contradiction`** | 모순/긴장 대조 렌즈 | `contradiction_group_id` 충돌 그룹 전용 정렬. 추가 색상 없이(`HD12`) `SHAPE_TENSION_RING = 3`(내부 실선 + 외부 점선 이중 고리)과 우측 패널 모순 근거 카드로 충돌 명제를 대조한다. |
+| **`discovery`** | 발견(2-Hop 공백) 렌즈 | Adamic-Adar + `sharedDocs` + 선택적 읽기 전용 코사인 보너스로 직접 엣지가 없는 고신뢰 2-hop 후보를 매개자 랜드마크와 점선(`[6, 4]`, `A2`)으로 제시한다. |
 
-- **드래그 시작**: 마우스 4px, 터치 8px 넘게 움직이면 시작한다. 노드 위면 노드 드래그, 빈 곳이면 팬이다.
-- **허브를 잡았을 때**: 별이 `grabConstrict(0.25)`만큼 오므라든다(`grip`). 호버만 해도 `hoverConstrict(0.2)`만큼 오므라든다.
-- **놓을 때** (`release`)
-  - 최근 포인터 속도 × `throwScale(1.25)`로 던진다. 80ms 넘게 멈춰 있었으면 지수적으로 줄인다.
-  - 별 전체에 회복 감쇠(`releaseDamping`)를 건다.
-  - 놓은 각도를 새 궤도 제자리로 삼는다.
-  - static 노드는 놓은 자리에 남는다. 좌표를 `item.x/y`에 조용히 써서, 다음 재구축에도 유지된다.
-- **두 손가락**: 핀치 줌.
-- **길게 누르기**: 500ms 이상 움직이지 않으면 `hold` 이벤트를 낸다.
-- **휠**: 엔진의 휠 확대는 `interaction.zoomView`가 false면 꺼진다. 앱은 `zoomView:false`로 끄고 `setupWheelZoom`에서 직접 처리한다(커서 아래 고정, `net.moveTo`).
+- **위상 가드레일**: `N == 0`은 렌즈/등고선 비활성, `N < 30` 또는 단위 `< 2`는 필터 미적용 전체 노출, 딥링크 대상 엔티티는 초기 필터 숨김에서 무조건 면제한다.
 
-### 7.3 커서 자석과 물결 [코드]
+### 3.2 `ViewModel.computeScene` → `SceneSpec` 계약 (`src/bible/static/js/graph/viewmodel.js`)
 
-- **자석**: 반경 `magnetRadius(18)/scale` 안의 노드를 커서 쪽으로 살짝 끈다.
-- **물결**: 커서를 빠르게 쓸면(`repelGate` 초과, 호버 중 아님, 감속 모션 아님) 반경 `repelRadius(200)/scale` 안의 노드를 밀어낸다.
+`computeScene(model, intel, state, themeTokens)`는 DOM을 건드리지 않고 다음 구조의 선언적 `SceneSpec`을 반환한다.
+
+- `version`, `lens`, `lodTier`, `elevationMode`, `transition`
+- `nodes[]`: 화면 상태(가시성, 크기, 도형 `SHAPE_*`, 테두리/고리 파라미터, 투명도, 트레일 순서, 모순 여부)
+- `edges[]`: 곡률 제어점 힌트, 굵기, 실선/점선(`[6, 4]` for `inferred`/`provisional`/2-hop), 양끝 색 그라디언트, 방향 화살촉·술어 표시 플래그
+- `contours[]`: 단위 등고선(`map`), 동심원 링 가이드(`focus`), 3단 구역(`bridge`), 모순/발견 그룹 구획, `search_backdrop` 검색 강조 배경
+- `badges[]`, `planes25D[]`, `layoutSpec`, `panelData`(3단 우측 패널: 같은 단위 핵심 · 타 단위 브리지 · 2-hop 후보 + 모순 배지 + 막다른 클릭 제로 탈출구), `cameraHint`, `stats`.
 
 ---
 
-## 8. 카메라 [코드]
+## 4. 레이아웃과 3단계 모션 안무 (`src/bible/static/js/graph/layout.js`) [코드]
 
-- **자동 맞춤 단계** (`_autoFit`): `pending` → `refine` → `done`.
-  - `pending`: 첫 보이는 프레임에서 즉시 맞춘다.
-  - `refine`: 안정화 때 450ms 애니메이션으로 맞춘다.
-- **`_cameraSet`**: 앱이나 사용자가 카메라를 만지면 켜지고, 그 뒤로 자동 맞춤을 하지 않는다. 켜는 경로는 `_cameraTo`를 타는 모든 `fit`/`focus`/`moveTo`, 팬, 핀치, 휠이다. 앱의 휠 확대도 `moveTo`를 쓰므로, 한 번이라도 휠을 굴리면 자동 맞춤이 꺼진다.
-- **숨김 변경 시**: `_cameraSet`이 꺼져 있고 `_autoFit === 'done'`이면 `refine`으로 되돌려, 정돈된 뒤 다시 맞춘다. 영역 비율이 바뀌어 다시 짤 때도 같다.
-- **`renderer.fitAvoid`**: 앱은 `['#degctl', '#zoomctl']`을 넘긴다. `_fitInsets`는 그래프와 겹치는 컨트롤마다 가장 적게 잘라 내는 변 하나를 안쪽 여백(+8px)으로 삼는다.
-  - 각 변의 여백은 W·H의 40%를 넘지 않는다.
-  - 같은 계산에서 라벨이 피할 `_avoidRects`도 만든다.
-- **맞춤** (`_fitNow`)
-  - 여백 = `clamp(min(사용폭, 사용높이) × 0.06, 12, 48)`.
-  - 배율은 `fitMaxZoom(1.6)`와 `minZoom(0.05)` 사이로 자른다.
-  - 사용 영역(컨트롤 제외)의 가운데에 맞춘다.
-- `focus(id)`는 컨테이너 가운데에 맞춘다. 사용 영역은 반영하지 않는다.
+### 4.1 Unit-First Meta Layout + Intra-Unit Superellipse (`p=2/3` + AABB `relax`)
 
----
+- **정본 좌표 동결 (`P7`)**: 서버 `GraphIntelligenceResponse`가 준비되어 있으면 `(x, y)`와 단위 중심·반경(`cx, cy, rx, ry`)을 그대로 하이드레이션하고, 아니면 클라이언트 `computeAtlasHomeLayout`이 동일한 알고리즘으로 계산한다. 필터 프리셋(`all`/`balanced`/`core`)이나 `#degctl`을 바꿔도 `(homeX, homeY)`는 동결되어 공간 기억이 흔들리지 않는다.
+- **단위 우선 배치**:
+  1. 단언 가중치 전용 Louvain 단위(크기 `> 40`은 1회 하위 분할) 각각에 대해 `superellipsePack`(`p = 2/3`) + `aabbRelax`로 내부 노드를 겹침 없이 배치하고 단위 반경 `(rx, ry)`를 산출한다.
+  2. 단위 메타 박스를 적응형 나선 스텝 + 공간 해시 격자(`SpatialGrid`) AABB 충돌 검사로 배치해 모든 단위 간 **등고선 겹침률 0.0%**를 보장한다.
+  3. **바깥 궤도 (`HD11`)**: 2노드 쌍(`orbit = "pair"`)과 고립 노드(`orbit = "isolated"`)는 단위 등고선으로 묶지 않고 주 경계 상자 바깥 타원 띠에 결정론적으로 배치한다.
 
-## 9. 공개 API와 이벤트 (vis-network 호환) [코드]
+### 4.2 렌즈 투영과 3단계 360ms 안무
 
-- **메서드**: `fit`, `focus`, `moveTo`, `getScale`, `getViewPosition`, `DOMtoCanvas`, `canvasToDOM`, `getPosition`, `getPositions`, `getConnectedNodes`, `getConnectedEdges`, `selectNodes`, `selectEdges`, `getSelectedNodes`, `getSelectedEdges`, `unselectAll`, `setOptions`, `stopSimulation`, `startSimulation`, `stabilize`, `setSize`, `redraw`, `destroy`, `rendererInfo`(getter), `setHoverNode(id)`.
-- **`setHoverNode(id)`** (vis-network에 없는 확장): 코드에서 호버 상태를 정한다. 현재 호버 그리기를 그대로 쓰고 이벤트는 내지 않는다. `null`이면 해제한다. 그래프 뷰의 엔티티 목록이 행 hover로 캔버스 노드를 강조할 때 쓴다(카메라 이동 없음).
-- **이벤트**: `click`, `selectNode`, `deselectNode`, `selectEdge`, `deselectEdge`, `hoverNode`, `blurNode`, `dragStart`, `dragEnd`, `hold`, `zoom`, `animationFinished`, `stabilized`.
-- **옵션**: `DEFAULT_OPTIONS`(`network.js`)에 `deepMerge`로 합쳐진다. 시뮬레이션 상수는 `options.simulation`으로 `SIM_DEFAULTS`를 덮어쓸 수 있다. 앱은 `nodes`, `edges`, `groups`, `physics`, `interaction`, `renderer.fitAvoid`를 넘긴다. 테마를 바꾸면 `setOptions`로 글자색, 엣지색, 그룹색을 다시 넣는다.
+- 정본 지도 좌표 `(homeX, homeY)`와 렌즈 투영 좌표 `(projX, projY)`를 분리 유지한다.
+- 5개 전략(`MapLayoutStrategy`, `FocusLayoutStrategy`, `BridgeLayoutStrategy`, `ContradictionLayoutStrategy`, `DiscoveryLayoutStrategy`) + `PortalSubgraphStrategy`가 대상 좌표를 계산한다.
+- **3단계 전환 안무(360ms, 오버슈트 없음)**: (1) 맥락 후퇴·기존 라벨 페이드아웃 → (2) `easeChoreo` (`cubic-bezier(0.22, 1, 0.36, 1)`) 공간 활공(`focus` 피벗 시 중심 통과를 피하는 극좌표 호 편향 적용) → (3) 등고선·링 가이드·신규 라벨 등장.
+- **`prefers-reduced-motion: reduce`**: `0ms` 즉시 좌표 스냅, 상시 흐름 패킷·미세 모션 정지.
 
 ---
 
-## 10. app.js 연결 지점 [코드]
+## 5. 렌더링과 오버레이 (`renderers.js`, `overlay.js`) [코드]
 
-| 위치 | 하는 일 |
-| :--- | :--- |
-| 첫 로드 `fetch('graph')` 콜백 | DataSet과 Network 생성, 초기 연결 수 필터 결정, 이벤트 연결 |
-| `reloadThemeData` | 지식 테마(멀티 테마) 전환·삭제 등으로 그래프를 통째로 다시 받을 때 DataSet을 비우고 다시 채운다. 라이트/다크 전환은 이 경로가 아니라 `toggleTheme` → `setOptions` → `applyView`다 |
-| `refreshGraph` | 새 노드·엣지만 추가하고, 기존 노드는 `orbit`/`physics`를 갱신한다 |
-| `applyTopologicalStructure` | 고립·쌍의 궤도 띠·순서 지정(좌표는 엔진, §5.3) |
-| `applyView` | 숨김, 강조, 투명도를 일괄 반영(`n.degree < curMinDeg`면 숨김) |
-| `clusterMatches` / `unclusterEdges` | 검색 결과를 숨은 고정 앵커 `cl_anchor`와 `cl_<n>` 엣지(길이 `CENTER_LEN = 55`)로 화면 중앙에 모은다. 해제하면 tether로 원래 별에 돌아간다. **`cl_` 접두어는 이 용도 전용이다.** |
-| `setupWheelZoom` | 휠 확대(엔진 휠 비활성) |
-| `hoverNode` / `blurNode` 핸들러 | 호버 강조(`applyHoverHighlight`)와 요약 팝업 타이머 |
-| `isNodeListed` (`isNodeHiddenByView` / `isNodeMatchedByView`) | `applyView`와 그래프 뷰 엔티티 목록이 같이 쓰는 표시 조건. 목록은 이 조건을 만족하는 노드만 연결 수 순(같으면 이름 순)으로 31개씩 보인다 |
-| `window.claireDebug` | 읽기 전용 디버그 핸들: `sel`, `highlight`, `selected`, `positions(ids)`, `visibleNodePoints()`, `graphRenderer` 등 |
+### 5.1 다중 패스 `Frame` 버퍼 스트라이드 (`src/bible/static/js/graph/renderers.js`)
 
-**[코드] 초기 연결 수 필터 기준이 경로마다 다르다.** 의도된 것인지는 [미검증]이며, 통일하려면 소유자에게 묻는다.
+두 렌더러(`WebGPURenderer`, `Canvas2DRenderer`)는 동일한 CSS px·직선(straight) 알파 `Float32Array` 버퍼와 Painter 패스 구간(`beginPass`/`endPass` → `{contourStart/Count, edgeStart/Count, nodeStart/Count}`)을 그린다.
 
-| 경로 | 5 | 2 | 1 | 0 |
-| :--- | :--- | :--- | :--- | :--- |
-| 첫 로드 | ≥800 | ≥200 | ≥80 | 그 외 |
-| `reloadThemeData` | 없음 | ≥200 | ≥80 | 그 외 |
-| `resetWorkspaceState` | ≥400 | ≥180 | ≥80 | 그 외 |
+| 버퍼 | 상수 | 레이아웃 (float32 단위) |
+| :--- | :--- | :--- |
+| **등고선 (`contours`)** | `CONTOUR_STRIDE = 16` (64B) | `bounds(cx, cy, halfW, halfH)`, `params(cornerR, strokeWidth, dashPeriod, angleRad)`, `fillRGBA(4)`, `strokeRGBA(4)` |
+| **엣지 (`edges`)** | `EDGE_STRIDE = 20` (80B) | `ends(x0, y0, x1, y1)`, `ctrl(cx, cy, flags, 0)`, `style(width, dashOn, dashGap, 0)`, `c0RGBA(4)`, `c1RGBA(4)` |
+| **노드 (`nodes`)** | `NODE_STRIDE = 12` (48B) | `geometry(x, y, radius, shape)`, `colourRGBA(4)`, `extra(ringWidth, gapPx, dashPeriod, 0)` |
+
+- **노드 도형 상수**: `SHAPE_CIRCLE = 0`, `SHAPE_RING = 1`(속이 빈 고리·선택적 외곽 점선), `SHAPE_SQUARE = 2`(단위 허브), `SHAPE_TENSION_RING = 3`(내부 실선 고리 + 외부 점선 고리 이중 동심원 — 추가 색상 없이 모순 표출).
+
+### 5.2 3-파이프라인 WebGPU WGSL + 100% Canvas2D 패리티
+
+- **`WebGPURenderer` (`GRAPH_WGSL`)**: 단일 렌더 패스 안에서 3개 파이프라인을 Painter 패스 순서대로 실행한다.
+  1. `contourVertex`/`contourFragment`: 둥근 사각형/타원 SDF 등고선 채움·외곽선·선택적 점선.
+  2. `edgeVertex`/`edgeFragment`: 직선 및 해석적 2차 베지어 거리장 `sdBezier` + 3-점 Gauss-Legendre 호길이 적분 `bezierArcLength` 기반 균일 점선(`[6, 4]`) 및 양끝 색 그라디언트.
+  3. `nodeVertex`/`nodeFragment`: 4종 도형 SDF(`SHAPE_TENSION_RING` 포함).
+  - 화면 미분(`dpdx`/`dpdy`) 대신 유클리드 `px = 1 / dpr` 안티앨리어싱을 사용하며 `alphaMode: 'premultiplied'`로 합성한다.
+- **`Canvas2DRenderer`**: `alpha: true` 컨텍스트에서 동일한 `Frame` 패스를 `roundRect`/`arc` 등고선, `quadraticCurveTo` 곡선, `setLineDash([dashOn, dashGap])`, 선형 그라디언트, 4종 노드 도형(이중 동심 `SHAPE_TENSION_RING` 포함)으로 동일하게 그린다.
+- **백엔드 선택 및 폴백 (`src/bible/static/js/graph/engine.js`)**: URL `?graphBackend=canvas2d|webgpu` → `localStorage.claireGraphBackend` → `renderer.backend` (`auto`). `auto`는 WebGPU를 2.5초 제한으로 시도하고 실패 또는 장치 손실 시 새 캔버스를 만들어 `Canvas2DRenderer`로 자동 전환한다. 현재 상태는 `engine.rendererInfo` / `window.claireDebug.graphRenderer`로 확인한다.
+
+### 5.3 2D 오버레이 (`src/bible/static/js/graph/overlay.js`)
+
+`canvas.claire-graph-labels` 위에서 다음을 그린다.
+
+- 2.5D 반투명 투시 평면 프레임 및 `z` 레이어 배지.
+- 최저 밀도 사분면 단위 등고선 제목(`contourId` 중복 제거), `focus` 링 헤더, `bridge` 3단 헤더, `contradiction`/`discovery` 헤더.
+- 곡선 접선(`quadBezierTangent`) 방향 화살촉 및 곡선 중점 `B(0.5)` 술어 라벨.
+- 적응형 다중 줄 줄바꿈(`Overlay.wrapLabel`, 단어·구분자·CJK 줄바꿈 + 말줄임) + 4단 박스 후보 × 10슬롯 오프셋 그리드 AABB 충돌 회피(`_avoidRects` 및 노드 원 회피).
+- **3단계 천문 LOD (`Overlay.resolveLodTier`)**: `allsky` (`scale < 0.35`, 단위 제목·핵심 허브) → `constellation` (`0.35 <= scale < 0.90`, 허브·브리지 라벨) → `starsystem` (`scale >= 0.90`, 전체 라벨·강결합 술어).
+- **모션 적응 LOD**: 팬/줌/안무 중 `lite` 모드로 전환해 프레임 시간을 방어하고, `120ms` 정지 후 `full` 모드로 자동 복귀한다.
+- 순서 있는 `Thought Trail` 스텝 번호 필(`1`, `2`, ...).
 
 ---
 
-## 11. 검증 절차 (개발 모드)
+## 6. 프레임 루프 · 상호작용 · 카메라 (`src/bible/static/js/graph/engine.js`) [코드]
 
-### 11.1 자동 테스트
+### 6.1 2-캔버스 DOM 및 루프
+
+- `ClaireGraph.Engine`은 컨테이너에 `canvas.claire-graph-marks`(WebGPU/Canvas2D)와 `canvas.claire-graph-labels`(2D `Overlay`) 정확히 2개 캔버스를 마운트한다.
+- 루프 순서: DPR 측정 → 안무/카메라/2.5D `tilt` 보간 → `Frame` 다중 패스 채우기(2.5D 활성 시 5단계 Painter 패스) → `renderer.draw(frame)` → `overlay.draw(...)` → 정지 커서 호버 재판정.
+- **전력·유휴 절감**: 상호작용이 없고 안정화된 유휴 상태에서는 30fps로 감속하고, 탭이 숨겨지거나 컨테이너 크기가 0이면 루프를 정지한다.
+
+### 6.2 히트 테스트 · 입력 · 카메라
+
+- **히트 테스트**: `z == 0` 노드를 `z != 0` 원격 노드보다 우선 판정하며, 곡선 2차 베지어 엣지 거리 판정과 등고선 히트 테스트를 지원한다.
+- **카메라 & 여백**: `fitAvoid` 선택자 목록과 드로어 폭 보정(`coveredWidth`)으로 사용 가능 영역과 라벨 회피 사각형(`_avoidRects`)을 계산해 `fit()`에 반영한다. 배율 범위는 `minZoom(0.05)`..`maxZoom(5)`(`fitMaxZoom = 1.6`).
+- **공개 API**: `setModel`, `setScene(sceneSpec, opts)`, `setOptions`, `fit`, `focus`, `moveTo`, `diveToLayer`, `getScale`, `getViewPosition`, `DOMtoCanvas`, `canvasToDOM`, `getPosition`, `getPositions`, `setHoverEntity`, `setElevationMode`, `setSize`, `redraw`, `destroy`, `rendererInfo`(getter), `on`/`off`.
+- **이벤트**: `click`, `select`, `hover`, `blur`, `dragStart`, `dragEnd`, `hold`, `zoom`, `lensMorphComplete`, `stabilized` 및 시맨틱 이벤트(`nodeClick`, `nodeShiftClick`, `edgeClick`, `unitClick`, `canvasClick`, `nodeHover`, `nodeBlur`, `cameraChange`, `animationFinished`).
+
+---
+
+## 7. 워크스페이스·표면 연동 [코드]
+
+- **워크스페이스 (`src/bible/static/js/graph/workspace_controller.js`, `src/bible/static/js/app.js`)**:
+  - 5-렌즈 막대(`#lensbar`), 강도 백본 필터(`#strengthbar`), 보조 차수 필터(`#degctl`), 하단 `Thought Trail` 막대(`#trailbar`)를 관리하고 모두 `fitAvoid`에 등록한다.
+  - 서버 `/graph/intelligence` 응답(`ready` 또는 `building` 재시도)을 `Intelligence.analyze`에 하이드레이션하고, 포커스/발견 맥락에서 읽기 전용 `/entities/{entity_id}/similarity`를 선택적으로 조회한다.
+  - `Thought Trail`을 URL `?trail=`과 동기화하고, 종합 실행 시 `POST /synthesize`에 `trail` 스텝을 전달한다.
+  - `window.claireDebug`로 읽기 전용 상태(`model`, `sceneSpec`, `lens`, `trail`, `units`, `visibleNodePoints()`, `graphRenderer`, `scale`, `viewpos`, `stabilized`, `elevationMode`, `tilt`, `bridges`, `layerStack`, `selected`, `sel`, `curMinDeg`, `hoverId`)를 노출한다.
+- **공개 엔티티 링크 (`src/claire/api/templates/entity_link.html`)**: 8개 엔진 모듈(`core.js`..`engine.js`)을 로드해 `ClaireGraph.Engine`을 `focus` 렌즈로 직접 마운트하며 `?trail=`을 무시한다(`B3`).
+- **문서 로컬 그래프 (`src/bible/static/js/local_graph.js`)**: 2-링 문서 방사형 SVG를 유지하며 합성 `cl_` 검사를 제거했다.
+- **아이콘 및 CSS (`src/bible/static/js/icons.js`, `src/bible/static/css/workspace.css`)**: 5-렌즈·사슬 16×16 `currentColor` 인라인 SVG 선 아이콘(`map`, `bridge`, `tension`, `discovery`, `trail`, 이모지 0)과 중립 라이트/다크 토큰(`--hull-fill`, `--hull-stroke`, `--ring-guide`, `--tension-ring`, `--trail-bg`) 및 `@media (forced-colors: active)` 폴백을 제공한다.
+
+---
+
+## 8. 검증 절차 및 실측 기준
+
+### 8.1 자동 테스트 [코드]
 
 ```bash
-uv run pytest -q tests/test_graphview.py
+uv run pytest -q tests/test_graph_intelligence_backend.py tests/test_api_v1_reference.py tests/test_graphview.py tests/test_graphview_runtime.py tests/test_docs_consistency.py
+```
+
+```bash
+./.tools/biome lint src/bible/static/js/graph/
 ```
 
 ```bash
 bash scripts/e2e.sh run workspace.spec.js
 ```
 
-e2e는 `e2e/playwright.config.js`의 webServer가 `data/e2e.db`를 시드하고 포트 8766에서 서버를 띄운다. 이미 8766을 쓰는 서버가 있으면 실패한다(`reuseExistingServer: false`). 그래프 엔진 e2e는 다음 둘이다.
+e2e는 `e2e/playwright.config.js`의 webServer가 `data/e2e.db`를 시드하고 포트 8766에서 서버를 띄운다(`reuseExistingServer: false`).
 
-- `graph engine paints marks and labels through WebGPU or the forced Canvas2D fallback`
-- `graph engine lays hubs out as spoke stars and springs a flung leaf back to its tether`
+### 8.2 실제 규모 데이터로 보기 (그래프 번들) [결정]
 
-### 11.2 실제 규모 데이터로 보기 (그래프 번들)
+e2e 시드 데이터는 작아서 대규모 단위 등고선·카메라·라벨 충돌 문제를 재현하지 못한다. 운영 규모 검증은 소유자에게 받은 그래프 번들 `.tar.zst`를 격리 스크래치 DB로 가져와 개발 모드 서버에서 수행한다. 번들 URL·토큰·실제 호스트명·실제 엔티티명은 문서·커밋·로그에 남기지 않는다(`B4`).
 
-e2e 시드 데이터는 작아서 별 무리, 카메라, 라벨 문제를 재현하지 못한다. 운영 규모로 보려면 소유자에게 그래프 번들 링크(`/support/graph-bundle/…`)를 받는다. 토큰은 문서, 커밋, 로그에 남기지 않는다.
-
-1. 받은 `.tar.zst`를 빈 스크래치 디렉터리에 둔다. 가져오기 전에 압축 안의 경로를 확인한다(정상이면 `manifest.json`, `graph_export.db` 두 파일).
-2. 별도 DB로 가져온다. 기존 `data/` DB는 건드리지 않는다. (`v5` 번들은 `-t` 없이 바로 가져온다. `effective_knowledge_type`이 없는 `v1`–`v4` 번들은 기존 대상 KB를 가리키는 `-t <theme>`이 필요하다. [`GRAPH_BUNDLE_REVIEW.md`](GRAPH_BUNDLE_REVIEW.md) §6.1)
+1. 받은 `.tar.zst` 압축 안의 경로를 확인한다(`manifest.json`, `graph_export.db`).
+2. 별도 스크래치 DB로 가져온다(`v5` 이상은 `-t` 불필요; [`GRAPH_BUNDLE_REVIEW.md`](GRAPH_BUNDLE_REVIEW.md)).
    ```bash
    uv run python -m claire_bible.cli import-graph <번들.tar.zst> --target-db <스크래치>/snapshot.db
    ```
-3. 그 DB로 개발 모드 서버를 띄운다(백그라운드).
+3. 개발 모드 서버를 띄운다.
    ```bash
    CLAIRE_DB_PATH=<스크래치>/snapshot.db CLAIRE_INJECT_PORT=8767 CLAIRE_PUBLIC_URL=http://127.0.0.1:8767/ CLAIRE_ENVIRONMENT=development uv run python -m claire_bible.cli serve-api
    ```
-4. 로컬 DB에는 운영에 없는 형식 안내 배너(`#format-warn-banner`)가 떠서 그래프 영역 높이가 줄어든다. 운영과 비교할 때는 이 배너를 숨기고 측정한다.
+4. 데스크톱 1440×900과 모바일(iPhone 13)에서 라이트·다크(`localStorage.claireTheme = 'dark'`) 양쪽을 비교한다. 헤드리스 Chromium에서 WebGPU 테스트 시 `--enable-unsafe-webgpu --use-webgpu-adapter=swiftshader`를 쓴다.
 
-### 11.3 엔진 내부 값 읽기
+### 8.3 익명화 위상 프로파일 실측 벤치마크 [실측]
 
-`Network` 인스턴스는 전역으로 노출되지 않는다. Playwright에서 페이지 스크립트보다 먼저 아래 스크립트를 넣으면 `window.__net`으로 잡힌다(`core.js`가 `window.ClaireGraph`를 만들고 `Object.assign`으로 `Network`를 싣는 것을 가로챈다).
+Python 3.15 + 표준 라이브러리 `compression.zstd` 기준(`src/claire/store/graph_cache.py` 알고리즘, 익명화 운영 위상 매칭 `B1`/`B3`/`B9`/`B2`/`S5K`):
 
-```js
-await page.addInitScript(() => {
-  let cg;
-  Object.defineProperty(window, 'ClaireGraph', { configurable: true, get(){ return cg; }, set(v){
-    cg = v; let N;
-    Object.defineProperty(v, 'Network', { configurable: true, enumerable: true, get(){ return N; }, set(C){
-      N = class extends C { constructor(...a){ super(...a); window.__net = this; } };
-    }});
-  }});
-});
-```
+| 프로파일 (`N` / `M` / 최대차수) | Brandes 정책 | PageRank + Louvain | 계층화 Brandes | Unit-First Superellipse | 등고선 겹침률 | `zstd-3` 크기 / 웜 읽기 | 총 콜드 빌드 |
+| :--- | :--- | ---: | ---: | ---: | :---: | :---: | ---: |
+| **B1** (`3,636 / 5,794 / 282`) | `stratified_k128` (`Imp ρ=0.9944`, `show≥0.8 J=0.961`) | 33.5 ms | 132.6 ms | 110.9 ms (248단위) | **0.0%** | 58.6 KB / **1.8 ms** | **288.7 ms** |
+| **B3** (`194 / 374 / 43`) | `exact` (`ρ=1.0000`) | 1.8 ms | 10.0 ms | 3.0 ms (15단위) | **0.0%** | 3.1 KB / **0.5 ms** | **16.1 ms** |
+| **B9** (`125 / 183 / 26`) | `exact` (`ρ=1.0000`) | 0.9 ms | 3.6 ms | 1.7 ms (10단위) | **0.0%** | 2.0 KB / **0.2 ms** | **6.9 ms** |
+| **B2** (`84 / 69 / 11`) | `exact` (`ρ=1.0000`) | 0.5 ms | 0.3 ms | 0.9 ms (7단위) | **0.0%** | 1.3 KB / **0.2 ms** | **2.2 ms** |
+| **S5K** (`5,000 / 10,000 / 342`) | `stratified_k128` | 54.6 ms | 216.7 ms | 155.5 ms (273단위) | **0.0%** | 79.1 KB / **2.5 ms** | **445.3 ms** |
 
-자주 보는 값:
-
-| 지표 | 표현식 | 해석 |
-| :--- | :--- | :--- |
-| 배율 | `__net.cam.scale` | 0.05면 최소 배율에 걸린 것 |
-| 보이는 루트 수, 깊이 분포 | `sim.visibleRoots.length`, `sim.h.depth` | 깊이는 0–2여야 한다 |
-| 루트의 제자리 이탈 | `hypot(sim.x[r] − sim.homeX[r], sim.y[r] − sim.homeY[r])`의 평균 | 첫 프레임에 0이면 첫 표시 정돈 정상 |
-| 자동 맞춤 상태 | `__net._autoFit`, `__net._cameraSet` | |
-| 호버 대상, 포커스 | `__net.hovered`, `__net.focusAmount` | |
-| 겹친 컨트롤 여백, 무리 비율 | `__net._fitInsets()`, `sim.settings.packAspectX` | |
-| 노드의 화면 좌표 | `container.getBoundingClientRect()` + `__net._toScreenX(sim.x[i])` | 호버·드래그 재현용 |
-
-헤드리스 Chromium에서 WebGPU를 쓰려면 `--enable-unsafe-webgpu --use-webgpu-adapter=swiftshader`가 필요하다. 이 환경에서는 장치가 곧 손실되어 Canvas2D로 폴백하는 것이 관측됐다(§13).
-
-### 11.4 화면 비교 기준
-
-- 데스크톱 1440×900과 모바일(Playwright `devices['iPhone 13']`)을 라이트·다크(`localStorage.claireTheme = 'dark'`) 모두 본다. 다크 테마는 브라우저 `colorScheme` 에뮬레이션으로는 바뀌지 않는다.
-- 기본 보기(앱이 정한 초기 필터)와 전체 보기(`.deg-preset-btn[data-deg="0"]` 클릭)를 본다.
-- 로드 직후 0.5초 간격 프레임으로 첫 표시 정돈을 확인한다.
+- **읽기 전용 저장 임베딩 코사인 (`dim=3072`, `float32`) [실측]**: `numpy` 고속 경로 `cap=300`에서 `8.5 ms`, 순수 Python `array('f') + math.sumprod` 경로 `cap=100`에서 `112.1 ms`(구현 상한 `120` → `<= 150 ms`).
+- **클라이언트 JS (`B1`, 3,636노드) [실측]**: `W(u,v)` + 클라이언트 Louvain `14.0 ms`, `focus` 링 순위 + 2-hop 스캔 `0.73 ms`, `bridge` 상위 3경로 탐색 `0.54 ms`.
 
 ---
 
-## 12. 실측 기록
+## 9. 알려진 한계와 변경 레시피
 
-같은 지표를 다시 잴 때 비교 기준으로 쓴다. 운영 데이터는 계속 늘어나므로 노드 수를 함께 본다.
+### 9.1 알려진 한계 및 미검증
 
-| 커밋 | 환경·데이터 | 측정 |
-| :--- | :--- | :--- |
-| `0420aad` (고리 배치) | 운영, 2,625노드, 연결≥5 | 보이는 노드 427, 루트 48, 깊이 최대 8, 고리 반경 6,044px, 배율 0.05(최소값). 별은 점이 되고 교차 엣지만 보였다 |
-| `cc2efac` | 개발, 번들 `gb_20261030_143108_7e869214`(2,660 엔티티, 4,307 관계) | 연결≥5: 보이는 노드 432, 배율 0.273. 전체 보기: 고리 시절 바깥 원 공식이면 0.10, 엔진 궤도 배치 후 0.19 |
-| `cc2efac` | 운영 배포본, 2,634노드 | 연결≥5 안정 후 배율 0.30. 로드 후 약 4초 동안 루트가 제자리에서 평균 938px(140ms)부터 줄어들며 이동했고, 약 4.6초에 배율이 0.223에서 0.296으로 다시 맞춰졌다. iPhone 13: 그래프 영역 390×418, 배율 0.124, 오른쪽 컨트롤이 약 3분의 1을 덮었다 |
-| `99f98e3` | 개발, 같은 번들 | 1440×900 연결≥5: 첫 프레임(약 0.25초)부터 루트 이탈 0, 배율 0.265로 고정(컨트롤 여백을 뺀 맞춤. 여백 반영 전 같은 조건은 0.291). iPhone 13(배너 숨김): 오른쪽 여백 118px, `packAspectX` 0.65, 배율 0.133, 라벨이 컨트롤 밑으로 들어가지 않음. 요약 팝업 약 1,026ms |
-| `99f98e3` | 운영 | [미검증] 이 문서 작성 시점에 운영 반영 여부를 확인하지 않았다 |
+- **[미검증] 실 GPU WebGPU 화질 대조**: 헤드리스 swiftshader 환경에서는 장치 손실로 `Canvas2DRenderer` 폴백이 관측되므로, 실 GPU 브라우저에서 WGSL 3-파이프라인과 Canvas2D 픽셀 대조가 별도로 필요하다.
+- **[코드] 사용자 드래그 위치의 서버 영속화 없음**: `graph_cache.py`는 결정론적 정본 좌표를 캐시하지만, 사용자가 수동으로 끌어다 놓은 개별 좌표는 세션 간 서버에 저장하지 않는다.
+- **[코드] `N > 4,000` 초대형 그래프 첫 요청**: 백그라운드 빌드가 완료될 때까지 첫 응답은 `status: "building"`을 반환하며, 클라이언트가 임시로 로컬 Louvain 좌표를 표시한 뒤 준비 완료 시 하이드레이션한다.
 
-전체 보기의 밀도 [실측, `cc2efac` 개발]: 가장 큰 별(VMware Cloud Foundation)은 보이는 자식 139, 손자 259다. 자식 tether는 설계값대로 130–240(10·90 백분위)이었다. 전체 보기는 약 2,500노드를 한 화면에 담아 Shopify 참고 화면(약 250개)보다 10배쯤 빽빽하다. 이것은 버그가 아니라 데이터 규모다.
-
-Shopify Editions Fall '26 참고 관찰 [실측, 2026-10-30]:
-
-- 섹션 허브 11개에 잎과 이미지가 달린 별 모양이다.
-- 호버하면 그 허브의 스포크가 초록 강조색이 되고, 이웃이 속 빈 고리가 되며, 라벨이 크게 커진다. 나머지는 거의 흐려지지 않는다.
-- 끄는 동안 강조가 유지되고, 놓으면 일부만 제자리로 돌아온다.
-- 헤드리스 기본 설정에서는 WebGPU 어댑터가 없어 그래프가 검게 나왔다. swiftshader 플래그를 주면 그려졌다.
-
----
-
-## 13. 알려진 한계와 미검증
-
-- **[미검증] WebGPU 렌더링 화질.** 검증 환경(헤드리스 swiftshader)에서는 장치 손실로 Canvas2D로 폴백했다. 실제 GPU 브라우저에서 WGSL 경로를 눈으로 비교하지 않았다.
-- **[코드] 서버 측 좌표 캐시가 없다.** 같은 데이터면 결정적 해시로 같은 지도가 나오지만, 새로고침 사이에 사용자가 끈 위치는 남지 않는다(P7 안정 좌표의 서버 측 절반, 보류).
-- **[코드] 필터를 바꾸면 별 무리가 다시 짜인다.** 별의 상대 위치가 바뀔 수 있다. 별 하나의 모양(숲)은 유지된다.
-- **[코드] 프레임당 O(n) 작업.** 호버 재판정(`_hitNode`)과 라벨 후보 정렬(O(n log n))이 매 프레임 전체 노드를 훑는다. 수천 개 규모에서 공간 격자로 바꿀 여지가 있다.
-- **[코드] `focus()`는 겹친 컨트롤 영역을 반영하지 않는다(§8).**
-- **[코드] `_avoidRects`는 측정(`_measure`)과 맞춤(`_fitNow`) 때만 갱신된다.** 컨트롤이 크기 변화 없이 나타나거나 사라지면 다음 측정까지 옛 영역을 피한다.
-- **[코드] 초기 연결 수 필터 기준이 세 경로에서 다르다(§10).**
-
----
-
-## 14. 변경 레시피
+### 9.2 변경 레시피 [코드]
 
 | 하려는 일 | 고칠 곳 | 함께 확인할 것 |
 | :--- | :--- | :--- |
-| 그래프 위에 새 컨트롤 추가 | app.js Network 옵션 `renderer:{fitAvoid:[…]}`에 선택자 추가 | 모바일에서 `_fitInsets()`가 맞는 변을 고르는지 |
-| 요약 팝업 지연 변경 | app.js `NODE_POP_DELAY_MS` | 마커 테스트 `const NODE_POP_DELAY_MS = 1000;` |
-| 레이아웃 상수 조정 | `simulation.js` `SIM_DEFAULTS` 또는 앱의 `options.simulation` | §11.3 지표(배율, 루트 이탈, 깊이)를 번들 데이터로 전후 비교 |
-| 렌더 상수 조정(흐림, 라벨, 줌) | `network.js` `DEFAULT_OPTIONS.renderer` | 라이트·다크와 모바일 화면 |
-| 고립·쌍 분류 규칙 변경 | app.js `applyTopologicalStructure`(띠·순서만) | 좌표를 앱에서 넣지 않는다. 엔진 `_placeOrbits` 띠 번호 0/1 |
-| 노드에 새 시각 상태 추가 | 앱은 항목 필드(`borderWidth`, `opacity`, `color`)로 표현. 새 모양이 필요하면 `network.js` `_draw`에서 `frame.pushNode` | 두 렌더러가 같은 `SHAPE_*`를 지원하는지(`renderers.js`) |
-| 새 이벤트 | `network.js`에서 `this.emit('<이름>', payload)`, app.js에서 `net.on` | 마커 테스트의 이벤트 목록(`test_graph_engine_interaction_model`) |
-| 노드 크기·글자 크기 규칙 | app.js `nodeRadius`, `nodeFontSize` | 크기 변경은 `_structureChanged`를 거쳐 재구축을 일으킨다 |
-| 새 엔진 파일 추가 | `src/bible/web/pages.py` `_GRAPH_ENGINE_FILES`(의존 순서) | 마커 테스트, 외부 의존성 없음 원칙 |
+| 새 렌즈 또는 뷰 상태 추가 | `core.js` (`LENSES`), `viewmodel.js` (`computeScene`), `layout.js` (전략), `workspace_controller.js` | `HD12` 단일 색상 코드, `tests/test_graphview_runtime.py` |
+| 새 노드 도형 또는 등고선/엣지 속성 추가 | `renderers.js` (`Frame` 스트라이드, `GRAPH_WGSL`, `Canvas2DRenderer` 동시 수정) | WebGPU와 Canvas2D 100% 패리티 유지 |
+| 그래프 위에 새 컨트롤 추가 | `workspace_controller.js` / `engine.js` `renderer.fitAvoid` 선택자 추가 | 모바일 `_fitInsets()` 및 `_avoidRects` 라벨 회피 |
+| 서버 지능 알고리즘 변경 | `src/claire/store/graph_cache.py` (`ALGO_VERSION` 범프) | `tests/test_graph_intelligence_backend.py`, 0.0% 등고선 겹침률 |
+| 공개 REST v1 스키마/엔드포인트 변경 | `src/claire/api/v1/{schemas,graph,kbs,router}.py`, `src/claire/api/security.py` | `docs/implementation/openapi.yaml` 재생성(`build_v1_openapi_yaml()`), `tests/test_api_v1_reference.py`, `Node`/`Link` 스키마명 금지 |
+| 새 엔진 JS 모듈 추가 | `src/bible/web/pages.py::_GRAPH_ENGINE_FILES` (의존 순서), `src/bible/templates/index.html` | `tests/test_graphview.py`, `tests/test_graphview_runtime.py`, 외부 의존성 없음 |
 
 ---
 
-## 15. Page assembly and static assets (`src/bible/web/pages.py`, `src/claire_bible/web/pages.py`)
+## 10. Page assembly and static assets (`src/bible/web/pages.py`, `src/claire_bible/web/pages.py`)
 
-Basis: commit d15ae8e0 (2026-11-16); updated for the `bible` / `claire` / `claire_bible` package split. This section is in English.
+This section is in English.
 
-### 15.1 Layers [code]
+### 10.1 Layers [code]
 
 | Layer | Location | Content |
 | :--- | :--- | :--- |
-| Data queries | `src/claire/store/queries.py` | `graph_json`, `documents_list`, `documents_page`, `node_detail`, `document_detail`, `dedup_clusters`, `synthesis_context`, `synthesize`, `theme_summary`. The API server, the MCP tools (`src/claire/api/mcp_tools.py`), and the CLI import them from here. |
-| Templates | `src/bible/templates/`, `src/claire/api/templates/` | `src/bible/templates/` holds `index.html` (workspace), `share.html` (shared document), `syndication.html`, and `partials/common_*.html`. `src/claire/api/templates/` holds `console_shell.html`, `login.html`, `setup.html`, `docs.html`, `public_kb.html`, `public_directory.html`, `partials/settings_syndication/`, and `prototype/federation_client_prototype.html`. |
+| Data queries & cache | `src/claire/store/queries.py`, `src/claire/store/graph_cache.py`, `src/claire/store/vectors.py` | `graph_json`, `documents_list`, `documents_page`, `node_detail`, `document_detail`, `dedup_clusters`, `synthesis_context`, `synthesize`, `entities_picker_list`, `theme_summary`, `get_kb_graph_intelligence`, `get_theme_graph_intelligence`, `entity_neighbor_similarity`. The API server, the MCP tools (`src/claire/api/mcp_tools.py`), and the CLI import them from here. |
+| Templates | `src/bible/templates/`, `src/claire/api/templates/` | `src/bible/templates/` holds `index.html` (workspace), `share.html` (shared document), `syndication.html`, and `partials/common_*.html`. `src/claire/api/templates/` holds `console_shell.html`, `entity_link.html`, `login.html`, `setup.html`, `docs.html`, `public_kb.html`, `public_directory.html`, `partials/settings_syndication/`, and `prototype/federation_client_prototype.html`. |
 | Static assets | `src/bible/static/` | `css/` (`theme.css`, `appbar.css`, `workspace.css`, `reader.css`, `syndication.css`, `reveal-claire.css`), `js/` (`app.js`, `reader.js`, `command_palette.js`, `i18n.js`, `icons.js`, `graph/`, `renderers/doc_content.js`, console and syndication scripts), `fonts/`, `icons/`, `vendor/`, `docs/`, `ns/` |
-| Pure bundle assembly | `src/bible/web/pages.py` | Builds each page in a standalone form and in a linked form with page bundles (§15.2), and fills DTO slots (`render_graph_page`, `render_shared_page`, `render_syndication_page`) with zero imports from `claire`. |
+| Pure bundle assembly | `src/bible/web/pages.py` | Builds each page in a standalone form and in a linked form with page bundles (§10.2), and fills DTO slots (`render_graph_page`, `render_shared_page`, `render_syndication_page`) with zero imports from `claire`. |
 | Request page assembly and ports | `src/claire_bible/web/pages.py`, `src/claire_bible/bootstrap.py`, `src/claire/core/ports.py` | Loads database, settings, and locale data (`render_graph_html`, `render_syndication_html`, `shared_html`) and binds them to `WebUIRendererPort`. |
 
 Callers import the query functions directly from `src/claire/store/queries.py` [code].
 
-### 15.2 Page bundles [code]
+### 10.2 Page bundles [code]
 
 - At import time, `src/bible/web/pages.py` builds each of the three pages in two forms from the same template and static files:
   - the standalone form has the CSS and the JS in the page: `GRAPH_HTML` (`_build_standalone_graph_html`), `_SHARED_HTML` (`_build_standalone_shared_html`), and `SYNDICATION_HTML` (`_build_standalone_syndication_html`). The tests of the page content read this form;
   - the linked form has a `<link rel="stylesheet">` and a `<script src>` to page bundles: `GRAPH_PAGE_HTML`, `_SHARED_PAGE_HTML`, `SYNDICATION_PAGE_HTML`. The server sends this form. `inline_bundles(page)` gives the standalone form of a linked page.
 - Each builder reads a template, removes its `<link … href=/static/css/…>` and `<script src=/static/js/…>` tags, and puts the CSS and JS file contents in their place (standalone) or in page bundles (linked).
-- A page bundle is one CSS text or one JS text of a page (`workspace`, `syndication`, `share`, `share-reader`). `BUNDLE_ASSETS` holds each bundle with the name `<page>.<first 20 hexadecimal digits of the SHA-256 of the content>.<css|js>`; its address is `/static/bundle/<name>`. A given address always gives the same bytes, thus the answer has `Cache-Control: public, max-age=31536000, immutable` (§15.3) and a browser gets a bundle one time for each release [measured: the workspace page of a request is 67 KB plus the i18n catalog in place of 1.4 MB; 2026-12-12].
+- A page bundle is one CSS text or one JS text of a page (`workspace`, `syndication`, `share`, `share-reader`). `BUNDLE_ASSETS` holds each bundle with the name `<page>.<first 20 hexadecimal digits of the SHA-256 of the content>.<css|js>`; its address is `/static/bundle/<name>`. A given address always gives the same bytes, thus the answer has `Cache-Control: public, max-age=31536000, immutable` (§10.3) and a browser gets a bundle one time for each release.
 - A bundle is the same for all requests. `_bundle_address` refuses a bundle that has a translation slot or a request slot (`_REQUEST_SLOTS`): the server then does not start. The values of a request stay in the page (`window.__CLAIRE_CONFIG`, `<meta>` tags, the i18n catalog).
-- `GRAPH_HTML` script order: config, `i18n.js`, `icons.js`, the four engine files (`_GRAPH_ENGINE_FILES`), `doc_content.js`, `reader.js`, `command_palette.js`, `app.js`.
-- The shared page and the workspace use the same file of display helpers `src/bible/static/js/renderers/doc_content.js` (plain text, sanitizer options, math). It has no AsciiDoc converter: see [`DOCUMENT_FORMAT.md`](DOCUMENT_FORMAT.md) §3.2.
+- `GRAPH_HTML` script order: config, `i18n.js`, `icons.js`, the engine modules (`_GRAPH_ENGINE_FILES`: `core.js` through `workspace_controller.js`), `doc_content.js`, `reader.js`, `command_palette.js`, `app.js`.
+- The shared page and the workspace use the same file of display helpers `src/bible/static/js/renderers/doc_content.js` (plain text, sanitizer options, math). It has no AsciiDoc converter: see [`DOCUMENT_FORMAT.md`](DOCUMENT_FORMAT.md).
 - `localize_page` in `src/claire_bible/web/pages.py` calls `src/bible/web/pages.py` to resolve translation slots (`${html_lang}`, `${t:key}`, `${tj:key}`) once for each locale (`lru_cache` on `_graph_html_for`, `_syndication_html_for`, `_shared_html_for`).
 - `render_graph_html`, `render_syndication_html`, and `shared_html` in `src/claire_bible/web/pages.py` load request and database values and fill the request slots (for example `__SOURCE_BASE_URL__`, `__THEMES_JSON__`, `__CLAIRE_API_BASE__`, `<!-- __GA_TAG__ -->`, `<!-- __I18N_CATALOG__ -->`).
 - A change in a template, CSS, or JS file of these three pages shows only after a server restart, because the bundles are built at import time.
 
-### 15.3 Static file serving [code]
+### 10.3 Static file serving [code]
 
 - `src/claire/api/server.py` mounts `/static/locales` on `src/claire/i18n/locales/` (`LOCALES_DIR`) before `/static` on `src/bible/static/` (resolved from `get_web_ui_renderer().static_dir`).
 - The `/static` handler is `BundleStaticFiles` (`src/claire/api/static_assets.py`): the path `bundle/<name>` gives a page bundle from `get_web_ui_renderer().bundle_assets` (not a file), each other path gives a file of the static directory. A file of the static directory has an address without a version, thus its answer has no `Cache-Control`: the browser decides with `ETag` and `Last-Modified`.
@@ -465,8 +348,9 @@ Callers import the query functions directly from `src/claire/store/queries.py` [
 - The console pages (`src/claire/api/accounts_routes/console.py`) load their scripts from `/static/js/` with `defer`; they are not inline bundles.
 - The wheel includes the assets because `pyproject.toml` has `only-include = ["src/claire", "src/bible", "src/claire_bible"]`.
 
-### 15.4 Tests [code]
+### 10.4 Tests [code]
 
-- `tests/test_graphview.py`: bundle markers (Section 0, item 3).
-- `tests/test_graphview_runtime.py`: checks the JavaScript syntax of the static files and of the bundled pages (`GRAPH_HTML`, `_SHARED_HTML`) with `node --check`, and checks the structural tags of templates and bundles. It needs a `node` executable. Browser behavior is tested by Playwright (`e2e/workspace.spec.js`).
+- `tests/test_graphview.py`: bundle markers and HTML/CSS contract checks.
+- `tests/test_graphview_runtime.py`: checks the JavaScript syntax of the static files and of the bundled pages (`GRAPH_HTML`, `_SHARED_HTML`) with `node --check`, runs Node.js VM runtime invariants for the engine modules, and checks the structural tags of templates and bundles. Browser behavior is tested by Playwright (`e2e/workspace.spec.js`).
+- `tests/test_graph_intelligence_backend.py`: verifies deterministic graph intelligence, 0.0% hull overlap, tiered Brandes, 3-tier `A4` cache, read-only cosine similarity, Thought Trail verification, and `/api/v1/*` + `/synthesize` endpoints.
 - No front-end build step exists: no npm bundler, no transpiler [decision].

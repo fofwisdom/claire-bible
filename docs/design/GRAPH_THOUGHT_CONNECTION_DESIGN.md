@@ -1,9 +1,9 @@
 # 목적에 맞는 시각화를 위한 그래프 개선 설계 (`GRAPH_THOUGHT_CONNECTION_DESIGN`)
 
 - **문서 식별자**: `DESIGN-GRAPH-THOUGHT-CONNECTION-20261219`
-- **리비전**: `Rev. 2` (전 표면 인벤토리, 6개 학제 프레임워크, 포크 감사, 7계층 디커플링 아키텍처, 9개 운영 번들 익명화 실측 보정 반영)
-- **상태**: 제안 (소유자 결정 `GT-D1`–`GT-D8` 대기)
-- **작성일 / 개정일**: 2026-12-19
+- **리비전**: `Rev. 3` (소유자 결정 `GT-D1`–`GT-D8` 확정 및 구현 완료 — 5-렌즈 하이브리드 아키텍처, 7계층 선언적 `SceneSpec` 엔진, 3-파이프라인 WebGPU SDF + Canvas2D 패리티, 단위 우선 Superellipse 배치 및 3계층 서버 증분 캐시 반영)
+- **상태**: 구현 완료 (소유자 결정 `GT-D1`–`GT-D8` 확정 2026-12-19 → 현재 구현 정본: [`../implementation/GRAPH_ENGINE.md`](../implementation/GRAPH_ENGINE.md), [`../implementation/openapi.yaml`](../implementation/openapi.yaml))
+- **작성일 / 개정일**: 2026-12-19 (Rev. 3: 2026-12-19)
 - **시각 프로토타입**: [`prototypes/graph_thought_connection_prototype.html`](prototypes/graph_thought_connection_prototype.html) (Rev. 2: 진입 표면 전환, 합성 결합도 `W(u,v)` 및 Disparity 백본, 3단계 모션 안무·시맨틱 줌, AS-IS·안 A·안 B·안 C, 사고 사슬·동심원 피벗·이중 브리지, 인터랙티브 데이터 흐름·워크플로우 청사진, 넓게/좁게, 밝게/어둡게)
 - **관련 문서**: [`../implementation/GRAPH_ENGINE.md`](../implementation/GRAPH_ENGINE.md), [`../implementation/WEBUI.md`](../implementation/WEBUI.md), [`../implementation/THEMES.md`](../implementation/THEMES.md), [`../implementation/PERMALINKS.md`](../implementation/PERMALINKS.md), [`GRAPH_ENGINE_SHOPIFY_EDITIONS_ADOPTION_DESIGN.md`](GRAPH_ENGINE_SHOPIFY_EDITIONS_ADOPTION_DESIGN.md), [`HOME_OVERVIEW_AND_CONTEXT_PANEL_DESIGN.md`](HOME_OVERVIEW_AND_CONTEXT_PANEL_DESIGN.md), [`SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md`](SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md), [`SILVERCORD_RENDERING_DESIGN.md`](SILVERCORD_RENDERING_DESIGN.md), [`../ideas/MISSING_LINK_DISCOVERY_IDEAS.md`](../ideas/MISSING_LINK_DISCOVERY_IDEAS.md), [`../PRINCIPLES.md`](../PRINCIPLES.md)
 
@@ -46,7 +46,7 @@ Claire Bible의 지식 그래프는 수천 개 엔티티를 외부 의존성 없
 1. **단일 색상 코드 유지 (`HD12`)**: 캔버스의 색상 코드는 오직 엔티티 타입(`TYPE_COLORS`) 하나만 유지한다. 사고 단위 등고선, 결합 강도, 교차 브리지, 모순 표시는 무지개색이나 별도 색상 팔레트를 추가하지 않고 중립 테마 적응 명도 틴트, 선 굵기, 불투명도, 실선/점선, 곡률, 형태(허브 사각형·트레일 헤일로), 타이포그래피와 패널 배지로만 구분한다.
 2. **사실과 추론의 시각·계산 분리 (`A2`)**: 원문/단언 명제는 실선, 규칙 추론(`inferred`)·임시 관계(`provisional`)·2-hop 탐색 후보는 점선(`[6, 4]`)으로 유지한다. 사고 단위(커뮤니티) 검출은 단언 가중치만 사용해 추론 엣지가 단위를 오병합하지 않게 한다.
 3. **추측 금지·숨은 폴백 금지·결정론적 지표 (`C1`, `C2`)**: 모든 결합 강도, 사고 단위, 브리지, 2-hop, 다중 경로는 블랙박스 점수나 LLM 추측이 아니라 `src/claire/store/queries.py::graph_json`과 `src/claire/store/queries.py::node_detail`이 반환하는 결정론적 사실에서만 산출한다. 두 앵커를 임의로 추측해 안 C로 콜드스타트하지 않으며, 경로가 없으면 명시적 안내와 결정론적 탈출구(공유 문서·인접 경계)를 제시한다.
-4. **외부 의존성 없음 및 렌더러 패리티 (`HD10`, `G2`, `GRAPH_ENGINE.md`)**: 외부 그래프 라이브러리, CDN 스크립트, 폴리필, `innerHTML` 문자열 조립, `var(--error)`, `color-mix(in oklch, ...)`를 쓰지 않는다. `WebGPURenderer`와 `Canvas2DRenderer` 양쪽이 동일한 프레임 버퍼 규격(`NODE_STRIDE=12`, `EDGE_STRIDE=16`)과 3-캔버스 스택 패리티를 유지하며, 라이트·다크 테마 및 `@media (forced-colors: active)`를 지원한다.
+4. **외부 의존성 없음 및 렌더러 패리티 (`HD10`, `G2`, `GRAPH_ENGINE.md`)**: 외부 그래프 라이브러리, CDN 스크립트, 폴리필, `innerHTML` 문자열 조립, `var(--error)`, `color-mix(in oklch, ...)`를 쓰지 않는다. `WebGPURenderer`와 `Canvas2DRenderer` 양쪽이 동일한 `Frame` 버퍼 규격(`CONTOUR_STRIDE=16`, `EDGE_STRIDE=20`, `NODE_STRIDE=12`, `SHAPE_TENSION_RING=3`)과 2-캔버스 DOM 스택(`canvas.claire-graph-marks` + `canvas.claire-graph-labels`) 패리티를 유지하며, 라이트·다크 테마 및 `@media (forced-colors: active)`를 지원한다.
 5. **아이콘·접근성 규약 (`G1`, `HD4`)**: 웹 UI에는 이모지를 쓰지 않고 `src/bible/static/js/icons.js`의 `currentColor` 기반 16×16 인라인 SVG 선 아이콘만 사용한다.
 6. **공간 기억 보존 및 외곽 궤도 유지 (`P7`, `HD11`)**: 정본 지도 좌표 `(homeX, homeY)`는 `hash32` 기반 결정론적으로 계산해 필터 전환 시 동결하고, 고립 노드·2노드 쌍 외곽 궤도(`band 0`, `band 1`)는 단위 등고선으로 억지 포장하지 않고 보존한다.
 7. **운영 데이터 비노출 (`B4`)**: 문서·프로토타입·테스트 어디에도 실제 운영 URL, 번들 공유 토큰, 실제 호스트명, 실제 엔티티 명칭을 기록하지 않는다. §8의 실측 결과는 `B1`–`B9`와 `Host A`/`Host B`로 완전 익명화한다.
@@ -182,7 +182,7 @@ Claire Bible의 지식 그래프는 수천 개 엔티티를 외부 의존성 없
 
 ### 4.6 렌더링과 비즈니스 로직의 분리 (시스템 아키텍처)
 
-위 5개 학제의 계산과 모션이 `app.js`나 `network.js`에 다시 뒤엉키지 않도록, 데이터 정규화(`model.js`) · 결정론적 그래프 지능(`intelligence.js`) · 순수 뷰모델(`viewmodel.js`) · 전략형 배치/모션(`simulation.js`) · 스트라이드 불변 3-캔버스 렌더러(`renderers.js`·`overlay.js`·`network.js`) · UI 컨트롤러(`workspace_controller.js`)를 엄격히 분리한다(상세 파이프라인은 §7).
+위 5개 학제의 계산과 모션이 `app.js`나 렌더러에 다시 뒤엉키지 않도록, 데이터 정규화(`model.js`) · 결정론적 그래프 지능(`intelligence.js`) · 순수 뷰모델(`viewmodel.js`) · 전략형 배치/모션(`layout.js`) · 3-파이프라인 WebGPU SDF + Canvas2D 패리티 렌더러 및 오버레이(`renderers.js`·`overlay.js`·`engine.js`) · 워크스페이스 컨트롤러(`workspace_controller.js`)를 엄격히 분리한다(상세 파이프라인은 §7).
 
 ---
 
@@ -250,6 +250,13 @@ Claire Bible의 지식 그래프는 수천 개 엔티티를 외부 의존성 없
 - 허브 페널티 적용 Yen `k=3` 탐색(`maxHops <= 4`)으로 최강 단언 경로를 최상단 수평 시선선에 놓고 대안·추론 경로를 아래에 적층해 슈퍼허브 붕괴를 방지한다.
 - 우측 문맥 패널에는 경로별 총 `W`/근거 문서 수·홉 수·추론/모순 배지, **공유 매개 엔티티**, **양쪽 공유 문서**를 함께 제시한다. 경로 카드 클릭 시 해당 경로를 선명히 강조하고 원클릭 `사슬로 보내기`로 안 A의 사고 사슬로 넘긴다. 경로가 없는 파편/단절 체제에서는 단절 사유와 공유 문서·경계 브리지를 명시한다.
 
+### 추가 독립 렌즈 (`GT-D1` · `GT-D5` 확정 반영)
+
+안 A(`map`), 안 B(`focus`), 안 C(`bridge`)에 더해, 실측 번들(`B1` 728건·`B3` 147건 모순, 대규모 2-hop 연결 공백)의 탐색 요구를 독립 렌즈로 격상해 **5-렌즈 하이브리드 아키텍처**를 완성한다.
+
+- **모순/긴장 렌즈 (`contradiction`)**: `contradiction_group_id` 기반 충돌 그룹을 전용 레이아웃으로 정렬하고, `HD12` 단일 색상 코드를 유지한 채 기하학적 이중 고리(`SHAPE_TENSION_RING = 3`, 내부 실선 + 외부 점선)와 우측 패널 모순 근거 카드로 충돌 명제를 대조한다.
+- **발견(2-Hop 공백) 렌즈 (`discovery`)**: Adamic-Adar + `sharedDocs` + 선택적 읽기 전용 저장 임베딩 코사인 보조 신호(`GT-D2`, `GET /api/v1/kbs/{kb}/entities/{entity_id}/similarity`)로 직접 엣지가 없는 고신뢰 2-hop 후보를 점선(`[6, 4]`, `A2`)과 매개자 랜드마크 중심으로 시각화한다.
+
 ### 비교 요약
 
 | 항목 | 현행 (AS-IS) | 안 A (단위 지도 + 사고 사슬) | 안 B (초점 동심원 렌즈) | 안 C (이중 초점 브리지) |
@@ -262,54 +269,55 @@ Claire Bible의 지식 그래프는 수천 개 엔티티를 외부 의존성 없
 
 ---
 
-## 7. 디커플링 데이터 흐름 및 사용자 워크플로우 아키텍처
+## 7. 디커플링 데이터 흐름 및 사용자 워크플로우 아키텍처 (Rev. 3 구현 기준)
 
-`app.js`의 6계층 혼재와 `network.js`의 도메인 결합을 해소하고, 외부 라이브러리 없이 `WebGPURenderer`와 `Canvas2DRenderer` 100% 패리티를 유지하는 7계층 단방향 아키텍처를 설계한다.
+`app.js`의 6계층 혼재와 구 `vis-network` 호환 계층(`DataSet`·`cl_anchor`)을 전면 퇴역하고, 외부 라이브러리 없이 `WebGPURenderer`(3-파이프라인 WGSL SDF/해석적 베지어)와 `Canvas2DRenderer` 100% 패리티를 유지하는 7계층 단방향 선언적 `SceneSpec` 아키텍처를 구현했다.
 
 ### 7.1 7계층 디커플링 데이터·렌더링 파이프라인
 
 ```mermaid
 flowchart TD
     DB["SQLite Knowledge DB"]
-    API["1. Store & API (queries.py, api/v1/graph.py, DbBodyCache)"]
-    MODEL["2. Canonical Graph Model — graph/model.js (신규 계획, 순수 JS)"]
-    INTEL["3. Pure Graph Intelligence — graph/intelligence.js (신규 계획, Node 테스트 가능)"]
-    VM["4. View-Model & Scene Projection — graph/viewmodel.js (신규 계획, 순수 JS)"]
-    SIM["5. Layout & Motion Engine — simulation.js (전략 패턴 + 3단계 안무)"]
+    CACHE["3-Tier Graph Intel Cache (src/claire/store/graph_cache.py — RAM + data_dir/cache/graph_intel/*.json.zst)"]
+    API["1. Store & API (queries.py, vectors.py, api/v1/graph.py, api/v1/kbs.py)"]
+    MODEL["2. Canonical Graph Model — src/bible/static/js/graph/model.js"]
+    INTEL["3. Pure Graph Intelligence — src/bible/static/js/graph/intelligence.js"]
+    VM["4. View-Model & SceneSpec — src/bible/static/js/graph/viewmodel.js"]
+    LAY["5. Unit-First Superellipse Layout & 3-Stage Motion — src/bible/static/js/graph/layout.js"]
 
-    subgraph STACK ["6. Renderer-Neutral Frame + 3-Canvas Parity Stack (renderers.js · overlay.js · network.js)"]
-        L0["underlayCanvas (2D, z=0) — 단위 등고선 · 동심원 가이드 · 3단 구역 · 2.5D 평면"]
-        L1["gpuCanvas (WebGPU 또는 Canvas2D, z=1) — NODE_STRIDE=12 · EDGE_STRIDE=16 불변 · 교차 곡선 4–8분할"]
-        L2["labelCanvas (2D, z=2) — 단위/링 배지 · 화살촉 · 다중 줄 충돌 회피 라벨"]
+    subgraph STACK ["6. Declarative Engine & 2-Canvas Parity Stack (renderers.js · overlay.js · engine.js)"]
+        L1["canvas.claire-graph-marks (WebGPU 3-Pipeline WGSL SDF 또는 Canvas2D) — CONTOUR=16 · EDGE=20 · NODE=12"]
+        L2["canvas.claire-graph-labels (2D Overlay) — 2.5D 평면 · 단위/링 배지 · 화살촉 · 다중 줄 충돌 회피 라벨"]
     end
 
-    UI["7. Workspace Controller — graph/workspace_controller.js (신규 계획) & 축소된 app.js"]
-    SYNTH["기존 synthSet 종합 리포트 파이프라인 (원클릭 체크아웃)"]
+    UI["7. Workspace Controller — src/bible/static/js/graph/workspace_controller.js & app.js"]
+    SYNTH["Thought Trail 서버 검증 종합 파이프라인 (POST /synthesize + ?trail= 공유)"]
 
     DB --> API
+    DB --> CACHE
+    CACHE --> API
     API --> MODEL
     MODEL --> INTEL
     MODEL --> VM
     INTEL --> VM
-    VM --> SIM
-    SIM --> L0
-    SIM --> L1
-    SIM --> L2
+    VM --> LAY
+    LAY --> L1
+    LAY --> L2
     VM --> UI
     UI -->|"GraphViewState 디스패치"| VM
-    UI -->|"Trail -> synthSet 분리 이관"| SYNTH
+    UI -->|"순서 있는 Thought Trail 종합"| SYNTH
 ```
 
-- **계층 1 (Store & API)**: `src/claire/store/queries.py::graph_json`과 `src/claire/api/v1/graph.py`의 정본 사실 페이로드·`DbBodyCache`·`graph_content_token`을 그대로 유지한다. 별도로 경량 엔티티 목록 엔드포인트를 추가해 `console_layers.js`와 `syndication_mediation.js`의 전체 그래프 다운로드를 제거한다.
-- **계층 2 (Canonical Graph Model — `graph/model.js`, 신규 계획)**: `/graph`, `/api/v1/kbs/{kb}/graph`, `/api/v1/themes/{n}/graph` 3종 응답을 단일 불변 `GraphModel`(`nodes`, `edges`, `byId`, `csrAdj`, `docToNodes`, `pairEdges`, `layers`, `bridges`, `surfaceKind`)으로 정규화한다. 워크스페이스·홈 미니맵(`buildHomeMiniTopo` 제거)·리더 로컬 그래프가 동일 모델을 공유한다.
-- **계층 3 (Pure Graph Intelligence — `graph/intelligence.js`, 신규 계획)**: DOM·Canvas 의존성 0으로 Node.js 단위 테스트가 가능하다. `computeEdgeStrength`(`W(u,v)` + Disparity 백본), `detectThoughtUnits`(단언 전용 시드 Louvain, `partitionByKb` 지원), `computeBridgeIndex`(참여 계수 `P_i`), `computeTwoHopCandidates`(Adamic-Adar 상위 5개), `computeMultiPaths`(허브 페널티 Yen `k=3`), `resolveInitialViewPolicy`(표면·위상별 초기 모드 및 딥링크 숨김 면제)를 제공한다.
-- **계층 4 (View-Model — `graph/viewmodel.js`, 신규 계획)**: 명시적 `GraphViewState`(`mode: 'map'|'focus'|'bridge'`, `strengthTier`, `minDeg`, `inferredFilter`, `relFilter`, `activeDoc`, `searchSet`, `selectedNodeId`, `focusHistory[]`, `trail[]`, `bridgePair`, `activePathIdx`, `layers25D`)에서 순수 함수 `computeScene(model, intel, state, themeTokens)`로 `SceneSpec`(`nodeStyles`, `edgeStyles`, `layoutSpec`, `underlayPrimitives`, `overlaySpecs`, `panelData`)을 산출한다. `trail[]`은 `synthSet`과 완전히 분리된다.
-- **계층 5 (Layout & Motion — `simulation.js` 리팩터링)**: 정본 `(homeX, homeY)`와 투영 `(projX, projY)`를 분리 관리하는 단일 세계 좌표 적분기 위에 4개 전략을 플러그인한다: `StarPackStrategy`(안 A: 단위 정렬 Louvain + 강도 가중 `affOf` + `_placeOrbits`), `ConcentricRingStrategy`(안 B: Top-K Ring 1 + Superellipse/AABB `relax`), `DualAnchorBoardStrategy`(안 C: 좌-중-우 3단), `PortalSubgraphStrategy`(2.5D `z != 0`; 안 B/C 활성 시 자동 평탄화).
-- **계층 6 (3-Canvas 스택으로 100% WebGPU/Canvas2D 패리티 달성)**:
-  - **`underlayCanvas` (2D, `z=0`)**: 단위 등고선(안 A), 동심원 링 가이드(안 B), 3단 구역(안 C), 2.5D 평면 채움을 `_project`로 투영한다. 투명 배경 `WebGPURenderer`(`alphaMode: 'premultiplied'`)와 `Canvas2DRenderer`(`alpha: true`) 뒤에 깔리므로 **신규 WGSL 다각형 셰이더 없이 100% 패리티**가 성립한다.
-  - **`gpuCanvas` (WebGPU 또는 Canvas2D, `z=1`)**: `src/bible/static/js/graph/renderers.js`의 `NODE_STRIDE=12`, `EDGE_STRIDE=16`과 기존 WGSL 셰이더를 **한 바이트도 바꾸지 않는다**. 강한 교차 단위 브리지 곡선은 `frame.pushEdge(...)` 4–8개 선분으로 테셀레이션해 곡선·점선·그라데이션 모두 양쪽 렌더러에서 동일하게 그린다.
-  - **`labelCanvas` (2D, `z=2`)**: `graph/overlay.js`(신규 계획, `network.js`에서 분리)가 단위/링/평면 배지, 화살촉, 다중 줄 충돌 회피 라벨을 그린다. `src/bible/static/js/graph/network.js`는 기존 `vis-network` 호환 파사드와 `tests/test_graphview.py` 마커를 유지한다.
-- **계층 7 (UI 컨트롤러 & 적재 순서)**: `graph/workspace_controller.js`(신규 계획)가 `GraphViewState` 디스패치, 하단 사고 사슬 바, 모드 전환, 2.5D 제어, 3단 우측 패널 렌더링을 담당하고 `src/bible/static/js/app.js`는 셸 라우팅·문서 리더·`synthSet` 콜백 배선만 유지한다. `src/bible/web/pages.py::_GRAPH_ENGINE_FILES`는 `core.js → model.js → intelligence.js → viewmodel.js → simulation.js → renderers.js → overlay.js → network.js` 순으로 로드한다.
+- **계층 1 (Store, 3-Tier Cache & API)**: `src/claire/store/queries.py::graph_json`, `src/claire/store/graph_cache.py`(RAM `DbBodyCache` + `A4` 준수 `{data_dir}/cache/graph_intel/*.json.zst` 디스크 + 단일 비행 빌드, 계층화 Brandes + PageRank + 단위 우선 Superellipse 좌표), `src/claire/store/vectors.py::entity_neighbor_similarity`(읽기 전용 코사인 보조 신호, 무영속화·무LLM), `src/claire/store/queries.py::synthesis_context`(서버 검증 사고 사슬), `src/claire/store/queries.py::entities_picker_list`(경량 엔티티 목록 API)를 `/api/v1/*` 및 `POST /synthesize`로 노출한다.
+- **계층 2 (Canonical Graph Model — `src/bible/static/js/graph/model.js`)**: 개인/공유 KB `/graph`, 테마 `/graph`, 레거시 `/graph`, `entity_link` 에고 스타 4종 페이로드를 단일 불변 `GraphModel`(`nodes`, `edges`, `byId`, `csrAdj`, `docToNodes`, `pairEdges`, `layers`, `bridges`, `contradictionGroups`, `HD11` `orbitBand`, `surfaceKind`)으로 정규화하며 합성 `cl_` ID를 차단한다.
+- **계층 3 (Pure Graph Intelligence — `src/bible/static/js/graph/intelligence.js`)**: DOM/Canvas 의존성 0. 서버 `GraphIntelligenceResponse`(`status === 'ready'`) 하이드레이션 또는 결정론적 클라이언트 가중 Louvain·`P_i`·PageRank 즉시 계산, 복합 `W(u,v)` + Disparity/분위수 백본, Adamic-Adar + `sharedDocs` + 선택적 읽기 전용 코사인 보조, 허브 페널티 다중 경로(`k=3, maxHops=4`), 5-렌즈 분석 및 진입 정책(`resolveInitialViewPolicy`)을 제공한다.
+- **계층 4 (View-Model — `src/bible/static/js/graph/viewmodel.js`)**: 명시적 `GraphViewState`(`lens: 'map'|'focus'|'bridge'|'contradiction'|'discovery'`, `strengthTier`, `minDeg`, `inferredFilter`, `relFilter`, `activeDoc`, `searchSet`, `selectedNodeId`, `focusHistory[]`, `trail[]`, `bridgePair`, `activePathIdx`, `elevationMode`)에서 순수 함수 `computeScene(model, intel, state, themeTokens)`로 선언적 `SceneSpec`을 산출한다.
+- **계층 5 (Layout & Motion — `src/bible/static/js/graph/layout.js`)**: 기존 방사형 별 무리 배치(`buildHierarchy`/`packStars`)를 전면 대체했다. 서버 캐시 또는 클라이언트 Unit-First Meta Layout + Intra-Unit Superellipse(`p=2/3` + AABB `relax` → 등고선 겹침 `0.0%`) + `HD11` 외곽 궤도로 정본 `(homeX, homeY)`를 동결하고, 5-렌즈 전략 + 2.5D 격리 포털 전략 + 3단계 360ms 안무기(`prefers-reduced-motion: reduce` 즉시 스냅)를 구동한다.
+- **계층 6 (Declarative Engine & 2-Canvas 3-Pipeline Parity Stack — `renderers.js` · `overlay.js` · `engine.js`)**:
+  - **`canvas.claire-graph-marks` (WebGPU 또는 Canvas2D)**: 단일 렌더 패스 안의 3-파이프라인 WGSL(`contour` SDF 둥근/원형 등고선 `CONTOUR_STRIDE=16`, `edge` 해석적 2차 베지어 `sdBezier` + 3-점 Gauss-Legendre 호길이 점선 `EDGE_STRIDE=20`, `node` 4종 도형 `NODE_STRIDE=12` 및 모순 이중 고리 `SHAPE_TENSION_RING=3`)과 `Canvas2DRenderer`가 동일한 다중 패스 `Frame` 버퍼를 100% 패리티로 그린다.
+  - **`canvas.claire-graph-labels` (`src/bible/static/js/graph/overlay.js`)**: 2.5D 투시 평면 프레임·`z` 배지, 최저 밀도 사분면 단위 제목, 렌즈 헤더, 곡선 접선 화살촉, 적응형 다중 줄 줄바꿈 + 4단×10슬롯 AABB 충돌 회피 라벨, 3단계 천문 LOD(`allsky`/`constellation`/`starsystem`), 모션 적응 LOD(`lite`/`full`), 사고 사슬 스텝 배지를 그린다.
+  - **`src/bible/static/js/graph/engine.js`**: 구 `vis-network` `DataSet` 파사드와 `cl_` 앵커 핵을 완전 제거한 선언적 `ClaireGraph.Engine`이다. 2.5D `_project`/`DOMtoCanvas` 역변환, 5단계 Painter 패스, `z=0` 우선 + 곡선 베지어 + 등고선 히트 테스트, `fitAvoid`·`coveredWidth`, WebGPU→Canvas2D 자동 폴백을 관리한다.
+- **계층 7 (UI 컨트롤러 & 적재 순서)**: `src/bible/static/js/graph/workspace_controller.js`가 5-렌즈 전환, 강도/차수 필터, `Thought Trail` 통합 관리·`?trail=` URL 동기화·`POST /synthesize` 체크아웃, 3단 우측 패널, 2.5D 제어를 담당하고 `src/bible/static/js/app.js`는 셸 라우팅과 문서 리더 연결에 집중한다. `src/bible/web/pages.py::_GRAPH_ENGINE_FILES`는 `core.js → model.js → intelligence.js → viewmodel.js → layout.js → renderers.js → overlay.js → engine.js → workspace_controller.js` 9개 모듈을 의존 순서로 적재한다.
 
 ### 7.2 사용자 탐색·연결·종합 워크플로우
 
@@ -413,31 +421,41 @@ flowchart LR
 
 ---
 
-## 10. 소유자 결정이 필요한 점 (`GT-D1`–`GT-D8`)
+## 10. 확정된 소유자 결정 (`GT-D1`–`GT-D8`, 2026-12-19)
 
-| 번호 | 질문 | 선택지 | 권장안 |
+| ID | 질문 | 확정 결정 | 구현 요약 |
 | :--- | :--- | :--- | :--- |
-| **GT-D1** | 기본 그래프 뷰 및 진입 표면별 분화 방향 | (1) 모든 표면에 안 A 단일 고정 (2) 개인·공유·테마는 안 A 기본, 고차수 딥링크·링크 전용·단일 성단은 안 B 자동 진입, 명시적 비교는 안 C 진입 + 무손실 상호 전환 (3) 안 B 중심 전면 개편 | **(2) 진입 표면·위상 체제별 분화(안 A 기본, 조건부 안 B, 명시적 비교 안 C) + 무손실 전환** |
-| **GT-D2** | 결합 강도 및 백본 필터 산정 기준 | (1) `edge.sources.length` 단독 (2) `graph_json` 사실 기반 복합 `W(u,v)`(`assertedDocs`·`sharedDocs`·삼각 지지·다중 술어·단언/추론) + Disparity/분위수 백본 (3) 서버 임베딩 코사인 유사도 상시 혼합 | **(2) 복합 결정론적 `W(u,v)` + Disparity/분위수 백본 (`edgeDocs >= 2` 단독 임계 폐기)** |
-| **GT-D3** | 기존 차수 필터(`#degctl`) 및 좌표 안정성 정책 | (1) 차수 필터 완전 대체 (2) 강도 백본 프리셋을 1차 필터로 두고 차수 슬라이더는 보조 토글로 유지하며, 필터 전환 시 `(homeX, homeY)` 천구 좌표 동결(가시성/알파만 제어) + 선택적 `재정렬` 액션 제공 | **(2) 강도 백본 우선 + 차수 필터 보조 + 천구 좌표 동결(`P7`)** |
-| **GT-D4** | 사고 단위(Thought Unit) 생성 및 배치 정렬 방식 | (1) 미수정 `packStars` 좌표 위에 Louvain 등고선만 덧씌움 (2) 클라이언트 결정론적 단언 전용 가중 Louvain(`9.3 ms @ 3,636노드`) + 단위 정렬 계층 배치(매크로 상위 6–12개 1차 표시, 줌 인 시 하위 전개) (3) 서버 `queries.py` 사전 계산 전용 | **(2) 클라이언트 결정론적 Louvain + 단위 정렬 배치(1차), 규모 확대 시 `kb_id`+필터 키 격리 서버 캐시 검토** |
-| **GT-D5** | 2-hop 제안 및 모순(`contradiction_group_id`) 표출 수준 | (1) 우측 패널 텍스트 목록에만 표시 (2) 우측 패널(Adamic-Adar 상위 5개 + 매개자·공유 문서 명시 + 모순 그룹 결정론적 배지) + 안 A 호버/안 B Ring 3 선택적 점선 미리보기(`HD12`/`A2` 준수) | **(2) 우측 패널 근거·모순 배지 + 선택적 점선 캔버스 미리보기** |
-| **GT-D6** | 사고 사슬(`Thought Trail`)과 종합 수집(`synthSet`)의 관계 | (1) 탐색용 사슬과 리포트 생성용 `synthSet`을 별도 상태로 분리하고 원클릭 체크아웃 연동 (2) 사슬 추가 시 `synthSet` 자동 동기화 | **(1) 탐색용 사슬과 리포트용 `synthSet` 분리 + 원클릭 `종합 수집에 담기` 연동** |
-| **GT-D7** | 3-캔버스 스택 패리티 및 모듈 디커플링 범위 | (1) 현행 `app.js`/`network.js` 내부에 직접 기능 누적 (2) 7계층 분리(`model.js`·`intelligence.js`·`viewmodel.js`·`overlay.js`·`workspace_controller.js`) + `underlayCanvas + gpuCanvas(스트라이드 불변·곡선 4–8분할) + labelCanvas` 3-캔버스 스택 (3) WGSL에 등고선·곡선 다각형 셰이더 신규 작성 | **(2) 7계층 로직 분리 + 3-캔버스 스택으로 WGSL 변경 없이 WebGPU/Canvas2D 100% 패리티 확보** |
-| **GT-D8** | 포크(`claire_bible`) 선별 이식 및 콘솔 엔티티 과다 조회 정리 | (1) 포크 자산 미이식 (2) 결정론적 Louvain·Superellipse/AABB `relax`·적응형 다중 줄 라벨·모션 LOD만 원칙 준수 형태로 순수 이식 + `console_layers.js`/`syndication_mediation.js`용 경량 엔티티 목록 API 분리 (3) 포크의 `similar_to` 영속화까지 함께 이식 | **(2) 원칙 부합 순수 알고리즘 선별 이식 + 콘솔 경량 엔티티 API 분리(`similar_to` 영속화·무지개색·CDN·이모지 영구 배제)** |
+| **GT-D1** | 기본 그래프 뷰 및 진입 표면별 분화 | **하이브리드 표면 적응형 5-렌즈 아키텍처** | `map`(개인·공유·테마·홈 미니맵·저차수 딥링크), `focus`(고차수 딥링크·`entity_link.html`·단일 성단), `bridge`(명시적 `A↔B` 경로 비교), `contradiction`(모순/긴장 대조), `discovery`(2-hop 공백 탐색) 5개 렌즈를 `ClaireGraph.Intelligence.resolveInitialViewPolicy`로 표면·위상 체제에 맞게 진입시키고 무손실 전환한다. |
+| **GT-D2** | 결합 강도 및 유사도 보조 신호 | **복합 `W(u,v)` + 읽기 전용 저장 임베딩 코사인 보조 신호** | `W(u,v)`(`assertedDocs`·`sharedDocs`·삼각 지지·다중 술어·추론 가중치)를 주 결합 지표로 사용하고, `GET /api/v1/kbs/{kb}/entities/{entity_id}/similarity`(`src/claire/store/vectors.py::entity_neighbor_similarity`)로 저장 임베딩 코사인 보조 신호를 읽기 전용으로 제공한다. **DB 영속화 0(`similar_to` 비저장), LLM/임베딩 호출 0**, 불가 시 명시적 `available: false` + `reason`(`C2`). |
+| **GT-D3** | 강도 백본 필터, 차수 필터(`#degctl`) 및 좌표 안정성 | **적응형 강도/Disparity 필터 1차 + `#degctl` 보조 + `(homeX, homeY)` 동결** | `all / balanced / core` 강도·Disparity 백본을 1차 필터로, `#degctl` 차수 슬라이더를 보조 제어로 제공한다. 필터 전환 시 정본 `(homeX, homeY)` 좌표를 동결해 `P7` 공간 기억을 보존하며, 딥링크 대상 엔티티는 초기 필터 숨김에서 면제한다. |
+| **GT-D4** | 사고 단위 생성, 레이아웃 전략 및 서버 캐시 | **방사형 별 배치(`buildHierarchy`/`packStars`) 전면 교체 → 단위 우선 메타 배치 + 단위 내 Superellipse(`p=2/3` + AABB `relax`) + 3계층 서버 증분 캐시** | `src/bible/static/js/graph/layout.js`와 `src/claire/store/graph_cache.py`가 Unit-First Meta Layout + Intra-Unit Superellipse(`p=2/3` + AABB `relax`)로 모든 규모의 등고선 겹침률을 **0.0%**로 해소하며 `HD11` 외곽 궤도(`pair`/`isolated`)를 보존한다. 서버 사전 계산은 `kb_id`/필터 키로 격리된 3계층 캐시(RAM `DbBodyCache` + `A4` 준수 `{data_dir}/cache/graph_intel/*.json.zst` + 단일 비행 빌드)로 제공한다. |
+| **GT-D5** | 모순(`contradiction_group_id`) 및 2-hop 발견 표출 | **독립 모순/긴장 렌즈(`contradiction`) 및 발견(2-Hop 공백) 렌즈(`discovery`)** | 우측 3단 패널 카드·배지에 더해 독립 렌즈 2종을 제공한다. 모순은 `HD12`를 지켜 추가 색상 없이 `SHAPE_TENSION_RING = 3`(내부 실선 + 외부 점선 이중 고리)과 근거 카드로, 2-hop 후보는 `A2` 점선(`[6, 4]`) + 매개자·`sharedDocs`·선택적 읽기 전용 코사인 보너스로 표출한다. |
+| **GT-D6** | 사고 사슬(`Thought Trail`), 종합 파이프라인 및 URL 공유 | **순서 있는 `Thought Trail`로 `synthSet` 통합·대체 + 서버 검증 `synthesis_context` + 읽기 범위 `?trail=` URL 공유** | `Thought Trail`이 구 `synthSet`을 단일 순서 개념으로 통합·대체한다. `POST /synthesize`는 구조화된 `trail` 입력을 받아 `src/claire/store/queries.py::synthesis_context`가 `active_relations`로 연속 엣지를 서버 검증(`C1`/`A2`, 클라이언트 술어 문자열 비신뢰)한 뒤 사슬 요약·공유 출처 블록을 생성한다. `?trail=` URL 공유는 기존 읽기 권한 경로에서만 동작하며(`B1`/`B3`, 최대 20 ID / 512B, 비존재/숨김 엔티티 오라클 금지, `/entity/{token}`·`/silvercord/{token}/graph` 무시). |
+| **GT-D7** | 렌더링 스택 및 엔진 아키텍처 | **7계층 선언적 `SceneSpec` 엔진 + 3-파이프라인 WebGPU WGSL SDF & 100% Canvas2D 패리티 (`DataSet`·`cl_` 완전 퇴역)** | `vis-network` 호환 `DataSet` 셸과 `cl_anchor`/`cl_*` 검색 앵커 핵을 전면 제거했다. `canvas.claire-graph-marks` + `canvas.claire-graph-labels` 2-캔버스 DOM 위에서 `CONTOUR_STRIDE=16`(SDF 등고선)·`EDGE_STRIDE=20`(해석적 2차 베지어 `sdBezier` + 호길이 점선)·`NODE_STRIDE=12`(`SHAPE_TENSION_RING=3`) 3-파이프라인 WebGPU WGSL과 `Canvas2DRenderer` 100% 패리티를 구현한다. |
+| **GT-D8** | 포크 패턴 채택, 노드 중요도 스케일링 및 경량 엔티티 API | **포크 순수 알고리즘 채택 + 자율 계층화 Brandes 매개 중심성·PageRank + 경량 엔티티 목록 API** | 원칙 부합 포크 패턴(결정론적 Louvain·Superellipse/AABB `relax`·다중 줄 충돌 회피 라벨·모션 LOD)만 순수 이식하고, `src/claire/store/graph_cache.py`에 자율 계층화 Brandes(`<=256` exact, `<=2500` `stratified_k256`, `>2500` `stratified_k128`, `B1` 실측 288.7ms 콜드 / 1.8ms 웜 / `Imp ρ=0.9944`) + PageRank를 구현했다. 콘솔 엔티티 선택기는 `GET /api/v1/kbs/{kb}/entities`(`entities_picker_list`)로 분리했다. |
 
 ---
 
-## 11. 향후 구현 영향 범위 (미구현, 결정 확정 후 대상)
+## 11. 구현된 아키텍처 및 모듈 매핑
 
-소유자 결정(`GT-D1`–`GT-D8`)이 확정되면 실제 구현은 다음 계층을 대상으로 단계 진행한다(본 제안 단계에서는 제품 코드·테스트를 수정하지 않음).
+현재 동작의 상세 정본은 [`../implementation/GRAPH_ENGINE.md`](../implementation/GRAPH_ENGINE.md)와 [`../implementation/openapi.yaml`](../implementation/openapi.yaml)에 기록되어 있다.
 
-- **클라이언트 그래프 엔진 (기존 확장 및 신규 분리)**:
-  - 기존 파일: `src/bible/static/js/graph/core.js`, `src/bible/static/js/graph/simulation.js`(전략 패턴화 및 단위 정렬 Louvain 계층 배치), `src/bible/static/js/graph/renderers.js`(`NODE_STRIDE=12`, `EDGE_STRIDE=16` 불변 유지), `src/bible/static/js/graph/network.js`(3-캔버스 스택 파사드 슬림화), `src/bible/static/js/local_graph.js`, `src/bible/static/js/silvercord.js`, `src/bible/web/pages.py::_GRAPH_ENGINE_FILES`.
-  - 신규 계획 모듈(`src/bible/static/js/graph/` 하위 추가 예정): `graph/model.js`, `graph/intelligence.js`, `graph/viewmodel.js`, `graph/overlay.js`, `graph/workspace_controller.js`.
-- **워크스페이스·표면 UI 및 다국어**:
-  - `src/bible/static/js/app.js`(셸 라우팅·문서 리더·`synthSet` 연결 전담으로 축소), `src/bible/templates/index.html`, `src/claire/api/templates/entity_link.html`(안 B 동심원 기본 진입), `src/bible/templates/share.html`, `src/bible/static/css/workspace.css`, `src/bible/static/js/icons.js`, `src/claire/i18n/locales/ko.json`, `src/claire/i18n/locales/en.json`.
-- **백엔드 질의 및 경량 API (필요 시 확장)**:
-  - `src/claire/store/queries.py::graph_json`, `src/claire/store/queries.py::graph_path`, `src/claire/store/queries.py::theme_graph_payload`, `src/claire/api/v1/graph.py`(엔티티 선택기용 경량 엔티티 목록 엔드포인트 분리 → `src/bible/static/js/console_layers.js`, `src/bible/static/js/syndication_mediation.js`의 전체 그래프 다운로드 제거).
-- **검증 대상**:
-  - `tests/test_graphview.py`, `tests/test_graphview_runtime.py`, `tests/test_docs_consistency.py`, `e2e/workspace.spec.js`, Node.js 기반 `graph/intelligence.js`·`graph/viewmodel.js` 결정론적 단위 테스트(신규 계획), 익명화된 운영 규모 번들([`../implementation/GRAPH_ENGINE.md`](../implementation/GRAPH_ENGINE.md) 실측 절차)에서의 프레임 시간·등고선 겹침률·맞춤 배율 회귀 검증.
+- **클라이언트 9-모듈 선언적 `SceneSpec` 엔진 (`src/bible/static/js/graph/`)**:
+  - `src/bible/static/js/graph/core.js`: 네임스페이스·수학/이징(`easeChoreo`, `quadBezierPoint`)·해시·테마 토큰·상수(`LENSES`, `STRENGTH_TIERS`, `SHAPE_TENSION_RING=3`). `DataSet` 제거.
+  - `src/bible/static/js/graph/model.js`: 4종 페이로드 → 불변 `GraphModel` 정규화(`HD11` `orbitBand`, `cl_` 차단).
+  - `src/bible/static/js/graph/intelligence.js`: `W(u,v)`·Disparity 백본, 서버 캐시 하이드레이션/클라이언트 Louvain·`P_i`·PageRank, Adamic-Adar + 읽기 전용 코사인 2-hop, 허브 페널티 다중 경로, 5-렌즈 분석 및 `resolveInitialViewPolicy`.
+  - `src/bible/static/js/graph/viewmodel.js`: `(model, intel, state, themeTokens) -> SceneSpec` 순수 투영(5-렌즈·2.5D·Thought Trail·비-`cl_` 검색 강조).
+  - `src/bible/static/js/graph/layout.js`: Unit-First Meta Layout + Intra-Unit Superellipse(`p=2/3` + AABB `relax` → 0.0% 등고선 겹침) + `HD11` 외곽 궤도 + 5-렌즈·2.5D 포털 전략 + 3단계 360ms 안무기.
+  - `src/bible/static/js/graph/renderers.js`: `Frame`(`CONTOUR_STRIDE=16`, `EDGE_STRIDE=20`, `NODE_STRIDE=12`, `SHAPE_TENSION_RING=3`), 3-파이프라인 `WebGPURenderer`(WGSL SDF/해석적 베지어) + `Canvas2DRenderer` 100% 패리티.
+  - `src/bible/static/js/graph/overlay.js`: 2.5D 평면 프레임·단위/렌즈 헤더·곡선 접선 화살촉·적응형 다중 줄 AABB 충돌 회피 라벨·3단계 천문 LOD·모션 적응 LOD.
+  - `src/bible/static/js/graph/engine.js`: 2-캔버스 DOM 선언적 `ClaireGraph.Engine`, 2.5D 투영·5단계 Painter 패스·곡선/`z=0` 우선 히트 테스트·WebGPU→Canvas2D 폴백.
+  - `src/bible/static/js/graph/workspace_controller.js`: 5-렌즈·강도/차수 필터·Thought Trail/`?trail=`·3단 우측 패널·2.5D 제어 컨트롤러(`src/bible/web/pages.py::_GRAPH_ENGINE_FILES` 적재).
+- **백엔드 스토어·캐시·API**:
+  - `src/claire/store/graph_cache.py`: `ALGO_VERSION = "gt-v1"`, 계층화 Brandes + PageRank + Louvain + Superellipse 배치, 3계층 `A4` 준수 캐시(`DbBodyCache` + `{data_dir}/cache/graph_intel/*.json.zst` + 단일 비행).
+  - `src/claire/store/vectors.py::entity_neighbor_similarity`: 읽기 전용 저장 임베딩 코사인(`numpy` 고속 경로 / 순수 Python 상한 120, `C2` 명시 사유).
+  - `src/claire/store/db.py::theme_graph_content_token`: 테마 그래프 캐시 검증 토큰.
+  - `src/claire/store/queries.py::synthesis_context`, `src/claire/store/queries.py::synthesize`, `src/claire/store/queries.py::entities_picker_list`: 서버 검증 `Thought Trail` 종합 및 경량 엔티티 목록 조회.
+  - `src/claire/api/v1/{schemas,graph,kbs,router}.py`, `src/claire/api/security.py`, `src/claire/api/server.py`: `/api/v1/kbs/{kb}/graph/intelligence`, `/api/v1/themes/{theme_number}/graph/intelligence`, `/api/v1/kbs/{kb}/entities/{entity_id}/similarity`, `/api/v1/kbs/{kb}/entities`, `POST /synthesize`(`trail` 입력·`trail_ids` 응답).
+- **워크스페이스·표면·검증**:
+  - `src/bible/static/js/app.js`, `src/bible/static/js/local_graph.js`, `src/bible/static/js/icons.js`, `src/bible/templates/index.html`, `src/claire/api/templates/entity_link.html`, `src/bible/static/css/workspace.css`, `src/claire/i18n/locales/ko.json`, `src/claire/i18n/locales/en.json`.
+  - 검증: `tests/test_graph_intelligence_backend.py`, `tests/test_api_v1_reference.py`, `tests/test_graphview.py`, `tests/test_graphview_runtime.py`, `tests/test_docs_consistency.py`, `e2e/workspace.spec.js`.

@@ -25,7 +25,6 @@ docs/
 │   ├── FEDERATION_REMOTE_READING_DESIGN.md  # FP4 구현 완료(`FN3`·`FN6`·`FN7` 부분 개정), 남은 계획 D2·D4(RD12 보류)·피드 자동 적재·아이디어 I1–I3, 시각 프로토타입은 design/prototypes/federation_client_prototype.html, 수집 원문 보기는 구상(ideas/SOURCE_TEXT_VIEW_IDEAS.md)
 │   ├── FEDERATED_SERVER_MANAGEMENT_DESIGN.md  # 알려진 서버를 모든 ActivityPub 서버로 넓힘·가용성(failing/unavailable)·서버 중재(none/limit/suspend)·퍼지, 소유자 결정 SD1–SD6(2026-12-08), FS1–FS7 구현(→ implementation/FEDERATION.md §29), `FN4`·`FN7b` 부분 개정
 │   ├── FEDERATION_GO_LIVE_DESIGN.md       # 운영 서버 연합 가동: GL1–GL3 구현(→ implementation/FEDERATION.md §7.2·§10.1), GL4(L0–L6)는 소유자 단계, 결정 GD1–GD7 확정(→ §3.1·§7.1·§8.1)
-│   ├── GRAPH_THOUGHT_CONNECTION_DESIGN.md # 제안(Rev. 2): 관계도 높은 엔티티 단위 사고 연결을 위한 그래프 시각화 개선 (8개 표면 진입 분화·6개 학제 프레임워크·포크 감사·7계층/3-캔버스 디커플링·9개 번들 익명화 실측 보정, 안 A–C, 결정 GT-D1–GT-D8 대기, 시각 프로토타입은 design/prototypes/graph_thought_connection_prototype.html)
 │   ├── CONSOLE_LAYOUT_DESIGN.md           # 설정 및 관리 콘솔의 배치·탐색 초안 (CL 규칙, CQ 질문), 작업 기준 시각 프로토타입은 design/prototypes/console_modern_prototype.html
 │   ├── INGEST_ADAPTER_PLUGIN_DESIGN.md    # 적재 어댑터 플러그인화(프로젝트 플러그인 폴더·플러그인 폴더 분리·매니페스트·리비전·추종 커밋·겹침 배타 선택·관리자 켜기/끄기), PL0–PL4 구현
 │   ├── JEV_SHADOW_EVALUATION_DESIGN.md    # Jev shadow 전용(필터·하이브리드 제거), 정기 평가의 엔티티 쌍 검토 백엔드 구현(→ GRAPH_BUNDLE_REVIEW.md §5.5), 이용자 판정 프런트엔드·R7 미구현, 평가 결과 JEV_EVALUATION.md
@@ -50,6 +49,7 @@ docs/
 │   ├── FOCUS_STANDARDIZATION_AND_PURGE_DESIGN.md  # → DATA_LIFECYCLE.md
 │   ├── GRAPH_BUNDLE_REVIEW_EVIDENCE_DESIGN.md  # → GRAPH_BUNDLE_REVIEW.md
 │   ├── GRAPH_ENGINE_SHOPIFY_EDITIONS_ADOPTION_DESIGN.md  # → GRAPH_ENGINE.md
+│   ├── GRAPH_THOUGHT_CONNECTION_DESIGN.md  # GT-D1–GT-D8 구현 완료 (5-렌즈 하이브리드 시각화, 복합 W(u,v)·읽기 전용 코사인, 단위 우선 Superellipse 배치·3계층 서버 캐시, 사고 사슬·?trail=, 7계층 SceneSpec·3-파이프라인 WebGPU/Canvas2D 패리티, 계층화 Brandes·PageRank) → implementation/GRAPH_ENGINE.md
 │   ├── GRAPHVIEW_MODULARIZATION_AND_STATIC_ASSET_DESIGN.md  # → GRAPH_ENGINE.md
 │   ├── FETCHER_CONTRIBUTION_AND_ONPREMISE_NETWORK_DESIGN.md  # → INGESTION.md
 │   ├── HOME_OVERVIEW_AND_CONTEXT_PANEL_DESIGN.md  # HD1–HD14 → WEBUI.md

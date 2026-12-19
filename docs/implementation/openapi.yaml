@@ -384,6 +384,60 @@ paths:
             type: integer
             default: 48
           description: "Maximum nodes per remote layer when layers=1 (1-100)."
+  "/api/v1/themes/{theme_number}/graph/intelligence":
+    get:
+      tags:
+        - "Knowledge Bases"
+      summary: "Get precomputed graph intelligence for a theme"
+      description: "Return deterministic Thought Units, centrality metrics, and frozen atlas layout coordinates for the aggregated graph of a theme."
+      operationId: v1GetThemeGraphIntelligence
+      x-claire-access: read
+      x-claire-surface: system
+      x-claire-capability: "none"
+      security:
+        - OAuth2:
+            - readonly
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Get precomputed graph intelligence for a theme"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/GraphIntelligenceResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: theme_number
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "External 18-digit target theme number."
+        - name: kb
+          in: query
+          required: false
+          schema:
+            type: string
+          description: "Optional member shared KB number filter."
+        - name: max_nodes
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 600
+          description: "Maximum entities returned across theme member KBs (1-1200)."
   "/api/v1/kbs/personal/ingest":
     post:
       tags:
@@ -1474,6 +1528,132 @@ paths:
             type: integer
             default: 48
           description: "Maximum nodes per remote layer when layers=1 (1-100)."
+  "/api/v1/kbs/{kb}/graph/intelligence":
+    get:
+      tags:
+        - "Graph & Search"
+      summary: "Get precomputed graph intelligence for a knowledge base"
+      description: "Return deterministic Thought Units, PageRank/Brandes centrality, participation coefficients, and frozen atlas coordinates from the 3-tier cache."
+      operationId: v1GetGraphIntelligence
+      x-claire-access: read
+      x-claire-surface: system
+      x-claire-capability: read
+      security:
+        - OAuth2:
+            - readonly
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Get precomputed graph intelligence for a knowledge base"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/GraphIntelligenceResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: "Request payload failed schema validation."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: include_inferred
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: true
+          description: "Include rule-inferred edges."
+        - name: as_of
+          in: query
+          required: false
+          schema:
+            type: string
+          description: "Optional ISO-8601 UTC/date instant for half-open [valid_from, valid_to) filtering."
+  "/api/v1/kbs/{kb}/entities":
+    get:
+      tags:
+        - "Graph & Search"
+      summary: "List lightweight entity summaries in a knowledge base"
+      description: "List visible entities ordered by degree descending with optional search query, type filter, and keyset cursor pagination."
+      operationId: v1ListEntities
+      x-claire-access: read
+      x-claire-surface: system
+      x-claire-capability: read
+      security:
+        - OAuth2:
+            - readonly
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "List lightweight entity summaries in a knowledge base"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EntitySummaryListResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+          description: "Filter by entity name or alias substring (max 200 chars)."
+        - name: type
+          in: query
+          required: false
+          schema:
+            type: string
+          description: "Filter by canonical entity type."
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 100
+          description: "Maximum items per page (1-200)."
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+          description: "Opaque keyset pagination cursor."
   "/api/v1/kbs/{kb}/entities/{entity_id}":
     get:
       tags:
@@ -1809,6 +1989,79 @@ paths:
             type: boolean
             default: false
           description: "Traverse only outgoing edges when true."
+        - name: include_inferred
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: true
+          description: "Include rule-inferred edges."
+        - name: as_of
+          in: query
+          required: false
+          schema:
+            type: string
+          description: "Optional ISO-8601 UTC/date instant for half-open [valid_from, valid_to) filtering."
+  "/api/v1/kbs/{kb}/entities/{entity_id}/similarity":
+    get:
+      tags:
+        - "Graph & Search"
+      summary: "Get read-only stored-embedding cosine similarity for 1-hop neighbors"
+      description: "Compute read-only stored-embedding cosine similarities between an entity and its active 1-hop neighbors without LLM calls or database writes."
+      operationId: v1GetEntitySimilarity
+      x-claire-access: read
+      x-claire-surface: system
+      x-claire-capability: read
+      security:
+        - OAuth2:
+            - readonly
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Get read-only stored-embedding cosine similarity for 1-hop neighbors"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EntitySimilarityResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: "Request payload failed schema validation."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: entity_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Entity identifier (e.g. ent_0123456789ab)."
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 120
+          description: "Maximum neighbors to evaluate (1-300)."
         - name: include_inferred
           in: query
           required: false
@@ -7890,6 +8143,49 @@ components:
         - documents
       title: EntityDetailResponse
       type: object
+    EntityIntelligenceItem:
+      additionalProperties: false
+      description: "Precomputed topological centrality, unit membership, and frozen atlas coordinates for one entity."
+      properties:
+        unit_id:
+          title: "Unit Id"
+          type: integer
+        importance:
+          title: Importance
+          type: number
+        pagerank_rank:
+          title: "Pagerank Rank"
+          type: number
+        betweenness_rank:
+          title: "Betweenness Rank"
+          type: number
+        participation:
+          title: Participation
+          type: number
+        x:
+          title: X
+          type: number
+        "y":
+          title: "Y"
+          type: number
+        orbit:
+          enum:
+            - unit
+            - pair
+            - isolated
+          title: Orbit
+          type: string
+      required:
+        - unit_id
+        - importance
+        - pagerank_rank
+        - betweenness_rank
+        - participation
+        - x
+        - "y"
+        - orbit
+      title: EntityIntelligenceItem
+      type: object
     EntityNeighborsResponse:
       additionalProperties: false
       description: "Response for `GET /api/v1/kbs/{kb}/entities/{entity_id}/neighbors`."
@@ -7920,6 +8216,44 @@ components:
         - truncated
         - omitted
       title: EntityNeighborsResponse
+      type: object
+    EntityPickerItem:
+      additionalProperties: false
+      description: "Lightweight entity summary for `GET /api/v1/kbs/{kb}/entities`."
+      properties:
+        id:
+          title: Id
+          type: string
+        name:
+          title: Name
+          type: string
+        type:
+          title: Type
+          type: string
+        degree:
+          title: Degree
+          type: integer
+        worldview:
+          anyOf:
+            - enum:
+                - real
+                - fictional
+              type: string
+            - type: "null"
+          default: null
+          description: "Effective worldview of the entity in its knowledge base. Null when it is not judged in a personal knowledge base."
+          title: Worldview
+        mixed:
+          default: false
+          description: "True when the entity is real and has one or more active fictional propositions."
+          title: Mixed
+          type: boolean
+      required:
+        - id
+        - name
+        - type
+        - degree
+      title: EntityPickerItem
       type: object
     EntityRelationSummary:
       additionalProperties: false
@@ -8002,6 +8336,72 @@ components:
         - provisional
       title: EntityRelationSummary
       type: object
+    EntitySimilarityResponse:
+      additionalProperties: false
+      description: "Read-only stored-embedding cosine similarity payload for `GET /api/v1/kbs/{kb}/entities/{entity_id}/similarity`."
+      properties:
+        kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: "Kb Number"
+        entity_id:
+          title: "Entity Id"
+          type: string
+        available:
+          title: Available
+          type: boolean
+        reason:
+          anyOf:
+            - enum:
+                - no_embeddings
+                - space_eos_retired
+                - insufficient_neighbors
+                - hash_fallback_vectors
+              type: string
+            - type: "null"
+          default: null
+          title: Reason
+        space_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Space Id"
+        dim:
+          anyOf:
+            - type: integer
+            - type: "null"
+          default: null
+          title: Dim
+        neighbor_ids:
+          items:
+            type: string
+          title: "Neighbor Ids"
+          type: array
+        target_sims_milli:
+          items:
+            type: integer
+          title: "Target Sims Milli"
+          type: array
+        pair_sims_milli:
+          items:
+            type: integer
+          title: "Pair Sims Milli"
+          type: array
+        truncated:
+          default: false
+          title: Truncated
+          type: boolean
+      required:
+        - kb_number
+        - entity_id
+        - available
+        - neighbor_ids
+        - target_sims_milli
+        - pair_sims_milli
+      title: EntitySimilarityResponse
+      type: object
     EntitySourceDocument:
       additionalProperties: false
       description: "Source document entry attached to an entity detail response."
@@ -8068,6 +8468,29 @@ components:
         - title
         - summary
       title: EntitySourceDocument
+      type: object
+    EntitySummaryListResponse:
+      additionalProperties: false
+      description: "Paginated response for `GET /api/v1/kbs/{kb}/entities`."
+      properties:
+        items:
+          items:
+            "$ref": "#/components/schemas/EntityPickerItem"
+          title: Items
+          type: array
+        next_cursor:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: "Next Cursor"
+        total:
+          title: Total
+          type: integer
+      required:
+        - items
+        - next_cursor
+        - total
+      title: EntitySummaryListResponse
       type: object
     EntityWorldviewResponse:
       additionalProperties: false
@@ -9538,6 +9961,80 @@ components:
         - worldview
         - mixed
       title: GraphEntityItem
+      type: object
+    GraphIntelligenceResponse:
+      additionalProperties: false
+      description: "Response for `GET /api/v1/kbs/{kb}/graph/intelligence` and `GET /api/v1/themes/{theme_number}/graph/intelligence`."
+      properties:
+        status:
+          enum:
+            - ready
+            - building
+          title: Status
+          type: string
+        retry_after_ms:
+          anyOf:
+            - type: integer
+            - type: "null"
+          default: null
+          title: "Retry After Ms"
+        algo_version:
+          title: "Algo Version"
+          type: string
+        content_token:
+          title: "Content Token"
+          type: string
+        brandes_mode:
+          enum:
+            - exact
+            - stratified_k256
+            - stratified_k128
+          title: "Brandes Mode"
+          type: string
+        units:
+          items:
+            "$ref": "#/components/schemas/ThoughtUnitSummary"
+          title: Units
+          type: array
+        entity_metrics:
+          additionalProperties:
+            "$ref": "#/components/schemas/EntityIntelligenceItem"
+          title: "Entity Metrics"
+          type: object
+        stats:
+          "$ref": "#/components/schemas/GraphIntelligenceStats"
+      required:
+        - status
+        - algo_version
+        - content_token
+        - brandes_mode
+        - units
+        - entity_metrics
+        - stats
+      title: GraphIntelligenceResponse
+      type: object
+    GraphIntelligenceStats:
+      additionalProperties: false
+      description: "Summary metrics for a precomputed graph intelligence payload."
+      properties:
+        units:
+          title: Units
+          type: integer
+        modularity:
+          title: Modularity
+          type: number
+        build_ms:
+          title: "Build Ms"
+          type: number
+        cached:
+          title: Cached
+          type: boolean
+      required:
+        - units
+        - modularity
+        - build_ms
+        - cached
+      title: GraphIntelligenceStats
       type: object
     GraphPathEntityItem:
       additionalProperties: false
@@ -12011,6 +12508,45 @@ components:
         - knowledge_bases
         - remote_knowledge_bases
       title: ThemeSummary
+      type: object
+    ThoughtUnitSummary:
+      additionalProperties: false
+      description: "Precomputed Thought Unit community hull and anchor descriptor."
+      properties:
+        id:
+          title: Id
+          type: integer
+        anchor_entity_id:
+          title: "Anchor Entity Id"
+          type: string
+        size:
+          title: Size
+          type: integer
+        cx:
+          title: Cx
+          type: number
+        cy:
+          title: Cy
+          type: number
+        rx:
+          title: Rx
+          type: number
+        ry:
+          title: Ry
+          type: number
+        modularity_share:
+          title: "Modularity Share"
+          type: number
+      required:
+        - id
+        - anchor_entity_id
+        - size
+        - cx
+        - cy
+        - rx
+        - ry
+        - modularity_share
+      title: ThoughtUnitSummary
       type: object
     UpdateDocumentRequest:
       additionalProperties: false

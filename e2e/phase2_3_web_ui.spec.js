@@ -397,33 +397,56 @@ test.describe.serial('Phase 2/3 Web UI E2E Workflows', () => {
     await bar.locator('[data-inferred-filter="symmetry"]').click();
     await expect.poll(() => page.evaluate(() => window.claireDebug?.inferredOriginFilter)).toBe('symmetry');
     const symVisibleCount = await page.evaluate(() => {
-      const edges = window.claireDebug.allEdges.get();
-      return edges.filter((e) => !e.hidden && e.inferred && e.rule_id === 'RULE_SYMMETRY').length;
+      const m = window.claireDebug?.model;
+      const visibleSpecs = window.claireDebug?.visibleEdges ? window.claireDebug.visibleEdges() : [];
+      return visibleSpecs
+        .map((se) => m?.edgeById?.get(se.id))
+        .filter((e) => e && e.inferred && (e.ruleId === 'RULE_SYMMETRY' || e.rule_id === 'RULE_SYMMETRY')).length;
     });
     expect(symVisibleCount).toBeGreaterThanOrEqual(1);
 
     await toggle.click();
     await expect.poll(() => page.evaluate(() => window.claireDebug?.showInferredEdges)).toBe(false);
     const hiddenWhenOff = await page.evaluate(() => {
-      const edges = window.claireDebug.allEdges.get();
-      return edges.filter((e) => !e.hidden && e.inferred).length;
+      const m = window.claireDebug?.model;
+      const visibleSpecs = window.claireDebug?.visibleEdges ? window.claireDebug.visibleEdges() : [];
+      return visibleSpecs
+        .map((se) => m?.edgeById?.get(se.id))
+        .filter((e) => e && e.inferred).length;
     });
     expect(hiddenWhenOff).toBe(0);
 
     await toggle.click();
     await expect.poll(() => page.evaluate(() => window.claireDebug?.showInferredEdges)).toBe(true);
 
-    // Click the midpoint of the visible RULE_SYMMETRY edge on canvas to open Edge Proof Card.
+    // Click the midpoint (curve-aware) of the visible RULE_SYMMETRY edge on canvas to open Edge Proof Card.
     const edgeMid = await page.evaluate(() => {
-      const edges = window.claireDebug.allEdges.get();
-      const sym = edges.find((e) => !e.hidden && e.inferred && e.rule_id === 'RULE_SYMMETRY');
-      if (!sym) return null;
+      const m = window.claireDebug?.model;
+      const visibleSpecs = window.claireDebug?.visibleEdges ? window.claireDebug.visibleEdges() : [];
+      const symSpec = visibleSpecs.find((se) => {
+        const e = m?.edgeById?.get(se.id);
+        return e && e.inferred && (e.ruleId === 'RULE_SYMMETRY' || e.rule_id === 'RULE_SYMMETRY');
+      });
+      if (!symSpec) return null;
+      const sym = m.edgeById.get(symSpec.id);
       const pts = window.claireDebug.visibleNodePoints();
       const a = pts.find((p) => p.id === sym.from);
       const b = pts.find((p) => p.id === sym.to);
       if (!a || !b) return null;
+      let mx = (a.x + b.x) / 2;
+      let my = (a.y + b.y) / 2;
+      const curveOffset = symSpec.curveOffsetPx || 0;
+      if (Math.abs(curveOffset) >= 0.25) {
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const len = Math.hypot(dx, dy);
+        if (len > 1) {
+          mx += (-dy / len) * (curveOffset * 0.5);
+          my += (dx / len) * (curveOffset * 0.5);
+        }
+      }
       const rect = document.getElementById('net').getBoundingClientRect();
-      return { x: rect.left + (a.x + b.x) / 2, y: rect.top + (a.y + b.y) / 2, from: sym.from, to: sym.to };
+      return { x: rect.left + mx, y: rect.top + my, from: sym.from, to: sym.to };
     });
     expect(edgeMid).not.toBeNull();
     await page.mouse.click(edgeMid.x, edgeMid.y);
