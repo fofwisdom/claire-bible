@@ -812,14 +812,28 @@
     function ensureWorkspaceControls() {
       const netwrap = global.document.getElementById('netwrap');
       if (!netwrap) return;
-      const topOverlayHost = global.document.getElementById('gctxrow') || netwrap;
+      const gctxrow = global.document.getElementById('gctxrow');
+      let gtToolbar = global.document.getElementById('gt-toolbar');
+      if (!gtToolbar) {
+        gtToolbar = el('div', {
+          id: 'gt-toolbar',
+          className: 'gt-toolbar',
+          role: 'region',
+          'aria-label': tr('ws.lens.aria'),
+        });
+        if (gctxrow && gctxrow.parentNode === netwrap) {
+          netwrap.insertBefore(gtToolbar, gctxrow);
+        } else {
+          netwrap.appendChild(gtToolbar);
+        }
+      }
       if (!global.document.getElementById('lensbar')) {
         const lb = el('div', {
           id: 'lensbar',
           role: 'tablist',
           'aria-label': tr('ws.lens.aria'),
         });
-        topOverlayHost.appendChild(lb);
+        gtToolbar.appendChild(lb);
       }
       if (!global.document.getElementById('strengthbar')) {
         const sb = el('div', {
@@ -827,7 +841,7 @@
           role: 'group',
           'aria-label': tr('ws.strength.aria'),
         });
-        topOverlayHost.appendChild(sb);
+        gtToolbar.appendChild(sb);
       }
       if (!global.document.getElementById('trailbar')) {
         const tb = el('div', {
@@ -1032,6 +1046,28 @@
       st.layerVisibility = Object.assign({}, layerVisibility);
       st.layerFocusZ = layerFocusZ;
       st.relFilter = (relFilterSet && relFilterSet.size === 1) ? Array.from(relFilterSet)[0] : null;
+      st.unitSubtextFn = count => tr('ws.graph.units_members', { count });
+      st.labels = {
+        unitsMembers: tr('ws.graph.units_members', { count: '{count}' }),
+        sharedDocs: tr('ws.graph.discovery_shared_docs', { count: '{count}' }),
+        sharedTies: tr('ws.graph.canvas_shared_ties', { count: '{count}' }),
+        contradictionTitle: tr('ws.graph.contradiction_title'),
+        contradictionAssertions: tr('ws.graph.contradiction_assertions', { count: '{count}' }),
+        ring1: tr('ws.graph.canvas_ring1'),
+        ring2: tr('ws.graph.canvas_ring2'),
+        ring3: tr('ws.graph.canvas_ring3'),
+        anchorA: tr('ws.graph.canvas_anchor_a'),
+        anchorB: tr('ws.graph.canvas_anchor_b'),
+        bridgePaths: tr('ws.graph.canvas_bridge_paths', { count: '{count}' }),
+        bridgeNone: tr('ws.graph.canvas_bridge_none'),
+        bridgeMediators: tr('ws.graph.canvas_bridge_mediators'),
+        discDocs: tr('ws.graph.canvas_disc_docs', { count: '{count}' }),
+        discVia: tr('ws.graph.canvas_disc_via', { count: '{count}' }),
+        discGap: tr('ws.graph.canvas_disc_gap'),
+        searchMatches: tr('ws.graph.canvas_search_matches', { count: '{count}' }),
+        searchPrefix: tr('ws.graph.canvas_search_prefix', { query: '{query}' }),
+      };
+      st.allowMacroInitialFit = Boolean(!cfg.preserveCamera && st.lens === 'map' && (cfg.initialFit || !engine || !engine._cameraSet));
 
       const tokens = readCssTokens();
       sceneSpec = g.ViewModel.computeScene(model, intel, st, tokens);
@@ -1043,13 +1079,16 @@
 
       if (engine) {
         const posBundle = layout ? { x: layout.targetX, y: layout.targetY } : null;
+        const autoInitialFit = Boolean(cfg.initialFit && (!sceneSpec.cameraHint || sceneSpec.cameraHint.action === 'none'));
+        if (!cfg.preserveCamera) lastCamera = null;
         engine.setScene(sceneSpec, {
           positions: posBundle,
           layout,
           animate: cfg.animate !== false && !st.reducedMotion,
           preserveCamera: Boolean(cfg.preserveCamera),
-          fit: cfg.fit,
+          fit: cfg.fit || autoInitialFit,
         });
+        if (!cfg.preserveCamera && !engine.camAnim) rememberCamera();
       }
 
       // Reset one-shot pivot transition markers.
@@ -1075,7 +1114,7 @@
       for (let i = 0; i < model.primaryCount; i++) {
         if (sceneSpec.nodes[i] && sceneSpec.nodes[i].visible) shown++;
       }
-      const parts = [tr('ws.graph.status_shown', { shown, total: model.primaryCount })];
+      const parts = [tr('ws.graph.status_shown', { shown, total: model.primaryCount }).replace(/<\/?b>/g, '')];
       if (st.minDeg > 0 && st.lens === 'map') {
         parts.push(tr('ws.graph.status_degree', { count: st.minDeg }));
       }
@@ -1404,25 +1443,43 @@
       }
 
       // Cross-Unit Bridges Card
-      const crossEdges = (intel && Array.isArray(intel.crossUnitEdges)) ? intel.crossUnitEdges.slice(0, 6) : [];
-      if (crossEdges.length) {
+      const crossEdges = (intel && Array.isArray(intel.crossUnitEdges)) ? intel.crossUnitEdges : [];
+      const bridgeRows = [];
+      const seenBridgeNodes = new Set();
+      for (let i = 0; i < crossEdges.length && bridgeRows.length < 6; i++) {
+        const ce = crossEdges[i];
+        const uIdx = ce.u != null ? ce.u : ce.fromIdx;
+        const vIdx = ce.v != null ? ce.v : ce.toIdx;
+        if (uIdx == null || vIdx == null) continue;
+        const uNode = model.nodes[uIdx];
+        const vNode = model.nodes[vIdx];
+        if (!uNode || !vNode) continue;
+        const pairKey = uNode.id < vNode.id ? (uNode.id + ':' + vNode.id) : (vNode.id + ':' + uNode.id);
+        if (seenBridgeNodes.has(pairKey)) continue;
+        seenBridgeNodes.add(pairKey);
+        const firstEdgeIdx = Array.isArray(ce.edgeIdxs) && ce.edgeIdxs.length ? ce.edgeIdxs[0] : -1;
+        const primaryEdge = firstEdgeIdx >= 0 ? model.edges[firstEdgeIdx] : null;
+        const predLabel = ce.label || (primaryEdge && primaryEdge.label) || '↔';
+        const uUnit = intel && intel.unitById && ce.unitU != null ? intel.unitById.get(ce.unitU) : null;
+        const vUnit = intel && intel.unitById && ce.unitV != null ? intel.unitById.get(ce.unitV) : null;
+        const unitSub = uUnit && vUnit && uUnit.id !== vUnit.id ? (uUnit.label + ' → ' + vUnit.label + ' · ' + predLabel) : predLabel;
+        bridgeRows.push({ uNode, vNode, unitSub });
+      }
+      if (bridgeRows.length) {
         const bList = el('div', { className: 'gt-bridge-list', role: 'list' });
-        for (let i = 0; i < crossEdges.length; i++) {
-          const ce = crossEdges[i];
-          const uNode = model.nodes[ce.fromIdx];
-          const vNode = model.nodes[ce.toIdx];
-          if (!uNode || !vNode) continue;
+        for (let i = 0; i < bridgeRows.length; i++) {
+          const br = bridgeRows[i];
           bList.appendChild(el('button', {
             type: 'button',
             className: 'gt-bridge-row',
             role: 'listitem',
-            onClick: () => openBridgePair(uNode.id, vNode.id),
+            onClick: () => openBridgePair(br.uNode.id, br.vNode.id),
           }, [
             el('span', { className: 'gt-row-main' }, [
-              el('span', { className: 'gt-dot', style: { background: colorForGroup(uNode.group) } }),
-              el('span', { className: 'gt-row-label', text: uNode.label + ' ↔ ' + vNode.label }),
+              el('span', { className: 'gt-dot', style: { background: colorForGroup(br.uNode.group) } }),
+              el('span', { className: 'gt-row-label', text: br.uNode.label + ' ↔ ' + br.vNode.label }),
             ]),
-            el('span', { className: 'gt-row-meta', text: ce.label || '↔' }),
+            el('span', { className: 'gt-row-meta', text: br.unitSub }),
           ]));
         }
         stack.appendChild(el('section', { className: 'gt-card' }, [
@@ -1768,11 +1825,24 @@
         return;
       }
 
+      if (ci.totalGroups > ci.groups.length && !st.activeContradictionGroupId) {
+        stack.appendChild(el('div', { className: 'gt-card-sub', text: ci.groups.length + ' / ' + ci.totalGroups }));
+      }
+
       for (let gi = 0; gi < ci.groups.length; gi++) {
         const grp = ci.groups[gi];
+        const firstA = Array.isArray(grp.assertions) && grp.assertions[0] ? grp.assertions[0] : null;
+        const grpTitle = (firstA && firstA.fromLabel && firstA.toLabel)
+          ? (firstA.fromLabel + ' \u2194 ' + firstA.toLabel)
+          : tr('ws.graph.contradiction_title');
+        const isolateGroup = () => {
+          st.activeContradictionGroupId = grp.id;
+          projectAndCommit({ animate: true, preserveCamera: false });
+          renderContradictionPanel(panelEl);
+        };
         const card = el('section', { className: 'gt-tension-card', dataset: { contradictionGroup: grp.id } }, [
           el('div', { className: 'gt-card-head' }, [
-            el('strong', { text: grp.id }),
+            el('strong', { text: grpTitle, style: { cursor: 'pointer' }, onClick: isolateGroup }),
             el('span', { className: 'gt-pill tension', text: tr('ws.graph.contradiction_assertions', { count: grp.assertions.length }) }),
           ]),
         ]);
@@ -1786,6 +1856,12 @@
           ]));
         }
         card.appendChild(el('div', { className: 'gt-card-actions' }, [
+          !st.activeContradictionGroupId ? el('button', {
+            type: 'button',
+            className: 'pref-btn',
+            text: tr('ws.graph.open_contradictions'),
+            onClick: isolateGroup,
+          }) : null,
           el('button', {
             type: 'button',
             className: 'pref-btn pref-btn-accent',
@@ -2347,7 +2423,7 @@
         edges: { color: { color: tokens.edgeBase, highlight: tokens.accent, opacity: 0.45 }, font: { color: tokens.fg, size: 11, strokeColor: tokens.bg } },
         interaction: { hover: true, multiselect: false, zoomView: true },
         renderer: {
-          fitAvoid: ['#degctl', '#zoomctl', '#lensbar', '#strengthbar', '#trailbar', '#layerstack'],
+          fitAvoid: ['#degctl', '#zoomctl', '#trailbar', '#layerstack'],
           elevationMode,
           layerVisibility: Object.assign({}, layerVisibility),
           layerFocus: layerFocusZ,
@@ -2388,7 +2464,7 @@
           initialized = true;
           ensureEngineMounted();
           if (engine) engine.setModel(model);
-          projectAndCommit({ animate: false, fit: true });
+          projectAndCommit({ animate: false, initialFit: true });
           if (rawIntel && rawIntel.status === 'building') {
             scheduleIntelRetry(seq, rawIntel.retry_after_ms);
           }
@@ -2419,7 +2495,7 @@
         initialized = true;
         ensureEngineMounted();
         if (engine) engine.setModel(model);
-        projectAndCommit({ animate: false, preserveCamera: !resetCam, fit: resetCam });
+        projectAndCommit({ animate: false, preserveCamera: !resetCam, initialFit: resetCam });
         if (rawIntel && rawIntel.status === 'building') {
           scheduleIntelRetry(seq, rawIntel.retry_after_ms);
         }
@@ -2462,6 +2538,10 @@
 
     function relayoutPreservingCamera() {
       if (!engine) return;
+      if (engine.camAnim) {
+        relayout(true);
+        return;
+      }
       const saved = lastCamera;
       relayout(true);
       if (saved) engine.moveTo({ position: saved.position, scale: saved.scale, animation: false });

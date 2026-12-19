@@ -22,6 +22,29 @@
 
   let sceneVersionCounter = 0;
 
+  function lbl(state, key, fallback, vars) {
+    const raw = (state && state.labels && typeof state.labels[key] === 'string') ? state.labels[key] : fallback;
+    if (!vars) return raw;
+    return raw.replace(/\{(\w+)\}/g, (_, k) => (vars[k] != null ? String(vars[k]) : ''));
+  }
+
+  function contradictionGroupTitle(model, grp) {
+    if (grp && Array.isArray(grp.assertions) && grp.assertions.length) {
+      const a = grp.assertions[0];
+      if (a && a.fromLabel && a.toLabel) return a.fromLabel + ' \u2194 ' + a.toLabel;
+    }
+    if (grp && Array.isArray(grp.nodeIdxs) && grp.nodeIdxs.length >= 2) {
+      const n0 = model.nodes[grp.nodeIdxs[0]];
+      const n1 = model.nodes[grp.nodeIdxs[1]];
+      if (n0 && n1) return n0.label + ' \u2194 ' + n1.label;
+    }
+    if (grp && Array.isArray(grp.nodeIdxs) && grp.nodeIdxs.length === 1) {
+      const n0 = model.nodes[grp.nodeIdxs[0]];
+      if (n0) return n0.label;
+    }
+    return '';
+  }
+
   function resolveLodTier(zoomScale) {
     const z = Number.isFinite(+zoomScale) ? +zoomScale : 1;
     if (z < 0.35) return 'allsky';
@@ -339,11 +362,32 @@
     }
 
     const crossPairSet = new Set();
+    const topCrossBridgePairs = new Set();
+    const macroUnitSet = new Set();
+    if (intel && Array.isArray(intel.units)) {
+      for (let u = 0; u < intel.units.length; u++) {
+        if (intel.units[u].isMacro) macroUnitSet.add(intel.units[u].id);
+      }
+    }
     if (intel && intel.crossUnitEdges) {
-      for (let k = 0; k < intel.crossUnitEdges.length; k++) crossPairSet.add(intel.crossUnitEdges[k].pairKey);
+      const perMacroPair = new Map();
+      for (let k = 0; k < intel.crossUnitEdges.length; k++) {
+        const ce = intel.crossUnitEdges[k];
+        crossPairSet.add(ce.pairKey);
+        if (topCrossBridgePairs.size < 40 && macroUnitSet.has(ce.unitU) && macroUnitSet.has(ce.unitV)) {
+          const mpKey = ce.unitU < ce.unitV ? (ce.unitU + ':' + ce.unitV) : (ce.unitV + ':' + ce.unitU);
+          const cnt = perMacroPair.get(mpKey) || 0;
+          if (cnt < 3) {
+            perMacroPair.set(mpKey, cnt + 1);
+            topCrossBridgePairs.add(ce.pairKey);
+          }
+        }
+      }
     }
 
     // Node styles on primary z=0.
+    const tier = state.strengthTier;
+    const isLargeCore = n >= 200 && tier === 'core';
     const pairStats = intel && intel.strength ? intel.strength.pairStats : null;
     for (let i = 0; i < n; i++) {
       if (!visiblePrimary[i]) continue;
@@ -358,9 +402,10 @@
       const isActiveDoc = Boolean(hasActiveDoc && activeDocNodes.has(i));
       const isSelected = i === selectedIdx;
       const isHovered = i === hoveredIdx;
+      const isOuterOrbit = (node.orbitBand != null && node.orbitBand >= 0) || Boolean(intel && intel.nodeOrbit && intel.nodeOrbit[i] !== 'unit');
 
       spec.trailIndex = isTrail ? trailInfo.nodeStep.get(i) : 0;
-      spec.alpha = 0.94;
+      spec.alpha = (isLargeCore && isOuterOrbit && !isSelected && !isHovered && !isTrail && !isSearch && !isActiveDoc) ? 0.3 : 0.94;
       spec.pass = 0;
 
       if (hasSearch) {
@@ -387,14 +432,17 @@
         spec.alpha = 1;
         spec.pass = 1;
         spec.ring = { radiusOffset: 4.5, width: 2.4, colorRgba: theme.accent, alpha: 0.98, dashPeriod: 0, isTensionDouble: false, gapPx: 0 };
-      } else if (node.hasContradiction) {
-        spec.ring = { radiusOffset: 3.5, width: 1.7, colorRgba: theme.tensionRing, alpha: 0.85, dashPeriod: 5, isTensionDouble: true, gapPx: 2.5 };
+      } else if (node.hasContradiction && (isSelected || isHovered)) {
+        // Map lens keeps idle nodes calm; tension double-rings appear on hover/selection or inside the Contradiction lens.
+        spec.alpha = 1;
+        spec.pass = 1;
+        spec.ring = { radiusOffset: 3.5, width: 1.7, colorRgba: theme.tensionRing, alpha: 0.88, dashPeriod: 5, isTensionDouble: true, gapPx: 2.5 };
       } else if (isSelected || isHovered) {
         spec.alpha = 1;
         spec.pass = 1;
         spec.ring = { radiusOffset: 3.5, width: 2.2, colorRgba: theme.fg, alpha: 0.92, dashPeriod: 0, isTensionDouble: false, gapPx: 0 };
-      } else if (isBridge && lodTier !== 'allsky' && !isActiveDoc) {
-        spec.ring = { radiusOffset: 2.5, width: 1.4, colorRgba: theme.hullStrokeActive, alpha: 0.72, dashPeriod: 0, isTensionDouble: false, gapPx: 0 };
+      } else if (isBridge && lodTier !== 'allsky' && !isActiveDoc && !isLargeCore) {
+        spec.ring = { radiusOffset: 2.5, width: 1.2, colorRgba: theme.hullStrokeActive, alpha: 0.52, dashPeriod: 0, isTensionDouble: false, gapPx: 0 };
       }
 
       // Label priority & astronomy LOD sizing (always >= 12px).
@@ -409,12 +457,27 @@
       spec.labelPriority = prio;
       spec.labelFontSize = Math.max(12, Math.round(12 + (isHub ? 2 : 0) + (isSelected || isHovered ? 1 : 0)));
       spec.labelBold = Boolean(isHub || isSelected || isHovered || isTrail || isSearch || isActiveDoc);
-      spec.labelMaxLines = isHub || isSelected ? 2 : 1;
+      spec.labelMaxLines = isSelected || isHovered ? 2 : 1;
     }
 
     // Edge styles on primary z=0.
-    const tier = state.strengthTier;
     const activeDocKey = hasActiveDoc ? String(state.activeDoc) : '';
+    const topHighlightEdges = new Set();
+    if (highlightIdx >= 0) {
+      const inc = [];
+      for (let eIdx = 0; eIdx < model.edges.length; eIdx++) {
+        const e = model.edges[eIdx];
+        if (e.isBridge || e.isRemoteEdge) continue;
+        if (!visiblePrimary[e.fromIdx] || !visiblePrimary[e.toIdx]) continue;
+        if (!edgeMatchesInferredAndRelFilter(e, state)) continue;
+        if (e.fromIdx === highlightIdx || e.toIdx === highlightIdx) {
+          const stat = pairStats ? pairStats.get(e.pairKey) : null;
+          inc.push([eIdx, stat ? stat.weight : 1]);
+        }
+      }
+      inc.sort((a, b) => b[1] - a[1]);
+      for (let k = 0; k < Math.min(16, inc.length); k++) topHighlightEdges.add(inc[k][0]);
+    }
     for (let eIdx = 0; eIdx < model.edges.length; eIdx++) {
       const e = model.edges[eIdx];
       if (e.isBridge || e.isRemoteEdge) continue;
@@ -427,52 +490,78 @@
       const touchesExempt = exemptSet.has(e.fromIdx) || exemptSet.has(e.toIdx);
       const touchesSearch = hasSearch && searchSet.has(e.fromIdx) && searchSet.has(e.toIdx);
       const touchesActiveDoc = hasActiveDoc && ((activeDocNodes.has(e.fromIdx) && activeDocNodes.has(e.toIdx)) || (activeDocKey && e.sources.includes(activeDocKey)));
+      const isCrossUnit = crossPairSet.has(e.pairKey);
+      const isTopCross = topCrossBridgePairs.has(e.pairKey);
 
-      // Backbone strength tier filter (never drops trail, highlighted, active-doc, explicit inferred-rule filter, contradiction, or tiny-graph edges).
+      // Backbone strength tier filter (never drops trail, highlighted, active-doc, explicit inferred-rule filter, or tiny-graph edges).
       const explicitInferredMode = state.inferredOrigin === 'symmetry' || state.inferredOrigin === 'transitivity';
-      if (!isTrailEdge && !touchesFocus && !touchesSearch && !touchesActiveDoc && !explicitInferredMode && !e.contradictionGroupId && model.primaryCount >= 30) {
-        if (tier === 'core' && stat && !stat.inCore && !touchesExempt) continue;
-        if (tier === 'balanced' && stat && !stat.inBalanced && !touchesExempt) continue;
+      if (!isTrailEdge && !touchesFocus && !touchesSearch && !touchesActiveDoc && !explicitInferredMode && model.primaryCount >= 30) {
+        if (tier === 'core') {
+          if (isCrossUnit && !isTopCross && !touchesExempt) continue;
+          if (!isCrossUnit && stat && !stat.inCore && !touchesExempt) continue;
+        }
+        if (tier === 'balanced' && stat && !stat.inBalanced && !isTopCross && !touchesExempt) continue;
       }
 
       const spec = edgeSpecs[eIdx];
       spec.visible = true;
       const w = stat ? stat.weight : 1;
       const normW = clamp(Math.log1p(w) / Math.log1p(12), 0, 1);
-      const isCrossUnit = crossPairSet.has(e.pairKey);
-
-      spec.width = clamp(0.9 + normW * 2.4 + (isTrailEdge ? 1.4 : 0) + (touchesFocus ? 0.7 : 0), 0.85, 4.4);
-      spec.alpha = e.inferred ? 0.42 : clamp(0.32 + normW * 0.44, 0.28, 0.82);
 
       if (isCrossUnit) {
         const sign = hashSigned(e.pairKey, 97) >= 0 ? 1 : -1;
-        spec.curveOffsetPx = sign * clamp(20 + normW * 18, 18, 42);
+        spec.curveOffsetPx = sign * clamp(14 + normW * 12, 12, 26);
       }
 
+      const cFromTint = mixColor(colorForType(model.nodes[e.fromIdx].group), theme.edgeBase, 0.55);
+      const cToTint = mixColor(colorForType(model.nodes[e.toIdx].group), theme.edgeBase, 0.55);
+
       if (isTrailEdge) {
+        spec.width = clamp(2.2 + normW * 1.0, 2.2, 3.2);
         spec.c0Rgba = theme.accent;
         spec.c1Rgba = theme.accent;
         spec.alpha = 0.96;
         spec.pass = 1;
         spec.flowPacket = !state.reducedMotion;
         spec.predicateLabel = e.label || '';
-      } else if (touchesFocus) {
+      } else if (touchesFocus && topHighlightEdges.has(eIdx)) {
+        spec.width = clamp(1.9 + normW * 0.9, 1.9, 2.8);
         spec.c0Rgba = colorForType(model.nodes[e.fromIdx].group);
         spec.c1Rgba = colorForType(model.nodes[e.toIdx].group);
         spec.alpha = 0.9;
         spec.pass = 1;
         spec.flowPacket = !state.reducedMotion && hoveredIdx >= 0;
         spec.predicateLabel = e.label || '';
-      } else if (e.contradictionGroupId) {
-        spec.c0Rgba = theme.tensionRing;
-        spec.c1Rgba = theme.tensionRing;
-        spec.alpha = 0.78;
+      } else if (touchesFocus) {
+        spec.width = 0.9;
+        spec.c0Rgba = cFromTint;
+        spec.c1Rgba = cToTint;
+        spec.alpha = 0.26;
+        spec.pass = 0;
+        spec.flowPacket = false;
+        spec.predicateLabel = '';
+      } else if (isCrossUnit) {
+        if (isTopCross) {
+          spec.width = clamp(1.1 + normW * 0.7, 1.1, 1.8);
+          spec.alpha = clamp(0.22 + normW * 0.12, 0.22, 0.34);
+          spec.c0Rgba = cFromTint;
+          spec.c1Rgba = cToTint;
+        } else {
+          spec.width = 0.75;
+          spec.alpha = e.inferred ? 0.12 : 0.08;
+          spec.c0Rgba = e.inferred ? theme.edgeInferred : cFromTint;
+          spec.c1Rgba = e.inferred ? theme.edgeInferred : cToTint;
+        }
       } else if (stat && stat.inCore) {
-        spec.c0Rgba = theme.edgeStrong;
-        spec.c1Rgba = theme.edgeStrong;
+        spec.width = clamp(0.95 + normW * 0.85, 0.95, 1.85);
+        spec.alpha = clamp(0.22 + normW * 0.16, 0.22, 0.38);
+        spec.c0Rgba = cFromTint;
+        spec.c1Rgba = cToTint;
       } else {
-        spec.c0Rgba = e.inferred ? theme.edgeInferred : theme.edgeBase;
-        spec.c1Rgba = spec.c0Rgba;
+        spec.width = clamp(0.75 + normW * 0.3, 0.75, 1.05);
+        spec.alpha = e.inferred ? 0.22 : clamp(0.10 + normW * 0.10, 0.10, 0.20);
+        spec.c0Rgba = e.inferred ? theme.edgeInferred : cFromTint;
+        spec.c1Rgba = e.inferred ? theme.edgeInferred : cToTint;
       }
 
       if (hasSearch && !touchesSearch && !isTrailEdge) {
@@ -504,12 +593,13 @@
         const fillRgba = [baseFill[0], baseFill[1], baseFill[2], baseFill[3] * fillFade];
         const strokeRgba = [baseStroke[0], baseStroke[1], baseStroke[2], baseStroke[3] * (isUnitActive ? 1 : 0.9)];
         const cid = 'unit_hull_' + unit.id;
+        const subtext = typeof state.unitSubtextFn === 'function' ? state.unitSubtextFn(visMembers.length) : String(visMembers.length);
         const badge = {
           id: 'badge_' + cid,
           contourId: cid,
           kind: 'unit_title',
           text: unit.label,
-          subtext: visMembers.length + ' entities',
+          subtext,
           unitId: unit.id,
           priority: isUnitActive ? 90 : (60 - u),
         };
@@ -593,8 +683,10 @@
           id: 'badge_search',
           contourId: 'search_backdrop',
           kind: 'search_header',
-          text: state.searchQuery ? ('Search: ' + state.searchQuery) : 'Matches',
-          subtext: searchMatchIdxs.length + ' matches',
+          text: state.searchQuery
+            ? lbl(state, 'searchPrefix', 'Search: {query}', { query: state.searchQuery })
+            : lbl(state, 'searchMatches', '{count} matches', { count: searchMatchIdxs.length }),
+          subtext: lbl(state, 'searchMatches', '{count} matches', { count: searchMatchIdxs.length }),
           priority: 96,
         },
       });
@@ -703,6 +795,45 @@
 
     const deadEndEscape = computeDeadEndEscape(model, intel, selectedIdx);
 
+    const macroMemberIds = [];
+    if (!searchMatchIdxs.length && model.primaryCount >= 80 && state.allowMacroInitialFit && intel && Array.isArray(intel.units)) {
+      const seenMacro = new Set();
+      for (let u = 0; u < intel.units.length; u++) {
+        const unit = intel.units[u];
+        if (!unit.isMacro) continue;
+        for (let m = 0; m < unit.members.length; m++) {
+          const idx = unit.members[m];
+          if (!visiblePrimary[idx] || seenMacro.has(idx)) continue;
+          seenMacro.add(idx);
+          macroMemberIds.push(model.nodes[idx].id);
+        }
+      }
+    }
+
+    const useMacroFit = macroMemberIds.length >= 4 && macroMemberIds.length < n;
+    const cameraHint = searchMatchIdxs.length
+      ? {
+          action: 'fit',
+          targetIds: searchMatchIdxs.map((idx) => model.nodes[idx].id),
+          padding: 60,
+          maxZoom: 1.8,
+        }
+      : (useMacroFit
+        ? {
+            action: 'fit',
+            targetIds: macroMemberIds,
+            padding: 48,
+            maxZoom: 1.0,
+            animation: false,
+            keepCameraUnset: true,
+          }
+        : {
+            action: 'none',
+            targetIds: [],
+            padding: 60,
+            maxZoom: 1.8,
+          });
+
     return {
       elevationMode,
       contours,
@@ -719,12 +850,7 @@
           layerVisibility: layerVis,
         },
       },
-      cameraHint: {
-        action: searchMatchIdxs.length ? 'fit' : 'none',
-        targetIds: searchMatchIdxs.length ? searchMatchIdxs.map((idx) => model.nodes[idx].id) : [],
-        padding: 60,
-        maxZoom: 1.8,
-      },
+      cameraHint,
       panelData: {
         lens: 'map',
         selectedNodeId: selectedIdx >= 0 ? model.nodes[selectedIdx].id : null,
@@ -925,7 +1051,9 @@
         curveOffsetPx: (i % 2 === 0 ? 1 : -1) * 24,
         arrow: false,
         flowPacket: false,
-        predicateLabel: c.sharedDocCount >= 2 ? (c.sharedDocCount + ' shared docs') : (c.mediators.length + ' shared ties'),
+        predicateLabel: c.sharedDocCount >= 2
+          ? lbl(state, 'sharedDocs', '{count} shared docs', { count: c.sharedDocCount })
+          : lbl(state, 'sharedTies', '{count} shared ties', { count: c.mediators.length }),
         isVirtualGap: true,
         isContradiction: false,
         isBridge: false,
@@ -995,9 +1123,9 @@
     });
 
     const ringDefs = [
-      { id: 'ring_guide_1', r: r1, label: 'Ring 1 · Core Ties', count: ring1Idxs.length, show: true },
-      { id: 'ring_guide_2', r: r2, label: 'Ring 2 · Extended Context', count: ring2Idxs.length, show: ring2Idxs.length > 0 },
-      { id: 'ring_guide_3', r: r3, label: 'Ring 3 · 2-Hop Candidates', count: ring3Idxs.length, show: ring3Idxs.length > 0 },
+      { id: 'ring_guide_1', r: r1, label: lbl(state, 'ring1', 'Ring 1 · Core Ties'), count: ring1Idxs.length, show: true },
+      { id: 'ring_guide_2', r: r2, label: lbl(state, 'ring2', 'Ring 2 · Extended Context'), count: ring2Idxs.length, show: ring2Idxs.length > 0 },
+      { id: 'ring_guide_3', r: r3, label: lbl(state, 'ring3', 'Ring 3 · 2-Hop Candidates'), count: ring3Idxs.length, show: ring3Idxs.length > 0 },
     ];
     for (let k = 0; k < ringDefs.length; k++) {
       const rd = ringDefs[k];
@@ -1264,7 +1392,7 @@
         curveOffsetPx: -34,
         arrow: false,
         flowPacket: false,
-        predicateLabel: multi.sharedDocs.length + ' shared docs',
+        predicateLabel: lbl(state, 'sharedDocs', '{count} shared docs', { count: multi.sharedDocs.length }),
         isVirtualGap: true,
         isContradiction: false,
         isBridge: false,
@@ -1281,9 +1409,9 @@
     const centerMembers = [...new Set([...pathLanes.flat(), ...disconnectedCenterIdxs])];
 
     const colDefs = [
-      { id: 'bridge_col_left', label: model.nodes[aIdx].label, subtext: 'Anchor A', wx: vertical ? 0 : -colSpan, wy: vertical ? -colSpan : 0, halfW: colW, halfH: colH, members: [aIdx, ...leftSatIdxs] },
-      { id: 'bridge_col_center', label: multi.connected ? ('Bridge Paths (' + multi.paths.length + ')') : 'No Direct Path', subtext: multi.sharedDocs.length ? (multi.sharedDocs.length + ' shared docs') : 'Mediators', wx: 0, wy: 0, halfW: vertical ? colW : 145, halfH: colH, members: centerMembers },
-      { id: 'bridge_col_right', label: model.nodes[bIdx].label, subtext: 'Anchor B', wx: vertical ? 0 : colSpan, wy: vertical ? colSpan : 0, halfW: colW, halfH: colH, members: [bIdx, ...rightSatIdxs] },
+      { id: 'bridge_col_left', label: model.nodes[aIdx].label, subtext: lbl(state, 'anchorA', 'Anchor A'), wx: vertical ? 0 : -colSpan, wy: vertical ? -colSpan : 0, halfW: colW, halfH: colH, members: [aIdx, ...leftSatIdxs] },
+      { id: 'bridge_col_center', label: multi.connected ? lbl(state, 'bridgePaths', 'Bridge Paths ({count})', { count: multi.paths.length }) : lbl(state, 'bridgeNone', 'No Direct Path'), subtext: multi.sharedDocs.length ? lbl(state, 'sharedDocs', '{count} shared docs', { count: multi.sharedDocs.length }) : lbl(state, 'bridgeMediators', 'Mediators'), wx: 0, wy: 0, halfW: vertical ? colW : 145, halfH: colH, members: centerMembers },
+      { id: 'bridge_col_right', label: model.nodes[bIdx].label, subtext: lbl(state, 'anchorB', 'Anchor B'), wx: vertical ? 0 : colSpan, wy: vertical ? colSpan : 0, halfW: colW, halfH: colH, members: [bIdx, ...rightSatIdxs] },
     ];
 
     for (let k = 0; k < colDefs.length; k++) {
@@ -1382,9 +1510,11 @@
 
     const visibleSet = new Set();
     const clusters = [];
+    const displayGroups = state.activeContradictionGroupId ? activeGroups : activeGroups.slice(0, 12);
+    const panelGroups = state.activeContradictionGroupId ? activeGroups : activeGroups.slice(0, 30);
 
-    for (let gi = 0; gi < activeGroups.length; gi++) {
-      const grp = activeGroups[gi];
+    for (let gi = 0; gi < displayGroups.length; gi++) {
+      const grp = displayGroups[gi];
       for (let k = 0; k < grp.nodeIdxs.length; k++) {
         const idx = grp.nodeIdxs[k];
         visibleSet.add(idx);
@@ -1437,8 +1567,8 @@
         id: 'badge_' + cid,
         contourId: cid,
         kind: 'tension_header',
-        text: 'Conflict · ' + grp.id,
-        subtext: grp.assertions.length + ' assertions',
+        text: contradictionGroupTitle(model, grp) || lbl(state, 'contradictionTitle', 'Conflict'),
+        subtext: lbl(state, 'contradictionAssertions', '{count} assertions', { count: grp.assertions.length }),
         groupId: grp.id,
         priority: 90 - gi,
       };
@@ -1492,7 +1622,7 @@
           empty: false,
           activeGroupId: state.activeContradictionGroupId,
           totalGroups: cData.totalGroups,
-          groups: activeGroups,
+          groups: panelGroups,
         },
         deadEndEscape: null,
         trailInfo,
@@ -1576,8 +1706,8 @@
 
       // Dashed [6, 4] curved virtual gap bridge between u and v (A2).
       const gapParts = [];
-      if (c.sharedDocCount >= 2) gapParts.push(c.sharedDocCount + ' docs');
-      if (meds.length) gapParts.push(meds.length + ' via');
+      if (c.sharedDocCount >= 2) gapParts.push(lbl(state, 'discDocs', '{count} docs', { count: c.sharedDocCount }));
+      if (meds.length) gapParts.push(lbl(state, 'discVia', '{count} via', { count: meds.length }));
       if (c.hasCosineBonus) gapParts.push('cos ' + c.cosine.toFixed(2));
 
       virtualEdges.push({
@@ -1595,7 +1725,7 @@
         curveOffsetPx: -26,
         arrow: false,
         flowPacket: !state.reducedMotion && k < 3,
-        predicateLabel: gapParts.join(' · ') || '2-hop gap',
+        predicateLabel: gapParts.join(' · ') || lbl(state, 'discGap', '2-hop gap'),
         isVirtualGap: true,
         isContradiction: false,
         isBridge: false,

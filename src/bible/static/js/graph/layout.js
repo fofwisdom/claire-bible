@@ -22,11 +22,11 @@
   } = CG;
 
   const LAYOUT_DEFAULTS = Object.freeze({
-    unitGap: 32,
-    unitPadX: 28,
-    unitPadY: 26,
+    unitGap: 96,
+    unitPadX: 34,
+    unitPadY: 28,
     superellipseExp: 2 / 3,
-    nodeBoxPadX: 26,
+    nodeBoxPadX: 22,
     nodeBoxPadY: 16,
     relaxPasses: 16,
     orbitGap: 60,
@@ -186,7 +186,7 @@
     while (cursor < total) {
       const ringCap = Math.max(6, Math.round(6 + ringIdx * 7));
       const count = Math.min(ringCap, total - cursor);
-      const baseR = 54 + ringIdx * 48 + Math.sqrt(count) * 7;
+      const baseR = 64 + ringIdx * 56 + Math.sqrt(count) * 8;
       const a = baseR * aspect;
       const b = baseR / Math.sqrt(aspect);
       const phase = seedAngle + ringIdx * 0.42;
@@ -203,7 +203,7 @@
       ringIdx++;
     }
 
-    aabbRelax(items, { passes: cfg.relaxPasses, gap: 6 });
+    aabbRelax(items, { passes: cfg.relaxPasses, gap: 8 });
 
     let minX = Infinity;
     let maxX = -Infinity;

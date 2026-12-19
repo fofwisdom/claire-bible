@@ -420,8 +420,9 @@
         const fontSize = kind === 'ring_guide' ? 11.5 : 12;
         const font = '600 ' + fontSize + 'px ' + family;
         ctx.font = font;
-        const tw = this._measureText(ctx, text, font);
-        const bw = tw + 14;
+        let displayText = text;
+        let tw = this._measureText(ctx, displayText, font);
+        let bw = tw + 14;
         const bh = 22;
 
         let bx;
@@ -430,20 +431,35 @@
           bx = clamp(c.cx - bw / 2, 8, Math.max(8, W - bw - 8));
           by = clamp(c.cy - c.halfH - bh / 2, 8, Math.max(8, H - bh - 8));
         } else if (kind === 'bridge_column' || kind === 'tension_cluster' || kind === 'focus_backdrop') {
+          const maxBadgeW = Math.max(140, Math.min(260, c.halfW * 2.1));
+          if (bw > maxBadgeW) {
+            displayText = ellipsizeLine(text, Math.max(40, maxBadgeW - 14), s => this._measureText(ctx, s, font));
+            tw = this._measureText(ctx, displayText, font);
+            bw = tw + 14;
+          }
           bx = clamp(c.cx - bw / 2, 8, Math.max(8, W - bw - 8));
           by = clamp(c.cy - c.halfH + 8, 8, Math.max(8, H - bh - 8));
         } else {
-          // unit_hull: skip tiny off-scale hulls (< 36px screen width) unless large enough to hold a badge
-          if (c.halfW * 2 < 36 && c.halfH * 2 < 36) continue;
-          const pos = this._pickUnitBadgePosition(c, state.nodes, bw, bh, W, H);
-          bx = pos.x;
-          by = pos.y;
+          // unit_hull / discovery_triad: skip tiny off-scale hulls (< 56px screen width) unless active; place badge on top rim with truncation.
+          const isUnitActive = Boolean(badge && badge.priority >= 85);
+          if (!isUnitActive && c.halfW * 2 < 56) continue;
+          const isDiscovery = Boolean(badge && badge.kind === 'discovery_triad');
+          const maxBadgeW = isDiscovery ? Math.max(140, Math.min(260, c.halfW * 2.1)) : Math.max(120, c.halfW * 1.9);
+          if (bw > maxBadgeW) {
+            displayText = ellipsizeLine(text, Math.max(40, maxBadgeW - 14), s => this._measureText(ctx, s, font));
+            tw = this._measureText(ctx, displayText, font);
+            bw = tw + 14;
+          }
+          bx = clamp(c.cx - bw / 2, 8, Math.max(8, W - bw - 8));
+          by = clamp(c.cy - c.halfH - bh * 0.45, 8, Math.max(8, H - bh - 8));
         }
 
-        if (kind === 'unit_hull' && overlaps(bx, by, bw, bh, 2)) continue;
+        const isDiscoveryBadge = Boolean(badge && badge.kind === 'discovery_triad');
+        const isTopPriority = Boolean(badge && badge.priority >= 90 && i === 0);
+        if ((kind === 'unit_hull' || kind === 'tension_cluster' || isDiscoveryBadge) && !isTopPriority && overlaps(bx, by, bw, bh, 4)) continue;
         const strokeBorder = c.strokeRgba && c.strokeRgba[3] > 0.05 ? cssColor(c.strokeRgba, Math.min(0.85, c.strokeRgba[3] + 0.25)) : borderFallback;
         const alpha = badge && badge.alpha != null ? badge.alpha : (kind === 'ring_guide' ? 0.85 : 0.92);
-        this._drawPillBadge(ctx, text, bx, by, font, bg, fg, strokeBorder, alpha);
+        this._drawPillBadge(ctx, displayText, bx, by, font, bg, fg, strokeBorder, alpha);
         placed.push([bx, by, bw, bh]);
       }
 
@@ -574,8 +590,9 @@
 
       cands.sort((a, b) => b[0] - a[0]);
 
-      const areaMax = Math.max(24, Math.round((W * H) / 6200));
-      const maxLabels = isLite ? Math.min(28, maxLabelsOpt) : Math.min(maxLabelsOpt, areaMax);
+      const areaMax = Math.max(18, Math.round((W * H) / 13500));
+      const lodCap = lodTier === 'allsky' ? 28 : (lodTier === 'constellation' ? 56 : 110);
+      const maxLabels = isLite ? Math.min(24, maxLabelsOpt) : Math.min(maxLabelsOpt, areaMax, lodCap);
 
       // Build lightweight circle boxes for visible nodes so non-hovered labels prefer open space over node circles.
       const nodeCircles = [];
@@ -618,10 +635,13 @@
         ctx.font = font;
         const measureFn = s => this._measureText(ctx, s, font);
 
-        const maxLinesAllowed = isHover || isSelected ? 3 : Math.max(1, nd.labelMaxLines || 2);
+        const isIdleOverview = !isHover && !isSelected && (lodTier === 'allsky' || lodTier === 'constellation');
+        const maxLinesAllowed = isHover || isSelected ? 3 : (isIdleOverview ? 1 : Math.max(1, nd.labelMaxLines || 2));
         const tiers = isHover
           ? [[240, 3], [180, 3]]
-          : LABEL_TIERS.filter(t => t[1] <= maxLinesAllowed || t[1] === 1);
+          : (isIdleOverview
+            ? [[140, 1], [104, 1]]
+            : LABEL_TIERS.filter(t => t[1] <= maxLinesAllowed || t[1] === 1));
         const r = nd.sr;
         const sx = nd.sx;
         const sy = nd.sy;
@@ -654,7 +674,7 @@
             for (let si = 0; si < spots.length; si++) {
               const x = spots[si][0];
               const y = spots[si][1];
-              if (overlaps(x, y, bw, bh, 1)) continue;
+              if (overlaps(x, y, bw, bh, 4)) continue;
               if (pass === 0 && !isHover && hitsNodeCircle(x, y, bw, bh, nd.idx)) continue;
               chosen = { x, y, bw, bh, lines: wrapped.lines };
               break;

@@ -22,13 +22,13 @@ from ..api.response_cache import DbBodyCache
 from . import db as dbm
 from .queries import graph_json, theme_graph_payload, theme_member_shared_kbs
 
-ALGO_VERSION = "gt-v1"
+ALGO_VERSION = "gt-v2"
 SYNC_BUILD_NODE_LIMIT = 4000
 DISK_CACHE_MAX_FILES = 256
 DISK_CACHE_MAX_BYTES = 64 * 1024 * 1024
 ZSTD_LEVEL = 3
 RETRY_AFTER_MS = 500
-HULL_GAP = 24.0
+HULL_GAP = 96.0
 _SPATIAL_CELL = 256.0
 _GOLDEN_ANGLE = 2.399963229728653
 _SUPERELLIPSE_P = 2.0 / 3.0
@@ -645,9 +645,9 @@ def _layout_intra_unit(
     if size == 1:
         return {ordered[0]: (0.0, 0.0)}, 52.0, 42.0
 
-    step = 42.0
-    rx_inner = max(36.0, step * math.sqrt(size) * 0.92)
-    ry_inner = max(30.0, step * math.sqrt(size) * 0.74)
+    step = 52.0
+    rx_inner = max(44.0, step * math.sqrt(size) * 0.96)
+    ry_inner = max(36.0, step * math.sqrt(size) * 0.78)
     xs = [0.0] * size
     ys = [0.0] * size
     for i in range(1, size):
@@ -661,8 +661,8 @@ def _layout_intra_unit(
         ys[i] = frac * ry_inner * sy
 
     # Bounded intra-unit AABB relaxation to separate close members while keeping anchor near origin.
-    min_dx = 34.0
-    min_dy = 24.0
+    min_dx = 44.0
+    min_dy = 32.0
     relax_passes = 6 if size <= 48 else 3
     if size <= 160:
         for _ in range(relax_passes):

@@ -86,7 +86,7 @@
   - `GET`/`HEAD /api/v1/kbs/{kb}/graph/intelligence` (`src/claire/api/v1/graph.py`)
   - `GET`/`HEAD /api/v1/themes/{theme_number}/graph/intelligence` (`src/claire/api/v1/kbs.py`)
   - 응답 스키마: `src/claire/api/v1/schemas.py::GraphIntelligenceResponse`(`status: "ready" | "building"`, `retry_after_ms`, `algo_version`, `content_token`, `brandes_mode`, `units: list[ThoughtUnitSummary]`, `entity_metrics: dict[str, EntityIntelligenceItem]`, `stats: GraphIntelligenceStats`).
-- **순수 Python 3.15 알고리즘 (`ALGO_VERSION = "gt-v1"`, 스키마 변경 0)**:
+- **순수 Python 3.15 알고리즘 (`ALGO_VERSION = "gt-v2"`, 스키마 변경 0)**:
   - 복합 결합 가중치 `W(u,v)`(`src/claire/store/graph_cache.py::compute_composite_weights`) 및 Disparity 백본 `α`(`src/claire/store/graph_cache.py::compute_disparity_alpha`).
   - 단언 가중치 전용 결정론적 가중 Louvain + `size > 40` 단위 1회 하위 분할 + PageRank(60라운드) + 참여 계수 `P_i`.
   - **자율 계층화 Brandes 매개 중심성 (`src/claire/store/graph_cache.py::select_brandes_mode`)**: `hash32(entity_id, 0x9E3779B9)` 및 상위 차수 허브 계층화 기반.

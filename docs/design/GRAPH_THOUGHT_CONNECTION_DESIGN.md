@@ -451,7 +451,7 @@ flowchart LR
   - `src/bible/static/js/graph/engine.js`: 2-캔버스 DOM 선언적 `ClaireGraph.Engine`, 2.5D 투영·5단계 Painter 패스·곡선/`z=0` 우선 히트 테스트·WebGPU→Canvas2D 폴백.
   - `src/bible/static/js/graph/workspace_controller.js`: 5-렌즈·강도/차수 필터·Thought Trail/`?trail=`·3단 우측 패널·2.5D 제어 컨트롤러(`src/bible/web/pages.py::_GRAPH_ENGINE_FILES` 적재).
 - **백엔드 스토어·캐시·API**:
-  - `src/claire/store/graph_cache.py`: `ALGO_VERSION = "gt-v1"`, 계층화 Brandes + PageRank + Louvain + Superellipse 배치, 3계층 `A4` 준수 캐시(`DbBodyCache` + `{data_dir}/cache/graph_intel/*.json.zst` + 단일 비행).
+  - `src/claire/store/graph_cache.py`: `ALGO_VERSION = "gt-v2"`, 계층화 Brandes + PageRank + Louvain + Superellipse 배치, 3계층 `A4` 준수 캐시(`DbBodyCache` + `{data_dir}/cache/graph_intel/*.json.zst` + 단일 비행).
   - `src/claire/store/vectors.py::entity_neighbor_similarity`: 읽기 전용 저장 임베딩 코사인(`numpy` 고속 경로 / 순수 Python 상한 120, `C2` 명시 사유).
   - `src/claire/store/db.py::theme_graph_content_token`: 테마 그래프 캐시 검증 토큰.
   - `src/claire/store/queries.py::synthesis_context`, `src/claire/store/queries.py::synthesize`, `src/claire/store/queries.py::entities_picker_list`: 서버 검증 `Thought Trail` 종합 및 경량 엔티티 목록 조회.

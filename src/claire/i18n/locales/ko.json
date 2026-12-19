@@ -7126,5 +7126,19 @@
   "ws.graph.discovery_shared_docs": "공유 문서 {count}건",
   "ws.graph.discovery_cosine": "유사도 {score}",
   "ws.graph.discovery_explore_bridge": "브리지로 탐색",
-  "ws.graph.node_hover_preview": "후보 미리보기"
+  "ws.graph.node_hover_preview": "후보 미리보기",
+  "ws.graph.canvas_ring1": "1차 · 핵심 연결",
+  "ws.graph.canvas_ring2": "2차 · 확장 맥락",
+  "ws.graph.canvas_ring3": "3차 · 2-홉 후보",
+  "ws.graph.canvas_shared_ties": "공통 연결 {count}개",
+  "ws.graph.canvas_anchor_a": "기준 개체 A",
+  "ws.graph.canvas_anchor_b": "기준 개체 B",
+  "ws.graph.canvas_bridge_paths": "브리지 경로 ({count})",
+  "ws.graph.canvas_bridge_none": "직접 경로 없음",
+  "ws.graph.canvas_bridge_mediators": "매개 개체",
+  "ws.graph.canvas_disc_docs": "문서 {count}",
+  "ws.graph.canvas_disc_via": "매개 {count}",
+  "ws.graph.canvas_disc_gap": "2-홉 후보",
+  "ws.graph.canvas_search_matches": "{count}건 일치",
+  "ws.graph.canvas_search_prefix": "검색: {query}"
 }

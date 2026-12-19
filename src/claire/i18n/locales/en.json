@@ -7126,5 +7126,19 @@
   "ws.graph.discovery_shared_docs": "{count} shared docs",
   "ws.graph.discovery_cosine": "Cosine {score}",
   "ws.graph.discovery_explore_bridge": "Explore in Bridge",
-  "ws.graph.node_hover_preview": "Candidate preview"
+  "ws.graph.node_hover_preview": "Candidate preview",
+  "ws.graph.canvas_ring1": "Ring 1 · Core Ties",
+  "ws.graph.canvas_ring2": "Ring 2 · Extended Context",
+  "ws.graph.canvas_ring3": "Ring 3 · 2-Hop Candidates",
+  "ws.graph.canvas_shared_ties": "{count} shared ties",
+  "ws.graph.canvas_anchor_a": "Anchor A",
+  "ws.graph.canvas_anchor_b": "Anchor B",
+  "ws.graph.canvas_bridge_paths": "Bridge Paths ({count})",
+  "ws.graph.canvas_bridge_none": "No Direct Path",
+  "ws.graph.canvas_bridge_mediators": "Mediators",
+  "ws.graph.canvas_disc_docs": "{count} docs",
+  "ws.graph.canvas_disc_via": "{count} via",
+  "ws.graph.canvas_disc_gap": "2-hop gap",
+  "ws.graph.canvas_search_matches": "{count} matches",
+  "ws.graph.canvas_search_prefix": "Search: {query}"
 }

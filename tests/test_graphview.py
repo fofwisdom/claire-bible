@@ -758,8 +758,9 @@ def test_graph_engine_physics_and_rendering_backends():
     assert "class Simulation {" not in GRAPH_HTML
     assert "function buildHierarchy(" not in GRAPH_HTML
     assert "function packStars(" not in GRAPH_HTML
-    # 겹친 컨트롤은 카메라 맞춤·라벨 배치에서 피한다(모바일에서 그래프가 가려지지 않게)
-    assert "fitAvoid: ['#degctl', '#zoomctl', '#lensbar', '#strengthbar', '#trailbar', '#layerstack']" in GRAPH_HTML
+    # 겹친 컨트롤은 카메라 맞춤·라벨 배치에서 피한다(렌즈/강도 툴바는 #gt-toolbar로 캔버스 상단에 고정 도킹)
+    assert "fitAvoid: ['#degctl', '#zoomctl', '#trailbar', '#layerstack']" in GRAPH_HTML
+    assert "gt-toolbar" in GRAPH_HTML
     assert "_fitInsets(extraOpts) {" in GRAPH_HTML
     assert "function getPhysicsOpts(nodeCount){" not in GRAPH_HTML
     assert "settleTimer" not in GRAPH_HTML

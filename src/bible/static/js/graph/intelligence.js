@@ -176,8 +176,11 @@
 
     weightsList.sort((a, b) => a - b);
     const q50 = quantile(weightsList, 0.5);
+    const q68 = quantile(weightsList, 0.68);
     const q80 = quantile(weightsList, 0.8);
+    const q88 = quantile(weightsList, 0.88);
     const isTiny = n < 30;
+    const isLarge = n >= 200;
 
     // Disparity Filter alpha(u, v) = min((1 - w/s_u)^(k_u - 1), (1 - w/s_v)^(k_v - 1))
     for (const stat of pairStats.values()) {
@@ -195,6 +198,11 @@
       if (isTiny) {
         stat.inBalanced = true;
         stat.inCore = isAsserted && (alpha < 0.05 || weight >= q50 || ku <= 2 || kv <= 2);
+      } else if (isLarge) {
+        // Large graphs (B1 scale): keep core crisp (~10-15% strongest + high-significance hub ties), balanced (~30-35%).
+        const strongEv = stat.assertedDocs >= 2 || stat.sharedDocs >= 2 || stat.multiRel >= 2;
+        stat.inCore = isAsserted && ((alpha < 0.015 && weight >= q68) || (strongEv && weight >= q88) || (alpha === 0 && (ku >= 2 || kv >= 2) && weight >= q50));
+        stat.inBalanced = stat.inCore || (isAsserted && (alpha < 0.08 || (weight >= q68 && weight > 0)));
       } else {
         stat.inCore = isAsserted && (alpha < 0.05 || (weight >= q80 && weight > 0));
         stat.inBalanced = stat.inCore || (alpha < 0.20 && isAsserted) || (isAsserted && weight >= q50 && weight > 0);

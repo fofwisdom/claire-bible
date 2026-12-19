@@ -711,6 +711,7 @@
           animation: hint.animation != null ? hint.animation : { duration: 360 },
           coveredWidth: hint.coveredWidth,
         });
+        if (hint.keepCameraUnset) this._cameraSet = false;
       } else if (mode === 'focus' && (hint.entityId != null || (targets && targets.length))) {
         this.focus(hint.entityId != null ? hint.entityId : targets[0], {
           scale: hint.scale,
@@ -908,7 +909,7 @@
 
     _screenRadius(r) {
       const s = this.cam.scale;
-      return clamp(r * Math.pow(s, 0.6), 1.4, r * 2.5);
+      return clamp(r * Math.pow(s, 0.65), 1.4, r * 2.2);
     }
 
     _isLayerVisible(nd) {
@@ -982,11 +983,18 @@
             count++;
           }
           if (!count) continue;
-          const pad = c.padPx != null ? +c.padPx : 24;
+          const rawPad = c.padPx != null ? +c.padPx : 24;
+          const pad = c.kind === 'unit_hull' ? clamp(rawPad * Math.min(1, s * 1.45), 6, rawPad) : rawPad;
           cx = (minX + maxX) * 0.5;
           cy = (minY + maxY) * 0.5;
           halfW = Math.max(18, (maxX - minX) * 0.5 + pad);
           halfH = Math.max(18, (maxY - minY) * 0.5 + pad);
+          if (c.kind === 'unit_hull' && !is25D && c.halfW > 0 && c.halfH > 0) {
+            const worldHalfW = (+c.halfW) * s + 6;
+            const worldHalfH = (+c.halfH) * s + 6;
+            halfW = Math.min(halfW, Math.max(18, worldHalfW));
+            halfH = Math.min(halfH, Math.max(18, worldHalfH));
+          }
         } else if (c.space === 'screen') {
           cx = c.cx != null ? +c.cx : (c.x || 0);
           cy = c.cy != null ? +c.cy : (c.y || 0);
@@ -1107,11 +1115,12 @@
         const dy = y1 - y0;
         const len = Math.hypot(dx, dy);
         if (len > 1) {
+          const boundOffset = Math.sign(e.curveOffsetPx) * Math.min(Math.abs(e.curveOffsetPx), len * 0.14);
           const nx = -dy / len;
           const ny = dx / len;
-          cx += nx * e.curveOffsetPx;
-          cy += ny * e.curveOffsetPx;
-          isCurved = true;
+          cx += nx * boundOffset;
+          cy += ny * boundOffset;
+          isCurved = Math.abs(boundOffset) >= 0.25;
         }
       }
 
@@ -2006,11 +2015,13 @@
       let y0 = Infinity;
       let x1 = -Infinity;
       let y1 = -Infinity;
+      const px = this._morph ? this._morph.toX : this._posX;
+      const py = this._morph ? this._morph.toY : this._posY;
       for (let k = 0; k < list.length; k++) {
         const i = list[k];
         const r = this._nodes[i].radius || 4;
-        const x = this._posX[i];
-        const y = this._posY[i];
+        const x = px[i];
+        const y = py[i];
         if (x - r < x0) x0 = x - r;
         if (x + r > x1) x1 = x + r;
         if (y - r < y0) y0 = y - r;
@@ -2066,8 +2077,10 @@
       const drawerOffX = (ins.l - ins.r) * 0.5;
       const totalOffX = (off.x || 0) + drawerOffX;
       const totalOffY = (off.y || 0);
+      const tx = this._morph ? this._morph.toX[i] : this._posX[i];
+      const ty = this._morph ? this._morph.toY[i] : this._posY[i];
       this._cameraTo(
-        { x: this._posX[i] - totalOffX / scale, y: this._posY[i] - totalOffY / scale, scale },
+        { x: tx - totalOffX / scale, y: ty - totalOffY / scale, scale },
         opts.animation,
         (totalOffX === 0 && totalOffY === 0) ? i : null,
       );
