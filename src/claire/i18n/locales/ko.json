@@ -7150,5 +7150,15 @@
   "ws.graph.canvas_disc_via": "매개 {count}",
   "ws.graph.canvas_disc_gap": "2-홉 후보",
   "ws.graph.canvas_search_matches": "{count}건 일치",
-  "ws.graph.canvas_search_prefix": "검색: {query}"
+  "ws.graph.canvas_search_prefix": "검색: {query}",
+  "ws.map_mode.aria": "지도 보기 수준",
+  "ws.map_mode.meta": "단위 요약",
+  "ws.map_mode.meta_title": "사고 단위를 접은 메타-그래프로 보기",
+  "ws.map_mode.atlas": "전체 펼치기",
+  "ws.map_mode.atlas_title": "모든 개체와 연결을 평면 지도로 펼치기",
+  "ws.map_mode.collapse_all": "단위 접기",
+  "ws.map_mode.expanded_badge": "펼쳐짐",
+  "ws.map_mode.remainder_hint": "소형·미연결 개체 {count}개가 접혀 있습니다.",
+  "ws.map_mode.open_full_atlas": "전체 지도 펼치기",
+  "ws.map_mode.bridge_count": "{count}개 연결"
 }

@@ -7150,5 +7150,15 @@
   "ws.graph.canvas_disc_via": "{count} via",
   "ws.graph.canvas_disc_gap": "2-hop gap",
   "ws.graph.canvas_search_matches": "{count} matches",
-  "ws.graph.canvas_search_prefix": "Search: {query}"
+  "ws.graph.canvas_search_prefix": "Search: {query}",
+  "ws.map_mode.aria": "Map view level",
+  "ws.map_mode.meta": "Unit Summary",
+  "ws.map_mode.meta_title": "View collapsed thought-unit meta-graph",
+  "ws.map_mode.atlas": "Full Atlas",
+  "ws.map_mode.atlas_title": "Expand all entities and ties on the flat atlas",
+  "ws.map_mode.collapse_all": "Collapse",
+  "ws.map_mode.expanded_badge": "Expanded",
+  "ws.map_mode.remainder_hint": "{count} small or isolated entities are folded.",
+  "ws.map_mode.open_full_atlas": "Open Full Atlas",
+  "ws.map_mode.bridge_count": "{count} links"
 }

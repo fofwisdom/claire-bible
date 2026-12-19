@@ -1,9 +1,9 @@
 # 목적에 맞는 시각화를 위한 그래프 개선 설계 (`GRAPH_THOUGHT_CONNECTION_DESIGN`)
 
 - **문서 식별자**: `DESIGN-GRAPH-THOUGHT-CONNECTION-20261219`
-- **리비전**: `Rev. 3` (소유자 결정 `GT-D1`–`GT-D8` 확정 및 구현 완료 — 5-렌즈 하이브리드 아키텍처, 7계층 선언적 `SceneSpec` 엔진, 3-파이프라인 WebGPU SDF + Canvas2D 패리티, 단위 우선 Superellipse 배치 및 3계층 서버 증분 캐시 반영)
-- **상태**: 구현 완료 (소유자 결정 `GT-D1`–`GT-D8` 확정 2026-12-19 → 현재 구현 정본: [`../implementation/GRAPH_ENGINE.md`](../implementation/GRAPH_ENGINE.md), [`../implementation/openapi.yaml`](../implementation/openapi.yaml))
-- **작성일 / 개정일**: 2026-12-19 (Rev. 3: 2026-12-19)
+- **리비전**: `Rev. 5` (소유자 결정 `GT-D1`–`GT-D9` 확정 및 구현 — `GT-D9` 적응형 2단계 사고 단위 메타-그래프 및 하이브리드 Bubble-Sets 유기적 등고선·MST 성좌 미리보기 반영)
+- **상태**: 구현 완료 (`GT-D1`–`GT-D9` → 현재 구현 정본: [`../implementation/GRAPH_ENGINE.md`](../implementation/GRAPH_ENGINE.md), [`../implementation/openapi.yaml`](../implementation/openapi.yaml))
+- **작성일 / 개정일**: 2026-12-19 (Rev. 5: 2026-12-19)
 - **시각 프로토타입**: [`prototypes/graph_thought_connection_prototype.html`](prototypes/graph_thought_connection_prototype.html) (Rev. 2: 진입 표면 전환, 합성 결합도 `W(u,v)` 및 Disparity 백본, 3단계 모션 안무·시맨틱 줌, AS-IS·안 A·안 B·안 C, 사고 사슬·동심원 피벗·이중 브리지, 인터랙티브 데이터 흐름·워크플로우 청사진, 넓게/좁게, 밝게/어둡게)
 - **관련 문서**: [`../implementation/GRAPH_ENGINE.md`](../implementation/GRAPH_ENGINE.md), [`../implementation/WEBUI.md`](../implementation/WEBUI.md), [`../implementation/THEMES.md`](../implementation/THEMES.md), [`../implementation/PERMALINKS.md`](../implementation/PERMALINKS.md), [`GRAPH_ENGINE_SHOPIFY_EDITIONS_ADOPTION_DESIGN.md`](GRAPH_ENGINE_SHOPIFY_EDITIONS_ADOPTION_DESIGN.md), [`HOME_OVERVIEW_AND_CONTEXT_PANEL_DESIGN.md`](HOME_OVERVIEW_AND_CONTEXT_PANEL_DESIGN.md), [`SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md`](SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md), [`SILVERCORD_RENDERING_DESIGN.md`](SILVERCORD_RENDERING_DESIGN.md), [`../ideas/MISSING_LINK_DISCOVERY_IDEAS.md`](../ideas/MISSING_LINK_DISCOVERY_IDEAS.md), [`../PRINCIPLES.md`](../PRINCIPLES.md)
 
@@ -421,7 +421,7 @@ flowchart LR
 
 ---
 
-## 10. 확정된 소유자 결정 (`GT-D1`–`GT-D8`, 2026-12-19)
+## 10. 확정된 소유자 결정 (`GT-D1`–`GT-D9`, 2026-12-19)
 
 | ID | 질문 | 확정 결정 | 구현 요약 |
 | :--- | :--- | :--- | :--- |
@@ -433,6 +433,7 @@ flowchart LR
 | **GT-D6** | 사고 사슬(`Thought Trail`), 종합 파이프라인 및 URL 공유 | **순서 있는 `Thought Trail`로 `synthSet` 통합·대체 + 서버 검증 `synthesis_context` + 읽기 범위 `?trail=` URL 공유** | `Thought Trail`이 구 `synthSet`을 단일 순서 개념으로 통합·대체한다. `POST /synthesize`는 구조화된 `trail` 입력을 받아 `src/claire/store/queries.py::synthesis_context`가 `active_relations`로 연속 엣지를 서버 검증(`C1`/`A2`, 클라이언트 술어 문자열 비신뢰)한 뒤 사슬 요약·공유 출처 블록을 생성한다. `?trail=` URL 공유는 기존 읽기 권한 경로에서만 동작하며(`B1`/`B3`, 최대 20 ID / 512B, 비존재/숨김 엔티티 오라클 금지, `/entity/{token}`·`/silvercord/{token}/graph` 무시). |
 | **GT-D7** | 렌더링 스택 및 엔진 아키텍처 | **7계층 선언적 `SceneSpec` 엔진 + 3-파이프라인 WebGPU WGSL SDF & 100% Canvas2D 패리티 (`DataSet`·`cl_` 완전 퇴역)** | `vis-network` 호환 `DataSet` 셸과 `cl_anchor`/`cl_*` 검색 앵커 핵을 전면 제거했다. `canvas.claire-graph-marks` + `canvas.claire-graph-labels` 2-캔버스 DOM 위에서 `CONTOUR_STRIDE=16`(SDF 등고선)·`EDGE_STRIDE=20`(해석적 2차 베지어 `sdBezier` + 호길이 점선)·`NODE_STRIDE=12`(`SHAPE_TENSION_RING=3`) 3-파이프라인 WebGPU WGSL과 `Canvas2DRenderer` 100% 패리티를 구현한다. |
 | **GT-D8** | 포크 패턴 채택, 노드 중요도 스케일링 및 경량 엔티티 API | **포크 순수 알고리즘 채택 + 자율 계층화 Brandes 매개 중심성·PageRank + 경량 엔티티 목록 API** | 원칙 부합 포크 패턴(결정론적 Louvain·Superellipse/AABB `relax`·다중 줄 충돌 회피 라벨·모션 LOD)만 순수 이식하고, `src/claire/store/graph_cache.py`에 자율 계층화 Brandes(`<=256` exact, `<=2500` `stratified_k256`, `>2500` `stratified_k128`, `B1` 실측 288.7ms 콜드 / 1.8ms 웜 / `Imp ρ=0.9944`) + PageRank를 구현했다. 콘솔 엔티티 선택기는 `GET /api/v1/kbs/{kb}/entities`(`entities_picker_list`)로 분리했다. |
+| **GT-D9** | 대규모·모바일·테마 `map` 렌즈 초기 과밀 완화 (Option 3) | **적응형 2단계 사고 단위 메타-그래프 + 제자리 로컬 펼침 + 전체 지도 토글 (`#mapmodebar`) + 유기적 등고선** | `lens === 'map'`이고 매크로 사고 단위가 `3`개 이상이며 단일 엔티티 딥링크가 없을 때, `N >= 180`(데스크톱) 또는 `N >= 60`(모바일·`theme` 표면)에서 `mapViewMode = 'meta'`로 시작한다. 접힌 단위는 이중 반투명 외곽 고리를 갖는 원형 `unit_supernode` 등고선(내부 `K = clamp(round(3 + sqrt(N)), 4, 9)`개 `previewDots`와 Prim MST 성좌 `previewEdges`, `HD12` 준수)과 대표 앵커 1개로 축약하고, 매크로 단위 쌍 교차 연결은 상위 12개 `umeta:uA:uB` 가상 곡선 브리지로 묶는다. 클릭/더블클릭으로 최대 2개 단위를 제자리에서 로컬 펼침(`expandedUnitIds`)하고, 펼친 단위·아틀라스 단위·모순·검색·발견 등고선은 하이브리드 Bubble-Sets + Marching Squares 유기적 다각형 등고선(`buildOrganicHull`)으로 그린다. `#mapmodebar`가 `단위 요약` ↔ `전체 펼치기` 및 `단위 접기` 토글을 제공한다. |
 
 ---
 
@@ -445,10 +446,10 @@ flowchart LR
   - `src/bible/static/js/graph/model.js`: 4종 페이로드 → 불변 `GraphModel` 정규화(`HD11` `orbitBand`, `cl_` 차단).
   - `src/bible/static/js/graph/intelligence.js`: `W(u,v)`·Disparity 백본, 서버 캐시 하이드레이션/클라이언트 Louvain·`P_i`·PageRank, Adamic-Adar + 읽기 전용 코사인 2-hop, 허브 페널티 다중 경로, 5-렌즈 분석 및 `resolveInitialViewPolicy`.
   - `src/bible/static/js/graph/viewmodel.js`: `(model, intel, state, themeTokens) -> SceneSpec` 순수 투영(5-렌즈·2.5D·Thought Trail·비-`cl_` 검색 강조).
-  - `src/bible/static/js/graph/layout.js`: Unit-First Meta Layout + Intra-Unit Superellipse(`p=2/3` + AABB `relax` → 0.0% 등고선 겹침) + `HD11` 외곽 궤도 + 5-렌즈·2.5D 포털 전략 + 3단계 360ms 안무기.
-  - `src/bible/static/js/graph/renderers.js`: `Frame`(`CONTOUR_STRIDE=16`, `EDGE_STRIDE=20`, `NODE_STRIDE=12`, `SHAPE_TENSION_RING=3`), 3-파이프라인 `WebGPURenderer`(WGSL SDF/해석적 베지어) + `Canvas2DRenderer` 100% 패리티.
-  - `src/bible/static/js/graph/overlay.js`: 2.5D 평면 프레임·단위/렌즈 헤더·곡선 접선 화살촉·적응형 다중 줄 AABB 충돌 회피 라벨·3단계 천문 LOD·모션 적응 LOD.
-  - `src/bible/static/js/graph/engine.js`: 2-캔버스 DOM 선언적 `ClaireGraph.Engine`, 2.5D 투영·5단계 Painter 패스·곡선/`z=0` 우선 히트 테스트·WebGPU→Canvas2D 폴백.
+  - `src/bible/static/js/graph/layout.js`: Unit-First Meta Layout + Intra-Unit Superellipse(`p=2/3` + AABB `relax` → 0.0% 등고선 겹침) + `HD11` 외곽 궤도 + 하이브리드 Bubble-Sets/Marching Squares 유기적 등고선 빌더(`buildOrganicHull`, `pointInPolygon`, `triangulateEarClip`) + 5-렌즈·2.5D 포털 전략 + 3단계 360ms 안무기.
+  - `src/bible/static/js/graph/renderers.js`: `Frame`(`CONTOUR_STRIDE=16`, `EDGE_STRIDE=20`, `NODE_STRIDE=12`, `SHAPE_TENSION_RING=3`, `hulls[]`), 5-파이프라인 `WebGPURenderer`(기존 SDF/해석적 베지어 + 유기적 `hullFillPipeline`/`hullStrokePipeline`) + `Canvas2DRenderer` 100% 패리티.
+  - `src/bible/static/js/graph/overlay.js`: 2.5D 평면 프레임·유기적 능선(`crestX`/`crestY`) 단위/렌즈 헤더·`unit_supernode` MST 성좌(`previewDots`/`previewEdges`)·곡선 접선 화살촉·적응형 다중 줄 AABB 충돌 회피 라벨·3단계 천문 LOD·모션 적응 LOD.
+  - `src/bible/static/js/graph/engine.js`: 2-캔버스 DOM 선언적 `ClaireGraph.Engine`, 월드 공간 `_hullCache` 캐시·2D/2.5D 투영·5단계 Painter 패스·점-다각형 `_hitContour`·곡선/`z=0` 우선 히트 테스트·WebGPU→Canvas2D 폴백.
   - `src/bible/static/js/graph/workspace_controller.js`: 5-렌즈·강도/차수 필터·Thought Trail/`?trail=`·3단 우측 패널·2.5D 제어 컨트롤러(`src/bible/web/pages.py::_GRAPH_ENGINE_FILES` 적재).
 - **백엔드 스토어·캐시·API**:
   - `src/claire/store/graph_cache.py`: `ALGO_VERSION = "gt-v2"`, 계층화 Brandes + PageRank + Louvain + Superellipse 배치, 3계층 `A4` 준수 캐시(`DbBodyCache` + `{data_dir}/cache/graph_intel/*.json.zst` + 단일 비행).

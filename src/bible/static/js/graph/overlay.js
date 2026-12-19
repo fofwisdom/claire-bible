@@ -405,13 +405,19 @@
       const fg = planeTheme.badgeFg || state.defaultFontColor || '#1f2328';
       const borderFallback = cssColor(planeTheme.borderColor || [0.6, 0.64, 0.69, 1], 0.55);
       const renderedContourIds = new Set();
+      const knownContourIds = new Set();
 
       for (let i = 0; i < contours.length; i++) {
         const c = contours[i];
+        if (c && c.id) knownContourIds.add(c.id);
         const badge = c.badge;
         const label = typeof badge === 'string' ? badge : (badge && (badge.title || badge.label || badge.text));
         if (!label) continue;
-        if (c.cx + c.halfW < 0 || c.cx - c.halfW > W || c.cy + c.halfH < 0 || c.cy - c.halfH > H) continue;
+        const cMinX = c.minX != null ? c.minX : (c.cx - c.halfW);
+        const cMaxX = c.maxX != null ? c.maxX : (c.cx + c.halfW);
+        const cMinY = c.minY != null ? c.minY : (c.cy - c.halfH);
+        const cMaxY = c.maxY != null ? c.maxY : (c.cy + c.halfH);
+        if (cMaxX < 0 || cMinX > W || cMaxY < 0 || cMinY > H) continue;
         if (c.id) renderedContourIds.add(c.id);
 
         const kind = c.kind || 'unit_hull';
@@ -427,7 +433,62 @@
 
         let bx;
         let by;
-        if (kind === 'ring_guide') {
+        let placedByCandidate = false;
+        const isTopPriority = Boolean(badge && badge.priority >= 90 && i === 0);
+        if (kind === 'unit_supernode') {
+          const dots = badge && Array.isArray(badge.previewDots) ? badge.previewDots : [];
+          const pEdges = badge && Array.isArray(badge.previewEdges) ? badge.previewEdges : [];
+          if (dots.length && c.halfW >= 26) {
+            ctx.save();
+            const hasNormCoords = dots[0] && dots[0].nx != null && dots[0].ny != null;
+            if (hasNormCoords) {
+              const starXY = dots.map(d => [c.cx + d.nx * c.halfW, c.cy + d.ny * c.halfW]);
+              // MST constellation edges (zero wheel spokes; neutral ink opacity).
+              const strokeCol = c.strokeRgba && c.strokeRgba[3] > 0.05 ? c.strokeRgba : [0.45, 0.49, 0.54, 1];
+              for (let ei = 0; ei < pEdges.length; ei++) {
+                const pe = pEdges[ei];
+                const a = starXY[pe[0]];
+                const b = starXY[pe[1]];
+                if (!a || !b) continue;
+                const isRealEdge = Boolean(pe[2]);
+                ctx.strokeStyle = cssColor(strokeCol, isRealEdge ? 0.34 : 0.18);
+                ctx.lineWidth = isRealEdge ? 1.1 : 0.85;
+                ctx.beginPath();
+                ctx.moveTo(a[0], a[1]);
+                ctx.lineTo(b[0], b[1]);
+                ctx.stroke();
+              }
+              // Crisp star dots colored strictly by entity type (HD12).
+              for (let di = 0; di < dots.length; di++) {
+                const d = dots[di];
+                const pt = starXY[di];
+                ctx.fillStyle = cssColor(d.colorRgba || [0.5, 0.5, 0.5, 1], d.isAnchor ? 0.94 : 0.82);
+                ctx.beginPath();
+                ctx.arc(pt[0], pt[1], d.isAnchor ? 3.2 : 2.4, 0, Math.PI * 2);
+                ctx.fill();
+              }
+            } else {
+              for (let di = 0; di < dots.length; di++) {
+                const d = dots[di];
+                const dx = Math.cos(d.ang || 0) * (c.halfW * (d.rFrac || 0.58));
+                const dy = Math.sin(d.ang || 0) * (c.halfW * (d.rFrac || 0.58));
+                ctx.fillStyle = cssColor(d.colorRgba || [0.5, 0.5, 0.5, 1], 0.78);
+                ctx.beginPath();
+                ctx.arc(c.cx + dx, c.cy + dy, 2.4, 0, Math.PI * 2);
+                ctx.fill();
+              }
+            }
+            ctx.restore();
+          }
+          const maxBadgeW = Math.max(180, c.halfW * 2.8);
+          if (bw > maxBadgeW) {
+            displayText = ellipsizeLine(text, Math.max(48, maxBadgeW - 14), s => this._measureText(ctx, s, font));
+            tw = this._measureText(ctx, displayText, font);
+            bw = tw + 14;
+          }
+          bx = clamp(c.cx - bw / 2, 8, Math.max(8, W - bw - 8));
+          by = clamp(c.cy + c.halfH + 5, 8, Math.max(8, H - bh - 8));
+        } else if (kind === 'ring_guide') {
           bx = clamp(c.cx - bw / 2, 8, Math.max(8, W - bw - 8));
           by = clamp(c.cy - c.halfH - bh / 2, 8, Math.max(8, H - bh - 8));
         } else if (kind === 'bridge_column' || kind === 'tension_cluster' || kind === 'focus_backdrop') {
@@ -437,10 +498,25 @@
             tw = this._measureText(ctx, displayText, font);
             bw = tw + 14;
           }
-          bx = clamp(c.cx - bw / 2, 8, Math.max(8, W - bw - 8));
-          by = clamp(c.cy - c.halfH + 8, 8, Math.max(8, H - bh - 8));
+          if (c.crestX != null && c.pts && kind === 'tension_cluster') {
+            const cands = Array.isArray(c.crestCandidates) && c.crestCandidates.length ? c.crestCandidates : [[c.crestX, c.crestY]];
+            for (let ci = 0; ci < cands.length; ci++) {
+              const cxCand = clamp(cands[ci][0] - bw / 2, 8, Math.max(8, W - bw - 8));
+              const cyCand = clamp(cands[ci][1] - bh * 0.55, 8, Math.max(8, H - bh - 8));
+              if (isTopPriority || !overlaps(cxCand, cyCand, bw, bh, 4)) {
+                bx = cxCand;
+                by = cyCand;
+                placedByCandidate = true;
+                break;
+              }
+            }
+            if (!placedByCandidate) continue;
+          } else {
+            bx = clamp(c.cx - bw / 2, 8, Math.max(8, W - bw - 8));
+            by = clamp(c.cy - c.halfH + 8, 8, Math.max(8, H - bh - 8));
+          }
         } else {
-          // unit_hull / discovery_triad: skip tiny off-scale hulls (< 56px screen width) unless active; place badge on top rim with truncation.
+          // unit_hull / discovery_triad: skip tiny off-scale hulls (< 56px screen width) unless active; place badge straddling organic rim crest.
           const isUnitActive = Boolean(badge && badge.priority >= 85);
           if (!isUnitActive && c.halfW * 2 < 56) continue;
           const isDiscovery = Boolean(badge && badge.kind === 'discovery_triad');
@@ -450,13 +526,27 @@
             tw = this._measureText(ctx, displayText, font);
             bw = tw + 14;
           }
-          bx = clamp(c.cx - bw / 2, 8, Math.max(8, W - bw - 8));
-          by = clamp(c.cy - c.halfH - bh * 0.45, 8, Math.max(8, H - bh - 8));
+          if (c.crestX != null && c.pts) {
+            const cands = Array.isArray(c.crestCandidates) && c.crestCandidates.length ? c.crestCandidates : [[c.crestX, c.crestY]];
+            for (let ci = 0; ci < cands.length; ci++) {
+              const cxCand = clamp(cands[ci][0] - bw / 2, 8, Math.max(8, W - bw - 8));
+              const cyCand = clamp(cands[ci][1] - bh * 0.55, 8, Math.max(8, H - bh - 8));
+              if (isTopPriority || !overlaps(cxCand, cyCand, bw, bh, 4)) {
+                bx = cxCand;
+                by = cyCand;
+                placedByCandidate = true;
+                break;
+              }
+            }
+            if (!placedByCandidate) continue;
+          } else {
+            bx = clamp(c.cx - bw / 2, 8, Math.max(8, W - bw - 8));
+            by = clamp(c.cy - c.halfH - bh * 0.45, 8, Math.max(8, H - bh - 8));
+          }
         }
 
         const isDiscoveryBadge = Boolean(badge && badge.kind === 'discovery_triad');
-        const isTopPriority = Boolean(badge && badge.priority >= 90 && i === 0);
-        if ((kind === 'unit_hull' || kind === 'tension_cluster' || isDiscoveryBadge) && !isTopPriority && overlaps(bx, by, bw, bh, 4)) continue;
+        if (!placedByCandidate && (kind === 'unit_hull' || kind === 'unit_supernode' || kind === 'tension_cluster' || isDiscoveryBadge) && !isTopPriority && overlaps(bx, by, bw, bh, 4)) continue;
         const strokeBorder = c.strokeRgba && c.strokeRgba[3] > 0.05 ? cssColor(c.strokeRgba, Math.min(0.85, c.strokeRgba[3] + 0.25)) : borderFallback;
         const alpha = badge && badge.alpha != null ? badge.alpha : (kind === 'ring_guide' ? 0.85 : 0.92);
         this._drawPillBadge(ctx, displayText, bx, by, font, bg, fg, strokeBorder, alpha);
@@ -468,7 +558,7 @@
       for (let i = 0; i < badges.length; i++) {
         const b = badges[i];
         if (!b) continue;
-        if (b.contourId && renderedContourIds.has(b.contourId)) continue;
+        if (b.contourId && (renderedContourIds.has(b.contourId) || knownContourIds.has(b.contourId))) continue;
         const label = b.title || b.label || b.text || '';
         if (!label) continue;
         const sub = b.subtext || b.subtitle || b.sublabel || '';

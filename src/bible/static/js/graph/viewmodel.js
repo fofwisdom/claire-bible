@@ -28,6 +28,177 @@
     return raw.replace(/\{(\w+)\}/g, (_, k) => (vars[k] != null ? String(vars[k]) : ''));
   }
 
+  // Build deterministic MST constellation preview inside a collapsed unit_supernode (strict HD12 entity-type colors).
+  function buildSupernodeConstellation(model, intel, visMembers, anchorIdx) {
+    const K = clamp(Math.round(3 + Math.sqrt(visMembers.length)), 4, 9);
+    const imp = intel && intel.importance ? intel.importance : null;
+    const ranked = visMembers.filter((idx) => idx !== anchorIdx);
+    ranked.sort((a, b) => {
+      const ia = imp ? imp[a] : 0;
+      const ib = imp ? imp[b] : 0;
+      if (Math.abs(ib - ia) > 1e-6) return ib - ia;
+      const da = model.nodes[a].degree || 0;
+      const db = model.nodes[b].degree || 0;
+      if (db !== da) return db - da;
+      return hash32(model.nodes[a].id, 41) - hash32(model.nodes[b].id, 41);
+    });
+
+    const chosen = [anchorIdx];
+    for (let i = 0; i < ranked.length && chosen.length < K; i++) chosen.push(ranked[i]);
+
+    // Extract real world coords if available and well-spread; else deterministic golden-angle scatter.
+    const sc = intel && intel.serverLayoutCoords && intel.serverLayoutCoords.valid ? intel.serverLayoutCoords : null;
+    const rawPts = [];
+    let validCoords = 0;
+    for (let i = 0; i < chosen.length; i++) {
+      const idx = chosen[i];
+      const nd = model.nodes[idx];
+      let wx = NaN;
+      let wy = NaN;
+      if (sc && sc.valid[idx] && Number.isFinite(sc.x[idx]) && Number.isFinite(sc.y[idx])) {
+        wx = sc.x[idx];
+        wy = sc.y[idx];
+      } else if (Number.isFinite(nd.homeX) && Number.isFinite(nd.homeY)) {
+        wx = nd.homeX;
+        wy = nd.homeY;
+      } else if (Number.isFinite(nd.x) && Number.isFinite(nd.y)) {
+        wx = nd.x;
+        wy = nd.y;
+      }
+      if (Number.isFinite(wx) && Number.isFinite(wy)) {
+        rawPts.push([wx, wy]);
+        validCoords++;
+      } else {
+        rawPts.push([NaN, NaN]);
+      }
+    }
+
+    const pos = new Array(chosen.length);
+    let usedReal = false;
+    if (validCoords === chosen.length && chosen.length >= 2) {
+      let cx = 0;
+      let cy = 0;
+      for (let i = 0; i < rawPts.length; i++) {
+        cx += rawPts[i][0];
+        cy += rawPts[i][1];
+      }
+      cx /= rawPts.length;
+      cy /= rawPts.length;
+      let maxR = 0;
+      for (let i = 0; i < rawPts.length; i++) {
+        const d = Math.hypot(rawPts[i][0] - cx, rawPts[i][1] - cy);
+        if (d > maxR) maxR = d;
+      }
+      if (maxR > 1e-3) {
+        usedReal = true;
+        const scale = 0.72 / maxR;
+        for (let i = 0; i < rawPts.length; i++) {
+          pos[i] = [(rawPts[i][0] - cx) * scale, (rawPts[i][1] - cy) * scale];
+        }
+      }
+    }
+
+    const minSep = usedReal ? 0.24 : 0.26;
+    if (!usedReal) {
+      const goldenAngle = 2.399963229728653;
+      const baseTheta = (hash32(model.nodes[anchorIdx].id, 17) % 628) / 100;
+      pos[0] = [0, 0];
+      for (let i = 1; i < chosen.length; i++) {
+        const ang = baseTheta + i * goldenAngle;
+        const rad = clamp(0.28 + 0.42 * Math.sqrt(i / Math.max(1, chosen.length - 1)), 0.26, 0.72);
+        pos[i] = [Math.cos(ang) * rad, Math.sin(ang) * rad];
+      }
+    }
+
+    // Light deterministic overlap separation inside normalized disk [-0.72, 0.72].
+    for (let pass = 0; pass < 8; pass++) {
+      for (let i = 0; i < pos.length; i++) {
+        for (let j = i + 1; j < pos.length; j++) {
+          let dx = pos[j][0] - pos[i][0];
+          let dy = pos[j][1] - pos[i][1];
+          let d = Math.hypot(dx, dy);
+          if (d >= minSep) continue;
+          if (d < 1e-4) {
+            const a = ((i + 1) * 1.618 + j) % 6.283;
+            dx = Math.cos(a);
+            dy = Math.sin(a);
+            d = 1;
+          }
+          const push = (minSep - d) * 0.5;
+          const nx = dx / d;
+          const ny = dy / d;
+          pos[i][0] -= nx * push;
+          pos[i][1] -= ny * push;
+          pos[j][0] += nx * push;
+          pos[j][1] += ny * push;
+        }
+      }
+      for (let i = 0; i < pos.length; i++) {
+        const r = Math.hypot(pos[i][0], pos[i][1]);
+        if (r > 0.72) {
+          pos[i][0] *= 0.72 / r;
+          pos[i][1] *= 0.72 / r;
+        }
+      }
+    }
+
+    const previewDots = chosen.map((idx, slot) => {
+      const nx = pos[slot][0];
+      const ny = pos[slot][1];
+      return {
+        nx,
+        ny,
+        ang: Math.atan2(ny, nx),
+        rFrac: Math.hypot(nx, ny),
+        colorRgba: colorForType(model.nodes[idx].group),
+        isAnchor: idx === anchorIdx,
+      };
+    });
+
+    // Prim's MST constellation edges over the K stars (weight * 0.35 if real intra-unit edge exists).
+    const previewEdges = [];
+    const nStars = chosen.length;
+    if (nStars >= 2) {
+      const inTree = new Uint8Array(nStars);
+      const minW = new Float64Array(nStars).fill(Infinity);
+      const parent = new Int32Array(nStars).fill(-1);
+      const isRealLink = new Uint8Array(nStars);
+      minW[0] = 0;
+      const hasEdge = (aIdx, bIdx) => {
+        const pk = aIdx < bIdx ? (aIdx + ':' + bIdx) : (bIdx + ':' + aIdx);
+        return model.pairEdges && model.pairEdges.has(pk);
+      };
+      for (let iter = 0; iter < nStars; iter++) {
+        let u = -1;
+        let best = Infinity;
+        for (let i = 0; i < nStars; i++) {
+          if (!inTree[i] && minW[i] < best) {
+            best = minW[i];
+            u = i;
+          }
+        }
+        if (u < 0) break;
+        inTree[u] = 1;
+        if (parent[u] >= 0) {
+          previewEdges.push([parent[u], u, Boolean(isRealLink[u])]);
+        }
+        for (let v = 0; v < nStars; v++) {
+          if (inTree[v]) continue;
+          const d = Math.hypot(pos[v][0] - pos[u][0], pos[v][1] - pos[u][1]);
+          const real = hasEdge(chosen[u], chosen[v]);
+          const w = real ? d * 0.35 : d;
+          if (w < minW[v]) {
+            minW[v] = w;
+            parent[v] = u;
+            isRealLink[v] = real ? 1 : 0;
+          }
+        }
+      }
+    }
+
+    return { previewDots, previewEdges };
+  }
+
   function contradictionGroupTitle(model, grp) {
     if (grp && Array.isArray(grp.assertions) && grp.assertions.length) {
       const a = grp.assertions[0];
@@ -56,11 +227,16 @@
     return Object.assign(
       {
         lens: 'map',
+        mapViewMode: 'atlas',
+        expandedUnitIds: [],
+        fitExpandedUnitId: null,
+        allowMetaFit: false,
         strengthTier: 'balanced',
         minDeg: 0,
         showInferred: true,
         inferredOrigin: 'all',
         relFilter: null,
+        hasRelFilter: false,
         activeDoc: null,
         searchQuery: '',
         searchMatchIds: null,
@@ -100,6 +276,21 @@
   function normalizeState(raw) {
     const s = createDefaultState(raw);
     if (!LENSES.includes(s.lens)) s.lens = 'map';
+    s.mapViewMode = s.mapViewMode === 'meta' ? 'meta' : 'atlas';
+    if (Array.isArray(s.expandedUnitIds)) {
+      const seenU = new Set();
+      const cleaned = [];
+      for (let i = 0; i < s.expandedUnitIds.length && cleaned.length < 2; i++) {
+        const uid = Number(s.expandedUnitIds[i]);
+        if (Number.isFinite(uid) && !seenU.has(uid)) {
+          seenU.add(uid);
+          cleaned.push(uid);
+        }
+      }
+      s.expandedUnitIds = cleaned;
+    } else {
+      s.expandedUnitIds = [];
+    }
     if (s.strengthTier !== 'all' && s.strengthTier !== 'balanced' && s.strengthTier !== 'core') s.strengthTier = 'balanced';
     s.minDeg = Math.max(0, Number(s.minDeg) || 0);
     s.focusPage = Math.max(0, s.focusPage | 0);
@@ -264,6 +455,8 @@
       layerKey: node.layerKey,
       isRemote: node.isRemote,
       isRemoteAnchor: node.isRemoteAnchor,
+      isSupernodeAnchor: false,
+      supernodeUnitId: null,
       unitId: !node.isRemote && intel && intel.nodeToUnit ? intel.nodeToUnit[idx] : -1,
       pass: 0,
       themeBg: theme.bg,
@@ -292,6 +485,8 @@
       isContradiction: Boolean(edge.contradictionGroupId),
       isBridge: edge.isBridge,
       isRemoteEdge: edge.isRemoteEdge,
+      isUnitMetaBridge: false,
+      metaBridge: null,
       layerZ: edge.layerZ,
       pass: 0,
     };
@@ -305,6 +500,7 @@
     const contours = [];
     const badges = [];
     const planes25D = [];
+    const virtualEdges = [];
 
     const elevationMode = Boolean(state.elevationMode && model.bridges.length > 0);
     const layerVis = state.layerVisibility || {};
@@ -389,6 +585,326 @@
     const tier = state.strengthTier;
     const isLargeCore = n >= 200 && tier === 'core';
     const pairStats = intel && intel.strength ? intel.strength.pairStats : null;
+
+    // Option 3: Collapsed Thought-Unit Meta-Graph + In-Place Local Expansion.
+    const macroUnitsList = (intel && Array.isArray(intel.units))
+      ? intel.units.filter((u) => u.isMacro && u.anchorIdx >= 0)
+      : [];
+    const isMetaMode = Boolean(
+      state.mapViewMode === 'meta' &&
+      !hasSearch &&
+      !hasActiveDoc &&
+      !state.relFilter &&
+      !state.hasRelFilter &&
+      macroUnitsList.length > 0
+    );
+    const collapsedAnchorPos = isMetaMode ? {} : null;
+    const activeAnchorByUnit = isMetaMode ? new Map() : null;
+    const effectiveExpanded = new Set();
+    let collapsedRemainderCount = 0;
+    let metaBridgeCount = 0;
+    const metaAnchorIds = [];
+    let fitExpandedIds = [];
+
+    if (isMetaMode) {
+      const macroUnitIdSet = new Set(macroUnitsList.map((u) => u.id));
+      const macroAnchorSet = new Set(macroUnitsList.map((u) => u.anchorIdx));
+      for (let i = 0; i < state.expandedUnitIds.length; i++) {
+        if (macroUnitIdSet.has(state.expandedUnitIds[i])) effectiveExpanded.add(state.expandedUnitIds[i]);
+      }
+      const autoExpandNode = (idx) => {
+        if (idx < 0 || !intel.nodeToUnit) return;
+        const uid = intel.nodeToUnit[idx];
+        if (macroUnitIdSet.has(uid)) effectiveExpanded.add(uid);
+      };
+      for (const idx of trailInfo.nodeStep.keys()) autoExpandNode(idx);
+      if (deeplinkIdx >= 0) autoExpandNode(deeplinkIdx);
+      if (selectedIdx >= 0 && !macroAnchorSet.has(selectedIdx)) autoExpandNode(selectedIdx);
+      if (elevationMode && Array.isArray(model.bridges)) {
+        for (let bi = 0; bi < model.bridges.length; bi++) {
+          const br = model.bridges[bi];
+          if (br.sourceIdx != null && br.sourceIdx >= 0 && br.sourceIdx < n) autoExpandNode(br.sourceIdx);
+          if (br.targetIdx != null && br.targetIdx >= 0 && br.targetIdx < n) autoExpandNode(br.targetIdx);
+        }
+      }
+
+      const memberInMacro = new Uint8Array(n);
+      const expandedMemberSet = new Set();
+      for (let u = 0; u < macroUnitsList.length; u++) {
+        const unit = macroUnitsList[u];
+        const visMembers = unit.members.filter((idx) => visiblePrimary[idx]);
+        if (!visMembers.length) continue;
+        for (let m = 0; m < visMembers.length; m++) memberInMacro[visMembers[m]] = 1;
+        const isExpanded = effectiveExpanded.has(unit.id);
+        let ux = unit.cx || 0;
+        let uy = unit.cy || 0;
+        if (ux === 0 && uy === 0 && intel.serverLayoutCoords && intel.serverLayoutCoords.valid) {
+          const sc = intel.serverLayoutCoords;
+          let sx = 0;
+          let sy = 0;
+          let cnt = 0;
+          for (let m = 0; m < visMembers.length; m++) {
+            const mIdx = visMembers[m];
+            if (sc.valid[mIdx]) {
+              sx += sc.x[mIdx];
+              sy += sc.y[mIdx];
+              cnt++;
+            }
+          }
+          if (cnt > 0) {
+            ux = sx / cnt;
+            uy = sy / cnt;
+          }
+        }
+        const activeAnchorIdx = visiblePrimary[unit.anchorIdx] ? unit.anchorIdx : visMembers[0];
+        activeAnchorByUnit.set(unit.id, activeAnchorIdx);
+
+        if (!isExpanded) {
+          const aIdx = activeAnchorIdx;
+          collapsedAnchorPos[aIdx] = [ux, uy];
+          metaAnchorIds.push(model.nodes[aIdx].id);
+          const spec = nodeSpecs[aIdx];
+          spec.visible = true;
+          spec.alpha = 1;
+          spec.radius = clamp(9 + Math.sqrt(visMembers.length) * 1.15, 10, 18);
+          spec.shape = SHAPE_SQUARE;
+          spec.ring = {
+            radiusOffset: 4,
+            width: 1.5,
+            colorRgba: theme.hullStrokeActive,
+            alpha: 0.72,
+            dashPeriod: 0,
+            isTensionDouble: false,
+            gapPx: 0,
+          };
+          spec.pass = 1;
+          spec.isSupernodeAnchor = true;
+          spec.supernodeUnitId = unit.id;
+          spec.labelPriority = 0;
+          spec.trailIndex = trailInfo.nodeStep.get(aIdx) || 0;
+
+          // Build deterministic MST constellation preview inside the orb (strict HD12: entity type colors only).
+          const { previewDots, previewEdges } = buildSupernodeConstellation(model, intel, visMembers, aIdx);
+
+          const orbR = clamp(56 + Math.sqrt(visMembers.length) * 20, 68, 165);
+          const cid = 'unit_super_' + unit.id;
+          const subtext = typeof state.unitSubtextFn === 'function'
+            ? state.unitSubtextFn(visMembers.length)
+            : lbl(state, 'unitsMembers', '{count} entities', { count: visMembers.length });
+          const badge = {
+            id: 'badge_' + cid,
+            contourId: cid,
+            kind: 'unit_supernode',
+            text: unit.label,
+            subtext,
+            unitId: unit.id,
+            previewDots,
+            previewEdges,
+            priority: 92 - u,
+          };
+          contours.push({
+            id: cid,
+            kind: 'unit_supernode',
+            unitId: unit.id,
+            space: 'world',
+            memberIdxs: null,
+            padPx: 0,
+            wx: ux,
+            wy: uy,
+            halfW: orbR,
+            halfH: orbR,
+            wz: 0,
+            cornerR: orbR,
+            strokeWidth: 1.4,
+            dashPeriod: 0,
+            angleRad: 0,
+            fillRgba: theme.hullFill,
+            strokeRgba: theme.hullStroke,
+            pass: 0,
+            badge,
+          });
+          badges.push(badge);
+        } else {
+          metaAnchorIds.push(model.nodes[visiblePrimary[unit.anchorIdx] ? unit.anchorIdx : visMembers[0]].id);
+          const isFitTarget = state.fitExpandedUnitId != null && Number(state.fitExpandedUnitId) === unit.id;
+          for (let m = 0; m < visMembers.length; m++) {
+            const idx = visMembers[m];
+            expandedMemberSet.add(idx);
+            if (isFitTarget) fitExpandedIds.push(model.nodes[idx].id);
+            const spec = nodeSpecs[idx];
+            const node = model.nodes[idx];
+            spec.visible = true;
+            const imp = intel && intel.importance ? intel.importance[idx] : 0;
+            const isHub = Boolean(intel && intel.isUnitHub && intel.isUnitHub[idx]);
+            const isBridge = Boolean(intel && intel.isBridgeNode && intel.isBridgeNode[idx]);
+            const isTrail = trailInfo.nodeStep.has(idx);
+            const isSelected = idx === selectedIdx;
+            const isHovered = idx === hoveredIdx;
+            spec.trailIndex = isTrail ? trailInfo.nodeStep.get(idx) : 0;
+            spec.alpha = 0.96;
+            spec.pass = isSelected || isHovered || isTrail ? 1 : 0;
+            if (isTrail) {
+              spec.ring = { radiusOffset: 4.5, width: 2.4, colorRgba: theme.accent, alpha: 0.98, dashPeriod: 0, isTensionDouble: false, gapPx: 0 };
+            } else if (node.hasContradiction && (isSelected || isHovered)) {
+              spec.ring = { radiusOffset: 3.5, width: 1.7, colorRgba: theme.tensionRing, alpha: 0.88, dashPeriod: 5, isTensionDouble: true, gapPx: 2.5 };
+            } else if (isSelected || isHovered) {
+              spec.ring = { radiusOffset: 3.5, width: 2.2, colorRgba: theme.fg, alpha: 0.92, dashPeriod: 0, isTensionDouble: false, gapPx: 0 };
+            } else if (isBridge) {
+              spec.ring = { radiusOffset: 2.5, width: 1.2, colorRgba: theme.hullStrokeActive, alpha: 0.52, dashPeriod: 0, isTensionDouble: false, gapPx: 0 };
+            }
+            let prio = imp * 50 + (isHub ? 35 : 0) + (isBridge ? 18 : 0);
+            if (isSelected || isHovered) prio = 100;
+            else if (isTrail) prio = 95;
+            spec.labelPriority = prio;
+            spec.labelFontSize = Math.max(12, Math.round(12 + (isHub ? 2 : 0) + (isSelected || isHovered ? 1 : 0)));
+            spec.labelBold = Boolean(isHub || isSelected || isHovered || isTrail);
+            spec.labelMaxLines = isSelected || isHovered ? 2 : 1;
+          }
+
+          if (state.showUnitContours && visMembers.length >= 2) {
+            const fillFade = 1 - smoothstep((state.zoomScale - 0.7) / 0.45) * 0.65;
+            const cid = 'unit_hull_' + unit.id;
+            const subtext = typeof state.unitSubtextFn === 'function'
+              ? state.unitSubtextFn(visMembers.length)
+              : lbl(state, 'unitsMembers', '{count} entities', { count: visMembers.length });
+            const badge = {
+              id: 'badge_' + cid,
+              contourId: cid,
+              kind: 'unit_title',
+              text: unit.label,
+              subtext,
+              unitId: unit.id,
+              priority: 90,
+            };
+            contours.push({
+              id: cid,
+              kind: 'unit_hull',
+              organic: true,
+              unitId: unit.id,
+              space: 'world',
+              memberIdxs: visMembers,
+              padWorld: 26,
+              padPx: 26,
+              wx: ux,
+              wy: uy,
+              halfW: unit.rx || 0,
+              halfH: unit.ry || 0,
+              wz: 0,
+              cornerR: 28,
+              strokeWidth: 1.8,
+              dashPeriod: 0,
+              angleRad: 0,
+              fillRgba: [theme.hullFillActive[0], theme.hullFillActive[1], theme.hullFillActive[2], theme.hullFillActive[3] * fillFade],
+              strokeRgba: theme.hullStrokeActive,
+              pass: 0,
+              badge,
+            });
+            badges.push(badge);
+          }
+        }
+      }
+
+      for (let i = 0; i < n; i++) {
+        if (visiblePrimary[i] && !memberInMacro[i]) collapsedRemainderCount++;
+      }
+
+      // Render intra-unit edges for expanded units only.
+      if (expandedMemberSet.size > 0) {
+        const expandedUnitEdgeCounts = new Map();
+        for (let eIdx = 0; eIdx < model.edges.length; eIdx++) {
+          const e = model.edges[eIdx];
+          if (e.isBridge || e.isRemoteEdge) continue;
+          if (!expandedMemberSet.has(e.fromIdx) || !expandedMemberSet.has(e.toIdx)) continue;
+          const uFrom = intel.nodeToUnit[e.fromIdx];
+          if (uFrom !== intel.nodeToUnit[e.toIdx]) continue;
+          expandedUnitEdgeCounts.set(uFrom, (expandedUnitEdgeCounts.get(uFrom) || 0) + 1);
+        }
+        for (let eIdx = 0; eIdx < model.edges.length; eIdx++) {
+          const e = model.edges[eIdx];
+          if (e.isBridge || e.isRemoteEdge) continue;
+          if (!expandedMemberSet.has(e.fromIdx) || !expandedMemberSet.has(e.toIdx)) continue;
+          const uFrom = intel.nodeToUnit[e.fromIdx];
+          if (uFrom !== intel.nodeToUnit[e.toIdx]) continue;
+          if (!edgeMatchesInferredAndRelFilter(e, state)) continue;
+          const stat = pairStats ? pairStats.get(e.pairKey) : null;
+          const isTrailEdge = trailInfo.edgeSteps.has(e.id) || trailInfo.pairSteps.has(e.pairKey);
+          const touchesFocus = highlightIdx >= 0 && (e.fromIdx === highlightIdx || e.toIdx === highlightIdx);
+          const unitEdgeTotal = expandedUnitEdgeCounts.get(uFrom) || 0;
+          if (!isTrailEdge && !touchesFocus && unitEdgeTotal > 40) {
+            if (tier === 'core' && stat && !stat.inCore) continue;
+            if (tier === 'balanced' && stat && !stat.inBalanced) continue;
+          }
+          const spec = edgeSpecs[eIdx];
+          spec.visible = true;
+          const w = stat ? stat.weight : 1;
+          const normW = clamp(Math.log1p(w) / Math.log1p(12), 0, 1);
+          const cFromTint = mixColor(colorForType(model.nodes[e.fromIdx].group), theme.edgeBase, 0.55);
+          const cToTint = mixColor(colorForType(model.nodes[e.toIdx].group), theme.edgeBase, 0.55);
+          if (isTrailEdge) {
+            spec.width = clamp(2.2 + normW * 1.0, 2.2, 3.2);
+            spec.c0Rgba = theme.accent;
+            spec.c1Rgba = theme.accent;
+            spec.alpha = 0.96;
+            spec.pass = 1;
+            spec.flowPacket = !state.reducedMotion;
+            spec.predicateLabel = e.label || '';
+          } else if (touchesFocus) {
+            spec.width = clamp(1.9 + normW * 0.9, 1.9, 2.8);
+            spec.c0Rgba = colorForType(model.nodes[e.fromIdx].group);
+            spec.c1Rgba = colorForType(model.nodes[e.toIdx].group);
+            spec.alpha = 0.9;
+            spec.pass = 1;
+            spec.predicateLabel = e.label || '';
+          } else {
+            spec.width = clamp(0.95 + normW * 0.75, 0.95, 1.7);
+            spec.alpha = e.inferred ? 0.24 : clamp(0.20 + normW * 0.16, 0.20, 0.36);
+            spec.c0Rgba = e.inferred ? theme.edgeInferred : cFromTint;
+            spec.c1Rgba = e.inferred ? theme.edgeInferred : cToTint;
+          }
+        }
+      }
+
+      // Render thick curved cross-unit meta-bridges (up to 12).
+      const metaBridges = Array.isArray(intel.unitMetaBridges) ? intel.unitMetaBridges.slice(0, 12) : [];
+      for (let k = 0; k < metaBridges.length; k++) {
+        const mb = metaBridges[k];
+        const aIdx = activeAnchorByUnit.has(mb.unitA) ? activeAnchorByUnit.get(mb.unitA) : mb.anchorAIdx;
+        const bIdx = activeAnchorByUnit.has(mb.unitB) ? activeAnchorByUnit.get(mb.unitB) : mb.anchorBIdx;
+        if (!nodeSpecs[aIdx] || !nodeSpecs[bIdx]) continue;
+        if (!nodeSpecs[aIdx].visible || !nodeSpecs[bIdx].visible) continue;
+        const touchesExpanded = effectiveExpanded.has(mb.unitA) || effectiveExpanded.has(mb.unitB);
+        const sign = hashSigned(mb.id, 61) >= 0 ? 1 : -1;
+        const c0 = mixColor(colorForType(model.nodes[aIdx].group), theme.edgeBase, 0.35);
+        const c1 = mixColor(colorForType(model.nodes[bIdx].group), theme.edgeBase, 0.35);
+        const countText = lbl(state, 'bridgeCount', '{count} links', { count: mb.edgeCount });
+        virtualEdges.push({
+          idx: -100 - k,
+          id: mb.id,
+          fromIdx: aIdx,
+          toIdx: bIdx,
+          visible: true,
+          width: clamp(2.0 + Math.log1p(mb.edgeCount) * 1.45, 2.2, 6.2),
+          alpha: touchesExpanded ? 0.84 : 0.46,
+          c0Rgba: c0,
+          c1Rgba: c1,
+          dashOn: 0,
+          dashGap: 0,
+          curveOffsetPx: sign * clamp(28 + Math.log1p(mb.edgeCount) * 8, 26, 48),
+          arrow: false,
+          flowPacket: !state.reducedMotion && k < 6,
+          predicateLabel: mb.topPredicate ? (mb.topPredicate + ' \u00B7 ' + countText) : countText,
+          isVirtualGap: false,
+          isContradiction: false,
+          isBridge: false,
+          isRemoteEdge: false,
+          isUnitMetaBridge: true,
+          metaBridge: mb,
+          layerZ: 0,
+          pass: touchesExpanded ? 1 : 0,
+        });
+        metaBridgeCount++;
+      }
+    } else {
     for (let i = 0; i < n; i++) {
       if (!visiblePrimary[i]) continue;
       const spec = nodeSpecs[i];
@@ -606,13 +1122,16 @@
         contours.push({
           id: cid,
           kind: 'unit_hull',
+          organic: true,
+          unitId: unit.id,
           space: 'world',
           memberIdxs: visMembers,
+          padWorld: 24,
           padPx: 26,
           wx: unit.cx || 0,
           wy: unit.cy || 0,
-          halfW: unit.rx || 80,
-          halfH: unit.ry || 80,
+          halfW: unit.rx || 0,
+          halfH: unit.ry || 0,
           wz: 0,
           cornerR: 28,
           strokeWidth: isUnitActive ? 1.8 : 1.2,
@@ -637,13 +1156,15 @@
           contours.push({
             id: cid,
             kind: 'unit_hull',
+            organic: true,
             space: 'world',
             memberIdxs: visMembers,
+            padWorld: 16,
             padPx: 16,
             wx: 0,
             wy: 0,
-            halfW: 50,
-            halfH: 50,
+            halfW: 0,
+            halfH: 0,
             wz: 0,
             cornerR: 18,
             strokeWidth: 1.0,
@@ -658,19 +1179,23 @@
       }
     }
 
+    }
+
     // Search emphasis Pass-1 neutral backdrop contour (zero cl_ anchor hack).
     const searchMatchIdxs = Array.from(searchSet).sort((a, b) => a - b);
     if (searchMatchIdxs.length > 0) {
       contours.push({
         id: 'search_backdrop',
         kind: 'search_backdrop',
+        organic: true,
         space: 'world',
         memberIdxs: searchMatchIdxs,
+        padWorld: 28,
         padPx: 30,
         wx: 0,
         wy: 0,
-        halfW: 90,
-        halfH: 90,
+        halfW: 0,
+        halfH: 0,
         wz: 0,
         cornerR: 26,
         strokeWidth: 1.6,
@@ -810,7 +1335,7 @@
       }
     }
 
-    const useMacroFit = macroMemberIds.length >= 4 && macroMemberIds.length < n;
+    const useMacroFit = !isMetaMode && macroMemberIds.length >= 4 && macroMemberIds.length < n;
     const cameraHint = searchMatchIdxs.length
       ? {
           action: 'fit',
@@ -818,28 +1343,42 @@
           padding: 60,
           maxZoom: 1.8,
         }
-      : (useMacroFit
+      : (isMetaMode && fitExpandedIds.length
         ? {
             action: 'fit',
-            targetIds: macroMemberIds,
-            padding: 48,
-            maxZoom: 1.0,
-            animation: false,
-            keepCameraUnset: true,
+            targetIds: fitExpandedIds,
+            padding: 68,
+            maxZoom: 1.35,
           }
-        : {
-            action: 'none',
-            targetIds: [],
-            padding: 60,
-            maxZoom: 1.8,
-          });
+        : (isMetaMode && state.allowMetaFit && metaAnchorIds.length
+          ? {
+              action: 'fit',
+              targetIds: metaAnchorIds,
+              padding: 200,
+              maxZoom: 0.92,
+            }
+          : (useMacroFit
+            ? {
+                action: 'fit',
+                targetIds: macroMemberIds,
+                padding: 48,
+                maxZoom: 1.0,
+                animation: false,
+                keepCameraUnset: true,
+              }
+            : {
+                action: 'none',
+                targetIds: [],
+                padding: 60,
+                maxZoom: 1.8,
+              })));
 
     return {
       elevationMode,
       contours,
       badges,
       planes25D,
-      virtualEdges: [],
+      virtualEdges,
       hiddenByFilter,
       layoutSpec: {
         strategy: 'map',
@@ -848,6 +1387,7 @@
           searchMatchIdxs,
           portalEnabled: elevationMode,
           layerVisibility: layerVis,
+          collapsedAnchorPos,
         },
       },
       cameraHint,
@@ -858,6 +1398,19 @@
         trailInfo,
         searchCount: searchMatchIdxs.length,
         activeUnits: intel && intel.units ? intel.units.filter((u) => u.isMacro).length : 0,
+        metaSummary: isMetaMode
+          ? {
+              mapViewMode: 'meta',
+              expandedUnitIds: Array.from(effectiveExpanded),
+              collapsedRemainderCount,
+              metaBridgeCount,
+            }
+          : {
+              mapViewMode: 'atlas',
+              expandedUnitIds: [],
+              collapsedRemainderCount: 0,
+              metaBridgeCount: 0,
+            },
       },
     };
   }
@@ -1575,13 +2128,15 @@
       contours.push({
         id: cid,
         kind: 'tension_cluster',
+        organic: true,
         space: 'world',
         memberIdxs: grp.nodeIdxs.slice(),
+        padWorld: 30,
         padPx: 36,
         wx: 0,
         wy: 0,
-        halfW: 110,
-        halfH: 90,
+        halfW: 0,
+        halfH: 0,
         wz: 0,
         cornerR: 24,
         strokeWidth: 1.6,
@@ -1738,13 +2293,15 @@
       contours.push({
         id: cid,
         kind: 'unit_hull',
+        organic: true,
         space: 'world',
         memberIdxs: groupMembers,
+        padWorld: 26,
         padPx: 26,
         wx: 0,
         wy: 0,
-        halfW: 110,
-        halfH: 72,
+        halfW: 0,
+        halfH: 0,
         wz: 0,
         cornerR: 22,
         strokeWidth: 1.1,

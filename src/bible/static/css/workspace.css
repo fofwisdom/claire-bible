@@ -855,6 +855,20 @@
 }
 .gt-lens-btn[aria-selected="true"] .gt-lens-badge{background:rgba(255,255,255,.22);color:#fff}
 
+#mapmodebar{
+  display:inline-flex;align-items:center;gap:2px;padding:2px;
+  background:var(--card-bg);border:1px solid var(--border);border-radius:8px;
+}
+#mapmodebar[hidden]{display:none}
+.gt-mapmode-btn{
+  height:24px;padding:0 9px;border:1px solid transparent;border-radius:6px;
+  background:transparent;color:var(--muted);font-size:11.5px;font-weight:600;cursor:pointer;white-space:nowrap;
+}
+.gt-mapmode-btn:hover{background:var(--hover);color:var(--fg)}
+.gt-mapmode-btn[aria-pressed="true"]{
+  background:var(--active);color:var(--accent);border-color:var(--accent);
+}
+
 #strengthbar{
   display:inline-flex;align-items:center;gap:2px;padding:2px;
   background:var(--card-bg);border:1px solid var(--border);border-radius:8px;
@@ -990,16 +1004,18 @@
 
 @media (forced-colors: active){
   .gt-lens-btn[aria-selected="true"],
+  .gt-mapmode-btn[aria-pressed="true"],
   .gt-strength-btn[aria-pressed="true"],
   .gt-bridge-tab.active,
   .gt-trail-btn.pri{outline:2px solid Highlight;border-color:Highlight}
-  #lensbar,#strengthbar,#trailbar,.gt-card,.gt-tension-card,.gt-discovery-card{border:1px solid CanvasText}
+  #lensbar,#mapmodebar,#strengthbar,#trailbar,.gt-card,.gt-tension-card,.gt-discovery-card{border:1px solid CanvasText}
 }
 
 @media (max-width:720px){
   #gt-toolbar{padding:4px 8px;gap:5px}
   #lensbar{max-width:100%;flex-wrap:wrap;overflow-x:visible}
   .gt-lens-btn{padding:0 8px;font-size:11.5px;height:25px}
+  #mapmodebar{max-width:100%;overflow-x:auto}
   #strengthbar{max-width:100%;overflow-x:auto}
   #trailbar{left:8px;right:8px;bottom:64px;flex-wrap:wrap;gap:6px}
   #trailbar.is-empty{max-width:calc(100% - 116px)}

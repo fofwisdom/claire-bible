@@ -1,6 +1,6 @@
 # 그래프 엔진 구현 정본 (Graph Engine Implementation Reference)
 
-기준 커밋: `00d13be9` 작업 트리 (2026-12-19 5-렌즈 선언적 `SceneSpec` 엔진·3-파이프라인 WebGPU SDF/Canvas2D 패리티·3계층 서버 증분 캐시·읽기 전용 코사인·사고 사슬 반영; 처음 작성 `99f98e3`, 2026-10-31) · 대상 독자: 지식 그래프 화면과 백엔드 그래프 지능 경로를 고치거나 확장하는 에이전트 · 설계 원칙(왜 이렇게 만들었는가): [GRAPH_THOUGHT_CONNECTION_DESIGN.md](../design/GRAPH_THOUGHT_CONNECTION_DESIGN.md), [GRAPH_ENGINE_SHOPIFY_EDITIONS_ADOPTION_DESIGN.md](../design/GRAPH_ENGINE_SHOPIFY_EDITIONS_ADOPTION_DESIGN.md), [DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md](../design/DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md), [CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md](../design/CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md), 페이지 조립과 정적 자산: §10, [GRAPHVIEW_MODULARIZATION_AND_STATIC_ASSET_DESIGN.md](../design/GRAPHVIEW_MODULARIZATION_AND_STATIC_ASSET_DESIGN.md)
+기준 커밋: `00d13be9` 작업 트리 (2026-12-19 5-렌즈 선언적 `SceneSpec` 엔진·3-파이프라인 WebGPU SDF/Canvas2D 패리티·3계층 서버 증분 캐시·읽기 전용 코사인·사고 사슬·`GT-D9` 적응형 메타-그래프 반영; 처음 작성 `99f98e3`, 2026-10-31) · 대상 독자: 지식 그래프 화면과 백엔드 그래프 지능 경로를 고치거나 확장하는 에이전트 · 설계 원칙(왜 이렇게 만들었는가): [GRAPH_THOUGHT_CONNECTION_DESIGN.md](../design/GRAPH_THOUGHT_CONNECTION_DESIGN.md), [GRAPH_ENGINE_SHOPIFY_EDITIONS_ADOPTION_DESIGN.md](../design/GRAPH_ENGINE_SHOPIFY_EDITIONS_ADOPTION_DESIGN.md), [DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md](../design/DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md), [CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md](../design/CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md), 페이지 조립과 정적 자산: §10, [GRAPHVIEW_MODULARIZATION_AND_STATIC_ASSET_DESIGN.md](../design/GRAPHVIEW_MODULARIZATION_AND_STATIC_ASSET_DESIGN.md)
 
 이 문서는 **지금 코드가 무엇을 어디서 어떻게 하는지**를 적는다. 줄 번호는 금방 바뀌므로 파일 경로와 함수·상수 이름을 기준점으로 삼는다. 찾을 때는 `grep -n "<이름>" <파일>`을 쓴다. 각 항목에는 근거를 붙였다.
 
@@ -31,13 +31,13 @@
 | :--- | :--- | :--- |
 | `src/bible/static/js/graph/core.js` | `window.ClaireGraph` 네임스페이스, 수학·이징·베지어·FNV-1a 해시·PRNG, 색/테마 토큰, 이벤트, 2.5D·렌즈·도형 상수 (`DataSet` 없음) | `clamp`, `lerp`, `smoothstep`, `easeChoreo`, `quadBezierPoint`, `quadBezierTangent`, `hash32`, `seededRng`, `TYPE_COLORS`, `resolveThemeTokens`, `Emitter`, `LENSES`, `STRENGTH_TIERS`, `SHAPE_CIRCLE`, `SHAPE_RING`, `SHAPE_SQUARE`, `SHAPE_TENSION_RING` |
 | `src/bible/static/js/graph/model.js` | KB `/graph`, 테마 `/graph`, 레거시 `/graph`, `entity_link` 에고 스타 4종 페이로드를 불변 `GraphModel`로 정규화 (`cl_` 차단, `HD11` `orbitBand` 분류) | `ClaireGraph.Model.normalizeGraphPayload`, `withUpdatedNodeLabel`, `detectSurfaceKind`, `buildPrimaryAdjacency` |
-| `src/bible/static/js/graph/intelligence.js` | DOM/Canvas 무의존 순수 그래프 지능: 복합 `W(u,v)`·Disparity/분위수 백본, 서버 캐시 하이드레이션 또는 클라이언트 가중 Louvain·`P_i`·PageRank, Adamic-Adar + 읽기 전용 코사인 2-hop, 허브 페널티 다중 경로(`k=3`), 5-렌즈 분석, 진입 정책 | `ClaireGraph.Intelligence.analyze`, `computeEdgeStrength`, `detectThoughtUnits`, `computeBridgeIndex`, `computeTwoHopCandidates`, `computeMultiPaths`, `computeContradictionLensData`, `computeDiscoveryLensData`, `resolveInitialViewPolicy` |
-| `src/bible/static/js/graph/viewmodel.js` | 명시적 `GraphViewState` → 선언적 `SceneSpec` 순수 투영 (5-렌즈, 2.5D, 순서 있는 Thought Trail, 비-`cl_` 검색 강조, 3단 우측 패널 데이터, 막다른 클릭 제로 탈출구) | `ClaireGraph.ViewModel.computeScene`, `createDefaultState`, `normalizeState`, `resolveLodTier` |
-| `src/bible/static/js/graph/layout.js` | Unit-First Meta Layout + Intra-Unit Superellipse(`p=2/3` + AABB `relax` → 0.0% 등고선 겹침) + `HD11` 외곽 궤도, 5-렌즈 전략 + 2.5D 격리 포털 전략, 3단계 360ms 안무기 | `ClaireGraph.Layout.LayoutEngine`, `SpatialGrid`, `computeAtlasHomeLayout`, `superellipsePack`, `aabbRelax`, `MapLayoutStrategy`, `FocusLayoutStrategy`, `BridgeLayoutStrategy`, `ContradictionLayoutStrategy`, `DiscoveryLayoutStrategy`, `PortalSubgraphStrategy` |
-| `src/bible/static/js/graph/renderers.js` | 다중 패스 `Frame` 버퍼, 3-파이프라인 WebGPU(WGSL SDF 등고선·해석적 2차 베지어 `sdBezier`·4종 노드) 및 100% 패리티 `Canvas2DRenderer` | `Frame`, `CONTOUR_STRIDE = 16`, `EDGE_STRIDE = 20`, `NODE_STRIDE = 12`, `SHAPE_CIRCLE = 0`, `SHAPE_RING = 1`, `SHAPE_SQUARE = 2`, `SHAPE_TENSION_RING = 3`, `GRAPH_WGSL`, `WebGPURenderer`, `Canvas2DRenderer` |
-| `src/bible/static/js/graph/overlay.js` | 2D 라벨·주석 오버레이: 2.5D 투시 평면·`z` 배지, 최저 밀도 사분면 단위 제목, 렌즈 헤더, 곡선 접선 화살촉, 적응형 다중 줄 AABB 충돌 회피 라벨, 3단계 천문 LOD, 모션 적응 LOD, 사슬 스텝 배지 | `Overlay`, `Overlay.wrapLabel`, `Overlay.quadBezierPoint`, `Overlay.quadBezierTangent`, `Overlay.resolveLodTier` |
-| `src/bible/static/js/graph/engine.js` | 선언적 `SceneSpec` 엔진: 2-캔버스 DOM(`canvas.claire-graph-marks` + `canvas.claire-graph-labels`), 2.5D 투영·5단계 Painter 패스, 곡선/`z=0` 우선 히트 테스트, `fitAvoid`·`coveredWidth`, WebGPU→Canvas2D 폴백 | `Engine`, `DEFAULT_ENGINE_OPTIONS` |
-| `src/bible/static/js/graph/workspace_controller.js` | 워크스페이스 그래프 컨트롤러: 5-렌즈 전환, 강도/차수 필터, 서버 지능 하이드레이션·읽기 전용 코사인 조회, 순서 있는 `Thought Trail`·`?trail=` URL 동기화·`POST /synthesize` 체크아웃, 3단 우측 패널·2.5D 제어 | `ClaireWorkspaceGraph` |
+| `src/bible/static/js/graph/intelligence.js` | DOM/Canvas 무의존 순수 그래프 지능: 복합 `W(u,v)`·Disparity/분위수 백본, 서버 캐시 하이드레이션 또는 클라이언트 가중 Louvain·`P_i`·PageRank, Adamic-Adar + 읽기 전용 코사인 2-hop, 허브 페널티 다중 경로(`k=3`), 매크로 단위 메타 브리지(`unitMetaBridges`), 5-렌즈 분석, 진입 정책(`mapViewMode`) | `ClaireGraph.Intelligence.analyze`, `computeEdgeStrength`, `detectThoughtUnits`, `computeBridgeIndex`, `computeUnitMetaBridges`, `computeTwoHopCandidates`, `computeMultiPaths`, `computeContradictionLensData`, `computeDiscoveryLensData`, `resolveInitialViewPolicy` |
+| `src/bible/static/js/graph/viewmodel.js` | 명시적 `GraphViewState` → 선언적 `SceneSpec` 순수 투영 (5-렌즈, `mapViewMode` 메타-그래프/`unit_supernode` MST 성좌 `previewEdges`/`umeta:` 브리지, `expandedUnitIds` 로컬 펼침, 유기적 `organic` 다각형 등고선 메타데이터, 2.5D, 순서 있는 Thought Trail, 비-`cl_` 검색 강조, 3단 우측 패널 데이터, 막다른 클릭 제로 탈출구) | `ClaireGraph.ViewModel.computeScene`, `createDefaultState`, `normalizeState`, `resolveLodTier` |
+| `src/bible/static/js/graph/layout.js` | Unit-First Meta Layout + Intra-Unit Superellipse(`p=2/3` + AABB `relax` → 0.0% 등고선 겹침) + `HD11` 외곽 궤도, 하이브리드 Bubble-Sets + Marching Squares 유기적 등고선 빌더(귀 자르기 삼각화·점-다각형 판정 포함), 접힌 슈퍼노드 앵커 스냅(`params.collapsedAnchorPos`), 5-렌즈 전략 + 2.5D 격리 포털 전략, 3단계 360ms 안무기 | `ClaireGraph.Layout.LayoutEngine`, `SpatialGrid`, `computeAtlasHomeLayout`, `superellipsePack`, `aabbRelax`, `buildOrganicHull`, `pointInPolygon`, `triangulateEarClip`, `MapLayoutStrategy`, `FocusLayoutStrategy`, `BridgeLayoutStrategy`, `ContradictionLayoutStrategy`, `DiscoveryLayoutStrategy`, `PortalSubgraphStrategy` |
+| `src/bible/static/js/graph/renderers.js` | 다중 패스 `Frame` 버퍼(`hulls[]` 포함), 5-파이프라인 WebGPU(기존 WGSL SDF 등고선·해석적 2차 베지어 `sdBezier`·4종 노드 + 유기적 `hullFillPipeline`/`hullStrokePipeline`) 및 100% 패리티 `Canvas2DRenderer` | `Frame`, `CONTOUR_STRIDE = 16`, `EDGE_STRIDE = 20`, `NODE_STRIDE = 12`, `SHAPE_CIRCLE = 0`, `SHAPE_RING = 1`, `SHAPE_SQUARE = 2`, `SHAPE_TENSION_RING = 3`, `computeSeamlessDash`, `GRAPH_WGSL`, `WebGPURenderer`, `Canvas2DRenderer` |
+| `src/bible/static/js/graph/overlay.js` | 2D 라벨·주석 오버레이: 2.5D 투시 평면·`z` 배지, `unit_supernode` MST 성좌 `previewDots`/`previewEdges` 및 하단 알약 배지, 유기적 상단 능선(`crestX`/`crestY`, 후보 폴백) 단위 제목, 렌즈 헤더, 곡선 접선 화살촉, 적응형 다중 줄 AABB 충돌 회피 라벨, 3단계 천문 LOD, 모션 적응 LOD, 사슬 스텝 배지 | `Overlay`, `Overlay.wrapLabel`, `Overlay.quadBezierPoint`, `Overlay.quadBezierTangent`, `Overlay.resolveLodTier` |
+| `src/bible/static/js/graph/engine.js` | 선언적 `SceneSpec` 엔진: 2-캔버스 DOM(`canvas.claire-graph-marks` + `canvas.claire-graph-labels`), 월드 공간 `_hullCache` 캐시·2D/2.5D 투영, 2.5D 투영·5단계 Painter 패스, 원형 `unit_supernode` 투영·이중 외곽 광휘·포인터 커서, 점-다각형 `_hitContour`, 곡선/`z=0` 우선 히트 테스트, `dblclick` 이벤트(`nodeDblClick`, `unitDblClick`), `fitAvoid`·`coveredWidth`, WebGPU→Canvas2D 폴백 | `Engine`, `DEFAULT_ENGINE_OPTIONS` |
+| `src/bible/static/js/graph/workspace_controller.js` | 워크스페이스 그래프 컨트롤러: 5-렌즈 전환, `#mapmodebar` 메타-그래프/로컬 펼침 제어(`setMapViewMode`, `expandUnitLocal`, `collapseAllUnits`), 강도/차수 필터, 서버 지능 하이드레이션·읽기 전용 코사인 조회, 순서 있는 `Thought Trail`·`?trail=` URL 동기화·`POST /synthesize` 체크아웃, 3단 우측 패널·2.5D 제어 | `ClaireWorkspaceGraph` |
 
 ### 1.2 백엔드 스토어·캐시·API·페이지 조립 [코드]
 
@@ -139,6 +139,21 @@
 
 - **위상 가드레일**: `N == 0`은 렌즈/등고선 비활성, `N < 30` 또는 단위 `< 2`는 필터 미적용 전체 노출, 딥링크 대상 엔티티는 초기 필터 숨김에서 무조건 면제한다.
 
+### 3.1.1 적응형 2단계 사고 단위 메타-그래프 (`GT-D9`, `mapViewMode`)
+
+`lens === 'map'`에서 초기 과밀을 줄이기 위해 `ClaireGraph.Intelligence.resolveInitialViewPolicy`가 `mapViewMode` (`'meta' | 'atlas'`)를 결정한다.
+
+- **진입 조건**: `lens === 'map'`, 매크로 단위 `>= 3`, 단일 엔티티 딥링크(`entityId`)가 없고 `N >= 180`(데스크톱) 또는 `(isMobile && N >= 60)` 또는 `(surface === 'theme' && N >= 60)`일 때 `'meta'`로 시작한다(그 외는 `'atlas'`). 명시적 `mapViewMode` 옵션이 우선한다.
+- **메타 브리지 집계 (`unitMetaBridges`)**: `ClaireGraph.Intelligence.computeUnitMetaBridges`가 매크로 단위 쌍 사이의 교차 엣지를 가중치 순으로 묶어 상위 12개의 가상 곡선 브리지(`id: 'umeta:uA:uB'`, `isUnitMetaBridge`, `metaBridge`)를 생성한다.
+- **단위 슈퍼노드 & 제자리 로컬 펼침 (`expandedUnitIds`)**:
+  - `src/bible/static/js/graph/viewmodel.js`는 검색·활성 문서·관계 필터가 없고 매크로 단위가 존재할 때 `'meta'` 모드로 투영한다.
+  - 접힌 단위는 원형 `unit_supernode` 등고선(이중 반투명 외곽 고리, `overlay.js`의 `K = clamp(round(3 + sqrt(N)), 4, 9)`개 `previewDots` 및 Prim MST 성좌 연결선 `previewEdges`, 하단 중앙 배지 알약 `maxBadgeW = max(180, halfW * 2.8)`)과 단위 중심 좌표로 스냅된 대표 앵커(`params.collapsedAnchorPos`, `isSupernodeAnchor`, `supernodeUnitId`) 1개만 표시한다.
+  - `expandedUnitIds`(최대 2개)에 포함된 단위는 그 자리에서 내부 멤버와 엣지를 펼친다. 사고 사슬(`trail`), 딥링크 대상, 비앵커 선택 노드, 2.5D 브리지 로컬 엔드포인트가 속한 단위는 자동으로 펼친다.
+  - `panelData.metaSummary`는 현재 `mapViewMode`, `expandedUnitIds`, 접힌 소형/고립 개체 수(`collapsedRemainderCount`), 표시 중인 `umeta:` 브리지 수를 반환한다.
+- **상호작용 및 UI (`#mapmodebar`)**:
+  - `#gt-toolbar` 안의 `#mapmodebar`는 매크로 단위 `>= 2`인 `map` 렌즈에서 `단위 요약`(`meta`) ↔ `전체 펼치기`(`atlas`) 버튼과 펼친 단위가 있을 때 `단위 접기`(`collapseAllUnits`) 버튼을 표시한다. 접힌 메타 상태에서는 `#strengthbar`를 숨긴다.
+  - `engine.js`는 원형 `unit_supernode` 투영·외곽 글로우·원형 `_hitContour`와 `dblclick`(`nodeDblClick`, `unitDblClick`) 이벤트를 제공하며, `workspace_controller.js`가 2단계 클릭/더블클릭 및 `umeta:` 엣지 클릭을 처리한다.
+
 ### 3.2 `ViewModel.computeScene` → `SceneSpec` 계약 (`src/bible/static/js/graph/viewmodel.js`)
 
 `computeScene(model, intel, state, themeTokens)`는 DOM을 건드리지 않고 다음 구조의 선언적 `SceneSpec`을 반환한다.
@@ -184,22 +199,32 @@
 
 - **노드 도형 상수**: `SHAPE_CIRCLE = 0`, `SHAPE_RING = 1`(속이 빈 고리·선택적 외곽 점선), `SHAPE_SQUARE = 2`(단위 허브), `SHAPE_TENSION_RING = 3`(내부 실선 고리 + 외부 점선 고리 이중 동심원 — 추가 색상 없이 모순 표출).
 
-### 5.2 3-파이프라인 WebGPU WGSL + 100% Canvas2D 패리티
+### 5.2 5-파이프라인 WebGPU WGSL + 100% Canvas2D 패리티
 
-- **`WebGPURenderer` (`GRAPH_WGSL`)**: 단일 렌더 패스 안에서 3개 파이프라인을 Painter 패스 순서대로 실행한다.
-  1. `contourVertex`/`contourFragment`: 둥근 사각형/타원 SDF 등고선 채움·외곽선·선택적 점선.
+- **`WebGPURenderer` (`GRAPH_WGSL`)**: 단일 렌더 패스 안에서 5개 파이프라인을 Painter 패스 순서(`contours` → `hulls` 채움·외곽선 → `edges` → `nodes`)대로 실행한다.
+  1. `contourVertex`/`contourFragment`: 둥근 사각형/타원 SDF 등고선(`ring_guide`, `focus_backdrop`, `bridge_column`, `unit_supernode`) 채움·외곽선·선택적 점선.
   2. `edgeVertex`/`edgeFragment`: 직선 및 해석적 2차 베지어 거리장 `sdBezier` + 3-점 Gauss-Legendre 호길이 적분 `bezierArcLength` 기반 균일 점선(`[6, 4]`) 및 양끝 색 그라디언트.
   3. `nodeVertex`/`nodeFragment`: 4종 도형 SDF(`SHAPE_TENSION_RING` 포함).
+  4. `hullFillVertex`/`hullFillFragment`: 유기적 다각형 등고선(`unit_hull`, `tension_cluster`, `search_backdrop`, `discovery_triad`) 귀 자르기(`triangulateEarClip`) 삼각화 채움(내부 중복 채움 0).
+  5. `hullStrokeVertex`/`hullStrokeFragment`: 닫힌 다각형 AA 스트로크 리본(정점 `0`의 누적 호길이 `P` 복제, miter 클램프 `2.2` 및 `dot < 0.7` 베벨 코너, `computeSeamlessDash`로 닫힌 루프 이음새 없는 점선).
   - 화면 미분(`dpdx`/`dpdy`) 대신 유클리드 `px = 1 / dpr` 안티앨리어싱을 사용하며 `alphaMode: 'premultiplied'`로 합성한다.
-- **`Canvas2DRenderer`**: `alpha: true` 컨텍스트에서 동일한 `Frame` 패스를 `roundRect`/`arc` 등고선, `quadraticCurveTo` 곡선, `setLineDash([dashOn, dashGap])`, 선형 그라디언트, 4종 노드 도형(이중 동심 `SHAPE_TENSION_RING` 포함)으로 동일하게 그린다.
+- **`Canvas2DRenderer`**: `alpha: true` 컨텍스트에서 동일한 `Frame` 패스를 `roundRect`/`arc` 등고선, `_drawHulls` 닫힌 폴리라인 채움·`lineJoin='round'` 외곽선(`effDash` 적용), `quadraticCurveTo` 곡선, `setLineDash([dashOn, dashGap])`, 선형 그라디언트, 4종 노드 도형(이중 동심 `SHAPE_TENSION_RING` 포함)으로 동일하게 그린다.
 - **백엔드 선택 및 폴백 (`src/bible/static/js/graph/engine.js`)**: URL `?graphBackend=canvas2d|webgpu` → `localStorage.claireGraphBackend` → `renderer.backend` (`auto`). `auto`는 WebGPU를 2.5초 제한으로 시도하고 실패 또는 장치 손실 시 새 캔버스를 만들어 `Canvas2DRenderer`로 자동 전환한다. 현재 상태는 `engine.rendererInfo` / `window.claireDebug.graphRenderer`로 확인한다.
+
+### 5.2.1 하이브리드 유기적 등고선 알고리즘 (`buildOrganicHull`, 월드 공간 캐시)
+
+강직한 AABB 둥근 사각형을 대체하기 위해 `src/bible/static/js/graph/layout.js::buildOrganicHull`이 `unit_hull`, `tension_cluster`, `search_backdrop`, `discovery_triad`의 외곽을 동결 월드 좌표(`homeX`/`homeY`)에서 생성한다(`HD12` 중립 잉크, `A2` 실선/점선 유지, `P7` 공간 안정성).
+
+- **퇴화 케이스**: 1개 노드는 24정점 원(`circle`), 2개 또는 공선 3개 노드는 장애물이 침범하지 않으면 허리가 잘록한 유기적 캡슐(`capsule`, 28–32정점)을 만든다.
+- **Bubble-Sets 등치선 (`n >= 3` 비공선)**: Prim MST 가상 엣지 백본(실제 내부 엣지 가중치 `0.55×`, 장애물 우회) + 컴팩트 서포트 양의 전위장 + 멤버 보호가 적용된 인접 비멤버 음의 반발장(`<= 64×64` 격자) → 점근 판별자(Asymptotic Decider) 적용 Marching Squares → 다중 성분 가드(반발 완화 재시도 → 최단 정점 브리지 → 볼록 껍질 폴백) → 닫힌 루프 RDP 단순화 + 2회 Chaikin 모서리 절단 → CCW 정규화·멤버 포함 검증 → 귀 자르기(`triangulateEarClip`) 삼각화 및 상단 능선 배지 좌표(`crestX`, `crestY`, `crestCandidates`) 사전 계산.
+- **월드 공간 캐시 (`engine.js::_hullCache`)**: `(contour.id, _layoutVersion, membersHash, padWorld)`로 캐싱해 팬·줌 시 O(1) 투영만 수행한다(2D 및 2.5D `_project` 패리티).
 
 ### 5.3 2D 오버레이 (`src/bible/static/js/graph/overlay.js`)
 
 `canvas.claire-graph-labels` 위에서 다음을 그린다.
 
 - 2.5D 반투명 투시 평면 프레임 및 `z` 레이어 배지.
-- 최저 밀도 사분면 단위 등고선 제목(`contourId` 중복 제거), `focus` 링 헤더, `bridge` 3단 헤더, `contradiction`/`discovery` 헤더.
+- 유기적 상단 능선(`crestX`, `crestY` 및 충돌 회피 후보 `crestCandidates`) 단위 등고선 제목(`contourId` 중복 제거), `focus` 링 헤더, `bridge` 3단 헤더, `contradiction`/`discovery` 헤더, `unit_supernode` MST 성좌 미리보기(`previewDots` + `previewEdges`).
 - 곡선 접선(`quadBezierTangent`) 방향 화살촉 및 곡선 중점 `B(0.5)` 술어 라벨.
 - 적응형 다중 줄 줄바꿈(`Overlay.wrapLabel`, 단어·구분자·CJK 줄바꿈 + 말줄임) + 4단 박스 후보 × 10슬롯 오프셋 그리드 AABB 충돌 회피(`_avoidRects` 및 노드 원 회피).
 - **3단계 천문 LOD (`Overlay.resolveLodTier`)**: `allsky` (`scale < 0.35`, 단위 제목·핵심 허브) → `constellation` (`0.35 <= scale < 0.90`, 허브·브리지 라벨) → `starsystem` (`scale >= 0.90`, 전체 라벨·강결합 술어).
@@ -218,20 +243,20 @@
 
 ### 6.2 히트 테스트 · 입력 · 카메라
 
-- **히트 테스트**: `z == 0` 노드를 `z != 0` 원격 노드보다 우선 판정하며, 곡선 2차 베지어 엣지 거리 판정과 등고선 히트 테스트를 지원한다.
+- **히트 테스트**: `z == 0` 노드를 `z != 0` 원격 노드보다 우선 판정하며, 곡선 2차 베지어 엣지 거리 판정과 유기적 다각형 등고선의 AABB 조기 기각 + Ray-Casting 점-다각형(`pointInPolygon`) `_hitContour`를 지원한다. `unit_supernode` 및 클릭 가능한 `unit_hull` 위에서는 포인터 커서를 표시한다.
 - **카메라 & 여백**: `fitAvoid` 선택자 목록과 드로어 폭 보정(`coveredWidth`)으로 사용 가능 영역과 라벨 회피 사각형(`_avoidRects`)을 계산해 `fit()`에 반영한다. 배율 범위는 `minZoom(0.05)`..`maxZoom(5)`(`fitMaxZoom = 1.6`).
 - **공개 API**: `setModel`, `setScene(sceneSpec, opts)`, `setOptions`, `fit`, `focus`, `moveTo`, `diveToLayer`, `getScale`, `getViewPosition`, `DOMtoCanvas`, `canvasToDOM`, `getPosition`, `getPositions`, `setHoverEntity`, `setElevationMode`, `setSize`, `redraw`, `destroy`, `rendererInfo`(getter), `on`/`off`.
-- **이벤트**: `click`, `select`, `hover`, `blur`, `dragStart`, `dragEnd`, `hold`, `zoom`, `lensMorphComplete`, `stabilized` 및 시맨틱 이벤트(`nodeClick`, `nodeShiftClick`, `edgeClick`, `unitClick`, `canvasClick`, `nodeHover`, `nodeBlur`, `cameraChange`, `animationFinished`).
+- **이벤트**: `click`, `select`, `hover`, `blur`, `dragStart`, `dragEnd`, `hold`, `zoom`, `lensMorphComplete`, `stabilized` 및 시맨틱 이벤트(`nodeClick`, `nodeDblClick`, `nodeShiftClick`, `edgeClick`, `unitClick`, `unitDblClick`, `canvasClick`, `nodeHover`, `nodeBlur`, `cameraChange`, `animationFinished`).
 
 ---
 
 ## 7. 워크스페이스·표면 연동 [코드]
 
 - **워크스페이스 (`src/bible/static/js/graph/workspace_controller.js`, `src/bible/static/js/app.js`)**:
-  - 5-렌즈 막대(`#lensbar`), 강도 백본 필터(`#strengthbar`), 보조 차수 필터(`#degctl`), 하단 `Thought Trail` 막대(`#trailbar`)를 관리하고 모두 `fitAvoid`에 등록한다.
+  - 5-렌즈 막대(`#lensbar`), 메타-그래프 전환 막대(`#mapmodebar`), 강도 백본 필터(`#strengthbar`), 보조 차수 필터(`#degctl`), 하단 `Thought Trail` 막대(`#trailbar`)를 관리하고 모두 `fitAvoid`에 등록한다.
   - 서버 `/graph/intelligence` 응답(`ready` 또는 `building` 재시도)을 `Intelligence.analyze`에 하이드레이션하고, 포커스/발견 맥락에서 읽기 전용 `/entities/{entity_id}/similarity`를 선택적으로 조회한다.
   - `Thought Trail`을 URL `?trail=`과 동기화하고, 종합 실행 시 `POST /synthesize`에 `trail` 스텝을 전달한다.
-  - `window.claireDebug`로 읽기 전용 상태(`model`, `sceneSpec`, `lens`, `trail`, `units`, `visibleNodePoints()`, `graphRenderer`, `scale`, `viewpos`, `stabilized`, `elevationMode`, `tilt`, `bridges`, `layerStack`, `selected`, `sel`, `curMinDeg`, `hoverId`)를 노출한다.
+  - `window.claireDebug`로 읽기 전용 상태(`model`, `sceneSpec`, `lens`, `mapViewMode`, `expandedUnitIds`, `trail`, `units`, `visibleNodePoints()`, `graphRenderer`, `scale`, `viewpos`, `stabilized`, `elevationMode`, `tilt`, `bridges`, `layerStack`, `selected`, `sel`, `curMinDeg`, `hoverId`)를 노출한다.
 - **공개 엔티티 링크 (`src/claire/api/templates/entity_link.html`)**: 8개 엔진 모듈(`core.js`..`engine.js`)을 로드해 `ClaireGraph.Engine`을 `focus` 렌즈로 직접 마운트하며 `?trail=`을 무시한다(`B3`).
 - **문서 로컬 그래프 (`src/bible/static/js/local_graph.js`)**: 2-링 문서 방사형 SVG를 유지하며 합성 `cl_` 검사를 제거했다.
 - **아이콘 및 CSS (`src/bible/static/js/icons.js`, `src/bible/static/css/workspace.css`)**: 5-렌즈·사슬 16×16 `currentColor` 인라인 SVG 선 아이콘(`map`, `bridge`, `tension`, `discovery`, `trail`, 이모지 0)과 중립 라이트/다크 토큰(`--hull-fill`, `--hull-stroke`, `--ring-guide`, `--tension-ring`, `--trail-bg`) 및 `@media (forced-colors: active)` 폴백을 제공한다.

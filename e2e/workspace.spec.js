@@ -329,6 +329,19 @@ test('declarative SceneSpec graph engine computes 0-overlap Atlas units and Focu
     const mapSpec = G.ViewModel.computeScene(model, intel, { lens: 'map', strengthTier: 'all' });
     layout.applyScene(mapSpec, { instant: true });
     eng.setScene(mapSpec, { positions: { x: layout.targetX, y: layout.targetY }, layout, animate: false, fit: true });
+    eng._draw(0.05);
+
+    const organicHulls = eng._resolvedContours.filter(c => c.isOrganic && c.pts && c.count >= 8);
+    const allMultiVertex = organicHulls.length >= 3 && organicHulls.every(c => c.pts.length >= 16 && c.count >= 8);
+    let hitInsideOk = false;
+    let hitOutsideMissed = false;
+    if (organicHulls.length > 0) {
+      const h0 = organicHulls[0];
+      const hitIn = eng._hitContour(h0.cx, h0.cy);
+      hitInsideOk = Boolean(hitIn && hitIn.id === h0.id);
+      const hitOut = eng._hitContour(h0.minX - 18, h0.minY - 18);
+      hitOutsideMissed = !hitOut || hitOut.id !== h0.id;
+    }
 
     const focusSpec = G.ViewModel.computeScene(model, intel, { lens: 'focus', focusAnchorId: 'h0', selectedNodeId: 'h0' });
     layout.applyScene(focusSpec, { instant: true });
@@ -353,6 +366,10 @@ test('declarative SceneSpec graph engine computes 0-overlap Atlas units and Focu
       unitCount: intel.units.length,
       hullOverlap,
       focusOverlap,
+      organicHullCount: organicHulls.length,
+      allMultiVertex,
+      hitInsideOk,
+      hitOutsideMissed,
       canvasCount: host.querySelectorAll('canvas').length,
       noDataSet: G.DataSet === undefined && G.Network === undefined,
     };
@@ -364,6 +381,10 @@ test('declarative SceneSpec graph engine computes 0-overlap Atlas units and Focu
   expect(result.unitCount).toBeGreaterThanOrEqual(3);
   expect(result.hullOverlap).toBe(false);
   expect(result.focusOverlap).toBe(false);
+  expect(result.organicHullCount).toBeGreaterThanOrEqual(3);
+  expect(result.allMultiVertex).toBe(true);
+  expect(result.hitInsideOk).toBe(true);
+  expect(result.hitOutsideMissed).toBe(true);
   expect(result.canvasCount).toBe(2);
   expect(result.noDataSet).toBe(true);
 });
@@ -3855,6 +3876,146 @@ test('5-lens switcher, frozen strength filter, Thought Trail URL restore and syn
   await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
   await expect.poll(() => page.evaluate(() => window.claireDebug?.synth)).toEqual(trailPair);
   await expect(page.locator('#trailbar .gt-trail-chip')).toHaveCount(2);
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('map mode bar toggles collapsed unit_supernode meta-graph, local unit expansion, and collapseAllUnits', async ({ page }) => {
+  const pageErrors = [];
+  page.on('pageerror', error => pageErrors.push(error.message));
+  await page.setViewportSize({ width: 1400, height: 900 });
+
+  // Deterministic 3-unit 36-node fixture so this test never depends on shared DB mutation order.
+  const fixtureNodes = [];
+  const fixtureEdges = [];
+  const types = ['Concept', 'Tool', 'Org'];
+  const unitAnchors = [];
+  for (let u = 0; u < 3; u++) {
+    const members = [];
+    for (let k = 0; k < 12; k++) {
+      const id = `mm_u${u}_n${k}`;
+      members.push(id);
+      fixtureNodes.push({
+        id,
+        label: `Unit${u + 1} Item${k}`,
+        group: types[(u + k) % types.length],
+        sources: [`mm_doc_${u}`, `mm_doc_${u}_b`],
+      });
+    }
+    unitAnchors.push(members[0]);
+    for (let k = 1; k < members.length; k++) {
+      fixtureEdges.push({
+        id: `mm_es_${u}_${k}`,
+        from: members[0],
+        to: members[k],
+        label: 'contains',
+        sources: [`mm_doc_${u}`, `mm_doc_${u}_b`],
+      });
+      if (k >= 2) {
+        fixtureEdges.push({
+          id: `mm_er_${u}_${k}`,
+          from: members[k - 1],
+          to: members[k],
+          label: 'relates_to',
+          sources: [`mm_doc_${u}`],
+        });
+      }
+    }
+  }
+  for (let a = 0; a < unitAnchors.length; a++) {
+    for (let b = a + 1; b < unitAnchors.length; b++) {
+      fixtureEdges.push({
+        id: `mm_br_${a}_${b}`,
+        from: unitAnchors[a],
+        to: unitAnchors[b],
+        label: 'bridges',
+        sources: [`mm_doc_${a}`, `mm_doc_${b}`],
+      });
+    }
+  }
+
+  await page.route(/\/api\/v1\/kbs\/[^/]+\/graph\/intelligence(?:\?.*)?$/, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ status: 'unavailable' }),
+    });
+  });
+  await page.route(/\/api\/v1\/kbs\/[^/]+\/graph(?:\?.*)?$/, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        nodes: fixtureNodes,
+        edges: fixtureEdges,
+        stats: { max_degree: 13 },
+      }),
+    });
+  });
+
+  await waitForClaire(page);
+
+  await page.locator('#centertab-graph').click();
+  await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
+
+  const macroUnits = await page.evaluate(() => (window.claireDebug.units || []).filter(u => u.isMacro).map(u => ({ id: u.id, size: u.size })));
+  expect(macroUnits.length).toBeGreaterThanOrEqual(3);
+
+  // 1. #mapmodebar is visible on map lens with >= 2 macro units
+  const mapModeBar = page.locator('#mapmodebar');
+  await expect(mapModeBar).toBeVisible();
+  const metaBtn = mapModeBar.locator('[data-map-mode="meta"]');
+  const atlasBtn = mapModeBar.locator('[data-map-mode="atlas"]');
+  await expect(metaBtn).toBeVisible();
+  await expect(atlasBtn).toBeVisible();
+
+  const atlasVisibleCount = await page.evaluate(() => window.claireDebug.visibleNodes().length);
+
+  // 2. Switch to 단위 요약 (meta) -> emits unit_supernode contours and reduces visible nodes
+  await metaBtn.click();
+  await expect.poll(() => page.evaluate(() => window.claireDebug.mapViewMode)).toBe('meta');
+  await expect(metaBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#strengthbar')).toBeHidden();
+
+  const metaSnapshot = await page.evaluate(() => {
+    const supers = (window.claireDebug.sceneSpec?.contours || []).filter(c => c.kind === 'unit_supernode');
+    return {
+      superContourCount: supers.length,
+      hasMstEdges: supers.every(c => Array.isArray(c.badge?.previewEdges) && c.badge.previewEdges.length === (c.badge.previewDots?.length || 1) - 1),
+      visibleCount: window.claireDebug.visibleNodes().length,
+      expandedCount: (window.claireDebug.expandedUnitIds || []).length,
+    };
+  });
+  expect(metaSnapshot.superContourCount).toBe(macroUnits.length);
+  expect(metaSnapshot.hasMstEdges).toBe(true);
+  expect(metaSnapshot.visibleCount).toBeLessThan(atlasVisibleCount);
+  expect(metaSnapshot.expandedCount).toBe(0);
+
+  // 3. In-place local expansion reveals one unit's members and shows collapse button
+  const targetUnit = macroUnits[0];
+  await page.evaluate((uid) => window.ClaireWorkspaceGraph.expandUnitLocal(uid), targetUnit.id);
+  await expect.poll(() => page.evaluate(() => window.claireDebug.expandedUnitIds)).toContain(targetUnit.id);
+
+  const expandedSnapshot = await page.evaluate(() => ({
+    superContourCount: (window.claireDebug.sceneSpec?.contours || []).filter(c => c.kind === 'unit_supernode').length,
+    visibleCount: window.claireDebug.visibleNodes().length,
+  }));
+  expect(expandedSnapshot.superContourCount).toBe(macroUnits.length - 1);
+  expect(expandedSnapshot.visibleCount).toBeGreaterThan(metaSnapshot.visibleCount);
+  await expect(mapModeBar.locator('[data-map-action="collapse"]')).toBeVisible();
+
+  // 4. collapseAllUnits collapses back to full supernode overview
+  await page.evaluate(() => window.ClaireWorkspaceGraph.collapseAllUnits());
+  await expect.poll(() => page.evaluate(() => (window.claireDebug.expandedUnitIds || []).length)).toBe(0);
+  await expect.poll(() => page.evaluate(() => (window.claireDebug.sceneSpec?.contours || []).filter(c => c.kind === 'unit_supernode').length)).toBe(macroUnits.length);
+
+  // 5. Switch back to 전체 펼치기 (atlas)
+  await atlasBtn.click();
+  await expect.poll(() => page.evaluate(() => window.claireDebug.mapViewMode)).toBe('atlas');
+  await expect(atlasBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#strengthbar')).toBeVisible();
+  const restoredCount = await page.evaluate(() => window.claireDebug.visibleNodes().length);
+  expect(restoredCount).toBe(atlasVisibleCount);
 
   expect(pageErrors).toEqual([]);
 });

@@ -29,11 +29,18 @@
 
   const ZERO_RGBA = [0, 0, 0, 0];
 
+  function computeSeamlessDash(perimeter, dashPeriod) {
+    if (!(dashPeriod > 0) || !(perimeter > 0)) return 0;
+    const cycles = Math.max(2, Math.round(perimeter / (2 * dashPeriod)));
+    return perimeter / (2 * cycles);
+  }
+
   class Frame {
     constructor() {
       this.contours = new Float32Array(CONTOUR_STRIDE * 64);
       this.edges = new Float32Array(EDGE_STRIDE * 512);
       this.nodes = new Float32Array(NODE_STRIDE * 512);
+      this.hulls = [];
       this.contourCount = 0;
       this.edgeCount = 0;
       this.nodeCount = 0;
@@ -45,6 +52,7 @@
       this.contourCount = 0;
       this.edgeCount = 0;
       this.nodeCount = 0;
+      this.hulls.length = 0;
       this.passes.length = 0;
     }
 
@@ -52,6 +60,8 @@
       const pass = {
         contourStart: this.contourCount,
         contourCount: 0,
+        hullStart: this.hulls.length,
+        hullCount: 0,
         edgeStart: this.edgeCount,
         edgeCount: 0,
         nodeStart: this.nodeCount,
@@ -64,8 +74,22 @@
     endPass(pass) {
       if (!pass) return;
       pass.contourCount = this.contourCount - pass.contourStart;
+      pass.hullCount = this.hulls.length - pass.hullStart;
       pass.edgeCount = this.edgeCount - pass.edgeStart;
       pass.nodeCount = this.nodeCount - pass.nodeStart;
+    }
+
+    pushHull(pts, count, triIndices, fillRgba, strokeRgba, strokeWidth, effDash) {
+      if (!pts || count < 3) return;
+      this.hulls.push({
+        pts,
+        count,
+        triIndices: triIndices || null,
+        fillRgba: fillRgba || ZERO_RGBA,
+        strokeRgba: strokeRgba || ZERO_RGBA,
+        strokeWidth: strokeWidth || 0,
+        effDash: effDash || 0,
+      });
     }
 
     pushContour(cx, cy, halfW, halfH, cornerR, strokeWidth, dashPeriod, angleRad, fillRgba, strokeRgba) {
@@ -538,6 +562,76 @@ fn nodeFragment(input: NodeOut) -> @location(0) vec4f {
   if (alpha <= 0.002) { discard; }
   return vec4f(input.colour.rgb * alpha, alpha);
 }
+
+// ============================================================================
+// Pipeline 4: Organic Hull Triangulated Polygon Fill (zero interior overdraw)
+// ============================================================================
+struct HullFillIn {
+  @location(0) pos: vec2f,
+  @location(1) color: vec4f,
+};
+
+struct HullFillOut {
+  @builtin(position) position: vec4f,
+  @location(0) @interpolate(flat) color: vec4f,
+};
+
+@vertex
+fn hullFillVertex(input: HullFillIn) -> HullFillOut {
+  var out: HullFillOut;
+  out.position = toClip(input.pos);
+  out.color = input.color;
+  return out;
+}
+
+@fragment
+fn hullFillFragment(input: HullFillOut) -> @location(0) vec4f {
+  let alpha = input.color.a;
+  if (alpha <= 0.002) { discard; }
+  return vec4f(input.color.rgb * alpha, alpha);
+}
+
+// ============================================================================
+// Pipeline 5: Organic Hull Closed AA Stroke Ribbon (seamless loop dash)
+// ============================================================================
+struct HullStrokeIn {
+  @location(0) pos: vec2f,
+  @location(1) params: vec4f, // (signedDistPx, arcS, halfW, effDash)
+  @location(2) color: vec4f,
+};
+
+struct HullStrokeOut {
+  @builtin(position) position: vec4f,
+  @location(0) params: vec4f,
+  @location(1) @interpolate(flat) color: vec4f,
+};
+
+@vertex
+fn hullStrokeVertex(input: HullStrokeIn) -> HullStrokeOut {
+  var out: HullStrokeOut;
+  out.position = toClip(input.pos);
+  out.params = input.params;
+  out.color = input.color;
+  return out;
+}
+
+@fragment
+fn hullStrokeFragment(input: HullStrokeOut) -> @location(0) vec4f {
+  let px = 1.0 / max(globals.viewport.z, 0.0001);
+  let signedDist = input.params.x;
+  let arcS = input.params.y;
+  let halfW = input.params.z;
+  let effDash = input.params.w;
+  let halfEff = max(halfW, px * 0.5);
+  let thinGain = select(0.0, min(1.0, (2.0 * halfW) / px), halfW > 0.0);
+  var cov = clamp((halfEff - abs(signedDist)) / px + 0.5, 0.0, 1.0) * thinGain;
+  if (effDash > 0.0 && cov > 0.0) {
+    cov = cov * dashCoverage(arcS, effDash, effDash, px);
+  }
+  let alpha = input.color.a * cov;
+  if (alpha <= 0.002) { discard; }
+  return vec4f(input.color.rgb * alpha, alpha);
+}
 `;
 
   const PREMULTIPLIED_BLEND = {
@@ -584,10 +678,49 @@ fn nodeFragment(input: NodeOut) -> @location(0) vec4f {
         fragment: { module, entryPoint: entry + 'Fragment', targets: [{ format, blend: PREMULTIPLIED_BLEND }] },
         primitive: { topology: 'triangle-list' },
       });
-      const [contourPipeline, edgePipeline, nodePipeline] = await Promise.all([
+      const makeHullFillPipeline = () => device.createRenderPipelineAsync({
+        label: 'claire-graph-hullFill',
+        layout,
+        vertex: {
+          module,
+          entryPoint: 'hullFillVertex',
+          buffers: [{
+            arrayStride: 24,
+            stepMode: 'vertex',
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: 'float32x2' },
+              { shaderLocation: 1, offset: 8, format: 'float32x4' },
+            ],
+          }],
+        },
+        fragment: { module, entryPoint: 'hullFillFragment', targets: [{ format, blend: PREMULTIPLIED_BLEND }] },
+        primitive: { topology: 'triangle-list' },
+      });
+      const makeHullStrokePipeline = () => device.createRenderPipelineAsync({
+        label: 'claire-graph-hullStroke',
+        layout,
+        vertex: {
+          module,
+          entryPoint: 'hullStrokeVertex',
+          buffers: [{
+            arrayStride: 40,
+            stepMode: 'vertex',
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: 'float32x2' },
+              { shaderLocation: 1, offset: 8, format: 'float32x4' },
+              { shaderLocation: 2, offset: 24, format: 'float32x4' },
+            ],
+          }],
+        },
+        fragment: { module, entryPoint: 'hullStrokeFragment', targets: [{ format, blend: PREMULTIPLIED_BLEND }] },
+        primitive: { topology: 'triangle-list' },
+      });
+      const [contourPipeline, edgePipeline, nodePipeline, hullFillPipeline, hullStrokePipeline] = await Promise.all([
         makePipeline('contour', CONTOUR_STRIDE * 4, 4),
         makePipeline('edge', EDGE_STRIDE * 4, 5),
         makePipeline('node', NODE_STRIDE * 4, 3),
+        makeHullFillPipeline(),
+        makeHullStrokePipeline(),
       ]);
       const uniform = device.createBuffer({ label: 'claire-graph-viewport', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
       const bindGroup = device.createBindGroup({ layout: bindLayout, entries: [{ binding: 0, resource: { buffer: uniform } }] });
@@ -598,7 +731,7 @@ fn nodeFragment(input: NodeOut) -> @location(0) vec4f {
       }
       return new WebGPURenderer({
         canvas, device, context, format,
-        contourPipeline, edgePipeline, nodePipeline,
+        contourPipeline, edgePipeline, nodePipeline, hullFillPipeline, hullStrokePipeline,
         uniform, bindGroup,
       });
     }
@@ -610,9 +743,15 @@ fn nodeFragment(input: NodeOut) -> @location(0) vec4f {
       this.contourCapacity = 0;
       this.edgeCapacity = 0;
       this.nodeCapacity = 0;
+      this.hullFillCapacity = 0;
+      this.hullStrokeCapacity = 0;
       this.contourBuffer = null;
       this.edgeBuffer = null;
       this.nodeBuffer = null;
+      this.hullFillBuffer = null;
+      this.hullStrokeBuffer = null;
+      this._hullFillScratch = new Float32Array(0);
+      this._hullStrokeScratch = new Float32Array(0);
       this._lostHandler = null;
       this._disposed = false;
       if (this.device && this.device.lost) {
@@ -660,6 +799,181 @@ fn nodeFragment(input: NodeOut) -> @location(0) vec4f {
       });
     }
 
+    _ensureVerts(kind, byteCount) {
+      const capKey = kind + 'Capacity';
+      const bufKey = kind + 'Buffer';
+      if (byteCount <= this[capKey] && this[bufKey]) return;
+      this[capKey] = nextCapacity(this[capKey], Math.max(256, byteCount));
+      if (this[bufKey]) this[bufKey].destroy();
+      this[bufKey] = this.device.createBuffer({
+        label: 'claire-graph-' + kind,
+        size: this[capKey],
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      });
+    }
+
+    _buildHullBuffers(frame) {
+      const hulls = frame.hulls;
+      const fillRanges = [];
+      const strokeRanges = [];
+      let totalFillFloats = 0;
+      let totalStrokeFloats = 0;
+      const pxPad = 2.0;
+
+      // Pass 1: count needed floats per hull so we can allocate once.
+      for (let hi = 0; hi < hulls.length; hi++) {
+        const h = hulls[hi];
+        const fc = h.fillRgba;
+        if (h.triIndices && h.triIndices.length >= 3 && (fc[3] || 0) > 0.002) {
+          totalFillFloats += h.triIndices.length * 6;
+        }
+        const sc = h.strokeRgba;
+        if (h.count >= 3 && h.strokeWidth > 0 && (sc[3] || 0) > 0.002) {
+          // Up to 6 verts per edge + 3 verts per bevel corner.
+          totalStrokeFloats += h.count * 9 * 10;
+        }
+      }
+
+      if (totalFillFloats > this._hullFillScratch.length) {
+        this._hullFillScratch = new Float32Array(nextCapacity(this._hullFillScratch.length, totalFillFloats));
+      }
+      if (totalStrokeFloats > this._hullStrokeScratch.length) {
+        this._hullStrokeScratch = new Float32Array(nextCapacity(this._hullStrokeScratch.length, totalStrokeFloats));
+      }
+
+      const fBuf = this._hullFillScratch;
+      const sBuf = this._hullStrokeScratch;
+      let fVert = 0;
+      let sVert = 0;
+
+      const emitFillVert = (x, y, c) => {
+        const o = fVert++ * 6;
+        fBuf[o] = x;
+        fBuf[o + 1] = y;
+        fBuf[o + 2] = c[0] || 0;
+        fBuf[o + 3] = c[1] || 0;
+        fBuf[o + 4] = c[2] || 0;
+        fBuf[o + 5] = c[3] != null ? c[3] : 1;
+      };
+      const emitStrokeVert = (x, y, sd, arcS, halfW, effDash, c) => {
+        const o = sVert++ * 10;
+        sBuf[o] = x;
+        sBuf[o + 1] = y;
+        sBuf[o + 2] = sd;
+        sBuf[o + 3] = arcS;
+        sBuf[o + 4] = halfW;
+        sBuf[o + 5] = effDash;
+        sBuf[o + 6] = c[0] || 0;
+        sBuf[o + 7] = c[1] || 0;
+        sBuf[o + 8] = c[2] || 0;
+        sBuf[o + 9] = c[3] != null ? c[3] : 1;
+      };
+
+      for (let hi = 0; hi < hulls.length; hi++) {
+        const h = hulls[hi];
+        const pts = h.pts;
+        const n = h.count;
+        const fc = h.fillRgba;
+        const fStart = fVert;
+        if (h.triIndices && h.triIndices.length >= 3 && (fc[3] || 0) > 0.002) {
+          const tri = h.triIndices;
+          for (let ti = 0; ti < tri.length; ti++) {
+            const vi = tri[ti];
+            if (vi >= n) continue;
+            emitFillVert(pts[vi * 2], pts[vi * 2 + 1], fc);
+          }
+        }
+        fillRanges.push([fStart, fVert - fStart]);
+
+        const sc = h.strokeRgba;
+        const sStart = sVert;
+        if (n >= 3 && h.strokeWidth > 0 && (sc[3] || 0) > 0.002) {
+          const halfW = h.strokeWidth * 0.5;
+          const ext = halfW + pxPad;
+          const effDash = h.effDash || 0;
+          const arcS = new Float64Array(n + 1);
+          const nxArr = new Float64Array(n);
+          const nyArr = new Float64Array(n);
+          for (let i = 0; i < n; i++) {
+            const j = (i + 1) % n;
+            const dx = pts[j * 2] - pts[i * 2];
+            const dy = pts[j * 2 + 1] - pts[i * 2 + 1];
+            const len = Math.hypot(dx, dy) || 1;
+            nxArr[i] = -dy / len;
+            nyArr[i] = dx / len;
+            arcS[i + 1] = arcS[i] + Math.hypot(dx, dy);
+          }
+          // Precompute smooth miter offsets; sharp corners (dot < 0.7) use bevel triangles.
+          const isSharp = new Uint8Array(n);
+          const mxArr = new Float64Array(n);
+          const myArr = new Float64Array(n);
+          for (let i = 0; i < n; i++) {
+            const prev = (i + n - 1) % n;
+            const n0x = nxArr[prev];
+            const n0y = nyArr[prev];
+            const n1x = nxArr[i];
+            const n1y = nyArr[i];
+            const dotN = n0x * n1x + n0y * n1y;
+            if (dotN < 0.7) {
+              isSharp[i] = 1;
+              mxArr[i] = n1x;
+              myArr[i] = n1y;
+            } else {
+              let bx = n0x + n1x;
+              let by = n0y + n1y;
+              const bl = Math.hypot(bx, by) || 1;
+              bx /= bl;
+              by /= bl;
+              const denom = Math.max(0.45, n0x * bx + n0y * by);
+              const mScale = Math.min(2.2, 1.0 / denom);
+              mxArr[i] = bx * mScale;
+              myArr[i] = by * mScale;
+            }
+          }
+          for (let i = 0; i < n; i++) {
+            const j = (i + 1) % n;
+            const x0 = pts[i * 2];
+            const y0 = pts[i * 2 + 1];
+            const x1 = pts[j * 2];
+            const y1 = pts[j * 2 + 1];
+            const s0 = arcS[i];
+            const s1 = arcS[i + 1]; // Uses total perimeter P on closing edge to avoid dash wrap seam.
+            const m0x = isSharp[i] ? nxArr[i] : mxArr[i];
+            const m0y = isSharp[i] ? nyArr[i] : myArr[i];
+            const m1x = isSharp[j] ? nxArr[i] : mxArr[j];
+            const m1y = isSharp[j] ? nyArr[i] : myArr[j];
+
+            const axL = x0 - m0x * ext;
+            const ayL = y0 - m0y * ext;
+            const axR = x0 + m0x * ext;
+            const ayR = y0 + m0y * ext;
+            const bxL = x1 - m1x * ext;
+            const byL = y1 - m1y * ext;
+            const bxR = x1 + m1x * ext;
+            const byR = y1 + m1y * ext;
+            emitStrokeVert(axL, ayL, -ext, s0, halfW, effDash, sc);
+            emitStrokeVert(axR, ayR, ext, s0, halfW, effDash, sc);
+            emitStrokeVert(bxL, byL, -ext, s1, halfW, effDash, sc);
+            emitStrokeVert(bxL, byL, -ext, s1, halfW, effDash, sc);
+            emitStrokeVert(axR, ayR, ext, s0, halfW, effDash, sc);
+            emitStrokeVert(bxR, byR, ext, s1, halfW, effDash, sc);
+
+            if (isSharp[j]) {
+              const sJoin = j === 0 ? arcS[n] : arcS[j];
+              const turn = nxArr[i] * nyArr[j] - nyArr[i] * nxArr[j];
+              const sign = turn >= 0 ? -1 : 1;
+              emitStrokeVert(x1, y1, 0, sJoin, halfW, effDash, sc);
+              emitStrokeVert(x1 + nxArr[i] * ext * sign, y1 + nyArr[i] * ext * sign, ext * sign, sJoin, halfW, effDash, sc);
+              emitStrokeVert(x1 + nxArr[j] * ext * sign, y1 + nyArr[j] * ext * sign, ext * sign, sJoin, halfW, effDash, sc);
+            }
+          }
+        }
+        strokeRanges.push([sStart, sVert - sStart]);
+      }
+
+      return { fillRanges, strokeRanges, fillVerts: fVert, strokeVerts: sVert };
+    }
+
     draw(frame) {
       if (this._disposed || (this.canvas.width <= 1 && this.canvas.height <= 1)) return;
       const { device } = this;
@@ -670,6 +984,18 @@ fn nodeFragment(input: NodeOut) -> @location(0) vec4f {
       if (frame.contourCount) {
         this._ensure('contour', frame.contourCount, CONTOUR_STRIDE);
         device.queue.writeBuffer(this.contourBuffer, 0, frame.contours.buffer, frame.contours.byteOffset, frame.contourCount * CONTOUR_STRIDE * 4);
+      }
+      let hullData = null;
+      if (frame.hulls && frame.hulls.length) {
+        hullData = this._buildHullBuffers(frame);
+        if (hullData.fillVerts) {
+          this._ensureVerts('hullFill', hullData.fillVerts * 24);
+          device.queue.writeBuffer(this.hullFillBuffer, 0, this._hullFillScratch.buffer, this._hullFillScratch.byteOffset, hullData.fillVerts * 24);
+        }
+        if (hullData.strokeVerts) {
+          this._ensureVerts('hullStroke', hullData.strokeVerts * 40);
+          device.queue.writeBuffer(this.hullStrokeBuffer, 0, this._hullStrokeScratch.buffer, this._hullStrokeScratch.byteOffset, hullData.strokeVerts * 40);
+        }
       }
       if (frame.edgeCount) {
         this._ensure('edge', frame.edgeCount, EDGE_STRIDE);
@@ -689,6 +1015,42 @@ fn nodeFragment(input: NodeOut) -> @location(0) vec4f {
         }],
       });
       pass.setBindGroup(0, this.bindGroup);
+      const drawHullRange = (startIdx, count) => {
+        if (!hullData || !count) return;
+        const endIdx = startIdx + count;
+        if (hullData.fillVerts && this.hullFillBuffer) {
+          let fMin = Infinity;
+          let fMax = 0;
+          for (let i = startIdx; i < endIdx; i++) {
+            const r = hullData.fillRanges[i];
+            if (r && r[1] > 0) {
+              if (r[0] < fMin) fMin = r[0];
+              if (r[0] + r[1] > fMax) fMax = r[0] + r[1];
+            }
+          }
+          if (fMax > fMin) {
+            pass.setPipeline(this.hullFillPipeline);
+            pass.setVertexBuffer(0, this.hullFillBuffer);
+            pass.draw(fMax - fMin, 1, fMin, 0);
+          }
+        }
+        if (hullData.strokeVerts && this.hullStrokeBuffer) {
+          let sMin = Infinity;
+          let sMax = 0;
+          for (let i = startIdx; i < endIdx; i++) {
+            const r = hullData.strokeRanges[i];
+            if (r && r[1] > 0) {
+              if (r[0] < sMin) sMin = r[0];
+              if (r[0] + r[1] > sMax) sMax = r[0] + r[1];
+            }
+          }
+          if (sMax > sMin) {
+            pass.setPipeline(this.hullStrokePipeline);
+            pass.setVertexBuffer(0, this.hullStrokeBuffer);
+            pass.draw(sMax - sMin, 1, sMin, 0);
+          }
+        }
+      };
       if (frame.passes && frame.passes.length) {
         for (const p of frame.passes) {
           if (p.contourCount) {
@@ -696,6 +1058,7 @@ fn nodeFragment(input: NodeOut) -> @location(0) vec4f {
             pass.setVertexBuffer(0, this.contourBuffer);
             pass.draw(6, p.contourCount, 0, p.contourStart);
           }
+          if (p.hullCount) drawHullRange(p.hullStart, p.hullCount);
           if (p.edgeCount) {
             pass.setPipeline(this.edgePipeline);
             pass.setVertexBuffer(0, this.edgeBuffer);
@@ -713,6 +1076,7 @@ fn nodeFragment(input: NodeOut) -> @location(0) vec4f {
           pass.setVertexBuffer(0, this.contourBuffer);
           pass.draw(6, frame.contourCount);
         }
+        if (hullData) drawHullRange(0, frame.hulls.length);
         if (frame.edgeCount) {
           pass.setPipeline(this.edgePipeline);
           pass.setVertexBuffer(0, this.edgeBuffer);
@@ -733,6 +1097,8 @@ fn nodeFragment(input: NodeOut) -> @location(0) vec4f {
       this._disposed = true;
       try { this.context.unconfigure(); } catch (_) {}
       if (this.contourBuffer) this.contourBuffer.destroy();
+      if (this.hullFillBuffer) this.hullFillBuffer.destroy();
+      if (this.hullStrokeBuffer) this.hullStrokeBuffer.destroy();
       if (this.edgeBuffer) this.edgeBuffer.destroy();
       if (this.nodeBuffer) this.nodeBuffer.destroy();
       this.uniform.destroy();
@@ -770,14 +1136,60 @@ fn nodeFragment(input: NodeOut) -> @location(0) vec4f {
       if (frame.passes && frame.passes.length) {
         for (const p of frame.passes) {
           if (p.contourCount) this._drawContours(ctx, frame, p.contourStart, p.contourStart + p.contourCount);
+          if (p.hullCount) this._drawHulls(ctx, frame, p.hullStart, p.hullStart + p.hullCount);
           if (p.edgeCount) this._drawEdges(ctx, frame, p.edgeStart, p.edgeStart + p.edgeCount);
           if (p.nodeCount) this._drawNodes(ctx, frame, p.nodeStart, p.nodeStart + p.nodeCount);
         }
       } else {
         if (frame.contourCount) this._drawContours(ctx, frame, 0, frame.contourCount);
+        if (frame.hulls && frame.hulls.length) this._drawHulls(ctx, frame, 0, frame.hulls.length);
         if (frame.edgeCount) this._drawEdges(ctx, frame, 0, frame.edgeCount);
         if (frame.nodeCount) this._drawNodes(ctx, frame, 0, frame.nodeCount);
       }
+    }
+
+    _drawHulls(ctx, frame, startIdx, endIdx) {
+      const hulls = frame.hulls;
+      if (!hulls || !hulls.length) return;
+      const start = startIdx || 0;
+      const end = endIdx != null ? endIdx : hulls.length;
+      const traceHull = (h) => {
+        const pts = h.pts;
+        const n = h.count;
+        ctx.beginPath();
+        ctx.moveTo(pts[0], pts[1]);
+        for (let i = 1; i < n; i++) ctx.lineTo(pts[i * 2], pts[i * 2 + 1]);
+        ctx.closePath();
+      };
+      // Match WebGPU drawHullRange order: all fills first, then all strokes.
+      ctx.save();
+      for (let k = start; k < end; k++) {
+        const h = hulls[k];
+        if (!h || !h.pts || h.count < 3) continue;
+        const fc = h.fillRgba || ZERO_RGBA;
+        const fa = fc.length > 3 ? fc[3] : 1;
+        if (fa <= 0.002) continue;
+        traceHull(h);
+        ctx.fillStyle = cssColor(fc, fa);
+        ctx.fill();
+      }
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      for (let k = start; k < end; k++) {
+        const h = hulls[k];
+        if (!h || !h.pts || h.count < 3) continue;
+        const sc = h.strokeRgba || ZERO_RGBA;
+        const sa = sc.length > 3 ? sc[3] : 1;
+        const sw = h.strokeWidth || 0;
+        if (sa <= 0.002 || sw <= 0) continue;
+        traceHull(h);
+        ctx.strokeStyle = cssColor(sc, sa);
+        ctx.lineWidth = sw;
+        const dash = h.effDash || 0;
+        ctx.setLineDash(dash > 0 ? [dash, dash] : []);
+        ctx.stroke();
+      }
+      ctx.restore();
     }
 
     _drawContours(ctx, frame, startIdx, endIdx) {
@@ -992,6 +1404,7 @@ fn nodeFragment(input: NodeOut) -> @location(0) vec4f {
     Frame,
     WebGPURenderer,
     Canvas2DRenderer,
+    computeSeamlessDash,
     GRAPH_WGSL: WGSL,
     CONTOUR_STRIDE,
     EDGE_STRIDE,

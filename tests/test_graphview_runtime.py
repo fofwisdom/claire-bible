@@ -578,3 +578,522 @@ eng25.destroy();
         assert res.returncode == 0, f"Node declarative graph runtime harness failed:\n{res.stdout}\n{res.stderr}"
     finally:
         Path(tmp_path).unlink(missing_ok=True)
+
+
+def test_graph_meta_mode_runtime_behavior(node_available: bool) -> None:
+    """Verify Option 3 adaptive collapsed thought-unit meta-graph policy, contours, bridges, and local expansion."""
+    if not node_available:
+        pytest.skip("Node.js is not installed on the system")
+
+    graph_dir = _STATIC_JS_DIR / "graph"
+    harness = f"""
+const assert = require('assert');
+const fs = require('fs');
+const vm = require('vm');
+
+const sandbox = {{
+  console,
+  Math,
+  Number,
+  String,
+  Array,
+  Object,
+  Map,
+  Set,
+  Int8Array,
+  Int32Array,
+  Uint8Array,
+  Uint32Array,
+  Float32Array,
+  Float64Array,
+  Promise,
+  Error,
+  URLSearchParams,
+  performance: {{ now: () => Date.now() }},
+  requestAnimationFrame: () => 0,
+  cancelAnimationFrame: () => {{}},
+  setTimeout,
+  clearTimeout,
+  matchMedia: () => ({{ matches: false }}),
+  addEventListener() {{}},
+  removeEventListener() {{}},
+  document: {{
+    hidden: false,
+    documentElement: {{}},
+    createElement: () => ({{ style: {{}}, setAttribute() {{}}, addEventListener() {{}}, removeEventListener() {{}}, getContext: () => null }}),
+    querySelector: () => null,
+    getElementById: () => null,
+  }},
+  navigator: {{}},
+  location: {{ search: '' }},
+}};
+sandbox.window = sandbox;
+sandbox.global = sandbox;
+vm.createContext(sandbox);
+
+for (const file of ['core.js', 'model.js', 'intelligence.js', 'viewmodel.js', 'layout.js']) {{
+  const code = fs.readFileSync({str(graph_dir)!r} + '/' + file, 'utf8');
+  vm.runInContext(code, sandbox, {{ filename: file }});
+}}
+
+const CG = sandbox.ClaireGraph;
+
+function buildClusteredGraph(totalNodes, unitCount) {{
+  const nodes = [];
+  const edges = [];
+  const types = ['Concept', 'Tool', 'Org', 'Person'];
+  const perUnit = Math.floor(totalNodes / unitCount);
+  const anchors = [];
+  const membersByUnit = [];
+  let created = 0;
+
+  for (let u = 0; u < unitCount; u++) {{
+    const count = u === unitCount - 1 ? totalNodes - created : perUnit;
+    const docId = 'doc_u' + u;
+    const docId2 = 'doc_u' + u + '_b';
+    const members = [];
+    for (let k = 0; k < count; k++) {{
+      const id = 'u' + u + '_n' + k;
+      members.push(id);
+      nodes.push({{
+        id,
+        label: 'U' + u + ' Node ' + k,
+        group: types[(u + k) % types.length],
+        sources: k % 2 === 0 ? [docId, docId2] : [docId],
+      }});
+      created++;
+    }}
+    anchors.push(members[0]);
+    membersByUnit.push(members);
+    // Dense intra-unit star + ring + chord structure so Louvain isolates each unit cleanly.
+    for (let k = 1; k < count; k++) {{
+      edges.push({{ id: 'es_' + u + '_' + k, from: members[0], to: members[k], label: 'contains', sources: [docId, docId2] }});
+      if (k >= 2) {{
+        edges.push({{ id: 'er_' + u + '_' + k, from: members[k - 1], to: members[k], label: 'relates_to', sources: [docId] }});
+      }}
+    }}
+    if (count > 3) {{
+      edges.push({{ id: 'ec_' + u, from: members[count - 1], to: members[1], label: 'supports', sources: [docId] }});
+    }}
+  }}
+
+  // Sparse cross-unit bridges connecting every pair of units.
+  for (let a = 0; a < unitCount; a++) {{
+    for (let b = a + 1; b < unitCount; b++) {{
+      edges.push({{
+        id: 'br_' + a + '_' + b,
+        from: anchors[a],
+        to: anchors[b],
+        label: 'bridges',
+        sources: ['doc_u' + a, 'doc_u' + b],
+      }});
+    }}
+  }}
+
+  return {{ payload: {{ nodes, edges }}, anchors, membersByUnit }};
+}}
+
+// 1. resolveInitialViewPolicy across size/surface/viewport thresholds
+const g210 = buildClusteredGraph(210, 4);
+const m210 = CG.Model.normalizeGraphPayload(g210.payload);
+const intel210 = CG.Intelligence.analyze(m210, null);
+assert(intel210.units.filter(u => u.isMacro).length >= 3, 'Expected >= 3 macro units for 210-node graph');
+assert(Array.isArray(intel210.unitMetaBridges) && intel210.unitMetaBridges.length >= 3, 'Expected unitMetaBridges for 4-unit graph');
+assert.strictEqual(typeof CG.Intelligence.computeUnitMetaBridges, 'function', 'computeUnitMetaBridges must be exported');
+
+const g70 = buildClusteredGraph(70, 4);
+const m70 = CG.Model.normalizeGraphPayload(g70.payload);
+const intel70 = CG.Intelligence.analyze(m70, null);
+
+const g40 = buildClusteredGraph(40, 4);
+const m40 = CG.Model.normalizeGraphPayload(g40.payload);
+const intel40 = CG.Intelligence.analyze(m40, null);
+
+assert.strictEqual(
+  CG.Intelligence.resolveInitialViewPolicy('personal', m210, intel210, {{ viewportWidth: 1400 }}).mapViewMode,
+  'meta',
+  'N=210 desktop should default to meta',
+);
+assert.strictEqual(
+  CG.Intelligence.resolveInitialViewPolicy('personal', m70, intel70, {{ isMobile: true, viewportWidth: 390 }}).mapViewMode,
+  'meta',
+  'N=70 mobile should default to meta',
+);
+assert.strictEqual(
+  CG.Intelligence.resolveInitialViewPolicy('theme', m70, intel70, {{ viewportWidth: 1400 }}).mapViewMode,
+  'meta',
+  'N=70 theme surface should default to meta',
+);
+assert.strictEqual(
+  CG.Intelligence.resolveInitialViewPolicy('personal', m40, intel40, {{ viewportWidth: 1400 }}).mapViewMode,
+  'atlas',
+  'N=40 desktop should default to atlas',
+);
+
+// 2. Initialize client layout so unit.cx/cy/rx/ry are populated, then computeScene in 'meta' mode
+const layoutMeta = new CG.Layout.LayoutEngine();
+layoutMeta.setModel(m210, intel210);
+const macroUnits = intel210.units.filter(u => u.isMacro && u.anchorIdx >= 0);
+const collapsedScene = CG.ViewModel.computeScene(m210, intel210, {{
+  lens: 'map',
+  mapViewMode: 'meta',
+  expandedUnitIds: [],
+  strengthTier: 'all',
+}});
+const superContours = collapsedScene.contours.filter(c => c.kind === 'unit_supernode');
+assert.strictEqual(superContours.length, macroUnits.length, 'Collapsed meta mode must emit one unit_supernode contour per macro unit');
+assert(superContours.every(c => c.badge && Array.isArray(c.badge.previewDots)), 'unit_supernode contours must carry previewDots');
+const uniqueCenters = new Set(superContours.map(c => Math.round(c.wx) + ',' + Math.round(c.wy)));
+assert.strictEqual(uniqueCenters.size, superContours.length, 'Client-layout unit_supernode contours must have distinct centers (not stacked at 0,0)');
+
+const umetaEdges = collapsedScene.edges.filter(e => e.visible && String(e.id || '').startsWith('umeta:'));
+assert(umetaEdges.length >= 1, 'Collapsed meta mode must emit visible umeta: virtual bridges');
+
+const visibleCollapsedNodes = collapsedScene.nodes.filter(n => n.visible);
+assert.strictEqual(visibleCollapsedNodes.length, macroUnits.length, 'Collapsed meta mode must show only supernode anchors for macro units');
+assert(visibleCollapsedNodes.every(n => n.isSupernodeAnchor === true), 'Visible collapsed macro nodes must be marked isSupernodeAnchor');
+assert.strictEqual(collapsedScene.panelData.metaSummary.mapViewMode, 'meta');
+
+// Layout snaps collapsed supernode anchors via params.collapsedAnchorPos
+layoutMeta.applyScene(collapsedScene, {{ instant: true }});
+for (const u of macroUnits) {{
+  const aIdx = u.anchorIdx;
+  const expected = collapsedScene.layoutSpec.params.collapsedAnchorPos[aIdx];
+  assert(Array.isArray(expected), 'collapsedAnchorPos must include macro anchor index');
+  assert(Math.abs(layoutMeta.targetX[aIdx] - expected[0]) < 1e-6, 'Anchor X must snap to unit center');
+  assert(Math.abs(layoutMeta.targetY[aIdx] - expected[1]) < 1e-6, 'Anchor Y must snap to unit center');
+}}
+
+// 2b. Edge cases: 2.5D bridge auto-expand (sourceIdx/targetIdx), filtered anchor fallback for umeta:, hasRelFilter disables meta mode
+const firstNonAnchor = macroUnits[0].members.find(idx => idx !== macroUnits[0].anchorIdx);
+const br25Model = CG.Model.normalizeGraphPayload({{
+  nodes: g210.payload.nodes,
+  edges: g210.payload.edges,
+  layers: [{{ z: -1, layer_key: 'z:-1:f', worldview: 'fictional', theme_label: 'Remote', nodes: [{{ id: 'rem_a', label: 'Rem', group: 'Concept', is_anchor: true }}], edges: [] }}],
+  bridges: [{{ id: 'br_25', source_entity_id: m210.nodes[firstNonAnchor].id, target_entity_id: 'rem_a', layer_key: 'z:-1:f', bridge_kind: 'adaptation' }}],
+}});
+const br25Intel = CG.Intelligence.analyze(br25Model, null);
+const br25Layout = new CG.Layout.LayoutEngine();
+br25Layout.setModel(br25Model, br25Intel);
+const br25Scene = CG.ViewModel.computeScene(br25Model, br25Intel, {{
+  lens: 'map',
+  mapViewMode: 'meta',
+  expandedUnitIds: [],
+  strengthTier: 'all',
+  elevationMode: true,
+}});
+assert(br25Scene.panelData.metaSummary.expandedUnitIds.includes(br25Intel.nodeToUnit[firstNonAnchor]), '2.5D bridge sourceIdx unit must auto-expand');
+
+const relFilteredScene = CG.ViewModel.computeScene(m210, intel210, {{
+  lens: 'map',
+  mapViewMode: 'meta',
+  expandedUnitIds: [],
+  strengthTier: 'all',
+  hasRelFilter: true,
+}});
+assert.strictEqual(relFilteredScene.panelData.metaSummary.mapViewMode, 'atlas', 'hasRelFilter must exit meta mode');
+
+const anchorFilteredScene = CG.ViewModel.computeScene(m210, intel210, {{
+  lens: 'map',
+  mapViewMode: 'meta',
+  expandedUnitIds: [],
+  strengthTier: 'all',
+  minDeg: 3,
+}});
+const anchorFilteredUmeta = anchorFilteredScene.edges.filter(e => e.visible && String(e.id || '').startsWith('umeta:'));
+assert(anchorFilteredUmeta.length >= 1, 'umeta: bridges must still resolve via activeAnchorByUnit when original anchors are filtered');
+
+// 3. Expanding a single unit reveals only that unit's members while keeping others collapsed
+const expandTarget = macroUnits[0];
+const expandedScene = CG.ViewModel.computeScene(m210, intel210, {{
+  lens: 'map',
+  mapViewMode: 'meta',
+  expandedUnitIds: [expandTarget.id],
+  strengthTier: 'all',
+}});
+const expandedSuperContours = expandedScene.contours.filter(c => c.kind === 'unit_supernode');
+assert.strictEqual(expandedSuperContours.length, macroUnits.length - 1, 'Expanding one unit must collapse the remaining macro units');
+assert(!expandedSuperContours.some(c => c.unitId === expandTarget.id), 'Expanded unit must not keep a unit_supernode contour');
+for (const mIdx of expandTarget.members) {{
+  assert.strictEqual(expandedScene.nodes[mIdx].visible, true, 'All members of expanded unit must be visible');
+}}
+for (let i = 1; i < macroUnits.length; i++) {{
+  const other = macroUnits[i];
+  const hiddenNonAnchor = other.members.filter(idx => idx !== other.anchorIdx && !expandedScene.nodes[idx].visible);
+  assert.strictEqual(hiddenNonAnchor.length, other.members.length - 1, 'Non-expanded unit members must stay collapsed');
+}}
+
+// 4. Never hide searchMatchIds or trail nodes in meta mode
+const nonAnchorA = macroUnits[0].members.find(idx => idx !== macroUnits[0].anchorIdx);
+const nonAnchorB = macroUnits[1].members.find(idx => idx !== macroUnits[1].anchorIdx);
+const idA = m210.nodes[nonAnchorA].id;
+const idB = m210.nodes[nonAnchorB].id;
+
+const searchScene = CG.ViewModel.computeScene(m210, intel210, {{
+  lens: 'map',
+  mapViewMode: 'meta',
+  expandedUnitIds: [],
+  strengthTier: 'all',
+  searchQuery: 'Node',
+  searchMatchIds: [idA, idB],
+}});
+assert.strictEqual(searchScene.nodes[nonAnchorA].visible, true, 'searchMatchIds node A must remain visible');
+assert.strictEqual(searchScene.nodes[nonAnchorB].visible, true, 'searchMatchIds node B must remain visible');
+
+const trailScene = CG.ViewModel.computeScene(m210, intel210, {{
+  lens: 'map',
+  mapViewMode: 'meta',
+  expandedUnitIds: [],
+  strengthTier: 'all',
+  trail: [{{ id: idA }}, {{ id: idB }}],
+}});
+assert.strictEqual(trailScene.nodes[nonAnchorA].visible, true, 'Trail node A must be auto-expanded and visible');
+assert.strictEqual(trailScene.nodes[nonAnchorB].visible, true, 'Trail node B must be auto-expanded and visible');
+assert(trailScene.panelData.metaSummary.expandedUnitIds.includes(macroUnits[0].id), 'Trail unit A should auto-expand');
+assert(trailScene.panelData.metaSummary.expandedUnitIds.includes(macroUnits[1].id), 'Trail unit B should auto-expand');
+"""
+    with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:
+        f.write(harness)
+        tmp_path = f.name
+    try:
+        res = subprocess.run(["node", tmp_path], capture_output=True, text=True, timeout=15)
+        assert res.returncode == 0, f"Node meta-mode runtime harness failed:\n{res.stdout}\n{res.stderr}"
+    finally:
+        Path(tmp_path).unlink(missing_ok=True)
+
+
+def test_organic_hull_polygon_runtime_behavior(node_available: bool) -> None:
+    """Verify hybrid Bubble-Sets organic hull generation, degenerate cases, non-self-intersection, ear-clipping, caching, and MST constellations."""
+    if not node_available:
+        pytest.skip("Node.js is not installed on the system")
+
+    graph_dir = _STATIC_JS_DIR / "graph"
+    harness = f"""
+const assert = require('assert');
+const fs = require('fs');
+const vm = require('vm');
+
+function makeCanvas() {{
+  const ctx = {{
+    canvas: null,
+    setTransform() {{}}, clearRect() {{}}, beginPath() {{}}, moveTo() {{}}, lineTo() {{}},
+    quadraticCurveTo() {{}}, closePath() {{}}, arc() {{}}, rect() {{}}, roundRect() {{}},
+    fill() {{}}, stroke() {{}}, setLineDash() {{}},
+    createLinearGradient() {{ return {{ addColorStop() {{}} }}; }},
+    measureText(t) {{ return {{ width: String(t || '').length * 6 }}; }},
+    fillText() {{}}, strokeText() {{}}, save() {{}}, restore() {{}},
+    fillStyle: '#000', strokeStyle: '#000', lineWidth: 1, lineCap: 'round', lineJoin: 'round',
+    textBaseline: 'middle', textAlign: 'left', font: '12px sans-serif', globalAlpha: 1,
+  }};
+  const el = {{
+    className: '', style: {{}}, width: 800, height: 600,
+    setAttribute() {{}}, addEventListener() {{}}, removeEventListener() {{}}, remove() {{}},
+    getContext(kind) {{ return kind === '2d' ? ctx : null; }},
+  }};
+  ctx.canvas = el;
+  return el;
+}}
+
+const sandbox = {{
+  console, Math, Number, String, Array, Object, Map, Set,
+  Int8Array, Int32Array, Uint8Array, Uint16Array, Uint32Array, Float32Array, Float64Array,
+  Promise, Error, URLSearchParams,
+  performance: {{ now: () => Date.now() }},
+  requestAnimationFrame: () => 0, cancelAnimationFrame: () => {{}},
+  setTimeout, clearTimeout,
+  getComputedStyle: () => ({{ position: 'relative', backgroundColor: '#ffffff', getPropertyValue: () => '' }}),
+  matchMedia: () => ({{ matches: false }}),
+  addEventListener() {{}}, removeEventListener() {{}},
+  document: {{
+    hidden: false, documentElement: {{}},
+    createElement: () => makeCanvas(),
+    addEventListener() {{}}, removeEventListener() {{}},
+    querySelector: () => null, getElementById: () => null,
+  }},
+  navigator: {{}}, location: {{ search: '' }},
+}};
+sandbox.window = sandbox;
+sandbox.global = sandbox;
+vm.createContext(sandbox);
+
+for (const file of ['core.js', 'model.js', 'intelligence.js', 'viewmodel.js', 'layout.js', 'renderers.js', 'overlay.js', 'engine.js']) {{
+  const code = fs.readFileSync({str(graph_dir)!r} + '/' + file, 'utf8');
+  vm.runInContext(code, sandbox, {{ filename: file }});
+}}
+
+const CG = sandbox.ClaireGraph;
+assert.strictEqual(typeof CG.buildOrganicHull, 'function');
+assert.strictEqual(typeof CG.pointInPolygon, 'function');
+assert.strictEqual(typeof CG.triangulateEarClip, 'function');
+assert.strictEqual(typeof CG.computeSeamlessDash, 'function');
+assert(CG.GRAPH_WGSL.includes('fn hullFillFragment') && CG.GRAPH_WGSL.includes('fn hullStrokeFragment'));
+
+function segsIntersectProper(ax, ay, bx, by, cx, cy, dx, dy) {{
+  const ccw = (px, py, qx, qy, rx, ry) => (rx - px) * (qy - py) - (ry - py) * (qx - px);
+  const d1 = ccw(ax, ay, bx, by, cx, cy);
+  const d2 = ccw(ax, ay, bx, by, dx, dy);
+  const d3 = ccw(cx, cy, dx, dy, ax, ay);
+  const d4 = ccw(cx, cy, dx, dy, bx, by);
+  return ((d1 > 1e-5 && d2 < -1e-5) || (d1 < -1e-5 && d2 > 1e-5)) &&
+         ((d3 > 1e-5 && d4 < -1e-5) || (d3 < -1e-5 && d4 > 1e-5));
+}}
+
+function assertSimpleHull(hull, members, label) {{
+  assert(hull && hull.pts && hull.count >= 8, label + ': expected >= 8 vertices, got ' + (hull && hull.count));
+  assert(hull.area > 0, label + ': expected positive CCW area');
+  assert(hull.area < hull.aabbArea, label + ': hull area must be strictly smaller than AABB area');
+  assert(hull.triIndices && hull.triIndices.length >= (hull.count - 2) * 3 - 6, label + ': missing ear-clip triangles');
+  assert(Number.isFinite(hull.crestX) && Number.isFinite(hull.crestY), label + ': missing rim crest');
+  assert(Array.isArray(hull.crestCandidates) && hull.crestCandidates.length >= 1, label + ': missing crest candidates');
+  for (const m of members) {{
+    assert(CG.pointInPolygon(m.x, m.y, hull.pts, hull.count), label + ': member (' + m.x + ',' + m.y + ') escaped hull');
+  }}
+  // Check non-self-intersection across non-adjacent edges.
+  const n = hull.count;
+  for (let i = 0; i < n; i++) {{
+    const i2 = (i + 1) % n;
+    for (let j = i + 2; j < n; j++) {{
+      if (i === 0 && j === n - 1) continue;
+      const j2 = (j + 1) % n;
+      assert(
+        !segsIntersectProper(
+          hull.pts[i * 2], hull.pts[i * 2 + 1], hull.pts[i2 * 2], hull.pts[i2 * 2 + 1],
+          hull.pts[j * 2], hull.pts[j * 2 + 1], hull.pts[j2 * 2], hull.pts[j2 * 2 + 1]
+        ),
+        label + ': self-intersection between edge ' + i + ' and ' + j
+      );
+    }}
+  }}
+}}
+
+// 1. Degenerate 0 / 1 / 2 / collinear-3
+assert.strictEqual(CG.buildOrganicHull([], [], [], {{}}), null);
+const one = [{{ x: 10, y: 20, r: 8, id: 'n0' }}];
+const h1 = CG.buildOrganicHull(one, [], [], {{ padWorld: 24 }});
+assert.strictEqual(h1.method, 'circle');
+assertSimpleHull(h1, one, '1-node');
+
+const two = [{{ x: 0, y: 0, r: 8, id: 'n0' }}, {{ x: 120, y: 0, r: 8, id: 'n1' }}];
+const h2 = CG.buildOrganicHull(two, [], [[0, 1]], {{ padWorld: 24 }});
+assert.strictEqual(h2.method, 'capsule');
+assertSimpleHull(h2, two, '2-node');
+
+const col3 = [{{ x: 0, y: 0, r: 8, id: 'c0' }}, {{ x: 70, y: 2, r: 8, id: 'c1' }}, {{ x: 140, y: 0, r: 8, id: 'c2' }}];
+const h3col = CG.buildOrganicHull(col3, [], [[0, 1], [1, 2]], {{ padWorld: 24 }});
+assert.strictEqual(h3col.method, 'capsule');
+assertSimpleHull(h3col, col3, '3-node collinear');
+
+// 2. Non-collinear 3-node triad
+const tri3 = [{{ x: 0, y: 0, r: 8, id: 't0' }}, {{ x: 120, y: 0, r: 8, id: 't1' }}, {{ x: 60, y: 104, r: 8, id: 't2' }}];
+const h3 = CG.buildOrganicHull(tri3, [], [[0, 1], [1, 2], [0, 2]], {{ padWorld: 24 }});
+assertSimpleHull(h3, tri3, '3-node triad');
+
+// 3. Convex 5-node pentagon
+const pent = [];
+for (let i = 0; i < 5; i++) {{
+  const a = (i / 5) * Math.PI * 2;
+  pent.push({{ x: Math.cos(a) * 90, y: Math.sin(a) * 90, r: 8, id: 'p' + i }});
+}}
+const hPent = CG.buildOrganicHull(pent, [], [[0, 1], [1, 2], [2, 3], [3, 4], [4, 0]], {{ padWorld: 24 }});
+assertSimpleHull(hPent, pent, 'convex 5-node');
+
+// 4. Concave L-shaped 7-node cluster with non-member obstacle sitting in the empty bay
+const lShape = [
+  {{ x: 0, y: 0, r: 8, id: 'l0' }},
+  {{ x: 0, y: 70, r: 8, id: 'l1' }},
+  {{ x: 0, y: 140, r: 8, id: 'l2' }},
+  {{ x: 0, y: 210, r: 8, id: 'l3' }},
+  {{ x: 70, y: 210, r: 8, id: 'l4' }},
+  {{ x: 140, y: 210, r: 8, id: 'l5' }},
+  {{ x: 210, y: 210, r: 8, id: 'l6' }},
+];
+const lEdges = [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 6]];
+const bayObstacle = [{{ x: 140, y: 40, r: 8 }}];
+const hL = CG.buildOrganicHull(lShape, bayObstacle, lEdges, {{ padWorld: 24 }});
+assertSimpleHull(hL, lShape, 'concave L-shaped');
+assert(hL.area < hL.aabbArea * 0.85, 'L-shaped hull area should hug concavity (< 85% AABB), got ' + (hL.area / hL.aabbArea).toFixed(3));
+assert.strictEqual(CG.pointInPolygon(bayObstacle[0].x, bayObstacle[0].y, hL.pts, hL.count), false, 'Obstacle inside L bay must stay outside organic hull');
+assert.strictEqual(CG.pointInPolygon(190, 20, hL.pts, hL.count), false, 'Outer empty corner of L AABB must miss pointInPolygon');
+
+// 5. Multi-component guard: two widely spaced pairs connected by intra-edge stay in a single enclosing hull
+const split = [
+  {{ x: 0, y: 0, r: 8, id: 's0' }},
+  {{ x: 40, y: 0, r: 8, id: 's1' }},
+  {{ x: 320, y: 0, r: 8, id: 's2' }},
+  {{ x: 360, y: 0, r: 8, id: 's3' }},
+];
+const hSplit = CG.buildOrganicHull(split, [], [[0, 1], [1, 2], [2, 3]], {{ padWorld: 22 }});
+assertSimpleHull(hSplit, split, 'multi-component guard');
+
+// 6. Seamless loop dashing snaps exact cycle count
+const perim = 400;
+const eff = CG.computeSeamlessDash(perim, 6);
+assert(eff > 0);
+const ratio = perim / (2 * eff);
+assert(Math.abs(ratio - Math.round(ratio)) < 1e-6, 'Seamless dash must divide perimeter evenly');
+
+// 7. World-space cache reuse across zoom changes in Engine + MST constellation previewEdges
+const nodes = [];
+const edges = [];
+for (let u = 0; u < 2; u++) {{
+  for (let k = 0; k < 10; k++) {{
+    nodes.push({{ id: 'u' + u + '_n' + k, label: 'N' + u + '_' + k, group: k % 2 ? 'Tool' : 'Concept', sources: ['d' + u] }});
+    if (k > 0) edges.push({{ id: 'e_' + u + '_' + k, from: 'u' + u + '_n0', to: 'u' + u + '_n' + k, label: 'uses', sources: ['d' + u] }});
+  }}
+}}
+edges.push({{ id: 'ebr', from: 'u0_n0', to: 'u1_n0', label: 'bridges', sources: ['d0', 'd1'] }});
+const model = CG.Model.normalizeGraphPayload({{ nodes, edges }});
+const intel = CG.Intelligence.analyze(model, null);
+const layout = new CG.Layout.LayoutEngine();
+layout.setModel(model, intel);
+
+const cont = {{
+  style: {{ position: 'relative' }}, children: [],
+  appendChild(c) {{ this.children.push(c); }},
+  replaceChild(n, o) {{ const idx = this.children.indexOf(o); if (idx >= 0) this.children[idx] = n; }},
+  getBoundingClientRect() {{ return {{ left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 }}; }},
+  addEventListener() {{}}, removeEventListener() {{}},
+}};
+const eng = new CG.Engine(cont, {{ renderer: {{ backend: 'canvas2d' }} }});
+eng.setModel(model);
+const atlasScene = CG.ViewModel.computeScene(model, intel, {{ lens: 'map', mapViewMode: 'atlas', strengthTier: 'all' }});
+layout.applyScene(atlasScene, {{ instant: true }});
+eng.setScene(atlasScene, {{ positions: {{ x: layout.targetX, y: layout.targetY }}, layout, animate: false }});
+eng.cam.scale = 0.6;
+eng._draw(0.1);
+const organicResolved = eng._resolvedContours.filter(c => c.isOrganic);
+assert(organicResolved.length >= 2, 'Expected organic unit_hull contours from Engine');
+assert(organicResolved.every(c => c.count >= 8 && c.pts.length === c.count * 2));
+const firstHullRef = eng._hullCache.get(organicResolved[0].id).hull;
+// Pan & zoom must reuse cached world-space hull object (O(1) fast path, P7 stability).
+eng.cam.scale = 1.4;
+eng.cam.x = 50;
+eng._draw(0.2);
+const secondHullRef = eng._hullCache.get(organicResolved[0].id).hull;
+assert.strictEqual(firstHullRef, secondHullRef, 'World-space organic hull cache must be reused across pan/zoom');
+
+// Push to Frame must populate frame.hulls (not rigid frame.contours for unit_hull)
+assert(eng.frame.hulls.length >= organicResolved.length, 'Organic hulls must be pushed into frame.hulls');
+
+// Collapsed meta unit_supernode must emit MST constellation previewEdges (K-1 edges, normalized nx/ny)
+const metaScene = CG.ViewModel.computeScene(model, intel, {{ lens: 'map', mapViewMode: 'meta', expandedUnitIds: [], strengthTier: 'all' }});
+const superC = metaScene.contours.filter(c => c.kind === 'unit_supernode');
+assert(superC.length >= 2);
+for (const sc of superC) {{
+  const dots = sc.badge.previewDots;
+  const pEdges = sc.badge.previewEdges;
+  assert(Array.isArray(dots) && dots.length >= 4 && dots.length <= 9);
+  assert(dots.every(d => Number.isFinite(d.nx) && Number.isFinite(d.ny) && Math.hypot(d.nx, d.ny) <= 0.725));
+  assert(Array.isArray(pEdges) && pEdges.length === dots.length - 1, 'MST constellation must have K-1 edges');
+}}
+
+eng.destroy();
+"""
+    with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:
+        f.write(harness)
+        tmp_path = f.name
+    try:
+        res = subprocess.run(["node", tmp_path], capture_output=True, text=True, timeout=15)
+        assert res.returncode == 0, f"Node organic hull runtime harness failed:\n{res.stdout}\n{res.stderr}"
+    finally:
+        Path(tmp_path).unlink(missing_ok=True)

@@ -1285,6 +1285,92 @@
     };
   }
 
+  // --- 3b. Unit Meta-Bridge Aggregation (Option 3 Collapsed Meta-Graph) ---
+  function computeUnitMetaBridges(model, strength, unitResult, bridgeResult) {
+    const units = unitResult && Array.isArray(unitResult.units) ? unitResult.units : [];
+    const unitById = unitResult && unitResult.unitById ? unitResult.unitById : new Map();
+    const crossEdges = bridgeResult && Array.isArray(bridgeResult.crossUnitEdges) ? bridgeResult.crossUnitEdges : [];
+    if (!units.length || !crossEdges.length) return [];
+
+    const byUnitPair = new Map();
+    for (let i = 0; i < crossEdges.length; i++) {
+      const ce = crossEdges[i];
+      const uA = ce.unitU < ce.unitV ? ce.unitU : ce.unitV;
+      const uB = ce.unitU < ce.unitV ? ce.unitV : ce.unitU;
+      if (uA < 0 || uB < 0 || uA === uB) continue;
+      const unitAObj = unitById.get(uA);
+      const unitBObj = unitById.get(uB);
+      if (!unitAObj || !unitBObj || !unitAObj.isMacro || !unitBObj.isMacro) continue;
+      if (unitAObj.anchorIdx < 0 || unitBObj.anchorIdx < 0) continue;
+
+      const key = uA + ':' + uB;
+      let bucket = byUnitPair.get(key);
+      if (!bucket) {
+        bucket = {
+          id: 'umeta:' + uA + ':' + uB,
+          unitA: uA,
+          unitB: uB,
+          anchorAIdx: unitAObj.anchorIdx,
+          anchorBIdx: unitBObj.anchorIdx,
+          anchorAId: model.nodes[unitAObj.anchorIdx].id,
+          anchorBId: model.nodes[unitBObj.anchorIdx].id,
+          edgeCount: 0,
+          totalWeight: 0,
+          predCounts: new Map(),
+          pairs: [],
+        };
+        byUnitPair.set(key, bucket);
+      }
+
+      const edgeIdxs = Array.isArray(ce.edgeIdxs) ? ce.edgeIdxs : [];
+      const firstEdge = edgeIdxs.length ? model.edges[edgeIdxs[0]] : null;
+      const pred = (firstEdge && firstEdge.label) || '';
+      const w = Number.isFinite(+ce.weight) ? +ce.weight : 1;
+      bucket.edgeCount += Math.max(1, edgeIdxs.length);
+      bucket.totalWeight += w;
+      if (pred) bucket.predCounts.set(pred, (bucket.predCounts.get(pred) || 0) + Math.max(1, edgeIdxs.length));
+      bucket.pairs.push({
+        uIdx: ce.u,
+        vIdx: ce.v,
+        uId: model.nodes[ce.u].id,
+        vId: model.nodes[ce.v].id,
+        predicate: pred,
+        weight: w,
+      });
+    }
+
+    const out = [];
+    for (const b of byUnitPair.values()) {
+      let topPredicate = '';
+      let topPredCount = -1;
+      for (const [pred, cnt] of b.predCounts) {
+        if (cnt > topPredCount || (cnt === topPredCount && pred.localeCompare(topPredicate) < 0)) {
+          topPredCount = cnt;
+          topPredicate = pred;
+        }
+      }
+      b.pairs.sort((x, y) => (y.weight - x.weight) || x.uId.localeCompare(y.uId) || x.vId.localeCompare(y.vId));
+      const topPairs = b.pairs.slice(0, 5);
+      out.push({
+        id: b.id,
+        unitA: b.unitA,
+        unitB: b.unitB,
+        anchorAIdx: b.anchorAIdx,
+        anchorBIdx: b.anchorBIdx,
+        anchorAId: b.anchorAId,
+        anchorBId: b.anchorBId,
+        edgeCount: b.edgeCount,
+        totalWeight: b.totalWeight,
+        topPredicate: topPredicate || (topPairs[0] && topPairs[0].predicate) || '',
+        topPair: topPairs[0] || null,
+        pairs: topPairs,
+      });
+    }
+
+    out.sort((a, b) => (b.totalWeight - a.totalWeight) || (b.edgeCount - a.edgeCount) || a.id.localeCompare(b.id));
+    return out.slice(0, 12);
+  }
+
   // --- 8. Initial View Policy Matrix (#21 / #8 / GT-D1) ---
   function resolveInitialViewPolicy(surfaceKind, model, intel, route) {
     const surface = surfaceKind || (model && model.surfaceKind) || 'personal';
@@ -1365,10 +1451,19 @@
     }
 
     const elevationMode = lens === 'map' && Boolean(model && model.bridges && model.bridges.length > 0);
+    const macroCount = intel && Array.isArray(intel.units) ? intel.units.filter((u) => u.isMacro).length : 0;
+    let mapViewMode = 'atlas';
+    if (lens === 'map' && macroCount >= 3 && !r.entityId && (n >= 180 || (isMobile && n >= 60) || (surface === 'theme' && n >= 60))) {
+      mapViewMode = 'meta';
+    }
+    if (r.mapViewMode === 'meta' || r.mapViewMode === 'atlas') {
+      mapViewMode = r.mapViewMode;
+    }
 
     return {
       surfaceKind: surface,
       lens,
+      mapViewMode,
       strengthTier,
       minDeg: 0,
       selectedNodeId,
@@ -1387,6 +1482,7 @@
     const strength = computeEdgeStrength(model);
     const unitResult = detectThoughtUnits(model, strength, serverIntel, opts);
     const bridgeResult = computeBridgeIndex(model, strength, unitResult);
+    const unitMetaBridges = computeUnitMetaBridges(model, strength, unitResult, bridgeResult);
     const partialIntel = {
       strength,
       units: unitResult.units,
@@ -1401,6 +1497,7 @@
       isBridgeNode: bridgeResult.isBridgeNode,
       isUnitHub: bridgeResult.isUnitHub,
       crossUnitEdges: bridgeResult.crossUnitEdges,
+      unitMetaBridges,
       serverLayoutCoords: unitResult.serverLayoutCoords,
       hydratedFromServer: unitResult.hydratedFromServer,
       serverStatus: unitResult.serverStatus,
@@ -1429,6 +1526,7 @@
     computeEdgeStrength,
     detectThoughtUnits,
     computeBridgeIndex,
+    computeUnitMetaBridges,
     computeTwoHopCandidates,
     computeMultiPaths,
     computeContradictionLensData,

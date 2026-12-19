@@ -420,6 +420,12 @@
       u.cx -= shiftX;
       u.cy -= shiftY;
       unitRects.set(u.unit.id, { cx: u.cx, cy: u.cy, rx: u.hw, ry: u.hh });
+      if (u.unit) {
+        u.unit.cx = u.cx;
+        u.unit.cy = u.cy;
+        u.unit.rx = u.hw;
+        u.unit.ry = u.hh;
+      }
       for (let i = 0; i < u.items.length; i++) {
         const it = u.items[i];
         homeX[it.idx] = u.cx + it.x;
@@ -504,6 +510,17 @@
         outY[i] = homeY[i];
       }
       const params = (sceneSpec && sceneSpec.layoutSpec && sceneSpec.layoutSpec.params) || {};
+      if (params.collapsedAnchorPos && typeof params.collapsedAnchorPos === 'object') {
+        const keys = Object.keys(params.collapsedAnchorPos);
+        for (let k = 0; k < keys.length; k++) {
+          const idx = Number(keys[k]);
+          const pt = params.collapsedAnchorPos[keys[k]];
+          if (idx >= 0 && idx < n && Array.isArray(pt) && pt.length >= 2) {
+            outX[idx] = pt[0];
+            outY[idx] = pt[1];
+          }
+        }
+      }
       const matches = Array.isArray(params.searchMatchIdxs) ? params.searchMatchIdxs : [];
       if (!matches.length) return {};
 
@@ -1366,6 +1383,904 @@
     }
   }
 
+  // =========================================================================
+  // Organic Cluster Boundary Builder (Hybrid Bubble-Sets + Marching Squares)
+  // Zero external deps, world-space cached, HD12 neutral, guaranteed enclosure.
+  // =========================================================================
+  function pointInPolygon(x, y, pts, count) {
+    const n = count != null ? count : (pts ? (pts.length >> 1) : 0);
+    if (!pts || n < 3) return false;
+    let inside = false;
+    let xj = pts[(n - 1) * 2];
+    let yj = pts[(n - 1) * 2 + 1];
+    for (let i = 0; i < n; i++) {
+      const xi = pts[i * 2];
+      const yi = pts[i * 2 + 1];
+      const intersect = ((yi > y) !== (yj > y)) && (x < ((xj - xi) * (y - yi)) / ((yj - yi) || 1e-12) + xi);
+      if (intersect) inside = !inside;
+      xj = xi;
+      yj = yi;
+    }
+    return inside;
+  }
+
+  function signedPolygonArea(pts, count) {
+    const n = count != null ? count : (pts ? (pts.length >> 1) : 0);
+    if (!pts || n < 3) return 0;
+    let sum = 0;
+    let x0 = pts[(n - 1) * 2];
+    let y0 = pts[(n - 1) * 2 + 1];
+    for (let i = 0; i < n; i++) {
+      const x1 = pts[i * 2];
+      const y1 = pts[i * 2 + 1];
+      sum += x0 * y1 - x1 * y0;
+      x0 = x1;
+      y0 = y1;
+    }
+    return sum * 0.5;
+  }
+
+  function polygonPerimeter(pts, count) {
+    const n = count != null ? count : (pts ? (pts.length >> 1) : 0);
+    if (!pts || n < 2) return 0;
+    let p = 0;
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      p += Math.hypot(pts[j * 2] - pts[i * 2], pts[j * 2 + 1] - pts[i * 2 + 1]);
+    }
+    return p;
+  }
+
+  function _pointSegDist(px, py, x0, y0, x1, y1) {
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const len2 = dx * dx + dy * dy;
+    const t = len2 > 1e-12 ? clamp(((px - x0) * dx + (py - y0) * dy) / len2, 0, 1) : 0;
+    return Math.hypot(px - (x0 + dx * t), py - (y0 + dy * t));
+  }
+
+  function _convexHullRing(points) {
+    if (points.length <= 2) return points.map((p) => [p[0], p[1]]);
+    const pts = points.slice().sort((a, b) => (a[0] - b[0]) || (a[1] - b[1]));
+    const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    const lower = [];
+    for (let i = 0; i < pts.length; i++) {
+      while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], pts[i]) <= 0) lower.pop();
+      lower.push(pts[i]);
+    }
+    const upper = [];
+    for (let i = pts.length - 1; i >= 0; i--) {
+      while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], pts[i]) <= 0) upper.pop();
+      upper.push(pts[i]);
+    }
+    lower.pop();
+    upper.pop();
+    return lower.concat(upper);
+  }
+
+  function _padConvexHullRing(memberPts, pad) {
+    const samples = [];
+    const ringK = 8;
+    for (let i = 0; i < memberPts.length; i++) {
+      const m = memberPts[i];
+      const r = Math.max(12, (m.r || 6) + pad);
+      for (let k = 0; k < ringK; k++) {
+        const a = (k / ringK) * Math.PI * 2;
+        samples.push([m.x + Math.cos(a) * r, m.y + Math.sin(a) * r]);
+      }
+    }
+    return _convexHullRing(samples);
+  }
+
+  function _rdpOpen(pts, eps) {
+    const n = pts.length;
+    if (n <= 2) return pts.slice();
+    const keep = new Uint8Array(n);
+    keep[0] = 1;
+    keep[n - 1] = 1;
+    const stack = [[0, n - 1]];
+    while (stack.length) {
+      const [s, e] = stack.pop();
+      if (e - s <= 1) continue;
+      let maxD = -1;
+      let maxIdx = -1;
+      const sx = pts[s][0];
+      const sy = pts[s][1];
+      const ex = pts[e][0];
+      const ey = pts[e][1];
+      for (let i = s + 1; i < e; i++) {
+        const d = _pointSegDist(pts[i][0], pts[i][1], sx, sy, ex, ey);
+        if (d > maxD) {
+          maxD = d;
+          maxIdx = i;
+        }
+      }
+      if (maxD > eps && maxIdx > s) {
+        keep[maxIdx] = 1;
+        stack.push([s, maxIdx], [maxIdx, e]);
+      }
+    }
+    const out = [];
+    for (let i = 0; i < n; i++) if (keep[i]) out.push(pts[i]);
+    return out;
+  }
+
+  function _rdpClosed(ring, eps) {
+    const n = ring.length;
+    if (n <= 8) return ring.slice();
+    let farIdx = 1;
+    let farD = -1;
+    const x0 = ring[0][0];
+    const y0 = ring[0][1];
+    for (let i = 1; i < n; i++) {
+      const d = (ring[i][0] - x0) * (ring[i][0] - x0) + (ring[i][1] - y0) * (ring[i][1] - y0);
+      if (d > farD) {
+        farD = d;
+        farIdx = i;
+      }
+    }
+    const a = _rdpOpen(ring.slice(0, farIdx + 1), eps);
+    const b = _rdpOpen(ring.slice(farIdx).concat([ring[0]]), eps);
+    return a.slice(0, -1).concat(b.slice(0, -1));
+  }
+
+  function _chaikinClosed(ring, passes) {
+    let cur = ring;
+    for (let p = 0; p < passes; p++) {
+      const n = cur.length;
+      if (n < 3) break;
+      const next = new Array(n * 2);
+      for (let i = 0; i < n; i++) {
+        const a = cur[i];
+        const b = cur[(i + 1) % n];
+        next[i * 2] = [a[0] * 0.75 + b[0] * 0.25, a[1] * 0.75 + b[1] * 0.25];
+        next[i * 2 + 1] = [a[0] * 0.25 + b[0] * 0.75, a[1] * 0.25 + b[1] * 0.75];
+      }
+      cur = next;
+    }
+    return cur;
+  }
+
+  function _cleanRing(ring) {
+    const out = [];
+    for (let i = 0; i < ring.length; i++) {
+      const p = ring[i];
+      if (!Number.isFinite(p[0]) || !Number.isFinite(p[1])) continue;
+      if (out.length) {
+        const prev = out[out.length - 1];
+        if (Math.hypot(p[0] - prev[0], p[1] - prev[1]) < 1e-3) continue;
+      }
+      out.push(p);
+    }
+    while (out.length > 2) {
+      const first = out[0];
+      const last = out[out.length - 1];
+      if (Math.hypot(first[0] - last[0], first[1] - last[1]) < 1e-3) out.pop();
+      else break;
+    }
+    return out;
+  }
+
+  function triangulateEarClip(pts, count) {
+    const n = count != null ? count : (pts ? (pts.length >> 1) : 0);
+    if (!pts || n < 3) return new Uint16Array(0);
+    const area = signedPolygonArea(pts, n);
+    const ccw = area >= 0;
+    const indices = new Array(n);
+    for (let i = 0; i < n; i++) indices[i] = ccw ? i : (n - 1 - i);
+
+    const cross = (ax, ay, bx, by, cx, cy) => (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    const pointInTri = (px, py, ax, ay, bx, by, cx, cy) => {
+      const c1 = cross(ax, ay, bx, by, px, py);
+      const c2 = cross(bx, by, cx, cy, px, py);
+      const c3 = cross(cx, cy, ax, ay, px, py);
+      return c1 >= -1e-6 && c2 >= -1e-6 && c3 >= -1e-6;
+    };
+
+    const tris = [];
+    let guard = n * n + 16;
+    let rem = indices.length;
+    let idx = 0;
+
+    while (rem > 2 && guard-- > 0) {
+      let clipped = false;
+      for (let step = 0; step < rem; step++) {
+        const i = (idx + step) % rem;
+        const ip = indices[(i + rem - 1) % rem];
+        const ic = indices[i];
+        const inx = indices[(i + 1) % rem];
+        const ax = pts[ip * 2];
+        const ay = pts[ip * 2 + 1];
+        const bx = pts[ic * 2];
+        const by = pts[ic * 2 + 1];
+        const cx = pts[inx * 2];
+        const cy = pts[inx * 2 + 1];
+        const cr = cross(ax, ay, bx, by, cx, cy);
+        if (cr <= 1e-7) continue;
+        let hasInside = false;
+        for (let k = 0; k < rem; k++) {
+          const ik = indices[k];
+          if (ik === ip || ik === ic || ik === inx) continue;
+          if (pointInTri(pts[ik * 2], pts[ik * 2 + 1], ax, ay, bx, by, cx, cy)) {
+            hasInside = true;
+            break;
+          }
+        }
+        if (hasInside) continue;
+        tris.push(ip, ic, inx);
+        indices.splice(i, 1);
+        rem--;
+        idx = i % Math.max(1, rem);
+        clipped = true;
+        break;
+      }
+      if (!clipped) break;
+    }
+
+    // Degenerate fallback fan if polygon had near-collinear slivers preventing ear clip completion.
+    if (tris.length === 0 && n >= 3) {
+      for (let i = 1; i < n - 1; i++) tris.push(0, i, i + 1);
+    }
+
+    const useU32 = n > 65535;
+    const out = useU32 ? new Uint32Array(tris.length) : new Uint16Array(tris.length);
+    for (let i = 0; i < tris.length; i++) out[i] = tris[i];
+    return out;
+  }
+
+  function _buildPrimSegments(memberPts, intraEdges) {
+    const n = memberPts.length;
+    if (n <= 1) return [];
+    const edgeSet = new Set();
+    if (Array.isArray(intraEdges)) {
+      for (let k = 0; k < intraEdges.length; k++) {
+        const e = intraEdges[k];
+        if (!e || e.length < 2) continue;
+        const a = e[0];
+        const b = e[1];
+        if (a >= 0 && a < n && b >= 0 && b < n && a !== b) {
+          edgeSet.add(a < b ? (a + ':' + b) : (b + ':' + a));
+        }
+      }
+    }
+    const inTree = new Uint8Array(n);
+    const minW = new Float64Array(n).fill(Infinity);
+    const parent = new Int32Array(n).fill(-1);
+    minW[0] = 0;
+    const segs = [];
+    for (let iter = 0; iter < n; iter++) {
+      let u = -1;
+      let best = Infinity;
+      for (let i = 0; i < n; i++) {
+        if (!inTree[i] && minW[i] < best) {
+          best = minW[i];
+          u = i;
+        }
+      }
+      if (u < 0) break;
+      inTree[u] = 1;
+      if (parent[u] >= 0) {
+        const p = parent[u];
+        segs.push([memberPts[p].x, memberPts[p].y, memberPts[u].x, memberPts[u].y, true]);
+      }
+      const ux = memberPts[u].x;
+      const uy = memberPts[u].y;
+      for (let v = 0; v < n; v++) {
+        if (inTree[v]) continue;
+        const d = Math.hypot(memberPts[v].x - ux, memberPts[v].y - uy);
+        const pk = u < v ? (u + ':' + v) : (v + ':' + u);
+        const w = edgeSet.has(pk) ? d * 0.55 : d;
+        if (w < minW[v]) {
+          minW[v] = w;
+          parent[v] = u;
+        }
+      }
+    }
+    return segs;
+  }
+
+  function _applyDetours(segs, obstacles, triggerDist, offsetDist) {
+    if (!obstacles.length || !segs.length) return segs;
+    const out = [];
+    for (let i = 0; i < segs.length; i++) {
+      const [x0, y0, x1, y1, allowNeg] = segs[i];
+      const dx = x1 - x0;
+      const dy = y1 - y0;
+      const len = Math.hypot(dx, dy);
+      if (len < 1e-3) continue;
+      let bestObs = null;
+      let bestD = triggerDist;
+      for (let k = 0; k < obstacles.length; k++) {
+        const o = obstacles[k];
+        const d = _pointSegDist(o.x, o.y, x0, y0, x1, y1);
+        if (d < bestD) {
+          bestD = d;
+          bestObs = o;
+        }
+      }
+      if (!bestObs) {
+        out.push(segs[i]);
+        continue;
+      }
+      const mx = (x0 + x1) * 0.5;
+      const my = (y0 + y1) * 0.5;
+      let nx = -dy / len;
+      let ny = dx / len;
+      if ((mx - bestObs.x) * nx + (my - bestObs.y) * ny < 0) {
+        nx = -nx;
+        ny = -ny;
+      }
+      const vx = mx + nx * offsetDist;
+      const vy = my + ny * offsetDist;
+      out.push([x0, y0, vx, vy, allowNeg], [vx, vy, x1, y1, allowNeg]);
+    }
+    return out;
+  }
+
+  function _extractMarchingLoops(field, nx, ny, x0, y0, cell, T) {
+    const interp = (va, vb) => {
+      const d = vb - va;
+      return Math.abs(d) > 1e-9 ? clamp((T - va) / d, 0, 1) : 0.5;
+    };
+    const edgePt = (ix, iy, edgeId) => {
+      const i00 = iy * nx + ix;
+      const i10 = i00 + 1;
+      const i01 = i00 + nx;
+      const i11 = i01 + 1;
+      const px = x0 + ix * cell;
+      const py = y0 + iy * cell;
+      if (edgeId === 0) {
+        const t = interp(field[i00], field[i10]);
+        return { key: 'h:' + ix + ':' + iy, x: px + t * cell, y: py };
+      }
+      if (edgeId === 1) {
+        const t = interp(field[i10], field[i11]);
+        return { key: 'v:' + (ix + 1) + ':' + iy, x: px + cell, y: py + t * cell };
+      }
+      if (edgeId === 2) {
+        const t = interp(field[i01], field[i11]);
+        return { key: 'h:' + ix + ':' + (iy + 1), x: px + t * cell, y: py + cell };
+      }
+      const t = interp(field[i00], field[i01]);
+      return { key: 'v:' + ix + ':' + iy, x: px, y: py + t * cell };
+    };
+
+    const nextMap = new Map();
+    const ptMap = new Map();
+    const addSeg = (ix, iy, eFrom, eTo) => {
+      const pA = edgePt(ix, iy, eFrom);
+      const pB = edgePt(ix, iy, eTo);
+      ptMap.set(pA.key, [pA.x, pA.y]);
+      ptMap.set(pB.key, [pB.x, pB.y]);
+      let list = nextMap.get(pA.key);
+      if (!list) {
+        list = [];
+        nextMap.set(pA.key, list);
+      }
+      list.push(pB.key);
+    };
+
+    for (let iy = 0; iy < ny - 1; iy++) {
+      for (let ix = 0; ix < nx - 1; ix++) {
+        const i00 = iy * nx + ix;
+        const v00 = field[i00];
+        const v10 = field[i00 + 1];
+        const v01 = field[i00 + nx];
+        const v11 = field[i00 + nx + 1];
+        const mask = (v00 >= T ? 1 : 0) | (v10 >= T ? 2 : 0) | (v11 >= T ? 4 : 0) | (v01 >= T ? 8 : 0);
+        if (mask === 0 || mask === 15) continue;
+        // Directed edges keep interior (>= T) on the LEFT -> outer loops are positive signed area (CCW in Y-up).
+        if (mask === 1) addSeg(ix, iy, 0, 3);
+        else if (mask === 2) addSeg(ix, iy, 1, 0);
+        else if (mask === 3) addSeg(ix, iy, 1, 3);
+        else if (mask === 4) addSeg(ix, iy, 2, 1);
+        else if (mask === 5) {
+          const denom = v00 + v11 - v10 - v01;
+          const saddle = Math.abs(denom) > 1e-6 ? (v00 * v11 - v10 * v01) / denom : 0.25 * (v00 + v01 + v10 + v11);
+          if (saddle >= T) {
+            addSeg(ix, iy, 2, 3);
+            addSeg(ix, iy, 0, 1);
+          } else {
+            addSeg(ix, iy, 0, 3);
+            addSeg(ix, iy, 2, 1);
+          }
+        } else if (mask === 6) addSeg(ix, iy, 2, 0);
+        else if (mask === 7) addSeg(ix, iy, 2, 3);
+        else if (mask === 8) addSeg(ix, iy, 3, 2);
+        else if (mask === 9) addSeg(ix, iy, 0, 2);
+        else if (mask === 10) {
+          const denom = v00 + v11 - v10 - v01;
+          const saddle = Math.abs(denom) > 1e-6 ? (v00 * v11 - v10 * v01) / denom : 0.25 * (v00 + v01 + v10 + v11);
+          if (saddle >= T) {
+            addSeg(ix, iy, 3, 0);
+            addSeg(ix, iy, 1, 2);
+          } else {
+            addSeg(ix, iy, 1, 0);
+            addSeg(ix, iy, 3, 2);
+          }
+        } else if (mask === 11) addSeg(ix, iy, 1, 2);
+        else if (mask === 12) addSeg(ix, iy, 3, 1);
+        else if (mask === 13) addSeg(ix, iy, 0, 1);
+        else if (mask === 14) addSeg(ix, iy, 3, 0);
+      }
+    }
+
+    const loops = [];
+    for (const startKey of nextMap.keys()) {
+      const startList = nextMap.get(startKey);
+      while (startList && startList.length) {
+        const ring = [ptMap.get(startKey)];
+        let cur = startList.pop();
+        let steps = 0;
+        const maxSteps = ptMap.size + 4;
+        while (cur && cur !== startKey && steps++ < maxSteps) {
+          ring.push(ptMap.get(cur));
+          const nxtList = nextMap.get(cur);
+          if (!nxtList || !nxtList.length) break;
+          cur = nxtList.pop();
+        }
+        if (cur === startKey && ring.length >= 3) {
+          const cleaned = _cleanRing(ring);
+          if (cleaned.length >= 3) {
+            const flat = new Float64Array(cleaned.length * 2);
+            for (let i = 0; i < cleaned.length; i++) {
+              flat[i * 2] = cleaned[i][0];
+              flat[i * 2 + 1] = cleaned[i][1];
+            }
+            const area = signedPolygonArea(flat, cleaned.length);
+            if (area > 0) loops.push({ ring: cleaned, flat, area });
+          }
+        }
+      }
+    }
+    loops.sort((a, b) => b.area - a.area);
+    return loops;
+  }
+
+  function _evalBubbleField(memberPts, segs, obstacles, R0, R1, wEdge, R_edge0, R_edge1, wNeg, R_obs, R_obs0, bridgeSegs) {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (let i = 0; i < memberPts.length; i++) {
+      const m = memberPts[i];
+      if (m.x < minX) minX = m.x;
+      if (m.x > maxX) maxX = m.x;
+      if (m.y < minY) minY = m.y;
+      if (m.y > maxY) maxY = m.y;
+    }
+    if (bridgeSegs && bridgeSegs.length) {
+      for (let i = 0; i < bridgeSegs.length; i++) {
+        const s = bridgeSegs[i];
+        minX = Math.min(minX, s[0], s[2]);
+        maxX = Math.max(maxX, s[0], s[2]);
+        minY = Math.min(minY, s[1], s[3]);
+        maxY = Math.max(maxY, s[1], s[3]);
+      }
+    }
+    const padB = R1 + 12;
+    const x0 = minX - padB;
+    const y0 = minY - padB;
+    const bw = (maxX - minX) + padB * 2;
+    const bh = (maxY - minY) + padB * 2;
+    const cell = Math.max(clamp(R0 * 0.42, 6, 48), bw / 60, bh / 60);
+    const nx = Math.min(64, Math.max(8, Math.ceil(bw / cell) + 1));
+    const ny = Math.min(64, Math.max(8, Math.ceil(bh / cell) + 1));
+    const effCell = Math.max(bw / Math.max(1, nx - 1), bh / Math.max(1, ny - 1));
+    const field = new Float32Array(nx * ny);
+    const nodeDenom = Math.max(1e-3, R1 - R0);
+    const edgeDenom = Math.max(1e-3, R_edge1 - R_edge0);
+    const obsDenom = Math.max(1e-3, R_obs - R_obs0);
+
+    const stampDisk = (cx, cy, rad, fn) => {
+      const i0 = Math.max(1, Math.floor((cx - rad - x0) / effCell));
+      const i1 = Math.min(nx - 2, Math.ceil((cx + rad - x0) / effCell));
+      const j0 = Math.max(1, Math.floor((cy - rad - y0) / effCell));
+      const j1 = Math.min(ny - 2, Math.ceil((cy + rad - y0) / effCell));
+      for (let iy = j0; iy <= j1; iy++) {
+        const py = y0 + iy * effCell;
+        const row = iy * nx;
+        for (let ix = i0; ix <= i1; ix++) {
+          const px = x0 + ix * effCell;
+          fn(row + ix, px, py);
+        }
+      }
+    };
+
+    for (let i = 0; i < memberPts.length; i++) {
+      const m = memberPts[i];
+      stampDisk(m.x, m.y, R1, (idx, px, py) => {
+        const d = Math.hypot(px - m.x, py - m.y);
+        if (d < R1) {
+          const t = (R1 - d) / nodeDenom;
+          field[idx] += t * t;
+        }
+      });
+    }
+
+    const allSegs = bridgeSegs && bridgeSegs.length ? segs.concat(bridgeSegs) : segs;
+    for (let i = 0; i < allSegs.length; i++) {
+      const [sx0, sy0, sx1, sy1] = allSegs[i];
+      const si0 = Math.max(1, Math.floor((Math.min(sx0, sx1) - R_edge1 - x0) / effCell));
+      const si1 = Math.min(nx - 2, Math.ceil((Math.max(sx0, sx1) + R_edge1 - x0) / effCell));
+      const sj0 = Math.max(1, Math.floor((Math.min(sy0, sy1) - R_edge1 - y0) / effCell));
+      const sj1 = Math.min(ny - 2, Math.ceil((Math.max(sy0, sy1) + R_edge1 - y0) / effCell));
+      for (let iy = sj0; iy <= sj1; iy++) {
+        const py = y0 + iy * effCell;
+        const row = iy * nx;
+        for (let ix = si0; ix <= si1; ix++) {
+          const px = x0 + ix * effCell;
+          const d = _pointSegDist(px, py, sx0, sy0, sx1, sy1);
+          if (d < R_edge1) {
+            const t = (R_edge1 - d) / edgeDenom;
+            field[row + ix] += wEdge * t * t;
+          }
+        }
+      }
+    }
+
+    if (wNeg > 0 && obstacles.length) {
+      const smooth = (v) => {
+        const c = clamp(v, 0, 1);
+        return c * c * (3 - 2 * c);
+      };
+      const protectDenom = Math.max(8, R0 * 0.55);
+      for (let i = 0; i < obstacles.length; i++) {
+        const o = obstacles[i];
+        stampDisk(o.x, o.y, R_obs, (idx, px, py) => {
+          const d = Math.hypot(px - o.x, py - o.y);
+          if (d >= R_obs) return;
+          // Protect member interiors so negative repulsion carves bays around non-members without slicing into members.
+          let dMinM = Infinity;
+          let mR = 14;
+          for (let mi = 0; mi < memberPts.length; mi++) {
+            const dm = Math.hypot(px - memberPts[mi].x, py - memberPts[mi].y);
+            if (dm < dMinM) {
+              dMinM = dm;
+              mR = Math.max(14, memberPts[mi].r || 6);
+            }
+          }
+          if (bridgeSegs && bridgeSegs.length) {
+            for (let bi = 0; bi < bridgeSegs.length; bi++) {
+              const bs = bridgeSegs[bi];
+              const db = _pointSegDist(px, py, bs[0], bs[1], bs[2], bs[3]);
+              if (db < dMinM) {
+                dMinM = db;
+                mR = Math.max(14, R0 * 0.6);
+              }
+            }
+          }
+          const protect = smooth((dMinM - mR) / protectDenom);
+          if (protect <= 0.001) return;
+          const t = (R_obs - d) / obsDenom;
+          field[idx] -= protect * wNeg * t * t;
+        });
+      }
+    }
+
+    return { field, nx, ny, x0, y0, cell: effCell };
+  }
+
+  function _finalizeOrganicHull(ring, memberPts, method) {
+    let clean = _cleanRing(ring);
+    if (clean.length < 3) return null;
+    let pts = new Float64Array(clean.length * 2);
+    for (let i = 0; i < clean.length; i++) {
+      pts[i * 2] = clean[i][0];
+      pts[i * 2 + 1] = clean[i][1];
+    }
+    let area = signedPolygonArea(pts, clean.length);
+    if (area < 0) {
+      clean.reverse();
+      for (let i = 0; i < clean.length; i++) {
+        pts[i * 2] = clean[i][0];
+        pts[i * 2 + 1] = clean[i][1];
+      }
+      area = -area;
+    }
+    const count = clean.length;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (let i = 0; i < count; i++) {
+      const px = pts[i * 2];
+      const py = pts[i * 2 + 1];
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (py < minY) minY = py;
+      if (py > maxY) maxY = py;
+    }
+    const h = Math.max(1, maxY - minY);
+    const bandY = minY + h * 0.25;
+    const bandPts = [];
+    for (let i = 0; i < count; i++) {
+      if (pts[i * 2 + 1] <= bandY) bandPts.push([pts[i * 2], pts[i * 2 + 1]]);
+    }
+    if (!bandPts.length) bandPts.push([(minX + maxX) * 0.5, minY]);
+    bandPts.sort((a, b) => a[0] - b[0]);
+    const medianX = bandPts[bandPts.length >> 1][0];
+    let crestX = bandPts[0][0];
+    let crestY = bandPts[0][1];
+    let bestScore = Infinity;
+    for (let i = 0; i < bandPts.length; i++) {
+      const score = Math.abs(bandPts[i][0] - medianX) + (bandPts[i][1] - minY) * 0.65;
+      if (score < bestScore) {
+        bestScore = score;
+        crestX = bandPts[i][0];
+        crestY = bandPts[i][1];
+      }
+    }
+
+    // Build 5 evenly spaced upper-rim fallback candidates for collision-free badge anchoring.
+    const wideBandY = minY + h * 0.42;
+    const upperPts = [];
+    for (let i = 0; i < count; i++) {
+      if (pts[i * 2 + 1] <= wideBandY) upperPts.push([pts[i * 2], pts[i * 2 + 1]]);
+    }
+    upperPts.sort((a, b) => a[0] - b[0]);
+    const crestCandidates = [[crestX, crestY]];
+    if (upperPts.length > 1) {
+      for (let k = 0; k < 5; k++) {
+        const ui = Math.round((k / 4) * (upperPts.length - 1));
+        const cand = upperPts[ui];
+        if (Math.hypot(cand[0] - crestX, cand[1] - crestY) > 6) {
+          crestCandidates.push([cand[0], cand[1]]);
+        }
+      }
+    }
+
+    const triIndices = triangulateEarClip(pts, count);
+    const aabbArea = Math.max(0, (maxX - minX) * (maxY - minY));
+    return {
+      pts,
+      count,
+      triIndices,
+      cx: (minX + maxX) * 0.5,
+      cy: (minY + maxY) * 0.5,
+      minX,
+      maxX,
+      minY,
+      maxY,
+      area,
+      aabbArea,
+      crestX,
+      crestY,
+      crestCandidates,
+      method,
+    };
+  }
+
+  function _allMembersInside(memberPts, flat, count) {
+    for (let i = 0; i < memberPts.length; i++) {
+      if (!pointInPolygon(memberPts[i].x, memberPts[i].y, flat, count)) return false;
+    }
+    return true;
+  }
+
+  function buildOrganicHull(memberPts, obstaclePts, intraEdges, opts) {
+    if (!Array.isArray(memberPts) || !memberPts.length) return null;
+    const cfg = opts || {};
+    const padWorld = cfg.padWorld != null ? +cfg.padWorld : 22;
+    const n = memberPts.length;
+
+    // 1. Degenerate n === 1: 24-vertex CCW circle.
+    if (n === 1) {
+      const m = memberPts[0];
+      const r0 = Math.max(24, (m.r || 6) + padWorld);
+      const ring = [];
+      for (let i = 0; i < 24; i++) {
+        const a = (i / 24) * Math.PI * 2;
+        ring.push([m.x + Math.cos(a) * r0, m.y + Math.sin(a) * r0]);
+      }
+      return _finalizeOrganicHull(ring, memberPts, 'circle');
+    }
+
+    // Filter obstacles to non-members inside a generous padded bbox.
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (let i = 0; i < n; i++) {
+      const m = memberPts[i];
+      if (m.x < minX) minX = m.x;
+      if (m.x > maxX) maxX = m.x;
+      if (m.y < minY) minY = m.y;
+      if (m.y > maxY) maxY = m.y;
+    }
+
+    // Check 2-node or collinear 3-node smooth pinched organic capsule (when no obstacle intrudes).
+    let useCapsule = false;
+    let capA = null;
+    let capB = null;
+    if (n === 2) {
+      useCapsule = true;
+      capA = memberPts[0];
+      capB = memberPts[1];
+    } else if (n === 3) {
+      const [p0, p1, p2] = memberPts;
+      const d01 = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+      const d12 = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+      const d02 = Math.hypot(p2.x - p0.x, p2.y - p0.y);
+      const lMax = Math.max(d01, d12, d02, 1);
+      const triArea = Math.abs((p1.x - p0.x) * (p2.y - p0.y) - (p2.x - p0.x) * (p1.y - p0.y)) * 0.5;
+      if (triArea < 0.12 * lMax * lMax) {
+        useCapsule = true;
+        if (d02 >= d01 && d02 >= d12) { capA = p0; capB = p2; }
+        else if (d01 >= d12) { capA = p0; capB = p1; }
+        else { capA = p1; capB = p2; }
+      }
+    }
+
+    const obstacles = Array.isArray(obstaclePts) ? obstaclePts : [];
+    if (useCapsule && capA && capB) {
+      const d = Math.hypot(capB.x - capA.x, capB.y - capA.y);
+      const r0 = clamp(Math.max(24, d * 0.28), 24, 42);
+      const hasIntruder = obstacles.some((o) => o.x >= minX - r0 && o.x <= maxX + r0 && o.y >= minY - r0 && o.y <= maxY + r0);
+      if (!hasIntruder) {
+        if (d < 1e-2) {
+          const ring = [];
+          for (let i = 0; i < 24; i++) {
+            const a = (i / 24) * Math.PI * 2;
+            ring.push([capA.x + Math.cos(a) * r0, capA.y + Math.sin(a) * r0]);
+          }
+          return _finalizeOrganicHull(ring, memberPts, 'circle');
+        }
+        const ux = (capB.x - capA.x) / d;
+        const uy = (capB.y - capA.y) / d;
+        const nx = -uy;
+        const ny = ux;
+        const pinch = clamp(0.76 + 0.18 * (r0 / Math.max(d * 0.5, r0)), 0.76, 0.94);
+        const sideSteps = 6;
+        const arcSteps = 8;
+        const ring = [];
+        // Top side A -> B with gentle waist pinch at t=0.5.
+        for (let i = 0; i <= sideSteps; i++) {
+          const t = i / sideSteps;
+          const w = r0 * lerp(1, pinch, Math.sin(Math.PI * t));
+          ring.push([lerp(capA.x, capB.x, t) + nx * w, lerp(capA.y, capB.y, t) + ny * w]);
+        }
+        // End cap around B.
+        for (let i = 1; i < arcSteps; i++) {
+          const ang = (i / arcSteps) * Math.PI;
+          const ca = Math.cos(ang);
+          const sa = Math.sin(ang);
+          ring.push([capB.x + (nx * ca + ux * sa) * r0, capB.y + (ny * ca + uy * sa) * r0]);
+        }
+        // Bottom side B -> A with gentle waist pinch.
+        for (let i = 0; i <= sideSteps; i++) {
+          const t = i / sideSteps;
+          const w = r0 * lerp(1, pinch, Math.sin(Math.PI * t));
+          ring.push([lerp(capB.x, capA.x, t) - nx * w, lerp(capB.y, capA.y, t) - ny * w]);
+        }
+        // End cap around A.
+        for (let i = 1; i < arcSteps; i++) {
+          const ang = (i / arcSteps) * Math.PI;
+          const ca = Math.cos(ang);
+          const sa = Math.sin(ang);
+          ring.push([capA.x - (nx * ca + ux * sa) * r0, capA.y - (ny * ca + uy * sa) * r0]);
+        }
+        return _finalizeOrganicHull(ring, memberPts, 'capsule');
+      }
+    }
+
+    // 2. Adaptive scale from median nearest-neighbor distance among members.
+    const nnDists = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      let best = Infinity;
+      const mx = memberPts[i].x;
+      const my = memberPts[i].y;
+      for (let j = 0; j < n; j++) {
+        if (i === j) continue;
+        const d = Math.hypot(memberPts[j].x - mx, memberPts[j].y - my);
+        if (d < best) best = d;
+      }
+      nnDists[i] = Number.isFinite(best) ? best : 72;
+    }
+    const sortedNN = Array.from(nnDists).sort((a, b) => a - b);
+    const dNN = clamp(sortedNN[sortedNN.length >> 1] || 72, 24, 240);
+    let R0 = clamp(Math.max(dNN * 0.38, padWorld), 22, 46);
+    const obsBoxPad = R0 * 2.6 + 24;
+    const nearbyObs = obstacles.filter((o) => o.x >= minX - obsBoxPad && o.x <= maxX + obsBoxPad && o.y >= minY - obsBoxPad && o.y <= maxY + obsBoxPad);
+
+    const rawSegs = _buildPrimSegments(memberPts, intraEdges);
+    const runPass = (r0Base, wNegVal, wEdgeVal, edge0Mult, bridgeSegs) => {
+      const r1Val = r0Base * 2.6;
+      const rEdge0 = edge0Mult * r0Base;
+      const rEdge1 = 0.78 * r1Val;
+      const rObs = 0.90 * r1Val;
+      const rObs0 = 0.55 * r0Base;
+      const segs = _applyDetours(rawSegs, nearbyObs, rObs0 + 8, rObs0 + 14);
+      const grid = _evalBubbleField(memberPts, segs, nearbyObs, r0Base, r1Val, wEdgeVal, rEdge0, rEdge1, wNegVal, rObs, rObs0, bridgeSegs);
+      const loops = _extractMarchingLoops(grid.field, grid.nx, grid.ny, grid.x0, grid.y0, grid.cell, 1.0);
+      const memberLoops = [];
+      for (let li = 0; li < loops.length; li++) {
+        const lp = loops[li];
+        let hit = false;
+        for (let mi = 0; mi < n; mi++) {
+          if (pointInPolygon(memberPts[mi].x, memberPts[mi].y, lp.flat, lp.ring.length)) {
+            hit = true;
+            break;
+          }
+        }
+        if (hit) memberLoops.push(lp);
+      }
+      return { memberLoops, cell: grid.cell };
+    };
+
+    const simplifyAndSmooth = (ring, cellSize) => {
+      let eps = cellSize * 0.28;
+      let simp = _rdpClosed(ring, eps);
+      let tries = 0;
+      while (simp.length < 8 && tries++ < 4) {
+        eps *= 0.5;
+        simp = _rdpClosed(ring, eps);
+      }
+      // Iteratively tighten vertex budget before 2x Chaikin so large hulls stay crisp (<= ~176v) without staircase bloat.
+      let capEps = Math.max(eps, cellSize * 0.45);
+      let capTries = 0;
+      while (simp.length > 44 && capTries++ < 6) {
+        const nextSimp = _rdpClosed(simp, capEps);
+        if (nextSimp.length < 8) break;
+        simp = nextSimp;
+        capEps *= 1.45;
+      }
+      return _chaikinClosed(simp, 2);
+    };
+
+    let attempt = runPass(R0, 0.80, 0.75, 0.65, null);
+    if (attempt.memberLoops.length > 1) {
+      // Retry 1: relax negative repulsion and reinforce MST backbone.
+      attempt = runPass(R0, 0.35, 0.95, 0.80, null);
+    }
+    if (attempt.memberLoops.length > 1) {
+      // Retry 2: bridge closest vertices between largest loop and each secondary loop with protected segments.
+      const primary = attempt.memberLoops[0];
+      const bridgeSegs = [];
+      for (let li = 1; li < attempt.memberLoops.length; li++) {
+        const sec = attempt.memberLoops[li];
+        let bestD = Infinity;
+        let ax = 0;
+        let ay = 0;
+        let bx = 0;
+        let by = 0;
+        for (let i = 0; i < primary.ring.length; i++) {
+          const p = primary.ring[i];
+          for (let j = 0; j < sec.ring.length; j++) {
+            const q = sec.ring[j];
+            const d = Math.hypot(p[0] - q[0], p[1] - q[1]);
+            if (d < bestD) {
+              bestD = d;
+              ax = p[0];
+              ay = p[1];
+              bx = q[0];
+              by = q[1];
+            }
+          }
+        }
+        bridgeSegs.push([ax, ay, bx, by, false]);
+      }
+      attempt = runPass(R0, 0.35, 0.95, 0.80, bridgeSegs);
+    }
+
+    if (attempt.memberLoops.length === 1) {
+      const smoothed = simplifyAndSmooth(attempt.memberLoops[0].ring, attempt.cell);
+      const hull = _finalizeOrganicHull(smoothed, memberPts, 'bubblesets');
+      if (hull && _allMembersInside(memberPts, hull.pts, hull.count)) return hull;
+      // Member containment retry with expanded R0 *= 1.2.
+      const retry = runPass(R0 * 1.2, 0.25, 0.95, 0.80, null);
+      if (retry.memberLoops.length === 1) {
+        const retrySmoothed = simplifyAndSmooth(retry.memberLoops[0].ring, retry.cell);
+        const retryHull = _finalizeOrganicHull(retrySmoothed, memberPts, 'bubblesets');
+        if (retryHull && _allMembersInside(memberPts, retryHull.pts, retryHull.count)) return retryHull;
+      }
+    }
+
+    // Ultimate fallback: padded convex hull + 2x Chaikin (guaranteed single enclosing smooth loop).
+    const convexRing = _chaikinClosed(_padConvexHullRing(memberPts, Math.max(18, padWorld)), 2);
+    return _finalizeOrganicHull(convexRing, memberPts, 'convex_fallback');
+  }
+
   CG.Layout = {
     LayoutEngine,
     SpatialGrid,
@@ -1373,6 +2288,11 @@
     computeAtlasHomeLayout,
     superellipsePack,
     aabbRelax,
+    buildOrganicHull,
+    pointInPolygon,
+    triangulateEarClip,
+    signedPolygonArea,
+    polygonPerimeter,
     MapLayoutStrategy,
     FocusLayoutStrategy,
     BridgeLayoutStrategy,
@@ -1380,6 +2300,11 @@
     DiscoveryLayoutStrategy,
     PortalSubgraphStrategy,
   };
+  CG.buildOrganicHull = buildOrganicHull;
+  CG.pointInPolygon = pointInPolygon;
+  CG.triangulateEarClip = triangulateEarClip;
+  CG.signedPolygonArea = signedPolygonArea;
+  CG.polygonPerimeter = polygonPerimeter;
   CG.LayoutEngine = LayoutEngine;
   CG.SpatialGrid = SpatialGrid;
 })(typeof window !== 'undefined' ? window : globalThis);

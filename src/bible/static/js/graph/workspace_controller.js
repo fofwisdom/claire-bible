@@ -835,6 +835,14 @@
         });
         gtToolbar.appendChild(lb);
       }
+      if (!global.document.getElementById('mapmodebar')) {
+        const mb = el('div', {
+          id: 'mapmodebar',
+          role: 'group',
+          'aria-label': tr('ws.map_mode.aria'),
+        });
+        gtToolbar.appendChild(mb);
+      }
       if (!global.document.getElementById('strengthbar')) {
         const sb = el('div', {
           id: 'strengthbar',
@@ -852,6 +860,7 @@
         netwrap.appendChild(tb);
       }
       renderLensBar();
+      renderMapModeBar();
       renderStrengthBar();
       renderTrailBar();
     }
@@ -890,11 +899,52 @@
       bar.replaceChildren(frag);
     }
 
+    function renderMapModeBar() {
+      const bar = global.document.getElementById('mapmodebar');
+      if (!bar) return;
+      const st = ensureState();
+      const macroCount = (intel && Array.isArray(intel.units)) ? intel.units.filter(u => u.isMacro).length : 0;
+      bar.hidden = st.lens !== 'map' || macroCount < 2;
+      if (bar.hidden) {
+        bar.replaceChildren();
+        return;
+      }
+      const mode = st.mapViewMode === 'meta' ? 'meta' : 'atlas';
+      const frag = global.document.createDocumentFragment();
+      const defs = [
+        { id: 'meta', label: tr('ws.map_mode.meta'), title: tr('ws.map_mode.meta_title') },
+        { id: 'atlas', label: tr('ws.map_mode.atlas'), title: tr('ws.map_mode.atlas_title') },
+      ];
+      for (let i = 0; i < defs.length; i++) {
+        const d = defs[i];
+        frag.appendChild(el('button', {
+          type: 'button',
+          className: 'gt-mapmode-btn',
+          'aria-pressed': mode === d.id ? 'true' : 'false',
+          title: d.title,
+          dataset: { mapMode: d.id },
+          text: d.label,
+          onClick: () => setMapViewMode(d.id),
+        }));
+      }
+      if (mode === 'meta' && Array.isArray(st.expandedUnitIds) && st.expandedUnitIds.length > 0) {
+        frag.appendChild(el('button', {
+          type: 'button',
+          className: 'gt-mapmode-btn',
+          dataset: { mapAction: 'collapse' },
+          text: tr('ws.map_mode.collapse_all'),
+          onClick: () => collapseAllUnits(),
+        }));
+      }
+      bar.replaceChildren(frag);
+    }
+
     function renderStrengthBar() {
       const bar = global.document.getElementById('strengthbar');
       if (!bar) return;
       const st = ensureState();
-      bar.hidden = st.lens !== 'map';
+      const isCollapsedMeta = st.mapViewMode === 'meta' && !(Array.isArray(st.expandedUnitIds) && st.expandedUnitIds.length > 0);
+      bar.hidden = st.lens !== 'map' || isCollapsedMeta;
       if (bar.hidden) {
         bar.replaceChildren();
         return;
@@ -1046,6 +1096,7 @@
       st.layerVisibility = Object.assign({}, layerVisibility);
       st.layerFocusZ = layerFocusZ;
       st.relFilter = (relFilterSet && relFilterSet.size === 1) ? Array.from(relFilterSet)[0] : null;
+      st.hasRelFilter = Boolean(relFilterSet && relFilterSet.size > 0);
       st.unitSubtextFn = count => tr('ws.graph.units_members', { count });
       st.labels = {
         unitsMembers: tr('ws.graph.units_members', { count: '{count}' }),
@@ -1066,8 +1117,10 @@
         discGap: tr('ws.graph.canvas_disc_gap'),
         searchMatches: tr('ws.graph.canvas_search_matches', { count: '{count}' }),
         searchPrefix: tr('ws.graph.canvas_search_prefix', { query: '{query}' }),
+        bridgeCount: tr('ws.map_mode.bridge_count', { count: '{count}' }),
       };
       st.allowMacroInitialFit = Boolean(!cfg.preserveCamera && st.lens === 'map' && (cfg.initialFit || !engine || !engine._cameraSet));
+      st.allowMetaFit = Boolean(!cfg.preserveCamera && st.lens === 'map' && st.mapViewMode === 'meta' && (cfg.initialFit || cfg.allowMetaFit || !engine || !engine._cameraSet));
 
       const tokens = readCssTokens();
       sceneSpec = g.ViewModel.computeScene(model, intel, st, tokens);
@@ -1091,13 +1144,16 @@
         if (!cfg.preserveCamera && !engine.camAnim) rememberCamera();
       }
 
-      // Reset one-shot pivot transition markers.
+      // Reset one-shot pivot / expansion fit transition markers.
       st.pivotFromId = null;
       st.pivotToId = null;
+      st.fitExpandedUnitId = null;
+      st.allowMetaFit = false;
       st.transitionKind = 'morph';
 
       syncLayerStackVisibility();
       renderLensBar();
+      renderMapModeBar();
       renderStrengthBar();
       renderTrailBar();
       syncSynthMenuButton();
@@ -1178,6 +1234,51 @@
       if (nextLens !== 'map' && typeof hooks.onOpenDetailPane === 'function') {
         hooks.onOpenDetailPane();
       }
+    }
+
+    function setMapViewMode(mode) {
+      const st = ensureState();
+      const next = mode === 'meta' ? 'meta' : 'atlas';
+      st.mapViewMode = next;
+      if (next === 'meta') st.expandedUnitIds = [];
+      st.fitExpandedUnitId = null;
+      st.lens = 'map';
+      projectAndCommit({ preserveCamera: false, animate: true, allowMetaFit: next === 'meta', initialFit: next === 'atlas' });
+      syncOverviewIfVisible();
+    }
+
+    function expandUnitLocal(unitId) {
+      const st = ensureState();
+      const uid = Number(unitId);
+      if (!Number.isFinite(uid)) return;
+      st.lens = 'map';
+      st.mapViewMode = 'meta';
+      const cur = Array.isArray(st.expandedUnitIds) ? st.expandedUnitIds.slice() : [];
+      if (!cur.includes(uid)) {
+        cur.push(uid);
+        while (cur.length > 2) cur.shift();
+      }
+      st.expandedUnitIds = cur;
+      st.fitExpandedUnitId = uid;
+      projectAndCommit({ preserveCamera: false, animate: true });
+      syncOverviewIfVisible();
+    }
+
+    function collapseAllUnits() {
+      const st = ensureState();
+      st.expandedUnitIds = [];
+      st.fitExpandedUnitId = null;
+      if (st.selectedNodeId != null && model && intel && Array.isArray(intel.units)) {
+        const selIdx = model.indexOf.get(st.selectedNodeId);
+        if (selIdx != null && selIdx >= 0) {
+          const isMacroAnchor = intel.units.some(u => u.isMacro && u.anchorIdx === selIdx);
+          if (!isMacroAnchor) st.selectedNodeId = null;
+        }
+      }
+      st.lens = 'map';
+      st.mapViewMode = 'meta';
+      projectAndCommit({ preserveCamera: false, animate: true, allowMetaFit: true });
+      syncOverviewIfVisible();
     }
 
     function setStrengthTier(tier) {
@@ -1414,23 +1515,40 @@
       stack.appendChild(shortcutCard);
 
       // Thought Units Card
+      const metaSum = sceneSpec && sceneSpec.panelData ? sceneSpec.panelData.metaSummary : null;
+      const isMetaActive = Boolean(metaSum && metaSum.mapViewMode === 'meta');
+      if (isMetaActive && metaSum.collapsedRemainderCount > 0) {
+        stack.appendChild(el('div', { className: 'gt-card gt-intel-banner' }, [
+          el('div', { text: tr('ws.map_mode.remainder_hint', { count: metaSum.collapsedRemainderCount }) }),
+          el('button', {
+            type: 'button',
+            className: 'pref-btn',
+            text: tr('ws.map_mode.open_full_atlas'),
+            onClick: () => setMapViewMode('atlas'),
+          }),
+        ]));
+      }
+      const expandedSet = new Set(isMetaActive && Array.isArray(metaSum.expandedUnitIds) ? metaSum.expandedUnitIds : []);
       const macroUnits = (intel && Array.isArray(intel.units)) ? intel.units.filter(u => u.isMacro) : [];
       if (macroUnits.length) {
         const list = el('div', { className: 'gt-unit-list', role: 'list' });
         for (let i = 0; i < Math.min(8, macroUnits.length); i++) {
           const u = macroUnits[i];
           const anchor = u.anchorIdx >= 0 ? model.nodes[u.anchorIdx] : null;
+          const isExp = expandedSet.has(u.id);
           list.appendChild(el('button', {
             type: 'button',
             className: 'gt-unit-row',
             role: 'listitem',
-            onClick: () => focusUnit(u.id),
+            onClick: () => (isMetaActive ? expandUnitLocal(u.id) : focusUnit(u.id)),
           }, [
             el('span', { className: 'gt-row-main' }, [
               el('span', { className: 'gt-dot', style: { background: colorForGroup(anchor ? anchor.group : 'Concept') } }),
               el('span', { className: 'gt-row-label', text: u.label }),
             ]),
-            el('span', { className: 'gt-row-meta', text: tr('ws.graph.units_members', { count: u.size }) }),
+            isExp
+              ? el('span', { className: 'gt-pill accent', text: tr('ws.map_mode.expanded_badge') })
+              : el('span', { className: 'gt-row-meta', text: tr('ws.graph.units_members', { count: u.size }) }),
           ]));
         }
         stack.appendChild(el('section', { className: 'gt-card' }, [
@@ -2220,7 +2338,11 @@
     function bindEngineEvents(eng) {
       eng.on('stabilized', () => {
         stabilized = true;
-        rememberCamera();
+        if (!eng.camAnim) rememberCamera();
+      });
+
+      eng.on('animationFinished', () => {
+        if (!eng.camAnim) rememberCamera();
       });
 
       eng.on('dragStart', () => {
@@ -2259,6 +2381,14 @@
         }
         const st = ensureState();
         const nodeObj = model && model.byId.get(id);
+        const sceneNode = (sceneSpec && Array.isArray(sceneSpec.nodes) && model && model.indexOf.has(id))
+          ? sceneSpec.nodes[model.indexOf.get(id)]
+          : null;
+        if (st.lens === 'map' && st.mapViewMode === 'meta' && sceneNode && sceneNode.isSupernodeAnchor && sceneNode.supernodeUnitId != null) {
+          if (typeof hooks.onHideNodePop === 'function') hooks.onHideNodePop();
+          expandUnitLocal(sceneNode.supernodeUnitId);
+          return;
+        }
         if (nodeObj && nodeObj.isRemote) {
           if (typeof hooks.onHideNodePop === 'function') hooks.onHideNodePop();
           st.selectedNodeId = id;
@@ -2302,6 +2432,14 @@
 
       eng.on('edgeClick', payload => {
         if (!payload || !payload.edgeId || !model) return;
+        const edgeIdStr = String(payload.edgeId);
+        if (edgeIdStr.startsWith('umeta:') && intel && Array.isArray(intel.unitMetaBridges)) {
+          const mb = intel.unitMetaBridges.find(x => x.id === edgeIdStr);
+          if (mb && mb.topPair) {
+            openBridgePair(mb.topPair.uId, mb.topPair.vId);
+            return;
+          }
+        }
         const eObj = model.edgeById.get(payload.edgeId);
         if (!eObj) return;
         if (eObj.isBridge) {
@@ -2318,7 +2456,25 @@
 
       eng.on('unitClick', payload => {
         if (payload && payload.unitId != null) {
-          focusUnit(payload.unitId);
+          const st = ensureState();
+          if (st.lens === 'map' && st.mapViewMode === 'meta') {
+            expandUnitLocal(payload.unitId);
+          } else {
+            focusUnit(payload.unitId);
+          }
+        }
+      });
+
+      eng.on('nodeDblClick', payload => {
+        if (!payload || !payload.entityId) return;
+        setLens('focus', { anchorId: payload.entityId });
+      });
+
+      eng.on('unitDblClick', payload => {
+        if (!payload || payload.unitId == null || !intel || !intel.unitById) return;
+        const unit = intel.unitById.get(payload.unitId);
+        if (unit && unit.anchorEntityId) {
+          setLens('focus', { anchorId: unit.anchorEntityId });
         }
       });
 
@@ -2402,6 +2558,9 @@
           : { minDeg: 0, strengthTier: model.primaryCount < 30 ? 'all' : 'balanced', deeplinkExemptId: deeplinkId };
         st.minDeg = policy.minDeg != null ? policy.minDeg : 0;
         st.strengthTier = policy.strengthTier || (model.primaryCount < 30 ? 'all' : 'balanced');
+        st.mapViewMode = policy.mapViewMode || 'atlas';
+        st.expandedUnitIds = [];
+        st.fitExpandedUnitId = null;
         if (policy.deeplinkExemptId || deeplinkId) {
           st.deeplinkExemptId = String(policy.deeplinkExemptId || deeplinkId);
         }
@@ -2656,6 +2815,9 @@
       parseUrlParams,
       projectAndCommit,
       setLens,
+      setMapViewMode,
+      expandUnitLocal,
+      collapseAllUnits,
       setStrengthTier,
       setMinDeg,
       setActiveDoc,
@@ -2700,6 +2862,8 @@
       getEngine: () => engine,
       getLayout: () => layout,
       getState: () => ensureState(),
+      getMapViewMode: () => ensureState().mapViewMode || 'atlas',
+      getExpandedUnitIds: () => (Array.isArray(ensureState().expandedUnitIds) ? ensureState().expandedUnitIds.slice() : []),
       getTrail: () => ensureState().trail.slice(),
       getTrailIds: () => ensureState().trail.map(s => s.id),
       getUnits: () => (intel && Array.isArray(intel.units) ? intel.units : []),

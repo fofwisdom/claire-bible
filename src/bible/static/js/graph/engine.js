@@ -230,6 +230,10 @@
       this._resolvedContours = [];
       this._projectedPlanes = [];
       this._avoidRects = [];
+      this._layoutVersion = 0;
+      this._hullCache = new Map();
+      this._lastDragHullBump = 0;
+      this._hoverContour = null;
 
       this._reducedMQ = global.matchMedia ? global.matchMedia('(prefers-reduced-motion: reduce)') : null;
 
@@ -520,6 +524,8 @@
           isLit: Boolean(sn.isLit),
           isRemote: Boolean(sn.isRemote || (mNode && mNode.isRemote)),
           isRemoteAnchor: Boolean(sn.isRemoteAnchor || (mNode && mNode.isRemoteAnchor)),
+          isSupernodeAnchor: Boolean(sn.isSupernodeAnchor),
+          supernodeUnitId: sn.supernodeUnitId != null ? sn.supernodeUnitId : null,
           layerZ: sn.layerZ != null ? +sn.layerZ : (mNode && mNode.layerZ != null ? +mNode.layerZ : 0),
           layerKey: sn.layerKey || (mNode && mNode.layerKey) || '',
           worldview: sn.worldview || (mNode && mNode.worldview) || '',
@@ -616,6 +622,8 @@
           isContradiction: Boolean(se.isContradiction),
           isBridge: Boolean(se.isBridge),
           bridgeMeta: se.bridgeMeta || null,
+          isUnitMetaBridge: Boolean(se.isUnitMetaBridge),
+          metaBridge: se.metaBridge || null,
           pass: se.pass || 0,
         });
       }
@@ -627,6 +635,8 @@
       this._edges = edges;
       this._neighbors = neighbors;
       this._incident = incident;
+      this._layoutVersion += 1;
+      this._hullCache.clear();
 
       // Sync ring animations and selection/hover integrity
       const nextRing = new Float32Array(n);
@@ -708,6 +718,7 @@
         this.fit({
           nodes: targets,
           maxZoomLevel: hint.maxZoom,
+          padding: hint.padding,
           animation: hint.animation != null ? hint.animation : { duration: 360 },
           coveredWidth: hint.coveredWidth,
         });
@@ -831,6 +842,7 @@
         this._posY.set(m.toY);
         this._syncPosMap();
         this._morph = null;
+        this._layoutVersion += 1;
         this._lodMode = 'full';
         this.emit('lensMorphComplete', { lens: m.toLens, fromLens: m.fromLens, durationMs: m.duration });
         this.emit('animationFinished', { kind: 'lensMorph' });
@@ -949,16 +961,206 @@
     }
 
     // --- Frame Building & Drawing ---
+    _getOrBuildOrganicHull(contourId, c, localMembers, wz, padWorld) {
+      const worldX = this._morph ? this._morph.toX : this._posX;
+      const worldY = this._morph ? this._morph.toY : this._posY;
+      // Deterministic hash over sorted local member indices + IDs for O(1) cache validation.
+      const sorted = localMembers.slice().sort((a, b) => a - b);
+      let h = 2166136261 >>> 0;
+      for (let k = 0; k < sorted.length; k++) {
+        const li = sorted[k];
+        h = Math.imul(h ^ li, 16777619) >>> 0;
+        const id = this._nodeIds[li] || '';
+        for (let ci = 0; ci < id.length; ci++) h = Math.imul(h ^ id.charCodeAt(ci), 16777619) >>> 0;
+      }
+      const membersHash = h >>> 0;
+      const padKey = Math.round(padWorld * 10);
+      const cached = this._hullCache.get(contourId);
+      if (cached && cached.layoutVersion === this._layoutVersion && cached.membersHash === membersHash && cached.padKey === padKey) {
+        return cached.hull;
+      }
+
+      const memberSet = new Set(sorted);
+      const slotOf = new Map();
+      const memberPts = new Array(sorted.length);
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (let k = 0; k < sorted.length; k++) {
+        const li = sorted[k];
+        const wx = worldX[li];
+        const wy = worldY[li];
+        const r = this._nodes[li].radius || 6;
+        slotOf.set(li, k);
+        memberPts[k] = { x: wx, y: wy, r, id: this._nodeIds[li] };
+        if (wx < minX) minX = wx;
+        if (wx > maxX) maxX = wx;
+        if (wy < minY) minY = wy;
+        if (wy > maxY) maxY = wy;
+      }
+
+      // Collect non-member visible primary nodes inside generous bbox for Bubble Sets negative repulsion.
+      const obstaclePts = [];
+      const obsPad = 180;
+      for (let li = 0; li < this._nodes.length; li++) {
+        if (memberSet.has(li) || !this._rendered(li)) continue;
+        const nd = this._nodes[li];
+        if ((nd.layerZ || 0) !== (wz || 0)) continue;
+        const wx = worldX[li];
+        const wy = worldY[li];
+        if (wx >= minX - obsPad && wx <= maxX + obsPad && wy >= minY - obsPad && wy <= maxY + obsPad) {
+          obstaclePts.push({ x: wx, y: wy, r: nd.radius || 6 });
+        }
+      }
+
+      // Gather real intra-unit edges so MST virtual backbone hugs actual graph structure.
+      const intraEdges = [];
+      for (let eIdx = 0; eIdx < this._edges.length; eIdx++) {
+        const e = this._edges[eIdx];
+        if (!e || e.isBridge || e.isVirtualGap || e.isUnitMetaBridge) continue;
+        const sa = slotOf.get(e.fromLocal);
+        const sb = slotOf.get(e.toLocal);
+        if (sa !== undefined && sb !== undefined && sa !== sb) {
+          intraEdges.push([sa, sb]);
+        }
+      }
+
+      const hull = CG.buildOrganicHull(memberPts, obstaclePts, intraEdges, {
+        padWorld,
+        dashPeriod: c.dashPeriod || 0,
+      });
+      this._hullCache.set(contourId, {
+        layoutVersion: this._layoutVersion,
+        membersHash,
+        padKey,
+        hull,
+      });
+      return hull;
+    }
+
     _resolveContours(sx, sy, sr, alpha, is25D) {
       const raw = (this.sceneSpec && Array.isArray(this.sceneSpec.contours)) ? this.sceneSpec.contours : [];
       const out = [];
       const s = this.cam.scale;
       const cosT = is25D ? Math.cos(this.tilt || 0) : 1;
+      const canOrganic = typeof CG.buildOrganicHull === 'function';
+      const morphFade = this._morph ? clamp((now() - this._morph.t0) / Math.max(1, this._morph.duration) * 1.4 - 0.35, 0.2, 1) : 1;
 
       for (let i = 0; i < raw.length; i++) {
         const c = raw[i];
         if (!c) continue;
         if (is25D && c.kind === 'plane_25d') continue;
+        const contourId = c.id || ('contour_' + i);
+        const kind = c.kind || 'unit_hull';
+        const wantOrganic = canOrganic && (c.organic === true || kind === 'unit_hull' || kind === 'tension_cluster' || kind === 'search_backdrop');
+
+        if (wantOrganic && Array.isArray(c.memberIdxs) && c.memberIdxs.length) {
+          const wz = c.wz || 0;
+          const localMembers = [];
+          for (let m = 0; m < c.memberIdxs.length; m++) {
+            const rawIdx = c.memberIdxs[m];
+            const li = this._modelIdxToLocal.has(rawIdx) ? this._modelIdxToLocal.get(rawIdx) : rawIdx;
+            if (li == null || li < 0 || li >= this._nodes.length || !this._rendered(li) || alpha[li] <= 0.01) continue;
+            localMembers.push(li);
+          }
+          if (localMembers.length) {
+            const padWorld = c.padWorld != null ? +c.padWorld : (c.padPx != null ? +c.padPx : 24);
+            const hull = this._getOrBuildOrganicHull(contourId, c, localMembers, wz, padWorld);
+            if (hull && hull.pts && hull.count >= 3) {
+              const count = hull.count;
+              const scrPts = new Float32Array(count * 2);
+              let minX = Infinity;
+              let maxX = -Infinity;
+              let minY = Infinity;
+              let maxY = -Infinity;
+              const effZ = wz + this._diveShiftZ;
+              for (let k = 0; k < count; k++) {
+                const wx = hull.pts[k * 2];
+                const wy = hull.pts[k * 2 + 1];
+                let px;
+                let py;
+                if (is25D) {
+                  const pr = this._project(wx, wy, effZ);
+                  px = pr.x;
+                  py = pr.y;
+                } else {
+                  px = (wx - this.cam.x) * s + this.W * 0.5;
+                  py = (wy - this.cam.y) * s + this.H * 0.5;
+                }
+                scrPts[k * 2] = px;
+                scrPts[k * 2 + 1] = py;
+                if (px < minX) minX = px;
+                if (px > maxX) maxX = px;
+                if (py < minY) minY = py;
+                if (py > maxY) maxY = py;
+              }
+              let perim = 0;
+              for (let k = 0; k < count; k++) {
+                const kn = (k + 1) % count;
+                perim += Math.hypot(scrPts[kn * 2] - scrPts[k * 2], scrPts[kn * 2 + 1] - scrPts[k * 2 + 1]);
+              }
+              const dashPeriod = c.dashPeriod != null ? +c.dashPeriod : 0;
+              const effDash = CG.computeSeamlessDash ? CG.computeSeamlessDash(perim, dashPeriod) : dashPeriod;
+              const projPt = (wx, wy) => is25D ? this._project(wx, wy, effZ) : { x: (wx - this.cam.x) * s + this.W * 0.5, y: (wy - this.cam.y) * s + this.H * 0.5 };
+              const crest = projPt(hull.crestX, hull.crestY);
+              const crestCandidates = Array.isArray(hull.crestCandidates)
+                ? hull.crestCandidates.map((pt) => {
+                  const p = projPt(pt[0], pt[1]);
+                  return [p.x, p.y];
+                })
+                : [[crest.x, crest.y]];
+
+              let fillRgba = c.fillRgba ? normalizeRgba(c.fillRgba, [0, 0, 0, 0]) : [0, 0, 0, 0];
+              let strokeRgba = c.strokeRgba ? normalizeRgba(c.strokeRgba, [0, 0, 0, 0]) : [0, 0, 0, 0];
+              if (kind === 'unit_hull' && c.fadeFillOnZoom !== false && s >= 0.9 && fillRgba[3] > 0) {
+                const fade = clamp(1 - (s - 0.9) / 0.7, 0.15, 1);
+                fillRgba = [fillRgba[0], fillRgba[1], fillRgba[2], fillRgba[3] * fade];
+              }
+              if (morphFade < 0.999) {
+                fillRgba = [fillRgba[0], fillRgba[1], fillRgba[2], fillRgba[3] * morphFade];
+                strokeRgba = [strokeRgba[0], strokeRgba[1], strokeRgba[2], strokeRgba[3] * morphFade];
+              }
+
+              out.push({
+                id: contourId,
+                kind,
+                isOrganic: true,
+                unitId: c.unitId != null ? c.unitId : (c.badge && c.badge.unitId != null ? c.badge.unitId : null),
+                pts: scrPts,
+                count,
+                triIndices: hull.triIndices,
+                minX,
+                maxX,
+                minY,
+                maxY,
+                cx: (minX + maxX) * 0.5,
+                cy: (minY + maxY) * 0.5,
+                halfW: Math.max(1, (maxX - minX) * 0.5),
+                halfH: Math.max(1, (maxY - minY) * 0.5),
+                cornerR: 0,
+                crestX: crest.x,
+                crestY: crest.y,
+                crestCandidates,
+                strokeWidth: c.strokeWidth != null ? +c.strokeWidth : 1,
+                dashPeriod,
+                effDash,
+                angleRad: 0,
+                fillRgba,
+                strokeRgba,
+                pass: c.pass || 0,
+                badge: c.badge || null,
+                area: hull.area,
+                aabbArea: hull.aabbArea,
+                method: hull.method,
+              });
+              continue;
+            }
+          }
+          // Skip organic contour cleanly if no valid member points produced a hull.
+          if (c.organic === true && !((+c.halfW) > 0 && (+c.halfH) > 0)) continue;
+        }
+
         let cx;
         let cy;
         let halfW;
@@ -983,23 +1185,27 @@
             count++;
           }
           if (!count) continue;
-          const rawPad = c.padPx != null ? +c.padPx : 24;
-          const pad = c.kind === 'unit_hull' ? clamp(rawPad * Math.min(1, s * 1.45), 6, rawPad) : rawPad;
+          const pad = c.padPx != null ? +c.padPx : 24;
           cx = (minX + maxX) * 0.5;
           cy = (minY + maxY) * 0.5;
           halfW = Math.max(18, (maxX - minX) * 0.5 + pad);
           halfH = Math.max(18, (maxY - minY) * 0.5 + pad);
-          if (c.kind === 'unit_hull' && !is25D && c.halfW > 0 && c.halfH > 0) {
-            const worldHalfW = (+c.halfW) * s + 6;
-            const worldHalfH = (+c.halfH) * s + 6;
-            halfW = Math.min(halfW, Math.max(18, worldHalfW));
-            halfH = Math.min(halfH, Math.max(18, worldHalfH));
-          }
         } else if (c.space === 'screen') {
           cx = c.cx != null ? +c.cx : (c.x || 0);
           cy = c.cy != null ? +c.cy : (c.y || 0);
           halfW = +c.halfW || 0;
           halfH = +c.halfH || 0;
+        } else if (kind === 'unit_supernode') {
+          const wx = c.wx != null ? +c.wx : (c.cx || 0);
+          const wy = c.wy != null ? +c.wy : (c.cy || 0);
+          const wz = c.wz || 0;
+          const pr = is25D ? this._project(wx, wy, wz + this._diveShiftZ) : this._project(wx, wy, 0);
+          cx = pr.x;
+          cy = pr.y;
+          const rad = clamp((c.halfW || 84) * s * pr.p, 28, 128);
+          halfW = rad;
+          halfH = rad;
+          cornerR = rad;
         } else {
           const wx = c.wx != null ? +c.wx : (c.cx || 0);
           const wy = c.wy != null ? +c.wy : (c.cy || 0);
@@ -1007,7 +1213,7 @@
           const pr = is25D ? this._project(wx, wy, wz + this._diveShiftZ) : this._project(wx, wy, 0);
           cx = pr.x;
           cy = pr.y;
-          const isCircle = c.kind === 'ring_guide' || (Math.abs((c.halfW || 0) - (c.halfH || 0)) < 0.01 && Math.abs((c.cornerR || 0) - (c.halfW || 0)) < 0.01);
+          const isCircle = kind === 'ring_guide' || (Math.abs((c.halfW || 0) - (c.halfH || 0)) < 0.01 && Math.abs((c.cornerR || 0) - (c.halfW || 0)) < 0.01);
           halfW = (+c.halfW || 0) * s * pr.p;
           halfH = (+c.halfH || 0) * s * (isCircle ? pr.p : cosT * pr.p);
           cornerR = isCircle ? halfW : clamp(cornerR * s, 4, Math.min(halfW, halfH));
@@ -1015,18 +1221,13 @@
 
         if (halfW <= 0 || halfH <= 0) continue;
 
-        let fillRgba = c.fillRgba ? normalizeRgba(c.fillRgba, [0, 0, 0, 0]) : [0, 0, 0, 0];
+        const fillRgba = c.fillRgba ? normalizeRgba(c.fillRgba, [0, 0, 0, 0]) : [0, 0, 0, 0];
         const strokeRgba = c.strokeRgba ? normalizeRgba(c.strokeRgba, [0, 0, 0, 0]) : [0, 0, 0, 0];
 
-        // Astronomy zoom behavior: gently fade unit_hull fill at star-system zoom (scale >= 0.90) so stars breathe.
-        if (c.kind === 'unit_hull' && c.fadeFillOnZoom !== false && s >= 0.9 && fillRgba[3] > 0) {
-          const fade = clamp(1 - (s - 0.9) / 0.7, 0.15, 1);
-          fillRgba = [fillRgba[0], fillRgba[1], fillRgba[2], fillRgba[3] * fade];
-        }
-
         out.push({
-          id: c.id || ('contour_' + i),
-          kind: c.kind || 'unit_hull',
+          id: contourId,
+          kind,
+          isOrganic: false,
           unitId: c.unitId != null ? c.unitId : (c.badge && c.badge.unitId != null ? c.badge.unitId : null),
           cx,
           cy,
@@ -1222,6 +1423,17 @@
         for (let i = 0; i < contours.length; i++) {
           const c = contours[i];
           if ((c.pass || 0) !== passIdx) continue;
+          if (c.isOrganic && c.pts && c.count >= 3) {
+            frame.pushHull(c.pts, c.count, c.triIndices, c.fillRgba, c.strokeRgba, c.strokeWidth, c.effDash || 0);
+            continue;
+          }
+          if (c.kind === 'unit_supernode') {
+            const baseA = c.fillRgba[3] != null ? c.fillRgba[3] : 0.08;
+            const outerCol = [c.fillRgba[0], c.fillRgba[1], c.fillRgba[2], baseA * 0.18];
+            const innerCol = [c.fillRgba[0], c.fillRgba[1], c.fillRgba[2], baseA * 0.38];
+            frame.pushContour(c.cx, c.cy, c.halfW + 18, c.halfH + 18, c.cornerR + 18, 0, 0, 0, outerCol, [0, 0, 0, 0]);
+            frame.pushContour(c.cx, c.cy, c.halfW + 8, c.halfH + 8, c.cornerR + 8, 0, 0, 0, innerCol, [0, 0, 0, 0]);
+          }
           frame.pushContour(c.cx, c.cy, c.halfW, c.halfH, c.cornerR, c.strokeWidth, c.dashPeriod, c.angleRad, c.fillRgba, c.strokeRgba);
         }
         const packets = [];
@@ -1398,6 +1610,17 @@
         for (let i = 0; i < contours.length; i++) {
           const c = contours[i];
           if ((c.pass || 0) !== passIdx) continue;
+          if (c.isOrganic && c.pts && c.count >= 3) {
+            frame.pushHull(c.pts, c.count, c.triIndices, c.fillRgba, c.strokeRgba, c.strokeWidth, c.effDash || 0);
+            continue;
+          }
+          if (c.kind === 'unit_supernode') {
+            const baseA = c.fillRgba[3] != null ? c.fillRgba[3] : 0.08;
+            const outerCol = [c.fillRgba[0], c.fillRgba[1], c.fillRgba[2], baseA * 0.18];
+            const innerCol = [c.fillRgba[0], c.fillRgba[1], c.fillRgba[2], baseA * 0.38];
+            frame.pushContour(c.cx, c.cy, c.halfW + 18, c.halfH + 18, c.cornerR + 18, 0, 0, 0, outerCol, [0, 0, 0, 0]);
+            frame.pushContour(c.cx, c.cy, c.halfW + 8, c.halfH + 8, c.cornerR + 8, 0, 0, 0, innerCol, [0, 0, 0, 0]);
+          }
           frame.pushContour(c.cx, c.cy, c.halfW, c.halfH, c.cornerR, c.strokeWidth, c.dashPeriod, c.angleRad, c.fillRgba, c.strokeRgba);
         }
         const priPackets = [];
@@ -1488,6 +1711,7 @@
         cancel: e => this._onUp(e, true),
         leave: e => this._onLeave(e),
         wheel: e => this._onWheel(e),
+        dblclick: e => this._onDblClick(e),
       };
       el.addEventListener('pointerdown', this._h.down);
       el.addEventListener('pointermove', this._h.move);
@@ -1495,6 +1719,31 @@
       el.addEventListener('pointercancel', this._h.cancel);
       el.addEventListener('pointerleave', this._h.leave);
       el.addEventListener('wheel', this._h.wheel, { passive: false });
+      el.addEventListener('dblclick', this._h.dblclick);
+    }
+
+    _onDblClick(e) {
+      const p = this._local(e);
+      const node = this._hitNode(p.x, p.y, 8);
+      if (node >= 0) {
+        const nd = this._nodes[node];
+        this.emit('nodeDblClick', {
+          entityId: this._nodeIds[node],
+          unitId: nd ? nd.supernodeUnitId : null,
+          event: { srcEvent: e },
+          pointer: this._pointerPayload(p),
+        });
+        return;
+      }
+      const contour = this._hitContour(p.x, p.y);
+      if (contour && contour.unitId != null) {
+        this.emit('unitDblClick', {
+          unitId: contour.unitId,
+          contourId: contour.id,
+          event: { srcEvent: e },
+          pointer: this._pointerPayload(p),
+        });
+      }
     }
 
     _local(e) {
@@ -1559,6 +1808,15 @@
       for (let i = this._resolvedContours.length - 1; i >= 0; i--) {
         const c = this._resolvedContours[i];
         if (c.kind === 'ring_guide' || c.kind === 'focus_backdrop' || c.kind === 'search_backdrop') continue;
+        if (c.kind === 'unit_supernode') {
+          if (Math.hypot(x - c.cx, y - c.cy) <= c.halfW + 4) return c;
+          continue;
+        }
+        if (c.pts && c.count >= 3 && typeof CG.pointInPolygon === 'function') {
+          if (x < c.minX || x > c.maxX || y < c.minY || y > c.maxY) continue;
+          if (CG.pointInPolygon(x, y, c.pts, c.count)) return c;
+          continue;
+        }
         if (Math.abs(x - c.cx) <= c.halfW && Math.abs(y - c.cy) <= c.halfH) return c;
       }
       return null;
@@ -1604,7 +1862,7 @@
       }
 
       if (!silent) {
-        this.container.style.cursor = (nodeIdx >= 0 || edgeId != null) ? 'pointer' : '';
+        this.container.style.cursor = (nodeIdx >= 0 || edgeId != null || this._hoverContour != null) ? 'pointer' : '';
       }
       this._wake();
     }
@@ -1716,6 +1974,10 @@
             if (this._layout && typeof this._layout.dragTo === 'function') {
               this._layout.dragTo(this._nodes[this.dragging].idx, nx, ny, t - press.lastT);
             }
+            if (t - this._lastDragHullBump >= 50) {
+              this._lastDragHullBump = t;
+              this._layoutVersion += 1;
+            }
           } else if (this._panning) {
             const ky = Math.cos(this.tilt || 0) || 1;
             this.cam.x -= (p.x - press.px) / this.cam.scale;
@@ -1737,7 +1999,10 @@
       if (this.options.interaction.hover !== false) {
         const hitN = this._hitNode(p.x, p.y, 4);
         const hitE = hitN >= 0 ? null : this._hitEdge(p.x, p.y);
+        const rawContour = (hitN < 0 && hitE == null) ? this._hitContour(p.x, p.y) : null;
+        this._hoverContour = (rawContour && (rawContour.kind === 'unit_supernode' || rawContour.unitId != null)) ? rawContour : null;
         this._setHover(hitN, hitE, p, false);
+        this.container.style.cursor = (hitN >= 0 || hitE != null || this._hoverContour != null) ? 'pointer' : '';
       }
     }
 
@@ -1785,6 +2050,7 @@
         const id = this._nodeIds[i];
         this.dragging = -1;
         this._syncPosMap();
+        this._layoutVersion += 1;
         this.emit('dragEnd', {
           entityId: id,
           nodes: [id],
@@ -1829,6 +2095,7 @@
 
     _onLeave(e) {
       if (this._press || e.pointerType !== 'mouse') return;
+      this._hoverContour = null;
       this._setHover(-1, null, this._local(e), false);
     }
 
@@ -2031,7 +2298,9 @@
       const ins = this._fitInsets(opts);
       const availW = Math.max(40, this.W - ins.l - ins.r);
       const availH = Math.max(40, this.H - ins.t - ins.b);
-      const pad = clamp(Math.min(availW, availH) * 0.08, 14, 52);
+      const pad = (opts && Number.isFinite(+opts.padding))
+        ? clamp(+opts.padding, 0, Math.min(availW, availH) * 0.28)
+        : clamp(Math.min(availW, availH) * 0.08, 14, 52);
       const maxZoom = opts && opts.maxZoomLevel != null ? +opts.maxZoomLevel : rend.fitMaxZoom;
       const minZoom = opts && opts.minZoomLevel != null ? +opts.minZoomLevel : rend.minZoom;
       const sw = Math.max(1, availW - pad * 2);
@@ -2237,6 +2506,7 @@
         el.removeEventListener('pointercancel', this._h.cancel);
         el.removeEventListener('pointerleave', this._h.leave);
         el.removeEventListener('wheel', this._h.wheel);
+        el.removeEventListener('dblclick', this._h.dblclick);
       }
       if (this.renderer) this.renderer.dispose();
       if (this.gpuCanvas && this.gpuCanvas.remove) this.gpuCanvas.remove();
