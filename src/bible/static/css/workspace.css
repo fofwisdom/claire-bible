@@ -672,7 +672,9 @@
   .cockpit-decision-score { margin-left: auto; font-family: var(--font-mono, monospace); font-size: 11px; color: var(--muted); flex-shrink: 0; }
   .cockpit-autoclose-hint { margin: 0; font-size: 11.5px; color: var(--muted); text-align: center; }
   @media (max-width: 767px) {
-    #matrix-progress-banner.cockpit-telemetry-bar { padding: 8px 12px; }
+    #matrix-progress-banner.cockpit-telemetry-bar { padding: 8px 12px; gap: 6px; }
+    .cockpit-telemetry-left { flex-basis: 100%; }
+    #matrix-progress-msg { white-space: normal; overflow-wrap: anywhere; }
     .cockpit-process-view { padding: 12px 12px 24px; gap: 10px; }
     .cockpit-panel { padding: 12px; }
     .cockpit-decision-score { margin-left: 0; }

@@ -971,7 +971,8 @@ test('active background ingest does not hijack Home, Graph, or completed documen
   await expect(page.locator('body')).toHaveAttribute('data-center-view', 'graph');
   await expect(page.locator('#matrixwrap')).toBeHidden();
 
-  // Opening a completed document stays in Reader.
+  // Opening a completed document stays in Reader (switch list back from Entities to Documents).
+  await page.locator('#listswitch .list-switch-btn[data-list="docs"]').click();
   const doc2Item = page.locator('#doclist .docitem').filter({ hasText: '테스트 문서 2' });
   await expect(doc2Item).toBeVisible();
   await doc2Item.click();
