@@ -81,7 +81,7 @@ def test_theme_web_single_kb_inlining_and_cls_prevention(tmp_path: Path):
     )
     html = render_graph_html(s)
     assert "themeMode: 'multi'" in html
-    assert 'id="theme-picker-wrap" title="Select the knowledge theme (change the database)" style="display:none"' in html
+    assert 'id="theme-picker-wrap" title="Select knowledge base" style="display:none"' in html
     assert 'Default knowledge base' in html
 
 
@@ -97,7 +97,7 @@ def test_theme_web_multi_mode_inlining(tmp_path: Path):
 
     html = render_graph_html(s)
     assert "themeMode: 'multi'" in html
-    assert 'id="theme-picker-wrap" title="Select the knowledge theme (change the database)" style="display:inline-flex"' in html
+    assert 'id="theme-picker-wrap" title="Select knowledge base" style="display:inline-flex"' in html
     assert 'AI 및 로보틱스' in html
 
 

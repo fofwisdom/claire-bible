@@ -26,7 +26,14 @@ async function barFacts(page) {
       left: Math.round(a.getBoundingClientRect().left),
     }));
     const paletteEl = bar.querySelector('.appbar-center #palettetrigger');
+    const centerTabGroupEl = bar.querySelector('.appbar-center #centertab-group');
+    const centerTabsEl = bar.querySelector('.appbar-center #centertabs');
     const pickerEl = bar.querySelector('.appbar-center .theme-picker-wrap');
+    const pickerCtrl = pickerEl ? pickerEl.querySelector('.theme-select-control') : null;
+    const pickerSelect = pickerEl ? pickerEl.querySelector('select.theme-select') : null;
+    const paletteStyle = paletteEl ? getComputedStyle(paletteEl) : null;
+    const pickerCtrlStyle = pickerCtrl ? getComputedStyle(pickerCtrl) : null;
+    const centerTabsStyle = centerTabsEl ? getComputedStyle(centerTabsEl) : null;
     const centerTabs = Array.from(bar.querySelectorAll('#centertabs .center-tab-btn')).filter((el) => !el.hidden).map((el) => ({
       id: el.id,
       visible: getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().width > 0,
@@ -55,7 +62,18 @@ async function barFacts(page) {
       brandColor: brandStyle ? brandStyle.color : null,
       navLinks,
       paletteLeft: paletteEl ? Math.round(paletteEl.getBoundingClientRect().left) : -1,
-      pickerLeft: pickerEl && getComputedStyle(pickerEl).display !== 'none' ? Math.round(pickerEl.getBoundingClientRect().left) : null,
+      paletteHeight: paletteEl ? Math.round(paletteEl.getBoundingClientRect().height) : -1,
+      paletteBg: paletteStyle ? paletteStyle.backgroundColor : null,
+      paletteRadius: paletteStyle ? paletteStyle.borderRadius : null,
+      centerTabsLeft: centerTabGroupEl && getComputedStyle(centerTabGroupEl).display !== 'none' ? Math.round(centerTabGroupEl.getBoundingClientRect().left) : null,
+      centerTabsHeight: centerTabsEl && getComputedStyle(centerTabsEl).display !== 'none' ? Math.round(centerTabsEl.getBoundingClientRect().height) : null,
+      centerTabsRadius: centerTabsStyle ? centerTabsStyle.borderRadius : null,
+      pickerLeft: pickerEl && !pickerEl.hidden && getComputedStyle(pickerEl).display !== 'none' ? Math.round(pickerEl.getBoundingClientRect().left) : null,
+      pickerHeight: pickerCtrl && pickerEl && !pickerEl.hidden && getComputedStyle(pickerEl).display !== 'none' ? Math.round(pickerCtrl.getBoundingClientRect().height) : null,
+      pickerBg: pickerCtrlStyle ? pickerCtrlStyle.backgroundColor : null,
+      pickerRadius: pickerCtrlStyle ? pickerCtrlStyle.borderRadius : null,
+      pickerAriaLabel: pickerSelect ? pickerSelect.getAttribute('aria-label') : null,
+      pickerTitle: pickerSelect ? pickerSelect.getAttribute('title') : null,
       centerTabs,
       centerSyndIcon: !!bar.querySelector('#centertab-syndication .btn-icon svg.lineicon'),
       listToggleCount: document.querySelectorAll('#listtoggle').length,
@@ -99,9 +117,18 @@ test('all pages share one unified app bar, center tabs, right-to-left icons, ham
       ['/about', '소개'],
     ]);
     const leftPositions = [fact.brandLeft, ...fact.navLinks.map((n) => n.left), fact.paletteLeft];
+    if (fact.centerTabsLeft !== null) leftPositions.push(fact.centerTabsLeft);
     if (fact.pickerLeft !== null) leftPositions.push(fact.pickerLeft);
     for (let i = 1; i < leftPositions.length; i += 1) {
       expect(leftPositions[i], `${target.name} left-to-right order[${i}]`).toBeGreaterThan(leftPositions[i - 1]);
+    }
+    if (fact.pickerHeight !== null) {
+      expect(fact.pickerHeight, `${target.name} KB picker height matches palette`).toBe(fact.paletteHeight);
+      expect(fact.pickerHeight, `${target.name} KB picker height matches center tabs`).toBe(fact.centerTabsHeight);
+      expect(fact.pickerBg, `${target.name} KB picker surface matches palette`).toBe(fact.paletteBg);
+      expect(fact.pickerRadius, `${target.name} KB picker radius matches palette`).toBe(fact.paletteRadius);
+      expect(fact.pickerAriaLabel, `${target.name} KB picker aria-label`).toBe('지식 베이스 선택');
+      expect(fact.pickerTitle, `${target.name} KB picker title`).toBe('지식 베이스 선택');
     }
     expect(fact.paletteVisible, target.name).toBe(true);
     const baseCenterTabs = fact.centerTabs.filter((t) => t.id !== 'centertab-presentation');

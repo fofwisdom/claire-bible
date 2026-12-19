@@ -3494,9 +3494,9 @@ test.describe('command palette (HW-7)', () => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await waitForClaire(page);
 
-    // Unified appbar left-to-right order: brand -> primary nav -> palette -> theme picker; #listtoggle removed on desktop and tablet.
+    // Unified appbar left-to-right order: brand -> primary nav -> palette -> center tabs -> KB picker; #listtoggle removed on desktop and tablet.
     await expect(page.locator('#listtoggle')).toHaveCount(0);
-    const leftOrder = await page.evaluate(() => ['#appbar-brand', '.pub-appbar-nav', '#palettetrigger', '#theme-picker-wrap'].map((sel) => {
+    const leftOrder = await page.evaluate(() => ['#appbar-brand', '.pub-appbar-nav', '#palettetrigger', '#centertab-group', '#theme-picker-wrap'].map((sel) => {
       const el = document.querySelector(`header.appbar ${sel}`);
       return el ? Math.round(el.getBoundingClientRect().left) : -1;
     }));
@@ -3504,6 +3504,7 @@ test.describe('command palette (HW-7)', () => {
     expect(leftOrder[0]).toBeLessThan(leftOrder[1]);
     expect(leftOrder[1]).toBeLessThan(leftOrder[2]);
     expect(leftOrder[2]).toBeLessThan(leftOrder[3]);
+    expect(leftOrder[3]).toBeLessThan(leftOrder[4]);
     await page.setViewportSize({ width: 900, height: 800 });
     await expect(page.locator('#listtoggle')).toHaveCount(0);
     await page.setViewportSize({ width: 1280, height: 800 });

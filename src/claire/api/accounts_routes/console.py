@@ -525,13 +525,14 @@ def _build_theme_selector_html(
         ref = ids.format_public_id(theme.number) if theme.number is not None else str(theme.id)
         sel = " selected" if theme.id == selected_id else ""
         options.append(f'<option value="{escape(ref)}"{sel}>{escape(theme.label)}</option>')
-    # The same theme picker as in the application bar of the workspace (static/css/appbar.css).
+    # Same knowledge base selector chrome as the shared application bar (static/css/appbar.css).
     label = escape(t("nav.theme_select"))
+    title = escape(t("ws.bar.theme_title"))
     return (
-        '<div class="theme-picker-wrap">'
-        f'<label for="console-theme-select" class="sr-only">{label}</label>'
+        f'<div class="theme-picker-wrap" data-i18n-title="ws.bar.theme_title" title="{title}">'
+        f'<label for="console-theme-select" class="sr-only" data-i18n="nav.theme_select">{label}</label>'
         '<div class="theme-select-control">'
-        f'<select id="console-theme-select" class="theme-select" aria-label="{label}">{"".join(options)}</select>'
+        f'<select id="console-theme-select" class="theme-select" data-i18n-title="ws.bar.theme_title" data-i18n-aria-label="nav.theme_select" title="{title}" aria-label="{label}">{"".join(options)}</select>'
         '<span class="theme-caret" aria-hidden="true">▾</span>'
         "</div></div>"
     )

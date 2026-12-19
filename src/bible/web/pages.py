@@ -142,9 +142,9 @@ def _build_graph_html(*, linked: bool) -> str:
 
     ws_kb_picker = (
         '<div class="theme-picker-wrap" id="theme-picker-wrap" __THEME_PICKER_TITLE_ATTR__ __THEME_PICKER_STYLE_ATTR__>'
-        '<label for="theme-select" class="sr-only">${t:nav.theme_select}</label>'
+        '<label for="theme-select" class="sr-only" data-i18n="nav.theme_select">${t:nav.theme_select}</label>'
         '<div class="theme-select-control" id="theme-select-control" __THEME_SELECT_STYLE_ATTR__>'
-        '<select id="theme-select" class="theme-select" onchange="switchKnowledgeTheme(this.value)" title="${t:ws.bar.theme_title}" aria-label="${t:nav.theme_select}"><option value="0">${t:ws.bar.theme_default}</option></select>'
+        '<select id="theme-select" class="theme-select" onchange="switchKnowledgeTheme(this.value)" data-i18n-title="ws.bar.theme_title" data-i18n-aria-label="nav.theme_select" title="${t:ws.bar.theme_title}" aria-label="${t:nav.theme_select}"><option value="0">${t:ws.bar.theme_default}</option></select>'
         '<span class="theme-caret" aria-hidden="true">▾</span>'
         "</div>"
         '<div class="theme-plain-display" id="theme-plain-display" __THEME_PLAIN_STYLE_ATTR__>'
@@ -284,10 +284,10 @@ def _build_syndication_html(*, linked: bool) -> str:
     synd_live_js = (_STATIC_DIR / "js" / "syndication_live.js").read_text(encoding="utf-8")
     syndication_tmpl = (_TEMPLATES_DIR / "syndication.html").read_text(encoding="utf-8")
     synd_kb_picker = (
-        '<div class="theme-picker-wrap kb-only">'
-        '<label for="theme-selector" class="sr-only" data-i18n="nav.theme_select">Select knowledge theme</label>'
+        '<div class="theme-picker-wrap kb-only" data-i18n-title="ws.bar.theme_title" title="${t:ws.bar.theme_title}">'
+        '<label for="theme-selector" class="sr-only" data-i18n="nav.theme_select">${t:nav.theme_select}</label>'
         '<div class="theme-select-control">'
-        '<select id="theme-selector" class="theme-select" data-i18n-aria-label="nav.theme_select"></select>'
+        '<select id="theme-selector" class="theme-select" data-i18n-title="ws.bar.theme_title" data-i18n-aria-label="nav.theme_select" title="${t:ws.bar.theme_title}" aria-label="${t:nav.theme_select}"></select>'
         '<span class="theme-caret" aria-hidden="true">▾</span>'
         "</div></div>"
     )

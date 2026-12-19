@@ -271,8 +271,9 @@ def test_right_menu_compact_icon_mode_markers():
     assert 'id="listtoggle"' not in GRAPH_HTML
     nav_pos = GRAPH_HTML.index('class="pub-appbar-nav"')
     palette_pos = GRAPH_HTML.index('id="palettetrigger"')
+    tabs_pos = GRAPH_HTML.index('id="centertab-group"')
     picker_pos = GRAPH_HTML.index('id="theme-picker-wrap"')
-    assert nav_pos < palette_pos < picker_pos
+    assert nav_pos < palette_pos < tabs_pos < picker_pos
     nav_slice = GRAPH_HTML[nav_pos:palette_pos]
     assert nav_slice.index('href="/themes"') < nav_slice.index('href="/directory"') < nav_slice.index('href="/about"')
     assert 'href="/"' not in nav_slice

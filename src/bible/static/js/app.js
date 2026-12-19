@@ -259,7 +259,7 @@ function esc(s){return (s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>
 function jsArg(v){return esc(JSON.stringify(String(v??'')));}
 function isWebUrl(u){ return !!u && /^https?:\/\//i.test(String(u).trim()); }
 
-// --- 지식 테마 (Multi-Database Themes) 상태 및 전역 fetch 인터셉터 ---
+// --- Knowledge base selector state and fetch helpers ---
 function isMultiThemeEnabled(){
   return Boolean(window.__CLAIRE_CONFIG && window.__CLAIRE_CONFIG.themeMode === 'multi');
 }
@@ -393,6 +393,8 @@ function renderThemeSelector(){
     wrap.style.display = (isMultiThemeEnabled() && availableThemes.length > 1) ? 'inline-flex' : 'none';
     wrap.title = tr("ws.bar.theme_title");
   }
+  sel.title = tr("ws.bar.theme_title");
+  sel.setAttribute('aria-label', tr("nav.theme_select"));
   if(ctrl) ctrl.style.display = 'inline-flex';
   if(plainDisplay) plainDisplay.style.display = 'none';
 

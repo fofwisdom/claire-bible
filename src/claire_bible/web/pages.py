@@ -203,7 +203,7 @@ def render_graph_html(settings: Any = None, *, include_private: bool = True, the
 
     if is_fqdn:
         picker_style_attr = 'style="display:inline-flex"'
-        picker_title_attr = f'title="지식 테마: {_html.escape(getattr(theme, "label", "") or "", quote=True)}"'
+        picker_title_attr = f'title="{_html.escape(t("ws.bar.kb_current", label=getattr(theme, "label", "") or ""), quote=True)}"'
         select_style_attr = 'style="display:none"'
         plain_style_attr = 'style="display:inline-flex"'
         plain_label = _html.escape(getattr(theme, "label", None) or "")

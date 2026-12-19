@@ -45,7 +45,7 @@
     return fallback !== undefined ? fallback : key;
   }
 
-  /* ── Theme selector (#console-theme-select) ─────────────────────────────────────── */
+  /* ── Knowledge base selector (#console-theme-select) ────────────────────────────── */
 
   function withTheme(href, ref) {
     var url = new URL(href, window.location.origin);
@@ -72,7 +72,7 @@
       var ref = String(themeSelect.value);
       if (OWNED_REFS.indexOf(ref) === -1) {
         themeSelect.value = THEME_REF;
-        showToast("소유하지 않은 테마는 선택할 수 없습니다");
+        showToast("소유하지 않은 지식 베이스는 선택할 수 없습니다");
         return;
       }
       updateThemeLinks(ref);

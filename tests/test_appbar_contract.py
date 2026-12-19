@@ -36,6 +36,8 @@ class _AppbarInspector(HTMLParser):
         self.pub_nav_hrefs: list[str] = []
         self.center_tab_ids: list[str] = []
         self.center_tab_current: dict[str, str | None] = {}
+        self.kb_wraps: list[dict[str, str]] = []
+        self.kb_selects: list[dict[str, str]] = []
         self.login_links: int = 0
         self._in_header = 0
         self._in_pub_nav = 0
@@ -87,6 +89,10 @@ class _AppbarInspector(HTMLParser):
         if self._in_centertabs > 0 and el_id.startswith("centertab-"):
             self.center_tab_ids.append(el_id)
             self.center_tab_current[el_id] = attr_map.get("aria-current")
+        if t == "div" and "theme-picker-wrap" in classes:
+            self.kb_wraps.append(attr_map)
+        if t == "select" and "theme-select" in classes:
+            self.kb_selects.append(attr_map)
         if t == "a" and attr_map.get("href") == "/login":
             self.login_links += 1
 
@@ -171,13 +177,36 @@ def test_appbar_html_structural_parity_across_surfaces(tmp_path: Path) -> None:
         assert "syndlink" not in insp.ids, path
         assert "moderationlinkbtn" not in insp.ids, path
         assert "netsearch" not in insp.ids, path
-        for req_id in ("palettetrigger", "centertabs", "centertab-home", "centertab-reader", "centertab-graph", "centertab-syndication", "addbtn", "notifybtn", "queuebtn", "hamburger-btn", "menusyndlink"):
+        for req_id in ("palettetrigger", "centertab-group", "centertabs", "centertab-home", "centertab-reader", "centertab-graph", "centertab-syndication", "addbtn", "notifybtn", "queuebtn", "hamburger-btn", "menusyndlink"):
             assert req_id in insp.ids, (path, req_id)
-        assert insp.ids.index("palettetrigger") < insp.ids.index("centertabs") < insp.ids.index("addbtn") < insp.ids.index("notifybtn") < insp.ids.index("queuebtn") < insp.ids.index("hamburger-btn"), path
+        assert len(insp.kb_selects) == 1, (path, insp.kb_selects)
+        kb_sel = insp.kb_selects[0]
+        kb_sel_id = kb_sel.get("id", "")
+        assert kb_sel_id in ("theme-select", "theme-selector", "console-theme-select"), (path, kb_sel)
+        assert insp.ids.index("palettetrigger") < insp.ids.index("centertab-group") < insp.ids.index("centertabs") < insp.ids.index(kb_sel_id) < insp.ids.index("addbtn") < insp.ids.index("notifybtn") < insp.ids.index("queuebtn") < insp.ids.index("hamburger-btn"), path
+        assert kb_sel.get("aria-label") == "Select knowledge base", (path, kb_sel)
+        assert kb_sel.get("title") == "Select knowledge base", (path, kb_sel)
+        assert len(insp.kb_wraps) == 1 and insp.kb_wraps[0].get("title") == "Select knowledge base", (path, insp.kb_wraps)
+        header_match = re.search(r'<header class="appbar"[^>]*>.*?</header>', resp.text, re.S)
+        assert header_match is not None, path
+        assert "knowledge theme" not in header_match.group(0).lower(), path
+        assert "지식 테마" not in header_match.group(0), path
         assert insp.center_tab_ids[:3] == ["centertab-home", "centertab-reader", "centertab-graph"], (path, insp.center_tab_ids)
         assert insp.center_tab_ids[-1] == "centertab-syndication", (path, insp.center_tab_ids)
         if path == "/syndication":
             assert insp.center_tab_current.get("centertab-syndication") == "page"
+
+    # Korean locale renders knowledge base selector labels (not legacy "지식 테마 선택")
+    ko_headers = {**auth_headers, "Accept-Language": "ko"}
+    for path in ("/", "/@curator_ada/", "/syndication", "/settings/reader", "/admin/server"):
+        env.client.cookies.clear()
+        resp = env.client.get(path, headers=ko_headers)
+        assert resp.status_code == 200, (path, resp.status_code)
+        insp = _inspect_appbar(resp.text)
+        assert len(insp.kb_selects) == 1, (path, insp.kb_selects)
+        assert insp.kb_selects[0].get("aria-label") == "지식 베이스 선택", (path, insp.kb_selects[0])
+        assert insp.kb_selects[0].get("title") == "지식 베이스 선택", (path, insp.kb_selects[0])
+        assert len(insp.kb_wraps) == 1 and insp.kb_wraps[0].get("title") == "지식 베이스 선택", (path, insp.kb_wraps)
 
     # Anonymous public surfaces in network mode
     for path in ("/", "/themes", "/directory", "/about"):
@@ -214,6 +243,13 @@ def test_appbar_css_isolation_no_leaks() -> None:
     """Only appbar.css may style application bar classes; other stylesheets must not leak or override them."""
     appbar_css = (CSS_DIR / "appbar.css").read_text(encoding="utf-8")
     assert "#netsearch" not in appbar_css
+    kb_ctrl_match = re.search(r"\.theme-select-control\{([^}]+)\}", appbar_css)
+    assert kb_ctrl_match is not None
+    kb_ctrl_rule = kb_ctrl_match.group(1)
+    assert "height:34px" in kb_ctrl_rule
+    assert "background:var(--panel-bg)" in kb_ctrl_rule
+    assert "border:1px solid var(--border)" in kb_ctrl_rule
+    assert "border-radius:6px" in kb_ctrl_rule
 
     forbidden_selectors = (
         r"(?<![A-Za-z0-9_-])#netsearch(?![A-Za-z0-9_-])",
@@ -228,6 +264,9 @@ def test_appbar_css_isolation_no_leaks() -> None:
         r"(?<![A-Za-z0-9_-])\.center-tab-group(?![A-Za-z0-9_-])",
         r"(?<![A-Za-z0-9_-])\.center-tabs(?![A-Za-z0-9_-])",
         r"(?<![A-Za-z0-9_-])\.center-tab-btn(?![A-Za-z0-9_-])",
+        r"(?<![A-Za-z0-9_-])\.theme-picker-wrap(?![A-Za-z0-9_-])",
+        r"(?<![A-Za-z0-9_-])\.theme-select-control(?![A-Za-z0-9_-])",
+        r"(?<![A-Za-z0-9_-])\.theme-select(?![A-Za-z0-9_-])",
     )
 
     for css_path in sorted(CSS_DIR.glob("*.css")):
